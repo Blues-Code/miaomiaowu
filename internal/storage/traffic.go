@@ -594,6 +594,10 @@ CREATE TABLE IF NOT EXISTS users (
 		return fmt.Errorf("migrate users: %w", err)
 	}
 
+	if _, err := r.db.Exec(routingSchema); err != nil {
+		return fmt.Errorf("migrate route policies: %w", err)
+	}
+
 	if err := r.ensureUserColumn("email", "TEXT"); err != nil {
 		return err
 	}

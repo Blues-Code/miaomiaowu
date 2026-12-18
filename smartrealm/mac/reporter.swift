@@ -41,7 +41,7 @@ struct State {
         let cfg=try read("/configs")
         let rules=try read("/rules")["rules"] as? [Object]
         guard cfg["mode"] as? String=="rule",cfg["mixed-port"] as? Int==10808,
-              let rules, acceptsRouting(rules,mixin:try? String(contentsOf:root.deletingLastPathComponent().appendingPathComponent("v2rayN/guiConfigs/Mixin.yaml"),encoding:.utf8)),
+              let controlHost=URL(string:url)?.host, let rules, acceptsRouting(rules,mixin:try? String(contentsOf:root.deletingLastPathComponent().appendingPathComponent("v2rayN/guiConfigs/Mixin.yaml"),encoding:.utf8),controlHost:controlHost),
               let all=try read("/proxies")["proxies"] as? [String:Object],
               let g=all["SmartRealm"],g["type"] as? String=="URLTest",
               let names=g["all"] as? [String],!names.isEmpty,names.count<=150,

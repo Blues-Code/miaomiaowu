@@ -33,19 +33,9 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
+import { kinds, actions, fromV4, type Rule } from './routing-import'
+import { WireGuardEditor } from './wireguard-editor'
 
-const kinds = {
-  DOMAIN: '精确域名',
-  'DOMAIN-SUFFIX': '域名后缀',
-  'IP-CIDR': 'IP / 网段',
-}
-const actions = { DIRECT: '直连', SmartRealm: '固定出口', REJECT: '拦截' }
-type Rule = {
-  kind: keyof typeof kinds
-  value: string
-  action: keyof typeof actions
-  enabled: boolean
-}
 type Scope = 'personal' | 'global'
 type SetData = Record<Scope, { revision: number; rules: Rule[] }>
 const endpoint = '/api/user/routing'
@@ -212,6 +202,51 @@ export function RoutingPolicy({
             </button>
           ))}
         </div>
+        {scope === 'personal' && (
+          <div className='flex flex-wrap gap-2 border-b px-5 py-3'>
+            <Button
+              variant='outline'
+              size='sm'
+              disabled={saving || !data || isFetching}
+              onClick={(e) =>
+                e.currentTarget.parentElement?.querySelector('input')?.click()
+              }
+            >
+              导入 v2rayN 路由
+            </Button>
+            <input
+              type='file'
+              hidden
+              aria-label='导入路由文件'
+              accept='.json'
+              onChange={async (e) => {
+                const f = e.target.files?.[0]
+                e.target.value = ''
+                if (!f) return
+                try {
+                  if (f.size > 131072) throw Error('文件不能超过 128 KiB')
+                  const list = fromV4(await f.text())
+                  if (list.length + rules.length > 256)
+                    throw Error('合并后超过 256 条，请先精简')
+                  change([...rules, ...list])
+                  toast.success(
+                    '已追加 ' + list.length + ' 条草稿，检查顺序后保存'
+                  )
+                } catch (err) {
+                  toast.error(
+                    err instanceof SyntaxError
+                      ? '请选择正确的 JSON 文件'
+                      : String(err)
+                  )
+                }
+              }}
+            />
+            <WireGuardEditor />
+            <span className='text-muted-foreground basis-full text-xs'>
+              选择路由 JSON 追加到个人草稿。只解析规则，保存前不上传。
+            </span>
+          </div>
+        )}
         {isError ? (
           <div className='p-6'>
             读取失败{' '}
@@ -261,7 +296,7 @@ export function RoutingPolicy({
               </div>
               <fieldset
                 disabled={saving || !editable || isFetching}
-                className='min-w-0 space-y-2'
+                className='max-h-[44dvh] min-w-0 space-y-2 overflow-y-auto'
               >
                 {rules.length === 0 && (
                   <div className='text-muted-foreground rounded-xl border border-dashed py-9 text-center text-sm'>
@@ -286,7 +321,8 @@ export function RoutingPolicy({
                         v &&
                         ((a.kind === r.kind && v === value) ||
                           (a.kind === 'DOMAIN-SUFFIX' &&
-                            r.kind !== 'IP-CIDR' &&
+                            (r.kind === 'DOMAIN' ||
+                              r.kind === 'DOMAIN-SUFFIX') &&
                             (value === v || value.endsWith('.' + v))))
                       )
                     })
@@ -313,7 +349,12 @@ export function RoutingPolicy({
                             options={kinds}
                             value={r.kind}
                             onChange={(kind) =>
-                              patch(i, { kind: kind as Rule['kind'] })
+                              patch(
+                                i,
+                                kind === 'UDP-PORT'
+                                  ? { kind, value: '443', action: 'REJECT' }
+                                  : { kind: kind as Rule['kind'], value: '' }
+                              )
                             }
                           />
                         ) : (
@@ -321,21 +362,32 @@ export function RoutingPolicy({
                         )}
                         <Input
                           aria-label='匹配内容'
+                          readOnly={r.kind === 'UDP-PORT'}
                           className='bg-background/80 col-span-2 min-w-0 font-mono text-sm sm:col-span-1'
                           value={r.value}
                           placeholder={
-                            r.kind === 'IP-CIDR'
-                              ? '192.0.2.0/24'
-                              : r.kind === 'DOMAIN'
-                                ? 'office.example.com'
-                                : 'example.com'
+                            r.kind === 'GEOSITE'
+                              ? 'cn / google / private'
+                              : r.kind === 'GEOIP'
+                                ? 'CN'
+                                : r.kind === 'PROCESS-PATH'
+                                  ? '/Applications/…'
+                                  : r.kind === 'IP-CIDR'
+                                    ? '192.0.2.0/24'
+                                    : r.kind === 'DOMAIN'
+                                      ? 'office.example.com'
+                                      : 'example.com'
                           }
                           onChange={(e) => patch(i, { value: e.target.value })}
                         />
                         {editable ? (
                           <Picker
                             label='出站方式'
-                            options={actions}
+                            options={
+                              r.kind === 'UDP-PORT'
+                                ? { REJECT: '拦截' }
+                                : actions
+                            }
                             value={r.action}
                             onChange={(action) =>
                               patch(i, { action: action as Rule['action'] })
