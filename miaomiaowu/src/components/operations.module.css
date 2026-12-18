@@ -126,7 +126,8 @@
     transform 0.34s cubic-bezier(0.22, 1, 0.36, 1),
     width 0.34s cubic-bezier(0.22, 1, 0.36, 1);
 }
-.nav button {
+.nav button,
+.nav a {
   position: relative;
   z-index: 1;
   display: inline-flex;
@@ -139,17 +140,27 @@
   font-size: 12.5px;
   font-weight: 500;
   border: 1px solid transparent;
+  text-decoration: none;
+  cursor: pointer;
   transition: color 0.18s ease;
 }
-.nav button:hover {
+.nav button:hover,
+.nav a:hover {
   color: var(--foreground);
 }
-.nav button[aria-current="page"] {
+.nav button[aria-current="page"],
+.nav a[aria-current="page"] {
   color: var(--foreground);
   font-weight: 600;
 }
-.nav button[aria-current="page"] svg {
+.nav button[aria-current="page"] svg,
+.nav a[aria-current="page"] svg {
   color: var(--sr-accent);
+}
+.navActivePill {
+  background: var(--card);
+  border-color: var(--border) !important;
+  box-shadow: var(--sr-shadow-sm);
 }
 .badge {
   font-style: normal;

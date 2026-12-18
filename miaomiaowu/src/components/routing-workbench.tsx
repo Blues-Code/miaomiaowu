@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { useNavigate } from '@tanstack/react-router'
 import {
   AlertTriangle,
   AppWindow,
@@ -7,6 +8,7 @@ import {
   ArrowRight,
   ArrowUp,
   ArrowUpToLine,
+  Bell,
   Check,
   CheckSquare,
   ChevronDown,
@@ -19,6 +21,7 @@ import {
   Globe2,
   History,
   Layers,
+  LayoutDashboard,
   ListOrdered,
   LockKeyhole,
   Network,
@@ -29,10 +32,12 @@ import {
   Search,
   ShieldBan,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   Upload,
   UserRound,
+  Wallet,
   Wand2,
   X,
 } from 'lucide-react'
@@ -61,6 +66,7 @@ import {
   sortRulesByKind,
 } from './routing-yaml'
 import { WireGuardEditor } from './wireguard-editor'
+import opStyles from './operations.module.css'
 import s from './routing-workbench.module.css'
 
 type Scope = 'personal' | 'global'
@@ -237,6 +243,7 @@ export function RoutingWorkbench({
   username: string
   admin: boolean
 }) {
+  const navigate = useNavigate()
   const [scope, setScope] = useState<Scope>(() => {
     if (typeof window !== 'undefined') {
       const p = new URLSearchParams(window.location.search).get('scope')
@@ -971,8 +978,50 @@ export function RoutingWorkbench({
     </div>
   )
 
+  const jumpMonitorTab = (tabIndex: number) => {
+    window.sessionStorage.setItem('sr:open-tab', String(tabIndex))
+    void navigate({ to: '/' })
+  }
+
   return (
     <div className={s.page}>
+      {/* Unified Monitor Center Navigation Bar (seamless switching between / and /routing) */}
+      <div className={opStyles.deck} style={{ marginBottom: 0 }}>
+        <div className={opStyles.deckBrand}>
+          <span className={opStyles.beacon} data-state='ok' />
+          <h1>综合监控中心</h1>
+        </div>
+        <nav className={opStyles.nav} aria-label='监控视图'>
+          {(
+            [
+              [0, '总览', <LayoutDashboard key='0' size={15} />],
+              [1, '智能调度', <SlidersHorizontal key='1' size={15} />],
+              [2, '决策时间轴', <History key='2' size={15} />],
+              [3, '链路与安全', <ShieldCheck key='3' size={15} />],
+              [4, '用量与成本', <Wallet key='4' size={15} />],
+              [5, '告警中心', <Bell key='5' size={15} />],
+            ] as const
+          ).map(([idx, label, ic]) => (
+            <button
+              key={idx}
+              type='button'
+              onClick={() => jumpMonitorTab(idx)}
+            >
+              {ic}
+              <span>{label}</span>
+            </button>
+          ))}
+          <button
+            type='button'
+            aria-current='page'
+            className={opStyles.navActivePill}
+          >
+            <Route size={15} />
+            <span>路由策略</span>
+          </button>
+        </nav>
+      </div>
+
       {/* Top Hero Deck */}
       <header className={s.deck}>
         <div className={s.deckMain}>

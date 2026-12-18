@@ -4178,6 +4178,10 @@ export function Operations({
               )}
             </button>
           ))}
+          <Link to="/routing">
+            <Route size={15} />
+            <span>路由策略</span>
+          </Link>
         </nav>
         <div className={s.deckActions}>
           {stamp && (
