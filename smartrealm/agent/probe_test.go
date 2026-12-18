@@ -151,7 +151,7 @@ func TestMacReadOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cfg.transport.CloseIdleConnections()
-	node, routes, err := readGroupState(ctx, base, "", cfg.ProxyGroup)
+	initial, err := readGroupState(ctx, base, "", cfg.ProxyGroup)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,10 +167,37 @@ func TestMacReadOnly(t *testing.T) {
 	if err != nil || after != pin {
 		t.Fatal("wrong final exit", err)
 	}
-	group, err := readGroup(ctx, base, "", cfg.ProxyGroup)
-	t.Logf("Mihomo history: %d routes", len(group.History))
-	if err != nil || group.Now != node {
+	group, err := readGroupState(ctx, base, "", cfg.ProxyGroup)
+	t.Logf("Mihomo history: %d routes", len(group.history))
+	if err != nil || group.nowRaw != initial.nowRaw {
 		t.Fatal("route changed")
 	}
-	t.Logf("%s, %d routes, cold %d ms warm %d ms, exit %s", node, len(routes), cold, warm, after)
+	t.Logf("%s, %d routes, cold %d ms warm %d ms, exit %s", initial.nowRaw, len(initial.routes), cold, warm, after)
+}
+
+func TestEnrollmentDefaults(t *testing.T) {
+	var port string
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/version":
+			fmt.Fprint(w, "{}")
+		case "/api/smartrealm/overview":
+			if r.Header.Get("X-SR-Enroll") != "1" {
+				t.Error("missing enrollment header")
+			}
+			fmt.Fprintf(w, `{"ok":true,"data":{"device":"local-only","install":{"controller":%s,"interval":120,"proxy":10808}}}`, port)
+		default:
+			t.Error("unexpected endpoint")
+		}
+	}))
+	defer s.Close()
+	_, port, _ = net.SplitHostPort(s.Listener.Addr().String())
+	file := t.TempDir() + "/agent.json"
+	if err := cmdEnroll([]string{"--config", file, "--server", s.URL, "--token", "test-only"}); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := loadConfig(file)
+	if err != nil || cfg.ReportInterval != 120 || cfg.ClashAPI != s.URL || cfg.ProxyURL != "socks5h://127.0.0.1:10808" {
+		t.Fatal("enrollment did not apply defaults")
+	}
 }

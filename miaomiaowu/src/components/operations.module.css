@@ -1216,11 +1216,417 @@
 .fleetShell {
   display: grid;
   gap: 12px;
-  padding: 10px 16px;
-  border-radius: 14px;
+  padding: 10px 14px;
+  border-radius: 16px;
   background: var(--card);
   border: 1px solid var(--border);
   box-shadow: var(--sr-shadow-sm);
+}
+.fleetDeck {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.fleetTileStrip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 360px;
+  min-width: 0;
+  overflow-x: auto;
+  padding: 2px 1px;
+  scrollbar-width: none;
+}
+.fleetTileStrip::-webkit-scrollbar {
+  display: none;
+}
+.fleetTile {
+  display: grid;
+  gap: 3px;
+  min-width: 196px;
+  max-width: 268px;
+  text-align: left;
+  padding: 7px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--muted) 42%, var(--card));
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease, transform 0.12s ease;
+}
+.fleetTile:hover {
+  border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
+  transform: translateY(-1px);
+}
+.fleetTile[data-active="true"] {
+  background: color-mix(in srgb, var(--primary) 7%, var(--card));
+  border-color: color-mix(in srgb, var(--primary) 60%, var(--border));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 13%, transparent);
+}
+.fleetTileTop {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.fleetTileDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--sr-teal);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--sr-teal) 22%, transparent);
+  flex-shrink: 0;
+}
+.fleetTile[data-stale="true"] {
+  opacity: 0.78;
+  border-style: dashed;
+}
+.fleetTileDot[data-stale="true"] {
+  background: #94a3b8;
+  box-shadow: none;
+}
+.fleetTileMode[data-offline="true"] {
+  background: var(--muted);
+  color: var(--muted-foreground);
+}
+.fleetTileTop strong {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+.fleetTileMode {
+  font-style: normal;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 9999px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  color: var(--muted-foreground);
+  flex-shrink: 0;
+}
+.fleetTileRoute {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  min-width: 0;
+}
+.fleetTileRoute svg {
+  color: var(--sr-accent);
+  flex-shrink: 0;
+}
+.fleetTileRoute span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+.fleetTileRoute b {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--sr-teal);
+  flex-shrink: 0;
+}
+.fleetEmptyTile {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 4px;
+  font-size: 13px;
+  color: var(--muted-foreground);
+}
+.fleetEmptyTile strong {
+  color: var(--foreground);
+}
+.fleetDeckActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.topoToggleBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 35px;
+  padding: 0 13px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--primary) 32%, var(--border));
+  background: color-mix(in srgb, var(--primary) 8%, var(--card));
+  color: var(--sr-accent);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.topoToggleBtn:hover,
+.topoToggleBtn[data-open="true"] {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #ffffff;
+}
+
+/* === 4-Hop Live Device Router Topology Visualizer === */
+.topoDrawer {
+  display: grid;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--muted) 35%, var(--card));
+  border: 1px solid var(--border);
+}
+.topoHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.topoTitle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.topoTitle svg {
+  color: var(--sr-accent);
+}
+.topoTitle strong {
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--foreground);
+}
+.topoFresh {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+.topoHeaderActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.topoChain {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1.2fr) auto minmax(0, 0.95fr) auto minmax(0, 1.05fr);
+  align-items: stretch;
+  gap: 6px;
+}
+.topoHop {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 11px 13px;
+  border-radius: 12px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-top: 3px solid var(--border);
+  min-width: 0;
+}
+.topoHop[data-hop="device"] {
+  border-top-color: #6366f1;
+}
+.topoHop[data-hop="transit"] {
+  border-top-color: #2563eb;
+}
+.topoHop[data-hop="exit"] {
+  border-top-color: #10b981;
+}
+.topoHop[data-hop="exit"][data-alert="true"] {
+  border-top-color: #ef4444;
+}
+.topoHop[data-hop="policy"] {
+  border-top-color: #0d9488;
+}
+.topoHopTag {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+}
+.topoHopTag em {
+  margin-left: auto;
+  font-style: normal;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 9999px;
+  background: var(--muted);
+  color: var(--foreground);
+}
+.topoHopMain {
+  font-size: 14px;
+  font-weight: 680;
+  color: var(--foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.topoHopSub {
+  display: grid;
+  gap: 2px;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+.topoHopSub span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.topoLink {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  color: var(--muted-foreground);
+  padding: 0 2px;
+}
+.topoLinkMetric {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 650;
+  color: var(--sr-accent);
+  white-space: nowrap;
+}
+.topoLink i {
+  width: 18px;
+  height: 1.5px;
+  background: color-mix(in srgb, var(--primary) 45%, var(--border));
+  border-radius: 2px;
+}
+.topoAltRow {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin-top: auto;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+}
+.topoAltRow small {
+  font-size: 10.5px;
+  color: var(--muted-foreground);
+}
+.topoAltPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 9999px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--muted) 45%, var(--card));
+  color: var(--foreground);
+  font-size: 11px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease;
+}
+.topoAltPill:hover:not(:disabled) {
+  border-color: var(--primary);
+  color: var(--sr-accent);
+}
+.topoAltPill em {
+  font-style: normal;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--sr-teal);
+}
+.topoRuleSplit {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.topoRuleSplit span {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 7px;
+}
+.topoRuleSplit span[data-tone="proxy"] {
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+.topoRuleSplit span[data-tone="direct"] {
+  background: #ecfdf5;
+  color: #047857;
+}
+.topoRuleSplit span[data-tone="reject"] {
+  background: #fef2f2;
+  color: #dc2626;
+}
+.topoRulePreview {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.topoRulePreview span {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--muted);
+  color: var(--foreground);
+  max-width: 118px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.topoRoutingLink {
+  margin-top: auto;
+  padding-top: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--sr-accent);
+  text-decoration: none;
+}
+.topoRoutingLink:hover {
+  text-decoration: underline;
+}
+.topoTrail {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 11px;
+  border-radius: 9px;
+  background: var(--card);
+  border: 1px dashed var(--border);
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+.topoTrail strong {
+  color: var(--foreground);
+}
+@media (max-width: 1100px) {
+  .topoChain {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .topoLink {
+    display: none;
+  }
+}
+@media (max-width: 680px) {
+  .topoChain {
+    grid-template-columns: 1fr;
+  }
 }
 .fleetTop {
   display: flex;
@@ -1302,15 +1708,15 @@
 .fleetCardTop {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   min-width: 0;
+  flex-wrap: wrap;
 }
 .fleetCardTop strong {
   font-size: 13px;
   font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 .fleetDot {
   width: 7px;
@@ -1334,12 +1740,15 @@
   background: var(--card);
   border: 1px solid var(--border);
   color: var(--muted-foreground);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .fleetIdCode {
   margin-left: auto;
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--muted-foreground);
+  white-space: nowrap;
 }
 .fleetCardMeta {
   display: flex;
@@ -1369,6 +1778,44 @@
 .fleetProtectedTag {
   font-size: 11px;
   color: var(--muted-foreground);
+}
+.fleetAliasBtn {
+  margin-right: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  font-weight: 550;
+  color: var(--muted-foreground);
+  padding: 2px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease;
+}
+.fleetAliasBtn:hover {
+  border-color: var(--primary);
+  color: var(--sr-accent);
+}
+.fleetAliasForm {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1;
+  min-width: 0;
+}
+.fleetAliasForm input {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--primary);
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 12px;
+  outline: none;
 }
 .fleetRevokeBtn {
   font-size: 11.5px;
@@ -2903,3 +3350,15 @@
 .pathTable th:first-child {text-align:left}
 .pathTable th i {display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:9px}
 .pathGrid strong {display:block;overflow-wrap:anywhere}
+.visitHistory {
+  min-width: 0;
+  overflow: auto;
+  max-height: 320px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.visitHistory summary { cursor: pointer; padding: 6px 0; }
+.visitHistory table { width: 100%; text-align: left; white-space: nowrap; }
+.visitHistory :is(th, td) { padding: 8px 12px 8px 0; border-top: 1px solid var(--border); }
+.visitHistory th { color: var(--muted-foreground); font-weight: 500; }

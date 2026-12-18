@@ -51,9 +51,14 @@ DEFAULT_USER_CONFIG = {
 }
 
 
+import alert_store
+DATABASE = STATE_DIR / "notifications.sqlite"
 from cryptography.fernet import Fernet, InvalidToken
 
+# Use a provisioned key when present. ProtectSystem=strict makes /etc read-only.
 KEY_FILE = Path("/etc/smartrealm-notifier.key")
+if not KEY_FILE.exists():
+    KEY_FILE = STATE_DIR / "notifier.key"
 ENC_PREFIX = "enc:v1:"
 _fernet_cache = None
 
@@ -62,9 +67,11 @@ def _get_fernet():
     if _fernet_cache is not None:
         return _fernet_cache
     if not KEY_FILE.exists():
+        if (DATABASE.exists() and DATABASE.stat().st_size) or (STATE_FILE.exists() and ENC_PREFIX in STATE_FILE.read_text()):
+            raise RuntimeError("已存在加密告警配置，请先恢复原密钥")
         key = Fernet.generate_key()
-        KEY_FILE.write_bytes(key)
-        os.chmod(KEY_FILE, 0o600)
+        with os.fdopen(os.open(KEY_FILE, os.O_CREAT|os.O_EXCL|os.O_WRONLY, 0o600), 'wb') as dest:
+            dest.write(key)
     else:
         key = KEY_FILE.read_bytes().strip()
     _fernet_cache = Fernet(key)
@@ -84,8 +91,8 @@ def _dec_secret(val):
         return val
     try:
         return _get_fernet().decrypt(val[len(ENC_PREFIX):].encode("ascii")).decode("utf-8")
-    except (InvalidToken, Exception):
-        return ""
+    except (InvalidToken, OSError, ValueError) as exc:
+        raise RuntimeError("无法解密告警配置，请恢复原密钥") from exc
 
 def _transform_state_secrets(state, fn):
     import copy
@@ -114,47 +121,52 @@ def fmt_cn(ts=None):
     return dt.strftime('%Y-%m-%d %H:%M:%S UTC+8')
 
 
-def load_state():
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
+def load_legacy():
     if STATE_FILE.exists():
-        try:
-            raw = json.loads(STATE_FILE.read_text(encoding='utf-8'))
-            users = raw.get('users')
-            if not isinstance(users, dict):
-                # Migrate v1 single-admin config seamlessly
-                users = {}
-                old_cfg = raw.get('config')
-                if isinstance(old_cfg, dict):
-                    migrated = dict(DEFAULT_USER_CONFIG)
-                    for k in DEFAULT_USER_CONFIG:
-                        if k in old_cfg:
-                            migrated[k] = old_cfg[k]
-                    if migrated.get('channel') == 'wecom_app':
-                        migrated['channel'] = 'wxpusher'
-                    users['__legacy_admin__'] = {
-                        'config': migrated,
-                        'isAdmin': True,
-                        'fids': [],
-                        'sent': raw.get('sent') or {},
-                        'active': raw.get('active') or [],
-                        'logs': (raw.get('logs') or [])[:15],
-                    }
-            return _transform_state_secrets({
-                'users': users,
-                'sharedWxPusherToken': str(raw.get('sharedWxPusherToken') or ''),
-            }, _dec_secret)
-        except Exception:
-            pass
+        raw = json.loads(STATE_FILE.read_text(encoding='utf-8'))
+        users = raw.get('users')
+        if not isinstance(users, dict):
+            # Migrate v1 single-admin config seamlessly
+            if 'users' in raw or not isinstance(raw.get('config'), dict):
+                raise ValueError('无效的旧告警配置')
+            users = {}
+            old_cfg = raw.get('config')
+            if isinstance(old_cfg, dict):
+                migrated = dict(DEFAULT_USER_CONFIG)
+                for k in DEFAULT_USER_CONFIG:
+                    if k in old_cfg:
+                        migrated[k] = old_cfg[k]
+                if migrated.get('channel') == 'wecom_app':
+                    migrated['channel'] = 'wxpusher'
+                users['__legacy_admin__'] = {
+                    'config': migrated,
+                    'isAdmin': True,
+                    'fids': [],
+                    'sent': raw.get('sent') or {},
+                    'active': raw.get('active') or [],
+                    'logs': (raw.get('logs') or []),
+                }
+        return _transform_state_secrets({
+            'users': users,
+            'sharedWxPusherToken': str(raw.get('sharedWxPusherToken') or ''),
+        }, _dec_secret)
     return {'users': {}, 'sharedWxPusherToken': ''}
 
 
-def save_state(state):
+def load_state():
     STATE_DIR.mkdir(parents=True, exist_ok=True)
-    encrypted = _transform_state_secrets(state, _enc_secret)
-    tmp = STATE_FILE.with_suffix('.tmp')
-    tmp.write_text(json.dumps(encrypted, ensure_ascii=False, indent=2), encoding='utf-8')
-    os.chmod(tmp, 0o600)
-    tmp.replace(STATE_FILE)
+    def migrate():
+        original = load_legacy()
+        _get_fernet()
+        encrypted = _transform_state_secrets(original, _enc_secret)
+        if _transform_state_secrets(encrypted, _dec_secret) != original:
+            raise ValueError('告警迁移解密比对失败')
+        return encrypted
+    return _transform_state_secrets(alert_store.load(DATABASE, migrate), _dec_secret)
+
+
+def save_state(state, event=None, adopted=None):
+    alert_store.save(DATABASE, _transform_state_secrets(state, _enc_secret), event, adopted)
 
 
 STATE = load_state()
@@ -167,6 +179,7 @@ def ensure_user(username, is_admin=False, fids=None):
         # Adopt migrated legacy admin config on first admin access
         if is_admin and '__legacy_admin__' in users:
             users[username] = users.pop('__legacy_admin__')
+            save_state(STATE, adopted=username)
         else:
             users[username] = {
                 'config': dict(DEFAULT_USER_CONFIG),
@@ -384,8 +397,8 @@ def append_user_log(username, channel, kind, title, ok, detail):
     with lock:
         entry = STATE['users'].get(username)
         if entry is not None:
+            save_state(STATE, event=(username, rec))
             entry['logs'] = [rec] + (entry.get('logs') or [])[:19]
-            save_state(STATE)
     return rec
 
 
@@ -641,6 +654,7 @@ def handle_rpc(req):
                 os_name=req.get('os') or '',
                 arch=req.get('arch') or '',
                 label=req.get('label') or '',
+                model=req.get('model') or '',
             )
             return {'ok': True, 'data': data}
         except PermissionError as e:

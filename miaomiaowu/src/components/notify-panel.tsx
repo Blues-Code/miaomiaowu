@@ -193,6 +193,7 @@ export function NotifyPanel({
         { timeout: 15000 }
       )
       if (!res.data?.ok) throw new Error(res.data?.detail || '保存失败')
+      setTestResult(null)
       toast.success('个人微信推送配置已保存')
       setForm((prev) => ({
         ...prev,

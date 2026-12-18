@@ -6,6 +6,7 @@ import base64,ipaddress,threading
 import sys
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import operations as ops
+import agent_releases
 from functools import lru_cache
 cert_info=lru_cache(maxsize=1)(ops.certificate)
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
@@ -137,7 +138,8 @@ def access_info(ident,message,source):
             hit=db.execute('SELECT stop,region,isp FROM geo WHERE start<=? ORDER BY start DESC LIMIT 1',(int(ip),)).fetchone()
             if hit and hit[0]>=int(ip):region,isp=hit[1:]
     except sqlite3.Error:pass
-    links[ident]=dict(computer=name,source=str(ip),region=region,isp=isp,seen=now(),signed=message['time'])
+    model_s=message.get('model')
+    links[ident]=dict(computer=name,source=str(ip),region=region,isp=isp,seen=now(),signed=message['time'],**({'model':model_s.strip()[:64]} if isinstance(model_s,str) and model_s.strip() else {}))
     return b'{}'
 
 path_runs={}
@@ -444,12 +446,34 @@ def visible(data,profile,files):
     with guard:
         for ident,entry in registry.items():
             fid=entry['fid']
+            if fid not in clients:
+                continue
             row=reports.get(ident)
-            if fid in clients and row and time.time()-row['received']<900:
+            if row:
                 device=display(ident,row,True)
+                device['offline']=(time.time()-row['received'])>130
+            else:
+                # Device has not reported since service restart; still expose historical dispatch/timeline!
                 with ops.session(SCORES) as db:
-                    device.update(ops.settings(db,alias_key(profile['username'],ident),{}))
-                clients[fid].setdefault('devices',[]).append(device)
+                    disp=ops.view(db,ident,now())
+                if not disp.get('events') and not entry.get('label') and entry.get('source')!='static':
+                    continue
+                last_node=''
+                last_ip=''
+                last_delay=0
+                last_time=0
+                for ev in disp.get('events') or []:
+                    if not last_time and ev.get('time'): last_time=int(ev['time'])
+                    if not last_node and ev.get('node'): last_node=str(ev['node'])
+                    if not last_ip and ev.get('ip'): last_ip=str(ev['ip'])
+                    if not last_delay and ev.get('delay'): last_delay=int(ev['delay'])
+                    if last_time and last_node and last_ip and last_delay: break
+                device=dict(device=ident[:8],received=last_time,ip=last_ip,node=last_node,delay=last_delay,offline=True,dispatch=disp)
+            for mk in ('label','hostname','model','os','arch'):
+                if entry.get(mk):device[mk]=entry[mk]
+            with ops.session(SCORES) as db:
+                device.update(ops.settings(db,alias_key(profile['username'],ident),{}))
+            clients[fid].setdefault('devices',[]).append(device)
     for fid in list(clients.keys()):
         if fid in PILOT.values() or profile.get('is_admin') is True:
             try:
@@ -514,6 +538,7 @@ class Handler(BaseHTTPRequestHandler):
                 size=int(self.headers.get('Content-Length','0'))
                 if not 0<size<=2048:return self.send_error(400)
                 req=json.loads(self.rfile.read(size))
+                install=agent_releases.state()['settings']
                 res=notify_rpc({
                     'op':'device_enroll',
                     'token':req.get('token'),
@@ -522,7 +547,10 @@ class Handler(BaseHTTPRequestHandler):
                     'os':req.get('os') or '',
                     'arch':req.get('arch') or '',
                     'label':req.get('label') or '',
+                    'model':req.get('model') or '',
                 },timeout=5)
+                if res.get('ok'):
+                    res['data']['install']=install
                 code=200 if res.get('ok') else int(res.get('status') or 400)
                 body=json.dumps(res,ensure_ascii=False).encode('utf-8')
                 self.send_response(code)
@@ -543,6 +571,24 @@ class Handler(BaseHTTPRequestHandler):
             if not 0<size<20000:return self.send_error(400)
             req=json.loads(self.rfile.read(size))
             cmd=req.get('action')
+            if cmd in ('agent_list','agent_settings','agent_publish','agent_rollback'):
+                try:
+                    data=agent_releases.manage(profile,req)
+                    body=json.dumps(data).encode()
+                    self.send_response(200)
+                except ValueError as exc:
+                    body=json.dumps({'detail':str(exc)}).encode()
+                    self.send_response(409)
+                except PermissionError:raise
+                except OSError:
+                    body=json.dumps({'detail':'版本仓库不可用，请检查发布目录'}).encode()
+                    self.send_response(503)
+                self.send_header('Content-Type','application/json')
+                self.send_header('Cache-Control','private, no-store')
+                self.send_header('Content-Length',str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if cmd=='business':
                 files=authorized('subscriptions',token)['subscriptions']
                 if not allowed_files(files):raise PermissionError()
@@ -654,9 +700,7 @@ class Handler(BaseHTTPRequestHandler):
                         fname=fid_names.get(str(fid_k),f'订阅 #{fid_k}')
                         for drow in cval.get('devices') or []:
                             who=f"{fname} · {drow.get('displayName') or '设备'}"
-                            if result['time']-int(drow.get('received') or 0)>130:
-                                dev_alerts.setdefault(str(fid_k),[]).append(f'{who} · 设备上报超时')
-                            elif drow.get('ip') and drow.get('ip')!=ops.TARGET:
+                            if result['time']-int(drow.get('received') or 0)<=130 and drow.get('ip') and drow.get('ip')!=ops.TARGET:
                                 dev_alerts.setdefault(str(fid_k),[]).append(f"{who} · 出口漂移 {drow.get('ip')}")
                             broken=sum(1 for sc in (drow.get('scores') or {}).values() if sc.get('until'))
                             if broken:

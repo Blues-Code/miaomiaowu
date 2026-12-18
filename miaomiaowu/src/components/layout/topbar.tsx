@@ -25,7 +25,9 @@ import { UserMenu } from './user-menu'
 export function Topbar() {
   const { auth } = useAuthStore()
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+  const barRef = useRef<HTMLDivElement>(null)
   const navRef = useRef<HTMLElement>(null)
+  const rightRef = useRef<HTMLDivElement>(null)
   const [iconOnlyCount, setIconOnlyCount] = useState(0)
   const [hideLogoText, setHideLogoText] = useState(false)
 
@@ -56,44 +58,37 @@ export function Topbar() {
   const mobileAdminLinks = applyNavMenuConfig(adminNavLinks, navMenu)
   const totalLinks = allNavLinks.length
 
-  // 计算需要隐藏文字的按钮数量（从后往前）
+  // 按顶栏容器实际宽度（受 max-w-[1480px] 限制）+ 右侧控件真实宽度计算折叠数量，彻底防止宽屏/中屏重叠
   const calculateIconOnlyCount = useCallback(() => {
-    if (!navRef.current) return
+    const barWidth =
+      barRef.current?.clientWidth || Math.min(window.innerWidth, 1480)
+    const rightWidth = rightRef.current?.offsetWidth || 250
+    // 容器左右 padding(48) + Logo 图标(32) + Logo/Nav 间距(20) + 左右区安全间距(36)
+    const logoTextWidth = 112
+    const baseReservedSpace = rightWidth + 136
 
-    // 直接获取窗口宽度
-    const windowWidth = window.innerWidth
-    // 预留空间：logo图片约60px，右侧按钮区约200px，左右padding约48px，间距约24px
-    const logoTextWidth = 116 // "SmartRealm" 文字宽度
-    const baseReservedSpace = 340 // 不含logo文字的预留空间
+    // 每个带文字按钮约 100px（4字+图标+padding），纯图标按钮 34px，gap 4px
+    const fullButtonWidth = 100
+    const iconButtonWidth = 34
+    const gap = 4
 
-    // 每个带文字按钮约104px（4字+图标+padding），纯图标按钮约38px，gap约6px
-    const fullButtonWidth = 104
-    const iconButtonWidth = 38
-    const gap = 6
-
-    // 计算全部显示文字需要的宽度
     const fullWidth = totalLinks * (fullButtonWidth + gap) - gap
-    const availableWithLogoText =
-      windowWidth - baseReservedSpace - logoTextWidth
+    const availableWithLogoText = barWidth - baseReservedSpace - logoTextWidth
 
     if (fullWidth <= availableWithLogoText) {
-      // 空间够，全部显示
       setIconOnlyCount(0)
       setHideLogoText(false)
       return
     }
 
-    // 空间不够，先隐藏"妙妙屋"文字
     setHideLogoText(true)
-    const availableWithoutLogoText = windowWidth - baseReservedSpace
+    const availableWithoutLogoText = barWidth - baseReservedSpace
 
     if (fullWidth <= availableWithoutLogoText) {
-      // 隐藏logo文字后空间够了
       setIconOnlyCount(0)
       return
     }
 
-    // 还不够，需要隐藏部分按钮文字
     const savedPerButton = fullButtonWidth - iconButtonWidth
     const overflowWidth = fullWidth - availableWithoutLogoText
     const needed = Math.ceil(overflowWidth / savedPerButton)
@@ -107,9 +102,8 @@ export function Topbar() {
       calculateIconOnlyCount()
     })
 
-    if (navRef.current?.parentElement?.parentElement) {
-      resizeObserver.observe(navRef.current.parentElement.parentElement)
-    }
+    if (barRef.current) resizeObserver.observe(barRef.current)
+    if (rightRef.current) resizeObserver.observe(rightRef.current)
 
     window.addEventListener('resize', calculateIconOnlyCount)
 
@@ -121,8 +115,11 @@ export function Topbar() {
 
   return (
     <header className='bg-background/85 supports-[backdrop-filter]:bg-background/72 border-border fixed top-0 right-0 left-0 z-50 border-b backdrop-blur-md'>
-      <div className='mx-auto flex h-15 max-w-[1480px] items-center justify-between overflow-hidden px-4 sm:px-6'>
-        <div className='flex min-w-0 items-center gap-3 sm:gap-5'>
+      <div
+        ref={barRef}
+        className='mx-auto flex h-15 max-w-[1480px] items-center justify-between gap-3 overflow-hidden px-4 sm:px-6'
+      >
+        <div className='flex min-w-0 flex-1 items-center gap-3 overflow-hidden sm:gap-5'>
           <Link
             to='/'
             className='hover:opacity-90 flex shrink-0 items-center gap-2.5 text-base font-semibold tracking-tight transition outline-none focus:outline-none'
@@ -232,7 +229,10 @@ export function Topbar() {
           )}
         </div>
 
-        <div className='flex items-center gap-2 pl-2 sm:gap-2.5 sm:pl-0'>
+        <div
+          ref={rightRef}
+          className='flex shrink-0 items-center gap-2 pl-2 sm:gap-2.5 sm:pl-0'
+        >
           <button
             type='button'
             onClick={openCommandPalette}

@@ -16,7 +16,6 @@ import (
 	"time"
 )
 
-const routeSuffix = " → SmartRealm"
 const latencyURL = "https://www.gstatic.com/generate_204"
 
 // Set by the deployment build; a server-provided target must agree with it.
@@ -139,13 +138,13 @@ func (c *AgentConfig) measurePath(ctx context.Context, base, id, target string) 
 	}
 	ctx, cancel := context.WithTimeout(ctx, 82*time.Second)
 	defer cancel()
-	initial, err := readGroup(ctx, base, c.ClashSecret, c.ProxyGroup)
+	initial, err := readGroupState(ctx, base, c.ClashSecret, c.ProxyGroup)
 	if err != nil {
 		return err
 	}
 	check := func() error {
-		current, err := readGroup(ctx, base, c.ClashSecret, c.ProxyGroup)
-		if err != nil || current.Now != initial.Now || current.Fixed != initial.Fixed {
+		current, err := readGroupState(ctx, base, c.ClashSecret, c.ProxyGroup)
+		if err != nil || current.nowRaw != initial.nowRaw || current.fixedClean != initial.fixedClean {
 			return errors.New("route changed during full path")
 		}
 		return nil
@@ -179,7 +178,7 @@ func (c *AgentConfig) measurePath(ctx context.Context, base, id, target string) 
 	if err := verify(); err != nil {
 		return err
 	}
-	_, code, err := c.signedPost(ctx, map[string]any{"kind": "pathFinish", "id": id, "times": times, "ip": target, "node": strings.TrimSuffix(initial.Now, routeSuffix)}, 10*time.Second)
+	_, code, err := c.signedPost(ctx, map[string]any{"kind": "pathFinish", "id": id, "times": times, "ip": target, "node": strings.TrimSuffix(initial.nowRaw, routeSuffix)}, 10*time.Second)
 	if err != nil || code != 200 {
 		return fmt.Errorf("path finish failed (HTTP %d): %v", code, err)
 	}

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
   AlertTriangle,
+  AppWindow,
   ArrowDown,
   ArrowRight,
   ArrowUp,
@@ -12,16 +13,20 @@ import {
   ChevronRight,
   Code2,
   Copy,
+  CornerDownLeft,
   Download,
+  Globe,
   Globe2,
   Layers,
   ListOrdered,
   LockKeyhole,
+  Network,
   Plus,
   RotateCcw,
   Route,
   Save,
   Search,
+  ShieldBan,
   ShieldCheck,
   Sparkles,
   Trash2,
@@ -48,6 +53,8 @@ import {
   canonicalRuleKey,
   countDuplicateStats,
   dedupeRules,
+  detectSingleSmartRule,
+  parseSmartBatchInput,
   parseYamlToRules,
   rulesToYaml,
   sortRulesByKind,
@@ -58,7 +65,7 @@ import s from './routing-workbench.module.css'
 type Scope = 'personal' | 'global'
 type SetData = Record<Scope, { revision: number; rules: Rule[] }>
 type ActionFilter = 'all' | Rule['action'] | 'disabled' | 'shadow'
-type ViewMode = 'grouped' | 'order' | 'yaml'
+type ViewMode = 'canvas' | 'order' | 'yaml'
 
 const endpoint = '/api/user/routing'
 
@@ -114,6 +121,40 @@ function placeholderFor(kind: Rule['kind']) {
   }
 }
 
+function kindIcon(kind: Rule['kind']) {
+  switch (kind) {
+    case 'PROCESS-PATH':
+      return <AppWindow size={14} />
+    case 'IP-CIDR':
+      return <Network size={14} />
+    case 'UDP-PORT':
+      return <ShieldBan size={14} />
+    case 'GEOIP':
+    case 'GEOSITE':
+      return <Globe2 size={14} />
+    default:
+      return <Globe size={14} />
+  }
+}
+
+function prettyTokenLabel(r: Rule): string {
+  if (!r.value.trim()) return '(未填写目标)'
+  if (r.kind === 'UDP-PORT') return 'UDP 443 · QUIC'
+  if (r.kind === 'PROCESS-PATH') {
+    const appMatch = /\/([^/]+)\.app\//i.exec(r.value)
+    if (appMatch) return appMatch[1]
+    const segs = r.value.split(/[/\\]/).filter(Boolean)
+    return segs[segs.length - 1] || r.value
+  }
+  return r.value
+}
+
+function nextActionCycle(cur: Rule['action']): Rule['action'] {
+  if (cur === 'DIRECT') return 'SmartRealm'
+  if (cur === 'SmartRealm') return 'REJECT'
+  return 'DIRECT'
+}
+
 function findShadowReason(
   r: Rule,
   index: number,
@@ -157,7 +198,7 @@ export function RoutingWorkbench({
   admin: boolean
 }) {
   const [scope, setScope] = useState<Scope>('personal')
-  const [viewMode, setViewMode] = useState<ViewMode>('grouped')
+  const [viewMode, setViewMode] = useState<ViewMode>('canvas')
   const [draft, setDraft] = useState<Rule[] | null>(null)
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
@@ -167,6 +208,9 @@ export function RoutingWorkbench({
   const [kindFilter, setKindFilter] = useState<string>('all')
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
+  const [editingIdx, setEditingIdx] = useState<number | null>(null)
+  const [omniText, setOmniText] = useState('')
+  const [omniAction, setOmniAction] = useState<Rule['action']>('DIRECT')
   const [yamlText, setYamlText] = useState('')
   const [yamlDirty, setYamlDirty] = useState(false)
   const [copiedYaml, setCopiedYaml] = useState(false)
@@ -187,17 +231,34 @@ export function RoutingWorkbench({
   const isFiltered =
     query.trim() !== '' || actionFilter !== 'all' || kindFilter !== 'all'
 
-  // Keep YAML text synced whenever rules/scope change (unless user is mid-typing in YAML editor)
   useEffect(() => {
     if (!yamlDirty) {
       setYamlText(rulesToYaml(rules, scope, username))
     }
   }, [rules, scope, username, yamlDirty])
 
+  useEffect(() => {
+    if (editingIdx !== null && editingIdx >= rules.length) {
+      setEditingIdx(null)
+    }
+  }, [editingIdx, rules.length])
+
   const yamlParsed = useMemo(() => {
     if (viewMode !== 'yaml') return null
     return parseYamlToRules(yamlText)
   }, [viewMode, yamlText])
+
+  const omniPreview = useMemo(() => {
+    const t = omniText.trim()
+    if (!t) return null
+    const batch = parseSmartBatchInput(t, omniAction)
+    if (batch.length > 1) {
+      return { count: batch.length, kindLabel: `批量识别 ${batch.length} 条` }
+    }
+    const single = detectSingleSmartRule(t, omniAction)
+    if (!single) return null
+    return { count: 1, kindLabel: kinds[single.kind] }
+  }, [omniText, omniAction])
 
   const discard = () =>
     (!dirty && !yamlDirty) || window.confirm('放弃当前未保存的路由修改？')
@@ -219,6 +280,7 @@ export function RoutingWorkbench({
     const next = rules.slice()
     next.splice(to, 0, ...next.splice(from, 1))
     change(next)
+    if (editingIdx === from) setEditingIdx(to)
   }
 
   function duplicate(index: number) {
@@ -229,6 +291,7 @@ export function RoutingWorkbench({
     const next = rules.slice()
     next.splice(index + 1, 0, { ...rules[index] })
     change(next)
+    setEditingIdx(index + 1)
     toast.success(`已复制第 #${String(index + 1).padStart(2, '0')} 条规则`)
   }
 
@@ -252,25 +315,53 @@ export function RoutingWorkbench({
         toast.info(
           `该规则已存在于第 #${String(existsIdx + 1).padStart(2, '0')} 条，已自动防重`
         )
+        setEditingIdx(existsIdx)
         return
       }
     }
-    // Expand the target group so user immediately sees the new row
     setCollapsed((prev) => {
       if (!prev.has(item.kind)) return prev
       const next = new Set(prev)
       next.delete(item.kind)
       return next
     })
-    if (atTop) {
-      change([item, ...rules])
-    } else {
-      change([...rules, item])
-    }
+    const nextList = atTop ? [item, ...rules] : [...rules, item]
+    change(nextList)
+    setEditingIdx(atTop ? 0 : nextList.length - 1)
     setActionFilter('all')
     setKindFilter('all')
     setQuery('')
-    if (viewMode === 'yaml') setViewMode('grouped')
+    if (viewMode === 'yaml') setViewMode('canvas')
+  }
+
+  function handleOmniSubmit(e?: React.FormEvent) {
+    e?.preventDefault()
+    if (!editable || !omniText.trim()) return
+    const incoming = parseSmartBatchInput(omniText, omniAction)
+    if (!incoming.length) {
+      toast.error('未识别到有效规则，请输入域名、IP/CIDR、应用路径或 geosite:cn')
+      return
+    }
+    const merged = dedupeRules([...rules, ...incoming])
+    if (merged.rules.length > 256) {
+      toast.error('合并后超过 256 条上限，请先精简')
+      return
+    }
+    const added = merged.rules.length - rules.length
+    const rem = merged.removedExact + merged.removedShadow
+    if (added === 0) {
+      toast.info('输入的规则已全部存在，已自动去重')
+      setOmniText('')
+      return
+    }
+    change(merged.rules)
+    setOmniText('')
+    if (added === 1) {
+      setEditingIdx(merged.rules.length - 1)
+    }
+    toast.success(
+      `已智能加入 ${added} 条规则${rem ? `（自动去重 ${rem} 条）` : ''}`
+    )
   }
 
   function handleDedupeNow() {
@@ -281,6 +372,7 @@ export function RoutingWorkbench({
       return
     }
     change(res.rules)
+    setEditingIdx(null)
     toast.success(
       `已自动去重 ${removed} 条（重复 ${res.removedExact} 条${res.removedShadow ? `，同动作冗余 ${res.removedShadow} 条` : ''}）`
     )
@@ -290,6 +382,7 @@ export function RoutingWorkbench({
     const sorted = sortRulesByKind(rules)
     const { rules: clean, removedExact, removedShadow } = dedupeRules(sorted)
     change(clean)
+    setEditingIdx(null)
     const rem = removedExact + removedShadow
     toast.success(
       `已按匹配类型归拢排序${rem ? `并自动去重 ${rem} 条` : ''}（请核对优先级后保存）`
@@ -312,7 +405,8 @@ export function RoutingWorkbench({
   }
 
   async function handleCopyYaml() {
-    const content = viewMode === 'yaml' ? yamlText : rulesToYaml(rules, scope, username)
+    const content =
+      viewMode === 'yaml' ? yamlText : rulesToYaml(rules, scope, username)
     try {
       await navigator.clipboard.writeText(content)
       setCopiedYaml(true)
@@ -324,7 +418,8 @@ export function RoutingWorkbench({
   }
 
   function exportYamlFile() {
-    const content = viewMode === 'yaml' ? yamlText : rulesToYaml(rules, scope, username)
+    const content =
+      viewMode === 'yaml' ? yamlText : rulesToYaml(rules, scope, username)
     const blob = new Blob([content], { type: 'text/yaml;charset=utf-8' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
@@ -403,7 +498,7 @@ export function RoutingWorkbench({
     })
   }, [annotated, query, actionFilter, kindFilter])
 
-  const groupedSections = useMemo(() => {
+  const swimlanes = useMemo(() => {
     const buckets = new Map<Rule['kind'], typeof visibleItems>()
     for (const item of visibleItems) {
       const list = buckets.get(item.rule.kind) ?? []
@@ -468,11 +563,12 @@ export function RoutingWorkbench({
   async function save() {
     if (!data || saving || !editable) return
     let payloadRules = rules
-    // If user edited YAML directly and clicked Save without clicking Apply first, parse & auto-dedupe cleanly!
     if (yamlDirty) {
       const parsed = parseYamlToRules(yamlText)
       if (parsed.errors.length > 0) {
-        toast.error(`YAML 存在 ${parsed.errors.length} 处语法错误，请修正后再保存`)
+        toast.error(
+          `YAML 存在 ${parsed.errors.length} 处语法错误，请修正后再保存`
+        )
         return
       }
       payloadRules = parsed.rules
@@ -482,7 +578,6 @@ export function RoutingWorkbench({
       setConfirmGlobal(true)
       return
     }
-    // Always auto-dedupe before persisting to server
     const { rules: cleanRules, removedExact, removedShadow } =
       dedupeRules(payloadRules)
     const autoRemoved = removedExact + removedShadow
@@ -495,6 +590,7 @@ export function RoutingWorkbench({
         rules: cleanRules,
       })
       change(null)
+      setEditingIdx(null)
       await refetch()
       toast.success(
         `已保存 ${current[scope].rules.filter((r) => r.enabled).length} 条启用规则${autoRemoved ? `（自动去重 ${autoRemoved} 条）` : ''}，请在客户端更新原订阅生效`
@@ -513,7 +609,13 @@ export function RoutingWorkbench({
   const allVisibleSelected =
     visibleItems.length > 0 && visibleItems.every((x) => selected.has(x.index))
 
-  const renderRuleRow = ({
+  // Proportional SVG flow stroke widths
+  const safeTotal = Math.max(stats.total, 1)
+  const wProxy = Math.max(2.2, Math.min(7, 2 + (stats.smartrealm / safeTotal) * 6))
+  const wDirect = Math.max(2.2, Math.min(7, 2 + (stats.direct / safeTotal) * 6))
+  const wReject = Math.max(2, Math.min(6, 1.8 + (stats.reject / safeTotal) * 5))
+
+  const renderOrderRow = ({
     rule: r,
     index: i,
     shadow,
@@ -724,9 +826,9 @@ export function RoutingWorkbench({
               <Route size={19} />
             </span>
             <div>
-              <h1>路由策略工作台</h1>
+              <h1>路由策略画布</h1>
               <p>
-                SmartRealm Mihomo 分流引擎 · 支持按类型分组、YAML 双向编辑与自动去重 · 未匹配走自动择优固定出口
+                告别繁琐表单 · 点击胶囊色点瞬切流向 · 支持批量粘贴智能识别、YAML 源码直编与全链路自动去重
               </p>
             </div>
           </div>
@@ -746,6 +848,7 @@ export function RoutingWorkbench({
                   onClick={() => {
                     if (k !== scope && discard()) {
                       change(null)
+                      setEditingIdx(null)
                       setScope(k)
                       setActionFilter('all')
                       setKindFilter('all')
@@ -824,137 +927,167 @@ export function RoutingWorkbench({
             <Download size={14} />
             导出 YAML
           </Button>
-          {editable && (
-            <Button
-              size='sm'
-              disabled={saving || isFetching || rules.length >= 256}
-              onClick={() => addRule(undefined, true)}
-            >
-              <Plus size={15} />
-              新增规则
-            </Button>
-          )}
         </div>
       </header>
 
-      {/* KPI Strip */}
-      <section className={s.kpiGrid}>
+      {/* Visual SVG Traffic Flow Pipeline (Replaces Traditional 4 KPI Cards!) */}
+      <section className={s.flowPipeline} aria-label='流量分流管线'>
         <button
           type='button'
-          className={s.kpiCard}
+          className={s.flowSource}
           data-active={actionFilter === 'all' ? 'true' : 'false'}
           onClick={() => {
             setActionFilter('all')
-            if (viewMode === 'yaml') setViewMode('grouped')
+            if (viewMode === 'yaml') setViewMode('canvas')
           }}
         >
-          <span className={s.kpiLabel}>全部规则</span>
-          <strong className={s.kpiValue}>
-            {stats.total} <small>/ 256</small>
-          </strong>
-          <span className={s.kpiSub}>
-            已启用 {stats.enabled} · 已停用 {stats.disabled}
-          </span>
+          <span className={s.flowPulse} />
+          <div className={s.flowSourceMeta}>
+            <small>入站分流引擎</small>
+            <strong>
+              {stats.total} <span>/ 256 条策略</span>
+            </strong>
+            <em>
+              {stats.enabled} 生效 · 版本 r{data?.[scope].revision ?? 0}
+              {dupStats.total > 0 ? ` · ${dupStats.total} 重复` : ' · 零冲突'}
+            </em>
+          </div>
         </button>
 
-        <button
-          type='button'
-          className={s.kpiCard}
-          data-tone='proxy'
-          data-active={actionFilter === 'SmartRealm' ? 'true' : 'false'}
-          onClick={() => {
-            setActionFilter((v) => (v === 'SmartRealm' ? 'all' : 'SmartRealm'))
-            if (viewMode === 'yaml') setViewMode('grouped')
-          }}
+        {/* Smooth SVG Bezier Flow Curves */}
+        <svg
+          className={s.flowSvg}
+          viewBox='0 0 220 156'
+          preserveAspectRatio='none'
+          aria-hidden='true'
         >
-          <span className={s.kpiLabel}>
-            <i className={s.dotProxy} />
-            固定出口 (SmartRealm)
-          </span>
-          <strong className={s.kpiValue}>{stats.smartrealm}</strong>
-          <span className={s.kpiSub}>经自动择优线路走固定出口 IP</span>
-        </button>
+          {/* Proxy Blue Curve */}
+          <path
+            d='M 0 78 C 85 78, 120 26, 220 26'
+            fill='none'
+            stroke='#2563eb'
+            strokeWidth={wProxy}
+            strokeOpacity={
+              actionFilter === 'all' || actionFilter === 'SmartRealm' ? 0.78 : 0.16
+            }
+            className={s.flowCurve}
+          />
+          {/* Direct Emerald Curve */}
+          <path
+            d='M 0 78 C 85 78, 120 78, 220 78'
+            fill='none'
+            stroke='#10b981'
+            strokeWidth={wDirect}
+            strokeOpacity={
+              actionFilter === 'all' || actionFilter === 'DIRECT' ? 0.85 : 0.16
+            }
+            className={s.flowCurve}
+          />
+          {/* Reject Rose Curve */}
+          <path
+            d='M 0 78 C 85 78, 120 130, 220 130'
+            fill='none'
+            stroke='#ef4444'
+            strokeWidth={wReject}
+            strokeOpacity={
+              actionFilter === 'all' || actionFilter === 'REJECT' ? 0.78 : 0.16
+            }
+            className={s.flowCurve}
+          />
+        </svg>
 
-        <button
-          type='button'
-          className={s.kpiCard}
-          data-tone='direct'
-          data-active={actionFilter === 'DIRECT' ? 'true' : 'false'}
-          onClick={() => {
-            setActionFilter((v) => (v === 'DIRECT' ? 'all' : 'DIRECT'))
-            if (viewMode === 'yaml') setViewMode('grouped')
-          }}
-        >
-          <span className={s.kpiLabel}>
-            <i className={s.dotDirect} />
-            直连放行 (DIRECT)
-          </span>
-          <strong className={s.kpiValue}>{stats.direct}</strong>
-          <span className={s.kpiSub}>本地直连，不经过代理与固定出口</span>
-        </button>
+        {/* 3 Interactive Destination Sinks */}
+        <div className={s.flowSinks}>
+          <button
+            type='button'
+            className={s.sinkNode}
+            data-tone='proxy'
+            data-active={actionFilter === 'SmartRealm' ? 'true' : 'false'}
+            onClick={() => {
+              setActionFilter((v) =>
+                v === 'SmartRealm' ? 'all' : 'SmartRealm'
+              )
+              if (viewMode === 'yaml') setViewMode('canvas')
+            }}
+          >
+            <i className={s.sinkDotProxy} />
+            <div className={s.sinkText}>
+              <strong>SmartRealm 固定出口</strong>
+              <span>自动择优线路 + 兜底所有未匹配流量</span>
+            </div>
+            <b className={s.sinkCount}>{stats.smartrealm}</b>
+          </button>
 
-        <button
-          type='button'
-          className={s.kpiCard}
-          data-tone={
-            stats.shadows > 0 || dupStats.total > 0 ? 'warn' : 'reject'
-          }
-          data-active={
-            actionFilter ===
-            (stats.shadows > 0 || dupStats.total > 0 ? 'shadow' : 'REJECT')
-              ? 'true'
-              : 'false'
-          }
-          onClick={() => {
-            const target: ActionFilter =
-              stats.shadows > 0 || dupStats.total > 0 ? 'shadow' : 'REJECT'
-            setActionFilter((v) => (v === target ? 'all' : target))
-            if (viewMode === 'yaml') setViewMode('grouped')
-          }}
-        >
-          <span className={s.kpiLabel}>
+          <button
+            type='button'
+            className={s.sinkNode}
+            data-tone='direct'
+            data-active={actionFilter === 'DIRECT' ? 'true' : 'false'}
+            onClick={() => {
+              setActionFilter((v) => (v === 'DIRECT' ? 'all' : 'DIRECT'))
+              if (viewMode === 'yaml') setViewMode('canvas')
+            }}
+          >
+            <i className={s.sinkDotDirect} />
+            <div className={s.sinkText}>
+              <strong>本地直连 · DIRECT</strong>
+              <span>国内 / 内网 / 指定客户端应用直接放行</span>
+            </div>
+            <b className={s.sinkCount}>{stats.direct}</b>
+          </button>
+
+          <button
+            type='button'
+            className={s.sinkNode}
+            data-tone={
+              stats.shadows > 0 || dupStats.total > 0 ? 'warn' : 'reject'
+            }
+            data-active={
+              actionFilter === 'REJECT' || actionFilter === 'shadow'
+                ? 'true'
+                : 'false'
+            }
+            onClick={() => {
+              const target: ActionFilter =
+                stats.shadows > 0 || dupStats.total > 0 ? 'shadow' : 'REJECT'
+              setActionFilter((v) => (v === target ? 'all' : target))
+              if (viewMode === 'yaml') setViewMode('canvas')
+            }}
+          >
             <i
               className={
                 stats.shadows > 0 || dupStats.total > 0
-                  ? s.dotWarn
-                  : s.dotReject
+                  ? s.sinkDotWarn
+                  : s.sinkDotReject
               }
             />
-            拦截 / 去重检测
-          </span>
-          <strong className={s.kpiValue}>
-            {stats.reject}
-            {(stats.shadows > 0 || dupStats.total > 0) && (
-              <em className={s.kpiWarnBadge}>
-                {Math.max(stats.shadows, dupStats.total)} 待清理
-              </em>
-            )}
-          </strong>
-          <span className={s.kpiSub}>
-            {dupStats.total > 0
-              ? `发现 ${dupStats.total} 条重复/冗余 · 保存自动去重`
-              : stats.shadows > 0
-                ? '存在优先级遮蔽冲突，点击定位'
-                : '零重复零冲突 · 全部规则有效'}
-          </span>
-        </button>
+            <div className={s.sinkText}>
+              <strong>阻断拦截 · REJECT</strong>
+              <span>
+                {dupStats.total > 0
+                  ? `检测到 ${dupStats.total} 条重复/冗余，点此聚焦`
+                  : 'QUIC / UDP 443 与指定阻断目标'}
+              </span>
+            </div>
+            <b className={s.sinkCount}>{stats.reject}</b>
+          </button>
+        </div>
       </section>
 
-      {/* Main Workbench Card */}
+      {/* Main Workbench Canvas */}
       <section className={s.workbench}>
-        {/* Mode Switcher + Search + Filters */}
+        {/* Top Toolbar: 3-Way View Switcher + Search / YAML Actions */}
         <div className={s.toolbar}>
-          {/* 3-Way View Mode Switcher */}
           <div className={s.viewSwitch} role='tablist' aria-label='视图模式'>
             <button
               type='button'
               role='tab'
-              aria-selected={viewMode === 'grouped'}
-              data-active={viewMode === 'grouped' ? 'true' : 'false'}
-              onClick={() => setViewMode('grouped')}
+              aria-selected={viewMode === 'canvas'}
+              data-active={viewMode === 'canvas' ? 'true' : 'false'}
+              onClick={() => setViewMode('canvas')}
             >
               <Layers size={14} />
-              按类型分组
+              流式画布
             </button>
             <button
               type='button'
@@ -964,7 +1097,7 @@ export function RoutingWorkbench({
               onClick={() => setViewMode('order')}
             >
               <ListOrdered size={14} />
-              顺序视图
+              执行时序
             </button>
             <button
               type='button'
@@ -974,7 +1107,7 @@ export function RoutingWorkbench({
               onClick={() => setViewMode('yaml')}
             >
               <Code2 size={14} />
-              YAML 编辑
+              YAML 源码
             </button>
           </div>
 
@@ -985,7 +1118,7 @@ export function RoutingWorkbench({
                 <input
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder='搜索域名、IP、进程路径或序号（如 #05、google、DBeaver）…'
+                  placeholder='快速定位规则（如 google、DBeaver、10.0、#05）…'
                   aria-label='搜索路由规则'
                 />
                 {query && (
@@ -1000,56 +1133,53 @@ export function RoutingWorkbench({
                 )}
               </div>
 
-              <div className={s.filterPills}>
-                {(
-                  [
-                    ['all', `全部 ${stats.total}`],
-                    ['SmartRealm', `固定出口 ${stats.smartrealm}`],
-                    ['DIRECT', `直连 ${stats.direct}`],
-                    ['REJECT', `拦截 ${stats.reject}`],
-                    ...(stats.disabled > 0
-                      ? ([['disabled', `已停用 ${stats.disabled}`]] as const)
-                      : []),
-                    ...(stats.shadows > 0
-                      ? ([['shadow', `冲突/重复 ${stats.shadows}`]] as const)
-                      : []),
-                  ] as Array<[ActionFilter, string]>
-                ).map(([k, label]) => (
+              <div className={s.toolbarUtilities}>
+                {isFiltered && (
                   <button
-                    key={k}
                     type='button'
-                    className={s.filterPill}
-                    data-tone={k}
-                    data-active={actionFilter === k ? 'true' : 'false'}
-                    onClick={() => setActionFilter(k)}
+                    className={s.utilityPill}
+                    onClick={() => {
+                      setQuery('')
+                      setActionFilter('all')
+                      setKindFilter('all')
+                    }}
                   >
-                    {label}
+                    <X size={12} />
+                    清空筛选 ({visibleItems.length}/{stats.total})
                   </button>
-                ))}
+                )}
+                {editable && (
+                  <>
+                    <button
+                      type='button'
+                      className={s.utilityPill}
+                      data-highlight={dupStats.total > 0 ? 'true' : 'false'}
+                      disabled={saving || !rules.length}
+                      onClick={handleDedupeNow}
+                      title='自动清除完全重复及同动作被遮蔽的冗余规则'
+                    >
+                      <Wand2 size={12} />
+                      一键去重{dupStats.total > 0 ? ` (${dupStats.total})` : ''}
+                    </button>
+                    <button
+                      type='button'
+                      className={s.utilityPill}
+                      disabled={saving || rules.length < 2}
+                      onClick={handleSortByKind}
+                      title='将同类型规则归拢排列并自动去重'
+                    >
+                      <Layers size={12} />
+                      按类型归拢
+                    </button>
+                  </>
+                )}
               </div>
-
-              <Select value={kindFilter} onValueChange={setKindFilter}>
-                <SelectTrigger
-                  className={s.kindSelect}
-                  size='sm'
-                  aria-label='按类型筛选'
-                >
-                  <SelectValue placeholder='全部类型' />
-                </SelectTrigger>
-                <SelectContent align='end'>
-                  <SelectItem value='all'>全部匹配类型</SelectItem>
-                  {Object.entries(kinds).map(([k, v]) => (
-                    <SelectItem key={k} value={k}>
-                      {v}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
             </>
           ) : (
             <div className={s.yamlTopActions}>
               <span className={s.yamlLiveStat}>
-                已解析 <strong>{yamlParsed?.rules.length ?? rules.length}</strong>{' '}
+                已解析{' '}
+                <strong>{yamlParsed?.rules.length ?? rules.length}</strong>{' '}
                 条规则
                 {(yamlParsed?.removedExact ?? 0) +
                   (yamlParsed?.removedShadow ?? 0) >
@@ -1123,13 +1253,58 @@ export function RoutingWorkbench({
           )}
         </div>
 
-        {/* Quick Preset & Dedupe Strip (Visual modes only) */}
+        {/* Smart Omnibar (Canvas & Order modes, editable only) */}
+        {viewMode !== 'yaml' && editable && (
+          <form className={s.omnibar} onSubmit={handleOmniSubmit}>
+            <div className={s.omniInputWrap}>
+              <span className={s.omniKindTag} data-active={omniPreview ? 'true' : 'false'}>
+                <Sparkles size={12} />
+                {omniPreview ? omniPreview.kindLabel : '智能识别'}
+              </span>
+              <input
+                value={omniText}
+                onChange={(e) => setOmniText(e.target.value)}
+                placeholder='直接输入或批量粘贴：openai.com、10.0.0.0/8、/Applications/...、geosite:cn、quic，回车自动识别类型并去重加入…'
+                aria-label='智能规则录入条'
+              />
+            </div>
+
+            <div className={s.omniDestPicker} role='group' aria-label='默认去向'>
+              {(
+                [
+                  ['SmartRealm', '固定出口'],
+                  ['DIRECT', '直连'],
+                  ['REJECT', '拦截'],
+                ] as Array<[Rule['action'], string]>
+              ).map(([act, label]) => (
+                <button
+                  key={act}
+                  type='button'
+                  data-action={act}
+                  data-active={omniAction === act ? 'true' : 'false'}
+                  onClick={() => setOmniAction(act)}
+                >
+                  <i />
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type='submit'
+              className={s.omniSubmit}
+              disabled={!omniText.trim() || saving}
+            >
+              <CornerDownLeft size={13} />
+              加入画布
+            </button>
+          </form>
+        )}
+
+        {/* Quick Preset Chips */}
         {viewMode !== 'yaml' && editable && (
           <div className={s.presetStrip}>
-            <span className={s.presetLabel}>
-              <Sparkles size={13} />
-              快捷规则
-            </span>
+            <span className={s.presetLabel}>一键常用：</span>
             {QUICK_PRESETS.map((p) => (
               <button
                 key={p.label}
@@ -1138,39 +1313,20 @@ export function RoutingWorkbench({
                 disabled={saving || isFetching || rules.length >= 256}
                 onClick={() => addRule({ ...p.rule }, false)}
               >
-                <Plus size={12} />
+                <Plus size={11} />
                 {p.label}
               </button>
             ))}
-
-            <div className={s.presetRight}>
-              <button
-                type='button'
-                className={s.utilityPill}
-                data-highlight={dupStats.total > 0 ? 'true' : 'false'}
-                disabled={saving || !rules.length}
-                onClick={handleDedupeNow}
-                title='自动清除完全重复及同动作被遮蔽的冗余规则'
-              >
-                <Wand2 size={12} />
-                一键去重{dupStats.total > 0 ? ` (${dupStats.total})` : ''}
-              </button>
-              <button
-                type='button'
-                className={s.utilityPill}
-                disabled={saving || rules.length < 2}
-                onClick={handleSortByKind}
-                title='将同一匹配类型的规则按顺序归拢排列并自动去重'
-              >
-                <Layers size={12} />
-                按类型归拢顺序
-              </button>
-            </div>
+            <span className={s.canvasHint}>
+              {viewMode === 'canvas'
+                ? '提示：点胶囊色点瞬切流向 · 点胶囊文字展开单条编辑'
+                : '提示：按行序自上而下首次命中'}
+            </span>
           </div>
         )}
 
-        {/* Bulk Selection Bar */}
-        {viewMode !== 'yaml' && editable && selected.size > 0 && (
+        {/* Bulk Selection Bar (Order mode) */}
+        {viewMode === 'order' && editable && selected.size > 0 && (
           <div className={s.bulkBar}>
             <strong>已选中 {selected.size} 条规则</strong>
             <div className={s.bulkActions}>
@@ -1224,7 +1380,7 @@ export function RoutingWorkbench({
           </div>
         )}
 
-        {/* Body Content: YAML Editor OR Grouped View OR Order View */}
+        {/* MAIN STAGE: Canvas Swimlanes OR Linear Order OR YAML Editor */}
         {isError ? (
           <div className={s.stateBox}>
             <p>读取路由策略失败，请检查网络连接。</p>
@@ -1277,10 +1433,10 @@ export function RoutingWorkbench({
               {isFiltered
                 ? '没有符合当前筛选条件的规则'
                 : scope === 'personal'
-                  ? '暂无个人规则，当前流量均走全局规则与默认固定出口。'
+                  ? '暂无个人规则，在上方输入任意域名或网段即可一键生成。'
                   : '暂无全局规则。'}
             </p>
-            {isFiltered ? (
+            {isFiltered && (
               <Button
                 variant='outline'
                 size='sm'
@@ -1292,61 +1448,98 @@ export function RoutingWorkbench({
               >
                 清空筛选条件
               </Button>
-            ) : (
-              editable && (
-                <Button size='sm' onClick={() => addRule(undefined, false)}>
-                  <Plus size={14} />
-                  添加第一条规则
-                </Button>
-              )
             )}
           </div>
-        ) : viewMode === 'grouped' ? (
-          <div className={s.groupContainer}>
-            {groupedSections.map((sec) => {
-              const isCollapsed = collapsed.has(sec.kind)
+        ) : viewMode === 'canvas' ? (
+          <div className={s.canvasStage}>
+            {swimlanes.map((lane) => {
+              const isCollapsed = collapsed.has(lane.kind)
+              const editingInLane =
+                editingIdx !== null
+                  ? lane.items.find((x) => x.index === editingIdx)
+                  : undefined
+              const laneTotal = Math.max(lane.items.length, 1)
               return (
-                <div key={sec.kind} className={s.groupCard}>
-                  <div className={s.groupHeader}>
+                <div key={lane.kind} className={s.swimlane}>
+                  {/* Left Type Rail */}
+                  <div className={s.laneRail}>
                     <button
                       type='button'
-                      className={s.groupToggle}
-                      onClick={() => toggleGroupCollapse(sec.kind)}
+                      className={s.laneRailBtn}
+                      onClick={() => toggleGroupCollapse(lane.kind)}
                       aria-expanded={!isCollapsed}
                     >
-                      {isCollapsed ? (
-                        <ChevronRight size={15} />
-                      ) : (
-                        <ChevronDown size={15} />
-                      )}
-                      <strong>{sec.label}</strong>
-                      <code className={s.groupCode}>{sec.kind}</code>
-                      <span className={s.groupCount}>{sec.items.length} 条</span>
+                      <span className={s.laneChevron}>
+                        {isCollapsed ? (
+                          <ChevronRight size={14} />
+                        ) : (
+                          <ChevronDown size={14} />
+                        )}
+                      </span>
+                      <span className={s.laneIcon}>{kindIcon(lane.kind)}</span>
+                      <div className={s.laneTitles}>
+                        <strong>{lane.label}</strong>
+                        <code>{lane.kind}</code>
+                      </div>
+                      <em className={s.laneTotal}>{lane.items.length}</em>
                     </button>
-                    <div className={s.groupMeta}>
-                      {sec.proxyCount > 0 && (
-                        <span className={s.miniPillProxy}>
-                          固定出口 {sec.proxyCount}
+
+                    {/* Proportional 3-color action split bar */}
+                    <div
+                      className={s.laneRatioBar}
+                      title={`固定出口 ${lane.proxyCount} · 直连 ${lane.directCount} · 拦截 ${lane.rejectCount}`}
+                    >
+                      {lane.proxyCount > 0 && (
+                        <span
+                          className={s.ratioProxy}
+                          style={{
+                            width: `${(lane.proxyCount / laneTotal) * 100}%`,
+                          }}
+                        />
+                      )}
+                      {lane.directCount > 0 && (
+                        <span
+                          className={s.ratioDirect}
+                          style={{
+                            width: `${(lane.directCount / laneTotal) * 100}%`,
+                          }}
+                        />
+                      )}
+                      {lane.rejectCount > 0 && (
+                        <span
+                          className={s.ratioReject}
+                          style={{
+                            width: `${(lane.rejectCount / laneTotal) * 100}%`,
+                          }}
+                        />
+                      )}
+                    </div>
+
+                    <div className={s.laneFootMeta}>
+                      {lane.proxyCount > 0 && (
+                        <span className={s.miniCountProxy}>
+                          出 {lane.proxyCount}
                         </span>
                       )}
-                      {sec.directCount > 0 && (
-                        <span className={s.miniPillDirect}>
-                          直连 {sec.directCount}
+                      {lane.directCount > 0 && (
+                        <span className={s.miniCountDirect}>
+                          直 {lane.directCount}
                         </span>
                       )}
-                      {sec.rejectCount > 0 && (
-                        <span className={s.miniPillReject}>
-                          拦截 {sec.rejectCount}
+                      {lane.rejectCount > 0 && (
+                        <span className={s.miniCountReject}>
+                          拦 {lane.rejectCount}
                         </span>
                       )}
                       {editable && (
                         <button
                           type='button'
-                          className={s.groupAddBtn}
-                          disabled={saving || isFetching || rules.length >= 256}
+                          className={s.lanePlusBtn}
+                          title={`添加一条 ${lane.label}`}
+                          disabled={saving || rules.length >= 256}
                           onClick={() =>
                             addRule(
-                              sec.kind === 'UDP-PORT'
+                              lane.kind === 'UDP-PORT'
                                 ? {
                                     kind: 'UDP-PORT',
                                     value: '443',
@@ -1354,9 +1547,9 @@ export function RoutingWorkbench({
                                     enabled: true,
                                   }
                                 : {
-                                    kind: sec.kind,
+                                    kind: lane.kind,
                                     value: '',
-                                    action: 'DIRECT',
+                                    action: omniAction,
                                     enabled: true,
                                   },
                               false
@@ -1364,16 +1557,120 @@ export function RoutingWorkbench({
                           }
                         >
                           <Plus size={12} />
-                          本组新增
                         </button>
                       )}
                     </div>
                   </div>
-                  {!isCollapsed && (
-                    <div className={s.ruleList}>
-                      {sec.items.map(renderRuleRow)}
-                    </div>
-                  )}
+
+                  {/* Right Fluid Token Cloud + On-Demand Inline Inspector */}
+                  <div className={s.laneBody}>
+                    {isCollapsed ? (
+                      <div className={s.laneCollapsedHint}>
+                        已折叠 {lane.items.length} 条 {lane.label} 规则（点击左侧展开）
+                      </div>
+                    ) : (
+                      <>
+                        <div className={s.tokenCloud}>
+                          {lane.items.map(({ rule: r, index: idx, shadow, dupOf }) => {
+                            const isInspecting = editingIdx === idx
+                            const hasIssue = Boolean(shadow || dupOf !== null)
+                            return (
+                              <div
+                                key={idx}
+                                className={s.tokenPill}
+                                data-action={r.action}
+                                data-enabled={r.enabled ? 'true' : 'false'}
+                                data-inspecting={isInspecting ? 'true' : 'false'}
+                                data-issue={hasIssue ? 'true' : 'false'}
+                                title={`#${String(idx + 1).padStart(2, '0')} [${kinds[r.kind]}] ${r.value || '(空)'} → ${actions[r.action]}${shadow ? ` ⚠ ${shadow}` : ''}`}
+                              >
+                                <button
+                                  type='button'
+                                  className={s.tokenDotBtn}
+                                  disabled={!editable || r.kind === 'UDP-PORT'}
+                                  title={
+                                    editable && r.kind !== 'UDP-PORT'
+                                      ? `当前：${actions[r.action]}（点击瞬切流向）`
+                                      : actions[r.action]
+                                  }
+                                  aria-label={`切换第 ${idx + 1} 条出站策略`}
+                                  onClick={() => {
+                                    if (!editable || r.kind === 'UDP-PORT') return
+                                    const nextAct = nextActionCycle(r.action)
+                                    patch(idx, { action: nextAct })
+                                  }}
+                                >
+                                  <i />
+                                </button>
+
+                                <button
+                                  type='button'
+                                  className={s.tokenLabelBtn}
+                                  onClick={() =>
+                                    setEditingIdx((cur) =>
+                                      cur === idx ? null : idx
+                                    )
+                                  }
+                                >
+                                  <span className={s.tokenNum}>
+                                    #{String(idx + 1).padStart(2, '0')}
+                                  </span>
+                                  <span className={s.tokenVal}>
+                                    {prettyTokenLabel(r)}
+                                  </span>
+                                  {hasIssue && (
+                                    <AlertTriangle
+                                      size={12}
+                                      className={s.tokenWarnIcon}
+                                    />
+                                  )}
+                                </button>
+
+                                {editable && (
+                                  <button
+                                    type='button'
+                                    className={s.tokenDelBtn}
+                                    title='移除此条'
+                                    aria-label={`删除第 ${idx + 1} 条`}
+                                    onClick={() => {
+                                      if (editingIdx === idx) setEditingIdx(null)
+                                      change(rules.filter((_, n) => n !== idx))
+                                    }}
+                                  >
+                                    <X size={11.5} />
+                                  </button>
+                                )}
+                              </div>
+                            )
+                          })}
+                        </div>
+
+                        {/* On-Demand Micro-Inspector for the SINGLE clicked Token */}
+                        {editingInLane && (
+                          <div className={s.microInspector}>
+                            <div className={s.inspectorHead}>
+                              <span>
+                                正在检视规则{' '}
+                                <strong>
+                                  #{String(editingInLane.index + 1).padStart(2, '0')}
+                                </strong>
+                                {editingInLane.rule.kind === 'PROCESS-PATH' &&
+                                  ' · 完整进程路径'}
+                              </span>
+                              <button
+                                type='button'
+                                className={s.inspectorClose}
+                                onClick={() => setEditingIdx(null)}
+                              >
+                                完成 <X size={13} />
+                              </button>
+                            </div>
+                            {renderOrderRow(editingInLane)}
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
                 </div>
               )
             })}
@@ -1405,7 +1702,7 @@ export function RoutingWorkbench({
               <span>出站策略</span>
               <span className={s.colOpsHead}>排序与操作</span>
             </div>
-            <div className={s.ruleList}>{visibleItems.map(renderRuleRow)}</div>
+            <div className={s.ruleList}>{visibleItems.map(renderOrderRow)}</div>
           </>
         )}
 
@@ -1420,7 +1717,7 @@ export function RoutingWorkbench({
             <strong>固定出口 IP</strong>
           </div>
           <span className={s.fallbackNote}>
-            分组视图不影响真实匹配优先级（行首 #序号 为实际命中顺序）· 保存自动去重
+            每个胶囊的 #序号 即为真实匹配优先级 · 保存与导入全程自动去重
           </span>
         </div>
       </section>
@@ -1460,12 +1757,16 @@ export function RoutingWorkbench({
           data-dirty={dirty || yamlDirty ? 'true' : 'false'}
         >
           <div className={s.saveDockInfo}>
-            <i className={dirty || yamlDirty ? s.dockDotDirty : s.dockDotClean} />
+            <i
+              className={dirty || yamlDirty ? s.dockDotDirty : s.dockDotClean}
+            />
             {dirty || yamlDirty ? (
               <span>
                 有未保存修改 · 当前共 <strong>{stats.enabled}</strong> /{' '}
                 {stats.total} 条规则启用
-                {dupStats.total > 0 ? ` · 保存时自动去重 ${dupStats.total} 条` : ''}
+                {dupStats.total > 0
+                  ? ` · 保存时自动去重 ${dupStats.total} 条`
+                  : ''}
               </span>
             ) : (
               <span>
@@ -1480,7 +1781,10 @@ export function RoutingWorkbench({
                 variant='outline'
                 size='sm'
                 disabled={saving}
-                onClick={() => change(null)}
+                onClick={() => {
+                  change(null)
+                  setEditingIdx(null)
+                }}
               >
                 <RotateCcw size={14} />
                 撤销修改

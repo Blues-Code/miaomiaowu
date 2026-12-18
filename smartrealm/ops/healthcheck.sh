@@ -28,7 +28,7 @@ for sock in /var/lib/smartrealm-monitor/notify.sock /var/lib/smartrealm-monitor/
   [ -S "$sock" ] && echo "  OK socket: $sock" || { echo "  MISSING socket: $sock"; exit 1; }
 done
 [ -f /var/lib/smartrealm-monitor/devices.json ] && echo "  OK registry: /var/lib/smartrealm-monitor/devices.json"
-[ -f /etc/smartrealm-notifier.key ] && echo "  OK notifier key: /etc/smartrealm-notifier.key"
+{ [ -f /etc/smartrealm-notifier.key ] || [ -f /var/lib/smartrealm-notifier/notifier.key ]; } && echo "  OK notifier key"
 
 echo "=== 5. Latest Encrypted Backup ==="
 ls -lh /var/backups/smartrealm/smartrealm-*.tar.gz.enc 2>/dev/null | tail -n 3 || echo "  No backup found yet"

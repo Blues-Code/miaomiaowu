@@ -79,6 +79,7 @@ def sync_runtime_registry(state=None):
                     "os": _clean_text(entry.get("os") or "darwin", 24),
                     "arch": _clean_text(entry.get("arch") or "", 24),
                     "hostname": _clean_text(entry.get("hostname") or "", 48),
+                    "model": _clean_text(entry.get("model") or "", 48),
                     "source": "static",
                     "createdAt": int(entry.get("createdAt") or 0),
                     "owner": _clean_text(entry.get("owner") or "", 32),
@@ -122,6 +123,7 @@ def list_devices(fids):
                 "os": entry.get("os") or "",
                 "arch": entry.get("arch") or "",
                 "hostname": entry.get("hostname") or "",
+                "model": entry.get("model") or "",
                 "source": entry.get("source") or "enrolled",
                 "createdAt": int(entry.get("createdAt") or 0),
                 "owner": entry.get("owner") or "",
@@ -177,7 +179,7 @@ def create_pair_token(username, fid, label, fids):
         }
 
 
-def enroll_device(token, public_b64, hostname="", os_name="", arch="", label=""):
+def enroll_device(token, public_b64, hostname="", os_name="", arch="", label="", model=""):
     if not isinstance(token, str) or not token.startswith("SR-") or len(token) > 64:
         raise PermissionError("无效或已过期的配对码")
     if not isinstance(public_b64, str) or len(public_b64) > 128:
@@ -218,6 +220,7 @@ def enroll_device(token, public_b64, hostname="", os_name="", arch="", label="")
             "os": _clean_text(os_name or "linux", 24),
             "arch": _clean_text(arch or "", 24),
             "hostname": _clean_text(hostname or "", 48),
+            "model": _clean_text(model or "", 48),
             "createdAt": _now(),
             "owner": _clean_text(matched.get("username") or "", 32),
         }
