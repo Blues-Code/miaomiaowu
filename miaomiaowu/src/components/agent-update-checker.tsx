@@ -35,6 +35,8 @@ interface LocalAgentProbe {
   osUser?: string
   os?: string
   arch?: string
+  proxyActive?: boolean
+  autoUpgrade?: boolean
 }
 
 interface OverviewDevice {
@@ -363,10 +365,22 @@ export function AgentUpdateChecker() {
                         {machineName}
                       </span>
                       {detectedMode === 'direct' ? (
-                        <span className='inline-flex items-center gap-1 rounded-full bg-emerald-500/12 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300'>
-                          <Radio className='size-2.5' />
-                          本机直连探测
-                        </span>
+                        <>
+                          <span className='inline-flex items-center gap-1 rounded-full bg-emerald-500/12 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300'>
+                            <Radio className='size-2.5' />
+                            本机直连探测
+                          </span>
+                          {localProbe?.proxyActive === false && (
+                            <span className='inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground'>
+                              v2rayN 待机中
+                            </span>
+                          )}
+                          {localProbe?.autoUpgrade && (
+                            <span className='inline-flex items-center rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary'>
+                              已启用自动热更
+                            </span>
+                          )}
+                        </>
                       ) : detectedMode === 'matched' ? (
                         <span className='inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary'>
                           当前账号设备匹配

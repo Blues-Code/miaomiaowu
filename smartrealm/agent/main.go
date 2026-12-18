@@ -23,14 +23,16 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
 
 const (
-	agentVersion           = "0.3.5"
+	agentVersion           = "0.3.6"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -261,17 +263,18 @@ func trimLogIfOversized(cfgPath string) {
 }
 
 type AgentConfig struct {
-	ReportInterval int `json:"reportInterval,omitempty"`
-	transport      *http.Transport
-	Server         string `json:"server"`
-	DeviceID       string `json:"deviceId"`
-	FID            string `json:"fid"`
-	Label          string `json:"label"`
-	PrivateKey     string `json:"privateKey"` // base64 raw 64-byte ed25519 private key
-	ClashAPI       string `json:"clashApi"`
-	ClashSecret    string `json:"clashSecret,omitempty"`
-	ProxyGroup     string `json:"proxyGroup,omitempty"`
-	ProxyURL       string `json:"proxyUrl,omitempty"`
+	ReportInterval     int `json:"reportInterval,omitempty"`
+	transport          *http.Transport
+	Server             string `json:"server"`
+	DeviceID           string `json:"deviceId"`
+	FID                string `json:"fid"`
+	Label              string `json:"label"`
+	PrivateKey         string `json:"privateKey"` // base64 raw 64-byte ed25519 private key
+	ClashAPI           string `json:"clashApi"`
+	ClashSecret        string `json:"clashSecret,omitempty"`
+	ProxyGroup         string `json:"proxyGroup,omitempty"`
+	ProxyURL           string `json:"proxyUrl,omitempty"`
+	DisableAutoUpgrade bool   `json:"disableAutoUpgrade,omitempty"`
 }
 
 func defaultConfigPath() string {
@@ -752,11 +755,189 @@ func pushStatus(ctx context.Context, cfg *AgentConfig, apiBase, jobID, action st
 	return nil
 }
 
+func clashControllerAlive(ctx context.Context, apiBase, secret string) bool {
+	if strings.TrimSpace(apiBase) == "" {
+		return false
+	}
+	_, sc, err := clashRequest(ctx, apiBase, secret, http.MethodGet, "/version", nil, 1500*time.Millisecond)
+	return err == nil && sc == http.StatusOK
+}
+
+// findActiveClashAPI returns the first reachable local Clash/Mihomo controller URL,
+// or "" if v2rayN/Mihomo is currently closed/stopped.
+func findActiveClashAPI(ctx context.Context, configured, secret string) string {
+	seen := map[string]bool{}
+	candidates := []string{}
+	add := func(u string) {
+		u = strings.TrimRight(strings.TrimSpace(u), "/")
+		if u != "" && !seen[u] {
+			seen[u] = true
+			candidates = append(candidates, u)
+		}
+	}
+	add(configured)
+	for _, u := range []string{
+		"http://127.0.0.1:10814",
+		"http://127.0.0.1:9090",
+		"http://127.0.0.1:9097",
+		"http://127.0.0.1:10815",
+		"http://127.0.0.1:10816",
+		"http://127.0.0.1:9091",
+	} {
+		add(u)
+	}
+	for _, base := range candidates {
+		if ctx.Err() != nil {
+			return ""
+		}
+		if clashControllerAlive(ctx, base, secret) {
+			return base
+		}
+	}
+	return ""
+}
+
+func parseSemverTuple(v string) ([3]int, bool) {
+	v = strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(v, "v"), "V"))
+	parts := strings.Split(v, ".")
+	if len(parts) != 3 {
+		return [3]int{}, false
+	}
+	var out [3]int
+	for i := 0; i < 3; i++ {
+		n, err := strconv.Atoi(parts[i])
+		if err != nil || n < 0 {
+			return [3]int{}, false
+		}
+		out[i] = n
+	}
+	return out, true
+}
+
+// compareSemver returns 1 if a > b, -1 if a < b, 0 if equal or invalid.
+func compareSemver(a, b string) int {
+	pa, okA := parseSemverTuple(a)
+	pb, okB := parseSemverTuple(b)
+	if !okA || !okB {
+		return 0
+	}
+	for i := 0; i < 3; i++ {
+		if pa[i] != pb[i] {
+			if pa[i] > pb[i] {
+				return 1
+			}
+			return -1
+		}
+	}
+	return 0
+}
+
+func downloadVerifiedReleaseBinary(ctx context.Context, server string) (binBytes []byte, binName string, err error) {
+	ext := ""
+	if runtime.GOOS == "windows" {
+		ext = ".exe"
+	}
+	binName = fmt.Sprintf("smartrealm-agent-%s-%s%s", runtime.GOOS, runtime.GOARCH, ext)
+	base := strings.TrimRight(strings.TrimSpace(server), "/") + "/agent/"
+	client := &http.Client{Timeout: 60 * time.Second}
+
+	fetch := func(urlStr string, limit int64) ([]byte, error) {
+		req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, urlStr, nil)
+		if rerr != nil {
+			return nil, rerr
+		}
+		resp, derr := client.Do(req)
+		if derr != nil {
+			return nil, derr
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("HTTP %d from %s", resp.StatusCode, urlStr)
+		}
+		return io.ReadAll(io.LimitReader(resp.Body, limit))
+	}
+
+	sumRaw, err := fetch(base+"SHA256SUMS.txt", 1<<16)
+	if err != nil {
+		return nil, binName, fmt.Errorf("download SHA256SUMS.txt: %w", err)
+	}
+	sigRaw, err := fetch(base+"SHA256SUMS.txt.sig", 4096)
+	if err != nil {
+		return nil, binName, fmt.Errorf("download SHA256SUMS.txt.sig: %w", err)
+	}
+	if err := verifyReleaseSignatureWithPubKey(releaseVerifyPubKeyHex, sumRaw, string(sigRaw)); err != nil {
+		return nil, binName, err
+	}
+	binBytes, err = fetch(base+binName, 64<<20)
+	if err != nil {
+		return nil, binName, fmt.Errorf("download %s: %w", binName, err)
+	}
+	if err := verifyReleaseArtifactWithPubKey(releaseVerifyPubKeyHex, sumRaw, string(sigRaw), binName, binBytes); err != nil {
+		return nil, binName, err
+	}
+	return binBytes, binName, nil
+}
+
+// performHotUpgrade verifies Ed25519 signature + SHA256 + pre-flight smoke test,
+// then atomically swaps the binary and hot-restarts in place.
+func performHotUpgrade(ctx context.Context, cfg *AgentConfig, targetVersion string, beforeExec func()) error {
+	if cfg.DisableAutoUpgrade {
+		return nil
+	}
+	if compareSemver(targetVersion, "v"+agentVersion) <= 0 {
+		return nil
+	}
+	exePath, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("resolve executable: %w", err)
+	}
+	if resolved, rerr := filepath.EvalSymlinks(exePath); rerr == nil && resolved != "" {
+		exePath = resolved
+	}
+	log.Printf("hot-upgrade: new release %s detected (current v%s) — downloading & verifying Ed25519 signature ...", targetVersion, agentVersion)
+	binBytes, binName, err := downloadVerifiedReleaseBinary(ctx, cfg.Server)
+	if err != nil {
+		return err
+	}
+	tmpPath := exePath + ".new"
+	if err := os.WriteFile(tmpPath, binBytes, 0o755); err != nil {
+		return fmt.Errorf("stage %s: %w", tmpPath, err)
+	}
+	// Pre-flight smoke test: confirm the downloaded binary runs and reports the expected target version
+	smokeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(smokeCtx, tmpPath, "version").CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "smartrealm-agent "+targetVersion) {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("pre-flight check failed for %s (err=%v, out=%q)", binName, err, strings.TrimSpace(string(out)))
+	}
+	log.Printf("hot-upgrade: Ed25519 + SHA256 + smoke test OK (%s) — swapping binary & hot-restarting ...", strings.TrimSpace(string(out)))
+	if err := atomicSwapAndRestart(exePath, tmpPath, beforeExec); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("atomic swap/restart failed: %w", err)
+	}
+	return nil
+}
+
+func cleanupUpgradeResidue() {
+	exePath, err := os.Executable()
+	if err != nil {
+		return
+	}
+	if resolved, rerr := filepath.EvalSymlinks(exePath); rerr == nil && resolved != "" {
+		exePath = resolved
+	}
+	_ = os.Remove(exePath + ".old")
+	_ = os.Remove(exePath + ".new")
+}
+
 func cmdRun(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	cfgPath := fs.String("config", defaultConfigPath(), "Config file path")
 	interval := fs.Duration("interval", 0, "Telemetry report interval")
 	_ = fs.Parse(args)
+
+	cleanupUpgradeResidue()
 
 	cfg, err := loadConfig(*cfgPath)
 	if err != nil {
@@ -771,160 +952,280 @@ func cmdRun(args []string) error {
 	if *interval < time.Second {
 		return errors.New("invalid interval")
 	}
-	apiBase := discoverClashAPI(cfg.ClashAPI, cfg.ClashSecret)
-	log.Printf("smartrealm-agent v%s starting (device=%s os=%s/%s clash=%s)",
-		agentVersion, cfg.DeviceID[:8], runtime.GOOS, runtime.GOARCH, apiBase)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := cfg.resolveProxy(ctx, apiBase); err != nil {
-		return err
-	}
-	defer cfg.transport.CloseIdleConnections()
 
-	// Refresh independently of Clash availability and status reporting.
 	model := detectHardwareModel()
 	osUser := detectOSUser()
 	trimLogIfOversized(*cfgPath)
-	startLocalVersionServer(ctx, cfg, model, osUser)
-	go func() {
-		ticker := time.NewTicker(2 * time.Minute)
-		defer ticker.Stop()
-		for {
-			trimLogIfOversized(*cfgPath)
-			host := detectComputerName()
-			if host != "" {
-				msg := map[string]any{
-					"kind":         "access",
-					"computer":     host,
-					"agentVersion": "v" + agentVersion,
-				}
-				if model != "" {
-					msg["model"] = model
-				}
-				if osUser != "" {
-					msg["osUser"] = osUser
-				}
-				if localIP, localRegion, localISP := probeDirectPublicIP(ctx); localIP != "" {
-					msg["localIp"] = localIP
-					if localRegion != "" {
-						msg["localRegion"] = localRegion
-					}
-					if localISP != "" {
-						msg["localIsp"] = localISP
-					}
-				}
-				_, code, err := cfg.signedPost(ctx, msg, 8*time.Second)
-				if err != nil || code != http.StatusOK {
-					log.Printf("access report failed (HTTP %d)", code)
-				}
+
+	var proxyActive atomic.Bool
+	closeLocalServer := startLocalVersionServer(ctx, cfg, model, osUser, &proxyActive)
+	defer closeLocalServer()
+
+	log.Printf("smartrealm-agent v%s started (device=%s os=%s/%s autoUpgrade=%v) — following v2rayN/Mihomo state",
+		agentVersion, cfg.DeviceID[:8], runtime.GOOS, runtime.GOARCH, !cfg.DisableAutoUpgrade)
+
+	var upgradeMu sync.Mutex
+	lastUpgradeAttempt := map[string]time.Time{}
+	tryHotUpgrade := func(latestVer string, cancelActive context.CancelFunc) {
+		latestVer = strings.TrimSpace(latestVer)
+		if cfg.DisableAutoUpgrade || compareSemver(latestVer, "v"+agentVersion) <= 0 {
+			return
+		}
+		upgradeMu.Lock()
+		if prev, ok := lastUpgradeAttempt[latestVer]; ok && time.Since(prev) < 10*time.Minute {
+			upgradeMu.Unlock()
+			return
+		}
+		lastUpgradeAttempt[latestVer] = time.Now()
+		upgradeMu.Unlock()
+
+		if err := performHotUpgrade(ctx, cfg, latestVer, func() {
+			if cancelActive != nil {
+				cancelActive()
+			}
+			closeLocalServer()
+			if cfg.transport != nil {
+				cfg.transport.CloseIdleConnections()
+			}
+		}); err != nil {
+			log.Printf("hot-upgrade to %s skipped/failed (will retry later): %v", latestVer, err)
+		}
+	}
+
+	loggedStandby := false
+	for ctx.Err() == nil {
+		apiBase := findActiveClashAPI(ctx, cfg.ClashAPI, cfg.ClashSecret)
+		if apiBase == "" {
+			proxyActive.Store(false)
+			if !loggedStandby {
+				log.Println("v2rayN/Mihomo not running — entering low-power standby (waiting for proxy to start)")
+				loggedStandby = true
 			}
 			select {
 			case <-ctx.Done():
-				return
-			case <-ticker.C:
+				log.Println("smartrealm-agent stopped cleanly")
+				return nil
+			case <-time.After(5 * time.Second):
+				continue
 			}
 		}
-	}()
 
-	var mu sync.Mutex
-	snapshot := func() error {
-		mu.Lock()
-		defer mu.Unlock()
-		return pushStatus(ctx, cfg, apiBase, "", "")
-	}
+		// v2rayN / Mihomo is running — resolve local proxy and enter Active session
+		if err := cfg.resolveProxy(ctx, apiBase); err != nil {
+			if !loggedStandby {
+				log.Printf("v2rayN/Mihomo detected at %s but proxy not ready yet (%v) — waiting ...", apiBase, err)
+				loggedStandby = true
+			}
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(5 * time.Second):
+				continue
+			}
+		}
 
-	// Control long-poll goroutine
-	go func() {
-		for ctx.Err() == nil {
-			body, code, err := cfg.signedPost(ctx, map[string]any{"kind": "wait", "pathVersion": 1}, 30*time.Second)
-			if err != nil || code != 200 {
-				time.Sleep(5 * time.Second)
-				continue
-			}
-			if len(body) <= 2 {
-				continue
-			}
-			var job struct {
-				ID     string `json:"id"`
-				Action string `json:"action"`
-				Target string `json:"target"`
-				Node   string `json:"node"`
-			}
-			if err := json.Unmarshal(body, &job); err != nil || job.ID == "" {
-				continue
-			}
-			log.Printf("received control job id=%s action=%s node=%s", job.ID, job.Action, job.Node)
-			execute := func() error {
-				mu.Lock()
-				defer mu.Unlock()
-				switch job.Action {
-				case "fullPath":
-					return cfg.measurePath(ctx, apiBase, job.ID, job.Target)
-				case "select", "auto":
-					method := "DELETE"
-					var body any
-					if job.Action == "select" {
-						state, err := readGroupState(ctx, apiBase, cfg.ClashSecret, cfg.ProxyGroup)
-						if err != nil {
-							return err
-						}
-						for _, route := range state.rawByClean {
-							if strings.TrimSuffix(route, routeSuffix) == job.Node {
-								body = map[string]string{"name": route}
-								break
-							}
-						}
-						if body == nil {
-							return errors.New("unknown route")
-						}
-						method = "PUT"
+		loggedStandby = false
+		proxyActive.Store(true)
+		log.Printf("v2rayN/Mihomo active at %s — telemetry & remote control resumed", apiBase)
+
+		sessionCtx, cancelSession := context.WithCancel(ctx)
+		var sessionWG sync.WaitGroup
+
+		// 1. Access & version heartbeat (also triggers Ed25519-verified hot-upgrade when newer release exists)
+		sessionWG.Add(1)
+		go func() {
+			defer sessionWG.Done()
+			ticker := time.NewTicker(2 * time.Minute)
+			defer ticker.Stop()
+			for {
+				trimLogIfOversized(*cfgPath)
+				host := detectComputerName()
+				if host != "" {
+					msg := map[string]any{
+						"kind":         "access",
+						"computer":     host,
+						"agentVersion": "v" + agentVersion,
 					}
-					_, sc, err := clashRequest(ctx, apiBase, cfg.ClashSecret, method, "/proxies/"+url.PathEscape(cfg.ProxyGroup), body, 5*time.Second)
-					if err != nil || sc < 200 || sc >= 300 {
-						return fmt.Errorf("controller returned %d: %v", sc, err)
+					if model != "" {
+						msg["model"] = model
 					}
-
-				case "measure", "all":
-				default:
-					return errors.New("unsupported action")
+					if osUser != "" {
+						msg["osUser"] = osUser
+					}
+					if localIP, localRegion, localISP := probeDirectPublicIP(sessionCtx); localIP != "" {
+						msg["localIp"] = localIP
+						if localRegion != "" {
+							msg["localRegion"] = localRegion
+						}
+						if localISP != "" {
+							msg["localIsp"] = localISP
+						}
+					}
+					respBody, code, err := cfg.signedPost(sessionCtx, msg, 8*time.Second)
+					if err != nil || code != http.StatusOK {
+						if sessionCtx.Err() == nil {
+							log.Printf("access report failed (HTTP %d)", code)
+						}
+					} else if len(respBody) > 2 {
+						var ack struct {
+							LatestVersion string `json:"latestVersion"`
+						}
+						if json.Unmarshal(respBody, &ack) == nil && ack.LatestVersion != "" {
+							go tryHotUpgrade(ack.LatestVersion, cancelSession)
+						}
+					}
 				}
-				return pushStatus(ctx, cfg, apiBase, job.ID, job.Action)
+				select {
+				case <-sessionCtx.Done():
+					return
+				case <-ticker.C:
+				}
 			}
-			if err := execute(); err != nil {
-				log.Printf("job %s execution failed: %v", job.ID, err)
-				_, _, _ = cfg.signedPost(ctx, map[string]any{"kind": "status", "id": job.ID, "failed": true}, 8*time.Second)
-			}
-		}
-	}()
+		}()
 
-	// Immediate initial status push + periodic ticker
-	if err := snapshot(); err != nil {
-		log.Printf("initial status push skipped: %v", err)
-	}
-	ticker := time.NewTicker(*interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			log.Println("smartrealm-agent stopped cleanly")
-			return nil
-		case <-ticker.C:
-			if err := snapshot(); err != nil {
-				log.Printf("status push warning: %v", err)
+		var mu sync.Mutex
+		snapshot := func() error {
+			mu.Lock()
+			defer mu.Unlock()
+			return pushStatus(sessionCtx, cfg, apiBase, "", "")
+		}
+
+		// 2. Control long-poll goroutine (only runs while v2rayN/Mihomo is active)
+		sessionWG.Add(1)
+		go func() {
+			defer sessionWG.Done()
+			for sessionCtx.Err() == nil {
+				body, code, err := cfg.signedPost(sessionCtx, map[string]any{"kind": "wait", "pathVersion": 1}, 30*time.Second)
+				if err != nil || code != 200 {
+					select {
+					case <-sessionCtx.Done():
+						return
+					case <-time.After(5 * time.Second):
+					}
+					continue
+				}
+				if len(body) <= 2 {
+					continue
+				}
+				var job struct {
+					ID     string `json:"id"`
+					Action string `json:"action"`
+					Target string `json:"target"`
+					Node   string `json:"node"`
+				}
+				if err := json.Unmarshal(body, &job); err != nil || job.ID == "" {
+					continue
+				}
+				log.Printf("received control job id=%s action=%s node=%s", job.ID, job.Action, job.Node)
+				execute := func() error {
+					mu.Lock()
+					defer mu.Unlock()
+					switch job.Action {
+					case "fullPath":
+						return cfg.measurePath(sessionCtx, apiBase, job.ID, job.Target)
+					case "select", "auto":
+						method := "DELETE"
+						var reqBody any
+						if job.Action == "select" {
+							state, err := readGroupState(sessionCtx, apiBase, cfg.ClashSecret, cfg.ProxyGroup)
+							if err != nil {
+								return err
+							}
+							for _, route := range state.rawByClean {
+								if strings.TrimSuffix(route, routeSuffix) == job.Node {
+									reqBody = map[string]string{"name": route}
+									break
+								}
+							}
+							if reqBody == nil {
+								return errors.New("unknown route")
+							}
+							method = "PUT"
+						}
+						_, sc, err := clashRequest(sessionCtx, apiBase, cfg.ClashSecret, method, "/proxies/"+url.PathEscape(cfg.ProxyGroup), reqBody, 5*time.Second)
+						if err != nil || sc < 200 || sc >= 300 {
+							return fmt.Errorf("controller returned %d: %v", sc, err)
+						}
+					case "measure", "all":
+					default:
+						return errors.New("unsupported action")
+					}
+					return pushStatus(sessionCtx, cfg, apiBase, job.ID, job.Action)
+				}
+				if err := execute(); err != nil {
+					log.Printf("job %s execution failed: %v", job.ID, err)
+					_, _, _ = cfg.signedPost(sessionCtx, map[string]any{"kind": "status", "id": job.ID, "failed": true}, 8*time.Second)
+				}
+			}
+		}()
+
+		// 3. Fast local v2rayN/Mihomo liveness watcher (pure 127.0.0.1 check every 8s;
+		// 2 consecutive misses => cleanly drop to standby with zero external traffic)
+		sessionWG.Add(1)
+		go func() {
+			defer sessionWG.Done()
+			ticker := time.NewTicker(8 * time.Second)
+			defer ticker.Stop()
+			misses := 0
+			for {
+				select {
+				case <-sessionCtx.Done():
+					return
+				case <-ticker.C:
+					if clashControllerAlive(sessionCtx, apiBase, cfg.ClashSecret) {
+						misses = 0
+					} else {
+						misses++
+						if misses >= 2 {
+							log.Printf("v2rayN/Mihomo controller at %s stopped — pausing telemetry & returning to standby", apiBase)
+							cancelSession()
+							return
+						}
+					}
+				}
+			}
+		}()
+
+		// 4. Periodic status telemetry ticker
+		if err := snapshot(); err != nil && sessionCtx.Err() == nil {
+			log.Printf("initial status push skipped: %v", err)
+		}
+		statusTicker := time.NewTicker(*interval)
+	activeLoop:
+		for {
+			select {
+			case <-sessionCtx.Done():
+				break activeLoop
+			case <-statusTicker.C:
+				if err := snapshot(); err != nil && sessionCtx.Err() == nil {
+					log.Printf("status push warning: %v", err)
+				}
 			}
 		}
+		statusTicker.Stop()
+		cancelSession()
+		sessionWG.Wait()
+		proxyActive.Store(false)
+		if cfg.transport != nil {
+			cfg.transport.CloseIdleConnections()
+			cfg.transport = nil
+		}
 	}
+	log.Println("smartrealm-agent stopped cleanly")
+	return nil
 }
 
 // startLocalVersionServer binds ONLY on 127.0.0.1:28931 and serves a tiny read-only
 // GET /version JSON payload so the SmartRealm web panel can verify the exact version
 // running on the user's current local computer. If the port is busy, it silently skips.
-func startLocalVersionServer(ctx context.Context, cfg *AgentConfig, model, osUser string) {
+func startLocalVersionServer(ctx context.Context, cfg *AgentConfig, model, osUser string, proxyActive *atomic.Bool) func() {
 	allowedOrigin := strings.TrimRight(strings.TrimSpace(cfg.Server), "/")
 	ln, err := net.Listen("tcp", localStatusListenAddr)
 	if err != nil {
-		return
+		return func() {}
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/version", func(w http.ResponseWriter, r *http.Request) {
@@ -951,28 +1252,38 @@ func startLocalVersionServer(ctx context.Context, cfg *AgentConfig, model, osUse
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"version":  "v" + agentVersion,
-			"deviceId": shortID,
-			"computer": detectComputerName(),
-			"model":    model,
-			"osUser":   osUser,
-			"os":       runtime.GOOS,
-			"arch":     runtime.GOARCH,
+			"version":     "v" + agentVersion,
+			"deviceId":    shortID,
+			"computer":    detectComputerName(),
+			"model":       model,
+			"osUser":      osUser,
+			"os":          runtime.GOOS,
+			"arch":        runtime.GOARCH,
+			"proxyActive": proxyActive != nil && proxyActive.Load(),
+			"autoUpgrade": !cfg.DisableAutoUpgrade,
 		})
 	})
 	srv := &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 3 * time.Second,
 	}
+	var closeOnce sync.Once
+	closeFn := func() {
+		closeOnce.Do(func() {
+			shutCtx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+			defer cancel()
+			_ = srv.Shutdown(shutCtx)
+			_ = ln.Close()
+		})
+	}
 	go func() {
 		<-ctx.Done()
-		shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(shutCtx)
+		closeFn()
 	}()
 	go func() {
 		_ = srv.Serve(ln)
 	}()
+	return closeFn
 }
 
 func cmdStatus(args []string) error {

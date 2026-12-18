@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 )
 
@@ -51,5 +54,46 @@ func TestVerifyReleaseArtifactOfflineSignature(t *testing.T) {
 	// 5. Missing signature -> MUST FAIL (fail closed)
 	if err := verifyReleaseArtifactWithPubKey(pubHex, sums, "", binName, binData); err == nil {
 		t.Fatal("expected empty signature to be rejected")
+	}
+}
+
+func TestCompareSemverForwardOnly(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want int
+	}{
+		{"v0.3.7", "v0.3.6", 1},
+		{"v0.4.0", "v0.3.9", 1},
+		{"v1.0.0", "v0.9.9", 1},
+		{"v0.3.6", "v0.3.6", 0},
+		{"v0.3.5", "v0.3.6", -1},
+		{"invalid", "v0.3.6", 0},
+	}
+	for _, tc := range cases {
+		if got := compareSemver(tc.a, tc.b); got != tc.want {
+			t.Fatalf("compareSemver(%q, %q) = %d, want %d", tc.a, tc.b, got, tc.want)
+		}
+	}
+}
+
+func TestClashControllerStandbyAndWake(t *testing.T) {
+	ctx := context.Background()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/version" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"version":"1.18.0"}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	if !clashControllerAlive(ctx, srv.URL, "") {
+		t.Fatalf("expected mock controller at %s to be alive", srv.URL)
+	}
+	if got := findActiveClashAPI(ctx, srv.URL, ""); got != srv.URL {
+		t.Fatalf("expected findActiveClashAPI=%s, got %q", srv.URL, got)
+	}
+	srv.Close()
+	if clashControllerAlive(ctx, srv.URL, "") {
+		t.Fatalf("expected closed controller to report offline")
 	}
 }
