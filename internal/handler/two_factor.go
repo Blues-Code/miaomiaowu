@@ -244,14 +244,14 @@ func NewTwoFactorDisableHandler(manager *auth.Manager, repo *storage.TrafficRepo
 			return
 		}
 
-		if IsMandatory2FAEnabled() {
+		if isUserSubjectToMandatory2FA(user) {
 			passkeyCount, countErr := repo.CountWebAuthnCredentials(r.Context(), username)
 			if countErr != nil {
 				writeError(w, http.StatusInternalServerError, countErr)
 				return
 			}
 			if passkeyCount == 0 {
-				writeError(w, http.StatusBadRequest, errors.New("系统已启用全员强制 2FA，请先绑定 Passkey 后再关闭验证器应用"))
+				writeError(w, http.StatusBadRequest, errors.New("管理员账号已开启强制 2FA，请先绑定 Passkey 后再关闭验证器应用"))
 				return
 			}
 		}

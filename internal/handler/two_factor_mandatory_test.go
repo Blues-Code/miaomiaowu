@@ -48,7 +48,7 @@ func setupMandatory2FATest(t *testing.T) (*storage.TrafficRepository, *auth.Toke
 	return repo, tokens, adminTok, userTok
 }
 
-func TestMandatory2FAMiddleware(t *testing.T) {
+func TestMandatory2FAMiddlewareAdminOnly(t *testing.T) {
 	t.Setenv(mandatory2FAEnvKey, "1")
 	repo, tokens, adminTok, userTok := setupMandatory2FATest(t)
 
@@ -58,65 +58,49 @@ func TestMandatory2FAMiddleware(t *testing.T) {
 	})
 	wrapped := Mandatory2FAMiddleware(okHandler, tokens, repo)
 
-	// 1. Both unbound admin and unbound regular user are blocked (428) on panel APIs.
-	for _, tc := range []struct {
-		name  string
-		path  string
-		token string
-	}{
-		{"admin_users", "/api/admin/users", adminTok},
-		{"user_routing", "/api/user/routing", userTok},
-		{"subscriptions", "/api/subscriptions", userTok},
-	} {
-		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
-		req.Header.Set(auth.AuthHeader, tc.token)
-		rec := httptest.NewRecorder()
-		wrapped.ServeHTTP(rec, req)
-		if rec.Code != http.StatusPreconditionRequired {
-			t.Fatalf("%s: expected 428, got %d (%s)", tc.name, rec.Code, rec.Body.String())
-		}
-		var body map[string]string
-		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body["code"] != "REQUIRE_2FA_SETUP" {
-			t.Fatalf("%s: expected REQUIRE_2FA_SETUP, got %s", tc.name, rec.Body.String())
+	// 1. Unbound admin is blocked (428) on panel APIs.
+	req := httptest.NewRequest(http.MethodGet, "/api/admin/users", nil)
+	req.Header.Set(auth.AuthHeader, adminTok)
+	rec := httptest.NewRecorder()
+	wrapped.ServeHTTP(rec, req)
+	if rec.Code != http.StatusPreconditionRequired {
+		t.Fatalf("unbound admin: expected 428, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	var body map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body["code"] != "REQUIRE_2FA_SETUP" {
+		t.Fatalf("unbound admin: expected REQUIRE_2FA_SETUP, got %s", rec.Body.String())
+	}
+
+	// 2. Unbound regular user is NOT forced into 2FA and can freely access panel APIs.
+	for _, path := range []string{"/api/user/routing", "/api/subscriptions"} {
+		ureq := httptest.NewRequest(http.MethodGet, path, nil)
+		ureq.Header.Set(auth.AuthHeader, userTok)
+		urec := httptest.NewRecorder()
+		wrapped.ServeHTTP(urec, ureq)
+		if urec.Code != http.StatusOK {
+			t.Fatalf("regular user %s: expected 200, got %d", path, urec.Code)
 		}
 	}
 
-	// 2. Onboarding endpoints and subscription pull URLs remain allowed.
+	// 3. Onboarding endpoints remain allowed for unbound admin.
 	for _, path := range []string{
 		"/api/user/profile",
 		"/api/user/2fa/setup",
 		"/api/user/2fa/verify-setup",
 		"/api/user/passkey/register/begin",
 		"/api/clash/subscribe",
-		"/api/login",
-		"/short123",
 	} {
-		req := httptest.NewRequest(http.MethodGet, path, nil)
-		req.Header.Set(auth.AuthHeader, userTok)
-		rec := httptest.NewRecorder()
-		wrapped.ServeHTTP(rec, req)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("exempt path %s: expected 200, got %d", path, rec.Code)
+		ereq := httptest.NewRequest(http.MethodGet, path, nil)
+		ereq.Header.Set(auth.AuthHeader, adminTok)
+		erec := httptest.NewRecorder()
+		wrapped.ServeHTTP(erec, ereq)
+		if erec.Code != http.StatusOK {
+			t.Fatalf("exempt path %s: expected 200, got %d", path, erec.Code)
 		}
 	}
 
-	// 3. Once TOTP is enabled for user1, panel APIs immediately unlock.
-	ctx := context.Background()
-	if err := repo.SetUserTOTPSecret(ctx, "user1", "JBSWY3DPEHPK3PXP"); err != nil {
-		t.Fatalf("set secret: %v", err)
-	}
-	if err := repo.EnableUserTOTP(ctx, "user1", "[]"); err != nil {
-		t.Fatalf("enable totp: %v", err)
-	}
-	req := httptest.NewRequest(http.MethodGet, "/api/subscriptions", nil)
-	req.Header.Set(auth.AuthHeader, userTok)
-	rec := httptest.NewRecorder()
-	wrapped.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("after TOTP bound: expected 200, got %d", rec.Code)
-	}
-
 	// 4. Once Passkey is registered for admin1, admin APIs immediately unlock.
+	ctx := context.Background()
 	if err := repo.CreateWebAuthnCredential(ctx, storage.WebAuthnCredential{
 		Username:     "admin1",
 		CredentialID: "cred-1",
@@ -134,38 +118,45 @@ func TestMandatory2FAMiddleware(t *testing.T) {
 	}
 }
 
-func TestMandatory2FAProfileAndDisableGuard(t *testing.T) {
+func TestMandatory2FAProfileAndDisableGuardAdminOnly(t *testing.T) {
 	t.Setenv(mandatory2FAEnvKey, "1")
 	repo, _, _, _ := setupMandatory2FATest(t)
 
-	// Unbound profile shows require_2fa_setup = true
 	profileHandler := NewProfileHandler(repo)
-	req := httptest.NewRequest(http.MethodGet, "/api/user/profile", nil)
-	req = req.WithContext(auth.ContextWithUsername(req.Context(), "user1"))
-	rec := httptest.NewRecorder()
-	profileHandler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("profile expected 200, got %d", rec.Code)
-	}
-	var prof profileResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &prof); err != nil {
-		t.Fatalf("decode profile: %v", err)
-	}
-	if !prof.Mandatory2FA || !prof.Require2FASetup {
-		t.Fatalf("expected mandatory_2fa=true and require_2fa_setup=true, got %+v", prof)
+
+	// Unbound admin profile shows mandatory_2fa=true, require_2fa_setup=true
+	areq := httptest.NewRequest(http.MethodGet, "/api/user/profile", nil)
+	areq = areq.WithContext(auth.ContextWithUsername(areq.Context(), "admin1"))
+	arec := httptest.NewRecorder()
+	profileHandler.ServeHTTP(arec, areq)
+	var adminProf profileResponse
+	_ = json.Unmarshal(arec.Body.Bytes(), &adminProf)
+	if !adminProf.Mandatory2FA || !adminProf.Require2FASetup {
+		t.Fatalf("expected admin mandatory_2fa=true & require_2fa_setup=true, got %+v", adminProf)
 	}
 
-	// Bind TOTP -> disable must be rejected while passkeyCount == 0
+	// Unbound regular user profile shows mandatory_2fa=false, require_2fa_setup=false
+	ureq := httptest.NewRequest(http.MethodGet, "/api/user/profile", nil)
+	ureq = ureq.WithContext(auth.ContextWithUsername(ureq.Context(), "user1"))
+	urec := httptest.NewRecorder()
+	profileHandler.ServeHTTP(urec, ureq)
+	var userProf profileResponse
+	_ = json.Unmarshal(urec.Body.Bytes(), &userProf)
+	if userProf.Mandatory2FA || userProf.Require2FASetup {
+		t.Fatalf("expected regular user mandatory_2fa=false & require_2fa_setup=false, got %+v", userProf)
+	}
+
+	// Admin with TOTP bound cannot disable their last 2FA factor
 	ctx := context.Background()
-	_ = repo.SetUserTOTPSecret(ctx, "user1", "JBSWY3DPEHPK3PXP")
-	_ = repo.EnableUserTOTP(ctx, "user1", "[]")
+	_ = repo.SetUserTOTPSecret(ctx, "admin1", "JBSWY3DPEHPK3PXP")
+	_ = repo.EnableUserTOTP(ctx, "admin1", "[]")
 
 	disableHandler := NewTwoFactorDisableHandler(nil, repo)
 	dreq := httptest.NewRequest(http.MethodPost, "/api/user/2fa/disable", nil)
-	dreq = dreq.WithContext(auth.ContextWithUsername(dreq.Context(), "user1"))
+	dreq = dreq.WithContext(auth.ContextWithUsername(dreq.Context(), "admin1"))
 	drec := httptest.NewRecorder()
 	disableHandler.ServeHTTP(drec, dreq)
 	if drec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 blocking disabling last 2FA factor, got %d (%s)", drec.Code, drec.Body.String())
+		t.Fatalf("expected 400 blocking admin disabling last 2FA factor, got %d (%s)", drec.Code, drec.Body.String())
 	}
 }

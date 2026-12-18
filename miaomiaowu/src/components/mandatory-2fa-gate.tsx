@@ -168,8 +168,8 @@ export function Mandatory2FAGate({ profile }: Mandatory2FAGateProps) {
 
         {/* Security Notice */}
         <div className='mt-5 rounded-xl border border-blue-100 bg-blue-50/70 px-3.5 py-2.5 text-xs leading-relaxed text-blue-900/90 dark:border-blue-900/50 dark:bg-blue-950/40 dark:text-blue-200'>
-          系统已开启<strong>全员强制 2FA</strong>
-          （管理员与普通用户均需绑定），防止账号撞库或密码泄露。
+          系统已对<strong>管理员账号强制开启 2FA</strong>
+          ，防止管理权限撞库或密码泄露（普通用户默认不强制）。
           <strong>现有客户端订阅拉取不受任何影响</strong>
           ，绑定完成后即可立即进入控制台。
         </div>

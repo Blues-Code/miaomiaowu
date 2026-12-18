@@ -46,7 +46,7 @@ func NewProfileHandler(repo *storage.TrafficRepository) http.Handler {
 		if err != nil {
 			passkeyCount = 0
 		}
-		mandatory2FA := IsMandatory2FAEnabled()
+		mandatory2FA := isUserSubjectToMandatory2FA(user)
 		requireSetup := mandatory2FA && !user.TOTPEnabled && passkeyCount == 0
 
 		resp := profileResponse{

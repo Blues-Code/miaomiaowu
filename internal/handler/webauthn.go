@@ -172,13 +172,13 @@ func NewPasskeyManageHandler(repo *storage.TrafficRepository) http.Handler {
 				return
 			}
 			if IsMandatory2FAEnabled() {
-				totpEnabled, passkeyCount, checkErr := userSecondFactorStatus(r.Context(), repo, username)
+				user, totpEnabled, passkeyCount, checkErr := userSecondFactorStatus(r.Context(), repo, username)
 				if checkErr != nil {
 					writeError(w, http.StatusInternalServerError, checkErr)
 					return
 				}
-				if !totpEnabled && passkeyCount <= 1 {
-					writeBadRequest(w, "系统已启用全员强制 2FA，至少需保留一种双因素认证方式（请先绑定验证器或添加新 Passkey）")
+				if isUserSubjectToMandatory2FA(user) && !totpEnabled && passkeyCount <= 1 {
+					writeBadRequest(w, "管理员账号已开启强制 2FA，至少需保留一种双因素认证方式（请先绑定验证器或添加新 Passkey）")
 					return
 				}
 			}

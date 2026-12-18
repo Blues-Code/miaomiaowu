@@ -19,16 +19,20 @@ func IsMandatory2FAEnabled() bool {
 	return v == "1" || v == "true" || v == "yes" || v == "on"
 }
 
-func userSecondFactorStatus(ctx context.Context, repo *storage.TrafficRepository, username string) (totpEnabled bool, passkeyCount int, err error) {
-	user, err := repo.GetUser(ctx, username)
+func isUserSubjectToMandatory2FA(user storage.User) bool {
+	return IsMandatory2FAEnabled() && user.Role == storage.RoleAdmin
+}
+
+func userSecondFactorStatus(ctx context.Context, repo *storage.TrafficRepository, username string) (user storage.User, totpEnabled bool, passkeyCount int, err error) {
+	user, err = repo.GetUser(ctx, username)
 	if err != nil {
-		return false, 0, err
+		return storage.User{}, false, 0, err
 	}
 	passkeyCount, err = repo.CountWebAuthnCredentials(ctx, username)
 	if err != nil {
-		return user.TOTPEnabled, 0, err
+		return user, user.TOTPEnabled, 0, err
 	}
-	return user.TOTPEnabled, passkeyCount, nil
+	return user, user.TOTPEnabled, passkeyCount, nil
 }
 
 func isMandatory2FAExemptAPIPath(path string) bool {
@@ -57,11 +61,10 @@ func isMandatory2FAExemptAPIPath(path string) bool {
 	return false
 }
 
-// Mandatory2FAMiddleware blocks authenticated panel API calls for ANY user
-// (admin or regular user) who has neither TOTP nor Passkey bound when
-// SMARTREALM_REQUIRE_2FA=1. Subscription pull endpoints, login endpoints, and
-// 2FA/Passkey onboarding endpoints remain accessible so users are never locked
-// out and VPN clients keep pulling subscriptions uninterrupted.
+// Mandatory2FAMiddleware blocks authenticated panel API calls for ADMIN users
+// who have neither TOTP nor Passkey bound when SMARTREALM_REQUIRE_2FA=1.
+// Regular users are exempt (they may still optionally enable 2FA in Settings),
+// and subscription pull endpoints remain accessible uninterrupted.
 func Mandatory2FAMiddleware(next http.Handler, tokens *auth.TokenStore, repo *storage.TrafficRepository) http.Handler {
 	if next == nil || tokens == nil || repo == nil {
 		return next
@@ -93,17 +96,17 @@ func Mandatory2FAMiddleware(next http.Handler, tokens *auth.TokenStore, repo *st
 			return
 		}
 
-		totpEnabled, passkeyCount, err := userSecondFactorStatus(r.Context(), repo, username)
+		user, totpEnabled, passkeyCount, err := userSecondFactorStatus(r.Context(), repo, username)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
 
-		if !totpEnabled && passkeyCount == 0 {
+		if isUserSubjectToMandatory2FA(user) && !totpEnabled && passkeyCount == 0 {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusPreconditionRequired)
 			_ = json.NewEncoder(w).Encode(map[string]string{
-				"error": "系统已开启全员强制双因素认证 (2FA)，请先绑定验证器或 Passkey 后再继续操作",
+				"error": "管理员账号已开启强制双因素认证 (2FA)，请先绑定验证器或 Passkey 后再继续操作",
 				"code":  "REQUIRE_2FA_SETUP",
 			})
 			return
