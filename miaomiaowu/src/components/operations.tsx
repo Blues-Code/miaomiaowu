@@ -45,6 +45,7 @@ import s from "./operations.module.css";
 type EventRow = {
   kind: string;
   time: number;
+  until?: number;
   node?: string;
   other?: string;
   before?: string;
@@ -292,15 +293,75 @@ function foldHeartbeats(rows: EventRow[]): FoldedEvent[] {
   return out;
 }
 
+function resolveFailoverContext(
+  allEvents: EventRow[],
+  e: EventRow,
+  currentNode?: string,
+): { mode: "failover" | "unaffected"; node: string } | null {
+  if (e.kind !== "open" || !e.node) return null;
+  // Look for an actual switch/failover from this tripped node within ±120s
+  const switched = allEvents.find(
+    (ev) =>
+      Math.abs(ev.time - e.time) <= 120 &&
+      ["changed", "failure", "take", "rollback", "verifiedSwitch"].includes(ev.kind) &&
+      ev.before === e.node &&
+      ev.node &&
+      ev.node !== e.node,
+  );
+  if (switched?.node) {
+    return { mode: "failover", node: switched.node };
+  }
+  // Otherwise find which route was actively carrying traffic around this timestamp
+  const activeEv = allEvents.find(
+    (ev) =>
+      ev.time <= e.time + 120 &&
+      ev.node &&
+      ev.node !== e.node &&
+      ["best", "margin", "streak", "cooldown", "manual", "changed", "verified", "take"].includes(
+        ev.kind,
+      ),
+  );
+  const active = activeEv?.node || (currentNode && currentNode !== e.node ? currentNode : "");
+  return active ? { mode: "unaffected", node: active } : null;
+}
+
+function eventHeadline(e: EventRow): string {
+  const nodeLabel = e.node ? prettyNode(e.node) : "";
+  if (e.kind === "open" && nodeLabel) {
+    return `${nodeLabel} 连续 3 次探测失败，熔断隔离 15 分钟`;
+  }
+  if (e.kind === "recovered" && nodeLabel) {
+    return `${nodeLabel} 连续 2 次探测成功，恢复参评`;
+  }
+  if (e.before && e.node) {
+    return `${reasons[e.kind] ?? e.kind} · ${prettyNode(e.before)} → ${nodeLabel}`;
+  }
+  if (e.kind === "verified" && nodeLabel) {
+    return `出口验证通过 · ${nodeLabel}`;
+  }
+  if (e.kind === "exit" && e.ip) {
+    return `出口偏离目标 · 实测 ${e.ip}`;
+  }
+  return reasons[e.kind] ?? e.kind;
+}
+
 function Timeline({
   events,
+  allEvents,
+  currentNode,
+  nowSec,
   title = "决策时间轴",
 }: {
   events: EventRow[];
+  allEvents?: EventRow[];
+  currentNode?: string;
+  nowSec?: number;
   title?: string;
 }) {
   const [filter, set] = useState("重要");
   const [showAll, setShowAll] = useState(false);
+  const contextEvents = allEvents ?? events;
+  const refNow = nowSec ?? Math.floor(Date.now() / 1000);
 
   const p0 = events.filter((e) => eventSeverity(e.kind).code === "P0");
   const p1 = events.filter((e) => eventSeverity(e.kind).code === "P1");
@@ -444,7 +505,7 @@ function Timeline({
                           <span className={s.tlSevBadge} data-tone={tone}>
                             {sev.code} {sev.label}
                           </span>
-                          <strong>{reasons[e.kind] ?? e.kind}</strong>
+                          <strong>{eventHeadline(e)}</strong>
                           {isFolded && (
                             <span className={s.tlRepeat}>
                               ×{e.repeatCount} 轮
@@ -457,6 +518,35 @@ function Timeline({
                           </time>
                         </div>
                         <div className={s.tlChips}>
+                          {e.kind === "open" && (() => {
+                            const ctx = resolveFailoverContext(contextEvents, e, currentNode);
+                            const remainMin = e.until ? Math.ceil((e.until - refNow) / 60) : 0;
+                            return (
+                              <>
+                                {ctx?.mode === "failover" ? (
+                                  <span className={s.tlChip} data-kind="ok">
+                                    已自动容灾切至 {prettyNode(ctx.node)}
+                                  </span>
+                                ) : ctx?.mode === "unaffected" ? (
+                                  <span className={s.tlChip} data-kind="ok">
+                                    备用线路隔离 · 持续由 {prettyNode(ctx.node)} 执飞（业务无影响）
+                                  </span>
+                                ) : null}
+                                {e.until && (
+                                  <span className={s.tlChip} data-kind={remainMin > 0 ? "warn" : undefined}>
+                                    {remainMin > 0
+                                      ? `冷却至 ${hmShort(e.until)}（剩 ${remainMin} 分钟）· 连续成功 2 次恢复`
+                                      : `冷却观察于 ${hmShort(e.until)} 结束`}
+                                  </span>
+                                )}
+                              </>
+                            );
+                          })()}
+                          {e.kind === "recovered" && (
+                            <span className={s.tlChip} data-kind="ok">
+                              已重新加入自动调度候选池
+                            </span>
+                          )}
                           {e.before && e.node ? (
                             <span className={s.tlHop}>
                               <span>
@@ -470,7 +560,9 @@ function Timeline({
                               </b>
                             </span>
                           ) : (
-                            e.node && (
+                            e.node &&
+                            e.kind !== "open" &&
+                            e.kind !== "recovered" && (
                               <span className={s.tlChip} data-kind="node">
                                 {prettyNode(e.node)}
                                 {e.delay ? ` · ${e.delay} ms` : ""}
@@ -1110,7 +1202,7 @@ function Schedule({ d }: { d: Pilot }) {
           <RouteControls d={d} />
         </section>
         <ScoreBreakdown d={d} />
-        <Timeline events={a.events} />
+        <Timeline events={a.events} currentNode={d.node} />
       </div>
       <aside className={s.side}>
         <section className={s.panel}>
@@ -1441,6 +1533,9 @@ function Security({ live, d }: { live: Live; d?: Pilot }) {
             ["exit", "verified", "changed", "rollback"].includes(e.kind),
           ) ?? []
         }
+        allEvents={d?.dispatch.events}
+        currentNode={d?.node}
+        nowSec={live.time}
       />
     </>
   );
@@ -1708,8 +1803,19 @@ function alerts(live: Live, rows: Row[], user: string) {
       const who = r.name + " · " + (d.displayName || "Mac");
       if (live.time - d.received > 130) a.add(who + " · 设备上报超时");
       else if (d.ip !== target) a.add(who + " · 出口不匹配 " + d.ip);
-      const count = Object.values(d.scores ?? {}).filter((x) => x.until).length;
-      if (count) a.add(who + " · " + count + " 条线路暂停参评，等待自动恢复");
+      const tripped = Object.entries(d.scores ?? {})
+        .filter(([, x]) => x.until)
+        .map(([n]) => prettyNode(n));
+      if (tripped.length) {
+        const listText =
+          tripped.length <= 2
+            ? tripped.join("、")
+            : `${tripped.slice(0, 2).join("、")} 等 ${tripped.length} 条`;
+        const activeText = d.node
+          ? `（当前仍由 ${prettyNode(d.node)} 正常执飞）`
+          : "";
+        a.add(`${who} · 备用线路 ${listText} 熔断观察中${activeText}`);
+      }
     }
   }
   if (live.host && live.host.disk[0] > 0.9 * live.host.disk[1])
@@ -1767,10 +1873,14 @@ function icon(n: number) {
 function TimelinePulse({
   events,
   deviceName,
+  currentNode,
+  nowSec,
   onOpenFull,
 }: {
   events: EventRow[];
   deviceName?: string;
+  currentNode?: string;
+  nowSec: number;
   onOpenFull: () => void;
 }) {
   if (!events.length) return null;
@@ -1801,18 +1911,26 @@ function TimelinePulse({
       <div className={s.pulseList}>
         {preview.map((e, idx) => {
           const sev = eventSeverity(e.kind);
+          const ctx = resolveFailoverContext(events, e, currentNode);
+          const remainMin = e.until ? Math.ceil((e.until - nowSec) / 60) : 0;
           return (
             <div key={`${e.time}-${e.kind}-${idx}`} className={s.pulseRow} data-tone={sev.tone}>
               <span className={s.tlSevBadge} data-tone={sev.tone}>
                 {sev.code} {sev.label}
               </span>
-              <strong>{reasons[e.kind] ?? e.kind}</strong>
-              {e.before && e.node ? (
-                <span className={s.pulseNode}>
-                  {prettyNode(e.before)} → {prettyNode(e.node)}
+              <strong>{eventHeadline(e)}</strong>
+              {ctx?.mode === "failover" && (
+                <span className={s.tlChip} data-kind="ok">
+                  已容灾至 {prettyNode(ctx.node)}
                 </span>
-              ) : (
-                e.node && <span className={s.pulseNode}>{prettyNode(e.node)}</span>
+              )}
+              {ctx?.mode === "unaffected" && (
+                <span className={s.tlChip} data-kind="ok">
+                  仍由 {prettyNode(ctx.node)} 执飞
+                </span>
+              )}
+              {e.kind === "open" && e.until && remainMin > 0 && (
+                <span className={s.pulseNode}>剩 {remainMin} 分钟解封</span>
               )}
               {e.ip && <span className={s.pulseIp}>{e.ip}</span>}
               <time>{clockShort(e.time)}</time>
@@ -2060,6 +2178,8 @@ export function Operations({
             <TimelinePulse
               events={d.dispatch.events}
               deviceName={d.displayName}
+              currentNode={d.node}
+              nowSec={live.time}
               onOpenFull={() => set(1)}
             />
           )}
@@ -2179,6 +2299,9 @@ export function Operations({
                       "verified",
                     ].includes(e.kind),
                   )}
+                  allEvents={d.dispatch.events}
+                  currentNode={d.node}
+                  nowSec={live.time}
                 />
               )}
             </>
