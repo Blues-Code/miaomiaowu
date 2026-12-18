@@ -6,31 +6,27 @@ import { createFileRoute, redirect } from '@tanstack/react-router'
 import { QRCodeCanvas } from 'qrcode.react'
 import {
   Copy,
+  Check,
   Download,
-  Monitor,
-  Network,
   QrCode,
-  Smartphone,
   ChevronDown,
-  Globe,
-  Laptop,
-  Wifi,
-  Radio,
-  Shield
+  ShieldCheck,
+  ShieldAlert,
+  ArrowUpRight,
+  ArrowDownLeft,
+  SlidersHorizontal,
 } from 'lucide-react'
 import { toast } from 'sonner'
-import { PersonalUsage, personalUsage } from '@/components/personal-usage'
+import { personalUsage } from '@/components/personal-usage'
 import { profileQueryFn } from '@/lib/profile'
 import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 import {
   Card,
-  CardContent,
   CardDescription,
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -50,8 +46,8 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import s from './subscription.module.css'
 
-// Import local icons
 import clashIcon from '@/assets/icons/clash_color.png'
 import stashIcon from '@/assets/icons/stash_color.png'
 import shadowrocketIcon from '@/assets/icons/shadowrocket_color.png'
@@ -66,7 +62,6 @@ import singboxIcon from '@/assets/icons/sing-box_color.png'
 import v2rayIcon from '@/assets/icons/v2ray_color.png'
 import uriIcon from '@/assets/icons/uri-color.svg'
 
-// @ts-ignore - retained simple route definition
 export const Route = createFileRoute('/subscription/')({
   beforeLoad: () => {
     const token = useAuthStore.getState().auth.accessToken
@@ -92,50 +87,73 @@ type SubscribeFile = {
   latest_version?: number
 }
 
-const ICON_MAP: Record<string, any> = {
-  clash: Smartphone,
-  'openclash-redirhost': Network,
-  'openclash-fakeip': Monitor,
+const autoIcon =
+  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%232563eb' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z'/%3E%3C/svg%3E"
+
+const CLIENT_TYPES = [
+  { type: 'clash', name: 'Mihomo / Clash', short: 'Mihomo', icon: clashIcon },
+  { type: 'clash-to-shadowrocket', name: 'Shadowrocket', short: '小火箭', icon: shadowrocketIcon },
+  { type: 'surge', name: 'Surge', short: 'Surge', icon: surgeIcon },
+  { type: 'sing-box', name: 'sing-box', short: 'sing-box', icon: singboxIcon },
+  { type: 'auto', name: 'Auto（自动识别）', short: 'Auto', icon: autoIcon },
+  { type: 'meowx', name: 'MeowX', short: 'MeowX', icon: meowxIcon },
+  { type: 'stash', name: 'Stash', short: 'Stash', icon: stashIcon },
+  { type: 'surfboard', name: 'Surfboard', short: 'Surfboard', icon: surfboardIcon },
+  { type: 'surgemac', name: 'Surge Mac', short: 'Surge Mac', icon: surgeMacIcon },
+  { type: 'clash-to-surge', name: 'Clash→Surge', short: 'C→Surge', icon: surgeIcon },
+  { type: 'loon', name: 'Loon', short: 'Loon', icon: loonIcon },
+  { type: 'clash-to-loon', name: 'Clash→Loon', short: 'C→Loon', icon: loonIcon },
+  { type: 'clash-to-loon-kelee', name: 'Clash→Loon(kelee)', short: 'Kelee', icon: loonIcon },
+  { type: 'qx', name: 'QuantumultX', short: 'QuanX', icon: quanxIcon },
+  { type: 'egern', name: 'Egern', short: 'Egern', icon: egernIcon },
+  { type: 'v2ray', name: 'V2Ray', short: 'V2Ray', icon: v2rayIcon },
+  { type: 'uri', name: 'URI', short: 'URI', icon: uriIcon },
+] as const
+
+const QUICK_FORMATS = ['clash', 'clash-to-shadowrocket', 'surge', 'sing-box'] as const
+const PALETTE = ['#2563eb', '#0d9488', '#d97706', '#7c3aed', '#e11d48']
+
+function maskUrl(raw: string) {
+  try {
+    const u = new URL(raw)
+    const path =
+      u.pathname.length > 10
+        ? u.pathname.slice(0, 6) + '••••' + u.pathname.slice(-3)
+        : u.pathname
+    const token = u.searchParams.get('token')
+    const t = u.searchParams.get('t')
+    const params: string[] = []
+    if (t) params.push(`t=${t}`)
+    if (token) params.push('token=••••')
+    return `${u.host}${path}${params.length ? '?' + params.join('&') : ''}`
+  } catch {
+    return raw.slice(0, 32) + '…'
+  }
 }
 
-// 「自动识别」的图标(lucide sparkles 轮廓)。清单里 icon 是给 <img src> 用的,放不了组件,用内联 data URI
-const autoIcon =
-  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%236366f1' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z'/%3E%3C/svg%3E"
-
-// Client types configuration with icons and names
-const CLIENT_TYPES = [
-  // auto:后端按 User-Agent 判断客户端下发对应格式(internal/handler/client_ua.go),一条链接通吃,
-  // 认不出时回落 Clash YAML
-  { type: 'auto', name: 'Auto（自动识别）', icon: autoIcon },
-  // 官方客户端 MeowX:格式与 Clash 相同(后端 client_ua.go 把 t=meowx 当 clash)
-  { type: 'meowx', name: 'MeowX', icon: meowxIcon },
-  { type: 'clash', name: 'Clash', icon: clashIcon },
-  { type: 'stash', name: 'Stash', icon: stashIcon },
-  { type: 'clash-to-shadowrocket', name: 'Shadowrocket', icon: shadowrocketIcon },
-  { type: 'surfboard', name: 'Surfboard', icon: surfboardIcon },
-  { type: 'surge', name: 'Surge', icon: surgeIcon },
-  { type: 'surgemac', name: 'Surge Mac', icon: surgeMacIcon },
-  { type: 'clash-to-surge', name: 'Clash→Surge', icon: surgeIcon },
-  { type: 'loon', name: 'Loon', icon: loonIcon },
-  { type: 'clash-to-loon', name: 'Clash→Loon', icon: loonIcon },
-  { type: 'clash-to-loon-kelee', name: 'Clash→Loon(kelee)', icon: loonIcon },
-  { type: 'qx', name: 'QuantumultX', icon: quanxIcon },
-  { type: 'egern', name: 'Egern', icon: egernIcon },
-  { type: 'sing-box', name: 'sing-box', icon: singboxIcon },
-  { type: 'v2ray', name: 'V2Ray', icon: v2rayIcon },
-  { type: 'uri', name: 'URI', icon: uriIcon },
-] as const
+function parsePolicy(note?: string | null) {
+  if (!note) return []
+  return note
+    .split('·')
+    .map((x) => x.trim())
+    .filter(Boolean)
+}
 
 function SubscriptionPage() {
   const { auth } = useAuthStore()
-  const {data: profile} = useQuery({queryKey:['profile'],queryFn:profileQueryFn})
-  const [qrValue, setQrValue] = useState<string | null>(null)
-  // 为每个订阅文件保存当前显示的URL
-  const [displayURLs, setDisplayURLs] = useState<Record<number, string>>({})
+  const { data: profile } = useQuery({ queryKey: ['profile'], queryFn: profileQueryFn })
+  const [qrModal, setQrModal] = useState<{
+    url: string
+    name: string
+    clientName: string
+    clientIcon: string
+  } | null>(null)
+  const [selectedFormats, setSelectedFormats] = useState<Record<number, string>>({})
+  const [copiedId, setCopiedId] = useState<string | null>(null)
 
   const { data: subscribeFilesData } = useQuery({
     refetchInterval: 60_000,
-    queryKey: ['user-subscriptions',profile?.username],
+    queryKey: ['user-subscriptions', profile?.username],
     queryFn: async () => {
       const response = await api.get('/api/subscriptions')
       return response.data as { subscriptions: SubscribeFile[]; user_short_code: string }
@@ -149,11 +167,16 @@ function SubscriptionPage() {
     const used = (file: SubscribeFile) => Number(personalUsage(file.description)?.total ?? -1)
     return [...files].sort((a, b) => used(b) - used(a))
   }, [subscribeFilesData])
-  const usageList = subscribeFiles.map(f => personalUsage(f.description))
-  const shared = usageList[0] && usageList.every(d => d?.note === usageList[0]?.note) ? usageList[0].note : null
+
+  const usageList = subscribeFiles.map((f) => personalUsage(f.description))
+  const totalAll = usageList.reduce((acc, u) => acc + Number(u?.total ?? 0), 0)
+  const shared =
+    usageList[0] && usageList.every((d) => d?.note === usageList[0]?.note)
+      ? usageList[0].note
+      : null
+  const policyParts = parsePolicy(shared)
   const userShortCode = subscribeFilesData?.user_short_code ?? ''
 
-  // 只有当订阅数据已加载且 userShortCode 为空时（短链接未启用）才需要获取 token
   const { data: tokenData } = useQuery({
     queryKey: ['user-token'],
     queryFn: async () => {
@@ -169,8 +192,10 @@ function SubscriptionPage() {
   const dateFormatter = useMemo(
     () =>
       new Intl.DateTimeFormat('zh-CN', {
-        dateStyle: 'medium',
-        timeStyle: 'short',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
         hour12: false,
       }),
     []
@@ -182,8 +207,12 @@ function SubscriptionPage() {
       ? `${window.location.protocol}//${window.location.host}`
       : 'http://localhost:8080')
 
-  const buildSubscriptionURL = (filename: string, fileShortCode: string | undefined, customShortCode: string | undefined, clientType?: string) => {
-    // Use custom short code or file short code + user short code for composite short link
+  const buildSubscriptionURL = (
+    filename: string,
+    fileShortCode: string | undefined,
+    customShortCode: string | undefined,
+    clientType?: string
+  ) => {
     const fileCode = customShortCode || fileShortCode
     if (fileCode && userShortCode) {
       const compositeCode = fileCode + userShortCode
@@ -194,7 +223,6 @@ function SubscriptionPage() {
       return url.toString()
     }
 
-    // Otherwise, use full URL with filename and user token for authentication
     const url = new URL('/api/clash/subscribe', baseURL)
     url.searchParams.set('filename', filename)
     if (clientType) {
@@ -206,209 +234,448 @@ function SubscriptionPage() {
     return url.toString()
   }
 
-  const handleCopy = async (fileId: number, urlText: string, clientName: string, clientType?: string) => {
-    // 更新该订阅文件显示的URL
-    setDisplayURLs(prev => ({ ...prev, [fileId]: urlText }))
-
+  const handleCopy = async (
+    key: string,
+    urlText: string,
+    clientName: string,
+    clientType?: string,
+    fallbackMeta?: { name: string; icon: string }
+  ) => {
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
       try {
         await navigator.clipboard.writeText(urlText)
+        setCopiedId(key)
+        window.setTimeout(() => setCopiedId((cur) => (cur === key ? null : cur)), 1800)
         toast.success(`${clientName} 订阅链接已复制`)
         if (clientType === 'clash-to-shadowrocket') {
-          toast.info('请在 Shadowrocket 配置界面点击右上角 + 号，选择添加订阅链接', { duration: 5000 })
+          toast.info('请在 Shadowrocket 配置界面点击右上角 + 号，选择添加订阅链接', {
+            duration: 5000,
+          })
         }
         return
       } catch (_) {
-        // fall through
+        // fall through to modal
       }
     }
 
-    setQrValue(urlText)
+    setQrModal({
+      url: urlText,
+      name: fallbackMeta?.name ?? '订阅链接',
+      clientName,
+      clientIcon: fallbackMeta?.icon ?? clashIcon,
+    })
     toast.error('请在弹窗中手动复制链接')
   }
 
   return (
-    <div className='min-h-svh bg-background'>
-      <main className='mx-auto w-full max-w-5xl px-4 py-8 sm:px-6 pt-24'>
-        <section className="space-y-2">
-          <h1 className="text-3xl font-semibold tracking-tight">订阅链接</h1>
-          {shared && <p className="text-sm text-muted-foreground">{shared}</p>}
-          {profile?.is_admin && subscribeFiles.length > 1 &&
-            <p className="text-sm text-muted-foreground">当前为管理员视图。请使用个人专属链接分发，勿分享管理员链接。</p>}
-        </section>
-        <section className="mt-6 grid gap-5 md:grid-cols-2 min-[1520px]:grid-cols-3 min-[2030px]:grid-cols-4">
-          {subscribeFiles.length === 0 ? (
-            <Card className='md:col-span-2 border-dashed shadow-none w-full'>
-              <CardHeader>
-                <CardTitle>暂无可用订阅</CardTitle>
-                <CardDescription>管理员尚未为您分配订阅链接，请联系管理员进行分配。</CardDescription>
-              </CardHeader>
-            </Card>
-          ) : null}
+    <main className={s.page}>
+      <div className={s.deck}>
+        <div className={s.deckLeft}>
+          <span className={s.beacon} />
+          <h1>订阅链接</h1>
+          {subscribeFiles.length > 0 && (
+            <span className={s.countPill}>{subscribeFiles.length} 个凭证</span>
+          )}
+        </div>
 
-          {subscribeFiles.map((file) => {
-            const usage = personalUsage(file.description)
-            const Icon = ICON_MAP[file.name] ?? QrCode
-            const subscribeURL = buildSubscriptionURL(file.filename, file.file_short_code, file.custom_short_code, usage ? 'clash' : undefined)
-            // 使用当前显示的URL，如果没有则使用默认URL
-            const displayURL = displayURLs[file.id] || subscribeURL
-            const clashURL = `clash://install-config?url=${encodeURIComponent(subscribeURL)}`
-            const updatedLabel = file.updated_at
-              ? dateFormatter.format(new Date(file.updated_at))
-              : null
-            // All subscribe files show all buttons by default
-            const showQR = true
-            const showCopy = true
-            const showImport = true
+        {policyParts.length > 0 && (
+          <div className={s.policyStrip}>
+            {policyParts.map((part, idx) => {
+              const isExit = part.includes('固定出口')
+              const ipMatch = part.match(/(\d+\.\d+\.\d+\.\d+)/)
+              return (
+                <span key={idx} className={s.policyPill}>
+                  {isExit ? (
+                    <>
+                      <ShieldCheck size={13} />
+                      固定出口 <strong>{ipMatch ? ipMatch[1] : part.replace('固定出口', '').trim()}</strong>
+                    </>
+                  ) : (
+                    part
+                  )}
+                </span>
+              )
+            })}
+          </div>
+        )}
 
-            return (
-              <Card key={file.id} className='flex flex-col justify-between gap-4 py-5 shadow-sm'>
-                <CardHeader>
-                  <div className='flex items-center gap-3 overflow-hidden'>
-                    <button
-                      onClick={() => setQrValue(displayURL)}
-                      className='flex size-12 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary transition-all hover:bg-primary/20 hover:scale-110 active:scale-95 cursor-pointer'
-                      title='点击显示二维码'
-                    >
-                      <Icon className='size-6' />
-                    </button>
-                    <div className='flex-1 min-w-0 space-y-1 text-left'>
+        {profile?.is_admin && subscribeFiles.length > 1 && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <span className={s.adminPill}>
+                <ShieldAlert size={13} />
+                管理员视图 · 勿外发管理员链接
+              </span>
+            </TooltipTrigger>
+            <TooltipContent>
+              当前展示全部成员的订阅凭证，请使用对应成员的专属短链分发，切勿外发管理员账号链接。
+            </TooltipContent>
+          </Tooltip>
+        )}
+      </div>
+
+      <section className={s.grid}>
+        {subscribeFiles.length === 0 ? (
+          <Card className='md:col-span-2 border-dashed shadow-none w-full'>
+            <CardHeader>
+              <CardTitle>暂无可用订阅</CardTitle>
+              <CardDescription>
+                管理员尚未为您分配订阅链接，请联系管理员进行分配。
+              </CardDescription>
+            </CardHeader>
+          </Card>
+        ) : null}
+
+        {subscribeFiles.map((file, idx) => {
+          const usage = personalUsage(file.description)
+          const accent = PALETTE[idx % PALETTE.length]
+          const shortName = file.name.replace(/^SmartRealm\s*[·｜|_-]\s*/i, '')
+          const hasBrandPrefix = shortName !== file.name
+          const monogram = shortName.slice(0, 1).toUpperCase() || 'S'
+
+          const activeType =
+            selectedFormats[file.id] ?? (usage ? 'clash' : 'auto')
+          const activeClient =
+            CLIENT_TYPES.find((c) => c.type === activeType) ?? CLIENT_TYPES[0]
+
+          const activeURL = file.raw_output
+            ? buildSubscriptionURL(
+                file.filename,
+                file.file_short_code,
+                file.custom_short_code,
+                undefined
+              )
+            : buildSubscriptionURL(
+                file.filename,
+                file.file_short_code,
+                file.custom_short_code,
+                activeType
+              )
+          const clashURL = `clash://install-config?url=${encodeURIComponent(
+            buildSubscriptionURL(
+              file.filename,
+              file.file_short_code,
+              file.custom_short_code,
+              'clash'
+            )
+          )}`
+
+          const sum = usage ? Number(usage.up) + Number(usage.down) : 0
+          const sharePct =
+            usage && totalAll > 0 ? (Number(usage.total) / totalAll) * 100 : null
+          const isExpired = file.expire_at
+            ? new Date(file.expire_at) < new Date()
+            : false
+          const isCopied = copiedId === `card-${file.id}`
+
+          return (
+            <article key={file.id} className={s.card}>
+              <div
+                className={s.accentRail}
+                style={{
+                  background: `linear-gradient(90deg, ${accent}, color-mix(in srgb, ${accent} 32%, transparent))`,
+                }}
+              />
+              <div className={s.cardInner}>
+                <header className={s.cardHead}>
+                  <div
+                    className={s.monogram}
+                    style={{
+                      background: `linear-gradient(135deg, ${accent}, color-mix(in srgb, ${accent} 72%, #0f172a))`,
+                    }}
+                  >
+                    {monogram}
+                  </div>
+                  <div className={s.titleCol}>
+                    <div className={s.titleRow}>
+                      {hasBrandPrefix && <span className={s.eyebrow}>SR</span>}
                       <Tooltip>
                         <TooltipTrigger asChild>
-                          <CardTitle className='text-lg truncate'>
-                            {file.name}
-                          </CardTitle>
+                          <h2>{shortName}</h2>
                         </TooltipTrigger>
                         <TooltipContent>{file.name}</TooltipContent>
                       </Tooltip>
-                      {usage ? <>
-                        <CardDescription>更新于 {usage.timestamp}</CardDescription>
-                        {!shared && <CardDescription>{usage.note}</CardDescription>}
-                      </> : <CardDescription>{file.description || '—'}</CardDescription>}
                     </div>
+                    <div className={s.metaRow}>
+                      <span>
+                        {usage
+                          ? usage.timestamp.replace(/\s*UTC\+8/i, '')
+                          : file.updated_at
+                            ? dateFormatter.format(new Date(file.updated_at))
+                            : '—'}
+                      </span>
+                      {file.expire_at ? (
+                        <span
+                          className={s.metaPill}
+                          data-tone={isExpired ? 'danger' : undefined}
+                        >
+                          {isExpired
+                            ? '已过期'
+                            : '到期 ' + dateFormatter.format(new Date(file.expire_at))}
+                        </span>
+                      ) : (
+                        <span className={s.metaPill}>永久有效</span>
+                      )}
+                      {file.latest_version ? (
+                        <span className={s.metaPill}>v{file.latest_version}</span>
+                      ) : null}
+                    </div>
+                  </div>
+                  <div className={s.headTools}>
                     {profile?.is_admin && <EditSubscription file={file} />}
                   </div>
-                </CardHeader>
-                <CardContent className='space-y-4'>
-                  {usage && <PersonalUsage data={usage} />}
-                  {(!usage || file.expire_at || file.latest_version) && <div className='flex items-center justify-end gap-2 flex-wrap'>
-                    {file.expire_at ? (
-                      new Date(file.expire_at) < new Date() ? (
-                        <Badge variant='destructive'>已过期</Badge>
-                      ) : (
-                        <Badge variant='outline'>
-                          到期: {dateFormatter.format(new Date(file.expire_at))}
-                        </Badge>
-                      )
-                    ) : (
-                      <Badge variant='outline' className='text-muted-foreground'>
-                        永久有效
-                      </Badge>
-                    )}
-                    {updatedLabel ? (
-                      <p className='text-xs text-muted-foreground'>
-                        {updatedLabel}
-                      </p>
-                    ) : null}
-                    {file.latest_version ? (
-                      <Badge variant='secondary' className='text-xs'>
-                        v{file.latest_version}
-                      </Badge>
-                    ) : null}
-                  </div>}
-                  <div className='flex flex-wrap gap-2 border-t pt-4 [&>button]:flex-1 [&>a]:flex-1'>
-                    {usage && !file.raw_output &&
-                      <Button size="sm" onClick={() => handleCopy(file.id, subscribeURL, 'Mihomo')}>
-                        <Copy className="size-4" />复制 Mihomo
-                      </Button>}
-                    {file.raw_output ? (
-                      <Button
-                        size='sm'
-                        className='w-full col-span-2 transition-transform hover:-translate-y-0.5 hover:shadow-md active:translate-y-0.5 active:scale-95'
-                        onClick={() => handleCopy(file.id, subscribeURL, '订阅链接')}
-                      >
-                        <Copy className='mr-2 size-4' />
-                        复制订阅链接
-                      </Button>
-                    ) : (
-                      <>
-                        {showCopy ? (
-                          <DropdownMenu>
-                            <DropdownMenuTrigger asChild>
-                              <Button variant={usage ? 'outline' : 'default'}
-                                size='sm'
-                                className='flex-1 transition-transform hover:-translate-y-0.5 hover:shadow-md active:translate-y-0.5 active:scale-95'
-                              >
-                                {!usage && <Copy className='mr-2 size-4' />}
-                                {usage ? '其他格式' : '复制'}
-                                <ChevronDown className='ml-2 size-4' />
-                              </Button>
-                            </DropdownMenuTrigger>
-                            <DropdownMenuContent align='end' className='w-56'>
-                              <p className="px-2 py-1 text-xs text-muted-foreground">格式转换可能丢失链式规则</p>
-                              {CLIENT_TYPES.map((client) => {
-                                const clientURL = buildSubscriptionURL(file.filename, file.file_short_code, file.custom_short_code, client.type)
-                                return (
-                                  <DropdownMenuItem
-                                    key={client.type}
-                                    onClick={() => handleCopy(file.id, clientURL, client.name, client.type)}
-                                    className='cursor-pointer'
-                                  >
-                                    <img src={client.icon} alt={client.name} className='mr-2 size-4' />
-                                    {client.name}
-                                  </DropdownMenuItem>
-                                )
-                              })}
-                            </DropdownMenuContent>
-                          </DropdownMenu>
-                        ) : null}
-                        {showImport ? (
-                          <Button
-                            size='sm'
-                            variant='secondary'
-                            className='flex-1 transition-transform hover:-translate-y-0.5 hover:shadow-md active:translate-y-0.5 active:scale-95'
-                            asChild
+                </header>
+
+                {usage ? (
+                  <div className={s.usageBox} title={'3X-UI · ' + usage.timestamp}>
+                    <div className={s.usageTop}>
+                      <div className={s.usageTotal}>
+                        <strong>{usage.total}</strong>
+                        <span>GiB 累计</span>
+                      </div>
+                      {sharePct !== null && subscribeFiles.length > 1 && (
+                        <span className={s.shareTag}>
+                          占比 {sharePct < 0.1 && sharePct > 0 ? '<0.1%' : sharePct.toFixed(1) + '%'}
+                        </span>
+                      )}
+                    </div>
+                    <div className={s.barTrack} aria-hidden>
+                      {sum > 0 && (
+                        <>
+                          <div
+                            className={s.barUp}
+                            style={{ width: (100 * Number(usage.up)) / sum + '%' }}
+                          />
+                          <div className={s.barDown} />
+                        </>
+                      )}
+                    </div>
+                    <div className={s.usageSplit}>
+                      <span>
+                        <ArrowUpRight size={13} className={s.upIcon} />
+                        上传 {usage.up} GiB
+                      </span>
+                      <span>
+                        <ArrowDownLeft size={13} className={s.downIcon} />
+                        下载 {usage.down} GiB
+                      </span>
+                    </div>
+                  </div>
+                ) : (
+                  <div className={s.usageBox}>
+                    <p className='text-xs leading-relaxed text-muted-foreground'>
+                      {file.description || '独立订阅凭证'}
+                    </p>
+                  </div>
+                )}
+
+                <div className={s.formatSection}>
+                  {!file.raw_output && (
+                    <div className={s.formatStrip} role='group' aria-label='客户端格式'>
+                      {QUICK_FORMATS.map((ft) => {
+                        const c = CLIENT_TYPES.find((x) => x.type === ft)!
+                        return (
+                          <button
+                            key={ft}
+                            type='button'
+                            className={s.formatChip}
+                            aria-pressed={activeType === ft}
+                            onClick={() =>
+                              setSelectedFormats((prev) => ({
+                                ...prev,
+                                [file.id]: ft,
+                              }))
+                            }
                           >
-                            <a href={clashURL}>
-                              <Download className='mr-2 size-4' />导入 Clash
-                            </a>
-                          </Button>
-                        ) : null}
-                      </>
+                            <img src={c.icon} alt={c.short} />
+                            <span>{c.short}</span>
+                          </button>
+                        )
+                      })}
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <button
+                            type='button'
+                            className={s.formatChip}
+                            aria-pressed={!QUICK_FORMATS.includes(activeType as any)}
+                          >
+                            <SlidersHorizontal size={12} />
+                            <span>
+                              {!QUICK_FORMATS.includes(activeType as any)
+                                ? activeClient.short
+                                : '更多'}
+                            </span>
+                            <ChevronDown size={12} />
+                          </button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align='end' className='w-56 max-h-80 overflow-auto'>
+                          <p className='px-2 py-1.5 text-[11px] text-muted-foreground'>
+                            格式转换可能丢失链式规则
+                          </p>
+                          {CLIENT_TYPES.map((client) => (
+                            <DropdownMenuItem
+                              key={client.type}
+                              onClick={() => {
+                                setSelectedFormats((prev) => ({
+                                  ...prev,
+                                  [file.id]: client.type,
+                                }))
+                                const url = buildSubscriptionURL(
+                                  file.filename,
+                                  file.file_short_code,
+                                  file.custom_short_code,
+                                  client.type
+                                )
+                                handleCopy(
+                                  `card-${file.id}`,
+                                  url,
+                                  client.name,
+                                  client.type,
+                                  { name: shortName, icon: client.icon }
+                                )
+                              }}
+                              className='cursor-pointer'
+                            >
+                              <img
+                                src={client.icon}
+                                alt={client.name}
+                                className='mr-2 size-4 rounded-xs'
+                              />
+                              <span className='flex-1'>{client.name}</span>
+                              {activeType === client.type && (
+                                <Check size={14} className='text-primary' />
+                              )}
+                            </DropdownMenuItem>
+                          ))}
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    </div>
+                  )}
+
+                  <div className={s.vaultBar}>
+                    <img src={activeClient.icon} alt={activeClient.short} />
+                    <span className={s.vaultUrl} title='已脱敏展示 · 点击右侧复制完整链接'>
+                      {maskUrl(activeURL)}
+                    </span>
+                    <button
+                      type='button'
+                      className={s.vaultIconBtn}
+                      data-copied={isCopied ? 'true' : undefined}
+                      title='复制完整链接'
+                      aria-label='复制完整链接'
+                      onClick={() =>
+                        handleCopy(
+                          `card-${file.id}`,
+                          activeURL,
+                          file.raw_output ? '订阅' : activeClient.name,
+                          activeType,
+                          { name: shortName, icon: activeClient.icon }
+                        )
+                      }
+                    >
+                      {isCopied ? <Check size={14} /> : <Copy size={14} />}
+                    </button>
+                    <button
+                      type='button'
+                      className={s.vaultIconBtn}
+                      title='显示扫码二维码'
+                      aria-label='显示扫码二维码'
+                      onClick={() =>
+                        setQrModal({
+                          url: activeURL,
+                          name: shortName,
+                          clientName: file.raw_output ? '原始订阅' : activeClient.name,
+                          clientIcon: activeClient.icon,
+                        })
+                      }
+                    >
+                      <QrCode size={14} />
+                    </button>
+                  </div>
+
+                  <div className={s.actions}>
+                    <button
+                      type='button'
+                      className={s.primaryBtn}
+                      data-copied={isCopied ? 'true' : undefined}
+                      onClick={() =>
+                        handleCopy(
+                          `card-${file.id}`,
+                          activeURL,
+                          file.raw_output ? '订阅' : activeClient.name,
+                          activeType,
+                          { name: shortName, icon: activeClient.icon }
+                        )
+                      }
+                    >
+                      {isCopied ? <Check size={15} /> : <Copy size={15} />}
+                      <span>
+                        {isCopied
+                          ? '已复制链接'
+                          : file.raw_output
+                            ? '复制订阅链接'
+                            : `复制 ${activeClient.short}`}
+                      </span>
+                    </button>
+                    {!file.raw_output && (
+                      <a href={clashURL} className={s.secondaryBtn}>
+                        <Download size={15} />
+                        <span>导入 Clash</span>
+                      </a>
                     )}
                   </div>
-                </CardContent>
-              </Card>
-            )
-          })}
-        </section>
-      </main>
+                </div>
+              </div>
+            </article>
+          )
+        })}
+      </section>
 
       <Dialog
-        open={Boolean(qrValue)}
+        open={Boolean(qrModal)}
         onOpenChange={(open) => {
-          if (!open) {
-            setQrValue(null)
-          }
+          if (!open) setQrModal(null)
         }}
       >
-        <DialogContent className='sm:max-w-sm'>
+        <DialogContent className='sm:max-w-sm rounded-2xl'>
           <DialogHeader>
-            <DialogTitle>订阅二维码</DialogTitle>
-            <DialogDescription>使用手机扫描二维码快速导入订阅链接。</DialogDescription>
+            <DialogTitle className='flex items-center justify-between gap-2 pr-6'>
+              <span>{qrModal?.name} · 扫码导入</span>
+            </DialogTitle>
+            <DialogDescription>
+              使用手机客户端扫描二维码，或直接复制下方专属链接。
+            </DialogDescription>
           </DialogHeader>
-          {qrValue ? (
-            <div className='flex flex-col items-center gap-4'>
-              <div className='rounded-xl border bg-white p-4 shadow-inner'>
-                <QRCodeCanvas value={qrValue} size={220} level='M' includeMargin />
+          {qrModal ? (
+            <div className={s.qrCard}>
+              <div className={s.qrHeaderBadge}>
+                <img src={qrModal.clientIcon} alt={qrModal.clientName} />
+                <span>{qrModal.clientName}</span>
               </div>
-              <div className='font-mono text-xs break-all text-center text-muted-foreground'>
-                {qrValue}
+              <div className={s.qrFrame}>
+                <QRCodeCanvas value={qrModal.url} size={216} level='M' includeMargin />
               </div>
+              <div className={s.qrUrlBox}>{maskUrl(qrModal.url)}</div>
+              <Button
+                className='w-full rounded-lg'
+                onClick={() =>
+                  handleCopy('qr-modal', qrModal.url, qrModal.clientName)
+                }
+              >
+                {copiedId === 'qr-modal' ? (
+                  <>
+                    <Check className='mr-1.5 size-4' /> 已复制完整链接
+                  </>
+                ) : (
+                  <>
+                    <Copy className='mr-1.5 size-4' /> 复制完整订阅链接
+                  </>
+                )}
+              </Button>
             </div>
           ) : null}
         </DialogContent>
       </Dialog>
-    </div>
+    </main>
   )
 }

@@ -16,19 +16,19 @@ export function PersonalUsage({data, compact = false}: {
   return (
     <div className="tabular-nums text-left" title={'3X-UI · ' + timestamp}>
       <div className="flex items-baseline gap-2">
-        <span className="text-sm text-muted-foreground">累计</span>
-        <strong className={compact ? 'text-base' : 'text-3xl font-semibold tracking-tight'}>{total}</strong>
-        <span className="text-sm text-muted-foreground">GiB</span>
+        <span className="text-xs font-medium text-muted-foreground">累计</span>
+        <strong className={compact ? 'font-mono text-base font-semibold' : 'font-mono text-3xl font-semibold tracking-tight'}>{total}</strong>
+        <span className="text-xs font-medium text-muted-foreground">GiB</span>
       </div>
       {!compact && <div className="my-3 flex h-1.5 overflow-hidden rounded-full bg-muted" aria-hidden>
         {sum > 0 && <>
-          <div className="bg-violet-500" style={{width: (100 * Number(up) / sum) + '%'}} />
+          <div className="bg-blue-500" style={{width: (100 * Number(up) / sum) + '%'}} />
           <div className="flex-1 bg-teal-500" />
         </>}
       </div>}
-      <div className={compact ? 'grid gap-y-0.5 text-xs' : 'flex flex-wrap justify-between gap-2 text-sm'}>
-        <span className="inline-flex items-center gap-1"><ArrowUpRight className="size-4 text-violet-600 dark:text-violet-400" />上传 {up} GiB</span>
-        <span className="inline-flex items-center gap-1"><ArrowDownLeft className="size-4 text-teal-700 dark:text-teal-400" />下载 {down} GiB</span>
+      <div className={compact ? 'grid gap-y-0.5 font-mono text-xs' : 'flex flex-wrap justify-between gap-2 font-mono text-xs text-muted-foreground'}>
+        <span className="inline-flex items-center gap-1"><ArrowUpRight className="size-3.5 text-blue-500" />上传 {up} GiB</span>
+        <span className="inline-flex items-center gap-1"><ArrowDownLeft className="size-3.5 text-teal-500" />下载 {down} GiB</span>
       </div>
     </div>
   )

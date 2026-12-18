@@ -693,9 +693,24 @@ function ReceiptList({
   receipts: { node: string; last: number; minutes: number }[];
 }) {
   const [open, setOpen] = useState(false);
-  const recent = receipts.filter(
-    (x) => Date.now() / 1000 - x.last < 360,
-  ).length;
+  const [vendor, setVendor] = useState("全部");
+  const nowSec = Date.now() / 1000;
+  const recent = receipts.filter((x) => nowSec - x.last < 360).length;
+  const maxMin = Math.max(1, ...receipts.map((x) => x.minutes));
+  const providers = Array.from(
+    new Set(
+      receipts.map((x) =>
+        x.node.startsWith("WgetCloud-")
+          ? "WgetCloud"
+          : x.node.startsWith("JMS-")
+            ? "JMS"
+            : "其他",
+      ),
+    ),
+  );
+  const filtered = receipts.filter(
+    (x) => vendor === "全部" || x.node.startsWith(vendor + "-"),
+  );
   return (
     <div className={s.receiptCard}>
       <button
@@ -706,8 +721,11 @@ function ReceiptList({
       >
         <Radio size={15} />
         <strong>免安装探测</strong>
-        <span className={s.receiptPill} data-active={recent > 0 ? "true" : undefined}>
-          {recent ? "近 6 分钟 " + recent + " 条回执" : "等待新回执"}
+        <span
+          className={s.receiptPill}
+          data-active={recent > 0 ? "true" : undefined}
+        >
+          {recent ? "近 6 分钟 " + recent + " / " + receipts.length + " 活跃" : "等待新回执"}
         </span>
         <ChevronDown size={15} className={s.receiptChevron} />
       </button>
@@ -718,35 +736,60 @@ function ReceiptList({
       >
         <div className={s.receiptClip}>
           <div className={s.receiptBody}>
-            <p className="mb-3 text-xs text-muted-foreground">
-              每 5 分钟探测。仅统计请求到达，不代表在线设备、当前选路或客户端延迟。
-            </p>
-            {!!receipts.length && (
-              <div className="max-h-72 overflow-auto rounded-lg border border-border bg-card">
-                <table className="w-full text-right text-xs tabular-nums">
-                  <thead className="sticky top-0 bg-muted/60 text-muted-foreground">
-                    <tr>
-                      <th className="px-3 py-2 text-left font-medium">线路</th>
-                      <th className="px-3 py-2 font-medium">最后到达</th>
-                      <th className="px-3 py-2 font-medium">24h 回执分钟</th>
-                    </tr>
-                  </thead>
-                  <tbody className="font-mono">
-                    {receipts.map((x) => (
-                      <tr key={x.node} className="border-t border-border">
-                        <td className="px-3 py-2 text-left font-sans">
-                          {prettyNode(x.node)}
-                        </td>
-                        <td className="px-3 py-2">
-                          {new Date(x.last * 1000).toLocaleTimeString("zh-CN", {
-                            hour12: false,
-                          })}
-                        </td>
-                        <td className="px-3 py-2">{x.minutes}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+            <div className={s.receiptToolbar}>
+              <p className={s.receiptNote}>
+                每 5 分钟被动回执 · 仅统计请求到达，不代表客户端选路或延迟
+              </p>
+              {providers.length > 1 && (
+                <div className={s.receiptFilters} role="group" aria-label="按供应商筛选回执">
+                  {["全部", ...providers].map((p) => (
+                    <button
+                      key={p}
+                      type="button"
+                      aria-pressed={vendor === p}
+                      onClick={() => setVendor(p)}
+                    >
+                      {p}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+            {!!filtered.length && (
+              <div className={s.receiptScrollWrap}>
+                <div className={s.receiptGrid}>
+                  {filtered.map((x) => {
+                    const fresh = nowSec - x.last < 360;
+                    const ratio = Math.min(100, Math.round((x.minutes / maxMin) * 100));
+                    return (
+                      <div
+                        key={x.node}
+                        className={s.beaconTile}
+                        data-fresh={fresh ? "true" : "false"}
+                      >
+                        <div className={s.beaconTop}>
+                          <i className={s.beaconDot} />
+                          <span className={s.beaconName} title={x.node}>
+                            {prettyNode(x.node)}
+                          </span>
+                          <time className={s.beaconTime}>
+                            {new Date(x.last * 1000).toLocaleTimeString("zh-CN", {
+                              hour12: false,
+                            })}
+                          </time>
+                        </div>
+                        <div className={s.beaconBarRow}>
+                          <div className={s.beaconTrack}>
+                            <i style={{ width: ratio + "%" }} />
+                          </div>
+                          <span className={s.beaconMin} title="24h 有回执的分钟数">
+                            {x.minutes}m
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             )}
           </div>
