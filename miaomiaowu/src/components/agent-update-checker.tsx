@@ -109,15 +109,20 @@ function resolveDeviceName(d: OverviewDevice): string {
   return label || `设备 ${d.device.slice(0, 6)}`
 }
 
+interface SubEntry {
+  id: number
+  name?: string
+  filename?: string
+}
+
 async function probeLocalLoopbackAgent(): Promise<LocalAgentProbe | null> {
   if (typeof window === 'undefined') return null
   const ctrl = new AbortController()
-  const timer = window.setTimeout(() => ctrl.abort(), 1200)
+  const timer = window.setTimeout(() => ctrl.abort(), 1500)
   try {
-    const res = await fetch('http://127.0.0.1:28931/version', {
+    const res = await fetch(`http://127.0.0.1:28931/version?t=${Date.now()}`, {
       method: 'GET',
       mode: 'cors',
-      cache: 'no-store',
       signal: ctrl.signal,
     })
     if (!res.ok) return null
@@ -145,6 +150,19 @@ export function AgentUpdateChecker() {
     queryFn: profileQueryFn,
     enabled: Boolean(auth.accessToken),
     staleTime: 5 * 60 * 1000,
+  })
+
+  const { data: subsData } = useQuery({
+    queryKey: ['sr-agent-checker-subs'],
+    queryFn: async () => {
+      const res = await api.get<{ subscriptions?: SubEntry[] }>(
+        '/api/subscriptions'
+      )
+      return res.data?.subscriptions ?? []
+    },
+    enabled: Boolean(auth.accessToken),
+    staleTime: 5 * 60 * 1000,
+    retry: false,
   })
 
   const { data, isFetching, refetch } = useQuery({
@@ -178,32 +196,71 @@ export function AgentUpdateChecker() {
   const latestVersion = normalizeVersion(data?.latestAgentVersion)
 
   // Match strictly the current logged-in user's own device on this OS as fallback
-  // when local loopback (v0.3.5+) isn't reachable (e.g. Safari or older v0.3.0-v0.3.4 agent).
+  // when local loopback (v0.3.5+) isn't reachable (e.g. Safari blocks https->http loopback,
+  // or device is still on v0.3.0-v0.3.4).
   const matchedOwnDevice = useMemo(() => {
-    const uname = (profile?.username ?? '').toLowerCase()
-    const ownClients = Object.values(data?.clients ?? {}).filter((c) => {
-      const cname = (c.name ?? '').toLowerCase()
-      return !uname || cname === uname || cname === uname.replace(/^sr-/, '')
-    })
-    const pool = (
-      ownClients.length ? ownClients : Object.values(data?.clients ?? {})
-    ).flatMap((c) => c.devices ?? [])
+    const clientsMap = data?.clients ?? {}
+    const allDevices = Object.values(clientsMap).flatMap((c) => c.devices ?? [])
     if (localProbe?.deviceId) {
-      const exact = pool.find((d) => d.device === localProbe.deviceId)
+      const exact = allDevices.find((d) => d.device === localProbe.deviceId)
       if (exact) return exact
     }
-    // Only match devices from the user's own subscription on the current browser OS
-    const ownPool = ownClients.flatMap((c) => c.devices ?? [])
+
+    const uname = (profile?.username ?? '').toLowerCase()
+    const shortUname = uname.replace(/^sr-/, '')
+
+    // Resolve the logged-in user's own subscription FIDs from /api/subscriptions
+    const ownFids = new Set<string>()
+    for (const sub of subsData ?? []) {
+      const fname = (sub.filename ?? '').toLowerCase()
+      const sname = (sub.name ?? '').toLowerCase()
+      if (
+        !uname ||
+        fname === `smartrealm-${uname}.yaml` ||
+        fname === `smartrealm-${shortUname}.yaml` ||
+        sname === uname ||
+        sname === shortUname
+      ) {
+        ownFids.add(String(sub.id))
+      }
+    }
+
+    // Filter to ONLY devices belonging to the current user's subscription(s)
+    // (for regular users /api/smartrealm/overview already returns only their own clients)
+    const ownPool =
+      ownFids.size > 0
+        ? Object.entries(clientsMap)
+            .filter(([fid]) => ownFids.has(String(fid)))
+            .flatMap(([, c]) => c.devices ?? [])
+        : profile?.is_admin
+          ? []
+          : allDevices
+
     const sameOs = ownPool.filter(
       (d) => (d.os ?? '').toLowerCase() === browserOS
     )
     const candidates = sameOs.length ? sameOs : ownPool
-    return (
-      candidates.find((d) => !d.offline) ??
-      candidates[0] ??
-      null
-    )
-  }, [data, profile?.username, browserOS, localProbe?.deviceId])
+    // Prefer modern enrolled online agent over legacy static reporter, then newest version
+    const ranked = [...candidates].sort((a, b) => {
+      const aOnline = a.offline ? 0 : 1
+      const bOnline = b.offline ? 0 : 1
+      if (aOnline !== bOnline) return bOnline - aOnline
+      const aModern = a.source === 'static' ? 0 : 1
+      const bModern = b.source === 'static' ? 0 : 1
+      if (aModern !== bModern) return bModern - aModern
+      const aUserMatch =
+        (a.access?.osUser || a.osUser || '').toLowerCase() === shortUname
+          ? 1
+          : 0
+      const bUserMatch =
+        (b.access?.osUser || b.osUser || '').toLowerCase() === shortUname
+          ? 1
+          : 0
+      if (aUserMatch !== bUserMatch) return bUserMatch - aUserMatch
+      return (b.received ?? 0) - (a.received ?? 0)
+    })
+    return ranked[0] ?? null
+  }, [data, subsData, profile?.username, profile?.is_admin, browserOS, localProbe?.deviceId])
 
   const detectedMode: 'direct' | 'matched' | 'none' = localProbe
     ? 'direct'
