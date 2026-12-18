@@ -40,10 +40,14 @@ export function SubscriptionGroups<T extends { fid: string }>({
       (await api.get<Visit[]>('/api/admin/subscription-visits', { signal }))
         .data,
     enabled: admin,
-    refetchInterval: 30000,
+    refetchInterval: (q) => (q.state.error ? false : 30000),
     gcTime: 0,
     retry: false,
   })
+  const visitsUnsupported =
+    query.isError &&
+    (query.error as { response?: { status?: number } })?.response?.status ===
+      404
   const visits = admin && !query.isError ? (query.data ?? []) : []
   const groups = new Map<
     string,
@@ -68,7 +72,7 @@ export function SubscriptionGroups<T extends { fid: string }>({
           </span>
         )}
       </div>
-      {admin && query.isError && (
+      {admin && query.isError && !visitsUnsupported && (
         <span role='alert'>
           访问记录加载失败。
           <button onClick={() => query.refetch()}>重试</button>

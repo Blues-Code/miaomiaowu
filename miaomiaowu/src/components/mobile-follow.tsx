@@ -47,10 +47,13 @@ function useFollow(before?: number) {
           signal,
         })
       ).data,
-    refetchInterval: before ? false : 20000,
+    refetchInterval: (q) => (before || q.state.error ? false : 20000),
     gcTime: 0,
     retry: false,
   })
+}
+function isNotFound(err: unknown) {
+  return (err as { response?: { status?: number } })?.response?.status === 404
 }
 function CreateLink() {
   const [notice, setNotice] = useState('')
@@ -177,6 +180,7 @@ export function MobileFollow({
   rows: { id: number; name: string }[]
 }) {
   const query = useFollow()
+  if (query.isError && isNotFound(query.error)) return null
   const groups = new Map<number, Phone[]>()
   for (const d of query.data?.devices ?? []) {
     if (!groups.has(d.fid)) groups.set(d.fid, [])
@@ -226,6 +230,7 @@ export function FollowHistory({
 }) {
   const [pages, setPages] = useState<number[]>([])
   const q = useFollow(pages[pages.length - 1])
+  if (q.isError && isNotFound(q.error)) return null
   const events = q.data?.events ?? []
   if (compact && !events.length) return null
   return (

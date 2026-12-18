@@ -457,7 +457,17 @@ def visible(data,profile,files):
                     disp=ops.view(db,ident,now())
                 if not disp.get('events') and not entry.get('label') and entry.get('source')!='static':
                     continue
-                device=dict(device=ident[:8],received=0,ip='',node='',delay=0,offline=True,dispatch=disp)
+                last_node=''
+                last_ip=''
+                last_delay=0
+                last_time=0
+                for ev in disp.get('events') or []:
+                    if not last_time and ev.get('time'): last_time=int(ev['time'])
+                    if not last_node and ev.get('node'): last_node=str(ev['node'])
+                    if not last_ip and ev.get('ip'): last_ip=str(ev['ip'])
+                    if not last_delay and ev.get('delay'): last_delay=int(ev['delay'])
+                    if last_time and last_node and last_ip and last_delay: break
+                device=dict(device=ident[:8],received=last_time,ip=last_ip,node=last_node,delay=last_delay,offline=True,dispatch=disp)
             for mk in ('label','hostname','model','os','arch'):
                 if entry.get(mk):device[mk]=entry[mk]
             with ops.session(SCORES) as db:

@@ -234,7 +234,12 @@ function Segments({ label, value, options, change }: ChoiceProps) {
   );
 }
 const prettyNode = (n?: string) =>
-  n ? n.replace(/^(WgetCloud|JMS)-/, "$1 · ") : "";
+  n
+    ? n
+        .replace(/\s*→\s*SmartRealm$/i, "")
+        .trim()
+        .replace(/^(WgetCloud|JMS)-/, "$1 · ")
+    : "";
 const clockShort = (t: number) =>
   new Date(t * 1000).toLocaleTimeString("zh-CN", {
     hour: "2-digit",
@@ -3159,13 +3164,20 @@ function DeviceFleetBar({
               </strong>
               <div className={s.topoHopSub}>
                 <span>
-                  {activeCurrentScore?.combined != null
-                    ? `综合分 ${activeCurrentScore.combined.toFixed(1)} · 第 ${activeRank}/${activeScores.length} 名`
-                    : "已连接中转链路"}
+                  {active.offline
+                    ? active.node
+                      ? "设备当前离线 · 显示最近已知中转"
+                      : "设备当前休眠 · 下方时间轴可查历史"
+                    : activeCurrentScore?.combined != null
+                      ? `综合分 ${activeCurrentScore.combined.toFixed(1)} · 第 ${activeRank}/${activeScores.length} 名`
+                      : "已连接中转链路"}
                 </span>
                 <span>
-                  首次 {ms(active.cold)} · 复用 {ms(active.warm)}
-                  {activeBrokenCount > 0 ? ` · ${activeBrokenCount} 线熔断` : ""}
+                  {active.offline
+                    ? active.received
+                      ? `最后在线 ${time(active.received)}`
+                      : "唤醒后自动恢复实时探测"
+                    : `首次 ${ms(active.cold)} · 复用 ${ms(active.warm)}${activeBrokenCount > 0 ? ` · ${activeBrokenCount} 线熔断` : ""}`}
                 </span>
               </div>
               {activeTopAlts.length > 0 && (
@@ -3204,17 +3216,29 @@ function DeviceFleetBar({
             <div
               className={s.topoHop}
               data-hop="exit"
-              data-alert={active.ip && active.ip !== target ? "true" : "false"}
+              data-alert={
+                !active.offline && active.ip && active.ip !== target
+                  ? "true"
+                  : "false"
+              }
             >
               <div className={s.topoHopTag}>
-                {!active.ip || active.ip === target ? (
+                {active.offline || !active.ip || active.ip === target ? (
                   <ShieldCheck size={13} />
                 ) : (
                   <ShieldAlert size={13} />
                 )}
                 <span>③ 固定落地出口</span>
                 <em>
-                  {active.ip ? (active.ip === target ? "一致" : "漂移") : "离线"}
+                  {active.offline
+                    ? active.ip
+                      ? "历史出口"
+                      : "离线"
+                    : active.ip
+                      ? active.ip === target
+                        ? "一致"
+                        : "漂移"
+                      : "检测中"}
                 </em>
               </div>
               <strong className={s.topoHopMain} style={{ fontFamily: "var(--font-mono)" }}>
@@ -3222,14 +3246,20 @@ function DeviceFleetBar({
               </strong>
               <div className={s.topoHopSub}>
                 <span>
-                  {active.ip
-                    ? active.ip === target
-                      ? "实测出口与目标完全一致"
-                      : `偏离目标出口 ${target}`
-                    : "设备休眠期间暂不检测出口"}
+                  {active.offline
+                    ? active.ip
+                      ? "最近一次校验出口（设备当前休眠）"
+                      : "设备休眠期间暂不检测出口"
+                    : active.ip
+                      ? active.ip === target
+                        ? "实测出口与目标完全一致"
+                        : `偏离目标出口 ${target}`
+                      : "正在校验出口 IP"}
                 </span>
                 <span>
-                  {active.ip ? "TLS 链式防泄漏校验通过" : "唤醒后将自动恢复链式校验"}
+                  {active.offline
+                    ? "唤醒后将自动恢复链式校验"
+                    : "TLS 链式防泄漏校验通过"}
                 </span>
               </div>
             </div>
@@ -3715,7 +3745,13 @@ export function Operations({
   }
   const pilots = rows
     .flatMap((r) => live.clients[r.id]?.devices ?? [])
-    .filter((d): d is Pilot => !!(d as Pilot).dispatch);
+    .filter((d): d is Pilot => !!(d as Pilot).dispatch)
+    .sort((a, b) => {
+      const aOn = a.received > 0 && live.time - a.received <= 130 ? 1 : 0;
+      const bOn = b.received > 0 && live.time - b.received <= 130 ? 1 : 0;
+      if (aOn !== bOn) return bOn - aOn;
+      return (b.received ?? 0) - (a.received ?? 0);
+    });
   const d = pilots.find((x) => x.device === device) ?? pilots[0],
     issues = alerts(live, rows, username);
   return (

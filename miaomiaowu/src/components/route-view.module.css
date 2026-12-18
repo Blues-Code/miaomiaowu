@@ -137,9 +137,10 @@
 .stackDeviceRow {
   display: flex;
   align-items: center;
-  gap: 5px;
+  flex-wrap: wrap;
+  gap: 4px 6px;
   min-width: 0;
-  padding: 4px 7px;
+  padding: 5px 8px;
   border-radius: 8px;
   background: color-mix(in srgb, var(--muted) 55%, var(--card));
   border: 1px solid var(--border);
@@ -152,10 +153,8 @@
 .stackDevName {
   font-weight: 600;
   color: var(--foreground);
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
-  min-width: 58px;
+  flex-shrink: 0;
 }
 .stackDevId {
   font-family: var(--font-mono);

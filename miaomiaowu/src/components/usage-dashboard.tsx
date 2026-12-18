@@ -557,30 +557,45 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                                   {devScore.toFixed(1)}
                                 </span>
                               )}
-                              <span
-                                className={s.nodeText}
-                                title={primaryDevice.node}
-                              >
-                                {prettyNode(primaryDevice.node)}
-                              </span>
-                              {devLatency > 0 && (
+                              {primaryDevice.node ? (
+                                <span
+                                  className={s.nodeText}
+                                  title={primaryDevice.node}
+                                >
+                                  {prettyNode(primaryDevice.node)}
+                                </span>
+                              ) : (
+                                <span className={s.routeIdle}>
+                                  <Waypoints size={13} />
+                                  <span>自动择快</span>
+                                </span>
+                              )}
+                              {devFresh && devLatency > 0 && (
                                 <span className={s.latencyText}>
                                   {devLatency} ms
                                 </span>
                               )}
                             </div>
                             <div className={s.routeSub}>
-                              <span
-                                className={s.exitBadge}
-                                data-ok={exitOk ? "true" : "false"}
-                              >
-                                {exitOk ? (
-                                  <ShieldCheck size={12} />
-                                ) : (
-                                  <ShieldAlert size={12} />
-                                )}
-                                {primaryDevice.ip}
-                              </span>
+                              {primaryDevice.ip ? (
+                                <span
+                                  className={s.exitBadge}
+                                  data-ok={
+                                    exitOk || !devFresh ? "true" : "false"
+                                  }
+                                >
+                                  {exitOk || !devFresh ? (
+                                    <ShieldCheck size={12} />
+                                  ) : (
+                                    <ShieldAlert size={12} />
+                                  )}
+                                  {primaryDevice.ip}
+                                </span>
+                              ) : (
+                                <span className={s.monoDim}>
+                                  落地 {client?.landing ?? SR_TARGET_IP}
+                                </span>
+                              )}
                               <span className={s.deviceLabel}>
                                 {primaryDevice.displayName || "Mac"}
                                 {!devFresh && " · 已休眠/离线"}

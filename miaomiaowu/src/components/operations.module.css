@@ -1707,15 +1707,15 @@
 .fleetCardTop {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   min-width: 0;
+  flex-wrap: wrap;
 }
 .fleetCardTop strong {
   font-size: 13px;
   font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 .fleetDot {
   width: 7px;
@@ -1739,12 +1739,15 @@
   background: var(--card);
   border: 1px solid var(--border);
   color: var(--muted-foreground);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .fleetIdCode {
   margin-left: auto;
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--muted-foreground);
+  white-space: nowrap;
 }
 .fleetCardMeta {
   display: flex;
