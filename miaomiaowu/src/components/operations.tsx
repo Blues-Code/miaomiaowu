@@ -1,3 +1,4 @@
+import { MobileFollow, FollowHistory } from "./mobile-follow";
 import { SubscriptionGroups } from "./subscription-groups";
 import {
   Select,
@@ -86,7 +87,7 @@ type Dispatch = {
     count: number;
   }[];
 };
-type Pilot = Device & { dispatch: Dispatch };
+type Pilot = Device & { dispatch: Dispatch; offline?: boolean };
 type Vendor = {
   name: string;
   price: { price?: number; currency?: string };
@@ -2568,8 +2569,9 @@ function alerts(live: Live, rows: Row[], user: string) {
       a.add(r.name + " · 今日用量超过前六日均值的三倍");
     for (const d of c?.devices ?? []) {
       const who = r.name + " · " + (d.displayName || "Mac");
-      if (live.time - d.received > 130) a.add(who + " · 设备上报超时");
-      else if (d.ip !== target) a.add(who + " · 出口不匹配 " + d.ip);
+      const isOnline = d.received > 0 && live.time - d.received <= 130;
+      if (isOnline && d.ip && d.ip !== target)
+        a.add(who + " · 出口不匹配 " + d.ip);
       const tripped = Object.entries(d.scores ?? {})
         .filter(([, x]) => x.until)
         .map(([n]) => prettyNode(n));
@@ -2951,11 +2953,12 @@ function DeviceFleetBar({
           {pilots.length > 0 ? (
             pilots.map((p) => {
               const isSelected = active?.device === p.device;
-              const stale = live.time - p.received > 130;
+              const offline = !p.received || live.time - p.received > 130;
               const meta = enrolled.find((e) => e.device === p.device);
               const name = humanDeviceName(p, meta);
-              const modeShort =
-                p.strategy === "scored"
+              const modeShort = offline
+                ? "离线"
+                : p.strategy === "scored"
                   ? "评分"
                   : p.fixed
                     ? "锁定"
@@ -2968,21 +2971,37 @@ function DeviceFleetBar({
                   aria-selected={isSelected}
                   className={s.fleetTile}
                   data-active={isSelected ? "true" : "false"}
-                  data-stale={stale ? "true" : "false"}
+                  data-stale={offline ? "true" : "false"}
+                  title={
+                    offline
+                      ? `${name} 当前已休眠或离线（点击仍可回看历史时间轴与评分）`
+                      : `${name} 在线 · ${cleanNodeName(p.node)}`
+                  }
                   onClick={() => onChoose(p.device)}
                 >
                   <div className={s.fleetTileTop}>
                     <span
                       className={s.fleetTileDot}
-                      data-stale={stale ? "true" : "false"}
+                      data-stale={offline ? "true" : "false"}
                     />
                     <strong>{name}</strong>
-                    <em className={s.fleetTileMode}>{modeShort}</em>
+                    <em
+                      className={s.fleetTileMode}
+                      data-offline={offline ? "true" : "false"}
+                    >
+                      {modeShort}
+                    </em>
                   </div>
                   <div className={s.fleetTileRoute}>
                     <Route size={11.5} />
-                    <span>{cleanNodeName(p.node) || "等待选路"}</span>
-                    <b>{ms(p.delay)}</b>
+                    <span>
+                      {offline
+                        ? p.received
+                          ? `最后在线 ${time(p.received).slice(6, 11)}`
+                          : "休眠 / 可查历史"
+                        : cleanNodeName(p.node) || "等待选路"}
+                    </span>
+                    <b>{offline ? "回看" : ms(p.delay)}</b>
                   </div>
                 </button>
               );
@@ -3041,7 +3060,11 @@ function DeviceFleetBar({
                 {activeTag}
               </code>
               <span className={s.topoFresh}>
-                最近上报 {time(active.received)}
+                {active.received
+                  ? active.offline
+                    ? `离线 · 最后在线 ${time(active.received)}`
+                    : `最近上报 ${time(active.received)}`
+                  : "离线 · 仅历史记录"}
               </span>
             </div>
             <div className={s.topoHeaderActions}>
@@ -3132,7 +3155,7 @@ function DeviceFleetBar({
                 <em>{activeMode}</em>
               </div>
               <strong className={s.topoHopMain}>
-                {cleanNodeName(active.node)}
+                {active.node ? cleanNodeName(active.node) : "暂无当前中转（设备离线）"}
               </strong>
               <div className={s.topoHopSub}>
                 <span>
@@ -3181,27 +3204,33 @@ function DeviceFleetBar({
             <div
               className={s.topoHop}
               data-hop="exit"
-              data-alert={active.ip !== target ? "true" : "false"}
+              data-alert={active.ip && active.ip !== target ? "true" : "false"}
             >
               <div className={s.topoHopTag}>
-                {active.ip === target ? (
+                {!active.ip || active.ip === target ? (
                   <ShieldCheck size={13} />
                 ) : (
                   <ShieldAlert size={13} />
                 )}
                 <span>③ 固定落地出口</span>
-                <em>{active.ip === target ? "一致" : "漂移"}</em>
+                <em>
+                  {active.ip ? (active.ip === target ? "一致" : "漂移") : "离线"}
+                </em>
               </div>
               <strong className={s.topoHopMain} style={{ fontFamily: "var(--font-mono)" }}>
-                {active.ip || "检测中"}
+                {active.ip || (active.offline ? "休眠/离线" : "检测中")}
               </strong>
               <div className={s.topoHopSub}>
                 <span>
-                  {active.ip === target
-                    ? "实测出口与目标完全一致"
-                    : `偏离目标出口 ${target}`}
+                  {active.ip
+                    ? active.ip === target
+                      ? "实测出口与目标完全一致"
+                      : `偏离目标出口 ${target}`
+                    : "设备休眠期间暂不检测出口"}
                 </span>
-                <span>TLS 链式防泄漏校验通过</span>
+                <span>
+                  {active.ip ? "TLS 链式防泄漏校验通过" : "唤醒后将自动恢复链式校验"}
+                </span>
               </div>
             </div>
 
@@ -3257,8 +3286,8 @@ function DeviceFleetBar({
               <span>
                 最近路由动态（{time(latestShift.time)}）：
                 <strong>{reasons[latestShift.kind] ?? latestShift.kind}</strong>
-                {latestShift.from && latestShift.to
-                  ? ` · ${cleanNodeName(latestShift.from)} → ${cleanNodeName(latestShift.to)}`
+                {latestShift.before && latestShift.node
+                  ? ` · ${cleanNodeName(latestShift.before)} → ${cleanNodeName(latestShift.node)}`
                   : latestShift.node
                     ? ` · ${cleanNodeName(latestShift.node)}`
                     : ""}
@@ -3270,6 +3299,7 @@ function DeviceFleetBar({
 
       {open && (
         <div className={s.fleetDrawer}>
+          {live.host && <MobileFollow rows={rows} />}
           <SubscriptionGroups admin={Boolean(live.host)} rows={rows} devices={enrolled}>
             {(dev) => {
                 const pilotMatch = pilots.find((p) => p.device === dev.device);
@@ -3779,6 +3809,7 @@ export function Operations({
             );
           })()}
           {children}
+          {live.host && <FollowHistory compact onOpen={() => set(2)} />}
           {d && d.dispatch.events.length > 0 && (
             <TimelinePulse
               events={d.dispatch.events}
@@ -3800,6 +3831,7 @@ export function Operations({
               onChoose={choose}
             />
           )}
+          {i === 2 && live.host && <FollowHistory />}
           {i === 1 && !d && <PublicPoolPreview live={live} />}
           {i === 1 && d && <Schedule d={d} key={d.device} />}
           {i === 2 &&

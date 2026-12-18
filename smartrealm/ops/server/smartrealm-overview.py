@@ -445,14 +445,24 @@ def visible(data,profile,files):
     with guard:
         for ident,entry in registry.items():
             fid=entry['fid']
+            if fid not in clients:
+                continue
             row=reports.get(ident)
-            if fid in clients and row and time.time()-row['received']<900:
+            if row:
                 device=display(ident,row,True)
-                for mk in ('label','hostname','model','os','arch'):
-                    if entry.get(mk):device[mk]=entry[mk]
+                device['offline']=(time.time()-row['received'])>130
+            else:
+                # Device has not reported since service restart; still expose historical dispatch/timeline!
                 with ops.session(SCORES) as db:
-                    device.update(ops.settings(db,alias_key(profile['username'],ident),{}))
-                clients[fid].setdefault('devices',[]).append(device)
+                    disp=ops.view(db,ident,now())
+                if not disp.get('events') and not entry.get('label') and entry.get('source')!='static':
+                    continue
+                device=dict(device=ident[:8],received=0,ip='',node='',delay=0,offline=True,dispatch=disp)
+            for mk in ('label','hostname','model','os','arch'):
+                if entry.get(mk):device[mk]=entry[mk]
+            with ops.session(SCORES) as db:
+                device.update(ops.settings(db,alias_key(profile['username'],ident),{}))
+            clients[fid].setdefault('devices',[]).append(device)
     for fid in list(clients.keys()):
         if fid in PILOT.values() or profile.get('is_admin') is True:
             try:
@@ -658,9 +668,7 @@ class Handler(BaseHTTPRequestHandler):
                         fname=fid_names.get(str(fid_k),f'订阅 #{fid_k}')
                         for drow in cval.get('devices') or []:
                             who=f"{fname} · {drow.get('displayName') or '设备'}"
-                            if result['time']-int(drow.get('received') or 0)>130:
-                                dev_alerts.setdefault(str(fid_k),[]).append(f'{who} · 设备上报超时')
-                            elif drow.get('ip') and drow.get('ip')!=ops.TARGET:
+                            if result['time']-int(drow.get('received') or 0)<=130 and drow.get('ip') and drow.get('ip')!=ops.TARGET:
                                 dev_alerts.setdefault(str(fid_k),[]).append(f"{who} · 出口漂移 {drow.get('ip')}")
                             broken=sum(1 for sc in (drow.get('scores') or {}).values() if sc.get('until'))
                             if broken:

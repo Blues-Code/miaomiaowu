@@ -1278,9 +1278,17 @@
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--sr-teal) 22%, transparent);
   flex-shrink: 0;
 }
+.fleetTile[data-stale="true"] {
+  opacity: 0.78;
+  border-style: dashed;
+}
 .fleetTileDot[data-stale="true"] {
-  background: var(--sr-amber);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--sr-amber) 22%, transparent);
+  background: #94a3b8;
+  box-shadow: none;
+}
+.fleetTileMode[data-offline="true"] {
+  background: var(--muted);
+  color: var(--muted-foreground);
 }
 .fleetTileTop strong {
   font-size: 12.5px;

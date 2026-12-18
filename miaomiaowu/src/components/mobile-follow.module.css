@@ -1,0 +1,76 @@
+.panel {
+  display: grid;
+  min-width: 0;
+  gap: 10px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--card);
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.panel h3,
+.phone,
+.phone label,
+.pages {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.panel h3 {
+  font-size: 15px;
+  font-weight: 650;
+}
+.panel h3 button {
+  margin-left: auto;
+}
+.panel p {
+  color: var(--muted-foreground);
+  margin: 2px 0;
+}
+.panel details,
+.phone {
+  padding: 9px 0 0;
+  border-top: 1px solid var(--border);
+}
+.panel summary {
+  cursor: pointer;
+}
+.phone {
+  justify-content: space-between;
+  margin-top: 6px;
+}
+.phone label {
+  font-weight: 550;
+}
+.create summary,
+.panel button:not([role='switch']) {
+  color: var(--primary);
+  cursor: pointer;
+  font-weight: 600;
+}
+.create form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
+  gap: 12px;
+  align-items: end;
+  margin: 10px 0;
+}
+.create input,
+.create form button {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  height: 38px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--background);
+  margin-top: 4px;
+}
+.panel .create form button:not([role='switch']) {
+  color: var(--primary-foreground);
+  background: var(--primary);
+}
