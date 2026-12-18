@@ -68,6 +68,7 @@ export interface LocalMihomoConfig {
 const STORAGE_KEY = 'sr_mihomo_local_ctrl_v1'
 
 export const MIHOMO_PRESETS = [
+  { label: 'v2rayN / Mihomo (:10814)', url: 'http://127.0.0.1:10814' },
   { label: 'Mihomo / Clash Verge (:9090)', url: 'http://127.0.0.1:9090' },
   { label: 'Clash Verge Rev (:9097)', url: 'http://127.0.0.1:9097' },
   { label: 'ClashX Meta (:6170)', url: 'http://127.0.0.1:6170' },
@@ -81,7 +82,7 @@ export function loadLocalMihomoConfig(): LocalMihomoConfig {
       return {
         url: typeof parsed.url === 'string' && parsed.url.trim()
           ? parsed.url.trim()
-          : 'http://127.0.0.1:9090',
+          : 'http://127.0.0.1:10814',
         secret: typeof parsed.secret === 'string' ? parsed.secret : '',
         autoConnect: Boolean(parsed.autoConnect),
       }
@@ -90,7 +91,7 @@ export function loadLocalMihomoConfig(): LocalMihomoConfig {
     // ignore storage errors
   }
   return {
-    url: 'http://127.0.0.1:9090',
+    url: 'http://127.0.0.1:10814',
     secret: '',
     autoConnect: false,
   }
@@ -419,7 +420,7 @@ export function useLocalMihomo() {
         if (isSafari && window.location.protocol === 'https:') {
           setError('Safari 拦截了 HTTPS 页面直连 http://127.0.0.1，请改用 Chrome / Edge / Arc 打开本页')
         } else {
-          setError('无法连接本机 Mihomo 控制口：请确认客户端已运行且端口正确（常见为 9090 / 9097 / 6170）')
+          setError('无法连接本机 Mihomo 控制口：请确认客户端已运行且端口正确（常见为 10814 / 9090 / 9097 / 6170）')
         }
         if (isProbe) setConnected(false)
         return false
@@ -429,7 +430,7 @@ export function useLocalMihomo() {
   )
 
   const connect = useCallback(
-    async (override?: Partial<LocalMihomoConfig>) => {
+    async (override?: Partial<LocalMihomoConfig>, autoFallback = true) => {
       const next: LocalMihomoConfig = {
         ...config,
         ...override,
@@ -442,7 +443,21 @@ export function useLocalMihomo() {
       setError('')
       prevConnMapRef.current.clear()
       prevTotalRef.current = null
-      const ok = await fetchOnce(next, true)
+
+      let ok = await fetchOnce(next, true)
+      if (!ok && autoFallback) {
+        for (const preset of MIHOMO_PRESETS) {
+          if (preset.url === next.url.trim().replace(/\/+$/, '')) continue
+          const alt: LocalMihomoConfig = { ...next, url: preset.url }
+          if (await fetchOnce(alt, true)) {
+            setConfig(alt)
+            saveLocalMihomoConfig(alt)
+            ok = true
+            break
+          }
+        }
+      }
+
       setConnecting(false)
       if (!ok) {
         saveLocalMihomoConfig({ ...next, autoConnect: false })

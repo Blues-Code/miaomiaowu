@@ -1388,11 +1388,15 @@ export function RoutingWorkbench({
                 className={s.radarPrimaryBtn}
                 disabled={mihomo.connecting}
                 onClick={() => {
-                  if (radarCfgOpen) {
-                    void mihomo.connect()
-                  } else {
-                    setRadarCfgOpen(true)
-                  }
+                  void mihomo.connect(undefined, true).then((ok) => {
+                    if (ok) {
+                      setRadarCfgOpen(false)
+                      setViewMode('live')
+                      toast.success('已自动识别并直连本机 Mihomo 实时请求雷达')
+                    } else {
+                      setRadarCfgOpen(true)
+                    }
+                  })
                 }}
               >
                 <Plug size={13} />
@@ -1439,7 +1443,7 @@ export function RoutingWorkbench({
                 onChange={(e) =>
                   mihomo.setConfig((c) => ({ ...c, url: e.target.value }))
                 }
-                placeholder='http://127.0.0.1:9090'
+                placeholder='http://127.0.0.1:10814'
                 aria-label='本机 Mihomo 控制地址'
               />
               <input
