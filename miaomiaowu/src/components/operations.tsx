@@ -33,6 +33,10 @@ import {
   ZapOff,
   Clock3,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Pause,
+  Play,
   Copy,
   Check,
   Sparkles,
@@ -2984,15 +2988,64 @@ function TimelinePulse({
   nowSec: number;
   onOpenFull: () => void;
 }) {
-  if (!events.length) return null;
+  const key = events.filter((e) => eventSeverity(e.kind).code !== "P3");
+  const items = (key.length ? key : foldHeartbeats(events)).slice(0, 10);
+  const total = items.length;
+
+  const [activeIdx, setActiveIdx] = useState(0);
+  const [paused, setPaused] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const wheelLockRef = useRef(0);
+
+  useEffect(() => {
+    if (activeIdx >= total && total > 0) setActiveIdx(0);
+  }, [activeIdx, total]);
+
+  const autoPlaying = total > 1 && !paused && !hovered;
+
+  useEffect(() => {
+    if (!autoPlaying) return;
+    const timer = window.setInterval(() => {
+      setActiveIdx((prev) => (prev + 1) % total);
+    }, 4500);
+    return () => window.clearInterval(timer);
+  }, [autoPlaying, total]);
+
+  if (!total) return null;
+
   const p0Count = events.filter((e) => eventSeverity(e.kind).code === "P0").length;
   const p1Count = events.filter((e) => eventSeverity(e.kind).code === "P1").length;
   const p2Count = events.filter((e) => eventSeverity(e.kind).code === "P2").length;
-  const key = events.filter((e) => eventSeverity(e.kind).code !== "P3");
-  const preview = (key.length ? key : foldHeartbeats(events)).slice(0, 4);
+
+  const safeIdx = activeIdx % total;
+  const current = items[safeIdx];
+  const sev = eventSeverity(current.kind);
+  const ctx = resolveFailoverContext(events, current, currentNode);
+  const remainMin = current.until ? Math.ceil((current.until - nowSec) / 60) : 0;
+
+  const step = (delta: number) => {
+    if (total <= 1) return;
+    setActiveIdx((prev) => (prev + delta + total) % total);
+  };
+
+  const handleWheel = (ev: React.WheelEvent<HTMLDivElement>) => {
+    if (total <= 1) return;
+    // Only intercept horizontal swipe/wheel so normal vertical page scroll is never hijacked
+    if (Math.abs(ev.deltaX) < 12 || Math.abs(ev.deltaX) <= Math.abs(ev.deltaY)) return;
+    const now = Date.now();
+    if (now - wheelLockRef.current < 260) return;
+    wheelLockRef.current = now;
+    step(ev.deltaX > 0 ? 1 : -1);
+  };
 
   return (
-    <section className={s.pulseCard} aria-label="近期关键决策动态">
+    <section
+      className={s.pulseCard}
+      aria-label="近期关键决策动态"
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      onWheel={handleWheel}
+    >
       <div className={s.pulseHead}>
         <div className={s.pulseTitle}>
           <History size={16} />
@@ -3004,41 +3057,113 @@ function TimelinePulse({
             {p2Count > 0 && <span className={s.tlSevBadge} data-tone="ok">P2 {p2Count}</span>}
           </div>
         </div>
-        <button type="button" className={s.pulseMoreBtn} onClick={onOpenFull}>
-          完整时间轴与分级筛选
-          <ArrowRight size={13} />
-        </button>
-      </div>
-      <div className={s.pulseList}>
-        {preview.map((e, idx) => {
-          const sev = eventSeverity(e.kind);
-          const ctx = resolveFailoverContext(events, e, currentNode);
-          const remainMin = e.until ? Math.ceil((e.until - nowSec) / 60) : 0;
-          return (
-            <div key={`${e.time}-${e.kind}-${idx}`} className={s.pulseRow} data-tone={sev.tone}>
-              <span className={s.tlSevBadge} data-tone={sev.tone}>
-                {sev.code} {sev.label}
+        <div className={s.pulseActions}>
+          {total > 1 && (
+            <div className={s.pulseControls} role="group" aria-label="轮播控制">
+              <button
+                type="button"
+                className={s.pulseNavBtn}
+                title="上一条"
+                aria-label="上一条动态"
+                onClick={() => step(-1)}
+              >
+                <ChevronLeft size={14} />
+              </button>
+              <span className={s.pulseCounter}>
+                {safeIdx + 1} / {total}
               </span>
-              <strong>{eventHeadline(e)}</strong>
-              {ctx?.mode === "failover" && (
-                <span className={s.tlChip} data-kind="ok">
-                  已容灾至 {prettyNode(ctx.node)}
-                </span>
-              )}
-              {ctx?.mode === "unaffected" && (
-                <span className={s.tlChip} data-kind="ok">
-                  仍由 {prettyNode(ctx.node)} 执飞
-                </span>
-              )}
-              {e.kind === "open" && e.until && remainMin > 0 && (
-                <span className={s.pulseNode}>剩 {remainMin} 分钟解封</span>
-              )}
-              {e.ip && <span className={s.pulseIp}>{e.ip}</span>}
-              <time>{clockShort(e.time)}</time>
+              <button
+                type="button"
+                className={s.pulseNavBtn}
+                title="下一条"
+                aria-label="下一条动态"
+                onClick={() => step(1)}
+              >
+                <ChevronRight size={14} />
+              </button>
+              <button
+                type="button"
+                className={s.pulseNavBtn}
+                data-active={paused ? "true" : undefined}
+                title={paused ? "继续自动轮播" : "暂停自动轮播"}
+                aria-label={paused ? "继续自动轮播" : "暂停自动轮播"}
+                onClick={() => setPaused((v) => !v)}
+              >
+                {paused ? <Play size={12} /> : <Pause size={12} />}
+              </button>
             </div>
-          );
-        })}
+          )}
+          <button type="button" className={s.pulseMoreBtn} onClick={onOpenFull}>
+            完整时间轴与分级筛选
+            <ArrowRight size={13} />
+          </button>
+        </div>
       </div>
+
+      {/* Active Carousel Slide */}
+      <div className={s.pulseStage}>
+        <div
+          key={`${current.time}-${current.kind}-${safeIdx}`}
+          className={`${s.pulseRow} ${s.pulseSlide}`}
+          data-tone={sev.tone}
+        >
+          <span className={s.tlSevBadge} data-tone={sev.tone}>
+            {sev.code} {sev.label}
+          </span>
+          <strong>{eventHeadline(current)}</strong>
+          {ctx?.mode === "failover" && (
+            <span className={s.tlChip} data-kind="ok">
+              已容灾至 {prettyNode(ctx.node)}
+            </span>
+          )}
+          {ctx?.mode === "unaffected" && (
+            <span className={s.tlChip} data-kind="ok">
+              仍由 {prettyNode(ctx.node)} 执飞
+            </span>
+          )}
+          {current.kind === "open" && current.until && remainMin > 0 && (
+            <span className={s.pulseNode}>剩 {remainMin} 分钟解封</span>
+          )}
+          {current.ip && <span className={s.pulseIp}>{current.ip}</span>}
+          <time>{clockShort(current.time)}</time>
+        </div>
+        {total > 1 && (
+          <div className={s.pulseProgressTrack} aria-hidden="true">
+            <span
+              key={`bar-${safeIdx}-${autoPlaying ? "run" : "hold"}`}
+              className={s.pulseProgressBar}
+              data-playing={autoPlaying ? "true" : "false"}
+            />
+          </div>
+        )}
+      </div>
+
+      {/* Interactive Mouse-Selectable Event Pill Strip */}
+      {total > 1 && (
+        <div className={s.pulseRail} role="tablist" aria-label="切换近期动态">
+          {items.map((item, idx) => {
+            const itemSev = eventSeverity(item.kind);
+            const active = idx === safeIdx;
+            return (
+              <button
+                key={`pill-${item.time}-${item.kind}-${idx}`}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                className={s.pulsePill}
+                data-active={active ? "true" : undefined}
+                data-tone={itemSev.tone}
+                title={`${clockShort(item.time)} · ${eventHeadline(item)}`}
+                onClick={() => setActiveIdx(idx)}
+              >
+                <span className={s.pulsePillDot} data-tone={itemSev.tone} />
+                <span className={s.pulsePillTime}>{clockShort(item.time)}</span>
+                <span className={s.pulsePillLabel}>{itemSev.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
     </section>
   );
 }

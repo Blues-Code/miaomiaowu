@@ -653,6 +653,51 @@
   align-items: center;
   gap: 5px;
 }
+.pulseActions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.pulseControls {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--sr-surface-subtle);
+  border: 1px solid var(--border);
+}
+.pulseNavBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+.pulseNavBtn:hover {
+  background: var(--card);
+  color: var(--foreground);
+}
+.pulseNavBtn[data-active="true"] {
+  background: var(--sr-accent-soft);
+  color: var(--sr-accent);
+}
+.pulseCounter {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted-foreground);
+  padding: 0 6px;
+  min-width: 38px;
+  text-align: center;
+  user-select: none;
+}
 .pulseMoreBtn {
   display: inline-flex;
   align-items: center;
@@ -671,6 +716,128 @@
   border-color: var(--primary);
   color: var(--sr-accent);
   background: var(--sr-accent-soft);
+}
+.pulseStage {
+  position: relative;
+  overflow: hidden;
+  border-radius: 10px;
+}
+@keyframes pulseSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.pulseSlide {
+  animation: pulseSlideIn 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  padding: 11px 14px;
+  min-height: 46px;
+}
+.pulseProgressTrack {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: color-mix(in srgb, var(--border) 65%, transparent);
+  pointer-events: none;
+}
+@keyframes pulseProgressFill {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+.pulseProgressBar {
+  display: block;
+  width: 100%;
+  height: 100%;
+  transform-origin: left center;
+  background: color-mix(in srgb, var(--primary) 75%, transparent);
+  transform: scaleX(0);
+}
+.pulseProgressBar[data-playing="true"] {
+  animation: pulseProgressFill 4.5s linear forwards;
+}
+.pulseRail {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+  scrollbar-width: none;
+}
+.pulseRail::-webkit-scrollbar {
+  display: none;
+}
+.pulsePill {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 9999px;
+  border: 1px solid var(--border);
+  background: var(--sr-surface-subtle);
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease, transform 0.12s ease;
+}
+.pulsePill:hover {
+  border-color: color-mix(in srgb, var(--primary) 55%, var(--border));
+  color: var(--foreground);
+  background: var(--card);
+}
+.pulsePill[data-active="true"] {
+  border-color: var(--primary);
+  background: var(--sr-accent-soft);
+  color: var(--foreground);
+  font-weight: 600;
+}
+.pulsePill[data-active="true"][data-tone="danger"] {
+  border-color: var(--sr-danger);
+  background: color-mix(in srgb, var(--sr-danger) 10%, var(--card));
+}
+.pulsePill[data-active="true"][data-tone="warn"] {
+  border-color: var(--sr-amber);
+  background: color-mix(in srgb, var(--sr-amber) 11%, var(--card));
+}
+.pulsePill[data-active="true"][data-tone="ok"] {
+  border-color: var(--sr-teal);
+  background: color-mix(in srgb, var(--sr-teal) 10%, var(--card));
+}
+.pulsePillDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--muted-foreground);
+  flex-shrink: 0;
+}
+.pulsePillDot[data-tone="danger"] {
+  background: var(--sr-danger);
+}
+.pulsePillDot[data-tone="warn"] {
+  background: var(--sr-amber);
+}
+.pulsePillDot[data-tone="switch"] {
+  background: var(--primary);
+}
+.pulsePillDot[data-tone="ok"] {
+  background: var(--sr-teal);
+}
+.pulsePillTime {
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+.pulsePillLabel {
+  white-space: nowrap;
 }
 .pulseList {
   display: grid;
