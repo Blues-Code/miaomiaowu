@@ -7,8 +7,9 @@ import {
   Tooltip,
   XAxis,
   CartesianGrid,
-  BarChart,
+  ComposedChart,
   Bar,
+  Line,
 } from "recharts";
 import {
   ArrowRight,
@@ -414,6 +415,7 @@ export function Trends({
   name: string;
 }) {
   const [days, set] = useState(1);
+  const [mode, setMode] = useState<"combo" | "bar" | "line">("combo");
   const people = id
     ? [data.clients[id]].filter(Boolean)
     : Object.values(data.clients);
@@ -430,6 +432,7 @@ export function Trends({
           : date((start + 24 * i) * 3600),
       up: null as null | number,
       down: null as null | number,
+      total: null as null | number,
     }),
   );
   let total = 0;
@@ -439,34 +442,96 @@ export function Trends({
       if (p) {
         p.up = (p.up ?? 0) + u;
         p.down = (p.down ?? 0) + d;
+        p.total = p.up + p.down;
         total += u + d;
       }
     }),
   );
+  const peak = Math.max(0, ...points.map((p) => p.total ?? 0));
   const first = Math.max(...people.map((x) => x.started));
+  const showBars = mode === "combo" || mode === "bar";
+  const showLines = mode === "combo" || mode === "line";
   return (
     <section className={s.trend}>
       <h2>
-        {name} · 流量趋势{" "}
-        <div className={s.tabs}>
-          {[1, 7, 30].map((n) => (
-            <button key={n} aria-pressed={days === n} onClick={() => set(n)}>
-              {n === 1 ? "今日" : "近 " + n + " 天"}
-            </button>
-          ))}
+        {name} · 流量趋势
+        <div className={s.trendControls}>
+          <div className={s.tabs} role="group" aria-label="图表样式">
+            {(
+              [
+                ["combo", "组合"],
+                ["bar", "柱状"],
+                ["line", "折线"],
+              ] as const
+            ).map(([k, label]) => (
+              <button
+                key={k}
+                type="button"
+                aria-pressed={mode === k}
+                onClick={() => setMode(k)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <div className={s.tabs} role="group" aria-label="时间范围">
+            {[1, 7, 30].map((n) => (
+              <button
+                key={n}
+                type="button"
+                aria-pressed={days === n}
+                onClick={() => set(n)}
+              >
+                {n === 1 ? "今日" : "近 " + n + " 天"}
+              </button>
+            ))}
+          </div>
         </div>
       </h2>
-      <p>
-        已采集 {bytes(total)} ·
-        {first > start * 3600
-          ? "起始 " + date(first) + " " + clock(first) + " · "
-          : ""}
-        UTC+8
-      </p>
+      <div className={s.trendMeta}>
+        <p>
+          已采集 {bytes(total)}
+          {peak > 0 ? " · 峰值 " + bytes(peak) : ""}
+          {" · "}
+          {first > start * 3600
+            ? "起始 " + date(first) + " " + clock(first) + " · "
+            : ""}
+          UTC+8
+        </p>
+        <div className={s.trendLegend} aria-hidden>
+          <span>
+            <i className={s.swatchBar} style={{ background: "#3b82f6" }} />
+            上传
+          </span>
+          <span>
+            <i className={s.swatchBar} style={{ background: "#14b8a6" }} />
+            下载
+          </span>
+          {showLines && (
+            <span>
+              <i className={s.swatchLine} />
+              总计趋势
+            </span>
+          )}
+        </div>
+      </div>
       <div className={s.plot}>
         <ResponsiveContainer width="100%" height="100%">
-          <BarChart data={points}>
-            <CartesianGrid vertical={false} stroke="var(--border)" />
+          <ComposedChart
+            data={points}
+            margin={{ top: 10, right: 6, left: 6, bottom: 0 }}
+          >
+            <defs>
+              <linearGradient id="trendTotalFill" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="#f59e0b" stopOpacity={0.22} />
+                <stop offset="100%" stopColor="#f59e0b" stopOpacity={0.01} />
+              </linearGradient>
+            </defs>
+            <CartesianGrid
+              vertical={false}
+              stroke="var(--border)"
+              strokeDasharray="3 3"
+            />
             <XAxis
               dataKey="label"
               minTickGap={20}
@@ -477,26 +542,91 @@ export function Trends({
             <Tooltip
               contentStyle={tip}
               formatter={(v) => bytes(Number(v))}
-              cursor={{ fill: "var(--muted)" }}
+              cursor={{
+                fill: showBars ? "color-mix(in srgb, var(--muted) 70%, transparent)" : "transparent",
+                stroke: "var(--border)",
+                strokeDasharray: "3 3",
+              }}
             />
-            <Bar
-              dataKey="up"
-              name="上传"
-              fill="#3b82f6"
-              stackId="a"
-              maxBarSize={32}
-              isAnimationActive={false}
-            />
-            <Bar
-              dataKey="down"
-              name="下载"
-              fill="#14b8a6"
-              stackId="a"
-              radius={[4, 4, 0, 0]}
-              maxBarSize={32}
-              isAnimationActive={false}
-            />
-          </BarChart>
+            {showBars && (
+              <>
+                <Bar
+                  dataKey="up"
+                  name="上传"
+                  fill="#3b82f6"
+                  fillOpacity={mode === "combo" ? 0.76 : 0.92}
+                  stackId="a"
+                  maxBarSize={28}
+                  isAnimationActive={false}
+                />
+                <Bar
+                  dataKey="down"
+                  name="下载"
+                  fill="#14b8a6"
+                  fillOpacity={mode === "combo" ? 0.76 : 0.92}
+                  stackId="a"
+                  radius={[4, 4, 0, 0]}
+                  maxBarSize={28}
+                  isAnimationActive={false}
+                />
+              </>
+            )}
+            {mode === "line" && (
+              <>
+                <Area
+                  dataKey="total"
+                  type="monotone"
+                  stroke="none"
+                  fill="url(#trendTotalFill)"
+                  legendType="none"
+                  tooltipType="none"
+                  isAnimationActive={false}
+                />
+                <Line
+                  dataKey="up"
+                  name="上传"
+                  type="monotone"
+                  stroke="#3b82f6"
+                  strokeWidth={1.75}
+                  dot={false}
+                  activeDot={{ r: 3.5 }}
+                  isAnimationActive={false}
+                />
+                <Line
+                  dataKey="down"
+                  name="下载"
+                  type="monotone"
+                  stroke="#14b8a6"
+                  strokeWidth={1.75}
+                  dot={false}
+                  activeDot={{ r: 3.5 }}
+                  isAnimationActive={false}
+                />
+              </>
+            )}
+            {showLines && (
+              <Line
+                dataKey="total"
+                name="总计趋势"
+                type="monotone"
+                stroke="#f59e0b"
+                strokeWidth={2.25}
+                dot={{
+                  r: 2.5,
+                  fill: "var(--card)",
+                  stroke: "#f59e0b",
+                  strokeWidth: 2,
+                }}
+                activeDot={{
+                  r: 4.5,
+                  fill: "#f59e0b",
+                  stroke: "var(--card)",
+                  strokeWidth: 2,
+                }}
+                isAnimationActive={false}
+              />
+            )}
+          </ComposedChart>
         </ResponsiveContainer>
       </div>
     </section>
