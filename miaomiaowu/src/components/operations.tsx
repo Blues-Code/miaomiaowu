@@ -125,6 +125,7 @@ type EnrolledDevice = {
   os: string;
   arch: string;
   hostname: string;
+  model?: string;
   source: "static" | "enrolled";
   createdAt: number;
   owner: string;
@@ -2869,15 +2870,38 @@ function DeviceFleetBar({
 
   const cleanNodeName = (n?: string) =>
     prettyNode((n ?? "").replace(/\s*→\s*SmartRealm$/i, "").trim());
+  const formatOsBadge = (os?: string, arch?: string) => {
+    const map: Record<string, string> = {
+      darwin: "macOS",
+      windows: "Windows",
+      linux: "Linux",
+    };
+    const o = map[(os ?? "").toLowerCase()] || os || "";
+    return [o, arch].filter(Boolean).join(" · ") || "客户端";
+  };
+  const humanDeviceName = (p?: Pilot, meta?: EnrolledDevice) =>
+    p?.alias ||
+    p?.label ||
+    meta?.label ||
+    (p?.displayName && p.displayName !== "未命名设备" ? p.displayName : "") ||
+    (p?.access?.computer || meta?.hostname || "").replace(/\.local$/i, "") ||
+    "未命名设备";
+  const humanModelTag = (p?: Pilot, meta?: EnrolledDevice, primary?: string) => {
+    const model = (p?.model || p?.access?.model || meta?.model || "").trim();
+    if (model && model !== primary) return model;
+    const host = (meta?.hostname || p?.access?.computer || "")
+      .replace(/\.local$/i, "")
+      .trim();
+    if (host && host !== primary) return host;
+    return formatOsBadge(p?.os || meta?.os, p?.arch || meta?.arch);
+  };
 
   const activeEnrolled = active
     ? enrolled.find((e) => e.device === active.device)
     : undefined;
-  const activeName = active
-    ? active.alias ||
-      active.displayName ||
-      activeEnrolled?.label ||
-      `设备 ${active.device}`
+  const activeName = active ? humanDeviceName(active, activeEnrolled) : "";
+  const activeTag = active
+    ? humanModelTag(active, activeEnrolled, activeName)
     : "";
   const activeMode = active
     ? active.strategy === "scored"
@@ -2929,8 +2953,7 @@ function DeviceFleetBar({
               const isSelected = active?.device === p.device;
               const stale = live.time - p.received > 130;
               const meta = enrolled.find((e) => e.device === p.device);
-              const name =
-                p.alias || p.displayName || meta?.label || `设备 ${p.device}`;
+              const name = humanDeviceName(p, meta);
               const modeShort =
                 p.strategy === "scored"
                   ? "评分"
@@ -3011,7 +3034,12 @@ function DeviceFleetBar({
             <div className={s.topoTitle}>
               <Waypoints size={15} />
               <strong>实时路由拓扑 · {activeName}</strong>
-              <code className={s.fleetIdCode}>{active.device}</code>
+              <code
+                className={s.fleetIdCode}
+                title={`内部密钥 ID: ${active.device}`}
+              >
+                {activeTag}
+              </code>
               <span className={s.topoFresh}>
                 最近上报 {time(active.received)}
               </span>
@@ -3246,7 +3274,9 @@ function DeviceFleetBar({
             {(dev) => {
                 const pilotMatch = pilots.find((p) => p.device === dev.device);
                 const isCurrent = active?.device === dev.device;
-                const osLabel = [dev.os, dev.arch].filter(Boolean).join("/") || "device";
+                const displayLabel = humanDeviceName(pilotMatch, dev);
+                const osLabel = formatOsBadge(dev.os, dev.arch);
+                const modelOrHost = humanModelTag(pilotMatch, dev, displayLabel);
                 return (
                   <div
                     key={dev.device}
@@ -3292,15 +3322,16 @@ function DeviceFleetBar({
                         </form>
                       ) : (
                         <>
-                          <strong>
-                            {pilotMatch?.alias ||
-                              pilotMatch?.displayName ||
-                              dev.label ||
-                              dev.hostname ||
-                              `设备 ${dev.device}`}
-                          </strong>
+                          <strong>{displayLabel}</strong>
                           <em className={s.fleetOsPill}>{osLabel}</em>
-                          <code className={s.fleetIdCode}>{dev.device}</code>
+                          {modelOrHost !== osLabel && (
+                            <code
+                              className={s.fleetIdCode}
+                              title={`内部密钥 ID: ${dev.device}`}
+                            >
+                              {modelOrHost}
+                            </code>
+                          )}
                         </>
                       )}
                     </div>

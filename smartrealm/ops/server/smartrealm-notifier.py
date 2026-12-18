@@ -641,6 +641,7 @@ def handle_rpc(req):
                 os_name=req.get('os') or '',
                 arch=req.get('arch') or '',
                 label=req.get('label') or '',
+                model=req.get('model') or '',
             )
             return {'ok': True, 'data': data}
         except PermissionError as e:

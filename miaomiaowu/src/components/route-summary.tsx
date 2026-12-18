@@ -23,6 +23,35 @@ function normalizeNode(name: string) {
 function pretty(name: string) {
   return normalizeNode(name).replace(/^(WgetCloud|JMS)-/, "$1 · ");
 }
+function cleanHost(h?: string) {
+  return (h ?? "").replace(/\.local$/i, "").trim();
+}
+function prettyOs(os?: string, arch?: string) {
+  const map: Record<string, string> = {
+    darwin: "macOS",
+    windows: "Windows",
+    linux: "Linux",
+  };
+  const o = map[(os ?? "").toLowerCase()] || os || "";
+  return [o, arch].filter(Boolean).join(" · ");
+}
+function devicePrimaryName(d: Device) {
+  return (
+    d.alias ||
+    d.label ||
+    (d.displayName && d.displayName !== "未命名设备" ? d.displayName : "") ||
+    cleanHost(d.access?.computer || d.hostname) ||
+    "未命名设备"
+  );
+}
+function deviceModelBadge(d: Device, primary: string) {
+  const model = (d.model || d.access?.model || "").trim();
+  if (model && model !== primary) return model;
+  const host = cleanHost(d.hostname || d.access?.computer);
+  if (host && host !== primary) return host;
+  const osStr = prettyOs(d.os, d.arch);
+  return osStr || "客户端";
+}
 export function DeviceSummary({
   d,
   stale,
@@ -255,10 +284,8 @@ export function FleetSummary({ live }: { live: Status }) {
                   </div>
                   <div className={s.stackDevices}>
                     {r.devices.map((dev) => {
-                      const label =
-                        dev.alias ||
-                        dev.displayName ||
-                        `设备 ${dev.device}`;
+                      const label = devicePrimaryName(dev);
+                      const tag = deviceModelBadge(dev, label);
                       const exitOk = dev.ip === SR_TARGET_IP;
                       const isEditing = editingId === dev.device;
                       return (
@@ -302,11 +329,16 @@ export function FleetSummary({ live }: { live: Status }) {
                               <Laptop size={12.5} className={s.stackDevIcon} />
                               <strong
                                 className={s.stackDevName}
-                                title={`ID: ${dev.device} · 出口: ${dev.ip}`}
+                                title={`${label} · ${tag} · 密钥 ID: ${dev.device} · 出口: ${dev.ip}`}
                               >
                                 {label}
                               </strong>
-                              <code className={s.stackDevId}>{dev.device}</code>
+                              <code
+                                className={s.stackDevId}
+                                title={`内部密钥 ID: ${dev.device}`}
+                              >
+                                {tag}
+                              </code>
                               <span
                                 className={s.stackDevMeta}
                                 data-alert={!exitOk ? "true" : undefined}
@@ -326,7 +358,7 @@ export function FleetSummary({ live }: { live: Status }) {
                                 aria-label={`修改 ${label} 备注`}
                                 onClick={() => {
                                   setEditingId(dev.device);
-                                  setAliasInput(dev.alias ?? dev.displayName ?? "");
+                                  setAliasInput(dev.alias ?? label);
                                 }}
                               >
                                 <Pencil size={11.5} />

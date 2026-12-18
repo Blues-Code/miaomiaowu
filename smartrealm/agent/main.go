@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
@@ -23,7 +24,36 @@ import (
 	"time"
 )
 
-const agentVersion = "0.2.0"
+const agentVersion = "0.2.1"
+
+func detectHardwareModel() string {
+	switch runtime.GOOS {
+	case "darwin":
+		if out, err := exec.Command("sysctl", "-n", "hw.model").Output(); err == nil {
+			if m := strings.TrimSpace(string(out)); m != "" {
+				return m
+			}
+		}
+	case "linux":
+		for _, p := range []string{
+			"/sys/devices/virtual/dmi/id/product_name",
+			"/proc/device-tree/model",
+		} {
+			if b, err := os.ReadFile(p); err == nil {
+				if m := strings.TrimSpace(strings.TrimRight(string(b), "\x00")); m != "" {
+					return m
+				}
+			}
+		}
+	case "windows":
+		if out, err := exec.Command("powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_ComputerSystem).Model").Output(); err == nil {
+			if m := strings.TrimSpace(string(out)); m != "" {
+				return m
+			}
+		}
+	}
+	return ""
+}
 
 type AgentConfig struct {
 	Server      string `json:"server"`
@@ -107,6 +137,11 @@ func (c *AgentConfig) signedPost(ctx context.Context, payload map[string]any, ti
 	req.Header.Set("X-SR-Signature", base64.StdEncoding.EncodeToString(sig))
 
 	client := &http.Client{Timeout: timeout}
+	if payload["kind"] == "access" || payload["kind"] == "networkBest" {
+		// Observe the direct connection, not the configured HTTP proxy.
+		client.Transport = &http.Transport{DisableKeepAlives: true}
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, 0, err
@@ -119,6 +154,10 @@ func (c *AgentConfig) signedPost(ctx context.Context, payload map[string]any, ti
 // --- Clash / Mihomo External Controller helpers ---
 
 type clashProxy struct {
+	History []struct {
+		Time  time.Time `json:"time"`
+		Delay int       `json:"delay"`
+	} `json:"history"`
 	Type string   `json:"type"`
 	Now  string   `json:"now"`
 	All  []string `json:"all"`
@@ -181,6 +220,42 @@ func clashRequest(ctx context.Context, base, secret, method, path string, body a
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	return data, resp.StatusCode, nil
+}
+
+// Use the controller's own completed URL-test round; a manual selector
+// or a single successful ping is not evidence of the best route.
+func bestMeasured(ctx context.Context, cfg *AgentConfig, base, current string) bool {
+	raw, code, err := clashRequest(ctx, base, cfg.ClashSecret, http.MethodGet, "/proxies", nil, 4*time.Second)
+	if err != nil || code != 200 {
+		return false
+	}
+	var snapshot struct {
+		Proxies map[string]clashProxy `json:"proxies"`
+	}
+	if json.Unmarshal(raw, &snapshot) != nil {
+		return false
+	}
+	g := snapshot.Proxies[cfg.ProxyGroup]
+	if !strings.EqualFold(g.Type, "URLTest") || g.Now != current || len(g.All) < 2 {
+		return false
+	}
+	best := ""
+	minDelay := 60001
+	for _, name := range g.All {
+		history := snapshot.Proxies[name].History
+		if len(history) == 0 {
+			return false
+		}
+		last := history[len(history)-1]
+		if age := time.Since(last.Time); age < 0 || age > 100*time.Second {
+			return false
+		}
+		if last.Delay > 0 && last.Delay < minDelay {
+			best = name
+			minDelay = last.Delay
+		}
+	}
+	return best == current
 }
 
 func readGroupState(ctx context.Context, apiBase, secret, groupName string) (nowNode string, routes []string, err error) {
@@ -268,10 +343,12 @@ func cmdEnroll(args []string) error {
 		return err
 	}
 	host, _ := os.Hostname()
+	model := detectHardwareModel()
 	payload := map[string]any{
 		"token":    strings.TrimSpace(*token),
 		"public":   base64.StdEncoding.EncodeToString(pub),
 		"hostname": host,
+		"model":    model,
 		"os":       runtime.GOOS,
 		"arch":     runtime.GOARCH,
 		"label":    strings.TrimSpace(*label),
@@ -370,6 +447,12 @@ func pushStatus(ctx context.Context, cfg *AgentConfig, apiBase, jobID, action st
 	if code != 200 {
 		return fmt.Errorf("status post returned HTTP %d", code)
 	}
+	if fixedNode == "" && delay > 0 && jobID == "" && bestMeasured(ctx, cfg, apiBase, nowNode) {
+		_, code, err = cfg.signedPost(ctx, map[string]any{"kind": "networkBest", "node": nowNode, "ms": delay}, 5*time.Second)
+		if err != nil || code != 200 {
+			log.Printf("network recommendation unavailable (HTTP %d)", code)
+		}
+	}
 	return nil
 }
 
@@ -390,11 +473,30 @@ func cmdRun(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	// Report host access metadata once on startup
-	host, _ := os.Hostname()
-	if host != "" {
-		_, _, _ = cfg.signedPost(ctx, map[string]any{"kind": "access", "computer": host}, 8*time.Second)
-	}
+	// Refresh independently of Clash availability and status reporting.
+	model := detectHardwareModel()
+	go func() {
+		ticker := time.NewTicker(2 * time.Minute)
+		defer ticker.Stop()
+		for {
+			host, err := os.Hostname()
+			if err == nil && host != "" {
+				msg := map[string]any{"kind": "access", "computer": host}
+				if model != "" {
+					msg["model"] = model
+				}
+				_, code, err := cfg.signedPost(ctx, msg, 8*time.Second)
+				if err != nil || code != http.StatusOK {
+					log.Printf("access report failed (HTTP %d)", code)
+				}
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
 
 	var fixedNode string
 

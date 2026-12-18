@@ -137,7 +137,8 @@ def access_info(ident,message,source):
             hit=db.execute('SELECT stop,region,isp FROM geo WHERE start<=? ORDER BY start DESC LIMIT 1',(int(ip),)).fetchone()
             if hit and hit[0]>=int(ip):region,isp=hit[1:]
     except sqlite3.Error:pass
-    links[ident]=dict(computer=name,source=str(ip),region=region,isp=isp,seen=now(),signed=message['time'])
+    model_s=message.get('model')
+    links[ident]=dict(computer=name,source=str(ip),region=region,isp=isp,seen=now(),signed=message['time'],**({'model':model_s.strip()[:64]} if isinstance(model_s,str) and model_s.strip() else {}))
     return b'{}'
 
 path_runs={}
@@ -447,6 +448,8 @@ def visible(data,profile,files):
             row=reports.get(ident)
             if fid in clients and row and time.time()-row['received']<900:
                 device=display(ident,row,True)
+                for mk in ('label','hostname','model','os','arch'):
+                    if entry.get(mk):device[mk]=entry[mk]
                 with ops.session(SCORES) as db:
                     device.update(ops.settings(db,alias_key(profile['username'],ident),{}))
                 clients[fid].setdefault('devices',[]).append(device)
@@ -522,6 +525,7 @@ class Handler(BaseHTTPRequestHandler):
                     'os':req.get('os') or '',
                     'arch':req.get('arch') or '',
                     'label':req.get('label') or '',
+                    'model':req.get('model') or '',
                 },timeout=5)
                 code=200 if res.get('ok') else int(res.get('status') or 400)
                 body=json.dumps(res,ensure_ascii=False).encode('utf-8')
