@@ -3340,13 +3340,31 @@ function DeviceFleetBar({
     const o = map[(os ?? "").toLowerCase()] || os || "";
     return [o, arch].filter(Boolean).join(" · ") || "客户端";
   };
-  const humanDeviceName = (p?: Pilot, meta?: EnrolledDevice) =>
-    p?.alias ||
-    p?.label ||
-    meta?.label ||
-    (p?.displayName && p.displayName !== "未命名设备" ? p.displayName : "") ||
-    (p?.access?.computer || meta?.hostname || "").replace(/\.local$/i, "") ||
-    "未命名设备";
+  const humanDeviceName = (p?: Pilot, meta?: EnrolledDevice) => {
+    const isIp = (v?: string) =>
+      /^\d{1,3}(\.\d{1,3}){3}$/.test((v ?? "").trim());
+    const computer = (p?.access?.computer || "").replace(/\.local$/i, "").trim();
+    const pLabel = (p?.label ?? "").trim();
+    const mLabel = (meta?.label ?? "").trim();
+    const safePLabel = pLabel && (!isIp(pLabel) || !computer) ? pLabel : "";
+    const safeMLabel = mLabel && (!isIp(mLabel) || !computer) ? mLabel : "";
+    const safeHost = (meta?.hostname || p?.hostname || "")
+      .replace(/\.local$/i, "")
+      .trim();
+    return (
+      p?.alias ||
+      safePLabel ||
+      safeMLabel ||
+      (computer && !isIp(computer) ? computer : "") ||
+      (p?.displayName && !p.displayName.startsWith("未命名设备")
+        ? p.displayName
+        : "") ||
+      (safeHost && !isIp(safeHost) ? safeHost : "") ||
+      pLabel ||
+      mLabel ||
+      "未命名设备"
+    );
+  };
   const humanModelTag = (p?: Pilot, meta?: EnrolledDevice, primary?: string) => {
     const model = (p?.model || p?.access?.model || meta?.model || "").trim();
     if (model && model !== primary) return model;
@@ -3959,7 +3977,7 @@ function DeviceFleetBar({
                       {isCurrent && (
                         <span className={s.fleetCurrentTag}>当前视图</span>
                       )}
-                      {dev.source === "static" ? (
+                      {dev.source === "static" && dev.online ? (
                         <span className={s.fleetProtectedTag}>内置主控</span>
                       ) : (
                         <button
@@ -3968,7 +3986,11 @@ function DeviceFleetBar({
                           disabled={revokingId === dev.device}
                           onClick={() => handleRevoke(dev.device)}
                         >
-                          {revokingId === dev.device ? "吊销中…" : "吊销"}
+                          {revokingId === dev.device
+                            ? "移除中…"
+                            : dev.online
+                              ? "吊销"
+                              : "删除"}
                         </button>
                       )}
                     </div>

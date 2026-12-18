@@ -33,7 +33,7 @@ import (
 )
 
 const (
-	agentVersion           = "0.3.7"
+	agentVersion           = "0.3.8"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -62,6 +62,45 @@ func detectOSUser() string {
 		name = name[:64]
 	}
 	return name
+}
+
+// detectMachineID returns a privacy-preserving 16-hex SHA-256 fingerprint of the
+// hardware/OS machine UUID so re-enrolling on the same computer updates the existing
+// device slot in-place instead of creating offline zombie duplicates.
+func detectMachineID() string {
+	raw := ""
+	switch runtime.GOOS {
+	case "darwin":
+		if out, err := exec.Command("ioreg", "-rd1", "-c", "IOPlatformExpertDevice").Output(); err == nil {
+			for _, line := range strings.Split(string(out), "\n") {
+				if strings.Contains(line, "IOPlatformUUID") {
+					if parts := strings.Split(line, `"`); len(parts) >= 4 {
+						raw = strings.TrimSpace(parts[3])
+						break
+					}
+				}
+			}
+		}
+	case "linux":
+		for _, p := range []string{"/etc/machine-id", "/var/lib/dbus/machine-id"} {
+			if b, err := os.ReadFile(p); err == nil {
+				if s := strings.TrimSpace(string(b)); s != "" {
+					raw = s
+					break
+				}
+			}
+		}
+	case "windows":
+		if out, err := exec.Command("powershell", "-NoProfile", "-Command",
+			"(Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Microsoft\\Cryptography' -Name MachineGuid).MachineGuid").Output(); err == nil {
+			raw = strings.TrimSpace(string(out))
+		}
+	}
+	if raw == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte("smartrealm-machine:" + raw))
+	return hex.EncodeToString(sum[:8])
 }
 
 func isIPString(s string) bool {
@@ -662,12 +701,14 @@ func cmdEnroll(args []string) error {
 	host := detectComputerName()
 	model := detectHardwareModel()
 	osUser := detectOSUser()
+	machineID := detectMachineID()
 	payload := map[string]any{
 		"token":        strings.TrimSpace(*token),
 		"public":       base64.StdEncoding.EncodeToString(pub),
 		"hostname":     host,
 		"model":        model,
 		"osUser":       osUser,
+		"machineId":    machineID,
 		"agentVersion": "v" + agentVersion,
 		"os":           runtime.GOOS,
 		"arch":         runtime.GOARCH,
@@ -1022,6 +1063,7 @@ func cmdRun(args []string) error {
 
 	model := detectHardwareModel()
 	osUser := detectOSUser()
+	machineID := detectMachineID()
 	trimLogIfOversized(*cfgPath)
 
 	var proxyActive atomic.Bool
@@ -1118,6 +1160,9 @@ func cmdRun(args []string) error {
 					}
 					if osUser != "" {
 						msg["osUser"] = osUser
+					}
+					if machineID != "" {
+						msg["machineId"] = machineID
 					}
 					if localIP, localRegion, localISP := probeDirectPublicIP(sessionCtx); localIP != "" {
 						msg["localIp"] = localIP
