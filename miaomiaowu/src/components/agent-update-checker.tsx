@@ -223,7 +223,7 @@ export function AgentUpdateChecker() {
       </button>
 
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className='flex max-h-[85vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-[560px]'>
+        <DialogContent className='flex max-h-[85vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-[620px]'>
           {/* Clean Header (zero overlap with DialogContent close X) */}
           <DialogHeader className='border-b border-border/70 px-6 pt-5 pb-4 pr-12 text-left'>
             <DialogTitle className='flex items-center gap-2 text-[16px] font-semibold tracking-tight'>
