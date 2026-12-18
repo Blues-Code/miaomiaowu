@@ -1,0 +1,21 @@
+[Unit]
+Description=SmartRealm external alert notifier (WeChat/Webhook/Telegram)
+After=network-online.target smartrealm-sampler.service
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 -B /usr/local/lib/smartrealm-notifier.py
+Restart=on-failure
+RestartSec=10
+Group=smartrealm-monitor
+StateDirectory=smartrealm-notifier
+StateDirectoryMode=0700
+UMask=0077
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+ReadWritePaths=/var/lib/smartrealm-monitor
+
+[Install]
+WantedBy=multi-user.target

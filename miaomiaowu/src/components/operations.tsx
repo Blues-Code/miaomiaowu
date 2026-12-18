@@ -38,7 +38,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "@/lib/api";
-import { SR_TARGET_IP } from "@/lib/smartrealm-config";
+import { SR_TARGET_IP, SR_SITE_HOST } from "@/lib/smartrealm-config";
 import { Trends, type Status } from "./monitor";
 import { RouteControls, type Device } from "./route-controls";
 import { NotifyPanel, type NotifyState } from "./notify-panel";
@@ -112,11 +112,32 @@ type CustomSitesState = {
   results: CustomSiteResult[];
   lastTime: number;
 };
+type EnrolledDevice = {
+  device: string;
+  fid: string;
+  label: string;
+  os: string;
+  arch: string;
+  hostname: string;
+  source: "static" | "enrolled";
+  createdAt: number;
+  owner: string;
+  online?: boolean;
+  lastSeen?: number;
+  node?: string;
+  ip?: string;
+  delay?: number;
+};
+type EnrolledDevicesState = {
+  devices: EnrolledDevice[];
+  pendingTokens: { fid: string; label: string; expiresAt: number }[];
+};
 type Live = Status & {
   certs?: Record<string, number | null>;
   vendors?: Vendor[];
   notify?: NotifyState;
   customSites?: CustomSitesState;
+  enrolledDevices?: EnrolledDevicesState;
 };
 type Row = { id: number; name: string; total: number };
 const target = SR_TARGET_IP,
@@ -2681,6 +2702,315 @@ function TimelinePulse({
   );
 }
 
+function DeviceFleetBar({
+  live,
+  rows,
+  pilots,
+  active,
+  onChoose,
+}: {
+  live: Live;
+  rows: Row[];
+  pilots: Pilot[];
+  active?: Pilot;
+  onChoose: (id: string) => void;
+}) {
+  const qc = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [fid, setFid] = useState(() => (rows[0] ? String(rows[0].id) : ""));
+  const [label, setLabel] = useState("");
+  const [creating, setCreating] = useState(false);
+  const [revokingId, setRevokingId] = useState("");
+  const [pairPlat, setPairPlat] = useState<"unix" | "win">("unix");
+  const [copiedCmd, setCopiedCmd] = useState(false);
+  const [pairInfo, setPairInfo] = useState<{
+    token: string;
+    fid: string;
+    label: string;
+    expiresAt: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!fid && rows[0]) setFid(String(rows[0].id));
+  }, [fid, rows]);
+
+  const enrolled = live.enrolledDevices?.devices ?? [];
+  const onlineCount = enrolled.filter((x) => x.online).length || pilots.length;
+  const subName = (f: string) =>
+    rows.find((r) => String(r.id) === String(f))?.name ?? `订阅 #${f}`;
+
+  const handleGeneratePair = async () => {
+    const targetFid = fid || (rows[0] ? String(rows[0].id) : "");
+    if (!targetFid) {
+      toast.error("暂无可用订阅");
+      return;
+    }
+    setCreating(true);
+    try {
+      const res = await api.post("/api/smartrealm/overview", {
+        action: "device_pair",
+        fid: targetFid,
+        label: label.trim(),
+      });
+      if (!res.data?.ok) {
+        toast.error(res.data?.detail || "生成配对码失败");
+      } else {
+        setPairInfo(res.data.data);
+        toast.success("已生成 10 分钟一次性配对码");
+        await qc.invalidateQueries({ queryKey: ["sr-overview"] });
+      }
+    } catch (e: any) {
+      toast.error(e?.response?.data?.detail || e?.message || "生成配对码失败");
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const handleRevoke = async (devId: string) => {
+    setRevokingId(devId);
+    try {
+      const res = await api.post("/api/smartrealm/overview", {
+        action: "device_revoke",
+        device: devId,
+      });
+      if (!res.data?.ok) {
+        toast.error(res.data?.detail || "吊销设备失败");
+      } else {
+        toast.success(`已吊销设备 ${devId}`);
+        await qc.invalidateQueries({ queryKey: ["sr-overview"] });
+      }
+    } catch (e: any) {
+      toast.error(e?.response?.data?.detail || e?.message || "吊销设备失败");
+    } finally {
+      setRevokingId("");
+    }
+  };
+
+  const enrollCmd = pairInfo
+    ? pairPlat === "win"
+      ? `smartrealm-agent.exe enroll --server https://${SR_SITE_HOST} --token ${pairInfo.token}${pairInfo.label ? ` --name "${pairInfo.label}"` : ""}\nsmartrealm-agent.exe run`
+      : `smartrealm-agent enroll --server https://${SR_SITE_HOST} --token ${pairInfo.token}${pairInfo.label ? ` --name "${pairInfo.label}"` : ""} && smartrealm-agent run`
+    : "";
+
+  const copyCommand = async () => {
+    if (!enrollCmd) return;
+    try {
+      await navigator.clipboard.writeText(enrollCmd);
+      setCopiedCmd(true);
+      toast.success("已复制设备接入命令");
+      setTimeout(() => setCopiedCmd(false), 1800);
+    } catch {
+      toast.error("复制失败");
+    }
+  };
+
+  return (
+    <div className={s.fleetShell}>
+      <div className={s.fleetTop}>
+        <div className={s.fleetLeft}>
+          <Laptop size={16} />
+          {pilots.length > 1 && active ? (
+            <Picker
+              label="设备"
+              value={active.device}
+              change={onChoose}
+              options={pilots.map((x) => [
+                x.device,
+                x.displayName || x.device,
+              ])}
+            />
+          ) : active ? (
+            <strong>{active.displayName}</strong>
+          ) : (
+            <strong>尚未接入自治探针设备</strong>
+          )}
+          {active ? (
+            <span className={live.time - active.received > 130 ? s.warn : s.good}>
+              {live.time - active.received > 130 ? "● 上报过期" : "● 在线"}
+            </span>
+          ) : (
+            <span className={s.fleetHintBadge}>支持 macOS / Windows / Linux / OpenWrt</span>
+          )}
+          <span className={s.fleetCountPill}>
+            已登记 {enrolled.length || pilots.length} 台 · 在线 {onlineCount} 台
+          </span>
+        </div>
+        <div className={s.fleetRight}>
+          {active && (
+            <span className={s.fleetStamp}>最近上报 {time(active.received)}</span>
+          )}
+          <button
+            type="button"
+            className={s.secondaryBtn}
+            onClick={() => setOpen((v) => !v)}
+          >
+            {open ? <X size={14} /> : <Plus size={14} />}
+            {open ? "收起设备管理" : "接入新设备"}
+          </button>
+        </div>
+      </div>
+
+      {open && (
+        <div className={s.fleetDrawer}>
+          <div className={s.fleetSectionHead}>
+            <strong>已登记终端（每订阅最多 12 台 · Ed25519 独立密钥鉴权）</strong>
+            <span>多台设备接入后可在上方切换器独立查看与调优</span>
+          </div>
+
+          {enrolled.length > 0 && (
+            <div className={s.fleetGrid}>
+              {enrolled.map((dev) => {
+                const pilotMatch = pilots.find((p) => p.device === dev.device);
+                const isCurrent = active?.device === dev.device;
+                const osLabel = [dev.os, dev.arch].filter(Boolean).join("/") || "device";
+                return (
+                  <div
+                    key={dev.device}
+                    className={s.fleetCard}
+                    data-active={isCurrent ? "true" : "false"}
+                  >
+                    <div className={s.fleetCardTop}>
+                      <span
+                        className={s.fleetDot}
+                        data-online={dev.online ? "true" : "false"}
+                      />
+                      <strong>
+                        {pilotMatch?.displayName ||
+                          dev.label ||
+                          dev.hostname ||
+                          `设备 ${dev.device}`}
+                      </strong>
+                      <em className={s.fleetOsPill}>{osLabel}</em>
+                      <code className={s.fleetIdCode}>{dev.device}</code>
+                    </div>
+                    <div className={s.fleetCardMeta}>
+                      <span>订阅：{subName(dev.fid)}</span>
+                      {dev.online && dev.node ? (
+                        <span>
+                          当前：{prettyNode(dev.node)} · {ms(dev.delay)}
+                        </span>
+                      ) : (
+                        <span>{dev.online ? "在线上报中" : "暂未上线"}</span>
+                      )}
+                    </div>
+                    <div className={s.fleetCardActions}>
+                      {pilotMatch && !isCurrent && (
+                        <button
+                          type="button"
+                          className={s.quickSwitchBtn}
+                          onClick={() => onChoose(dev.device)}
+                        >
+                          切换查看
+                        </button>
+                      )}
+                      {isCurrent && (
+                        <span className={s.fleetCurrentTag}>当前视图</span>
+                      )}
+                      {dev.source === "static" ? (
+                        <span className={s.fleetProtectedTag}>内置主控</span>
+                      ) : (
+                        <button
+                          type="button"
+                          className={s.fleetRevokeBtn}
+                          disabled={revokingId === dev.device}
+                          onClick={() => handleRevoke(dev.device)}
+                        >
+                          {revokingId === dev.device ? "吊销中…" : "吊销"}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          <div className={s.enrollBox}>
+            <div className={s.fleetSectionHead}>
+              <strong>自助接入新设备（一次性配对码 · 10 分钟有效）</strong>
+              <span>设备运行 smartrealm-agent 自动生成本地密钥对并注册公钥</span>
+            </div>
+            <div className={s.enrollForm}>
+              <Select value={fid} onValueChange={setFid}>
+                <SelectTrigger
+                  className={s.siteCatSelect}
+                  size="sm"
+                  aria-label="绑定订阅"
+                >
+                  <SelectValue placeholder="选择订阅" />
+                </SelectTrigger>
+                <SelectContent align="start">
+                  {rows.map((r) => (
+                    <SelectItem key={r.id} value={String(r.id)}>
+                      {r.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <input
+                value={label}
+                onChange={(e) => setLabel(e.target.value)}
+                placeholder="设备备注名（如：办公 Windows / 家里软路由）"
+                maxLength={32}
+              />
+              <button
+                type="button"
+                className={s.cta}
+                disabled={creating || !rows.length}
+                onClick={handleGeneratePair}
+              >
+                {creating ? "生成中…" : "生成配对码"}
+              </button>
+            </div>
+
+            {pairInfo && (
+              <div className={s.pairResult}>
+                <div className={s.pairResultHead}>
+                  <div>
+                    <span className={s.pairTokenLabel}>一次性配对码</span>
+                    <code className={s.pairTokenCode}>{pairInfo.token}</code>
+                  </div>
+                  <div className={s.pairPlatTabs}>
+                    <button
+                      type="button"
+                      data-active={pairPlat === "unix" ? "true" : "false"}
+                      onClick={() => setPairPlat("unix")}
+                    >
+                      macOS / Linux
+                    </button>
+                    <button
+                      type="button"
+                      data-active={pairPlat === "win" ? "true" : "false"}
+                      onClick={() => setPairPlat("win")}
+                    >
+                      Windows
+                    </button>
+                  </div>
+                </div>
+                <pre className={s.pairCmdPre}>{enrollCmd}</pre>
+                <div className={s.pairResultFoot}>
+                  <span>
+                    绑定订阅：{subName(pairInfo.fid)} · 有效期至{" "}
+                    {time(pairInfo.expiresAt)}（使用一次即自动失效）
+                  </span>
+                  <button
+                    type="button"
+                    className={s.secondaryBtn}
+                    onClick={copyCommand}
+                  >
+                    {copiedCmd ? <Check size={14} /> : <Copy size={14} />}
+                    {copiedCmd ? "已复制命令" : "复制接入命令"}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function PublicPoolPreview({ live }: { live: Live }) {
   const lines = live.network?.lines ?? [];
   const providers = Array.from(new Set(lines.map((l) => l.provider)));
@@ -2925,27 +3255,14 @@ export function Operations({
         </>
       ) : (
         <div className={s.body} data-page={i}>
-          {[1, 2].includes(i) && pilots.length > 0 && (
-            <div className={s.identity}>
-              <Laptop size={16} />
-              {pilots.length === 1 ? (
-                <strong>{d.displayName}</strong>
-              ) : (
-                <Picker
-                  label="设备"
-                  value={d.device}
-                  change={choose}
-                  options={pilots.map((x) => [
-                    x.device,
-                    x.displayName || "Mac",
-                  ])}
-                />
-              )}
-              <span className={live.time - d.received > 130 ? s.warn : s.good}>
-                {live.time - d.received > 130 ? "● 上报过期" : "● 在线"}
-              </span>
-              <span>最近上报 {time(d.received)}</span>
-            </div>
+          {[1, 2].includes(i) && (
+            <DeviceFleetBar
+              live={live}
+              rows={rows}
+              pilots={pilots}
+              active={d}
+              onChoose={choose}
+            />
           )}
           {i === 1 && !d && <PublicPoolPreview live={live} />}
           {i === 1 && d && <Schedule d={d} key={d.device} />}

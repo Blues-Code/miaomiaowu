@@ -1,0 +1,16 @@
+[Unit]
+Description=Publish per-client 3X-UI counters to Miaomiaowu cards
+After=docker.service
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -IB /opt/smartrealm-miaomiaowu/usage.py sync
+ProtectSystem=strict
+ReadWritePaths=/opt/smartrealm-miaomiaowu/data
+ReadOnlyPaths=/data/smartrealm-proxy/3x-ui/db
+PrivateNetwork=yes
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_DAC_OVERRIDE
+UMask=0077
+TimeoutStartSec=12

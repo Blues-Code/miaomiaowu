@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# One-click sanitized build & atomic deploy for SmartRealm Frontend UI
+# Usage:
+#   SR_SSH_HOST=usvps3522 SR_TARGET_IP=x.x.x.x SR_SITE_HOST=sub.example.com ./smartrealm/ops/deploy-ui.sh
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+FE_DIR="$REPO_ROOT/miaomiaowu"
+OUT_DIR="${OUT_DIR:-$REPO_ROOT/../build/smartrealm-ui}"
+STAGE_DIR="${STAGE_DIR:-$REPO_ROOT/../build/smartrealm-ui-stage}"
+SSH_HOST="${SR_SSH_HOST:?Set SR_SSH_HOST (e.g. usvps3522)}"
+TARGET_IP="${SR_TARGET_IP:?Set SR_TARGET_IP}"
+SITE_HOST="${SR_SITE_HOST:?Set SR_SITE_HOST}"
+REMOTE_ROOT="${SR_REMOTE_ROOT:-/srv/smartrealm-ui-v3}"
+
+echo "=== 1. Sanitization check (repo must not contain prod IP/host) ==="
+if grep -rnF "$TARGET_IP" "$FE_DIR/src" "$FE_DIR/index.html" || grep -rnF "$SITE_HOST" "$FE_DIR/src" "$FE_DIR/index.html"; then
+  echo "ERROR: Production IP or host found hardcoded in repository!"
+  exit 1
+fi
+
+echo "=== 2. TypeScript check & Vite production build ==="
+cd "$FE_DIR"
+npx tsc --noEmit
+VITE_SR_TARGET_IP="$TARGET_IP" VITE_SR_SITE_HOST="$SITE_HOST" \
+  npx vite build --outDir "$OUT_DIR" --emptyOutDir
+
+echo "=== 3. Stage without sourcemaps & inject runtime index.html placeholders ==="
+rm -rf "$STAGE_DIR"
+mkdir -p "$STAGE_DIR"
+rsync -a --exclude='*.map' "$OUT_DIR/" "$STAGE_DIR/"
+python3 - "$STAGE_DIR/index.html" "$SITE_HOST" <<'PY'
+import sys
+from pathlib import Path
+
+p = Path(sys.argv[1])
+host = sys.argv[2]
+s = p.read_text(encoding="utf-8")
+for k, v in {
+    "__MMW_GLASS_ENABLED__": "true",
+    "__MMW_GLASS_CSS__": ":root{--g-dim:0.220;}",
+    "__MMW_GLASS_THEME__": "graphite",
+    "__MMW_DEMO_MODE__": "false",
+    "https://sub.example.com": f"https://{host}",
+}.items():
+    s = s.replace(k, v)
+p.write_text(s, encoding="utf-8")
+PY
+
+echo "=== 4. Atomic deploy to $SSH_HOST:$REMOTE_ROOT ==="
+TAR="/tmp/smartrealm-ui-release-$$.tgz"
+trap 'rm -f "$TAR"' EXIT
+COPYFILE_DISABLE=1 tar -C "$STAGE_DIR" -czf "$TAR" .
+scp -o ConnectTimeout=10 "$TAR" "$SSH_HOST:/tmp/smartrealm-ui-release.tgz"
+ssh -o ConnectTimeout=10 "$SSH_HOST" "
+  set -e
+  rm -rf '${REMOTE_ROOT}.next'
+  mkdir -p '${REMOTE_ROOT}.next'
+  tar -C '${REMOTE_ROOT}.next' -xzf /tmp/smartrealm-ui-release.tgz
+  rm -f /tmp/smartrealm-ui-release.tgz
+  rm -rf '${REMOTE_ROOT}.prev'
+  if [ -d '${REMOTE_ROOT}' ]; then mv '${REMOTE_ROOT}' '${REMOTE_ROOT}.prev'; fi
+  mv '${REMOTE_ROOT}.next' '${REMOTE_ROOT}'
+  chown -R caddy:caddy '${REMOTE_ROOT}' 2>/dev/null || true
+"
+echo "DEPLOY_UI_OK -> https://${SITE_HOST}/"

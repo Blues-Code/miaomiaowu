@@ -1,0 +1,7 @@
+[Unit]
+Description=Update Miaomiaowu per-client counters each minute
+[Timer]
+OnCalendar=*-*-* *:*:00
+AccuracySec=1s
+[Install]
+WantedBy=timers.target

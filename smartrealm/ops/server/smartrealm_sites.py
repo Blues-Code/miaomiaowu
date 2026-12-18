@@ -1,0 +1,252 @@
+import concurrent.futures
+import ipaddress
+import json
+import os
+import socket
+import ssl
+import threading
+import time
+import urllib.parse
+from pathlib import Path
+
+STATE_DIR = Path('/var/lib/smartrealm-notifier')
+SITES_FILE = STATE_DIR / 'custom_sites.json'
+MAX_SITES = 24
+
+DEFAULT_SITES = [
+    {'id': 'chatgpt', 'name': 'ChatGPT', 'url': 'https://chatgpt.com/', 'cat': 'global_ai', 'enabled': True},
+    {'id': 'claude', 'name': 'Claude', 'url': 'https://claude.ai/', 'cat': 'global_ai', 'enabled': True},
+    {'id': 'gemini', 'name': 'Gemini', 'url': 'https://gemini.google.com/', 'cat': 'global_ai', 'enabled': True},
+    {'id': 'grok', 'name': 'Grok', 'url': 'https://grok.com/', 'cat': 'global_ai', 'enabled': True},
+    {'id': 'copilot', 'name': 'Copilot', 'url': 'https://copilot.microsoft.com/', 'cat': 'global_ai', 'enabled': True},
+    {'id': 'perplexity', 'name': 'Perplexity', 'url': 'https://www.perplexity.ai/', 'cat': 'global_ai', 'enabled': True},
+    {'id': 'mistral', 'name': 'Mistral', 'url': 'https://chat.mistral.ai/', 'cat': 'global_ai', 'enabled': True},
+    {'id': 'deepseek', 'name': 'DeepSeek', 'url': 'https://chat.deepseek.com/', 'cat': 'cn_ai', 'enabled': True},
+    {'id': 'qwen', 'name': 'Qwen', 'url': 'https://chat.qwen.ai/', 'cat': 'cn_ai', 'enabled': True},
+    {'id': 'kimi', 'name': 'Kimi', 'url': 'https://www.kimi.com/', 'cat': 'cn_ai', 'enabled': True},
+    {'id': 'doubao', 'name': '豆包', 'url': 'https://www.doubao.com/', 'cat': 'cn_ai', 'enabled': True},
+    {'id': 'yiyan', 'name': '文心一言', 'url': 'https://yiyan.baidu.com/', 'cat': 'cn_ai', 'enabled': True},
+    {'id': 'chatglm', 'name': '智谱清言', 'url': 'https://chatglm.cn/', 'cat': 'cn_ai', 'enabled': True},
+    {'id': 'github', 'name': 'GitHub', 'url': 'https://github.com/', 'cat': 'core', 'enabled': True},
+    {'id': 'google', 'name': 'Google', 'url': 'https://www.google.com/generate_204', 'cat': 'core', 'enabled': True},
+    {'id': 'smartrealm', 'name': 'SmartRealm', 'url': 'https://sub.example.com/', 'cat': 'core', 'enabled': True},
+]
+
+ALLOWED_CATS = {'global_ai', 'cn_ai', 'core', 'custom'}
+_lock = threading.RLock()
+
+
+def _load():
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    if SITES_FILE.exists():
+        try:
+            raw = json.loads(SITES_FILE.read_text(encoding='utf-8'))
+            if isinstance(raw, dict) and isinstance(raw.get('users'), dict):
+                return raw
+        except Exception:
+            pass
+    return {'users': {}}
+
+
+def _save(data):
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = SITES_FILE.with_suffix('.tmp')
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+    os.chmod(tmp, 0o600)
+    tmp.replace(SITES_FILE)
+
+
+DATA = _load()
+
+
+def _ensure_user(username):
+    users = DATA['users']
+    if username not in users:
+        users[username] = {
+            'sites': [dict(s) for s in DEFAULT_SITES],
+            'results': {},
+            'history': {},
+            'lastTime': 0,
+        }
+    return users[username]
+
+
+def validate_public_https(raw_url):
+    u = urllib.parse.urlparse(raw_url.strip())
+    if u.scheme != 'https' or not u.hostname:
+        raise ValueError('仅支持 https:// 开头的有效域名地址')
+    host = u.hostname.strip().lower()
+    if host in ('localhost',) or host.endswith(('.local', '.internal', '.lan')):
+        raise ValueError(f'禁止探测本地/内网域名: {host}')
+    port = u.port or 443
+    if port != 443:
+        raise ValueError('仅支持标准 HTTPS 443 端口')
+    # Reject raw private/non-global IP literals immediately
+    try:
+        ip = ipaddress.ip_address(host)
+        if not ip.is_global:
+            raise ValueError('禁止探测内网或保留 IP')
+    except ValueError as e:
+        if '禁止' in str(e):
+            raise
+    path = u.path or '/'
+    if u.query:
+        path = f'{path}?{u.query}'
+    return f'https://{host}{path}', host, path
+
+
+def _resolve_global_ip(host):
+    infos = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+    for family, socktype, proto, _, sockaddr in infos:
+        ip_str = sockaddr[0]
+        ip = ipaddress.ip_address(ip_str)
+        if ip.is_global and not ip.is_multicast:
+            return family, socktype, proto, sockaddr
+    raise ValueError('目标域名未解析到公网 IP')
+
+
+def probe_one(site):
+    url = site['url']
+    try:
+        _, host, path = validate_public_https(url)
+        family, socktype, proto, sockaddr = _resolve_global_ip(host)
+        t0 = time.monotonic()
+        raw_sock = socket.socket(family, socktype, proto)
+        raw_sock.settimeout(6.0)
+        try:
+            raw_sock.connect(sockaddr)
+            t_conn = time.monotonic()
+            ctx = ssl.create_default_context()
+            tls_sock = ctx.wrap_socket(raw_sock, server_hostname=host)
+            try:
+                t_tls = time.monotonic()
+                req = (
+                    f'HEAD {path} HTTP/1.1\r\n'
+                    f'Host: {host}\r\n'
+                    f'User-Agent: Mozilla/5.0 SmartRealm-Probe/1.0\r\n'
+                    f'Accept: */*\r\n'
+                    f'Connection: close\r\n\r\n'
+                ).encode('ascii', errors='ignore')
+                tls_sock.sendall(req)
+                first = tls_sock.recv(1024)
+                t_ttfb = time.monotonic()
+                code = 0
+                if first:
+                    line = first.split(b'\r\n', 1)[0].decode('latin-1', errors='replace')
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[1].isdigit():
+                        code = int(parts[1])
+                t_total = time.monotonic()
+                return [
+                    'VPS 固定出口',
+                    code,
+                    int(round((t_conn - t0) * 1000)),
+                    int(round((t_tls - t0) * 1000)),
+                    int(round((t_ttfb - t0) * 1000)),
+                    int(round((t_total - t0) * 1000)),
+                ]
+            finally:
+                try:
+                    tls_sock.close()
+                except Exception:
+                    pass
+        finally:
+            try:
+                raw_sock.close()
+            except Exception:
+                pass
+    except Exception:
+        return ['VPS 固定出口', 0, 0, 0, 0, 0]
+
+
+def get_payload(username):
+    with _lock:
+        entry = _ensure_user(username)
+        now = int(time.time())
+        out_results = []
+        for s in entry['sites']:
+            if not s.get('enabled', True):
+                continue
+            r = entry['results'].get(s['name'])
+            if not r:
+                continue
+            hist = entry['history'].get(s['name']) or []
+            count, ok_cnt = entry.get('totals', {}).get(s['name'], (len(hist), sum(1 for x in hist if x[1])))
+            out_results.append({
+                'site': s['name'],
+                'url': s['url'],
+                'cat': s.get('cat', 'custom'),
+                'time': r['time'],
+                'data': r['data'],
+                'ok': ok_cnt,
+                'count': count,
+            })
+        return {
+            'sites': entry['sites'],
+            'results': out_results,
+            'lastTime': entry.get('lastTime', 0),
+        }
+
+
+def save_sites(username, raw_sites):
+    if not isinstance(raw_sites, list) or len(raw_sites) == 0 or len(raw_sites) > MAX_SITES:
+        raise ValueError(f'站点数量需在 1 ~ {MAX_SITES} 个之间')
+    cleaned = []
+    seen = set()
+    for idx, item in enumerate(raw_sites):
+        if not isinstance(item, dict):
+            raise ValueError('站点格式错误')
+        name = str(item.get('name') or '').strip()[:32]
+        if not name:
+            raise ValueError('站点名称不能为空')
+        if name.lower() in seen:
+            raise ValueError(f'站点名称重复: {name}')
+        seen.add(name.lower())
+        norm_url, _, _ = validate_public_https(str(item.get('url') or ''))
+        cat = str(item.get('cat') or 'custom')
+        if cat not in ALLOWED_CATS:
+            cat = 'custom'
+        sid = str(item.get('id') or f'site-{idx}-{int(time.time())}')[:40]
+        cleaned.append({
+            'id': sid,
+            'name': name,
+            'url': norm_url,
+            'cat': cat,
+            'enabled': bool(item.get('enabled', True)),
+        })
+    with _lock:
+        entry = _ensure_user(username)
+        entry['sites'] = cleaned
+        _save(DATA)
+    return get_payload(username)
+
+
+def run_probe(username):
+    with _lock:
+        entry = _ensure_user(username)
+        targets = [dict(s) for s in entry['sites'] if s.get('enabled', True)]
+    if not targets:
+        raise ValueError('请至少启用 1 个探测站点')
+    ts = int(time.time())
+    results_map = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+        futs = {pool.submit(probe_one, s): s for s in targets}
+        for fut in concurrent.futures.as_completed(futs):
+            s = futs[fut]
+            try:
+                vec = fut.result()
+            except Exception:
+                vec = ['VPS 固定出口', 0, 0, 0, 0, 0]
+            results_map[s['name']] = vec
+
+    with _lock:
+        entry = _ensure_user(username)
+        for name, vec in results_map.items():
+            entry['results'][name] = {'time': ts, 'data': vec}
+            hist = entry['history'].get(name) or []
+            total = entry.setdefault('totals', {}).setdefault(name, [len(hist), sum(1 for x in hist if x[1])])
+            total[0] += 1
+            total[1] += int(200 <= vec[1] < 400)
+        entry['lastTime'] = ts
+        _save(DATA)
+    return get_payload(username)
