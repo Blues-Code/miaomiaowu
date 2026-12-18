@@ -1,0 +1,9 @@
+[Unit]
+Description=SmartRealm daily encrypted snapshot backup
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/smartrealm-backup.sh
+Nice=10
+IOSchedulingClass=idle

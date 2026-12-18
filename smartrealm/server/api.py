@@ -225,7 +225,7 @@ def path_start(ident,automatic=False):
             db.execute("INSERT INTO probes(id,device,start,automatic,initial_node,landing,state,deadline) VALUES(?,?,?,?,?,?,'pending',?)",
                 (probe,ident,t,automatic,row['node'],ops.TARGET,t+45))
         path_starts[ident]=t
-        jobs[ident]=dict(action='fullPath',node='',id=probe,state='queued',start=t,until=t+45)
+        jobs[ident]=dict(action='fullPath',target=ops.TARGET,node='',id=probe,state='queued',start=t,until=t+45)
         guard.notify_all()
         return 202
 

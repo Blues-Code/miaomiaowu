@@ -1212,6 +1212,328 @@
   color: var(--sr-amber);
 }
 
+/* === Multi-Device Fleet Bar & Self-Enrollment Drawer === */
+.fleetShell {
+  display: grid;
+  gap: 12px;
+  padding: 10px 16px;
+  border-radius: 14px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  box-shadow: var(--sr-shadow-sm);
+}
+.fleetTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.fleetLeft,
+.fleetRight {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.fleetLeft svg {
+  color: var(--sr-accent);
+  flex-shrink: 0;
+}
+.fleetLeft strong {
+  font-size: 13.5px;
+  font-weight: 620;
+  color: var(--foreground);
+}
+.fleetCountPill,
+.fleetHintBadge {
+  font-size: 11.5px;
+  font-weight: 550;
+  padding: 2px 9px;
+  border-radius: 9999px;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+.fleetStamp {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.fleetDrawer {
+  display: grid;
+  gap: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.fleetSectionHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.fleetSectionHead strong {
+  font-size: 12.5px;
+  font-weight: 620;
+  color: var(--foreground);
+}
+.fleetSectionHead span {
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+.fleetGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
+  gap: 10px;
+}
+.fleetCard {
+  display: grid;
+  gap: 8px;
+  padding: 11px 13px;
+  border-radius: 11px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--muted) 32%, var(--card));
+}
+.fleetCard[data-active="true"] {
+  border-color: color-mix(in srgb, var(--primary) 42%, var(--border));
+  background: color-mix(in srgb, var(--primary) 5%, var(--card));
+}
+.fleetCardTop {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.fleetCardTop strong {
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fleetDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--muted-foreground);
+  opacity: 0.45;
+}
+.fleetDot[data-online="true"] {
+  background: var(--sr-teal);
+  opacity: 1;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--sr-teal) 20%, transparent);
+}
+.fleetOsPill {
+  font-style: normal;
+  font-size: 10.5px;
+  font-family: var(--font-mono);
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  color: var(--muted-foreground);
+}
+.fleetIdCode {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+.fleetCardMeta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  flex-wrap: wrap;
+}
+.fleetCardActions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+}
+.fleetCurrentTag {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--sr-teal);
+  background: color-mix(in srgb, var(--sr-teal) 12%, transparent);
+  padding: 2px 8px;
+  border-radius: 9999px;
+}
+.fleetProtectedTag {
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+.fleetRevokeBtn {
+  font-size: 11.5px;
+  font-weight: 550;
+  color: var(--sr-danger);
+  padding: 2px 8px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--sr-danger) 30%, transparent);
+  background: color-mix(in srgb, var(--sr-danger) 6%, transparent);
+  cursor: pointer;
+}
+.fleetRevokeBtn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--sr-danger) 14%, transparent);
+}
+.enrollBox {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--muted) 36%, var(--card));
+  border: 1px solid var(--border);
+}
+.enrollForm {
+  display: grid;
+  grid-template-columns: 140px minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+.enrollForm input {
+  height: 34px;
+  padding: 0 11px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  font-size: 12.5px;
+  color: var(--foreground);
+}
+.enrollForm input:focus {
+  outline: none;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 16%, transparent);
+}
+.agentDownloadBar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+}
+.agentDlTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+  margin-right: 4px;
+}
+.agentDlPill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 9999px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 11.5px;
+  font-weight: 550;
+  text-decoration: none;
+  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+.agentDlPill:hover {
+  border-color: var(--primary);
+  color: var(--sr-accent);
+  background: color-mix(in srgb, var(--primary) 6%, var(--card));
+}
+.agentDlSum {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted-foreground);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.agentDlSum:hover {
+  color: var(--sr-accent);
+}
+.pairResult {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--card);
+  border: 1px solid color-mix(in srgb, var(--primary) 30%, var(--border));
+}
+.pairResultHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.pairTokenLabel {
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  margin-right: 8px;
+}
+.pairTokenCode {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--sr-accent);
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+  padding: 2px 8px;
+  border-radius: 6px;
+}
+.pairPlatTabs {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--muted);
+  gap: 2px;
+}
+.pairPlatTabs button {
+  font-size: 11.5px;
+  font-weight: 550;
+  padding: 3px 9px;
+  border-radius: 6px;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+.pairPlatTabs button[data-active="true"] {
+  background: var(--card);
+  color: var(--foreground);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+.pairCmdPre {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #0f172a;
+  color: #e2e8f0;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.55;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.pairResultFoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+@media (max-width: 720px) {
+  .enrollForm {
+    grid-template-columns: 1fr;
+  }
+}
+
 .identity,
 .alias,
 .side .fields > div,

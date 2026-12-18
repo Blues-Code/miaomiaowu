@@ -1,0 +1,44 @@
+sub.example.com {
+	header {
+		Referrer-Policy "no-referrer"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+	}
+	@sensitive path /api/* /sub/* /s/*
+	header @sensitive Cache-Control "private, no-store"
+	root * /srv/smartrealm-ui-v3
+	@panel {
+		method GET HEAD
+		header Accept *text/html*
+		path / /login /subscription /routing /subscribe-files /subscribe-files/custom /nodes /generator /custom-rules /users /probe /settings /system-settings /logs /templates /templates-v3 /rule-providers /rules /change-password
+		file /index.html
+	}
+	@uiAssets {
+		method GET HEAD
+		path /assets/*
+		file {path}
+	}
+	handle_path /agent/* {
+		root * /srv/smartrealm-agent
+		header Cache-Control "public, max-age=300"
+		file_server
+	}
+	handle /api/smartrealm/overview {
+		reverse_proxy 127.0.0.1:18974
+	}
+	handle @panel {
+		header Cache-Control "private, no-store"
+		rewrite * /index.html
+		file_server
+	}
+	handle @uiAssets {
+		file_server
+	}
+	handle {
+		reverse_proxy 127.0.0.1:18881 {
+			header_up -CF-Connecting-IP
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-For {remote_host}
+		}
+	}
+}

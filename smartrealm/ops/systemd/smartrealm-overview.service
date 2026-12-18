@@ -1,0 +1,22 @@
+[Unit]
+Description=SmartRealm authenticated overview
+After=smartrealm-sampler.service
+[Service]
+DynamicUser=yes
+StateDirectory=smartrealm-scores
+StateDirectoryMode=0700
+UMask=0077
+Group=smartrealm-monitor
+ExecStart=/usr/bin/python3 -IB /usr/local/lib/smartrealm-overview.py
+Restart=on-failure
+RestartSec=10
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+IPAddressDeny=any
+IPAddressAllow=localhost
+InaccessiblePaths=/opt/smartrealm-miaomiaowu/data /opt/smartrealm-miaomiaowu/subscribes
+[Install]
+WantedBy=multi-user.target
+

@@ -1,0 +1,20 @@
+[Unit]
+Description=SmartRealm host and traffic sampler
+After=network-online.target docker.service
+[Service]
+WorkingDirectory=/opt/smartrealm-miaomiaowu
+ExecStart=/usr/bin/python3 -B /opt/smartrealm-miaomiaowu/sampler.py
+Restart=on-failure
+RestartSec=15
+Group=smartrealm-monitor
+StateDirectory=smartrealm-monitor
+StateDirectoryMode=0750
+UMask=0027
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+[Install]
+WantedBy=multi-user.target
+
