@@ -1106,4 +1106,21 @@
   .unitTag {
     display: none;
   }
+  .listHead {
+    padding: 14px 14px;
+  }
+  .row {
+    padding: 13px 14px;
+  }
+  .routeMain {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  .nodeText {
+    max-width: 100%;
+  }
+  .expandBtn {
+    min-height: 32px;
+    padding: 0 11px;
+  }
 }

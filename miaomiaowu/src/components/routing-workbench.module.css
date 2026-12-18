@@ -1875,3 +1875,270 @@
   background: rgba(59, 130, 246, 0.22);
   color: #93c5fd;
 }
+
+/* === Routing Version History & Visual Diff === */
+.historyPanel {
+  display: grid;
+  gap: 12px;
+  padding: 16px 20px;
+  border-radius: 16px;
+  background: #ffffff;
+  border: 1px solid color-mix(in srgb, var(--primary) 28%, var(--border));
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.05);
+}
+:global(.dark) .historyPanel {
+  background: #141820;
+}
+.historyHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.historyHeadLeft {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  color: var(--primary);
+}
+.historyHeadLeft strong {
+  font-size: 13.5px;
+  color: var(--foreground);
+}
+.historyHeadLeft span {
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.draftDiffBanner {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(245, 158, 11, 0.08);
+  border: 1px dashed rgba(245, 158, 11, 0.45);
+  font-size: 12px;
+}
+.historyEmpty {
+  padding: 14px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--muted-foreground);
+}
+.historyGrid {
+  display: grid;
+  grid-template-columns: 230px minmax(0, 1fr);
+  gap: 14px;
+}
+.historyList {
+  display: grid;
+  gap: 6px;
+  max-height: 260px;
+  overflow-y: auto;
+  align-content: start;
+}
+.historyItem {
+  display: grid;
+  gap: 3px;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--muted);
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+.historyItem[data-active="true"] {
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 10%, var(--card));
+}
+.historyItemTop {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+}
+.historyItemTop strong {
+  font-family: var(--font-mono);
+  color: var(--foreground);
+}
+.historyItemTop span {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+.historyItem small {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+.historyCurrentTag {
+  font-style: normal;
+  font-size: 10px;
+  font-weight: 650;
+  padding: 1px 6px;
+  border-radius: 9999px;
+  background: rgba(16, 185, 129, 0.14);
+  color: #047857;
+}
+:global(.dark) .historyCurrentTag {
+  color: #6ee7b7;
+}
+.historyDetail {
+  display: grid;
+  gap: 10px;
+  align-content: start;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: #f8fafc;
+}
+:global(.dark) .historyDetail {
+  background: #181d27;
+}
+.historyDetailHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.historyDetailHead strong {
+  display: block;
+  font-size: 13px;
+  color: var(--foreground);
+}
+.historyDetailHead small {
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+.historyDetailBtns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.diffPillRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+.diffPill {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 550;
+  padding: 3px 8px;
+  border-radius: 7px;
+}
+.diffPill[data-kind="add"] {
+  background: rgba(16, 185, 129, 0.14);
+  color: #047857;
+}
+.diffPill[data-kind="del"] {
+  background: rgba(239, 68, 68, 0.14);
+  color: #b91c1c;
+}
+.diffPill[data-kind="chg"] {
+  background: rgba(245, 158, 11, 0.16);
+  color: #b45309;
+}
+:global(.dark) .diffPill[data-kind="add"] {
+  color: #6ee7b7;
+}
+:global(.dark) .diffPill[data-kind="del"] {
+  color: #fca5a5;
+}
+:global(.dark) .diffPill[data-kind="chg"] {
+  color: #fcd34d;
+}
+.historySameNote {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+@media (max-width: 780px) {
+  .historyGrid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* === iPhone / Mobile Portrait Polish (<= 640px) === */
+@media (max-width: 640px) {
+  .deck {
+    padding: 14px;
+    gap: 12px;
+  }
+  .deckMain {
+    width: 100%;
+    gap: 12px;
+  }
+  .scopeSegment {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+  .scopeBtn {
+    justify-content: center;
+    padding: 7px 8px;
+    font-size: 12.5px;
+  }
+  .deckActions {
+    width: 100%;
+  }
+  .deckActions > * {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+  .flowPipeline {
+    padding: 14px;
+  }
+  .sinkNode {
+    padding: 10px 12px;
+  }
+  .sinkRight {
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 4px;
+  }
+  .toolbar {
+    padding: 12px;
+  }
+  .viewSwitch {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+  }
+  .viewSwitch button {
+    justify-content: center;
+    min-height: 34px;
+  }
+  .omnibar {
+    padding: 10px 12px;
+  }
+  .omniDestPicker {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+  }
+  .omniSubmit {
+    width: 100%;
+    justify-content: center;
+    min-height: 36px;
+  }
+  .tokenVal {
+    max-width: 185px;
+  }
+  .tokenPill {
+    height: 32px;
+  }
+  .historyPanel {
+    padding: 14px;
+  }
+  .saveDock {
+    padding: 10px 14px max(12px, env(safe-area-inset-bottom));
+  }
+}

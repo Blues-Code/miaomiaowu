@@ -17,6 +17,7 @@ import {
   Download,
   Globe,
   Globe2,
+  History,
   Layers,
   ListOrdered,
   LockKeyhole,
@@ -64,10 +65,37 @@ import s from './routing-workbench.module.css'
 
 type Scope = 'personal' | 'global'
 type SetData = Record<Scope, { revision: number; rules: Rule[] }>
+type RoutingSnapshot = {
+  revision: number
+  actor: string
+  savedAt: number
+  rules: Rule[]
+}
 type ActionFilter = 'all' | Rule['action'] | 'disabled' | 'shadow'
 type ViewMode = 'canvas' | 'order' | 'yaml'
 
 const endpoint = '/api/user/routing'
+
+function diffRuleLists(current: Rule[], target: Rule[]) {
+  const curMap = new Map<string, Rule>()
+  const tgtMap = new Map<string, Rule>()
+  for (const r of current) curMap.set(canonicalRuleKey(r), r)
+  for (const r of target) tgtMap.set(canonicalRuleKey(r), r)
+  const added: Rule[] = []
+  const removed: Rule[] = []
+  const changed: Array<{ before: Rule; after: Rule }> = []
+  for (const [k, r] of tgtMap.entries()) {
+    const prev = curMap.get(k)
+    if (!prev) added.push(r)
+    else if (prev.action !== r.action || prev.enabled !== r.enabled) {
+      changed.push({ before: prev, after: r })
+    }
+  }
+  for (const [k, r] of curMap.entries()) {
+    if (!tgtMap.has(k)) removed.push(r)
+  }
+  return { added, removed, changed }
+}
 
 function fmtRateCompact(bps: number): string {
   if (!Number.isFinite(bps) || bps < 64) return '0 B/s'
@@ -238,6 +266,8 @@ export function RoutingWorkbench({
   const [yamlText, setYamlText] = useState('')
   const [yamlDirty, setYamlDirty] = useState(false)
   const [copiedYaml, setCopiedYaml] = useState(false)
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const [selectedRev, setSelectedRev] = useState<number | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   const { data, isError, refetch, isFetching } = useQuery({
@@ -247,6 +277,36 @@ export function RoutingWorkbench({
     refetchOnReconnect: false,
     retry: false,
   })
+
+  const {
+    data: historyData,
+    isFetching: historyLoading,
+    refetch: refetchHistory,
+  } = useQuery({
+    queryKey: ['routing-history', username, scope],
+    queryFn: async () =>
+      (
+        await api.get<{ scope: Scope; snapshots: RoutingSnapshot[] }>(
+          `${endpoint}/history`,
+          { params: { scope } }
+        )
+      ).data,
+    enabled: historyOpen,
+    staleTime: 15_000,
+    retry: false,
+  })
+  const snapshots = historyData?.snapshots ?? []
+  const activeSnap =
+    snapshots.find((x) => x.revision === selectedRev) ?? snapshots[0] ?? null
+  const liveRules = data?.[scope].rules ?? []
+  const draftDiff = useMemo(
+    () => (dirty ? diffRuleLists(liveRules, rules) : null),
+    [dirty, liveRules, rules]
+  )
+  const snapDiff = useMemo(
+    () => (activeSnap ? diffRuleLists(liveRules, activeSnap.rules) : null),
+    [activeSnap, liveRules]
+  )
 
   const { data: overviewRate } = useQuery({
     queryKey: ['routing-exit-rate', username, scope],
@@ -484,6 +544,33 @@ export function RoutingWorkbench({
     }
   }
 
+  async function rollbackSnapshot(snap: RoutingSnapshot) {
+    if (!data || saving || !editable) return
+    setSaving(true)
+    try {
+      const { rules: cleanRules } = dedupeRules(snap.rules)
+      const { data: current } = await api.put<SetData>(endpoint, {
+        scope,
+        revision: data[scope].revision,
+        rules: cleanRules,
+      })
+      change(null)
+      setEditingIdx(null)
+      setYamlDirty(false)
+      setConfirmGlobal(false)
+      setYamlText(rulesToYaml(current[scope].rules, scope, username))
+      await refetch()
+      await refetchHistory()
+      toast.success(
+        `已一键回滚至历史快照 r${snap.revision}（新版本 r${current[scope].revision}）`
+      )
+    } catch (e: any) {
+      toast.error(e?.response?.data?.error || '回滚失败，请刷新后重试')
+    } finally {
+      setSaving(false)
+    }
+  }
+
   function exportYamlFile() {
     const content =
       viewMode === 'yaml' ? yamlText : rulesToYaml(rules, scope, username)
@@ -659,6 +746,7 @@ export function RoutingWorkbench({
       change(null)
       setEditingIdx(null)
       await refetch()
+      if (historyOpen) void refetchHistory()
       toast.success(
         `已保存 ${current[scope].rules.filter((r) => r.enabled).length} 条启用规则${autoRemoved ? `（自动去重 ${autoRemoved} 条）` : ''}，请在客户端更新原订阅生效`
       )
@@ -991,6 +1079,18 @@ export function RoutingWorkbench({
             </>
           )}
           <Button
+            variant={historyOpen ? 'default' : 'outline'}
+            size='sm'
+            disabled={!data}
+            onClick={() => {
+              setHistoryOpen((v) => !v)
+              setSelectedRev(null)
+            }}
+          >
+            <History size={14} />
+            版本历史 (r{data?.[scope].revision ?? 0})
+          </Button>
+          <Button
             variant='outline'
             size='sm'
             disabled={!rules.length}
@@ -1001,6 +1101,171 @@ export function RoutingWorkbench({
           </Button>
         </div>
       </header>
+
+      {/* Version History & Visual Diff / Rollback Drawer */}
+      {historyOpen && (
+        <section className={s.historyPanel} aria-label='路由版本历史与 Diff 对比'>
+          <div className={s.historyHead}>
+            <div className={s.historyHeadLeft}>
+              <History size={16} />
+              <strong>
+                {scope === 'personal' ? `个人规则 (${username})` : '全局规则'} · 版本快照与 Diff 对比
+              </strong>
+              <span>保留最近 15 次发布记录，支持预览草稿变动或 1 秒无损回滚</span>
+            </div>
+            <Button
+              variant='ghost'
+              size='sm'
+              onClick={() => setHistoryOpen(false)}
+            >
+              <X size={14} />
+              收起
+            </Button>
+          </div>
+
+          {draftDiff &&
+            draftDiff.added.length +
+              draftDiff.removed.length +
+              draftDiff.changed.length >
+              0 && (
+              <div className={s.draftDiffBanner}>
+                <strong>当前未保存草稿改动（对比线上 r{data?.[scope].revision ?? 0}）：</strong>
+                <div className={s.diffPillRow}>
+                  {draftDiff.added.map((r, i) => (
+                    <span key={`da-${i}`} className={s.diffPill} data-kind='add'>
+                      + {r.kind} {prettyTokenLabel(r)} → {actions[r.action]}
+                    </span>
+                  ))}
+                  {draftDiff.removed.map((r, i) => (
+                    <span key={`dr-${i}`} className={s.diffPill} data-kind='del'>
+                      - {r.kind} {prettyTokenLabel(r)}
+                    </span>
+                  ))}
+                  {draftDiff.changed.map(({ before, after }, i) => (
+                    <span key={`dc-${i}`} className={s.diffPill} data-kind='chg'>
+                      ~ {prettyTokenLabel(after)} ({actions[before.action]} → {actions[after.action]})
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+          {historyLoading && !snapshots.length ? (
+            <div className={s.historyEmpty}>正在加载历史版本快照…</div>
+          ) : !snapshots.length ? (
+            <div className={s.historyEmpty}>
+              暂无历史发布快照，首次保存规则后将自动记录版本历史。
+            </div>
+          ) : (
+            <div className={s.historyGrid}>
+              <div className={s.historyList}>
+                {snapshots.map((snap) => {
+                  const isCurrent = snap.revision === data?.[scope].revision
+                  const isPicked = activeSnap?.revision === snap.revision
+                  return (
+                    <button
+                      key={snap.revision}
+                      type='button'
+                      className={s.historyItem}
+                      data-active={isPicked ? 'true' : 'false'}
+                      onClick={() => setSelectedRev(snap.revision)}
+                    >
+                      <div className={s.historyItemTop}>
+                        <strong>r{snap.revision}</strong>
+                        {isCurrent && <em className={s.historyCurrentTag}>当前线上</em>}
+                        <span>{snap.rules.length} 条</span>
+                      </div>
+                      <small>
+                        {snap.savedAt
+                          ? new Date(snap.savedAt * 1000).toLocaleString('zh-CN', {
+                              month: '2-digit',
+                              day: '2-digit',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                              hour12: false,
+                            })
+                          : '初始基线'}
+                        {snap.actor ? ` · ${snap.actor}` : ''}
+                      </small>
+                    </button>
+                  )
+                })}
+              </div>
+
+              {activeSnap && (
+                <div className={s.historyDetail}>
+                  <div className={s.historyDetailHead}>
+                    <div>
+                      <strong>
+                        快照 r{activeSnap.revision}（{activeSnap.rules.length} 条规则）
+                      </strong>
+                      <small>
+                        {activeSnap.revision === data?.[scope].revision
+                          ? '此快照即为当前线上生效版本'
+                          : '以下为回滚到此快照相对当前线上版本的变更差异'}
+                      </small>
+                    </div>
+                    {editable && activeSnap.revision !== data?.[scope].revision && (
+                      <div className={s.historyDetailBtns}>
+                        <Button
+                          variant='outline'
+                          size='sm'
+                          disabled={saving}
+                          onClick={() => {
+                            change(activeSnap.rules)
+                            setHistoryOpen(false)
+                            toast.success(
+                              `已将快照 r${activeSnap.revision} 载入画布草稿，核对后保存生效`
+                            )
+                          }}
+                        >
+                          载入草稿核对
+                        </Button>
+                        <Button
+                          size='sm'
+                          disabled={saving}
+                          onClick={() => void rollbackSnapshot(activeSnap)}
+                        >
+                          <RotateCcw size={13} />
+                          一键回滚发布
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+
+                  {snapDiff &&
+                  snapDiff.added.length +
+                    snapDiff.removed.length +
+                    snapDiff.changed.length >
+                    0 ? (
+                    <div className={s.diffPillRow}>
+                      {snapDiff.added.map((r, i) => (
+                        <span key={`sa-${i}`} className={s.diffPill} data-kind='add'>
+                          + 恢复 {r.kind} {prettyTokenLabel(r)} → {actions[r.action]}
+                        </span>
+                      ))}
+                      {snapDiff.removed.map((r, i) => (
+                        <span key={`sr-${i}`} className={s.diffPill} data-kind='del'>
+                          - 移除 {r.kind} {prettyTokenLabel(r)}
+                        </span>
+                      ))}
+                      {snapDiff.changed.map(({ before, after }, i) => (
+                        <span key={`sc-${i}`} className={s.diffPill} data-kind='chg'>
+                          ~ {prettyTokenLabel(after)} ({actions[before.action]} → {actions[after.action]})
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className={s.historySameNote}>
+                      与当前线上版本内容完全一致（0 条差异）。
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Visual SVG Traffic Flow Pipeline (Replaces Traditional 4 KPI Cards!) */}
       <section className={s.flowPipeline} aria-label='流量分流管线'>

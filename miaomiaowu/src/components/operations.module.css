@@ -3507,3 +3507,85 @@
   display: flex;
   align-items: flex-end;
 }
+
+/* === iPhone / Mobile Portrait Responsive Polish (<= 640px) === */
+@media (max-width: 640px) {
+  .deck {
+    padding: 12px 14px;
+    gap: 10px;
+  }
+  .nav {
+    width: 100%;
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+  .nav::-webkit-scrollbar {
+    display: none;
+  }
+  .nav button {
+    padding: 7px 11px;
+    font-size: 12.5px;
+    min-height: 34px;
+  }
+  .panel {
+    padding: 15px 14px;
+    border-radius: 14px;
+  }
+  .fleetShell {
+    padding: 12px;
+  }
+  .fleetDeck {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+  .fleetTileStrip {
+    width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    padding-bottom: 2px;
+  }
+  .fleetTile {
+    min-width: 168px;
+    min-height: 54px;
+  }
+  .fleetControls {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .fleetControls button {
+    flex: 1;
+    justify-content: center;
+    min-height: 36px;
+  }
+  .topoChain {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+  .topoLink {
+    flex-direction: row;
+    justify-content: center;
+    padding: 2px 0;
+  }
+  .topoLink i {
+    display: none;
+  }
+  .topoLink svg {
+    transform: rotate(90deg);
+  }
+  .topoAltPill {
+    min-height: 32px;
+    padding: 4px 10px;
+    font-size: 12px;
+  }
+  .vpsProgressHead {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+  .vpsEditForm {
+    grid-template-columns: 1fr 1fr;
+  }
+}

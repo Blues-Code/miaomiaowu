@@ -160,6 +160,37 @@ func NewRoutingHandler(repo *storage.TrafficRepository) http.Handler {
 	})
 }
 
+func NewRoutingHistoryHandler(repo *storage.TrafficRepository) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		ctx := r.Context()
+		username := auth.UsernameFromContext(ctx)
+		user, err := repo.GetUser(ctx, username)
+		if username == "" || err != nil || !user.IsActive {
+			writeError(w, 401, errUnauthorized)
+			return
+		}
+		scope := r.URL.Query().Get("scope")
+		if scope != "personal" && scope != "global" {
+			scope = "personal"
+		}
+		snaps, err := repo.RouteHistory(ctx, username, scope == "global")
+		if err != nil {
+			writeError(w, 500, errors.New("读取版本历史失败"))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"scope":     scope,
+			"snapshots": snaps,
+		})
+	})
+}
+
 // Apply only to SmartRealm Clash profiles, after all other overrides. Never
 // rebuild proxies, credentials, health checks or the URL-test group's membership.
 func (h *SubscriptionHandler) applyRouting(ctx context.Context, username, filename string, data []byte) ([]byte, error) {
