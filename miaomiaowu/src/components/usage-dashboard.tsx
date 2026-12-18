@@ -174,13 +174,29 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
             fid,
             {
               ...c,
-              devices: c.devices?.map((d, index) => ({
-                ...d,
-                displayName:
-                  d.alias ||
-                  "未命名设备" +
-                    ((c.devices?.length ?? 0) > 1 ? " " + (index + 1) : ""),
-              })),
+              devices: c.devices?.map((d, index) => {
+                const isIp = (v?: string) =>
+                  /^\d{1,3}(\.\d{1,3}){3}$/.test((v ?? "").trim());
+                const computer = (d.access?.computer ?? "")
+                  .replace(/\.local$/i, "")
+                  .trim();
+                const safeLabel =
+                  d.label && (!isIp(d.label) || !computer) ? d.label : "";
+                const safeHost = (d.hostname ?? "")
+                  .replace(/\.local$/i, "")
+                  .trim();
+                return {
+                  ...d,
+                  displayName:
+                    d.alias ||
+                    safeLabel ||
+                    (computer && !isIp(computer) ? computer : "") ||
+                    (safeHost && !isIp(safeHost) ? safeHost : "") ||
+                    d.label ||
+                    "未命名设备" +
+                      ((c.devices?.length ?? 0) > 1 ? " " + (index + 1) : ""),
+                };
+              }),
             },
           ];
         }),

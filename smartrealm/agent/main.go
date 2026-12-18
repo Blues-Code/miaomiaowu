@@ -22,6 +22,7 @@ import (
 	"os/signal"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -32,7 +33,7 @@ import (
 )
 
 const (
-	agentVersion           = "0.3.6"
+	agentVersion           = "0.3.7"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -88,69 +89,132 @@ func detectComputerName() string {
 	return runtime.GOOS + "-" + runtime.GOARCH
 }
 
-// probeDirectPublicIP detects the device's TRUE first-hop broadband public IP & region
-// by bypassing local HTTP proxies and querying CN-direct IP echo endpoints (routed DIRECT even under Clash TUN).
-func probeDirectPublicIP(ctx context.Context) (ip, region, isp string) {
-	directClient := &http.Client{
+var ipv4ExtractRe = regexp.MustCompile(`\b(\d{1,3}(?:\.\d{1,3}){3})\b`)
+
+func isValidPublicFirstHopIP(raw string) string {
+	parsed := net.ParseIP(strings.TrimSpace(raw))
+	if parsed == nil || parsed.To4() == nil || parsed.IsPrivate() || parsed.IsLoopback() || parsed.IsMulticast() {
+		return ""
+	}
+	s := parsed.String()
+	if expectedExit != "" && s == expectedExit {
+		return ""
+	}
+	return s
+}
+
+func makeDirectHTTPClient(bindPhysical bool) *http.Client {
+	dialer := &net.Dialer{Timeout: 3 * time.Second}
+	if bindPhysical {
+		dialer.Control = directDialControl()
+	}
+	return &http.Client{
 		Timeout: 4 * time.Second,
 		Transport: &http.Transport{
 			Proxy:                 nil, // explicitly bypass system/Clash HTTP proxy
+			DialContext:           func(ctx context.Context, network, addr string) (net.Conn, error) { return dialer.DialContext(ctx, "tcp4", addr) },
 			DisableKeepAlives:     true,
 			TLSHandshakeTimeout:   3 * time.Second,
 			ResponseHeaderTimeout: 3 * time.Second,
 		},
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://myip.ipip.net/json", nil)
-	if err != nil {
-		return "", "", ""
+}
+
+// probeDirectPublicIP detects the device's TRUE first-hop broadband public IP & region.
+// On macOS it first binds the socket to the physical default interface (IP_BOUND_IF) to bypass
+// Clash/Mihomo TUN at the kernel level even in Global mode; falls back to multiple CN-direct endpoints.
+func probeDirectPublicIP(ctx context.Context) (ip, region, isp string) {
+	tryIPIP := func(client *http.Client) (string, string, string) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://myip.ipip.net/json", nil)
+		if err != nil {
+			return "", "", ""
+		}
+		req.Header.Set("User-Agent", "SmartRealm-Agent/"+agentVersion)
+		resp, err := client.Do(req)
+		if err != nil {
+			return "", "", ""
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return "", "", ""
+		}
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		if err != nil {
+			return "", "", ""
+		}
+		var res struct {
+			Ret  string `json:"ret"`
+			Data struct {
+				IP       string   `json:"ip"`
+				Location []string `json:"location"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(raw, &res); err != nil || res.Ret != "ok" {
+			return "", "", ""
+		}
+		validIP := isValidPublicFirstHopIP(res.Data.IP)
+		if validIP == "" {
+			return "", "", ""
+		}
+		var locParts []string
+		if len(res.Data.Location) >= 1 && strings.TrimSpace(res.Data.Location[0]) != "" {
+			locParts = append(locParts, strings.TrimSpace(res.Data.Location[0]))
+		}
+		if len(res.Data.Location) >= 2 && strings.TrimSpace(res.Data.Location[1]) != "" {
+			locParts = append(locParts, strings.TrimSpace(res.Data.Location[1]))
+		}
+		if len(res.Data.Location) >= 3 && strings.TrimSpace(res.Data.Location[2]) != "" {
+			c := strings.TrimSpace(res.Data.Location[2])
+			if len(locParts) == 0 || locParts[len(locParts)-1] != c {
+				locParts = append(locParts, c)
+			}
+		}
+		ispStr := ""
+		if len(res.Data.Location) >= 5 {
+			ispStr = strings.TrimSpace(res.Data.Location[4])
+		}
+		return validIP, strings.Join(locParts, " · "), ispStr
 	}
-	req.Header.Set("User-Agent", "SmartRealm-Agent/"+agentVersion)
-	resp, err := directClient.Do(req)
-	if err != nil {
-		return "", "", ""
+
+	tryPlainIP := func(client *http.Client, endpoint string) string {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			return ""
+		}
+		req.Header.Set("User-Agent", "SmartRealm-Agent/"+agentVersion)
+		resp, err := client.Do(req)
+		if err != nil {
+			return ""
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return ""
+		}
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		if err != nil {
+			return ""
+		}
+		if m := ipv4ExtractRe.FindString(string(raw)); m != "" {
+			return isValidPublicFirstHopIP(m)
+		}
+		return ""
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", "", ""
-	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	if err != nil {
-		return "", "", ""
-	}
-	var res struct {
-		Ret  string `json:"ret"`
-		Data struct {
-			IP       string   `json:"ip"`
-			Location []string `json:"location"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(raw, &res); err != nil || res.Ret != "ok" {
-		return "", "", ""
-	}
-	parsed := net.ParseIP(strings.TrimSpace(res.Data.IP))
-	if parsed == nil || parsed.To4() == nil || parsed.IsPrivate() || parsed.IsLoopback() || parsed.IsMulticast() {
-		return "", "", ""
-	}
-	ip = parsed.String()
-	// location format: ["中国", "陕西", "咸阳", "", "电信"]
-	var locParts []string
-	if len(res.Data.Location) >= 1 && strings.TrimSpace(res.Data.Location[0]) != "" {
-		locParts = append(locParts, strings.TrimSpace(res.Data.Location[0]))
-	}
-	if len(res.Data.Location) >= 2 && strings.TrimSpace(res.Data.Location[1]) != "" {
-		locParts = append(locParts, strings.TrimSpace(res.Data.Location[1]))
-	}
-	if len(res.Data.Location) >= 3 && strings.TrimSpace(res.Data.Location[2]) != "" {
-		c := strings.TrimSpace(res.Data.Location[2])
-		if len(locParts) == 0 || locParts[len(locParts)-1] != c {
-			locParts = append(locParts, c)
+
+	// Pass 1: physical interface bound (bypasses TUN on macOS even in Global mode!)
+	// Pass 2: normal proxy-free transport (for Linux/Windows or non-TUN setups)
+	for _, bindPhys := range []bool{true, false} {
+		client := makeDirectHTTPClient(bindPhys)
+		if gotIP, gotReg, gotISP := tryIPIP(client); gotIP != "" {
+			return gotIP, gotReg, gotISP
+		}
+		if gotIP := tryPlainIP(client, "https://whois.pconline.com.cn/ipJson.jsp?json=true"); gotIP != "" {
+			return gotIP, "", ""
+		}
+		if gotIP := tryPlainIP(client, "https://ip.3322.net"); gotIP != "" {
+			return gotIP, "", ""
 		}
 	}
-	if len(res.Data.Location) >= 5 {
-		isp = strings.TrimSpace(res.Data.Location[4])
-	}
-	region = strings.Join(locParts, " · ")
-	return ip, region, isp
+	return "", "", ""
 }
 
 func detectHardwareModel() string {

@@ -160,7 +160,16 @@ export function DeviceSummary({
       <div className={s.identity}>
         <div className={s.status}>
           <b data-dim={stale}>{stale ? "上次上报" : mode}</b>
-          {d.displayName || d.alias || "Mac"}
+          {devicePrimaryName(d)}
+          {d.access?.source && (
+            <span className={s.stackDevGeo}>
+              <Globe size={11} />
+              <span>{d.access.source}</span>
+              {formatShortGeo(d.access.region, d.access.isp) && (
+                <em>{formatShortGeo(d.access.region, d.access.isp)}</em>
+              )}
+            </span>
+          )}
         </div>
         <strong>{pretty(d.node)}</strong>
         <div>
