@@ -10,7 +10,7 @@ sub.example.com {
 	@panel {
 		method GET HEAD
 		header Accept *text/html*
-		path / /login /subscription /subscribe-files /subscribe-files/custom /nodes /generator /custom-rules /users /probe /settings /system-settings /logs /templates /templates-v3 /rule-providers /rules /change-password
+		path / /login /subscription /routing /subscribe-files /subscribe-files/custom /nodes /generator /custom-rules /users /probe /settings /system-settings /logs /templates /templates-v3 /rule-providers /rules /change-password
 		file /index.html
 	}
 	@uiAssets {

@@ -11,6 +11,7 @@ import {
   ListChecks,
   Network,
   Radar,
+  Route,
   ScrollText,
   Settings,
   Users,
@@ -28,6 +29,11 @@ export const baseNavLinks = [
     title: '订阅链接',
     to: '/subscription',
     icon: LinkIcon,
+  },
+  {
+    title: '路由策略',
+    to: '/routing',
+    icon: Route,
   },
   {
     title: '模板管理',
