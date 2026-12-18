@@ -36,11 +36,13 @@ export type Device = {
   label?: string;
   hostname?: string;
   model?: string;
+  osUser?: string;
   os?: string;
   arch?: string;
   access?: {
     computer?: string;
     model?: string;
+    osUser?: string;
     source?: string;
     region?: string;
     isp?: string;

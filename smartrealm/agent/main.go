@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -29,12 +30,35 @@ import (
 )
 
 const (
-	agentVersion           = "0.3.2"
+	agentVersion           = "0.3.3"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
 	maxLogBytes            = 1 << 20 // 1 MiB hard cap for local log file
 	releaseVerifyPubKeyHex = "8a29616a39a96386a8339eae37fb1a408c6d15fe87cead5a2426530f3616be1d"
 )
+
+func detectOSUser() string {
+	name := ""
+	if u, err := user.Current(); err == nil && u != nil {
+		name = strings.TrimSpace(u.Username)
+	}
+	if name == "" {
+		for _, k := range []string{"USER", "USERNAME", "LOGNAME"} {
+			if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+				name = v
+				break
+			}
+		}
+	}
+	// Strip Windows DOMAIN\ prefix if present
+	if idx := strings.LastIndex(name, "\\"); idx >= 0 && idx+1 < len(name) {
+		name = name[idx+1:]
+	}
+	if len(name) > 64 {
+		name = name[:64]
+	}
+	return name
+}
 
 func isIPString(s string) bool {
 	return net.ParseIP(strings.TrimSpace(s)) != nil
@@ -569,11 +593,13 @@ func cmdEnroll(args []string) error {
 	}
 	host := detectComputerName()
 	model := detectHardwareModel()
+	osUser := detectOSUser()
 	payload := map[string]any{
 		"token":    strings.TrimSpace(*token),
 		"public":   base64.StdEncoding.EncodeToString(pub),
 		"hostname": host,
 		"model":    model,
+		"osUser":   osUser,
 		"os":       runtime.GOOS,
 		"arch":     runtime.GOARCH,
 		"label":    strings.TrimSpace(*label),
@@ -756,6 +782,7 @@ func cmdRun(args []string) error {
 
 	// Refresh independently of Clash availability and status reporting.
 	model := detectHardwareModel()
+	osUser := detectOSUser()
 	trimLogIfOversized(*cfgPath)
 	go func() {
 		ticker := time.NewTicker(2 * time.Minute)
@@ -767,6 +794,9 @@ func cmdRun(args []string) error {
 				msg := map[string]any{"kind": "access", "computer": host}
 				if model != "" {
 					msg["model"] = model
+				}
+				if osUser != "" {
+					msg["osUser"] = osUser
 				}
 				if localIP, localRegion, localISP := probeDirectPublicIP(ctx); localIP != "" {
 					msg["localIp"] = localIP
@@ -888,8 +918,8 @@ func cmdStatus(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("SmartRealm Agent v%s (%s/%s)\n  Device ID : %s\n  Label     : %s\n  System    : %s\n  Server    : %s\n  Clash API : %s\n",
-		agentVersion, runtime.GOOS, runtime.GOARCH, cfg.DeviceID[:8], cfg.Label, detectHardwareModel(), cfg.Server, cfg.ClashAPI)
+	fmt.Printf("SmartRealm Agent v%s (%s/%s)\n  Device ID : %s\n  Label     : %s\n  OS User   : %s\n  System    : %s\n  Server    : %s\n  Clash API : %s\n",
+		agentVersion, runtime.GOOS, runtime.GOARCH, cfg.DeviceID[:8], cfg.Label, detectOSUser(), detectHardwareModel(), cfg.Server, cfg.ClashAPI)
 	return nil
 }
 

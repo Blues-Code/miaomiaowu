@@ -3599,6 +3599,9 @@ function DeviceFleetBar({
               <div className={s.topoHopSub}>
                 <span>
                   订阅：{activeEnrolled ? subName(activeEnrolled.fid) : "当前订阅"}
+                  {(active.access?.osUser || active.osUser)
+                    ? ` · 用户 ${active.access?.osUser || active.osUser}`
+                    : ""}
                 </span>
                 {active.access?.source || activeEnrolled?.sourceIp ? (
                   <span

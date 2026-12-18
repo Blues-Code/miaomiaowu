@@ -9,6 +9,7 @@ import {
   Pencil,
   ShieldAlert,
   ShieldCheck,
+  User,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -361,6 +362,15 @@ export function FleetSummary({ live }: { live: Status }) {
                               >
                                 {tag}
                               </code>
+                              {(dev.access?.osUser || dev.osUser) && (
+                                <span
+                                  className={s.stackDevUser}
+                                  title={`设备登录用户: ${dev.access?.osUser || dev.osUser}`}
+                                >
+                                  <User size={10.5} />
+                                  {dev.access?.osUser || dev.osUser}
+                                </span>
+                              )}
                               {dev.access?.source && (
                                 <span
                                   className={s.stackDevGeo}
