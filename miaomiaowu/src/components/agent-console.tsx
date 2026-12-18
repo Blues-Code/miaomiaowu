@@ -3,12 +3,14 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ArrowUpRight,
   Check,
+  Copy,
   Download,
   History,
   Package,
   RefreshCw,
   RotateCcw,
   SlidersHorizontal,
+  Terminal,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
@@ -82,6 +84,8 @@ export function AgentConsole() {
     revision: string
   } | null>(null)
   const [draft, setDraft] = useState<Settings | null>(null)
+  const [upgradeOs, setUpgradeOs] = useState<'unix' | 'win'>('unix')
+  const [copiedUpgrade, setCopiedUpgrade] = useState(false)
   const { data, isFetching, refetch, isError } = useQuery({
     queryKey,
     queryFn: async () =>
@@ -123,6 +127,24 @@ export function AgentConsole() {
     (!!opts.controller && opts.controller === opts.proxy)
   const busy = update.isPending || isFetching
   const current = data.versions.find((v) => v.version === data.active)
+  const origin =
+    typeof window !== 'undefined' && window.location.origin
+      ? window.location.origin
+      : ''
+  const upgradeCmd =
+    upgradeOs === 'unix'
+      ? `curl -fsSL ${origin}/agent/upgrade.sh | bash`
+      : `irm ${origin}/agent/upgrade.ps1 | iex`
+  const copyUpgradeCmd = async () => {
+    try {
+      await navigator.clipboard.writeText(upgradeCmd)
+      setCopiedUpgrade(true)
+      toast.success('已复制原地升级命令')
+      setTimeout(() => setCopiedUpgrade(false), 1800)
+    } catch {
+      toast.error('复制失败，请手动选中复制')
+    }
+  }
   return (
     <div className='space-y-5'>
       <section className='via-card relative overflow-hidden rounded-2xl border border-blue-500/20 bg-gradient-to-br from-blue-500/10 to-cyan-500/5 p-6'>
@@ -190,6 +212,57 @@ export function AgentConsole() {
           >
             校验清单 ↗
           </a>
+        </div>
+        <div className='bg-background/70 mt-4 rounded-xl border p-3.5'>
+          <div className='flex flex-wrap items-center justify-between gap-2'>
+            <div className='flex items-center gap-2 text-xs font-medium'>
+              <Terminal size={14} className='text-primary' />
+              <span>已安装设备一键原地升级</span>
+              <span className='text-muted-foreground font-normal'>
+                （自动识别芯片架构、SHA256 校验、保留原密钥与重启服务）
+              </span>
+            </div>
+            <div className='bg-muted inline-flex rounded-lg p-0.5 text-xs'>
+              <button
+                type='button'
+                className={
+                  'rounded-md px-2.5 py-1 transition ' +
+                  (upgradeOs === 'unix'
+                    ? 'bg-background text-foreground font-medium shadow-xs'
+                    : 'text-muted-foreground')
+                }
+                onClick={() => setUpgradeOs('unix')}
+              >
+                macOS / Linux
+              </button>
+              <button
+                type='button'
+                className={
+                  'rounded-md px-2.5 py-1 transition ' +
+                  (upgradeOs === 'win'
+                    ? 'bg-background text-foreground font-medium shadow-xs'
+                    : 'text-muted-foreground')
+                }
+                onClick={() => setUpgradeOs('win')}
+              >
+                Windows
+              </button>
+            </div>
+          </div>
+          <div className='mt-2.5 flex flex-wrap items-center gap-2'>
+            <code className='bg-muted/70 min-w-0 flex-1 overflow-x-auto rounded-lg border px-3 py-2 font-mono text-xs whitespace-nowrap'>
+              {upgradeCmd}
+            </code>
+            <Button
+              type='button'
+              size='sm'
+              variant='outline'
+              onClick={copyUpgradeCmd}
+            >
+              {copiedUpgrade ? <Check size={14} /> : <Copy size={14} />}
+              {copiedUpgrade ? '已复制' : '复制命令'}
+            </Button>
+          </div>
         </div>
       </section>
       <div className='grid items-start gap-5 lg:grid-cols-[minmax(0,1.65fr)_minmax(315px,1fr)]'>
