@@ -197,7 +197,19 @@ export function RoutingWorkbench({
   username: string
   admin: boolean
 }) {
-  const [scope, setScope] = useState<Scope>('personal')
+  const [scope, setScope] = useState<Scope>(() => {
+    if (typeof window !== 'undefined') {
+      const p = new URLSearchParams(window.location.search).get('scope')
+      if (p === 'global') return 'global'
+    }
+    return 'personal'
+  })
+  const [fromSub] = useState<string>(() => {
+    if (typeof window !== 'undefined') {
+      return new URLSearchParams(window.location.search).get('from') || ''
+    }
+    return ''
+  })
   const [viewMode, setViewMode] = useState<ViewMode>('canvas')
   const [draft, setDraft] = useState<Rule[] | null>(null)
   const [error, setError] = useState('')
@@ -830,6 +842,11 @@ export function RoutingWorkbench({
               <p>
                 告别繁琐表单 · 点击胶囊色点瞬切流向 · 支持批量粘贴智能识别、YAML 源码直编与全链路自动去重
               </p>
+              {scope === 'global' && fromSub && (
+                <p style={{ color: 'var(--primary)', marginTop: 4, fontWeight: 500 }}>
+                  正从「{fromSub}」拓扑下钻查看全站全局规则 · 成员个人规则按各自账号严格隔离，此处新增的全局规则将对全部订阅生效
+                </p>
+              )}
             </div>
           </div>
 

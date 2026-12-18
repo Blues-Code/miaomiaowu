@@ -3411,7 +3411,15 @@ function DeviceFleetBar({
                   <span>正在读取该订阅生效的 Mihomo 分流策略…</span>
                 </div>
               )}
-              <Link to="/routing" className={s.topoRoutingLink}>
+              <Link
+                to="/routing"
+                search={
+                  isOwnSub
+                    ? undefined
+                    : ({ scope: "global", from: activeSubName || undefined } as never)
+                }
+                className={s.topoRoutingLink}
+              >
                 {isOwnSub ? "进入流量分流画布" : "管理全站全局策略"}
                 <ArrowUpRight size={13} />
               </Link>
