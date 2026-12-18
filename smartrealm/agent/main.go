@@ -5,7 +5,9 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -20,11 +22,16 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
 
-const agentVersion = "0.2.1"
+const (
+	agentVersion  = "0.2.2"
+	probeEndpoint = "https://www.gstatic.com/generate_204"
+	routeSuffix   = " → SmartRealm"
+)
 
 func detectHardwareModel() string {
 	switch runtime.GOOS {
@@ -153,14 +160,40 @@ func (c *AgentConfig) signedPost(ctx context.Context, payload map[string]any, ti
 
 // --- Clash / Mihomo External Controller helpers ---
 
+type clashHistoryItem struct {
+	Time  time.Time `json:"time"`
+	Delay int       `json:"delay"`
+}
+
 type clashProxy struct {
-	History []struct {
-		Time  time.Time `json:"time"`
-		Delay int       `json:"delay"`
-	} `json:"history"`
-	Type string   `json:"type"`
-	Now  string   `json:"now"`
-	All  []string `json:"all"`
+	History []clashHistoryItem `json:"history"`
+	Extra   map[string]struct {
+		History []clashHistoryItem `json:"history"`
+	} `json:"extra"`
+	Type  string   `json:"type"`
+	Now   string   `json:"now"`
+	Fixed string   `json:"fixed"`
+	All   []string `json:"all"`
+}
+
+type groupState struct {
+	nowClean   string
+	nowRaw     string
+	fixedClean string
+	routes     []string
+	rawByClean map[string]string
+	history    map[string][][2]int64
+}
+
+func stripRouteSuffix(name string) string {
+	return strings.TrimSuffix(strings.TrimSpace(name), routeSuffix)
+}
+
+func proxyHistoryItems(p clashProxy) []clashHistoryItem {
+	if extra, ok := p.Extra[probeEndpoint]; ok && len(extra.History) > 0 {
+		return extra.History
+	}
+	return p.History
 }
 
 func discoverClashAPI(configured, secret string) string {
@@ -242,7 +275,7 @@ func bestMeasured(ctx context.Context, cfg *AgentConfig, base, current string) b
 	best := ""
 	minDelay := 60001
 	for _, name := range g.All {
-		history := snapshot.Proxies[name].History
+		history := proxyHistoryItems(snapshot.Proxies[name])
 		if len(history) == 0 {
 			return false
 		}
@@ -258,34 +291,65 @@ func bestMeasured(ctx context.Context, cfg *AgentConfig, base, current string) b
 	return best == current
 }
 
-func readGroupState(ctx context.Context, apiBase, secret, groupName string) (nowNode string, routes []string, err error) {
+func readGroupState(ctx context.Context, apiBase, secret, groupName string) (*groupState, error) {
 	raw, code, err := clashRequest(ctx, apiBase, secret, http.MethodGet, "/proxies", nil, 4*time.Second)
 	if err != nil || code != 200 {
-		return "", nil, fmt.Errorf("clash /proxies failed (code=%d err=%v)", code, err)
+		return nil, fmt.Errorf("clash /proxies failed (code=%d err=%v)", code, err)
 	}
 	var parsed struct {
 		Proxies map[string]clashProxy `json:"proxies"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return "", nil, err
+		return nil, err
 	}
 	g, ok := parsed.Proxies[groupName]
 	if !ok {
-		return "", nil, fmt.Errorf("proxy group %q not found in Clash controller", groupName)
+		return nil, fmt.Errorf("proxy group %q not found in Clash controller", groupName)
 	}
-	for _, name := range g.All {
-		if strings.HasPrefix(name, "JMS-") || strings.HasPrefix(name, "WgetCloud-") {
-			routes = append(routes, name)
+	st := &groupState{
+		rawByClean: make(map[string]string, len(g.All)),
+		history:    make(map[string][][2]int64, len(g.All)),
+	}
+	for _, rawName := range g.All {
+		if !strings.HasPrefix(rawName, "JMS-") && !strings.HasPrefix(rawName, "WgetCloud-") {
+			continue
+		}
+		clean := stripRouteSuffix(rawName)
+		if _, dup := st.rawByClean[clean]; dup {
+			continue
+		}
+		st.routes = append(st.routes, clean)
+		st.rawByClean[clean] = rawName
+
+		items := proxyHistoryItems(parsed.Proxies[rawName])
+		if len(items) > 10 {
+			items = items[len(items)-10:]
+		}
+		if len(items) > 0 {
+			pairs := make([][2]int64, 0, len(items))
+			for _, it := range items {
+				if it.Time.IsZero() || it.Delay < 0 || it.Delay > 60000 {
+					continue
+				}
+				pairs = append(pairs, [2]int64{it.Time.Unix(), int64(it.Delay)})
+			}
+			if len(pairs) > 0 {
+				st.history[clean] = pairs
+			}
 		}
 	}
-	if len(routes) == 0 {
-		return "", nil, errors.New("no SmartRealm JMS-/WgetCloud- routes found in proxy group")
+	if len(st.routes) == 0 {
+		return nil, errors.New("no SmartRealm JMS-/WgetCloud- routes found in proxy group")
 	}
-	nowNode = g.Now
-	if nowNode == "" {
-		nowNode = routes[0]
+	st.nowRaw = g.Now
+	if st.nowRaw == "" {
+		st.nowRaw = st.rawByClean[st.routes[0]]
 	}
-	return nowNode, routes, nil
+	st.nowClean = stripRouteSuffix(st.nowRaw)
+	if g.Fixed != "" {
+		st.fixedClean = stripRouteSuffix(g.Fixed)
+	}
+	return st, nil
 }
 
 func probeNodeDelay(ctx context.Context, apiBase, secret, node string) int {
@@ -407,37 +471,57 @@ func cmdEnroll(args []string) error {
 }
 
 func pushStatus(ctx context.Context, cfg *AgentConfig, apiBase, jobID, action string, fixedNode string) error {
-	nowNode, routes, err := readGroupState(ctx, apiBase, cfg.ClashSecret, cfg.ProxyGroup)
+	st, err := readGroupState(ctx, apiBase, cfg.ClashSecret, cfg.ProxyGroup)
 	if err != nil {
 		return err
 	}
-	delay := probeNodeDelay(ctx, apiBase, cfg.ClashSecret, nowNode)
+	delay := probeNodeDelay(ctx, apiBase, cfg.ClashSecret, st.nowRaw)
 	exitIP := fetchExitIP(ctx, cfg.ProxyURL)
 	if exitIP == "" {
 		return errors.New("could not determine global exit IP")
 	}
+	effectiveFixed := fixedNode
+	if effectiveFixed == "" {
+		effectiveFixed = st.fixedClean
+	}
 	payload := map[string]any{
 		"kind":     "status",
-		"routes":   routes,
-		"node":     nowNode,
-		"fixed":    fixedNode,
+		"routes":   st.routes,
+		"node":     st.nowClean,
+		"fixed":    effectiveFixed,
 		"delay":    delay,
 		"cold":     delay,
 		"warm":     delay,
 		"ip":       exitIP,
 		"strategy": "native",
 	}
-	if fixedNode != "" {
+	if len(st.history) > 0 {
+		payload["history"] = st.history
+	}
+	if effectiveFixed != "" {
 		payload["strategy"] = "manual"
 	}
 	if jobID != "" {
 		payload["id"] = jobID
 	}
 	if action == "all" {
-		vals := make(map[string]int, len(routes))
-		for _, r := range routes {
-			vals[r] = probeNodeDelay(ctx, apiBase, cfg.ClashSecret, r)
+		vals := make(map[string]int, len(st.routes))
+		var mu sync.Mutex
+		var wg sync.WaitGroup
+		sem := make(chan struct{}, 8)
+		for _, cleanName := range st.routes {
+			wg.Add(1)
+			go func(cn string) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				d := probeNodeDelay(ctx, apiBase, cfg.ClashSecret, st.rawByClean[cn])
+				mu.Lock()
+				vals[cn] = d
+				mu.Unlock()
+			}(cleanName)
 		}
+		wg.Wait()
 		payload["values"] = vals
 	}
 	_, code, err := cfg.signedPost(ctx, payload, 15*time.Second)
@@ -447,8 +531,8 @@ func pushStatus(ctx context.Context, cfg *AgentConfig, apiBase, jobID, action st
 	if code != 200 {
 		return fmt.Errorf("status post returned HTTP %d", code)
 	}
-	if fixedNode == "" && delay > 0 && jobID == "" && bestMeasured(ctx, cfg, apiBase, nowNode) {
-		_, code, err = cfg.signedPost(ctx, map[string]any{"kind": "networkBest", "node": nowNode, "ms": delay}, 5*time.Second)
+	if effectiveFixed == "" && delay > 0 && jobID == "" && bestMeasured(ctx, cfg, apiBase, st.nowRaw) {
+		_, code, err = cfg.signedPost(ctx, map[string]any{"kind": "networkBest", "node": st.nowClean, "ms": delay}, 5*time.Second)
 		if err != nil || code != 200 {
 			log.Printf("network recommendation unavailable (HTTP %d)", code)
 		}
@@ -522,13 +606,19 @@ func cmdRun(args []string) error {
 			log.Printf("received control job id=%s action=%s node=%s", job.ID, job.Action, job.Node)
 			switch job.Action {
 			case "select":
+				targetRaw := job.Node
+				if st, err := readGroupState(ctx, apiBase, cfg.ClashSecret, cfg.ProxyGroup); err == nil {
+					if rawName, ok := st.rawByClean[stripRouteSuffix(job.Node)]; ok {
+						targetRaw = rawName
+					}
+				}
 				_, sc, err := clashRequest(ctx, apiBase, cfg.ClashSecret, http.MethodPut,
-					"/proxies/"+url.PathEscape(cfg.ProxyGroup), map[string]string{"name": job.Node}, 5*time.Second)
+					"/proxies/"+url.PathEscape(cfg.ProxyGroup), map[string]string{"name": targetRaw}, 5*time.Second)
 				if err != nil || sc >= 300 {
 					_, _, _ = cfg.signedPost(ctx, map[string]any{"kind": "status", "id": job.ID, "failed": true}, 8*time.Second)
 					continue
 				}
-				fixedNode = job.Node
+				fixedNode = stripRouteSuffix(job.Node)
 			case "auto":
 				fixedNode = ""
 			}
@@ -571,9 +661,77 @@ func cmdStatus(args []string) error {
 	return nil
 }
 
+func cmdUpgrade(args []string) error {
+	fs := flag.NewFlagSet("upgrade", flag.ExitOnError)
+	cfgPath := fs.String("config", defaultConfigPath(), "Config file path")
+	_ = fs.Parse(args)
+	cfg, err := loadConfig(*cfgPath)
+	if err != nil {
+		return err
+	}
+	ext := ""
+	if runtime.GOOS == "windows" {
+		ext = ".exe"
+	}
+	binName := fmt.Sprintf("smartrealm-agent-%s-%s%s", runtime.GOOS, runtime.GOARCH, ext)
+	base := strings.TrimRight(cfg.Server, "/") + "/agent/"
+	client := &http.Client{Timeout: 60 * time.Second}
+
+	fmt.Printf("Downloading %s ...\n", binName)
+	resp, err := client.Get(base + binName)
+	if err != nil || resp.StatusCode != 200 {
+		return fmt.Errorf("download failed (err=%v)", err)
+	}
+	defer resp.Body.Close()
+	binBytes, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	if err != nil {
+		return err
+	}
+	// Verify SHA256 against SHA256SUMS.txt
+	sumResp, err := client.Get(base + "SHA256SUMS.txt")
+	if err == nil && sumResp.StatusCode == 200 {
+		sumRaw, _ := io.ReadAll(io.LimitReader(sumResp.Body, 1<<16))
+		sumResp.Body.Close()
+		for _, line := range strings.Split(string(sumRaw), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) >= 2 && fields[1] == binName {
+				h := sha256.Sum256(binBytes)
+				actual := hex.EncodeToString(h[:])
+				if !strings.EqualFold(actual, fields[0]) {
+					return fmt.Errorf("SHA256 mismatch: expected %s got %s", fields[0], actual)
+				}
+				fmt.Println("SHA256 verified OK.")
+				break
+			}
+		}
+	}
+	exePath, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	tmpPath := exePath + ".new"
+	if err := os.WriteFile(tmpPath, binBytes, 0o755); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, exePath); err != nil {
+		return err
+	}
+	fmt.Printf("Upgraded %s successfully!\n", exePath)
+	if runtime.GOOS == "darwin" {
+		home, _ := os.UserHomeDir()
+		plist := filepath.Join(home, "Library", "LaunchAgents", "ai.smartrealm.agent.plist")
+		if _, err := os.Stat(plist); err == nil {
+			_ = exec.Command("launchctl", "unload", plist).Run()
+			_ = exec.Command("launchctl", "load", "-w", plist).Run()
+			fmt.Println("Restarted macOS LaunchAgent.")
+		}
+	}
+	return nil
+}
+
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Printf("smartrealm-agent v%s\nUsage:\n  smartrealm-agent enroll --server https://... --token SR-... [--name ...]\n  smartrealm-agent run\n  smartrealm-agent status\n  smartrealm-agent version\n", agentVersion)
+		fmt.Printf("smartrealm-agent v%s\nUsage:\n  smartrealm-agent enroll --server https://... --token SR-... [--name ...]\n  smartrealm-agent run\n  smartrealm-agent upgrade\n  smartrealm-agent status\n  smartrealm-agent version\n", agentVersion)
 		os.Exit(1)
 	}
 	var err error
@@ -582,6 +740,8 @@ func main() {
 		err = cmdEnroll(os.Args[2:])
 	case "run":
 		err = cmdRun(os.Args[2:])
+	case "upgrade":
+		err = cmdUpgrade(os.Args[2:])
 	case "status":
 		err = cmdStatus(os.Args[2:])
 	case "version":
