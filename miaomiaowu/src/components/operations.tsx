@@ -14,7 +14,7 @@ import {
   Wallet,
   ChartNoAxesColumn,
 } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useState, useRef, useLayoutEffect, useEffect, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
@@ -861,40 +861,131 @@ export function Operations({
   live,
   rows,
   username,
+  title,
+  stamp,
+  action,
   children,
 }: {
   live?: Live;
   rows: Row[];
   username: string;
+  title?: string;
+  stamp?: string;
+  action?: ReactNode;
   children: ReactNode;
 }) {
   const [page, set] = useState(0),
     [device, choose] = useState("");
-  if (!live) return <>{children}</>;
+  const navRef = useRef<HTMLElement>(null);
+  const btnRefs = useRef<Record<number, HTMLButtonElement | null>>({});
+  const [glider, setGlider] = useState<{ left: number; width: number; ready: boolean }>({
+    left: 0,
+    width: 0,
+    ready: false,
+  });
+
+  const allowed = live ? (live.host ? [0, 1, 2, 3, 4] : [0, 3, 4]) : [];
+  const i = allowed.includes(page) ? page : 0;
+
+  useLayoutEffect(() => {
+    const sync = () => {
+      const btn = btnRefs.current[i];
+      const nav = navRef.current;
+      if (!btn || !nav) return;
+      setGlider({
+        left: btn.offsetLeft,
+        width: btn.offsetWidth,
+        ready: true,
+      });
+    };
+    sync();
+    document.fonts?.ready?.then(sync);
+    if (!navRef.current) return;
+    const ro = new ResizeObserver(sync);
+    ro.observe(navRef.current);
+    return () => ro.disconnect();
+  }, [i, allowed.length, !!live]);
+
+  useEffect(() => {
+    const btn = btnRefs.current[i];
+    if (btn && navRef.current && navRef.current.scrollWidth > navRef.current.clientWidth) {
+      btn.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "center" });
+    }
+  }, [i]);
+
+  if (!live) {
+    return (
+      <>
+        {title && (
+          <div className={s.deck}>
+            <div className={s.deckBrand}>
+              <span className={s.beacon} data-state="idle" />
+              <h1>{title}</h1>
+            </div>
+            <div className={s.deckActions}>
+              {stamp && <span className={s.stamp}>{stamp}</span>}
+              {action}
+            </div>
+          </div>
+        )}
+        {children}
+      </>
+    );
+  }
   const pilots = rows
     .flatMap((r) => live.clients[r.id]?.devices ?? [])
     .filter((d): d is Pilot => !!(d as Pilot).dispatch);
   const d = pilots.find((x) => x.device === device) ?? pilots[0],
     issues = alerts(live, rows, username);
-  const allowed = live.host ? [0, 1, 2, 3, 4] : [0, 3, 4],
-    i = allowed.includes(page) ? page : 0;
   return (
     <>
-      <nav className={s.nav} aria-label="监控视图">
-        {allowed.map((n) => (
-          <button
-            key={n}
-            aria-current={n === i ? "page" : undefined}
-            onClick={() => set(n)}
-          >
-            {icon(n)}
-            <span>{pages[n]}</span>
-            {n === 4 && !!issues.length && (
-              <em className={s.badge}>{issues.length}</em>
-            )}
-          </button>
-        ))}
-      </nav>
+      <div className={s.deck}>
+        <div className={s.deckBrand}>
+          <span
+            className={s.beacon}
+            data-state={issues.length ? "warn" : "ok"}
+            title={issues.length ? `${issues.length} 条告警` : "全链路健康"}
+          />
+          <h1>{title ?? "综合监控中心"}</h1>
+        </div>
+        <nav ref={navRef} className={s.nav} aria-label="监控视图">
+          {glider.ready && (
+            <span
+              className={s.glider}
+              aria-hidden
+              style={{
+                transform: `translate3d(${glider.left}px, 0, 0)`,
+                width: `${glider.width}px`,
+              }}
+            />
+          )}
+          {allowed.map((n) => (
+            <button
+              key={n}
+              ref={(el) => {
+                btnRefs.current[n] = el;
+              }}
+              aria-current={n === i ? "page" : undefined}
+              onClick={() => set(n)}
+            >
+              {icon(n)}
+              <span>{pages[n]}</span>
+              {n === 4 && !!issues.length && (
+                <em className={s.badge}>{issues.length}</em>
+              )}
+            </button>
+          ))}
+        </nav>
+        <div className={s.deckActions}>
+          {stamp && (
+            <span className={s.stamp} title={"累计更新于 " + stamp}>
+              {stamp.replace(/\s*UTC\+8/i, "")}
+            </span>
+          )}
+          {action}
+        </div>
+      </div>
+      <div key={i} className={s.viewStage}>
       {i === 0 ? (
         <>
           {!!issues.length && !d?.dispatch.prefs.quiet && (
@@ -1010,6 +1101,7 @@ export function Operations({
           )}
         </div>
       )}
+      </div>
     </>
   );
 }

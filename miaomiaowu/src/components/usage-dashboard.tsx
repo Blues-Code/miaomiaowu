@@ -219,39 +219,44 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
     (rows.every((r) => r.time === rows[0].time)
       ? rows[0].time
       : "各订阅更新时间不同");
+  const refreshBtn = (
+    <button
+      type="button"
+      className={s.refreshBtn}
+      aria-label={live?.host ? "刷新服务器" : "刷新流量"}
+      disabled={!!busy || query.isFetching}
+      onClick={() => {
+        if (live?.host) {
+          trigger("host");
+          return;
+        }
+        query.refetch();
+        monitor.refetch();
+      }}
+    >
+      <RefreshCw
+        size={14}
+        className={busy === "host" || query.isFetching ? "animate-spin" : ""}
+      />
+      <span>
+        {live?.host
+          ? busy === "host"
+            ? "刷新中…"
+            : "刷新"
+          : "刷新"}
+      </span>
+    </button>
+  );
   return (
     <main className={s.page}>
-      <header>
-        <h1>综合监控中心</h1>
-        <div>
-          <span>累计更新于 {stamp}</span>
-          <button
-            aria-label={live?.host ? "刷新服务器" : "刷新流量"}
-            disabled={!!busy || query.isFetching}
-            onClick={() => {
-              if (live?.host) {
-                trigger("host");
-                return;
-              }
-              query.refetch();
-              monitor.refetch();
-            }}
-          >
-            <RefreshCw
-              size={16}
-              className={
-                busy === "host" || query.isFetching ? "animate-spin" : ""
-              }
-            />
-            {live?.host
-              ? busy === "host"
-                ? "刷新中…"
-                : "刷新服务器"
-              : "刷新流量"}
-          </button>
-        </div>
-      </header>
-      <Operations live={live} rows={rows} username={profile.data!.username}>
+      <Operations
+        live={live}
+        rows={rows}
+        username={profile.data!.username}
+        title="综合监控中心"
+        stamp={stamp}
+        action={refreshBtn}
+      >
         {live ? (
           <Overview data={live} busy={busy} probe={() => trigger("probe")} />
         ) : (
@@ -313,7 +318,16 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
           <div className={s.chart}>
             <div className={s.ring}>
               <svg viewBox="0 0 120 120" aria-hidden>
-                <circle cx="60" cy="60" r="51" stroke="var(--muted)" />
+                <circle
+                  cx="60"
+                  cy="60"
+                  r="57"
+                  stroke="var(--border)"
+                  strokeWidth="1.5"
+                  strokeDasharray="1.5 4.46"
+                  opacity="0.85"
+                />
+                <circle cx="60" cy="60" r="49" stroke="var(--muted)" />
                 {slices.map((r) => {
                   const start = offset;
                   offset += r.fraction * 100;
@@ -324,7 +338,7 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                       key={r.id}
                       cx="60"
                       cy="60"
-                      r="51"
+                      r="49"
                       pathLength={100}
                       stroke={r.color}
                       strokeDasharray={

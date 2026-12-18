@@ -201,8 +201,13 @@ export function Overview({
         <div className={s.grid}>
           <section className={s.net}>
             <h2>
-              <Activity size={19} />
-              实时网络<small>VPS · {clock(time)} UTC+8</small>
+              <Activity size={18} />
+              实时网络
+              <span className={s.liveBadge}>
+                <i />
+                LIVE
+              </span>
+              <small>VPS · {clock(time)} UTC+8</small>
             </h2>
             <div className={s.numbers}>
               <div>

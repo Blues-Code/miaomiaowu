@@ -1,8 +1,8 @@
 import { DeviceSummary } from "./route-summary";
 import s from "./route-view.module.css";
-import { useState } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Activity, Gauge, RotateCcw, Waypoints } from "lucide-react";
+import { Activity, Gauge, RotateCcw, Waypoints, CheckCircle2, Loader2, AlertTriangle } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { SR_TARGET_IP } from "@/lib/smartrealm-config";
@@ -37,9 +37,16 @@ export type Device = {
   action?: string;
 };
 const latency = (n?: number) => (n ? n + " ms" : "—");
+const clockTime = (t?: number) =>
+  t
+    ? new Date(t * 1000).toLocaleTimeString("zh-CN", {
+        hour12: false,
+      })
+    : "";
+const prettyNode = (name: string) => name.replace(/^(WgetCloud|JMS)-/, "$1 · ");
 const actions = {
   business: "业务探测",
-  measure: "立即探测",
+  measure: "测当前线路",
   all: "全量测速",
   select: "手动切换",
   auto: "恢复自动择优",
@@ -47,13 +54,48 @@ const actions = {
 export function RouteControls({ d }: { d: Device }) {
   const [open, setOpen] = useState(false);
   const [posting, setPosting] = useState(false);
+  const [flashKey, setFlashKey] = useState(0);
+  const prevStateRef = useRef<string | undefined>(d.state);
   const cache = useQueryClient();
+
+  useEffect(() => {
+    const prev = prevStateRef.current;
+    prevStateRef.current = d.state;
+    const wasRunning = prev === "queued" || prev === "working";
+    if (!wasRunning) return;
+    if (d.state === "done") {
+      setFlashKey((n) => n + 1);
+      if (d.action === "measure") {
+        const summary = `首次 ${latency(d.cold)} · 复用 ${latency(d.warm)} · 出口 ${d.ip}`;
+        if (d.ip !== SR_TARGET_IP) {
+          toast.warning(`探测完成但出口异常 · ${summary}`);
+        } else {
+          toast.success(`当前线路探测完成 · ${summary}`);
+        }
+      } else if (d.action === "all") {
+        const total = d.routes?.length ?? 0;
+        const ok = (d.routes ?? []).filter((n) => d.values?.[n]).length;
+        toast.success(`全量测速完成 · ${ok} / ${total} 条可达`);
+      } else if (d.action === "select") {
+        toast.success(`已切换至 ${prettyNode(d.node)} · 出口验证通过`);
+      } else if (d.action === "auto") {
+        toast.success(`已恢复自动择优 · 当前 ${prettyNode(d.node)}`);
+      }
+    } else if (d.state === "failed") {
+      const act = actions[d.action as keyof typeof actions] ?? "操作";
+      toast.error(`${act}失败，请核对本机代理与出口状态`);
+    } else if (d.state === "expired") {
+      toast.error("设备响应超时，请确认 Mac 监控客户端在线");
+    }
+  }, [d.state, d.action, d.cold, d.warm, d.ip, d.node, d.routes, d.values]);
+
   if (!d.routes) return null;
   const stale = Date.now() / 1000 - d.received > 130;
   const busy = posting || d.state === "queued" || d.state === "working";
   const blocked = busy || stale;
   const label = actions[d.action as keyof typeof actions];
   const scored = d.strategy === "scored";
+  const highLatency = (d.warm ?? 0) > 500 || (d.cold ?? 0) > 1500;
 
   async function run(action: keyof typeof actions, node = "") {
     if (blocked) return;
@@ -80,32 +122,71 @@ export function RouteControls({ d }: { d: Device }) {
     (a, b) => (d.values?.[a] || Infinity) - (d.values?.[b] || Infinity),
   );
   const feedback = (
-    <div aria-live="polite" className="text-xs text-muted-foreground">
-      {stale
-        ? "设备上报已过期"
-        : posting
-          ? "正在提交…"
-          : d.state === "queued"
-            ? "等待 Mac 接收…"
-            : d.state === "working"
-              ? label + "中…"
-              : d.state === "expired"
-                ? "请求超时，请核对当前线路"
-                : d.state === "failed"
-                  ? label + "失败，请核对设备和出口"
-                  : d.state === "done"
-                    ? label + "已完成"
-                    : ""}
+    <div aria-live="polite" className={s.feedbackWrap}>
+      {stale ? (
+        <span className={s.fbChip} data-tone="warn">
+          <AlertTriangle size={12} />
+          设备上报已过期
+        </span>
+      ) : posting ? (
+        <span className={s.fbChip} data-tone="busy">
+          <Loader2 size={12} className="animate-spin" />
+          正在下发至 Mac…
+        </span>
+      ) : d.state === "queued" ? (
+        <span className={s.fbChip} data-tone="busy">
+          <Loader2 size={12} className="animate-spin" />
+          等待 Mac 接收…
+        </span>
+      ) : d.state === "working" ? (
+        <span className={s.fbChip} data-tone="busy">
+          <Loader2 size={12} className="animate-spin" />
+          Mac 正在执行{label}…
+        </span>
+      ) : d.state === "expired" ? (
+        <span className={s.fbChip} data-tone="warn">
+          <AlertTriangle size={12} />
+          请求超时，请核对设备在线状态
+        </span>
+      ) : d.state === "failed" ? (
+        <span className={s.fbChip} data-tone="warn">
+          <AlertTriangle size={12} />
+          {label}失败，请核对设备和出口
+        </span>
+      ) : d.state === "done" ? (
+        <span className={s.fbChip} data-tone="ok">
+          <CheckCircle2 size={12} />
+          {d.action === "measure"
+            ? `${clockTime(d.received)} 实测 · 首次 ${latency(d.cold)} · 复用 ${latency(d.warm)}`
+            : `${clockTime(d.received)} · ${label}已完成`}
+        </span>
+      ) : null}
+      {d.state === "done" && d.action === "measure" && highLatency && !busy && (
+        <button
+          type="button"
+          className={s.fbHint}
+          onClick={() => {
+            setOpen(true);
+            run("all");
+          }}
+        >
+          延迟偏高 · 全量测速对比
+        </button>
+      )}
     </div>
   );
   return (
     <section className={s.panel}>
-      <DeviceSummary d={d} stale={stale} />
+      <DeviceSummary d={d} stale={stale} flashKey={flashKey} />
       <div className={s.tools}>
         <div className={s.buttons}>
-          <button disabled={blocked} onClick={() => run("measure")}>
+          <button
+            disabled={blocked}
+            title="通知本机 Mac 立即实测当前链路的首次/复用延迟与出口 IP"
+            onClick={() => run("measure")}
+          >
             <Activity />
-            立即探测
+            测当前线路
           </button>
           <button
             disabled={blocked}

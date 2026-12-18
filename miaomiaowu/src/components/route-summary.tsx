@@ -8,7 +8,15 @@ import { SR_TARGET_IP } from "@/lib/smartrealm-config";
 function pretty(name: string) {
   return name.replace(/^(WgetCloud|JMS)-/, "$1 · ");
 }
-export function DeviceSummary({ d, stale }: { d: Device; stale: boolean }) {
+export function DeviceSummary({
+  d,
+  stale,
+  flashKey = 0,
+}: {
+  d: Device;
+  stale: boolean;
+  flashKey?: number;
+}) {
   const entries = Object.entries(d.scores ?? {})
     .filter(([, x]) => x.combined != null)
     .sort(([a, x], [b, y]) => y.combined! - x.combined! || a.localeCompare(b));
@@ -86,7 +94,11 @@ export function DeviceSummary({ d, stale }: { d: Device; stale: boolean }) {
                   : "距第一名 " + gap + " 分")}
         </div>
       </div>
-      <div className={s.metrics}>
+      <div
+        key={flashKey}
+        className={s.metrics}
+        data-flash={flashKey > 0 ? "true" : undefined}
+      >
         <div>
           首次连接
           <strong>

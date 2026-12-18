@@ -39,17 +39,21 @@
     font-family: var(--font-sans);
     background-image:
       radial-gradient(
-        1000px 420px at 8% -10%,
-        rgba(37, 99, 235, 0.07),
+        1050px 440px at 8% -12%,
+        rgba(37, 99, 235, 0.085),
         transparent 62%
       ),
       radial-gradient(
-        900px 380px at 92% -12%,
-        rgba(13, 148, 136, 0.06),
+        920px 400px at 92% -10%,
+        rgba(13, 148, 136, 0.075),
         transparent 60%
-      );
-    background-attachment: fixed;
-    background-size: cover;
+      ),
+      radial-gradient(rgba(15, 23, 42, 0.055) 1px, transparent 1px);
+    background-attachment: fixed, fixed, scroll;
+    background-size:
+      100% 100%,
+      100% 100%,
+      24px 24px;
   }
 
   :where(:not(input):not(textarea):not([contenteditable='true'])) {
@@ -94,14 +98,20 @@
   background-image:
     radial-gradient(
       960px 460px at 12% -10%,
-      rgba(59, 130, 246, 0.14),
+      rgba(59, 130, 246, 0.15),
       transparent 64%
     ),
     radial-gradient(
       840px 400px at 88% -12%,
-      rgba(45, 212, 191, 0.09),
+      rgba(45, 212, 191, 0.1),
       transparent 62%
-    );
+    ),
+    radial-gradient(rgba(148, 163, 184, 0.08) 1px, transparent 1px);
+  background-attachment: fixed, fixed, scroll;
+  background-size:
+    100% 100%,
+    100% 100%,
+    24px 24px;
 }
 
 @utility container {

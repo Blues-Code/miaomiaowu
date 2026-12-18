@@ -57,6 +57,37 @@
 .trend h2 svg {
   color: var(--sr-accent);
 }
+.liveBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  padding: 2px 7px;
+  border-radius: 9999px;
+  background: var(--sr-teal-soft);
+  color: var(--sr-teal);
+}
+.liveBadge i {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: currentColor;
+  box-shadow: 0 0 8px currentColor;
+  animation: srLivePulse 2s ease-in-out infinite;
+}
+@keyframes srLivePulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.4;
+    transform: scale(0.8);
+  }
+}
 .overview small,
 .trend p,
 .details p,
@@ -197,6 +228,7 @@
 .overview i[data-up="true"],
 .rate i[data-up="true"] {
   background: var(--sr-teal);
+  box-shadow: 0 0 0 3px var(--sr-teal-soft);
   opacity: 1;
 }
 
