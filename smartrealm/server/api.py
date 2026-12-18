@@ -1,0 +1,375 @@
+import http.client,json,time,socket
+from pathlib import Path
+from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+
+import base64,ipaddress,threading
+import sys
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+import operations as ops
+from functools import lru_cache
+cert_info=lru_cache(maxsize=1)(ops.certificate)
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from cryptography.exceptions import InvalidSignature
+reports={}
+guard=threading.Condition()
+def devices():
+    return json.loads(Path('/etc/smartrealm-devices.json').read_text())
+
+# In-memory, short-lived, single delivery. No URLs, shell commands or credentials.
+jobs={}
+def now():return int(time.time())
+def verify(raw,signature):
+    m=json.loads(raw)
+    if not isinstance(m,dict) or not isinstance(m.get('device'),str):raise ValueError()
+    ident=m['device']
+    entry=devices().get(ident)
+    if not entry:raise PermissionError()
+    Ed25519PublicKey.from_public_bytes(base64.b64decode(entry['public'])).verify(base64.b64decode(signature,validate=True),raw)
+    if type(m.get('time'))!=int or abs(now()-m['time'])>60:raise ValueError()
+    return ident,entry,m
+
+def route(name):
+    return isinstance(name,str) and name.startswith(('JMS-','WgetCloud-')) and 0<len(name)<=100 and name.isprintable()
+
+def number(n):return type(n)==int and 0<=n<=60000
+
+def enqueue(req,files):
+    import secrets
+    match=[i for i,e in devices().items() if i[:8]==req.get('device') and e['fid']=='1']
+    if len(match)!=1 or not any(str(f['id'])=='1' and f['filename']=='smartrealm-alice.yaml' for f in files):raise PermissionError()
+    ident=match[0]
+    with guard:
+        row=reports.get(ident,{})
+        if now()-row.get('received',0)>130 or 'routes' not in row:return 409
+        old=jobs.get(ident,{})
+        if old.get('until',0)>now() and old.get('state') in ('queued','working'):return 409
+        action=req['action']
+        name=req.get('node','')
+        if action=='select' and name not in row['routes']:return 400
+        if action!='select' and name:return 400
+        if action=='preferences':
+            try:
+                with ops.session(SCORES) as db:ops.update_policy(db,ident,req.get('prefs'),row['routes'],now())
+            except (ValueError,TypeError):return 400
+            return 204
+        if action=='business' and old.get('action')=='business' and now()-old.get('start',0)<60:return 429
+        if action=='all' and now()-row.get('tested',0)<20:return 429
+        jobs[ident]=dict(id=secrets.token_hex(12),action=action,node=name,state='queued',start=now(),until=now()+30)
+        guard.notify_all()
+        return 202
+
+import sqlite3,math,statistics
+from contextlib import closing
+
+SCORES='/var/lib/smartrealm-scores/history.sqlite'
+def summarize(samples,minimum,stamp):
+    n=len(samples)
+    if not n:return None
+    good=sorted(ms for _,ms in samples if ms)
+    rate=len(good)/n
+    mid=statistics.median(good) if good else None
+    tail=good[math.ceil(.95*len(good))-1] if good else None
+    spread=tail-good[math.floor(.05*len(good))] if good else None
+    # Scores retain decimal precision for sorting. The two lists reward different properties.
+    speed=100000/(1000+mid) if good else 0
+    stable=100*rate**2*100/(100+spread) if good else 0
+    last,ms=samples[-1]
+    reason=('最近失败' if not ms else '已过期' if stamp-last>180 else '样本不足' if n<minimum else '可用率低' if rate<.9 else '')
+    return dict(count=n,failed=n-len(good),median=mid,p95=tail,spread=spread,
+                speed=round(speed,4),stable=round(stable,4),reason=reason,last=last)
+
+def ranking(ident,names,history):
+    stamp=now()
+    start=(stamp//60-1439)*60
+    with ops.session(SCORES) as db:
+        boundary=ops.settings(db,'boundary:'+ident,{}).get('start',0)
+        profile=ops.settings(db,ident,ops.DEFAULTS)['profile']
+    scope=ident if profile=='default' else ident+':'+profile
+    if not isinstance(history,dict) or not set(history)<=set(names):raise ValueError()
+    rows=[]
+    for name,values in history.items():
+        if not isinstance(values,list) or len(values)>10:raise ValueError()
+        for t,ms in values:
+            if type(t)!=int or not number(ms):raise ValueError()
+            if max(boundary,start)<=t<=stamp+30:rows.append((scope,name,t//60,t,ms))
+    samples={k:[] for k in names}
+    with closing(sqlite3.connect(SCORES,timeout=2)) as db, db:
+        db.execute('''CREATE TABLE IF NOT EXISTS samples(device TEXT,node TEXT,minute INTEGER,ts INTEGER,ms INTEGER,
+                      PRIMARY KEY(device,node,minute)) WITHOUT ROWID''')
+        db.execute('DELETE FROM samples WHERE minute<?',(start//60,))
+        # Keep the first observation in each minute, never the best of repeated manual tests.
+        db.executemany('''INSERT INTO samples VALUES(?,?,?,?,?)
+            ON CONFLICT(device,node,minute) DO UPDATE SET ts=excluded.ts,ms=excluded.ms
+            WHERE excluded.ts<samples.ts''',rows)
+        for node,t,ms in db.execute('SELECT node,ts,ms FROM samples WHERE device=? ORDER BY node,minute',(scope,)):
+            if node in samples:samples[node].append((t,ms))
+    minimum=max(5,math.ceil(.8*max(map(len,samples.values()),default=0)))
+    scores={name:summarize(v,minimum,stamp) for name,v in samples.items() if v}
+    with ops.session(SCORES) as db:
+        ops.apply(db,ident,samples,scores,stamp)
+    return scores
+
+def control(raw,signature):
+    ident,entry,m=verify(raw,signature)
+    if entry['fid']!='1':raise PermissionError()
+    with guard:
+        if m.get('kind')=='wait':
+            def ready():
+                j=jobs.get(ident,{})
+                return j.get('state')=='queued' and j['until']>now()
+            if guard.wait_for(ready,timeout=20):
+                j=jobs[ident]
+                j.update(state='working',until=now()+95)
+                return json.dumps(j).encode()
+            return b'{}'
+        if m.get('kind')=='decision':
+            names=reports.get(ident,{}).get('routes',[])
+            with ops.session(SCORES) as db:ops.decision(db,ident,m,m['time'],names)
+            return b'{}'
+        if m.get('kind')!='status':raise ValueError()
+        job=jobs.get(ident)
+        if m.get('id') and (not job or job['id']!=m['id'] or job['state']!='working' or job['until']<now()):raise PermissionError()
+        if m.get('failed') is True and m.get('id'):
+            job.update(state='failed')
+            return b'{}'
+        names=m['routes']
+        if not isinstance(names,list) or not 1<=len(names)<=150 or not all(map(route,names)):raise ValueError()
+        if m['node'] not in names or m['fixed'] not in names+['']:raise ValueError()
+        if not all(number(m[k]) for k in ('delay','cold','warm')):raise ValueError()
+        ip=ipaddress.IPv4Address(m['ip'])
+        if not ip.is_global:raise ValueError()
+        old=reports.get(ident,{})
+        if m['time']<old.get('time',0):raise PermissionError()
+        result=dict(device=ident[:8],time=m['time'],received=now(),ip=str(ip),routes=names,node=m['node'],fixed=m['fixed'],delay=m['delay'],cold=m['cold'],warm=m['warm'])
+        if m.get('id') and job['action']=='all':
+            values=m['values']
+            if not isinstance(values,dict) or set(values)!=set(names) or not all(map(number,values.values())):raise ValueError()
+            result.update(values=values,tested=now())
+        elif old.get('routes')==names and 'values' in old:
+            result.update(values=old['values'],tested=old['tested'])
+        if 'history' in m and str(ip)=='192.0.2.10':
+            try:result['scores']=ranking(ident,names,m['history'])
+            except (sqlite3.Error,ValueError,TypeError):
+                result['scoreError']=True
+        if m.get('strategy') in ('scored','native','manual'):
+            result['strategy']=m['strategy']
+        with ops.session(SCORES) as db:
+            ops.record(db,ident,result,m,m['time'],job['action'] if m.get('id') else '')
+        reports[ident]=result
+        if m.get('id'):job.update(state='done')
+        elif 'strategy' in result and 'scores' in result:
+            return json.dumps({'blocked':[k for k,s in result['scores'].items() if 'until' in s or s['reason']=='已排除'],'choices':{k:[s['combined'],s['last']] for k,s in result['scores'].items() if 'combined' in s}}).encode()
+        return b'{}'
+
+def display(ident,row,admin):
+    result={k:row[k] for k in ('device','received','ip','node','delay')}
+    if admin and 'routes' in row:
+        result=dict(row)
+        with ops.session(SCORES) as db:result['dispatch']=ops.view(db,ident,now())
+        job=jobs.get(ident)
+        if job:
+            state=job['state']
+            if state in ('queued','working') and now()>=job['until']:state='expired'
+            result.update(state=state,action=job['action'])
+    return result
+
+def record(raw,signature):
+    ident,_,msg=verify(raw,signature)
+    if set(msg)!={'device','node','time','delay','ip'}:raise ValueError()
+    now=int(time.time())
+    if type(msg['delay'])!=int or not 0<msg['delay']<=60000:raise ValueError()
+    name=msg['node']
+    if not isinstance(name,str) or not name.startswith(('JMS-','WgetCloud-')) or len(name)>100:raise ValueError()
+    ip=ipaddress.IPv4Address(str(msg['ip']))
+    if not ip.is_global:raise ValueError()
+    with guard:
+        last=reports.get(ident)
+        if last and (last['time']>=msg['time'] or now-last['received']<15):raise PermissionError()
+        reports[ident]=dict(msg,received=now,ip=str(ip),device=ident[:8])
+    return str(ip)
+
+def authorized(path,token):
+    conn=http.client.HTTPConnection('127.0.0.1',18881,timeout=4)
+    try:
+        conn.request('GET','/api/'+path,headers={'MM-Authorization':token})
+        r=conn.getresponse()
+        if r.status!=200:raise PermissionError()
+        return json.load(r)
+    finally:conn.close()
+
+# Receipt-only probe. The label is not a credential and never grants access to the panel.
+from urllib.parse import unquote
+PILOT={'d3e0':'1'}
+BEACON='/api/smartrealm/overview?sr='
+BEACON_DB='/var/lib/smartrealm-scores/receipts.sqlite'
+
+def receipt(path,source):
+    if not path.startswith(BEACON) or len(path)>650:return 404
+    pilot,_,raw=path[len(BEACON):].partition(':')
+    if pilot not in PILOT or not raw:return 404
+    # Caddy is the only ingress; never retain request IP, headers or query string.
+    if source.split(',')[-1].strip() not in ('192.0.2.10','172.18.0.2'):return 403
+    name=unquote(raw,errors='strict')
+    network=json.loads(Path('/var/lib/smartrealm-monitor/sample.json').read_text()).get('network')
+    if not network:return 503
+    if name not in {x['provider']+'-'+x['name'] for x in network['lines']}:return 404
+    t=now()
+    with closing(sqlite3.connect(BEACON_DB,timeout=2)) as db,db:
+        db.execute('''CREATE TABLE IF NOT EXISTS receipts(fid TEXT,node TEXT,minute INTEGER,stamp INTEGER,
+                      PRIMARY KEY(fid,node,minute)) WITHOUT ROWID''')
+        db.execute('DELETE FROM receipts WHERE minute<?',(t//60-1439,))
+        db.execute('INSERT OR IGNORE INTO receipts VALUES(?,?,?,?)',(PILOT[pilot],name,t//60,t))
+    return 204
+
+def receipt_summary(fid):
+    if not Path(BEACON_DB).exists():return []
+    with closing(sqlite3.connect('file:'+BEACON_DB+'?mode=ro',uri=True)) as db:
+        rows=db.execute('SELECT node,max(stamp),count(*) FROM receipts WHERE fid=? AND minute>=? GROUP BY node ORDER BY 2 DESC,1',(fid,now()//60-1439))
+        return [dict(node=n,last=t,minutes=m) for n,t,m in rows]
+
+def alias_key(user,ident):
+    return 'alias:'+json.dumps([user,ident])
+
+def allowed_files(files):
+    return {str(f['id']) for f in files if f.get('filename') in ('smartrealm-alice.yaml','smartrealm-carol.yaml','smartrealm-dave.yaml','smartrealm-bob.yaml')}
+
+def save_alias(user,files,req):
+    alias=req.get('alias')
+    if not isinstance(alias,str) or len(alias)>32 or any(not c.isprintable() for c in alias):return 400
+    allowed=allowed_files(files)
+    matches=[i for i,v in devices().items() if i[:8]==req.get('device') and v['fid'] in allowed]
+    if not user or len(matches)!=1:raise PermissionError()
+    with ops.session(SCORES) as db:ops.write(db,alias_key(user,matches[0]),dict(alias=alias.strip()))
+    return 204
+
+def visible(data,profile,files):
+    if not profile.get('username'):raise PermissionError()
+    allowed=allowed_files(files)
+    clients={k:v for k,v in data['clients'].items() if k in allowed}
+    if not clients:raise PermissionError()
+    registry=devices()
+    with guard:
+        for ident,entry in registry.items():
+            fid=entry['fid']
+            row=reports.get(ident)
+            if fid in clients and row and time.time()-row['received']<900:
+                device=display(ident,row,profile.get('is_admin') is True)
+                with ops.session(SCORES) as db:
+                    device.update(ops.settings(db,alias_key(profile['username'],ident),{}))
+                clients[fid].setdefault('devices',[]).append(device)
+    result=dict(time=data['time'],network=data['network'],clients=clients)
+    if profile.get('is_admin') is True:
+        for fid in PILOT.values():
+            if fid in clients:
+                try:clients[fid]['receipts']=receipt_summary(fid)
+                except sqlite3.Error:pass
+        host=dict(data['host'])
+        host['services']={('SR' if k=='妙妙屋' else k):v for k,v in host['services'].items()}
+        result.update(host=host,samples=data['samples'])
+        result['certs']=cert_info(now()//3600)
+    return result
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self,*args):pass
+    def do_HEAD(self):
+        try:status=receipt(self.path,self.headers.get('X-Forwarded-For',''))
+        except (ValueError,OSError,sqlite3.Error):status=503
+        self.send_response(status)
+        self.send_header('Cache-Control','no-store')
+        self.end_headers()
+    def do_POST(self):
+        if self.path!='/api/smartrealm/overview':return self.send_error(404)
+        if 'X-SR-Signature' in self.headers:
+            try:
+                size=int(self.headers.get('Content-Length','0'))
+                if self.headers.get('X-SR-Control')=='1':
+                    if not 0<size<=65536:raise ValueError()
+                    reply=control(self.rfile.read(size),self.headers['X-SR-Signature'])
+                    self.send_response(200)
+                    self.send_header('Cache-Control','private, no-store')
+                    self.end_headers()
+                    self.wfile.write(reply)
+                    return
+                if not 0<size<=1024:raise ValueError()
+                ip=record(self.rfile.read(size),self.headers['X-SR-Signature'])
+            except (PermissionError,InvalidSignature):return self.send_error(403)
+            except (ValueError,TypeError,KeyError):return self.send_error(400)
+            self.send_response(200)
+            self.send_header('Cache-Control','private, no-store')
+            self.end_headers()
+            self.wfile.write(ip.encode())
+            return
+        token=self.headers.get('MM-Authorization')
+        if not token:return self.send_error(401)
+        try:
+            profile=authorized('user/profile',token)
+            if not profile.get('username'):raise PermissionError()
+            size=int(self.headers.get('Content-Length','0'))
+            if not 0<size<20000:return self.send_error(400)
+            req=json.loads(self.rfile.read(size))
+            cmd=req.get('action')
+            if cmd=='alias':
+                status=save_alias(profile['username'],authorized('subscriptions',token)['subscriptions'],req)
+                self.send_response(status);self.send_header('Cache-Control','no-store');self.end_headers();return
+            if profile.get('is_admin') is not True:raise PermissionError()
+            if cmd=='cost':
+                key=req.get('provider')
+                price=req.get('price')
+                if key not in ('JMS','WgetCloud') or type(price) not in (int,float) or not 0<=price<=100000 or req.get('currency') not in ('CNY','USD'):return self.send_error(400)
+                with ops.session(SCORES) as db:ops.write(db,'cost:'+key,dict(price=price,currency=req['currency']))
+                self.send_response(204);self.end_headers();return
+            if cmd in ('measure','all','select','auto','preferences','business'):
+                status=enqueue(req,authorized('subscriptions',token)['subscriptions'])
+                self.send_response(status)
+                self.send_header('Cache-Control','no-store')
+                self.end_headers()
+                return
+            if cmd not in ('host','probe'):return self.send_error(400)
+            sample=Path('/var/lib/smartrealm-monitor/sample.json')
+            def stamp():
+                d=json.loads(sample.read_text())
+                return d['time'] if cmd=='host' else (d['network'] or {}).get('time',0)
+            old=stamp()
+            with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as s:
+                s.settimeout(3)
+                s.connect('/var/lib/smartrealm-monitor/request.sock')
+                s.sendall(cmd.encode())
+                if s.recv(8)!=b'ok':return self.send_error(429)
+            until=time.monotonic()+(45 if cmd=='probe' else 7)
+            while stamp()<=old:
+                if time.monotonic()>until:return self.send_error(504)
+                time.sleep(.25)
+            self.send_response(204)
+            self.send_header('Cache-Control','no-store')
+            self.end_headers()
+        except PermissionError:self.send_error(403)
+        except Exception:self.send_error(503)
+    def do_GET(self):
+        if self.path!='/api/smartrealm/overview':return self.send_error(404)
+        token=self.headers.get('MM-Authorization')
+        if not token:return self.send_error(401)
+        try:
+            profile=authorized('user/profile',token)
+            files=authorized('subscriptions',token)['subscriptions']
+            data=json.loads(Path('/var/lib/smartrealm-monitor/sample.json').read_text())
+            if abs(time.time()-data['time'])>60:raise ValueError()
+            result=visible(data,profile,files)
+            if profile.get('is_admin') is True:
+                try:
+                    vendors=authorized('user/external-subscriptions',token)
+                    with ops.session(SCORES) as db:result['vendors']=ops.vendors(db,vendors)
+                except (OSError,PermissionError,TypeError,ValueError,AttributeError,sqlite3.Error):pass
+            body=json.dumps(result).encode()
+        except PermissionError:return self.send_error(403)
+        except Exception:return self.send_error(503)
+        self.send_response(200)
+        self.send_header('Cache-Control','private, no-store')
+        self.send_header('Content-Type','application/json')
+        self.send_header('Content-Length',str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+if __name__=='__main__':
+    class OverviewServer(ThreadingHTTPServer):
+        request_queue_size=96
+    OverviewServer(('127.0.0.1',18974),Handler).serve_forever()

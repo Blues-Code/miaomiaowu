@@ -1,0 +1,176 @@
+import select,os,time,sqlite3,json,socket,ipaddress,subprocess,shutil,urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from collections import deque
+from contextlib import closing
+from usage import BINDINGS,SOURCE,DEST
+
+ROOT=Path('/var/lib/smartrealm-monitor')
+def rows(file,query):
+    with closing(sqlite3.connect('file:'+file+'?mode=ro',uri=True,timeout=2)) as db:
+        return db.execute(query).fetchall()
+
+def ticks():
+    c=list(map(int,Path('/proc/stat').read_text().splitlines()[0].split()[1:9]))
+    return time.monotonic(),sum(c),c[3]+c[4],*[int(Path('/sys/class/net/ens3/statistics/'+d+'_bytes').read_text()) for d in ('tx','rx')]
+
+def system(prev,cur):
+    t,c,i,tx,rx=cur
+    dt=t-prev[0]
+    mem={s.split(':')[0]:int(s.split()[1]) for s in Path('/proc/meminfo').read_text().splitlines()}
+    fs=shutil.disk_usage('/')
+    procs=set()
+    for p in Path('/proc').glob('[0-9]*/comm'):
+        try:procs.add(p.read_text().strip())
+        except OSError:pass
+    services={'Caddy':'caddy' in procs,'3X-UI':'x-ui' in procs,'Xray':any(n.startswith('xray-linux') for n in procs)}
+    try:
+        with urllib.request.urlopen('http://127.0.0.1:18881/api/setup/status',timeout=2) as r:
+            services['妙妙屋']=json.load(r).get('needs_setup') is False
+    except Exception:services['妙妙屋']=False
+    links=subprocess.check_output(['ss','-Htn','state','established','(','dst','127.0.0.1','and','dport','=',':18444',')'],timeout=3).splitlines()
+    return dict(cpu=round(100*(1-(i-prev[2])/max(1,c-prev[1])),1),cores=os.cpu_count(),load=round(os.getloadavg()[0],2),
+        memory=[(mem['MemTotal']-mem['MemAvailable'])*1024,mem['MemTotal']*1024],disk=[fs.used,fs.total],
+        uptime=int(float(Path('/proc/uptime').read_text().split()[0])),services=services,connections=len(links),
+        tx=max(0,round((tx-prev[3])/dt)),rx=max(0,round((rx-prev[4])/dt)))
+
+# Verified provider ingress IPs. Do not carry a country over to an unknown new address.
+COUNTRIES={'192.0.2.21':'美国','192.0.2.22':'日本'}
+def probe(item):
+    tag,name,host,port=item
+    label=name.removeprefix(tag+'-')
+    if tag=='JMS':label=label.split('@')[-1].split('.')[0]
+    ms=None
+    country=None
+    try:
+        for af,_,_,_,addr in socket.getaddrinfo(host,int(port),type=socket.SOCK_STREAM):
+            ip=ipaddress.ip_address(addr[0])
+            if not ip.is_global or ip.is_multicast:continue
+            if tag=="JMS":country=COUNTRIES.get(str(ip))
+            try:
+                with socket.socket(af,socket.SOCK_STREAM) as s:
+                    s.settimeout(3)
+                    t=time.monotonic()
+                    s.connect(addr)
+                    ms=max(1,round((time.monotonic()-t)*1000))
+                    break
+            except OSError:pass
+    except (OSError,ValueError,TypeError):pass
+    return dict(provider=tag,name=label[:60],country=country,ms=ms)
+
+def network():
+    targets=rows(DEST,"""select e.name,n.node_name,json_extract(n.clash_config,'$.server'),json_extract(n.clash_config,'$.port')
+        from nodes n join external_subscriptions e on n.raw_url=e.url and n.username=e.username
+        where e.name in ('JMS','WgetCloud') and e.username='alice' and n.enabled=1 and n.tag=e.name order by n.id""")
+    with ThreadPoolExecutor(4) as pool:lines=list(pool.map(probe,targets))
+    try:
+        with urllib.request.urlopen('https://api.ipify.org',timeout=5) as r:ip=str(ipaddress.IPv4Address(r.read(64).strip().decode()))
+    except Exception:ip=None
+    return dict(ip=ip,lines=lines,time=int(time.time()))
+
+def configured():
+    sources=rows(DEST,"""select f.id,f.filename,n.tag,json_extract(n.clash_config,'$.server'),json_extract(n.clash_config,'$.port')
+       from subscribe_files f join json_each(f.selected_tags) tag join nodes n on n.tag=tag.value
+       where n.username='alice' and n.enabled=1 and n.tag like 'SmartRealm%' and f.auto_sync_custom_rules=1""")
+    routes={}
+    for fid,cid,email in BINDINGS:
+        targets=[(ip,port) for k,fn,t,ip,port in sources if k==fid and fn=='smartrealm-'+email.lower()+'.yaml']
+        if targets==[('192.0.2.10',443)]:routes[fid]='192.0.2.10'
+    return routes
+
+def account(db,now):
+    data={(i,e):(u,d,last) for i,e,u,d,last in rows(SOURCE,"""select c.id,c.email,t.up,t.down,t.last_online from clients c
+       join client_traffics t on t.email=c.email where t.inbound_id=1""")}
+    routes=configured()
+    result={}
+    with db:
+        for fid,cid,email in BINDINGS:
+            if (cid,email) not in data:continue
+            up,down,last=data[cid,email]
+            row=db.execute('select stamp,up,down,started from counters where fid=?',(fid,)).fetchone()
+            started=row[3] if row else now
+            rate=None
+            if row and now>row[0]:
+                delta=[max(0,up-row[1]),max(0,down-row[2])]
+                if now-row[0]<90:
+                    rate=[round(v/(now-row[0])) for v in delta]
+                    db.execute('insert into totals values(?,?,?,?) on conflict(fid,bucket) do update set up=up+excluded.up,down=down+excluded.down',(fid,now//3600,*delta))
+            db.execute('insert or replace into counters values(?,?,?,?,?)',(fid,now,up,down,started))
+            history=db.execute('select bucket,up,down from totals where fid=? order by bucket',(fid,)).fetchall()
+            result[fid]=dict(landing=routes.get(fid),rate=rate,last=int((last or 0)/1000),history=history,started=started)
+        db.execute('delete from totals where bucket<?',(now//3600-720,))
+    return result
+
+def availability(db,net):
+    with db:
+        db.execute('create table if not exists checks(provider,name,stamp,ok,primary key(provider,name,stamp))')
+        db.execute('delete from checks where stamp<=?',(net['time']-86400,))
+        db.executemany('insert or replace into checks values(?,?,?,?)',[(x['provider'],x['name'],net['time'],int(x['ms'] is not None)) for x in net['lines']])
+        stats={(p,n):(ok,total) for p,n,ok,total in db.execute('select provider,name,sum(ok),count(*) from checks group by provider,name')}
+        for line in net['lines']:
+            line['ok'],line['tests']=stats[line['provider'],line['name']]
+
+def main():
+    db=sqlite3.connect(ROOT/'series.db')
+    db.executescript('create table if not exists totals(fid,bucket,up,down,primary key(fid,bucket));create table if not exists counters(fid primary key,stamp,up,down,started);')
+    pool=ThreadPoolExecutor(1)
+    job=pool.submit(network)
+    net=None
+    prev=ticks()
+    samples=deque(maxlen=180)
+    if (ROOT/'sample.json').exists():
+        previous=json.loads((ROOT/'sample.json').read_text())
+        samples.extend(x for x in previous['samples'] if time.time()-x[0]<1800)
+        if previous['network']:availability(db,previous['network'])
+    endpoint=ROOT/'request.sock'
+    endpoint.unlink(missing_ok=True)
+    server=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+    server.bind(str(endpoint))
+    endpoint.chmod(0o660)
+    server.listen(4)
+    last_probe=last_host=0
+    time.sleep(1)
+    while True:
+        now=int(time.time())
+        if job is not None and job.done():
+            net=job.result()
+            availability(db,net)
+            job=None
+        if job is None and now-net['time']>=300:job=pool.submit(network)
+        cur=ticks()
+        host=system(prev,cur)
+        samples.append([now,host['tx'],host['rx']])
+        client=account(db,now)
+        prev=cur
+        tmp=ROOT/'sample.tmp'
+        tmp.write_text(json.dumps(dict(time=now,host=host,samples=list(samples),clients=client,network=net)))
+        tmp.replace(ROOT/'sample.json')
+        deadline=time.monotonic()+10
+        while time.monotonic()<deadline:
+            if job is not None and job.done():break
+            delay=max(0,deadline-time.monotonic())
+            if not select.select([server],[],[],min(delay,1) if job else delay)[0]:continue
+            conn,_=server.accept()
+            with conn:
+                conn.settimeout(1)
+                try:
+                    cmd=conn.recv(16)
+                    start=time.monotonic()
+                    if cmd==b'probe':
+                        if job is not None or start-last_probe<20:
+                            conn.sendall(b'busy')
+                            continue
+                        last_probe=start
+                        job=pool.submit(network)
+                        conn.sendall(b'ok')
+                    elif cmd==b'host':
+                        if start-last_host<3:
+                            conn.sendall(b'busy')
+                            continue
+                        last_host=start
+                        conn.sendall(b'ok')
+                        time.sleep(max(0,1.1-(start-prev[0])))
+                        break
+                except OSError:pass
+
+if __name__=='__main__':main()

@@ -62,7 +62,7 @@ export function Topbar() {
     // 直接获取窗口宽度
     const windowWidth = window.innerWidth
     // 预留空间：logo图片约60px，右侧按钮区约200px，左右padding约48px，间距约24px
-    const logoTextWidth = 90 // "妙妙屋" 文字宽度
+    const logoTextWidth = 116 // "SmartRealm" 文字宽度
     const baseReservedSpace = 340 // 不含logo文字的预留空间
 
     // 每个带文字按钮约115px（4字+图标+padding），纯图标按钮约44px，gap约12px
@@ -127,13 +127,13 @@ export function Topbar() {
             className='hover:text-primary flex shrink-0 items-center gap-3 text-lg font-semibold tracking-tight transition outline-none focus:outline-none'
           >
             <img
-              src={`${import.meta.env.BASE_URL}images/logo.webp`}
-              alt='妙妙屋 Logo'
-              className='h-10 w-10 shrink-0 border-2 border-[color:rgba(241,140,110,0.4)] shadow-[4px_4px_0_rgba(0,0,0,0.2)]'
+              src={`${import.meta.env.BASE_URL}assets/smartrealm.svg`}
+              alt='SmartRealm Logo'
+              className='size-9 shrink-0'
             />
             {!hideLogoText && (
-              <span className='pixel-text text-primary hidden text-base whitespace-nowrap md:inline'>
-                妙妙屋
+              <span className='text-foreground hidden text-lg whitespace-nowrap md:inline'>
+                SmartRealm
               </span>
             )}
           </Link>

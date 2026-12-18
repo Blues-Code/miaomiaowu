@@ -1,4 +1,5 @@
 // @ts-nocheck
+import { EditSubscription } from '@/components/edit-subscription'
 import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { createFileRoute, redirect } from '@tanstack/react-router'
@@ -18,6 +19,8 @@ import {
   Shield
 } from 'lucide-react'
 import { toast } from 'sonner'
+import { PersonalUsage, personalUsage } from '@/components/personal-usage'
+import { profileQueryFn } from '@/lib/profile'
 import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 import {
@@ -125,21 +128,29 @@ const CLIENT_TYPES = [
 
 function SubscriptionPage() {
   const { auth } = useAuthStore()
+  const {data: profile} = useQuery({queryKey:['profile'],queryFn:profileQueryFn})
   const [qrValue, setQrValue] = useState<string | null>(null)
   // 为每个订阅文件保存当前显示的URL
   const [displayURLs, setDisplayURLs] = useState<Record<number, string>>({})
 
   const { data: subscribeFilesData } = useQuery({
-    queryKey: ['user-subscriptions'],
+    refetchInterval: 60_000,
+    queryKey: ['user-subscriptions',profile?.username],
     queryFn: async () => {
       const response = await api.get('/api/subscriptions')
       return response.data as { subscriptions: SubscribeFile[]; user_short_code: string }
     },
-    enabled: Boolean(auth.accessToken),
+    enabled: Boolean(auth.accessToken && profile?.username),
     staleTime: 60 * 1000,
   })
 
-  const subscribeFiles = subscribeFilesData?.subscriptions ?? []
+  const subscribeFiles = useMemo(() => {
+    const files = subscribeFilesData?.subscriptions ?? []
+    const used = (file: SubscribeFile) => Number(personalUsage(file.description)?.total ?? -1)
+    return [...files].sort((a, b) => used(b) - used(a))
+  }, [subscribeFilesData])
+  const usageList = subscribeFiles.map(f => personalUsage(f.description))
+  const shared = usageList[0] && usageList.every(d => d?.note === usageList[0]?.note) ? usageList[0].note : null
   const userShortCode = subscribeFilesData?.user_short_code ?? ''
 
   // 只有当订阅数据已加载且 userShortCode 为空时（短链接未启用）才需要获取 token
@@ -212,20 +223,22 @@ function SubscriptionPage() {
       }
     }
 
-    toast.error('复制失败(需要https)，请手动复制')
+    setQrValue(urlText)
+    toast.error('请在弹窗中手动复制链接')
   }
 
   return (
     <div className='min-h-svh bg-background'>
       <main className='mx-auto w-full max-w-5xl px-4 py-8 sm:px-6 pt-24'>
-        <section className='space-y-4 text-center sm:text-left'>
-          <h1 className='text-3xl font-semibold tracking-tight'>订阅链接</h1>
-          <p className='mt-2 text-sm font-semibold text-destructive'>转换客户端代理是从substore抄过来的, 没有完全测试，有BUG请联系开发者</p>
+        <section className="space-y-2">
+          <h1 className="text-3xl font-semibold tracking-tight">订阅链接</h1>
+          {shared && <p className="text-sm text-muted-foreground">{shared}</p>}
+          {profile?.is_admin && subscribeFiles.length > 1 &&
+            <p className="text-sm text-muted-foreground">当前为管理员视图。请使用个人专属链接分发，勿分享管理员链接。</p>}
         </section>
-
-        <section className='mt-8 grid gap-6 sm:grid-cols-1 md:grid-cols-2 lg:grid-cols-3'>
+        <section className="mt-6 grid gap-5 md:grid-cols-2 min-[1520px]:grid-cols-3 min-[2030px]:grid-cols-4">
           {subscribeFiles.length === 0 ? (
-            <Card className='sm:col-span-1 md:col-span-2 lg:col-span-3 border-dashed shadow-none w-full'>
+            <Card className='md:col-span-2 border-dashed shadow-none w-full'>
               <CardHeader>
                 <CardTitle>暂无可用订阅</CardTitle>
                 <CardDescription>管理员尚未为您分配订阅链接，请联系管理员进行分配。</CardDescription>
@@ -234,8 +247,9 @@ function SubscriptionPage() {
           ) : null}
 
           {subscribeFiles.map((file) => {
+            const usage = personalUsage(file.description)
             const Icon = ICON_MAP[file.name] ?? QrCode
-            const subscribeURL = buildSubscriptionURL(file.filename, file.file_short_code, file.custom_short_code)
+            const subscribeURL = buildSubscriptionURL(file.filename, file.file_short_code, file.custom_short_code, usage ? 'clash' : undefined)
             // 使用当前显示的URL，如果没有则使用默认URL
             const displayURL = displayURLs[file.id] || subscribeURL
             const clashURL = `clash://install-config?url=${encodeURIComponent(subscribeURL)}`
@@ -248,9 +262,9 @@ function SubscriptionPage() {
             const showImport = true
 
             return (
-              <Card key={file.id} className='flex flex-col justify-between'>
+              <Card key={file.id} className='flex flex-col justify-between gap-4 py-5 shadow-sm'>
                 <CardHeader>
-                  <div className='flex items-start gap-3 overflow-hidden'>
+                  <div className='flex items-center gap-3 overflow-hidden'>
                     <button
                       onClick={() => setQrValue(displayURL)}
                       className='flex size-12 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary transition-all hover:bg-primary/20 hover:scale-110 active:scale-95 cursor-pointer'
@@ -267,12 +281,17 @@ function SubscriptionPage() {
                         </TooltipTrigger>
                         <TooltipContent>{file.name}</TooltipContent>
                       </Tooltip>
-                      <CardDescription>{file.description || '—'}</CardDescription>
+                      {usage ? <>
+                        <CardDescription>更新于 {usage.timestamp}</CardDescription>
+                        {!shared && <CardDescription>{usage.note}</CardDescription>}
+                      </> : <CardDescription>{file.description || '—'}</CardDescription>}
                     </div>
+                    {profile?.is_admin && <EditSubscription file={file} />}
                   </div>
                 </CardHeader>
                 <CardContent className='space-y-4'>
-                  <div className='flex items-center justify-end gap-2 flex-wrap'>
+                  {usage && <PersonalUsage data={usage} />}
+                  {(!usage || file.expire_at || file.latest_version) && <div className='flex items-center justify-end gap-2 flex-wrap'>
                     {file.expire_at ? (
                       new Date(file.expire_at) < new Date() ? (
                         <Badge variant='destructive'>已过期</Badge>
@@ -296,11 +315,12 @@ function SubscriptionPage() {
                         v{file.latest_version}
                       </Badge>
                     ) : null}
-                  </div>
-                  <div className='break-all rounded-lg border bg-muted/40 p-3 font-mono text-xs shadow-inner sm:text-sm'>
-                    {displayURL}
-                  </div>
-                  <div className='grid grid-cols-2 gap-2'>
+                  </div>}
+                  <div className='flex flex-wrap gap-2 border-t pt-4 [&>button]:flex-1 [&>a]:flex-1'>
+                    {usage && !file.raw_output &&
+                      <Button size="sm" onClick={() => handleCopy(file.id, subscribeURL, 'Mihomo')}>
+                        <Copy className="size-4" />复制 Mihomo
+                      </Button>}
                     {file.raw_output ? (
                       <Button
                         size='sm'
@@ -315,16 +335,17 @@ function SubscriptionPage() {
                         {showCopy ? (
                           <DropdownMenu>
                             <DropdownMenuTrigger asChild>
-                              <Button
+                              <Button variant={usage ? 'outline' : 'default'}
                                 size='sm'
-                                className='w-full transition-transform hover:-translate-y-0.5 hover:shadow-md active:translate-y-0.5 active:scale-95'
+                                className='flex-1 transition-transform hover:-translate-y-0.5 hover:shadow-md active:translate-y-0.5 active:scale-95'
                               >
-                                <Copy className='mr-2 size-4' />
-                                复制
+                                {!usage && <Copy className='mr-2 size-4' />}
+                                {usage ? '其他格式' : '复制'}
                                 <ChevronDown className='ml-2 size-4' />
                               </Button>
                             </DropdownMenuTrigger>
                             <DropdownMenuContent align='end' className='w-56'>
+                              <p className="px-2 py-1 text-xs text-muted-foreground">格式转换可能丢失链式规则</p>
                               {CLIENT_TYPES.map((client) => {
                                 const clientURL = buildSubscriptionURL(file.filename, file.file_short_code, file.custom_short_code, client.type)
                                 return (
@@ -345,7 +366,7 @@ function SubscriptionPage() {
                           <Button
                             size='sm'
                             variant='secondary'
-                            className='w-full transition-transform hover:-translate-y-0.5 hover:shadow-md active:translate-y-0.5 active:scale-95'
+                            className='flex-1 transition-transform hover:-translate-y-0.5 hover:shadow-md active:translate-y-0.5 active:scale-95'
                             asChild
                           >
                             <a href={clashURL}>

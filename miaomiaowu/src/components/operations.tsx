@@ -1,0 +1,1000 @@
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "./ui/select";
+import { Switch } from "./ui/switch";
+import {
+  Laptop,
+  SlidersHorizontal,
+  History,
+  LayoutDashboard,
+  Building2,
+  UserRound,
+  ChartNoAxesColumn,
+} from "lucide-react";
+import { useState, type ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
+import {
+  Activity,
+  ShieldCheck,
+  Route,
+  Bell,
+  CircleCheck,
+  CircleAlert,
+} from "lucide-react";
+import { api } from "@/lib/api";
+import { Trends, type Status } from "./monitor";
+import { RouteControls, type Device } from "./route-controls";
+import s from "./operations.module.css";
+
+type EventRow = {
+  kind: string;
+  time: number;
+  node?: string;
+  other?: string;
+  before?: string;
+  was?: number;
+  delay?: number;
+  gap?: number;
+  margin?: number;
+  remaining?: number;
+  ip?: string;
+  count?: number;
+  streak?: number;
+};
+type Prefs = {
+  profile: string;
+  prefer: string;
+  avoid: string[];
+  quiet: boolean;
+};
+type Dispatch = {
+  events: EventRow[];
+  changes: number;
+  period: string;
+  prefs: Prefs;
+  business: {
+    site: string;
+    time: number;
+    data: [string, number, number, number, number, number];
+    ok: number;
+    count: number;
+  }[];
+};
+type Pilot = Device & { dispatch: Dispatch };
+type Vendor = {
+  name: string;
+  price: { price?: number; currency?: string };
+  used: number | null;
+  total: number;
+  days?: number;
+  expire?: string;
+  last_sync_at: string;
+  auto_update: boolean;
+};
+type Live = Status & {
+  certs?: Record<string, number | null>;
+  vendors?: Vendor[];
+};
+type Row = { id: number; name: string; total: number };
+const target = "192.0.2.10",
+  gb = 2 ** 30;
+const time = (t: number) =>
+  new Date(t * 1000).toLocaleString("zh-CN", {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  });
+const fmt = (n: number) => n.toFixed(2) + " GiB";
+const ms = (n?: number) => (n ? n + " ms" : "—");
+const profiles: Record<string, string> = {
+  default: "默认",
+  home: "家庭",
+  office: "办公",
+  mobile: "移动网络",
+};
+const reasons: Record<string, string> = {
+  best: "当前已是最优",
+  margin: "领先不足，保持当前线路",
+  streak: "等待连续领先",
+  cooldown: "冷却期内保持线路",
+  manual: "尊重手动选择",
+  noData: "等待有效样本",
+  take: "评分接管",
+  failure: "故障切换",
+  retry: "候选复测未通过",
+  rollback: "验证失败，已尝试回退",
+  release: "交还原生择优",
+  guard: "出口保护",
+  verifiedSwitch: "切换验证通过",
+  open: "连续失败，熔断 15 分钟",
+  recovered: "连续两次成功，恢复参评",
+  changed: "中转变更",
+  exit: "出口异常",
+  verified: "出口验证通过",
+  select: "手动选择",
+  auto: "恢复自动",
+  policy: "调度偏好更新",
+  business: "业务探测完成",
+};
+type ChoiceProps = {
+  label: string;
+  value: string;
+  options: [string, string][];
+  change: (v: string) => void;
+};
+function Picker({ label, value, options, change }: ChoiceProps) {
+  return (
+    <Select value={value} onValueChange={change}>
+      <SelectTrigger
+        aria-label={label}
+        className="w-auto min-w-28 rounded-lg bg-background"
+      >
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {options.map(([k, v]) => (
+          <SelectItem key={k} value={k}>
+            {v}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+function Segments({ label, value, options, change }: ChoiceProps) {
+  return (
+    <div className={s.segments} role="group" aria-label={label}>
+      {options.map(([k, v]) => (
+        <button
+          type="button"
+          key={k}
+          aria-pressed={value === k}
+          onClick={() => change(k)}
+        >
+          {v}
+        </button>
+      ))}
+    </div>
+  );
+}
+function Timeline({ events }: { events: EventRow[] }) {
+  const [filter, set] = useState("全部");
+  const list = events.filter(
+    (e) =>
+      filter === "全部" ||
+      (filter === "切换"
+        ? ["changed", "select", "auto", "verifiedSwitch", "rollback", "failure"]
+        : filter === "熔断"
+          ? ["open", "recovered"]
+          : ["verified", "exit"]
+      ).includes(e.kind),
+  );
+  return (
+    <section className={s.panel}>
+      <div className={s.row}>
+        <h2>
+          <History />
+          决策时间轴
+        </h2>
+        <Segments
+          label="事件类型"
+          value={filter}
+          change={set}
+          options={["全部", "切换", "熔断", "出口"].map((v) => [v, v])}
+        />
+      </div>
+      {!list.length && <p>还没有此类事件</p>}
+      {list.map((e, i) => (
+        <div className={s.log} key={i}>
+          <time>{time(e.time)}</time>
+          <div>
+            <strong>{reasons[e.kind] ?? e.kind}</strong>
+            <p>
+              {e.before && e.before + " (" + ms(e.was) + ") → "}
+              {e.node} {e.delay ? ms(e.delay) : ""} {e.ip}{" "}
+              {e.other && e.other !== e.node ? " · 候选 " + e.other : ""}{" "}
+              {e.kind === "business" && e.count + " / 6 正常响应"}{" "}
+              {["margin", "streak", "cooldown"].includes(e.kind) &&
+                " · 分差 " +
+                  e.gap +
+                  " / 门槛 " +
+                  e.margin +
+                  " · 连胜 " +
+                  e.streak +
+                  " 轮"}{" "}
+              {e.kind === "cooldown" && "剩余 " + e.remaining + " 秒"}
+            </p>
+          </div>
+        </div>
+      ))}
+    </section>
+  );
+}
+function useSave() {
+  const cache = useQueryClient(),
+    [pending, set] = useState(false);
+  return {
+    pending,
+    save: async (body: object) => {
+      set(true);
+      try {
+        const r = await api.post("/api/smartrealm/overview", body, {
+          timeout: 10000,
+        });
+        await cache.invalidateQueries({ queryKey: ["sr-overview"] });
+        toast.success(r.status === 202 ? "已提交设备探测" : "已保存");
+        return true;
+      } catch (e: any) {
+        toast.error(
+          (
+            {
+              409: "设备离线或任务进行中",
+              429: "请间隔一分钟再探测",
+              400: "请检查输入和可用节点",
+            } as Record<number, string>
+          )[e.response?.status] ?? "提交失败，请刷新确认",
+        );
+      } finally {
+        set(false);
+      }
+    },
+  };
+}
+function Metrics({ items }: { items: [string, ReactNode][] }) {
+  return (
+    <div className={s.metrics}>
+      {items.map(([k, v]) => (
+        <div key={k}>
+          <span>{k}</span>
+          <strong>{v}</strong>
+        </div>
+      ))}
+    </div>
+  );
+}
+function Schedule({ d }: { d: Pilot }) {
+  const a = d.dispatch,
+    [p, set] = useState(a.prefs),
+    { save, pending } = useSave();
+  const routes = d.routes ?? [],
+    scores = d.scores ?? {};
+  return (
+    <div className={s.workspace}>
+      <div className={s.primary}>
+        <section className={s.panel}>
+          <h2>
+            <Route />
+            智能调度 · {a.period}
+          </h2>
+          <Metrics
+            items={[
+              ["全链路探测", ms(d.delay)],
+              [
+                "参与评分",
+                Object.values(scores).filter((x) => !x.reason).length +
+                  " / " +
+                  routes.length,
+              ],
+              [
+                "熔断与观察",
+                Object.values(scores).filter((x) => x.until).length,
+              ],
+              ["24 小时切换", a.changes + " 次"],
+            ]}
+          />
+          <RouteControls d={d} />
+        </section>
+        <Timeline events={a.events.slice(0, 6)} />
+      </div>
+      <aside className={s.side}>
+        <section className={s.panel}>
+          <h2>
+            <SlidersHorizontal />
+            本机策略
+          </h2>
+          <p>
+            按网络场景独立记分，手动选择场景，不采集 Wi-Fi 名称。偏好只加 1
+            分，手动锁定优先。
+          </p>
+          <div className={s.fields}>
+            <div>
+              网络场景
+              <Segments
+                label="网络场景"
+                value={p.profile}
+                change={(profile) => set({ ...p, profile })}
+                options={Object.entries(profiles)}
+              />
+            </div>
+            <label>
+              供应商偏好
+              <Picker
+                label="供应商偏好"
+                value={p.prefer || "none"}
+                change={(v) => set({ ...p, prefer: v === "none" ? "" : v })}
+                options={[
+                  ["none", "不偏好"],
+                  ["JMS", "JMS"],
+                  ["WgetCloud", "WgetCloud"],
+                ]}
+              />
+            </label>
+            <label>
+              总览免打扰
+              <Switch
+                checked={p.quiet}
+                onCheckedChange={(quiet) => set({ ...p, quiet })}
+              />
+            </label>
+          </div>
+          <details>
+            <summary>
+              排除评分候选 · 已选 {p.avoid.length} / {routes.length}
+            </summary>
+            <div className={s.options}>
+              {routes.map((n) => (
+                <label key={n}>
+                  <input
+                    type="checkbox"
+                    checked={p.avoid.includes(n)}
+                    onChange={(e) =>
+                      set({
+                        ...p,
+                        avoid: e.target.checked
+                          ? [...p.avoid, n]
+                          : p.avoid.filter((x) => x !== n),
+                      })
+                    }
+                  />
+                  {n} · {scores[n]?.reason || ms(scores[n]?.effective)}
+                </label>
+              ))}
+            </div>
+          </details>
+          <div className={s.row}>
+            <p>
+              连续 3 次失败暂停参评 15 分钟，再连续成功 2
+              次恢复。原生模式不受排除列表约束。
+            </p>
+            <button
+              className={s.cta}
+              disabled={pending || p.avoid.length >= routes.length}
+              onClick={() =>
+                save({
+                  action: "preferences",
+                  device: d.device,
+                  prefs: {
+                    ...p,
+                    avoid: p.avoid.filter((n) => routes.includes(n)),
+                  },
+                })
+              }
+            >
+              保存策略
+            </button>
+          </div>
+        </section>
+        <section className={s.panel}>
+          <h2>
+            <ChartNoAxesColumn />
+            线路池健康度
+          </h2>
+          {["JMS", "WgetCloud"].map((provider) => {
+            const pool = routes.filter((n) => n.startsWith(provider + "-"));
+            if (!pool.length) return null;
+            const active = pool.filter((n) => scores[n] && !scores[n].reason);
+            const values = active
+              .map((n) => scores[n].effective ?? scores[n].median)
+              .filter((v): v is number => !!v);
+            return (
+              <div className={s.pool} key={provider}>
+                <div className={s.row}>
+                  <strong>{provider}</strong>
+                  <span>
+                    {active.length} / {pool.length} 参评
+                  </span>
+                </div>
+                <div className={s.bands}>
+                  {pool.map((n) => (
+                    <i
+                      key={n}
+                      title={
+                        n +
+                        " · " +
+                        (scores[n]?.reason || ms(scores[n]?.effective))
+                      }
+                      data-state={
+                        scores[n]?.until
+                          ? "open"
+                          : active.includes(n)
+                            ? "ok"
+                            : "wait"
+                      }
+                    />
+                  ))}
+                </div>
+                <span>
+                  {values.length
+                    ? "最低有效延迟 " + ms(Math.min(...values))
+                    : "等待有效样本"}
+                </span>
+              </div>
+            );
+          })}
+          <p>绿色参评 · 橙色熔断 · 灰色暂未参评</p>
+        </section>
+      </aside>
+    </div>
+  );
+}
+function Business({ d }: { d: Pilot }) {
+  const { pending, save } = useSave(),
+    busy = ["queued", "working"].includes(d.state ?? ""),
+    results = d.dispatch.business;
+  return (
+    <section className={s.panel}>
+      <div className={s.row}>
+        <h2>
+          <Activity />
+          业务质量
+        </h2>
+        <button
+          className={s.cta}
+          disabled={busy || pending}
+          onClick={() => save({ action: "business", device: d.device })}
+        >
+          {busy ? "设备执行中…" : "立即探测"}
+        </button>
+      </div>
+      <p>
+        从本机代理发起 HTTPS
+        HEAD，记录从开始到各阶段的累计耗时。仅看连通与响应，不代表账号可用。
+      </p>
+      {d.action === "business" &&
+        ["expired", "failed"].includes(d.state ?? "") && (
+          <p>本次未通过验证或已超时，未覆盖历史结果。</p>
+        )}
+      {results.length ? (
+        <>
+          <Metrics
+            items={[
+              [results[0].data[0], time(results[0].time)],
+              [
+                "2xx / 3xx",
+                results.filter((r) => r.data[1] >= 200 && r.data[1] < 400)
+                  .length +
+                  " / " +
+                  results.length,
+              ],
+            ]}
+          />
+          <div className={s.scroll}>
+            <table>
+              <thead>
+                <tr>
+                  {[
+                    "站点",
+                    "HTTP",
+                    "本地 SOCKS",
+                    "TLS 就绪",
+                    "首字节",
+                    "总耗时",
+                    "7 日成功",
+                  ].map((k) => (
+                    <th key={k}>{k}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {results.map(
+                  ({ site, data: [, code, ...values], ok, count }) => (
+                    <tr key={site}>
+                      <th>{site}</th>
+                      <td
+                        className={code >= 200 && code < 400 ? s.good : s.warn}
+                      >
+                        {code || "未响应"}
+                      </td>
+                      {values.map((v, i) => (
+                        <td key={i}>{code && v === 0 ? "<1 ms" : ms(v)}</td>
+                      ))}
+                      <td>
+                        {ok} / {count}
+                      </td>
+                    </tr>
+                  ),
+                )}
+              </tbody>
+            </table>
+          </div>
+          <p>403 / 405 表示站点拒绝请求或不支持 HEAD，不等于线路中断。</p>
+        </>
+      ) : (
+        <p>待探测 · GitHub、Google、ChatGPT、Claude、Gemini、SmartRealm</p>
+      )}
+    </section>
+  );
+}
+function Security({ live, d }: { live: Live; d?: Pilot }) {
+  return (
+    <>
+      <section className={s.panel}>
+        <h2>
+          <ShieldCheck />
+          固定出口校验
+        </h2>
+        <Metrics
+          items={[
+            ["目标 IPv4", target],
+            [
+              "代理分流规则",
+              d && live.time - d.received < 130 ? "仅 SmartRealm" : "待上报",
+            ],
+            [
+              "本机代理出口",
+              d && live.time - d.received < 130 ? d.ip : "暂无近期数据",
+            ],
+            [
+              "服务器出口",
+              live.network && live.time - live.network.time <= 420
+                ? live.network.ip || "探测失败"
+                : "待更新",
+            ],
+          ]}
+        />
+        <p>
+          {d ? "上报于 " + time(d.received) + " · " + d.node : "尚未接入设备"}
+          。切换后检查出口，验证失败尝试回退。仅验证代理路径，不代表系统 DNS 或
+          IPv6 已通过防泄漏检查。
+        </p>
+        {Object.entries(live.certs ?? {}).map(([name, t]) => (
+          <div className={s.line} key={name}>
+            <strong>{name}</strong>
+            <span>
+              {t
+                ? "证书有效期至 " + new Date(t * 1000).toLocaleDateString()
+                : "证书校验失败"}
+            </span>
+          </div>
+        ))}
+      </section>
+      <Timeline
+        events={
+          d?.dispatch.events.filter((e) =>
+            ["exit", "verified", "changed", "rollback"].includes(e.kind),
+          ) ?? []
+        }
+      />
+    </>
+  );
+}
+function Supplier({ v, live }: { v: Vendor; live: Live }) {
+  const [price, set] = useState(String(v.price.price ?? "")),
+    [currency, unit] = useState(v.price.currency ?? "CNY"),
+    { pending, save } = useSave();
+  const lines = live.network?.lines.filter((l) => l.provider === v.name) ?? [],
+    used = v.used;
+  return (
+    <section className={s.panel}>
+      <div className={s.row}>
+        <h2>{v.name}</h2>
+        <span>
+          {v.auto_update ? "自动同步" : "手动同步"} ·{" "}
+          {v.last_sync_at
+            ? new Date(v.last_sync_at).toLocaleString()
+            : "未同步"}
+        </span>
+      </div>
+      <Metrics
+        items={[
+          ["套餐用量", used == null ? "未提供" : fmt(used / gb)],
+          ["套餐总量", v.total ? fmt(v.total / gb) : "未提供"],
+          [
+            "服务器探测可达",
+            lines.length
+              ? lines.filter((l) => l.ms !== null).length + " / " + lines.length
+              : "待探测",
+          ],
+          ["到期日", v.expire ? String(v.expire).slice(0, 10) : "未提供"],
+        ]}
+      />
+      {used != null && v.total > 0 && (
+        <>
+          <progress value={used} max={v.total} />
+          <p>
+            剩余 {fmt(Math.max(0, v.total - used) / gb)} ·{" "}
+            {v.days != null
+              ? "预计可用 " + v.days + " 天"
+              : "等待不同时间的有效用量样本"}
+          </p>
+        </>
+      )}
+      <div className={s.fields}>
+        <label>
+          本周期费用
+          <input
+            type="number"
+            min="0"
+            max="100000"
+            placeholder="未录入"
+            value={price}
+            onChange={(e) => set(e.target.value)}
+          />
+        </label>
+        <Picker
+          label="币种"
+          value={currency}
+          change={unit}
+          options={[
+            ["CNY", "CNY"],
+            ["USD", "USD"],
+          ]}
+        />
+        <button
+          className={s.cta}
+          disabled={pending || !price || +price < 0 || +price > 100000}
+          onClick={() =>
+            save({ action: "cost", price: +price, currency, provider: v.name })
+          }
+        >
+          保存费用
+        </button>
+        {v.price.price != null && !!used && (
+          <span>
+            已用单价 {((v.price.price * gb) / used).toFixed(2)}{" "}
+            {v.price.currency} / GiB
+          </span>
+        )}
+      </div>
+    </section>
+  );
+}
+function totals(live: Live, id: number) {
+  const today = Math.floor((live.time / 3600 + 8) / 24) * 24 - 8;
+  return [1, 7, 30].map((days) =>
+    (live.clients[id]?.history ?? []).reduce(
+      (a, [t, u, d]) => a + (t >= today - 24 * (days - 1) ? (u + d) / gb : 0),
+      0,
+    ),
+  );
+}
+function AliasEditor({ d, user }: { d: Device; user: string }) {
+  const legacy = user + ":alias:" + d.device;
+  const [name, set] = useState(d.alias ?? localStorage.getItem(legacy) ?? "");
+  const { save, pending } = useSave();
+  return (
+    <div className={s.alias}>
+      <label>
+        设备别名
+        <input
+          value={name}
+          placeholder={d.displayName}
+          maxLength={32}
+          onChange={(e) => set(e.target.value)}
+        />
+      </label>
+      <button
+        className={s.cta}
+        disabled={pending || name.trim() === (d.alias ?? "")}
+        onClick={async () => {
+          if (
+            await save({
+              action: "alias",
+              device: d.device,
+              alias: name.trim(),
+            })
+          )
+            localStorage.removeItem(legacy);
+        }}
+      >
+        保存别名
+      </button>
+      <details>
+        <summary>设备详情</summary>设备短 ID：{d.device}
+      </details>
+    </div>
+  );
+}
+function Personal({
+  live,
+  rows,
+  user,
+}: {
+  live: Live;
+  rows: Row[];
+  user: string;
+}) {
+  const [id, select] = useState(rows[0].id),
+    r = rows.find((x) => x.id === id) ?? rows[0],
+    c = live.clients[r.id];
+  const [today, week, month] = totals(live, r.id);
+  return (
+    <>
+      <section className={s.panel}>
+        <div className={s.row}>
+          <h2>个人用量</h2>
+          {rows.length === 1 ? (
+            <strong>{r.name}</strong>
+          ) : (
+            <Picker
+              label="订阅"
+              value={String(r.id)}
+              change={(v) => select(+v)}
+              options={rows.map((x) => [String(x.id), x.name])}
+            />
+          )}
+        </div>
+        <Metrics
+          items={[
+            ["今天", fmt(today)],
+            ["近 7 天", fmt(week)],
+            ["近 30 天", fmt(month)],
+            ["订阅累计", fmt(r.total)],
+          ]}
+        />
+        <p>
+          按 UTC+8 自然日汇总，仅包含
+          {c?.started
+            ? new Date(c.started * 1000).toLocaleString() + " 起的"
+            : ""}
+          已采集时段。
+        </p>
+        <div className={s.fields}>
+          <label>
+            近 30 天预算（GiB）
+            <input
+              key={r.id}
+              type="number"
+              min="0"
+              placeholder="不限制"
+              defaultValue={
+                localStorage.getItem(user + ":budget:" + r.id) ?? ""
+              }
+              onChange={(e) =>
+                localStorage.setItem(
+                  user + ":budget:" + r.id,
+                  +e.target.value > 0 ? e.target.value : "",
+                )
+              }
+            />
+          </label>
+          {c?.devices?.map((d) => (
+            <AliasEditor
+              key={JSON.stringify([user, d.device, d.alias])}
+              d={d}
+              user={user}
+            />
+          ))}
+        </div>
+        <p>
+          别名保存在当前账号，跨浏览器同步。预算仅保存在此浏览器，超额时提醒。
+        </p>
+      </section>
+      <Trends data={live} id={r.id} name={r.name} />
+    </>
+  );
+}
+function alerts(live: Live, rows: Row[], user: string) {
+  const a = new Set<string>();
+  for (const r of rows) {
+    const [today, week, month] = totals(live, r.id),
+      limit = Number(localStorage.getItem(user + ":budget:" + r.id));
+    if (limit > 0 && month >= limit)
+      a.add(r.name + " · 近 30 天已超过 " + limit + " GiB 预算");
+    const c = live.clients[r.id];
+    if (
+      c?.started &&
+      live.time - c.started > 7 * 86400 &&
+      today > ((week - today) / 6) * 3 &&
+      today > 1
+    )
+      a.add(r.name + " · 今日用量超过前六日均值的三倍");
+    for (const d of c?.devices ?? []) {
+      const who = r.name + " · " + (d.displayName || "Mac");
+      if (live.time - d.received > 130) a.add(who + " · 设备上报超时");
+      else if (d.ip !== target) a.add(who + " · 出口不匹配 " + d.ip);
+      const count = Object.values(d.scores ?? {}).filter((x) => x.until).length;
+      if (count) a.add(who + " · " + count + " 条线路暂停参评，等待自动恢复");
+    }
+  }
+  if (live.host && live.host.disk[0] > 0.9 * live.host.disk[1])
+    a.add("磁盘占用超过 90%");
+  if (
+    live.host &&
+    !rows.some((r) => live.clients[r.id]?.devices?.length) &&
+    rows.some((r) => r.id === 1)
+  )
+    a.add("Mac 试点 · 暂无设备上报");
+  if (!live.network || live.time - live.network.time > 420)
+    a.add("线路和出口数据待更新");
+  else if (!live.network.ip) a.add("服务器出口检测失败");
+  else if (live.network.ip !== target)
+    a.add("服务器出口异常 · " + live.network.ip);
+  for (const [name, t] of Object.entries(live.certs ?? {}))
+    if (!t || t - live.time < 14 * 86400)
+      a.add(name + (t ? " · 证书剩余不足 14 天" : " · 证书验证失败"));
+  for (const [name, ok] of Object.entries(live.host?.services ?? {}))
+    if (!ok) a.add(name + " · 服务状态异常");
+  for (const v of live.vendors ?? []) {
+    const lines = live.network?.lines.filter((l) => l.provider === v.name);
+    if (
+      lines?.length &&
+      live.network &&
+      live.time - live.network.time <= 420 &&
+      lines.every((l) => l.ms === null)
+    )
+      a.add(v.name + " · 服务器探测全部失败");
+    if (v.total && v.used != null && v.used >= 0.9 * v.total)
+      a.add(v.name + " · 套餐用量已达到 90%");
+    if (v.expire && Date.parse(v.expire) / 1000 - live.time < 7 * 86400)
+      a.add(v.name + " · 套餐即将或已经到期");
+  }
+  return [...a];
+}
+const icons = [
+  LayoutDashboard,
+  Route,
+  Activity,
+  ShieldCheck,
+  Building2,
+  UserRound,
+  Bell,
+  History,
+];
+const pages = [
+  "总览",
+  "智能调度",
+  "业务质量",
+  "出口安全",
+  "供应商",
+  "个人中心",
+  "告警中心",
+  "决策时间轴",
+];
+function icon(n: number) {
+  const Icon = icons[n];
+  return <Icon size={16} />;
+}
+export function Operations({
+  live,
+  rows,
+  username,
+  children,
+}: {
+  live?: Live;
+  rows: Row[];
+  username: string;
+  children: ReactNode;
+}) {
+  const [page, set] = useState(0),
+    [device, choose] = useState("");
+  if (!live) return <>{children}</>;
+  const pilots = rows
+    .flatMap((r) => live.clients[r.id]?.devices ?? [])
+    .filter((d): d is Pilot => !!(d as Pilot).dispatch);
+  const d = pilots.find((x) => x.device === device) ?? pilots[0],
+    issues = alerts(live, rows, username);
+  const allowed = live.host ? pages.map((_, i) => i) : [0, 5, 6],
+    i = allowed.includes(page) ? page : 0;
+  return (
+    <>
+      <nav className={s.nav} aria-label="监控视图">
+        {allowed.map((n) => (
+          <button
+            key={n}
+            aria-current={n === i ? "page" : undefined}
+            onClick={() => set(n)}
+          >
+            {icon(n)}
+            {pages[n]}
+            {n === 6 && !!issues.length && " · " + issues.length}
+          </button>
+        ))}
+      </nav>
+      {i === 0 ? (
+        <>
+          {!!issues.length && !d?.dispatch.prefs.quiet && (
+            <button className={s.notice} onClick={() => set(6)}>
+              <Bell size={16} />
+              {issues[0]} · 查看全部 ({issues.length})
+            </button>
+          )}
+          {children}
+        </>
+      ) : (
+        <div className={s.body} data-page={i}>
+          {[1, 2, 3, 7].includes(i) && pilots.length > 0 && (
+            <div className={s.identity}>
+              <Laptop size={18} />
+              {pilots.length === 1 ? (
+                <strong>{d.displayName}</strong>
+              ) : (
+                <Picker
+                  label="设备"
+                  value={d.device}
+                  change={choose}
+                  options={pilots.map((x) => [
+                    x.device,
+                    x.displayName || "Mac",
+                  ])}
+                />
+              )}
+              <span className={live.time - d.received > 130 ? s.warn : s.good}>
+                {live.time - d.received > 130 ? "● 上报过期" : "● 在线"}
+              </span>
+              <span>最近上报 {time(d.received)}</span>
+            </div>
+          )}
+          {[1, 2, 7].includes(i) && !d && (
+            <section className={s.panel}>
+              等待已授权的设备上报，未接入的客户端不会参与控制。
+            </section>
+          )}
+          {i === 1 && d && <Schedule d={d} key={d.device} />}
+          {i === 2 && d && <Business d={d} />}
+          {i === 3 && <Security live={live} d={d} />}
+          {i === 4 &&
+            (live.vendors?.length ? (
+              live.vendors.map((v) => (
+                <Supplier key={v.name} live={live} v={v} />
+              ))
+            ) : (
+              <section className={s.panel}>
+                暂无供应商数据，请刷新重试。
+              </section>
+            ))}
+          {i === 5 && <Personal live={live} rows={rows} user={username} />}
+          {i === 6 && (
+            <>
+              <section className={s.panel}>
+                <h2>
+                  <Bell />
+                  当前告警 · {issues.length}
+                </h2>
+                {issues.length ? (
+                  issues.map((t) => (
+                    <div key={t} className={s.line}>
+                      <CircleAlert className={s.warn} size={18} />
+                      {t}
+                    </div>
+                  ))
+                ) : (
+                  <div className={s.line}>
+                    <CircleCheck size={18} className={s.good} />
+                    当前采集数据未触发告警
+                  </div>
+                )}
+                <p>
+                  相同异常仅显示一次，恢复后自动移除。仅站内提醒，未开启外部推送。
+                </p>
+              </section>
+              {d && (
+                <Timeline
+                  events={d.dispatch.events.filter((e) =>
+                    [
+                      "open",
+                      "recovered",
+                      "failure",
+                      "rollback",
+                      "exit",
+                      "verified",
+                    ].includes(e.kind),
+                  )}
+                />
+              )}
+            </>
+          )}
+          {i === 7 && d && <Timeline events={d.dispatch.events} />}
+        </div>
+      )}
+    </>
+  );
+}

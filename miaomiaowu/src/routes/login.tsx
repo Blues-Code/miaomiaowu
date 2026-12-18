@@ -185,8 +185,8 @@ function LoginView() {
     <div className='login-pixel-bg flex min-h-svh items-center justify-center px-4 py-12'>
       <Card className='w-full max-w-sm shadow-lg'>
         <CardHeader className='space-y-2 text-center'>
-          <CardTitle className='text-2xl font-semibold'>登录妙妙屋</CardTitle>
-          <CardDescription>请输入用户账号以访问妙妙屋</CardDescription>
+          <CardTitle className='text-2xl font-semibold'>登录 SmartRealm</CardTitle>
+          <CardDescription>使用你的账号管理订阅与监控线路</CardDescription>
         </CardHeader>
         <CardContent>
           <form className='space-y-6' onSubmit={onSubmit}>
@@ -489,7 +489,7 @@ function InitialSetupView() {
     <div className='login-pixel-bg flex min-h-svh items-center justify-center px-4 py-12'>
       <Card className='w-full max-w-md shadow-lg'>
         <CardHeader className='space-y-2 text-center'>
-          <CardTitle className='text-2xl font-semibold'>欢迎使用妙妙屋</CardTitle>
+          <CardTitle className='text-2xl font-semibold'>欢迎使用 SmartRealm</CardTitle>
           <CardDescription>
             这是首次启动，请创建管理员账号。首次注册的用户将自动成为管理员。
           </CardDescription>

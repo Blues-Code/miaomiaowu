@@ -1,9 +1,9 @@
 {
-  "name": "妙妙屋",
-  "description": "妙妙屋 By miaomiaowu.net",
+  "name": "SmartRealm",
+  "description": "SmartRealm · 订阅与链路监控",
   "url": "auto",
-  "favicon": "./images/favicon.ico",
-  "previewImage": "./images/preview.png",
-  "twitterImage": "./safari-pinned-tab.svg",
+  "favicon": "/assets/smartrealm.svg",
+  "previewImage": "/assets/smartrealm.svg",
+  "twitterImage": "/assets/smartrealm.svg",
   "themeColor": "#fff"
 }

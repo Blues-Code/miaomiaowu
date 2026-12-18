@@ -1,0 +1,200 @@
+import { DeviceSummary } from "./route-summary";
+import s from "./route-view.module.css";
+import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { Activity, Gauge, RotateCcw, Waypoints } from "lucide-react";
+import { toast } from "sonner";
+import { api } from "@/lib/api";
+import { Button } from "./ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "./ui/dialog";
+
+import { RouteRanking, type Score } from "./route-ranking";
+export type Device = {
+  scores?: Record<string, Score>;
+  scoreError?: boolean;
+  device: string;
+  alias?: string;
+  displayName?: string;
+  received: number;
+  node: string;
+  delay: number;
+  ip: string;
+  routes?: string[];
+  fixed?: string;
+  strategy?: "scored" | "native" | "manual";
+  cold?: number;
+  warm?: number;
+  values?: Record<string, number>;
+  tested?: number;
+  state?: string;
+  action?: string;
+};
+const latency = (n?: number) => (n ? n + " ms" : "—");
+const actions = {
+  business: "业务探测",
+  measure: "立即探测",
+  all: "全量测速",
+  select: "手动切换",
+  auto: "恢复自动择优",
+};
+export function RouteControls({ d }: { d: Device }) {
+  const [open, setOpen] = useState(false);
+  const [posting, setPosting] = useState(false);
+  const cache = useQueryClient();
+  if (!d.routes) return null;
+  const stale = Date.now() / 1000 - d.received > 130;
+  const busy = posting || d.state === "queued" || d.state === "working";
+  const blocked = busy || stale;
+  const label = actions[d.action as keyof typeof actions];
+  const scored = d.strategy === "scored";
+
+  async function run(action: keyof typeof actions, node = "") {
+    if (blocked) return;
+    setPosting(true);
+    try {
+      await api.post(
+        "/api/smartrealm/overview",
+        { action, device: d.device, node },
+        { timeout: 10000 },
+      );
+      await cache.invalidateQueries({ queryKey: ["sr-overview"] });
+      if (action === "select") setOpen(false);
+    } catch (e: any) {
+      toast.error(
+        e.response?.status === 429
+          ? "两次全量测速请间隔 20 秒"
+          : "请求未确认，请刷新查看设备状态",
+      );
+    } finally {
+      setPosting(false);
+    }
+  }
+  const nodes = [...d.routes].sort(
+    (a, b) => (d.values?.[a] || Infinity) - (d.values?.[b] || Infinity),
+  );
+  const feedback = (
+    <div aria-live="polite" className="text-xs text-muted-foreground">
+      {stale
+        ? "设备上报已过期"
+        : posting
+          ? "正在提交…"
+          : d.state === "queued"
+            ? "等待 Mac 接收…"
+            : d.state === "working"
+              ? label + "中…"
+              : d.state === "expired"
+                ? "请求超时，请核对当前线路"
+                : d.state === "failed"
+                  ? label + "失败，请核对设备和出口"
+                  : d.state === "done"
+                    ? label + "已完成"
+                    : ""}
+    </div>
+  );
+  return (
+    <section className={s.panel}>
+      <DeviceSummary d={d} stale={stale} />
+      <div className={s.tools}>
+        <div className={s.buttons}>
+          <button disabled={blocked} onClick={() => run("measure")}>
+            <Activity />
+            立即探测
+          </button>
+          <button
+            disabled={blocked}
+            onClick={() => {
+              setOpen(true);
+              run("all");
+            }}
+          >
+            <Gauge />
+            全量测速
+          </button>
+          <button onClick={() => setOpen(true)}>
+            <Waypoints />
+            手动切换
+          </button>
+          {d.fixed && !scored && (
+            <button disabled={blocked} onClick={() => run("auto")}>
+              <RotateCcw />
+              恢复自动择优
+            </button>
+          )}
+        </div>
+        {feedback}
+      </div>
+      {d.tested && (
+        <button
+          className="mx-[3%] mb-3 text-xs text-muted-foreground underline underline-offset-4"
+          onClick={() => setOpen(true)}
+        >
+          查看测速结果 · {new Date(d.tested * 1000).toLocaleTimeString()} ·{" "}
+          {nodes.filter((n) => d.values?.[n]).length}/{nodes.length} 可达
+        </button>
+      )}
+      <RouteRanking d={d} />
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="sm:max-w-xl">
+          <DialogHeader>
+            <DialogTitle>选择中转节点</DialogTitle>
+            <DialogDescription>
+              仅此 Mac · 出口固定 192.0.2.10。手动选择后可恢复自动择优。
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-sm">
+              {nodes.length} 条线路 ·{" "}
+              {d.tested
+                ? "上次测速 " + new Date(d.tested * 1000).toLocaleTimeString()
+                : "尚未全量测速"}
+            </span>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={blocked}
+              onClick={() => run("all")}
+            >
+              重新测速
+            </Button>
+          </div>
+          {feedback}
+          <div className="max-h-[50dvh] divide-y overflow-y-auto text-sm">
+            {nodes.map((n) => (
+              <div key={n} className="flex items-center gap-3 py-2 pr-1">
+                <div className="min-w-0 flex-1 break-words">
+                  {n}
+                  {d.node === n && (
+                    <span className="ml-2 text-xs text-teal-600 dark:text-teal-300">
+                      当前
+                    </span>
+                  )}
+                </div>
+                <span className="tabular-nums text-muted-foreground">
+                  {d.values?.[n] === 0 ? "失败" : latency(d.values?.[n])}
+                </span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={blocked || (!scored && d.fixed === n)}
+                  onClick={() => run("select", n)}
+                >
+                  {!scored && d.fixed === n
+                    ? "已锁定"
+                    : d.node === n
+                      ? "锁定"
+                      : "切换"}
+                </Button>
+              </div>
+            ))}
+          </div>
+        </DialogContent>
+      </Dialog>
+    </section>
+  );
+}

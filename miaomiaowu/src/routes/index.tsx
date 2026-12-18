@@ -1,4 +1,5 @@
 // @ts-nocheck
+import { UsageDashboard } from '@/components/usage-dashboard'
 import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { createFileRoute, redirect } from '@tanstack/react-router'
@@ -36,6 +37,10 @@ export const Route = createFileRoute('/')({
 })
 
 function DashboardPage() {
+  return <UsageDashboard fallback={<ProbeDashboard />} />
+}
+
+function ProbeDashboard() {
   const { auth } = useAuthStore()
 
   const numberFormatter = useMemo(

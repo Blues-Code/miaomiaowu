@@ -10,7 +10,6 @@ import {
   RefreshCw,
   Bug,
   Palette,
-  Sparkles,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { useAuthStore } from '@/stores/auth-store'
@@ -31,7 +30,6 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Switch } from '@/components/ui/switch'
 import { BackupDialog } from '@/components/backup-dialog'
-import { MmwxDialog } from '@/components/mmwx-dialog'
 import { SignOutDialog } from '@/components/sign-out-dialog'
 import { UpdateDialog } from '@/components/update-dialog'
 
@@ -39,7 +37,6 @@ export function UserMenu() {
   const [open, setOpen] = useDialogState<boolean>()
   const [backupDialogOpen, setBackupDialogOpen] = useState(false)
   const [updateDialogOpen, setUpdateDialogOpen] = useState(false)
-  const [mmwxDialogOpen, setMmwxDialogOpen] = useState(false)
 
   const { auth } = useAuthStore()
   const { currentVersion, hasUpdate, releaseUrl } = useVersionCheck()
@@ -147,7 +144,7 @@ export function UserMenu() {
             </div>
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align='end' className='w-56 space-y-3 p-4'>
+        <DropdownMenuContent align='end' className='w-72 max-w-[95vw] space-y-3 p-4'>
           <div className='flex flex-col items-center gap-2 text-center'>
             <Avatar className='size-12'>
               <AvatarImage src={avatarSrc} alt={displayName} />
@@ -201,9 +198,9 @@ export function UserMenu() {
             onSelect={(e) => e.preventDefault()}
           >
             <Palette className='size-4 shrink-0' />
-            <div className='flex flex-1 gap-1'>
+            <div className='grid flex-1 grid-cols-2 gap-1'>
               {[
-                { value: 'miaomiaowu', label: '妙妙屋' },
+                { value: 'miaomiaowu', label: 'SR' },
                 { value: 'flat', label: '扁平' },
                 { value: 'anime', label: '二次元' },
                 { value: 'glass', label: '液态玻璃' },
@@ -223,7 +220,7 @@ export function UserMenu() {
                       window.location.reload()
                     }
                   }}
-                  className={`flex-1 border px-2 py-0.5 text-xs transition-colors ${
+                  className={`whitespace-nowrap rounded-md border px-2 py-1.5 text-xs transition-colors ${
                     (getCookie('mmw-theme-style') || 'miaomiaowu') === opt.value
                       ? 'bg-primary text-primary-foreground border-primary'
                       : 'bg-background hover:bg-muted border-border'
@@ -282,12 +279,6 @@ export function UserMenu() {
               版本 v{currentVersion}
             </a>
           </DropdownMenuItem>
-          <DropdownMenuItem
-            onClick={() => setMmwxDialogOpen(true)}
-            className='cursor-pointer justify-center'
-          >
-            <Sparkles className='size-4' /> 妙妙屋X
-          </DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem
             onClick={() => setOpen(true)}
@@ -310,7 +301,6 @@ export function UserMenu() {
         open={updateDialogOpen}
         onOpenChange={setUpdateDialogOpen}
       />
-      <MmwxDialog open={mmwxDialogOpen} onOpenChange={setMmwxDialogOpen} />
     </>
   )
 }
