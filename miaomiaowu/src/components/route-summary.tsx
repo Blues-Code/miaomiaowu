@@ -1,12 +1,27 @@
 import { useState } from "react";
-import { ChevronDown, Network, ShieldCheck, ShieldAlert } from "lucide-react";
+import { useQueryClient } from "@tanstack/react-query";
+import {
+  Check,
+  ChevronDown,
+  Laptop,
+  Network,
+  Pencil,
+  ShieldAlert,
+  ShieldCheck,
+  X,
+} from "lucide-react";
+import { toast } from "sonner";
+import { api } from "@/lib/api";
 import type { Device } from "./route-controls";
 import type { Status } from "./monitor";
 import s from "./route-view.module.css";
 import { SR_TARGET_IP } from "@/lib/smartrealm-config";
 
+function normalizeNode(name: string) {
+  return name.replace(/\s*→\s*SmartRealm$/i, "").trim();
+}
 function pretty(name: string) {
-  return name.replace(/^(WgetCloud|JMS)-/, "$1 · ");
+  return normalizeNode(name).replace(/^(WgetCloud|JMS)-/, "$1 · ");
 }
 export function DeviceSummary({
   d,
@@ -123,17 +138,20 @@ export function DeviceSummary({
 export function fleetRows(devices: Device[], now: number) {
   const groups = new Map<
     string,
-    { name: string; users: number; scores: number[] }
+    { name: string; users: number; devices: Device[]; scores: number[] }
   >();
-  function group(name: string) {
-    const row = groups.get(name) ?? { name, users: 0, scores: [] };
+  function group(rawName: string) {
+    const name = normalizeNode(rawName);
+    const row = groups.get(name) ?? { name, users: 0, devices: [], scores: [] };
     groups.set(name, row);
     return row;
   }
   const fresh = devices.filter((d) => now - d.received <= 130);
   let voters = 0;
   for (const device of fresh) {
-    group(device.node).users++;
+    const g = group(device.node);
+    g.users++;
+    g.devices.push(device);
     if (device.ip !== SR_TARGET_IP) continue;
     let participated = false;
     for (const [name, v] of Object.entries(device.scores ?? {})) {
@@ -143,9 +161,10 @@ export function fleetRows(devices: Device[], now: number) {
     }
     if (participated) voters++;
   }
-  const rows = [...groups.values()].map(({ name, users, scores }) => ({
+  const rows = [...groups.values()].map(({ name, users, devices: devs, scores }) => ({
     name,
     users,
+    devices: devs,
     count: scores.length,
     mean: scores.length
       ? scores.reduce((a, b) => a + b, 0) / scores.length
@@ -161,13 +180,37 @@ export function fleetRows(devices: Device[], now: number) {
 }
 
 export function FleetSummary({ live }: { live: Status }) {
+  const qc = useQueryClient();
   const [all, setAll] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [aliasInput, setAliasInput] = useState("");
+  const [savingAlias, setSavingAlias] = useState(false);
+
   const { rows, voters, total } = fleetRows(
     Object.values(live.clients).flatMap((c) => c.devices ?? []),
     Math.max(live.time, Date.now() / 1000),
   );
   const used = rows.filter((r) => r.users).sort((a, b) => b.users - a.users);
   const scored = rows.filter((r) => r.mean != null);
+
+  async function saveAlias(deviceId: string) {
+    setSavingAlias(true);
+    try {
+      await api.post("/api/smartrealm/overview", {
+        action: "alias",
+        device: deviceId,
+        alias: aliasInput.trim(),
+      });
+      toast.success(aliasInput.trim() ? "已更新设备备注" : "已恢复默认设备名");
+      setEditingId(null);
+      await qc.invalidateQueries({ queryKey: ["sr-overview"] });
+    } catch (e: any) {
+      toast.error(e?.response?.data?.detail || e?.message || "保存备注失败");
+    } finally {
+      setSavingAlias(false);
+    }
+  }
+
   return (
     <section className={s.fleet}>
       <div className={s.fleetHead}>
@@ -204,10 +247,97 @@ export function FleetSummary({ live }: { live: Status }) {
             </div>
             <div className={s.stacks}>
               {used.map((r, i) => (
-                <div key={r.name}>
-                  <i style={{ background: "var(--h" + (i % 5) + ")" }} />
-                  <span>{pretty(r.name)}</span>
-                  <b>{r.users} 台</b>
+                <div key={r.name} className={s.stackGroup}>
+                  <div className={s.stackNodeRow}>
+                    <i style={{ background: "var(--h" + (i % 5) + ")" }} />
+                    <span>{pretty(r.name)}</span>
+                    <b>{r.users} 台</b>
+                  </div>
+                  <div className={s.stackDevices}>
+                    {r.devices.map((dev) => {
+                      const label =
+                        dev.alias ||
+                        dev.displayName ||
+                        `设备 ${dev.device}`;
+                      const exitOk = dev.ip === SR_TARGET_IP;
+                      const isEditing = editingId === dev.device;
+                      return (
+                        <div key={dev.device} className={s.stackDeviceRow}>
+                          {isEditing ? (
+                            <form
+                              className={s.inlineAliasForm}
+                              onSubmit={(e) => {
+                                e.preventDefault();
+                                void saveAlias(dev.device);
+                              }}
+                            >
+                              <input
+                                autoFocus
+                                maxLength={32}
+                                value={aliasInput}
+                                onChange={(e) => setAliasInput(e.target.value)}
+                                placeholder="输入设备备注名（如：公司 MacBook）"
+                                aria-label="设备备注名"
+                              />
+                              <button
+                                type="submit"
+                                className={s.inlineAliasOk}
+                                disabled={savingAlias}
+                                title="保存备注"
+                              >
+                                <Check size={13} />
+                              </button>
+                              <button
+                                type="button"
+                                className={s.inlineAliasCancel}
+                                disabled={savingAlias}
+                                onClick={() => setEditingId(null)}
+                                title="取消"
+                              >
+                                <X size={13} />
+                              </button>
+                            </form>
+                          ) : (
+                            <>
+                              <Laptop size={12.5} className={s.stackDevIcon} />
+                              <strong
+                                className={s.stackDevName}
+                                title={`ID: ${dev.device} · 出口: ${dev.ip}`}
+                              >
+                                {label}
+                              </strong>
+                              <code className={s.stackDevId}>{dev.device}</code>
+                              <span
+                                className={s.stackDevMeta}
+                                data-alert={!exitOk ? "true" : undefined}
+                                title={
+                                  exitOk
+                                    ? `出口校验正常 (${dev.ip})`
+                                    : `出口不匹配 (${dev.ip})`
+                                }
+                              >
+                                {dev.delay ? `${dev.delay} ms` : "在线"}
+                                {!exitOk ? " · 出口异常" : ""}
+                              </span>
+                              <button
+                                type="button"
+                                className={s.stackEditBtn}
+                                title="修改设备备注"
+                                aria-label={`修改 ${label} 备注`}
+                                onClick={() => {
+                                  setEditingId(dev.device);
+                                  setAliasInput(dev.alias ?? dev.displayName ?? "");
+                                }}
+                              >
+                                <Pencil size={11.5} />
+                                备注
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               ))}
             </div>
