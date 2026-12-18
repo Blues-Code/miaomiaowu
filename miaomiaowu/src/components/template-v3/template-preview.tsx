@@ -60,7 +60,7 @@ export function TemplatePreview({
               <span className="text-muted-foreground">正在生成预览...</span>
             </div>
           ) : content ? (
-            <pre className="text-xs p-4 font-mono whitespace-pre-wrap break-all">
+            <pre className="text-xs p-4 font-mono whitespace-pre leading-relaxed">
               {content}
             </pre>
           ) : (

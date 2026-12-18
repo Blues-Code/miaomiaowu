@@ -352,11 +352,12 @@ function SettingsPage() {
                 </CardDescription>
               </CardHeader>
               <CardContent>
-                <div className='flex gap-2'>
+                <div className='grid grid-cols-2 gap-2 sm:grid-cols-4'>
                   {[
-                    { value: 'miaomiaowu', label: '妙妙屋' },
+                    { value: 'miaomiaowu', label: 'SR' },
                     { value: 'flat', label: '扁平' },
                     { value: 'anime', label: '二次元' },
+                    { value: 'glass', label: '液态玻璃' },
                   ].map((opt) => (
                     <button
                       key={opt.value}
@@ -810,7 +811,7 @@ function TwoFactorCard() {
                     const url = URL.createObjectURL(blob)
                     const a = document.createElement('a')
                     a.href = url
-                    a.download = `妙妙屋-${profile?.username || 'user'}.txt`
+                    a.download = `SmartRealm-${profile?.username || 'user'}.txt`
                     a.click()
                     URL.revokeObjectURL(url)
                   }}

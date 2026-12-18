@@ -339,29 +339,35 @@ function TemplatesPage() {
 	]
 
 	return (
-		<div className="container mx-auto py-6 space-y-6">
-			<Card>
-				<CardHeader className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-					<div>
-						<CardTitle>模板管理</CardTitle>
-						<CardDescription>
-							管理 ACL4SSR 规则模板，从远程配置自动生成代理组和规则
-						</CardDescription>
+		<div className="min-h-svh bg-background">
+			<main className="mx-auto w-full max-w-7xl px-4 py-8 sm:px-6 pt-24 space-y-6">
+				<section className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+					<div className="space-y-1.5">
+						<h1 className="text-3xl font-semibold tracking-tight">规则模板（ACL4SSR）</h1>
+						<p className="text-muted-foreground">
+							管理 ACL4SSR 规则模板，从远程配置自动生成代理组和规则。
+						</p>
 					</div>
 					<Button onClick={handleCreate} className='w-full sm:w-auto'>
 						<Plus className="h-4 w-4 mr-2" />
 						新建模板
 					</Button>
-				</CardHeader>
-				<CardContent>
-					<DataTable
-						columns={columns}
-						data={templates}
-						getRowKey={(template) => template.id}
-						emptyText="暂无模板，点击上方按钮创建"
-					/>
-				</CardContent>
-			</Card>
+				</section>
+
+				<Card>
+					<CardHeader>
+						<CardTitle>模板列表</CardTitle>
+						<CardDescription>已配置的远程规则源与转换参数</CardDescription>
+					</CardHeader>
+					<CardContent>
+						<DataTable
+							columns={columns}
+							data={templates}
+							getRowKey={(template) => template.id}
+							emptyText="暂无模板，点击上方按钮创建"
+						/>
+					</CardContent>
+				</Card>
 
 			{/* Create/Edit Dialog */}
 			<Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
@@ -590,6 +596,7 @@ function TemplatesPage() {
 					</div>
 				</DialogContent>
 			</Dialog>
+			</main>
 		</div>
 	)
 }

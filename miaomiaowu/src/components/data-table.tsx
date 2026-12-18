@@ -184,7 +184,7 @@ export function DataTable<T>({
       )}
 
       {/* 桌面端表格视图 */}
-      <div className={`hidden md:block rounded-md border overflow-auto ${containerClassName}`}>
+      <div className={`hidden md:block min-w-0 max-w-full ${containerClassName}`}>
         <Table className='w-full'>
           <TableHeader>
             <TableRow>

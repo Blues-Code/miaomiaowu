@@ -1,4 +1,5 @@
 // @ts-nocheck
+import { UsageDashboard } from '@/components/usage-dashboard'
 import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { createFileRoute, redirect } from '@tanstack/react-router'
@@ -36,6 +37,10 @@ export const Route = createFileRoute('/')({
 })
 
 function DashboardPage() {
+  return <UsageDashboard fallback={<ProbeDashboard />} />
+}
+
+function ProbeDashboard() {
   const { auth } = useAuthStore()
 
   const numberFormatter = useMemo(
@@ -167,11 +172,11 @@ function DashboardPage() {
                   <AreaChart data={chartData} margin={{ left: 16, right: 16, top: 24, bottom: 8 }}>
                     <defs>
                       <linearGradient id='dailyUsageGradient' x1='0' y1='0' x2='0' y2='1'>
-                        <stop offset='0%' stopColor='#d97757' stopOpacity={0.7} />
-                        <stop offset='100%' stopColor='#d97757' stopOpacity={0.2} />
+                        <stop offset='0%' stopColor='#2563eb' stopOpacity={0.45} />
+                        <stop offset='100%' stopColor='#0d9488' stopOpacity={0.08} />
                       </linearGradient>
                       <filter id='shadow' x='-50%' y='-50%' width='200%' height='200%'>
-                        <feDropShadow dx='0' dy='2' stdDeviation='3' floodColor='#d97757' floodOpacity='0.3'/>
+                        <feDropShadow dx='0' dy='2' stdDeviation='3' floodColor='#2563eb' floodOpacity='0.25'/>
                       </filter>
                     </defs>
                     <XAxis
@@ -191,7 +196,7 @@ function DashboardPage() {
                       stroke='#a1a1aa'
                     />
                     <Tooltip
-                      cursor={{ stroke: '#d97757', strokeWidth: 2 }}
+                      cursor={{ stroke: '#2563eb', strokeWidth: 2 }}
                       labelFormatter={(label: string) => `日期：${chartData.find((item) => item.label === label)?.date ?? label}`}
                       formatter={(value: number) => [`${numberFormatter.format(value)} GB`, '日消耗']}
                       contentStyle={{
@@ -204,7 +209,7 @@ function DashboardPage() {
                     <Area
                       type='monotone'
                       dataKey='used'
-                      stroke='#d97757'
+                      stroke='#2563eb'
                       fill='url(#dailyUsageGradient)'
                       strokeWidth={3}
                       name='日消耗'

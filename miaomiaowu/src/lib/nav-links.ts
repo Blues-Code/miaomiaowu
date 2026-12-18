@@ -20,7 +20,7 @@ import { api } from '@/lib/api'
 
 export const baseNavLinks = [
   {
-    title: '流量信息',
+    title: '监控中心',
     to: '/',
     icon: Activity,
   },

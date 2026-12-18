@@ -143,7 +143,7 @@ const PARAM_FIELDS: Record<string, ParamField[]> = {
       key: 'from_name',
       label: '发件人名称',
       optional: true,
-      placeholder: '妙妙屋',
+      placeholder: 'SmartRealm',
     },
     { key: 'to', label: '收件人', placeholder: 'a@example.com, b@example.com' },
   ],
@@ -187,7 +187,7 @@ const PARAM_FIELDS: Record<string, ParamField[]> = {
       optional: true,
       placeholder: 'https://api.day.app',
     },
-    { key: 'group', label: '分组', optional: true, placeholder: '妙妙屋' },
+    { key: 'group', label: '分组', optional: true, placeholder: 'SmartRealm' },
     {
       key: 'level',
       label: '推送级别',

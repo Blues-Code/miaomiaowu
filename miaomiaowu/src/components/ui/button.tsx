@@ -4,28 +4,28 @@ import { cva, type VariantProps } from 'class-variance-authority'
 import { cn } from '@/lib/utils'
 
 const buttonVariants = cva(
-  "pixel-button inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-none text-sm font-medium disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg:not([class*='size-'])]:size-4 shrink-0 [&_svg]:shrink-0 outline-none focus-visible:ring-ring/60 focus-visible:ring-4 focus-visible:ring-offset-2 focus-visible:ring-offset-[color:var(--background)] transition-all",
+  "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg border text-sm font-medium disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg:not([class*='size-'])]:size-4 shrink-0 [&_svg]:shrink-0 outline-none focus-visible:ring-ring/45 focus-visible:ring-[3px] transition-all active:scale-[0.98]",
   {
     variants: {
       variant: {
         default:
-          "bg-primary text-primary-foreground border-[color:rgba(217,119,87,0.5)] hover:bg-primary/85 hover:border-[color:rgba(217,119,87,0.7)]",
+          'border-transparent bg-primary text-primary-foreground shadow-xs hover:bg-[var(--sr-accent-hover)]',
         destructive:
-          "bg-destructive text-white border-[color:rgba(239,68,68,0.65)] hover:bg-destructive/85 hover:border-[color:rgba(239,68,68,0.85)] focus-visible:ring-destructive/30 dark:bg-destructive/70",
+          'border-transparent bg-destructive text-white shadow-xs hover:bg-destructive/90 focus-visible:ring-destructive/30 dark:bg-destructive/80',
         outline:
-          "bg-background/75 text-foreground border-[color:rgba(137,110,96,0.45)] hover:bg-accent/35 hover:text-accent-foreground dark:bg-input/30 dark:border-[color:rgba(255,255,255,0.18)] dark:hover:bg-accent/45 dark:hover:text-accent-foreground",
+          'border-border bg-card/90 text-foreground shadow-2xs hover:bg-muted/80 hover:border-[var(--sr-border-strong)]',
         secondary:
-          "bg-secondary text-secondary-foreground border-[color:rgba(241,140,110,0.38)] hover:bg-secondary/80",
+          'border-border/70 bg-secondary text-secondary-foreground hover:bg-secondary/80',
         ghost:
-          "border-transparent bg-transparent hover:bg-accent/40 hover:text-accent-foreground dark:hover:bg-accent/30",
+          'border-transparent bg-transparent text-muted-foreground hover:bg-muted/80 hover:text-foreground',
         link:
           'border-transparent bg-transparent text-primary underline-offset-4 hover:underline',
       },
       size: {
-        default: 'h-10 px-5 has-[>svg]:px-4',
-        sm: 'h-9 gap-1.5 px-4 has-[>svg]:px-3',
-        lg: 'h-11 px-7 has-[>svg]:px-5',
-        icon: 'size-10',
+        default: 'h-9 px-4 has-[>svg]:px-3.5',
+        sm: 'h-8 gap-1.5 rounded-lg px-3 text-xs has-[>svg]:px-2.5',
+        lg: 'h-10 rounded-xl px-6 has-[>svg]:px-4',
+        icon: 'size-9',
       },
     },
     defaultVariants: {

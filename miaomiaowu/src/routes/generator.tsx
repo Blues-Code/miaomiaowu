@@ -2928,7 +2928,7 @@ function SubscriptionGeneratorPage() {
               </CardHeader>
               <CardContent className='space-y-4'>
                 <p className='text-xs text-destructive'>
-                  请注意，妙妙屋不能管理节点的已用流量，已用流量来自探针的已用流量
+                  请注意，SmartRealm不能管理节点的已用流量，已用流量来自探针的已用流量
                 </p>
                 <div className='space-y-2'>
                   <Label>总流量上限 (GB)</Label>

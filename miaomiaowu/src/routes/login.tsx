@@ -6,6 +6,7 @@ import { createFileRoute, redirect, useNavigate } from '@tanstack/react-router'
 import { toast } from 'sonner'
 import { Upload, AlertTriangle, ArrowLeft, KeyRound } from 'lucide-react'
 import { api } from '@/lib/api'
+import { SR_SITE_HOST } from '@/lib/smartrealm-config'
 import { useAuthStore } from '@/stores/auth-store'
 import {
   Card,
@@ -182,76 +183,105 @@ function LoginView() {
   }
 
   return (
-    <div className='login-pixel-bg flex min-h-svh items-center justify-center px-4 py-12'>
-      <Card className='w-full max-w-sm shadow-lg'>
-        <CardHeader className='space-y-2 text-center'>
-          <CardTitle className='text-2xl font-semibold'>登录妙妙屋</CardTitle>
-          <CardDescription>请输入用户账号以访问妙妙屋</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <form className='space-y-6' onSubmit={onSubmit}>
-            <div className='space-y-2'>
-              <Label htmlFor='username'>用户名</Label>
-              <Input
-                id='username'
-                name='username'
-                type='text'
-                autoCapitalize='none'
-                autoComplete='username'
-                autoFocus
-                placeholder='请输入用户名'
-                {...form.register('username', { required: true })}
-              />
-            </div>
-            <div className='space-y-2'>
-              <Label htmlFor='password'>密码</Label>
-              <Input
-                id='password'
-                name='password'
-                type='password'
-                autoComplete='current-password'
-                placeholder='请输入密码'
-                {...form.register('password', { required: true })}
-              />
-            </div>
-            <div className='flex items-center space-x-2'>
-              <Checkbox
-                id='remember_me'
-                checked={form.watch('remember_me')}
-                onCheckedChange={(checked) => form.setValue('remember_me', checked === true)}
-              />
-              <Label htmlFor='remember_me' className='text-sm font-normal cursor-pointer'>
-                记住我
-              </Label>
-            </div>
-            {captchaConfig?.enabled && captchaConfig.site_key && (
-              <TurnstileWidget siteKey={captchaConfig.site_key} onToken={setTurnstileToken} />
-            )}
-            {/* 两个入口并排一行。passkey 只在 https / localhost 下可用,裸 IP + http 部署里
-                整块隐藏 —— 浏览器在非安全上下文里根本没有 navigator.credentials;
-                隐藏后登录按钮由 flex-1 自然占满整行,不需要额外分支。 */}
-            <div className='flex gap-2'>
-              <Button type='submit' className='flex-1' disabled={login.isPending}>
-                {login.isPending ? '登录中...' : '登录'}
-              </Button>
-              {passkeySupported() && (
-                <Button
-                  type='button'
-                  variant='outline'
-                  className='flex-1'
-                  disabled={passkeyLogin.isPending}
-                  onClick={() => passkeyLogin.mutate()}
-                >
-                  <KeyRound className='mr-2 h-4 w-4 shrink-0' />
-                  <span className='truncate'>
-                    {passkeyLogin.isPending ? '验证中...' : 'Passkey 登录'}
-                  </span>
-                </Button>
+    <div className='login-pixel-bg flex min-h-svh flex-col items-center justify-center px-4 py-12'>
+      <div className='w-full max-w-[400px] space-y-6'>
+        <div className='flex flex-col items-center gap-3 text-center'>
+          <img
+            src={`${import.meta.env.BASE_URL}assets/smartrealm.svg`}
+            alt='SmartRealm'
+            className='size-12 rounded-2xl shadow-md ring-1 ring-black/5 dark:ring-white/10'
+          />
+          <div className='space-y-1'>
+            <h1 className='text-2xl font-semibold tracking-tight text-foreground'>
+              SmartRealm
+            </h1>
+            <p className='text-sm text-muted-foreground'>
+              订阅管理与全链路智能监控
+            </p>
+          </div>
+        </div>
+
+        <Card className='rounded-2xl border-border/80 bg-card/95 shadow-xl shadow-slate-900/5 backdrop-blur-sm dark:shadow-black/30'>
+          <CardHeader className='space-y-1 pb-4'>
+            <CardTitle className='text-lg font-semibold tracking-tight'>
+              登录控制台
+            </CardTitle>
+            <CardDescription className='text-xs'>
+              使用账号密码或 Passkey 安全接入
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <form className='space-y-4' onSubmit={onSubmit}>
+              <div className='space-y-1.5'>
+                <Label htmlFor='username' className='text-xs font-medium text-muted-foreground'>
+                  用户名
+                </Label>
+                <Input
+                  id='username'
+                  name='username'
+                  type='text'
+                  autoCapitalize='none'
+                  autoComplete='username'
+                  autoFocus
+                  placeholder='请输入用户名'
+                  className='h-10 rounded-lg bg-background/70'
+                  {...form.register('username', { required: true })}
+                />
+              </div>
+              <div className='space-y-1.5'>
+                <Label htmlFor='password' className='text-xs font-medium text-muted-foreground'>
+                  密码
+                </Label>
+                <Input
+                  id='password'
+                  name='password'
+                  type='password'
+                  autoComplete='current-password'
+                  placeholder='请输入密码'
+                  className='h-10 rounded-lg bg-background/70'
+                  {...form.register('password', { required: true })}
+                />
+              </div>
+              <div className='flex items-center space-x-2 pt-0.5'>
+                <Checkbox
+                  id='remember_me'
+                  checked={form.watch('remember_me')}
+                  onCheckedChange={(checked) => form.setValue('remember_me', checked === true)}
+                />
+                <Label htmlFor='remember_me' className='cursor-pointer text-sm font-normal text-muted-foreground'>
+                  记住登录状态
+                </Label>
+              </div>
+              {captchaConfig?.enabled && captchaConfig.site_key && (
+                <TurnstileWidget siteKey={captchaConfig.site_key} onToken={setTurnstileToken} />
               )}
-            </div>
-          </form>
-        </CardContent>
-      </Card>
+              <div className='flex gap-2.5 pt-1'>
+                <Button type='submit' className='h-10 flex-1 rounded-lg font-medium' disabled={login.isPending}>
+                  {login.isPending ? '登录中...' : '登录'}
+                </Button>
+                {passkeySupported() && (
+                  <Button
+                    type='button'
+                    variant='outline'
+                    className='h-10 flex-1 rounded-lg font-medium'
+                    disabled={passkeyLogin.isPending}
+                    onClick={() => passkeyLogin.mutate()}
+                  >
+                    <KeyRound className='mr-1.5 h-4 w-4 shrink-0' />
+                    <span className='truncate'>
+                      {passkeyLogin.isPending ? '验证中...' : 'Passkey'}
+                    </span>
+                  </Button>
+                )}
+              </div>
+            </form>
+          </CardContent>
+        </Card>
+
+        <p className='text-center font-mono text-xs text-muted-foreground/75'>
+          {SR_SITE_HOST} · 固定出口与链路控制台
+        </p>
+      </div>
     </div>
   )
 }
@@ -338,9 +368,9 @@ function TwoFactorStep({
 
   return (
     <div className='login-pixel-bg flex min-h-svh items-center justify-center px-4 py-12'>
-      <Card className='w-full max-w-sm shadow-lg'>
+      <Card className='w-full max-w-[400px] rounded-2xl border-border/80 bg-card/95 shadow-xl backdrop-blur-sm'>
         <CardHeader className='space-y-2 text-center'>
-          <CardTitle className='text-2xl font-semibold'>两步验证</CardTitle>
+          <CardTitle className='text-xl font-semibold tracking-tight'>两步验证</CardTitle>
           <CardDescription>
             {useRecovery ? '请输入恢复码' : '请输入验证器应用中的 6 位验证码'}
           </CardDescription>
@@ -489,7 +519,7 @@ function InitialSetupView() {
     <div className='login-pixel-bg flex min-h-svh items-center justify-center px-4 py-12'>
       <Card className='w-full max-w-md shadow-lg'>
         <CardHeader className='space-y-2 text-center'>
-          <CardTitle className='text-2xl font-semibold'>欢迎使用妙妙屋</CardTitle>
+          <CardTitle className='text-2xl font-semibold'>欢迎使用 SmartRealm</CardTitle>
           <CardDescription>
             这是首次启动，请创建管理员账号。首次注册的用户将自动成为管理员。
           </CardDescription>

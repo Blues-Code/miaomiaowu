@@ -297,6 +297,10 @@ func (h *SubscriptionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		hasAccess, err := h.repo.UserHasAccessToSubscribeFile(r.Context(), username, subscribeFile.ID)
 		if err != nil {
 			logger.Info("[Security] 权限校验失败", "username", username, "filename", filename, "error", err)
+			if strings.HasPrefix(filename, "smartrealm-") {
+				writeError(w, http.StatusServiceUnavailable, errors.New("无法核验订阅权限"))
+				return
+			}
 		} else if !hasAccess {
 			logger.Info("[Security] 用户无权访问订阅文件", "username", username, "filename", filename, "subscribe_file_id", subscribeFile.ID)
 			writeError(w, http.StatusNotFound, errors.New("not found"))
@@ -1091,6 +1095,16 @@ func (h *SubscriptionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		headerValue := buildSubscriptionHeader(finalLimit, finalUsed, expireAt)
 		w.Header().Set("subscription-userinfo", headerValue)
 		logger.Info("[Subscription] 设置订阅用户信息头", "header", headerValue)
+	}
+	if hasSubscribeFile && username != "" && strings.HasPrefix(filename, "smartrealm-") &&
+		(clientType == "" || clientType == "clash" || clientType == "clashmeta") &&
+		!fromSingboxTemplate && !fromSurgeTemplate && !fromLoonTemplate && !fromQXTemplate {
+		w.Header().Set("Cache-Control", "private, no-store")
+		data, err = h.applyRouting(r.Context(), username, filename, data)
+		if err != nil {
+			writeError(w, http.StatusServiceUnavailable, errors.New("无法验证路由策略或固定出口，保留上次订阅"))
+			return
+		}
 	}
 	w.Header().Set("profile-update-interval", "24")
 	// 只有非浏览器访问时才添加 content-disposition 头（避免浏览器直接下载）

@@ -13,6 +13,7 @@ import { AnimeStarfield } from '@/components/anime-starfield'
 import { DebugFloatingViewer } from '@/components/debug-floating-viewer'
 import { NavigationProgress } from '@/components/navigation-progress'
 import { Topbar } from '@/components/layout/topbar'
+import { CommandPalette } from '@/components/command-palette'
 
 function RootComponent() {
   const [isMobile, setIsMobile] = useState(false)
@@ -41,6 +42,7 @@ function RootComponent() {
       <NavigationProgress />
       {auth.accessToken && <AnimeStarfield />}
       {showTopbar && <Topbar />}
+      {auth.accessToken && <CommandPalette />}
       <Outlet />
       <DebugFloatingViewer />
       <Toaster

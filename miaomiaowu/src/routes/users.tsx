@@ -430,7 +430,7 @@ function UsersPage() {
 
   return (
     <div className='min-h-svh bg-background'>
-      <main className='mx-auto w-full max-w-6xl px-4 py-8 sm:px-6 pt-24'>
+      <main className='mx-auto w-full max-w-7xl px-4 py-8 sm:px-6 pt-24'>
         <section className='space-y-3'>
           <h1 className='text-3xl font-semibold tracking-tight'>用户管理</h1>
           <p className='text-muted-foreground'>查看系统用户，调整启用状态并重置密码。</p>
@@ -465,24 +465,25 @@ function UsersPage() {
                   header: '用户名',
                   cell: (user) => user.username,
                   cellClassName: 'font-medium',
-                  width: '160px'
                 },
                 {
                   header: '昵称',
                   cell: (user) => user.nickname || '—',
-                  width: '160px'
                 },
                 {
                   header: '邮箱',
-                  cell: (user) => user.email || '—',
+                  cell: (user) => (
+                    <span className='block max-w-[165px] truncate' title={user.email || undefined}>
+                      {user.email || '—'}
+                    </span>
+                  ),
                   cellClassName: 'text-muted-foreground',
-                  width: '200px'
                 },
                 {
                   header: '备注',
                   cell: (user) => (
-                    <div className='flex items-center gap-2'>
-                      <span className='truncate max-w-[150px]' title={user.remark}>{user.remark || '—'}</span>
+                    <div className='flex items-center gap-1.5'>
+                      <span className='truncate max-w-[88px]' title={user.remark}>{user.remark || '—'}</span>
                       <Button
                         variant='ghost'
                         size='icon'
@@ -493,7 +494,6 @@ function UsersPage() {
                       </Button>
                     </div>
                   ),
-                  width: '200px'
                 },
                 {
                   header: '自定义连接',
@@ -512,7 +512,7 @@ function UsersPage() {
                         }}
                       >
                         <PopoverTrigger asChild>
-                          <Button variant='ghost' size='sm' className='h-7 px-2 font-mono text-xs'>
+                          <Button variant='ghost' size='sm' className='h-7 px-1.5 font-mono text-xs'>
                             {code ? (
                               <Tooltip>
                                 <TooltipTrigger asChild>
@@ -560,17 +560,25 @@ function UsersPage() {
                       </Popover>
                     )
                   },
-                  width: '140px'
                 },
                 {
                   header: '角色',
                   cell: (user) => {
                     const isAdminRow = user.role === 'admin'
-                    return <span className='text-sm font-medium'>{isAdminRow ? '管理员' : '普通用户'}</span>
+                    return (
+                      <span
+                        className={
+                          isAdminRow
+                            ? 'inline-flex items-center rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary'
+                            : 'inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground'
+                        }
+                      >
+                        {isAdminRow ? '管理员' : '普通用户'}
+                      </span>
+                    )
                   },
                   headerClassName: 'text-center',
                   cellClassName: 'text-center',
-                  width: '100px'
                 },
                 {
                   header: '状态',
@@ -592,7 +600,6 @@ function UsersPage() {
                   },
                   headerClassName: 'text-center',
                   cellClassName: 'text-center',
-                  width: '100px'
                 },
                 {
                   header: '订阅获取',
@@ -603,7 +610,6 @@ function UsersPage() {
                       onChange={(payload) => subscriptionFetchMutation.mutate(payload)}
                     />
                   ),
-                  width: '180px'
                 },
                 {
                   header: '操作',
@@ -612,10 +618,11 @@ function UsersPage() {
                     return isAdminRow ? (
                       <span className='text-sm text-muted-foreground'>—</span>
                     ) : (
-                      <div className='flex items-center justify-end gap-2'>
+                      <div className='flex items-center justify-end gap-1.5'>
                         <Button
                           size='sm'
                           variant='outline'
+                          className='h-7 px-2 text-xs'
                           disabled={resetMutation.isPending}
                           onClick={() =>
                             setResetState({
@@ -629,6 +636,7 @@ function UsersPage() {
                         <Button
                           size='sm'
                           variant='outline'
+                          className='h-7 px-2 text-xs'
                           onClick={() =>
                             setSubscriptionManageState({
                               username: user.username,
@@ -642,6 +650,7 @@ function UsersPage() {
                         <Button
                           size='sm'
                           variant='destructive'
+                          className='h-7 px-2 text-xs'
                           disabled={deleteMutation.isPending}
                           onClick={() => setDeleteUsername(user.username)}
                         >

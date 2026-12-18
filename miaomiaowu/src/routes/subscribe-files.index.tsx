@@ -6,6 +6,7 @@ import { load as parseYAML, dump as dumpYAML } from 'js-yaml'
 import { toast } from 'sonner'
 import { format, addDays, isPast, differenceInCalendarDays, isToday } from 'date-fns'
 import { useAuthStore } from '@/stores/auth-store'
+import { PersonalUsage, personalUsage } from '@/components/personal-usage'
 import { api } from '@/lib/api'
 import { handleServerError } from '@/lib/handle-server-error'
 import { useMediaQuery } from '@/hooks/use-media-query'
@@ -459,6 +460,7 @@ function SubscribeFilesPage() {
 
   // 获取订阅文件列表
   const { data: filesData, isLoading } = useQuery({
+    refetchInterval: 60_000,
     queryKey: ['subscribe-files'],
     queryFn: async () => {
       const response = await api.get('/api/admin/subscribe-files')
@@ -1085,7 +1087,7 @@ function SubscribeFilesPage() {
     },
     onSuccess: (newMode) => {
       queryClient.invalidateQueries({ queryKey: ['proxy-provider-configs'] })
-      toast.success(`已切换为${newMode === 'mmw' ? '妙妙屋处理' : '客户端处理'}`)
+      toast.success(`已切换为${newMode === 'mmw' ? 'SmartRealm 处理' : '客户端处理'}`)
     },
     onError: (error: any) => {
       toast.error(error.response?.data?.error || '切换失败')
@@ -1268,7 +1270,7 @@ function SubscribeFilesPage() {
           exclude_filter: '',
           exclude_type: protocol.excludeType,
           override: '',
-          process_mode: 'mmw', // 使用 MMW 模式（妙妙屋处理）
+          process_mode: 'mmw', // 使用 MMW 模式（SmartRealm 处理）
         })
         results.push({ name: providerName, success: true })
       } catch (error: any) {
@@ -1290,7 +1292,7 @@ function SubscribeFilesPage() {
   // 预览妙妙屋处理后的配置
   const handlePreviewProxyProvider = async (config: ProxyProviderConfig) => {
     if (config.process_mode !== 'mmw') {
-      toast.error('仅妙妙屋处理模式支持预览')
+      toast.error('仅SmartRealm 处理模式支持预览')
       return
     }
 
@@ -1331,7 +1333,7 @@ function SubscribeFilesPage() {
       config.url = selectedExternalSub.url
     } else {
       // 妙妙屋处理模式，URL 指向后端接口
-      const baseUrl = typeof window !== 'undefined' ? window.location.origin : '{妙妙屋地址}'
+      const baseUrl = typeof window !== 'undefined' ? window.location.origin : '{SmartRealm地址}'
       // 编辑模式使用实际 ID，新建模式使用占位符
       const configId = editingProxyProvider?.id || '{config_id}'
       config.url = `${baseUrl}/api/proxy-provider/${configId}?token=${userToken || '{user_token}'}`
@@ -3008,7 +3010,7 @@ const handleUpload = () => {
                           <Info className='h-4 w-4 text-muted-foreground cursor-help' />
                         </TooltipTrigger>
                         <TooltipContent className='max-w-xs'>
-                          {file.description}
+                          {personalUsage(file.description)?.note ?? file.description}
                         </TooltipContent>
                       </Tooltip>
                     ) : null,
@@ -3674,6 +3676,8 @@ const handleUpload = () => {
                       const displayTraffic = traffic || (probeTotal && probeTotal.limit_gb > 0 ? probeTotal : null)
 
                       const progressBar = (() => {
+                        const usage = personalUsage(file.description)
+                        if (usage) return <PersonalUsage data={usage} compact />
                         if (!displayTraffic || displayTraffic.limit_gb === 0) {
                           return <span className='text-muted-foreground text-xs'>未配置探针</span>
                         }
@@ -3767,7 +3771,7 @@ const handleUpload = () => {
                                   })}
                                 </div>
                               ) : (
-                                <p className='text-xs text-muted-foreground'>未配置探针</p>
+                                <p className='text-xs text-muted-foreground'>{personalUsage(file.description) ? '个人流量来自 3X-UI，不使用整机探针。' : '未配置探针'}</p>
                               )}
                             </div>
                             <Button
@@ -3799,7 +3803,7 @@ const handleUpload = () => {
                     },
                     headerClassName: 'text-center',
                     cellClassName: 'text-center',
-                    width: '110px',
+                    width: '214px',
                   },
                   {
                     header: '',
@@ -3843,7 +3847,8 @@ const handleUpload = () => {
                         </Button>
                         <Button
                           variant='ghost'
-                          size='sm'
+                          size='icon'
+                          className='h-7 w-7'
                           onClick={() => handleEditMetadata(file)}
                           disabled={updateMetadataMutation.isPending}
                         >
@@ -3851,7 +3856,8 @@ const handleUpload = () => {
                         </Button>
                         <Button
                           variant='ghost'
-                          size='sm'
+                          size='icon'
+                          className='h-7 w-7'
                           onClick={() => handleEditConfig(file)}
                         >
                           <Edit className='h-4 w-4' />
@@ -3860,8 +3866,8 @@ const handleUpload = () => {
                           <AlertDialogTrigger asChild>
                             <Button
                               variant='ghost'
-                              size='sm'
-                              className='text-destructive hover:text-destructive'
+                              size='icon'
+                              className='h-7 w-7 text-destructive hover:text-destructive'
                               disabled={deleteMutation.isPending}
                             >
                               <Trash2 className='h-4 w-4' />
@@ -5001,12 +5007,12 @@ const handleUpload = () => {
                                   variant={config.process_mode === 'mmw' ? 'default' : 'secondary'}
                                   className='cursor-pointer hover:opacity-80'
                                 >
-                                  {config.process_mode === 'mmw' ? '妙妙屋处理' : '客户端处理'}
+                                  {config.process_mode === 'mmw' ? 'SmartRealm 处理' : '客户端处理'}
                                 </Badge>
                               </Button>
                             </TooltipTrigger>
                             <TooltipContent>
-                              点击切换为{config.process_mode === 'mmw' ? '客户端处理' : '妙妙屋处理'}
+                              点击切换为{config.process_mode === 'mmw' ? '客户端处理' : 'SmartRealm 处理'}
                             </TooltipContent>
                           </Tooltip>
                         ),
@@ -5246,12 +5252,12 @@ const handleUpload = () => {
                                     variant={config.process_mode === 'mmw' ? 'default' : 'secondary'}
                                     className='cursor-pointer hover:opacity-80'
                                   >
-                                    {config.process_mode === 'mmw' ? '妙妙屋' : '客户端'}
+                                    {config.process_mode === 'mmw' ? 'SmartRealm' : '客户端'}
                                   </Badge>
                                 </Button>
                               </TooltipTrigger>
                               <TooltipContent>
-                                点击切换为{config.process_mode === 'mmw' ? '客户端处理' : '妙妙屋处理'}
+                                点击切换为{config.process_mode === 'mmw' ? '客户端处理' : 'SmartRealm 处理'}
                               </TooltipContent>
                             </Tooltip>
                             <div className='font-medium text-sm truncate'>{config.name}</div>
@@ -5905,20 +5911,12 @@ const handleUpload = () => {
                   {!editingProxyProvider && (
                     <div className='space-y-2 sm:col-span-2'>
                       <Label htmlFor='pp-subscription'>外部订阅 *</Label>
-                      <select
-                        id='pp-subscription'
-                        className='flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors'
-                        value={selectedExternalSub?.id || ''}
-                        onChange={(e) => {
-                          const sub = externalSubs.find(s => s.id === Number(e.target.value))
-                          setSelectedExternalSub(sub || null)
-                        }}
-                      >
-                        <option value=''>请选择外部订阅</option>
-                        {externalSubs.map(sub => (
-                          <option key={sub.id} value={sub.id}>{sub.name}</option>
-                        ))}
-                      </select>
+                      <Select value={String(selectedExternalSub?.id ?? 'none')} onValueChange={id=>setSelectedExternalSub(externalSubs.find(sub=>String(sub.id)===id)??null)}>
+                        <SelectTrigger id='pp-subscription'><SelectValue/></SelectTrigger>
+                        <SelectContent><SelectItem value='none'>请选择外部订阅</SelectItem>
+                          {externalSubs.map(sub=><SelectItem key={sub.id} value={String(sub.id)}>{sub.name}</SelectItem>)}
+                        </SelectContent>
+                      </Select>
                     </div>
                   )}
                   <div className='space-y-2'>
@@ -5966,15 +5964,10 @@ const handleUpload = () => {
                   )}
                   <div className='space-y-2'>
                     <Label htmlFor='pp-type'>类型</Label>
-                    <select
-                      id='pp-type'
-                      className='flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors'
-                      value={proxyProviderForm.type}
-                      onChange={(e) => setProxyProviderForm(prev => ({ ...prev, type: e.target.value }))}
-                    >
-                      <option value='http'>http</option>
-                      <option value='file'>file</option>
-                    </select>
+                    <Select value={proxyProviderForm.type} onValueChange={type=>setProxyProviderForm(prev=>({...prev,type}))}>
+                      <SelectTrigger id='pp-type'><SelectValue/></SelectTrigger>
+                      <SelectContent><SelectItem value='http'>http</SelectItem><SelectItem value='file'>file</SelectItem></SelectContent>
+                    </Select>
                   </div>
                   <div className='space-y-2'>
                     <Label htmlFor='pp-interval'>更新间隔(秒)</Label>
@@ -6108,15 +6101,15 @@ const handleUpload = () => {
                     className='h-auto py-3 px-4 flex flex-col items-start text-left'
                     onClick={() => setProxyProviderForm(prev => ({ ...prev, process_mode: 'mmw' }))}
                   >
-                    <span className='font-medium'>由妙妙屋处理</span>
-                    <span className='text-xs opacity-70 font-normal'>URL 指向妙妙屋接口</span>
+                    <span className='font-medium'>由SmartRealm 处理</span>
+                    <span className='text-xs opacity-70 font-normal'>URL 指向SmartRealm接口</span>
                   </Button>
                 </div>
               </div>
 
               {/* 高级配置 */}
               <div className='space-y-4'>
-                <h4 className='font-medium text-sm'>高级配置 {proxyProviderForm.process_mode === 'client' ? '(输出到配置)' : '(由妙妙屋处理)'}</h4>
+                <h4 className='font-medium text-sm'>高级配置 {proxyProviderForm.process_mode === 'client' ? '(输出到配置)' : '(由SmartRealm 处理)'}</h4>
                 <div className='grid grid-cols-1 sm:grid-cols-2 gap-4'>
                   <div className='space-y-2'>
                     <Label htmlFor='pp-filter'>节点过滤(正则)</Label>
@@ -6621,7 +6614,7 @@ const handleUpload = () => {
         <DialogContent className='max-w-3xl max-h-[80vh]'>
           <DialogHeader>
             <DialogTitle>预览处理结果 - {previewConfigName}</DialogTitle>
-            <DialogDescription>妙妙屋处理后的代理节点配置</DialogDescription>
+            <DialogDescription>SmartRealm 处理后的代理节点配置</DialogDescription>
           </DialogHeader>
 
           <div className='relative'>

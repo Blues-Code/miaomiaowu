@@ -1,0 +1,815 @@
+import { Operations } from "./operations";
+import { FleetSummary } from "./route-summary";
+import { toast } from "sonner";
+import { RouteControls } from "./route-controls";
+import { useState, type ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
+import {
+  ArrowDownLeft,
+  ArrowUpRight,
+  RefreshCw,
+  X,
+  ArrowDown,
+  ArrowUp,
+  ChevronDown,
+  ShieldCheck,
+  ShieldAlert,
+  Radio,
+  Waypoints,
+} from "lucide-react";
+import { profileQueryFn } from "@/lib/profile";
+import { api } from "@/lib/api";
+import { SR_TARGET_IP } from "@/lib/smartrealm-config";
+import { personalUsage } from "./personal-usage";
+import { Chain, Overview, Trends, type Status } from "./monitor";
+import s from "./usage-dashboard.module.css";
+
+type FileInfo = { id: number; name: string; description?: string };
+const palette = ["#2563eb", "#0d9488", "#d97706", "#7c3aed", "#e11d48"];
+const fmt = (n: number) =>
+  n.toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+const percent = (ratio: number) =>
+  ratio > 0 && ratio < 0.0005 ? "<0.1%" : (ratio * 100).toFixed(1) + "%";
+const metrics = { total: "累计", down: "下载", up: "上传" };
+type Metric = keyof typeof metrics;
+function fmtBytes(x: number) {
+  const i = Math.min(4, Math.floor(Math.log(Math.max(x, 1)) / Math.log(1024)));
+  return (
+    (x / 1024 ** i).toFixed(i ? 1 : 0) +
+    " " +
+    ["B", "KiB", "MiB", "GiB", "TiB"][i]
+  );
+}
+function prettyNode(name: string) {
+  return name.replace(/^(WgetCloud|JMS)-/, "$1 · ");
+}
+
+export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
+  const profile = useQuery({ queryKey: ["profile"], queryFn: profileQueryFn });
+  const query = useQuery({
+    queryKey: ["user-subscriptions", profile.data?.username],
+    queryFn: async () =>
+      (await api.get("/api/subscriptions")).data as {
+        subscriptions: FileInfo[];
+      },
+    enabled: !!profile.data?.username,
+    refetchInterval: 60000,
+    staleTime: 30000,
+  });
+  const monitor = useQuery({
+    queryKey: ["sr-overview", profile.data?.username],
+    enabled: !!profile.data?.username,
+    queryFn: async () =>
+      (await api.get("/api/smartrealm/overview", { timeout: 8000 }))
+        .data as Status,
+    refetchInterval: (q) =>
+      Object.values(q.state.data?.clients ?? {}).some((c) =>
+        c.devices?.some((d) => d.state === "queued" || d.state === "working"),
+      )
+        ? 2000
+        : 10000,
+    retry: false,
+    gcTime: 0,
+  });
+  const [busy, setBusy] = useState<"host" | "probe" | null>(null);
+  async function trigger(action: "host" | "probe") {
+    if (busy) return;
+    setBusy(action);
+    try {
+      await api.post(
+        "/api/smartrealm/overview",
+        { action },
+        { timeout: 52000 },
+      );
+      const { data, isError } = await monitor.refetch();
+      if (!data || isError) throw new Error();
+      if (action === "host") {
+        query.refetch();
+        toast.success("服务器状态已刷新");
+      } else {
+        const lines = data.network?.lines ?? [];
+        toast.success(
+          "探测完成 · " +
+            lines.filter((x) => x.ms !== null).length +
+            " / " +
+            lines.length +
+            " 可达",
+        );
+      }
+    } catch (e: any) {
+      const code = e.response?.status;
+      toast.error(
+        code === 429
+          ? action === "probe"
+            ? "探测进行中或距上次不足 20 秒"
+            : "请间隔 3 秒再刷新"
+          : code === 403
+            ? "需要管理员权限"
+            : "本次更新未完成，请稍后重试",
+      );
+    } finally {
+      setBusy(null);
+    }
+  }
+  const snapshot = monitor.isError ? undefined : monitor.data;
+  const [selected, select] = useState<number | null>(null);
+  const [expandedRow, setExpandedRow] = useState<number | null>(null);
+  const [sort, setSort] = useState<{ key: Metric; desc: boolean }>({
+    key: "total",
+    desc: true,
+  });
+  if (profile.isError || query.isError)
+    return (
+      <div className="pt-32 text-center">
+        流量读取失败。
+        <button
+          className="underline"
+          onClick={() =>
+            profile.isError ? profile.refetch() : query.refetch()
+          }
+        >
+          重新加载
+        </button>
+      </div>
+    );
+  if (!query.data)
+    return (
+      <div className="pt-32 text-center text-muted-foreground">
+        正在读取流量…
+      </div>
+    );
+  const files = query.data.subscriptions ?? [];
+  const rows = files
+    .flatMap((f) => {
+      const d = personalUsage(f.description);
+      return d
+        ? [
+            {
+              id: f.id,
+              name: f.name.replace(/^SmartRealm\s*[·｜|_-]\s*/i, ""),
+              up: +d.up,
+              down: +d.down,
+              total: +d.total,
+              time: d.timestamp,
+            },
+          ]
+        : [];
+    })
+    .sort((a, b) => b.total - a.total)
+    .map((r, i) => ({ ...r, color: palette[i % palette.length] }));
+  if (!rows.length) return fallback;
+  const live =
+    snapshot &&
+    ({
+      ...snapshot,
+      clients: Object.fromEntries(
+        Object.entries(snapshot.clients).map(([fid, c]) => {
+          return [
+            fid,
+            {
+              ...c,
+              devices: c.devices?.map((d, index) => ({
+                ...d,
+                displayName:
+                  d.access?.computer || d.alias ||
+                  "未命名设备" +
+                    ((c.devices?.length ?? 0) > 1 ? " " + (index + 1) : ""),
+              })),
+            },
+          ];
+        }),
+      ),
+    } as Status | undefined);
+  const sum = rows.reduce(
+    (acc, r) => ({
+      up: acc.up + r.up,
+      down: acc.down + r.down,
+      total: acc.total + r.total,
+    }),
+    { up: 0, down: 0, total: 0 },
+  );
+  const active = rows.find((r) => r.id === selected);
+  const current = active ?? sum;
+  const single = rows.length === 1;
+  const ratio = (v: number) => (sum.total ? v / sum.total : 0);
+  const split = current.up / (current.up + current.down || 1);
+  const toggle = (id: number) => select(selected === id ? null : id);
+  const slices = single
+    ? [
+        { id: 0, name: "上传", fraction: split, color: "#3b82f6" },
+        {
+          id: 1,
+          name: "下载",
+          fraction: current.down / (current.up + current.down || 1),
+          color: "#14b8a6",
+        },
+      ]
+    : rows.map((r) => ({ ...r, fraction: ratio(r.total) }));
+  let offset = 0;
+  const ordered = [...rows].sort(
+    (a, b) => (b[sort.key] - a[sort.key]) * (sort.desc ? 1 : -1),
+  );
+  const stamp =
+    active?.time ??
+    (rows.every((r) => r.time === rows[0].time)
+      ? rows[0].time
+      : "各订阅更新时间不同");
+  const refreshBtn = (
+    <button
+      type="button"
+      className={s.refreshBtn}
+      aria-label={live?.host ? "刷新服务器" : "刷新流量"}
+      disabled={!!busy || query.isFetching}
+      onClick={() => {
+        if (live?.host) {
+          trigger("host");
+          return;
+        }
+        query.refetch();
+        monitor.refetch();
+      }}
+    >
+      <RefreshCw
+        size={14}
+        className={busy === "host" || query.isFetching ? "animate-spin" : ""}
+      />
+      <span>
+        {live?.host
+          ? busy === "host"
+            ? "刷新中…"
+            : "刷新"
+          : "刷新"}
+      </span>
+    </button>
+  );
+  return (
+    <main className={s.page}>
+      <Operations
+        live={live}
+        rows={rows}
+        username={profile.data!.username}
+        title="综合监控中心"
+        stamp={stamp}
+        action={refreshBtn}
+      >
+        {live ? (
+          <Overview data={live} busy={busy} probe={() => trigger("probe")} />
+        ) : (
+          <p className="mb-4 text-muted-foreground">
+            {monitor.isError
+              ? "实时监控暂不可用，保留上次流量统计"
+              : "正在读取监控数据…"}
+          </p>
+        )}
+        <section className={s.hero}>
+          <div className={s.stats}>
+            <div className={s.caption}>
+              {active?.name ?? (single ? rows[0].name : "全部订阅")} · 累计流量{" "}
+              {active && (
+                <button onClick={() => select(null)} aria-label="返回全部订阅">
+                  <X size={14} />
+                </button>
+              )}
+            </div>
+            <div className={s.number} aria-live="polite">
+              {fmt(current.total)} <small>GiB</small>
+            </div>
+            <div className={s.track}>
+              {current.up + current.down > 0 && (
+                <>
+                  <i style={{ width: split * 100 + "%" }} />
+                  <i />
+                </>
+              )}
+            </div>
+            <div className={s.pair}>
+              <div>
+                <span>
+                  <ArrowUpRight size={16} />
+                  上传
+                </span>
+                {fmt(current.up)} <small>GiB</small>
+              </div>
+              <div>
+                <span>
+                  <ArrowDownLeft size={16} />
+                  下载
+                </span>
+                {fmt(current.down)} <small>GiB</small>
+              </div>
+            </div>
+          </div>
+          <div className={s.chart}>
+            <div className={s.ring}>
+              <svg viewBox="0 0 120 120" aria-hidden>
+                <circle
+                  cx="60"
+                  cy="60"
+                  r="57"
+                  stroke="var(--border)"
+                  strokeWidth="1.5"
+                  strokeDasharray="1.5 4.46"
+                  opacity="0.85"
+                />
+                <circle cx="60" cy="60" r="49" stroke="var(--muted)" />
+                {slices.map((r) => {
+                  const start = offset;
+                  offset += r.fraction * 100;
+                  const len = r.fraction * 100;
+                  if (!len) return null;
+                  return (
+                    <circle
+                      key={r.id}
+                      cx="60"
+                      cy="60"
+                      r="49"
+                      pathLength={100}
+                      stroke={r.color}
+                      strokeDasharray={
+                        Math.max(len * 0.84, len - (len === 100 ? 0 : 0.55)) +
+                        " 100"
+                      }
+                      strokeDashoffset={-start}
+                      opacity={active && active.id !== r.id ? 0.3 : 1}
+                      onClick={single ? undefined : () => toggle(r.id)}
+                      style={{ cursor: single ? "default" : "pointer" }}
+                    >
+                      <title>
+                        {r.name} {percent(r.fraction)}
+                      </title>
+                    </circle>
+                  );
+                })}
+              </svg>
+              <div>
+                <strong>
+                  {active
+                    ? percent(ratio(active.total))
+                    : single
+                      ? percent(slices[1].fraction)
+                      : rows.length}
+                </strong>
+                {active
+                  ? active.name + " 占比"
+                  : single
+                    ? "下载占比"
+                    : "订阅数"}
+              </div>
+            </div>
+            <div className={s.legend}>
+              {slices.map((r) => (
+                <button
+                  key={r.id}
+                  disabled={single}
+                  aria-pressed={active?.id === r.id}
+                  onClick={() => toggle(r.id)}
+                >
+                  <i style={{ background: r.color }} />
+                  {r.name}
+                  <b>{percent(r.fraction)}</b>
+                </button>
+              ))}
+            </div>
+          </div>
+        </section>
+        {profile.data?.is_admin && live && <FleetSummary live={live} />}
+        <section className={s.list}>
+          <div className={s.listHead}>
+            <div className={s.listTitle}>
+              <h2>{single ? "我的订阅" : "订阅明细"}</h2>
+              {!single && (
+                <span className={s.countPill}>{rows.length} 个订阅</span>
+              )}
+              {live && (
+                <span className={s.activePill}>
+                  <i />
+                  {single
+                    ? rows.some((r) => {
+                        const c = live.clients[r.id];
+                        return c && c.last > 0 && live.time - c.last <= 60;
+                      })
+                      ? "活跃"
+                      : "空闲"
+                    : rows.filter((r) => {
+                        const c = live.clients[r.id];
+                        return c && c.last > 0 && live.time - c.last <= 60;
+                      }).length + " 活跃"}
+                </span>
+              )}
+              {!single && active && (
+                <button
+                  type="button"
+                  className={s.filterPill}
+                  onClick={() => select(null)}
+                >
+                  已筛选：{active.name}
+                  <X size={13} />
+                </button>
+              )}
+            </div>
+            <div className={s.listControls}>
+              {!single && (
+                <div className={s.sortGroup} role="group" aria-label="排序方式">
+                  {(Object.keys(metrics) as Metric[]).map((k) => (
+                    <button
+                      key={k}
+                      type="button"
+                      aria-pressed={sort.key === k}
+                      onClick={() =>
+                        setSort({
+                          key: k,
+                          desc: sort.key !== k || !sort.desc,
+                        })
+                      }
+                    >
+                      {metrics[k]}
+                      {sort.key === k &&
+                        (sort.desc ? (
+                          <ArrowDown size={12} />
+                        ) : (
+                          <ArrowUp size={12} />
+                        ))}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <span className={s.unitTag}>单位 GiB</span>
+            </div>
+          </div>
+          <div className={s.head}>
+            <span>客户端与速率</span>
+            <span>线路与出口</span>
+            <span>用量占比</span>
+            <span className={s.numHead}>上传</span>
+            <span className={s.numHead}>下载</span>
+            <span className={s.numHead}>累计</span>
+            <span />
+          </div>
+          <div className={s.rowsWrap}>
+            {ordered.map((r) => {
+              const client = live?.clients[r.id];
+              const isUp = !!(
+                client &&
+                live &&
+                client.last > 0 &&
+                live.time - client.last <= 60
+              );
+              const devices = client?.devices ?? [];
+              const primaryDevice = devices[0];
+              const hasAdminDetails =
+                devices.length > 0 || Boolean(client?.receipts?.length);
+              const isExpanded = expandedRow === r.id;
+              const exitOk = primaryDevice
+                ? primaryDevice.ip === (client?.landing ?? SR_TARGET_IP)
+                : true;
+              const devFresh =
+                primaryDevice && live
+                  ? live.time - primaryDevice.received <= 150
+                  : false;
+              const devScore = primaryDevice?.scores?.[primaryDevice.node]
+                ?.combined;
+              const devLatency =
+                primaryDevice?.warm || primaryDevice?.delay || 0;
+              return (
+                <div
+                  key={r.id}
+                  className={s.subItem}
+                  data-selected={
+                    !single && active?.id === r.id ? "true" : undefined
+                  }
+                  data-expanded={isExpanded ? "true" : undefined}
+                >
+                  <div
+                    role={single ? undefined : "button"}
+                    tabIndex={single ? undefined : 0}
+                    className={s.row}
+                    data-static={single ? "true" : undefined}
+                    aria-pressed={single ? undefined : active?.id === r.id}
+                    onClick={single ? undefined : () => toggle(r.id)}
+                    onKeyDown={
+                      single
+                        ? undefined
+                        : (e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              toggle(r.id);
+                            }
+                          }
+                    }
+                    title={
+                      single
+                        ? "更新于 " + r.time
+                        : "点击筛选 " + r.name + " · 更新于 " + r.time
+                    }
+                  >
+                      <div className={s.clientCell}>
+                        <div className={s.clientTop}>
+                          <i
+                            className={s.colorDot}
+                            style={{ background: r.color }}
+                          />
+                          <strong>{r.name}</strong>
+                          {live && (
+                            <span
+                              className={s.statusTag}
+                              data-live={isUp ? "true" : "false"}
+                            >
+                              <i />
+                              {isUp ? "活跃" : "空闲"}
+                            </span>
+                          )}
+                        </div>
+                        {live && (
+                          <div className={s.rateLine}>
+                            {client?.rate &&
+                            (client.rate[0] > 0 || client.rate[1] > 0) ? (
+                              <>
+                                <span>↑ {fmtBytes(client.rate[0])}/s</span>
+                                <span>↓ {fmtBytes(client.rate[1])}/s</span>
+                              </>
+                            ) : (
+                              <span className={s.rateMuted}>当前无实时流量</span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className={s.routeCell}>
+                        {primaryDevice ? (
+                          <>
+                            <div className={s.routeMain}>
+                              {devScore != null && (
+                                <span className={s.scoreChip}>
+                                  {devScore.toFixed(1)}
+                                </span>
+                              )}
+                              <span
+                                className={s.nodeText}
+                                title={primaryDevice.node}
+                              >
+                                {prettyNode(primaryDevice.node)}
+                              </span>
+                              {devLatency > 0 && (
+                                <span className={s.latencyText}>
+                                  {devLatency} ms
+                                </span>
+                              )}
+                            </div>
+                            <div className={s.routeSub}>
+                              <span
+                                className={s.exitBadge}
+                                data-ok={exitOk ? "true" : "false"}
+                              >
+                                {exitOk ? (
+                                  <ShieldCheck size={12} />
+                                ) : (
+                                  <ShieldAlert size={12} />
+                                )}
+                                {primaryDevice.ip}
+                              </span>
+                              <span className={s.deviceLabel}>
+                                {primaryDevice.displayName || "Mac"}
+                                {!devFresh && " · 上报过期"}
+                                {devices.length > 1 &&
+                                  " +" + (devices.length - 1)}
+                              </span>
+                            </div>
+                          </>
+                        ) : (
+                          <div className={s.routeIdle}>
+                            <Waypoints size={13} />
+                            <span>自动择快</span>
+                            <span className={s.routeSep}>·</span>
+                            <span className={s.monoDim}>
+                              落地 {client?.landing ?? SR_TARGET_IP}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className={s.share}>
+                        <span>
+                          <i
+                            style={{
+                              width: Math.max(
+                                ratio(r.total) > 0 ? 3 : 0,
+                                100 * ratio(r.total),
+                              ) + "%",
+                              background: r.color,
+                            }}
+                          />
+                        </span>
+                        <b>{percent(ratio(r.total))}</b>
+                      </div>
+
+                      <span className={s.numCell}>
+                        <em>上传 </em>
+                        {fmt(r.up)}
+                      </span>
+                      <span className={s.numCell}>
+                        <em>下载 </em>
+                        {fmt(r.down)}
+                      </span>
+                      <b className={s.totalCell}>{fmt(r.total)}</b>
+
+                      <div className={s.actionCell}>
+                        <button
+                          type="button"
+                          className={s.expandBtn}
+                          data-featured={hasAdminDetails ? "true" : undefined}
+                          aria-expanded={isExpanded}
+                          aria-label={
+                            isExpanded
+                              ? "收起 " + r.name + " 详情"
+                              : "展开 " + r.name + " 详情"
+                          }
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setExpandedRow(isExpanded ? null : r.id);
+                          }}
+                        >
+                          {hasAdminDetails && (
+                            <span>{isExpanded ? "收起" : "详情"}</span>
+                          )}
+                          <ChevronDown size={15} />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div
+                      className={s.drawerShell}
+                      data-open={isExpanded ? "true" : "false"}
+                      aria-hidden={!isExpanded}
+                    >
+                      <div className={s.drawerClip}>
+                        <div className={s.drawer}>
+                          {devices.length > 0 ? (
+                            devices.map((d) => (
+                              <RouteControls key={d.device} d={d} />
+                            ))
+                          ) : (
+                            client &&
+                            live && (
+                              <Chain
+                                client={client}
+                                name={r.name}
+                                network={live.network}
+                                time={live.time}
+                              />
+                            )
+                          )}
+                          {client?.receipts && (
+                            <ReceiptList receipts={client.receipts} />
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        {live && (
+          <Trends
+            data={live}
+            id={active?.id}
+            name={active?.name ?? (single ? rows[0].name : "全部订阅")}
+          />
+        )}
+        <footer>
+          3X-UI 客户端累计流量 · 每分钟刷新
+          {files.length > rows.length
+            ? " · 未计入 " + (files.length - rows.length) + " 个无统计订阅"
+            : ""}
+        </footer>
+      </Operations>
+    </main>
+  );
+}
+
+function ReceiptList({
+  receipts,
+}: {
+  receipts: { node: string; last: number; minutes: number }[];
+}) {
+  const [open, setOpen] = useState(false);
+  const [vendor, setVendor] = useState("全部");
+  const nowSec = Date.now() / 1000;
+  const recent = receipts.filter((x) => nowSec - x.last < 360).length;
+  const maxMin = Math.max(1, ...receipts.map((x) => x.minutes));
+  const providers = Array.from(
+    new Set(
+      receipts.map((x) =>
+        x.node.startsWith("WgetCloud-")
+          ? "WgetCloud"
+          : x.node.startsWith("JMS-")
+            ? "JMS"
+            : "其他",
+      ),
+    ),
+  );
+  const filtered = receipts.filter(
+    (x) => vendor === "全部" || x.node.startsWith(vendor + "-"),
+  );
+  return (
+    <div className={s.receiptCard}>
+      <button
+        type="button"
+        className={s.receiptHead}
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
+        <Radio size={15} />
+        <strong>免安装探测</strong>
+        <span
+          className={s.receiptPill}
+          data-active={recent > 0 ? "true" : undefined}
+        >
+          {recent ? "近 6 分钟 " + recent + " / " + receipts.length + " 活跃" : "等待新回执"}
+        </span>
+        <ChevronDown size={15} className={s.receiptChevron} />
+      </button>
+      <div
+        className={s.receiptShell}
+        data-open={open ? "true" : "false"}
+        aria-hidden={!open}
+      >
+        <div className={s.receiptClip}>
+          <div className={s.receiptBody}>
+            <div className={s.receiptToolbar}>
+              <p className={s.receiptNote}>
+                每 5 分钟被动回执 · 仅统计请求到达，不代表客户端选路或延迟
+              </p>
+              {providers.length > 1 && (
+                <div className={s.receiptFilters} role="group" aria-label="按供应商筛选回执">
+                  {["全部", ...providers].map((p) => (
+                    <button
+                      key={p}
+                      type="button"
+                      aria-pressed={vendor === p}
+                      onClick={() => setVendor(p)}
+                    >
+                      {p}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+            {!!filtered.length && (
+              <div className={s.receiptScrollWrap}>
+                <div className={s.receiptGrid}>
+                  {filtered.map((x) => {
+                    const fresh = nowSec - x.last < 360;
+                    const ratio = Math.min(100, Math.round((x.minutes / maxMin) * 100));
+                    return (
+                      <div
+                        key={x.node}
+                        className={s.beaconTile}
+                        data-fresh={fresh ? "true" : "false"}
+                      >
+                        <div className={s.beaconTop}>
+                          <i className={s.beaconDot} />
+                          <span className={s.beaconName} title={x.node}>
+                            {prettyNode(x.node)}
+                          </span>
+                          <time className={s.beaconTime}>
+                            {new Date(x.last * 1000).toLocaleTimeString("zh-CN", {
+                              hour12: false,
+                            })}
+                          </time>
+                        </div>
+                        <div className={s.beaconBarRow}>
+                          <div
+                            className={s.beaconSegments}
+                            title={`24h 活跃 ${x.minutes} 分钟（相对峰值 ${ratio}%）`}
+                          >
+                            {Array.from({ length: 12 }).map((_, segIdx) => {
+                              const lit = segIdx < Math.max(1, Math.round((ratio / 100) * 12));
+                              return (
+                                <i
+                                  key={segIdx}
+                                  data-lit={lit ? "true" : "false"}
+                                  data-fresh={fresh ? "true" : "false"}
+                                />
+                              );
+                            })}
+                          </div>
+                          <span className={s.beaconMin} title="24h 有回执的分钟数">
+                            {x.minutes}m · {ratio}%
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

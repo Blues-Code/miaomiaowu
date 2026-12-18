@@ -10,7 +10,6 @@ import {
   RefreshCw,
   Bug,
   Palette,
-  Sparkles,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { useAuthStore } from '@/stores/auth-store'
@@ -31,7 +30,6 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Switch } from '@/components/ui/switch'
 import { BackupDialog } from '@/components/backup-dialog'
-import { MmwxDialog } from '@/components/mmwx-dialog'
 import { SignOutDialog } from '@/components/sign-out-dialog'
 import { UpdateDialog } from '@/components/update-dialog'
 
@@ -39,7 +37,6 @@ export function UserMenu() {
   const [open, setOpen] = useDialogState<boolean>()
   const [backupDialogOpen, setBackupDialogOpen] = useState(false)
   const [updateDialogOpen, setUpdateDialogOpen] = useState(false)
-  const [mmwxDialogOpen, setMmwxDialogOpen] = useState(false)
 
   const { auth } = useAuthStore()
   const { currentVersion, hasUpdate, releaseUrl } = useVersionCheck()
@@ -130,24 +127,24 @@ export function UserMenu() {
             variant='outline'
             size='sm'
             aria-label={`用户菜单: ${displayName}`}
-            className='user-menu-trigger pixel-button h-9 min-w-0 justify-center gap-2 overflow-hidden px-2 py-2 sm:min-w-[120px] sm:gap-2 sm:px-3'
+            className='user-menu-trigger h-8.5 min-w-0 justify-center gap-2 overflow-hidden rounded-lg border-border/80 bg-card/80 px-2 hover:bg-muted/70 sm:px-2.5'
           >
             <span className='sr-only'>{`用户菜单: ${displayName}`}</span>
-            <Avatar className='um-avatar size-7 border-[1.5px] border-[color:rgba(241,140,110,0.45)] shadow-[2px_2px_0_rgba(0,0,0,0.2)]'>
+            <Avatar className='um-avatar size-6 rounded-full border border-border'>
               <AvatarImage src={avatarSrc} alt={displayName} />
-              <AvatarFallback>{fallbackText || '用户'}</AvatarFallback>
+              <AvatarFallback className='text-[11px]'>{fallbackText || '用户'}</AvatarFallback>
             </Avatar>
-            <div className='hidden sm:flex sm:flex-col sm:items-center sm:leading-tight'>
-              <span className='um-name max-w-[70px] truncate text-sm font-semibold'>
+            <div className='hidden sm:flex sm:items-center sm:gap-1.5'>
+              <span className='um-name max-w-[78px] truncate text-[13px] font-medium'>
                 {displayName}
               </span>
-              <span className='um-level text-muted-foreground text-xs tracking-[0.2em] uppercase'>
+              <span className='um-level rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium tracking-wider text-muted-foreground uppercase'>
                 {levelText}
               </span>
             </div>
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align='end' className='w-56 space-y-3 p-4'>
+        <DropdownMenuContent align='end' className='w-72 max-w-[95vw] space-y-3 p-4'>
           <div className='flex flex-col items-center gap-2 text-center'>
             <Avatar className='size-12'>
               <AvatarImage src={avatarSrc} alt={displayName} />
@@ -201,9 +198,9 @@ export function UserMenu() {
             onSelect={(e) => e.preventDefault()}
           >
             <Palette className='size-4 shrink-0' />
-            <div className='flex flex-1 gap-1'>
+            <div className='grid flex-1 grid-cols-2 gap-1'>
               {[
-                { value: 'miaomiaowu', label: '妙妙屋' },
+                { value: 'miaomiaowu', label: 'SR' },
                 { value: 'flat', label: '扁平' },
                 { value: 'anime', label: '二次元' },
                 { value: 'glass', label: '液态玻璃' },
@@ -223,7 +220,7 @@ export function UserMenu() {
                       window.location.reload()
                     }
                   }}
-                  className={`flex-1 border px-2 py-0.5 text-xs transition-colors ${
+                  className={`whitespace-nowrap rounded-md border px-2 py-1.5 text-xs transition-colors ${
                     (getCookie('mmw-theme-style') || 'miaomiaowu') === opt.value
                       ? 'bg-primary text-primary-foreground border-primary'
                       : 'bg-background hover:bg-muted border-border'
@@ -282,12 +279,6 @@ export function UserMenu() {
               版本 v{currentVersion}
             </a>
           </DropdownMenuItem>
-          <DropdownMenuItem
-            onClick={() => setMmwxDialogOpen(true)}
-            className='cursor-pointer justify-center'
-          >
-            <Sparkles className='size-4' /> 妙妙屋X
-          </DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem
             onClick={() => setOpen(true)}
@@ -310,7 +301,6 @@ export function UserMenu() {
         open={updateDialogOpen}
         onOpenChange={setUpdateDialogOpen}
       />
-      <MmwxDialog open={mmwxDialogOpen} onOpenChange={setMmwxDialogOpen} />
     </>
   )
 }
