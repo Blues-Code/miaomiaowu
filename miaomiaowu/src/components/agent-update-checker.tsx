@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import {
@@ -7,8 +7,8 @@ import {
   Check,
   CheckCircle2,
   Copy,
-  Globe,
   Laptop,
+  Radio,
   RefreshCw,
   ShieldCheck,
   Terminal,
@@ -16,6 +16,7 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
+import { profileQueryFn } from '@/lib/profile'
 import { useAuthStore } from '@/stores/auth-store'
 import { Button } from '@/components/ui/button'
 import {
@@ -25,6 +26,16 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+
+interface LocalAgentProbe {
+  version: string
+  deviceId?: string
+  computer?: string
+  model?: string
+  osUser?: string
+  os?: string
+  arch?: string
+}
 
 interface OverviewDevice {
   device: string
@@ -73,19 +84,16 @@ function compareSemver(a: string, b: string): number {
   return 0
 }
 
-function isIpLike(v?: string): boolean {
-  return /^\d{1,3}(\.\d{1,3}){3}$/.test((v ?? '').trim())
+function detectBrowserOS(): 'darwin' | 'windows' | 'linux' {
+  if (typeof navigator === 'undefined') return 'darwin'
+  const ua = (navigator.userAgent || '').toLowerCase()
+  if (ua.includes('windows')) return 'windows'
+  if (ua.includes('mac os') || ua.includes('macintosh')) return 'darwin'
+  return 'linux'
 }
 
-function formatShortRegion(region?: string, isp?: string): string {
-  const r = (region ?? '')
-    .split('·')
-    .map((x) => x.trim())
-    .filter((x) => x && x !== '中国')
-    .map((x) => x.replace(/(省|市|自治区|特别行政区)$/, ''))
-    .join(' ')
-  const i = (isp ?? '').split('/')[0].split('·')[0].trim()
-  return [r, i].filter(Boolean).join(' ')
+function isIpLike(v?: string): boolean {
+  return /^\d{1,3}(\.\d{1,3}){3}$/.test((v ?? '').trim())
 }
 
 function resolveDeviceName(d: OverviewDevice): string {
@@ -99,12 +107,43 @@ function resolveDeviceName(d: OverviewDevice): string {
   return label || `设备 ${d.device.slice(0, 6)}`
 }
 
+async function probeLocalLoopbackAgent(): Promise<LocalAgentProbe | null> {
+  if (typeof window === 'undefined') return null
+  const ctrl = new AbortController()
+  const timer = window.setTimeout(() => ctrl.abort(), 1200)
+  try {
+    const res = await fetch('http://127.0.0.1:28931/version', {
+      method: 'GET',
+      mode: 'cors',
+      cache: 'no-store',
+      signal: ctrl.signal,
+    })
+    if (!res.ok) return null
+    const data = (await res.json()) as LocalAgentProbe
+    if (!data || typeof data.version !== 'string') return null
+    return data
+  } catch {
+    return null
+  } finally {
+    window.clearTimeout(timer)
+  }
+}
+
 export function AgentUpdateChecker() {
   const { auth } = useAuthStore()
   const navigate = useNavigate()
+  const browserOS = useMemo(() => detectBrowserOS(), [])
   const [open, setOpen] = useState(false)
-  const [copiedId, setCopiedId] = useState<string>('')
-  const [quickOs, setQuickOs] = useState<'unix' | 'win'>('unix')
+  const [copied, setCopied] = useState(false)
+  const [probingLocal, setProbingLocal] = useState(false)
+  const [localProbe, setLocalProbe] = useState<LocalAgentProbe | null>(null)
+
+  const { data: profile } = useQuery({
+    queryKey: ['profile'],
+    queryFn: profileQueryFn,
+    enabled: Boolean(auth.accessToken),
+    staleTime: 5 * 60 * 1000,
+  })
 
   const { data, isFetching, refetch } = useQuery({
     queryKey: ['sr-agent-version-check'],
@@ -118,69 +157,122 @@ export function AgentUpdateChecker() {
     retry: false,
   })
 
+  const runLocalProbe = useCallback(async () => {
+    setProbingLocal(true)
+    try {
+      const hit = await probeLocalLoopbackAgent()
+      setLocalProbe(hit)
+    } finally {
+      setProbingLocal(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (auth.accessToken) {
+      void runLocalProbe()
+    }
+  }, [auth.accessToken, runLocalProbe])
+
   const latestVersion = normalizeVersion(data?.latestAgentVersion)
 
-  const devices = useMemo(() => {
-    const out: Array<
-      OverviewDevice & {
-        subName: string
-        displayName: string
-        currentVersion: string
-        needsUpdate: boolean
-        isLegacyStatic: boolean
-      }
-    > = []
-    const seen = new Set<string>()
-    for (const client of Object.values(data?.clients ?? {})) {
-      for (const dev of client.devices ?? []) {
-        if (!dev.device || seen.has(dev.device)) continue
-        seen.add(dev.device)
-        const currentVersion = normalizeVersion(
-          dev.access?.agentVersion || dev.agentVersion
-        )
-        const needsUpdate = Boolean(
-          latestVersion &&
-            (!currentVersion || compareSemver(currentVersion, latestVersion) < 0)
-        )
-        out.push({
-          ...dev,
-          subName: client.name || '',
-          displayName: resolveDeviceName(dev),
-          currentVersion,
-          needsUpdate,
-          isLegacyStatic: dev.source === 'static',
-        })
-      }
-    }
-    return out.sort((a, b) => {
-      if (a.needsUpdate !== b.needsUpdate) return a.needsUpdate ? -1 : 1
-      if (Boolean(a.offline) !== Boolean(b.offline)) return a.offline ? 1 : -1
-      return a.displayName.localeCompare(b.displayName)
+  // Match strictly the current logged-in user's own device on this OS as fallback
+  // when local loopback (v0.3.5+) isn't reachable (e.g. Safari or older v0.3.0-v0.3.4 agent).
+  const matchedOwnDevice = useMemo(() => {
+    const uname = (profile?.username ?? '').toLowerCase()
+    const ownClients = Object.values(data?.clients ?? {}).filter((c) => {
+      const cname = (c.name ?? '').toLowerCase()
+      return !uname || cname === uname || cname === uname.replace(/^sr-/, '')
     })
-  }, [data, latestVersion])
+    const pool = (
+      ownClients.length ? ownClients : Object.values(data?.clients ?? {})
+    ).flatMap((c) => c.devices ?? [])
+    if (localProbe?.deviceId) {
+      const exact = pool.find((d) => d.device === localProbe.deviceId)
+      if (exact) return exact
+    }
+    // Only match devices from the user's own subscription on the current browser OS
+    const ownPool = ownClients.flatMap((c) => c.devices ?? [])
+    const sameOs = ownPool.filter(
+      (d) => (d.os ?? '').toLowerCase() === browserOS
+    )
+    const candidates = sameOs.length ? sameOs : ownPool
+    return (
+      candidates.find((d) => !d.offline) ??
+      candidates[0] ??
+      null
+    )
+  }, [data, profile?.username, browserOS, localProbe?.deviceId])
 
-  const outdatedCount = devices.filter((d) => d.needsUpdate).length
-  const upToDateCount = devices.length - outdatedCount
+  const detectedMode: 'direct' | 'matched' | 'none' = localProbe
+    ? 'direct'
+    : matchedOwnDevice
+      ? 'matched'
+      : 'none'
+
+  const currentVersion = normalizeVersion(
+    localProbe?.version ||
+      matchedOwnDevice?.access?.agentVersion ||
+      matchedOwnDevice?.agentVersion
+  )
+  const isLegacyStatic =
+    !localProbe && matchedOwnDevice?.source === 'static'
+
+  const status: 'latest' | 'outdated' | 'legacy' | 'none' = (() => {
+    if (detectedMode === 'none') return 'none'
+    if (isLegacyStatic) return 'legacy'
+    if (
+      latestVersion &&
+      (!currentVersion || compareSemver(currentVersion, latestVersion) < 0)
+    ) {
+      return 'outdated'
+    }
+    return 'latest'
+  })()
+
   const origin =
     typeof window !== 'undefined' && window.location.origin
       ? window.location.origin
       : ''
+  const isWin = (localProbe?.os || browserOS) === 'windows'
+  const upgradeCmd = isWin
+    ? `irm ${origin}/agent/upgrade.ps1 | iex`
+    : `curl -fsSL ${origin}/agent/upgrade.sh | bash`
 
-  const unixCmd = `curl -fsSL ${origin}/agent/upgrade.sh | bash`
-  const winCmd = `irm ${origin}/agent/upgrade.ps1 | iex`
-
-  const copyCommand = async (id: string, cmd: string, label?: string) => {
+  const copyCommand = async () => {
     try {
-      await navigator.clipboard.writeText(cmd)
-      setCopiedId(id)
-      toast.success(label ? `已复制 ${label} 的升级命令` : '已复制离线验签升级命令')
-      setTimeout(() => setCopiedId((prev) => (prev === id ? '' : prev)), 1800)
+      await navigator.clipboard.writeText(upgradeCmd)
+      setCopied(true)
+      toast.success('已复制本机离线验签升级命令')
+      setTimeout(() => setCopied(false), 1800)
     } catch {
       toast.error('复制失败，请手动复制')
     }
   }
 
-  if (!latestVersion && devices.length === 0) return null
+  const recheckAll = async () => {
+    await Promise.all([runLocalProbe(), refetch()])
+  }
+
+  if (!latestVersion && detectedMode === 'none') return null
+
+  const machineName =
+    localProbe?.computer ||
+    (matchedOwnDevice ? resolveDeviceName(matchedOwnDevice) : '当前电脑')
+  const machineModel =
+    localProbe?.model ||
+    matchedOwnDevice?.model ||
+    matchedOwnDevice?.access?.model ||
+    (browserOS === 'darwin'
+      ? 'macOS'
+      : browserOS === 'windows'
+        ? 'Windows'
+        : 'Linux')
+  const machineUser =
+    localProbe?.osUser ||
+    matchedOwnDevice?.access?.osUser ||
+    matchedOwnDevice?.osUser
+
+  const needsAction = status === 'outdated' || status === 'legacy'
 
   return (
     <>
@@ -188,35 +280,42 @@ export function AgentUpdateChecker() {
         type='button'
         onClick={() => {
           setOpen(true)
-          void refetch()
+          void recheckAll()
         }}
         title={
-          outdatedCount > 0
-            ? `检测到 ${outdatedCount} 台设备可升级至 ${latestVersion}，点击查看`
-            : `本地 Agent 版本检测（当前最新 ${latestVersion || '—'}）`
+          status === 'latest'
+            ? `本机 Agent 已是最新 (${currentVersion})`
+            : needsAction
+              ? `当前电脑 Agent 可更新至 ${latestVersion}，点击查看`
+              : `检测当前电脑 Agent 版本（服务端最新 ${latestVersion}）`
         }
-        aria-label='本地 Agent 版本检测'
+        aria-label='本机 Agent 版本检测'
         className={`relative inline-flex h-8.5 cursor-pointer items-center gap-1.5 rounded-lg border px-2 text-xs font-medium transition-colors sm:px-2.5 ${
-          outdatedCount > 0
+          needsAction
             ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 hover:bg-amber-500/15 dark:text-amber-300'
             : 'border-border bg-card/85 text-muted-foreground hover:border-primary/40 hover:text-foreground'
         }`}
       >
-        {outdatedCount > 0 ? (
+        {needsAction ? (
           <>
             <ArrowUpCircle className='size-3.5 shrink-0' />
             <span className='hidden whitespace-nowrap lg:inline'>
-              Agent 更新
+              本机可更新
             </span>
-            <span className='inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 font-mono text-[10px] font-bold text-white'>
-              {outdatedCount}
+            <span className='size-1.5 rounded-full bg-amber-500' />
+          </>
+        ) : status === 'latest' ? (
+          <>
+            <CheckCircle2 className='size-3.5 shrink-0 text-emerald-500' />
+            <span className='hidden whitespace-nowrap lg:inline'>
+              本机 {currentVersion}
             </span>
           </>
         ) : (
           <>
-            <CheckCircle2 className='size-3.5 shrink-0 text-emerald-500' />
+            <Terminal className='size-3.5 shrink-0' />
             <span className='hidden whitespace-nowrap lg:inline'>
-              Agent {latestVersion}
+              Agent 检测
             </span>
           </>
         )}
@@ -224,249 +323,201 @@ export function AgentUpdateChecker() {
 
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className='flex max-h-[85vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-[620px]'>
-          {/* Clean Header (zero overlap with DialogContent close X) */}
           <DialogHeader className='border-b border-border/70 px-6 pt-5 pb-4 pr-12 text-left'>
             <DialogTitle className='flex items-center gap-2 text-[16px] font-semibold tracking-tight'>
               <span className='flex size-7 items-center justify-center rounded-lg bg-primary/10 text-primary'>
                 <Terminal className='size-4' />
               </span>
-              Agent 版本检测
+              当前电脑 Agent 检测
             </DialogTitle>
             <DialogDescription className='text-xs text-muted-foreground'>
-              实时比对终端版本与服务端离线签名版，点击右侧即可复制对应系统的一键升级命令。
+              仅检测当前电脑的本地 Agent 版本并与服务端离线签名版比对；其他成员设备版本可在「监控中心 → 全局节点评分」中查看。
             </DialogDescription>
           </DialogHeader>
 
-          {/* Scrollable Body */}
           <div className='flex-1 space-y-4 overflow-y-auto px-6 py-4'>
-            {/* Release Summary Strip */}
-            <div className='flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/80 bg-muted/35 px-4 py-3'>
-              <div className='flex items-center gap-3'>
-                <div
-                  className={`flex size-9 shrink-0 items-center justify-center rounded-full ${
-                    outdatedCount > 0
-                      ? 'bg-amber-500/12 text-amber-600 dark:text-amber-400'
-                      : 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
-                  }`}
-                >
-                  {outdatedCount > 0 ? (
-                    <ArrowUpCircle className='size-4.5' />
-                  ) : (
-                    <ShieldCheck className='size-4.5' />
-                  )}
-                </div>
-                <div>
-                  <div className='flex flex-wrap items-center gap-2'>
-                    <span className='text-sm font-semibold text-foreground'>
-                      {outdatedCount > 0
-                        ? `${outdatedCount} 台设备待更新`
-                        : devices.length > 0
-                          ? '全部设备已是最新版本'
-                          : '暂无已接入设备'}
-                    </span>
-                    <span className='inline-flex items-center gap-1 rounded-md bg-primary/10 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-primary'>
-                      {latestVersion || '—'}
-                    </span>
-                  </div>
-                  <div className='mt-0.5 flex items-center gap-2 text-[11px] text-muted-foreground'>
-                    <span className='inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400'>
-                      <ShieldCheck className='size-3' />
-                      Ed25519 离线签名校验
-                    </span>
-                    {devices.length > 0 && (
-                      <span>
-                        · 已最新 {upToDateCount} / {devices.length}
-                      </span>
+            {/* Current Machine Status Card */}
+            <div className='rounded-xl border border-border/80 bg-muted/30 p-4'>
+              <div className='flex flex-wrap items-start justify-between gap-3'>
+                <div className='flex items-start gap-3'>
+                  <div
+                    className={`mt-0.5 flex size-10 shrink-0 items-center justify-center rounded-xl ${
+                      status === 'latest'
+                        ? 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
+                        : needsAction
+                          ? 'bg-amber-500/12 text-amber-600 dark:text-amber-400'
+                          : 'bg-muted text-muted-foreground'
+                    }`}
+                  >
+                    {status === 'latest' ? (
+                      <ShieldCheck className='size-5' />
+                    ) : needsAction ? (
+                      <ArrowUpCircle className='size-5' />
+                    ) : (
+                      <Laptop className='size-5' />
                     )}
                   </div>
+                  <div>
+                    <div className='flex flex-wrap items-center gap-2'>
+                      <span className='text-sm font-semibold text-foreground'>
+                        {machineName}
+                      </span>
+                      {detectedMode === 'direct' ? (
+                        <span className='inline-flex items-center gap-1 rounded-full bg-emerald-500/12 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300'>
+                          <Radio className='size-2.5' />
+                          本机直连探测
+                        </span>
+                      ) : detectedMode === 'matched' ? (
+                        <span className='inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary'>
+                          当前账号设备匹配
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className='mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11.5px] text-muted-foreground'>
+                      <span className='font-mono'>{machineModel}</span>
+                      {machineUser && (
+                        <span className='inline-flex items-center gap-1 font-mono'>
+                          <User className='size-3' />
+                          {machineUser}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <Button
+                  variant='outline'
+                  size='sm'
+                  className='h-8 gap-1.5 rounded-lg px-3 text-xs'
+                  disabled={isFetching || probingLocal}
+                  onClick={() => void recheckAll()}
+                >
+                  <RefreshCw
+                    className={`size-3.5 ${
+                      isFetching || probingLocal ? 'animate-spin' : ''
+                    }`}
+                  />
+                  重新检测
+                </Button>
+              </div>
+
+              {/* Version Comparison Row */}
+              <div className='mt-4 grid grid-cols-2 gap-2.5'>
+                <div className='rounded-lg border border-border/70 bg-background/80 px-3 py-2'>
+                  <div className='text-[11px] text-muted-foreground'>
+                    本机当前版本
+                  </div>
+                  <div className='mt-0.5 font-mono text-sm font-semibold text-foreground'>
+                    {status === 'none'
+                      ? '未检测到 Agent'
+                      : status === 'legacy'
+                        ? '早期静态采集器'
+                        : currentVersion || '旧版（未上报版本）'}
+                  </div>
+                </div>
+                <div className='rounded-lg border border-border/70 bg-background/80 px-3 py-2'>
+                  <div className='flex items-center justify-between text-[11px] text-muted-foreground'>
+                    <span>服务端最新版本</span>
+                    <span className='inline-flex items-center gap-0.5 text-emerald-600 dark:text-emerald-400'>
+                      <ShieldCheck className='size-3' />
+                      Ed25519
+                    </span>
+                  </div>
+                  <div className='mt-0.5 font-mono text-sm font-semibold text-primary'>
+                    {latestVersion || '—'}
+                  </div>
                 </div>
               </div>
 
-              <Button
-                variant='outline'
-                size='sm'
-                className='h-8 gap-1.5 rounded-lg px-3 text-xs'
-                disabled={isFetching}
-                onClick={() => void refetch()}
-              >
-                <RefreshCw
-                  className={`size-3.5 ${isFetching ? 'animate-spin' : ''}`}
-                />
-                {isFetching ? '检测中' : '重新检测'}
-              </Button>
+              {status === 'latest' && (
+                <div className='mt-3 flex items-center gap-2 rounded-lg bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300'>
+                  <CheckCircle2 className='size-4 shrink-0' />
+                  当前电脑已是最新签名版本，无需更新。
+                </div>
+              )}
+
+              {status === 'legacy' && (
+                <div className='mt-3 flex items-center justify-between gap-3 rounded-lg bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300'>
+                  <span>
+                    当前电脑运行的是早期静态采集器，不支持 `upgrade.sh` 原地升级，请走「接入新设备」完成一次性迁移。
+                  </span>
+                  <Button
+                    variant='outline'
+                    size='sm'
+                    className='h-7 shrink-0 gap-1 rounded-lg px-2.5 text-[11px]'
+                    onClick={() => {
+                      setOpen(false)
+                      void navigate({ to: '/' })
+                    }}
+                  >
+                    去迁移
+                    <ArrowUpRight className='size-3' />
+                  </Button>
+                </div>
+              )}
+
+              {status === 'none' && (
+                <div className='mt-3 flex items-center justify-between gap-3 rounded-lg bg-muted/60 px-3 py-2 text-xs text-muted-foreground'>
+                  <span>
+                    当前电脑尚未接入 SmartRealm Agent，可前往「监控中心 → + 设备与接入」一键配对安装。
+                  </span>
+                  <Button
+                    variant='outline'
+                    size='sm'
+                    className='h-7 shrink-0 gap-1 rounded-lg px-2.5 text-[11px]'
+                    onClick={() => {
+                      setOpen(false)
+                      void navigate({ to: '/' })
+                    }}
+                  >
+                    去接入
+                    <ArrowUpRight className='size-3' />
+                  </Button>
+                </div>
+              )}
             </div>
-
-            {/* Unified Clean Device List */}
-            {devices.length > 0 && (
-              <div className='overflow-hidden rounded-xl border border-border/80 bg-card divide-y divide-border/70'>
-                {devices.map((dev) => {
-                  const isWin = (dev.os ?? '').toLowerCase() === 'windows'
-                  const cmd = isWin ? winCmd : unixCmd
-                  const osUser = dev.access?.osUser || dev.osUser
-                  const model = dev.model || dev.access?.model || dev.os || ''
-                  const geo = formatShortRegion(
-                    dev.access?.region,
-                    dev.access?.isp
-                  )
-                  return (
-                    <div
-                      key={dev.device}
-                      className='flex items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-muted/25'
-                    >
-                      <div className='min-w-0 flex-1'>
-                        <div className='flex items-center gap-2'>
-                          <span
-                            className={`size-2 shrink-0 rounded-full ${
-                              dev.offline
-                                ? 'bg-slate-300 dark:bg-slate-600'
-                                : 'bg-emerald-500'
-                            }`}
-                            title={dev.offline ? '当前离线' : '当前在线'}
-                          />
-                          <Laptop className='size-3.5 shrink-0 text-muted-foreground' />
-                          <span className='truncate text-sm font-medium text-foreground'>
-                            {dev.displayName}
-                          </span>
-                          {osUser && (
-                            <span className='hidden sm:inline-flex items-center gap-0.5 rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground'>
-                              <User className='size-2.5' />
-                              {osUser}
-                            </span>
-                          )}
-                        </div>
-                        <div className='mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 pl-4 text-[11px] text-muted-foreground'>
-                          {model && <span className='font-mono'>{model}</span>}
-                          {dev.access?.source && (
-                            <span className='inline-flex items-center gap-1 font-mono'>
-                              <Globe className='size-3 text-primary/80' />
-                              {dev.access.source}
-                              {geo ? ` · ${geo}` : ''}
-                            </span>
-                          )}
-                          {dev.isLegacyStatic && (
-                            <span className='text-amber-600 dark:text-amber-400'>
-                              早期采集器 · 需重新配对迁移
-                            </span>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Right side: Version badge + compact action */}
-                      <div className='flex shrink-0 items-center gap-2'>
-                        {dev.needsUpdate ? (
-                          <>
-                            <span className='rounded-md bg-amber-500/10 px-2 py-1 font-mono text-[11px] font-medium text-amber-700 dark:text-amber-300'>
-                              {dev.currentVersion || '旧版'}
-                            </span>
-                            {dev.isLegacyStatic ? (
-                              <Button
-                                variant='outline'
-                                size='sm'
-                                className='h-7 gap-1 rounded-lg px-2.5 text-[11px]'
-                                onClick={() => {
-                                  setOpen(false)
-                                  void navigate({ to: '/' })
-                                }}
-                              >
-                                去迁移
-                                <ArrowUpRight className='size-3' />
-                              </Button>
-                            ) : (
-                              <Button
-                                variant='outline'
-                                size='sm'
-                                className='h-7 gap-1 rounded-lg px-2.5 text-[11px]'
-                                onClick={() =>
-                                  copyCommand(dev.device, cmd, dev.displayName)
-                                }
-                              >
-                                {copiedId === dev.device ? (
-                                  <>
-                                    <Check className='size-3 text-emerald-500' />
-                                    已复制
-                                  </>
-                                ) : (
-                                  <>
-                                    <Copy className='size-3' />
-                                    升级命令
-                                  </>
-                                )}
-                              </Button>
-                            )}
-                          </>
-                        ) : (
-                          <span className='inline-flex items-center gap-1 rounded-md bg-emerald-500/10 px-2.5 py-1 font-mono text-[11px] font-semibold text-emerald-700 dark:text-emerald-300'>
-                            <Check className='size-3' />
-                            {dev.currentVersion}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  )
-                })}
-              </div>
-            )}
           </div>
 
-          {/* Pinned Footer: Single Universal One-Click Command */}
-          <div className='border-t border-border/70 bg-muted/25 px-6 py-3.5'>
-            <div className='flex items-center justify-between gap-2'>
-              <span className='text-[11.5px] font-medium text-muted-foreground'>
-                一键原地升级命令（自动验签，保留设备密钥与配置）
-              </span>
-              <div className='inline-flex rounded-lg border border-border bg-background p-0.5 text-[11px]'>
+          {/* Pinned Footer: Single OS-matched command bar when update is available or general upgrade */}
+          {status !== 'legacy' && status !== 'none' && (
+            <div className='border-t border-border/70 bg-muted/25 px-6 py-3.5'>
+              <div className='flex items-center justify-between gap-2 text-[11.5px] text-muted-foreground'>
+                <span>
+                  {status === 'outdated'
+                    ? `在当前电脑终端执行以下命令即可升级至 ${latestVersion}（自动验签并保留密钥）`
+                    : '如需手动重装或强制校验本机二进制，可执行：'}
+                </span>
+                <span className='font-mono text-[10.5px] opacity-80'>
+                  {isWin ? 'Windows' : 'macOS / Linux'}
+                </span>
+              </div>
+              <div className='mt-2 flex items-center gap-2 rounded-lg border border-slate-800/80 bg-slate-950 px-3 py-2 text-slate-100 dark:border-border'>
+                <span className='select-none font-mono text-[11px] text-slate-500'>
+                  $
+                </span>
+                <code className='min-w-0 flex-1 overflow-x-auto font-mono text-[11.5px] whitespace-nowrap text-slate-100'>
+                  {upgradeCmd}
+                </code>
                 <button
                   type='button'
-                  className={`cursor-pointer rounded-md px-2 py-0.5 transition-colors ${
-                    quickOs === 'unix'
-                      ? 'bg-primary text-primary-foreground font-medium'
-                      : 'text-muted-foreground hover:text-foreground'
-                  }`}
-                  onClick={() => setQuickOs('unix')}
+                  onClick={() => void copyCommand()}
+                  className='inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md bg-white/10 px-2 text-[11px] font-medium text-white transition-colors hover:bg-white/20'
                 >
-                  macOS / Linux
-                </button>
-                <button
-                  type='button'
-                  className={`cursor-pointer rounded-md px-2 py-0.5 transition-colors ${
-                    quickOs === 'win'
-                      ? 'bg-primary text-primary-foreground font-medium'
-                      : 'text-muted-foreground hover:text-foreground'
-                  }`}
-                  onClick={() => setQuickOs('win')}
-                >
-                  Windows
+                  {copied ? (
+                    <>
+                      <Check className='size-3 text-emerald-400' />
+                      已复制
+                    </>
+                  ) : (
+                    <>
+                      <Copy className='size-3' />
+                      复制
+                    </>
+                  )}
                 </button>
               </div>
             </div>
-            <div className='mt-2 flex items-center gap-2 rounded-lg border border-slate-800/80 bg-slate-950 px-3 py-2 text-slate-100 dark:border-border'>
-              <span className='select-none font-mono text-[11px] text-slate-500'>
-                $
-              </span>
-              <code className='min-w-0 flex-1 overflow-x-auto font-mono text-[11.5px] whitespace-nowrap text-slate-100'>
-                {quickOs === 'unix' ? unixCmd : winCmd}
-              </code>
-              <button
-                type='button'
-                onClick={() =>
-                  copyCommand('quick', quickOs === 'unix' ? unixCmd : winCmd)
-                }
-                className='inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md bg-white/10 px-2 text-[11px] font-medium text-white transition-colors hover:bg-white/20'
-              >
-                {copiedId === 'quick' ? (
-                  <>
-                    <Check className='size-3 text-emerald-400' />
-                    已复制
-                  </>
-                ) : (
-                  <>
-                    <Copy className='size-3' />
-                    复制
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
+          )}
         </DialogContent>
       </Dialog>
     </>

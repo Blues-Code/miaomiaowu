@@ -37,6 +37,21 @@ function prettyOs(os?: string, arch?: string) {
   const o = map[(os ?? "").toLowerCase()] || os || "";
   return [o, arch].filter(Boolean).join(" · ");
 }
+function normalizeVer(v?: string) {
+  const s = (v ?? "").trim();
+  if (!s) return "";
+  return s.startsWith("v") || s.startsWith("V") ? "v" + s.slice(1) : "v" + s;
+}
+function compareVer(a: string, b: string) {
+  const pa = a.replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0);
+  const pb = b.replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    const da = pa[i] ?? 0;
+    const db = pb[i] ?? 0;
+    if (da !== db) return da > db ? 1 : -1;
+  }
+  return 0;
+}
 function isLanOrIpLabel(v?: string) {
   const s = (v ?? "").trim();
   return /^\d{1,3}(\.\d{1,3}){3}$/.test(s);
@@ -242,8 +257,28 @@ export function FleetSummary({ live }: { live: Status }) {
     Object.values(live.clients).flatMap((c) => c.devices ?? []),
     Math.max(live.time, Date.now() / 1000),
   );
+  const latestAgentVer = normalizeVer(
+    (live as Status & { latestAgentVersion?: string }).latestAgentVersion,
+  );
   const used = rows.filter((r) => r.users).sort((a, b) => b.users - a.users);
   const scored = rows.filter((r) => r.mean != null);
+
+  async function copyDeviceUpgradeCmd(dev: Device, label: string) {
+    const origin =
+      typeof window !== "undefined" && window.location.origin
+        ? window.location.origin
+        : "";
+    const isWin = (dev.os ?? "").toLowerCase() === "windows";
+    const cmd = isWin
+      ? `irm ${origin}/agent/upgrade.ps1 | iex`
+      : `curl -fsSL ${origin}/agent/upgrade.sh | bash`;
+    try {
+      await navigator.clipboard.writeText(cmd);
+      toast.success(`已复制 ${label} 的离线验签升级命令`);
+    } catch {
+      toast.error("复制失败，请手动复制");
+    }
+  }
 
   async function saveAlias(deviceId: string) {
     setSavingAlias(true);
@@ -371,6 +406,55 @@ export function FleetSummary({ live }: { live: Status }) {
                                   {dev.access?.osUser || dev.osUser}
                                 </span>
                               )}
+                              {(() => {
+                                const ver = normalizeVer(
+                                  dev.access?.agentVersion || dev.agentVersion,
+                                );
+                                const isLegacy = dev.source === "static";
+                                const outdated = Boolean(
+                                  latestAgentVer &&
+                                    (!ver ||
+                                      compareVer(ver, latestAgentVer) < 0),
+                                );
+                                if (isLegacy) {
+                                  return (
+                                    <span
+                                      className={s.stackDevVer}
+                                      data-state="legacy"
+                                      title={`早期静态采集器（最新 ${latestAgentVer || "—"}），请在「+ 设备与接入」重新配对迁移`}
+                                    >
+                                      早期版
+                                    </span>
+                                  );
+                                }
+                                if (outdated) {
+                                  return (
+                                    <button
+                                      type="button"
+                                      className={s.stackDevVer}
+                                      data-state="outdated"
+                                      title={`当前 ${ver || "旧版未上报"} · 最新 ${latestAgentVer}（点击复制升级命令）`}
+                                      onClick={() =>
+                                        void copyDeviceUpgradeCmd(dev, label)
+                                      }
+                                    >
+                                      {ver ? `${ver} · 可更新` : "旧版 · 可更新"}
+                                    </button>
+                                  );
+                                }
+                                if (ver) {
+                                  return (
+                                    <span
+                                      className={s.stackDevVer}
+                                      data-state="latest"
+                                      title={`Agent 已为最新版本 ${ver}`}
+                                    >
+                                      {ver}
+                                    </span>
+                                  );
+                                }
+                                return null;
+                              })()}
                               {dev.access?.source && (
                                 <span
                                   className={s.stackDevGeo}

@@ -30,7 +30,8 @@ import (
 )
 
 const (
-	agentVersion           = "0.3.4"
+	agentVersion           = "0.3.5"
+	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
 	maxLogBytes            = 1 << 20 // 1 MiB hard cap for local log file
@@ -785,6 +786,7 @@ func cmdRun(args []string) error {
 	model := detectHardwareModel()
 	osUser := detectOSUser()
 	trimLogIfOversized(*cfgPath)
+	startLocalVersionServer(ctx, cfg, model, osUser)
 	go func() {
 		ticker := time.NewTicker(2 * time.Minute)
 		defer ticker.Stop()
@@ -913,6 +915,64 @@ func cmdRun(args []string) error {
 			}
 		}
 	}
+}
+
+// startLocalVersionServer binds ONLY on 127.0.0.1:28931 and serves a tiny read-only
+// GET /version JSON payload so the SmartRealm web panel can verify the exact version
+// running on the user's current local computer. If the port is busy, it silently skips.
+func startLocalVersionServer(ctx context.Context, cfg *AgentConfig, model, osUser string) {
+	allowedOrigin := strings.TrimRight(strings.TrimSpace(cfg.Server), "/")
+	ln, err := net.Listen("tcp", localStatusListenAddr)
+	if err != nil {
+		return
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/version", func(w http.ResponseWriter, r *http.Request) {
+		origin := r.Header.Get("Origin")
+		if origin != "" && (origin == allowedOrigin || strings.HasPrefix(origin, "http://localhost") || strings.HasPrefix(origin, "http://127.0.0.1")) {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Vary", "Origin")
+		}
+		w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+		w.Header().Set("Access-Control-Allow-Private-Network", "true")
+		w.Header().Set("Cache-Control", "no-store")
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		shortID := cfg.DeviceID
+		if len(shortID) > 8 {
+			shortID = shortID[:8]
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"version":  "v" + agentVersion,
+			"deviceId": shortID,
+			"computer": detectComputerName(),
+			"model":    model,
+			"osUser":   osUser,
+			"os":       runtime.GOOS,
+			"arch":     runtime.GOARCH,
+		})
+	})
+	srv := &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 3 * time.Second,
+	}
+	go func() {
+		<-ctx.Done()
+		shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutCtx)
+	}()
+	go func() {
+		_ = srv.Serve(ln)
+	}()
 }
 
 func cmdStatus(args []string) error {
