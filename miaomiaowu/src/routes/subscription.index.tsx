@@ -1,4 +1,5 @@
 // @ts-nocheck
+import { RoutingPolicy } from '@/components/routing-policy'
 import { EditSubscription } from '@/components/edit-subscription'
 import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
@@ -277,6 +278,7 @@ function SubscriptionPage() {
             <span className={s.countPill}>{subscribeFiles.length} 个凭证</span>
           )}
         </div>
+        {profile && <RoutingPolicy key={profile.username} username={profile.username} admin={profile.is_admin} />}
 
         {policyParts.length > 0 && (
           <div className={s.policyStrip}>
