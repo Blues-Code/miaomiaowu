@@ -114,6 +114,7 @@ def main():
     db=sqlite3.connect(ROOT/'series.db')
     db.executescript('create table if not exists totals(fid,bucket,up,down,primary key(fid,bucket));create table if not exists counters(fid primary key,stamp,up,down,started);')
     import quality
+    path_pool=ThreadPoolExecutor(4)
     quality_pool=ThreadPoolExecutor(1)
     pending=None
     last_quality=0
@@ -167,6 +168,9 @@ def main():
                         last_probe=start
                         job=pool.submit(network)
                         conn.sendall(b'ok')
+                    elif len(cmd)==7 and cmd.startswith(b'path:') and cmd[5:].isdigit():
+                        path_pool.submit(quality.path_step,conn.dup(),int(cmd[5:]))
+                        continue
                     elif cmd==b'business':
                         if pending is not None and (not pending.done() or start-last_quality<60):
                             conn.sendall(b'busy')

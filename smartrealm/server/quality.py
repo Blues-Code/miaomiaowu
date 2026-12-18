@@ -85,3 +85,16 @@ def run():
         publish(dict(time=t,exit=EXIT,rows=rows))
     except Exception:
         publish(dict(time=int(time.time()),error=True,rows=[]))
+
+def path_step(conn,index):
+    # Only a numeric index in this server's fixed list. No forwarded headers or URLs.
+    with conn:
+        if not 0<=index<len(SITES):return
+        site=list(SITES)[index]
+        try:
+            _,v=fetch(SITES[site][0],True)
+            result=dict(site=site,code=v[0],ms=v[4],exit=EXIT)
+        except Exception:
+            result=dict(site=site,code=0,ms=0,exit=EXIT)
+        try:conn.sendall(json.dumps(result).encode()+b'\n')
+        except OSError:pass

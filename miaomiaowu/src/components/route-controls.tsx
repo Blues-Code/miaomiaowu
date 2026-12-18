@@ -20,6 +20,13 @@ export type Device = {
   scores?: Record<string, Score>;
   scoreError?: boolean;
   device: string;
+  fullPath?: {
+    time: number; node: string; exit: string;
+    rows: Record<string, {
+      total: number; server: number; code: number;
+      week: { count: number; responses: number; ok: number; median: number | null; p95: number | null };
+    }>;
+  };
   alias?: string;
   access?: { computer: string; source: string; region: string; isp: string; seen: number };
   displayName?: string;

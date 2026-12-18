@@ -44,6 +44,7 @@ def enqueue(req,files):
         old=jobs.get(ident,{})
         if old.get('until',0)>now() and old.get('state') in ('queued','working'):return 409
         action=req['action']
+        if action=='fullPath':return path_start(ident)
         if action=='business':return 400
         name=req.get('node','')
         if action=='select' and name not in row['routes']:return 400
@@ -128,9 +129,101 @@ def access_info(ident,message,source):
     links[ident]=dict(computer=name,source=str(ip),region=region,isp=isp,seen=now(),signed=message['time'])
     return b'{}'
 
+path_runs={}
+path_due={}
+def path_history(ident,run):
+    # One observation per half hour. Later manual tests refresh the live display only.
+    t=run['time']
+    with closing(sqlite3.connect(SCORES,timeout=3)) as db,db:
+        db.execute("""CREATE TABLE IF NOT EXISTS path_history(
+            device TEXT,slot INTEGER,stamp INTEGER,site TEXT,code INTEGER,total INTEGER,
+            PRIMARY KEY(device,slot,site)) WITHOUT ROWID""")
+        db.execute('DELETE FROM path_history WHERE stamp<=?',(t-604800,))
+        db.executemany('INSERT OR IGNORE INTO path_history VALUES(?,?,?,?,?,?)',
+            [(ident,t//1800,t,key,v['code'],v['total']) for key,v in run['rows'].items()])
+        samples={site:[] for site in run['rows']}
+        for site,code,ms in db.execute('SELECT site,code,total FROM path_history WHERE device=? AND stamp>? ORDER BY total',(ident,t-604800)):
+            if site in samples:samples[site].append((code,ms))
+        for site,values in samples.items():
+            good=[ms for code,ms in values if code]
+            run['rows'][site]['week']=dict(count=len(values),responses=len(good),
+                ok=sum(200<=c<400 for c,_ in values),
+                median=round(statistics.median(good)) if good else None,
+                p95=good[math.ceil(.95*len(good))-1] if good else None)
+        db.execute('CREATE TABLE IF NOT EXISTS path_last(device TEXT PRIMARY KEY,stamp INTEGER,data TEXT)')
+        db.execute('DELETE FROM path_last WHERE stamp<=?',(t-604800,))
+        db.execute('INSERT OR REPLACE INTO path_last VALUES(?,?,?)',(ident,t,json.dumps(run)))
+    return run
+
+def last_path(ident):
+    if ident not in path_runs:
+        try:
+            with closing(sqlite3.connect(SCORES,timeout=2)) as db:
+                row=db.execute('SELECT data FROM path_last WHERE device=? AND stamp>?',(ident,now()-604800)).fetchone()
+                if row:path_runs[ident]=json.loads(row[0])
+        except sqlite3.OperationalError:pass
+    run=path_runs.get(ident)
+    if run and run['time']>now()-604800:return run
+
+path_starts={}
+
+def path_start(ident):
+    import secrets
+    with guard:
+        t=now()
+        current=jobs.get(ident,{})
+        if current.get('until',0)>t and current.get('state') in ('queued','working'):return 409
+        if t-path_starts.get(ident,0)<60:return 429
+        row=reports.get(ident,{})
+        if t-row.get('received',0)>130 or row.get('ip')!=ops.TARGET or not row.get('routes'):return 409
+        path_starts[ident]=t
+        jobs[ident]=dict(action='fullPath',node='',id=secrets.token_hex(12),state='queued',start=t,until=t+45)
+        guard.notify_all()
+        return 202
+
+def path_control(ident,m,source):
+    if source.split(',')[-1].strip() not in (ops.TARGET,'172.18.0.2'):raise PermissionError()
+    kind=m['kind']
+    with guard:
+        if kind=='pathStart':return json.dumps(dict(status=path_start(ident))).encode()
+        job=jobs.get(ident,{})
+        if kind=='pathRead':
+            return json.dumps(dict(state=job.get('state'),run=last_path(ident))).encode()
+        if (job.get('id')!=m.get('id') or job.get('action')!='fullPath' or
+                job.get('state')!='working' or job['until']<now()):raise PermissionError()
+        steps=job.setdefault('steps',{})
+        if kind=='pathFinish':
+            times=m['times']
+            node=m['node']
+            if (node not in reports[ident]['routes'] or m['ip']!=ops.TARGET or
+                not isinstance(times,list) or len(times)!=16 or
+                not all(type(v)==int and 0<v<=15000 for v in times) or len(steps)!=16 or
+                any(not row for row in steps.values()) or
+                {r['site'] for r in steps.values()}!=set(ops.SITES)):raise ValueError()
+            rows={r['site']:dict(total=times[i],server=r['ms'],code=r['code']) for i,r in steps.items()}
+            path_runs[ident]=path_history(ident,dict(time=now(),node=node,exit=ops.TARGET,rows=rows))
+            job['state']='done'
+            return b'{}'
+        i=m['index']
+        if type(i)!=int or not 0<=i<16 or i in steps:raise ValueError()
+        steps[i]=None
+    # Never hold the device lock while waiting on an external service.
+    with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as peer:
+        peer.settimeout(10)
+        peer.connect('/var/lib/smartrealm-monitor/request.sock')
+        peer.sendall(('path:%02d'%i).encode())
+        with peer.makefile('rb') as f:row=json.loads(f.readline(1024))
+    if row.get('site') not in ops.SITES or row.get('exit')!=ops.TARGET:raise ValueError()
+    with guard:steps[i]=row
+    return json.dumps(dict(index=i,exit=ops.TARGET)).encode()
+
 def control(raw,signature,source=''):
     ident,entry,m=verify(raw,signature)
     if entry['fid']!='1':raise PermissionError()
+    if m.get('kind') in ('pathStep','pathFinish','pathStart','pathRead'):
+        try:return path_control(ident,m,source)
+        except PermissionError:raise
+        except OSError as e:raise ValueError() from e
     with guard:
         if m.get('kind')=='access':return access_info(ident,m,source)
         if m.get('kind')=='selfCheck':
@@ -139,6 +232,10 @@ def control(raw,signature,source=''):
             view=display(ident,row,True)
             return json.dumps({k:view[k] for k in ('access','ip','received') if k in view}).encode()
         if m.get('kind')=='wait':
+            if m.get('pathVersion')==1:
+                last=last_path(ident) or {}
+                if now()>=path_due.get(ident,last.get('time',0)+1800):
+                    if path_start(ident)==202:path_due[ident]=now()+1800
             def ready():
                 j=jobs.get(ident,{})
                 return j.get('state')=='queued' and j['until']>now()
@@ -190,6 +287,7 @@ def display(ident,row,admin):
     result={k:row[k] for k in ('device','received','ip','node','delay')}
     if admin and 'routes' in row:
         result=dict(row)
+        if last_path(ident):result['fullPath']=last_path(ident)
         link=links.get(ident)
         if link and now()-link['seen']<600:result['access']=link
         with ops.session(SCORES) as db:result['dispatch']=ops.view(db,ident,now())
@@ -358,7 +456,7 @@ class Handler(BaseHTTPRequestHandler):
                 if key not in ('JMS','WgetCloud') or type(price) not in (int,float) or not 0<=price<=100000 or req.get('currency') not in ('CNY','USD'):return self.send_error(400)
                 with ops.session(SCORES) as db:ops.write(db,'cost:'+key,dict(price=price,currency=req['currency']))
                 self.send_response(204);self.end_headers();return
-            if cmd in ('measure','all','select','auto','preferences'):
+            if cmd in ('measure','all','select','auto','preferences','fullPath'):
                 status=enqueue(req,authorized('subscriptions',token)['subscriptions'])
                 self.send_response(status)
                 self.send_header('Cache-Control','no-store')

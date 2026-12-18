@@ -235,6 +235,40 @@ func run()throws{
         }
         return try json(curl(transport+["--max-time",kind=="wait" ? "29":(kind=="access" ? "5":"12"),"-H","Content-Type: application/json","-H","X-SR-Control: 1","-H","X-SR-Signature: "+signature,"--data-binary","@-",url],body:bytes))
     }
+    // Each request ends at our own signed API. The Mac never receives a vendor URL.
+    func measurePath(_ task:String)throws {
+        let start=try State()
+        guard try exitIP()==pinned else{throw Failure.invalid}
+        var times=Array(repeating:0,count:16)
+        let lock=NSLock()
+        for batch in 0..<4 {
+            let active=try State()
+            guard active.node==start.node,active.fixed==start.fixed else{throw Failure.invalid}
+            DispatchQueue.concurrentPerform(iterations:4){ offset in
+                let i=batch*4+offset
+                let begin=DispatchTime.now().uptimeNanoseconds
+                guard let reply=try? post("pathStep",["id":task,"index":i]),
+                      reply["exit"] as? String==pinned,reply["index"] as? Int==i else{return}
+                let elapsed=Int((DispatchTime.now().uptimeNanoseconds-begin)/1_000_000)
+                lock.lock();times[i]=elapsed;lock.unlock()
+            }
+            guard !times[(batch*4)...(batch*4+3)].contains(0) else{throw Failure.invalid}
+        }
+        guard try exitIP()==pinned else{throw Failure.invalid}
+        let end=try State()
+        guard start.node==end.node,start.fixed==end.fixed else{throw Failure.invalid}
+        _=try post("pathFinish",["id":task,"ip":pinned,"node":end.node,"times":times])
+    }
+    if CommandLine.arguments.contains("--path-start"){
+        guard try exitIP()==pinned else{throw Failure.invalid}
+        print(try post("pathStart")["status"] ?? "no status")
+        return
+    }
+    if CommandLine.arguments.contains("--path-read"){
+        let data=try post("pathRead")
+        print(String(decoding:try JSONSerialization.data(withJSONObject:data),as:UTF8.self))
+        return
+    }
     let consent=root.appendingPathComponent("share-network.enabled")
     func sendAccess()throws{
         guard FileManager.default.fileExists(atPath:consent.path) else{throw Failure.invalid}
@@ -346,11 +380,12 @@ func run()throws{
                 do {try sendAccess();accessDue=Date().addingTimeInterval(300)}
                 catch {accessDue=Date().addingTimeInterval(60)}
             }
-            let job=try post("wait")
+            let job=try post("wait",["pathVersion":1])
             guard let action=job["action"] as? String,let task=job["id"] as? String,let target=job["node"] as? String,
                   let until=job["until"] as? Int,until>Int(Date().timeIntervalSince1970) else {continue}
             let previous=policy
             do{
+                if action=="fullPath" {try measurePath(task);continue}
                 try execute(action,target){ data in
                     if action=="select" || action=="auto" {policy=Policy();try save()}
                     var result=data;result["id"]=task

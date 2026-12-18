@@ -34,6 +34,8 @@ import {
   Check,
   Sparkles,
   Gauge,
+  Plus,
+  X,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { SR_TARGET_IP } from "@/lib/smartrealm-config";
@@ -89,16 +91,33 @@ type Vendor = {
   last_sync_at: string;
   auto_update: boolean;
 };
+type CustomSite = {
+  id: string;
+  name: string;
+  url: string;
+  cat: "global_ai" | "cn_ai" | "core" | "custom";
+  enabled: boolean;
+};
+type CustomSiteResult = {
+  site: string;
+  url: string;
+  cat: "global_ai" | "cn_ai" | "core" | "custom";
+  time: number;
+  data: [string, number, number, number, number, number];
+  ok: number;
+  count: number;
+};
+type CustomSitesState = {
+  sites: CustomSite[];
+  results: CustomSiteResult[];
+  lastTime: number;
+};
 type Live = Status & {
-  quality?: {
-    time: number;
-    exit?: string;
-    error?: boolean;
-    rows: (Dispatch["business"][number] & { official: string; challenge: boolean })[];
-  };
+  quality?: { time:number; exit?:string; error?:boolean; rows:(Dispatch["business"][number] & {official:string;challenge:boolean})[] };
   certs?: Record<string, number | null>;
   vendors?: Vendor[];
   notify?: NotifyState;
+  customSites?: CustomSitesState;
 };
 type Row = { id: number; name: string; total: number };
 const target = SR_TARGET_IP,
@@ -645,7 +664,7 @@ function useSave() {
           timeout: 10000,
         });
         await cache.invalidateQueries({ queryKey: ["sr-overview"] });
-        toast.success(r.status === 202 ? (("action" in body && body.action === "business") ? "已提交固定出口探测" : "已提交设备探测") : "已保存");
+        toast.success(r.status === 202 ? "已提交探测" : "已保存");
         return true;
       } catch (e: any) {
         toast.error(
@@ -1148,7 +1167,7 @@ function HealthDiagnosticBanner({ live, d }: { live: Live; d?: Pilot }) {
             disabled={busy || pending}
             onClick={() => save({ action: "business" })}
           >
-            {busy ? "体检执行中…" : "复测固定出口"}
+            {busy ? "体检执行中…" : "复测出口状态"}
           </button>
         )}
         <button type="button" className={s.secondaryBtn} onClick={copyReport}>
@@ -1336,7 +1355,7 @@ function Schedule({ d }: { d: Pilot }) {
     </div>
   );
 }
-type BizCategory = "global_ai" | "cn_ai" | "core";
+type BizCategory = "global_ai" | "cn_ai" | "core" | "custom";
 const BIZ_META: Record<
   string,
   { cat: BizCategory; color: string; short: string; domain: string }
@@ -1357,13 +1376,28 @@ const BIZ_META: Record<
   GitHub: { cat: "core", color: "#334155", short: "GH", domain: "github.com" },
   Google: { cat: "core", color: "#2563eb", short: "GG", domain: "google.com" },
   SmartRealm: { cat: "core", color: "#0d9488", short: "SR", domain: "SmartRealm" },
+  YouTube: { cat: "custom", color: "#dc2626", short: "YT", domain: "youtube.com" },
+  "X (Twitter)": { cat: "custom", color: "#0f172a", short: "X", domain: "x.com" },
+  Netflix: { cat: "custom", color: "#e11d48", short: "NF", domain: "netflix.com" },
+  Cursor: { cat: "custom", color: "#2563eb", short: "CR", domain: "cursor.com" },
+  Notion: { cat: "custom", color: "#334155", short: "NT", domain: "notion.so" },
+  Spotify: { cat: "custom", color: "#16a34a", short: "SP", domain: "open.spotify.com" },
 };
+const BIZ_QUICK_PRESETS: Array<{ name: string; url: string; cat: BizCategory }> = [
+  { name: "YouTube", url: "https://www.youtube.com/", cat: "custom" },
+  { name: "X (Twitter)", url: "https://x.com/", cat: "custom" },
+  { name: "Netflix", url: "https://www.netflix.com/", cat: "custom" },
+  { name: "Cursor", url: "https://www.cursor.com/", cat: "custom" },
+  { name: "Notion", url: "https://www.notion.so/", cat: "custom" },
+  { name: "Spotify", url: "https://open.spotify.com/", cat: "custom" },
+];
 const BIZ_CAT_LABELS: Record<BizCategory, string> = {
   global_ai: "海外 AI 服务",
   cn_ai: "国产 AI 服务",
   core: "基础与核心服务",
+  custom: "自定义站点",
 };
-const BIZ_CAT_ORDER: BizCategory[] = ["global_ai", "cn_ai", "core"];
+const BIZ_CAT_ORDER: BizCategory[] = ["global_ai", "cn_ai", "core", "custom"];
 const BIZ_CODE_HINTS: Record<number, string> = {
   401: "需认证",
   403: "拒绝",
@@ -1371,27 +1405,231 @@ const BIZ_CODE_HINTS: Record<number, string> = {
   429: "限流",
 };
 
-function bizMeta(site: string) {
-  return (
-    BIZ_META[site] ?? {
-      cat: "core" as BizCategory,
-      color: "#2563eb",
-      short: site.slice(0, 2).toUpperCase(),
-      domain: site,
+function bizMeta(site: string, url?: string, catOverride?: BizCategory) {
+  const preset = BIZ_META[site];
+  if (preset) {
+    return { ...preset, cat: catOverride ?? preset.cat };
+  }
+  let host = site;
+  if (url) {
+    try {
+      host = new URL(url).hostname.replace(/^www\./, "");
+    } catch {
+      host = site;
     }
-  );
+  }
+  return {
+    cat: (catOverride ?? "custom") as BizCategory,
+    color: "#2563eb",
+    short: site.slice(0, 2).toUpperCase(),
+    domain: host,
+  };
 }
 
-function Business({ live }: { live: Live }) {
+function PathQuality({live,d}:{live:Live;d?:Pilot}) {
+  const {pending,save}=useSave();
+  const [order,setOrder]=useState<"total"|"median"|"p95">("total");
+  const run=d?.fullPath;
+  const busy=["queued","working"].includes(d?.state ?? "");
+  const stale=run && live.time-run.time>3600;
+  const official=new Map(live.quality?.rows.map(r=>[r.site,r.official]));
+  const rows=Object.entries(run?.rows ?? {}).map(([site,row])=>{
+    const value=order==="total" ? (row.code ? row.total : null) : row.week[order];
+    return {site,...row,value};
+  }).sort((a,b)=>(a.value??Infinity)-(b.value??Infinity)||a.site.localeCompare(b.site));
+  const latency=(v:number|null)=>v==null?"—":v+" ms";
+  return <section className={s.panel}>
+    <div className={s.row}>
+      <h2><Activity/>完整链路 · 近 7 天</h2>
+      {d && <button className={s.cta} disabled={busy||pending} onClick={()=>save({action:"fullPath",device:d.device})}>
+        {busy?"设备任务进行中…":"复测完整链路"}
+      </button>}
+    </div>
+    {d?.action==="fullPath" && ["failed","expired"].includes(d.state??"") && <p>本轮未完成，未计入统计。请检查设备在线状态和出口。</p>}
+    {run ? <>
+      <div className={s.pathGrid}>
+        <div>
+          <strong>{d?.displayName || "设备"} → {prettyNode(run.node)} → {run.exit} → 目标站点</strong>
+          <small>{stale?"历史结果 · ":""}{time(run.time)}{d?.node!==run.node?" · 当前节点已改变":""}　{live.quality && "官方状态更新于 "+time(live.quality.time)}</small>
+        </div>
+        <div className={s.segments} role="group" aria-label="完整链路排序">
+          {([["total","本次延迟"],["median","7 天中位"],["p95","7 天 P95"]] as const).map(([key,label])=>
+            <button key={key} aria-pressed={order===key} onClick={()=>setOrder(key)}>{label} ↑</button>)}
+        </div>
+      </div>
+      <div className={s.scroll}>
+        <table className={s.pathTable}>
+          <thead><tr>{["站点","完整往返","出口耗时","HTTP","官方状态","7 天中位","7 天 P95","响应率","2xx/3xx","样本"].map(k=><th key={k}>{k}</th>)}</tr></thead>
+          <tbody>{rows.map(({site,code,week:w,server,total})=>
+            <tr key={site}>
+              <th><i style={{background:bizMeta(site).color}}/>{site}</th>
+              <td>{code?latency(total):"未响应"}</td>
+              <td>{code?latency(server):"—"}</td>
+              <td><span className={s.httpPill} data-tone={!code?"danger":code<400?"ok":"warn"}>{code||"—"}</span></td>
+              <td>{official.get(site)??"未接入"}</td>
+              <td>{latency(w.median)}</td><td>{latency(w.p95)}</td>
+              <td>{(100*w.responses/w.count).toFixed(1)}%</td><td>{w.ok}/{w.count}</td><td>{w.count}</td>
+            </tr>)}</tbody>
+        </table>
+      </div>
+      <p>完整往返含客户端到 144 的请求、服务器访问站点及回传。每 30 分钟只计首个完整样本，按设备和站点汇总，跨中转节点。403 计为响应，不计为成功。</p>
+      {rows.some(x=>x.week.count<20) && <p>样本积累中 · 不足 20 个样本时，P95 仅供参考。</p>}
+    </>:<p>{d?"等待首轮完整链路探测。":"需要已授权的客户端上报，以下仅显示服务器探测。"}</p>}
+  </section>
+}
+
+function Business({ live, d }: { live: Live; d?: Pilot }) {
+  const qc = useQueryClient();
   const { pending, save } = useSave();
   const [catFilter, setCatFilter] = useState<"all" | BizCategory | "issue">("all");
   const [viewMode, setViewMode] = useState<"cards" | "waterfall">("cards");
-  const [sortBy, setSortBy] = useState<"group" | "fast" | "slow">("group");
+  const [sortBy, setSortBy] = useState<"group" | "fast" | "slow">("fast");
+  const [manageOpen, setManageOpen] = useState(false);
+  const [draftSites, setDraftSites] = useState<CustomSite[]>([]);
+  const [newName, setNewName] = useState("");
+  const [newUrl, setNewUrl] = useState("");
+  const [newCat, setNewCat] = useState<BizCategory>("custom");
+  const [savingSites, setSavingSites] = useState(false);
+  const [probingCustom, setProbingCustom] = useState(false);
 
-  const busy = pending;
-  const results = live.quality?.rows ?? [];
+  const customSitesState = live.customSites;
+  useEffect(() => {
+    if (customSitesState?.sites && !manageOpen) {
+      setDraftSites(customSitesState.sites);
+    }
+  }, [customSitesState?.sites, manageOpen]);
 
-  const enriched = results.map((r) => {
+  const busy = ["queued", "working"].includes(d?.state ?? "") || probingCustom;
+  const deviceResults = live.quality?.rows ?? [];
+  const customResults = customSitesState?.results ?? [];
+
+  // Keep configured sites separate from the signed full-path results.
+  const mergedRaw = (() => {
+    const map = new Map<
+      string,
+      {
+        site: string;
+        url?: string;
+        cat?: BizCategory;
+        time: number;
+        data: [string, number, number, number, number, number];
+        ok: number;
+        count: number;
+        source: "device" | "custom";
+      }
+    >();
+    for (const r of customResults) {
+      map.set(r.site, { ...r, source: "custom" });
+    }
+    for (const r of deviceResults) {
+      const existing = map.get(r.site);
+      // Prefer the freshest server-side measurement for matching endpoints
+      if (!existing || (!existing.url && r.time >= existing.time)) {
+        map.set(r.site, { ...r, url: existing?.url, cat: existing?.cat, source: "device" });
+      }
+    }
+    // Preserve configured order for configured sites, then append any extra device-only sites
+    const ordered: Array<NonNullable<ReturnType<typeof map.get>>> = [];
+    const seen = new Set<string>();
+    for (const sItem of customSitesState?.sites ?? []) {
+      if (!sItem.enabled) continue;
+      const hit = map.get(sItem.name);
+      if (hit) {
+        ordered.push({ ...hit, url: sItem.url, cat: sItem.cat });
+        seen.add(sItem.name);
+      }
+    }
+    for (const [name, item] of map.entries()) {
+      if (!seen.has(name)) ordered.push(item);
+    }
+    return ordered;
+  })();
+
+  const handleProbeAll = async () => {
+    setProbingCustom(true);
+    try {
+      const res = await api.post(
+        "/api/smartrealm/overview",
+        { action: "sites_probe" },
+        { timeout: 30000 },
+      );
+      if (!res.data?.ok) {
+        toast.error(res.data?.detail || "站点探测失败");
+      } else {
+        toast.success(`已完成 ${res.data?.data?.results?.length ?? 0} 个站点并发探测`);
+        await qc.invalidateQueries({ queryKey: ["sr-overview"] });
+      }
+    } catch (e: any) {
+      toast.error(e?.response?.data?.detail || e?.message || "站点探测失败");
+    } finally {
+      setProbingCustom(false);
+    }
+  };
+
+  const handleSaveSites = async (andProbe = false) => {
+    if (!draftSites.length) {
+      toast.error("请至少保留 1 个探测站点");
+      return;
+    }
+    setSavingSites(true);
+    try {
+      const res = await api.post(
+        "/api/smartrealm/overview",
+        { action: "sites_save", sites: draftSites },
+        { timeout: 15000 },
+      );
+      if (!res.data?.ok) {
+        toast.error(res.data?.detail || "保存站点失败");
+        return;
+      }
+      toast.success("自定义探测站点已保存");
+      setManageOpen(false);
+      await qc.invalidateQueries({ queryKey: ["sr-overview"] });
+      if (andProbe) {
+        await handleProbeAll();
+      }
+    } catch (e: any) {
+      toast.error(e?.response?.data?.detail || e?.message || "保存站点失败");
+    } finally {
+      setSavingSites(false);
+    }
+  };
+
+  const handleAddCustomSite = () => {
+    const name = newName.trim();
+    let url = newUrl.trim();
+    if (!name || !url) {
+      toast.error("请填写站点名称和 HTTPS 地址");
+      return;
+    }
+    if (!/^https?:\/\//i.test(url)) url = "https://" + url;
+    if (!url.startsWith("https://")) {
+      toast.error("仅支持 https:// 开头的公网站点");
+      return;
+    }
+    if (draftSites.some((x) => x.name.toLowerCase() === name.toLowerCase())) {
+      toast.error(`已存在同名站点「${name}」`);
+      return;
+    }
+    if (draftSites.length >= 24) {
+      toast.error("最多支持配置 24 个探测站点");
+      return;
+    }
+    setDraftSites((prev) => [
+      ...prev,
+      {
+        id: `custom-${Date.now()}`,
+        name,
+        url,
+        cat: newCat,
+        enabled: true,
+      },
+    ]);
+    setNewName("");
+    setNewUrl("");
+  };
+
+  const enriched = mergedRaw.map((r) => {
     const [routeName, code, connect = 0, tls = 0, ttfb = 0, total = 0] = r.data;
     const tone: "ok" | "warn" | "danger" =
       code >= 200 && code < 400
@@ -1399,7 +1637,7 @@ function Business({ live }: { live: Live }) {
         : [401, 403, 405, 429].includes(code)
           ? "warn"
           : "danger";
-    const meta = bizMeta(r.site);
+    const meta = bizMeta(r.site, r.url, r.cat);
     const rate = r.count > 0 ? Math.round((r.ok / r.count) * 100) : 0;
     const segConnect = Math.max(0, connect);
     const segTls = Math.max(0, tls - connect);
@@ -1445,6 +1683,7 @@ function Business({ live }: { live: Live }) {
     global_ai: enriched.filter((x) => x.meta.cat === "global_ai").length,
     cn_ai: enriched.filter((x) => x.meta.cat === "cn_ai").length,
     core: enriched.filter((x) => x.meta.cat === "core").length,
+    custom: enriched.filter((x) => x.meta.cat === "custom").length,
     issue: warnCount + failCount,
   };
 
@@ -1478,6 +1717,7 @@ function Business({ live }: { live: Live }) {
 
   const fmtStage = (code: number, v: number) =>
     !code ? "—" : v === 0 ? "<1 ms" : `${v} ms`;
+  const enabledDraftCount = draftSites.filter((x) => x.enabled).length;
 
   return (
     <section className={s.panel}>
@@ -1486,31 +1726,186 @@ function Business({ live }: { live: Live }) {
           <h2>
             <Activity />
             业务质量矩阵
-            {enriched.length > 0 && (
-              <span className={s.tlCountPill}>{enriched.length} 个站点</span>
-            )}
+            <span className={s.tlCountPill}>
+              已启 {enabledDraftCount || enriched.length} 站
+            </span>
           </h2>
           <p className={s.bizSub}>
-            仅由 VPS 探测。官方状态与固定出口的网页响应分别展示，耗时从服务器发起连接时计算。
+            支持自定义探测任意公网 HTTPS 站点（内置 16 个 AI 与基础站点），并发拆解建连、TLS、首字节与总耗时。
           </p>
         </div>
-        <button
-          className={s.cta}
-          disabled={busy || pending}
-          onClick={() => save({ action: "business" })}
-        >
-          {busy ? "并发探测中…" : "立即探测"}
-        </button>
+        <div className={s.bizHeadActions}>
+          <button
+            type="button"
+            className={s.secondaryBtn}
+            aria-expanded={manageOpen}
+            onClick={() => {
+              if (!manageOpen && customSitesState?.sites) {
+                setDraftSites(customSitesState.sites);
+              }
+              setManageOpen((v) => !v);
+            }}
+          >
+            <SlidersHorizontal size={14} />
+            {manageOpen ? "收起配置" : "自定义站点"}
+          </button>
+          {d && (
+            <button
+              type="button"
+              className={s.secondaryBtn}
+              disabled={busy || pending}
+              title="从固定 VPS 刷新官方状态和出口响应"
+              onClick={() => save({ action: "business" })}
+            >
+              出口状态复测
+            </button>
+          )}
+          <button
+            type="button"
+            className={s.cta}
+            disabled={busy || pending}
+            onClick={handleProbeAll}
+          >
+            {probingCustom ? "并发探测中…" : "立即探测全部"}
+          </button>
+        </div>
       </div>
 
-      {live.quality?.error && <p>未能完成固定出口验证或探测，本轮无结果。</p>}
+      {/* Collapsible Custom Site Manager */}
+      {manageOpen && (
+        <div className={s.siteManager}>
+          <div className={s.siteManagerHead}>
+            <strong>自定义探测站点（最多 24 个 · 仅公网 HTTPS · SSRF 防护）</strong>
+            <span>已启用 {enabledDraftCount} / {draftSites.length}</span>
+          </div>
+
+          <div className={s.presetRow}>
+            <span className={s.presetLabel}>一键添加常用站：</span>
+            {BIZ_QUICK_PRESETS.map((p) => {
+              const exists = draftSites.some((x) => x.name.toLowerCase() === p.name.toLowerCase());
+              return (
+                <button
+                  key={p.name}
+                  type="button"
+                  className={s.presetChip}
+                  disabled={exists || draftSites.length >= 24}
+                  onClick={() =>
+                    setDraftSites((prev) => [
+                      ...prev,
+                      { id: `preset-${p.name.toLowerCase()}-${Date.now()}`, ...p, enabled: true },
+                    ])
+                  }
+                >
+                  <Plus size={11} />
+                  {p.name}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className={s.addSiteRow}>
+            <input
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              placeholder="站点名称（如 Cursor）"
+              maxLength={32}
+            />
+            <input
+              value={newUrl}
+              onChange={(e) => setNewUrl(e.target.value)}
+              placeholder="https://example.com/"
+            />
+            <Select
+              value={newCat}
+              onValueChange={(v) => setNewCat(v as BizCategory)}
+            >
+              <SelectTrigger
+                className={s.siteCatSelect}
+                size="sm"
+                aria-label="站点分组"
+              >
+                <SelectValue placeholder="选择分组" />
+              </SelectTrigger>
+              <SelectContent align="end">
+                <SelectItem value="global_ai">海外 AI</SelectItem>
+                <SelectItem value="cn_ai">国产 AI</SelectItem>
+                <SelectItem value="core">基础服务</SelectItem>
+                <SelectItem value="custom">自定义</SelectItem>
+              </SelectContent>
+            </Select>
+            <button type="button" className={s.secondaryBtn} onClick={handleAddCustomSite}>
+              <Plus size={14} />
+              添加
+            </button>
+          </div>
+
+          <div className={s.siteChipList}>
+            {draftSites.map((item) => (
+              <div
+                key={item.id}
+                className={s.siteEditChip}
+                data-on={item.enabled ? "true" : "false"}
+              >
+                <button
+                  type="button"
+                  className={s.siteToggleBtn}
+                  onClick={() =>
+                    setDraftSites((prev) =>
+                      prev.map((x) => (x.id === item.id ? { ...x, enabled: !x.enabled } : x)),
+                    )
+                  }
+                  title={item.enabled ? "点击停用此站点" : "点击启用此站点"}
+                >
+                  <i />
+                  <span>{item.name}</span>
+                </button>
+                <button
+                  type="button"
+                  className={s.siteDelBtn}
+                  title={`删除 ${item.name}`}
+                  aria-label={`删除 ${item.name}`}
+                  onClick={() => setDraftSites((prev) => prev.filter((x) => x.id !== item.id))}
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            ))}
+          </div>
+
+          <div className={s.siteManagerFoot}>
+            <button
+              type="button"
+              className={s.secondaryBtn}
+              disabled={savingSites}
+              onClick={() => handleSaveSites(false)}
+            >
+              仅保存列表
+            </button>
+            <button
+              type="button"
+              className={s.cta}
+              disabled={savingSites || probingCustom}
+              onClick={() => handleSaveSites(true)}
+            >
+              {savingSites ? "保存中…" : "保存并立即探测"}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {d?.action === "business" &&
+        ["expired", "failed"].includes(d.state ?? "") && (
+          <div className={s.bizWarnNote}>
+            本次出口状态复测未通过验证或已超时，保留最近一次有效探测结果。
+          </div>
+        )}
 
       {enriched.length ? (
         <>
           {/* 4-Card KPI Telemetry Summary */}
           <div className={s.bizKpiGrid}>
             <div className={s.bizKpi}>
-              <span>实测公网出口</span>
+              <span>最近探测源</span>
               <strong className={s.bizKpiRoute} title={enriched[0].routeName}>
                 {prettyNode(enriched[0].routeName)}
               </strong>
@@ -1531,12 +1926,12 @@ function Business({ live }: { live: Live }) {
             <div className={s.bizKpi}>
               <span>海外 AI 均耗</span>
               <strong>{globalAiAvg != null ? `${globalAiAvg} ms` : "—"}</strong>
-              <small>ChatGPT / Claude / Gemini 等</small>
+              <small>{catCounts.global_ai} 个海外站点</small>
             </div>
             <div className={s.bizKpi}>
               <span>国产 AI 均耗</span>
               <strong>{cnAiAvg != null ? `${cnAiAvg} ms` : "—"}</strong>
-              <small>DeepSeek / Qwen / Kimi 等</small>
+              <small>{catCounts.cn_ai} 个国产站点</small>
             </div>
           </div>
 
@@ -1549,6 +1944,7 @@ function Business({ live }: { live: Live }) {
                   ["global_ai", "海外 AI", catCounts.global_ai],
                   ["cn_ai", "国产 AI", catCounts.cn_ai],
                   ["core", "基础服务", catCounts.core],
+                  ["custom", "自定义", catCounts.custom],
                   ["issue", "受限/异常", catCounts.issue],
                 ] as const
               )
@@ -1641,7 +2037,7 @@ function Business({ live }: { live: Live }) {
                             : item.total <= 1200
                               ? "normal"
                               : "warn";
-                        const codeHint = item.challenge ? "验证挑战" : BIZ_CODE_HINTS[item.code];
+                        const codeHint = BIZ_CODE_HINTS[item.code];
                         return (
                           <article
                             key={item.site}
@@ -1660,7 +2056,7 @@ function Business({ live }: { live: Live }) {
                                 {item.meta.short}
                               </span>
                               <div className={s.bizSiteMeta}>
-                                <strong>{item.site}</strong><span style={{fontSize:12}}>官方 · {item.official}</span>
+                                <strong>{item.site}</strong>
                                 <small>{item.meta.domain}</small>
                               </div>
                               <span className={s.httpPill} data-tone={item.tone}>
@@ -1729,8 +2125,7 @@ function Business({ live }: { live: Live }) {
                   <tr>
                     {[
                       "站点",
-                      "官方状态",
-                      "出口 HTTP",
+                      "HTTP",
                       "阶段耗时瀑布（统一比例）",
                       "TCP",
                       "TLS",
@@ -1744,7 +2139,7 @@ function Business({ live }: { live: Live }) {
                 </thead>
                 <tbody>
                   {filtered.map((item) => {
-                    const codeHint = item.challenge ? "验证挑战" : BIZ_CODE_HINTS[item.code];
+                    const codeHint = BIZ_CODE_HINTS[item.code];
                     const scale = (v: number) =>
                       item.code ? Math.min(100, (v / maxTotal) * 100) : 0;
                     return (
@@ -1758,7 +2153,6 @@ function Business({ live }: { live: Live }) {
                             {item.site}
                           </span>
                         </th>
-                        <td>{item.official}</td>
                         <td>
                           <span className={s.httpPill} data-tone={item.tone}>
                             <i />
@@ -1838,7 +2232,7 @@ function Business({ live }: { live: Live }) {
               </span>
             </div>
             <small>
-              状态页可达不代表服务正常；401 / 403 / 405 / 429 多为站方风控或不支持 HEAD，不等于线路中断。
+              收到 HTTP 状态码即表示站点可达；401 / 403 / 405 / 429 多为站方风控或不支持 HEAD，不等于线路中断。
             </small>
           </div>
         </>
@@ -2627,7 +3021,8 @@ export function Operations({
           {i === 2 && (
             <>
               <HealthDiagnosticBanner live={live} d={d} />
-              <Business live={live} />
+              <PathQuality live={live} d={d} />
+              <Business live={live} d={d} />
               <Security live={live} d={d} />
             </>
           )}
