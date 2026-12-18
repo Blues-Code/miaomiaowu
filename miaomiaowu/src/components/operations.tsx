@@ -1431,7 +1431,7 @@ function PathQuality({live,d}:{live:Live;d?:Pilot}) {
   const [order,setOrder]=useState<"total"|"median"|"p95">("total");
   const run=d?.fullPath;
   const busy=["queued","working"].includes(d?.state ?? "");
-  const stale=run && live.time-run.time>3600;
+  const stale=run && live.time-run.time>7*3600;
   const official=new Map(live.quality?.rows.map(r=>[r.site,r.official]));
   const rows=Object.entries(run?.rows ?? {}).map(([site,row])=>{
     const value=order==="total" ? (row.code ? row.total : null) : row.week[order];
@@ -1440,11 +1440,20 @@ function PathQuality({live,d}:{live:Live;d?:Pilot}) {
   const latency=(v:number|null)=>v==null?"—":v+" ms";
   return <section className={s.panel}>
     <div className={s.row}>
-      <h2><Activity/>完整链路 · 近 7 天</h2>
+      <h2><Activity/>完整链路 · 累计质量</h2>
       {d && <button className={s.cta} disabled={busy||pending} onClick={()=>save({action:"fullPath",device:d.device})}>
         {busy?"设备任务进行中…":"复测完整链路"}
       </button>}
     </div>
+    {d?.pathLog && <details>
+      <summary style={{cursor:"pointer"}}>探测记录 · 共 {d.pathLog.total} 次（自动 {d.pathLog.automatic} · 手动 {d.pathLog.total-d.pathLog.automatic}）</summary>
+      <p>最近 20 次 · {d.displayName || "当前设备"} · 未完成时显示触发时的节点</p>
+      {d.pathLog.recent.map(r=><div className={s.pathGrid} key={r.start}>
+        <small>{time(r.start)} · {r.automatic?"自动":"手动"}</small>
+        <strong>{prettyNode(r.node)} → {r.exit || "出口未确认"}</strong>
+        <span>{r.targets}/16 回执 · {r.state==="done" ? (r.counted?"计入累计":"仅复测") : ({pending:"进行中",expired:"超时",failed:"失败"})[r.state]}</span>
+      </div>)}
+    </details>}
     {d?.action==="fullPath" && ["failed","expired"].includes(d.state??"") && <p>本轮未完成，未计入统计。请检查设备在线状态和出口。</p>}
     {run ? <>
       <div className={s.pathGrid}>
@@ -1453,13 +1462,13 @@ function PathQuality({live,d}:{live:Live;d?:Pilot}) {
           <small>{stale?"历史结果 · ":""}{time(run.time)}{d?.node!==run.node?" · 当前节点已改变":""}　{live.quality && "官方状态更新于 "+time(live.quality.time)}</small>
         </div>
         <div className={s.segments} role="group" aria-label="完整链路排序">
-          {([["total","本次延迟"],["median","7 天中位"],["p95","7 天 P95"]] as const).map(([key,label])=>
+          {([["total","本次延迟"],["median","累计中位"],["p95","累计 P95"]] as const).map(([key,label])=>
             <button key={key} aria-pressed={order===key} onClick={()=>setOrder(key)}>{label} ↑</button>)}
         </div>
       </div>
       <div className={s.scroll}>
         <table className={s.pathTable}>
-          <thead><tr>{["站点","完整往返","出口耗时","HTTP","官方状态","7 天中位","7 天 P95","响应率","2xx/3xx","样本"].map(k=><th key={k}>{k}</th>)}</tr></thead>
+          <thead><tr>{["站点","完整往返","出口耗时","HTTP","官方状态","累计中位","累计 P95","响应率","2xx/3xx","样本"].map(k=><th key={k}>{k}</th>)}</tr></thead>
           <tbody>{rows.map(({site,code,week:w,server,total})=>
             <tr key={site}>
               <th><i style={{background:bizMeta(site).color}}/>{site}</th>
@@ -1472,7 +1481,7 @@ function PathQuality({live,d}:{live:Live;d?:Pilot}) {
             </tr>)}</tbody>
         </table>
       </div>
-      <p>完整往返含客户端到 144 的请求、服务器访问站点及回传。每 30 分钟只计首个完整样本，按设备和站点汇总，跨中转节点。403 计为响应，不计为成功。</p>
+      <p>完整往返含客户端到 144 的请求、服务器访问站点及回传。设备在线时每 6 小时自动采样一次，按设备和站点累计。周期内复测只更新本次结果。403 计为响应，不计为成功。</p>
       {rows.some(x=>x.week.count<20) && <p>样本积累中 · 不足 20 个样本时，P95 仅供参考。</p>}
     </>:<p>{d?"等待首轮完整链路探测。":"需要已授权的客户端上报，以下仅显示服务器探测。"}</p>}
   </section>
@@ -2079,9 +2088,9 @@ function Business({ live, d }: { live: Live; d?: Pilot }) {
                                       ? "warn"
                                       : "danger"
                                 }
-                                title={`过去 7 日成功 ${item.ok} / ${item.count} 次`}
+                                title={`累计成功 ${item.ok} / ${item.count} 次`}
                               >
-                                7日 {item.rate}%
+                                累计 {item.rate}%
                               </span>
                             </div>
 
@@ -2131,7 +2140,7 @@ function Business({ live, d }: { live: Live; d?: Pilot }) {
                       "TLS",
                       "首字节",
                       "总耗时",
-                      "7 日成功",
+                      "累计成功",
                     ].map((k) => (
                       <th key={k}>{k}</th>
                     ))}

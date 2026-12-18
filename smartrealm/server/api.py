@@ -131,18 +131,63 @@ def access_info(ident,message,source):
 
 path_runs={}
 path_due={}
-def path_history(ident,run):
-    # One observation per half hour. Later manual tests refresh the live display only.
+PATH_INTERVAL=6*3600
+
+def probe_db():
+    db=sqlite3.connect(SCORES,timeout=3)
+    db.executescript("""
+        CREATE TABLE IF NOT EXISTS probes(
+          id TEXT PRIMARY KEY,device TEXT,start INTEGER,automatic INTEGER,
+          initial_node TEXT,landing TEXT,state TEXT,deadline INTEGER,
+          finished INTEGER,node TEXT,exit_ip TEXT,counted INTEGER DEFAULT 0);
+        CREATE INDEX IF NOT EXISTS probe_device ON probes(device,start);
+        CREATE TABLE IF NOT EXISTS probe_targets(
+          probe TEXT,site TEXT,host TEXT,started INTEGER,code INTEGER,server_ms INTEGER,
+          total_ms INTEGER,adguard_query_id TEXT,PRIMARY KEY(probe,site));
+    """)
+    return db
+
+def probe_log(ident):
+    with closing(probe_db()) as db:
+        total,auto=db.execute('SELECT count(*),coalesce(sum(automatic),0) FROM probes WHERE device=?',(ident,)).fetchone()
+        rows=db.execute("""SELECT start,automatic,coalesce(node,initial_node),exit_ip,
+            CASE WHEN state='pending' AND deadline<=? THEN 'expired' ELSE state END,counted,
+            (SELECT count(*) FROM probe_targets WHERE probe=p.id AND code IS NOT NULL)
+            FROM probes p WHERE device=? ORDER BY start DESC LIMIT 20""",(now(),ident))
+        return dict(total=total,automatic=auto,recent=[
+            dict(start=t,automatic=bool(a),node=n,exit=ip,state=state,counted=bool(c),targets=k)
+            for t,a,n,ip,state,c,k in rows])
+
+def path_ready(ident):
+    if ident not in path_due:
+        with closing(probe_db()) as db:
+            start=db.execute('SELECT max(start) FROM probes WHERE device=? AND automatic=1',(ident,)).fetchone()[0]
+        path_due[ident]=(start+PATH_INTERVAL if start else 0)
+    last=last_path(ident) or {}
+    sampled=last.get('sampledAt',last.get('time'))
+    return now()>=max(path_due[ident],sampled+PATH_INTERVAL if sampled else 0)
+
+def path_history(ident,run,probe=None):
     t=run['time']
     with closing(sqlite3.connect(SCORES,timeout=3)) as db,db:
         db.execute("""CREATE TABLE IF NOT EXISTS path_history(
             device TEXT,slot INTEGER,stamp INTEGER,site TEXT,code INTEGER,total INTEGER,
             PRIMARY KEY(device,slot,site)) WITHOUT ROWID""")
-        db.execute('DELETE FROM path_history WHERE stamp<=?',(t-604800,))
-        db.executemany('INSERT OR IGNORE INTO path_history VALUES(?,?,?,?,?,?)',
-            [(ident,t//1800,t,key,v['code'],v['total']) for key,v in run['rows'].items()])
+        db.execute('CREATE INDEX IF NOT EXISTS path_stamp ON path_history(device,stamp)')
+        db.execute('BEGIN IMMEDIATE')
+        previous=db.execute('SELECT max(stamp) FROM path_history WHERE device=?',(ident,)).fetchone()[0]
+        counted=previous is None or t-previous>=PATH_INTERVAL
+        run['sampledAt']=t if counted else previous
+        if counted:
+            db.executemany('INSERT INTO path_history VALUES(?,?,?,?,?,?)',
+                [(ident,t,t,key,v['code'],v['total']) for key,v in run['rows'].items()])
+        if probe:
+            db.execute("UPDATE probes SET state='done',finished=?,node=?,exit_ip=?,counted=? WHERE id=? AND device=?",
+                (t,run['node'],run['exit'],counted,probe,ident))
+            db.executemany('UPDATE probe_targets SET total_ms=? WHERE probe=? AND site=?',
+                [(r['total'],probe,k) for k,r in run['rows'].items()])
         samples={site:[] for site in run['rows']}
-        for site,code,ms in db.execute('SELECT site,code,total FROM path_history WHERE device=? AND stamp>? ORDER BY total',(ident,t-604800)):
+        for site,code,ms in db.execute('SELECT site,code,total FROM path_history WHERE device=? ORDER BY total',(ident,)):
             if site in samples:samples[site].append((code,ms))
         for site,values in samples.items():
             good=[ms for code,ms in values if code]
@@ -151,7 +196,6 @@ def path_history(ident,run):
                 median=round(statistics.median(good)) if good else None,
                 p95=good[math.ceil(.95*len(good))-1] if good else None)
         db.execute('CREATE TABLE IF NOT EXISTS path_last(device TEXT PRIMARY KEY,stamp INTEGER,data TEXT)')
-        db.execute('DELETE FROM path_last WHERE stamp<=?',(t-604800,))
         db.execute('INSERT OR REPLACE INTO path_last VALUES(?,?,?)',(ident,t,json.dumps(run)))
     return run
 
@@ -159,15 +203,15 @@ def last_path(ident):
     if ident not in path_runs:
         try:
             with closing(sqlite3.connect(SCORES,timeout=2)) as db:
-                row=db.execute('SELECT data FROM path_last WHERE device=? AND stamp>?',(ident,now()-604800)).fetchone()
+                row=db.execute('SELECT data FROM path_last WHERE device=?',(ident,)).fetchone()
                 if row:path_runs[ident]=json.loads(row[0])
         except sqlite3.OperationalError:pass
     run=path_runs.get(ident)
-    if run and run['time']>now()-604800:return run
+    return run
 
 path_starts={}
 
-def path_start(ident):
+def path_start(ident,automatic=False):
     import secrets
     with guard:
         t=now()
@@ -176,8 +220,12 @@ def path_start(ident):
         if t-path_starts.get(ident,0)<60:return 429
         row=reports.get(ident,{})
         if t-row.get('received',0)>130 or row.get('ip')!=ops.TARGET or not row.get('routes'):return 409
+        probe=secrets.token_hex(12)
+        with closing(probe_db()) as db,db:
+            db.execute("INSERT INTO probes(id,device,start,automatic,initial_node,landing,state,deadline) VALUES(?,?,?,?,?,?,'pending',?)",
+                (probe,ident,t,automatic,row['node'],ops.TARGET,t+45))
         path_starts[ident]=t
-        jobs[ident]=dict(action='fullPath',node='',id=secrets.token_hex(12),state='queued',start=t,until=t+45)
+        jobs[ident]=dict(action='fullPath',node='',id=probe,state='queued',start=t,until=t+45)
         guard.notify_all()
         return 202
 
@@ -201,12 +249,13 @@ def path_control(ident,m,source):
                 any(not row for row in steps.values()) or
                 {r['site'] for r in steps.values()}!=set(ops.SITES)):raise ValueError()
             rows={r['site']:dict(total=times[i],server=r['ms'],code=r['code']) for i,r in steps.items()}
-            path_runs[ident]=path_history(ident,dict(time=now(),node=node,exit=ops.TARGET,rows=rows))
+            path_runs[ident]=path_history(ident,dict(time=now(),node=node,exit=ops.TARGET,rows=rows),job['id'])
             job['state']='done'
             return b'{}'
         i=m['index']
         if type(i)!=int or not 0<=i<16 or i in steps:raise ValueError()
         steps[i]=None
+        started=now()
     # Never hold the device lock while waiting on an external service.
     with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as peer:
         peer.settimeout(10)
@@ -214,6 +263,9 @@ def path_control(ident,m,source):
         peer.sendall(('path:%02d'%i).encode())
         with peer.makefile('rb') as f:row=json.loads(f.readline(1024))
     if row.get('site') not in ops.SITES or row.get('exit')!=ops.TARGET:raise ValueError()
+    with closing(sqlite3.connect(SCORES,timeout=3)) as db,db:
+        db.execute('INSERT INTO probe_targets(probe,site,host,started,code,server_ms) VALUES(?,?,?,?,?,?)',
+            (job['id'],row['site'],row.get('host'),started,row['code'],row['ms']))
     with guard:steps[i]=row
     return json.dumps(dict(index=i,exit=ops.TARGET)).encode()
 
@@ -232,16 +284,17 @@ def control(raw,signature,source=''):
             view=display(ident,row,True)
             return json.dumps({k:view[k] for k in ('access','ip','received') if k in view}).encode()
         if m.get('kind')=='wait':
-            if m.get('pathVersion')==1:
-                last=last_path(ident) or {}
-                if now()>=path_due.get(ident,last.get('time',0)+1800):
-                    if path_start(ident)==202:path_due[ident]=now()+1800
+            if m.get('pathVersion')==1 and path_ready(ident):
+                if path_start(ident,automatic=True)==202:path_due[ident]=now()+PATH_INTERVAL
             def ready():
                 j=jobs.get(ident,{})
                 return j.get('state')=='queued' and j['until']>now()
             if guard.wait_for(ready,timeout=20):
                 j=jobs[ident]
                 j.update(state='working',until=now()+95)
+                if j['action']=='fullPath':
+                    with closing(sqlite3.connect(SCORES,timeout=3)) as db,db:
+                        db.execute('UPDATE probes SET deadline=? WHERE id=?',(j['until'],j['id']))
                 return json.dumps(j).encode()
             return b'{}'
         if m.get('kind')=='decision':
@@ -252,6 +305,9 @@ def control(raw,signature,source=''):
         job=jobs.get(ident)
         if m.get('id') and (not job or job['id']!=m['id'] or job['state']!='working' or job['until']<now()):raise PermissionError()
         if m.get('failed') is True and m.get('id'):
+            if job['action']=='fullPath':
+                with closing(sqlite3.connect(SCORES,timeout=3)) as db,db:
+                    db.execute("UPDATE probes SET state='failed',finished=? WHERE id=?",(now(),job['id']))
             job.update(state='failed')
             return b'{}'
         names=m['routes']
@@ -288,6 +344,7 @@ def display(ident,row,admin):
     if admin and 'routes' in row:
         result=dict(row)
         if last_path(ident):result['fullPath']=last_path(ident)
+        result['pathLog']=probe_log(ident)
         link=links.get(ident)
         if link and now()-link['seen']<600:result['access']=link
         with ops.session(SCORES) as db:result['dispatch']=ops.view(db,ident,now())

@@ -76,7 +76,6 @@ def apply(db,ident,samples,scores,t):
 
 def record(db,dev,result,m,t,action):
     db.execute('DELETE FROM journal WHERE stamp<?',(t-30*86400,))
-    db.execute('DELETE FROM checks WHERE stamp<?',(t-7*86400,))
     old=settings(db,'last:'+dev,{})
     ip=result['ip']
     node=result['node']
@@ -112,7 +111,7 @@ def view(db,dev,t):
         if item not in events:events.append(item)
     events.sort(key=lambda x:-x['time'])
     last={}
-    for ts,site,r in db.execute('SELECT stamp,site,data FROM checks WHERE device=? AND stamp>=? ORDER BY stamp DESC',(dev,t-604800)):
+    for ts,site,r in db.execute('SELECT stamp,site,data FROM checks WHERE device=? ORDER BY stamp DESC',(dev,)):
         vals=json.loads(r)
         row=last.setdefault(site,dict(time=ts,site=site,data=vals,count=0,ok=0))
         row['count']+=1

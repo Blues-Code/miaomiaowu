@@ -77,7 +77,6 @@ def run():
         t=int(time.time())
         with closing(sqlite3.connect(ROOT/'quality.db')) as db,db:
             db.execute('CREATE TABLE IF NOT EXISTS web(stamp INTEGER,site TEXT,ok INTEGER,PRIMARY KEY(stamp,site))')
-            db.execute('DELETE FROM web WHERE stamp<?',(t-604800,))
             for x in rows:
                 db.execute('INSERT OR REPLACE INTO web VALUES(?,?,?)',(t,x['site'],int(200<=x['data'][1]<400)))
                 x['ok'],x['count']=db.execute('SELECT sum(ok),count(*) FROM web WHERE site=?',(x['site'],)).fetchone()
@@ -93,8 +92,8 @@ def path_step(conn,index):
         site=list(SITES)[index]
         try:
             _,v=fetch(SITES[site][0],True)
-            result=dict(site=site,code=v[0],ms=v[4],exit=EXIT)
+            result=dict(site=site,host=SITES[site][0],code=v[0],ms=v[4],exit=EXIT)
         except Exception:
-            result=dict(site=site,code=0,ms=0,exit=EXIT)
+            result=dict(site=site,host=SITES[site][0],code=0,ms=0,exit=EXIT)
         try:conn.sendall(json.dumps(result).encode()+b'\n')
         except OSError:pass

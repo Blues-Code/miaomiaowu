@@ -20,6 +20,11 @@ export type Device = {
   scores?: Record<string, Score>;
   scoreError?: boolean;
   device: string;
+  pathLog?: {
+    total: number; automatic: number;
+    recent: Array<{ start: number; automatic: boolean; node: string; exit: string | null;
+      state: "pending" | "expired" | "done" | "failed"; counted: boolean; targets: number }>;
+  };
   fullPath?: {
     time: number; node: string; exit: string;
     rows: Record<string, {
