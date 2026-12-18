@@ -64,6 +64,6 @@ function main(config) {
     },
     'skip-domain':['Mijia Cloud','+.push.apple.com']
   };
-  out.rules=['MATCH,SmartRealm'];
+  out.rules=['DOMAIN-SUFFIX,ipip.net,DIRECT','MATCH,SmartRealm'];
   return out;
 }
