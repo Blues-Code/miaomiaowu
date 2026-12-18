@@ -450,6 +450,11 @@
   border-color: color-mix(in srgb, var(--sr-danger) 45%, transparent);
   color: var(--sr-danger);
 }
+.tlNode[data-tone="warn"] {
+  background: var(--sr-amber-soft);
+  border-color: color-mix(in srgb, var(--sr-amber) 45%, transparent);
+  color: var(--sr-amber);
+}
 .tlNode[data-tone="switch"] {
   background: var(--sr-accent-soft);
   border-color: color-mix(in srgb, var(--primary) 45%, transparent);
@@ -474,6 +479,11 @@
   background: color-mix(in srgb, var(--sr-danger) 5%, var(--card));
   border-color: color-mix(in srgb, var(--sr-danger) 24%, var(--border));
   border-left: 3px solid var(--sr-danger);
+}
+.tlCard[data-tone="warn"] {
+  background: color-mix(in srgb, var(--sr-amber) 5.5%, var(--card));
+  border-color: color-mix(in srgb, var(--sr-amber) 26%, var(--border));
+  border-left: 3px solid var(--sr-amber);
 }
 .tlCard[data-tone="switch"] {
   background: color-mix(in srgb, var(--primary) 4.5%, var(--card));
@@ -527,6 +537,11 @@
 .tlSevBadge[data-tone="danger"] {
   background: var(--sr-danger-soft);
   color: var(--sr-danger) !important;
+}
+.tlLevelTag[data-tone="warn"],
+.tlSevBadge[data-tone="warn"] {
+  background: var(--sr-amber-soft);
+  color: var(--sr-amber) !important;
 }
 .tlLevelTag[data-tone="switch"],
 .tlSevBadge[data-tone="switch"] {
@@ -663,6 +678,10 @@
 .pulseRow[data-tone="danger"] {
   border-left: 3px solid var(--sr-danger);
   background: color-mix(in srgb, var(--sr-danger) 4.5%, var(--card));
+}
+.pulseRow[data-tone="warn"] {
+  border-left: 3px solid var(--sr-amber);
+  background: color-mix(in srgb, var(--sr-amber) 5%, var(--card));
 }
 .pulseRow[data-tone="switch"] {
   border-left: 3px solid var(--primary);

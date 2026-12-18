@@ -228,15 +228,18 @@ const SWITCH_KINDS = [
 const CIRCUIT_KINDS = ["open", "recovered"];
 const EXIT_KINDS = ["verified", "exit"];
 
-type EventTone = "danger" | "switch" | "ok" | "muted";
+type EventTone = "danger" | "warn" | "switch" | "ok" | "muted";
 type EventSeverity = {
   code: "P0" | "P1" | "P2" | "P3";
   label: string;
   tone: EventTone;
 };
 function eventSeverity(kind: string): EventSeverity {
-  if (["open", "exit", "failure", "rollback", "retry"].includes(kind)) {
+  if (["exit", "failure", "rollback"].includes(kind)) {
     return { code: "P0", label: "严重", tone: "danger" };
+  }
+  if (["open", "retry"].includes(kind)) {
+    return { code: "P1", label: "熔断", tone: "warn" };
   }
   if (["changed", "verifiedSwitch", "take", "select", "auto", "release", "policy"].includes(kind)) {
     return { code: "P1", label: "调度", tone: "switch" };
@@ -383,8 +386,8 @@ function Timeline({
       <div className={s.tlLevelBar}>
         {(
           [
-            ["P0", "严重 · 熔断 / 漂移 / 回退", "danger", p0.length],
-            ["P1", "调度 · 切换 / 接管 / 策略", "switch", p1.length],
+            ["P0", "严重 · 出口漂移 / 故障 / 回退", "danger", p0.length],
+            ["P1", "调度 · 切换 / 熔断 / 策略", "switch", p1.length],
             ["P2", "恢复 · 校验 / 恢复 / 探测", "ok", p2.length],
             ["P3", "常规 · 保持最优 / 冷却心跳", "muted", foldHeartbeats(p3).length],
           ] as const
