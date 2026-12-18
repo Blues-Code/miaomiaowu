@@ -1642,10 +1642,10 @@ export function Operations({
                   </div>
                 )}
                 <p>
-                  相同异常仅显示一次，恢复后自动移除。支持站内提醒与下方个人微信 / Webhook 外部实时推送。
+                  相同异常仅显示一次，恢复后自动移除。支持站内提醒与下方纯个人微信实时推送（管理员监控全部接入订阅，个人账户仅监控自己名下订阅）。
                 </p>
               </section>
-              {live.host && <NotifyPanel state={live.notify} />}
+              <NotifyPanel state={live.notify} isAdmin={Boolean(live.host)} />
               {d && (
                 <Timeline
                   events={d.dispatch.events.filter((e) =>

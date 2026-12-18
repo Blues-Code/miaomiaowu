@@ -9,6 +9,9 @@ import {
   XCircle,
   MessageSquare,
   Loader2,
+  Users,
+  Megaphone,
+  Sparkles,
 } from 'lucide-react'
 import { api } from '@/lib/api'
 import { Button } from './ui/button'
@@ -16,28 +19,37 @@ import { Switch } from './ui/switch'
 import s from './notify-panel.module.css'
 
 export type NotifyChannel =
-  | 'serverchan'
-  | 'pushplus'
   | 'wxpusher'
-  | 'wecom_app'
+  | 'pushplus'
+  | 'serverchan'
   | 'webhook'
   | 'telegram'
 
+export interface BoundUserSummary {
+  username: string
+  isAdmin: boolean
+  channel: string
+  enabled: boolean
+  receiveGlobalAlerts: boolean
+}
+
 export interface NotifyState {
+  scope?: 'admin' | 'user'
+  username?: string
+  sharedWxPusherReady?: boolean
+  boundUsers?: BoundUserSummary[]
   config: {
     enabled: boolean
     channel: NotifyChannel
-    serverchanKey: string
-    pushplusToken: string
     wxpusherAppToken: string
     wxpusherUid: string
-    wecomCorpId: string
-    wecomAgentId: string
-    wecomSecret: string
-    wecomToUser: string
+    pushplusToken: string
+    serverchanKey: string
     webhookUrl: string
     telegramToken: string
     telegramChatId: string
+    budgetGb: number
+    receiveGlobalAlerts: boolean
     cooldownMinutes: number
     notifyRecovery: boolean
     quietEnabled: boolean
@@ -62,61 +74,63 @@ const CHANNELS: Array<{
   wechat: boolean
   tag: string
   desc: string
-  guide: string
+  guideAdmin: string
+  guideUser: string
 }> = [
   {
-    id: 'serverchan',
-    name: 'Server酱 Turbo',
+    id: 'wxpusher',
+    name: 'WxPusher',
     wechat: true,
-    tag: '直达微信',
-    desc: '2 分钟配置，公众号直接推送到个人微信',
-    guide:
-      '1) 微信扫码登录 sct.ftqq.com 并绑定接收方式；2) 复制 SendKey（SCT 开头）粘贴到下方；3) 点击「发送测试到微信」即可在个人微信秒收消息。',
+    tag: '纯个人微信 · 免费首选',
+    desc: '开源稳定，官方服务号直推日常个人微信，支持多成员免费共用',
+    guideAdmin:
+      '1) 用个人微信登录 wxpusher.zjiecode.com 免费建 1 个应用拿 AppToken（填一次即可全站共享给所有订阅成员！）；2) 自己微信扫码关注拿 UID 填入；3) 点「发送测试到个人微信」秒收消息。',
+    guideUser:
+      '用个人微信扫码关注 WxPusher 公众号拿到你的 UID（UID_ 开头）填入即可；若管理员已配共享 AppToken，你无需新建应用，留空 AppToken 就能免费接收。',
   },
   {
     id: 'pushplus',
     name: 'PushPlus 推送加',
     wechat: true,
-    tag: '直达微信',
-    desc: '免费个人微信推送，支持 Markdown 卡片',
-    guide:
-      '1) 微信关注 PushPlus 公众号并在 pushplus.plus 获取个人 Token；2) 粘贴到下方保存；3) 告警会直接出现在你的个人微信聊天列表。',
+    tag: '纯个人微信 · 免费',
+    desc: '只填 1 个 Token，支持 Markdown 卡片直达个人微信',
+    guideAdmin:
+      '1) 个人微信关注 PushPlus 公众号并在 pushplus.plus 复制个人 Token；2) 粘贴到下方保存测试即可直接在日常微信收到告警。',
+    guideUser:
+      '个人微信关注 PushPlus 公众号拿到你的专属 Token 粘贴即可，仅推送你名下的订阅与设备告警。',
   },
   {
-    id: 'wxpusher',
-    name: 'WxPusher',
+    id: 'serverchan',
+    name: 'Server酱 Turbo',
     wechat: true,
-    tag: '直达微信',
-    desc: '开源稳定的个人微信消息通道，支持多 UID',
-    guide:
-      '1) 在 wxpusher.zjiecode.com 创建应用获取 AppToken；2) 个人微信扫码关注后拿到 UID（多个 UID 用逗号分隔）；3) 填入下方保存测试。',
-  },
-  {
-    id: 'wecom_app',
-    name: '企业微信 · 微信插件',
-    wechat: true,
-    tag: '直达微信·免费',
-    desc: '无需装企微 App，官方微信插件直达个人微信',
-    guide:
-      '1) 免费个人注册企业微信（无需营业执照）并建自建应用；2) 后台「我的企业 → 微信插件」用个人微信扫码关注，之后无需装企微 App 即可在日常微信接收全部告警（无每日限额）。',
+    tag: '纯个人微信',
+    desc: '2 分钟快速接入个人微信（免费版每日条数较少）',
+    guideAdmin:
+      '个人微信登录 sct.ftqq.com 获取 SendKey（SCT 开头）填入下方即可推送到个人微信。',
+    guideUser:
+      '个人微信登录 sct.ftqq.com 获取你的 SendKey 填入下方即可推送到个人微信。',
   },
   {
     id: 'webhook',
     name: '通用 Webhook',
     wechat: false,
     tag: '多端适配',
-    desc: '自动适配飞书、钉钉、企微群机器人与 Bark',
-    guide:
-      '直接粘贴飞书 / 钉钉 / 企业微信群机器人 / Bark 或自建服务 Webhook URL，引擎会根据域名自动封装对应消息格式。',
+    desc: '自动适配 Bark、飞书、钉钉或自建通知接口',
+    guideAdmin:
+      '直接粘贴 Bark / 飞书 / 钉钉或自建 HTTP Webhook 地址，后端会自动适配对应 JSON 格式。',
+    guideUser:
+      '填写你的个人 Bark 或自定义 Webhook 地址，触发个人订阅告警时自动 POST 推送。',
   },
   {
     id: 'telegram',
     name: 'Telegram Bot',
     wechat: false,
     tag: '备用',
-    desc: '通过 BotFather 机器人推送到个人或群组',
-    guide:
+    desc: '通过 BotFather 机器人推送到个人对话或群组',
+    guideAdmin:
       '填写 @BotFather 颁发的 Bot Token 与你的 Chat ID（可通过 @userinfobot 获取）。',
+    guideUser:
+      '填写你自己的 Telegram Bot Token 与 Chat ID。',
   },
 ]
 
@@ -124,22 +138,26 @@ const CHANNEL_LABELS: Record<string, string> = Object.fromEntries(
   CHANNELS.map((c) => [c.id, c.name])
 )
 
-export function NotifyPanel({ state }: { state?: NotifyState }) {
+export function NotifyPanel({
+  state,
+  isAdmin = false,
+}: {
+  state?: NotifyState
+  isAdmin?: boolean
+}) {
   const qc = useQueryClient()
   const [form, setForm] = useState<NotifyState['config']>({
     enabled: false,
-    channel: 'serverchan',
-    serverchanKey: '',
-    pushplusToken: '',
+    channel: 'wxpusher',
     wxpusherAppToken: '',
     wxpusherUid: '',
-    wecomCorpId: '',
-    wecomAgentId: '',
-    wecomSecret: '',
-    wecomToUser: '@all',
+    pushplusToken: '',
+    serverchanKey: '',
     webhookUrl: '',
     telegramToken: '',
     telegramChatId: '',
+    budgetGb: 0,
+    receiveGlobalAlerts: true,
     cooldownMinutes: 60,
     notifyRecovery: true,
     quietEnabled: false,
@@ -149,6 +167,9 @@ export function NotifyPanel({ state }: { state?: NotifyState }) {
   const [saving, setSaving] = useState(false)
   const [testing, setTesting] = useState(false)
   const [testResult, setTestResult] = useState<{ ok: boolean; detail: string } | null>(null)
+  const [broadcastTitle, setBroadcastTitle] = useState('SmartRealm 维护通知')
+  const [broadcastMsg, setBroadcastMsg] = useState('')
+  const [broadcasting, setBroadcasting] = useState(false)
   const [initialized, setInitialized] = useState(false)
 
   useEffect(() => {
@@ -159,6 +180,8 @@ export function NotifyPanel({ state }: { state?: NotifyState }) {
   }, [state, initialized])
 
   const configured = state?.configured ?? {}
+  const sharedWxReady = Boolean(state?.sharedWxPusherReady)
+  const boundUsers = state?.boundUsers ?? []
   const activeChannel = CHANNELS.find((c) => c.id === form.channel) ?? CHANNELS[0]
 
   const handleSave = async () => {
@@ -170,14 +193,12 @@ export function NotifyPanel({ state }: { state?: NotifyState }) {
         { timeout: 15000 }
       )
       if (!res.data?.ok) throw new Error(res.data?.detail || '保存失败')
-      toast.success('外部告警推送配置已保存')
-      // Clear secret input fields after save so masked status shows cleanly
+      toast.success('个人微信推送配置已保存')
       setForm((prev) => ({
         ...prev,
-        serverchanKey: '',
-        pushplusToken: '',
         wxpusherAppToken: '',
-        wecomSecret: '',
+        pushplusToken: '',
+        serverchanKey: '',
         webhookUrl: '',
         telegramToken: '',
       }))
@@ -213,17 +234,52 @@ export function NotifyPanel({ state }: { state?: NotifyState }) {
     }
   }
 
+  const handleBroadcast = async () => {
+    if (!broadcastMsg.trim()) {
+      toast.error('请输入要群发的通知内容')
+      return
+    }
+    setBroadcasting(true)
+    try {
+      const res = await api.post(
+        '/api/smartrealm/overview',
+        {
+          action: 'notify_broadcast',
+          title: broadcastTitle.trim() || 'SmartRealm 系统通知',
+          message: broadcastMsg.trim(),
+        },
+        { timeout: 30000 }
+      )
+      if (res.data?.ok) {
+        toast.success(res.data.detail || '已群发给全部绑定个人微信成员')
+        setBroadcastMsg('')
+        await qc.invalidateQueries({ queryKey: ['sr-overview'] })
+      } else {
+        toast.error(res.data?.detail || '群发失败')
+      }
+    } catch (e: any) {
+      toast.error(e?.response?.data?.detail || e?.message || '群发失败')
+    } finally {
+      setBroadcasting(false)
+    }
+  }
+
   return (
     <section className={s.card}>
       <div className={s.header}>
         <div className={s.titleGroup}>
           <h2>
             <BellRing />
-            个人微信与多通道告警推送
+            个人微信告警推送
           </h2>
           <span className={s.wechatTag}>
             <MessageSquare size={12} />
-            支持直达个人微信
+            纯个人微信 · 无需企业微信
+          </span>
+          <span className={s.scopePill} data-admin={isAdmin ? 'true' : 'false'}>
+            {isAdmin
+              ? '管理员全局 · 监控全部接入订阅 + 服务器'
+              : '个人账户 · 仅推送你的订阅与设备告警'}
           </span>
         </div>
         <label className={s.enableWrap}>
@@ -235,7 +291,7 @@ export function NotifyPanel({ state }: { state?: NotifyState }) {
         </label>
       </div>
 
-      <div className={s.channelGrid} role="radiogroup" aria-label="选择告警推送通道">
+      <div className={s.channelGrid} role="radiogroup" aria-label="选择个人微信推送通道">
         {CHANNELS.map((ch) => (
           <button
             key={ch.id}
@@ -257,10 +313,71 @@ export function NotifyPanel({ state }: { state?: NotifyState }) {
 
       <div className={s.guide}>
         <strong>{activeChannel.name} 接入指引：</strong>
-        {activeChannel.guide}
+        {isAdmin ? activeChannel.guideAdmin : activeChannel.guideUser}
       </div>
 
       <div className={s.formGrid}>
+        {form.channel === 'wxpusher' && (
+          <>
+            <div className={s.field}>
+              <label htmlFor="sr-notify-wx-uid">
+                <span>我的个人微信 UID（逗号分隔可多发）</span>
+              </label>
+              <input
+                id="sr-notify-wx-uid"
+                value={form.wxpusherUid}
+                onChange={(e) => setForm((f) => ({ ...f, wxpusherUid: e.target.value }))}
+                placeholder="UID_xxxxxxxxxxxxxxxx"
+              />
+            </div>
+            <div className={s.field}>
+              <label htmlFor="sr-notify-wx-token">
+                <span>
+                  {isAdmin
+                    ? 'WxPusher AppToken（保存后自动共享给所有订阅用户）'
+                    : 'WxPusher AppToken（可选）'}
+                </span>
+                {(configured.wxpusherAppToken || (!isAdmin && sharedWxReady)) && (
+                  <span className={s.savedTag}>
+                    {configured.wxpusherAppToken ? '● 已配置' : '● 已复用管理员共享通道'}
+                  </span>
+                )}
+              </label>
+              <input
+                id="sr-notify-wx-token"
+                type="password"
+                value={form.wxpusherAppToken}
+                onChange={(e) => setForm((f) => ({ ...f, wxpusherAppToken: e.target.value }))}
+                placeholder={
+                  configured.wxpusherAppToken
+                    ? '已保存（留空保持不变）'
+                    : !isAdmin && sharedWxReady
+                      ? '管理员已配置共享 AppToken，留空即可免费使用'
+                      : 'AT_xxxxxxxxxxxxxxxx'
+                }
+                autoComplete="off"
+              />
+            </div>
+          </>
+        )}
+
+        {form.channel === 'pushplus' && (
+          <div className={s.field}>
+            <label htmlFor="sr-notify-pp">
+              <span>PushPlus 个人微信 Token</span>
+              {configured.pushplusToken && <span className={s.savedTag}>● 已配置</span>}
+            </label>
+            <input
+              id="sr-notify-pp"
+              type="password"
+              value={form.pushplusToken}
+              onChange={(e) => setForm((f) => ({ ...f, pushplusToken: e.target.value }))}
+              placeholder={configured.pushplusToken ? '已保存（留空保持不变）' : '输入 PushPlus Token'}
+              autoComplete="off"
+            />
+          </div>
+        )}
+
         {form.channel === 'serverchan' && (
           <div className={s.field}>
             <label htmlFor="sr-notify-sc">
@@ -278,105 +395,6 @@ export function NotifyPanel({ state }: { state?: NotifyState }) {
           </div>
         )}
 
-        {form.channel === 'pushplus' && (
-          <div className={s.field}>
-            <label htmlFor="sr-notify-pp">
-              <span>PushPlus Token</span>
-              {configured.pushplusToken && <span className={s.savedTag}>● 已配置</span>}
-            </label>
-            <input
-              id="sr-notify-pp"
-              type="password"
-              value={form.pushplusToken}
-              onChange={(e) => setForm((f) => ({ ...f, pushplusToken: e.target.value }))}
-              placeholder={configured.pushplusToken ? '已保存（留空保持不变）' : '输入 PushPlus Token'}
-              autoComplete="off"
-            />
-          </div>
-        )}
-
-        {form.channel === 'wxpusher' && (
-          <>
-            <div className={s.field}>
-              <label htmlFor="sr-notify-wx-token">
-                <span>WxPusher AppToken</span>
-                {configured.wxpusherAppToken && <span className={s.savedTag}>● 已配置</span>}
-              </label>
-              <input
-                id="sr-notify-wx-token"
-                type="password"
-                value={form.wxpusherAppToken}
-                onChange={(e) => setForm((f) => ({ ...f, wxpusherAppToken: e.target.value }))}
-                placeholder={configured.wxpusherAppToken ? '已保存（留空保持不变）' : 'AT_xxxxxxxx'}
-                autoComplete="off"
-              />
-            </div>
-            <div className={s.field}>
-              <label htmlFor="sr-notify-wx-uid">
-                <span>接收人 UID（逗号分隔可多发）</span>
-              </label>
-              <input
-                id="sr-notify-wx-uid"
-                value={form.wxpusherUid}
-                onChange={(e) => setForm((f) => ({ ...f, wxpusherUid: e.target.value }))}
-                placeholder="UID_xxxxxxxx"
-              />
-            </div>
-          </>
-        )}
-
-        {form.channel === 'wecom_app' && (
-          <>
-            <div className={s.field}>
-              <label htmlFor="sr-notify-wc-corp">
-                <span>企业 ID (CorpID)</span>
-              </label>
-              <input
-                id="sr-notify-wc-corp"
-                value={form.wecomCorpId}
-                onChange={(e) => setForm((f) => ({ ...f, wecomCorpId: e.target.value }))}
-                placeholder="wwxxxxxxxxxxxxxxxx"
-              />
-            </div>
-            <div className={s.field}>
-              <label htmlFor="sr-notify-wc-agent">
-                <span>应用 AgentID</span>
-              </label>
-              <input
-                id="sr-notify-wc-agent"
-                value={form.wecomAgentId}
-                onChange={(e) => setForm((f) => ({ ...f, wecomAgentId: e.target.value }))}
-                placeholder="1000002"
-              />
-            </div>
-            <div className={s.field}>
-              <label htmlFor="sr-notify-wc-secret">
-                <span>应用 Secret</span>
-                {configured.wecomSecret && <span className={s.savedTag}>● 已配置</span>}
-              </label>
-              <input
-                id="sr-notify-wc-secret"
-                type="password"
-                value={form.wecomSecret}
-                onChange={(e) => setForm((f) => ({ ...f, wecomSecret: e.target.value }))}
-                placeholder={configured.wecomSecret ? '已保存（留空保持不变）' : '输入应用 Secret'}
-                autoComplete="off"
-              />
-            </div>
-            <div className={s.field}>
-              <label htmlFor="sr-notify-wc-user">
-                <span>接收成员（默认 @all）</span>
-              </label>
-              <input
-                id="sr-notify-wc-user"
-                value={form.wecomToUser}
-                onChange={(e) => setForm((f) => ({ ...f, wecomToUser: e.target.value }))}
-                placeholder="@all"
-              />
-            </div>
-          </>
-        )}
-
         {form.channel === 'webhook' && (
           <div className={s.field}>
             <label htmlFor="sr-notify-wh">
@@ -388,7 +406,7 @@ export function NotifyPanel({ state }: { state?: NotifyState }) {
               type="password"
               value={form.webhookUrl}
               onChange={(e) => setForm((f) => ({ ...f, webhookUrl: e.target.value }))}
-              placeholder={configured.webhookUrl ? '已保存（留空保持不变）' : 'https://open.feishu.cn/open-apis/bot/v2/hook/...'}
+              placeholder={configured.webhookUrl ? '已保存（留空保持不变）' : 'https://api.day.app/...'}
               autoComplete="off"
             />
           </div>
@@ -427,6 +445,21 @@ export function NotifyPanel({ state }: { state?: NotifyState }) {
 
       <div className={s.policyStrip}>
         <label className={s.policyItem}>
+          <span>近 30 天预算告警</span>
+          <input
+            type="number"
+            min={0}
+            max={100000}
+            className={s.miniInput}
+            value={form.budgetGb || ''}
+            placeholder="不限"
+            onChange={(e) =>
+              setForm((f) => ({ ...f, budgetGb: Math.max(0, Number(e.target.value) || 0) }))
+            }
+          />
+          <span>GiB</span>
+        </label>
+        <label className={s.policyItem}>
           <span>同项冷却</span>
           <input
             type="number"
@@ -445,8 +478,19 @@ export function NotifyPanel({ state }: { state?: NotifyState }) {
             checked={form.notifyRecovery}
             onCheckedChange={(notifyRecovery) => setForm((f) => ({ ...f, notifyRecovery }))}
           />
-          <span>故障恢复时自动推送通知</span>
+          <span>故障恢复自动通知</span>
         </label>
+        {!isAdmin && (
+          <label className={s.policyItem}>
+            <Switch
+              checked={form.receiveGlobalAlerts}
+              onCheckedChange={(receiveGlobalAlerts) =>
+                setForm((f) => ({ ...f, receiveGlobalAlerts }))
+              }
+            />
+            <span>接收全局故障与维护通知</span>
+          </label>
+        )}
         <label className={s.policyItem}>
           <Switch
             checked={form.quietEnabled}
@@ -481,7 +525,7 @@ export function NotifyPanel({ state }: { state?: NotifyState }) {
         </Button>
         <Button variant="outline" onClick={handleTest} disabled={testing} size="sm">
           {testing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
-          {activeChannel.wechat ? '发送测试消息到微信' : '发送测试消息'}
+          {activeChannel.wechat ? '发送测试消息到个人微信' : '发送测试消息'}
         </Button>
       </div>
 
@@ -489,6 +533,62 @@ export function NotifyPanel({ state }: { state?: NotifyState }) {
         <div className={s.testResult} data-ok={testResult.ok}>
           {testResult.ok ? <CheckCircle2 size={16} /> : <XCircle size={16} />}
           <span>{testResult.detail}</span>
+        </div>
+      )}
+
+      {isAdmin && (
+        <div className={s.broadcastBox}>
+          <div className={s.broadcastHead}>
+            <span className={s.broadcastTitle}>
+              <Megaphone size={15} />
+              订阅成员微信通知与一键群发
+            </span>
+            <span className={s.boundCount}>
+              <Users size={13} />
+              已绑定成员 {boundUsers.length} 人
+            </span>
+          </div>
+          {boundUsers.length > 0 ? (
+            <div className={s.boundChips}>
+              {boundUsers.map((u) => (
+                <span key={u.username} className={s.boundChip} data-on={u.enabled ? 'true' : 'false'}>
+                  <i />
+                  {u.username}
+                  {u.isAdmin ? ' (管理员)' : ''} · {CHANNEL_LABELS[u.channel] || u.channel}
+                </span>
+              ))}
+            </div>
+          ) : (
+            <p className={s.boundHint}>
+              <Sparkles size={13} />
+              普通订阅成员登录自己账号后，打开「监控中心 → 告警中心」填入个人微信 UID 或 PushPlus Token 即可自动出现在这里接收通知。
+            </p>
+          )}
+          <div className={s.broadcastForm}>
+            <input
+              className={s.broadcastInput}
+              value={broadcastTitle}
+              onChange={(e) => setBroadcastTitle(e.target.value)}
+              placeholder="通知标题（如：节点优化通知）"
+              maxLength={60}
+            />
+            <input
+              className={s.broadcastMsgInput}
+              value={broadcastMsg}
+              onChange={(e) => setBroadcastMsg(e.target.value)}
+              placeholder="输入要同步推送给所有已绑定个人微信成员的内容…"
+              maxLength={500}
+            />
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={broadcasting || !broadcastMsg.trim()}
+              onClick={handleBroadcast}
+            >
+              {broadcasting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+              群发到个人微信
+            </Button>
+          </div>
         </div>
       )}
 
