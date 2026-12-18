@@ -19,7 +19,6 @@ import { Switch } from './ui/switch'
 import s from './notify-panel.module.css'
 
 export type NotifyChannel =
-  | 'wxpusher'
   | 'pushplus'
   | 'serverchan'
   | 'webhook'
@@ -36,13 +35,10 @@ export interface BoundUserSummary {
 export interface NotifyState {
   scope?: 'admin' | 'user'
   username?: string
-  sharedWxPusherReady?: boolean
   boundUsers?: BoundUserSummary[]
   config: {
     enabled: boolean
     channel: NotifyChannel
-    wxpusherAppToken: string
-    wxpusherUid: string
     pushplusToken: string
     serverchanKey: string
     webhookUrl: string
@@ -78,48 +74,37 @@ const CHANNELS: Array<{
   guideUser: string
 }> = [
   {
-    id: 'wxpusher',
-    name: 'WxPusher',
-    wechat: true,
-    tag: '纯个人微信 · 免费首选',
-    desc: '开源稳定，官方服务号直推日常个人微信，支持多成员免费共用',
-    guideAdmin:
-      '1) 用个人微信登录 wxpusher.zjiecode.com 免费建 1 个应用拿 AppToken（填一次即可全站共享给所有订阅成员！）；2) 自己微信扫码关注拿 UID 填入；3) 点「发送测试到个人微信」秒收消息。',
-    guideUser:
-      '用个人微信扫码关注 WxPusher 公众号拿到你的 UID（UID_ 开头）填入即可；若管理员已配共享 AppToken，你无需新建应用，留空 AppToken 就能免费接收。',
-  },
-  {
     id: 'pushplus',
     name: 'PushPlus 推送加',
     wechat: true,
-    tag: '纯个人微信 · 免费',
-    desc: '只填 1 个 Token，支持 Markdown 卡片直达个人微信',
+    tag: '纯个人微信 · 首选',
+    desc: '只填 1 个 Token，支持 Markdown 卡片直达个人微信（每日免费 200 条）',
     guideAdmin:
-      '1) 个人微信关注 PushPlus 公众号并在 pushplus.plus 复制个人 Token；2) 粘贴到下方保存测试即可直接在日常微信收到告警。',
+      '1) 个人微信访问 pushplus.plus 扫码关注公众号并完成实名，复制个人 Token；2) 粘贴到下方保存测试即可直接在个人微信接收告警。',
     guideUser:
-      '个人微信关注 PushPlus 公众号拿到你的专属 Token 粘贴即可，仅推送你名下的订阅与设备告警。',
+      '个人微信关注 PushPlus 公众号并在 pushplus.plus 获取专属 Token 粘贴即可，仅推送你名下的订阅与设备告警。',
   },
   {
     id: 'serverchan',
     name: 'Server酱 Turbo',
     wechat: true,
     tag: '纯个人微信',
-    desc: '2 分钟快速接入个人微信（免费版每日条数较少）',
+    desc: '2 分钟快速接入个人微信方糖服务号（免费版每日 5 条）',
     guideAdmin:
-      '个人微信登录 sct.ftqq.com 获取 SendKey（SCT 开头）填入下方即可推送到个人微信。',
+      '个人微信登录 sct.ftqq.com 绑定方糖服务号并获取 SendKey（SCT 开头），填入下方即可推送到个人微信。',
     guideUser:
-      '个人微信登录 sct.ftqq.com 获取你的 SendKey 填入下方即可推送到个人微信。',
+      '个人微信登录 sct.ftqq.com 绑定方糖服务号并获取 SendKey，填入下方即可推送到个人微信。',
   },
   {
     id: 'webhook',
     name: '通用 Webhook',
     wechat: false,
-    tag: '多端适配',
-    desc: '自动适配 Bark、飞书、钉钉或自建通知接口',
+    tag: 'Bark / 飞书 / 钉钉',
+    desc: '自动适配 Bark（iPhone 原生锁屏弹窗）、飞书、钉钉或自建接口',
     guideAdmin:
-      '直接粘贴 Bark / 飞书 / 钉钉或自建 HTTP Webhook 地址，后端会自动适配对应 JSON 格式。',
+      '直接粘贴 Bark（https://api.day.app/你的Key/）、飞书、钉钉或自建 HTTP Webhook 地址，后端会自动适配格式，不受微信折叠限制。',
     guideUser:
-      '填写你的个人 Bark 或自定义 Webhook 地址，触发个人订阅告警时自动 POST 推送。',
+      '填写你的个人 Bark 链接或自定义 Webhook 地址，触发个人订阅告警时自动推送。',
   },
   {
     id: 'telegram',
@@ -148,9 +133,7 @@ export function NotifyPanel({
   const qc = useQueryClient()
   const [form, setForm] = useState<NotifyState['config']>({
     enabled: false,
-    channel: 'wxpusher',
-    wxpusherAppToken: '',
-    wxpusherUid: '',
+    channel: 'pushplus',
     pushplusToken: '',
     serverchanKey: '',
     webhookUrl: '',
@@ -174,13 +157,19 @@ export function NotifyPanel({
 
   useEffect(() => {
     if (state?.config && !initialized) {
-      setForm(state.config)
+      const validIds = new Set<string>(CHANNELS.map((c) => c.id))
+      const rawCh = String(state.config.channel || '')
+      const nextCh: NotifyChannel = validIds.has(rawCh)
+        ? (rawCh as NotifyChannel)
+        : state.configured?.serverchanKey
+          ? 'serverchan'
+          : 'pushplus'
+      setForm({ ...state.config, channel: nextCh })
       setInitialized(true)
     }
   }, [state, initialized])
 
   const configured = state?.configured ?? {}
-  const sharedWxReady = Boolean(state?.sharedWxPusherReady)
   const boundUsers = state?.boundUsers ?? []
   const activeChannel = CHANNELS.find((c) => c.id === form.channel) ?? CHANNELS[0]
 
@@ -194,10 +183,9 @@ export function NotifyPanel({
       )
       if (!res.data?.ok) throw new Error(res.data?.detail || '保存失败')
       setTestResult(null)
-      toast.success('个人微信推送配置已保存')
+      toast.success('告警推送配置已保存')
       setForm((prev) => ({
         ...prev,
-        wxpusherAppToken: '',
         pushplusToken: '',
         serverchanKey: '',
         webhookUrl: '',
@@ -318,50 +306,6 @@ export function NotifyPanel({
       </div>
 
       <div className={s.formGrid}>
-        {form.channel === 'wxpusher' && (
-          <>
-            <div className={s.field}>
-              <label htmlFor="sr-notify-wx-uid">
-                <span>我的个人微信 UID（逗号分隔可多发）</span>
-              </label>
-              <input
-                id="sr-notify-wx-uid"
-                value={form.wxpusherUid}
-                onChange={(e) => setForm((f) => ({ ...f, wxpusherUid: e.target.value }))}
-                placeholder="UID_xxxxxxxxxxxxxxxx"
-              />
-            </div>
-            <div className={s.field}>
-              <label htmlFor="sr-notify-wx-token">
-                <span>
-                  {isAdmin
-                    ? 'WxPusher AppToken（保存后自动共享给所有订阅用户）'
-                    : 'WxPusher AppToken（可选）'}
-                </span>
-                {(configured.wxpusherAppToken || (!isAdmin && sharedWxReady)) && (
-                  <span className={s.savedTag}>
-                    {configured.wxpusherAppToken ? '● 已配置' : '● 已复用管理员共享通道'}
-                  </span>
-                )}
-              </label>
-              <input
-                id="sr-notify-wx-token"
-                type="password"
-                value={form.wxpusherAppToken}
-                onChange={(e) => setForm((f) => ({ ...f, wxpusherAppToken: e.target.value }))}
-                placeholder={
-                  configured.wxpusherAppToken
-                    ? '已保存（留空保持不变）'
-                    : !isAdmin && sharedWxReady
-                      ? '管理员已配置共享 AppToken，留空即可免费使用'
-                      : 'AT_xxxxxxxxxxxxxxxx'
-                }
-                autoComplete="off"
-              />
-            </div>
-          </>
-        )}
-
         {form.channel === 'pushplus' && (
           <div className={s.field}>
             <label htmlFor="sr-notify-pp">
@@ -562,7 +506,7 @@ export function NotifyPanel({
           ) : (
             <p className={s.boundHint}>
               <Sparkles size={13} />
-              普通订阅成员登录自己账号后，打开「监控中心 → 告警中心」填入个人微信 UID 或 PushPlus Token 即可自动出现在这里接收通知。
+              普通订阅成员登录自己账号后，打开「监控中心 → 告警中心」填入 PushPlus Token、Server酱 SendKey 或 Bark 链接即可自动出现在这里接收通知。
             </p>
           )}
           <div className={s.broadcastForm}>

@@ -33,7 +33,7 @@ SECRET_FIELDS = (
 
 DEFAULT_USER_CONFIG = {
     'enabled': False,
-    'channel': 'wxpusher',
+    'channel': 'pushplus',
     'wxpusherAppToken': '',
     'wxpusherUid': '',
     'pushplusToken': '',
@@ -137,7 +137,7 @@ def load_legacy():
                     if k in old_cfg:
                         migrated[k] = old_cfg[k]
                 if migrated.get('channel') == 'wecom_app':
-                    migrated['channel'] = 'wxpusher'
+                    migrated['channel'] = 'pushplus'
                 users['__legacy_admin__'] = {
                     'config': migrated,
                     'isAdmin': True,
@@ -200,9 +200,9 @@ def ensure_user(username, is_admin=False, fids=None):
 
 
 def has_credentials(cfg, shared_token=''):
-    ch = cfg.get('channel') or 'wxpusher'
+    ch = cfg.get('channel') or 'pushplus'
     if ch == 'wxpusher':
-        return bool((cfg.get('wxpusherAppToken') or shared_token).strip() and (cfg.get('wxpusherUid') or '').strip())
+        return False
     if ch == 'pushplus':
         return bool((cfg.get('pushplusToken') or '').strip())
     if ch == 'serverchan':
@@ -246,7 +246,7 @@ def public_status(username, is_admin=False, fids=None):
                     bound.append({
                         'username': uname,
                         'isAdmin': bool(uentry.get('isAdmin')),
-                        'channel': ucfg.get('channel') or 'wxpusher',
+                        'channel': ucfg.get('channel') or 'pushplus',
                         'enabled': bool(ucfg.get('enabled')),
                         'receiveGlobalAlerts': bool(ucfg.get('receiveGlobalAlerts', True)),
                     })
@@ -258,7 +258,7 @@ def merge_config(base, patch):
     merged = dict(base)
     if not isinstance(patch, dict):
         return merged
-    allowed_channels = {'wxpusher', 'pushplus', 'serverchan', 'webhook', 'telegram'}
+    allowed_channels = {'pushplus', 'serverchan', 'webhook', 'telegram'}
     if patch.get('channel') in allowed_channels:
         merged['channel'] = patch['channel']
     for bk in ('enabled', 'notifyRecovery', 'quietEnabled', 'receiveGlobalAlerts'):
@@ -304,7 +304,7 @@ def http_json(url, payload=None, headers=None, timeout=12, form=False):
 
 
 def send_via_channel(cfg, title, body_md, shared_wxpusher_token=''):
-    ch = cfg.get('channel') or 'wxpusher'
+    ch = cfg.get('channel') or 'pushplus'
     if ch == 'wxpusher':
         app_token = (cfg.get('wxpusherAppToken') or shared_wxpusher_token or '').strip()
         uid = (cfg.get('wxpusherUid') or '').strip()
