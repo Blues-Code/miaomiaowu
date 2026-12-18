@@ -415,11 +415,31 @@ img.emoji {
 @import './anime-theme.css';
 @import './glass-theme.css';
 
-/* Shared content rail across authenticated workspaces. */
+/* Shared content rail & unified SmartRealm chrome across ALL authenticated workspaces */
 :root {
   --sr-rail: min(100%, 1480px);
   --sr-gutter: clamp(16px, 3vw, 44px);
 }
+
+/* Let the signature SmartRealm dot-matrix & ocean/teal canvas shine through every sub-route */
+#root > .min-h-svh.bg-background,
+#root .min-h-svh.bg-background:has(> main) {
+  background-color: transparent !important;
+}
+
+/* Exterminate leftover legacy Miaomiaowu terracotta (#d97757) accents across admin pages */
+[class*='text-[#d97757]'] {
+  color: var(--sr-accent) !important;
+}
+[class*='hover:text-[#c66647]']:hover {
+  color: var(--sr-accent-hover) !important;
+}
+[class*='border-[color:rgba(217,119,87'],
+[class*='border-[color:rgba(241,140,110'],
+[class*='border-[color:rgba(137,110,96'] {
+  border-color: var(--border) !important;
+}
+
 main.mx-auto.pt-24:is(.max-w-5xl, .max-w-6xl, .max-w-7xl, .max-w-4xl) {
   max-width: var(--sr-rail);
   padding-inline: var(--sr-gutter);
@@ -427,18 +447,68 @@ main.mx-auto.pt-24:is(.max-w-5xl, .max-w-6xl, .max-w-7xl, .max-w-4xl) {
 main.mx-auto.pt-24.max-w-4xl {
   max-width: 1320px;
 }
+
+/* Universal Frosted Command Header Card for all admin / secondary workspaces */
+main.mx-auto.pt-24 > :is(section, div):first-child:has(> h1, > div > h1) {
+  padding: 16px 20px;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--card) 86%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--border);
+  box-shadow: var(--sr-shadow-sm);
+  margin-bottom: 20px;
+}
 main.mx-auto.pt-24 h1 {
+  font-size: 20px !important;
+  font-weight: 650;
   letter-spacing: -0.025em;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
 }
+main.mx-auto.pt-24 > :is(section, div):first-child h1::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  background: var(--sr-teal);
+  box-shadow: 0 0 0 4px var(--sr-teal-soft);
+  flex: none;
+}
+
+/* Prevent card-embedded tables (e.g. /users, /nodes, /subscribe-files) from ever clipping off-card */
+[data-slot='card'] {
+  min-width: 0;
+}
+[data-slot='card-content'] {
+  min-width: 0;
+}
+[data-slot='table-container'] {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+/* Refined Radix Select & Popover surfaces */
 [data-slot='select-trigger'] {
-  border-radius: 10px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--card) 90%, transparent);
+  border-color: var(--border);
 }
-[data-slot='select-content'] {
+[data-slot='select-content'],
+[data-slot='dropdown-menu-content'],
+[data-slot='popover-content'] {
   border-radius: 12px;
   padding: 4px;
+  border-color: var(--border);
+  background: color-mix(in srgb, var(--popover) 96%, transparent);
+  backdrop-filter: blur(12px);
   box-shadow: var(--sr-shadow-md);
 }
-[data-slot='select-item'] {
+[data-slot='select-item'],
+[data-slot='dropdown-menu-item'] {
   border-radius: 8px;
-  min-height: 36px;
+  min-height: 34px;
 }
+

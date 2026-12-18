@@ -3847,7 +3847,8 @@ const handleUpload = () => {
                         </Button>
                         <Button
                           variant='ghost'
-                          size='sm'
+                          size='icon'
+                          className='h-7 w-7'
                           onClick={() => handleEditMetadata(file)}
                           disabled={updateMetadataMutation.isPending}
                         >
@@ -3855,7 +3856,8 @@ const handleUpload = () => {
                         </Button>
                         <Button
                           variant='ghost'
-                          size='sm'
+                          size='icon'
+                          className='h-7 w-7'
                           onClick={() => handleEditConfig(file)}
                         >
                           <Edit className='h-4 w-4' />
@@ -3864,8 +3866,8 @@ const handleUpload = () => {
                           <AlertDialogTrigger asChild>
                             <Button
                               variant='ghost'
-                              size='sm'
-                              className='text-destructive hover:text-destructive'
+                              size='icon'
+                              className='h-7 w-7 text-destructive hover:text-destructive'
                               disabled={deleteMutation.isPending}
                             >
                               <Trash2 className='h-4 w-4' />

@@ -749,22 +749,42 @@ function Business({ d }: { d: Pilot }) {
               </thead>
               <tbody>
                 {results.map(
-                  ({ site, data: [, code, ...values], ok, count }) => (
-                    <tr key={site}>
-                      <th>{site}</th>
-                      <td
-                        className={code >= 200 && code < 400 ? s.good : s.warn}
-                      >
-                        {code || "未响应"}
-                      </td>
-                      {values.map((v, i) => (
-                        <td key={i}>{code && v === 0 ? "<1 ms" : ms(v)}</td>
-                      ))}
-                      <td>
-                        {ok} / {count}
-                      </td>
-                    </tr>
-                  ),
+                  ({ site, data: [, code, ...values], ok, count }) => {
+                    const tone =
+                      code >= 200 && code < 400
+                        ? "ok"
+                        : code === 403 || code === 405
+                          ? "warn"
+                          : "danger";
+                    return (
+                      <tr key={site}>
+                        <th>{site}</th>
+                        <td>
+                          <span className={s.httpPill} data-tone={tone}>
+                            <i />
+                            {code || "未响应"}
+                          </span>
+                        </td>
+                        {values.map((v, i) => (
+                          <td key={i}>{code && v === 0 ? "<1 ms" : ms(v)}</td>
+                        ))}
+                        <td>
+                          <span
+                            className={s.ratioPill}
+                            data-tone={
+                              count > 0 && ok === count
+                                ? "ok"
+                                : ok > 0
+                                  ? "warn"
+                                  : "danger"
+                            }
+                          >
+                            {ok} / {count}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  },
                 )}
               </tbody>
             </table>
@@ -809,16 +829,47 @@ function Security({ live, d }: { live: Live; d?: Pilot }) {
           。切换后检查出口，验证失败尝试回退。仅验证代理路径，不代表系统 DNS 或
           IPv6 已通过防泄漏检查。
         </p>
-        {Object.entries(live.certs ?? {}).map(([name, t]) => (
-          <div className={s.line} key={name}>
-            <strong>{name}</strong>
-            <span>
-              {t
-                ? "证书有效期至 " + new Date(t * 1000).toLocaleDateString()
-                : "证书校验失败"}
-            </span>
+        {Object.keys(live.certs ?? {}).length > 0 && (
+          <div className={s.certGrid}>
+            {Object.entries(live.certs ?? {}).map(([name, t]) => {
+              const daysLeft = t
+                ? Math.max(0, Math.floor((t - live.time) / 86400))
+                : null;
+              const tone = !t
+                ? "danger"
+                : daysLeft !== null && daysLeft < 14
+                  ? "warn"
+                  : "ok";
+              const expiry = t
+                ? new Date(t * 1000).toLocaleDateString("zh-CN", {
+                    year: "numeric",
+                    month: "2-digit",
+                    day: "2-digit",
+                  })
+                : "";
+              return (
+                <div className={s.certCard} data-tone={tone} key={name}>
+                  <span className={s.certIcon} data-tone={tone}>
+                    {tone === "ok" ? (
+                      <ShieldCheck size={16} />
+                    ) : (
+                      <ShieldAlert size={16} />
+                    )}
+                  </span>
+                  <div className={s.certMeta}>
+                    <strong>{name}</strong>
+                    <small>
+                      {t ? `TLS 有效期至 ${expiry}` : "TLS 证书校验失败"}
+                    </small>
+                  </div>
+                  <span className={s.certBadge} data-tone={tone}>
+                    {t ? `剩余 ${daysLeft} 天` : "异常"}
+                  </span>
+                </div>
+              );
+            })}
           </div>
-        ))}
+        )}
       </section>
       <Timeline
         events={
@@ -836,14 +887,29 @@ function Supplier({ v, live }: { v: Vendor; live: Live }) {
     { pending, save } = useSave();
   const lines = live.network?.lines.filter((l) => l.provider === v.name) ?? [],
     used = v.used;
+  const pct =
+    used != null && v.total > 0
+      ? Math.min(100, Math.max(0, (used / v.total) * 100))
+      : null;
+  const pctTone =
+    pct == null ? "ok" : pct >= 90 ? "danger" : pct >= 75 ? "warn" : "ok";
   return (
     <section className={s.panel}>
       <div className={s.row}>
-        <h2>{v.name}</h2>
-        <span>
+        <h2>
+          <Wallet />
+          {v.name}
+        </h2>
+        <span className={s.syncPill}>
+          <Clock3 size={12} />
           {v.auto_update ? "自动同步" : "手动同步"} ·{" "}
           {v.last_sync_at
-            ? new Date(v.last_sync_at).toLocaleString()
+            ? new Date(v.last_sync_at).toLocaleString("zh-CN", {
+                month: "2-digit",
+                day: "2-digit",
+                hour: "2-digit",
+                minute: "2-digit",
+              })
             : "未同步"}
         </span>
       </div>
@@ -860,18 +926,38 @@ function Supplier({ v, live }: { v: Vendor; live: Live }) {
           ["到期日", v.expire ? String(v.expire).slice(0, 10) : "未提供"],
         ]}
       />
-      {used != null && v.total > 0 && (
-        <>
-          <progress value={used} max={v.total} />
-          <p>
-            剩余 {fmt(Math.max(0, v.total - used) / gb)} ·{" "}
-            {v.days != null
-              ? "预计可用 " + v.days + " 天"
-              : "等待不同时间的有效用量样本"}
-          </p>
-        </>
+      {used != null && v.total > 0 && pct != null && (
+        <div className={s.quotaBlock}>
+          <div className={s.quotaHead}>
+            <span className={s.quotaPct} data-tone={pctTone}>
+              已用 {pct.toFixed(1)}%
+            </span>
+            <span className={s.quotaRemain}>
+              剩余 {fmt(Math.max(0, v.total - used) / gb)}
+            </span>
+            <span className={s.quotaDays}>
+              {v.days != null
+                ? `预计可用 ${v.days} 天`
+                : "等待更多用量样本"}
+            </span>
+          </div>
+          <div
+            className={s.quotaTrack}
+            role="progressbar"
+            aria-valuenow={Math.round(pct)}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-label={`${v.name} 套餐用量进度`}
+          >
+            <span
+              className={s.quotaFill}
+              data-tone={pctTone}
+              style={{ width: `${Math.max(pct, 1.5)}%` }}
+            />
+          </div>
+        </div>
       )}
-      <div className={s.fields}>
+      <div className={`${s.fields} ${s.controlStrip}`}>
         <label>
           本周期费用
           <input
@@ -902,7 +988,7 @@ function Supplier({ v, live }: { v: Vendor; live: Live }) {
           保存费用
         </button>
         {v.price.price != null && !!used && (
-          <span>
+          <span className={s.unitPrice}>
             已用单价 {((v.price.price * gb) / used).toFixed(2)}{" "}
             {v.price.currency} / GiB
           </span>
@@ -951,9 +1037,9 @@ function AliasEditor({ d, user }: { d: Device; user: string }) {
       >
         保存别名
       </button>
-      <details>
-        <summary>设备详情</summary>设备短 ID：{d.device}
-      </details>
+      <span className={s.deviceIdBadge} title={`设备短 ID：${d.device}`}>
+        ID · {d.device}
+      </span>
     </div>
   );
 }
@@ -974,7 +1060,10 @@ function Personal({
     <>
       <section className={s.panel}>
         <div className={s.row}>
-          <h2>个人用量</h2>
+          <h2>
+            <Wallet />
+            个人用量
+          </h2>
           {rows.length === 1 ? (
             <strong>{r.name}</strong>
           ) : (
@@ -1001,7 +1090,7 @@ function Personal({
             : ""}
           已采集时段。
         </p>
-        <div className={s.fields}>
+        <div className={`${s.fields} ${s.controlStrip}`}>
           <label>
             近 30 天预算（GiB）
             <input
@@ -1316,21 +1405,40 @@ export function Operations({
           {i === 4 && (
             <>
               <section className={s.panel}>
-                <h2>
-                  <Bell />
-                  当前告警 · {issues.length}
-                </h2>
+                <div className={s.row}>
+                  <h2>
+                    <Bell />
+                    当前告警
+                  </h2>
+                  <span
+                    className={s.alertCountPill}
+                    data-tone={issues.length ? "warn" : "ok"}
+                  >
+                    {issues.length ? `${issues.length} 条待处理` : "0 条异常"}
+                  </span>
+                </div>
                 {issues.length ? (
-                  issues.map((t) => (
-                    <div key={t} className={s.line}>
-                      <CircleAlert className={s.warn} size={17} />
-                      {t}
-                    </div>
-                  ))
+                  <div className={s.alertList}>
+                    {issues.map((t) => (
+                      <div key={t} className={s.alertCard}>
+                        <span className={s.alertCardIcon}>
+                          <CircleAlert size={16} />
+                        </span>
+                        <strong>{t}</strong>
+                      </div>
+                    ))}
+                  </div>
                 ) : (
-                  <div className={s.line}>
-                    <CircleCheck size={17} className={s.good} />
-                    当前采集数据未触发告警
+                  <div className={s.nominalBanner}>
+                    <span className={s.nominalIcon}>
+                      <ShieldCheck size={20} />
+                    </span>
+                    <div className={s.nominalText}>
+                      <strong>全链路运行正常 · 未触发告警</strong>
+                      <small>
+                        当前采集的线路探测、固定出口、TLS 证书、主机服务与套餐余量均处于健康状态
+                      </small>
+                    </div>
                   </div>
                 )}
                 <p>
