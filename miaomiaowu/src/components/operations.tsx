@@ -20,10 +20,16 @@ import { toast } from "sonner";
 import {
   Activity,
   ShieldCheck,
+  ShieldAlert,
   Route,
   Bell,
   CircleCheck,
   CircleAlert,
+  ArrowRightLeft,
+  ArrowRight,
+  ZapOff,
+  Clock3,
+  ChevronDown,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { SR_TARGET_IP } from "@/lib/smartrealm-config";
@@ -165,56 +171,304 @@ function Segments({ label, value, options, change }: ChoiceProps) {
     </div>
   );
 }
+const prettyNode = (n?: string) =>
+  n ? n.replace(/^(WgetCloud|JMS)-/, "$1 · ") : "";
+const clockShort = (t: number) =>
+  new Date(t * 1000).toLocaleTimeString("zh-CN", {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  });
+const hmShort = (t: number) =>
+  new Date(t * 1000).toLocaleTimeString("zh-CN", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+const dayKey = (t: number) => {
+  const d = new Date(t * 1000);
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  const today = new Date();
+  const yest = new Date(Date.now() - 86400_000);
+  const same = (a: Date, b: Date) =>
+    a.getFullYear() === b.getFullYear() &&
+    a.getMonth() === b.getMonth() &&
+    a.getDate() === b.getDate();
+  if (same(d, today)) return `今天 · ${mm}-${dd}`;
+  if (same(d, yest)) return `昨天 · ${mm}-${dd}`;
+  return `${mm}-${dd}`;
+};
+
+const HEARTBEAT_KINDS = new Set([
+  "best",
+  "margin",
+  "streak",
+  "cooldown",
+  "manual",
+  "noData",
+]);
+const SWITCH_KINDS = [
+  "changed",
+  "select",
+  "auto",
+  "verifiedSwitch",
+  "rollback",
+  "failure",
+  "take",
+  "release",
+];
+const CIRCUIT_KINDS = ["open", "recovered"];
+const EXIT_KINDS = ["verified", "exit"];
+
+type EventTone = "danger" | "switch" | "ok" | "muted";
+function eventTone(kind: string): EventTone {
+  if (["open", "exit", "failure", "rollback", "retry"].includes(kind))
+    return "danger";
+  if (["changed", "verifiedSwitch", "take", "select", "auto", "release"].includes(kind))
+    return "switch";
+  if (["recovered", "verified", "business"].includes(kind)) return "ok";
+  return "muted";
+}
+function EventGlyph({ kind }: { kind: string }) {
+  if (kind === "open") return <ZapOff size={13} />;
+  if (kind === "exit") return <ShieldAlert size={13} />;
+  if (["failure", "rollback", "retry"].includes(kind))
+    return <CircleAlert size={13} />;
+  if (["changed", "verifiedSwitch", "take", "select", "auto", "release"].includes(kind))
+    return <ArrowRightLeft size={13} />;
+  if (kind === "verified") return <ShieldCheck size={13} />;
+  if (kind === "recovered") return <CircleCheck size={13} />;
+  if (kind === "business") return <Activity size={13} />;
+  if (kind === "policy") return <SlidersHorizontal size={13} />;
+  return <Clock3 size={12} />;
+}
+
+type FoldedEvent = EventRow & {
+  repeatCount: number;
+  earliestTime: number;
+};
+
+function foldHeartbeats(rows: EventRow[]): FoldedEvent[] {
+  const out: FoldedEvent[] = [];
+  for (const e of rows) {
+    const prev = out[out.length - 1];
+    if (
+      prev &&
+      HEARTBEAT_KINDS.has(e.kind) &&
+      prev.kind === e.kind &&
+      prev.node === e.node &&
+      prev.other === e.other &&
+      dayKey(prev.time) === dayKey(e.time)
+    ) {
+      prev.repeatCount += 1;
+      prev.earliestTime = e.time;
+    } else {
+      out.push({ ...e, repeatCount: 1, earliestTime: e.time });
+    }
+  }
+  return out;
+}
+
 function Timeline({ events }: { events: EventRow[] }) {
   const [filter, set] = useState("全部");
-  const list = events.filter(
-    (e) =>
-      filter === "全部" ||
-      (filter === "切换"
-        ? ["changed", "select", "auto", "verifiedSwitch", "rollback", "failure"]
-        : filter === "熔断"
-          ? ["open", "recovered"]
-          : ["verified", "exit"]
-      ).includes(e.kind),
-  );
+  const [showAll, setShowAll] = useState(false);
+
+  const keyEvents = events.filter((e) => !HEARTBEAT_KINDS.has(e.kind));
+  const counts: Record<string, number> = {
+    全部: foldHeartbeats(events).length,
+    关键: keyEvents.length,
+    切换: events.filter((e) => SWITCH_KINDS.includes(e.kind)).length,
+    熔断: events.filter((e) => CIRCUIT_KINDS.includes(e.kind)).length,
+    出口: events.filter((e) => EXIT_KINDS.includes(e.kind)).length,
+  };
+
+  const rawFiltered = events.filter((e) => {
+    if (filter === "全部") return true;
+    if (filter === "关键") return !HEARTBEAT_KINDS.has(e.kind);
+    if (filter === "切换") return SWITCH_KINDS.includes(e.kind);
+    if (filter === "熔断") return CIRCUIT_KINDS.includes(e.kind);
+    return EXIT_KINDS.includes(e.kind);
+  });
+
+  const folded =
+    filter === "全部"
+      ? foldHeartbeats(rawFiltered)
+      : rawFiltered.map((e) => ({
+          ...e,
+          repeatCount: 1,
+          earliestTime: e.time,
+        }));
+
+  const visible = showAll ? folded : folded.slice(0, 12);
+  const groups: { day: string; items: FoldedEvent[] }[] = [];
+  for (const item of visible) {
+    const day = dayKey(item.time);
+    const last = groups[groups.length - 1];
+    if (last && last.day === day) last.items.push(item);
+    else groups.push({ day, items: [item] });
+  }
+
   return (
     <section className={s.panel}>
       <div className={s.row}>
         <h2>
           <History />
           决策时间轴
+          {!!events.length && (
+            <span className={s.tlCountPill}>{events.length} 条记录</span>
+          )}
         </h2>
-        <Segments
-          label="事件类型"
-          value={filter}
-          change={set}
-          options={["全部", "切换", "熔断", "出口"].map((v) => [v, v])}
-        />
-      </div>
-      {!list.length && <p>还没有此类事件</p>}
-      {list.map((e, i) => (
-        <div className={s.log} key={i}>
-          <time>{time(e.time)}</time>
-          <div>
-            <strong>{reasons[e.kind] ?? e.kind}</strong>
-            <p>
-              {e.before && e.before + " (" + ms(e.was) + ") → "}
-              {e.node} {e.delay ? ms(e.delay) : ""} {e.ip}{" "}
-              {e.other && e.other !== e.node ? " · 候选 " + e.other : ""}{" "}
-              {e.kind === "business" && e.count + " / 6 正常响应"}{" "}
-              {["margin", "streak", "cooldown"].includes(e.kind) &&
-                " · 分差 " +
-                  e.gap +
-                  " / 门槛 " +
-                  e.margin +
-                  " · 连胜 " +
-                  e.streak +
-                  " 轮"}{" "}
-              {e.kind === "cooldown" && "剩余 " + e.remaining + " 秒"}
-            </p>
-          </div>
+        <div className={s.segments} role="group" aria-label="事件类型">
+          {(["全部", "关键", "切换", "熔断", "出口"] as const).map((v) => (
+            <button
+              key={v}
+              type="button"
+              aria-pressed={filter === v}
+              onClick={() => {
+                set(v);
+                setShowAll(false);
+              }}
+            >
+              {v}
+              {counts[v] > 0 && <em className={s.segCount}>{counts[v]}</em>}
+            </button>
+          ))}
         </div>
-      ))}
+      </div>
+
+      {!folded.length ? (
+        <div className={s.tlEmpty}>
+          <CircleCheck size={16} />
+          <span>当前筛选下暂无此类事件</span>
+        </div>
+      ) : (
+        <div className={s.tlRoot}>
+          {groups.map((g) => (
+            <div key={g.day} className={s.tlGroup}>
+              <div className={s.tlDay}>
+                <span>{g.day}</span>
+                <i />
+              </div>
+              <div className={s.tlRail}>
+                {g.items.map((e, idx) => {
+                  const tone = eventTone(e.kind);
+                  const isFolded = e.repeatCount > 1;
+                  return (
+                    <div
+                      key={`${e.time}-${e.kind}-${idx}`}
+                      className={s.tlItem}
+                      data-tone={tone}
+                    >
+                      <span className={s.tlNode} data-tone={tone} aria-hidden>
+                        <EventGlyph kind={e.kind} />
+                      </span>
+                      <div className={s.tlCard} data-tone={tone}>
+                        <div className={s.tlCardHead}>
+                          <strong>{reasons[e.kind] ?? e.kind}</strong>
+                          {isFolded && (
+                            <span className={s.tlRepeat}>
+                              ×{e.repeatCount} 轮
+                            </span>
+                          )}
+                          <time>
+                            {isFolded
+                              ? `${hmShort(e.earliestTime)} – ${hmShort(e.time)}`
+                              : clockShort(e.time)}
+                          </time>
+                        </div>
+                        <div className={s.tlChips}>
+                          {e.before && e.node ? (
+                            <span className={s.tlHop}>
+                              <span>
+                                {prettyNode(e.before)}
+                                {e.was ? ` (${e.was}ms)` : ""}
+                              </span>
+                              <ArrowRight size={11} />
+                              <b>
+                                {prettyNode(e.node)}
+                                {e.delay ? ` (${e.delay}ms)` : ""}
+                              </b>
+                            </span>
+                          ) : (
+                            e.node && (
+                              <span className={s.tlChip} data-kind="node">
+                                {prettyNode(e.node)}
+                                {e.delay ? ` · ${e.delay} ms` : ""}
+                              </span>
+                            )
+                          )}
+                          {e.other && e.other !== e.node && (
+                            <span className={s.tlChip}>
+                              候选 {prettyNode(e.other)}
+                            </span>
+                          )}
+                          {e.ip && (
+                            <span
+                              className={s.tlChip}
+                              data-kind={e.ip === target ? "ok" : "danger"}
+                            >
+                              {e.ip === target ? (
+                                <ShieldCheck size={11} />
+                              ) : (
+                                <ShieldAlert size={11} />
+                              )}
+                              {e.ip}
+                            </span>
+                          )}
+                          {e.kind === "business" && e.count != null && (
+                            <span
+                              className={s.tlChip}
+                              data-kind={e.count >= 5 ? "ok" : "warn"}
+                            >
+                              {e.count} / 6 正常响应
+                            </span>
+                          )}
+                          {["margin", "streak", "cooldown"].includes(e.kind) && (
+                            <>
+                              {e.gap != null && e.margin != null && (
+                                <span className={s.tlChip}>
+                                  分差 {e.gap} / 门槛 {e.margin}
+                                </span>
+                              )}
+                              {!!e.streak && (
+                                <span className={s.tlChip}>
+                                  连胜 {e.streak} 轮
+                                </span>
+                              )}
+                            </>
+                          )}
+                          {e.kind === "cooldown" && !!e.remaining && (
+                            <span className={s.tlChip}>
+                              冷却剩 {e.remaining}s
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+          {folded.length > 12 && (
+            <button
+              type="button"
+              className={s.tlMore}
+              aria-expanded={showAll}
+              onClick={() => setShowAll(!showAll)}
+            >
+              <span>
+                {showAll
+                  ? "收起更早记录"
+                  : `展开更早 ${folded.length - 12} 条记录`}
+              </span>
+              <ChevronDown size={14} />
+            </button>
+          )}
+        </div>
+      )}
     </section>
   );
 }

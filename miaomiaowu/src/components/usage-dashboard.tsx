@@ -21,7 +21,7 @@ import { profileQueryFn } from "@/lib/profile";
 import { api } from "@/lib/api";
 import { SR_TARGET_IP } from "@/lib/smartrealm-config";
 import { personalUsage } from "./personal-usage";
-import { Chain, Overview, Trends, LiveRate, type Status } from "./monitor";
+import { Chain, Overview, Trends, type Status } from "./monitor";
 import s from "./usage-dashboard.module.css";
 
 type FileInfo = { id: number; name: string; description?: string };
@@ -266,17 +266,6 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
               : "正在读取监控数据…"}
           </p>
         )}
-        {single && live && (
-          <LiveRate client={live.clients[rows[0].id]} time={live.time} />
-        )}
-        {single && live?.clients[rows[0].id] && (
-          <Chain
-            client={live.clients[rows[0].id]}
-            name={rows[0].name}
-            network={live.network}
-            time={live.time}
-          />
-        )}
         <section className={s.hero}>
           <div className={s.stats}>
             <div className={s.caption}>
@@ -389,36 +378,42 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
           </div>
         </section>
         {profile.data?.is_admin && live && <FleetSummary live={live} />}
-        {!single && (
-          <section className={s.list}>
-            <div className={s.listHead}>
-              <div className={s.listTitle}>
-                <h2>订阅明细</h2>
+        <section className={s.list}>
+          <div className={s.listHead}>
+            <div className={s.listTitle}>
+              <h2>{single ? "我的订阅" : "订阅明细"}</h2>
+              {!single && (
                 <span className={s.countPill}>{rows.length} 个订阅</span>
-                {live && (
-                  <span className={s.activePill}>
-                    <i />
-                    {
-                      rows.filter((r) => {
+              )}
+              {live && (
+                <span className={s.activePill}>
+                  <i />
+                  {single
+                    ? rows.some((r) => {
                         const c = live.clients[r.id];
                         return c && c.last > 0 && live.time - c.last <= 60;
-                      }).length
-                    }{" "}
-                    活跃
-                  </span>
-                )}
-                {active && (
-                  <button
-                    type="button"
-                    className={s.filterPill}
-                    onClick={() => select(null)}
-                  >
-                    已筛选：{active.name}
-                    <X size={13} />
-                  </button>
-                )}
-              </div>
-              <div className={s.listControls}>
+                      })
+                      ? "活跃"
+                      : "空闲"
+                    : rows.filter((r) => {
+                        const c = live.clients[r.id];
+                        return c && c.last > 0 && live.time - c.last <= 60;
+                      }).length + " 活跃"}
+                </span>
+              )}
+              {!single && active && (
+                <button
+                  type="button"
+                  className={s.filterPill}
+                  onClick={() => select(null)}
+                >
+                  已筛选：{active.name}
+                  <X size={13} />
+                </button>
+              )}
+            </div>
+            <div className={s.listControls}>
+              {!single && (
                 <div className={s.sortGroup} role="group" aria-label="排序方式">
                   {(Object.keys(metrics) as Metric[]).map((k) => (
                     <button
@@ -442,65 +437,77 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                     </button>
                   ))}
                 </div>
-                <span className={s.unitTag}>单位 GiB</span>
-              </div>
+              )}
+              <span className={s.unitTag}>单位 GiB</span>
             </div>
-            <div className={s.head}>
-              <span>客户端与速率</span>
-              <span>线路与出口</span>
-              <span>用量占比</span>
-              <span className={s.numHead}>上传</span>
-              <span className={s.numHead}>下载</span>
-              <span className={s.numHead}>累计</span>
-              <span />
-            </div>
-            <div className={s.rowsWrap}>
-              {ordered.map((r) => {
-                const client = live?.clients[r.id];
-                const isUp = !!(
-                  client &&
-                  live &&
-                  client.last > 0 &&
-                  live.time - client.last <= 60
-                );
-                const devices = client?.devices ?? [];
-                const primaryDevice = devices[0];
-                const hasAdminDetails =
-                  Boolean(profile.data?.is_admin) &&
-                  (devices.length > 0 || Boolean(client?.receipts?.length));
-                const isExpanded = expandedRow === r.id;
-                const exitOk = primaryDevice
-                  ? primaryDevice.ip === (client?.landing ?? SR_TARGET_IP)
-                  : true;
-                const devFresh =
-                  primaryDevice && live
-                    ? live.time - primaryDevice.received <= 150
-                    : false;
-                const devScore = primaryDevice?.scores?.[primaryDevice.node]
-                  ?.combined;
-                const devLatency =
-                  primaryDevice?.warm || primaryDevice?.delay || 0;
-                return (
+          </div>
+          <div className={s.head}>
+            <span>客户端与速率</span>
+            <span>线路与出口</span>
+            <span>用量占比</span>
+            <span className={s.numHead}>上传</span>
+            <span className={s.numHead}>下载</span>
+            <span className={s.numHead}>累计</span>
+            <span />
+          </div>
+          <div className={s.rowsWrap}>
+            {ordered.map((r) => {
+              const client = live?.clients[r.id];
+              const isUp = !!(
+                client &&
+                live &&
+                client.last > 0 &&
+                live.time - client.last <= 60
+              );
+              const devices = client?.devices ?? [];
+              const primaryDevice = devices[0];
+              const hasAdminDetails =
+                Boolean(profile.data?.is_admin) &&
+                (devices.length > 0 || Boolean(client?.receipts?.length));
+              const isExpanded = expandedRow === r.id;
+              const exitOk = primaryDevice
+                ? primaryDevice.ip === (client?.landing ?? SR_TARGET_IP)
+                : true;
+              const devFresh =
+                primaryDevice && live
+                  ? live.time - primaryDevice.received <= 150
+                  : false;
+              const devScore = primaryDevice?.scores?.[primaryDevice.node]
+                ?.combined;
+              const devLatency =
+                primaryDevice?.warm || primaryDevice?.delay || 0;
+              return (
+                <div
+                  key={r.id}
+                  className={s.subItem}
+                  data-selected={
+                    !single && active?.id === r.id ? "true" : undefined
+                  }
+                  data-expanded={isExpanded ? "true" : undefined}
+                >
                   <div
-                    key={r.id}
-                    className={s.subItem}
-                    data-selected={active?.id === r.id ? "true" : undefined}
-                    data-expanded={isExpanded ? "true" : undefined}
+                    role={single ? undefined : "button"}
+                    tabIndex={single ? undefined : 0}
+                    className={s.row}
+                    data-static={single ? "true" : undefined}
+                    aria-pressed={single ? undefined : active?.id === r.id}
+                    onClick={single ? undefined : () => toggle(r.id)}
+                    onKeyDown={
+                      single
+                        ? undefined
+                        : (e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              toggle(r.id);
+                            }
+                          }
+                    }
+                    title={
+                      single
+                        ? "更新于 " + r.time
+                        : "点击筛选 " + r.name + " · 更新于 " + r.time
+                    }
                   >
-                    <div
-                      role="button"
-                      tabIndex={0}
-                      className={s.row}
-                      aria-pressed={active?.id === r.id}
-                      onClick={() => toggle(r.id)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          toggle(r.id);
-                        }
-                      }}
-                      title={"点击筛选 " + r.name + " · 更新于 " + r.time}
-                    >
                       <div className={s.clientCell}>
                         <div className={s.clientTop}>
                           <i
@@ -668,7 +675,6 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
               })}
             </div>
           </section>
-        )}
         {live && (
           <Trends
             data={live}
