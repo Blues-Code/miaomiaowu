@@ -295,18 +295,6 @@ export function RoutingWorkbench({
     staleTime: 15_000,
     retry: false,
   })
-  const snapshots = historyData?.snapshots ?? []
-  const activeSnap =
-    snapshots.find((x) => x.revision === selectedRev) ?? snapshots[0] ?? null
-  const liveRules = data?.[scope].rules ?? []
-  const draftDiff = useMemo(
-    () => (dirty ? diffRuleLists(liveRules, rules) : null),
-    [dirty, liveRules, rules]
-  )
-  const snapDiff = useMemo(
-    () => (activeSnap ? diffRuleLists(liveRules, activeSnap.rules) : null),
-    [activeSnap, liveRules]
-  )
 
   const { data: overviewRate } = useQuery({
     queryKey: ['routing-exit-rate', username, scope],
@@ -355,6 +343,18 @@ export function RoutingWorkbench({
   const rules = draft ?? data?.[scope].rules ?? []
   const globalRules = data?.global.rules ?? []
   const dirty = draft !== null
+  const snapshots = historyData?.snapshots ?? []
+  const activeSnap =
+    snapshots.find((x) => x.revision === selectedRev) ?? snapshots[0] ?? null
+  const liveRules = data?.[scope].rules ?? []
+  const draftDiff = useMemo(
+    () => (dirty ? diffRuleLists(liveRules, rules) : null),
+    [dirty, liveRules, rules]
+  )
+  const snapDiff = useMemo(
+    () => (activeSnap ? diffRuleLists(liveRules, activeSnap.rules) : null),
+    [activeSnap, liveRules]
+  )
   const isFiltered =
     query.trim() !== '' || actionFilter !== 'all' || kindFilter !== 'all'
 

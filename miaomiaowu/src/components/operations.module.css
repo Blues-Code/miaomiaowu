@@ -3543,6 +3543,7 @@
   }
   .fleetTileStrip {
     width: 100%;
+    flex: 0 0 auto;
     overflow-x: auto;
     -webkit-overflow-scrolling: touch;
     padding-bottom: 2px;
