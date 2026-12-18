@@ -20,11 +20,13 @@ import { Label } from '@/components/ui/label'
 export function TemplateSourceUpdateDialog({
   name,
   sourceUrl,
+  onBeforeOverwrite,
   onClose,
 }: {
   // 为空 = 关闭
   name: string | null
   sourceUrl?: string
+  onBeforeOverwrite?: (templateName: string) => Promise<void> | void
   onClose: () => void
 }) {
   const queryClient = useQueryClient()
@@ -35,6 +37,9 @@ export function TemplateSourceUpdateDialog({
 
   const update = useMutation({
     mutationFn: async () => {
+      if (name && onBeforeOverwrite) {
+        await onBeforeOverwrite(name)
+      }
       const res = await api.post(
         '/api/admin/rule-templates/update-from-source',
         { name, url: url.trim() }

@@ -1139,3 +1139,230 @@
   background: var(--muted-foreground);
   opacity: 0.45;
 }
+
+/* Score Breakdown Card */
+.scoreList {
+  display: grid;
+  gap: 10px;
+  margin-top: 14px;
+}
+.scoreCard {
+  display: grid;
+  gap: 7px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--sr-surface-subtle);
+  border: 1px solid var(--border);
+  transition: border-color 0.16s ease;
+}
+.scoreCard[data-current="true"] {
+  background: color-mix(in srgb, var(--sr-teal) 5%, var(--card));
+  border-color: color-mix(in srgb, var(--sr-teal) 32%, var(--border));
+}
+.scoreCard[data-blocked="true"] {
+  opacity: 0.72;
+}
+.scoreHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.scoreNameWrap {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.scoreNameWrap strong {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+.scoreBadge {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 9999px;
+  line-height: 1.5;
+}
+.scoreBadge[data-tone="ok"] {
+  background: var(--sr-teal-soft);
+  color: var(--sr-teal);
+}
+.scoreBadge[data-tone="accent"] {
+  background: var(--sr-accent-soft);
+  color: var(--sr-accent);
+}
+.scoreBadge[data-tone="warn"] {
+  background: var(--sr-amber-soft);
+  color: var(--sr-amber);
+}
+.scoreBadge[data-tone="muted"] {
+  background: var(--muted);
+  color: var(--muted-foreground);
+}
+.scoreTotal {
+  font-family: var(--font-mono);
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--foreground);
+  letter-spacing: -0.02em;
+}
+.scoreBarTrack {
+  width: 100%;
+  height: 6px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--muted-foreground) 15%, transparent);
+  overflow: hidden;
+}
+.scoreBarFill {
+  display: block;
+  height: 100%;
+  border-radius: 9999px;
+  background: linear-gradient(90deg, var(--primary), #60a5fa);
+  transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.scoreBarFill[data-tone="ok"] {
+  background: linear-gradient(90deg, var(--sr-teal), #10b981);
+}
+.scoreBarFill[data-tone="warn"] {
+  background: linear-gradient(90deg, var(--sr-amber), #f59e0b);
+}
+.scoreFacts {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+
+/* Health Diagnostic Banner */
+.diagBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px 18px;
+  padding: 16px 20px;
+  border-radius: 16px;
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--sr-teal) 7%, var(--card)),
+    color-mix(in srgb, var(--primary) 4%, var(--card))
+  );
+  border: 1px solid color-mix(in srgb, var(--sr-teal) 26%, var(--border));
+  box-shadow: var(--sr-shadow-sm);
+}
+.diagBanner[data-tone="warn"] {
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--sr-amber) 8%, var(--card)),
+    var(--card)
+  );
+  border-color: color-mix(in srgb, var(--sr-amber) 30%, var(--border));
+}
+.diagBanner[data-tone="danger"] {
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--sr-danger) 8%, var(--card)),
+    var(--card)
+  );
+  border-color: color-mix(in srgb, var(--sr-danger) 30%, var(--border));
+}
+.diagScoreRing {
+  width: 58px;
+  height: 58px;
+  border-radius: 14px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: var(--sr-teal-soft);
+  color: var(--sr-teal);
+  border: 1px solid color-mix(in srgb, var(--sr-teal) 32%, transparent);
+}
+.diagScoreRing[data-tone="warn"] {
+  background: var(--sr-amber-soft);
+  color: var(--sr-amber);
+  border-color: color-mix(in srgb, var(--sr-amber) 34%, transparent);
+}
+.diagScoreRing[data-tone="danger"] {
+  background: var(--sr-danger-soft);
+  color: var(--sr-danger);
+  border-color: color-mix(in srgb, var(--sr-danger) 34%, transparent);
+}
+.diagScoreRing strong {
+  font-family: var(--font-mono);
+  font-size: 20px;
+  font-weight: 750;
+  line-height: 1;
+}
+.diagScoreRing small {
+  font-size: 10px;
+  font-weight: 600;
+  margin-top: 2px;
+  opacity: 0.9;
+}
+.diagSummary {
+  display: grid;
+  gap: 6px;
+  flex: 1;
+  min-width: 200px;
+}
+.diagSummary strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14.5px;
+  font-weight: 650;
+  color: var(--foreground);
+}
+.diagSummary strong svg {
+  color: var(--sr-accent);
+}
+.diagPills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.diagPills span {
+  font-family: var(--font-mono);
+  font-size: 11.5px !important;
+  padding: 2px 8px;
+  border-radius: 7px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  color: var(--muted-foreground) !important;
+  line-height: 1.4 !important;
+}
+.diagActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.secondaryBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 550;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+.secondaryBtn:hover {
+  border-color: var(--sr-border-strong);
+  background: var(--sr-surface-subtle);
+}

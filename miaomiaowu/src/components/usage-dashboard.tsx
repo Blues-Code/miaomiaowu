@@ -785,11 +785,23 @@ function ReceiptList({
                           </time>
                         </div>
                         <div className={s.beaconBarRow}>
-                          <div className={s.beaconTrack}>
-                            <i style={{ width: ratio + "%" }} />
+                          <div
+                            className={s.beaconSegments}
+                            title={`24h 活跃 ${x.minutes} 分钟（相对峰值 ${ratio}%）`}
+                          >
+                            {Array.from({ length: 12 }).map((_, segIdx) => {
+                              const lit = segIdx < Math.max(1, Math.round((ratio / 100) * 12));
+                              return (
+                                <i
+                                  key={segIdx}
+                                  data-lit={lit ? "true" : "false"}
+                                  data-fresh={fresh ? "true" : "false"}
+                                />
+                              );
+                            })}
                           </div>
                           <span className={s.beaconMin} title="24h 有回执的分钟数">
-                            {x.minutes}m
+                            {x.minutes}m · {ratio}%
                           </span>
                         </div>
                       </div>

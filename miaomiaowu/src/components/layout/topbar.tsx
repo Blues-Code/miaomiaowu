@@ -1,7 +1,8 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { Menu } from 'lucide-react'
+import { Menu, Search } from 'lucide-react'
+import { openCommandPalette } from '@/components/command-palette'
 import { useAuthStore } from '@/stores/auth-store'
 import {
   adminNavLinks,
@@ -232,6 +233,16 @@ export function Topbar() {
         </div>
 
         <div className='flex items-center gap-2 pl-2 sm:gap-2.5 sm:pl-0'>
+          <button
+            type='button'
+            onClick={openCommandPalette}
+            title='全局快捷命令面板 (⌘K)'
+            aria-label='打开全局快捷命令面板'
+            className='hidden sm:inline-flex h-8.5 items-center gap-1.5 rounded-lg border border-border bg-card/85 px-2.5 text-xs text-muted-foreground shadow-2xs transition-colors hover:border-primary/40 hover:text-foreground cursor-pointer'
+          >
+            <Search className='size-3.5' />
+            <kbd className='font-mono text-[10.5px] font-semibold opacity-80'>⌘K</kbd>
+          </button>
           <ThemeSwitch />
           <UserMenu />
         </div>

@@ -948,12 +948,32 @@
   background: var(--muted-foreground);
   opacity: 0.45;
 }
+.beaconSegments {
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 2.5px;
+  height: 9px;
+}
+.beaconSegments i {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--muted-foreground) 16%, transparent);
+}
+.beaconSegments i[data-lit="true"][data-fresh="true"] {
+  background: var(--sr-teal);
+}
+.beaconSegments i[data-lit="true"][data-fresh="false"] {
+  background: var(--sr-amber);
+  opacity: 0.72;
+}
 .beaconMin {
   font-family: var(--font-mono);
   font-size: 11px;
   font-weight: 550;
   color: var(--muted-foreground);
-  min-width: 30px;
+  white-space: nowrap;
   text-align: right;
 }
 @media (prefers-reduced-motion: reduce) {

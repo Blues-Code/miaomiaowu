@@ -2,8 +2,8 @@
 import { RoutingPolicy } from '@/components/routing-policy'
 import { EditSubscription } from '@/components/edit-subscription'
 import { useMemo, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
-import { createFileRoute, redirect } from '@tanstack/react-router'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { createFileRoute, Link, redirect } from '@tanstack/react-router'
 import { QRCodeCanvas } from 'qrcode.react'
 import {
   Copy,
@@ -16,6 +16,9 @@ import {
   ArrowUpRight,
   ArrowDownLeft,
   SlidersHorizontal,
+  KeyRound,
+  ScrollText,
+  RefreshCw,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { personalUsage } from '@/components/personal-usage'
@@ -29,6 +32,16 @@ import {
   CardTitle,
 } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
 import {
   Dialog,
   DialogContent,
@@ -189,6 +202,47 @@ function SubscriptionPage() {
   })
 
   const userToken = tokenData?.token ?? ''
+  const queryClient = useQueryClient()
+  const [rotateConfirmOpen, setRotateConfirmOpen] = useState(false)
+
+  const rotateTokenMutation = useMutation({
+    mutationFn: async () => {
+      const response = await api.post('/api/user/token')
+      return response.data as { token: string }
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['user-token'] })
+      queryClient.invalidateQueries({ queryKey: ['user-subscriptions'] })
+      setRotateConfirmOpen(false)
+      toast.success('订阅凭证已轮换重置，旧链接已失效，请重新复制导入客户端')
+    },
+    onError: (err: any) => {
+      toast.error(err?.response?.data?.error || '轮换凭证失败，请稍后重试')
+    },
+  })
+
+  const { data: auditEvents } = useQuery({
+    queryKey: ['sub-security-audit'],
+    queryFn: async () => {
+      const [evRes, banRes] = await Promise.all([
+        api.get('/api/admin/security/events?limit=20'),
+        api.get('/api/admin/security/bans'),
+      ])
+      return {
+        events: (evRes.data?.events ?? []) as Array<{
+          id: number
+          at: string
+          kind: string
+          ip: string
+          path?: string
+          detail?: string
+        }>,
+        bans: (banRes.data?.bans ?? []) as Array<{ ip: string }>,
+      }
+    },
+    enabled: Boolean(auth.accessToken && profile?.is_admin),
+    staleTime: 60 * 1000,
+  })
 
   const dateFormatter = useMemo(
     () =>
@@ -632,6 +686,91 @@ function SubscriptionPage() {
           )
         })}
       </section>
+
+      {/* Security, Token Rotation & Access Audit */}
+      <section className={s.auditCard} aria-label='凭证安全与访问审计'>
+        <div className={s.auditHead}>
+          <div className={s.auditTitleGroup}>
+            <span className={s.auditIcon}>
+              <KeyRound size={16} />
+            </span>
+            <div>
+              <h2>凭证安全与防泄漏</h2>
+              <p>
+                怀疑订阅链接已外泄？可立即轮换个人订阅凭证使旧链接全部失效，防止流量被盗刷。
+              </p>
+            </div>
+          </div>
+          <div className={s.auditActions}>
+            {profile?.is_admin && (
+              <Link to='/logs' className={s.auditLinkBtn}>
+                <ScrollText size={14} />
+                完整审计日志
+              </Link>
+            )}
+            <Button
+              variant='outline'
+              size='sm'
+              onClick={() => setRotateConfirmOpen(true)}
+              disabled={rotateTokenMutation.isPending}
+            >
+              <RefreshCw
+                className={`size-3.5 ${rotateTokenMutation.isPending ? 'animate-spin' : ''}`}
+              />
+              轮换重置订阅凭证
+            </Button>
+          </div>
+        </div>
+
+        {profile?.is_admin && auditEvents && (
+          <div className={s.auditBody}>
+            <div className={s.auditSummaryRow}>
+              <span className={s.auditStat}>
+                当前活动封禁 IP：<strong>{auditEvents.bans.length}</strong>
+              </span>
+              <span className={s.auditStat}>
+                近期安全事件：<strong>{auditEvents.events.length}</strong> 条
+              </span>
+            </div>
+            {auditEvents.events.length > 0 ? (
+              <div className={s.auditList}>
+                {auditEvents.events.slice(0, 5).map((ev) => (
+                  <div key={ev.id} className={s.auditRow}>
+                    <span className={s.auditKind}>{ev.kind}</span>
+                    <span className={s.auditIp}>{ev.ip}</span>
+                    <span className={s.auditPath}>{ev.path || ev.detail || '—'}</span>
+                    <time className={s.auditTime}>
+                      {dateFormatter.format(new Date(ev.at))}
+                    </time>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className={s.auditClean}>近期无异常拉取或安全拦截记录，所有订阅凭证运行安全。</p>
+            )}
+          </div>
+        )}
+      </section>
+
+      <AlertDialog open={rotateConfirmOpen} onOpenChange={setRotateConfirmOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>确认轮换重置订阅凭证？</AlertDialogTitle>
+            <AlertDialogDescription>
+              轮换后将立即生成新的订阅 Token，所有已分发或泄露的旧链接将立刻失效，你需要在各客户端重新粘贴新链接。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => rotateTokenMutation.mutate()}
+              className='bg-destructive text-destructive-foreground hover:bg-destructive/90'
+            >
+              确认轮换
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <Dialog
         open={Boolean(qrModal)}

@@ -30,11 +30,16 @@ import {
   ZapOff,
   Clock3,
   ChevronDown,
+  Copy,
+  Check,
+  Sparkles,
+  Gauge,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { SR_TARGET_IP } from "@/lib/smartrealm-config";
 import { Trends, type Status } from "./monitor";
 import { RouteControls, type Device } from "./route-controls";
+import { NotifyPanel, type NotifyState } from "./notify-panel";
 import s from "./operations.module.css";
 
 type EventRow = {
@@ -85,6 +90,7 @@ type Vendor = {
 type Live = Status & {
   certs?: Record<string, number | null>;
   vendors?: Vendor[];
+  notify?: NotifyState;
 };
 type Row = { id: number; name: string; total: number };
 const target = SR_TARGET_IP,
@@ -514,6 +520,182 @@ function Metrics({ items }: { items: [string, ReactNode][] }) {
     </div>
   );
 }
+function ScoreBreakdown({ d }: { d: Pilot }) {
+  const scores = d.scores ?? {};
+  const prefs = d.dispatch.prefs;
+  const ranked = Object.entries(scores)
+    .map(([name, sc]) => {
+      const scoreVal = sc.combined ?? (sc.speed + sc.stable) / 2;
+      const avail = sc.count > 0 ? ((1 - sc.failed / sc.count) * 100) : 0;
+      const preferred = Boolean(prefs.prefer && name.startsWith(prefs.prefer + "-"));
+      const avoided = prefs.avoid.includes(name);
+      return { name, sc, scoreVal, avail, preferred, avoided };
+    })
+    .sort((a, b) => {
+      if (a.name === d.node) return -1;
+      if (b.name === d.node) return 1;
+      if (!a.sc.reason && b.sc.reason) return -1;
+      if (a.sc.reason && !b.sc.reason) return 1;
+      return b.scoreVal - a.scoreVal;
+    })
+    .slice(0, 6);
+
+  if (!ranked.length) return null;
+  const maxScore = Math.max(100, ...ranked.map((x) => x.scoreVal));
+
+  return (
+    <section className={s.panel}>
+      <div className={s.row}>
+        <h2>
+          <Gauge />
+          Top 候选线路评分拆解
+        </h2>
+        <span className={s.tlCountPill}>
+          展示前 {ranked.length} 条 · 偏好 {prefs.prefer || "无"}
+        </span>
+      </div>
+      <p>
+        直观对比当前选中线路与候选对手的速度分、稳定分、中位延迟与抖动差，快速定位切换原因。
+      </p>
+      <div className={s.scoreList}>
+        {ranked.map(({ name, sc, scoreVal, avail, preferred, avoided }) => {
+          const isCurrent = name === d.node;
+          const pct = Math.min(100, Math.max(4, (scoreVal / maxScore) * 100));
+          const speedPct = Math.min(100, Math.max(0, sc.speed));
+          const stablePct = Math.min(100, Math.max(0, sc.stable));
+          return (
+            <div
+              key={name}
+              className={s.scoreCard}
+              data-current={isCurrent ? "true" : undefined}
+              data-blocked={sc.until || avoided ? "true" : undefined}
+            >
+              <div className={s.scoreHead}>
+                <div className={s.scoreNameWrap}>
+                  <strong>{prettyNode(name)}</strong>
+                  {isCurrent && <span className={s.scoreBadge} data-tone="ok">当前选中</span>}
+                  {preferred && <span className={s.scoreBadge} data-tone="accent">+1 偏好</span>}
+                  {sc.until && <span className={s.scoreBadge} data-tone="warn">熔断观察</span>}
+                  {avoided && <span className={s.scoreBadge} data-tone="muted">已排除</span>}
+                  {!sc.until && sc.reason && (
+                    <span className={s.scoreBadge} data-tone="muted">{sc.reason}</span>
+                  )}
+                </div>
+                <strong className={s.scoreTotal}>{scoreVal.toFixed(1)}</strong>
+              </div>
+              <div className={s.scoreBarTrack}>
+                <span
+                  className={s.scoreBarFill}
+                  data-tone={isCurrent ? "ok" : sc.until ? "warn" : "accent"}
+                  style={{ width: `${pct}%` }}
+                />
+              </div>
+              <div className={s.scoreFacts}>
+                <span>速度 {speedPct.toFixed(1)}</span>
+                <span>稳定 {stablePct.toFixed(1)}</span>
+                <span>中位 {sc.median != null ? `${sc.median} ms` : "—"}</span>
+                <span>抖动 {sc.spread != null ? `${sc.spread} ms` : "—"}</span>
+                <span>可用率 {avail.toFixed(1)}%</span>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+function HealthDiagnosticBanner({ live, d }: { live: Live; d?: Pilot }) {
+  const { pending, save } = useSave();
+  const [copied, setCopied] = useState(false);
+  const busy = ["queued", "working"].includes(d?.state ?? "");
+
+  // Composite 0-100 health score
+  let score = 0;
+  const exitFresh = Boolean(d && live.time - d.received < 130);
+  const exitOk = exitFresh
+    ? d!.ip === target
+    : Boolean(live.network && live.network.ip === target);
+  if (exitOk) score += 25;
+
+  const biz = d?.dispatch.business ?? [];
+  const bizOk = biz.filter((r) => r.data[1] >= 200 && r.data[1] < 400).length;
+  score += biz.length ? Math.round((bizOk / biz.length) * 25) : 15;
+
+  const certs = Object.entries(live.certs ?? {});
+  const certsOk = certs.filter(([, t]) => t && t - live.time >= 14 * 86400).length;
+  score += certs.length ? Math.round((certsOk / certs.length) * 20) : 20;
+
+  const svcs = Object.entries(live.host?.services ?? {});
+  const svcsOk = svcs.filter(([, ok]) => ok).length;
+  score += svcs.length ? Math.round((svcsOk / svcs.length) * 15) : 15;
+
+  const delayVal = d?.delay ?? 0;
+  score += !delayVal ? 10 : delayVal <= 260 ? 15 : delayVal <= 450 ? 10 : 5;
+
+  const tone = score >= 85 ? "ok" : score >= 60 ? "warn" : "danger";
+
+  const copyReport = async () => {
+    const maskIp = (ip?: string | null) =>
+      ip ? ip.replace(/^(\d+\.\d+)\.\d+\.\d+$/, "$1.*.*") : "未知";
+    const lines = [
+      `# SmartRealm 全链路体检报告`,
+      `- 综合健康评分：${score} / 100`,
+      `- 生成时间：${time(live.time)} UTC+8`,
+      `- 当前代理线路：${d ? prettyNode(d.node) + " (" + ms(d.delay) + ")" : "未接入试点设备"}`,
+      `- 出口校验：${exitOk ? "✅ 匹配固定出口" : "⚠ 异常"}（本机 ${maskIp(d?.ip)} / 服务器 ${maskIp(live.network?.ip)}）`,
+      `- 业务探测：${biz.length ? `${bizOk}/${biz.length} 个 2xx/3xx（${biz.map((r) => `${r.site}:${r.data[1] || "ERR"}`).join("、")}）` : "暂无近期探测"}`,
+      `- TLS 证书：${certs.length ? certs.map(([h, t]) => `${h} ${t ? `剩 ${Math.max(0, Math.floor((t - live.time) / 86400))} 天` : "失败"}`).join("；") : "无数据"}`,
+      `- 主机服务：${svcs.length ? svcs.map(([k, ok]) => `${k}:${ok ? "正常" : "异常"}`).join(" / ") : "无数据"}`,
+    ];
+    try {
+      await navigator.clipboard.writeText(lines.join("\n"));
+      setCopied(true);
+      toast.success("已复制脱敏全链路体检报告");
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      toast.error("复制失败");
+    }
+  };
+
+  return (
+    <section className={s.diagBanner} data-tone={tone}>
+      <div className={s.diagScoreRing} data-tone={tone}>
+        <strong>{score}</strong>
+        <small>健康分</small>
+      </div>
+      <div className={s.diagSummary}>
+        <strong>
+          <Sparkles size={15} />
+          全链路综合体检 · {score >= 85 ? "运行稳健" : score >= 60 ? "存在轻微波动" : "需要关注"}
+        </strong>
+        <div className={s.diagPills}>
+          <span>出口 {exitOk ? "✓ 正常" : "✕ 异常"}</span>
+          <span>业务 {biz.length ? `${bizOk}/${biz.length} 正常` : "待探测"}</span>
+          <span>证书 {certs.length ? `${certsOk}/${certs.length} 健康` : "—"}</span>
+          <span>服务 {svcs.length ? `${svcsOk}/${svcs.length} 在线` : "—"}</span>
+        </div>
+      </div>
+      <div className={s.diagActions}>
+        {d && (
+          <button
+            type="button"
+            className={s.cta}
+            disabled={busy || pending}
+            onClick={() => save({ action: "business", device: d.device })}
+          >
+            {busy ? "体检执行中…" : "一键全链路体检"}
+          </button>
+        )}
+        <button type="button" className={s.secondaryBtn} onClick={copyReport}>
+          {copied ? <Check size={14} /> : <Copy size={14} />}
+          {copied ? "已复制报告" : "复制脱敏报告"}
+        </button>
+      </div>
+    </section>
+  );
+}
+
 function Schedule({ d }: { d: Pilot }) {
   const a = d.dispatch,
     [p, set] = useState(a.prefs),
@@ -546,6 +728,7 @@ function Schedule({ d }: { d: Pilot }) {
           />
           <RouteControls d={d} />
         </section>
+        <ScoreBreakdown d={d} />
         <Timeline events={a.events} />
       </div>
       <aside className={s.side}>
@@ -1217,8 +1400,24 @@ export function Operations({
   action?: ReactNode;
   children: ReactNode;
 }) {
-  const [page, set] = useState(0),
+  const [page, set] = useState(() => {
+      const saved = window.sessionStorage.getItem("sr:open-tab");
+      if (saved) {
+        window.sessionStorage.removeItem("sr:open-tab");
+        const n = Number(saved);
+        if (!Number.isNaN(n)) return n;
+      }
+      return 0;
+    }),
     [device, choose] = useState("");
+  useEffect(() => {
+    const onSwitch = (e: Event) => {
+      const idx = Number((e as CustomEvent).detail);
+      if (!Number.isNaN(idx)) set(idx);
+    };
+    window.addEventListener("sr:switch-tab", onSwitch);
+    return () => window.removeEventListener("sr:switch-tab", onSwitch);
+  }, []);
   const navRef = useRef<HTMLElement>(null);
   const btnRefs = useRef<Record<number, HTMLButtonElement | null>>({});
   const [glider, setGlider] = useState<{ left: number; width: number; ready: boolean }>({
@@ -1372,6 +1571,7 @@ export function Operations({
           {i === 1 && d && <Schedule d={d} key={d.device} />}
           {i === 2 && (
             <>
+              <HealthDiagnosticBanner live={live} d={d} />
               {d ? (
                 <Business d={d} />
               ) : (
@@ -1442,9 +1642,10 @@ export function Operations({
                   </div>
                 )}
                 <p>
-                  相同异常仅显示一次，恢复后自动移除。仅站内提醒，未开启外部推送。
+                  相同异常仅显示一次，恢复后自动移除。支持站内提醒与下方个人微信 / Webhook 外部实时推送。
                 </p>
               </section>
+              {live.host && <NotifyPanel state={live.notify} />}
               {d && (
                 <Timeline
                   events={d.dispatch.events.filter((e) =>

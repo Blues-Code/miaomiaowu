@@ -739,6 +739,9 @@ function NodesPage() {
   const [selectedProtocol, setSelectedProtocol] = useState<string>(
     () => getStoredFilterState().protocol
   )
+  const [healthFilter, setHealthFilter] = useState<
+    'all' | 'ok' | 'slow' | 'failed' | 'untested'
+  >('all')
   const [currentTag, setCurrentTag] = useState<string>('manual') // 'manual' 或 'subscription'
   const [tagFilter, setTagFilter] = useState<string>(
     () => getStoredFilterState().tag
@@ -3362,6 +3365,25 @@ function NodesPage() {
     }
   }
 
+  const getNodeHealth = useCallback(
+    (node: TempNode): 'ok' | 'slow' | 'failed' | 'untested' => {
+      const key = node.isSaved ? String(node.dbId) : node.id
+      const res = tcpingResults[key]
+      if (!res || res.loading) return 'untested'
+      if (!res.success) return 'failed'
+      return res.latency >= 500 ? 'slow' : 'ok'
+    },
+    [tcpingResults]
+  )
+
+  const healthCounts = useMemo(() => {
+    const counts = { all: listNodes.length, ok: 0, slow: 0, failed: 0, untested: 0 }
+    for (const node of listNodes) {
+      counts[getNodeHealth(node)] += 1
+    }
+    return counts
+  }, [listNodes, getNodeHealth])
+
   const filteredNodes = useMemo(() => {
     let nodes = listNodes
 
@@ -3378,15 +3400,20 @@ function NodesPage() {
       )
     }
 
+    // 按探测健康状态筛选
+    if (healthFilter !== 'all') {
+      nodes = nodes.filter((node) => getNodeHealth(node) === healthFilter)
+    }
+
     return nodes
-  }, [listNodes, selectedProtocol, tagFilter])
+  }, [listNodes, selectedProtocol, tagFilter, healthFilter, getNodeHealth])
 
   const deferredFilteredNodes = useDeferredValue(filteredNodes)
 
   // 筛选变化时回到第 1 页
   useEffect(() => {
     setNodePage(1)
-  }, [selectedProtocol, tagFilter, displayNodes.length])
+  }, [selectedProtocol, tagFilter, healthFilter, displayNodes.length])
 
   const totalFilteredNodes = deferredFilteredNodes.length
   const totalNodePages = Math.max(
@@ -4333,6 +4360,54 @@ vless://uuid@example.com:443?type=ws&security=tls&path=/websocket#VLESS节点
                           </Button>
                         )
                       })}
+                    </div>
+                  </div>
+
+                  {/* 按探测健康度快筛 */}
+                  <div>
+                    <div className='mb-2 flex flex-wrap items-center justify-between gap-2'>
+                      <span className='text-sm font-medium'>按探测健康度快筛</span>
+                      {healthCounts.failed + healthCounts.slow > 0 && (
+                        <Button
+                          size='sm'
+                          variant='outline'
+                          className='h-7 text-xs text-destructive hover:text-destructive'
+                          onClick={() => {
+                            const badIds = listNodes
+                              .filter((n) => n.isSaved && n.dbId)
+                              .filter((n) => {
+                                const h = getNodeHealth(n)
+                                return h === 'failed' || h === 'slow'
+                              })
+                              .map((n) => n.dbId!)
+                            setSelectedNodeIds(new Set(badIds))
+                            setHealthFilter(healthCounts.failed > 0 ? 'failed' : 'slow')
+                            toast.success(`已勾选 ${badIds.length} 个异常/高延迟节点，可直接批量处理`)
+                          }}
+                        >
+                          一键勾选异常节点 ({healthCounts.failed + healthCounts.slow})
+                        </Button>
+                      )}
+                    </div>
+                    <div className='flex flex-wrap gap-2'>
+                      {(
+                        [
+                          ['all', `全部 (${healthCounts.all})`],
+                          ['ok', `正常 <500ms (${healthCounts.ok})`],
+                          ['slow', `高延迟 ≥500ms (${healthCounts.slow})`],
+                          ['failed', `探测失败 (${healthCounts.failed})`],
+                          ['untested', `未测速 (${healthCounts.untested})`],
+                        ] as const
+                      ).map(([key, label]) => (
+                        <Button
+                          key={key}
+                          size='sm'
+                          variant={healthFilter === key ? 'default' : 'outline'}
+                          onClick={() => setHealthFilter(key)}
+                        >
+                          {label}
+                        </Button>
+                      ))}
                     </div>
                   </div>
 

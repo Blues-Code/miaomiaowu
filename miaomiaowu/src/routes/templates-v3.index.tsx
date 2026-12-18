@@ -3,6 +3,7 @@ import { useState, useEffect, useCallback, useRef, useMemo, type CSSProperties }
 import { createFileRoute, redirect } from '@tanstack/react-router'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
+import yaml from 'js-yaml'
 import {
   Plus,
   Pencil,
@@ -19,12 +20,28 @@ import {
   Copy,
   Check,
   Layers,
+  X,
+  Download,
+  CopyPlus,
+  History,
+  FilePenLine,
+  ShieldCheck,
+  AlertTriangle,
+  RotateCcw,
 } from 'lucide-react'
 
 import { useAuthStore } from '@/stores/auth-store'
 import { api } from '@/lib/api'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { cn } from '@/lib/utils'
+import { validateClashConfig, type ValidationIssue } from '@/lib/clash-validator'
+import {
+  listTemplateSnapshots,
+  saveTemplateSnapshot,
+  deleteTemplateSnapshot,
+  computeLineDiff,
+  type TemplateSnapshot,
+} from '@/lib/template-snapshots'
 import s from './templates-v3.module.css'
 
 const TEMPLATE_DRAFT_KEY_PREFIX = 'mmw_template_v3_draft_'
@@ -199,6 +216,14 @@ function TemplatesV3Page() {
   const [formatFilter, setFormatFilter] = useState<'all' | ClientFormat>('all')
   const [searchQuery, setSearchQuery] = useState('')
   const [copiedPane, setCopiedPane] = useState<'tpl' | 'final' | null>(null)
+  const [previewSearch, setPreviewSearch] = useState('')
+  const [previewOnlyMatch, setPreviewOnlyMatch] = useState(false)
+  const [batchSyncing, setBatchSyncing] = useState(false)
+  const [snapVersion, setSnapVersion] = useState(0)
+  const [historyTarget, setHistoryTarget] = useState<string | null>(null)
+  const [historyLiveContent, setHistoryLiveContent] = useState('')
+  const [historyLoading, setHistoryLoading] = useState(false)
+  const [selectedSnapId, setSelectedSnapId] = useState<string | null>(null)
 
   const handleCopyPane = async (pane: 'tpl' | 'final', text: string) => {
     try {
@@ -210,6 +235,19 @@ function TemplatesV3Page() {
       toast.error('复制失败')
     }
   }
+
+  const backupBeforeWrite = useCallback(async (name: string, note: string) => {
+    try {
+      const res = await api.get(`/api/admin/rule-templates/${encodeURIComponent(name)}`)
+      const current = res.data?.content
+      if (typeof current === 'string' && current.length > 0) {
+        saveTemplateSnapshot(name, current, note)
+        setSnapVersion((v) => v + 1)
+      }
+    } catch {
+      // Non-fatal snapshot skip
+    }
+  }, [])
 
   // Fetch templates list
   const { data: templateListData, isLoading } = useQuery<{ templates: string[]; visibility: Record<string, boolean>; sources?: Record<string, string> }>({
@@ -243,6 +281,19 @@ function TemplatesV3Page() {
 	  },
 	  onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['user-default-template'] }); toast.success('默认模板已更新') },
 	  onError: (error: any) => toast.error(error.response?.data?.error || '设置默认模板失败'),
+	})
+	const clearDefaultMutation = useMutation({
+	  mutationFn: async (fmt: ClientFormat) => {
+		return api.put('/api/user/default-template', {
+		  default_template_filename: fmt === 'clash' ? '' : (defaultTemplates?.default_template_filename ?? ''),
+		  default_surge_template_filename: fmt === 'surge' ? '' : (defaultTemplates?.default_surge_template_filename ?? ''),
+		  default_loon_template_filename: fmt === 'loon' ? '' : (defaultTemplates?.default_loon_template_filename ?? ''),
+		  default_qx_template_filename: fmt === 'qx' ? '' : (defaultTemplates?.default_qx_template_filename ?? ''),
+		  default_singbox_template_filename: fmt === 'singbox' ? '' : (defaultTemplates?.default_singbox_template_filename ?? ''),
+		})
+	  },
+	  onSuccess: () => { queryClient.invalidateQueries({ queryKey: ['user-default-template'] }); toast.success('已清除该客户端默认模板') },
+	  onError: (error: any) => toast.error(error.response?.data?.error || '清除默认模板失败'),
 	})
 	const visibilityMutation = useMutation({
 	  mutationFn: async (name: string) => api.put('/api/admin/rule-templates/visibility', { filename: name, public: !visibility[name] }),
@@ -283,27 +334,111 @@ function TemplatesV3Page() {
 
   // Update template mutation
   const updateMutation = useMutation({
-    mutationFn: async ({ name, content }: { name: string; content: string }) => {
+    mutationFn: async ({ name, content, note = '编辑保存前自动快照' }: { name: string; content: string; note?: string }) => {
+      await backupBeforeWrite(name, note)
       await api.put(`/api/admin/rule-templates/${encodeURIComponent(name)}`, { content })
     },
-    onSuccess: () => {
+    onSuccess: (_data, vars) => {
       queryClient.invalidateQueries({ queryKey: ['rule-templates'] })
-      queryClient.invalidateQueries({ queryKey: ['rule-template', editingTemplateName] })
+      queryClient.invalidateQueries({ queryKey: ['rule-template', vars.name] })
       if (editingTemplateName) {
         localStorage.removeItem(TEMPLATE_DRAFT_KEY_PREFIX + editingTemplateName)
       }
-      toast.success('模板保存成功')
+      toast.success(vars.note === '历史快照回滚' ? `已将「${vars.name}」回滚至所选版本` : '模板保存成功')
       setIsDirty(false)
-      // Close editor after successful save
-      setIsEditorOpen(false)
-      setEditingTemplateName(null)
-      setTemplateContent('')
-      setProxyGroups([])
+      if (isEditorOpen) {
+        setIsEditorOpen(false)
+        setEditingTemplateName(null)
+        setTemplateContent('')
+        setProxyGroups([])
+      }
+      if (historyTarget === vars.name) {
+        setHistoryLiveContent(vars.content)
+      }
     },
     onError: (error: any) => {
       toast.error(error.response?.data?.error || '保存失败')
     },
   })
+
+  const handleCloneTemplate = async (name: string) => {
+    try {
+      const res = await api.get(`/api/admin/rule-templates/${encodeURIComponent(name)}`)
+      const content = res.data?.content
+      if (typeof content !== 'string') throw new Error('模板内容为空')
+      const dot = name.lastIndexOf('.')
+      const stem = dot > 0 ? name.slice(0, dot) : name
+      const ext = dot > 0 ? name.slice(dot) : '.yaml'
+      let candidate = `${stem}_copy${ext}`
+      let n = 2
+      while (templates.includes(candidate)) {
+        candidate = `${stem}_copy${n}${ext}`
+        n += 1
+      }
+      await createMutation.mutateAsync({ name: candidate, content })
+      toast.success(`已克隆副本「${candidate}」`)
+    } catch (err: any) {
+      toast.error(err?.response?.data?.error || err?.message || '克隆模板失败')
+    }
+  }
+
+  const handleDownloadTemplate = async (name: string) => {
+    try {
+      const res = await api.get(`/api/admin/rule-templates/${encodeURIComponent(name)}`)
+      const content = res.data?.content ?? ''
+      const blob = new Blob([content], { type: 'text/plain;charset=utf-8' })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = name
+      document.body.appendChild(a)
+      a.click()
+      document.body.removeChild(a)
+      URL.revokeObjectURL(url)
+      toast.success(`已导出 ${name}`)
+    } catch (err: any) {
+      toast.error(err?.response?.data?.error || '导出模板失败')
+    }
+  }
+
+  const handleOpenHistory = async (name: string) => {
+    setHistoryTarget(name)
+    const snaps = listTemplateSnapshots(name)
+    setSelectedSnapId(snaps[0]?.id ?? null)
+    setHistoryLoading(true)
+    try {
+      const res = await api.get(`/api/admin/rule-templates/${encodeURIComponent(name)}`)
+      setHistoryLiveContent(res.data?.content ?? '')
+    } catch {
+      setHistoryLiveContent('')
+    } finally {
+      setHistoryLoading(false)
+    }
+  }
+
+  const handleBatchSyncSources = async () => {
+    const entries = Object.entries(templateSources).filter(([n, u]) => templates.includes(n) && !!u)
+    if (!entries.length) return
+    setBatchSyncing(true)
+    let changed = 0
+    let failed = 0
+    for (const [name, url] of entries) {
+      try {
+        await backupBeforeWrite(name, '批量远程同步前快照')
+        const res = await api.post('/api/admin/rule-templates/update-from-source', { name, url })
+        if (res.data?.changed) changed += 1
+      } catch {
+        failed += 1
+      }
+    }
+    setBatchSyncing(false)
+    queryClient.invalidateQueries({ queryKey: ['rule-templates'] })
+    if (failed) {
+      toast.warning(`批量同步完成：${changed} 个更新，${failed} 个失败`)
+    } else {
+      toast.success(`批量同步完成：共 ${entries.length} 个源，${changed} 个有更新`)
+    }
+  }
 
   // Delete template mutation
   const deleteMutation = useMutation({
@@ -736,6 +871,134 @@ function TemplatesV3Page() {
     [listPreviewTemplateContent]
   )
 
+  const linkedSourceCount = useMemo(
+    () => Object.entries(templateSources).filter(([n, u]) => templates.includes(n) && !!u).length,
+    [templateSources, templates]
+  )
+
+  const snapCounts = useMemo(() => {
+    const map: Record<string, number> = {}
+    for (const n of templates) {
+      map[n] = listTemplateSnapshots(n).length
+    }
+    return map
+  }, [templates, snapVersion])
+
+  const previewDiagnostics = useMemo(() => {
+    if (!listPreviewContent || !listPreviewTemplateName) return null
+    const fmt = detectFormat(listPreviewTemplateName)
+    if (fmt === 'singbox') {
+      try {
+        const parsed = JSON.parse(listPreviewContent)
+        return {
+          valid: true,
+          errors: 0,
+          warnings: 0,
+          issues: [] as ValidationIssue[],
+          groups: Array.isArray(parsed?.outbounds) ? parsed.outbounds.length : 0,
+          proxies: 0,
+          rules: Array.isArray(parsed?.route?.rules) ? parsed.route.rules.length : 0,
+          kind: 'json' as const,
+        }
+      } catch (e: any) {
+        return {
+          valid: false,
+          errors: 1,
+          warnings: 0,
+          issues: [{ level: 'error' as const, message: `JSON 语法错误：${e?.message || '解析失败'}` }],
+          groups: 0,
+          proxies: 0,
+          rules: 0,
+          kind: 'json' as const,
+        }
+      }
+    }
+    if (fmt !== 'clash') return null
+    try {
+      const parsed: any = yaml.load(listPreviewContent)
+      if (!parsed || typeof parsed !== 'object') {
+        return {
+          valid: false,
+          errors: 1,
+          warnings: 0,
+          issues: [{ level: 'error' as const, message: 'YAML 根节点不是有效对象' }],
+          groups: 0,
+          proxies: 0,
+          rules: 0,
+          kind: 'yaml' as const,
+        }
+      }
+      const res = validateClashConfig(parsed)
+      const errors = res.issues.filter((i) => i.level === 'error').length
+      const warnings = res.issues.filter((i) => i.level === 'warning').length
+      return {
+        valid: res.valid,
+        errors,
+        warnings,
+        issues: res.issues,
+        groups: Array.isArray(parsed['proxy-groups']) ? parsed['proxy-groups'].length : 0,
+        proxies: Array.isArray(parsed.proxies) ? parsed.proxies.length : 0,
+        rules: Array.isArray(parsed.rules) ? parsed.rules.length : 0,
+        kind: 'yaml' as const,
+      }
+    } catch (e: any) {
+      return {
+        valid: false,
+        errors: 1,
+        warnings: 0,
+        issues: [{ level: 'error' as const, message: `YAML 语法错误：${e?.message || '解析失败'}` }],
+        groups: 0,
+        proxies: 0,
+        rules: 0,
+        kind: 'yaml' as const,
+      }
+    }
+  }, [listPreviewContent, listPreviewTemplateName])
+
+  const previewMatchStats = useMemo(() => {
+    const q = previewSearch.trim().toLowerCase()
+    if (!q) return { tpl: 0, final: 0 }
+    const countMatches = (text: string) =>
+      text.split('\n').reduce((acc, line) => acc + (line.toLowerCase().includes(q) ? 1 : 0), 0)
+    return {
+      tpl: countMatches(formattedTemplateSource),
+      final: countMatches(listPreviewContent),
+    }
+  }, [previewSearch, formattedTemplateSource, listPreviewContent])
+
+  const renderCodeLines = useCallback(
+    (text: string) => {
+      const q = previewSearch.trim().toLowerCase()
+      const lines = text.split('\n')
+      if (!q) return text
+      const matched = lines
+        .map((line, idx) => ({ line, num: idx + 1, hit: line.toLowerCase().includes(q) }))
+        .filter((item) => (!previewOnlyMatch ? true : item.hit))
+      if (matched.length === 0) {
+        return <span className="text-muted-foreground">未命中关键字「{previewSearch}」</span>
+      }
+      return matched.map(({ line, num, hit }) => (
+        <span key={num} className={hit ? cn('block', s.matchLine) : 'block'}>
+          {previewOnlyMatch ? `${String(num).padStart(4, ' ')} | ${line}` : line}
+        </span>
+      ))
+    },
+    [previewSearch, previewOnlyMatch]
+  )
+
+  const activeHistorySnaps = useMemo<TemplateSnapshot[]>(
+    () => (historyTarget ? listTemplateSnapshots(historyTarget) : []),
+    [historyTarget, snapVersion]
+  )
+  const selectedSnap = useMemo(
+    () => activeHistorySnaps.find((x) => x.id === selectedSnapId) ?? activeHistorySnaps[0] ?? null,
+    [activeHistorySnaps, selectedSnapId]
+  )
+  const selectedDiff = useMemo(() => {
+    if (!selectedSnap) return null
+    return computeLineDiff(selectedSnap.content, historyLiveContent)
+  }, [selectedSnap, historyLiveContent])
+
   return (
     <div className="min-h-svh bg-background">
       <main className="mx-auto w-full max-w-7xl px-4 py-8 sm:px-6 pt-24">
@@ -806,6 +1069,26 @@ function TemplatesV3Page() {
                         <>
                           <Star className={cn('h-3.5 w-3.5', s.slotStar)} />
                           <span>{activeName}</span>
+                          <span
+                            role="button"
+                            tabIndex={0}
+                            className={s.slotClear}
+                            title={`清除 ${meta.short} 个人默认模板`}
+                            aria-label={`清除 ${meta.short} 个人默认模板`}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              clearDefaultMutation.mutate(fmt)
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault()
+                                e.stopPropagation()
+                                clearDefaultMutation.mutate(fmt)
+                              }
+                            }}
+                          >
+                            <X className="h-3 w-3" />
+                          </span>
                         </>
                       ) : (
                         <span>未指定默认</span>
@@ -848,15 +1131,29 @@ function TemplatesV3Page() {
                 })}
               </div>
 
-              <div className={s.searchWrap}>
-                <Search className={cn('h-3.5 w-3.5', s.searchIcon)} />
-                <Input
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="搜索模板文件名…"
-                  className={s.searchInput}
-                  aria-label="搜索模板文件名"
-                />
+              <div className={s.toolbarRight}>
+                {linkedSourceCount > 0 && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={batchSyncing}
+                    onClick={handleBatchSyncSources}
+                    title={`批量拉取更新 ${linkedSourceCount} 个已绑定远程链接的模板`}
+                  >
+                    <RefreshCw className={cn('h-3.5 w-3.5', batchSyncing && 'animate-spin')} />
+                    {batchSyncing ? '同步中…' : `全部同步源 (${linkedSourceCount})`}
+                  </Button>
+                )}
+                <div className={s.searchWrap}>
+                  <Search className={cn('h-3.5 w-3.5', s.searchIcon)} />
+                  <Input
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="搜索模板文件名…"
+                    className={s.searchInput}
+                    aria-label="搜索模板文件名"
+                  />
+                </div>
               </div>
             </div>
 
@@ -1010,6 +1307,53 @@ function TemplatesV3Page() {
                         >
                           <Star className={cn('h-3.5 w-3.5', isDefault && 'fill-current')} />
                           {isDefault ? '已默认' : '设默认'}
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-8 w-8"
+                          onClick={() => {
+                            setRenamingTemplate(name)
+                            setNewTemplateName(name)
+                            setIsRenameDialogOpen(true)
+                          }}
+                          title="重命名模板"
+                          aria-label={`重命名 ${name}`}
+                        >
+                          <FilePenLine className="h-4 w-4" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-8 w-8"
+                          onClick={() => handleCloneTemplate(name)}
+                          title="克隆副本（灰度修改用）"
+                          aria-label={`克隆 ${name}`}
+                        >
+                          <CopyPlus className="h-4 w-4" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-8 w-8"
+                          onClick={() => handleDownloadTemplate(name)}
+                          title="导出下载源文件"
+                          aria-label={`导出 ${name}`}
+                        >
+                          <Download className="h-4 w-4" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="h-8 px-2"
+                          onClick={() => handleOpenHistory(name)}
+                          title="查看本地版本快照与差异回滚"
+                          aria-label={`历史快照 ${name}`}
+                        >
+                          <History className="h-4 w-4" />
+                          {snapCounts[name] > 0 && (
+                            <span className={s.snapBadge}>{snapCounts[name]}</span>
+                          )}
                         </Button>
                         <Button
                           variant="ghost"
@@ -1194,14 +1538,24 @@ function TemplatesV3Page() {
       <TemplateSourceUpdateDialog
         name={sourceUpdating}
         sourceUrl={sourceUpdating ? templateSources[sourceUpdating] : ''}
+        onBeforeOverwrite={(tplName) => backupBeforeWrite(tplName, '从链接覆盖前快照')}
         onClose={() => setSourceUpdating(null)}
       />
 
       {/* List Preview Dialog */}
-      <Dialog open={listPreviewOpen} onOpenChange={setListPreviewOpen}>
+      <Dialog
+        open={listPreviewOpen}
+        onOpenChange={(open) => {
+          setListPreviewOpen(open)
+          if (!open) {
+            setPreviewSearch('')
+            setPreviewOnlyMatch(false)
+          }
+        }}
+      >
         <DialogContent className={cn(
-          "h-[85vh] flex flex-col",
-          isMobile ? "!w-[95vw] !max-w-[95vw] p-4" : "!w-[90vw] !max-w-[90vw]"
+          "h-[88vh] flex flex-col",
+          isMobile ? "!w-[95vw] !max-w-[95vw] p-4" : "!w-[92vw] !max-w-[92vw]"
         )} showCloseButton={false}>
           <DialogHeader className="flex-shrink-0 pb-2 border-b border-border">
             <div className="flex items-center justify-between gap-3">
@@ -1211,7 +1565,7 @@ function TemplatesV3Page() {
                   {listPreviewTemplateName}
                 </DialogTitle>
                 <DialogDescription className="hidden sm:block mt-1">
-                  左侧为模板源文件，右侧为注入当前节点后的最终订阅配置
+                  左侧为模板源文件，右侧为注入当前节点后的最终订阅配置（支持实时语法校验与规则检索）
                 </DialogDescription>
               </div>
               <Button variant="outline" onClick={() => setListPreviewOpen(false)} size="sm">
@@ -1219,6 +1573,91 @@ function TemplatesV3Page() {
               </Button>
             </div>
           </DialogHeader>
+
+          {!listPreviewLoading && (
+            <div className="flex-shrink-0 space-y-2">
+              <div className={s.diagBar}>
+                <div className={s.diagLeft}>
+                  {previewDiagnostics && (
+                    <>
+                      <span
+                        className={s.diagStatus}
+                        data-tone={
+                          previewDiagnostics.errors > 0
+                            ? 'danger'
+                            : previewDiagnostics.warnings > 0
+                              ? 'warn'
+                              : 'ok'
+                        }
+                      >
+                        {previewDiagnostics.errors > 0 ? (
+                          <AlertTriangle className="h-3.5 w-3.5" />
+                        ) : (
+                          <ShieldCheck className="h-3.5 w-3.5" />
+                        )}
+                        {previewDiagnostics.errors > 0
+                          ? `发现 ${previewDiagnostics.errors} 项错误`
+                          : previewDiagnostics.warnings > 0
+                            ? `通过（${previewDiagnostics.warnings} 项提示）`
+                            : '配置校验通过'}
+                      </span>
+                      <span className={s.diagMetric}>
+                        代理组 <strong>{previewDiagnostics.groups}</strong>
+                      </span>
+                      {previewDiagnostics.kind === 'yaml' && (
+                        <span className={s.diagMetric}>
+                          节点 <strong>{previewDiagnostics.proxies}</strong>
+                        </span>
+                      )}
+                      <span className={s.diagMetric}>
+                        规则 <strong>{previewDiagnostics.rules}</strong>
+                      </span>
+                    </>
+                  )}
+                </div>
+                <div className={s.diagSearch}>
+                  <div className={s.searchWrap} style={{ width: '230px' }}>
+                    <Search className={cn('h-3.5 w-3.5', s.searchIcon)} />
+                    <Input
+                      value={previewSearch}
+                      onChange={(e) => setPreviewSearch(e.target.value)}
+                      placeholder="搜规则/域名/节点，如 OpenAI…"
+                      className={s.searchInput}
+                    />
+                  </div>
+                  {previewSearch.trim() && (
+                    <>
+                      <span className={s.diagMetric}>
+                        命中 <strong>{previewMatchStats.tpl}</strong> / <strong>{previewMatchStats.final}</strong> 行
+                      </span>
+                      <Button
+                        variant={previewOnlyMatch ? 'default' : 'outline'}
+                        size="sm"
+                        className="h-8 text-xs"
+                        onClick={() => setPreviewOnlyMatch((v) => !v)}
+                      >
+                        {previewOnlyMatch ? '显示全部行' : '仅看匹配行'}
+                      </Button>
+                    </>
+                  )}
+                </div>
+              </div>
+              {previewDiagnostics && previewDiagnostics.issues.length > 0 && (
+                <div className={s.issueList}>
+                  {previewDiagnostics.issues.slice(0, 8).map((issue, idx) => (
+                    <div key={idx} className={s.issueRow} data-level={issue.level}>
+                      <span>[{issue.level.toUpperCase()}]</span>
+                      <span>
+                        {issue.location ? `${issue.location}: ` : ''}
+                        {issue.message}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           <div className={cn("flex-1 min-h-0 overflow-hidden flex gap-4", isMobile ? "flex-col" : "flex-row")}>
             {listPreviewLoading ? (
               <div className="flex items-center justify-center w-full h-full">
@@ -1250,7 +1689,7 @@ function TemplatesV3Page() {
                     </div>
                   </div>
                   <div className={s.codeScroll}>
-                    <pre className={s.codePre}>{formattedTemplateSource}</pre>
+                    <pre className={s.codePre}>{renderCodeLines(formattedTemplateSource)}</pre>
                   </div>
                 </div>
                 {/* Right: Final Subscription Config */}
@@ -1277,12 +1716,148 @@ function TemplatesV3Page() {
                     </div>
                   </div>
                   <div className={s.codeScroll}>
-                    <pre className={s.codePre}>{listPreviewContent}</pre>
+                    <pre className={s.codePre}>{renderCodeLines(listPreviewContent)}</pre>
                   </div>
                 </div>
               </>
             )}
           </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Snapshot History & Diff Rollback Dialog */}
+      <Dialog open={!!historyTarget} onOpenChange={(open) => !open && setHistoryTarget(null)}>
+        <DialogContent className={cn(
+          "h-[82vh] flex flex-col",
+          isMobile ? "!w-[95vw] !max-w-[95vw] p-4" : "!w-[86vw] !max-w-[86vw]"
+        )} showCloseButton={false}>
+          <DialogHeader className="flex-shrink-0 pb-2 border-b border-border">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <DialogTitle className="flex items-center gap-2 font-mono text-base">
+                  <History className="h-4 w-4 text-primary shrink-0" />
+                  历史快照 · {historyTarget}
+                </DialogTitle>
+                <DialogDescription className="mt-1">
+                  每次编辑保存或远程覆盖前自动记录本地版本快照（最多 10 份），支持 Diff 差异对比与一键回滚。
+                </DialogDescription>
+              </div>
+              <div className="flex items-center gap-2">
+                {historyTarget && historyLiveContent && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      saveTemplateSnapshot(historyTarget, historyLiveContent, '手动备份快照')
+                      setSnapVersion((v) => v + 1)
+                      toast.success('已创建手动快照')
+                    }}
+                  >
+                    立即拍一张快照
+                  </Button>
+                )}
+                <Button variant="outline" size="sm" onClick={() => setHistoryTarget(null)}>
+                  关闭
+                </Button>
+              </div>
+            </div>
+          </DialogHeader>
+
+          {historyLoading ? (
+            <div className="flex-1 flex items-center justify-center text-sm text-muted-foreground">
+              正在读取当前模板内容…
+            </div>
+          ) : activeHistorySnaps.length === 0 ? (
+            <div className={s.emptyState}>
+              <span className={s.emptyIcon}>
+                <History className="h-5 w-5" />
+              </span>
+              <strong>暂无历史快照</strong>
+              <p>每次保存或远程覆盖前会自动留存快照，你也可以点击右上角「立即拍一张快照」手动留档。</p>
+            </div>
+          ) : (
+            <div className={s.snapLayout}>
+              <div className={s.snapList}>
+                {activeHistorySnaps.map((snap) => (
+                  <button
+                    key={snap.id}
+                    type="button"
+                    className={s.snapItem}
+                    data-active={selectedSnap?.id === snap.id}
+                    onClick={() => setSelectedSnapId(snap.id)}
+                  >
+                    <strong>{snap.note}</strong>
+                    <small>{new Date(snap.ts).toLocaleString('zh-CN', { hour12: false })}</small>
+                    <small>{snap.lines} 行 · {(snap.bytes / 1024).toFixed(1)} KB</small>
+                  </button>
+                ))}
+              </div>
+              {selectedSnap && selectedDiff && (
+                <div className={s.codePane}>
+                  <div className={s.codePaneHead}>
+                    <span className={s.codePaneTitle}>
+                      快照 vs 当前线上版本
+                    </span>
+                    <div className={s.codePaneMeta}>
+                      <span className={s.lineCount}>
+                        +{selectedDiff.added} / -{selectedDiff.removed} 行差异
+                      </span>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="h-7 px-2 text-xs text-destructive hover:text-destructive"
+                        onClick={() => {
+                          if (!historyTarget) return
+                          deleteTemplateSnapshot(historyTarget, selectedSnap.id)
+                          setSnapVersion((v) => v + 1)
+                          toast.success('已删除该条快照')
+                        }}
+                      >
+                        删除快照
+                      </Button>
+                      <Button
+                        size="sm"
+                        className="h-7 px-2.5 text-xs"
+                        disabled={updateMutation.isPending}
+                        onClick={() => {
+                          if (!historyTarget) return
+                          updateMutation.mutate({
+                            name: historyTarget,
+                            content: selectedSnap.content,
+                            note: '历史快照回滚',
+                          })
+                        }}
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        回滚到此版本
+                      </Button>
+                    </div>
+                  </div>
+                  <div className={s.codeScroll}>
+                    <pre className={s.codePre}>
+                      {selectedDiff.added === 0 && selectedDiff.removed === 0
+                        ? '该快照内容与当前线上模板完全一致。'
+                        : selectedDiff.lines.map((line, idx) => (
+                            <span
+                              key={idx}
+                              className={
+                                line.type === 'add'
+                                  ? s.diffLineAdd
+                                  : line.type === 'del'
+                                    ? s.diffLineDel
+                                    : s.diffLineSame
+                              }
+                            >
+                              {line.type === 'add' ? '+ ' : line.type === 'del' ? '- ' : '  '}
+                              {line.text}
+                            </span>
+                          ))}
+                    </pre>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </DialogContent>
       </Dialog>
 
