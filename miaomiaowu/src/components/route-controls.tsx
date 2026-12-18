@@ -5,6 +5,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Activity, Gauge, RotateCcw, Waypoints } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
+import { SR_TARGET_IP } from "@/lib/smartrealm-config";
 import { Button } from "./ui/button";
 import {
   Dialog,
@@ -127,24 +128,27 @@ export function RouteControls({ d }: { d: Device }) {
             </button>
           )}
         </div>
-        {feedback}
+        <div className="flex flex-wrap items-center gap-3">
+          {feedback}
+          {d.tested && (
+            <button
+              type="button"
+              className="font-mono text-xs text-muted-foreground underline decoration-border underline-offset-4 transition-colors hover:text-foreground"
+              onClick={() => setOpen(true)}
+            >
+              上次测速 {new Date(d.tested * 1000).toLocaleTimeString("zh-CN", { hour12: false })} ·{" "}
+              {nodes.filter((n) => d.values?.[n]).length}/{nodes.length} 可达
+            </button>
+          )}
+        </div>
       </div>
-      {d.tested && (
-        <button
-          className="mx-[3%] mb-3 text-xs text-muted-foreground underline underline-offset-4"
-          onClick={() => setOpen(true)}
-        >
-          查看测速结果 · {new Date(d.tested * 1000).toLocaleTimeString()} ·{" "}
-          {nodes.filter((n) => d.values?.[n]).length}/{nodes.length} 可达
-        </button>
-      )}
       <RouteRanking d={d} />
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="sm:max-w-xl">
           <DialogHeader>
             <DialogTitle>选择中转节点</DialogTitle>
             <DialogDescription>
-              仅此 Mac · 出口固定 192.0.2.10。手动选择后可恢复自动择优。
+              仅此 Mac · 出口固定 {SR_TARGET_IP}。手动选择后可恢复自动择优。
             </DialogDescription>
           </DialogHeader>
           <div className="flex flex-wrap items-center justify-between gap-2">

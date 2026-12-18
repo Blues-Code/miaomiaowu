@@ -11,8 +11,7 @@ import {
   SlidersHorizontal,
   History,
   LayoutDashboard,
-  Building2,
-  UserRound,
+  Wallet,
   ChartNoAxesColumn,
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
@@ -27,6 +26,7 @@ import {
   CircleAlert,
 } from "lucide-react";
 import { api } from "@/lib/api";
+import { SR_TARGET_IP } from "@/lib/smartrealm-config";
 import { Trends, type Status } from "./monitor";
 import { RouteControls, type Device } from "./route-controls";
 import s from "./operations.module.css";
@@ -81,7 +81,7 @@ type Live = Status & {
   vendors?: Vendor[];
 };
 type Row = { id: number; name: string; total: number };
-const target = "192.0.2.10",
+const target = SR_TARGET_IP,
   gb = 2 ** 30;
 const time = (t: number) =>
   new Date(t * 1000).toLocaleString("zh-CN", {
@@ -292,7 +292,7 @@ function Schedule({ d }: { d: Pilot }) {
           />
           <RouteControls d={d} />
         </section>
-        <Timeline events={a.events.slice(0, 6)} />
+        <Timeline events={a.events} />
       </div>
       <aside className={s.side}>
         <section className={s.panel}>
@@ -842,26 +842,20 @@ function alerts(live: Live, rows: Row[], user: string) {
 const icons = [
   LayoutDashboard,
   Route,
-  Activity,
   ShieldCheck,
-  Building2,
-  UserRound,
+  Wallet,
   Bell,
-  History,
 ];
 const pages = [
   "总览",
   "智能调度",
-  "业务质量",
-  "出口安全",
-  "供应商",
-  "个人中心",
+  "链路与安全",
+  "用量与成本",
   "告警中心",
-  "决策时间轴",
 ];
 function icon(n: number) {
   const Icon = icons[n];
-  return <Icon size={16} />;
+  return <Icon size={15} />;
 }
 export function Operations({
   live,
@@ -882,7 +876,7 @@ export function Operations({
     .filter((d): d is Pilot => !!(d as Pilot).dispatch);
   const d = pilots.find((x) => x.device === device) ?? pilots[0],
     issues = alerts(live, rows, username);
-  const allowed = live.host ? pages.map((_, i) => i) : [0, 5, 6],
+  const allowed = live.host ? [0, 1, 2, 3, 4] : [0, 3, 4],
     i = allowed.includes(page) ? page : 0;
   return (
     <>
@@ -894,26 +888,29 @@ export function Operations({
             onClick={() => set(n)}
           >
             {icon(n)}
-            {pages[n]}
-            {n === 6 && !!issues.length && " · " + issues.length}
+            <span>{pages[n]}</span>
+            {n === 4 && !!issues.length && (
+              <em className={s.badge}>{issues.length}</em>
+            )}
           </button>
         ))}
       </nav>
       {i === 0 ? (
         <>
           {!!issues.length && !d?.dispatch.prefs.quiet && (
-            <button className={s.notice} onClick={() => set(6)}>
-              <Bell size={16} />
-              {issues[0]} · 查看全部 ({issues.length})
+            <button className={s.notice} onClick={() => set(4)}>
+              <Bell size={15} />
+              <span>{issues[0]}</span>
+              <b>查看全部 ({issues.length})</b>
             </button>
           )}
           {children}
         </>
       ) : (
         <div className={s.body} data-page={i}>
-          {[1, 2, 3, 7].includes(i) && pilots.length > 0 && (
+          {[1, 2].includes(i) && pilots.length > 0 && (
             <div className={s.identity}>
-              <Laptop size={18} />
+              <Laptop size={16} />
               {pilots.length === 1 ? (
                 <strong>{d.displayName}</strong>
               ) : (
@@ -933,26 +930,45 @@ export function Operations({
               <span>最近上报 {time(d.received)}</span>
             </div>
           )}
-          {[1, 2, 7].includes(i) && !d && (
+          {i === 1 && !d && (
             <section className={s.panel}>
               等待已授权的设备上报，未接入的客户端不会参与控制。
             </section>
           )}
           {i === 1 && d && <Schedule d={d} key={d.device} />}
-          {i === 2 && d && <Business d={d} />}
-          {i === 3 && <Security live={live} d={d} />}
-          {i === 4 &&
-            (live.vendors?.length ? (
-              live.vendors.map((v) => (
-                <Supplier key={v.name} live={live} v={v} />
-              ))
-            ) : (
-              <section className={s.panel}>
-                暂无供应商数据，请刷新重试。
-              </section>
-            ))}
-          {i === 5 && <Personal live={live} rows={rows} user={username} />}
-          {i === 6 && (
+          {i === 2 && (
+            <>
+              {d ? (
+                <Business d={d} />
+              ) : (
+                <section className={s.panel}>
+                  等待已授权的设备上报，未接入的客户端不会参与业务探测。
+                </section>
+              )}
+              <Security live={live} d={d} />
+            </>
+          )}
+          {i === 3 && (
+            <>
+              <div className={s.splitGrid}>
+                <Personal live={live} rows={rows} user={username} />
+              </div>
+              {live.host && (
+                <div className={s.vendorGrid}>
+                  {live.vendors?.length ? (
+                    live.vendors.map((v) => (
+                      <Supplier key={v.name} live={live} v={v} />
+                    ))
+                  ) : (
+                    <section className={s.panel}>
+                      暂无供应商数据，请刷新重试。
+                    </section>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+          {i === 4 && (
             <>
               <section className={s.panel}>
                 <h2>
@@ -962,13 +978,13 @@ export function Operations({
                 {issues.length ? (
                   issues.map((t) => (
                     <div key={t} className={s.line}>
-                      <CircleAlert className={s.warn} size={18} />
+                      <CircleAlert className={s.warn} size={17} />
                       {t}
                     </div>
                   ))
                 ) : (
                   <div className={s.line}>
-                    <CircleCheck size={18} className={s.good} />
+                    <CircleCheck size={17} className={s.good} />
                     当前采集数据未触发告警
                   </div>
                 )}
@@ -992,7 +1008,6 @@ export function Operations({
               )}
             </>
           )}
-          {i === 7 && d && <Timeline events={d.dispatch.events} />}
         </div>
       )}
     </>

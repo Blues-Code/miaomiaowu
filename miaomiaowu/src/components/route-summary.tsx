@@ -3,6 +3,7 @@ import { ChevronDown, Network, ShieldCheck, ShieldAlert } from "lucide-react";
 import type { Device } from "./route-controls";
 import type { Status } from "./monitor";
 import s from "./route-view.module.css";
+import { SR_TARGET_IP } from "@/lib/smartrealm-config";
 
 function pretty(name: string) {
   return name.replace(/^(WgetCloud|JMS)-/, "$1 · ");
@@ -19,7 +20,7 @@ export function DeviceSummary({ d, stale }: { d: Device; stale: boolean }) {
     score != null && next
       ? Math.abs(score - next[1].combined!).toFixed(2)
       : null;
-  const exit = d.ip === "192.0.2.10";
+  const exit = d.ip === SR_TARGET_IP;
   const mode =
     d.strategy === "scored"
       ? "评分择优"
@@ -121,7 +122,7 @@ export function fleetRows(devices: Device[], now: number) {
   let voters = 0;
   for (const device of fresh) {
     group(device.node).users++;
-    if (device.ip !== "192.0.2.10") continue;
+    if (device.ip !== SR_TARGET_IP) continue;
     let participated = false;
     for (const [name, v] of Object.entries(device.scores ?? {})) {
       if (v.reason || v.combined == null || now - v.last > 180) continue;

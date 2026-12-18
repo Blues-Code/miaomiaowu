@@ -22,6 +22,7 @@ import {
   Clock3,
 } from "lucide-react";
 import s from "./monitor.module.css";
+import { SR_TARGET_IP } from "@/lib/smartrealm-config";
 type Client = {
   receipts?: { node: string; last: number; minutes: number }[];
   devices?: Device[];
@@ -75,11 +76,12 @@ function bytes(x: number) {
 const speed = (x: number) => bytes(x) + "/s";
 const active = (v: Client, t: number) => v.last > 0 && t - v.last <= 60;
 const tip = {
-  color: "var(--foreground)",
-  background: "var(--background)",
+  color: "var(--popover-foreground)",
+  background: "var(--popover)",
   border: "1px solid var(--border)",
-  borderRadius: 12,
-  fontSize: 13,
+  borderRadius: 10,
+  fontSize: 12,
+  boxShadow: "var(--sr-shadow-md)",
 };
 export function LiveRate({ client, time }: { client?: Client; time: number }) {
   if (!client) return null;
@@ -175,8 +177,8 @@ export function Overview({
   const stale = !n || time - n.time > 420;
   const alerts: string[] = [];
   if (stale) alerts.push("线路与出口数据待更新");
-  else if (n?.ip !== "192.0.2.10")
-    alerts.push(n?.ip ? "出口偏离 192.0.2.10" : "出口检测失败");
+  else if (n?.ip !== SR_TARGET_IP)
+    alerts.push(n?.ip ? "出口偏离 " + SR_TARGET_IP : "出口检测失败");
   if (h) {
     for (const [name, ok] of Object.entries(h.services))
       if (!ok) alerts.push(name + " 异常");
@@ -219,7 +221,7 @@ export function Overview({
                   margin={{ left: 2, right: 2, top: 8, bottom: 0 }}
                 >
                   <defs>
-                    {["#a89afe", "#35dfc1"].map((c, i) => (
+                    {["#3b82f6", "#14b8a6"].map((c, i) => (
                       <linearGradient
                         key={i}
                         id={"net" + i}
@@ -228,15 +230,15 @@ export function Overview({
                         x2="0"
                         y2="1"
                       >
-                        <stop offset="0%" stopColor={c} stopOpacity={0.42} />
+                        <stop offset="0%" stopColor={c} stopOpacity={0.28} />
                         <stop offset="100%" stopColor={c} stopOpacity={0.01} />
                       </linearGradient>
                     ))}
                   </defs>
                   <CartesianGrid
                     vertical={false}
-                    stroke="#ffffff1a"
-                    strokeDasharray="4 4"
+                    stroke="var(--border)"
+                    strokeDasharray="3 3"
                   />
                   <XAxis dataKey="t" hide />
                   <Tooltip
@@ -247,10 +249,10 @@ export function Overview({
                     <Area
                       key={k}
                       dataKey={k}
-                      type="linear"
+                      type="monotone"
                       name={i ? "接收" : "发送"}
                       isAnimationActive={false}
-                      stroke={i ? "#35dfc1" : "#a89afe"}
+                      stroke={i ? "#14b8a6" : "#3b82f6"}
                       strokeWidth={2}
                       fill={"url(#net" + i + ")"}
                     />
@@ -306,8 +308,8 @@ export function Overview({
                         width: p + "%",
                         background:
                           p >= 90
-                            ? "#f07561"
-                            : ["#6788fb", "#1ebcaa", "#ac8af2"][i],
+                            ? "var(--sr-danger)"
+                            : ["#2563eb", "#0d9488", "#6366f1"][i],
                       }}
                     />
                   </div>
@@ -475,18 +477,18 @@ export function Trends({
             <Bar
               dataKey="up"
               name="上传"
-              fill="#9986f4"
+              fill="#3b82f6"
               stackId="a"
-              maxBarSize={36}
+              maxBarSize={32}
               isAnimationActive={false}
             />
             <Bar
               dataKey="down"
               name="下载"
-              fill="#24bfa9"
+              fill="#14b8a6"
               stackId="a"
               radius={[4, 4, 0, 0]}
-              maxBarSize={36}
+              maxBarSize={32}
               isAnimationActive={false}
             />
           </BarChart>

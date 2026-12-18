@@ -65,10 +65,10 @@ export function Topbar() {
     const logoTextWidth = 116 // "SmartRealm" 文字宽度
     const baseReservedSpace = 340 // 不含logo文字的预留空间
 
-    // 每个带文字按钮约115px（4字+图标+padding），纯图标按钮约44px，gap约12px
-    const fullButtonWidth = 115
-    const iconButtonWidth = 44
-    const gap = 12
+    // 每个带文字按钮约104px（4字+图标+padding），纯图标按钮约38px，gap约6px
+    const fullButtonWidth = 104
+    const iconButtonWidth = 38
+    const gap = 6
 
     // 计算全部显示文字需要的宽度
     const fullWidth = totalLinks * (fullButtonWidth + gap) - gap
@@ -119,36 +119,32 @@ export function Topbar() {
   }, [calculateIconOnlyCount])
 
   return (
-    <header className='bg-background/80 supports-[backdrop-filter]:bg-background/60 fixed top-0 right-0 left-0 z-50 border-b border-[color:rgba(241,140,110,0.22)] backdrop-blur'>
-      <div className='flex h-16 items-center justify-between overflow-hidden px-4 sm:px-6'>
-        <div className='flex min-w-0 items-center gap-4 sm:gap-6'>
+    <header className='bg-background/85 supports-[backdrop-filter]:bg-background/72 border-border fixed top-0 right-0 left-0 z-50 border-b backdrop-blur-md'>
+      <div className='mx-auto flex h-15 max-w-[1480px] items-center justify-between overflow-hidden px-4 sm:px-6'>
+        <div className='flex min-w-0 items-center gap-3 sm:gap-5'>
           <Link
             to='/'
-            className='hover:text-primary flex shrink-0 items-center gap-3 text-lg font-semibold tracking-tight transition outline-none focus:outline-none'
+            className='hover:opacity-90 flex shrink-0 items-center gap-2.5 text-base font-semibold tracking-tight transition outline-none focus:outline-none'
           >
             <img
               src={`${import.meta.env.BASE_URL}assets/smartrealm.svg`}
               alt='SmartRealm Logo'
-              className='size-9 shrink-0'
+              className='size-8 shrink-0 rounded-lg shadow-xs'
             />
             {!hideLogoText && (
-              <span className='text-foreground hidden text-lg whitespace-nowrap md:inline'>
+              <span className='text-foreground hidden text-[16px] font-semibold tracking-tight whitespace-nowrap md:inline'>
                 SmartRealm
               </span>
             )}
           </Link>
 
           {/* Desktop Navigation - Base links + Admin links */}
-          {/* data-glass-nav:液态玻璃「流动滑块」指示器的容器锚点(见 lib/glass-indicator.ts),
-              滑块对第一层子项(data-nav-item)做布局动画,选中项由 TanStack Link 自动打的
-              data-status="active" 标出。非 glass 主题下这些属性完全无副作用。 */}
           <nav
             ref={navRef}
             data-glass-nav
-            className='hidden items-center gap-2 md:flex md:gap-3'
+            className='hidden items-center gap-1 md:flex'
           >
             {allNavLinks.map(({ title, to, icon: Icon }, index) => {
-              // 从后往前计算，index >= totalLinks - iconOnlyCount 的按钮只显示图标
               const showIconOnly = index >= totalLinks - iconOnlyCount
 
               return (
@@ -158,20 +154,20 @@ export function Topbar() {
                   data-nav-item
                   aria-label={title}
                   title={title}
-                  className={`pixel-button bg-background/75 text-foreground hover:bg-accent/35 hover:text-accent-foreground dark:bg-input/30 dark:hover:bg-accent/45 dark:hover:text-accent-foreground inline-flex h-9 items-center gap-2 border-[color:rgba(137,110,96,0.45)] py-2 text-sm font-semibold tracking-widest whitespace-nowrap uppercase transition-all dark:border-[color:rgba(255,255,255,0.18)] ${
+                  className={`text-muted-foreground hover:bg-muted/80 hover:text-foreground inline-flex h-8.5 items-center gap-1.5 rounded-lg border border-transparent text-[13px] font-medium whitespace-nowrap transition-colors ${
                     showIconOnly
-                      ? 'w-9 justify-center px-2'
-                      : 'justify-start px-3'
+                      ? 'w-8.5 justify-center px-0'
+                      : 'justify-start px-2.5'
                   }`}
                   activeProps={{
                     className:
-                      'bg-primary/20 text-primary border-[color:rgba(217,119,87,0.55)] dark:bg-primary/20 dark:border-[color:rgba(217,119,87,0.55)]',
+                      'bg-primary/10 text-primary border-primary/20 font-semibold hover:bg-primary/14 hover:text-primary',
                   }}
                 >
                   <NavIcon
                     icon={Icon}
                     to={to}
-                    className='size-[18px] shrink-0'
+                    className='size-[16px] shrink-0'
                   />
                   {!showIconOnly && <span>{title}</span>}
                 </Link>
@@ -180,19 +176,19 @@ export function Topbar() {
           </nav>
 
           {/* Mobile Base Navigation - Only show on mobile */}
-          <nav className='flex items-center gap-2 md:hidden'>
+          <nav className='flex items-center gap-1.5 md:hidden'>
             {mobileBaseLinks.map(({ title, to, icon: Icon }) => (
               <Link
                 key={to}
                 to={to}
                 aria-label={title}
-                className='pixel-button bg-background/75 text-foreground hover:bg-accent/35 hover:text-accent-foreground dark:bg-input/30 dark:hover:bg-accent/45 dark:hover:text-accent-foreground inline-flex h-9 items-center justify-center gap-2 border-[color:rgba(137,110,96,0.45)] px-2 py-2 text-sm font-semibold tracking-widest uppercase transition-all dark:border-[color:rgba(255,255,255,0.18)]'
+                className='text-muted-foreground hover:bg-muted hover:text-foreground inline-flex h-8.5 w-8.5 items-center justify-center rounded-lg border border-transparent transition-colors'
                 activeProps={{
                   className:
-                    'bg-primary/20 text-primary border-[color:rgba(217,119,87,0.55)] dark:bg-primary/20 dark:border-[color:rgba(217,119,87,0.55)]',
+                    'bg-primary/10 text-primary border-primary/20',
                 }}
               >
-                <NavIcon icon={Icon} to={to} className='size-[18px] shrink-0' />
+                <NavIcon icon={Icon} to={to} className='size-[17px] shrink-0' />
               </Link>
             ))}
           </nav>
@@ -207,24 +203,24 @@ export function Topbar() {
                 <Button
                   variant='outline'
                   size='icon'
-                  className='pixel-button bg-background/75 hover:bg-accent/35 dark:bg-input/30 dark:hover:bg-accent/45 h-9 w-9 border-[color:rgba(137,110,96,0.45)] md:hidden dark:border-[color:rgba(255,255,255,0.18)]'
+                  className='h-8.5 w-8.5 rounded-lg md:hidden'
                 >
-                  <Menu className='h-5 w-5' />
+                  <Menu className='h-4.5 w-4.5' />
                   <span className='sr-only'>打开菜单</span>
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align='start' className='pixel-border w-48'>
+              <DropdownMenuContent align='start' className='w-48 rounded-xl'>
                 {mobileAdminLinks.map(({ title, to, icon: Icon }) => (
                   <DropdownMenuItem key={to} asChild>
                     <Link
                       to={to}
-                      className='hover:bg-accent/35 focus:bg-accent/35 flex cursor-pointer items-center gap-3 px-3 py-2'
+                      className='flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm'
                       onClick={() => setMobileMenuOpen(false)}
                     >
                       <NavIcon
                         icon={Icon}
                         to={to}
-                        className='size-[18px] shrink-0'
+                        className='size-[16px] shrink-0'
                       />
                       <span>{title}</span>
                     </Link>
@@ -235,21 +231,7 @@ export function Topbar() {
           )}
         </div>
 
-        <div className='flex items-center gap-2 pl-2 sm:gap-3 sm:pl-0'>
-          {/* <a
-            href='https://t.me/miaomiaowux'
-            target='_blank'
-            rel='noopener noreferrer'
-            aria-label='Telegram 交流群组'
-            title='Telegram 交流群组'
-            className='pixel-button inline-flex items-center justify-center h-9 w-9 px-2 py-2 text-sm font-semibold bg-background/75 text-foreground border-[color:rgba(137,110,96,0.45)] hover:bg-accent/35 hover:text-accent-foreground dark:bg-input/30 dark:border-[color:rgba(255,255,255,0.18)] dark:hover:bg-accent/45 dark:hover:text-accent-foreground transition-all relative animate-pulse'
-          >
-            <Send className='size-[18px] animate-bounce' />
-            <span className='absolute -top-1 -right-1 flex h-3 w-3'>
-              <span className='animate-ping absolute inline-flex h-full w-full rounded-full bg-primary opacity-75'></span>
-              <span className='relative inline-flex rounded-full h-3 w-3 bg-primary'></span>
-            </span>
-          </a> */}
+        <div className='flex items-center gap-2 pl-2 sm:gap-2.5 sm:pl-0'>
           <ThemeSwitch />
           <UserMenu />
         </div>

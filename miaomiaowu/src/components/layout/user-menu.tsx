@@ -127,18 +127,18 @@ export function UserMenu() {
             variant='outline'
             size='sm'
             aria-label={`用户菜单: ${displayName}`}
-            className='user-menu-trigger pixel-button h-9 min-w-0 justify-center gap-2 overflow-hidden px-2 py-2 sm:min-w-[120px] sm:gap-2 sm:px-3'
+            className='user-menu-trigger h-8.5 min-w-0 justify-center gap-2 overflow-hidden rounded-lg border-border/80 bg-card/80 px-2 hover:bg-muted/70 sm:px-2.5'
           >
             <span className='sr-only'>{`用户菜单: ${displayName}`}</span>
-            <Avatar className='um-avatar size-7 border-[1.5px] border-[color:rgba(241,140,110,0.45)] shadow-[2px_2px_0_rgba(0,0,0,0.2)]'>
+            <Avatar className='um-avatar size-6 rounded-full border border-border'>
               <AvatarImage src={avatarSrc} alt={displayName} />
-              <AvatarFallback>{fallbackText || '用户'}</AvatarFallback>
+              <AvatarFallback className='text-[11px]'>{fallbackText || '用户'}</AvatarFallback>
             </Avatar>
-            <div className='hidden sm:flex sm:flex-col sm:items-center sm:leading-tight'>
-              <span className='um-name max-w-[70px] truncate text-sm font-semibold'>
+            <div className='hidden sm:flex sm:items-center sm:gap-1.5'>
+              <span className='um-name max-w-[78px] truncate text-[13px] font-medium'>
                 {displayName}
               </span>
-              <span className='um-level text-muted-foreground text-xs tracking-[0.2em] uppercase'>
+              <span className='um-level rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium tracking-wider text-muted-foreground uppercase'>
                 {levelText}
               </span>
             </div>

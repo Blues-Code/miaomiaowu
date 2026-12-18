@@ -22,6 +22,7 @@ type Metric = "speed" | "stable" | "combined";
 const ms = (n: number | null) => (n === null ? "—" : n + " ms");
 const percent = (s: Score) => ((1 - s.failed / s.count) * 100).toFixed(1) + "%";
 export function RouteRanking({ d }: { d: Device }) {
+  const [open, setOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [order, setOrder] = useState<Metric>("combined");
   const [metric, setMetric] = useState<Metric>("combined");
@@ -48,12 +49,20 @@ export function RouteRanking({ d }: { d: Device }) {
     .filter(([, x]) => !x.reason && x[metric] != null)
     .slice(0, 5);
   return (
-    <details className={s.rank}>
-      <summary className={s.disclosure}>
+    <div className={s.rank} data-open={open ? "true" : "false"}>
+      <button
+        type="button"
+        className={s.disclosure}
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
         <strong>本机 Top 5</strong>
         <span>{eligible.length} 条参评</span>
         <ChevronDown size={17} />
-      </summary>
+      </button>
+      <div className={s.rankShell} data-open={open ? "true" : "false"} aria-hidden={!open}>
+        <div className={s.rankClip}>
+          <div className={s.rankBody}>
       <div className={s.tabline}>
         <div className={s.tabs}>
           {(Object.keys(keys) as Metric[]).map((k) => (
@@ -239,6 +248,9 @@ export function RouteRanking({ d }: { d: Device }) {
           分）且当前节点已使用 10 分钟才切换，故障除外。手动选择优先。
         </p>
       </details>
-    </details>
+          </div>
+        </div>
+      </div>
+    </div>
   );
 }
