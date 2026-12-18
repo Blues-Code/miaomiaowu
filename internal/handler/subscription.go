@@ -354,8 +354,9 @@ func (h *SubscriptionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Header().Set("profile-update-interval", "24")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(rawData)
+		if !h.writeSubscription(w, r, rawData, subscribeFile.ID, username, false) {
+			return
+		}
 
 		logger.Info("📥📥📥 [SUB_FETCH] 用户获取订阅（原始输出）",
 			"user", username, "filename", filename, "bytes", len(rawData),
@@ -782,6 +783,13 @@ func (h *SubscriptionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 	stepStart = time.Now()
 	// 根据参数t的类型调用substore的转换代码
 	clientType := resolveClientType(r)
+	if r.URL.Query().Has("sr_device") && (clientType == "surge" || clientType == "surgemac") {
+		clientType = "clash-to-surge"
+	}
+	phoneSurge := r.URL.Query().Has("sr_device") && clientType == "clash-to-surge" && !fromSurgeTemplate && bytes.Contains(data, []byte(" → SmartRealm"))
+	if phoneSurge {
+		clientType = "clash"
+	} // pin the original chain before formatting
 	// 默认浏览器打开时直接输出文本, 不再下载文件
 	contentType := "text/yaml; charset=utf-8; charset=UTF-8"
 	ext := filepath.Ext(filename)
@@ -1113,8 +1121,13 @@ func (h *SubscriptionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 	if !isBrowser {
 		w.Header().Set("content-disposition", "attachment;filename*=UTF-8''"+attachmentName)
 	}
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(data)
+	if phoneSurge {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("Content-Disposition", "attachment;filename=SmartRealm.conf")
+	}
+	if !h.writeSubscription(w, r, data, subscribeFile.ID, username, phoneSurge) {
+		return
+	}
 
 	// 📥 订阅获取日志 - 方便管理员搜索和追踪
 	logger.Info("📥📥📥 [SUB_FETCH] 用户获取订阅",

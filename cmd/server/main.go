@@ -194,6 +194,8 @@ func main() {
 	// 主控自身日志查看与日志文件管理（data/logs）
 	mux.Handle("/api/admin/logs/system", auth.RequireAdmin(tokenStore, userRepo, handler.NewSystemLogHandler()))
 	mux.Handle("/api/admin/logs/files", auth.RequireAdmin(tokenStore, userRepo, handler.NewLogFilesHandler()))
+	mux.Handle("/api/admin/network-follow", auth.RequireAdmin(tokenStore, userRepo, handler.FollowAdmin(repo)))
+	mux.Handle("/api/admin/subscription-visits", auth.RequireAdmin(tokenStore, userRepo, handler.SubscriptionVisits(repo)))
 	mux.Handle("/api/admin/subscriptions", auth.RequireAdmin(tokenStore, userRepo, handler.NewSubscriptionAdminHandler(subscribeDir, repo)))
 	mux.Handle("/api/admin/subscriptions/", auth.RequireAdmin(tokenStore, userRepo, handler.NewSubscriptionAdminHandler(subscribeDir, repo)))
 	mux.Handle("/api/admin/subscribe-files", auth.RequireAdmin(tokenStore, userRepo, handler.NewSubscribeFilesHandler(repo)))

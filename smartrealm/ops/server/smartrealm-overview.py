@@ -752,7 +752,67 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+
+network_samples={}
+def network_best(fid,ip,registry):
+    eligible=[]
+    cur=now()
+    for ident,sample in list(network_samples.items()):
+        row=reports.get(ident,{})
+        if (str(registry.get(ident,{}).get("fid"))==str(fid) and sample["source"]==ip and
+            row.get("node")==sample["node"] and row.get("strategy") in ("native","scored") and
+            0<=cur-sample["stamp"]<=130 and cur-row.get("received",0)<=130 and
+            row.get("delay",0)>0):
+            eligible.append(sample)
+    if not eligible:
+        for ident,entry in registry.items():
+            if str(entry.get("fid"))!=str(fid): continue
+            src=(entry.get("sourceIp") or "").strip()
+            if src!=ip: continue
+            row=reports.get(ident,{})
+            rec=int(row.get("received") or 0)
+            node=row.get("node") or ""
+            delay=int(row.get("delay") or 0)
+            if node and delay>0 and cur-rec<=130 and row.get("strategy") in ("native","scored"):
+                eligible.append(dict(source=src,node=node,ms=delay,stamp=rec,probe=ident[:8]))
+    return min(eligible,key=lambda s:(s["ms"],-s["stamp"],s["probe"]),default={})
+
+def _start_follow_unix_server():
+    import os, socketserver, threading
+    sock_path="/run/smartrealm-follow/best.sock"
+    d=os.path.dirname(sock_path)
+    if not os.path.isdir(d):
+        return
+    try: os.unlink(sock_path)
+    except FileNotFoundError: pass
+    class UnixBestHandler(BaseHTTPRequestHandler):
+        def log_message(self,*args): pass
+        def do_POST(self):
+            if self.path!="/internal/network-best":
+                return self.send_error(404)
+            try:
+                size=int(self.headers.get("Content-Length","0"))
+                if not 0<size<=512: raise ValueError()
+                req=json.loads(self.rfile.read(size))
+                reg=devices()
+                with guard:
+                    res=network_best(req["fid"],req["ip"],reg)
+                body=json.dumps(res).encode()
+                self.send_response(200)
+                self.send_header("Content-Type","application/json")
+                self.send_header("Content-Length",str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            except Exception:
+                self.send_error(400)
+    class UnixHTTPServer(socketserver.ThreadingUnixStreamServer):
+        daemon_threads=True
+    srv=UnixHTTPServer(sock_path,UnixBestHandler)
+    os.chmod(sock_path,0o666)
+    threading.Thread(target=srv.serve_forever,daemon=True).start()
+
 if __name__=='__main__':
     class OverviewServer(ThreadingHTTPServer):
         request_queue_size=96
+    _start_follow_unix_server()
     OverviewServer(('127.0.0.1',18974),Handler).serve_forever()

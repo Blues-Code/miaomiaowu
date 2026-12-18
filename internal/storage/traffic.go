@@ -842,6 +842,40 @@ CREATE TABLE IF NOT EXISTS subscribe_files (
     UNIQUE(name)
 );
 CREATE INDEX IF NOT EXISTS idx_subscribe_files_type ON subscribe_files(type);
+CREATE TABLE IF NOT EXISTS follow_devices (
+    device TEXT PRIMARY KEY,
+    fid INTEGER NOT NULL REFERENCES subscribe_files(id) ON DELETE CASCADE,
+    username TEXT NOT NULL,
+    label TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 0,
+    pin TEXT NOT NULL,
+    ip TEXT NOT NULL DEFAULT '',
+    client TEXT NOT NULL DEFAULT '',
+    seen INTEGER NOT NULL DEFAULT 0,
+    revision INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS follow_journal (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    stamp INTEGER NOT NULL,
+    device TEXT NOT NULL,
+    snapshot TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS follow_history ON follow_journal(device,id DESC);
+CREATE TABLE IF NOT EXISTS subscription_visits (
+    id INTEGER PRIMARY KEY,
+    fid INTEGER NOT NULL REFERENCES subscribe_files(id) ON DELETE CASCADE,
+    username TEXT NOT NULL,
+    source_ip TEXT NOT NULL,
+    client TEXT NOT NULL,
+    visited INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_subscription_visits ON subscription_visits(fid,id DESC);
+CREATE TRIGGER IF NOT EXISTS limit_subscription_visits AFTER INSERT ON subscription_visits
+BEGIN
+    DELETE FROM subscription_visits WHERE fid=NEW.fid AND id <= (
+        SELECT id FROM subscription_visits WHERE fid=NEW.fid ORDER BY id DESC LIMIT 1 OFFSET 30
+    );
+END;
 `
 
 	if _, err := r.db.Exec(subscribeFilesSchema); err != nil {
