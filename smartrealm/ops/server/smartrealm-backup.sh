@@ -28,6 +28,7 @@ stage = Path(sys.argv[1]) / "sqlite"
 stage.mkdir(parents=True, exist_ok=True)
 
 dbs = [
+    ("notifications.sqlite", "/var/lib/smartrealm-notifier/notifications.sqlite"),
     ("agent-releases.sqlite", "/var/lib/smartrealm-scores/agent-releases.sqlite"),
     ("scores-history.sqlite", "/var/lib/smartrealm-scores/history.sqlite"),
     ("scores-receipts.sqlite", "/var/lib/smartrealm-scores/receipts.sqlite"),
