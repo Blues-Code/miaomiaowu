@@ -46,6 +46,7 @@ export interface NotifyState {
     receiveGlobalAlerts: boolean
     cooldownMinutes: number
     notifyRecovery: boolean
+    weeklyDigestEnabled?: boolean
     quietEnabled: boolean
     quietStart: string
     quietEnd: string
@@ -129,6 +130,7 @@ export function NotifyPanel({
     receiveGlobalAlerts: true,
     cooldownMinutes: 60,
     notifyRecovery: true,
+    weeklyDigestEnabled: true,
     quietEnabled: false,
     quietStart: '23:00',
     quietEnd: '08:00',
@@ -136,6 +138,9 @@ export function NotifyPanel({
   const [saving, setSaving] = useState(false)
   const [testing, setTesting] = useState(false)
   const [testResult, setTestResult] = useState<{ ok: boolean; detail: string } | null>(null)
+  const [digestPreview, setDigestPreview] = useState<{ title: string; body: string } | null>(null)
+  const [digestLoading, setDigestLoading] = useState(false)
+  const [digestSending, setDigestSending] = useState(false)
   const [broadcastTitle, setBroadcastTitle] = useState('SmartRealm 维护通知')
   const [broadcastMsg, setBroadcastMsg] = useState('')
   const [broadcasting, setBroadcasting] = useState(false)
@@ -203,6 +208,44 @@ export function NotifyPanel({
       toast.error(msg)
     } finally {
       setTesting(false)
+    }
+  }
+
+  const handleDigestPreview = async () => {
+    setDigestLoading(true)
+    try {
+      const res = await api.post(
+        '/api/smartrealm/overview',
+        { action: 'digest_preview' },
+        { timeout: 15000 }
+      )
+      if (!res.data?.ok || !res.data?.data) {
+        throw new Error(res.data?.detail || '生成周报预览失败')
+      }
+      setDigestPreview(res.data.data)
+    } catch (e: any) {
+      toast.error(e?.response?.data?.detail || e?.message || '生成周报预览失败')
+    } finally {
+      setDigestLoading(false)
+    }
+  }
+
+  const handleDigestSend = async () => {
+    setDigestSending(true)
+    try {
+      const res = await api.post(
+        '/api/smartrealm/overview',
+        { action: 'digest_send', config: form },
+        { timeout: 20000 }
+      )
+      if (!res.data?.ok) throw new Error(res.data?.detail || '发送周报失败')
+      if (res.data?.data) setDigestPreview(res.data.data)
+      toast.success(res.data.detail || '本周运维战报已推送')
+      await qc.invalidateQueries({ queryKey: ['sr-overview'] })
+    } catch (e: any) {
+      toast.error(e?.response?.data?.detail || e?.message || '发送周报失败')
+    } finally {
+      setDigestSending(false)
     }
   }
 
@@ -391,6 +434,15 @@ export function NotifyPanel({
           />
           <span>故障恢复自动通知</span>
         </label>
+        <label className={s.policyItem}>
+          <Switch
+            checked={form.weeklyDigestEnabled ?? true}
+            onCheckedChange={(weeklyDigestEnabled) =>
+              setForm((f) => ({ ...f, weeklyDigestEnabled }))
+            }
+          />
+          <span>每周一 09:00 运维周报</span>
+        </label>
         {!isAdmin && (
           <label className={s.policyItem}>
             <Switch
@@ -438,7 +490,29 @@ export function NotifyPanel({
           {testing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
           {activeChannel.wechat ? '发送测试消息到个人微信' : '发送测试消息'}
         </Button>
+        <Button variant="outline" onClick={handleDigestPreview} disabled={digestLoading} size="sm">
+          {digestLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+          预览本周运维战报
+        </Button>
       </div>
+
+      {digestPreview && (
+        <div className={s.digestBox}>
+          <div className={s.digestHead}>
+            <strong>{digestPreview.title}</strong>
+            <div className={s.digestActions}>
+              <Button size="sm" variant="outline" disabled={digestSending} onClick={handleDigestSend}>
+                {digestSending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+                立即推送这份周报
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => setDigestPreview(null)}>
+                收起
+              </Button>
+            </div>
+          </div>
+          <pre className={s.digestBody}>{digestPreview.body}</pre>
+        </div>
+      )}
 
       {testResult && (
         <div className={s.testResult} data-ok={testResult.ok}>

@@ -630,6 +630,27 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(body)
                 return
+            if cmd=='vps_billing_save':
+                if profile.get('is_admin') is not True:return self.send_error(403)
+                res=notify_rpc({'op':'vps_billing_save','username':profile['username'],'isAdmin':True,'billing':req.get('billing') or {}})
+                body=json.dumps(res,ensure_ascii=False).encode('utf-8')
+                self.send_response(200 if res.get('ok') else 400)
+                self.send_header('Content-Type','application/json')
+                self.send_header('Content-Length',str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if cmd in ('digest_preview','digest_send'):
+                files=authorized('subscriptions',token)['subscriptions']
+                fids=sorted(allowed_files(files))
+                res=notify_rpc({'op':cmd,'username':profile['username'],'isAdmin':profile.get('is_admin') is True,'fids':fids,'config':req.get('config') or {}},timeout=20)
+                body=json.dumps(res,ensure_ascii=False).encode('utf-8')
+                self.send_response(200 if res.get('ok') else 400)
+                self.send_header('Content-Type','application/json')
+                self.send_header('Content-Length',str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if cmd in ('notify_config','notify_test','notify_broadcast'):
                 files=authorized('subscriptions',token)['subscriptions']
                 fids=sorted(allowed_files(files))
@@ -713,7 +734,30 @@ class Handler(BaseHTTPRequestHandler):
                             v_alerts.append(f"{v.get('name')} · 服务器探测全部失败")
                         if v.get('total') and v.get('used') is not None and v['used']>=0.9*v['total']:
                             v_alerts.append(f"{v.get('name')} · 套餐用量已达到 90%")
-                    notify_rpc({'op':'sync_context','username':profile['username'],'isAdmin':True,'fids':sorted(allowed_files(files)),'deviceAlerts':dev_alerts,'vendorAlerts':v_alerts,'fidNames':fid_names},timeout=2)
+                    top_routes=[]
+                    switches_24h=0
+                    breakers_now=0
+                    for crow in (result.get('clients') or {}).values():
+                        for drow in crow.get('devices') or []:
+                            disp=drow.get('dispatch') or {}
+                            switches_24h+=int(disp.get('changes') or 0)
+                            for rname,sc in (drow.get('scores') or {}).items():
+                                if sc.get('until'): breakers_now+=1
+                                if sc.get('combined') is not None and not sc.get('reason'):
+                                    clean_r=re.sub(r'\s*→\s*SmartRealm$','',rname).strip()
+                                    clean_r=re.sub(r'^(WgetCloud|JMS)-',r'\1 · ',clean_r)
+                                    top_routes.append({'name':clean_r,'score':round(float(sc['combined']),1),'ms':int(sc.get('median') or sc.get('effective') or 0)})
+                    top_routes.sort(key=lambda x:x['score'],reverse=True)
+                    dedup_routes=[]
+                    seen_r=set()
+                    for tr in top_routes:
+                        if tr['name'] not in seen_r:
+                            seen_r.add(tr['name'])
+                            dedup_routes.append(tr)
+                    digest_meta={'topRoutes':dedup_routes[:3],'switches24h':switches_24h,'breakers':breakers_now}
+                    notify_rpc({'op':'sync_context','username':profile['username'],'isAdmin':True,'fids':sorted(allowed_files(files)),'deviceAlerts':dev_alerts,'vendorAlerts':v_alerts,'fidNames':fid_names,'digestMeta':digest_meta},timeout=2)
+                    vr=notify_rpc({'op':'vps_billing_get','username':profile['username'],'isAdmin':True},timeout=2)
+                    if vr.get('ok'):result['vpsBilling']=vr.get('data')
                 except Exception:pass
             try:
                 fids=sorted(allowed_files(files))

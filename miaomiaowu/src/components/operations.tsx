@@ -141,6 +141,40 @@ type EnrolledDevicesState = {
   devices: EnrolledDevice[];
   pendingTokens: { fid: string; label: string; expiresAt: number }[];
 };
+type VpsBillingState = {
+  config: {
+    quotaGb: number;
+    resetDay: number;
+    tzOffsetHours: number;
+    annualCost: number;
+    currency: string;
+    renewalDate: string;
+    baseUsedGb: number;
+  };
+  cycle: {
+    cycleStart: string;
+    cycleEnd: string;
+    resetDay: number;
+    quotaGb: number;
+    sampledGb: number;
+    baseUsedGb: number;
+    usedGb: number;
+    remainGb: number;
+    pct: number;
+    dailyAvgGb: number;
+    projectedGb: number;
+    projectedPct: number;
+    elapsedDays: number;
+    daysLeft: number;
+    totalDays: number;
+    annualCost: number;
+    currency: string;
+    renewalDate: string;
+    daysToRenew: number | null;
+    status: "ok" | "warn" | "danger";
+    topSubs: { name: string; gb: number }[];
+  };
+};
 type Live = Status & {
   quality?: { time:number; exit?:string; error?:boolean; rows:(Dispatch["business"][number] & {official:string;challenge:boolean})[] };
   certs?: Record<string, number | null>;
@@ -148,6 +182,7 @@ type Live = Status & {
   notify?: NotifyState;
   customSites?: CustomSitesState;
   enrolledDevices?: EnrolledDevicesState;
+  vpsBilling?: VpsBillingState;
 };
 type Row = { id: number; name: string; total: number };
 const target = SR_TARGET_IP,
@@ -2375,6 +2410,234 @@ function Security({ live, d }: { live: Live; d?: Pilot }) {
     </>
   );
 }
+function VpsBillingCard({ billing }: { billing?: VpsBillingState }) {
+  const qc = useQueryClient();
+  const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const cfg = billing?.config;
+  const cyc = billing?.cycle;
+  const [draft, setDraft] = useState({
+    quotaGb: String(cfg?.quotaGb ?? 500),
+    resetDay: String(cfg?.resetDay ?? 24),
+    annualCost: String(cfg?.annualCost ?? 55.82),
+    currency: cfg?.currency ?? "USD",
+    renewalDate: cfg?.renewalDate ?? "2027-10-24",
+    baseUsedGb: String(cfg?.baseUsedGb ?? 0),
+  });
+
+  useEffect(() => {
+    if (cfg && !editing) {
+      setDraft({
+        quotaGb: String(cfg.quotaGb),
+        resetDay: String(cfg.resetDay),
+        annualCost: String(cfg.annualCost),
+        currency: cfg.currency,
+        renewalDate: cfg.renewalDate,
+        baseUsedGb: String(cfg.baseUsedGb),
+      });
+    }
+  }, [cfg, editing]);
+
+  if (!cyc) return null;
+  const statusLabel =
+    cyc.status === "ok"
+      ? "余量充裕"
+      : cyc.status === "warn"
+        ? "增速偏高"
+        : "预计超配额";
+  const actualPct = Math.min(100, Math.max(0, cyc.pct));
+  const projPct = Math.min(100, Math.max(actualPct, cyc.projectedPct));
+  const monthlyCost = cyc.annualCost > 0 ? cyc.annualCost / 12 : 0;
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      const res = await api.post(
+        "/api/smartrealm/overview",
+        {
+          action: "vps_billing_save",
+          billing: {
+            quotaGb: Number(draft.quotaGb) || 500,
+            resetDay: Number(draft.resetDay) || 24,
+            annualCost: Number(draft.annualCost) || 0,
+            currency: draft.currency,
+            renewalDate: draft.renewalDate.trim(),
+            baseUsedGb: Number(draft.baseUsedGb) || 0,
+          },
+        },
+        { timeout: 10000 },
+      );
+      if (!res.data?.ok) throw new Error(res.data?.detail || "保存失败");
+      toast.success("VPS 账单周期参数已保存");
+      setEditing(false);
+      await qc.invalidateQueries({ queryKey: ["sr-overview"] });
+    } catch (err: any) {
+      toast.error(err?.response?.data?.detail || err?.message || "保存失败");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <section className={`${s.panel} ${s.vpsCard}`}>
+      <div className={s.row}>
+        <div className={s.vpsHeadLeft}>
+          <h2>
+            <Gauge />
+            落地 VPS 周期用量与成本预测
+          </h2>
+          <span className={s.vpsCycleTag}>
+            {cyc.cycleStart} ~ {cyc.cycleEnd} · 每月 {cyc.resetDay} 日重置
+          </span>
+          <span className={s.vpsStatusPill} data-tone={cyc.status}>
+            {statusLabel}
+          </span>
+        </div>
+        <button
+          type="button"
+          className={s.secondaryBtn}
+          onClick={() => setEditing((v) => !v)}
+        >
+          <Pencil size={13} />
+          {editing ? "收起设置" : "校准账单参数"}
+        </button>
+      </div>
+
+      <Metrics
+        items={[
+          ["本周期已用 / 配额", `${cyc.usedGb.toFixed(2)} / ${cyc.quotaGb} GB`],
+          ["实测日均增速", `${cyc.dailyAvgGb.toFixed(2)} GB / 天`],
+          [
+            `预计本周期总消耗（剩 ${cyc.daysLeft.toFixed(1)} 天）`,
+            `${cyc.projectedGb.toFixed(1)} GB (${cyc.projectedPct.toFixed(0)}%)`,
+          ],
+          [
+            cyc.renewalDate
+              ? `年付续费（${cyc.renewalDate}）`
+              : "服务器年付成本",
+            cyc.annualCost > 0
+              ? `${cyc.currency === "USD" ? "$" : cyc.currency + " "}${cyc.annualCost.toFixed(2)}/年${cyc.daysToRenew != null ? ` · 剩 ${cyc.daysToRenew} 天` : ""}`
+              : "未设置",
+          ],
+        ]}
+      />
+
+      <div className={s.vpsProgressWrap}>
+        <div className={s.vpsProgressHead}>
+          <span>
+            实际已用 <strong>{cyc.pct.toFixed(1)}%</strong>（剩余{" "}
+            {cyc.remainGb.toFixed(2)} GB）
+          </span>
+          <span>
+            按当前速率预计月底达 <strong>{cyc.projectedPct.toFixed(0)}%</strong>
+            {monthlyCost > 0
+              ? ` · 折合 ${cyc.currency === "USD" ? "$" : ""}${monthlyCost.toFixed(2)}/月`
+              : ""}
+          </span>
+        </div>
+        <div className={s.vpsBarTrack}>
+          <div
+            className={s.vpsBarProjected}
+            data-tone={cyc.status}
+            style={{ width: `${projPct}%` }}
+            title={`预计本周期总消耗 ${cyc.projectedGb.toFixed(1)} GB (${cyc.projectedPct.toFixed(1)}%)`}
+          />
+          <div
+            className={s.vpsBarActual}
+            data-tone={cyc.status}
+            style={{ width: `${actualPct}%` }}
+            title={`当前已用 ${cyc.usedGb.toFixed(2)} GB (${cyc.pct.toFixed(1)}%)`}
+          />
+        </div>
+        {cyc.topSubs.length > 0 && (
+          <div className={s.vpsTopSubs}>
+            <span>本周期采样构成：</span>
+            {cyc.topSubs.map((sub) => (
+              <span key={sub.name} className={s.vpsSubChip}>
+                {sub.name} <b>{sub.gb.toFixed(2)} GB</b>
+              </span>
+            ))}
+            {cyc.baseUsedGb > 0 && (
+              <span className={s.vpsSubChip}>
+                历史校准基准 <b>+{cyc.baseUsedGb.toFixed(2)} GB</b>
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+
+      {editing && (
+        <form className={s.vpsEditForm} onSubmit={handleSave}>
+          <label>
+            月流量配额 (GB)
+            <input
+              type="number"
+              step="1"
+              min="1"
+              value={draft.quotaGb}
+              onChange={(e) =>
+                setDraft((d) => ({ ...d, quotaGb: e.target.value }))
+              }
+            />
+          </label>
+          <label>
+            每月重置日 (1–28)
+            <input
+              type="number"
+              min="1"
+              max="28"
+              value={draft.resetDay}
+              onChange={(e) =>
+                setDraft((d) => ({ ...d, resetDay: e.target.value }))
+              }
+            />
+          </label>
+          <label>
+            本周期校准基准 (GB)
+            <input
+              type="number"
+              step="0.01"
+              min="0"
+              value={draft.baseUsedGb}
+              onChange={(e) =>
+                setDraft((d) => ({ ...d, baseUsedGb: e.target.value }))
+              }
+            />
+          </label>
+          <label>
+            年付费用 ({draft.currency})
+            <input
+              type="number"
+              step="0.01"
+              min="0"
+              value={draft.annualCost}
+              onChange={(e) =>
+                setDraft((d) => ({ ...d, annualCost: e.target.value }))
+              }
+            />
+          </label>
+          <label>
+            下次续费日期
+            <input
+              type="date"
+              value={draft.renewalDate}
+              onChange={(e) =>
+                setDraft((d) => ({ ...d, renewalDate: e.target.value }))
+              }
+            />
+          </label>
+          <div className={s.vpsEditActions}>
+            <button type="submit" className={s.cta} disabled={saving}>
+              {saving ? "保存中…" : "保存账单参数"}
+            </button>
+          </div>
+        </form>
+      )}
+    </section>
+  );
+}
+
 function Supplier({ v, live }: { v: Vendor; live: Live }) {
   const [price, set] = useState(String(v.price.price ?? "")),
     [currency, unit] = useState(v.price.currency ?? "CNY"),
@@ -4016,6 +4279,7 @@ export function Operations({
           )}
           {i === 4 && (
             <>
+              {live.host && <VpsBillingCard billing={live.vpsBilling} />}
               <div className={s.splitGrid}>
                 <Personal live={live} rows={rows} user={username} />
               </div>

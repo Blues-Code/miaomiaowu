@@ -31,6 +31,16 @@ SECRET_FIELDS = (
     'telegramToken',
 )
 
+DEFAULT_VPS_BILLING = {
+    'quotaGb': 500.0,
+    'resetDay': 24,
+    'tzOffsetHours': -8,
+    'annualCost': 55.82,
+    'currency': 'USD',
+    'renewalDate': '2027-10-24',
+    'baseUsedGb': 0.0,
+}
+
 DEFAULT_USER_CONFIG = {
     'enabled': False,
     'channel': 'serverchan',
@@ -45,6 +55,7 @@ DEFAULT_USER_CONFIG = {
     'receiveGlobalAlerts': True,
     'cooldownMinutes': 60,
     'notifyRecovery': True,
+    'weeklyDigestEnabled': True,
     'quietEnabled': False,
     'quietStart': '23:00',
     'quietEnd': '08:00',
@@ -261,7 +272,7 @@ def merge_config(base, patch):
     allowed_channels = {'serverchan', 'webhook', 'telegram'}
     if patch.get('channel') in allowed_channels:
         merged['channel'] = patch['channel']
-    for bk in ('enabled', 'notifyRecovery', 'quietEnabled', 'receiveGlobalAlerts'):
+    for bk in ('enabled', 'notifyRecovery', 'quietEnabled', 'receiveGlobalAlerts', 'weeklyDigestEnabled'):
         if isinstance(patch.get(bk), bool):
             merged[bk] = patch[bk]
     if isinstance(patch.get('cooldownMinutes'), (int, float)):
@@ -563,6 +574,148 @@ def dispatch_user_alerts(username, issues):
             append_user_log(username, cfg['channel'], 'recovery', title, False, e)
 
 
+
+def get_vps_billing():
+    b = dict(DEFAULT_VPS_BILLING)
+    raw = STATE.get('vpsBilling')
+    if isinstance(raw, dict):
+        for k in DEFAULT_VPS_BILLING:
+            if k in raw and raw[k] is not None:
+                b[k] = raw[k]
+    return b
+
+def compute_vps_cycle(billing, sample_clients, ts=None):
+    import calendar
+    ts = int(ts or now_ts())
+    tz_off = int(billing.get('tzOffsetHours', -8))
+    tz = timezone(timedelta(hours=tz_off))
+    dt = datetime.fromtimestamp(ts, tz)
+    rday = max(1, min(28, int(billing.get('resetDay', 24))))
+    if dt.day >= rday:
+        sy, sm = dt.year, dt.month
+        ey, em = (dt.year + 1, 1) if dt.month == 12 else (dt.year, dt.month + 1)
+    else:
+        ey, em = dt.year, dt.month
+        sy, sm = (dt.year - 1, 12) if dt.month == 1 else (dt.year, dt.month - 1)
+    start_dt = datetime(sy, sm, min(rday, calendar.monthrange(sy, sm)[1]), 0, 0, 0, tzinfo=tz)
+    end_dt = datetime(ey, em, min(rday, calendar.monthrange(ey, em)[1]), 0, 0, 0, tzinfo=tz)
+    start_ts = int(start_dt.timestamp())
+    end_ts = int(end_dt.timestamp())
+    start_hour = start_ts // 3600
+
+    sampled_bytes = 0
+    per_sub = []
+    for fid, cdata in (sample_clients or {}).items():
+        b_sum = 0
+        for row in (cdata.get('history') or []):
+            if len(row) >= 3 and int(row[0]) >= start_hour:
+                b_sum += int(row[1]) + int(row[2])
+        sampled_bytes += b_sum
+        fname = _synced_snapshot['fidNames'].get(str(fid)) or f'订阅 #{fid}'
+        per_sub.append((fname, b_sum / GB))
+
+    sampled_gb = sampled_bytes / GB
+    base_gb = max(0.0, float(billing.get('baseUsedGb') or 0.0))
+    used_gb = sampled_gb + base_gb
+    quota_gb = max(1.0, float(billing.get('quotaGb') or 500.0))
+    total_days = max(1.0, (end_ts - start_ts) / 86400.0)
+    elapsed_days = max(1.0, min(total_days, (ts - start_ts) / 86400.0))
+    days_left = max(0.0, (end_ts - ts) / 86400.0)
+    earliest_started = min([int(c.get('started') or ts) for c in (sample_clients or {}).values()] or [ts])
+    obs_start = max(start_ts, earliest_started)
+    obs_days = max(0.5, (ts - obs_start) / 86400.0)
+    daily_avg_gb = sampled_gb / obs_days if sampled_gb > 0 else 0.0
+    projected_gb = used_gb + daily_avg_gb * days_left
+    pct = (used_gb / quota_gb) * 100.0
+    proj_pct = (projected_gb / quota_gb) * 100.0
+
+    days_to_renew = None
+    rdate = str(billing.get('renewalDate') or '').strip()
+    if rdate:
+        try:
+            rd = datetime.strptime(rdate, '%Y-%m-%d').replace(tzinfo=tz)
+            days_to_renew = max(0, int((rd.timestamp() - ts) // 86400))
+        except Exception:
+            pass
+
+    status = 'danger' if (pct >= 90 or proj_pct >= 105) else ('warn' if (pct >= 75 or proj_pct >= 88) else 'ok')
+    per_sub.sort(key=lambda x: x[1], reverse=True)
+    return {
+        'cycleStart': start_dt.strftime('%Y-%m-%d'),
+        'cycleEnd': end_dt.strftime('%Y-%m-%d'),
+        'resetDay': rday,
+        'quotaGb': round(quota_gb, 2),
+        'sampledGb': round(sampled_gb, 2),
+        'baseUsedGb': round(base_gb, 2),
+        'usedGb': round(used_gb, 2),
+        'remainGb': round(max(0.0, quota_gb - used_gb), 2),
+        'pct': round(pct, 1),
+        'dailyAvgGb': round(daily_avg_gb, 2),
+        'projectedGb': round(projected_gb, 1),
+        'projectedPct': round(proj_pct, 1),
+        'elapsedDays': round(elapsed_days, 1),
+        'daysLeft': round(days_left, 1),
+        'totalDays': round(total_days, 1),
+        'annualCost': float(billing.get('annualCost') or 0.0),
+        'currency': str(billing.get('currency') or 'USD'),
+        'renewalDate': rdate,
+        'daysToRenew': days_to_renew,
+        'status': status,
+        'topSubs': [{'name': n, 'gb': round(v, 2)} for n, v in per_sub[:5]],
+    }
+
+def build_weekly_digest(username, is_admin=False, fids=None):
+    ts = now_ts()
+    dt_cn = datetime.fromtimestamp(ts, TZ_CN)
+    global_issues, per_fid_issues, sample_clients = eval_all_alerts()
+    allowed = set(str(x) for x in (fids or []))
+    target_fids = list(sample_clients.keys()) if is_admin else [k for k in sample_clients.keys() if str(k) in allowed]
+    week_total = 0.0
+    sub_rows = []
+    for fid in target_fids:
+        _, w_gb, m_gb = calc_client_totals(sample_clients[fid], ts)
+        week_total += w_gb
+        fname = _synced_snapshot['fidNames'].get(str(fid)) or f'订阅 #{fid}'
+        sub_rows.append((fname, w_gb, m_gb))
+    sub_rows.sort(key=lambda x: x[1], reverse=True)
+
+    title = f"SmartRealm 运维周报 ({dt_cn.strftime('%m/%d')})"
+    lines = [
+        f"**统计周期**：近 7 日（截至 {dt_cn.strftime('%Y-%m-%d %H:%M')} UTC+8）",
+        f"**{'全站' if is_admin else '个人'} 7 日总流量**：`{week_total:.2f} GiB`",
+    ]
+    if sub_rows:
+        top_txt = ' · '.join([f"{n} {w:.2f}G" for n, w, _ in sub_rows[:4]])
+        lines.append(f"**订阅排行**：{top_txt}")
+
+    if is_admin:
+        cycle = compute_vps_cycle(get_vps_billing(), sample_clients, ts)
+        risk_txt = '安全' if cycle['status'] == 'ok' else ('偏高，注意增速' if cycle['status'] == 'warn' else '预警，预计超配额')
+        lines.extend([
+            "",
+            f"**落地 VPS 周期预测（{cycle['cycleStart']} ~ {cycle['cycleEnd']}）**",
+            f"- 已用 `{cycle['usedGb']:.2f} / {cycle['quotaGb']:g} GB`（`{cycle['pct']:.1f}%`），距重置剩 `{cycle['daysLeft']:.1f}` 天",
+            f"- 日均 `{cycle['dailyAvgGb']:.2f} GB/天`，预计本周期总消耗 `{cycle['projectedGb']:.1f} GB`（{risk_txt}）",
+        ])
+
+    meta = _synced_snapshot.get('digestMeta') or {}
+    top_routes = meta.get('topRoutes') or []
+    if top_routes:
+        lines.append("")
+        lines.append("**最稳 / 最快 Top 3 中转线路**")
+        for r in top_routes[:3]:
+            lines.append(f"- {r.get('name')}（综合分 `{r.get('score')}` · 延迟 `{r.get('ms')} ms`）")
+
+    switches = meta.get('switches24h')
+    breakers = meta.get('breakers')
+    if switches is not None or breakers is not None:
+        lines.append(f"\n**智能调度健康**：近 24h 自动优化切线 `{switches or 0}` 次 · 当前熔断观察 `{breakers or 0}` 条")
+
+    active_alerts = len(global_issues) if is_admin else sum(len(per_fid_issues.get(str(f), [])) for f in target_fids)
+    lines.append(f"**当前系统异常**：`{active_alerts}` 条")
+    lines.append("\n控制台：https://sub.example.com/")
+    return title, "\n".join(lines)
+
 def run_cycle():
     ts = now_ts()
     global_issues, per_fid_issues, sample_clients = eval_all_alerts()
@@ -603,6 +756,25 @@ def run_cycle():
                     my_issues.append(f'{fname} · 近 30 天用量 {month_gb:.2f} GiB 已超过 {budget:g} GiB 预算')
 
         dispatch_user_alerts(uname, list(dict.fromkeys(my_issues)))
+        dt_cn = datetime.fromtimestamp(ts, TZ_CN)
+        iso_week = dt_cn.strftime('%G-W%V')
+        if (
+            dt_cn.weekday() == 0
+            and dt_cn.hour == 9
+            and cfg.get('enabled')
+            and cfg.get('weeklyDigestEnabled', True)
+            and entry.get('lastDigestWeek') != iso_week
+            and has_credentials(cfg, STATE.get('sharedWxPusherToken', ''))
+        ):
+            try:
+                d_title, d_body = build_weekly_digest(uname, is_admin=is_admin, fids=fids)
+                detail = send_via_channel(cfg, d_title, d_body, STATE.get('sharedWxPusherToken', ''))
+                with lock:
+                    STATE['users'][uname]['lastDigestWeek'] = iso_week
+                    save_state(STATE)
+                append_user_log(uname, cfg['channel'], 'digest', d_title, True, detail)
+            except Exception as de:
+                append_user_log(uname, cfg['channel'], 'digest', 'SmartRealm 运维周报', False, de)
 
 
 def watchdog_loop():
@@ -690,6 +862,59 @@ def handle_rpc(req):
             data = smartrealm_sites.run_probe(username)
             return {'ok': True, 'data': data}
         except Exception as e:
+            return {'ok': False, 'detail': str(e)}
+
+    if op == 'vps_billing_get':
+        _, _, sample_clients = eval_all_alerts()
+        with lock:
+            b = get_vps_billing()
+        return {'ok': True, 'data': {'config': b, 'cycle': compute_vps_cycle(b, sample_clients)}}
+
+    if op == 'vps_billing_save':
+        if not is_admin:
+            return {'ok': False, 'detail': '仅管理员可修改 VPS 账单配置'}
+        patch = req.get('billing') or {}
+        with lock:
+            b = get_vps_billing()
+            for fk, lo, hi in (('quotaGb', 1, 100000), ('annualCost', 0, 100000), ('baseUsedGb', 0, 100000)):
+                if fk in patch:
+                    try: b[fk] = max(lo, min(hi, float(patch[fk])))
+                    except Exception: pass
+            if 'resetDay' in patch:
+                try: b['resetDay'] = max(1, min(28, int(patch['resetDay'])))
+                except Exception: pass
+            if 'tzOffsetHours' in patch:
+                try: b['tzOffsetHours'] = max(-12, min(14, int(patch['tzOffsetHours'])))
+                except Exception: pass
+            if isinstance(patch.get('currency'), str) and patch['currency'] in ('USD', 'CNY', 'EUR'):
+                b['currency'] = patch['currency']
+            if isinstance(patch.get('renewalDate'), str):
+                b['renewalDate'] = patch['renewalDate'].strip()[:16]
+            STATE['vpsBilling'] = b
+            save_state(STATE)
+        _, _, sample_clients = eval_all_alerts()
+        return {'ok': True, 'data': {'config': b, 'cycle': compute_vps_cycle(b, sample_clients)}}
+
+    if op == 'digest_preview':
+        if not username:
+            return {'ok': False, 'detail': 'missing username'}
+        d_title, d_body = build_weekly_digest(username, is_admin=is_admin, fids=fids)
+        return {'ok': True, 'data': {'title': d_title, 'body': d_body}}
+
+    if op == 'digest_send':
+        if not username:
+            return {'ok': False, 'detail': 'missing username'}
+        with lock:
+            entry = ensure_user(username, is_admin=is_admin, fids=fids)
+            cfg = merge_config(entry['config'], req.get('config') or {})
+            shared_tok = STATE.get('sharedWxPusherToken', '')
+        d_title, d_body = build_weekly_digest(username, is_admin=is_admin, fids=fids)
+        try:
+            detail = send_via_channel(cfg, d_title, d_body, shared_tok)
+            append_user_log(username, cfg['channel'], 'digest', d_title, True, detail)
+            return {'ok': True, 'detail': detail, 'data': {'title': d_title, 'body': d_body}}
+        except Exception as e:
+            append_user_log(username, cfg['channel'], 'digest', d_title, False, e)
             return {'ok': False, 'detail': str(e)}
 
     if op == 'status':
