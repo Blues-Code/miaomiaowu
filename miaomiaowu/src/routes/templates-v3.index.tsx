@@ -1,19 +1,108 @@
 // @ts-nocheck
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { useState, useEffect, useCallback, useRef, useMemo, type CSSProperties } from 'react'
 import { createFileRoute, redirect } from '@tanstack/react-router'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Plus, Pencil, Trash2, Eye, Upload, Save, X, Star, Globe2, RefreshCw } from 'lucide-react'
+import {
+  Plus,
+  Pencil,
+  Trash2,
+  Eye,
+  Save,
+  Star,
+  Globe2,
+  RefreshCw,
+  FileCode2,
+  Search,
+  Lock,
+  Link2,
+  Copy,
+  Check,
+  Layers,
+} from 'lucide-react'
 
 import { useAuthStore } from '@/stores/auth-store'
 import { api } from '@/lib/api'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { cn } from '@/lib/utils'
+import s from './templates-v3.module.css'
 
 const TEMPLATE_DRAFT_KEY_PREFIX = 'mmw_template_v3_draft_'
 
-import { DataTable } from '@/components/data-table'
-import type { DataTableColumn } from '@/components/data-table'
+type ClientFormat = 'clash' | 'surge' | 'loon' | 'qx' | 'singbox'
+
+const CLIENT_ORDER: ClientFormat[] = ['clash', 'surge', 'loon', 'qx', 'singbox']
+
+const CLIENT_META: Record<
+  ClientFormat,
+  {
+    label: string
+    short: string
+    ext: string
+    color: string
+    soft: string
+    defaultKey: string
+  }
+> = {
+  clash: {
+    label: 'Clash / Mihomo',
+    short: 'Clash',
+    ext: 'YAML',
+    color: '#2563eb',
+    soft: 'rgba(37, 99, 235, 0.11)',
+    defaultKey: 'default_template_filename',
+  },
+  surge: {
+    label: 'Surge',
+    short: 'Surge',
+    ext: 'CONF',
+    color: '#6366f1',
+    soft: 'rgba(99, 102, 241, 0.11)',
+    defaultKey: 'default_surge_template_filename',
+  },
+  loon: {
+    label: 'Loon',
+    short: 'Loon',
+    ext: 'LCF',
+    color: '#0284c7',
+    soft: 'rgba(2, 132, 199, 0.11)',
+    defaultKey: 'default_loon_template_filename',
+  },
+  qx: {
+    label: 'Quantumult X',
+    short: 'QX',
+    ext: 'QX',
+    color: '#7c3aed',
+    soft: 'rgba(124, 58, 237, 0.11)',
+    defaultKey: 'default_qx_template_filename',
+  },
+  singbox: {
+    label: 'sing-box',
+    short: 'sing-box',
+    ext: 'JSON',
+    color: '#0d9488',
+    soft: 'rgba(13, 148, 136, 0.11)',
+    defaultKey: 'default_singbox_template_filename',
+  },
+}
+
+function detectFormat(name: string): ClientFormat {
+  const lower = name.toLowerCase()
+  if (lower.endsWith('.conf')) return 'surge'
+  if (lower.endsWith('.lcf')) return 'loon'
+  if (lower.endsWith('.qx')) return 'qx'
+  if (lower.endsWith('.json')) return 'singbox'
+  return 'clash'
+}
+
+function formatSourceHost(url: string) {
+  try {
+    return new URL(url).hostname
+  } catch {
+    return '远程链接'
+  }
+}
+
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
@@ -107,6 +196,20 @@ function TemplatesV3Page() {
   const [listPreviewLoading, setListPreviewLoading] = useState(false)
   const [listPreviewTemplateName, setListPreviewTemplateName] = useState<string | null>(null)
   const [listPreviewTemplateContent, setListPreviewTemplateContent] = useState('')
+  const [formatFilter, setFormatFilter] = useState<'all' | ClientFormat>('all')
+  const [searchQuery, setSearchQuery] = useState('')
+  const [copiedPane, setCopiedPane] = useState<'tpl' | 'final' | null>(null)
+
+  const handleCopyPane = async (pane: 'tpl' | 'final', text: string) => {
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopiedPane(pane)
+      toast.success(pane === 'tpl' ? '已复制模板源文件' : '已复制最终订阅配置')
+      setTimeout(() => setCopiedPane((cur) => (cur === pane ? null : cur)), 1800)
+    } catch {
+      toast.error('复制失败')
+    }
+  }
 
   // Fetch templates list
   const { data: templateListData, isLoading } = useQuery<{ templates: string[]; visibility: Record<string, boolean>; sources?: Record<string, string> }>({
@@ -592,92 +695,350 @@ function TemplatesV3Page() {
       .replace(new RegExp(REGION_PROXY_GROUPS_MARKER, 'g'), REGION_PROXY_GROUPS_DISPLAY)
   }
 
-  // Table columns
-  const columns: DataTableColumn<string>[] = [
-    {
-      header: '模板名称',
-		cell: (name) => <span className="flex items-center gap-2 font-medium">{name}{(name === defaultTemplates?.default_template_filename || name === defaultTemplates?.default_surge_template_filename || name === defaultTemplates?.default_loon_template_filename || name === defaultTemplates?.default_qx_template_filename || name === defaultTemplates?.default_singbox_template_filename) && <Badge>默认</Badge>}</span>,
+  const isDefaultTemplate = useCallback(
+    (name: string) => {
+      const fmt = detectFormat(name)
+      return defaultTemplates?.[CLIENT_META[fmt].defaultKey] === name
     },
-    {
-      header: '操作',
-      cell: (name) => (
-        <div className="flex items-center gap-1">
-          <Button variant="ghost" size="icon" onClick={() => handleEdit(name)} title="编辑">
-            <Pencil className="h-4 w-4" />
-          </Button>
-          <Button variant="ghost" size="icon" onClick={() => setSourceUpdating(name)} title={templateSources[name] ? `从链接更新：${templateSources[name]}` : '从链接更新'}>
-            <RefreshCw className={cn('h-4 w-4', templateSources[name] && 'text-primary')} />
-          </Button>
-		  <Button variant="ghost" size="icon" onClick={() => handleListPreview(name)} title="预览">
-            <Eye className="h-4 w-4" />
-		  </Button>
-		  <Button variant="ghost" size="icon" onClick={() => defaultMutation.mutate(name)} title="设为个人默认"><Star className="h-4 w-4" /></Button>
-		  {profile?.role === 'admin' && <Button variant="ghost" size="icon" onClick={() => visibilityMutation.mutate(name)} title={visibility[name] ? '设为私有' : '公开给普通用户'}><Globe2 className={cn('h-4 w-4', visibility[name] && 'text-primary')} /></Button>}
-          <Button variant="ghost" size="icon" onClick={() => handleDelete(name)} title="删除">
-            <Trash2 className="h-4 w-4 text-destructive" />
-          </Button>
-        </div>
-      ),
-    },
-  ]
+    [defaultTemplates]
+  )
+
+  const formatCounts = useMemo(() => {
+    const counts: Record<ClientFormat, number> = {
+      clash: 0,
+      surge: 0,
+      loon: 0,
+      qx: 0,
+      singbox: 0,
+    }
+    for (const name of templates) {
+      counts[detectFormat(name)] += 1
+    }
+    return counts
+  }, [templates])
+
+  const publicCount = useMemo(
+    () => templates.filter((name) => Boolean(visibility[name])).length,
+    [templates, visibility]
+  )
+
+  const filteredTemplates = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    return templates.filter((name) => {
+      if (formatFilter !== 'all' && detectFormat(name) !== formatFilter) return false
+      if (q && !name.toLowerCase().includes(q)) return false
+      return true
+    })
+  }, [templates, formatFilter, searchQuery])
+
+  const formattedTemplateSource = useMemo(
+    () => formatTemplateForDisplay(listPreviewTemplateContent),
+    [listPreviewTemplateContent]
+  )
 
   return (
     <div className="min-h-svh bg-background">
       <main className="mx-auto w-full max-w-7xl px-4 py-8 sm:px-6 pt-24">
-      <Card>
-        <CardHeader className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-          <div>
-            <CardTitle>模板管理</CardTitle>
-            <CardDescription>
-              管理 Clash/Mihomo、Surge、Loon、Quantumult X 与 sing-box 模板，并设置个人默认模板
-            </CardDescription>
-          </div>
-          <Button onClick={() => setIsUploadDialogOpen(true)} className="w-full sm:w-auto">
-            <Plus className="h-4 w-4 mr-2" />
-            新建模板
-          </Button>
-        </CardHeader>
-        <CardContent>
-          <div className="mb-4 grid gap-2 rounded-lg border bg-muted/30 p-3 text-sm sm:grid-cols-2">
-            <div><span className="text-muted-foreground">个人默认 Clash：</span>{defaultTemplates?.default_template_filename || '未设置'}</div>
-            <div><span className="text-muted-foreground">个人默认 Surge：</span>{defaultTemplates?.default_surge_template_filename || '未设置'}</div>
-            <div><span className="text-muted-foreground">个人默认 Loon：</span>{defaultTemplates?.default_loon_template_filename || '未设置'}</div>
-            <div><span className="text-muted-foreground">个人默认 Quantumult X：</span>{defaultTemplates?.default_qx_template_filename || '未设置'}</div>
-            <div><span className="text-muted-foreground">个人默认 sing-box：</span>{defaultTemplates?.default_singbox_template_filename || '未设置'}</div>
-          </div>
-          <DataTable
-            columns={columns}
-            data={templates}
-            getRowKey={(name) => name}
-            emptyText="暂无模板，点击上方按钮创建"
-            mobileCard={{
-              header: (name) => <span className="font-medium text-base">{name}</span>,
-              actions: (name) => (
-                <div className="flex flex-wrap items-center gap-2 w-full justify-between px-2">
-                  <Button variant="ghost" size="sm" onClick={() => handleEdit(name)} className="flex-1">
-                    <Pencil className="h-4 w-4 mr-1.5" /> 编辑
+        <div className={s.page}>
+          {/* Frosted Command Header */}
+          <header className={s.hero}>
+            <div className={s.heroLeft}>
+              <div className={s.heroTitleRow}>
+                <span className={s.beacon} aria-hidden />
+                <h1>模板管理</h1>
+              </div>
+              <p className={s.heroSub}>
+                管理 Clash / Mihomo、Surge、Loon、Quantumult X 与 sing-box 规则模板，并指定各客户端个人默认策略。
+              </p>
+            </div>
+            <div className={s.heroActions}>
+              <span className={s.statPill}>
+                <strong>{templates.length}</strong> 个模板 · <strong>{publicCount}</strong> 公开
+              </span>
+              <Button onClick={() => setIsUploadDialogOpen(true)}>
+                <Plus className="h-4 w-4" />
+                新建模板
+              </Button>
+            </div>
+          </header>
+
+          {/* 5-Slot Client Default Strategy Dock */}
+          <section className={s.dockSection} aria-label="客户端个人默认模板">
+            <div className={s.dockHead}>
+              <span className={s.dockHeadTitle}>
+                <Layers className="h-3.5 w-3.5" />
+                客户端个人默认策略
+              </span>
+              <span className={s.dockHeadHint}>
+                点击客户端卡片可快速筛选下方模板
+              </span>
+            </div>
+            <div className={s.defaultDock}>
+              {CLIENT_ORDER.map((fmt) => {
+                const meta = CLIENT_META[fmt]
+                const activeName = defaultTemplates?.[meta.defaultKey] || ''
+                const isActiveFilter = formatFilter === fmt
+                return (
+                  <button
+                    key={fmt}
+                    type="button"
+                    className={s.slotCard}
+                    data-configured={Boolean(activeName)}
+                    data-active={isActiveFilter}
+                    style={
+                      {
+                        '--slot-color': meta.color,
+                        '--slot-soft': meta.soft,
+                      } as CSSProperties
+                    }
+                    onClick={() => setFormatFilter((cur) => (cur === fmt ? 'all' : fmt))}
+                    title={activeName ? `${meta.label} 默认：${activeName}` : `${meta.label} 暂未指定默认模板`}
+                  >
+                    <div className={s.slotTop}>
+                      <span className={s.slotName}>
+                        <i className={s.slotDot} />
+                        {meta.short}
+                      </span>
+                      <span className={s.slotExt}>.{meta.ext}</span>
+                    </div>
+                    <div className={s.slotValue} data-empty={!activeName}>
+                      {activeName ? (
+                        <>
+                          <Star className={cn('h-3.5 w-3.5', s.slotStar)} />
+                          <span>{activeName}</span>
+                        </>
+                      ) : (
+                        <span>未指定默认</span>
+                      )}
+                    </div>
+                  </button>
+                )
+              })}
+            </div>
+          </section>
+
+          {/* Main Template Studio Workspace */}
+          <section className={s.workspace} aria-label="模板列表">
+            <div className={s.toolbar}>
+              <div className={s.filterGroup} role="group" aria-label="按客户端格式筛选">
+                <button
+                  type="button"
+                  className={s.filterBtn}
+                  aria-pressed={formatFilter === 'all'}
+                  onClick={() => setFormatFilter('all')}
+                >
+                  全部
+                  <span className={s.filterCount}>{templates.length}</span>
+                </button>
+                {CLIENT_ORDER.map((fmt) => {
+                  const meta = CLIENT_META[fmt]
+                  const count = formatCounts[fmt]
+                  return (
+                    <button
+                      key={fmt}
+                      type="button"
+                      className={s.filterBtn}
+                      aria-pressed={formatFilter === fmt}
+                      onClick={() => setFormatFilter(fmt)}
+                    >
+                      {meta.short}
+                      <span className={s.filterCount}>{count}</span>
+                    </button>
+                  )
+                })}
+              </div>
+
+              <div className={s.searchWrap}>
+                <Search className={cn('h-3.5 w-3.5', s.searchIcon)} />
+                <Input
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="搜索模板文件名…"
+                  className={s.searchInput}
+                  aria-label="搜索模板文件名"
+                />
+              </div>
+            </div>
+
+            {isLoading ? (
+              <div className={s.emptyState}>
+                <span className="text-sm text-muted-foreground">正在加载模板列表…</span>
+              </div>
+            ) : filteredTemplates.length === 0 ? (
+              <div className={s.emptyState}>
+                <span className={s.emptyIcon}>
+                  <FileCode2 className="h-5 w-5" />
+                </span>
+                <strong>{templates.length === 0 ? '暂无规则模板' : '当前筛选条件下无匹配模板'}</strong>
+                <p>
+                  {templates.length === 0
+                    ? '点击右上角「新建模板」，支持上传本地文件、粘贴内容或直接从远程链接导入。'
+                    : '尝试切换客户端格式或清空搜索关键字，也可直接新建该客户端模板。'}
+                </p>
+                {templates.length > 0 && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setFormatFilter('all')
+                      setSearchQuery('')
+                    }}
+                  >
+                    显示全部模板
                   </Button>
-                  <Button variant="ghost" size="sm" onClick={() => setSourceUpdating(name)} className="flex-1">
-                    <RefreshCw className={cn('h-4 w-4 mr-1.5', templateSources[name] && 'text-primary')} /> 从链接更新
-                  </Button>
-                  <Button variant="ghost" size="sm" onClick={() => handleListPreview(name)} className="flex-1">
-                    <Eye className="h-4 w-4 mr-1.5" /> 预览
-                  </Button>
-                  <Button variant="ghost" size="sm" onClick={() => defaultMutation.mutate(name)} className="flex-1">
-                    <Star className="h-4 w-4 mr-1.5" /> 默认
-                  </Button>
-                  {profile?.role === 'admin' && <Button variant="ghost" size="sm" onClick={() => visibilityMutation.mutate(name)} className="flex-1">
-                    <Globe2 className={cn('h-4 w-4 mr-1.5', visibility[name] && 'text-primary')} /> {visibility[name] ? '公开' : '私有'}
-                  </Button>}
-                  <Button variant="ghost" size="sm" onClick={() => handleDelete(name)} className="flex-1 text-destructive hover:text-destructive hover:bg-destructive/10">
-                    <Trash2 className="h-4 w-4 mr-1.5" /> 删除
-                  </Button>
-                </div>
-              )
-            }}
-          />
-        </CardContent>
-      </Card>
+                )}
+              </div>
+            ) : (
+              <div className={s.list}>
+                {filteredTemplates.map((name) => {
+                  const fmt = detectFormat(name)
+                  const meta = CLIENT_META[fmt]
+                  const isDefault = isDefaultTemplate(name)
+                  const isPublic = Boolean(visibility[name])
+                  const sourceUrl = templateSources[name]
+                  const isAdmin = profile?.role === 'admin'
+
+                  return (
+                    <article
+                      key={name}
+                      className={s.rowCard}
+                      data-default={isDefault}
+                      style={
+                        {
+                          '--slot-color': meta.color,
+                          '--slot-soft': meta.soft,
+                        } as CSSProperties
+                      }
+                    >
+                      <div className={s.rowIdentity}>
+                        <div className={s.formatTile} aria-hidden>
+                          <FileCode2 className="h-4 w-4" />
+                          <span>{meta.ext}</span>
+                        </div>
+                        <div className={s.rowInfo}>
+                          <div className={s.nameLine}>
+                            <span className={s.fileName}>{name}</span>
+                            {isDefault && (
+                              <span className={s.defaultPill}>
+                                <Star className="h-3 w-3 fill-current" />
+                                个人默认
+                              </span>
+                            )}
+                          </div>
+                          <div className={s.metaRow}>
+                            <span className={s.formatChip}>{meta.label}</span>
+                            {isAdmin ? (
+                              <button
+                                type="button"
+                                className={s.visBtn}
+                                data-public={isPublic}
+                                onClick={() => visibilityMutation.mutate(name)}
+                                title={isPublic ? '点击切换为仅管理员可见' : '点击公开给普通用户使用'}
+                                aria-label={isPublic ? `${name} 当前公开，点击设为私有` : `${name} 当前私有，点击设为公开`}
+                              >
+                                {isPublic ? (
+                                  <>
+                                    <Globe2 className="h-3 w-3" />
+                                    公开 · 全员可用
+                                  </>
+                                ) : (
+                                  <>
+                                    <Lock className="h-3 w-3" />
+                                    仅管理员私有
+                                  </>
+                                )}
+                              </button>
+                            ) : (
+                              <span className={s.visBtn} data-public={isPublic}>
+                                {isPublic ? (
+                                  <>
+                                    <Globe2 className="h-3 w-3" />
+                                    公开模板
+                                  </>
+                                ) : (
+                                  <>
+                                    <Lock className="h-3 w-3" />
+                                    私有模板
+                                  </>
+                                )}
+                              </span>
+                            )}
+                            {sourceUrl ? (
+                              <button
+                                type="button"
+                                className={s.sourceChip}
+                                data-linked="true"
+                                onClick={() => setSourceUpdating(name)}
+                                title={`远程源：${sourceUrl}（点击更新）`}
+                              >
+                                <Link2 className="h-3 w-3" />
+                                {formatSourceHost(sourceUrl)}
+                              </button>
+                            ) : (
+                              <span className={s.sourceChip}>本地维护</span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className={s.rowActions}>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => handleEdit(name)}
+                          aria-label={`编辑 ${name}`}
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                          编辑
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => handleListPreview(name)}
+                          aria-label={`预览 ${name}`}
+                        >
+                          <Eye className="h-3.5 w-3.5" />
+                          预览
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className={isDefault ? s.starActiveBtn : undefined}
+                          onClick={() => defaultMutation.mutate(name)}
+                          title={isDefault ? '已是当前客户端个人默认模板' : `设为 ${meta.short} 个人默认模板`}
+                          aria-label={isDefault ? `${name} 已是个人默认` : `将 ${name} 设为个人默认`}
+                        >
+                          <Star className={cn('h-3.5 w-3.5', isDefault && 'fill-current')} />
+                          {isDefault ? '已默认' : '设默认'}
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-8 w-8"
+                          onClick={() => setSourceUpdating(name)}
+                          title={sourceUrl ? `从链接更新：${sourceUrl}` : '从远程链接覆盖更新'}
+                          aria-label={`从链接更新 ${name}`}
+                        >
+                          <RefreshCw className={cn('h-4 w-4', sourceUrl && 'text-primary')} />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-8 w-8 text-destructive hover:text-destructive hover:bg-destructive/10"
+                          onClick={() => handleDelete(name)}
+                          title="删除模板"
+                          aria-label={`删除 ${name}`}
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      </div>
+                    </article>
+                  )
+                })}
+              </div>
+            )}
+          </section>
+        </div>
 
       {/* Editor Dialog */}
       <Dialog open={isEditorOpen} onOpenChange={(open) => !open && handleCloseEditor()}>
@@ -842,45 +1203,82 @@ function TemplatesV3Page() {
           "h-[85vh] flex flex-col",
           isMobile ? "!w-[95vw] !max-w-[95vw] p-4" : "!w-[90vw] !max-w-[90vw]"
         )} showCloseButton={false}>
-          <DialogHeader className="flex-shrink-0">
-            <div className="flex items-center justify-between">
-              <div>
-                <DialogTitle className="break-all truncate w-[200px] sm:w-auto">预览: {listPreviewTemplateName}</DialogTitle>
-                <DialogDescription className="hidden sm:block">左侧为模板配置，右侧为最终订阅配置</DialogDescription>
+          <DialogHeader className="flex-shrink-0 pb-2 border-b border-border">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <DialogTitle className="flex items-center gap-2 break-all font-mono text-base">
+                  <FileCode2 className="h-4 w-4 text-primary shrink-0" />
+                  {listPreviewTemplateName}
+                </DialogTitle>
+                <DialogDescription className="hidden sm:block mt-1">
+                  左侧为模板源文件，右侧为注入当前节点后的最终订阅配置
+                </DialogDescription>
               </div>
-              <Button variant="outline" onClick={() => setListPreviewOpen(false)} size={isMobile ? "sm" : "default"}>
+              <Button variant="outline" onClick={() => setListPreviewOpen(false)} size="sm">
                 关闭
               </Button>
             </div>
           </DialogHeader>
-          <div className={cn("flex-1 overflow-hidden flex gap-4", isMobile ? "flex-col" : "flex-row")}>
+          <div className={cn("flex-1 min-h-0 overflow-hidden flex gap-4", isMobile ? "flex-col" : "flex-row")}>
             {listPreviewLoading ? (
               <div className="flex items-center justify-center w-full h-full">
-                <span className="text-muted-foreground">正在生成预览...</span>
+                <span className="text-muted-foreground text-sm">正在生成预览…</span>
               </div>
             ) : (
               <>
                 {/* Left: Template Config */}
-                <div className={cn("flex flex-col overflow-hidden", isMobile ? "h-1/2 w-full" : "w-1/2")}>
-                  <div className="text-sm font-medium mb-2 text-muted-foreground">模板配置</div>
-                  <Card className="flex-1 overflow-hidden">
-                    <ScrollArea className="h-full">
-                      <pre className="text-xs p-2 sm:p-4 font-mono whitespace-pre-wrap break-all">
-                        {formatTemplateForDisplay(listPreviewTemplateContent)}
-                      </pre>
-                    </ScrollArea>
-                  </Card>
+                <div className={cn(s.codePane, isMobile ? "h-1/2 w-full" : "w-1/2")}>
+                  <div className={s.codePaneHead}>
+                    <span className={s.codePaneTitle}>
+                      <i className={s.codePaneDot} style={{ background: '#2563eb' }} />
+                      模板源文件
+                    </span>
+                    <div className={s.codePaneMeta}>
+                      <span className={s.lineCount}>
+                        {formattedTemplateSource ? formattedTemplateSource.split('\n').length : 0} 行
+                      </span>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="h-7 px-2 text-xs"
+                        onClick={() => handleCopyPane('tpl', listPreviewTemplateContent)}
+                        disabled={!listPreviewTemplateContent}
+                      >
+                        {copiedPane === 'tpl' ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
+                        {copiedPane === 'tpl' ? '已复制' : '复制'}
+                      </Button>
+                    </div>
+                  </div>
+                  <div className={s.codeScroll}>
+                    <pre className={s.codePre}>{formattedTemplateSource}</pre>
+                  </div>
                 </div>
                 {/* Right: Final Subscription Config */}
-                <div className={cn("flex flex-col overflow-hidden", isMobile ? "h-1/2 w-full" : "w-1/2")}>
-                  <div className="text-sm font-medium mb-2 text-muted-foreground">最终订阅配置</div>
-                  <Card className="flex-1 overflow-hidden">
-                    <ScrollArea className="h-full">
-                      <pre className="text-xs p-2 sm:p-4 font-mono whitespace-pre-wrap break-all">
-                        {listPreviewContent}
-                      </pre>
-                    </ScrollArea>
-                  </Card>
+                <div className={cn(s.codePane, isMobile ? "h-1/2 w-full" : "w-1/2")}>
+                  <div className={s.codePaneHead}>
+                    <span className={s.codePaneTitle}>
+                      <i className={s.codePaneDot} style={{ background: '#0d9488' }} />
+                      最终订阅配置
+                    </span>
+                    <div className={s.codePaneMeta}>
+                      <span className={s.lineCount}>
+                        {listPreviewContent ? listPreviewContent.split('\n').length : 0} 行
+                      </span>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="h-7 px-2 text-xs"
+                        onClick={() => handleCopyPane('final', listPreviewContent)}
+                        disabled={!listPreviewContent}
+                      >
+                        {copiedPane === 'final' ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
+                        {copiedPane === 'final' ? '已复制' : '复制'}
+                      </Button>
+                    </div>
+                  </div>
+                  <div className={s.codeScroll}>
+                    <pre className={s.codePre}>{listPreviewContent}</pre>
+                  </div>
                 </div>
               </>
             )}
