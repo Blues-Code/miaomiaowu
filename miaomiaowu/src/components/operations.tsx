@@ -2785,12 +2785,14 @@ function DeviceFleetBar({
   rows,
   pilots,
   active,
+  username,
   onChoose,
 }: {
   live: Live;
   rows: Row[];
   pilots: Pilot[];
   active?: Pilot;
+  username: string;
   onChoose: (id: string) => void;
 }) {
   const qc = useQueryClient();
@@ -3002,12 +3004,26 @@ function DeviceFleetBar({
       e.kind,
     ),
   );
-  const enabledRoutingRules = routingData
-    ? [
-        ...(routingData.global?.rules ?? []),
-        ...(routingData.personal?.rules ?? []),
-      ].filter((r) => r.enabled)
+  const activeRow = active
+    ? rows.find((r) =>
+        (live.clients[r.id]?.devices ?? []).some(
+          (x) => x.device === active.device,
+        ),
+      )
+    : undefined;
+  const activeSubName =
+    activeRow?.name || (activeEnrolled ? subName(activeEnrolled.fid) : "");
+  const isOwnSub =
+    !live.host ||
+    !activeSubName ||
+    activeSubName.toLowerCase() === username.toLowerCase();
+  const enabledGlobalRules = (routingData?.global?.rules ?? []).filter(
+    (r) => r.enabled,
+  );
+  const enabledPersonalRules = isOwnSub
+    ? (routingData?.personal?.rules ?? []).filter((r) => r.enabled)
     : [];
+  const enabledRoutingRules = [...enabledGlobalRules, ...enabledPersonalRules];
   const rProxy = enabledRoutingRules.filter((r) => r.action === "SmartRealm").length;
   const rDirect = enabledRoutingRules.filter((r) => r.action === "DIRECT").length;
   const rReject = enabledRoutingRules.filter((r) => r.action === "REJECT").length;
@@ -3338,35 +3354,65 @@ function DeviceFleetBar({
                 <Sparkles size={13} />
                 <span>④ 生效路由策略</span>
                 <em>
-                  {routingData ? `${enabledRoutingRules.length} 条` : "同步中"}
+                  {!routingData
+                    ? "同步中"
+                    : isOwnSub
+                      ? `${enabledRoutingRules.length} 条`
+                      : enabledGlobalRules.length > 0
+                        ? `全局 ${enabledGlobalRules.length} 条`
+                        : "默认分流"}
                 </em>
               </div>
               {routingData ? (
-                <>
-                  <div className={s.topoRuleSplit}>
-                    <span data-tone="proxy">固定出口 {rProxy}</span>
-                    <span data-tone="direct">直连 {rDirect}</span>
-                    <span data-tone="reject">拦截 {rReject}</span>
-                  </div>
-                  <div className={s.topoRulePreview}>
-                    {enabledRoutingRules.slice(0, 3).map((r, idx) => (
-                      <span key={idx} data-tone={r.action}>
-                        {r.kind === "UDP-PORT"
-                          ? "UDP 443"
-                          : r.kind === "PROCESS-PATH"
-                            ? r.value.split("/").pop() || r.value
-                            : r.value}
+                isOwnSub ? (
+                  <>
+                    <div className={s.topoRuleSplit}>
+                      <span data-tone="proxy">固定出口 {rProxy}</span>
+                      <span data-tone="direct">直连 {rDirect}</span>
+                      <span data-tone="reject">拦截 {rReject}</span>
+                    </div>
+                    <div className={s.topoRulePreview}>
+                      {enabledRoutingRules.slice(0, 3).map((r, idx) => (
+                        <span key={idx} data-tone={r.action}>
+                          {r.kind === "UDP-PORT"
+                            ? "UDP 443"
+                            : r.kind === "PROCESS-PATH"
+                              ? r.value.split("/").pop() || r.value
+                              : r.value}
+                        </span>
+                      ))}
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    {enabledGlobalRules.length > 0 ? (
+                      <div className={s.topoRuleSplit}>
+                        <span data-tone="proxy">全局代理 {rProxy}</span>
+                        <span data-tone="direct">全局直连 {rDirect}</span>
+                        <span data-tone="reject">全局拦截 {rReject}</span>
+                      </div>
+                    ) : (
+                      <strong className={s.topoHopMain}>
+                        仅全站默认分流
+                      </strong>
+                    )}
+                    <div className={s.topoHopSub}>
+                      <span>个人规则按订阅严格隔离，不会混入管理员规则</span>
+                      <span>
+                        {activeSubName
+                          ? `${activeSubName} 可登录个人账号维护专属规则`
+                          : "成员可登录个人账号维护专属规则"}
                       </span>
-                    ))}
-                  </div>
-                </>
+                    </div>
+                  </>
+                )
               ) : (
                 <div className={s.topoHopSub}>
-                  <span>正在读取该账号生效的 Mihomo 分流策略…</span>
+                  <span>正在读取该订阅生效的 Mihomo 分流策略…</span>
                 </div>
               )}
               <Link to="/routing" className={s.topoRoutingLink}>
-                进入流量分流画布
+                {isOwnSub ? "进入流量分流画布" : "管理全站全局策略"}
                 <ArrowUpRight size={13} />
               </Link>
             </div>
@@ -3926,6 +3972,7 @@ export function Operations({
               rows={rows}
               pilots={pilots}
               active={d}
+              username={username}
               onChoose={choose}
             />
           )}
