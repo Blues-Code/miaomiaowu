@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import {
   Check,
   ChevronDown,
+  Globe,
   Laptop,
   Network,
   Pencil,
@@ -35,12 +36,33 @@ function prettyOs(os?: string, arch?: string) {
   const o = map[(os ?? "").toLowerCase()] || os || "";
   return [o, arch].filter(Boolean).join(" · ");
 }
+function isLanOrIpLabel(v?: string) {
+  const s = (v ?? "").trim();
+  return /^\d{1,3}(\.\d{1,3}){3}$/.test(s);
+}
+function formatShortGeo(region?: string, isp?: string) {
+  const cleanRegion = (region ?? "")
+    .split("·")
+    .map((x) => x.trim())
+    .filter((x) => x && x !== "中国")
+    .map((x) => x.replace(/(省|市|自治区|特别行政区)$/, ""))
+    .join(" ");
+  const cleanIsp = (isp ?? "").split("/")[0].split("·")[0].trim();
+  return [cleanRegion, cleanIsp].filter(Boolean).join(" · ");
+}
 function devicePrimaryName(d: Device) {
+  const computer = cleanHost(d.access?.computer);
+  const rawLabel = (d.label ?? "").trim();
+  const safeLabel =
+    rawLabel && (!isLanOrIpLabel(rawLabel) || !computer) ? rawLabel : "";
+  const safeHost = cleanHost(d.hostname);
   return (
     d.alias ||
-    d.label ||
+    safeLabel ||
+    (computer && !isLanOrIpLabel(computer) ? computer : "") ||
     (d.displayName && d.displayName !== "未命名设备" ? d.displayName : "") ||
-    cleanHost(d.access?.computer || d.hostname) ||
+    (safeHost && !isLanOrIpLabel(safeHost) ? safeHost : "") ||
+    rawLabel ||
     "未命名设备"
   );
 }
@@ -339,6 +361,18 @@ export function FleetSummary({ live }: { live: Status }) {
                               >
                                 {tag}
                               </code>
+                              {dev.access?.source && (
+                                <span
+                                  className={s.stackDevGeo}
+                                  title={`第一出口公网 IP: ${dev.access.source}${dev.access.region ? ` · ${dev.access.region}` : ""}${dev.access.isp ? ` · ${dev.access.isp}` : ""}`}
+                                >
+                                  <Globe size={11} />
+                                  <span>{dev.access.source}</span>
+                                  {formatShortGeo(dev.access.region, dev.access.isp) && (
+                                    <em>{formatShortGeo(dev.access.region, dev.access.isp)}</em>
+                                  )}
+                                </span>
+                              )}
                               <span
                                 className={s.stackDevMeta}
                                 data-alert={!exitOk ? "true" : undefined}

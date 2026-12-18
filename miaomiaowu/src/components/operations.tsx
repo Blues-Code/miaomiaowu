@@ -3601,10 +3601,21 @@ function DeviceFleetBar({
                   订阅：{activeEnrolled ? subName(activeEnrolled.fid) : "当前订阅"}
                 </span>
                 {active.access?.source || activeEnrolled?.sourceIp ? (
-                  <span>
-                    来源：{active.access?.source || activeEnrolled?.sourceIp}
-                    {active.access?.region ? ` · ${active.access.region}` : ""}
-                    {active.access?.isp ? ` (${active.access.isp})` : ""}
+                  <span
+                    title={`第一出口公网 IP：${active.access?.source || activeEnrolled?.sourceIp}${active.access?.region ? ` · ${active.access.region}` : ""}${active.access?.isp ? ` · ${active.access.isp}` : ""}`}
+                  >
+                    第一出口：{active.access?.source || activeEnrolled?.sourceIp}
+                    {active.access?.region
+                      ? ` · ${active.access.region
+                          .split("·")
+                          .map((x) => x.trim())
+                          .filter((x) => x && x !== "中国")
+                          .map((x) => x.replace(/(省|市|自治区|特别行政区)$/, ""))
+                          .join(" ")}`
+                      : ""}
+                    {active.access?.isp
+                      ? ` ${active.access.isp.split("/")[0].split("·")[0].trim()}`
+                      : ""}
                   </span>
                 ) : (
                   <span>Ed25519 独立密钥鉴权</span>

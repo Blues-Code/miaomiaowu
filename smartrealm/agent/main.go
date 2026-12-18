@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -28,12 +29,102 @@ import (
 )
 
 const (
-	agentVersion           = "0.3.1"
+	agentVersion           = "0.3.2"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
 	maxLogBytes            = 1 << 20 // 1 MiB hard cap for local log file
 	releaseVerifyPubKeyHex = "8a29616a39a96386a8339eae37fb1a408c6d15fe87cead5a2426530f3616be1d"
 )
+
+func isIPString(s string) bool {
+	return net.ParseIP(strings.TrimSpace(s)) != nil
+}
+
+// detectComputerName returns a human-friendly device name rather than a DHCP-assigned LAN IP like "192.168.1.252".
+func detectComputerName() string {
+	if runtime.GOOS == "darwin" {
+		for _, key := range []string{"ComputerName", "LocalHostName"} {
+			if out, err := exec.Command("scutil", "--get", key).Output(); err == nil {
+				name := strings.TrimSpace(string(out))
+				if name != "" && !isIPString(name) {
+					return name
+				}
+			}
+		}
+	}
+	if h, err := os.Hostname(); err == nil {
+		h = strings.TrimSpace(strings.TrimSuffix(h, ".local"))
+		if h != "" && !isIPString(h) {
+			return h
+		}
+	}
+	return runtime.GOOS + "-" + runtime.GOARCH
+}
+
+// probeDirectPublicIP detects the device's TRUE first-hop broadband public IP & region
+// by bypassing local HTTP proxies and querying CN-direct IP echo endpoints (routed DIRECT even under Clash TUN).
+func probeDirectPublicIP(ctx context.Context) (ip, region, isp string) {
+	directClient := &http.Client{
+		Timeout: 4 * time.Second,
+		Transport: &http.Transport{
+			Proxy:                 nil, // explicitly bypass system/Clash HTTP proxy
+			DisableKeepAlives:     true,
+			TLSHandshakeTimeout:   3 * time.Second,
+			ResponseHeaderTimeout: 3 * time.Second,
+		},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://myip.ipip.net/json", nil)
+	if err != nil {
+		return "", "", ""
+	}
+	req.Header.Set("User-Agent", "SmartRealm-Agent/"+agentVersion)
+	resp, err := directClient.Do(req)
+	if err != nil {
+		return "", "", ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", "", ""
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if err != nil {
+		return "", "", ""
+	}
+	var res struct {
+		Ret  string `json:"ret"`
+		Data struct {
+			IP       string   `json:"ip"`
+			Location []string `json:"location"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &res); err != nil || res.Ret != "ok" {
+		return "", "", ""
+	}
+	parsed := net.ParseIP(strings.TrimSpace(res.Data.IP))
+	if parsed == nil || parsed.To4() == nil || parsed.IsPrivate() || parsed.IsLoopback() || parsed.IsMulticast() {
+		return "", "", ""
+	}
+	ip = parsed.String()
+	// location format: ["中国", "陕西", "咸阳", "", "电信"]
+	var locParts []string
+	if len(res.Data.Location) >= 1 && strings.TrimSpace(res.Data.Location[0]) != "" {
+		locParts = append(locParts, strings.TrimSpace(res.Data.Location[0]))
+	}
+	if len(res.Data.Location) >= 2 && strings.TrimSpace(res.Data.Location[1]) != "" {
+		locParts = append(locParts, strings.TrimSpace(res.Data.Location[1]))
+	}
+	if len(res.Data.Location) >= 3 && strings.TrimSpace(res.Data.Location[2]) != "" {
+		c := strings.TrimSpace(res.Data.Location[2])
+		if len(locParts) == 0 || locParts[len(locParts)-1] != c {
+			locParts = append(locParts, c)
+		}
+	}
+	if len(res.Data.Location) >= 5 {
+		isp = strings.TrimSpace(res.Data.Location[4])
+	}
+	region = strings.Join(locParts, " · ")
+	return ip, region, isp
+}
 
 func detectHardwareModel() string {
 	switch runtime.GOOS {
@@ -476,7 +567,7 @@ func cmdEnroll(args []string) error {
 	if err != nil {
 		return err
 	}
-	host, _ := os.Hostname()
+	host := detectComputerName()
 	model := detectHardwareModel()
 	payload := map[string]any{
 		"token":    strings.TrimSpace(*token),
@@ -671,11 +762,20 @@ func cmdRun(args []string) error {
 		defer ticker.Stop()
 		for {
 			trimLogIfOversized(*cfgPath)
-			host, err := os.Hostname()
-			if err == nil && host != "" {
+			host := detectComputerName()
+			if host != "" {
 				msg := map[string]any{"kind": "access", "computer": host}
 				if model != "" {
 					msg["model"] = model
+				}
+				if localIP, localRegion, localISP := probeDirectPublicIP(ctx); localIP != "" {
+					msg["localIp"] = localIP
+					if localRegion != "" {
+						msg["localRegion"] = localRegion
+					}
+					if localISP != "" {
+						msg["localIsp"] = localISP
+					}
 				}
 				_, code, err := cfg.signedPost(ctx, msg, 8*time.Second)
 				if err != nil || code != http.StatusOK {

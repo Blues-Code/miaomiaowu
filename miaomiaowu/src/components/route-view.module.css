@@ -166,6 +166,26 @@
   border: 1px solid var(--border);
   flex-shrink: 0;
 }
+.stackDevGeo {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--accent);
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--accent) 8%, var(--card));
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--border));
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.stackDevGeo em {
+  font-style: normal;
+  font-family: inherit;
+  color: var(--foreground);
+  opacity: 0.85;
+}
 .stackDevMeta {
   margin-left: auto;
   font-family: var(--font-mono);
