@@ -473,14 +473,244 @@
 .tlCard[data-tone="danger"] {
   background: color-mix(in srgb, var(--sr-danger) 5%, var(--card));
   border-color: color-mix(in srgb, var(--sr-danger) 24%, var(--border));
+  border-left: 3px solid var(--sr-danger);
 }
 .tlCard[data-tone="switch"] {
   background: color-mix(in srgb, var(--primary) 4.5%, var(--card));
   border-color: color-mix(in srgb, var(--primary) 22%, var(--border));
+  border-left: 3px solid var(--primary);
 }
 .tlCard[data-tone="ok"] {
   background: color-mix(in srgb, var(--sr-teal) 4.5%, var(--card));
   border-color: color-mix(in srgb, var(--sr-teal) 22%, var(--border));
+  border-left: 3px solid var(--sr-teal);
+}
+.tlLevelBar {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 14px;
+}
+.tlLevelStat {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--sr-surface-subtle);
+  border: 1px solid var(--border);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+.tlLevelStat:hover {
+  border-color: var(--sr-border-strong);
+}
+.tlLevelStat[data-active="true"] {
+  background: color-mix(in srgb, var(--primary) 6%, var(--card));
+  border-color: var(--primary);
+}
+.tlLevelTag,
+.tlSevBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 10.5px !important;
+  font-weight: 700;
+  line-height: 1.45 !important;
+  white-space: nowrap;
+  flex: none;
+}
+.tlLevelTag[data-tone="danger"],
+.tlSevBadge[data-tone="danger"] {
+  background: var(--sr-danger-soft);
+  color: var(--sr-danger) !important;
+}
+.tlLevelTag[data-tone="switch"],
+.tlSevBadge[data-tone="switch"] {
+  background: var(--sr-accent-soft);
+  color: var(--sr-accent) !important;
+}
+.tlLevelTag[data-tone="ok"],
+.tlSevBadge[data-tone="ok"] {
+  background: var(--sr-teal-soft);
+  color: var(--sr-teal) !important;
+}
+.tlLevelTag[data-tone="muted"],
+.tlSevBadge[data-tone="muted"] {
+  background: var(--muted);
+  color: var(--muted-foreground) !important;
+}
+.tlLevelDesc {
+  font-size: 11px !important;
+  color: var(--muted-foreground) !important;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1;
+  line-height: 1.3 !important;
+}
+.tlLevelStat strong {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--foreground);
+  flex: none;
+}
+.p0Ribbon {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+  padding: 10px 15px;
+  border-radius: 12px;
+  background: var(--sr-danger-soft);
+  border: 1px solid color-mix(in srgb, var(--sr-danger) 32%, transparent);
+  color: var(--sr-danger);
+  font-size: 13px;
+  font-weight: 550;
+  cursor: pointer;
+}
+.p0Ribbon b {
+  margin-left: auto;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.pulseCard {
+  margin-top: 16px;
+  border-radius: 16px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  box-shadow: var(--sr-shadow-sm);
+  padding: 16px 20px;
+  display: grid;
+  gap: 12px;
+}
+.pulseHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.pulseTitle {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.pulseTitle svg {
+  color: var(--sr-accent);
+}
+.pulseTitle strong {
+  font-size: 14.5px;
+  font-weight: 650;
+  color: var(--foreground);
+}
+.pulseDevice {
+  font-family: var(--font-mono);
+  font-size: 11px !important;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  background: var(--sr-surface-subtle);
+  border: 1px solid var(--border);
+  color: var(--muted-foreground) !important;
+  line-height: 1.4 !important;
+}
+.pulseCounts {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.pulseMoreBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--sr-surface-subtle);
+  color: var(--foreground);
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+.pulseMoreBtn:hover {
+  border-color: var(--primary);
+  color: var(--sr-accent);
+  background: var(--sr-accent-soft);
+}
+.pulseList {
+  display: grid;
+  gap: 7px;
+}
+.pulseRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--sr-surface-subtle);
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+}
+.pulseRow[data-tone="danger"] {
+  border-left: 3px solid var(--sr-danger);
+  background: color-mix(in srgb, var(--sr-danger) 4.5%, var(--card));
+}
+.pulseRow[data-tone="switch"] {
+  border-left: 3px solid var(--primary);
+  background: color-mix(in srgb, var(--primary) 4%, var(--card));
+}
+.pulseRow[data-tone="ok"] {
+  border-left: 3px solid var(--sr-teal);
+  background: color-mix(in srgb, var(--sr-teal) 4%, var(--card));
+}
+.pulseRow strong {
+  font-weight: 600;
+  color: var(--foreground);
+}
+.pulseNode,
+.pulseIp {
+  font-family: var(--font-mono);
+  font-size: 11.5px !important;
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  color: var(--muted-foreground) !important;
+  line-height: 1.4 !important;
+}
+.pulseRow time {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+.publicPoolGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 12px;
+  margin-top: 14px;
+}
+.publicPoolCard {
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--sr-surface-subtle);
+  border: 1px solid var(--border);
+  display: grid;
+  gap: 8px;
+}
+@media (max-width: 900px) {
+  .tlLevelBar {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 .tlCardHead {
   display: flex;

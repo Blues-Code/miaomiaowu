@@ -1018,10 +1018,12 @@ function TemplatesV3Page() {
               <span className={s.statPill}>
                 <strong>{templates.length}</strong> 个模板 · <strong>{publicCount}</strong> 公开
               </span>
-              <Button onClick={() => setIsUploadDialogOpen(true)}>
-                <Plus className="h-4 w-4" />
-                新建模板
-              </Button>
+              {profile?.role === 'admin' && (
+                <Button onClick={() => setIsUploadDialogOpen(true)}>
+                  <Plus className="h-4 w-4" />
+                  新建模板
+                </Button>
+              )}
             </div>
           </header>
 
@@ -1132,7 +1134,7 @@ function TemplatesV3Page() {
               </div>
 
               <div className={s.toolbarRight}>
-                {linkedSourceCount > 0 && (
+                {profile?.role === 'admin' && linkedSourceCount > 0 && (
                   <Button
                     variant="outline"
                     size="sm"
@@ -1279,15 +1281,17 @@ function TemplatesV3Page() {
                       </div>
 
                       <div className={s.rowActions}>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() => handleEdit(name)}
-                          aria-label={`编辑 ${name}`}
-                        >
-                          <Pencil className="h-3.5 w-3.5" />
-                          编辑
-                        </Button>
+                        {isAdmin && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => handleEdit(name)}
+                            aria-label={`编辑 ${name}`}
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                            编辑
+                          </Button>
+                        )}
                         <Button
                           variant="outline"
                           size="sm"
@@ -1312,69 +1316,73 @@ function TemplatesV3Page() {
                           variant="ghost"
                           size="icon"
                           className="h-8 w-8"
-                          onClick={() => {
-                            setRenamingTemplate(name)
-                            setNewTemplateName(name)
-                            setIsRenameDialogOpen(true)
-                          }}
-                          title="重命名模板"
-                          aria-label={`重命名 ${name}`}
-                        >
-                          <FilePenLine className="h-4 w-4" />
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className="h-8 w-8"
-                          onClick={() => handleCloneTemplate(name)}
-                          title="克隆副本（灰度修改用）"
-                          aria-label={`克隆 ${name}`}
-                        >
-                          <CopyPlus className="h-4 w-4" />
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className="h-8 w-8"
                           onClick={() => handleDownloadTemplate(name)}
                           title="导出下载源文件"
                           aria-label={`导出 ${name}`}
                         >
                           <Download className="h-4 w-4" />
                         </Button>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="h-8 px-2"
-                          onClick={() => handleOpenHistory(name)}
-                          title="查看本地版本快照与差异回滚"
-                          aria-label={`历史快照 ${name}`}
-                        >
-                          <History className="h-4 w-4" />
-                          {snapCounts[name] > 0 && (
-                            <span className={s.snapBadge}>{snapCounts[name]}</span>
-                          )}
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className="h-8 w-8"
-                          onClick={() => setSourceUpdating(name)}
-                          title={sourceUrl ? `从链接更新：${sourceUrl}` : '从远程链接覆盖更新'}
-                          aria-label={`从链接更新 ${name}`}
-                        >
-                          <RefreshCw className={cn('h-4 w-4', sourceUrl && 'text-primary')} />
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className="h-8 w-8 text-destructive hover:text-destructive hover:bg-destructive/10"
-                          onClick={() => handleDelete(name)}
-                          title="删除模板"
-                          aria-label={`删除 ${name}`}
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </Button>
+                        {isAdmin && (
+                          <>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="h-8 w-8"
+                              onClick={() => {
+                                setRenamingTemplate(name)
+                                setNewTemplateName(name)
+                                setIsRenameDialogOpen(true)
+                              }}
+                              title="重命名模板"
+                              aria-label={`重命名 ${name}`}
+                            >
+                              <FilePenLine className="h-4 w-4" />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="h-8 w-8"
+                              onClick={() => handleCloneTemplate(name)}
+                              title="克隆副本（灰度修改用）"
+                              aria-label={`克隆 ${name}`}
+                            >
+                              <CopyPlus className="h-4 w-4" />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="h-8 px-2"
+                              onClick={() => handleOpenHistory(name)}
+                              title="查看本地版本快照与差异回滚"
+                              aria-label={`历史快照 ${name}`}
+                            >
+                              <History className="h-4 w-4" />
+                              {snapCounts[name] > 0 && (
+                                <span className={s.snapBadge}>{snapCounts[name]}</span>
+                              )}
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="h-8 w-8"
+                              onClick={() => setSourceUpdating(name)}
+                              title={sourceUrl ? `从链接更新：${sourceUrl}` : '从远程链接覆盖更新'}
+                              aria-label={`从链接更新 ${name}`}
+                            >
+                              <RefreshCw className={cn('h-4 w-4', sourceUrl && 'text-primary')} />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="h-8 w-8 text-destructive hover:text-destructive hover:bg-destructive/10"
+                              onClick={() => handleDelete(name)}
+                              title="删除模板"
+                              aria-label={`删除 ${name}`}
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </Button>
+                          </>
+                        )}
                       </div>
                     </article>
                   )

@@ -121,20 +121,20 @@ export function CommandPalette() {
         icon: <Link2 size={15} />,
         run: () => go('/subscription'),
       },
+      {
+        id: 'nav-tpl',
+        group: '页面导航',
+        title: '模板管理',
+        subtitle: '浏览规则模板、双栏预览并设置个人默认模板',
+        keywords: 'template yaml surge loon singbox 模板 规则',
+        hint: '/templates-v3',
+        icon: <FileCode2 size={15} />,
+        run: () => go('/templates-v3'),
+      },
     ]
 
     if (isAdmin) {
       base.push(
-        {
-          id: 'nav-tpl',
-          group: '页面导航',
-          title: '模板管理',
-          subtitle: '管理 Clash / Surge / Loon / QX / sing-box 模板与快照',
-          keywords: 'template yaml surge loon singbox 模板 规则',
-          hint: '/templates-v3',
-          icon: <FileCode2 size={15} />,
-          run: () => go('/templates-v3'),
-        },
         {
           id: 'nav-nodes',
           group: '页面导航',

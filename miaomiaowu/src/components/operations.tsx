@@ -229,13 +229,25 @@ const CIRCUIT_KINDS = ["open", "recovered"];
 const EXIT_KINDS = ["verified", "exit"];
 
 type EventTone = "danger" | "switch" | "ok" | "muted";
+type EventSeverity = {
+  code: "P0" | "P1" | "P2" | "P3";
+  label: string;
+  tone: EventTone;
+};
+function eventSeverity(kind: string): EventSeverity {
+  if (["open", "exit", "failure", "rollback", "retry"].includes(kind)) {
+    return { code: "P0", label: "严重", tone: "danger" };
+  }
+  if (["changed", "verifiedSwitch", "take", "select", "auto", "release", "policy"].includes(kind)) {
+    return { code: "P1", label: "调度", tone: "switch" };
+  }
+  if (["recovered", "verified", "business"].includes(kind)) {
+    return { code: "P2", label: "恢复", tone: "ok" };
+  }
+  return { code: "P3", label: "常规", tone: "muted" };
+}
 function eventTone(kind: string): EventTone {
-  if (["open", "exit", "failure", "rollback", "retry"].includes(kind))
-    return "danger";
-  if (["changed", "verifiedSwitch", "take", "select", "auto", "release"].includes(kind))
-    return "switch";
-  if (["recovered", "verified", "business"].includes(kind)) return "ok";
-  return "muted";
+  return eventSeverity(kind).tone;
 }
 function EventGlyph({ kind }: { kind: string }) {
   if (kind === "open") return <ZapOff size={13} />;
@@ -277,29 +289,43 @@ function foldHeartbeats(rows: EventRow[]): FoldedEvent[] {
   return out;
 }
 
-function Timeline({ events }: { events: EventRow[] }) {
-  const [filter, set] = useState("全部");
+function Timeline({
+  events,
+  title = "决策时间轴",
+}: {
+  events: EventRow[];
+  title?: string;
+}) {
+  const [filter, set] = useState("重要");
   const [showAll, setShowAll] = useState(false);
 
-  const keyEvents = events.filter((e) => !HEARTBEAT_KINDS.has(e.kind));
+  const p0 = events.filter((e) => eventSeverity(e.kind).code === "P0");
+  const p1 = events.filter((e) => eventSeverity(e.kind).code === "P1");
+  const p2 = events.filter((e) => eventSeverity(e.kind).code === "P2");
+  const p3 = events.filter((e) => eventSeverity(e.kind).code === "P3");
+  const important = events.filter((e) => eventSeverity(e.kind).code !== "P3");
+
+  // If no P0-P2 events exist yet, fall back cleanly to showing 全部
+  const activeFilter = filter === "重要" && important.length === 0 ? "全部" : filter;
+
   const counts: Record<string, number> = {
+    重要: important.length,
     全部: foldHeartbeats(events).length,
-    关键: keyEvents.length,
-    切换: events.filter((e) => SWITCH_KINDS.includes(e.kind)).length,
-    熔断: events.filter((e) => CIRCUIT_KINDS.includes(e.kind)).length,
-    出口: events.filter((e) => EXIT_KINDS.includes(e.kind)).length,
+    P0: p0.length,
+    P1: p1.length,
+    P2: p2.length,
+    P3: foldHeartbeats(p3).length,
   };
 
   const rawFiltered = events.filter((e) => {
-    if (filter === "全部") return true;
-    if (filter === "关键") return !HEARTBEAT_KINDS.has(e.kind);
-    if (filter === "切换") return SWITCH_KINDS.includes(e.kind);
-    if (filter === "熔断") return CIRCUIT_KINDS.includes(e.kind);
-    return EXIT_KINDS.includes(e.kind);
+    const code = eventSeverity(e.kind).code;
+    if (activeFilter === "全部") return true;
+    if (activeFilter === "重要") return code !== "P3";
+    return code === activeFilter;
   });
 
   const folded =
-    filter === "全部"
+    activeFilter === "全部" || activeFilter === "P3"
       ? foldHeartbeats(rawFiltered)
       : rawFiltered.map((e) => ({
           ...e,
@@ -321,33 +347,72 @@ function Timeline({ events }: { events: EventRow[] }) {
       <div className={s.row}>
         <h2>
           <History />
-          决策时间轴
+          {title}
           {!!events.length && (
             <span className={s.tlCountPill}>{events.length} 条记录</span>
           )}
         </h2>
-        <div className={s.segments} role="group" aria-label="事件类型">
-          {(["全部", "关键", "切换", "熔断", "出口"] as const).map((v) => (
+        <div className={s.segments} role="group" aria-label="按事件等级筛选">
+          {(
+            [
+              ["重要", "重要 P0–P2"],
+              ["全部", "全部"],
+              ["P0", "P0 严重"],
+              ["P1", "P1 调度"],
+              ["P2", "P2 恢复"],
+              ["P3", "P3 常规"],
+            ] as const
+          ).map(([key, label]) => (
             <button
-              key={v}
+              key={key}
               type="button"
-              aria-pressed={filter === v}
+              aria-pressed={activeFilter === key}
               onClick={() => {
-                set(v);
+                set(key);
                 setShowAll(false);
               }}
             >
-              {v}
-              {counts[v] > 0 && <em className={s.segCount}>{counts[v]}</em>}
+              {label}
+              {counts[key] > 0 && <em className={s.segCount}>{counts[key]}</em>}
             </button>
           ))}
         </div>
       </div>
 
+      {/* Severity Overview Strip */}
+      <div className={s.tlLevelBar}>
+        {(
+          [
+            ["P0", "严重 · 熔断 / 漂移 / 回退", "danger", p0.length],
+            ["P1", "调度 · 切换 / 接管 / 策略", "switch", p1.length],
+            ["P2", "恢复 · 校验 / 恢复 / 探测", "ok", p2.length],
+            ["P3", "常规 · 保持最优 / 冷却心跳", "muted", foldHeartbeats(p3).length],
+          ] as const
+        ).map(([code, desc, tone, count]) => (
+          <button
+            key={code}
+            type="button"
+            className={s.tlLevelStat}
+            data-tone={tone}
+            data-active={activeFilter === code ? "true" : undefined}
+            onClick={() => {
+              set(activeFilter === code ? "重要" : code);
+              setShowAll(false);
+            }}
+          >
+            <span className={s.tlLevelTag} data-tone={tone}>
+              {code}
+            </span>
+            <span className={s.tlLevelDesc}>{desc}</span>
+            <strong>{count}</strong>
+          </button>
+        ))}
+      </div>
+
       {!folded.length ? (
         <div className={s.tlEmpty}>
           <CircleCheck size={16} />
-          <span>当前筛选下暂无此类事件</span>
+          <span>当前等级下暂无此类决策记录</span>
         </div>
       ) : (
         <div className={s.tlRoot}>
@@ -359,7 +424,8 @@ function Timeline({ events }: { events: EventRow[] }) {
               </div>
               <div className={s.tlRail}>
                 {g.items.map((e, idx) => {
-                  const tone = eventTone(e.kind);
+                  const sev = eventSeverity(e.kind);
+                  const tone = sev.tone;
                   const isFolded = e.repeatCount > 1;
                   return (
                     <div
@@ -372,6 +438,9 @@ function Timeline({ events }: { events: EventRow[] }) {
                       </span>
                       <div className={s.tlCard} data-tone={tone}>
                         <div className={s.tlCardHead}>
+                          <span className={s.tlSevBadge} data-tone={tone}>
+                            {sev.code} {sev.label}
+                          </span>
                           <strong>{reasons[e.kind] ?? e.kind}</strong>
                           {isFolded && (
                             <span className={s.tlRepeat}>
@@ -1692,6 +1761,118 @@ function icon(n: number) {
   const Icon = icons[n];
   return <Icon size={15} />;
 }
+function TimelinePulse({
+  events,
+  deviceName,
+  onOpenFull,
+}: {
+  events: EventRow[];
+  deviceName?: string;
+  onOpenFull: () => void;
+}) {
+  if (!events.length) return null;
+  const p0Count = events.filter((e) => eventSeverity(e.kind).code === "P0").length;
+  const p1Count = events.filter((e) => eventSeverity(e.kind).code === "P1").length;
+  const p2Count = events.filter((e) => eventSeverity(e.kind).code === "P2").length;
+  const key = events.filter((e) => eventSeverity(e.kind).code !== "P3");
+  const preview = (key.length ? key : foldHeartbeats(events)).slice(0, 4);
+
+  return (
+    <section className={s.pulseCard} aria-label="近期关键决策动态">
+      <div className={s.pulseHead}>
+        <div className={s.pulseTitle}>
+          <History size={16} />
+          <strong>决策时间轴 · 近期动态</strong>
+          {deviceName && <span className={s.pulseDevice}>{deviceName}</span>}
+          <div className={s.pulseCounts}>
+            {p0Count > 0 && <span className={s.tlSevBadge} data-tone="danger">P0 {p0Count}</span>}
+            {p1Count > 0 && <span className={s.tlSevBadge} data-tone="switch">P1 {p1Count}</span>}
+            {p2Count > 0 && <span className={s.tlSevBadge} data-tone="ok">P2 {p2Count}</span>}
+          </div>
+        </div>
+        <button type="button" className={s.pulseMoreBtn} onClick={onOpenFull}>
+          完整时间轴与分级筛选
+          <ArrowRight size={13} />
+        </button>
+      </div>
+      <div className={s.pulseList}>
+        {preview.map((e, idx) => {
+          const sev = eventSeverity(e.kind);
+          return (
+            <div key={`${e.time}-${e.kind}-${idx}`} className={s.pulseRow} data-tone={sev.tone}>
+              <span className={s.tlSevBadge} data-tone={sev.tone}>
+                {sev.code} {sev.label}
+              </span>
+              <strong>{reasons[e.kind] ?? e.kind}</strong>
+              {e.before && e.node ? (
+                <span className={s.pulseNode}>
+                  {prettyNode(e.before)} → {prettyNode(e.node)}
+                </span>
+              ) : (
+                e.node && <span className={s.pulseNode}>{prettyNode(e.node)}</span>
+              )}
+              {e.ip && <span className={s.pulseIp}>{e.ip}</span>}
+              <time>{clockShort(e.time)}</time>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+function PublicPoolPreview({ live }: { live: Live }) {
+  const lines = live.network?.lines ?? [];
+  const providers = Array.from(new Set(lines.map((l) => l.provider)));
+  return (
+    <section className={s.panel}>
+      <div className={s.row}>
+        <h2>
+          <Route />
+          智能调度与线路池实时态势
+        </h2>
+        <span className={s.tlCountPill}>当前账号未绑定本机守护客户端</span>
+      </div>
+      <p>
+        当前已为你开放完整的智能调度视图；接入支持上报的本机客户端后，即可在此实时查看评分拆解、切换线路、配置网络场景偏好并追踪 P0–P3 决策时间轴。
+      </p>
+      {providers.length > 0 && (
+        <div className={s.publicPoolGrid}>
+          {providers.map((provider) => {
+            const pool = lines.filter((l) => l.provider === provider);
+            const reachable = pool.filter((l) => l.ms !== null);
+            const bestMs = reachable.length
+              ? Math.min(...reachable.map((l) => l.ms as number))
+              : null;
+            return (
+              <div key={provider} className={s.publicPoolCard}>
+                <div className={s.row}>
+                  <strong>{provider}</strong>
+                  <span className={s.tlSevBadge} data-tone={reachable.length ? "ok" : "danger"}>
+                    {reachable.length} / {pool.length} 可达
+                  </span>
+                </div>
+                <div className={s.bands}>
+                  {pool.map((l) => (
+                    <i
+                      key={l.name}
+                      title={`${l.provider} ${l.name} · ${l.ms != null ? l.ms + " ms" : "不可达"}`}
+                      data-state={l.ms !== null ? "ok" : "open"}
+                    />
+                  ))}
+                </div>
+                <span className={s.sampleMeta}>
+                  最低入口延迟 {bestMs != null ? `${bestMs} ms` : "待探测"}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+}
+
 export function Operations({
   live,
   rows,
@@ -1735,7 +1916,7 @@ export function Operations({
     ready: false,
   });
 
-  const allowed = live ? (live.host ? [0, 1, 2, 3, 4] : [0, 3, 4]) : [];
+  const allowed = live ? [0, 1, 2, 3, 4] : [];
   const i = allowed.includes(page) ? page : 0;
 
   useLayoutEffect(() => {
@@ -1846,7 +2027,39 @@ export function Operations({
               <b>查看全部 ({issues.length})</b>
             </button>
           )}
+          {(() => {
+            const recentP0 = d?.dispatch.events.find(
+              (e) =>
+                eventSeverity(e.kind).code === "P0" &&
+                live.time - e.time <= 1800,
+            );
+            if (!recentP0) return null;
+            return (
+              <button
+                type="button"
+                className={s.p0Ribbon}
+                onClick={() => set(1)}
+              >
+                <span className={s.tlSevBadge} data-tone="danger">
+                  P0 严重
+                </span>
+                <span>
+                  {reasons[recentP0.kind] ?? recentP0.kind}
+                  {recentP0.node ? ` · ${prettyNode(recentP0.node)}` : ""}
+                  {recentP0.ip ? ` · ${recentP0.ip}` : ""}
+                </span>
+                <b>查看决策时间轴 →</b>
+              </button>
+            );
+          })()}
           {children}
+          {d && d.dispatch.events.length > 0 && (
+            <TimelinePulse
+              events={d.dispatch.events}
+              deviceName={d.displayName}
+              onOpenFull={() => set(1)}
+            />
+          )}
         </>
       ) : (
         <div className={s.body} data-page={i}>
@@ -1872,11 +2085,7 @@ export function Operations({
               <span>最近上报 {time(d.received)}</span>
             </div>
           )}
-          {i === 1 && !d && (
-            <section className={s.panel}>
-              等待已授权的设备上报，未接入的客户端不会参与控制。
-            </section>
-          )}
+          {i === 1 && !d && <PublicPoolPreview live={live} />}
           {i === 1 && d && <Schedule d={d} key={d.device} />}
           {i === 2 && (
             <>

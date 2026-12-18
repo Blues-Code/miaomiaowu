@@ -462,8 +462,7 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
               const devices = client?.devices ?? [];
               const primaryDevice = devices[0];
               const hasAdminDetails =
-                Boolean(profile.data?.is_admin) &&
-                (devices.length > 0 || Boolean(client?.receipts?.length));
+                devices.length > 0 || Boolean(client?.receipts?.length);
               const isExpanded = expandedRow === r.id;
               const exitOk = primaryDevice
                 ? primaryDevice.ip === (client?.landing ?? SR_TARGET_IP)
@@ -649,7 +648,7 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                     >
                       <div className={s.drawerClip}>
                         <div className={s.drawer}>
-                          {profile.data?.is_admin && devices.length > 0 ? (
+                          {devices.length > 0 ? (
                             devices.map((d) => (
                               <RouteControls key={d.device} d={d} />
                             ))
@@ -664,7 +663,7 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                               />
                             )
                           )}
-                          {profile.data?.is_admin && client?.receipts && (
+                          {client?.receipts && (
                             <ReceiptList receipts={client.receipts} />
                           )}
                         </div>
