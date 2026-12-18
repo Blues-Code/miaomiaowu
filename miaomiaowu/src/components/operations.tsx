@@ -36,6 +36,7 @@ import {
   Gauge,
   Plus,
   X,
+  Download,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { SR_TARGET_IP, SR_SITE_HOST } from "@/lib/smartrealm-config";
@@ -2721,7 +2722,7 @@ function DeviceFleetBar({
   const [label, setLabel] = useState("");
   const [creating, setCreating] = useState(false);
   const [revokingId, setRevokingId] = useState("");
-  const [pairPlat, setPairPlat] = useState<"unix" | "win">("unix");
+  const [pairPlat, setPairPlat] = useState<"unix" | "win" | "manual">("unix");
   const [copiedCmd, setCopiedCmd] = useState(false);
   const [pairInfo, setPairInfo] = useState<{
     token: string;
@@ -2787,9 +2788,11 @@ function DeviceFleetBar({
   };
 
   const enrollCmd = pairInfo
-    ? pairPlat === "win"
-      ? `smartrealm-agent.exe enroll --server https://${SR_SITE_HOST} --token ${pairInfo.token}${pairInfo.label ? ` --name "${pairInfo.label}"` : ""}\nsmartrealm-agent.exe run`
-      : `smartrealm-agent enroll --server https://${SR_SITE_HOST} --token ${pairInfo.token}${pairInfo.label ? ` --name "${pairInfo.label}"` : ""} && smartrealm-agent run`
+    ? pairPlat === "unix"
+      ? `curl -fsSL https://${SR_SITE_HOST}/agent/install.sh | bash -s -- --server https://${SR_SITE_HOST} --token ${pairInfo.token}${pairInfo.label ? ` --name "${pairInfo.label}"` : ""}`
+      : pairPlat === "win"
+        ? `$env:SR_SERVER="https://${SR_SITE_HOST}"; $env:SR_TOKEN="${pairInfo.token}";${pairInfo.label ? ` $env:SR_NAME="${pairInfo.label}";` : ""} irm https://${SR_SITE_HOST}/agent/install.ps1 | iex`
+        : `smartrealm-agent enroll --server https://${SR_SITE_HOST} --token ${pairInfo.token}${pairInfo.label ? ` --name "${pairInfo.label}"` : ""} && smartrealm-agent run`
     : "";
 
   const copyCommand = async () => {
@@ -2963,6 +2966,56 @@ function DeviceFleetBar({
               </button>
             </div>
 
+            <div className={s.agentDownloadBar}>
+              <span className={s.agentDlTitle}>
+                <Download size={13} />
+                探针直链下载
+              </span>
+              <a
+                className={s.agentDlPill}
+                href="/agent/smartrealm-agent-darwin-arm64"
+                download
+              >
+                macOS Apple Silicon
+              </a>
+              <a
+                className={s.agentDlPill}
+                href="/agent/smartrealm-agent-darwin-amd64"
+                download
+              >
+                macOS Intel
+              </a>
+              <a
+                className={s.agentDlPill}
+                href="/agent/smartrealm-agent-linux-amd64"
+                download
+              >
+                Linux x64
+              </a>
+              <a
+                className={s.agentDlPill}
+                href="/agent/smartrealm-agent-linux-arm64"
+                download
+              >
+                Linux ARM64
+              </a>
+              <a
+                className={s.agentDlPill}
+                href="/agent/smartrealm-agent-windows-amd64.exe"
+                download
+              >
+                Windows x64
+              </a>
+              <a
+                className={s.agentDlSum}
+                href="/agent/SHA256SUMS.txt"
+                target="_blank"
+                rel="noreferrer"
+              >
+                SHA256
+              </a>
+            </div>
+
             {pairInfo && (
               <div className={s.pairResult}>
                 <div className={s.pairResultHead}>
@@ -2976,14 +3029,21 @@ function DeviceFleetBar({
                       data-active={pairPlat === "unix" ? "true" : "false"}
                       onClick={() => setPairPlat("unix")}
                     >
-                      macOS / Linux
+                      macOS / Linux 一键安装
                     </button>
                     <button
                       type="button"
                       data-active={pairPlat === "win" ? "true" : "false"}
                       onClick={() => setPairPlat("win")}
                     >
-                      Windows
+                      Windows 一键安装
+                    </button>
+                    <button
+                      type="button"
+                      data-active={pairPlat === "manual" ? "true" : "false"}
+                      onClick={() => setPairPlat("manual")}
+                    >
+                      手动命令
                     </button>
                   </div>
                 </div>
@@ -2991,7 +3051,7 @@ function DeviceFleetBar({
                 <div className={s.pairResultFoot}>
                   <span>
                     绑定订阅：{subName(pairInfo.fid)} · 有效期至{" "}
-                    {time(pairInfo.expiresAt)}（使用一次即自动失效）
+                    {time(pairInfo.expiresAt)}（自动校验 SHA256 · 单次使用即失效）
                   </span>
                   <button
                     type="button"

@@ -18,6 +18,11 @@ sub.example.com {
 		path /assets/*
 		file {path}
 	}
+	handle_path /agent/* {
+		root * /srv/smartrealm-agent
+		header Cache-Control "public, max-age=300"
+		file_server
+	}
 	handle /api/smartrealm/overview {
 		reverse_proxy 127.0.0.1:18974
 	}
