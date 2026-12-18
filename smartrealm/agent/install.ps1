@@ -18,26 +18,38 @@ $BinName = "smartrealm-agent-windows-amd64.exe"
 $Target  = Join-Path $InstallDir "smartrealm-agent.exe"
 $BinUrl  = "$Server/agent/$BinName"
 $SumUrl  = "$Server/agent/SHA256SUMS.txt"
+$SigUrl  = "$Server/agent/SHA256SUMS.txt.sig"
+$SumsPath = Join-Path $InstallDir "SHA256SUMS.txt.tmp"
+$SigPath  = Join-Path $InstallDir "SHA256SUMS.txt.sig.tmp"
 
-Write-Host "[1/3] Downloading $BinName ..." -ForegroundColor Cyan
+Write-Host "[1/3] Downloading $BinName & signed manifest ..." -ForegroundColor Cyan
+Invoke-WebRequest -Uri $SumUrl -OutFile $SumsPath -UseBasicParsing
+Invoke-WebRequest -Uri $SigUrl -OutFile $SigPath -UseBasicParsing
 Invoke-WebRequest -Uri $BinUrl -OutFile $Target -UseBasicParsing
 
-Write-Host "[2/3] Verifying SHA256 checksum ..." -ForegroundColor Cyan
+Write-Host "[2/3] Verifying offline Ed25519 signature & SHA256 ..." -ForegroundColor Cyan
 try {
-    $Sums = (Invoke-WebRequest -Uri $SumUrl -UseBasicParsing).Content
+    $Sums = Get-Content $SumsPath -Raw
     $Line = ($Sums -split "`n") | Where-Object { $_ -match [regex]::Escape($BinName) } | Select-Object -First 1
-    if ($Line) {
-        $Expected = ($Line.Trim() -split "\s+")[0].ToLower()
-        $Actual   = (Get-FileHash -Path $Target -Algorithm SHA256).Hash.ToLower()
-        if ($Actual -ne $Expected) {
-            Remove-Item -Force $Target
-            throw "SHA256 mismatch! expected=$Expected actual=$Actual"
-        }
-        Write-Host "      SHA256 verified OK." -ForegroundColor Green
+    if (-not $Line) { throw "$BinName missing from SHA256SUMS.txt" }
+    $Expected = ($Line.Trim() -split "\s+")[0].ToLower()
+    $Actual   = (Get-FileHash -Path $Target -Algorithm SHA256).Hash.ToLower()
+    if ($Actual -ne $Expected) {
+        Remove-Item -Force $Target
+        throw "SHA256 mismatch! expected=$Expected actual=$Actual"
     }
+    & $Target verify-release --sums $SumsPath --sig $SigPath --file $Target --name $BinName
+    if ($LASTEXITCODE -ne 0) {
+        Remove-Item -Force $Target
+        throw "Ed25519 offline release signature verification FAILED!"
+    }
+    Write-Host "      Ed25519 signature + SHA256 verified OK." -ForegroundColor Green
 } catch {
+    Remove-Item -Force -ErrorAction SilentlyContinue $SumsPath, $SigPath, $Target
     Write-Error $_
     exit 1
+} finally {
+    Remove-Item -Force -ErrorAction SilentlyContinue $SumsPath, $SigPath
 }
 
 Write-Host "[3/3] Enrolling device with SmartRealm ..." -ForegroundColor Cyan

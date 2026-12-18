@@ -180,6 +180,7 @@ func main() {
 	mux.Handle("/api/admin/users/delete", auth.RequireAdmin(tokenStore, userRepo, handler.NewUserDeleteHandler(repo, tokenStore)))
 	mux.Handle("/api/admin/users/status", auth.RequireAdmin(tokenStore, userRepo, handler.NewUserStatusHandler(repo, tokenStore)))
 	mux.Handle("/api/admin/users/reset-password", auth.RequireAdmin(tokenStore, userRepo, handler.NewUserResetPasswordHandler(repo)))
+	mux.Handle("/api/admin/users/reset-2fa", auth.RequireAdmin(tokenStore, userRepo, handler.NewUserReset2FAHandler(repo, tokenStore)))
 	mux.Handle("/api/admin/users/remark", auth.RequireAdmin(tokenStore, userRepo, handler.NewUserRemarkHandler(repo)))
 	mux.Handle("/api/admin/users/custom-short-code", auth.RequireAdmin(tokenStore, userRepo, handler.NewUserCustomShortCodeHandler(repo)))
 	// 订阅获取开关:关掉某个用户的全部订阅链接,支持限时打开到期自动关(见 handler/subscription_fetch.go)
@@ -412,9 +413,10 @@ func main() {
 
 	allowedOrigins := getAllowedOrigins()
 
-	// 静默模式中间件
+	// 静默模式中间件 + 全员强制 2FA 中间件
 	silentModeManager := handler.NewSilentModeManager(repo, tokenStore)
-	handlerWithAudit := handler.OperationAuditMiddleware(mux, repo, tokenStore)
+	handlerWith2FA := handler.Mandatory2FAMiddleware(mux, tokenStore, repo)
+	handlerWithAudit := handler.OperationAuditMiddleware(handlerWith2FA, repo, tokenStore)
 	handlerWithSilentMode := silentModeManager.Middleware(handlerWithAudit)
 	handlerWithCORS := withCORS(handlerWithSilentMode, allowedOrigins)
 

@@ -7,6 +7,10 @@ export interface ProfileResponse {
   avatar_url: string
   role: string
   is_admin: boolean
+  two_factor_enabled?: boolean
+  passkey_count?: number
+  mandatory_2fa?: boolean
+  require_2fa_setup?: boolean
 }
 
 export const profileQueryFn = async (): Promise<ProfileResponse> => {

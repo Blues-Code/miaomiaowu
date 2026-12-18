@@ -28,10 +28,11 @@ import (
 )
 
 const (
-	agentVersion  = "0.3.0"
-	probeEndpoint = "https://www.gstatic.com/generate_204"
-	routeSuffix   = " → SmartRealm"
-	maxLogBytes   = 1 << 20 // 1 MiB hard cap for local log file
+	agentVersion           = "0.3.1"
+	probeEndpoint          = "https://www.gstatic.com/generate_204"
+	routeSuffix            = " → SmartRealm"
+	maxLogBytes            = 1 << 20 // 1 MiB hard cap for local log file
+	releaseVerifyPubKeyHex = "8a29616a39a96386a8339eae37fb1a408c6d15fe87cead5a2426530f3616be1d"
 )
 
 func detectHardwareModel() string {
@@ -792,6 +793,84 @@ func cmdStatus(args []string) error {
 	return nil
 }
 
+func verifyReleaseSignatureWithPubKey(pubKeyHex string, sumsBytes []byte, sigBase64 string) error {
+	pubBytes, err := hex.DecodeString(strings.TrimSpace(pubKeyHex))
+	if err != nil || len(pubBytes) != ed25519.PublicKeySize {
+		return errors.New("invalid embedded release public key")
+	}
+	sigBytes, err := base64.StdEncoding.DecodeString(strings.TrimSpace(sigBase64))
+	if err != nil || len(sigBytes) != ed25519.SignatureSize {
+		return errors.New("invalid release signature encoding (expected 64-byte base64 Ed25519 signature)")
+	}
+	if !ed25519.Verify(ed25519.PublicKey(pubBytes), sumsBytes, sigBytes) {
+		return errors.New("Ed25519 offline release signature verification FAILED — refusing untrusted upgrade")
+	}
+	return nil
+}
+
+func verifyReleaseArtifactWithPubKey(pubKeyHex string, sumsBytes []byte, sigBase64, binName string, binBytes []byte) error {
+	if err := verifyReleaseSignatureWithPubKey(pubKeyHex, sumsBytes, sigBase64); err != nil {
+		return err
+	}
+	expected := ""
+	for _, line := range strings.Split(string(sumsBytes), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && fields[1] == binName {
+			expected = fields[0]
+			break
+		}
+	}
+	if expected == "" {
+		return fmt.Errorf("artifact %q not listed in signed SHA256SUMS.txt", binName)
+	}
+	h := sha256.Sum256(binBytes)
+	actual := hex.EncodeToString(h[:])
+	if !strings.EqualFold(actual, expected) {
+		return fmt.Errorf("SHA256 mismatch for %s: expected %s got %s", binName, expected, actual)
+	}
+	return nil
+}
+
+func cmdVerifyRelease(args []string) error {
+	fs := flag.NewFlagSet("verify-release", flag.ExitOnError)
+	sumsPath := fs.String("sums", "", "Path to SHA256SUMS.txt")
+	sigPath := fs.String("sig", "", "Path to SHA256SUMS.txt.sig")
+	filePath := fs.String("file", "", "Optional artifact binary path to verify against SHA256SUMS.txt")
+	fileName := fs.String("name", "", "Artifact name inside SHA256SUMS.txt (defaults to basename of --file)")
+	_ = fs.Parse(args)
+	if *sumsPath == "" || *sigPath == "" {
+		return errors.New("verify-release requires --sums and --sig")
+	}
+	sumsBytes, err := os.ReadFile(*sumsPath)
+	if err != nil {
+		return fmt.Errorf("read sums: %w", err)
+	}
+	sigBytes, err := os.ReadFile(*sigPath)
+	if err != nil {
+		return fmt.Errorf("read sig: %w", err)
+	}
+	if *filePath == "" {
+		if err := verifyReleaseSignatureWithPubKey(releaseVerifyPubKeyHex, sumsBytes, string(sigBytes)); err != nil {
+			return err
+		}
+		fmt.Println("Ed25519 offline release signature verified OK.")
+		return nil
+	}
+	binBytes, err := os.ReadFile(*filePath)
+	if err != nil {
+		return fmt.Errorf("read file: %w", err)
+	}
+	name := strings.TrimSpace(*fileName)
+	if name == "" {
+		name = filepath.Base(*filePath)
+	}
+	if err := verifyReleaseArtifactWithPubKey(releaseVerifyPubKeyHex, sumsBytes, string(sigBytes), name, binBytes); err != nil {
+		return err
+	}
+	fmt.Printf("Ed25519 signature + SHA256 verified OK for %s.\n", name)
+	return nil
+}
+
 func cmdUpgrade(args []string) error {
 	fs := flag.NewFlagSet("upgrade", flag.ExitOnError)
 	cfgPath := fs.String("config", defaultConfigPath(), "Config file path")
@@ -808,7 +887,32 @@ func cmdUpgrade(args []string) error {
 	base := strings.TrimRight(cfg.Server, "/") + "/agent/"
 	client := &http.Client{Timeout: 60 * time.Second}
 
-	fmt.Printf("Downloading %s ...\n", binName)
+	fmt.Println("[1/3] Downloading signed SHA256SUMS manifest & offline Ed25519 signature ...")
+	sumResp, err := client.Get(base + "SHA256SUMS.txt")
+	if err != nil || sumResp.StatusCode != 200 {
+		return fmt.Errorf("failed to download SHA256SUMS.txt (err=%v)", err)
+	}
+	sumRaw, err := io.ReadAll(io.LimitReader(sumResp.Body, 1<<16))
+	sumResp.Body.Close()
+	if err != nil {
+		return fmt.Errorf("read SHA256SUMS.txt: %w", err)
+	}
+
+	sigResp, err := client.Get(base + "SHA256SUMS.txt.sig")
+	if err != nil || sigResp.StatusCode != 200 {
+		return fmt.Errorf("failed to download SHA256SUMS.txt.sig (offline signature required; err=%v)", err)
+	}
+	sigRaw, err := io.ReadAll(io.LimitReader(sigResp.Body, 4096))
+	sigResp.Body.Close()
+	if err != nil {
+		return fmt.Errorf("read SHA256SUMS.txt.sig: %w", err)
+	}
+	if err := verifyReleaseSignatureWithPubKey(releaseVerifyPubKeyHex, sumRaw, string(sigRaw)); err != nil {
+		return err
+	}
+	fmt.Println("      Ed25519 offline signature verified OK.")
+
+	fmt.Printf("[2/3] Downloading %s ...\n", binName)
 	resp, err := client.Get(base + binName)
 	if err != nil || resp.StatusCode != 200 {
 		return fmt.Errorf("download failed (err=%v)", err)
@@ -818,24 +922,11 @@ func cmdUpgrade(args []string) error {
 	if err != nil {
 		return err
 	}
-	// Verify SHA256 against SHA256SUMS.txt
-	sumResp, err := client.Get(base + "SHA256SUMS.txt")
-	if err == nil && sumResp.StatusCode == 200 {
-		sumRaw, _ := io.ReadAll(io.LimitReader(sumResp.Body, 1<<16))
-		sumResp.Body.Close()
-		for _, line := range strings.Split(string(sumRaw), "\n") {
-			fields := strings.Fields(line)
-			if len(fields) >= 2 && fields[1] == binName {
-				h := sha256.Sum256(binBytes)
-				actual := hex.EncodeToString(h[:])
-				if !strings.EqualFold(actual, fields[0]) {
-					return fmt.Errorf("SHA256 mismatch: expected %s got %s", fields[0], actual)
-				}
-				fmt.Println("SHA256 verified OK.")
-				break
-			}
-		}
+
+	if err := verifyReleaseArtifactWithPubKey(releaseVerifyPubKeyHex, sumRaw, string(sigRaw), binName, binBytes); err != nil {
+		return err
 	}
+	fmt.Println("[3/3] Signed SHA256 verified OK — installing ...")
 	exePath, err := os.Executable()
 	if err != nil {
 		return err
@@ -862,7 +953,7 @@ func cmdUpgrade(args []string) error {
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Printf("smartrealm-agent v%s\nUsage:\n  smartrealm-agent enroll --server https://... --token SR-... [--name ...]\n  smartrealm-agent run\n  smartrealm-agent upgrade\n  smartrealm-agent status\n  smartrealm-agent version\n", agentVersion)
+		fmt.Printf("smartrealm-agent v%s\nUsage:\n  smartrealm-agent enroll --server https://... --token SR-... [--name ...]\n  smartrealm-agent run\n  smartrealm-agent upgrade\n  smartrealm-agent verify-release --sums <SHA256SUMS.txt> --sig <SHA256SUMS.txt.sig> [--file <bin> --name <binName>]\n  smartrealm-agent status\n  smartrealm-agent version\n", agentVersion)
 		os.Exit(1)
 	}
 	var err error
@@ -873,6 +964,8 @@ func main() {
 		err = cmdRun(os.Args[2:])
 	case "upgrade":
 		err = cmdUpgrade(os.Args[2:])
+	case "verify-release":
+		err = cmdVerifyRelease(os.Args[2:])
 	case "status":
 		err = cmdStatus(os.Args[2:])
 	case "version":

@@ -603,6 +603,7 @@ function TwoFactorCard() {
       setRecoveryCodes(data.recovery_codes)
       setSetupStep('recovery')
       queryClient.invalidateQueries({ queryKey: ['2fa-status'] })
+      queryClient.invalidateQueries({ queryKey: ['profile'] })
     },
     onError: (error) => {
       handleServerError(error)
@@ -620,10 +621,10 @@ function TwoFactorCard() {
       setDisableOpen(false)
       setDisableCode('')
       queryClient.invalidateQueries({ queryKey: ['2fa-status'] })
+      queryClient.invalidateQueries({ queryKey: ['profile'] })
     },
     onError: (error) => {
       handleServerError(error)
-      toast.error('验证码无效')
       setDisableCode('')
     },
   })
@@ -903,6 +904,7 @@ function PasskeyCard() {
     onSuccess: () => {
       setNewName('')
       queryClient.invalidateQueries({ queryKey: ['passkeys'] })
+      queryClient.invalidateQueries({ queryKey: ['profile'] })
       toast.success('passkey 添加成功')
     },
     onError: (error) => {
@@ -917,6 +919,7 @@ function PasskeyCard() {
     mutationFn: async (id: number) => deletePasskey(id),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['passkeys'] })
+      queryClient.invalidateQueries({ queryKey: ['profile'] })
       toast.success('passkey 已删除')
     },
     onError: handleServerError,

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { type QueryClient } from '@tanstack/react-query'
+import { type QueryClient, useQuery } from '@tanstack/react-query'
 import {
   createRootRouteWithContext,
   Outlet,
@@ -8,9 +8,11 @@ import {
 import { ReactQueryDevtools } from '@tanstack/react-query-devtools'
 import { TanStackRouterDevtools } from '@tanstack/react-router-devtools'
 import { useAuthStore } from '@/stores/auth-store'
+import { profileQueryFn } from '@/lib/profile'
 import { Toaster } from '@/components/ui/sonner'
 import { AnimeStarfield } from '@/components/anime-starfield'
 import { DebugFloatingViewer } from '@/components/debug-floating-viewer'
+import { Mandatory2FAGate } from '@/components/mandatory-2fa-gate'
 import { NavigationProgress } from '@/components/navigation-progress'
 import { Topbar } from '@/components/layout/topbar'
 import { CommandPalette } from '@/components/command-palette'
@@ -23,8 +25,20 @@ function RootComponent() {
   // Topbar 挂在根组件里、只渲染一次:页面间导航时它不再卸载重建 —— 既省掉每次
   // 重新测量溢出/重新拉 profile,也让液态玻璃的「流动滑块」能真正滑动而不是跳变
   // (滑块靠对同一个持久 DOM 容器做布局动画,topbar 每页重建就没有「上一个位置」可动)。
-  const showTopbar =
+  const isAuthedAppRoute =
     Boolean(auth.accessToken) && pathname !== '/login' && pathname !== '/404'
+
+  const { data: profile, isLoading: profileLoading } = useQuery({
+    queryKey: ['profile'],
+    queryFn: profileQueryFn,
+    enabled: isAuthedAppRoute,
+    staleTime: 60 * 1000,
+    retry: false,
+  })
+
+  const mustSetup2FA = Boolean(isAuthedAppRoute && profile?.require_2fa_setup)
+  const waitingSecurityGate = Boolean(isAuthedAppRoute && profileLoading && !profile)
+  const showTopbar = isAuthedAppRoute && !mustSetup2FA && !waitingSecurityGate
 
   useEffect(() => {
     const checkMobile = () => {
@@ -40,11 +54,19 @@ function RootComponent() {
   return (
     <>
       <NavigationProgress />
-      {auth.accessToken && <AnimeStarfield />}
+      {auth.accessToken && !mustSetup2FA && <AnimeStarfield />}
       {showTopbar && <Topbar />}
-      {auth.accessToken && <CommandPalette />}
-      <Outlet />
-      <DebugFloatingViewer />
+      {isAuthedAppRoute && !mustSetup2FA && !waitingSecurityGate && <CommandPalette />}
+      {mustSetup2FA && profile ? (
+        <Mandatory2FAGate profile={profile} />
+      ) : waitingSecurityGate ? (
+        <div className='flex min-h-svh items-center justify-center text-sm text-muted-foreground'>
+          正在验证账号安全状态...
+        </div>
+      ) : (
+        <Outlet />
+      )}
+      {!mustSetup2FA && <DebugFloatingViewer />}
       <Toaster
         duration={5000}
         visibleToasts={5}

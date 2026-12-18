@@ -56,6 +56,8 @@ type UserRow = {
   // 订阅获取开关:on / off;限时打开时 subscription_fetch_until 为到期时刻(unix 秒)
   subscription_fetch?: string
   subscription_fetch_until?: number
+  two_factor_enabled?: boolean
+  passkey_count?: number
 }
 
 type SubscriptionFetchPayload = {
@@ -170,6 +172,7 @@ function UsersPage() {
   const { auth } = useAuthStore()
   const queryClient = useQueryClient()
   const [resetState, setResetState] = useState<ResetState | null>(null)
+  const [reset2FAUsername, setReset2FAUsername] = useState<string | null>(null)
   const [deleteUsername, setDeleteUsername] = useState<string | null>(null)
   const [createOpen, setCreateOpen] = useState(false)
   const [createState, setCreateState] = useState<CreateState>({
@@ -266,6 +269,20 @@ function UsersPage() {
       toast.success('用户已删除')
       queryClient.invalidateQueries({ queryKey: ['admin-users'] })
       setDeleteUsername(null)
+    },
+    onError: (error) => {
+      handleServerError(error)
+    },
+  })
+
+  const reset2FAMutation = useMutation({
+    mutationFn: async (username: string) => {
+      await api.post('/api/admin/users/reset-2fa', { username })
+    },
+    onSuccess: () => {
+      toast.success('已重置该用户的 2FA 绑定，下次登录将重新引导绑定')
+      queryClient.invalidateQueries({ queryKey: ['admin-users'] })
+      setReset2FAUsername(null)
     },
     onError: (error) => {
       handleServerError(error)
@@ -602,6 +619,35 @@ function UsersPage() {
                   cellClassName: 'text-center',
                 },
                 {
+                  header: '2FA',
+                  cell: (user) => {
+                    const hasTotp = Boolean(user.two_factor_enabled)
+                    const pkCount = user.passkey_count ?? 0
+                    const bound = hasTotp || pkCount > 0
+                    const label =
+                      hasTotp && pkCount > 0
+                        ? `TOTP + ${pkCount} Passkey`
+                        : hasTotp
+                          ? '已绑 TOTP'
+                          : pkCount > 0
+                            ? `${pkCount} Passkey`
+                            : '待绑定'
+                    return (
+                      <span
+                        className={
+                          bound
+                            ? 'inline-flex items-center rounded-full bg-emerald-500/10 px-2 py-0.5 text-xs font-medium text-emerald-700 dark:text-emerald-300'
+                            : 'inline-flex items-center rounded-full bg-amber-500/10 px-2 py-0.5 text-xs font-medium text-amber-700 dark:text-amber-300'
+                        }
+                      >
+                        {label}
+                      </span>
+                    )
+                  },
+                  headerClassName: 'text-center',
+                  cellClassName: 'text-center',
+                },
+                {
                   header: '订阅获取',
                   cell: (user) => (
                     <SubscriptionFetchControl
@@ -633,6 +679,17 @@ function UsersPage() {
                         >
                           重置密码
                         </Button>
+                        {(user.two_factor_enabled || (user.passkey_count ?? 0) > 0) && (
+                          <Button
+                            size='sm'
+                            variant='outline'
+                            className='h-7 px-2 text-xs'
+                            disabled={reset2FAMutation.isPending}
+                            onClick={() => setReset2FAUsername(user.username)}
+                          >
+                            重置 2FA
+                          </Button>
+                        )}
                         <Button
                           size='sm'
                           variant='outline'
@@ -785,6 +842,29 @@ function UsersPage() {
           </CardContent>
         </Card>
       </main>
+
+      <Dialog open={Boolean(reset2FAUsername)} onOpenChange={(open) => !open && setReset2FAUsername(null)}>
+        <DialogContent className='sm:max-w-md'>
+          <DialogHeader>
+            <DialogTitle>重置用户双因素认证 (2FA)</DialogTitle>
+          </DialogHeader>
+          <p className='text-sm text-muted-foreground'>
+            确认清空 <strong>{reset2FAUsername}</strong> 的验证器 (TOTP) 与 Passkey 绑定，并立即下线其当前会话吗？该用户下次登录时将被要求重新绑定 2FA。
+          </p>
+          <DialogFooter>
+            <DialogClose asChild>
+              <Button variant='outline'>取消</Button>
+            </DialogClose>
+            <Button
+              variant='destructive'
+              disabled={reset2FAMutation.isPending}
+              onClick={() => reset2FAUsername && reset2FAMutation.mutate(reset2FAUsername)}
+            >
+              {reset2FAMutation.isPending ? '重置中...' : '确认重置 2FA'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={createOpen} onOpenChange={(open) => setCreateOpen(open)}>
         <DialogContent className='sm:max-w-lg max-h-[90vh] overflow-y-auto'>

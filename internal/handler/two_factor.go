@@ -155,7 +155,7 @@ func NewTwoFactorSetupHandler(manager *auth.Manager, repo *storage.TrafficReposi
 			return
 		}
 
-		key, err := auth.GenerateTOTPKey(username, "妙妙屋")
+		key, err := auth.GenerateTOTPKey(username, "SmartRealm")
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err)
 			return
@@ -242,6 +242,18 @@ func NewTwoFactorDisableHandler(manager *auth.Manager, repo *storage.TrafficRepo
 		if !user.TOTPEnabled {
 			writeError(w, http.StatusBadRequest, errors.New("2FA is not enabled"))
 			return
+		}
+
+		if IsMandatory2FAEnabled() {
+			passkeyCount, countErr := repo.CountWebAuthnCredentials(r.Context(), username)
+			if countErr != nil {
+				writeError(w, http.StatusInternalServerError, countErr)
+				return
+			}
+			if passkeyCount == 0 {
+				writeError(w, http.StatusBadRequest, errors.New("系统已启用全员强制 2FA，请先绑定 Passkey 后再关闭验证器应用"))
+				return
+			}
 		}
 
 		var payload struct {

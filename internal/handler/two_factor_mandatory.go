@@ -1,0 +1,114 @@
+package handler
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"os"
+	"strings"
+
+	"miaomiaowu/internal/auth"
+	"miaomiaowu/internal/storage"
+)
+
+const mandatory2FAEnvKey = "SMARTREALM_REQUIRE_2FA"
+
+// IsMandatory2FAEnabled returns true when全员强制 2FA is active via env.
+func IsMandatory2FAEnabled() bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv(mandatory2FAEnvKey)))
+	return v == "1" || v == "true" || v == "yes" || v == "on"
+}
+
+func userSecondFactorStatus(ctx context.Context, repo *storage.TrafficRepository, username string) (totpEnabled bool, passkeyCount int, err error) {
+	user, err := repo.GetUser(ctx, username)
+	if err != nil {
+		return false, 0, err
+	}
+	passkeyCount, err = repo.CountWebAuthnCredentials(ctx, username)
+	if err != nil {
+		return user.TOTPEnabled, 0, err
+	}
+	return user.TOTPEnabled, passkeyCount, nil
+}
+
+func isMandatory2FAExemptAPIPath(path string) bool {
+	switch path {
+	case "/api/login",
+		"/api/login/2fa",
+		"/api/login/recovery",
+		"/api/login/passkey/begin",
+		"/api/login/passkey/finish",
+		"/api/captcha/config",
+		"/api/public/panel-wallpaper",
+		"/api/clash/subscribe",
+		"/api/speedtest/tester/ws",
+		"/api/user/profile",
+		"/api/user/2fa/status",
+		"/api/user/2fa/setup",
+		"/api/user/2fa/verify-setup",
+		"/api/user/passkey",
+		"/api/user/passkey/register/begin",
+		"/api/user/passkey/register/finish":
+		return true
+	}
+	if strings.HasPrefix(path, "/api/setup/") || strings.HasPrefix(path, "/api/proxy-provider/") {
+		return true
+	}
+	return false
+}
+
+// Mandatory2FAMiddleware blocks authenticated panel API calls for ANY user
+// (admin or regular user) who has neither TOTP nor Passkey bound when
+// SMARTREALM_REQUIRE_2FA=1. Subscription pull endpoints, login endpoints, and
+// 2FA/Passkey onboarding endpoints remain accessible so users are never locked
+// out and VPN clients keep pulling subscriptions uninterrupted.
+func Mandatory2FAMiddleware(next http.Handler, tokens *auth.TokenStore, repo *storage.TrafficRepository) http.Handler {
+	if next == nil || tokens == nil || repo == nil {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !IsMandatory2FAEnabled() || r.Method == http.MethodOptions {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		path := r.URL.Path
+		if !strings.HasPrefix(path, "/api/") || isMandatory2FAExemptAPIPath(path) {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		token := strings.TrimSpace(r.Header.Get(auth.AuthHeader))
+		if token == "" {
+			token = strings.TrimSpace(r.URL.Query().Get("token"))
+		}
+		if token == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		username, ok := tokens.Lookup(token)
+		if !ok {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		totpEnabled, passkeyCount, err := userSecondFactorStatus(r.Context(), repo, username)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+
+		if !totpEnabled && passkeyCount == 0 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusPreconditionRequired)
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"error": "系统已开启全员强制双因素认证 (2FA)，请先绑定验证器或 Passkey 后再继续操作",
+				"code":  "REQUIRE_2FA_SETUP",
+			})
+			return
+		}
+
+		next.ServeHTTP(w, r)
+	})
+}

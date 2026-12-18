@@ -115,3 +115,38 @@ func (r *TrafficRepository) DeleteWebAuthnCredential(ctx context.Context, userna
 	}
 	return nil
 }
+
+// DeleteAllWebAuthnCredentials 清空某用户的全部 passkey（供管理员重置 2FA 使用）。
+func (r *TrafficRepository) DeleteAllWebAuthnCredentials(ctx context.Context, username string) error {
+	_, err := r.db.ExecContext(ctx, `DELETE FROM webauthn_credentials WHERE username = ?`, username)
+	return err
+}
+
+// CountWebAuthnCredentials 返回单个用户已绑定的 passkey 数量。
+func (r *TrafficRepository) CountWebAuthnCredentials(ctx context.Context, username string) (int, error) {
+	var count int
+	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM webauthn_credentials WHERE username = ?`, username).Scan(&count); err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
+// CountWebAuthnCredentialsByUser 一次查出全部用户的 passkey 数量（供用户管理列表使用）。
+func (r *TrafficRepository) CountWebAuthnCredentialsByUser(ctx context.Context) (map[string]int, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT username, COUNT(1) FROM webauthn_credentials GROUP BY username`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	counts := make(map[string]int)
+	for rows.Next() {
+		var username string
+		var count int
+		if err := rows.Scan(&username, &count); err != nil {
+			return nil, err
+		}
+		counts[username] = count
+	}
+	return counts, rows.Err()
+}

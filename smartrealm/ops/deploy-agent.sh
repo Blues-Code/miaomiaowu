@@ -22,7 +22,7 @@ REMOTE_DIR="${SR_AGENT_ROOT:-/srv/smartrealm-agent}"
 echo "=== 1. Cross-compile 5 platform binaries ==="
 OUT="$OUT_DIR" bash "$AGENT_DIR/build.sh"
 
-echo "=== 2. Copy installers/upgraders & generate SHA256SUMS.txt ==="
+echo "=== 2. Copy installers/upgraders & generate SHA256SUMS.txt + offline Ed25519 signature ==="
 cp -f "$AGENT_DIR/install.sh" "$OUT_DIR/install.sh"
 cp -f "$AGENT_DIR/install.ps1" "$OUT_DIR/install.ps1"
 cp -f "$AGENT_DIR/upgrade.sh" "$OUT_DIR/upgrade.sh"
@@ -36,11 +36,22 @@ chmod 644 "$OUT_DIR/install.sh" "$OUT_DIR/install.ps1" "$OUT_DIR/upgrade.sh" "$O
     sha256sum smartrealm-agent-* install.sh install.ps1 upgrade.sh upgrade.ps1 > SHA256SUMS.txt
   fi
 )
+SIGNING_KEY="${SR_SIGNING_KEY:-$HOME/.config/smartrealm-release-signing/release.key}"
+if [ ! -f "$SIGNING_KEY" ]; then
+  echo "ERROR: Offline Ed25519 signing key not found at $SIGNING_KEY" >&2
+  echo "       Generate once on your trusted release Mac via:" >&2
+  echo "       go run smartrealm/ops/sign-release.go -gen -key $SIGNING_KEY -pub ${SIGNING_KEY%.key}.pub" >&2
+  exit 1
+fi
+EMBEDDED_PUB="$(awk '/releaseVerifyPubKeyHex[[:space:]]*=/{gsub(/"/,"",$3); print $3; exit}' "$AGENT_DIR/main.go")"
+go run "$SCRIPT_DIR/sign-release.go" -sign -key "$SIGNING_KEY" -in "$OUT_DIR/SHA256SUMS.txt" -out "$OUT_DIR/SHA256SUMS.txt.sig"
+go run "$SCRIPT_DIR/sign-release.go" -verify -pubhex "$EMBEDDED_PUB" -in "$OUT_DIR/SHA256SUMS.txt" -sig "$OUT_DIR/SHA256SUMS.txt.sig"
+chmod 644 "$OUT_DIR/SHA256SUMS.txt" "$OUT_DIR/SHA256SUMS.txt.sig"
 echo "Package: $version ($OUT_DIR)"
 if [ "$mode" = --package ]; then exit 0; fi
 if [ "$mode" = --stage ]; then
   cd "$OUT_DIR"
-  COPYFILE_DISABLE=1 tar -czf - smartrealm-agent-* install.sh install.ps1 upgrade.sh upgrade.ps1 SHA256SUMS.txt |
+  COPYFILE_DISABLE=1 tar -czf - smartrealm-agent-* install.sh install.ps1 upgrade.sh upgrade.ps1 SHA256SUMS.txt SHA256SUMS.txt.sig |
     ssh -T "$SSH_HOST" "set -eu
       install -d -m 755 /srv/smartrealm-releases
       install -d -m 2775 -g smartrealm-monitor /srv/smartrealm-channel
@@ -53,7 +64,7 @@ if [ "$mode" = --stage ]; then
       chmod 644 \"\$tmp\"/*
       mv -Tn \"\$tmp\" '$version'
       test ! -d \"\$tmp\""
-  echo "Staged $version. Activate in SmartRealm → 探针管理."
+  echo "Staged $version (Ed25519 offline-signed). Activate in SmartRealm → 探针管理."
   exit 0
 fi
 if ssh -T "$SSH_HOST" 'test -L /srv/smartrealm-channel/current/files'; then

@@ -26,6 +26,8 @@ type userEntry struct {
 	SubscriptionFetch string `json:"subscription_fetch"`
 	// 限时打开的到期时刻(unix 秒),只在 on 且限时打开时有值;已到期的这里已经折算成 off(#1497)。
 	SubscriptionFetchUntil int64 `json:"subscription_fetch_until,omitempty"`
+	TwoFactorEnabled       bool  `json:"two_factor_enabled"`
+	PasskeyCount           int   `json:"passkey_count"`
 }
 
 type userStatusRequest struct {
@@ -74,6 +76,7 @@ func NewUserListHandler(repo *storage.TrafficRepository) http.Handler {
 		// 订阅获取开关一次查完(避免 N+1)。读失败时列表照常出,开关一律显示为开。
 		// 限时打开已到期的按 off 显示(只折算不写库,下次拉订阅时会写回)。
 		subFetchMap, _ := repo.ListUserSubscriptionFetch(r.Context())
+		passkeyCounts, _ := repo.CountWebAuthnCredentialsByUser(r.Context())
 		subFetchNow := subscriptionFetchNow()
 
 		entries := make([]userEntry, 0, len(users))
@@ -89,6 +92,8 @@ func NewUserListHandler(repo *storage.TrafficRepository) http.Handler {
 				Remark:              user.Remark,
 				CustomUserShortCode: customCode,
 				SubscriptionFetch:   storage.SubscriptionFetchOn,
+				TwoFactorEnabled:    user.TOTPEnabled,
+				PasskeyCount:        passkeyCounts[user.Username],
 			}
 			if st, ok := subFetchMap[user.Username]; ok {
 				st = st.Effective(subFetchNow)
@@ -481,5 +486,68 @@ func NewUserCustomShortCodeHandler(repo *storage.TrafficRepository) http.Handler
 
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]string{"status": "updated"})
+	})
+}
+
+type userReset2FARequest struct {
+	Username string `json:"username"`
+}
+
+// NewUserReset2FAHandler allows an admin to clear a regular user's TOTP and
+// Passkey bindings (e.g. lost phone & recovery codes) and revokes their active
+// sessions so they must re-bind 2FA on next login.
+func NewUserReset2FAHandler(repo *storage.TrafficRepository, store *auth.TokenStore) http.Handler {
+	if repo == nil {
+		panic("user reset 2fa handler requires repository")
+	}
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeError(w, http.StatusMethodNotAllowed, errors.New("only POST is supported"))
+			return
+		}
+
+		var payload userReset2FARequest
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+
+		username := strings.TrimSpace(payload.Username)
+		if username == "" {
+			writeError(w, http.StatusBadRequest, errors.New("username is required"))
+			return
+		}
+
+		targetUser, err := repo.GetUser(r.Context(), username)
+		if err != nil {
+			if errors.Is(err, storage.ErrUserNotFound) {
+				writeError(w, http.StatusNotFound, errors.New("user not found"))
+				return
+			}
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+
+		if targetUser.Role == storage.RoleAdmin {
+			writeError(w, http.StatusBadRequest, errors.New("不能重置管理员的双因素认证"))
+			return
+		}
+
+		if err := repo.DisableUserTOTP(r.Context(), username); err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		if err := repo.DeleteAllWebAuthnCredentials(r.Context(), username); err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		if store != nil {
+			store.RevokeByUsername(username)
+			_ = repo.DeleteUserSessions(r.Context(), username)
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "reset"})
 	})
 }
