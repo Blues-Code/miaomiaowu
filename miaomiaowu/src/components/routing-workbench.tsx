@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
+  Activity,
   AlertTriangle,
   AppWindow,
   ArrowDown,
@@ -21,15 +22,22 @@ import {
   ListOrdered,
   LockKeyhole,
   Network,
+  Pause,
+  Play,
+  Plug,
   Plus,
+  Radio,
+  RefreshCw,
   RotateCcw,
   Route,
   Save,
   Search,
+  Settings2,
   ShieldBan,
   ShieldCheck,
   Sparkles,
   Trash2,
+  Unplug,
   Upload,
   UserRound,
   Wand2,
@@ -60,12 +68,22 @@ import {
   sortRulesByKind,
 } from './routing-yaml'
 import { WireGuardEditor } from './wireguard-editor'
+import {
+  MIHOMO_PRESETS,
+  buildRuleHitMap,
+  connectionToRule,
+  formatBytesCompact,
+  formatSpeedCompact,
+  useLocalMihomo,
+  type LiveConnection,
+  type OutboundBucket,
+} from './mihomo-live'
 import s from './routing-workbench.module.css'
 
 type Scope = 'personal' | 'global'
 type SetData = Record<Scope, { revision: number; rules: Rule[] }>
 type ActionFilter = 'all' | Rule['action'] | 'disabled' | 'shadow'
-type ViewMode = 'canvas' | 'order' | 'yaml'
+type ViewMode = 'canvas' | 'order' | 'yaml' | 'live'
 
 const endpoint = '/api/user/routing'
 
@@ -226,7 +244,54 @@ export function RoutingWorkbench({
   const [yamlText, setYamlText] = useState('')
   const [yamlDirty, setYamlDirty] = useState(false)
   const [copiedYaml, setCopiedYaml] = useState(false)
+  const [radarCfgOpen, setRadarCfgOpen] = useState(false)
+  const [liveBucketFilter, setLiveBucketFilter] = useState<'all' | OutboundBucket>('all')
+  const [liveSort, setLiveSort] = useState<'traffic' | 'recent'>('traffic')
+  const [liveSearch, setLiveSearch] = useState('')
   const fileInputRef = useRef<HTMLInputElement>(null)
+
+  const mihomo = useLocalMihomo()
+
+  const { data: overviewRate } = useQuery({
+    queryKey: ['routing-server-rate', username, scope],
+    queryFn: async () => {
+      const [ovRes, filesRes] = await Promise.all([
+        api.get<{
+          clients?: Record<string, { rate?: [number, number] }>
+        }>('/api/smartrealm/overview', { timeout: 6000 }),
+        api
+          .get<{ files?: Array<{ id: number; name: string }> }>(
+            '/api/user/subscriptions',
+            { timeout: 6000 }
+          )
+          .catch(() => ({ data: { files: [] } })),
+      ])
+      const clients = ovRes.data?.clients ?? {}
+      const files = filesRes.data?.files ?? []
+      if (scope === 'global' && admin) {
+        let up = 0
+        let down = 0
+        for (const c of Object.values(clients)) {
+          up += c.rate?.[0] ?? 0
+          down += c.rate?.[1] ?? 0
+        }
+        return { up, down }
+      }
+      const match = files.find(
+        (f) => f.name?.toLowerCase() === username.toLowerCase()
+      )
+      const target =
+        (match && clients[String(match.id)]) ||
+        Object.values(clients)[0]
+      return {
+        up: target?.rate?.[0] ?? 0,
+        down: target?.rate?.[1] ?? 0,
+      }
+    },
+    refetchInterval: 15_000,
+    retry: false,
+    staleTime: 10_000,
+  })
 
   const { data, isError, refetch, isFetching } = useQuery({
     queryKey: ['routing', username],
@@ -259,6 +324,78 @@ export function RoutingWorkbench({
     if (viewMode !== 'yaml') return null
     return parseYamlToRules(yamlText)
   }, [viewMode, yamlText])
+
+  const ruleHitMap = useMemo(
+    () => (mihomo.connected ? buildRuleHitMap(mihomo.connections, rules) : new Map()),
+    [mihomo.connected, mihomo.connections, rules]
+  )
+
+  const filteredLiveConns = useMemo(() => {
+    const q = liveSearch.trim().toLowerCase()
+    const list = mihomo.connections.filter((c) => {
+      if (liveBucketFilter !== 'all' && c.outbound !== liveBucketFilter) {
+        return false
+      }
+      if (!q) return true
+      return (
+        c.host.toLowerCase().includes(q) ||
+        c.ip.toLowerCase().includes(q) ||
+        c.processName.toLowerCase().includes(q) ||
+        c.rule.toLowerCase().includes(q) ||
+        c.rulePayload.toLowerCase().includes(q) ||
+        c.exitNode.toLowerCase().includes(q)
+      )
+    })
+    return list.sort((a, b) => {
+      if (liveSort === 'recent') return b.startMs - a.startMs
+      const speedDiff = b.upSpeed + b.downSpeed - (a.upSpeed + a.downSpeed)
+      if (Math.abs(speedDiff) > 128) return speedDiff
+      return b.upload + b.download - (a.upload + a.download)
+    })
+  }, [mihomo.connections, liveBucketFilter, liveSearch, liveSort])
+
+  const addLiveConnectionRule = (
+    conn: LiveConnection,
+    action: Rule['action'],
+    mode: 'target' | 'process' = 'target'
+  ) => {
+    if (!editable) {
+      toast.error('当前作用域仅管理员可编辑')
+      return
+    }
+    const nextRule = connectionToRule(conn, action, mode)
+    if (!nextRule) {
+      toast.error(
+        mode === 'process'
+          ? '该连接未上报完整进程路径'
+          : '无法从该连接提取有效域名或 IPv4'
+      )
+      return
+    }
+    const merged = dedupeRules([nextRule, ...rules])
+    if (merged.rules.length > 256) {
+      toast.error('规则数量已达 256 条上限，请先精简')
+      return
+    }
+    change(merged.rules)
+    const label =
+      mode === 'process'
+        ? `进程 ${conn.processName || nextRule.value}`
+        : `${nextRule.value}`
+    toast.success(
+      `已将「${label}」设为 ${actions[action]}（已自动去重，点底部保存生效）`
+    )
+  }
+
+  const proxyFlowActive = mihomo.connected
+    ? mihomo.buckets.SmartRealm.count > 0 ||
+      mihomo.buckets.SmartRealm.upSpeed + mihomo.buckets.SmartRealm.downSpeed > 64
+    : (overviewRate?.up ?? 0) + (overviewRate?.down ?? 0) > 64
+  const directFlowActive =
+    mihomo.connected &&
+    (mihomo.buckets.DIRECT.count > 0 ||
+      mihomo.buckets.DIRECT.upSpeed + mihomo.buckets.DIRECT.downSpeed > 64)
+  const rejectFlowActive = mihomo.connected && mihomo.buckets.REJECT.count > 0
 
   const omniPreview = useMemo(() => {
     const t = omniText.trim()
@@ -948,7 +1085,8 @@ export function RoutingWorkbench({
       </header>
 
       {/* Visual SVG Traffic Flow Pipeline (Replaces Traditional 4 KPI Cards!) */}
-      <section className={s.flowPipeline} aria-label='流量分流管线'>
+      <section className={s.flowPipelineWrap} aria-label='流量分流管线'>
+        <div className={s.flowPipeline}>
         <button
           type='button'
           className={s.flowSource}
@@ -958,7 +1096,10 @@ export function RoutingWorkbench({
             if (viewMode === 'yaml') setViewMode('canvas')
           }}
         >
-          <span className={s.flowPulse} />
+          <span
+            className={s.flowPulse}
+            data-live={mihomo.connected || proxyFlowActive ? 'true' : 'false'}
+          />
           <div className={s.flowSourceMeta}>
             <small>入站分流引擎</small>
             <strong>
@@ -968,6 +1109,23 @@ export function RoutingWorkbench({
               {stats.enabled} 生效 · 版本 r{data?.[scope].revision ?? 0}
               {dupStats.total > 0 ? ` · ${dupStats.total} 重复` : ' · 零冲突'}
             </em>
+            {mihomo.connected ? (
+              <div className={s.flowLiveTag} data-tone='live'>
+                <span>{mihomo.connections.length} 实时连接</span>
+                <span>
+                  ↑ {formatSpeedCompact(mihomo.totals.upSpeed)} · ↓{' '}
+                  {formatSpeedCompact(mihomo.totals.downSpeed)}
+                </span>
+              </div>
+            ) : (overviewRate?.up ?? 0) + (overviewRate?.down ?? 0) > 64 ? (
+              <div className={s.flowLiveTag} data-tone='server'>
+                <span>出口实时</span>
+                <span>
+                  ↑ {formatSpeedCompact(overviewRate?.up ?? 0)} · ↓{' '}
+                  {formatSpeedCompact(overviewRate?.down ?? 0)}
+                </span>
+              </div>
+            ) : null}
           </div>
         </button>
 
@@ -989,6 +1147,15 @@ export function RoutingWorkbench({
             }
             className={s.flowCurve}
           />
+          {proxyFlowActive && (
+            <path
+              d='M 0 78 C 85 78, 120 26, 220 26'
+              fill='none'
+              stroke='#60a5fa'
+              strokeWidth={Math.max(2, wProxy)}
+              className={s.flowStream}
+            />
+          )}
           {/* Direct Emerald Curve */}
           <path
             d='M 0 78 C 85 78, 120 78, 220 78'
@@ -1000,6 +1167,15 @@ export function RoutingWorkbench({
             }
             className={s.flowCurve}
           />
+          {directFlowActive && (
+            <path
+              d='M 0 78 C 85 78, 120 78, 220 78'
+              fill='none'
+              stroke='#34d399'
+              strokeWidth={Math.max(2, wDirect)}
+              className={s.flowStream}
+            />
+          )}
           {/* Reject Rose Curve */}
           <path
             d='M 0 78 C 85 78, 120 130, 220 130'
@@ -1011,6 +1187,15 @@ export function RoutingWorkbench({
             }
             className={s.flowCurve}
           />
+          {rejectFlowActive && (
+            <path
+              d='M 0 78 C 85 78, 120 130, 220 130'
+              fill='none'
+              stroke='#f87171'
+              strokeWidth={Math.max(2, wReject)}
+              className={s.flowStream}
+            />
+          )}
         </svg>
 
         {/* 3 Interactive Destination Sinks */}
@@ -1021,6 +1206,12 @@ export function RoutingWorkbench({
             data-tone='proxy'
             data-active={actionFilter === 'SmartRealm' ? 'true' : 'false'}
             onClick={() => {
+              if (viewMode === 'live') {
+                setLiveBucketFilter((v) =>
+                  v === 'SmartRealm' ? 'all' : 'SmartRealm'
+                )
+                return
+              }
               setActionFilter((v) =>
                 v === 'SmartRealm' ? 'all' : 'SmartRealm'
               )
@@ -1032,7 +1223,20 @@ export function RoutingWorkbench({
               <strong>SmartRealm 固定出口</strong>
               <span>自动择优线路 + 兜底所有未匹配流量</span>
             </div>
-            <b className={s.sinkCount}>{stats.smartrealm}</b>
+            <div className={s.sinkRight}>
+              {mihomo.connected ? (
+                <span className={s.sinkLivePill} data-tone='proxy'>
+                  {mihomo.buckets.SmartRealm.count} 连接 · ↓{' '}
+                  {formatSpeedCompact(mihomo.buckets.SmartRealm.downSpeed)}
+                </span>
+              ) : overviewRate && (overviewRate.up > 64 || overviewRate.down > 64) ? (
+                <span className={s.sinkLivePill} data-tone='proxy'>
+                  ↑ {formatSpeedCompact(overviewRate.up)} · ↓{' '}
+                  {formatSpeedCompact(overviewRate.down)}
+                </span>
+              ) : null}
+              <b className={s.sinkCount}>{stats.smartrealm}</b>
+            </div>
           </button>
 
           <button
@@ -1041,6 +1245,10 @@ export function RoutingWorkbench({
             data-tone='direct'
             data-active={actionFilter === 'DIRECT' ? 'true' : 'false'}
             onClick={() => {
+              if (viewMode === 'live') {
+                setLiveBucketFilter((v) => (v === 'DIRECT' ? 'all' : 'DIRECT'))
+                return
+              }
               setActionFilter((v) => (v === 'DIRECT' ? 'all' : 'DIRECT'))
               if (viewMode === 'yaml') setViewMode('canvas')
             }}
@@ -1050,7 +1258,15 @@ export function RoutingWorkbench({
               <strong>本地直连 · DIRECT</strong>
               <span>国内 / 内网 / 指定客户端应用直接放行</span>
             </div>
-            <b className={s.sinkCount}>{stats.direct}</b>
+            <div className={s.sinkRight}>
+              {mihomo.connected && (
+                <span className={s.sinkLivePill} data-tone='direct'>
+                  {mihomo.buckets.DIRECT.count} 连接 · ↓{' '}
+                  {formatSpeedCompact(mihomo.buckets.DIRECT.downSpeed)}
+                </span>
+              )}
+              <b className={s.sinkCount}>{stats.direct}</b>
+            </div>
           </button>
 
           <button
@@ -1065,6 +1281,10 @@ export function RoutingWorkbench({
                 : 'false'
             }
             onClick={() => {
+              if (viewMode === 'live') {
+                setLiveBucketFilter((v) => (v === 'REJECT' ? 'all' : 'REJECT'))
+                return
+              }
               const target: ActionFilter =
                 stats.shadows > 0 || dupStats.total > 0 ? 'shadow' : 'REJECT'
               setActionFilter((v) => (v === target ? 'all' : target))
@@ -1086,9 +1306,172 @@ export function RoutingWorkbench({
                   : 'QUIC / UDP 443 与指定阻断目标'}
               </span>
             </div>
-            <b className={s.sinkCount}>{stats.reject}</b>
+            <div className={s.sinkRight}>
+              {mihomo.connected && (
+                <span className={s.sinkLivePill} data-tone='reject'>
+                  {mihomo.buckets.REJECT.count} 拦截
+                </span>
+              )}
+              <b className={s.sinkCount}>{stats.reject}</b>
+            </div>
           </button>
         </div>
+        </div>
+
+        {/* Compact Local Mihomo Telemetry Strip (Zero Server Upload) */}
+        <div className={s.radarStrip} data-connected={mihomo.connected ? 'true' : 'false'}>
+          <div className={s.radarStripMain}>
+            <span
+              className={s.radarDot}
+              data-state={
+                mihomo.connected
+                  ? mihomo.paused
+                    ? 'paused'
+                    : 'live'
+                  : 'idle'
+              }
+            />
+            <Radio size={14} className={s.radarIcon} />
+            <strong>
+              {mihomo.connected
+                ? `本机 Mihomo 实时直连中 · ${mihomo.connections.length} 条活跃连接`
+                : '本机实时请求雷达'}
+            </strong>
+            <span className={s.radarPrivacyNote}>
+              {mihomo.connected
+                ? `命中 ${ruleHitMap.size} 条画布规则 · 域名仅在浏览器 ↔ 本机 127.0.0.1 流转，零上传服务器`
+                : '直连本机 Mihomo 控制口，在画布点亮规则实时命中并一键将请求转为规则（隐私零上传）'}
+            </span>
+          </div>
+
+          <div className={s.radarStripActions}>
+            {mihomo.connected ? (
+              <>
+                {viewMode !== 'live' && (
+                  <button
+                    type='button'
+                    className={s.radarPrimaryBtn}
+                    onClick={() => setViewMode('live')}
+                  >
+                    <Activity size={13} />
+                    查看实时请求 ({mihomo.connections.length})
+                  </button>
+                )}
+                <button
+                  type='button'
+                  className={s.radarGhostBtn}
+                  onClick={() => mihomo.setPaused((v) => !v)}
+                >
+                  {mihomo.paused ? <Play size={12.5} /> : <Pause size={12.5} />}
+                  {mihomo.paused ? '继续' : '暂停'}
+                </button>
+                <button
+                  type='button'
+                  className={s.radarGhostBtn}
+                  onClick={() => setRadarCfgOpen((v) => !v)}
+                >
+                  <Settings2 size={12.5} />
+                  端口
+                </button>
+                <button
+                  type='button'
+                  className={s.radarGhostBtn}
+                  onClick={mihomo.disconnect}
+                >
+                  <Unplug size={12.5} />
+                  断开
+                </button>
+              </>
+            ) : (
+              <button
+                type='button'
+                className={s.radarPrimaryBtn}
+                disabled={mihomo.connecting}
+                onClick={() => {
+                  if (radarCfgOpen) {
+                    void mihomo.connect()
+                  } else {
+                    setRadarCfgOpen(true)
+                  }
+                }}
+              >
+                <Plug size={13} />
+                {mihomo.connecting ? '连接中…' : '连接本机 Mihomo'}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Inline Local Mihomo Connector Form */}
+        {radarCfgOpen && (
+          <form
+            className={s.radarConfigDrawer}
+            onSubmit={(e) => {
+              e.preventDefault()
+              void mihomo.connect().then((ok) => {
+                if (ok) {
+                  setRadarCfgOpen(false)
+                  setViewMode('live')
+                  toast.success('已直连本机 Mihomo 实时请求雷达')
+                }
+              })
+            }}
+          >
+            <div className={s.radarPresetRow}>
+              <span>常用本机端口：</span>
+              {MIHOMO_PRESETS.map((p) => (
+                <button
+                  key={p.url}
+                  type='button'
+                  className={s.radarPresetChip}
+                  data-active={mihomo.config.url === p.url ? 'true' : 'false'}
+                  onClick={() =>
+                    mihomo.setConfig((c) => ({ ...c, url: p.url }))
+                  }
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+            <div className={s.radarFormRow}>
+              <input
+                value={mihomo.config.url}
+                onChange={(e) =>
+                  mihomo.setConfig((c) => ({ ...c, url: e.target.value }))
+                }
+                placeholder='http://127.0.0.1:9090'
+                aria-label='本机 Mihomo 控制地址'
+              />
+              <input
+                type='password'
+                value={mihomo.config.secret}
+                onChange={(e) =>
+                  mihomo.setConfig((c) => ({ ...c, secret: e.target.value }))
+                }
+                placeholder='Secret（若未设置可留空，仅存本机浏览器）'
+                aria-label='本机 Mihomo Secret'
+                autoComplete='off'
+              />
+              <Button type='submit' size='sm' disabled={mihomo.connecting}>
+                {mihomo.connecting ? '连接中…' : '立即连接'}
+              </Button>
+              <Button
+                type='button'
+                variant='outline'
+                size='sm'
+                onClick={() => setRadarCfgOpen(false)}
+              >
+                收起
+              </Button>
+            </div>
+            {mihomo.error && (
+              <p className={s.radarError} role='alert'>
+                <AlertTriangle size={13} />
+                {mihomo.error}
+              </p>
+            )}
+          </form>
+        )}
       </section>
 
       {/* Main Workbench Canvas */}
@@ -1126,9 +1509,84 @@ export function RoutingWorkbench({
               <Code2 size={14} />
               YAML 源码
             </button>
+            <button
+              type='button'
+              role='tab'
+              aria-selected={viewMode === 'live'}
+              data-active={viewMode === 'live' ? 'true' : 'false'}
+              onClick={() => setViewMode('live')}
+            >
+              <Activity size={14} />
+              实时请求
+              {mihomo.connected && (
+                <em className={s.viewLiveCount}>{mihomo.connections.length}</em>
+              )}
+            </button>
           </div>
 
-          {viewMode !== 'yaml' ? (
+          {viewMode === 'live' ? (
+            <div className={s.liveToolbar}>
+              <div className={s.searchBox}>
+                <Search size={15} className={s.searchIcon} />
+                <input
+                  value={liveSearch}
+                  onChange={(e) => setLiveSearch(e.target.value)}
+                  placeholder='筛选实时请求：域名、IP、进程名（Cursor/DBeaver）、命中规则…'
+                  aria-label='筛选实时请求'
+                />
+                {liveSearch && (
+                  <button
+                    type='button'
+                    className={s.clearBtn}
+                    onClick={() => setLiveSearch('')}
+                    aria-label='清空筛选'
+                  >
+                    <X size={14} />
+                  </button>
+                )}
+              </div>
+              <div className={s.liveFilterPills}>
+                {(
+                  [
+                    ['all', `全部 ${mihomo.connections.length}`],
+                    ['SmartRealm', `固定出口 ${mihomo.buckets.SmartRealm.count}`],
+                    ['DIRECT', `直连 ${mihomo.buckets.DIRECT.count}`],
+                    ['REJECT', `拦截 ${mihomo.buckets.REJECT.count}`],
+                  ] as const
+                ).map(([k, label]) => (
+                  <button
+                    key={k}
+                    type='button'
+                    className={s.utilityPill}
+                    data-highlight={liveBucketFilter === k ? 'true' : 'false'}
+                    onClick={() => setLiveBucketFilter(k)}
+                  >
+                    {label}
+                  </button>
+                ))}
+                <button
+                  type='button'
+                  className={s.utilityPill}
+                  onClick={() =>
+                    setLiveSort((v) => (v === 'traffic' ? 'recent' : 'traffic'))
+                  }
+                >
+                  {liveSort === 'traffic' ? '按流量 ↓' : '按最新 ↓'}
+                </button>
+                {mihomo.connected && (
+                  <button
+                    type='button'
+                    className={s.utilityPill}
+                    onClick={() => void mihomo.refreshNow()}
+                    title='立即刷新一次连接快照'
+                  >
+                    <RefreshCw size={12} />
+                    刷新
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : viewMode !== 'yaml' ? (
             <>
               <div className={s.searchBox}>
                 <Search size={15} className={s.searchIcon} />
@@ -1271,7 +1729,7 @@ export function RoutingWorkbench({
         </div>
 
         {/* Smart Omnibar (Canvas & Order modes, editable only) */}
-        {viewMode !== 'yaml' && editable && (
+        {viewMode !== 'yaml' && viewMode !== 'live' && editable && (
           <form className={s.omnibar} onSubmit={handleOmniSubmit}>
             <div className={s.omniInputWrap}>
               <span className={s.omniKindTag} data-active={omniPreview ? 'true' : 'false'}>
@@ -1319,7 +1777,7 @@ export function RoutingWorkbench({
         )}
 
         {/* Quick Preset Chips */}
-        {viewMode !== 'yaml' && editable && (
+        {viewMode !== 'yaml' && viewMode !== 'live' && editable && (
           <div className={s.presetStrip}>
             <span className={s.presetLabel}>一键常用：</span>
             {QUICK_PRESETS.map((p) => (
@@ -1441,6 +1899,220 @@ export function RoutingWorkbench({
                     </li>
                   ))}
                 </ul>
+              </div>
+            )}
+          </div>
+        ) : viewMode === 'live' ? (
+          <div className={s.liveStage}>
+            {!mihomo.connected ? (
+              <div className={s.liveEmptyCard}>
+                <div className={s.liveEmptyHead}>
+                  <Radio size={20} />
+                  <div>
+                    <strong>直连本机 Mihomo，查看每一条实时请求的真实去向</strong>
+                    <p>
+                      浏览器直接访问本机 <code>127.0.0.1</code> 控制口（仅本机闭环，绝不上传域名到服务器）。连上后可实时看到每条连接命中的规则、来源进程，并一键转为画布策略。
+                    </p>
+                  </div>
+                </div>
+                <div className={s.radarPresetRow}>
+                  <span>选择本机客户端端口：</span>
+                  {MIHOMO_PRESETS.map((p) => (
+                    <button
+                      key={p.url}
+                      type='button'
+                      className={s.radarPresetChip}
+                      data-active={mihomo.config.url === p.url ? 'true' : 'false'}
+                      onClick={() =>
+                        mihomo.setConfig((c) => ({ ...c, url: p.url }))
+                      }
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+                <form
+                  className={s.radarFormRow}
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    void mihomo.connect().then((ok) => {
+                      if (ok) toast.success('已连接本机 Mihomo 实时请求雷达')
+                    })
+                  }}
+                >
+                  <input
+                    value={mihomo.config.url}
+                    onChange={(e) =>
+                      mihomo.setConfig((c) => ({ ...c, url: e.target.value }))
+                    }
+                    placeholder='http://127.0.0.1:9090'
+                    aria-label='本机 Mihomo 控制地址'
+                  />
+                  <input
+                    type='password'
+                    value={mihomo.config.secret}
+                    onChange={(e) =>
+                      mihomo.setConfig((c) => ({ ...c, secret: e.target.value }))
+                    }
+                    placeholder='Secret（无密码可留空）'
+                    aria-label='本机 Mihomo Secret'
+                    autoComplete='off'
+                  />
+                  <Button type='submit' size='sm' disabled={mihomo.connecting}>
+                    <Plug size={14} />
+                    {mihomo.connecting ? '连接中…' : '连接并开启实时雷达'}
+                  </Button>
+                </form>
+                {mihomo.error && (
+                  <p className={s.radarError} role='alert'>
+                    <AlertTriangle size={13} />
+                    {mihomo.error}
+                  </p>
+                )}
+              </div>
+            ) : filteredLiveConns.length === 0 ? (
+              <div className={s.stateBox}>
+                <p>当前没有匹配的实时活跃连接。</p>
+                {(liveSearch || liveBucketFilter !== 'all') && (
+                  <Button
+                    variant='outline'
+                    size='sm'
+                    onClick={() => {
+                      setLiveSearch('')
+                      setLiveBucketFilter('all')
+                    }}
+                  >
+                    清空筛选
+                  </Button>
+                )}
+              </div>
+            ) : (
+              <div className={s.liveTableWrap}>
+                <div className={s.liveHeadRow}>
+                  <span>实际出站</span>
+                  <span>目标域名 / IP 与进程</span>
+                  <span>当前命中规则</span>
+                  <span>实时流量</span>
+                  <span>一键加入画布</span>
+                </div>
+                <div className={s.liveRows}>
+                  {filteredLiveConns.slice(0, 120).map((conn) => {
+                    const targetLabel = conn.host || conn.ip || '未知目标'
+                    const activeSpeed = conn.upSpeed + conn.downSpeed
+                    return (
+                      <div key={conn.id} className={s.liveRow}>
+                        <div className={s.liveOutboundCol}>
+                          <span
+                            className={s.liveOutBadge}
+                            data-action={conn.outbound}
+                          >
+                            <i />
+                            {actions[conn.outbound]}
+                          </span>
+                          {conn.outbound === 'SmartRealm' && conn.exitNode && (
+                            <small title={conn.chains.join(' → ')}>
+                              {conn.exitNode}
+                            </small>
+                          )}
+                        </div>
+
+                        <div className={s.liveTargetCol}>
+                          <div className={s.liveHostLine}>
+                            <strong title={targetLabel}>
+                              {targetLabel}
+                              {conn.port ? `:${conn.port}` : ''}
+                            </strong>
+                            <code className={s.liveProto}>{conn.network}</code>
+                          </div>
+                          <div className={s.liveSubLine}>
+                            {conn.processName && (
+                              <button
+                                type='button'
+                                className={s.liveProcBtn}
+                                title={
+                                  conn.processPath
+                                    ? `点击将进程「${conn.processPath}」设为直连规则`
+                                    : conn.processName
+                                }
+                                disabled={!editable || !conn.processPath}
+                                onClick={() =>
+                                  addLiveConnectionRule(conn, 'DIRECT', 'process')
+                                }
+                              >
+                                <AppWindow size={11} />
+                                {conn.processName}
+                                {editable && conn.processPath && <em>+直连</em>}
+                              </button>
+                            )}
+                            {conn.host && conn.ip && (
+                              <span className={s.liveIpDim}>{conn.ip}</span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className={s.liveRuleCol}>
+                          <code>{conn.rule}</code>
+                          {conn.rulePayload && (
+                            <span title={conn.rulePayload}>{conn.rulePayload}</span>
+                          )}
+                        </div>
+
+                        <div className={s.liveTrafficCol}>
+                          <strong>
+                            ↓ {formatBytesCompact(conn.download)} · ↑{' '}
+                            {formatBytesCompact(conn.upload)}
+                          </strong>
+                          {activeSpeed >= 64 ? (
+                            <span className={s.liveSpeedActive}>
+                              {formatSpeedCompact(activeSpeed)}
+                            </span>
+                          ) : (
+                            <span className={s.liveSpeedIdle}>保持连接</span>
+                          )}
+                        </div>
+
+                        <div className={s.liveQuickCol}>
+                          <button
+                            type='button'
+                            className={s.liveActBtn}
+                            data-action='SmartRealm'
+                            disabled={!editable || conn.outbound === 'SmartRealm'}
+                            title='加入画布并走 SmartRealm 固定出口'
+                            onClick={() =>
+                              addLiveConnectionRule(conn, 'SmartRealm', 'target')
+                            }
+                          >
+                            走出口
+                          </button>
+                          <button
+                            type='button'
+                            className={s.liveActBtn}
+                            data-action='DIRECT'
+                            disabled={!editable || conn.outbound === 'DIRECT'}
+                            title='加入画布并本地直连'
+                            onClick={() =>
+                              addLiveConnectionRule(conn, 'DIRECT', 'target')
+                            }
+                          >
+                            直连
+                          </button>
+                          <button
+                            type='button'
+                            className={s.liveActBtn}
+                            data-action='REJECT'
+                            disabled={!editable || conn.outbound === 'REJECT'}
+                            title='加入画布并阻断拦截'
+                            onClick={() =>
+                              addLiveConnectionRule(conn, 'REJECT', 'target')
+                            }
+                          >
+                            拦截
+                          </button>
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
               </div>
             )}
           </div>
@@ -1591,6 +2263,7 @@ export function RoutingWorkbench({
                           {lane.items.map(({ rule: r, index: idx, shadow, dupOf }) => {
                             const isInspecting = editingIdx === idx
                             const hasIssue = Boolean(shadow || dupOf !== null)
+                            const hit = ruleHitMap.get(canonicalRuleKey(r))
                             return (
                               <div
                                 key={idx}
@@ -1599,7 +2272,8 @@ export function RoutingWorkbench({
                                 data-enabled={r.enabled ? 'true' : 'false'}
                                 data-inspecting={isInspecting ? 'true' : 'false'}
                                 data-issue={hasIssue ? 'true' : 'false'}
-                                title={`#${String(idx + 1).padStart(2, '0')} [${kinds[r.kind]}] ${r.value || '(空)'} → ${actions[r.action]}${shadow ? ` ⚠ ${shadow}` : ''}`}
+                                data-hit={hit ? 'true' : 'false'}
+                                title={`#${String(idx + 1).padStart(2, '0')} [${kinds[r.kind]}] ${r.value || '(空)'} → ${actions[r.action]}${hit ? ` · 当前实时命中 ${hit.hits} 条连接 (${formatBytesCompact(hit.bytes)}${hit.hosts.length ? `: ${hit.hosts.join(', ')}` : ''})` : ''}${shadow ? ` ⚠ ${shadow}` : ''}`}
                               >
                                 <button
                                   type='button'
@@ -1635,6 +2309,12 @@ export function RoutingWorkbench({
                                   <span className={s.tokenVal}>
                                     {prettyTokenLabel(r)}
                                   </span>
+                                  {hit && (
+                                    <span className={s.tokenHitBadge}>
+                                      <i />
+                                      {hit.hits}
+                                    </span>
+                                  )}
                                   {hasIssue && (
                                     <AlertTriangle
                                       size={12}
