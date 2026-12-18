@@ -3192,7 +3192,9 @@ function DeviceFleetBar({
   const [creating, setCreating] = useState(false);
   const [revokingId, setRevokingId] = useState("");
   const [pairPlat, setPairPlat] = useState<"unix" | "win" | "manual">("unix");
+  const [uninstallPlat, setUninstallPlat] = useState<"macos" | "linux" | "win" | "legacy">("macos");
   const [copiedCmd, setCopiedCmd] = useState(false);
+  const [copiedUninstall, setCopiedUninstall] = useState(false);
   const [pairInfo, setPairInfo] = useState<{
     token: string;
     fid: string;
@@ -4111,6 +4113,72 @@ function DeviceFleetBar({
                 </div>
               </div>
             )}
+
+            <details className="mt-3 rounded-xl border border-border/70 bg-muted/20 px-3.5 py-2.5 text-xs">
+              <summary className="cursor-pointer select-none font-medium text-muted-foreground hover:text-foreground">
+                需要卸载本机 Agent 或清理早期采集器（ai.smartrealm.wei-monitor）？展开复制命令
+              </summary>
+              <div className="mt-2.5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] text-muted-foreground">
+                    停掉后台自启进程并彻底删除本地二进制与配置文件
+                  </span>
+                  <div className={s.pairPlatTabs}>
+                    {(
+                      [
+                        ["macos", "macOS"],
+                        ["linux", "Linux"],
+                        ["win", "Windows"],
+                        ["legacy", "早期版 Mac"],
+                      ] as const
+                    ).map(([k, lbl]) => (
+                      <button
+                        key={k}
+                        type="button"
+                        data-active={uninstallPlat === k ? "true" : "false"}
+                        onClick={() => setUninstallPlat(k)}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                {(() => {
+                  const uCmd =
+                    uninstallPlat === "macos"
+                      ? "launchctl unload -w ~/Library/LaunchAgents/ai.smartrealm.agent.plist 2>/dev/null; rm -f ~/Library/LaunchAgents/ai.smartrealm.agent.plist ~/.local/bin/smartrealm-agent; rm -rf ~/.smartrealm-agent"
+                      : uninstallPlat === "linux"
+                        ? "systemctl --user disable --now smartrealm-agent.service 2>/dev/null; pkill -f smartrealm-agent 2>/dev/null; rm -f ~/.config/systemd/user/smartrealm-agent.service ~/.local/bin/smartrealm-agent; rm -rf ~/.smartrealm-agent"
+                        : uninstallPlat === "win"
+                          ? 'Get-Process smartrealm-agent -EA 0 | Stop-Process -Force; Remove-Item -Recurse -Force "$env:LOCALAPPDATA\\SmartRealm","$env:USERPROFILE\\.smartrealm-agent" -EA 0'
+                          : "launchctl unload -w ~/Library/LaunchAgents/ai.smartrealm.wei-monitor.plist 2>/dev/null; rm -f ~/Library/LaunchAgents/ai.smartrealm.wei-monitor.plist; rm -rf ~/Library/Application\\ Support/SmartRealm\\ Monitor";
+                  return (
+                    <div className="flex items-center gap-2">
+                      <code className="min-w-0 flex-1 overflow-x-auto rounded-lg border border-border bg-background px-2.5 py-1.5 font-mono text-[11px] whitespace-nowrap">
+                        {uCmd}
+                      </code>
+                      <button
+                        type="button"
+                        className={s.secondaryBtn}
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(uCmd);
+                            setCopiedUninstall(true);
+                            toast.success("已复制卸载命令");
+                            setTimeout(() => setCopiedUninstall(false), 1800);
+                          } catch {
+                            toast.error("复制失败，请手动复制");
+                          }
+                        }}
+                      >
+                        {copiedUninstall ? <Check size={13} /> : <Copy size={13} />}
+                        {copiedUninstall ? "已复制" : "复制"}
+                      </button>
+                    </div>
+                  );
+                })()}
+              </div>
+            </details>
           </div>
         </div>
       )}

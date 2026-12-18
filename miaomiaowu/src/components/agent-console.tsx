@@ -84,7 +84,11 @@ export function AgentConsole() {
     revision: string
   } | null>(null)
   const [draft, setDraft] = useState<Settings | null>(null)
+  const [cmdMode, setCmdMode] = useState<'upgrade' | 'uninstall'>('upgrade')
   const [upgradeOs, setUpgradeOs] = useState<'unix' | 'win'>('unix')
+  const [uninstallPlat, setUninstallPlat] = useState<
+    'macos' | 'linux' | 'win' | 'legacy'
+  >('macos')
   const [copiedUpgrade, setCopiedUpgrade] = useState(false)
   const { data, isFetching, refetch, isError } = useQuery({
     queryKey,
@@ -135,11 +139,25 @@ export function AgentConsole() {
     upgradeOs === 'unix'
       ? `curl -fsSL ${origin}/agent/upgrade.sh | bash`
       : `irm ${origin}/agent/upgrade.ps1 | iex`
+  const uninstallCmdMap: Record<'macos' | 'linux' | 'win' | 'legacy', string> =
+    {
+      macos:
+        'launchctl unload -w ~/Library/LaunchAgents/ai.smartrealm.agent.plist 2>/dev/null; rm -f ~/Library/LaunchAgents/ai.smartrealm.agent.plist ~/.local/bin/smartrealm-agent; rm -rf ~/.smartrealm-agent',
+      linux:
+        'systemctl --user disable --now smartrealm-agent.service 2>/dev/null; pkill -f smartrealm-agent 2>/dev/null; rm -f ~/.config/systemd/user/smartrealm-agent.service ~/.local/bin/smartrealm-agent; rm -rf ~/.smartrealm-agent',
+      win: 'Get-Process smartrealm-agent -EA 0 | Stop-Process -Force; Remove-Item -Recurse -Force "$env:LOCALAPPDATA\\SmartRealm","$env:USERPROFILE\\.smartrealm-agent" -EA 0',
+      legacy:
+        'launchctl unload -w ~/Library/LaunchAgents/ai.smartrealm.wei-monitor.plist 2>/dev/null; rm -f ~/Library/LaunchAgents/ai.smartrealm.wei-monitor.plist; rm -rf ~/Library/Application\\ Support/SmartRealm\\ Monitor',
+    }
+  const activeCmd =
+    cmdMode === 'upgrade' ? upgradeCmd : uninstallCmdMap[uninstallPlat]
   const copyUpgradeCmd = async () => {
     try {
-      await navigator.clipboard.writeText(upgradeCmd)
+      await navigator.clipboard.writeText(activeCmd)
       setCopiedUpgrade(true)
-      toast.success('已复制原地升级命令')
+      toast.success(
+        cmdMode === 'upgrade' ? '已复制原地升级命令' : '已复制彻底卸载命令'
+      )
       setTimeout(() => setCopiedUpgrade(false), 1800)
     } catch {
       toast.error('复制失败，请手动选中复制')
@@ -215,43 +233,97 @@ export function AgentConsole() {
         </div>
         <div className='bg-background/70 mt-4 rounded-xl border p-3.5'>
           <div className='flex flex-wrap items-center justify-between gap-2'>
-            <div className='flex items-center gap-2 text-xs font-medium'>
-              <Terminal size={14} className='text-primary' />
-              <span>已安装设备一键原地升级</span>
+            <div className='flex flex-wrap items-center gap-2 text-xs font-medium'>
+              <div className='bg-muted inline-flex rounded-lg p-0.5 text-xs'>
+                <button
+                  type='button'
+                  className={
+                    'inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition ' +
+                    (cmdMode === 'upgrade'
+                      ? 'bg-background text-foreground font-medium shadow-xs'
+                      : 'text-muted-foreground')
+                  }
+                  onClick={() => setCmdMode('upgrade')}
+                >
+                  <Terminal size={13} className='text-primary' />
+                  一键原地升级
+                </button>
+                <button
+                  type='button'
+                  className={
+                    'rounded-md px-2.5 py-1 transition ' +
+                    (cmdMode === 'uninstall'
+                      ? 'bg-background text-foreground font-medium shadow-xs'
+                      : 'text-muted-foreground')
+                  }
+                  onClick={() => setCmdMode('uninstall')}
+                >
+                  彻底卸载 / 清理旧版
+                </button>
+              </div>
               <span className='text-muted-foreground font-normal'>
-                （自动识别芯片架构、SHA256 校验、保留原密钥与重启服务）
+                {cmdMode === 'upgrade'
+                  ? '自动 Ed25519 离线验签、SHA256 校验、保留密钥并重启服务'
+                  : '停止后台服务并清理二进制、LaunchAgent 与本地配置'}
               </span>
             </div>
-            <div className='bg-muted inline-flex rounded-lg p-0.5 text-xs'>
-              <button
-                type='button'
-                className={
-                  'rounded-md px-2.5 py-1 transition ' +
-                  (upgradeOs === 'unix'
-                    ? 'bg-background text-foreground font-medium shadow-xs'
-                    : 'text-muted-foreground')
-                }
-                onClick={() => setUpgradeOs('unix')}
-              >
-                macOS / Linux
-              </button>
-              <button
-                type='button'
-                className={
-                  'rounded-md px-2.5 py-1 transition ' +
-                  (upgradeOs === 'win'
-                    ? 'bg-background text-foreground font-medium shadow-xs'
-                    : 'text-muted-foreground')
-                }
-                onClick={() => setUpgradeOs('win')}
-              >
-                Windows
-              </button>
-            </div>
+            {cmdMode === 'upgrade' ? (
+              <div className='bg-muted inline-flex rounded-lg p-0.5 text-xs'>
+                <button
+                  type='button'
+                  className={
+                    'rounded-md px-2.5 py-1 transition ' +
+                    (upgradeOs === 'unix'
+                      ? 'bg-background text-foreground font-medium shadow-xs'
+                      : 'text-muted-foreground')
+                  }
+                  onClick={() => setUpgradeOs('unix')}
+                >
+                  macOS / Linux
+                </button>
+                <button
+                  type='button'
+                  className={
+                    'rounded-md px-2.5 py-1 transition ' +
+                    (upgradeOs === 'win'
+                      ? 'bg-background text-foreground font-medium shadow-xs'
+                      : 'text-muted-foreground')
+                  }
+                  onClick={() => setUpgradeOs('win')}
+                >
+                  Windows
+                </button>
+              </div>
+            ) : (
+              <div className='bg-muted inline-flex flex-wrap rounded-lg p-0.5 text-xs'>
+                {(
+                  [
+                    ['macos', 'macOS'],
+                    ['linux', 'Linux'],
+                    ['win', 'Windows'],
+                    ['legacy', '早期版 Mac'],
+                  ] as const
+                ).map(([k, lbl]) => (
+                  <button
+                    key={k}
+                    type='button'
+                    className={
+                      'rounded-md px-2.5 py-1 transition ' +
+                      (uninstallPlat === k
+                        ? 'bg-background text-foreground font-medium shadow-xs'
+                        : 'text-muted-foreground')
+                    }
+                    onClick={() => setUninstallPlat(k)}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
           <div className='mt-2.5 flex flex-wrap items-center gap-2'>
             <code className='bg-muted/70 min-w-0 flex-1 overflow-x-auto rounded-lg border px-3 py-2 font-mono text-xs whitespace-nowrap'>
-              {upgradeCmd}
+              {activeCmd}
             </code>
             <Button
               type='button'
