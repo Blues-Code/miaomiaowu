@@ -300,3 +300,90 @@ export function sortRulesByKind(rules: Rule[]): Rule[] {
     })
     .map((x) => x.r)
 }
+
+/**
+ * Smart Omnibar parser: auto-detects match kind for single or multi-item input
+ * (domains, *.suffix, IPv4/IPv6 CIDR, /Applications/... paths, geosite:xxx, geoip:CN, udp:443)
+ */
+export function detectSingleSmartRule(
+  token: string,
+  defaultAction: Rule['action']
+): Rule | null {
+  const raw = token.trim().replace(/^-\s*/, '')
+  if (!raw) return null
+
+  const low = raw.toLowerCase()
+  if (low === 'udp:443' || low === 'quic' || low === 'udp-port:443') {
+    return { kind: 'UDP-PORT', value: '443', action: 'REJECT', enabled: true }
+  }
+  if (low.startsWith('geosite:')) {
+    const v = raw.slice(8).trim().toLowerCase()
+    return v ? { kind: 'GEOSITE', value: v, action: defaultAction, enabled: true } : null
+  }
+  if (low.startsWith('geoip:')) {
+    const v = raw.slice(6).trim().toUpperCase()
+    return v ? { kind: 'GEOIP', value: v, action: defaultAction, enabled: true } : null
+  }
+  if (raw.startsWith('/') || /^[a-zA-Z]:\\/.test(raw)) {
+    return { kind: 'PROCESS-PATH', value: raw, action: defaultAction, enabled: true }
+  }
+  // Wildcard *.example.com or .example.com -> DOMAIN-SUFFIX
+  if (raw.startsWith('*.') || raw.startsWith('.')) {
+    const v = raw.replace(/^\*?\.+/, '').trim().toLowerCase()
+    return v ? { kind: 'DOMAIN-SUFFIX', value: v, action: defaultAction, enabled: true } : null
+  }
+  // IPv4 or IPv4/CIDR
+  if (/^\d{1,3}(\.\d{1,3}){3}(\/\d{1,2})?$/.test(raw)) {
+    const val = raw.includes('/') ? raw : `${raw}/32`
+    return { kind: 'IP-CIDR', value: val, action: defaultAction, enabled: true }
+  }
+  // IPv6 or IPv6/CIDR
+  if (raw.includes(':') && /^[0-9a-fA-F:]+(\/\d{1,3})?$/.test(raw)) {
+    const val = raw.includes('/') ? raw : `${raw}/128`
+    return { kind: 'IP-CIDR', value: val, action: defaultAction, enabled: true }
+  }
+  // Strip protocol/path if user pasted a full URL like https://chat.openai.com/foo
+  let cleaned = raw
+  if (/^https?:\/\//i.test(cleaned)) {
+    try {
+      cleaned = new URL(cleaned).hostname
+    } catch {
+      cleaned = raw.replace(/^https?:\/\//i, '').split('/')[0]
+    }
+  }
+  // 2-letter uppercase country code like CN / US -> GEOIP
+  if (/^[A-Z]{2}$/.test(cleaned)) {
+    return { kind: 'GEOIP', value: cleaned, action: defaultAction, enabled: true }
+  }
+  // Single word without dot (e.g. google / openai / cn) -> GEOSITE
+  if (!cleaned.includes('.') && /^[a-z0-9_-]+$/i.test(cleaned)) {
+    return { kind: 'GEOSITE', value: cleaned.toLowerCase(), action: defaultAction, enabled: true }
+  }
+  // Apex domain (2 labels like openai.com) -> DOMAIN-SUFFIX, deeper subdomain -> DOMAIN
+  const labels = cleaned.toLowerCase().split('.').filter(Boolean)
+  if (labels.length === 2) {
+    return { kind: 'DOMAIN-SUFFIX', value: labels.join('.'), action: defaultAction, enabled: true }
+  }
+  return { kind: 'DOMAIN', value: cleaned.toLowerCase(), action: defaultAction, enabled: true }
+}
+
+export function parseSmartBatchInput(
+  raw: string,
+  defaultAction: Rule['action']
+): Rule[] {
+  // Split by newlines or semicolons/commas (preserve spaces inside /Applications/Windows App.app/...)
+  const lines = raw
+    .split(/[\r\n;]+/)
+    .flatMap((line) => {
+      const t = line.trim()
+      if (!t) return []
+      if (t.startsWith('/') || /^[a-zA-Z]:\\/.test(t)) return [t]
+      return t.split(/[,\s]+/).filter(Boolean)
+    })
+  const out: Rule[] = []
+  for (const tok of lines) {
+    const r = detectSingleSmartRule(tok, defaultAction)
+    if (r) out.push(r)
+  }
+  return out
+}

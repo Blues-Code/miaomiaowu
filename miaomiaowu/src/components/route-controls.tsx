@@ -33,7 +33,19 @@ export type Device = {
     }>;
   };
   alias?: string;
-  access?: { computer: string; source: string; region: string; isp: string; seen: number };
+  label?: string;
+  hostname?: string;
+  model?: string;
+  os?: string;
+  arch?: string;
+  access?: {
+    computer?: string;
+    model?: string;
+    source?: string;
+    region?: string;
+    isp?: string;
+    seen?: number;
+  };
   displayName?: string;
   received: number;
   node: string;

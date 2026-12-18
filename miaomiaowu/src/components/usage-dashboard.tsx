@@ -44,7 +44,10 @@ function fmtBytes(x: number) {
   );
 }
 function prettyNode(name: string) {
-  return name.replace(/^(WgetCloud|JMS)-/, "$1 · ");
+  return name
+    .replace(/\s*→\s*SmartRealm$/i, "")
+    .trim()
+    .replace(/^(WgetCloud|JMS)-/, "$1 · ");
 }
 
 export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
@@ -174,7 +177,7 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
               devices: c.devices?.map((d, index) => ({
                 ...d,
                 displayName:
-                  d.access?.computer || d.alias ||
+                  d.alias ||
                   "未命名设备" +
                     ((c.devices?.length ?? 0) > 1 ? " " + (index + 1) : ""),
               })),
@@ -483,26 +486,34 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                   data-expanded={isExpanded ? "true" : undefined}
                 >
                   <div
-                    role={single ? undefined : "button"}
-                    tabIndex={single ? undefined : 0}
+                    role="button"
+                    tabIndex={0}
                     className={s.row}
-                    data-static={single ? "true" : undefined}
-                    aria-pressed={single ? undefined : active?.id === r.id}
-                    onClick={single ? undefined : () => toggle(r.id)}
-                    onKeyDown={
-                      single
-                        ? undefined
-                        : (e) => {
-                            if (e.key === "Enter" || e.key === " ") {
-                              e.preventDefault();
-                              toggle(r.id);
-                            }
-                          }
-                    }
+                    aria-expanded={isExpanded}
+                    onClick={() => {
+                      const nextOpen = !isExpanded;
+                      setExpandedRow(nextOpen ? r.id : null);
+                      if (!single) {
+                        if (nextOpen && active?.id !== r.id) toggle(r.id);
+                        else if (!nextOpen && active?.id === r.id) toggle(r.id);
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        const nextOpen = !isExpanded;
+                        setExpandedRow(nextOpen ? r.id : null);
+                        if (!single) {
+                          if (nextOpen && active?.id !== r.id) toggle(r.id);
+                          else if (!nextOpen && active?.id === r.id) toggle(r.id);
+                        }
+                      }
+                    }}
                     title={
-                      single
-                        ? "更新于 " + r.time
-                        : "点击筛选 " + r.name + " · 更新于 " + r.time
+                      (isExpanded ? "点击收起 " : "点击展开 ") +
+                      r.name +
+                      " 详情 · 更新于 " +
+                      r.time
                     }
                   >
                       <div className={s.clientCell}>
@@ -546,33 +557,48 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                                   {devScore.toFixed(1)}
                                 </span>
                               )}
-                              <span
-                                className={s.nodeText}
-                                title={primaryDevice.node}
-                              >
-                                {prettyNode(primaryDevice.node)}
-                              </span>
-                              {devLatency > 0 && (
+                              {primaryDevice.node ? (
+                                <span
+                                  className={s.nodeText}
+                                  title={primaryDevice.node}
+                                >
+                                  {prettyNode(primaryDevice.node)}
+                                </span>
+                              ) : (
+                                <span className={s.routeIdle}>
+                                  <Waypoints size={13} />
+                                  <span>自动择快</span>
+                                </span>
+                              )}
+                              {devFresh && devLatency > 0 && (
                                 <span className={s.latencyText}>
                                   {devLatency} ms
                                 </span>
                               )}
                             </div>
                             <div className={s.routeSub}>
-                              <span
-                                className={s.exitBadge}
-                                data-ok={exitOk ? "true" : "false"}
-                              >
-                                {exitOk ? (
-                                  <ShieldCheck size={12} />
-                                ) : (
-                                  <ShieldAlert size={12} />
-                                )}
-                                {primaryDevice.ip}
-                              </span>
+                              {primaryDevice.ip ? (
+                                <span
+                                  className={s.exitBadge}
+                                  data-ok={
+                                    exitOk || !devFresh ? "true" : "false"
+                                  }
+                                >
+                                  {exitOk || !devFresh ? (
+                                    <ShieldCheck size={12} />
+                                  ) : (
+                                    <ShieldAlert size={12} />
+                                  )}
+                                  {primaryDevice.ip}
+                                </span>
+                              ) : (
+                                <span className={s.monoDim}>
+                                  落地 {client?.landing ?? SR_TARGET_IP}
+                                </span>
+                              )}
                               <span className={s.deviceLabel}>
                                 {primaryDevice.displayName || "Mac"}
-                                {!devFresh && " · 上报过期"}
+                                {!devFresh && " · 已休眠/离线"}
                                 {devices.length > 1 &&
                                   " +" + (devices.length - 1)}
                               </span>

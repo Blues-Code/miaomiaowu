@@ -11,6 +11,7 @@ ExecStart=/usr/bin/python3 -IB /usr/local/lib/smartrealm-overview.py
 Restart=on-failure
 RestartSec=10
 ProtectSystem=strict
+ReadWritePaths=-/srv/smartrealm-channel
 ProtectHome=yes
 PrivateTmp=yes
 NoNewPrivileges=yes

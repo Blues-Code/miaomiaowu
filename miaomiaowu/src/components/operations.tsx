@@ -1,3 +1,5 @@
+import { MobileFollow, FollowHistory } from "./mobile-follow";
+import { SubscriptionGroups } from "./subscription-groups";
 import {
   Select,
   SelectContent,
@@ -15,7 +17,8 @@ import {
   ChartNoAxesColumn,
 } from "lucide-react";
 import { useState, useRef, useLayoutEffect, useEffect, type ReactNode } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { toast } from "sonner";
 import {
   Activity,
@@ -37,6 +40,9 @@ import {
   Plus,
   X,
   Download,
+  Pencil,
+  Waypoints,
+  ArrowUpRight,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { SR_TARGET_IP, SR_SITE_HOST } from "@/lib/smartrealm-config";
@@ -81,7 +87,7 @@ type Dispatch = {
     count: number;
   }[];
 };
-type Pilot = Device & { dispatch: Dispatch };
+type Pilot = Device & { dispatch: Dispatch; offline?: boolean };
 type Vendor = {
   name: string;
   price: { price?: number; currency?: string };
@@ -120,9 +126,11 @@ type EnrolledDevice = {
   os: string;
   arch: string;
   hostname: string;
+  model?: string;
   source: "static" | "enrolled";
   createdAt: number;
   owner: string;
+  sourceIp?: string;
   online?: boolean;
   lastSeen?: number;
   node?: string;
@@ -227,7 +235,12 @@ function Segments({ label, value, options, change }: ChoiceProps) {
   );
 }
 const prettyNode = (n?: string) =>
-  n ? n.replace(/^(WgetCloud|JMS)-/, "$1 · ") : "";
+  n
+    ? n
+        .replace(/\s*→\s*SmartRealm$/i, "")
+        .trim()
+        .replace(/^(WgetCloud|JMS)-/, "$1 · ")
+    : "";
 const clockShort = (t: number) =>
   new Date(t * 1000).toLocaleTimeString("zh-CN", {
     hour: "2-digit",
@@ -1234,7 +1247,6 @@ function Schedule({ d }: { d: Pilot }) {
           <RouteControls d={d} />
         </section>
         <ScoreBreakdown d={d} />
-        <Timeline events={a.events} currentNode={d.node} />
       </div>
       <aside className={s.side}>
         <section className={s.panel}>
@@ -2624,8 +2636,9 @@ function alerts(live: Live, rows: Row[], user: string) {
       a.add(r.name + " · 今日用量超过前六日均值的三倍");
     for (const d of c?.devices ?? []) {
       const who = r.name + " · " + (d.displayName || "Mac");
-      if (live.time - d.received > 130) a.add(who + " · 设备上报超时");
-      else if (d.ip !== target) a.add(who + " · 出口不匹配 " + d.ip);
+      const isOnline = d.received > 0 && live.time - d.received <= 130;
+      if (isOnline && d.ip && d.ip !== target)
+        a.add(who + " · 出口不匹配 " + d.ip);
       const tripped = Object.entries(d.scores ?? {})
         .filter(([, x]) => x.until)
         .map(([n]) => prettyNode(n));
@@ -2678,6 +2691,7 @@ function alerts(live: Live, rows: Row[], user: string) {
 const icons = [
   LayoutDashboard,
   Route,
+  History,
   ShieldCheck,
   Wallet,
   Bell,
@@ -2685,6 +2699,7 @@ const icons = [
 const pages = [
   "总览",
   "智能调度",
+  "决策时间轴",
   "链路与安全",
   "用量与成本",
   "告警中心",
@@ -2779,7 +2794,9 @@ function DeviceFleetBar({
   onChoose: (id: string) => void;
 }) {
   const qc = useQueryClient();
+  const { save, pending } = useSave();
   const [open, setOpen] = useState(false);
+  const [topoOpen, setTopoOpen] = useState(false);
   const [fid, setFid] = useState(() => (rows[0] ? String(rows[0].id) : ""));
   const [label, setLabel] = useState("");
   const [creating, setCreating] = useState(false);
@@ -2792,6 +2809,57 @@ function DeviceFleetBar({
     label: string;
     expiresAt: number;
   } | null>(null);
+  const [editingAliasId, setEditingAliasId] = useState<string | null>(null);
+  const [aliasDraft, setAliasDraft] = useState("");
+  const [savingAlias, setSavingAlias] = useState(false);
+
+  const { data: routingData } = useQuery({
+    queryKey: ["routing-topo-preview"],
+    queryFn: async () =>
+      (
+        await api.get<{
+          personal: {
+            revision: number;
+            rules: Array<{
+              kind: string;
+              value: string;
+              action: "DIRECT" | "SmartRealm" | "REJECT";
+              enabled: boolean;
+            }>;
+          };
+          global: {
+            revision: number;
+            rules: Array<{
+              kind: string;
+              value: string;
+              action: "DIRECT" | "SmartRealm" | "REJECT";
+              enabled: boolean;
+            }>;
+          };
+        }>("/api/user/routing")
+      ).data,
+    enabled: topoOpen,
+    staleTime: 30_000,
+    retry: false,
+  });
+
+  const handleSaveDeviceAlias = async (devId: string) => {
+    setSavingAlias(true);
+    try {
+      await api.post("/api/smartrealm/overview", {
+        action: "alias",
+        device: devId,
+        alias: aliasDraft.trim(),
+      });
+      toast.success(aliasDraft.trim() ? "已更新设备备注" : "已恢复默认名称");
+      setEditingAliasId(null);
+      await qc.invalidateQueries({ queryKey: ["sr-overview"] });
+    } catch (e: any) {
+      toast.error(e?.response?.data?.detail || e?.message || "保存备注失败");
+    } finally {
+      setSavingAlias(false);
+    }
+  };
 
   useEffect(() => {
     if (!fid && rows[0]) setFid(String(rows[0].id));
@@ -2869,65 +2937,468 @@ function DeviceFleetBar({
     }
   };
 
+  const cleanNodeName = (n?: string) =>
+    prettyNode((n ?? "").replace(/\s*→\s*SmartRealm$/i, "").trim());
+  const formatOsBadge = (os?: string, arch?: string) => {
+    const map: Record<string, string> = {
+      darwin: "macOS",
+      windows: "Windows",
+      linux: "Linux",
+    };
+    const o = map[(os ?? "").toLowerCase()] || os || "";
+    return [o, arch].filter(Boolean).join(" · ") || "客户端";
+  };
+  const humanDeviceName = (p?: Pilot, meta?: EnrolledDevice) =>
+    p?.alias ||
+    p?.label ||
+    meta?.label ||
+    (p?.displayName && p.displayName !== "未命名设备" ? p.displayName : "") ||
+    (p?.access?.computer || meta?.hostname || "").replace(/\.local$/i, "") ||
+    "未命名设备";
+  const humanModelTag = (p?: Pilot, meta?: EnrolledDevice, primary?: string) => {
+    const model = (p?.model || p?.access?.model || meta?.model || "").trim();
+    if (model && model !== primary) return model;
+    const host = (meta?.hostname || p?.access?.computer || "")
+      .replace(/\.local$/i, "")
+      .trim();
+    if (host && host !== primary) return host;
+    return formatOsBadge(p?.os || meta?.os, p?.arch || meta?.arch);
+  };
+
+  const activeEnrolled = active
+    ? enrolled.find((e) => e.device === active.device)
+    : undefined;
+  const activeName = active ? humanDeviceName(active, activeEnrolled) : "";
+  const activeTag = active
+    ? humanModelTag(active, activeEnrolled, activeName)
+    : "";
+  const activeMode = active
+    ? active.strategy === "scored"
+      ? "评分择优"
+      : active.fixed
+        ? "手动锁定"
+        : "原生自动"
+    : "";
+  const activeScores = active
+    ? Object.entries(active.scores ?? {})
+        .filter(([, v]) => v.combined != null && !v.reason)
+        .sort(([, a], [, b]) => (b.combined ?? 0) - (a.combined ?? 0))
+    : [];
+  const activeCurrentScore = active ? active.scores?.[active.node] : undefined;
+  const activeRank = active
+    ? activeScores.findIndex(([n]) => n === active.node) + 1
+    : 0;
+  const activeBrokenCount = active
+    ? Object.values(active.scores ?? {}).filter((v) => v.until).length
+    : 0;
+  const activeTopAlts = active
+    ? activeScores
+        .filter(([n]) => n !== active.node && active.routes?.includes(n))
+        .slice(0, 3)
+    : [];
+  const activeBusy = ["queued", "working"].includes(active?.state ?? "");
+  const latestShift = active?.dispatch.events.find((e) =>
+    ["changed", "take", "failure", "select", "open", "rollback"].includes(
+      e.kind,
+    ),
+  );
+  const enabledRoutingRules = routingData
+    ? [
+        ...(routingData.global?.rules ?? []),
+        ...(routingData.personal?.rules ?? []),
+      ].filter((r) => r.enabled)
+    : [];
+  const rProxy = enabledRoutingRules.filter((r) => r.action === "SmartRealm").length;
+  const rDirect = enabledRoutingRules.filter((r) => r.action === "DIRECT").length;
+  const rReject = enabledRoutingRules.filter((r) => r.action === "REJECT").length;
+
   return (
     <div className={s.fleetShell}>
-      <div className={s.fleetTop}>
-        <div className={s.fleetLeft}>
-          <Laptop size={16} />
-          {pilots.length > 1 && active ? (
-            <Picker
-              label="设备"
-              value={active.device}
-              change={onChoose}
-              options={pilots.map((x) => [
-                x.device,
-                x.displayName || x.device,
-              ])}
-            />
-          ) : active ? (
-            <strong>{active.displayName}</strong>
+      {/* Live Multi-Device Telemetry Strip (Replaces Dropdown!) */}
+      <div className={s.fleetDeck}>
+        <div className={s.fleetTileStrip} role="tablist" aria-label="在线终端切换">
+          {pilots.length > 0 ? (
+            pilots.map((p) => {
+              const isSelected = active?.device === p.device;
+              const offline = !p.received || live.time - p.received > 130;
+              const meta = enrolled.find((e) => e.device === p.device);
+              const name = humanDeviceName(p, meta);
+              const modeShort = offline
+                ? "离线"
+                : p.strategy === "scored"
+                  ? "评分"
+                  : p.fixed
+                    ? "锁定"
+                    : "自动";
+              return (
+                <button
+                  key={p.device}
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  className={s.fleetTile}
+                  data-active={isSelected ? "true" : "false"}
+                  data-stale={offline ? "true" : "false"}
+                  title={
+                    offline
+                      ? `${name} 当前已休眠或离线（点击仍可回看历史时间轴与评分）`
+                      : `${name} 在线 · ${cleanNodeName(p.node)}`
+                  }
+                  onClick={() => onChoose(p.device)}
+                >
+                  <div className={s.fleetTileTop}>
+                    <span
+                      className={s.fleetTileDot}
+                      data-stale={offline ? "true" : "false"}
+                    />
+                    <strong>{name}</strong>
+                    <em
+                      className={s.fleetTileMode}
+                      data-offline={offline ? "true" : "false"}
+                    >
+                      {modeShort}
+                    </em>
+                  </div>
+                  <div className={s.fleetTileRoute}>
+                    <Route size={11.5} />
+                    <span>
+                      {offline
+                        ? p.received
+                          ? `最后在线 ${time(p.received).slice(6, 11)}`
+                          : "休眠 / 可查历史"
+                        : cleanNodeName(p.node) || "等待选路"}
+                    </span>
+                    <b>{offline ? "回看" : ms(p.delay)}</b>
+                  </div>
+                </button>
+              );
+            })
           ) : (
-            <strong>尚未接入自治探针设备</strong>
+            <div className={s.fleetEmptyTile}>
+              <Laptop size={15} />
+              <strong>尚未接入自治探针</strong>
+              <span>支持 macOS / Windows / Linux / OpenWrt</span>
+            </div>
           )}
-          {active ? (
-            <span className={live.time - active.received > 130 ? s.warn : s.good}>
-              {live.time - active.received > 130 ? "● 上报过期" : "● 在线"}
-            </span>
-          ) : (
-            <span className={s.fleetHintBadge}>支持 macOS / Windows / Linux / OpenWrt</span>
-          )}
-          <span className={s.fleetCountPill}>
-            已登记 {enrolled.length || pilots.length} 台 · 在线 {onlineCount} 台
-          </span>
         </div>
-        <div className={s.fleetRight}>
+
+        <div className={s.fleetDeckActions}>
           {active && (
-            <span className={s.fleetStamp}>最近上报 {time(active.received)}</span>
+            <button
+              type="button"
+              className={s.topoToggleBtn}
+              data-open={topoOpen ? "true" : "false"}
+              onClick={() => {
+                setTopoOpen((v) => !v);
+                if (!topoOpen) setOpen(false);
+              }}
+            >
+              <Waypoints size={14} />
+              {topoOpen ? "收起路由拓扑" : "查看实时路由"}
+            </button>
           )}
           <button
             type="button"
             className={s.secondaryBtn}
-            onClick={() => setOpen((v) => !v)}
+            onClick={() => {
+              setOpen((v) => !v);
+              if (!open) setTopoOpen(false);
+            }}
           >
             {open ? <X size={14} /> : <Plus size={14} />}
-            {open ? "收起设备管理" : "接入新设备"}
+            {open
+              ? "收起管理"
+              : `设备与接入 (${onlineCount}/${enrolled.length || pilots.length})`}
           </button>
         </div>
       </div>
 
-      {open && (
-        <div className={s.fleetDrawer}>
-          <div className={s.fleetSectionHead}>
-            <strong>已登记终端（每订阅最多 12 台 · Ed25519 独立密钥鉴权）</strong>
-            <span>多台设备接入后可在上方切换器独立查看与调优</span>
+      {/* 4-Hop Live Device Router Topology Visualizer */}
+      {topoOpen && active && (
+        <div className={s.topoDrawer}>
+          <div className={s.topoHeader}>
+            <div className={s.topoTitle}>
+              <Waypoints size={15} />
+              <strong>实时路由拓扑 · {activeName}</strong>
+              <code
+                className={s.fleetIdCode}
+                title={`内部密钥 ID: ${active.device}`}
+              >
+                {activeTag}
+              </code>
+              <span className={s.topoFresh}>
+                {active.received
+                  ? active.offline
+                    ? `离线 · 最后在线 ${time(active.received)}`
+                    : `最近上报 ${time(active.received)}`
+                  : "离线 · 仅历史记录"}
+              </span>
+            </div>
+            <div className={s.topoHeaderActions}>
+              {editingAliasId === active.device ? (
+                <form
+                  className={s.fleetAliasForm}
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void handleSaveDeviceAlias(active.device);
+                  }}
+                >
+                  <input
+                    autoFocus
+                    maxLength={32}
+                    value={aliasDraft}
+                    onChange={(e) => setAliasDraft(e.target.value)}
+                    placeholder="输入设备备注名"
+                    aria-label="设备备注名"
+                  />
+                  <button
+                    type="submit"
+                    className={s.quickSwitchBtn}
+                    disabled={savingAlias}
+                  >
+                    保存
+                  </button>
+                  <button
+                    type="button"
+                    className={s.fleetRevokeBtn}
+                    disabled={savingAlias}
+                    onClick={() => setEditingAliasId(null)}
+                  >
+                    取消
+                  </button>
+                </form>
+              ) : (
+                <button
+                  type="button"
+                  className={s.fleetAliasBtn}
+                  onClick={() => {
+                    setEditingAliasId(active.device);
+                    setAliasDraft(active.alias ?? active.displayName ?? "");
+                  }}
+                >
+                  <Pencil size={11.5} />
+                  修改备注
+                </button>
+              )}
+            </div>
           </div>
 
-          {enrolled.length > 0 && (
-            <div className={s.fleetGrid}>
-              {enrolled.map((dev) => {
+          <div className={s.topoChain}>
+            {/* Hop 1: Device Ingress */}
+            <div className={s.topoHop} data-hop="device">
+              <div className={s.topoHopTag}>
+                <Laptop size={13} />
+                <span>① 终端入口</span>
+                <em>{activeEnrolled?.os || "client"}</em>
+              </div>
+              <strong className={s.topoHopMain}>{activeName}</strong>
+              <div className={s.topoHopSub}>
+                <span>
+                  订阅：{activeEnrolled ? subName(activeEnrolled.fid) : "当前订阅"}
+                </span>
+                {active.access?.source || activeEnrolled?.sourceIp ? (
+                  <span>
+                    来源：{active.access?.source || activeEnrolled?.sourceIp}
+                    {active.access?.region ? ` · ${active.access.region}` : ""}
+                    {active.access?.isp ? ` (${active.access.isp})` : ""}
+                  </span>
+                ) : (
+                  <span>Ed25519 独立密钥鉴权</span>
+                )}
+              </div>
+            </div>
+
+            <div className={s.topoLink}>
+              <span className={s.topoLinkMetric}>{ms(active.delay)}</span>
+              <i />
+              <ArrowRight size={13} />
+            </div>
+
+            {/* Hop 2: Transit Router */}
+            <div className={s.topoHop} data-hop="transit">
+              <div className={s.topoHopTag}>
+                <Route size={13} />
+                <span>② 中转 Router</span>
+                <em>{activeMode}</em>
+              </div>
+              <strong className={s.topoHopMain}>
+                {active.node ? cleanNodeName(active.node) : "暂无当前中转（设备离线）"}
+              </strong>
+              <div className={s.topoHopSub}>
+                <span>
+                  {active.offline
+                    ? active.node
+                      ? "设备当前离线 · 显示最近已知中转"
+                      : "设备当前休眠 · 下方时间轴可查历史"
+                    : activeCurrentScore?.combined != null
+                      ? `综合分 ${activeCurrentScore.combined.toFixed(1)} · 第 ${activeRank}/${activeScores.length} 名`
+                      : "已连接中转链路"}
+                </span>
+                <span>
+                  {active.offline
+                    ? active.received
+                      ? `最后在线 ${time(active.received)}`
+                      : "唤醒后自动恢复实时探测"
+                    : `首次 ${ms(active.cold)} · 复用 ${ms(active.warm)}${activeBrokenCount > 0 ? ` · ${activeBrokenCount} 线熔断` : ""}`}
+                </span>
+              </div>
+              {activeTopAlts.length > 0 && (
+                <div className={s.topoAltRow}>
+                  <small>快切备选：</small>
+                  {activeTopAlts.map(([nodeName, sc]) => (
+                    <button
+                      key={nodeName}
+                      type="button"
+                      className={s.topoAltPill}
+                      disabled={activeBusy || pending}
+                      title={`点击立即将 ${activeName} 切到 ${cleanNodeName(nodeName)}`}
+                      onClick={() =>
+                        save({
+                          action: "select",
+                          device: active.device,
+                          node: nodeName,
+                        })
+                      }
+                    >
+                      {cleanNodeName(nodeName).replace(/^(WgetCloud|JMS)\s*·\s*/, "")}
+                      <em>{sc.combined?.toFixed(0)}</em>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className={s.topoLink}>
+              <span className={s.topoLinkMetric}>VLESS</span>
+              <i />
+              <ArrowRight size={13} />
+            </div>
+
+            {/* Hop 3: Fixed Exit */}
+            <div
+              className={s.topoHop}
+              data-hop="exit"
+              data-alert={
+                !active.offline && active.ip && active.ip !== target
+                  ? "true"
+                  : "false"
+              }
+            >
+              <div className={s.topoHopTag}>
+                {active.offline || !active.ip || active.ip === target ? (
+                  <ShieldCheck size={13} />
+                ) : (
+                  <ShieldAlert size={13} />
+                )}
+                <span>③ 固定落地出口</span>
+                <em>
+                  {active.offline
+                    ? active.ip
+                      ? "历史出口"
+                      : "离线"
+                    : active.ip
+                      ? active.ip === target
+                        ? "一致"
+                        : "漂移"
+                      : "检测中"}
+                </em>
+              </div>
+              <strong className={s.topoHopMain} style={{ fontFamily: "var(--font-mono)" }}>
+                {active.ip || (active.offline ? "休眠/离线" : "检测中")}
+              </strong>
+              <div className={s.topoHopSub}>
+                <span>
+                  {active.offline
+                    ? active.ip
+                      ? "最近一次校验出口（设备当前休眠）"
+                      : "设备休眠期间暂不检测出口"
+                    : active.ip
+                      ? active.ip === target
+                        ? "实测出口与目标完全一致"
+                        : `偏离目标出口 ${target}`
+                      : "正在校验出口 IP"}
+                </span>
+                <span>
+                  {active.offline
+                    ? "唤醒后将自动恢复链式校验"
+                    : "TLS 链式防泄漏校验通过"}
+                </span>
+              </div>
+            </div>
+
+            <div className={s.topoLink}>
+              <span className={s.topoLinkMetric}>分流</span>
+              <i />
+              <ArrowRight size={13} />
+            </div>
+
+            {/* Hop 4: Active Routing Policy */}
+            <div className={s.topoHop} data-hop="policy">
+              <div className={s.topoHopTag}>
+                <Sparkles size={13} />
+                <span>④ 生效路由策略</span>
+                <em>
+                  {routingData ? `${enabledRoutingRules.length} 条` : "同步中"}
+                </em>
+              </div>
+              {routingData ? (
+                <>
+                  <div className={s.topoRuleSplit}>
+                    <span data-tone="proxy">固定出口 {rProxy}</span>
+                    <span data-tone="direct">直连 {rDirect}</span>
+                    <span data-tone="reject">拦截 {rReject}</span>
+                  </div>
+                  <div className={s.topoRulePreview}>
+                    {enabledRoutingRules.slice(0, 3).map((r, idx) => (
+                      <span key={idx} data-tone={r.action}>
+                        {r.kind === "UDP-PORT"
+                          ? "UDP 443"
+                          : r.kind === "PROCESS-PATH"
+                            ? r.value.split("/").pop() || r.value
+                            : r.value}
+                      </span>
+                    ))}
+                  </div>
+                </>
+              ) : (
+                <div className={s.topoHopSub}>
+                  <span>正在读取该账号生效的 Mihomo 分流策略…</span>
+                </div>
+              )}
+              <Link to="/routing" className={s.topoRoutingLink}>
+                进入流量分流画布
+                <ArrowUpRight size={13} />
+              </Link>
+            </div>
+          </div>
+
+          {latestShift && (
+            <div className={s.topoTrail}>
+              <Clock3 size={13} />
+              <span>
+                最近路由动态（{time(latestShift.time)}）：
+                <strong>{reasons[latestShift.kind] ?? latestShift.kind}</strong>
+                {latestShift.before && latestShift.node
+                  ? ` · ${cleanNodeName(latestShift.before)} → ${cleanNodeName(latestShift.node)}`
+                  : latestShift.node
+                    ? ` · ${cleanNodeName(latestShift.node)}`
+                    : ""}
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {open && (
+        <div className={s.fleetDrawer}>
+          {live.host && <MobileFollow rows={rows} />}
+          <SubscriptionGroups admin={Boolean(live.host)} rows={rows} devices={enrolled}>
+            {(dev) => {
                 const pilotMatch = pilots.find((p) => p.device === dev.device);
                 const isCurrent = active?.device === dev.device;
-                const osLabel = [dev.os, dev.arch].filter(Boolean).join("/") || "device";
+                const displayLabel = humanDeviceName(pilotMatch, dev);
+                const osLabel = formatOsBadge(dev.os, dev.arch);
+                const modelOrHost = humanModelTag(pilotMatch, dev, displayLabel);
                 return (
                   <div
                     key={dev.device}
@@ -2939,17 +3410,57 @@ function DeviceFleetBar({
                         className={s.fleetDot}
                         data-online={dev.online ? "true" : "false"}
                       />
-                      <strong>
-                        {pilotMatch?.displayName ||
-                          dev.label ||
-                          dev.hostname ||
-                          `设备 ${dev.device}`}
-                      </strong>
-                      <em className={s.fleetOsPill}>{osLabel}</em>
-                      <code className={s.fleetIdCode}>{dev.device}</code>
+                      {editingAliasId === dev.device ? (
+                        <form
+                          className={s.fleetAliasForm}
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            void handleSaveDeviceAlias(dev.device);
+                          }}
+                        >
+                          <input
+                            autoFocus
+                            maxLength={32}
+                            value={aliasDraft}
+                            onChange={(e) => setAliasDraft(e.target.value)}
+                            placeholder="输入设备备注名"
+                            aria-label="设备备注名"
+                          />
+                          <button
+                            type="submit"
+                            className={s.quickSwitchBtn}
+                            disabled={savingAlias}
+                          >
+                            保存
+                          </button>
+                          <button
+                            type="button"
+                            className={s.fleetRevokeBtn}
+                            disabled={savingAlias}
+                            onClick={() => setEditingAliasId(null)}
+                          >
+                            取消
+                          </button>
+                        </form>
+                      ) : (
+                        <>
+                          <strong>{displayLabel}</strong>
+                          <em className={s.fleetOsPill}>{osLabel}</em>
+                          {modelOrHost !== osLabel && (
+                            <code
+                              className={s.fleetIdCode}
+                              title={`内部密钥 ID: ${dev.device}`}
+                            >
+                              {modelOrHost}
+                            </code>
+                          )}
+                        </>
+                      )}
                     </div>
                     <div className={s.fleetCardMeta}>
                       <span>订阅：{subName(dev.fid)}</span>
+                      {dev.sourceIp && <span>接入来源 IP：{dev.sourceIp}</span>}
+                      {dev.online && dev.ip && <span>出口 IP：{dev.ip}</span>}
                       {dev.online && dev.node ? (
                         <span>
                           当前：{prettyNode(dev.node)} · {ms(dev.delay)}
@@ -2959,6 +3470,25 @@ function DeviceFleetBar({
                       )}
                     </div>
                     <div className={s.fleetCardActions}>
+                      {editingAliasId !== dev.device && (
+                        <button
+                          type="button"
+                          className={s.fleetAliasBtn}
+                          onClick={() => {
+                            setEditingAliasId(dev.device);
+                            setAliasDraft(
+                              pilotMatch?.alias ||
+                                pilotMatch?.displayName ||
+                                dev.label ||
+                                dev.hostname ||
+                                "",
+                            );
+                          }}
+                        >
+                          <Pencil size={11.5} />
+                          备注
+                        </button>
+                      )}
                       {pilotMatch && !isCurrent && (
                         <button
                           type="button"
@@ -2986,14 +3516,13 @@ function DeviceFleetBar({
                     </div>
                   </div>
                 );
-              })}
-            </div>
-          )}
+            }}
+          </SubscriptionGroups>
 
           <div className={s.enrollBox}>
             <div className={s.fleetSectionHead}>
-              <strong>自助接入新设备（一次性配对码 · 10 分钟有效）</strong>
-              <span>设备运行 smartrealm-agent 自动生成本地密钥对并注册公钥</span>
+              <strong>接入 Agent（可选 · 配对码 10 分钟有效）</strong>
+              <span>手机和电脑更新订阅即可记录访问。仅持续监测和远程切换节点需要安装 Agent。</span>
             </div>
             <div className={s.enrollForm}>
               <Select value={fid} onValueChange={setFid}>
@@ -3015,7 +3544,7 @@ function DeviceFleetBar({
               <input
                 value={label}
                 onChange={(e) => setLabel(e.target.value)}
-                placeholder="设备备注名（如：办公 Windows / 家里软路由）"
+                placeholder="设备备注名（选填）"
                 maxLength={32}
               />
               <button
@@ -3228,7 +3757,7 @@ export function Operations({
     ready: false,
   });
 
-  const allowed = live ? [0, 1, 2, 3, 4] : [];
+  const allowed = live ? [0, 1, 2, 3, 4, 5] : [];
   const i = allowed.includes(page) ? page : 0;
 
   useLayoutEffect(() => {
@@ -3278,7 +3807,13 @@ export function Operations({
   }
   const pilots = rows
     .flatMap((r) => live.clients[r.id]?.devices ?? [])
-    .filter((d): d is Pilot => !!(d as Pilot).dispatch);
+    .filter((d): d is Pilot => !!(d as Pilot).dispatch)
+    .sort((a, b) => {
+      const aOn = a.received > 0 && live.time - a.received <= 130 ? 1 : 0;
+      const bOn = b.received > 0 && live.time - b.received <= 130 ? 1 : 0;
+      if (aOn !== bOn) return bOn - aOn;
+      return (b.received ?? 0) - (a.received ?? 0);
+    });
   const d = pilots.find((x) => x.device === device) ?? pilots[0],
     issues = alerts(live, rows, username);
   return (
@@ -3314,7 +3849,14 @@ export function Operations({
             >
               {icon(n)}
               <span>{pages[n]}</span>
-              {n === 4 && !!issues.length && (
+              {n === 2 &&
+                d &&
+                d.dispatch.events.some(
+                  (e) =>
+                    ["P0", "P1"].includes(eventSeverity(e.kind).code) &&
+                    live.time - e.time <= 1800,
+                ) && <em className={s.badge}>!</em>}
+              {n === 5 && !!issues.length && (
                 <em className={s.badge}>{issues.length}</em>
               )}
             </button>
@@ -3333,7 +3875,7 @@ export function Operations({
       {i === 0 ? (
         <>
           {!!issues.length && !d?.dispatch.prefs.quiet && (
-            <button className={s.notice} onClick={() => set(4)}>
+            <button className={s.notice} onClick={() => set(5)}>
               <Bell size={15} />
               <span>{issues[0]}</span>
               <b>查看全部 ({issues.length})</b>
@@ -3350,7 +3892,7 @@ export function Operations({
               <button
                 type="button"
                 className={s.p0Ribbon}
-                onClick={() => set(1)}
+                onClick={() => set(2)}
               >
                 <span className={s.tlSevBadge} data-tone="danger">
                   P0 严重
@@ -3365,19 +3907,20 @@ export function Operations({
             );
           })()}
           {children}
+          {live.host && <FollowHistory compact onOpen={() => set(2)} />}
           {d && d.dispatch.events.length > 0 && (
             <TimelinePulse
               events={d.dispatch.events}
               deviceName={d.displayName}
               currentNode={d.node}
               nowSec={live.time}
-              onOpenFull={() => set(1)}
+              onOpenFull={() => set(2)}
             />
           )}
         </>
       ) : (
         <div className={s.body} data-page={i}>
-          {[1, 2].includes(i) && (
+          {[1, 2, 3].includes(i) && (
             <DeviceFleetBar
               live={live}
               rows={rows}
@@ -3386,25 +3929,29 @@ export function Operations({
               onChoose={choose}
             />
           )}
-          {[1, 2].includes(i) && d?.access && (
-            <section className={s.panel}>
-              <div className={s.row}>
-                <h2><Laptop />设备接入</h2>
-                <span>最近直连 {time(d.access.seen)}</span>
-              </div>
-              <Metrics items={[
-                ["系统设备名", d.access.computer],
-                ["直连公网 IPv4", d.access.source],
-                ["IP 归属地", d.access.region || "未识别"],
-                ["运营商 / 网络归属", d.access.isp || "未识别"],
-                ["代理出口", d.ip],
-              ]} />
-              <p>地区和网络按公网 IP 离线估算，可能是公司网关或上游网络的位置。</p>
-            </section>
-          )}
+          {i === 2 && live.host && <FollowHistory />}
           {i === 1 && !d && <PublicPoolPreview live={live} />}
           {i === 1 && d && <Schedule d={d} key={d.device} />}
-          {i === 2 && (
+          {i === 2 &&
+            (d ? (
+              <Timeline
+                events={d.dispatch.events}
+                allEvents={d.dispatch.events}
+                currentNode={d.node}
+                nowSec={live.time}
+              />
+            ) : (
+              <section className={s.panel}>
+                <h2>
+                  <History />
+                  决策时间轴
+                </h2>
+                <p>
+                  当前订阅下尚未接入自治探针设备。点击上方「接入新设备」完成配对后，所有线路切线、连续失败熔断、容灾切换与自动恢复记录都将在此按 P0–P3 严重等级实时呈现。
+                </p>
+              </section>
+            ))}
+          {i === 3 && (
             <>
               <HealthDiagnosticBanner live={live} d={d} />
               <PathQuality live={live} d={d} />
@@ -3412,7 +3959,7 @@ export function Operations({
               <Security live={live} d={d} />
             </>
           )}
-          {i === 3 && (
+          {i === 4 && (
             <>
               <div className={s.splitGrid}>
                 <Personal live={live} rows={rows} user={username} />
@@ -3432,7 +3979,7 @@ export function Operations({
               )}
             </>
           )}
-          {i === 4 && (
+          {i === 5 && (
             <>
               <section className={s.panel}>
                 <div className={s.row}>

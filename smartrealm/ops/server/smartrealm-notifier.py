@@ -53,7 +53,10 @@ DEFAULT_USER_CONFIG = {
 
 from cryptography.fernet import Fernet, InvalidToken
 
+# Use a provisioned key when present. ProtectSystem=strict makes /etc read-only.
 KEY_FILE = Path("/etc/smartrealm-notifier.key")
+if not KEY_FILE.exists():
+    KEY_FILE = STATE_DIR / "notifier.key"
 ENC_PREFIX = "enc:v1:"
 _fernet_cache = None
 
@@ -62,9 +65,11 @@ def _get_fernet():
     if _fernet_cache is not None:
         return _fernet_cache
     if not KEY_FILE.exists():
+        if STATE_FILE.exists() and ENC_PREFIX in STATE_FILE.read_text():
+            raise RuntimeError("已存在加密告警配置，请先恢复原密钥")
         key = Fernet.generate_key()
-        KEY_FILE.write_bytes(key)
-        os.chmod(KEY_FILE, 0o600)
+        with os.fdopen(os.open(KEY_FILE, os.O_CREAT|os.O_EXCL|os.O_WRONLY, 0o600), 'wb') as dest:
+            dest.write(key)
     else:
         key = KEY_FILE.read_bytes().strip()
     _fernet_cache = Fernet(key)
@@ -84,8 +89,8 @@ def _dec_secret(val):
         return val
     try:
         return _get_fernet().decrypt(val[len(ENC_PREFIX):].encode("ascii")).decode("utf-8")
-    except (InvalidToken, Exception):
-        return ""
+    except (InvalidToken, OSError, ValueError) as exc:
+        raise RuntimeError("无法解密告警配置，请恢复原密钥") from exc
 
 def _transform_state_secrets(state, fn):
     import copy
@@ -143,6 +148,8 @@ def load_state():
                 'users': users,
                 'sharedWxPusherToken': str(raw.get('sharedWxPusherToken') or ''),
             }, _dec_secret)
+        except RuntimeError:
+            raise
         except Exception:
             pass
     return {'users': {}, 'sharedWxPusherToken': ''}
@@ -641,6 +648,7 @@ def handle_rpc(req):
                 os_name=req.get('os') or '',
                 arch=req.get('arch') or '',
                 label=req.get('label') or '',
+                model=req.get('model') or '',
             )
             return {'ok': True, 'data': data}
         except PermissionError as e:

@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, redirect } from '@tanstack/react-router'
+import { AgentConsole } from '@/components/agent-console'
 import { Plus, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
@@ -101,6 +102,7 @@ function ProbeManagePage() {
   const { auth } = useAuthStore()
   const queryClient = useQueryClient()
 
+  const [source, setSource] = useState(false)
   const [formState, setFormState] = useState({
     probeType: '',
     address: '',
@@ -128,7 +130,7 @@ function ProbeManagePage() {
       const response = await api.get('/api/admin/probe-config')
       return response.data as { config: ProbeConfigResponse }
     },
-    enabled: Boolean(auth.accessToken && isAdmin),
+    enabled: Boolean(auth.accessToken && isAdmin && source),
     staleTime: 5 * 60 * 1000,
   })
 
@@ -447,7 +449,7 @@ function ProbeManagePage() {
     mutation.mutate()
   }
 
-  if (profileLoading || (isAdmin && configLoading)) {
+  if (profileLoading || (isAdmin && source && configLoading)) {
     return (
       <div className='min-h-svh bg-background'>
         <main className='mx-auto w-full max-w-5xl px-4 py-8 sm:px-6 pt-24'>
@@ -486,8 +488,15 @@ function ProbeManagePage() {
 
   return (
     <div className='min-h-svh bg-background'>
-      <main className='mx-auto w-full max-w-5xl px-4 py-8 sm:px-6 pt-24'>
-        <form className='space-y-8' onSubmit={handleSubmit}>
+      <main className='mx-auto w-full max-w-7xl px-4 pb-10 sm:px-6 pt-24'>
+        <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
+          <h1 className="text-2xl font-semibold tracking-tight">探针管理</h1>
+          <div className="flex gap-1 rounded-xl border bg-muted/60 p-1">
+            <Button size="sm" variant={source?'ghost':'default'} onClick={()=>setSource(false)}>客户端探针</Button>
+            <Button size="sm" variant={source?'default':'ghost'} onClick={()=>setSource(true)}>流量数据源</Button>
+          </div>
+        </div>
+        {!source?<AgentConsole/>:<form className='space-y-8' onSubmit={handleSubmit}>
           <section className='space-y-2'>
             <div className='flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between'>
               <div>
@@ -834,7 +843,7 @@ function ProbeManagePage() {
               </div>
             </CardContent>
           </Card>
-        </form>
+        </form>}
       </main>
     </div>
   )
