@@ -521,85 +521,394 @@ function Metrics({ items }: { items: [string, ReactNode][] }) {
   );
 }
 function ScoreBreakdown({ d }: { d: Pilot }) {
+  const [sortBy, setSortBy] = useState<"combined" | "speed" | "stable">("combined");
+  const [vendorFilter, setVendorFilter] = useState<string>("全部");
+  const { pending, save } = useSave();
+  const busy = ["queued", "working"].includes(d.state ?? "");
   const scores = d.scores ?? {};
   const prefs = d.dispatch.prefs;
-  const ranked = Object.entries(scores)
-    .map(([name, sc]) => {
-      const scoreVal = sc.combined ?? (sc.speed + sc.stable) / 2;
-      const avail = sc.count > 0 ? ((1 - sc.failed / sc.count) * 100) : 0;
-      const preferred = Boolean(prefs.prefer && name.startsWith(prefs.prefer + "-"));
-      const avoided = prefs.avoid.includes(name);
-      return { name, sc, scoreVal, avail, preferred, avoided };
-    })
+
+  const entries = Object.entries(scores);
+  if (!entries.length) return null;
+
+  const validEffectives = entries
+    .filter(([, sc]) => !sc.reason && typeof sc.effective === "number" && sc.effective > 0)
+    .map(([, sc]) => sc.effective as number);
+  const fastest = validEffectives.length
+    ? Math.min(...validEffectives)
+    : Math.min(
+        ...entries
+          .map(([, sc]) => sc.effective ?? sc.median ?? Infinity)
+          .filter((v) => Number.isFinite(v) && v > 0),
+        1,
+      );
+
+  const vendors = Array.from(
+    new Set(
+      entries
+        .map(([n]) => (n.includes("-") ? n.slice(0, n.indexOf("-")) : ""))
+        .filter(Boolean),
+    ),
+  );
+
+  const allItems = entries.map(([name, sc]) => {
+    const bonus = prefs.prefer && name.startsWith(prefs.prefer + "-") ? 1 : 0;
+    const eff = sc.effective ?? sc.median ?? null;
+    const stablePart = 0.35 * (sc.stable ?? 0);
+    const rawSpeedPart = eff && eff > 0 ? Math.min(65, (65 * fastest) / eff) : 0;
+    const scoreVal =
+      sc.combined ?? Math.min(100, rawSpeedPart + stablePart + bonus);
+    const speedPart =
+      sc.combined != null
+        ? Math.max(0, Math.min(65, scoreVal - stablePart - bonus))
+        : rawSpeedPart;
+    const avail = sc.count > 0 ? (1 - sc.failed / sc.count) * 100 : 0;
+    const avoided = prefs.avoid.includes(name);
+    const vendor = name.includes("-") ? name.slice(0, name.indexOf("-")) : "其他";
+    return {
+      name,
+      vendor,
+      sc,
+      scoreVal,
+      speedPart,
+      stablePart,
+      bonus,
+      avail,
+      avoided,
+    };
+  });
+
+  // Sort for duel headline (always by combined among healthy candidates)
+  const byCombined = [...allItems].sort((a, b) => {
+    if (!a.sc.reason && b.sc.reason) return -1;
+    if (a.sc.reason && !b.sc.reason) return 1;
+    return b.scoreVal - a.scoreVal;
+  });
+  const currentItem = allItems.find((x) => x.name === d.node) ?? byCombined[0];
+  const challengerItem = byCombined.find((x) => x.name !== currentItem.name);
+
+  // Filtered + sorted top 6 for the 2-column telemetry matrix
+  const ranked = allItems
+    .filter((x) => vendorFilter === "全部" || x.vendor === vendorFilter)
     .sort((a, b) => {
-      if (a.name === d.node) return -1;
-      if (b.name === d.node) return 1;
       if (!a.sc.reason && b.sc.reason) return -1;
       if (a.sc.reason && !b.sc.reason) return 1;
+      if (sortBy === "speed") {
+        return (a.sc.median ?? 99999) - (b.sc.median ?? 99999);
+      }
+      if (sortBy === "stable") {
+        return (b.sc.stable ?? 0) - (a.sc.stable ?? 0);
+      }
       return b.scoreVal - a.scoreVal;
     })
     .slice(0, 6);
 
-  if (!ranked.length) return null;
-  const maxScore = Math.max(100, ...ranked.map((x) => x.scoreVal));
+  const bestMedian = Math.min(
+    ...ranked.map((x) => x.sc.median ?? Infinity).filter(Number.isFinite),
+  );
+  const bestSpread = Math.min(
+    ...ranked.map((x) => x.sc.spread ?? Infinity).filter(Number.isFinite),
+  );
+
+  const duelGap =
+    challengerItem ? currentItem.scoreVal - challengerItem.scoreVal : 0;
+  const speedGap =
+    challengerItem ? currentItem.speedPart - challengerItem.speedPart : 0;
+  const stableGap =
+    challengerItem ? currentItem.stablePart - challengerItem.stablePart : 0;
+  const medianGap =
+    challengerItem &&
+    currentItem.sc.median != null &&
+    challengerItem.sc.median != null
+      ? currentItem.sc.median - challengerItem.sc.median
+      : null;
+  const spreadGap =
+    challengerItem &&
+    currentItem.sc.spread != null &&
+    challengerItem.sc.spread != null
+      ? currentItem.sc.spread - challengerItem.sc.spread
+      : null;
+  const fmtSigned = (n: number, suffix = "") =>
+    (n > 0 ? "+" : "") + n.toFixed(1) + suffix;
 
   return (
     <section className={s.panel}>
-      <div className={s.row}>
-        <h2>
-          <Gauge />
-          Top 候选线路评分拆解
-        </h2>
-        <span className={s.tlCountPill}>
-          展示前 {ranked.length} 条 · 偏好 {prefs.prefer || "无"}
-        </span>
+      <div className={s.sbHeader}>
+        <div className={s.sbTitleBlock}>
+          <h2>
+            <Gauge />
+            Top 候选线路评分拆解
+          </h2>
+          <div className={s.sbLegend}>
+            <span>
+              <i className={s.sbDotSpeed} />
+              速度 65%
+            </span>
+            <span>
+              <i className={s.sbDotStable} />
+              稳定 35%
+            </span>
+            {prefs.prefer && (
+              <span>
+                <i className={s.sbDotBonus} />
+                偏好 +1 ({prefs.prefer})
+              </span>
+            )}
+            <span>
+              <i className={s.sbTickLegend} />
+              当前执飞基准线
+            </span>
+          </div>
+        </div>
+        <div className={s.sbControls}>
+          {vendors.length > 1 && (
+            <div className={s.segments} role="group" aria-label="按供应商筛选候选">
+              {["全部", ...vendors].map((v) => (
+                <button
+                  key={v}
+                  type="button"
+                  aria-pressed={vendorFilter === v}
+                  onClick={() => setVendorFilter(v)}
+                >
+                  {v}
+                </button>
+              ))}
+            </div>
+          )}
+          <div className={s.segments} role="group" aria-label="候选排序维度">
+            {(
+              [
+                ["combined", "综合分"],
+                ["speed", "最快"],
+                ["stable", "最稳"],
+              ] as const
+            ).map(([k, label]) => (
+              <button
+                key={k}
+                type="button"
+                aria-pressed={sortBy === k}
+                onClick={() => setSortBy(k)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
       </div>
-      <p>
-        直观对比当前选中线路与候选对手的速度分、稳定分、中位延迟与抖动差，快速定位切换原因。
-      </p>
-      <div className={s.scoreList}>
-        {ranked.map(({ name, sc, scoreVal, avail, preferred, avoided }) => {
-          const isCurrent = name === d.node;
-          const pct = Math.min(100, Math.max(4, (scoreVal / maxScore) * 100));
-          const speedPct = Math.min(100, Math.max(0, sc.speed));
-          const stablePct = Math.min(100, Math.max(0, sc.stable));
-          return (
-            <div
-              key={name}
-              className={s.scoreCard}
-              data-current={isCurrent ? "true" : undefined}
-              data-blocked={sc.until || avoided ? "true" : undefined}
-            >
-              <div className={s.scoreHead}>
-                <div className={s.scoreNameWrap}>
-                  <strong>{prettyNode(name)}</strong>
-                  {isCurrent && <span className={s.scoreBadge} data-tone="ok">当前选中</span>}
-                  {preferred && <span className={s.scoreBadge} data-tone="accent">+1 偏好</span>}
-                  {sc.until && <span className={s.scoreBadge} data-tone="warn">熔断观察</span>}
-                  {avoided && <span className={s.scoreBadge} data-tone="muted">已排除</span>}
-                  {!sc.until && sc.reason && (
-                    <span className={s.scoreBadge} data-tone="muted">{sc.reason}</span>
+
+      {/* Head-to-Head Champion vs Runner-up Duel Strip */}
+      {challengerItem && (
+        <div className={s.duelStrip} data-lead={duelGap >= 0 ? "ok" : "warn"}>
+          <div className={s.duelSide}>
+            <span className={s.duelRole} data-tone="ok">
+              当前执飞
+            </span>
+            <strong className={s.duelName}>{prettyNode(currentItem.name)}</strong>
+            <span className={s.duelScore}>{currentItem.scoreVal.toFixed(1)}</span>
+          </div>
+
+          <div className={s.duelCenter}>
+            <span className={s.duelVerdict} data-tone={duelGap >= 0 ? "ok" : "warn"}>
+              {duelGap >= 0
+                ? `领先头号对手 +${duelGap.toFixed(1)} 分`
+                : `对手领先 +${Math.abs(duelGap).toFixed(1)} 分`}
+            </span>
+            <div className={s.duelDeltas}>
+              <span data-good={speedGap >= 0 ? "true" : "false"}>
+                速度 {fmtSigned(speedGap)}
+              </span>
+              <span data-good={stableGap >= 0 ? "true" : "false"}>
+                稳定 {fmtSigned(stableGap)}
+              </span>
+              {medianGap !== null && (
+                <span data-good={medianGap <= 0 ? "true" : "false"}>
+                  延迟 {medianGap > 0 ? `+${medianGap}` : medianGap}ms
+                </span>
+              )}
+              {spreadGap !== null && (
+                <span data-good={spreadGap <= 0 ? "true" : "false"}>
+                  抖动 {spreadGap > 0 ? `+${spreadGap}` : spreadGap}ms
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className={`${s.duelSide} ${s.duelSideRight}`}>
+            <span className={s.duelRole} data-tone="accent">
+              头号挑战者
+            </span>
+            <strong className={s.duelName}>{prettyNode(challengerItem.name)}</strong>
+            <span className={s.duelScoreMuted}>
+              {challengerItem.scoreVal.toFixed(1)}
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* 2-Column Precision Telemetry Bento Matrix */}
+      <div className={s.scoreGrid}>
+        {ranked.map(
+          (
+            { name, sc, scoreVal, speedPart, stablePart, bonus, avail, avoided },
+            idx,
+          ) => {
+            const isCurrent = name === d.node;
+            const delta = scoreVal - currentItem.scoreVal;
+            const isFastest = sc.median != null && sc.median === bestMedian;
+            const isSteadiest = sc.spread != null && sc.spread === bestSpread;
+            const refPos = Math.min(99, Math.max(2, currentItem.scoreVal));
+            return (
+              <article
+                key={name}
+                className={s.scoreTile}
+                data-current={isCurrent ? "true" : undefined}
+                data-blocked={sc.until || avoided ? "true" : undefined}
+              >
+                <div className={s.scoreTileTop}>
+                  <span
+                    className={s.rankPill}
+                    data-rank={idx === 0 ? "1" : idx === 1 ? "2" : idx === 2 ? "3" : "n"}
+                  >
+                    #{idx + 1}
+                  </span>
+                  <div className={s.scoreTileTitle}>
+                    <strong title={name}>{prettyNode(name)}</strong>
+                    <div className={s.scoreTags}>
+                      {isCurrent && (
+                        <span className={s.scoreBadge} data-tone="ok">
+                          当前执飞
+                        </span>
+                      )}
+                      {isFastest && (
+                        <span className={s.scoreBadge} data-tone="accent">
+                          最快
+                        </span>
+                      )}
+                      {isSteadiest && (
+                        <span className={s.scoreBadge} data-tone="teal">
+                          最稳
+                        </span>
+                      )}
+                      {bonus > 0 && (
+                        <span className={s.scoreBadge} data-tone="warn">
+                          +1 偏好
+                        </span>
+                      )}
+                      {sc.until && (
+                        <span className={s.scoreBadge} data-tone="warn">
+                          熔断观察
+                        </span>
+                      )}
+                      {avoided && (
+                        <span className={s.scoreBadge} data-tone="muted">
+                          已排除
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className={s.scoreValueCol}>
+                    <strong className={s.scoreTotal}>{scoreVal.toFixed(1)}</strong>
+                    <span
+                      className={s.scoreDelta}
+                      data-tone={
+                        isCurrent ? "ok" : delta > 0 ? "warn" : "muted"
+                      }
+                    >
+                      {isCurrent ? "基准" : fmtSigned(delta)}
+                    </span>
+                  </div>
+                </div>
+
+                {/* True Stacked Score Decomposition Bar (65% Speed + 35% Stability + Bonus) */}
+                <div className={s.stackWrap}>
+                  <div
+                    className={s.stackTrack}
+                    title={`速度贡献 ${speedPart.toFixed(1)} + 稳定贡献 ${stablePart.toFixed(1)}${bonus ? " + 偏好 1.0" : ""} = ${scoreVal.toFixed(1)}`}
+                  >
+                    <span
+                      className={s.segSpeed}
+                      style={{ width: `${Math.max(0, speedPart)}%` }}
+                    />
+                    <span
+                      className={s.segStable}
+                      style={{ width: `${Math.max(0, stablePart)}%` }}
+                    />
+                    {bonus > 0 && (
+                      <span className={s.segBonus} style={{ width: `${bonus}%` }} />
+                    )}
+                    {!isCurrent && (
+                      <i
+                        className={s.refTick}
+                        style={{ left: `${refPos}%` }}
+                        title={`当前执飞线路分值：${currentItem.scoreVal.toFixed(1)}`}
+                      />
+                    )}
+                  </div>
+                  <div className={s.stackLegend}>
+                    <span>
+                      <i className={s.sbDotSpeed} />
+                      速度 <b>{speedPart.toFixed(1)}</b>
+                    </span>
+                    <span>
+                      <i className={s.sbDotStable} />
+                      稳定 <b>{stablePart.toFixed(1)}</b>
+                    </span>
+                    {bonus > 0 && (
+                      <span>
+                        <i className={s.sbDotBonus} />
+                        偏好 <b>+1.0</b>
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {/* 3-Cell Recessed Telemetry Strip */}
+                <div className={s.metricCells}>
+                  <div className={s.metricCell} data-best={isFastest ? "true" : undefined}>
+                    <span>中位延迟</span>
+                    <strong>{sc.median != null ? `${sc.median} ms` : "—"}</strong>
+                  </div>
+                  <div className={s.metricCell} data-best={isSteadiest ? "true" : undefined}>
+                    <span>P95 抖动</span>
+                    <strong>{sc.spread != null ? `${sc.spread} ms` : "—"}</strong>
+                  </div>
+                  <div
+                    className={s.metricCell}
+                    data-best={avail >= 99.9 ? "true" : undefined}
+                  >
+                    <span>24h 可用</span>
+                    <strong>{avail.toFixed(1)}%</strong>
+                  </div>
+                </div>
+
+                <div className={s.scoreTileFoot}>
+                  <span className={s.sampleMeta}>
+                    有效 {ms(sc.effective)} · {sc.count} 样本
+                  </span>
+                  {isCurrent ? (
+                    <span className={s.activeNow}>
+                      <i />
+                      正在使用
+                    </span>
+                  ) : !sc.until && !avoided && d.routes?.includes(name) ? (
+                    <button
+                      type="button"
+                      className={s.quickSwitchBtn}
+                      disabled={busy || pending}
+                      onClick={() =>
+                        save({ action: "select", device: d.device, node: name })
+                      }
+                    >
+                      切到此线
+                    </button>
+                  ) : (
+                    <span className={s.sampleMeta}>{sc.reason || "暂不可切"}</span>
                   )}
                 </div>
-                <strong className={s.scoreTotal}>{scoreVal.toFixed(1)}</strong>
-              </div>
-              <div className={s.scoreBarTrack}>
-                <span
-                  className={s.scoreBarFill}
-                  data-tone={isCurrent ? "ok" : sc.until ? "warn" : "accent"}
-                  style={{ width: `${pct}%` }}
-                />
-              </div>
-              <div className={s.scoreFacts}>
-                <span>速度 {speedPct.toFixed(1)}</span>
-                <span>稳定 {stablePct.toFixed(1)}</span>
-                <span>中位 {sc.median != null ? `${sc.median} ms` : "—"}</span>
-                <span>抖动 {sc.spread != null ? `${sc.spread} ms` : "—"}</span>
-                <span>可用率 {avail.toFixed(1)}%</span>
-              </div>
-            </div>
-          );
-        })}
+              </article>
+            );
+          },
+        )}
       </div>
     </section>
   );

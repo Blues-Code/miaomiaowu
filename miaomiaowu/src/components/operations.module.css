@@ -1140,104 +1140,511 @@
   opacity: 0.45;
 }
 
-/* Score Breakdown Card */
-.scoreList {
-  display: grid;
-  gap: 10px;
-  margin-top: 14px;
-}
-.scoreCard {
-  display: grid;
-  gap: 7px;
-  padding: 12px 14px;
-  border-radius: 12px;
-  background: var(--sr-surface-subtle);
-  border: 1px solid var(--border);
-  transition: border-color 0.16s ease;
-}
-.scoreCard[data-current="true"] {
-  background: color-mix(in srgb, var(--sr-teal) 5%, var(--card));
-  border-color: color-mix(in srgb, var(--sr-teal) 32%, var(--border));
-}
-.scoreCard[data-blocked="true"] {
-  opacity: 0.72;
-}
-.scoreHead {
+/* Score Breakdown Telemetry Cockpit */
+.sbHeader {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 8px;
-}
-.scoreNameWrap {
-  display: flex;
-  align-items: center;
   flex-wrap: wrap;
+  gap: 12px 16px;
+}
+.sbTitleBlock {
+  display: grid;
   gap: 6px;
-  min-width: 0;
 }
-.scoreNameWrap strong {
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--foreground);
-}
-.scoreBadge {
-  font-size: 10.5px;
-  font-weight: 600;
-  padding: 1px 7px;
-  border-radius: 9999px;
-  line-height: 1.5;
-}
-.scoreBadge[data-tone="ok"] {
-  background: var(--sr-teal-soft);
-  color: var(--sr-teal);
-}
-.scoreBadge[data-tone="accent"] {
-  background: var(--sr-accent-soft);
-  color: var(--sr-accent);
-}
-.scoreBadge[data-tone="warn"] {
-  background: var(--sr-amber-soft);
-  color: var(--sr-amber);
-}
-.scoreBadge[data-tone="muted"] {
-  background: var(--muted);
-  color: var(--muted-foreground);
-}
-.scoreTotal {
-  font-family: var(--font-mono);
-  font-size: 16px;
-  font-weight: 700;
-  color: var(--foreground);
-  letter-spacing: -0.02em;
-}
-.scoreBarTrack {
-  width: 100%;
-  height: 6px;
-  border-radius: 9999px;
-  background: color-mix(in srgb, var(--muted-foreground) 15%, transparent);
-  overflow: hidden;
-}
-.scoreBarFill {
-  display: block;
-  height: 100%;
-  border-radius: 9999px;
-  background: linear-gradient(90deg, var(--primary), #60a5fa);
-  transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1);
-}
-.scoreBarFill[data-tone="ok"] {
-  background: linear-gradient(90deg, var(--sr-teal), #10b981);
-}
-.scoreBarFill[data-tone="warn"] {
-  background: linear-gradient(90deg, var(--sr-amber), #f59e0b);
-}
-.scoreFacts {
+.sbLegend {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px 14px;
+}
+.sbLegend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px !important;
+  color: var(--muted-foreground) !important;
+  line-height: 1.4 !important;
+}
+.sbDotSpeed,
+.sbDotStable,
+.sbDotBonus {
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  display: inline-block;
+  flex: none;
+}
+.sbDotSpeed {
+  background: #2563eb;
+}
+.sbDotStable {
+  background: #0d9488;
+}
+.sbDotBonus {
+  background: #f59e0b;
+}
+.sbTickLegend {
+  width: 2px;
+  height: 10px;
+  border-radius: 1px;
+  background: var(--foreground);
+  opacity: 0.65;
+  display: inline-block;
+}
+.sbControls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* Champion vs Challenger Duel Spotlight */
+.duelStrip {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 14px 18px;
+  margin-top: 14px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--sr-teal) 8%, var(--card)),
+    color-mix(in srgb, var(--primary) 4%, var(--card))
+  );
+  border: 1px solid color-mix(in srgb, var(--sr-teal) 26%, var(--border));
+}
+.duelStrip[data-lead="warn"] {
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--sr-amber) 8%, var(--card)),
+    var(--card)
+  );
+  border-color: color-mix(in srgb, var(--sr-amber) 32%, var(--border));
+}
+.duelSide {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+.duelSideRight {
+  text-align: right;
+  justify-items: end;
+}
+.duelRole {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  font-size: 10.5px !important;
+  font-weight: 650;
+  padding: 1px 7px;
+  border-radius: 9999px;
+  line-height: 1.5 !important;
+}
+.duelRole[data-tone="ok"] {
+  background: var(--sr-teal-soft);
+  color: var(--sr-teal) !important;
+}
+.duelRole[data-tone="accent"] {
+  background: var(--sr-accent-soft);
+  color: var(--sr-accent) !important;
+}
+.duelName {
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.duelScore {
   font-family: var(--font-mono);
+  font-size: 24px !important;
+  font-weight: 750;
+  letter-spacing: -0.03em;
+  line-height: 1.15 !important;
+  color: var(--sr-teal) !important;
+}
+.duelScoreMuted {
+  font-family: var(--font-mono);
+  font-size: 22px !important;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1.15 !important;
+  color: var(--foreground) !important;
+  opacity: 0.78;
+}
+.duelCenter {
+  display: grid;
+  justify-items: center;
+  gap: 7px;
+  padding: 0 12px;
+  border-left: 1px dashed var(--border);
+  border-right: 1px dashed var(--border);
+}
+.duelVerdict {
+  font-family: var(--font-mono);
+  font-size: 12px !important;
+  font-weight: 650;
+  padding: 3px 10px;
+  border-radius: 9999px;
+  line-height: 1.4 !important;
+  white-space: nowrap;
+}
+.duelVerdict[data-tone="ok"] {
+  background: var(--sr-teal-soft);
+  color: var(--sr-teal) !important;
+}
+.duelVerdict[data-tone="warn"] {
+  background: var(--sr-amber-soft);
+  color: var(--sr-amber) !important;
+}
+.duelDeltas {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.duelDeltas span {
+  font-family: var(--font-mono);
+  font-size: 11px !important;
+  font-weight: 550;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  color: var(--muted-foreground) !important;
+  line-height: 1.35 !important;
+}
+.duelDeltas span[data-good="true"] {
+  color: var(--sr-teal) !important;
+  border-color: color-mix(in srgb, var(--sr-teal) 26%, var(--border));
+}
+.duelDeltas span[data-good="false"] {
+  color: var(--sr-amber) !important;
+  border-color: color-mix(in srgb, var(--sr-amber) 26%, var(--border));
+}
+
+/* 2-Column Precision Telemetry Bento Matrix */
+.scoreGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 14px;
+}
+.scoreTile {
+  display: grid;
+  gap: 11px;
+  padding: 14px 15px 12px;
+  border-radius: 13px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  box-shadow: var(--sr-shadow-sm);
+  transition:
+    border-color 0.16s ease,
+    box-shadow 0.16s ease,
+    transform 0.16s ease;
+}
+.scoreTile:hover {
+  border-color: var(--sr-border-strong);
+  box-shadow: var(--sr-shadow-md);
+}
+.scoreTile[data-current="true"] {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--sr-teal) 5.5%, var(--card)),
+    var(--card)
+  );
+  border-color: color-mix(in srgb, var(--sr-teal) 36%, var(--border));
+}
+.scoreTile[data-blocked="true"] {
+  opacity: 0.68;
+}
+.scoreTileTop {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+.rankPill {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  font-family: var(--font-mono);
+  font-size: 11.5px !important;
+  font-weight: 700;
+  background: var(--muted);
+  color: var(--muted-foreground) !important;
+  line-height: 1 !important;
+}
+.rankPill[data-rank="1"] {
+  background: var(--sr-teal-soft);
+  color: var(--sr-teal) !important;
+  border: 1px solid color-mix(in srgb, var(--sr-teal) 30%, transparent);
+}
+.rankPill[data-rank="2"] {
+  background: var(--sr-accent-soft);
+  color: var(--sr-accent) !important;
+  border: 1px solid color-mix(in srgb, var(--primary) 26%, transparent);
+}
+.rankPill[data-rank="3"] {
+  background: rgba(99, 102, 241, 0.11);
+  color: #4f46e5 !important;
+  border: 1px solid rgba(99, 102, 241, 0.24);
+}
+:global(.dark) .rankPill[data-rank="3"] {
+  color: #a5b4fc !important;
+}
+.scoreTileTitle {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+.scoreTileTitle strong {
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.scoreTags {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.scoreBadge {
+  font-size: 10px !important;
+  font-weight: 650;
+  padding: 1px 6px;
+  border-radius: 9999px;
+  line-height: 1.45 !important;
+}
+.scoreBadge[data-tone="ok"],
+.scoreBadge[data-tone="teal"] {
+  background: var(--sr-teal-soft);
+  color: var(--sr-teal) !important;
+}
+.scoreBadge[data-tone="accent"] {
+  background: var(--sr-accent-soft);
+  color: var(--sr-accent) !important;
+}
+.scoreBadge[data-tone="warn"] {
+  background: var(--sr-amber-soft);
+  color: var(--sr-amber) !important;
+}
+.scoreBadge[data-tone="muted"] {
+  background: var(--muted);
+  color: var(--muted-foreground) !important;
+}
+.scoreValueCol {
+  display: grid;
+  justify-items: end;
+  flex: none;
+  gap: 1px;
+}
+.scoreTotal {
+  font-family: var(--font-mono);
+  font-size: 20px;
+  font-weight: 750;
+  color: var(--foreground);
+  letter-spacing: -0.03em;
+  line-height: 1.05;
+}
+.scoreDelta {
+  font-family: var(--font-mono);
+  font-size: 10.5px !important;
+  font-weight: 600;
+  line-height: 1.3 !important;
+}
+.scoreDelta[data-tone="ok"] {
+  color: var(--sr-teal) !important;
+}
+.scoreDelta[data-tone="warn"] {
+  color: var(--sr-amber) !important;
+}
+.scoreDelta[data-tone="muted"] {
+  color: var(--muted-foreground) !important;
+}
+
+/* True Stacked Breakdown Bar */
+.stackWrap {
+  display: grid;
+  gap: 6px;
+}
+.stackTrack {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  width: 100%;
+  height: 9px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--muted-foreground) 14%, transparent);
+  overflow: visible;
+}
+.segSpeed {
+  display: block;
+  height: 100%;
+  border-radius: 9999px 2px 2px 9999px;
+  background: linear-gradient(90deg, #2563eb, #3b82f6);
+  transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.segStable {
+  display: block;
+  height: 100%;
+  border-radius: 2px 9999px 9999px 2px;
+  background: linear-gradient(90deg, #0d9488, #14b8a6);
+  transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.segBonus {
+  display: block;
+  height: 100%;
+  border-radius: 9999px;
+  background: #f59e0b;
+}
+.refTick {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--foreground);
+  opacity: 0.55;
+  pointer-events: none;
+}
+.stackLegend {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.stackLegend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 11px !important;
+  color: var(--muted-foreground) !important;
+  line-height: 1.3 !important;
+}
+.stackLegend b {
+  color: var(--foreground);
+  font-weight: 650;
+}
+
+/* 3-Cell Recessed Metrics Strip */
+.metricCells {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.metricCell {
+  display: grid;
+  gap: 2px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  background: var(--sr-surface-subtle);
+  border: 1px solid var(--border);
+}
+.metricCell[data-best="true"] {
+  background: color-mix(in srgb, var(--sr-teal) 6%, var(--card));
+  border-color: color-mix(in srgb, var(--sr-teal) 26%, var(--border));
+}
+.metricCell span {
+  font-size: 10.5px !important;
+  color: var(--muted-foreground) !important;
+  line-height: 1.3 !important;
+}
+.metricCell strong {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--foreground);
+  line-height: 1.2;
+}
+.metricCell[data-best="true"] strong {
+  color: var(--sr-teal);
+}
+
+.scoreTileFoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+}
+.sampleMeta {
+  font-family: var(--font-mono);
+  font-size: 11px !important;
+  color: var(--muted-foreground) !important;
+  line-height: 1.3 !important;
+}
+.activeNow {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px !important;
+  font-weight: 600;
+  color: var(--sr-teal) !important;
+  line-height: 1.3 !important;
+}
+.activeNow i {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--sr-teal);
+}
+.quickSwitchBtn {
+  padding: 3px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--sr-surface-subtle);
+  color: var(--foreground);
   font-size: 11.5px;
-  color: var(--muted-foreground);
+  font-weight: 550;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+.quickSwitchBtn:hover:not(:disabled) {
+  border-color: var(--primary);
+  background: var(--sr-accent-soft);
+  color: var(--sr-accent);
+}
+.quickSwitchBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+@media (max-width: 780px) {
+  .duelStrip {
+    grid-template-columns: 1fr;
+    text-align: left;
+  }
+  .duelSideRight {
+    text-align: left;
+    justify-items: start;
+  }
+  .duelCenter {
+    border-left: none;
+    border-right: none;
+    border-top: 1px dashed var(--border);
+    border-bottom: 1px dashed var(--border);
+    padding: 10px 0;
+    justify-items: start;
+  }
+  .scoreGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 /* Health Diagnostic Banner */
