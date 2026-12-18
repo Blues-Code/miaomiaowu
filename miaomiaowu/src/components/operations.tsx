@@ -56,6 +56,7 @@ type EventRow = {
   remaining?: number;
   ip?: string;
   count?: number;
+  total?: number;
   streak?: number;
 };
 type Prefs = {
@@ -89,6 +90,12 @@ type Vendor = {
   auto_update: boolean;
 };
 type Live = Status & {
+  quality?: {
+    time: number;
+    exit?: string;
+    error?: boolean;
+    rows: (Dispatch["business"][number] & { official: string; challenge: boolean })[];
+  };
   certs?: Record<string, number | null>;
   vendors?: Vendor[];
   notify?: NotifyState;
@@ -216,19 +223,6 @@ const HEARTBEAT_KINDS = new Set([
   "manual",
   "noData",
 ]);
-const SWITCH_KINDS = [
-  "changed",
-  "select",
-  "auto",
-  "verifiedSwitch",
-  "rollback",
-  "failure",
-  "take",
-  "release",
-];
-const CIRCUIT_KINDS = ["open", "recovered"];
-const EXIT_KINDS = ["verified", "exit"];
-
 type EventTone = "danger" | "warn" | "switch" | "ok" | "muted";
 type EventSeverity = {
   code: "P0" | "P1" | "P2" | "P3";
@@ -249,9 +243,6 @@ function eventSeverity(kind: string): EventSeverity {
     return { code: "P2", label: "恢复", tone: "ok" };
   }
   return { code: "P3", label: "常规", tone: "muted" };
-}
-function eventTone(kind: string): EventTone {
-  return eventSeverity(kind).tone;
 }
 function EventGlyph({ kind }: { kind: string }) {
   if (kind === "open") return <ZapOff size={13} />;
@@ -590,9 +581,9 @@ function Timeline({
                           {e.kind === "business" && e.count != null && (
                             <span
                               className={s.tlChip}
-                              data-kind={e.count >= 5 ? "ok" : "warn"}
+                              data-kind={e.count >= (e.total ?? 6) * 0.8 ? "ok" : "warn"}
                             >
-                              {e.count} / 6 正常响应
+                              {e.count} / {e.total ?? 6} 正常响应
                             </span>
                           )}
                           {["margin", "streak", "cooldown"].includes(e.kind) && (
@@ -654,7 +645,7 @@ function useSave() {
           timeout: 10000,
         });
         await cache.invalidateQueries({ queryKey: ["sr-overview"] });
-        toast.success(r.status === 202 ? "已提交设备探测" : "已保存");
+        toast.success(r.status === 202 ? (("action" in body && body.action === "business") ? "已提交固定出口探测" : "已提交设备探测") : "已保存");
         return true;
       } catch (e: any) {
         toast.error(
@@ -1091,7 +1082,7 @@ function HealthDiagnosticBanner({ live, d }: { live: Live; d?: Pilot }) {
     : Boolean(live.network && live.network.ip === target);
   if (exitOk) score += 25;
 
-  const biz = d?.dispatch.business ?? [];
+  const biz = live.quality?.rows ?? [];
   const bizOk = biz.filter((r) => r.data[1] >= 200 && r.data[1] < 400).length;
   score += biz.length ? Math.round((bizOk / biz.length) * 25) : 15;
 
@@ -1155,9 +1146,9 @@ function HealthDiagnosticBanner({ live, d }: { live: Live; d?: Pilot }) {
             type="button"
             className={s.cta}
             disabled={busy || pending}
-            onClick={() => save({ action: "business", device: d.device })}
+            onClick={() => save({ action: "business" })}
           >
-            {busy ? "体检执行中…" : "一键全链路体检"}
+            {busy ? "体检执行中…" : "复测固定出口"}
           </button>
         )}
         <button type="button" className={s.secondaryBtn} onClick={copyReport}>
@@ -1345,110 +1336,517 @@ function Schedule({ d }: { d: Pilot }) {
     </div>
   );
 }
-function Business({ d }: { d: Pilot }) {
-  const { pending, save } = useSave(),
-    busy = ["queued", "working"].includes(d.state ?? ""),
-    results = d.dispatch.business;
+type BizCategory = "global_ai" | "cn_ai" | "core";
+const BIZ_META: Record<
+  string,
+  { cat: BizCategory; color: string; short: string; domain: string }
+> = {
+  ChatGPT: { cat: "global_ai", color: "#10a37f", short: "GPT", domain: "chatgpt.com" },
+  Claude: { cat: "global_ai", color: "#d97706", short: "CL", domain: "claude.ai" },
+  Gemini: { cat: "global_ai", color: "#2563eb", short: "GM", domain: "gemini.google.com" },
+  Grok: { cat: "global_ai", color: "#334155", short: "GK", domain: "grok.com" },
+  Copilot: { cat: "global_ai", color: "#0284c7", short: "CP", domain: "copilot.microsoft.com" },
+  Perplexity: { cat: "global_ai", color: "#0d9488", short: "PX", domain: "perplexity.ai" },
+  Mistral: { cat: "global_ai", color: "#ea580c", short: "MS", domain: "chat.mistral.ai" },
+  DeepSeek: { cat: "cn_ai", color: "#4f46e5", short: "DS", domain: "chat.deepseek.com" },
+  Qwen: { cat: "cn_ai", color: "#7c3aed", short: "QW", domain: "chat.qwen.ai" },
+  Kimi: { cat: "cn_ai", color: "#0f766e", short: "KM", domain: "kimi.com" },
+  豆包: { cat: "cn_ai", color: "#2563eb", short: "豆", domain: "doubao.com" },
+  文心一言: { cat: "cn_ai", color: "#1d4ed8", short: "文", domain: "yiyan.baidu.com" },
+  智谱清言: { cat: "cn_ai", color: "#4338ca", short: "智", domain: "chatglm.cn" },
+  GitHub: { cat: "core", color: "#334155", short: "GH", domain: "github.com" },
+  Google: { cat: "core", color: "#2563eb", short: "GG", domain: "google.com" },
+  SmartRealm: { cat: "core", color: "#0d9488", short: "SR", domain: "SmartRealm" },
+};
+const BIZ_CAT_LABELS: Record<BizCategory, string> = {
+  global_ai: "海外 AI 服务",
+  cn_ai: "国产 AI 服务",
+  core: "基础与核心服务",
+};
+const BIZ_CAT_ORDER: BizCategory[] = ["global_ai", "cn_ai", "core"];
+const BIZ_CODE_HINTS: Record<number, string> = {
+  401: "需认证",
+  403: "拒绝",
+  405: "受限",
+  429: "限流",
+};
+
+function bizMeta(site: string) {
+  return (
+    BIZ_META[site] ?? {
+      cat: "core" as BizCategory,
+      color: "#2563eb",
+      short: site.slice(0, 2).toUpperCase(),
+      domain: site,
+    }
+  );
+}
+
+function Business({ live }: { live: Live }) {
+  const { pending, save } = useSave();
+  const [catFilter, setCatFilter] = useState<"all" | BizCategory | "issue">("all");
+  const [viewMode, setViewMode] = useState<"cards" | "waterfall">("cards");
+  const [sortBy, setSortBy] = useState<"group" | "fast" | "slow">("group");
+
+  const busy = pending;
+  const results = live.quality?.rows ?? [];
+
+  const enriched = results.map((r) => {
+    const [routeName, code, connect = 0, tls = 0, ttfb = 0, total = 0] = r.data;
+    const tone: "ok" | "warn" | "danger" =
+      code >= 200 && code < 400
+        ? "ok"
+        : [401, 403, 405, 429].includes(code)
+          ? "warn"
+          : "danger";
+    const meta = bizMeta(r.site);
+    const rate = r.count > 0 ? Math.round((r.ok / r.count) * 100) : 0;
+    const segConnect = Math.max(0, connect);
+    const segTls = Math.max(0, tls - connect);
+    const segTtfb = Math.max(0, ttfb - tls);
+    const segTransfer = Math.max(0, total - ttfb);
+    return {
+      ...r,
+      routeName,
+      code,
+      connect,
+      tls,
+      ttfb,
+      total,
+      tone,
+      meta,
+      rate,
+      segConnect,
+      segTls,
+      segTtfb,
+      segTransfer,
+    };
+  });
+
+  const okCount = enriched.filter((x) => x.tone === "ok").length;
+  const warnCount = enriched.filter((x) => x.tone === "warn").length;
+  const failCount = enriched.filter((x) => x.tone === "danger").length;
+  const respondedCount = okCount + warnCount;
+  const maxTotal = Math.max(
+    400,
+    ...enriched.map((x) => (x.code ? x.total : 0)),
+  );
+
+  const avgMs = (list: typeof enriched) => {
+    const valid = list.filter((x) => x.code > 0 && x.total > 0).map((x) => x.total);
+    if (!valid.length) return null;
+    return Math.round(valid.reduce((a, b) => a + b, 0) / valid.length);
+  };
+  const globalAiAvg = avgMs(enriched.filter((x) => x.meta.cat === "global_ai"));
+  const cnAiAvg = avgMs(enriched.filter((x) => x.meta.cat === "cn_ai"));
+
+  const catCounts = {
+    all: enriched.length,
+    global_ai: enriched.filter((x) => x.meta.cat === "global_ai").length,
+    cn_ai: enriched.filter((x) => x.meta.cat === "cn_ai").length,
+    core: enriched.filter((x) => x.meta.cat === "core").length,
+    issue: warnCount + failCount,
+  };
+
+  const filtered = enriched
+    .filter((x) => {
+      if (catFilter === "all") return true;
+      if (catFilter === "issue") return x.tone !== "ok";
+      return x.meta.cat === catFilter;
+    })
+    .sort((a, b) => {
+      if (sortBy === "fast") {
+        const av = a.code ? a.total : 999999;
+        const bv = b.code ? b.total : 999999;
+        return av - bv;
+      }
+      if (sortBy === "slow") {
+        const av = a.code ? a.total : -1;
+        const bv = b.code ? b.total : -1;
+        return bv - av;
+      }
+      return 0;
+    });
+
+  const groupedSections: Array<{ cat: BizCategory; items: typeof filtered }> =
+    catFilter === "all" && sortBy === "group"
+      ? BIZ_CAT_ORDER.map((cat) => ({
+          cat,
+          items: filtered.filter((x) => x.meta.cat === cat),
+        })).filter((g) => g.items.length > 0)
+      : [{ cat: "global_ai", items: filtered }];
+
+  const fmtStage = (code: number, v: number) =>
+    !code ? "—" : v === 0 ? "<1 ms" : `${v} ms`;
+
   return (
     <section className={s.panel}>
-      <div className={s.row}>
-        <h2>
-          <Activity />
-          业务质量
-        </h2>
+      <div className={s.bizHeader}>
+        <div className={s.bizTitleBlock}>
+          <h2>
+            <Activity />
+            业务质量矩阵
+            {enriched.length > 0 && (
+              <span className={s.tlCountPill}>{enriched.length} 个站点</span>
+            )}
+          </h2>
+          <p className={s.bizSub}>
+            仅由 VPS 探测。官方状态与固定出口的网页响应分别展示，耗时从服务器发起连接时计算。
+          </p>
+        </div>
         <button
           className={s.cta}
           disabled={busy || pending}
-          onClick={() => save({ action: "business", device: d.device })}
+          onClick={() => save({ action: "business" })}
         >
-          {busy ? "设备执行中…" : "立即探测"}
+          {busy ? "并发探测中…" : "立即探测"}
         </button>
       </div>
-      <p>
-        从本机代理发起 HTTPS
-        HEAD，记录从开始到各阶段的累计耗时。仅看连通与响应，不代表账号可用。
-      </p>
-      {d.action === "business" &&
-        ["expired", "failed"].includes(d.state ?? "") && (
-          <p>本次未通过验证或已超时，未覆盖历史结果。</p>
-        )}
-      {results.length ? (
+
+      {live.quality?.error && <p>未能完成固定出口验证或探测，本轮无结果。</p>}
+
+      {enriched.length ? (
         <>
-          <Metrics
-            items={[
-              [results[0].data[0], time(results[0].time)],
-              [
-                "2xx / 3xx",
-                results.filter((r) => r.data[1] >= 200 && r.data[1] < 400)
-                  .length +
-                  " / " +
-                  results.length,
-              ],
-            ]}
-          />
-          <div className={s.scroll}>
-            <table>
-              <thead>
-                <tr>
-                  {[
-                    "站点",
-                    "HTTP",
-                    "本地 SOCKS",
-                    "TLS 就绪",
-                    "首字节",
-                    "总耗时",
-                    "7 日成功",
-                  ].map((k) => (
-                    <th key={k}>{k}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {results.map(
-                  ({ site, data: [, code, ...values], ok, count }) => {
-                    const tone =
-                      code >= 200 && code < 400
-                        ? "ok"
-                        : code === 403 || code === 405
-                          ? "warn"
-                          : "danger";
+          {/* 4-Card KPI Telemetry Summary */}
+          <div className={s.bizKpiGrid}>
+            <div className={s.bizKpi}>
+              <span>实测公网出口</span>
+              <strong className={s.bizKpiRoute} title={enriched[0].routeName}>
+                {prettyNode(enriched[0].routeName)}
+              </strong>
+              <small>{time(enriched[0].time)}</small>
+            </div>
+            <div className={s.bizKpi}>
+              <span>站点连通概览</span>
+              <strong>
+                {respondedCount} / {enriched.length}
+                <em>{Math.round((respondedCount / enriched.length) * 100)}%</em>
+              </strong>
+              <div className={s.bizKpiPills}>
+                <span data-tone="ok">正常 {okCount}</span>
+                {warnCount > 0 && <span data-tone="warn">受限 {warnCount}</span>}
+                {failCount > 0 && <span data-tone="danger">超时 {failCount}</span>}
+              </div>
+            </div>
+            <div className={s.bizKpi}>
+              <span>海外 AI 均耗</span>
+              <strong>{globalAiAvg != null ? `${globalAiAvg} ms` : "—"}</strong>
+              <small>ChatGPT / Claude / Gemini 等</small>
+            </div>
+            <div className={s.bizKpi}>
+              <span>国产 AI 均耗</span>
+              <strong>{cnAiAvg != null ? `${cnAiAvg} ms` : "—"}</strong>
+              <small>DeepSeek / Qwen / Kimi 等</small>
+            </div>
+          </div>
+
+          {/* Interactive Filter, Sort & View Mode Toolbar */}
+          <div className={s.bizToolbar}>
+            <div className={s.segments} role="group" aria-label="按站点分类筛选">
+              {(
+                [
+                  ["all", "全部", catCounts.all],
+                  ["global_ai", "海外 AI", catCounts.global_ai],
+                  ["cn_ai", "国产 AI", catCounts.cn_ai],
+                  ["core", "基础服务", catCounts.core],
+                  ["issue", "受限/异常", catCounts.issue],
+                ] as const
+              )
+                .filter(([k, , c]) => k === "all" || c > 0)
+                .map(([k, label, count]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    aria-pressed={catFilter === k}
+                    onClick={() => setCatFilter(k)}
+                  >
+                    {label}
+                    <em className={s.segCount}>{count}</em>
+                  </button>
+                ))}
+            </div>
+
+            <div className={s.bizToolbarRight}>
+              <div className={s.segments} role="group" aria-label="排序方式">
+                {(
+                  [
+                    ["group", "分组"],
+                    ["fast", "最快"],
+                    ["slow", "最慢"],
+                  ] as const
+                ).map(([k, label]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    aria-pressed={sortBy === k}
+                    onClick={() => setSortBy(k)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <div className={s.segments} role="group" aria-label="视图切换">
+                <button
+                  type="button"
+                  aria-pressed={viewMode === "cards"}
+                  onClick={() => setViewMode("cards")}
+                >
+                  矩阵卡片
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={viewMode === "waterfall"}
+                  onClick={() => setViewMode("waterfall")}
+                >
+                  瀑布明细
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {viewMode === "cards" ? (
+            <div className={s.bizSections}>
+              {groupedSections.map((sec, secIdx) => {
+                const showGroupHeader = catFilter === "all" && sortBy === "group";
+                const secReachable = sec.items.filter((x) => x.tone !== "danger").length;
+                return (
+                  <div key={`${sec.cat}-${secIdx}`} className={s.bizSection}>
+                    {showGroupHeader && (
+                      <div className={s.bizSectionHead}>
+                        <strong>{BIZ_CAT_LABELS[sec.cat]}</strong>
+                        <span>
+                          {secReachable} / {sec.items.length} 有响应
+                        </span>
+                        <i />
+                      </div>
+                    )}
+                    <div
+                      className={s.bizGrid}
+                      data-cols={
+                        sec.items.length <= 3 || sec.items.length === 6
+                          ? "3"
+                          : "4"
+                      }
+                    >
+                      {sec.items.map((item) => {
+                        const denom = Math.max(1, item.total);
+                        const wConn = item.code ? (item.segConnect / denom) * 100 : 0;
+                        const wTls = item.code ? (item.segTls / denom) * 100 : 0;
+                        const wTtfb = item.code ? (item.segTtfb / denom) * 100 : 0;
+                        const wTx = item.code ? Math.max(2, (item.segTransfer / denom) * 100) : 0;
+                        const speedTone = !item.code
+                          ? "danger"
+                          : item.total <= 500
+                            ? "ok"
+                            : item.total <= 1200
+                              ? "normal"
+                              : "warn";
+                        const codeHint = item.challenge ? "验证挑战" : BIZ_CODE_HINTS[item.code];
+                        return (
+                          <article
+                            key={item.site}
+                            className={s.bizTile}
+                            data-tone={item.tone}
+                          >
+                            <div className={s.bizTileTop}>
+                              <span
+                                className={s.bizMonogram}
+                                style={{
+                                  background: `color-mix(in srgb, ${item.meta.color} 13%, var(--card))`,
+                                  color: item.meta.color,
+                                  borderColor: `color-mix(in srgb, ${item.meta.color} 28%, transparent)`,
+                                }}
+                              >
+                                {item.meta.short}
+                              </span>
+                              <div className={s.bizSiteMeta}>
+                                <strong>{item.site}</strong><span style={{fontSize:12}}>官方 · {item.official}</span>
+                                <small>{item.meta.domain}</small>
+                              </div>
+                              <span className={s.httpPill} data-tone={item.tone}>
+                                <i />
+                                {item.code || "超时"}
+                                {codeHint ? `·${codeHint}` : ""}
+                              </span>
+                            </div>
+
+                            <div className={s.bizHeroRow}>
+                              <strong className={s.bizTotalMs} data-speed={speedTone}>
+                                {item.code ? (item.total === 0 ? "<1 ms" : `${item.total} ms`) : "未响应"}
+                              </strong>
+                              <span
+                                className={s.ratioPill}
+                                data-tone={
+                                  item.count > 0 && item.ok === item.count
+                                    ? "ok"
+                                    : item.ok > 0
+                                      ? "warn"
+                                      : "danger"
+                                }
+                                title={`过去 7 日成功 ${item.ok} / ${item.count} 次`}
+                              >
+                                7日 {item.rate}%
+                              </span>
+                            </div>
+
+                            <div
+                              className={s.wfMiniTrack}
+                              title={
+                                item.code
+                                  ? `TCP ${fmtStage(item.code, item.connect)} · TLS ${fmtStage(item.code, item.tls)} · 首字节 ${fmtStage(item.code, item.ttfb)} · 总耗时 ${fmtStage(item.code, item.total)}`
+                                  : "探测超时，未收到响应"
+                              }
+                            >
+                              {item.code > 0 && (
+                                <>
+                                  {wConn > 0 && <span className={s.wfConn} style={{ width: `${wConn}%` }} />}
+                                  {wTls > 0 && <span className={s.wfTls} style={{ width: `${wTls}%` }} />}
+                                  {wTtfb > 0 && <span className={s.wfTtfb} style={{ width: `${wTtfb}%` }} />}
+                                  <span className={s.wfTx} style={{ width: `${wTx}%` }} />
+                                </>
+                              )}
+                            </div>
+
+                            <div className={s.bizStages}>
+                              <span>TLS {fmtStage(item.code, item.tls)}</span>
+                              <span>首字节 {fmtStage(item.code, item.ttfb)}</span>
+                              <span>
+                                {item.ok}/{item.count}
+                              </span>
+                            </div>
+                          </article>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className={s.scroll}>
+              <table>
+                <thead>
+                  <tr>
+                    {[
+                      "站点",
+                      "官方状态",
+                      "出口 HTTP",
+                      "阶段耗时瀑布（统一比例）",
+                      "TCP",
+                      "TLS",
+                      "首字节",
+                      "总耗时",
+                      "7 日成功",
+                    ].map((k) => (
+                      <th key={k}>{k}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {filtered.map((item) => {
+                    const codeHint = item.challenge ? "验证挑战" : BIZ_CODE_HINTS[item.code];
+                    const scale = (v: number) =>
+                      item.code ? Math.min(100, (v / maxTotal) * 100) : 0;
                     return (
-                      <tr key={site}>
-                        <th>{site}</th>
+                      <tr key={item.site}>
+                        <th>
+                          <span className={s.wfSiteCell}>
+                            <i
+                              className={s.wfSiteDot}
+                              style={{ background: item.meta.color }}
+                            />
+                            {item.site}
+                          </span>
+                        </th>
+                        <td>{item.official}</td>
                         <td>
-                          <span className={s.httpPill} data-tone={tone}>
+                          <span className={s.httpPill} data-tone={item.tone}>
                             <i />
-                            {code || "未响应"}
+                            {item.code || "未响应"}
+                            {codeHint ? ` · ${codeHint}` : ""}
                           </span>
                         </td>
-                        {values.map((v, i) => (
-                          <td key={i}>{code && v === 0 ? "<1 ms" : ms(v)}</td>
-                        ))}
+                        <td className={s.wfBarCell}>
+                          <div className={s.wfTableTrack}>
+                            {item.code > 0 && (
+                              <>
+                                <span
+                                  className={s.wfConn}
+                                  style={{ width: `${scale(item.segConnect)}%` }}
+                                />
+                                <span
+                                  className={s.wfTls}
+                                  style={{ width: `${scale(item.segTls)}%` }}
+                                />
+                                <span
+                                  className={s.wfTtfb}
+                                  style={{ width: `${scale(item.segTtfb)}%` }}
+                                />
+                                <span
+                                  className={s.wfTx}
+                                  style={{ width: `${Math.max(1.5, scale(item.segTransfer))}%` }}
+                                />
+                              </>
+                            )}
+                          </div>
+                        </td>
+                        <td>{fmtStage(item.code, item.connect)}</td>
+                        <td>{fmtStage(item.code, item.tls)}</td>
+                        <td>{fmtStage(item.code, item.ttfb)}</td>
+                        <td>
+                          <strong>{fmtStage(item.code, item.total)}</strong>
+                        </td>
                         <td>
                           <span
                             className={s.ratioPill}
                             data-tone={
-                              count > 0 && ok === count
+                              item.count > 0 && item.ok === item.count
                                 ? "ok"
-                                : ok > 0
+                                : item.ok > 0
                                   ? "warn"
                                   : "danger"
                             }
                           >
-                            {ok} / {count}
+                            {item.ok} / {item.count}
                           </span>
                         </td>
                       </tr>
                     );
-                  },
-                )}
-              </tbody>
-            </table>
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          <div className={s.bizLegend}>
+            <div className={s.bizLegendItems}>
+              <span>
+                <i className={s.wfConn} />
+                TCP 建连
+              </span>
+              <span>
+                <i className={s.wfTls} />
+                TLS 握手
+              </span>
+              <span>
+                <i className={s.wfTtfb} />
+                等待首字节
+              </span>
+              <span>
+                <i className={s.wfTx} />
+                传输完成
+              </span>
+            </div>
+            <small>
+              状态页可达不代表服务正常；401 / 403 / 405 / 429 多为站方风控或不支持 HEAD，不等于线路中断。
+            </small>
           </div>
-          <p>403 / 405 表示站点拒绝请求或不支持 HEAD，不等于线路中断。</p>
         </>
       ) : (
-        <p>待探测 · GitHub、Google、ChatGPT、Claude、Gemini、SmartRealm</p>
+        <div className={s.tlEmpty}>
+          <Activity size={16} />
+          <span>待探测 · 覆盖 ChatGPT、Claude、Gemini、DeepSeek、Grok、Qwen、Kimi 等 16 个 AI 与核心站点</span>
+        </div>
       )}
     </section>
   );
@@ -2208,18 +2606,28 @@ export function Operations({
               <span>最近上报 {time(d.received)}</span>
             </div>
           )}
+          {[1, 2].includes(i) && d?.access && (
+            <section className={s.panel}>
+              <div className={s.row}>
+                <h2><Laptop />设备接入</h2>
+                <span>最近直连 {time(d.access.seen)}</span>
+              </div>
+              <Metrics items={[
+                ["系统设备名", d.access.computer],
+                ["直连公网 IPv4", d.access.source],
+                ["IP 归属地", d.access.region || "未识别"],
+                ["运营商 / 网络归属", d.access.isp || "未识别"],
+                ["代理出口", d.ip],
+              ]} />
+              <p>地区和网络按公网 IP 离线估算，可能是公司网关或上游网络的位置。</p>
+            </section>
+          )}
           {i === 1 && !d && <PublicPoolPreview live={live} />}
           {i === 1 && d && <Schedule d={d} key={d.device} />}
           {i === 2 && (
             <>
               <HealthDiagnosticBanner live={live} d={d} />
-              {d ? (
-                <Business d={d} />
-              ) : (
-                <section className={s.panel}>
-                  等待已授权的设备上报，未接入的客户端不会参与业务探测。
-                </section>
-              )}
+              <Business live={live} />
               <Security live={live} d={d} />
             </>
           )}

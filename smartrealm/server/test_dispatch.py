@@ -30,6 +30,11 @@ with tempfile.TemporaryDirectory() as tmp:
     assert o.vendors(db,[dict(x,download=200,last_sync_at='2026-12-18T01:00:00Z')])[0]['days']==8
     assert not o.vendors(db,[dict(x,download=20)])[0].get('days')
     o.record(db,'A',r,{'business':{k:[204,2,50,60,63] for k in o.SITES}},t,'business')
-    assert len(o.view(db,'A',t)['business'])==6
+    assert len(o.view(db,'A',t)['business'])==len(o.SITES)
+    o.record(db,'A',r,{'business':{k:[403,2,50,60,63] for k in o.BASE_SITES}},t+1,'business')
+    assert len(o.view(db,'A',t+1)['business'])==6
+    try:o.record(db,'A',r,{'business':{'unknown':[204,2,50,60,63]}},t+2,'business')
+    except ValueError:pass
+    else:raise AssertionError('unknown site')
     assert not o.view(db,'B',t)['business']
  print('vendor redaction, quota reset, estimate and service visibility OK')

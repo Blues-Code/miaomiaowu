@@ -25,13 +25,15 @@ function main(config) {
   if(!paths.length)return out;
   out['proxy-groups']=[{name:'SmartRealm',type:'url-test',tolerance:0,'interrupt-existing-connections':false,
     proxies:paths,url:'https://www.gstatic.com/generate_204','expected-status':'204',timeout:5000,interval:60,lazy:false}];
-  // Alice only. Keep receipt checks separate from the 60 s end-to-end selector.
-  if(/-alice$/.test(exits[0].name)){
+  // Keep receipt checks separate from the 60 s end-to-end selector.
+  var tag=exits[0].name.split('-').pop().toLowerCase();
+  var receipt={alice:'d3e0',bob:'e302',carol:'ce03',dave:'da04'};
+  if(Object.prototype.hasOwnProperty.call(receipt,tag)){
     paths.forEach(function(path,i){
       var label=path.slice(0,-' → SmartRealm'.length);
       out['proxy-groups'].push({name:'SR-Probe-'+(i+1),type:'url-test',hidden:true,
         proxies:[path],interval:300,lazy:false,timeout:5000,'expected-status':'204',
-        url:'https://sub.example.com/api/smartrealm/overview?sr=d3e0:'+encodeURIComponent(label)});
+        url:'https://sub.example.com/api/smartrealm/overview?sr='+receipt[tag]+':'+encodeURIComponent(label)});
     });
   }
   out.rules=['MATCH,SmartRealm'];

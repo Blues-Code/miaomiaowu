@@ -123,32 +123,36 @@ func snapshot()throws->Object{
     }
     throw Failure.invalid
 }
-let checks=[
-    ("GitHub","https://github.com/"),("Google",endpoint),
-    ("ChatGPT","https://chatgpt.com/"),("Claude","https://claude.ai/"),
-    ("Gemini","https://gemini.google.com/"),("SmartRealm","https://sub.example.com/")
-]
-func businessChecks()throws->[String:[Int]]{
-    guard try exitIP()==pinned else{throw Failure.invalid}
-    var results=[String:[Int]]()
-    for (site,address) in checks {
-        results[site]=[0,0,0,0,0]
-        // HEAD only. No cookies, redirects, browser identity or arbitrary remote destinations.
-        guard let d=try? curl(socks+["--max-time","7","--no-fail","-I","-o","/dev/null","-w","%{http_code} %{time_connect} %{time_appconnect} %{time_starttransfer} %{time_total}",address]) else{continue}
-        let a=String(decoding:d,as:UTF8.self).split(separator:" ").compactMap{Double($0)}
-        if a.count==5 {results[site]=[Int(a[0])]+a.dropFirst().map{Int(($0*1000).rounded())}}
+// Never send business probes from the Mac, even when the controller is unavailable.
+func output(_ path:String,_ args:[String])throws->String {
+    let p=Process(),pipe=Pipe()
+    p.executableURL=URL(fileURLWithPath:path)
+    p.arguments=args
+    p.standardOutput=pipe
+    try p.run()
+    let bytes=pipe.fileHandleForReading.readDataToEndOfFile()
+    p.waitUntilExit()
+    guard p.terminationStatus==0 else{throw Failure.invalid}
+    return String(decoding:bytes,as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines)
+}
+
+func physicalInterface()throws->String {
+    let routes=try output("/usr/sbin/netstat",["-rn","-f","inet"])
+    for line in routes.split(separator:"\n"){
+        let fields=line.split(whereSeparator:{$0.isWhitespace})
+        if fields.count>=4 && fields[0]=="default" && fields[3].hasPrefix("en") && fields[3].dropFirst(2).allSatisfy({$0.isNumber}){
+            return String(fields[3])
+        }
     }
-    return results
+    throw Failure.invalid
 }
 func execute(_ action:String,_ target:String,send:(Object)throws->Void)throws{
     let before=try State()
     var values=[String:Int]()
-    var business=[String:[Int]]()
     var rollback=false
     do{
         switch action{
         case "all":values=scan(before.routes)
-        case "business":business=try businessChecks()
         case "measure":break
         case "select","auto":
             if action=="select"{
@@ -163,10 +167,6 @@ func execute(_ action:String,_ target:String,send:(Object)throws->Void)throws{
         guard data["ip"] as? String==pinned else{throw Failure.invalid}
         if action=="select" {guard data["node"] as? String==target,data["fixed"] as? String==target else {throw Failure.invalid}}
         if action=="auto" {guard data["fixed"] as? String=="" else {throw Failure.invalid}}
-        if action=="business" {
-            guard data["node"] as? String==before.node else{throw Failure.invalid}
-            data["business"]=business
-        }
         if action=="all"{data["values"]=values}
         if action=="measure" && data["cold"] as? Int==0 {throw Failure.invalid}
         try send(data)
@@ -228,7 +228,27 @@ func run()throws{
         m["kind"]=kind;m["device"]=id;m["time"]=Int(Date().timeIntervalSince1970)
         let bytes=try JSONSerialization.data(withJSONObject:m)
         let signature=try key.signature(for:bytes).base64EncodedString()
-        return try json(curl(socks+["--max-time",kind=="wait" ? "29":"12","-H","Content-Type: application/json","-H","X-SR-Control: 1","-H","X-SR-Signature: "+signature,"--data-binary","@-",url],body:bytes))
+        var transport=socks
+        if kind=="access" {
+            guard let host=URL(string:url)?.host else{throw Failure.invalid}
+            transport=loop+["-4","--interface","if!"+(try physicalInterface()),"--resolve",host+":443:"+pinned]
+        }
+        return try json(curl(transport+["--max-time",kind=="wait" ? "29":(kind=="access" ? "5":"12"),"-H","Content-Type: application/json","-H","X-SR-Control: 1","-H","X-SR-Signature: "+signature,"--data-binary","@-",url],body:bytes))
+    }
+    let consent=root.appendingPathComponent("share-network.enabled")
+    func sendAccess()throws{
+        guard FileManager.default.fileExists(atPath:consent.path) else{throw Failure.invalid}
+        let name=try output("/usr/sbin/scutil",["--get","ComputerName"])
+        _=try post("access",["computer":name])
+    }
+    if CommandLine.arguments.contains("--check-access"){
+        let report=try post("selfCheck")
+        guard let a=report["access"] as? Object, let ip=a["source"] as? String,
+              let region=a["region"] as? String,let isp=a["isp"] as? String,
+              a["computer"] as? String == (try output("/usr/sbin/scutil",["--get","ComputerName"])),
+              report["ip"] as? String==pinned,ip != pinned,IPv4Address(ip) != nil else{throw Failure.invalid}
+        print("设备名匹配，接入",ip.split(separator:".").prefix(2).joined(separator:".")+".*.*",region,isp,"出口",pinned)
+        return
     }
     let policyPath=root.appendingPathComponent("selection.json")
     var policy=(try? JSONDecoder().decode(Policy.self,from:Data(contentsOf:policyPath))) ?? Policy()
@@ -314,12 +334,17 @@ func run()throws{
         }
     }
     if CommandLine.arguments.contains("--preview"){try evaluate();return}
+    var accessDue=Date.distantPast
     var next=Date.distantPast
     while true{
         do{
             if next<=Date(){
                 try evaluate()
                 next=Date().addingTimeInterval(45)
+            }
+            if accessDue<=Date(){
+                do {try sendAccess();accessDue=Date().addingTimeInterval(300)}
+                catch {accessDue=Date().addingTimeInterval(60)}
             }
             let job=try post("wait")
             guard let action=job["action"] as? String,let task=job["id"] as? String,let target=job["node"] as? String,

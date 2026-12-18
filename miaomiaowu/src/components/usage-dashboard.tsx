@@ -167,7 +167,6 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
       ...snapshot,
       clients: Object.fromEntries(
         Object.entries(snapshot.clients).map(([fid, c]) => {
-          const owner = rows.find((r) => String(r.id) === fid)?.name || "我的";
           return [
             fid,
             {
@@ -175,9 +174,8 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
               devices: c.devices?.map((d, index) => ({
                 ...d,
                 displayName:
-                  d.alias ||
-                  owner +
-                    " 的 Mac" +
+                  d.access?.computer || d.alias ||
+                  "未命名设备" +
                     ((c.devices?.length ?? 0) > 1 ? " " + (index + 1) : ""),
               })),
             },

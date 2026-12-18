@@ -238,7 +238,7 @@ export function CommandPalette() {
         id: 'act-health-check',
         group: '快捷操作',
         title: '跳转链路与安全 · 全链路体检',
-        subtitle: '查看 6 站点业务质量、固定出口与 TLS 证书健康度',
+        subtitle: '查看 AI 与基础站点业务质量、固定出口与 TLS 证书健康度',
         keywords: 'health security exit ssl 体检 安全 证书 出口',
         hint: '链路与安全',
         icon: <ShieldCheck size={15} />,

@@ -21,6 +21,7 @@ export type Device = {
   scoreError?: boolean;
   device: string;
   alias?: string;
+  access?: { computer: string; source: string; region: string; isp: string; seen: number };
   displayName?: string;
   received: number;
   node: string;

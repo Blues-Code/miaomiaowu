@@ -44,6 +44,7 @@ def enqueue(req,files):
         old=jobs.get(ident,{})
         if old.get('until',0)>now() and old.get('state') in ('queued','working'):return 409
         action=req['action']
+        if action=='business':return 400
         name=req.get('node','')
         if action=='select' and name not in row['routes']:return 400
         if action!='select' and name:return 400
@@ -109,10 +110,34 @@ def ranking(ident,names,history):
         ops.apply(db,ident,samples,scores,stamp)
     return scores
 
-def control(raw,signature):
+
+NETWORK_DB='file:/usr/local/share/smartrealm-network.db?mode=ro&immutable=1'
+links={}
+def access_info(ident,message,source):
+    name=message.get('computer')
+    if not isinstance(name,str) or not name.strip() or len(name)>128 or not name.isprintable():raise ValueError()
+    ip=ipaddress.IPv4Address(source.split(',')[-1].strip())
+    if not ip.is_global or ip.is_multicast or str(ip)==ops.TARGET:raise ValueError()
+    if message['time']<=links.get(ident,{}).get('signed',0):raise ValueError()
+    region=isp=''
+    try:
+        with closing(sqlite3.connect(NETWORK_DB,uri=True)) as db:
+            hit=db.execute('SELECT stop,region,isp FROM geo WHERE start<=? ORDER BY start DESC LIMIT 1',(int(ip),)).fetchone()
+            if hit and hit[0]>=int(ip):region,isp=hit[1:]
+    except sqlite3.Error:pass
+    links[ident]=dict(computer=name,source=str(ip),region=region,isp=isp,seen=now(),signed=message['time'])
+    return b'{}'
+
+def control(raw,signature,source=''):
     ident,entry,m=verify(raw,signature)
     if entry['fid']!='1':raise PermissionError()
     with guard:
+        if m.get('kind')=='access':return access_info(ident,m,source)
+        if m.get('kind')=='selfCheck':
+            row=reports.get(ident)
+            if not row:return b'{}'
+            view=display(ident,row,True)
+            return json.dumps({k:view[k] for k in ('access','ip','received') if k in view}).encode()
         if m.get('kind')=='wait':
             def ready():
                 j=jobs.get(ident,{})
@@ -165,6 +190,8 @@ def display(ident,row,admin):
     result={k:row[k] for k in ('device','received','ip','node','delay')}
     if admin and 'routes' in row:
         result=dict(row)
+        link=links.get(ident)
+        if link and now()-link['seen']<600:result['access']=link
         with ops.session(SCORES) as db:result['dispatch']=ops.view(db,ident,now())
         job=jobs.get(ident)
         if job:
@@ -199,7 +226,7 @@ def authorized(path,token):
 
 # Receipt-only probe. The label is not a credential and never grants access to the panel.
 from urllib.parse import unquote
-PILOT={'d3e0':'1'}
+PILOT={'d3e0':'1','e302':'2','ce03':'3','da04':'4'}
 BEACON='/api/smartrealm/overview?sr='
 BEACON_DB='/var/lib/smartrealm-scores/receipts.sqlite'
 
@@ -257,16 +284,20 @@ def visible(data,profile,files):
                 with ops.session(SCORES) as db:
                     device.update(ops.settings(db,alias_key(profile['username'],ident),{}))
                 clients[fid].setdefault('devices',[]).append(device)
+    quality=Path('/var/lib/smartrealm-monitor/quality.json')
     result=dict(time=data['time'],network=data['network'],clients=clients)
+    for fid in clients:
+        if fid in PILOT.values() or profile.get('is_admin') is True:
+            try:
+                recs=receipt_summary(fid)
+                if recs:clients[fid]['receipts']=recs
+            except sqlite3.Error:pass
     if profile.get('is_admin') is True:
-        for fid in PILOT.values():
-            if fid in clients:
-                try:clients[fid]['receipts']=receipt_summary(fid)
-                except sqlite3.Error:pass
         host=dict(data['host'])
         host['services']={('SR' if k=='妙妙屋' else k):v for k,v in host['services'].items()}
         result.update(host=host,samples=data['samples'])
         result['certs']=cert_info(now()//3600)
+    if quality.exists():result['quality']=json.loads(quality.read_text())
     return result
 
 class Handler(BaseHTTPRequestHandler):
@@ -284,7 +315,7 @@ class Handler(BaseHTTPRequestHandler):
                 size=int(self.headers.get('Content-Length','0'))
                 if self.headers.get('X-SR-Control')=='1':
                     if not 0<size<=65536:raise ValueError()
-                    reply=control(self.rfile.read(size),self.headers['X-SR-Signature'])
+                    reply=control(self.rfile.read(size),self.headers['X-SR-Signature'],self.headers.get('X-Forwarded-For',''))
                     self.send_response(200)
                     self.send_header('Cache-Control','private, no-store')
                     self.end_headers()
@@ -308,6 +339,15 @@ class Handler(BaseHTTPRequestHandler):
             if not 0<size<20000:return self.send_error(400)
             req=json.loads(self.rfile.read(size))
             cmd=req.get('action')
+            if cmd=='business':
+                files=authorized('subscriptions',token)['subscriptions']
+                if not allowed_files(files):raise PermissionError()
+                with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as peer:
+                    peer.settimeout(3)
+                    peer.connect('/var/lib/smartrealm-monitor/request.sock')
+                    peer.sendall(b'business')
+                    status=202 if peer.recv(16)==b'ok' else 429
+                self.send_response(status);self.send_header('Cache-Control','no-store');self.end_headers();return
             if cmd=='alias':
                 status=save_alias(profile['username'],authorized('subscriptions',token)['subscriptions'],req)
                 self.send_response(status);self.send_header('Cache-Control','no-store');self.end_headers();return
@@ -318,7 +358,7 @@ class Handler(BaseHTTPRequestHandler):
                 if key not in ('JMS','WgetCloud') or type(price) not in (int,float) or not 0<=price<=100000 or req.get('currency') not in ('CNY','USD'):return self.send_error(400)
                 with ops.session(SCORES) as db:ops.write(db,'cost:'+key,dict(price=price,currency=req['currency']))
                 self.send_response(204);self.end_headers();return
-            if cmd in ('measure','all','select','auto','preferences','business'):
+            if cmd in ('measure','all','select','auto','preferences'):
                 status=enqueue(req,authorized('subscriptions',token)['subscriptions'])
                 self.send_response(status)
                 self.send_header('Cache-Control','no-store')

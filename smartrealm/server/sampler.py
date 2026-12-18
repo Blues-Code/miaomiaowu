@@ -113,6 +113,10 @@ def availability(db,net):
 def main():
     db=sqlite3.connect(ROOT/'series.db')
     db.executescript('create table if not exists totals(fid,bucket,up,down,primary key(fid,bucket));create table if not exists counters(fid primary key,stamp,up,down,started);')
+    import quality
+    quality_pool=ThreadPoolExecutor(1)
+    pending=None
+    last_quality=0
     pool=ThreadPoolExecutor(1)
     job=pool.submit(network)
     net=None
@@ -162,6 +166,13 @@ def main():
                             continue
                         last_probe=start
                         job=pool.submit(network)
+                        conn.sendall(b'ok')
+                    elif cmd==b'business':
+                        if pending is not None and (not pending.done() or start-last_quality<60):
+                            conn.sendall(b'busy')
+                            continue
+                        last_quality=start
+                        pending=quality_pool.submit(quality.run)
                         conn.sendall(b'ok')
                     elif cmd==b'host':
                         if start-last_host<3:

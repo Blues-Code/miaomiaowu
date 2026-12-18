@@ -3,7 +3,8 @@ import json,sqlite3,time
 from contextlib import contextmanager
 
 TARGET='192.0.2.10'
-SITES=('GitHub','Google','ChatGPT','Claude','Gemini','SmartRealm')
+BASE_SITES=('GitHub','Google','ChatGPT','Claude','Gemini','SmartRealm')
+SITES=BASE_SITES+('DeepSeek', 'Grok', 'Copilot', 'Perplexity', 'Mistral', 'Qwen', 'Kimi', '豆包', '文心一言', '智谱清言')
 DEFAULTS={'profile':'default','avoid':[],'prefer':'','quiet':False}
 @contextmanager
 def session(path):
@@ -87,11 +88,11 @@ def record(db,dev,result,m,t,action):
     write(db,'last:'+dev,dict(ip=ip,node=node,delay=result['delay']))
     if action=='business':
         measurements=m.get('business')
-        if not isinstance(measurements,dict) or set(measurements)!=set(SITES):raise ValueError()
+        if not isinstance(measurements,dict) or set(measurements) not in (set(BASE_SITES),set(SITES)):raise ValueError()
         for site,r in measurements.items():
             if not isinstance(r,list) or len(r)!=5 or not all(type(n)==int and 0<=n<=60000 for n in r):raise ValueError()
             db.execute('INSERT OR REPLACE INTO checks VALUES(?,?,?,?)',(dev,t,site,json.dumps([node,*r])))
-        event(db,dev,t,'business',node=node,count=sum(200<=r[0]<400 for r in measurements.values()))
+        event(db,dev,t,'business',node=node,total=len(measurements),count=sum(200<=r[0]<400 for r in measurements.values()))
 
 def decision(db,dev,m,t,names):
     cause=m.get('cause')
@@ -116,7 +117,7 @@ def view(db,dev,t):
         row=last.setdefault(site,dict(time=ts,site=site,data=vals,count=0,ok=0))
         row['count']+=1
         row['ok']+=int(200<=vals[1]<400)
-    return dict(events=events,business=list(last.values()),prefs=settings(db,dev,DEFAULTS),period=slot(t),
+    return dict(events=events,business=[last[k] for k in SITES if k in last and last[k]["time"]==next(iter(last.values()))["time"]],prefs=settings(db,dev,DEFAULTS),period=slot(t),
         changes=db.execute("SELECT count(*) FROM journal WHERE device=? AND kind='changed' AND stamp>=?",(dev,t-86400)).fetchone()[0])
 
 def certificate(hour):
