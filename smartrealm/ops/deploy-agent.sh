@@ -13,10 +13,12 @@ REMOTE_DIR="${SR_AGENT_ROOT:-/srv/smartrealm-agent}"
 echo "=== 1. Cross-compile 5 platform binaries ==="
 OUT="$OUT_DIR" "$AGENT_DIR/build.sh"
 
-echo "=== 2. Copy installers & generate SHA256SUMS.txt ==="
+echo "=== 2. Copy installers/upgraders & generate SHA256SUMS.txt ==="
 cp -f "$AGENT_DIR/install.sh" "$OUT_DIR/install.sh"
 cp -f "$AGENT_DIR/install.ps1" "$OUT_DIR/install.ps1"
-chmod 644 "$OUT_DIR/install.sh" "$OUT_DIR/install.ps1"
+cp -f "$AGENT_DIR/upgrade.sh" "$OUT_DIR/upgrade.sh"
+cp -f "$AGENT_DIR/upgrade.ps1" "$OUT_DIR/upgrade.ps1"
+chmod 644 "$OUT_DIR/install.sh" "$OUT_DIR/install.ps1" "$OUT_DIR/upgrade.sh" "$OUT_DIR/upgrade.ps1"
 (
   cd "$OUT_DIR"
   if command -v shasum >/dev/null 2>&1; then

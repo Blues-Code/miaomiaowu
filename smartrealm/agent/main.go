@@ -28,38 +28,119 @@ import (
 )
 
 const (
-	agentVersion  = "0.2.2"
+	agentVersion  = "0.2.3"
 	probeEndpoint = "https://www.gstatic.com/generate_204"
 	routeSuffix   = " → SmartRealm"
+	maxLogBytes   = 1 << 20 // 1 MiB hard cap for local log file
 )
 
 func detectHardwareModel() string {
 	switch runtime.GOOS {
 	case "darwin":
+		ver := ""
+		if out, err := exec.Command("sw_vers", "-productVersion").Output(); err == nil {
+			ver = strings.TrimSpace(string(out))
+		}
+		chip := ""
+		if out, err := exec.Command("sysctl", "-n", "machdep.cpu.brand_string").Output(); err == nil {
+			chip = strings.TrimSpace(string(out))
+			// Trim verbose Intel marketing suffixes if present
+			if idx := strings.Index(chip, " @"); idx > 0 {
+				chip = strings.TrimSpace(chip[:idx])
+			}
+			chip = strings.ReplaceAll(chip, "(R)", "")
+			chip = strings.ReplaceAll(chip, "(TM)", "")
+			chip = strings.Join(strings.Fields(chip), " ")
+		}
+		hw := ""
 		if out, err := exec.Command("sysctl", "-n", "hw.model").Output(); err == nil {
-			if m := strings.TrimSpace(string(out)); m != "" {
-				return m
+			hw = strings.TrimSpace(string(out))
+		}
+		parts := []string{}
+		if ver != "" {
+			parts = append(parts, "macOS "+ver)
+		} else {
+			parts = append(parts, "macOS")
+		}
+		if chip != "" {
+			parts = append(parts, chip)
+		} else if hw != "" {
+			parts = append(parts, hw)
+		}
+		res := strings.Join(parts, " · ")
+		if len(res) > 64 {
+			res = res[:64]
+		}
+		return res
+	case "linux":
+		distro := ""
+		if b, err := os.ReadFile("/etc/os-release"); err == nil {
+			for _, line := range strings.Split(string(b), "\n") {
+				if strings.HasPrefix(line, "PRETTY_NAME=") {
+					distro = strings.Trim(strings.TrimPrefix(line, "PRETTY_NAME="), "\"'")
+					break
+				}
 			}
 		}
-	case "linux":
+		hw := ""
 		for _, p := range []string{
 			"/sys/devices/virtual/dmi/id/product_name",
 			"/proc/device-tree/model",
 		} {
 			if b, err := os.ReadFile(p); err == nil {
 				if m := strings.TrimSpace(strings.TrimRight(string(b), "\x00")); m != "" {
-					return m
+					hw = m
+					break
 				}
 			}
 		}
+		parts := []string{}
+		if distro != "" {
+			parts = append(parts, distro)
+		}
+		if hw != "" && !strings.EqualFold(hw, distro) {
+			parts = append(parts, hw)
+		}
+		res := strings.Join(parts, " · ")
+		if len(res) > 64 {
+			res = res[:64]
+		}
+		return res
 	case "windows":
-		if out, err := exec.Command("powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_ComputerSystem).Model").Output(); err == nil {
-			if m := strings.TrimSpace(string(out)); m != "" {
-				return m
+		if out, err := exec.Command("powershell", "-NoProfile", "-Command",
+			"$os=(Get-CimInstance Win32_OperatingSystem).Caption -replace '^Microsoft\\s+',''; $m=(Get-CimInstance Win32_ComputerSystem).Model; if($m){ \"$os · $m\" } else { $os }").Output(); err == nil {
+			res := strings.TrimSpace(string(out))
+			if len(res) > 64 {
+				res = res[:64]
 			}
+			return res
 		}
 	}
 	return ""
+}
+
+func trimLogIfOversized(cfgPath string) {
+	logPath := filepath.Join(filepath.Dir(cfgPath), "agent.log")
+	info, err := os.Stat(logPath)
+	if err != nil || info.Size() <= maxLogBytes {
+		return
+	}
+	f, err := os.OpenFile(logPath, os.O_RDWR, 0o600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	const keepBytes = 64 * 1024
+	offset := info.Size() - keepBytes
+	if offset < 0 {
+		offset = 0
+	}
+	tail := make([]byte, info.Size()-offset)
+	if _, err := f.ReadAt(tail, offset); err != nil {
+		return
+	}
+	_ = f.Truncate(0)
+	_, _ = f.WriteAt(tail, 0)
 }
 
 type AgentConfig struct {
@@ -559,10 +640,12 @@ func cmdRun(args []string) error {
 
 	// Refresh independently of Clash availability and status reporting.
 	model := detectHardwareModel()
+	trimLogIfOversized(*cfgPath)
 	go func() {
 		ticker := time.NewTicker(2 * time.Minute)
 		defer ticker.Stop()
 		for {
+			trimLogIfOversized(*cfgPath)
 			host, err := os.Hostname()
 			if err == nil && host != "" {
 				msg := map[string]any{"kind": "access", "computer": host}
@@ -656,8 +739,8 @@ func cmdStatus(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("SmartRealm Agent v%s (%s/%s)\n  Device ID : %s\n  Label     : %s\n  Server    : %s\n  Clash API : %s\n",
-		agentVersion, runtime.GOOS, runtime.GOARCH, cfg.DeviceID[:8], cfg.Label, cfg.Server, cfg.ClashAPI)
+	fmt.Printf("SmartRealm Agent v%s (%s/%s)\n  Device ID : %s\n  Label     : %s\n  System    : %s\n  Server    : %s\n  Clash API : %s\n",
+		agentVersion, runtime.GOOS, runtime.GOARCH, cfg.DeviceID[:8], cfg.Label, detectHardwareModel(), cfg.Server, cfg.ClashAPI)
 	return nil
 }
 
