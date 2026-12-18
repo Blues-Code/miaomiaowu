@@ -36,6 +36,34 @@ function main(config) {
         url:'https://sub.example.com/api/smartrealm/overview?sr='+receipt[tag]+':'+encodeURIComponent(label)});
     });
   }
+  out.dns={
+    enable:true,
+    ipv6:false,
+    'enhanced-mode':'fake-ip',
+    'fake-ip-range':'198.18.0.1/16',
+    'fake-ip-filter':[
+      '*.lan','*.local','+.localdomain','localhost.ptlogin2.qq.com',
+      '+.msftconnecttest.com','+.msftncsi.com','time.*.com','ntp.*.com',
+      '+.market.xiaomi.com','myip.ipip.net','whois.pconline.com.cn','*.ipip.net'
+    ],
+    'default-nameserver':['223.5.5.5','119.29.29.29'],
+    'proxy-server-nameserver':['https://223.5.5.5/dns-query','https://doh.pub/dns-query'],
+    'respect-rules':true,
+    nameserver:['https://1.1.1.1/dns-query','https://8.8.8.8/dns-query'],
+    'nameserver-policy':{
+      'geosite:cn,private':['https://223.5.5.5/dns-query','https://doh.pub/dns-query']
+    }
+  };
+  out.sniffer={
+    enable:true,
+    'parse-pure-ip':true,
+    sniff:{
+      HTTP:{ports:[80,'8080-8880'],'override-destination':true},
+      TLS:{ports:[443,8443]},
+      QUIC:{ports:[443,8443]}
+    },
+    'skip-domain':['Mijia Cloud','+.push.apple.com']
+  };
   out.rules=['MATCH,SmartRealm'];
   return out;
 }
