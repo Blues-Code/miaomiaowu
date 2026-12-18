@@ -19,7 +19,6 @@ import { Switch } from './ui/switch'
 import s from './notify-panel.module.css'
 
 export type NotifyChannel =
-  | 'pushplus'
   | 'serverchan'
   | 'webhook'
   | 'telegram'
@@ -39,7 +38,6 @@ export interface NotifyState {
   config: {
     enabled: boolean
     channel: NotifyChannel
-    pushplusToken: string
     serverchanKey: string
     webhookUrl: string
     telegramToken: string
@@ -74,22 +72,11 @@ const CHANNELS: Array<{
   guideUser: string
 }> = [
   {
-    id: 'pushplus',
-    name: 'PushPlus 推送加',
-    wechat: true,
-    tag: '纯个人微信 · 首选',
-    desc: '只填 1 个 Token，支持 Markdown 卡片直达个人微信（每日免费 200 条）',
-    guideAdmin:
-      '1) 个人微信访问 pushplus.plus 扫码关注公众号并完成实名，复制个人 Token；2) 粘贴到下方保存测试即可直接在个人微信接收告警。',
-    guideUser:
-      '个人微信关注 PushPlus 公众号并在 pushplus.plus 获取专属 Token 粘贴即可，仅推送你名下的订阅与设备告警。',
-  },
-  {
     id: 'serverchan',
     name: 'Server酱 Turbo',
     wechat: true,
-    tag: '纯个人微信',
-    desc: '2 分钟快速接入个人微信方糖服务号（免费版每日 5 条）',
+    tag: '纯个人微信 · 免费',
+    desc: '2 分钟快速接入个人微信方糖服务号（免费版每日 5 条，免付费实名）',
     guideAdmin:
       '个人微信登录 sct.ftqq.com 绑定方糖服务号并获取 SendKey（SCT 开头），填入下方即可推送到个人微信。',
     guideUser:
@@ -102,7 +89,7 @@ const CHANNELS: Array<{
     tag: 'Bark / 飞书 / 钉钉',
     desc: '自动适配 Bark（iPhone 原生锁屏弹窗）、飞书、钉钉或自建接口',
     guideAdmin:
-      '直接粘贴 Bark（https://api.day.app/你的Key/）、飞书、钉钉或自建 HTTP Webhook 地址，后端会自动适配格式，不受微信折叠限制。',
+      '直接粘贴 Bark（https://api.day.app/你的Key/）、飞书、钉钉或自建 HTTP Webhook 地址，后端会自动适配格式，免费无限条且不受微信折叠限制。',
     guideUser:
       '填写你的个人 Bark 链接或自定义 Webhook 地址，触发个人订阅告警时自动推送。',
   },
@@ -110,8 +97,8 @@ const CHANNELS: Array<{
     id: 'telegram',
     name: 'Telegram Bot',
     wechat: false,
-    tag: '备用',
-    desc: '通过 BotFather 机器人推送到个人对话或群组',
+    tag: '永久免费',
+    desc: '通过 BotFather 机器人推送到个人对话或群组，无限条秒达',
     guideAdmin:
       '填写 @BotFather 颁发的 Bot Token 与你的 Chat ID（可通过 @userinfobot 获取）。',
     guideUser:
@@ -133,8 +120,7 @@ export function NotifyPanel({
   const qc = useQueryClient()
   const [form, setForm] = useState<NotifyState['config']>({
     enabled: false,
-    channel: 'pushplus',
-    pushplusToken: '',
+    channel: 'serverchan',
     serverchanKey: '',
     webhookUrl: '',
     telegramToken: '',
@@ -161,9 +147,7 @@ export function NotifyPanel({
       const rawCh = String(state.config.channel || '')
       const nextCh: NotifyChannel = validIds.has(rawCh)
         ? (rawCh as NotifyChannel)
-        : state.configured?.serverchanKey
-          ? 'serverchan'
-          : 'pushplus'
+        : 'serverchan'
       setForm({ ...state.config, channel: nextCh })
       setInitialized(true)
     }
@@ -186,7 +170,6 @@ export function NotifyPanel({
       toast.success('告警推送配置已保存')
       setForm((prev) => ({
         ...prev,
-        pushplusToken: '',
         serverchanKey: '',
         webhookUrl: '',
         telegramToken: '',
@@ -306,23 +289,6 @@ export function NotifyPanel({
       </div>
 
       <div className={s.formGrid}>
-        {form.channel === 'pushplus' && (
-          <div className={s.field}>
-            <label htmlFor="sr-notify-pp">
-              <span>PushPlus 个人微信 Token</span>
-              {configured.pushplusToken && <span className={s.savedTag}>● 已配置</span>}
-            </label>
-            <input
-              id="sr-notify-pp"
-              type="password"
-              value={form.pushplusToken}
-              onChange={(e) => setForm((f) => ({ ...f, pushplusToken: e.target.value }))}
-              placeholder={configured.pushplusToken ? '已保存（留空保持不变）' : '输入 PushPlus Token'}
-              autoComplete="off"
-            />
-          </div>
-        )}
-
         {form.channel === 'serverchan' && (
           <div className={s.field}>
             <label htmlFor="sr-notify-sc">
@@ -506,7 +472,7 @@ export function NotifyPanel({
           ) : (
             <p className={s.boundHint}>
               <Sparkles size={13} />
-              普通订阅成员登录自己账号后，打开「监控中心 → 告警中心」填入 PushPlus Token、Server酱 SendKey 或 Bark 链接即可自动出现在这里接收通知。
+              普通订阅成员登录自己账号后，打开「监控中心 → 告警中心」填入 Server酱 SendKey、Bark 链接或 Telegram Bot 即可自动出现在这里接收通知。
             </p>
           )}
           <div className={s.broadcastForm}>
