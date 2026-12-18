@@ -1762,16 +1762,24 @@ function Business({ live, d }: { live: Live; d?: Pilot }) {
               onChange={(e) => setNewUrl(e.target.value)}
               placeholder="https://example.com/"
             />
-            <select
+            <Select
               value={newCat}
-              onChange={(e) => setNewCat(e.target.value as BizCategory)}
-              aria-label="站点分组"
+              onValueChange={(v) => setNewCat(v as BizCategory)}
             >
-              <option value="global_ai">海外 AI</option>
-              <option value="cn_ai">国产 AI</option>
-              <option value="core">基础服务</option>
-              <option value="custom">自定义</option>
-            </select>
+              <SelectTrigger
+                className={s.siteCatSelect}
+                size="sm"
+                aria-label="站点分组"
+              >
+                <SelectValue placeholder="选择分组" />
+              </SelectTrigger>
+              <SelectContent align="end">
+                <SelectItem value="global_ai">海外 AI</SelectItem>
+                <SelectItem value="cn_ai">国产 AI</SelectItem>
+                <SelectItem value="core">基础服务</SelectItem>
+                <SelectItem value="custom">自定义</SelectItem>
+              </SelectContent>
+            </Select>
             <button type="button" className={s.secondaryBtn} onClick={handleAddCustomSite}>
               <Plus size={14} />
               添加
