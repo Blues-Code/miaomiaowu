@@ -1,3 +1,4 @@
+import { SubscriptionGroups } from "./subscription-groups";
 import {
   Select,
   SelectContent,
@@ -123,6 +124,7 @@ type EnrolledDevice = {
   source: "static" | "enrolled";
   createdAt: number;
   owner: string;
+  sourceIp?: string;
   online?: boolean;
   lastSeen?: number;
   node?: string;
@@ -1233,7 +1235,6 @@ function Schedule({ d }: { d: Pilot }) {
           <RouteControls d={d} />
         </section>
         <ScoreBreakdown d={d} />
-        <Timeline events={a.events} currentNode={d.node} />
       </div>
       <aside className={s.side}>
         <section className={s.panel}>
@@ -2616,6 +2617,7 @@ function alerts(live: Live, rows: Row[], user: string) {
 const icons = [
   LayoutDashboard,
   Route,
+  History,
   ShieldCheck,
   Wallet,
   Bell,
@@ -2623,6 +2625,7 @@ const icons = [
 const pages = [
   "总览",
   "智能调度",
+  "决策时间轴",
   "链路与安全",
   "用量与成本",
   "告警中心",
@@ -2848,21 +2851,15 @@ function DeviceFleetBar({
             onClick={() => setOpen((v) => !v)}
           >
             {open ? <X size={14} /> : <Plus size={14} />}
-            {open ? "收起设备管理" : "接入新设备"}
+            {open ? "收起详情" : "订阅访问与设备"}
           </button>
         </div>
       </div>
 
       {open && (
         <div className={s.fleetDrawer}>
-          <div className={s.fleetSectionHead}>
-            <strong>已登记终端（每订阅最多 12 台 · Ed25519 独立密钥鉴权）</strong>
-            <span>多台设备接入后可在上方切换器独立查看与调优</span>
-          </div>
-
-          {enrolled.length > 0 && (
-            <div className={s.fleetGrid}>
-              {enrolled.map((dev) => {
+          <SubscriptionGroups admin={Boolean(live.host)} rows={rows} devices={enrolled}>
+            {(dev) => {
                 const pilotMatch = pilots.find((p) => p.device === dev.device);
                 const isCurrent = active?.device === dev.device;
                 const osLabel = [dev.os, dev.arch].filter(Boolean).join("/") || "device";
@@ -2888,6 +2885,8 @@ function DeviceFleetBar({
                     </div>
                     <div className={s.fleetCardMeta}>
                       <span>订阅：{subName(dev.fid)}</span>
+                      {dev.sourceIp && <span>接入来源 IP：{dev.sourceIp}</span>}
+                      {dev.online && dev.ip && <span>出口 IP：{dev.ip}</span>}
                       {dev.online && dev.node ? (
                         <span>
                           当前：{prettyNode(dev.node)} · {ms(dev.delay)}
@@ -2924,14 +2923,13 @@ function DeviceFleetBar({
                     </div>
                   </div>
                 );
-              })}
-            </div>
-          )}
+            }}
+          </SubscriptionGroups>
 
           <div className={s.enrollBox}>
             <div className={s.fleetSectionHead}>
-              <strong>自助接入新设备（一次性配对码 · 10 分钟有效）</strong>
-              <span>设备运行 smartrealm-agent 自动生成本地密钥对并注册公钥</span>
+              <strong>接入 Agent（可选 · 配对码 10 分钟有效）</strong>
+              <span>手机和电脑更新订阅即可记录访问。仅持续监测和远程切换节点需要安装 Agent。</span>
             </div>
             <div className={s.enrollForm}>
               <Select value={fid} onValueChange={setFid}>
@@ -2953,7 +2951,7 @@ function DeviceFleetBar({
               <input
                 value={label}
                 onChange={(e) => setLabel(e.target.value)}
-                placeholder="设备备注名（如：办公 Windows / 家里软路由）"
+                placeholder="设备备注名（选填）"
                 maxLength={32}
               />
               <button
@@ -3166,7 +3164,7 @@ export function Operations({
     ready: false,
   });
 
-  const allowed = live ? [0, 1, 2, 3, 4] : [];
+  const allowed = live ? [0, 1, 2, 3, 4, 5] : [];
   const i = allowed.includes(page) ? page : 0;
 
   useLayoutEffect(() => {
@@ -3252,7 +3250,14 @@ export function Operations({
             >
               {icon(n)}
               <span>{pages[n]}</span>
-              {n === 4 && !!issues.length && (
+              {n === 2 &&
+                d &&
+                d.dispatch.events.some(
+                  (e) =>
+                    ["P0", "P1"].includes(eventSeverity(e.kind).code) &&
+                    live.time - e.time <= 1800,
+                ) && <em className={s.badge}>!</em>}
+              {n === 5 && !!issues.length && (
                 <em className={s.badge}>{issues.length}</em>
               )}
             </button>
@@ -3271,7 +3276,7 @@ export function Operations({
       {i === 0 ? (
         <>
           {!!issues.length && !d?.dispatch.prefs.quiet && (
-            <button className={s.notice} onClick={() => set(4)}>
+            <button className={s.notice} onClick={() => set(5)}>
               <Bell size={15} />
               <span>{issues[0]}</span>
               <b>查看全部 ({issues.length})</b>
@@ -3288,7 +3293,7 @@ export function Operations({
               <button
                 type="button"
                 className={s.p0Ribbon}
-                onClick={() => set(1)}
+                onClick={() => set(2)}
               >
                 <span className={s.tlSevBadge} data-tone="danger">
                   P0 严重
@@ -3309,13 +3314,13 @@ export function Operations({
               deviceName={d.displayName}
               currentNode={d.node}
               nowSec={live.time}
-              onOpenFull={() => set(1)}
+              onOpenFull={() => set(2)}
             />
           )}
         </>
       ) : (
         <div className={s.body} data-page={i}>
-          {[1, 2].includes(i) && (
+          {[1, 2, 3].includes(i) && (
             <DeviceFleetBar
               live={live}
               rows={rows}
@@ -3326,14 +3331,33 @@ export function Operations({
           )}
           {i === 1 && !d && <PublicPoolPreview live={live} />}
           {i === 1 && d && <Schedule d={d} key={d.device} />}
-          {i === 2 && (
+          {i === 2 &&
+            (d ? (
+              <Timeline
+                events={d.dispatch.events}
+                allEvents={d.dispatch.events}
+                currentNode={d.node}
+                nowSec={live.time}
+              />
+            ) : (
+              <section className={s.panel}>
+                <h2>
+                  <History />
+                  决策时间轴
+                </h2>
+                <p>
+                  当前订阅下尚未接入自治探针设备。点击上方「接入新设备」完成配对后，所有线路切线、连续失败熔断、容灾切换与自动恢复记录都将在此按 P0–P3 严重等级实时呈现。
+                </p>
+              </section>
+            ))}
+          {i === 3 && (
             <>
               <HealthDiagnosticBanner live={live} d={d} />
               <Business live={live} d={d} />
               <Security live={live} d={d} />
             </>
           )}
-          {i === 3 && (
+          {i === 4 && (
             <>
               <div className={s.splitGrid}>
                 <Personal live={live} rows={rows} user={username} />
@@ -3353,7 +3377,7 @@ export function Operations({
               )}
             </>
           )}
-          {i === 4 && (
+          {i === 5 && (
             <>
               <section className={s.panel}>
                 <div className={s.row}>
