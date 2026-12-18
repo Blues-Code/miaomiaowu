@@ -19,6 +19,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { NavIcon } from '@/components/layout/nav-icon'
+import { AgentUpdateChecker } from '@/components/agent-update-checker'
 import { ThemeSwitch } from '@/components/theme-switch'
 import { UserMenu } from './user-menu'
 
@@ -233,6 +234,7 @@ export function Topbar() {
           ref={rightRef}
           className='flex shrink-0 items-center gap-2 pl-2 sm:gap-2.5 sm:pl-0'
         >
+          <AgentUpdateChecker />
           <button
             type='button'
             onClick={openCommandPalette}

@@ -30,7 +30,7 @@ import (
 )
 
 const (
-	agentVersion           = "0.3.3"
+	agentVersion           = "0.3.4"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
 	maxLogBytes            = 1 << 20 // 1 MiB hard cap for local log file
@@ -595,14 +595,15 @@ func cmdEnroll(args []string) error {
 	model := detectHardwareModel()
 	osUser := detectOSUser()
 	payload := map[string]any{
-		"token":    strings.TrimSpace(*token),
-		"public":   base64.StdEncoding.EncodeToString(pub),
-		"hostname": host,
-		"model":    model,
-		"osUser":   osUser,
-		"os":       runtime.GOOS,
-		"arch":     runtime.GOARCH,
-		"label":    strings.TrimSpace(*label),
+		"token":        strings.TrimSpace(*token),
+		"public":       base64.StdEncoding.EncodeToString(pub),
+		"hostname":     host,
+		"model":        model,
+		"osUser":       osUser,
+		"agentVersion": "v" + agentVersion,
+		"os":           runtime.GOOS,
+		"arch":         runtime.GOARCH,
+		"label":        strings.TrimSpace(*label),
 	}
 	raw, _ := json.Marshal(payload)
 	endpoint := strings.TrimRight(*server, "/") + "/api/smartrealm/overview"
@@ -791,7 +792,11 @@ func cmdRun(args []string) error {
 			trimLogIfOversized(*cfgPath)
 			host := detectComputerName()
 			if host != "" {
-				msg := map[string]any{"kind": "access", "computer": host}
+				msg := map[string]any{
+					"kind":         "access",
+					"computer":     host,
+					"agentVersion": "v" + agentVersion,
+				}
 				if model != "" {
 					msg["model"] = model
 				}
