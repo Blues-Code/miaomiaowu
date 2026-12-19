@@ -1115,6 +1115,19 @@ func (h *SubscriptionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
+	if hasSubscribeFile {
+		if srM := strings.TrimSpace(r.URL.Query().Get("sr_m")); srM != "" {
+			detectedClient := detectClientTypeFromUA(r.Header.Get("User-Agent"))
+			if detectedClient == "" {
+				detectedClient = clientType
+			}
+			allowed, _, mobErr := h.repo.TouchMobileDevice(r.Context(), srM, subscribeFile.ID, GetClientIP(r), detectedClient, r.Header.Get("User-Agent"))
+			if mobErr == nil && !allowed {
+				writeError(w, http.StatusForbidden, errors.New("该手机设备凭证已被吊销或无权访问"))
+				return
+			}
+		}
+	}
 	w.Header().Set("profile-update-interval", "24")
 	if strings.TrimSpace(displayName) != "" {
 		w.Header().Set("profile-title", "base64:"+base64.StdEncoding.EncodeToString([]byte(displayName)))

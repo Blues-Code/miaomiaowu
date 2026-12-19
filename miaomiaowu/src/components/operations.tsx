@@ -58,6 +58,10 @@ import { Trends, type Status } from "./monitor";
 import { RouteControls, type Device } from "./route-controls";
 import { NotifyPanel, type NotifyState } from "./notify-panel";
 import { LiveConnectionsDrawer } from "./live-connections-drawer";
+import {
+  MobileDevicesPanel,
+  type MobileDeviceRecord,
+} from "./mobile-devices-panel";
 import s from "./operations.module.css";
 
 type EventRow = {
@@ -212,6 +216,7 @@ type Live = Status & {
   vpsBilling?: VpsBillingState;
   blockedNodes?: string[];
   opsMeta?: OpsMetaState;
+  mobileDevices?: MobileDeviceRecord[];
 };
 type Row = { id: number; name: string; total: number };
 const target = SR_TARGET_IP,
@@ -4714,6 +4719,10 @@ export function Operations({
             );
           })()}
           {children}
+          <MobileDevicesPanel
+            devices={live.mobileDevices ?? []}
+            nowSec={live.time}
+          />
           {live.host && <FollowHistory compact onOpen={() => set(2)} />}
           {d && d.dispatch.events.length > 0 && (
             <TimelinePulse
