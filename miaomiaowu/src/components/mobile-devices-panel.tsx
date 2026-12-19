@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { QRCodeCanvas } from "qrcode.react";
-import { Check, Copy, Pencil, Plus, Smartphone, Trash2, X } from "lucide-react";
+import { Check, Copy, Pencil, Plus, ScanLine, Smartphone, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { useNowSec } from "@/hooks/use-now-sec";
@@ -108,8 +108,16 @@ export function describeMobileDevice(d: MobileDeviceRecord): string {
     .join(" · ");
 }
 
-/** 设备列表。存在待扫码设备时自动轮询,全部认领后停止。 */
-export function useMobileDevices(enabled: boolean, scope: MobileDeviceScope) {
+/**
+ * 设备列表。存在待扫码设备时自动轮询,全部认领后停止。
+ * forcePoll:调用方正在等某台已登记手机补报机型(弹着补全二维码)时传 true,
+ * 此时没有 pending 设备也要轮询,否则扫完要等 staleTime 过期才能看到结果。
+ */
+export function useMobileDevices(
+  enabled: boolean,
+  scope: MobileDeviceScope,
+  forcePoll = false,
+) {
   return useQuery({
     queryKey: [...MOBILE_DEVICES_KEY, scope],
     queryFn: async () => {
@@ -120,7 +128,7 @@ export function useMobileDevices(enabled: boolean, scope: MobileDeviceScope) {
     staleTime: 15_000,
     retry: false,
     refetchInterval: (q) =>
-      (q.state.data ?? []).some((d) => d.status === "pending")
+      forcePoll || (q.state.data ?? []).some((d) => d.status === "pending")
         ? PENDING_POLL_MS
         : false,
   });
@@ -196,6 +204,15 @@ export function useMobileDeviceActions(scope: MobileDeviceScope) {
   };
 }
 
+/**
+ * 已登记但还没有机型信息的手机。
+ * VPN 客户端(v2rayNG 等)拉订阅只带 "客户端名/版本号" 的 UA,服务端拿不到机型;
+ * 只有手机浏览器打开一次专属链接、登记页上报后才会有 model。
+ */
+export function needsModelReport(d: MobileDeviceRecord): boolean {
+  return d.status === "active" && !d.revoked && Boolean(d.token) && !d.model;
+}
+
 function fmtTime(ts: number): string {
   if (!ts) return "尚未拉取";
   return new Date(ts * 1000).toLocaleString("zh-CN", {
@@ -268,7 +285,9 @@ export function MobilePairQR({
 /** 监控中心里的手机设备总览 */
 export function MobileDevicesPanel({ nowSec }: { nowSec: number }) {
   // 监控中心是管理员视图,看全部用户的手机
-  const { data: devices, isError } = useMobileDevices(true, "admin");
+  // 正在补全机型的设备 id;弹窗打开期间强制轮询,扫码上报后弹窗里立即显示结果
+  const [reportingId, setReportingId] = useState<string | null>(null);
+  const { data: devices, isError } = useMobileDevices(true, "admin", reportingId !== null);
   const actions = useMobileDeviceActions("admin");
   const [createOpen, setCreateOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -382,6 +401,11 @@ export function MobileDevicesPanel({ nowSec }: { nowSec: number }) {
                           <Pencil className="size-3.5" />
                         </button>
                       )}
+                      {needsModelReport(d) && (
+                        <button type="button" title="补全机型" onClick={() => setReportingId(d.id)} className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted">
+                          <ScanLine className="size-3.5" />
+                        </button>
+                      )}
                       {d.token && (
                         <button type="button" title="复制专属链接" onClick={() => void copyLink(d)} className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted">
                           <Copy className="size-3.5" />
@@ -396,6 +420,15 @@ export function MobileDevicesPanel({ nowSec }: { nowSec: number }) {
                 <span className="text-xs text-muted-foreground">
                   {d.status === "pending" ? "等待扫码" : describeMobileDevice(d) || "已登记"}
                 </span>
+                {needsModelReport(d) && (
+                  <button
+                    type="button"
+                    onClick={() => setReportingId(d.id)}
+                    className="self-start text-left text-[11px] text-amber-600 hover:underline"
+                  >
+                    未上报机型：客户端拉订阅不带机型信息，点此用手机相机扫一次补全
+                  </button>
+                )}
                 <span className="text-[11px] text-muted-foreground">
                   {subName(d.fid)} · 最近拉取 {fmtTime(d.lastSeen)} · 共 {d.pullCount} 次
                   {d.lastIp ? ` · ${d.lastIp}` : ""}
@@ -407,7 +440,63 @@ export function MobileDevicesPanel({ nowSec }: { nowSec: number }) {
       )}
 
       <AddPhoneDialog open={createOpen} onOpenChange={setCreateOpen} subs={subs} devices={list} />
+      <ReportModelDialog
+        device={list.find((d) => d.id === reportingId) ?? null}
+        subName={(fid) => subName(fid)}
+        onClose={() => setReportingId(null)}
+      />
     </section>
+  );
+}
+
+/**
+ * 补全机型:展示该手机的专属链接二维码,让用户用手机相机/微信扫一次。
+ * 浏览器打开的是登记页(按 UA 分流),页面通过 UA / UA-CH 上报机型后自动关窗提示;
+ * 客户端里已导入的订阅地址不变,无需重新导入。
+ * device 为 null 表示关闭;列表轮询到 model 后直接在弹窗里显示结果。
+ */
+function ReportModelDialog({
+  device,
+  subName,
+  onClose,
+}: {
+  device: MobileDeviceRecord | null;
+  subName: (fid: number) => string;
+  onClose: () => void;
+}) {
+  const url = device?.token
+    ? `${mobileDeviceURL(device.token)}#${encodeURIComponent(subName(device.fid))}`
+    : "";
+  const reported = Boolean(device?.model);
+
+  return (
+    <Dialog open={device !== null} onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="sm:max-w-sm">
+        <DialogHeader>
+          <DialogTitle>补全机型：{device?.label || "手机"}</DialogTitle>
+          <DialogDescription>
+            v2rayNG 等客户端拉订阅时只带客户端名，拿不到机型。用这台手机的相机或微信扫下面的码，浏览器打开后会自动上报机型、系统版本和屏幕，已导入的订阅不用动。
+          </DialogDescription>
+        </DialogHeader>
+        {device && reported ? (
+          <div className="flex flex-col items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/8 p-4 text-center">
+            <Check className="size-6 text-emerald-600" />
+            <strong className="text-sm">已补全：{device.label}</strong>
+            <span className="text-xs text-muted-foreground">{describeMobileDevice(device)}</span>
+          </div>
+        ) : url ? (
+          <div className="flex flex-col items-center gap-2">
+            <div className="rounded-xl bg-white p-2.5">
+              <QRCodeCanvas value={url} size={196} level="M" />
+            </div>
+            <span className="text-center text-xs text-muted-foreground">
+              请用<strong>这台手机</strong>扫码，别的手机扫会把它的机型记到这条记录上
+            </span>
+            <span className="text-[11px] text-amber-600">等待手机上报…</span>
+          </div>
+        ) : null}
+      </DialogContent>
+    </Dialog>
   );
 }
 

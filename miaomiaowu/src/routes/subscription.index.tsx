@@ -27,6 +27,7 @@ import {
 } from 'lucide-react'
 import {
   describeMobileDevice,
+  needsModelReport,
   mobileDeviceURL,
   type MobileDeviceRecord,
   useMobileDeviceActions,
@@ -1295,7 +1296,11 @@ function SubscriptionPage() {
                     {activeMobileDev && (
                       <div className='mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2 text-[11px]'>
                         <span className='text-muted-foreground'>
+                          {/* 客户端拉订阅不带机型，缺机型时明确告诉用户怎么补，而不是笼统的“等待上报” */}
                           {`已登记 · ${describeMobileDevice(activeMobileDev) || '等待手机上报详细信息'}`}
+                          {needsModelReport(activeMobileDev) && (
+                            <span className='text-amber-600'> · 未上报机型，用手机相机扫右侧码可补全</span>
+                          )}
                         </span>
                         <button
                           type='button'
