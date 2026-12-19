@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "0.4.0"
+	agentVersion           = "0.4.1"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -1199,6 +1199,9 @@ func cmdRun(args []string) error {
 					if machineID != "" {
 						msg["machineId"] = machineID
 					}
+					// 硬件清单(序列号、产品名、芯片、内存、磁盘、电池等),见 inventory.go;
+					// 首次心跳会同步采集一次静态信息(约 1~3 秒),之后走缓存。
+					msg["hw"] = currentInventory()
 					if localIP, localRegion, localISP := probeDirectPublicIP(sessionCtx); localIP != "" {
 						msg["localIp"] = localIP
 						if localRegion != "" {
