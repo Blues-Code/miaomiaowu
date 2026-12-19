@@ -275,6 +275,9 @@ export function FleetSummary({ live }: { live: Status }) {
   async function triggerOrCopyDeviceUpgrade(dev: Device, label: string) {
     const curVer = normalizeVer(dev.access?.agentVersion || dev.agentVersion);
     const canRemoteHot = Boolean(
+      latestAgentVer && curVer && compareVer(curVer, "v0.3.9") >= 0,
+    );
+    const hasAutoHot = Boolean(
       latestAgentVer && curVer && compareVer(curVer, "v0.3.6") >= 0,
     );
     if (canRemoteHot) {
@@ -290,9 +293,19 @@ export function FleetSummary({ live }: { live: Status }) {
           void qc.invalidateQueries({ queryKey: ["sr-overview"] });
         }, 5000);
         return;
-      } catch {
-        // fallback to copying command below
+      } catch (e: any) {
+        toast.error(
+          e?.response?.data?.detail ||
+            `向 ${label} 下发远程热更失败，可稍后重试`,
+        );
+        return;
       }
+    }
+    if (hasAutoHot) {
+      toast.info(
+        `${label} (${curVer}) 已开启后台静默热更，约 1–2 分钟内将自动升至 ${latestAgentVer}（升至 v0.3.9+ 后即支持页面秒级触发）`,
+      );
+      return;
     }
     const origin =
       typeof window !== "undefined" && window.location.origin
@@ -465,7 +478,7 @@ export function FleetSummary({ live }: { live: Status }) {
                                       type="button"
                                       className={s.stackDevVer}
                                       data-state="outdated"
-                                      title={`当前 ${ver || "旧版未上报"} · 最新 ${latestAgentVer}（${ver && compareVer(ver, "v0.3.6") >= 0 ? "点击直接页面热更新" : "点击复制升级命令"}）`}
+                                      title={`当前 ${ver || "旧版未上报"} · 最新 ${latestAgentVer}（${ver && compareVer(ver, "v0.3.9") >= 0 ? "点击直接页面热更新" : ver && compareVer(ver, "v0.3.6") >= 0 ? "后台静默热更中（1–2 分钟自动升至最新版）" : "点击复制升级命令"}）`}
                                       onClick={() =>
                                         void triggerOrCopyDeviceUpgrade(
                                           dev,

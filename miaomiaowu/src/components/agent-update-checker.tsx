@@ -314,14 +314,20 @@ export function AgentUpdateChecker() {
     await Promise.all([runLocalProbe(), refetch()])
   }
 
-  const supportsHotUpgrade = Boolean(
+  const supportsAutoHotUpgrade = Boolean(
     currentVersion && compareSemver(currentVersion, 'v0.3.6') >= 0
+  )
+  const supportsInstantInPageTrigger = Boolean(
+    localProbe?.canTrigger ||
+      (currentVersion && compareSemver(currentVersion, 'v0.3.9') >= 0)
   )
   const canInPageUpdate = Boolean(
     status === 'outdated' &&
       latestVersion &&
-      ((localProbe && localProbe.canTrigger) ||
-        (supportsHotUpgrade && matchedOwnDevice && !matchedOwnDevice.offline))
+      (localProbe?.canTrigger ||
+        (supportsInstantInPageTrigger &&
+          matchedOwnDevice &&
+          !matchedOwnDevice.offline))
   )
 
   const handleInPageUpgrade = async () => {
@@ -338,13 +344,30 @@ export function AgentUpdateChecker() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ target: latestVersion }),
           })
-          if (res.ok || res.status === 202) triggered = true
+          if (res.ok || res.status === 202) {
+            const payload = (await res.json().catch(() => ({}))) as {
+              status?: string
+              version?: string
+            }
+            if (payload.status === 'up-to-date') {
+              await recheckAll()
+              toast.success(
+                `本机 Agent 已是最新版本 ${normalizeVersion(payload.version) || latestVersion}`
+              )
+              return
+            }
+            triggered = true
+          }
         } catch {
           // fall through to VPS remote control
         }
       }
-      // 2. Fallback / Safari path: enqueue remote Ed25519-verified upgrade via VPS control channel
-      if (!triggered && matchedOwnDevice?.device) {
+      // 2. Fallback / Safari path: enqueue remote Ed25519-verified upgrade via VPS control channel (v0.3.9+)
+      if (
+        !triggered &&
+        supportsInstantInPageTrigger &&
+        matchedOwnDevice?.device
+      ) {
         await api.post('/api/smartrealm/overview', {
           action: 'upgrade',
           device: matchedOwnDevice.device,
@@ -386,6 +409,7 @@ export function AgentUpdateChecker() {
           }
         }
       }
+      toast.info('热更新指令已送达，如稍后仍显示旧版本请点「重新检测」')
     } catch (e: any) {
       toast.error(
         e?.response?.data?.detail ||
@@ -589,7 +613,9 @@ export function AgentUpdateChecker() {
                   <span>
                     {canInPageUpdate
                       ? `支持直接从页面下发离线验签热更新至 ${latestVersion}（自动校验 Ed25519 + SHA256，约 3 秒生效）。`
-                      : '该设备当前版本早于 v0.3.6，请最后一次在终端执行下方命令升级；升级后永久支持页面一键热更。'}
+                      : supportsAutoHotUpgrade
+                        ? `当前版本 ${currentVersion} 已开启后台静默热更，将在 1–2 分钟内自动升级至 ${latestVersion}（升至 v0.3.9+ 后即支持页面秒级手动触发）。`
+                        : '该设备当前版本早于 v0.3.6，请最后一次在终端执行下方命令升级；升级后永久支持自动热更与页面一键更新。'}
                   </span>
                   {canInPageUpdate && (
                     <Button
