@@ -693,10 +693,16 @@ export function FleetSummary({
           {showScores && total > 0 && (
           <div className={s.columns} data-compact={layout === "scoresOnly" ? "true" : undefined}>
             <div className={s.usage}>
-              <div>当前使用分布（点击节点联动筛选）</div>
-              <p>
-                <b>{total}</b> 台上报设备 <i /> <b>{used.length}</b> 个中转节点
-              </p>
+              <div className={s.usageHeadRow}>
+                <span>
+                  {layout === "scoresOnly"
+                    ? "当前在用分布"
+                    : "当前使用分布（点击节点联动筛选）"}
+                </span>
+                <p>
+                  <b>{total}</b> 台上报 <i /> <b>{used.length}</b> 个中转
+                </p>
+              </div>
               <div className={s.band}>
                 {used.map((r, i) => (
                   <span
@@ -794,35 +800,35 @@ export function FleetSummary({
                   ))}
                 </div>
               )}
-              <div className={s.grid}>
+              <div className={s.grid} data-compact={layout === "scoresOnly" ? "true" : undefined}>
                 <span>节点</span>
                 <span>在用</span>
                 <span>参评</span>
-                <span>平均分</span>
+                <span>综合分</span>
               </div>
               {(all ? scored : scored.slice(0, 5)).map((r, i) => {
                 const cleanN = normalizeNode(r.name);
                 const isBlocked = blockedNodes.includes(cleanN);
                 return (
-                  <div key={r.name} className={s.grid}>
+                  <div
+                    key={r.name}
+                    className={s.grid}
+                    data-compact={layout === "scoresOnly" ? "true" : undefined}
+                    data-rank={i === 0 ? "top" : undefined}
+                  >
                     <span title={r.name}>
                       <em>{String(i + 1).padStart(2, "0")}</em>
                       {pretty(r.name)}
                     </span>
                     <span>{r.users} 台</span>
                     <span>{r.count} 台</span>
-                    <span
-                      style={{
-                        display: "inline-flex",
-                        alignItems: "center",
-                        justifyContent: "flex-end",
-                        gap: 6,
-                      }}
-                    >
+                    <span className={s.scoreActCell}>
                       <b>{r.mean!.toFixed(2)}</b>
                       {isAdmin && (
                         <button
                           type="button"
+                          className={s.scoreBlockBtn}
+                          data-blocked={isBlocked ? "true" : undefined}
                           disabled={blockingNode === cleanN}
                           onClick={() =>
                             void toggleGlobalBlock(cleanN, !isBlocked)
@@ -832,19 +838,6 @@ export function FleetSummary({
                               ? `恢复全局节点 ${pretty(cleanN)}`
                               : `全员订阅临时屏蔽 ${pretty(cleanN)}`
                           }
-                          style={{
-                            border: "1px solid var(--border)",
-                            borderRadius: 6,
-                            padding: "1px 6px",
-                            fontSize: 10.5,
-                            cursor: "pointer",
-                            background: isBlocked
-                              ? "rgba(245, 158, 11, 0.14)"
-                              : "transparent",
-                            color: isBlocked
-                              ? "#b45309"
-                              : "var(--muted-foreground)",
-                          }}
                         >
                           {isBlocked ? "恢复" : "屏蔽"}
                         </button>

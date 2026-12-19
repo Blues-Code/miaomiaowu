@@ -6,6 +6,7 @@ import {
   ResponsiveContainer,
   Tooltip,
   XAxis,
+  YAxis,
   CartesianGrid,
   ComposedChart,
   Bar,
@@ -633,6 +634,8 @@ export function Trends({
     }),
   );
   const peak = Math.max(0, ...points.map((p) => p.total ?? 0));
+  const nonEmptyBuckets = points.filter((p) => (p.total ?? 0) > 0).length;
+  const avgBucket = nonEmptyBuckets > 0 ? total / nonEmptyBuckets : 0;
   const first = Math.max(...people.map((x) => x.started));
   const showBars = mode === "combo" || mode === "bar";
   const showLines = mode === "combo" || mode === "line";
@@ -673,13 +676,24 @@ export function Trends({
           </div>
         </div>
       </h2>
+      <div className={s.trendKpiBar}>
+        <div className={s.trendKpiTile}>
+          <span>{days === 1 ? "今日合计" : `近 ${days} 天合计`}</span>
+          <b>{bytes(total)}</b>
+        </div>
+        <div className={s.trendKpiTile}>
+          <span>{days === 1 ? "小时峰值" : "单日峰值"}</span>
+          <b>{peak > 0 ? bytes(peak) : "—"}</b>
+        </div>
+        <div className={s.trendKpiTile}>
+          <span>{days === 1 ? "活跃时均" : "活跃日均"}</span>
+          <b>{avgBucket > 0 ? bytes(avgBucket) : "—"}</b>
+        </div>
+      </div>
       <div className={s.trendMeta}>
         <p>
-          已采集 {bytes(total)}
-          {peak > 0 ? " · 峰值 " + bytes(peak) : ""}
-          {" · "}
           {first > start * 3600
-            ? "起始 " + date(first) + " " + clock(first) + " · "
+            ? "采样自 " + date(first) + " " + clock(first) + " · "
             : ""}
           UTC+8
         </p>
@@ -704,7 +718,7 @@ export function Trends({
         <ResponsiveContainer width="100%" height="100%">
           <ComposedChart
             data={points}
-            margin={{ top: 10, right: 6, left: 6, bottom: 0 }}
+            margin={{ top: 10, right: 8, left: 0, bottom: 0 }}
           >
             <defs>
               <linearGradient id="trendTotalFill" x1="0" y1="0" x2="0" y2="1">
@@ -723,6 +737,14 @@ export function Trends({
               tickLine={false}
               axisLine={false}
               fontSize={11}
+            />
+            <YAxis
+              width={52}
+              tickLine={false}
+              axisLine={false}
+              fontSize={10.5}
+              tickFormatter={(v) => (v === 0 ? "0" : bytes(Number(v)))}
+              tick={{ fill: "var(--muted-foreground)" }}
             />
             <Tooltip
               contentStyle={tip}

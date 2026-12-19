@@ -162,6 +162,60 @@
   padding-bottom: 12px;
   border-bottom: 1px dashed var(--border);
 }
+.usageHeadRow {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.usageHeadRow p {
+  margin: 0 !important;
+  font-size: 12px;
+}
+.usageHeadRow p b {
+  font-size: 18px !important;
+}
+.columns[data-compact="true"] .distList {
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+}
+.scoreActCell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.scoreBlockBtn {
+  font-size: 10.5px;
+  font-weight: 550;
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--muted-foreground);
+  cursor: pointer;
+  opacity: 0.35;
+  transition: all 0.14s ease;
+}
+.grid:hover .scoreBlockBtn,
+.scoreBlockBtn[data-blocked="true"] {
+  opacity: 1;
+}
+.scoreBlockBtn:hover {
+  border-color: color-mix(in srgb, #ef4444 45%, var(--border));
+  color: #ef4444;
+  background: color-mix(in srgb, #ef4444 6%, var(--card));
+}
+.scoreBlockBtn[data-blocked="true"] {
+  border-color: color-mix(in srgb, var(--primary) 40%, transparent);
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+  color: var(--primary);
+}
+.grid[data-rank="top"] em {
+  color: var(--accent);
+  font-weight: 700;
+}
 .rosterEmbedded {
   padding: 14px 18px 18px;
 }
