@@ -276,25 +276,6 @@ func fetchSubscriptionContent(sub *storage.ExternalSubscription) ([]byte, error)
 	return body, nil
 }
 
-// base64FeatureStrings 是用于检测 base64 编码订阅内容的特征字符串
-// 这些是常见协议标识符的 base64 编码形式
-var base64FeatureStrings = []string{
-	"dm1lc3M",          // vmess
-	"c3NyOi8v",         // ssr://
-	"c29ja3M6Ly",       // socks://
-	"dHJvamFu",         // trojan
-	"c3M6Ly",           // ss:/
-	"c3NkOi8v",         // ssd://
-	"c2hhZG93",         // shadow
-	"aHR0c",            // htt
-	"dmxlc3M",          // vless
-	"aHlzdGVyaWEy",     // hysteria2
-	"aHkyOi8v",         // hy2://
-	"d2lyZWd1YXJkOi8v", // wireguard://
-	"d2c6Ly8",          // wg://
-	"dHVpYzovLw",       // tuic://
-}
-
 // preprocessSubscriptionContent 预处理订阅内容
 // 检测并解码可能是 base64 编码的订阅内容
 // 返回处理后的内容和错误信息（如果需要）
@@ -437,53 +418,6 @@ func findProxiesNode(root *yaml.Node) *yaml.Node {
 	}
 
 	return nil
-}
-
-// fetchSubscriptionNodeNames fetches subscription content and returns all node names
-func fetchSubscriptionNodeNames(sub *storage.ExternalSubscription) ([]string, error) {
-	// Fetch subscription content (with caching)
-	body, err := fetchSubscriptionContent(sub)
-	if err != nil {
-		return nil, err
-	}
-
-	// Preprocess content (handle base64 encoding)
-	body, err = preprocessSubscriptionContent(body)
-	if err != nil {
-		return nil, fmt.Errorf("preprocess subscription content: %w", err)
-	}
-
-	// Parse YAML content
-	var rootNode yaml.Node
-	if err := yaml.Unmarshal(body, &rootNode); err != nil {
-		return nil, fmt.Errorf("parse yaml: %w", err)
-	}
-
-	// Find proxies node
-	proxiesNode := findProxiesNode(&rootNode)
-	if proxiesNode == nil || proxiesNode.Kind != yaml.SequenceNode {
-		return nil, fmt.Errorf("no proxies found in subscription")
-	}
-
-	// Extract node names
-	var nodeNames []string
-	for _, proxyNode := range proxiesNode.Content {
-		if proxyNode.Kind != yaml.MappingNode {
-			continue
-		}
-
-		// Find "name" field
-		for i := 0; i < len(proxyNode.Content)-1; i += 2 {
-			keyNode := proxyNode.Content[i]
-			valueNode := proxyNode.Content[i+1]
-			if keyNode.Kind == yaml.ScalarNode && keyNode.Value == "name" && valueNode.Kind == yaml.ScalarNode {
-				nodeNames = append(nodeNames, valueNode.Value)
-				break
-			}
-		}
-	}
-
-	return nodeNames, nil
 }
 
 // NodeInfo 节点信息（名称和服务器地址）

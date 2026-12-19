@@ -37,7 +37,7 @@ func (h *userDefaultTemplateHandler) ServeHTTP(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if r.Method != http.MethodPut {
-		http.Error(w, "Method not allowed", 405)
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	var body struct {

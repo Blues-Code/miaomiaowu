@@ -81,7 +81,6 @@ func NewApplyCustomRulesHandler(repo *storage.TrafficRepository) http.Handler {
 			return
 		}
 
-
 		resp := applyCustomRulesResponse{
 			YamlContent:      string(modifiedYaml),
 			AddedProxyGroups: addedGroups,
@@ -194,53 +193,6 @@ func applyCustomRulesToYamlFiltered(ctx context.Context, repo *storage.TrafficRe
 // applyCustomRulesToYaml applies enabled custom rules to the YAML data
 func applyCustomRulesToYaml(ctx context.Context, repo *storage.TrafficRepository, yamlData []byte) ([]byte, []string, error) {
 	return applyCustomRulesToYamlFiltered(ctx, repo, yamlData, nil)
-}
-
-// removeDuplicateRulesCaseInsensitive removes rules from existing list that match newRules (case-insensitive)
-func removeDuplicateRulesCaseInsensitive(existing []interface{}, newRules []interface{}) []interface{} {
-	// Build a set of new rules in lowercase for O(n) lookup
-	// Extract text before second comma for comparison
-	newRulesSet := make(map[string]bool)
-	hasMatchRule := false
-	for _, rule := range newRules {
-		if ruleStr, ok := rule.(string); ok {
-			// Extract text before second comma
-			key := extractRuleKey(ruleStr)
-			newRulesSet[strings.ToLower(key)] = true
-
-			// Check if there's a MATCH rule in newRules (handle YAML format with "- " prefix)
-			if isMatchRule(ruleStr) {
-				hasMatchRule = true
-			}
-		}
-	}
-
-	// Filter out existing rules that match new rules (case-insensitive)
-	var filtered []interface{}
-	for _, rule := range existing {
-		if ruleStr, ok := rule.(string); ok {
-			// Extract text before second comma for comparison
-			key := extractRuleKey(ruleStr)
-
-			// If newRules contains MATCH rule, remove all MATCH rules from existing
-			if hasMatchRule && isMatchRule(ruleStr) {
-				logger.Info("删除重复的MATCH规则", "rule", ruleStr)
-				continue
-			}
-
-			// Only keep if not a duplicate (case-insensitive)
-			if !newRulesSet[strings.ToLower(key)] {
-				filtered = append(filtered, rule)
-			} else {
-				logger.Info("删除重复规则", "rule", ruleStr)
-			}
-		} else {
-			// Keep non-string rules as-is
-			filtered = append(filtered, rule)
-		}
-	}
-
-	return filtered
 }
 
 // extractRuleKey extracts text before the second comma from a rule string
@@ -791,4 +743,3 @@ func mergeMapNodes(existingNode *yaml.Node, newNode *yaml.Node) {
 		}
 	}
 }
-

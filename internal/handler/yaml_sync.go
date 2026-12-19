@@ -424,9 +424,7 @@ func syncNodeToYAMLFiles(subscribeDir, oldNodeName, newNodeName string, clashCon
 
 		// Update proxies in YAML content with ordered fields
 		orderedProxiesForMap := make([]any, 0, len(newProxies))
-		for _, proxy := range newProxies {
-			orderedProxiesForMap = append(orderedProxiesForMap, proxy)
-		}
+		orderedProxiesForMap = append(orderedProxiesForMap, newProxies...)
 		yamlContent["proxies"] = orderedProxiesForMap
 
 		// Also update proxy-groups if they reference the old name

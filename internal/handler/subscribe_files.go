@@ -812,14 +812,6 @@ func convertSubscribeFile(file storage.SubscribeFile) subscribeFileDTO {
 	}
 }
 
-func convertSubscribeFiles(files []storage.SubscribeFile) []subscribeFileDTO {
-	result := make([]subscribeFileDTO, 0, len(files))
-	for _, file := range files {
-		result = append(result, convertSubscribeFile(file))
-	}
-	return result
-}
-
 func (h *subscribeFilesHandler) convertSubscribeFilesWithVersions(ctx context.Context, files []storage.SubscribeFile) []subscribeFileDTO {
 	result := make([]subscribeFileDTO, 0, len(files))
 	for _, file := range files {

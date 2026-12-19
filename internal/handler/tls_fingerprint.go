@@ -6,26 +6,12 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
-	"encoding/pem"
 	"errors"
-	"fmt"
 	"net"
 	"strconv"
 	"strings"
 	"time"
 )
-
-func certPEMSha256(certPEM string) (string, error) {
-	block, _ := pem.Decode([]byte(certPEM))
-	if block == nil || block.Type != "CERTIFICATE" {
-		return "", errors.New("certificate PEM not found")
-	}
-	if _, err := x509.ParseCertificate(block.Bytes); err != nil {
-		return "", fmt.Errorf("parse certificate: %w", err)
-	}
-	sum := sha256.Sum256(block.Bytes)
-	return hex.EncodeToString(sum[:]), nil
-}
 
 func fetchPeerCertSha256(ctx context.Context, address string, port int, sni, alpn string) (string, error) {
 	certs, err := fetchPeerCertChain(ctx, address, port, sni, alpn)

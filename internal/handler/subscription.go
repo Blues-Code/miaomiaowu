@@ -1240,15 +1240,6 @@ func buildSubscriptionHeader(totalLimit, totalUsed int64, expireAt *time.Time) s
 	return "upload=0; download=" + download + "; total=" + total + "; expire=" + expire
 }
 
-// getKeys returns the keys of a map as a slice
-func getKeys(m map[string]bool) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	return keys
-}
-
 // GetExternalSubscriptionsFromFile extracts external subscription URLs from YAML file content
 // by analyzing proxies and querying the database for their raw_url (external subscription links)
 // Also checks proxy-providers for proxy provider configs that reference external subscriptions

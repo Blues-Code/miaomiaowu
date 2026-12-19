@@ -27,13 +27,6 @@ func (s externalSyncStats) Summary() string {
 	return fmt.Sprintf("更新 %d 个、新增 %d 个、删除 %d 个", s.Updated, s.Created, s.Deleted)
 }
 
-func (s *externalSyncStats) add(other externalSyncStats) {
-	s.Updated += other.Updated
-	s.Created += other.Created
-	s.Deleted += other.Deleted
-	s.Skipped += other.Skipped
-}
-
 func stripSubInfoSuffix(name string) string {
 	return strings.TrimSpace(subInfoSuffixRE.ReplaceAllString(name, ""))
 }

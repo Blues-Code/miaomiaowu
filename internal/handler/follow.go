@@ -235,12 +235,12 @@ func (h *SubscriptionHandler) writeSubscription(w http.ResponseWriter, r *http.R
 			w.WriteHeader(503)
 			return false
 		}
-		http.Error(w, errNoRoute.Error(), 409)
+		http.Error(w, errNoRoute.Error(), http.StatusConflict)
 		return false
 	}
 	e.Reason = reason + " · 准备下发"
 	if err = h.repo.SaveFollow(ctx, e); err != nil {
-		http.Error(w, "无法保存调度快照，请检查设备数量或刷新重试", 503)
+		http.Error(w, "无法保存调度快照，请检查设备数量或刷新重试", http.StatusServiceUnavailable)
 		return false
 	}
 	d.Revision++
