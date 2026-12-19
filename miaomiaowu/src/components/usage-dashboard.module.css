@@ -1564,10 +1564,10 @@
 
 .lanesGrid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
-  padding: 16px 20px 20px;
-  align-items: start;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
+  gap: 12px;
+  padding: 14px 18px 18px;
+  align-items: stretch;
 }
 .lanesGrid[data-single="true"] {
   grid-template-columns: minmax(0, 1fr);
@@ -1627,7 +1627,7 @@
   display: flex;
   flex-direction: column;
   gap: 11px;
-  padding: 14px 16px 12px 18px;
+  padding: 14px 14px 12px 16px;
   cursor: pointer;
   outline: none;
   transition: background-color 0.15s ease;
@@ -1641,26 +1641,26 @@
 
 .laneHeadTop {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
 }
 .laneIdentity {
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 10px;
   min-width: 0;
 }
 .laneAvatar {
   position: relative;
   width: 36px;
   height: 36px;
-  border-radius: 11px;
+  border-radius: 10px;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 14.5px;
+  font-size: 14px;
   font-weight: 720;
   color: var(--lane-accent, var(--primary));
   background: color-mix(in srgb, var(--lane-accent, var(--primary)) 11%, var(--card));
@@ -1671,8 +1671,8 @@
   position: absolute;
   right: -2px;
   bottom: -2px;
-  width: 9.5px;
-  height: 9.5px;
+  width: 9px;
+  height: 9px;
   border-radius: 50%;
   border: 2px solid var(--card);
   background: #94a3b8;
@@ -1685,18 +1685,17 @@
 .laneIdBody {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
   min-width: 0;
 }
 .laneNameRow {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
   gap: 6px;
   min-width: 0;
 }
 .laneName {
-  font-size: 15.5px;
+  font-size: 15px;
   font-weight: 700;
   letter-spacing: -0.015em;
   color: var(--foreground);
@@ -1706,19 +1705,26 @@
 }
 .laneShareTag {
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 650;
-  padding: 1px 6.5px;
+  padding: 2px 7px;
   border-radius: 9999px;
   color: var(--lane-accent, var(--primary));
   background: color-mix(in srgb, var(--lane-accent, var(--primary)) 10%, transparent);
+  flex-shrink: 0;
 }
 
-.laneHeadRight {
+.laneMetricBox {
   display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-shrink: 0;
+  flex-direction: column;
+  gap: 6px;
+}
+.laneMetricTop {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 .laneTotalWrap {
   display: inline-flex;
@@ -1728,9 +1734,9 @@
 }
 .laneTotalVal {
   font-family: var(--font-mono);
-  font-size: 19px;
+  font-size: 20px;
   font-weight: 730;
-  letter-spacing: -0.025em;
+  letter-spacing: -0.03em;
   color: var(--foreground);
   font-variant-numeric: tabular-nums;
 }
@@ -1741,62 +1747,21 @@
   color: var(--muted-foreground);
 }
 
-.laneToggleBtn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 28px;
-  padding: 0 9px;
-  border-radius: 8px;
-  border: 1px solid var(--border);
-  background: var(--sr-surface-subtle);
-  color: var(--foreground);
-  font-size: 11.5px;
-  font-weight: 580;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: all 0.16s ease;
-}
-.laneToggleBtn:hover {
-  border-color: var(--sr-border-strong);
-  background: var(--muted);
-}
-.laneToggleBtn[aria-expanded="true"] {
-  background: var(--sr-accent-soft);
-  border-color: color-mix(in srgb, var(--primary) 30%, transparent);
-  color: var(--sr-accent);
-}
-.laneChevron {
-  transition: transform 0.25s cubic-bezier(0.22, 1, 0.36, 1);
-}
-.laneToggleBtn[aria-expanded="true"] .laneChevron {
-  transform: rotate(180deg);
-}
-
-/* Telemetry Strip: Speed (left) + Up/Down Ratio (right) */
-.laneTelemetryRow {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px 14px;
-  min-width: 0;
-}
 .laneRateRow {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
-  font-size: 11.5px;
+  font-size: 11px;
 }
 .liveSpeedPill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 2px 8.5px;
+  gap: 5px;
+  padding: 1px 6.5px;
   border-radius: 9999px;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 550;
   color: #0f766e;
   background: color-mix(in srgb, #14b8a6 11%, transparent);
@@ -1814,21 +1779,14 @@
   color: #2dd4bf;
 }
 
-.laneSplitBox {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-}
 .laneSplitTrack {
   display: flex;
-  width: 78px;
+  width: 100%;
   height: 4.5px;
   border-radius: 9999px;
   overflow: hidden;
   background: var(--muted);
   gap: 1.5px;
-  flex-shrink: 0;
 }
 .laneSplitUp {
   height: 100%;
@@ -1845,9 +1803,9 @@
 .laneUpDown {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--muted-foreground);
   white-space: nowrap;
 }
@@ -1866,10 +1824,11 @@
 
 /* Compact Terminal Dock inside each Bento Member Card */
 .laneDock {
+  flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  padding: 9px 16px 13px 18px;
+  gap: 6px;
+  padding: 9px 14px 11px 16px;
   border-top: 1px dashed color-mix(in srgb, var(--border) 75%, transparent);
   background: color-mix(in srgb, var(--muted) 22%, var(--card));
 }
@@ -1883,19 +1842,18 @@
   font-size: 11px;
   font-weight: 600;
   color: var(--muted-foreground);
-  letter-spacing: 0.01em;
 }
 .dockInlineAdd {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  height: 22px;
+  height: 21px;
   padding: 0 7px;
   border-radius: 6px;
   border: 1px solid color-mix(in srgb, var(--border) 88%, transparent);
   background: var(--card);
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 560;
   cursor: pointer;
   transition: all 0.14s ease;
@@ -1912,18 +1870,17 @@
 }
 .laneCard[data-expanded="true"] .dockList {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
   gap: 8px;
 }
 
 .dockRow {
-  display: grid;
-  grid-template-columns: minmax(110px, auto) minmax(80px, 1fr) auto;
-  align-items: center;
-  gap: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
   width: 100%;
   min-width: 0;
-  padding: 7px 10px;
+  padding: 7px 9px;
   border-radius: 9px;
   border: 1px solid color-mix(in srgb, var(--border) 88%, transparent);
   background: var(--card);
@@ -1933,6 +1890,13 @@
     border-color 0.14s ease,
     background-color 0.14s ease,
     transform 0.14s ease;
+}
+.dockRowTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
 }
 .dockRow:hover {
   border-color: color-mix(in srgb, var(--primary) 42%, var(--border));
@@ -1951,6 +1915,51 @@
 }
 .dockRow[data-fresh="false"]:hover {
   opacity: 1;
+}
+
+.dockRowRoute {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding-left: 18px;
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+
+/* Pinned Full-Width Footer Toggle Button */
+.laneFootBtn {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  height: 34px;
+  padding: 0 14px;
+  border: none;
+  border-top: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
+  background: color-mix(in srgb, var(--muted) 32%, var(--card));
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  font-weight: 580;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.laneFootBtn:hover {
+  background: color-mix(in srgb, var(--primary) 7%, var(--card));
+  color: var(--primary);
+}
+.laneFootBtn[aria-expanded="true"] {
+  background: var(--sr-accent-soft);
+  color: var(--sr-accent);
+}
+.laneChevron {
+  margin-left: auto;
+  transition: transform 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.laneFootBtn[aria-expanded="true"] .laneChevron {
+  transform: rotate(180deg);
 }
 
 .dockChipTitle {
@@ -2083,12 +2092,6 @@
   color: var(--muted-foreground);
 }
 
-@media (max-width: 1040px) {
-  .lanesGrid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
 @media (max-width: 600px) {
   .spectrumWrap {
     padding: 10px 14px 12px;
@@ -2104,16 +2107,7 @@
     padding: 9px 13px 11px 15px;
   }
   .laneTotalVal {
-    font-size: 17px;
-  }
-  .dockRow {
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 4px 8px;
-  }
-  .dockRowRoute {
-    grid-column: 1 / -1;
-    grid-row: 2;
-    padding-left: 19px;
+    font-size: 18px;
   }
 }
 
