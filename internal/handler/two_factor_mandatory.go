@@ -55,7 +55,8 @@ func isMandatory2FAExemptAPIPath(path string) bool {
 		"/api/user/passkey/register/finish":
 		return true
 	}
-	if strings.HasPrefix(path, "/api/setup/") || strings.HasPrefix(path, "/api/proxy-provider/") {
+	// 手机专属订阅入口由设备 token 鉴权,手机端没有面板登录态,不能被强制 2FA 拦下
+	if strings.HasPrefix(path, "/api/setup/") || strings.HasPrefix(path, "/api/proxy-provider/") || strings.HasPrefix(path, MobileSubscriptionPrefix) {
 		return true
 	}
 	return false

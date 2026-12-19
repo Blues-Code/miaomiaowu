@@ -1475,6 +1475,11 @@ CREATE TABLE IF NOT EXISTS rule_providers (
 		return err
 	}
 
+	// 手机设备表:建表与补列在启动时做一次,订阅热路径上不再执行 DDL。
+	if err := r.migrateMobileDevices(); err != nil {
+		return err
+	}
+
 	return nil
 }
 

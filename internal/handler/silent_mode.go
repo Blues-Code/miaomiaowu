@@ -179,7 +179,8 @@ func (m *SilentModeManager) isAllowedPath(path string) bool {
 	allowedPrefixes := []string{
 		"/api/clash/subscribe",
 		"/api/proxy-provider/",
-		"/t/", // 临时订阅
+		"/t/",                    // 临时订阅
+		MobileSubscriptionPrefix, // 手机专属订阅(设备 token 自带鉴权)
 	}
 
 	for _, prefix := range allowedPrefixes {

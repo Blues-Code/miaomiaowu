@@ -1132,22 +1132,11 @@ func (h *SubscriptionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 	}
-	if hasSubscribeFile {
+	// 普通订阅链接被手机客户端拉取时,按 UA 自动记一条"未验证"的手机记录,只作展示;
+	// 经设备专属链接(/api/mobile/sub/<token>)转发进来的请求已由该入口登记过,这里跳过,避免重复计数。
+	if hasSubscribeFile && !isMobileDeviceRequest(r.Context()) {
 		ua := r.Header.Get("User-Agent")
-		if srM := strings.TrimSpace(r.URL.Query().Get("sr_m")); srM != "" {
-			detectedClient := detectClientTypeFromUA(ua)
-			if detectedClient == "" {
-				detectedClient = clientType
-			}
-			if useV2rayNGXray {
-				detectedClient = "v2rayng"
-			}
-			allowed, _, mobErr := h.repo.TouchMobileDevice(r.Context(), srM, subscribeFile.ID, GetClientIP(r), detectedClient, ua)
-			if mobErr == nil && !allowed {
-				writeError(w, http.StatusForbidden, errors.New("该手机设备凭证已被吊销或无权访问"))
-				return
-			}
-		} else if plat, mClient, mLabel := detectMobileAutoClient(ua); mClient != "" {
+		if plat, mClient, mLabel := detectMobileAutoClient(ua); mClient != "" {
 			h.repo.TouchAutoMobileDevice(r.Context(), subscribeFile.ID, username, plat, mClient, mLabel, GetClientIP(r), ua)
 		}
 	}

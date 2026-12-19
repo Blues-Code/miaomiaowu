@@ -367,6 +367,12 @@ func main() {
 	subRateLimiter := handler.NewSubscriptionRateLimiter(sysCfg.SubRateLimitMax, time.Duration(sysCfg.SubRateLimitWindow)*time.Minute)
 	subRateLimiter.SetSkipLocalIP(sysCfg.SkipLocalIP)
 	go subRateLimiter.StartCleanup(context.Background())
+
+	// 手机专属订阅:公共入口(设备 token 鉴权,与短链共用限流桶)+ 管理员设备管理接口。
+	mux.Handle(handler.MobileSubscriptionPrefix, handler.NewMobileSubscriptionHandler(repo, subscriptionHandler, subRateLimiter.Allow))
+	mobileAdmin := auth.RequireAdmin(tokenStore, userRepo, handler.NewMobileDevicesAdminHandler(repo))
+	mux.Handle(handler.MobileDevicesAdminPrefix, mobileAdmin)
+	mux.Handle(handler.MobileDevicesAdminPrefix+"/", mobileAdmin)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		path := strings.Trim(r.URL.Path, "/")
 		clientIP := handler.GetClientIP(r)

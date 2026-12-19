@@ -2,11 +2,29 @@ package storage
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
 )
+
+// 手机设备(mobile_devices)存储层。
+//
+// 一台手机 = 一条记录 = 一个设备级 token。手机订阅链接形如 /api/mobile/sub/<token>,
+// 链接里不带用户 token,所以"吊销某台手机"只需让这个 token 失效,不影响用户主链接和其他设备
+// (决策见 docs/decisions.md)。
+//
+// 记录有三种来源,行为差异集中在这里,handler 不需要关心:
+//   - 扫码配对(pair):创建时 status=pending、platform 为空,10 分钟内必须被手机首次访问认领,
+//     过期未认领的记录在列表查询时顺手清理;
+//   - 手动登记(manual):创建即 active,平台由管理员选定,适合复制链接手动导入,不设过期;
+//   - UA 自动发现(auto-前缀 id):用户用普通订阅链接拉取时按 UA 记一笔,仅用于展示,
+//     没有 token,不能用来鉴权,"吊销"即删除记录(下次拉取会重新出现)。
 
 const mobileDevicesSchema = `
 CREATE TABLE IF NOT EXISTS mobile_devices (
@@ -27,60 +45,408 @@ CREATE TABLE IF NOT EXISTS mobile_devices (
 CREATE INDEX IF NOT EXISTS idx_mobile_devices_fid ON mobile_devices(fid);
 `
 
-// TouchMobileDevice validates a per-phone sr_m device ID on subscription pull.
-// Returns allowed=false when the device has been revoked or belongs to a different subscription.
-func (r *TrafficRepository) TouchMobileDevice(ctx context.Context, id string, fid int64, ip, client, ua string) (bool, string, error) {
-	if r == nil || r.db == nil {
-		return true, "", nil
-	}
-	id = strings.TrimSpace(id)
-	if id == "" || len(id) > 64 {
-		return true, "", nil
-	}
-	if _, err := r.db.ExecContext(ctx, mobileDevicesSchema); err != nil {
-		return true, "", err
-	}
-	var rowFID int64
-	var label string
-	var revoked int
-	err := r.db.QueryRowContext(ctx, `SELECT fid, label, revoked FROM mobile_devices WHERE id=?`, id).Scan(&rowFID, &label, &revoked)
-	if err == sql.ErrNoRows {
-		return true, "", nil
-	}
-	if err != nil {
-		return true, "", err
-	}
-	if revoked != 0 || (fid > 0 && rowFID != fid) {
-		return false, "", nil
-	}
-	if len(ua) > 180 {
-		ua = ua[:180]
-	}
-	now := time.Now().Unix()
-	_, _ = r.db.ExecContext(ctx,
-		`UPDATE mobile_devices SET last_seen=?, last_ip=?, client=CASE WHEN ?!='' THEN ? ELSE client END, user_agent=?, pull_count=pull_count+1 WHERE id=?`,
-		now, strings.TrimSpace(ip), strings.TrimSpace(client), strings.TrimSpace(client), ua, id,
-	)
-	return true, label, nil
+// mobileDeviceColumns 是在初版表结构之上追加的列。线上库可能已由旧版本建过表,
+// 所以逐列 ALTER 补齐,而不是改 CREATE 语句。
+var mobileDeviceColumns = []struct{ name, def string }{
+	{"token", "TEXT NOT NULL DEFAULT ''"},
+	{"status", "TEXT NOT NULL DEFAULT 'active'"},
+	{"model", "TEXT NOT NULL DEFAULT ''"},
+	{"os_version", "TEXT NOT NULL DEFAULT ''"},
+	{"screen", "TEXT NOT NULL DEFAULT ''"},
+	{"expires_at", "INTEGER NOT NULL DEFAULT 0"},
+	{"enrolled_at", "INTEGER NOT NULL DEFAULT 0"},
 }
 
-// TouchAutoMobileDevice automatically registers/updates a discovered mobile VPN
-// client (e.g. v2rayNG, Shadowrocket, Stash, ClashMetaForAndroid) even when the
-// user pulled the standard subscription URL without an explicit sr_m parameter.
+const (
+	MobileStatusPending = "pending"
+	MobileStatusActive  = "active"
+
+	// MobilePairTTL 扫码配对码的有效期:二维码展示出来到手机扫完,10 分钟足够,
+	// 再长就会让截图外泄的二维码长时间可用。
+	MobilePairTTL = 10 * time.Minute
+
+	mobileAutoIDPrefix = "auto-"
+	mobileUAMaxLen     = 180
+)
+
+var (
+	ErrMobileDeviceNotFound = errors.New("手机设备不存在")
+	ErrMobileDeviceRevoked  = errors.New("该手机订阅已被吊销")
+	ErrMobileDeviceExpired  = errors.New("配对二维码已过期，请在面板重新生成")
+	// ErrMobileDeviceClaimed 表示链接已被另一种平台的手机认领,防止同一个二维码被多台手机复用登记。
+	ErrMobileDeviceClaimed = errors.New("该二维码已被其他手机使用")
+	ErrMobileDeviceInvalid = errors.New("手机设备参数无效")
+)
+
+// MobileDevice 是对外(管理 API、登记页)暴露的设备视图,JSON 字段名与前端 MobileDeviceRecord 对齐。
+type MobileDevice struct {
+	ID         string `json:"id"`
+	FID        int64  `json:"fid"`
+	Owner      string `json:"owner"`
+	Label      string `json:"label"`
+	Platform   string `json:"platform"`
+	ClientHint string `json:"clientHint"`
+	Client     string `json:"client"`
+	UserAgent  string `json:"userAgent"`
+	LastIP     string `json:"lastIp"`
+	CreatedAt  int64  `json:"createdAt"`
+	LastSeen   int64  `json:"lastSeen"`
+	PullCount  int64  `json:"pullCount"`
+	Revoked    bool   `json:"revoked"`
+	Token      string `json:"token,omitempty"`
+	Status     string `json:"status"`
+	Model      string `json:"model"`
+	OSVersion  string `json:"osVersion"`
+	Screen     string `json:"screen"`
+	ExpiresAt  int64  `json:"expiresAt"`
+	EnrolledAt int64  `json:"enrolledAt"`
+	// Verified=false 表示仅凭 UA 自动发现,UA 可伪造,只能作展示参考。
+	Verified bool `json:"verified"`
+}
+
+// MobileDeviceCreate 是创建设备的入参;Pair=true 走扫码配对(待认领、限时),否则为手动登记。
+type MobileDeviceCreate struct {
+	FID        int64
+	Owner      string
+	Label      string
+	Platform   string
+	ClientHint string
+	Pair       bool
+}
+
+// MobileDeviceSighting 是一次"手机出现"的观测数据:登记页上报或客户端拉订阅时采集。
+// Platform 只能是 android/ios,由 handler 按 UA 判定,不信任页面自报。
+type MobileDeviceSighting struct {
+	Platform  string
+	Client    string
+	Model     string
+	OSVersion string
+	Screen    string
+	UserAgent string
+	IP        string
+	// FromPage=true 表示来自浏览器登记页(带机型信息,且要做平台一致性校验);
+	// false 表示 VPN 客户端拉订阅,只刷新活跃信息、不因平台不同而拒绝拉取。
+	FromPage bool
+}
+
+const mobileDeviceSelect = `SELECT id, fid, owner, label, platform, client_hint, client, user_agent, last_ip,
+	created_at, last_seen, pull_count, revoked, token, status, model, os_version, screen, expires_at, enrolled_at
+	FROM mobile_devices`
+
+func (r *TrafficRepository) migrateMobileDevices() error {
+	if _, err := r.db.Exec(mobileDevicesSchema); err != nil {
+		return fmt.Errorf("migrate mobile_devices: %w", err)
+	}
+	existing, err := r.tableColumns("mobile_devices")
+	if err != nil {
+		return err
+	}
+	for _, c := range mobileDeviceColumns {
+		if existing[c.name] {
+			continue
+		}
+		if _, err := r.db.Exec(fmt.Sprintf("ALTER TABLE mobile_devices ADD COLUMN %s %s", c.name, c.def)); err != nil {
+			return fmt.Errorf("add mobile_devices.%s: %w", c.name, err)
+		}
+	}
+	// 部分唯一索引:自动发现的记录 token 为空,不参与唯一约束。
+	if _, err := r.db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_mobile_devices_token ON mobile_devices(token) WHERE token != ''`); err != nil {
+		return fmt.Errorf("index mobile_devices.token: %w", err)
+	}
+	return nil
+}
+
+// tableColumns 返回表的现有列名集合(小写),用于幂等地补列。
+func (r *TrafficRepository) tableColumns(table string) (map[string]bool, error) {
+	rows, err := r.db.Query(fmt.Sprintf("PRAGMA table_info(%s)", table))
+	if err != nil {
+		return nil, fmt.Errorf("%s table info: %w", table, err)
+	}
+	defer rows.Close()
+	cols := map[string]bool{}
+	for rows.Next() {
+		var (
+			cid        int
+			name, typ  string
+			notNull    int
+			defaultVal sql.NullString
+			pk         int
+		)
+		if err := rows.Scan(&cid, &name, &typ, &notNull, &defaultVal, &pk); err != nil {
+			return nil, fmt.Errorf("scan %s table info: %w", table, err)
+		}
+		cols[strings.ToLower(name)] = true
+	}
+	return cols, rows.Err()
+}
+
+func scanMobileDevice(s rowScanner) (MobileDevice, error) {
+	var d MobileDevice
+	var revoked int
+	err := s.Scan(&d.ID, &d.FID, &d.Owner, &d.Label, &d.Platform, &d.ClientHint, &d.Client, &d.UserAgent, &d.LastIP,
+		&d.CreatedAt, &d.LastSeen, &d.PullCount, &revoked, &d.Token, &d.Status, &d.Model, &d.OSVersion, &d.Screen,
+		&d.ExpiresAt, &d.EnrolledAt)
+	d.Revoked = revoked != 0
+	d.Verified = !strings.HasPrefix(d.ID, mobileAutoIDPrefix)
+	return d, err
+}
+
+func randomToken(n int) (string, error) {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
+}
+
+func normalizeMobilePlatform(p string) string {
+	switch strings.ToLower(strings.TrimSpace(p)) {
+	case "ios":
+		return "ios"
+	case "android":
+		return "android"
+	default:
+		return ""
+	}
+}
+
+func truncateRunes(s string, max int) string {
+	s = strings.TrimSpace(s)
+	r := []rune(s)
+	if len(r) > max {
+		return string(r[:max])
+	}
+	return s
+}
+
+// CreateMobileDevice 签发一台新手机的设备 token。
+func (r *TrafficRepository) CreateMobileDevice(ctx context.Context, in MobileDeviceCreate) (MobileDevice, error) {
+	if r == nil || r.db == nil {
+		return MobileDevice{}, errors.New("traffic repository not initialized")
+	}
+	label := truncateRunes(in.Label, 40)
+	platform := normalizeMobilePlatform(in.Platform)
+	if in.FID <= 0 || strings.TrimSpace(in.Owner) == "" {
+		return MobileDevice{}, ErrMobileDeviceInvalid
+	}
+	// 手动登记没有手机来上报机型,名称和平台必须由管理员给出;扫码配对两者都可以留空,认领时补全。
+	if !in.Pair && (label == "" || platform == "") {
+		return MobileDevice{}, ErrMobileDeviceInvalid
+	}
+	idRaw := make([]byte, 8)
+	if _, err := rand.Read(idRaw); err != nil {
+		return MobileDevice{}, err
+	}
+	token, err := randomToken(24)
+	if err != nil {
+		return MobileDevice{}, err
+	}
+	now := time.Now().Unix()
+	status, expires := MobileStatusActive, int64(0)
+	if in.Pair {
+		status, expires = MobileStatusPending, now+int64(MobilePairTTL/time.Second)
+	}
+	hint := truncateRunes(in.ClientHint, 32)
+	if hint == "" {
+		hint = "auto"
+	}
+	id := "m-" + hex.EncodeToString(idRaw)
+	_, err = r.db.ExecContext(ctx, `INSERT INTO mobile_devices
+		(id, fid, owner, label, platform, client_hint, client, created_at, token, status, expires_at)
+		VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?)`,
+		id, in.FID, strings.TrimSpace(in.Owner), label, platform, hint, now, token, status, expires)
+	if err != nil {
+		return MobileDevice{}, fmt.Errorf("create mobile device: %w", err)
+	}
+	return r.GetMobileDevice(ctx, id)
+}
+
+// GetMobileDevice 按 id 读取设备。
+func (r *TrafficRepository) GetMobileDevice(ctx context.Context, id string) (MobileDevice, error) {
+	d, err := scanMobileDevice(r.db.QueryRowContext(ctx, mobileDeviceSelect+` WHERE id = ?`, strings.TrimSpace(id)))
+	if errors.Is(err, sql.ErrNoRows) {
+		return MobileDevice{}, ErrMobileDeviceNotFound
+	}
+	return d, err
+}
+
+// ListMobileDevices 列出设备(fid<=0 表示全部),按最近活跃倒序。顺带清理过期未认领的配对记录,
+// 避免面板里堆满没人扫的二维码。
+func (r *TrafficRepository) ListMobileDevices(ctx context.Context, fid int64) ([]MobileDevice, error) {
+	if r == nil || r.db == nil {
+		return nil, errors.New("traffic repository not initialized")
+	}
+	now := time.Now().Unix()
+	if _, err := r.db.ExecContext(ctx, `DELETE FROM mobile_devices WHERE status = ? AND expires_at > 0 AND expires_at < ?`,
+		MobileStatusPending, now); err != nil {
+		return nil, fmt.Errorf("purge expired mobile pairs: %w", err)
+	}
+	query, args := mobileDeviceSelect+` WHERE revoked = 0`, []any{}
+	if fid > 0 {
+		query += ` AND fid = ?`
+		args = append(args, fid)
+	}
+	query += ` ORDER BY last_seen DESC, created_at DESC`
+	rows, err := r.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list mobile devices: %w", err)
+	}
+	defer rows.Close()
+	out := []MobileDevice{}
+	for rows.Next() {
+		d, err := scanMobileDevice(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// RenameMobileDevice 修改设备显示名。
+func (r *TrafficRepository) RenameMobileDevice(ctx context.Context, id, label string) error {
+	label = truncateRunes(label, 40)
+	if label == "" {
+		return ErrMobileDeviceInvalid
+	}
+	res, err := r.db.ExecContext(ctx, `UPDATE mobile_devices SET label = ? WHERE id = ? AND revoked = 0`, label, strings.TrimSpace(id))
+	if err != nil {
+		return fmt.Errorf("rename mobile device: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrMobileDeviceNotFound
+	}
+	return nil
+}
+
+// RevokeMobileDevice 吊销设备。带 token 的设备标记 revoked 并保留记录,使其链接此后返回 403
+// (而不是 404 计入暴力探测);自动发现的记录没有凭证可吊销,直接删除。
+func (r *TrafficRepository) RevokeMobileDevice(ctx context.Context, id string) error {
+	id = strings.TrimSpace(id)
+	stmt := `UPDATE mobile_devices SET revoked = 1 WHERE id = ? AND revoked = 0`
+	if strings.HasPrefix(id, mobileAutoIDPrefix) {
+		stmt = `DELETE FROM mobile_devices WHERE id = ?`
+	}
+	res, err := r.db.ExecContext(ctx, stmt, id)
+	if err != nil {
+		return fmt.Errorf("revoke mobile device: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrMobileDeviceNotFound
+	}
+	return nil
+}
+
+// GetMobileDeviceByToken 按设备 token 查找并校验可用性(存在、未吊销、未过期)。
+func (r *TrafficRepository) GetMobileDeviceByToken(ctx context.Context, token string) (MobileDevice, error) {
+	token = strings.TrimSpace(token)
+	if token == "" || len(token) > 64 {
+		return MobileDevice{}, ErrMobileDeviceNotFound
+	}
+	d, err := scanMobileDevice(r.db.QueryRowContext(ctx, mobileDeviceSelect+` WHERE token = ?`, token))
+	if errors.Is(err, sql.ErrNoRows) {
+		return MobileDevice{}, ErrMobileDeviceNotFound
+	}
+	if err != nil {
+		return MobileDevice{}, err
+	}
+	switch {
+	case d.Revoked:
+		return d, ErrMobileDeviceRevoked
+	case d.Status == MobileStatusPending && d.ExpiresAt > 0 && time.Now().Unix() > d.ExpiresAt:
+		return d, ErrMobileDeviceExpired
+	}
+	return d, nil
+}
+
+// RecordMobileSighting 记录手机的一次出现,必要时完成认领(pending → active)。
+//
+// 认领规则:
+//   - pending 设备第一次被有明确平台的手机访问即认领,平台从此固定;
+//   - 已认领设备再从登记页上报时,平台必须一致,否则视为二维码被另一台手机复用,返回 ErrMobileDeviceClaimed;
+//   - 客户端拉订阅不做平台校验(部分客户端 UA 不含平台),只刷新活跃信息。
+//
+// 并发:认领用带条件的 UPDATE,两台手机同时扫同一个码时只有一台能命中 pending 条件。
+func (r *TrafficRepository) RecordMobileSighting(ctx context.Context, token string, s MobileDeviceSighting) (MobileDevice, error) {
+	d, err := r.GetMobileDeviceByToken(ctx, token)
+	if err != nil {
+		return d, err
+	}
+	platform := normalizeMobilePlatform(s.Platform)
+	if s.FromPage && d.Platform != "" && platform != "" && d.Platform != platform {
+		return d, ErrMobileDeviceClaimed
+	}
+	now := time.Now().Unix()
+	model := truncateRunes(s.Model, 64)
+	osVersion := truncateRunes(s.OSVersion, 32)
+	label := d.Label
+	if label == "" {
+		label = defaultMobileLabel(platform, model, osVersion, s.Client)
+	}
+	res, err := r.db.ExecContext(ctx, `UPDATE mobile_devices SET
+			status = ?, expires_at = 0,
+			enrolled_at = CASE WHEN enrolled_at = 0 THEN ? ELSE enrolled_at END,
+			platform = CASE WHEN platform = '' THEN ? ELSE platform END,
+			label = CASE WHEN label = '' THEN ? ELSE label END,
+			model = CASE WHEN ? != '' THEN ? ELSE model END,
+			os_version = CASE WHEN ? != '' THEN ? ELSE os_version END,
+			screen = CASE WHEN ? != '' THEN ? ELSE screen END,
+			client = CASE WHEN ? != '' THEN ? ELSE client END,
+			user_agent = ?, last_ip = ?, last_seen = ?,
+			pull_count = pull_count + ?
+		WHERE id = ? AND revoked = 0 AND (status = ? OR platform = '' OR platform = ? OR ? = 0)`,
+		MobileStatusActive, now, platform, label,
+		model, model, osVersion, osVersion,
+		truncateRunes(s.Screen, 32), truncateRunes(s.Screen, 32),
+		truncateRunes(s.Client, 32), truncateRunes(s.Client, 32),
+		truncateRunes(s.UserAgent, mobileUAMaxLen), strings.TrimSpace(s.IP), now,
+		boolToInt(!s.FromPage),
+		d.ID, MobileStatusPending, platform, boolToInt(s.FromPage))
+	if err != nil {
+		return d, fmt.Errorf("record mobile sighting: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		// 条件没命中:并发下另一台不同平台的手机先完成了认领。
+		return d, ErrMobileDeviceClaimed
+	}
+	return r.GetMobileDevice(ctx, d.ID)
+}
+
+// defaultMobileLabel 在没有人工命名时按采集到的信息拼一个可读名称,例如 "Android · 23127PN0CC"。
+func defaultMobileLabel(platform, model, osVersion, client string) string {
+	prefix := map[string]string{"android": "Android", "ios": "iPhone"}[platform]
+	if prefix == "" {
+		prefix = "手机"
+	}
+	for _, detail := range []string{model, osVersionLabel(platform, osVersion), client} {
+		if detail != "" {
+			return prefix + " · " + detail
+		}
+	}
+	return prefix
+}
+
+func osVersionLabel(platform, v string) string {
+	if v == "" {
+		return ""
+	}
+	if platform == "ios" {
+		return "iOS " + v
+	}
+	return "Android " + v
+}
+
+// TouchAutoMobileDevice 在用户用普通订阅链接拉取时,按 UA 自动登记/刷新一条"未验证"的手机记录。
+// 同一订阅下同平台同客户端合并为一条(UA 无法区分两台同款手机),已被删除的记录下次拉取会重新出现。
 func (r *TrafficRepository) TouchAutoMobileDevice(ctx context.Context, fid int64, owner, platform, client, defaultLabel, ip, ua string) {
 	if r == nil || r.db == nil || fid <= 0 || client == "" {
-		return
-	}
-	if _, err := r.db.ExecContext(ctx, mobileDevicesSchema); err != nil {
 		return
 	}
 	if platform != "ios" {
 		platform = "android"
 	}
-	autoID := "auto-" + strings.TrimSpace(strconv.FormatInt(fid, 10)) + "-" + platform + "-" + strings.ToLower(strings.TrimSpace(client))
-	if len(ua) > 180 {
-		ua = ua[:180]
-	}
+	autoID := mobileAutoIDPrefix + strconv.FormatInt(fid, 10) + "-" + platform + "-" + strings.ToLower(strings.TrimSpace(client))
+	ua = truncateRunes(ua, mobileUAMaxLen)
 	now := time.Now().Unix()
 	res, err := r.db.ExecContext(ctx,
 		`UPDATE mobile_devices SET last_seen=?, last_ip=?, user_agent=?, pull_count=pull_count+1 WHERE id=? AND revoked=0`,
@@ -92,8 +458,8 @@ func (r *TrafficRepository) TouchAutoMobileDevice(ctx context.Context, fid int64
 		}
 	}
 	_, _ = r.db.ExecContext(ctx,
-		`INSERT OR IGNORE INTO mobile_devices(id, fid, owner, label, platform, client_hint, client, user_agent, last_ip, created_at, last_seen, pull_count, revoked)
-		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0)`,
-		autoID, fid, strings.TrimSpace(owner), strings.TrimSpace(defaultLabel), platform, client, client, ua, strings.TrimSpace(ip), now, now,
+		`INSERT OR IGNORE INTO mobile_devices(id, fid, owner, label, platform, client_hint, client, user_agent, last_ip, created_at, last_seen, pull_count, revoked, status)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?)`,
+		autoID, fid, strings.TrimSpace(owner), strings.TrimSpace(defaultLabel), platform, client, client, ua, strings.TrimSpace(ip), now, now, MobileStatusActive,
 	)
 }
