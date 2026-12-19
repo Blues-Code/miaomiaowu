@@ -165,7 +165,7 @@ export function MobileDevicesPanel({
         api.get<{ subscriptions?: SubMetaEntry[]; user_short_code?: string }>(
           "/api/subscriptions",
         ),
-        api.get<{ token?: string }>("/api/user/token").catch(() => ({ data: {} })),
+        api.get<{ token?: string }>("/api/user/token").catch(() => ({ data: {} as { token?: string } })),
       ]);
       return {
         subs: sRes.data?.subscriptions ?? [],

@@ -40,6 +40,7 @@ import {
   Wallet,
   Wand2,
   X,
+  Zap,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
