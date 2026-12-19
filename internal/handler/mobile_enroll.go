@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -168,8 +169,43 @@ func (h *MobileSubscriptionHandler) serve(w http.ResponseWriter, r *http.Request
 	u := *r.URL
 	u.RawQuery = q.Encode()
 	inner.URL = &u
-	h.subscription.ServeHTTP(w, inner)
+	pingURL := buildMobilePingURL(r, token)
+	if pingURL == "" {
+		h.subscription.ServeHTTP(w, inner)
+		return
+	}
+	rec := &mobileSubBuffer{header: make(http.Header)}
+	h.subscription.ServeHTTP(rec, inner)
+	status := rec.status
+	if status == 0 {
+		status = http.StatusOK
+	}
+	body := rec.buf.Bytes()
+	if status == http.StatusOK && len(body) > 0 {
+		body = bytes.ReplaceAll(body, []byte("https://www.gstatic.com/generate_204"), []byte(pingURL))
+		body = bytes.ReplaceAll(body, []byte("http://www.gstatic.com/generate_204"), []byte(pingURL))
+	}
+	for k, vals := range rec.header {
+		if strings.EqualFold(k, "Content-Length") {
+			continue
+		}
+		for _, v := range vals {
+			w.Header().Add(k, v)
+		}
+	}
+	w.WriteHeader(status)
+	_, _ = w.Write(body)
 }
+
+type mobileSubBuffer struct {
+	header http.Header
+	status int
+	buf    bytes.Buffer
+}
+
+func (b *mobileSubBuffer) Header() http.Header         { return b.header }
+func (b *mobileSubBuffer) WriteHeader(code int)        { b.status = code }
+func (b *mobileSubBuffer) Write(p []byte) (int, error) { return b.buf.Write(p) }
 
 // mobileReportBody 是登记页脚本上报的原始数据,字段与页面 collect() 一一对应。
 // 全部来自浏览器,不可信:字符串截断、数值按合理区间裁剪后才入库(见 toDetails)。

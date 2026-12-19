@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"miaomiaowu/internal/auth"
 	"miaomiaowu/internal/logger"
@@ -123,6 +124,12 @@ func (h *MobileDevicesHandler) list(w http.ResponseWriter, r *http.Request, _ st
 		writeMobileError(w, err)
 		return
 	}
+	now := time.Now().Unix()
+	for i := range devices {
+		lastPing, online := MobilePingStatus(devices[i].ID, now)
+		devices[i].LastVpnPing = lastPing
+		devices[i].VpnOnline = online
+	}
 	respondJSON(w, http.StatusOK, map[string]any{"devices": devices})
 }
 
@@ -212,5 +219,6 @@ func (h *MobileDevicesHandler) revoke(w http.ResponseWriter, r *http.Request, id
 		writeMobileError(w, err)
 		return
 	}
+	InvalidateMobilePing(id)
 	w.WriteHeader(http.StatusNoContent)
 }

@@ -114,6 +114,9 @@ type MobileDevice struct {
 	// LastIPVia 说明 LastIP 的来源类别(devicedb.IPVia*):local-proxy 表示经本机节点,
 	// 看到的是容器地址而不是手机真实 IP。读取时按 LastIP 现算,不落库。
 	LastIPVia string `json:"lastIpVia,omitempty"`
+	// LastVpnPing / VpnOnline 由服务端内存 204 心跳实时填充，不落库。
+	LastVpnPing int64 `json:"lastVpnPing,omitempty"`
+	VpnOnline   bool  `json:"vpnOnline"`
 }
 
 // MobileDeviceDetails 是浏览器登记页能拿到的全部扩展信息(无需任何授权弹窗)。

@@ -54,6 +54,9 @@ export interface MobileDeviceRecord {
   details?: MobileDeviceDetails;
   /** lastIp 的来源类别:local-proxy = 经本机节点(VPN 已连接时看到的是容器地址) */
   lastIpVia?: "local-proxy" | "public";
+  /** 手机 VPN 实时 204 心跳时间（秒）与在线状态（3 分钟内有测速心跳即在线） */
+  lastVpnPing?: number;
+  vpnOnline?: boolean;
 }
 
 /** 字段全部可选:不同浏览器开放的能力不同,展示时有什么显示什么 */
@@ -234,7 +237,7 @@ export function useMobileDevices(
     refetchInterval: (q) =>
       forcePoll || (q.state.data ?? []).some((d) => d.status === "pending")
         ? PENDING_POLL_MS
-        : false,
+        : 30_000,
   });
 }
 
@@ -410,8 +413,13 @@ export function MobileDeviceCard({
   const actions = useMobileDeviceActions(scope);
   const [editing, setEditing] = useState(false);
   const [aliasDraft, setAliasDraft] = useState("");
+  const isVpnOnline = Boolean(d.vpnOnline);
   const isRecent = d.lastSeen > 0 && nowSec - d.lastSeen < 86400;
   const missingModel = needsModelReport(d);
+  const pingAgoSec =
+    d.lastVpnPing && d.lastVpnPing > 0
+      ? Math.max(0, Math.floor(nowSec - d.lastVpnPing))
+      : null;
 
   const copyLink = async () => {
     if (!d.token) return;
@@ -463,12 +471,19 @@ export function MobileDeviceCard({
               className={`size-2 shrink-0 rounded-full ${
                 d.status === "pending"
                   ? "bg-amber-400"
-                  : isRecent
-                    ? "bg-emerald-500"
-                    : "bg-muted-foreground/40"
+                  : isVpnOnline
+                    ? "bg-emerald-500 ring-2 ring-emerald-500/30"
+                    : isRecent
+                      ? "bg-sky-500"
+                      : "bg-muted-foreground/40"
               }`}
             />
             <span className="truncate">{d.label || "待扫码设备"}</span>
+            {isVpnOnline && (
+              <span className="shrink-0 rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                VPN 在线
+              </span>
+            )}
             {!d.verified && (
               <span
                 className="shrink-0 rounded bg-muted px-1 py-0.5 text-[10px] font-medium text-muted-foreground"
@@ -542,9 +557,20 @@ export function MobileDeviceCard({
 
       <span className="text-[11px] text-muted-foreground">
         {!hideSubLabel && <>{subLabel} · </>}
-        最近拉取 {fmtTime(d.lastSeen)} · 共 {d.pullCount} 次
+        {isVpnOnline
+          ? `VPN 心跳 ${pingAgoSec !== null && pingAgoSec < 60 ? `${pingAgoSec}s 前` : "刚刚"}`
+          : d.lastVpnPing
+            ? `上次 VPN ${fmtTime(d.lastVpnPing)}`
+            : `最近拉取 ${fmtTime(d.lastSeen)}`}
+        {" · 共 "}
+        {d.pullCount} 次
         {d.lastIp ? ` · ${describeMobileIP(d)}` : ""}
       </span>
+      {d.status === "active" && !d.lastVpnPing && d.token && (
+        <span className="text-[10.5px] text-muted-foreground/80">
+          在手机客户端点一次「更新订阅」即可启用实时 VPN 在线检测
+        </span>
+      )}
 
       {d.status === "active" && mobileDetailRows(d).length > 0 && (
         <button

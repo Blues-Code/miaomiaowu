@@ -430,11 +430,20 @@ export function FleetSummary({ live }: { live: Status }) {
     }
 
     // 3. Mobile devices (Android / iOS)
-    const sortedMobiles = [...mobileList].sort(
-      (a, b) => (b.lastSeen || b.enrolledAt || 0) - (a.lastSeen || a.enrolledAt || 0),
-    );
+    const sortedMobiles = [...mobileList].sort((a, b) => {
+      if (Boolean(a.vpnOnline) !== Boolean(b.vpnOnline)) {
+        return a.vpnOnline ? -1 : 1;
+      }
+      return (
+        (b.lastVpnPing || b.lastSeen || b.enrolledAt || 0) -
+        (a.lastVpnPing || a.lastSeen || a.enrolledAt || 0)
+      );
+    });
     for (const m of sortedMobiles) {
-      const recent = m.status === "active" && m.lastSeen > 0 && nowSec - m.lastSeen < 86400;
+      const vpnOn = Boolean(m.vpnOnline);
+      const recent =
+        vpnOn ||
+        (m.status === "active" && m.lastSeen > 0 && nowSec - m.lastSeen < 86400);
       list.push({
         kind: "mobile",
         online: recent,
@@ -1066,13 +1075,21 @@ export function FleetSummary({ live }: { live: Status }) {
                               </strong>
                               <span
                                 className={s.stackDevVer}
-                                data-state={online ? "latest" : "legacy"}
+                                data-state={
+                                  m.vpnOnline
+                                    ? "latest"
+                                    : online
+                                      ? "latest"
+                                      : "legacy"
+                                }
                               >
                                 {m.status === "pending"
                                   ? "待扫码"
-                                  : online
-                                    ? "24h 活跃"
-                                    : "手机"}
+                                  : m.vpnOnline
+                                    ? "VPN 在线"
+                                    : online
+                                      ? "24h 活跃"
+                                      : "手机"}
                               </span>
                               <span className={s.stackDevMeta}>
                                 共 {m.pullCount} 次
@@ -1118,14 +1135,22 @@ export function FleetSummary({ live }: { live: Status }) {
                               <span className={s.devRelayPill}>
                                 <i
                                   style={{
-                                    background: online
+                                    background: m.vpnOnline
                                       ? "#10b981"
-                                      : m.status === "pending"
-                                        ? "#f59e0b"
-                                        : "#94a3b8",
+                                      : online
+                                        ? "#0ea5e9"
+                                        : m.status === "pending"
+                                          ? "#f59e0b"
+                                          : "#94a3b8",
                                   }}
                                 />
-                                <span>最近拉取 {fmtMonthHm(m.lastSeen)}</span>
+                                <span>
+                                  {m.vpnOnline
+                                    ? "VPN 实时连接中"
+                                    : m.lastVpnPing
+                                      ? `上次 VPN ${fmtMonthHm(m.lastVpnPing)}`
+                                      : `最近拉取 ${fmtMonthHm(m.lastSeen)}`}
+                                </span>
                               </span>
                               <span
                                 style={{
@@ -1428,17 +1453,23 @@ export function FleetSummary({ live }: { live: Status }) {
                               <span className={s.devRelayPill}>
                                 <i
                                   style={{
-                                    background: online
+                                    background: m.vpnOnline
                                       ? "#10b981"
-                                      : m.status === "pending"
-                                        ? "#f59e0b"
-                                        : "#94a3b8",
+                                      : online
+                                        ? "#0ea5e9"
+                                        : m.status === "pending"
+                                          ? "#f59e0b"
+                                          : "#94a3b8",
                                   }}
                                 />
                                 <span>
                                   {m.status === "pending"
                                     ? "待扫码"
-                                    : `最近 ${fmtMonthHm(m.lastSeen)}`}
+                                    : m.vpnOnline
+                                      ? "VPN 在线"
+                                      : m.lastVpnPing
+                                        ? `上次 ${fmtMonthHm(m.lastVpnPing)}`
+                                        : `最近 ${fmtMonthHm(m.lastSeen)}`}
                                 </span>
                               </span>
                             </td>
@@ -1455,9 +1486,9 @@ export function FleetSummary({ live }: { live: Status }) {
                             <td>
                               <span
                                 className={s.stackDevVer}
-                                data-state={online ? "latest" : "legacy"}
+                                data-state={m.vpnOnline || online ? "latest" : "legacy"}
                               >
-                                手机
+                                {m.vpnOnline ? "VPN 在线" : "手机"}
                               </span>
                             </td>
                             <td>

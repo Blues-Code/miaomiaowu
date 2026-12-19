@@ -368,8 +368,9 @@ func main() {
 	subRateLimiter.SetSkipLocalIP(sysCfg.SkipLocalIP)
 	go subRateLimiter.StartCleanup(context.Background())
 
-	// 手机专属订阅:公共入口(设备 token 鉴权,与短链共用限流桶)+ 管理员设备管理接口。
+	// 手机专属订阅:公共入口(设备 token 鉴权,与短链共用限流桶)+ 轻量 204 VPN 在线心跳 + 管理员设备管理接口。
 	mux.Handle(handler.MobileSubscriptionPrefix, handler.NewMobileSubscriptionHandler(repo, subscriptionHandler, subRateLimiter.Allow))
+	mux.Handle(handler.MobilePingPrefix, handler.NewMobilePingHandler(repo))
 	mobileAdmin := auth.RequireAdmin(tokenStore, userRepo, handler.NewMobileDevicesAdminHandler(repo))
 	mux.Handle(handler.MobileDevicesAdminPrefix, mobileAdmin)
 	mux.Handle(handler.MobileDevicesAdminPrefix+"/", mobileAdmin)
