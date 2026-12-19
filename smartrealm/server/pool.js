@@ -23,7 +23,7 @@ function main(config) {
     out.proxies.push(hop,end);
   });
   if(!paths.length)return out;
-  out['proxy-groups']=[{name:'SmartRealm',type:'url-test',tolerance:0,'interrupt-existing-connections':false,
+  out['proxy-groups']=[{name:'SmartRealm',type:'url-test',tolerance:200,'interrupt-existing-connections':false,
     proxies:paths,url:'https://www.gstatic.com/generate_204','expected-status':'204',timeout:5000,interval:60,lazy:false}];
   // Keep receipt checks separate from the 60 s end-to-end selector.
   var tag=exits[0].name.split('-').pop().toLowerCase();
@@ -64,6 +64,6 @@ function main(config) {
     },
     'skip-domain':['Mijia Cloud','+.push.apple.com']
   };
-  out.rules=['DOMAIN-SUFFIX,ipip.net,DIRECT','MATCH,SmartRealm'];
+  out.rules=['MATCH,SmartRealm'];
   return out;
 }
