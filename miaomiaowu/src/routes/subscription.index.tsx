@@ -824,32 +824,34 @@ function SubscriptionPage() {
                   : qrScheme === 'clash'
                     ? `clash://install-config?url=${encodedUrl}&name=${remark}`
                     : qrScheme === 'v2rayng'
-                      ? `v2rayng://install-sub?url=${encodedUrl}&name=${remark}`
+                      ? `v2rayng://install-sub?url=${encodedUrl}#${remark}`
                       : qrScheme === 'surge'
                         ? `surge:///install-config?url=${encodedUrl}`
                         : qrScheme === 'loon'
                           ? `loon://import?sub=${encodedUrl}&name=${remark}`
                           : targetUrl
               const schemeOpts = [
-                { id: 'v2rayn', label: 'v2rayN' },
-                { id: 'v2rayng', label: 'v2rayNG' },
-                { id: 'clash', label: 'Clash/Stash' },
-                { id: 'shadowrocket', label: '小火箭' },
-                { id: 'surge', label: 'Surge' },
-                { id: 'loon', label: 'Loon' },
-                { id: 'raw', label: '纯链接' },
+                { id: 'v2rayn', label: 'v2rayN', title: 'v2rayN（桌面端 · Mihomo 内核）', icon: clashIcon },
+                { id: 'v2rayng', label: 'v2rayNG', title: 'v2rayNG（Android · 订阅分组导入）', icon: v2rayIcon },
+                { id: 'clash', label: 'Clash/Stash', title: 'Clash Meta / FlClash / Stash', icon: clashIcon },
+                { id: 'shadowrocket', label: '小火箭', title: 'Shadowrocket（iOS）', icon: shadowrocketIcon },
+                { id: 'surge', label: 'Surge', title: 'Surge（iOS / Mac）', icon: surgeIcon },
+                { id: 'loon', label: 'Loon', title: 'Loon（iOS）', icon: loonIcon },
+                { id: 'raw', label: '纯链接', title: qrModal.clientName, icon: qrModal.clientIcon },
               ] as const
+              const activeOpt =
+                schemeOpts.find((o) => o.id === qrScheme) ?? schemeOpts[0]
               const schemeTip =
                 qrScheme === 'v2rayn'
-                  ? 'v2rayN 无系统深链协议：直接复制下方链接 → v2rayN「订阅分组」添加并选择 Mihomo 内核即可完整保留两跳固定出口。'
+                  ? 'v2rayN 无扫码/深链导入：点下方「复制链接」→ v2rayN「订阅分组设置」粘贴，内核选 Mihomo 即可完整保留固定出口。'
                   : qrScheme === 'v2rayng'
-                    ? '已自动切换为 V2Ray 订阅格式（?t=v2ray）并使用 v2rayng://install-sub 深链：请用手机浏览器/系统相机扫码拉起，或直接复制链接到 v2rayNG「订阅分组」粘贴（注意：v2rayNG 单跳节点不含 SmartRealm 固定落地，Android 如需固定出口推荐用 FlClash / Clash Meta 扫「Clash/Stash」）。'
+                    ? '注意：v2rayNG 主界面「+ → 扫描二维码」只支持单个节点码，扫订阅码会直接报错！正确导入方式：① 手机浏览器打开本页点「本机拉起」，或 ② 点「复制链接」→ v2rayNG 左上角 ≡ → 订阅分组设置 → + 粘贴。Android 如需完整两跳固定出口推荐 FlClash / Clash Meta 扫「Clash/Stash」。'
                     : null
               return (
                 <div className={s.qrCard}>
                   <div className={s.qrHeaderBadge}>
-                    <img src={qrModal.clientIcon} alt={qrModal.clientName} />
-                    <span>{qrModal.clientName}</span>
+                    <img src={activeOpt.icon} alt={activeOpt.title} />
+                    <span>{activeOpt.title}</span>
                   </div>
                   <div className='flex flex-wrap justify-center gap-1'>
                     {schemeOpts.map((opt) => (
