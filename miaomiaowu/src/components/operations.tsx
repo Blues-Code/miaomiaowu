@@ -58,6 +58,7 @@ import { RouteControls, type Device } from "./route-controls";
 import { NotifyPanel, type NotifyState } from "./notify-panel";
 import { LiveConnectionsDrawer } from "./live-connections-drawer";
 import { MobileDevicesPanel } from "./mobile-devices-panel";
+import { ComputerHardwarePanel } from "./computer-hardware";
 import s from "./operations.module.css";
 
 type EventRow = {
@@ -3866,6 +3867,11 @@ function DeviceFleetBar({
             </div>
           </div>
 
+          {/* 硬件详情放在拓扑链上方整行展示:链路是横向分段布局,塞进第一段会挤坏 */}
+          <ComputerHardwarePanel
+            hw={active.access?.hw}
+            agentVersion={active.access?.agentVersion || active.agentVersion}
+          />
           <div className={s.topoChain}>
             {/* Hop 1: Device Ingress */}
             <div className={s.topoHop} data-hop="device">
