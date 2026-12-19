@@ -1110,7 +1110,48 @@ export function FleetSummary({ live }: { live: Status }) {
                             </div>
 
                             <div className={s.devCardMid}>
-                              <code className={s.stackDevId}>{desc}</code>
+                              {m.status === "pending" ? (
+                                <code className={s.stackDevId}>等待扫码登记</code>
+                              ) : (
+                                <>
+                                  {(m.details?.product || m.model) &&
+                                    !label.includes(
+                                      m.details?.product || m.model,
+                                    ) && (
+                                      <code
+                                        className={s.stackDevId}
+                                        title={desc}
+                                      >
+                                        {m.details?.product || m.model}
+                                      </code>
+                                    )}
+                                  {(m.platform || m.osVersion) && (
+                                    <code
+                                      className={s.stackDevId}
+                                      title={desc}
+                                    >
+                                      {[
+                                        m.platform === "ios"
+                                          ? "iOS"
+                                          : m.platform === "android"
+                                            ? "Android"
+                                            : "",
+                                        m.osVersion,
+                                      ]
+                                        .filter(Boolean)
+                                        .join(" ")}
+                                    </code>
+                                  )}
+                                  {m.client && (
+                                    <code
+                                      className={s.stackDevId}
+                                      title={desc}
+                                    >
+                                      {m.client}
+                                    </code>
+                                  )}
+                                </>
+                              )}
                               {m.owner && (
                                 <span className={s.stackDevUser}>
                                   <User size={10.5} />
@@ -1157,10 +1198,15 @@ export function FleetSummary({ live }: { live: Status }) {
                                   display: "inline-flex",
                                   alignItems: "center",
                                   gap: 6,
+                                  minWidth: 0,
+                                  maxWidth: "100%",
                                 }}
                               >
                                 {ipText && (
-                                  <span className={s.stackDevGeo}>
+                                  <span
+                                    className={s.stackDevGeo}
+                                    title={ipText}
+                                  >
                                     <Globe size={11} />
                                     <span>{ipText}</span>
                                   </span>
@@ -1426,7 +1472,29 @@ export function FleetSummary({ live }: { live: Status }) {
                                 <strong className={s.stackDevName}>
                                   {label}
                                 </strong>
-                                <code className={s.stackDevId}>{desc}</code>
+                                <code
+                                  className={s.stackDevId}
+                                  title={desc}
+                                  style={{ maxWidth: 240 }}
+                                >
+                                  {m.status === "pending"
+                                    ? "等待扫码登记"
+                                    : [
+                                        [
+                                          m.platform === "ios"
+                                            ? "iOS"
+                                            : m.platform === "android"
+                                              ? "Android"
+                                              : "",
+                                          m.osVersion,
+                                        ]
+                                          .filter(Boolean)
+                                          .join(" "),
+                                        m.client,
+                                      ]
+                                        .filter(Boolean)
+                                        .join(" · ") || desc}
+                                </code>
                                 {missingModel && (
                                   <button
                                     type="button"
