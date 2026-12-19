@@ -284,6 +284,25 @@ func TestMobileReportRecordsPhoneInfo(t *testing.T) {
 	if got := f.device(t, ios.ID); got.Platform != "ios" || got.OSVersion != "17.5" || got.Label != "iPhone · iOS 17.5" {
 		t.Fatalf("iPhone 信息不对: %+v", got)
 	}
+	// 客户端先拉取(名称只能取客户端名),登记页随后报上机型:自动名称应升级为机型
+	late := f.create(t, `{"fid":`+itoa(f.fid)+`,"mode":"pair"}`)
+	f.get(late.Token, "", uaV2rayNG)
+	if got := f.device(t, late.ID).Label; got != "Android · v2rayng" {
+		t.Fatalf("客户端认领后的自动名称不对: %q", got)
+	}
+	f.report(late.Token, uaAndroidChrome, `{"model":"Redmi K70"}`)
+	if got := f.device(t, late.ID).Label; got != "Android · Redmi K70" {
+		t.Fatalf("上报机型后自动名称应升级: %q", got)
+	}
+
+	// 手动改过的名称不能被覆盖
+	if rec := f.adminDo(http.MethodPatch, MobileDevicesAdminPrefix+"/"+late.ID, `{"label":"老婆的手机"}`); rec.Code != http.StatusNoContent {
+		t.Fatalf("改名失败: %d", rec.Code)
+	}
+	f.report(late.Token, uaAndroidChrome, `{"model":"Redmi K80"}`)
+	if got := f.device(t, late.ID); got.Label != "老婆的手机" || got.Model != "Redmi K80" {
+		t.Fatalf("手动名称应保留、机型照常更新: %+v", got)
+	}
 }
 
 // AC5:吊销后该手机链接 403,用户主链接不受影响。

@@ -379,15 +379,19 @@ func (r *TrafficRepository) RecordMobileSighting(ctx context.Context, token stri
 	now := time.Now().Unix()
 	model := truncateRunes(s.Model, 64)
 	osVersion := truncateRunes(s.OSVersion, 32)
+	// 名称仍是自动生成的(没人手动改过)时,随信息变完整一起升级:
+	// 例如客户端先拉取得到 "Android · v2rayng",随后登记页报上机型,应变成 "Android · Redmi K70"。
+	client := truncateRunes(s.Client, 32)
 	label := d.Label
-	if label == "" {
-		label = defaultMobileLabel(platform, model, osVersion, s.Client)
+	if label == "" || label == defaultMobileLabel(d.Platform, d.Model, d.OSVersion, d.Client) {
+		label = defaultMobileLabel(firstNonEmpty(d.Platform, platform), firstNonEmpty(model, d.Model),
+			firstNonEmpty(osVersion, d.OSVersion), firstNonEmpty(client, d.Client))
 	}
 	res, err := r.db.ExecContext(ctx, `UPDATE mobile_devices SET
 			status = ?, expires_at = 0,
 			enrolled_at = CASE WHEN enrolled_at = 0 THEN ? ELSE enrolled_at END,
 			platform = CASE WHEN platform = '' THEN ? ELSE platform END,
-			label = CASE WHEN label = '' THEN ? ELSE label END,
+			label = ?,
 			model = CASE WHEN ? != '' THEN ? ELSE model END,
 			os_version = CASE WHEN ? != '' THEN ? ELSE os_version END,
 			screen = CASE WHEN ? != '' THEN ? ELSE screen END,
@@ -398,7 +402,7 @@ func (r *TrafficRepository) RecordMobileSighting(ctx context.Context, token stri
 		MobileStatusActive, now, platform, label,
 		model, model, osVersion, osVersion,
 		truncateRunes(s.Screen, 32), truncateRunes(s.Screen, 32),
-		truncateRunes(s.Client, 32), truncateRunes(s.Client, 32),
+		client, client,
 		truncateRunes(s.UserAgent, mobileUAMaxLen), strings.TrimSpace(s.IP), now,
 		boolToInt(!s.FromPage),
 		d.ID, MobileStatusPending, platform, boolToInt(s.FromPage))
@@ -462,4 +466,13 @@ func (r *TrafficRepository) TouchAutoMobileDevice(ctx context.Context, fid int64
 		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?)`,
 		autoID, fid, strings.TrimSpace(owner), strings.TrimSpace(defaultLabel), platform, client, client, ua, strings.TrimSpace(ip), now, now, MobileStatusActive,
 	)
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }
