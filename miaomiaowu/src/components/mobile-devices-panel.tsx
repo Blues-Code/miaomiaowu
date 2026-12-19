@@ -10,7 +10,6 @@ import {
   Pencil,
   Plus,
   QrCode,
-  ShieldAlert,
   Smartphone,
   Trash2,
   X,
@@ -287,6 +286,9 @@ export function MobileDevicesPanel({
     : null;
   const isV2rayNG =
     inspectDev?.clientHint === "v2ray" || inspectDev?.clientHint === "v2rayng";
+  const qrPayload = isV2rayNG
+    ? inspectBundle?.copyUrl || ""
+    : inspectBundle?.launchUrl || inspectBundle?.copyUrl || "";
 
   return (
     <section className="mt-4 rounded-2xl border border-border bg-card p-5 shadow-xs">
@@ -619,29 +621,21 @@ export function MobileDevicesPanel({
           </DialogHeader>
           {inspectDev && inspectBundle && (
             <div className="space-y-3.5">
-              {isV2rayNG ? (
-                <div className="flex flex-col items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/8 p-4 text-center text-xs text-amber-800 dark:text-amber-300">
-                  <ShieldAlert className="size-5" />
-                  <strong>v2rayNG 请勿用主界面「扫一扫」扫订阅码</strong>
-                  <span>
-                    请复制下方专属链接 → 在 v2rayNG「左上角 ≡ → 订阅分组设置 → +」粘贴（或手机浏览器直接点「一键拉起」）。
-                  </span>
+              <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed border-border bg-muted/30 p-4">
+                <div className="rounded-xl bg-white p-2.5 shadow-xs">
+                  <QRCodeCanvas
+                    value={qrPayload}
+                    size={196}
+                    level="M"
+                    includeMargin={false}
+                  />
                 </div>
-              ) : (
-                <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed border-border bg-muted/30 p-4">
-                  <div className="rounded-xl bg-white p-2.5 shadow-xs">
-                    <QRCodeCanvas
-                      value={inspectBundle.launchUrl || inspectBundle.copyUrl}
-                      size={188}
-                      level="M"
-                      includeMargin={false}
-                    />
-                  </div>
-                  <span className="text-[11px] text-muted-foreground">
-                    打开手机客户端扫码导入（支持 FlClash / Clash Meta / Stash / 小火箭 / Surge / Loon）
-                  </span>
-                </div>
-              )}
+                <span className="text-center text-[11px] leading-relaxed text-muted-foreground">
+                  {isV2rayNG
+                    ? "直接打开 v2rayNG「右上角 + → 扫描二维码」扫此纯 https:// 专属码即可自动导入并命名（若曾添加过完全同链接会提示失败，新手机专属码可直接扫入）"
+                    : "打开手机客户端扫码导入（支持 v2rayNG / FlClash / Clash Meta / Stash / 小火箭 / Surge / Loon）"}
+                </span>
+              </div>
 
               <div className="rounded-lg border border-border bg-muted/40 px-3 py-2 font-mono text-[11px] break-all text-foreground">
                 {inspectBundle.copyUrl}

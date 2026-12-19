@@ -142,10 +142,10 @@ const DEVICE_PLATFORMS: Array<{
         fixedExit: true,
         desc: '一条链接走天下 · 拉取时服务端自动识别 UA（FlClash/Clash/v2rayNG/小火箭/Surge/Stash/Loon/sing-box）',
         qrHint:
-          '通用纯网址二维码（?t=auto）：客户端拉取时服务端自动识别 User-Agent 下发对应格式。',
+          '纯 https:// 通用码（?t=auto）：可直接用 v2rayNG / FlClash / Stash 扫码导入！若手机里已添加过完全相同的旧链接，v2rayNG 会因去重弹「失败」，请先删旧分组或点上方「+ 登记新手机」生成独立新码。',
         steps: [
-          '复制右侧一条万能链接（?t=auto），直接粘贴进任意主流 VPN 客户端订阅栏',
-          'FlClash / Clash / Stash 自动下发 Mihomo 固定出口；v2rayNG 自动下发 Base64；小火箭/Surge/Loon 自动下发原生格式',
+          '支持直接扫码或复制链接：FlClash/Clash/Stash 下发 Mihomo 两跳 YAML；v2rayNG 自动下发完整 Xray 两跳 JSON',
+          '手机端建议先点右侧「+ 登记新手机」生成独立设备码（既防重复报错，又能在监控中心独立展示与单机吊销）',
           '唯一例外：桌面端 v2rayN 带 v2ray UA，若需跑 Mihomo 两跳固定出口请选右侧「固定出口直出」',
         ],
       },
@@ -318,17 +318,15 @@ const DEVICE_PLATFORMS: Array<{
         short: 'v2rayNG',
         format: 'v2rayng',
         icon: v2rayIcon,
-        scheme: 'v2rayng',
+        scheme: 'raw',
         fixedExit: true,
-        noInAppSubQR: true,
-        desc: '原生 Xray 全量配置 · 自动两跳固定出口 + 60s leastPing 自动切线',
+        desc: '原生 Xray 全量配置 · 支持 App 内直接扫码 · 自动两跳固定出口 + leastPing 切线',
         qrHint:
-          'v2rayNG 主界面「+ → 扫描二维码」仅支持单个节点码！请点下方「复制专属链接」发给手机，去 v2rayNG「左上角 ≡ → 订阅分组设置 → +」粘贴（或手机浏览器直接点「一键拉起」）。',
-        qrWarn: true,
+          '直接打开 v2rayNG「右上角 + → 扫描二维码」扫此纯 https:// 订阅码即可自动命名并拉取！（注意：若 v2rayNG 里已存在完全相同的旧链接会因去重弹「失败」，请先删旧分组或点上方「+ 登记新手机」生成独立新码）',
         steps: [
-          '点右侧「复制专属链接」（完整 Xray JSON 订阅，含 35 条两跳链 + 自动切线 + 分流规则）',
-          '打开 v2rayNG 左上角「≡」→ 订阅分组设置 → 右上角「+」粘贴保存',
-          '返回主界面点右上角刷新，选中生成的「SmartRealm」配置卡即可直连固定出口',
+          '建议先点上方「+ 登记新手机」绑定独立设备码（同时避免与旧订阅重复）',
+          '打开 v2rayNG 右上角「+」→「扫描二维码」直接扫右侧二维码',
+          '自动新增「SmartRealm」分组并拉取 1 张 Xray 全量配置卡（内置 35 条两跳链 + 自动切线），点连接即可',
         ],
       },
       {
