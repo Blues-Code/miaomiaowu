@@ -7,13 +7,13 @@ from pathlib import Path
 ROOT=Path('/var/lib/smartrealm-monitor')
 EXIT='203.0.113.10'
 SITES={
- 'Claude':('claude.ai','status.claude.com','claude.ai'),
+ 'Claude':('claude.ai/cdn-cgi/trace','status.claude.com','claude.ai'),
  'ChatGPT':('chatgpt.com','status.openai.com',''),
  'Gemini':('gemini.google.com','www.google.com/appsstatus/dashboard/incidents.json','Gemini'),
  'DeepSeek':('chat.deepseek.com','status.deepseek.com/',''),
  'Grok':('grok.com','status.x.ai/',''),
  'Copilot':('copilot.microsoft.com','status.cloud.microsoft/',''),
- 'Perplexity':('www.perplexity.ai','status.perplexity.com','Website'),
+ 'Perplexity':('www.perplexity.ai/cdn-cgi/trace','status.perplexity.com','Website'),
  'Mistral':('chat.mistral.ai','status.mistral.ai','Vibe'),
  'Kimi':('www.kimi.com','status.moonshot.cn','Kimi'),
  'Qwen':('chat.qwen.ai','',''),
@@ -55,13 +55,25 @@ def official(path,component):
     level=info['status']['indicator']
     return '平台正常' if level=='none' else ('平台有事件' if level else '未知')
 
+CLAUDE_RESTRICTED_CC={'CN','HK','MO','RU','BY','KP','IR','SY','CU'}
+
+def _parse_cf_loc(payload):
+    m=re.search(rb'(?m)^loc=([A-Za-z]{2})\s*$',payload)
+    return m.group(1).decode('ascii').upper() if m else ''
+
 def check(item):
     site,(host,path,component)=item
-    try:headers,values=fetch(host,True)
-    except Exception:headers,values=b'',[0]*5
+    is_trace=host.endswith('/cdn-cgi/trace')
+    try:body,values=fetch(host,head=not is_trace)
+    except Exception:body,values=b'',[0]*5
+    if is_trace and values[0]==200 and site=='Claude':
+        loc=_parse_cf_loc(body)
+        if loc in CLAUDE_RESTRICTED_CC:
+            values[0]=451
     try:status=official(path,component)
     except Exception:status='状态未知'
-    return dict(site=site,official=status,challenge=b'cf-mitigated: challenge' in headers.lower(),
+    challenge=(not is_trace) and (b'cf-mitigated: challenge' in body.lower())
+    return dict(site=site,official=status,challenge=challenge,
                 data=[EXIT,*values])
 
 def run():
@@ -90,10 +102,15 @@ def path_step(conn,index):
     with conn:
         if not 0<=index<len(SITES):return
         site=list(SITES)[index]
+        target=SITES[site][0]
+        is_trace=target.endswith('/cdn-cgi/trace')
         try:
-            _,v=fetch(SITES[site][0],True)
-            result=dict(site=site,host=SITES[site][0],code=v[0],ms=v[4],exit=EXIT)
+            body,v=fetch(target,head=not is_trace)
+            if is_trace and v[0]==200 and site=='Claude':
+                if _parse_cf_loc(body) in CLAUDE_RESTRICTED_CC:
+                    v[0]=451
+            result=dict(site=site,host=target,code=v[0],ms=v[4],exit=EXIT)
         except Exception:
-            result=dict(site=site,host=SITES[site][0],code=0,ms=0,exit=EXIT)
+            result=dict(site=site,host=target,code=0,ms=0,exit=EXIT)
         try:conn.sendall(json.dumps(result).encode()+b'\n')
         except OSError:pass

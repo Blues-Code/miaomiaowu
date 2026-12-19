@@ -15,11 +15,11 @@ MAX_SITES = 24
 
 DEFAULT_SITES = [
     {'id': 'chatgpt', 'name': 'ChatGPT', 'url': 'https://chatgpt.com/', 'cat': 'global_ai', 'enabled': True},
-    {'id': 'claude', 'name': 'Claude', 'url': 'https://claude.ai/', 'cat': 'global_ai', 'enabled': True},
+    {'id': 'claude', 'name': 'Claude', 'url': 'https://claude.ai/cdn-cgi/trace', 'cat': 'global_ai', 'enabled': True},
     {'id': 'gemini', 'name': 'Gemini', 'url': 'https://gemini.google.com/', 'cat': 'global_ai', 'enabled': True},
     {'id': 'grok', 'name': 'Grok', 'url': 'https://grok.com/', 'cat': 'global_ai', 'enabled': True},
     {'id': 'copilot', 'name': 'Copilot', 'url': 'https://copilot.microsoft.com/', 'cat': 'global_ai', 'enabled': True},
-    {'id': 'perplexity', 'name': 'Perplexity', 'url': 'https://www.perplexity.ai/', 'cat': 'global_ai', 'enabled': True},
+    {'id': 'perplexity', 'name': 'Perplexity', 'url': 'https://www.perplexity.ai/cdn-cgi/trace', 'cat': 'global_ai', 'enabled': True},
     {'id': 'mistral', 'name': 'Mistral', 'url': 'https://chat.mistral.ai/', 'cat': 'global_ai', 'enabled': True},
     {'id': 'deepseek', 'name': 'DeepSeek', 'url': 'https://chat.deepseek.com/', 'cat': 'cn_ai', 'enabled': True},
     {'id': 'qwen', 'name': 'Qwen', 'url': 'https://chat.qwen.ai/', 'cat': 'cn_ai', 'enabled': True},
@@ -59,6 +59,13 @@ def _save(data):
 DATA = _load()
 
 
+CF_TRACE_MIGRATIONS = {
+    'https://claude.ai/': 'https://claude.ai/cdn-cgi/trace',
+    'https://www.perplexity.ai/': 'https://www.perplexity.ai/cdn-cgi/trace',
+}
+CLAUDE_RESTRICTED_CC = {'CN', 'HK', 'MO', 'RU', 'BY', 'KP', 'IR', 'SY', 'CU'}
+
+
 def _ensure_user(username):
     users = DATA['users']
     if username not in users:
@@ -68,6 +75,15 @@ def _ensure_user(username):
             'history': {},
             'lastTime': 0,
         }
+    else:
+        changed = False
+        for s in users[username].get('sites') or []:
+            next_url = CF_TRACE_MIGRATIONS.get(s.get('url'))
+            if next_url:
+                s['url'] = next_url
+                changed = True
+        if changed:
+            _save(DATA)
     return users[username]
 
 
@@ -120,22 +136,38 @@ def probe_one(site):
             tls_sock = ctx.wrap_socket(raw_sock, server_hostname=host)
             try:
                 t_tls = time.monotonic()
+                is_trace = path == '/cdn-cgi/trace'
+                method = 'GET' if is_trace else 'HEAD'
                 req = (
-                    f'HEAD {path} HTTP/1.1\r\n'
+                    f'{method} {path} HTTP/1.1\r\n'
                     f'Host: {host}\r\n'
                     f'User-Agent: Mozilla/5.0 SmartRealm-Probe/1.0\r\n'
                     f'Accept: */*\r\n'
                     f'Connection: close\r\n\r\n'
                 ).encode('ascii', errors='ignore')
                 tls_sock.sendall(req)
-                first = tls_sock.recv(1024)
+                first = tls_sock.recv(4096 if is_trace else 1024)
                 t_ttfb = time.monotonic()
+                raw = first
+                if is_trace and first and b'loc=' not in first:
+                    try:
+                        more = tls_sock.recv(4096)
+                        if more:
+                            raw = first + more
+                    except Exception:
+                        pass
                 code = 0
-                if first:
-                    line = first.split(b'\r\n', 1)[0].decode('latin-1', errors='replace')
+                if raw:
+                    line = raw.split(b'\r\n', 1)[0].decode('latin-1', errors='replace')
                     parts = line.split()
                     if len(parts) >= 2 and parts[1].isdigit():
                         code = int(parts[1])
+                if is_trace and code == 200 and host == 'claude.ai':
+                    for ln in raw.decode('latin-1', errors='replace').splitlines():
+                        if ln.startswith('loc='):
+                            if ln[4:].strip().upper() in CLAUDE_RESTRICTED_CC:
+                                code = 451
+                            break
                 t_total = time.monotonic()
                 return [
                     'VPS 固定出口',
