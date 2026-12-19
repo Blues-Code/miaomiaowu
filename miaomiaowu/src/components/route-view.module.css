@@ -562,6 +562,13 @@
   border-bottom: 1px solid var(--border);
   font-size: 13px;
 }
+.grid > :first-child {
+  text-align: left;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .grid:first-child {
   min-height: 28px;
   padding-bottom: 6px;
