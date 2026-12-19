@@ -44,7 +44,7 @@ func TestMigrateMobileDevicesFromLegacySchema(t *testing.T) {
 		}
 	}
 
-	list, err := repo.ListMobileDevices(ctx, 0)
+	list, err := repo.ListMobileDevices(ctx, 0, "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -270,9 +270,9 @@ func (r *TrafficRepository) GetMobileDevice(ctx context.Context, id string) (Mob
 	return d, err
 }
 
-// ListMobileDevices 列出设备(fid<=0 表示全部),按最近活跃倒序。顺带清理过期未认领的配对记录,
-// 避免面板里堆满没人扫的二维码。
-func (r *TrafficRepository) ListMobileDevices(ctx context.Context, fid int64) ([]MobileDevice, error) {
+// ListMobileDevices 列出设备,按最近活跃倒序。fid<=0 表示不限订阅,owner 为空表示不限归属
+// (管理员视图);普通用户视图必须传自己的用户名。顺带清理过期未认领的配对记录,避免面板里堆满没人扫的二维码。
+func (r *TrafficRepository) ListMobileDevices(ctx context.Context, fid int64, owner string) ([]MobileDevice, error) {
 	if r == nil || r.db == nil {
 		return nil, errors.New("traffic repository not initialized")
 	}
@@ -285,6 +285,10 @@ func (r *TrafficRepository) ListMobileDevices(ctx context.Context, fid int64) ([
 	if fid > 0 {
 		query += ` AND fid = ?`
 		args = append(args, fid)
+	}
+	if owner = strings.TrimSpace(owner); owner != "" {
+		query += ` AND owner = ?`
+		args = append(args, owner)
 	}
 	query += ` ORDER BY last_seen DESC, created_at DESC`
 	rows, err := r.db.QueryContext(ctx, query, args...)

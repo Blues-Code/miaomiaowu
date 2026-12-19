@@ -372,3 +372,81 @@ func expirePair(t *testing.T, dbPath, id string) {
 		t.Fatal(err)
 	}
 }
+
+// AC7:普通用户自助管理手机。只能看到/改名/吊销自己的手机,别人的设备按不存在处理;
+// 只能给自己被分配的订阅签发;签出的手机链接能正常拉到订阅。
+func TestMobileDeviceUserScope(t *testing.T) {
+	f := newMobileDevFixture(t)
+	ctx := context.Background()
+	for _, u := range []string{"alice", "bob"} {
+		if err := f.repo.CreateUser(ctx, u, u+"@t.local", u, "h", storage.RoleUser, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.repo.SetUserSubscriptions(ctx, "alice", []int64{f.fid}); err != nil {
+		t.Fatal(err)
+	}
+	user := NewMobileDevicesUserHandler(f.repo)
+	do := func(username, method, path, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r = r.WithContext(auth.ContextWithUsername(r.Context(), username))
+		rec := httptest.NewRecorder()
+		user.ServeHTTP(rec, r)
+		return rec
+	}
+
+	rec := do("alice", http.MethodPost, MobileDevicesUserPrefix, `{"fid":`+itoa(f.fid)+`,"mode":"manual","label":"Alice 手机","platform":"android"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("alice 给自己的订阅加手机应 201,得到 %d %s", rec.Code, rec.Body.String())
+	}
+	var created struct{ Device storage.MobileDevice }
+	_ = json.Unmarshal(rec.Body.Bytes(), &created)
+	if created.Device.Owner != "alice" {
+		t.Fatalf("设备应归属 alice: %+v", created.Device)
+	}
+
+	if rec := do("bob", http.MethodPost, MobileDevicesUserPrefix, `{"fid":`+itoa(f.fid)+`,"mode":"pair"}`); rec.Code != http.StatusForbidden {
+		t.Fatalf("bob 无权使用该订阅应 403,得到 %d", rec.Code)
+	}
+	adminDev := f.create(t, `{"fid":`+itoa(f.fid)+`,"mode":"pair"}`) // 管理员 boss 名下
+
+	var list struct{ Devices []storage.MobileDevice }
+	_ = json.Unmarshal(do("alice", http.MethodGet, MobileDevicesUserPrefix, "").Body.Bytes(), &list)
+	if len(list.Devices) != 1 || list.Devices[0].ID != created.Device.ID {
+		t.Fatalf("alice 只应看到自己的手机: %+v", list.Devices)
+	}
+	_ = json.Unmarshal(do("bob", http.MethodGet, MobileDevicesUserPrefix, "").Body.Bytes(), &list)
+	if len(list.Devices) != 0 {
+		t.Fatalf("bob 不应看到任何手机: %+v", list.Devices)
+	}
+
+	for _, attempt := range []struct{ method, body string }{{http.MethodPatch, `{"label":"x"}`}, {http.MethodDelete, ""}} {
+		if rec := do("bob", attempt.method, MobileDevicesUserPrefix+"/"+created.Device.ID, attempt.body); rec.Code != http.StatusNotFound {
+			t.Fatalf("bob %s alice 的手机应 404,得到 %d", attempt.method, rec.Code)
+		}
+		if rec := do("alice", attempt.method, MobileDevicesUserPrefix+"/"+adminDev.ID, attempt.body); rec.Code != http.StatusNotFound {
+			t.Fatalf("alice %s 管理员的手机应 404,得到 %d", attempt.method, rec.Code)
+		}
+	}
+	if got := f.device(t, created.Device.ID); got.Revoked || got.Label != "Alice 手机" {
+		t.Fatalf("越权操作不应生效: %+v", got)
+	}
+
+	// alice 的手机链接以 alice 身份拉取订阅
+	if rec := f.get(created.Device.Token, "", uaClashAndroid); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "HK-node") {
+		t.Fatalf("alice 的手机链接应能拉到订阅: %d", rec.Code)
+	}
+	if rec := do("alice", http.MethodDelete, MobileDevicesUserPrefix+"/"+created.Device.ID, ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("alice 吊销自己的手机应 204,得到 %d", rec.Code)
+	}
+	if rec := f.get(created.Device.Token, "", uaClashAndroid); rec.Code != http.StatusForbidden {
+		t.Fatalf("吊销后应 403,得到 %d", rec.Code)
+	}
+
+	// 管理员视图仍能看到全部
+	rec = f.adminDo(http.MethodGet, MobileDevicesAdminPrefix, "")
+	_ = json.Unmarshal(rec.Body.Bytes(), &list)
+	if len(list.Devices) != 1 || list.Devices[0].ID != adminDev.ID {
+		t.Fatalf("管理员列表应包含未吊销的全部设备: %s", rec.Body.String())
+	}
+}

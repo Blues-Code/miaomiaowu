@@ -373,6 +373,10 @@ func main() {
 	mobileAdmin := auth.RequireAdmin(tokenStore, userRepo, handler.NewMobileDevicesAdminHandler(repo))
 	mux.Handle(handler.MobileDevicesAdminPrefix, mobileAdmin)
 	mux.Handle(handler.MobileDevicesAdminPrefix+"/", mobileAdmin)
+	// 普通用户自助管理自己的手机:只能看/改自己名下的设备,只能给自己有权限的订阅签发
+	mobileUser := auth.RequireToken(tokenStore, handler.NewMobileDevicesUserHandler(repo))
+	mux.Handle(handler.MobileDevicesUserPrefix, mobileUser)
+	mux.Handle(handler.MobileDevicesUserPrefix+"/", mobileUser)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		path := strings.Trim(r.URL.Path, "/")
 		clientIP := handler.GetClientIP(r)

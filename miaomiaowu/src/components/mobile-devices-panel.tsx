@@ -58,7 +58,16 @@ interface SubMetaEntry {
 }
 
 export const MOBILE_DEVICES_KEY = ["mobile-devices"] as const;
-const MOBILE_API = "/api/admin/mobile-devices";
+
+/**
+ * 两个入口:管理员看全部设备(监控中心),普通用户只看自己名下的(订阅页)。
+ * 查询键带上作用域,失效时用前缀 MOBILE_DEVICES_KEY 一次刷新两边。
+ */
+export type MobileDeviceScope = "admin" | "user";
+const MOBILE_API: Record<MobileDeviceScope, string> = {
+  admin: "/api/admin/mobile-devices",
+  user: "/api/mobile-devices",
+};
 
 /** 有待扫码的配对时轮询间隔:手机扫完几秒内面板就能显示机型 */
 const PENDING_POLL_MS = 3000;
@@ -99,12 +108,12 @@ export function describeMobileDevice(d: MobileDeviceRecord): string {
     .join(" · ");
 }
 
-/** 设备列表(仅管理员)。存在待扫码设备时自动轮询,全部认领后停止。 */
-export function useMobileDevices(enabled: boolean) {
+/** 设备列表。存在待扫码设备时自动轮询,全部认领后停止。 */
+export function useMobileDevices(enabled: boolean, scope: MobileDeviceScope) {
   return useQuery({
-    queryKey: MOBILE_DEVICES_KEY,
+    queryKey: [...MOBILE_DEVICES_KEY, scope],
     queryFn: async () => {
-      const res = await api.get<{ devices?: MobileDeviceRecord[] }>(MOBILE_API);
+      const res = await api.get<{ devices?: MobileDeviceRecord[] }>(MOBILE_API[scope]);
       return res.data?.devices ?? [];
     },
     enabled,
@@ -118,8 +127,9 @@ export function useMobileDevices(enabled: boolean) {
 }
 
 /** 创建、改名、吊销的统一封装,失败时把后端的中文错误提示给用户 */
-export function useMobileDeviceActions() {
+export function useMobileDeviceActions(scope: MobileDeviceScope) {
   const qc = useQueryClient();
+  const base = MOBILE_API[scope];
   const refresh = () => qc.invalidateQueries({ queryKey: MOBILE_DEVICES_KEY });
   const errText = (err: unknown, fallback: string) =>
     (err as { response?: { data?: { error?: string } } })?.response?.data
@@ -128,7 +138,7 @@ export function useMobileDeviceActions() {
   return {
     async createPair(fid: number): Promise<MobileDeviceRecord | null> {
       try {
-        const res = await api.post<{ device: MobileDeviceRecord }>(MOBILE_API, {
+        const res = await api.post<{ device: MobileDeviceRecord }>(base, {
           fid,
           mode: "pair",
         });
@@ -145,7 +155,7 @@ export function useMobileDeviceActions() {
       platform: "android" | "ios";
     }): Promise<MobileDeviceRecord | null> {
       try {
-        const res = await api.post<{ device: MobileDeviceRecord }>(MOBILE_API, {
+        const res = await api.post<{ device: MobileDeviceRecord }>(base, {
           ...input,
           mode: "manual",
         });
@@ -158,7 +168,7 @@ export function useMobileDeviceActions() {
     },
     async rename(id: string, label: string): Promise<boolean> {
       try {
-        await api.patch(`${MOBILE_API}/${encodeURIComponent(id)}`, { label });
+        await api.patch(`${base}/${encodeURIComponent(id)}`, { label });
         await refresh();
         return true;
       } catch (err) {
@@ -174,7 +184,7 @@ export function useMobileDeviceActions() {
       );
       if (!ok) return false;
       try {
-        await api.delete(`${MOBILE_API}/${encodeURIComponent(d.id)}`);
+        await api.delete(`${base}/${encodeURIComponent(d.id)}`);
         await refresh();
         toast.success(d.verified ? "已吊销这台手机" : "已移除记录");
         return true;
@@ -257,8 +267,9 @@ export function MobilePairQR({
 
 /** 监控中心里的手机设备总览 */
 export function MobileDevicesPanel({ nowSec }: { nowSec: number }) {
-  const { data: devices, isError } = useMobileDevices(true);
-  const actions = useMobileDeviceActions();
+  // 监控中心是管理员视图,看全部用户的手机
+  const { data: devices, isError } = useMobileDevices(true, "admin");
+  const actions = useMobileDeviceActions("admin");
   const [createOpen, setCreateOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [aliasDraft, setAliasDraft] = useState("");
@@ -289,7 +300,7 @@ export function MobileDevicesPanel({ nowSec }: { nowSec: number }) {
   };
 
   return (
-    <section className="mt-4 rounded-2xl border border-border bg-card p-5 shadow-xs">
+    <section className="mt-3.5 rounded-2xl border border-border bg-card p-3.5 shadow-xs sm:mt-4 sm:p-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
           <span className="flex size-8 items-center justify-center rounded-xl bg-primary/10 text-primary">
@@ -412,7 +423,7 @@ function AddPhoneDialog({
   subs: SubMetaEntry[];
   devices: MobileDeviceRecord[];
 }) {
-  const actions = useMobileDeviceActions();
+  const actions = useMobileDeviceActions("admin");
   const [fid, setFid] = useState<number>(0);
   const [mode, setMode] = useState<"pair" | "manual">("pair");
   const [pairId, setPairId] = useState<string | null>(null);

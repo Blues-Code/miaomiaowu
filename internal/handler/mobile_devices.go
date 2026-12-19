@@ -12,31 +12,76 @@ import (
 	"miaomiaowu/internal/storage"
 )
 
-// MobileDevicesAdminPrefix 手机设备管理接口(仅管理员)。放在 /api/admin/ 下,
-// 让创建/改名/吊销自动进入操作审计(OperationAuditMiddleware 只审计 /api/admin/ 的写操作)。
+// 手机设备管理接口,同一套处理逻辑按"作用域"挂两个入口:
 //
-//	GET    /api/admin/mobile-devices[?fid=]   列表
-//	POST   /api/admin/mobile-devices          创建:{fid, mode:"pair"|"manual", label, platform, clientHint}
-//	PATCH  /api/admin/mobile-devices/<id>     改名:{label}
-//	DELETE /api/admin/mobile-devices/<id>     吊销(自动发现的记录为删除)
-const MobileDevicesAdminPrefix = "/api/admin/mobile-devices"
+//	管理员  /api/admin/mobile-devices  看全部设备,可操作任意设备;放在 /api/admin/ 下自动进入操作审计
+//	普通用户 /api/mobile-devices        只看/只改自己名下的设备,只能给自己有权限的订阅签发
+//
+// 子路由(两个入口一致):
+//
+//	GET    <prefix>[?fid=]   列表
+//	POST   <prefix>          创建:{fid, mode:"pair"|"manual", label, platform, clientHint}
+//	PATCH  <prefix>/<id>     改名:{label}
+//	DELETE <prefix>/<id>     吊销(自动发现的记录为删除)
+const (
+	MobileDevicesAdminPrefix = "/api/admin/mobile-devices"
+	MobileDevicesUserPrefix  = "/api/mobile-devices"
+)
 
-type MobileDevicesAdminHandler struct {
-	repo *storage.TrafficRepository
+// mobileDeviceScope 描述一个入口的权限边界,差异只在这里,处理函数本身不区分管理员/用户。
+type mobileDeviceScope struct {
+	prefix string
+	// ownerFilter 返回列表时的归属过滤:管理员返回空串(不过滤),普通用户返回自己的用户名。
+	ownerFilter func(username string) string
+	// canUseFile 判断当前用户能否给该订阅签发手机。
+	canUseFile func(h *MobileDevicesHandler, r *http.Request, username string, fid int64) bool
+	// canTouch 判断当前用户能否改名/吊销该设备。
+	canTouch func(username string, d storage.MobileDevice) bool
 }
 
-func NewMobileDevicesAdminHandler(repo *storage.TrafficRepository) *MobileDevicesAdminHandler {
-	return &MobileDevicesAdminHandler{repo: repo}
+var (
+	adminMobileScope = mobileDeviceScope{
+		prefix:      MobileDevicesAdminPrefix,
+		ownerFilter: func(string) string { return "" },
+		canUseFile: func(*MobileDevicesHandler, *http.Request, string, int64) bool {
+			return true
+		},
+		canTouch: func(string, storage.MobileDevice) bool { return true },
+	}
+	userMobileScope = mobileDeviceScope{
+		prefix:      MobileDevicesUserPrefix,
+		ownerFilter: func(username string) string { return username },
+		canUseFile: func(h *MobileDevicesHandler, r *http.Request, username string, fid int64) bool {
+			ok, err := h.repo.UserHasAccessToSubscribeFile(r.Context(), username, fid)
+			return err == nil && ok
+		},
+		canTouch: func(username string, d storage.MobileDevice) bool { return d.Owner == username },
+	}
+)
+
+type MobileDevicesHandler struct {
+	repo  *storage.TrafficRepository
+	scope mobileDeviceScope
+}
+
+// NewMobileDevicesAdminHandler 管理员入口(需配合 auth.RequireAdmin)。
+func NewMobileDevicesAdminHandler(repo *storage.TrafficRepository) *MobileDevicesHandler {
+	return &MobileDevicesHandler{repo: repo, scope: adminMobileScope}
+}
+
+// NewMobileDevicesUserHandler 普通用户入口(需配合 auth.RequireToken)。
+func NewMobileDevicesUserHandler(repo *storage.TrafficRepository) *MobileDevicesHandler {
+	return &MobileDevicesHandler{repo: repo, scope: userMobileScope}
 }
 
 // 是否带 id 段 + 方法 → 处理函数,表驱动分派。
-type mobileAdminRoute struct {
+type mobileDeviceRoute struct {
 	withID bool
 	method string
 }
 
-func (h *MobileDevicesAdminHandler) routes() map[mobileAdminRoute]func(http.ResponseWriter, *http.Request, string) {
-	return map[mobileAdminRoute]func(http.ResponseWriter, *http.Request, string){
+func (h *MobileDevicesHandler) routes() map[mobileDeviceRoute]func(http.ResponseWriter, *http.Request, string) {
+	return map[mobileDeviceRoute]func(http.ResponseWriter, *http.Request, string){
 		{false, http.MethodGet}:   h.list,
 		{false, http.MethodPost}:  h.create,
 		{true, http.MethodPatch}:  h.rename,
@@ -44,9 +89,13 @@ func (h *MobileDevicesAdminHandler) routes() map[mobileAdminRoute]func(http.Resp
 	}
 }
 
-func (h *MobileDevicesAdminHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	id := strings.Trim(strings.TrimPrefix(r.URL.Path, MobileDevicesAdminPrefix), "/")
-	fn, ok := h.routes()[mobileAdminRoute{id != "", r.Method}]
+func (h *MobileDevicesHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if auth.UsernameFromContext(r.Context()) == "" {
+		writeError(w, http.StatusUnauthorized, errors.New("未登录"))
+		return
+	}
+	id := strings.Trim(strings.TrimPrefix(r.URL.Path, h.scope.prefix), "/")
+	fn, ok := h.routes()[mobileDeviceRoute{id != "", r.Method}]
 	if !ok {
 		writeError(w, http.StatusMethodNotAllowed, errors.New("不支持的操作"))
 		return
@@ -64,9 +113,10 @@ func writeMobileError(w http.ResponseWriter, err error) {
 	writeError(w, status, errors.New(msg))
 }
 
-func (h *MobileDevicesAdminHandler) list(w http.ResponseWriter, r *http.Request, _ string) {
+func (h *MobileDevicesHandler) list(w http.ResponseWriter, r *http.Request, _ string) {
 	fid, _ := strconv.ParseInt(r.URL.Query().Get("fid"), 10, 64)
-	devices, err := h.repo.ListMobileDevices(r.Context(), fid)
+	owner := h.scope.ownerFilter(auth.UsernameFromContext(r.Context()))
+	devices, err := h.repo.ListMobileDevices(r.Context(), fid, owner)
 	if err != nil {
 		writeMobileError(w, err)
 		return
@@ -89,20 +139,25 @@ func decodeMobileBody(r *http.Request, v any) error {
 	return nil
 }
 
-func (h *MobileDevicesAdminHandler) create(w http.ResponseWriter, r *http.Request, _ string) {
+func (h *MobileDevicesHandler) create(w http.ResponseWriter, r *http.Request, _ string) {
 	var body mobileCreateBody
 	if err := decodeMobileBody(r, &body); err != nil {
 		writeMobileError(w, err)
 		return
 	}
+	username := auth.UsernameFromContext(r.Context())
 	// 订阅必须存在,否则签出的链接永远拉不到内容。
 	if _, err := h.repo.GetSubscribeFileByID(r.Context(), body.FID); err != nil {
 		writeError(w, http.StatusBadRequest, errors.New("订阅不存在"))
 		return
 	}
+	if !h.scope.canUseFile(h, r, username, body.FID) {
+		writeError(w, http.StatusForbidden, errors.New("无权为该订阅添加手机"))
+		return
+	}
 	device, err := h.repo.CreateMobileDevice(r.Context(), storage.MobileDeviceCreate{
 		FID:        body.FID,
-		Owner:      auth.UsernameFromContext(r.Context()),
+		Owner:      username,
 		Label:      body.Label,
 		Platform:   body.Platform,
 		ClientHint: body.ClientHint,
@@ -115,11 +170,27 @@ func (h *MobileDevicesAdminHandler) create(w http.ResponseWriter, r *http.Reques
 	respondJSON(w, http.StatusCreated, map[string]any{"device": device})
 }
 
-func (h *MobileDevicesAdminHandler) rename(w http.ResponseWriter, r *http.Request, id string) {
+// touchable 取出当前用户有权操作的设备。别人的设备按"不存在"处理,不暴露设备是否存在。
+func (h *MobileDevicesHandler) touchable(r *http.Request, id string) error {
+	d, err := h.repo.GetMobileDevice(r.Context(), id)
+	if err != nil {
+		return err
+	}
+	if !h.scope.canTouch(auth.UsernameFromContext(r.Context()), d) {
+		return storage.ErrMobileDeviceNotFound
+	}
+	return nil
+}
+
+func (h *MobileDevicesHandler) rename(w http.ResponseWriter, r *http.Request, id string) {
 	var body struct {
 		Label string `json:"label"`
 	}
 	if err := decodeMobileBody(r, &body); err != nil {
+		writeMobileError(w, err)
+		return
+	}
+	if err := h.touchable(r, id); err != nil {
 		writeMobileError(w, err)
 		return
 	}
@@ -130,7 +201,11 @@ func (h *MobileDevicesAdminHandler) rename(w http.ResponseWriter, r *http.Reques
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (h *MobileDevicesAdminHandler) revoke(w http.ResponseWriter, r *http.Request, id string) {
+func (h *MobileDevicesHandler) revoke(w http.ResponseWriter, r *http.Request, id string) {
+	if err := h.touchable(r, id); err != nil {
+		writeMobileError(w, err)
+		return
+	}
 	if err := h.repo.RevokeMobileDevice(r.Context(), id); err != nil {
 		writeMobileError(w, err)
 		return

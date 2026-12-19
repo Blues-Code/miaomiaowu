@@ -69,8 +69,6 @@ import surfboardIcon from '@/assets/icons/surfboard_color.png'
 import surgeIcon from '@/assets/icons/surge_color.png'
 import surgeMacIcon from '@/assets/icons/surgeformac_icon_color.png'
 import loonIcon from '@/assets/icons/loon_color.png'
-import quanxIcon from '@/assets/icons/quanx_color.png'
-import egernIcon from '@/assets/icons/egern_color.png'
 import singboxIcon from '@/assets/icons/sing-box_color.png'
 import v2rayIcon from '@/assets/icons/v2ray_color.png'
 import uriIcon from '@/assets/icons/uri-color.svg'
@@ -570,7 +568,8 @@ function SubscriptionPage() {
   // 手机订阅:选中某台手机时,下方二维码/链接切换为该手机的专属链接
   const [selectedMobileId, setSelectedMobileId] = useState<string>('')
   const [creatingMobile, setCreatingMobile] = useState(false)
-  const mobileActions = useMobileDeviceActions()
+  // 订阅页对所有用户开放,走用户入口:只管理自己名下的手机
+  const mobileActions = useMobileDeviceActions('user')
 
   const { data: subscribeFilesData } = useQuery({
     refetchInterval: 60_000,
@@ -631,9 +630,10 @@ function SubscriptionPage() {
     },
   })
 
-  // 手机设备管理接口仅管理员可用;有待扫码的配对时自动轮询,扫完立刻显示机型
+  // 自己名下的手机;有待扫码的配对时自动轮询,扫完立刻显示机型
   const { data: mobileDevicesData } = useMobileDevices(
-    Boolean(auth.accessToken && profile?.is_admin)
+    Boolean(auth.accessToken),
+    'user'
   )
   const allMobileDevices = mobileDevicesData ?? []
 
@@ -1185,8 +1185,8 @@ function SubscriptionPage() {
                   )}
                 </div>
 
-                {/* 手机订阅条:每台手机独立链接,扫码登记机型,可单台吊销(设备管理接口仅管理员可用) */}
-                {isMobileBindingTab && profile?.is_admin && (
+                {/* 手机订阅条:每台手机独立链接,扫码登记机型,可单台吊销;普通用户也可自助管理自己的手机 */}
+                {isMobileBindingTab && (
                   <div className='rounded-xl border border-border bg-muted/30 p-2.5'>
                     <div className='flex flex-wrap items-center justify-between gap-2'>
                       <span className='inline-flex items-center gap-1.5 text-[11.5px] font-medium text-foreground'>
@@ -1196,12 +1196,15 @@ function SubscriptionPage() {
                           · 每台手机独立链接，扫码自动登记机型
                         </span>
                       </span>
-                      <Link
-                        to='/'
-                        className='text-[11px] text-primary hover:underline'
-                      >
-                        监控中心管理 →
-                      </Link>
+                      {/* 监控中心的全量手机面板仅管理员可见 */}
+                      {profile?.is_admin && (
+                        <Link
+                          to='/'
+                          className='text-[11px] text-primary hover:underline'
+                        >
+                          监控中心管理 →
+                        </Link>
+                      )}
                     </div>
                     <div className='mt-2 flex flex-wrap items-center gap-1.5'>
                       <button
@@ -1305,9 +1308,16 @@ function SubscriptionPage() {
                     </div>
                     <p
                       className={s.qrStageHint}
-                      data-warn={activeTool.qrWarn ? 'true' : undefined}
+                      data-warn={
+                        activeTool.qrWarn && !activeMobileDev ? 'true' : undefined
+                      }
                     >
-                      {activeFile.raw_output
+                      {/* 手机模式下二维码是该手机专属链接,提示扫码方式与能采集到的信息,通用客户端说明不再适用 */}
+                      {activeMobileDev
+                        ? activeMobileDev.status === 'pending'
+                          ? '用手机相机或微信扫码：打开登记页自动识别机型，再一键导入客户端。也可在 v2rayNG / 小火箭里直接扫，但只能记录客户端名称。'
+                          : '这是该手机的专属链接。想补全或更新机型信息，用手机相机再扫一次即可，客户端无需重新导入。'
+                        : activeFile.raw_output
                         ? '手机扫描二维码或直接复制下方订阅地址导入。'
                         : qrMode === 'raw' && launchURL
                           ? '当前为纯 HTTPS 订阅链接二维码（适合仅支持扫描网址的扫码工具）。'
