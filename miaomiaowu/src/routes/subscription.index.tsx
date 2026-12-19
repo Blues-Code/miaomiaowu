@@ -114,6 +114,7 @@ interface DeviceVpnTool {
   icon: string
   scheme: QrSchemeId
   fixedExit?: boolean
+  noInAppSubQR?: boolean
   desc: string
   qrHint: string
   qrWarn?: boolean
@@ -177,6 +178,7 @@ const DEVICE_PLATFORMS: Array<{
         icon: clashIcon,
         scheme: 'v2rayn',
         fixedExit: true,
+        noInAppSubQR: true,
         desc: '主力推荐 · 配合本机 Agent 实现自动择优与远程监控',
         qrHint: '桌面端 v2rayN 不支持扫码拉起，请直接点下方「复制专属链接」粘贴导入。',
         steps: [
@@ -246,6 +248,7 @@ const DEVICE_PLATFORMS: Array<{
         icon: clashIcon,
         scheme: 'v2rayn',
         fixedExit: true,
+        noInAppSubQR: true,
         desc: 'Windows 主力推荐 · 完整保留两跳固定出口与智能择优',
         qrHint: 'Windows v2rayN 请直接点击下方「复制专属链接」粘贴到订阅分组。',
         steps: [
@@ -314,6 +317,7 @@ const DEVICE_PLATFORMS: Array<{
         format: 'v2ray',
         icon: v2rayIcon,
         scheme: 'v2rayng',
+        noInAppSubQR: true,
         desc: '轻量 V2Ray 节点订阅（不含链式固定落地）',
         qrHint:
           'v2rayNG 主界面「+ → 扫描二维码」仅支持单个节点码！请用手机浏览器点「一键拉起」，或复制链接去「左上角 ≡ → 订阅分组设置 → +」粘贴。',
@@ -1103,7 +1107,7 @@ function SubscriptionPage() {
                       </span>
                     </div>
                   </div>
-                  {launchURL && (
+                  {launchURL && !activeTool.noInAppSubQR && (
                     <div
                       className={s.qrModeSwitch}
                       role='group'
@@ -1127,27 +1131,44 @@ function SubscriptionPage() {
                   )}
                 </div>
 
-                {/* Live Always-Visible QR Stage */}
-                <div className={s.qrStage}>
-                  <div className={s.qrWhiteBox}>
-                    <QRCodeCanvas
-                      value={qrValue || baseURL}
-                      size={196}
-                      level='M'
-                      includeMargin={false}
-                    />
+                {/* Live Always-Visible QR Stage (or Honest Direct-Import Panel for clients whose in-app scanner rejects sub URLs) */}
+                {!activeFile.raw_output && activeTool.noInAppSubQR ? (
+                  <div className={s.qrStage}>
+                    <div className='flex size-11 items-center justify-center rounded-2xl bg-amber-500/12 text-amber-600 dark:text-amber-400'>
+                      <ShieldAlert className='size-5' />
+                    </div>
+                    <strong className='text-center text-sm font-semibold text-foreground'>
+                      {activeTool.short} 不支持 App 内扫码导入订阅
+                    </strong>
+                    <p
+                      className={s.qrStageHint}
+                      data-warn='true'
+                    >
+                      {activeTool.qrHint}
+                    </p>
                   </div>
-                  <p
-                    className={s.qrStageHint}
-                    data-warn={activeTool.qrWarn ? 'true' : undefined}
-                  >
-                    {activeFile.raw_output
-                      ? '手机扫描二维码或直接复制下方订阅地址导入。'
-                      : qrMode === 'raw' && launchURL
-                        ? '当前为纯 HTTPS 订阅链接二维码（适合仅支持扫描网址的扫码工具）。'
-                        : activeTool.qrHint}
-                  </p>
-                </div>
+                ) : (
+                  <div className={s.qrStage}>
+                    <div className={s.qrWhiteBox}>
+                      <QRCodeCanvas
+                        value={qrValue || baseURL}
+                        size={196}
+                        level='M'
+                        includeMargin={false}
+                      />
+                    </div>
+                    <p
+                      className={s.qrStageHint}
+                      data-warn={activeTool.qrWarn ? 'true' : undefined}
+                    >
+                      {activeFile.raw_output
+                        ? '手机扫描二维码或直接复制下方订阅地址导入。'
+                        : qrMode === 'raw' && launchURL
+                          ? '当前为纯 HTTPS 订阅链接二维码（适合仅支持扫描网址的扫码工具）。'
+                          : activeTool.qrHint}
+                    </p>
+                  </div>
+                )}
 
                 {/* Credential Vault & Actions */}
                 <div className='space-y-2.5'>
