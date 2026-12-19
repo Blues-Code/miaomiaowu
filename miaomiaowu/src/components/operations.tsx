@@ -57,6 +57,7 @@ import { Trends, type Status } from "./monitor";
 import { RouteControls, type Device } from "./route-controls";
 import { NotifyPanel, type NotifyState } from "./notify-panel";
 import { LiveConnectionsDrawer } from "./live-connections-drawer";
+import { DecisionTimeline } from "./decision-timeline";
 import { MobileDevicesPanel } from "./mobile-devices-panel";
 import { ComputerHardwarePanel } from "./computer-hardware";
 import s from "./operations.module.css";
@@ -364,19 +365,6 @@ function eventSeverity(kind: string): EventSeverity {
   }
   return { code: "P3", label: "常规", tone: "muted" };
 }
-function EventGlyph({ kind }: { kind: string }) {
-  if (kind === "open") return <ZapOff size={13} />;
-  if (kind === "exit") return <ShieldAlert size={13} />;
-  if (["failure", "rollback", "retry"].includes(kind))
-    return <CircleAlert size={13} />;
-  if (["changed", "verifiedSwitch", "take", "select", "auto", "release"].includes(kind))
-    return <ArrowRightLeft size={13} />;
-  if (kind === "verified") return <ShieldCheck size={13} />;
-  if (kind === "recovered") return <CircleCheck size={13} />;
-  if (kind === "business") return <Activity size={13} />;
-  if (kind === "policy") return <SlidersHorizontal size={13} />;
-  return <Clock3 size={12} />;
-}
 
 type FoldedEvent = EventRow & {
   repeatCount: number;
@@ -456,303 +444,19 @@ function eventHeadline(e: EventRow): string {
   return reasons[e.kind] ?? e.kind;
 }
 
-function Timeline({
-  events,
-  allEvents,
-  currentNode,
-  nowSec,
-  title = "决策时间轴",
-}: {
+function Timeline(props: {
   events: EventRow[];
   allEvents?: EventRow[];
   currentNode?: string;
   nowSec?: number;
   title?: string;
 }) {
-  const [filter, set] = useState("重要");
-  const [showAll, setShowAll] = useState(false);
-  const contextEvents = allEvents ?? events;
-  // 调用方未传 nowSec 时用定时刷新的本地时钟兜底,保持渲染纯净
   const localNow = useNowSec();
-  const refNow = nowSec ?? Math.floor(localNow);
-
-  const p0 = events.filter((e) => eventSeverity(e.kind).code === "P0");
-  const p1 = events.filter((e) => eventSeverity(e.kind).code === "P1");
-  const p2 = events.filter((e) => eventSeverity(e.kind).code === "P2");
-  const p3 = events.filter((e) => eventSeverity(e.kind).code === "P3");
-  const important = events.filter((e) => eventSeverity(e.kind).code !== "P3");
-
-  // If no P0-P2 events exist yet, fall back cleanly to showing 全部
-  const activeFilter = filter === "重要" && important.length === 0 ? "全部" : filter;
-
-  const counts: Record<string, number> = {
-    重要: important.length,
-    全部: foldHeartbeats(events).length,
-    P0: p0.length,
-    P1: p1.length,
-    P2: p2.length,
-    P3: foldHeartbeats(p3).length,
-  };
-
-  const rawFiltered = events.filter((e) => {
-    const code = eventSeverity(e.kind).code;
-    if (activeFilter === "全部") return true;
-    if (activeFilter === "重要") return code !== "P3";
-    return code === activeFilter;
-  });
-
-  const folded =
-    activeFilter === "全部" || activeFilter === "P3"
-      ? foldHeartbeats(rawFiltered)
-      : rawFiltered.map((e) => ({
-          ...e,
-          repeatCount: 1,
-          earliestTime: e.time,
-        }));
-
-  const visible = showAll ? folded : folded.slice(0, 12);
-  const groups: { day: string; items: FoldedEvent[] }[] = [];
-  for (const item of visible) {
-    const day = dayKey(item.time);
-    const last = groups[groups.length - 1];
-    if (last && last.day === day) last.items.push(item);
-    else groups.push({ day, items: [item] });
-  }
-
   return (
-    <section className={s.panel}>
-      <div className={s.row}>
-        <h2>
-          <History />
-          {title}
-          {!!events.length && (
-            <span className={s.tlCountPill}>{events.length} 条记录</span>
-          )}
-        </h2>
-        <div className={s.segments} role="group" aria-label="按事件等级筛选">
-          {(
-            [
-              ["重要", "重要 P0–P2"],
-              ["全部", "全部"],
-              ["P0", "P0 严重"],
-              ["P1", "P1 调度"],
-              ["P2", "P2 恢复"],
-              ["P3", "P3 常规"],
-            ] as const
-          ).map(([key, label]) => (
-            <button
-              key={key}
-              type="button"
-              aria-pressed={activeFilter === key}
-              onClick={() => {
-                set(key);
-                setShowAll(false);
-              }}
-            >
-              {label}
-              {counts[key] > 0 && <em className={s.segCount}>{counts[key]}</em>}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Severity Overview Strip */}
-      <div className={s.tlLevelBar}>
-        {(
-          [
-            ["P0", "严重 · 出口漂移 / 故障 / 回退", "danger", p0.length],
-            ["P1", "调度 · 切换 / 熔断 / 策略", "switch", p1.length],
-            ["P2", "恢复 · 校验 / 恢复 / 探测", "ok", p2.length],
-            ["P3", "常规 · 保持最优 / 冷却心跳", "muted", foldHeartbeats(p3).length],
-          ] as const
-        ).map(([code, desc, tone, count]) => (
-          <button
-            key={code}
-            type="button"
-            className={s.tlLevelStat}
-            data-tone={tone}
-            data-active={activeFilter === code ? "true" : undefined}
-            onClick={() => {
-              set(activeFilter === code ? "重要" : code);
-              setShowAll(false);
-            }}
-          >
-            <span className={s.tlLevelTag} data-tone={tone}>
-              {code}
-            </span>
-            <span className={s.tlLevelDesc}>{desc}</span>
-            <strong>{count}</strong>
-          </button>
-        ))}
-      </div>
-
-      {!folded.length ? (
-        <div className={s.tlEmpty}>
-          <CircleCheck size={16} />
-          <span>当前等级下暂无此类决策记录</span>
-        </div>
-      ) : (
-        <div className={s.tlRoot}>
-          {groups.map((g) => (
-            <div key={g.day} className={s.tlGroup}>
-              <div className={s.tlDay}>
-                <span>{g.day}</span>
-                <i />
-              </div>
-              <div className={s.tlRail}>
-                {g.items.map((e, idx) => {
-                  const sev = eventSeverity(e.kind);
-                  const tone = sev.tone;
-                  const isFolded = e.repeatCount > 1;
-                  return (
-                    <div
-                      key={`${e.time}-${e.kind}-${idx}`}
-                      className={s.tlItem}
-                      data-tone={tone}
-                    >
-                      <span className={s.tlNode} data-tone={tone} aria-hidden>
-                        <EventGlyph kind={e.kind} />
-                      </span>
-                      <div className={s.tlCard} data-tone={tone}>
-                        <div className={s.tlCardHead}>
-                          <span className={s.tlSevBadge} data-tone={tone}>
-                            {sev.code} {sev.label}
-                          </span>
-                          <strong>{eventHeadline(e)}</strong>
-                          {isFolded && (
-                            <span className={s.tlRepeat}>
-                              ×{e.repeatCount} 轮
-                            </span>
-                          )}
-                          <time>
-                            {isFolded
-                              ? `${hmShort(e.earliestTime)} – ${hmShort(e.time)}`
-                              : clockShort(e.time)}
-                          </time>
-                        </div>
-                        <div className={s.tlChips}>
-                          {e.kind === "open" && (() => {
-                            const ctx = resolveFailoverContext(contextEvents, e, currentNode);
-                            const remainMin = e.until ? Math.ceil((e.until - refNow) / 60) : 0;
-                            return (
-                              <>
-                                {ctx?.mode === "failover" ? (
-                                  <span className={s.tlChip} data-kind="ok">
-                                    已自动容灾切至 {prettyNode(ctx.node)}
-                                  </span>
-                                ) : ctx?.mode === "unaffected" ? (
-                                  <span className={s.tlChip} data-kind="ok">
-                                    备用线路隔离 · 持续由 {prettyNode(ctx.node)} 执飞（业务无影响）
-                                  </span>
-                                ) : null}
-                                {e.until && (
-                                  <span className={s.tlChip} data-kind={remainMin > 0 ? "warn" : undefined}>
-                                    {remainMin > 0
-                                      ? `冷却至 ${hmShort(e.until)}（剩 ${remainMin} 分钟）· 连续成功 2 次恢复`
-                                      : `冷却观察于 ${hmShort(e.until)} 结束`}
-                                  </span>
-                                )}
-                              </>
-                            );
-                          })()}
-                          {e.kind === "recovered" && (
-                            <span className={s.tlChip} data-kind="ok">
-                              已重新加入自动调度候选池
-                            </span>
-                          )}
-                          {e.before && e.node ? (
-                            <span className={s.tlHop}>
-                              <span>
-                                {prettyNode(e.before)}
-                                {e.was ? ` (${e.was}ms)` : ""}
-                              </span>
-                              <ArrowRight size={11} />
-                              <b>
-                                {prettyNode(e.node)}
-                                {e.delay ? ` (${e.delay}ms)` : ""}
-                              </b>
-                            </span>
-                          ) : (
-                            e.node &&
-                            e.kind !== "open" &&
-                            e.kind !== "recovered" && (
-                              <span className={s.tlChip} data-kind="node">
-                                {prettyNode(e.node)}
-                                {e.delay ? ` · ${e.delay} ms` : ""}
-                              </span>
-                            )
-                          )}
-                          {e.other && e.other !== e.node && (
-                            <span className={s.tlChip}>
-                              候选 {prettyNode(e.other)}
-                            </span>
-                          )}
-                          {e.ip && (
-                            <span
-                              className={s.tlChip}
-                              data-kind={e.ip === target ? "ok" : "danger"}
-                            >
-                              {e.ip === target ? (
-                                <ShieldCheck size={11} />
-                              ) : (
-                                <ShieldAlert size={11} />
-                              )}
-                              {e.ip}
-                            </span>
-                          )}
-                          {e.kind === "business" && e.count != null && (
-                            <span
-                              className={s.tlChip}
-                              data-kind={e.count >= (e.total ?? 6) * 0.8 ? "ok" : "warn"}
-                            >
-                              {e.count} / {e.total ?? 6} 正常响应
-                            </span>
-                          )}
-                          {["margin", "streak", "cooldown"].includes(e.kind) && (
-                            <>
-                              {e.gap != null && e.margin != null && (
-                                <span className={s.tlChip}>
-                                  分差 {e.gap} / 门槛 {e.margin}
-                                </span>
-                              )}
-                              {!!e.streak && (
-                                <span className={s.tlChip}>
-                                  连胜 {e.streak} 轮
-                                </span>
-                              )}
-                            </>
-                          )}
-                          {e.kind === "cooldown" && !!e.remaining && (
-                            <span className={s.tlChip}>
-                              冷却剩 {e.remaining}s
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
-          {folded.length > 12 && (
-            <button
-              type="button"
-              className={s.tlMore}
-              aria-expanded={showAll}
-              onClick={() => setShowAll(!showAll)}
-            >
-              <span>
-                {showAll
-                  ? "收起更早记录"
-                  : `展开更早 ${folded.length - 12} 条记录`}
-              </span>
-              <ChevronDown size={14} />
-            </button>
-          )}
-        </div>
-      )}
-    </section>
+    <DecisionTimeline
+      {...props}
+      nowSec={props.nowSec ?? Math.floor(localNow)}
+    />
   );
 }
 function useSave() {
@@ -3790,6 +3494,7 @@ function DeviceFleetBar({
       {/* Live Connections & 1-Click Routing Inspector */}
       {active && (
         <LiveConnectionsDrawer
+          key={active.device}
           open={connDrawerOpen}
           onOpenChange={setConnDrawerOpen}
           deviceId={active.device}
