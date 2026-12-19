@@ -793,20 +793,43 @@ function SubscriptionPage() {
           </DialogHeader>
           {qrModal ? (
             (() => {
-              const encodedUrl = encodeURIComponent(qrModal.url)
+              const rewriteFormatUrl = (rawUrl: string, targetT?: string) => {
+                if (!targetT) return rawUrl
+                try {
+                  const u = new URL(rawUrl)
+                  u.searchParams.set('t', targetT)
+                  return u.toString()
+                } catch {
+                  return rawUrl
+                }
+              }
+              const targetFormat =
+                qrScheme === 'v2rayng'
+                  ? 'v2ray'
+                  : qrScheme === 'v2rayn' || qrScheme === 'clash'
+                    ? 'clash'
+                    : qrScheme === 'shadowrocket'
+                      ? 'clash-to-shadowrocket'
+                      : qrScheme === 'surge'
+                        ? 'surge'
+                        : qrScheme === 'loon'
+                          ? 'loon'
+                          : undefined
+              const targetUrl = rewriteFormatUrl(qrModal.url, targetFormat)
+              const encodedUrl = encodeURIComponent(targetUrl)
               const remark = encodeURIComponent(qrModal.name || 'SmartRealm')
               const qrPayload =
                 qrScheme === 'shadowrocket'
-                  ? `shadowrocket://add/sub://${Base64.encode(qrModal.url)}?remark=${remark}`
+                  ? `shadowrocket://add/sub://${Base64.encode(targetUrl)}?remark=${remark}`
                   : qrScheme === 'clash'
                     ? `clash://install-config?url=${encodedUrl}&name=${remark}`
                     : qrScheme === 'v2rayng'
-                      ? `v2rayng://install-config?url=${encodedUrl}`
+                      ? `v2rayng://install-sub?url=${encodedUrl}&name=${remark}`
                       : qrScheme === 'surge'
                         ? `surge:///install-config?url=${encodedUrl}`
                         : qrScheme === 'loon'
                           ? `loon://import?sub=${encodedUrl}&name=${remark}`
-                          : qrModal.url
+                          : targetUrl
               const schemeOpts = [
                 { id: 'v2rayn', label: 'v2rayN' },
                 { id: 'v2rayng', label: 'v2rayNG' },
@@ -820,7 +843,7 @@ function SubscriptionPage() {
                 qrScheme === 'v2rayn'
                   ? 'v2rayN 无系统深链协议：直接复制下方链接 → v2rayN「订阅分组」添加并选择 Mihomo 内核即可完整保留两跳固定出口。'
                   : qrScheme === 'v2rayng'
-                    ? 'Android v2rayNG 支持扫码/拉起导入；如需完整运行 SmartRealm 两跳固定出口（dialer-proxy），Android 端推荐用 FlClash / Clash Meta 扫「Clash/Stash」。'
+                    ? '已自动切换为 V2Ray 订阅格式（?t=v2ray）并使用 v2rayng://install-sub 深链：请用手机浏览器/系统相机扫码拉起，或直接复制链接到 v2rayNG「订阅分组」粘贴（注意：v2rayNG 单跳节点不含 SmartRealm 固定落地，Android 如需固定出口推荐用 FlClash / Clash Meta 扫「Clash/Stash」）。'
                     : null
               return (
                 <div className={s.qrCard}>
@@ -852,7 +875,7 @@ function SubscriptionPage() {
                       {schemeTip}
                     </p>
                   )}
-                  <div className={s.qrUrlBox}>{maskUrl(qrModal.url)}</div>
+                  <div className={s.qrUrlBox}>{maskUrl(targetUrl)}</div>
                   <div className='flex w-full gap-2'>
                     {qrScheme !== 'raw' && qrScheme !== 'v2rayn' && (
                       <Button
@@ -868,7 +891,7 @@ function SubscriptionPage() {
                     <Button
                       className='flex-1 rounded-lg text-xs'
                       onClick={() =>
-                        handleCopy('qr-modal', qrModal.url, qrModal.clientName)
+                        handleCopy('qr-modal', targetUrl, qrModal.clientName)
                       }
                     >
                       {copiedId === 'qr-modal' ? (
