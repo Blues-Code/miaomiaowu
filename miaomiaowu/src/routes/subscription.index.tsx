@@ -24,6 +24,8 @@ import {
   EyeOff,
   Sparkles,
   ExternalLink,
+  Plus,
+  Link2,
 } from 'lucide-react'
 import {
   describeMobileDevice,
@@ -103,7 +105,7 @@ type SubscribeFile = {
 const autoIcon =
   "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%232563eb' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z'/%3E%3C/svg%3E"
 
-type DevicePlatformId = 'auto' | 'macos' | 'windows' | 'android' | 'ios' | 'linux'
+type DesktopOsId = 'macos' | 'windows' | 'linux'
 type QrSchemeId =
   | 'raw'
   | 'v2rayn'
@@ -113,7 +115,7 @@ type QrSchemeId =
   | 'surge'
   | 'loon'
 
-interface DeviceVpnTool {
+interface DesktopTool {
   id: string
   name: string
   short: string
@@ -121,58 +123,27 @@ interface DeviceVpnTool {
   icon: string
   scheme: QrSchemeId
   fixedExit?: boolean
-  noInAppSubQR?: boolean
   desc: string
-  qrHint: string
-  qrWarn?: boolean
   steps: [string, string, string]
 }
 
-const DEVICE_PLATFORMS: Array<{
-  id: DevicePlatformId
+interface MobileTool {
+  id: string
+  name: string
+  short: string
+  osTag: '通用' | 'Android' | 'iOS'
+  format: string
+  icon: string
+  scheme: QrSchemeId
+  fixedExit?: boolean
+  hint: string
+}
+
+const DESKTOP_PLATFORMS: Array<{
+  id: DesktopOsId
   label: string
-  tools: DeviceVpnTool[]
+  tools: DesktopTool[]
 }> = [
-  {
-    id: 'auto',
-    label: '通用自动',
-    tools: [
-      {
-        id: 'uni-auto',
-        name: '万能自适应订阅（按客户端自动识别）',
-        short: '万能自适应',
-        format: 'auto',
-        icon: autoIcon,
-        scheme: 'raw',
-        fixedExit: true,
-        desc: '一条链接走天下 · 拉取时服务端自动识别 UA（FlClash/Clash/v2rayNG/小火箭/Surge/Stash/Loon/sing-box）',
-        qrHint:
-          '纯 https:// 通用码（?t=auto）：可直接用 v2rayNG / FlClash / Stash 扫码导入。手机上推荐扫「新手机（扫码）」模式下的专属码，每台手机地址不同，不会因 v2rayNG 去重而弹「失败」。',
-        steps: [
-          '支持直接扫码或复制链接：FlClash/Clash/Stash 下发 Mihomo 两跳 YAML；v2rayNG 自动下发完整 Xray 两跳 JSON',
-          '手机直接扫右侧二维码即可：每台手机一个专属码，扫完自动换新；用相机扫还能登记机型（可单台吊销）',
-          '唯一例外：桌面端 v2rayN 带 v2ray UA，若需跑 Mihomo 两跳固定出口请选右侧「固定出口直出」',
-        ],
-      },
-      {
-        id: 'uni-mihomo',
-        name: '固定出口直出（Mihomo / v2rayN 专用）',
-        short: 'Mihomo 固定出口',
-        format: 'clash',
-        icon: clashIcon,
-        scheme: 'clash',
-        fixedExit: true,
-        desc: '强制输出完整两跳固定出口 YAML · 桌面端 v2rayN（Mihomo 内核）推荐用这条',
-        qrHint:
-          '强制下发 Mihomo 完整链式配置（?t=clash），确保 v2rayN 等客户端不被误判为单跳 V2Ray。',
-        steps: [
-          '点击右侧「复制专属链接」获取强制 Mihomo YAML（?t=clash）',
-          '适合桌面端 v2rayN（Mihomo 内核）、Clash Verge、FlClash、OpenClash',
-          '完整保留两跳固定落地 IP、Fake-IP 防污染 DNS 与 200ms 稳态择优',
-        ],
-      },
-    ],
-  },
   {
     id: 'macos',
     label: 'macOS',
@@ -185,13 +156,11 @@ const DEVICE_PLATFORMS: Array<{
         icon: clashIcon,
         scheme: 'v2rayn',
         fixedExit: true,
-        noInAppSubQR: true,
         desc: '主力推荐 · 配合本机 Agent 实现自动择优与远程监控',
-        qrHint: '桌面端 v2rayN 不支持扫码拉起，请直接点下方「复制专属链接」粘贴导入。',
         steps: [
-          '点击右侧「复制专属链接」获取完整 Mihomo YAML 订阅（?t=clash）',
-          '打开 v2rayN → 顶部「订阅分组」→ 添加订阅并粘贴链接，点击更新订阅',
-          '内核确保使用 Mihomo，开启系统代理或 TUN 即可自动走固定出口',
+          '点击下方「复制专属链接」获取完整 Mihomo YAML（?t=clash）',
+          '打开 v2rayN → 顶部「订阅分组」→ 添加订阅并粘贴，点击更新',
+          '确保内核使用 Mihomo，开启系统代理或 TUN 即可稳定走固定出口',
         ],
       },
       {
@@ -203,11 +172,10 @@ const DEVICE_PLATFORMS: Array<{
         scheme: 'clash',
         fixedExit: true,
         desc: '原生 Mihomo 内核 · 支持一键拉起免手动粘贴',
-        qrHint: '桌面端可直接点下方「本机一键拉起」自动写入配置文件。',
         steps: [
           '确认已安装 Clash Verge Rev / Mihomo Party / FlClash',
-          '直接点击右侧「本机一键拉起」，浏览器会自动唤起客户端导入',
-          '勾选 SmartRealm 配置文件，开启自动更新即可',
+          '直接点击下方「一键拉起」，浏览器会自动唤起客户端导入',
+          '勾选 SmartRealm 配置并开启自动更新即可',
         ],
       },
       {
@@ -217,26 +185,24 @@ const DEVICE_PLATFORMS: Array<{
         format: 'surgemac',
         icon: surgeMacIcon,
         scheme: 'surge',
-        desc: 'macOS 经典网络工具 · 专属 Surge 配置格式',
-        qrHint: '点下方「本机一键拉起」或复制链接在 Surge 中从 URL 下载配置。',
+        desc: 'macOS 经典专业网络工具 · 专属 Surge 配置格式',
         steps: [
-          '点击右侧「本机一键拉起」或复制 Surge 专属链接',
+          '点击下方「一键拉起」或复制 Surge 专属订阅链接',
           '在 Surge Mac 选择「从 URL 下载配置」完成导入',
           '切换至新配置文件并启用系统代理',
         ],
       },
       {
         id: 'mac-stash',
-        name: 'Stash / sing-box',
+        name: 'Stash / 万能自适应',
         short: 'Stash',
         format: 'stash',
         icon: stashIcon,
         scheme: 'clash',
         fixedExit: true,
-        desc: 'Apple 生态原生兼容 Clash 链式规则',
-        qrHint: '支持一键拉起或扫码同步至 Stash 配置库。',
+        desc: 'Apple 生态原生兼容 Mihomo 两跳链式规则',
         steps: [
-          '点「本机一键拉起」或复制 Stash 订阅地址',
+          '点击下方「一键拉起」或复制 Stash 订阅地址',
           '在 Stash 中确认导入并启用规则模式',
           '检查 SmartRealm 策略组已自动选出最低延迟中转',
         ],
@@ -255,13 +221,11 @@ const DEVICE_PLATFORMS: Array<{
         icon: clashIcon,
         scheme: 'v2rayn',
         fixedExit: true,
-        noInAppSubQR: true,
         desc: 'Windows 主力推荐 · 完整保留两跳固定出口与智能择优',
-        qrHint: 'Windows v2rayN 请直接点击下方「复制专属链接」粘贴到订阅分组。',
         steps: [
-          '点击右侧「复制专属链接」获取完整 Mihomo 配置（?t=clash）',
-          '打开 v2rayN → 订阅分组设置 → 添加 → 粘贴 URL 并更新当前订阅',
-          '选中 SmartRealm 配置以 Mihomo 内核启动，即可享受 200ms 稳态择优',
+          '点击下方「复制专属链接」获取完整 Mihomo 配置（?t=clash）',
+          '打开 v2rayN → 订阅分组设置 → 添加 → 粘贴 URL 并更新订阅',
+          '选中 SmartRealm 配置以 Mihomo 内核启动，享 200ms 稳态择优',
         ],
       },
       {
@@ -273,11 +237,10 @@ const DEVICE_PLATFORMS: Array<{
         scheme: 'clash',
         fixedExit: true,
         desc: '图形化界面清爽 · 支持本机一键拉起导入',
-        qrHint: '点击「本机一键拉起」或复制链接粘贴至「订阅」栏。',
         steps: [
           '安装并打开 Clash Verge Rev 或 FlClash',
-          '点击右侧「本机一键拉起」直接导入 SmartRealm 订阅',
-          '打开 TUN 模式或系统代理即生效',
+          '点击下方「一键拉起」直接导入 SmartRealm 订阅',
+          '打开 TUN 模式或系统代理即可生效',
         ],
       },
       {
@@ -287,148 +250,26 @@ const DEVICE_PLATFORMS: Array<{
         format: 'sing-box',
         icon: singboxIcon,
         scheme: 'raw',
-        desc: '标准 sing-box JSON 订阅输出',
-        qrHint: '复制下方 JSON 订阅链接至 sing-box 客户端导入。',
+        desc: '标准 sing-box JSON 订阅格式输出',
         steps: [
-          '点击右侧「复制专属链接」获取 sing-box 格式地址',
+          '点击下方「复制专属链接」获取 sing-box 地址（?t=sing-box）',
           '在客户端新建远程 Profile 并粘贴链接',
           '拉取配置后启动服务即可',
         ],
       },
-    ],
-  },
-  {
-    id: 'android',
-    label: 'Android',
-    tools: [
       {
-        id: 'and-flclash',
-        name: 'FlClash / Clash Meta',
-        short: 'FlClash / CMFA',
-        format: 'clash',
-        icon: clashIcon,
-        scheme: 'clash',
-        fixedExit: true,
-        desc: 'Android 首选 · 扫码直接导入，完整保留两跳固定出口',
-        qrHint: '打开 FlClash / Clash Meta 扫码导入，或用手机浏览器点「一键拉起」。',
-        steps: [
-          '在 Android 安装 FlClash 或 Clash Meta for Android',
-          '打开 App 的「配置 → + → 扫码/从 URL 导入」对准右侧二维码',
-          '启用配置即可在手机上完整跑 SmartRealm 固定出口与 200ms 择优',
-        ],
-      },
-      {
-        id: 'and-v2rayng',
-        name: 'v2rayNG',
-        short: 'v2rayNG',
-        format: 'v2rayng',
-        icon: v2rayIcon,
+        id: 'win-auto',
+        name: '万能自适应（UA 识别）',
+        short: '万能自适应',
+        format: 'auto',
+        icon: autoIcon,
         scheme: 'raw',
         fixedExit: true,
-        desc: '原生 Xray 全量配置 · 支持 App 内直接扫码 · 自动两跳固定出口 + leastPing 切线',
-        qrHint:
-          '直接打开 v2rayNG「右上角 + → 扫描二维码」扫右侧二维码即可自动命名并拉取。默认是这台手机的专属码，地址每台不同，不会因去重弹「失败」。',
+        desc: '服务端按客户端 User-Agent 自动输出对应格式',
         steps: [
-          '右侧二维码默认是新手机专属码，扫完自动换新，多台手机依次扫即可',
-          '打开 v2rayNG 右上角「+」→「扫描二维码」直接扫右侧二维码',
-          '自动新增「SmartRealm」分组并拉取 1 张 Xray 全量配置卡（内置 35 条两跳链 + 自动切线），点连接即可',
-        ],
-      },
-      {
-        id: 'and-surfboard',
-        name: 'Surfboard',
-        short: 'Surfboard',
-        format: 'surfboard',
-        icon: surfboardIcon,
-        scheme: 'raw',
-        desc: 'Android 经典轻量规则客户端',
-        qrHint: '在 Surfboard「配置 → + → 从 URL 导入」粘贴下方链接或扫纯网址码。',
-        steps: [
-          '复制右侧 Surfboard 专属订阅链接',
-          '在 Surfboard 配置页点击「+」选择「从 URL 导入」',
-          '勾选配置后返回首页一键连接',
-        ],
-      },
-      {
-        id: 'and-singbox',
-        name: 'sing-box (SFA)',
-        short: 'sing-box',
-        format: 'sing-box',
-        icon: singboxIcon,
-        scheme: 'raw',
-        desc: '官方 sing-box for Android 客户端',
-        qrHint: '在 SFA 中新建 Remote Profile 粘贴链接或扫纯网址二维码。',
-        steps: [
-          '复制右侧 sing-box 订阅链接（?t=sing-box）',
-          '在 sing-box (SFA) 新建 Remote 类型 Profile 并粘贴',
-          '创建完成并选中后开启连接',
-        ],
-      },
-    ],
-  },
-  {
-    id: 'ios',
-    label: 'iOS',
-    tools: [
-      {
-        id: 'ios-stash',
-        name: 'Stash',
-        short: 'Stash',
-        format: 'stash',
-        icon: stashIcon,
-        scheme: 'clash',
-        fixedExit: true,
-        desc: 'iOS 固定出口首选 · 原生支持 Mihomo 两跳链式代理',
-        qrHint: '使用 iPhone 相机或 Stash 扫描此码，一步直达完整固定出口配置。',
-        steps: [
-          '用 iPhone 系统相机对准右侧二维码（或在手机浏览器点「一键拉起」）',
-          '弹窗确认跳转 Stash 自动下载并载入 SmartRealm 配置',
-          '打开开关，自动按 200ms 容差稳定优选最佳中转',
-        ],
-      },
-      {
-        id: 'ios-shadowrocket',
-        name: 'Shadowrocket（小火箭）',
-        short: '小火箭',
-        format: 'clash-to-shadowrocket',
-        icon: shadowrocketIcon,
-        scheme: 'shadowrocket',
-        desc: 'iOS 最普及客户端 · App 内扫码秒级导入',
-        qrHint: '打开 Shadowrocket 点击左上角扫码图标，对准右侧二维码秒导。',
-        steps: [
-          '打开小火箭首页，点击左上角「扫一扫」图标',
-          '对准右侧二维码，自动识别并添加 SmartRealm 订阅',
-          '开启全局路由为「配置」模式即可按分流策略运行',
-        ],
-      },
-      {
-        id: 'ios-surge',
-        name: 'Surge iOS',
-        short: 'Surge',
-        format: 'surge',
-        icon: surgeIcon,
-        scheme: 'surge',
-        desc: 'iOS 专业网络调试与代理工具',
-        qrHint: 'iPhone 相机扫码或手机端直接点击「一键拉起」导入 Surge。',
-        steps: [
-          '用 iPhone 相机扫码或点「一键拉起 Surge」',
-          '在 Surge 中确认从 URL 安装配置',
-          '启动后即可使用完整规则分流',
-        ],
-      },
-      {
-        id: 'ios-loon',
-        name: 'Loon / QuanX / Egern',
-        short: 'Loon',
-        format: 'loon',
-        icon: loonIcon,
-        scheme: 'loon',
-        desc: 'iOS 轻量规则客户端 · 支持扫码直连',
-        qrHint: 'iPhone 相机扫码拉起 Loon，或切下方纯链接手动导入。',
-        steps: [
-          '扫码拉起 Loon 或复制右侧专属订阅链接',
-          '在 Loon「配置 → 节点订阅」确认保存并更新',
-          '选择规则分流模式开启连接',
+          '复制下方万能自适应链接（?t=auto）',
+          '粘贴到任意主流代理客户端即可自动匹配格式',
+          '注：桌面端 v2rayN 建议优先选左侧「v2rayN (Mihomo)」',
         ],
       },
     ],
@@ -440,15 +281,14 @@ const DEVICE_PLATFORMS: Array<{
       {
         id: 'lin-mihomo',
         name: 'Mihomo / OpenClash',
-        short: 'Mihomo / 软路由',
+        short: 'OpenClash',
         format: 'clash',
         icon: clashIcon,
         scheme: 'raw',
         fixedExit: true,
-        desc: '适用于 OpenWrt OpenClash / Nikki / ShellCrash / Linux 网关',
-        qrHint: '复制标准 Mihomo YAML 订阅链接写入路由器或 Linux 配置文件。',
+        desc: 'OpenWrt OpenClash / Nikki / ShellCrash / Linux 网关',
         steps: [
-          '点击右侧「复制专属链接」获取完整 YAML（?t=clash）',
+          '点击下方「复制专属链接」获取完整 YAML（?t=clash）',
           '在 OpenClash / Nikki「配置订阅」新增并粘贴该链接',
           '更新配置并启用 Fake-IP，局域网设备透明享固定出口',
         ],
@@ -460,10 +300,9 @@ const DEVICE_PLATFORMS: Array<{
         format: 'sing-box',
         icon: singboxIcon,
         scheme: 'raw',
-        desc: '适用于 Linux / OpenWrt sing-box 服务',
-        qrHint: '复制 JSON 配置订阅地址用于 curl 或定时同步。',
+        desc: 'Linux / OpenWrt 原生 sing-box 服务配置',
         steps: [
-          '点击右侧「复制专属链接」（?t=sing-box）',
+          '点击下方「复制专属链接」（?t=sing-box）',
           '使用 curl 或路由面板定时拉取为 config.json',
           '重启 sing-box 服务生效',
         ],
@@ -475,12 +314,12 @@ const DEVICE_PLATFORMS: Array<{
         format: 'auto',
         icon: autoIcon,
         scheme: 'raw',
+        fixedExit: true,
         desc: '根据客户端 User-Agent 自动输出匹配格式',
-        qrHint: '万能自适应订阅链接，不同工具拉取自动匹配格式。',
         steps: [
-          '复制右侧通用自适应链接（?t=auto）',
+          '复制下方通用自适应链接（?t=auto）',
           '任意支持 UA 识别的客户端粘贴即可拉取',
-          '若需严格保留固定出口，建议指定 Mihomo 格式',
+          '若需严格保留固定出口，建议指定 OpenClash 格式',
         ],
       },
       {
@@ -491,9 +330,8 @@ const DEVICE_PLATFORMS: Array<{
         icon: uriIcon,
         scheme: 'raw',
         desc: '明文逐行 URI 链接，便于脚本解析与排错',
-        qrHint: '直接复制或 curl 拉取明文节点列表。',
         steps: [
-          '复制右侧明文 URI 链接（?t=uri）',
+          '复制下方明文 URI 链接（?t=uri）',
           '通过脚本或终端 curl 直接查看所有节点 URI',
           '适合二次加工与连通性调试',
         ],
@@ -502,8 +340,109 @@ const DEVICE_PLATFORMS: Array<{
   },
 ]
 
-function detectDefaultPlatform(): DevicePlatformId {
-  return 'auto'
+const MOBILE_TOOLS: MobileTool[] = [
+  {
+    id: 'mob-auto',
+    name: '万能自适应',
+    short: '万能自适应',
+    osTag: '通用',
+    format: 'auto',
+    icon: autoIcon,
+    scheme: 'raw',
+    fixedExit: true,
+    hint: '推荐：v2rayNG / FlClash / Stash 均可直接扫码导入；用手机相机扫还能自动登记机型。',
+  },
+  {
+    id: 'mob-v2rayng',
+    name: 'v2rayNG',
+    short: 'v2rayNG',
+    osTag: 'Android',
+    format: 'v2rayng',
+    icon: v2rayIcon,
+    scheme: 'raw',
+    fixedExit: true,
+    hint: '打开 v2rayNG 右上角「+ → 扫描二维码」直扫即用，内置完整 Xray 两跳固定出口与自动切线。',
+  },
+  {
+    id: 'mob-flclash',
+    name: 'FlClash / CMFA',
+    short: 'FlClash',
+    osTag: 'Android',
+    format: 'clash',
+    icon: clashIcon,
+    scheme: 'clash',
+    fixedExit: true,
+    hint: 'Android 首选 Mihomo 客户端：App 内扫码或用手机浏览器点「一键拉起」即可导入。',
+  },
+  {
+    id: 'mob-stash',
+    name: 'Stash',
+    short: 'Stash',
+    osTag: 'iOS',
+    format: 'stash',
+    icon: stashIcon,
+    scheme: 'clash',
+    fixedExit: true,
+    hint: 'iOS 固定出口首选：用 iPhone 相机扫码或手机端直接点「一键拉起」，完整支持两跳链式代理。',
+  },
+  {
+    id: 'mob-shadowrocket',
+    name: 'Shadowrocket',
+    short: '小火箭',
+    osTag: 'iOS',
+    format: 'clash-to-shadowrocket',
+    icon: shadowrocketIcon,
+    scheme: 'shadowrocket',
+    hint: '打开小火箭首页左上角「扫一扫」对准左侧二维码秒导，路由切为「配置」模式即可。',
+  },
+  {
+    id: 'mob-surge',
+    name: 'Surge iOS',
+    short: 'Surge',
+    osTag: 'iOS',
+    format: 'surge',
+    icon: surgeIcon,
+    scheme: 'surge',
+    hint: '用 iPhone 相机扫码或手机端点击「一键拉起」自动从 URL 安装配置。',
+  },
+  {
+    id: 'mob-loon',
+    name: 'Loon / QuanX',
+    short: 'Loon',
+    osTag: 'iOS',
+    format: 'loon',
+    icon: loonIcon,
+    scheme: 'loon',
+    hint: '用 iPhone 相机扫码拉起 Loon，或切换「纯网址码」手动添加节点订阅。',
+  },
+  {
+    id: 'mob-surfboard',
+    name: 'Surfboard',
+    short: 'Surfboard',
+    osTag: 'Android',
+    format: 'surfboard',
+    icon: surfboardIcon,
+    scheme: 'raw',
+    hint: '在 Surfboard「配置 → + → 从 URL 导入」粘贴专属链接或直接扫码。',
+  },
+  {
+    id: 'mob-singbox',
+    name: 'sing-box',
+    short: 'sing-box',
+    osTag: 'Android',
+    format: 'sing-box',
+    icon: singboxIcon,
+    scheme: 'raw',
+    hint: '在 sing-box (SFA) 新建 Remote Profile 粘贴专属链接或扫码导入。',
+  },
+]
+
+function detectDesktopOs(): DesktopOsId {
+  if (typeof navigator === 'undefined') return 'macos'
+  const ua = navigator.userAgent.toLowerCase()
+  if (ua.includes('windows')) return 'windows'
+  if (ua.includes('linux') && !ua.includes('android')) return 'linux'
+  return 'macos'
 }
 
 function buildAppLaunchLink(
@@ -557,23 +496,21 @@ function SubscriptionPage() {
     queryFn: profileQueryFn,
   })
   const [selectedFileId, setSelectedFileId] = useState<number | null>(null)
-  const [selectedPlatform, setSelectedPlatform] = useState<DevicePlatformId>(
-    () => detectDefaultPlatform()
+  const [desktopOs, setDesktopOs] = useState<DesktopOsId>(() =>
+    detectDesktopOs()
   )
-  const [selectedToolByPlat, setSelectedToolByPlat] = useState<
+  const [selectedDesktopToolByOs, setSelectedDesktopToolByOs] = useState<
     Record<string, string>
   >({})
+  const [selectedMobileToolId, setSelectedMobileToolId] =
+    useState<string>('mob-auto')
   const [qrMode, setQrMode] = useState<'deeplink' | 'raw'>('deeplink')
-  const [revealUrl, setRevealUrl] = useState(false)
+  const [revealDesktopUrl, setRevealDesktopUrl] = useState(false)
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
   const [rotateConfirmOpen, setRotateConfirmOpen] = useState(false)
-  // 手机订阅:默认("新手机"模式)二维码是一个待扫码的手机专属链接,文字链接仍是通用链接;
-  // 选中某台已登记手机时,二维码和文字链接都切换为该手机的专属链接
   const [selectedMobileId, setSelectedMobileId] = useState<string>('')
-  // 已登记手机的详情是否展开（切换手机时沿用，方便对比）
   const [showMobileDetails, setShowMobileDetails] = useState(false)
   const nowSec = useNowSec(5_000)
-  // 订阅页对所有用户开放,走用户入口:只管理自己名下的手机
   const mobileActions = useMobileDeviceActions('user')
 
   const { data: subscribeFilesData } = useQuery({
@@ -635,7 +572,6 @@ function SubscriptionPage() {
     },
   })
 
-  // 自己名下的手机;有待扫码的配对时自动轮询,扫完立刻显示机型
   const { data: mobileDevicesData } = useMobileDevices(
     Boolean(auth.accessToken),
     'user'
@@ -726,48 +662,39 @@ function SubscriptionPage() {
     : ''
   const activeUsage = activeFile ? personalUsage(activeFile.description) : null
 
-  const platformDef =
-    DEVICE_PLATFORMS.find((p) => p.id === selectedPlatform) ??
-    DEVICE_PLATFORMS[0]
-  const activeTool =
-    platformDef.tools.find(
-      (t) => t.id === selectedToolByPlat[platformDef.id]
-    ) ?? platformDef.tools[0]
+  // Desktop platform & tool
+  const desktopPlat =
+    DESKTOP_PLATFORMS.find((p) => p.id === desktopOs) ?? DESKTOP_PLATFORMS[0]
+  const desktopTool =
+    desktopPlat.tools.find(
+      (t) => t.id === selectedDesktopToolByOs[desktopPlat.id]
+    ) ?? desktopPlat.tools[0]
 
-  // 当前订阅下的手机(数量很少,直接过滤,不需要手动 memo)
+  // Mobile tool & bound phones (always visible alongside desktop!)
+  const mobileTool =
+    MOBILE_TOOLS.find((t) => t.id === selectedMobileToolId) ?? MOBILE_TOOLS[0]
+
   const activeFileMobiles = activeFile
     ? allMobileDevices.filter((m) => m.fid === activeFile.id)
     : []
+  const boundMobiles = activeFileMobiles.filter(
+    (m) => m.token && m.status === 'active'
+  )
+  const activeMobileDev =
+    boundMobiles.find((m) => m.id === selectedMobileId) ?? null
 
-  const isMobileBindingTab =
-    platformDef.id === 'android' ||
-    platformDef.id === 'ios' ||
-    platformDef.id === 'auto'
-
-  // 只有带 token 且已登记的设备才可选;UA 自动发现的记录没有专属链接,待扫码记录由"新手机"模式承载
-  const activeMobileDev = isMobileBindingTab
+  const pairDevice: MobileDeviceRecord | null = !activeMobileDev
     ? activeFileMobiles.find(
-        (m) => m.id === selectedMobileId && m.token && m.status === 'active'
+        (m) =>
+          m.status === 'pending' &&
+          m.token &&
+          !m.revoked &&
+          m.expiresAt - nowSec > 30
       ) ?? null
     : null
 
-  // "新手机"模式下二维码用的待扫码配对。为什么默认就给每台手机一个新码:
-  // v2rayNG 内置扫码器按完整地址去重,同一通用链接扫第二次会直接弹「失败」;
-  // 每台手机一个不同地址,既不会撞重复,又能顺带登记设备。服务端会复用有效期内的待扫码记录,
-  // 反复打开/刷新页面不会堆积;扫完被认领后这里拿不到待扫码记录,下面的 effect 自动换新码。
-  const pairDevice: MobileDeviceRecord | null =
-    isMobileBindingTab && !activeMobileDev
-      ? activeFileMobiles.find(
-          (m) =>
-            m.status === 'pending' &&
-            m.token &&
-            !m.revoked &&
-            m.expiresAt - nowSec > 30
-        ) ?? null
-      : null
   const needPair = Boolean(
-    isMobileBindingTab &&
-      activeFile &&
+    activeFile &&
       !activeMobileDev &&
       !pairDevice &&
       mobileDevicesData !== undefined
@@ -776,16 +703,15 @@ function SubscriptionPage() {
   const pairRequestRef = useRef<number | null>(null)
   useEffect(() => {
     if (!needPair || activeFileId === undefined) return
-    if (pairRequestRef.current === activeFileId) return // 同一订阅的请求还在路上
+    if (pairRequestRef.current === activeFileId) return
     pairRequestRef.current = activeFileId
     void mobileActions.createPair(activeFileId).finally(() => {
       pairRequestRef.current = null
     })
-    // mobileActions 每次渲染都是新对象,只在"需要新码"或订阅切换时触发
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [needPair, activeFileId])
 
-  // 认领提示:刚才展示的码被扫走(变成 active)时告诉用户登记结果,二维码随即换成下一个新码
+  // Notify when a pending QR code is claimed by a phone
   const shownPairIdRef = useRef<string | null>(null)
   useEffect(() => {
     const prevId = shownPairIdRef.current
@@ -795,14 +721,18 @@ function SubscriptionPage() {
       (m) => m.id === prevId && m.status === 'active'
     )
     if (claimed) {
-      toast.success(`已登记：${claimed.label || '新手机'}，二维码已换成下一台手机的新码`)
+      toast.success(
+        `已登记：${claimed.label || '新手机'}，二维码已自动切换为下一台手机的新码`
+      )
     }
   }, [pairDevice?.id, mobileDevicesData])
 
-  // 手机专属链接不带 t 参数:服务端按拉取客户端的 UA 自动选格式,浏览器打开则是登记页
-  const baseSubURL = activeMobileDev?.token
-    ? mobileDeviceURL(activeMobileDev.token)
-    : activeFile
+  const remark = activeFile?.name
+    ? `#${encodeURIComponent(activeFile.name)}`
+    : ''
+
+  // Desktop URL & launch link
+  const desktopBaseURL = activeFile
     ? activeFile.raw_output
       ? buildSubscriptionURL(
           activeFile.filename,
@@ -814,40 +744,53 @@ function SubscriptionPage() {
           activeFile.filename,
           activeFile.file_short_code,
           activeFile.custom_short_code,
-          activeTool.format
+          desktopTool.format
         )
     : ''
-
-  // Append #remark fragment for clipboard/direct URL imports (fixes v2rayNG defaulting group tab to "import sub")
-  const activeURL =
-    baseSubURL && activeFile?.name
-      ? `${baseSubURL}#${encodeURIComponent(activeFile.name)}`
-      : baseSubURL
-
-  const launchURL =
+  const desktopURL = desktopBaseURL ? `${desktopBaseURL}${remark}` : ''
+  const desktopLaunchURL =
     activeFile && !activeFile.raw_output
-      ? buildAppLaunchLink(activeTool.scheme, baseSubURL, activeFile.name)
+      ? buildAppLaunchLink(desktopTool.scheme, desktopBaseURL, activeFile.name)
       : null
 
-  // 二维码内容:
-  // - 选中已登记手机:固定用该手机专属链接的纯网址码(相机扫可更新机型);
-  // - "新手机"模式:用待扫码配对链接,仍按当前客户端支持深链/纯网址两种码;
-  // - 其他情况(电脑标签页、配对还没生成好):沿用通用链接。
-  const pairURL = pairDevice?.token ? mobileDeviceURL(pairDevice.token) : ''
-  const remark = activeFile?.name ? `#${encodeURIComponent(activeFile.name)}` : ''
-  const pairLaunchURL =
-    pairURL && activeFile && !activeFile.raw_output
-      ? buildAppLaunchLink(activeTool.scheme, pairURL, activeFile.name)
+  // Mobile URL, QR value & launch link
+  const mobileFallbackBaseURL = activeFile
+    ? activeFile.raw_output
+      ? buildSubscriptionURL(
+          activeFile.filename,
+          activeFile.file_short_code,
+          activeFile.custom_short_code,
+          undefined
+        )
+      : buildSubscriptionURL(
+          activeFile.filename,
+          activeFile.file_short_code,
+          activeFile.custom_short_code,
+          mobileTool.format
+        )
+    : ''
+  const pairBaseURL = pairDevice?.token ? mobileDeviceURL(pairDevice.token) : ''
+  const activeMobileBaseURL = activeMobileDev?.token
+    ? mobileDeviceURL(activeMobileDev.token)
+    : pairBaseURL || mobileFallbackBaseURL
+
+  const mobileCopyURL = activeMobileBaseURL
+    ? `${activeMobileBaseURL}${remark}`
+    : ''
+  const mobileLaunchURL =
+    activeFile && !activeFile.raw_output && activeMobileBaseURL
+      ? buildAppLaunchLink(
+          mobileTool.scheme,
+          activeMobileBaseURL,
+          activeFile.name
+        )
       : null
-  const qrValue = activeMobileDev
-    ? activeURL
-    : pairURL
-      ? qrMode === 'deeplink' && pairLaunchURL
-        ? pairLaunchURL
-        : `${pairURL}${remark}`
-      : qrMode === 'deeplink' && launchURL
-        ? launchURL
-        : activeURL
+
+  const mobileQrValue = activeMobileDev
+    ? mobileCopyURL
+    : qrMode === 'deeplink' && mobileLaunchURL
+      ? mobileLaunchURL
+      : mobileCopyURL
 
   const handleCopy = async (urlText: string, label: string) => {
     if (!urlText) return
@@ -860,7 +803,7 @@ function SubscriptionPage() {
       )
       toast.success(`已复制 ${label} 专属订阅链接`)
     } catch {
-      setRevealUrl(true)
+      setRevealDesktopUrl(true)
       toast.error('剪贴板受限，已为您展开完整链接请手动复制')
     }
   }
@@ -871,58 +814,61 @@ function SubscriptionPage() {
       <div className={s.deck}>
         <div className={s.deckLeft}>
           <span className={s.beacon} />
-          <h1>跨端接入工作台</h1>
+          <h1>订阅与跨端接入中心</h1>
           {subscribeFiles.length > 0 && (
             <span className={s.countPill}>{subscribeFiles.length} 个凭证</span>
           )}
         </div>
-        {profile && (
-          <RoutingPolicy
-            key={profile.username}
-            username={profile.username}
-            admin={profile.is_admin}
-          />
-        )}
 
-        {policyParts.length > 0 && (
-          <div className={s.policyStrip}>
-            {policyParts.map((part, idx) => {
-              const isExit = part.includes('固定出口')
-              const ipMatch = part.match(/(\d+\.\d+\.\d+\.\d+)/)
-              return (
-                <span key={idx} className={s.policyPill}>
-                  {isExit ? (
-                    <>
-                      <ShieldCheck size={13} />
-                      固定出口{' '}
-                      <strong>
-                        {ipMatch
-                          ? ipMatch[1]
-                          : part.replace('固定出口', '').trim()}
-                      </strong>
-                    </>
-                  ) : (
-                    part
-                  )}
+        <div className={s.deckRight}>
+          {profile && (
+            <RoutingPolicy
+              key={profile.username}
+              username={profile.username}
+              admin={profile.is_admin}
+            />
+          )}
+
+          {policyParts.length > 0 && (
+            <div className={s.policyStrip}>
+              {policyParts.map((part, idx) => {
+                const isExit = part.includes('固定出口')
+                const ipMatch = part.match(/(\d+\.\d+\.\d+\.\d+)/)
+                return (
+                  <span key={idx} className={s.policyPill}>
+                    {isExit ? (
+                      <>
+                        <ShieldCheck size={13} />
+                        固定出口{' '}
+                        <strong>
+                          {ipMatch
+                            ? ipMatch[1]
+                            : part.replace('固定出口', '').trim()}
+                        </strong>
+                      </>
+                    ) : (
+                      part
+                    )}
+                  </span>
+                )
+              })}
+            </div>
+          )}
+
+          {profile?.is_admin && subscribeFiles.length > 1 && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span className={s.adminPill}>
+                  <ShieldAlert size={13} />
+                  管理员视图 · 勿外发管理员链接
                 </span>
-              )
-            })}
-          </div>
-        )}
-
-        {profile?.is_admin && subscribeFiles.length > 1 && (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <span className={s.adminPill}>
-                <ShieldAlert size={13} />
-                管理员视图 · 勿外发管理员链接
-              </span>
-            </TooltipTrigger>
-            <TooltipContent>
-              点选下方成员凭证即可切换对应签发台，切勿把管理员凭证链接发给他人。
-            </TooltipContent>
-          </Tooltip>
-        )}
+              </TooltipTrigger>
+              <TooltipContent>
+                点选下方成员凭证即可切换对应电脑与手机签发台，切勿把管理员凭证链接发给他人。
+              </TooltipContent>
+            </Tooltip>
+          )}
+        </div>
       </div>
 
       {subscribeFiles.length === 0 ? (
@@ -936,7 +882,7 @@ function SubscriptionPage() {
         </Card>
       ) : (
         <>
-          {/* Zone 1: Compact Credential Selector Rail (Eliminates 4x Repeated Cards!) */}
+          {/* Zone 1: Compact Member Credential Selector Rail */}
           {subscribeFiles.length > 1 && (
             <section className={s.credRail} aria-label='切换订阅凭证'>
               {subscribeFiles.map((file, idx) => {
@@ -953,6 +899,10 @@ function SubscriptionPage() {
                     ? (Number(usage.total) / totalAll) * 100
                     : 0
                 const sum = usage ? Number(usage.up) + Number(usage.down) : 0
+                const filePhoneCount = allMobileDevices.filter(
+                  (m) => m.fid === file.id && m.token && m.status === 'active'
+                ).length
+
                 return (
                   <div
                     key={file.id}
@@ -962,13 +912,15 @@ function SubscriptionPage() {
                     data-active={isSelected ? 'true' : 'false'}
                     onClick={() => {
                       setSelectedFileId(file.id)
-                      setRevealUrl(false)
+                      setSelectedMobileId('')
+                      setRevealDesktopUrl(false)
                     }}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault()
                         setSelectedFileId(file.id)
-                        setRevealUrl(false)
+                        setSelectedMobileId('')
+                        setRevealDesktopUrl(false)
                       }
                     }}
                   >
@@ -997,6 +949,9 @@ function SubscriptionPage() {
                                 dateFormatter.format(new Date(file.expire_at))
                               : '永久有效'}
                           </span>
+                          {filePhoneCount > 0 && (
+                            <span>· {filePhoneCount} 台手机</span>
+                          )}
                         </div>
                       </div>
                       {profile?.is_admin && (
@@ -1041,31 +996,36 @@ function SubscriptionPage() {
             </section>
           )}
 
-          {/* Zone 2: Split-Studio Onboarding Workbench (Left: Device x Tool, Right: Live Permanent QR & Vault) */}
+          {/* Active Credential Unified Summary */}
           {activeFile && (
-            <section className={s.studio} aria-label='跨端接入签发工作台'>
-              {/* LEFT PANE */}
-              <div className={s.studioLeft}>
-                <div className={s.studioBanner}>
-                  <div className={s.studioBannerLeft}>
-                    <div
-                      className={s.credAvatar}
-                      style={{
-                        background: `linear-gradient(135deg, ${activeAccent}, color-mix(in srgb, ${activeAccent} 70%, #0f172a))`,
-                      }}
-                    >
-                      {activeShortName.slice(0, 1).toUpperCase() || 'S'}
-                    </div>
-                    <div>
-                      <h2>{activeFile.name}</h2>
-                      <p>
-                        选择你的终端设备与 VPN 客户端，右侧将实时签发对应格式的二维码与专属链接
-                      </p>
-                    </div>
+            <>
+              <section className={s.activeSummary}>
+                <div className={s.activeSummaryLeft}>
+                  <div
+                    className={s.credAvatar}
+                    style={{
+                      background: `linear-gradient(135deg, ${activeAccent}, color-mix(in srgb, ${activeAccent} 70%, #0f172a))`,
+                    }}
+                  >
+                    {activeShortName.slice(0, 1).toUpperCase() || 'S'}
                   </div>
+                  <div className={s.activeSummaryTitle}>
+                    <h2>
+                      {activeFile.name}
+                      <span className={s.mobileCountBadge}>
+                        <Smartphone size={11} />
+                        已绑定 {boundMobiles.length} 台手机
+                      </span>
+                    </h2>
+                    <p>
+                      左侧一键复制或拉起电脑/路由客户端，右侧扫码即绑定新手机并集中管理名下手机
+                    </p>
+                  </div>
+                </div>
 
+                <div className={s.activeUsageChips}>
                   {activeUsage && (
-                    <div className={s.studioUsageInline}>
+                    <>
                       <span>
                         累计 <strong>{activeUsage.total} GiB</strong>
                       </span>
@@ -1077,392 +1037,479 @@ function SubscriptionPage() {
                         <ArrowDownLeft className='size-3 text-teal-500' />
                         {activeUsage.down}G
                       </span>
-                      {profile?.is_admin && subscribeFiles.length === 1 && (
-                        <EditSubscription file={activeFile} />
-                      )}
-                    </div>
+                    </>
+                  )}
+                  {profile?.is_admin && subscribeFiles.length === 1 && (
+                    <EditSubscription file={activeFile} />
                   )}
                 </div>
+              </section>
 
-                {!activeFile.raw_output && (
-                  <>
-                    {/* Step 1: Device Platform Selector */}
-                    <div className={s.toolSectionLabel}>
-                      <span>1. 选择接入模式或终端设备</span>
-                      <span>默认推荐「通用自动」一条链接自适应，也可按设备查看专属拉起</span>
+              {/* Zone 2: Unified Dual-Track Studio (Desktop/Router + Mobile QR/Fleet side-by-side) */}
+              <section
+                className={s.dualStudio}
+                aria-label='电脑与手机统一接入工作台'
+              >
+                {/* === LEFT TRACK: Desktop & Router === */}
+                <div className={s.trackCard}>
+                  <div className={s.trackHead}>
+                    <div className={s.trackTitleWrap}>
+                      <span className={s.trackIcon} data-kind='desktop'>
+                        <Laptop size={17} />
+                      </span>
+                      <div className={s.trackTitleText}>
+                        <h3>电脑与路由订阅</h3>
+                        <p>复制专属链接或本机一键拉起，默认双跳固定出口</p>
+                      </div>
                     </div>
-                    <div
-                      className={s.platGrid}
-                      role='tablist'
-                      aria-label='选择终端设备'
-                    >
-                      {DEVICE_PLATFORMS.map((plat) => {
-                        const isPlatActive = plat.id === platformDef.id
-                        const PlatIcon =
-                          plat.id === 'auto'
-                            ? Sparkles
-                            : plat.id === 'macos'
+
+                    {!activeFile.raw_output && (
+                      <div
+                        className={s.osSwitch}
+                        role='tablist'
+                        aria-label='选择电脑操作系统'
+                      >
+                        {DESKTOP_PLATFORMS.map((p) => {
+                          const Icon =
+                            p.id === 'macos'
                               ? Laptop
-                              : plat.id === 'windows'
+                              : p.id === 'windows'
                                 ? Monitor
-                                : plat.id === 'linux'
-                                  ? Terminal
-                                  : Smartphone
-                        return (
-                          <button
-                            key={plat.id}
-                            type='button'
-                            role='tab'
-                            aria-selected={isPlatActive}
-                            className={s.platTile}
-                            data-active={isPlatActive ? 'true' : 'false'}
-                            onClick={() => {
-                              setSelectedPlatform(plat.id)
-                              setQrMode('deeplink')
-                            }}
-                          >
-                            <PlatIcon size={18} />
-                            <span>{plat.label}</span>
-                            <small>{plat.tools.length} 款工具</small>
-                          </button>
-                        )
-                      })}
-                    </div>
+                                : Terminal
+                          return (
+                            <button
+                              key={p.id}
+                              type='button'
+                              role='tab'
+                              aria-selected={desktopPlat.id === p.id}
+                              className={s.osBtn}
+                              data-active={
+                                desktopPlat.id === p.id ? 'true' : 'false'
+                              }
+                              onClick={() => setDesktopOs(p.id)}
+                            >
+                              <Icon size={13} />
+                              {p.label}
+                            </button>
+                          )
+                        })}
+                      </div>
+                    )}
+                  </div>
 
-                    {/* Step 2: VPN Tool Cards for Selected Device */}
-                    <div className={s.toolSectionLabel}>
-                      <span>2. 选择 {platformDef.label} 客户端</span>
-                      <span>带「固定出口」标记支持完整两跳链式代理</span>
-                    </div>
+                  {!activeFile.raw_output && (
                     <div className={s.toolGrid}>
-                      {platformDef.tools.map((tool) => {
-                        const isToolActive = tool.id === activeTool.id
+                      {desktopPlat.tools.map((tool) => {
+                        const isToolActive = tool.id === desktopTool.id
                         return (
                           <button
                             key={tool.id}
                             type='button'
                             className={s.toolCard}
                             data-active={isToolActive ? 'true' : 'false'}
-                            onClick={() => {
-                              setSelectedToolByPlat((prev) => ({
+                            onClick={() =>
+                              setSelectedDesktopToolByOs((prev) => ({
                                 ...prev,
-                                [platformDef.id]: tool.id,
+                                [desktopPlat.id]: tool.id,
                               }))
-                              setQrMode('deeplink')
-                            }}
+                            }
                           >
                             <img src={tool.icon} alt={tool.name} />
                             <div className={s.toolCardBody}>
                               <div className={s.toolCardHead}>
                                 <strong>{tool.name}</strong>
                                 <span
-                                  className={s.toolCardTag}
+                                  className={s.toolTag}
                                   data-tone={
                                     tool.fixedExit ? 'fixed' : 'single'
                                   }
                                 >
-                                  {tool.fixedExit ? '双跳固定出口' : '标准订阅'}
+                                  {tool.fixedExit ? '双跳固定' : '标准'}
                                 </span>
                               </div>
-                              <p className={s.toolCardDesc}>{tool.desc}</p>
+                              <p className={s.toolDesc}>{tool.desc}</p>
                             </div>
                           </button>
                         )
                       })}
                     </div>
+                  )}
 
-                    {/* Step 3: 3-Step Guided Onboarding */}
-                    <div className={s.stepsCard}>
-                      <div className={s.stepsCardHead}>
+                  {/* Desktop Vault & Primary Actions */}
+                  <div className={s.vaultPanel}>
+                    <div className={s.vaultMeta}>
+                      <span>
+                        当前签发：
+                        <strong>
+                          {activeFile.raw_output
+                            ? '原始订阅直出'
+                            : `${desktopPlat.label} · ${desktopTool.short}`}
+                        </strong>
+                      </span>
+                      {!activeFile.raw_output && (
+                        <span className={s.formatBadge}>
+                          ?t={desktopTool.format}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className={s.vaultBox}>
+                      <Link2 className='size-3.5 shrink-0 text-muted-foreground' />
+                      <code
+                        title={
+                          revealDesktopUrl
+                            ? desktopURL
+                            : '已脱敏展示，点右侧眼睛可查看完整链接'
+                        }
+                      >
+                        {revealDesktopUrl ? desktopURL : maskUrl(desktopURL)}
+                      </code>
+                      <button
+                        type='button'
+                        className={s.vaultIconBtn}
+                        title={revealDesktopUrl ? '隐藏完整链接' : '查看完整链接'}
+                        onClick={() => setRevealDesktopUrl((v) => !v)}
+                      >
+                        {revealDesktopUrl ? (
+                          <EyeOff size={13.5} />
+                        ) : (
+                          <Eye size={13.5} />
+                        )}
+                      </button>
+                      <button
+                        type='button'
+                        className={s.vaultIconBtn}
+                        data-copied={
+                          copiedKey === desktopURL ? 'true' : undefined
+                        }
+                        title='复制完整链接'
+                        onClick={() =>
+                          void handleCopy(
+                            desktopURL,
+                            `${activeShortName} (${desktopTool.short})`
+                          )
+                        }
+                      >
+                        {copiedKey === desktopURL ? (
+                          <Check size={13.5} />
+                        ) : (
+                          <Copy size={13.5} />
+                        )}
+                      </button>
+                    </div>
+
+                    <div
+                      className={
+                        desktopLaunchURL ? s.actionRow : s.actionRowSingle
+                      }
+                    >
+                      <button
+                        type='button'
+                        className={s.primaryBtn}
+                        data-copied={
+                          copiedKey === desktopURL ? 'true' : undefined
+                        }
+                        onClick={() =>
+                          void handleCopy(
+                            desktopURL,
+                            `${activeShortName} (${desktopTool.short})`
+                          )
+                        }
+                      >
+                        {copiedKey === desktopURL ? (
+                          <Check size={15} />
+                        ) : (
+                          <Copy size={15} />
+                        )}
+                        <span>
+                          {copiedKey === desktopURL
+                            ? '已复制电脑订阅链接'
+                            : activeFile.raw_output
+                              ? '复制原始订阅链接'
+                              : `复制 ${desktopTool.short} 专属链接`}
+                        </span>
+                      </button>
+                      {desktopLaunchURL && (
+                        <a href={desktopLaunchURL} className={s.secondaryBtn}>
+                          <ExternalLink size={14} />
+                          <span>一键拉起</span>
+                        </a>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Compact 3-Step Onboarding Strip */}
+                  {!activeFile.raw_output && (
+                    <div className={s.stepsStrip}>
+                      <div className={s.stepsHead}>
                         <span className='inline-flex items-center gap-1.5'>
                           <Sparkles className='size-3.5 text-primary' />
-                          {platformDef.label} · {activeTool.short} 三步接入指引
-                        </span>
-                        <span className='font-mono text-[11px] font-normal text-muted-foreground'>
-                          格式 ?t={activeTool.format}
+                          {desktopPlat.label} · {desktopTool.short} 接入步骤
                         </span>
                       </div>
                       <div className={s.stepsList}>
-                        {activeTool.steps.map((stepText, idx) => (
-                          <div key={idx} className={s.stepRow}>
-                            <span className={s.stepNum}>0{idx + 1}</span>
+                        {desktopTool.steps.map((stepText, idx) => (
+                          <div key={idx} className={s.stepItem}>
+                            <span className={s.stepNum}>{idx + 1}</span>
                             <span>{stepText}</span>
                           </div>
                         ))}
                       </div>
                     </div>
-                  </>
-                )}
-              </div>
-
-              {/* RIGHT PANE: Permanent Live QR + Credential Vault */}
-              <div className={s.studioRight}>
-                <div className={s.issueHead}>
-                  <div className={s.issueIdentity}>
-                    <img
-                      src={activeFile.raw_output ? clashIcon : activeTool.icon}
-                      alt={activeTool.short}
-                    />
-                    <div>
-                      <strong>
-                        {activeShortName} ·{' '}
-                        {activeFile.raw_output
-                          ? '原始订阅'
-                          : `${platformDef.label} / ${activeTool.short}`}
-                      </strong>
-                      <span>
-                        {activeFile.raw_output
-                          ? '原始配置直出'
-                          : activeTool.fixedExit
-                            ? '已启用 SmartRealm 两跳固定出口 + 200ms 智能择优'
-                            : `输出格式：${activeTool.format}`}
-                      </span>
-                    </div>
-                  </div>
-                  {launchURL && !activeTool.noInAppSubQR && (
-                    <div
-                      className={s.qrModeSwitch}
-                      role='group'
-                      aria-label='二维码内容模式'
-                    >
-                      <button
-                        type='button'
-                        data-active={qrMode === 'deeplink' ? 'true' : 'false'}
-                        onClick={() => setQrMode('deeplink')}
-                      >
-                        App 直连码
-                      </button>
-                      <button
-                        type='button'
-                        data-active={qrMode === 'raw' ? 'true' : 'false'}
-                        onClick={() => setQrMode('raw')}
-                      >
-                        纯网址码
-                      </button>
-                    </div>
                   )}
                 </div>
 
-                {/* 手机订阅条:每台手机独立链接,扫码登记机型,可单台吊销;普通用户也可自助管理自己的手机 */}
-                {isMobileBindingTab && (
-                  <div className='rounded-xl border border-border bg-muted/30 p-2.5'>
-                    <div className='flex flex-wrap items-center justify-between gap-2'>
-                      <span className='inline-flex items-center gap-1.5 text-[11.5px] font-medium text-foreground'>
-                        <Smartphone className='size-3.5 text-primary' />
-                        手机订阅
-                        <span className='font-normal text-muted-foreground'>
-                          · 每台手机独立链接，扫码自动登记机型
-                        </span>
+                {/* === RIGHT TRACK: Mobile QR Onboarding & Bound Phones === */}
+                <div className={`${s.trackCard} ${s.trackCardMobile}`}>
+                  <div className={s.trackHead}>
+                    <div className={s.trackTitleWrap}>
+                      <span className={s.trackIcon} data-kind='mobile'>
+                        <Smartphone size={17} />
                       </span>
-                      {/* 监控中心的全量手机面板仅管理员可见 */}
-                      {profile?.is_admin && (
-                        <Link
-                          to='/'
-                          className='text-[11px] text-primary hover:underline'
-                        >
-                          监控中心管理 →
-                        </Link>
-                      )}
+                      <div className={s.trackTitleText}>
+                        <h3>手机扫码与设备管理</h3>
+                        <p>每台手机一码独立登记，可按单台查看机型与吊销</p>
+                      </div>
                     </div>
-                    <div className='mt-2 flex flex-wrap items-center gap-1.5'>
+                    {profile?.is_admin && (
+                      <Link to='/' className={s.phonesHeadLink}>
+                        监控中心管理 →
+                      </Link>
+                    )}
+                  </div>
+
+                  {/* Unified Mobile Client Selector Pills */}
+                  {!activeFile.raw_output && (
+                    <div
+                      className={s.mobileToolPills}
+                      role='tablist'
+                      aria-label='选择手机客户端'
+                    >
+                      {MOBILE_TOOLS.map((mt) => (
+                        <button
+                          key={mt.id}
+                          type='button'
+                          role='tab'
+                          aria-selected={mt.id === mobileTool.id}
+                          className={s.mobileToolChip}
+                          data-active={
+                            mt.id === mobileTool.id ? 'true' : 'false'
+                          }
+                          onClick={() => {
+                            setSelectedMobileToolId(mt.id)
+                            setQrMode('deeplink')
+                          }}
+                        >
+                          <img src={mt.icon} alt={mt.short} />
+                          <span>{mt.short}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Hero Live QR Stage */}
+                  <div className={s.qrHero}>
+                    <div className={s.qrFrame}>
+                      <div className={s.qrWhiteBox}>
+                        <QRCodeCanvas
+                          value={mobileQrValue || baseURL}
+                          size={168}
+                          level='M'
+                          includeMargin={false}
+                        />
+                      </div>
+                      {!activeMobileDev &&
+                        mobileLaunchURL &&
+                        !activeFile.raw_output && (
+                          <div
+                            className={s.qrModeSwitch}
+                            role='group'
+                            aria-label='二维码格式'
+                          >
+                            <button
+                              type='button'
+                              data-active={
+                                qrMode === 'deeplink' ? 'true' : 'false'
+                              }
+                              onClick={() => setQrMode('deeplink')}
+                            >
+                              App 直连码
+                            </button>
+                            <button
+                              type='button'
+                              data-active={qrMode === 'raw' ? 'true' : 'false'}
+                              onClick={() => setQrMode('raw')}
+                            >
+                              纯网址码
+                            </button>
+                          </div>
+                        )}
+                    </div>
+
+                    <div className={s.qrInfoCol}>
+                      <span
+                        className={s.qrStatusBadge}
+                        data-kind={activeMobileDev ? 'bound' : 'pair'}
+                      >
+                        <QrCode size={12} />
+                        {activeMobileDev
+                          ? `已登记 · ${activeMobileDev.label || '手机设备'}`
+                          : pairBaseURL
+                            ? '新手机专属码 · 扫完自动换新'
+                            : `${mobileTool.short} 订阅码`}
+                      </span>
+
+                      <p className={s.qrHintText}>
+                        {activeMobileDev
+                          ? '这是这台手机的专属链接。如需补全或刷新机型信息，用手机相机再扫一次即可，无需重新导入。'
+                          : activeFile.raw_output
+                            ? '手机扫描二维码或直接复制专属链接导入。'
+                            : mobileTool.hint}
+                      </p>
+
+                      <div className={s.qrMiniActions}>
+                        <button
+                          type='button'
+                          className={s.miniCopyBtn}
+                          data-copied={
+                            copiedKey === mobileCopyURL ? 'true' : undefined
+                          }
+                          onClick={() =>
+                            void handleCopy(
+                              mobileCopyURL,
+                              activeMobileDev
+                                ? activeMobileDev.label || '手机专属'
+                                : `手机 (${mobileTool.short})`
+                            )
+                          }
+                        >
+                          {copiedKey === mobileCopyURL ? (
+                            <Check size={13} />
+                          ) : (
+                            <Copy size={13} />
+                          )}
+                          <span>
+                            {copiedKey === mobileCopyURL
+                              ? '已复制手机链接'
+                              : '复制手机链接'}
+                          </span>
+                        </button>
+
+                        {mobileLaunchURL && (
+                          <a href={mobileLaunchURL} className={s.miniCopyBtn}>
+                            <ExternalLink size={13} />
+                            <span>手机一键拉起</span>
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Integrated Bound Phones Manager */}
+                  <div className={s.phonesSection}>
+                    <div className={s.phonesHead}>
+                      <span>
+                        已接入手机（{boundMobiles.length} 台）· 点击切换专属码
+                      </span>
+                    </div>
+
+                    <div className={s.phoneChipsRow}>
                       <button
                         type='button'
+                        className={s.phoneChip}
+                        data-active={!activeMobileDev ? 'true' : 'false'}
                         onClick={() => setSelectedMobileId('')}
-                        className={`cursor-pointer rounded-md border px-2 py-1 text-[11px] transition-colors ${
-                          !activeMobileDev
-                            ? 'border-primary bg-primary/10 font-medium text-primary'
-                            : 'border-border bg-background text-muted-foreground hover:text-foreground'
-                        }`}
                       >
-                        新手机（扫码）
+                        <Plus size={12} />
+                        新手机扫码
                       </button>
-                      {activeFileMobiles
-                        .filter((m) => m.token && m.status === 'active')
-                        .map((m) => (
+
+                      {boundMobiles.map((m) => {
+                        const missingModel = needsModelReport(m)
+                        return (
                           <button
                             key={m.id}
                             type='button'
+                            className={s.phoneChip}
+                            data-active={
+                              activeMobileDev?.id === m.id ? 'true' : 'false'
+                            }
                             onClick={() => setSelectedMobileId(m.id)}
-                            className={`inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition-colors ${
-                              activeMobileDev?.id === m.id
-                                ? 'border-primary bg-primary/10 font-medium text-primary'
-                                : 'border-border bg-background text-muted-foreground hover:text-foreground'
-                            }`}
+                            title={
+                              missingModel
+                                ? '尚未上报机型，点击后用相机扫上方二维码可补全'
+                                : describeMobileDevice(m)
+                            }
                           >
                             <span
-                              className='size-1.5 rounded-full bg-emerald-500'
-                            />
-                            {m.label || '待扫码'}
-                          </button>
-                        ))}
-                    </div>
-                    {activeMobileDev && (
-                      <div className='mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2 text-[11px]'>
-                        <span className='text-muted-foreground'>
-                          {/* 客户端拉订阅不带机型，缺机型时明确告诉用户怎么补，而不是笼统的“等待上报” */}
-                          {`已登记 · ${describeMobileDevice(activeMobileDev) || '等待手机上报详细信息'}`}
-                          {needsModelReport(activeMobileDev) && (
-                            <span className='text-amber-600'> · 未上报机型，用手机相机扫右侧码可补全</span>
-                          )}
-                        </span>
-                        <span className='flex items-center gap-3'>
-                          <button
-                            type='button'
-                            onClick={() => setShowMobileDetails((v) => !v)}
-                            className='cursor-pointer text-primary hover:underline'
-                          >
-                            {showMobileDetails ? '收起详情' : '详情'}
-                          </button>
-                          <button
-                            type='button'
-                            onClick={async () => {
-                              if (await mobileActions.revoke(activeMobileDev)) {
-                                setSelectedMobileId('')
+                              className={
+                                missingModel
+                                  ? s.phoneChipWarnDot
+                                  : s.phoneChipDot
                               }
-                            }}
-                            className='cursor-pointer text-destructive hover:underline'
-                          >
-                            吊销这台手机
+                            />
+                            <span>{m.label || '已登记手机'}</span>
                           </button>
-                        </span>
-                        {showMobileDetails && (
-                          <div className='w-full'>
-                            <MobileDetailGrid device={activeMobileDev} />
+                        )
+                      })}
+                    </div>
+
+                    {activeMobileDev && (
+                      <div className={s.phoneDetailBox}>
+                        <div className={s.phoneDetailTop}>
+                          <span className='text-muted-foreground'>
+                            {describeMobileDevice(activeMobileDev) ||
+                              '等待手机上报详细信息'}
+                            {needsModelReport(activeMobileDev) && (
+                              <span className='text-amber-600 dark:text-amber-400'>
+                                {' '}
+                                · 未上报机型，用手机相机扫上方码可补全
+                              </span>
+                            )}
+                          </span>
+                          <div className={s.phoneDetailActions}>
+                            <button
+                              type='button'
+                              className={s.textBtn}
+                              onClick={() => setShowMobileDetails((v) => !v)}
+                            >
+                              {showMobileDetails ? '收起详情' : '查看详情'}
+                            </button>
+                            <button
+                              type='button'
+                              className={s.textBtnDanger}
+                              onClick={async () => {
+                                if (
+                                  await mobileActions.revoke(activeMobileDev)
+                                ) {
+                                  setSelectedMobileId('')
+                                }
+                              }}
+                            >
+                              吊销此手机
+                            </button>
                           </div>
+                        </div>
+
+                        {showMobileDetails && (
+                          <MobileDetailGrid device={activeMobileDev} />
                         )}
                       </div>
                     )}
                   </div>
-                )}
-
-                {/* Live Always-Visible QR Stage (or Honest Direct-Import Panel for clients whose in-app scanner rejects sub URLs) */}
-                {!activeFile.raw_output && activeTool.noInAppSubQR && !activeMobileDev ? (
-                  <div className={s.qrStage}>
-                    <div className='flex size-11 items-center justify-center rounded-2xl bg-amber-500/12 text-amber-600 dark:text-amber-400'>
-                      <ShieldAlert className='size-5' />
-                    </div>
-                    <strong className='text-center text-sm font-semibold text-foreground'>
-                      {activeTool.short} 不支持 App 内扫码导入订阅
-                    </strong>
-                    <p
-                      className={s.qrStageHint}
-                      data-warn='true'
-                    >
-                      {activeTool.qrHint}
-                    </p>
-                  </div>
-                ) : (
-                  <div className={s.qrStage}>
-                    <div className={s.qrWhiteBox}>
-                      <QRCodeCanvas
-                        value={qrValue || baseURL}
-                        size={196}
-                        level='M'
-                        includeMargin={false}
-                      />
-                    </div>
-                    <p
-                      className={s.qrStageHint}
-                      data-warn={
-                        activeTool.qrWarn && !activeMobileDev && !pairURL ? 'true' : undefined
-                      }
-                    >
-                      {/* 手机模式下二维码是该手机专属链接,提示扫码方式与能采集到的信息,通用客户端说明不再适用 */}
-                      {activeMobileDev
-                        ? '这是该手机的专属链接。想补全或更新机型信息，用手机相机再扫一次即可，客户端无需重新导入。'
-                        : pairURL
-                        ? '这是一台新手机的专属码：v2rayNG / 小火箭等客户端扫码直接导入，用相机或微信扫还能登记机型。每台手机扫一个码，扫完自动换新；电脑请复制下方通用链接。'
-                        : activeFile.raw_output
-                        ? '手机扫描二维码或直接复制下方订阅地址导入。'
-                        : qrMode === 'raw' && launchURL
-                          ? '当前为纯 HTTPS 订阅链接二维码（适合仅支持扫描网址的扫码工具）。'
-                          : activeTool.qrHint}
-                    </p>
-                  </div>
-                )}
-
-                {/* Credential Vault & Actions */}
-                <div className='space-y-2.5'>
-                  <div className={s.vaultBox}>
-                    <QrCode className='size-3.5 shrink-0 text-muted-foreground' />
-                    <code title={revealUrl ? activeURL : '已脱敏展示，点击右侧眼睛图标可临时查看'}>
-                      {revealUrl ? activeURL : maskUrl(activeURL)}
-                    </code>
-                    <button
-                      type='button'
-                      className={s.vaultIconBtn}
-                      title={revealUrl ? '隐藏完整链接' : '查看完整链接'}
-                      onClick={() => setRevealUrl((v) => !v)}
-                    >
-                      {revealUrl ? <EyeOff size={13.5} /> : <Eye size={13.5} />}
-                    </button>
-                    <button
-                      type='button'
-                      className={s.vaultIconBtn}
-                      data-copied={copiedKey === activeURL ? 'true' : undefined}
-                      title='复制完整链接'
-                      onClick={() =>
-                        void handleCopy(
-                          activeURL,
-                          `${activeShortName} (${activeTool.short})`
-                        )
-                      }
-                    >
-                      {copiedKey === activeURL ? (
-                        <Check size={13.5} />
-                      ) : (
-                        <Copy size={13.5} />
-                      )}
-                    </button>
-                  </div>
-
-                  <div
-                    className={
-                      launchURL ? s.issueActions : s.issueActionsSingle
-                    }
-                  >
-                    <button
-                      type='button'
-                      className={s.primaryBtn}
-                      data-copied={copiedKey === activeURL ? 'true' : undefined}
-                      onClick={() =>
-                        void handleCopy(
-                          activeURL,
-                          `${activeShortName} (${activeTool.short})`
-                        )
-                      }
-                    >
-                      {copiedKey === activeURL ? (
-                        <Check size={15} />
-                      ) : (
-                        <Copy size={15} />
-                      )}
-                      <span>
-                        {copiedKey === activeURL
-                          ? '已复制专属链接'
-                          : `复制 ${activeTool.short} 专属链接`}
-                      </span>
-                    </button>
-                    {launchURL && (
-                      <a href={launchURL} className={s.secondaryBtn}>
-                        <ExternalLink size={14} />
-                        <span>一键拉起</span>
-                      </a>
-                    )}
-                  </div>
                 </div>
-              </div>
-            </section>
+              </section>
+            </>
           )}
         </>
       )}
 
-      {/* Zone 3: Security, Token Rotation & Access Audit */}
+      {/* Zone 3: Compact Security & Audit Bar */}
       <section className={s.auditCard} aria-label='凭证安全与访问审计'>
         <div className={s.auditHead}>
           <div className={s.auditTitleGroup}>
             <span className={s.auditIcon}>
-              <KeyRound size={16} />
+              <KeyRound size={15} />
             </span>
             <div>
               <h2>凭证安全与防泄漏</h2>
@@ -1495,10 +1542,10 @@ function SubscriptionPage() {
         {profile?.is_admin && auditEvents && (
           <div className={s.auditBody}>
             <div className={s.auditSummaryRow}>
-              <span className={s.auditStat}>
+              <span>
                 当前活动封禁 IP：<strong>{auditEvents.bans.length}</strong>
               </span>
-              <span className={s.auditStat}>
+              <span>
                 近期安全事件：<strong>{auditEvents.events.length}</strong> 条
               </span>
             </div>
