@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { useState, useEffect, useCallback, useRef, useMemo, type CSSProperties } from 'react'
 import { createFileRoute, redirect } from '@tanstack/react-router'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
@@ -167,7 +166,6 @@ function TemplatesV3Page() {
   const queryClient = useQueryClient()
   const isMobile = useMediaQuery('(max-width: 767px)')
   const isTablet = useMediaQuery('(min-width: 768px) and (max-width: 1024px)')
-  const _isDesktop = useMediaQuery('(min-width: 1025px)')
 
   // Dialog states
   const [isEditorOpen, setIsEditorOpen] = useState(false)

@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { useState, useEffect, useMemo, useRef } from 'react'
 import { createFileRoute, redirect, useNavigate } from '@tanstack/react-router'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
@@ -89,6 +88,28 @@ const TYPE_LABELS = {
   create: '创建',
   import: '导入',
   upload: '上传',
+}
+
+// PUT /api/admin/subscribe-files/:id 的请求体。
+// 与编辑表单 state（metadataForm）形状不同：日期已转成 ISO 字符串、流量上限已转成数字。
+// 字段与后端 internal/handler/subscribe_files.go 的 subscribeFileRequest 对应；
+// 后端按字段是否出现做部分更新，因此除 name/description 外都是可选的——
+// 列表里的快捷操作（续期、改流量、改统计服务器、改短链等）只携带自己关心的字段。
+type SubscribeFileUpdatePayload = {
+  name: string
+  description: string
+  filename?: string
+  template_filename?: string | null
+  selected_tags?: string[]
+  selected_node_ids?: number[]
+  auto_sync_custom_rules?: boolean
+  selected_custom_rule_ids?: number[]
+  selected_override_script_ids?: number[]
+  custom_short_code?: string
+  expire_at?: string | null
+  raw_output?: boolean
+  traffic_limit?: number | null
+  stats_server_ids?: string
 }
 
 type ExternalSubscription = {
@@ -299,7 +320,6 @@ function SubscribeFilesPage() {
   )
 
   // 对话框状态
-  const [, setImportDialogOpen] = useState(false)
   const [uploadDialogOpen, setUploadDialogOpen] = useState(false)
   const [aggregateDialogOpen, setAggregateDialogOpen] = useState(false)
   const [aggregateForm, setAggregateForm] = useState({
@@ -351,14 +371,6 @@ function SubscribeFilesPage() {
   const [missingNodes, setMissingNodes] = useState<string[]>([])
   const [replacementChoice, setReplacementChoice] = useState<string>('DIRECT')
   const [pendingConfigAfterSave, setPendingConfigAfterSave] = useState('')
-
-  // 导入表单
-  const [_importForm, setImportForm] = useState({
-    name: '',
-    description: '',
-    url: '',
-    filename: '',
-  })
 
   // 上传表单
   const [uploadForm, setUploadForm] = useState({
@@ -632,24 +644,6 @@ function SubscribeFilesPage() {
     return Array.from(tags).sort()
   }, [allNodesData])
 
-  // 导入订阅
-  const _importMutation = useMutation({
-    mutationFn: async (data: typeof _importForm) => {
-      const response = await api.post('/api/admin/subscribe-files/import', data)
-      return response.data
-    },
-		onSuccess: (_data) => {
-      queryClient.invalidateQueries({ queryKey: ['subscribe-files'] })
-      queryClient.invalidateQueries({ queryKey: ['user-subscriptions'] })
-      toast.success('订阅导入成功')
-      setImportDialogOpen(false)
-      setImportForm({ name: '', description: '', url: '', filename: '' })
-    },
-    onError: (error: any) => {
-      toast.error(error.response?.data?.error || '导入失败')
-    },
-  })
-
   // 上传文件
   const uploadMutation = useMutation({
     mutationFn: async () => {
@@ -758,7 +752,7 @@ function SubscribeFilesPage() {
 
   // 更新订阅元数据
   const updateMetadataMutation = useMutation({
-    mutationFn: async (payload: { id: number; data: typeof metadataForm }) => {
+    mutationFn: async (payload: { id: number; data: SubscribeFileUpdatePayload }) => {
       const response = await api.put(`/api/admin/subscribe-files/${payload.id}`, payload.data)
       return response.data
     },
@@ -954,6 +948,7 @@ function SubscribeFilesPage() {
   const updateProxyProviderMutation = useMutation({
     mutationFn: async (data: {
       id: number
+      external_subscription_id: number
       name: string
       type: string
       interval: number
@@ -3369,7 +3364,8 @@ const handleUpload = () => {
                                         name: file.name,
                                         description: file.description,
                                         auto_sync_custom_rules: file.auto_sync_custom_rules,
-                                        custom_short_code: customLinkInput.trim() || null,
+                                        // 输入为空即清除：必须提交空字符串，null 在后端 *string 上等同“未提供”，不会清除
+                                        custom_short_code: customLinkInput.trim(),
                                       }
                                     }, {
                                       onSuccess: () => {
@@ -4388,8 +4384,8 @@ const handleUpload = () => {
                                     size='icon'
                                     className='h-6 w-6'
                                     onClick={() => {
-                                      // 循环切换: both -> download -> upload -> none -> both
-                                      const nextMode = mode === 'both' ? 'download' : mode === 'download' ? 'upload' : mode === 'upload' ? 'none' : 'both'
+                                      // 循环切换 both -> download -> upload -> none -> both；此处已在 none 分支内，下一个固定为 both
+                                      const nextMode = 'both'
                                       updateExternalSubMutation.mutate({
                                         id: sub.id,
                                         name: sub.name,
@@ -4924,7 +4920,6 @@ const handleUpload = () => {
                     getRowKey={(config) => config.id}
                     columns={[
                       {
-                        key: 'select',
                         header: (
                           <Checkbox
                             checked={filteredProxyProviderConfigs.length > 0 && filteredProxyProviderConfigs.every(c => selectedProxyProviderIds.has(c.id))}
@@ -4944,14 +4939,12 @@ const handleUpload = () => {
                         headerClassName: 'text-center'
                       },
                       {
-                        key: 'name',
                         header: '名称',
                         cell: (config) => (
                           <div className='font-medium'>{config.name}</div>
                         )
                       },
                       {
-                        key: 'external_subscription',
                         header: '关联订阅',
                         cell: (config) => {
                           const sub = externalSubs.find(s => s.id === config.external_subscription_id)
@@ -4963,7 +4956,6 @@ const handleUpload = () => {
                         }
                       },
                       {
-                        key: 'process_mode',
                         header: '处理模式',
                         cell: (config) => (
                           <Tooltip>
@@ -4992,7 +4984,6 @@ const handleUpload = () => {
                         cellClassName: 'text-center'
                       },
                       {
-                        key: 'filter',
                         header: '过滤规则',
                         cell: (config) => (
                           <div className='text-xs text-muted-foreground max-w-[150px] truncate'>
@@ -5007,7 +4998,6 @@ const handleUpload = () => {
                         )
                       },
                       {
-                        key: 'actions',
                         header: '操作',
                         cell: (config) => (
                           <div className='flex items-center gap-1'>
@@ -5442,7 +5432,7 @@ const handleUpload = () => {
         setEditMetadataDialogOpen(open)
         if (!open) {
           setEditingMetadata(null)
-          setMetadataForm({ name: '', description: '', filename: '', template_filename: '', selected_tags: [], expire: undefined, traffic_limit: '', stats_server_ids: '' })
+          setMetadataForm({ name: '', description: '', filename: '', template_filename: '', selected_tags: [], selected_node_ids: [], expire: undefined, traffic_limit: '', stats_server_ids: '' })
         }
       }}>
         <DialogContent className='sm:max-w-lg max-h-[90vh] flex flex-col'>

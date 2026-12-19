@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { Outlet, createFileRoute, redirect } from '@tanstack/react-router'
 import { useAuthStore } from '@/stores/auth-store'
 

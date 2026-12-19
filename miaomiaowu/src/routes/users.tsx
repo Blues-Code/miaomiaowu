@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, redirect } from '@tanstack/react-router'
@@ -57,6 +56,13 @@ type UserRow = {
   subscription_fetch_until?: number
   two_factor_enabled?: boolean
   passkey_count?: number
+}
+
+// /api/subscriptions 返回的订阅文件条目；这里只声明用户分配弹窗实际用到的字段
+type SubscriptionOption = {
+  id: number
+  name: string
+  description?: string
 }
 
 type SubscriptionFetchPayload = {
@@ -199,7 +205,7 @@ function UsersPage() {
     queryKey: ['admin-all-subscriptions'],
     queryFn: async () => {
       const response = await api.get('/api/subscriptions')
-      return response.data?.subscriptions ?? []
+      return (response.data?.subscriptions ?? []) as SubscriptionOption[]
     },
     enabled: Boolean(isAdmin && auth.accessToken),
     staleTime: 60 * 1000,
@@ -451,7 +457,7 @@ function UsersPage() {
               <Button
                 size='sm'
                 onClick={() => {
-                  setCreateState({ username: '', email: '', nickname: '', password: generatePassword(), subscriptionIds: [] })
+                  setCreateState({ username: '', email: '', nickname: '', password: generatePassword(), remark: '', subscriptionIds: [] })
                   setCreateOpen(true)
                 }}
               >

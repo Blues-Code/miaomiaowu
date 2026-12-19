@@ -11,6 +11,10 @@ export interface ProxyNode {
   uuid?: string
   method?: string
   cipher?: string
+  // 传输层（tcp/ws/grpc/xhttp 等），节点列表会把它当文本直接渲染，因此单独声明为 string
+  network?: string
+  // xhttp 传输的模式（auto/packet-up/stream-up 等），仅 network === 'xhttp' 时有意义
+  mode?: string
   [key: string]: unknown
   'spider-x'?: string
 }

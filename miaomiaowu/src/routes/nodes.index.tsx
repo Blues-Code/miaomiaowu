@@ -1,4 +1,3 @@
-// @ts-nocheck
 import React, {
   useState,
   useMemo,
@@ -195,6 +194,13 @@ type TempNode = {
   isSaved?: boolean
   dbId?: number
   dbNode?: ParsedNode
+}
+
+// 列表展示用的节点：已保存节点与临时节点合并后的统一形状。
+// isSaved/dbId 在合并时一定会赋值（临时节点 dbId 为 0），因此这里收紧为必填。
+type DisplayNode = TempNode & {
+  isSaved: boolean
+  dbId: number
 }
 
 const PROTOCOL_COLORS: Record<string, string> = {
@@ -693,13 +699,13 @@ function getStoredRenderMode(): RenderMode | null {
 }
 
 // 未手动改过前缀时，用订阅名生成默认展示名前缀；用户清空后保持为空。
-function resolveNodeNamePrefix(touched, current, subscriptionName) {
+function resolveNodeNamePrefix(touched: boolean, current: string, subscriptionName: string | undefined): string {
   if (touched) return current || ''
   const name = (subscriptionName || '').trim()
   return name ? `〖${name}〗` : ''
 }
 
-function applyNodeNamePrefix(prefix, name) {
+function applyNodeNamePrefix(prefix: string, name: string): string {
   if (!prefix || !String(prefix).trim()) return name
   if (typeof name === 'string' && name.startsWith(prefix)) return name
   return `${prefix}${name}`
@@ -1186,7 +1192,8 @@ function NodesPage() {
     setRenderModeInitialized(true)
   }, [nodesData, savedNodes.length, renderModeInitialized])
 
-  const updateConfigName = (config, name) => {
+  // 改写序列化后的节点配置里的 name；解析失败时原样返回，避免把坏数据进一步写坏
+  const updateConfigName = (config: string, name: string): string => {
     if (!config) return config
     try {
       const parsed = JSON.parse(config)
@@ -1199,7 +1206,9 @@ function NodesPage() {
     }
   }
 
-  const cloneProxyWithName = (proxy, name) => {
+  // 复制一份节点对象并替换 name，不修改原对象；null/非对象原样返回。
+  // 泛型保持入参类型（ProxyNode / ClashProxy / null），调用方无需再断言。
+  const cloneProxyWithName = <T,>(proxy: T, name: string): T => {
     if (!proxy || typeof proxy !== 'object') {
       return proxy
     }
@@ -1884,30 +1893,6 @@ function NodesPage() {
     },
   })
 
-  // 切换节点启用状态
-  const _toggleMutation = useMutation({
-    mutationFn: async ({ id, enabled }: { id: number; enabled: boolean }) => {
-      const node = savedNodes.find((n) => n.id === id)
-      if (!node) return
-
-      const response = await api.put(`/api/admin/nodes/${id}`, {
-        raw_url: node.raw_url,
-        node_name: node.node_name,
-        protocol: node.protocol,
-        parsed_config: node.parsed_config,
-        clash_config: node.clash_config,
-        enabled,
-      })
-      return response.data
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['nodes'] })
-    },
-    onError: (error: any) => {
-      toast.error(error.response?.data?.error || '更新失败')
-    },
-  })
-
   // 删除节点
   const deleteMutation = useMutation({
     mutationFn: async (id: number) => {
@@ -2376,60 +2361,6 @@ function NodesPage() {
     [savedNodes, queryClient]
   )
 
-  // 查找重复节点
-  const _findDuplicateNodes = useCallback(() => {
-    if (savedNodes.length === 0) {
-      toast.info('没有节点')
-      return
-    }
-
-    // 按 clash_config + node_name 分组（只有连接配置和名称都相同才算重复）
-    const configGroups = new Map<string, ParsedNode[]>()
-
-    for (const node of savedNodes) {
-      try {
-        // 解析配置并按 key 排序，同时加上 node_name 作为唯一标识的一部分
-        const config = JSON.parse(node.clash_config)
-        // 使用数据库中的 node_name（用户可能修改过）而不是配置中的 name
-        const configKey = JSON.stringify(
-          {
-            ...config,
-            __node_name__: node.node_name, // 使用特殊 key 避免与配置字段冲突
-          },
-          Object.keys({ ...config, __node_name__: node.node_name }).sort()
-        )
-
-        if (!configGroups.has(configKey)) {
-          configGroups.set(configKey, [])
-        }
-        configGroups.get(configKey)!.push(node)
-      } catch {
-        // 无法解析的配置，使用原始字符串 + node_name
-        const configKey = node.clash_config + '|' + node.node_name
-        if (!configGroups.has(configKey)) {
-          configGroups.set(configKey, [])
-        }
-        configGroups.get(configKey)!.push(node)
-      }
-    }
-
-    // 过滤出有重复的组
-    const duplicates: Array<{ config: string; nodes: ParsedNode[] }> = []
-    for (const [config, nodes] of configGroups) {
-      if (nodes.length > 1) {
-        duplicates.push({ config, nodes })
-      }
-    }
-
-    if (duplicates.length === 0) {
-      toast.success('没有发现重复节点')
-      return
-    }
-
-    setDuplicateGroups(duplicates)
-    setDuplicateDialogOpen(true)
-  }, [savedNodes])
-
   // 删除重复节点（保留每组的第一个）
   const handleDeleteDuplicates = useCallback(async () => {
     if (duplicateGroups.length === 0) return
@@ -2706,12 +2637,13 @@ function NodesPage() {
       if (data.proxies) {
         // 后端已统一解析(v2ray / clash 均返回 proxies),并按 force_node_skip_cert 处理过证书字段，前端直接消费
         parsed = data.proxies.map((clashNode) => {
+          // 先展开原始字段，再用默认值兜底缺失的必填字段（顺序反了默认值会被覆盖）
           const proxyNode: ProxyNode = {
+            ...clashNode,
             name: clashNode.name || '未知',
             type: clashNode.type || 'unknown',
             server: clashNode.server || '',
             port: clashNode.port || 0,
-            ...clashNode,
           }
           const name = applyNodeNamePrefix(
             namePrefix,
@@ -2916,12 +2848,13 @@ function NodesPage() {
     if (yamlProxies && yamlProxies.length > 0) {
       for (const clashNode of yamlProxies) {
         if (forceNodeSkipCert) clashNode['skip-cert-verify'] = true
+        // 先展开原始字段，再用默认值兜底缺失的必填字段（顺序反了默认值会被覆盖）
         const proxyNode: ProxyNode = {
+          ...clashNode,
           name: clashNode.name || '未知',
           type: clashNode.type || 'unknown',
           server: clashNode.server || '',
           port: clashNode.port || 0,
-          ...clashNode,
         }
         const name = proxyNode.name || '未知'
         parsed.push({
@@ -2961,12 +2894,13 @@ function NodesPage() {
         })
         const data = resp.data as { proxies?: ClashProxy[] }
         for (const clashNode of data.proxies || []) {
+          // 先展开原始字段，再用默认值兜底缺失的必填字段（顺序反了默认值会被覆盖）
           const proxyNode: ProxyNode = {
+            ...clashNode,
             name: clashNode.name || '未知',
             type: clashNode.type || 'unknown',
             server: clashNode.server || '',
             port: clashNode.port || 0,
-            ...clashNode,
           }
           const name = proxyNode.name || '未知'
           parsed.push({
@@ -3015,7 +2949,7 @@ function NodesPage() {
     toast.success('已移除临时节点')
   }, [])
 
-  const handleNameEditStart = useCallback((node) => {
+  const handleNameEditStart = useCallback((node: DisplayNode) => {
     setEditingNode({ id: node.id, value: node.name })
   }, [])
 
@@ -3029,7 +2963,7 @@ function NodesPage() {
 
   const mutateNodeName = updateNodeNameMutation.mutate
   const handleNameEditSubmit = useCallback(
-    (node) => {
+    (node: DisplayNode) => {
       if (!editingNode) return
       const trimmed = editingNode.value.trim()
       if (!trimmed) {
@@ -3095,7 +3029,7 @@ function NodesPage() {
   // 合并保存的节点和临时节点用于显示
   const displayNodes = useMemo(() => {
     // 将保存的节点转换为显示格式
-    const saved = savedNodes.map((n) => {
+    const saved = savedNodes.map((n): DisplayNode => {
       let parsed: ProxyNode | null = null
       let clash: ClashProxy | null = null
       try {
@@ -3123,7 +3057,7 @@ function NodesPage() {
     })
 
     // 临时节点
-    const temp = tempNodes.map((n) => ({
+    const temp = tempNodes.map((n): DisplayNode => ({
       ...n,
       parsed: cloneProxyWithName(n.parsed, n.name),
       clash: cloneProxyWithName(n.clash, n.name),
@@ -4765,7 +4699,7 @@ vless://uuid@example.com:443?type=ws&security=tls&path=/websocket#VLESS节点
                                                 className='size-7 text-[#d97757] hover:text-[#c66647]'
                                                 onClick={() => {
                                                   setSourceNodeForExchange(
-                                                    node.dbNode
+                                                    node.dbNode ?? null
                                                   )
                                                   setExchangeDialogOpen(true)
                                                 }}
@@ -5498,7 +5432,7 @@ vless://uuid@example.com:443?type=ws&security=tls&path=/websocket#VLESS节点
                                                   className='size-7 text-[#d97757] hover:text-[#c66647]'
                                                   onClick={() => {
                                                     setSourceNodeForExchange(
-                                                      node.dbNode
+                                                      node.dbNode ?? null
                                                     )
                                                     setExchangeDialogOpen(true)
                                                   }}
@@ -6333,7 +6267,7 @@ vless://uuid@example.com:443?type=ws&security=tls&path=/websocket#VLESS节点
                                                 className='size-7 shrink-0 text-[#d97757] hover:text-[#c66647]'
                                                 onClick={() => {
                                                   setSourceNodeForExchange(
-                                                    node.dbNode
+                                                    node.dbNode ?? null
                                                   )
                                                   setExchangeDialogOpen(true)
                                                 }}
@@ -6729,7 +6663,7 @@ vless://uuid@example.com:443?type=ws&security=tls&path=/websocket#VLESS节点
                                                 className='size-7 shrink-0 text-[#d97757]'
                                                 onClick={() => {
                                                   setSourceNodeForExchange(
-                                                    node.dbNode
+                                                    node.dbNode ?? null
                                                   )
                                                   setExchangeDialogOpen(true)
                                                 }}
@@ -7307,7 +7241,7 @@ vless://uuid@example.com:443?type=ws&security=tls&path=/websocket#VLESS节点
                                                   className='text-muted-foreground hover:text-foreground size-7 shrink-0'
                                                   onClick={() => {
                                                     setSourceNodeForExchange(
-                                                      node.dbNode
+                                                      node.dbNode ?? null
                                                     )
                                                     setExchangeDialogOpen(true)
                                                   }}
@@ -8201,7 +8135,7 @@ vless://uuid@example.com:443?type=ws&security=tls&path=/websocket#VLESS节点
                                                 onClick={(e) => {
                                                   e.stopPropagation()
                                                   setSourceNodeForExchange(
-                                                    node.dbNode
+                                                    node.dbNode ?? null
                                                   )
                                                   setExchangeDialogOpen(true)
                                                 }}

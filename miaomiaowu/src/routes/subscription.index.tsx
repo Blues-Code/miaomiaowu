@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { RoutingPolicy } from '@/components/routing-policy'
 import { EditSubscription } from '@/components/edit-subscription'
 import { useEffect, useMemo, useRef, useState } from 'react'

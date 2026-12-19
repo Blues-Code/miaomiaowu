@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, redirect } from '@tanstack/react-router'
@@ -14,6 +13,49 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { LogFilesPanel } from '@/components/log-files-panel'
 import { api } from '@/lib/api'
 import { profileQueryFn } from '@/lib/profile'
+
+// 以下类型与后端 internal/storage/logs_tables.go 的 JSON 字段一一对应；
+// 时间字段由 Go time.Time 序列化为 RFC3339 字符串，永久封禁时 expires_at 为 null。
+interface IPBan {
+  ip: string
+  reason: string
+  banned_at: string
+  expires_at: string | null
+  permanent: boolean
+  fail_count: number
+  released_at: string | null
+  actor: string
+}
+
+interface SecurityEvent {
+  id: number
+  at: string
+  ip: string
+  kind: string
+  path: string
+  username: string
+  detail: string
+  actor: string
+}
+
+interface TaskRun {
+  id: number
+  task_name: string
+  started_at: string
+  duration_ms: number
+  status: string
+  detail: string
+}
+
+interface OperationLog {
+  id: number
+  at: string
+  actor: string
+  method: string
+  path: string
+  status: number
+  ip: string
+}
 
 export const Route = createFileRoute('/logs')({
   beforeLoad: async ({ context }) => {
@@ -118,8 +160,8 @@ function LogLine({ row }: { row: LogRow }) {
 function SecurityPanel() {
   const client = useQueryClient()
   const [ip, setIP] = useState('')
-  const bans = useQuery({ queryKey: ['security-bans'], queryFn: async () => (await api.get('/api/admin/security/bans')).data.bans ?? [], refetchInterval: 15000 })
-  const events = useQuery({ queryKey: ['security-events'], queryFn: async () => (await api.get('/api/admin/security/events?limit=200')).data.events ?? [], refetchInterval: 15000 })
+  const bans = useQuery({ queryKey: ['security-bans'], queryFn: async (): Promise<IPBan[]> => (await api.get('/api/admin/security/bans')).data.bans ?? [], refetchInterval: 15000 })
+  const events = useQuery({ queryKey: ['security-events'], queryFn: async (): Promise<SecurityEvent[]> => (await api.get('/api/admin/security/events?limit=200')).data.events ?? [], refetchInterval: 15000 })
   const refresh = () => client.invalidateQueries({ queryKey: ['security-bans'] }).then(() => client.invalidateQueries({ queryKey: ['security-events'] }))
   const ban = useMutation({ mutationFn: async (permanent: boolean) => api.post('/api/admin/security/bans', { ip, permanent }), onSuccess: () => { setIP(''); toast.success('IP 已封禁'); refresh() } })
   const unban = useMutation({ mutationFn: async (value: string) => api.delete(`/api/admin/security/bans/${encodeURIComponent(value)}`), onSuccess: () => { toast.success('IP 已解封'); refresh() } })
@@ -131,13 +173,13 @@ function SecurityPanel() {
 }
 
 function TaskPanel() {
-  const runs = useQuery({ queryKey: ['task-runs'], queryFn: async () => (await api.get('/api/admin/tasks/runs?limit=200')).data.runs ?? [], refetchInterval: 15000 })
+  const runs = useQuery({ queryKey: ['task-runs'], queryFn: async (): Promise<TaskRun[]> => (await api.get('/api/admin/tasks/runs?limit=200')).data.runs ?? [], refetchInterval: 15000 })
   return <Card className='mt-4'><CardHeader className='flex-row items-center justify-between'><CardTitle className='text-base'>任务执行记录</CardTitle><Button size='icon' variant='ghost' onClick={() => runs.refetch()}><RefreshCw className={`h-4 w-4 ${runs.isFetching ? 'animate-spin' : ''}`} /></Button></CardHeader><CardContent><div className='overflow-x-auto'><table className='w-full text-sm'><thead><tr className='border-b text-left'><th className='py-2'>开始时间</th><th>任务</th><th>状态</th><th>耗时</th><th>详情</th></tr></thead><tbody>{runs.data?.map((run) => <tr key={run.id} className='border-b'><td className='whitespace-nowrap py-2'>{formatTime(run.started_at)}</td><td>{run.task_name}</td><td><Badge variant={run.status === 'error' ? 'destructive' : 'outline'}>{run.status}</Badge></td><td>{run.duration_ms} ms</td><td>{run.detail || '-'}</td></tr>)}</tbody></table>{!runs.data?.length && <p className='py-6 text-center text-muted-foreground'>暂无任务记录</p>}</div></CardContent></Card>
 }
 
 function OperationPanel() {
-  const logs = useQuery({ queryKey: ['operation-logs'], queryFn: async () => (await api.get('/api/admin/operations?limit=200')).data.logs ?? [], refetchInterval: 15000 })
+  const logs = useQuery({ queryKey: ['operation-logs'], queryFn: async (): Promise<OperationLog[]> => (await api.get('/api/admin/operations?limit=200')).data.logs ?? [], refetchInterval: 15000 })
   return <Card className='mt-4'><CardHeader className='flex-row items-center justify-between'><CardTitle className='text-base'>管理员操作记录</CardTitle><Button size='icon' variant='ghost' onClick={() => logs.refetch()}><RefreshCw className={`h-4 w-4 ${logs.isFetching ? 'animate-spin' : ''}`} /></Button></CardHeader><CardContent><div className='overflow-x-auto'><table className='w-full text-sm'><thead><tr className='border-b text-left'><th className='py-2'>时间</th><th>操作者</th><th>操作</th><th>路径</th><th>状态</th><th>来源 IP</th></tr></thead><tbody>{logs.data?.map((log) => <tr key={log.id} className='border-b'><td className='whitespace-nowrap py-2'>{formatTime(log.at)}</td><td>{log.actor || '-'}</td><td><Badge variant='outline'>{log.method}</Badge></td><td className='font-mono'>{log.path}</td><td>{log.status}</td><td className='font-mono'>{log.ip}</td></tr>)}</tbody></table>{!logs.data?.length && <p className='py-6 text-center text-muted-foreground'>暂无操作记录</p>}</div></CardContent></Card>
 }
 
-function formatTime(value?: string) { return value ? new Date(value).toLocaleString() : '-' }
+function formatTime(value?: string | null) { return value ? new Date(value).toLocaleString() : '-' }

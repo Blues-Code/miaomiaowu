@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { UsageDashboard } from '@/components/usage-dashboard'
 import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
@@ -95,7 +94,8 @@ function ProbeDashboard() {
     [metrics, numberFormatter]
   )
 
-  const chartData = useMemo(() => {
+  // data 来自未标注类型的接口响应（any），在 useMemo 上显式声明返回类型，避免 any 扩散到图表回调
+  const chartData = useMemo((): { date: string; label: string; used: number }[] => {
     return (data?.history ?? []).map((item: any) => ({
       date: item.date,
       label: item.date.slice(5),
@@ -182,14 +182,12 @@ function ProbeDashboard() {
                       dataKey='label'
                       tickLine={false}
                       axisLine={false}
-                      splitLine={false}
                       className='fill-foreground'
                       stroke='#a1a1aa'
                     />
                     <YAxis
                       tickLine={false}
                       axisLine={false}
-                      splitLine={false}
                       tickFormatter={(value: number) => `${numberFormatter.format(value)}`}
                       className='fill-foreground'
                       stroke='#a1a1aa'
