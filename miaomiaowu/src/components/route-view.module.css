@@ -145,6 +145,32 @@
 }
 
 /* Lower Full-Width Scalable Online Device Matrix */
+.fleet[data-mode="scoresOnly"] {
+  margin-top: 0;
+  margin-bottom: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+.columns[data-compact="true"] {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+.columns[data-compact="true"] .usage {
+  padding-right: 0;
+  border-right: none;
+  padding-bottom: 12px;
+  border-bottom: 1px dashed var(--border);
+}
+.rosterEmbedded {
+  padding: 14px 18px 18px;
+}
+.rosterSection[data-embedded="true"] {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: none;
+}
+
 .rosterSection {
   margin-top: 20px;
   padding-top: 18px;
@@ -1540,6 +1566,9 @@
   }
   .grid > :nth-child(3) {
     display: none;
+  }
+    .rosterEmbedded {
+    padding: 12px 12px 14px;
   }
   .rosterSection {
     margin-top: 14px;

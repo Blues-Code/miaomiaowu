@@ -352,7 +352,31 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
         action={refreshBtn}
       >
         {live ? (
-          <Overview data={live} busy={busy} probe={() => trigger("probe")} />
+          <Overview
+            data={live}
+            busy={busy}
+            probe={() => trigger("probe")}
+            traffic={{
+              title: active?.name ?? (single ? rows[0].name : "全部订阅"),
+              total: fmt(current.total),
+              up: fmt(current.up),
+              down: fmt(current.down),
+              single,
+              activeId: active?.id ?? null,
+              activeName: active?.name,
+              activeRatioText: active ? percent(ratio(active.total)) : undefined,
+              subCount: rows.length,
+              slices: slices.map((sl) => ({
+                id: sl.id,
+                name: sl.name,
+                fraction: sl.fraction,
+                color: sl.color,
+                pct: percent(sl.fraction),
+              })),
+              onToggle: toggle,
+              onClear: () => select(null),
+            }}
+          />
         ) : (
           <p className="mb-4 text-muted-foreground">
             {monitor.isError
@@ -360,6 +384,7 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
               : "正在读取监控数据…"}
           </p>
         )}
+        {!live?.host && (
         <section className={s.hero}>
           <div className={s.stats}>
             <div className={s.caption}>
@@ -471,7 +496,7 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
             </div>
           </div>
         </section>
-        {profile.data?.is_admin && live && <FleetSummary live={live} />}
+        )}
         <section className={s.list}>
           <div className={s.listHead}>
             <div className={s.listTitleBlock}>
@@ -622,6 +647,9 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
           )}
 
           {listView === "terminals" ? (
+            profile.data?.is_admin && live ? (
+              <FleetSummary live={live} layout="rosterOnly" />
+            ) : (
             <div className={s.allTerminalsWrap}>
               <div className={s.termFilterBar}>
                 <div className={s.viewLens} role="group" aria-label="按终端类型筛选">
@@ -778,6 +806,7 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                 </div>
               )}
             </div>
+            )
           ) : (
             <div
               className={s.lanesGrid}
@@ -1274,11 +1303,23 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
           onClose={() => setReportingPhoneId(null)}
         />
         {live && (
-          <Trends
-            data={live}
-            id={active?.id}
-            name={active?.name ?? (single ? rows[0].name : "全部订阅")}
-          />
+          <div
+            className={s.analyticsBand}
+            data-single={!profile.data?.is_admin ? "true" : undefined}
+          >
+            <div className={s.analyticsPrimary}>
+              <Trends
+                data={live}
+                id={active?.id}
+                name={active?.name ?? (single ? rows[0].name : "全部订阅")}
+              />
+            </div>
+            {profile.data?.is_admin && (
+              <div className={s.analyticsSide}>
+                <FleetSummary live={live} layout="scoresOnly" />
+              </div>
+            )}
+          </div>
         )}
         <footer>
           3X-UI 客户端累计流量 · 每分钟刷新

@@ -2116,3 +2116,32 @@
     padding-left: 19px;
   }
 }
+
+/* Band 3: Trends + Global Node Scores Side-by-Side Bento */
+.analyticsBand {
+  display: grid;
+  grid-template-columns: minmax(0, 1.22fr) minmax(0, 1fr);
+  gap: 16px;
+  margin-top: 18px;
+  align-items: stretch;
+}
+.analyticsBand[data-single="true"] {
+  grid-template-columns: minmax(0, 1fr);
+}
+.analyticsPrimary,
+.analyticsSide {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.analyticsPrimary > section,
+.analyticsSide > section {
+  flex: 1;
+  margin-top: 0 !important;
+  margin-bottom: 0 !important;
+}
+@media (max-width: 1080px) {
+  .analyticsBand {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

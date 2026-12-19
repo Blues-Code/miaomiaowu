@@ -275,7 +275,13 @@ export function fleetRows(devices: Device[], now: number) {
   return { rows, voters, total: fresh.length };
 }
 
-export function FleetSummary({ live }: { live: Status }) {
+export function FleetSummary({
+  live,
+  layout = "full",
+}: {
+  live: Status;
+  layout?: "full" | "scoresOnly" | "rosterOnly";
+}) {
   const qc = useQueryClient();
   const [all, setAll] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -658,26 +664,34 @@ export function FleetSummary({ live }: { live: Status }) {
     }
   }
 
+  const showScores = layout === "full" || layout === "scoresOnly";
+  const showRoster = layout === "full" || layout === "rosterOnly";
+  const Wrapper = layout === "rosterOnly" ? "div" : "section";
+
   return (
-    <section className={s.fleet}>
-      <div className={s.fleetHead}>
-        <h2>
-          <Network size={20} />
-          全局节点评分
-        </h2>
-        <span>
-          {voters < 2
-            ? voters
-              ? "仅 1 台设备参评"
-              : "暂无参评设备"
-            : voters + " 台设备等权平均"}{" "}
-          · 仅供比较，不参与选路
-        </span>
-      </div>
+    <Wrapper
+      className={layout === "rosterOnly" ? s.rosterEmbedded : s.fleet}
+      data-mode={layout}
+    >
+      {showScores && (
+        <div className={s.fleetHead}>
+          <h2>
+            <Network size={18} />
+            全局节点评分
+          </h2>
+          <span>
+            {voters < 2
+              ? voters
+                ? "仅 1 台设备参评"
+                : "暂无参评设备"
+              : voters + " 台设备等权平均"}
+          </span>
+        </div>
+      )}
       {total || flatRoster.length > 0 ? (
         <>
-          {total > 0 && (
-          <div className={s.columns}>
+          {showScores && total > 0 && (
+          <div className={s.columns} data-compact={layout === "scoresOnly" ? "true" : undefined}>
             <div className={s.usage}>
               <div>当前使用分布（点击节点联动筛选）</div>
               <p>
@@ -855,7 +869,8 @@ export function FleetSummary({ live }: { live: Status }) {
           )}
 
           {/* Lower Full-Width Unified Terminal Matrix (Online Desktops + Offline Desktops + Mobile Phones) */}
-          <div className={s.rosterSection}>
+          {showRoster && (
+          <div className={s.rosterSection} data-embedded={layout === "rosterOnly" ? "true" : undefined}>
             <div className={s.rosterToolbar}>
               <div className={s.rosterTitleGroup}>
                 <span className={s.rosterTitle}>
@@ -1828,16 +1843,19 @@ export function FleetSummary({ live }: { live: Status }) {
               </button>
             )}
           </div>
+          )}
 
-          <ReportModelDialog
-            device={mobileList.find((d) => d.id === reportingPhoneId) ?? null}
-            subName={(fid) => `订阅 #${fid}`}
-            onClose={() => setReportingPhoneId(null)}
-          />
+          {showRoster && (
+            <ReportModelDialog
+              device={mobileList.find((d) => d.id === reportingPhoneId) ?? null}
+              subName={(fid) => `订阅 #${fid}`}
+              onClose={() => setReportingPhoneId(null)}
+            />
+          )}
         </>
       ) : (
         <p>暂无近期设备上报</p>
       )}
-    </section>
+    </Wrapper>
   );
 }

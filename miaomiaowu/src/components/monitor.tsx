@@ -21,6 +21,7 @@ import {
   Server,
   Radio,
   Clock3,
+  X,
 } from "lucide-react";
 import s from "./monitor.module.css";
 import { SR_TARGET_IP } from "@/lib/smartrealm-config";
@@ -161,14 +162,30 @@ export function Chain({
     </>
   );
 }
+export type OverviewTraffic = {
+  title: string;
+  total: string;
+  up: string;
+  down: string;
+  single: boolean;
+  activeId: number | null;
+  activeName?: string;
+  activeRatioText?: string;
+  subCount: number;
+  slices: { id: number; name: string; fraction: number; color: string; pct: string }[];
+  onToggle: (id: number) => void;
+  onClear: () => void;
+};
 export function Overview({
   data,
   busy,
   probe,
+  traffic,
 }: {
   data: Status;
   busy: string | null;
   probe: () => void;
+  traffic?: OverviewTraffic;
 }) {
   const { host: h, network: n, clients, time } = data;
   const [expanded, set] = useState(false);
@@ -191,6 +208,8 @@ export function Overview({
   const values = Object.values(clients);
   const samples =
     data.samples?.map(([t, tx, rx]) => ({ t: clock(t), tx, rx })) ?? [];
+  let donutOffset = 0;
+
   return (
     <div className={s.overview}>
       {alerts.length > 0 && (
@@ -200,31 +219,70 @@ export function Overview({
       )}
       {h && (
         <div className={s.grid}>
+          {/* Left Hero: Live VPS Network + Cumulative Traffic + Integrated Probe Footer */}
           <section className={s.net}>
-            <h2>
-              <Activity size={18} />
-              实时网络
-              <span className={s.liveBadge}>
-                <i />
-                LIVE
-              </span>
-              <small>VPS · {clock(time)} UTC+8</small>
-            </h2>
-            <div className={s.numbers}>
-              <div>
-                <span>↑ 发送</span>
-                {speed(h.tx)}
-              </div>
-              <div>
-                <span>↓ 接收</span>
-                {speed(h.rx)}
+            <div className={s.netHead}>
+              <h2>
+                <Activity size={17} />
+                实时态势
+                <span className={s.liveBadge}>
+                  <i />
+                  LIVE
+                </span>
+              </h2>
+              <div className={s.netHeadMeta}>
+                {traffic?.activeName && (
+                  <button
+                    type="button"
+                    className={s.focusChip}
+                    onClick={traffic.onClear}
+                    title="返回全部订阅"
+                  >
+                    聚焦：{traffic.activeName}
+                    <X size={11.5} />
+                  </button>
+                )}
+                <small>VPS · {clock(time)}</small>
               </div>
             </div>
+
+            <div className={s.heroKpis}>
+              <div className={s.liveSpeedBlock}>
+                <div className={s.kpiItem}>
+                  <span className={s.kpiLabelUp}>↑ 实时发送</span>
+                  <strong>{speed(h.tx)}</strong>
+                </div>
+                <div className={s.kpiItem}>
+                  <span className={s.kpiLabelDown}>↓ 实时接收</span>
+                  <strong>{speed(h.rx)}</strong>
+                </div>
+              </div>
+              {traffic && (
+                <div className={s.cumBlock}>
+                  <span className={s.cumLabel}>
+                    {traffic.title} · 累计流量
+                  </span>
+                  <div className={s.cumValRow}>
+                    <b>{traffic.total}</b>
+                    <small>GiB</small>
+                  </div>
+                  <div className={s.cumSplit}>
+                    <span>
+                      <em>↑</em> {traffic.up}
+                    </span>
+                    <span>
+                      <em>↓</em> {traffic.down}
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
+
             <div className={s.plot}>
               <ResponsiveContainer width="100%" height="100%">
                 <AreaChart
                   data={samples}
-                  margin={{ left: 2, right: 2, top: 8, bottom: 0 }}
+                  margin={{ left: 2, right: 2, top: 6, bottom: 0 }}
                 >
                   <defs>
                     {["#3b82f6", "#14b8a6"].map((c, i) => (
@@ -236,7 +294,7 @@ export function Overview({
                         x2="0"
                         y2="1"
                       >
-                        <stop offset="0%" stopColor={c} stopOpacity={0.28} />
+                        <stop offset="0%" stopColor={c} stopOpacity={0.26} />
                         <stop offset="100%" stopColor={c} stopOpacity={0.01} />
                       </linearGradient>
                     ))}
@@ -271,103 +329,230 @@ export function Overview({
               <span>每 10 秒采样</span>
               <span>{samples[samples.length - 1]?.t}</span>
             </div>
+
+            {/* Integrated Telemetry & Line Probe Footer (replaces the old floating routes bar!) */}
             <div className={s.bottom}>
-              <span>
-                近 60 秒活跃{" "}
-                <b>
-                  {values.filter((v) => active(v, time)).length} /{" "}
-                  {values.length}
-                </b>
-              </span>
-              <span>
-                入站 TCP 连接 <b>{h.connections}</b>
-              </span>
+              <div className={s.bottomStats}>
+                <span>
+                  活跃{" "}
+                  <b>
+                    {values.filter((v) => active(v, time)).length}/{values.length}
+                  </b>
+                </span>
+                <span className={s.footDot}>·</span>
+                <span>
+                  TCP <b>{h.connections}</b>
+                </span>
+                <span className={s.footDot}>·</span>
+                <span>
+                  出口 <b>{stale ? "待检测" : n?.ip || "失败"}</b>
+                </span>
+              </div>
+              <div className={s.bottomActions}>
+                <button
+                  type="button"
+                  className={s.inlineProbeToggle}
+                  aria-expanded={expanded}
+                  onClick={() => set(!expanded)}
+                  title="展开或收起 35 条中转线路 TCP 探测详情"
+                >
+                  <Radio size={13} />
+                  <span>
+                    线路 {stale ? "—" : `${good.length}/${lines.length}`}
+                  </span>
+                  <ChevronDown
+                    size={13}
+                    style={{
+                      transform: expanded ? "rotate(180deg)" : "",
+                      transition: "transform 0.2s ease",
+                    }}
+                  />
+                </button>
+                <button
+                  type="button"
+                  className={s.inlineProbeRun}
+                  disabled={!!busy}
+                  onClick={() => {
+                    set(true);
+                    probe();
+                  }}
+                >
+                  {busy === "probe" ? "探测中…" : "探测"}
+                </button>
+              </div>
             </div>
           </section>
+
+          {/* Right Card: Compact 3-Column Host Pulse + Interactive Traffic Share Ring */}
           <section className={s.box}>
-            <h2>
-              <Server size={18} />
-              主机资源
-              <small>
-                <Clock3 size={14} />
-                已运行 {Math.floor(h.uptime / 86400)} 天{" "}
-                {Math.floor(h.uptime / 3600) % 24} 小时
-              </small>
-            </h2>
-            {["CPU", "内存", "磁盘"].map((key, i) => {
-              const v = i === 1 ? h.memory : h.disk,
-                p = i ? (v[0] / v[1]) * 100 : h.cpu;
-              return (
-                <div key={key} className={s.metric}>
-                  <div>
-                    {key}
-                    <span>
-                      {i
-                        ? bytes(v[0]) + " / " + bytes(v[1])
-                        : h.cores + " 核 · 1 分钟负载 " + h.load}
-                    </span>
-                    <b>{p.toFixed(1)}%</b>
-                  </div>
-                  <div>
-                    <i
-                      style={{
-                        width: p + "%",
-                        background:
-                          p >= 90
-                            ? "var(--sr-danger)"
-                            : ["#2563eb", "#0d9488", "#6366f1"][i],
-                      }}
+            <div className={s.hostTop}>
+              <h2>
+                <Server size={16} />
+                主机脉搏
+                <small>
+                  <Clock3 size={13} />
+                  {Math.floor(h.uptime / 86400)}天
+                  {Math.floor(h.uptime / 3600) % 24}时
+                </small>
+              </h2>
+              <div className={s.hostGauges}>
+                {["CPU", "内存", "磁盘"].map((key, i) => {
+                  const v = i === 1 ? h.memory : h.disk;
+                  const p = i ? (v[0] / v[1]) * 100 : h.cpu;
+                  const sub = i
+                    ? `${bytes(v[0])} / ${bytes(v[1])}`
+                    : `${h.cores}核 · 负载 ${h.load}`;
+                  return (
+                    <div key={key} className={s.gaugeCard} title={sub}>
+                      <div className={s.gaugeHead}>
+                        <span>{key}</span>
+                        <b>{p.toFixed(1)}%</b>
+                      </div>
+                      <div className={s.gaugeTrack}>
+                        <i
+                          style={{
+                            width: `${Math.min(100, Math.max(2, p))}%`,
+                            background:
+                              p >= 90
+                                ? "var(--sr-danger)"
+                                : ["#2563eb", "#0d9488", "#6366f1"][i],
+                          }}
+                        />
+                      </div>
+                      <em className={s.gaugeSub}>{sub}</em>
+                    </div>
+                  );
+                })}
+              </div>
+              <div className={s.svcCompact}>
+                {Object.entries(h.services).map(([k, v]) => (
+                  <span key={k} title={v ? "运行中" : "异常"}>
+                    <i data-up={v} />
+                    {k}
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            {traffic && (
+              <div className={s.sharePanel}>
+                <div className={s.miniRing}>
+                  <svg viewBox="0 0 120 120" aria-hidden>
+                    <circle
+                      cx="60"
+                      cy="60"
+                      r="48"
+                      stroke="var(--muted)"
+                      strokeWidth="11"
                     />
+                    {traffic.slices.map((r) => {
+                      const start = donutOffset;
+                      donutOffset += r.fraction * 100;
+                      const len = r.fraction * 100;
+                      if (!len) return null;
+                      return (
+                        <circle
+                          key={r.id}
+                          cx="60"
+                          cy="60"
+                          r="48"
+                          pathLength={100}
+                          stroke={r.color}
+                          strokeWidth="11"
+                          strokeDasharray={
+                            Math.max(
+                              len * 0.84,
+                              len - (len === 100 ? 0 : 0.65),
+                            ) + " 100"
+                          }
+                          strokeDashoffset={-start}
+                          opacity={
+                            traffic.activeId !== null &&
+                            traffic.activeId !== r.id
+                              ? 0.28
+                              : 1
+                          }
+                          onClick={
+                            traffic.single
+                              ? undefined
+                              : () => traffic.onToggle(r.id)
+                          }
+                          style={{
+                            cursor: traffic.single ? "default" : "pointer",
+                          }}
+                        >
+                          <title>
+                            {r.name} {r.pct}
+                          </title>
+                        </circle>
+                      );
+                    })}
+                  </svg>
+                  <div className={s.miniRingCenter}>
+                    <strong>
+                      {traffic.activeRatioText ??
+                        (traffic.single
+                          ? traffic.slices[1]?.pct
+                          : traffic.subCount)}
+                    </strong>
+                    <span>
+                      {traffic.activeName
+                        ? traffic.activeName
+                        : traffic.single
+                          ? "下载占比"
+                          : "个订阅"}
+                    </span>
                   </div>
                 </div>
-              );
-            })}
-            <div className={s.svc}>
-              {Object.entries(h.services).map(([k, v]) => (
-                <span key={k} title={v ? "运行中" : "异常"}>
-                  <i data-up={v} />
-                  {k}
-                </span>
-              ))}
-            </div>
+                <div className={s.miniLegend}>
+                  {traffic.slices.map((r) => (
+                    <button
+                      key={r.id}
+                      type="button"
+                      disabled={traffic.single}
+                      aria-pressed={traffic.activeId === r.id}
+                      onClick={() => traffic.onToggle(r.id)}
+                    >
+                      <i style={{ background: r.color }} />
+                      <span className="truncate">{r.name}</span>
+                      <b>{r.pct}</b>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </section>
         </div>
       )}
-      <section className={s.routes}>
-        <div className={s.controls}>
-          <button
-            className={s.bar}
-            aria-expanded={expanded}
-            onClick={() => set(!expanded)}
-          >
-            <Radio size={19} />
-            线路探测{" "}
-            <b>{stale ? "—" : good.length + " / " + lines.length} 可达</b>
-            <span>
-              VPS 出口 <strong>{stale ? "待检测" : n?.ip || "检测失败"}</strong>
-            </span>
-            <small>{n && clock(n.time)} · TCP</small>
-            <ChevronDown
-              size={18}
-              style={{ transform: expanded ? "rotate(180deg)" : "" }}
-            />
-          </button>
-          {h && (
+
+      {/* Expandable 35-line probe matrix (only visible when expanded, OR compact bar for non-admin without host) */}
+      {!h && (
+        <section className={s.routes}>
+          <div className={s.controls}>
             <button
-              className={s.probe}
-              disabled={!!busy}
-              onClick={() => {
-                set(true);
-                probe();
-              }}
+              className={s.bar}
+              aria-expanded={expanded}
+              onClick={() => set(!expanded)}
             >
-              <Radio size={16} />
-              {busy === "probe" ? "探测中…" : "立即探测"}
+              <Radio size={18} />
+              线路探测{" "}
+              <b>{stale ? "—" : good.length + " / " + lines.length} 可达</b>
+              <span>
+                VPS 出口{" "}
+                <strong>{stale ? "待检测" : n?.ip || "检测失败"}</strong>
+              </span>
+              <small>{n && clock(n.time)} · TCP</small>
+              <ChevronDown
+                size={17}
+                style={{ transform: expanded ? "rotate(180deg)" : "" }}
+              />
             </button>
-          )}
-        </div>
-        {expanded && (
-          <div className={s.details}>
+          </div>
+        </section>
+      )}
+      {expanded && (
+        <section className={s.routes} style={{ marginTop: 12 }}>
+          <div className={s.details} style={{ borderTop: "none", marginTop: 0, paddingTop: 0 }}>
             <p>
               每 5 分钟自动从 VPS 探测中转入口，数值为 TCP
               建连耗时。可达率取过去 24 小时内的实际样本。JMS 地区按入口 IP
@@ -400,8 +585,8 @@ export function Overview({
               ))}
             </div>
           </div>
-        )}
-      </section>
+        </section>
+      )}
     </div>
   );
 }

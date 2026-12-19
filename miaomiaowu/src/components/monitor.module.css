@@ -544,3 +544,383 @@
     white-space: normal;
   }
 }
+
+/* =========================================================
+   Unified Band 1 Executive Bento Hero
+   ========================================================= */
+.netHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.netHeadMeta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.focusChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 9999px;
+  border: 1px solid color-mix(in srgb, var(--primary) 30%, transparent);
+  background: var(--sr-accent-soft);
+  color: var(--sr-accent);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.focusChip:hover {
+  background: color-mix(in srgb, var(--primary) 18%, transparent);
+}
+
+.heroKpis {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+  padding-bottom: 10px;
+  border-bottom: 1px dashed color-mix(in srgb, var(--border) 75%, transparent);
+}
+.liveSpeedBlock {
+  display: flex;
+  align-items: flex-end;
+  gap: 20px;
+  flex-wrap: wrap;
+}
+.kpiItem {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.kpiLabelUp,
+.kpiLabelDown {
+  font-size: 11.5px;
+  font-weight: 560;
+}
+.kpiLabelUp {
+  color: #3b82f6;
+}
+.kpiLabelDown {
+  color: #14b8a6;
+}
+.kpiItem strong {
+  font-family: var(--font-mono);
+  font-size: clamp(18px, 1.8vw, 22px);
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  color: var(--foreground);
+  line-height: 1.15;
+}
+
+.cumBlock {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  padding-left: 18px;
+  border-left: 1px solid var(--border);
+}
+.cumLabel {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+.cumValRow {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  line-height: 1.05;
+}
+.cumValRow b {
+  font-family: var(--font-mono);
+  font-size: clamp(22px, 2.3vw, 28px);
+  font-weight: 740;
+  letter-spacing: -0.035em;
+  color: var(--foreground);
+}
+.cumValRow small {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+.cumSplit {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+.cumSplit span:first-child em {
+  font-style: normal;
+  color: #3b82f6;
+  font-weight: 700;
+}
+.cumSplit span:last-child em {
+  font-style: normal;
+  color: #14b8a6;
+  font-weight: 700;
+}
+
+.bottomStats {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.bottomStats b {
+  font-family: var(--font-mono);
+  font-weight: 620;
+  color: var(--foreground);
+}
+.footDot {
+  opacity: 0.4;
+}
+.bottomActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.inlineProbeToggle,
+.inlineProbeRun {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  font-weight: 560;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.14s ease;
+}
+.inlineProbeToggle {
+  border: 1px solid var(--border);
+  background: var(--sr-surface-subtle);
+  color: var(--foreground);
+}
+.inlineProbeToggle svg:first-child {
+  color: var(--sr-teal);
+}
+.inlineProbeToggle:hover {
+  border-color: var(--sr-border-strong);
+  background: var(--muted);
+}
+.inlineProbeRun {
+  border: 1px solid color-mix(in srgb, var(--primary) 32%, var(--border));
+  background: color-mix(in srgb, var(--primary) 8%, var(--card));
+  color: var(--primary);
+}
+.inlineProbeRun:hover:not(:disabled) {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--primary-foreground);
+}
+.inlineProbeRun:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* Right Card: Compact 3-Column Host Pulse + Embedded Traffic Share Ring */
+.box {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 14px;
+}
+.hostTop {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+.hostGauges {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.gaugeCard {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--muted) 42%, var(--card));
+  border: 1px solid color-mix(in srgb, var(--border) 68%, transparent);
+  min-width: 0;
+}
+.gaugeHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+.gaugeHead b {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--foreground);
+}
+.gaugeTrack {
+  height: 4px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--muted) 90%, transparent);
+  overflow: hidden;
+}
+.gaugeTrack i {
+  display: block;
+  height: 100%;
+  border-radius: 9999px;
+}
+.gaugeSub {
+  font-style: normal;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.svcCompact {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+.svcCompact span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.svcCompact i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--sr-danger);
+}
+.svcCompact i[data-up="true"] {
+  background: var(--sr-teal);
+}
+
+.sharePanel {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding-top: 13px;
+  border-top: 1px dashed color-mix(in srgb, var(--border) 82%, transparent);
+}
+.miniRing {
+  position: relative;
+  width: 108px;
+  height: 108px;
+  flex-shrink: 0;
+}
+.miniRing svg {
+  width: 100%;
+  height: 100%;
+  transform: rotate(-90deg);
+  fill: none;
+}
+.miniRing circle {
+  transition: opacity 0.2s ease;
+}
+.miniRingCenter {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  text-align: center;
+}
+.miniRingCenter strong {
+  font-family: var(--font-mono);
+  font-size: 18px;
+  font-weight: 720;
+  line-height: 1.15;
+  color: var(--foreground);
+}
+.miniRingCenter span {
+  font-size: 10.5px;
+  color: var(--muted-foreground);
+  max-width: 72px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.miniLegend {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+.miniLegend button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 12px;
+  font-weight: 520;
+  text-align: left;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.miniLegend button:hover:not(:disabled),
+.miniLegend button[aria-pressed="true"] {
+  background: var(--muted);
+  border-color: var(--border);
+}
+.miniLegend i {
+  width: 7.5px;
+  height: 7.5px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.miniLegend b {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+}
+
+@media (max-width: 640px) {
+  .cumBlock {
+    align-items: flex-start;
+    padding-left: 0;
+    border-left: none;
+    padding-top: 8px;
+    border-top: 1px dashed var(--border);
+    width: 100%;
+  }
+  .hostGauges {
+    grid-template-columns: 1fr;
+  }
+  .sharePanel {
+    gap: 12px;
+  }
+  .miniRing {
+    width: 92px;
+    height: 92px;
+  }
+}
