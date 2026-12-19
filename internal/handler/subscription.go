@@ -791,6 +791,9 @@ func (h *SubscriptionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 	if phoneSurge {
 		clientType = "clash"
 	} // pin the original chain before formatting
+	useV2rayNGXray := hasSubscribeFile && username != "" &&
+		!fromSingboxTemplate && !fromSurgeTemplate && !fromLoonTemplate && !fromQXTemplate &&
+		wantsSmartRealmV2rayNGXray(r, filename, clientType)
 	// 默认浏览器打开时直接输出文本, 不再下载文件
 	contentType := "text/yaml; charset=utf-8; charset=UTF-8"
 	ext := filepath.Ext(filename)
@@ -810,7 +813,7 @@ func (h *SubscriptionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 
 	// v2ray 订阅信息节点(SubInfoV2RayOnly):v2ray/base64 输出没有 proxies 结构可供事后注入,
 	// 得在转换成 base64 之前就把信息节点塞进 clash proxies,让 v2ray producer 当普通节点吐出来。
-	if h.repo != nil && isV2RayClientType(clientType) {
+	if h.repo != nil && isV2RayClientType(clientType) && !useV2rayNGXray {
 		if sysConfig, cfgErr := h.repo.GetSystemConfig(r.Context()); cfgErr == nil &&
 			sysConfig.EnableSubInfoNodes && sysConfig.SubInfoV2RayOnly {
 			var remainingTraffic int64
@@ -856,7 +859,7 @@ func (h *SubscriptionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		// sing-box 模板直出:data 已是完整配置,不再转换。
 		contentType = "application/json; charset=utf-8"
 		ext = ".json"
-	} else if clientType == "" || clientType == "clash" || clientType == "clashmeta" {
+	} else if clientType == "" || clientType == "clash" || clientType == "clashmeta" || useV2rayNGXray {
 		data = filterSnellV6FromClashYAML(data)
 	} else if clientType != "clash-to-shadowrocket" {
 		convertedData, err := h.convertSubscription(r.Context(), data, clientType)
@@ -1106,13 +1109,26 @@ func (h *SubscriptionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		logger.Info("[Subscription] 设置订阅用户信息头", "header", headerValue)
 	}
 	if hasSubscribeFile && username != "" && strings.HasPrefix(filename, "smartrealm-") &&
-		(clientType == "" || clientType == "clash" || clientType == "clashmeta") &&
+		(clientType == "" || clientType == "clash" || clientType == "clashmeta" || useV2rayNGXray) &&
 		!fromSingboxTemplate && !fromSurgeTemplate && !fromLoonTemplate && !fromQXTemplate {
 		w.Header().Set("Cache-Control", "private, no-store")
 		data, err = h.applyRouting(r.Context(), username, filename, data)
 		if err != nil {
 			writeError(w, http.StatusServiceUnavailable, errors.New("无法验证路由策略或固定出口，保留上次订阅"))
 			return
+		}
+		if useV2rayNGXray {
+			if xrayData, xErr := buildSmartRealmXrayJSON(data, displayName); xErr == nil && len(xrayData) > 0 {
+				data = xrayData
+				contentType = "application/json; charset=utf-8"
+				ext = ".json"
+				w.Header().Set("Content-Type", contentType)
+			} else if convertedData, cErr := h.convertSubscription(r.Context(), data, "v2ray"); cErr == nil {
+				data = convertedData
+				contentType = "text/plain; charset=utf-8"
+				ext = ".txt"
+				w.Header().Set("Content-Type", contentType)
+			}
 		}
 	}
 	if hasSubscribeFile {

@@ -54,6 +54,7 @@ interface SubMetaEntry {
 const CLIENT_LABELS: Record<string, string> = {
   clash: "FlClash / Clash Meta",
   v2ray: "v2rayNG",
+  v2rayng: "v2rayNG (Xray 两跳)",
   shadowrocket: "Shadowrocket",
   "clash-to-shadowrocket": "Shadowrocket",
   stash: "Stash",
@@ -67,9 +68,9 @@ const CLIENT_LABELS: Record<string, string> = {
 
 const FORMAT_OPTS_BY_PLAT = {
   android: [
-    { id: "clash", label: "FlClash / Clash Meta（推荐 · 固定出口）" },
+    { id: "v2rayng", label: "v2rayNG（Xray 两跳固定出口 + 自动切线）" },
+    { id: "clash", label: "FlClash / Clash Meta（两跳固定出口）" },
     { id: "auto", label: "万能自适应（按客户端自动识别）" },
-    { id: "v2ray", label: "v2rayNG（纯节点订阅）" },
     { id: "sing-box", label: "sing-box (SFA)" },
   ],
   ios: [
@@ -125,7 +126,7 @@ function buildMobileUrl(
     launchUrl = `clash://install-config?url=${encUrl}&name=${encName}`;
   } else if (tParam === "clash-to-shadowrocket" || tParam === "shadowrocket") {
     launchUrl = `shadowrocket://add/sub://${Base64.encode(rawUrl)}?remark=${encName}`;
-  } else if (tParam === "v2ray") {
+  } else if (tParam === "v2ray" || tParam === "v2rayng") {
     launchUrl = `v2rayng://install-sub?url=${encUrl}#${encName}`;
   } else if (tParam === "surge") {
     launchUrl = `surge:///install-config?url=${encUrl}`;
@@ -153,7 +154,7 @@ export function MobileDevicesPanel({
   const [newFid, setNewFid] = useState("");
   const [newPlatform, setNewPlatform] = useState<"android" | "ios">("android");
   const [newLabel, setNewLabel] = useState("");
-  const [newClient, setNewClient] = useState("clash");
+  const [newClient, setNewClient] = useState("v2rayng");
 
   const { data: subsResp } = useQuery({
     queryKey: ["sr-mobile-subs-meta"],
@@ -284,7 +285,8 @@ export function MobileDevicesPanel({
         inspectDev,
       )
     : null;
-  const isV2rayNG = inspectDev?.clientHint === "v2ray";
+  const isV2rayNG =
+    inspectDev?.clientHint === "v2ray" || inspectDev?.clientHint === "v2rayng";
 
   return (
     <section className="mt-4 rounded-2xl border border-border bg-card p-5 shadow-xs">
@@ -534,7 +536,7 @@ export function MobileDevicesPanel({
                     type="button"
                     onClick={() => {
                       setNewPlatform(plat);
-                      setNewClient(plat === "android" ? "clash" : "stash");
+                      setNewClient(plat === "android" ? "v2rayng" : "stash");
                     }}
                     className={`h-9 cursor-pointer rounded-lg border text-xs font-medium transition-colors ${
                       newPlatform === plat
