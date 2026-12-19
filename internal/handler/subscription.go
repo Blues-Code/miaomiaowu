@@ -3,6 +3,7 @@ package handler
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1115,11 +1116,29 @@ func (h *SubscriptionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	w.Header().Set("profile-update-interval", "24")
-	// 只有非浏览器访问时才添加 content-disposition 头（避免浏览器直接下载）
+	if strings.TrimSpace(displayName) != "" {
+		w.Header().Set("profile-title", "base64:"+base64.StdEncoding.EncodeToString([]byte(displayName)))
+	}
+	// 只有纯浏览器访问时才跳过 content-disposition 头（避免浏览器直接触发下载）
 	userAgent := r.Header.Get("User-Agent")
-	isBrowser := strings.Contains(userAgent, "Mozilla") || strings.Contains(userAgent, "Chrome") || strings.Contains(userAgent, "Safari") || strings.Contains(userAgent, "Edge")
+	isProxyClient := detectClientTypeFromUA(userAgent) != ""
+	isBrowser := !isProxyClient && (strings.Contains(userAgent, "Mozilla") || strings.Contains(userAgent, "Chrome") || strings.Contains(userAgent, "Safari") || strings.Contains(userAgent, "Edge"))
 	if !isBrowser {
-		w.Header().Set("content-disposition", "attachment;filename*=UTF-8''"+attachmentName)
+		asciiFallback := strings.Map(func(r rune) rune {
+			switch {
+			case r == '·' || r == '｜' || r == '|':
+				return '-'
+			case r >= 32 && r <= 126 && r != '"' && r != '\\' && r != ';':
+				return r
+			default:
+				return -1
+			}
+		}, displayName)
+		asciiFallback = strings.TrimSpace(strings.Join(strings.Fields(asciiFallback), " "))
+		if asciiFallback == "" {
+			asciiFallback = "SmartRealm"
+		}
+		w.Header().Set("content-disposition", fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, asciiFallback, attachmentName))
 	}
 	if phoneSurge {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
