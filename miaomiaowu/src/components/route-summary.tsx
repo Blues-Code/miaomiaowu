@@ -5,6 +5,7 @@ import {
   Ban,
   Check,
   ChevronDown,
+  Copy,
   Globe,
   Laptop,
   LayoutGrid,
@@ -12,9 +13,12 @@ import {
   Network,
   Pencil,
   RotateCcw,
+  ScanLine,
   Search,
   ShieldAlert,
   ShieldCheck,
+  Smartphone,
+  Trash2,
   User,
   X,
 } from "lucide-react";
@@ -22,6 +26,16 @@ import { toast } from "sonner";
 import { api } from "@/lib/api";
 import type { Device } from "./route-controls";
 import type { Status } from "./monitor";
+import {
+  ReportModelDialog,
+  describeMobileDevice,
+  describeMobileIP,
+  mobileDeviceURL,
+  needsModelReport,
+  useMobileDeviceActions,
+  useMobileDevices,
+  type MobileDeviceRecord,
+} from "./mobile-devices-panel";
 import s from "./route-view.module.css";
 import { SR_TARGET_IP } from "@/lib/smartrealm-config";
 
@@ -269,9 +283,14 @@ export function FleetSummary({ live }: { live: Status }) {
   const [savingAlias, setSavingAlias] = useState(false);
   const [blockingNode, setBlockingNode] = useState<string | null>(null);
   const [nodeFilter, setNodeFilter] = useState<string | null>(null);
-  const [statusFilter, setStatusFilter] = useState<"all" | "outdated" | "drift">("all");
+  const [statusFilter, setStatusFilter] = useState<
+    "all" | "online" | "offline" | "mobile" | "outdated" | "drift"
+  >("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [showAllDevs, setShowAllDevs] = useState(false);
+  const [editingPhoneId, setEditingPhoneId] = useState<string | null>(null);
+  const [phoneAliasDraft, setPhoneAliasDraft] = useState("");
+  const [reportingPhoneId, setReportingPhoneId] = useState<string | null>(null);
 
   const liveExt = live as Status & {
     latestAgentVersion?: string;
@@ -279,17 +298,30 @@ export function FleetSummary({ live }: { live: Status }) {
   };
   const isAdmin = Boolean(live.host);
   const blockedNodes = liveExt.blockedNodes ?? [];
+  const nowSec = Math.max(live.time, Date.now() / 1000);
 
-  const { rows, voters, total } = fleetRows(
-    Object.values(live.clients).flatMap((c) => c.devices ?? []),
-    Math.max(live.time, Date.now() / 1000),
+  const mobileQuery = useMobileDevices(
+    isAdmin,
+    "admin",
+    reportingPhoneId !== null,
   );
+  const mobileActions = useMobileDeviceActions("admin");
+  const mobileList: MobileDeviceRecord[] = mobileQuery.isError
+    ? []
+    : (mobileQuery.data ?? []);
+
+  const allClientDevices = useMemo(
+    () => Object.values(live.clients).flatMap((c) => c.devices ?? []),
+    [live.clients],
+  );
+
+  const { rows, voters, total } = fleetRows(allClientDevices, nowSec);
   const latestAgentVer = normalizeVer(liveExt.latestAgentVersion);
   const used = rows.filter((r) => r.users).sort((a, b) => b.users - a.users);
   const scored = rows.filter((r) => r.mean != null);
 
   const [viewMode, setViewMode] = useState<"grid" | "table">(() =>
-    total > 9 ? "table" : "grid",
+    allClientDevices.length + mobileList.length > 9 ? "table" : "grid",
   );
 
   const nodeColorMap = useMemo(() => {
@@ -298,23 +330,41 @@ export function FleetSummary({ live }: { live: Status }) {
     return m;
   }, [used]);
 
-  const flatDevices = useMemo(() => {
-    const list: Array<{
-      dev: Device;
-      relay: string;
-      color: string;
-      label: string;
-      tag: string;
-      ver: string;
-      isLegacy: boolean;
-      outdated: boolean;
-      drift: boolean;
-      geoShort: string;
-      exitOk: boolean;
-    }> = [];
+  type RosterItem =
+    | {
+        kind: "desktop";
+        online: boolean;
+        dev: Device;
+        relay: string;
+        color: string;
+        label: string;
+        tag: string;
+        ver: string;
+        isLegacy: boolean;
+        outdated: boolean;
+        drift: boolean;
+        geoShort: string;
+        exitOk: boolean;
+      }
+    | {
+        kind: "mobile";
+        online: boolean;
+        mobile: MobileDeviceRecord;
+        label: string;
+        desc: string;
+        ipText: string;
+        missingModel: boolean;
+      };
+
+  const flatRoster = useMemo<RosterItem[]>(() => {
+    const list: RosterItem[] = [];
+    const seen = new Set<string>();
+
+    // 1. Online desktop Agents (grouped by relay order)
     for (const r of used) {
       const color = nodeColorMap.get(r.name) || "var(--h0)";
       for (const dev of r.devices) {
+        seen.add(dev.device);
         const label = devicePrimaryName(dev);
         const tag = deviceModelBadge(dev, label);
         const ver = normalizeVer(dev.access?.agentVersion || dev.agentVersion);
@@ -328,6 +378,8 @@ export function FleetSummary({ live }: { live: Status }) {
         const geoShort = formatShortGeo(dev.access?.region, dev.access?.isp);
         const exitOk = dev.ip === SR_TARGET_IP;
         list.push({
+          kind: "desktop",
+          online: true,
           dev,
           relay: r.name,
           color,
@@ -342,19 +394,114 @@ export function FleetSummary({ live }: { live: Status }) {
         });
       }
     }
+
+    // 2. Offline / sleeping desktop Agents
+    const offlineDevs = allClientDevices
+      .filter((dev) => !seen.has(dev.device))
+      .sort((a, b) => (b.received || 0) - (a.received || 0));
+    for (const dev of offlineDevs) {
+      const label = devicePrimaryName(dev);
+      const tag = deviceModelBadge(dev, label);
+      const ver = normalizeVer(dev.access?.agentVersion || dev.agentVersion);
+      const isLegacy = dev.source === "static";
+      const outdated = Boolean(
+        !isLegacy &&
+          latestAgentVer &&
+          (!ver || compareVer(ver, latestAgentVer) < 0),
+      );
+      const drift = Boolean(dev.subDrift?.stale);
+      const geoShort = formatShortGeo(dev.access?.region, dev.access?.isp);
+      const relay = dev.node ? normalizeNode(dev.node) : "";
+      list.push({
+        kind: "desktop",
+        online: false,
+        dev,
+        relay,
+        color: "#94a3b8",
+        label,
+        tag,
+        ver,
+        isLegacy,
+        outdated,
+        drift,
+        geoShort,
+        exitOk: dev.ip === SR_TARGET_IP,
+      });
+    }
+
+    // 3. Mobile devices (Android / iOS)
+    const sortedMobiles = [...mobileList].sort(
+      (a, b) => (b.lastSeen || b.enrolledAt || 0) - (a.lastSeen || a.enrolledAt || 0),
+    );
+    for (const m of sortedMobiles) {
+      const recent = m.status === "active" && m.lastSeen > 0 && nowSec - m.lastSeen < 86400;
+      list.push({
+        kind: "mobile",
+        online: recent,
+        mobile: m,
+        label: m.label || "待扫码手机",
+        desc:
+          m.status === "pending"
+            ? "等待扫码登记"
+            : describeMobileDevice(m) || "已登记手机",
+        ipText: describeMobileIP(m),
+        missingModel: needsModelReport(m),
+      });
+    }
+
     return list;
-  }, [used, nodeColorMap, latestAgentVer]);
+  }, [used, nodeColorMap, latestAgentVer, allClientDevices, mobileList, nowSec]);
 
-  const outdatedCount = flatDevices.filter((x) => x.outdated).length;
-  const driftCount = flatDevices.filter((x) => x.drift).length;
+  const onlineDesktopCount = flatRoster.filter(
+    (x) => x.kind === "desktop" && x.online,
+  ).length;
+  const offlineDesktopCount = flatRoster.filter(
+    (x) => x.kind === "desktop" && !x.online,
+  ).length;
+  const mobileCount = flatRoster.filter((x) => x.kind === "mobile").length;
+  const outdatedCount = flatRoster.filter(
+    (x) => x.kind === "desktop" && x.outdated,
+  ).length;
+  const driftCount = flatRoster.filter(
+    (x) => x.kind === "desktop" && x.drift,
+  ).length;
 
-  const filteredDevices = useMemo(() => {
+  const filteredRoster = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return flatDevices.filter((item) => {
-      if (nodeFilter && item.relay !== nodeFilter) return false;
-      if (statusFilter === "outdated" && !item.outdated) return false;
-      if (statusFilter === "drift" && !item.drift) return false;
+    return flatRoster.filter((item) => {
+      if (nodeFilter) {
+        if (item.kind !== "desktop" || item.relay !== nodeFilter) return false;
+      }
+      if (statusFilter === "online" && !(item.kind === "desktop" && item.online))
+        return false;
+      if (
+        statusFilter === "offline" &&
+        !(item.kind === "desktop" && !item.online)
+      )
+        return false;
+      if (statusFilter === "mobile" && item.kind !== "mobile") return false;
+      if (statusFilter === "outdated" && !(item.kind === "desktop" && item.outdated))
+        return false;
+      if (statusFilter === "drift" && !(item.kind === "desktop" && item.drift))
+        return false;
       if (!q) return true;
+      if (item.kind === "mobile") {
+        const m = item.mobile;
+        const hay = [
+          item.label,
+          item.desc,
+          m.owner,
+          m.client,
+          m.platform,
+          m.model,
+          m.lastIp,
+          item.ipText,
+        ]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+        return hay.includes(q);
+      }
       const hay = [
         item.label,
         item.tag,
@@ -370,11 +517,42 @@ export function FleetSummary({ live }: { live: Status }) {
         .toLowerCase();
       return hay.includes(q);
     });
-  }, [flatDevices, nodeFilter, statusFilter, searchQuery]);
+  }, [flatRoster, nodeFilter, statusFilter, searchQuery]);
 
-  const visibleDevices = showAllDevs
-    ? filteredDevices
-    : filteredDevices.slice(0, 12);
+  const visibleRoster = showAllDevs
+    ? filteredRoster
+    : filteredRoster.slice(0, 12);
+
+  const fmtHm = (ts?: number) =>
+    ts
+      ? new Date(ts * 1000).toLocaleTimeString("zh-CN", {
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: false,
+        })
+      : "—";
+  const fmtMonthHm = (ts?: number) =>
+    ts
+      ? new Date(ts * 1000).toLocaleString("zh-CN", {
+          month: "2-digit",
+          day: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: false,
+        })
+      : "尚未拉取";
+
+  const copyPhoneLink = async (m: MobileDeviceRecord) => {
+    if (!m.token) return;
+    try {
+      await navigator.clipboard.writeText(
+        `${mobileDeviceURL(m.token)}#${encodeURIComponent(m.owner || "SmartRealm")}`,
+      );
+      toast.success(`已复制「${m.label || "手机"}」的专属订阅链接`);
+    } catch {
+      toast.error("复制失败，请手动复制");
+    }
+  };
 
   async function toggleGlobalBlock(nodeName: string, shouldBlock: boolean) {
     const clean = normalizeNode(nodeName);
@@ -487,8 +665,9 @@ export function FleetSummary({ live }: { live: Status }) {
           · 仅供比较，不参与选路
         </span>
       </div>
-      {total ? (
+      {total || flatRoster.length > 0 ? (
         <>
+          {total > 0 && (
           <div className={s.columns}>
             <div className={s.usage}>
               <div>当前使用分布（点击节点联动筛选）</div>
@@ -664,16 +843,17 @@ export function FleetSummary({ live }: { live: Status }) {
               )}
             </div>
           </div>
+          )}
 
-          {/* Lower Full-Width Scalable Online Device Matrix */}
+          {/* Lower Full-Width Unified Terminal Matrix (Online Desktops + Offline Desktops + Mobile Phones) */}
           <div className={s.rosterSection}>
             <div className={s.rosterToolbar}>
               <div className={s.rosterTitleGroup}>
                 <span className={s.rosterTitle}>
                   <Laptop size={15} />
-                  在线终端明细 ({filteredDevices.length}
-                  {filteredDevices.length !== flatDevices.length
-                    ? ` / ${flatDevices.length}`
+                  全部终端明细 ({filteredRoster.length}
+                  {filteredRoster.length !== flatRoster.length
+                    ? ` / ${flatRoster.length}`
                     : ""}
                   )
                 </span>
@@ -689,8 +869,47 @@ export function FleetSummary({ live }: { live: Status }) {
                       setNodeFilter(null);
                     }}
                   >
-                    全部 {flatDevices.length}
+                    全部 {flatRoster.length}
                   </button>
+                  <button
+                    type="button"
+                    className={s.rosterPill}
+                    data-active={statusFilter === "online" ? "true" : "false"}
+                    onClick={() =>
+                      setStatusFilter((v) => (v === "online" ? "all" : "online"))
+                    }
+                  >
+                    在线电脑 {onlineDesktopCount}
+                  </button>
+                  {offlineDesktopCount > 0 && (
+                    <button
+                      type="button"
+                      className={s.rosterPill}
+                      data-active={statusFilter === "offline" ? "true" : "false"}
+                      onClick={() =>
+                        setStatusFilter((v) =>
+                          v === "offline" ? "all" : "offline",
+                        )
+                      }
+                    >
+                      离线电脑 {offlineDesktopCount}
+                    </button>
+                  )}
+                  {mobileCount > 0 && (
+                    <button
+                      type="button"
+                      className={s.rosterPill}
+                      data-active={statusFilter === "mobile" ? "true" : "false"}
+                      onClick={() => {
+                        setNodeFilter(null);
+                        setStatusFilter((v) =>
+                          v === "mobile" ? "all" : "mobile",
+                        );
+                      }}
+                    >
+                      手机 {mobileCount}
+                    </button>
+                  )}
                   {outdatedCount > 0 && (
                     <button
                       type="button"
@@ -739,8 +958,8 @@ export function FleetSummary({ live }: { live: Status }) {
                   <input
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="搜索设备 / 用户 / 地区 / IP…"
-                    aria-label="搜索在线终端"
+                    placeholder="搜索电脑 / 手机 / 用户 / 地区 / IP…"
+                    aria-label="搜索全部终端"
                   />
                 </div>
                 <div className={s.viewToggle} role="group" aria-label="视图切换">
@@ -766,15 +985,190 @@ export function FleetSummary({ live }: { live: Status }) {
               </div>
             </div>
 
-            {filteredDevices.length === 0 ? (
+            {filteredRoster.length === 0 ? (
               <div className={s.rosterEmpty}>
-                没有匹配的在线设备，可清空搜索词或筛选条件。
+                没有匹配的终端设备，可清空搜索词或筛选条件。
               </div>
             ) : viewMode === "grid" ? (
               <div className={s.rosterGrid}>
-                {visibleDevices.map((item) => {
+                {visibleRoster.map((item) => {
+                  if (item.kind === "mobile") {
+                    const { mobile: m, label, desc, ipText, missingModel, online } = item;
+                    const isEditingPhone = editingPhoneId === m.id;
+                    return (
+                      <div
+                        key={`mobile-${m.id}`}
+                        className={s.devCard}
+                        style={{
+                          borderStyle: m.status === "pending" ? "dashed" : undefined,
+                        }}
+                      >
+                        {isEditingPhone ? (
+                          <form
+                            className={s.inlineAliasForm}
+                            onSubmit={async (e) => {
+                              e.preventDefault();
+                              if (
+                                await mobileActions.rename(
+                                  m.id,
+                                  phoneAliasDraft.trim(),
+                                )
+                              ) {
+                                setEditingPhoneId(null);
+                              }
+                            }}
+                          >
+                            <input
+                              autoFocus
+                              maxLength={40}
+                              value={phoneAliasDraft}
+                              onChange={(e) =>
+                                setPhoneAliasDraft(e.target.value)
+                              }
+                              placeholder="输入手机名称"
+                              aria-label="手机名称"
+                            />
+                            <button
+                              type="submit"
+                              className={s.inlineAliasOk}
+                              title="保存名称"
+                            >
+                              <Check size={13} />
+                            </button>
+                            <button
+                              type="button"
+                              className={s.inlineAliasCancel}
+                              onClick={() => setEditingPhoneId(null)}
+                              title="取消"
+                            >
+                              <X size={13} />
+                            </button>
+                          </form>
+                        ) : (
+                          <>
+                            <div className={s.devCardTop}>
+                              <Smartphone
+                                size={13.5}
+                                className={s.stackDevIcon}
+                                style={{
+                                  color: online
+                                    ? "#059669"
+                                    : m.status === "pending"
+                                      ? "#d97706"
+                                      : "var(--muted-foreground)",
+                                }}
+                              />
+                              <strong
+                                className={s.stackDevName}
+                                title={`${label} · ${desc}`}
+                              >
+                                {label}
+                              </strong>
+                              <span
+                                className={s.stackDevVer}
+                                data-state={online ? "latest" : "legacy"}
+                              >
+                                {m.status === "pending"
+                                  ? "待扫码"
+                                  : online
+                                    ? "24h 活跃"
+                                    : "手机"}
+                              </span>
+                              <span className={s.stackDevMeta}>
+                                共 {m.pullCount} 次
+                              </span>
+                              {m.verified && (
+                                <button
+                                  type="button"
+                                  className={s.stackEditBtn}
+                                  title="修改手机名称"
+                                  onClick={() => {
+                                    setEditingPhoneId(m.id);
+                                    setPhoneAliasDraft(m.label);
+                                  }}
+                                >
+                                  <Pencil size={11} />
+                                </button>
+                              )}
+                            </div>
+
+                            <div className={s.devCardMid}>
+                              <code className={s.stackDevId}>{desc}</code>
+                              {m.owner && (
+                                <span className={s.stackDevUser}>
+                                  <User size={10.5} />
+                                  {m.owner}
+                                </span>
+                              )}
+                              {missingModel && (
+                                <button
+                                  type="button"
+                                  className={s.devDriftTag}
+                                  style={{ cursor: "pointer" }}
+                                  onClick={() => setReportingPhoneId(m.id)}
+                                  title="点此扫码补全手机机型"
+                                >
+                                  <ScanLine size={10} />
+                                  补全机型
+                                </button>
+                              )}
+                            </div>
+
+                            <div className={s.devCardBottom}>
+                              <span className={s.devRelayPill}>
+                                <i
+                                  style={{
+                                    background: online
+                                      ? "#10b981"
+                                      : m.status === "pending"
+                                        ? "#f59e0b"
+                                        : "#94a3b8",
+                                  }}
+                                />
+                                <span>最近拉取 {fmtMonthHm(m.lastSeen)}</span>
+                              </span>
+                              <span
+                                style={{
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: 6,
+                                }}
+                              >
+                                {ipText && (
+                                  <span className={s.stackDevGeo}>
+                                    <Globe size={11} />
+                                    <span>{ipText}</span>
+                                  </span>
+                                )}
+                                {m.token && (
+                                  <button
+                                    type="button"
+                                    className={s.stackEditBtn}
+                                    title="复制手机专属链接"
+                                    onClick={() => void copyPhoneLink(m)}
+                                  >
+                                    <Copy size={11} />
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  className={s.stackEditBtn}
+                                  title={m.verified ? "吊销这台手机" : "移除记录"}
+                                  onClick={() => void mobileActions.revoke(m)}
+                                >
+                                  <Trash2 size={11} />
+                                </button>
+                              </span>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    );
+                  }
+
                   const {
                     dev,
+                    online,
                     relay,
                     color,
                     label,
@@ -789,7 +1183,15 @@ export function FleetSummary({ live }: { live: Status }) {
                   const isEditing = editingId === dev.device;
                   const osUser = dev.access?.osUser || dev.osUser;
                   return (
-                    <div key={dev.device} className={s.devCard}>
+                    <div
+                      key={dev.device}
+                      className={s.devCard}
+                      style={
+                        !online
+                          ? { opacity: 0.78, borderStyle: "dashed" }
+                          : undefined
+                      }
+                    >
                       {isEditing ? (
                         <form
                           className={s.inlineAliasForm}
@@ -827,14 +1229,30 @@ export function FleetSummary({ live }: { live: Status }) {
                       ) : (
                         <>
                           <div className={s.devCardTop}>
-                            <Laptop size={13.5} className={s.stackDevIcon} />
+                            <Laptop
+                              size={13.5}
+                              className={s.stackDevIcon}
+                              style={
+                                !online
+                                  ? { color: "var(--muted-foreground)" }
+                                  : undefined
+                              }
+                            />
                             <strong
                               className={s.stackDevName}
                               title={`${label} · 密钥 ID: ${dev.device}`}
                             >
                               {label}
                             </strong>
-                            {isLegacy ? (
+                            {!online ? (
+                              <span
+                                className={s.stackDevVer}
+                                data-state="legacy"
+                                title={`最后在线：${fmtMonthHm(dev.received)}`}
+                              >
+                                离线
+                              </span>
+                            ) : isLegacy ? (
                               <span
                                 className={s.stackDevVer}
                                 data-state="legacy"
@@ -865,15 +1283,21 @@ export function FleetSummary({ live }: { live: Status }) {
                             ) : null}
                             <span
                               className={s.stackDevMeta}
-                              data-alert={!exitOk ? "true" : undefined}
+                              data-alert={online && !exitOk ? "true" : undefined}
                               title={
-                                exitOk
-                                  ? `出口校验正常 (${dev.ip})`
-                                  : `出口不匹配 (${dev.ip})`
+                                !online
+                                  ? `上次上报：${fmtMonthHm(dev.received)}`
+                                  : exitOk
+                                    ? `出口校验正常 (${dev.ip})`
+                                    : `出口不匹配 (${dev.ip})`
                               }
                             >
-                              {dev.delay ? `${dev.delay} ms` : "在线"}
-                              {!exitOk ? " · 异常" : ""}
+                              {!online
+                                ? `最后 ${fmtHm(dev.received)}`
+                                : dev.delay
+                                  ? `${dev.delay} ms`
+                                  : "在线"}
+                              {online && !exitOk ? " · 异常" : ""}
                             </span>
                             <button
                               type="button"
@@ -900,7 +1324,7 @@ export function FleetSummary({ live }: { live: Status }) {
                                 {osUser}
                               </span>
                             )}
-                            {drift && (
+                            {online && drift && (
                               <span
                                 className={s.devDriftTag}
                                 title={dev.subDrift?.reasons?.join("；")}
@@ -912,9 +1336,13 @@ export function FleetSummary({ live }: { live: Status }) {
                           </div>
 
                           <div className={s.devCardBottom}>
-                            <span className={s.devRelayPill} title={relay}>
+                            <span className={s.devRelayPill} title={relay || "未上报"}>
                               <i style={{ background: color }} />
-                              <span>{pretty(relay)}</span>
+                              <span>
+                                {relay
+                                  ? (online ? "" : "上次 ") + pretty(relay)
+                                  : "休眠待机"}
+                              </span>
                             </span>
                             {dev.access?.source && (
                               <span
@@ -940,17 +1368,138 @@ export function FleetSummary({ live }: { live: Status }) {
                     <tr>
                       <th>设备与硬件</th>
                       <th>用户</th>
-                      <th>当前中转</th>
+                      <th>线路 / 状态</th>
                       <th>入口 IP 与归属地</th>
-                      <th>Agent 版本</th>
-                      <th>延迟</th>
+                      <th>版本 / 类型</th>
+                      <th>延迟 / 拉取</th>
                       <th>操作</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {visibleDevices.map((item) => {
+                    {visibleRoster.map((item) => {
+                      if (item.kind === "mobile") {
+                        const { mobile: m, label, desc, ipText, missingModel, online } = item;
+                        return (
+                          <tr key={`mobile-${m.id}`}>
+                            <td>
+                              <div
+                                style={{
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: 6,
+                                }}
+                              >
+                                <Smartphone
+                                  size={13}
+                                  className={s.stackDevIcon}
+                                  style={{
+                                    color: online
+                                      ? "#059669"
+                                      : "var(--muted-foreground)",
+                                  }}
+                                />
+                                <strong className={s.stackDevName}>
+                                  {label}
+                                </strong>
+                                <code className={s.stackDevId}>{desc}</code>
+                                {missingModel && (
+                                  <button
+                                    type="button"
+                                    className={s.devDriftTag}
+                                    style={{ cursor: "pointer" }}
+                                    onClick={() => setReportingPhoneId(m.id)}
+                                  >
+                                    补全机型
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                            <td>
+                              {m.owner ? (
+                                <span className={s.stackDevUser}>
+                                  <User size={10.5} />
+                                  {m.owner}
+                                </span>
+                              ) : (
+                                "—"
+                              )}
+                            </td>
+                            <td>
+                              <span className={s.devRelayPill}>
+                                <i
+                                  style={{
+                                    background: online
+                                      ? "#10b981"
+                                      : m.status === "pending"
+                                        ? "#f59e0b"
+                                        : "#94a3b8",
+                                  }}
+                                />
+                                <span>
+                                  {m.status === "pending"
+                                    ? "待扫码"
+                                    : `最近 ${fmtMonthHm(m.lastSeen)}`}
+                                </span>
+                              </span>
+                            </td>
+                            <td>
+                              {ipText ? (
+                                <span className={s.stackDevGeo}>
+                                  <Globe size={11} />
+                                  <span>{ipText}</span>
+                                </span>
+                              ) : (
+                                "—"
+                              )}
+                            </td>
+                            <td>
+                              <span
+                                className={s.stackDevVer}
+                                data-state={online ? "latest" : "legacy"}
+                              >
+                                手机
+                              </span>
+                            </td>
+                            <td>
+                              <span className={s.stackDevMeta}>
+                                共 {m.pullCount} 次
+                              </span>
+                            </td>
+                            <td>
+                              <div
+                                style={{
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: 4,
+                                }}
+                              >
+                                {m.token && (
+                                  <button
+                                    type="button"
+                                    className={s.stackEditBtn}
+                                    onClick={() => void copyPhoneLink(m)}
+                                  >
+                                    <Copy size={11} />
+                                    链接
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  className={s.stackEditBtn}
+                                  onClick={() => void mobileActions.revoke(m)}
+                                >
+                                  <Trash2 size={11} />
+                                  吊销
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      }
+
                       const {
                         dev,
+                        online,
                         relay,
                         color,
                         label,
@@ -965,7 +1514,10 @@ export function FleetSummary({ live }: { live: Status }) {
                       const isEditing = editingId === dev.device;
                       const osUser = dev.access?.osUser || dev.osUser;
                       return (
-                        <tr key={dev.device}>
+                        <tr
+                          key={dev.device}
+                          style={!online ? { opacity: 0.72 } : undefined}
+                        >
                           <td>
                             {isEditing ? (
                               <form
@@ -1011,7 +1563,7 @@ export function FleetSummary({ live }: { live: Status }) {
                                   {label}
                                 </strong>
                                 <code className={s.stackDevId}>{tag}</code>
-                                {drift && (
+                                {online && drift && (
                                   <span
                                     className={s.devDriftTag}
                                     title={dev.subDrift?.reasons?.join("；")}
@@ -1035,7 +1587,11 @@ export function FleetSummary({ live }: { live: Status }) {
                           <td>
                             <span className={s.devRelayPill}>
                               <i style={{ background: color }} />
-                              <span>{pretty(relay)}</span>
+                              <span>
+                                {relay
+                                  ? (online ? "" : "离线 · ") + pretty(relay)
+                                  : "离线"}
+                              </span>
                             </span>
                           </td>
                           <td>
@@ -1050,7 +1606,11 @@ export function FleetSummary({ live }: { live: Status }) {
                             )}
                           </td>
                           <td>
-                            {isLegacy ? (
+                            {!online ? (
+                              <span className={s.stackDevVer} data-state="legacy">
+                                离线 {ver || ""}
+                              </span>
+                            ) : isLegacy ? (
                               <span className={s.stackDevVer} data-state="legacy">
                                 早期版
                               </span>
@@ -1076,10 +1636,14 @@ export function FleetSummary({ live }: { live: Status }) {
                           <td>
                             <span
                               className={s.stackDevMeta}
-                              data-alert={!exitOk ? "true" : undefined}
+                              data-alert={online && !exitOk ? "true" : undefined}
                             >
-                              {dev.delay ? `${dev.delay} ms` : "在线"}
-                              {!exitOk ? " · 异常" : ""}
+                              {!online
+                                ? fmtHm(dev.received)
+                                : dev.delay
+                                  ? `${dev.delay} ms`
+                                  : "在线"}
+                              {online && !exitOk ? " · 异常" : ""}
                             </span>
                           </td>
                           <td>
@@ -1103,7 +1667,7 @@ export function FleetSummary({ live }: { live: Status }) {
               </div>
             )}
 
-            {filteredDevices.length > 12 && (
+            {filteredRoster.length > 12 && (
               <button
                 type="button"
                 className={s.more}
@@ -1112,11 +1676,17 @@ export function FleetSummary({ live }: { live: Status }) {
               >
                 <ChevronDown size={14} />
                 {showAllDevs
-                  ? "收起设备列表"
-                  : `展开全部 ${filteredDevices.length} 台设备`}
+                  ? "收起终端列表"
+                  : `展开全部 ${filteredRoster.length} 台终端`}
               </button>
             )}
           </div>
+
+          <ReportModelDialog
+            device={mobileList.find((d) => d.id === reportingPhoneId) ?? null}
+            subName={(fid) => `订阅 #${fid}`}
+            onClose={() => setReportingPhoneId(null)}
+          />
         </>
       ) : (
         <p>暂无近期设备上报</p>
