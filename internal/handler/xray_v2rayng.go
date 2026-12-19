@@ -38,7 +38,7 @@ func probePeerTLSHint(server string, port int, sni string) tlsPeerHint {
 	}
 	tlsPeerCacheMu.RUnlock()
 
-	hint := tlsPeerHint{expiresAt: now.Add(15 * time.Minute)}
+	hint := tlsPeerHint{expiresAt: now.Add(2 * time.Minute)}
 	dialer := &net.Dialer{Timeout: 2 * time.Second}
 	addr := net.JoinHostPort(server, strconv.Itoa(port))
 	serverName := sni
@@ -183,7 +183,7 @@ func asMap(v interface{}) map[string]interface{} {
 	return m
 }
 
-func clashProxyToXrayOutbound(p map[string]interface{}, tag, dialerProxyTag string) (map[string]interface{}, bool) {
+func clashProxyToXrayOutbound(p map[string]interface{}, tag, dialerProxyTag string, sniFallbackVerify map[string]string) (map[string]interface{}, bool) {
 	ptype := strings.ToLower(strings.TrimSpace(asString(p["type"])))
 	server := strings.TrimSpace(asString(p["server"]))
 	port := asInt(p["port"])
@@ -357,6 +357,8 @@ func clashProxyToXrayOutbound(p map[string]interface{}, tag, dialerProxyTag stri
 			hint := probePeerTLSHint(server, port, sni)
 			if hint.verifyByName != "" {
 				tSet["verifyPeerCertByName"] = hint.verifyByName
+			} else if sni != "" && sniFallbackVerify[sni] != "" {
+				tSet["verifyPeerCertByName"] = sniFallbackVerify[sni]
 			} else if hint.pinnedSHA256 != "" {
 				tSet["pinnedPeerCertSha256"] = hint.pinnedSHA256
 			}
@@ -557,10 +559,41 @@ func convertClashRulesToXray(rawRules []interface{}) []map[string]interface{} {
 	return rules
 }
 
+// scoreFallbackPriority ranks chained SmartRealm outbounds so sr-0 (used as
+// balancer.fallbackTag during the first ~2s before burstObservatory completes)
+// is always the live #1 recommended node or a top-tier Asia node rather than a
+// flaky/high-latency relay.
+func scoreFallbackPriority(name, preferredNode string) int {
+	n := strings.TrimSpace(name)
+	if preferredNode != "" && strings.EqualFold(n, strings.TrimSpace(preferredNode)) {
+		return 1000
+	}
+	lower := strings.ToLower(n)
+	score := 0
+	if strings.Contains(lower, "wgetcloud") {
+		score += 200
+	}
+	if strings.Contains(n, "香港") || strings.Contains(lower, "hk") {
+		score += 100
+	} else if strings.Contains(n, "日本") || strings.Contains(n, "新加坡") || strings.Contains(lower, "jp") || strings.Contains(lower, "sg") {
+		score += 70
+	} else if strings.Contains(n, "台湾") || strings.Contains(lower, "tw") {
+		score += 50
+	}
+	if strings.Contains(lower, "jms") {
+		score -= 50
+	}
+	return score
+}
+
 // buildSmartRealmXrayJSON converts a validated SmartRealm Clash YAML subscription
 // (with 2-hop dialer-proxy proxies and SmartRealm routing rules) into a full
 // Xray-core JSON profile ready for direct subscription import in Android v2rayNG.
-func buildSmartRealmXrayJSON(clashYAML []byte, displayName string) ([]byte, error) {
+func buildSmartRealmXrayJSON(clashYAML []byte, displayName string, preferredNode ...string) ([]byte, error) {
+	pref := ""
+	if len(preferredNode) > 0 {
+		pref = strings.TrimSpace(preferredNode[0])
+	}
 	var rootNode yaml.Node
 	if err := yaml.Unmarshal(clashYAML, &rootNode); err != nil {
 		return nil, fmt.Errorf("parse clash yaml: %w", err)
@@ -588,9 +621,30 @@ func buildSmartRealmXrayJSON(clashYAML []byte, displayName string) ([]byte, erro
 		}
 	}
 
+	// Put the live #1 preferred node (or highest-tier Asia relay) first so sr-0 /
+	// balancer.fallbackTag is immediately healthy on first connect.
+	if len(chainedProxies) > 1 {
+		bestIdx := 0
+		bestScore := scoreFallbackPriority(asString(chainedProxies[0]["name"]), pref)
+		for i := 1; i < len(chainedProxies); i++ {
+			sc := scoreFallbackPriority(asString(chainedProxies[i]["name"]), pref)
+			if sc > bestScore {
+				bestScore = sc
+				bestIdx = i
+			}
+		}
+		if bestIdx > 0 {
+			best := chainedProxies[bestIdx]
+			copy(chainedProxies[1:bestIdx+1], chainedProxies[0:bestIdx])
+			chainedProxies[0] = best
+		}
+	}
+
 	// Pre-warm TLS peer hints concurrently for skip-cert-verify hops so the
 	// first cold pull finishes within ~1-2s instead of probing sequentially.
 	var wg sync.WaitGroup
+	var sniMu sync.Mutex
+	sniFallbackVerify := make(map[string]string)
 	seenProbe := make(map[string]struct{})
 	for _, hp := range hopProxies {
 		if !asBool(hp["skip-cert-verify"]) {
@@ -613,7 +667,14 @@ func buildSmartRealmXrayJSON(clashYAML []byte, displayName string) ([]byte, erro
 		wg.Add(1)
 		go func(s string, p int, sn string) {
 			defer wg.Done()
-			_ = probePeerTLSHint(s, p, sn)
+			h := probePeerTLSHint(s, p, sn)
+			if sn != "" && h.verifyByName != "" {
+				sniMu.Lock()
+				if sniFallbackVerify[sn] == "" {
+					sniFallbackVerify[sn] = h.verifyByName
+				}
+				sniMu.Unlock()
+			}
 		}(srv, port, sni)
 	}
 	wg.Wait()
@@ -623,7 +684,7 @@ func buildSmartRealmXrayJSON(clashYAML []byte, displayName string) ([]byte, erro
 	for _, hp := range hopProxies {
 		name := strings.TrimSpace(asString(hp["name"]))
 		tag := fmt.Sprintf("hop-%d", len(hopOutbounds))
-		ob, ok := clashProxyToXrayOutbound(hp, tag, "")
+		ob, ok := clashProxyToXrayOutbound(hp, tag, "", sniFallbackVerify)
 		if !ok {
 			continue
 		}
@@ -641,7 +702,7 @@ func buildSmartRealmXrayJSON(clashYAML []byte, displayName string) ([]byte, erro
 			continue
 		}
 		tag := fmt.Sprintf("sr-%d", len(srOutbounds))
-		ob, ok := clashProxyToXrayOutbound(cp, tag, hopTag)
+		ob, ok := clashProxyToXrayOutbound(cp, tag, hopTag, sniFallbackVerify)
 		if !ok {
 			continue
 		}
@@ -667,8 +728,11 @@ func buildSmartRealmXrayJSON(clashYAML []byte, displayName string) ([]byte, erro
 		map[string]interface{}{
 			"tag":      "direct",
 			"protocol": "freedom",
-			"settings": map[string]interface{}{
-				"domainStrategy": "UseIP",
+			"settings": map[string]interface{}{},
+			"streamSettings": map[string]interface{}{
+				"sockopt": map[string]interface{}{
+					"domainStrategy": "UseIP",
+				},
 			},
 		},
 		map[string]interface{}{

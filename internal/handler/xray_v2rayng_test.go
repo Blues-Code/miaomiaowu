@@ -141,4 +141,19 @@ rules:
 	if strat["type"] != "leastPing" {
 		t.Fatalf("expected leastPing strategy, got %v", strat["type"])
 	}
+
+	// Explicit preferredNode moves JMS-c38s2 → SmartRealm to sr-0 (hop-1)
+	rawPref, err := buildSmartRealmXrayJSON(sampleYAML, "SmartRealm · Wei", "JMS-c38s2 → SmartRealm")
+	if err != nil {
+		t.Fatalf("buildSmartRealmXrayJSON(pref) failed: %v", err)
+	}
+	var parsedPref map[string]interface{}
+	if err := json.Unmarshal(rawPref, &parsedPref); err != nil {
+		t.Fatalf("invalid json: %v", err)
+	}
+	prefOB0 := parsedPref["outbounds"].([]interface{})[0].(map[string]interface{})
+	prefDialer := prefOB0["streamSettings"].(map[string]interface{})["sockopt"].(map[string]interface{})["dialerProxy"]
+	if prefDialer != "hop-1" {
+		t.Fatalf("expected preferredNode to place hop-1 at sr-0, got %v", prefDialer)
+	}
 }

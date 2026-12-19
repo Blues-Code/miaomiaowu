@@ -1118,7 +1118,8 @@ func (h *SubscriptionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		if useV2rayNGXray {
-			if xrayData, xErr := buildSmartRealmXrayJSON(data, displayName); xErr == nil && len(xrayData) > 0 {
+			bestSample, _ := lookupBest(r.Context(), storage.FollowDevice{FID: subscribeFile.ID})
+			if xrayData, xErr := buildSmartRealmXrayJSON(data, displayName, bestSample.Node); xErr == nil && len(xrayData) > 0 {
 				data = xrayData
 				contentType = "application/json; charset=utf-8"
 				ext = ".json"
