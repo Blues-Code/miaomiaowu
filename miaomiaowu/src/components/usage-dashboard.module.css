@@ -1137,3 +1137,316 @@
     padding: 0 11px;
   }
 }
+
+/* === Unified Desktop + Mobile Fleet Controls inside 订阅明细 === */
+.fleetCountBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--muted) 70%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+  font-size: 11.5px;
+  font-weight: 550;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+.fleetCountBadge span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.fleetCountBadge strong {
+  color: var(--foreground);
+  font-family: var(--font-mono);
+  font-weight: 650;
+}
+
+.viewLens {
+  display: inline-flex;
+  align-items: center;
+  padding: 2.5px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--muted) 75%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+}
+.viewLens button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: none;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: all 0.14s ease;
+  white-space: nowrap;
+}
+.viewLens button:hover {
+  color: var(--foreground);
+}
+.viewLens button[aria-pressed="true"] {
+  background: var(--card);
+  color: var(--foreground);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+}
+
+.addPhoneBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--primary) 35%, var(--border));
+  background: color-mix(in srgb, var(--primary) 9%, var(--card));
+  color: var(--primary);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.14s ease;
+}
+.addPhoneBtn:hover {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--primary-foreground);
+}
+
+/* Inline desktop + mobile chips on each subscription row */
+.rowPhoneChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, #10b981 11%, transparent);
+  border: 1px solid color-mix(in srgb, #10b981 26%, transparent);
+  color: #059669;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.rowPhoneChip[data-warn="true"] {
+  background: color-mix(in srgb, #f59e0b 12%, transparent);
+  border-color: color-mix(in srgb, #f59e0b 32%, transparent);
+  color: #b45309;
+}
+:global(.dark) .rowPhoneChip {
+  color: #34d399;
+}
+:global(.dark) .rowPhoneChip[data-warn="true"] {
+  color: #fbbf24;
+}
+
+/* Unified 2-Section Drawer inside expanded subscription row */
+.drawerSection {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 13px;
+  border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  background: color-mix(in srgb, var(--muted) 22%, var(--card));
+}
+.drawerSectionHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.drawerSectionTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--foreground);
+}
+.drawerSectionIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+}
+.drawerSectionIcon[data-kind="desktop"] {
+  background: color-mix(in srgb, #3b82f6 12%, transparent);
+  color: #2563eb;
+}
+.drawerSectionIcon[data-kind="mobile"] {
+  background: color-mix(in srgb, #10b981 12%, transparent);
+  color: #059669;
+}
+:global(.dark) .drawerSectionIcon[data-kind="desktop"] {
+  color: #60a5fa;
+}
+:global(.dark) .drawerSectionIcon[data-kind="mobile"] {
+  color: #34d399;
+}
+.drawerSectionCount {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 550;
+  color: var(--muted-foreground);
+}
+.drawerMiniAddBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 25px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--border) 95%, transparent);
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 11px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: all 0.13s ease;
+}
+.drawerMiniAddBtn:hover {
+  border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
+  color: var(--primary);
+}
+.drawerPhoneGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 10px;
+}
+.drawerPhoneEmpty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px dashed color-mix(in srgb, var(--border) 90%, transparent);
+  background: color-mix(in srgb, var(--background) 65%, transparent);
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+
+/* Flat Unified All-Terminals View (inside 订阅明细) */
+.allTerminalsWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px 18px 18px;
+}
+.termFilterBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.termGroupBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.termGroupHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--foreground);
+}
+.desktopMiniGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 10px;
+}
+.desktopMiniCard {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 13px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  background: color-mix(in srgb, var(--muted) 20%, var(--card));
+  cursor: pointer;
+  text-align: left;
+  transition: all 0.14s ease;
+}
+.desktopMiniCard:hover {
+  border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
+  background: var(--card);
+}
+.desktopMiniTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.desktopMiniName {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--foreground);
+  min-width: 0;
+}
+.desktopMiniDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  background: #10b981;
+  flex-shrink: 0;
+}
+.desktopMiniDot[data-stale="true"] {
+  background: #94a3b8;
+}
+.desktopMiniOwner {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 9999px;
+  background: var(--muted);
+  color: var(--muted-foreground);
+  flex-shrink: 0;
+}
+.desktopMiniRoute {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--foreground);
+}
+.desktopMiniMeta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+}
+
+@media (max-width: 640px) {
+  .allTerminalsWrap {
+    padding: 12px 14px 14px;
+  }
+  .drawerSection {
+    padding: 10px 11px;
+  }
+  .drawerPhoneGrid,
+  .desktopMiniGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

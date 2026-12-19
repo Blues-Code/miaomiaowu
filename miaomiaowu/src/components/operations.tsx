@@ -58,7 +58,6 @@ import { RouteControls, type Device } from "./route-controls";
 import { NotifyPanel, type NotifyState } from "./notify-panel";
 import { LiveConnectionsDrawer } from "./live-connections-drawer";
 import { DecisionTimeline } from "./decision-timeline";
-import { MobileDevicesPanel } from "./mobile-devices-panel";
 import { ComputerHardwarePanel } from "./computer-hardware";
 import s from "./operations.module.css";
 
@@ -4427,7 +4426,6 @@ export function Operations({
             );
           })()}
           {children}
-          <MobileDevicesPanel nowSec={live.time} />
           {live.host && <FollowHistory compact onOpen={() => set(2)} />}
           {d && d.dispatch.events.length > 0 && (
             <TimelinePulse

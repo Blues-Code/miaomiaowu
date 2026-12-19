@@ -80,7 +80,7 @@ export interface MobileDeviceDetails {
   reportedAt?: number;
 }
 
-interface SubMetaEntry {
+export interface SubMetaEntry {
   id: number;
   name: string;
 }
@@ -387,6 +387,183 @@ export function MobilePairQR({
   );
 }
 
+/** 单台手机卡片：供「总览 · 订阅明细」展开区与「全部终端」视图共用 */
+export function MobileDeviceCard({
+  device: d,
+  nowSec,
+  subLabel,
+  scope = "admin",
+  expanded,
+  onToggleExpand,
+  onReportModel,
+  hideSubLabel = false,
+}: {
+  device: MobileDeviceRecord;
+  nowSec: number;
+  subLabel: string;
+  scope?: MobileDeviceScope;
+  expanded: boolean;
+  onToggleExpand: () => void;
+  onReportModel: () => void;
+  hideSubLabel?: boolean;
+}) {
+  const actions = useMobileDeviceActions(scope);
+  const [editing, setEditing] = useState(false);
+  const [aliasDraft, setAliasDraft] = useState("");
+  const isRecent = d.lastSeen > 0 && nowSec - d.lastSeen < 86400;
+  const missingModel = needsModelReport(d);
+
+  const copyLink = async () => {
+    if (!d.token) return;
+    try {
+      await navigator.clipboard.writeText(
+        `${mobileDeviceURL(d.token)}#${encodeURIComponent(subLabel)}`,
+      );
+      toast.success(`已复制「${d.label || "手机"}」的专属订阅链接`);
+    } catch {
+      toast.error("复制失败，请手动复制");
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-1.5 rounded-xl border border-border/85 bg-card/85 p-3 transition-colors hover:border-primary/35">
+      {editing ? (
+        <form
+          className="flex items-center gap-1.5"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (await actions.rename(d.id, aliasDraft.trim())) setEditing(false);
+          }}
+        >
+          <input
+            autoFocus
+            maxLength={40}
+            value={aliasDraft}
+            onChange={(e) => setAliasDraft(e.target.value)}
+            className="h-7 flex-1 rounded-md border border-primary bg-background px-2 text-xs outline-none"
+          />
+          <button
+            type="submit"
+            className="inline-flex size-7 items-center justify-center rounded-md bg-primary text-primary-foreground"
+          >
+            <Check className="size-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setEditing(false)}
+            className="inline-flex size-7 items-center justify-center rounded-md border border-border bg-background text-muted-foreground"
+          >
+            <X className="size-3.5" />
+          </button>
+        </form>
+      ) : (
+        <div className="flex items-center justify-between gap-2">
+          <span className="flex min-w-0 items-center gap-1.5 text-[13px] font-semibold text-foreground">
+            <span
+              className={`size-2 shrink-0 rounded-full ${
+                d.status === "pending"
+                  ? "bg-amber-400"
+                  : isRecent
+                    ? "bg-emerald-500"
+                    : "bg-muted-foreground/40"
+              }`}
+            />
+            <span className="truncate">{d.label || "待扫码设备"}</span>
+            {!d.verified && (
+              <span
+                className="shrink-0 rounded bg-muted px-1 py-0.5 text-[10px] font-medium text-muted-foreground"
+                title="仅凭客户端 UA 识别，可能不准确"
+              >
+                未验证
+              </span>
+            )}
+          </span>
+          <span className="flex shrink-0 items-center gap-0.5">
+            {d.verified && (
+              <button
+                type="button"
+                title="改名"
+                onClick={() => {
+                  setEditing(true);
+                  setAliasDraft(d.label);
+                }}
+                className="inline-flex size-6.5 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                <Pencil className="size-3.5" />
+              </button>
+            )}
+            {missingModel && (
+              <button
+                type="button"
+                title="补全机型"
+                onClick={onReportModel}
+                className="inline-flex size-6.5 items-center justify-center rounded-md text-amber-600 hover:bg-amber-500/10 dark:text-amber-400"
+              >
+                <ScanLine className="size-3.5" />
+              </button>
+            )}
+            {d.token && (
+              <button
+                type="button"
+                title="复制专属链接"
+                onClick={() => void copyLink()}
+                className="inline-flex size-6.5 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                <Copy className="size-3.5" />
+              </button>
+            )}
+            <button
+              type="button"
+              title={d.verified ? "吊销" : "移除"}
+              onClick={() => void actions.revoke(d)}
+              className="inline-flex size-6.5 items-center justify-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+            >
+              <Trash2 className="size-3.5" />
+            </button>
+          </span>
+        </div>
+      )}
+
+      <span className="text-xs text-muted-foreground">
+        {d.status === "pending"
+          ? "等待扫码登记"
+          : describeMobileDevice(d) || "已登记"}
+      </span>
+
+      {missingModel && (
+        <button
+          type="button"
+          onClick={onReportModel}
+          className="self-start text-left text-[11px] font-medium text-amber-600 hover:underline dark:text-amber-400"
+        >
+          未上报机型 · 点此扫码补全
+        </button>
+      )}
+
+      <span className="text-[11px] text-muted-foreground">
+        {!hideSubLabel && <>{subLabel} · </>}
+        最近拉取 {fmtTime(d.lastSeen)} · 共 {d.pullCount} 次
+        {d.lastIp ? ` · ${describeMobileIP(d)}` : ""}
+      </span>
+
+      {d.status === "active" && mobileDetailRows(d).length > 0 && (
+        <button
+          type="button"
+          onClick={onToggleExpand}
+          className="flex items-center gap-0.5 self-start text-[11px] font-medium text-primary hover:underline"
+        >
+          {expanded ? "收起详情" : "设备详情"}
+          <ChevronDown
+            className={`size-3 transition-transform ${expanded ? "rotate-180" : ""}`}
+          />
+        </button>
+      )}
+
+      {expanded && <MobileDetailGrid device={d} />}
+    </div>
+  );
+}
+
 /** 监控中心里的手机设备总览 */
 export function MobileDevicesPanel({ nowSec }: { nowSec: number }) {
   // 监控中心是管理员视图,看全部用户的手机
@@ -573,7 +750,7 @@ export function MobileDevicesPanel({ nowSec }: { nowSec: number }) {
  * 客户端里已导入的订阅地址不变,无需重新导入。
  * device 为 null 表示关闭;列表轮询到 model 后直接在弹窗里显示结果。
  */
-function ReportModelDialog({
+export function ReportModelDialog({
   device,
   subName,
   onClose,
@@ -619,24 +796,35 @@ function ReportModelDialog({
 }
 
 /** 添加手机:默认扫码配对(自动采集机型);也可手动登记后复制链接导入 */
-function AddPhoneDialog({
+export function AddPhoneDialog({
   open,
   onOpenChange,
   subs,
   devices,
+  defaultFid,
+  scope = "admin",
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   subs: SubMetaEntry[];
   devices: MobileDeviceRecord[];
+  defaultFid?: number;
+  scope?: MobileDeviceScope;
 }) {
-  const actions = useMobileDeviceActions("admin");
-  const [fid, setFid] = useState<number>(0);
+  const actions = useMobileDeviceActions(scope);
+  const [fid, setFid] = useState<number>(defaultFid ?? 0);
   const [mode, setMode] = useState<"pair" | "manual">("pair");
   const [pairId, setPairId] = useState<string | null>(null);
   const [label, setLabel] = useState("");
   const [platform, setPlatform] = useState<"android" | "ios">("android");
-  const effectiveFid = fid || subs[0]?.id || 0;
+
+  useEffect(() => {
+    if (open) {
+      setFid(defaultFid ?? 0);
+    }
+  }, [open, defaultFid]);
+
+  const effectiveFid = fid || defaultFid || subs[0]?.id || 0;
   const pairDevice = devices.find((d) => d.id === pairId) ?? null;
 
   // 打开对话框或切换订阅时生成新的配对码;关闭时清空,下次重新生成,避免复用旧码
