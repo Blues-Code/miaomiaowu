@@ -106,10 +106,11 @@ const autoIcon =
   "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%232563eb' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z'/%3E%3C/svg%3E"
 
 const CLIENT_TYPES = [
-  { type: 'clash', name: 'Mihomo / Clash', short: 'Mihomo', icon: clashIcon },
+  { type: 'clash', name: 'Mihomo / v2rayN', short: 'Mihomo / v2rayN', icon: clashIcon },
   { type: 'clash-to-shadowrocket', name: 'Shadowrocket', short: '小火箭', icon: shadowrocketIcon },
   { type: 'surge', name: 'Surge', short: 'Surge', icon: surgeIcon },
   { type: 'sing-box', name: 'sing-box', short: 'sing-box', icon: singboxIcon },
+  { type: 'v2ray', name: 'v2rayNG / V2Ray', short: 'v2rayNG', icon: v2rayIcon },
   { type: 'auto', name: 'Auto（自动识别）', short: 'Auto', icon: autoIcon },
   { type: 'meowx', name: 'MeowX', short: 'MeowX', icon: meowxIcon },
   { type: 'stash', name: 'Stash', short: 'Stash', icon: stashIcon },
@@ -121,7 +122,6 @@ const CLIENT_TYPES = [
   { type: 'clash-to-loon-kelee', name: 'Clash→Loon(kelee)', short: 'Kelee', icon: loonIcon },
   { type: 'qx', name: 'QuantumultX', short: 'QuanX', icon: quanxIcon },
   { type: 'egern', name: 'Egern', short: 'Egern', icon: egernIcon },
-  { type: 'v2ray', name: 'V2Ray', short: 'V2Ray', icon: v2rayIcon },
   { type: 'uri', name: 'URI', short: 'URI', icon: uriIcon },
 ] as const
 
@@ -164,8 +164,8 @@ function SubscriptionPage() {
     clientIcon: string
   } | null>(null)
   const [qrScheme, setQrScheme] = useState<
-    'raw' | 'shadowrocket' | 'clash' | 'surge' | 'loon'
-  >('shadowrocket')
+    'raw' | 'v2rayn' | 'v2rayng' | 'shadowrocket' | 'clash' | 'surge' | 'loon'
+  >('clash')
   const [selectedFormats, setSelectedFormats] = useState<Record<number, string>>({})
   const [copiedId, setCopiedId] = useState<string | null>(null)
 
@@ -800,18 +800,28 @@ function SubscriptionPage() {
                   ? `shadowrocket://add/sub://${Base64.encode(qrModal.url)}?remark=${remark}`
                   : qrScheme === 'clash'
                     ? `clash://install-config?url=${encodedUrl}&name=${remark}`
-                    : qrScheme === 'surge'
-                      ? `surge:///install-config?url=${encodedUrl}`
-                      : qrScheme === 'loon'
-                        ? `loon://import?sub=${encodedUrl}&name=${remark}`
-                        : qrModal.url
+                    : qrScheme === 'v2rayng'
+                      ? `v2rayng://install-config?url=${encodedUrl}`
+                      : qrScheme === 'surge'
+                        ? `surge:///install-config?url=${encodedUrl}`
+                        : qrScheme === 'loon'
+                          ? `loon://import?sub=${encodedUrl}&name=${remark}`
+                          : qrModal.url
               const schemeOpts = [
-                { id: 'shadowrocket', label: '小火箭直连' },
+                { id: 'v2rayn', label: 'v2rayN' },
+                { id: 'v2rayng', label: 'v2rayNG' },
                 { id: 'clash', label: 'Clash/Stash' },
+                { id: 'shadowrocket', label: '小火箭' },
                 { id: 'surge', label: 'Surge' },
                 { id: 'loon', label: 'Loon' },
                 { id: 'raw', label: '纯链接' },
               ] as const
+              const schemeTip =
+                qrScheme === 'v2rayn'
+                  ? 'v2rayN 无系统深链协议：直接复制下方链接 → v2rayN「订阅分组」添加并选择 Mihomo 内核即可完整保留两跳固定出口。'
+                  : qrScheme === 'v2rayng'
+                    ? 'Android v2rayNG 支持扫码/拉起导入；如需完整运行 SmartRealm 两跳固定出口（dialer-proxy），Android 端推荐用 FlClash / Clash Meta 扫「Clash/Stash」。'
+                    : null
               return (
                 <div className={s.qrCard}>
                   <div className={s.qrHeaderBadge}>
@@ -837,9 +847,14 @@ function SubscriptionPage() {
                   <div className={s.qrFrame}>
                     <QRCodeCanvas value={qrPayload} size={216} level='M' includeMargin />
                   </div>
+                  {schemeTip && (
+                    <p className='w-full rounded-lg border border-amber-500/25 bg-amber-500/8 px-3 py-2 text-[11px] leading-relaxed text-amber-800 dark:text-amber-300'>
+                      {schemeTip}
+                    </p>
+                  )}
                   <div className={s.qrUrlBox}>{maskUrl(qrModal.url)}</div>
                   <div className='flex w-full gap-2'>
-                    {qrScheme !== 'raw' && (
+                    {qrScheme !== 'raw' && qrScheme !== 'v2rayn' && (
                       <Button
                         variant='outline'
                         className='flex-1 rounded-lg text-xs'
