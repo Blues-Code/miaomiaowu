@@ -693,7 +693,7 @@ function SubscriptionPage() {
 
   const launchURL =
     activeFile && !activeFile.raw_output
-      ? buildAppLaunchLink(activeTool.scheme, activeURL, activeShortName)
+      ? buildAppLaunchLink(activeTool.scheme, activeURL, activeFile.name)
       : null
 
   const qrValue =
