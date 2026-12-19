@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -61,4 +62,38 @@ func (r *TrafficRepository) TouchMobileDevice(ctx context.Context, id string, fi
 		now, strings.TrimSpace(ip), strings.TrimSpace(client), strings.TrimSpace(client), ua, id,
 	)
 	return true, label, nil
+}
+
+// TouchAutoMobileDevice automatically registers/updates a discovered mobile VPN
+// client (e.g. v2rayNG, Shadowrocket, Stash, ClashMetaForAndroid) even when the
+// user pulled the standard subscription URL without an explicit sr_m parameter.
+func (r *TrafficRepository) TouchAutoMobileDevice(ctx context.Context, fid int64, owner, platform, client, defaultLabel, ip, ua string) {
+	if r == nil || r.db == nil || fid <= 0 || client == "" {
+		return
+	}
+	if _, err := r.db.ExecContext(ctx, mobileDevicesSchema); err != nil {
+		return
+	}
+	if platform != "ios" {
+		platform = "android"
+	}
+	autoID := "auto-" + strings.TrimSpace(strconv.FormatInt(fid, 10)) + "-" + platform + "-" + strings.ToLower(strings.TrimSpace(client))
+	if len(ua) > 180 {
+		ua = ua[:180]
+	}
+	now := time.Now().Unix()
+	res, err := r.db.ExecContext(ctx,
+		`UPDATE mobile_devices SET last_seen=?, last_ip=?, user_agent=?, pull_count=pull_count+1 WHERE id=? AND revoked=0`,
+		now, strings.TrimSpace(ip), ua, autoID,
+	)
+	if err == nil {
+		if n, _ := res.RowsAffected(); n > 0 {
+			return
+		}
+	}
+	_, _ = r.db.ExecContext(ctx,
+		`INSERT OR IGNORE INTO mobile_devices(id, fid, owner, label, platform, client_hint, client, user_agent, last_ip, created_at, last_seen, pull_count, revoked)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0)`,
+		autoID, fid, strings.TrimSpace(owner), strings.TrimSpace(defaultLabel), platform, client, client, ua, strings.TrimSpace(ip), now, now,
+	)
 }

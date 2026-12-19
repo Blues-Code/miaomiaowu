@@ -108,6 +108,43 @@ func wantsSmartRealmV2rayNGXray(r *http.Request, filename, clientType string) bo
 	return false
 }
 
+// detectMobileAutoClient inspects User-Agent to identify mobile VPN clients for
+// zero-config auto-discovery in Monitor Center. Returns (platform, client, label).
+func detectMobileAutoClient(ua string) (string, string, string) {
+	low := strings.ToLower(strings.TrimSpace(ua))
+	if low == "" {
+		return "", "", ""
+	}
+	switch {
+	case strings.Contains(low, "v2rayng"):
+		return "android", "v2rayng", "Android · v2rayNG"
+	case strings.Contains(low, "clashmetaforandroid") || strings.Contains(low, "cmfa"):
+		return "android", "clash", "Android · Clash Meta"
+	case strings.Contains(low, "flclash") && strings.Contains(low, "android"):
+		return "android", "clash", "Android · FlClash"
+	case strings.Contains(low, "surfboard"):
+		return "android", "surfboard", "Android · Surfboard"
+	case strings.Contains(low, "sfa/"):
+		return "android", "sing-box", "Android · sing-box"
+	case strings.Contains(low, "shadowrocket"):
+		return "ios", "shadowrocket", "iPhone · Shadowrocket"
+	case strings.Contains(low, "stash"):
+		return "ios", "stash", "iPhone · Stash"
+	case strings.Contains(low, "loon"):
+		return "ios", "loon", "iPhone · Loon"
+	case strings.Contains(low, "surge ios") || (strings.Contains(low, "surge") && !strings.Contains(low, "mac")):
+		return "ios", "surge", "iPhone · Surge"
+	case strings.Contains(low, "quantumult"):
+		return "ios", "qx", "iPhone · QuantumultX"
+	case strings.Contains(low, "egern"):
+		return "ios", "egern", "iPhone · Egern"
+	case strings.Contains(low, "sfi/"):
+		return "ios", "sing-box", "iPhone · sing-box"
+	default:
+		return "", "", ""
+	}
+}
+
 func asString(v interface{}) string {
 	switch x := v.(type) {
 	case string:

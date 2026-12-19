@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { QRCodeCanvas } from "qrcode.react";
 import { Base64 } from "js-base64";
@@ -154,6 +154,9 @@ export function MobileDevicesPanel({
   const [newPlatform, setNewPlatform] = useState<"android" | "ios">("android");
   const [newLabel, setNewLabel] = useState("");
   const [newClient, setNewClient] = useState("v2rayng");
+  const [createTab, setCreateTab] = useState<"auto_pair" | "manual">("auto_pair");
+  const [pairCode, setPairCode] = useState<string>("");
+  const [pairLoading, setPairLoading] = useState(false);
 
   const { data: subsResp } = useQuery({
     queryKey: ["sr-mobile-subs-meta"],
@@ -182,6 +185,42 @@ export function MobileDevicesPanel({
   }, [subs]);
 
   const effectiveFid = newFid || (subs[0] ? String(subs[0].id) : "");
+
+  const mintPairCode = async (fidStr: string) => {
+    if (!fidStr) return;
+    setPairLoading(true);
+    try {
+      const res = await api.post<{
+        ok: boolean;
+        data?: { code: string; expiresAt: number };
+        detail?: string;
+      }>("/api/smartrealm/overview", {
+        action: "mobile_pair_create",
+        fid: Number(fidStr),
+        clientHint: "auto",
+      });
+      if (res.data?.ok && res.data.data?.code) {
+        setPairCode(res.data.data.code);
+      } else {
+        toast.error(res.data?.detail || "生成手机配对码失败");
+      }
+    } catch (err: any) {
+      toast.error(err?.response?.data?.detail || "生成手机配对码失败");
+    } finally {
+      setPairLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (createOpen && createTab === "auto_pair" && effectiveFid) {
+      void mintPairCode(effectiveFid);
+    }
+  }, [createOpen, createTab, effectiveFid]);
+
+  const pairUrl =
+    pairCode && typeof window !== "undefined"
+      ? `${window.location.origin}/api/smartrealm/mobile-enroll?code=${encodeURIComponent(pairCode)}`
+      : "";
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -242,9 +281,12 @@ export function MobileDevicesPanel({
   };
 
   const handleRevoke = async (dev: MobileDeviceRecord) => {
+    const isAuto = dev.id.startsWith("auto-");
     if (
       !window.confirm(
-        `确认吊销手机「${dev.label}」？\n吊销后仅该手机的专属订阅链接立即返回 403 失效，不影响你的电脑或其他设备。`,
+        isAuto
+          ? `确认移除自动发现的手机记录「${dev.label}」？（不会影响订阅正常使用，下次刷新会重新记录）`
+          : `确认吊销手机「${dev.label}」？\n吊销后仅该手机的专属订阅链接立即返回 403 失效，不影响你的电脑或其他设备。`,
       )
     ) {
       return;
@@ -422,6 +464,11 @@ export function MobileDevicesPanel({
                   <span className="rounded bg-primary/10 px-1.5 py-0.5 font-medium text-primary">
                     {clientDisplay}
                   </span>
+                  {dev.id.startsWith("auto-") && (
+                    <span className="rounded bg-sky-500/12 px-1.5 py-0.5 text-[10px] text-sky-700 dark:text-sky-300">
+                      自动发现
+                    </span>
+                  )}
                   <span className="font-mono">
                     {dev.pullCount > 0 ? `同步 ${dev.pullCount} 次` : "未拉取"}
                   </span>
@@ -504,9 +551,101 @@ export function MobileDevicesPanel({
               接入新手机（免装 Agent）
             </DialogTitle>
             <DialogDescription className="text-xs">
-              为这台手机签发一条带独立设备标识的专属订阅链接，导入后可在监控中心独立追踪活跃与一键吊销。
+              支持手机扫码自动识别真机型号并签发独立链接，也可免操作直接拉取通用订阅自动发现。
             </DialogDescription>
           </DialogHeader>
+
+          <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-muted/50 p-1">
+            <button
+              type="button"
+              onClick={() => setCreateTab("auto_pair")}
+              className={`h-8 cursor-pointer rounded-lg text-xs font-medium transition-colors ${
+                createTab === "auto_pair"
+                  ? "bg-background text-primary shadow-xs"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              扫码自动识别型号（免打字）
+            </button>
+            <button
+              type="button"
+              onClick={() => setCreateTab("manual")}
+              className={`h-8 cursor-pointer rounded-lg text-xs font-medium transition-colors ${
+                createTab === "manual"
+                  ? "bg-background text-primary shadow-xs"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              手动命名签发
+            </button>
+          </div>
+
+          {createTab === "auto_pair" ? (
+            <div className="space-y-3">
+              {subs.length > 1 && (
+                <div className="space-y-1">
+                  <label className="text-xs font-medium text-muted-foreground">
+                    归属订阅
+                  </label>
+                  <select
+                    value={effectiveFid}
+                    onChange={(e) => setNewFid(e.target.value)}
+                    className="h-9 w-full rounded-lg border border-border bg-background px-3 text-xs outline-none focus:border-primary"
+                  >
+                    {subs.map((s) => (
+                      <option key={s.id} value={String(s.id)}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="flex flex-col items-center gap-2.5 rounded-xl border border-dashed border-border bg-muted/25 p-4">
+                {pairLoading || !pairUrl ? (
+                  <div className="flex h-[196px] items-center justify-center text-xs text-muted-foreground">
+                    正在生成一次性配对二维码…
+                  </div>
+                ) : (
+                  <div className="rounded-xl bg-white p-2.5 shadow-xs">
+                    <QRCodeCanvas
+                      value={pairUrl}
+                      size={192}
+                      level="M"
+                      includeMargin={false}
+                    />
+                  </div>
+                )}
+                <p className="text-center text-[11.5px] leading-relaxed text-muted-foreground">
+                  用 <strong className="text-foreground">手机自带相机 / 微信扫一扫 / 手机浏览器</strong> 扫描此码：
+                  自动读取真实手机型号与系统版本上报监控中心，并在手机上直接一键复制专属链接导入 v2rayNG / FlClash / Stash（10 分钟内有效，单次使用）。
+                </p>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-7 text-[11px]"
+                    disabled={pairLoading}
+                    onClick={() => void mintPairCode(effectiveFid)}
+                  >
+                    刷新配对码
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="h-7 text-[11px]"
+                    onClick={async () => {
+                      await qc.invalidateQueries({ queryKey: ["sr-overview"] });
+                      setCreateOpen(false);
+                    }}
+                  >
+                    扫完刷新列表
+                  </Button>
+                </div>
+              </div>
+            </div>
+          ) : (
           <form onSubmit={(e) => void handleCreate(e)} className="space-y-3.5">
             {subs.length > 1 && (
               <div className="space-y-1">
@@ -601,6 +740,7 @@ export function MobileDevicesPanel({
               </Button>
             </div>
           </form>
+          )}
         </DialogContent>
       </Dialog>
 

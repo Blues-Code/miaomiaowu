@@ -1133,16 +1133,22 @@ func (h *SubscriptionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	if hasSubscribeFile {
+		ua := r.Header.Get("User-Agent")
 		if srM := strings.TrimSpace(r.URL.Query().Get("sr_m")); srM != "" {
-			detectedClient := detectClientTypeFromUA(r.Header.Get("User-Agent"))
+			detectedClient := detectClientTypeFromUA(ua)
 			if detectedClient == "" {
 				detectedClient = clientType
 			}
-			allowed, _, mobErr := h.repo.TouchMobileDevice(r.Context(), srM, subscribeFile.ID, GetClientIP(r), detectedClient, r.Header.Get("User-Agent"))
+			if useV2rayNGXray {
+				detectedClient = "v2rayng"
+			}
+			allowed, _, mobErr := h.repo.TouchMobileDevice(r.Context(), srM, subscribeFile.ID, GetClientIP(r), detectedClient, ua)
 			if mobErr == nil && !allowed {
 				writeError(w, http.StatusForbidden, errors.New("该手机设备凭证已被吊销或无权访问"))
 				return
 			}
+		} else if plat, mClient, mLabel := detectMobileAutoClient(ua); mClient != "" {
+			h.repo.TouchAutoMobileDevice(r.Context(), subscribeFile.ID, username, plat, mClient, mLabel, GetClientIP(r), ua)
 		}
 	}
 	w.Header().Set("profile-update-interval", "24")
