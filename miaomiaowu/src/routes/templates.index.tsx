@@ -2,10 +2,9 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
-import { Plus, Pencil, Trash2, Eye, Copy } from 'lucide-react'
+import { Plus, Pencil, Trash2, Eye } from 'lucide-react'
 
-import { DataTable } from '@/components/data-table'
-import type { DataTableColumn } from '@/components/data-table'
+import { DataTable, type DataTableColumn } from '@/components/data-table'
 import { Button } from '@/components/ui/button'
 import {
 	Card,
@@ -85,7 +84,7 @@ function TemplatesPage() {
 	})
 
 	// Fetch templates
-	const { data: templates = [], isLoading } = useQuery<Template[]>({
+	const { data: templates = [] } = useQuery<Template[]>({
 		queryKey: ['templates'],
 		queryFn: async () => {
 			const response = await api.get('/api/admin/templates')

@@ -60,7 +60,7 @@ export default function SurgeMac_Producer(): Producer {
             default: {
                 try {
                     return surge_Producer.produce(proxy as any, type, opts);
-                } catch (e) {
+                } catch {
                     if (opts.useMihomoExternal) {
                         console.log(
                             `${proxy.name} is not supported on ${targetPlatform}, try to use Mihomo(SurgeMac - External Proxy Program) instead`,

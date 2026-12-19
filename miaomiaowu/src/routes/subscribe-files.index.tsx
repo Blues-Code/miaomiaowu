@@ -10,8 +10,7 @@ import { PersonalUsage, personalUsage } from '@/components/personal-usage'
 import { api } from '@/lib/api'
 import { handleServerError } from '@/lib/handle-server-error'
 import { useMediaQuery } from '@/hooks/use-media-query'
-import { DataTable } from '@/components/data-table'
-import type { DataTableColumn } from '@/components/data-table'
+import { DataTable, type DataTableColumn } from '@/components/data-table'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
@@ -26,13 +25,11 @@ import { Switch } from '@/components/ui/switch'
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Progress } from '@/components/ui/progress'
 import { Checkbox } from '@/components/ui/checkbox'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Calendar } from '@/components/ui/calendar'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { cn } from '@/lib/utils'
-import { Copy, Layers} from 'lucide-react'
-import { Upload, Download, Edit, Settings, FileText, Save, Trash2, RefreshCw, ChevronDown, ChevronUp, ExternalLink, Eye, Calendar as CalendarIcon, Plus, Check, Ban, Info, Clock } from 'lucide-react'
+import { Copy, Layers, Upload, Download, Edit, Settings, Save, Trash2, RefreshCw, ChevronDown, ChevronUp, ExternalLink, Eye, Calendar as CalendarIcon, Plus, Check, Ban, Info, Clock } from 'lucide-react'
 import { EditNodesDialog } from '@/components/edit-nodes-dialog'
 import { MobileEditNodesDialog } from '@/components/mobile-edit-nodes-dialog'
 import { Twemoji } from '@/components/twemoji'
@@ -261,14 +258,6 @@ function jsonToOverrideForm(json: string): OverrideForm {
   }
 }
 
-// 格式化流量
-function formatTraffic(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(2)} KB`
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
-}
-
 // 格式化流量为GB（用于外部订阅显示）
 function formatTrafficGB(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
@@ -310,7 +299,7 @@ function SubscribeFilesPage() {
   )
 
   // 对话框状态
-  const [importDialogOpen, setImportDialogOpen] = useState(false)
+  const [, setImportDialogOpen] = useState(false)
   const [uploadDialogOpen, setUploadDialogOpen] = useState(false)
   const [aggregateDialogOpen, setAggregateDialogOpen] = useState(false)
   const [aggregateForm, setAggregateForm] = useState({
@@ -364,7 +353,7 @@ function SubscribeFilesPage() {
   const [pendingConfigAfterSave, setPendingConfigAfterSave] = useState('')
 
   // 导入表单
-  const [importForm, setImportForm] = useState({
+  const [_importForm, setImportForm] = useState({
     name: '',
     description: '',
     url: '',
@@ -644,12 +633,12 @@ function SubscribeFilesPage() {
   }, [allNodesData])
 
   // 导入订阅
-  const importMutation = useMutation({
-    mutationFn: async (data: typeof importForm) => {
+  const _importMutation = useMutation({
+    mutationFn: async (data: typeof _importForm) => {
       const response = await api.post('/api/admin/subscribe-files/import', data)
       return response.data
     },
-		onSuccess: (data) => {
+		onSuccess: (_data) => {
       queryClient.invalidateQueries({ queryKey: ['subscribe-files'] })
       queryClient.invalidateQueries({ queryKey: ['user-subscriptions'] })
       toast.success('订阅导入成功')
@@ -1623,14 +1612,6 @@ function SubscribeFilesPage() {
     pendingNodesDraftRef.current = null
   }
 
-  const handleEdit = (file: SubscribeFile) => {
-    setEditingFile(file)
-    setEditDialogOpen(true)
-    // 不要立即清空 editorValue，等待 useEffect 从 fileContentQuery 加载数据
-    setIsDirty(false)
-    setValidationError(null)
-  }
-
   const handleSave = () => {
     if (!editingFile) return
     try {
@@ -1651,14 +1632,6 @@ function SubscribeFilesPage() {
     setEditorValue(fileContentQuery.data.content ?? '')
     setIsDirty(false)
     setValidationError(null)
-  }
-
-  const handleImport = () => {
-    if (!importForm.name || !importForm.url) {
-      toast.error('请填写订阅名称和链接')
-      return
-    }
-    importMutation.mutate(importForm)
   }
 
   
@@ -1847,7 +1820,7 @@ const handleUpload = () => {
     const missingNodes = new Set<string>()
 
     // 检查每条规则
-    rules.forEach((rule: any, index: number) => {
+    rules.forEach((rule: any, _index: number) => {
       let nodeName: string | null = null
 
       if (typeof rule === 'string') {
@@ -2868,8 +2841,7 @@ const handleUpload = () => {
                             }
                             return options.map((tag) => {
                               const selected = aggregateForm.selected_tags.includes(tag)
-                              const isExternal = externalNames.includes(tag)
-                              return (
+                                                            return (
                                 <Button
                                   key={tag}
                                   type='button'

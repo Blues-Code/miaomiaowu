@@ -9,8 +9,6 @@ import { api } from '@/lib/api'
 import { handleServerError } from '@/lib/handle-server-error'
 import { profileQueryFn } from '@/lib/profile'
 import { useAuthStore } from '@/stores/auth-store'
-import { DataTable } from '@/components/data-table'
-import type { DataTableColumn } from '@/components/data-table'
 import { Button } from '@/components/ui/button'
 
 import {

@@ -24,7 +24,7 @@ export interface ValidationResult {
  */
 export function validateClashConfig(config: any): ValidationResult {
   const issues: ValidationIssue[] = []
-  let fixedConfig = JSON.parse(JSON.stringify(config)) // 深拷贝
+  const fixedConfig = JSON.parse(JSON.stringify(config)) // 深拷贝
 
   // 1. 校验proxies
   const proxyIssues = validateProxies(fixedConfig.proxies || [])

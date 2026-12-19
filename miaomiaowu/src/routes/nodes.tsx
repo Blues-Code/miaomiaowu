@@ -1,6 +1,5 @@
 // @ts-nocheck
-import { Outlet } from '@tanstack/react-router'
-import { createFileRoute, redirect } from '@tanstack/react-router'
+import { Outlet, createFileRoute, redirect } from '@tanstack/react-router'
 import { useAuthStore } from '@/stores/auth-store'
 
 // @ts-ignore - simple route definition retained

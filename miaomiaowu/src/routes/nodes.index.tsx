@@ -4,7 +4,6 @@ import React, {
   useMemo,
   useCallback,
   useEffect,
-  memo,
   useDeferredValue,
   useRef,
 } from 'react'
@@ -13,8 +12,8 @@ import { createFileRoute, redirect, useSearch } from '@tanstack/react-router'
 import {
   DndContext,
   closestCenter,
-  DragEndEvent,
-  DragStartEvent,
+  type DragEndEvent,
+  type DragStartEvent,
   DragOverlay,
   PointerSensor,
   TouchSensor,
@@ -93,7 +92,6 @@ import { Button } from '@/components/ui/button'
 import {
   Card,
   CardContent,
-  CardDescription,
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
@@ -1196,7 +1194,7 @@ function NodesPage() {
         parsed.name = name
       }
       return JSON.stringify(parsed)
-    } catch (error) {
+    } catch {
       return config
     }
   }
@@ -1582,7 +1580,7 @@ function NodesPage() {
       try {
         await navigator.clipboard.writeText(uri)
         toast.success('URI 已复制到剪贴板')
-      } catch (clipboardError) {
+      } catch {
         // 复制失败，显示手动复制对话框
         setUriContent(uri)
         setUriDialogOpen(true)
@@ -1771,7 +1769,7 @@ function NodesPage() {
         setIpMenuState({ nodeId: nodeKey, ips: result.ips })
         setResolvingIpFor(null)
       }
-    } catch (error) {
+    } catch {
       // Error already handled by mutation
     }
   }
@@ -1887,7 +1885,7 @@ function NodesPage() {
   })
 
   // 切换节点启用状态
-  const toggleMutation = useMutation({
+  const _toggleMutation = useMutation({
     mutationFn: async ({ id, enabled }: { id: number; enabled: boolean }) => {
       const node = savedNodes.find((n) => n.id === id)
       if (!node) return
@@ -2379,7 +2377,7 @@ function NodesPage() {
   )
 
   // 查找重复节点
-  const findDuplicateNodes = useCallback(() => {
+  const _findDuplicateNodes = useCallback(() => {
     if (savedNodes.length === 0) {
       toast.info('没有节点')
       return
@@ -2564,7 +2562,7 @@ function NodesPage() {
       let sourceClashConfig: ClashProxy
       try {
         sourceClashConfig = JSON.parse(sourceNode.clash_config)
-      } catch (e) {
+      } catch {
         throw new Error('源节点配置解析失败')
       }
 
@@ -3004,13 +3002,6 @@ function NodesPage() {
     batchCreateMutation.mutate(tempNodes)
   }
 
-  const handleToggle = (id: number) => {
-    const node = savedNodes.find((n) => n.id === id)
-    if (node) {
-      toggleMutation.mutate({ id, enabled: !node.enabled })
-    }
-  }
-
   const mutateDelete = deleteMutation.mutate
   const handleDelete = useCallback(
     (id: number) => {
@@ -3110,7 +3101,7 @@ function NodesPage() {
       try {
         if (n.parsed_config) parsed = JSON.parse(n.parsed_config)
         if (n.clash_config) clash = JSON.parse(n.clash_config)
-      } catch (e) {
+      } catch {
         // 解析失败，保持 null
       }
       const displayName =

@@ -123,7 +123,6 @@ function formatSourceHost(url: string) {
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -142,7 +141,6 @@ import {
   extractTemplateVariables,
   updateProxyGroups,
   createDefaultFormState,
-  parseTemplate,
   generateProxyGroupsPreview,
   generateRegionProxyGroups,
   getRegionProxyGroupNames,
@@ -169,7 +167,7 @@ function TemplatesV3Page() {
   const queryClient = useQueryClient()
   const isMobile = useMediaQuery('(max-width: 767px)')
   const isTablet = useMediaQuery('(min-width: 768px) and (max-width: 1024px)')
-  const isDesktop = useMediaQuery('(min-width: 1025px)')
+  const _isDesktop = useMediaQuery('(min-width: 1025px)')
 
   // Dialog states
   const [isEditorOpen, setIsEditorOpen] = useState(false)
@@ -626,13 +624,6 @@ function TemplatesV3Page() {
   const handleDelete = (name: string) => {
     setDeletingTemplateName(name)
     setIsDeleteDialogOpen(true)
-  }
-
-  // Handle rename
-  const handleRename = (name: string) => {
-    setRenamingTemplate(name)
-    setNewTemplateName(name)
-    setIsRenameDialogOpen(true)
   }
 
   // Handle list preview (eye button in table)

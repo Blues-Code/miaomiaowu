@@ -3,8 +3,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, redirect } from '@tanstack/react-router'
 import { toast } from 'sonner'
-import { DataTable } from '@/components/data-table'
-import type { DataTableColumn } from '@/components/data-table'
+import { DataTable, type DataTableColumn } from '@/components/data-table'
 import { Button } from '@/components/ui/button'
 import {
   Card,
@@ -84,17 +83,6 @@ type SubscriptionManageState = {
   username: string
   selectedIds: number[]
   initialized: boolean
-}
-
-type SubscribeFile = {
-  id: number
-  name: string
-  description?: string
-  type: string
-  filename: string
-  url: string
-  created_at?: string
-  updated_at?: string
 }
 
 // 限时打开可选时长,后端限制 60 秒 ~ 7 天

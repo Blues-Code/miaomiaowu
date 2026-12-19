@@ -8,14 +8,6 @@ import {
   SelectValue,
 } from "./ui/select";
 import { Switch } from "./ui/switch";
-import {
-  Laptop,
-  SlidersHorizontal,
-  History,
-  LayoutDashboard,
-  Wallet,
-  ChartNoAxesColumn,
-} from "lucide-react";
 import { useState, useRef, useLayoutEffect, useEffect, type ReactNode } from "react";
 import { useNowSec } from "@/hooks/use-now-sec";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -52,6 +44,12 @@ import {
   RefreshCw,
   AlertTriangle,
   Lock,
+  Laptop,
+  SlidersHorizontal,
+  History,
+  LayoutDashboard,
+  Wallet,
+  ChartNoAxesColumn,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { SR_TARGET_IP, SR_SITE_HOST } from "@/lib/smartrealm-config";

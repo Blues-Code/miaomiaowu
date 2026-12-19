@@ -8,8 +8,7 @@ import { getPageNumbers } from '@/lib/utils'
 import { EditNodesDialog } from '@/components/edit-nodes-dialog'
 import { MobileEditNodesDialog } from '@/components/mobile-edit-nodes-dialog'
 import { useMediaQuery } from '@/hooks/use-media-query'
-import { DataTable } from '@/components/data-table'
-import type { DataTableColumn } from '@/components/data-table'
+import { DataTable, type DataTableColumn } from '@/components/data-table'
 import { Button } from '@/components/ui/button'
 import { ButtonGroup } from '@/components/ui/button-group'
 import { Input } from '@/components/ui/input'
@@ -59,8 +58,7 @@ import { ClashConfigBuilder } from '@/lib/sublink/clash-builder'
 import { CustomRulesEditor } from '@/components/custom-rules-editor'
 import { RuleSelector } from '@/components/rule-selector'
 import { useProxyGroupCategories } from '@/hooks/use-proxy-groups'
-import type { PredefinedRuleSetType, CustomRule } from '@/lib/sublink/types'
-import type { ProxyConfig } from '@/lib/sublink/types'
+import type { PredefinedRuleSetType, CustomRule, ProxyConfig } from '@/lib/sublink/types'
 import { extractRegionFromNodeName, findRegionGroupName } from '@/lib/country-flag'
 import { ACL4SSR_PRESETS, Aethersailor_PRESETS, ALL_TEMPLATE_PRESETS, type ACL4SSRPreset } from '@/lib/template-presets'
 import { validateClashConfig, formatValidationIssues } from '@/lib/clash-validator'
@@ -2545,7 +2543,7 @@ function SubscriptionGeneratorPage() {
                                 serverAddress = `${clashConfig.server}${port}`
                               }
                             }
-                          } catch (e) {
+                          } catch {
                             // 解析失败，使用默认值
                           }
                           return <span className='font-mono text-sm'>{serverAddress}</span>
@@ -2618,7 +2616,7 @@ function SubscriptionGeneratorPage() {
                                       serverAddress = `${clashConfig.server}${port}`
                                     }
                                   }
-                                } catch (e) {
+                                } catch {
                                   // 解析失败，使用默认值
                                 }
                                 return serverAddress

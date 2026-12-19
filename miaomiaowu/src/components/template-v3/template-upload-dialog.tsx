@@ -84,7 +84,7 @@ export function TemplateUploadDialog({
     try {
       const response = await api.get('/api/admin/templates')
       setUserTemplates(response.data.templates || [])
-    } catch (error) {
+    } catch {
       toast.error('获取模板列表失败')
     } finally {
       setIsFetchingTemplates(false)
@@ -96,7 +96,7 @@ export function TemplateUploadDialog({
     try {
       const response = await api.get('/api/admin/subscribe-files')
       setSubscribeFiles(response.data.files || [])
-    } catch (error) {
+    } catch {
       toast.error('获取订阅列表失败')
     } finally {
       setIsFetchingSubscriptions(false)

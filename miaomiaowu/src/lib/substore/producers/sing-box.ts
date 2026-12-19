@@ -470,7 +470,8 @@ const h1Parser = (proxy: Proxy, parsedProxy: ParsedProxy): void => {
 const h2Parser = (proxy: Proxy, parsedProxy: ParsedProxy): void => {
   const transport: Transport = { type: 'http' }
   if (proxy['h2-opts']) {
-    let { host = '', path = '' } = proxy['h2-opts']
+    let { host = '' } = proxy['h2-opts']
+    const { path = '' } = proxy['h2-opts']
     if (path !== '') transport.path = `${path}`
     if (host !== '') {
       if (!Array.isArray(host)) host = `${host}`.split(',').map((i) => i.trim())

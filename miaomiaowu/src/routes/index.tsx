@@ -6,7 +6,6 @@ import { createFileRoute, redirect } from '@tanstack/react-router'
 import {
   Area,
   AreaChart,
-  CartesianGrid,
   ResponsiveContainer,
   Tooltip,
   XAxis,
