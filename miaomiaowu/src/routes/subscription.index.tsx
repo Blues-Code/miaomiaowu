@@ -27,6 +27,7 @@ import {
 } from 'lucide-react'
 import {
   describeMobileDevice,
+  MobileDetailGrid,
   needsModelReport,
   mobileDeviceURL,
   type MobileDeviceRecord,
@@ -569,6 +570,8 @@ function SubscriptionPage() {
   // 手机订阅:默认("新手机"模式)二维码是一个待扫码的手机专属链接,文字链接仍是通用链接;
   // 选中某台已登记手机时,二维码和文字链接都切换为该手机的专属链接
   const [selectedMobileId, setSelectedMobileId] = useState<string>('')
+  // 已登记手机的详情是否展开（切换手机时沿用，方便对比）
+  const [showMobileDetails, setShowMobileDetails] = useState(false)
   const nowSec = useNowSec(5_000)
   // 订阅页对所有用户开放,走用户入口:只管理自己名下的手机
   const mobileActions = useMobileDeviceActions('user')
@@ -1302,17 +1305,31 @@ function SubscriptionPage() {
                             <span className='text-amber-600'> · 未上报机型，用手机相机扫右侧码可补全</span>
                           )}
                         </span>
-                        <button
-                          type='button'
-                          onClick={async () => {
-                            if (await mobileActions.revoke(activeMobileDev)) {
-                              setSelectedMobileId('')
-                            }
-                          }}
-                          className='cursor-pointer text-destructive hover:underline'
-                        >
-                          吊销这台手机
-                        </button>
+                        <span className='flex items-center gap-3'>
+                          <button
+                            type='button'
+                            onClick={() => setShowMobileDetails((v) => !v)}
+                            className='cursor-pointer text-primary hover:underline'
+                          >
+                            {showMobileDetails ? '收起详情' : '详情'}
+                          </button>
+                          <button
+                            type='button'
+                            onClick={async () => {
+                              if (await mobileActions.revoke(activeMobileDev)) {
+                                setSelectedMobileId('')
+                              }
+                            }}
+                            className='cursor-pointer text-destructive hover:underline'
+                          >
+                            吊销这台手机
+                          </button>
+                        </span>
+                        {showMobileDetails && (
+                          <div className='w-full'>
+                            <MobileDetailGrid device={activeMobileDev} />
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>

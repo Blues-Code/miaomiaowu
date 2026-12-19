@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { QRCodeCanvas } from "qrcode.react";
-import { Check, Copy, Pencil, Plus, ScanLine, Smartphone, Trash2, X } from "lucide-react";
+import { Check, ChevronDown, Copy, Pencil, Plus, ScanLine, Smartphone, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { useNowSec } from "@/hooks/use-now-sec";
@@ -50,6 +50,34 @@ export interface MobileDeviceRecord {
   enrolledAt: number;
   /** false = 仅凭 UA 自动发现,UA 可伪造,只作参考 */
   verified: boolean;
+  /** 登记页采集的扩展信息(后端 storage.MobileDeviceDetails);老设备或未在浏览器打开过的为空对象 */
+  details?: MobileDeviceDetails;
+  /** lastIp 的来源类别:local-proxy = 经本机节点(VPN 已连接时看到的是容器地址) */
+  lastIpVia?: "local-proxy" | "public";
+}
+
+/** 字段全部可选:不同浏览器开放的能力不同,展示时有什么显示什么 */
+export interface MobileDeviceDetails {
+  brand?: string;
+  product?: string;
+  productCandidates?: string[];
+  arch?: string;
+  bitness?: string;
+  cpuCores?: number;
+  memoryGB?: number;
+  gpu?: string;
+  touchPoints?: number;
+  colorDepth?: number;
+  language?: string;
+  timezone?: string;
+  darkMode?: boolean;
+  browser?: string;
+  browserVersion?: string;
+  inApp?: string;
+  network?: string;
+  battery?: number;
+  charging?: boolean;
+  reportedAt?: number;
 }
 
 interface SubMetaEntry {
@@ -98,14 +126,90 @@ const PLATFORM_LABELS: Record<string, string> = {
   ios: "iOS",
 };
 
-/** 把采集到的机型信息拼成一行说明,缺什么略过什么 */
-export function describeMobileDevice(d: MobileDeviceRecord): string {
-  const os = d.osVersion
+function osLabel(d: MobileDeviceRecord): string {
+  return d.osVersion
     ? `${PLATFORM_LABELS[d.platform] ?? ""} ${d.osVersion}`.trim()
     : PLATFORM_LABELS[d.platform] ?? "";
-  return [d.model, os, d.screen, CLIENT_LABELS[d.client] ?? d.client]
+}
+
+/** 把采集到的机型信息拼成一行说明,缺什么略过什么;有产品名时用产品名代替型号代码 */
+export function describeMobileDevice(d: MobileDeviceRecord): string {
+  return [d.details?.product || d.model, osLabel(d), d.screen, CLIENT_LABELS[d.client] ?? d.client]
     .filter(Boolean)
     .join(" · ");
+}
+
+const NETWORK_LABELS: Record<string, string> = {
+  wifi: "Wi-Fi",
+  cellular: "蜂窝网络",
+  ethernet: "有线",
+  "4g": "4G 或更快",
+  "3g": "3G",
+  "2g": "2G",
+  "slow-2g": "很慢",
+};
+
+/** IP 的展示文案:经本机节点时直接说明原因,避免用户把容器地址当成手机地址 */
+export function describeMobileIP(d: MobileDeviceRecord): string {
+  if (!d.lastIp) return "";
+  return d.lastIpVia === "local-proxy" ? "经本机节点（VPN 已连接）" : d.lastIp;
+}
+
+function fmtDateTime(ts?: number): string {
+  if (!ts) return "";
+  return new Date(ts * 1000).toLocaleString("zh-CN", { hour12: false });
+}
+
+/**
+ * 详情面板的字段表(表驱动):每行 [标签, 取值函数],取值为空的行自动隐藏。
+ * 调整展示顺序或增删字段只改这张表。
+ */
+const MOBILE_DETAIL_FIELDS: Array<[string, (d: MobileDeviceRecord, x: MobileDeviceDetails) => string]> = [
+  ["产品", (_, x) => x.product ?? ""],
+  ["候选机型", (_, x) => ((x.productCandidates?.length ?? 0) > 1 ? x.productCandidates!.join("、") : "")],
+  ["品牌", (_, x) => x.brand ?? ""],
+  ["型号代码", (d) => d.model],
+  ["系统", (d) => osLabel(d)],
+  ["屏幕", (d, x) => [d.screen, x.colorDepth ? `${x.colorDepth} 位色` : ""].filter(Boolean).join(" · ")],
+  ["CPU", (_, x) =>
+    [x.cpuCores ? `${x.cpuCores} 核` : "", x.arch, x.bitness ? `${x.bitness} 位` : ""].filter(Boolean).join(" · ")],
+  // 浏览器给的是档位,最高只报 8,不能当精确值
+  ["内存", (_, x) => (x.memoryGB ? (x.memoryGB >= 8 ? "8 GB 或以上" : `约 ${x.memoryGB} GB`) : "")],
+  ["GPU", (_, x) => x.gpu ?? ""],
+  ["触控", (_, x) => (x.touchPoints ? `${x.touchPoints} 点触控` : "")],
+  ["浏览器", (_, x) =>
+    [x.browser, x.browserVersion].filter(Boolean).join(" ") + (x.inApp && !x.browser?.includes(x.inApp) ? `（${x.inApp}内）` : "")],
+  ["语言", (_, x) => x.language ?? ""],
+  ["时区", (_, x) => x.timezone ?? ""],
+  ["深色模式", (_, x) => (x.darkMode === undefined ? "" : x.darkMode ? "开启" : "关闭")],
+  ["网络", (_, x) => (x.network ? NETWORK_LABELS[x.network] ?? x.network : "")],
+  ["电量", (_, x) =>
+    x.battery === undefined ? "" : `${x.battery}%${x.charging ? " · 充电中" : x.charging === false ? " · 未充电" : ""}`],
+  ["客户端", (d) => CLIENT_LABELS[d.client] ?? d.client],
+  ["最近 IP", (d) =>
+    d.lastIpVia === "local-proxy" ? `${d.lastIp}（本机节点容器地址，手机开着 VPN 时拿不到真实 IP）` : d.lastIp ?? ""],
+  ["登记时间", (d) => fmtDateTime(d.enrolledAt)],
+  ["信息上报", (_, x) => fmtDateTime(x.reportedAt)],
+];
+
+/** 展开后的全部字段;没有任何内容时返回空数组,调用方据此不显示“详情”入口 */
+export function mobileDetailRows(d: MobileDeviceRecord): Array<[string, string]> {
+  const x = d.details ?? {};
+  return MOBILE_DETAIL_FIELDS.map(([label, get]) => [label, get(d, x)] as [string, string]).filter(([, v]) => v);
+}
+
+/** 详情网格,监控中心卡片和订阅页共用 */
+export function MobileDetailGrid({ device }: { device: MobileDeviceRecord }) {
+  return (
+    <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 rounded-lg bg-background/60 p-2.5 text-[11px]">
+      {mobileDetailRows(device).map(([label, value]) => (
+        <div key={label} className="contents">
+          <dt className="whitespace-nowrap text-muted-foreground">{label}</dt>
+          <dd className="break-all text-foreground">{value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
 }
 
 /**
@@ -210,7 +314,8 @@ export function useMobileDeviceActions(scope: MobileDeviceScope) {
  * 只有手机浏览器打开一次专属链接、登记页上报后才会有 model。
  */
 export function needsModelReport(d: MobileDeviceRecord): boolean {
-  return d.status === "active" && !d.revoked && Boolean(d.token) && !d.model;
+  // iPhone 永远没有型号代码,不能只看 model;以“登记页是否上报过”为准(旧版本上报过的安卓有 model)
+  return d.status === "active" && !d.revoked && Boolean(d.token) && !d.model && !d.details?.reportedAt;
 }
 
 function fmtTime(ts: number): string {
@@ -285,6 +390,8 @@ export function MobilePairQR({
 /** 监控中心里的手机设备总览 */
 export function MobileDevicesPanel({ nowSec }: { nowSec: number }) {
   // 监控中心是管理员视图,看全部用户的手机
+  // 展开详情的设备 id(同一时间只展开一台,卡片网格里不会参差太大)
+  const [expandedId, setExpandedId] = useState<string | null>(null);
   // 正在补全机型的设备 id;弹窗打开期间强制轮询,扫码上报后弹窗里立即显示结果
   const [reportingId, setReportingId] = useState<string | null>(null);
   const { data: devices, isError } = useMobileDevices(true, "admin", reportingId !== null);
@@ -431,8 +538,19 @@ export function MobileDevicesPanel({ nowSec }: { nowSec: number }) {
                 )}
                 <span className="text-[11px] text-muted-foreground">
                   {subName(d.fid)} · 最近拉取 {fmtTime(d.lastSeen)} · 共 {d.pullCount} 次
-                  {d.lastIp ? ` · ${d.lastIp}` : ""}
+                  {d.lastIp ? ` · ${describeMobileIP(d)}` : ""}
                 </span>
+                {d.status === "active" && (
+                  <button
+                    type="button"
+                    onClick={() => setExpandedId(expandedId === d.id ? null : d.id)}
+                    className="flex items-center gap-0.5 self-start text-[11px] text-primary hover:underline"
+                  >
+                    {expandedId === d.id ? "收起详情" : "详情"}
+                    <ChevronDown className={`size-3 transition-transform ${expandedId === d.id ? "rotate-180" : ""}`} />
+                  </button>
+                )}
+                {expandedId === d.id && <MobileDetailGrid device={d} />}
               </div>
             );
           })}
@@ -481,7 +599,7 @@ function ReportModelDialog({
         {device && reported ? (
           <div className="flex flex-col items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/8 p-4 text-center">
             <Check className="size-6 text-emerald-600" />
-            <strong className="text-sm">已补全：{device.label}</strong>
+            <strong className="text-sm">已补全：{device.details?.product || device.label}</strong>
             <span className="text-xs text-muted-foreground">{describeMobileDevice(device)}</span>
           </div>
         ) : url ? (
