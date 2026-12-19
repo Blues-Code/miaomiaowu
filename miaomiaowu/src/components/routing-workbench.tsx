@@ -43,6 +43,7 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
+import { LiveConnectionsDrawer } from './live-connections-drawer'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
@@ -274,6 +275,7 @@ export function RoutingWorkbench({
   const [yamlDirty, setYamlDirty] = useState(false)
   const [copiedYaml, setCopiedYaml] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
+  const [liveConnOpen, setLiveConnOpen] = useState(false)
   const [selectedRev, setSelectedRev] = useState<number | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
@@ -1142,6 +1144,15 @@ export function RoutingWorkbench({
           <Button
             variant='outline'
             size='sm'
+            onClick={() => setLiveConnOpen(true)}
+            title='查看本机实时连接、命中规则与一键加入分流策略'
+          >
+            <Zap size={14} />
+            实时流量透视
+          </Button>
+          <Button
+            variant='outline'
+            size='sm'
             disabled={!rules.length}
             onClick={exportYamlFile}
           >
@@ -1150,6 +1161,12 @@ export function RoutingWorkbench({
           </Button>
         </div>
       </header>
+
+      <LiveConnectionsDrawer
+        open={liveConnOpen}
+        onOpenChange={setLiveConnOpen}
+        onRuleAdded={() => void refetch()}
+      />
 
       {/* Version History & Visual Diff / Rollback Drawer */}
       {historyOpen && (

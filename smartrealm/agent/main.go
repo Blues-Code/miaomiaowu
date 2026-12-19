@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -33,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "0.3.9"
+	agentVersion           = "0.4.0"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -1067,9 +1068,21 @@ func cmdRun(args []string) error {
 	trimLogIfOversized(*cfgPath)
 
 	var proxyActive atomic.Bool
+	var activeClashMu sync.RWMutex
+	var activeClashBase string
+	getActiveClashBase := func() string {
+		activeClashMu.RLock()
+		defer activeClashMu.RUnlock()
+		return activeClashBase
+	}
+	setActiveClashBase := func(v string) {
+		activeClashMu.Lock()
+		activeClashBase = v
+		activeClashMu.Unlock()
+	}
 	var triggerUpgradeMu sync.Mutex
 	var triggerUpgradeFn func(string)
-	closeLocalServer := startLocalVersionServer(ctx, cfg, model, osUser, &proxyActive, func(target string) {
+	closeLocalServer := startLocalVersionServer(ctx, cfg, model, osUser, &proxyActive, getActiveClashBase, func(target string) {
 		triggerUpgradeMu.Lock()
 		fn := triggerUpgradeFn
 		triggerUpgradeMu.Unlock()
@@ -1150,6 +1163,7 @@ func cmdRun(args []string) error {
 		}
 
 		loggedStandby = false
+		setActiveClashBase(apiBase)
 		proxyActive.Store(true)
 		log.Printf("v2rayN/Mihomo active at %s — telemetry & remote control resumed", apiBase)
 
@@ -1192,6 +1206,13 @@ func cmdRun(args []string) error {
 						}
 						if localISP != "" {
 							msg["localIsp"] = localISP
+						}
+					}
+					if sm := fetchSubMeta(sessionCtx, apiBase, cfg.ClashSecret, cfg.ProxyGroup); sm != nil {
+						msg["ruleCount"] = sm.RuleCount
+						msg["proxyCount"] = sm.ProxyCount
+						if sm.RuleHash != "" {
+							msg["ruleHash"] = sm.RuleHash
 						}
 					}
 					respBody, code, err := cfg.signedPost(sessionCtx, msg, 8*time.Second)
@@ -1279,12 +1300,26 @@ func cmdRun(args []string) error {
 						if err != nil || sc < 200 || sc >= 300 {
 							return fmt.Errorf("controller returned %d: %v", sc, err)
 						}
-					case "upgrade":
+				case "upgrade":
 					targetVer := strings.TrimSpace(job.Target)
 					if targetVer == "" {
 						return errors.New("missing target version")
 					}
 					go tryHotUpgrade(targetVer, cancelSession, true)
+					return nil
+				case "connections":
+					snap, err := fetchLiveConnections(sessionCtx, apiBase, cfg.ClashSecret)
+					if err != nil {
+						return err
+					}
+					_, sc, err := cfg.signedPost(sessionCtx, map[string]any{
+						"kind": "connections",
+						"id":   job.ID,
+						"data": snap,
+					}, 10*time.Second)
+					if err != nil || sc != http.StatusOK {
+						return fmt.Errorf("connections post failed (HTTP %d): %v", sc, err)
+					}
 					return nil
 				case "measure", "all":
 					default:
@@ -1346,6 +1381,7 @@ func cmdRun(args []string) error {
 		cancelSession()
 		sessionWG.Wait()
 		proxyActive.Store(false)
+		setActiveClashBase("")
 		if cfg.transport != nil {
 			cfg.transport.CloseIdleConnections()
 			cfg.transport = nil
@@ -1355,10 +1391,153 @@ func cmdRun(args []string) error {
 	return nil
 }
 
+type subMetaInfo struct {
+	RuleCount  int    `json:"ruleCount"`
+	ProxyCount int    `json:"proxyCount"`
+	RuleHash   string `json:"ruleHash,omitempty"`
+}
+
+func fetchSubMeta(ctx context.Context, apiBase, secret, groupName string) *subMetaInfo {
+	if apiBase == "" {
+		return nil
+	}
+	info := &subMetaInfo{}
+	if raw, sc, err := clashRequest(ctx, apiBase, secret, http.MethodGet, "/rules", nil, 3*time.Second); err == nil && sc == http.StatusOK {
+		var parsed struct {
+			Rules []struct {
+				Type    string `json:"type"`
+				Payload string `json:"payload"`
+				Proxy   string `json:"proxy"`
+			} `json:"rules"`
+		}
+		if json.Unmarshal(raw, &parsed) == nil {
+			h := sha256.New()
+			cnt := 0
+			for _, r := range parsed.Rules {
+				if strings.EqualFold(r.Type, "Match") {
+					continue
+				}
+				cnt++
+				_, _ = io.WriteString(h, r.Type+","+r.Payload+","+r.Proxy+"\n")
+			}
+			info.RuleCount = cnt
+			info.RuleHash = hex.EncodeToString(h.Sum(nil))[:8]
+		}
+	}
+	if st, err := readGroupState(ctx, apiBase, secret, groupName); err == nil {
+		info.ProxyCount = len(st.routes)
+	}
+	return info
+}
+
+type liveConnItem struct {
+	ID          string   `json:"id"`
+	Host        string   `json:"host"`
+	DstIP       string   `json:"dstIp,omitempty"`
+	DstPort     string   `json:"dstPort,omitempty"`
+	Network     string   `json:"network"`
+	Process     string   `json:"process,omitempty"`
+	Rule        string   `json:"rule"`
+	RulePayload string   `json:"rulePayload,omitempty"`
+	Chains      []string `json:"chains"`
+	Upload      int64    `json:"upload"`
+	Download    int64    `json:"download"`
+	Start       string   `json:"start"`
+}
+
+type liveConnSnapshot struct {
+	Time          int64          `json:"time"`
+	Count         int            `json:"count"`
+	UploadTotal   int64          `json:"uploadTotal"`
+	DownloadTotal int64          `json:"downloadTotal"`
+	Connections   []liveConnItem `json:"connections"`
+}
+
+func fetchLiveConnections(ctx context.Context, apiBase, secret string) (*liveConnSnapshot, error) {
+	if strings.TrimSpace(apiBase) == "" {
+		return nil, errors.New("proxy controller inactive")
+	}
+	raw, sc, err := clashRequest(ctx, apiBase, secret, http.MethodGet, "/connections", nil, 3*time.Second)
+	if err != nil || sc != http.StatusOK {
+		return nil, fmt.Errorf("clash /connections failed (code=%d err=%v)", sc, err)
+	}
+	var parsed struct {
+		UploadTotal   int64 `json:"uploadTotal"`
+		DownloadTotal int64 `json:"downloadTotal"`
+		Connections   []struct {
+			ID       string   `json:"id"`
+			Upload   int64    `json:"upload"`
+			Download int64    `json:"download"`
+			Start    string   `json:"start"`
+			Chains   []string `json:"chains"`
+			Rule     string   `json:"rule"`
+			Payload  string   `json:"rulePayload"`
+			Metadata struct {
+				Network     string `json:"network"`
+				Host        string `json:"host"`
+				DstIP       string `json:"destinationIP"`
+				DstPort     string `json:"destinationPort"`
+				Process     string `json:"process"`
+				ProcessPath string `json:"processPath"`
+			} `json:"metadata"`
+		} `json:"connections"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil, err
+	}
+	items := make([]liveConnItem, 0, len(parsed.Connections))
+	for _, c := range parsed.Connections {
+		host := strings.TrimSpace(c.Metadata.Host)
+		if host == "" {
+			host = strings.TrimSpace(c.Metadata.DstIP)
+		}
+		proc := strings.TrimSpace(c.Metadata.Process)
+		if proc == "" && c.Metadata.ProcessPath != "" {
+			proc = filepath.Base(c.Metadata.ProcessPath)
+		}
+		chains := make([]string, 0, len(c.Chains))
+		for _, ch := range c.Chains {
+			chains = append(chains, stripRouteSuffix(ch))
+		}
+		items = append(items, liveConnItem{
+			ID:          c.ID,
+			Host:        host,
+			DstIP:       c.Metadata.DstIP,
+			DstPort:     c.Metadata.DstPort,
+			Network:     strings.ToUpper(c.Metadata.Network),
+			Process:     proc,
+			Rule:        c.Rule,
+			RulePayload: c.Payload,
+			Chains:      chains,
+			Upload:      c.Upload,
+			Download:    c.Download,
+			Start:       c.Start,
+		})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		ti := items[i].Upload + items[i].Download
+		tj := items[j].Upload + items[j].Download
+		if ti != tj {
+			return ti > tj
+		}
+		return items[i].Start > items[j].Start
+	})
+	if len(items) > 150 {
+		items = items[:150]
+	}
+	return &liveConnSnapshot{
+		Time:          time.Now().Unix(),
+		Count:         len(parsed.Connections),
+		UploadTotal:   parsed.UploadTotal,
+		DownloadTotal: parsed.DownloadTotal,
+		Connections:   items,
+	}, nil
+}
+
 // startLocalVersionServer binds ONLY on 127.0.0.1:28931 and serves a tiny read-only
-// GET /version JSON payload + CORS-protected POST /upgrade trigger so the SmartRealm
-// web panel can detect and trigger an Ed25519-verified in-place hot-update right from the page.
-func startLocalVersionServer(ctx context.Context, cfg *AgentConfig, model, osUser string, proxyActive *atomic.Bool, onUpgrade func(string)) func() {
+// GET /version JSON payload, CORS-protected GET /connections snapshot, and POST /upgrade trigger
+// so the SmartRealm web panel can inspect live routing and trigger Ed25519-verified hot-updates.
+func startLocalVersionServer(ctx context.Context, cfg *AgentConfig, model, osUser string, proxyActive *atomic.Bool, getClashBase func() string, onUpgrade func(string)) func() {
 	allowedOrigin := strings.TrimRight(strings.TrimSpace(cfg.Server), "/")
 	isAllowedOrigin := func(origin string) bool {
 		return origin != "" && (origin == allowedOrigin || strings.HasPrefix(origin, "http://localhost") || strings.HasPrefix(origin, "http://127.0.0.1"))
@@ -1407,7 +1586,42 @@ func startLocalVersionServer(ctx context.Context, cfg *AgentConfig, model, osUse
 			"proxyActive": proxyActive != nil && proxyActive.Load(),
 			"autoUpgrade": !cfg.DisableAutoUpgrade,
 			"canTrigger":  true,
+			"canInspect":  true,
 		})
+	})
+	mux.HandleFunc("/connections", func(w http.ResponseWriter, r *http.Request) {
+		originOK := setCORS(w, r)
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if !originOK {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		apiBase := ""
+		if getClashBase != nil {
+			apiBase = getClashBase()
+		}
+		if apiBase == "" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "v2rayN/Mihomo 当前未运行"})
+			return
+		}
+		snap, err := fetchLiveConnections(r.Context(), apiBase, cfg.ClashSecret)
+		if err != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadGateway)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": err.Error()})
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(snap)
 	})
 	mux.HandleFunc("/upgrade", func(w http.ResponseWriter, r *http.Request) {
 		originOK := setCORS(w, r)

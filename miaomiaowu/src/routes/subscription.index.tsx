@@ -5,6 +5,7 @@ import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, Link, redirect } from '@tanstack/react-router'
 import { QRCodeCanvas } from 'qrcode.react'
+import { Base64 } from 'js-base64'
 import {
   Copy,
   Check,
@@ -162,6 +163,9 @@ function SubscriptionPage() {
     clientName: string
     clientIcon: string
   } | null>(null)
+  const [qrScheme, setQrScheme] = useState<
+    'raw' | 'shadowrocket' | 'clash' | 'surge' | 'loon'
+  >('shadowrocket')
   const [selectedFormats, setSelectedFormats] = useState<Record<number, string>>({})
   const [copiedId, setCopiedId] = useState<string | null>(null)
 
@@ -788,32 +792,84 @@ function SubscriptionPage() {
             </DialogDescription>
           </DialogHeader>
           {qrModal ? (
-            <div className={s.qrCard}>
-              <div className={s.qrHeaderBadge}>
-                <img src={qrModal.clientIcon} alt={qrModal.clientName} />
-                <span>{qrModal.clientName}</span>
-              </div>
-              <div className={s.qrFrame}>
-                <QRCodeCanvas value={qrModal.url} size={216} level='M' includeMargin />
-              </div>
-              <div className={s.qrUrlBox}>{maskUrl(qrModal.url)}</div>
-              <Button
-                className='w-full rounded-lg'
-                onClick={() =>
-                  handleCopy('qr-modal', qrModal.url, qrModal.clientName)
-                }
-              >
-                {copiedId === 'qr-modal' ? (
-                  <>
-                    <Check className='mr-1.5 size-4' /> 已复制完整链接
-                  </>
-                ) : (
-                  <>
-                    <Copy className='mr-1.5 size-4' /> 复制完整订阅链接
-                  </>
-                )}
-              </Button>
-            </div>
+            (() => {
+              const encodedUrl = encodeURIComponent(qrModal.url)
+              const remark = encodeURIComponent(qrModal.name || 'SmartRealm')
+              const qrPayload =
+                qrScheme === 'shadowrocket'
+                  ? `shadowrocket://add/sub://${Base64.encode(qrModal.url)}?remark=${remark}`
+                  : qrScheme === 'clash'
+                    ? `clash://install-config?url=${encodedUrl}&name=${remark}`
+                    : qrScheme === 'surge'
+                      ? `surge:///install-config?url=${encodedUrl}`
+                      : qrScheme === 'loon'
+                        ? `loon://import?sub=${encodedUrl}&name=${remark}`
+                        : qrModal.url
+              const schemeOpts = [
+                { id: 'shadowrocket', label: '小火箭直连' },
+                { id: 'clash', label: 'Clash/Stash' },
+                { id: 'surge', label: 'Surge' },
+                { id: 'loon', label: 'Loon' },
+                { id: 'raw', label: '纯链接' },
+              ] as const
+              return (
+                <div className={s.qrCard}>
+                  <div className={s.qrHeaderBadge}>
+                    <img src={qrModal.clientIcon} alt={qrModal.clientName} />
+                    <span>{qrModal.clientName}</span>
+                  </div>
+                  <div className='flex flex-wrap justify-center gap-1'>
+                    {schemeOpts.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type='button'
+                        onClick={() => setQrScheme(opt.id)}
+                        className={`cursor-pointer rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                          qrScheme === opt.id
+                            ? 'bg-primary text-primary-foreground'
+                            : 'bg-muted text-muted-foreground hover:text-foreground'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className={s.qrFrame}>
+                    <QRCodeCanvas value={qrPayload} size={216} level='M' includeMargin />
+                  </div>
+                  <div className={s.qrUrlBox}>{maskUrl(qrModal.url)}</div>
+                  <div className='flex w-full gap-2'>
+                    {qrScheme !== 'raw' && (
+                      <Button
+                        variant='outline'
+                        className='flex-1 rounded-lg text-xs'
+                        asChild
+                      >
+                        <a href={qrPayload}>
+                          <ArrowUpRight className='mr-1 size-3.5' /> 本机拉起
+                        </a>
+                      </Button>
+                    )}
+                    <Button
+                      className='flex-1 rounded-lg text-xs'
+                      onClick={() =>
+                        handleCopy('qr-modal', qrModal.url, qrModal.clientName)
+                      }
+                    >
+                      {copiedId === 'qr-modal' ? (
+                        <>
+                          <Check className='mr-1.5 size-3.5' /> 已复制
+                        </>
+                      ) : (
+                        <>
+                          <Copy className='mr-1.5 size-3.5' /> 复制链接
+                        </>
+                      )}
+                    </Button>
+                  </div>
+                </div>
+              )
+            })()
           ) : null}
         </DialogContent>
       </Dialog>

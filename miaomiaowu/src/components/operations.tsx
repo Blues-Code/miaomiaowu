@@ -47,12 +47,17 @@ import {
   Pencil,
   Waypoints,
   ArrowUpRight,
+  Database,
+  RefreshCw,
+  AlertTriangle,
+  Lock,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { SR_TARGET_IP, SR_SITE_HOST } from "@/lib/smartrealm-config";
 import { Trends, type Status } from "./monitor";
 import { RouteControls, type Device } from "./route-controls";
 import { NotifyPanel, type NotifyState } from "./notify-panel";
+import { LiveConnectionsDrawer } from "./live-connections-drawer";
 import s from "./operations.module.css";
 
 type EventRow = {
@@ -77,6 +82,7 @@ type Prefs = {
   prefer: string;
   avoid: string[];
   quiet: boolean;
+  smartAuto?: boolean;
 };
 type Dispatch = {
   events: EventRow[];
@@ -179,6 +185,23 @@ type VpsBillingState = {
     topSubs: { name: string; gb: number }[];
   };
 };
+type OpsMetaState = {
+  backups?: {
+    ok: boolean;
+    count: number;
+    latestFile: string;
+    latestTime: number;
+    latestBytes: number;
+    files: { name: string; bytes: number; mtime: number }[];
+  };
+  audit?: {
+    time: string;
+    kind: "login_ok" | "login_fail" | "admin" | "security";
+    username: string;
+    ip: string;
+    detail: string;
+  }[];
+};
 type Live = Status & {
   quality?: { time:number; exit?:string; error?:boolean; rows:(Dispatch["business"][number] & {official:string;challenge:boolean})[] };
   certs?: Record<string, number | null>;
@@ -187,6 +210,8 @@ type Live = Status & {
   customSites?: CustomSitesState;
   enrolledDevices?: EnrolledDevicesState;
   vpsBilling?: VpsBillingState;
+  blockedNodes?: string[];
+  opsMeta?: OpsMetaState;
 };
 type Row = { id: number; name: string; total: number };
 const target = SR_TARGET_IP,
@@ -228,6 +253,7 @@ const reasons: Record<string, string> = {
   exit: "出口异常",
   verified: "出口验证通过",
   select: "手动选择",
+  smart_switch: "评分托管自动切线",
   auto: "恢复自动",
   policy: "调度偏好更新",
   business: "业务探测完成",
@@ -1327,6 +1353,13 @@ function Schedule({ d }: { d: Pilot }) {
                 onCheckedChange={(quiet) => set({ ...p, quiet })}
               />
             </label>
+            <label title="开启后将结合综合评分、熔断状态与免打扰时段自动优选切换（领先 ≥6 分且快 ≥150ms、10 分钟冷却防抖）">
+              评分托管自动切线
+              <Switch
+                checked={Boolean(p.smartAuto)}
+                onCheckedChange={(smartAuto) => set({ ...p, smartAuto })}
+              />
+            </label>
           </div>
           <details>
             <summary>
@@ -2328,6 +2361,30 @@ function Business({ live, d }: { live: Live; d?: Pilot }) {
   );
 }
 function Security({ live, d }: { live: Live; d?: Pilot }) {
+  const qc = useQueryClient();
+  const [backingUp, setBackingUp] = useState(false);
+  const backups = live.opsMeta?.backups;
+  const audit = live.opsMeta?.audit ?? [];
+
+  const handleRunBackup = async () => {
+    setBackingUp(true);
+    try {
+      const res = await api.post("/api/smartrealm/overview", {
+        action: "run_backup",
+      });
+      if (res.data?.ok) {
+        toast.success("已立即完成加密快照备份");
+        await qc.invalidateQueries({ queryKey: ["sr-overview"] });
+      } else {
+        toast.error(res.data?.detail || "备份执行失败");
+      }
+    } catch (e: any) {
+      toast.error(e?.response?.data?.detail || "备份执行失败");
+    } finally {
+      setBackingUp(false);
+    }
+  };
+
   return (
     <>
       <section className={s.panel}>
@@ -2401,6 +2458,142 @@ function Security({ live, d }: { live: Live; d?: Pilot }) {
           </div>
         )}
       </section>
+      {live.host && backups && (
+        <section className={s.panel}>
+          <div className={s.row}>
+            <h2>
+              <Database />
+              加密快照备份保障
+            </h2>
+            <button
+              type="button"
+              className={s.secondaryBtn}
+              disabled={backingUp}
+              onClick={() => void handleRunBackup()}
+            >
+              <RefreshCw
+                size={13}
+                className={backingUp ? "animate-spin" : ""}
+              />
+              {backingUp ? "正在备份…" : "立即手动备份"}
+            </button>
+          </div>
+          <Metrics
+            items={[
+              ["备份状态", backups.ok ? "健康 · 每日自动加密" : "待检查"],
+              ["保留快照数", `${backups.count} 份 (.tar.gz.enc)`],
+              [
+                "最近备份时间",
+                backups.latestTime ? time(backups.latestTime) : "暂无",
+              ],
+              [
+                "最新包体积",
+                backups.latestBytes
+                  ? `${(backups.latestBytes / 1024).toFixed(0)} KiB`
+                  : "—",
+              ],
+            ]}
+          />
+          {backups.files.length > 0 && (
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }}>
+              {backups.files.slice(0, 5).map((f) => (
+                <span
+                  key={f.name}
+                  style={{
+                    fontSize: 11.5,
+                    fontFamily: "var(--font-mono, monospace)",
+                    padding: "3px 8px",
+                    borderRadius: 8,
+                    border: "1px solid var(--border)",
+                    background: "var(--muted)",
+                    color: "var(--muted-foreground)",
+                  }}
+                >
+                  {f.name} · {(f.bytes / 1024).toFixed(0)}K
+                </span>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+      {live.host && audit.length > 0 && (
+        <section className={s.panel}>
+          <h2>
+            <Lock />
+            安全与登录审计
+          </h2>
+          <p>
+            实时汇总面板登录（含 2FA 校验）、管理员敏感操作与外部非法路径探测拦截记录。
+          </p>
+          <div
+            style={{
+              marginTop: 10,
+              display: "grid",
+              gap: 6,
+              maxHeight: 280,
+              overflowY: "auto",
+            }}
+          >
+            {audit.slice(0, 18).map((ev, idx) => {
+              const badgeMap = {
+                login_ok: { text: "登录成功", bg: "rgba(16,185,129,.12)", fg: "#047857" },
+                login_fail: { text: "登录失败", bg: "rgba(239,68,68,.14)", fg: "#b91c1c" },
+                admin: { text: "管理操作", bg: "rgba(59,130,246,.12)", fg: "#1d4ed8" },
+                security: { text: "扫描拦截", bg: "rgba(245,158,11,.14)", fg: "#b45309" },
+              }[ev.kind];
+              return (
+                <div
+                  key={`${ev.time}-${idx}`}
+                  style={{
+                    display: "flex",
+                    flexWrap: "wrap",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    padding: "6px 10px",
+                    borderRadius: 9,
+                    border: "1px solid var(--border)",
+                    fontSize: 12,
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                    <span
+                      style={{
+                        padding: "1px 7px",
+                        borderRadius: 999,
+                        fontSize: 11,
+                        fontWeight: 600,
+                        background: badgeMap.bg,
+                        color: badgeMap.fg,
+                        flexShrink: 0,
+                      }}
+                    >
+                      {badgeMap.text}
+                    </span>
+                    {ev.username && <strong>{ev.username}</strong>}
+                    <span style={{ color: "var(--muted-foreground)", overflow: "hidden", textOverflow: "ellipsis" }}>
+                      {ev.detail}
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 10,
+                      fontSize: 11,
+                      fontFamily: "var(--font-mono, monospace)",
+                      color: "var(--muted-foreground)",
+                    }}
+                  >
+                    {ev.ip && <span>{ev.ip}</span>}
+                    <span>{ev.time}</span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
       <Timeline
         events={
           d?.dispatch.events.filter((e) =>
@@ -2554,21 +2747,36 @@ function VpsBillingCard({ billing }: { billing?: VpsBillingState }) {
             title={`当前已用 ${cyc.usedGb.toFixed(2)} GB (${cyc.pct.toFixed(1)}%)`}
           />
         </div>
-        {cyc.topSubs.length > 0 && (
-          <div className={s.vpsTopSubs}>
-            <span>本周期采样构成：</span>
-            {cyc.topSubs.map((sub) => (
-              <span key={sub.name} className={s.vpsSubChip}>
-                {sub.name} <b>{sub.gb.toFixed(2)} GB</b>
-              </span>
-            ))}
-            {cyc.baseUsedGb > 0 && (
-              <span className={s.vpsSubChip}>
-                历史校准基准 <b>+{cyc.baseUsedGb.toFixed(2)} GB</b>
-              </span>
-            )}
-          </div>
-        )}
+        {cyc.topSubs.length > 0 && (() => {
+          const sampledSum = cyc.topSubs.reduce((acc, x) => acc + x.gb, 0);
+          return (
+            <div className={s.vpsTopSubs}>
+              <span>本周期采样构成与月成本分摊：</span>
+              {cyc.topSubs.map((sub) => {
+                const share = sampledSum > 0 ? sub.gb / sampledSum : 0;
+                const estShareCost = monthlyCost > 0 ? monthlyCost * share : 0;
+                return (
+                  <span key={sub.name} className={s.vpsSubChip}>
+                    {sub.name} <b>{sub.gb.toFixed(2)} GB</b>
+                    {sampledSum > 0 && (
+                      <small style={{ opacity: 0.78, marginLeft: 4 }}>
+                        ({(share * 100).toFixed(0)}%
+                        {estShareCost > 0.01
+                          ? ` · ≈${cyc.currency === "USD" ? "$" : ""}${estShareCost.toFixed(2)}/月`
+                          : ""})
+                      </small>
+                    )}
+                  </span>
+                );
+              })}
+              {cyc.baseUsedGb > 0 && (
+                <span className={s.vpsSubChip}>
+                  历史校准基准 <b>+{cyc.baseUsedGb.toFixed(2)} GB</b>
+                </span>
+              )}
+            </div>
+          );
+        })()}
       </div>
 
       {editing && (
@@ -3212,6 +3420,7 @@ function DeviceFleetBar({
   const [editingAliasId, setEditingAliasId] = useState<string | null>(null);
   const [aliasDraft, setAliasDraft] = useState("");
   const [savingAlias, setSavingAlias] = useState(false);
+  const [connDrawerOpen, setConnDrawerOpen] = useState(false);
 
   const { data: routingData } = useQuery({
     queryKey: ["routing-topo-preview"],
@@ -3484,6 +3693,25 @@ function DeviceFleetBar({
                       data-stale={offline ? "true" : "false"}
                     />
                     <strong>{name}</strong>
+                    {!offline && p.subDrift?.stale && (
+                      <span
+                        title={p.subDrift.reasons.join("；")}
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 3,
+                          fontSize: 10,
+                          fontWeight: 600,
+                          padding: "1px 6px",
+                          borderRadius: 999,
+                          background: "rgba(245, 158, 11, 0.16)",
+                          color: "#b45309",
+                        }}
+                      >
+                        <AlertTriangle size={10} />
+                        订阅待更新
+                      </span>
+                    )}
                     <em
                       className={s.fleetTileMode}
                       data-offline={offline ? "true" : "false"}
@@ -3515,6 +3743,17 @@ function DeviceFleetBar({
         </div>
 
         <div className={s.fleetDeckActions}>
+          {active && !active.offline && (
+            <button
+              type="button"
+              className={s.secondaryBtn}
+              onClick={() => setConnDrawerOpen(true)}
+              title={`查看 ${activeName} 实时活跃连接与命中规则`}
+            >
+              <Activity size={14} />
+              实时流量
+            </button>
+          )}
           {active && (
             <button
               type="button"
@@ -3544,6 +3783,16 @@ function DeviceFleetBar({
           </button>
         </div>
       </div>
+
+      {/* Live Connections & 1-Click Routing Inspector */}
+      {active && (
+        <LiveConnectionsDrawer
+          open={connDrawerOpen}
+          onOpenChange={setConnDrawerOpen}
+          deviceId={active.device}
+          deviceName={activeName}
+        />
+      )}
 
       {/* 4-Hop Live Device Router Topology Visualizer */}
       {topoOpen && active && (

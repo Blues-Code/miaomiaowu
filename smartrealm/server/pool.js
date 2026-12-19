@@ -6,11 +6,12 @@ function main(config) {
       n.type==='vless' && n.network==='ws' && n.tls===true && n.uuid && n['ws-opts'];
   });
   if(exits.length!==1)return out;
-  var paths=[],seen={};
+  var paths=[],seen={},blocked={/*SR_BLOCKED*/};
   nodes.forEach(function(n){
     if(!n || !/^(JMS|WgetCloud)-/.test(n.name) || !n.server || !(+n.port>0 && +n.port<=65535) ||
        !n.type || /^(direct|reject|pass|dns|compatible)$/i.test(n.type) || n.server===exits[0].server)return;
     var name=n.name.replace(/^JMS-[^@]*@([^.:]+).*/,'JMS-$1').replace(/[\r\n\t]/g,' ').trim();
+    if(blocked[name])return;
     var label=name,i=1;
     while(seen[label])label=name+' #'+(++i);
     seen[label]=true;

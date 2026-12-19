@@ -1,12 +1,14 @@
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
+  Ban,
   Check,
   ChevronDown,
   Globe,
   Laptop,
   Network,
   Pencil,
+  RotateCcw,
   ShieldAlert,
   ShieldCheck,
   User,
@@ -261,6 +263,38 @@ export function FleetSummary({ live }: { live: Status }) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [aliasInput, setAliasInput] = useState("");
   const [savingAlias, setSavingAlias] = useState(false);
+  const [blockingNode, setBlockingNode] = useState<string | null>(null);
+
+  const liveExt = live as Status & {
+    latestAgentVersion?: string;
+    blockedNodes?: string[];
+  };
+  const isAdmin = Boolean(live.host);
+  const blockedNodes = liveExt.blockedNodes ?? [];
+
+  async function toggleGlobalBlock(nodeName: string, shouldBlock: boolean) {
+    const clean = normalizeNode(nodeName);
+    setBlockingNode(clean);
+    try {
+      const next = shouldBlock
+        ? Array.from(new Set([...blockedNodes, clean]))
+        : blockedNodes.filter((n) => n !== clean);
+      await api.post("/api/smartrealm/overview", {
+        action: "set_blocked_nodes",
+        nodes: next,
+      });
+      toast.success(
+        shouldBlock
+          ? `已全局屏蔽 ${pretty(clean)}（客户端刷新订阅后自动摘除）`
+          : `已恢复全局节点 ${pretty(clean)}`,
+      );
+      await qc.invalidateQueries({ queryKey: ["sr-overview"] });
+    } catch (e: any) {
+      toast.error(e?.response?.data?.detail || "操作全局节点屏蔽失败");
+    } finally {
+      setBlockingNode(null);
+    }
+  }
 
   const { rows, voters, total } = fleetRows(
     Object.values(live.clients).flatMap((c) => c.devices ?? []),
@@ -551,23 +585,120 @@ export function FleetSummary({ live }: { live: Status }) {
             </div>
           </div>
           <div className={s.board}>
+            {blockedNodes.length > 0 && (
+              <div
+                style={{
+                  marginBottom: 10,
+                  padding: "8px 10px",
+                  borderRadius: 10,
+                  background: "rgba(245, 158, 11, 0.08)",
+                  border: "1px solid rgba(245, 158, 11, 0.25)",
+                  fontSize: 12,
+                  display: "flex",
+                  flexWrap: "wrap",
+                  alignItems: "center",
+                  gap: 6,
+                }}
+              >
+                <Ban size={13} style={{ color: "#d97706" }} />
+                <span style={{ color: "var(--muted-foreground)" }}>
+                  全局已屏蔽：
+                </span>
+                {blockedNodes.map((bn) => (
+                  <span
+                    key={bn}
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 4,
+                      padding: "2px 8px",
+                      borderRadius: 999,
+                      background: "var(--background)",
+                      border: "1px solid var(--border)",
+                      fontWeight: 500,
+                    }}
+                  >
+                    {pretty(bn)}
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        disabled={blockingNode === bn}
+                        onClick={() => void toggleGlobalBlock(bn, false)}
+                        title={`恢复 ${pretty(bn)}`}
+                        style={{
+                          border: "none",
+                          background: "transparent",
+                          cursor: "pointer",
+                          color: "var(--primary)",
+                          display: "inline-flex",
+                          alignItems: "center",
+                          padding: 0,
+                        }}
+                      >
+                        <RotateCcw size={11} />
+                      </button>
+                    )}
+                  </span>
+                ))}
+              </div>
+            )}
             <div className={s.grid}>
               <span>节点</span>
               <span>在用</span>
               <span>参评</span>
               <span>平均分</span>
             </div>
-            {(all ? scored : scored.slice(0, 5)).map((r, i) => (
-              <div key={r.name} className={s.grid}>
-                <span title={r.name}>
-                  <em>{String(i + 1).padStart(2, "0")}</em>
-                  {pretty(r.name)}
-                </span>
-                <span>{r.users} 台</span>
-                <span>{r.count} 台</span>
-                <b>{r.mean!.toFixed(2)}</b>
-              </div>
-            ))}
+            {(all ? scored : scored.slice(0, 5)).map((r, i) => {
+              const cleanN = normalizeNode(r.name);
+              const isBlocked = blockedNodes.includes(cleanN);
+              return (
+                <div key={r.name} className={s.grid}>
+                  <span title={r.name}>
+                    <em>{String(i + 1).padStart(2, "0")}</em>
+                    {pretty(r.name)}
+                  </span>
+                  <span>{r.users} 台</span>
+                  <span>{r.count} 台</span>
+                  <span
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "flex-end",
+                      gap: 6,
+                    }}
+                  >
+                    <b>{r.mean!.toFixed(2)}</b>
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        disabled={blockingNode === cleanN}
+                        onClick={() => void toggleGlobalBlock(cleanN, !isBlocked)}
+                        title={
+                          isBlocked
+                            ? `恢复全局节点 ${pretty(cleanN)}`
+                            : `全员订阅临时屏蔽 ${pretty(cleanN)}`
+                        }
+                        style={{
+                          border: "1px solid var(--border)",
+                          borderRadius: 6,
+                          padding: "1px 6px",
+                          fontSize: 10.5,
+                          cursor: "pointer",
+                          background: isBlocked
+                            ? "rgba(245, 158, 11, 0.14)"
+                            : "transparent",
+                          color: isBlocked
+                            ? "#b45309"
+                            : "var(--muted-foreground)",
+                        }}
+                      >
+                        {isBlocked ? "恢复" : "屏蔽"}
+                      </button>
+                    )}
+                  </span>
+                </div>
+              );
+            })}
             {!scored.length && <p>等待完整链路探测</p>}
             {scored.length > 5 && (
               <button

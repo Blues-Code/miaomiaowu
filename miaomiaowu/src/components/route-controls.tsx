@@ -65,6 +65,13 @@ export type Device = {
   tested?: number;
   state?: string;
   action?: string;
+  subDrift?: {
+    stale: boolean;
+    reasons: string[];
+    ruleCount?: number | null;
+    expectedRuleCount?: number | null;
+    switches1h?: number;
+  };
 };
 const latency = (n?: number) => (n ? n + " ms" : "—");
 const clockTime = (t?: number) =>
