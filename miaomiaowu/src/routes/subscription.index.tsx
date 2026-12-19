@@ -96,7 +96,7 @@ type SubscribeFile = {
 const autoIcon =
   "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%232563eb' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z'/%3E%3C/svg%3E"
 
-type DevicePlatformId = 'macos' | 'windows' | 'android' | 'ios' | 'linux'
+type DevicePlatformId = 'auto' | 'macos' | 'windows' | 'android' | 'ios' | 'linux'
 type QrSchemeId =
   | 'raw'
   | 'v2rayn'
@@ -125,6 +125,46 @@ const DEVICE_PLATFORMS: Array<{
   label: string
   tools: DeviceVpnTool[]
 }> = [
+  {
+    id: 'auto',
+    label: '通用自动',
+    tools: [
+      {
+        id: 'uni-auto',
+        name: '万能自适应订阅（按客户端自动识别）',
+        short: '万能自适应',
+        format: 'auto',
+        icon: autoIcon,
+        scheme: 'raw',
+        fixedExit: true,
+        desc: '一条链接走天下 · 拉取时服务端自动识别 UA（FlClash/Clash/v2rayNG/小火箭/Surge/Stash/Loon/sing-box）',
+        qrHint:
+          '通用纯网址二维码（?t=auto）：客户端拉取时服务端自动识别 User-Agent 下发对应格式。',
+        steps: [
+          '复制右侧一条万能链接（?t=auto），直接粘贴进任意主流 VPN 客户端订阅栏',
+          'FlClash / Clash / Stash 自动下发 Mihomo 固定出口；v2rayNG 自动下发 Base64；小火箭/Surge/Loon 自动下发原生格式',
+          '唯一例外：桌面端 v2rayN 带 v2ray UA，若需跑 Mihomo 两跳固定出口请选右侧「固定出口直出」',
+        ],
+      },
+      {
+        id: 'uni-mihomo',
+        name: '固定出口直出（Mihomo / v2rayN 专用）',
+        short: 'Mihomo 固定出口',
+        format: 'clash',
+        icon: clashIcon,
+        scheme: 'clash',
+        fixedExit: true,
+        desc: '强制输出完整两跳固定出口 YAML · 桌面端 v2rayN（Mihomo 内核）推荐用这条',
+        qrHint:
+          '强制下发 Mihomo 完整链式配置（?t=clash），确保 v2rayN 等客户端不被误判为单跳 V2Ray。',
+        steps: [
+          '点击右侧「复制专属链接」获取强制 Mihomo YAML（?t=clash）',
+          '适合桌面端 v2rayN（Mihomo 内核）、Clash Verge、FlClash、OpenClash',
+          '完整保留两跳固定落地 IP、Fake-IP 防污染 DNS 与 200ms 稳态择优',
+        ],
+      },
+    ],
+  },
   {
     id: 'macos',
     label: 'macOS',
@@ -453,13 +493,7 @@ const DEVICE_PLATFORMS: Array<{
 ]
 
 function detectDefaultPlatform(): DevicePlatformId {
-  if (typeof navigator === 'undefined') return 'macos'
-  const ua = (navigator.userAgent || '').toLowerCase()
-  if (/iphone|ipad|ipod/.test(ua)) return 'ios'
-  if (ua.includes('android')) return 'android'
-  if (ua.includes('windows')) return 'windows'
-  if (ua.includes('mac os') || ua.includes('macintosh')) return 'macos'
-  return 'linux'
+  return 'auto'
 }
 
 function buildAppLaunchLink(
@@ -938,8 +972,8 @@ function SubscriptionPage() {
                   <>
                     {/* Step 1: Device Platform Selector */}
                     <div className={s.toolSectionLabel}>
-                      <span>1. 选择使用设备</span>
-                      <span>已自动匹配当前系统，可自由切换</span>
+                      <span>1. 选择接入模式或终端设备</span>
+                      <span>默认推荐「通用自动」一条链接自适应，也可按设备查看专属拉起</span>
                     </div>
                     <div
                       className={s.platGrid}
@@ -949,13 +983,15 @@ function SubscriptionPage() {
                       {DEVICE_PLATFORMS.map((plat) => {
                         const isPlatActive = plat.id === platformDef.id
                         const PlatIcon =
-                          plat.id === 'macos'
-                            ? Laptop
-                            : plat.id === 'windows'
-                              ? Monitor
-                              : plat.id === 'linux'
-                                ? Terminal
-                                : Smartphone
+                          plat.id === 'auto'
+                            ? Sparkles
+                            : plat.id === 'macos'
+                              ? Laptop
+                              : plat.id === 'windows'
+                                ? Monitor
+                                : plat.id === 'linux'
+                                  ? Terminal
+                                  : Smartphone
                         return (
                           <button
                             key={plat.id}
