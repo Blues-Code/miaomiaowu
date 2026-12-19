@@ -8,6 +8,7 @@ import sys
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import operations as ops
 import agent_releases
+import computer_hw  # 电脑硬件清单白名单清洗(Agent v0.4.1+ 心跳里的 hw)
 from functools import lru_cache
 cert_info=lru_cache(maxsize=1)(ops.certificate)
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
@@ -140,7 +141,11 @@ def access_info(ident,message,source):
             if hit and hit[0]>=int(ip):region,isp=hit[1:]
     except sqlite3.Error:pass
     model_s=message.get('model')
-    links[ident]=dict(computer=name,source=str(ip),region=region,isp=isp,seen=now(),signed=message['time'],**({'model':model_s.strip()[:64]} if isinstance(model_s,str) and model_s.strip() else {}))
+    extra={'model':model_s.strip()[:64]} if isinstance(model_s,str) and model_s.strip() else {}
+    # 硬件清单:清洗后整体替换;本次没带(旧版 Agent)或全被清洗掉时保留上次的
+    hw=computer_hw.clean_hw(message.get('hw')) or links.get(ident,{}).get('hw')
+    if hw: extra['hw']=hw
+    links[ident]=dict(computer=name,source=str(ip),region=region,isp=isp,seen=now(),signed=message['time'],**extra)
     return b'{}'
 
 path_runs={}
