@@ -713,7 +713,7 @@ function SubscriptionPage() {
       (t) => t.id === selectedToolByPlat[platformDef.id]
     ) ?? platformDef.tools[0]
 
-  const activeURL = activeFile
+  const baseSubURL = activeFile
     ? activeFile.raw_output
       ? buildSubscriptionURL(
           activeFile.filename,
@@ -729,9 +729,15 @@ function SubscriptionPage() {
         )
     : ''
 
+  // Append #remark fragment for clipboard/direct URL imports (fixes v2rayNG defaulting group tab to "import sub")
+  const activeURL =
+    baseSubURL && activeFile?.name
+      ? `${baseSubURL}#${encodeURIComponent(activeFile.name)}`
+      : baseSubURL
+
   const launchURL =
     activeFile && !activeFile.raw_output
-      ? buildAppLaunchLink(activeTool.scheme, activeURL, activeFile.name)
+      ? buildAppLaunchLink(activeTool.scheme, baseSubURL, activeFile.name)
       : null
 
   const qrValue =
