@@ -13,7 +13,6 @@ import {
   ArrowDown,
   ArrowUp,
   ChevronDown,
-  ShieldCheck,
   ShieldAlert,
   Radio,
   Waypoints,
@@ -65,12 +64,6 @@ function prettyNode(name: string) {
     .replace(/\s*→\s*SmartRealm$/i, "")
     .trim()
     .replace(/^(WgetCloud|JMS)-/, "$1 · ");
-}
-function fmtShortHm(ts?: number) {
-  if (!ts) return "";
-  const d = new Date(ts * 1000);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 function memberInitial(name: string) {
   const clean = name.trim();
@@ -786,7 +779,10 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
               )}
             </div>
           ) : (
-            <div className={s.lanesGrid}>
+            <div
+              className={s.lanesGrid}
+              data-single={single ? "true" : undefined}
+            >
               {ordered.map((r) => {
                 const client = live?.clients[r.id];
                 const rawDevices = client?.devices ?? [];
@@ -838,7 +834,7 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                       } as React.CSSProperties
                     }
                   >
-                    {/* Top Band: Identity + Live Telemetry + Traffic Gauge */}
+                    {/* Top Bento Band: Compact 2-Row Identity + Telemetry */}
                     <div
                       role="button"
                       tabIndex={0}
@@ -852,128 +848,168 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                         }
                       }}
                     >
-                      <div className={s.laneIdentity}>
-                        <div className={s.laneAvatar}>
-                          <span>{memberInitial(r.name)}</span>
-                          <i
-                            className={s.laneAvatarDot}
-                            data-live={isUp ? "true" : "false"}
-                          />
-                        </div>
-                        <div className={s.laneIdBody}>
-                          <div className={s.laneNameRow}>
-                            <strong className={s.laneName}>{r.name}</strong>
-                            {live && (
-                              <span
-                                className={s.statusTag}
-                                data-live={isUp ? "true" : "false"}
-                              >
-                                <i />
-                                {isUp ? "活跃" : "空闲"}
+                      <div className={s.laneHeadTop}>
+                        <div className={s.laneIdentity}>
+                          <div className={s.laneAvatar}>
+                            <span>{memberInitial(r.name)}</span>
+                            <i
+                              className={s.laneAvatarDot}
+                              data-live={isUp ? "true" : "false"}
+                            />
+                          </div>
+                          <div className={s.laneIdBody}>
+                            <div className={s.laneNameRow}>
+                              <strong className={s.laneName}>{r.name}</strong>
+                              {live && (
+                                <span
+                                  className={s.statusTag}
+                                  data-live={isUp ? "true" : "false"}
+                                >
+                                  <i />
+                                  {isUp ? "活跃" : "空闲"}
+                                </span>
+                              )}
+                              <span className={s.laneShareTag}>
+                                {percent(sharePct)}
                               </span>
-                            )}
-                            <span className={s.laneShareTag}>
-                              占 {percent(sharePct)}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className={s.laneHeadRight}>
+                          <div className={s.laneTotalWrap}>
+                            <b className={s.laneTotalVal}>{fmt(r.total)}</b>
+                            <small className={s.laneTotalUnit}>GiB</small>
+                          </div>
+                          <button
+                            type="button"
+                            className={s.laneToggleBtn}
+                            aria-expanded={isExpanded}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleLane();
+                            }}
+                          >
+                            <SlidersHorizontal size={11.5} />
+                            <span>
+                              {isExpanded
+                                ? "收起"
+                                : totalTerms > 0
+                                  ? `管控 ${totalTerms}`
+                                  : "详情"}
+                            </span>
+                            <ChevronDown size={13.5} className={s.laneChevron} />
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Telemetry Strip: Live Speed (left) + Proportional Up/Down Bar (right) */}
+                      <div className={s.laneTelemetryRow}>
+                        <div className={s.laneRateRow}>
+                          {live && hasRate && client?.rate ? (
+                            <span className={s.liveSpeedPill}>
+                              <Activity size={11} />
+                              <span>↑ {fmtBytes(client.rate[0])}/s</span>
+                              <b>↓ {fmtBytes(client.rate[1])}/s</b>
+                            </span>
+                          ) : (
+                            <span className={s.rateMuted}>
+                              {hasLivePhone
+                                ? "手机 VPN 实时连接中"
+                                : "当前无实时吞吐"}
+                            </span>
+                          )}
+                        </div>
+                        <div className={s.laneSplitBox}>
+                          <div
+                            className={s.laneSplitTrack}
+                            title={`上传 ${fmt(r.up)} GiB · 下载 ${fmt(r.down)} GiB`}
+                          >
+                            <i
+                              className={s.laneSplitUp}
+                              style={{
+                                width: `${Math.min(100, Math.max(r.up > 0 ? 5 : 0, upRatio))}%`,
+                              }}
+                            />
+                            <i className={s.laneSplitDown} />
+                          </div>
+                          <div className={s.laneUpDown}>
+                            <span>
+                              <em>↑</em>
+                              {fmt(r.up)}
+                            </span>
+                            <span>
+                              <em>↓</em>
+                              {fmt(r.down)}
                             </span>
                           </div>
-                          <div className={s.laneRateRow}>
-                            {live && hasRate && client?.rate ? (
-                              <span className={s.liveSpeedPill}>
-                                <Activity size={11} />
-                                <span>↑ {fmtBytes(client.rate[0])}/s</span>
-                                <b>↓ {fmtBytes(client.rate[1])}/s</b>
-                              </span>
-                            ) : (
-                              <span className={s.rateMuted}>
-                                {hasLivePhone
-                                  ? "手机 VPN 实时连接中"
-                                  : "当前无实时吞吐"}
-                              </span>
-                            )}
-                          </div>
                         </div>
-                      </div>
-
-                      <div className={s.laneTraffic}>
-                        <div className={s.laneTotalWrap}>
-                          <b className={s.laneTotalVal}>{fmt(r.total)}</b>
-                          <small className={s.laneTotalUnit}>GiB</small>
-                        </div>
-                        <div className={s.laneSplitTrack} title={`上传 ${fmt(r.up)} GiB · 下载 ${fmt(r.down)} GiB`}>
-                          <i
-                            className={s.laneSplitUp}
-                            style={{ width: `${Math.min(100, Math.max(r.up > 0 ? 4 : 0, upRatio))}%` }}
-                          />
-                          <i className={s.laneSplitDown} />
-                        </div>
-                        <div className={s.laneUpDown}>
-                          <span>
-                            <em>↑</em> {fmt(r.up)}
-                          </span>
-                          <span>
-                            <em>↓</em> {fmt(r.down)}
-                          </span>
-                        </div>
-                      </div>
-
-                      <div className={s.laneAction}>
-                        <button
-                          type="button"
-                          className={s.laneToggleBtn}
-                          aria-expanded={isExpanded}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            toggleLane();
-                          }}
-                        >
-                          <SlidersHorizontal size={12} />
-                          <span>
-                            {isExpanded
-                              ? "收起"
-                              : totalTerms > 0
-                                ? `管控 ${totalTerms}`
-                                : "详情"}
-                          </span>
-                          <ChevronDown size={14} className={s.laneChevron} />
-                        </button>
                       </div>
                     </div>
 
-                    {/* Bottom Band: Inline Live Terminal Dock (Every Desktop & Phone visible at a glance!) */}
+                    {/* Bottom Band: Compact Terminal Dock (Zero Void!) */}
                     <div className={s.laneDock}>
-                      {devices.map((d) => {
-                        const fresh = live
-                          ? live.time - d.received <= 150
-                          : false;
-                        const lat = d.warm || d.delay || 0;
-                        const score = d.scores?.[d.node]?.combined;
-                        const exitOk =
-                          !d.ip || d.ip === (client?.landing ?? SR_TARGET_IP);
-                        return (
-                          <button
-                            key={d.device}
-                            type="button"
-                            className={s.dockChip}
-                            data-kind="desktop"
-                            data-fresh={fresh ? "true" : "false"}
-                            onClick={() => {
-                              setExpandedRow(r.id);
-                              if (!single && active?.id !== r.id) toggle(r.id);
-                            }}
-                            title={`点击管理 ${d.displayName || "电脑"} · 出口 ${d.ip || SR_TARGET_IP}`}
-                          >
-                            <div className={s.dockChipTop}>
+                      <div className={s.dockBarHead}>
+                        <span className={s.dockBarLabel}>
+                          已接入终端 · {totalTerms} 台
+                        </span>
+                        <button
+                          type="button"
+                          className={s.dockInlineAdd}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openAddPhone(r.id);
+                          }}
+                          title={`为 ${r.name} 生成手机绑定二维码`}
+                        >
+                          <Plus size={11.5} />
+                          <span>添手机</span>
+                        </button>
+                      </div>
+
+                      <div className={s.dockList}>
+                        {devices.map((d) => {
+                          const fresh = live
+                            ? live.time - d.received <= 150
+                            : false;
+                          const lat = d.warm || d.delay || 0;
+                          const score = d.scores?.[d.node]?.combined;
+                          const exitOk =
+                            !d.ip || d.ip === (client?.landing ?? SR_TARGET_IP);
+                          return (
+                            <button
+                              key={d.device}
+                              type="button"
+                              className={s.dockRow}
+                              data-kind="desktop"
+                              data-fresh={fresh ? "true" : "false"}
+                              onClick={() => {
+                                setExpandedRow(r.id);
+                                if (!single && active?.id !== r.id)
+                                  toggle(r.id);
+                              }}
+                              title={`点击管理 ${d.displayName || "电脑"} · 出口 ${d.ip || SR_TARGET_IP}`}
+                            >
                               <span className={s.dockChipTitle}>
                                 <i
                                   className={s.dockDot}
                                   data-state={fresh ? "online" : "sleep"}
                                 />
-                                <Laptop size={12} className={s.dockIcon} />
+                                <Laptop size={12.5} className={s.dockIcon} />
                                 <strong className="truncate">
                                   {d.displayName || "Mac"}
                                 </strong>
                               </span>
+                              <span className={s.dockRowRoute}>
+                                {d.node ? prettyNode(d.node) : "自动择快"}
+                              </span>
                               <span className={s.dockChipRight}>
+                                {d.ip && !exitOk && fresh && (
+                                  <ShieldAlert
+                                    size={11.5}
+                                    className="text-red-500"
+                                  />
+                                )}
                                 {fresh && score != null && (
                                   <span className={s.dockScore}>
                                     {score.toFixed(1)}
@@ -987,73 +1023,63 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                                   </span>
                                 )}
                               </span>
-                            </div>
-                            <div className={s.dockChipSub}>
-                              <span className={s.dockNode}>
-                                {d.node ? prettyNode(d.node) : "自动择快"}
-                              </span>
-                              {d.ip && (
-                                <span
-                                  className={s.dockExit}
-                                  data-ok={exitOk || !fresh ? "true" : "false"}
-                                >
-                                  {exitOk || !fresh ? (
-                                    <ShieldCheck size={11} />
-                                  ) : (
-                                    <ShieldAlert size={11} />
-                                  )}
-                                  {d.ip}
-                                </span>
-                              )}
-                            </div>
-                          </button>
-                        );
-                      })}
+                            </button>
+                          );
+                        })}
 
-                      {rowMobiles.map((m) => {
-                        const recentPull =
-                          m.lastSeen > 0 && refNowSec - m.lastSeen < 86400;
-                        const missingModel = needsModelReport(m);
-                        const osMeta = [
-                          m.platform === "ios"
-                            ? "iOS"
-                            : m.platform === "android"
-                              ? "Android"
-                              : "",
-                          m.osVersion,
-                        ]
-                          .filter(Boolean)
-                          .join(" ");
-                        const subMeta = [osMeta, m.client]
-                          .filter(Boolean)
-                          .join(" · ");
-                        return (
-                          <div
-                            key={m.id}
-                            role="button"
-                            tabIndex={0}
-                            className={s.dockChip}
-                            data-kind="mobile"
-                            data-fresh={
-                              m.vpnOnline || recentPull ? "true" : "false"
-                            }
-                            onClick={() => {
-                              setExpandedRow(r.id);
-                              setExpandedPhoneId(m.id);
-                              if (!single && active?.id !== r.id) toggle(r.id);
-                            }}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter" || e.key === " ") {
-                                e.preventDefault();
+                        {rowMobiles.map((m) => {
+                          const recentPull =
+                            m.lastSeen > 0 && refNowSec - m.lastSeen < 86400;
+                          const missingModel = needsModelReport(m);
+                          const prettyClient = m.client
+                            ? m.client.toLowerCase() === "v2rayng"
+                              ? "v2rayNG"
+                              : m.client.toLowerCase() === "flclash"
+                                ? "FlClash"
+                                : m.client.toLowerCase() === "shadowrocket"
+                                  ? "Shadowrocket"
+                                  : m.client
+                            : "";
+                          const osMeta = [
+                            m.platform === "ios"
+                              ? "iOS"
+                              : m.platform === "android"
+                                ? "Android"
+                                : "",
+                            m.osVersion,
+                          ]
+                            .filter(Boolean)
+                            .join(" ");
+                          const subMeta = [osMeta, prettyClient]
+                            .filter(Boolean)
+                            .join(" · ");
+                          return (
+                            <div
+                              key={m.id}
+                              role="button"
+                              tabIndex={0}
+                              className={s.dockRow}
+                              data-kind="mobile"
+                              data-fresh={
+                                m.vpnOnline || recentPull ? "true" : "false"
+                              }
+                              onClick={() => {
                                 setExpandedRow(r.id);
                                 setExpandedPhoneId(m.id);
                                 if (!single && active?.id !== r.id)
                                   toggle(r.id);
-                              }
-                            }}
-                            title={`点击管理手机 ${m.label}`}
-                          >
-                            <div className={s.dockChipTop}>
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter" || e.key === " ") {
+                                  e.preventDefault();
+                                  setExpandedRow(r.id);
+                                  setExpandedPhoneId(m.id);
+                                  if (!single && active?.id !== r.id)
+                                    toggle(r.id);
+                                }
+                              }}
+                              title={`点击管理手机 ${m.label}`}
+                            >
                               <span className={s.dockChipTitle}>
                                 <i
                                   className={s.dockDot}
@@ -1067,8 +1093,11 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                                           : "sleep"
                                   }
                                 />
-                                <Smartphone size={12} className={s.dockIcon} />
+                                <Smartphone size={12.5} className={s.dockIcon} />
                                 <strong className="truncate">{m.label}</strong>
+                              </span>
+                              <span className={s.dockRowRoute}>
+                                {subMeta || "独立手机凭证"}
                               </span>
                               <span className={s.dockChipRight}>
                                 {missingModel ? (
@@ -1099,45 +1128,18 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                                 )}
                               </span>
                             </div>
-                            <div className={s.dockChipSub}>
-                              <span className={s.dockNode}>
-                                {subMeta || "独立手机凭证"}
-                              </span>
-                              <span className={s.dockTime}>
-                                {m.vpnOnline
-                                  ? "实时连接"
-                                  : m.lastVpnPing
-                                    ? fmtShortHm(m.lastVpnPing)
-                                    : m.lastSeen
-                                      ? fmtShortHm(m.lastSeen)
-                                      : `拉取 ${m.pullCount} 次`}
-                              </span>
-                            </div>
+                          );
+                        })}
+
+                        {totalTerms === 0 && (
+                          <div className={s.dockEmptyChip}>
+                            <Waypoints size={12.5} />
+                            <span>
+                              自动择快 · 落地 {client?.landing ?? SR_TARGET_IP}
+                            </span>
                           </div>
-                        );
-                      })}
-
-                      {totalTerms === 0 && (
-                        <div className={s.dockEmptyChip}>
-                          <Waypoints size={12.5} />
-                          <span>自动择快 · 落地 {client?.landing ?? SR_TARGET_IP}</span>
-                          <span className={s.subDot}>·</span>
-                          <span>暂无已接入电脑或手机</span>
-                        </div>
-                      )}
-
-                      <button
-                        type="button"
-                        className={s.dockAddBtn}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          openAddPhone(r.id);
-                        }}
-                        title={`为 ${r.name} 生成手机绑定二维码`}
-                      >
-                        <Plus size={12} />
-                        <span>添手机</span>
-                      </button>
+                        )}
+                      </div>
                     </div>
 
                     {/* Smooth Expandable Detail Drawer */}
