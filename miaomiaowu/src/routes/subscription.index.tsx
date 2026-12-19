@@ -27,7 +27,12 @@ import {
   ExternalLink,
   Plus,
 } from 'lucide-react'
-import type { MobileDeviceRecord } from '@/components/mobile-devices-panel'
+import {
+  describeMobileDevice,
+  mobileDeviceURL,
+  useMobileDeviceActions,
+  useMobileDevices,
+} from '@/components/mobile-devices-panel'
 import { toast } from 'sonner'
 import { personalUsage } from '@/components/personal-usage'
 import { profileQueryFn } from '@/lib/profile'
@@ -142,10 +147,10 @@ const DEVICE_PLATFORMS: Array<{
         fixedExit: true,
         desc: '一条链接走天下 · 拉取时服务端自动识别 UA（FlClash/Clash/v2rayNG/小火箭/Surge/Stash/Loon/sing-box）',
         qrHint:
-          '纯 https:// 通用码（?t=auto）：可直接用 v2rayNG / FlClash / Stash 扫码导入！若手机里已添加过完全相同的旧链接，v2rayNG 会因去重弹「失败」，请先删旧分组或点上方「+ 登记新手机」生成独立新码。',
+          '纯 https:// 通用码（?t=auto）：可直接用 v2rayNG / FlClash / Stash 扫码导入！若手机里已添加过完全相同的旧链接，v2rayNG 会因去重弹「失败」，请先删旧分组或点上方「扫码添加手机」生成手机专属链接。',
         steps: [
           '支持直接扫码或复制链接：FlClash/Clash/Stash 下发 Mihomo 两跳 YAML；v2rayNG 自动下发完整 Xray 两跳 JSON',
-          '手机端建议先点右侧「+ 登记新手机」生成独立设备码（既防重复报错，又能在监控中心独立展示与单机吊销）',
+          '手机端建议先点右侧「扫码添加手机」，用相机扫码自动登记机型（每台手机独立链接，可单台吊销）',
           '唯一例外：桌面端 v2rayN 带 v2ray UA，若需跑 Mihomo 两跳固定出口请选右侧「固定出口直出」',
         ],
       },
@@ -322,9 +327,9 @@ const DEVICE_PLATFORMS: Array<{
         fixedExit: true,
         desc: '原生 Xray 全量配置 · 支持 App 内直接扫码 · 自动两跳固定出口 + leastPing 切线',
         qrHint:
-          '直接打开 v2rayNG「右上角 + → 扫描二维码」扫此纯 https:// 订阅码即可自动命名并拉取！（注意：若 v2rayNG 里已存在完全相同的旧链接会因去重弹「失败」，请先删旧分组或点上方「+ 登记新手机」生成独立新码）',
+          '直接打开 v2rayNG「右上角 + → 扫描二维码」扫此纯 https:// 订阅码即可自动命名并拉取！（注意：若 v2rayNG 里已存在完全相同的旧链接会因去重弹「失败」，请先删旧分组或点上方「扫码添加手机」生成手机专属链接）',
         steps: [
-          '建议先点上方「+ 登记新手机」绑定独立设备码（同时避免与旧订阅重复）',
+          '建议先点上方「扫码添加手机」生成手机专属链接（同时避免与旧订阅重复）',
           '打开 v2rayNG 右上角「+」→「扫描二维码」直接扫右侧二维码',
           '自动新增「SmartRealm」分组并拉取 1 张 Xray 全量配置卡（内置 35 条两跳链 + 自动切线），点连接即可',
         ],
@@ -562,10 +567,10 @@ function SubscriptionPage() {
   const [revealUrl, setRevealUrl] = useState(false)
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
   const [rotateConfirmOpen, setRotateConfirmOpen] = useState(false)
+  // 手机订阅:选中某台手机时,下方二维码/链接切换为该手机的专属链接
   const [selectedMobileId, setSelectedMobileId] = useState<string>('')
-  const [addingMobile, setAddingMobile] = useState(false)
-  const [newMobileLabel, setNewMobileLabel] = useState('')
   const [creatingMobile, setCreatingMobile] = useState(false)
+  const mobileActions = useMobileDeviceActions()
 
   const { data: subscribeFilesData } = useQuery({
     refetchInterval: 60_000,
@@ -626,19 +631,11 @@ function SubscriptionPage() {
     },
   })
 
-  const { data: overviewData } = useQuery({
-    queryKey: ['sr-overview'],
-    queryFn: async () => {
-      const response = await api.get('/api/smartrealm/overview', {
-        timeout: 8000,
-      })
-      return response.data as { mobileDevices?: MobileDeviceRecord[] }
-    },
-    enabled: Boolean(auth.accessToken),
-    staleTime: 30_000,
-    retry: false,
-  })
-  const allMobileDevices = overviewData?.mobileDevices ?? []
+  // 手机设备管理接口仅管理员可用;有待扫码的配对时自动轮询,扫完立刻显示机型
+  const { data: mobileDevicesData } = useMobileDevices(
+    Boolean(auth.accessToken && profile?.is_admin)
+  )
+  const allMobileDevices = mobileDevicesData ?? []
 
   const { data: auditEvents } = useQuery({
     queryKey: ['sub-security-audit'],
@@ -685,8 +682,7 @@ function SubscriptionPage() {
     filename: string,
     fileShortCode: string | undefined,
     customShortCode: string | undefined,
-    clientType?: string,
-    mobileDeviceId?: string
+    clientType?: string
   ) => {
     const fileCode = customShortCode || fileShortCode
     if (fileCode && userShortCode) {
@@ -694,9 +690,6 @@ function SubscriptionPage() {
       const url = new URL(`/${compositeCode}`, baseURL)
       if (clientType) {
         url.searchParams.set('t', clientType)
-      }
-      if (mobileDeviceId) {
-        url.searchParams.set('sr_m', mobileDeviceId)
       }
       return url.toString()
     }
@@ -708,9 +701,6 @@ function SubscriptionPage() {
     }
     if (userToken) {
       url.searchParams.set('token', userToken)
-    }
-    if (mobileDeviceId) {
-      url.searchParams.set('sr_m', mobileDeviceId)
     }
     return url.toString()
   }
@@ -739,69 +729,50 @@ function SubscriptionPage() {
       (t) => t.id === selectedToolByPlat[platformDef.id]
     ) ?? platformDef.tools[0]
 
-  const activeFileMobiles = useMemo(() => {
-    if (!activeFile) return []
-    const fidStr = String(activeFile.id)
-    return allMobileDevices.filter((m) => String(m.fid) === fidStr)
-  }, [allMobileDevices, activeFile])
+  // 当前订阅下的手机(数量很少,直接过滤,不需要手动 memo)
+  const activeFileMobiles = activeFile
+    ? allMobileDevices.filter((m) => m.fid === activeFile.id)
+    : []
 
   const isMobileBindingTab =
     platformDef.id === 'android' ||
     platformDef.id === 'ios' ||
     platformDef.id === 'auto'
 
+  // 只有带 token 的设备才有专属链接;UA 自动发现的记录不可选
   const activeMobileDev = isMobileBindingTab
-    ? activeFileMobiles.find((m) => m.id === selectedMobileId) ?? null
+    ? activeFileMobiles.find((m) => m.id === selectedMobileId && m.token) ?? null
     : null
 
-  const baseSubURL = activeFile
+  // 手机专属链接不带 t 参数:服务端按拉取客户端的 UA 自动选格式,浏览器打开则是登记页
+  const baseSubURL = activeMobileDev?.token
+    ? mobileDeviceURL(activeMobileDev.token)
+    : activeFile
     ? activeFile.raw_output
       ? buildSubscriptionURL(
           activeFile.filename,
           activeFile.file_short_code,
           activeFile.custom_short_code,
-          undefined,
-          activeMobileDev?.id
+          undefined
         )
       : buildSubscriptionURL(
           activeFile.filename,
           activeFile.file_short_code,
           activeFile.custom_short_code,
-          activeTool.format,
-          activeMobileDev?.id
+          activeTool.format
         )
     : ''
 
-  const handleQuickCreateMobile = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!activeFile || !newMobileLabel.trim()) return
+  // 扫码添加手机:签发一个 10 分钟有效的配对链接并自动选中,二维码随即切换为该链接
+  const handleAddPhone = async () => {
+    if (!activeFile) return
     setCreatingMobile(true)
-    try {
-      const plat = platformDef.id === 'ios' ? 'ios' : 'android'
-      const res = await api.post<{
-        ok: boolean
-        data?: MobileDeviceRecord
-        detail?: string
-      }>('/api/smartrealm/overview', {
-        action: 'mobile_create',
-        fid: activeFile.id,
-        label: newMobileLabel.trim(),
-        platform: plat,
-        clientHint: activeTool.format || 'auto',
-      })
-      if (res.data?.ok && res.data.data) {
-        setSelectedMobileId(res.data.data.id)
-        setNewMobileLabel('')
-        setAddingMobile(false)
-        toast.success(`已为「${res.data.data.label}」绑定独立手机链接，导入后将显示在监控中心`)
-        await queryClient.invalidateQueries({ queryKey: ['sr-overview'] })
-      } else {
-        toast.error(res.data?.detail || '登记手机失败')
-      }
-    } catch (err: any) {
-      toast.error(err?.response?.data?.detail || '登记手机失败')
-    } finally {
-      setCreatingMobile(false)
+    const d = await mobileActions.createPair(activeFile.id)
+    setCreatingMobile(false)
+    if (d) {
+      setSelectedMobileId(d.id)
+      setQrMode('raw')
+      toast.success('已生成手机二维码，请用手机相机或微信扫码')
     }
   }
 
@@ -816,8 +787,9 @@ function SubscriptionPage() {
       ? buildAppLaunchLink(activeTool.scheme, baseSubURL, activeFile.name)
       : null
 
+  // 选中手机时固定用纯网址码:相机/微信扫码才能打开登记页上报机型
   const qrValue =
-    qrMode === 'deeplink' && launchURL ? launchURL : activeURL
+    !activeMobileDev && qrMode === 'deeplink' && launchURL ? launchURL : activeURL
 
   const handleCopy = async (urlText: string, label: string) => {
     if (!urlText) return
@@ -1213,27 +1185,23 @@ function SubscriptionPage() {
                   )}
                 </div>
 
-                {/* Mobile Device Identity Binding Strip (Android / iOS / Auto) */}
-                {isMobileBindingTab && (
+                {/* 手机订阅条:每台手机独立链接,扫码登记机型,可单台吊销(设备管理接口仅管理员可用) */}
+                {isMobileBindingTab && profile?.is_admin && (
                   <div className='rounded-xl border border-border bg-muted/30 p-2.5'>
                     <div className='flex flex-wrap items-center justify-between gap-2'>
                       <span className='inline-flex items-center gap-1.5 text-[11.5px] font-medium text-foreground'>
                         <Smartphone className='size-3.5 text-primary' />
-                        独立手机设备绑定
-                        {activeMobileDev && (
-                          <span className='rounded-full bg-emerald-500/12 px-1.5 py-0.5 text-[10px] text-emerald-700 dark:text-emerald-300'>
-                            已绑定 · 监控可见
-                          </span>
-                        )}
+                        手机订阅
+                        <span className='font-normal text-muted-foreground'>
+                          · 每台手机独立链接，扫码自动登记机型
+                        </span>
                       </span>
-                      <div className='flex items-center gap-1.5'>
-                        <Link
-                          to='/'
-                          className='text-[11px] text-primary hover:underline'
-                        >
-                          监控中心管理 →
-                        </Link>
-                      </div>
+                      <Link
+                        to='/'
+                        className='text-[11px] text-primary hover:underline'
+                      >
+                        监控中心管理 →
+                      </Link>
                     </div>
                     <div className='mt-2 flex flex-wrap items-center gap-1.5'>
                       <button
@@ -1247,72 +1215,70 @@ function SubscriptionPage() {
                       >
                         通用链接
                       </button>
-                      {activeFileMobiles.map((m) => (
-                        <button
-                          key={m.id}
-                          type='button'
-                          onClick={() => setSelectedMobileId(m.id)}
-                          className={`inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition-colors ${
-                            activeMobileDev?.id === m.id
-                              ? 'border-primary bg-primary/10 font-medium text-primary'
-                              : 'border-border bg-background text-muted-foreground hover:text-foreground'
-                          }`}
-                        >
-                          <span
-                            className={`size-1.5 rounded-full ${
-                              m.pullCount > 0 ? 'bg-emerald-500' : 'bg-amber-400'
-                            }`}
-                          />
-                          {m.label}
-                        </button>
-                      ))}
-                      {!addingMobile ? (
-                        <button
-                          type='button'
-                          onClick={() => setAddingMobile(true)}
-                          className='inline-flex cursor-pointer items-center gap-1 rounded-md border border-dashed border-primary/50 bg-background px-2 py-1 text-[11px] font-medium text-primary hover:bg-primary/5'
-                        >
-                          <Plus className='size-3' />
-                          登记新手机
-                        </button>
-                      ) : (
-                        <form
-                          onSubmit={(e) => void handleQuickCreateMobile(e)}
-                          className='flex items-center gap-1'
-                        >
-                          <input
-                            autoFocus
-                            maxLength={32}
-                            value={newMobileLabel}
-                            onChange={(e) => setNewMobileLabel(e.target.value)}
-                            placeholder='例如：Wei 的手机'
-                            className='h-6 w-32 rounded-md border border-primary bg-background px-2 text-[11px] outline-none'
-                          />
+                      {activeFileMobiles
+                        .filter((m) => m.token)
+                        .map((m) => (
                           <button
-                            type='submit'
-                            disabled={creatingMobile}
-                            className='h-6 cursor-pointer rounded-md bg-primary px-2 text-[11px] font-medium text-primary-foreground'
-                          >
-                            {creatingMobile ? '…' : '确认'}
-                          </button>
-                          <button
+                            key={m.id}
                             type='button'
-                            onClick={() => {
-                              setAddingMobile(false)
-                              setNewMobileLabel('')
-                            }}
-                            className='h-6 cursor-pointer rounded-md border border-border bg-background px-1.5 text-[11px] text-muted-foreground'
+                            onClick={() => setSelectedMobileId(m.id)}
+                            className={`inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition-colors ${
+                              activeMobileDev?.id === m.id
+                                ? 'border-primary bg-primary/10 font-medium text-primary'
+                                : 'border-border bg-background text-muted-foreground hover:text-foreground'
+                            }`}
                           >
-                            取消
+                            <span
+                              className={`size-1.5 rounded-full ${
+                                m.status === 'pending'
+                                  ? 'bg-amber-400'
+                                  : 'bg-emerald-500'
+                              }`}
+                            />
+                            {m.label || '待扫码'}
                           </button>
-                        </form>
-                      )}
+                        ))}
+                      <button
+                        type='button'
+                        disabled={creatingMobile}
+                        onClick={() => void handleAddPhone()}
+                        className='inline-flex cursor-pointer items-center gap-1 rounded-md border border-dashed border-primary/50 bg-background px-2 py-1 text-[11px] font-medium text-primary hover:bg-primary/5 disabled:opacity-60'
+                      >
+                        <Plus className='size-3' />
+                        {creatingMobile ? '生成中…' : '扫码添加手机'}
+                      </button>
                     </div>
+                    {activeMobileDev && (
+                      <div className='mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2 text-[11px]'>
+                        <span
+                          className={
+                            activeMobileDev.status === 'pending'
+                              ? 'text-amber-600 dark:text-amber-400'
+                              : 'text-muted-foreground'
+                          }
+                        >
+                          {activeMobileDev.status === 'pending'
+                            ? '等待扫码：用手机相机或微信扫下方二维码（10 分钟内有效，仅限一台手机）'
+                            : `已登记 · ${describeMobileDevice(activeMobileDev) || '等待手机上报详细信息'}`}
+                        </span>
+                        <button
+                          type='button'
+                          onClick={async () => {
+                            if (await mobileActions.revoke(activeMobileDev)) {
+                              setSelectedMobileId('')
+                            }
+                          }}
+                          className='cursor-pointer text-destructive hover:underline'
+                        >
+                          {activeMobileDev.status === 'pending' ? '作废' : '吊销这台手机'}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
 
                 {/* Live Always-Visible QR Stage (or Honest Direct-Import Panel for clients whose in-app scanner rejects sub URLs) */}
-                {!activeFile.raw_output && activeTool.noInAppSubQR ? (
+                {!activeFile.raw_output && activeTool.noInAppSubQR && !activeMobileDev ? (
                   <div className={s.qrStage}>
                     <div className='flex size-11 items-center justify-center rounded-2xl bg-amber-500/12 text-amber-600 dark:text-amber-400'>
                       <ShieldAlert className='size-5' />
