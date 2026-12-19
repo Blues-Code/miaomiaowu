@@ -664,3 +664,464 @@
   background: var(--sr-teal-soft);
   margin: 0;
 }
+
+
+/* === Disruptive Split-Studio Onboarding Workbench === */
+.credRail {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.credTile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
+  overflow: hidden;
+}
+.credTile:hover {
+  border-color: color-mix(in srgb, var(--sr-accent) 42%, var(--border));
+  transform: translateY(-1px);
+}
+.credTile[data-active="true"] {
+  border-color: var(--sr-accent);
+  background: color-mix(in srgb, var(--sr-accent) 5%, var(--card));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--sr-accent) 30%, transparent), var(--sr-shadow-sm);
+}
+.credTileTop {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.credAvatar {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  font-weight: 700;
+  font-size: 13px;
+  flex-shrink: 0;
+}
+.credInfo {
+  min-width: 0;
+  flex: 1;
+}
+.credNameRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.credNameRow strong {
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.credSubMeta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--muted-foreground);
+  margin-top: 2px;
+}
+.credUsageRow {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+}
+.credUsageRow b {
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--foreground);
+}
+.credUsageRow span {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+.credMiniBar {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--muted);
+  overflow: hidden;
+  display: flex;
+}
+
+/* Split Studio Container */
+.studio {
+  display: grid;
+  grid-template-columns: minmax(0, 1.32fr) minmax(320px, 0.92fr);
+  gap: 16px;
+  margin-bottom: 18px;
+  align-items: stretch;
+}
+@media (max-width: 960px) {
+  .studio {
+    grid-template-columns: 1fr;
+  }
+}
+.studioLeft,
+.studioRight {
+  border-radius: 18px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  box-shadow: var(--sr-shadow-sm);
+  padding: 20px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+.studioRight {
+  background:
+    radial-gradient(420px 220px at 100% 0%, color-mix(in srgb, var(--sr-accent) 7%, transparent), transparent 72%),
+    var(--card);
+  justify-content: space-between;
+}
+.studioBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border);
+}
+.studioBannerLeft {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.studioBannerLeft h2 {
+  font-size: 15.5px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+}
+.studioBannerLeft p {
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.studioUsageInline {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--muted-foreground);
+  background: color-mix(in srgb, var(--muted) 55%, var(--card));
+  border: 1px solid var(--border);
+  padding: 5px 11px;
+  border-radius: 999px;
+}
+.studioUsageInline strong {
+  color: var(--foreground);
+}
+
+/* Step 1: 5 Device Platform Tiles */
+.platGrid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+}
+@media (max-width: 640px) {
+  .platGrid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+.platTile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 10px 6px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--muted) 40%, var(--card));
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.platTile:hover {
+  border-color: color-mix(in srgb, var(--sr-accent) 45%, var(--border));
+  color: var(--foreground);
+}
+.platTile[data-active="true"] {
+  background: color-mix(in srgb, var(--sr-accent) 11%, var(--card));
+  border-color: var(--sr-accent);
+  color: var(--sr-accent);
+  font-weight: 650;
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--sr-accent) 14%, transparent);
+}
+.platTile small {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  opacity: 0.72;
+}
+
+/* Step 2: 2-Column Rich VPN Tool Cards */
+.toolSectionLabel {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+  margin-bottom: -8px;
+}
+.toolGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+}
+@media (max-width: 560px) {
+  .toolGrid {
+    grid-template-columns: 1fr;
+  }
+}
+.toolCard {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--muted) 28%, var(--card));
+  text-align: left;
+  cursor: pointer;
+  transition: all 0.14s ease;
+  min-width: 0;
+}
+.toolCard:hover {
+  border-color: color-mix(in srgb, var(--sr-accent) 45%, var(--border));
+  background: color-mix(in srgb, var(--muted) 45%, var(--card));
+}
+.toolCard[data-active="true"] {
+  border-color: var(--sr-accent);
+  background: color-mix(in srgb, var(--sr-accent) 8%, var(--card));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--sr-accent) 26%, transparent);
+}
+.toolCard img {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+.toolCardBody {
+  min-width: 0;
+  flex: 1;
+}
+.toolCardHead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.toolCardHead strong {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--foreground);
+}
+.toolCardTag {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.toolCardTag[data-tone="fixed"] {
+  background: rgba(16, 185, 129, 0.14);
+  color: #047857;
+}
+:global(.dark) .toolCardTag[data-tone="fixed"] {
+  color: #34d399;
+}
+.toolCardTag[data-tone="single"] {
+  background: var(--muted);
+  color: var(--muted-foreground);
+}
+.toolCardDesc {
+  margin-top: 3px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted-foreground);
+}
+
+/* Step 3: 3-Step Guided Setup Card */
+.stepsCard {
+  margin-top: auto;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--muted) 45%, var(--card));
+  border: 1px solid var(--border);
+}
+.stepsCardHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+.stepsList {
+  display: grid;
+  gap: 6px;
+}
+.stepRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted-foreground);
+}
+.stepNum {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  background: color-mix(in srgb, var(--sr-accent) 14%, var(--card));
+  color: var(--sr-accent);
+  margin-top: 1px;
+}
+
+/* Right Pane: Live Issuance & Permanent QR Stage */
+.issueHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.issueIdentity {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.issueIdentity img {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+}
+.issueIdentity strong {
+  display: block;
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--foreground);
+}
+.issueIdentity span {
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+.qrModeSwitch {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--muted);
+  border: 1px solid var(--border);
+}
+.qrModeSwitch button {
+  padding: 3px 9px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 550;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  border: none;
+  background: transparent;
+}
+.qrModeSwitch button[data-active="true"] {
+  background: var(--card);
+  color: var(--foreground);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+.qrStage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 16px 14px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--muted) 32%, var(--card));
+  border: 1px dashed var(--border);
+}
+.qrWhiteBox {
+  padding: 10px;
+  border-radius: 14px;
+  background: #ffffff;
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.08);
+  border: 1px solid rgba(15, 23, 42, 0.06);
+}
+.qrStageHint {
+  font-size: 11.5px;
+  text-align: center;
+  color: var(--muted-foreground);
+  max-width: 300px;
+  line-height: 1.45;
+}
+.qrStageHint[data-warn="true"] {
+  color: #b45309;
+  background: rgba(245, 158, 11, 0.1);
+  border: 1px solid rgba(245, 158, 11, 0.25);
+  border-radius: 8px;
+  padding: 6px 10px;
+}
+:global(.dark) .qrStageHint[data-warn="true"] {
+  color: #fbbf24;
+}
+.vaultBox {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--muted) 55%, var(--card));
+  border: 1px solid var(--border);
+}
+.vaultBox code {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.issueActions {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px;
+}
+.issueActionsSingle {
+  display: grid;
+  grid-template-columns: 1fr;
+}
