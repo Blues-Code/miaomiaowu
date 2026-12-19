@@ -457,7 +457,7 @@ export function AgentUpdateChecker() {
               : `检测当前电脑 Agent 版本（服务端最新 ${latestVersion}）`
         }
         aria-label='本机 Agent 版本检测'
-        className={`relative inline-flex h-8.5 cursor-pointer items-center gap-1.5 rounded-lg border px-2 text-xs font-medium transition-colors sm:px-2.5 ${
+        className={`relative hidden h-8.5 cursor-pointer items-center gap-1.5 rounded-lg border px-2 text-xs font-medium transition-colors md:inline-flex sm:px-2.5 ${
           needsAction
             ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 hover:bg-amber-500/15 dark:text-amber-300'
             : 'border-border bg-card/85 text-muted-foreground hover:border-primary/40 hover:text-foreground'

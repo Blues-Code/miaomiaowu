@@ -37,6 +37,8 @@
     /* 注意: overflow-x-hidden 必须在 body 上而不是 html 上，否则会影响 dnd-kit DragOverlay 定位 */
     @apply bg-background text-foreground has-[div[data-variant='inset']]:bg-sidebar min-h-svh w-full overflow-x-hidden antialiased;
     font-family: var(--font-sans);
+    -webkit-tap-highlight-color: transparent;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
     background-image:
       radial-gradient(
         1050px 440px at 8% -12%,

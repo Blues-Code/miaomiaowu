@@ -118,17 +118,17 @@ export function Topbar() {
     <header className='bg-background/85 supports-[backdrop-filter]:bg-background/72 border-border fixed top-0 right-0 left-0 z-50 border-b backdrop-blur-md'>
       <div
         ref={barRef}
-        className='mx-auto flex h-15 max-w-[1480px] items-center justify-between gap-3 overflow-hidden px-4 sm:px-6'
+        className='mx-auto flex h-14 max-w-[1480px] items-center justify-between gap-2 overflow-hidden px-3 sm:px-6 md:h-15 md:gap-3'
       >
-        <div className='flex min-w-0 flex-1 items-center gap-3 overflow-hidden sm:gap-5'>
+        <div className='flex min-w-0 flex-1 items-center gap-2 overflow-hidden sm:gap-5'>
           <Link
             to='/'
-            className='hover:opacity-90 flex shrink-0 items-center gap-2.5 text-base font-semibold tracking-tight transition outline-none focus:outline-none'
+            className='hover:opacity-90 flex shrink-0 items-center gap-2 text-base font-semibold tracking-tight transition outline-none focus:outline-none sm:gap-2.5'
           >
             <img
               src={`${import.meta.env.BASE_URL}assets/smartrealm.svg`}
               alt='SmartRealm Logo'
-              className='size-8 shrink-0 rounded-lg shadow-xs'
+              className='size-7.5 shrink-0 rounded-lg shadow-xs sm:size-8'
             />
             {!hideLogoText && (
               <span className='text-foreground hidden text-[16px] font-semibold tracking-tight whitespace-nowrap md:inline'>
@@ -175,19 +175,21 @@ export function Topbar() {
           </nav>
 
           {/* Mobile Base Navigation - Only show on mobile */}
-          <nav className='flex items-center gap-1.5 md:hidden'>
+          <nav className='flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:hidden'>
             {mobileBaseLinks.map(({ title, to, icon: Icon }) => (
               <Link
                 key={to}
                 to={to}
                 aria-label={title}
-                className='text-muted-foreground hover:bg-muted hover:text-foreground inline-flex h-8.5 w-8.5 items-center justify-center rounded-lg border border-transparent transition-colors'
+                title={title}
+                className='text-muted-foreground hover:bg-muted hover:text-foreground inline-flex h-8.5 shrink-0 items-center gap-1 rounded-lg border border-transparent px-2 text-[12px] font-medium whitespace-nowrap transition-colors'
                 activeProps={{
                   className:
-                    'bg-primary/10 text-primary border-primary/20',
+                    'bg-primary/10 text-primary border-primary/20 font-semibold',
                 }}
               >
-                <NavIcon icon={Icon} to={to} className='size-[17px] shrink-0' />
+                <NavIcon icon={Icon} to={to} className='size-[15px] shrink-0' />
+                <span className='hidden min-[400px]:inline'>{title.slice(0, 2)}</span>
               </Link>
             ))}
           </nav>
@@ -232,7 +234,7 @@ export function Topbar() {
 
         <div
           ref={rightRef}
-          className='flex shrink-0 items-center gap-2 pl-2 sm:gap-2.5 sm:pl-0'
+          className='flex shrink-0 items-center gap-1.5 pl-1 sm:gap-2.5 sm:pl-0'
         >
           <AgentUpdateChecker />
           <button

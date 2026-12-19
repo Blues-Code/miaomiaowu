@@ -1798,10 +1798,11 @@
 }
 @media (max-width: 600px) {
   .page {
-    padding: 74px 12px 104px;
+    padding: 68px 12px 96px;
   }
   .kpiGrid {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
   }
 }
 

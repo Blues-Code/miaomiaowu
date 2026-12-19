@@ -3689,8 +3689,16 @@
 /* === iPhone / Mobile Portrait Responsive Polish (<= 640px) === */
 @media (max-width: 640px) {
   .deck {
-    padding: 12px 14px;
-    gap: 10px;
+    padding: 10px 12px;
+    margin-bottom: 12px;
+    border-radius: 14px;
+    gap: 8px;
+  }
+  .deckBrand h1 {
+    font-size: 15.5px !important;
+  }
+  .deckActions {
+    gap: 6px;
   }
   .nav {
     width: 100%;
@@ -3702,13 +3710,32 @@
   .nav::-webkit-scrollbar {
     display: none;
   }
-  .nav button {
-    padding: 7px 11px;
-    font-size: 12.5px;
+  .nav button,
+  .nav a {
+    padding: 6px 10px;
+    font-size: 12px;
     min-height: 34px;
+    flex-shrink: 0;
+  }
+  .notice,
+  .p0Ribbon {
+    flex-wrap: wrap;
+    padding: 10px 12px;
+    gap: 6px 8px;
+    font-size: 12.5px;
+    border-radius: 12px;
+  }
+  .row {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .splitGrid,
+  .vendorGrid {
+    grid-template-columns: 1fr !important;
+    gap: 12px;
   }
   .panel {
-    padding: 15px 14px;
+    padding: 14px;
     border-radius: 14px;
   }
   .fleetShell {

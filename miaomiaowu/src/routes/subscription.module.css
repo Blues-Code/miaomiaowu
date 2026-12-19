@@ -1125,3 +1125,183 @@
   display: grid;
   grid-template-columns: 1fr;
 }
+
+/* === Mobile H5 Portrait Polish (<= 640px) === */
+@media (max-width: 640px) {
+  .page {
+    padding: 68px 12px 32px;
+  }
+  .deck {
+    padding: 10px 12px;
+    margin-bottom: 12px;
+    border-radius: 14px;
+    gap: 8px;
+  }
+  .deckLeft {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .deckLeft h1 {
+    font-size: 15.5px;
+  }
+  .policyStrip {
+    width: 100%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    padding-bottom: 1px;
+  }
+  .policyStrip::-webkit-scrollbar {
+    display: none;
+  }
+  .policyPill {
+    font-size: 11px;
+    padding: 3px 8px;
+    flex-shrink: 0;
+  }
+  .credRail {
+    display: flex;
+    overflow-x: auto;
+    scroll-snap-type: x mandatory;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    gap: 8px;
+    margin-bottom: 12px;
+    padding-bottom: 2px;
+  }
+  .credRail::-webkit-scrollbar {
+    display: none;
+  }
+  .credTile {
+    flex: 0 0 74%;
+    max-width: 240px;
+    scroll-snap-align: start;
+    padding: 10px 12px;
+    gap: 6px;
+    border-radius: 13px;
+  }
+  .credTile:only-child {
+    flex: 1 1 100%;
+    max-width: none;
+  }
+  .studio {
+    gap: 12px;
+    margin-bottom: 14px;
+  }
+  .studioLeft,
+  .studioRight {
+    padding: 14px;
+    border-radius: 15px;
+    gap: 12px;
+  }
+  .studioBanner {
+    padding-bottom: 10px;
+    gap: 8px;
+  }
+  .studioBannerLeft h2 {
+    font-size: 14.5px;
+  }
+  .studioBannerLeft p {
+    font-size: 11.5px;
+    line-height: 1.4;
+  }
+  .studioUsageInline {
+    width: 100%;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11px;
+    padding: 6px 10px;
+    border-radius: 10px;
+  }
+  .toolSectionLabel {
+    margin-bottom: -4px;
+    font-size: 11.5px;
+  }
+  .toolSectionLabel > span:nth-child(2) {
+    display: none;
+  }
+  .platGrid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .platTile {
+    padding: 8px 4px;
+    gap: 3px;
+    border-radius: 10px;
+    font-size: 11.5px;
+  }
+  .platTile small {
+    font-size: 9.5px;
+  }
+  .toolCard {
+    padding: 10px 11px;
+    gap: 9px;
+  }
+  .toolCard img {
+    width: 24px;
+    height: 24px;
+  }
+  .toolCardHead strong {
+    font-size: 12.5px;
+  }
+  .toolCardDesc {
+    font-size: 11px;
+  }
+  .stepsCard {
+    padding: 10px 12px;
+  }
+  .stepsCardHead {
+    flex-wrap: wrap;
+    font-size: 11.5px;
+  }
+  .stepRow {
+    font-size: 11.5px;
+  }
+  .issueIdentity strong {
+    font-size: 13.5px;
+  }
+  .issueIdentity span {
+    font-size: 11px;
+  }
+  .qrStage {
+    padding: 12px 10px;
+    gap: 8px;
+  }
+  .qrStageHint {
+    font-size: 11px;
+  }
+  .vaultBox {
+    padding: 7px 8px;
+    gap: 6px;
+  }
+  .issueActions {
+    grid-template-columns: 1fr;
+  }
+  .primaryBtn,
+  .secondaryBtn {
+    height: 40px;
+    font-size: 13px;
+  }
+  .auditCard {
+    margin-top: 14px;
+    padding: 14px;
+    border-radius: 14px;
+  }
+  .auditActions {
+    width: 100%;
+  }
+  .auditActions > * {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+  .auditRow {
+    gap: 6px 8px;
+    padding: 8px 10px;
+    font-size: 11.5px;
+  }
+  .auditTime {
+    margin-left: 0;
+    width: 100%;
+  }
+}
