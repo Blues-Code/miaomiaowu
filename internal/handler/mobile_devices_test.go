@@ -281,7 +281,8 @@ func TestMobileReportRecordsPhoneInfo(t *testing.T) {
 	if rec := f.report(ios.Token, uaIPhoneSafari, `{"screen":"393x852@3"}`); rec.Code != http.StatusOK {
 		t.Fatalf("iPhone 上报失败: %d", rec.Code)
 	}
-	if got := f.device(t, ios.ID); got.Platform != "ios" || got.OSVersion != "17.5" || got.Label != "iPhone · iOS 17.5" {
+	// iPhone 拿不到机型:按 393x852@3 + iOS 17 推断出候选机型并作为名称
+	if got := f.device(t, ios.ID); got.Platform != "ios" || got.OSVersion != "17.5" || got.Label != "iPhone 14 Pro / 15 / 15 Pro" {
 		t.Fatalf("iPhone 信息不对: %+v", got)
 	}
 	// 客户端先拉取(名称只能取客户端名),登记页随后报上机型:自动名称应升级为机型
@@ -507,5 +508,50 @@ func TestMobilePairReuse(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &resp)
 	if rec.Code != http.StatusCreated || resp.Device.Owner != "alice" {
 		t.Fatalf("alice 应拿到自己的新待扫码记录: %d %+v", rec.Code, resp.Device)
+	}
+}
+
+// AC1/AC2/AC6:登记页上报的扩展信息全部入库,越界值被丢弃;安卓型号翻译成产品名并用作名称;
+// 再次上报缺失的字段保留旧值;容器内网来源 IP 标记为经本机节点。
+func TestMobileReportCollectsDetails(t *testing.T) {
+	f := newMobileDevFixture(t)
+	d := f.create(t, `{"fid":`+itoa(f.fid)+`,"mode":"pair"}`)
+
+	full := `{"model":"23127PN0CC","platformVersion":"14.0.0","screen":"412x915@3.5","arch":"arm","bitness":"64",
+		"cpuCores":8,"memoryGB":8,"gpu":"Adreno (TM) 750","touchPoints":5,"colorDepth":24,"language":"zh-CN",
+		"timezone":"Asia/Shanghai","darkMode":true,"network":"wifi","battery":0.87,"charging":false}`
+	if rec := f.report(d.Token, uaAndroidChrome, full); rec.Code != http.StatusOK {
+		t.Fatalf("上报失败: %d %s", rec.Code, rec.Body.String())
+	}
+	got := f.device(t, d.ID)
+	x := got.Details
+	if got.Label != "Android · Xiaomi 14" || x.Brand != "Xiaomi" || x.Product != "Xiaomi 14" {
+		t.Fatalf("产品名翻译或命名不对: label=%q details=%+v", got.Label, x)
+	}
+	if x.CPUCores != 8 || x.MemoryGB != 8 || x.GPU != "Adreno (TM) 750" || x.Arch != "arm" || x.Bitness != "64" ||
+		x.TouchPoints != 5 || x.ColorDepth != 24 || x.Language != "zh-CN" || x.Timezone != "Asia/Shanghai" ||
+		x.Network != "wifi" || x.Battery == nil || *x.Battery != 87 || x.Charging == nil || *x.Charging ||
+		x.DarkMode == nil || !*x.DarkMode || x.Browser != "Chrome" || x.ReportedAt == 0 {
+		t.Fatalf("扩展信息未完整入库: %+v", x)
+	}
+
+	// 第二次从微信打开:拿不到内存/电量,带了越界的核数;旧的内存、电量应保留,越界值丢弃,浏览器更新为微信
+	wechatUA := uaAndroidChrome + " MicroMessenger/8.0.49.2600(0x28003133)"
+	if rec := f.report(d.Token, wechatUA, `{"model":"23127PN0CC","cpuCores":9999,"battery":5}`); rec.Code != http.StatusOK {
+		t.Fatalf("二次上报失败: %d", rec.Code)
+	}
+	x = f.device(t, d.ID).Details
+	if x.CPUCores != 8 || x.MemoryGB != 8 || x.Battery == nil || *x.Battery != 87 || x.InApp != "微信" {
+		t.Fatalf("合并规则不对: %+v", x)
+	}
+
+	// httptest 的来源地址是 192.0.2.1(公网测试段);带上容器地址的转发头后应识别为经本机节点
+	req := httptest.NewRequest(http.MethodPost, MobileSubscriptionPrefix+d.Token+"/report", strings.NewReader(`{}`))
+	req.Header.Set("User-Agent", uaAndroidChrome)
+	req.Header.Set("X-Forwarded-For", "172.18.0.2")
+	rec := httptest.NewRecorder()
+	f.public.ServeHTTP(rec, req)
+	if got := f.device(t, d.ID); got.LastIP != "172.18.0.2" || got.LastIPVia != "local-proxy" {
+		t.Fatalf("来源 IP 分类不对: ip=%q via=%q", got.LastIP, got.LastIPVia)
 	}
 }

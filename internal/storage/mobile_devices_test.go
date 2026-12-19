@@ -51,6 +51,10 @@ func TestMigrateMobileDevicesFromLegacySchema(t *testing.T) {
 	if len(list) != 1 || list[0].PullCount != 5 || list[0].Verified || list[0].Status != MobileStatusActive {
 		t.Fatalf("旧记录应保留且标记为未验证: %+v", list)
 	}
+	// details 列由迁移补上,默认 '{}':老记录读出来是空的扩展信息,而不是解析报错
+	if list[0].Details.Product != "" || list[0].Details.ReportedAt != 0 {
+		t.Fatalf("老记录的扩展信息应为空: %+v", list[0].Details)
+	}
 
 	// 自动发现记录没有凭证,"吊销"即删除
 	if err := repo.RevokeMobileDevice(ctx, "auto-1-android-v2rayng"); err != nil {

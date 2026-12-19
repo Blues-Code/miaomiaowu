@@ -9,8 +9,10 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 
 	"miaomiaowu/internal/auth"
+	"miaomiaowu/internal/devicedb"
 	"miaomiaowu/internal/logger"
 	"miaomiaowu/internal/storage"
 )
@@ -169,10 +171,88 @@ func (h *MobileSubscriptionHandler) serve(w http.ResponseWriter, r *http.Request
 	h.subscription.ServeHTTP(w, inner)
 }
 
+// mobileReportBody 是登记页脚本上报的原始数据,字段与页面 collect() 一一对应。
+// 全部来自浏览器,不可信:字符串截断、数值按合理区间裁剪后才入库(见 toDetails)。
 type mobileReportBody struct {
-	Model           string `json:"model"`
-	PlatformVersion string `json:"platformVersion"`
-	Screen          string `json:"screen"`
+	Model           string   `json:"model"`
+	PlatformVersion string   `json:"platformVersion"`
+	Screen          string   `json:"screen"`
+	Arch            string   `json:"arch"`
+	Bitness         string   `json:"bitness"`
+	CPUCores        int      `json:"cpuCores"`
+	MemoryGB        float64  `json:"memoryGB"`
+	GPU             string   `json:"gpu"`
+	TouchPoints     int      `json:"touchPoints"`
+	ColorDepth      int      `json:"colorDepth"`
+	Language        string   `json:"language"`
+	Timezone        string   `json:"timezone"`
+	DarkMode        *bool    `json:"darkMode"`
+	Network         string   `json:"network"`
+	Battery         *float64 `json:"battery"` // 0~1,与 Battery API 一致
+	Charging        *bool    `json:"charging"`
+}
+
+// clampInt 超出区间视为无效(返回 0,序列化时省略),而不是截到边界,避免把伪造值当真。
+func clampInt(v, lo, hi int) int {
+	if v < lo || v > hi {
+		return 0
+	}
+	return v
+}
+
+// toDetails 把页面上报 + 服务端推断(产品名、浏览器)组装成入库的扩展信息。
+// platform/model/osVersion 已由调用方结合 UA 定好;产品名按平台走不同的推断策略。
+func (b mobileReportBody) toDetails(platform, model, osVersion, ua string) *storage.MobileDeviceDetails {
+	d := &storage.MobileDeviceDetails{
+		Arch:        truncate(b.Arch, 16),
+		Bitness:     truncate(b.Bitness, 4),
+		CPUCores:    clampInt(b.CPUCores, 1, 64),
+		GPU:         truncate(b.GPU, 80),
+		TouchPoints: clampInt(b.TouchPoints, 1, 32),
+		ColorDepth:  clampInt(b.ColorDepth, 1, 64),
+		Language:    truncate(b.Language, 16),
+		Timezone:    truncate(b.Timezone, 48),
+		DarkMode:    b.DarkMode,
+		Network:     truncate(b.Network, 16),
+		Charging:    b.Charging,
+		ReportedAt:  time.Now().Unix(),
+	}
+	if b.MemoryGB > 0 && b.MemoryGB <= 64 {
+		d.MemoryGB = b.MemoryGB
+	}
+	if b.Battery != nil && *b.Battery >= 0 && *b.Battery <= 1 {
+		pct := int(*b.Battery*100 + 0.5)
+		d.Battery = &pct
+	}
+	browser := devicedb.ParseBrowser(ua)
+	d.Browser, d.BrowserVersion, d.InApp = browser.Name, truncate(browser.Version, 24), browser.InApp
+	mobileProductResolvers[platform](d, model, osVersion, b.Screen)
+	return d
+}
+
+// mobileProductResolvers 按平台推断产品名(表驱动,新增平台加一行)。
+// 未知平台不会走到这里(上报入口已拒绝非手机 UA),兜底项仅为防御。
+var mobileProductResolvers = map[string]func(d *storage.MobileDeviceDetails, model, osVersion, screen string){
+	"android": func(d *storage.MobileDeviceDetails, model, _, _ string) {
+		if p, ok := devicedb.LookupAndroid(model); ok {
+			d.Brand, d.Product = p.Brand, p.Display
+		}
+	},
+	"ios": func(d *storage.MobileDeviceDetails, _, osVersion, screen string) {
+		d.Brand = "Apple"
+		d.ProductCandidates = devicedb.GuessIPhone(screen, osVersion)
+		d.Product = devicedb.IPhoneDisplay(d.ProductCandidates)
+	},
+	"": func(*storage.MobileDeviceDetails, string, string, string) {},
+}
+
+// truncate 按字符截断并去掉首尾空白。
+func truncate(s string, max int) string {
+	r := []rune(strings.TrimSpace(s))
+	if len(r) > max {
+		r = r[:max]
+	}
+	return string(r)
 }
 
 // report 接收登记页采集到的机型信息并完成认领。平台以服务端解析 UA 为准,页面只补充机型细节。
@@ -189,14 +269,17 @@ func (h *MobileSubscriptionHandler) report(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	uaModel, uaOS := parseMobileUA(ua)
+	model := firstNonEmpty(body.Model, uaModel)
+	osVersion := firstNonEmpty(body.PlatformVersion, uaOS)
 	sighting := storage.MobileDeviceSighting{
 		Platform:  platform,
-		Model:     firstNonEmpty(body.Model, uaModel),
-		OSVersion: firstNonEmpty(body.PlatformVersion, uaOS),
+		Model:     model,
+		OSVersion: osVersion,
 		Screen:    body.Screen,
 		UserAgent: ua,
 		IP:        GetClientIP(r),
 		FromPage:  true,
+		Details:   body.toDetails(platform, model, osVersion, ua),
 	}
 	device, err := h.repo.RecordMobileSighting(r.Context(), token, sighting)
 	if err != nil {
@@ -210,6 +293,7 @@ func (h *MobileSubscriptionHandler) report(w http.ResponseWriter, r *http.Reques
 			"platform":  device.Platform,
 			"model":     device.Model,
 			"osVersion": device.OSVersion,
+			"product":   device.Details.Product,
 		},
 	})
 }
@@ -359,15 +443,46 @@ h1{font-size:20px;margin:0 0 4px}.muted{color:#94a3b8;font-size:13px}
         function(){ window.prompt("复制订阅链接", text); });
     };
   }
+  // 采集浏览器在不弹任何授权框的前提下能给出的全部设备信号。
+  // 每一项单独 try:某个 API 不存在或抛错只丢这一项,不影响整体上报;
+  // 异步项(UA-CH、电量)加超时,避免个别浏览器挂起导致登记卡住。
+  function safe(fn, fallback){ try { var v = fn(); return v === undefined ? fallback : v; } catch (e) { return fallback; } }
+  function withTimeout(p, ms){
+    return Promise.race([p, new Promise(function(res){ setTimeout(function(){ res(null); }, ms); })]).catch(function(){ return null; });
+  }
+  function gpuName(){
+    var c = document.createElement("canvas");
+    var gl = c.getContext("webgl") || c.getContext("experimental-webgl");
+    if (!gl) return "";
+    var ext = gl.getExtension("WEBGL_debug_renderer_info");
+    return String(gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER) || "");
+  }
   function collect(){
-    var hints = navigator.userAgentData && navigator.userAgentData.getHighEntropyValues
-      ? navigator.userAgentData.getHighEntropyValues(["model", "platformVersion"]).catch(function(){ return {}; })
-      : Promise.resolve({});
-    return hints.then(function(h){
+    var uad = navigator.userAgentData;
+    var hints = uad && uad.getHighEntropyValues
+      ? withTimeout(uad.getHighEntropyValues(["model", "platformVersion", "architecture", "bitness"]), 1500)
+      : Promise.resolve(null);
+    var battery = navigator.getBattery ? withTimeout(navigator.getBattery(), 1000) : Promise.resolve(null);
+    return Promise.all([hints, battery]).then(function(r){
+      var h = r[0] || {}, b = r[1];
+      var conn = navigator.connection || {};
       return {
         model: h.model || "",
         platformVersion: h.platformVersion || "",
-        screen: screen.width + "x" + screen.height + "@" + (window.devicePixelRatio || 1)
+        arch: h.architecture || "",
+        bitness: h.bitness || "",
+        screen: screen.width + "x" + screen.height + "@" + (window.devicePixelRatio || 1),
+        cpuCores: safe(function(){ return navigator.hardwareConcurrency; }, 0) || 0,
+        memoryGB: safe(function(){ return navigator.deviceMemory; }, 0) || 0,
+        gpu: safe(gpuName, ""),
+        touchPoints: safe(function(){ return navigator.maxTouchPoints; }, 0) || 0,
+        colorDepth: safe(function(){ return screen.colorDepth; }, 0) || 0,
+        language: safe(function(){ return navigator.language; }, ""),
+        timezone: safe(function(){ return Intl.DateTimeFormat().resolvedOptions().timeZone; }, ""),
+        darkMode: safe(function(){ return window.matchMedia("(prefers-color-scheme: dark)").matches; }, null),
+        network: conn.type && conn.type !== "unknown" ? conn.type : (conn.effectiveType || ""),
+        battery: b && typeof b.level === "number" ? b.level : null,
+        charging: b && typeof b.charging === "boolean" ? b.charging : null
       };
     });
   }
@@ -379,7 +494,7 @@ h1{font-size:20px;margin:0 0 4px}.muted{color:#94a3b8;font-size:13px}
     if (!r.res.ok) { status.className = "card err"; status.textContent = (r.data && r.data.error) || "登记失败"; return; }
     var d = r.data.device || {};
     status.className = "card ok";
-    status.textContent = "已登记：" + (d.label || "手机") + "，可以导入客户端了";
+    status.textContent = "已登记：" + (d.product || d.label || "手机") + "，可以导入客户端了";
     showApps();
   }).catch(function(){
     status.className = "card err"; status.textContent = "网络异常，请刷新重试";

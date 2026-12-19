@@ -6,11 +6,14 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
+
+	"miaomiaowu/internal/devicedb"
 )
 
 // 手机设备(mobile_devices)存储层。
@@ -55,6 +58,10 @@ var mobileDeviceColumns = []struct{ name, def string }{
 	{"screen", "TEXT NOT NULL DEFAULT ''"},
 	{"expires_at", "INTEGER NOT NULL DEFAULT 0"},
 	{"enrolled_at", "INTEGER NOT NULL DEFAULT 0"},
+	// details 存登记页采集的扩展信息(JSON,结构见 MobileDeviceDetails)。
+	// 用一列 JSON 而不是每项一列:这些字段只用于展示、不参与查询,且随浏览器能力增减,
+	// 加字段不必再做表结构迁移。
+	{"details", "TEXT NOT NULL DEFAULT '{}'"},
 }
 
 const (
@@ -102,6 +109,49 @@ type MobileDevice struct {
 	EnrolledAt int64  `json:"enrolledAt"`
 	// Verified=false 表示仅凭 UA 自动发现,UA 可伪造,只能作展示参考。
 	Verified bool `json:"verified"`
+	// Details 登记页采集的扩展信息;从未在浏览器打开过的设备为零值。
+	Details MobileDeviceDetails `json:"details"`
+	// LastIPVia 说明 LastIP 的来源类别(devicedb.IPVia*):local-proxy 表示经本机节点,
+	// 看到的是容器地址而不是手机真实 IP。读取时按 LastIP 现算,不落库。
+	LastIPVia string `json:"lastIpVia,omitempty"`
+}
+
+// MobileDeviceDetails 是浏览器登记页能拿到的全部扩展信息(无需任何授权弹窗)。
+// 所有字段都可能缺失:不同浏览器开放的能力不同(例如 iPhone 不提供内存和电量,
+// 微信内置浏览器不提供 UA-CH),展示层按“有什么显示什么”处理。
+type MobileDeviceDetails struct {
+	// 产品信息:安卓由型号代码查 Google Play 设备清单得到;iPhone 由屏幕和系统版本推断,
+	// ProductCandidates 是同尺寸的候选机型,Product 是给人看的一行摘要。
+	Brand             string   `json:"brand,omitempty"`
+	Product           string   `json:"product,omitempty"`
+	ProductCandidates []string `json:"productCandidates,omitempty"`
+	// 硬件
+	Arch        string  `json:"arch,omitempty"`        // CPU 架构,如 arm
+	Bitness     string  `json:"bitness,omitempty"`     // 64 / 32
+	CPUCores    int     `json:"cpuCores,omitempty"`    // 逻辑核数
+	MemoryGB    float64 `json:"memoryGB,omitempty"`    // 浏览器给的内存档位,上限 8,仅 Chromium 提供
+	GPU         string  `json:"gpu,omitempty"`         // WebGL 渲染器,如 Adreno (TM) 750
+	TouchPoints int     `json:"touchPoints,omitempty"` // 最大触点数
+	ColorDepth  int     `json:"colorDepth,omitempty"`
+	// 系统与环境
+	Language string `json:"language,omitempty"`
+	Timezone string `json:"timezone,omitempty"`
+	DarkMode *bool  `json:"darkMode,omitempty"`
+	// 浏览器(服务端按 UA 识别)
+	Browser        string `json:"browser,omitempty"`
+	BrowserVersion string `json:"browserVersion,omitempty"`
+	InApp          string `json:"inApp,omitempty"` // 在哪个 App 的内置浏览器里打开,如“微信”
+	// 状态(上报那一刻的快照,仅安卓 Chromium 提供)
+	Network  string `json:"network,omitempty"`  // wifi / cellular / 4g 等
+	Battery  *int   `json:"battery,omitempty"`  // 电量百分比
+	Charging *bool  `json:"charging,omitempty"` // 是否在充电
+	// ReportedAt 最近一次登记页上报时间(unix 秒)
+	ReportedAt int64 `json:"reportedAt,omitempty"`
+}
+
+// displayModel 是命名和展示时用的机型:有翻译出的产品名就用产品名,否则用原始型号代码。
+func (d MobileDevice) displayModel() string {
+	return firstNonEmpty(d.Details.Product, d.Model)
 }
 
 // MobileDeviceCreate 是创建设备的入参;Pair=true 走扫码配对(待认领、限时),否则为手动登记。
@@ -127,10 +177,14 @@ type MobileDeviceSighting struct {
 	// FromPage=true 表示来自浏览器登记页(带机型信息,且要做平台一致性校验);
 	// false 表示 VPN 客户端拉订阅,只刷新活跃信息、不因平台不同而拒绝拉取。
 	FromPage bool
+	// Details 登记页上报的扩展信息;为 nil 表示本次没有(客户端拉取)。
+	// 与已有信息合并:本次有值的字段覆盖旧值,本次缺失的字段保留旧值
+	// (例如先用 Chrome 上报过内存,后来用微信打开时拿不到内存,不应把它清空)。
+	Details *MobileDeviceDetails
 }
 
 const mobileDeviceSelect = `SELECT id, fid, owner, label, platform, client_hint, client, user_agent, last_ip,
-	created_at, last_seen, pull_count, revoked, token, status, model, os_version, screen, expires_at, enrolled_at
+	created_at, last_seen, pull_count, revoked, token, status, model, os_version, screen, expires_at, enrolled_at, details
 	FROM mobile_devices`
 
 func (r *TrafficRepository) migrateMobileDevices() error {
@@ -183,12 +237,45 @@ func (r *TrafficRepository) tableColumns(table string) (map[string]bool, error) 
 func scanMobileDevice(s rowScanner) (MobileDevice, error) {
 	var d MobileDevice
 	var revoked int
+	var details string
 	err := s.Scan(&d.ID, &d.FID, &d.Owner, &d.Label, &d.Platform, &d.ClientHint, &d.Client, &d.UserAgent, &d.LastIP,
 		&d.CreatedAt, &d.LastSeen, &d.PullCount, &revoked, &d.Token, &d.Status, &d.Model, &d.OSVersion, &d.Screen,
-		&d.ExpiresAt, &d.EnrolledAt)
+		&d.ExpiresAt, &d.EnrolledAt, &details)
 	d.Revoked = revoked != 0
 	d.Verified = !strings.HasPrefix(d.ID, mobileAutoIDPrefix)
+	// 扩展信息只用于展示,坏数据不应让整台设备读不出来,解析失败按空处理。
+	_ = json.Unmarshal([]byte(details), &d.Details)
+	d.LastIPVia = devicedb.ClassifyIP(d.LastIP)
 	return d, err
+}
+
+// mergeMobileDetails 把本次上报叠加到已有信息上:本次非空的字段覆盖,缺失的保留。
+// 借 JSON 的 omitempty 做“非空字段”判断,新增字段无需改这里。
+func mergeMobileDetails(old MobileDeviceDetails, next *MobileDeviceDetails) (MobileDeviceDetails, error) {
+	if next == nil {
+		return old, nil
+	}
+	merged := map[string]json.RawMessage{}
+	for _, v := range []any{old, *next} {
+		b, err := json.Marshal(v)
+		if err != nil {
+			return old, err
+		}
+		layer := map[string]json.RawMessage{}
+		if err := json.Unmarshal(b, &layer); err != nil {
+			return old, err
+		}
+		for k, raw := range layer {
+			merged[k] = raw
+		}
+	}
+	b, err := json.Marshal(merged)
+	if err != nil {
+		return old, err
+	}
+	var out MobileDeviceDetails
+	err = json.Unmarshal(b, &out)
+	return out, err
 }
 
 func randomToken(n int) (string, error) {
@@ -406,12 +493,21 @@ func (r *TrafficRepository) RecordMobileSighting(ctx context.Context, token stri
 	now := time.Now().Unix()
 	model := truncateRunes(s.Model, 64)
 	osVersion := truncateRunes(s.OSVersion, 32)
+	details, err := mergeMobileDetails(d.Details, s.Details)
+	if err != nil {
+		return d, fmt.Errorf("merge mobile details: %w", err)
+	}
+	detailsJSON, err := json.Marshal(details)
+	if err != nil {
+		return d, fmt.Errorf("encode mobile details: %w", err)
+	}
 	// 名称仍是自动生成的(没人手动改过)时,随信息变完整一起升级:
-	// 例如客户端先拉取得到 "Android · v2rayng",随后登记页报上机型,应变成 "Android · Redmi K70"。
+	// 例如客户端先拉取得到 "Android · v2rayng",随后登记页报上机型,应变成 "Android · Xiaomi 14"。
+	// 判断“是否自动生成”要用旧信息重算一次默认名,所以新旧两侧都按同一规则取展示机型。
 	client := truncateRunes(s.Client, 32)
 	label := d.Label
-	if label == "" || label == defaultMobileLabel(d.Platform, d.Model, d.OSVersion, d.Client) {
-		label = defaultMobileLabel(firstNonEmpty(d.Platform, platform), firstNonEmpty(model, d.Model),
+	if label == "" || label == defaultMobileLabel(d.Platform, d.displayModel(), d.OSVersion, d.Client) {
+		label = defaultMobileLabel(firstNonEmpty(d.Platform, platform), firstNonEmpty(details.Product, model, d.Model),
 			firstNonEmpty(osVersion, d.OSVersion), firstNonEmpty(client, d.Client))
 	}
 	res, err := r.db.ExecContext(ctx, `UPDATE mobile_devices SET
@@ -423,6 +519,7 @@ func (r *TrafficRepository) RecordMobileSighting(ctx context.Context, token stri
 			os_version = CASE WHEN ? != '' THEN ? ELSE os_version END,
 			screen = CASE WHEN ? != '' THEN ? ELSE screen END,
 			client = CASE WHEN ? != '' THEN ? ELSE client END,
+			details = ?,
 			user_agent = ?, last_ip = ?, last_seen = ?,
 			pull_count = pull_count + ?
 		WHERE id = ? AND revoked = 0 AND (status = ? OR platform = '' OR platform = ? OR ? = 0)`,
@@ -430,6 +527,7 @@ func (r *TrafficRepository) RecordMobileSighting(ctx context.Context, token stri
 		model, model, osVersion, osVersion,
 		truncateRunes(s.Screen, 32), truncateRunes(s.Screen, 32),
 		client, client,
+		string(detailsJSON),
 		truncateRunes(s.UserAgent, mobileUAMaxLen), strings.TrimSpace(s.IP), now,
 		boolToInt(!s.FromPage),
 		d.ID, MobileStatusPending, platform, boolToInt(s.FromPage))
@@ -443,11 +541,16 @@ func (r *TrafficRepository) RecordMobileSighting(ctx context.Context, token stri
 	return r.GetMobileDevice(ctx, d.ID)
 }
 
-// defaultMobileLabel 在没有人工命名时按采集到的信息拼一个可读名称,例如 "Android · 23127PN0CC"。
+// defaultMobileLabel 在没有人工命名时按采集到的信息拼一个可读名称,例如 "Android · Xiaomi 14"。
+// model 传展示用机型(有产品名用产品名);它本身已以平台前缀开头时(iPhone 候选
+// "iPhone 15 / 15 Pro")直接用,避免出现 "iPhone · iPhone 15"。
 func defaultMobileLabel(platform, model, osVersion, client string) string {
 	prefix := map[string]string{"android": "Android", "ios": "iPhone"}[platform]
 	if prefix == "" {
 		prefix = "手机"
+	}
+	if strings.HasPrefix(model, prefix+" ") {
+		return model
 	}
 	for _, detail := range []string{model, osVersionLabel(platform, osVersion), client} {
 		if detail != "" {
