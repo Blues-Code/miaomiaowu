@@ -2906,18 +2906,26 @@ function alerts(live: Live, rows: Row[], user: string) {
       const isOnline = d.received > 0 && live.time - d.received <= 130;
       if (isOnline && d.ip && d.ip !== target)
         a.add(who + " · 出口不匹配 " + d.ip);
-      const tripped = Object.entries(d.scores ?? {})
+      const scoreEntries = Object.entries(d.scores ?? {});
+      const totalScored = scoreEntries.length;
+      const tripped = scoreEntries
         .filter(([, x]) => x.until)
         .map(([n]) => prettyNode(n));
-      if (tripped.length) {
+      const activeBroken = Boolean(d.node && d.scores?.[d.node]?.until);
+      const widespreadBroken =
+        tripped.length >= Math.max(5, Math.ceil(totalScored * 0.3)) ||
+        (totalScored > 0 && totalScored - tripped.length <= 3);
+      if (isOnline && tripped.length && (activeBroken || widespreadBroken)) {
         const listText =
           tripped.length <= 2
             ? tripped.join("、")
             : `${tripped.slice(0, 2).join("、")} 等 ${tripped.length} 条`;
-        const activeText = d.node
-          ? `（当前仍由 ${prettyNode(d.node)} 正常执飞）`
-          : "";
-        a.add(`${who} · 备用线路 ${listText} 熔断观察中${activeText}`);
+        const activeText = activeBroken
+          ? `（当前主用线路 ${prettyNode(d.node!)} 异常）`
+          : d.node
+            ? `（当前由 ${prettyNode(d.node)} 执飞，可用备份仅剩 ${Math.max(0, totalScored - tripped.length)} 条）`
+            : "";
+        a.add(`${who} · 线路大面积熔断 ${listText}${activeText}`);
       }
     }
   }
