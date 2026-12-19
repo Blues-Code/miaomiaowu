@@ -1,4 +1,5 @@
 import { DeviceSummary } from "./route-summary";
+import type { ComputerInventory } from "./computer-hardware";
 import s from "./route-view.module.css";
 import { useState, useEffect, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -50,6 +51,8 @@ export type Device = {
     region?: string;
     isp?: string;
     seen?: number;
+    /** 电脑硬件清单(Agent v0.4.1+),见 computer-hardware.tsx */
+    hw?: ComputerInventory;
   };
   displayName?: string;
   received: number;
@@ -87,6 +90,10 @@ const actions = {
   all: "全量测速",
   select: "手动切换",
   auto: "恢复自动择优",
+  connections: "实时流量采集",
+  fullPath: "全链路探测",
+  upgrade: "Agent 升级",
+  preferences: "策略更新",
 };
 export function RouteControls({ d }: { d: Device }) {
   const [open, setOpen] = useState(false);
@@ -130,7 +137,7 @@ export function RouteControls({ d }: { d: Device }) {
   const stale = Date.now() / 1000 - d.received > 130;
   const busy = posting || d.state === "queued" || d.state === "working";
   const blocked = busy || stale;
-  const label = actions[d.action as keyof typeof actions];
+  const label = actions[d.action as keyof typeof actions] ?? "操作";
   const scored = d.strategy === "scored";
   const highLatency = (d.warm ?? 0) > 500 || (d.cold ?? 0) > 1500;
 
@@ -195,7 +202,9 @@ export function RouteControls({ d }: { d: Device }) {
           <CheckCircle2 size={12} />
           {d.action === "measure"
             ? `${clockTime(d.received)} 实测 · 首次 ${latency(d.cold)} · 复用 ${latency(d.warm)}`
-            : `${clockTime(d.received)} · ${label}已完成`}
+            : d.action === "connections"
+              ? `${clockTime(d.received)} · 实时流量已刷新`
+              : `${clockTime(d.received)} · ${label}已完成`}
         </span>
       ) : null}
       {d.state === "done" && d.action === "measure" && highLatency && !busy && (

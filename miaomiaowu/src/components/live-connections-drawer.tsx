@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
+import { SR_TARGET_IP } from "@/lib/smartrealm-config";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -75,6 +76,16 @@ function classifyOutbound(chains: string[]): "direct" | "reject" | "proxy" {
   return "proxy";
 }
 
+function isInternalTunnel(c: LiveConnItem): boolean {
+  const firstChain = (c.chains?.[0] ?? "").trim();
+  const isHopChain =
+    firstChain.startsWith("Hop ·") || firstChain.startsWith("Hop ");
+  const isExitHost =
+    Boolean(SR_TARGET_IP) &&
+    (c.host === SR_TARGET_IP || c.dstIp === SR_TARGET_IP);
+  return (!c.rule && (isHopChain || isExitHost)) || (isHopChain && isExitHost);
+}
+
 interface RoutingPolicyResp {
   personal?: {
     revision: number;
@@ -104,11 +115,22 @@ export function LiveConnectionsDrawer({
   const [filter, setFilter] = useState<"all" | "proxy" | "direct" | "reject">(
     "all",
   );
+  const [showInternal, setShowInternal] = useState(false);
   const [query, setQuery] = useState("");
   const [addingKey, setAddingKey] = useState<string | null>(null);
+  const reqSeqRef = useRef(0);
+
+  // Immediately clear stale snapshot/sourceMode whenever target device changes
+  useEffect(() => {
+    reqSeqRef.current += 1;
+    setSnap(null);
+    setSourceMode(null);
+    setErrMsg(null);
+  }, [deviceId]);
 
   const fetchSnapshot = useCallback(
     async (silent = false) => {
+      const seq = ++reqSeqRef.current;
       if (!silent) setLoading(true);
       setErrMsg(null);
       try {
@@ -125,10 +147,11 @@ export function LiveConnectionsDrawer({
                 deviceId?: string;
                 canInspect?: boolean;
               };
+              const localId = (vData.deviceId ?? "").trim();
               if (
                 vData.canInspect &&
-                vData.deviceId &&
-                deviceId.startsWith(vData.deviceId)
+                localId.length >= 6 &&
+                (deviceId === localId || deviceId.startsWith(localId))
               ) {
                 tryLocal = true;
               }
@@ -138,12 +161,15 @@ export function LiveConnectionsDrawer({
           }
         }
 
+        if (seq !== reqSeqRef.current) return;
+
         if (tryLocal) {
           try {
             const res = await fetch("http://127.0.0.1:28931/connections", {
               mode: "cors",
               signal: AbortSignal.timeout(2500),
             });
+            if (seq !== reqSeqRef.current) return;
             if (res.ok) {
               const data = (await res.json()) as LiveConnSnapshot;
               setSnap(data);
@@ -151,6 +177,7 @@ export function LiveConnectionsDrawer({
               return;
             }
           } catch {
+            if (seq !== reqSeqRef.current) return;
             if (!deviceId) {
               setErrMsg(
                 "未探测到本机 Agent v0.4.0+（127.0.0.1:28931）。请确认本机 Agent 与 v2rayN 正在运行。",
@@ -169,12 +196,14 @@ export function LiveConnectionsDrawer({
               device: deviceId,
             },
           );
+          if (seq !== reqSeqRef.current) return;
           setSnap(res.data);
           setSourceMode("remote");
         } else {
           setErrMsg("未探测到本机 Agent，请先在「监控中心」接入或升级至 v0.4.0+。");
         }
       } catch (e: any) {
+        if (seq !== reqSeqRef.current) return;
         const st = e?.response?.status;
         if (st === 504) {
           setErrMsg(
@@ -186,7 +215,7 @@ export function LiveConnectionsDrawer({
           setErrMsg(e?.response?.data?.detail || "拉取实时连接失败，请稍后重试。");
         }
       } finally {
-        if (!silent) setLoading(false);
+        if (seq === reqSeqRef.current && !silent) setLoading(false);
       }
     },
     [deviceId],
@@ -208,8 +237,11 @@ export function LiveConnectionsDrawer({
 
   const rows = useMemo(() => {
     const list = snap?.connections ?? [];
+    const visible = showInternal
+      ? list
+      : list.filter((c) => !isInternalTunnel(c));
     const q = query.trim().toLowerCase();
-    return list.filter((c) => {
+    return visible.filter((c) => {
       if (filter !== "all" && classifyOutbound(c.chains) !== filter) {
         return false;
       }
@@ -222,21 +254,27 @@ export function LiveConnectionsDrawer({
         c.chains.join(" ").toLowerCase().includes(q)
       );
     });
-  }, [snap, filter, query]);
+  }, [snap, showInternal, filter, query]);
 
   const counts = useMemo(() => {
     const list = snap?.connections ?? [];
     let proxy = 0;
     let direct = 0;
     let reject = 0;
+    let internal = 0;
     for (const c of list) {
+      if (isInternalTunnel(c)) {
+        internal++;
+        if (!showInternal) continue;
+      }
       const k = classifyOutbound(c.chains);
       if (k === "direct") direct++;
       else if (k === "reject") reject++;
       else proxy++;
     }
-    return { all: list.length, proxy, direct, reject };
-  }, [snap]);
+    const total = showInternal ? list.length : list.length - internal;
+    return { all: total, proxy, direct, reject, internal };
+  }, [snap, showInternal]);
 
   const quickAddRule = async (
     host: string,
@@ -339,6 +377,20 @@ export function LiveConnectionsDrawer({
                 {label}
               </button>
             ))}
+            {counts.internal > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowInternal((v) => !v)}
+                title="两跳代理连接固定出口节点的外层载体隧道，默认隐藏"
+                className={`h-7 cursor-pointer rounded-md px-2 text-[11px] font-medium transition-colors ${
+                  showInternal
+                    ? "bg-muted text-foreground border border-border"
+                    : "bg-transparent text-muted-foreground/80 hover:text-foreground border border-dashed border-border/70"
+                }`}
+              >
+                {showInternal ? "隐藏" : "显示"}内部隧道 {counts.internal}
+              </button>
+            )}
           </div>
 
           <div className="flex items-center gap-2">
@@ -395,6 +447,10 @@ export function LiveConnectionsDrawer({
           ) : (
             <div className="space-y-1.5">
               {rows.map((c) => {
+                const internal = isInternalTunnel(c);
+                const protectedExit =
+                  internal ||
+                  (Boolean(SR_TARGET_IP) && c.host === SR_TARGET_IP);
                 const outKind = classifyOutbound(c.chains);
                 const outLabel =
                   outKind === "direct"
@@ -405,7 +461,11 @@ export function LiveConnectionsDrawer({
                 return (
                   <div
                     key={c.id}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-card/60 px-3 py-2 text-xs transition-colors hover:border-primary/35"
+                    className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs transition-colors ${
+                      internal
+                        ? "border-dashed border-border/60 bg-muted/25 opacity-80"
+                        : "border-border/70 bg-card/60 hover:border-primary/35"
+                    }`}
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
@@ -454,8 +514,12 @@ export function LiveConnectionsDrawer({
                       </div>
                     </div>
 
-                    {/* 1-click quick rule buttons */}
-                    {c.host && (
+                    {/* 1-click quick rule buttons (never allow overriding internal 2-hop exit tunnel) */}
+                    {protectedExit ? (
+                      <span className="shrink-0 rounded-md bg-muted/70 px-2 py-1 text-[10.5px] font-medium text-muted-foreground">
+                        两跳外层隧道
+                      </span>
+                    ) : c.host ? (
                       <div className="flex shrink-0 items-center gap-1">
                         {outKind !== "direct" && (
                           <button
@@ -496,7 +560,7 @@ export function LiveConnectionsDrawer({
                           </button>
                         )}
                       </div>
-                    )}
+                    ) : null}
                   </div>
                 );
               })}
@@ -508,8 +572,12 @@ export function LiveConnectionsDrawer({
         {snap && (
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 bg-muted/20 px-6 py-2.5 text-[11px] text-muted-foreground">
             <span>
-              当前活跃连接 <strong>{snap.count}</strong> 条（按流量排序展示前{" "}
-              {snap.connections.length} 条）
+              当前活跃连接 <strong>{snap.count}</strong> 条（业务连接{" "}
+              {counts.all} 条
+              {counts.internal > 0 && !showInternal
+                ? ` · 已隐藏 ${counts.internal} 条内部隧道`
+                : ""}
+              ）
             </span>
             <span className="font-mono">
               累计 ↑ {fmtBytes(snap.uploadTotal)} · ↓{" "}
