@@ -20,8 +20,11 @@ import {
   Laptop,
   Smartphone,
   Plus,
-  LayoutList,
+  LayoutGrid,
   Layers,
+  Activity,
+  ScanLine,
+  SlidersHorizontal,
 } from "lucide-react";
 import {
   AddPhoneDialog,
@@ -62,6 +65,16 @@ function prettyNode(name: string) {
     .replace(/\s*→\s*SmartRealm$/i, "")
     .trim()
     .replace(/^(WgetCloud|JMS)-/, "$1 · ");
+}
+function fmtShortHm(ts?: number) {
+  if (!ts) return "";
+  const d = new Date(ts * 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+function memberInitial(name: string) {
+  const clean = name.trim();
+  return clean ? clean.slice(0, 1).toUpperCase() : "?";
 }
 
 export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
@@ -268,16 +281,34 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
     arr.push(m);
     mobilesByFid.set(m.fid, arr);
   }
-  const allDesktops = rows.flatMap((r) =>
-    (live?.clients[r.id]?.devices ?? []).map((d) => ({
-      subId: r.id,
-      subName: r.name,
-      subColor: r.color,
-      device: d,
-    })),
-  );
+  const allDesktops = rows
+    .flatMap((r) =>
+      (live?.clients[r.id]?.devices ?? []).map((d) => ({
+        subId: r.id,
+        subName: r.name,
+        subColor: r.color,
+        device: d,
+      })),
+    )
+    .sort((a, b) => {
+      const aFresh = live ? live.time - a.device.received <= 150 : false;
+      const bFresh = live ? live.time - b.device.received <= 150 : false;
+      if (aFresh !== bFresh) return aFresh ? -1 : 1;
+      return (b.device.received || 0) - (a.device.received || 0);
+    });
   const totalDesktopCount = allDesktops.length;
   const totalMobileCount = mobileList.length;
+  const activeMemberCount = live
+    ? rows.filter((r) => {
+        const c = live.clients[r.id];
+        const hasVpnPhone = (mobilesByFid.get(r.id) ?? []).some(
+          (m) => m.vpnOnline,
+        );
+        return (
+          hasVpnPhone || Boolean(c && c.last > 0 && live.time - c.last <= 60)
+        );
+      }).length
+    : 0;
   const subNameByFid = (fid: number) =>
     files.find((f) => f.id === fid)?.name ?? `订阅 #${fid}`;
   const openAddPhone = (fid?: number) => {
@@ -450,48 +481,46 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
         {profile.data?.is_admin && live && <FleetSummary live={live} />}
         <section className={s.list}>
           <div className={s.listHead}>
-            <div className={s.listTitle}>
-              <h2>{single ? "我的订阅与终端" : "订阅明细与终端"}</h2>
-              {!single && (
-                <span className={s.countPill}>{rows.length} 个订阅</span>
-              )}
-              <span className={s.fleetCountBadge} title="电脑探针终端与独立手机凭证总览">
+            <div className={s.listTitleBlock}>
+              <div className={s.listTitle}>
+                <h2>{single ? "我的订阅与终端" : "订阅与终端矩阵"}</h2>
+                {live && (
+                  <span
+                    className={s.activePill}
+                    data-idle={activeMemberCount === 0 ? "true" : undefined}
+                  >
+                    <i />
+                    {single
+                      ? activeMemberCount > 0
+                        ? "实时活跃"
+                        : "当前空闲"
+                      : `${activeMemberCount} 活跃`}
+                  </span>
+                )}
+                {!single && active && listView === "subs" && (
+                  <button
+                    type="button"
+                    className={s.filterPill}
+                    onClick={() => select(null)}
+                  >
+                    聚焦：{active.name}
+                    <X size={12} />
+                  </button>
+                )}
+              </div>
+              <p className={s.listSubline}>
+                {!single && <span>{rows.length} 位成员</span>}
+                {!single && <span className={s.subDot}>·</span>}
                 <span>
-                  <Laptop size={12} />
-                  <strong>{totalDesktopCount}</strong> 电脑
+                  <Laptop size={11.5} /> {totalDesktopCount} 电脑
                 </span>
-                <span>·</span>
+                <span className={s.subDot}>·</span>
                 <span>
-                  <Smartphone size={12} />
-                  <strong>{totalMobileCount}</strong> 手机
+                  <Smartphone size={11.5} /> {totalMobileCount} 手机
                 </span>
-              </span>
-              {live && (
-                <span className={s.activePill}>
-                  <i />
-                  {single
-                    ? rows.some((r) => {
-                        const c = live.clients[r.id];
-                        return c && c.last > 0 && live.time - c.last <= 60;
-                      })
-                      ? "活跃"
-                      : "空闲"
-                    : rows.filter((r) => {
-                        const c = live.clients[r.id];
-                        return c && c.last > 0 && live.time - c.last <= 60;
-                      }).length + " 活跃"}
-                </span>
-              )}
-              {!single && active && listView === "subs" && (
-                <button
-                  type="button"
-                  className={s.filterPill}
-                  onClick={() => select(null)}
-                >
-                  已筛选：{active.name}
-                  <X size={13} />
-                </button>
-              )}
+                <span className={s.subDot}>·</span>
+                <span>点击成员轨道或任意终端卡片展开调度与管理</span>
+              </p>
             </div>
             <div className={s.listControls}>
               <div className={s.viewLens} role="group" aria-label="视图切换">
@@ -500,8 +529,8 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                   aria-pressed={listView === "subs"}
                   onClick={() => setListView("subs")}
                 >
-                  <LayoutList size={12} />
-                  按订阅明细
+                  <LayoutGrid size={12} />
+                  成员矩阵
                 </button>
                 <button
                   type="button"
@@ -529,9 +558,9 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                       {metrics[k]}
                       {sort.key === k &&
                         (sort.desc ? (
-                          <ArrowDown size={12} />
+                          <ArrowDown size={11.5} />
                         ) : (
-                          <ArrowUp size={12} />
+                          <ArrowUp size={11.5} />
                         ))}
                     </button>
                   ))}
@@ -545,11 +574,59 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                 <Plus size={13} />
                 添加手机
               </button>
-              {listView === "subs" && (
-                <span className={s.unitTag}>单位 GiB</span>
-              )}
             </div>
           </div>
+
+          {/* Interactive Global Traffic Spectrum Ribbon */}
+          {listView === "subs" && !single && sum.total > 0 && (
+            <div className={s.spectrumWrap}>
+              <div
+                className={s.spectrumBar}
+                role="group"
+                aria-label="成员流量占比光谱"
+              >
+                {ordered.map((r) => {
+                  const pct = ratio(r.total) * 100;
+                  if (pct <= 0) return null;
+                  const isSel = active?.id === r.id;
+                  const dimmed = Boolean(active && !isSel);
+                  return (
+                    <button
+                      key={r.id}
+                      type="button"
+                      className={s.spectrumSeg}
+                      style={{
+                        width: `${Math.max(pct, 1.8)}%`,
+                        background: r.color,
+                        opacity: dimmed ? 0.28 : 1,
+                      }}
+                      data-active={isSel ? "true" : undefined}
+                      title={`${r.name} · ${fmt(r.total)} GiB (${percent(ratio(r.total))})`}
+                      onClick={() => toggle(r.id)}
+                    />
+                  );
+                })}
+              </div>
+              <div className={s.spectrumLegend}>
+                {ordered.map((r) => {
+                  const isSel = active?.id === r.id;
+                  return (
+                    <button
+                      key={r.id}
+                      type="button"
+                      className={s.spectrumChip}
+                      data-active={isSel ? "true" : undefined}
+                      onClick={() => toggle(r.id)}
+                    >
+                      <i style={{ background: r.color }} />
+                      <span>{r.name}</span>
+                      <b>{percent(ratio(r.total))}</b>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {listView === "terminals" ? (
             <div className={s.allTerminalsWrap}>
@@ -709,94 +786,83 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
               )}
             </div>
           ) : (
-            <>
-              <div className={s.head}>
-                <span>客户端与速率</span>
-                <span>终端（电脑 / 手机）与出口</span>
-                <span>用量占比</span>
-                <span className={s.numHead}>上传</span>
-                <span className={s.numHead}>下载</span>
-                <span className={s.numHead}>累计</span>
-                <span />
-              </div>
-              <div className={s.rowsWrap}>
-                {ordered.map((r) => {
-                  const client = live?.clients[r.id];
-                  const isUp = !!(
-                    client &&
-                    live &&
-                    client.last > 0 &&
-                    live.time - client.last <= 60
-                  );
-                  const devices = client?.devices ?? [];
-                  const rowMobiles = mobilesByFid.get(r.id) ?? [];
-                  const rowHasMissingModel = rowMobiles.some(needsModelReport);
-                  const primaryDevice = devices[0];
-                  const hasAdminDetails =
-                    devices.length > 0 ||
-                    rowMobiles.length > 0 ||
-                    Boolean(client?.receipts?.length);
-                  const isExpanded = expandedRow === r.id;
-                  const exitOk = primaryDevice
-                    ? primaryDevice.ip === (client?.landing ?? SR_TARGET_IP)
-                    : true;
-                  const devFresh =
-                    primaryDevice && live
-                      ? live.time - primaryDevice.received <= 150
-                      : false;
-                  const devScore = primaryDevice?.scores?.[primaryDevice.node]
-                    ?.combined;
-                  const devLatency =
-                    primaryDevice?.warm || primaryDevice?.delay || 0;
-                  return (
+            <div className={s.lanesGrid}>
+              {ordered.map((r) => {
+                const client = live?.clients[r.id];
+                const rawDevices = client?.devices ?? [];
+                // Online desktops first, then most recently seen — never bury an online Mac under a sleeping one!
+                const devices = [...rawDevices].sort((a, b) => {
+                  const aFresh = live ? live.time - a.received <= 150 : false;
+                  const bFresh = live ? live.time - b.received <= 150 : false;
+                  if (aFresh !== bFresh) return aFresh ? -1 : 1;
+                  return (b.received || 0) - (a.received || 0);
+                });
+                const rowMobiles = mobilesByFid.get(r.id) ?? [];
+                const hasLivePhone = rowMobiles.some((m) => m.vpnOnline);
+                const isUp = Boolean(
+                  hasLivePhone ||
+                    (client &&
+                      live &&
+                      client.last > 0 &&
+                      live.time - client.last <= 60),
+                );
+                const hasRate = Boolean(
+                  client?.rate && (client.rate[0] > 0 || client.rate[1] > 0),
+                );
+                const isExpanded = expandedRow === r.id;
+                const isSelected = !single && active?.id === r.id;
+                const isDimmed = Boolean(!single && active && !isSelected);
+                const totalTerms = devices.length + rowMobiles.length;
+                const upRatio =
+                  r.up + r.down > 0 ? (r.up / (r.up + r.down)) * 100 : 0;
+                const sharePct = ratio(r.total);
+                const toggleLane = () => {
+                  const nextOpen = !isExpanded;
+                  setExpandedRow(nextOpen ? r.id : null);
+                  if (!single) {
+                    if (nextOpen && active?.id !== r.id) toggle(r.id);
+                    else if (!nextOpen && active?.id === r.id) toggle(r.id);
+                  }
+                };
+                return (
+                  <article
+                    key={r.id}
+                    className={s.laneCard}
+                    data-live={isUp ? "true" : "false"}
+                    data-selected={isSelected ? "true" : undefined}
+                    data-dimmed={isDimmed ? "true" : undefined}
+                    data-expanded={isExpanded ? "true" : undefined}
+                    style={
+                      {
+                        "--lane-accent": r.color,
+                      } as React.CSSProperties
+                    }
+                  >
+                    {/* Top Band: Identity + Live Telemetry + Traffic Gauge */}
                     <div
-                      key={r.id}
-                      className={s.subItem}
-                      data-selected={
-                        !single && active?.id === r.id ? "true" : undefined
-                      }
-                      data-expanded={isExpanded ? "true" : undefined}
-                    >
-                      <div
-                        role="button"
-                        tabIndex={0}
-                        className={s.row}
-                        aria-expanded={isExpanded}
-                        onClick={() => {
-                          const nextOpen = !isExpanded;
-                          setExpandedRow(nextOpen ? r.id : null);
-                          if (!single) {
-                            if (nextOpen && active?.id !== r.id) toggle(r.id);
-                            else if (!nextOpen && active?.id === r.id)
-                              toggle(r.id);
-                          }
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            const nextOpen = !isExpanded;
-                            setExpandedRow(nextOpen ? r.id : null);
-                            if (!single) {
-                              if (nextOpen && active?.id !== r.id) toggle(r.id);
-                              else if (!nextOpen && active?.id === r.id)
-                                toggle(r.id);
-                            }
-                          }
-                        }}
-                        title={
-                          (isExpanded ? "点击收起 " : "点击展开 ") +
-                          r.name +
-                          " 电脑与手机详情 · 更新于 " +
-                          r.time
+                      role="button"
+                      tabIndex={0}
+                      className={s.laneHeader}
+                      aria-expanded={isExpanded}
+                      onClick={toggleLane}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          toggleLane();
                         }
-                      >
-                        <div className={s.clientCell}>
-                          <div className={s.clientTop}>
-                            <i
-                              className={s.colorDot}
-                              style={{ background: r.color }}
-                            />
-                            <strong>{r.name}</strong>
+                      }}
+                    >
+                      <div className={s.laneIdentity}>
+                        <div className={s.laneAvatar}>
+                          <span>{memberInitial(r.name)}</span>
+                          <i
+                            className={s.laneAvatarDot}
+                            data-live={isUp ? "true" : "false"}
+                          />
+                        </div>
+                        <div className={s.laneIdBody}>
+                          <div className={s.laneNameRow}>
+                            <strong className={s.laneName}>{r.name}</strong>
                             {live && (
                               <span
                                 className={s.statusTag}
@@ -806,224 +872,365 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                                 {isUp ? "活跃" : "空闲"}
                               </span>
                             )}
+                            <span className={s.laneShareTag}>
+                              占 {percent(sharePct)}
+                            </span>
                           </div>
-                          {live && (
-                            <div className={s.rateLine}>
-                              {client?.rate &&
-                              (client.rate[0] > 0 || client.rate[1] > 0) ? (
-                                <>
-                                  <span>↑ {fmtBytes(client.rate[0])}/s</span>
-                                  <span>↓ {fmtBytes(client.rate[1])}/s</span>
-                                </>
-                              ) : (
-                                <span className={s.rateMuted}>
-                                  当前无实时流量
-                                </span>
-                              )}
-                            </div>
-                          )}
-                        </div>
-
-                        <div className={s.routeCell}>
-                          {primaryDevice ? (
-                            <>
-                              <div className={s.routeMain}>
-                                {devScore != null && (
-                                  <span className={s.scoreChip}>
-                                    {devScore.toFixed(1)}
-                                  </span>
-                                )}
-                                {primaryDevice.node ? (
-                                  <span
-                                    className={s.nodeText}
-                                    title={primaryDevice.node}
-                                  >
-                                    {prettyNode(primaryDevice.node)}
-                                  </span>
-                                ) : (
-                                  <span className={s.routeIdle}>
-                                    <Waypoints size={13} />
-                                    <span>自动择快</span>
-                                  </span>
-                                )}
-                                {devFresh && devLatency > 0 && (
-                                  <span className={s.latencyText}>
-                                    {devLatency} ms
-                                  </span>
-                                )}
-                              </div>
-                              <div className={s.routeSub}>
-                                {primaryDevice.ip ? (
-                                  <span
-                                    className={s.exitBadge}
-                                    data-ok={
-                                      exitOk || !devFresh ? "true" : "false"
-                                    }
-                                  >
-                                    {exitOk || !devFresh ? (
-                                      <ShieldCheck size={12} />
-                                    ) : (
-                                      <ShieldAlert size={12} />
-                                    )}
-                                    {primaryDevice.ip}
-                                  </span>
-                                ) : (
-                                  <span className={s.monoDim}>
-                                    落地 {client?.landing ?? SR_TARGET_IP}
-                                  </span>
-                                )}
-                                <span className={s.deviceLabel}>
-                                  <Laptop size={11} className="inline mr-1 opacity-75" />
-                                  {primaryDevice.displayName || "Mac"}
-                                  {!devFresh && " · 休眠"}
-                                  {devices.length > 1 &&
-                                    " +" + (devices.length - 1)}
-                                </span>
-                                {rowMobiles.length > 0 && (
-                                  <span
-                                    className={s.rowPhoneChip}
-                                    data-warn={
-                                      rowHasMissingModel ? "true" : undefined
-                                    }
-                                    title={
-                                      rowHasMissingModel
-                                        ? "有手机未上报机型，展开即可扫码补全"
-                                        : `已绑定 ${rowMobiles.length} 台手机`
-                                    }
-                                  >
-                                    <Smartphone size={10.5} />
-                                    {rowMobiles.length} 手机
-                                  </span>
-                                )}
-                              </div>
-                            </>
-                          ) : (
-                            <div className={s.routeIdle}>
-                              <Waypoints size={13} />
-                              <span>自动择快</span>
-                              <span className={s.routeSep}>·</span>
-                              <span className={s.monoDim}>
-                                落地 {client?.landing ?? SR_TARGET_IP}
+                          <div className={s.laneRateRow}>
+                            {live && hasRate && client?.rate ? (
+                              <span className={s.liveSpeedPill}>
+                                <Activity size={11} />
+                                <span>↑ {fmtBytes(client.rate[0])}/s</span>
+                                <b>↓ {fmtBytes(client.rate[1])}/s</b>
                               </span>
-                              {rowMobiles.length > 0 && (
-                                <span
-                                  className={s.rowPhoneChip}
-                                  data-warn={
-                                    rowHasMissingModel ? "true" : undefined
-                                  }
-                                >
-                                  <Smartphone size={10.5} />
-                                  {rowMobiles.length} 手机
-                                </span>
-                              )}
-                            </div>
-                          )}
-                        </div>
-
-                        <div className={s.share}>
-                          <span>
-                            <i
-                              style={{
-                                width:
-                                  Math.max(
-                                    ratio(r.total) > 0 ? 3 : 0,
-                                    100 * ratio(r.total),
-                                  ) + "%",
-                                background: r.color,
-                              }}
-                            />
-                          </span>
-                          <b>{percent(ratio(r.total))}</b>
-                        </div>
-
-                        <span className={s.numCell}>
-                          <em>上传 </em>
-                          {fmt(r.up)}
-                        </span>
-                        <span className={s.numCell}>
-                          <em>下载 </em>
-                          {fmt(r.down)}
-                        </span>
-                        <b className={s.totalCell}>{fmt(r.total)}</b>
-
-                        <div className={s.actionCell}>
-                          <button
-                            type="button"
-                            className={s.expandBtn}
-                            data-featured={hasAdminDetails ? "true" : undefined}
-                            aria-expanded={isExpanded}
-                            aria-label={
-                              isExpanded
-                                ? "收起 " + r.name + " 详情"
-                                : "展开 " + r.name + " 详情"
-                            }
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setExpandedRow(isExpanded ? null : r.id);
-                            }}
-                          >
-                            {hasAdminDetails && (
-                              <span>{isExpanded ? "收起" : "终端"}</span>
+                            ) : (
+                              <span className={s.rateMuted}>
+                                {hasLivePhone
+                                  ? "手机 VPN 实时连接中"
+                                  : "当前无实时吞吐"}
+                              </span>
                             )}
-                            <ChevronDown size={15} />
-                          </button>
+                          </div>
                         </div>
                       </div>
 
-                      <div
-                        className={s.drawerShell}
-                        data-open={isExpanded ? "true" : "false"}
-                        aria-hidden={!isExpanded}
-                      >
-                        <div className={s.drawerClip}>
-                          <div className={s.drawer}>
-                            {/* Section 1: Desktop Terminals */}
-                            <div className={s.drawerSection}>
-                              <div className={s.drawerSectionHead}>
-                                <span className={s.drawerSectionTitle}>
-                                  <span
-                                    className={s.drawerSectionIcon}
-                                    data-kind="desktop"
-                                  >
-                                    <Laptop size={13} />
+                      <div className={s.laneTraffic}>
+                        <div className={s.laneTotalWrap}>
+                          <b className={s.laneTotalVal}>{fmt(r.total)}</b>
+                          <small className={s.laneTotalUnit}>GiB</small>
+                        </div>
+                        <div className={s.laneSplitTrack} title={`上传 ${fmt(r.up)} GiB · 下载 ${fmt(r.down)} GiB`}>
+                          <i
+                            className={s.laneSplitUp}
+                            style={{ width: `${Math.min(100, Math.max(r.up > 0 ? 4 : 0, upRatio))}%` }}
+                          />
+                          <i className={s.laneSplitDown} />
+                        </div>
+                        <div className={s.laneUpDown}>
+                          <span>
+                            <em>↑</em> {fmt(r.up)}
+                          </span>
+                          <span>
+                            <em>↓</em> {fmt(r.down)}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className={s.laneAction}>
+                        <button
+                          type="button"
+                          className={s.laneToggleBtn}
+                          aria-expanded={isExpanded}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleLane();
+                          }}
+                        >
+                          <SlidersHorizontal size={12} />
+                          <span>
+                            {isExpanded
+                              ? "收起"
+                              : totalTerms > 0
+                                ? `管控 ${totalTerms}`
+                                : "详情"}
+                          </span>
+                          <ChevronDown size={14} className={s.laneChevron} />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Bottom Band: Inline Live Terminal Dock (Every Desktop & Phone visible at a glance!) */}
+                    <div className={s.laneDock}>
+                      {devices.map((d) => {
+                        const fresh = live
+                          ? live.time - d.received <= 150
+                          : false;
+                        const lat = d.warm || d.delay || 0;
+                        const score = d.scores?.[d.node]?.combined;
+                        const exitOk =
+                          !d.ip || d.ip === (client?.landing ?? SR_TARGET_IP);
+                        return (
+                          <button
+                            key={d.device}
+                            type="button"
+                            className={s.dockChip}
+                            data-kind="desktop"
+                            data-fresh={fresh ? "true" : "false"}
+                            onClick={() => {
+                              setExpandedRow(r.id);
+                              if (!single && active?.id !== r.id) toggle(r.id);
+                            }}
+                            title={`点击管理 ${d.displayName || "电脑"} · 出口 ${d.ip || SR_TARGET_IP}`}
+                          >
+                            <div className={s.dockChipTop}>
+                              <span className={s.dockChipTitle}>
+                                <i
+                                  className={s.dockDot}
+                                  data-state={fresh ? "online" : "sleep"}
+                                />
+                                <Laptop size={12} className={s.dockIcon} />
+                                <strong className="truncate">
+                                  {d.displayName || "Mac"}
+                                </strong>
+                              </span>
+                              <span className={s.dockChipRight}>
+                                {fresh && score != null && (
+                                  <span className={s.dockScore}>
+                                    {score.toFixed(1)}
                                   </span>
-                                  电脑终端
-                                  <span className={s.drawerSectionCount}>
-                                    {devices.length} 台
+                                )}
+                                {fresh && lat > 0 ? (
+                                  <span className={s.dockMs}>{lat}ms</span>
+                                ) : (
+                                  <span className={s.dockSleepTag}>
+                                    {fresh ? "在线" : "休眠"}
                                   </span>
+                                )}
+                              </span>
+                            </div>
+                            <div className={s.dockChipSub}>
+                              <span className={s.dockNode}>
+                                {d.node ? prettyNode(d.node) : "自动择快"}
+                              </span>
+                              {d.ip && (
+                                <span
+                                  className={s.dockExit}
+                                  data-ok={exitOk || !fresh ? "true" : "false"}
+                                >
+                                  {exitOk || !fresh ? (
+                                    <ShieldCheck size={11} />
+                                  ) : (
+                                    <ShieldAlert size={11} />
+                                  )}
+                                  {d.ip}
                                 </span>
-                              </div>
-                              {devices.length > 0 ? (
-                                devices.map((d) => (
-                                  <RouteControls key={d.device} d={d} />
-                                ))
-                              ) : (
-                                client &&
-                                live && (
-                                  <Chain
-                                    client={client}
-                                    name={r.name}
-                                    network={live.network}
-                                    time={live.time}
-                                  />
-                                )
                               )}
                             </div>
+                          </button>
+                        );
+                      })}
 
-                            {/* Section 2: Mobile Terminals (Bound to this subscription!) */}
-                            <div className={s.drawerSection}>
-                              <div className={s.drawerSectionHead}>
-                                <span className={s.drawerSectionTitle}>
-                                  <span
-                                    className={s.drawerSectionIcon}
-                                    data-kind="mobile"
+                      {rowMobiles.map((m) => {
+                        const recentPull =
+                          m.lastSeen > 0 && refNowSec - m.lastSeen < 86400;
+                        const missingModel = needsModelReport(m);
+                        const osMeta = [
+                          m.platform === "ios"
+                            ? "iOS"
+                            : m.platform === "android"
+                              ? "Android"
+                              : "",
+                          m.osVersion,
+                        ]
+                          .filter(Boolean)
+                          .join(" ");
+                        const subMeta = [osMeta, m.client]
+                          .filter(Boolean)
+                          .join(" · ");
+                        return (
+                          <div
+                            key={m.id}
+                            role="button"
+                            tabIndex={0}
+                            className={s.dockChip}
+                            data-kind="mobile"
+                            data-fresh={
+                              m.vpnOnline || recentPull ? "true" : "false"
+                            }
+                            onClick={() => {
+                              setExpandedRow(r.id);
+                              setExpandedPhoneId(m.id);
+                              if (!single && active?.id !== r.id) toggle(r.id);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" || e.key === " ") {
+                                e.preventDefault();
+                                setExpandedRow(r.id);
+                                setExpandedPhoneId(m.id);
+                                if (!single && active?.id !== r.id)
+                                  toggle(r.id);
+                              }
+                            }}
+                            title={`点击管理手机 ${m.label}`}
+                          >
+                            <div className={s.dockChipTop}>
+                              <span className={s.dockChipTitle}>
+                                <i
+                                  className={s.dockDot}
+                                  data-state={
+                                    m.vpnOnline
+                                      ? "online"
+                                      : recentPull
+                                        ? "active"
+                                        : m.status === "pending"
+                                          ? "pending"
+                                          : "sleep"
+                                  }
+                                />
+                                <Smartphone size={12} className={s.dockIcon} />
+                                <strong className="truncate">{m.label}</strong>
+                              </span>
+                              <span className={s.dockChipRight}>
+                                {missingModel ? (
+                                  <button
+                                    type="button"
+                                    className={s.dockWarnBtn}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setReportingPhoneId(m.id);
+                                    }}
                                   >
-                                    <Smartphone size={13} />
+                                    <ScanLine size={10} />
+                                    补全机型
+                                  </button>
+                                ) : (
+                                  <span
+                                    className={s.dockPhoneState}
+                                    data-live={m.vpnOnline ? "true" : undefined}
+                                  >
+                                    {m.vpnOnline
+                                      ? "VPN 在线"
+                                      : m.status === "pending"
+                                        ? "待扫码"
+                                        : recentPull
+                                          ? "24h 活跃"
+                                          : "已绑定"}
                                   </span>
-                                  手机终端
-                                  <span className={s.drawerSectionCount}>
-                                    {rowMobiles.length} 台
-                                  </span>
+                                )}
+                              </span>
+                            </div>
+                            <div className={s.dockChipSub}>
+                              <span className={s.dockNode}>
+                                {subMeta || "独立手机凭证"}
+                              </span>
+                              <span className={s.dockTime}>
+                                {m.vpnOnline
+                                  ? "实时连接"
+                                  : m.lastVpnPing
+                                    ? fmtShortHm(m.lastVpnPing)
+                                    : m.lastSeen
+                                      ? fmtShortHm(m.lastSeen)
+                                      : `拉取 ${m.pullCount} 次`}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+
+                      {totalTerms === 0 && (
+                        <div className={s.dockEmptyChip}>
+                          <Waypoints size={12.5} />
+                          <span>自动择快 · 落地 {client?.landing ?? SR_TARGET_IP}</span>
+                          <span className={s.subDot}>·</span>
+                          <span>暂无已接入电脑或手机</span>
+                        </div>
+                      )}
+
+                      <button
+                        type="button"
+                        className={s.dockAddBtn}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openAddPhone(r.id);
+                        }}
+                        title={`为 ${r.name} 生成手机绑定二维码`}
+                      >
+                        <Plus size={12} />
+                        <span>添手机</span>
+                      </button>
+                    </div>
+
+                    {/* Smooth Expandable Detail Drawer */}
+                    <div
+                      className={s.drawerShell}
+                      data-open={isExpanded ? "true" : "false"}
+                      aria-hidden={!isExpanded}
+                    >
+                      <div className={s.drawerClip}>
+                        <div className={s.drawer}>
+                          {/* Section 1: Desktop Terminals */}
+                          <div className={s.drawerSection}>
+                            <div className={s.drawerSectionHead}>
+                              <span className={s.drawerSectionTitle}>
+                                <span
+                                  className={s.drawerSectionIcon}
+                                  data-kind="desktop"
+                                >
+                                  <Laptop size={13} />
+                                </span>
+                                电脑终端
+                                <span className={s.drawerSectionCount}>
+                                  {devices.length} 台
+                                </span>
+                              </span>
+                            </div>
+                            {devices.length > 0 ? (
+                              devices.map((d) => (
+                                <RouteControls key={d.device} d={d} />
+                              ))
+                            ) : (
+                              client &&
+                              live && (
+                                <Chain
+                                  client={client}
+                                  name={r.name}
+                                  network={live.network}
+                                  time={live.time}
+                                />
+                              )
+                            )}
+                          </div>
+
+                          {/* Section 2: Mobile Terminals */}
+                          <div className={s.drawerSection}>
+                            <div className={s.drawerSectionHead}>
+                              <span className={s.drawerSectionTitle}>
+                                <span
+                                  className={s.drawerSectionIcon}
+                                  data-kind="mobile"
+                                >
+                                  <Smartphone size={13} />
+                                </span>
+                                手机终端
+                                <span className={s.drawerSectionCount}>
+                                  {rowMobiles.length} 台
+                                </span>
+                              </span>
+                              <button
+                                type="button"
+                                className={s.drawerMiniAddBtn}
+                                onClick={() => openAddPhone(r.id)}
+                              >
+                                <Plus size={12} />
+                                为 {r.name} 添加手机
+                              </button>
+                            </div>
+                            {rowMobiles.length > 0 ? (
+                              <div className={s.drawerPhoneGrid}>
+                                {rowMobiles.map((m) => (
+                                  <MobileDeviceCard
+                                    key={m.id}
+                                    device={m}
+                                    nowSec={refNowSec}
+                                    subLabel={subNameByFid(m.fid)}
+                                    scope={mobileScope}
+                                    hideSubLabel
+                                    expanded={expandedPhoneId === m.id}
+                                    onToggleExpand={() =>
+                                      setExpandedPhoneId((cur) =>
+                                        cur === m.id ? null : m.id,
+                                      )
+                                    }
+                                    onReportModel={() =>
+                                      setReportingPhoneId(m.id)
+                                    }
+                                  />
+                                ))}
+                              </div>
+                            ) : (
+                              <div className={s.drawerPhoneEmpty}>
+                                <span>
+                                  {r.name} 暂未绑定独立手机凭证，扫码后可单独查看机型与单台吊销。
                                 </span>
                                 <button
                                   type="button"
@@ -1031,60 +1238,23 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                                   onClick={() => openAddPhone(r.id)}
                                 >
                                   <Plus size={12} />
-                                  为 {r.name} 添加手机
+                                  生成扫码二维码
                                 </button>
                               </div>
-                              {rowMobiles.length > 0 ? (
-                                <div className={s.drawerPhoneGrid}>
-                                  {rowMobiles.map((m) => (
-                                    <MobileDeviceCard
-                                      key={m.id}
-                                      device={m}
-                                      nowSec={refNowSec}
-                                      subLabel={subNameByFid(m.fid)}
-                                      scope={mobileScope}
-                                      hideSubLabel
-                                      expanded={expandedPhoneId === m.id}
-                                      onToggleExpand={() =>
-                                        setExpandedPhoneId((cur) =>
-                                          cur === m.id ? null : m.id,
-                                        )
-                                      }
-                                      onReportModel={() =>
-                                        setReportingPhoneId(m.id)
-                                      }
-                                    />
-                                  ))}
-                                </div>
-                              ) : (
-                                <div className={s.drawerPhoneEmpty}>
-                                  <span>
-                                    {r.name} 暂未绑定独立手机凭证，扫码后可单独查看机型与单台吊销。
-                                  </span>
-                                  <button
-                                    type="button"
-                                    className={s.drawerMiniAddBtn}
-                                    onClick={() => openAddPhone(r.id)}
-                                  >
-                                    <Plus size={12} />
-                                    生成扫码二维码
-                                  </button>
-                                </div>
-                              )}
-                            </div>
-
-                            {/* Section 3: Passive Receipts */}
-                            {client?.receipts && (
-                              <ReceiptList receipts={client.receipts} />
                             )}
                           </div>
+
+                          {/* Section 3: Passive Receipts */}
+                          {client?.receipts && (
+                            <ReceiptList receipts={client.receipts} />
+                          )}
                         </div>
                       </div>
                     </div>
-                  );
-                })}
-              </div>
-            </>
+                  </article>
+                );
+              })}
+            </div>
           )}
         </section>
 
