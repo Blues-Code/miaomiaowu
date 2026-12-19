@@ -33,7 +33,7 @@ import (
 )
 
 const (
-	agentVersion           = "0.3.8"
+	agentVersion           = "0.3.9"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -1067,7 +1067,16 @@ func cmdRun(args []string) error {
 	trimLogIfOversized(*cfgPath)
 
 	var proxyActive atomic.Bool
-	closeLocalServer := startLocalVersionServer(ctx, cfg, model, osUser, &proxyActive)
+	var triggerUpgradeMu sync.Mutex
+	var triggerUpgradeFn func(string)
+	closeLocalServer := startLocalVersionServer(ctx, cfg, model, osUser, &proxyActive, func(target string) {
+		triggerUpgradeMu.Lock()
+		fn := triggerUpgradeFn
+		triggerUpgradeMu.Unlock()
+		if fn != nil {
+			go fn(target)
+		}
+	})
 	defer closeLocalServer()
 
 	log.Printf("smartrealm-agent v%s started (device=%s os=%s/%s autoUpgrade=%v) — following v2rayN/Mihomo state",
@@ -1075,15 +1084,17 @@ func cmdRun(args []string) error {
 
 	var upgradeMu sync.Mutex
 	lastUpgradeAttempt := map[string]time.Time{}
-	tryHotUpgrade := func(latestVer string, cancelActive context.CancelFunc) {
+	tryHotUpgrade := func(latestVer string, cancelActive context.CancelFunc, force bool) {
 		latestVer = strings.TrimSpace(latestVer)
-		if cfg.DisableAutoUpgrade || compareSemver(latestVer, "v"+agentVersion) <= 0 {
+		if (!force && cfg.DisableAutoUpgrade) || compareSemver(latestVer, "v"+agentVersion) <= 0 {
 			return
 		}
 		upgradeMu.Lock()
-		if prev, ok := lastUpgradeAttempt[latestVer]; ok && time.Since(prev) < 10*time.Minute {
-			upgradeMu.Unlock()
-			return
+		if !force {
+			if prev, ok := lastUpgradeAttempt[latestVer]; ok && time.Since(prev) < 10*time.Minute {
+				upgradeMu.Unlock()
+				return
+			}
 		}
 		lastUpgradeAttempt[latestVer] = time.Now()
 		upgradeMu.Unlock()
@@ -1100,6 +1111,11 @@ func cmdRun(args []string) error {
 			log.Printf("hot-upgrade to %s skipped/failed (will retry later): %v", latestVer, err)
 		}
 	}
+	triggerUpgradeMu.Lock()
+	triggerUpgradeFn = func(target string) {
+		tryHotUpgrade(target, nil, true)
+	}
+	triggerUpgradeMu.Unlock()
 
 	loggedStandby := false
 	for ctx.Err() == nil {
@@ -1138,6 +1154,11 @@ func cmdRun(args []string) error {
 		log.Printf("v2rayN/Mihomo active at %s — telemetry & remote control resumed", apiBase)
 
 		sessionCtx, cancelSession := context.WithCancel(ctx)
+		triggerUpgradeMu.Lock()
+		triggerUpgradeFn = func(target string) {
+			tryHotUpgrade(target, cancelSession, true)
+		}
+		triggerUpgradeMu.Unlock()
 		var sessionWG sync.WaitGroup
 
 		// 1. Access & version heartbeat (also triggers Ed25519-verified hot-upgrade when newer release exists)
@@ -1183,7 +1204,7 @@ func cmdRun(args []string) error {
 							LatestVersion string `json:"latestVersion"`
 						}
 						if json.Unmarshal(respBody, &ack) == nil && ack.LatestVersion != "" {
-							go tryHotUpgrade(ack.LatestVersion, cancelSession)
+							go tryHotUpgrade(ack.LatestVersion, cancelSession, false)
 						}
 					}
 				}
@@ -1258,7 +1279,14 @@ func cmdRun(args []string) error {
 						if err != nil || sc < 200 || sc >= 300 {
 							return fmt.Errorf("controller returned %d: %v", sc, err)
 						}
-					case "measure", "all":
+					case "upgrade":
+					targetVer := strings.TrimSpace(job.Target)
+					if targetVer == "" {
+						return errors.New("missing target version")
+					}
+					go tryHotUpgrade(targetVer, cancelSession, true)
+					return nil
+				case "measure", "all":
 					default:
 						return errors.New("unsupported action")
 					}
@@ -1328,25 +1356,33 @@ func cmdRun(args []string) error {
 }
 
 // startLocalVersionServer binds ONLY on 127.0.0.1:28931 and serves a tiny read-only
-// GET /version JSON payload so the SmartRealm web panel can verify the exact version
-// running on the user's current local computer. If the port is busy, it silently skips.
-func startLocalVersionServer(ctx context.Context, cfg *AgentConfig, model, osUser string, proxyActive *atomic.Bool) func() {
+// GET /version JSON payload + CORS-protected POST /upgrade trigger so the SmartRealm
+// web panel can detect and trigger an Ed25519-verified in-place hot-update right from the page.
+func startLocalVersionServer(ctx context.Context, cfg *AgentConfig, model, osUser string, proxyActive *atomic.Bool, onUpgrade func(string)) func() {
 	allowedOrigin := strings.TrimRight(strings.TrimSpace(cfg.Server), "/")
+	isAllowedOrigin := func(origin string) bool {
+		return origin != "" && (origin == allowedOrigin || strings.HasPrefix(origin, "http://localhost") || strings.HasPrefix(origin, "http://127.0.0.1"))
+	}
 	ln, err := net.Listen("tcp", localStatusListenAddr)
 	if err != nil {
 		return func() {}
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/version", func(w http.ResponseWriter, r *http.Request) {
+	setCORS := func(w http.ResponseWriter, r *http.Request) bool {
 		origin := r.Header.Get("Origin")
-		if origin != "" && (origin == allowedOrigin || strings.HasPrefix(origin, "http://localhost") || strings.HasPrefix(origin, "http://127.0.0.1")) {
+		ok := isAllowedOrigin(origin)
+		if ok {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Vary", "Origin")
 		}
-		w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
 		w.Header().Set("Access-Control-Allow-Private-Network", "true")
 		w.Header().Set("Cache-Control", "no-store")
+		return ok
+	}
+	mux.HandleFunc("/version", func(w http.ResponseWriter, r *http.Request) {
+		setCORS(w, r)
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -1370,7 +1406,40 @@ func startLocalVersionServer(ctx context.Context, cfg *AgentConfig, model, osUse
 			"arch":        runtime.GOARCH,
 			"proxyActive": proxyActive != nil && proxyActive.Load(),
 			"autoUpgrade": !cfg.DisableAutoUpgrade,
+			"canTrigger":  true,
 		})
+	})
+	mux.HandleFunc("/upgrade", func(w http.ResponseWriter, r *http.Request) {
+		originOK := setCORS(w, r)
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if !originOK {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		var req struct {
+			Target string `json:"target"`
+		}
+		_ = json.NewDecoder(io.LimitReader(r.Body, 1024)).Decode(&req)
+		target := strings.TrimSpace(req.Target)
+		if compareSemver(target, "v"+agentVersion) <= 0 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "up-to-date", "version": "v" + agentVersion})
+			return
+		}
+		if onUpgrade != nil {
+			onUpgrade(target)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusAccepted)
+		_ = json.NewEncoder(w).Encode(map[string]any{"status": "upgrading", "target": target})
 	})
 	srv := &http.Server{
 		Handler:           mux,

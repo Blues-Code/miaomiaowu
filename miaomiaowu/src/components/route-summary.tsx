@@ -272,7 +272,28 @@ export function FleetSummary({ live }: { live: Status }) {
   const used = rows.filter((r) => r.users).sort((a, b) => b.users - a.users);
   const scored = rows.filter((r) => r.mean != null);
 
-  async function copyDeviceUpgradeCmd(dev: Device, label: string) {
+  async function triggerOrCopyDeviceUpgrade(dev: Device, label: string) {
+    const curVer = normalizeVer(dev.access?.agentVersion || dev.agentVersion);
+    const canRemoteHot = Boolean(
+      latestAgentVer && curVer && compareVer(curVer, "v0.3.6") >= 0,
+    );
+    if (canRemoteHot) {
+      try {
+        await api.post("/api/smartrealm/overview", {
+          action: "upgrade",
+          device: dev.device,
+        });
+        toast.success(
+          `已向 ${label} 下发离线验签热更新指令（目标 ${latestAgentVer}），约 3–5 秒自动完成`,
+        );
+        setTimeout(() => {
+          void qc.invalidateQueries({ queryKey: ["sr-overview"] });
+        }, 5000);
+        return;
+      } catch {
+        // fallback to copying command below
+      }
+    }
     const origin =
       typeof window !== "undefined" && window.location.origin
         ? window.location.origin
@@ -283,7 +304,9 @@ export function FleetSummary({ live }: { live: Status }) {
       : `curl -fsSL ${origin}/agent/upgrade.sh | bash`;
     try {
       await navigator.clipboard.writeText(cmd);
-      toast.success(`已复制 ${label} 的离线验签升级命令`);
+      toast.success(
+        `${label} 当前版本需最后一次终端升级，已复制离线验签升级命令`,
+      );
     } catch {
       toast.error("复制失败，请手动复制");
     }
@@ -442,9 +465,12 @@ export function FleetSummary({ live }: { live: Status }) {
                                       type="button"
                                       className={s.stackDevVer}
                                       data-state="outdated"
-                                      title={`当前 ${ver || "旧版未上报"} · 最新 ${latestAgentVer}（点击复制升级命令）`}
+                                      title={`当前 ${ver || "旧版未上报"} · 最新 ${latestAgentVer}（${ver && compareVer(ver, "v0.3.6") >= 0 ? "点击直接页面热更新" : "点击复制升级命令"}）`}
                                       onClick={() =>
-                                        void copyDeviceUpgradeCmd(dev, label)
+                                        void triggerOrCopyDeviceUpgrade(
+                                          dev,
+                                          label,
+                                        )
                                       }
                                     >
                                       {ver ? `${ver} · 可更新` : "旧版 · 可更新"}

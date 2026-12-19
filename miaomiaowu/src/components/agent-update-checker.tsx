@@ -37,6 +37,7 @@ interface LocalAgentProbe {
   arch?: string
   proxyActive?: boolean
   autoUpgrade?: boolean
+  canTrigger?: boolean
 }
 
 interface OverviewDevice {
@@ -143,6 +144,7 @@ export function AgentUpdateChecker() {
   const [open, setOpen] = useState(false)
   const [copied, setCopied] = useState(false)
   const [probingLocal, setProbingLocal] = useState(false)
+  const [upgrading, setUpgrading] = useState(false)
   const [localProbe, setLocalProbe] = useState<LocalAgentProbe | null>(null)
 
   const { data: profile } = useQuery({
@@ -310,6 +312,88 @@ export function AgentUpdateChecker() {
 
   const recheckAll = async () => {
     await Promise.all([runLocalProbe(), refetch()])
+  }
+
+  const supportsHotUpgrade = Boolean(
+    currentVersion && compareSemver(currentVersion, 'v0.3.6') >= 0
+  )
+  const canInPageUpdate = Boolean(
+    status === 'outdated' &&
+      latestVersion &&
+      ((localProbe && localProbe.canTrigger) ||
+        (supportsHotUpgrade && matchedOwnDevice && !matchedOwnDevice.offline))
+  )
+
+  const handleInPageUpgrade = async () => {
+    if (!latestVersion || upgrading) return
+    setUpgrading(true)
+    try {
+      let triggered = false
+      // 1. Prefer direct local loopback trigger (works even when v2rayN is in standby!)
+      if (localProbe?.canTrigger) {
+        try {
+          const res = await fetch('http://127.0.0.1:28931/upgrade', {
+            method: 'POST',
+            mode: 'cors',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ target: latestVersion }),
+          })
+          if (res.ok || res.status === 202) triggered = true
+        } catch {
+          // fall through to VPS remote control
+        }
+      }
+      // 2. Fallback / Safari path: enqueue remote Ed25519-verified upgrade via VPS control channel
+      if (!triggered && matchedOwnDevice?.device) {
+        await api.post('/api/smartrealm/overview', {
+          action: 'upgrade',
+          device: matchedOwnDevice.device,
+        })
+        triggered = true
+      }
+      if (!triggered) {
+        toast.error('当前设备暂不支持页面直推，请使用下方终端命令完成升级')
+        return
+      }
+      toast.success(`已向本机下发离线验签热更新指令（目标 ${latestVersion}），约 3–5 秒生效…`)
+      // Poll for new version up to 15s
+      for (let i = 0; i < 6; i++) {
+        await new Promise((r) => setTimeout(r, 2500))
+        const hit = await probeLocalLoopbackAgent()
+        if (hit) {
+          setLocalProbe(hit)
+          if (
+            compareSemver(normalizeVersion(hit.version), latestVersion) >= 0
+          ) {
+            await refetch()
+            toast.success(`本机 Agent 已热更新至 ${normalizeVersion(hit.version)}！`)
+            return
+          }
+        }
+        const refreshed = await refetch()
+        const devId = matchedOwnDevice?.device
+        if (devId && refreshed.data?.clients) {
+          const all = Object.values(refreshed.data.clients).flatMap(
+            (c) => c.devices ?? []
+          )
+          const found = all.find((d) => d.device === devId)
+          const newVer = normalizeVersion(
+            found?.access?.agentVersion || found?.agentVersion
+          )
+          if (newVer && compareSemver(newVer, latestVersion) >= 0) {
+            toast.success(`本机 Agent 已热更新至 ${newVer}！`)
+            return
+          }
+        }
+      }
+    } catch (e: any) {
+      toast.error(
+        e?.response?.data?.detail ||
+          '下发更新指令失败，可使用下方终端命令升级'
+      )
+    } finally {
+      setUpgrading(false)
+    }
   }
 
   if (!latestVersion && detectedMode === 'none') return null
@@ -499,6 +583,31 @@ export function AgentUpdateChecker() {
                   </div>
                 </div>
               </div>
+
+              {status === 'outdated' && (
+                <div className='mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-500/25 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-800 dark:text-amber-300'>
+                  <span>
+                    {canInPageUpdate
+                      ? `支持直接从页面下发离线验签热更新至 ${latestVersion}（自动校验 Ed25519 + SHA256，约 3 秒生效）。`
+                      : '该设备当前版本早于 v0.3.6，请最后一次在终端执行下方命令升级；升级后永久支持页面一键热更。'}
+                  </span>
+                  {canInPageUpdate && (
+                    <Button
+                      size='sm'
+                      className='h-7.5 shrink-0 gap-1.5 rounded-lg px-3 text-xs'
+                      disabled={upgrading}
+                      onClick={() => void handleInPageUpgrade()}
+                    >
+                      <RefreshCw
+                        className={`size-3.5 ${upgrading ? 'animate-spin' : ''}`}
+                      />
+                      {upgrading
+                        ? '正在热更新…'
+                        : `一键热更至 ${latestVersion}`}
+                    </Button>
+                  )}
+                </div>
+              )}
 
               {status === 'latest' && (
                 <div className='mt-3 flex items-center gap-2 rounded-lg bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300'>
