@@ -3,6 +3,7 @@ import { FleetSummary } from "./route-summary";
 import { toast } from "sonner";
 import { RouteControls } from "./route-controls";
 import { useState, type ReactNode } from "react";
+import { useNowSec } from "@/hooks/use-now-sec";
 import { useQuery } from "@tanstack/react-query";
 import {
   ArrowDownLeft,
@@ -739,7 +740,8 @@ function ReceiptList({
 }) {
   const [open, setOpen] = useState(false);
   const [vendor, setVendor] = useState("全部");
-  const nowSec = Date.now() / 1000;
+  // 定时刷新的当前时间,用于统计最近 6 分钟内有回执的节点
+  const nowSec = useNowSec();
   const recent = receipts.filter((x) => nowSec - x.last < 360).length;
   const maxMin = Math.max(1, ...receipts.map((x) => x.minutes));
   const providers = Array.from(

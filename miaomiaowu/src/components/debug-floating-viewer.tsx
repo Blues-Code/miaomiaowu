@@ -81,10 +81,13 @@ export function DebugFloatingViewer() {
     },
   })
 
+  // useMutation 返回的对象每次渲染都会变,放进依赖会让 useCallback 失效;
+  // mutate 本身是稳定引用,单独取出来作为依赖。
+  const disableMutate = disableMutation.mutate
   const handleClose = useCallback(() => {
-    disableMutation.mutate()
+    disableMutate()
     toast.success('Debug 日志已关闭')
-  }, [disableMutation])
+  }, [disableMutate])
 
   // 客户端每秒计时 + 5分钟自动关闭
   useEffect(() => {

@@ -92,7 +92,7 @@ export function LiveRate({ client, time }: { client?: Client; time: number }) {
       {active(client, time) ? "活跃" : "空闲"}{" "}
       {client.rate && (
         <>
-          ↑ {speed(client.rate[0])}　↓ {speed(client.rate[1])}
+          ↑ {speed(client.rate[0])}{'\u3000'}↓ {speed(client.rate[1])}
         </>
       )}
     </small>

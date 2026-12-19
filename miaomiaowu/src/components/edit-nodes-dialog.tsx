@@ -888,6 +888,20 @@ interface EditNodesDialogProps {
   activeCard?: any
 }
 
+/**
+ * 执行会触发列表重排的操作,并在下一帧把滚动容器恢复到操作前的位置。
+ * 放在模块级而非组件内:只依赖传入的 ref,不随渲染重建,可安全地在 useCallback 里调用。
+ */
+function runPreservingScroll(container: React.RefObject<HTMLElement | null>, action: () => void) {
+  const scrollTop = container.current?.scrollTop ?? 0
+  action()
+  requestAnimationFrame(() => {
+    if (container.current) {
+      container.current.scrollTop = scrollTop
+    }
+  })
+}
+
 export function EditNodesDialog({
   allNodes = [],
   open,
@@ -1475,35 +1489,19 @@ export function EditNodesDialog({
   }
 
   // 保存滚动位置的包装函数
-  const withScrollPreservation = <T extends (...args: any[]) => void>(fn: T) => {
-    return (...args: Parameters<T>) => {
-      const scrollTop = scrollContainerRef.current?.scrollTop ?? 0
-      fn(...args)
-      requestAnimationFrame(() => {
-        if (scrollContainerRef.current) {
-          scrollContainerRef.current.scrollTop = scrollTop
-        }
-      })
-    }
-  }
-
-  // 包装删除节点函数
+  // 删除节点/代理组后列表会重排,浏览器可能把滚动位置跳回顶部;
+  // 用 useCallback 内联包装,依赖只有回调本身,引用稳定且满足 React 编译器的记忆化规则。
   const wrappedRemoveNodeFromGroup = React.useCallback(
-    withScrollPreservation((groupName: string, nodeIndex: number) => {
-      if (onRemoveNodeFromGroup) {
-        onRemoveNodeFromGroup(groupName, nodeIndex)
-      }
-    }),
+    (groupName: string, nodeIndex: number) => {
+      runPreservingScroll(scrollContainerRef, () => onRemoveNodeFromGroup?.(groupName, nodeIndex))
+    },
     [onRemoveNodeFromGroup]
   )
 
-  // 包装删除代理组函数
   const wrappedRemoveGroup = React.useCallback(
-    withScrollPreservation((groupName: string) => {
-      if (onRemoveGroup) {
-        onRemoveGroup(groupName)
-      }
-    }),
+    (groupName: string) => {
+      runPreservingScroll(scrollContainerRef, () => onRemoveGroup?.(groupName))
+    },
     [onRemoveGroup]
   )
 

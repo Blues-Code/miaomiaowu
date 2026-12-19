@@ -17,6 +17,7 @@ import {
   ChartNoAxesColumn,
 } from "lucide-react";
 import { useState, useRef, useLayoutEffect, useEffect, type ReactNode } from "react";
+import { useNowSec } from "@/hooks/use-now-sec";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { toast } from "sonner";
@@ -476,7 +477,9 @@ function Timeline({
   const [filter, set] = useState("重要");
   const [showAll, setShowAll] = useState(false);
   const contextEvents = allEvents ?? events;
-  const refNow = nowSec ?? Math.floor(Date.now() / 1000);
+  // 调用方未传 nowSec 时用定时刷新的本地时钟兜底,保持渲染纯净
+  const localNow = useNowSec();
+  const refNow = nowSec ?? Math.floor(localNow);
 
   const p0 = events.filter((e) => eventSeverity(e.kind).code === "P0");
   const p1 = events.filter((e) => eventSeverity(e.kind).code === "P1");
@@ -1570,7 +1573,7 @@ function PathQuality({live,d}:{live:Live;d?:Pilot}) {
       <div className={s.pathGrid}>
         <div>
           <strong>{d?.displayName || "设备"} → {prettyNode(run.node)} → {run.exit} → 目标站点</strong>
-          <small>{stale?"历史结果 · ":""}{time(run.time)}{d?.node!==run.node?" · 当前节点已改变":""}　{live.quality && "官方状态更新于 "+time(live.quality.time)}</small>
+          <small>{stale?"历史结果 · ":""}{time(run.time)}{d?.node!==run.node?" · 当前节点已改变":""}{"\u3000"}{live.quality && "官方状态更新于 "+time(live.quality.time)}</small>
         </div>
         <div className={s.segments} role="group" aria-label="完整链路排序">
           {([["total","本次延迟"],["median","累计中位"],["p95","累计 P95"]] as const).map(([key,label])=>

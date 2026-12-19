@@ -674,7 +674,9 @@ function getStoredSelectedIds(): Set<number> {
       const ids = JSON.parse(stored) as number[]
       return new Set(ids)
     }
-  } catch {}
+  } catch {
+    // 缓存损坏或无痕模式禁用 localStorage 时,退回空选择
+  }
   return new Set()
 }
 
@@ -686,7 +688,9 @@ function getStoredRenderMode(): RenderMode | null {
     if (stored === 'virtual' || stored === 'expanded') {
       return stored
     }
-  } catch {}
+  } catch {
+    // 读取失败视为没有缓存
+  }
   return null
 }
 
@@ -997,13 +1001,17 @@ function NodesPage() {
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY_PROTOCOL, selectedProtocol)
-    } catch {}
+    } catch {
+      // 无痕模式或存储配额已满时写入失败,只影响偏好记忆,忽略
+    }
   }, [selectedProtocol])
 
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY_TAG, tagFilter)
-    } catch {}
+    } catch {
+      // 无痕模式或存储配额已满时写入失败,只影响偏好记忆,忽略
+    }
   }, [tagFilter])
 
   // 当标签筛选变化时，自动填入对应的标签
@@ -1021,27 +1029,35 @@ function NodesPage() {
         STORAGE_KEY_SELECTED_IDS,
         JSON.stringify(Array.from(selectedNodeIds))
       )
-    } catch {}
+    } catch {
+      // 无痕模式或存储配额已满时写入失败,只影响偏好记忆,忽略
+    }
   }, [selectedNodeIds])
 
   // 保存渲染模式到 localStorage
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY_RENDER_MODE, renderMode)
-    } catch {}
+    } catch {
+      // 无痕模式或存储配额已满时写入失败,只影响偏好记忆,忽略
+    }
   }, [renderMode])
 
   // 保存每页条数到 localStorage
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY_PAGE_SIZE, String(nodePageSize))
-    } catch {}
+    } catch {
+      // 无痕模式或存储配额已满时写入失败,只影响偏好记忆,忽略
+    }
   }, [nodePageSize])
 
   useEffect(() => {
     try {
       localStorage.setItem('mmw-fetch-skip-cert', String(fetchSkipCertVerify))
-    } catch {}
+    } catch {
+      // 无痕模式或存储配额已满时写入失败,只影响偏好记忆,忽略
+    }
   }, [fetchSkipCertVerify])
 
   // 处理 URL 参数：打开导入卡片并聚焦订阅输入框
@@ -1085,6 +1101,11 @@ function NodesPage() {
     },
   })
 
+  // useMutation 返回的对象每次渲染都会变,直接放进 useCallback 依赖会让缓存失效;
+  // mutate/mutateAsync 是稳定引用,单独取出来作为依赖。
+  const mutateNodeOrder = updateNodeOrderMutation.mutate
+  const mutateNodeOrderAsync = updateNodeOrderMutation.mutateAsync
+
   // Debounced 排序保存：先更新本地状态，延迟 3s 再调 API
   const debouncedSaveNodeOrder = useCallback(
     (newOrder: number[]) => {
@@ -1092,11 +1113,11 @@ function NodesPage() {
       if (nodeOrderSaveTimerRef.current)
         clearTimeout(nodeOrderSaveTimerRef.current)
       nodeOrderSaveTimerRef.current = setTimeout(() => {
-        updateNodeOrderMutation.mutate(newOrder)
+        mutateNodeOrder(newOrder)
         nodeOrderSaveTimerRef.current = null
       }, 3000)
     },
-    [updateNodeOrderMutation]
+    [mutateNodeOrder]
   )
 
   // 组件卸载或退出排序模式时，立即保存未提交的排序
@@ -2990,11 +3011,12 @@ function NodesPage() {
     }
   }
 
+  const mutateDelete = deleteMutation.mutate
   const handleDelete = useCallback(
     (id: number) => {
-      deleteMutation.mutate(id)
+      mutateDelete(id)
     },
-    [deleteMutation]
+    [mutateDelete]
   )
 
   const handleDeleteTemp = useCallback((id: string) => {
@@ -3014,6 +3036,7 @@ function NodesPage() {
     setEditingNode(null)
   }, [])
 
+  const mutateNodeName = updateNodeNameMutation.mutate
   const handleNameEditSubmit = useCallback(
     (node) => {
       if (!editingNode) return
@@ -3028,7 +3051,7 @@ function NodesPage() {
       }
 
       if (node.isSaved) {
-        updateNodeNameMutation.mutate({ id: node.dbId, name: trimmed })
+        mutateNodeName({ id: node.dbId, name: trimmed })
         return
       }
 
@@ -3046,7 +3069,7 @@ function NodesPage() {
       toast.success('已更新临时节点名称')
       setEditingNode(null)
     },
-    [editingNode, updateNodeNameMutation]
+    [editingNode, mutateNodeName]
   )
 
   const handleClearAll = () => {
@@ -3588,7 +3611,7 @@ function NodesPage() {
 
         // 4. 更新节点顺序并等待数据刷新完成
         setNodeOrder(newNodeOrder)
-        await updateNodeOrderMutation.mutateAsync(newNodeOrder)
+        await mutateNodeOrderAsync(newNodeOrder)
         // 等待数据刷新完成
         await queryClient.invalidateQueries({ queryKey: ['user-config'] })
         await queryClient.invalidateQueries({ queryKey: ['nodes'] })
@@ -3596,7 +3619,7 @@ function NodesPage() {
         setIsReorderingByTag(false)
       }
     },
-    [sortedTags, displayNodes, updateNodeOrderMutation, queryClient]
+    [sortedTags, displayNodes, mutateNodeOrderAsync, queryClient]
   )
 
   // 提取所有唯一的标签

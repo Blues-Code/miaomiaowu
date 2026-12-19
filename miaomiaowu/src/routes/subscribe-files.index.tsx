@@ -5079,7 +5079,9 @@ const handleUpload = () => {
                                             ? headerObj['Authorization'][0]
                                             : headerObj['Authorization']
                                         }
-                                      } catch {}
+                                      } catch {
+                                        // 字段不是合法 JSON 时按未配置处理,不阻断导出
+                                      }
                                     }
                                     setProxyProviderForm({
                                       name: config.name,
@@ -5135,7 +5137,9 @@ const handleUpload = () => {
                                             ? headerObj['Authorization'][0]
                                             : headerObj['Authorization']
                                         }
-                                      } catch {}
+                                      } catch {
+                                        // 字段不是合法 JSON 时按未配置处理,不阻断导出
+                                      }
                                     }
                                     // 生成 YAML
                                     const isClientMode = config.process_mode === 'client'
@@ -5182,7 +5186,9 @@ const handleUpload = () => {
                                       if (config.override) {
                                         try {
                                           yamlConfig.override = JSON.parse(config.override)
-                                        } catch {}
+                                        } catch {
+                                          // 字段不是合法 JSON 时按未配置处理,不阻断导出
+                                        }
                                       }
                                     }
                                     const yamlObj: Record<string, any> = {}
@@ -5301,7 +5307,9 @@ const handleUpload = () => {
                                         ? headerObj['Authorization'][0]
                                         : headerObj['Authorization']
                                     }
-                                  } catch {}
+                                  } catch {
+                                    // 字段不是合法 JSON 时按未配置处理,不阻断导出
+                                  }
                                 }
                                 setProxyProviderForm({
                                   name: config.name,
