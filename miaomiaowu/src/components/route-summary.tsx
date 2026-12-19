@@ -1,14 +1,18 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
+  AlertTriangle,
   Ban,
   Check,
   ChevronDown,
   Globe,
   Laptop,
+  LayoutGrid,
+  List,
   Network,
   Pencil,
   RotateCcw,
+  Search,
   ShieldAlert,
   ShieldCheck,
   User,
@@ -264,6 +268,10 @@ export function FleetSummary({ live }: { live: Status }) {
   const [aliasInput, setAliasInput] = useState("");
   const [savingAlias, setSavingAlias] = useState(false);
   const [blockingNode, setBlockingNode] = useState<string | null>(null);
+  const [nodeFilter, setNodeFilter] = useState<string | null>(null);
+  const [statusFilter, setStatusFilter] = useState<"all" | "outdated" | "drift">("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [showAllDevs, setShowAllDevs] = useState(false);
 
   const liveExt = live as Status & {
     latestAgentVersion?: string;
@@ -271,6 +279,102 @@ export function FleetSummary({ live }: { live: Status }) {
   };
   const isAdmin = Boolean(live.host);
   const blockedNodes = liveExt.blockedNodes ?? [];
+
+  const { rows, voters, total } = fleetRows(
+    Object.values(live.clients).flatMap((c) => c.devices ?? []),
+    Math.max(live.time, Date.now() / 1000),
+  );
+  const latestAgentVer = normalizeVer(liveExt.latestAgentVersion);
+  const used = rows.filter((r) => r.users).sort((a, b) => b.users - a.users);
+  const scored = rows.filter((r) => r.mean != null);
+
+  const [viewMode, setViewMode] = useState<"grid" | "table">(() =>
+    total > 9 ? "table" : "grid",
+  );
+
+  const nodeColorMap = useMemo(() => {
+    const m = new Map<string, string>();
+    used.forEach((r, idx) => m.set(r.name, `var(--h${idx % 5})`));
+    return m;
+  }, [used]);
+
+  const flatDevices = useMemo(() => {
+    const list: Array<{
+      dev: Device;
+      relay: string;
+      color: string;
+      label: string;
+      tag: string;
+      ver: string;
+      isLegacy: boolean;
+      outdated: boolean;
+      drift: boolean;
+      geoShort: string;
+      exitOk: boolean;
+    }> = [];
+    for (const r of used) {
+      const color = nodeColorMap.get(r.name) || "var(--h0)";
+      for (const dev of r.devices) {
+        const label = devicePrimaryName(dev);
+        const tag = deviceModelBadge(dev, label);
+        const ver = normalizeVer(dev.access?.agentVersion || dev.agentVersion);
+        const isLegacy = dev.source === "static";
+        const outdated = Boolean(
+          !isLegacy &&
+            latestAgentVer &&
+            (!ver || compareVer(ver, latestAgentVer) < 0),
+        );
+        const drift = Boolean(dev.subDrift?.stale);
+        const geoShort = formatShortGeo(dev.access?.region, dev.access?.isp);
+        const exitOk = dev.ip === SR_TARGET_IP;
+        list.push({
+          dev,
+          relay: r.name,
+          color,
+          label,
+          tag,
+          ver,
+          isLegacy,
+          outdated,
+          drift,
+          geoShort,
+          exitOk,
+        });
+      }
+    }
+    return list;
+  }, [used, nodeColorMap, latestAgentVer]);
+
+  const outdatedCount = flatDevices.filter((x) => x.outdated).length;
+  const driftCount = flatDevices.filter((x) => x.drift).length;
+
+  const filteredDevices = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return flatDevices.filter((item) => {
+      if (nodeFilter && item.relay !== nodeFilter) return false;
+      if (statusFilter === "outdated" && !item.outdated) return false;
+      if (statusFilter === "drift" && !item.drift) return false;
+      if (!q) return true;
+      const hay = [
+        item.label,
+        item.tag,
+        item.dev.access?.osUser,
+        item.dev.osUser,
+        item.dev.access?.source,
+        item.geoShort,
+        pretty(item.relay),
+        item.ver,
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+      return hay.includes(q);
+    });
+  }, [flatDevices, nodeFilter, statusFilter, searchQuery]);
+
+  const visibleDevices = showAllDevs
+    ? filteredDevices
+    : filteredDevices.slice(0, 12);
 
   async function toggleGlobalBlock(nodeName: string, shouldBlock: boolean) {
     const clean = normalizeNode(nodeName);
@@ -295,16 +399,6 @@ export function FleetSummary({ live }: { live: Status }) {
       setBlockingNode(null);
     }
   }
-
-  const { rows, voters, total } = fleetRows(
-    Object.values(live.clients).flatMap((c) => c.devices ?? []),
-    Math.max(live.time, Date.now() / 1000),
-  );
-  const latestAgentVer = normalizeVer(
-    (live as Status & { latestAgentVersion?: string }).latestAgentVersion,
-  );
-  const used = rows.filter((r) => r.users).sort((a, b) => b.users - a.users);
-  const scored = rows.filter((r) => r.mean != null);
 
   async function triggerOrCopyDeviceUpgrade(dev: Device, label: string) {
     const curVer = normalizeVer(dev.access?.agentVersion || dev.agentVersion);
@@ -394,324 +488,636 @@ export function FleetSummary({ live }: { live: Status }) {
         </span>
       </div>
       {total ? (
-        <div className={s.columns}>
-          <div className={s.usage}>
-            <div>当前使用分布</div>
-            <p>
-              <b>{total}</b> 台上报设备 <i /> <b>{used.length}</b> 个中转节点
-            </p>
-            <div className={s.band}>
-              {used.map((r, i) => (
-                <span
-                  key={r.name}
-                  style={{
-                    flex: r.users,
-                    background: "var(--h" + (i % 5) + ")",
-                  }}
-                />
-              ))}
-            </div>
-            <div className={s.stacks}>
-              {used.map((r, i) => (
-                <div key={r.name} className={s.stackGroup}>
-                  <div className={s.stackNodeRow}>
-                    <i style={{ background: "var(--h" + (i % 5) + ")" }} />
-                    <span>{pretty(r.name)}</span>
-                    <b>{r.users} 台</b>
-                  </div>
-                  <div className={s.stackDevices}>
-                    {r.devices.map((dev) => {
-                      const label = devicePrimaryName(dev);
-                      const tag = deviceModelBadge(dev, label);
-                      const exitOk = dev.ip === SR_TARGET_IP;
-                      const isEditing = editingId === dev.device;
-                      return (
-                        <div key={dev.device} className={s.stackDeviceRow}>
-                          {isEditing ? (
-                            <form
-                              className={s.inlineAliasForm}
-                              onSubmit={(e) => {
-                                e.preventDefault();
-                                void saveAlias(dev.device);
-                              }}
-                            >
-                              <input
-                                autoFocus
-                                maxLength={32}
-                                value={aliasInput}
-                                onChange={(e) => setAliasInput(e.target.value)}
-                                placeholder="输入设备备注名（如：公司 MacBook）"
-                                aria-label="设备备注名"
-                              />
-                              <button
-                                type="submit"
-                                className={s.inlineAliasOk}
-                                disabled={savingAlias}
-                                title="保存备注"
-                              >
-                                <Check size={13} />
-                              </button>
-                              <button
-                                type="button"
-                                className={s.inlineAliasCancel}
-                                disabled={savingAlias}
-                                onClick={() => setEditingId(null)}
-                                title="取消"
-                              >
-                                <X size={13} />
-                              </button>
-                            </form>
-                          ) : (
-                            <>
-                              <Laptop size={12.5} className={s.stackDevIcon} />
-                              <strong
-                                className={s.stackDevName}
-                                title={`${label} · ${tag} · 密钥 ID: ${dev.device} · 出口: ${dev.ip}`}
-                              >
-                                {label}
-                              </strong>
-                              <code
-                                className={s.stackDevId}
-                                title={`内部密钥 ID: ${dev.device}`}
-                              >
-                                {tag}
-                              </code>
-                              {(dev.access?.osUser || dev.osUser) && (
-                                <span
-                                  className={s.stackDevUser}
-                                  title={`设备登录用户: ${dev.access?.osUser || dev.osUser}`}
-                                >
-                                  <User size={10.5} />
-                                  {dev.access?.osUser || dev.osUser}
-                                </span>
-                              )}
-                              {(() => {
-                                const ver = normalizeVer(
-                                  dev.access?.agentVersion || dev.agentVersion,
-                                );
-                                const isLegacy = dev.source === "static";
-                                const outdated = Boolean(
-                                  latestAgentVer &&
-                                    (!ver ||
-                                      compareVer(ver, latestAgentVer) < 0),
-                                );
-                                if (isLegacy) {
-                                  return (
-                                    <span
-                                      className={s.stackDevVer}
-                                      data-state="legacy"
-                                      title={`早期静态采集器（最新 ${latestAgentVer || "—"}），请在「+ 设备与接入」重新配对迁移`}
-                                    >
-                                      早期版
-                                    </span>
-                                  );
-                                }
-                                if (outdated) {
-                                  return (
-                                    <button
-                                      type="button"
-                                      className={s.stackDevVer}
-                                      data-state="outdated"
-                                      title={`当前 ${ver || "旧版未上报"} · 最新 ${latestAgentVer}（${ver && compareVer(ver, "v0.3.9") >= 0 ? "点击直接页面热更新" : ver && compareVer(ver, "v0.3.6") >= 0 ? "后台静默热更中（1–2 分钟自动升至最新版）" : "点击复制升级命令"}）`}
-                                      onClick={() =>
-                                        void triggerOrCopyDeviceUpgrade(
-                                          dev,
-                                          label,
-                                        )
-                                      }
-                                    >
-                                      {ver ? `${ver} · 可更新` : "旧版 · 可更新"}
-                                    </button>
-                                  );
-                                }
-                                if (ver) {
-                                  return (
-                                    <span
-                                      className={s.stackDevVer}
-                                      data-state="latest"
-                                      title={`Agent 已为最新版本 ${ver}`}
-                                    >
-                                      {ver}
-                                    </span>
-                                  );
-                                }
-                                return null;
-                              })()}
-                              {dev.access?.source && (
-                                <span
-                                  className={s.stackDevGeo}
-                                  title={`第一出口公网 IP: ${dev.access.source}${dev.access.region ? ` · ${dev.access.region}` : ""}${dev.access.isp ? ` · ${dev.access.isp}` : ""}`}
-                                >
-                                  <Globe size={11} />
-                                  <span>{dev.access.source}</span>
-                                  {formatShortGeo(dev.access.region, dev.access.isp) && (
-                                    <em>{formatShortGeo(dev.access.region, dev.access.isp)}</em>
-                                  )}
-                                </span>
-                              )}
-                              <span
-                                className={s.stackDevMeta}
-                                data-alert={!exitOk ? "true" : undefined}
-                                title={
-                                  exitOk
-                                    ? `出口校验正常 (${dev.ip})`
-                                    : `出口不匹配 (${dev.ip})`
-                                }
-                              >
-                                {dev.delay ? `${dev.delay} ms` : "在线"}
-                                {!exitOk ? " · 出口异常" : ""}
-                              </span>
-                              <button
-                                type="button"
-                                className={s.stackEditBtn}
-                                title="修改设备备注"
-                                aria-label={`修改 ${label} 备注`}
-                                onClick={() => {
-                                  setEditingId(dev.device);
-                                  setAliasInput(dev.alias ?? label);
-                                }}
-                              >
-                                <Pencil size={11.5} />
-                                备注
-                              </button>
-                            </>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-          <div className={s.board}>
-            {blockedNodes.length > 0 && (
-              <div
-                style={{
-                  marginBottom: 10,
-                  padding: "8px 10px",
-                  borderRadius: 10,
-                  background: "rgba(245, 158, 11, 0.08)",
-                  border: "1px solid rgba(245, 158, 11, 0.25)",
-                  fontSize: 12,
-                  display: "flex",
-                  flexWrap: "wrap",
-                  alignItems: "center",
-                  gap: 6,
-                }}
-              >
-                <Ban size={13} style={{ color: "#d97706" }} />
-                <span style={{ color: "var(--muted-foreground)" }}>
-                  全局已屏蔽：
-                </span>
-                {blockedNodes.map((bn) => (
+        <>
+          <div className={s.columns}>
+            <div className={s.usage}>
+              <div>当前使用分布（点击节点联动筛选）</div>
+              <p>
+                <b>{total}</b> 台上报设备 <i /> <b>{used.length}</b> 个中转节点
+              </p>
+              <div className={s.band}>
+                {used.map((r, i) => (
                   <span
-                    key={bn}
+                    key={r.name}
                     style={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: 4,
-                      padding: "2px 8px",
-                      borderRadius: 999,
-                      background: "var(--background)",
-                      border: "1px solid var(--border)",
-                      fontWeight: 500,
+                      flex: r.users,
+                      background: "var(--h" + (i % 5) + ")",
                     }}
-                  >
-                    {pretty(bn)}
-                    {isAdmin && (
-                      <button
-                        type="button"
-                        disabled={blockingNode === bn}
-                        onClick={() => void toggleGlobalBlock(bn, false)}
-                        title={`恢复 ${pretty(bn)}`}
-                        style={{
-                          border: "none",
-                          background: "transparent",
-                          cursor: "pointer",
-                          color: "var(--primary)",
-                          display: "inline-flex",
-                          alignItems: "center",
-                          padding: 0,
-                        }}
-                      >
-                        <RotateCcw size={11} />
-                      </button>
-                    )}
-                  </span>
+                  />
                 ))}
               </div>
-            )}
-            <div className={s.grid}>
-              <span>节点</span>
-              <span>在用</span>
-              <span>参评</span>
-              <span>平均分</span>
+              <div className={s.distList}>
+                {used.map((r, i) => {
+                  const pct = Math.round((r.users / Math.max(1, total)) * 100);
+                  const active = nodeFilter === r.name;
+                  return (
+                    <button
+                      key={r.name}
+                      type="button"
+                      className={s.distRow}
+                      data-active={active ? "true" : "false"}
+                      onClick={() =>
+                        setNodeFilter((cur) => (cur === r.name ? null : r.name))
+                      }
+                      title={
+                        active
+                          ? "点击取消节点筛选"
+                          : `仅查看使用 ${pretty(r.name)} 的 ${r.users} 台设备`
+                      }
+                    >
+                      <i style={{ background: "var(--h" + (i % 5) + ")" }} />
+                      <span>{pretty(r.name)}</span>
+                      <b>{r.users} 台</b>
+                      <em>{pct}%</em>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-            {(all ? scored : scored.slice(0, 5)).map((r, i) => {
-              const cleanN = normalizeNode(r.name);
-              const isBlocked = blockedNodes.includes(cleanN);
-              return (
-                <div key={r.name} className={s.grid}>
-                  <span title={r.name}>
-                    <em>{String(i + 1).padStart(2, "0")}</em>
-                    {pretty(r.name)}
+            <div className={s.board}>
+              {blockedNodes.length > 0 && (
+                <div
+                  style={{
+                    marginBottom: 10,
+                    padding: "8px 10px",
+                    borderRadius: 10,
+                    background: "rgba(245, 158, 11, 0.08)",
+                    border: "1px solid rgba(245, 158, 11, 0.25)",
+                    fontSize: 12,
+                    display: "flex",
+                    flexWrap: "wrap",
+                    alignItems: "center",
+                    gap: 6,
+                  }}
+                >
+                  <Ban size={13} style={{ color: "#d97706" }} />
+                  <span style={{ color: "var(--muted-foreground)" }}>
+                    全局已屏蔽：
                   </span>
-                  <span>{r.users} 台</span>
-                  <span>{r.count} 台</span>
-                  <span
-                    style={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      justifyContent: "flex-end",
-                      gap: 6,
+                  {blockedNodes.map((bn) => (
+                    <span
+                      key={bn}
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 4,
+                        padding: "2px 8px",
+                        borderRadius: 999,
+                        background: "var(--background)",
+                        border: "1px solid var(--border)",
+                        fontWeight: 500,
+                      }}
+                    >
+                      {pretty(bn)}
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          disabled={blockingNode === bn}
+                          onClick={() => void toggleGlobalBlock(bn, false)}
+                          title={`恢复 ${pretty(bn)}`}
+                          style={{
+                            border: "none",
+                            background: "transparent",
+                            cursor: "pointer",
+                            color: "var(--primary)",
+                            display: "inline-flex",
+                            alignItems: "center",
+                            padding: 0,
+                          }}
+                        >
+                          <RotateCcw size={11} />
+                        </button>
+                      )}
+                    </span>
+                  ))}
+                </div>
+              )}
+              <div className={s.grid}>
+                <span>节点</span>
+                <span>在用</span>
+                <span>参评</span>
+                <span>平均分</span>
+              </div>
+              {(all ? scored : scored.slice(0, 5)).map((r, i) => {
+                const cleanN = normalizeNode(r.name);
+                const isBlocked = blockedNodes.includes(cleanN);
+                return (
+                  <div key={r.name} className={s.grid}>
+                    <span title={r.name}>
+                      <em>{String(i + 1).padStart(2, "0")}</em>
+                      {pretty(r.name)}
+                    </span>
+                    <span>{r.users} 台</span>
+                    <span>{r.count} 台</span>
+                    <span
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        justifyContent: "flex-end",
+                        gap: 6,
+                      }}
+                    >
+                      <b>{r.mean!.toFixed(2)}</b>
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          disabled={blockingNode === cleanN}
+                          onClick={() =>
+                            void toggleGlobalBlock(cleanN, !isBlocked)
+                          }
+                          title={
+                            isBlocked
+                              ? `恢复全局节点 ${pretty(cleanN)}`
+                              : `全员订阅临时屏蔽 ${pretty(cleanN)}`
+                          }
+                          style={{
+                            border: "1px solid var(--border)",
+                            borderRadius: 6,
+                            padding: "1px 6px",
+                            fontSize: 10.5,
+                            cursor: "pointer",
+                            background: isBlocked
+                              ? "rgba(245, 158, 11, 0.14)"
+                              : "transparent",
+                            color: isBlocked
+                              ? "#b45309"
+                              : "var(--muted-foreground)",
+                          }}
+                        >
+                          {isBlocked ? "恢复" : "屏蔽"}
+                        </button>
+                      )}
+                    </span>
+                  </div>
+                );
+              })}
+              {!scored.length && <p>等待完整链路探测</p>}
+              {scored.length > 5 && (
+                <button
+                  className={s.more}
+                  aria-expanded={all}
+                  onClick={() => setAll(!all)}
+                >
+                  {all ? "收起" : "查看全部 " + scored.length + " 个节点"}
+                  <ChevronDown size={14} />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Lower Full-Width Scalable Online Device Matrix */}
+          <div className={s.rosterSection}>
+            <div className={s.rosterToolbar}>
+              <div className={s.rosterTitleGroup}>
+                <span className={s.rosterTitle}>
+                  <Laptop size={15} />
+                  在线终端明细 ({filteredDevices.length}
+                  {filteredDevices.length !== flatDevices.length
+                    ? ` / ${flatDevices.length}`
+                    : ""}
+                  )
+                </span>
+                <div className={s.rosterFilterPills}>
+                  <button
+                    type="button"
+                    className={s.rosterPill}
+                    data-active={
+                      statusFilter === "all" && !nodeFilter ? "true" : "false"
+                    }
+                    onClick={() => {
+                      setStatusFilter("all");
+                      setNodeFilter(null);
                     }}
                   >
-                    <b>{r.mean!.toFixed(2)}</b>
-                    {isAdmin && (
-                      <button
-                        type="button"
-                        disabled={blockingNode === cleanN}
-                        onClick={() => void toggleGlobalBlock(cleanN, !isBlocked)}
-                        title={
-                          isBlocked
-                            ? `恢复全局节点 ${pretty(cleanN)}`
-                            : `全员订阅临时屏蔽 ${pretty(cleanN)}`
-                        }
-                        style={{
-                          border: "1px solid var(--border)",
-                          borderRadius: 6,
-                          padding: "1px 6px",
-                          fontSize: 10.5,
-                          cursor: "pointer",
-                          background: isBlocked
-                            ? "rgba(245, 158, 11, 0.14)"
-                            : "transparent",
-                          color: isBlocked
-                            ? "#b45309"
-                            : "var(--muted-foreground)",
-                        }}
-                      >
-                        {isBlocked ? "恢复" : "屏蔽"}
-                      </button>
-                    )}
-                  </span>
+                    全部 {flatDevices.length}
+                  </button>
+                  {outdatedCount > 0 && (
+                    <button
+                      type="button"
+                      className={s.rosterPill}
+                      data-tone="warn"
+                      data-active={statusFilter === "outdated" ? "true" : "false"}
+                      onClick={() =>
+                        setStatusFilter((v) =>
+                          v === "outdated" ? "all" : "outdated",
+                        )
+                      }
+                    >
+                      Agent 可更新 {outdatedCount}
+                    </button>
+                  )}
+                  {driftCount > 0 && (
+                    <button
+                      type="button"
+                      className={s.rosterPill}
+                      data-tone="warn"
+                      data-active={statusFilter === "drift" ? "true" : "false"}
+                      onClick={() =>
+                        setStatusFilter((v) => (v === "drift" ? "all" : "drift"))
+                      }
+                    >
+                      订阅待刷新 {driftCount}
+                    </button>
+                  )}
+                  {nodeFilter && (
+                    <button
+                      type="button"
+                      className={s.rosterPill}
+                      data-active="true"
+                      onClick={() => setNodeFilter(null)}
+                    >
+                      节点：{pretty(nodeFilter)}
+                      <X size={11} />
+                    </button>
+                  )}
                 </div>
-              );
-            })}
-            {!scored.length && <p>等待完整链路探测</p>}
-            {scored.length > 5 && (
+              </div>
+
+              <div className={s.rosterControls}>
+                <div className={s.rosterSearch}>
+                  <Search size={13} />
+                  <input
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="搜索设备 / 用户 / 地区 / IP…"
+                    aria-label="搜索在线终端"
+                  />
+                </div>
+                <div className={s.viewToggle} role="group" aria-label="视图切换">
+                  <button
+                    type="button"
+                    data-active={viewMode === "grid" ? "true" : "false"}
+                    onClick={() => setViewMode("grid")}
+                    title="网格卡片视图"
+                  >
+                    <LayoutGrid size={12.5} />
+                    卡片
+                  </button>
+                  <button
+                    type="button"
+                    data-active={viewMode === "table" ? "true" : "false"}
+                    onClick={() => setViewMode("table")}
+                    title="高密度表格视图（适合多设备）"
+                  >
+                    <List size={12.5} />
+                    表格
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {filteredDevices.length === 0 ? (
+              <div className={s.rosterEmpty}>
+                没有匹配的在线设备，可清空搜索词或筛选条件。
+              </div>
+            ) : viewMode === "grid" ? (
+              <div className={s.rosterGrid}>
+                {visibleDevices.map((item) => {
+                  const {
+                    dev,
+                    relay,
+                    color,
+                    label,
+                    tag,
+                    ver,
+                    isLegacy,
+                    outdated,
+                    drift,
+                    geoShort,
+                    exitOk,
+                  } = item;
+                  const isEditing = editingId === dev.device;
+                  const osUser = dev.access?.osUser || dev.osUser;
+                  return (
+                    <div key={dev.device} className={s.devCard}>
+                      {isEditing ? (
+                        <form
+                          className={s.inlineAliasForm}
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            void saveAlias(dev.device);
+                          }}
+                        >
+                          <input
+                            autoFocus
+                            maxLength={32}
+                            value={aliasInput}
+                            onChange={(e) => setAliasInput(e.target.value)}
+                            placeholder="输入设备备注名（如：公司 MacBook）"
+                            aria-label="设备备注名"
+                          />
+                          <button
+                            type="submit"
+                            className={s.inlineAliasOk}
+                            disabled={savingAlias}
+                            title="保存备注"
+                          >
+                            <Check size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            className={s.inlineAliasCancel}
+                            disabled={savingAlias}
+                            onClick={() => setEditingId(null)}
+                            title="取消"
+                          >
+                            <X size={13} />
+                          </button>
+                        </form>
+                      ) : (
+                        <>
+                          <div className={s.devCardTop}>
+                            <Laptop size={13.5} className={s.stackDevIcon} />
+                            <strong
+                              className={s.stackDevName}
+                              title={`${label} · 密钥 ID: ${dev.device}`}
+                            >
+                              {label}
+                            </strong>
+                            {isLegacy ? (
+                              <span
+                                className={s.stackDevVer}
+                                data-state="legacy"
+                                title="早期静态采集器，请在「+ 设备与接入」迁移"
+                              >
+                                早期版
+                              </span>
+                            ) : outdated ? (
+                              <button
+                                type="button"
+                                className={s.stackDevVer}
+                                data-state="outdated"
+                                title={`当前 ${ver || "旧版未上报"} · 最新 ${latestAgentVer}（${ver && compareVer(ver, "v0.3.9") >= 0 ? "点击直接页面热更新" : ver && compareVer(ver, "v0.3.6") >= 0 ? "后台静默热更中" : "点击复制升级命令"}）`}
+                                onClick={() =>
+                                  void triggerOrCopyDeviceUpgrade(dev, label)
+                                }
+                              >
+                                {ver ? `${ver} · 可更新` : "旧版 · 可更新"}
+                              </button>
+                            ) : ver ? (
+                              <span
+                                className={s.stackDevVer}
+                                data-state="latest"
+                                title={`Agent 已为最新版本 ${ver}`}
+                              >
+                                {ver}
+                              </span>
+                            ) : null}
+                            <span
+                              className={s.stackDevMeta}
+                              data-alert={!exitOk ? "true" : undefined}
+                              title={
+                                exitOk
+                                  ? `出口校验正常 (${dev.ip})`
+                                  : `出口不匹配 (${dev.ip})`
+                              }
+                            >
+                              {dev.delay ? `${dev.delay} ms` : "在线"}
+                              {!exitOk ? " · 异常" : ""}
+                            </span>
+                            <button
+                              type="button"
+                              className={s.stackEditBtn}
+                              title="修改设备备注"
+                              aria-label={`修改 ${label} 备注`}
+                              onClick={() => {
+                                setEditingId(dev.device);
+                                setAliasInput(dev.alias ?? label);
+                              }}
+                            >
+                              <Pencil size={11} />
+                            </button>
+                          </div>
+
+                          <div className={s.devCardMid}>
+                            <code className={s.stackDevId}>{tag}</code>
+                            {osUser && (
+                              <span
+                                className={s.stackDevUser}
+                                title={`设备登录用户: ${osUser}`}
+                              >
+                                <User size={10.5} />
+                                {osUser}
+                              </span>
+                            )}
+                            {drift && (
+                              <span
+                                className={s.devDriftTag}
+                                title={dev.subDrift?.reasons?.join("；")}
+                              >
+                                <AlertTriangle size={10} />
+                                订阅待更新
+                              </span>
+                            )}
+                          </div>
+
+                          <div className={s.devCardBottom}>
+                            <span className={s.devRelayPill} title={relay}>
+                              <i style={{ background: color }} />
+                              <span>{pretty(relay)}</span>
+                            </span>
+                            {dev.access?.source && (
+                              <span
+                                className={s.stackDevGeo}
+                                title={`第一出口公网 IP: ${dev.access.source}${dev.access.region ? ` · ${dev.access.region}` : ""}${dev.access.isp ? ` · ${dev.access.isp}` : ""}`}
+                              >
+                                <Globe size={11} />
+                                <span>{dev.access.source}</span>
+                                {geoShort && <em>{geoShort}</em>}
+                              </span>
+                            )}
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className={s.rosterTableWrap}>
+                <table className={s.rosterTable}>
+                  <thead>
+                    <tr>
+                      <th>设备与硬件</th>
+                      <th>用户</th>
+                      <th>当前中转</th>
+                      <th>入口 IP 与归属地</th>
+                      <th>Agent 版本</th>
+                      <th>延迟</th>
+                      <th>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {visibleDevices.map((item) => {
+                      const {
+                        dev,
+                        relay,
+                        color,
+                        label,
+                        tag,
+                        ver,
+                        isLegacy,
+                        outdated,
+                        drift,
+                        geoShort,
+                        exitOk,
+                      } = item;
+                      const isEditing = editingId === dev.device;
+                      const osUser = dev.access?.osUser || dev.osUser;
+                      return (
+                        <tr key={dev.device}>
+                          <td>
+                            {isEditing ? (
+                              <form
+                                className={s.inlineAliasForm}
+                                onSubmit={(e) => {
+                                  e.preventDefault();
+                                  void saveAlias(dev.device);
+                                }}
+                              >
+                                <input
+                                  autoFocus
+                                  maxLength={32}
+                                  value={aliasInput}
+                                  onChange={(e) =>
+                                    setAliasInput(e.target.value)
+                                  }
+                                />
+                                <button
+                                  type="submit"
+                                  className={s.inlineAliasOk}
+                                  disabled={savingAlias}
+                                >
+                                  <Check size={12} />
+                                </button>
+                                <button
+                                  type="button"
+                                  className={s.inlineAliasCancel}
+                                  onClick={() => setEditingId(null)}
+                                >
+                                  <X size={12} />
+                                </button>
+                              </form>
+                            ) : (
+                              <div
+                                style={{
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: 6,
+                                }}
+                              >
+                                <Laptop size={13} className={s.stackDevIcon} />
+                                <strong className={s.stackDevName}>
+                                  {label}
+                                </strong>
+                                <code className={s.stackDevId}>{tag}</code>
+                                {drift && (
+                                  <span
+                                    className={s.devDriftTag}
+                                    title={dev.subDrift?.reasons?.join("；")}
+                                  >
+                                    待更新
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </td>
+                          <td>
+                            {osUser ? (
+                              <span className={s.stackDevUser}>
+                                <User size={10.5} />
+                                {osUser}
+                              </span>
+                            ) : (
+                              "—"
+                            )}
+                          </td>
+                          <td>
+                            <span className={s.devRelayPill}>
+                              <i style={{ background: color }} />
+                              <span>{pretty(relay)}</span>
+                            </span>
+                          </td>
+                          <td>
+                            {dev.access?.source ? (
+                              <span className={s.stackDevGeo}>
+                                <Globe size={11} />
+                                <span>{dev.access.source}</span>
+                                {geoShort && <em>{geoShort}</em>}
+                              </span>
+                            ) : (
+                              "—"
+                            )}
+                          </td>
+                          <td>
+                            {isLegacy ? (
+                              <span className={s.stackDevVer} data-state="legacy">
+                                早期版
+                              </span>
+                            ) : outdated ? (
+                              <button
+                                type="button"
+                                className={s.stackDevVer}
+                                data-state="outdated"
+                                onClick={() =>
+                                  void triggerOrCopyDeviceUpgrade(dev, label)
+                                }
+                              >
+                                {ver ? `${ver} · 可更新` : "旧版 · 可更新"}
+                              </button>
+                            ) : ver ? (
+                              <span className={s.stackDevVer} data-state="latest">
+                                {ver}
+                              </span>
+                            ) : (
+                              "—"
+                            )}
+                          </td>
+                          <td>
+                            <span
+                              className={s.stackDevMeta}
+                              data-alert={!exitOk ? "true" : undefined}
+                            >
+                              {dev.delay ? `${dev.delay} ms` : "在线"}
+                              {!exitOk ? " · 异常" : ""}
+                            </span>
+                          </td>
+                          <td>
+                            <button
+                              type="button"
+                              className={s.stackEditBtn}
+                              onClick={() => {
+                                setEditingId(dev.device);
+                                setAliasInput(dev.alias ?? label);
+                              }}
+                            >
+                              <Pencil size={11} />
+                              备注
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {filteredDevices.length > 12 && (
               <button
+                type="button"
                 className={s.more}
-                aria-expanded={all}
-                onClick={() => setAll(!all)}
+                aria-expanded={showAllDevs}
+                onClick={() => setShowAllDevs((v) => !v)}
               >
-                {all ? "收起" : "查看全部 " + scored.length + " 个节点"}
                 <ChevronDown size={14} />
+                {showAllDevs
+                  ? "收起设备列表"
+                  : `展开全部 ${filteredDevices.length} 台设备`}
               </button>
             )}
           </div>
-        </div>
+        </>
       ) : (
         <p>暂无近期设备上报</p>
       )}

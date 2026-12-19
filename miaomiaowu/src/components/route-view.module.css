@@ -50,9 +50,10 @@
 }
 .columns {
   display: grid;
-  grid-template-columns: 35% minmax(0, 1fr);
+  grid-template-columns: 32% minmax(0, 1fr);
   gap: 28px;
-  margin-top: 18px;
+  margin-top: 16px;
+  align-items: start;
 }
 .usage {
   padding-right: 24px;
@@ -60,7 +61,7 @@
   min-width: 0;
 }
 .usage p {
-  margin: 12px 0;
+  margin: 10px 0 12px;
   display: flex;
   gap: 7px;
   align-items: baseline;
@@ -84,67 +85,311 @@
   height: 6px;
   overflow: hidden;
   border-radius: 9999px;
-  margin-bottom: 14px;
+  margin-bottom: 12px;
 }
-.stacks {
-  max-height: 280px;
+.distList {
+  display: grid;
+  gap: 6px;
+  max-height: 220px;
   overflow: auto;
-  display: grid;
-  gap: 8px;
 }
-.stackGroup {
-  display: grid;
-  gap: 5px;
-  padding: 6px 0;
-  border-bottom: 1px dashed var(--border);
-}
-.stackGroup:last-child {
-  border-bottom: none;
-}
-.stackNodeRow {
+.distRow {
   display: flex;
-  gap: 8px;
   align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--muted) 42%, var(--card));
   color: var(--foreground);
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 550;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.14s ease, background 0.14s ease;
 }
-.stackNodeRow i {
-  height: 7px;
-  width: 7px;
+.distRow:hover {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+.distRow[data-active="true"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--card));
+}
+.distRow i {
+  width: 8px;
+  height: 8px;
   border-radius: 9999px;
   flex-shrink: 0;
 }
-.stackNodeRow span,
-.grid span:first-child {
+.distRow span {
   min-width: 0;
+  flex: 1;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  text-align: left;
 }
-.stackNodeRow b {
-  margin-left: auto;
-  white-space: nowrap;
+.distRow b {
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: 12px;
+  color: var(--foreground);
+  white-space: nowrap;
 }
-.stackDevices {
-  display: grid;
+.distRow em {
+  font-style: normal;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--faint);
+  min-width: 34px;
+  text-align: right;
+}
+
+/* Lower Full-Width Scalable Online Device Matrix */
+.rosterSection {
+  margin-top: 20px;
+  padding-top: 18px;
+  border-top: 1px solid var(--border);
+}
+.rosterToolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.rosterTitleGroup {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.rosterTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+.rosterTitle svg {
+  color: var(--accent);
+}
+.rosterFilterPills {
+  display: inline-flex;
+  align-items: center;
   gap: 5px;
-  padding-left: 10px;
+  flex-wrap: wrap;
 }
-.stackDeviceRow {
+.rosterPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 9999px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--faint);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.rosterPill:hover {
+  color: var(--foreground);
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+}
+.rosterPill[data-active="true"] {
+  background: color-mix(in srgb, var(--accent) 12%, var(--card));
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  color: var(--accent);
+  font-weight: 600;
+}
+.rosterPill[data-tone="warn"][data-active="true"] {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.4);
+  color: #b45309;
+}
+:global(.dark) .rosterPill[data-tone="warn"][data-active="true"] {
+  color: #fbbf24;
+}
+.rosterControls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.rosterSearch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.rosterSearch svg {
+  position: absolute;
+  left: 9px;
+  color: var(--faint);
+  pointer-events: none;
+}
+.rosterSearch input {
+  height: 28px;
+  width: 190px;
+  padding: 0 10px 0 28px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 12px;
+  outline: none;
+  transition: border-color 0.14s ease, width 0.16s ease;
+}
+.rosterSearch input:focus {
+  border-color: var(--accent);
+  width: 220px;
+}
+.viewToggle {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--muted) 65%, var(--card));
+}
+.viewToggle button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--faint);
+  font-size: 11.5px;
+  font-weight: 550;
+  cursor: pointer;
+}
+.viewToggle button[data-active="true"] {
+  background: var(--card);
+  color: var(--foreground);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+.rosterGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
+  gap: 10px;
+}
+.devCard {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 11px 13px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--muted) 38%, var(--card));
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+  min-width: 0;
+}
+.devCard:hover {
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--border));
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+}
+.devCardTop {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.devCardMid {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px 6px;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--faint);
+}
+.devCardBottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+}
+.devRelayPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 550;
+  color: var(--foreground);
   min-width: 0;
-  padding: 5px 8px;
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--muted) 55%, var(--card));
+}
+.devRelayPill i {
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  flex-shrink: 0;
+}
+.devRelayPill span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.devDriftTag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.14);
+  color: #b45309;
+  border: 1px solid rgba(245, 158, 11, 0.3);
+}
+:global(.dark) .devDriftTag {
+  color: #fbbf24;
+}
+.rosterTableWrap {
+  overflow-x: auto;
   border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.rosterTable {
+  width: 100%;
+  border-collapse: collapse;
   font-size: 12px;
+}
+.rosterTable th {
+  text-align: left;
+  padding: 8px 11px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--faint);
+  background: color-mix(in srgb, var(--muted) 55%, var(--card));
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+.rosterTable td {
+  padding: 8px 11px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+  white-space: nowrap;
+}
+.rosterTable tr:last-child td {
+  border-bottom: none;
+}
+.rosterTable tbody tr:hover td {
+  background: color-mix(in srgb, var(--muted) 32%, var(--card));
+}
+.rosterEmpty {
+  padding: 20px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--faint);
+  border: 1px dashed var(--border);
+  border-radius: 10px;
 }
 .stackDevIcon {
   color: var(--accent);
@@ -154,13 +399,14 @@
   font-weight: 600;
   color: var(--foreground);
   white-space: nowrap;
-  flex-shrink: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .stackDevId {
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 10.5px;
   color: var(--faint);
-  padding: 1px 4px;
+  padding: 1px 6px;
   border-radius: 5px;
   background: var(--card);
   border: 1px solid var(--border);
