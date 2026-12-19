@@ -20,6 +20,10 @@ import {
   KeyRound,
   ScrollText,
   RefreshCw,
+  Laptop,
+  Monitor,
+  Smartphone,
+  Terminal,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { personalUsage } from '@/components/personal-usage'
@@ -125,7 +129,291 @@ const CLIENT_TYPES = [
   { type: 'uri', name: 'URI', short: 'URI', icon: uriIcon },
 ] as const
 
-const QUICK_FORMATS = ['clash', 'clash-to-shadowrocket', 'surge', 'sing-box'] as const
+type DevicePlatformId = 'macos' | 'windows' | 'android' | 'ios' | 'linux'
+type QrSchemeId = 'raw' | 'v2rayn' | 'v2rayng' | 'shadowrocket' | 'clash' | 'surge' | 'loon'
+
+interface DeviceVpnTool {
+  id: string
+  name: string
+  short: string
+  format: string
+  icon: string
+  scheme: QrSchemeId
+  recommended?: boolean
+  fixedExit?: boolean
+  tip: string
+}
+
+const DEVICE_PLATFORMS: Array<{
+  id: DevicePlatformId
+  label: string
+  tools: DeviceVpnTool[]
+}> = [
+  {
+    id: 'macos',
+    label: 'macOS',
+    tools: [
+      {
+        id: 'mac-v2rayn',
+        name: 'v2rayN (Mihomo 内核)',
+        short: 'v2rayN',
+        format: 'clash',
+        icon: clashIcon,
+        scheme: 'v2rayn',
+        recommended: true,
+        fixedExit: true,
+        tip: '复制链接 → v2rayN「订阅分组设置」粘贴，内核选 Mihomo（完整保留两跳固定出口与 200ms 智能择优）。',
+      },
+      {
+        id: 'mac-clash',
+        name: 'Clash Verge / Mihomo',
+        short: 'Clash Verge',
+        format: 'clash',
+        icon: clashIcon,
+        scheme: 'clash',
+        fixedExit: true,
+        tip: '支持点「一键拉起」直接导入 Clash Verge / Mihomo Party / FlClash。',
+      },
+      {
+        id: 'mac-surge',
+        name: 'Surge Mac',
+        short: 'Surge Mac',
+        format: 'surgemac',
+        icon: surgeMacIcon,
+        scheme: 'surge',
+        tip: '支持一键拉起导入 Surge for Mac 配置。',
+      },
+      {
+        id: 'mac-stash',
+        name: 'Stash',
+        short: 'Stash',
+        format: 'stash',
+        icon: stashIcon,
+        scheme: 'clash',
+        fixedExit: true,
+        tip: '原生支持 Mihomo 链式配置与一键拉起导入。',
+      },
+      {
+        id: 'mac-singbox',
+        name: 'sing-box',
+        short: 'sing-box',
+        format: 'sing-box',
+        icon: singboxIcon,
+        scheme: 'raw',
+        tip: '复制 sing-box JSON 订阅链接导入客户端。',
+      },
+    ],
+  },
+  {
+    id: 'windows',
+    label: 'Windows',
+    tools: [
+      {
+        id: 'win-v2rayn',
+        name: 'v2rayN (Mihomo 内核)',
+        short: 'v2rayN',
+        format: 'clash',
+        icon: clashIcon,
+        scheme: 'v2rayn',
+        recommended: true,
+        fixedExit: true,
+        tip: '复制链接 → v2rayN「订阅分组」粘贴并启用 Mihomo 内核（完整保留固定出口）。',
+      },
+      {
+        id: 'win-clash',
+        name: 'Clash Verge / FlClash',
+        short: 'Clash / FlClash',
+        format: 'clash',
+        icon: clashIcon,
+        scheme: 'clash',
+        fixedExit: true,
+        tip: '支持一键拉起或粘贴链接导入，完整保留两跳固定出口。',
+      },
+      {
+        id: 'win-singbox',
+        name: 'sing-box',
+        short: 'sing-box',
+        format: 'sing-box',
+        icon: singboxIcon,
+        scheme: 'raw',
+        tip: '复制 sing-box 配置订阅地址导入。',
+      },
+    ],
+  },
+  {
+    id: 'android',
+    label: 'Android',
+    tools: [
+      {
+        id: 'and-flclash',
+        name: 'FlClash / Clash Meta',
+        short: 'FlClash / CMFA',
+        format: 'clash',
+        icon: clashIcon,
+        scheme: 'clash',
+        recommended: true,
+        fixedExit: true,
+        tip: 'Android 首选：支持 App 内扫码或一键拉起，完整保留 SmartRealm 两跳固定出口与自动择优。',
+      },
+      {
+        id: 'and-v2rayng',
+        name: 'v2rayNG',
+        short: 'v2rayNG',
+        format: 'v2ray',
+        icon: v2rayIcon,
+        scheme: 'v2rayng',
+        tip: 'v2rayNG 主界面扫一扫仅认单节点！请点「本机拉起」或在 v2rayNG「左上角 ≡ → 订阅分组设置 → +」粘贴链接（注：纯节点格式不含两跳固定出口）。',
+      },
+      {
+        id: 'and-surfboard',
+        name: 'Surfboard',
+        short: 'Surfboard',
+        format: 'surfboard',
+        icon: surfboardIcon,
+        scheme: 'raw',
+        tip: '复制 Surfboard 订阅链接粘贴导入。',
+      },
+      {
+        id: 'and-singbox',
+        name: 'sing-box (SFA)',
+        short: 'sing-box',
+        format: 'sing-box',
+        icon: singboxIcon,
+        scheme: 'raw',
+        tip: '复制 sing-box 配置链接导入 SFA。',
+      },
+    ],
+  },
+  {
+    id: 'ios',
+    label: 'iOS',
+    tools: [
+      {
+        id: 'ios-stash',
+        name: 'Stash（固定出口推荐）',
+        short: 'Stash',
+        format: 'stash',
+        icon: stashIcon,
+        scheme: 'clash',
+        recommended: true,
+        fixedExit: true,
+        tip: 'iOS 端原生兼容 Clash/Mihomo 链式代理，扫码或点「一键拉起」即可保留固定出口。',
+      },
+      {
+        id: 'ios-shadowrocket',
+        name: 'Shadowrocket（小火箭）',
+        short: '小火箭',
+        format: 'clash-to-shadowrocket',
+        icon: shadowrocketIcon,
+        scheme: 'shadowrocket',
+        recommended: true,
+        tip: '支持小火箭 App 直接扫码或手机浏览器一键拉起导入。',
+      },
+      {
+        id: 'ios-surge',
+        name: 'Surge',
+        short: 'Surge',
+        format: 'surge',
+        icon: surgeIcon,
+        scheme: 'surge',
+        tip: '支持扫码或一键拉起导入 Surge iOS。',
+      },
+      {
+        id: 'ios-loon',
+        name: 'Loon',
+        short: 'Loon',
+        format: 'loon',
+        icon: loonIcon,
+        scheme: 'loon',
+        tip: '支持扫码或一键拉起导入 Loon。',
+      },
+      {
+        id: 'ios-qx',
+        name: 'QuantumultX',
+        short: 'QuanX',
+        format: 'qx',
+        icon: quanxIcon,
+        scheme: 'raw',
+        tip: '复制 QuantumultX 专属订阅链接粘贴导入。',
+      },
+      {
+        id: 'ios-egern',
+        name: 'Egern',
+        short: 'Egern',
+        format: 'egern',
+        icon: egernIcon,
+        scheme: 'raw',
+        tip: '复制 Egern 配置订阅链接导入。',
+      },
+    ],
+  },
+  {
+    id: 'linux',
+    label: 'Linux / 路由',
+    tools: [
+      {
+        id: 'lin-mihomo',
+        name: 'Mihomo / OpenClash',
+        short: 'Mihomo / 软路由',
+        format: 'clash',
+        icon: clashIcon,
+        scheme: 'raw',
+        recommended: true,
+        fixedExit: true,
+        tip: '复制标准 Mihomo YAML 订阅链接，适用于 OpenClash / Nikki / ShellCrash / Linux Mihomo。',
+      },
+      {
+        id: 'lin-singbox',
+        name: 'sing-box',
+        short: 'sing-box',
+        format: 'sing-box',
+        icon: singboxIcon,
+        scheme: 'raw',
+        tip: '复制 sing-box JSON 订阅链接。',
+      },
+      {
+        id: 'lin-auto',
+        name: 'Auto（自动识别 UA）',
+        short: 'Auto',
+        format: 'auto',
+        icon: autoIcon,
+        scheme: 'raw',
+        tip: '根据客户端 User-Agent 自动匹配输出格式。',
+      },
+      {
+        id: 'lin-uri',
+        name: '通用 URI 节点列表',
+        short: 'URI',
+        format: 'uri',
+        icon: uriIcon,
+        scheme: 'raw',
+        tip: '明文节点 URI 列表，适合通用脚本或调试。',
+      },
+    ],
+  },
+]
+
+function detectDefaultPlatform(): DevicePlatformId {
+  if (typeof navigator === 'undefined') return 'macos'
+  const ua = (navigator.userAgent || '').toLowerCase()
+  if (/iphone|ipad|ipod/.test(ua)) return 'ios'
+  if (ua.includes('android')) return 'android'
+  if (ua.includes('windows')) return 'windows'
+  if (ua.includes('mac os') || ua.includes('macintosh')) return 'macos'
+  return 'linux'
+}
+
+function buildAppLaunchLink(scheme: QrSchemeId, url: string, remark: string): string | null {
+  const encUrl = encodeURIComponent(url)
+  const encName = encodeURIComponent(remark || 'SmartRealm')
+  if (scheme === 'clash') return `clash://install-config?url=${encUrl}&name=${encName}`
+  if (scheme === 'shadowrocket') return `shadowrocket://add/sub://${Base64.encode(url)}?remark=${encName}`
+  if (scheme === 'v2rayng') return `v2rayng://install-sub?url=${encUrl}#${encName}`
+  if (scheme === 'surge') return `surge:///install-config?url=${encUrl}`
+  if (scheme === 'loon') return `loon://import?sub=${encUrl}&name=${encName}`
+  return null
+}
+
 const PALETTE = ['#2563eb', '#0d9488', '#d97706', '#7c3aed', '#e11d48']
 
 function maskUrl(raw: string) {
@@ -163,10 +451,13 @@ function SubscriptionPage() {
     clientName: string
     clientIcon: string
   } | null>(null)
-  const [qrScheme, setQrScheme] = useState<
-    'raw' | 'v2rayn' | 'v2rayng' | 'shadowrocket' | 'clash' | 'surge' | 'loon'
-  >('clash')
-  const [selectedFormats, setSelectedFormats] = useState<Record<number, string>>({})
+  const [qrScheme, setQrScheme] = useState<QrSchemeId>('clash')
+  const [selectedPlatform, setSelectedPlatform] = useState<DevicePlatformId>(
+    () => detectDefaultPlatform()
+  )
+  const [selectedToolByFile, setSelectedToolByFile] = useState<
+    Record<string, string>
+  >({})
   const [copiedId, setCopiedId] = useState<string | null>(null)
 
   const { data: subscribeFilesData } = useQuery({
@@ -393,10 +684,20 @@ function SubscriptionPage() {
           const hasBrandPrefix = shortName !== file.name
           const monogram = shortName.slice(0, 1).toUpperCase() || 'S'
 
-          const activeType =
-            selectedFormats[file.id] ?? (usage ? 'clash' : 'auto')
-          const activeClient =
-            CLIENT_TYPES.find((c) => c.type === activeType) ?? CLIENT_TYPES[0]
+          const platformDef =
+            DEVICE_PLATFORMS.find((p) => p.id === selectedPlatform) ??
+            DEVICE_PLATFORMS[0]
+          const toolKey = `${file.id}:${platformDef.id}`
+          const activeTool =
+            platformDef.tools.find((t) => t.id === selectedToolByFile[toolKey]) ??
+            platformDef.tools[0]
+          const activeType = activeTool.format
+          const activeClient = {
+            type: activeTool.format,
+            name: activeTool.name,
+            short: activeTool.short,
+            icon: activeTool.icon,
+          }
 
           const activeURL = file.raw_output
             ? buildSubscriptionURL(
@@ -411,14 +712,9 @@ function SubscriptionPage() {
                 file.custom_short_code,
                 activeType
               )
-          const clashURL = `clash://install-config?url=${encodeURIComponent(
-            buildSubscriptionURL(
-              file.filename,
-              file.file_short_code,
-              file.custom_short_code,
-              'clash'
-            )
-          )}`
+          const launchURL = file.raw_output
+            ? null
+            : buildAppLaunchLink(activeTool.scheme, activeURL, shortName)
 
           const sum = usage ? Number(usage.up) + Number(usage.down) : 0
           const sharePct =
@@ -531,84 +827,80 @@ function SubscriptionPage() {
 
                 <div className={s.formatSection}>
                   {!file.raw_output && (
-                    <div className={s.formatStrip} role='group' aria-label='客户端格式'>
-                      {QUICK_FORMATS.map((ft) => {
-                        const c = CLIENT_TYPES.find((x) => x.type === ft)!
-                        return (
+                    <div className='space-y-2'>
+                      {/* 1. Device Platform Tabs */}
+                      <div
+                        className='flex flex-wrap items-center gap-1 rounded-lg bg-muted/60 p-1'
+                        role='tablist'
+                        aria-label='选择使用设备'
+                      >
+                        {DEVICE_PLATFORMS.map((plat) => {
+                          const isPlatActive = plat.id === platformDef.id
+                          const PlatIcon =
+                            plat.id === 'macos'
+                              ? Laptop
+                              : plat.id === 'windows'
+                                ? Monitor
+                                : plat.id === 'linux'
+                                  ? Terminal
+                                  : Smartphone
+                          return (
+                            <button
+                              key={plat.id}
+                              type='button'
+                              role='tab'
+                              aria-selected={isPlatActive}
+                              onClick={() => setSelectedPlatform(plat.id)}
+                              className={`inline-flex flex-1 cursor-pointer items-center justify-center gap-1 rounded-md px-2 py-1 text-[11.5px] font-medium whitespace-nowrap transition-all ${
+                                isPlatActive
+                                  ? 'bg-background text-foreground shadow-xs'
+                                  : 'text-muted-foreground hover:text-foreground'
+                              }`}
+                            >
+                              <PlatIcon className='size-3 shrink-0' />
+                              <span>{plat.label}</span>
+                            </button>
+                          )
+                        })}
+                      </div>
+
+                      {/* 2. VPN Tools for Selected Device */}
+                      <div
+                        className={s.formatStrip}
+                        role='group'
+                        aria-label={`${platformDef.label} 客户端列表`}
+                      >
+                        {platformDef.tools.map((tool) => (
                           <button
-                            key={ft}
+                            key={tool.id}
                             type='button'
                             className={s.formatChip}
-                            aria-pressed={activeType === ft}
+                            aria-pressed={activeTool.id === tool.id}
                             onClick={() =>
-                              setSelectedFormats((prev) => ({
+                              setSelectedToolByFile((prev) => ({
                                 ...prev,
-                                [file.id]: ft,
+                                [toolKey]: tool.id,
                               }))
                             }
                           >
-                            <img src={c.icon} alt={c.short} />
-                            <span>{c.short}</span>
+                            <img src={tool.icon} alt={tool.short} />
+                            <span>{tool.short}</span>
+                            {tool.fixedExit && (
+                              <span className='rounded bg-emerald-500/15 px-1 py-0.2 text-[9.5px] font-semibold text-emerald-700 dark:text-emerald-300'>
+                                固定出口
+                              </span>
+                            )}
                           </button>
-                        )
-                      })}
-                      <DropdownMenu>
-                        <DropdownMenuTrigger asChild>
-                          <button
-                            type='button'
-                            className={s.formatChip}
-                            aria-pressed={!QUICK_FORMATS.includes(activeType as any)}
-                          >
-                            <SlidersHorizontal size={12} />
-                            <span>
-                              {!QUICK_FORMATS.includes(activeType as any)
-                                ? activeClient.short
-                                : '更多'}
-                            </span>
-                            <ChevronDown size={12} />
-                          </button>
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent align='end' className='w-56 max-h-80 overflow-auto'>
-                          <p className='px-2 py-1.5 text-[11px] text-muted-foreground'>
-                            格式转换可能丢失链式规则
-                          </p>
-                          {CLIENT_TYPES.map((client) => (
-                            <DropdownMenuItem
-                              key={client.type}
-                              onClick={() => {
-                                setSelectedFormats((prev) => ({
-                                  ...prev,
-                                  [file.id]: client.type,
-                                }))
-                                const url = buildSubscriptionURL(
-                                  file.filename,
-                                  file.file_short_code,
-                                  file.custom_short_code,
-                                  client.type
-                                )
-                                handleCopy(
-                                  `card-${file.id}`,
-                                  url,
-                                  client.name,
-                                  client.type,
-                                  { name: shortName, icon: client.icon }
-                                )
-                              }}
-                              className='cursor-pointer'
-                            >
-                              <img
-                                src={client.icon}
-                                alt={client.name}
-                                className='mr-2 size-4 rounded-xs'
-                              />
-                              <span className='flex-1'>{client.name}</span>
-                              {activeType === client.type && (
-                                <Check size={14} className='text-primary' />
-                              )}
-                            </DropdownMenuItem>
-                          ))}
-                        </DropdownMenuContent>
-                      </DropdownMenu>
+                        ))}
+                      </div>
+
+                      {/* 3. Contextual 1-Line Import Guide */}
+                      <p className='rounded-lg border border-border/70 bg-muted/35 px-2.5 py-1.5 text-[11px] leading-relaxed text-muted-foreground'>
+                        <strong className='text-foreground'>
+                          {platformDef.label} · {activeTool.short}：
+                        </strong>
+                        {activeTool.tip}
+                      </p>
                     </div>
                   )}
 
@@ -640,14 +932,15 @@ function SubscriptionPage() {
                       className={s.vaultIconBtn}
                       title='显示扫码二维码'
                       aria-label='显示扫码二维码'
-                      onClick={() =>
+                      onClick={() => {
+                        setQrScheme(file.raw_output ? 'raw' : activeTool.scheme)
                         setQrModal({
                           url: activeURL,
                           name: shortName,
                           clientName: file.raw_output ? '原始订阅' : activeClient.name,
                           clientIcon: activeClient.icon,
                         })
-                      }
+                      }}
                     >
                       <QrCode size={14} />
                     </button>
@@ -677,12 +970,29 @@ function SubscriptionPage() {
                             : `复制 ${activeClient.short}`}
                       </span>
                     </button>
-                    {!file.raw_output && (
-                      <a href={clashURL} className={s.secondaryBtn}>
+                    {!file.raw_output && launchURL ? (
+                      <a href={launchURL} className={s.secondaryBtn}>
                         <Download size={15} />
-                        <span>导入 Clash</span>
+                        <span>拉起 {activeTool.short}</span>
                       </a>
-                    )}
+                    ) : !file.raw_output ? (
+                      <button
+                        type='button'
+                        className={s.secondaryBtn}
+                        onClick={() => {
+                          setQrScheme(activeTool.scheme)
+                          setQrModal({
+                            url: activeURL,
+                            name: shortName,
+                            clientName: activeClient.name,
+                            clientIcon: activeClient.icon,
+                          })
+                        }}
+                      >
+                        <QrCode size={15} />
+                        <span>查看二维码</span>
+                      </button>
+                    ) : null}
                   </div>
                 </div>
               </div>
