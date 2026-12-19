@@ -233,6 +233,13 @@ func (r *TrafficRepository) CreateMobileDevice(ctx context.Context, in MobileDev
 	if !in.Pair && (label == "" || platform == "") {
 		return MobileDevice{}, ErrMobileDeviceInvalid
 	}
+	// 扫码配对复用:订阅页默认就展示一个待扫码的二维码,每次打开/刷新页面都会请求配对,
+	// 同一用户同一订阅已有足够有效期的待扫码记录时直接复用,避免堆出一串没人扫的记录。
+	if in.Pair {
+		if d, err := r.reusablePair(ctx, in.FID, strings.TrimSpace(in.Owner)); err == nil {
+			return d, nil
+		}
+	}
 	idRaw := make([]byte, 8)
 	if _, err := rand.Read(idRaw); err != nil {
 		return MobileDevice{}, err
@@ -259,6 +266,22 @@ func (r *TrafficRepository) CreateMobileDevice(ctx context.Context, in MobileDev
 		return MobileDevice{}, fmt.Errorf("create mobile device: %w", err)
 	}
 	return r.GetMobileDevice(ctx, id)
+}
+
+// mobilePairReuseMinLeft 复用待扫码记录时要求的最短剩余有效期:快过期的码展示出来
+// 没扫完就失效,体验更差,不如直接换新。
+const mobilePairReuseMinLeft = time.Minute
+
+// reusablePair 查找可复用的待扫码记录(同一用户、同一订阅、未吊销、剩余有效期足够)。
+func (r *TrafficRepository) reusablePair(ctx context.Context, fid int64, owner string) (MobileDevice, error) {
+	minExpiry := time.Now().Add(mobilePairReuseMinLeft).Unix()
+	d, err := scanMobileDevice(r.db.QueryRowContext(ctx, mobileDeviceSelect+`
+		WHERE fid = ? AND owner = ? AND status = ? AND revoked = 0 AND expires_at > ?
+		ORDER BY created_at DESC LIMIT 1`, fid, owner, MobileStatusPending, minExpiry))
+	if errors.Is(err, sql.ErrNoRows) {
+		return MobileDevice{}, ErrMobileDeviceNotFound
+	}
+	return d, err
 }
 
 // GetMobileDevice 按 id 读取设备。

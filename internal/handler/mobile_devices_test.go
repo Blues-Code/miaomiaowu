@@ -450,3 +450,62 @@ func TestMobileDeviceUserScope(t *testing.T) {
 		t.Fatalf("管理员列表应包含未吊销的全部设备: %s", rec.Body.String())
 	}
 }
+
+// AC10:订阅页默认展示一个待扫码二维码,反复打开/刷新页面不应堆出多条待扫码记录。
+// 同一用户同一订阅在有效期内复用;被认领、过期、作废后才换新;不同用户/不同订阅互不复用。
+func TestMobilePairReuse(t *testing.T) {
+	f := newMobileDevFixture(t)
+	pair := func() storage.MobileDevice { return f.create(t, `{"fid":`+itoa(f.fid)+`,"mode":"pair"}`) }
+
+	first := pair()
+	if again := pair(); again.ID != first.ID || again.Token != first.Token {
+		t.Fatalf("有效期内应复用同一个待扫码记录: %s vs %s", first.ID, again.ID)
+	}
+
+	// 被 v2rayNG 直接拉取认领后,下一次请求应得到新码
+	f.get(first.Token, "", uaV2rayNG)
+	second := pair()
+	if second.ID == first.ID {
+		t.Fatal("认领后应生成新的待扫码记录")
+	}
+
+	// 过期后换新
+	expirePair(t, f.dbPath, second.ID)
+	third := pair()
+	if third.ID == second.ID {
+		t.Fatal("过期后应生成新的待扫码记录")
+	}
+
+	// 作废后换新
+	if rec := f.adminDo(http.MethodDelete, MobileDevicesAdminPrefix+"/"+third.ID, ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("作废失败: %d", rec.Code)
+	}
+	if fourth := pair(); fourth.ID == third.ID {
+		t.Fatal("作废后应生成新的待扫码记录")
+	}
+
+	// 手动登记不受复用影响,每次都是新设备
+	m1 := f.create(t, `{"fid":`+itoa(f.fid)+`,"mode":"manual","label":"A","platform":"android"}`)
+	m2 := f.create(t, `{"fid":`+itoa(f.fid)+`,"mode":"manual","label":"B","platform":"android"}`)
+	if m1.ID == m2.ID {
+		t.Fatal("手动登记不应复用")
+	}
+
+	// 不同用户之间不复用(alice 拿不到 boss 的待扫码记录)
+	ctx := context.Background()
+	if err := f.repo.CreateUser(ctx, "alice", "a@t.local", "alice", "h", storage.RoleUser, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.repo.SetUserSubscriptions(ctx, "alice", []int64{f.fid}); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodPost, MobileDevicesUserPrefix, strings.NewReader(`{"fid":`+itoa(f.fid)+`,"mode":"pair"}`))
+	r = r.WithContext(auth.ContextWithUsername(r.Context(), "alice"))
+	rec := httptest.NewRecorder()
+	NewMobileDevicesUserHandler(f.repo).ServeHTTP(rec, r)
+	var resp struct{ Device storage.MobileDevice }
+	_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+	if rec.Code != http.StatusCreated || resp.Device.Owner != "alice" {
+		t.Fatalf("alice 应拿到自己的新待扫码记录: %d %+v", rec.Code, resp.Device)
+	}
+}

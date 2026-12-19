@@ -1,7 +1,7 @@
 // @ts-nocheck
 import { RoutingPolicy } from '@/components/routing-policy'
 import { EditSubscription } from '@/components/edit-subscription'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, Link, redirect } from '@tanstack/react-router'
 import { QRCodeCanvas } from 'qrcode.react'
@@ -25,11 +25,11 @@ import {
   EyeOff,
   Sparkles,
   ExternalLink,
-  Plus,
 } from 'lucide-react'
 import {
   describeMobileDevice,
   mobileDeviceURL,
+  type MobileDeviceRecord,
   useMobileDeviceActions,
   useMobileDevices,
 } from '@/components/mobile-devices-panel'
@@ -38,6 +38,7 @@ import { personalUsage } from '@/components/personal-usage'
 import { profileQueryFn } from '@/lib/profile'
 import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
+import { useNowSec } from '@/hooks/use-now-sec'
 import {
   Card,
   CardDescription,
@@ -145,10 +146,10 @@ const DEVICE_PLATFORMS: Array<{
         fixedExit: true,
         desc: '一条链接走天下 · 拉取时服务端自动识别 UA（FlClash/Clash/v2rayNG/小火箭/Surge/Stash/Loon/sing-box）',
         qrHint:
-          '纯 https:// 通用码（?t=auto）：可直接用 v2rayNG / FlClash / Stash 扫码导入！若手机里已添加过完全相同的旧链接，v2rayNG 会因去重弹「失败」，请先删旧分组或点上方「扫码添加手机」生成手机专属链接。',
+          '纯 https:// 通用码（?t=auto）：可直接用 v2rayNG / FlClash / Stash 扫码导入。手机上推荐扫「新手机（扫码）」模式下的专属码，每台手机地址不同，不会因 v2rayNG 去重而弹「失败」。',
         steps: [
           '支持直接扫码或复制链接：FlClash/Clash/Stash 下发 Mihomo 两跳 YAML；v2rayNG 自动下发完整 Xray 两跳 JSON',
-          '手机端建议先点右侧「扫码添加手机」，用相机扫码自动登记机型（每台手机独立链接，可单台吊销）',
+          '手机直接扫右侧二维码即可：每台手机一个专属码，扫完自动换新；用相机扫还能登记机型（可单台吊销）',
           '唯一例外：桌面端 v2rayN 带 v2ray UA，若需跑 Mihomo 两跳固定出口请选右侧「固定出口直出」',
         ],
       },
@@ -325,9 +326,9 @@ const DEVICE_PLATFORMS: Array<{
         fixedExit: true,
         desc: '原生 Xray 全量配置 · 支持 App 内直接扫码 · 自动两跳固定出口 + leastPing 切线',
         qrHint:
-          '直接打开 v2rayNG「右上角 + → 扫描二维码」扫此纯 https:// 订阅码即可自动命名并拉取！（注意：若 v2rayNG 里已存在完全相同的旧链接会因去重弹「失败」，请先删旧分组或点上方「扫码添加手机」生成手机专属链接）',
+          '直接打开 v2rayNG「右上角 + → 扫描二维码」扫右侧二维码即可自动命名并拉取。默认是这台手机的专属码，地址每台不同，不会因去重弹「失败」。',
         steps: [
-          '建议先点上方「扫码添加手机」生成手机专属链接（同时避免与旧订阅重复）',
+          '右侧二维码默认是新手机专属码，扫完自动换新，多台手机依次扫即可',
           '打开 v2rayNG 右上角「+」→「扫描二维码」直接扫右侧二维码',
           '自动新增「SmartRealm」分组并拉取 1 张 Xray 全量配置卡（内置 35 条两跳链 + 自动切线），点连接即可',
         ],
@@ -565,9 +566,10 @@ function SubscriptionPage() {
   const [revealUrl, setRevealUrl] = useState(false)
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
   const [rotateConfirmOpen, setRotateConfirmOpen] = useState(false)
-  // 手机订阅:选中某台手机时,下方二维码/链接切换为该手机的专属链接
+  // 手机订阅:默认("新手机"模式)二维码是一个待扫码的手机专属链接,文字链接仍是通用链接;
+  // 选中某台已登记手机时,二维码和文字链接都切换为该手机的专属链接
   const [selectedMobileId, setSelectedMobileId] = useState<string>('')
-  const [creatingMobile, setCreatingMobile] = useState(false)
+  const nowSec = useNowSec(5_000)
   // 订阅页对所有用户开放,走用户入口:只管理自己名下的手机
   const mobileActions = useMobileDeviceActions('user')
 
@@ -739,10 +741,60 @@ function SubscriptionPage() {
     platformDef.id === 'ios' ||
     platformDef.id === 'auto'
 
-  // 只有带 token 的设备才有专属链接;UA 自动发现的记录不可选
+  // 只有带 token 且已登记的设备才可选;UA 自动发现的记录没有专属链接,待扫码记录由"新手机"模式承载
   const activeMobileDev = isMobileBindingTab
-    ? activeFileMobiles.find((m) => m.id === selectedMobileId && m.token) ?? null
+    ? activeFileMobiles.find(
+        (m) => m.id === selectedMobileId && m.token && m.status === 'active'
+      ) ?? null
     : null
+
+  // "新手机"模式下二维码用的待扫码配对。为什么默认就给每台手机一个新码:
+  // v2rayNG 内置扫码器按完整地址去重,同一通用链接扫第二次会直接弹「失败」;
+  // 每台手机一个不同地址,既不会撞重复,又能顺带登记设备。服务端会复用有效期内的待扫码记录,
+  // 反复打开/刷新页面不会堆积;扫完被认领后这里拿不到待扫码记录,下面的 effect 自动换新码。
+  const pairDevice: MobileDeviceRecord | null =
+    isMobileBindingTab && !activeMobileDev
+      ? activeFileMobiles.find(
+          (m) =>
+            m.status === 'pending' &&
+            m.token &&
+            !m.revoked &&
+            m.expiresAt - nowSec > 30
+        ) ?? null
+      : null
+  const needPair = Boolean(
+    isMobileBindingTab &&
+      activeFile &&
+      !activeMobileDev &&
+      !pairDevice &&
+      mobileDevicesData !== undefined
+  )
+  const activeFileId = activeFile?.id
+  const pairRequestRef = useRef<number | null>(null)
+  useEffect(() => {
+    if (!needPair || activeFileId === undefined) return
+    if (pairRequestRef.current === activeFileId) return // 同一订阅的请求还在路上
+    pairRequestRef.current = activeFileId
+    void mobileActions.createPair(activeFileId).finally(() => {
+      pairRequestRef.current = null
+    })
+    // mobileActions 每次渲染都是新对象,只在"需要新码"或订阅切换时触发
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [needPair, activeFileId])
+
+  // 认领提示:刚才展示的码被扫走(变成 active)时告诉用户登记结果,二维码随即换成下一个新码
+  const shownPairIdRef = useRef<string | null>(null)
+  useEffect(() => {
+    const prevId = shownPairIdRef.current
+    shownPairIdRef.current = pairDevice?.id ?? null
+    if (!prevId || prevId === pairDevice?.id) return
+    const claimed = (mobileDevicesData ?? []).find(
+      (m) => m.id === prevId && m.status === 'active'
+    )
+    if (claimed) {
+      toast.success(`已登记：${claimed.label || '新手机'}，二维码已换成下一台手机的新码`)
+    }
+  }, [pairDevice?.id, mobileDevicesData])
 
   // 手机专属链接不带 t 参数:服务端按拉取客户端的 UA 自动选格式,浏览器打开则是登记页
   const baseSubURL = activeMobileDev?.token
@@ -763,19 +815,6 @@ function SubscriptionPage() {
         )
     : ''
 
-  // 扫码添加手机:签发一个 10 分钟有效的配对链接并自动选中,二维码随即切换为该链接
-  const handleAddPhone = async () => {
-    if (!activeFile) return
-    setCreatingMobile(true)
-    const d = await mobileActions.createPair(activeFile.id)
-    setCreatingMobile(false)
-    if (d) {
-      setSelectedMobileId(d.id)
-      setQrMode('raw')
-      toast.success('已生成手机二维码，请用手机相机或微信扫码')
-    }
-  }
-
   // Append #remark fragment for clipboard/direct URL imports (fixes v2rayNG defaulting group tab to "import sub")
   const activeURL =
     baseSubURL && activeFile?.name
@@ -787,9 +826,25 @@ function SubscriptionPage() {
       ? buildAppLaunchLink(activeTool.scheme, baseSubURL, activeFile.name)
       : null
 
-  // 选中手机时固定用纯网址码:相机/微信扫码才能打开登记页上报机型
-  const qrValue =
-    !activeMobileDev && qrMode === 'deeplink' && launchURL ? launchURL : activeURL
+  // 二维码内容:
+  // - 选中已登记手机:固定用该手机专属链接的纯网址码(相机扫可更新机型);
+  // - "新手机"模式:用待扫码配对链接,仍按当前客户端支持深链/纯网址两种码;
+  // - 其他情况(电脑标签页、配对还没生成好):沿用通用链接。
+  const pairURL = pairDevice?.token ? mobileDeviceURL(pairDevice.token) : ''
+  const remark = activeFile?.name ? `#${encodeURIComponent(activeFile.name)}` : ''
+  const pairLaunchURL =
+    pairURL && activeFile && !activeFile.raw_output
+      ? buildAppLaunchLink(activeTool.scheme, pairURL, activeFile.name)
+      : null
+  const qrValue = activeMobileDev
+    ? activeURL
+    : pairURL
+      ? qrMode === 'deeplink' && pairLaunchURL
+        ? pairLaunchURL
+        : `${pairURL}${remark}`
+      : qrMode === 'deeplink' && launchURL
+        ? launchURL
+        : activeURL
 
   const handleCopy = async (urlText: string, label: string) => {
     if (!urlText) return
@@ -1216,10 +1271,10 @@ function SubscriptionPage() {
                             : 'border-border bg-background text-muted-foreground hover:text-foreground'
                         }`}
                       >
-                        通用链接
+                        新手机（扫码）
                       </button>
                       {activeFileMobiles
-                        .filter((m) => m.token)
+                        .filter((m) => m.token && m.status === 'active')
                         .map((m) => (
                           <button
                             key={m.id}
@@ -1232,37 +1287,16 @@ function SubscriptionPage() {
                             }`}
                           >
                             <span
-                              className={`size-1.5 rounded-full ${
-                                m.status === 'pending'
-                                  ? 'bg-amber-400'
-                                  : 'bg-emerald-500'
-                              }`}
+                              className='size-1.5 rounded-full bg-emerald-500'
                             />
                             {m.label || '待扫码'}
                           </button>
                         ))}
-                      <button
-                        type='button'
-                        disabled={creatingMobile}
-                        onClick={() => void handleAddPhone()}
-                        className='inline-flex cursor-pointer items-center gap-1 rounded-md border border-dashed border-primary/50 bg-background px-2 py-1 text-[11px] font-medium text-primary hover:bg-primary/5 disabled:opacity-60'
-                      >
-                        <Plus className='size-3' />
-                        {creatingMobile ? '生成中…' : '扫码添加手机'}
-                      </button>
                     </div>
                     {activeMobileDev && (
                       <div className='mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2 text-[11px]'>
-                        <span
-                          className={
-                            activeMobileDev.status === 'pending'
-                              ? 'text-amber-600 dark:text-amber-400'
-                              : 'text-muted-foreground'
-                          }
-                        >
-                          {activeMobileDev.status === 'pending'
-                            ? '等待扫码：用手机相机或微信扫下方二维码（10 分钟内有效，仅限一台手机）'
-                            : `已登记 · ${describeMobileDevice(activeMobileDev) || '等待手机上报详细信息'}`}
+                        <span className='text-muted-foreground'>
+                          {`已登记 · ${describeMobileDevice(activeMobileDev) || '等待手机上报详细信息'}`}
                         </span>
                         <button
                           type='button'
@@ -1273,7 +1307,7 @@ function SubscriptionPage() {
                           }}
                           className='cursor-pointer text-destructive hover:underline'
                         >
-                          {activeMobileDev.status === 'pending' ? '作废' : '吊销这台手机'}
+                          吊销这台手机
                         </button>
                       </div>
                     )}
@@ -1309,14 +1343,14 @@ function SubscriptionPage() {
                     <p
                       className={s.qrStageHint}
                       data-warn={
-                        activeTool.qrWarn && !activeMobileDev ? 'true' : undefined
+                        activeTool.qrWarn && !activeMobileDev && !pairURL ? 'true' : undefined
                       }
                     >
                       {/* 手机模式下二维码是该手机专属链接,提示扫码方式与能采集到的信息,通用客户端说明不再适用 */}
                       {activeMobileDev
-                        ? activeMobileDev.status === 'pending'
-                          ? '用手机相机或微信扫码：打开登记页自动识别机型，再一键导入客户端。也可在 v2rayNG / 小火箭里直接扫，但只能记录客户端名称。'
-                          : '这是该手机的专属链接。想补全或更新机型信息，用手机相机再扫一次即可，客户端无需重新导入。'
+                        ? '这是该手机的专属链接。想补全或更新机型信息，用手机相机再扫一次即可，客户端无需重新导入。'
+                        : pairURL
+                        ? '这是一台新手机的专属码：v2rayNG / 小火箭等客户端扫码直接导入，用相机或微信扫还能登记机型。每台手机扫一个码，扫完自动换新；电脑请复制下方通用链接。'
                         : activeFile.raw_output
                         ? '手机扫描二维码或直接复制下方订阅地址导入。'
                         : qrMode === 'raw' && launchURL
