@@ -29,7 +29,9 @@ traffic-info-*
 .claude 
 build
 
-internal/web/dist
+# 前端构建产物不入库,但保留占位文件,让未构建前端时 go build/vet/test ./... 也能通过 embed
+internal/web/dist/*
+!internal/web/dist/.gitkeep
 data/*
 .vscode
 VERSION.md
@@ -37,6 +39,11 @@ miaomiaowu.db
 .idea
 VALIDATION_INTEGRATION_PLAN.md
 *.md
+# 架构决策记录需要入库(审查以 docs/decisions.md 为准)
+!docs/*.md
 bin/*
 # go test 里初始化 logger 会在各包目录下生成 data/logs/,不入库
 **/data/logs/
+# 本地编译出的后端二进制(根目录),发布产物走 CI,不入库
+/server
+/smartrealm/agent/smartrealm-agent
