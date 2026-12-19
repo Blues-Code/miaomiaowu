@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"miaomiaowu/internal/auth"
+	"miaomiaowu/internal/logger"
 	"miaomiaowu/internal/storage"
 )
 
@@ -108,6 +109,7 @@ func writeMobileError(w http.ResponseWriter, err error) {
 	status := mobileStatusOf(err)
 	msg := err.Error()
 	if status == http.StatusInternalServerError {
+		logger.Error("mobile-devices 内部错误", "error", err)
 		msg = "服务器内部错误"
 	}
 	writeError(w, status, errors.New(msg))

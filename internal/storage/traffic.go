@@ -427,7 +427,16 @@ func NewTrafficRepository(path string) (*TrafficRepository, error) {
 		}
 	}
 
-	db, err := sql.Open("sqlite", path)
+	dsn := path
+	if path != ":memory:" && !strings.Contains(path, "_pragma=") {
+		sep := "?"
+		if strings.Contains(path, "?") {
+			sep = "&"
+		}
+		dsn = path + sep + "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
+	}
+
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite db: %w", err)
 	}

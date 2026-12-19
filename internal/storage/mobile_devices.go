@@ -336,6 +336,9 @@ func (r *TrafficRepository) CreateMobileDevice(ctx context.Context, in MobileDev
 		return MobileDevice{}, err
 	}
 	now := time.Now().Unix()
+	// 创建新配对前顺手清理过期未认领记录（仅在写路径做 best-effort 清理，避免 GET 列表触发写锁）
+	_, _ = r.db.ExecContext(ctx, `DELETE FROM mobile_devices WHERE status = ? AND expires_at > 0 AND expires_at < ?`,
+		MobileStatusPending, now)
 	status, expires := MobileStatusActive, int64(0)
 	if in.Pair {
 		status, expires = MobileStatusPending, now+int64(MobilePairTTL/time.Second)
@@ -381,17 +384,15 @@ func (r *TrafficRepository) GetMobileDevice(ctx context.Context, id string) (Mob
 }
 
 // ListMobileDevices 列出设备,按最近活跃倒序。fid<=0 表示不限订阅,owner 为空表示不限归属
-// (管理员视图);普通用户视图必须传自己的用户名。顺带清理过期未认领的配对记录,避免面板里堆满没人扫的二维码。
+// (管理员视图);普通用户视图必须传自己的用户名。纯只读查询（过滤掉过期未认领配对），
+// 避免在 GET 列表接口里执行写操作导致与定时任务/并发写入争抢 SQLite 写锁。
 func (r *TrafficRepository) ListMobileDevices(ctx context.Context, fid int64, owner string) ([]MobileDevice, error) {
 	if r == nil || r.db == nil {
 		return nil, errors.New("traffic repository not initialized")
 	}
 	now := time.Now().Unix()
-	if _, err := r.db.ExecContext(ctx, `DELETE FROM mobile_devices WHERE status = ? AND expires_at > 0 AND expires_at < ?`,
-		MobileStatusPending, now); err != nil {
-		return nil, fmt.Errorf("purge expired mobile pairs: %w", err)
-	}
-	query, args := mobileDeviceSelect+` WHERE revoked = 0`, []any{}
+	query := mobileDeviceSelect + ` WHERE revoked = 0 AND NOT (status = ? AND expires_at > 0 AND expires_at < ?)`
+	args := []any{MobileStatusPending, now}
 	if fid > 0 {
 		query += ` AND fid = ?`
 		args = append(args, fid)
