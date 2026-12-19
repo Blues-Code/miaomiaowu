@@ -1,4 +1,5 @@
 import { useState, useRef } from 'react'
+import { Shield } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -212,6 +213,7 @@ export function WireGuardEditor() {
     >
       <DialogTrigger asChild>
         <Button size='sm' variant='outline'>
+          <Shield size={14} />
           WireGuard 配置
         </Button>
       </DialogTrigger>

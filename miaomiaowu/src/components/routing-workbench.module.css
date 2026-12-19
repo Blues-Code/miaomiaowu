@@ -10,29 +10,42 @@
 /* === Top Header Deck === */
 .deck {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  flex-wrap: wrap;
-  padding: 18px 22px;
+  flex-direction: column;
   border-radius: 16px;
-  background: #ffffff;
+  background: var(--card);
   border: 1px solid var(--border);
   box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+  overflow: hidden;
 }
-:global(.dark) .deck {
-  background: #141820;
-}
-.deckMain {
+.deckTop {
   display: flex;
   align-items: center;
-  gap: 20px;
+  justify-content: space-between;
+  gap: 14px 20px;
+  flex-wrap: wrap;
+  padding: 16px 20px;
+}
+.deckBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 20px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  background: color-mix(in srgb, var(--muted) 26%, var(--card));
+}
+.deckBarGroup {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   flex-wrap: wrap;
 }
 .deckTitleRow {
   display: flex;
   align-items: center;
   gap: 12px;
+  min-width: 0;
 }
 .deckIcon {
   width: 40px;
@@ -1148,11 +1161,13 @@
   background: linear-gradient(145deg, #1a2130, #141820);
 }
 .flowSource[data-active="true"] {
-  border-color: #0f172a;
-  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.09);
+  border-color: color-mix(in srgb, var(--primary) 58%, var(--border));
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--primary) 10%, transparent),
+    0 4px 14px rgba(37, 99, 235, 0.08);
 }
 :global(.dark) .flowSource[data-active="true"] {
-  border-color: #38bdf8;
+  border-color: color-mix(in srgb, var(--primary) 72%, var(--border));
 }
 .flowPulse {
   width: 11px;

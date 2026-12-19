@@ -1027,7 +1027,7 @@ export function RoutingWorkbench({
 
       {/* Top Hero Deck */}
       <header className={s.deck}>
-        <div className={s.deckMain}>
+        <div className={s.deckTop}>
           <div className={s.deckTitleRow}>
             <span className={s.deckIcon}>
               <Route size={19} />
@@ -1084,82 +1084,87 @@ export function RoutingWorkbench({
           </div>
         </div>
 
-        <div className={s.deckActions}>
-          {scope === 'personal' && (
-            <>
-              <Button
-                variant='outline'
-                size='sm'
-                disabled={saving || !data || isFetching}
-                onClick={() => fileInputRef.current?.click()}
-              >
-                <Upload size={14} />
-                导入 v2rayN
-              </Button>
-              <input
-                ref={fileInputRef}
-                type='file'
-                hidden
-                aria-label='导入路由文件'
-                accept='.json'
-                onChange={async (e) => {
-                  const f = e.target.files?.[0]
-                  e.target.value = ''
-                  if (!f) return
-                  try {
-                    if (f.size > 131072) throw Error('文件不能超过 128 KiB')
-                    const list = fromV4(await f.text())
-                    const merged = dedupeRules([...rules, ...list])
-                    if (merged.rules.length > 256)
-                      throw Error('去重合并后仍超过 256 条，请先精简')
-                    const added = merged.rules.length - rules.length
-                    const rem = merged.removedExact + merged.removedShadow
-                    change(merged.rules)
-                    toast.success(
-                      `已导入 ${added} 条新规则${rem ? `（自动去重 ${rem} 条）` : ''}，核对后保存`
-                    )
-                  } catch (err) {
-                    toast.error(
-                      err instanceof SyntaxError
-                        ? '请选择正确的 JSON 文件'
-                        : String(err)
-                    )
-                  }
-                }}
-              />
-              <WireGuardEditor />
-            </>
-          )}
-          <Button
-            variant={historyOpen ? 'default' : 'outline'}
-            size='sm'
-            disabled={!data}
-            onClick={() => {
-              setHistoryOpen((v) => !v)
-              setSelectedRev(null)
-            }}
-          >
-            <History size={14} />
-            版本历史 (r{data?.[scope].revision ?? 0})
-          </Button>
-          <Button
-            variant='outline'
-            size='sm'
-            onClick={() => setLiveConnOpen(true)}
-            title='查看本机实时连接、命中规则与一键加入分流策略'
-          >
-            <Zap size={14} />
-            实时流量透视
-          </Button>
-          <Button
-            variant='outline'
-            size='sm'
-            disabled={!rules.length}
-            onClick={exportYamlFile}
-          >
-            <Download size={14} />
-            导出 YAML
-          </Button>
+        <div className={s.deckBar}>
+          <div className={s.deckBarGroup}>
+            <Button
+              variant='default'
+              size='sm'
+              onClick={() => setLiveConnOpen(true)}
+              title='查看本机实时连接、命中规则与一键加入分流策略'
+            >
+              <Zap size={14} />
+              实时流量透视
+            </Button>
+            {scope === 'personal' && (
+              <>
+                <Button
+                  variant='outline'
+                  size='sm'
+                  disabled={saving || !data || isFetching}
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  <Upload size={14} />
+                  导入 v2rayN
+                </Button>
+                <input
+                  ref={fileInputRef}
+                  type='file'
+                  hidden
+                  aria-label='导入路由文件'
+                  accept='.json'
+                  onChange={async (e) => {
+                    const f = e.target.files?.[0]
+                    e.target.value = ''
+                    if (!f) return
+                    try {
+                      if (f.size > 131072) throw Error('文件不能超过 128 KiB')
+                      const list = fromV4(await f.text())
+                      const merged = dedupeRules([...rules, ...list])
+                      if (merged.rules.length > 256)
+                        throw Error('去重合并后仍超过 256 条，请先精简')
+                      const added = merged.rules.length - rules.length
+                      const rem = merged.removedExact + merged.removedShadow
+                      change(merged.rules)
+                      toast.success(
+                        `已导入 ${added} 条新规则${rem ? `（自动去重 ${rem} 条）` : ''}，核对后保存`
+                      )
+                    } catch (err) {
+                      toast.error(
+                        err instanceof SyntaxError
+                          ? '请选择正确的 JSON 文件'
+                          : String(err)
+                      )
+                    }
+                  }}
+                />
+                <WireGuardEditor />
+              </>
+            )}
+          </div>
+
+          <div className={s.deckBarGroup}>
+            <Button
+              variant={historyOpen ? 'default' : 'outline'}
+              size='sm'
+              disabled={!data}
+              onClick={() => {
+                setHistoryOpen((v) => !v)
+                setSelectedRev(null)
+              }}
+            >
+              <History size={14} />
+              版本历史 (r{data?.[scope].revision ?? 0})
+            </Button>
+            <Button
+              variant='outline'
+              size='sm'
+              disabled={!rules.length}
+              onClick={exportYamlFile}
+            >
+              <Download size={14} />
+              导出 YAML
+            </Button>
+          </div>
         </div>
       </header>
 
