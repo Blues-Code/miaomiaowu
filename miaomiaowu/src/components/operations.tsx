@@ -1198,8 +1198,8 @@ const BIZ_META: Record<
 const BIZ_QUICK_PRESETS: Array<{ name: string; url: string; cat: BizCategory }> = [
   { name: "YouTube", url: "https://www.youtube.com/", cat: "custom" },
   { name: "X (Twitter)", url: "https://x.com/", cat: "custom" },
-  { name: "Netflix", url: "https://www.netflix.com/", cat: "custom" },
-  { name: "Cursor", url: "https://www.cursor.com/", cat: "custom" },
+  { name: "Netflix", url: "https://assets.nflxext.com/us/ffe/siteui/common/icons/nficon2016.ico", cat: "custom" },
+  { name: "Cursor", url: "https://cursor.com/favicon.ico", cat: "custom" },
   { name: "Notion", url: "https://www.notion.so/", cat: "custom" },
   { name: "Spotify", url: "https://open.spotify.com/", cat: "custom" },
 ];
@@ -1304,7 +1304,8 @@ function Business({ live, d }: { live: Live; d?: Pilot }) {
   const { pending, save } = useSave();
   const [catFilter, setCatFilter] = useState<"all" | BizCategory | "issue">("all");
   const [viewMode, setViewMode] = useState<"cards" | "waterfall">("cards");
-  const [sortBy, setSortBy] = useState<"group" | "fast" | "slow">("fast");
+  const [sortBy, setSortBy] = useState<"group" | "fast" | "slow">("group");
+  const [inspectedSite, setInspectedSite] = useState<string | null>(null);
   const [manageOpen, setManageOpen] = useState(false);
   const [draftSites, setDraftSites] = useState<CustomSite[]>([]);
   const [newName, setNewName] = useState("");
@@ -1498,6 +1499,7 @@ function Business({ live, d }: { live: Live; d?: Pilot }) {
   };
   const globalAiAvg = avgMs(enriched.filter((x) => x.meta.cat === "global_ai"));
   const cnAiAvg = avgMs(enriched.filter((x) => x.meta.cat === "cn_ai"));
+  const coreAvg = avgMs(enriched.filter((x) => x.meta.cat === "core"));
 
   const catCounts = {
     all: enriched.length,
@@ -1723,36 +1725,52 @@ function Business({ live, d }: { live: Live; d?: Pilot }) {
 
       {enriched.length ? (
         <>
-          {/* 4-Card KPI Telemetry Summary */}
-          <div className={s.bizKpiGrid}>
-            <div className={s.bizKpi}>
-              <span>最近探测源</span>
-              <strong className={s.bizKpiRoute} title={enriched[0].routeName}>
-                {prettyNode(enriched[0].routeName)}
-              </strong>
-              <small>{time(enriched[0].time)}</small>
-            </div>
-            <div className={s.bizKpi}>
-              <span>站点连通概览</span>
+          {/* Compact Single-Row Executive Latency Ribbon */}
+          <div className={s.radarRibbon}>
+            <div className={s.radarHealth}>
+              <i
+                className={s.radarPulse}
+                data-tone={failCount > 0 ? "danger" : warnCount > 0 ? "warn" : "ok"}
+              />
               <strong>
-                {respondedCount} / {enriched.length}
-                <em>{Math.round((respondedCount / enriched.length) * 100)}%</em>
+                {okCount} / {enriched.length}
               </strong>
-              <div className={s.bizKpiPills}>
-                <span data-tone="ok">正常 {okCount}</span>
-                {warnCount > 0 && <span data-tone="warn">受限 {warnCount}</span>}
-                {failCount > 0 && <span data-tone="danger">超时 {failCount}</span>}
+              <span>
+                {okCount === enriched.length
+                  ? "全部畅通"
+                  : warnCount > 0 && failCount === 0
+                    ? `${warnCount} 站受限`
+                    : `${failCount} 站异常`}
+              </span>
+              <em className={s.radarPct}>
+                {Math.round((respondedCount / enriched.length) * 100)}%
+              </em>
+            </div>
+
+            <div className={s.radarBenchmarks}>
+              <div className={s.radarBenchItem}>
+                <span>海外 AI</span>
+                <b>{globalAiAvg != null ? `${globalAiAvg} ms` : "—"}</b>
+              </div>
+              <i className={s.radarDiv} />
+              <div className={s.radarBenchItem}>
+                <span>国产 AI</span>
+                <b>{cnAiAvg != null ? `${cnAiAvg} ms` : "—"}</b>
+              </div>
+              <i className={s.radarDiv} />
+              <div className={s.radarBenchItem}>
+                <span>核心服务</span>
+                <b>{coreAvg != null ? `${coreAvg} ms` : "—"}</b>
               </div>
             </div>
-            <div className={s.bizKpi}>
-              <span>海外 AI 均耗</span>
-              <strong>{globalAiAvg != null ? `${globalAiAvg} ms` : "—"}</strong>
-              <small>{catCounts.global_ai} 个海外站点</small>
-            </div>
-            <div className={s.bizKpi}>
-              <span>国产 AI 均耗</span>
-              <strong>{cnAiAvg != null ? `${cnAiAvg} ms` : "—"}</strong>
-              <small>{catCounts.cn_ai} 个国产站点</small>
+
+            <div className={s.radarLegend}>
+              <span><i className={s.wfConn} />TCP</span>
+              <span><i className={s.wfTls} />TLS</span>
+              <span><i className={s.wfTtfb} />首字节</span>
+              <time title={enriched[0].routeName}>
+                {prettyNode(enriched[0].routeName)} · {time(enriched[0].time)}
+              </time>
             </div>
           </div>
 
@@ -1787,7 +1805,7 @@ function Business({ live, d }: { live: Live; d?: Pilot }) {
               <div className={s.segments} role="group" aria-label="排序方式">
                 {(
                   [
-                    ["group", "分组"],
+                    ["group", "分域雷达"],
                     ["fast", "最快"],
                     ["slow", "最慢"],
                   ] as const
@@ -1808,7 +1826,7 @@ function Business({ live, d }: { live: Live; d?: Pilot }) {
                   aria-pressed={viewMode === "cards"}
                   onClick={() => setViewMode("cards")}
                 >
-                  矩阵卡片
+                  雷达视图
                 </button>
                 <button
                   type="button"
@@ -1822,116 +1840,176 @@ function Business({ live, d }: { live: Live; d?: Pilot }) {
           </div>
 
           {viewMode === "cards" ? (
-            <div className={s.bizSections}>
+            <div
+              className={s.radarBento}
+              data-flat={
+                catFilter !== "all" || sortBy !== "group" ? "true" : undefined
+              }
+            >
               {groupedSections.map((sec, secIdx) => {
                 const showGroupHeader = catFilter === "all" && sortBy === "group";
-                const secReachable = sec.items.filter((x) => x.tone !== "danger").length;
+                const secOk = sec.items.filter((x) => x.tone === "ok").length;
+                const secAvg = avgMs(sec.items);
+                const sortedItems =
+                  sortBy === "group"
+                    ? [...sec.items].sort(
+                        (a, b) =>
+                          (a.code ? a.total : 999999) -
+                          (b.code ? b.total : 999999),
+                      )
+                    : sec.items;
                 return (
-                  <div key={`${sec.cat}-${secIdx}`} className={s.bizSection}>
+                  <div key={`${sec.cat}-${secIdx}`} className={s.radarZone}>
                     {showGroupHeader && (
-                      <div className={s.bizSectionHead}>
-                        <strong>{BIZ_CAT_LABELS[sec.cat]}</strong>
-                        <span>
-                          {secReachable} / {sec.items.length} 有响应
+                      <div className={s.radarZoneHead}>
+                        <div className={s.radarZoneTitle}>
+                          <strong>{BIZ_CAT_LABELS[sec.cat]}</strong>
+                          <span className={s.radarZoneCount}>
+                            {secOk}/{sec.items.length}
+                          </span>
+                        </div>
+                        <span className={s.radarZoneAvg}>
+                          均耗 <b>{secAvg != null ? `${secAvg} ms` : "—"}</b>
                         </span>
-                        <i />
                       </div>
                     )}
-                    <div
-                      className={s.bizGrid}
-                      data-cols={
-                        sec.items.length <= 3 || sec.items.length === 6
-                          ? "3"
-                          : "4"
-                      }
-                    >
-                      {sec.items.map((item) => {
-                        const denom = Math.max(1, item.total);
-                        const wConn = item.code ? (item.segConnect / denom) * 100 : 0;
-                        const wTls = item.code ? (item.segTls / denom) * 100 : 0;
-                        const wTtfb = item.code ? (item.segTtfb / denom) * 100 : 0;
-                        const wTx = item.code ? Math.max(2, (item.segTransfer / denom) * 100) : 0;
+                    <div className={s.radarRows}>
+                      {sortedItems.map((item) => {
+                        const scale = (v: number) =>
+                          item.code
+                            ? Math.min(100, (v / maxTotal) * 100)
+                            : 0;
+                        const wConn = scale(item.segConnect);
+                        const wTls = scale(item.segTls);
+                        const wTtfb = scale(item.segTtfb);
+                        const wTx = item.code
+                          ? Math.max(1.2, scale(item.segTransfer))
+                          : 0;
                         const speedTone = !item.code
                           ? "danger"
-                          : item.total <= 500
-                            ? "ok"
-                            : item.total <= 1200
-                              ? "normal"
-                              : "warn";
+                          : item.total <= 180
+                            ? "fast"
+                            : item.total <= 450
+                              ? "ok"
+                              : item.total <= 900
+                                ? "normal"
+                                : "warn";
                         const codeHint = BIZ_CODE_HINTS[item.code];
+                        const isInspected = inspectedSite === item.site;
                         return (
-                          <article
+                          <div
                             key={item.site}
-                            className={s.bizTile}
-                            data-tone={item.tone}
+                            className={s.radarItemWrap}
+                            data-open={isInspected ? "true" : undefined}
                           >
-                            <div className={s.bizTileTop}>
+                            <button
+                              type="button"
+                              className={s.radarRow}
+                              data-tone={item.tone}
+                              aria-expanded={isInspected}
+                              onClick={() =>
+                                setInspectedSite((cur) =>
+                                  cur === item.site ? null : item.site,
+                                )
+                              }
+                            >
                               <span
-                                className={s.bizMonogram}
+                                className={s.radarMono}
                                 style={{
                                   background: `color-mix(in srgb, ${item.meta.color} 13%, var(--card))`,
                                   color: item.meta.color,
-                                  borderColor: `color-mix(in srgb, ${item.meta.color} 28%, transparent)`,
                                 }}
                               >
                                 {item.meta.short}
                               </span>
-                              <div className={s.bizSiteMeta}>
-                                <strong>{item.site}</strong>
-                                <small>{item.meta.domain}</small>
+                              <span className={s.radarName} title={item.meta.domain}>
+                                {item.site}
+                              </span>
+
+                              <div
+                                className={s.radarBarTrack}
+                                title={
+                                  item.code
+                                    ? `TCP ${fmtStage(item.code, item.connect)} · TLS ${fmtStage(item.code, item.tls)} · 首字节 ${fmtStage(item.code, item.ttfb)} · 总耗时 ${fmtStage(item.code, item.total)}`
+                                    : "探测超时"
+                                }
+                              >
+                                {item.code > 0 && (
+                                  <div className={s.radarBarFill}>
+                                    {wConn > 0 && (
+                                      <span
+                                        className={s.wfConn}
+                                        style={{ width: `${wConn}%` }}
+                                      />
+                                    )}
+                                    {wTls > 0 && (
+                                      <span
+                                        className={s.wfTls}
+                                        style={{ width: `${wTls}%` }}
+                                      />
+                                    )}
+                                    {wTtfb > 0 && (
+                                      <span
+                                        className={s.wfTtfb}
+                                        style={{ width: `${wTtfb}%` }}
+                                      />
+                                    )}
+                                    <span
+                                      className={s.wfTx}
+                                      style={{ width: `${wTx}%` }}
+                                    />
+                                  </div>
+                                )}
                               </div>
-                              <span className={s.httpPill} data-tone={item.tone}>
+
+                              <span
+                                className={s.radarCode}
+                                data-tone={item.tone}
+                              >
                                 <i />
                                 {item.code || "超时"}
                                 {codeHint ? `·${codeHint}` : ""}
                               </span>
-                            </div>
 
-                            <div className={s.bizHeroRow}>
-                              <strong className={s.bizTotalMs} data-speed={speedTone}>
-                                {item.code ? (item.total === 0 ? "<1 ms" : `${item.total} ms`) : "未响应"}
-                              </strong>
-                              <span
-                                className={s.ratioPill}
-                                data-tone={
-                                  item.count > 0 && item.ok === item.count
-                                    ? "ok"
-                                    : item.ok > 0
-                                      ? "warn"
-                                      : "danger"
-                                }
-                                title={`累计成功 ${item.ok} / ${item.count} 次`}
+                              <strong
+                                className={s.radarMs}
+                                data-speed={speedTone}
                               >
-                                累计 {item.rate}%
-                              </span>
-                            </div>
+                                {item.code
+                                  ? item.total === 0
+                                    ? "<1ms"
+                                    : `${item.total}ms`
+                                  : "—"}
+                              </strong>
+                            </button>
 
-                            <div
-                              className={s.wfMiniTrack}
-                              title={
-                                item.code
-                                  ? `TCP ${fmtStage(item.code, item.connect)} · TLS ${fmtStage(item.code, item.tls)} · 首字节 ${fmtStage(item.code, item.ttfb)} · 总耗时 ${fmtStage(item.code, item.total)}`
-                                  : "探测超时，未收到响应"
-                              }
-                            >
-                              {item.code > 0 && (
-                                <>
-                                  {wConn > 0 && <span className={s.wfConn} style={{ width: `${wConn}%` }} />}
-                                  {wTls > 0 && <span className={s.wfTls} style={{ width: `${wTls}%` }} />}
-                                  {wTtfb > 0 && <span className={s.wfTtfb} style={{ width: `${wTtfb}%` }} />}
-                                  <span className={s.wfTx} style={{ width: `${wTx}%` }} />
-                                </>
-                              )}
-                            </div>
-
-                            <div className={s.bizStages}>
-                              <span>TLS {fmtStage(item.code, item.tls)}</span>
-                              <span>首字节 {fmtStage(item.code, item.ttfb)}</span>
-                              <span>
-                                {item.ok}/{item.count}
-                              </span>
-                            </div>
-                          </article>
+                            {isInspected && (
+                              <div className={s.radarInspect}>
+                                <div className={s.radarInspectStages}>
+                                  <span>
+                                    <i className={s.wfConn} />
+                                    TCP <b>{fmtStage(item.code, item.connect)}</b>
+                                  </span>
+                                  <span>
+                                    <i className={s.wfTls} />
+                                    TLS <b>{fmtStage(item.code, item.tls)}</b>
+                                  </span>
+                                  <span>
+                                    <i className={s.wfTtfb} />
+                                    首字节 <b>{fmtStage(item.code, item.ttfb)}</b>
+                                  </span>
+                                  <span>
+                                    累计 <b>{item.rate}%</b> ({item.ok}/{item.count})
+                                  </span>
+                                </div>
+                                {item.url && (
+                                  <code className={s.radarInspectUrl}>
+                                    {item.url}
+                                  </code>
+                                )}
+                              </div>
+                            )}
+                          </div>
                         );
                       })}
                     </div>
