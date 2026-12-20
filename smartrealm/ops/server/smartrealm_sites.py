@@ -71,6 +71,33 @@ CF_TRACE_MIGRATIONS = {
 }
 CLAUDE_RESTRICTED_CC = {'CN', 'HK', 'MO', 'RU', 'BY', 'KP', 'IR', 'SY', 'CU'}
 
+# Stale-while-revalidate: whenever the overview reads a user's site board and the last probe is
+# older than AUTO_REFRESH_SEC, kick one background re-probe so cached results (e.g. an old 403)
+# never linger for days without a manual click.
+AUTO_REFRESH_SEC = 900
+_refreshing = set()
+
+
+def _maybe_auto_refresh(username):
+    with _lock:
+        entry = DATA['users'].get(username)
+        if not entry or username in _refreshing:
+            return
+        if int(time.time()) - int(entry.get('lastTime') or 0) < AUTO_REFRESH_SEC:
+            return
+        _refreshing.add(username)
+
+    def work():
+        try:
+            run_probe(username)
+        except Exception:
+            pass
+        finally:
+            with _lock:
+                _refreshing.discard(username)
+
+    threading.Thread(target=work, name=f'sites-refresh-{username}', daemon=True).start()
+
 
 def _ensure_user(username):
     users = DATA['users']
@@ -199,6 +226,7 @@ def probe_one(site):
 
 
 def get_payload(username):
+    _maybe_auto_refresh(username)
     with _lock:
         entry = _ensure_user(username)
         now = int(time.time())

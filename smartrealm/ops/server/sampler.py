@@ -118,6 +118,9 @@ def main():
     quality_pool=ThreadPoolExecutor(1)
     pending=None
     last_quality=0
+    # Refresh the fixed-exit site quality on a schedule so the UI never shows a stale (e.g. old 403) result.
+    QUALITY_EVERY=900
+    auto_quality=0
     pool=ThreadPoolExecutor(1)
     job=pool.submit(network)
     net=None
@@ -142,6 +145,10 @@ def main():
             availability(db,net)
             job=None
         if job is None and now-net['time']>=300:job=pool.submit(network)
+        if now-auto_quality>=QUALITY_EVERY and (pending is None or pending.done()):
+            auto_quality=now
+            last_quality=time.monotonic()
+            pending=quality_pool.submit(quality.run)
         cur=ticks()
         host=system(prev,cur)
         samples.append([now,host['tx'],host['rx']])
