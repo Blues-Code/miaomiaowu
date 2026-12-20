@@ -989,7 +989,7 @@ export function RoutingWorkbench({
   return (
     <div className={s.page}>
       {/* Unified Monitor Center Navigation Bar (seamless switching between / and /routing) */}
-      <div className={opStyles.deck} style={{ marginBottom: 0 }}>
+      <div className={`${opStyles.deck} ${s.navDeck}`}>
         <div className={opStyles.deckBrand}>
           <span className={opStyles.beacon} data-state='ok' />
           <h1>综合监控中心</h1>

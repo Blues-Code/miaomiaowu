@@ -1,10 +1,24 @@
 .page {
   width: 100%;
-  max-width: 1380px;
+  max-width: var(--sr-rail);
   margin: 0 auto;
-  padding: 82px 24px 104px;
+  padding: 84px var(--sr-gutter) 104px;
   display: grid;
   gap: 16px;
+}
+
+.navDeck {
+  margin-bottom: 0;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+}
+@media (max-width: 1024px) {
+  .navDeck {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+  }
 }
 
 /* === Top Header Deck === */
