@@ -8,13 +8,13 @@ ROOT=Path('/var/lib/smartrealm-monitor')
 EXIT='203.0.113.10'
 SITES={
  'Claude':('claude.ai/cdn-cgi/trace','status.claude.com','claude.ai'),
- 'ChatGPT':('chatgpt.com','status.openai.com',''),
+ 'ChatGPT':('chatgpt.com/cdn-cgi/trace','status.openai.com',''),
  'Gemini':('gemini.google.com','www.google.com/appsstatus/dashboard/incidents.json','Gemini'),
- 'DeepSeek':('chat.deepseek.com','status.deepseek.com/',''),
- 'Grok':('grok.com','status.x.ai/',''),
+ 'DeepSeek':('www.deepseek.com/favicon.ico','status.deepseek.com/',''),
+ 'Grok':('grok.com/cdn-cgi/trace','status.x.ai/',''),
  'Copilot':('copilot.microsoft.com','status.cloud.microsoft/',''),
  'Perplexity':('www.perplexity.ai/cdn-cgi/trace','status.perplexity.com','Website'),
- 'Mistral':('chat.mistral.ai','status.mistral.ai','Vibe'),
+ 'Mistral':('mistral.ai/cdn-cgi/trace','status.mistral.ai','Vibe'),
  'Kimi':('www.kimi.com','status.moonshot.cn','Kimi'),
  'Qwen':('chat.qwen.ai','',''),
  '豆包':('www.doubao.com','',''),
@@ -27,6 +27,7 @@ SITES={
 
 def fetch(path,head=False):
     args=['/usr/bin/curl','-q','--noproxy','*','-4','--interface',EXIT,'-s',
+          '-A','Mozilla/5.0 SmartRealm-Probe/1.0',
           '--proto','=https','--max-time','7','--max-filesize','2097152',
           '-w','\n%{local_ip} %{http_code} %{time_connect} %{time_appconnect} %{time_starttransfer} %{time_total}']
     res=subprocess.run(args+(['-I'] if head else [])+['https://'+path],stdout=subprocess.PIPE,timeout=10)
@@ -64,7 +65,11 @@ def _parse_cf_loc(payload):
 def check(item):
     site,(host,path,component)=item
     is_trace=host.endswith('/cdn-cgi/trace')
-    try:body,values=fetch(host,head=not is_trace)
+    use_get=is_trace or host.endswith('.ico')
+    try:
+        body,values=fetch(host,head=not use_get)
+        if not use_get and values[0]==405:
+            body,values=fetch(host,head=False)
     except Exception:body,values=b'',[0]*5
     if is_trace and values[0]==200 and site=='Claude':
         loc=_parse_cf_loc(body)

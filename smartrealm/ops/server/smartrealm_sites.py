@@ -14,14 +14,14 @@ SITES_FILE = STATE_DIR / 'custom_sites.json'
 MAX_SITES = 24
 
 DEFAULT_SITES = [
-    {'id': 'chatgpt', 'name': 'ChatGPT', 'url': 'https://chatgpt.com/', 'cat': 'global_ai', 'enabled': True},
+    {'id': 'chatgpt', 'name': 'ChatGPT', 'url': 'https://chatgpt.com/cdn-cgi/trace', 'cat': 'global_ai', 'enabled': True},
     {'id': 'claude', 'name': 'Claude', 'url': 'https://claude.ai/cdn-cgi/trace', 'cat': 'global_ai', 'enabled': True},
     {'id': 'gemini', 'name': 'Gemini', 'url': 'https://gemini.google.com/', 'cat': 'global_ai', 'enabled': True},
-    {'id': 'grok', 'name': 'Grok', 'url': 'https://grok.com/', 'cat': 'global_ai', 'enabled': True},
+    {'id': 'grok', 'name': 'Grok', 'url': 'https://grok.com/cdn-cgi/trace', 'cat': 'global_ai', 'enabled': True},
     {'id': 'copilot', 'name': 'Copilot', 'url': 'https://copilot.microsoft.com/', 'cat': 'global_ai', 'enabled': True},
     {'id': 'perplexity', 'name': 'Perplexity', 'url': 'https://www.perplexity.ai/cdn-cgi/trace', 'cat': 'global_ai', 'enabled': True},
-    {'id': 'mistral', 'name': 'Mistral', 'url': 'https://chat.mistral.ai/', 'cat': 'global_ai', 'enabled': True},
-    {'id': 'deepseek', 'name': 'DeepSeek', 'url': 'https://chat.deepseek.com/', 'cat': 'cn_ai', 'enabled': True},
+    {'id': 'mistral', 'name': 'Mistral', 'url': 'https://mistral.ai/cdn-cgi/trace', 'cat': 'global_ai', 'enabled': True},
+    {'id': 'deepseek', 'name': 'DeepSeek', 'url': 'https://www.deepseek.com/favicon.ico', 'cat': 'cn_ai', 'enabled': True},
     {'id': 'qwen', 'name': 'Qwen', 'url': 'https://chat.qwen.ai/', 'cat': 'cn_ai', 'enabled': True},
     {'id': 'kimi', 'name': 'Kimi', 'url': 'https://www.kimi.com/', 'cat': 'cn_ai', 'enabled': True},
     {'id': 'doubao', 'name': '豆包', 'url': 'https://www.doubao.com/', 'cat': 'cn_ai', 'enabled': True},
@@ -62,6 +62,12 @@ DATA = _load()
 CF_TRACE_MIGRATIONS = {
     'https://claude.ai/': 'https://claude.ai/cdn-cgi/trace',
     'https://www.perplexity.ai/': 'https://www.perplexity.ai/cdn-cgi/trace',
+    'https://chatgpt.com/': 'https://chatgpt.com/cdn-cgi/trace',
+    'https://grok.com/': 'https://grok.com/cdn-cgi/trace',
+    'https://chat.mistral.ai/': 'https://mistral.ai/cdn-cgi/trace',
+    'https://chat.deepseek.com/': 'https://www.deepseek.com/favicon.ico',
+    'https://www.netflix.com/': 'https://assets.nflxext.com/us/ffe/siteui/common/icons/nficon2016.ico',
+    'https://www.cursor.com/': 'https://cursor.com/favicon.ico',
 }
 CLAUDE_RESTRICTED_CC = {'CN', 'HK', 'MO', 'RU', 'BY', 'KP', 'IR', 'SY', 'CU'}
 
@@ -137,7 +143,8 @@ def probe_one(site):
             try:
                 t_tls = time.monotonic()
                 is_trace = path == '/cdn-cgi/trace'
-                method = 'GET' if is_trace else 'HEAD'
+                use_get = is_trace or path.endswith('.ico') or path.endswith('.png') or path.endswith('.svg')
+                method = 'GET' if use_get else 'HEAD'
                 req = (
                     f'{method} {path} HTTP/1.1\r\n'
                     f'Host: {host}\r\n'
