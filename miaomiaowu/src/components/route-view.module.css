@@ -1293,17 +1293,34 @@
 .buttons button,
 .tabs button {
   font-size: 12.5px;
-  font-weight: 500;
+  font-weight: 550;
   justify-content: center;
   white-space: nowrap;
   padding: 7px 12px;
-  border-radius: 8px;
+  border-radius: 9px;
   border: 1px solid var(--border);
   background: var(--card);
   color: var(--foreground);
-  transition:
-    background-color 0.15s ease,
-    border-color 0.15s ease;
+  transition: all 0.14s ease;
+}
+.buttons .btnPrimary {
+  border-color: color-mix(in srgb, var(--primary) 38%, var(--border));
+  background: color-mix(in srgb, var(--primary) 10%, var(--card));
+  color: var(--primary);
+  font-weight: 600;
+}
+.buttons .btnPrimary:hover:not(:disabled) {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--primary-foreground);
+}
+.buttons .btnWarn {
+  border-color: rgba(245, 158, 11, 0.35);
+  background: rgba(245, 158, 11, 0.1);
+  color: #b45309;
+}
+:global(.dark) .buttons .btnWarn {
+  color: #fbbf24;
 }
 .buttons button:first-child {
   color: var(--primary-foreground);

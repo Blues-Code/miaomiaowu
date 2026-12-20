@@ -3,7 +3,7 @@ import type { ComputerInventory } from "./computer-hardware";
 import s from "./route-view.module.css";
 import { useState, useEffect, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Activity, Gauge, RotateCcw, Waypoints, CheckCircle2, Loader2, AlertTriangle } from "lucide-react";
+import { Activity, Gauge, RotateCcw, Waypoints, CheckCircle2, Loader2, AlertTriangle, Search } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { SR_TARGET_IP } from "@/lib/smartrealm-config";
@@ -97,6 +97,7 @@ const actions = {
 };
 export function RouteControls({ d }: { d: Device }) {
   const [open, setOpen] = useState(false);
+  const [nodeSearch, setNodeSearch] = useState("");
   const [posting, setPosting] = useState(false);
   const [flashKey, setFlashKey] = useState(0);
   const prevStateRef = useRef<string | undefined>(d.state);
@@ -165,6 +166,11 @@ export function RouteControls({ d }: { d: Device }) {
   const nodes = [...d.routes].sort(
     (a, b) => (d.values?.[a] || Infinity) - (d.values?.[b] || Infinity),
   );
+  const filteredNodes = nodeSearch.trim()
+    ? nodes.filter((n) =>
+        n.toLowerCase().includes(nodeSearch.trim().toLowerCase()),
+      )
+    : nodes;
   const feedback = (
     <div aria-live="polite" className={s.feedbackWrap}>
       {stale ? (
@@ -227,30 +233,38 @@ export function RouteControls({ d }: { d: Device }) {
       <div className={s.tools}>
         <div className={s.buttons}>
           <button
+            type="button"
+            className={s.btnPrimary}
             disabled={blocked}
             title="通知本机 Mac 立即实测当前链路的首次/复用延迟与出口 IP"
             onClick={() => run("measure")}
           >
-            <Activity />
+            <Activity size={13.5} />
             测当前线路
           </button>
           <button
+            type="button"
             disabled={blocked}
             onClick={() => {
               setOpen(true);
               run("all");
             }}
           >
-            <Gauge />
+            <Gauge size={13.5} />
             全量测速
           </button>
-          <button onClick={() => setOpen(true)}>
-            <Waypoints />
+          <button type="button" onClick={() => setOpen(true)}>
+            <Waypoints size={13.5} />
             手动切换
           </button>
           {d.fixed && !scored && (
-            <button disabled={blocked} onClick={() => run("auto")}>
-              <RotateCcw />
+            <button
+              type="button"
+              className={s.btnWarn}
+              disabled={blocked}
+              onClick={() => run("auto")}
+            >
+              <RotateCcw size={13.5} />
               恢复自动择优
             </button>
           )}
@@ -273,56 +287,99 @@ export function RouteControls({ d }: { d: Device }) {
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="sm:max-w-xl">
           <DialogHeader>
-            <DialogTitle>选择中转节点</DialogTitle>
+            <DialogTitle>选择中转节点 · {d.displayName || d.label || "Mac"}</DialogTitle>
             <DialogDescription>
-              仅此 Mac · 出口固定 {SR_TARGET_IP}。手动选择后可恢复自动择优。
+              出口固定 {SR_TARGET_IP} · 手动切换后会锁定该节点，可随时一键恢复自动择优。
             </DialogDescription>
           </DialogHeader>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-sm">
-              {nodes.length} 条线路 ·{" "}
-              {d.tested
-                ? "上次测速 " + new Date(d.tested * 1000).toLocaleTimeString()
-                : "尚未全量测速"}
-            </span>
+            <div className="relative flex-1 min-w-[180px]">
+              <Search
+                size={13.5}
+                className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
+              />
+              <input
+                value={nodeSearch}
+                onChange={(e) => setNodeSearch(e.target.value)}
+                placeholder={`筛选 ${nodes.length} 条中转线路（如 香港 / 日本 / 美国）…`}
+                className="h-8 w-full rounded-lg border border-border bg-background pl-8 pr-3 text-xs outline-none focus:border-primary"
+              />
+            </div>
             <Button
               variant="outline"
               size="sm"
               disabled={blocked}
               onClick={() => run("all")}
             >
-              重新测速
+              <Gauge size={13} className="mr-1" />
+              全量测速
             </Button>
           </div>
           {feedback}
-          <div className="max-h-[50dvh] divide-y overflow-y-auto text-sm">
-            {nodes.map((n) => (
-              <div key={n} className="flex items-center gap-3 py-2 pr-1">
-                <div className="min-w-0 flex-1 break-words">
-                  {n}
-                  {d.node === n && (
-                    <span className="ml-2 text-xs text-teal-600 dark:text-teal-300">
-                      当前
+          <div className="max-h-[52dvh] space-y-1 overflow-y-auto pr-1 text-sm">
+            {filteredNodes.map((n) => {
+              const isCur = d.node === n;
+              const ms = d.values?.[n];
+              const sc = d.scores?.[n]?.combined;
+              return (
+                <div
+                  key={n}
+                  className={
+                    "flex items-center gap-3 rounded-lg border px-3 py-2 transition-colors " +
+                    (isCur
+                      ? "border-teal-500/35 bg-teal-500/5"
+                      : "border-transparent hover:border-border hover:bg-muted/40")
+                  }
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="truncate font-medium">
+                        {prettyNode(n)}
+                      </span>
+                      {isCur && (
+                        <span className="shrink-0 rounded-full bg-teal-500/15 px-2 py-0.5 text-[10.5px] font-semibold text-teal-700 dark:text-teal-300">
+                          当前使用
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  {sc != null && (
+                    <span className="shrink-0 rounded bg-teal-500/10 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-teal-700 dark:text-teal-300">
+                      {sc.toFixed(1)}
                     </span>
                   )}
+                  <span
+                    className={
+                      "w-14 shrink-0 text-right font-mono text-xs tabular-nums " +
+                      (ms === 0
+                        ? "text-red-500"
+                        : ms && ms < 260
+                          ? "text-teal-600 dark:text-teal-400"
+                          : "text-muted-foreground")
+                    }
+                  >
+                    {ms === 0 ? "失败" : latency(ms)}
+                  </span>
+                  <Button
+                    size="sm"
+                    variant={isCur ? "secondary" : "outline"}
+                    disabled={blocked || (!scored && d.fixed === n)}
+                    onClick={() => run("select", n)}
+                  >
+                    {!scored && d.fixed === n
+                      ? "已锁定"
+                      : isCur
+                        ? "锁定"
+                        : "切换"}
+                  </Button>
                 </div>
-                <span className="tabular-nums text-muted-foreground">
-                  {d.values?.[n] === 0 ? "失败" : latency(d.values?.[n])}
-                </span>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={blocked || (!scored && d.fixed === n)}
-                  onClick={() => run("select", n)}
-                >
-                  {!scored && d.fixed === n
-                    ? "已锁定"
-                    : d.node === n
-                      ? "锁定"
-                      : "切换"}
-                </Button>
-              </div>
-            ))}
+              );
+            })}
+            {filteredNodes.length === 0 && (
+              <p className="py-8 text-center text-xs text-muted-foreground">
+                没有匹配「{nodeSearch}」的中转线路
+              </p>
+            )}
           </div>
         </DialogContent>
       </Dialog>

@@ -2083,3 +2083,150 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* =========================================================
+   Tabbed Member Control Deck (inside expanded lane drawer)
+   ========================================================= */
+.deckBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
+}
+.deckTabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+.deckTab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  max-width: 240px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--border) 88%, transparent);
+  background: var(--card);
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 540;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.deckTab:hover {
+  color: var(--foreground);
+  border-color: var(--sr-border-strong);
+}
+.deckTab[aria-selected="true"] {
+  background: color-mix(in srgb, var(--primary) 10%, var(--card));
+  border-color: color-mix(in srgb, var(--primary) 42%, var(--border));
+  color: var(--foreground);
+  font-weight: 620;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+}
+.deckTab[data-kind="mobile"][aria-selected="true"] {
+  background: color-mix(in srgb, #10b981 10%, var(--card));
+  border-color: color-mix(in srgb, #10b981 42%, var(--border));
+}
+.deckTab[data-fresh="false"] {
+  opacity: 0.72;
+}
+.deckTab[data-fresh="false"][aria-selected="true"] {
+  opacity: 1;
+}
+.deckTab em {
+  font-style: normal;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 680;
+  padding: 0 5px;
+  height: 17px;
+  line-height: 17px;
+  border-radius: 5px;
+  background: var(--sr-teal-soft);
+  color: var(--sr-teal);
+}
+.deckTab small {
+  font-size: 10px;
+  font-weight: 550;
+  padding: 0 5px;
+  height: 17px;
+  line-height: 17px;
+  border-radius: 9999px;
+  background: var(--muted);
+  color: var(--muted-foreground);
+}
+.deckTabStatic {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 620;
+  color: var(--foreground);
+}
+
+.deckBarActions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.deckUtilBtn,
+.deckAddBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  font-weight: 560;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.14s ease;
+}
+.deckUtilBtn {
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--muted-foreground);
+}
+.deckUtilBtn:hover {
+  color: var(--foreground);
+  border-color: var(--sr-border-strong);
+}
+.deckUtilBtn[aria-pressed="true"] {
+  background: var(--sr-accent-soft);
+  border-color: color-mix(in srgb, var(--primary) 35%, transparent);
+  color: var(--sr-accent);
+}
+.deckAddBtn {
+  border: 1px solid color-mix(in srgb, var(--primary) 32%, var(--border));
+  background: color-mix(in srgb, var(--primary) 8%, var(--card));
+  color: var(--primary);
+}
+.deckAddBtn:hover {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--primary-foreground);
+}
+
+.deckStage {
+  min-width: 0;
+}
+.deckStage > section {
+  margin: 0 !important;
+}
+.deckPhoneStage {
+  max-width: 520px;
+}
+.deckChainWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
