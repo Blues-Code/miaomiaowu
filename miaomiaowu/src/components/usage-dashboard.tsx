@@ -69,6 +69,72 @@ function memberInitial(name: string) {
   const clean = name.trim();
   return clean ? clean.slice(0, 1).toUpperCase() : "?";
 }
+function shortNode(name: string) {
+  return prettyNode(name).replace(/^(WgetCloud|JMS)\s*·\s*/i, "");
+}
+function MemberSparkline({
+  history,
+  nowSec,
+  color,
+  uid,
+}: {
+  history?: number[][];
+  nowSec: number;
+  color: string;
+  uid: number;
+}) {
+  const endHour = Math.floor(nowSec / 3600);
+  const startHour = endHour - 23;
+  const buckets = new Array<number>(24).fill(0);
+  if (history) {
+    for (const [b, u, d] of history) {
+      const idx = b - startHour;
+      if (idx >= 0 && idx < 24) {
+        buckets[idx] += (u || 0) + (d || 0);
+      }
+    }
+  }
+  const max = Math.max(...buckets);
+  const w = 240;
+  const h = 30;
+  const padY = 3;
+  const pts = buckets.map((v, i) => {
+    const x = (i / 23) * w;
+    const y =
+      max > 0 ? h - padY - (v / max) * (h - padY * 2) : h - padY;
+    return [x, y] as const;
+  });
+  const lineD = pts
+    .map(([x, y], i) => `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`)
+    .join(" ");
+  const areaD = `${lineD} L${w},${h} L0,${h} Z`;
+  const gradId = `srSpark-${uid}`;
+  return (
+    <svg
+      className={s.sparkSvg}
+      viewBox={`0 0 ${w} ${h}`}
+      preserveAspectRatio="none"
+      aria-hidden
+    >
+      <defs>
+        <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor={color} stopOpacity={max > 0 ? 0.22 : 0.05} />
+          <stop offset="100%" stopColor={color} stopOpacity={0} />
+        </linearGradient>
+      </defs>
+      <path d={areaD} fill={`url(#${gradId})`} />
+      <path
+        d={lineD}
+        fill="none"
+        stroke={color}
+        strokeWidth={max > 0 ? 1.6 : 1}
+        strokeOpacity={max > 0 ? 0.85 : 0.3}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
 
 export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
   const profile = useQuery({ queryKey: ["profile"], queryFn: profileQueryFn });
@@ -595,7 +661,7 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
             </div>
           </div>
 
-          {/* Interactive Global Traffic Spectrum Ribbon */}
+          {/* Razor-thin Interactive Global Traffic Spectrum Hairline */}
           {listView === "subs" && !single && sum.total > 0 && (
             <div className={s.spectrumWrap}>
               <div
@@ -616,30 +682,12 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                       style={{
                         width: `${Math.max(pct, 1.8)}%`,
                         background: r.color,
-                        opacity: dimmed ? 0.28 : 1,
+                        opacity: dimmed ? 0.24 : 1,
                       }}
                       data-active={isSel ? "true" : undefined}
                       title={`${r.name} · ${fmt(r.total)} GiB (${percent(ratio(r.total))})`}
                       onClick={() => toggle(r.id)}
                     />
-                  );
-                })}
-              </div>
-              <div className={s.spectrumLegend}>
-                {ordered.map((r) => {
-                  const isSel = active?.id === r.id;
-                  return (
-                    <button
-                      key={r.id}
-                      type="button"
-                      className={s.spectrumChip}
-                      data-active={isSel ? "true" : undefined}
-                      onClick={() => toggle(r.id)}
-                    >
-                      <i style={{ background: r.color }} />
-                      <span>{r.name}</span>
-                      <b>{percent(ratio(r.total))}</b>
-                    </button>
                   );
                 })}
               </div>
@@ -863,7 +911,7 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                       } as React.CSSProperties
                     }
                   >
-                    {/* Top Bento Band: Compact Vertical Card Header */}
+                    {/* Top Bento Band: Calm Typographic Header + 24h Sparkline */}
                     <div
                       role="button"
                       tabIndex={0}
@@ -889,41 +937,27 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                           <div className={s.laneIdBody}>
                             <div className={s.laneNameRow}>
                               <strong className={s.laneName}>{r.name}</strong>
-                              {live && (
-                                <span
-                                  className={s.statusTag}
-                                  data-live={isUp ? "true" : "false"}
-                                >
-                                  <i />
-                                  {isUp ? "活跃" : "空闲"}
-                                </span>
-                              )}
+                              <span className={s.laneShareText}>
+                                {percent(sharePct)}
+                              </span>
                             </div>
                             <div className={s.laneRateRow}>
                               {live && hasRate && client?.rate ? (
-                                <span className={s.liveSpeedPill}>
+                                <span className={s.liveSpeedText}>
                                   <Activity size={10.5} />
                                   <span>↑{fmtBytes(client.rate[0])}/s</span>
                                   <b>↓{fmtBytes(client.rate[1])}/s</b>
                                 </span>
                               ) : (
                                 <span className={s.rateMuted}>
-                                  {hasLivePhone
-                                    ? "手机 VPN 在线"
-                                    : "当前无实时吞吐"}
+                                  {hasLivePhone ? "手机 VPN 在线" : "当前空闲"}
                                 </span>
                               )}
                             </div>
                           </div>
                         </div>
-                        <span className={s.laneShareTag}>
-                          {percent(sharePct)}
-                        </span>
-                      </div>
 
-                      {/* Traffic Metric Strip */}
-                      <div className={s.laneMetricBox}>
-                        <div className={s.laneMetricTop}>
+                        <div className={s.laneMetricRight}>
                           <div className={s.laneTotalWrap}>
                             <b className={s.laneTotalVal}>{fmt(r.total)}</b>
                             <small className={s.laneTotalUnit}>GiB</small>
@@ -939,6 +973,15 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                             </span>
                           </div>
                         </div>
+                      </div>
+
+                      <div className={s.sparkWrap} title="近 24 小时逐时流量波形">
+                        <MemberSparkline
+                          history={client?.history}
+                          nowSec={refNowSec}
+                          color={r.color}
+                          uid={r.id}
+                        />
                         <div
                           className={s.laneSplitTrack}
                           title={`上传 ${fmt(r.up)} GiB · 下载 ${fmt(r.down)} GiB`}
@@ -954,26 +997,8 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                       </div>
                     </div>
 
-                    {/* Middle Band: Compact Terminal Dock (Zero Void!) */}
+                    {/* Middle Band: Borderless Hairline Terminal Rows */}
                     <div className={s.laneDock}>
-                      <div className={s.dockBarHead}>
-                        <span className={s.dockBarLabel}>
-                          终端 · {totalTerms} 台
-                        </span>
-                        <button
-                          type="button"
-                          className={s.dockInlineAdd}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            openAddPhone(r.id);
-                          }}
-                          title={`为 ${r.name} 生成手机绑定二维码`}
-                        >
-                          <Plus size={11} />
-                          <span>添手机</span>
-                        </button>
-                      </div>
-
                       <div className={s.dockList}>
                         {devices.map((d) => {
                           const fresh = live
@@ -995,43 +1020,41 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                                 if (!single && active?.id !== r.id)
                                   toggle(r.id);
                               }}
-                              title={`点击管理 ${d.displayName || "电脑"} · 出口 ${d.ip || SR_TARGET_IP}`}
+                              title={`${d.displayName || "电脑"} · ${d.node ? prettyNode(d.node) : "自动择快"} · 出口 ${d.ip || SR_TARGET_IP}`}
                             >
-                              <div className={s.dockRowTop}>
-                                <span className={s.dockChipTitle}>
-                                  <i
-                                    className={s.dockDot}
-                                    data-state={fresh ? "online" : "sleep"}
+                              <span className={s.dockChipTitle}>
+                                <i
+                                  className={s.dockDot}
+                                  data-state={fresh ? "online" : "sleep"}
+                                />
+                                <Laptop size={12} className={s.dockIcon} />
+                                <strong className="truncate">
+                                  {d.displayName || "Mac"}
+                                </strong>
+                              </span>
+                              <span className={s.dockRowRoute}>
+                                {d.node ? shortNode(d.node) : "自动择快"}
+                              </span>
+                              <span className={s.dockChipRight}>
+                                {d.ip && !exitOk && fresh && (
+                                  <ShieldAlert
+                                    size={11}
+                                    className="text-red-500"
                                   />
-                                  <Laptop size={12} className={s.dockIcon} />
-                                  <strong className="truncate">
-                                    {d.displayName || "Mac"}
-                                  </strong>
-                                </span>
-                                <span className={s.dockChipRight}>
-                                  {d.ip && !exitOk && fresh && (
-                                    <ShieldAlert
-                                      size={11}
-                                      className="text-red-500"
-                                    />
-                                  )}
-                                  {fresh && score != null && (
-                                    <span className={s.dockScore}>
-                                      {score.toFixed(1)}
-                                    </span>
-                                  )}
-                                  {fresh && lat > 0 ? (
-                                    <span className={s.dockMs}>{lat}ms</span>
-                                  ) : (
-                                    <span className={s.dockSleepTag}>
-                                      {fresh ? "在线" : "休眠"}
-                                    </span>
-                                  )}
-                                </span>
-                              </div>
-                              <div className={s.dockRowRoute}>
-                                {d.node ? prettyNode(d.node) : "自动择快"}
-                              </div>
+                                )}
+                                {fresh && score != null && (
+                                  <span className={s.dockScore}>
+                                    {score.toFixed(1)}
+                                  </span>
+                                )}
+                                {fresh && lat > 0 ? (
+                                  <span className={s.dockMs}>{lat}ms</span>
+                                ) : (
+                                  <span className={s.dockSleepTag}>
+                                    {fresh ? "在线" : "休眠"}
+                                  </span>
+                                )}
+                              </span>
                             </button>
                           );
                         })}
@@ -1049,19 +1072,6 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                                   ? "Shadowrocket"
                                   : m.client
                             : "";
-                          const osMeta = [
-                            m.platform === "ios"
-                              ? "iOS"
-                              : m.platform === "android"
-                                ? "Android"
-                                : "",
-                            m.osVersion,
-                          ]
-                            .filter(Boolean)
-                            .join(" ");
-                          const subMeta = [osMeta, prettyClient]
-                            .filter(Boolean)
-                            .join(" · ");
                           return (
                             <div
                               key={m.id}
@@ -1089,61 +1099,59 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                               }}
                               title={`点击管理手机 ${m.label}`}
                             >
-                              <div className={s.dockRowTop}>
-                                <span className={s.dockChipTitle}>
-                                  <i
-                                    className={s.dockDot}
-                                    data-state={
-                                      m.vpnOnline
-                                        ? "online"
-                                        : recentPull
-                                          ? "active"
-                                          : m.status === "pending"
-                                            ? "pending"
-                                            : "sleep"
-                                    }
-                                  />
-                                  <Smartphone size={12} className={s.dockIcon} />
-                                  <strong className="truncate">{m.label}</strong>
-                                </span>
-                                <span className={s.dockChipRight}>
-                                  {missingModel ? (
-                                    <button
-                                      type="button"
-                                      className={s.dockWarnBtn}
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        setReportingPhoneId(m.id);
-                                      }}
-                                    >
-                                      <ScanLine size={10} />
-                                      补全
-                                    </button>
-                                  ) : (
-                                    <span
-                                      className={s.dockPhoneState}
-                                      data-live={m.vpnOnline ? "true" : undefined}
-                                    >
-                                      {m.vpnOnline
-                                        ? "VPN 在线"
+                              <span className={s.dockChipTitle}>
+                                <i
+                                  className={s.dockDot}
+                                  data-state={
+                                    m.vpnOnline
+                                      ? "online"
+                                      : recentPull
+                                        ? "active"
                                         : m.status === "pending"
-                                          ? "待扫码"
-                                          : recentPull
-                                            ? "24h 活跃"
-                                            : "已绑定"}
-                                    </span>
-                                  )}
-                                </span>
-                              </div>
-                              <div className={s.dockRowRoute}>
-                                {subMeta || "独立手机凭证"}
-                              </div>
+                                          ? "pending"
+                                          : "sleep"
+                                  }
+                                />
+                                <Smartphone size={12} className={s.dockIcon} />
+                                <strong className="truncate">{m.label}</strong>
+                              </span>
+                              <span className={s.dockRowRoute}>
+                                {prettyClient || "手机"}
+                              </span>
+                              <span className={s.dockChipRight}>
+                                {missingModel ? (
+                                  <button
+                                    type="button"
+                                    className={s.dockWarnBtn}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setReportingPhoneId(m.id);
+                                    }}
+                                  >
+                                    <ScanLine size={10} />
+                                    补全
+                                  </button>
+                                ) : (
+                                  <span
+                                    className={s.dockPhoneState}
+                                    data-live={m.vpnOnline ? "true" : undefined}
+                                  >
+                                    {m.vpnOnline
+                                      ? "VPN 在线"
+                                      : m.status === "pending"
+                                        ? "待扫码"
+                                        : recentPull
+                                          ? "24h 活跃"
+                                          : "已绑定"}
+                                  </span>
+                                )}
+                              </span>
                             </div>
                           );
                         })}
 
                         {totalTerms === 0 && (
-                          <div className={s.dockEmptyChip}>
+                          <div className={s.dockEmptyLine}>
                             <Waypoints size={12} />
                             <span>
                               自动择快 · 落地 {client?.landing ?? SR_TARGET_IP}
@@ -1153,22 +1161,22 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                       </div>
                     </div>
 
-                    {/* Pinned Card Footer Action */}
+                    {/* Minimal Airy Footer Action */}
                     <button
                       type="button"
                       className={s.laneFootBtn}
                       aria-expanded={isExpanded}
                       onClick={toggleLane}
                     >
-                      <SlidersHorizontal size={12} />
+                      <SlidersHorizontal size={11.5} />
                       <span>
                         {isExpanded
                           ? "收起调度面板"
                           : totalTerms > 0
-                            ? `展开管控 (${totalTerms} 台终端)`
+                            ? `调度与管控 · ${totalTerms} 台`
                             : "查看链路详情"}
                       </span>
-                      <ChevronDown size={13.5} className={s.laneChevron} />
+                      <ChevronDown size={13} className={s.laneChevron} />
                     </button>
 
                     {/* Smooth Expandable Detail Drawer */}
