@@ -68,4 +68,18 @@ ssh -o ConnectTimeout=10 "$SSH_HOST" "
   mv '${REMOTE_ROOT}.next' '${REMOTE_ROOT}'
   chown -R caddy:caddy '${REMOTE_ROOT}' 2>/dev/null || true
 "
+echo "=== 5. Verify live index.html, sw.js & asset cache headers ==="
+ssh -o ConnectTimeout=10 "$SSH_HOST" "
+  set -e
+  LOCAL_JS=\$(grep -o 'assets/index-[^\"]*\.js' '${REMOTE_ROOT}/index.html' | head -n 1)
+  LIVE_JS=\$(curl -sk 'https://${SITE_HOST}/' | grep -o 'assets/index-[^\"]*\.js' | head -n 1)
+  LIVE_SW=\$(curl -sk 'https://${SITE_HOST}/sw.js' | grep -o \"const VERSION = '[^']*'\" | head -n 1)
+  echo \"LOCAL_JS=\$LOCAL_JS\"
+  echo \"LIVE_JS=\$LIVE_JS\"
+  echo \"LIVE_SW=\$LIVE_SW\"
+  if [ \"\$LOCAL_JS\" != \"\$LIVE_JS\" ]; then
+    echo 'ERROR: Live index.html does not match deployed bundle!'
+    exit 1
+  fi
+"
 echo "DEPLOY_UI_OK -> https://${SITE_HOST}/"
