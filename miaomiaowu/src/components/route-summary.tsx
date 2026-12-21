@@ -314,7 +314,7 @@ export function FleetSummary({
   const mobileActions = useMobileDeviceActions("admin");
   const mobileList: MobileDeviceRecord[] = mobileQuery.isError
     ? []
-    : (mobileQuery.data ?? []);
+    : (mobileQuery.data ?? []).filter((d) => d.status !== "pending");
 
   const allClientDevices = useMemo(
     () => Object.values(live.clients).flatMap((c) => c.devices ?? []),

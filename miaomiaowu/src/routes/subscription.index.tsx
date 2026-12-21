@@ -583,7 +583,9 @@ function SubscriptionPage() {
     Boolean(auth.accessToken),
     'user'
   )
-  const allMobileDevices = mobileDevicesData ?? []
+  const allMobileDevices = (mobileDevicesData ?? []).filter(
+    (d) => d.status !== 'pending'
+  )
 
   const { data: auditEvents } = useQuery({
     queryKey: ['sub-security-audit'],

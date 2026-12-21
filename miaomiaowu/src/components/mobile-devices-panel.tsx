@@ -632,6 +632,7 @@ export function MobileDevicesPanel({ nowSec }: { nowSec: number }) {
   // 设备管理接口仅管理员可用,普通用户拿到 403 时整块不展示
   if (isError) return null;
   const list = devices ?? [];
+  const visibleList = list.filter((d) => d.status !== "pending");
 
   const copyLink = async (d: MobileDeviceRecord) => {
     if (!d.token) return;
@@ -652,7 +653,7 @@ export function MobileDevicesPanel({ nowSec }: { nowSec: number }) {
           </span>
           <div>
             <h3 className="text-[15px] font-semibold tracking-tight text-foreground">
-              手机订阅 ({list.length})
+              手机订阅 ({visibleList.length})
             </h3>
             <p className="text-xs text-muted-foreground">
               每台手机独立链接 · 扫码自动登记机型 · 可单台吊销
@@ -665,13 +666,13 @@ export function MobileDevicesPanel({ nowSec }: { nowSec: number }) {
         </Button>
       </div>
 
-      {list.length === 0 ? (
+      {visibleList.length === 0 ? (
         <div className="mt-4 rounded-xl border border-dashed border-border bg-muted/25 px-4 py-3.5 text-xs text-muted-foreground">
           还没有手机。点击「添加手机」生成二维码，手机扫码后会自动登记机型并引导导入客户端。
         </div>
       ) : (
         <div className="mt-4 grid grid-cols-1 gap-2.5 md:grid-cols-2 xl:grid-cols-3">
-          {list.map((d) => {
+          {visibleList.map((d) => {
             const isRecent = d.lastSeen > 0 && nowSec - d.lastSeen < 86400;
             return (
               <div key={d.id} className="flex flex-col gap-1.5 rounded-xl border border-border bg-muted/25 p-3">
@@ -852,6 +853,7 @@ export function AddPhoneDialog({
   defaultFid?: number;
   scope?: MobileDeviceScope;
 }) {
+  const qc = useQueryClient();
   const actions = useMobileDeviceActions(scope);
   const [fid, setFid] = useState<number>(defaultFid ?? 0);
   const [mode, setMode] = useState<"pair" | "manual">("pair");
@@ -880,7 +882,10 @@ export function AddPhoneDialog({
     void actions.createPair(effectiveFid).then((d) => {
       if (!d) return;
       if (cancelled) {
-        void api.delete(`${MOBILE_API[scope]}/${encodeURIComponent(d.id)}`).catch(() => {});
+        void api
+          .delete(`${MOBILE_API[scope]}/${encodeURIComponent(d.id)}`)
+          .then(() => qc.invalidateQueries({ queryKey: MOBILE_DEVICES_KEY }))
+          .catch(() => {});
         return;
       }
       createdId = d.id;
@@ -893,6 +898,7 @@ export function AddPhoneDialog({
         if (!cur || cur.status === "pending") {
           void api
             .delete(`${MOBILE_API[scope]}/${encodeURIComponent(createdId)}`)
+            .then(() => qc.invalidateQueries({ queryKey: MOBILE_DEVICES_KEY }))
             .catch(() => {});
         }
       }
