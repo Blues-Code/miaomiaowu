@@ -721,6 +721,65 @@ function SubscribeFilesPage() {
   const [memberViewMode, setMemberViewMode] = useState<'cards' | 'classic'>('cards')
   const [extViewMode, setExtViewMode] = useState<'cards' | 'classic'>('cards')
 
+  // 一键新建成员订阅弹窗状态
+  const [quickMemberOpen, setQuickMemberOpen] = useState(false)
+  const [quickMemberName, setQuickMemberName] = useState('')
+  const [quickMemberAirports, setQuickMemberAirports] = useState<string[]>([])
+  const [quickMemberExit, setQuickMemberExit] = useState('SmartRealm')
+
+  const quickCreateMemberMutation = useMutation({
+    mutationFn: async () => {
+      const raw = quickMemberName.trim()
+      if (!raw) throw new Error('请输入成员名称')
+      if (quickMemberAirports.length === 0) throw new Error('请至少选择一个外部机场')
+      const slug = raw
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, '-')
+        .replace(/^-+|-+$/g, '') || `member-${Date.now().toString(36)}`
+      const filename = `smartrealm-${slug}.yaml`
+      const tags = [...quickMemberAirports, ...(quickMemberExit ? [quickMemberExit] : [])]
+      const content = [
+        'allow-lan: false',
+        'mode: rule',
+        'proxies: []',
+        'proxy-groups: []',
+        'rules:',
+        '  - MATCH,REJECT',
+        'mixed-port: 10808',
+        '',
+      ].join('\n')
+      const res = await api.post('/api/admin/subscribe-files/create-from-config', {
+        name: `SmartRealm · ${raw}`,
+        filename,
+        description: 'SmartRealm 成员订阅（自动链路择优）',
+        content,
+        selected_tags: tags,
+      })
+      return res.data
+    },
+    onSuccess: () => {
+      toast.success('成员订阅已创建，可直接前往「订阅与接入」复制链接或扫码！')
+      setQuickMemberOpen(false)
+      setQuickMemberName('')
+      queryClient.invalidateQueries({ queryKey: ['subscribe-files'] })
+      queryClient.invalidateQueries({ queryKey: ['user-subscriptions'] })
+    },
+    onError: (err: any) => {
+      toast.error(err?.response?.data?.error || err?.message || '创建成员订阅失败')
+    },
+  })
+
+  const openQuickMemberDialog = () => {
+    setQuickMemberName('')
+    setQuickMemberAirports(
+      realAirports
+        .map((a) => a.name)
+        .filter((n) => n && !/^\s*$/.test(n))
+    )
+    setQuickMemberExit(internalExits[0]?.name || 'SmartRealm')
+    setQuickMemberOpen(true)
+  }
+
   // 将第三方外部机场源与系统固定出口源（SmartRealm*）分离展示
   const { realAirports, internalExits } = useMemo(() => {
     const airports: ExternalSubscription[] = []
@@ -2924,26 +2983,10 @@ const handleUpload = () => {
           <button
             type='button'
             className={s.actPrimary}
-            onClick={() => setAggregateDialogOpen(true)}
-          >
-            <Layers className='h-3.5 w-3.5' />
-            <span>聚合订阅</span>
-          </button>
-          <button
-            type='button'
-            className={s.actBtn}
-            onClick={() => setUploadDialogOpen(true)}
-          >
-            <Upload className='h-3.5 w-3.5' />
-            <span>上传文件</span>
-          </button>
-          <button
-            type='button'
-            className={s.actBtn}
-            onClick={() => navigate({ to: '/generator' })}
+            onClick={openQuickMemberDialog}
           >
             <Plus className='h-3.5 w-3.5' />
-            <span>生成订阅</span>
+            <span>新建成员</span>
           </button>
           <button
             type='button'
@@ -2954,8 +2997,111 @@ const handleUpload = () => {
             <RefreshCw className={`h-3.5 w-3.5 ${syncExternalSubsMutation.isPending ? 'animate-spin' : ''}`} />
             <span>{syncExternalSubsMutation.isPending ? '同步中' : '同步外部'}</span>
           </button>
+          <button
+            type='button'
+            className={s.actBtn}
+            onClick={() => setUploadDialogOpen(true)}
+          >
+            <Upload className='h-3.5 w-3.5' />
+            <span>上传</span>
+          </button>
         </div>
       </header>
+
+      {/* 一键新建成员订阅弹窗 */}
+      <Dialog open={quickMemberOpen} onOpenChange={setQuickMemberOpen}>
+        <DialogContent className='sm:max-w-md'>
+          <DialogHeader>
+            <DialogTitle>一键新建成员订阅</DialogTitle>
+            <DialogDescription>
+              填名字、选机场池与固定出口即可直接生成可用订阅，无需配置模板。
+            </DialogDescription>
+          </DialogHeader>
+          <div className='space-y-4 py-1'>
+            <div className='space-y-1.5'>
+              <Label htmlFor='quick-member-name'>成员名称 *</Label>
+              <Input
+                id='quick-member-name'
+                value={quickMemberName}
+                onChange={(e) => setQuickMemberName(e.target.value)}
+                placeholder='例如：zhang / chen / 备用'
+                autoFocus
+              />
+            </div>
+
+            <div className='space-y-1.5'>
+              <Label>授权外部机场（{quickMemberAirports.length} 个）</Label>
+              <div className='flex flex-wrap gap-1.5 rounded-lg border border-border bg-muted/25 p-2.5'>
+                {realAirports.length === 0 ? (
+                  <span className='text-xs text-muted-foreground'>暂无外部机场源，请先导入外部机场</span>
+                ) : (
+                  realAirports.map((a) => {
+                    const checked = quickMemberAirports.includes(a.name)
+                    return (
+                      <button
+                        key={a.id}
+                        type='button'
+                        onClick={() =>
+                          setQuickMemberAirports((prev) =>
+                            checked ? prev.filter((x) => x !== a.name) : [...prev, a.name]
+                          )
+                        }
+                        className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                          checked
+                            ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-600 dark:text-emerald-400'
+                            : 'border-border bg-background text-muted-foreground hover:text-foreground'
+                        }`}
+                      >
+                        <span>{checked ? '✓' : '+'}</span>
+                        <span>{a.name}</span>
+                      </button>
+                    )
+                  })
+                )}
+              </div>
+            </div>
+
+            {internalExits.length > 0 && (
+              <div className='space-y-1.5'>
+                <Label>固定落地出口</Label>
+                <Select value={quickMemberExit} onValueChange={setQuickMemberExit}>
+                  <SelectTrigger>
+                    <SelectValue placeholder='选择固定出口源' />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {internalExits.map((ex) => (
+                      <SelectItem key={ex.id} value={ex.name}>
+                        {ex.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
+          </div>
+          <DialogFooter>
+            <Button
+              type='button'
+              variant='outline'
+              onClick={() => setQuickMemberOpen(false)}
+              disabled={quickCreateMemberMutation.isPending}
+            >
+              取消
+            </Button>
+            <Button
+              type='button'
+              onClick={() => quickCreateMemberMutation.mutate()}
+              disabled={
+                quickCreateMemberMutation.isPending ||
+                !quickMemberName.trim() ||
+                quickMemberAirports.length === 0
+              }
+            >
+              {quickCreateMemberMutation.isPending ? '创建中…' : '立即生成成员订阅'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* 上传文件弹窗（全局挂载，任意标签页均可触发） */}
       <Dialog open={uploadDialogOpen} onOpenChange={setUploadDialogOpen}>

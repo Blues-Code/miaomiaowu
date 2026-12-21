@@ -1,11 +1,12 @@
-import { useState, useRef, useEffect, useCallback } from 'react'
+import { useState, useRef } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Link } from '@tanstack/react-router'
-import { Menu, Search } from 'lucide-react'
+import { Link, useRouterState } from '@tanstack/react-router'
+import { ChevronDown, Menu, Search, Wrench } from 'lucide-react'
 import { openCommandPalette } from '@/components/command-palette'
 import { useAuthStore } from '@/stores/auth-store'
 import {
   adminNavLinks,
+  adminPrimaryNavLinks,
   applyNavMenuConfig,
   baseNavLinks,
   navMenuQueryFn,
@@ -16,6 +17,8 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { NavIcon } from '@/components/layout/nav-icon'
@@ -23,14 +26,22 @@ import { AgentUpdateChecker } from '@/components/agent-update-checker'
 import { ThemeSwitch } from '@/components/theme-switch'
 import { UserMenu } from './user-menu'
 
+const OPS_SUB_PATHS = new Set([
+  '/nodes',
+  '/generator',
+  '/templates-v3',
+  '/custom-rules',
+  '/rule-providers',
+])
+
 export function Topbar() {
   const { auth } = useAuthStore()
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+  const [opsMenuOpen, setOpsMenuOpen] = useState(false)
   const barRef = useRef<HTMLDivElement>(null)
   const navRef = useRef<HTMLElement>(null)
   const rightRef = useRef<HTMLDivElement>(null)
-  const [iconOnlyCount, setIconOnlyCount] = useState(0)
-  const [hideLogoText, setHideLogoText] = useState(false)
+  const pathname = useRouterState({ select: (s) => s.location.pathname })
 
   const { data: profile } = useQuery({
     queryKey: ['profile'],
@@ -41,8 +52,6 @@ export function Topbar() {
 
   const isAdmin = Boolean(profile?.is_admin)
 
-  // 管理员配的菜单顺序/隐藏。取不到就按默认顺序全显示 —— 导航不该因为一个
-  // 附属请求失败而变空。
   const { data: navMenu } = useQuery({
     queryKey: ['nav-menu'],
     queryFn: navMenuQueryFn,
@@ -50,69 +59,31 @@ export function Topbar() {
     staleTime: 5 * 60 * 1000,
   })
 
-  const allNavLinks = applyNavMenuConfig(
-    isAdmin ? [...baseNavLinks, ...adminNavLinks] : baseNavLinks,
+  // 顶栏主导航收敛为 4 个高频入口: 监控中心 / 订阅与接入 / 订阅编排(管理员) / 路由策略
+  const primaryLinks = applyNavMenuConfig(
+    isAdmin
+      ? [
+          baseNavLinks[0],
+          baseNavLinks[1],
+          ...adminPrimaryNavLinks,
+          baseNavLinks[2],
+        ]
+      : baseNavLinks,
     navMenu
   )
-  // 移动端:基础菜单直接摆在顶栏,管理菜单收进下拉。同一份配置也套上去,免得两处顺序不一致。
-  const mobileBaseLinks = applyNavMenuConfig(baseNavLinks, navMenu)
-  const mobileAdminLinks = applyNavMenuConfig(adminNavLinks, navMenu)
-  const totalLinks = allNavLinks.length
-
-  // 按顶栏容器实际宽度（受 max-w-[1480px] 限制）+ 右侧控件真实宽度计算折叠数量，彻底防止宽屏/中屏重叠
-  const calculateIconOnlyCount = useCallback(() => {
-    const barWidth =
-      barRef.current?.clientWidth || Math.min(window.innerWidth, 1480)
-    const rightWidth = rightRef.current?.offsetWidth || 250
-    // 容器左右 padding(48) + Logo 图标(32) + Logo/Nav 间距(20) + 左右区安全间距(36)
-    const logoTextWidth = 112
-    const baseReservedSpace = rightWidth + 136
-
-    // 每个带文字按钮约 100px（4字+图标+padding），纯图标按钮 34px，gap 4px
-    const fullButtonWidth = 100
-    const iconButtonWidth = 34
-    const gap = 4
-
-    const fullWidth = totalLinks * (fullButtonWidth + gap) - gap
-    const availableWithLogoText = barWidth - baseReservedSpace - logoTextWidth
-
-    if (fullWidth <= availableWithLogoText) {
-      setIconOnlyCount(0)
-      setHideLogoText(false)
-      return
-    }
-
-    setHideLogoText(true)
-    const availableWithoutLogoText = barWidth - baseReservedSpace
-
-    if (fullWidth <= availableWithoutLogoText) {
-      setIconOnlyCount(0)
-      return
-    }
-
-    const savedPerButton = fullButtonWidth - iconButtonWidth
-    const overflowWidth = fullWidth - availableWithoutLogoText
-    const needed = Math.ceil(overflowWidth / savedPerButton)
-    setIconOnlyCount(Math.min(needed, totalLinks))
-  }, [totalLinks])
-
-  useEffect(() => {
-    calculateIconOnlyCount()
-
-    const resizeObserver = new ResizeObserver(() => {
-      calculateIconOnlyCount()
-    })
-
-    if (barRef.current) resizeObserver.observe(barRef.current)
-    if (rightRef.current) resizeObserver.observe(rightRef.current)
-
-    window.addEventListener('resize', calculateIconOnlyCount)
-
-    return () => {
-      resizeObserver.disconnect()
-      window.removeEventListener('resize', calculateIconOnlyCount)
-    }
-  }, [calculateIconOnlyCount])
+  // 低频运维/底层配置统一收进「系统运维」下拉
+  const primaryPathSet = new Set(primaryLinks.map((l) => l.to))
+  const opsLinks = applyNavMenuConfig(
+    adminNavLinks.filter((l) => !primaryPathSet.has(l.to)),
+    navMenu
+  )
+  const opsSubGroup = opsLinks.filter((l) => OPS_SUB_PATHS.has(l.to))
+  const opsSysGroup = opsLinks.filter((l) => !OPS_SUB_PATHS.has(l.to))
+  const activeOpsLink = opsLinks.find(
+    (l) => pathname === l.to || pathname.startsWith(l.to + '/')
+  )
+  const mobileBaseLinks = primaryLinks
+  const mobileAdminLinks = opsLinks
 
   return (
     <header className='bg-background/85 supports-[backdrop-filter]:bg-background/72 border-border fixed top-0 right-0 left-0 z-50 border-b backdrop-blur-md'>
@@ -130,51 +101,109 @@ export function Topbar() {
               alt='SmartRealm Logo'
               className='size-7.5 shrink-0 rounded-lg shadow-xs sm:size-8'
             />
-            {!hideLogoText && (
-              <span className='text-foreground hidden text-[16px] font-semibold tracking-tight whitespace-nowrap md:inline'>
-                SmartRealm
-              </span>
-            )}
+            <span className='text-foreground hidden text-[16px] font-semibold tracking-tight whitespace-nowrap md:inline'>
+              SmartRealm
+            </span>
           </Link>
 
-          {/* Desktop Navigation - Base links + Admin links */}
+          {/* Desktop Navigation: 4 clean primary pillars + 1 collapsible Ops menu */}
           <nav
             ref={navRef}
             data-glass-nav
             className='hidden items-center gap-1 md:flex'
           >
-            {allNavLinks.map(({ title, to, icon: Icon }, index) => {
-              const showIconOnly = index >= totalLinks - iconOnlyCount
-
-              return (
-                <Link
-                  key={to}
+            {primaryLinks.map(({ title, to, icon: Icon }) => (
+              <Link
+                key={to}
+                to={to}
+                data-nav-item
+                aria-label={title}
+                title={title}
+                className='text-muted-foreground hover:bg-muted/80 hover:text-foreground inline-flex h-8.5 items-center justify-start gap-1.5 rounded-lg border border-transparent px-3 text-[13px] font-medium whitespace-nowrap transition-colors'
+                activeProps={{
+                  className:
+                    'bg-primary/10 text-primary border-primary/20 font-semibold hover:bg-primary/14 hover:text-primary',
+                }}
+              >
+                <NavIcon
+                  icon={Icon}
                   to={to}
-                  data-nav-item
-                  aria-label={title}
-                  title={title}
-                  className={`text-muted-foreground hover:bg-muted/80 hover:text-foreground inline-flex h-8.5 items-center gap-1.5 rounded-lg border border-transparent text-[13px] font-medium whitespace-nowrap transition-colors ${
-                    showIconOnly
-                      ? 'w-8.5 justify-center px-0'
-                      : 'justify-start px-2.5'
-                  }`}
-                  activeProps={{
-                    className:
-                      'bg-primary/10 text-primary border-primary/20 font-semibold hover:bg-primary/14 hover:text-primary',
-                  }}
-                >
-                  <NavIcon
-                    icon={Icon}
-                    to={to}
-                    className='size-[16px] shrink-0'
-                  />
-                  {!showIconOnly && <span>{title}</span>}
-                </Link>
-              )
-            })}
+                  className='size-[16px] shrink-0'
+                />
+                <span>{title}</span>
+              </Link>
+            ))}
+
+            {isAdmin && opsLinks.length > 0 && (
+              <DropdownMenu open={opsMenuOpen} onOpenChange={setOpsMenuOpen}>
+                <DropdownMenuTrigger asChild>
+                  <button
+                    type='button'
+                    className={`inline-flex h-8.5 items-center gap-1.5 rounded-lg border px-2.5 text-[13px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                      activeOpsLink
+                        ? 'bg-primary/10 text-primary border-primary/20 font-semibold'
+                        : 'text-muted-foreground hover:bg-muted/80 hover:text-foreground border-transparent'
+                    }`}
+                  >
+                    <Wrench className='size-[15px] shrink-0' />
+                    <span>{activeOpsLink ? activeOpsLink.title : '系统运维'}</span>
+                    <ChevronDown className='size-3.5 opacity-70' />
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align='start' className='w-52 rounded-xl p-1.5'>
+                  {opsSubGroup.length > 0 && (
+                    <>
+                      <DropdownMenuLabel className='px-2.5 py-1 text-[11px] font-medium text-muted-foreground'>
+                        订阅底层配置
+                      </DropdownMenuLabel>
+                      {opsSubGroup.map(({ title, to, icon: Icon }) => (
+                        <DropdownMenuItem key={to} asChild>
+                          <Link
+                            to={to}
+                            className='flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px]'
+                            activeProps={{
+                              className: 'bg-primary/10 text-primary font-semibold',
+                            }}
+                            onClick={() => setOpsMenuOpen(false)}
+                          >
+                            <NavIcon icon={Icon} to={to} className='size-[15px] shrink-0' />
+                            <span>{title}</span>
+                          </Link>
+                        </DropdownMenuItem>
+                      ))}
+                    </>
+                  )}
+                  {opsSubGroup.length > 0 && opsSysGroup.length > 0 && (
+                    <DropdownMenuSeparator className='my-1' />
+                  )}
+                  {opsSysGroup.length > 0 && (
+                    <>
+                      <DropdownMenuLabel className='px-2.5 py-1 text-[11px] font-medium text-muted-foreground'>
+                        探针与系统
+                      </DropdownMenuLabel>
+                      {opsSysGroup.map(({ title, to, icon: Icon }) => (
+                        <DropdownMenuItem key={to} asChild>
+                          <Link
+                            to={to}
+                            className='flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px]'
+                            activeProps={{
+                              className: 'bg-primary/10 text-primary font-semibold',
+                            }}
+                            onClick={() => setOpsMenuOpen(false)}
+                          >
+                            <NavIcon icon={Icon} to={to} className='size-[15px] shrink-0' />
+                            <span>{title}</span>
+                          </Link>
+                        </DropdownMenuItem>
+                      ))}
+                    </>
+                  )}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
           </nav>
 
-          {/* Mobile Base Navigation - Only show on mobile */}
+          {/* Mobile Base Navigation */}
           <nav className='flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:hidden'>
             {mobileBaseLinks.map(({ title, to, icon: Icon }) => (
               <Link
@@ -194,8 +223,8 @@ export function Topbar() {
             ))}
           </nav>
 
-          {/* Mobile Navigation Dropdown - Only show on mobile for admin */}
-          {isAdmin && (
+          {/* Mobile Ops Dropdown */}
+          {isAdmin && mobileAdminLinks.length > 0 && (
             <DropdownMenu
               open={mobileMenuOpen}
               onOpenChange={setMobileMenuOpen}
@@ -207,7 +236,7 @@ export function Topbar() {
                   className='h-8.5 w-8.5 rounded-lg md:hidden'
                 >
                   <Menu className='h-4.5 w-4.5' />
-                  <span className='sr-only'>打开菜单</span>
+                  <span className='sr-only'>打开运维菜单</span>
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align='start' className='w-48 rounded-xl'>

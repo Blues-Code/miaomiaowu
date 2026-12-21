@@ -26,7 +26,7 @@ export const baseNavLinks = [
     icon: Activity,
   },
   {
-    title: '订阅链接',
+    title: '订阅与接入',
     to: '/subscription',
     icon: LinkIcon,
   },
@@ -35,18 +35,21 @@ export const baseNavLinks = [
     to: '/routing',
     icon: Route,
   },
+]
+
+export const adminPrimaryNavLinks = [
   {
-    title: '模板管理',
-    to: '/templates-v3',
-    icon: FileStack,
+    title: '订阅编排',
+    to: '/subscribe-files',
+    icon: Files,
   },
 ]
 
 export const adminNavLinks = [
   {
-    title: '生成订阅',
-    to: '/generator',
-    icon: Zap,
+    title: '订阅编排',
+    to: '/subscribe-files',
+    icon: Files,
   },
   {
     title: '节点管理',
@@ -54,9 +57,14 @@ export const adminNavLinks = [
     icon: Network,
   },
   {
-    title: '订阅管理',
-    to: '/subscribe-files',
-    icon: Files,
+    title: '生成订阅 (高级)',
+    to: '/generator',
+    icon: Zap,
+  },
+  {
+    title: '模板管理',
+    to: '/templates-v3',
+    icon: FileStack,
   },
   {
     title: '覆写管理',
