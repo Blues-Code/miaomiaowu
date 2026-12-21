@@ -186,7 +186,7 @@ def sync_mobile_xui(now):
                         ).fetchone()
                         if not exists_ct:
                             xdb.execute(
-                                "INSERT INTO client_traffics(inbound_id, enable, email, up, down, all_time, expiry_time, total, reset, last_online) VALUES(1, 1, ?, 0, 0, 0, 0, 0, 0, 0)",
+                                "INSERT INTO client_traffics(inbound_id, enable, email, up, down, expiry_time, total, reset, last_online) VALUES(1, 1, ?, 0, 0, 0, 0, 0, 0)",
                                 (xui_email,),
                             )
                         need_reload = True
