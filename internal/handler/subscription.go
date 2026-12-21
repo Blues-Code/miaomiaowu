@@ -1109,7 +1109,8 @@ func (h *SubscriptionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		w.Header().Set("subscription-userinfo", headerValue)
 		logger.Info("[Subscription] 设置订阅用户信息头", "header", headerValue)
 	}
-	if hasSubscribeFile && username != "" && strings.HasPrefix(filename, "smartrealm-") &&
+	isSmartRealmChained := strings.HasPrefix(filename, "smartrealm-") || bytes.Contains(data, []byte(" → SmartRealm"))
+	if hasSubscribeFile && username != "" && isSmartRealmChained &&
 		(clientType == "" || clientType == "clash" || clientType == "clashmeta" || useV2rayNGXray) &&
 		!fromSingboxTemplate && !fromSurgeTemplate && !fromLoonTemplate && !fromQXTemplate {
 		w.Header().Set("Cache-Control", "private, no-store")
