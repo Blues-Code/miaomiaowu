@@ -237,6 +237,9 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
   const mobileList: MobileDeviceRecord[] = mobileQuery.isError
     ? []
     : (mobileQuery.data ?? []);
+  const activeMobileList: MobileDeviceRecord[] = mobileList.filter(
+    (m) => m.status !== "pending",
+  );
   const adminSubFilesQuery = useQuery({
     queryKey: ["subscribe-files"],
     queryFn: async () => {
@@ -375,7 +378,7 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
     (a, b) => (b[sort.key] - a[sort.key]) * (sort.desc ? 1 : -1),
   );
   const mobilesByFid = new Map<number, MobileDeviceRecord[]>();
-  for (const m of mobileList) {
+  for (const m of activeMobileList) {
     const arr = mobilesByFid.get(m.fid) ?? [];
     arr.push(m);
     mobilesByFid.set(m.fid, arr);
@@ -444,7 +447,7 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
       return (b.device.received || 0) - (a.device.received || 0);
     });
   const totalDesktopCount = allDesktops.length;
-  const totalMobileCount = mobileList.length;
+  const totalMobileCount = activeMobileList.length;
   const activeMemberCount = live
     ? rows.filter((r) => {
         const c = live.clients[r.id];
@@ -917,7 +920,7 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                       添加手机
                     </button>
                   </div>
-                  {mobileList.length === 0 ? (
+                  {activeMobileList.length === 0 ? (
                     <div className={s.drawerPhoneEmpty}>
                       <span>
                         还没有绑定手机。点击「添加手机」生成二维码，手机扫码后会自动登记机型并引导导入客户端。
@@ -933,7 +936,7 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                     </div>
                   ) : (
                     <div className={s.drawerPhoneGrid}>
-                      {mobileList.map((m) => (
+                      {activeMobileList.map((m) => (
                         <MobileDeviceCard
                           key={m.id}
                           device={m}

@@ -868,7 +868,7 @@ export function AddPhoneDialog({
   const effectiveFid = fid || defaultFid || subs[0]?.id || 0;
   const pairDevice = devices.find((d) => d.id === pairId) ?? null;
 
-  // 打开对话框或切换订阅时生成新的配对码;关闭时清空,下次重新生成,避免复用旧码
+  // 打开对话框或切换订阅时生成新的配对码;如果关闭或切换时仍未扫码(pending),自动清理掉临时占位记录,避免列表堆积"待扫码设备"
   useEffect(() => {
     if (!open) {
       setPairId(null);
@@ -876,11 +876,26 @@ export function AddPhoneDialog({
     }
     if (mode !== "pair" || !effectiveFid) return;
     let cancelled = false;
+    let createdId: string | null = null;
     void actions.createPair(effectiveFid).then((d) => {
-      if (!cancelled && d) setPairId(d.id);
+      if (!d) return;
+      if (cancelled) {
+        void api.delete(`${MOBILE_API[scope]}/${encodeURIComponent(d.id)}`).catch(() => {});
+        return;
+      }
+      createdId = d.id;
+      setPairId(d.id);
     });
     return () => {
       cancelled = true;
+      if (createdId) {
+        const cur = devices.find((x) => x.id === createdId);
+        if (!cur || cur.status === "pending") {
+          void api
+            .delete(`${MOBILE_API[scope]}/${encodeURIComponent(createdId)}`)
+            .catch(() => {});
+        }
+      }
     };
     // actions 每次渲染都是新对象,只在这些输入变化时重新生成
     // eslint-disable-next-line react-hooks/exhaustive-deps
