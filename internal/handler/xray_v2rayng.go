@@ -94,18 +94,22 @@ func probePeerTLSHint(server string, port int, sni string) tlsPeerHint {
 // be served as a full Xray-core JSON profile tailored for Android v2rayNG.
 // This unlocks full 2-hop fixed exit (sockopt.dialerProxy) + automatic leastPing
 // failover (burstObservatory + balancer) + SmartRealm split routing directly in v2rayNG.
-func wantsSmartRealmV2rayNGXray(r *http.Request, filename, clientType string) bool {
-	if !strings.HasPrefix(filename, "smartrealm-") {
-		return false
-	}
-	if strings.EqualFold(clientType, "v2rayng") {
+func isV2rayXrayClient(r *http.Request, clientType string) bool {
+	if strings.EqualFold(clientType, "v2rayng") || strings.EqualFold(clientType, "v2rayn") {
 		return true
 	}
 	if strings.EqualFold(clientType, "v2ray") {
 		ua := strings.ToLower(r.Header.Get("User-Agent"))
-		return strings.Contains(ua, "v2rayng")
+		return strings.Contains(ua, "v2rayn")
 	}
 	return false
+}
+
+func wantsSmartRealmV2rayNGXray(r *http.Request, filename, clientType string) bool {
+	if !strings.HasPrefix(filename, "smartrealm-") {
+		return false
+	}
+	return isV2rayXrayClient(r, clientType)
 }
 
 // detectMobileAutoClient inspects User-Agent to identify mobile VPN clients for

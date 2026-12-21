@@ -3336,7 +3336,7 @@ function DeviceFleetBar({
     ? pairPlat === "unix"
       ? `curl -fsSL https://${SR_SITE_HOST}/agent/install.sh | bash -s -- --server https://${SR_SITE_HOST} --token ${pairInfo.token}${pairInfo.label ? ` --name "${pairInfo.label}"` : ""}`
       : pairPlat === "win"
-        ? `$env:SR_SERVER="https://${SR_SITE_HOST}"; $env:SR_TOKEN="${pairInfo.token}";${pairInfo.label ? ` $env:SR_NAME="${pairInfo.label}";` : ""} irm https://${SR_SITE_HOST}/agent/install.ps1 | iex`
+        ? `[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $env:SR_SERVER="https://${SR_SITE_HOST}"; $env:SR_TOKEN="${pairInfo.token}";${pairInfo.label ? ` $env:SR_NAME="${pairInfo.label}";` : ""} irm https://${SR_SITE_HOST}/agent/install.ps1 | iex`
         : `smartrealm-agent enroll --server https://${SR_SITE_HOST} --token ${pairInfo.token}${pairInfo.label ? ` --name "${pairInfo.label}"` : ""} && smartrealm-agent run`
     : "";
 

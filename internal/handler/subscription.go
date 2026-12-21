@@ -793,7 +793,8 @@ func (h *SubscriptionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 	} // pin the original chain before formatting
 	useV2rayNGXray := hasSubscribeFile && username != "" &&
 		!fromSingboxTemplate && !fromSurgeTemplate && !fromLoonTemplate && !fromQXTemplate &&
-		wantsSmartRealmV2rayNGXray(r, filename, clientType)
+		(wantsSmartRealmV2rayNGXray(r, filename, clientType) ||
+			(bytes.Contains(data, []byte(" → SmartRealm")) && isV2rayXrayClient(r, clientType)))
 	// 默认浏览器打开时直接输出文本, 不再下载文件
 	contentType := "text/yaml; charset=utf-8; charset=UTF-8"
 	ext := filepath.Ext(filename)

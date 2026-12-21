@@ -2,6 +2,8 @@
 # Usage:
 #   $env:SR_SERVER="https://sub.example.com"; $env:SR_TOKEN="SR-xxxx"; $env:SR_NAME="Office PC"; irm https://sub.example.com/agent/install.ps1 | iex
 $ErrorActionPreference = "Stop"
+# Windows PowerShell 5.1 defaults to TLS 1.0/1.1, which Caddy (TLS 1.2/1.3) rejects.
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072
 
 $Server = ($env:SR_SERVER).TrimEnd("/")
 $Token  = $env:SR_TOKEN
