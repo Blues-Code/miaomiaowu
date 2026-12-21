@@ -187,6 +187,27 @@ export function ProviderGroupMatrix() {
     return raw?.files ?? [];
   }, [filesQuery.data]);
 
+  const internalExitOptions = useMemo(() => {
+    const list = Array.isArray(extQuery.data) ? extQuery.data : [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of list) {
+      const name = (item.name || "").trim();
+      if (!name || !isInternalExitTag(name) || seen.has(name)) continue;
+      seen.add(name);
+      out.push(name);
+    }
+    for (const f of files) {
+      for (const t of f.selected_tags ?? []) {
+        const name = (t || "").trim();
+        if (!name || !isInternalExitTag(name) || seen.has(name)) continue;
+        seen.add(name);
+        out.push(name);
+      }
+    }
+    return out.sort((a, b) => a.localeCompare(b, "zh-CN"));
+  }, [extQuery.data, files]);
+
   const externalProviders = useMemo(() => {
     const list = Array.isArray(extQuery.data) ? extQuery.data : [];
     const seen = new Set<string>();
@@ -311,6 +332,41 @@ export function ProviderGroupMatrix() {
           e?.response?.data?.detail ||
           e?.message ||
           "更新订阅分组失败",
+      );
+    } finally {
+      setSavingId(null);
+    }
+  }
+
+  async function updateFileFixedExit(
+    file: AdminSubscribeFile,
+    nextExit: string | null,
+  ) {
+    if (savingId !== null) return;
+    setSavingId(file.id);
+    try {
+      const existingTags = file.selected_tags ?? [];
+      const curProviders = existingTags.filter((t) => !isInternalExitTag(t));
+      const nextTags = nextExit ? [...curProviders, nextExit] : curProviders;
+      await api.put(`/api/admin/subscribe-files/${file.id}`, {
+        selected_tags: nextTags,
+        selected_node_ids: [],
+      });
+      toast.success(
+        nextExit
+          ? `已将「${cleanSubName(file.name)}」固定出口绑定为 ${nextExit}`
+          : `已取消「${cleanSubName(file.name)}」固定出口绑定`,
+      );
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ["subscribe-files"] }),
+        qc.invalidateQueries({ queryKey: ["user-subscriptions"] }),
+      ]);
+    } catch (e: any) {
+      toast.error(
+        e?.response?.data?.error ||
+          e?.response?.data?.detail ||
+          e?.message ||
+          "更新固定出口失败",
       );
     } finally {
       setSavingId(null);
@@ -632,13 +688,42 @@ export function ProviderGroupMatrix() {
                             : `${totalNodes} 节点`}
                         </span>
                       </div>
-                      <div className={s.exitLine}>
-                        <ShieldCheck className="h-3 w-3 shrink-0 opacity-75" />
-                        <span title={exitTags.join(" · ") || "未绑定固定出口"}>
-                          {exitTags.length > 0
-                            ? exitTags.join(" · ")
-                            : "未绑定固定出口"}
-                        </span>
+                      <div className="mt-1">
+                        <Select
+                          disabled={isSaving}
+                          value={exitTags[0] || "__none__"}
+                          onValueChange={(val) => {
+                            void updateFileFixedExit(
+                              file,
+                              val === "__none__" ? null : val,
+                            );
+                          }}
+                        >
+                          <SelectTrigger className="h-6 w-fit min-w-[148px] max-w-[200px] px-2 text-[11px] font-mono bg-background/50 border-border/70">
+                            <span className="inline-flex items-center gap-1 truncate">
+                              <ShieldCheck className="h-3 w-3 shrink-0 text-emerald-500" />
+                              <SelectValue placeholder="未绑定固定出口" />
+                            </span>
+                          </SelectTrigger>
+                          <SelectContent align="start">
+                            {internalExitOptions.map((exitName) => (
+                              <SelectItem
+                                key={exitName}
+                                value={exitName}
+                                className="text-xs font-mono"
+                              >
+                                {exitName}
+                              </SelectItem>
+                            ))}
+                            <SelectSeparator />
+                            <SelectItem
+                              value="__none__"
+                              className="text-xs text-muted-foreground"
+                            >
+                              不绑定固定出口
+                            </SelectItem>
+                          </SelectContent>
+                        </Select>
                       </div>
                     </div>
                   </div>
