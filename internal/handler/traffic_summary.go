@@ -319,7 +319,11 @@ func (h *TrafficSummaryHandler) fetchExternalSubscriptionTrafficInfo(ctx context
 	}
 	req.Header.Set("User-Agent", userAgent)
 
-	resp, err := h.client.Do(req)
+	httpClient := h.client
+	if sub.SkipCertVerify {
+		httpClient = newSSRFSafeHTTPClientTLS(30*time.Second, true)
+	}
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return sub, fmt.Errorf("fetch subscription: %w", err)
 	}

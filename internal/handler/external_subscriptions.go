@@ -20,6 +20,7 @@ type externalSubscriptionRequest struct {
 	TrafficMode           string  `json:"traffic_mode"`            // 流量统计方式: "download", "upload", "both", "none"
 	AutoUpdate            *bool   `json:"auto_update"`             // 是否启用定时更新
 	UpdateIntervalMinutes *int    `json:"update_interval_minutes"` // 更新间隔（分钟）
+	SkipCertVerify        *bool   `json:"skip_cert_verify"`        // 拉取/同步时是否跳过 HTTPS 证书校验
 	NamePrefix            *string `json:"name_prefix"`             // 节点展示名前缀；nil 表示不修改（更新时保留原值）
 }
 
@@ -38,6 +39,7 @@ type externalSubscriptionResponse struct {
 	TrafficMode           string  `json:"traffic_mode"` // 流量统计方式: "download", "upload", "both", "none"
 	AutoUpdate            bool    `json:"auto_update"`
 	UpdateIntervalMinutes int     `json:"update_interval_minutes"`
+	SkipCertVerify        bool    `json:"skip_cert_verify"`
 	NamePrefix            string  `json:"name_prefix"`
 	CreatedAt             string  `json:"created_at"`
 	UpdatedAt             string  `json:"updated_at"`
@@ -108,6 +110,7 @@ func toExternalSubscriptionResponse(sub storage.ExternalSubscription) externalSu
 		TrafficMode:           sub.TrafficMode,
 		AutoUpdate:            sub.AutoUpdate,
 		UpdateIntervalMinutes: sub.UpdateIntervalMinutes,
+		SkipCertVerify:        sub.SkipCertVerify,
 		NamePrefix:            sub.NamePrefix,
 		CreatedAt:             sub.CreatedAt.Format(time.RFC3339),
 		UpdatedAt:             sub.UpdatedAt.Format(time.RFC3339),
@@ -186,9 +189,10 @@ func handleCreateExternalSubscription(w http.ResponseWriter, r *http.Request, re
 		userAgent = "clash-meta/2.4.0"
 	}
 
+	skipCertVerify := payload.SkipCertVerify != nil && *payload.SkipCertVerify
 	// [安全] 用户可达接口(RequireToken),URL 由用户提供 —— 必须走 SSRF 安全客户端,
 	// 否则普通用户可让服务端去打云元数据(169.254.169.254)/内网。
-	client := newSSRFSafeHTTPClient(30 * time.Second)
+	client := newSSRFSafeHTTPClientTLS(30*time.Second, skipCertVerify)
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, url, nil)
 	if err != nil {
 		logger.Info("[外部订阅] 创建请求失败", "name", name, "error", err)
@@ -254,6 +258,7 @@ func handleCreateExternalSubscription(w http.ResponseWriter, r *http.Request, re
 		Expire:                trafficExpire,
 		AutoUpdate:            autoUpdate,
 		UpdateIntervalMinutes: updateInterval,
+		SkipCertVerify:        skipCertVerify,
 		NamePrefix:            namePrefixFromRequest(payload.NamePrefix, ""),
 	}
 
@@ -274,6 +279,9 @@ func handleCreateExternalSubscription(w http.ResponseWriter, r *http.Request, re
 				existing.TrafficMode = payload.TrafficMode
 			}
 			existing.AutoUpdate, existing.UpdateIntervalMinutes = resolveAutoUpdateSettings(payload, existing.AutoUpdate, existing.UpdateIntervalMinutes)
+			if payload.SkipCertVerify != nil {
+				existing.SkipCertVerify = *payload.SkipCertVerify
+			}
 			if payload.NamePrefix != nil {
 				existing.NamePrefix = *payload.NamePrefix
 			}
@@ -373,6 +381,10 @@ func handleUpdateExternalSubscription(w http.ResponseWriter, r *http.Request, re
 		appliedPrefix = nextApplied
 	}
 
+	skipCertVerify := existing.SkipCertVerify
+	if payload.SkipCertVerify != nil {
+		skipCertVerify = *payload.SkipCertVerify
+	}
 	sub := storage.ExternalSubscription{
 		ID:                    id,
 		Username:              username,
@@ -388,6 +400,7 @@ func handleUpdateExternalSubscription(w http.ResponseWriter, r *http.Request, re
 		Expire:                existing.Expire,
 		AutoUpdate:            autoUpdate,
 		UpdateIntervalMinutes: updateInterval,
+		SkipCertVerify:        skipCertVerify,
 		NamePrefix:            newPrefix,
 		AppliedNamePrefix:     appliedPrefix,
 	}

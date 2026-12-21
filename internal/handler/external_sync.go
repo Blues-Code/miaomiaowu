@@ -396,6 +396,9 @@ func syncSingleExternalSubscriptionWithSelection(ctx context.Context, client *ht
 	if err := validateFetchURL(sub.URL); err != nil {
 		return externalSyncStats{}, sub, nil, err
 	}
+	if sub.SkipCertVerify {
+		client = newSSRFSafeHTTPClientTLS(30*time.Second, true)
+	}
 	// Fetch subscription content
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, sub.URL, nil)
 	if err != nil {

@@ -128,6 +128,7 @@ type ExternalSubscription = {
   traffic_mode: 'download' | 'upload' | 'both' | 'none'
   auto_update: boolean
   update_interval_minutes: number
+  skip_cert_verify?: boolean
   name_prefix?: string
   created_at: string
   updated_at: string
@@ -412,6 +413,7 @@ function SubscribeFilesPage() {
     traffic_mode: 'both' as 'download' | 'upload' | 'both' | 'none',
     auto_update: false,
     update_interval_minutes: 60,
+    skip_cert_verify: false,
     name_prefix: '',
   })
 
@@ -1019,6 +1021,7 @@ function SubscribeFilesPage() {
       traffic_mode: string
       auto_update?: boolean
       update_interval_minutes?: number
+      skip_cert_verify?: boolean
       name_prefix?: string
     }) => {
       await api.put(`/api/user/external-subscriptions?id=${data.id}`, {
@@ -1028,6 +1031,7 @@ function SubscribeFilesPage() {
         traffic_mode: data.traffic_mode,
         auto_update: data.auto_update,
         update_interval_minutes: data.update_interval_minutes,
+        skip_cert_verify: data.skip_cert_verify,
         name_prefix: data.name_prefix,
       })
     },
@@ -4813,6 +4817,7 @@ const handleUpload = () => {
                                 traffic_mode: sub.traffic_mode || 'both',
                                 auto_update: Boolean(sub.auto_update),
                                 update_interval_minutes: sub.update_interval_minutes > 0 ? sub.update_interval_minutes : 60,
+                                skip_cert_verify: Boolean(sub.skip_cert_verify),
                                 name_prefix: sub.name_prefix || '',
                               })
                               setEditExternalSubDialogOpen(true)
@@ -5182,6 +5187,7 @@ const handleUpload = () => {
                                 traffic_mode: sub.traffic_mode || 'both',
                                 auto_update: Boolean(sub.auto_update),
                                 update_interval_minutes: sub.update_interval_minutes > 0 ? sub.update_interval_minutes : 60,
+                                skip_cert_verify: Boolean(sub.skip_cert_verify),
                                 name_prefix: sub.name_prefix || '',
                               })
                               setEditExternalSubDialogOpen(true)
@@ -5284,6 +5290,7 @@ const handleUpload = () => {
                                 traffic_mode: sub.traffic_mode || 'both',
                                 auto_update: Boolean(sub.auto_update),
                                 update_interval_minutes: sub.update_interval_minutes > 0 ? sub.update_interval_minutes : 60,
+                                skip_cert_verify: Boolean(sub.skip_cert_verify),
                                 name_prefix: sub.name_prefix || '',
                               })
                               setEditExternalSubDialogOpen(true)
@@ -7356,6 +7363,21 @@ const handleUpload = () => {
                 选择如何计算已用流量：上下行为两者相加，仅下行或仅上行则只计算对应流量
               </p>
             </div>
+            <div className='flex items-center justify-between gap-3 rounded-md border p-3'>
+              <div className='space-y-1'>
+                <Label htmlFor='edit-sub-skip-cert' className='text-sm font-medium cursor-pointer'>
+                  跳过 HTTPS 证书验证
+                </Label>
+                <p className='text-xs text-muted-foreground'>
+                  机场链接使用自签/域名不匹配证书时开启，手动与定时同步均会保留生效
+                </p>
+              </div>
+              <Switch
+                id='edit-sub-skip-cert'
+                checked={editExternalSubForm.skip_cert_verify}
+                onCheckedChange={(checked) => setEditExternalSubForm(prev => ({ ...prev, skip_cert_verify: checked }))}
+              />
+            </div>
             <div className='space-y-2 rounded-md border p-3'>
               <div className='flex items-center justify-between gap-3'>
                 <div className='space-y-1'>
@@ -7413,6 +7435,7 @@ const handleUpload = () => {
                     traffic_mode: editExternalSubForm.traffic_mode,
                     auto_update: editExternalSubForm.auto_update,
                     update_interval_minutes: editExternalSubForm.update_interval_minutes,
+                    skip_cert_verify: editExternalSubForm.skip_cert_verify,
                     name_prefix: editExternalSubForm.name_prefix,
                   })
                   setEditExternalSubDialogOpen(false)

@@ -2682,6 +2682,7 @@ function NodesPage() {
           user_agent: variables.userAgent, // 保存 User-Agent
           auto_update: variables.autoUpdate,
           update_interval_minutes: variables.updateIntervalMinutes,
+          skip_cert_verify: Boolean(variables.fetchSkipCertVerify),
           name_prefix: namePrefix,
         })
         // 刷新外部订阅列表和流量数据
