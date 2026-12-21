@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Pencil, LockKeyhole } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
+import { SR_TARGET_IP } from "@/lib/smartrealm-config";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -25,32 +26,23 @@ type FileInfo = Card & {
   selected_tags?: string[];
   selected_node_ids?: number[];
 };
-const providers = ["JMS", "WgetCloud"];
-const caption = "Mihomo · 固定出口 192.0.2.10 · 动态全量择快 · ";
-function fields(f: FileInfo) {
+const isInternalExitTag = (tag: string) => /^smartrealm/i.test(tag.trim());
+const caption = "Mihomo · 固定出口 ";
+function fields(f: FileInfo, providers: string[]) {
   const usage = personalUsage(f.description);
   const note = usage?.note ?? f.description ?? "";
   const match =
     note.startsWith(caption) &&
-    note
-      .slice(caption.length)
-      .match(
-        /^(\d+) 秒探测 \/ (\d+) 秒超时(?: · 容差 (\d+) ms)?(?:\n([\s\S]*))?$/,
-      );
+    note.match(
+      /^Mihomo · 固定出口 [\d.]+ · 动态全量择快 · (\d+) 秒探测 \/ (\d+) 秒超时(?: · 容差 (\d+) ms)?(?:\n([\s\S]*))?$/,
+    );
   const tags = f.selected_tags ?? [];
-  const exits = tags.filter((t) => !providers.includes(t));
-  const owner = f.filename.match(/^smartrealm-(alice|bob|carol|dave)\.yaml$/)?.[1];
+  const exits = tags.filter(isInternalExitTag);
   const managed = !!(
-    usage &&
-    match &&
-    owner &&
     !f.selected_node_ids?.length &&
-    exits.length === 1 &&
-    exits[0].toLowerCase() ===
-      (owner === "alice" ? "smartrealm" : "smartrealm-" + owner) &&
-    tags.length > 1
+    (exits.length >= 1 || providers.length > 0)
   );
-  return { note, usage, managed, match: managed && match ? match : null, tags };
+  return { note, usage, managed, match: match || null, tags, exits };
 }
 function localTime(iso?: string) {
   if (!iso) return "";
@@ -71,9 +63,10 @@ export function EditSubscription({ file }: { file: Card }) {
   const cache = useQueryClient();
   const [open, setOpen] = useState(false);
   const [initial, setInitial] = useState<FileInfo>();
+  const [providers, setProviders] = useState<string[]>(["JMS", "WgetCloud"]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const { managed, match, note, tags } = fields(initial ?? file);
+  const { managed, match, note, tags, exits } = fields(initial ?? file, providers);
   async function change(value: boolean) {
     if (busy) return;
     setOpen(value);
@@ -82,7 +75,20 @@ export function EditSubscription({ file }: { file: Card }) {
     setError("");
     setBusy(true);
     try {
-      setInitial(await read(file));
+      const [fileData, extRes] = await Promise.all([
+        read(file),
+        api.get("/api/user/external-subscriptions").catch(() => null),
+      ]);
+      const extNames: string[] = [];
+      for (const s of extRes?.data?.subscriptions ?? extRes?.data ?? []) {
+        const n = String(s?.name || "").trim();
+        if (n && !isInternalExitTag(n) && !extNames.includes(n)) extNames.push(n);
+      }
+      for (const t of fileData.selected_tags ?? []) {
+        if (t && !isInternalExitTag(t) && !extNames.includes(t)) extNames.push(t);
+      }
+      if (extNames.length) setProviders(extNames);
+      setInitial(fileData);
     } catch {
       setError("读取失败，请检查管理员权限后重新打开。");
     } finally {
@@ -104,7 +110,7 @@ export function EditSubscription({ file }: { file: Card }) {
       const snapshot = (f: FileInfo) =>
         JSON.stringify([
           f.name,
-          fields(f).note,
+          fields(f, providers).note,
           f.traffic_limit,
           f.expire_at,
           f.selected_tags,
@@ -121,16 +127,17 @@ export function EditSubscription({ file }: { file: Card }) {
       if (Number(get("quota")) !== (initial.traffic_limit ?? 0))
         patch.traffic_limit = Number(get("quota"));
       let next = get("note");
-      if (match) {
+      if (managed) {
         if (providers.some((p) => tags.includes(p) !== pool.includes(p)))
-          patch.selected_tags = tags
-            .filter((t) => !providers.includes(t))
-            .concat(pool);
+          patch.selected_tags = [...pool, ...exits];
+      }
+      if (match) {
+        const prefix = note.slice(0, note.indexOf(" · 动态全量择快 · ") + " · 动态全量择快 · ".length);
         const seconds = Number(get("interval")),
           timeout = Number(get("timeout")),
           tolerance = Number(get("tolerance"));
         next =
-          caption +
+          prefix +
           seconds +
           " 秒探测 / " +
           timeout +
@@ -141,7 +148,7 @@ export function EditSubscription({ file }: { file: Card }) {
       if (next !== note) {
         const desc = latest.description ?? "";
         patch.description =
-          (fields(latest).usage
+          (fields(latest, providers).usage
             ? desc.slice(0, desc.length - note.length)
             : "") + next || " ";
       }
@@ -230,10 +237,10 @@ export function EditSubscription({ file }: { file: Card }) {
                   />
                 </label>
               </div>
-              {match && (
+              {managed && (
                 <div className="space-y-4 border-t pt-4">
                   <div className="flex flex-wrap items-center gap-4">
-                    <strong>中转池</strong>
+                    <strong>可用外部订阅（中转池）</strong>
                     {providers.map((p) => (
                       <label key={p} className="flex items-center gap-2">
                         <input
@@ -248,45 +255,48 @@ export function EditSubscription({ file }: { file: Card }) {
                   </div>
                   <div className="flex items-center gap-2 text-muted-foreground">
                     <LockKeyhole className="size-4" />
-                    固定出口 · 192.0.2.10
+                    固定出口 · {SR_TARGET_IP}
+                    {exits.length > 0 ? ` (${exits.join(", ")})` : ""}
                   </div>
-                  <div className="grid grid-cols-3 gap-3">
-                    <label className="grid gap-2">
-                      探测间隔 (s)
-                      <Input
-                        required
-                        name="interval"
-                        type="number"
-                        min={30}
-                        max={3600}
-                        defaultValue={match[1]}
-                      />
-                    </label>
-                    <label className="grid gap-2">
-                      超时 (s)
-                      <Input
-                        required
-                        name="timeout"
-                        type="number"
-                        min={1}
-                        max={20}
-                        defaultValue={match[2]}
-                      />
-                    </label>
-                    <label className="grid gap-2">
-                      切换容差 (ms)
-                      <Input
-                        required
-                        name="tolerance"
-                        type="number"
-                        min={0}
-                        max={1000}
-                        defaultValue={match[3] ?? 0}
-                      />
-                    </label>
-                  </div>
+                  {match && (
+                    <div className="grid grid-cols-3 gap-3">
+                      <label className="grid gap-2">
+                        探测间隔 (s)
+                        <Input
+                          required
+                          name="interval"
+                          type="number"
+                          min={30}
+                          max={3600}
+                          defaultValue={match[1]}
+                        />
+                      </label>
+                      <label className="grid gap-2">
+                        超时 (s)
+                        <Input
+                          required
+                          name="timeout"
+                          type="number"
+                          min={1}
+                          max={20}
+                          defaultValue={match[2]}
+                        />
+                      </label>
+                      <label className="grid gap-2">
+                        切换容差 (ms)
+                        <Input
+                          required
+                          name="tolerance"
+                          type="number"
+                          min={0}
+                          max={1000}
+                          defaultValue={match[3] ?? 0}
+                        />
+                      </label>
+                    </div>
+                  )}
                   <p className="text-muted-foreground">
-                    修改线路或探测参数后，请等一分钟再更新客户端订阅。
+                    修改可用外部订阅或探测参数后，客户端刷新订阅立即生效。
                   </p>
                 </div>
               )}

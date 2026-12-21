@@ -1,3 +1,4 @@
+import re
 import base64
 import grp
 import hmac
@@ -50,10 +51,11 @@ def _load_state():
                 return {
                     "devices": raw.get("devices") if isinstance(raw.get("devices"), dict) else {},
                     "tokens": raw.get("tokens") if isinstance(raw.get("tokens"), list) else [],
+                    "revokedStatic": raw.get("revokedStatic") if isinstance(raw.get("revokedStatic"), list) else [],
                 }
         except Exception:
             pass
-    return {"devices": {}, "tokens": []}
+    return {"devices": {}, "tokens": [], "revokedStatic": []}
 
 
 def _save_state(state):
@@ -70,7 +72,10 @@ def sync_runtime_registry(state=None):
         if state is None:
             state = _load_state()
         merged = {}
+        revoked_static = set(state.get("revokedStatic") or [])
         for ident, entry in _load_static().items():
+            if ident in revoked_static:
+                continue
             if isinstance(entry, dict) and entry.get("public") and entry.get("fid"):
                 merged[ident] = {
                     "fid": str(entry["fid"]),
@@ -179,7 +184,7 @@ def create_pair_token(username, fid, label, fids):
         }
 
 
-def enroll_device(token, public_b64, hostname="", os_name="", arch="", label="", model=""):
+def enroll_device(token, public_b64, hostname="", os_name="", arch="", label="", model="", os_user="", agent_version="", machine_id=""):
     if not isinstance(token, str) or not token.startswith("SR-") or len(token) > 64:
         raise PermissionError("无效或已过期的配对码")
     if not isinstance(public_b64, str) or len(public_b64) > 128:
@@ -211,18 +216,39 @@ def enroll_device(token, public_b64, hostname="", os_name="", arch="", label="",
 
         # Consume single-use token
         state["tokens"].remove(matched)
-        ident = str(uuid.uuid4())
-        final_label = _clean_text(label or matched.get("label") or hostname or f"设备 {ident[:6]}", 32)
+        mid_clean = _clean_text(machine_id or "", 32)
+        host_clean = _clean_text(hostname or "", 48)
+        os_clean = _clean_text(os_name or "linux", 24)
+        user_clean = _clean_text(os_user or "", 64)
+        # Deduplicate: if the exact same physical machine (same machineId, or same host+os+osUser)
+        # re-enrolls under the same subscription, reuse its UUID slot in-place (zero zombie duplicates!).
+        ident = None
+        for existing_id, existing in (state.get("devices") or {}).items():
+            if str(existing.get("fid")) != fid_s:
+                continue
+            if mid_clean and existing.get("machineId") == mid_clean:
+                ident = existing_id
+                break
+            if host_clean and user_clean and existing.get("hostname") == host_clean and existing.get("os") == os_clean and existing.get("osUser") == user_clean:
+                ident = existing_id
+                break
+        if ident is None:
+            ident = str(uuid.uuid4())
+        prev_entry = (state.get("devices") or {}).get(ident) or {}
+        final_label = _clean_text(label or matched.get("label") or prev_entry.get("label") or host_clean or f"设备 {ident[:6]}", 32)
         state["devices"][ident] = {
             "fid": fid_s,
             "public": base64.b64encode(pub_raw).decode("ascii"),
             "label": final_label,
-            "os": _clean_text(os_name or "linux", 24),
+            "os": os_clean,
             "arch": _clean_text(arch or "", 24),
-            "hostname": _clean_text(hostname or "", 48),
-            "model": _clean_text(model or "", 48),
-            "createdAt": _now(),
-            "owner": _clean_text(matched.get("username") or "", 32),
+            "hostname": host_clean,
+            "model": _clean_text(model or "", 64),
+            "osUser": user_clean,
+            "machineId": mid_clean or prev_entry.get("machineId", ""),
+            "agentVersion": _clean_text(agent_version or "", 24),
+            "createdAt": prev_entry.get("createdAt") or _now(),
+            "owner": _clean_text(matched.get("username") or prev_entry.get("owner") or "", 32),
         }
         _save_state(state)
         sync_runtime_registry(state)
@@ -247,12 +273,57 @@ def revoke_device(short_id, fids):
                 target_id = ident
                 break
         if not target_id:
-            # Check if static device
-            for ident in _load_static():
-                if ident == sid or ident[:8] == sid:
-                    raise ValueError("内置主控设备为静态受保护设备，不可从面板直接吊销")
+            # Allow removing offline/legacy static devices via revokedStatic tombstone
+            for ident, entry in _load_static().items():
+                if (ident == sid or ident[:8] == sid) and str(entry.get("fid")) in allowed:
+                    rev_list = state.setdefault("revokedStatic", [])
+                    if ident not in rev_list:
+                        rev_list.append(ident)
+                    _save_state(state)
+                    sync_runtime_registry(state)
+                    return {"revoked": ident[:8]}
             raise PermissionError("未找到可吊销的设备或无权操作")
         state["devices"].pop(target_id, None)
         _save_state(state)
         sync_runtime_registry(state)
         return {"revoked": target_id[:8]}
+
+
+def sync_device_meta(ident, computer='', model='', os_user='', agent_version='', machine_id=''):
+    if not ident:
+        return False
+    ip_re = re.compile(r'^\d{1,3}(?:\.\d{1,3}){3}$')
+    with _lock:
+        state = _load_state()
+        entry = (state.get('devices') or {}).get(ident)
+        if not entry:
+            return False
+        changed = False
+        comp = _clean_text(computer or '', 48)
+        if comp and not ip_re.match(comp):
+            if not entry.get('hostname') or ip_re.match(str(entry.get('hostname') or '')):
+                entry['hostname'] = comp
+                changed = True
+            if not entry.get('label') or ip_re.match(str(entry.get('label') or '')):
+                entry['label'] = comp
+                changed = True
+        mod = _clean_text(model or '', 64)
+        if mod and entry.get('model') != mod:
+            entry['model'] = mod
+            changed = True
+        usr = _clean_text(os_user or '', 64)
+        if usr and entry.get('osUser') != usr:
+            entry['osUser'] = usr
+            changed = True
+        ver = _clean_text(agent_version or '', 24)
+        if ver and entry.get('agentVersion') != ver:
+            entry['agentVersion'] = ver
+            changed = True
+        mid = _clean_text(machine_id or '', 32)
+        if mid and entry.get('machineId') != mid:
+            entry['machineId'] = mid
+            changed = True
+        if changed:
+            _save_state(state)
+            sync_runtime_registry(state)
+        return changed

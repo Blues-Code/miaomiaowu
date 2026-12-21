@@ -59,6 +59,12 @@ def enqueue(req,files):
         if old.get('until',0)>now() and old.get('state') in ('queued','working'):return 409
         action=req['action']
         if action=='fullPath':return path_start(ident)
+        if action=='upgrade':
+            target_ver=agent_releases.state().get('active','') or ''
+            if not target_ver:return 400
+            jobs[ident]=dict(id=secrets.token_hex(12),action='upgrade',target=target_ver,node='',state='queued',start=now(),until=now()+20)
+            guard.notify_all()
+            return 202
         if action=='business':return 400
         name=req.get('node','')
         if action=='select' and name not in row['routes']:return 400
@@ -128,27 +134,122 @@ def ranking(ident,names,history):
 
 NETWORK_DB='file:/usr/local/share/smartrealm-network.db?mode=ro&immutable=1'
 links={}
-def access_info(ident,message,source):
-    name=message.get('computer')
-    if not isinstance(name,str) or not name.strip() or len(name)>128 or not name.isprintable():raise ValueError()
-    ip=ipaddress.IPv4Address(source.split(',')[-1].strip())
-    if not ip.is_global or ip.is_multicast or str(ip)==ops.TARGET:raise ValueError()
-    if message['time']<=links.get(ident,{}).get('signed',0):raise ValueError()
+def geo_lookup(ip_obj):
     region=isp=''
     try:
         with closing(sqlite3.connect(NETWORK_DB,uri=True)) as db:
-            hit=db.execute('SELECT stop,region,isp FROM geo WHERE start<=? ORDER BY start DESC LIMIT 1',(int(ip),)).fetchone()
-            if hit and hit[0]>=int(ip):region,isp=hit[1:]
+            hit=db.execute('SELECT stop,region,isp FROM geo WHERE start<=? ORDER BY start DESC LIMIT 1',(int(ip_obj),)).fetchone()
+            if hit and hit[0]>=int(ip_obj):region,isp=hit[1:]
     except sqlite3.Error:pass
+    return region,isp
+
+def save_access_link(ident,data):
+    links[ident]=data
+    try:
+        with ops.session(SCORES) as db:ops.write(db,'access:'+ident,data)
+    except Exception:pass
+
+def load_access_link(ident):
+    link=links.get(ident)
+    if link:return link
+    try:
+        with ops.session(SCORES) as db:
+            saved=ops.settings(db,'access:'+ident,{})
+            if isinstance(saved,dict) and (saved.get('source') or saved.get('agentVersion') or saved.get('computer')):
+                links[ident]=saved
+                return saved
+    except Exception:pass
+    return None
+
+def note_direct_source(ident,source):
+    if not source:return
+    cand=source.split(',')[-1].strip()
+    try:
+        ip=ipaddress.IPv4Address(cand)
+    except ValueError:
+        return
+    if not ip.is_global or ip.is_multicast or str(ip) in (ops.TARGET,'172.18.0.2'):return
+    prev=load_access_link(ident) or {}
+    if prev.get('source')==str(ip) and now()-int(prev.get('seen',0))<300:return
+    region,isp=geo_lookup(ip)
+    data=dict(prev,source=str(ip),region=region or prev.get('region',''),isp=isp or prev.get('isp',''),seen=now())
+    save_access_link(ident,data)
+
+def access_info(ident,message,source):
+    name=message.get('computer')
+    if not isinstance(name,str) or not name.strip() or len(name)>128 or not name.isprintable():raise ValueError()
+    raw_local=str(message.get('localIp') or '').strip()
+    ip=None
+    if raw_local:
+        try:
+            cand=ipaddress.IPv4Address(raw_local)
+            if cand.is_global and not cand.is_multicast and str(cand)!=ops.TARGET:
+                ip=cand
+        except ValueError:
+            pass
+    if ip is None and source:
+        try:
+            cand=ipaddress.IPv4Address(source.split(',')[-1].strip())
+            if cand.is_global and not cand.is_multicast and str(cand)!=ops.TARGET:
+                ip=cand
+        except ValueError:
+            pass
+    prev=load_access_link(ident) or {}
+    if message['time']<=prev.get('signed',0):raise ValueError()
+    if ip is not None:
+        region,isp=geo_lookup(ip)
+        if not region and isinstance(message.get('localRegion'),str):
+            region=message['localRegion'].strip()[:64]
+        if not isp and isinstance(message.get('localIsp'),str):
+            isp=message['localIsp'].strip()[:64]
+        src_ip=str(ip)
+    else:
+        src_ip=prev.get('source','')
+        region=prev.get('region','')
+        isp=prev.get('isp','')
     model_s=message.get('model')
-    extra={'model':model_s.strip()[:64]} if isinstance(model_s,str) and model_s.strip() else {}
+    os_user_s=message.get('osUser')
+    extra={}
+    if isinstance(model_s,str) and model_s.strip(): extra['model']=model_s.strip()[:64]
+    elif prev.get('model'): extra['model']=prev['model']
+    if isinstance(os_user_s,str) and os_user_s.strip() and os_user_s.isprintable(): extra['osUser']=os_user_s.strip()[:64]
+    elif prev.get('osUser'): extra['osUser']=prev['osUser']
+    agent_ver_s=message.get('agentVersion')
+    if isinstance(agent_ver_s,str) and agent_ver_s.strip() and agent_ver_s.isprintable(): extra['agentVersion']=agent_ver_s.strip()[:24]
+    if 'agentVersion' not in extra and prev.get('agentVersion'): extra['agentVersion']=prev['agentVersion']
+    mid_s=message.get('machineId')
+    if isinstance(mid_s,str) and mid_s.strip() and mid_s.isprintable(): extra['machineId']=mid_s.strip()[:32]
+    if isinstance(message.get('ruleCount'),int) and 0<=message['ruleCount']<=2000: extra['ruleCount']=message['ruleCount']
+    elif 'ruleCount' in prev: extra['ruleCount']=prev['ruleCount']
+    if isinstance(message.get('proxyCount'),int) and 0<=message['proxyCount']<=500: extra['proxyCount']=message['proxyCount']
+    elif 'proxyCount' in prev: extra['proxyCount']=prev['proxyCount']
+    rh_s=message.get('ruleHash')
+    if isinstance(rh_s,str) and rh_s.strip(): extra['ruleHash']=rh_s.strip()[:16]
+    elif prev.get('ruleHash'): extra['ruleHash']=prev['ruleHash']
     # 硬件清单:清洗后整体替换;本次没带(旧版 Agent)或全被清洗掉时保留上次的
-    hw=computer_hw.clean_hw(message.get('hw')) or links.get(ident,{}).get('hw')
+    hw=computer_hw.clean_hw(message.get('hw'))
     if hw: extra['hw']=hw
-    links[ident]=dict(computer=name,source=str(ip),region=region,isp=isp,seen=now(),signed=message['time'],**extra)
-    return b'{}'
+    elif prev.get('hw'): extra['hw']=prev['hw']
+    data=dict(computer=name.strip(),source=src_ip,region=region,isp=isp,seen=now(),signed=message['time'],**extra)
+    save_access_link(ident,data)
+    try:
+        notify_rpc({
+            'op':'device_sync',
+            'device':ident,
+            'computer':data.get('computer',''),
+            'model':data.get('model',''),
+            'osUser':data.get('osUser',''),
+            'agentVersion':data.get('agentVersion',''),
+            'machineId':data.get('machineId',''),
+        },timeout=2)
+    except Exception:pass
+    latest=''
+    try: latest=agent_releases.state().get('active','') or ''
+    except Exception: pass
+    return json.dumps({'latestVersion': latest}).encode() if latest else b'{}'
 
 path_runs={}
+conn_results={}
 path_due={}
 PATH_INTERVAL=6*3600
 
@@ -316,6 +417,14 @@ def control(raw,signature,source=''):
                         db.execute('UPDATE probes SET deadline=? WHERE id=?',(j['until'],j['id']))
                 return json.dumps(j).encode()
             return b'{}'
+        if m.get('kind')=='connections':
+            jid=str(m.get('id') or '')
+            if jid and isinstance(m.get('data'),dict):
+                conn_results[jid]=m['data']
+                job=jobs.get(ident)
+                if job and job.get('id')==jid:job.update(state='done')
+                guard.notify_all()
+            return b'{}'
         if m.get('kind')=='decision':
             names=reports.get(ident,{}).get('routes',[])
             with ops.session(SCORES) as db:ops.decision(db,ident,m,m['time'],names)
@@ -350,9 +459,15 @@ def control(raw,signature,source=''):
                 result['scoreError']=True
         if m.get('strategy') in ('scored','native','manual'):
             result['strategy']=m['strategy']
+        smart_target=None
         with ops.session(SCORES) as db:
             ops.record(db,ident,result,m,m['time'],job['action'] if m.get('id') else '')
+            if not m.get('id') and result.get('scores') and not result.get('fixed'):
+                smart_target=ops.maybe_smart_pick(db,ident,result['scores'],result['node'],result['fixed'],now())
         reports[ident]=result
+        if smart_target and (jobs.get(ident,{}).get('until',0)<=now() or jobs.get(ident,{}).get('state') not in ('queued','working')):
+            jobs[ident]=dict(id=secrets.token_hex(12),action='select',node=smart_target,state='queued',start=now(),until=now()+25)
+            guard.notify_all()
         if m.get('id'):job.update(state='done')
         elif 'strategy' in result and 'scores' in result:
             return json.dumps({'blocked':[k for k,s in result['scores'].items() if 'until' in s or s['reason']=='已排除'],'choices':{k:[s['combined'],s['last']] for k,s in result['scores'].items() if 'combined' in s}}).encode()
@@ -364,8 +479,8 @@ def display(ident,row,can_control):
         result=dict(row)
         if last_path(ident):result['fullPath']=last_path(ident)
         result['pathLog']=probe_log(ident)
-        link=links.get(ident)
-        if link and now()-link['seen']<600:result['access']=link
+        link=load_access_link(ident)
+        if link:result['access']=link
         with ops.session(SCORES) as db:result['dispatch']=ops.view(db,ident,now())
         job=jobs.get(ident)
         if job:
@@ -395,7 +510,10 @@ def authorized(path,token):
         conn.request('GET','/api/'+path,headers={'MM-Authorization':token})
         r=conn.getresponse()
         if r.status!=200:raise PermissionError()
-        return json.load(r)
+        data=json.load(r)
+        if path=="user/profile" and isinstance(data,dict) and data.get("require_2fa_setup"):
+            raise PermissionError()
+        return data
     finally:conn.close()
 
 # Receipt-only probe. The label is not a credential and never grants access to the panel.
@@ -475,8 +593,21 @@ def visible(data,profile,files):
                     if not last_delay and ev.get('delay'): last_delay=int(ev['delay'])
                     if last_time and last_node and last_ip and last_delay: break
                 device=dict(device=ident[:8],received=last_time,ip=last_ip,node=last_node,delay=last_delay,offline=True,dispatch=disp)
-            for mk in ('label','hostname','model','os','arch'):
+                saved_acc=load_access_link(ident)
+                if saved_acc:device['access']=saved_acc
+            for mk in ('label','hostname','model','osUser','agentVersion','source','os','arch'):
                 if entry.get(mk):device[mk]=entry[mk]
+            acc=device.get('access') or load_access_link(ident)
+            if isinstance(acc,dict):
+                device['access']=acc
+                for ak in ('model','osUser','agentVersion'):
+                    if acc.get(ak):device[ak]=acc[ak]
+                comp=str(acc.get('computer') or '').strip()
+                if comp and not re.fullmatch(r'\d{1,3}(?:\.\d{1,3}){3}',comp):
+                    if not device.get('label') or re.fullmatch(r'\d{1,3}(?:\.\d{1,3}){3}',str(device.get('label') or '')):
+                        device['label']=comp
+                    if not device.get('hostname') or re.fullmatch(r'\d{1,3}(?:\.\d{1,3}){3}',str(device.get('hostname') or '')):
+                        device['hostname']=comp
             with ops.session(SCORES) as db:
                 device.update(ops.settings(db,alias_key(profile['username'],ident),{}))
             clients[fid].setdefault('devices',[]).append(device)
@@ -487,7 +618,10 @@ def visible(data,profile,files):
                 if recs:clients[fid]['receipts']=recs
             except sqlite3.Error:pass
     quality=Path('/var/lib/smartrealm-monitor/quality.json')
-    result=dict(time=data['time'],network=data['network'],clients=clients,certs=cert_info(now()//3600))
+    latest_ver=''
+    try: latest_ver=agent_releases.state().get('active','') or ''
+    except Exception: pass
+    result=dict(time=data['time'],network=data['network'],clients=clients,certs=cert_info(now()//3600),latestAgentVersion=latest_ver)
     if profile.get('is_admin') is True:
         host=dict(data['host'])
         host['services']={('SR' if k=='妙妙屋' else k):v for k,v in host['services'].items()}
@@ -518,6 +652,31 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Cache-Control','no-store')
         self.end_headers()
     def do_POST(self):
+        if self.path.startswith('/api/smartrealm/mobile-enroll'):
+            try:
+                size=int(self.headers.get('Content-Length','0'))
+                if not 0<size<=4096:return self.send_error(400)
+                req=json.loads(self.rfile.read(size))
+                xff=(self.headers.get('X-Real-IP') or self.headers.get('X-Forwarded-For') or '').split(',')[0].strip()
+                res=notify_rpc({
+                    'op':'mobile_pair_claim',
+                    'code':req.get('code') or '',
+                    'label':req.get('label') or '',
+                    'platform':req.get('platform') or 'android',
+                    'clientHint':req.get('clientHint') or '',
+                    'ua':self.headers.get('User-Agent') or '',
+                    'ip':xff,
+                },timeout=8)
+                body=json.dumps(res,ensure_ascii=False).encode('utf-8')
+                self.send_response(200 if res.get('ok') else int(res.get('status') or 400))
+                self.send_header('Cache-Control','private, no-store')
+                self.send_header('Content-Type','application/json')
+                self.send_header('Content-Length',str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            except Exception:
+                return self.send_error(400)
         if self.path!='/api/smartrealm/overview':return self.send_error(404)
         if 'X-SR-Signature' in self.headers:
             try:
@@ -554,6 +713,9 @@ class Handler(BaseHTTPRequestHandler):
                     'arch':req.get('arch') or '',
                     'label':req.get('label') or '',
                     'model':req.get('model') or '',
+                    'osUser':req.get('osUser') or '',
+                    'agentVersion':req.get('agentVersion') or '',
+                    'machineId':req.get('machineId') or '',
                 },timeout=5)
                 if res.get('ok'):
                     res['data']['install']=install
@@ -671,7 +833,96 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(body)
                 return
-            if cmd in ('measure','all','select','auto','preferences','fullPath'):
+            if cmd=='connections':
+                import secrets
+                fids=allowed_files(authorized('subscriptions',token)['subscriptions'])
+                match=[i for i,e in devices().items() if i[:8]==req.get('device') and str(e.get('fid')) in fids]
+                if len(match)!=1:return self.send_error(404)
+                ident=match[0]
+                with guard:
+                    row=reports.get(ident,{})
+                    if now()-row.get('received',0)>130 or 'routes' not in row:
+                        return self.send_error(409)
+                    jid=secrets.token_hex(12)
+                    jobs[ident]=dict(id=jid,action='connections',node='',state='queued',start=now(),until=now()+15)
+                    guard.notify_all()
+                    guard.wait_for(lambda: jid in conn_results or jobs.get(ident,{}).get('state')=='failed', timeout=8)
+                    snap=conn_results.pop(jid,None)
+                if not snap:
+                    return self.send_error(504)
+                body=json.dumps(snap,ensure_ascii=False).encode('utf-8')
+                self.send_response(200)
+                self.send_header('Cache-Control','private, no-store')
+                self.send_header('Content-Type','application/json')
+                self.send_header('Content-Length',str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if cmd == 'mobile_pair_create':
+                subs_payload=authorized('subscriptions',token)
+                files=subs_payload.get('subscriptions') or []
+                u_short=subs_payload.get('user_short_code') or ''
+                fids=sorted(allowed_files(files))
+                target_fid=int(req.get('fid') or (fids[0] if fids else 0))
+                sub_entry=next((f for f in files if int(f.get('id') or 0)==target_fid), None)
+                sub_name=(sub_entry.get('name') if sub_entry else 'SmartRealm') or 'SmartRealm'
+                f_code=((sub_entry.get('custom_short_code') or sub_entry.get('file_short_code')) if sub_entry else '') or ''
+                short_url=f'/{f_code}{u_short}' if (f_code and u_short) else ''
+                res=notify_rpc({
+                    'op':'mobile_pair_create',
+                    'username':profile['username'],
+                    'isAdmin':profile.get('is_admin') is True,
+                    'fids':fids,
+                    'fid':target_fid,
+                    'subName':sub_name,
+                    'shortUrl':short_url,
+                    'clientHint':req.get('clientHint') or 'auto',
+                },timeout=8)
+                body=json.dumps(res,ensure_ascii=False).encode('utf-8')
+                self.send_response(200 if res.get('ok') else int(res.get('status') or 400))
+                self.send_header('Cache-Control','private, no-store')
+                self.send_header('Content-Type','application/json')
+                self.send_header('Content-Length',str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if cmd in ('mobile_create','mobile_rename','mobile_revoke'):
+                files=authorized('subscriptions',token)['subscriptions']
+                fids=sorted(allowed_files(files))
+                rpc_req={
+                    'op':cmd,
+                    'username':profile['username'],
+                    'isAdmin':profile.get('is_admin') is True,
+                    'fids':fids,
+                    'id':req.get('id') or '',
+                    'fid':req.get('fid'),
+                    'label':req.get('label') or '',
+                    'platform':req.get('platform') or 'android',
+                    'clientHint':req.get('clientHint') or 'auto',
+                }
+                res=notify_rpc(rpc_req,timeout=8)
+                body=json.dumps(res,ensure_ascii=False).encode('utf-8')
+                self.send_response(200 if res.get('ok') else int(res.get('status') or 400))
+                self.send_header('Cache-Control','private, no-store')
+                self.send_header('Content-Type','application/json')
+                self.send_header('Content-Length',str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if cmd in ('run_backup','set_blocked_nodes'):
+                if profile.get('is_admin') is not True:return self.send_error(403)
+                rpc_req={'op':cmd,'username':profile['username'],'isAdmin':True}
+                if cmd=='set_blocked_nodes':rpc_req['nodes']=req.get('nodes') or []
+                res=notify_rpc(rpc_req,timeout=35 if cmd=='run_backup' else 10)
+                body=json.dumps(res,ensure_ascii=False).encode('utf-8')
+                self.send_response(200 if res.get('ok') else 400)
+                self.send_header('Cache-Control','private, no-store')
+                self.send_header('Content-Type','application/json')
+                self.send_header('Content-Length',str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if cmd in ('measure','all','select','auto','preferences','fullPath','upgrade'):
                 status=enqueue(req,authorized('subscriptions',token)['subscriptions'])
                 self.send_response(status)
                 self.send_header('Cache-Control','no-store')
@@ -706,6 +957,15 @@ class Handler(BaseHTTPRequestHandler):
         except PermissionError:self.send_error(403)
         except Exception:self.send_error(503)
     def do_GET(self):
+        if self.path.startswith('/api/smartrealm/mobile-enroll'):
+            body = Path('/usr/local/share/smartrealm-mobile-enroll.html').read_bytes()
+            self.send_response(200)
+            self.send_header('Cache-Control', 'private, no-store')
+            self.send_header('Content-Type', 'text/html; charset=utf-8')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path!='/api/smartrealm/overview':return self.send_error(404)
         token=self.headers.get('MM-Authorization')
         if not token:return self.send_error(401)
@@ -729,9 +989,14 @@ class Handler(BaseHTTPRequestHandler):
                             who=f"{fname} · {drow.get('displayName') or '设备'}"
                             if result['time']-int(drow.get('received') or 0)<=130 and drow.get('ip') and drow.get('ip')!=ops.TARGET:
                                 dev_alerts.setdefault(str(fid_k),[]).append(f"{who} · 出口漂移 {drow.get('ip')}")
-                            broken=sum(1 for sc in (drow.get('scores') or {}).values() if sc.get('until'))
-                            if broken:
-                                dev_alerts.setdefault(str(fid_k),[]).append(f'{who} · {broken} 条线路熔断观察中')
+                            sc_map=drow.get('scores') or {}
+                            total_sc=len(sc_map)
+                            broken=sum(1 for sc in sc_map.values() if sc.get('until'))
+                            active_node=drow.get('node') or ''
+                            active_broken=bool(active_node and (sc_map.get(active_node) or {}).get('until'))
+                            widespread=broken>=max(5,math.ceil(total_sc*0.3)) or (total_sc>0 and total_sc-broken<=3)
+                            if result['time']-int(drow.get('received') or 0)<=130 and broken and (active_broken or widespread):
+                                dev_alerts.setdefault(str(fid_k),[]).append(f'{who} · {broken}/{total_sc} 条线路熔断（需关注）')
                     v_alerts=[]
                     net_info=result.get('network') or {}
                     for v in result.get('vendors') or []:
@@ -770,17 +1035,67 @@ class Handler(BaseHTTPRequestHandler):
                 fid_names={str(f['id']):f.get('name') or f.get('filename') or str(f['id']) for f in files}
                 if profile.get('is_admin') is not True:
                     notify_rpc({'op':'sync_context','username':profile['username'],'isAdmin':False,'fids':fids,'fidNames':fid_names},timeout=2)
+                om=notify_rpc({'op':'ops_meta'},timeout=3)
+                if om.get('ok') and isinstance(om.get('data'),dict):
+                    omd=om['data']
+                    blocked_set=set(omd.get('blockedNodes') or [])
+                    rc_map=omd.get('routingCounts') or {}
+                    result['blockedNodes']=list(omd.get('blockedNodes') or [])
+                    if profile.get('is_admin') is True:
+                        result['opsMeta']={'backups':omd.get('backups'),'audit':omd.get('audit') or []}
+                    sw1h_map={}
+                    try:
+                        with closing(sqlite3.connect(SCORES,timeout=2)) as sdb:
+                            for dv,cnt in sdb.execute("SELECT substr(device,1,8), count(*) FROM journal WHERE kind='changed' AND stamp>? GROUP BY substr(device,1,8)",(now()-3600,)).fetchall():
+                                sw1h_map[dv]=cnt
+                    except Exception:pass
+                    for fid_k,cval in (result.get('clients') or {}).items():
+                        fname_l=str(fid_names.get(str(fid_k),'')).lower()
+                        exp_rc=None
+                        for rk,rv in rc_map.items():
+                            if rk=='__global__':continue
+                            short_rk=rk[3:] if rk.startswith('sr-') else rk
+                            if rk==fname_l or short_rk==fname_l or short_rk in fname_l:
+                                exp_rc=rv;break
+                        if exp_rc is None and '__global__' in rc_map:exp_rc=rc_map['__global__']
+                        for drow in cval.get('devices') or []:
+                            reasons=[]
+                            acc=drow.get('access') or {}
+                            dev_rc=acc.get('ruleCount')
+                            sw1h=sw1h_map.get(drow.get('device',''),0)
+                            if sw1h>=8 and not drow.get('fixed'):
+                                reasons.append(f'近 1 小时高频切线 {sw1h} 次（可能仍为旧版 0ms 容差，建议更新订阅）')
+                            if isinstance(dev_rc,int) and isinstance(exp_rc,int) and exp_rc>0 and dev_rc not in (exp_rc, exp_rc+3):
+                                reasons.append(f'本机生效规则 {dev_rc} 条与服务端 {exp_rc} 条不一致')
+                            if blocked_set and any(r in blocked_set for r in (drow.get('routes') or [])):
+                                reasons.append('包含已全局屏蔽节点，建议更新订阅摘除')
+                            drow['subDrift']={'stale':bool(reasons),'reasons':reasons,'ruleCount':dev_rc,'expectedRuleCount':exp_rc,'switches1h':sw1h}
                 nr=notify_rpc({'op':'status','username':profile['username'],'isAdmin':profile.get('is_admin') is True,'fids':fids},timeout=3)
                 if nr.get('ok'):result['notify']=nr.get('data')
                 sr=notify_rpc({'op':'sites_status','username':profile['username']},timeout=3)
                 if sr.get('ok'):result['customSites']=sr.get('data')
+                mr=notify_rpc({'op':'mobile_list','fids':fids},timeout=3)
+                if mr.get('ok'):result['mobileDevices']=mr.get('data') or []
                 dr=notify_rpc({'op':'device_list','fids':fids},timeout=3)
                 if dr.get('ok'):
                     ddata=dr.get('data') or {}
                     with guard:
                         live_by_short={ident[:8]:row for ident,row in reports.items()}
+                        acc_by_short={ident[:8]:load_access_link(ident) for ident in devices().keys()}
                     for item in ddata.get('devices') or []:
                         lr=live_by_short.get(item['device'])
+                        ac=acc_by_short.get(item['device'])
+                        if isinstance(ac,dict):
+                            if ac.get('model'):item['model']=ac['model']
+                            if ac.get('osUser'):item['osUser']=ac['osUser']
+                            if ac.get('agentVersion'):item['agentVersion']=ac['agentVersion']
+                            if ac.get('source'):item['sourceIp']=ac['source']
+                            comp=str(ac.get('computer') or '').strip()
+                            if comp and not re.fullmatch(r'\d{1,3}(?:\.\d{1,3}){3}',comp):
+                                if not item.get('label') or re.fullmatch(r'\d{1,3}(?:\.\d{1,3}){3}',str(item.get('label') or '')):
+                                    item['label']=comp
+                                if not item.get('hostname') or re.fullmatch(r'\d{1,3}(?:\.\d{1,3}){3}',str(item.get('hostname') or '')):
+                                    item['hostname']=comp
                         if lr:
                             item['lastSeen']=int(lr.get('received') or 0)
                             item['online']=(now()-item['lastSeen'])<130

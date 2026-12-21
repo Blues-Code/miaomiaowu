@@ -1,5 +1,6 @@
 import { Operations } from "./operations";
 import { FleetSummary } from "./route-summary";
+import { ProviderGroupMatrix } from "./provider-group-matrix";
 import { toast } from "sonner";
 import { RouteControls } from "./route-controls";
 import { useState, type ReactNode } from "react";
@@ -21,6 +22,7 @@ import {
   Plus,
   LayoutGrid,
   Layers,
+  FolderKanban,
   Activity,
   ScanLine,
   SlidersHorizontal,
@@ -207,7 +209,7 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
   const [selected, select] = useState<number | null>(null);
   const [expandedRow, setExpandedRow] = useState<number | null>(null);
   const [drawerFocus, setDrawerFocus] = useState<Record<number, string>>({});
-  const [listView, setListView] = useState<"subs" | "terminals">("subs");
+  const [listView, setListView] = useState<"subs" | "terminals" | "groups">("subs");
   const [termFilter, setTermFilter] = useState<"all" | "desktop" | "mobile">("all");
   const [expandedPhoneId, setExpandedPhoneId] = useState<string | null>(null);
   const [reportingPhoneId, setReportingPhoneId] = useState<string | null>(null);
@@ -625,6 +627,16 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                   <Layers size={12} />
                   全部终端 ({totalDesktopCount + totalMobileCount})
                 </button>
+                {profile.data?.is_admin && (
+                  <button
+                    type="button"
+                    aria-pressed={listView === "groups"}
+                    onClick={() => setListView("groups")}
+                  >
+                    <FolderKanban size={12} />
+                    订阅分组
+                  </button>
+                )}
               </div>
               {listView === "subs" && !single && (
                 <div className={s.sortGroup} role="group" aria-label="排序方式">
@@ -695,7 +707,9 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
             </div>
           )}
 
-          {listView === "terminals" ? (
+          {listView === "groups" && profile.data?.is_admin ? (
+            <ProviderGroupMatrix />
+          ) : listView === "terminals" ? (
             profile.data?.is_admin && live ? (
               <FleetSummary live={live} layout="rosterOnly" />
             ) : (

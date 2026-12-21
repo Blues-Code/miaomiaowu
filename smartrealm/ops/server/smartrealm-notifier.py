@@ -787,6 +787,397 @@ def watchdog_loop():
         time.sleep(60)
 
 
+
+_ops_meta_cache = {'ts': 0, 'data': None}
+
+def _sync_blocked_to_pool(blocked_list):
+    import re as _re, sqlite3
+    clean = []
+    for n in blocked_list:
+        ns = str(n or '').strip()
+        if ns and len(ns) <= 96 and ns.isprintable() and ns not in clean:
+            clean.append(ns)
+    clean = clean[:50]
+    js_inner = ','.join(json.dumps(x, ensure_ascii=False) + ':1' for x in clean)
+    def _patch_js(src):
+        if '/*SR_BLOCKED*/' in src:
+            return _re.sub(r'blocked=\{[^}]*/\*SR_BLOCKED\*/[^}]*\}', f'blocked={{{js_inner}/*SR_BLOCKED*/}}', src, count=1)
+        if 'var paths=[],seen={};' in src:
+            src = src.replace('var paths=[],seen={};', f'var paths=[],seen={{}},blocked={{{js_inner}/*SR_BLOCKED*/}};', 1)
+            target = "var name=n.name.replace(/^JMS-[^@]*@([^.:]+).*/,'JMS-$1').replace(/[\\r\\n\\t]/g,' ').trim();"
+            if target in src and 'if(blocked[name])return;' not in src:
+                src = src.replace(target, target + '\n    if(blocked[name])return;', 1)
+        return src
+    pool_path = '/opt/smartrealm-miaomiaowu/pool.js'
+    try:
+        if os.path.exists(pool_path):
+            cur_js = open(pool_path, encoding='utf-8').read()
+            new_js = _patch_js(cur_js)
+            if new_js != cur_js:
+                open(pool_path, 'w', encoding='utf-8').write(new_js)
+    except Exception:
+        pass
+    db_path = '/opt/smartrealm-miaomiaowu/data/traffic.db'
+    if os.path.exists(db_path):
+        con = sqlite3.connect(db_path, timeout=5)
+        try:
+            for rid, content in con.execute('SELECT id, content FROM override_scripts').fetchall():
+                new_c = _patch_js(content)
+                if new_c != content:
+                    con.execute('UPDATE override_scripts SET content=? WHERE id=?', (new_c, rid))
+            con.commit()
+        finally:
+            con.close()
+    return clean
+
+def _collect_ops_meta(force=False):
+    import glob, re as _re, sqlite3
+    ts = now_ts()
+    if not force and _ops_meta_cache['data'] is not None and ts - _ops_meta_cache['ts'] < 20:
+        return _ops_meta_cache['data']
+    bfiles = []
+    for fp in sorted(glob.glob('/var/backups/smartrealm/*.tar.gz.enc'), key=lambda x: os.path.getmtime(x), reverse=True):
+        try:
+            st = os.stat(fp)
+            bfiles.append({'name': os.path.basename(fp), 'bytes': st.st_size, 'mtime': int(st.st_mtime)})
+        except OSError:
+            pass
+    backups = {
+        'ok': bool(bfiles and (ts - bfiles[0]['mtime'] < 48 * 3600)),
+        'count': len(bfiles),
+        'latestFile': bfiles[0]['name'] if bfiles else '',
+        'latestTime': bfiles[0]['mtime'] if bfiles else 0,
+        'latestBytes': bfiles[0]['bytes'] if bfiles else 0,
+        'files': bfiles[:8],
+    }
+    routing_counts = {}
+    global_count = 0
+    audit = []
+    db_path = '/opt/smartrealm-miaomiaowu/data/traffic.db'
+    if os.path.exists(db_path):
+        try:
+            con = sqlite3.connect(db_path, timeout=3)
+            try:
+                for owner, rev, raw in con.execute('SELECT owner, revision, rules FROM sr_routing').fetchall():
+                    try:
+                        arr = json.loads(raw or '[]')
+                        cnt = sum(1 for r in arr if isinstance(r, dict) and r.get('enabled', True))
+                    except Exception:
+                        cnt = 0
+                    if owner == '__global__':
+                        global_count = cnt
+                    else:
+                        routing_counts[str(owner).lower()] = cnt
+                for owner in list(routing_counts.keys()):
+                    routing_counts[owner] += global_count
+                if global_count:
+                    routing_counts['__global__'] = global_count
+                for row in con.execute('SELECT at, ip, kind, path, detail FROM security_events ORDER BY id DESC LIMIT 10').fetchall():
+                    audit.append({
+                        'time': str(row[0])[:19],
+                        'kind': 'security',
+                        'username': '',
+                        'ip': str(row[1] or ''),
+                        'detail': f"{row[2]} {row[3]} {row[4]}".strip(),
+                    })
+                for row in con.execute('SELECT at, actor, method, path, status, ip FROM operation_logs ORDER BY id DESC LIMIT 10').fetchall():
+                    audit.append({
+                        'time': str(row[0])[:19],
+                        'kind': 'admin',
+                        'username': str(row[1] or ''),
+                        'ip': str(row[5] or ''),
+                        'detail': f"{row[2]} {row[3]} ({row[4]})",
+                    })
+            finally:
+                con.close()
+        except Exception:
+            pass
+    log_path = '/opt/smartrealm-miaomiaowu/data/logs/mmw.log'
+    if os.path.exists(log_path):
+        try:
+            sz = os.path.getsize(log_path)
+            with open(log_path, 'rb') as f:
+                if sz > 2097152:
+                    f.seek(sz - 2097152)
+                tail = f.read().decode('utf-8', errors='ignore').splitlines()
+            login_cnt = 0
+            for line in reversed(tail):
+                if '[LOGIN_OK]' in line or '[LOGIN_FAIL]' in line:
+                    tm = _re.search(r'time="([^"]+)"', line)
+                    um = _re.search(r'username=(\S+)', line)
+                    ipm = _re.search(r'client_ip=(\S+)', line)
+                    ok = '[LOGIN_OK]' in line
+                    audit.append({
+                        'time': tm.group(1)[:19] if tm else '',
+                        'kind': 'login_ok' if ok else 'login_fail',
+                        'username': um.group(1) if um else '',
+                        'ip': ipm.group(1) if ipm else '',
+                        'detail': '登录成功' if ok else '密码或验证失败',
+                    })
+                    login_cnt += 1
+                    if login_cnt >= 15:
+                        break
+        except Exception:
+            pass
+    audit.sort(key=lambda x: x.get('time', ''), reverse=True)
+    with lock:
+        blocked = list(STATE.get('blockedNodes') or [])
+    res = {
+        'backups': backups,
+        'audit': audit[:28],
+        'routingCounts': routing_counts,
+        'blockedNodes': blocked,
+        'ts': ts,
+    }
+    _ops_meta_cache['ts'] = ts
+    _ops_meta_cache['data'] = res
+    return res
+
+
+MOBILE_SCHEMA = '''
+CREATE TABLE IF NOT EXISTS mobile_devices (
+    id TEXT PRIMARY KEY,
+    fid INTEGER NOT NULL,
+    owner TEXT NOT NULL DEFAULT '',
+    label TEXT NOT NULL DEFAULT '',
+    platform TEXT NOT NULL DEFAULT 'android',
+    client_hint TEXT NOT NULL DEFAULT 'auto',
+    client TEXT NOT NULL DEFAULT '',
+    user_agent TEXT NOT NULL DEFAULT '',
+    last_ip TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL DEFAULT 0,
+    last_seen INTEGER NOT NULL DEFAULT 0,
+    pull_count INTEGER NOT NULL DEFAULT 0,
+    revoked INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_mobile_devices_fid ON mobile_devices(fid);
+CREATE TABLE IF NOT EXISTS mobile_pair_tokens (
+    code TEXT PRIMARY KEY,
+    fid INTEGER NOT NULL,
+    owner TEXT NOT NULL DEFAULT '',
+    sub_name TEXT NOT NULL DEFAULT '',
+    short_url TEXT NOT NULL DEFAULT '',
+    client_hint TEXT NOT NULL DEFAULT 'auto',
+    created_at INTEGER NOT NULL DEFAULT 0,
+    expires_at INTEGER NOT NULL DEFAULT 0,
+    used INTEGER NOT NULL DEFAULT 0
+);
+'''
+
+def _mobile_geo(ip_s):
+    if not ip_s:
+        return '', ''
+    try:
+        import ipaddress
+        ip = ipaddress.IPv4Address(str(ip_s).strip())
+        if not ip.is_global or ip.is_multicast:
+            return '', ''
+        dbp = '/usr/local/share/smartrealm-network.db'
+        if not os.path.exists(dbp):
+            return '', ''
+        import sqlite3 as _sq
+        n = int(ip)
+        c = _sq.connect(f'file:{dbp}?mode=ro', uri=True, timeout=2)
+        try:
+            row = c.execute('SELECT stop, region, isp FROM geo WHERE start<=? ORDER BY start DESC LIMIT 1', (n,)).fetchone()
+            if not row or n > int(row[0]):
+                return '', ''
+            reg = str(row[1] or '').strip()
+            isp = str(row[2] or '').split('/')[0].strip()
+            return reg, isp
+        finally:
+            c.close()
+    except Exception:
+        return '', ''
+
+def _mobile_db():
+    import sqlite3 as _sq
+    db_path = '/opt/smartrealm-miaomiaowu/data/traffic.db'
+    con = _sq.connect(db_path, timeout=5)
+    con.executescript(MOBILE_SCHEMA)
+    return con
+
+def _mobile_list(fids):
+    allowed = {int(x) for x in (fids or []) if str(x).isdigit()}
+    con = _mobile_db()
+    try:
+        rows = con.execute(
+            'SELECT id, fid, owner, label, platform, client_hint, client, user_agent, last_ip, created_at, last_seen, pull_count, revoked FROM mobile_devices WHERE revoked=0 ORDER BY last_seen DESC, created_at DESC'
+        ).fetchall()
+        out = []
+        for r in rows:
+            if fids is not None and int(r[1]) not in allowed:
+                continue
+            region, isp = _mobile_geo(r[8])
+            out.append({
+                'id': r[0],
+                'fid': str(r[1]),
+                'owner': r[2],
+                'label': r[3],
+                'platform': r[4] or 'android',
+                'clientHint': r[5] or 'auto',
+                'client': r[6] or '',
+                'userAgent': r[7] or '',
+                'lastIp': r[8] or '',
+                'region': region,
+                'isp': isp,
+                'createdAt': int(r[9] or 0),
+                'lastSeen': int(r[10] or 0),
+                'pullCount': int(r[11] or 0),
+            })
+        return out
+    finally:
+        con.close()
+
+def _mobile_create(username, fid, label, platform, client_hint, fids):
+    import secrets
+    allowed = {int(x) for x in (fids or []) if str(x).isdigit()}
+    fid_int = int(fid)
+    if fids is not None and fid_int not in allowed:
+        raise PermissionError('无权为该订阅添加手机设备')
+    label = str(label or '').strip()[:36]
+    if not label:
+        raise ValueError('请填写手机设备名称')
+    platform = str(platform or 'android').lower().strip()
+    if platform not in ('android', 'ios'):
+        platform = 'android'
+    client_hint = str(client_hint or 'auto').lower().strip()[:32]
+    dev_id = 'm' + secrets.token_hex(4)
+    ts = now_ts()
+    con = _mobile_db()
+    try:
+        cnt = con.execute('SELECT count(*) FROM mobile_devices WHERE fid=? AND revoked=0', (fid_int,)).fetchone()[0]
+        if cnt >= 24:
+            raise ValueError('该订阅下手机设备数量已达上限')
+        con.execute(
+            'INSERT INTO mobile_devices(id, fid, owner, label, platform, client_hint, created_at, last_seen, pull_count, revoked) VALUES(?,?,?,?,?,?,?,0,0,0)',
+            (dev_id, fid_int, username, label, platform, client_hint, ts),
+        )
+        con.commit()
+    finally:
+        con.close()
+    return {
+        'id': dev_id,
+        'fid': str(fid_int),
+        'owner': username,
+        'label': label,
+        'platform': platform,
+        'clientHint': client_hint,
+        'createdAt': ts,
+        'lastSeen': 0,
+        'pullCount': 0,
+    }
+
+def _mobile_rename(dev_id, label, fids):
+    allowed = {int(x) for x in (fids or []) if str(x).isdigit()}
+    label = str(label or '').strip()[:36]
+    if not label:
+        raise ValueError('设备名称不能为空')
+    con = _mobile_db()
+    try:
+        row = con.execute('SELECT fid FROM mobile_devices WHERE id=? AND revoked=0', (str(dev_id),)).fetchone()
+        if not row:
+            raise ValueError('手机设备不存在')
+        if fids is not None and int(row[0]) not in allowed:
+            raise PermissionError('无权修改该手机设备')
+        con.execute('UPDATE mobile_devices SET label=? WHERE id=?', (label, str(dev_id)))
+        con.commit()
+    finally:
+        con.close()
+    return True
+
+def _mobile_revoke(dev_id, fids):
+    allowed = {int(x) for x in (fids or []) if str(x).isdigit()}
+    con = _mobile_db()
+    try:
+        row = con.execute('SELECT fid FROM mobile_devices WHERE id=? AND revoked=0', (str(dev_id),)).fetchone()
+        if not row:
+            raise ValueError('手机设备不存在或已吊销')
+        if fids is not None and int(row[0]) not in allowed:
+            raise PermissionError('无权吊销该手机设备')
+        if str(dev_id).startswith('auto-'):
+            con.execute('DELETE FROM mobile_devices WHERE id=?', (str(dev_id),))
+        else:
+            con.execute('UPDATE mobile_devices SET revoked=1 WHERE id=?', (str(dev_id),))
+        con.commit()
+    finally:
+        con.close()
+    return True
+
+
+def _mobile_pair_create(username, fid, sub_name, short_url, client_hint, fids):
+    import secrets
+    allowed = {int(x) for x in (fids or []) if str(x).isdigit()}
+    fid_int = int(fid)
+    if fids is not None and fid_int not in allowed:
+        raise PermissionError('无权为该订阅签发手机配对码')
+    code = 'mp_' + secrets.token_hex(10)
+    ts = now_ts()
+    exp = ts + 600
+    client_hint = str(client_hint or 'auto').lower().strip()[:32]
+    con = _mobile_db()
+    try:
+        con.execute('DELETE FROM mobile_pair_tokens WHERE expires_at < ? OR used = 1', (ts - 3600,))
+        con.execute(
+            'INSERT INTO mobile_pair_tokens(code, fid, owner, sub_name, short_url, client_hint, created_at, expires_at, used) VALUES(?,?,?,?,?,?,?,?,0)',
+            (code, fid_int, str(username or ''), str(sub_name or 'SmartRealm')[:60], str(short_url or '')[:200], client_hint, ts, exp),
+        )
+        con.commit()
+    finally:
+        con.close()
+    return {'code': code, 'expiresAt': exp, 'fid': str(fid_int)}
+
+def _mobile_pair_claim(code, label, platform, client_hint, ua, ip):
+    import secrets
+    code = str(code or '').strip()
+    if not code:
+        raise ValueError('缺少配对码')
+    ts = now_ts()
+    con = _mobile_db()
+    try:
+        row = con.execute(
+            'SELECT fid, owner, sub_name, short_url, client_hint, expires_at, used FROM mobile_pair_tokens WHERE code=?',
+            (code,),
+        ).fetchone()
+        if not row:
+            raise PermissionError('配对二维码无效或已失效，请在电脑端重新生成')
+        fid_int, owner, sub_name, short_url, def_hint, exp, used = row
+        if used or ts > int(exp or 0):
+            raise PermissionError('配对二维码已过期或已使用，请在电脑端重新生成')
+        plat = str(platform or 'android').lower().strip()
+        if plat not in ('android', 'ios'):
+            plat = 'android'
+        lbl = str(label or '').strip()[:36]
+        if not lbl:
+            lbl = 'iPhone' if plat == 'ios' else 'Android 手机'
+        ch = str(client_hint or def_hint or ('stash' if plat == 'ios' else 'v2rayng')).lower().strip()[:32]
+        if ch == 'auto':
+            ch = 'stash' if plat == 'ios' else 'v2rayng'
+        dev_id = 'm' + secrets.token_hex(4)
+        cur = con.execute('UPDATE mobile_pair_tokens SET used=1 WHERE code=? AND used=0', (code,))
+        if cur.rowcount != 1:
+            raise PermissionError('配对二维码已被使用')
+        con.execute(
+            'INSERT INTO mobile_devices(id, fid, owner, label, platform, client_hint, client, user_agent, last_ip, created_at, last_seen, pull_count, revoked) VALUES(?,?,?,?,?,?,?,?,?,?,?,0,0)',
+            (dev_id, int(fid_int), owner, lbl, plat, ch, ch, str(ua or '')[:180], str(ip or '')[:64], ts, ts),
+        )
+        con.commit()
+    finally:
+        con.close()
+    return {
+        'device': {
+            'id': dev_id,
+            'fid': str(fid_int),
+            'owner': owner,
+            'label': lbl,
+            'platform': plat,
+            'clientHint': ch,
+            'createdAt': ts,
+        },
+        'subName': sub_name,
+        'shortUrl': short_url,
+    }
+
 def handle_rpc(req):
     op = req.get('op')
     username = str(req.get('username') or '').strip()
@@ -827,12 +1218,29 @@ def handle_rpc(req):
                 arch=req.get('arch') or '',
                 label=req.get('label') or '',
                 model=req.get('model') or '',
+                os_user=req.get('osUser') or '',
+                agent_version=req.get('agentVersion') or '',
+                machine_id=req.get('machineId') or '',
             )
             return {'ok': True, 'data': data}
         except PermissionError as e:
             return {'ok': False, 'status': 403, 'detail': str(e)}
         except Exception as e:
             return {'ok': False, 'status': 400, 'detail': str(e)}
+
+    if op == 'device_sync':
+        try:
+            changed = smartrealm_devices.sync_device_meta(
+                req.get('device') or '',
+                computer=req.get('computer') or '',
+                model=req.get('model') or '',
+                os_user=req.get('osUser') or '',
+                agent_version=req.get('agentVersion') or '',
+                machine_id=req.get('machineId') or '',
+            )
+            return {'ok': True, 'changed': changed}
+        except Exception as e:
+            return {'ok': False, 'detail': str(e)}
 
     if op == 'device_revoke':
         try:
@@ -861,6 +1269,89 @@ def handle_rpc(req):
         try:
             data = smartrealm_sites.run_probe(username)
             return {'ok': True, 'data': data}
+        except Exception as e:
+            return {'ok': False, 'detail': str(e)}
+
+    if op == 'mobile_list':
+        try:
+            return {'ok': True, 'data': _mobile_list(fids)}
+        except Exception as e:
+            return {'ok': False, 'detail': str(e)}
+
+    if op == 'mobile_create':
+        try:
+            item = _mobile_create(username, req.get('fid'), req.get('label'), req.get('platform'), req.get('clientHint'), fids)
+            return {'ok': True, 'data': item}
+        except PermissionError as e:
+            return {'ok': False, 'status': 403, 'detail': str(e)}
+        except Exception as e:
+            return {'ok': False, 'status': 400, 'detail': str(e)}
+
+    if op == 'mobile_rename':
+        try:
+            _mobile_rename(req.get('id'), req.get('label'), fids)
+            return {'ok': True}
+        except PermissionError as e:
+            return {'ok': False, 'status': 403, 'detail': str(e)}
+        except Exception as e:
+            return {'ok': False, 'status': 400, 'detail': str(e)}
+
+    if op == 'mobile_pair_create':
+        try:
+            data = _mobile_pair_create(username, req.get('fid'), req.get('subName'), req.get('shortUrl'), req.get('clientHint'), fids)
+            return {'ok': True, 'data': data}
+        except PermissionError as e:
+            return {'ok': False, 'status': 403, 'detail': str(e)}
+        except Exception as e:
+            return {'ok': False, 'status': 400, 'detail': str(e)}
+
+    if op == 'mobile_pair_claim':
+        try:
+            data = _mobile_pair_claim(req.get('code'), req.get('label'), req.get('platform'), req.get('clientHint'), req.get('ua'), req.get('ip'))
+            return {'ok': True, 'data': data}
+        except PermissionError as e:
+            return {'ok': False, 'status': 403, 'detail': str(e)}
+        except Exception as e:
+            return {'ok': False, 'status': 400, 'detail': str(e)}
+
+    if op == 'mobile_revoke':
+        try:
+            _mobile_revoke(req.get('id'), fids)
+            return {'ok': True}
+        except PermissionError as e:
+            return {'ok': False, 'status': 403, 'detail': str(e)}
+        except Exception as e:
+            return {'ok': False, 'status': 400, 'detail': str(e)}
+
+    if op == 'ops_meta':
+        return {'ok': True, 'data': _collect_ops_meta(force=bool(req.get('force')))}
+
+    if op == 'run_backup':
+        if not is_admin:
+            return {'ok': False, 'detail': '仅管理员可手动触发备份'}
+        import subprocess
+        try:
+            proc = subprocess.run(['/usr/local/sbin/smartrealm-backup.sh'], capture_output=True, text=True, timeout=30)
+            if proc.returncode != 0:
+                return {'ok': False, 'detail': (proc.stderr or proc.stdout or f'exit {proc.returncode}')[:200]}
+            meta = _collect_ops_meta(force=True)
+            return {'ok': True, 'data': meta['backups']}
+        except Exception as e:
+            return {'ok': False, 'detail': str(e)}
+
+    if op == 'set_blocked_nodes':
+        if not is_admin:
+            return {'ok': False, 'detail': '仅管理员可屏蔽全局节点'}
+        nodes_in = req.get('nodes')
+        if not isinstance(nodes_in, list):
+            return {'ok': False, 'detail': 'invalid nodes list'}
+        try:
+            clean = _sync_blocked_to_pool(nodes_in)
+            with lock:
+                STATE['blockedNodes'] = clean
+                save_state(STATE)
+            _collect_ops_meta(force=True)
+            return {'ok': True, 'data': {'blockedNodes': clean}}
         except Exception as e:
             return {'ok': False, 'detail': str(e)}
 
