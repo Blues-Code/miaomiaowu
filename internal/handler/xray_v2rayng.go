@@ -98,7 +98,7 @@ func isV2rayXrayClient(r *http.Request, clientType string) bool {
 	if strings.EqualFold(clientType, "v2rayng") || strings.EqualFold(clientType, "v2rayn") {
 		return true
 	}
-	if strings.EqualFold(clientType, "v2ray") {
+	if clientType == "" || strings.EqualFold(clientType, "auto") || strings.EqualFold(clientType, "v2ray") {
 		ua := strings.ToLower(r.Header.Get("User-Agent"))
 		return strings.Contains(ua, "v2rayn")
 	}

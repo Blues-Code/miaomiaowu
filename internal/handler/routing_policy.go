@@ -229,7 +229,20 @@ func (h *SubscriptionHandler) applyRouting(ctx context.Context, username, filena
 		}
 	}
 	if len(lines) == 0 {
-		return data, nil
+		if _, _, ok := routeTarget(); !ok {
+			return data, nil
+		}
+		lines = []string{
+			"DOMAIN-SUFFIX,doh.pub,DIRECT",
+			"DOMAIN-SUFFIX,alidns.com,DIRECT",
+			"DOMAIN-SUFFIX,dot.pub,DIRECT",
+			"IP-CIDR,223.5.5.5/32,DIRECT,no-resolve",
+			"IP-CIDR,119.29.29.29/32,DIRECT,no-resolve",
+			"IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
+			"IP-CIDR,172.16.0.0/12,DIRECT,no-resolve",
+			"IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
+			"IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
+		}
 	}
 	var doc yaml.Node
 	if err = yaml.Unmarshal(data, &doc); err != nil {
