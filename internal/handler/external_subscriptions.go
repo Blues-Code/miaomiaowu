@@ -27,6 +27,7 @@ type externalSubscriptionResponse struct {
 	ID                    int64   `json:"id"`
 	Name                  string  `json:"name"`
 	URL                   string  `json:"url"`
+	URLMasked             bool    `json:"url_masked"`
 	UserAgent             string  `json:"user_agent"`
 	NodeCount             int     `json:"node_count"`
 	LastSyncAt            *string `json:"last_sync_at"`
@@ -95,7 +96,8 @@ func toExternalSubscriptionResponse(sub storage.ExternalSubscription) externalSu
 	return externalSubscriptionResponse{
 		ID:                    sub.ID,
 		Name:                  sub.Name,
-		URL:                   sub.URL,
+		URL:                   MaskExternalSubscriptionURL(sub.URL),
+		URLMasked:             true,
 		UserAgent:             sub.UserAgent,
 		NodeCount:             sub.NodeCount,
 		LastSyncAt:            lastSyncAt,
@@ -335,12 +337,6 @@ func handleUpdateExternalSubscription(w http.ResponseWriter, r *http.Request, re
 		return
 	}
 
-	url := strings.TrimSpace(payload.URL)
-	if url == "" {
-		writeError(w, http.StatusBadRequest, errors.New("subscription url is required"))
-		return
-	}
-
 	existing, err := repo.GetExternalSubscription(r.Context(), id, username)
 	if err != nil {
 		if errors.Is(err, storage.ErrExternalSubscriptionNotFound) {
@@ -349,6 +345,12 @@ func handleUpdateExternalSubscription(w http.ResponseWriter, r *http.Request, re
 		}
 		writeError(w, http.StatusInternalServerError, err)
 		return
+	}
+
+	// 后端接口默认返回脱敏 URL：若提交空值或仍为脱敏占位符，则保留数据库中的原始 URL。
+	url := strings.TrimSpace(payload.URL)
+	if isMaskedSubscriptionURL(url) {
+		url = existing.URL
 	}
 
 	// 如果没有传 TrafficMode，保留现有的

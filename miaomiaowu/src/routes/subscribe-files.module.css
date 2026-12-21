@@ -498,16 +498,55 @@
   background: var(--sr-teal-soft);
   color: var(--sr-teal);
 }
+.airportUrlBar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 7px 5px 9px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--muted) 42%, var(--card));
+  border: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  min-width: 0;
+}
 .airportUrl {
+  flex: 1;
+  min-width: 0;
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--muted-foreground);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  padding: 6px 9px;
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--muted) 42%, var(--card));
+}
+.airportUrl[data-revealed="true"] {
+  color: var(--foreground);
+  user-select: all;
+}
+.urlLockIcon {
+  flex-shrink: 0;
+  color: var(--muted-foreground);
+  opacity: 0.75;
+}
+.urlActBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 11px;
+  font-weight: 540;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: all 0.13s ease;
+}
+.urlActBtn:hover {
+  border-color: var(--primary);
+  color: var(--primary);
 }
 .airportUsageRow {
   display: flex;

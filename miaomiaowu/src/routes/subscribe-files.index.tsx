@@ -28,7 +28,7 @@ import { ScrollArea } from '@/components/ui/scroll-area'
 import { Calendar } from '@/components/ui/calendar'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { cn } from '@/lib/utils'
-import { Copy, Layers, Upload, Download, Edit, Settings, Save, Trash2, RefreshCw, ChevronDown, ChevronUp, ExternalLink, Eye, Calendar as CalendarIcon, Plus, Check, Ban, Info, Clock, FolderKanban, ShieldCheck, LayoutGrid, List } from 'lucide-react'
+import { Copy, Layers, Upload, Download, Edit, Settings, Save, Trash2, RefreshCw, ChevronDown, ChevronUp, ExternalLink, Eye, EyeOff, Lock, KeyRound, Calendar as CalendarIcon, Plus, Check, Ban, Info, Clock, FolderKanban, ShieldCheck, LayoutGrid, List } from 'lucide-react'
 import { ProviderGroupMatrix } from '@/components/provider-group-matrix'
 import s from './subscribe-files.module.css'
 import { EditNodesDialog } from '@/components/edit-nodes-dialog'
@@ -532,6 +532,187 @@ function SubscribeFilesPage() {
   })
 
   const externalSubs = externalSubsData ?? []
+
+  // 管理员密保密码状态（后端接口级脱敏，验证密保后按需临时查看原链接）
+  const { data: vaultStatusData } = useQuery({
+    queryKey: ['external-sub-vault-status'],
+    queryFn: async () => {
+      const response = await api.get('/api/admin/external-subscriptions/vault-status')
+      return response.data as { configured: boolean }
+    },
+    enabled: Boolean(auth.accessToken),
+    retry: false,
+  })
+  const vaultConfigured = Boolean(vaultStatusData?.configured)
+  const [revealedUrls, setRevealedUrls] = useState<Record<number, string>>({})
+  const revealTimersRef = useRef<Record<number, number>>({})
+  const [vaultDialogOpen, setVaultDialogOpen] = useState(false)
+  const [vaultDialogMode, setVaultDialogMode] = useState<'reveal' | 'setup' | 'change'>('reveal')
+  const [vaultTargetSub, setVaultTargetSub] = useState<{ id: number; name: string } | null>(null)
+  const [vaultForm, setVaultForm] = useState({
+    vaultPassword: '',
+    loginPassword: '',
+    currentVaultPassword: '',
+    newVaultPassword: '',
+    confirmVaultPassword: '',
+  })
+  const [vaultError, setVaultError] = useState<string | null>(null)
+
+  useEffect(() => {
+    return () => {
+      for (const timer of Object.values(revealTimersRef.current)) {
+        window.clearTimeout(timer)
+      }
+    }
+  }, [])
+
+  const scheduleHideRevealedUrl = (subId: number) => {
+    if (revealTimersRef.current[subId]) {
+      window.clearTimeout(revealTimersRef.current[subId])
+    }
+    revealTimersRef.current[subId] = window.setTimeout(() => {
+      setRevealedUrls((prev) => {
+        if (!(subId in prev)) return prev
+        const next = { ...prev }
+        delete next[subId]
+        return next
+      })
+      delete revealTimersRef.current[subId]
+    }, 60_000)
+  }
+
+  const hideRevealedUrl = (subId: number) => {
+    if (revealTimersRef.current[subId]) {
+      window.clearTimeout(revealTimersRef.current[subId])
+      delete revealTimersRef.current[subId]
+    }
+    setRevealedUrls((prev) => {
+      const next = { ...prev }
+      delete next[subId]
+      return next
+    })
+  }
+
+  const openVaultRevealDialog = (sub: { id: number; name: string }) => {
+    setVaultTargetSub(sub)
+    setVaultError(null)
+    setVaultForm({
+      vaultPassword: '',
+      loginPassword: '',
+      currentVaultPassword: '',
+      newVaultPassword: '',
+      confirmVaultPassword: '',
+    })
+    setVaultDialogMode(vaultConfigured ? 'reveal' : 'setup')
+    setVaultDialogOpen(true)
+  }
+
+  const openVaultManageDialog = () => {
+    setVaultTargetSub(null)
+    setVaultError(null)
+    setVaultForm({
+      vaultPassword: '',
+      loginPassword: '',
+      currentVaultPassword: '',
+      newVaultPassword: '',
+      confirmVaultPassword: '',
+    })
+    setVaultDialogMode(vaultConfigured ? 'change' : 'setup')
+    setVaultDialogOpen(true)
+  }
+
+  const revealExternalSubMutation = useMutation({
+    mutationFn: async (payload: { id: number; vault_password: string }) => {
+      const response = await api.post('/api/admin/external-subscriptions/reveal', payload)
+      return response.data as { id: number; name: string; url: string }
+    },
+    onSuccess: (data) => {
+      setRevealedUrls((prev) => ({ ...prev, [data.id]: data.url }))
+      scheduleHideRevealedUrl(data.id)
+      setVaultDialogOpen(false)
+      setVaultError(null)
+      toast.success('已临时显示原链接（60 秒后自动重新脱敏）')
+    },
+    onError: (error: any) => {
+      const code = error?.response?.data?.code
+      if (code === 'VAULT_NOT_CONFIGURED') {
+        setVaultDialogMode('setup')
+      }
+      setVaultError(error?.response?.data?.error || '密保验证失败')
+    },
+  })
+
+  const updateVaultPasswordMutation = useMutation({
+    mutationFn: async (payload: {
+      login_password?: string
+      current_vault_password?: string
+      new_vault_password: string
+    }) => {
+      const response = await api.post('/api/admin/external-subscriptions/vault-password', payload)
+      return response.data as { configured: boolean; message: string }
+    },
+    onSuccess: (_data, variables) => {
+      queryClient.invalidateQueries({ queryKey: ['external-sub-vault-status'] })
+      setVaultError(null)
+      toast.success('管理员密保密码已保存')
+      if (vaultTargetSub) {
+        revealExternalSubMutation.mutate({
+          id: vaultTargetSub.id,
+          vault_password: variables.new_vault_password,
+        })
+      } else {
+        setVaultDialogOpen(false)
+      }
+    },
+    onError: (error: any) => {
+      setVaultError(error?.response?.data?.error || '保存密保密码失败')
+    },
+  })
+
+  const handleVaultSubmit = () => {
+    setVaultError(null)
+    if (vaultDialogMode === 'reveal') {
+      if (!vaultTargetSub) return
+      if (!vaultForm.vaultPassword.trim()) {
+        setVaultError('请输入密保密码')
+        return
+      }
+      revealExternalSubMutation.mutate({
+        id: vaultTargetSub.id,
+        vault_password: vaultForm.vaultPassword.trim(),
+      })
+      return
+    }
+    const newPwd = vaultForm.newVaultPassword.trim()
+    if (newPwd.length < 6) {
+      setVaultError('密保密码长度至少 6 位')
+      return
+    }
+    if (newPwd !== vaultForm.confirmVaultPassword.trim()) {
+      setVaultError('两次输入的密保密码不一致')
+      return
+    }
+    if (vaultDialogMode === 'setup') {
+      if (!vaultForm.loginPassword.trim()) {
+        setVaultError('首次设置需验证当前管理员登录密码')
+        return
+      }
+      updateVaultPasswordMutation.mutate({
+        login_password: vaultForm.loginPassword,
+        new_vault_password: newPwd,
+      })
+      return
+    }
+    if (!vaultForm.currentVaultPassword.trim() && !vaultForm.loginPassword.trim()) {
+      setVaultError('请输入原密保密码，或输入管理员登录密码进行重置')
+      return
+    }
+    updateVaultPasswordMutation.mutate({
+      current_vault_password: vaultForm.currentVaultPassword.trim() || undefined,
+      login_password: vaultForm.loginPassword || undefined,
+      new_vault_password: newPwd,
+    })
+  }
 
   // 订阅编排工作台标签与视图状态
   const [studioTab, setStudioTab] = useState<'members' | 'groups' | 'external' | 'providers'>('members')
@@ -4471,6 +4652,14 @@ const handleUpload = () => {
             <div className='flex items-center gap-2 flex-wrap'>
               <button
                 type='button'
+                className={s.actBtn}
+                onClick={openVaultManageDialog}
+              >
+                <KeyRound className='h-3.5 w-3.5' />
+                <span>{vaultConfigured ? '密保密码' : '设置密保'}</span>
+              </button>
+              <button
+                type='button'
                 className={s.actPrimary}
                 onClick={() => navigate({ to: '/nodes', search: { action: 'import-subscription' } })}
               >
@@ -4544,7 +4733,48 @@ const handleUpload = () => {
                         )}
                       </div>
 
-                      <div className={s.airportUrl} title={sub.url}>{sub.url}</div>
+                      <div className={s.airportUrlBar}>
+                        <Lock className={`h-3 w-3 ${s.urlLockIcon}`} />
+                        <span
+                          className={s.airportUrl}
+                          data-revealed={Boolean(revealedUrls[sub.id])}
+                          title={revealedUrls[sub.id] ? revealedUrls[sub.id] : '已脱敏，需验证管理员密保密码查看'}
+                        >
+                          {revealedUrls[sub.id] || sub.url}
+                        </span>
+                        {revealedUrls[sub.id] ? (
+                          <>
+                            <button
+                              type='button'
+                              className={s.urlActBtn}
+                              onClick={() => {
+                                navigator.clipboard.writeText(revealedUrls[sub.id])
+                                toast.success('原订阅地址已复制')
+                              }}
+                            >
+                              <Copy className='h-3 w-3' />
+                              <span>复制</span>
+                            </button>
+                            <button
+                              type='button'
+                              className={s.urlActBtn}
+                              onClick={() => hideRevealedUrl(sub.id)}
+                            >
+                              <EyeOff className='h-3 w-3' />
+                              <span>隐藏</span>
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type='button'
+                            className={s.urlActBtn}
+                            onClick={() => openVaultRevealDialog({ id: sub.id, name: sub.name })}
+                          >
+                            <Eye className='h-3 w-3' />
+                            <span>查看</span>
+                          </button>
+                        )}
+                      </div>
 
                       {sub.total > 0 && mode !== 'none' && (
                         <div className={s.airportUsageRow}>
@@ -4579,7 +4809,7 @@ const handleUpload = () => {
                               setEditingExternalSub(sub)
                               setEditExternalSubForm({
                                 name: sub.name,
-                                url: sub.url,
+                                url: '',
                                 user_agent: sub.user_agent,
                                 traffic_mode: sub.traffic_mode || 'both',
                                 auto_update: Boolean(sub.auto_update),
@@ -4658,7 +4888,7 @@ const handleUpload = () => {
                                 setEditingExternalSub(sub)
                                 setEditExternalSubForm({
                                   name: sub.name,
-                                  url: sub.url,
+                                  url: '',
                                   user_agent: sub.user_agent,
                                   traffic_mode: sub.traffic_mode || 'both',
                                   auto_update: Boolean(sub.auto_update),
@@ -4707,18 +4937,48 @@ const handleUpload = () => {
                     },
                     {
                       header: '订阅链接',
-                      cell: (sub) => (
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <div className='max-w-[200px] truncate text-sm text-muted-foreground font-mono cursor-help'>
-                              {sub.url}
+                      cell: (sub) => {
+                        const revealed = revealedUrls[sub.id]
+                        return (
+                          <div className='flex items-center gap-1.5 max-w-[260px]'>
+                            <div
+                              className='truncate text-xs text-muted-foreground font-mono flex-1'
+                              title={revealed || '已脱敏，需验证管理员密保密码查看'}
+                            >
+                              {revealed || sub.url}
                             </div>
-                          </TooltipTrigger>
-                          <TooltipContent className='max-w-md break-all font-mono text-xs'>
-                            {sub.url}
-                          </TooltipContent>
-                        </Tooltip>
-                      )
+                            {revealed ? (
+                              <>
+                                <button
+                                  type='button'
+                                  className={s.urlActBtn}
+                                  onClick={() => {
+                                    navigator.clipboard.writeText(revealed)
+                                    toast.success('原订阅地址已复制')
+                                  }}
+                                >
+                                  <Copy className='h-3 w-3' />
+                                </button>
+                                <button
+                                  type='button'
+                                  className={s.urlActBtn}
+                                  onClick={() => hideRevealedUrl(sub.id)}
+                                >
+                                  <EyeOff className='h-3 w-3' />
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type='button'
+                                className={s.urlActBtn}
+                                onClick={() => openVaultRevealDialog({ id: sub.id, name: sub.name })}
+                              >
+                                <Eye className='h-3 w-3' />
+                              </button>
+                            )}
+                          </div>
+                        )
+                      }
                     },
                     {
                       header: '节点数',
@@ -4918,7 +5178,7 @@ const handleUpload = () => {
                               setEditingExternalSub(sub)
                               setEditExternalSubForm({
                                 name: sub.name,
-                                url: sub.url,
+                                url: '',
                                 user_agent: sub.user_agent,
                                 traffic_mode: sub.traffic_mode || 'both',
                                 auto_update: Boolean(sub.auto_update),
@@ -7030,11 +7290,11 @@ const handleUpload = () => {
           </DialogHeader>
           <div className='space-y-4'>
             <div className='space-y-2'>
-              <Label>订阅地址</Label>
+              <Label>订阅地址（留空则保持原脱敏地址不变）</Label>
               <Input
                 value={editExternalSubForm.url}
                 onChange={(e) => setEditExternalSubForm(prev => ({ ...prev, url: e.target.value }))}
-                placeholder='https://example.com/subscribe'
+                placeholder={editingExternalSub?.url ? `当前：${editingExternalSub.url}（如需更换请粘贴新地址）` : 'https://example.com/subscribe'}
               />
             </div>
             <div className='space-y-2'>
@@ -7147,13 +7407,159 @@ const handleUpload = () => {
                   setEditingExternalSub(null)
                 }
               }}
-              disabled={updateExternalSubMutation.isPending || !editExternalSubForm.url}
+              disabled={updateExternalSubMutation.isPending}
             >
               保存
             </Button>
           </DialogFooter>
         </DialogContent>
 		</Dialog>
+
+      {/* 管理员密保密码验证 / 设置对话框 */}
+      <Dialog open={vaultDialogOpen} onOpenChange={(open) => {
+        setVaultDialogOpen(open)
+        if (!open) setVaultError(null)
+      }}>
+        <DialogContent className='sm:max-w-md'>
+          <DialogHeader>
+            <DialogTitle className='flex items-center gap-2'>
+              <KeyRound className='h-4 w-4 text-primary' />
+              <span>
+                {vaultDialogMode === 'reveal'
+                  ? `验证密保密码 · ${vaultTargetSub?.name || ''}`
+                  : vaultDialogMode === 'setup'
+                    ? '设置管理员密保密码'
+                    : '修改 / 重置管理员密保密码'}
+              </span>
+            </DialogTitle>
+            <DialogDescription>
+              {vaultDialogMode === 'reveal'
+                ? '外部订阅链接已在服务端接口脱敏，输入管理员密保密码后可临时查看（60 秒后自动重新隐藏）。'
+                : vaultDialogMode === 'setup'
+                  ? '首次查看脱敏订阅链接前，请先设置独立的管理员密保密码（需验证当前管理员登录密码）。'
+                  : '输入原密保密码即可修改；若忘记原密保密码，也可输入管理员登录密码直接重置。'}
+            </DialogDescription>
+          </DialogHeader>
+
+          <form
+            className='space-y-4 py-1'
+            onSubmit={(e) => {
+              e.preventDefault()
+              handleVaultSubmit()
+            }}
+          >
+            {vaultDialogMode === 'reveal' ? (
+              <div className='space-y-2'>
+                <Label htmlFor='vault-verify-pwd'>密保密码</Label>
+                <Input
+                  id='vault-verify-pwd'
+                  type='password'
+                  autoFocus
+                  autoComplete='off'
+                  value={vaultForm.vaultPassword}
+                  onChange={(e) => setVaultForm((prev) => ({ ...prev, vaultPassword: e.target.value }))}
+                  placeholder='输入管理员密保密码'
+                />
+                <div className='flex justify-end'>
+                  <button
+                    type='button'
+                    className='text-xs text-primary hover:underline'
+                    onClick={() => {
+                      setVaultError(null)
+                      setVaultDialogMode('change')
+                    }}
+                  >
+                    修改或重置密保密码
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <>
+                {vaultDialogMode === 'change' && (
+                  <div className='space-y-2'>
+                    <Label htmlFor='vault-current-pwd'>原密保密码（记得时填此项）</Label>
+                    <Input
+                      id='vault-current-pwd'
+                      type='password'
+                      autoComplete='off'
+                      value={vaultForm.currentVaultPassword}
+                      onChange={(e) => setVaultForm((prev) => ({ ...prev, currentVaultPassword: e.target.value }))}
+                      placeholder='输入原密保密码'
+                    />
+                  </div>
+                )}
+                <div className='space-y-2'>
+                  <Label htmlFor='vault-login-pwd'>
+                    {vaultDialogMode === 'setup' ? '当前管理员登录密码 *' : '管理员登录密码（忘记原密保时填此项重置）'}
+                  </Label>
+                  <Input
+                    id='vault-login-pwd'
+                    type='password'
+                    autoComplete='current-password'
+                    value={vaultForm.loginPassword}
+                    onChange={(e) => setVaultForm((prev) => ({ ...prev, loginPassword: e.target.value }))}
+                    placeholder='输入管理员账号登录密码'
+                  />
+                </div>
+                <div className='space-y-2'>
+                  <Label htmlFor='vault-new-pwd'>新密保密码（至少 6 位）*</Label>
+                  <Input
+                    id='vault-new-pwd'
+                    type='password'
+                    autoComplete='new-password'
+                    value={vaultForm.newVaultPassword}
+                    onChange={(e) => setVaultForm((prev) => ({ ...prev, newVaultPassword: e.target.value }))}
+                    placeholder='设置独立密保密码'
+                  />
+                </div>
+                <div className='space-y-2'>
+                  <Label htmlFor='vault-confirm-pwd'>确认新密保密码 *</Label>
+                  <Input
+                    id='vault-confirm-pwd'
+                    type='password'
+                    autoComplete='new-password'
+                    value={vaultForm.confirmVaultPassword}
+                    onChange={(e) => setVaultForm((prev) => ({ ...prev, confirmVaultPassword: e.target.value }))}
+                    placeholder='再次输入新密保密码'
+                  />
+                </div>
+              </>
+            )}
+
+            {vaultError && (
+              <div className='rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive'>
+                {vaultError}
+              </div>
+            )}
+
+            <DialogFooter>
+              {vaultDialogMode === 'change' && vaultTargetSub && (
+                <Button
+                  type='button'
+                  variant='ghost'
+                  onClick={() => {
+                    setVaultError(null)
+                    setVaultDialogMode('reveal')
+                  }}
+                >
+                  返回验证
+                </Button>
+              )}
+              <Button type='button' variant='outline' onClick={() => setVaultDialogOpen(false)}>
+                取消
+              </Button>
+              <Button
+                type='submit'
+                disabled={revealExternalSubMutation.isPending || updateVaultPasswordMutation.isPending}
+              >
+                {vaultDialogMode === 'reveal'
+                  ? (revealExternalSubMutation.isPending ? '验证中...' : '验证并查看')
+                  : (updateVaultPasswordMutation.isPending ? '保存中...' : '保存密保密码')}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
 		<ExternalSyncNodeDialog
 		  selection={externalSyncSelection.selection}
 		  saving={externalSyncSelection.confirming}
