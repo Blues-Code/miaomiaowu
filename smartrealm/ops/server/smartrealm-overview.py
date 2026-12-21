@@ -246,7 +246,32 @@ def access_info(ident,message,source):
     latest=''
     try: latest=agent_releases.state().get('active','') or ''
     except Exception: pass
-    return json.dumps({'latestVersion': latest}).encode() if latest else b'{}'
+    ack={}
+    if latest:
+        ack['latestVersion']=latest
+    try:
+        dev_rec=devices().get(ident) or {}
+        dev_fid=dev_rec.get('fid')
+        if dev_fid:
+            with closing(sqlite3.connect('file:/opt/smartrealm-miaomiaowu/data/traffic.db?mode=ro',uri=True,timeout=2)) as tdb:
+                frow=tdb.execute('SELECT selected_tags, updated_at FROM subscribe_files WHERE id=?',(int(dev_fid),)).fetchone()
+                ov_ts=tdb.execute('SELECT COALESCE(MAX(updated_at), "") FROM override_scripts WHERE enabled=1').fetchone()[0]
+                if frow:
+                    stags_raw, f_upd = frow[0] or '[]', str(frow[1] or '')
+                    try: stags=json.loads(stags_raw)
+                    except Exception: stags=[]
+                    if not isinstance(stags, list): stags=[]
+                    ext_tags=[t for t in stags if isinstance(t,str) and t and not t.lower().startswith('smartrealm')]
+                    ncnt=0
+                    if ext_tags:
+                        ph=','.join('?'*len(ext_tags))
+                        ncnt=tdb.execute(f'SELECT COUNT(*) FROM nodes WHERE enabled=1 AND tag IN ({ph})', ext_tags).fetchone()[0]
+                    sig=hashlib.sha256(f'{dev_fid}|{stags_raw}|{f_upd}|{ncnt}|{ov_ts}'.encode()).hexdigest()[:12]
+                    ack['subRevision']=sig
+                    ack['subSummary']=f'订阅已更新（{len(ext_tags)} 个外部机场 · {ncnt} 节点），请在客户端点击「更新订阅」生效'
+    except Exception:
+        pass
+    return json.dumps(ack, ensure_ascii=False).encode() if ack else b'{}'
 
 path_runs={}
 conn_results={}

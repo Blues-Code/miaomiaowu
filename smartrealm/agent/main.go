@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "0.4.1"
+	agentVersion           = "0.4.2"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -1181,6 +1181,7 @@ func cmdRun(args []string) error {
 			defer sessionWG.Done()
 			ticker := time.NewTicker(2 * time.Minute)
 			defer ticker.Stop()
+			var lastSubRev string
 			for {
 				trimLogIfOversized(*cfgPath)
 				host := detectComputerName()
@@ -1226,9 +1227,24 @@ func cmdRun(args []string) error {
 					} else if len(respBody) > 2 {
 						var ack struct {
 							LatestVersion string `json:"latestVersion"`
+							SubRevision   string `json:"subRevision"`
+							SubSummary    string `json:"subSummary"`
 						}
-						if json.Unmarshal(respBody, &ack) == nil && ack.LatestVersion != "" {
-							go tryHotUpgrade(ack.LatestVersion, cancelSession, false)
+						if json.Unmarshal(respBody, &ack) == nil {
+							if ack.LatestVersion != "" {
+								go tryHotUpgrade(ack.LatestVersion, cancelSession, false)
+							}
+							if rev := strings.TrimSpace(ack.SubRevision); rev != "" {
+								if lastSubRev != "" && lastSubRev != rev {
+									msgText := strings.TrimSpace(ack.SubSummary)
+									if msgText == "" {
+										msgText = "服务端订阅配置已变更，请在 VPN 客户端点击「更新订阅」使其生效。"
+									}
+									log.Printf("subscription updated (%s -> %s), sending OS notification", lastSubRev, rev)
+									go notifyOS("SmartRealm 订阅已更新", msgText)
+								}
+								lastSubRev = rev
+							}
 						}
 					}
 				}

@@ -61,7 +61,7 @@ def probe(item):
 def network():
     targets=rows(DEST,"""select e.name,n.node_name,json_extract(n.clash_config,'$.server'),json_extract(n.clash_config,'$.port')
         from nodes n join external_subscriptions e on n.raw_url=e.url and n.username=e.username
-        where e.name in ('JMS','WgetCloud') and e.username='wei' and n.enabled=1 and n.tag=e.name order by n.id""")
+        where lower(e.name) not like 'smartrealm%' and e.username='wei' and n.enabled=1 and n.tag=e.name order by n.id""")
     with ThreadPoolExecutor(4) as pool:lines=list(pool.map(probe,targets))
     try:
         with urllib.request.urlopen('https://api.ipify.org',timeout=5) as r:ip=str(ipaddress.IPv4Address(r.read(64).strip().decode()))
