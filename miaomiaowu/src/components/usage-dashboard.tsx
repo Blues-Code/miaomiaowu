@@ -1040,16 +1040,21 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                             <div className={s.laneNameRow}>
                               <strong className={s.laneName}>{r.name}</strong>
                               {pool && (
-                                <span
+                                <button
+                                  type="button"
                                   className={s.laneGroupTag}
                                   title={
                                     pool.providers.length
-                                      ? `分组：${pool.groupName}（${pool.providers.join("、")}）`
-                                      : "未分配外部机场"
+                                      ? `点击维护分组 · 当前：${pool.groupName}（${pool.providers.join("、")}）`
+                                      : "点击分配外部机场分组"
                                   }
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setListView("groups");
+                                  }}
                                 >
                                   {pool.groupName}
-                                </span>
+                                </button>
                               )}
                               {isExpanded && (
                                 <span className={s.laneActiveTag}>管控中</span>

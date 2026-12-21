@@ -4,6 +4,7 @@ import {
   Check,
   FolderKanban,
   Loader2,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
@@ -124,6 +125,7 @@ export function ProviderGroupMatrix() {
     loadCustomGroups(),
   );
   const [creating, setCreating] = useState(false);
+  const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState("");
   const [draftProviders, setDraftProviders] = useState<string[]>([]);
 
@@ -424,6 +426,19 @@ export function ProviderGroupMatrix() {
       toast.error("请至少选择 1 个外部机场");
       return;
     }
+    if (editingGroupId) {
+      const next: ProviderPresetGroup[] = customGroups.map((g) =>
+        g.id === editingGroupId ? { ...g, name, providers: draftProviders } : g,
+      );
+      setCustomGroups(next);
+      saveCustomGroups(next);
+      setEditingGroupId(null);
+      setDraftName("");
+      setDraftProviders([]);
+      setCreating(false);
+      toast.success(`已更新分组模板「${name}」`);
+      return;
+    }
     const next: ProviderPresetGroup[] = [
       ...customGroups,
       {
@@ -438,6 +453,13 @@ export function ProviderGroupMatrix() {
     setDraftProviders([]);
     setCreating(false);
     toast.success(`已创建分组模板「${name}」`);
+  }
+
+  function startEditGroup(g: ProviderPresetGroup) {
+    setEditingGroupId(g.id);
+    setDraftName(g.name);
+    setDraftProviders([...g.providers]);
+    setCreating(true);
   }
 
   function handleDeleteGroup(id: string) {
@@ -508,8 +530,14 @@ export function ProviderGroupMatrix() {
             size="sm"
             className="h-8 text-xs gap-1.5"
             onClick={() => {
-              setCreating((v) => !v);
+              if (creating && !editingGroupId) {
+                setCreating(false);
+                return;
+              }
+              setEditingGroupId(null);
+              setDraftName("");
               setDraftProviders(readyProviderNames.slice(0, 2));
+              setCreating(true);
             }}
           >
             <Plus className="h-3.5 w-3.5" />
@@ -559,14 +587,24 @@ export function ProviderGroupMatrix() {
                     {g.providers.length}源/{countGroupNodes(g.providers)}节点
                   </span>
                   {!g.builtin && (
-                    <button
-                      type="button"
-                      className={s.presetDel}
-                      title="删除分组模板"
-                      onClick={() => handleDeleteGroup(g.id)}
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        className={s.presetDel}
+                        title="编辑分组模板"
+                        onClick={() => startEditGroup(g)}
+                      >
+                        <Pencil className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        className={s.presetDel}
+                        title="删除分组模板"
+                        onClick={() => handleDeleteGroup(g.id)}
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </>
                   )}
                 </span>
               ))}
@@ -592,14 +630,18 @@ export function ProviderGroupMatrix() {
               onClick={handleCreateGroup}
             >
               <Check className="h-3.5 w-3.5" />
-              保存模板 ({draftProviders.length})
+              {editingGroupId ? `更新模板 (${draftProviders.length})` : `保存模板 (${draftProviders.length})`}
             </Button>
             <Button
               type="button"
               variant="ghost"
               size="sm"
               className="h-8 text-xs"
-              onClick={() => setCreating(false)}
+              onClick={() => {
+                setCreating(false);
+                setEditingGroupId(null);
+                setDraftName("");
+              }}
             >
               取消
             </Button>

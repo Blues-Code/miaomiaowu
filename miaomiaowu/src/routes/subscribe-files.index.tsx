@@ -28,7 +28,7 @@ import { ScrollArea } from '@/components/ui/scroll-area'
 import { Calendar } from '@/components/ui/calendar'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { cn } from '@/lib/utils'
-import { Copy, Layers, Upload, Download, Edit, Settings, Save, Trash2, RefreshCw, ChevronDown, ChevronUp, ExternalLink, Eye, EyeOff, Lock, KeyRound, Calendar as CalendarIcon, Plus, Check, Ban, Info, Clock, FolderKanban, ShieldCheck, LayoutGrid, List } from 'lucide-react'
+import { Copy, Layers, Upload, Download, Edit, Settings, Save, Trash2, RefreshCw, ChevronDown, ChevronUp, ExternalLink, Eye, EyeOff, Lock, KeyRound, Calendar as CalendarIcon, Plus, Check, Ban, Info, Clock, FolderKanban, ShieldCheck, LayoutGrid, List, Gauge } from 'lucide-react'
 import { ProviderGroupMatrix } from '@/components/provider-group-matrix'
 import s from './subscribe-files.module.css'
 import { EditNodesDialog } from '@/components/edit-nodes-dialog'
@@ -2987,6 +2987,24 @@ const handleUpload = () => {
           >
             <Plus className='h-3.5 w-3.5' />
             <span>新建成员</span>
+          </button>
+          <button
+            type='button'
+            className={s.actBtn}
+            onClick={() => setAggregateDialogOpen(true)}
+            title='叠加多个订阅源 / 机场节点生成一个聚合订阅'
+          >
+            <Layers className='h-3.5 w-3.5' />
+            <span>聚合订阅</span>
+          </button>
+          <button
+            type='button'
+            className={s.actBtn}
+            onClick={() => navigate({ to: '/nodes' })}
+            title='前往节点管理进行管理端批量测速与节点探测'
+          >
+            <Gauge className='h-3.5 w-3.5' />
+            <span>节点测速</span>
           </button>
           <button
             type='button'

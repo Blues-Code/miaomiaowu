@@ -97,6 +97,7 @@ const actions = {
 };
 export function RouteControls({ d }: { d: Device }) {
   const [open, setOpen] = useState(false);
+  const [confirmFullTest, setConfirmFullTest] = useState(false);
   const [nodeSearch, setNodeSearch] = useState("");
   const [posting, setPosting] = useState(false);
   const [flashKey, setFlashKey] = useState(0);
@@ -218,8 +219,8 @@ export function RouteControls({ d }: { d: Device }) {
           type="button"
           className={s.fbHint}
           onClick={() => {
+            setConfirmFullTest(true);
             setOpen(true);
-            run("all");
           }}
         >
           延迟偏高 · 全量测速对比
@@ -245,9 +246,10 @@ export function RouteControls({ d }: { d: Device }) {
           <button
             type="button"
             disabled={blocked}
+            title="打开节点对比并确认是否下发全量测速"
             onClick={() => {
+              setConfirmFullTest(true);
               setOpen(true);
-              run("all");
             }}
           >
             <Gauge size={13.5} />
@@ -284,7 +286,13 @@ export function RouteControls({ d }: { d: Device }) {
         </div>
       </div>
       <RouteRanking d={d} />
-      <Dialog open={open} onOpenChange={setOpen}>
+      <Dialog
+        open={open}
+        onOpenChange={(next) => {
+          setOpen(next);
+          if (!next) setConfirmFullTest(false);
+        }}
+      >
         <DialogContent className="sm:max-w-xl">
           <DialogHeader>
             <DialogTitle>选择中转节点 · {d.displayName || d.label || "Mac"}</DialogTitle>
@@ -309,12 +317,43 @@ export function RouteControls({ d }: { d: Device }) {
               variant="outline"
               size="sm"
               disabled={blocked}
-              onClick={() => run("all")}
+              onClick={() => setConfirmFullTest((v) => !v)}
             >
               <Gauge size={13} className="mr-1" />
               全量测速
             </Button>
           </div>
+          {confirmFullTest && !busy && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs">
+              <span className="text-amber-800 dark:text-amber-200">
+                将向 <strong>{d.displayName || d.label || "该设备"}</strong> 下发全量测速（共{" "}
+                <strong>{nodes.length}</strong> 条线路，预计 15–30 秒），确认执行？
+              </span>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 px-2.5 text-xs"
+                  onClick={() => setConfirmFullTest(false)}
+                >
+                  取消
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  className="h-7 px-3 text-xs"
+                  disabled={blocked}
+                  onClick={() => {
+                    setConfirmFullTest(false);
+                    void run("all");
+                  }}
+                >
+                  确认下发测速
+                </Button>
+              </div>
+            </div>
+          )}
           {feedback}
           <div className="max-h-[52dvh] space-y-1 overflow-y-auto pr-1 text-sm">
             {filteredNodes.map((n) => {
