@@ -3,7 +3,7 @@ import { FleetSummary } from "./route-summary";
 import { ProviderGroupMatrix } from "./provider-group-matrix";
 import { toast } from "sonner";
 import { RouteControls } from "./route-controls";
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { useNowSec } from "@/hooks/use-now-sec";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -209,6 +209,15 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
   const [selected, select] = useState<number | null>(null);
   const [expandedRow, setExpandedRow] = useState<number | null>(null);
   const [drawerFocus, setDrawerFocus] = useState<Record<number, string>>({});
+  const inspectorRef = useRef<HTMLDivElement | null>(null);
+  const focusInspector = () => {
+    requestAnimationFrame(() => {
+      inspectorRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "nearest",
+      });
+    });
+  };
   const [listView, setListView] = useState<"subs" | "terminals" | "groups">("subs");
   const [termFilter, setTermFilter] = useState<"all" | "desktop" | "mobile">("all");
   const [expandedPhoneId, setExpandedPhoneId] = useState<string | null>(null);
@@ -987,6 +996,7 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                     if (nextOpen && active?.id !== r.id) toggle(r.id);
                     else if (!nextOpen && active?.id === r.id) toggle(r.id);
                   }
+                  if (nextOpen) focusInspector();
                 };
                 return (
                   <article
@@ -1088,9 +1098,11 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                       </div>
                     </div>
 
-                    {/* Group & External Airports Strip (Admin visibility) */}
+                    {/* Group & External Airports Strip (Admin visibility, single compact line) */}
                     {profile.data?.is_admin && poolInfoByFid.has(r.id) && (() => {
                       const pool = poolInfoByFid.get(r.id)!;
+                      const shown = pool.providers.slice(0, 2);
+                      const extra = pool.providers.length - shown.length;
                       return (
                         <div className={s.lanePoolStrip}>
                           <button
@@ -1105,12 +1117,22 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                             <FolderKanban size={11} />
                             <span>{pool.groupName}</span>
                           </button>
-                          {pool.providers.length > 0 ? (
-                            pool.providers.map((p) => (
-                              <span key={p} className={s.lanePoolPill} title={p}>
-                                {p}
-                              </span>
-                            ))
+                          {shown.length > 0 ? (
+                            <>
+                              {shown.map((p) => (
+                                <span key={p} className={s.lanePoolPill} title={p}>
+                                  {p}
+                                </span>
+                              ))}
+                              {extra > 0 && (
+                                <span
+                                  className={s.lanePoolMore}
+                                  title={pool.providers.slice(2).join("、")}
+                                >
+                                  +{extra}
+                                </span>
+                              )}
+                            </>
                           ) : (
                             <span className={s.lanePoolPill}>未分配机场</span>
                           )}
@@ -1136,15 +1158,16 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                               className={s.dockRow}
                               data-kind="desktop"
                               data-fresh={fresh ? "true" : "false"}
-                              onClick={() => {
-                                setDrawerFocus((prev) => ({
-                                  ...prev,
-                                  [r.id]: `d:${d.device}`,
-                                }));
-                                setExpandedRow(r.id);
-                                if (!single && active?.id !== r.id)
-                                  toggle(r.id);
-                              }}
+                                onClick={() => {
+                                  setDrawerFocus((prev) => ({
+                                    ...prev,
+                                    [r.id]: `d:${d.device}`,
+                                  }));
+                                  setExpandedRow(r.id);
+                                  if (!single && active?.id !== r.id)
+                                    toggle(r.id);
+                                  focusInspector();
+                                }}
                               title={`${d.displayName || "电脑"} · ${d.node ? prettyNode(d.node) : "自动择快"} · 出口 ${d.ip || SR_TARGET_IP}`}
                             >
                               <span className={s.dockChipTitle}>
@@ -1216,6 +1239,7 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                                 setExpandedPhoneId(m.id);
                                 if (!single && active?.id !== r.id)
                                   toggle(r.id);
+                                focusInspector();
                               }}
                               onKeyDown={(e) => {
                                 if (e.key === "Enter" || e.key === " ") {
@@ -1228,6 +1252,7 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                                   setExpandedPhoneId(m.id);
                                   if (!single && active?.id !== r.id)
                                     toggle(r.id);
+                                  focusInspector();
                                 }
                               }}
                               title={`点击管理手机 ${m.label}`}
@@ -1304,265 +1329,318 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                       <SlidersHorizontal size={11.5} />
                       <span>
                         {isExpanded
-                          ? "收起调度面板"
+                          ? "正在下方管控 · 点击收起"
                           : totalTerms > 0
                             ? `调度与管控 · ${totalTerms} 台`
-                            : "查看链路详情"}
+                            : "查看链路与接入"}
                       </span>
                       <ChevronDown size={13} className={s.laneChevron} />
                     </button>
-
-                    {/* Smooth Expandable Tabbed Member Control Deck */}
-                    <div
-                      className={s.drawerShell}
-                      data-open={isExpanded ? "true" : "false"}
-                      aria-hidden={!isExpanded}
-                    >
-                      <div className={s.drawerClip}>
-                        <div className={s.drawer}>
-                          {(() => {
-                            const defaultTab = devices[0]
-                              ? `d:${devices[0].device}`
-                              : rowMobiles[0]
-                                ? `m:${rowMobiles[0].id}`
-                                : "chain";
-                            const validKeys = new Set<string>([
-                              ...devices.map((d) => `d:${d.device}`),
-                              ...rowMobiles.map((m) => `m:${m.id}`),
-                              ...(client?.receipts?.length ? ["receipts"] : []),
-                              ...(totalTerms === 0 ? ["chain"] : []),
-                            ]);
-                            const activeTab =
-                              drawerFocus[r.id] &&
-                              validKeys.has(drawerFocus[r.id])
-                                ? drawerFocus[r.id]
-                                : defaultTab;
-                            const focusedDesktop = activeTab.startsWith("d:")
-                              ? devices.find(
-                                  (d) => `d:${d.device}` === activeTab,
-                                )
-                              : undefined;
-                            const focusedMobile = activeTab.startsWith("m:")
-                              ? rowMobiles.find(
-                                  (m) => `m:${m.id}` === activeTab,
-                                )
-                              : undefined;
-
-                            return (
-                              <>
-                                {/* Single-Row Control Deck Switcher Bar */}
-                                <div className={s.deckBar}>
-                                  <div
-                                    className={s.deckTabs}
-                                    role="tablist"
-                                    aria-label={`${r.name} 终端切换`}
-                                  >
-                                    {devices.map((d) => {
-                                      const fresh = live
-                                        ? live.time - d.received <= 150
-                                        : false;
-                                      const score =
-                                        d.scores?.[d.node]?.combined;
-                                      const key = `d:${d.device}`;
-                                      return (
-                                        <button
-                                          key={key}
-                                          type="button"
-                                          role="tab"
-                                          aria-selected={activeTab === key}
-                                          className={s.deckTab}
-                                          data-kind="desktop"
-                                          data-fresh={fresh ? "true" : "false"}
-                                          onClick={() =>
-                                            setDrawerFocus((prev) => ({
-                                              ...prev,
-                                              [r.id]: key,
-                                            }))
-                                          }
-                                        >
-                                          <i
-                                            className={s.dockDot}
-                                            data-state={
-                                              fresh ? "online" : "sleep"
-                                            }
-                                          />
-                                          <Laptop size={12.5} />
-                                          <span className="truncate">
-                                            {d.displayName || "Mac"}
-                                          </span>
-                                          {fresh && score != null ? (
-                                            <em>{score.toFixed(1)}</em>
-                                          ) : !fresh ? (
-                                            <small>休眠</small>
-                                          ) : null}
-                                        </button>
-                                      );
-                                    })}
-                                    {rowMobiles.map((m) => {
-                                      const recentPull =
-                                        m.lastSeen > 0 &&
-                                        refNowSec - m.lastSeen < 86400;
-                                      const key = `m:${m.id}`;
-                                      return (
-                                        <button
-                                          key={key}
-                                          type="button"
-                                          role="tab"
-                                          aria-selected={activeTab === key}
-                                          className={s.deckTab}
-                                          data-kind="mobile"
-                                          onClick={() => {
-                                            setDrawerFocus((prev) => ({
-                                              ...prev,
-                                              [r.id]: key,
-                                            }));
-                                            setExpandedPhoneId(m.id);
-                                          }}
-                                        >
-                                          <i
-                                            className={s.dockDot}
-                                            data-state={
-                                              m.vpnOnline
-                                                ? "online"
-                                                : recentPull
-                                                  ? "active"
-                                                  : "sleep"
-                                            }
-                                          />
-                                          <Smartphone size={12.5} />
-                                          <span className="truncate">
-                                            {m.label}
-                                          </span>
-                                          <small>
-                                            {m.vpnOnline
-                                              ? "VPN"
-                                              : recentPull
-                                                ? "活跃"
-                                                : "手机"}
-                                          </small>
-                                        </button>
-                                      );
-                                    })}
-                                    {totalTerms === 0 && (
-                                      <span className={s.deckTabStatic}>
-                                        <Waypoints size={12.5} />
-                                        链路状态
-                                      </span>
-                                    )}
-                                  </div>
-
-                                  <div className={s.deckBarActions}>
-                                    {client?.receipts &&
-                                      client.receipts.length > 0 && (
-                                        <button
-                                          type="button"
-                                          className={s.deckUtilBtn}
-                                          aria-pressed={
-                                            activeTab === "receipts"
-                                          }
-                                          onClick={() =>
-                                            setDrawerFocus((prev) => ({
-                                              ...prev,
-                                              [r.id]:
-                                                activeTab === "receipts"
-                                                  ? defaultTab
-                                                  : "receipts",
-                                            }))
-                                          }
-                                        >
-                                          <Radio size={12} />
-                                          免安装探测 ({client.receipts.length})
-                                        </button>
-                                      )}
-                                    <button
-                                      type="button"
-                                      className={s.deckAddBtn}
-                                      onClick={() => openAddPhone(r.id)}
-                                    >
-                                      <Plus size={12} />
-                                      添加手机
-                                    </button>
-                                  </div>
-                                </div>
-
-                                {/* Focused Terminal Workspace */}
-                                <div className={s.deckStage}>
-                                  {focusedDesktop ? (
-                                    <RouteControls
-                                      key={focusedDesktop.device}
-                                      d={focusedDesktop}
-                                    />
-                                  ) : focusedMobile ? (
-                                    <div className={s.deckPhoneStage}>
-                                      <MobileDeviceCard
-                                        key={focusedMobile.id}
-                                        device={focusedMobile}
-                                        nowSec={refNowSec}
-                                        subLabel={subNameByFid(
-                                          focusedMobile.fid,
-                                        )}
-                                        scope={mobileScope}
-                                        hideSubLabel
-                                        expanded={
-                                          expandedPhoneId === focusedMobile.id
-                                        }
-                                        onToggleExpand={() =>
-                                          setExpandedPhoneId((cur) =>
-                                            cur === focusedMobile.id
-                                              ? null
-                                              : focusedMobile.id,
-                                          )
-                                        }
-                                        onReportModel={() =>
-                                          setReportingPhoneId(focusedMobile.id)
-                                        }
-                                      />
-                                    </div>
-                                  ) : activeTab === "receipts" &&
-                                    client?.receipts ? (
-                                    <ReceiptList
-                                      receipts={client.receipts}
-                                      defaultOpen
-                                    />
-                                  ) : (
-                                    client &&
-                                    live && (
-                                      <div className={s.deckChainWrap}>
-                                        <Chain
-                                          client={client}
-                                          name={r.name}
-                                          network={live.network}
-                                          time={live.time}
-                                        />
-                                        <div className={s.drawerPhoneEmpty}>
-                                          <span>
-                                            {r.name} 暂未接入电脑 Agent
-                                            或手机凭证，可扫码添加手机以独立追踪状态。
-                                          </span>
-                                          <button
-                                            type="button"
-                                            className={s.drawerMiniAddBtn}
-                                            onClick={() => openAddPhone(r.id)}
-                                          >
-                                            <Plus size={12} />
-                                            生成扫码二维码
-                                          </button>
-                                        </div>
-                                      </div>
-                                    )
-                                  )}
-                                </div>
-                              </>
-                            );
-                          })()}
-                        </div>
-                      </div>
-                    </div>
                   </article>
                 );
               })}
             </div>
           )}
+
+          {/* Docked Full-Width Member Control Deck (Master-Detail: zero grid breakage, zero duplication) */}
+          {listView === "subs" && expandedRow !== null && (() => {
+            const r = ordered.find((x) => x.id === expandedRow);
+            if (!r) return null;
+            const client = live?.clients[r.id];
+            const rawDevices = client?.devices ?? [];
+            const devices = [...rawDevices].sort((a, b) => {
+              const aFresh = live ? live.time - a.received <= 150 : false;
+              const bFresh = live ? live.time - b.received <= 150 : false;
+              if (aFresh !== bFresh) return aFresh ? -1 : 1;
+              return (b.received || 0) - (a.received || 0);
+            });
+            const rowMobiles = mobilesByFid.get(r.id) ?? [];
+            const totalTerms = devices.length + rowMobiles.length;
+            const hasRate = Boolean(
+              client?.rate && (client.rate[0] > 0 || client.rate[1] > 0),
+            );
+            const pool = poolInfoByFid.get(r.id);
+            const defaultTab = devices[0]
+              ? `d:${devices[0].device}`
+              : rowMobiles[0]
+                ? `m:${rowMobiles[0].id}`
+                : "chain";
+            const validKeys = new Set<string>([
+              ...devices.map((d) => `d:${d.device}`),
+              ...rowMobiles.map((m) => `m:${m.id}`),
+              ...(client?.receipts?.length ? ["receipts"] : []),
+              ...(totalTerms === 0 ? ["chain"] : []),
+            ]);
+            const activeTab =
+              drawerFocus[r.id] && validKeys.has(drawerFocus[r.id])
+                ? drawerFocus[r.id]
+                : defaultTab;
+            const focusedDesktop = activeTab.startsWith("d:")
+              ? devices.find((d) => `d:${d.device}` === activeTab)
+              : undefined;
+            const focusedMobile = activeTab.startsWith("m:")
+              ? rowMobiles.find((m) => `m:${m.id}` === activeTab)
+              : undefined;
+
+            return (
+              <div
+                ref={inspectorRef}
+                className={s.inspectorDeck}
+                style={{ "--lane-accent": r.color } as React.CSSProperties}
+              >
+                {/* Compact Identity & Summary Header */}
+                <div className={s.inspectorHead}>
+                  <div className={s.inspectorWho}>
+                    <div className={s.laneAvatar}>
+                      <span>{memberInitial(r.name)}</span>
+                    </div>
+                    <div className={s.inspectorTitleBlock}>
+                      <div className={s.inspectorTitleRow}>
+                        <strong>{r.name}</strong>
+                        <span className={s.inspectorStat}>
+                          {fmt(r.total)} GiB
+                          <em>
+                            ↑{fmt(r.up)} · ↓{fmt(r.down)}
+                          </em>
+                        </span>
+                        {live && hasRate && client?.rate && (
+                          <span className={s.liveSpeedText}>
+                            <Activity size={10.5} />
+                            <span>↑{fmtBytes(client.rate[0])}/s</span>
+                            <b>↓{fmtBytes(client.rate[1])}/s</b>
+                          </span>
+                        )}
+                      </div>
+                      {profile.data?.is_admin && pool && (
+                        <div className={s.inspectorPoolRow}>
+                          <button
+                            type="button"
+                            className={s.lanePoolGroupBtn}
+                            onClick={() => setListView("groups")}
+                            title="前往调整该成员的外部机场分组"
+                          >
+                            <FolderKanban size={11} />
+                            <span>{pool.groupName}</span>
+                          </button>
+                          {pool.providers.length > 0 ? (
+                            pool.providers.map((p) => (
+                              <span key={p} className={s.lanePoolPill} title={p}>
+                                {p}
+                              </span>
+                            ))
+                          ) : (
+                            <span className={s.lanePoolPill}>未分配机场</span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className={s.deckBarActions}>
+                    {client?.receipts && client.receipts.length > 0 && (
+                      <button
+                        type="button"
+                        className={s.deckUtilBtn}
+                        aria-pressed={activeTab === "receipts"}
+                        onClick={() =>
+                          setDrawerFocus((prev) => ({
+                            ...prev,
+                            [r.id]:
+                              activeTab === "receipts" ? defaultTab : "receipts",
+                          }))
+                        }
+                      >
+                        <Radio size={12} />
+                        免安装探测 ({client.receipts.length})
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className={s.deckAddBtn}
+                      onClick={() => openAddPhone(r.id)}
+                    >
+                      <Plus size={12} />
+                      添加手机
+                    </button>
+                    <button
+                      type="button"
+                      className={s.inspectorCloseBtn}
+                      title="收起管控面板"
+                      onClick={() => {
+                        setExpandedRow(null);
+                        if (!single && active?.id === r.id) toggle(r.id);
+                      }}
+                    >
+                      <X size={14} />
+                      <span>收起</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Terminal Switcher Bar (only when member has terminals) */}
+                {totalTerms > 0 && (
+                  <div className={s.deckBar}>
+                    <div
+                      className={s.deckTabs}
+                      role="tablist"
+                      aria-label={`${r.name} 终端切换`}
+                    >
+                      {devices.map((d) => {
+                        const fresh = live
+                          ? live.time - d.received <= 150
+                          : false;
+                        const score = d.scores?.[d.node]?.combined;
+                        const key = `d:${d.device}`;
+                        return (
+                          <button
+                            key={key}
+                            type="button"
+                            role="tab"
+                            aria-selected={activeTab === key}
+                            className={s.deckTab}
+                            data-kind="desktop"
+                            data-fresh={fresh ? "true" : "false"}
+                            onClick={() =>
+                              setDrawerFocus((prev) => ({
+                                ...prev,
+                                [r.id]: key,
+                              }))
+                            }
+                          >
+                            <i
+                              className={s.dockDot}
+                              data-state={fresh ? "online" : "sleep"}
+                            />
+                            <Laptop size={12.5} />
+                            <span className="truncate">
+                              {d.displayName || "Mac"}
+                            </span>
+                            {fresh && score != null ? (
+                              <em>{score.toFixed(1)}</em>
+                            ) : !fresh ? (
+                              <small>休眠</small>
+                            ) : null}
+                          </button>
+                        );
+                      })}
+                      {rowMobiles.map((m) => {
+                        const recentPull =
+                          m.lastSeen > 0 && refNowSec - m.lastSeen < 86400;
+                        const key = `m:${m.id}`;
+                        return (
+                          <button
+                            key={key}
+                            type="button"
+                            role="tab"
+                            aria-selected={activeTab === key}
+                            className={s.deckTab}
+                            data-kind="mobile"
+                            onClick={() => {
+                              setDrawerFocus((prev) => ({
+                                ...prev,
+                                [r.id]: key,
+                              }));
+                              setExpandedPhoneId(m.id);
+                            }}
+                          >
+                            <i
+                              className={s.dockDot}
+                              data-state={
+                                m.vpnOnline
+                                  ? "online"
+                                  : recentPull
+                                    ? "active"
+                                    : "sleep"
+                              }
+                            />
+                            <Smartphone size={12.5} />
+                            <span className="truncate">{m.label}</span>
+                            <small>
+                              {m.vpnOnline
+                                ? "VPN"
+                                : recentPull
+                                  ? "活跃"
+                                  : "手机"}
+                            </small>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* Focused Terminal Workspace */}
+                <div className={s.deckStage}>
+                  {focusedDesktop ? (
+                    <RouteControls
+                      key={focusedDesktop.device}
+                      d={focusedDesktop}
+                    />
+                  ) : focusedMobile ? (
+                    <div className={s.deckPhoneStage}>
+                      <MobileDeviceCard
+                        key={focusedMobile.id}
+                        device={focusedMobile}
+                        nowSec={refNowSec}
+                        subLabel={subNameByFid(focusedMobile.fid)}
+                        scope={mobileScope}
+                        hideSubLabel
+                        expanded={expandedPhoneId === focusedMobile.id}
+                        onToggleExpand={() =>
+                          setExpandedPhoneId((cur) =>
+                            cur === focusedMobile.id ? null : focusedMobile.id,
+                          )
+                        }
+                        onReportModel={() =>
+                          setReportingPhoneId(focusedMobile.id)
+                        }
+                      />
+                    </div>
+                  ) : activeTab === "receipts" && client?.receipts ? (
+                    <ReceiptList receipts={client.receipts} defaultOpen />
+                  ) : (
+                    <div className={s.deckChainWrap}>
+                      {client && live && (
+                        <Chain
+                          client={client}
+                          name={r.name}
+                          network={live.network}
+                          time={live.time}
+                        />
+                      )}
+                      <div className={s.drawerPhoneEmpty}>
+                        <span>
+                          {r.name} 暂未接入电脑 Agent 或手机凭证（固定落地{" "}
+                          {client?.landing ?? SR_TARGET_IP}
+                          ）。客户端导入订阅即可使用，或扫码添加手机以独立追踪在线状态与流量。
+                        </span>
+                        <div className={s.deckEmptyActions}>
+                          <button
+                            type="button"
+                            className={s.drawerMiniAddBtn}
+                            onClick={() => openAddPhone(r.id)}
+                          >
+                            <Plus size={12} />
+                            生成扫码二维码
+                          </button>
+                          {profile.data?.is_admin && (
+                            <button
+                              type="button"
+                              className={s.deckUtilBtn}
+                              onClick={() => setListView("groups")}
+                            >
+                              <FolderKanban size={12} />
+                              配置机场分组
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
         </section>
 
         <AddPhoneDialog
