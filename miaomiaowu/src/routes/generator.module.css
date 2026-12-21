@@ -1,0 +1,470 @@
+.page {
+  width: 100%;
+  max-width: var(--sr-rail, 1480px);
+  margin: 0 auto;
+  padding: 84px var(--sr-gutter, 24px) 56px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* === Top Frosted Assembly Command Deck === */
+.deck {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 18px;
+  padding: 12px 16px 12px 18px;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--card) 92%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--border);
+  box-shadow: var(--sr-shadow-sm);
+}
+
+.deckLeft {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+
+.beacon {
+  position: relative;
+  width: 9px;
+  height: 9px;
+  border-radius: 9999px;
+  background: #3b82f6;
+  flex-shrink: 0;
+}
+
+.beacon[data-ready="true"] {
+  background: #10b981;
+}
+
+.beacon::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: 9999px;
+  background: currentColor;
+  background: #3b82f6;
+  opacity: 0.28;
+  animation: genBeacon 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.beacon[data-ready="true"]::after {
+  background: #10b981;
+}
+
+@keyframes genBeacon {
+  0% { transform: scale(0.7); opacity: 0.45; }
+  70% { transform: scale(1.75); opacity: 0; }
+  100% { transform: scale(1.75); opacity: 0; }
+}
+
+.deckTitleWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.deckTitleWrap h1 {
+  margin: 0;
+  font-size: 16.5px;
+  font-weight: 680;
+  letter-spacing: -0.02em;
+  color: var(--foreground);
+  line-height: 1.2;
+}
+
+.deckSub {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+
+.deckSub b {
+  font-family: var(--font-mono);
+  font-weight: 650;
+  color: var(--foreground);
+}
+
+/* === 3-Step Visual Pipeline Stepper === */
+.pipeline {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--muted) 75%, transparent);
+  border: 1px solid var(--border);
+}
+
+.pipeStep {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 540;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.14s ease;
+}
+
+.pipeStep:hover {
+  color: var(--foreground);
+}
+
+.pipeStep[data-active="true"] {
+  background: var(--card);
+  border-color: var(--border);
+  color: var(--foreground);
+  font-weight: 630;
+  box-shadow: var(--sr-shadow-sm);
+}
+
+.stepNum {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 9999px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  background: var(--muted);
+  color: var(--muted-foreground);
+}
+
+.pipeStep[data-done="true"] .stepNum {
+  background: color-mix(in srgb, #10b981 18%, var(--card));
+  color: #10b981;
+}
+
+.pipeStep[data-active="true"] .stepNum {
+  background: color-mix(in srgb, var(--primary) 16%, var(--card));
+  color: var(--primary);
+}
+
+.pipeArrow {
+  color: var(--muted-foreground);
+  opacity: 0.45;
+  font-size: 11px;
+  user-select: none;
+}
+
+.deckActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+/* === Split Assembly Workbench === */
+.workbench {
+  display: grid;
+  grid-template-columns: minmax(0, 1.28fr) minmax(380px, 0.92fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.panel {
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  box-shadow: var(--sr-shadow-sm);
+  overflow: hidden;
+  min-width: 0;
+}
+
+.stickyDock {
+  position: sticky;
+  top: 76px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.panelHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+  padding: 13px 18px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
+}
+
+.panelTitle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 660;
+  color: var(--foreground);
+}
+
+.panelTitle svg {
+  color: var(--primary);
+}
+
+.countPill {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 650;
+  padding: 1px 8px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--primary) 12%, var(--card));
+  color: var(--primary);
+}
+
+.panelBody {
+  padding: 14px 18px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* === Filter Ribbon inside Left Arsenal === */
+.filterRibbon {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 11px 13px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--muted) 32%, var(--card));
+  border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+}
+
+.filterRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.filterLabel {
+  font-size: 11px;
+  font-weight: 620;
+  color: var(--muted-foreground);
+  min-width: 34px;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 25px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  background: var(--card);
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  font-weight: 540;
+  cursor: pointer;
+  max-width: 210px;
+  transition: all 0.13s ease;
+}
+
+.chip:hover {
+  color: var(--foreground);
+  border-color: color-mix(in srgb, var(--primary) 42%, var(--border));
+}
+
+.chip[data-active="true"] {
+  background: color-mix(in srgb, var(--primary) 14%, var(--card));
+  border-color: color-mix(in srgb, var(--primary) 55%, var(--border));
+  color: var(--primary);
+  font-weight: 640;
+}
+
+.chip span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chipNum {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  opacity: 0.78;
+  flex-shrink: 0;
+}
+
+/* === Right Dock Segmented Switch === */
+.dockTabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--muted) 75%, transparent);
+  border: 1px solid var(--border);
+}
+
+.dockTabs button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 30px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.dockTabs button[aria-selected="true"] {
+  background: var(--card);
+  border-color: var(--border);
+  color: var(--foreground);
+  font-weight: 640;
+  box-shadow: var(--sr-shadow-sm);
+}
+
+.readyDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: #10b981;
+}
+
+.modeSwitch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.modeCard {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--muted) 25%, var(--card));
+  text-align: left;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.modeCard strong {
+  font-size: 12.5px;
+  font-weight: 640;
+  color: var(--foreground);
+}
+
+.modeCard span {
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+
+.modeCard[data-active="true"] {
+  border-color: color-mix(in srgb, var(--primary) 55%, var(--border));
+  background: color-mix(in srgb, var(--primary) 9%, var(--card));
+}
+
+.modeCard[data-active="true"] strong {
+  color: var(--primary);
+}
+
+/* === Collapsible Advanced Drawers in Right Dock === */
+.advDrawer {
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
+  background: color-mix(in srgb, var(--muted) 20%, var(--card));
+  overflow: hidden;
+}
+
+.advDrawer summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 13px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--foreground);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+.advDrawer summary::-webkit-details-marker {
+  display: none;
+}
+
+.advDrawerBody {
+  padding: 0 13px 13px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+  padding-top: 12px;
+}
+
+.previewEmpty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 48px 20px;
+  text-align: center;
+  border-radius: 12px;
+  border: 1px dashed color-mix(in srgb, var(--border) 90%, transparent);
+  background: color-mix(in srgb, var(--muted) 20%, transparent);
+  color: var(--muted-foreground);
+}
+
+.previewEmpty strong {
+  font-size: 13.5px;
+  color: var(--foreground);
+}
+
+.previewEmpty p {
+  font-size: 12px;
+  max-width: 300px;
+  line-height: 1.5;
+}
+
+@media (max-width: 1140px) {
+  .workbench {
+    grid-template-columns: 1fr;
+  }
+  .stickyDock {
+    position: static;
+  }
+}
+
+@media (max-width: 720px) {
+  .page {
+    padding: 72px 12px 40px;
+    gap: 12px;
+  }
+  .pipeline {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .panelBody {
+    padding: 12px;
+  }
+}

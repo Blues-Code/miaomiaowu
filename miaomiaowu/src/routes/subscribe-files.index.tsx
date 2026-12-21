@@ -791,8 +791,7 @@ function SubscribeFilesPage() {
       const response = await api.get('/api/admin/nodes')
       return response.data as { nodes: Array<{ id: number; node_name: string; tag: string; tags: string[] }> }
     },
-    // 聚合订阅对话框需要节点标签,打开时也要拉取节点列表
-    enabled: Boolean(auth.accessToken && (isExternalSubsExpanded || hasTemplateBindings || aggregateDialogOpen)),
+    enabled: Boolean(auth.accessToken),
   })
 
   const { data: customRulesData } = useQuery({
@@ -7290,6 +7289,18 @@ const handleUpload = () => {
           </DialogHeader>
           <div className='space-y-4'>
             <div className='space-y-2'>
+              <Label htmlFor='edit-sub-name'>订阅名称 *</Label>
+              <Input
+                id='edit-sub-name'
+                value={editExternalSubForm.name}
+                onChange={(e) => setEditExternalSubForm(prev => ({ ...prev, name: e.target.value }))}
+                placeholder='例如：DMIT、WgetCloud、JMS'
+              />
+              <p className='text-xs text-muted-foreground'>
+                修改名称后，点一次「同步」即可让节点标签与分组名称同步更新。
+              </p>
+            </div>
+            <div className='space-y-2'>
               <Label>订阅地址（留空则保持原脱敏地址不变）</Label>
               <Input
                 value={editExternalSubForm.url}
@@ -7393,9 +7404,10 @@ const handleUpload = () => {
             <Button
               onClick={() => {
                 if (editingExternalSub) {
+                  const nextName = editExternalSubForm.name.trim() || editingExternalSub.name
                   updateExternalSubMutation.mutate({
                     id: editingExternalSub.id,
-                    name: editingExternalSub.name,
+                    name: nextName,
                     url: editExternalSubForm.url,
                     user_agent: editingExternalSub.user_agent,
                     traffic_mode: editExternalSubForm.traffic_mode,

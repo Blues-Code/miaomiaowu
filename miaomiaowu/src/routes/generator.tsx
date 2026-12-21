@@ -1,7 +1,8 @@
 import { useState, useMemo, useEffect } from 'react'
 import { createFileRoute, redirect } from '@tanstack/react-router'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { Loader2, Save, Layers, Activity, MapPin, Plus, Eye, Pencil, Trash2, Settings, FileText, Upload, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight } from 'lucide-react'
+import { Loader2, Save, Layers, Activity, MapPin, Plus, Eye, Pencil, Trash2, Settings, FileText, Upload, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Sparkles, SlidersHorizontal, Code2, Check, Server } from 'lucide-react'
+import s from './generator.module.css'
 import { useAuthStore } from '@/stores/auth-store'
 import { api } from '@/lib/api'
 import { getPageNumbers } from '@/lib/utils'
@@ -2256,167 +2257,298 @@ function SubscriptionGeneratorPage() {
     }
   }
 
+  const [dockTab, setDockTab] = useState<'assemble' | 'preview'>('assemble')
+  useEffect(() => {
+    if (clashConfig) {
+      setDockTab('preview')
+    }
+  }, [clashConfig])
+
+  const canRunPrimaryAction =
+    ruleMode === 'custom'
+      ? selectedNodeIds.size > 0
+      : isV3Mode
+        ? Boolean(selectedV3Template)
+        : selectedNodeIds.size > 0 && Boolean(selectedTemplateUrl)
+
+  const handlePrimaryAction = () => {
+    if (ruleMode === 'custom') {
+      if (selectedNodeIds.size === 0) {
+        toast.error('请先在左侧选择至少 1 个节点')
+        return
+      }
+      handleGenerate()
+      return
+    }
+    if (isV3Mode) {
+      if (!selectedV3Template) {
+        toast.error('请先选择一个 V3 模板')
+        setDockTab('assemble')
+        return
+      }
+      handleLoadTemplate()
+      return
+    }
+    if (selectedNodeIds.size === 0) {
+      toast.error('请先在左侧选择至少 1 个节点')
+      return
+    }
+    if (!selectedTemplateUrl) {
+      toast.error('请先选择一个规则模板')
+      setDockTab('assemble')
+      return
+    }
+    handleLoadTemplate()
+  }
+
   return (
     <div className='flex min-h-screen flex-col bg-background'>
-
-      <main className='mx-auto w-full max-w-7xl px-4 py-8 sm:px-6 pt-24'>
-        <div className='mx-auto space-y-6'>
-          <div className='space-y-2'>
-            <h1 className='text-3xl font-bold tracking-tight'>订阅链接生成器</h1>
-            <p className='text-muted-foreground'>
-              从节点管理中选择节点，快速生成 Clash 订阅配置
-            </p>
+      <main className={s.page}>
+        {/* 顶部磨砂组装指挥台 */}
+        <header className={s.deck}>
+          <div className={s.deckLeft}>
+            <span className={s.beacon} data-ready={Boolean(clashConfig)} aria-hidden='true' />
+            <div className={s.deckTitleWrap}>
+              <h1>订阅组装工作台</h1>
+              <div className={s.deckSub}>
+                <span>已选 <b>{selectedNodeIds.size}</b> / {sortedEnabledNodes.length} 节点</span>
+                <span>·</span>
+                <span>{ruleMode === 'custom' ? '自定义规则' : isV3Mode ? 'V3 动态模板' : 'ACL4SSR 模板'}</span>
+                <span>·</span>
+                <span>{clashConfig ? '配置已就绪' : '待生成配置'}</span>
+              </div>
+            </div>
           </div>
 
-          <Card>
-            <CardHeader>
-              <CardTitle>选择节点</CardTitle>
-              <CardDescription>
-                从已保存的节点中选择需要添加到订阅的节点（已选择 {selectedNodeIds.size} 个）
-              </CardDescription>
-            </CardHeader>
-            <CardContent className='space-y-4'>
+          {/* 3 步组装流水线 */}
+          <div className={s.pipeline} role='navigation' aria-label='订阅组装流程'>
+            <button
+              type='button'
+              className={s.pipeStep}
+              data-done={selectedNodeIds.size > 0}
+              data-active={selectedNodeIds.size === 0}
+              onClick={() => document.getElementById('gen-arsenal')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+            >
+              <span className={s.stepNum}>{selectedNodeIds.size > 0 ? <Check className='h-3 w-3' /> : '1'}</span>
+              <span>选节点</span>
+            </button>
+            <span className={s.pipeArrow}>→</span>
+            <button
+              type='button'
+              className={s.pipeStep}
+              data-done={Boolean(clashConfig)}
+              data-active={selectedNodeIds.size > 0 && dockTab === 'assemble'}
+              onClick={() => setDockTab('assemble')}
+            >
+              <span className={s.stepNum}>{clashConfig ? <Check className='h-3 w-3' /> : '2'}</span>
+              <span>编排规则</span>
+            </button>
+            <span className={s.pipeArrow}>→</span>
+            <button
+              type='button'
+              className={s.pipeStep}
+              data-done={Boolean(clashConfig)}
+              data-active={dockTab === 'preview'}
+              onClick={() => setDockTab('preview')}
+            >
+              <span className={s.stepNum}>3</span>
+              <span>预览发布</span>
+            </button>
+          </div>
+
+          <div className={s.deckActions}>
+            <Button
+              size='sm'
+              className='h-8 text-xs gap-1.5'
+              onClick={handlePrimaryAction}
+              disabled={loading || !canRunPrimaryAction}
+            >
+              {loading ? <Loader2 className='h-3.5 w-3.5 animate-spin' /> : <Sparkles className='h-3.5 w-3.5' />}
+              <span>{loading ? '组装中...' : ruleMode === 'custom' ? '生成配置' : '加载模板'}</span>
+            </Button>
+            {clashConfig && (
+              <Button
+                size='sm'
+                variant='default'
+                className='h-8 text-xs gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white'
+                onClick={handleOpenSaveDialog}
+              >
+                <Save className='h-3.5 w-3.5' />
+                <span>保存订阅</span>
+              </Button>
+            )}
+            <Button
+              size='sm'
+              variant='outline'
+              className='h-8 text-xs'
+              onClick={handleClear}
+            >
+              清空
+            </Button>
+          </div>
+        </header>
+
+        {/* 左右分屏组装工作台 */}
+        <div className={s.workbench}>
+          {/* 左栏：节点弹药库 */}
+          <section id='gen-arsenal' className={s.panel}>
+            <div className={s.panelHead}>
+              <div className={s.panelTitle}>
+                <Server className='h-4 w-4' />
+                <span>节点弹药库</span>
+                <span className={s.countPill}>
+                  已选 {selectedNodeIds.size} / {sortedEnabledNodes.length}
+                </span>
+              </div>
+              {sortedEnabledNodes.length > 0 && (
+                <div className='flex items-center gap-1.5'>
+                  <Button
+                    type='button'
+                    variant='outline'
+                    size='sm'
+                    className='h-7 px-2.5 text-xs'
+                    onClick={() => {
+                      const allNodeIds = new Set(sortedEnabledNodes.map(n => n.id))
+                      setSelectedProtocols(new Set())
+                      setSelectedTags(new Set())
+                      setSelectedNodeIds(allNodeIds)
+                    }}
+                  >
+                    全选 ({sortedEnabledNodes.length})
+                  </Button>
+                  {selectedNodeIds.size > 0 && (
+                    <Button
+                      type='button'
+                      variant='ghost'
+                      size='sm'
+                      className='h-7 px-2 text-xs text-muted-foreground'
+                      onClick={() => {
+                        setSelectedProtocols(new Set())
+                        setSelectedTags(new Set())
+                        setSelectedNodeIds(new Set())
+                      }}
+                    >
+                      取消全选
+                    </Button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className={s.panelBody}>
               {sortedEnabledNodes.length === 0 ? (
-                <div className='text-center py-8 text-muted-foreground'>
+                <div className='text-center py-12 text-muted-foreground text-sm'>
                   暂无可用节点，请先在节点管理中添加节点
                 </div>
               ) : (
                 <>
-                  {/* 协议快速选择按钮（多选模式，与标签互斥） */}
-                  <div className='flex flex-wrap gap-2 mb-4'>
-                    <Button
-                      variant={selectedProtocols.size === 0 && selectedTags.size === 0 ? 'default' : 'outline'}
-                      size='sm'
-                      onClick={() => {
-                        // 计算所有节点
-                        const allNodeIds = new Set(sortedEnabledNodes.map(n => n.id))
-                        const currentIds = Array.from(selectedNodeIds).sort()
-                        const targetIds = Array.from(allNodeIds).sort()
-
-                        // 如果当前已全选且没有选中协议/标签，则取消全部；否则全选
-                        if (selectedProtocols.size === 0 && selectedTags.size === 0 &&
-                            currentIds.length === targetIds.length &&
-                            currentIds.every((id, i) => id === targetIds[i])) {
-                          setSelectedNodeIds(new Set())
-                        } else {
-                          setSelectedProtocols(new Set())  // 清空协议选择
-                          setSelectedTags(new Set())       // 清空标签选择
-                          setSelectedNodeIds(allNodeIds)
-                        }
-                      }}
-                    >
-                      全部 ({sortedEnabledNodes.length})
-                    </Button>
-                    {protocols.map((protocol) => {
-                      const count = sortedEnabledNodes.filter(n => n.protocol.toLowerCase() === protocol).length
-                      const isProtocolSelected = selectedProtocols.has(protocol)
-                      return (
-                        <Button
-                          key={protocol}
-                          variant={isProtocolSelected ? 'default' : 'outline'}
-                          size='sm'
-                          onClick={() => {
-                            // 获取该协议的所有节点（协议和标签互斥，不考虑标签）
-                            const protocolNodeIds = sortedEnabledNodes
-                              .filter(n => n.protocol.toLowerCase() === protocol)
-                              .map(n => n.id)
-
-                            // 清空标签选择（协议和标签互斥）
-                            setSelectedTags(new Set())
-
-                            if (isProtocolSelected) {
-                              // 已选中 → 移除该协议的节点
-                              setSelectedProtocols(prev => {
-                                const next = new Set(prev)
-                                next.delete(protocol)
-                                return next
-                              })
-                              setSelectedNodeIds(prev => {
-                                const next = new Set(prev)
-                                protocolNodeIds.forEach(id => next.delete(id))
-                                return next
-                              })
-                            } else {
-                              // 未选中 → 添加该协议的节点
-                              setSelectedProtocols(prev => new Set([...prev, protocol]))
-                              setSelectedNodeIds(prev => new Set([...prev, ...protocolNodeIds]))
-                            }
-                          }}
-                        >
-                          {protocol.toUpperCase()} ({count})
-                        </Button>
-                      )
-                    })}
-                  </div>
-
-                  {/* 标签快速选择按钮（多选模式，与协议互斥） */}
-                  {tags.length > 0 && (
-                    <div className='flex flex-wrap gap-2 mb-4'>
-                      <Button
-                        variant={selectedTags.size === 0 && selectedProtocols.size === 0 ? 'default' : 'outline'}
-                        size='sm'
+                  {/* 紧凑筛选带：协议 + 来源标签 */}
+                  <div className={s.filterRibbon}>
+                    <div className={s.filterRow}>
+                      <span className={s.filterLabel}>协议</span>
+                      <button
+                        type='button'
+                        className={s.chip}
+                        data-active={selectedProtocols.size === 0 && selectedTags.size === 0}
                         onClick={() => {
-                          // 计算所有节点
                           const allNodeIds = new Set(sortedEnabledNodes.map(n => n.id))
                           const currentIds = Array.from(selectedNodeIds).sort()
                           const targetIds = Array.from(allNodeIds).sort()
-
-                          // 如果当前已全选且没有选中协议/标签，则取消全部；否则全选
                           if (selectedProtocols.size === 0 && selectedTags.size === 0 &&
                               currentIds.length === targetIds.length &&
                               currentIds.every((id, i) => id === targetIds[i])) {
                             setSelectedNodeIds(new Set())
                           } else {
-                            setSelectedProtocols(new Set())  // 清空协议选择
-                            setSelectedTags(new Set())       // 清空标签选择
+                            setSelectedProtocols(new Set())
+                            setSelectedTags(new Set())
                             setSelectedNodeIds(allNodeIds)
                           }
                         }}
                       >
-                        全部标签 ({sortedEnabledNodes.length})
-                      </Button>
-                      {tags.map((tag) => {
-                        const count = sortedEnabledNodes.filter(n => (n.tags?.length ? n.tags : [n.tag]).includes(tag)).length
-                        const isTagSelected = selectedTags.has(tag)
+                        <span>全部</span>
+                        <span className={s.chipNum}>{sortedEnabledNodes.length}</span>
+                      </button>
+                      {protocols.map((protocol) => {
+                        const count = sortedEnabledNodes.filter(n => n.protocol.toLowerCase() === protocol).length
+                        const isProtocolSelected = selectedProtocols.has(protocol)
                         return (
-                          <Button
-                            key={tag}
-                            variant={isTagSelected ? 'default' : 'outline'}
-                            size='sm'
+                          <button
+                            key={protocol}
+                            type='button'
+                            className={s.chip}
+                            data-active={isProtocolSelected}
                             onClick={() => {
-                              // 获取该标签的所有节点（协议和标签互斥，不考虑协议）
-                              const tagNodeIds = sortedEnabledNodes
-                                .filter(n => (n.tags?.length ? n.tags : [n.tag]).includes(tag))
+                              const protocolNodeIds = sortedEnabledNodes
+                                .filter(n => n.protocol.toLowerCase() === protocol)
                                 .map(n => n.id)
-
-                              // 清空协议选择（协议和标签互斥）
-                              setSelectedProtocols(new Set())
-
-                              if (isTagSelected) {
-                                // 已选中 → 移除该标签的节点
-                                setSelectedTags(prev => {
+                              setSelectedTags(new Set())
+                              if (isProtocolSelected) {
+                                setSelectedProtocols(prev => {
                                   const next = new Set(prev)
-                                  next.delete(tag)
+                                  next.delete(protocol)
                                   return next
                                 })
                                 setSelectedNodeIds(prev => {
                                   const next = new Set(prev)
-                                  tagNodeIds.forEach(id => next.delete(id))
+                                  protocolNodeIds.forEach(id => next.delete(id))
                                   return next
                                 })
                               } else {
-                                // 未选中 → 添加该标签的节点
-                                setSelectedTags(prev => new Set([...prev, tag]))
-                                setSelectedNodeIds(prev => new Set([...prev, ...tagNodeIds]))
+                                setSelectedProtocols(prev => new Set([...prev, protocol]))
+                                setSelectedNodeIds(prev => new Set([...prev, ...protocolNodeIds]))
                               }
                             }}
                           >
-                            {tag} ({count})
-                          </Button>
+                            <span>{protocol.toUpperCase()}</span>
+                            <span className={s.chipNum}>{count}</span>
+                          </button>
                         )
                       })}
                     </div>
-                  )}
+
+                    {tags.length > 0 && (
+                      <div className={s.filterRow}>
+                        <span className={s.filterLabel}>来源</span>
+                        {tags.map((tag) => {
+                          const count = sortedEnabledNodes.filter(n => (n.tags?.length ? n.tags : [n.tag]).includes(tag)).length
+                          const isTagSelected = selectedTags.has(tag)
+                          return (
+                            <button
+                              key={tag}
+                              type='button'
+                              className={s.chip}
+                              data-active={isTagSelected}
+                              title={tag}
+                              onClick={() => {
+                                const tagNodeIds = sortedEnabledNodes
+                                  .filter(n => (n.tags?.length ? n.tags : [n.tag]).includes(tag))
+                                  .map(n => n.id)
+                                setSelectedProtocols(new Set())
+                                if (isTagSelected) {
+                                  setSelectedTags(prev => {
+                                    const next = new Set(prev)
+                                    next.delete(tag)
+                                    return next
+                                  })
+                                  setSelectedNodeIds(prev => {
+                                    const next = new Set(prev)
+                                    tagNodeIds.forEach(id => next.delete(id))
+                                    return next
+                                  })
+                                } else {
+                                  setSelectedTags(prev => new Set([...prev, tag]))
+                                  setSelectedNodeIds(prev => new Set([...prev, ...tagNodeIds]))
+                                }
+                              }}
+                            >
+                              <span>{tag}</span>
+                              <span className={s.chipNum}>{count}</span>
+                            </button>
+                          )
+                        })}
+                      </div>
+                    )}
+                  </div>
 
                   <div className='flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between text-sm text-muted-foreground'>
                     <span>
@@ -2710,27 +2842,59 @@ function SubscriptionGeneratorPage() {
                   )}
                 </>
               )}
+            </div>
+          </section>
 
-              {/* 规则模式选择 */}
-              <div className='space-y-4'>
-                <Label>规则模式</Label>
-                <div className='flex gap-2'>
-                  <Button
-                    variant={ruleMode === 'custom' ? 'default' : 'outline'}
-                    onClick={() => setRuleMode('custom')}
-                    className='flex-1'
+          {/* 右栏：吸顶实时编排与 YAML 预览台 */}
+          <aside className={s.stickyDock}>
+            <section className={s.panel}>
+              <div className={s.panelHead}>
+                <div className={s.dockTabs} role='tablist' style={{ width: '100%' }}>
+                  <button
+                    type='button'
+                    role='tab'
+                    aria-selected={dockTab === 'assemble'}
+                    onClick={() => setDockTab('assemble')}
                   >
-                    自定义规则
-                  </Button>
-                  <Button
-                    variant={ruleMode === 'template' ? 'default' : 'outline'}
-                    onClick={() => setRuleMode('template')}
-                    className='flex-1'
+                    <SlidersHorizontal className='h-3.5 w-3.5' />
+                    <span>规则与编排</span>
+                  </button>
+                  <button
+                    type='button'
+                    role='tab'
+                    aria-selected={dockTab === 'preview'}
+                    onClick={() => setDockTab('preview')}
                   >
-                    使用模板
-                  </Button>
+                    <Code2 className='h-3.5 w-3.5' />
+                    <span>YAML 预览</span>
+                    {clashConfig && <span className={s.readyDot} />}
+                  </button>
                 </div>
               </div>
+
+              {dockTab === 'assemble' ? (
+                <div className={s.panelBody}>
+                  {/* 规则模式卡片切换 */}
+                  <div className={s.modeSwitch}>
+                    <button
+                      type='button'
+                      className={s.modeCard}
+                      data-active={ruleMode === 'custom'}
+                      onClick={() => setRuleMode('custom')}
+                    >
+                      <strong>自定义规则</strong>
+                      <span>按分类自由勾选分流策略</span>
+                    </button>
+                    <button
+                      type='button'
+                      className={s.modeCard}
+                      data-active={ruleMode === 'template'}
+                      onClick={() => setRuleMode('template')}
+                    >
+                      <strong>使用模板</strong>
+                      <span>{isV3Mode ? 'V3 动态模板与标签筛选' : 'ACL4SSR 预设或自定义模板'}</span>
+                    </button>
+                  </div>
 
               {/* 自定义规则模式 */}
               {ruleMode === 'custom' && (
@@ -2901,158 +3065,136 @@ function SubscriptionGeneratorPage() {
                 </div>
               )}
 
-              {ruleMode === 'custom' && (
-                <div className='flex gap-2'>
-                  <div
-                    className='flex-1'
-                    onClick={() => {
-                      if (selectedNodeIds.size === 0) {
-                        toast.error('请先选择节点')
-                      }
-                    }}
-                  >
-                    <Button onClick={handleGenerate} disabled={loading || selectedNodeIds.size === 0} className='w-full'>
-                      {loading && <Loader2 className='mr-2 h-4 w-4 animate-spin' />}
-                      {loading ? '生成中...' : '生成订阅文件'}
-                    </Button>
-                  </div>
-                  <Button variant='outline' onClick={handleClear}>
-                    清空
-                  </Button>
+                  {ruleMode === 'custom' && (
+                    <div className='flex gap-2'>
+                      <Button onClick={handleGenerate} disabled={loading || selectedNodeIds.size === 0} className='flex-1'>
+                        {loading ? <Loader2 className='mr-2 h-4 w-4 animate-spin' /> : <Sparkles className='mr-2 h-4 w-4' />}
+                        {loading ? '生成中...' : '生成订阅配置'}
+                      </Button>
+                      <Button variant='outline' onClick={handleClear}>
+                        清空
+                      </Button>
+                    </div>
+                  )}
+
+                  {/* 折叠高级区：自定义覆写规则 */}
+                  <details className={s.advDrawer}>
+                    <summary>
+                      <span>自定义分流规则 ({customRules.length})</span>
+                      <span className='text-[11px] font-normal text-muted-foreground'>展开 / 收起</span>
+                    </summary>
+                    <div className={s.advDrawerBody}>
+                      <CustomRulesEditor rules={customRules} onChange={setCustomRules} />
+                    </div>
+                  </details>
+
+                  {/* 折叠高级区：流量与探针统计配置 */}
+                  <details className={s.advDrawer}>
+                    <summary>
+                      <span className='inline-flex items-center gap-1.5'>
+                        <Activity className='h-3.5 w-3.5 text-primary' />
+                        <span>流量上限与探针绑定（可选）</span>
+                      </span>
+                      <span className='text-[11px] font-normal text-muted-foreground'>
+                        {trafficLimit ? `${trafficLimit} GB` : '跟随探针'}
+                      </span>
+                    </summary>
+                    <div className={`${s.advDrawerBody} space-y-3`}>
+                      <div className='space-y-1.5'>
+                        <Label className='text-xs'>总流量上限 (GB)</Label>
+                        <Input
+                          type='number'
+                          min='0'
+                          step='0.01'
+                          className='h-8 text-xs'
+                          placeholder='留空则跟随探针总流量'
+                          value={trafficLimit}
+                          onChange={(e) => setTrafficLimit(e.target.value)}
+                        />
+                      </div>
+                      {probeServers.length > 0 && (
+                        <div className='space-y-1.5'>
+                          <Label className='text-xs'>统计服务器</Label>
+                          <div className='flex flex-wrap gap-1.5'>
+                            {probeServers.map((server) => {
+                              const isSelected = statsServerIds.includes(server.server_id)
+                              return (
+                                <Button
+                                  key={server.server_id}
+                                  variant={isSelected ? 'default' : 'outline'}
+                                  size='sm'
+                                  className='h-7 text-xs'
+                                  onClick={() => {
+                                    setStatsServerIds(prev =>
+                                      isSelected
+                                        ? prev.filter(id => id !== server.server_id)
+                                        : [...prev, server.server_id]
+                                    )
+                                  }}
+                                >
+                                  {server.name}
+                                </Button>
+                              )
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </details>
+                </div>
+              ) : (
+                <div className={s.panelBody}>
+                  {clashConfig ? (
+                    <>
+                      <div className='flex flex-wrap items-center justify-between gap-2'>
+                        <span className='text-xs text-muted-foreground'>
+                          支持在线微调、地域分组与手动分组
+                        </span>
+                        <ButtonGroup mode='responsive' hideIconOnMobile>
+                          {(!isV3Mode || ruleMode === 'custom') && (
+                            <>
+                              <Button variant='outline' size='sm' className='h-8 text-xs' onClick={handleAutoGroupByRegion}>
+                                <MapPin className='h-3.5 w-3.5' />
+                                地域分组
+                              </Button>
+                              <Button variant='outline' size='sm' className='h-8 text-xs' onClick={handleOpenGroupDialog}>
+                                <Layers className='h-3.5 w-3.5' />
+                                手动分组
+                              </Button>
+                            </>
+                          )}
+                          <Button size='sm' className='h-8 text-xs' onClick={handleOpenSaveDialog}>
+                            <Save className='h-3.5 w-3.5' />
+                            保存订阅
+                          </Button>
+                        </ButtonGroup>
+                      </div>
+                      <ClashConfigViewer
+                        value={clashConfig}
+                        onChange={setClashConfig}
+                        height={480}
+                      />
+                    </>
+                  ) : (
+                    <div className={s.previewEmpty}>
+                      <Code2 className='h-7 w-7 opacity-45' />
+                      <strong>尚未生成 Clash YAML 配置</strong>
+                      <p>在左侧勾选节点后，点击右上角「{ruleMode === 'custom' ? '生成配置' : '加载模板'}」即可在此实时预览与编辑。</p>
+                      <Button
+                        size='sm'
+                        className='mt-1 h-8 text-xs gap-1.5'
+                        onClick={handlePrimaryAction}
+                        disabled={loading || !canRunPrimaryAction}
+                      >
+                        <Sparkles className='h-3.5 w-3.5' />
+                        <span>立即{ruleMode === 'custom' ? '生成配置' : '加载模板'}</span>
+                      </Button>
+                    </div>
+                  )}
                 </div>
               )}
-            </CardContent>
-          </Card>
-
-          <CustomRulesEditor rules={customRules} onChange={setCustomRules} />
-
-          {clashConfig && (
-            <Card>
-              <CardHeader>
-                <CardTitle className='flex items-center gap-2'>
-                  <Activity className='h-5 w-5' />
-                  流量配置
-                </CardTitle>
-                <CardDescription>
-                  设置订阅的总流量上限和统计服务器（可选，保存订阅时生效）
-                </CardDescription>
-              </CardHeader>
-              <CardContent className='space-y-4'>
-                <p className='text-xs text-destructive'>
-                  请注意，SmartRealm不能管理节点的已用流量，已用流量来自探针的已用流量
-                </p>
-                <div className='space-y-2'>
-                  <Label>总流量上限 (GB)</Label>
-                  <Input
-                    type='number'
-                    min='0'
-                    step='0.01'
-                    placeholder='留空则跟随探针总流量'
-                    value={trafficLimit}
-                    onChange={(e) => setTrafficLimit(e.target.value)}
-                  />
-                  <p className='text-xs text-muted-foreground'>
-                    手动指定总流量上限，留空表示使用探针返回的总流量
-                  </p>
-                </div>
-                {probeServers.length > 0 && (
-                  <div className='space-y-2'>
-                    <Label>统计服务器</Label>
-                    <div className='flex flex-wrap gap-2'>
-                      {probeServers.map((server) => {
-                        const isSelected = statsServerIds.includes(server.server_id)
-                        return (
-                          <Button
-                            key={server.server_id}
-                            variant={isSelected ? 'default' : 'outline'}
-                            size='sm'
-                            onClick={() => {
-                              setStatsServerIds(prev =>
-                                isSelected
-                                  ? prev.filter(id => id !== server.server_id)
-                                  : [...prev, server.server_id]
-                              )
-                            }}
-                          >
-                            {server.name}
-                          </Button>
-                        )
-                      })}
-                    </div>
-                    <p className='text-xs text-muted-foreground'>
-                      选择用于统计已用流量的探针服务器，不选则使用所有服务器
-                    </p>
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-          )}
-
-          {clashConfig && (
-            <Card>
-              <CardHeader>
-                <div className='flex flex-col gap-2 md:flex-row md:items-center md:justify-between'>
-                  <div>
-                    <CardTitle>生成的 Clash 配置</CardTitle>
-                    <CardDescription>
-                      大配置默认虚拟滚动预览，需要时可再编辑
-                    </CardDescription>
-                  </div>
-                  <ButtonGroup mode='responsive' hideIconOnMobile>
-                    {(!isV3Mode || ruleMode === 'custom') && (
-                      <>
-                        <Button variant='outline' size='sm' onClick={handleAutoGroupByRegion}>
-                          <MapPin className='h-4 w-4' />
-                          地域分组
-                        </Button>
-                        <Button variant='outline' size='sm' onClick={handleOpenGroupDialog}>
-                          <Layers className='h-4 w-4' />
-                          手动分组
-                        </Button>
-                      </>
-                    )}
-                    <Button size='sm' onClick={handleOpenSaveDialog}>
-                      <Save className='h-4 w-4' />
-                      保存订阅
-                    </Button>
-                  </ButtonGroup>
-                </div>
-              </CardHeader>
-              <CardContent>
-                <ClashConfigViewer
-                  value={clashConfig}
-                  onChange={setClashConfig}
-                  height={400}
-                />
-                <div className='mt-4 flex justify-end gap-2'>
-                  {(!isV3Mode || ruleMode === 'custom') && (
-                    <>
-                      <Button variant='outline' onClick={handleAutoGroupByRegion}>
-                        <MapPin className='mr-2 h-4 w-4' />
-                        地域分组
-                      </Button>
-                      <Button variant='outline' onClick={handleOpenGroupDialog}>
-                        <Layers className='mr-2 h-4 w-4' />
-                        手动分组
-                      </Button>
-                    </>
-                  )}
-                  <Button onClick={handleOpenSaveDialog}>
-                    <Save className='mr-2 h-4 w-4' />
-                    保存订阅
-                  </Button>
-                </div>
-                <div className='mt-4 rounded-lg border bg-muted/50 p-4'>
-                  <h3 className='mb-2 font-semibold'>使用说明</h3>
-                  <ul className='space-y-1 text-sm text-muted-foreground'>
-                    <li>• 点击"保存为订阅"按钮保存为clash yaml格式配置文件</li>
-                    <li>• 在订阅链接将订阅地址导入 Clash 客户端即可使用</li>
-                    <li>• 支持 Clash、Clash Meta、Mihomo 等客户端</li>
-                  </ul>
-                </div>
-              </CardContent>
-            </Card>
-          )}
+            </section>
+          </aside>
         </div>
       </main>
 
