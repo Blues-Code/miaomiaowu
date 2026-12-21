@@ -25,7 +25,6 @@ import {
   FolderKanban,
   Activity,
   ScanLine,
-  SlidersHorizontal,
 } from "lucide-react";
 import {
   AddPhoneDialog,
@@ -693,8 +692,6 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                 <span>
                   <Smartphone size={11.5} /> {totalMobileCount} 手机
                 </span>
-                <span className={s.subDot}>·</span>
-                <span>点击成员轨道或任意终端卡片展开调度与管理</span>
               </p>
             </div>
             <div className={s.listControls}>
@@ -987,11 +984,13 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                 );
                 const isExpanded = expandedRow === r.id;
                 const isSelected = !single && active?.id === r.id;
-                const isDimmed = Boolean(!single && active && !isSelected);
                 const totalTerms = devices.length + rowMobiles.length;
                 const upRatio =
                   r.up + r.down > 0 ? (r.up / (r.up + r.down)) * 100 : 0;
                 const sharePct = ratio(r.total);
+                const pool = profile.data?.is_admin
+                  ? poolInfoByFid.get(r.id)
+                  : undefined;
                 const toggleLane = () => {
                   const nextOpen = !isExpanded;
                   setExpandedRow(nextOpen ? r.id : null);
@@ -1007,7 +1006,6 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                     className={s.laneCard}
                     data-live={isUp ? "true" : "false"}
                     data-selected={isSelected ? "true" : undefined}
-                    data-dimmed={isDimmed ? "true" : undefined}
                     data-expanded={isExpanded ? "true" : undefined}
                     style={
                       {
@@ -1015,7 +1013,7 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                       } as React.CSSProperties
                     }
                   >
-                    {/* Top Bento Band: Calm Typographic Header + 24h Sparkline */}
+                    {/* Zone 1: Clean Compact Member Header + 2px Micro Ratio Bar */}
                     <div
                       role="button"
                       tabIndex={0}
@@ -1041,9 +1039,21 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                           <div className={s.laneIdBody}>
                             <div className={s.laneNameRow}>
                               <strong className={s.laneName}>{r.name}</strong>
-                              <span className={s.laneShareText}>
-                                {percent(sharePct)}
-                              </span>
+                              {pool && (
+                                <span
+                                  className={s.laneGroupTag}
+                                  title={
+                                    pool.providers.length
+                                      ? `分组：${pool.groupName}（${pool.providers.join("、")}）`
+                                      : "未分配外部机场"
+                                  }
+                                >
+                                  {pool.groupName}
+                                </span>
+                              )}
+                              {isExpanded && (
+                                <span className={s.laneActiveTag}>管控中</span>
+                              )}
                             </div>
                             <div className={s.laneRateRow}>
                               {live && hasRate && client?.rate ? (
@@ -1054,7 +1064,11 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                                 </span>
                               ) : (
                                 <span className={s.rateMuted}>
-                                  {hasLivePhone ? "手机 VPN 在线" : "当前空闲"}
+                                  {hasLivePhone
+                                    ? "手机 VPN 在线"
+                                    : sharePct > 0
+                                      ? `占比 ${percent(sharePct)}`
+                                      : "待产生流量"}
                                 </span>
                               )}
                             </div>
@@ -1079,69 +1093,23 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                         </div>
                       </div>
 
-                      <div className={s.sparkWrap} title="近 24 小时逐时流量波形">
-                        <MemberSparkline
-                          history={client?.history}
-                          nowSec={refNowSec}
-                          color={r.color}
-                          uid={r.id}
-                        />
-                        <div
-                          className={s.laneSplitTrack}
-                          title={`上传 ${fmt(r.up)} GiB · 下载 ${fmt(r.down)} GiB`}
-                        >
-                          <i
-                            className={s.laneSplitUp}
-                            style={{
-                              width: `${Math.min(100, Math.max(r.up > 0 ? 5 : 0, upRatio))}%`,
-                            }}
-                          />
-                          <i className={s.laneSplitDown} />
-                        </div>
+                      <div
+                        className={s.laneSplitTrack}
+                        title={`上传 ${fmt(r.up)} GiB · 下载 ${fmt(r.down)} GiB`}
+                      >
+                        {r.total > 0 && (
+                          <>
+                            <i
+                              className={s.laneSplitUp}
+                              style={{
+                                width: `${Math.min(100, Math.max(r.up > 0 ? 5 : 0, upRatio))}%`,
+                              }}
+                            />
+                            <i className={s.laneSplitDown} />
+                          </>
+                        )}
                       </div>
                     </div>
-
-                    {/* Group & External Airports Strip (Admin visibility, single compact line) */}
-                    {profile.data?.is_admin && poolInfoByFid.has(r.id) && (() => {
-                      const pool = poolInfoByFid.get(r.id)!;
-                      const shown = pool.providers.slice(0, 2);
-                      const extra = pool.providers.length - shown.length;
-                      return (
-                        <div className={s.lanePoolStrip}>
-                          <button
-                            type="button"
-                            className={s.lanePoolGroupBtn}
-                            title="点击前往调整该成员的外部订阅分组"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setListView("groups");
-                            }}
-                          >
-                            <FolderKanban size={11} />
-                            <span>{pool.groupName}</span>
-                          </button>
-                          {shown.length > 0 ? (
-                            <>
-                              {shown.map((p) => (
-                                <span key={p} className={s.lanePoolPill} title={p}>
-                                  {p}
-                                </span>
-                              ))}
-                              {extra > 0 && (
-                                <span
-                                  className={s.lanePoolMore}
-                                  title={pool.providers.slice(2).join("、")}
-                                >
-                                  +{extra}
-                                </span>
-                              )}
-                            </>
-                          ) : (
-                            <span className={s.lanePoolPill}>未分配机场</span>
-                          )}
-                        </div>
-                      );
-                    })()}
 
                     {/* Middle Band: Borderless Hairline Terminal Rows */}
                     <div className={s.laneDock}>
@@ -1312,33 +1280,17 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                         })}
 
                         {totalTerms === 0 && (
-                          <div className={s.dockEmptyLine}>
+                          <button
+                            type="button"
+                            className={s.dockEmptyLine}
+                            onClick={toggleLane}
+                          >
                             <Waypoints size={12} />
-                            <span>
-                              自动择快 · 落地 {client?.landing ?? SR_TARGET_IP}
-                            </span>
-                          </div>
+                            <span>自动择快 · 点击查看链路与接入</span>
+                          </button>
                         )}
                       </div>
                     </div>
-
-                    {/* Minimal Airy Footer Action */}
-                    <button
-                      type="button"
-                      className={s.laneFootBtn}
-                      aria-expanded={isExpanded}
-                      onClick={toggleLane}
-                    >
-                      <SlidersHorizontal size={11.5} />
-                      <span>
-                        {isExpanded
-                          ? "正在下方管控 · 点击收起"
-                          : totalTerms > 0
-                            ? `调度与管控 · ${totalTerms} 台`
-                            : "查看链路与接入"}
-                      </span>
-                      <ChevronDown size={13} className={s.laneChevron} />
-                    </button>
                   </article>
                 );
               })}
@@ -1440,6 +1392,19 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                   </div>
 
                   <div className={s.deckBarActions}>
+                    {client?.history && client.history.length > 0 && (
+                      <div
+                        className="hidden sm:block w-32 shrink-0 opacity-90"
+                        title="近 24 小时逐时流量波形"
+                      >
+                        <MemberSparkline
+                          history={client.history}
+                          nowSec={refNowSec}
+                          color={r.color}
+                          uid={r.id}
+                        />
+                      </div>
+                    )}
                     {client?.receipts && client.receipts.length > 0 && (
                       <button
                         type="button"

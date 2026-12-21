@@ -1558,10 +1558,20 @@
 
 .lanesGrid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
   padding: 14px 18px 18px;
   align-items: stretch;
+}
+@media (max-width: 1080px) {
+  .lanesGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 640px) {
+  .lanesGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .lanesGrid[data-single="true"] {
   grid-template-columns: minmax(0, 1fr);
@@ -1697,6 +1707,34 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.laneGroupTag {
+  display: inline-flex;
+  align-items: center;
+  max-width: 92px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--muted) 72%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  color: var(--muted-foreground);
+  font-size: 10px;
+  font-weight: 560;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.laneActiveTag {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--lane-accent, var(--primary)) 16%, transparent);
+  color: var(--lane-accent, var(--primary));
+  font-size: 10px;
+  font-weight: 660;
+  white-space: nowrap;
 }
 .laneShareText {
   font-family: var(--font-mono);
@@ -1872,10 +1910,21 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 9px 2px;
+  width: 100%;
+  padding: 8px 4px;
+  border: none;
+  background: transparent;
+  border-radius: 6px;
   font-size: 11.5px;
   color: var(--muted-foreground);
   opacity: 0.78;
+  cursor: pointer;
+  text-align: left;
+  transition: background-color 0.13s ease, opacity 0.13s ease;
+}
+.dockEmptyLine:hover {
+  background: color-mix(in srgb, var(--muted) 55%, transparent);
+  opacity: 1;
 }
 
 /* Minimal Airy Footer Toggle Button */
