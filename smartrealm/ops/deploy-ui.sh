@@ -30,12 +30,13 @@ echo "=== 3. Stage without sourcemaps & inject runtime index.html placeholders =
 rm -rf "$STAGE_DIR"
 mkdir -p "$STAGE_DIR"
 rsync -a --exclude='*.map' "$OUT_DIR/" "$STAGE_DIR/"
-python3 - "$STAGE_DIR/index.html" "$SITE_HOST" <<'PY'
-import sys
+python3 - "$STAGE_DIR/index.html" "$SITE_HOST" "$STAGE_DIR/sw.js" <<'PY'
+import hashlib, sys, time
 from pathlib import Path
 
 p = Path(sys.argv[1])
 host = sys.argv[2]
+sw = Path(sys.argv[3])
 s = p.read_text(encoding="utf-8")
 for k, v in {
     "__MMW_GLASS_ENABLED__": "true",
@@ -46,6 +47,9 @@ for k, v in {
 }.items():
     s = s.replace(k, v)
 p.write_text(s, encoding="utf-8")
+if sw.exists():
+    ver = hashlib.sha256((s + str(int(time.time()))).encode()).hexdigest()[:12]
+    sw.write_text(sw.read_text(encoding="utf-8").replace("__MMW_SW_VERSION__", ver), encoding="utf-8")
 PY
 
 echo "=== 4. Atomic deploy to $SSH_HOST:$REMOTE_ROOT ==="
