@@ -4041,7 +4041,6 @@ function DeviceFleetBar({
 
       {open && (
         <div className={s.fleetDrawer}>
-          {live.host && <MobileFollow rows={rows} />}
           <SubscriptionGroups admin={Boolean(live.host)} rows={rows} devices={enrolled}>
             {(dev) => {
                 const pilotMatch = pilots.find((p) => p.device === dev.device);
@@ -4175,206 +4174,19 @@ function DeviceFleetBar({
 
           <div className={s.enrollBox}>
             <div className={s.fleetSectionHead}>
-              <strong>接入 Agent（可选 · 配对码 10 分钟有效）</strong>
-              <span>手机和电脑更新订阅即可记录访问。仅持续监测和远程切换节点需要安装 Agent。</span>
+              <strong>统一设备接入与维护（电脑 Agent / 手机扫码）</strong>
+              <span>订阅链接、手机扫码、电脑 Agent 安装 / 升级 / 卸载命令已全部收口至「订阅与接入」，不再多处分散。</span>
             </div>
-            <div className={s.enrollForm}>
-              <Select value={fid} onValueChange={setFid}>
-                <SelectTrigger
-                  className={s.siteCatSelect}
-                  size="sm"
-                  aria-label="绑定订阅"
-                >
-                  <SelectValue placeholder="选择订阅" />
-                </SelectTrigger>
-                <SelectContent align="start">
-                  {rows.map((r) => (
-                    <SelectItem key={r.id} value={String(r.id)}>
-                      {r.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <input
-                value={label}
-                onChange={(e) => setLabel(e.target.value)}
-                placeholder="设备备注名（选填）"
-                maxLength={32}
-              />
-              <button
-                type="button"
-                className={s.cta}
-                disabled={creating || !rows.length}
-                onClick={handleGeneratePair}
-              >
-                {creating ? "生成中…" : "生成配对码"}
-              </button>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <Link to="/subscription" className={s.cta}>
+                <Laptop size={14} />
+                前往「订阅与接入」管理设备
+                <ArrowUpRight size={14} />
+              </Link>
+              <Link to="/subscribe-files" className={s.secondaryBtn}>
+                前往「订阅编排」维护订阅与分组
+              </Link>
             </div>
-
-            <div className={s.agentDownloadBar}>
-              <span className={s.agentDlTitle}>
-                <Download size={13} />
-                探针直链下载
-              </span>
-              <a
-                className={s.agentDlPill}
-                href="/agent/smartrealm-agent-darwin-arm64"
-                download
-              >
-                macOS Apple Silicon
-              </a>
-              <a
-                className={s.agentDlPill}
-                href="/agent/smartrealm-agent-darwin-amd64"
-                download
-              >
-                macOS Intel
-              </a>
-              <a
-                className={s.agentDlPill}
-                href="/agent/smartrealm-agent-linux-amd64"
-                download
-              >
-                Linux x64
-              </a>
-              <a
-                className={s.agentDlPill}
-                href="/agent/smartrealm-agent-linux-arm64"
-                download
-              >
-                Linux ARM64
-              </a>
-              <a
-                className={s.agentDlPill}
-                href="/agent/smartrealm-agent-windows-amd64.exe"
-                download
-              >
-                Windows x64
-              </a>
-              <a
-                className={s.agentDlSum}
-                href="/agent/SHA256SUMS.txt"
-                target="_blank"
-                rel="noreferrer"
-              >
-                SHA256
-              </a>
-            </div>
-
-            {pairInfo && (
-              <div className={s.pairResult}>
-                <div className={s.pairResultHead}>
-                  <div>
-                    <span className={s.pairTokenLabel}>一次性配对码</span>
-                    <code className={s.pairTokenCode}>{pairInfo.token}</code>
-                  </div>
-                  <div className={s.pairPlatTabs}>
-                    <button
-                      type="button"
-                      data-active={pairPlat === "unix" ? "true" : "false"}
-                      onClick={() => setPairPlat("unix")}
-                    >
-                      macOS / Linux 一键安装
-                    </button>
-                    <button
-                      type="button"
-                      data-active={pairPlat === "win" ? "true" : "false"}
-                      onClick={() => setPairPlat("win")}
-                    >
-                      Windows 一键安装
-                    </button>
-                    <button
-                      type="button"
-                      data-active={pairPlat === "manual" ? "true" : "false"}
-                      onClick={() => setPairPlat("manual")}
-                    >
-                      手动命令
-                    </button>
-                  </div>
-                </div>
-                <pre className={s.pairCmdPre}>{enrollCmd}</pre>
-                <div className={s.pairResultFoot}>
-                  <span>
-                    绑定订阅：{subName(pairInfo.fid)} · 有效期至{" "}
-                    {time(pairInfo.expiresAt)}（自动校验 SHA256 · 单次使用即失效）
-                  </span>
-                  <button
-                    type="button"
-                    className={s.secondaryBtn}
-                    onClick={copyCommand}
-                  >
-                    {copiedCmd ? <Check size={14} /> : <Copy size={14} />}
-                    {copiedCmd ? "已复制命令" : "复制接入命令"}
-                  </button>
-                </div>
-              </div>
-            )}
-
-            <details className="mt-3 rounded-xl border border-border/70 bg-muted/20 px-3.5 py-2.5 text-xs">
-              <summary className="cursor-pointer select-none font-medium text-muted-foreground hover:text-foreground">
-                需要卸载本机 Agent 或清理早期采集器（ai.smartrealm.wei-monitor）？展开复制命令
-              </summary>
-              <div className="mt-2.5 space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[11px] text-muted-foreground">
-                    停掉后台自启进程并彻底删除本地二进制与配置文件
-                  </span>
-                  <div className={s.pairPlatTabs}>
-                    {(
-                      [
-                        ["macos", "macOS"],
-                        ["linux", "Linux"],
-                        ["win", "Windows"],
-                        ["legacy", "早期版 Mac"],
-                      ] as const
-                    ).map(([k, lbl]) => (
-                      <button
-                        key={k}
-                        type="button"
-                        data-active={uninstallPlat === k ? "true" : "false"}
-                        onClick={() => setUninstallPlat(k)}
-                      >
-                        {lbl}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                {(() => {
-                  const uCmd =
-                    uninstallPlat === "macos"
-                      ? "launchctl unload -w ~/Library/LaunchAgents/ai.smartrealm.agent.plist 2>/dev/null; rm -f ~/Library/LaunchAgents/ai.smartrealm.agent.plist ~/.local/bin/smartrealm-agent; rm -rf ~/.smartrealm-agent"
-                      : uninstallPlat === "linux"
-                        ? "systemctl --user disable --now smartrealm-agent.service 2>/dev/null; pkill -f smartrealm-agent 2>/dev/null; rm -f ~/.config/systemd/user/smartrealm-agent.service ~/.local/bin/smartrealm-agent; rm -rf ~/.smartrealm-agent"
-                        : uninstallPlat === "win"
-                          ? 'Get-Process smartrealm-agent -EA 0 | Stop-Process -Force; Remove-Item -Recurse -Force "$env:LOCALAPPDATA\\SmartRealm","$env:USERPROFILE\\.smartrealm-agent" -EA 0'
-                          : "launchctl unload -w ~/Library/LaunchAgents/ai.smartrealm.wei-monitor.plist 2>/dev/null; rm -f ~/Library/LaunchAgents/ai.smartrealm.wei-monitor.plist; rm -rf ~/Library/Application\\ Support/SmartRealm\\ Monitor";
-                  return (
-                    <div className="flex items-center gap-2">
-                      <code className="min-w-0 flex-1 overflow-x-auto rounded-lg border border-border bg-background px-2.5 py-1.5 font-mono text-[11px] whitespace-nowrap">
-                        {uCmd}
-                      </code>
-                      <button
-                        type="button"
-                        className={s.secondaryBtn}
-                        onClick={async () => {
-                          try {
-                            await navigator.clipboard.writeText(uCmd);
-                            setCopiedUninstall(true);
-                            toast.success("已复制卸载命令");
-                            setTimeout(() => setCopiedUninstall(false), 1800);
-                          } catch {
-                            toast.error("复制失败，请手动复制");
-                          }
-                        }}
-                      >
-                        {copiedUninstall ? <Check size={13} /> : <Copy size={13} />}
-                        {copiedUninstall ? "已复制" : "复制"}
-                      </button>
-                    </div>
-                  );
-                })()}
-              </div>
-            </details>
           </div>
         </div>
       )}

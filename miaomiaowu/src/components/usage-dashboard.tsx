@@ -4,6 +4,7 @@ import { ProviderGroupMatrix } from "./provider-group-matrix";
 import { toast } from "sonner";
 import { RouteControls } from "./route-controls";
 import { useRef, useState, type ReactNode } from "react";
+import { Link } from "@tanstack/react-router";
 import { useNowSec } from "@/hooks/use-now-sec";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -748,14 +749,14 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                   ))}
                 </div>
               )}
-              <button
-                type="button"
+              <Link
+                to="/subscription"
                 className={s.addPhoneBtn}
-                onClick={() => openAddPhone(active?.id ?? rows[0]?.id)}
+                title="前往「订阅与接入」统一管理订阅链接、电脑 Agent 与手机扫码"
               >
                 <Plus size={13} />
-                添加手机
-              </button>
+                接入 / 管理设备
+              </Link>
             </div>
           </div>
 
