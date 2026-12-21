@@ -3184,6 +3184,7 @@ function DeviceFleetBar({
   onChoose: (id: string) => void;
 }) {
   const qc = useQueryClient();
+  const isAdmin = Boolean(live.opsMeta);
   const { save, pending } = useSave();
   const [open, setOpen] = useState(false);
   const [topoOpen, setTopoOpen] = useState(false);

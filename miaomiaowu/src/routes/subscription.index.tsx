@@ -506,6 +506,13 @@ function SubscriptionPage() {
     useState<string>('mob-auto')
   const [qrMode, setQrMode] = useState<'deeplink' | 'raw'>('deeplink')
   const [revealDesktopUrl, setRevealDesktopUrl] = useState(false)
+  const [desktopAgentLabel, setDesktopAgentLabel] = useState('')
+  const [desktopAgentCreating, setDesktopAgentCreating] = useState(false)
+  const [desktopAgentPair, setDesktopAgentPair] = useState<{
+    token: string
+    fid: number
+    label: string
+  } | null>(null)
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
   const [rotateConfirmOpen, setRotateConfirmOpen] = useState(false)
   const [selectedMobileId, setSelectedMobileId] = useState<string>('')
@@ -1255,6 +1262,88 @@ function SubscriptionPage() {
                           </div>
                         ))}
                       </div>
+                    </div>
+                  )}
+                  {/* Inline Desktop Agent Pairing (Mac / Windows / Linux) */}
+                  {!activeFile.raw_output && (
+                    <div className={s.stepsStrip}>
+                      <div className={s.stepsHead}>
+                        <span className='inline-flex items-center gap-1.5'>
+                          <Terminal className='size-3.5 text-primary' />
+                          接入 {desktopPlat.label} 电脑 Agent（可选 · 实时测速与订阅变更提醒）
+                        </span>
+                      </div>
+                      <div className='flex flex-wrap items-center gap-2 mt-2'>
+                        <input
+                          type='text'
+                          value={desktopAgentLabel}
+                          onChange={(e) => setDesktopAgentLabel(e.target.value)}
+                          placeholder={`备注名称（可选，如：${desktopPlat.id === 'windows' ? '办公室 Windows' : 'MacBook Pro'}）`}
+                          className='h-8 flex-1 min-w-[180px] rounded-md border border-border bg-background/70 px-2.5 text-xs text-foreground outline-none focus:border-primary'
+                        />
+                        <button
+                          type='button'
+                          className={s.secondaryBtn}
+                          disabled={desktopAgentCreating}
+                          onClick={async () => {
+                            if (!activeFile) return
+                            setDesktopAgentCreating(true)
+                            try {
+                              const res = await api.post('/api/smartrealm/overview', {
+                                action: 'device_create',
+                                fid: activeFile.id,
+                                label: desktopAgentLabel.trim(),
+                              })
+                              if (!res.data?.ok || !res.data?.data?.token) {
+                                toast.error(res.data?.detail || '生成电脑配对码失败')
+                              } else {
+                                setDesktopAgentPair({
+                                  token: res.data.data.token,
+                                  fid: activeFile.id,
+                                  label: desktopAgentLabel.trim(),
+                                })
+                                toast.success('已生成 10 分钟一次性电脑配对码')
+                              }
+                            } catch (e: any) {
+                              toast.error(e?.response?.data?.detail || e?.message || '生成电脑配对码失败')
+                            } finally {
+                              setDesktopAgentCreating(false)
+                            }
+                          }}
+                        >
+                          <Sparkles size={13} />
+                          <span>{desktopAgentCreating ? '生成中...' : '生成一键安装命令'}</span>
+                        </button>
+                      </div>
+                      {desktopAgentPair && desktopAgentPair.fid === activeFile.id && (() => {
+                        const origin = typeof window !== 'undefined' ? window.location.origin : ''
+                        const cmd =
+                          desktopPlat.id === 'windows'
+                            ? `[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $env:SR_SERVER="${origin}"; $env:SR_TOKEN="${desktopAgentPair.token}";${desktopAgentPair.label ? ` $env:SR_NAME="${desktopAgentPair.label}";` : ''} irm ${origin}/agent/install.ps1 | iex`
+                            : `curl -fsSL ${origin}/agent/install.sh | bash -s -- --server ${origin} --token ${desktopAgentPair.token}${desktopAgentPair.label ? ` --name "${desktopAgentPair.label}"` : ''}`
+                        return (
+                          <div className='mt-2 space-y-1.5'>
+                            <div className='flex items-center gap-2 rounded-md border border-border bg-background/80 p-2'>
+                              <code className='flex-1 break-all font-mono text-[11px] text-foreground select-all'>
+                                {cmd}
+                              </code>
+                              <button
+                                type='button'
+                                className={s.secondaryBtn}
+                                onClick={() => void handleCopy(cmd, `${desktopPlat.label} Agent 安装命令`)}
+                              >
+                                {copiedKey === cmd ? <Check size={13} /> : <Copy size={13} />}
+                                <span>{copiedKey === cmd ? '已复制' : '复制命令'}</span>
+                              </button>
+                            </div>
+                            <p className='text-[11px] text-muted-foreground'>
+                              {desktopPlat.id === 'windows'
+                                ? '请在 Windows PowerShell（非 CMD）中粘贴回车即可完成首次安装；配对码 10 分钟内有效。'
+                                : '请在终端中粘贴回车即可完成首次安装；配对码 10 分钟内有效。'}
+                            </p>
+                          </div>
+                        )
+                      })()}
                     </div>
                   )}
                 </div>
