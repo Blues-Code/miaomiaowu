@@ -1,4 +1,4 @@
-import select,os,time,sqlite3,json,socket,ipaddress,subprocess,shutil,urllib.request
+import select,os,time,sqlite3,json,socket,ipaddress,subprocess,shutil,urllib.request,uuid,secrets
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from collections import deque
@@ -110,6 +110,108 @@ def availability(db,net):
         for line in net['lines']:
             line['ok'],line['tests']=stats[line['provider'],line['name']]
 
+def sync_mobile_xui(now):
+    """Provision dedicated 3X-UI VLESS UUIDs for active mobile devices and sync real-time online/traffic."""
+    try:
+        with closing(sqlite3.connect(DEST, timeout=3)) as mdb:
+            cols = {r[1].lower() for r in mdb.execute("PRAGMA table_info(mobile_devices)").fetchall()}
+            if 'xui_uuid' not in cols:
+                return
+            mrows = mdb.execute(
+                "SELECT id, label, status, revoked, xui_uuid, xui_email FROM mobile_devices"
+            ).fetchall()
+        if not mrows:
+            return
+        need_reload = False
+        with closing(sqlite3.connect(SOURCE, timeout=3)) as xdb:
+            inb = xdb.execute("SELECT settings FROM inbounds WHERE id=1").fetchone()
+            if not inb:
+                return
+            settings = json.loads(inb[0] or '{}')
+            clients = settings.get('clients')
+            if not isinstance(clients, list):
+                clients = []
+            by_email = {str(c.get('email') or ''): c for c in clients}
+            now_ms = int(now * 1000)
+
+            with closing(sqlite3.connect(DEST, timeout=3)) as mdb:
+                for dev_id, label, status, revoked, xui_uuid, xui_email in mrows:
+                    if str(dev_id).startswith('auto-'):
+                        continue
+                    # Revoke in 3X-UI if mobile device was revoked
+                    if revoked and xui_email and xui_email in by_email:
+                        clients = [c for c in clients if c.get('email') != xui_email]
+                        by_email.pop(xui_email, None)
+                        xdb.execute("UPDATE client_traffics SET enable=0 WHERE inbound_id=1 AND email=?", (xui_email,))
+                        need_reload = True
+                        continue
+                    if revoked or status != 'active':
+                        continue
+                    # Provision dedicated 3X-UI client if missing
+                    if not xui_uuid or not xui_email:
+                        new_uuid = str(uuid.uuid4())
+                        clean_id = str(dev_id).removeprefix('m-')[:12]
+                        new_email = f"mob-{clean_id}"
+                        xui_uuid, xui_email = new_uuid, new_email
+                        mdb.execute(
+                            "UPDATE mobile_devices SET xui_uuid=?, xui_email=? WHERE id=?",
+                            (xui_uuid, xui_email, dev_id),
+                        )
+                    if xui_email not in by_email:
+                        client_obj = {
+                            "comment": f"SmartRealm Mobile · {label or dev_id}"[:64],
+                            "created_at": now_ms,
+                            "email": xui_email,
+                            "enable": True,
+                            "expiryTime": 0,
+                            "group": "mobile",
+                            "id": xui_uuid,
+                            "limitIp": 0,
+                            "reset": 0,
+                            "resetDay": 0,
+                            "resetMax": 0,
+                            "resetWeekday": 0,
+                            "security": "auto",
+                            "subId": secrets.token_hex(8),
+                            "tgId": 0,
+                            "totalGB": 0,
+                            "trafficReset": "never",
+                            "trafficResetDay": 1,
+                            "updated_at": now_ms,
+                        }
+                        clients.append(client_obj)
+                        by_email[xui_email] = client_obj
+                        exists_ct = xdb.execute(
+                            "SELECT 1 FROM client_traffics WHERE inbound_id=1 AND email=?", (xui_email,)
+                        ).fetchone()
+                        if not exists_ct:
+                            xdb.execute(
+                                "INSERT INTO client_traffics(inbound_id, enable, email, up, down, all_time, expiry_time, total, reset, last_online) VALUES(1, 1, ?, 0, 0, 0, 0, 0, 0, 0)",
+                                (xui_email,),
+                            )
+                        need_reload = True
+                if need_reload:
+                    settings['clients'] = clients
+                    xdb.execute("UPDATE inbounds SET settings=? WHERE id=1", (json.dumps(settings, ensure_ascii=False),))
+                    xdb.commit()
+
+                # Sync real-time online timestamp & traffic counters from 3X-UI back into mobile_devices
+                for email, up, down, last_online in xdb.execute(
+                    "SELECT email, up, down, last_online FROM client_traffics WHERE inbound_id=1 AND email LIKE 'mob-%'"
+                ).fetchall():
+                    last_sec = int((last_online or 0) // 1000)
+                    mdb.execute(
+                        "UPDATE mobile_devices SET xui_last_online=?, xui_up=?, xui_down=? WHERE xui_email=?",
+                        (last_sec, int(up or 0), int(down or 0), email),
+                    )
+                mdb.commit()
+
+        if need_reload:
+            subprocess.run(['docker', 'restart', 'smartrealm-3xui'], timeout=20, check=False)
+    except Exception:
+        pass
+
+
 def main():
     db=sqlite3.connect(ROOT/'series.db')
     db.executescript('create table if not exists totals(fid,bucket,up,down,primary key(fid,bucket));create table if not exists counters(fid primary key,stamp,up,down,started);')
@@ -153,6 +255,7 @@ def main():
         host=system(prev,cur)
         samples.append([now,host['tx'],host['rx']])
         client=account(db,now)
+        sync_mobile_xui(now)
         prev=cur
         tmp=ROOT/'sample.tmp'
         tmp.write_text(json.dumps(dict(time=now,host=host,samples=list(samples),clients=client,network=net)))

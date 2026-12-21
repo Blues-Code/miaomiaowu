@@ -62,6 +62,11 @@ var mobileDeviceColumns = []struct{ name, def string }{
 	// 用一列 JSON 而不是每项一列:这些字段只用于展示、不参与查询,且随浏览器能力增减,
 	// 加字段不必再做表结构迁移。
 	{"details", "TEXT NOT NULL DEFAULT '{}'"},
+	{"xui_uuid", "TEXT NOT NULL DEFAULT ''"},
+	{"xui_email", "TEXT NOT NULL DEFAULT ''"},
+	{"xui_last_online", "INTEGER NOT NULL DEFAULT 0"},
+	{"xui_up", "INTEGER NOT NULL DEFAULT 0"},
+	{"xui_down", "INTEGER NOT NULL DEFAULT 0"},
 }
 
 const (
@@ -114,9 +119,15 @@ type MobileDevice struct {
 	// LastIPVia 说明 LastIP 的来源类别(devicedb.IPVia*):local-proxy 表示经本机节点,
 	// 看到的是容器地址而不是手机真实 IP。读取时按 LastIP 现算,不落库。
 	LastIPVia string `json:"lastIpVia,omitempty"`
-	// LastVpnPing / VpnOnline 由服务端内存 204 心跳实时填充，不落库。
+	// LastVpnPing / VpnOnline 由服务端内存 204 心跳或 3X-UI 专属凭证实时填充。
 	LastVpnPing int64 `json:"lastVpnPing,omitempty"`
 	VpnOnline   bool  `json:"vpnOnline"`
+	// 3X-UI 手机专属落地凭证与实时在线/流量统计（XuiUUID 不对外暴露给前端）
+	XuiUUID       string `json:"-"`
+	XuiEmail      string `json:"xuiEmail,omitempty"`
+	XuiLastOnline int64  `json:"xuiLastOnline,omitempty"`
+	XuiUp         int64  `json:"xuiUp,omitempty"`
+	XuiDown       int64  `json:"xuiDown,omitempty"`
 }
 
 // MobileDeviceDetails 是浏览器登记页能拿到的全部扩展信息(无需任何授权弹窗)。
@@ -187,7 +198,8 @@ type MobileDeviceSighting struct {
 }
 
 const mobileDeviceSelect = `SELECT id, fid, owner, label, platform, client_hint, client, user_agent, last_ip,
-	created_at, last_seen, pull_count, revoked, token, status, model, os_version, screen, expires_at, enrolled_at, details
+	created_at, last_seen, pull_count, revoked, token, status, model, os_version, screen, expires_at, enrolled_at, details,
+	xui_uuid, xui_email, xui_last_online, xui_up, xui_down
 	FROM mobile_devices`
 
 func (r *TrafficRepository) migrateMobileDevices() error {
@@ -243,12 +255,20 @@ func scanMobileDevice(s rowScanner) (MobileDevice, error) {
 	var details string
 	err := s.Scan(&d.ID, &d.FID, &d.Owner, &d.Label, &d.Platform, &d.ClientHint, &d.Client, &d.UserAgent, &d.LastIP,
 		&d.CreatedAt, &d.LastSeen, &d.PullCount, &revoked, &d.Token, &d.Status, &d.Model, &d.OSVersion, &d.Screen,
-		&d.ExpiresAt, &d.EnrolledAt, &details)
+		&d.ExpiresAt, &d.EnrolledAt, &details, &d.XuiUUID, &d.XuiEmail, &d.XuiLastOnline, &d.XuiUp, &d.XuiDown)
 	d.Revoked = revoked != 0
 	d.Verified = !strings.HasPrefix(d.ID, mobileAutoIDPrefix)
 	// 扩展信息只用于展示,坏数据不应让整台设备读不出来,解析失败按空处理。
 	_ = json.Unmarshal([]byte(details), &d.Details)
 	d.LastIPVia = devicedb.ClassifyIP(d.LastIP)
+	if d.XuiLastOnline > 0 {
+		if d.XuiLastOnline > d.LastVpnPing {
+			d.LastVpnPing = d.XuiLastOnline
+		}
+		if time.Now().Unix()-d.XuiLastOnline <= 120 {
+			d.VpnOnline = true
+		}
+	}
 	return d, err
 }
 

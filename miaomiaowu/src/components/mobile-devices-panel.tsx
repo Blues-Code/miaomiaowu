@@ -54,9 +54,13 @@ export interface MobileDeviceRecord {
   details?: MobileDeviceDetails;
   /** lastIp 的来源类别:local-proxy = 经本机节点(VPN 已连接时看到的是容器地址) */
   lastIpVia?: "local-proxy" | "public";
-  /** 手机 VPN 实时 204 心跳时间（秒）与在线状态（3 分钟内有测速心跳即在线） */
+  /** 手机 VPN 实时心跳 / 3X-UI 专属凭证在线时间（秒）与在线状态 */
   lastVpnPing?: number;
   vpnOnline?: boolean;
+  xuiEmail?: string;
+  xuiLastOnline?: number;
+  xuiUp?: number;
+  xuiDown?: number;
 }
 
 /** 字段全部可选:不同浏览器开放的能力不同,展示时有什么显示什么 */
@@ -479,9 +483,20 @@ export function MobileDeviceCard({
               }`}
             />
             <span className="truncate">{d.label || "待扫码设备"}</span>
-            {isVpnOnline && (
+            {isVpnOnline ? (
               <span className="shrink-0 rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
                 VPN 在线
+              </span>
+            ) : d.xuiLastOnline ? (
+              <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                离线
+              </span>
+            ) : null}
+            {((d.xuiUp ?? 0) + (d.xuiDown ?? 0)) > 0 && (
+              <span className="shrink-0 rounded bg-muted/70 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                {(((d.xuiUp ?? 0) + (d.xuiDown ?? 0)) / (1024 * 1024) >= 1024
+                  ? `${(((d.xuiUp ?? 0) + (d.xuiDown ?? 0)) / (1024 ** 3)).toFixed(2)} GiB`
+                  : `${(((d.xuiUp ?? 0) + (d.xuiDown ?? 0)) / (1024 ** 2)).toFixed(1)} MiB`)}
               </span>
             )}
             {!d.verified && (

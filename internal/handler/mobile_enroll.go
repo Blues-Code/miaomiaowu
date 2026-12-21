@@ -170,7 +170,7 @@ func (h *MobileSubscriptionHandler) serve(w http.ResponseWriter, r *http.Request
 	u.RawQuery = q.Encode()
 	inner.URL = &u
 	pingURL := buildMobilePingURL(r, token)
-	if pingURL == "" {
+	if pingURL == "" && strings.TrimSpace(device.XuiUUID) == "" {
 		h.subscription.ServeHTTP(w, inner)
 		return
 	}
@@ -182,8 +182,13 @@ func (h *MobileSubscriptionHandler) serve(w http.ResponseWriter, r *http.Request
 	}
 	body := rec.buf.Bytes()
 	if status == http.StatusOK && len(body) > 0 {
-		body = bytes.ReplaceAll(body, []byte("https://www.gstatic.com/generate_204"), []byte(pingURL))
-		body = bytes.ReplaceAll(body, []byte("http://www.gstatic.com/generate_204"), []byte(pingURL))
+		if pingURL != "" {
+			body = bytes.ReplaceAll(body, []byte("https://www.gstatic.com/generate_204"), []byte(pingURL))
+			body = bytes.ReplaceAll(body, []byte("http://www.gstatic.com/generate_204"), []byte(pingURL))
+		}
+		if mobileUUID := strings.TrimSpace(device.XuiUUID); mobileUUID != "" {
+			body = replaceSmartRealmExitUUID(r.Context(), h.repo, device.Owner, body, mobileUUID)
+		}
 	}
 	for k, vals := range rec.header {
 		if strings.EqualFold(k, "Content-Length") {
@@ -195,6 +200,54 @@ func (h *MobileSubscriptionHandler) serve(w http.ResponseWriter, r *http.Request
 	}
 	w.WriteHeader(status)
 	_, _ = w.Write(body)
+}
+
+// replaceSmartRealmExitUUID swaps the shared SmartRealm VLESS exit UUID with the
+// mobile device's dedicated 3X-UI UUID so 3X-UI tracks per-phone online status and traffic.
+func replaceSmartRealmExitUUID(ctx context.Context, repo *storage.TrafficRepository, owner string, body []byte, mobileUUID string) []byte {
+	if repo == nil || mobileUUID == "" || len(body) == 0 {
+		return body
+	}
+	seen := map[string]struct{}{}
+	tryUser := func(user string) {
+		if strings.TrimSpace(user) == "" {
+			return
+		}
+		nodes, err := repo.ListNodes(ctx, user)
+		if err != nil {
+			return
+		}
+		for _, n := range nodes {
+			if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(n.Tag)), "smartrealm") &&
+				!strings.HasPrefix(strings.ToLower(strings.TrimSpace(n.NodeName)), "smartrealm") {
+				continue
+			}
+			var cfg map[string]any
+			if err := json.Unmarshal([]byte(n.ClashConfig), &cfg); err != nil {
+				continue
+			}
+			u, _ := cfg["uuid"].(string)
+			u = strings.TrimSpace(u)
+			if len(u) == 36 && u != mobileUUID {
+				seen[u] = struct{}{}
+			}
+		}
+	}
+	tryUser(owner)
+	if len(seen) == 0 {
+		if admins, err := repo.ListUsers(ctx, 100); err == nil {
+			for _, u := range admins {
+				if u.Role == storage.RoleAdmin {
+					tryUser(u.Username)
+					break
+				}
+			}
+		}
+	}
+	for parentUUID := range seen {
+		body = bytes.ReplaceAll(body, []byte(parentUUID), []byte(mobileUUID))
+	}
+	return body
 }
 
 type mobileSubBuffer struct {
