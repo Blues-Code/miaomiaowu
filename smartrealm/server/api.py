@@ -413,7 +413,7 @@ def alias_key(user,ident):
     return 'alias:'+json.dumps([user,ident])
 
 def allowed_files(files):
-    return {str(f['id']) for f in files if f.get('filename') in ('smartrealm-alice.yaml','smartrealm-carol.yaml','smartrealm-dave.yaml','smartrealm-bob.yaml')}
+    return {str(f['id']) for f in files if f.get('id') is not None}
 
 def save_alias(user,files,req):
     alias=req.get('alias')
