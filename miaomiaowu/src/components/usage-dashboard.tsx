@@ -278,24 +278,25 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
       </div>
     );
   const files = query.data.subscriptions ?? [];
-  const rows = files
-    .flatMap((f) => {
-      const d = personalUsage(f.description);
-      return d
-        ? [
-            {
-              id: f.id,
-              name: f.name.replace(/^SmartRealm\s*[·｜|_-]\s*/i, ""),
-              up: +d.up,
-              down: +d.down,
-              total: +d.total,
-              time: d.timestamp,
-            },
-          ]
-        : [];
-    })
-    .sort((a, b) => b.total - a.total)
-    .map((r, i) => ({ ...r, color: palette[i % palette.length] }));
+  const hasAnyPersonalUsage = files.some((f) =>
+    Boolean(personalUsage(f.description)),
+  );
+  const rows = hasAnyPersonalUsage
+    ? files
+        .map((f) => {
+          const d = personalUsage(f.description);
+          return {
+            id: f.id,
+            name: f.name.replace(/^SmartRealm\s*[·｜|_-]\s*/i, ""),
+            up: d ? +d.up : 0,
+            down: d ? +d.down : 0,
+            total: d ? +d.total : 0,
+            time: d ? d.timestamp : "",
+          };
+        })
+        .sort((a, b) => b.total - a.total || a.id - b.id)
+        .map((r, i) => ({ ...r, color: palette[i % palette.length] }))
+    : [];
   if (!rows.length) return fallback;
   const live =
     snapshot &&
