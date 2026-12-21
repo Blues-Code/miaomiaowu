@@ -3206,6 +3206,28 @@ function DeviceFleetBar({
   const [savingAlias, setSavingAlias] = useState(false);
   const [connDrawerOpen, setConnDrawerOpen] = useState(false);
 
+  const adminSubFilesQuery = useQuery({
+    queryKey: ["subscribe-files"],
+    queryFn: async () =>
+      (await api.get("/api/admin/subscribe-files")).data as {
+        files: Array<{ id: number; name: string; selected_tags?: string[] }>;
+      },
+    enabled: Boolean(isAdmin),
+    staleTime: 30_000,
+  });
+  const adminExtSubsQuery = useQuery({
+    queryKey: ["external-subscriptions"],
+    queryFn: async () => {
+      const res = await api.get("/api/user/external-subscriptions");
+      return (res.data?.subscriptions ?? res.data ?? []) as Array<{
+        id: number;
+        name: string;
+      }>;
+    },
+    enabled: Boolean(isAdmin),
+    staleTime: 30_000,
+  });
+
   const { data: routingData } = useQuery({
     queryKey: ["routing-topo-preview"],
     queryFn: async () =>
@@ -3379,6 +3401,50 @@ function DeviceFleetBar({
   const activeEnrolled = active
     ? enrolled.find((e) => e.device === active.device)
     : undefined;
+  const activePool = useMemo(() => {
+    if (!isAdmin || !activeEnrolled) return null;
+    const rawFiles = adminSubFilesQuery.data;
+    const fileList = Array.isArray(rawFiles)
+      ? rawFiles
+      : (rawFiles?.files ?? []);
+    const matchedFile = fileList.find(
+      (f) => String(f.id) === String(activeEnrolled.fid),
+    );
+    if (!matchedFile) return null;
+    const tags = Array.isArray(matchedFile.selected_tags)
+      ? matchedFile.selected_tags
+      : [];
+    const providers = tags.filter((t) => t && !/^smartrealm/i.test(t));
+    const allExtNames = (Array.isArray(adminExtSubsQuery.data)
+      ? adminExtSubsQuery.data
+      : []
+    )
+      .map((x) => (x.name || "").trim())
+      .filter((n) => n && !/^smartrealm/i.test(n));
+    let customPresets: Array<{ name: string; providers: string[] }> = [];
+    try {
+      const raw = localStorage.getItem("sr_provider_preset_groups_v1");
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) customPresets = parsed;
+      }
+    } catch {
+      // ignore
+    }
+    const sameSet = (a: string[], b: string[]) =>
+      a.length === b.length && a.every((x) => b.includes(x));
+    let groupName = "未分配";
+    if (providers.length > 0) {
+      const preset = customPresets.find(
+        (g) => Array.isArray(g.providers) && sameSet(g.providers, providers),
+      );
+      if (preset) groupName = preset.name;
+      else if (allExtNames.length > 0 && sameSet(allExtNames, providers))
+        groupName = "全量池";
+      else groupName = `自定义 (${providers.length}源)`;
+    }
+    return { groupName, providers };
+  }, [isAdmin, activeEnrolled, adminSubFilesQuery.data, adminExtSubsQuery.data]);
   const activeName = active ? humanDeviceName(active, activeEnrolled) : "";
   const activeTag = active
     ? humanModelTag(active, activeEnrolled, activeName)
@@ -3479,7 +3545,7 @@ function DeviceFleetBar({
                     <strong>{name}</strong>
                     {!offline && p.subDrift?.stale && (
                       <span
-                        title={p.subDrift.reasons.join("；")}
+                        title={`客户端订阅与服务端不一致：${p.subDrift.reasons.join("；")}（请在 VPN 客户端点击更新订阅，无需重装 Agent）`}
                         style={{
                           display: "inline-flex",
                           alignItems: "center",
@@ -3489,11 +3555,11 @@ function DeviceFleetBar({
                           padding: "1px 6px",
                           borderRadius: 999,
                           background: "rgba(245, 158, 11, 0.16)",
-                          color: "#b45309",
+                          color: "#fbbf24",
                         }}
                       >
                         <AlertTriangle size={10} />
-                        订阅待更新
+                        需刷新订阅
                       </span>
                     )}
                     <em
@@ -3670,6 +3736,41 @@ function DeviceFleetBar({
                     ? ` · 用户 ${active.access?.osUser || active.osUser}`
                     : ""}
                 </span>
+                {activePool && (
+                  <div className="flex flex-wrap items-center gap-1 mt-1">
+                    <span
+                      style={{
+                        fontSize: 10.5,
+                        fontWeight: 600,
+                        padding: "1px 6px",
+                        borderRadius: 5,
+                        background: "color-mix(in srgb, var(--primary) 14%, transparent)",
+                        color: "var(--primary)",
+                      }}
+                    >
+                      分组：{activePool.groupName}
+                    </span>
+                    {activePool.providers.map((prov) => (
+                      <span
+                        key={prov}
+                        title={prov}
+                        style={{
+                          fontSize: 10.5,
+                          padding: "1px 6px",
+                          borderRadius: 5,
+                          border: "1px solid color-mix(in srgb, var(--border) 80%, transparent)",
+                          color: "var(--muted-foreground)",
+                          maxWidth: 130,
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {prov}
+                      </span>
+                    ))}
+                  </div>
+                )}
                 {active.access?.source || activeEnrolled?.sourceIp ? (
                   <span
                     title={`第一出口公网 IP：${active.access?.source || activeEnrolled?.sourceIp}${active.access?.region ? ` · ${active.access.region}` : ""}${active.access?.isp ? ` · ${active.access.isp}` : ""}`}

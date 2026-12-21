@@ -1063,12 +1063,10 @@ class Handler(BaseHTTPRequestHandler):
                             acc=drow.get('access') or {}
                             dev_rc=acc.get('ruleCount')
                             sw1h=sw1h_map.get(drow.get('device',''),0)
-                            if sw1h>=8 and not drow.get('fixed'):
-                                reasons.append(f'近 1 小时高频切线 {sw1h} 次（可能仍为旧版 0ms 容差，建议更新订阅）')
                             if isinstance(dev_rc,int) and isinstance(exp_rc,int) and exp_rc>0 and dev_rc not in (exp_rc, exp_rc+3):
-                                reasons.append(f'本机生效规则 {dev_rc} 条与服务端 {exp_rc} 条不一致')
+                                reasons.append(f'本机生效规则 {dev_rc} 条与服务端 {exp_rc} 条不一致，请在客户端刷新订阅')
                             if blocked_set and any(r in blocked_set for r in (drow.get('routes') or [])):
-                                reasons.append('包含已全局屏蔽节点，建议更新订阅摘除')
+                                reasons.append('包含已全局屏蔽节点，请在客户端刷新订阅摘除')
                             drow['subDrift']={'stale':bool(reasons),'reasons':reasons,'ruleCount':dev_rc,'expectedRuleCount':exp_rc,'switches1h':sw1h}
                 nr=notify_rpc({'op':'status','username':profile['username'],'isAdmin':profile.get('is_admin') is True,'fids':fids},timeout=3)
                 if nr.get('ok'):result['notify']=nr.get('data')
