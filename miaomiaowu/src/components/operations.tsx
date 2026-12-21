@@ -8,7 +8,7 @@ import {
   SelectValue,
 } from "./ui/select";
 import { Switch } from "./ui/switch";
-import { useState, useRef, useLayoutEffect, useEffect, type ReactNode } from "react";
+import { useState, useRef, useLayoutEffect, useEffect, useMemo, type ReactNode } from "react";
 import { useNowSec } from "@/hooks/use-now-sec";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
