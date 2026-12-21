@@ -145,7 +145,11 @@ func lookupBest(ctx context.Context, d storage.FollowDevice) (storage.NetworkBes
 	return b, "跟随同入口最优节点"
 }
 func validNode(name string) bool {
-	return (strings.HasPrefix(name, "JMS-") || strings.HasPrefix(name, "WgetCloud-")) && utf8.RuneCountInString(name) <= 128 && strings.IndexFunc(name, unicode.IsControl) < 0
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" || strings.HasPrefix(strings.ToLower(trimmed), "smartrealm") {
+		return false
+	}
+	return utf8.RuneCountInString(trimmed) <= 128 && strings.IndexFunc(trimmed, unicode.IsControl) < 0
 }
 
 // Device IDs do not grant subscription access. Invoke only after the normal

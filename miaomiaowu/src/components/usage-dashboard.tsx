@@ -228,6 +228,33 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
   const mobileList: MobileDeviceRecord[] = mobileQuery.isError
     ? []
     : (mobileQuery.data ?? []);
+  const adminSubFilesQuery = useQuery({
+    queryKey: ["subscribe-files"],
+    queryFn: async () => {
+      const res = await api.get("/api/admin/subscribe-files");
+      return res.data as {
+        files: Array<{
+          id: number;
+          name: string;
+          selected_tags?: string[];
+        }>;
+      };
+    },
+    enabled: Boolean(profile.data?.is_admin),
+    staleTime: 30_000,
+  });
+  const adminExtSubsQuery = useQuery({
+    queryKey: ["external-subscriptions"],
+    queryFn: async () => {
+      const res = await api.get("/api/user/external-subscriptions");
+      return (res.data?.subscriptions ?? res.data ?? []) as Array<{
+        id: number;
+        name: string;
+      }>;
+    },
+    enabled: Boolean(profile.data?.is_admin),
+    staleTime: 30_000,
+  });
   const nowSecLocal = useNowSec(5_000);
   const refNowSec = snapshot?.time ?? Math.floor(nowSecLocal);
   if (profile.isError || query.isError)
@@ -343,6 +370,54 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
     arr.push(m);
     mobilesByFid.set(m.fid, arr);
   }
+  const poolInfoByFid = (() => {
+    const map = new Map<
+      number,
+      { groupName: string; providers: string[]; exitTag?: string }
+    >();
+    const rawFiles = adminSubFilesQuery.data;
+    const fileList = Array.isArray(rawFiles)
+      ? rawFiles
+      : (rawFiles?.files ?? []);
+    const allExtNames = (Array.isArray(adminExtSubsQuery.data)
+      ? adminExtSubsQuery.data
+      : []
+    )
+      .map((x) => (x.name || "").trim())
+      .filter((n) => n && !/^smartrealm/i.test(n));
+    let customPresets: Array<{ name: string; providers: string[] }> = [];
+    try {
+      const raw = localStorage.getItem("sr_provider_preset_groups_v1");
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) customPresets = parsed;
+      }
+    } catch {
+      // ignore
+    }
+    const sameSet = (a: string[], b: string[]) =>
+      a.length === b.length && a.every((x) => b.includes(x));
+    for (const f of fileList) {
+      const tags = Array.isArray(f.selected_tags) ? f.selected_tags : [];
+      const providers = tags.filter((t) => t && !/^smartrealm/i.test(t));
+      const exitTag = tags.find((t) => /^smartrealm/i.test(t));
+      let groupName = "未分配";
+      if (providers.length > 0) {
+        const matched = customPresets.find(
+          (g) => Array.isArray(g.providers) && sameSet(g.providers, providers),
+        );
+        if (matched) groupName = matched.name;
+        else if (
+          allExtNames.length > 0 &&
+          sameSet(allExtNames, providers)
+        )
+          groupName = "全量池";
+        else groupName = `自定义 (${providers.length}源)`;
+      }
+      map.set(f.id, { groupName, providers, exitTag });
+    }
+    return map;
+  })();
   const allDesktops = rows
     .flatMap((r) =>
       (live?.clients[r.id]?.devices ?? []).map((d) => ({
@@ -1011,6 +1086,36 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                         </div>
                       </div>
                     </div>
+
+                    {/* Group & External Airports Strip (Admin visibility) */}
+                    {profile.data?.is_admin && poolInfoByFid.has(r.id) && (() => {
+                      const pool = poolInfoByFid.get(r.id)!;
+                      return (
+                        <div className={s.lanePoolStrip}>
+                          <button
+                            type="button"
+                            className={s.lanePoolGroupBtn}
+                            title="点击前往调整该成员的外部订阅分组"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setListView("groups");
+                            }}
+                          >
+                            <FolderKanban size={11} />
+                            <span>{pool.groupName}</span>
+                          </button>
+                          {pool.providers.length > 0 ? (
+                            pool.providers.map((p) => (
+                              <span key={p} className={s.lanePoolPill} title={p}>
+                                {p}
+                              </span>
+                            ))
+                          ) : (
+                            <span className={s.lanePoolPill}>未分配机场</span>
+                          )}
+                        </div>
+                      );
+                    })()}
 
                     {/* Middle Band: Borderless Hairline Terminal Rows */}
                     <div className={s.laneDock}>
