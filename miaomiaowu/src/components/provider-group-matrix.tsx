@@ -1,56 +1,72 @@
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  AlertTriangle,
   Check,
   FolderKanban,
   Layers,
   Loader2,
   Plus,
   RefreshCw,
+  Search,
   ShieldCheck,
-  Sparkles,
-  Trash2,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import s from "./provider-group-matrix.module.css";
 
-type ExternalSub = {
+interface ExternalSub {
   id: number;
   name: string;
   url: string;
   node_count?: number;
-};
+}
 
-type AdminSubscribeFile = {
+interface AdminSubscribeFile {
   id: number;
   name: string;
   filename: string;
   selected_tags?: string[];
   selected_node_ids?: number[];
-};
+}
 
-type ProviderPresetGroup = {
+interface SavedNodeLite {
+  id: number;
+  tag?: string;
+  tags?: string[];
+}
+
+export interface ProviderPresetGroup {
   id: string;
   name: string;
   providers: string[];
   builtin?: boolean;
-};
+}
 
-const STORAGE_KEY = "sr:provider-groups:v1";
+const STORAGE_KEY = "sr_provider_preset_groups_v1";
 
-function isInternalExitTag(tag: string) {
+function isInternalExitTag(tag: string): boolean {
   return /^smartrealm/i.test(tag.trim());
 }
 
-function cleanSubName(name: string) {
-  return name.replace(/^SmartRealm\s*[·｜|_-]\s*/i, "").trim() || name;
+function cleanSubName(name: string): string {
+  return name.replace(/^SmartRealm\s*[·｜|]\s*/i, "").trim() || name;
 }
 
 function loadCustomGroups(): ProviderPresetGroup[] {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -68,13 +84,13 @@ function loadCustomGroups(): ProviderPresetGroup[] {
 
 function saveCustomGroups(groups: ProviderPresetGroup[]) {
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(groups));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(groups));
   } catch {
     // ignore storage quota errors
   }
 }
 
-function sameSet(a: string[], b: string[]) {
+function sameTagSet(a: string[], b: string[]): boolean {
   if (a.length !== b.length) return false;
   const setA = new Set(a);
   return b.every((x) => setA.has(x));
@@ -83,6 +99,7 @@ function sameSet(a: string[], b: string[]) {
 export function ProviderGroupMatrix() {
   const qc = useQueryClient();
   const [savingId, setSavingId] = useState<number | null>(null);
+  const [syncingAll, setSyncingAll] = useState(false);
   const [customGroups, setCustomGroups] = useState<ProviderPresetGroup[]>(() =>
     loadCustomGroups(),
   );
@@ -90,6 +107,15 @@ export function ProviderGroupMatrix() {
   const [draftName, setDraftName] = useState("");
   const [draftProviders, setDraftProviders] = useState<string[]>([]);
 
+  // Searchable Airport Picker Dialog state (scales cleanly to 10+ / 30+ airports)
+  const [pickerFile, setPickerFile] = useState<AdminSubscribeFile | null>(null);
+  const [pickerSelected, setPickerSelected] = useState<string[]>([]);
+  const [pickerSearch, setPickerSearch] = useState("");
+  const [pickerFilter, setPickerFilter] = useState<"all" | "ready" | "empty">(
+    "all",
+  );
+
+  // Share exact query keys with /subscribe-files so tabs stay 100% in sync
   const extQuery = useQuery({
     queryKey: ["external-subscriptions"],
     queryFn: async () => {
@@ -100,66 +126,151 @@ export function ProviderGroupMatrix() {
   });
 
   const filesQuery = useQuery({
-    queryKey: ["admin-subscribe-files-matrix"],
+    queryKey: ["subscribe-files"],
     queryFn: async () => {
       const res = await api.get("/api/admin/subscribe-files");
-      return (res.data?.files ?? []) as AdminSubscribeFile[];
+      return res.data as { files: AdminSubscribeFile[] };
     },
     staleTime: 15_000,
   });
 
+  // Real node counts grouped by tag from /api/admin/nodes (fixes stale node_count=0 in external_subscriptions)
+  const nodesQuery = useQuery({
+    queryKey: ["nodes"],
+    queryFn: async () => {
+      const res = await api.get("/api/admin/nodes");
+      return res.data as { nodes?: SavedNodeLite[] };
+    },
+    staleTime: 30_000,
+  });
+
+  const nodeCountByTag = useMemo(() => {
+    const map = new Map<string, number>();
+    const list = Array.isArray(nodesQuery.data?.nodes)
+      ? nodesQuery.data.nodes
+      : [];
+    for (const node of list) {
+      const seenOnNode = new Set<string>();
+      if (node.tag && node.tag.trim()) {
+        seenOnNode.add(node.tag.trim());
+      }
+      if (Array.isArray(node.tags)) {
+        for (const t of node.tags) {
+          if (t && t.trim()) seenOnNode.add(t.trim());
+        }
+      }
+      for (const t of seenOnNode) {
+        map.set(t, (map.get(t) ?? 0) + 1);
+      }
+    }
+    return map;
+  }, [nodesQuery.data]);
+
+  const files = useMemo(() => {
+    const raw = filesQuery.data;
+    if (Array.isArray(raw)) return raw as AdminSubscribeFile[];
+    return raw?.files ?? [];
+  }, [filesQuery.data]);
+
   const externalProviders = useMemo(() => {
-    const list = extQuery.data ?? [];
+    const list = Array.isArray(extQuery.data) ? extQuery.data : [];
     const seen = new Set<string>();
-    const out: ExternalSub[] = [];
+    const out: Array<ExternalSub & { realNodeCount: number }> = [];
+    const hasNodesLoaded = Boolean(nodesQuery.data);
+
     for (const item of list) {
       const name = (item.name || "").trim();
       if (!name || isInternalExitTag(name) || seen.has(name)) continue;
       seen.add(name);
-      out.push(item);
+      const realCount = hasNodesLoaded
+        ? (nodeCountByTag.get(name) ?? 0)
+        : (item.node_count ?? 0);
+      out.push({ ...item, realNodeCount: realCount });
     }
-    // Also surface any non-internal tag already assigned on subscribe_files
-    for (const f of filesQuery.data ?? []) {
+    for (const f of files) {
       for (const t of f.selected_tags ?? []) {
         if (!t || isInternalExitTag(t) || seen.has(t)) continue;
         seen.add(t);
-        out.push({ id: -out.length - 1, name: t, url: "", node_count: 0 });
+        out.push({
+          id: -out.length - 1,
+          name: t,
+          url: "",
+          node_count: 0,
+          realNodeCount: nodeCountByTag.get(t) ?? 0,
+        });
       }
     }
-    return out;
-  }, [extQuery.data, filesQuery.data]);
+    // Sort ready airports (more nodes first), then 0-node airports alphabetically
+    return out.sort(
+      (a, b) =>
+        b.realNodeCount - a.realNodeCount ||
+        a.name.localeCompare(b.name, "zh-CN"),
+    );
+  }, [extQuery.data, files, nodeCountByTag, nodesQuery.data]);
 
-  const providerNames = useMemo(
+  const providerMap = useMemo(() => {
+    const m = new Map<string, ExternalSub & { realNodeCount: number }>();
+    for (const p of externalProviders) m.set(p.name, p);
+    return m;
+  }, [externalProviders]);
+
+  const readyProviderNames = useMemo(
+    () =>
+      externalProviders.filter((p) => p.realNodeCount > 0).map((p) => p.name),
+    [externalProviders],
+  );
+  const allProviderNames = useMemo(
     () => externalProviders.map((p) => p.name),
     [externalProviders],
   );
+  const emptyProvidersCount = useMemo(
+    () => externalProviders.filter((p) => p.realNodeCount === 0).length,
+    [externalProviders],
+  );
 
-  const allGroups = useMemo<ProviderPresetGroup[]>(() => {
+  // Clean presets: only "全量有效池" (or "全量池") + user-defined named groups (no spammy per-airport buttons)
+  const presetGroups = useMemo<ProviderPresetGroup[]>(() => {
     const builtins: ProviderPresetGroup[] = [];
-    if (providerNames.length > 1) {
+    if (readyProviderNames.length > 0) {
+      builtins.push({
+        id: "builtin-ready",
+        name:
+          emptyProvidersCount > 0 ? "全量可用池（不含0节点）" : "全量池",
+        providers: readyProviderNames,
+        builtin: true,
+      });
+    }
+    if (
+      emptyProvidersCount > 0 &&
+      allProviderNames.length > readyProviderNames.length
+    ) {
       builtins.push({
         id: "builtin-all",
-        name: "全量池",
-        providers: providerNames,
+        name: "全部外部源（含待同步）",
+        providers: allProviderNames,
         builtin: true,
       });
     }
-    for (const p of providerNames) {
-      builtins.push({
-        id: `builtin-only-${p}`,
-        name: `仅 ${p}`,
-        providers: [p],
-        builtin: true,
-      });
-    }
-    const validCustom = customGroups.map((g) => ({
-      ...g,
-      providers: g.providers.filter((p) => providerNames.includes(p)),
-    }));
+    const validCustom = customGroups
+      .map((g) => ({
+        ...g,
+        providers: g.providers.filter((p) => allProviderNames.includes(p)),
+      }))
+      .filter((g) => g.providers.length > 0);
     return [...builtins, ...validCustom];
-  }, [providerNames, customGroups]);
+  }, [
+    readyProviderNames,
+    allProviderNames,
+    emptyProvidersCount,
+    customGroups,
+  ]);
 
-  const files = filesQuery.data ?? [];
+  function countGroupNodes(providers: string[]): number {
+    return providers.reduce(
+      (sum, name) => sum + (providerMap.get(name)?.realNodeCount ?? 0),
+      0,
+    );
+  }
 
   async function updateFileProviders(
     file: AdminSubscribeFile,
@@ -169,19 +280,16 @@ export function ProviderGroupMatrix() {
     setSavingId(file.id);
     try {
       const existingTags = file.selected_tags ?? [];
-      // Always preserve internal fixed-exit tags (e.g., SmartRealm, SmartRealm-lei)
       const exitTags = existingTags.filter(isInternalExitTag);
       const nextTags = [...nextProviders, ...exitTags];
       await api.put(`/api/admin/subscribe-files/${file.id}`, {
         selected_tags: nextTags,
-        // Ensure tag-based dynamic generation takes effect
         selected_node_ids: [],
       });
       toast.success(
-        `已更新「${cleanSubName(file.name)}」可用外部订阅（${nextProviders.length ? nextProviders.join(" + ") : "未分配"}），客户端刷新订阅即生效`,
+        `已更新「${cleanSubName(file.name)}」授权机场（${nextProviders.length ? `${nextProviders.length} 个` : "未分配"}），客户端刷新订阅即生效`,
       );
       await Promise.all([
-        qc.invalidateQueries({ queryKey: ["admin-subscribe-files-matrix"] }),
         qc.invalidateQueries({ queryKey: ["subscribe-files"] }),
         qc.invalidateQueries({ queryKey: ["user-subscriptions"] }),
       ]);
@@ -197,25 +305,55 @@ export function ProviderGroupMatrix() {
     }
   }
 
-  function handleToggleCell(file: AdminSubscribeFile, providerName: string) {
-    const curProviders = (file.selected_tags ?? []).filter(
-      (t) => !isInternalExitTag(t),
+  function handleRemoveChip(file: AdminSubscribeFile, providerName: string) {
+    const cur = (file.selected_tags ?? []).filter((t) => !isInternalExitTag(t));
+    void updateFileProviders(
+      file,
+      cur.filter((p) => p !== providerName),
     );
-    const has = curProviders.includes(providerName);
-    const next = has
-      ? curProviders.filter((p) => p !== providerName)
-      : [...curProviders, providerName];
-    void updateFileProviders(file, next);
+  }
+
+  function openPicker(file: AdminSubscribeFile) {
+    const cur = (file.selected_tags ?? []).filter((t) => !isInternalExitTag(t));
+    setPickerFile(file);
+    setPickerSelected(cur);
+    setPickerSearch("");
+    setPickerFilter("all");
+  }
+
+  async function handleConfirmPicker() {
+    if (!pickerFile) return;
+    const target = pickerFile;
+    const next = pickerSelected;
+    setPickerFile(null);
+    await updateFileProviders(target, next);
+  }
+
+  async function handleSyncAllExternal() {
+    if (syncingAll) return;
+    setSyncingAll(true);
+    try {
+      await api.post("/api/admin/sync-external-subscriptions");
+      toast.success("已触发外部订阅同步");
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ["external-subscriptions"] }),
+        qc.invalidateQueries({ queryKey: ["nodes"] }),
+      ]);
+    } catch (e: any) {
+      toast.error(e?.response?.data?.error || "同步外部订阅失败");
+    } finally {
+      setSyncingAll(false);
+    }
   }
 
   function handleCreateGroup() {
     const name = draftName.trim();
     if (!name) {
-      toast.error("请输入分组名称（例如：主力双线、高速组）");
+      toast.error("请输入分组名称（例如：主力双线、备用解锁组）");
       return;
     }
     if (draftProviders.length === 0) {
-      toast.error("请至少选择 1 个外部订阅");
+      toast.error("请至少选择 1 个外部机场");
       return;
     }
     const next: ProviderPresetGroup[] = [
@@ -231,255 +369,461 @@ export function ProviderGroupMatrix() {
     setDraftName("");
     setDraftProviders([]);
     setCreating(false);
-    toast.success(`已创建分组「${name}」`);
+    toast.success(`已创建分组模板「${name}」`);
   }
 
   function handleDeleteGroup(id: string) {
     const next = customGroups.filter((g) => g.id !== id);
     setCustomGroups(next);
     saveCustomGroups(next);
+    toast.success("已删除分组模板");
   }
 
-  if (extQuery.isLoading || filesQuery.isLoading) {
-    return (
-      <div className={s.loading}>
-        <Loader2 size={15} className="animate-spin" />
-        正在加载外部订阅与成员授权矩阵…
-      </div>
-    );
-  }
+  const filteredPickerProviders = useMemo(() => {
+    const q = pickerSearch.trim().toLowerCase();
+    return externalProviders.filter((p) => {
+      if (pickerFilter === "ready" && p.realNodeCount === 0) return false;
+      if (pickerFilter === "empty" && p.realNodeCount > 0) return false;
+      if (q && !p.name.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [externalProviders, pickerSearch, pickerFilter]);
+
+  const loading = extQuery.isLoading || filesQuery.isLoading;
 
   return (
     <div className={s.wrap}>
-      {/* Top Toolbar: Preset Groups & New Group Creator */}
-      <div className={s.topBar}>
-        <div className={s.topInfo}>
-          <span className={s.topBadge}>
-            <FolderKanban size={13} />
-            外部订阅分组授权
-          </span>
-          <p className={s.topDesc}>
-            每个成员订阅独立控制可用的外部机场池（如 A+B+C、仅 A、仅 B+C），切换后自动保留各自固定出口落地节点，客户端刷新订阅即生效。
+      <div className={s.header}>
+        <div className={s.titleGroup}>
+          <div className={s.titleRow}>
+            <FolderKanban className="h-4 w-4" />
+            <span>外部订阅分组授权</span>
+          </div>
+          <p className={s.sub}>
+            为每个成员订阅独立编排可用机场池（支持 10+ 机场无横向滚动），切换时自动保留各自的固定出口落地节点。
           </p>
         </div>
-        <div className={s.topActions}>
+
+        <div className={s.actions}>
+          {emptyProvidersCount > 0 && (
+            <button
+              type="button"
+              className={s.btn}
+              disabled={syncingAll}
+              onClick={() => void handleSyncAllExternal()}
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${syncingAll ? "animate-spin" : ""}`}
+              />
+              <span>同步待拉取源 ({emptyProvidersCount})</span>
+            </button>
+          )}
           <button
             type="button"
-            className={s.ghostBtn}
+            className={s.btn}
             onClick={() => {
               void extQuery.refetch();
               void filesQuery.refetch();
+              void nodesQuery.refetch();
             }}
           >
-            <RefreshCw size={12.5} />
-            刷新
+            <RefreshCw className="h-3.5 w-3.5" />
+            <span>刷新</span>
           </button>
           <button
             type="button"
-            className={s.primaryBtn}
+            className={s.btnPrimary}
             onClick={() => {
               setCreating((v) => !v);
-              if (!creating) setDraftProviders(providerNames);
+              setDraftProviders(readyProviderNames.slice(0, 2));
             }}
           >
-            {creating ? <X size={13} /> : <Plus size={13} />}
-            {creating ? "取消新建" : "新建分组模板"}
+            <Plus className="h-3.5 w-3.5" />
+            <span>新建分组模板</span>
           </button>
         </div>
       </div>
 
-      {/* Inline Custom Group Builder */}
+      {/* 外部机场实时节点健康总览 */}
+      {externalProviders.length > 0 && (
+        <div className={s.poolStrip}>
+          <span className={s.stripLabel}>
+            <Layers className="h-3.5 w-3.5" />
+            <span>机场节点池 ({externalProviders.length}):</span>
+          </span>
+          {externalProviders.map((p) => (
+            <span
+              key={p.name}
+              className={s.sourceTag}
+              data-empty={p.realNodeCount === 0}
+              title={
+                p.realNodeCount === 0
+                  ? `${p.name}：当前 0 节点，请先同步外部订阅`
+                  : `${p.name}：已同步 ${p.realNodeCount} 个节点`
+              }
+            >
+              <span className={s.sourceName}>{p.name}</span>
+              <span className={s.sourceCount}>
+                {p.realNodeCount > 0
+                  ? `${p.realNodeCount} 节点`
+                  : "0 节点·待同步"}
+              </span>
+            </span>
+          ))}
+        </div>
+      )}
+
+      {/* 命名分组模板栏（仅展示全量池 + 自定义分组，避免按机场数量爆炸） */}
+      {presetGroups.length > 0 && (
+        <div className={s.presetBar}>
+          <span className={s.stripLabel}>
+            <FolderKanban className="h-3.5 w-3.5" />
+            <span>分组模板:</span>
+          </span>
+          {presetGroups.map((g) => (
+            <span
+              key={g.id}
+              className={s.presetPill}
+              title={g.providers.join(" + ")}
+            >
+              <strong>{g.name}</strong>
+              <span className={s.presetMeta}>
+                {g.providers.length} 机场 · {countGroupNodes(g.providers)} 节点
+              </span>
+              {!g.builtin && (
+                <button
+                  type="button"
+                  className={s.presetDel}
+                  title="删除该分组模板"
+                  onClick={() => handleDeleteGroup(g.id)}
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+            </span>
+          ))}
+        </div>
+      )}
+
+      {/* 新建分组模板面板 */}
       {creating && (
         <div className={s.creatorBox}>
-          <div className={s.creatorRow}>
+          <div className={s.creatorTop}>
             <input
-              type="text"
               className={s.creatorInput}
-              placeholder="分组名称，如：主力双线 / 高速 VIP / 仅备用…"
+              placeholder="输入分组名称，例如：主力双线 / 高速解锁组"
               value={draftName}
-              maxLength={24}
               onChange={(e) => setDraftName(e.target.value)}
             />
-            <div className={s.creatorChecks}>
-              {providerNames.map((p) => {
-                const checked = draftProviders.includes(p);
-                return (
-                  <button
-                    key={p}
-                    type="button"
-                    className={s.pickChip}
-                    data-active={checked ? "true" : undefined}
-                    onClick={() =>
-                      setDraftProviders((prev) =>
-                        prev.includes(p)
-                          ? prev.filter((x) => x !== p)
-                          : [...prev, p],
-                      )
-                    }
-                  >
-                    {checked && <Check size={11} />}
-                    {p}
-                  </button>
-                );
-              })}
-            </div>
             <button
               type="button"
-              className={s.saveGroupBtn}
+              className={s.btnPrimary}
               onClick={handleCreateGroup}
             >
-              保存分组
+              <Check className="h-3.5 w-3.5" />
+              <span>保存模板 ({draftProviders.length})</span>
             </button>
+            <button
+              type="button"
+              className={s.btn}
+              onClick={() => setCreating(false)}
+            >
+              取消
+            </button>
+          </div>
+          <div className={s.creatorGrid}>
+            {externalProviders.map((p) => {
+              const on = draftProviders.includes(p.name);
+              return (
+                <button
+                  key={p.name}
+                  type="button"
+                  className={s.pickChip}
+                  data-on={on}
+                  title={p.name}
+                  onClick={() =>
+                    setDraftProviders((prev) =>
+                      prev.includes(p.name)
+                        ? prev.filter((x) => x !== p.name)
+                        : [...prev, p.name],
+                    )
+                  }
+                >
+                  {on && <Check className="h-3 w-3 shrink-0" />}
+                  <span>{p.name}</span>
+                  <span className="font-mono text-[10px] opacity-75 shrink-0">
+                    ({p.realNodeCount})
+                  </span>
+                </button>
+              );
+            })}
           </div>
         </div>
       )}
 
-      {/* Active Preset Groups Strip */}
-      <div className={s.groupStrip}>
-        <span className={s.groupStripLabel}>
-          <Sparkles size={12} />
-          分组模板：
-        </span>
-        {allGroups.map((g) => (
-          <span key={g.id} className={s.groupChip}>
-            <strong>{g.name}</strong>
-            <em>{g.providers.join(" + ")}</em>
-            {!g.builtin && (
-              <button
-                type="button"
-                className={s.groupDel}
-                title={`删除分组「${g.name}」`}
-                onClick={() => handleDeleteGroup(g.id)}
-              >
-                <Trash2 size={10.5} />
-              </button>
-            )}
-          </span>
-        ))}
-      </div>
-
-      {/* Access Control Matrix Table */}
-      {externalProviders.length === 0 ? (
-        <div className={s.empty}>
-          暂无外部订阅源，请先在「订阅管理 / 节点管理」中导入外部订阅（机场）。
+      {/* 成员授权列表（胶囊流 + 可搜索选择器，任意数量机场都不横向溢出） */}
+      {loading ? (
+        <div className={s.emptyState}>
+          <Loader2 className="inline h-4 w-4 animate-spin mr-1.5" />
+          正在加载订阅与实时节点统计…
         </div>
+      ) : files.length === 0 ? (
+        <div className={s.emptyState}>暂无可分配的成员订阅文件</div>
       ) : (
-        <div className={s.tableScroll}>
-          <table className={s.matrix}>
-            <thead>
-              <tr>
-                <th className={s.memberCol}>成员订阅与固定出口</th>
-                <th className={s.groupCol}>快速套用分组</th>
-                {externalProviders.map((p) => (
-                  <th key={p.name} className={s.provCol}>
-                    <div className={s.provHead}>
-                      <span>{p.name}</span>
-                      {typeof p.node_count === "number" && p.node_count > 0 && (
-                        <em>{p.node_count} 节点</em>
-                      )}
-                    </div>
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {files.map((file) => {
-                const tags = file.selected_tags ?? [];
-                const exitTags = tags.filter(isInternalExitTag);
-                const curProviders = tags.filter((t) => !isInternalExitTag(t));
-                const matchedGroup = allGroups.find((g) =>
-                  sameSet(g.providers, curProviders),
-                );
-                const isSaving = savingId === file.id;
+        <div className={s.memberList}>
+          {files.map((file) => {
+            const tags = file.selected_tags ?? [];
+            const curProviders = tags.filter((t) => !isInternalExitTag(t));
+            const exitTags = tags.filter(isInternalExitTag);
+            const totalNodes = countGroupNodes(curProviders);
+            const matchedPreset = presetGroups.find((g) =>
+              sameTagSet(g.providers, curProviders),
+            );
+            const isSaving = savingId === file.id;
 
-                return (
-                  <tr key={file.id} data-saving={isSaving ? "true" : undefined}>
-                    <td className={s.memberCell}>
-                      <div className={s.memberNameRow}>
-                        <strong>{cleanSubName(file.name)}</strong>
-                        {matchedGroup ? (
-                          <span className={s.matchedTag}>
-                            <Layers size={10.5} />
-                            {matchedGroup.name}
-                          </span>
-                        ) : curProviders.length > 0 ? (
-                          <span className={s.customTag}>自定义组合</span>
-                        ) : (
-                          <span className={s.warnTag}>未分配机场</span>
+            return (
+              <div key={file.id} className={s.memberRow}>
+                {/* 左侧：成员名 + 节点汇总 + 固定出口 */}
+                <div className={s.memberInfo}>
+                  <div className={s.memberNameLine}>
+                    <strong title={file.name}>{cleanSubName(file.name)}</strong>
+                    <span
+                      className={s.statusBadge}
+                      data-warn={curProviders.length === 0}
+                    >
+                      {curProviders.length === 0
+                        ? "未分配"
+                        : `${curProviders.length} 机场 · ${totalNodes} 节点`}
+                    </span>
+                  </div>
+                  <div className={s.exitLine} data-bound={exitTags.length > 0}>
+                    <ShieldCheck className="h-3 w-3 shrink-0" />
+                    <span title={exitTags.join(" · ") || "未绑定固定出口标签"}>
+                      {exitTags.length > 0
+                        ? `固定出口: ${exitTags.join(" · ")}`
+                        : "未绑定固定出口标签"}
+                    </span>
+                  </div>
+                </div>
+
+                {/* 中间：已授权机场胶囊流 + 分配机场按钮 */}
+                <div className={s.chipsFlow}>
+                  {curProviders.map((provName) => {
+                    const cnt = providerMap.get(provName)?.realNodeCount ?? 0;
+                    const isEmpty = cnt === 0;
+                    return (
+                      <span
+                        key={provName}
+                        className={s.assignedChip}
+                        data-empty={isEmpty}
+                        title={
+                          isEmpty
+                            ? `${provName}（当前 0 节点，请先在外部机场源同步）`
+                            : `${provName}（${cnt} 节点）`
+                        }
+                      >
+                        {isEmpty && (
+                          <AlertTriangle className="h-3 w-3 shrink-0" />
                         )}
-                      </div>
-                      <div className={s.memberSub}>
-                        {exitTags.length > 0 ? (
-                          <span className={s.exitTag}>
-                            <ShieldCheck size={11} />
-                            固定出口：{exitTags.join(", ")}
-                          </span>
-                        ) : (
-                          <span className={s.noExitTag}>未绑定固定出口标签</span>
-                        )}
-                      </div>
-                    </td>
+                        <span className={s.assignedName}>{provName}</span>
+                        <span className={s.assignedCnt}>
+                          {isEmpty ? "0·待同步" : `${cnt}`}
+                        </span>
+                        <button
+                          type="button"
+                          className={s.chipRemove}
+                          disabled={isSaving}
+                          title={`移除 ${provName}`}
+                          onClick={() => handleRemoveChip(file, provName)}
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </span>
+                    );
+                  })}
 
-                    <td className={s.groupCell}>
-                      <div className={s.quickGroups}>
-                        {allGroups.map((g) => {
-                          const isCur = sameSet(g.providers, curProviders);
-                          return (
-                            <button
-                              key={g.id}
-                              type="button"
-                              disabled={isSaving || isCur}
-                              className={s.quickBtn}
-                              data-active={isCur ? "true" : undefined}
-                              onClick={() =>
-                                void updateFileProviders(file, g.providers)
-                              }
-                              title={`将 ${cleanSubName(file.name)} 切换为：${g.providers.join(" + ")}`}
-                            >
-                              {g.name}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </td>
+                  <button
+                    type="button"
+                    className={s.addAirportBtn}
+                    disabled={isSaving}
+                    onClick={() => openPicker(file)}
+                  >
+                    {isSaving ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Plus className="h-3 w-3" />
+                    )}
+                    <span>
+                      {curProviders.length > 0 ? "调整机场" : "分配机场"}
+                    </span>
+                  </button>
+                </div>
 
-                    {externalProviders.map((p) => {
-                      const enabled = curProviders.includes(p.name);
-                      return (
-                        <td key={p.name} className={s.toggleCell}>
-                          <button
-                            type="button"
-                            disabled={isSaving}
-                            className={s.togglePill}
-                            data-on={enabled ? "true" : "false"}
-                            onClick={() => handleToggleCell(file, p.name)}
-                            title={
-                              enabled
-                                ? `点击取消 ${cleanSubName(file.name)} 使用 ${p.name}`
-                                : `点击授权 ${cleanSubName(file.name)} 使用 ${p.name}`
-                            }
-                          >
-                            {isSaving ? (
-                              <Loader2 size={12} className="animate-spin" />
-                            ) : enabled ? (
-                              <>
-                                <Check size={12} />
-                                已授权
-                              </>
-                            ) : (
-                              "未启用"
-                            )}
-                          </button>
-                        </td>
-                      );
-                    })}
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                {/* 右侧：紧凑套用分组下拉 */}
+                <div className={s.rowControls}>
+                  <select
+                    className={s.presetSelect}
+                    disabled={isSaving}
+                    aria-label={`为 ${cleanSubName(file.name)} 套用分组`}
+                    value={matchedPreset ? matchedPreset.id : "__custom__"}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val === "__clear__") {
+                        void updateFileProviders(file, []);
+                        return;
+                      }
+                      const target = presetGroups.find((g) => g.id === val);
+                      if (target) {
+                        void updateFileProviders(file, target.providers);
+                      }
+                    }}
+                  >
+                    <option value="__custom__" disabled>
+                      {matchedPreset ? matchedPreset.name : "套用分组…"}
+                    </option>
+                    {presetGroups.map((g) => (
+                      <option key={g.id} value={g.id}>
+                        {g.name} ({g.providers.length})
+                      </option>
+                    ))}
+                    {curProviders.length > 0 && (
+                      <option value="__clear__">清空外部机场</option>
+                    )}
+                  </select>
+                </div>
+              </div>
+            );
+          })}
         </div>
       )}
+
+      {/* 可搜索的多机场分配弹窗（支持 10+ / 30+ 机场快速筛选） */}
+      <Dialog
+        open={Boolean(pickerFile)}
+        onOpenChange={(open) => {
+          if (!open) setPickerFile(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>
+              分配外部机场 · {pickerFile ? cleanSubName(pickerFile.name) : ""}
+            </DialogTitle>
+            <DialogDescription>
+              勾选该成员订阅可使用的外部机场，保存后自动保留其固定出口落地节点。
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-3 py-1">
+            <div className={s.pickerSearch}>
+              <div className="relative flex-1">
+                <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <Input
+                  value={pickerSearch}
+                  onChange={(e) => setPickerSearch(e.target.value)}
+                  placeholder="搜索外部机场名称…"
+                  className="pl-8 h-8 text-xs"
+                />
+              </div>
+              <div className={s.pickerFilterTabs} role="group">
+                <button
+                  type="button"
+                  aria-pressed={pickerFilter === "all"}
+                  onClick={() => setPickerFilter("all")}
+                >
+                  全部 ({externalProviders.length})
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={pickerFilter === "ready"}
+                  onClick={() => setPickerFilter("ready")}
+                >
+                  有节点 ({readyProviderNames.length})
+                </button>
+                {emptyProvidersCount > 0 && (
+                  <button
+                    type="button"
+                    aria-pressed={pickerFilter === "empty"}
+                    onClick={() => setPickerFilter("empty")}
+                  >
+                    待同步 ({emptyProvidersCount})
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className={s.pickerList}>
+              {filteredPickerProviders.length === 0 ? (
+                <div className={s.emptyState}>没有匹配的外部机场</div>
+              ) : (
+                filteredPickerProviders.map((p) => {
+                  const checked = pickerSelected.includes(p.name);
+                  return (
+                    <button
+                      key={p.name}
+                      type="button"
+                      className={s.pickerItem}
+                      data-checked={checked}
+                      onClick={() =>
+                        setPickerSelected((prev) =>
+                          prev.includes(p.name)
+                            ? prev.filter((x) => x !== p.name)
+                            : [...prev, p.name],
+                        )
+                      }
+                    >
+                      <div className={s.pickerItemLeft}>
+                        <span className={s.pickerCheck}>
+                          {checked && <Check className="h-3 w-3" />}
+                        </span>
+                        <span className={s.pickerName} title={p.name}>
+                          {p.name}
+                        </span>
+                      </div>
+                      <span
+                        className={s.sourceCount}
+                        style={
+                          p.realNodeCount === 0
+                            ? { color: "#d97706" }
+                            : undefined
+                        }
+                      >
+                        {p.realNodeCount > 0
+                          ? `${p.realNodeCount} 节点`
+                          : "0 节点 · 待同步"}
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
+
+          <DialogFooter className="flex items-center justify-between sm:justify-between gap-2">
+            <span className="text-xs text-muted-foreground font-mono">
+              已选 {pickerSelected.length} 机场 ·{" "}
+              {countGroupNodes(pickerSelected)} 节点
+            </span>
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setPickerFile(null)}
+              >
+                取消
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => void handleConfirmPicker()}
+              >
+                保存授权
+              </Button>
+            </div>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

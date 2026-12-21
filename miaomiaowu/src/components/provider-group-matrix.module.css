@@ -1,115 +1,238 @@
 .wrap {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 14px 18px 18px;
+  gap: 14px;
+  padding: 16px 18px 18px;
 }
 
-.loading {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 28px 16px;
-  font-size: 12.5px;
-  color: var(--muted-foreground);
-}
-
-.topBar {
+.header {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 10px 16px;
+  gap: 12px;
 }
-.topInfo {
+
+.titleGroup {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
   min-width: 0;
-  flex: 1;
 }
-.topBadge {
-  display: inline-flex;
+
+.titleRow {
+  display: flex;
   align-items: center;
-  gap: 6px;
-  font-size: 13px;
+  gap: 8px;
+  font-size: 14.5px;
   font-weight: 660;
   color: var(--foreground);
 }
-.topBadge svg {
+
+.titleRow svg {
   color: var(--primary);
 }
-.topDesc {
-  margin: 0;
+
+.sub {
   font-size: 12px;
   color: var(--muted-foreground);
-  line-height: 1.5;
-}
-.topActions {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  flex-shrink: 0;
+  line-height: 1.45;
 }
 
-.ghostBtn,
-.primaryBtn,
-.saveGroupBtn {
+.actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.btn,
+.btnPrimary {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 29px;
+  height: 30px;
   padding: 0 11px;
   border-radius: 8px;
-  font-size: 11.5px;
-  font-weight: 580;
+  font-size: 12px;
+  font-weight: 560;
   cursor: pointer;
   white-space: nowrap;
   transition: all 0.14s ease;
 }
-.ghostBtn {
+
+.btn {
   border: 1px solid var(--border);
   background: var(--card);
-  color: var(--muted-foreground);
-}
-.ghostBtn:hover {
   color: var(--foreground);
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--muted);
   border-color: var(--sr-border-strong);
 }
-.primaryBtn {
-  border: 1px solid color-mix(in srgb, var(--primary) 36%, var(--border));
-  background: color-mix(in srgb, var(--primary) 9%, var(--card));
+
+.btnPrimary {
+  border: 1px solid color-mix(in srgb, var(--primary) 42%, var(--border));
+  background: color-mix(in srgb, var(--primary) 10%, var(--card));
   color: var(--primary);
 }
-.primaryBtn:hover {
+
+.btnPrimary:hover:not(:disabled) {
   background: var(--primary);
   border-color: var(--primary);
   color: var(--primary-foreground);
 }
-.saveGroupBtn {
-  border: 1px solid var(--primary);
-  background: var(--primary);
-  color: var(--primary-foreground);
-}
-.saveGroupBtn:hover {
-  filter: brightness(1.06);
+
+.btn:disabled,
+.btnPrimary:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 
-.creatorBox {
-  padding: 11px 13px;
-  border-radius: 12px;
-  border: 1px solid color-mix(in srgb, var(--primary) 28%, var(--border));
-  background: color-mix(in srgb, var(--primary) 4%, var(--card));
-}
-.creatorRow {
+/* === Airport Pool Health Strip === */
+.poolStrip {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px 10px;
+  gap: 7px;
+  padding: 9px 12px;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--muted) 36%, var(--card));
+  border: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
 }
+
+.stripLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+  margin-right: 4px;
+}
+
+.sourceTag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 240px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 9999px;
+  border: 1px solid color-mix(in srgb, #10b981 30%, var(--border));
+  background: color-mix(in srgb, #10b981 9%, var(--card));
+  font-size: 11.5px;
+  color: var(--foreground);
+}
+
+.sourceTag[data-empty="true"] {
+  border-color: color-mix(in srgb, #f59e0b 40%, var(--border));
+  background: color-mix(in srgb, #f59e0b 10%, var(--card));
+}
+
+.sourceName {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sourceCount {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 620;
+  color: #059669;
+  flex-shrink: 0;
+}
+
+:global(.dark) .sourceCount {
+  color: #34d399;
+}
+
+.sourceTag[data-empty="true"] .sourceCount {
+  color: #d97706;
+}
+
+:global(.dark) .sourceTag[data-empty="true"] .sourceCount {
+  color: #fbbf24;
+}
+
+/* === Group Preset Bar === */
+.presetBar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--muted) 26%, var(--card));
+  border: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
+}
+
+.presetPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  font-size: 11.5px;
+  color: var(--foreground);
+  max-width: 300px;
+}
+
+.presetPill strong {
+  font-weight: 640;
+  white-space: nowrap;
+}
+
+.presetMeta {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+
+.presetDel {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border: none;
+  border-radius: 9999px;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+.presetDel:hover {
+  background: rgba(239, 68, 68, 0.14);
+  color: #ef4444;
+}
+
+/* === Inline Group Creator === */
+.creatorBox {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--primary) 34%, var(--border));
+  background: color-mix(in srgb, var(--primary) 4%, var(--card));
+}
+
+.creatorTop {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .creatorInput {
-  flex: 1 1 200px;
   height: 30px;
   padding: 0 10px;
   border-radius: 8px;
@@ -117,300 +240,365 @@
   background: var(--card);
   color: var(--foreground);
   font-size: 12px;
-  outline: none;
+  min-width: 180px;
+  flex: 1;
+  max-width: 260px;
 }
-.creatorInput:focus {
-  border-color: var(--primary);
-}
-.creatorChecks {
-  display: inline-flex;
-  align-items: center;
+
+.creatorGrid {
+  display: flex;
   flex-wrap: wrap;
   gap: 6px;
 }
+
 .pickChip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  height: 27px;
+  gap: 5px;
+  height: 26px;
   padding: 0 9px;
-  border-radius: 9999px;
+  border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--card);
   color: var(--muted-foreground);
   font-size: 11.5px;
-  font-weight: 550;
   cursor: pointer;
+  max-width: 240px;
   transition: all 0.13s ease;
 }
-.pickChip[data-active="true"] {
-  border-color: color-mix(in srgb, #10b981 45%, var(--border));
-  background: color-mix(in srgb, #10b981 12%, var(--card));
-  color: #059669;
-  font-weight: 620;
+
+.pickChip[data-on="true"] {
+  border-color: color-mix(in srgb, var(--primary) 48%, var(--border));
+  background: color-mix(in srgb, var(--primary) 12%, var(--card));
+  color: var(--primary);
+  font-weight: 600;
 }
-:global(.dark) .pickChip[data-active="true"] {
+
+.pickChip span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* === Scalable Member Assignment Rows (Zero Horizontal Scroll) === */
+.memberList {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.memberRow {
+  display: grid;
+  grid-template-columns: minmax(190px, 240px) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px 16px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--border) 86%, transparent);
+  background: var(--card);
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.memberRow:hover {
+  border-color: color-mix(in srgb, var(--primary) 32%, var(--border));
+}
+
+.memberInfo {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.memberNameLine {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.memberNameLine strong {
+  font-size: 14px;
+  font-weight: 670;
+  color: var(--foreground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.statusBadge {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 620;
+  padding: 1px 7px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--primary) 10%, var(--card));
+  color: var(--primary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.statusBadge[data-warn="true"] {
+  background: color-mix(in srgb, #f59e0b 14%, var(--card));
+  color: #d97706;
+}
+
+:global(.dark) .statusBadge[data-warn="true"] {
+  color: #fbbf24;
+}
+
+.exitLine {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.exitLine[data-bound="true"] {
+  color: #059669;
+}
+
+:global(.dark) .exitLine[data-bound="true"] {
   color: #34d399;
 }
 
-.groupStrip {
+/* Center: Authorized Airport Chips Flow */
+.chipsFlow {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-  padding: 8px 11px;
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--muted) 38%, var(--card));
-  border: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
+  min-width: 0;
 }
-.groupStripLabel {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--muted-foreground);
-}
-.groupStripLabel svg {
-  color: var(--primary);
-}
-.groupChip {
+
+.assignedChip {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 24px;
-  padding: 0 8px;
+  height: 26px;
+  padding: 0 6px 0 9px;
   border-radius: 9999px;
-  background: var(--card);
-  border: 1px solid var(--border);
-  font-size: 11px;
-}
-.groupChip strong {
-  font-weight: 620;
-  color: var(--foreground);
-}
-.groupChip em {
-  font-style: normal;
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  color: var(--muted-foreground);
-}
-.groupDel {
-  display: inline-flex;
-  align-items: center;
-  border: none;
-  background: transparent;
-  color: var(--muted-foreground);
-  cursor: pointer;
-  padding: 1px;
-}
-.groupDel:hover {
-  color: #ef4444;
-}
-
-.tableScroll {
-  overflow-x: auto;
-  border-radius: 12px;
-  border: 1px solid color-mix(in srgb, var(--border) 88%, transparent);
-  background: var(--card);
-}
-.matrix {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 12.5px;
-}
-.matrix th {
-  text-align: left;
-  padding: 10px 14px;
+  border: 1px solid color-mix(in srgb, #10b981 36%, transparent);
+  background: color-mix(in srgb, #10b981 11%, var(--card));
+  color: #047857;
   font-size: 11.5px;
-  font-weight: 620;
-  color: var(--muted-foreground);
-  background: color-mix(in srgb, var(--muted) 42%, var(--card));
-  border-bottom: 1px solid var(--border);
-  white-space: nowrap;
-}
-.matrix td {
-  padding: 11px 14px;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 62%, transparent);
-  vertical-align: middle;
-}
-.matrix tbody tr:last-child td {
-  border-bottom: none;
-}
-.matrix tbody tr:hover td {
-  background: color-mix(in srgb, var(--muted) 22%, transparent);
-}
-.matrix tbody tr[data-saving="true"] {
-  opacity: 0.65;
-}
-
-.memberCol {
-  min-width: 210px;
-}
-.groupCol {
-  min-width: 220px;
-}
-.provCol {
-  text-align: center !important;
-  min-width: 120px;
-}
-.provHead {
-  display: inline-flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 2px;
-}
-.provHead span {
-  font-size: 12px;
-  font-weight: 660;
-  color: var(--foreground);
-}
-.provHead em {
-  font-style: normal;
-  font-family: var(--font-mono);
-  font-size: 10px;
-  color: var(--muted-foreground);
-}
-
-.memberCell {
-  min-width: 210px;
-}
-.memberNameRow {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  flex-wrap: wrap;
-}
-.memberNameRow strong {
-  font-size: 13.5px;
-  font-weight: 660;
-  color: var(--foreground);
-}
-.matchedTag,
-.customTag,
-.warnTag {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  height: 19px;
-  padding: 0 7px;
-  border-radius: 9999px;
-  font-size: 10.5px;
   font-weight: 600;
+  max-width: 240px;
 }
-.matchedTag {
-  background: color-mix(in srgb, var(--primary) 11%, transparent);
-  color: var(--primary);
+
+:global(.dark) .assignedChip {
+  color: #34d399;
 }
-.customTag {
-  background: var(--muted);
-  color: var(--muted-foreground);
-}
-.warnTag {
-  background: rgba(245, 158, 11, 0.14);
+
+.assignedChip[data-empty="true"] {
+  border-color: color-mix(in srgb, #f59e0b 45%, transparent);
+  background: color-mix(in srgb, #f59e0b 12%, var(--card));
   color: #b45309;
 }
-:global(.dark) .warnTag {
+
+:global(.dark) .assignedChip[data-empty="true"] {
   color: #fbbf24;
 }
 
-.memberSub {
-  margin-top: 3px;
-  font-size: 11px;
+.assignedName {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.exitTag {
+
+.assignedCnt {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  opacity: 0.85;
+  flex-shrink: 0;
+}
+
+.chipRemove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border: none;
+  border-radius: 9999px;
+  background: transparent;
+  color: inherit;
+  opacity: 0.7;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.chipRemove:hover:not(:disabled) {
+  opacity: 1;
+  background: rgba(239, 68, 68, 0.16);
+  color: #ef4444;
+}
+
+.addAirportBtn {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-family: var(--font-mono);
-  color: var(--sr-teal);
-}
-.noExitTag {
-  color: var(--muted-foreground);
-  opacity: 0.72;
-}
-
-.quickGroups {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 5px;
-}
-.quickBtn {
-  height: 23px;
-  padding: 0 8px;
-  border-radius: 6px;
-  border: 1px solid var(--border);
-  background: var(--card);
-  color: var(--muted-foreground);
-  font-size: 11px;
-  font-weight: 540;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 9999px;
+  border: 1px dashed color-mix(in srgb, var(--primary) 42%, var(--border));
+  background: transparent;
+  color: var(--primary);
+  font-size: 11.5px;
+  font-weight: 580;
   cursor: pointer;
   white-space: nowrap;
   transition: all 0.13s ease;
 }
-.quickBtn:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
-  color: var(--primary);
+
+.addAirportBtn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--primary) 10%, var(--card));
+  border-style: solid;
 }
-.quickBtn[data-active="true"] {
-  border-color: color-mix(in srgb, var(--primary) 35%, transparent);
-  background: var(--sr-accent-soft);
-  color: var(--sr-accent);
-  font-weight: 620;
+
+/* Right: Compact Preset Dropdown */
+.rowControls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.presetSelect {
+  height: 29px;
+  padding: 0 26px 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 11.5px;
+  font-weight: 560;
+  cursor: pointer;
+  max-width: 150px;
+}
+
+.presetSelect:disabled {
+  opacity: 0.55;
   cursor: default;
 }
 
-.toggleCell {
-  text-align: center;
+/* === Searchable Airport Picker Dialog === */
+.pickerSearch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
-.togglePill {
+
+.pickerFilterTabs {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--muted);
+  border: 1px solid var(--border);
+  gap: 2px;
+}
+
+.pickerFilterTabs button {
+  height: 24px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.pickerFilterTabs button[aria-pressed="true"] {
+  background: var(--card);
+  color: var(--foreground);
+  font-weight: 630;
+}
+
+.pickerList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 320px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.pickerItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  cursor: pointer;
+  transition: all 0.13s ease;
+  text-align: left;
+}
+
+.pickerItem:hover {
+  border-color: color-mix(in srgb, var(--primary) 38%, var(--border));
+}
+
+.pickerItem[data-checked="true"] {
+  border-color: color-mix(in srgb, #10b981 48%, var(--border));
+  background: color-mix(in srgb, #10b981 8%, var(--card));
+}
+
+.pickerItemLeft {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.pickerCheck {
+  width: 17px;
+  height: 17px;
+  border-radius: 5px;
+  border: 1.5px solid var(--border);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  min-width: 78px;
-  height: 28px;
-  padding: 0 10px;
-  border-radius: 9999px;
-  font-size: 11.5px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: all 0.14s ease;
-}
-.togglePill[data-on="true"] {
-  border: 1px solid color-mix(in srgb, #10b981 40%, transparent);
-  background: color-mix(in srgb, #10b981 12%, var(--card));
-  color: #059669;
-}
-.togglePill[data-on="true"]:hover:not(:disabled) {
-  background: color-mix(in srgb, #10b981 20%, var(--card));
-}
-:global(.dark) .togglePill[data-on="true"] {
-  color: #34d399;
-}
-.togglePill[data-on="false"] {
-  border: 1px dashed var(--border);
-  background: transparent;
-  color: var(--muted-foreground);
-}
-.togglePill[data-on="false"]:hover:not(:disabled) {
-  border-style: solid;
-  border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
-  color: var(--primary);
+  flex-shrink: 0;
+  color: #fff;
 }
 
-.empty {
-  padding: 24px;
+.pickerItem[data-checked="true"] .pickerCheck {
+  background: #10b981;
+  border-color: #10b981;
+}
+
+.pickerName {
+  font-size: 13px;
+  font-weight: 620;
+  color: var(--foreground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.emptyState {
+  padding: 28px 16px;
   text-align: center;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--muted-foreground);
-  border: 1px dashed var(--border);
-  border-radius: 12px;
 }
 
-@media (max-width: 640px) {
-  .wrap {
-    padding: 12px 12px 14px;
+@media (max-width: 860px) {
+  .memberRow {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+  .rowControls {
+    justify-content: flex-end;
   }
 }
