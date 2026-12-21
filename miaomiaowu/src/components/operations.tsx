@@ -991,6 +991,36 @@ function Schedule({ d }: { d: Pilot }) {
     { save, pending } = useSave();
   const routes = d.routes ?? [],
     scores = d.scores ?? {};
+  const providerPools = useMemo(() => {
+    const map = new Map<string, string[]>();
+    const classify = (n: string) => {
+      if (n.startsWith("JMS-")) return "JMS";
+      if (n.startsWith("WgetCloud-")) return "WgetCloud";
+      const idx = n.indexOf("-");
+      if (idx > 0 && idx <= 32) {
+        const pref = n.slice(0, idx).trim();
+        if (pref.length >= 3 && !/^(hk|jp|us|sg|tw|kr|uk|de|fr|nl|fu)$/i.test(pref)) {
+          return pref;
+        }
+      }
+      return "其他机场";
+    };
+    for (const r of routes) {
+      const k = classify(r);
+      const list = map.get(k);
+      if (list) list.push(r);
+      else map.set(k, [r]);
+    }
+    return Array.from(map.entries());
+  }, [routes]);
+  const preferOptions = useMemo<[string, string][]>(() => {
+    const keys = new Set<string>(["JMS", "WgetCloud"]);
+    for (const [k] of providerPools) {
+      if (k !== "其他机场") keys.add(k);
+    }
+    if (p.prefer) keys.add(p.prefer);
+    return [["none", "不偏好"], ...Array.from(keys).map((k): [string, string] => [k, k])];
+  }, [providerPools, p.prefer]);
   return (
     <div className={s.workspace}>
       <div className={s.primary}>
@@ -1045,11 +1075,7 @@ function Schedule({ d }: { d: Pilot }) {
                 label="供应商偏好"
                 value={p.prefer || "none"}
                 change={(v) => set({ ...p, prefer: v === "none" ? "" : v })}
-                options={[
-                  ["none", "不偏好"],
-                  ["JMS", "JMS"],
-                  ["WgetCloud", "WgetCloud"],
-                ]}
+                options={preferOptions}
               />
             </label>
             <label>
@@ -1119,8 +1145,7 @@ function Schedule({ d }: { d: Pilot }) {
             <ChartNoAxesColumn />
             线路池健康度
           </h2>
-          {["JMS", "WgetCloud"].map((provider) => {
-            const pool = routes.filter((n) => n.startsWith(provider + "-"));
+          {providerPools.map(([provider, pool]) => {
             if (!pool.length) return null;
             const active = pool.filter((n) => scores[n] && !scores[n].reason);
             const values = active

@@ -33,7 +33,7 @@ def event(db,dev,t,kind,**detail):
 
 def update_policy(db,ident,p,names,t):
     if not isinstance(p,dict) or set(p)!=set(DEFAULTS):raise ValueError()
-    if p['profile'] not in ('default','home','office','mobile') or p['prefer'] not in ('','JMS','WgetCloud') or type(p['quiet'])!=bool:raise ValueError()
+    if p['profile'] not in ('default','home','office','mobile') or not isinstance(p['prefer'],str) or len(p['prefer'])>64 or type(p['quiet'])!=bool:raise ValueError()
     if not isinstance(p['avoid'],list) or not set(p['avoid'])<set(names):raise ValueError()
     if settings(db,ident,DEFAULTS)['profile']!=p['profile']:
         write(db,'boundary:'+ident,dict(start=t))
@@ -135,7 +135,7 @@ def vendors(db,items):
     output=[]
     for raw in items:
         name=raw.get('name')
-        if name not in ('JMS','WgetCloud'):continue
+        if not name or name.lower().startswith('smartrealm'):continue
         item={k:raw.get(k) for k in ('name','upload','download','total','expire','last_sync_at','auto_update','traffic_mode')}
         mode=item['traffic_mode']
         used=None if not item['total'] or mode=='none' else sum(item[k] or 0 for k in ('upload','download') if mode in (k,'both',None,''))

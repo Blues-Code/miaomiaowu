@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "0.4.3"
+	agentVersion           = "0.4.4"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -622,7 +622,10 @@ func readGroupState(ctx context.Context, apiBase, secret, groupName string) (*gr
 		history:    make(map[string][][2]int64, len(g.All)),
 	}
 	for _, rawName := range g.All {
-		if !strings.HasPrefix(rawName, "JMS-") && !strings.HasPrefix(rawName, "WgetCloud-") {
+		if rawName == "DIRECT" || rawName == "REJECT" || rawName == "COMPATIBLE" || rawName == "PASS" {
+			continue
+		}
+		if !strings.HasSuffix(rawName, routeSuffix) && !strings.HasPrefix(rawName, "JMS-") && !strings.HasPrefix(rawName, "WgetCloud-") {
 			continue
 		}
 		clean := stripRouteSuffix(rawName)
@@ -650,7 +653,7 @@ func readGroupState(ctx context.Context, apiBase, secret, groupName string) (*gr
 		}
 	}
 	if len(st.routes) == 0 {
-		return nil, errors.New("no SmartRealm JMS-/WgetCloud- routes found in proxy group")
+		return nil, errors.New("no SmartRealm routes found in proxy group")
 	}
 	st.nowRaw = g.Now
 	if st.nowRaw == "" || st.rawByClean[stripRouteSuffix(st.nowRaw)] != st.nowRaw {

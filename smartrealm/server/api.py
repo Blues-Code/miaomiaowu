@@ -29,7 +29,7 @@ def verify(raw,signature):
     return ident,entry,m
 
 def route(name):
-    return isinstance(name,str) and name.startswith(('JMS-','WgetCloud-')) and 0<len(name)<=100 and name.isprintable()
+    return isinstance(name,str) and 0<len(name)<=120 and name.isprintable() and name not in ('DIRECT','REJECT','COMPATIBLE','PASS') and not name.startswith('SmartRealm')
 
 def number(n):return type(n)==int and 0<=n<=60000
 
@@ -361,7 +361,7 @@ def record(raw,signature):
     now=int(time.time())
     if type(msg['delay'])!=int or not 0<msg['delay']<=60000:raise ValueError()
     name=msg['node']
-    if not isinstance(name,str) or not name.startswith(('JMS-','WgetCloud-')) or len(name)>100:raise ValueError()
+    if not isinstance(name,str) or not 0<len(name)<=120 or not name.isprintable() or name in ('DIRECT','REJECT','COMPATIBLE','PASS'):raise ValueError()
     ip=ipaddress.IPv4Address(str(msg['ip']))
     if not ip.is_global:raise ValueError()
     with guard:
@@ -510,7 +510,7 @@ class Handler(BaseHTTPRequestHandler):
             if cmd=='cost':
                 key=req.get('provider')
                 price=req.get('price')
-                if key not in ('JMS','WgetCloud') or type(price) not in (int,float) or not 0<=price<=100000 or req.get('currency') not in ('CNY','USD'):return self.send_error(400)
+                if not isinstance(key,str) or not 0<len(key)<=64 or not key.isprintable() or key.lower().startswith('smartrealm') or type(price) not in (int,float) or not 0<=price<=100000 or req.get('currency') not in ('CNY','USD'):return self.send_error(400)
                 with ops.session(SCORES) as db:ops.write(db,'cost:'+key,dict(price=price,currency=req['currency']))
                 self.send_response(204);self.end_headers();return
             if cmd in ('measure','all','select','auto','preferences','fullPath'):
