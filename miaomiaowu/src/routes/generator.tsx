@@ -344,24 +344,37 @@ function SubscriptionGeneratorPage() {
   })
 
   // 获取数据库模板列表（新模板系统）
-  const { data: dbTemplates = [] } = useQuery<Template[]>({
+  // 注意：其他页面（如 /templates、/subscribe-files）共用 queryKey ['templates'] 且返回 { templates: [...] }，
+  // 这里兼容数组和对象两种缓存形态，防止跨页切换时触发 .map is not a function。
+  const { data: dbTemplatesRaw } = useQuery<Template[] | { templates?: Template[] }>({
     queryKey: ['templates'],
     queryFn: async () => {
       const response = await api.get('/api/admin/templates')
-      return response.data.templates || []
+      return response.data?.templates || []
     },
     enabled: Boolean(auth.accessToken) && useNewTemplateSystem,
   })
+  const dbTemplates: Template[] = Array.isArray(dbTemplatesRaw)
+    ? dbTemplatesRaw
+    : Array.isArray(dbTemplatesRaw?.templates)
+      ? dbTemplatesRaw.templates
+      : []
 
   // 获取旧模板列表（旧模板系统）
-  const { data: oldTemplates = [] } = useQuery<string[]>({
+  // 同上：兼容其他页面（如 /templates-v3、command-palette）共用 queryKey ['rule-templates'] 返回对象的情况。
+  const { data: oldTemplatesRaw } = useQuery<string[] | { templates?: string[] }>({
     queryKey: ['rule-templates'],
     queryFn: async () => {
       const response = await api.get('/api/admin/rule-templates')
-      return response.data.templates || []
+      return response.data?.templates || []
     },
     enabled: Boolean(auth.accessToken) && !useNewTemplateSystem,
   })
+  const oldTemplates: string[] = Array.isArray(oldTemplatesRaw)
+    ? oldTemplatesRaw
+    : Array.isArray(oldTemplatesRaw?.templates)
+      ? oldTemplatesRaw.templates
+      : []
 
   // 获取 V3 模板列表
   const { data: v3TemplatesData } = useQuery({
