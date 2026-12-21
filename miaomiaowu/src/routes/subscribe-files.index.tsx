@@ -28,7 +28,9 @@ import { ScrollArea } from '@/components/ui/scroll-area'
 import { Calendar } from '@/components/ui/calendar'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { cn } from '@/lib/utils'
-import { Copy, Layers, Upload, Download, Edit, Settings, Save, Trash2, RefreshCw, ChevronDown, ChevronUp, ExternalLink, Eye, Calendar as CalendarIcon, Plus, Check, Ban, Info, Clock } from 'lucide-react'
+import { Copy, Layers, Upload, Download, Edit, Settings, Save, Trash2, RefreshCw, ChevronDown, ChevronUp, ExternalLink, Eye, Calendar as CalendarIcon, Plus, Check, Ban, Info, Clock, FolderKanban, ShieldCheck, LayoutGrid, List } from 'lucide-react'
+import { ProviderGroupMatrix } from '@/components/provider-group-matrix'
+import s from './subscribe-files.module.css'
 import { EditNodesDialog } from '@/components/edit-nodes-dialog'
 import { MobileEditNodesDialog } from '@/components/mobile-edit-nodes-dialog'
 import { Twemoji } from '@/components/twemoji'
@@ -530,6 +532,25 @@ function SubscribeFilesPage() {
   })
 
   const externalSubs = externalSubsData ?? []
+
+  // 订阅编排工作台标签与视图状态
+  const [studioTab, setStudioTab] = useState<'members' | 'groups' | 'external' | 'providers'>('members')
+  const [memberViewMode, setMemberViewMode] = useState<'cards' | 'classic'>('cards')
+  const [extViewMode, setExtViewMode] = useState<'cards' | 'classic'>('cards')
+
+  // 将第三方外部机场源与系统固定出口源（SmartRealm*）分离展示
+  const { realAirports, internalExits } = useMemo(() => {
+    const airports: ExternalSubscription[] = []
+    const exits: ExternalSubscription[] = []
+    for (const sub of externalSubs) {
+      if (/^smartrealm/i.test(sub.name || '')) {
+        exits.push(sub)
+      } else {
+        airports.push(sub)
+      }
+    }
+    return { realAirports: airports, internalExits: exits }
+  }, [externalSubs])
 
   // 获取用户订阅 token（用于代理集合 MMW 模式）
   const { data: userTokenData } = useQuery({
@@ -2649,38 +2670,111 @@ const handleUpload = () => {
   }
 
   return (
-    <main className='mx-auto w-full max-w-7xl px-4 py-8 sm:px-6 pt-24'>
-      <section className='space-y-4'>
-        <div className='flex flex-col gap-3 sm:gap-4'>
-          <h1 className='text-3xl font-semibold tracking-tight'>订阅管理</h1>
-
-          <div className='flex gap-2'>
-            <p className='text-muted-foreground mt-2'>
-              从Clash订阅链接导入或上传本地文件
-            </p>
+    <main className={s.page}>
+      {/* 顶部磨砂指挥台 */}
+      <header className={s.deck}>
+        <div className={s.deckLeft}>
+          <span className={s.beacon} aria-hidden='true' />
+          <div className={s.deckTitleWrap}>
+            <h1>订阅编排工作台</h1>
+            <div className={s.deckSub}>
+              <span><b>{files.length}</b> 成员订阅</span>
+              <span>·</span>
+              <span><b>{realAirports.length}</b> 外部机场</span>
+              {internalExits.length > 0 && (
+                <>
+                  <span>·</span>
+                  <span><b>{internalExits.length}</b> 固定出口源</span>
+                </>
+              )}
+            </div>
           </div>
         </div>
 
-        <Card>
-          <CardHeader>
-            <div className='flex items-center justify-between'>
-              <div>
-                <CardTitle>订阅列表 ({files.length})</CardTitle>
-                <CardDescription>已添加的订阅文件</CardDescription>
-              </div>
-              <div className='flex items-center gap-2'>
-                {/* 上传文件 */}
-                <Dialog open={uploadDialogOpen} onOpenChange={setUploadDialogOpen}>
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <DialogTrigger asChild>
-                        <Button variant='outline' size='sm'>
-                          <Upload className='h-4 w-4' />
-                        </Button>
-                      </DialogTrigger>
-                    </TooltipTrigger>
-                    <TooltipContent>上传文件</TooltipContent>
-                  </Tooltip>
+        <nav className={s.deckTabs} role='tablist' aria-label='订阅编排工作台导航'>
+          <button
+            type='button'
+            role='tab'
+            aria-selected={studioTab === 'members'}
+            onClick={() => setStudioTab('members')}
+          >
+            <Layers className='h-3.5 w-3.5' />
+            <span>成员订阅</span>
+            <span className={s.tabBadge}>{files.length}</span>
+          </button>
+          <button
+            type='button'
+            role='tab'
+            aria-selected={studioTab === 'groups'}
+            onClick={() => setStudioTab('groups')}
+          >
+            <FolderKanban className='h-3.5 w-3.5' />
+            <span>分组授权矩阵</span>
+            <span className={s.tabBadge}>{realAirports.length}</span>
+          </button>
+          <button
+            type='button'
+            role='tab'
+            aria-selected={studioTab === 'external'}
+            onClick={() => setStudioTab('external')}
+          >
+            <ExternalLink className='h-3.5 w-3.5' />
+            <span>外部机场源</span>
+            <span className={s.tabBadge}>{realAirports.length}</span>
+          </button>
+          {enableProxyProvider && (
+            <button
+              type='button'
+              role='tab'
+              aria-selected={studioTab === 'providers'}
+              onClick={() => setStudioTab('providers')}
+            >
+              <ShieldCheck className='h-3.5 w-3.5' />
+              <span>代理集合</span>
+              <span className={s.tabBadge}>{proxyProviderConfigs.length}</span>
+            </button>
+          )}
+        </nav>
+
+        <div className={s.deckActions}>
+          <button
+            type='button'
+            className={s.actPrimary}
+            onClick={() => setAggregateDialogOpen(true)}
+          >
+            <Layers className='h-3.5 w-3.5' />
+            <span>聚合订阅</span>
+          </button>
+          <button
+            type='button'
+            className={s.actBtn}
+            onClick={() => setUploadDialogOpen(true)}
+          >
+            <Upload className='h-3.5 w-3.5' />
+            <span>上传文件</span>
+          </button>
+          <button
+            type='button'
+            className={s.actBtn}
+            onClick={() => navigate({ to: '/generator' })}
+          >
+            <Plus className='h-3.5 w-3.5' />
+            <span>生成订阅</span>
+          </button>
+          <button
+            type='button'
+            className={s.actBtn}
+            onClick={() => syncExternalSubsMutation.mutate()}
+            disabled={syncExternalSubsMutation.isPending || externalSubs.length === 0}
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${syncExternalSubsMutation.isPending ? 'animate-spin' : ''}`} />
+            <span>{syncExternalSubsMutation.isPending ? '同步中' : '同步外部'}</span>
+          </button>
+        </div>
+      </header>
+
+      {/* 上传文件弹窗（全局挂载，任意标签页均可触发） */}
+      <Dialog open={uploadDialogOpen} onOpenChange={setUploadDialogOpen}>
                   <DialogContent>
                     <DialogHeader>
                       <DialogTitle>上传文件</DialogTitle>
@@ -2767,23 +2861,13 @@ const handleUpload = () => {
                     </DialogFooter>
                   </DialogContent>
                 </Dialog>
-                {/* 聚合订阅 */}
-                <Dialog open={aggregateDialogOpen} onOpenChange={(open) => {
-                  setAggregateDialogOpen(open)
-                  if (!open) {
-                    setAggregateForm({ name: '', description: '', filename: '', selected_tags: [], template_filename: '' })
-                  }
-                }}>
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <DialogTrigger asChild>
-                        <Button variant='outline' size='sm'>
-                          <Layers className='h-4 w-4' />
-                        </Button>
-                      </DialogTrigger>
-                    </TooltipTrigger>
-                    <TooltipContent>聚合订阅</TooltipContent>
-                  </Tooltip>
+      {/* 聚合订阅弹窗（全局挂载，任意标签页均可触发） */}
+      <Dialog open={aggregateDialogOpen} onOpenChange={(open) => {
+        setAggregateDialogOpen(open)
+        if (!open) {
+          setAggregateForm({ name: '', description: '', filename: '', selected_tags: [], template_filename: '' })
+        }
+      }}>
                   <DialogContent className='sm:max-w-lg max-h-[90vh] flex flex-col'>
                     <DialogHeader>
                       <DialogTitle>聚合订阅</DialogTitle>
@@ -2927,31 +3011,181 @@ const handleUpload = () => {
                       </Button>
                     </DialogFooter>
                   </DialogContent>
-                </Dialog>
-                {/* 生成订阅 */}
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button
-                      variant='outline'
-                      size='sm'
-                      onClick={() => navigate({ to: '/generator' })}
-                    >
-                      <Plus className='h-4 w-4' />
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent>生成订阅</TooltipContent>
-                </Tooltip>
-              </div>
+      </Dialog>
+
+      {/* Tab 2: 分组授权矩阵 */}
+      {studioTab === 'groups' && (
+        <section className={s.studioPanel}>
+          <ProviderGroupMatrix />
+        </section>
+      )}
+
+      {/* Tab 1: 成员订阅 */}
+      {studioTab === 'members' && (
+        <section className={s.studioPanel}>
+          <div className={s.panelHead}>
+            <div className={s.panelHeadTitle}>
+              <Layers className='h-4 w-4' />
+              <span>成员订阅</span>
+              <span className={s.panelHeadSub}>
+                每个成员订阅的已授权机场源与固定出口一目了然
+              </span>
             </div>
-          </CardHeader>
-          <CardContent>
-            {isLoading ? (
-              <div className='text-center py-8 text-muted-foreground'>加载中...</div>
-            ) : files.length === 0 ? (
-              <div className='text-center py-8 text-muted-foreground'>
-                暂无订阅，点击上方按钮添加
-              </div>
-            ) : (
+            <div className={s.viewSwitch} role='group' aria-label='成员订阅视图'>
+              <button
+                type='button'
+                aria-pressed={memberViewMode === 'cards'}
+                onClick={() => setMemberViewMode('cards')}
+              >
+                <LayoutGrid className='h-3.5 w-3.5' />
+                <span>卡片视图</span>
+              </button>
+              <button
+                type='button'
+                aria-pressed={memberViewMode === 'classic'}
+                onClick={() => setMemberViewMode('classic')}
+              >
+                <List className='h-3.5 w-3.5' />
+                <span>经典表格</span>
+              </button>
+            </div>
+          </div>
+
+          {isLoading ? (
+            <div className='text-center py-12 text-muted-foreground'>加载中...</div>
+          ) : files.length === 0 ? (
+            <div className='text-center py-12 text-muted-foreground'>
+              暂无订阅，点击右上角按钮添加
+            </div>
+          ) : memberViewMode === 'cards' ? (
+            <div className={s.memberGrid}>
+              {files.map((file, idx) => {
+                const tags = Array.isArray(file.selected_tags) ? file.selected_tags : []
+                const airportTags = tags.filter((t) => !/^smartrealm/i.test(t))
+                const exitTags = tags.filter((t) => /^smartrealm/i.test(t))
+                return (
+                  <article key={file.id} className={s.memberCard}>
+                    <div className={s.memberTop}>
+                      <div className={s.memberTitleCol}>
+                        <div className={s.memberTitleRow}>
+                          <strong title={file.name}>{file.name}</strong>
+                          <Badge variant='secondary' className={cn('text-[10.5px] px-1.5 py-0 h-5', TYPE_COLORS[file.type])}>
+                            {TYPE_LABELS[file.type] || file.type}
+                          </Badge>
+                        </div>
+                        <span className={s.filePill} title={file.filename}>{file.filename}</span>
+                      </div>
+                      <div className={s.cardOrderBtns}>
+                        <button
+                          type='button'
+                          className={s.iconQuiet}
+                          title='上移'
+                          disabled={idx === 0 || reorderMutation.isPending}
+                          onClick={() => handleMoveUp(idx)}
+                        >
+                          <ChevronUp className='h-3.5 w-3.5' />
+                        </button>
+                        <button
+                          type='button'
+                          className={s.iconQuiet}
+                          title='下移'
+                          disabled={idx === files.length - 1 || reorderMutation.isPending}
+                          onClick={() => handleMoveDown(idx)}
+                        >
+                          <ChevronDown className='h-3.5 w-3.5' />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className={s.poolBox}>
+                      <div className={s.poolRowHead}>
+                        <span>可用机场与出口池</span>
+                        <button
+                          type='button'
+                          className={s.poolJumpBtn}
+                          onClick={() => setStudioTab('groups')}
+                        >
+                          调整分组 →
+                        </button>
+                      </div>
+                      <div className={s.poolChips}>
+                        {airportTags.length > 0 ? (
+                          airportTags.map((tag) => (
+                            <span key={tag} className={s.provChip}>{tag}</span>
+                          ))
+                        ) : (
+                          <span className={s.emptyChip}>
+                            {file.selected_node_ids && file.selected_node_ids.length > 0
+                              ? `已按节点手选 (${file.selected_node_ids.length})`
+                              : '未限定外部机场（按配置/全量）'}
+                          </span>
+                        )}
+                        {exitTags.map((tag) => (
+                          <span key={tag} className={s.exitChip}>
+                            <ShieldCheck className='h-3 w-3' />
+                            {tag}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className={s.memberFoot}>
+                      <span className={s.memberMeta}>
+                        {file.latest_version ? `v${file.latest_version} · ` : ''}
+                        {file.updated_at ? dateFormatter.format(new Date(file.updated_at)) : '-'}
+                      </span>
+                      <div className={s.memberActions}>
+                        <button
+                          type='button'
+                          className={s.miniActBtn}
+                          onClick={() => handleEditMetadata(file)}
+                        >
+                          <Settings className='h-3 w-3' />
+                          <span>设置</span>
+                        </button>
+                        <button
+                          type='button'
+                          className={s.miniActBtn}
+                          onClick={() => handleEditConfig(file)}
+                        >
+                          <Edit className='h-3 w-3' />
+                          <span>YAML</span>
+                        </button>
+                        <AlertDialog>
+                          <AlertDialogTrigger asChild>
+                            <button
+                              type='button'
+                              className={s.miniActBtn}
+                              data-danger='true'
+                              disabled={deleteMutation.isPending}
+                            >
+                              <Trash2 className='h-3 w-3' />
+                              <span>删除</span>
+                            </button>
+                          </AlertDialogTrigger>
+                          <AlertDialogContent>
+                            <AlertDialogHeader>
+                              <AlertDialogTitle>确认删除</AlertDialogTitle>
+                              <AlertDialogDescription>
+                                确定要删除订阅 "{file.name}" ({file.filename}) 吗？此操作无法撤销。
+                              </AlertDialogDescription>
+                            </AlertDialogHeader>
+                            <AlertDialogFooter>
+                              <AlertDialogCancel>取消</AlertDialogCancel>
+                              <AlertDialogAction onClick={() => handleDelete(file.id)}>
+                                删除
+                              </AlertDialogAction>
+                            </AlertDialogFooter>
+                          </AlertDialogContent>
+                        </AlertDialog>
+                      </div>
+                    </div>
+                  </article>
+                )
+              })}
+            </div>
+          ) : (
+            <div className={s.classicWrap}>
               <DataTable
                 data={files}
                 getRowKey={(file) => file.id}
@@ -4218,65 +4452,238 @@ const handleUpload = () => {
                   )
                 }}
               />
-            )}
-          </CardContent>
-        </Card>
+            </div>
+          )}
+        </section>
+      )}
 
-        {/* 外部订阅卡片 - 默认折叠 */}
-        <Collapsible open={isExternalSubsExpanded} onOpenChange={setIsExternalSubsExpanded}>
-          <Card>
-            <CollapsibleTrigger asChild>
-              <CardHeader className='cursor-pointer'>
-                <div className='flex items-center justify-between'>
-                  <div>
-                    <CardTitle className='flex items-center gap-2'>
-                      <ExternalLink className='h-5 w-5' />
-                      外部订阅 ({externalSubs.length})
-                    </CardTitle>
-                    <CardDescription>管理从节点管理导入的外部订阅源，用于从第三方订阅同步节点</CardDescription>
-                  </div>
-                  {isExternalSubsExpanded ? <ChevronUp className='h-5 w-5' /> : <ChevronDown className='h-5 w-5' />}
-                </div>
-              </CardHeader>
-            </CollapsibleTrigger>
-            <CollapsibleContent className='CollapsibleContent'>
-              <CardContent>
-              {/* 操作按钮 */}
-              <div className='flex justify-end mb-4 gap-2'>
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button
-                      variant='outline'
-                      size='sm'
-                      onClick={() => navigate({ to: '/nodes', search: { action: 'import-subscription' } })}
-                    >
-                      <Plus className='h-4 w-4' />
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent>添加外部订阅</TooltipContent>
-                </Tooltip>
-                <Button
-                  variant='outline'
-                  size='sm'
-                  onClick={() => syncExternalSubsMutation.mutate()}
-                  disabled={syncExternalSubsMutation.isPending || externalSubs.length === 0}
+      {/* Tab 3: 外部机场源（第三方机场与系统固定出口源分离） */}
+      {studioTab === 'external' && (
+        <section className={s.studioPanel}>
+          <div className={s.panelHead}>
+            <div className={s.panelHeadTitle}>
+              <ExternalLink className='h-4 w-4' />
+              <span>外部机场源 ({realAirports.length})</span>
+              <span className={s.panelHeadSub}>
+                管理第三方机场订阅，同步后自动以机场名作为分组授权标签
+              </span>
+            </div>
+            <div className='flex items-center gap-2 flex-wrap'>
+              <button
+                type='button'
+                className={s.actPrimary}
+                onClick={() => navigate({ to: '/nodes', search: { action: 'import-subscription' } })}
+              >
+                <Plus className='h-3.5 w-3.5' />
+                <span>导入机场</span>
+              </button>
+              <button
+                type='button'
+                className={s.actBtn}
+                onClick={() => syncExternalSubsMutation.mutate()}
+                disabled={syncExternalSubsMutation.isPending || externalSubs.length === 0}
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${syncExternalSubsMutation.isPending ? 'animate-spin' : ''}`} />
+                <span>{syncExternalSubsMutation.isPending ? '同步中...' : '同步全部'}</span>
+              </button>
+              <div className={s.viewSwitch} role='group' aria-label='外部机场视图'>
+                <button
+                  type='button'
+                  aria-pressed={extViewMode === 'cards'}
+                  onClick={() => setExtViewMode('cards')}
                 >
-                  <RefreshCw className={`mr-2 h-4 w-4 ${syncExternalSubsMutation.isPending ? 'animate-spin' : ''}`} />
-                  {syncExternalSubsMutation.isPending ? '同步中...' : '同步所有订阅'}
-                </Button>
+                  <LayoutGrid className='h-3.5 w-3.5' />
+                  <span>卡片视图</span>
+                </button>
+                <button
+                  type='button'
+                  aria-pressed={extViewMode === 'classic'}
+                  onClick={() => setExtViewMode('classic')}
+                >
+                  <List className='h-3.5 w-3.5' />
+                  <span>经典表格</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {isExternalSubsLoading ? (
+            <div className='text-center py-12 text-muted-foreground'>加载中...</div>
+          ) : externalSubs.length === 0 ? (
+            <div className='text-center py-12 text-muted-foreground'>
+              暂无外部订阅，点击右上角“导入机场”添加
+            </div>
+          ) : extViewMode === 'cards' ? (
+            <>
+              <div className={s.airportGrid}>
+                {realAirports.map((sub) => {
+                  const nodes = nodesByTag[sub.name] ?? []
+                  const nodeCount = allNodesData ? nodes.length : sub.node_count
+                  const mode = sub.traffic_mode || 'both'
+                  const usedBytes = mode === 'download'
+                    ? sub.download
+                    : mode === 'upload'
+                      ? sub.upload
+                      : mode === 'none'
+                        ? 0
+                        : sub.upload + sub.download
+                  const pct = sub.total > 0 ? Math.min(100, Math.round((usedBytes / sub.total) * 100)) : 0
+                  return (
+                    <article key={sub.id} className={s.airportCard}>
+                      <div className={s.airportTop}>
+                        <div className={s.airportName}>
+                          <span>{sub.name}</span>
+                          <span className={s.nodeCountPill}>{nodeCount} 节点</span>
+                        </div>
+                        {sub.auto_update && (
+                          <Badge variant='secondary' className='text-[10.5px]'>
+                            定时 {sub.update_interval_minutes >= 60
+                              ? `${Math.round(sub.update_interval_minutes / 60)}h`
+                              : `${sub.update_interval_minutes}m`}
+                          </Badge>
+                        )}
+                      </div>
+
+                      <div className={s.airportUrl} title={sub.url}>{sub.url}</div>
+
+                      {sub.total > 0 && mode !== 'none' && (
+                        <div className={s.airportUsageRow}>
+                          <div className={s.airportUsageText}>
+                            <span>已用 {formatTrafficGB(usedBytes)} / {formatTrafficGB(sub.total)}</span>
+                            <span>{pct}%{sub.expire ? ` · 到期 ${dateFormatter.format(new Date(sub.expire))}` : ''}</span>
+                          </div>
+                          <div className={s.airportBar}>
+                            <i style={{ width: `${pct}%` }} />
+                          </div>
+                        </div>
+                      )}
+
+                      <div className={s.memberFoot}>
+                        <span className={s.memberMeta}>
+                          同步 {sub.last_sync_at ? dateFormatter.format(new Date(sub.last_sync_at)) : '从未'}
+                        </span>
+                        <div className={s.memberActions}>
+                          <button
+                            type='button'
+                            className={s.miniActBtn}
+                            disabled={syncingSingleId === sub.id || syncExternalSubsMutation.isPending}
+                            onClick={() => syncSingleExternalSubMutation.mutate(sub.id)}
+                          >
+                            <RefreshCw className={`h-3 w-3 ${syncingSingleId === sub.id ? 'animate-spin' : ''}`} />
+                            <span>同步</span>
+                          </button>
+                          <button
+                            type='button'
+                            className={s.miniActBtn}
+                            onClick={() => {
+                              setEditingExternalSub(sub)
+                              setEditExternalSubForm({
+                                name: sub.name,
+                                url: sub.url,
+                                user_agent: sub.user_agent,
+                                traffic_mode: sub.traffic_mode || 'both',
+                                auto_update: Boolean(sub.auto_update),
+                                update_interval_minutes: sub.update_interval_minutes > 0 ? sub.update_interval_minutes : 60,
+                                name_prefix: sub.name_prefix || '',
+                              })
+                              setEditExternalSubDialogOpen(true)
+                            }}
+                          >
+                            <Edit className='h-3 w-3' />
+                            <span>编辑</span>
+                          </button>
+                          <AlertDialog>
+                            <AlertDialogTrigger asChild>
+                              <button
+                                type='button'
+                                className={s.miniActBtn}
+                                data-danger='true'
+                                disabled={deleteExternalSubMutation.isPending}
+                              >
+                                <Trash2 className='h-3 w-3' />
+                                <span>删除</span>
+                              </button>
+                            </AlertDialogTrigger>
+                            <AlertDialogContent>
+                              <AlertDialogHeader>
+                                <AlertDialogTitle>确认删除</AlertDialogTitle>
+                                <AlertDialogDescription>
+                                  确定要删除外部订阅 "{sub.name}" 吗？此操作不会删除已同步的节点，但会停止后续同步。
+                                </AlertDialogDescription>
+                              </AlertDialogHeader>
+                              <AlertDialogFooter>
+                                <AlertDialogCancel>取消</AlertDialogCancel>
+                                <AlertDialogAction onClick={() => deleteExternalSubMutation.mutate(sub.id)}>
+                                  删除
+                                </AlertDialogAction>
+                              </AlertDialogFooter>
+                            </AlertDialogContent>
+                          </AlertDialog>
+                        </div>
+                      </div>
+                    </article>
+                  )
+                })}
               </div>
 
-              {isExternalSubsLoading ? (
-                <div className='text-center py-8 text-muted-foreground'>加载中...</div>
-              ) : externalSubs.length === 0 ? (
-                <div className='text-center py-8 text-muted-foreground'>
-                  暂无外部订阅，请在"生成订阅"页面添加
-                </div>
-              ) : (
-                <DataTable
-                  data={externalSubs}
-                  getRowKey={(sub) => sub.id}
-                  emptyText='暂无外部订阅'
+              {internalExits.length > 0 && (
+                <details className={s.internalDrawer}>
+                  <summary>
+                    <span>系统固定出口源（SmartRealm · {internalExits.length} 个，默认自动托管）</span>
+                    <span className='text-[11px] font-normal'>点击展开 / 收起</span>
+                  </summary>
+                  <div className={s.internalList}>
+                    {internalExits.map((sub) => {
+                      const nodes = nodesByTag[sub.name] ?? []
+                      const nodeCount = allNodesData ? nodes.length : sub.node_count
+                      return (
+                        <div key={sub.id} className={s.internalItem}>
+                          <div className='min-w-0'>
+                            <strong className='block truncate'>{sub.name}</strong>
+                            <span className='text-[11px] text-muted-foreground font-mono'>{nodeCount} 节点</span>
+                          </div>
+                          <div className='flex items-center gap-1 shrink-0'>
+                            <button
+                              type='button'
+                              className={s.miniActBtn}
+                              disabled={syncingSingleId === sub.id || syncExternalSubsMutation.isPending}
+                              onClick={() => syncSingleExternalSubMutation.mutate(sub.id)}
+                            >
+                              <RefreshCw className={`h-3 w-3 ${syncingSingleId === sub.id ? 'animate-spin' : ''}`} />
+                            </button>
+                            <button
+                              type='button'
+                              className={s.miniActBtn}
+                              onClick={() => {
+                                setEditingExternalSub(sub)
+                                setEditExternalSubForm({
+                                  name: sub.name,
+                                  url: sub.url,
+                                  user_agent: sub.user_agent,
+                                  traffic_mode: sub.traffic_mode || 'both',
+                                  auto_update: Boolean(sub.auto_update),
+                                  update_interval_minutes: sub.update_interval_minutes > 0 ? sub.update_interval_minutes : 60,
+                                  name_prefix: sub.name_prefix || '',
+                                })
+                                setEditExternalSubDialogOpen(true)
+                              }}
+                            >
+                              <Edit className='h-3 w-3' />
+                            </button>
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                </details>
+              )}
+            </>
+          ) : (
+            <div className={s.classicWrap}>
+              <DataTable
+                data={externalSubs}
+                getRowKey={(sub) => sub.id}
+                emptyText='暂无外部订阅'
 
                   columns={[
                     {
@@ -4763,34 +5170,24 @@ const handleUpload = () => {
                     ]
                   }}
                 />
-              )}
-              </CardContent>
-            </CollapsibleContent>
-          </Card>
-        </Collapsible>
+              </div>
+          )}
+        </section>
+      )}
 
-        {/* 代理集合配置 - 仅在启用时显示 */}
-        {enableProxyProvider && (
-        <Collapsible open={isProxyProvidersExpanded} onOpenChange={setIsProxyProvidersExpanded}>
-          <Card>
-            <CollapsibleTrigger asChild>
-              <CardHeader className='cursor-pointer hover:bg-muted/50 transition-colors'>
-                <div className='flex items-center justify-between'>
-                  <div>
-                    <CardTitle className='text-base'>代理集合配置</CardTitle>
-                    <CardDescription>
-                      管理 Clash Meta proxy-providers 配置，用于按需加载代理节点
-                    </CardDescription>
-                  </div>
-                  <div className='flex items-center gap-2'>
-                    <Badge variant='secondary'>{proxyProviderConfigs.length} 个配置</Badge>
-                    {isProxyProvidersExpanded ? <ChevronUp className='h-4 w-4' /> : <ChevronDown className='h-4 w-4' />}
-                  </div>
-                </div>
-              </CardHeader>
-            </CollapsibleTrigger>
-            <CollapsibleContent>
-              <CardContent className='pt-0'>
+      {/* Tab 4: 代理集合配置 - 仅在启用且选中该标签页时显示 */}
+      {enableProxyProvider && studioTab === 'providers' && (
+        <section className={s.studioPanel}>
+          <div className={s.panelHead}>
+            <div className={s.panelHeadTitle}>
+              <ShieldCheck className='h-4 w-4' />
+              <span>代理集合配置 ({proxyProviderConfigs.length})</span>
+              <span className={s.panelHeadSub}>
+                管理 Clash Meta proxy-providers 配置，用于按需加载代理节点
+              </span>
+            </div>
+          </div>
+          <div className={s.classicWrap}>
                 {/* 操作栏 */}
                 <div className='flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-4'>
                   {/* 左侧：选中状态 */}
@@ -5343,12 +5740,9 @@ const handleUpload = () => {
                     }}
                   />
                 )}
-              </CardContent>
-            </CollapsibleContent>
-          </Card>
-        </Collapsible>
-        )}
-      </section>
+          </div>
+        </section>
+      )}
 
       {/* 编辑文件 Dialog */}
       <Dialog open={editDialogOpen} onOpenChange={(open) => {

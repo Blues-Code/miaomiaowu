@@ -1,0 +1,593 @@
+.page {
+  width: 100%;
+  max-width: var(--sr-rail, 1480px);
+  margin: 0 auto;
+  padding: 84px var(--sr-gutter, 24px) 56px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* === Top Frosted Command Deck === */
+.deck {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+  padding: 12px 16px 12px 18px;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--card) 92%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--border);
+  box-shadow: var(--sr-shadow-sm);
+}
+
+.deckLeft {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.beacon {
+  position: relative;
+  width: 9px;
+  height: 9px;
+  border-radius: 9999px;
+  background: #10b981;
+  flex-shrink: 0;
+}
+.beacon::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: 9999px;
+  background: #10b981;
+  opacity: 0.28;
+  animation: sfBeacon 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+@keyframes sfBeacon {
+  0% { transform: scale(0.7); opacity: 0.45; }
+  70% { transform: scale(1.75); opacity: 0; }
+  100% { transform: scale(1.75); opacity: 0; }
+}
+
+.deckTitleWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.deckTitleWrap h1 {
+  margin: 0;
+  font-size: 16.5px;
+  font-weight: 680;
+  letter-spacing: -0.02em;
+  color: var(--foreground);
+  line-height: 1.2;
+}
+.deckSub {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+.deckSub b {
+  font-family: var(--font-mono);
+  font-weight: 640;
+  color: var(--foreground);
+}
+
+.deckTabs {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--muted) 82%, transparent);
+  border: 1px solid var(--border);
+  gap: 2px;
+  flex-wrap: wrap;
+}
+.deckTabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 12.5px;
+  font-weight: 540;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.15s ease;
+}
+.deckTabs button:hover {
+  color: var(--foreground);
+}
+.deckTabs button[aria-selected="true"] {
+  background: var(--card);
+  border-color: var(--border);
+  color: var(--foreground);
+  font-weight: 640;
+  box-shadow: var(--sr-shadow-sm);
+}
+.deckTabs button[aria-selected="true"] svg {
+  color: var(--primary);
+}
+.tabBadge {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 650;
+  padding: 0 6px;
+  height: 17px;
+  line-height: 17px;
+  border-radius: 9999px;
+  background: var(--muted);
+  color: var(--muted-foreground);
+}
+.deckTabs button[aria-selected="true"] .tabBadge {
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+  color: var(--primary);
+}
+
+.deckActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.actBtn,
+.actPrimary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 31px;
+  padding: 0 11px;
+  border-radius: 9px;
+  font-size: 12px;
+  font-weight: 580;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.14s ease;
+}
+.actBtn {
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--foreground);
+}
+.actBtn:hover:not(:disabled) {
+  border-color: var(--sr-border-strong);
+  background: var(--muted);
+}
+.actPrimary {
+  border: 1px solid color-mix(in srgb, var(--primary) 42%, var(--border));
+  background: color-mix(in srgb, var(--primary) 10%, var(--card));
+  color: var(--primary);
+}
+.actPrimary:hover:not(:disabled) {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--primary-foreground);
+}
+.actBtn:disabled,
+.actPrimary:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* === Workspace Surface === */
+.studioPanel {
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  box-shadow: var(--sr-shadow-sm);
+  overflow: hidden;
+}
+.panelHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 14px 18px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+}
+.panelHeadTitle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14.5px;
+  font-weight: 660;
+  color: var(--foreground);
+}
+.panelHeadTitle svg {
+  color: var(--primary);
+}
+.panelHeadSub {
+  font-size: 12px;
+  color: var(--muted-foreground);
+  font-weight: 400;
+}
+.viewSwitch {
+  display: inline-flex;
+  padding: 2.5px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--muted) 75%, transparent);
+  border: 1px solid var(--border);
+}
+.viewSwitch button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 25px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  font-weight: 540;
+  cursor: pointer;
+}
+.viewSwitch button[aria-pressed="true"] {
+  background: var(--card);
+  color: var(--foreground);
+  font-weight: 620;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+/* === Member Subscription Bento Cards === */
+.memberGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 370px), 1fr));
+  gap: 13px;
+  padding: 16px 18px 18px;
+}
+
+.memberCard {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 15px 16px 13px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--border) 92%, transparent);
+  background:
+    radial-gradient(
+      240px 100px at 0% 0%,
+      color-mix(in srgb, var(--primary) 4.5%, transparent),
+      transparent 74%
+    ),
+    var(--card);
+  transition: border-color 0.16s ease, box-shadow 0.18s ease, transform 0.16s ease;
+  min-width: 0;
+}
+.memberCard:hover {
+  border-color: color-mix(in srgb, var(--primary) 34%, var(--border));
+  box-shadow: 0 8px 22px -12px rgba(15, 23, 42, 0.12);
+  transform: translateY(-1px);
+}
+
+.memberTop {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+.memberTitleCol {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.memberTitleRow {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.memberTitleRow strong {
+  font-size: 15px;
+  font-weight: 680;
+  color: var(--foreground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.filePill {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cardOrderBtns {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.iconQuiet {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 25px;
+  height: 25px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  transition: all 0.13s ease;
+}
+.iconQuiet:hover:not(:disabled) {
+  background: var(--muted);
+  color: var(--foreground);
+}
+.iconQuiet:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.poolBox {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 11px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--muted) 38%, var(--card));
+  border: 1px solid color-mix(in srgb, var(--border) 68%, transparent);
+}
+.poolRowHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+.poolJumpBtn {
+  border: none;
+  background: transparent;
+  color: var(--primary);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 0;
+}
+.poolJumpBtn:hover {
+  text-decoration: underline;
+}
+.poolChips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.provChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, #10b981 12%, var(--card));
+  border: 1px solid color-mix(in srgb, #10b981 30%, transparent);
+  color: #059669;
+  font-size: 11px;
+  font-weight: 620;
+}
+:global(.dark) .provChip {
+  color: #34d399;
+}
+.exitChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--primary) 10%, var(--card));
+  border: 1px solid color-mix(in srgb, var(--primary) 26%, transparent);
+  color: var(--primary);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.emptyChip {
+  font-size: 11px;
+  color: var(--muted-foreground);
+  opacity: 0.8;
+}
+
+.memberFoot {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 62%, transparent);
+}
+.memberMeta {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+.memberActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.miniActBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 11.5px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: all 0.13s ease;
+}
+.miniActBtn:hover {
+  border-color: var(--sr-border-strong);
+  background: var(--muted);
+}
+.miniActBtn[data-danger="true"] {
+  color: #dc2626;
+}
+.miniActBtn[data-danger="true"]:hover {
+  border-color: rgba(239, 68, 68, 0.45);
+  background: rgba(239, 68, 68, 0.08);
+}
+
+/* === External Airport Cards === */
+.airportGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr));
+  gap: 13px;
+  padding: 16px 18px 18px;
+}
+.airportCard {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 15px 16px 13px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--border) 92%, transparent);
+  background: var(--card);
+  min-width: 0;
+}
+.airportTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.airportName {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 680;
+  color: var(--foreground);
+  min-width: 0;
+}
+.nodeCountPill {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 640;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  background: var(--sr-teal-soft);
+  color: var(--sr-teal);
+}
+.airportUrl {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--muted) 42%, var(--card));
+}
+.airportUsageRow {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.airportUsageText {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+.airportBar {
+  height: 5px;
+  border-radius: 9999px;
+  background: var(--muted);
+  overflow: hidden;
+}
+.airportBar i {
+  display: block;
+  height: 100%;
+  border-radius: 9999px;
+  background: var(--primary);
+}
+.internalDrawer {
+  margin: 0 18px 18px;
+  border-radius: 12px;
+  border: 1px dashed color-mix(in srgb, var(--border) 90%, transparent);
+  background: color-mix(in srgb, var(--muted) 26%, var(--card));
+  padding: 10px 14px;
+}
+.internalDrawer summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.internalList {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+.internalItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  font-size: 12px;
+}
+.internalItem strong {
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.classicWrap {
+  padding: 14px 18px 18px;
+}
+
+@media (max-width: 720px) {
+  .page {
+    padding: 72px 12px 40px;
+    gap: 12px;
+  }
+  .memberGrid,
+  .airportGrid {
+    padding: 12px;
+    gap: 10px;
+  }
+  .internalDrawer {
+    margin: 0 12px 12px;
+  }
+}
