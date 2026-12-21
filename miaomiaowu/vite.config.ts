@@ -43,28 +43,6 @@ export default defineConfig({
     outDir,
     emptyOutDir: true,
     sourcemap: true,
-    rollupOptions: {
-      output: {
-        manualChunks(id) {
-          if (!id.includes('node_modules')) return
-          if (id.includes('recharts') || id.includes('d3-') || id.includes('victory-vendor')) {
-            return 'vendor-charts'
-          }
-          if (id.includes('@radix-ui')) {
-            return 'vendor-radix'
-          }
-          if (id.includes('lucide-react')) {
-            return 'vendor-icons'
-          }
-          if (id.includes('@tanstack')) {
-            return 'vendor-tanstack'
-          }
-          if (id.includes('react-dom') || id.includes('/react/') || id.includes('scheduler')) {
-            return 'vendor-react'
-          }
-        },
-      },
-    },
   },
   css: {
     devSourcemap: true,
