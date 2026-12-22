@@ -267,6 +267,20 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
     enabled: Boolean(profile.data?.is_admin),
     staleTime: 30_000,
   });
+  const adminProviderGroupsQuery = useQuery({
+    queryKey: ["provider-groups"],
+    queryFn: async () => {
+      const res = await api.get("/api/admin/provider-groups");
+      return (res.data?.groups ?? []) as Array<{
+        id: string;
+        name: string;
+        providers: string[];
+      }>;
+    },
+    enabled: Boolean(profile.data?.is_admin),
+    staleTime: 30_000,
+    retry: false,
+  });
   const nowSecLocal = useNowSec(5_000);
   const refNowSec = snapshot?.time ?? Math.floor(nowSecLocal);
   if (profile.isError || query.isError)
@@ -398,15 +412,21 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
     )
       .map((x) => (x.name || "").trim())
       .filter((n) => n && !/^smartrealm/i.test(n));
-    let customPresets: Array<{ name: string; providers: string[] }> = [];
-    try {
-      const raw = localStorage.getItem("sr_provider_preset_groups_v1");
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) customPresets = parsed;
+    let customPresets: Array<{ name: string; providers: string[] }> = Array.isArray(
+      adminProviderGroupsQuery.data,
+    )
+      ? adminProviderGroupsQuery.data
+      : [];
+    if (customPresets.length === 0) {
+      try {
+        const raw = localStorage.getItem("sr_provider_preset_groups_v1");
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) customPresets = parsed;
+        }
+      } catch {
+        // ignore
       }
-    } catch {
-      // ignore
     }
     const sameSet = (a: string[], b: string[]) =>
       a.length === b.length && a.every((x) => b.includes(x));

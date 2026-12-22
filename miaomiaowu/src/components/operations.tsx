@@ -3254,6 +3254,20 @@ function DeviceFleetBar({
     enabled: Boolean(isAdmin),
     staleTime: 30_000,
   });
+  const adminProviderGroupsQuery = useQuery({
+    queryKey: ["provider-groups"],
+    queryFn: async () => {
+      const res = await api.get("/api/admin/provider-groups");
+      return (res.data?.groups ?? []) as Array<{
+        id: string;
+        name: string;
+        providers: string[];
+      }>;
+    },
+    enabled: Boolean(isAdmin),
+    staleTime: 30_000,
+    retry: false,
+  });
 
   const { data: routingData } = useQuery({
     queryKey: ["routing-topo-preview"],
@@ -3448,15 +3462,21 @@ function DeviceFleetBar({
     )
       .map((x) => (x.name || "").trim())
       .filter((n) => n && !/^smartrealm/i.test(n));
-    let customPresets: Array<{ name: string; providers: string[] }> = [];
-    try {
-      const raw = localStorage.getItem("sr_provider_preset_groups_v1");
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) customPresets = parsed;
+    let customPresets: Array<{ name: string; providers: string[] }> = Array.isArray(
+      adminProviderGroupsQuery.data,
+    )
+      ? adminProviderGroupsQuery.data
+      : [];
+    if (customPresets.length === 0) {
+      try {
+        const raw = localStorage.getItem("sr_provider_preset_groups_v1");
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) customPresets = parsed;
+        }
+      } catch {
+        // ignore
       }
-    } catch {
-      // ignore
     }
     const sameSet = (a: string[], b: string[]) =>
       a.length === b.length && a.every((x) => b.includes(x));
@@ -3471,7 +3491,7 @@ function DeviceFleetBar({
       else groupName = `自定义 (${providers.length}源)`;
     }
     return { groupName, providers };
-  }, [isAdmin, activeEnrolled, adminSubFilesQuery.data, adminExtSubsQuery.data]);
+  }, [isAdmin, activeEnrolled, adminSubFilesQuery.data, adminExtSubsQuery.data, adminProviderGroupsQuery.data]);
   const activeName = active ? humanDeviceName(active, activeEnrolled) : "";
   const activeTag = active
     ? humanModelTag(active, activeEnrolled, activeName)

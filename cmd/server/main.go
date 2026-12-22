@@ -219,6 +219,8 @@ func main() {
 	mux.Handle("/api/admin/external-subscriptions/vault-status", auth.RequireAdmin(tokenStore, userRepo, handler.NewExternalSubVaultStatusHandler(repo)))
 	mux.Handle("/api/admin/external-subscriptions/vault-password", auth.RequireAdmin(tokenStore, userRepo, handler.NewExternalSubVaultPasswordHandler(repo)))
 	mux.Handle("/api/admin/external-subscriptions/reveal", auth.RequireAdmin(tokenStore, userRepo, handler.NewExternalSubRevealHandler(repo)))
+	mux.Handle("/api/admin/provider-groups", auth.RequireAdmin(tokenStore, userRepo, handler.NewProviderGroupsHandler(repo)))
+	mux.Handle("/api/admin/provider-groups/", auth.RequireAdmin(tokenStore, userRepo, handler.NewProviderGroupItemHandler(repo)))
 	mux.Handle("/api/admin/rules/latest", auth.RequireAdmin(tokenStore, userRepo, handler.NewRuleMetadataHandler(subscribeDir, repo)))
 	mux.Handle("/api/admin/custom-rules", auth.RequireAdmin(tokenStore, userRepo, handler.NewCustomRulesHandler(repo)))
 	mux.Handle("/api/admin/custom-rules/", auth.RequireAdmin(tokenStore, userRepo, handler.NewCustomRuleHandler(repo)))

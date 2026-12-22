@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Check,
@@ -9,6 +9,8 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
+  Trash2,
+  Users,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -121,19 +123,62 @@ export function ProviderGroupMatrix() {
   const qc = useQueryClient();
   const [savingId, setSavingId] = useState<number | null>(null);
   const [syncingAll, setSyncingAll] = useState(false);
-  const [customGroups, setCustomGroups] = useState<ProviderPresetGroup[]>(() =>
-    loadCustomGroups(),
-  );
+  const [savingGroup, setSavingGroup] = useState(false);
   const [creating, setCreating] = useState(false);
   const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState("");
   const [draftProviders, setDraftProviders] = useState<string[]>([]);
+  const [applyGroup, setApplyGroup] = useState<ProviderPresetGroup | null>(null);
+  const [applyFileIds, setApplyFileIds] = useState<number[]>([]);
+  const [applyingBatch, setApplyingBatch] = useState(false);
+  const migratedLocalRef = useRef(false);
 
   const [pickerFile, setPickerFile] = useState<AdminSubscribeFile | null>(null);
   const [pickerSelected, setPickerSelected] = useState<string[]>([]);
   const [pickerSearch, setPickerSearch] = useState("");
   const [pickerFilter, setPickerFilter] = useState<"all" | "ready" | "empty">(
     "all",
+  );
+
+  const groupsQuery = useQuery({
+    queryKey: ["provider-groups"],
+    queryFn: async () => {
+      const res = await api.get("/api/admin/provider-groups");
+      const list = (res.data?.groups ?? []) as ProviderPresetGroup[];
+      saveCustomGroups(list);
+      return list;
+    },
+    staleTime: 30_000,
+    retry: false,
+  });
+
+  // 一次性把旧版浏览器 localStorage 里的自定义分组静默迁移到服务端数据库
+  useEffect(() => {
+    if (migratedLocalRef.current || !groupsQuery.isSuccess) return;
+    migratedLocalRef.current = true;
+    const serverList = groupsQuery.data ?? [];
+    if (serverList.length > 0) return;
+    const localList = loadCustomGroups();
+    if (localList.length === 0) return;
+    void (async () => {
+      for (const g of localList) {
+        try {
+          await api.post("/api/admin/provider-groups", {
+            id: g.id,
+            name: g.name,
+            providers: g.providers,
+          });
+        } catch {
+          // ignore
+        }
+      }
+      await qc.invalidateQueries({ queryKey: ["provider-groups"] });
+    })();
+  }, [groupsQuery.isSuccess, groupsQuery.data, qc]);
+
+  const customGroups = useMemo<ProviderPresetGroup[]>(
+    () => (groupsQuery.isSuccess ? (groupsQuery.data ?? []) : loadCustomGroups()),
+    [groupsQuery.isSuccess, groupsQuery.data],
   );
 
   const extQuery = useQuery({
@@ -420,7 +465,7 @@ export function ProviderGroupMatrix() {
     }
   }
 
-  function handleCreateGroup() {
+  async function handleCreateGroup() {
     const name = draftName.trim();
     if (!name) {
       toast.error("请输入分组名称（例如：主力双线、高速组）");
@@ -430,33 +475,32 @@ export function ProviderGroupMatrix() {
       toast.error("请至少选择 1 个外部机场");
       return;
     }
-    if (editingGroupId) {
-      const next: ProviderPresetGroup[] = customGroups.map((g) =>
-        g.id === editingGroupId ? { ...g, name, providers: draftProviders } : g,
-      );
-      setCustomGroups(next);
-      saveCustomGroups(next);
+    setSavingGroup(true);
+    try {
+      if (editingGroupId) {
+        await api.put(
+          `/api/admin/provider-groups/${encodeURIComponent(editingGroupId)}`,
+          { name, providers: draftProviders },
+        );
+        toast.success(`已更新分组模板「${name}」（已同步服务端）`);
+      } else {
+        await api.post("/api/admin/provider-groups", {
+          id: `grp-${Date.now()}`,
+          name,
+          providers: draftProviders,
+        });
+        toast.success(`已创建分组模板「${name}」（已同步服务端）`);
+      }
       setEditingGroupId(null);
       setDraftName("");
       setDraftProviders([]);
       setCreating(false);
-      toast.success(`已更新分组模板「${name}」`);
-      return;
+      await qc.invalidateQueries({ queryKey: ["provider-groups"] });
+    } catch (err: any) {
+      toast.error(err?.response?.data?.error || err?.message || "保存分组模板失败");
+    } finally {
+      setSavingGroup(false);
     }
-    const next: ProviderPresetGroup[] = [
-      ...customGroups,
-      {
-        id: `grp-${Date.now()}`,
-        name,
-        providers: draftProviders,
-      },
-    ];
-    setCustomGroups(next);
-    saveCustomGroups(next);
-    setDraftName("");
-    setDraftProviders([]);
-    setCreating(false);
-    toast.success(`已创建分组模板「${name}」`);
   }
 
   function startEditGroup(g: ProviderPresetGroup) {
@@ -474,11 +518,59 @@ export function ProviderGroupMatrix() {
     setCreating(true);
   }
 
-  function handleDeleteGroup(id: string) {
-    const next = customGroups.filter((g) => g.id !== id);
-    setCustomGroups(next);
-    saveCustomGroups(next);
-    toast.success("已删除分组模板");
+  async function handleDeleteGroup(g: ProviderPresetGroup) {
+    if (!window.confirm(`确认删除分组模板「${g.name}」？\n不会影响各成员已授权的机场，仅移除该命名分组。`)) {
+      return;
+    }
+    try {
+      await api.delete(`/api/admin/provider-groups/${encodeURIComponent(g.id)}`);
+      await qc.invalidateQueries({ queryKey: ["provider-groups"] });
+      toast.success(`已删除分组模板「${g.name}」`);
+    } catch (err: any) {
+      toast.error(err?.response?.data?.error || "删除分组模板失败");
+    }
+  }
+
+  function openBatchApply(g: ProviderPresetGroup) {
+    setApplyGroup(g);
+    const matchedIds = files
+      .filter((f) => {
+        const cur = (f.selected_tags ?? []).filter((t) => !isInternalExitTag(t));
+        return sameTagSet(cur, g.providers);
+      })
+      .map((f) => f.id);
+    setApplyFileIds(matchedIds);
+  }
+
+  async function handleBatchApplyConfirm() {
+    if (!applyGroup || applyFileIds.length === 0) return;
+    setApplyingBatch(true);
+    let okCount = 0;
+    try {
+      for (const id of applyFileIds) {
+        const file = files.find((f) => f.id === id);
+        if (!file) continue;
+        const exitTags = (file.selected_tags ?? []).filter(isInternalExitTag);
+        const merged = Array.from(new Set([...applyGroup.providers, ...exitTags]));
+        await api.put(`/api/admin/subscribe-files/${file.id}`, {
+          name: file.name,
+          filename: file.filename,
+          selected_tags: merged,
+          selected_node_ids: file.selected_node_ids ?? [],
+        });
+        okCount++;
+      }
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ["subscribe-files"] }),
+        qc.invalidateQueries({ queryKey: ["user-subscriptions"] }),
+      ]);
+      toast.success(`已将分组「${applyGroup.name}」批量套用给 ${okCount} 位成员`);
+      setApplyGroup(null);
+    } catch (err: any) {
+      toast.error(err?.response?.data?.error || "批量套用失败");
+    } finally {
+      setApplyingBatch(false);
+    }
   }
 
   const filteredPickerProviders = useMemo(() => {
@@ -585,39 +677,108 @@ export function ProviderGroupMatrix() {
             </div>
           )}
 
+          {/* 独立分组模板管理区（服务端持久化，支持编辑 / 批量套用 / 删除） */}
           {presetGroups.length > 0 && (
-            <div className={s.metaCluster}>
-              <span className={s.metaLabel}>分组模板</span>
-              {presetGroups.map((g) => (
-                <span
-                  key={g.id}
-                  className={s.presetPill}
-                  title={g.providers.join(" + ")}
-                >
-                  <strong>{g.name}</strong>
-                  <span className={s.presetMeta}>
-                    {g.providers.length}源/{countGroupNodes(g.providers)}节点
-                  </span>
-                  <button
-                    type="button"
-                    className={s.presetDel}
-                    title={g.builtin ? "重命名或调整该分组" : "编辑分组模板"}
-                    onClick={() => startEditGroup(g)}
-                  >
-                    <Pencil className="h-3 w-3" />
-                  </button>
-                  {!g.builtin && (
-                    <button
-                      type="button"
-                      className={s.presetDel}
-                      title="删除分组模板"
-                      onClick={() => handleDeleteGroup(g.id)}
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  )}
+            <div className="space-y-2 pt-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-foreground">
+                  分组模板管理（{presetGroups.length} 个 · 服务端同步）
                 </span>
-              ))}
+                <span className="text-[11px] text-muted-foreground">
+                  按分组统一维护机场池，支持一键批量套用给多位成员
+                </span>
+              </div>
+              <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 xl:grid-cols-3">
+                {presetGroups.map((g) => {
+                  const boundMembers = files.filter((f) => {
+                    const cur = (f.selected_tags ?? []).filter(
+                      (t) => !isInternalExitTag(t),
+                    );
+                    return sameTagSet(cur, g.providers);
+                  });
+                  return (
+                    <div
+                      key={g.id}
+                      className="flex flex-col justify-between gap-2.5 rounded-xl border border-border bg-card/70 p-3 transition-colors hover:border-primary/35"
+                    >
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <strong className="truncate text-[13.5px] font-semibold text-foreground">
+                              {g.name}
+                            </strong>
+                            {g.builtin && (
+                              <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                                默认
+                              </span>
+                            )}
+                          </div>
+                          <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
+                            {g.providers.length} 源 · {countGroupNodes(g.providers)} 节点
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap gap-1">
+                          {g.providers.map((prov) => (
+                            <span
+                              key={prov}
+                              className="inline-flex items-center gap-1 rounded-md border border-border/80 bg-muted/40 px-1.5 py-0.5 text-[11px] text-foreground/90"
+                            >
+                              <span className="truncate max-w-[140px]">{prov}</span>
+                              <span className="font-mono text-[10px] text-muted-foreground">
+                                {providerMap.get(prov)?.realNodeCount ?? 0}
+                              </span>
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-2">
+                        <div className="flex items-center gap-1 min-w-0 text-[11px] text-muted-foreground">
+                          <Users className="h-3 w-3 shrink-0" />
+                          <span className="truncate">
+                            {boundMembers.length > 0
+                              ? boundMembers.map((m) => cleanSubName(m.name)).join("、")
+                              : "暂无成员使用"}
+                          </span>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="h-6.5 px-2 text-[11px]"
+                            onClick={() => openBatchApply(g)}
+                          >
+                            批量套用
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="h-6.5 w-6.5"
+                            title={g.builtin ? "重命名或调整该分组" : "编辑分组模板"}
+                            onClick={() => startEditGroup(g)}
+                          >
+                            <Pencil className="h-3 w-3" />
+                          </Button>
+                          {!g.builtin && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              className="h-6.5 w-6.5 text-muted-foreground hover:text-destructive"
+                              title="删除分组模板"
+                              onClick={() => void handleDeleteGroup(g)}
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           )}
         </div>
@@ -637,10 +798,15 @@ export function ProviderGroupMatrix() {
               type="button"
               size="sm"
               className="h-8 text-xs gap-1"
-              onClick={handleCreateGroup}
+              disabled={savingGroup}
+              onClick={() => void handleCreateGroup()}
             >
               <Check className="h-3.5 w-3.5" />
-              {editingGroupId ? `更新模板 (${draftProviders.length})` : `保存模板 (${draftProviders.length})`}
+              {savingGroup
+                ? "保存中…"
+                : editingGroupId
+                  ? `更新模板 (${draftProviders.length})`
+                  : `保存模板 (${draftProviders.length})`}
             </Button>
             <Button
               type="button"
@@ -1031,6 +1197,96 @@ export function ProviderGroupMatrix() {
                 onClick={() => void handleConfirmPicker()}
               >
                 保存授权
+              </Button>
+            </div>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* 批量套用分组给指定成员弹窗 */}
+      <Dialog
+        open={Boolean(applyGroup)}
+        onOpenChange={(open) => {
+          if (!open) setApplyGroup(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="text-base">
+              批量套用分组 · {applyGroup?.name}
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              勾选需要套用「{applyGroup?.name}」（{applyGroup?.providers.join(" + ")}）的成员订阅，系统会自动保留各自原有的固定出口节点。
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-1.5 max-h-[45vh] overflow-y-auto py-1">
+            {files.map((f) => {
+              const checked = applyFileIds.includes(f.id);
+              const name = cleanSubName(f.name);
+              const cur = (f.selected_tags ?? []).filter((t) => !isInternalExitTag(t));
+              const alreadySame = applyGroup
+                ? sameTagSet(cur, applyGroup.providers)
+                : false;
+              return (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() =>
+                    setApplyFileIds((prev) =>
+                      checked ? prev.filter((id) => id !== f.id) : [...prev, f.id],
+                    )
+                  }
+                  className={`flex w-full items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left text-xs transition-colors cursor-pointer ${
+                    checked
+                      ? "border-primary/50 bg-primary/8 text-foreground"
+                      : "border-border bg-background/60 text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    <span
+                      className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded border text-[10px] ${
+                        checked
+                          ? "border-primary bg-primary text-primary-foreground"
+                          : "border-border"
+                      }`}
+                    >
+                      {checked ? "✓" : ""}
+                    </span>
+                    <strong className="truncate">{name}</strong>
+                    {alreadySame && (
+                      <span className="rounded bg-emerald-500/12 px-1.5 py-0.5 text-[10px] text-emerald-600 dark:text-emerald-400">
+                        当前一致
+                      </span>
+                    )}
+                  </span>
+                  <span className="shrink-0 font-mono text-[11px] opacity-75">
+                    {cur.length} 源
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          <DialogFooter className="flex items-center justify-between sm:justify-between gap-2">
+            <span className="text-xs text-muted-foreground">
+              已选 {applyFileIds.length} 位成员
+            </span>
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={applyingBatch}
+                onClick={() => setApplyGroup(null)}
+              >
+                取消
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={applyingBatch || applyFileIds.length === 0}
+                onClick={() => void handleBatchApplyConfirm()}
+              >
+                {applyingBatch ? "套用中…" : `确认套用 (${applyFileIds.length})`}
               </Button>
             </div>
           </DialogFooter>
