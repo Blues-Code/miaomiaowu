@@ -38,6 +38,7 @@ import {
   X,
   Download,
   Pencil,
+  Trash2,
   Waypoints,
   ArrowUpRight,
   Database,
@@ -3548,20 +3549,26 @@ function DeviceFleetBar({
                     ? "锁定"
                     : "自动";
               return (
-                <button
+                <div
                   key={p.device}
-                  type="button"
                   role="tab"
+                  tabIndex={0}
                   aria-selected={isSelected}
                   className={s.fleetTile}
                   data-active={isSelected ? "true" : "false"}
                   data-stale={offline ? "true" : "false"}
                   title={
                     offline
-                      ? `${name} 当前已休眠或离线（点击仍可回看历史时间轴与评分）`
+                      ? `${name} 当前已休眠或离线（点击可回看历史，右侧图标可删除）`
                       : `${name} 在线 · ${cleanNodeName(p.node)}`
                   }
                   onClick={() => onChoose(p.device)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      onChoose(p.device);
+                    }
+                  }}
                 >
                   <div className={s.fleetTileTop}>
                     <span
@@ -3594,6 +3601,27 @@ function DeviceFleetBar({
                     >
                       {modeShort}
                     </em>
+                    {offline && (
+                      <button
+                        type="button"
+                        disabled={revokingId === p.device}
+                        title={`删除离线设备「${name}」`}
+                        aria-label={`删除离线设备 ${name}`}
+                        className="ml-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/15 hover:text-destructive cursor-pointer disabled:opacity-40"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (
+                            window.confirm(
+                              `确认删除离线设备「${name}」？\n删除后将从监控列表中移除（如需重新接入可在「订阅与接入」重新配对）。`,
+                            )
+                          ) {
+                            void handleRevoke(p.device);
+                          }
+                        }}
+                      >
+                        <Trash2 size={11.5} />
+                      </button>
+                    )}
                   </div>
                   <div className={s.fleetTileRoute}>
                     <Route size={11.5} />
@@ -3606,7 +3634,7 @@ function DeviceFleetBar({
                     </span>
                     <b>{offline ? "回看" : ms(p.delay)}</b>
                   </div>
-                </button>
+                </div>
               );
             })
           ) : (
