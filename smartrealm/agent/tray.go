@@ -16,11 +16,17 @@ import (
 	"fyne.io/systray"
 )
 
-//go:embed icons/tray_mac.png
-var trayMacPNG []byte
+//go:embed icons/tray_mac_on.png
+var trayMacOnPNG []byte
 
-//go:embed icons/tray_win.ico
-var trayWinICO []byte
+//go:embed icons/tray_mac_off.png
+var trayMacOffPNG []byte
+
+//go:embed icons/tray_win_on.ico
+var trayWinOnICO []byte
+
+//go:embed icons/tray_win_off.ico
+var trayWinOffICO []byte
 
 type trayState struct {
 	Online    bool
@@ -39,12 +45,37 @@ type trayCallbacks struct {
 var (
 	trayMu          sync.Mutex
 	trayActive      bool
+	trayIconOnline  = -1
 	trayStatusItem  *systray.MenuItem
 	trayExitItem    *systray.MenuItem
 	trayMeasureItem *systray.MenuItem
 	trayAutoItem    *systray.MenuItem
 	trayLastState   trayState
 )
+
+func setTrayIconLocked(online bool) {
+	want := 0
+	if online {
+		want = 1
+	}
+	if trayIconOnline == want {
+		return
+	}
+	trayIconOnline = want
+	if runtime.GOOS == "darwin" {
+		if online {
+			systray.SetIcon(trayMacOnPNG)
+		} else {
+			systray.SetIcon(trayMacOffPNG)
+		}
+	} else {
+		if online {
+			systray.SetIcon(trayWinOnICO)
+		} else {
+			systray.SetIcon(trayWinOffICO)
+		}
+	}
+}
 
 func openURLInBrowser(u string) {
 	u = strings.TrimSpace(u)
@@ -76,28 +107,35 @@ func applyTrayStateLocked(st trayState) {
 	if !trayActive || trayStatusItem == nil {
 		return
 	}
+	setTrayIconLocked(st.Online)
 	if st.Online {
 		node := strings.TrimSpace(st.Node)
 		if node == "" {
 			node = "已连接"
 		}
+		trayStatusItem.SetTitle("●  " + node)
+		var detailParts []string
 		if st.DelayMs > 0 {
-			trayStatusItem.SetTitle(fmt.Sprintf("● 在线 · %s · %dms", node, st.DelayMs))
-			systray.SetTooltip(fmt.Sprintf("SmartRealm v%s · %s (%dms)", agentVersion, node, st.DelayMs))
-		} else {
-			trayStatusItem.SetTitle(fmt.Sprintf("● 在线 · %s", node))
-			systray.SetTooltip(fmt.Sprintf("SmartRealm v%s · %s", agentVersion, node))
+			detailParts = append(detailParts, fmt.Sprintf("延迟 %d ms", st.DelayMs))
 		}
 		if st.ExitIP != "" {
-			trayExitItem.SetTitle("固定出口：" + st.ExitIP)
+			detailParts = append(detailParts, "出口 "+st.ExitIP)
+		}
+		if len(detailParts) > 0 {
+			trayExitItem.SetTitle("    " + strings.Join(detailParts, "  ·  "))
 		} else {
-			trayExitItem.SetTitle("固定出口：检测中…")
+			trayExitItem.SetTitle("    链路已就绪")
+		}
+		if st.DelayMs > 0 {
+			systray.SetTooltip(fmt.Sprintf("SmartRealm v%s · %s (%dms)", agentVersion, node, st.DelayMs))
+		} else {
+			systray.SetTooltip(fmt.Sprintf("SmartRealm v%s · %s", agentVersion, node))
 		}
 		trayMeasureItem.Enable()
 		trayAutoItem.Enable()
 	} else {
-		trayStatusItem.SetTitle("○ 待机 · 等待 v2rayN / Mihomo 启动")
-		trayExitItem.SetTitle("固定出口：未连接代理")
+		trayStatusItem.SetTitle("○  待机中")
+		trayExitItem.SetTitle("    等待 v2rayN / Mihomo 启动")
 		systray.SetTooltip(fmt.Sprintf("SmartRealm v%s · 待机中", agentVersion))
 		trayMeasureItem.Disable()
 		trayAutoItem.Disable()
@@ -127,34 +165,33 @@ func runWithTray(ctx context.Context, cancel context.CancelFunc, headless bool, 
 	}
 	runtime.LockOSThread()
 	onReady := func() {
-		if runtime.GOOS == "darwin" {
-			systray.SetTemplateIcon(trayMacPNG, trayMacPNG)
-		} else {
-			systray.SetIcon(trayWinICO)
-		}
-		systray.SetTooltip(fmt.Sprintf("SmartRealm 探针 v%s", agentVersion))
+		trayMu.Lock()
+		trayIconOnline = -1
+		setTrayIconLocked(false)
+		trayMu.Unlock()
+		systray.SetTooltip(fmt.Sprintf("SmartRealm v%s", agentVersion))
 
-		header := systray.AddMenuItem(fmt.Sprintf("SmartRealm 探针 v%s", agentVersion), "自治链路监控与智能调度")
+		header := systray.AddMenuItem(fmt.Sprintf("SmartRealm · v%s", agentVersion), "自治链路监控与智能调度")
 		header.Disable()
 
-		statusItem := systray.AddMenuItem("○ 待机 · 正在检测本地代理…", "当前代理链路状态")
+		statusItem := systray.AddMenuItem("○  检测本地代理…", "当前代理链路状态")
 		statusItem.Disable()
 
-		exitItem := systray.AddMenuItem("固定出口：检测中…", "当前实测出口 IP")
+		exitItem := systray.AddMenuItem("    正在连接 Mihomo", "当前实测延迟与出口 IP")
 		exitItem.Disable()
 
 		systray.AddSeparator()
 
-		openWeb := systray.AddMenuItem("打开监控控制台 (Web)", "在浏览器中打开 SmartRealm 控制台")
+		openWeb := systray.AddMenuItem("打开监控控制台", "在浏览器中打开 SmartRealm 控制台")
 		measureItem := systray.AddMenuItem("立即测当前线路", "立即实测当前代理延迟与出口 IP")
 		measureItem.Disable()
 		autoItem := systray.AddMenuItem("恢复自动择优", "取消手动锁定并恢复自动选路")
 		autoItem.Disable()
-		logItem := systray.AddMenuItem("查看运行日志", "打开本地探针运行日志")
 
 		systray.AddSeparator()
 
-		quitItem := systray.AddMenuItem("退出 SmartRealm 探针", "停止后台监控并关闭托盘图标")
+		logItem := systray.AddMenuItem("查看运行日志", "打开本地探针运行日志")
+		quitItem := systray.AddMenuItem("退出 SmartRealm", "停止后台监控并关闭托盘图标")
 
 		trayMu.Lock()
 		trayActive = true
