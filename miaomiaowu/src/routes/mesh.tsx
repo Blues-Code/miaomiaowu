@@ -125,6 +125,7 @@ interface MeshAPIKey {
 interface MeshOverviewResp {
   configured: boolean
   server_url: string
+  self_user?: string
   users: MeshUser[]
   nodes: MeshNode[]
   routes: MeshRoute[]
@@ -272,12 +273,26 @@ function MeshPage() {
   const [newApiKeyText, setNewApiKeyText] = useState<string | null>(null)
   const [creatingApiKey, setCreatingApiKey] = useState(false)
 
-  const overviewQuery = useQuery({
-    queryKey: ['admin-mesh-overview'],
+  const auth = useAuthStore((state) => state.auth)
+  const profileQuery = useQuery({
+    queryKey: ['user-profile'],
     queryFn: async () => {
-      const res = await api.get('/api/admin/mesh/overview')
+      const res = await api.get('/api/user/profile')
+      return res.data as { username?: string; is_admin?: boolean }
+    },
+    enabled: Boolean(auth.accessToken),
+    staleTime: 5 * 60 * 1000,
+  })
+  const isAdmin = Boolean(profileQuery.data?.is_admin)
+  const meshApiBase = isAdmin ? '/api/admin/mesh' : '/api/mesh'
+
+  const overviewQuery = useQuery({
+    queryKey: ['mesh-overview', isAdmin ? 'admin' : 'user'],
+    queryFn: async () => {
+      const res = await api.get(`${meshApiBase}/overview`)
       return res.data as MeshOverviewResp
     },
+    enabled: profileQuery.isSuccess,
     refetchInterval: 20_000,
     retry: false,
   })
@@ -334,7 +349,7 @@ function MeshPage() {
   }, [routes])
 
   async function refreshAll() {
-    await qc.invalidateQueries({ queryKey: ['admin-mesh-overview'] })
+    await qc.invalidateQueries({ queryKey: ['mesh-overview'] })
   }
 
   async function copyText(text: string, label: string) {
@@ -349,28 +364,40 @@ function MeshPage() {
   }
 
   function openJoinDialog(defaultUser?: string) {
-    const target =
-      defaultUser ||
-      (users.some((u) => u.name === joinUser) ? joinUser : users[0]?.name || 'wei')
+    const target = isAdmin
+      ? defaultUser ||
+        (users.some((u) => u.name === joinUser) ? joinUser : users[0]?.name || 'wei')
+      : data?.self_user || users[0]?.name || profileQuery.data?.username || ''
     setJoinUser(target)
     setGeneratedCmd(null)
     setJoinOpen(true)
   }
 
   async function handleGenerateJoinCmd() {
-    const targetUser = joinUser || users[0]?.name
-    if (!targetUser) {
+    const targetUser = isAdmin
+      ? joinUser || users[0]?.name
+      : data?.self_user || users[0]?.name || profileQuery.data?.username || ''
+    if (isAdmin && !targetUser) {
       toast.error('请先创建一个组网成员')
       return
     }
     setGeneratingKey(true)
     try {
-      const res = await api.post('/api/admin/mesh/preauth', {
-        user: targetUser,
-        reusable: joinReusable,
-        ephemeral: joinEphemeral,
-        expiration_days: Number(joinDays) || 30,
-      })
+      const res = await api.post(
+        `${meshApiBase}/preauth`,
+        isAdmin
+          ? {
+              user: targetUser,
+              reusable: joinReusable,
+              ephemeral: joinEphemeral,
+              expiration_days: Number(joinDays) || 30,
+            }
+          : {
+              reusable: joinReusable,
+              ephemeral: joinEphemeral,
+              expiration_days: Number(joinDays) || 30,
+            },
+      )
       setGeneratedCmd(res.data)
       toast.success('已生成一键入网命令')
       await refreshAll()
@@ -383,13 +410,16 @@ function MeshPage() {
 
   function handleExpirePreAuthKey(k: MeshPreAuthKey) {
     setConfirmState({
-      title: `吊销成员「${k.user}」的预授权码？`,
+      title: `吊销${isAdmin ? `成员「${k.user}」的` : '该'}预授权码？`,
       description: `授权码 ${k.key.slice(0, 12)}… 吊销后立即失效，已入网的设备不受影响。`,
       confirmText: '确认吊销',
       onConfirm: async () => {
         setBusyId(`pk-${k.id}`)
         try {
-          await api.post('/api/admin/mesh/preauth/expire', { user: k.user, key: k.key })
+          await api.post(
+            `${meshApiBase}/preauth/expire`,
+            isAdmin ? { user: k.user, key: k.key } : { key: k.key },
+          )
           toast.success('已吊销该预授权码')
           await refreshAll()
         } catch (err: any) {
@@ -456,7 +486,7 @@ function MeshPage() {
     setRenaming(true)
     try {
       await api.post(
-        `/api/admin/mesh/nodes/${encodeURIComponent(renameNode.id)}/rename`,
+        `${meshApiBase}/nodes/${encodeURIComponent(renameNode.id)}/rename`,
         { name: next },
       )
       toast.success(`设备已更名为「${next}」`)
@@ -519,7 +549,7 @@ function MeshPage() {
       onConfirm: async () => {
         setBusyId(`exp-${node.id}`)
         try {
-          await api.post(`/api/admin/mesh/nodes/${encodeURIComponent(node.id)}/expire`)
+          await api.post(`${meshApiBase}/nodes/${encodeURIComponent(node.id)}/expire`)
           toast.success(`已强制下线设备「${label}」`)
           await refreshAll()
         } catch (err: any) {
@@ -540,7 +570,7 @@ function MeshPage() {
       onConfirm: async () => {
         setBusyId(node.id)
         try {
-          await api.delete(`/api/admin/mesh/nodes/${encodeURIComponent(node.id)}`)
+          await api.delete(`${meshApiBase}/nodes/${encodeURIComponent(node.id)}`)
           toast.success(`已移除设备「${label}」`)
           await refreshAll()
         } catch (err: any) {
@@ -641,7 +671,11 @@ function MeshPage() {
               <span className={s.statusPill}>国内独立控制面 · P2P / 专属中继</span>
             </div>
             <p className={s.deckSub}>
-              <span>全中文一体化管理（设备、成员、授权码、子网路由、ACL 隔离、密钥），与科学上网订阅完全解耦</span>
+              <span>
+                {isAdmin
+                  ? '全中文一体化管理（设备、成员、授权码、子网路由、ACL 隔离、密钥），与科学上网订阅完全解耦'
+                  : '个人异地组网工作台（仅展示与管理本人名下设备与授权码），与科学上网订阅完全解耦'}
+              </span>
               {data?.server_url && (
                 <>
                   <span>·</span>
@@ -664,15 +698,17 @@ function MeshPage() {
             />
             刷新
           </Button>
-          <Button
-            variant='outline'
-            size='sm'
-            className='h-8 text-xs gap-1.5'
-            onClick={() => setNewUserOpen(true)}
-          >
-            <UserPlus className='h-3.5 w-3.5' />
-            新建成员
-          </Button>
+          {isAdmin && (
+            <Button
+              variant='outline'
+              size='sm'
+              className='h-8 text-xs gap-1.5'
+              onClick={() => setNewUserOpen(true)}
+            >
+              <UserPlus className='h-3.5 w-3.5' />
+              新建成员
+            </Button>
+          )}
           <Button
             size='sm'
             className='h-8 text-xs gap-1.5'
@@ -687,19 +723,29 @@ function MeshPage() {
       {/* 核心状态指标 */}
       <section className={s.statsGrid}>
         <div className={s.statCard}>
-          <span className={s.statLabel}>在线设备</span>
+          <span className={s.statLabel}>{isAdmin ? '在线设备' : '我的在线设备'}</span>
           <span className={s.statValue}>
             {onlineCount} / {nodes.length}
           </span>
           <span className={s.statHint}>实时在线 / 已接入总数</span>
         </div>
+        {isAdmin ? (
+          <div className={s.statCard}>
+            <span className={s.statLabel}>组网成员</span>
+            <span className={s.statValue}>{users.length}</span>
+            <span className={s.statHint}>不限人数与设备上限</span>
+          </div>
+        ) : (
+          <div className={s.statCard}>
+            <span className={s.statLabel}>我的组网账号</span>
+            <span className={s.statValue} style={{ fontSize: 18 }}>
+              {data?.self_user || profileQuery.data?.username || '—'}
+            </span>
+            <span className={s.statHint}>权限隔离 · 仅管理本人设备</span>
+          </div>
+        )}
         <div className={s.statCard}>
-          <span className={s.statLabel}>组网成员</span>
-          <span className={s.statValue}>{users.length}</span>
-          <span className={s.statHint}>不限人数与设备上限</span>
-        </div>
-        <div className={s.statCard}>
-          <span className={s.statLabel}>有效授权码</span>
+          <span className={s.statLabel}>{isAdmin ? '有效授权码' : '我的有效授权码'}</span>
           <span className={s.statValue}>{activePreAuthCount}</span>
           <span className={s.statHint}>已批准子网路由 {enabledRouteCount} 条</span>
         </div>
@@ -712,7 +758,7 @@ function MeshPage() {
         </div>
       </section>
 
-      {/* 4 功能分区 Tab */}
+      {/* 功能分区 Tab */}
       <nav className={s.tabBar} role='tablist' aria-label='异地组网功能导航'>
         <button
           type='button'
@@ -722,7 +768,7 @@ function MeshPage() {
           onClick={() => setActiveTab('devices')}
         >
           <Laptop className='h-3.5 w-3.5' />
-          <span>设备与路由</span>
+          <span>{isAdmin ? '设备与路由' : '我的设备'}</span>
           <span className={s.tabCount}>{nodes.length}</span>
         </button>
         <button
@@ -732,31 +778,35 @@ function MeshPage() {
           data-active={activeTab === 'users'}
           onClick={() => setActiveTab('users')}
         >
-          <Users className='h-3.5 w-3.5' />
-          <span>成员与授权码</span>
-          <span className={s.tabCount}>{users.length}</span>
+          {isAdmin ? <Users className='h-3.5 w-3.5' /> : <KeyRound className='h-3.5 w-3.5' />}
+          <span>{isAdmin ? '成员与授权码' : '我的授权码'}</span>
+          <span className={s.tabCount}>{isAdmin ? users.length : preAuthKeys.length}</span>
         </button>
-        <button
-          type='button'
-          role='tab'
-          className={s.tabBtn}
-          data-active={activeTab === 'acl'}
-          onClick={() => setActiveTab('acl')}
-        >
-          <Shield className='h-3.5 w-3.5' />
-          <span>访问控制 (ACL)</span>
-        </button>
-        <button
-          type='button'
-          role='tab'
-          className={s.tabBtn}
-          data-active={activeTab === 'settings'}
-          onClick={() => setActiveTab('settings')}
-        >
-          <Settings2 className='h-3.5 w-3.5' />
-          <span>密钥与网络</span>
-          <span className={s.tabCount}>{apiKeys.length}</span>
-        </button>
+        {isAdmin && (
+          <>
+            <button
+              type='button'
+              role='tab'
+              className={s.tabBtn}
+              data-active={activeTab === 'acl'}
+              onClick={() => setActiveTab('acl')}
+            >
+              <Shield className='h-3.5 w-3.5' />
+              <span>访问控制 (ACL)</span>
+            </button>
+            <button
+              type='button'
+              role='tab'
+              className={s.tabBtn}
+              data-active={activeTab === 'settings'}
+              onClick={() => setActiveTab('settings')}
+            >
+              <Settings2 className='h-3.5 w-3.5' />
+              <span>密钥与网络</span>
+              <span className={s.tabCount}>{apiKeys.length}</span>
+            </button>
+          </>
+        )}
       </nav>
 
       {/* Tab 1: 设备与子网路由 */}
@@ -768,30 +818,32 @@ function MeshPage() {
               <span>已接入设备（{filteredNodes.length}）</span>
             </div>
 
-            <div className={s.userChips}>
-              <button
-                type='button'
-                className={s.userChip}
-                data-active={selectedUser === 'all'}
-                onClick={() => setSelectedUser('all')}
-              >
-                全部成员 ({nodes.length})
-              </button>
-              {users.map((u) => {
-                const cnt = nodes.filter((n) => n.user?.name === u.name).length
-                return (
-                  <button
-                    key={u.id}
-                    type='button'
-                    className={s.userChip}
-                    data-active={selectedUser === u.name}
-                    onClick={() => setSelectedUser(u.name)}
-                  >
-                    {u.name} ({cnt})
-                  </button>
-                )
-              })}
-            </div>
+            {isAdmin && (
+              <div className={s.userChips}>
+                <button
+                  type='button'
+                  className={s.userChip}
+                  data-active={selectedUser === 'all'}
+                  onClick={() => setSelectedUser('all')}
+                >
+                  全部成员 ({nodes.length})
+                </button>
+                {users.map((u) => {
+                  const cnt = nodes.filter((n) => n.user?.name === u.name).length
+                  return (
+                    <button
+                      key={u.id}
+                      type='button'
+                      className={s.userChip}
+                      data-active={selectedUser === u.name}
+                      onClick={() => setSelectedUser(u.name)}
+                    >
+                      {u.name} ({cnt})
+                    </button>
+                  )
+                })}
+              </div>
+            )}
           </div>
 
           {overviewQuery.isLoading ? (
@@ -885,24 +937,36 @@ function MeshPage() {
                           点对点直连
                         </span>
                       ) : (
-                        nodeRoutes.map((rt) => (
-                          <button
-                            key={rt.id}
-                            type='button'
-                            className={s.routePill}
-                            data-enabled={rt.enabled}
-                            disabled={busyId === `route-${rt.id}`}
-                            onClick={() => void handleToggleRoute(rt)}
-                            title={
-                              rt.enabled
-                                ? '点击停用此子网路由'
-                                : '点击批准并启用此子网路由'
-                            }
-                          >
-                            <span>{rt.prefix}</span>
-                            <span>{rt.enabled ? '已启用' : '待批准'}</span>
-                          </button>
-                        ))
+                        nodeRoutes.map((rt) =>
+                          isAdmin ? (
+                            <button
+                              key={rt.id}
+                              type='button'
+                              className={s.routePill}
+                              data-enabled={rt.enabled}
+                              disabled={busyId === `route-${rt.id}`}
+                              onClick={() => void handleToggleRoute(rt)}
+                              title={
+                                rt.enabled
+                                  ? '点击停用此子网路由'
+                                  : '点击批准并启用此子网路由'
+                              }
+                            >
+                              <span>{rt.prefix}</span>
+                              <span>{rt.enabled ? '已启用' : '待批准'}</span>
+                            </button>
+                          ) : (
+                            <span
+                              key={rt.id}
+                              className={s.routePill}
+                              data-enabled={rt.enabled}
+                              title='子网路由由管理员审批'
+                            >
+                              <span>{rt.prefix}</span>
+                              <span>{rt.enabled ? '已启用' : '待管理员批准'}</span>
+                            </span>
+                          ),
+                        )
                       )}
                     </div>
 
@@ -933,26 +997,30 @@ function MeshPage() {
                           </Button>
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align='end' className='w-44'>
-                          <DropdownMenuItem
-                            className='text-xs cursor-pointer'
-                            onClick={() => {
-                              setTagsNode(node)
-                              setTagsInput(nodeTags.join(', '))
-                            }}
-                          >
-                            <Tag className='mr-2 h-3.5 w-3.5' />
-                            编辑 ACL 标签
-                          </DropdownMenuItem>
-                          <DropdownMenuItem
-                            className='text-xs cursor-pointer'
-                            onClick={() => {
-                              setMoveNode(node)
-                              setMoveTargetUser(node.user?.name || users[0]?.name || '')
-                            }}
-                          >
-                            <ArrowRightLeft className='mr-2 h-3.5 w-3.5' />
-                            转移归属成员
-                          </DropdownMenuItem>
+                          {isAdmin && (
+                            <>
+                              <DropdownMenuItem
+                                className='text-xs cursor-pointer'
+                                onClick={() => {
+                                  setTagsNode(node)
+                                  setTagsInput(nodeTags.join(', '))
+                                }}
+                              >
+                                <Tag className='mr-2 h-3.5 w-3.5' />
+                                编辑 ACL 标签
+                              </DropdownMenuItem>
+                              <DropdownMenuItem
+                                className='text-xs cursor-pointer'
+                                onClick={() => {
+                                  setMoveNode(node)
+                                  setMoveTargetUser(node.user?.name || users[0]?.name || '')
+                                }}
+                              >
+                                <ArrowRightLeft className='mr-2 h-3.5 w-3.5' />
+                                转移归属成员
+                              </DropdownMenuItem>
+                            </>
+                          )}
                           <DropdownMenuItem
                             className='text-xs cursor-pointer'
                             onClick={() => void handleExpireNode(node)}
@@ -979,63 +1047,65 @@ function MeshPage() {
         </section>
       )}
 
-      {/* Tab 2: 成员与预授权码 */}
+      {/* Tab 2: 成员与预授权码（普通用户仅显示自己的预授权码） */}
       {activeTab === 'users' && (
         <div className='space-y-4'>
-          <section className={s.panel}>
-            <div className={s.panelHead}>
-              <div className={s.panelTitle}>
-                <Users className='h-4 w-4 text-primary' />
-                <span>组网成员（{users.length}）</span>
+          {isAdmin && (
+            <section className={s.panel}>
+              <div className={s.panelHead}>
+                <div className={s.panelTitle}>
+                  <Users className='h-4 w-4 text-primary' />
+                  <span>组网成员（{users.length}）</span>
+                </div>
+                <Button
+                  size='sm'
+                  variant='outline'
+                  className='h-8 text-xs gap-1.5'
+                  onClick={() => setNewUserOpen(true)}
+                >
+                  <UserPlus className='h-3.5 w-3.5' />
+                  新建成员
+                </Button>
               </div>
-              <Button
-                size='sm'
-                variant='outline'
-                className='h-8 text-xs gap-1.5'
-                onClick={() => setNewUserOpen(true)}
-              >
-                <UserPlus className='h-3.5 w-3.5' />
-                新建成员
-              </Button>
-            </div>
-            <div>
-              {users.map((u) => {
-                const count = nodes.filter((n) => n.user?.name === u.name).length
-                return (
-                  <div key={u.id} className={s.simpleRow}>
-                    <div className='flex items-center gap-3 min-w-0'>
-                      <strong className='text-[13.5px] font-semibold'>{u.name}</strong>
-                      <span className={s.badgeMuted}>{count} 台设备</span>
-                      <span className='text-xs text-muted-foreground'>
-                        创建于 {formatDate(u.createdAt)}
-                      </span>
+              <div>
+                {users.map((u) => {
+                  const count = nodes.filter((n) => n.user?.name === u.name).length
+                  return (
+                    <div key={u.id} className={s.simpleRow}>
+                      <div className='flex items-center gap-3 min-w-0'>
+                        <strong className='text-[13.5px] font-semibold'>{u.name}</strong>
+                        <span className={s.badgeMuted}>{count} 台设备</span>
+                        <span className='text-xs text-muted-foreground'>
+                          创建于 {formatDate(u.createdAt)}
+                        </span>
+                      </div>
+                      <div className='flex items-center gap-2'>
+                        <Button
+                          size='sm'
+                          variant='outline'
+                          className='h-7 text-xs gap-1'
+                          onClick={() => openJoinDialog(u.name)}
+                        >
+                          <KeyRound className='h-3 w-3' />
+                          生成入网码
+                        </Button>
+                        <Button
+                          size='icon'
+                          variant='ghost'
+                          className='h-7 w-7 text-muted-foreground hover:text-destructive'
+                          disabled={busyId === `user-${u.id}`}
+                          title='删除成员'
+                          onClick={() => void handleDeleteUser(u)}
+                        >
+                          <Trash2 className='h-3.5 w-3.5' />
+                        </Button>
+                      </div>
                     </div>
-                    <div className='flex items-center gap-2'>
-                      <Button
-                        size='sm'
-                        variant='outline'
-                        className='h-7 text-xs gap-1'
-                        onClick={() => openJoinDialog(u.name)}
-                      >
-                        <KeyRound className='h-3 w-3' />
-                        生成入网码
-                      </Button>
-                      <Button
-                        size='icon'
-                        variant='ghost'
-                        className='h-7 w-7 text-muted-foreground hover:text-destructive'
-                        disabled={busyId === `user-${u.id}`}
-                        title='删除成员'
-                        onClick={() => void handleDeleteUser(u)}
-                      >
-                        <Trash2 className='h-3.5 w-3.5' />
-                      </Button>
-                    </div>
-                  </div>
-                )
-              })}
-            </div>
-          </section>
+                  )
+                })}
+              </div>
+            </section>
+          )}
 
           <section className={s.panel}>
             <div className={s.panelHead}>
@@ -1123,7 +1193,7 @@ function MeshPage() {
       )}
 
       {/* Tab 3: 访问控制 (ACL) */}
-      {activeTab === 'acl' && (
+      {isAdmin && activeTab === 'acl' && (
         <section className={s.panel}>
           <div className={s.panelHead}>
             <div className={s.panelTitle}>
@@ -1189,7 +1259,7 @@ function MeshPage() {
       )}
 
       {/* Tab 4: API 密钥与网络配置 */}
-      {activeTab === 'settings' && (
+      {isAdmin && activeTab === 'settings' && (
         <div className='space-y-4'>
           <section className={s.panel}>
             <div className={s.panelHead}>
@@ -1314,22 +1384,24 @@ function MeshPage() {
           </DialogHeader>
 
           <div className='space-y-4 py-1'>
-            <div className='grid grid-cols-2 gap-3'>
-              <div className='space-y-1.5'>
-                <Label className='text-xs'>所属成员</Label>
-                <Select value={joinUser} onValueChange={setJoinUser}>
-                  <SelectTrigger className='h-9 text-xs'>
-                    <SelectValue placeholder='选择成员' />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {users.map((u) => (
-                      <SelectItem key={u.id} value={u.name} className='text-xs'>
-                        {u.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
+            <div className={isAdmin ? 'grid grid-cols-2 gap-3' : 'space-y-1.5'}>
+              {isAdmin && (
+                <div className='space-y-1.5'>
+                  <Label className='text-xs'>所属成员</Label>
+                  <Select value={joinUser} onValueChange={setJoinUser}>
+                    <SelectTrigger className='h-9 text-xs'>
+                      <SelectValue placeholder='选择成员' />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {users.map((u) => (
+                        <SelectItem key={u.id} value={u.name} className='text-xs'>
+                          {u.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
               <div className='space-y-1.5'>
                 <Label className='text-xs'>授权码有效期</Label>
                 <Select value={joinDays} onValueChange={setJoinDays}>

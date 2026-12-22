@@ -59,14 +59,14 @@ export function Topbar() {
     staleTime: 5 * 60 * 1000,
   })
 
-  // 顶栏主导航收敛为 4 个高频入口: 监控中心 / 订阅与接入 / 订阅编排(管理员) / 路由策略
+  // 顶栏主导航收敛为高频入口: 监控中心 / 订阅与接入 / 订阅编排(管理员) / 异地组网 / 路由策略
   const primaryLinks = applyNavMenuConfig(
     isAdmin
       ? [
           baseNavLinks[0],
           baseNavLinks[1],
           ...adminPrimaryNavLinks,
-          baseNavLinks[2],
+          ...baseNavLinks.slice(2),
         ]
       : baseNavLinks,
     navMenu
