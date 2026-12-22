@@ -7,6 +7,16 @@ import {
   SelectTrigger,
   SelectValue,
 } from "./ui/select";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "./ui/alert-dialog";
 import { Switch } from "./ui/switch";
 import { useState, useRef, useLayoutEffect, useEffect, useMemo, type ReactNode } from "react";
 import { useNowSec } from "@/hooks/use-now-sec";
@@ -3218,6 +3228,10 @@ function DeviceFleetBar({
   const [label, setLabel] = useState("");
   const [creating, setCreating] = useState(false);
   const [revokingId, setRevokingId] = useState("");
+  const [confirmDeleteDevice, setConfirmDeleteDevice] = useState<{
+    device: string;
+    name: string;
+  } | null>(null);
   const [refreshingSubId, setRefreshingSubId] = useState<string | null>(null);
   const [pairPlat, setPairPlat] = useState<"unix" | "win" | "manual">("unix");
   const [uninstallPlat, setUninstallPlat] = useState<"macos" | "linux" | "win" | "legacy">("macos");
@@ -3648,13 +3662,7 @@ function DeviceFleetBar({
                         className="ml-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/15 hover:text-destructive cursor-pointer disabled:opacity-40"
                         onClick={(e) => {
                           e.stopPropagation();
-                          if (
-                            window.confirm(
-                              `确认删除离线设备「${name}」？\n删除后将从监控列表中移除（如需重新接入可在「订阅与接入」重新配对）。`,
-                            )
-                          ) {
-                            void handleRevoke(p.device);
-                          }
+                          setConfirmDeleteDevice({ device: p.device, name });
                         }}
                       >
                         <Trash2 size={12} />
@@ -3772,6 +3780,39 @@ function DeviceFleetBar({
           </button>
         </div>
       </div>
+
+      {/* 删除离线设备确认弹窗（替代浏览器原生 confirm） */}
+      <AlertDialog
+        open={Boolean(confirmDeleteDevice)}
+        onOpenChange={(open) => {
+          if (!open) setConfirmDeleteDevice(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              确认删除离线设备「{confirmDeleteDevice?.name}」？
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              删除后该设备将从监控列表中移除；如需重新接入，随时可在「订阅与接入」重新配对。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              onClick={() => {
+                if (confirmDeleteDevice) {
+                  void handleRevoke(confirmDeleteDevice.device);
+                  setConfirmDeleteDevice(null);
+                }
+              }}
+            >
+              确认删除
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* Live Connections & 1-Click Routing Inspector */}
       {active && (

@@ -37,6 +37,16 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import {
   Dialog,
   DialogContent,
   DialogDescription,
@@ -211,6 +221,8 @@ export function ProviderGroupMatrix({
   const [draftName, setDraftName] = useState("");
   const [draftProviders, setDraftProviders] = useState<string[]>([]);
   const [applyGroup, setApplyGroup] = useState<ProviderPresetGroup | null>(null);
+  const [confirmDeleteGroup, setConfirmDeleteGroup] =
+    useState<ProviderPresetGroup | null>(null);
   const [applyFileIds, setApplyFileIds] = useState<number[]>([]);
   const [applyingBatch, setApplyingBatch] = useState(false);
   const migratedLocalRef = useRef(false);
@@ -600,10 +612,7 @@ export function ProviderGroupMatrix({
     setCreating(true);
   }
 
-  async function handleDeleteGroup(g: ProviderPresetGroup) {
-    if (!window.confirm(`确认删除分组模板「${g.name}」？\n不会影响各成员已授权的机场，仅移除该命名分组。`)) {
-      return;
-    }
+  async function executeDeleteGroup(g: ProviderPresetGroup) {
     try {
       await api.delete(`/api/admin/provider-groups/${encodeURIComponent(g.id)}`);
       await qc.invalidateQueries({ queryKey: ["provider-groups"] });
@@ -611,6 +620,10 @@ export function ProviderGroupMatrix({
     } catch (err: any) {
       toast.error(err?.response?.data?.error || "删除分组模板失败");
     }
+  }
+
+  function handleDeleteGroup(g: ProviderPresetGroup) {
+    setConfirmDeleteGroup(g);
   }
 
   function openBatchApply(g: ProviderPresetGroup) {
@@ -1318,6 +1331,39 @@ export function ProviderGroupMatrix({
           </div>
         </>
       ))}
+
+      {/* 删除分组模板确认弹窗 */}
+      <AlertDialog
+        open={Boolean(confirmDeleteGroup)}
+        onOpenChange={(open) => {
+          if (!open) setConfirmDeleteGroup(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              确认删除分组模板「{confirmDeleteGroup?.name}」？
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              删除仅移除该命名分组模板，不会影响各成员当前已授权的外部机场。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              onClick={() => {
+                if (confirmDeleteGroup) {
+                  void executeDeleteGroup(confirmDeleteGroup);
+                  setConfirmDeleteGroup(null);
+                }
+              }}
+            >
+              确认删除
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* 可搜索的多机场分配弹窗 */}
       <Dialog

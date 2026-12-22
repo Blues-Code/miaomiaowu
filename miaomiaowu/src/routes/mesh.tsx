@@ -46,6 +46,16 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
+import {
   Dialog,
   DialogContent,
   DialogDescription,
@@ -213,6 +223,12 @@ function MeshPage() {
   const [selectedUser, setSelectedUser] = useState<string>('all')
   const [copiedText, setCopiedText] = useState<string>('')
   const [busyId, setBusyId] = useState<string | null>(null)
+  const [confirmState, setConfirmState] = useState<{
+    title: string
+    description: string
+    confirmText?: string
+    onConfirm: () => Promise<void> | void
+  } | null>(null)
 
   // 接入新设备弹窗
   const [joinOpen, setJoinOpen] = useState(false)
@@ -365,20 +381,24 @@ function MeshPage() {
     }
   }
 
-  async function handleExpirePreAuthKey(k: MeshPreAuthKey) {
-    if (!window.confirm(`确认吊销成员「${k.user}」的预授权码（${k.key.slice(0, 10)}…）？`)) {
-      return
-    }
-    setBusyId(`pk-${k.id}`)
-    try {
-      await api.post('/api/admin/mesh/preauth/expire', { user: k.user, key: k.key })
-      toast.success('已吊销该预授权码')
-      await refreshAll()
-    } catch (err: any) {
-      toast.error(err?.response?.data?.error || '吊销失败')
-    } finally {
-      setBusyId(null)
-    }
+  function handleExpirePreAuthKey(k: MeshPreAuthKey) {
+    setConfirmState({
+      title: `吊销成员「${k.user}」的预授权码？`,
+      description: `授权码 ${k.key.slice(0, 12)}… 吊销后立即失效，已入网的设备不受影响。`,
+      confirmText: '确认吊销',
+      onConfirm: async () => {
+        setBusyId(`pk-${k.id}`)
+        try {
+          await api.post('/api/admin/mesh/preauth/expire', { user: k.user, key: k.key })
+          toast.success('已吊销该预授权码')
+          await refreshAll()
+        } catch (err: any) {
+          toast.error(err?.response?.data?.error || '吊销失败')
+        } finally {
+          setBusyId(null)
+        }
+      },
+    })
   }
 
   async function handleCreateUser() {
@@ -401,23 +421,29 @@ function MeshPage() {
     }
   }
 
-  async function handleDeleteUser(u: MeshUser) {
+  function handleDeleteUser(u: MeshUser) {
     const bound = nodes.filter((n) => n.user?.name === u.name).length
     if (bound > 0) {
       toast.error(`成员「${u.name}」名下仍有 ${bound} 台设备，请先移除或转移设备`)
       return
     }
-    if (!window.confirm(`确认删除组网成员「${u.name}」？`)) return
-    setBusyId(`user-${u.id}`)
-    try {
-      await api.delete(`/api/admin/mesh/users/${encodeURIComponent(u.id)}`)
-      toast.success(`已删除成员「${u.name}」`)
-      await refreshAll()
-    } catch (err: any) {
-      toast.error(err?.response?.data?.error || '删除成员失败')
-    } finally {
-      setBusyId(null)
-    }
+    setConfirmState({
+      title: `确认删除组网成员「${u.name}」？`,
+      description: '删除后该成员标识及其名下未使用的预授权码将被清除。',
+      confirmText: '确认删除',
+      onConfirm: async () => {
+        setBusyId(`user-${u.id}`)
+        try {
+          await api.delete(`/api/admin/mesh/users/${encodeURIComponent(u.id)}`)
+          toast.success(`已删除成员「${u.name}」`)
+          await refreshAll()
+        } catch (err: any) {
+          toast.error(err?.response?.data?.error || '删除成员失败')
+        } finally {
+          setBusyId(null)
+        }
+      },
+    })
   }
 
   async function handleRenameSubmit() {
@@ -484,38 +510,46 @@ function MeshPage() {
     }
   }
 
-  async function handleExpireNode(node: MeshNode) {
+  function handleExpireNode(node: MeshNode) {
     const label = node.givenName || node.name || node.id
-    if (!window.confirm(`确认强制下线设备「${label}」？该设备下次连接需重新认证。`)) {
-      return
-    }
-    setBusyId(`exp-${node.id}`)
-    try {
-      await api.post(`/api/admin/mesh/nodes/${encodeURIComponent(node.id)}/expire`)
-      toast.success(`已强制下线设备「${label}」`)
-      await refreshAll()
-    } catch (err: any) {
-      toast.error(err?.response?.data?.error || '操作失败')
-    } finally {
-      setBusyId(null)
-    }
+    setConfirmState({
+      title: `强制下线设备「${label}」？`,
+      description: '强制下线后该设备密钥立即过期，下次连接需重新认证入网。',
+      confirmText: '强制下线',
+      onConfirm: async () => {
+        setBusyId(`exp-${node.id}`)
+        try {
+          await api.post(`/api/admin/mesh/nodes/${encodeURIComponent(node.id)}/expire`)
+          toast.success(`已强制下线设备「${label}」`)
+          await refreshAll()
+        } catch (err: any) {
+          toast.error(err?.response?.data?.error || '操作失败')
+        } finally {
+          setBusyId(null)
+        }
+      },
+    })
   }
 
-  async function handleDeleteNode(node: MeshNode) {
+  function handleDeleteNode(node: MeshNode) {
     const label = node.givenName || node.name || node.id
-    if (!window.confirm(`确认移除组网设备「${label}」？移除后该设备需重新认证入网。`)) {
-      return
-    }
-    setBusyId(node.id)
-    try {
-      await api.delete(`/api/admin/mesh/nodes/${encodeURIComponent(node.id)}`)
-      toast.success(`已移除设备「${label}」`)
-      await refreshAll()
-    } catch (err: any) {
-      toast.error(err?.response?.data?.error || '移除设备失败')
-    } finally {
-      setBusyId(null)
-    }
+    setConfirmState({
+      title: `移除组网设备「${label}」？`,
+      description: '移除后该设备将从异地组网中注销，需重新执行入网命令才能加入。',
+      confirmText: '确认移除',
+      onConfirm: async () => {
+        setBusyId(node.id)
+        try {
+          await api.delete(`/api/admin/mesh/nodes/${encodeURIComponent(node.id)}`)
+          toast.success(`已移除设备「${label}」`)
+          await refreshAll()
+        } catch (err: any) {
+          toast.error(err?.response?.data?.error || '移除设备失败')
+        } finally {
+          setBusyId(null)
+        }
+      },
+    })
   }
 
   async function handleToggleRoute(route: MeshRoute) {
@@ -573,20 +607,24 @@ function MeshPage() {
     }
   }
 
-  async function handleExpireApiKey(prefix: string) {
-    if (!window.confirm(`确认吊销前缀为「${prefix}」的 API 密钥？\n注意：请勿吊销当前后台正在使用的密钥。`)) {
-      return
-    }
-    setBusyId(`ak-${prefix}`)
-    try {
-      await api.post('/api/admin/mesh/apikeys/expire', { prefix })
-      toast.success(`已吊销密钥 ${prefix}`)
-      await refreshAll()
-    } catch (err: any) {
-      toast.error(err?.response?.data?.error || '吊销密钥失败')
-    } finally {
-      setBusyId(null)
-    }
+  function handleExpireApiKey(prefix: string) {
+    setConfirmState({
+      title: `吊销 API 密钥「${prefix}…」？`,
+      description: '吊销后不可恢复。注意：请勿吊销当前管理后台正在使用的密钥。',
+      confirmText: '确认吊销',
+      onConfirm: async () => {
+        setBusyId(`ak-${prefix}`)
+        try {
+          await api.post('/api/admin/mesh/apikeys/expire', { prefix })
+          toast.success(`已吊销密钥 ${prefix}`)
+          await refreshAll()
+        } catch (err: any) {
+          toast.error(err?.response?.data?.error || '吊销密钥失败')
+        } finally {
+          setBusyId(null)
+        }
+      },
+    })
   }
 
   return (
@@ -1551,6 +1589,33 @@ function MeshPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      {/* 统一高危操作确认弹窗 */}
+      <AlertDialog
+        open={Boolean(confirmState)}
+        onOpenChange={(open) => {
+          if (!open) setConfirmState(null)
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{confirmState?.title}</AlertDialogTitle>
+            <AlertDialogDescription>{confirmState?.description}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogAction
+              className='bg-destructive text-destructive-foreground hover:bg-destructive/90'
+              onClick={() => {
+                const fn = confirmState?.onConfirm
+                setConfirmState(null)
+                if (fn) void fn()
+              }}
+            >
+              {confirmState?.confirmText || '确认'}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </main>
   )
 }
