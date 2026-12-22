@@ -3562,7 +3562,7 @@ function DeviceFleetBar({
               const meta = enrolled.find((e) => e.device === p.device);
               const name = humanDeviceName(p, meta);
               const ownerLabel = meta?.fid ? subName(meta.fid) : "";
-              const osShort = humanOsTag(
+              const osShort = formatOsBadge(
                 p.os || p.access?.os || meta?.os,
                 p.arch || p.access?.arch || meta?.arch,
               ).split(" · ")[0];
