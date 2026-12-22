@@ -18,11 +18,20 @@ targets=(
 for t in "${targets[@]}"; do
   read -r goos goarch <<< "$t"
   ext=""
-  [ "$goos" = "windows" ] && ext=".exe"
+  cgo="0"
+  extra_ld=""
+  if [ "$goos" = "darwin" ]; then
+    # macOS native Cocoa Menu Bar tray requires CGO (Apple Clang SDK)
+    cgo="1"
+  elif [ "$goos" = "windows" ]; then
+    ext=".exe"
+    # Pure Go Win32 tray with -H=windowsgui so Windows never flashes a black console window
+    extra_ld="-H=windowsgui"
+  fi
   out_bin="$OUT/smartrealm-agent-${goos}-${goarch}${ext}"
-  echo "Building $out_bin ..."
-  CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
-    go build -trimpath -ldflags="-s -w -X main.expectedExit=${SR_TARGET_IP:-}" -o "$out_bin" .
+  echo "Building $out_bin (CGO_ENABLED=$cgo) ..."
+  CGO_ENABLED="$cgo" GOOS="$goos" GOARCH="$goarch" \
+    go build -trimpath -ldflags="-s -w $extra_ld -X main.expectedExit=${SR_TARGET_IP:-}" -o "$out_bin" .
 done
 
 ls -lh "$OUT"

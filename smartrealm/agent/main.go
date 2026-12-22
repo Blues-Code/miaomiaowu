@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "0.4.6"
+	agentVersion           = "0.5.0"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -825,6 +825,17 @@ func pushStatus(ctx context.Context, cfg *AgentConfig, apiBase, jobID, action st
 	if effectiveFixed != "" {
 		payload["strategy"] = "manual"
 	}
+	trayDelay := warm
+	if trayDelay <= 0 {
+		trayDelay = delay
+	}
+	updateTrayState(trayState{
+		Online:    true,
+		Node:      st.nowClean,
+		DelayMs:   trayDelay,
+		ExitIP:    exitIP,
+		ServerURL: cfg.Server,
+	})
 	if jobID != "" {
 		payload["id"] = jobID
 	}
@@ -1044,6 +1055,7 @@ func cmdRun(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	cfgPath := fs.String("config", defaultConfigPath(), "Config file path")
 	interval := fs.Duration("interval", 0, "Telemetry report interval")
+	headless := fs.Bool("headless", false, "Run without desktop system tray icon")
 	_ = fs.Parse(args)
 
 	cleanupUpgradeResidue()
@@ -1120,6 +1132,7 @@ func cmdRun(args []string) error {
 				cancelActive()
 			}
 			closeLocalServer()
+			stopTray()
 			if cfg.transport != nil {
 				cfg.transport.CloseIdleConnections()
 			}
@@ -1133,37 +1146,61 @@ func cmdRun(args []string) error {
 	}
 	triggerUpgradeMu.Unlock()
 
-	loggedStandby := false
-	for ctx.Err() == nil {
-		apiBase := findActiveClashAPI(ctx, cfg.ClashAPI, cfg.ClashSecret)
-		if apiBase == "" {
-			proxyActive.Store(false)
-			if !loggedStandby {
-				log.Println("v2rayN/Mihomo not running — entering low-power standby (waiting for proxy to start)")
-				loggedStandby = true
-			}
-			select {
-			case <-ctx.Done():
-				log.Println("smartrealm-agent stopped cleanly")
-				return nil
-			case <-time.After(5 * time.Second):
-				continue
-			}
-		}
+	var trayActionMu sync.RWMutex
+	var trayMeasureFn func()
+	var trayAutoFn func()
 
-		// v2rayN / Mihomo is running — resolve local proxy and enter Active session
-		if err := cfg.resolveProxy(ctx, apiBase); err != nil {
-			if !loggedStandby {
-				log.Printf("v2rayN/Mihomo detected at %s but proxy not ready yet (%v) — waiting ...", apiBase, err)
-				loggedStandby = true
+	runWithTray(ctx, stop, *headless, cfg.Server, trayCallbacks{
+		OnMeasure: func() {
+			trayActionMu.RLock()
+			fn := trayMeasureFn
+			trayActionMu.RUnlock()
+			if fn != nil {
+				fn()
 			}
-			select {
-			case <-ctx.Done():
-				return nil
-			case <-time.After(5 * time.Second):
-				continue
+		},
+		OnAuto: func() {
+			trayActionMu.RLock()
+			fn := trayAutoFn
+			trayActionMu.RUnlock()
+			if fn != nil {
+				fn()
 			}
-		}
+		},
+	}, func() {
+		loggedStandby := false
+		for ctx.Err() == nil {
+			apiBase := findActiveClashAPI(ctx, cfg.ClashAPI, cfg.ClashSecret)
+			if apiBase == "" {
+				proxyActive.Store(false)
+				updateTrayState(trayState{Online: false, ServerURL: cfg.Server})
+				if !loggedStandby {
+					log.Println("v2rayN/Mihomo not running — entering low-power standby (waiting for proxy to start)")
+					loggedStandby = true
+				}
+				select {
+				case <-ctx.Done():
+					log.Println("smartrealm-agent stopped cleanly")
+					return
+				case <-time.After(5 * time.Second):
+					continue
+				}
+			}
+
+			// v2rayN / Mihomo is running — resolve local proxy and enter Active session
+			if err := cfg.resolveProxy(ctx, apiBase); err != nil {
+				updateTrayState(trayState{Online: false, ServerURL: cfg.Server})
+				if !loggedStandby {
+					log.Printf("v2rayN/Mihomo detected at %s but proxy not ready yet (%v) — waiting ...", apiBase, err)
+					loggedStandby = true
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(5 * time.Second):
+					continue
+				}
+			}
 
 		loggedStandby = false
 		setActiveClashBase(apiBase)
@@ -1265,6 +1302,23 @@ func cmdRun(args []string) error {
 			defer mu.Unlock()
 			return pushStatus(sessionCtx, cfg, apiBase, "", "")
 		}
+		trayActionMu.Lock()
+		trayMeasureFn = func() {
+			if err := snapshot(); err != nil {
+				log.Printf("tray measure warning: %v", err)
+			}
+		}
+		trayAutoFn = func() {
+			mu.Lock()
+			defer mu.Unlock()
+			_, sc, err := clashRequest(sessionCtx, apiBase, cfg.ClashSecret, http.MethodDelete, "/proxies/"+url.PathEscape(cfg.ProxyGroup), nil, 5*time.Second)
+			if err != nil || sc < 200 || sc >= 300 {
+				log.Printf("tray auto reset failed (HTTP %d): %v", sc, err)
+				return
+			}
+			_ = pushStatus(sessionCtx, cfg, apiBase, "", "auto")
+		}
+		trayActionMu.Unlock()
 
 		// 2. Control long-poll goroutine (only runs while v2rayN/Mihomo is active)
 		sessionWG.Add(1)
@@ -1409,16 +1463,22 @@ func cmdRun(args []string) error {
 			}
 		}
 		statusTicker.Stop()
+		trayActionMu.Lock()
+		trayMeasureFn = nil
+		trayAutoFn = nil
+		trayActionMu.Unlock()
 		cancelSession()
 		sessionWG.Wait()
 		proxyActive.Store(false)
 		setActiveClashBase("")
+		updateTrayState(trayState{Online: false, ServerURL: cfg.Server})
 		if cfg.transport != nil {
 			cfg.transport.CloseIdleConnections()
 			cfg.transport = nil
 		}
 	}
 	log.Println("smartrealm-agent stopped cleanly")
+	})
 	return nil
 }
 
