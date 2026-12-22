@@ -3729,21 +3729,6 @@ function DeviceFleetBar({
             <button
               type="button"
               className={s.secondaryBtn}
-              disabled={refreshingSubId === active.device}
-              onClick={() => void handleRefreshSub(active.device, activeName)}
-              title={`向「${activeName}」手动推送远程刷新订阅（热重载最新节点与路由规则，需 Agent v0.4.5+）`}
-            >
-              <RefreshCw
-                size={14}
-                className={refreshingSubId === active.device ? "animate-spin" : ""}
-              />
-              {refreshingSubId === active.device ? "下发中…" : "远程刷新订阅"}
-            </button>
-          )}
-          {active && !active.offline && (
-            <button
-              type="button"
-              className={s.secondaryBtn}
               onClick={() => setConnDrawerOpen(true)}
               title={`查看 ${activeName} 实时活跃连接与命中规则`}
             >
