@@ -1405,38 +1405,55 @@
 }
 .fleetDeck {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
+  flex-direction: column;
+  gap: 10px;
   min-width: 0;
   max-width: 100%;
 }
-.fleetTileStrip {
+.fleetDeckHeader {
   display: flex;
   align-items: center;
-  gap: 8px;
-  flex: 1 1 360px;
-  min-width: 0;
-  overflow-x: auto;
-  padding: 2px 1px;
-  scrollbar-width: none;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
 }
-.fleetTileStrip::-webkit-scrollbar {
-  display: none;
+.fleetDeckTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  color: var(--foreground);
+}
+.fleetDeckTitle svg {
+  color: var(--primary);
+}
+.fleetDeckBadge {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 8px;
+  border-radius: 9999px;
+  background: var(--sr-teal-soft);
+  color: var(--sr-teal);
+}
+.fleetTileStrip {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr));
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
 }
 .fleetTile {
   display: grid;
   gap: 3px;
-  min-width: 196px;
-  max-width: 268px;
+  width: 100%;
+  min-width: 0;
   text-align: left;
-  padding: 7px 12px;
-  border-radius: 12px;
+  padding: 8px 12px;
+  border-radius: 11px;
   border: 1px solid var(--border);
   background: color-mix(in srgb, var(--muted) 42%, var(--card));
   cursor: pointer;
-  flex-shrink: 0;
   transition: border-color 0.14s ease, background 0.14s ease, box-shadow 0.14s ease, transform 0.12s ease;
 }
 .fleetTile:hover {
