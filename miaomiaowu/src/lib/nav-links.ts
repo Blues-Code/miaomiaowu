@@ -43,6 +43,11 @@ export const adminPrimaryNavLinks = [
     to: '/subscribe-files',
     icon: Files,
   },
+  {
+    title: '异地组网',
+    to: '/mesh',
+    icon: Network,
+  },
 ]
 
 export const adminNavLinks = [
@@ -50,6 +55,11 @@ export const adminNavLinks = [
     title: '订阅编排',
     to: '/subscribe-files',
     icon: Files,
+  },
+  {
+    title: '异地组网',
+    to: '/mesh',
+    icon: Network,
   },
   {
     title: '节点管理',

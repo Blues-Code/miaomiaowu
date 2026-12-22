@@ -1663,6 +1663,12 @@ function SubscriptionPage() {
             </div>
           </div>
           <div className={s.meshActions}>
+            {profile?.is_admin && (
+              <Link to='/mesh' className={s.auditLinkBtn}>
+                <Network size={13} />
+                打开组网管理
+              </Link>
+            )}
             <a
               href='https://tailscale.com/download'
               target='_blank'
@@ -1670,15 +1676,6 @@ function SubscriptionPage() {
               className={s.auditLinkBtn}
             >
               下载客户端
-              <ExternalLink size={12} />
-            </a>
-            <a
-              href='https://login.tailscale.com/admin/machines'
-              target='_blank'
-              rel='noreferrer'
-              className={s.auditLinkBtn}
-            >
-              官方控制台
               <ExternalLink size={12} />
             </a>
             <Button
