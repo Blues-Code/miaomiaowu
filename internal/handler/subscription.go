@@ -1121,7 +1121,13 @@ func (h *SubscriptionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		}
 		if useV2rayNGXray {
 			bestSample, _ := lookupBest(r.Context(), storage.FollowDevice{FID: subscribeFile.ID})
-			if xrayData, xErr := buildSmartRealmXrayJSON(data, displayName, bestSample.Node); xErr == nil && len(xrayData) > 0 {
+			var probeURL string
+			if mobID := mobileDeviceIDFromContext(r.Context()); mobID != "" {
+				if _, control, ok := routeTarget(); ok {
+					probeURL = "https://" + control + "/api/smartrealm/mobile-enroll?ping=" + url.QueryEscape(mobID)
+				}
+			}
+			if xrayData, xErr := buildSmartRealmXrayJSON(data, displayName, bestSample.Node, probeURL); xErr == nil && len(xrayData) > 0 {
 				data = xrayData
 				contentType = "application/json; charset=utf-8"
 				ext = ".json"

@@ -33,10 +33,15 @@ const mobileReportMaxBody = 4 << 10
 
 type mobileDeviceCtxKey struct{}
 
+// mobileDeviceIDFromContext 返回经手机专属入口转发而来时的设备 ID。
+func mobileDeviceIDFromContext(ctx context.Context) string {
+	id, _ := ctx.Value(mobileDeviceCtxKey{}).(string)
+	return id
+}
+
 // isMobileDeviceRequest 判断请求是否由手机专属入口转发而来(订阅处理器据此跳过 UA 自动发现)。
 func isMobileDeviceRequest(ctx context.Context) bool {
-	id, _ := ctx.Value(mobileDeviceCtxKey{}).(string)
-	return id != ""
+	return mobileDeviceIDFromContext(ctx) != ""
 }
 
 // MobileSubscriptionHandler 处理手机专属订阅入口。

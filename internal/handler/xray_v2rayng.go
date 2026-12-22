@@ -641,6 +641,10 @@ func buildSmartRealmXrayJSON(clashYAML []byte, displayName string, preferredNode
 	if len(preferredNode) > 0 {
 		pref = strings.TrimSpace(preferredNode[0])
 	}
+	probeDestination := "https://www.gstatic.com/generate_204"
+	if len(preferredNode) > 1 && strings.TrimSpace(preferredNode[1]) != "" {
+		probeDestination = strings.TrimSpace(preferredNode[1])
+	}
 	var rootNode yaml.Node
 	if err := yaml.Unmarshal(clashYAML, &rootNode); err != nil {
 		return nil, fmt.Errorf("parse clash yaml: %w", err)
@@ -855,7 +859,7 @@ func buildSmartRealmXrayJSON(clashYAML []byte, displayName string, preferredNode
 		"burstObservatory": map[string]interface{}{
 			"subjectSelector": []string{subjectPrefix},
 			"pingConfig": map[string]interface{}{
-				"destination":  "https://www.gstatic.com/generate_204",
+				"destination":  probeDestination,
 				"connectivity": "",
 				"interval":     "60s",
 				"sampling":     3,
