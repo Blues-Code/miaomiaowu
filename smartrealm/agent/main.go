@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "0.6.3"
+	agentVersion           = "0.7.0"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -780,6 +780,116 @@ func cmdEnroll(args []string) error {
 	return nil
 }
 
+var (
+	throughputMu     sync.Mutex
+	throughputNode   string
+	throughputAt     time.Time
+	throughputMbps   float64
+)
+
+// measureBurst runs count short-interval HTTP 204 probes over the active proxy
+// transport to measure real-time packet loss %, RFC-style jitter, and tail RTT.
+func measureBurst(ctx context.Context, tr *http.Transport, targetURL string, count int) (lossPct int, jitterMs int, p95Ms int, medianMs int) {
+	if count <= 0 || tr == nil {
+		return 0, 0, 0, 0
+	}
+	client := &http.Client{Transport: tr, Timeout: 3 * time.Second}
+	rtts := make([]int, 0, count)
+	for i := 0; i < count; i++ {
+		if ctx.Err() != nil {
+			break
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+		if err != nil {
+			continue
+		}
+		t0 := time.Now()
+		resp, err := client.Do(req)
+		if err == nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 512))
+			resp.Body.Close()
+			if resp.StatusCode >= 200 && resp.StatusCode < 400 {
+				ms := int(time.Since(t0).Milliseconds())
+				if ms <= 0 {
+					ms = 1
+				}
+				rtts = append(rtts, ms)
+			}
+		}
+		if i+1 < count {
+			select {
+			case <-ctx.Done():
+				break
+			case <-time.After(120 * time.Millisecond):
+			}
+		}
+	}
+	lossPct = (count - len(rtts)) * 100 / count
+	if len(rtts) == 0 {
+		return lossPct, 0, 0, 0
+	}
+	if len(rtts) > 1 {
+		sumDiff := 0
+		for i := 1; i < len(rtts); i++ {
+			d := rtts[i] - rtts[i-1]
+			if d < 0 {
+				d = -d
+			}
+			sumDiff += d
+		}
+		jitterMs = sumDiff / (len(rtts) - 1)
+	}
+	sorted := make([]int, len(rtts))
+	copy(sorted, rtts)
+	sort.Ints(sorted)
+	medianMs = sorted[len(sorted)/2]
+	p95Ms = sorted[len(sorted)-1]
+	return lossPct, jitterMs, p95Ms, medianMs
+}
+
+// measureThroughput downloads a lightweight 128KB burst through the full double-hop
+// proxy path (cached 30m per node, or refreshed on manual measure) to catch bandwidth-throttled nodes.
+func measureThroughput(ctx context.Context, tr *http.Transport, serverURL, node string, force bool) float64 {
+	if tr == nil || strings.TrimSpace(serverURL) == "" {
+		return 0
+	}
+	throughputMu.Lock()
+	if !force && throughputNode == node && throughputMbps > 0 && time.Since(throughputAt) < 30*time.Minute {
+		v := throughputMbps
+		throughputMu.Unlock()
+		return v
+	}
+	throughputMu.Unlock()
+
+	u := strings.TrimRight(strings.TrimSpace(serverURL), "/") + "/api/smartrealm/mobile-enroll?burst=131072"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return 0
+	}
+	client := &http.Client{Transport: tr, Timeout: 6 * time.Second}
+	t0 := time.Now()
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0
+	}
+	n, _ := io.Copy(io.Discard, io.LimitReader(resp.Body, 262144))
+	resp.Body.Close()
+	elapsed := time.Since(t0).Seconds()
+	if resp.StatusCode != http.StatusOK || n < 32768 || elapsed <= 0.005 {
+		return 0
+	}
+	mbps := float64(int((float64(n)*8.0/elapsed/1_000_000.0)*10+0.5)) / 10.0
+	if mbps < 0.1 {
+		mbps = 0.1
+	}
+	throughputMu.Lock()
+	throughputNode = node
+	throughputAt = time.Now()
+	throughputMbps = mbps
+	throughputMu.Unlock()
+	return mbps
+}
+
 func pushStatus(ctx context.Context, cfg *AgentConfig, apiBase, jobID, action string) error {
 	st, err := readGroupState(ctx, apiBase, cfg.ClashSecret, cfg.ProxyGroup)
 	if err != nil {
@@ -799,6 +909,11 @@ func pushStatus(ctx context.Context, cfg *AgentConfig, apiBase, jobID, action st
 		}
 		log.Printf("incomplete latency pair: %v", err)
 	}
+	lossPct, jitterMs, p95Ms, burstMed := measureBurst(ctx, cfg.transport, latencyURL, 5)
+	if warm <= 0 && burstMed > 0 {
+		warm = burstMed
+	}
+	downMbps := measureThroughput(ctx, cfg.transport, cfg.Server, st.nowClean, action == "measure")
 	after, err := readGroupState(ctx, apiBase, cfg.ClashSecret, cfg.ProxyGroup)
 	if err != nil || after.nowRaw != st.nowRaw || after.fixedClean != st.fixedClean {
 		return errors.New("route changed during measurement")
@@ -816,6 +931,10 @@ func pushStatus(ctx context.Context, cfg *AgentConfig, apiBase, jobID, action st
 		"delay":    delay,
 		"cold":     cold,
 		"warm":     warm,
+		"lossPct":  lossPct,
+		"jitterMs": jitterMs,
+		"p95Ms":    p95Ms,
+		"downMbps": downMbps,
 		"ip":       exitIP,
 		"strategy": "native",
 	}
@@ -841,6 +960,9 @@ func pushStatus(ctx context.Context, cfg *AgentConfig, apiBase, jobID, action st
 		Node:      st.nowClean,
 		Fixed:     effectiveFixed,
 		DelayMs:   trayDelay,
+		LossPct:   lossPct,
+		JitterMs:  jitterMs,
+		DownMbps:  downMbps,
 		ExitIP:    exitIP,
 		ServerURL: cfg.Server,
 		Routes:    trayRoutes,

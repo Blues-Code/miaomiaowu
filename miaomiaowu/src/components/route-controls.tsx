@@ -64,6 +64,10 @@ export type Device = {
   strategy?: "scored" | "native" | "manual";
   cold?: number;
   warm?: number;
+  lossPct?: number;
+  jitterMs?: number;
+  p95Ms?: number;
+  downMbps?: number;
   values?: Record<string, number>;
   tested?: number;
   state?: string;

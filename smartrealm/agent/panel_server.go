@@ -67,6 +67,9 @@ type trayState struct {
 	Node      string          `json:"node"`
 	Fixed     string          `json:"fixed"`
 	DelayMs   int             `json:"delayMs"`
+	LossPct   int             `json:"lossPct"`
+	JitterMs  int             `json:"jitterMs"`
+	DownMbps  float64         `json:"downMbps"`
 	ExitIP    string          `json:"exitIP"`
 	ServerURL string          `json:"serverURL"`
 	UpSpeed   int64           `json:"upSpeed"`

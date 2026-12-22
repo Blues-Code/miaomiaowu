@@ -222,6 +222,40 @@ export function DeviceSummary({
             {d.warm || "—"} <small>ms</small>
           </strong>
         </div>
+        {typeof d.lossPct === "number" && (
+          <div>
+            实时丢包
+            <strong
+              style={{
+                color:
+                  d.lossPct === 0
+                    ? "var(--ok, #10b981)"
+                    : d.lossPct < 20
+                      ? "var(--warn, #f59e0b)"
+                      : "var(--bad, #ef4444)",
+              }}
+            >
+              {d.lossPct}
+              <small>%</small>
+            </strong>
+          </div>
+        )}
+        {typeof d.jitterMs === "number" && (
+          <div>
+            抖动
+            <strong>
+              {d.jitterMs} <small>ms</small>
+            </strong>
+          </div>
+        )}
+        {typeof d.downMbps === "number" && d.downMbps > 0 && (
+          <div>
+            实测吞吐
+            <strong>
+              {d.downMbps.toFixed(1)} <small>Mbps</small>
+            </strong>
+          </div>
+        )}
         <span data-alert={!exit}>
           {exit ? <ShieldCheck size={15} /> : <ShieldAlert size={15} />}
           {stale ? "上次出口" : exit ? "实测出口" : "出口异常"} {d.ip}

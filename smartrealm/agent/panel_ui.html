@@ -125,6 +125,19 @@
   }
   .ip-chip:hover { border-color: var(--accent); color: var(--accent); }
 
+  .q-strip {
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px;
+  }
+  .q-pill {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 3px 7px; border-radius: 7px; background: var(--card-2);
+    font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums;
+  }
+  .q-pill strong { font-weight: 700; color: var(--text); }
+  .q-pill.good strong { color: var(--ok); }
+  .q-pill.mid strong { color: var(--warn); }
+  .q-pill.bad strong { color: var(--bad); }
+
   .speed-bar {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
     padding-top: 7px; border-top: 1px solid var(--border);
@@ -317,6 +330,11 @@
     <div class="meta-row">
       <span class="mode-chip" id="modeChip">自动择优</span>
       <span class="ip-chip" id="exitIp" title="点击复制固定落地出口 IP" onclick="copyExitIP()">出口检测中…</span>
+    </div>
+    <div class="q-strip">
+      <div class="q-pill" id="qLoss"><span>丢包</span><strong>--</strong></div>
+      <div class="q-pill" id="qJitter"><span>抖动</span><strong>--</strong></div>
+      <div class="q-pill" id="qMbps"><span>吞吐</span><strong>--</strong></div>
     </div>
     <div class="speed-bar">
       <div class="speeds">
@@ -629,6 +647,28 @@ function applyState(st) {
   }
 
   document.getElementById('exitIp').textContent = st.online ? (st.exitIP ? '出口 ' + st.exitIP : '检测出口…') : '未连接代理';
+
+  const qLoss = document.getElementById('qLoss');
+  const qJitter = document.getElementById('qJitter');
+  const qMbps = document.getElementById('qMbps');
+  if (!st.online) {
+    qLoss.className = 'q-pill'; qLoss.querySelector('strong').textContent = '--';
+    qJitter.className = 'q-pill'; qJitter.querySelector('strong').textContent = '--';
+    qMbps.className = 'q-pill'; qMbps.querySelector('strong').textContent = '--';
+  } else {
+    const loss = Number(st.lossPct || 0);
+    qLoss.className = 'q-pill ' + (loss === 0 ? 'good' : loss < 20 ? 'mid' : 'bad');
+    qLoss.querySelector('strong').textContent = loss + '%';
+
+    const jit = Number(st.jitterMs || 0);
+    qJitter.className = 'q-pill ' + (jit <= 60 ? 'good' : jit <= 180 ? 'mid' : 'bad');
+    qJitter.querySelector('strong').textContent = jit + 'ms';
+
+    const mbps = Number(st.downMbps || 0);
+    qMbps.className = 'q-pill ' + (mbps >= 15 ? 'good' : mbps >= 4 ? 'mid' : mbps > 0 ? 'bad' : '');
+    qMbps.querySelector('strong').textContent = mbps > 0 ? (mbps.toFixed(1) + 'M') : '--';
+  }
+
   document.getElementById('upSpeed').textContent = '↑ ' + fmtSpeed(st.upSpeed);
   document.getElementById('dnSpeed').textContent = '↓ ' + fmtSpeed(st.downSpeed);
 
