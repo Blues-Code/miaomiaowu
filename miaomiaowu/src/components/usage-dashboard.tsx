@@ -760,39 +760,7 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
             </div>
           </div>
 
-          {/* Razor-thin Interactive Global Traffic Spectrum Hairline */}
-          {listView === "subs" && !single && sum.total > 0 && (
-            <div className={s.spectrumWrap}>
-              <div
-                className={s.spectrumBar}
-                role="group"
-                aria-label="成员流量占比光谱"
-              >
-                {ordered.map((r) => {
-                  const pct = ratio(r.total) * 100;
-                  if (pct <= 0) return null;
-                  const isSel = active?.id === r.id;
-                  const dimmed = Boolean(active && !isSel);
-                  return (
-                    <button
-                      key={r.id}
-                      type="button"
-                      className={s.spectrumSeg}
-                      style={{
-                        width: `${Math.max(pct, 1.8)}%`,
-                        background: r.color,
-                        opacity: dimmed ? 0.24 : 1,
-                      }}
-                      data-active={isSel ? "true" : undefined}
-                      title={`${r.name} · ${fmt(r.total)} GiB (${percent(ratio(r.total))})`}
-                      onClick={() => toggle(r.id)}
-                    />
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
+          {/* Split-Plane Master-Detail Workspace (Zero uneven cards, zero blank voids) */}
           {listView === "groups" && profile.data?.is_admin ? (
             <ProviderGroupMatrix />
           ) : listView === "terminals" ? (
@@ -956,358 +924,15 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
               )}
             </div>
             )
-          ) : (
-            <div
-              className={s.lanesGrid}
-              data-single={single ? "true" : undefined}
-            >
-              {ordered.map((r) => {
-                const client = live?.clients[r.id];
-                const rawDevices = client?.devices ?? [];
-                // Online desktops first, then most recently seen — never bury an online Mac under a sleeping one!
-                const devices = [...rawDevices].sort((a, b) => {
-                  const aFresh = live ? live.time - a.received <= 150 : false;
-                  const bFresh = live ? live.time - b.received <= 150 : false;
-                  if (aFresh !== bFresh) return aFresh ? -1 : 1;
-                  return (b.received || 0) - (a.received || 0);
-                });
-                const rowMobiles = mobilesByFid.get(r.id) ?? [];
-                const hasLivePhone = rowMobiles.some((m) => m.vpnOnline);
-                const isUp = Boolean(
-                  hasLivePhone ||
-                    (client &&
-                      live &&
-                      client.last > 0 &&
-                      live.time - client.last <= 60),
-                );
-                const hasRate = Boolean(
-                  client?.rate && (client.rate[0] > 0 || client.rate[1] > 0),
-                );
-                const isExpanded = expandedRow === r.id;
-                const isSelected = !single && active?.id === r.id;
-                const totalTerms = devices.length + rowMobiles.length;
-                const upRatio =
-                  r.up + r.down > 0 ? (r.up / (r.up + r.down)) * 100 : 0;
-                const sharePct = ratio(r.total);
-                const pool = profile.data?.is_admin
-                  ? poolInfoByFid.get(r.id)
-                  : undefined;
-                const toggleLane = () => {
-                  const nextOpen = !isExpanded;
-                  setExpandedRow(nextOpen ? r.id : null);
-                  if (!single) {
-                    if (nextOpen && active?.id !== r.id) toggle(r.id);
-                    else if (!nextOpen && active?.id === r.id) toggle(r.id);
-                  }
-                  if (nextOpen) focusInspector();
-                };
-                return (
-                  <article
-                    key={r.id}
-                    className={s.laneCard}
-                    data-live={isUp ? "true" : "false"}
-                    data-selected={isSelected ? "true" : undefined}
-                    data-expanded={isExpanded ? "true" : undefined}
-                    style={
-                      {
-                        "--lane-accent": r.color,
-                      } as React.CSSProperties
-                    }
-                  >
-                    {/* Zone 1: Clean Compact Member Header + 2px Micro Ratio Bar */}
-                    <div
-                      role="button"
-                      tabIndex={0}
-                      className={s.laneHeader}
-                      aria-expanded={isExpanded}
-                      onClick={toggleLane}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          toggleLane();
-                        }
-                      }}
-                    >
-                      <div className={s.laneHeadTop}>
-                        <div className={s.laneIdentity}>
-                          <div className={s.laneAvatar}>
-                            <span>{memberInitial(r.name)}</span>
-                            <i
-                              className={s.laneAvatarDot}
-                              data-live={isUp ? "true" : "false"}
-                            />
-                          </div>
-                          <div className={s.laneIdBody}>
-                            <div className={s.laneNameRow}>
-                              <strong className={s.laneName}>{r.name}</strong>
-                              {pool && (
-                                <button
-                                  type="button"
-                                  className={s.laneGroupTag}
-                                  title={
-                                    pool.providers.length
-                                      ? `点击维护分组 · 当前：${pool.groupName}（${pool.providers.join("、")}）`
-                                      : "点击分配外部机场分组"
-                                  }
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setListView("groups");
-                                  }}
-                                >
-                                  {pool.groupName}
-                                </button>
-                              )}
-                              {isExpanded && (
-                                <span className={s.laneActiveTag}>管控中</span>
-                              )}
-                            </div>
-                            <div className={s.laneRateRow}>
-                              {live && hasRate && client?.rate ? (
-                                <span className={s.liveSpeedText}>
-                                  <Activity size={10.5} />
-                                  <span>↑{fmtBytes(client.rate[0])}/s</span>
-                                  <b>↓{fmtBytes(client.rate[1])}/s</b>
-                                </span>
-                              ) : (
-                                <span className={s.rateMuted}>
-                                  {hasLivePhone
-                                    ? "手机 VPN 在线"
-                                    : sharePct > 0
-                                      ? `占比 ${percent(sharePct)}`
-                                      : "待产生流量"}
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                        </div>
+          ) : (() => {
+            const focusedMemberId =
+              expandedRow !== null && ordered.some((x) => x.id === expandedRow)
+                ? expandedRow
+                : active?.id ?? ordered[0]?.id ?? null;
+            const focusedRow = ordered.find((x) => x.id === focusedMemberId) ?? ordered[0];
+            if (!focusedRow) return null;
 
-                        <div className={s.laneMetricRight}>
-                          <div className={s.laneTotalWrap}>
-                            <b className={s.laneTotalVal}>{fmt(r.total)}</b>
-                            <small className={s.laneTotalUnit}>GiB</small>
-                          </div>
-                          <div className={s.laneUpDown}>
-                            <span>
-                              <em>↑</em>
-                              {fmt(r.up)}
-                            </span>
-                            <span>
-                              <em>↓</em>
-                              {fmt(r.down)}
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div
-                        className={s.laneSplitTrack}
-                        title={`上传 ${fmt(r.up)} GiB · 下载 ${fmt(r.down)} GiB`}
-                      >
-                        {r.total > 0 && (
-                          <>
-                            <i
-                              className={s.laneSplitUp}
-                              style={{
-                                width: `${Math.min(100, Math.max(r.up > 0 ? 5 : 0, upRatio))}%`,
-                              }}
-                            />
-                            <i className={s.laneSplitDown} />
-                          </>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Middle Band: Borderless Hairline Terminal Rows */}
-                    <div className={s.laneDock}>
-                      <div className={s.dockList}>
-                        {devices.map((d) => {
-                          const fresh = live
-                            ? live.time - d.received <= 150
-                            : false;
-                          const lat = d.warm || d.delay || 0;
-                          const score = d.scores?.[d.node]?.combined;
-                          const exitOk =
-                            !d.ip || d.ip === (client?.landing ?? SR_TARGET_IP);
-                          return (
-                            <button
-                              key={d.device}
-                              type="button"
-                              className={s.dockRow}
-                              data-kind="desktop"
-                              data-fresh={fresh ? "true" : "false"}
-                                onClick={() => {
-                                  setDrawerFocus((prev) => ({
-                                    ...prev,
-                                    [r.id]: `d:${d.device}`,
-                                  }));
-                                  setExpandedRow(r.id);
-                                  if (!single && active?.id !== r.id)
-                                    toggle(r.id);
-                                  focusInspector();
-                                }}
-                              title={`${d.displayName || "电脑"} · ${d.node ? prettyNode(d.node) : "自动择快"} · 出口 ${d.ip || SR_TARGET_IP}`}
-                            >
-                              <span className={s.dockChipTitle}>
-                                <i
-                                  className={s.dockDot}
-                                  data-state={fresh ? "online" : "sleep"}
-                                />
-                                <Laptop size={12} className={s.dockIcon} />
-                                <strong className="truncate">
-                                  {d.displayName || "Mac"}
-                                </strong>
-                              </span>
-                              <span className={s.dockRowRoute}>
-                                {d.node ? shortNode(d.node) : "自动择快"}
-                              </span>
-                              <span className={s.dockChipRight}>
-                                {d.ip && !exitOk && fresh && (
-                                  <ShieldAlert
-                                    size={11}
-                                    className="text-red-500"
-                                  />
-                                )}
-                                {fresh && score != null && (
-                                  <span className={s.dockScore}>
-                                    {score.toFixed(1)}
-                                  </span>
-                                )}
-                                {fresh && lat > 0 ? (
-                                  <span className={s.dockMs}>{lat}ms</span>
-                                ) : (
-                                  <span className={s.dockSleepTag}>
-                                    {fresh ? "在线" : "休眠"}
-                                  </span>
-                                )}
-                              </span>
-                            </button>
-                          );
-                        })}
-
-                        {rowMobiles.map((m) => {
-                          const recentPull =
-                            m.lastSeen > 0 && refNowSec - m.lastSeen < 86400;
-                          const missingModel = needsModelReport(m);
-                          const prettyClient = m.client
-                            ? m.client.toLowerCase() === "v2rayng"
-                              ? "v2rayNG"
-                              : m.client.toLowerCase() === "flclash"
-                                ? "FlClash"
-                                : m.client.toLowerCase() === "shadowrocket"
-                                  ? "Shadowrocket"
-                                  : m.client
-                            : "";
-                          return (
-                            <div
-                              key={m.id}
-                              role="button"
-                              tabIndex={0}
-                              className={s.dockRow}
-                              data-kind="mobile"
-                              data-fresh={
-                                m.vpnOnline || recentPull ? "true" : "false"
-                              }
-                              onClick={() => {
-                                setDrawerFocus((prev) => ({
-                                  ...prev,
-                                  [r.id]: `m:${m.id}`,
-                                }));
-                                setExpandedRow(r.id);
-                                setExpandedPhoneId(m.id);
-                                if (!single && active?.id !== r.id)
-                                  toggle(r.id);
-                                focusInspector();
-                              }}
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter" || e.key === " ") {
-                                  e.preventDefault();
-                                  setDrawerFocus((prev) => ({
-                                    ...prev,
-                                    [r.id]: `m:${m.id}`,
-                                  }));
-                                  setExpandedRow(r.id);
-                                  setExpandedPhoneId(m.id);
-                                  if (!single && active?.id !== r.id)
-                                    toggle(r.id);
-                                  focusInspector();
-                                }
-                              }}
-                              title={`点击管理手机 ${m.label}`}
-                            >
-                              <span className={s.dockChipTitle}>
-                                <i
-                                  className={s.dockDot}
-                                  data-state={
-                                    m.vpnOnline
-                                      ? "online"
-                                      : recentPull
-                                        ? "active"
-                                        : m.status === "pending"
-                                          ? "pending"
-                                          : "sleep"
-                                  }
-                                />
-                                <Smartphone size={12} className={s.dockIcon} />
-                                <strong className="truncate">{m.label}</strong>
-                              </span>
-                              <span className={s.dockRowRoute}>
-                                {prettyClient || "手机"}
-                              </span>
-                              <span className={s.dockChipRight}>
-                                {missingModel ? (
-                                  <button
-                                    type="button"
-                                    className={s.dockWarnBtn}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setReportingPhoneId(m.id);
-                                    }}
-                                  >
-                                    <ScanLine size={10} />
-                                    补全
-                                  </button>
-                                ) : (
-                                  <span
-                                    className={s.dockPhoneState}
-                                    data-live={m.vpnOnline ? "true" : undefined}
-                                  >
-                                    {m.vpnOnline
-                                      ? "VPN 在线"
-                                      : m.status === "pending"
-                                        ? "待扫码"
-                                        : recentPull
-                                          ? "24h 活跃"
-                                          : "已绑定"}
-                                  </span>
-                                )}
-                              </span>
-                            </div>
-                          );
-                        })}
-
-                        {totalTerms === 0 && (
-                          <button
-                            type="button"
-                            className={s.dockEmptyLine}
-                            onClick={toggleLane}
-                          >
-                            <Waypoints size={12} />
-                            <span>自动择快 · 点击查看链路与接入</span>
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-          )}
-
-          {/* Docked Full-Width Member Control Deck (Master-Detail: zero grid breakage, zero duplication) */}
-          {listView === "subs" && expandedRow !== null && (() => {
-            const r = ordered.find((x) => x.id === expandedRow);
-            if (!r) return null;
-            const client = live?.clients[r.id];
+            const client = live?.clients[focusedRow.id];
             const rawDevices = client?.devices ?? [];
             const devices = [...rawDevices].sort((a, b) => {
               const aFresh = live ? live.time - a.received <= 150 : false;
@@ -1315,12 +940,14 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
               if (aFresh !== bFresh) return aFresh ? -1 : 1;
               return (b.received || 0) - (a.received || 0);
             });
-            const rowMobiles = mobilesByFid.get(r.id) ?? [];
+            const rowMobiles = mobilesByFid.get(focusedRow.id) ?? [];
             const totalTerms = devices.length + rowMobiles.length;
             const hasRate = Boolean(
               client?.rate && (client.rate[0] > 0 || client.rate[1] > 0),
             );
-            const pool = poolInfoByFid.get(r.id);
+            const pool = profile.data?.is_admin
+              ? poolInfoByFid.get(focusedRow.id)
+              : undefined;
             const defaultTab = devices[0]
               ? `d:${devices[0].device}`
               : rowMobiles[0]
@@ -1333,8 +960,8 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
               ...(totalTerms === 0 ? ["chain"] : []),
             ]);
             const activeTab =
-              drawerFocus[r.id] && validKeys.has(drawerFocus[r.id])
-                ? drawerFocus[r.id]
+              drawerFocus[focusedRow.id] && validKeys.has(drawerFocus[focusedRow.id])
+                ? drawerFocus[focusedRow.id]
                 : defaultTab;
             const focusedDesktop = activeTab.startsWith("d:")
               ? devices.find((d) => `d:${d.device}` === activeTab)
@@ -1344,273 +971,349 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
               : undefined;
 
             return (
-              <div
-                ref={inspectorRef}
-                className={s.inspectorDeck}
-                style={{ "--lane-accent": r.color } as React.CSSProperties}
-              >
-                {/* Compact Identity & Summary Header */}
-                <div className={s.inspectorHead}>
-                  <div className={s.inspectorWho}>
-                    <div className={s.laneAvatar}>
-                      <span>{memberInitial(r.name)}</span>
-                    </div>
-                    <div className={s.inspectorTitleBlock}>
-                      <div className={s.inspectorTitleRow}>
-                        <strong>{r.name}</strong>
-                        <span className={s.inspectorStat}>
-                          {fmt(r.total)} GiB
-                          <em>
-                            ↑{fmt(r.up)} · ↓{fmt(r.down)}
-                          </em>
-                        </span>
-                        {live && hasRate && client?.rate && (
-                          <span className={s.liveSpeedText}>
-                            <Activity size={10.5} />
-                            <span>↑{fmtBytes(client.rate[0])}/s</span>
-                            <b>↓{fmtBytes(client.rate[1])}/s</b>
-                          </span>
-                        )}
-                      </div>
-                      {profile.data?.is_admin && pool && (
-                        <div className={s.inspectorPoolRow}>
-                          <button
-                            type="button"
-                            className={s.lanePoolGroupBtn}
-                            onClick={() => setListView("groups")}
-                            title="前往调整该成员的外部机场分组"
-                          >
-                            <FolderKanban size={11} />
-                            <span>{pool.groupName}</span>
-                          </button>
-                          {pool.providers.length > 0 ? (
-                            pool.providers.map((p) => (
-                              <span key={p} className={s.lanePoolPill} title={p}>
-                                {p}
-                              </span>
-                            ))
-                          ) : (
-                            <span className={s.lanePoolPill}>未分配机场</span>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  </div>
+              <div className={s.splitMatrix} data-single={single ? "true" : undefined}>
+                {/* Left Member Ledger Rail: Uniform, Crisp, Zero-Clutter Rows */}
+                {!single && (
+                  <aside className={s.memberRail} role="tablist" aria-label="成员订阅列表">
+                    {ordered.map((r) => {
+                      const c = live?.clients[r.id];
+                      const devs = c?.devices ?? [];
+                      const mobs = mobilesByFid.get(r.id) ?? [];
+                      const onlineDevs = devs.filter((d) =>
+                        live ? live.time - d.received <= 150 : false,
+                      ).length;
+                      const onlineMobs = mobs.filter((m) => m.vpnOnline).length;
+                      const isLive = Boolean(
+                        onlineMobs > 0 ||
+                          onlineDevs > 0 ||
+                          (c && live && c.last > 0 && live.time - c.last <= 60),
+                      );
+                      const rateActive = Boolean(
+                        c?.rate && (c.rate[0] > 0 || c.rate[1] > 0),
+                      );
+                      const isCur = r.id === focusedRow.id;
+                      const sharePct = ratio(r.total) * 100;
+                      const termCount = devs.length + mobs.length;
 
-                  <div className={s.deckBarActions}>
-                    {client?.history && client.history.length > 0 && (
-                      <div
-                        className="hidden sm:block w-32 shrink-0 opacity-90"
-                        title="近 24 小时逐时流量波形"
-                      >
-                        <MemberSparkline
-                          history={client.history}
-                          nowSec={refNowSec}
-                          color={r.color}
-                          uid={r.id}
-                        />
-                      </div>
-                    )}
-                    {client?.receipts && client.receipts.length > 0 && (
-                      <button
-                        type="button"
-                        className={s.deckUtilBtn}
-                        aria-pressed={activeTab === "receipts"}
-                        onClick={() =>
-                          setDrawerFocus((prev) => ({
-                            ...prev,
-                            [r.id]:
-                              activeTab === "receipts" ? defaultTab : "receipts",
-                          }))
-                        }
-                      >
-                        <Radio size={12} />
-                        免安装探测 ({client.receipts.length})
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className={s.deckAddBtn}
-                      onClick={() => openAddPhone(r.id)}
-                    >
-                      <Plus size={12} />
-                      添加手机
-                    </button>
-                    <button
-                      type="button"
-                      className={s.inspectorCloseBtn}
-                      title="收起管控面板"
-                      onClick={() => {
-                        setExpandedRow(null);
-                        if (!single && active?.id === r.id) toggle(r.id);
-                      }}
-                    >
-                      <X size={14} />
-                      <span>收起</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Terminal Switcher Bar (only when member has terminals) */}
-                {totalTerms > 0 && (
-                  <div className={s.deckBar}>
-                    <div
-                      className={s.deckTabs}
-                      role="tablist"
-                      aria-label={`${r.name} 终端切换`}
-                    >
-                      {devices.map((d) => {
-                        const fresh = live
-                          ? live.time - d.received <= 150
-                          : false;
-                        const score = d.scores?.[d.node]?.combined;
-                        const key = `d:${d.device}`;
-                        return (
-                          <button
-                            key={key}
-                            type="button"
-                            role="tab"
-                            aria-selected={activeTab === key}
-                            className={s.deckTab}
-                            data-kind="desktop"
-                            data-fresh={fresh ? "true" : "false"}
-                            onClick={() =>
-                              setDrawerFocus((prev) => ({
-                                ...prev,
-                                [r.id]: key,
-                              }))
-                            }
-                          >
-                            <i
-                              className={s.dockDot}
-                              data-state={fresh ? "online" : "sleep"}
-                            />
-                            <Laptop size={12.5} />
-                            <span className="truncate">
-                              {d.displayName || "Mac"}
+                      return (
+                        <button
+                          key={r.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={isCur}
+                          className={s.railRow}
+                          data-active={isCur ? "true" : undefined}
+                          style={{ "--lane-accent": r.color } as React.CSSProperties}
+                          onClick={() => {
+                            setExpandedRow(r.id);
+                            if (active?.id !== r.id) select(r.id);
+                          }}
+                        >
+                          <div className={s.railRowTop}>
+                            <span className={s.railWho}>
+                              <i
+                                className={s.railDot}
+                                data-live={isLive ? "true" : "false"}
+                              />
+                              <strong className={s.railName}>{r.name}</strong>
+                              {termCount > 0 && (
+                                <span className={s.railCount}>
+                                  {onlineDevs + onlineMobs > 0
+                                    ? `${onlineDevs + onlineMobs}/${termCount} 在线`
+                                    : `${termCount} 台`}
+                                </span>
+                              )}
                             </span>
-                            {fresh && score != null ? (
-                              <em>{score.toFixed(1)}</em>
-                            ) : !fresh ? (
-                              <small>休眠</small>
-                            ) : null}
-                          </button>
-                        );
-                      })}
-                      {rowMobiles.map((m) => {
-                        const recentPull =
-                          m.lastSeen > 0 && refNowSec - m.lastSeen < 86400;
-                        const key = `m:${m.id}`;
-                        return (
-                          <button
-                            key={key}
-                            type="button"
-                            role="tab"
-                            aria-selected={activeTab === key}
-                            className={s.deckTab}
-                            data-kind="mobile"
-                            onClick={() => {
-                              setDrawerFocus((prev) => ({
-                                ...prev,
-                                [r.id]: key,
-                              }));
-                              setExpandedPhoneId(m.id);
-                            }}
-                          >
-                            <i
-                              className={s.dockDot}
-                              data-state={
-                                m.vpnOnline
-                                  ? "online"
-                                  : recentPull
-                                    ? "active"
-                                    : "sleep"
-                              }
-                            />
-                            <Smartphone size={12.5} />
-                            <span className="truncate">{m.label}</span>
-                            <small>
-                              {m.vpnOnline
-                                ? "VPN"
-                                : recentPull
-                                  ? "活跃"
-                                  : "手机"}
-                            </small>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
+                            <span className={s.railTotal}>
+                              <b>{fmt(r.total)}</b>
+                              <small>GiB</small>
+                            </span>
+                          </div>
+                          <div className={s.railRowSub}>
+                            <span className={s.railMeta}>
+                              {live && rateActive && c?.rate ? (
+                                <span className={s.railSpeed}>
+                                  ↑{fmtBytes(c.rate[0])}/s · ↓{fmtBytes(c.rate[1])}/s
+                                </span>
+                              ) : onlineMobs > 0 ? (
+                                <span className={s.railSpeed}>手机 VPN 在线</span>
+                              ) : termCount > 0 ? (
+                                <span>
+                                  {devs.length > 0 ? `${devs.length} 电脑` : ""}
+                                  {devs.length > 0 && mobs.length > 0 ? " · " : ""}
+                                  {mobs.length > 0 ? `${mobs.length} 手机` : ""}
+                                </span>
+                              ) : (
+                                <span>未接入终端</span>
+                              )}
+                            </span>
+                            <span className={s.railPct}>
+                              {sharePct > 0 ? percent(ratio(r.total)) : "—"}
+                            </span>
+                          </div>
+                          <span className={s.railTrack} aria-hidden="true">
+                            {sharePct > 0 && (
+                              <i style={{ width: `${Math.max(sharePct, 2)}%` }} />
+                            )}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </aside>
                 )}
 
-                {/* Focused Terminal Workspace */}
-                <div className={s.deckStage}>
-                  {focusedDesktop ? (
-                    <RouteControls
-                      key={focusedDesktop.device}
-                      d={focusedDesktop}
-                    />
-                  ) : focusedMobile ? (
-                    <div className={s.deckPhoneStage}>
-                      <MobileDeviceCard
-                        key={focusedMobile.id}
-                        device={focusedMobile}
-                        nowSec={refNowSec}
-                        subLabel={subNameByFid(focusedMobile.fid)}
-                        scope={mobileScope}
-                        hideSubLabel
-                        expanded={expandedPhoneId === focusedMobile.id}
-                        onToggleExpand={() =>
-                          setExpandedPhoneId((cur) =>
-                            cur === focusedMobile.id ? null : focusedMobile.id,
-                          )
-                        }
-                        onReportModel={() =>
-                          setReportingPhoneId(focusedMobile.id)
-                        }
-                      />
-                    </div>
-                  ) : activeTab === "receipts" && client?.receipts ? (
-                    <ReceiptList receipts={client.receipts} defaultOpen />
-                  ) : (
-                    <div className={s.deckChainWrap}>
-                      {client && live && (
-                        <Chain
-                          client={client}
-                          name={r.name}
-                          network={live.network}
-                          time={live.time}
-                        />
-                      )}
-                      <div className={s.drawerPhoneEmpty}>
-                        <span>
-                          {r.name} 暂未接入电脑 Agent 或手机凭证（固定落地{" "}
-                          {client?.landing ?? SR_TARGET_IP}
-                          ）。客户端导入订阅即可使用，或扫码添加手机以独立追踪在线状态与流量。
-                        </span>
-                        <div className={s.deckEmptyActions}>
-                          <button
-                            type="button"
-                            className={s.drawerMiniAddBtn}
-                            onClick={() => openAddPhone(r.id)}
-                          >
-                            <Plus size={12} />
-                            生成扫码二维码
-                          </button>
-                          {profile.data?.is_admin && (
-                            <button
-                              type="button"
-                              className={s.deckUtilBtn}
-                              onClick={() => setListView("groups")}
-                            >
-                              <FolderKanban size={12} />
-                              配置机场分组
-                            </button>
+                {/* Right Live Member Detail & Terminal Control Stage */}
+                <div
+                  ref={inspectorRef}
+                  className={s.detailStage}
+                  style={{ "--lane-accent": focusedRow.color } as React.CSSProperties}
+                >
+                  {/* Clean Member Summary Bar */}
+                  <div className={s.detailHead}>
+                    <div className={s.detailWho}>
+                      <div className={s.laneAvatar}>
+                        <span>{memberInitial(focusedRow.name)}</span>
+                      </div>
+                      <div className={s.inspectorTitleBlock}>
+                        <div className={s.inspectorTitleRow}>
+                          <strong>{focusedRow.name}</strong>
+                          <span className={s.inspectorStat}>
+                            {fmt(focusedRow.total)} GiB
+                            <em>
+                              ↑{fmt(focusedRow.up)} · ↓{fmt(focusedRow.down)}
+                            </em>
+                          </span>
+                          {live && hasRate && client?.rate && (
+                            <span className={s.liveSpeedText}>
+                              <Activity size={10.5} />
+                              <span>↑{fmtBytes(client.rate[0])}/s</span>
+                              <b>↓{fmtBytes(client.rate[1])}/s</b>
+                            </span>
                           )}
                         </div>
+                        {pool && (
+                          <div className={s.inspectorPoolRow}>
+                            <button
+                              type="button"
+                              className={s.lanePoolGroupBtn}
+                              onClick={() => setListView("groups")}
+                              title="点击维护外部机场分组与授权"
+                            >
+                              <FolderKanban size={11} />
+                              <span>{pool.groupName}</span>
+                            </button>
+                            {pool.providers.length > 0 ? (
+                              pool.providers.map((p) => (
+                                <span key={p} className={s.lanePoolPill} title={p}>
+                                  {p}
+                                </span>
+                              ))
+                            ) : (
+                              <span className={s.lanePoolPill}>未分配机场</span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className={s.deckBarActions}>
+                      {client?.history && client.history.length > 0 && (
+                        <div
+                          className="hidden sm:block w-28 shrink-0 opacity-90"
+                          title="近 24 小时逐时流量波形"
+                        >
+                          <MemberSparkline
+                            history={client.history}
+                            nowSec={refNowSec}
+                            color={focusedRow.color}
+                            uid={focusedRow.id}
+                          />
+                        </div>
+                      )}
+                      {client?.receipts && client.receipts.length > 0 && (
+                        <button
+                          type="button"
+                          className={s.deckUtilBtn}
+                          aria-pressed={activeTab === "receipts"}
+                          onClick={() =>
+                            setDrawerFocus((prev) => ({
+                              ...prev,
+                              [focusedRow.id]:
+                                activeTab === "receipts" ? defaultTab : "receipts",
+                            }))
+                          }
+                        >
+                          <Radio size={12} />
+                          免安装探测 ({client.receipts.length})
+                        </button>
+                      )}
+                      <Link to="/subscription" className={s.deckAddBtn}>
+                        <Plus size={12} />
+                        接入设备
+                      </Link>
+                    </div>
+                  </div>
+
+                  {/* Single-Row Terminal Switcher */}
+                  {totalTerms > 0 && (
+                    <div className={s.deckBar}>
+                      <div
+                        className={s.deckTabs}
+                        role="tablist"
+                        aria-label={`${focusedRow.name} 终端切换`}
+                      >
+                        {devices.map((d) => {
+                          const fresh = live
+                            ? live.time - d.received <= 150
+                            : false;
+                          const score = d.scores?.[d.node]?.combined;
+                          const lat = d.warm || d.delay || 0;
+                          const key = `d:${d.device}`;
+                          return (
+                            <button
+                              key={key}
+                              type="button"
+                              role="tab"
+                              aria-selected={activeTab === key}
+                              className={s.deckTab}
+                              data-kind="desktop"
+                              data-fresh={fresh ? "true" : "false"}
+                              onClick={() =>
+                                setDrawerFocus((prev) => ({
+                                  ...prev,
+                                  [focusedRow.id]: key,
+                                }))
+                              }
+                            >
+                              <i
+                                className={s.dockDot}
+                                data-state={fresh ? "online" : "sleep"}
+                              />
+                              <Laptop size={12.5} />
+                              <span className="truncate">
+                                {d.displayName || "Mac"}
+                              </span>
+                              {fresh && score != null ? (
+                                <em>{score.toFixed(1)}</em>
+                              ) : fresh && lat > 0 ? (
+                                <small>{lat}ms</small>
+                              ) : !fresh ? (
+                                <small>休眠</small>
+                              ) : null}
+                            </button>
+                          );
+                        })}
+                        {rowMobiles.map((m) => {
+                          const recentPull =
+                            m.lastSeen > 0 && refNowSec - m.lastSeen < 86400;
+                          const key = `m:${m.id}`;
+                          return (
+                            <button
+                              key={key}
+                              type="button"
+                              role="tab"
+                              aria-selected={activeTab === key}
+                              className={s.deckTab}
+                              data-kind="mobile"
+                              onClick={() => {
+                                setDrawerFocus((prev) => ({
+                                  ...prev,
+                                  [focusedRow.id]: key,
+                                }));
+                                setExpandedPhoneId(m.id);
+                              }}
+                            >
+                              <i
+                                className={s.dockDot}
+                                data-state={
+                                  m.vpnOnline
+                                    ? "online"
+                                    : recentPull
+                                      ? "active"
+                                      : "sleep"
+                                }
+                              />
+                              <Smartphone size={12.5} />
+                              <span className="truncate">{m.label}</span>
+                              <small>
+                                {m.vpnOnline
+                                  ? "VPN"
+                                  : recentPull
+                                    ? "活跃"
+                                    : "手机"}
+                              </small>
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
                   )}
+
+                  {/* Focused Terminal Control Workspace */}
+                  <div className={s.deckStage}>
+                    {focusedDesktop ? (
+                      <RouteControls
+                        key={focusedDesktop.device}
+                        d={focusedDesktop}
+                      />
+                    ) : focusedMobile ? (
+                      <div className={s.deckPhoneStage}>
+                        <MobileDeviceCard
+                          key={focusedMobile.id}
+                          device={focusedMobile}
+                          nowSec={refNowSec}
+                          subLabel={subNameByFid(focusedMobile.fid)}
+                          scope={mobileScope}
+                          hideSubLabel
+                          expanded={expandedPhoneId === focusedMobile.id}
+                          onToggleExpand={() =>
+                            setExpandedPhoneId((cur) =>
+                              cur === focusedMobile.id ? null : focusedMobile.id,
+                            )
+                          }
+                          onReportModel={() =>
+                            setReportingPhoneId(focusedMobile.id)
+                          }
+                        />
+                      </div>
+                    ) : activeTab === "receipts" && client?.receipts ? (
+                      <ReceiptList receipts={client.receipts} defaultOpen />
+                    ) : (
+                      <div className={s.deckChainWrap}>
+                        {client && live && (
+                          <Chain
+                            client={client}
+                            name={focusedRow.name}
+                            network={live.network}
+                            time={live.time}
+                          />
+                        )}
+                        <div className={s.drawerPhoneEmpty}>
+                          <span>
+                            {focusedRow.name} 暂未接入电脑 Agent 或手机凭证（固定落地{" "}
+                            {client?.landing ?? SR_TARGET_IP}
+                            ）。导入订阅即可直接使用，或前往「订阅与接入」绑定电脑 / 手机。
+                          </span>
+                          <div className={s.deckEmptyActions}>
+                            <Link to="/subscription" className={s.drawerMiniAddBtn}>
+                              <Plus size={12} />
+                              前往订阅与接入
+                            </Link>
+                            {profile.data?.is_admin && (
+                              <button
+                                type="button"
+                                className={s.deckUtilBtn}
+                                onClick={() => setListView("groups")}
+                              >
+                                <FolderKanban size={12} />
+                                配置机场分组
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
             );

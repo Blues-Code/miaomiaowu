@@ -2441,6 +2441,216 @@
   }
 }
 
+/* =========================================================
+   Split-Plane Master-Detail Matrix (Left Rail + Right Stage)
+   ========================================================= */
+.splitMatrix {
+  display: grid;
+  grid-template-columns: 312px minmax(0, 1fr);
+  border-top: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
+  min-height: 400px;
+}
+.splitMatrix[data-single="true"] {
+  grid-template-columns: minmax(0, 1fr);
+}
+.memberRail {
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
+  background: color-mix(in srgb, var(--muted) 20%, transparent);
+  padding: 8px;
+  gap: 4px;
+}
+.railRow {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: 100%;
+  padding: 10px 12px 11px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  transition:
+    background-color 0.14s ease,
+    border-color 0.14s ease,
+    box-shadow 0.14s ease;
+}
+.railRow:hover {
+  background: color-mix(in srgb, var(--card) 72%, transparent);
+}
+.railRow[data-active="true"] {
+  background: var(--card);
+  border-color: color-mix(in srgb, var(--lane-accent, var(--primary)) 40%, var(--border));
+  box-shadow:
+    0 2px 10px -4px rgba(15, 23, 42, 0.1),
+    inset 3px 0 0 0 var(--lane-accent, var(--primary));
+}
+.railRowTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.railWho {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.railDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: #cbd5e1;
+}
+.railDot[data-live="true"] {
+  background: #10b981;
+  box-shadow: 0 0 0 3px color-mix(in srgb, #10b981 22%, transparent);
+}
+.railName {
+  font-size: 13.5px;
+  font-weight: 660;
+  color: var(--foreground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.railCount {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--muted) 80%, transparent);
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.railRow[data-active="true"] .railCount {
+  background: color-mix(in srgb, var(--lane-accent, var(--primary)) 13%, transparent);
+  color: var(--lane-accent, var(--primary));
+}
+.railTotal {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 2px;
+  font-family: var(--font-mono);
+  flex-shrink: 0;
+}
+.railTotal b {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+}
+.railTotal small {
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+.railRowSub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-left: 14px;
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+.railMeta {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.railSpeed {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 560;
+  color: #0d9488;
+}
+:global(.dark) .railSpeed {
+  color: #2dd4bf;
+}
+.railPct {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  flex-shrink: 0;
+  opacity: 0.78;
+}
+.railTrack {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: transparent;
+}
+.railTrack i {
+  display: block;
+  height: 100%;
+  background: color-mix(in srgb, var(--lane-accent, var(--primary)) 45%, transparent);
+  border-radius: 0 2px 0 0;
+}
+.railRow[data-active="true"] .railTrack i {
+  background: var(--lane-accent, var(--primary));
+}
+
+.detailStage {
+  min-width: 0;
+  padding: 16px 20px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  background: var(--card);
+}
+.detailHead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
+}
+.detailWho {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+
+@media (max-width: 960px) {
+  .splitMatrix {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .memberRail {
+    flex-direction: row;
+    overflow-x: auto;
+    border-right: none;
+    border-bottom: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
+    padding: 8px 12px;
+    gap: 8px;
+    scrollbar-width: none;
+  }
+  .memberRail::-webkit-scrollbar {
+    display: none;
+  }
+  .railRow {
+    width: auto;
+    min-width: 172px;
+    flex-shrink: 0;
+  }
+  .detailStage {
+    padding: 14px 14px 16px;
+  }
+}
+
 .lanePoolGroupBtn {
   display: inline-flex;
   align-items: center;
