@@ -311,6 +311,17 @@ function SubscribeFilesPage() {
   const templateVersion = userConfig?.template_version || 'v2'
   const isV3Mode = templateVersion === 'v3'
 
+  const { data: providerGroupsData = [] } = useQuery({
+    queryKey: ['provider-groups'],
+    queryFn: async () => {
+      const response = await api.get('/api/admin/provider-groups')
+      return (response.data?.groups ?? []) as Array<{ id: string; name: string; providers: string[] }>
+    },
+    enabled: Boolean(auth.accessToken),
+    staleTime: 30_000,
+    retry: false,
+  })
+
   // 日期格式化器
   const dateFormatter = useMemo(
     () =>
@@ -2953,7 +2964,7 @@ const handleUpload = () => {
           >
             <FolderKanban className='h-3.5 w-3.5' />
             <span>分组模板</span>
-            <span className={s.tabBadge}>{realAirports.length}</span>
+            <span className={s.tabBadge}>{providerGroupsData.length || (realAirports.length > 0 ? 1 : 0)}</span>
           </button>
           <button
             type='button'

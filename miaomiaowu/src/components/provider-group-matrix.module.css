@@ -519,6 +519,54 @@
   color: var(--muted-foreground);
 }
 
+/* === Group Templates Grid === */
+.groupsSection {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 20px 20px;
+}
+
+.groupsSectionHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.groupsGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 14px;
+}
+
+.groupCard {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 16px 18px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--border) 88%, transparent);
+  background: var(--card);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.groupCard:hover {
+  border-color: color-mix(in srgb, var(--primary) 34%, var(--border));
+  box-shadow: 0 6px 18px -10px rgba(15, 23, 42, 0.14);
+}
+
+.groupCardFoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 62%, transparent);
+}
+
 @media (max-width: 860px) {
   .listHead {
     display: none;
@@ -533,5 +581,11 @@
   .creatorBand {
     padding-left: 14px;
     padding-right: 14px;
+  }
+  .groupsSection {
+    padding: 14px;
+  }
+  .groupsGrid {
+    grid-template-columns: 1fr;
   }
 }

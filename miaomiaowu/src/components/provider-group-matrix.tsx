@@ -804,134 +804,135 @@ export function ProviderGroupMatrix({
         </div>
       )}
 
-      {/* 独立分组模板管理区（彩色顶边 + 彩色机场标签，服务端持久化） */}
-      {showGroupsSection && presetGroups.length > 0 && (
-        <div className="space-y-2.5 pt-1">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-foreground">
-              分组模板管理（{presetGroups.length} 个 · 服务端同步）
-            </span>
-            <span className="text-[11px] text-muted-foreground">
-              按分组统一维护机场池，支持一键批量套用给多位成员
-            </span>
-          </div>
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-            {presetGroups.map((g) => {
-              const gTone = avatarToneFor(g.name);
-              const boundMembers = files.filter((f) => {
-                const cur = (f.selected_tags ?? []).filter(
-                  (t) => !isInternalExitTag(t),
-                );
-                return sameTagSet(cur, g.providers);
-              });
-              return (
-                <div
-                  key={g.id}
-                  className="relative flex flex-col justify-between gap-3 overflow-hidden rounded-xl border border-border bg-card p-3.5 shadow-2xs transition-all hover:shadow-sm"
-                  style={{
-                    borderTopWidth: 3,
-                    borderTopColor: gTone.fg,
-                  }}
-                >
-                  <div className="space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <strong className="truncate text-[14px] font-semibold text-foreground">
-                          {g.name}
-                        </strong>
-                        {g.builtin && (
-                          <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-                            默认
-                          </span>
-                        )}
-                      </div>
-                      <span
-                        className="shrink-0 rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold"
-                        style={{
-                          background: gTone.bg,
-                          color: gTone.fg,
-                        }}
-                      >
-                        {g.providers.length} 源 · {countGroupNodes(g.providers)} 节点
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {g.providers.map((prov) => {
-                        const pTone = airportToneFor(prov);
-                        return (
-                          <span
-                            key={prov}
-                            className="inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11.5px] font-medium"
-                            style={{
-                              background: pTone.bg,
-                              borderColor: pTone.border,
-                              color: pTone.fg,
-                            }}
-                          >
-                            <span
-                              className="h-1.5 w-1.5 shrink-0 rounded-full"
-                              style={{ background: pTone.dot }}
-                            />
-                            <span className="truncate max-w-[140px]">{prov}</span>
-                            <span
-                              className="rounded px-1 font-mono text-[10px] font-semibold"
-                              style={{ background: pTone.badgeBg }}
-                            >
-                              {providerMap.get(prov)?.realNodeCount ?? 0}
-                            </span>
-                          </span>
-                        );
-                      })}
-                    </div>
-                  </div>
+      {/* 独立分组模板管理区（服务端持久化） */}
+      {showGroupsSection && (
+        <div className={s.groupsSection}>
+          {mode === "all" && presetGroups.length > 0 && (
+            <div className={s.groupsSectionHead}>
+              <span className="text-xs font-semibold text-foreground">
+                分组模板（{presetGroups.length} 个 · 服务端同步）
+              </span>
+              <span className="text-[11px] text-muted-foreground">
+                按分组统一维护机场池，支持一键批量套用给多位成员
+              </span>
+            </div>
+          )}
 
-                  <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-2.5">
-                    <div className="flex items-center gap-1.5 min-w-0 text-[11.5px] text-muted-foreground">
-                      <Users className="h-3.5 w-3.5 shrink-0 opacity-75" />
-                      <span className="truncate">
-                        {boundMembers.length > 0
-                          ? boundMembers.map((m) => cleanSubName(m.name)).join("、")
-                          : "暂无成员使用"}
-                      </span>
+          {presetGroups.length === 0 ? (
+            <div className={s.emptyState}>
+              暂无分组模板，点击右上角「新建分组模板」创建一个外部机场组合。
+            </div>
+          ) : (
+            <div className={s.groupsGrid}>
+              {presetGroups.map((g, idx) => {
+                const gTone = AVATAR_TONES[idx % AVATAR_TONES.length];
+                const boundMembers = files.filter((f) => {
+                  const cur = (f.selected_tags ?? []).filter(
+                    (t) => !isInternalExitTag(t),
+                  );
+                  return sameTagSet(cur, g.providers);
+                });
+                return (
+                  <div key={g.id} className={s.groupCard}>
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className="h-2.5 w-2.5 shrink-0 rounded-full"
+                            style={{ background: gTone.fg }}
+                            aria-hidden="true"
+                          />
+                          <strong className="truncate text-[14.5px] font-semibold text-foreground">
+                            {g.name}
+                          </strong>
+                          {g.builtin && (
+                            <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                              默认
+                            </span>
+                          )}
+                        </div>
+                        <span className="shrink-0 rounded-md border border-border/80 bg-muted/45 px-2 py-0.5 font-mono text-[11px] font-medium text-muted-foreground">
+                          {g.providers.length} 源 · {countGroupNodes(g.providers)} 节点
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {g.providers.map((prov) => {
+                          const pTone = airportToneFor(prov);
+                          return (
+                            <span
+                              key={prov}
+                              className="inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11.5px] font-medium"
+                              style={{
+                                background: pTone.bg,
+                                borderColor: pTone.border,
+                                color: pTone.fg,
+                              }}
+                            >
+                              <span
+                                className="h-1.5 w-1.5 shrink-0 rounded-full"
+                                style={{ background: pTone.dot }}
+                              />
+                              <span className="truncate max-w-[160px]">{prov}</span>
+                              <span
+                                className="rounded px-1 font-mono text-[10px] font-semibold"
+                                style={{ background: pTone.badgeBg }}
+                              >
+                                {providerMap.get(prov)?.realNodeCount ?? 0}
+                              </span>
+                            </span>
+                          );
+                        })}
+                      </div>
                     </div>
-                    <div className="flex shrink-0 items-center gap-1">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className="h-7 px-2.5 text-[11px]"
-                        onClick={() => openBatchApply(g)}
-                      >
-                        批量套用
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        className="h-7 w-7"
-                        title={g.builtin ? "重命名或调整该分组" : "编辑分组模板"}
-                        onClick={() => startEditGroup(g)}
-                      >
-                        <Pencil className="h-3.5 w-3.5" />
-                      </Button>
-                      {!g.builtin && (
+
+                    <div className={s.groupCardFoot}>
+                      <div className="flex items-center gap-1.5 min-w-0 text-[12px] text-muted-foreground">
+                        <Users className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                        <span className="truncate">
+                          {boundMembers.length > 0
+                            ? `${boundMembers.length} 位成员：${boundMembers.map((m) => cleanSubName(m.name)).join("、")}`
+                            : "暂无成员使用"}
+                        </span>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-7 px-2.5 text-[11.5px]"
+                          onClick={() => openBatchApply(g)}
+                        >
+                          批量套用
+                        </Button>
                         <Button
                           type="button"
                           variant="ghost"
                           size="icon"
-                          className="h-7 w-7 text-muted-foreground hover:text-destructive"
-                          title="删除分组模板"
-                          onClick={() => void handleDeleteGroup(g)}
+                          className="h-7 w-7"
+                          title={g.builtin ? "重命名或调整该分组" : "编辑分组模板"}
+                          onClick={() => startEditGroup(g)}
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
+                          <Pencil className="h-3.5 w-3.5" />
                         </Button>
-                      )}
+                        {!g.builtin && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                            title="删除分组模板"
+                            onClick={() => void handleDeleteGroup(g)}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
+                      </div>
                     </div>
                   </div>
-                </div>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
