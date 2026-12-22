@@ -3,7 +3,7 @@ import type { ComputerInventory } from "./computer-hardware";
 import s from "./route-view.module.css";
 import { useState, useEffect, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Activity, Gauge, RotateCcw, Waypoints, CheckCircle2, Loader2, AlertTriangle, Search } from "lucide-react";
+import { Activity, Gauge, RefreshCw, RotateCcw, Waypoints, CheckCircle2, Loader2, AlertTriangle, Search } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { SR_TARGET_IP } from "@/lib/smartrealm-config";
@@ -93,6 +93,7 @@ const actions = {
   connections: "实时流量采集",
   fullPath: "全链路探测",
   upgrade: "Agent 升级",
+  refreshSub: "远程刷新订阅",
   preferences: "策略更新",
 };
 export function RouteControls({ d }: { d: Device }) {
@@ -126,6 +127,8 @@ export function RouteControls({ d }: { d: Device }) {
         toast.success(`已切换至 ${prettyNode(d.node)} · 出口验证通过`);
       } else if (d.action === "auto") {
         toast.success(`已恢复自动择优 · 当前 ${prettyNode(d.node)}`);
+      } else if (d.action === "refreshSub") {
+        toast.success("已远程热重载最新订阅与路由规则");
       }
     } else if (d.state === "failed") {
       const act = actions[d.action as keyof typeof actions] ?? "操作";
@@ -258,6 +261,15 @@ export function RouteControls({ d }: { d: Device }) {
           <button type="button" onClick={() => setOpen(true)}>
             <Waypoints size={13.5} />
             手动切换
+          </button>
+          <button
+            type="button"
+            disabled={blocked}
+            title="通知该电脑立即拉取最新订阅并热重载本地 Mihomo 节点与路由规则（需 Agent v0.4.5+）"
+            onClick={() => run("refreshSub")}
+          >
+            <RefreshCw size={13.5} />
+            远程刷新订阅
           </button>
           {d.fixed && !scored && (
             <button

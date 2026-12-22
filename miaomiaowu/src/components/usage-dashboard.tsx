@@ -67,6 +67,48 @@ function prettyNode(name: string) {
     .trim()
     .replace(/^(WgetCloud|JMS)-/, "$1 · ");
 }
+const MATRIX_AIRPORT_PALETTE = [
+  {
+    bg: "color-mix(in srgb, #2563eb 10%, var(--card))",
+    border: "color-mix(in srgb, #2563eb 30%, var(--border))",
+    fg: "#2563eb",
+    dot: "#3b82f6",
+  },
+  {
+    bg: "color-mix(in srgb, #0d9488 10%, var(--card))",
+    border: "color-mix(in srgb, #0d9488 30%, var(--border))",
+    fg: "#0f766e",
+    dot: "#14b8a6",
+  },
+  {
+    bg: "color-mix(in srgb, #7c3aed 10%, var(--card))",
+    border: "color-mix(in srgb, #7c3aed 30%, var(--border))",
+    fg: "#7c3aed",
+    dot: "#8b5cf6",
+  },
+  {
+    bg: "color-mix(in srgb, #d97706 10%, var(--card))",
+    border: "color-mix(in srgb, #d97706 30%, var(--border))",
+    fg: "#b45309",
+    dot: "#f59e0b",
+  },
+  {
+    bg: "color-mix(in srgb, #e11d48 10%, var(--card))",
+    border: "color-mix(in srgb, #e11d48 30%, var(--border))",
+    fg: "#be123c",
+    dot: "#f43f5e",
+  },
+];
+
+function matrixAirportTone(name: string) {
+  const low = name.trim().toLowerCase();
+  if (low === "wgetcloud") return MATRIX_AIRPORT_PALETTE[0];
+  if (low === "jms") return MATRIX_AIRPORT_PALETTE[1];
+  let h = 0;
+  for (let i = 0; i < low.length; i++) h = (h * 31 + low.charCodeAt(i)) >>> 0;
+  return MATRIX_AIRPORT_PALETTE[2 + (h % (MATRIX_AIRPORT_PALETTE.length - 2))];
+}
+
 function memberInitial(name: string) {
   const clean = name.trim();
   return clean ? clean.slice(0, 1).toUpperCase() : "?";
@@ -1123,11 +1165,28 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                               <span>{pool.groupName}</span>
                             </button>
                             {pool.providers.length > 0 ? (
-                              pool.providers.map((p) => (
-                                <span key={p} className={s.lanePoolPill} title={p}>
-                                  {p}
-                                </span>
-                              ))
+                              pool.providers.map((p) => {
+                                const tone = matrixAirportTone(p);
+                                return (
+                                  <span
+                                    key={p}
+                                    className={s.lanePoolPill}
+                                    title={p}
+                                    style={{
+                                      background: tone.bg,
+                                      borderColor: tone.border,
+                                      color: tone.fg,
+                                      fontWeight: 600,
+                                    }}
+                                  >
+                                    <i
+                                      className="inline-block h-1.5 w-1.5 shrink-0 rounded-full mr-1"
+                                      style={{ background: tone.dot }}
+                                    />
+                                    {p}
+                                  </span>
+                                );
+                              })
                             ) : (
                               <span className={s.lanePoolPill}>未分配机场</span>
                             )}
@@ -1139,15 +1198,20 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                     <div className={s.deckBarActions}>
                       {client?.history && client.history.length > 0 && (
                         <div
-                          className="hidden sm:block w-28 shrink-0 opacity-90"
+                          className="hidden sm:inline-flex items-center gap-2 rounded-lg border border-border/70 bg-muted/25 px-2.5 py-1 shrink-0"
                           title="近 24 小时逐时流量波形"
                         >
-                          <MemberSparkline
-                            history={client.history}
-                            nowSec={refNowSec}
-                            color={focusedRow.color}
-                            uid={focusedRow.id}
-                          />
+                          <span className="text-[10.5px] font-medium text-muted-foreground whitespace-nowrap">
+                            24h 趋势
+                          </span>
+                          <div className="w-20">
+                            <MemberSparkline
+                              history={client.history}
+                              nowSec={refNowSec}
+                              color={focusedRow.color}
+                              uid={focusedRow.id}
+                            />
+                          </div>
                         </div>
                       )}
                       {client?.receipts && client.receipts.length > 0 && (
@@ -1164,13 +1228,9 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                           }
                         >
                           <Radio size={12} />
-                          免安装探测 ({client.receipts.length})
+                          节点连通探测 ({client.receipts.length})
                         </button>
                       )}
-                      <Link to="/subscription" className={s.deckAddBtn}>
-                        <Plus size={12} />
-                        接入设备
-                      </Link>
                     </div>
                   </div>
 

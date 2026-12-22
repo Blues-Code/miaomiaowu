@@ -2589,17 +2589,19 @@
 }
 .railTrack {
   position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 2px;
-  background: transparent;
+  left: 12px;
+  right: 12px;
+  bottom: 5px;
+  height: 2.5px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--border) 62%, transparent);
+  overflow: hidden;
 }
 .railTrack i {
   display: block;
   height: 100%;
-  background: color-mix(in srgb, var(--lane-accent, var(--primary)) 45%, transparent);
-  border-radius: 0 2px 0 0;
+  background: color-mix(in srgb, var(--lane-accent, var(--primary)) 55%, transparent);
+  border-radius: 9999px;
 }
 .railRow[data-active="true"] .railTrack i {
   background: var(--lane-accent, var(--primary));
