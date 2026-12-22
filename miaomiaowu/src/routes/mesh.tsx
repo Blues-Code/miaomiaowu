@@ -4,7 +4,6 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Check,
   Copy,
-  ExternalLink,
   Laptop,
   Loader2,
   Network,
@@ -347,18 +346,6 @@ function MeshPage() {
             <Plus className='h-3.5 w-3.5' />
             接入新设备
           </Button>
-          {data?.admin_url && (
-            <a
-              href={data.admin_url}
-              target='_blank'
-              rel='noreferrer'
-              className='inline-flex h-8 items-center gap-1 rounded-md border border-border bg-background px-2.5 text-xs text-muted-foreground hover:text-foreground'
-              title='打开底层 Headplane 高级控制台'
-            >
-              高级后台
-              <ExternalLink className='h-3 w-3' />
-            </a>
-          )}
         </div>
       </header>
 
@@ -630,27 +617,63 @@ function MeshPage() {
             </div>
 
             {generatedCmd && (
-              <div className='space-y-2'>
-                <div className='flex items-center justify-between'>
-                  <Label className='text-xs font-semibold'>
-                    macOS / Windows / Linux 通用入网命令
-                  </Label>
-                  <Button
-                    type='button'
-                    variant='outline'
-                    size='sm'
-                    className='h-7 text-xs gap-1'
-                    onClick={() => void copyText(generatedCmd.command, '入网命令')}
-                  >
-                    {copiedText === generatedCmd.command ? (
-                      <Check className='h-3 w-3 text-emerald-500' />
-                    ) : (
-                      <Copy className='h-3 w-3' />
-                    )}
-                    复制命令
-                  </Button>
+              <div className='space-y-3'>
+                <div className='space-y-1.5'>
+                  <div className='flex items-center justify-between'>
+                    <Label className='text-xs font-semibold'>
+                      macOS 图形客户端入网命令
+                    </Label>
+                    <Button
+                      type='button'
+                      variant='outline'
+                      size='sm'
+                      className='h-7 text-xs gap-1'
+                      onClick={() => {
+                        const macCmd = `/Applications/Tailscale.app/Contents/MacOS/Tailscale up --login-server=${generatedCmd.server_url} --authkey=${generatedCmd.key} --accept-routes=true`
+                        void copyText(macCmd, 'macOS 入网命令')
+                      }}
+                    >
+                      {copiedText.startsWith('/Applications/Tailscale.app') ? (
+                        <Check className='h-3 w-3 text-emerald-500' />
+                      ) : (
+                        <Copy className='h-3 w-3' />
+                      )}
+                      复制 macOS 命令
+                    </Button>
+                  </div>
+                  <div className={s.cmdBox}>
+                    {`/Applications/Tailscale.app/Contents/MacOS/Tailscale up --login-server=${generatedCmd.server_url} --authkey=${generatedCmd.key} --accept-routes=true`}
+                  </div>
                 </div>
-                <div className={s.cmdBox}>{generatedCmd.command}</div>
+
+                <div className='space-y-1.5'>
+                  <div className='flex items-center justify-between'>
+                    <Label className='text-xs font-semibold'>
+                      Windows (PowerShell) / Linux 入网命令
+                    </Label>
+                    <Button
+                      type='button'
+                      variant='outline'
+                      size='sm'
+                      className='h-7 text-xs gap-1'
+                      onClick={() => {
+                        const winCmd = `${generatedCmd.command} --accept-routes=true`
+                        void copyText(winCmd, 'Windows / Linux 入网命令')
+                      }}
+                    >
+                      {copiedText === `${generatedCmd.command} --accept-routes=true` ? (
+                        <Check className='h-3 w-3 text-emerald-500' />
+                      ) : (
+                        <Copy className='h-3 w-3' />
+                      )}
+                      复制 Win/Linux 命令
+                    </Button>
+                  </div>
+                  <div className={s.cmdBox}>
+                    {`${generatedCmd.command} --accept-routes=true`}
+                  </div>
+                </div>
+
                 <p className='text-[11.5px] text-muted-foreground'>
                   未安装客户端？前往{' '}
                   <a
@@ -661,7 +684,7 @@ function MeshPage() {
                   >
                     Tailscale 官网下载
                   </a>{' '}
-                  安装后，在终端或 PowerShell 执行上方命令即可。
+                  安装后，无需点击登录按钮，直接在终端或 PowerShell 执行上方对应命令即可。
                 </p>
               </div>
             )}
