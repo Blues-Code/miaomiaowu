@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "0.4.5"
+	agentVersion           = "0.4.6"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -1488,6 +1488,24 @@ func refreshLocalSubscription(ctx context.Context, apiBase, secret, subURL strin
 	if strings.TrimSpace(apiBase) == "" {
 		return errors.New("proxy controller inactive")
 	}
+	u, err := url.Parse(apiBase)
+	if err != nil || u.Host == "" {
+		return errors.New("invalid clash api url")
+	}
+
+	// 1. Read running Mihomo runtime settings so reload preserves external-controller & TUN state
+	var curCfg struct {
+		MixedPort int `json:"mixed-port"`
+		Tun       struct {
+			Enable bool   `json:"enable"`
+			Stack  string `json:"stack"`
+		} `json:"tun"`
+	}
+	if curRaw, curCode, curErr := clashRequest(ctx, apiBase, secret, http.MethodGet, "/configs", nil, 4*time.Second); curErr == nil && curCode == http.StatusOK {
+		_ = json.Unmarshal(curRaw, &curCfg)
+	}
+
+	// 2. Download fresh subscription YAML
 	client := &http.Client{Timeout: 15 * time.Second}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, subURL, nil)
 	if err != nil {
@@ -1510,27 +1528,35 @@ func refreshLocalSubscription(ctx context.Context, apiBase, secret, subURL strin
 	if len(body) < 128 || !strings.Contains(text, "proxies:") || !strings.Contains(text, "rules:") {
 		return errors.New("downloaded subscription is not a valid Clash/Mihomo profile")
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return err
+
+	// 3. Inject external-controller (and active TUN enable/stack if TUN is currently on)
+	var header strings.Builder
+	header.WriteString("external-controller: " + u.Host + "\n")
+	if strings.TrimSpace(secret) != "" {
+		header.WriteString("secret: " + secret + "\n")
 	}
-	dir := filepath.Join(home, ".smartrealm-agent")
-	_ = os.MkdirAll(dir, 0700)
-	profilePath := filepath.Join(dir, "live-profile.yaml")
-	tmpPath := profilePath + ".tmp"
-	if err := os.WriteFile(tmpPath, body, 0600); err != nil {
-		return err
+	merged := header.String() + text
+	if curCfg.Tun.Enable {
+		stack := curCfg.Tun.Stack
+		if stack == "" {
+			stack = "gVisor"
+		}
+		tunInject := "tun:\n  enable: true\n  stack: " + stack + "\n  auto-route: true\n  auto-detect-interface: true\n  dns-hijack:\n    - any:53\n"
+		if strings.Contains(merged, "\ntun:\n") {
+			merged = strings.Replace(merged, "\ntun:\n", "\n"+tunInject, 1)
+		} else {
+			merged = tunInject + "  route-exclude-address:\n    - 100.64.0.0/10\n    - fd7a:115c:a1e0::/48\n" + merged
+		}
 	}
-	if err := os.Rename(tmpPath, profilePath); err != nil {
-		return err
-	}
-	_, sc, err := clashRequest(ctx, apiBase, secret, http.MethodPut, "/configs?force=true", map[string]string{
-		"path": profilePath,
-	}, 8*time.Second)
+
+	// 4. Reload Mihomo in-memory via payload (works on macOS/Windows/Linux without SAFE_PATHS restriction)
+	respBody, sc, err := clashRequest(ctx, apiBase, secret, http.MethodPut, "/configs?force=true", map[string]string{
+		"payload": merged,
+	}, 10*time.Second)
 	if err != nil || sc < 200 || sc >= 300 {
-		return fmt.Errorf("mihomo reload failed (HTTP %d): %v", sc, err)
+		return fmt.Errorf("mihomo reload failed (HTTP %d): %s %v", sc, strings.TrimSpace(string(respBody)), err)
 	}
-	log.Printf("refreshSub: reloaded local Mihomo config from %s (%d bytes)", profilePath, len(body))
+	log.Printf("refreshSub: hot-reloaded Mihomo config via payload (%d bytes, tun=%v)", len(merged), curCfg.Tun.Enable)
 	return nil
 }
 
