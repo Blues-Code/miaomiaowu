@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "0.7.0"
+	agentVersion           = "0.7.1"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -861,21 +861,23 @@ func measureThroughput(ctx context.Context, tr *http.Transport, serverURL, node 
 	}
 	throughputMu.Unlock()
 
-	u := strings.TrimRight(strings.TrimSpace(serverURL), "/") + "/api/smartrealm/mobile-enroll?burst=131072"
+	u := strings.TrimRight(strings.TrimSpace(serverURL), "/") + "/api/smartrealm/mobile-enroll?burst=262144"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return 0
 	}
-	client := &http.Client{Transport: tr, Timeout: 6 * time.Second}
-	t0 := time.Now()
+	client := &http.Client{Transport: tr, Timeout: 8 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
 		return 0
 	}
+	// Measure body streaming time AFTER TCP+TLS handshake & response headers
+	// so double-hop handshake RTT (~1s) doesn't distort real bandwidth Mbps.
+	t0 := time.Now()
 	n, _ := io.Copy(io.Discard, io.LimitReader(resp.Body, 262144))
 	resp.Body.Close()
 	elapsed := time.Since(t0).Seconds()
-	if resp.StatusCode != http.StatusOK || n < 32768 || elapsed <= 0.005 {
+	if resp.StatusCode != http.StatusOK || n < 65536 || elapsed <= 0.002 {
 		return 0
 	}
 	mbps := float64(int((float64(n)*8.0/elapsed/1_000_000.0)*10+0.5)) / 10.0
