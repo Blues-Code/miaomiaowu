@@ -62,8 +62,8 @@ func (c *meshClient) do(ctx context.Context, method, path string, body any) ([]b
 	return data, resp.StatusCode, nil
 }
 
-// NewMeshAdminHandler proxies Headscale REST APIs for the integrated Chinese Mesh UI
-// while keeping the Headscale control plane completely decoupled and credentials server-side.
+// NewMeshAdminHandler proxies the full Headscale REST API surface for the integrated
+// all-Chinese Mesh Admin Center while keeping Headscale completely decoupled.
 func NewMeshAdminHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, no-store")
@@ -76,11 +76,14 @@ func NewMeshAdminHandler() http.Handler {
 		if !ok {
 			if r.Method == http.MethodGet && (subPath == "" || subPath == "overview") {
 				_ = json.NewEncoder(w).Encode(map[string]any{
-					"configured": false,
-					"server_url": "",
-					"users":      []any{},
-					"nodes":      []any{},
-					"routes":     []any{},
+					"configured":   false,
+					"server_url":   "",
+					"users":        []any{},
+					"nodes":        []any{},
+					"routes":       []any{},
+					"preauth_keys": []any{},
+					"api_keys":     []any{},
+					"policy":       "",
 				})
 				return
 			}
@@ -106,8 +109,23 @@ func NewMeshAdminHandler() http.Handler {
 			if rErr != nil || rCode >= 400 {
 				routesRaw = []byte(`{"routes":[]}`)
 			}
+			policyRaw, pCode, pErr := client.do(ctx, http.MethodGet, "/api/v1/policy", nil)
+			if pErr != nil || pCode >= 400 {
+				policyRaw = []byte(`{"policy":"","updatedAt":null}`)
+			}
+			apiKeysRaw, kCode, kErr := client.do(ctx, http.MethodGet, "/api/v1/apikey", nil)
+			if kErr != nil || kCode >= 400 {
+				apiKeysRaw = []byte(`{"apiKeys":[]}`)
+			}
 
 			var uWrap struct {
+				Users []struct {
+					ID   string `json:"id"`
+					Name string `json:"name"`
+				} `json:"users"`
+				RawUsers json.RawMessage `json:"-"`
+			}
+			var uRawMap struct {
 				Users json.RawMessage `json:"users"`
 			}
 			var nWrap struct {
@@ -116,11 +134,22 @@ func NewMeshAdminHandler() http.Handler {
 			var rWrap struct {
 				Routes json.RawMessage `json:"routes"`
 			}
+			var pWrap struct {
+				Policy    string  `json:"policy"`
+				UpdatedAt *string `json:"updatedAt"`
+			}
+			var kWrap struct {
+				APIKeys json.RawMessage `json:"apiKeys"`
+			}
 			_ = json.Unmarshal(usersRaw, &uWrap)
+			_ = json.Unmarshal(usersRaw, &uRawMap)
 			_ = json.Unmarshal(nodesRaw, &nWrap)
 			_ = json.Unmarshal(routesRaw, &rWrap)
-			if len(uWrap.Users) == 0 {
-				uWrap.Users = json.RawMessage("[]")
+			_ = json.Unmarshal(policyRaw, &pWrap)
+			_ = json.Unmarshal(apiKeysRaw, &kWrap)
+
+			if len(uRawMap.Users) == 0 {
+				uRawMap.Users = json.RawMessage("[]")
 			}
 			if len(nWrap.Nodes) == 0 {
 				nWrap.Nodes = json.RawMessage("[]")
@@ -128,16 +157,41 @@ func NewMeshAdminHandler() http.Handler {
 			if len(rWrap.Routes) == 0 {
 				rWrap.Routes = json.RawMessage("[]")
 			}
+			if len(kWrap.APIKeys) == 0 {
+				kWrap.APIKeys = json.RawMessage("[]")
+			}
+
+			// Collect pre-auth keys across all users
+			allPreAuth := make([]json.RawMessage, 0)
+			for _, u := range uWrap.Users {
+				if u.Name == "" {
+					continue
+				}
+				pkRaw, pkCode, pkErr := client.do(ctx, http.MethodGet, "/api/v1/preauthkey?user="+url.QueryEscape(u.Name), nil)
+				if pkErr != nil || pkCode >= 400 {
+					continue
+				}
+				var pkWrap struct {
+					PreAuthKeys []json.RawMessage `json:"preAuthKeys"`
+				}
+				if json.Unmarshal(pkRaw, &pkWrap) == nil {
+					allPreAuth = append(allPreAuth, pkWrap.PreAuthKeys...)
+				}
+			}
 
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"configured": true,
-				"server_url": client.baseURL,
-				"admin_url":  client.baseURL + "/admin/",
-				"users":      uWrap.Users,
-				"nodes":      nWrap.Nodes,
-				"routes":     rWrap.Routes,
+				"configured":        true,
+				"server_url":        client.baseURL,
+				"users":             uRawMap.Users,
+				"nodes":             nWrap.Nodes,
+				"routes":            rWrap.Routes,
+				"preauth_keys":      allPreAuth,
+				"api_keys":          kWrap.APIKeys,
+				"policy":            pWrap.Policy,
+				"policy_updated_at": pWrap.UpdatedAt,
 			})
 
+		// === Users ===
 		case r.Method == http.MethodPost && subPath == "users":
 			var req struct {
 				Name string `json:"name"`
@@ -159,12 +213,32 @@ func NewMeshAdminHandler() http.Handler {
 			w.WriteHeader(code)
 			_, _ = w.Write(raw)
 
+		case r.Method == http.MethodDelete && strings.HasPrefix(subPath, "users/"):
+			uid := strings.TrimSpace(strings.TrimPrefix(subPath, "users/"))
+			if uid == "" {
+				writeError(w, http.StatusBadRequest, errors.New("缺少成员 ID"))
+				return
+			}
+			raw, code, err := client.do(ctx, http.MethodDelete, "/api/v1/user/"+url.PathEscape(uid), nil)
+			if err != nil {
+				writeError(w, http.StatusBadGateway, err)
+				return
+			}
+			w.WriteHeader(code)
+			if len(raw) == 0 {
+				_, _ = w.Write([]byte(`{"ok":true}`))
+			} else {
+				_, _ = w.Write(raw)
+			}
+
+		// === Pre-Auth Keys ===
 		case r.Method == http.MethodPost && subPath == "preauth":
 			var req struct {
-				User           string `json:"user"`
-				Reusable       bool   `json:"reusable"`
-				Ephemeral      bool   `json:"ephemeral"`
-				ExpirationDays int    `json:"expiration_days"`
+				User           string   `json:"user"`
+				Reusable       bool     `json:"reusable"`
+				Ephemeral      bool     `json:"ephemeral"`
+				ExpirationDays int      `json:"expiration_days"`
+				ACLTags        []string `json:"acl_tags"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				writeError(w, http.StatusBadRequest, errors.New("请求格式无效"))
@@ -180,12 +254,16 @@ func NewMeshAdminHandler() http.Handler {
 				days = 30
 			}
 			exp := time.Now().UTC().Add(time.Duration(days) * 24 * time.Hour).Format(time.RFC3339)
-			raw, code, err := client.do(ctx, http.MethodPost, "/api/v1/preauthkey", map[string]any{
+			payload := map[string]any{
 				"user":       user,
 				"reusable":   req.Reusable,
 				"ephemeral":  req.Ephemeral,
 				"expiration": exp,
-			})
+			}
+			if len(req.ACLTags) > 0 {
+				payload["aclTags"] = req.ACLTags
+			}
+			raw, code, err := client.do(ctx, http.MethodPost, "/api/v1/preauthkey", payload)
 			if err != nil {
 				writeError(w, http.StatusBadGateway, err)
 				return
@@ -213,6 +291,111 @@ func NewMeshAdminHandler() http.Handler {
 				"command":    cmd,
 			})
 
+		case r.Method == http.MethodPost && subPath == "preauth/expire":
+			var req struct {
+				User string `json:"user"`
+				Key  string `json:"key"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.User == "" || req.Key == "" {
+				writeError(w, http.StatusBadRequest, errors.New("缺少成员或授权码"))
+				return
+			}
+			raw, code, err := client.do(ctx, http.MethodPost, "/api/v1/preauthkey/expire", map[string]any{
+				"user": req.User,
+				"key":  req.Key,
+			})
+			if err != nil {
+				writeError(w, http.StatusBadGateway, err)
+				return
+			}
+			w.WriteHeader(code)
+			if len(raw) == 0 {
+				_, _ = w.Write([]byte(`{"ok":true}`))
+			} else {
+				_, _ = w.Write(raw)
+			}
+
+		// === ACL Policy ===
+		case r.Method == http.MethodPut && subPath == "policy":
+			var req struct {
+				Policy string `json:"policy"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Policy) == "" {
+				writeError(w, http.StatusBadRequest, errors.New("ACL 策略内容不能为空"))
+				return
+			}
+			raw, code, err := client.do(ctx, http.MethodPut, "/api/v1/policy", map[string]any{
+				"policy": req.Policy,
+			})
+			if err != nil {
+				writeError(w, http.StatusBadGateway, err)
+				return
+			}
+			w.WriteHeader(code)
+			_, _ = w.Write(raw)
+
+		// === API Keys ===
+		case r.Method == http.MethodPost && subPath == "apikeys":
+			var req struct {
+				ExpirationDays int `json:"expiration_days"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			days := req.ExpirationDays
+			if days <= 0 || days > 365 {
+				days = 90
+			}
+			exp := time.Now().UTC().Add(time.Duration(days) * 24 * time.Hour).Format(time.RFC3339)
+			raw, code, err := client.do(ctx, http.MethodPost, "/api/v1/apikey", map[string]any{
+				"expiration": exp,
+			})
+			if err != nil {
+				writeError(w, http.StatusBadGateway, err)
+				return
+			}
+			w.WriteHeader(code)
+			_, _ = w.Write(raw)
+
+		case r.Method == http.MethodPost && subPath == "apikeys/expire":
+			var req struct {
+				Prefix string `json:"prefix"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Prefix) == "" {
+				writeError(w, http.StatusBadRequest, errors.New("缺少密钥前缀"))
+				return
+			}
+			raw, code, err := client.do(ctx, http.MethodPost, "/api/v1/apikey/expire", map[string]any{
+				"prefix": strings.TrimSpace(req.Prefix),
+			})
+			if err != nil {
+				writeError(w, http.StatusBadGateway, err)
+				return
+			}
+			w.WriteHeader(code)
+			if len(raw) == 0 {
+				_, _ = w.Write([]byte(`{"ok":true}`))
+			} else {
+				_, _ = w.Write(raw)
+			}
+
+		case r.Method == http.MethodDelete && strings.HasPrefix(subPath, "apikeys/"):
+			prefix := strings.TrimSpace(strings.TrimPrefix(subPath, "apikeys/"))
+			if prefix == "" {
+				writeError(w, http.StatusBadRequest, errors.New("缺少密钥前缀"))
+				return
+			}
+			raw, code, err := client.do(ctx, http.MethodDelete, "/api/v1/apikey/"+url.PathEscape(prefix), nil)
+			if err != nil {
+				writeError(w, http.StatusBadGateway, err)
+				return
+			}
+			w.WriteHeader(code)
+			if len(raw) == 0 {
+				_, _ = w.Write([]byte(`{"ok":true}`))
+			} else {
+				_, _ = w.Write(raw)
+			}
+
+		// === Nodes ===
 		case strings.HasPrefix(subPath, "nodes/"):
 			rest := strings.TrimPrefix(subPath, "nodes/")
 			parts := strings.Split(rest, "/")
@@ -257,22 +440,83 @@ func NewMeshAdminHandler() http.Handler {
 				_, _ = w.Write(raw)
 				return
 			}
+			if r.Method == http.MethodPost && len(parts) == 2 && parts[1] == "expire" {
+				raw, code, err := client.do(ctx, http.MethodPost, "/api/v1/node/"+url.PathEscape(nodeID)+"/expire", nil)
+				if err != nil {
+					writeError(w, http.StatusBadGateway, err)
+					return
+				}
+				w.WriteHeader(code)
+				_, _ = w.Write(raw)
+				return
+			}
+			if r.Method == http.MethodPost && len(parts) == 2 && parts[1] == "tags" {
+				var req struct {
+					Tags []string `json:"tags"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					writeError(w, http.StatusBadRequest, errors.New("标签格式无效"))
+					return
+				}
+				raw, code, err := client.do(ctx, http.MethodPost, "/api/v1/node/"+url.PathEscape(nodeID)+"/tags", map[string]any{
+					"tags": req.Tags,
+				})
+				if err != nil {
+					writeError(w, http.StatusBadGateway, err)
+					return
+				}
+				w.WriteHeader(code)
+				_, _ = w.Write(raw)
+				return
+			}
+			if r.Method == http.MethodPost && len(parts) == 2 && parts[1] == "user" {
+				var req struct {
+					User string `json:"user"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.User) == "" {
+					writeError(w, http.StatusBadRequest, errors.New("缺少目标成员"))
+					return
+				}
+				raw, code, err := client.do(ctx, http.MethodPost, "/api/v1/node/"+url.PathEscape(nodeID)+"/user?user="+url.QueryEscape(strings.TrimSpace(req.User)), nil)
+				if err != nil {
+					writeError(w, http.StatusBadGateway, err)
+					return
+				}
+				w.WriteHeader(code)
+				_, _ = w.Write(raw)
+				return
+			}
 			writeError(w, http.StatusMethodNotAllowed, errors.New("不支持的操作"))
 
-		case strings.HasPrefix(subPath, "routes/") && r.Method == http.MethodPost:
+		// === Routes ===
+		case strings.HasPrefix(subPath, "routes/"):
 			rest := strings.TrimPrefix(subPath, "routes/")
 			parts := strings.Split(rest, "/")
-			if len(parts) != 2 || (parts[1] != "enable" && parts[1] != "disable") {
-				writeError(w, http.StatusBadRequest, errors.New("无效的路由操作"))
+			if r.Method == http.MethodDelete && len(parts) == 1 && parts[0] != "" {
+				raw, code, err := client.do(ctx, http.MethodDelete, "/api/v1/routes/"+url.PathEscape(parts[0]), nil)
+				if err != nil {
+					writeError(w, http.StatusBadGateway, err)
+					return
+				}
+				w.WriteHeader(code)
+				if len(raw) == 0 {
+					_, _ = w.Write([]byte(`{"ok":true}`))
+				} else {
+					_, _ = w.Write(raw)
+				}
 				return
 			}
-			raw, code, err := client.do(ctx, http.MethodPost, "/api/v1/routes/"+url.PathEscape(parts[0])+"/"+parts[1], nil)
-			if err != nil {
-				writeError(w, http.StatusBadGateway, err)
+			if r.Method == http.MethodPost && len(parts) == 2 && (parts[1] == "enable" || parts[1] == "disable") {
+				raw, code, err := client.do(ctx, http.MethodPost, "/api/v1/routes/"+url.PathEscape(parts[0])+"/"+parts[1], nil)
+				if err != nil {
+					writeError(w, http.StatusBadGateway, err)
+					return
+				}
+				w.WriteHeader(code)
+				_, _ = w.Write(raw)
 				return
 			}
-			w.WriteHeader(code)
-			_, _ = w.Write(raw)
+			writeError(w, http.StatusBadRequest, errors.New("无效的路由操作"))
 
 		default:
 			writeError(w, http.StatusNotFound, errors.New("未找到接口"))
