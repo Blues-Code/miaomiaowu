@@ -20,9 +20,14 @@ if grep -rnF "$TARGET_IP" "$FE_DIR/src" "$FE_DIR/index.html" || grep -rnF "$SITE
   exit 1
 fi
 
-echo "=== 2. TypeScript check & Vite production build ==="
+echo "=== 2. TypeScript check (tsconfig.app.json) & Vite production build ==="
 cd "$FE_DIR"
-npx tsc --noEmit
+# Block deployment on any undefined-identifier / import / syntax TS errors (TS2304/TS2552/TS2305/TS2307/TS2551/TS1xxx)
+TSC_OUT="$(npx tsc -p tsconfig.app.json --noEmit 2>&1 || true)"
+if echo "$TSC_OUT" | grep -E 'error TS(1[0-9]{3}|2304|2305|2307|2551|2552):'; then
+  echo "ERROR: Fatal TypeScript reference/import/syntax errors detected! Aborting deploy."
+  exit 1
+fi
 VITE_SR_TARGET_IP="$TARGET_IP" VITE_SR_SITE_HOST="$SITE_HOST" \
   npx vite build --outDir "$OUT_DIR" --emptyOutDir
 

@@ -3563,8 +3563,8 @@ function DeviceFleetBar({
               const name = humanDeviceName(p, meta);
               const ownerLabel = meta?.fid ? subName(meta.fid) : "";
               const osShort = formatOsBadge(
-                p.os || p.access?.os || meta?.os,
-                p.arch || p.access?.arch || meta?.arch,
+                p.os || meta?.os,
+                p.arch || meta?.arch,
               ).split(" · ")[0];
               const modeShort = offline
                 ? "离线"
