@@ -1,0 +1,507 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>SmartRealm</title>
+<style>
+  :root {
+    --bg: #f6f8fb;
+    --card: #ffffff;
+    --card-2: #f1f5f9;
+    --border: rgba(15, 23, 42, 0.08);
+    --text: #0f172a;
+    --muted: #64748b;
+    --accent: #1d63ed;
+    --accent-soft: rgba(29, 99, 237, 0.10);
+    --ok: #10b981;
+    --ok-soft: rgba(16, 185, 129, 0.12);
+    --warn: #f59e0b;
+    --warn-soft: rgba(245, 158, 11, 0.12);
+    --bad: #ef4444;
+    --bad-soft: rgba(239, 68, 68, 0.12);
+    --shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #141820;
+      --card: #1c222d;
+      --card-2: #242c3a;
+      --border: rgba(255, 255, 255, 0.08);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #3b82f6;
+      --accent-soft: rgba(59, 130, 246, 0.16);
+      --ok: #34d399;
+      --ok-soft: rgba(52, 211, 153, 0.14);
+      --warn: #fbbf24;
+      --warn-soft: rgba(251, 191, 36, 0.14);
+      --bad: #f87171;
+      --bad-soft: rgba(248, 113, 113, 0.14);
+      --shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
+    }
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-user-select: none; user-select: none; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", sans-serif;
+    font-size: 12.5px; line-height: 1.4;
+    -webkit-font-smoothing: antialiased;
+  }
+  .app {
+    display: flex; flex-direction: column; height: 100vh;
+    padding: 12px 12px 10px; gap: 10px;
+  }
+  /* Header */
+  .top {
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .brand {
+    display: flex; align-items: center; gap: 8px;
+  }
+  .logo {
+    width: 24px; height: 24px; border-radius: 7px; flex-shrink: 0;
+    box-shadow: 0 2px 6px rgba(13, 43, 71, 0.25);
+  }
+  .brand-title { font-size: 14px; font-weight: 700; letter-spacing: -0.02em; }
+  .ver {
+    font-size: 10.5px; font-weight: 600; color: var(--muted);
+    background: var(--card-2); border: 1px solid var(--border);
+    padding: 1px 6px; border-radius: 99px; font-variant-numeric: tabular-nums;
+  }
+  .top-right { display: flex; align-items: center; gap: 6px; }
+  .status-pill {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-size: 11px; font-weight: 600; padding: 3px 8px; border-radius: 99px;
+    background: var(--card-2); color: var(--muted); border: 1px solid var(--border);
+  }
+  .status-pill.on { background: var(--ok-soft); color: var(--ok); border-color: transparent; }
+  .dot {
+    width: 6px; height: 6px; border-radius: 50%; background: currentColor;
+  }
+  .status-pill.on .dot { box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.22); }
+  .icon-btn {
+    width: 26px; height: 26px; border-radius: 7px; border: 1px solid var(--border);
+    background: var(--card); color: var(--muted); cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center;
+    transition: all 0.14s ease;
+  }
+  .icon-btn:hover { color: var(--text); border-color: rgba(100,116,139,0.35); background: var(--card-2); }
+  .icon-btn.danger:hover { color: var(--bad); background: var(--bad-soft); border-color: transparent; }
+
+  /* Hero card */
+  .hero {
+    background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+    padding: 11px 12px; box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 8px;
+  }
+  .hero-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .node-name {
+    font-size: 13.5px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    min-width: 0; flex: 1; letter-spacing: -0.01em;
+  }
+  .delay-badge {
+    font-size: 11.5px; font-weight: 700; font-variant-numeric: tabular-nums;
+    padding: 2px 7px; border-radius: 6px; flex-shrink: 0;
+    background: var(--card-2); color: var(--muted);
+  }
+  .delay-badge.good { background: var(--ok-soft); color: var(--ok); }
+  .delay-badge.mid { background: var(--warn-soft); color: var(--warn); }
+  .delay-badge.bad { background: var(--bad-soft); color: var(--bad); }
+
+  .meta-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    font-size: 11px; color: var(--muted);
+  }
+  .mode-chip {
+    display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 6px;
+    font-weight: 600; font-size: 10.5px; background: var(--accent-soft); color: var(--accent);
+  }
+  .mode-chip.fixed { background: var(--warn-soft); color: var(--warn); }
+  .ip-chip {
+    display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 6px;
+    background: var(--card-2); color: var(--text); font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px; cursor: pointer; border: 1px solid transparent; transition: all 0.14s;
+  }
+  .ip-chip:hover { border-color: var(--accent); color: var(--accent); }
+
+  .speed-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding-top: 7px; border-top: 1px solid var(--border);
+  }
+  .speeds {
+    display: flex; align-items: center; gap: 10px;
+    font-size: 11px; font-variant-numeric: tabular-nums; font-weight: 600;
+  }
+  .sp-up { color: #3b82f6; }
+  .sp-dn { color: var(--ok); }
+  .spark { width: 96px; height: 20px; display: block; }
+
+  /* Quick Actions 4-grid */
+  .actions {
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px;
+  }
+  .act-btn {
+    background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+    padding: 8px 4px 7px; cursor: pointer; color: var(--text);
+    display: flex; flex-direction: column; align-items: center; gap: 4px;
+    font-size: 11px; font-weight: 600; transition: all 0.14s ease; box-shadow: var(--shadow);
+  }
+  .act-btn:hover:not(:disabled) {
+    border-color: var(--accent); color: var(--accent); background: var(--accent-soft);
+    transform: translateY(-0.5px);
+  }
+  .act-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .act-btn svg { width: 15px; height: 15px; }
+  .spin { animation: spin 0.9s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* Nodes Section */
+  .nodes-card {
+    flex: 1; min-height: 0; background: var(--card); border: 1px solid var(--border);
+    border-radius: 12px; display: flex; flex-direction: column; overflow: hidden; box-shadow: var(--shadow);
+  }
+  .nodes-head {
+    padding: 8px 10px; border-bottom: 1px solid var(--border);
+    display: flex; flex-direction: column; gap: 6px;
+  }
+  .search-row { display: flex; align-items: center; gap: 6px; }
+  .search {
+    flex: 1; height: 26px; border-radius: 7px; border: 1px solid var(--border);
+    background: var(--card-2); color: var(--text); padding: 0 8px;
+    font-size: 11.5px; outline: none; transition: border-color 0.14s;
+  }
+  .search:focus { border-color: var(--accent); }
+  .count-tag { font-size: 10.5px; color: var(--muted); font-weight: 600; white-space: nowrap; }
+  .providers {
+    display: flex; align-items: center; gap: 4px; overflow-x: auto; scrollbar-width: none;
+  }
+  .providers::-webkit-scrollbar { display: none; }
+  .prov-chip {
+    padding: 2px 8px; border-radius: 99px; font-size: 10.5px; font-weight: 600;
+    background: var(--card-2); color: var(--muted); border: 1px solid transparent;
+    cursor: pointer; white-space: nowrap; transition: all 0.12s;
+  }
+  .prov-chip.active { background: var(--accent); color: #fff; }
+  .node-list {
+    flex: 1; overflow-y: auto; padding: 5px; display: flex; flex-direction: column; gap: 2px;
+  }
+  .node-list::-webkit-scrollbar { width: 5px; }
+  .node-list::-webkit-scrollbar-thumb { background: rgba(148,163,184,0.3); border-radius: 99px; }
+  .node-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 6px 8px; border-radius: 8px; cursor: pointer;
+    border: 1px solid transparent; transition: all 0.12s; background: transparent; color: var(--text);
+    text-align: left; width: 100%;
+  }
+  .node-item:hover { background: var(--card-2); }
+  .node-item.active {
+    background: var(--accent-soft); border-color: rgba(59, 130, 246, 0.35);
+  }
+  .node-left { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1; }
+  .node-dot {
+    width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; background: var(--muted); opacity: 0.35;
+  }
+  .node-item.active .node-dot { background: var(--ok); opacity: 1; box-shadow: 0 0 0 3px rgba(16,185,129,0.22); }
+  .node-title {
+    font-size: 12px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .node-item.active .node-title { font-weight: 700; color: var(--accent); }
+  .node-ms {
+    font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; flex-shrink: 0; color: var(--muted);
+  }
+  .node-ms.good { color: var(--ok); }
+  .node-ms.mid { color: var(--warn); }
+  .node-ms.bad { color: var(--bad); }
+  .empty {
+    flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: 20px; text-align: center; color: var(--muted); font-size: 12px; gap: 4px;
+  }
+
+  /* Footer */
+  .footer {
+    display: flex; align-items: center; justify-content: space-between; gap: 4px;
+    padding-top: 2px;
+  }
+  .nav-link {
+    flex: 1; height: 28px; border-radius: 8px; border: 1px solid var(--border);
+    background: var(--card); color: var(--muted); font-size: 11px; font-weight: 600;
+    cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+    transition: all 0.14s;
+  }
+  .nav-link:hover { color: var(--text); border-color: rgba(100,116,139,0.35); background: var(--card-2); }
+
+  /* Toast */
+  .toast {
+    position: fixed; left: 50%; bottom: 44px; transform: translateX(-50%) translateY(8px);
+    background: rgba(15, 23, 42, 0.92); color: #fff; font-size: 11.5px; font-weight: 600;
+    padding: 5px 12px; border-radius: 99px; opacity: 0; pointer-events: none;
+    transition: all 0.18s ease; z-index: 99; white-space: nowrap;
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="top">
+    <div class="brand">
+      <svg class="logo" viewBox="0 0 48 48" xmlns="http://www.w3.org/2000/svg">
+        <rect width="48" height="48" rx="13" fill="#113657"/>
+        <path d="M34 13H20a6 6 0 0 0 0 12h8a5 5 0 1 1 0 10H14" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round"/>
+        <circle cx="34" cy="13" r="4.5" fill="#40e2bc"/>
+      </svg>
+      <span class="brand-title">SmartRealm</span>
+      <span class="ver" id="ver">v0.6.0</span>
+    </div>
+    <div class="top-right">
+      <span class="status-pill" id="statusPill"><span class="dot"></span><span id="statusText">检测中</span></span>
+      <button class="icon-btn danger" title="退出 SmartRealm 探针" onclick="doAction('quit')">
+        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <section class="hero">
+    <div class="hero-row">
+      <div class="node-name" id="curNode">正在连接本地代理…</div>
+      <span class="delay-badge" id="curDelay">-- ms</span>
+    </div>
+    <div class="meta-row">
+      <span class="mode-chip" id="modeChip">自动择优</span>
+      <span class="ip-chip" id="exitIp" title="点击复制固定落地出口 IP" onclick="copyExitIP()">出口检测中…</span>
+    </div>
+    <div class="speed-bar">
+      <div class="speeds">
+        <span class="sp-up" id="upSpeed">↑ 0 B/s</span>
+        <span class="sp-dn" id="dnSpeed">↓ 0 B/s</span>
+      </div>
+      <svg class="spark" id="spark" viewBox="0 0 96 20" preserveAspectRatio="none">
+        <polyline id="sparkLine" fill="none" stroke="#10b981" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" points="0,18 96,18"/>
+      </svg>
+    </div>
+  </section>
+
+  <section class="actions">
+    <button class="act-btn" id="btnMeasure" onclick="doAction('measure')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+      <span>测当前线</span>
+    </button>
+    <button class="act-btn" id="btnAll" onclick="doAction('all')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>
+      <span>全量测速</span>
+    </button>
+    <button class="act-btn" id="btnAuto" onclick="doAction('auto')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4"/><path d="M12 18v4"/><path d="M4.93 4.93l2.83 2.83"/><path d="M16.24 16.24l2.83 2.83"/><path d="M2 12h4"/><path d="M18 12h4"/></svg>
+      <span>自动择优</span>
+    </button>
+    <button class="act-btn" onclick="doAction('open', {path: '/'})">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
+      <span>监控中心</span>
+    </button>
+  </section>
+
+  <section class="nodes-card">
+    <div class="nodes-head">
+      <div class="search-row">
+        <input class="search" id="searchInput" type="text" placeholder="搜索节点名称（点击即可秒切）…" oninput="renderNodes()" />
+        <span class="count-tag" id="nodeCount">0 节点</span>
+      </div>
+      <div class="providers" id="provBar"></div>
+    </div>
+    <div class="node-list" id="nodeList">
+      <div class="empty">正在读取本地节点列表…</div>
+    </div>
+  </section>
+
+  <footer class="footer">
+    <button class="nav-link" onclick="doAction('open', {path: '/subscription'})">订阅接入</button>
+    <button class="nav-link" onclick="doAction('open', {path: '/routing'})">路由策略</button>
+    <button class="nav-link" onclick="doAction('open', {path: '/mesh'})">异地组网</button>
+    <button class="nav-link" onclick="doAction('log')">运行日志</button>
+  </footer>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const token = new URLSearchParams(location.search).get('t') || '';
+let state = null;
+let selectedProv = '全部';
+let speedHistory = new Array(24).fill(0);
+let toastTimer = null;
+
+function showToast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 1800);
+}
+
+function fmtSpeed(bps) {
+  if (!bps || bps < 0) return '0 B/s';
+  if (bps < 1024) return bps + ' B/s';
+  if (bps < 1024 * 1024) return (bps / 1024).toFixed(1) + ' KB/s';
+  return (bps / 1024 / 1024).toFixed(2) + ' MB/s';
+}
+
+function delayClass(ms) {
+  if (!ms || ms <= 0) return '';
+  if (ms < 450) return 'good';
+  if (ms < 1100) return 'mid';
+  return 'bad';
+}
+
+function copyExitIP() {
+  const ip = state && state.exitIP;
+  if (!ip) return;
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(ip).then(() => showToast('已复制出口 IP: ' + ip));
+  } else {
+    showToast('当前出口: ' + ip);
+  }
+}
+
+async function doAction(action, extra) {
+  try {
+    const body = Object.assign({ action }, extra || {});
+    if (action === 'measure') showToast('正在探测当前线路…');
+    if (action === 'all') showToast('正在并发测速全部节点…');
+    if (action === 'auto') showToast('正在恢复自动择优…');
+    if (action === 'select') showToast('正在切换至 ' + (extra && extra.node || ''));
+    const res = await fetch('/api/action?t=' + encodeURIComponent(token), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    if (!res.ok) {
+      showToast('操作失败 (HTTP ' + res.status + ')');
+      return;
+    }
+    setTimeout(fetchState, 350);
+  } catch (e) {
+    showToast('连接本地探针失败');
+  }
+}
+
+function renderSpark() {
+  const max = Math.max(1024, ...speedHistory);
+  const pts = speedHistory.map((v, i) => {
+    const x = (i / (speedHistory.length - 1)) * 96;
+    const y = 18 - Math.min(1, v / max) * 15;
+    return x.toFixed(1) + ',' + y.toFixed(1);
+  }).join(' ');
+  document.getElementById('sparkLine').setAttribute('points', pts);
+}
+
+function renderProviders(routes) {
+  const counts = {};
+  for (const r of routes) {
+    const p = r.provider || '其他';
+    counts[p] = (counts[p] || 0) + 1;
+  }
+  const list = ['全部', ...Object.keys(counts).sort()];
+  if (!list.includes(selectedProv)) selectedProv = '全部';
+  const bar = document.getElementById('provBar');
+  bar.innerHTML = list.map(p => {
+    const n = p === '全部' ? routes.length : counts[p];
+    const cls = p === selectedProv ? 'prov-chip active' : 'prov-chip';
+    return `<button type="button" class="${cls}" onclick="setProv('${p.replace(/'/g, "\\'")}')">${p} ${n}</button>`;
+  }).join('');
+}
+
+function setProv(p) {
+  selectedProv = p;
+  renderNodes();
+  if (state) renderProviders(state.routes || []);
+}
+
+function renderNodes() {
+  const listEl = document.getElementById('nodeList');
+  if (!state || !state.online) {
+    listEl.innerHTML = '<div class="empty"><strong>等待 v2rayN / Mihomo 启动</strong><span>开启本地代理后将自动接入节点列表</span></div>';
+    document.getElementById('nodeCount').textContent = '待机';
+    return;
+  }
+  const q = (document.getElementById('searchInput').value || '').trim().toLowerCase();
+  const routes = (state.routes || []).filter(r => {
+    if (selectedProv !== '全部' && (r.provider || '其他') !== selectedProv) return false;
+    if (q && !r.name.toLowerCase().includes(q)) return false;
+    return true;
+  });
+  routes.sort((a, b) => {
+    if (a.active !== b.active) return a.active ? -1 : 1;
+    const da = a.delayMs > 0 ? a.delayMs : 999999;
+    const db = b.delayMs > 0 ? b.delayMs : 999999;
+    if (da !== db) return da - db;
+    return a.name.localeCompare(b.name);
+  });
+  document.getElementById('nodeCount').textContent = routes.length + ' 节点';
+  if (!routes.length) {
+    listEl.innerHTML = '<div class="empty">没有匹配的节点</div>';
+    return;
+  }
+  listEl.innerHTML = routes.map(r => {
+    const cls = r.active ? 'node-item active' : 'node-item';
+    const msText = r.delayMs > 0 ? (r.delayMs + ' ms') : '—';
+    const msCls = 'node-ms ' + delayClass(r.delayMs);
+    const safeName = r.name.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    return `<button type="button" class="${cls}" data-node="${safeName}" onclick="doAction('select', {node: this.dataset.node})">
+      <span class="node-left"><span class="node-dot"></span><span class="node-title" title="${safeName}">${safeName}</span></span>
+      <span class="${msCls}">${msText}</span>
+    </button>`;
+  }).join('');
+}
+
+function applyState(st) {
+  state = st;
+  document.getElementById('ver').textContent = 'v' + (st.version || '0.6.0');
+  const pill = document.getElementById('statusPill');
+  const stText = document.getElementById('statusText');
+  pill.classList.toggle('on', !!st.online);
+  stText.textContent = st.online ? '已连接' : '待机中';
+
+  document.getElementById('curNode').textContent = st.online ? (st.node || '已连接') : '等待 v2rayN / Mihomo 启动';
+  const dEl = document.getElementById('curDelay');
+  dEl.className = 'delay-badge ' + delayClass(st.delayMs);
+  dEl.textContent = st.online && st.delayMs > 0 ? (st.delayMs + ' ms') : '-- ms';
+
+  const modeEl = document.getElementById('modeChip');
+  if (!st.online) {
+    modeEl.className = 'mode-chip';
+    modeEl.textContent = '低功耗待机';
+  } else if (st.fixed) {
+    modeEl.className = 'mode-chip fixed';
+    modeEl.textContent = '手动锁定';
+  } else {
+    modeEl.className = 'mode-chip';
+    modeEl.textContent = '自动择优';
+  }
+
+  document.getElementById('exitIp').textContent = st.online ? (st.exitIP ? '出口 ' + st.exitIP : '检测出口…') : '未连接代理';
+  document.getElementById('upSpeed').textContent = '↑ ' + fmtSpeed(st.upSpeed);
+  document.getElementById('dnSpeed').textContent = '↓ ' + fmtSpeed(st.downSpeed);
+
+  speedHistory.push((st.upSpeed || 0) + (st.downSpeed || 0));
+  if (speedHistory.length > 24) speedHistory.shift();
+  renderSpark();
+
+  document.getElementById('btnMeasure').disabled = !st.online;
+  document.getElementById('btnAll').disabled = !st.online;
+  document.getElementById('btnAuto').disabled = !st.online;
+
+  renderProviders(st.routes || []);
+  renderNodes();
+}
+
+async function fetchState() {
+  try {
+    const res = await fetch('/api/state?t=' + encodeURIComponent(token));
+    if (res.ok) applyState(await res.json());
+  } catch (e) {}
+}
+
+fetchState();
+setInterval(fetchState, 1500);
+</script>
+</body>
+</html>

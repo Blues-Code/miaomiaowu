@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "0.5.1"
+	agentVersion           = "0.6.0"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -829,12 +829,21 @@ func pushStatus(ctx context.Context, cfg *AgentConfig, apiBase, jobID, action st
 	if trayDelay <= 0 {
 		trayDelay = delay
 	}
+	trayRoutes := make([]trayRouteItem, 0, len(st.routes))
+	for _, cn := range st.routes {
+		trayRoutes = append(trayRoutes, trayRouteItem{
+			Name:   cn,
+			Active: cn == st.nowClean,
+		})
+	}
 	updateTrayState(trayState{
 		Online:    true,
 		Node:      st.nowClean,
+		Fixed:     effectiveFixed,
 		DelayMs:   trayDelay,
 		ExitIP:    exitIP,
 		ServerURL: cfg.Server,
+		Routes:    trayRoutes,
 	})
 	if jobID != "" {
 		payload["id"] = jobID
@@ -858,6 +867,7 @@ func pushStatus(ctx context.Context, cfg *AgentConfig, apiBase, jobID, action st
 		}
 		wg.Wait()
 		payload["values"] = vals
+		updateTrayNodeDelays(vals)
 	}
 	_, code, err := cfg.signedPost(ctx, payload, 15*time.Second)
 	if err != nil {
@@ -1148,6 +1158,8 @@ func cmdRun(args []string) error {
 
 	var trayActionMu sync.RWMutex
 	var trayMeasureFn func()
+	var trayAllFn func()
+	var traySelectFn func(node string)
 	var trayAutoFn func()
 
 	runWithTray(ctx, stop, *headless, cfg.Server, trayCallbacks{
@@ -1157,6 +1169,22 @@ func cmdRun(args []string) error {
 			trayActionMu.RUnlock()
 			if fn != nil {
 				fn()
+			}
+		},
+		OnAll: func() {
+			trayActionMu.RLock()
+			fn := trayAllFn
+			trayActionMu.RUnlock()
+			if fn != nil {
+				fn()
+			}
+		},
+		OnSelect: func(node string) {
+			trayActionMu.RLock()
+			fn := traySelectFn
+			trayActionMu.RUnlock()
+			if fn != nil {
+				fn(node)
 			}
 		},
 		OnAuto: func() {
@@ -1308,6 +1336,32 @@ func cmdRun(args []string) error {
 				log.Printf("tray measure warning: %v", err)
 			}
 		}
+		trayAllFn = func() {
+			mu.Lock()
+			defer mu.Unlock()
+			if err := pushStatus(sessionCtx, cfg, apiBase, "", "all"); err != nil {
+				log.Printf("tray full speedtest warning: %v", err)
+			}
+		}
+		traySelectFn = func(node string) {
+			mu.Lock()
+			defer mu.Unlock()
+			st, err := readGroupState(sessionCtx, apiBase, cfg.ClashSecret, cfg.ProxyGroup)
+			if err != nil {
+				log.Printf("tray select read state failed: %v", err)
+				return
+			}
+			rawName := st.rawByClean[node]
+			if rawName == "" {
+				rawName = node
+			}
+			_, sc, err := clashRequest(sessionCtx, apiBase, cfg.ClashSecret, http.MethodPut, "/proxies/"+url.PathEscape(cfg.ProxyGroup), map[string]string{"name": rawName}, 5*time.Second)
+			if err != nil || sc < 200 || sc >= 300 {
+				log.Printf("tray select %q failed (HTTP %d): %v", node, sc, err)
+				return
+			}
+			_ = pushStatus(sessionCtx, cfg, apiBase, "", "select")
+		}
 		trayAutoFn = func() {
 			mu.Lock()
 			defer mu.Unlock()
@@ -1319,6 +1373,49 @@ func cmdRun(args []string) error {
 			_ = pushStatus(sessionCtx, cfg, apiBase, "", "auto")
 		}
 		trayActionMu.Unlock()
+
+		// 1b. Live traffic speed stream from local Mihomo (/traffic) for tray popover
+		sessionWG.Add(1)
+		go func() {
+			defer sessionWG.Done()
+			defer updateTraySpeed(0, 0)
+			client := &http.Client{}
+			for sessionCtx.Err() == nil {
+				req, err := http.NewRequestWithContext(sessionCtx, http.MethodGet, strings.TrimRight(apiBase, "/")+"/traffic", nil)
+				if err != nil {
+					return
+				}
+				if cfg.ClashSecret != "" {
+					req.Header.Set("Authorization", "Bearer "+cfg.ClashSecret)
+				}
+				resp, err := client.Do(req)
+				if err != nil {
+					select {
+					case <-sessionCtx.Done():
+						return
+					case <-time.After(3 * time.Second):
+						continue
+					}
+				}
+				dec := json.NewDecoder(resp.Body)
+				for sessionCtx.Err() == nil {
+					var pkt struct {
+						Up   int64 `json:"up"`
+						Down int64 `json:"down"`
+					}
+					if err := dec.Decode(&pkt); err != nil {
+						break
+					}
+					updateTraySpeed(pkt.Up, pkt.Down)
+				}
+				resp.Body.Close()
+				select {
+				case <-sessionCtx.Done():
+					return
+				case <-time.After(2 * time.Second):
+				}
+			}
+		}()
 
 		// 2. Control long-poll goroutine (only runs while v2rayN/Mihomo is active)
 		sessionWG.Add(1)
@@ -1465,6 +1562,8 @@ func cmdRun(args []string) error {
 		statusTicker.Stop()
 		trayActionMu.Lock()
 		trayMeasureFn = nil
+		trayAllFn = nil
+		traySelectFn = nil
 		trayAutoFn = nil
 		trayActionMu.Unlock()
 		cancelSession()

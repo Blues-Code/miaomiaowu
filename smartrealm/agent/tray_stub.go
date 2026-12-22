@@ -4,19 +4,37 @@ package main
 
 import "context"
 
+type trayRouteItem struct {
+	Name     string `json:"name"`
+	Provider string `json:"provider"`
+	DelayMs  int    `json:"delayMs"`
+	Active   bool   `json:"active"`
+}
+
 type trayState struct {
-	Online    bool
-	Node      string
-	DelayMs   int
-	ExitIP    string
-	ServerURL string
+	Online    bool            `json:"online"`
+	Version   string          `json:"version"`
+	Node      string          `json:"node"`
+	Fixed     string          `json:"fixed"`
+	DelayMs   int             `json:"delayMs"`
+	ExitIP    string          `json:"exitIP"`
+	ServerURL string          `json:"serverURL"`
+	UpSpeed   int64           `json:"upSpeed"`
+	DownSpeed int64           `json:"downSpeed"`
+	Routes    []trayRouteItem `json:"routes"`
 }
 
 type trayCallbacks struct {
 	OnMeasure func()
+	OnAll     func()
+	OnSelect  func(node string)
 	OnAuto    func()
 	OnQuit    func()
 }
+
+func updateTraySpeed(_, _ int64) {}
+
+func updateTrayNodeDelays(_ map[string]int) {}
 
 func updateTrayState(_ trayState) {}
 
