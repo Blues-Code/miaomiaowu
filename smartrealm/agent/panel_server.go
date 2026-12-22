@@ -158,7 +158,9 @@ func readLocalMeshState() trayMeshState {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, bin, "status", "--json").Output()
+	cmd := exec.CommandContext(ctx, bin, "status", "--json")
+	cmd.Env = append(os.Environ(), "TAILSCALE_BE_CLI=1")
+	out, err := cmd.Output()
 	if err != nil || len(out) == 0 {
 		res.State = "Stopped"
 		meshCacheMu.Lock()
