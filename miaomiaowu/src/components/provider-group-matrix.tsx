@@ -1215,13 +1215,13 @@ export function ProviderGroupMatrix({
                       }}
                     >
                       <SelectTrigger className="h-8 flex-1 min-w-0 text-xs bg-background/60">
-                        <SelectValue
-                          placeholder={
-                            curProviders.length > 0
+                        <span className="truncate font-medium">
+                          {matchedPreset
+                            ? matchedPreset.name
+                            : curProviders.length > 0
                               ? `自定义 (${curProviders.length}源)`
-                              : "套用分组…"
-                          }
-                        />
+                              : "套用分组…"}
+                        </span>
                       </SelectTrigger>
                       <SelectContent align="end">
                         {presetGroups.map((g) => (

@@ -216,7 +216,7 @@
 /* === Clean Hairline Member List (No Box-in-Box) === */
 .listHead {
   display: grid;
-  grid-template-columns: minmax(210px, 250px) minmax(0, 1fr) 188px;
+  grid-template-columns: minmax(210px, 245px) minmax(0, 1fr) 260px;
   align-items: center;
   gap: 16px;
   padding: 8px 20px;
@@ -233,7 +233,7 @@
 
 .memberRow {
   display: grid;
-  grid-template-columns: minmax(210px, 250px) minmax(0, 1fr) 188px;
+  grid-template-columns: minmax(210px, 245px) minmax(0, 1fr) 260px;
   align-items: center;
   gap: 16px;
   padding: 13px 20px;

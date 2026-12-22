@@ -4378,6 +4378,10 @@ func (r *TrafficRepository) UpdateExternalSubscription(ctx context.Context, sub 
 		updateInterval = 0
 	}
 
+	var prevName string
+	_ = r.db.QueryRowContext(ctx, `SELECT name FROM external_subscriptions WHERE id = ? AND username = ?`, sub.ID, username).Scan(&prevName)
+	prevName = strings.TrimSpace(prevName)
+
 	const stmt = `UPDATE external_subscriptions SET name = ?, name_prefix = ?, applied_name_prefix = ?, url = ?, user_agent = ?, node_count = ?, last_sync_at = ?, upload = ?, download = ?, total = ?, expire = ?, traffic_mode = ?, auto_update = ?, update_interval_minutes = ?, skip_cert_verify = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND username = ?`
 	result, err := r.db.ExecContext(ctx, stmt, name, sub.NamePrefix, sub.AppliedNamePrefix, url, userAgent, sub.NodeCount, sub.LastSyncAt, sub.Upload, sub.Download, sub.Total, sub.Expire, trafficMode, autoUpdate, updateInterval, skipCertVerify, sub.ID, username)
 	if err != nil {
@@ -4393,7 +4397,141 @@ func (r *TrafficRepository) UpdateExternalSubscription(ctx context.Context, sub 
 		return ErrExternalSubscriptionNotFound
 	}
 
+	if prevName != "" && prevName != name {
+		r.cascadeExternalSubRename(ctx, username, prevName, name)
+	}
+
 	return nil
+}
+
+func (r *TrafficRepository) cascadeExternalSubRename(ctx context.Context, username, oldName, newName string) {
+	// 1. Update nodes.tag & nodes.tags
+	if nr, err := r.db.QueryContext(ctx, `SELECT id, tag, tags FROM nodes WHERE username = ?`, username); err == nil {
+		type upd struct {
+			id   int64
+			tag  string
+			tags string
+		}
+		var todo []upd
+		for nr.Next() {
+			var id int64
+			var tag, tagsRaw string
+			if err := nr.Scan(&id, &tag, &tagsRaw); err != nil {
+				continue
+			}
+			changed := false
+			newTag := tag
+			if tag == oldName {
+				newTag = newName
+				changed = true
+			}
+			newTagsRaw := tagsRaw
+			if tagsRaw != "" {
+				var arr []string
+				if json.Unmarshal([]byte(tagsRaw), &arr) == nil {
+					for i, t := range arr {
+						if t == oldName {
+							arr[i] = newName
+							changed = true
+						}
+					}
+					if changed {
+						if b, err := json.Marshal(arr); err == nil {
+							newTagsRaw = string(b)
+						}
+					}
+				}
+			}
+			if changed {
+				todo = append(todo, upd{id: id, tag: newTag, tags: newTagsRaw})
+			}
+		}
+		_ = nr.Close()
+		for _, u := range todo {
+			_, _ = r.db.ExecContext(ctx, `UPDATE nodes SET tag = ?, tags = ? WHERE id = ?`, u.tag, u.tags, u.id)
+		}
+	}
+
+	// 2. Update subscribe_files.selected_tags
+	if sr, err := r.db.QueryContext(ctx, `SELECT id, selected_tags FROM subscribe_files`); err == nil {
+		type upd struct {
+			id   int64
+			tags string
+		}
+		var todo []upd
+		for sr.Next() {
+			var id int64
+			var raw string
+			if err := sr.Scan(&id, &raw); err != nil || raw == "" {
+				continue
+			}
+			var arr []string
+			if json.Unmarshal([]byte(raw), &arr) == nil {
+				changed := false
+				seen := map[string]bool{}
+				out := make([]string, 0, len(arr))
+				for _, t := range arr {
+					if t == oldName {
+						t = newName
+						changed = true
+					}
+					if !seen[t] {
+						seen[t] = true
+						out = append(out, t)
+					}
+				}
+				if changed {
+					if b, err := json.Marshal(out); err == nil {
+						todo = append(todo, upd{id: id, tags: string(b)})
+					}
+				}
+			}
+		}
+		_ = sr.Close()
+		for _, u := range todo {
+			_, _ = r.db.ExecContext(ctx, `UPDATE subscribe_files SET selected_tags = ? WHERE id = ?`, u.tags, u.id)
+		}
+	}
+
+	// 3. Update provider_preset_groups.providers_json
+	if gr, err := r.db.QueryContext(ctx, `SELECT id, providers_json FROM provider_preset_groups`); err == nil {
+		type upd struct {
+			id   string
+			json string
+		}
+		var todo []upd
+		for gr.Next() {
+			var id, raw string
+			if err := gr.Scan(&id, &raw); err != nil || raw == "" {
+				continue
+			}
+			var arr []string
+			if json.Unmarshal([]byte(raw), &arr) == nil {
+				changed := false
+				seen := map[string]bool{}
+				out := make([]string, 0, len(arr))
+				for _, t := range arr {
+					if t == oldName {
+						t = newName
+						changed = true
+					}
+					if !seen[t] {
+						seen[t] = true
+						out = append(out, t)
+					}
+				}
+				if changed {
+					if b, err := json.Marshal(out); err == nil {
+						todo = append(todo, upd{id: id, json: string(b)})
+					}
+				}
+			}
+		}
+		_ = gr.Close()
+		for _, u := range todo {
+			_, _ = r.db.ExecContext(ctx, `UPDATE provider_preset_groups SET providers_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, u.json, u.id)
+		}
+	}
 }
 
 // DeleteExternalSubscription deletes an external subscription.
