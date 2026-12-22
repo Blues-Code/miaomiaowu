@@ -266,8 +266,17 @@ export function ProviderGroupMatrix() {
   );
 
   const presetGroups = useMemo<ProviderPresetGroup[]>(() => {
+    const validCustom = customGroups
+      .map((g) => ({
+        ...g,
+        providers: g.providers.filter((p) => allProviderNames.includes(p)),
+      }))
+      .filter((g) => g.providers.length > 0);
     const builtins: ProviderPresetGroup[] = [];
-    if (readyProviderNames.length > 0) {
+    if (
+      readyProviderNames.length > 0 &&
+      !validCustom.some((g) => sameTagSet(g.providers, readyProviderNames))
+    ) {
       builtins.push({
         id: "builtin-ready",
         name: emptyProvidersCount > 0 ? "全量可用池" : "全量池",
@@ -277,7 +286,8 @@ export function ProviderGroupMatrix() {
     }
     if (
       emptyProvidersCount > 0 &&
-      allProviderNames.length > readyProviderNames.length
+      allProviderNames.length > readyProviderNames.length &&
+      !validCustom.some((g) => sameTagSet(g.providers, allProviderNames))
     ) {
       builtins.push({
         id: "builtin-all",
@@ -286,12 +296,6 @@ export function ProviderGroupMatrix() {
         builtin: true,
       });
     }
-    const validCustom = customGroups
-      .map((g) => ({
-        ...g,
-        providers: g.providers.filter((p) => allProviderNames.includes(p)),
-      }))
-      .filter((g) => g.providers.length > 0);
     return [...builtins, ...validCustom];
   }, [
     readyProviderNames,
@@ -456,9 +460,17 @@ export function ProviderGroupMatrix() {
   }
 
   function startEditGroup(g: ProviderPresetGroup) {
-    setEditingGroupId(g.id);
+    // 内置分组点击编辑时，转为自定义命名分组（同机场集合自动替换内置名称）
+    setEditingGroupId(g.builtin ? null : g.id);
     setDraftName(g.name);
     setDraftProviders([...g.providers]);
+    setCreating(true);
+  }
+
+  function startNameCustomCombo(providers: string[]) {
+    setEditingGroupId(null);
+    setDraftName("");
+    setDraftProviders([...providers]);
     setCreating(true);
   }
 
@@ -586,25 +598,23 @@ export function ProviderGroupMatrix() {
                   <span className={s.presetMeta}>
                     {g.providers.length}源/{countGroupNodes(g.providers)}节点
                   </span>
+                  <button
+                    type="button"
+                    className={s.presetDel}
+                    title={g.builtin ? "重命名或调整该分组" : "编辑分组模板"}
+                    onClick={() => startEditGroup(g)}
+                  >
+                    <Pencil className="h-3 w-3" />
+                  </button>
                   {!g.builtin && (
-                    <>
-                      <button
-                        type="button"
-                        className={s.presetDel}
-                        title="编辑分组模板"
-                        onClick={() => startEditGroup(g)}
-                      >
-                        <Pencil className="h-3 w-3" />
-                      </button>
-                      <button
-                        type="button"
-                        className={s.presetDel}
-                        title="删除分组模板"
-                        onClick={() => handleDeleteGroup(g.id)}
-                      >
-                        <X className="h-3 w-3" />
-                      </button>
-                    </>
+                    <button
+                      type="button"
+                      className={s.presetDel}
+                      title="删除分组模板"
+                      onClick={() => handleDeleteGroup(g.id)}
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
                   )}
                 </span>
               ))}
@@ -821,12 +831,16 @@ export function ProviderGroupMatrix() {
                     </button>
                   </div>
 
-                  {/* 第 3 列：Radix UI 精致 Select（告别原生 select） */}
-                  <div>
+                  {/* 第 3 列：Radix UI 精致 Select（支持一键命名自定义组合） */}
+                  <div className="flex items-center gap-1.5">
                     <Select
                       disabled={isSaving}
                       value={matchedPreset ? matchedPreset.id : undefined}
                       onValueChange={(val) => {
+                        if (val === "__save_custom__") {
+                          startNameCustomCombo(curProviders);
+                          return;
+                        }
                         if (val === "__clear__") {
                           void updateFileProviders(file, []);
                           return;
@@ -837,7 +851,7 @@ export function ProviderGroupMatrix() {
                         }
                       }}
                     >
-                      <SelectTrigger className="h-8 w-full text-xs bg-background/60">
+                      <SelectTrigger className="h-8 flex-1 min-w-0 text-xs bg-background/60">
                         <SelectValue
                           placeholder={
                             curProviders.length > 0
@@ -859,6 +873,17 @@ export function ProviderGroupMatrix() {
                             </span>
                           </SelectItem>
                         ))}
+                        {curProviders.length > 0 && !matchedPreset && (
+                          <>
+                            <SelectSeparator />
+                            <SelectItem
+                              value="__save_custom__"
+                              className="text-xs text-primary font-medium"
+                            >
+                              + 将当前 {curProviders.length} 源存为命名分组…
+                            </SelectItem>
+                          </>
+                        )}
                         {curProviders.length > 0 && (
                           <>
                             <SelectSeparator />
