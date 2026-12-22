@@ -2,12 +2,16 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Check,
+  Copy,
+  Edit,
   FolderKanban,
   Loader2,
+  MoreHorizontal,
   Pencil,
   Plus,
   RefreshCw,
   Search,
+  Settings,
   ShieldCheck,
   Trash2,
   Users,
@@ -17,6 +21,13 @@ import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import {
   Select,
   SelectContent,
@@ -66,12 +77,66 @@ export interface ProviderPresetGroup {
 const STORAGE_KEY = "sr_provider_preset_groups_v1";
 
 const AVATAR_TONES = [
-  { bg: "rgba(59,130,246,0.14)", border: "rgba(59,130,246,0.28)", fg: "#60a5fa" },
-  { bg: "rgba(16,185,129,0.14)", border: "rgba(16,185,129,0.28)", fg: "#34d399" },
-  { bg: "rgba(245,158,11,0.14)", border: "rgba(245,158,11,0.28)", fg: "#fbbf24" },
-  { bg: "rgba(168,85,247,0.14)", border: "rgba(168,85,247,0.28)", fg: "#c084fc" },
-  { bg: "rgba(236,72,153,0.14)", border: "rgba(236,72,153,0.28)", fg: "#f472b6" },
+  { bg: "rgba(59,130,246,0.14)", border: "rgba(59,130,246,0.28)", fg: "#3b82f6" },
+  { bg: "rgba(16,185,129,0.14)", border: "rgba(16,185,129,0.28)", fg: "#10b981" },
+  { bg: "rgba(245,158,11,0.14)", border: "rgba(245,158,11,0.28)", fg: "#f59e0b" },
+  { bg: "rgba(168,85,247,0.14)", border: "rgba(168,85,247,0.28)", fg: "#a855f7" },
+  { bg: "rgba(236,72,153,0.14)", border: "rgba(236,72,153,0.28)", fg: "#ec4899" },
 ];
+
+const AIRPORT_PALETTE = [
+  {
+    bg: "color-mix(in srgb, #2563eb 11%, var(--card))",
+    border: "color-mix(in srgb, #2563eb 32%, var(--border))",
+    fg: "#2563eb",
+    dot: "#3b82f6",
+    badgeBg: "color-mix(in srgb, #2563eb 16%, transparent)",
+  },
+  {
+    bg: "color-mix(in srgb, #0d9488 11%, var(--card))",
+    border: "color-mix(in srgb, #0d9488 32%, var(--border))",
+    fg: "#0f766e",
+    dot: "#14b8a6",
+    badgeBg: "color-mix(in srgb, #0d9488 16%, transparent)",
+  },
+  {
+    bg: "color-mix(in srgb, #7c3aed 11%, var(--card))",
+    border: "color-mix(in srgb, #7c3aed 32%, var(--border))",
+    fg: "#7c3aed",
+    dot: "#8b5cf6",
+    badgeBg: "color-mix(in srgb, #7c3aed 16%, transparent)",
+  },
+  {
+    bg: "color-mix(in srgb, #d97706 11%, var(--card))",
+    border: "color-mix(in srgb, #d97706 32%, var(--border))",
+    fg: "#b45309",
+    dot: "#f59e0b",
+    badgeBg: "color-mix(in srgb, #d97706 16%, transparent)",
+  },
+  {
+    bg: "color-mix(in srgb, #e11d48 11%, var(--card))",
+    border: "color-mix(in srgb, #e11d48 32%, var(--border))",
+    fg: "#be123c",
+    dot: "#f43f5e",
+    badgeBg: "color-mix(in srgb, #e11d48 16%, transparent)",
+  },
+  {
+    bg: "color-mix(in srgb, #0284c7 11%, var(--card))",
+    border: "color-mix(in srgb, #0284c7 32%, var(--border))",
+    fg: "#0369a1",
+    dot: "#0ea5e9",
+    badgeBg: "color-mix(in srgb, #0284c7 16%, transparent)",
+  },
+];
+
+function airportToneFor(name: string) {
+  const low = name.trim().toLowerCase();
+  if (low === "wgetcloud") return AIRPORT_PALETTE[0];
+  if (low === "jms") return AIRPORT_PALETTE[1];
+  let h = 0;
+  for (let i = 0; i < low.length; i++) h = (h * 31 + low.charCodeAt(i)) >>> 0;
+  return AIRPORT_PALETTE[2 + (h % (AIRPORT_PALETTE.length - 2))];
+}
 
 function avatarToneFor(name: string) {
   let h = 0;
@@ -119,7 +184,24 @@ function sameTagSet(a: string[], b: string[]): boolean {
   return b.every((x) => setA.has(x));
 }
 
-export function ProviderGroupMatrix() {
+export interface ProviderGroupMatrixProps {
+  mode?: "all" | "members" | "groups";
+  onCopyLink?: (file: AdminSubscribeFile) => void;
+  onEditInfo?: (file: AdminSubscribeFile) => void;
+  onEditYaml?: (file: AdminSubscribeFile) => void;
+  onDeleteMember?: (file: AdminSubscribeFile) => void;
+}
+
+export function ProviderGroupMatrix({
+  mode = "all",
+  onCopyLink,
+  onEditInfo,
+  onEditYaml,
+  onDeleteMember,
+}: ProviderGroupMatrixProps = {}) {
+  const showGroupsSection = mode === "all" || mode === "groups";
+  const showMembersSection = mode === "all" || mode === "members";
+  const hasRowActions = Boolean(onCopyLink || onEditInfo || onEditYaml || onDeleteMember);
   const qc = useQueryClient();
   const [savingId, setSavingId] = useState<number | null>(null);
   const [syncingAll, setSyncingAll] = useState(false);
@@ -592,10 +674,20 @@ export function ProviderGroupMatrix() {
         <div className={s.titleGroup}>
           <div className={s.titleRow}>
             <FolderKanban className="h-4 w-4" />
-            <span>外部订阅分组授权</span>
+            <span>
+              {mode === "members"
+                ? "成员订阅与授权"
+                : mode === "groups"
+                  ? "分组模板管理"
+                  : "外部订阅分组授权"}
+            </span>
           </div>
           <p className={s.sub}>
-            独立控制每个成员订阅可用的外部机场池，切换时自动保留各自的固定出口落地节点。
+            {mode === "members"
+              ? "在同一行统一管理成员的固定出口、授权外部机场与分组套用，底层 YAML 自动托管。"
+              : mode === "groups"
+                ? "服务端持久化的外部机场组合模板，支持新建、编辑、删除与一键批量套用给成员。"
+                : "独立控制每个成员订阅可用的外部机场池，切换时自动保留各自的固定出口落地节点。"}
           </p>
         </div>
 
@@ -624,6 +716,7 @@ export function ProviderGroupMatrix() {
               void extQuery.refetch();
               void filesQuery.refetch();
               void nodesQuery.refetch();
+              void groupsQuery.refetch();
             }}
           >
             <RefreshCw className="h-3.5 w-3.5" />
@@ -650,137 +743,195 @@ export function ProviderGroupMatrix() {
         </div>
       </div>
 
-      {/* 单层极简元信息条（机场池 + 分组模板，无套娃边框） */}
-      {(externalProviders.length > 0 || presetGroups.length > 0) && (
+      {/* 彩色机场池总览条（按机场自动配色，告别白花花一片） */}
+      {externalProviders.length > 0 && (
         <div className={s.metaStrip}>
-          {externalProviders.length > 0 && (
-            <div className={s.metaCluster}>
-              <span className={s.metaLabel}>机场池</span>
-              {externalProviders.map((p) => (
+          <div className={s.metaCluster}>
+            <span className={s.metaLabel}>机场池</span>
+            {externalProviders.map((p) => {
+              const tone = airportToneFor(p.name);
+              const isEmpty = p.realNodeCount === 0;
+              return (
                 <span
                   key={p.name}
                   className={s.sourcePill}
-                  data-empty={p.realNodeCount === 0}
+                  data-empty={isEmpty}
+                  style={
+                    isEmpty
+                      ? undefined
+                      : {
+                          background: tone.bg,
+                          borderColor: tone.border,
+                        }
+                  }
                   title={
-                    p.realNodeCount === 0
+                    isEmpty
                       ? `${p.name}：0 节点（待同步）`
                       : `${p.name}：${p.realNodeCount} 个节点`
                   }
                 >
-                  <span className={s.dot} data-empty={p.realNodeCount === 0} />
-                  <span className={s.sourceName}>{p.name}</span>
-                  <span className={s.sourceCount}>
+                  <span
+                    className={s.dot}
+                    data-empty={isEmpty}
+                    style={isEmpty ? undefined : { background: tone.dot }}
+                  />
+                  <span
+                    className={s.sourceName}
+                    style={isEmpty ? undefined : { color: tone.fg, fontWeight: 600 }}
+                  >
+                    {p.name}
+                  </span>
+                  <span
+                    className={s.sourceCount}
+                    style={
+                      isEmpty
+                        ? undefined
+                        : {
+                            background: tone.badgeBg,
+                            color: tone.fg,
+                            padding: "0 5px",
+                            borderRadius: 4,
+                            fontWeight: 650,
+                          }
+                    }
+                  >
                     {p.realNodeCount > 0 ? p.realNodeCount : "待同步"}
                   </span>
                 </span>
-              ))}
-            </div>
-          )}
+              );
+            })}
+          </div>
+        </div>
+      )}
 
-          {/* 独立分组模板管理区（服务端持久化，支持编辑 / 批量套用 / 删除） */}
-          {presetGroups.length > 0 && (
-            <div className="space-y-2 pt-1">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-foreground">
-                  分组模板管理（{presetGroups.length} 个 · 服务端同步）
-                </span>
-                <span className="text-[11px] text-muted-foreground">
-                  按分组统一维护机场池，支持一键批量套用给多位成员
-                </span>
-              </div>
-              <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 xl:grid-cols-3">
-                {presetGroups.map((g) => {
-                  const boundMembers = files.filter((f) => {
-                    const cur = (f.selected_tags ?? []).filter(
-                      (t) => !isInternalExitTag(t),
-                    );
-                    return sameTagSet(cur, g.providers);
-                  });
-                  return (
-                    <div
-                      key={g.id}
-                      className="flex flex-col justify-between gap-2.5 rounded-xl border border-border bg-card/70 p-3 transition-colors hover:border-primary/35"
-                    >
-                      <div className="space-y-2">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <strong className="truncate text-[13.5px] font-semibold text-foreground">
-                              {g.name}
-                            </strong>
-                            {g.builtin && (
-                              <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                                默认
-                              </span>
-                            )}
-                          </div>
-                          <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
-                            {g.providers.length} 源 · {countGroupNodes(g.providers)} 节点
+      {/* 独立分组模板管理区（彩色顶边 + 彩色机场标签，服务端持久化） */}
+      {showGroupsSection && presetGroups.length > 0 && (
+        <div className="space-y-2.5 pt-1">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-foreground">
+              分组模板管理（{presetGroups.length} 个 · 服务端同步）
+            </span>
+            <span className="text-[11px] text-muted-foreground">
+              按分组统一维护机场池，支持一键批量套用给多位成员
+            </span>
+          </div>
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+            {presetGroups.map((g) => {
+              const gTone = avatarToneFor(g.name);
+              const boundMembers = files.filter((f) => {
+                const cur = (f.selected_tags ?? []).filter(
+                  (t) => !isInternalExitTag(t),
+                );
+                return sameTagSet(cur, g.providers);
+              });
+              return (
+                <div
+                  key={g.id}
+                  className="relative flex flex-col justify-between gap-3 overflow-hidden rounded-xl border border-border bg-card p-3.5 shadow-2xs transition-all hover:shadow-sm"
+                  style={{
+                    borderTopWidth: 3,
+                    borderTopColor: gTone.fg,
+                  }}
+                >
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <strong className="truncate text-[14px] font-semibold text-foreground">
+                          {g.name}
+                        </strong>
+                        {g.builtin && (
+                          <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                            默认
                           </span>
-                        </div>
-                        <div className="flex flex-wrap gap-1">
-                          {g.providers.map((prov) => (
-                            <span
-                              key={prov}
-                              className="inline-flex items-center gap-1 rounded-md border border-border/80 bg-muted/40 px-1.5 py-0.5 text-[11px] text-foreground/90"
-                            >
-                              <span className="truncate max-w-[140px]">{prov}</span>
-                              <span className="font-mono text-[10px] text-muted-foreground">
-                                {providerMap.get(prov)?.realNodeCount ?? 0}
-                              </span>
-                            </span>
-                          ))}
-                        </div>
+                        )}
                       </div>
-
-                      <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-2">
-                        <div className="flex items-center gap-1 min-w-0 text-[11px] text-muted-foreground">
-                          <Users className="h-3 w-3 shrink-0" />
-                          <span className="truncate">
-                            {boundMembers.length > 0
-                              ? boundMembers.map((m) => cleanSubName(m.name)).join("、")
-                              : "暂无成员使用"}
-                          </span>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-1">
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            className="h-6.5 px-2 text-[11px]"
-                            onClick={() => openBatchApply(g)}
-                          >
-                            批量套用
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon"
-                            className="h-6.5 w-6.5"
-                            title={g.builtin ? "重命名或调整该分组" : "编辑分组模板"}
-                            onClick={() => startEditGroup(g)}
-                          >
-                            <Pencil className="h-3 w-3" />
-                          </Button>
-                          {!g.builtin && (
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon"
-                              className="h-6.5 w-6.5 text-muted-foreground hover:text-destructive"
-                              title="删除分组模板"
-                              onClick={() => void handleDeleteGroup(g)}
-                            >
-                              <Trash2 className="h-3 w-3" />
-                            </Button>
-                          )}
-                        </div>
-                      </div>
+                      <span
+                        className="shrink-0 rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold"
+                        style={{
+                          background: gTone.bg,
+                          color: gTone.fg,
+                        }}
+                      >
+                        {g.providers.length} 源 · {countGroupNodes(g.providers)} 节点
+                      </span>
                     </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
+                    <div className="flex flex-wrap gap-1.5">
+                      {g.providers.map((prov) => {
+                        const pTone = airportToneFor(prov);
+                        return (
+                          <span
+                            key={prov}
+                            className="inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11.5px] font-medium"
+                            style={{
+                              background: pTone.bg,
+                              borderColor: pTone.border,
+                              color: pTone.fg,
+                            }}
+                          >
+                            <span
+                              className="h-1.5 w-1.5 shrink-0 rounded-full"
+                              style={{ background: pTone.dot }}
+                            />
+                            <span className="truncate max-w-[140px]">{prov}</span>
+                            <span
+                              className="rounded px-1 font-mono text-[10px] font-semibold"
+                              style={{ background: pTone.badgeBg }}
+                            >
+                              {providerMap.get(prov)?.realNodeCount ?? 0}
+                            </span>
+                          </span>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-2.5">
+                    <div className="flex items-center gap-1.5 min-w-0 text-[11.5px] text-muted-foreground">
+                      <Users className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                      <span className="truncate">
+                        {boundMembers.length > 0
+                          ? boundMembers.map((m) => cleanSubName(m.name)).join("、")
+                          : "暂无成员使用"}
+                      </span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-7 px-2.5 text-[11px]"
+                        onClick={() => openBatchApply(g)}
+                      >
+                        批量套用
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="h-7 w-7"
+                        title={g.builtin ? "重命名或调整该分组" : "编辑分组模板"}
+                        onClick={() => startEditGroup(g)}
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </Button>
+                      {!g.builtin && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                          title="删除分组模板"
+                          onClick={() => void handleDeleteGroup(g)}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 
@@ -852,20 +1003,20 @@ export function ProviderGroupMatrix() {
         </div>
       )}
 
-      {/* 极简分割线列表（无套娃卡片框，Radix Select 下拉） */}
-      {loading ? (
+      {/* 成员授权与一体化管理列表（告别 .yaml 割裂感） */}
+      {showMembersSection && (loading ? (
         <div className={s.emptyState}>
           <Loader2 className="inline h-4 w-4 animate-spin mr-1.5" />
           正在加载订阅与实时节点统计…
         </div>
       ) : files.length === 0 ? (
-        <div className={s.emptyState}>暂无可分配的成员订阅文件</div>
+        <div className={s.emptyState}>暂无可分配的成员订阅</div>
       ) : (
         <>
           <div className={s.listHead}>
             <span>成员与固定出口</span>
             <span>已授权外部机场</span>
-            <span>快速套用分组</span>
+            <span>{hasRowActions ? "分组与快捷操作" : "快速套用分组"}</span>
           </div>
           <div className={s.memberList}>
             {files.map((file) => {
@@ -946,25 +1097,57 @@ export function ProviderGroupMatrix() {
                     </div>
                   </div>
 
-                  {/* 第 2 列：已授权机场胶囊流 + 分配按钮 */}
+                  {/* 第 2 列：彩色外部机场胶囊流 + 分配按钮 */}
                   <div className={s.chipsFlow}>
                     {curProviders.map((provName) => {
                       const cnt = providerMap.get(provName)?.realNodeCount ?? 0;
                       const isEmpty = cnt === 0;
+                      const pTone = airportToneFor(provName);
                       return (
                         <span
                           key={provName}
                           className={s.assignedChip}
                           data-empty={isEmpty}
+                          style={
+                            isEmpty
+                              ? undefined
+                              : {
+                                  background: pTone.bg,
+                                  borderColor: pTone.border,
+                                  color: pTone.fg,
+                                }
+                          }
                           title={
                             isEmpty
                               ? `${provName}（0 节点，请先同步外部订阅）`
                               : `${provName}（${cnt} 节点）`
                           }
                         >
-                          <span className={s.dot} data-empty={isEmpty} />
-                          <span className={s.assignedName}>{provName}</span>
-                          <span className={s.assignedCnt}>
+                          <span
+                            className={s.dot}
+                            data-empty={isEmpty}
+                            style={isEmpty ? undefined : { background: pTone.dot }}
+                          />
+                          <span
+                            className={s.assignedName}
+                            style={isEmpty ? undefined : { color: pTone.fg, fontWeight: 600 }}
+                          >
+                            {provName}
+                          </span>
+                          <span
+                            className={s.assignedCnt}
+                            style={
+                              isEmpty
+                                ? undefined
+                                : {
+                                    background: pTone.badgeBg,
+                                    color: pTone.fg,
+                                    padding: "0 5px",
+                                    borderRadius: 4,
+                                    fontWeight: 650,
+                                  }
+                            }
+                          >
                             {isEmpty ? "待同步" : cnt}
                           </span>
                           <button
@@ -1063,13 +1246,77 @@ export function ProviderGroupMatrix() {
                         )}
                       </SelectContent>
                     </Select>
+
+                    {hasRowActions && (
+                      <div className="flex shrink-0 items-center gap-1">
+                        {onCopyLink && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="icon"
+                            className="h-8 w-8"
+                            title="复制成员通用订阅链接"
+                            onClick={() => onCopyLink(file)}
+                          >
+                            <Copy className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
+                        {(onEditInfo || onEditYaml || onDeleteMember) && (
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                className="h-8 w-8"
+                                title="成员高级操作"
+                              >
+                                <MoreHorizontal className="h-4 w-4" />
+                              </Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end" className="w-40">
+                              {onEditInfo && (
+                                <DropdownMenuItem
+                                  onClick={() => onEditInfo(file)}
+                                  className="text-xs cursor-pointer"
+                                >
+                                  <Settings className="mr-2 h-3.5 w-3.5" />
+                                  改名与设置
+                                </DropdownMenuItem>
+                              )}
+                              {onEditYaml && (
+                                <DropdownMenuItem
+                                  onClick={() => onEditYaml(file)}
+                                  className="text-xs cursor-pointer"
+                                >
+                                  <Edit className="mr-2 h-3.5 w-3.5" />
+                                  底层 YAML（高级）
+                                </DropdownMenuItem>
+                              )}
+                              {onDeleteMember && (
+                                <>
+                                  <DropdownMenuSeparator />
+                                  <DropdownMenuItem
+                                    onClick={() => onDeleteMember(file)}
+                                    className="text-xs text-destructive focus:text-destructive cursor-pointer"
+                                  >
+                                    <Trash2 className="mr-2 h-3.5 w-3.5" />
+                                    删除成员
+                                  </DropdownMenuItem>
+                                </>
+                              )}
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
               );
             })}
           </div>
         </>
-      )}
+      ))}
 
       {/* 可搜索的多机场分配弹窗 */}
       <Dialog

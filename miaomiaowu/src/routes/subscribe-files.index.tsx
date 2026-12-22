@@ -2942,7 +2942,7 @@ const handleUpload = () => {
             onClick={() => setStudioTab('members')}
           >
             <Layers className='h-3.5 w-3.5' />
-            <span>成员订阅</span>
+            <span>成员管理</span>
             <span className={s.tabBadge}>{files.length}</span>
           </button>
           <button
@@ -2952,7 +2952,7 @@ const handleUpload = () => {
             onClick={() => setStudioTab('groups')}
           >
             <FolderKanban className='h-3.5 w-3.5' />
-            <span>分组授权矩阵</span>
+            <span>分组模板</span>
             <span className={s.tabBadge}>{realAirports.length}</span>
           </button>
           <button
@@ -3361,32 +3361,25 @@ const handleUpload = () => {
                   </DialogContent>
       </Dialog>
 
-      {/* Tab 2: 分组授权矩阵 */}
+      {/* Tab 2: 独立分组模板管理 */}
       {studioTab === 'groups' && (
         <section className={s.studioPanel}>
-          <ProviderGroupMatrix />
+          <ProviderGroupMatrix mode='groups' />
         </section>
       )}
 
-      {/* Tab 1: 成员订阅 */}
+      {/* Tab 1: 统一成员管理（告别 .yaml 割裂感：同行完成出口 + 机场 + 分组 + 链接 + 高级操作） */}
       {studioTab === 'members' && (
         <section className={s.studioPanel}>
-          <div className={s.panelHead}>
-            <div className={s.panelHeadTitle}>
-              <Layers className='h-4 w-4' />
-              <span>成员订阅</span>
-              <span className={s.panelHeadSub}>
-                每个成员订阅的已授权机场源与固定出口一目了然
-              </span>
-            </div>
-            <div className={s.viewSwitch} role='group' aria-label='成员订阅视图'>
+          <div className='mb-3 flex items-center justify-end'>
+            <div className={s.viewSwitch} role='group' aria-label='成员管理视图'>
               <button
                 type='button'
                 aria-pressed={memberViewMode === 'cards'}
                 onClick={() => setMemberViewMode('cards')}
               >
                 <LayoutGrid className='h-3.5 w-3.5' />
-                <span>卡片视图</span>
+                <span>一体化成员视图</span>
               </button>
               <button
                 type='button'
@@ -3394,12 +3387,37 @@ const handleUpload = () => {
                 onClick={() => setMemberViewMode('classic')}
               >
                 <List className='h-3.5 w-3.5' />
-                <span>经典表格</span>
+                <span>高级文件表格</span>
               </button>
             </div>
           </div>
 
-          {isLoading ? (
+          {memberViewMode === 'cards' ? (
+            <ProviderGroupMatrix
+              mode='members'
+              onCopyLink={(f) => {
+                const origin = typeof window !== 'undefined' ? window.location.origin : ''
+                const url = `${origin}/api/clash/subscribe?filename=${encodeURIComponent(f.filename)}&token=${encodeURIComponent(userToken)}`
+                void navigator.clipboard
+                  .writeText(url)
+                  .then(() => toast.success(`已复制「${f.name}」订阅链接`))
+                  .catch(() => toast.error('复制失败，请前往「订阅与接入」复制'))
+              }}
+              onEditInfo={(f) => {
+                const full = files.find((x) => x.id === f.id)
+                if (full) handleEditMetadata(full)
+              }}
+              onEditYaml={(f) => {
+                const full = files.find((x) => x.id === f.id)
+                if (full) handleEditConfig(full)
+              }}
+              onDeleteMember={(f) => {
+                if (window.confirm(`确定要删除成员订阅「${f.name}」吗？此操作无法撤销。`)) {
+                  handleDelete(f.id)
+                }
+              }}
+            />
+          ) : isLoading ? (
             <div className='text-center py-12 text-muted-foreground'>加载中...</div>
           ) : files.length === 0 ? (
             <div className='text-center py-12 text-muted-foreground'>
