@@ -3561,6 +3561,11 @@ function DeviceFleetBar({
               const offline = !p.received || live.time - p.received > 130;
               const meta = enrolled.find((e) => e.device === p.device);
               const name = humanDeviceName(p, meta);
+              const ownerLabel = meta?.fid ? subName(meta.fid) : "";
+              const osShort = humanOsTag(
+                p.os || p.access?.os || meta?.os,
+                p.arch || p.access?.arch || meta?.arch,
+              ).split(" · ")[0];
               const modeShort = offline
                 ? "离线"
                 : p.strategy === "scored"
@@ -3579,8 +3584,8 @@ function DeviceFleetBar({
                   data-stale={offline ? "true" : "false"}
                   title={
                     offline
-                      ? `${name} 当前已休眠或离线（点击可回看历史，右侧图标可删除）`
-                      : `${name} 在线 · ${cleanNodeName(p.node)}`
+                      ? `${name}${ownerLabel ? `（订阅：${ownerLabel}）` : ""} 当前已休眠或离线（点击可回看历史，右侧图标可删除）`
+                      : `${name}${ownerLabel ? `（订阅：${ownerLabel}）` : ""} 在线 · ${cleanNodeName(p.node)}`
                   }
                   onClick={() => onChoose(p.device)}
                   onKeyDown={(e) => {
@@ -3590,37 +3595,21 @@ function DeviceFleetBar({
                     }
                   }}
                 >
+                  {/* 第 1 行：完整设备名 + 归属订阅标签（绝不被状态角标挤扁） */}
                   <div className={s.fleetTileTop}>
                     <span
                       className={s.fleetTileDot}
                       data-stale={offline ? "true" : "false"}
                     />
-                    <strong>{name}</strong>
-                    {!offline && p.subDrift?.stale && (
+                    <strong title={name}>{name}</strong>
+                    {ownerLabel && (
                       <span
-                        title={`客户端订阅与服务端不一致：${p.subDrift.reasons.join("；")}（请在 VPN 客户端点击更新订阅，无需重装 Agent）`}
-                        style={{
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: 3,
-                          fontSize: 10,
-                          fontWeight: 600,
-                          padding: "1px 6px",
-                          borderRadius: 999,
-                          background: "rgba(245, 158, 11, 0.16)",
-                          color: "#fbbf24",
-                        }}
+                        className={s.fleetTileOwner}
+                        title={`归属成员订阅：${ownerLabel}`}
                       >
-                        <AlertTriangle size={10} />
-                        需刷新订阅
+                        {ownerLabel}
                       </span>
                     )}
-                    <em
-                      className={s.fleetTileMode}
-                      data-offline={offline ? "true" : "false"}
-                    >
-                      {modeShort}
-                    </em>
                     {offline && (
                       <button
                         type="button"
@@ -3639,12 +3628,14 @@ function DeviceFleetBar({
                           }
                         }}
                       >
-                        <Trash2 size={11.5} />
+                        <Trash2 size={12} />
                       </button>
                     )}
                   </div>
+
+                  {/* 第 2 行：当前中转线路与延迟 / 最后在线 */}
                   <div className={s.fleetTileRoute}>
-                    <Route size={11.5} />
+                    <Route size={12} />
                     <span>
                       {offline
                         ? p.received
@@ -3653,6 +3644,30 @@ function DeviceFleetBar({
                         : cleanNodeName(p.node) || "等待选路"}
                     </span>
                     <b>{offline ? "回看" : ms(p.delay)}</b>
+                  </div>
+
+                  {/* 第 3 行：运行模式、系统平台与订阅同步提醒（独立行，不挤占设备名） */}
+                  <div className={s.fleetTileFoot}>
+                    <div className={s.fleetTileFootLeft}>
+                      <em
+                        className={s.fleetTileMode}
+                        data-offline={offline ? "true" : "false"}
+                      >
+                        {modeShort}
+                      </em>
+                      {osShort && osShort !== "客户端" && (
+                        <span className={s.fleetTileOs}>{osShort}</span>
+                      )}
+                    </div>
+                    {!offline && p.subDrift?.stale && (
+                      <span
+                        className={s.fleetTileDrift}
+                        title={`客户端订阅与服务端不一致：${p.subDrift.reasons.join("；")}（请在 VPN 客户端点击更新订阅，无需重装 Agent）`}
+                      >
+                        <AlertTriangle size={10} />
+                        需刷新订阅
+                      </span>
+                    )}
                   </div>
                 </div>
               );
