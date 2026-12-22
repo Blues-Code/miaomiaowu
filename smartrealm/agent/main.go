@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "0.4.4"
+	agentVersion           = "0.4.5"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -1343,6 +1343,15 @@ func cmdRun(args []string) error {
 						return fmt.Errorf("connections post failed (HTTP %d): %v", sc, err)
 					}
 					return nil
+				case "refreshSub":
+					subURL := strings.TrimSpace(job.Target)
+					if subURL == "" {
+						return errors.New("missing subscription url")
+					}
+					if err := refreshLocalSubscription(sessionCtx, apiBase, cfg.ClashSecret, subURL); err != nil {
+						return err
+					}
+					time.Sleep(1200 * time.Millisecond)
 				case "measure", "all":
 					default:
 						return errors.New("unsupported action")
@@ -1473,6 +1482,56 @@ type liveConnSnapshot struct {
 	UploadTotal   int64          `json:"uploadTotal"`
 	DownloadTotal int64          `json:"downloadTotal"`
 	Connections   []liveConnItem `json:"connections"`
+}
+
+func refreshLocalSubscription(ctx context.Context, apiBase, secret, subURL string) error {
+	if strings.TrimSpace(apiBase) == "" {
+		return errors.New("proxy controller inactive")
+	}
+	client := &http.Client{Timeout: 15 * time.Second}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, subURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", "ClashMeta/1.18 SmartRealm-Agent/"+agentVersion)
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("fetch subscription failed: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("fetch subscription HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return err
+	}
+	text := string(body)
+	if len(body) < 128 || !strings.Contains(text, "proxies:") || !strings.Contains(text, "rules:") {
+		return errors.New("downloaded subscription is not a valid Clash/Mihomo profile")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(home, ".smartrealm-agent")
+	_ = os.MkdirAll(dir, 0700)
+	profilePath := filepath.Join(dir, "live-profile.yaml")
+	tmpPath := profilePath + ".tmp"
+	if err := os.WriteFile(tmpPath, body, 0600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, profilePath); err != nil {
+		return err
+	}
+	_, sc, err := clashRequest(ctx, apiBase, secret, http.MethodPut, "/configs?force=true", map[string]string{
+		"path": profilePath,
+	}, 8*time.Second)
+	if err != nil || sc < 200 || sc >= 300 {
+		return fmt.Errorf("mihomo reload failed (HTTP %d): %v", sc, err)
+	}
+	log.Printf("refreshSub: reloaded local Mihomo config from %s (%d bytes)", profilePath, len(body))
+	return nil
 }
 
 func fetchLiveConnections(ctx context.Context, apiBase, secret string) (*liveConnSnapshot, error) {

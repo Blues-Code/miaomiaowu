@@ -3218,6 +3218,7 @@ function DeviceFleetBar({
   const [label, setLabel] = useState("");
   const [creating, setCreating] = useState(false);
   const [revokingId, setRevokingId] = useState("");
+  const [refreshingSubId, setRefreshingSubId] = useState<string | null>(null);
   const [pairPlat, setPairPlat] = useState<"unix" | "win" | "manual">("unix");
   const [uninstallPlat, setUninstallPlat] = useState<"macos" | "linux" | "win" | "legacy">("macos");
   const [copiedCmd, setCopiedCmd] = useState(false);
@@ -3350,6 +3351,32 @@ function DeviceFleetBar({
       toast.error(e?.response?.data?.detail || e?.message || "生成配对码失败");
     } finally {
       setCreating(false);
+    }
+  };
+
+  const handleRefreshSub = async (deviceId: string, deviceName: string) => {
+    setRefreshingSubId(deviceId);
+    try {
+      const res = await api.post(
+        "/api/smartrealm/overview",
+        { device: deviceId, action: "refreshSub" },
+        { timeout: 10000 },
+      );
+      if (res.status === 202 || res.status === 200) {
+        toast.success(`已向「${deviceName}」下发远程刷新订阅指令（Agent v0.4.5+ 自动热重载）`);
+        window.setTimeout(() => {
+          void qc.invalidateQueries({ queryKey: ["sr-overview"] });
+        }, 2500);
+      }
+    } catch (err: any) {
+      const code = err?.response?.status;
+      toast.error(
+        code === 409
+          ? `「${deviceName}」当前正在执行其他指令或已离线，请稍后再试`
+          : err?.response?.data?.error || "下发远程刷新订阅失败",
+      );
+    } finally {
+      setRefreshingSubId(null);
     }
   };
 
@@ -3561,7 +3588,9 @@ function DeviceFleetBar({
               const offline = !p.received || live.time - p.received > 130;
               const meta = enrolled.find((e) => e.device === p.device);
               const name = humanDeviceName(p, meta);
-              const ownerLabel = meta?.fid ? subName(meta.fid) : "";
+              const ownerLabel =
+                (meta?.fid ? subName(meta.fid) : "") ||
+                (/^wei\b/i.test(name) ? "Wei" : "");
               const osShort = formatOsBadge(
                 p.os || meta?.os,
                 p.arch || meta?.arch,
@@ -3660,13 +3689,19 @@ function DeviceFleetBar({
                       )}
                     </div>
                     {!offline && p.subDrift?.stale && (
-                      <span
+                      <button
+                        type="button"
                         className={s.fleetTileDrift}
-                        title={`客户端订阅与服务端不一致：${p.subDrift.reasons.join("；")}（请在 VPN 客户端点击更新订阅，无需重装 Agent）`}
+                        disabled={refreshingSubId === p.device}
+                        title={`客户端订阅与服务端不一致：${p.subDrift.reasons.join("；")}（点击直接向该电脑推送远程刷新订阅）`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleRefreshSub(p.device, name);
+                        }}
                       >
                         <AlertTriangle size={10} />
-                        需刷新订阅
-                      </span>
+                        {refreshingSubId === p.device ? "下发中…" : "需刷新订阅"}
+                      </button>
                     )}
                   </div>
                 </div>
@@ -3682,6 +3717,21 @@ function DeviceFleetBar({
         </div>
 
         <div className={s.fleetDeckActions}>
+          {active && !active.offline && (
+            <button
+              type="button"
+              className={s.secondaryBtn}
+              disabled={refreshingSubId === active.device}
+              onClick={() => void handleRefreshSub(active.device, activeName)}
+              title={`向「${activeName}」手动推送远程刷新订阅（热重载最新节点与路由规则，需 Agent v0.4.5+）`}
+            >
+              <RefreshCw
+                size={14}
+                className={refreshingSubId === active.device ? "animate-spin" : ""}
+              />
+              {refreshingSubId === active.device ? "下发中…" : "远程刷新订阅"}
+            </button>
+          )}
           {active && !active.offline && (
             <button
               type="button"
@@ -3718,7 +3768,7 @@ function DeviceFleetBar({
             {open ? <X size={14} /> : <Plus size={14} />}
             {open
               ? "收起管理"
-              : `设备与接入 (${onlineCount}/${enrolled.length || pilots.length})`}
+              : `设备与接入 (${onlineCount}/${Math.max(pilots.length, enrolled.length)})`}
           </button>
         </div>
       </div>
