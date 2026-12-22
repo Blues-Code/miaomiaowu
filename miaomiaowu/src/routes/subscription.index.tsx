@@ -26,6 +26,9 @@ import {
   ExternalLink,
   Plus,
   Link2,
+  Network,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react'
 import {
   describeMobileDevice,
@@ -517,6 +520,7 @@ function SubscriptionPage() {
   const [rotateConfirmOpen, setRotateConfirmOpen] = useState(false)
   const [selectedMobileId, setSelectedMobileId] = useState<string>('')
   const [showMobileDetails, setShowMobileDetails] = useState(false)
+  const [showMeshGuide, setShowMeshGuide] = useState(false)
   const nowSec = useNowSec(5_000)
   const mobileActions = useMobileDeviceActions('user')
 
@@ -1640,6 +1644,110 @@ function SubscriptionPage() {
           )}
         </>
       )}
+
+      {/* Zone 2.5: Universal Tailscale Mesh Compatibility Card (Decoupled Service) */}
+      <section className={s.meshCard} aria-label='异地组网与 Tailscale 原生兼容'>
+        <div className={s.meshHead}>
+          <div className={s.meshTitleGroup}>
+            <span className={s.meshIcon}>
+              <Network size={16} />
+            </span>
+            <div>
+              <div className={s.meshTitleRow}>
+                <h2>异地组网 · Tailscale 原生兼容</h2>
+                <span className={s.meshBadge}>全员通用 · 已内置</span>
+              </div>
+              <p>
+                本 VPN 已为所有成员订阅内置 Tailscale 专网放行规则（与订阅完全解耦，按需使用）。开着科学上网也能顺畅 P2P 异地直连公司/家里电脑、NAS 与内网服务。
+              </p>
+            </div>
+          </div>
+          <div className={s.meshActions}>
+            <a
+              href='https://tailscale.com/download'
+              target='_blank'
+              rel='noreferrer'
+              className={s.auditLinkBtn}
+            >
+              下载客户端
+              <ExternalLink size={12} />
+            </a>
+            <a
+              href='https://login.tailscale.com/admin/machines'
+              target='_blank'
+              rel='noreferrer'
+              className={s.auditLinkBtn}
+            >
+              官方控制台
+              <ExternalLink size={12} />
+            </a>
+            <Button
+              variant='outline'
+              size='sm'
+              onClick={() => setShowMeshGuide((v) => !v)}
+            >
+              {showMeshGuide ? (
+                <>
+                  收起指南
+                  <ChevronUp className='size-3.5' />
+                </>
+              ) : (
+                <>
+                  接入指南
+                  <ChevronDown className='size-3.5' />
+                </>
+              )}
+            </Button>
+          </div>
+        </div>
+
+        <div className={s.meshPills}>
+          <span className={s.meshPill}>
+            <span className={s.meshDot} />
+            TUN 专网分流 · <code>100.64.0.0/10</code>
+          </span>
+          <span className={s.meshPill}>
+            <span className={s.meshDot} />
+            MagicDNS 直连 · <code>*.ts.net</code>
+          </span>
+          <span className={s.meshPill}>
+            <span className={s.meshDot} />
+            P2P 直连 · 不走机场流量
+          </span>
+        </div>
+
+        {showMeshGuide && (
+          <div className={s.meshGuide}>
+            <div className={s.meshStep}>
+              <span className={s.meshStepNum}>1</span>
+              <div>
+                <strong>两端安装 Tailscale</strong>
+                <p>
+                  在需要互连的电脑或手机上安装官方 Tailscale 客户端（macOS / Windows / iOS / Android / Linux），并登录同一个账号。
+                </p>
+              </div>
+            </div>
+            <div className={s.meshStep}>
+              <span className={s.meshStepNum}>2</span>
+              <div>
+                <strong>刷新一次 SmartRealm 订阅</strong>
+                <p>
+                  在本地代理客户端点击一次「更新订阅」，即可自动应用 Tailscale TUN 放行与 MagicDNS 兼容规则（新导入订阅已默认生效）。
+                </p>
+              </div>
+            </div>
+            <div className={s.meshStep}>
+              <span className={s.meshStepNum}>3</span>
+              <div>
+                <strong>直接用 100.x.y.z 或机器名互连</strong>
+                <p>
+                  开着或关掉 SmartRealm VPN 都能直接 SSH、远程桌面或访问对方本地端口；如需跨网访问整个局域网，只需在目标内网一台常开设备开启子网路由。
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+      </section>
 
       {/* Zone 3: Compact Security & Audit Bar */}
       <section className={s.auditCard} aria-label='凭证安全与访问审计'>

@@ -242,6 +242,9 @@ func (h *SubscriptionHandler) applyRouting(ctx context.Context, username, filena
 			"IP-CIDR,172.16.0.0/12,DIRECT,no-resolve",
 			"IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
 			"IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
+			"IP-CIDR,100.64.0.0/10,DIRECT,no-resolve",
+			"IP-CIDR6,fd7a:115c:a1e0::/48,DIRECT,no-resolve",
+			"DOMAIN-SUFFIX,ts.net,DIRECT",
 		}
 	}
 	var doc yaml.Node

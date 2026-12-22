@@ -1085,6 +1085,189 @@
   text-decoration: underline;
 }
 
+/* === Zone 2.5: Universal Tailscale Mesh Compatibility Card === */
+.meshCard {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 15px 18px;
+  border-radius: 16px;
+  border: 1px solid color-mix(in srgb, #0d9488 26%, var(--border));
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, #0d9488 5%, var(--card)) 0%,
+    var(--card) 58%
+  );
+}
+
+.meshHead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+}
+
+.meshTitleGroup {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  max-width: 680px;
+}
+
+.meshIcon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: color-mix(in srgb, #0d9488 14%, transparent);
+  color: #0f766e;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+:global(.dark) .meshIcon {
+  color: #2dd4bf;
+}
+
+.meshTitleRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.meshTitleRow h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--foreground);
+}
+
+.meshBadge {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 9999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: color-mix(in srgb, #0d9488 14%, transparent);
+  color: #0f766e;
+}
+
+:global(.dark) .meshBadge {
+  color: #2dd4bf;
+}
+
+.meshTitleGroup p {
+  margin: 3px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted-foreground);
+}
+
+.meshActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.meshPills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.meshPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  background: color-mix(in srgb, var(--background) 78%, transparent);
+  font-size: 11.5px;
+  color: var(--foreground);
+}
+
+.meshPill code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+
+.meshDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: #10b981;
+  flex-shrink: 0;
+}
+
+.meshGuide {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+}
+
+.meshStep {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 11px 12px;
+  border-radius: 11px;
+  border: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
+  background: color-mix(in srgb, var(--muted) 26%, var(--card));
+}
+
+.meshStepNum {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, #0d9488 16%, transparent);
+  color: #0f766e;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+:global(.dark) .meshStepNum {
+  color: #2dd4bf;
+}
+
+.meshStep strong {
+  display: block;
+  font-size: 12px;
+  font-weight: 620;
+  color: var(--foreground);
+}
+
+.meshStep p {
+  margin: 3px 0 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--muted-foreground);
+}
+
+@media (max-width: 860px) {
+  .meshGuide {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 /* === Zone 3: Compact Security & Audit Bar === */
 .auditCard {
   display: flex;
