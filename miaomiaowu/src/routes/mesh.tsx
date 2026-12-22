@@ -2,10 +2,13 @@ import { useEffect, useMemo, useState } from 'react'
 import { createFileRoute, redirect } from '@tanstack/react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+  AlertTriangle,
   ArrowRightLeft,
   Ban,
   Check,
   Copy,
+  Download,
+  ExternalLink,
   KeyRound,
   Laptop,
   Loader2,
@@ -234,6 +237,7 @@ function MeshPage() {
   // 接入新设备弹窗
   const [joinOpen, setJoinOpen] = useState(false)
   const [joinUser, setJoinUser] = useState('wei')
+  const [joinPlatform, setJoinPlatform] = useState<'mac' | 'win' | 'linux'>('mac')
   const [joinReusable, setJoinReusable] = useState(true)
   const [joinEphemeral, setJoinEphemeral] = useState(false)
   const [joinDays, setJoinDays] = useState('30')
@@ -1372,140 +1376,185 @@ function MeshPage() {
 
       {/* 接入新设备弹窗 */}
       <Dialog open={joinOpen} onOpenChange={setJoinOpen}>
-        <DialogContent className='sm:max-w-lg'>
+        <DialogContent className='sm:max-w-xl max-h-[88vh] overflow-y-auto'>
           <DialogHeader>
             <DialogTitle className='flex items-center gap-2'>
               <Terminal className='h-4 w-4 text-primary' />
-              一键接入新设备
+              一键接入新设备（免登录 2 步完成）
             </DialogTitle>
             <DialogDescription>
-              生成预授权入网命令，在目标电脑安装 Tailscale 后执行即可免登录自动加入国内组网。
+              无需注册 Tailscale 账号，安装客户端后运行专属命令即可自动接入国内私密组网。
             </DialogDescription>
           </DialogHeader>
 
           <div className='space-y-4 py-1'>
-            <div className={isAdmin ? 'grid grid-cols-2 gap-3' : 'space-y-1.5'}>
-              {isAdmin && (
+            {/* 第 1 步：下载安装与防踩坑提示 */}
+            <div className='rounded-lg border border-border bg-muted/30 p-3 space-y-2.5'>
+              <div className='flex items-center justify-between gap-2 flex-wrap'>
+                <span className='text-xs font-semibold flex items-center gap-1.5'>
+                  <Download className='h-3.5 w-3.5 text-primary' />
+                  第 1 步：在目标设备下载并安装 Tailscale
+                </span>
+                <div className='flex items-center gap-1.5 flex-wrap'>
+                  <a
+                    href='https://tailscale.com/download/mac'
+                    target='_blank'
+                    rel='noreferrer'
+                    className='inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-0.5 text-[11px] font-medium hover:border-primary/50 hover:text-primary transition-colors'
+                  >
+                    macOS 下载
+                    <ExternalLink className='h-2.5 w-2.5' />
+                  </a>
+                  <a
+                    href='https://tailscale.com/download/windows'
+                    target='_blank'
+                    rel='noreferrer'
+                    className='inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-0.5 text-[11px] font-medium hover:border-primary/50 hover:text-primary transition-colors'
+                  >
+                    Windows 下载
+                    <ExternalLink className='h-2.5 w-2.5' />
+                  </a>
+                  <a
+                    href='https://tailscale.com/download/linux'
+                    target='_blank'
+                    rel='noreferrer'
+                    className='inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-0.5 text-[11px] font-medium hover:border-primary/50 hover:text-primary transition-colors'
+                  >
+                    Linux / 手机
+                    <ExternalLink className='h-2.5 w-2.5' />
+                  </a>
+                </div>
+              </div>
+              <div className='flex items-start gap-2 rounded-md border border-amber-500/35 bg-amber-500/10 px-2.5 py-2 text-[11.5px] leading-relaxed text-amber-800 dark:text-amber-300'>
+                <AlertTriangle className='h-3.5 w-3.5 shrink-0 mt-0.5' />
+                <div>
+                  <strong>不要点击「Sign in to your network」登录！</strong>
+                  安装并打开 Tailscale 后，保持窗口或菜单栏图标运行即可（若系统弹窗提示「允许添加 VPN 配置」，点一次允许），然后直接执行下方第 2 步命令。
+                </div>
+              </div>
+            </div>
+
+            {/* 第 2 步：参数配置与命令生成 */}
+            <div className='space-y-3'>
+              <div className='text-xs font-semibold flex items-center gap-1.5'>
+                <Terminal className='h-3.5 w-3.5 text-primary' />
+                第 2 步：生成预授权入网命令并在终端执行
+              </div>
+
+              <div className={isAdmin ? 'grid grid-cols-2 gap-3' : 'space-y-1.5'}>
+                {isAdmin && (
+                  <div className='space-y-1.5'>
+                    <Label className='text-xs'>所属成员</Label>
+                    <Select value={joinUser} onValueChange={setJoinUser}>
+                      <SelectTrigger className='h-9 text-xs'>
+                        <SelectValue placeholder='选择成员' />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {users.map((u) => (
+                          <SelectItem key={u.id} value={u.name} className='text-xs'>
+                            {u.name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
                 <div className='space-y-1.5'>
-                  <Label className='text-xs'>所属成员</Label>
-                  <Select value={joinUser} onValueChange={setJoinUser}>
+                  <Label className='text-xs'>授权码有效期</Label>
+                  <Select value={joinDays} onValueChange={setJoinDays}>
                     <SelectTrigger className='h-9 text-xs'>
-                      <SelectValue placeholder='选择成员' />
+                      <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      {users.map((u) => (
-                        <SelectItem key={u.id} value={u.name} className='text-xs'>
-                          {u.name}
-                        </SelectItem>
-                      ))}
+                      <SelectItem value='7' className='text-xs'>7 天</SelectItem>
+                      <SelectItem value='30' className='text-xs'>30 天（推荐）</SelectItem>
+                      <SelectItem value='90' className='text-xs'>90 天</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
-              )}
-              <div className='space-y-1.5'>
-                <Label className='text-xs'>授权码有效期</Label>
-                <Select value={joinDays} onValueChange={setJoinDays}>
-                  <SelectTrigger className='h-9 text-xs'>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value='7' className='text-xs'>7 天</SelectItem>
-                    <SelectItem value='30' className='text-xs'>30 天（推荐）</SelectItem>
-                    <SelectItem value='90' className='text-xs'>90 天</SelectItem>
-                  </SelectContent>
-                </Select>
               </div>
-            </div>
 
-            <div className='flex items-center justify-between rounded-lg border border-border px-3 py-2.5'>
-              <div>
-                <div className='text-xs font-medium'>允许重复使用（多台设备共用同一命令）</div>
-                <div className='text-[11px] text-muted-foreground'>
-                  开启后同一条命令可直接粘贴到多台电脑上
+              <div className='flex items-center justify-between rounded-lg border border-border px-3 py-2'>
+                <div>
+                  <div className='text-xs font-medium'>允许重复使用（多台设备共用同一命令）</div>
+                  <div className='text-[11px] text-muted-foreground'>
+                    开启后同一条命令可直接粘贴到多台电脑上
+                  </div>
                 </div>
+                <Switch checked={joinReusable} onCheckedChange={setJoinReusable} />
               </div>
-              <Switch checked={joinReusable} onCheckedChange={setJoinReusable} />
-            </div>
 
-            <div className='flex items-center justify-between rounded-lg border border-border px-3 py-2.5'>
-              <div>
-                <div className='text-xs font-medium'>临时设备模式（离线 30 分钟后自动清理）</div>
-                <div className='text-[11px] text-muted-foreground'>
-                  适合临时测试机或一次性容器，常用电脑建议关闭
+              <div className='flex items-center justify-between rounded-lg border border-border px-3 py-2'>
+                <div>
+                  <div className='text-xs font-medium'>临时设备模式（离线 30 分钟后自动清理）</div>
+                  <div className='text-[11px] text-muted-foreground'>
+                    适合临时测试机或一次性容器，常用电脑建议关闭
+                  </div>
                 </div>
+                <Switch checked={joinEphemeral} onCheckedChange={setJoinEphemeral} />
               </div>
-              <Switch checked={joinEphemeral} onCheckedChange={setJoinEphemeral} />
             </div>
 
             {generatedCmd && (
-              <div className='space-y-3'>
-                <div className='space-y-1.5'>
-                  <div className='flex items-center justify-between'>
-                    <Label className='text-xs font-semibold'>
-                      macOS 图形客户端入网命令
-                    </Label>
-                    <Button
-                      type='button'
-                      variant='outline'
-                      size='sm'
-                      className='h-7 text-xs gap-1'
-                      onClick={() => {
-                        const macCmd = `/Applications/Tailscale.app/Contents/MacOS/Tailscale up --login-server=${generatedCmd.server_url} --authkey=${generatedCmd.key} --accept-routes=true`
-                        void copyText(macCmd, 'macOS 入网命令')
-                      }}
-                    >
-                      {copiedText.startsWith('/Applications/Tailscale.app') ? (
-                        <Check className='h-3 w-3 text-emerald-500' />
-                      ) : (
-                        <Copy className='h-3 w-3' />
-                      )}
-                      复制 macOS 命令
-                    </Button>
+              <div className='rounded-lg border border-emerald-500/35 bg-emerald-500/5 p-3 space-y-2.5'>
+                <div className='flex items-center justify-between gap-2 flex-wrap'>
+                  <div className='inline-flex rounded-md border border-border bg-background p-0.5'>
+                    {(
+                      [
+                        ['mac', 'macOS'],
+                        ['win', 'Windows'],
+                        ['linux', 'Linux'],
+                      ] as const
+                    ).map(([id, label]) => (
+                      <button
+                        key={id}
+                        type='button'
+                        className={`px-2.5 py-1 text-[11.5px] font-medium rounded transition-colors ${
+                          joinPlatform === id
+                            ? 'bg-primary text-primary-foreground'
+                            : 'text-muted-foreground hover:text-foreground'
+                        }`}
+                        onClick={() => setJoinPlatform(id)}
+                      >
+                        {label}
+                      </button>
+                    ))}
                   </div>
-                  <div className={s.cmdBox}>
-                    {`/Applications/Tailscale.app/Contents/MacOS/Tailscale up --login-server=${generatedCmd.server_url} --authkey=${generatedCmd.key} --accept-routes=true`}
-                  </div>
-                </div>
-
-                <div className='space-y-1.5'>
-                  <div className='flex items-center justify-between'>
-                    <Label className='text-xs font-semibold'>
-                      Windows (PowerShell) / Linux 入网命令
-                    </Label>
-                    <Button
-                      type='button'
-                      variant='outline'
-                      size='sm'
-                      className='h-7 text-xs gap-1'
-                      onClick={() => {
-                        const winCmd = `${generatedCmd.command} --accept-routes=true`
-                        void copyText(winCmd, 'Windows / Linux 入网命令')
-                      }}
-                    >
-                      {copiedText === `${generatedCmd.command} --accept-routes=true` ? (
-                        <Check className='h-3 w-3 text-emerald-500' />
-                      ) : (
-                        <Copy className='h-3 w-3' />
-                      )}
-                      复制 Win/Linux 命令
-                    </Button>
-                  </div>
-                  <div className={s.cmdBox}>
-                    {`${generatedCmd.command} --accept-routes=true`}
-                  </div>
-                </div>
-
-                <p className='text-[11.5px] text-muted-foreground'>
-                  未安装客户端？前往{' '}
-                  <a
-                    href='https://tailscale.com/download'
-                    target='_blank'
-                    rel='noreferrer'
-                    className='text-primary underline'
+                  <Button
+                    type='button'
+                    variant='outline'
+                    size='sm'
+                    className='h-7 text-xs gap-1'
+                    onClick={() => {
+                      const cmd =
+                        joinPlatform === 'mac'
+                          ? `/Applications/Tailscale.app/Contents/MacOS/Tailscale up --login-server=${generatedCmd.server_url} --authkey=${generatedCmd.key} --accept-routes=true`
+                          : joinPlatform === 'linux'
+                            ? `sudo ${generatedCmd.command} --accept-routes=true`
+                            : `${generatedCmd.command} --accept-routes=true`
+                      void copyText(cmd, '入网命令')
+                    }}
                   >
-                    Tailscale 官网下载
-                  </a>{' '}
-                  安装后，无需点击登录按钮，直接在终端或 PowerShell 执行上方对应命令即可。
+                    <Copy className='h-3 w-3' />
+                    复制命令
+                  </Button>
+                </div>
+
+                <div className={s.cmdBox}>
+                  {joinPlatform === 'mac'
+                    ? `/Applications/Tailscale.app/Contents/MacOS/Tailscale up --login-server=${generatedCmd.server_url} --authkey=${generatedCmd.key} --accept-routes=true`
+                    : joinPlatform === 'linux'
+                      ? `sudo ${generatedCmd.command} --accept-routes=true`
+                      : `${generatedCmd.command} --accept-routes=true`}
+                </div>
+
+                <p className='text-[11.5px] text-muted-foreground leading-relaxed'>
+                  {joinPlatform === 'mac' &&
+                    '操作方法：保持 Tailscale 客户端已启动（无需点登录），打开 macOS「终端 (Terminal)」，粘贴上方命令回车；约 2 秒后客户端自动变为 Connected，刷新本页即可看到分配的 100.64.x.x 固定内网 IP。'}
+                  {joinPlatform === 'win' &&
+                    '操作方法：安装并启动 Windows 版 Tailscale 后（无需点登录），打开 PowerShell 或命令提示符，粘贴上方命令回车；约 2 秒后右下角托盘自动变为已连接。'}
+                  {joinPlatform === 'linux' &&
+                    '操作方法：先执行 curl -fsSL https://tailscale.com/install.sh | sh 安装客户端，再在终端执行上方命令即可自动加入国内组网。'}
                 </p>
               </div>
             )}
