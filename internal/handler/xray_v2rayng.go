@@ -98,8 +98,14 @@ func isV2rayXrayClient(r *http.Request, clientType string) bool {
 	if strings.EqualFold(clientType, "v2rayng") || strings.EqualFold(clientType, "v2rayn") {
 		return true
 	}
-	if clientType == "" || strings.EqualFold(clientType, "auto") || strings.EqualFold(clientType, "v2ray") {
-		ua := strings.ToLower(r.Header.Get("User-Agent"))
+	ua := strings.ToLower(r.Header.Get("User-Agent"))
+	// Android v2rayNG only supports Xray JSON, never Clash YAML.
+	if strings.Contains(ua, "v2rayng") {
+		return true
+	}
+	// Desktop v2rayN uses Mihomo core for Clash YAML (needed by SmartRealm Agent);
+	// only serve Xray JSON to desktop v2rayN when explicitly requested via t=v2ray.
+	if strings.EqualFold(clientType, "v2ray") {
 		return strings.Contains(ua, "v2rayn")
 	}
 	return false
