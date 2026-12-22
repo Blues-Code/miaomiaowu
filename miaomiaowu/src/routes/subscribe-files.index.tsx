@@ -3,6 +3,7 @@ import { createFileRoute, redirect, useNavigate } from '@tanstack/react-router'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { load as parseYAML, dump as dumpYAML } from 'js-yaml'
 import { toast } from 'sonner'
+import { confirmDialog } from '@/lib/confirm-dialog'
 import { format, addDays, isPast, differenceInCalendarDays, isToday } from 'date-fns'
 import { useAuthStore } from '@/stores/auth-store'
 import { PersonalUsage, personalUsage } from '@/components/personal-usage'
@@ -3423,9 +3424,14 @@ const handleUpload = () => {
                 if (full) handleEditConfig(full)
               }}
               onDeleteMember={(f) => {
-                if (window.confirm(`确定要删除成员订阅「${f.name}」吗？此操作无法撤销。`)) {
-                  handleDelete(f.id)
-                }
+                void confirmDialog({
+                  title: `删除成员订阅「${f.name}」？`,
+                  description: '删除后该成员的订阅链接将立即失效，此操作无法撤销。',
+                  confirmText: '确认删除',
+                  destructive: true,
+                }).then((ok) => {
+                  if (ok) handleDelete(f.id)
+                })
               }}
             />
           ) : isLoading ? (

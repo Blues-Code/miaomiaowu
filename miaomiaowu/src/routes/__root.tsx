@@ -10,6 +10,7 @@ import { TanStackRouterDevtools } from '@tanstack/react-router-devtools'
 import { useAuthStore } from '@/stores/auth-store'
 import { profileQueryFn } from '@/lib/profile'
 import { Toaster } from '@/components/ui/sonner'
+import { GlobalConfirmDialog } from '@/lib/confirm-dialog'
 import { AnimeStarfield } from '@/components/anime-starfield'
 import { DebugFloatingViewer } from '@/components/debug-floating-viewer'
 import { Mandatory2FAGate } from '@/components/mandatory-2fa-gate'
@@ -72,6 +73,7 @@ function RootComponent() {
         visibleToasts={5}
         position={isMobile ? 'top-center' : 'bottom-right'}
       />
+      <GlobalConfirmDialog />
       {import.meta.env.MODE === 'development' && (
         <>
           <ReactQueryDevtools buttonPosition='bottom-left' />

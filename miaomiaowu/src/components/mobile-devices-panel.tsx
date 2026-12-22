@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { QRCodeCanvas } from "qrcode.react";
 import { Check, ChevronDown, Copy, Pencil, Plus, ScanLine, Smartphone, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
+import { confirmDialog } from "@/lib/confirm-dialog";
 import { api } from "@/lib/api";
 import { useNowSec } from "@/hooks/use-now-sec";
 import { Button } from "@/components/ui/button";
@@ -296,11 +297,16 @@ export function useMobileDeviceActions(scope: MobileDeviceScope) {
       }
     },
     async revoke(d: MobileDeviceRecord): Promise<boolean> {
-      const ok = window.confirm(
-        d.verified
-          ? `确认吊销「${d.label || "待扫码设备"}」？\n吊销后这台手机的专属链接立即返回 403，不影响你的电脑和其他手机。`
-          : `确认移除自动发现的记录「${d.label}」？\n它没有独立凭证，不影响订阅使用，下次拉取会重新出现。`,
-      );
+      const ok = await confirmDialog({
+        title: d.verified
+          ? `确认吊销「${d.label || "待扫码设备"}」？`
+          : `确认移除自动发现的记录「${d.label}」？`,
+        description: d.verified
+          ? "吊销后这台手机的专属链接立即返回 403，不影响你的电脑和其他手机。"
+          : "它没有独立凭证，不影响订阅使用，下次拉取会重新出现。",
+        confirmText: d.verified ? "确认吊销" : "确认移除",
+        destructive: true,
+      });
       if (!ok) return false;
       try {
         await api.delete(`${base}/${encodeURIComponent(d.id)}`);

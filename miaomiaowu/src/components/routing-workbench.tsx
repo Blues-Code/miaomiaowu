@@ -43,6 +43,7 @@ import {
   Zap,
 } from 'lucide-react'
 import { toast } from 'sonner'
+import { confirmDialog } from '@/lib/confirm-dialog'
 import { api } from '@/lib/api'
 import { LiveConnectionsDrawer } from './live-connections-drawer'
 import { Button } from '@/components/ui/button'
@@ -397,8 +398,15 @@ export function RoutingWorkbench({
     return { count: 1, kindLabel: kinds[single.kind] }
   }, [omniText, omniAction])
 
-  const discard = () =>
-    (!dirty && !yamlDirty) || window.confirm('放弃当前未保存的路由修改？')
+  const discard = async () => {
+    if (!dirty && !yamlDirty) return true
+    return confirmDialog({
+      title: '放弃未保存的路由修改？',
+      description: '当前页面还有尚未保存的规则改动，切换后将丢失这些修改。',
+      confirmText: '放弃修改',
+      destructive: true,
+    })
+  }
 
   function change(list: Rule[] | null) {
     setDraft(list)
@@ -1058,14 +1066,16 @@ export function RoutingWorkbench({
                   className={s.scopeBtn}
                   data-active={scope === k ? 'true' : 'false'}
                   onClick={() => {
-                    if (k !== scope && discard()) {
+                    if (k === scope) return
+                    void discard().then((ok) => {
+                      if (!ok) return
                       change(null)
                       setEditingIdx(null)
                       setScope(k)
                       setActionFilter('all')
                       setKindFilter('all')
                       setQuery('')
-                    }
+                    })
                   }}
                 >
                   {k === 'personal' ? (
@@ -2168,10 +2178,11 @@ export function RoutingWorkbench({
           <button
             type='button'
             onClick={() => {
-              if (discard()) {
+              void discard().then((ok) => {
+                if (!ok) return
                 change(null)
                 refetch()
-              }
+              })
             }}
           >
             重新加载
