@@ -41,6 +41,26 @@ type trayRouteItem struct {
 	Active   bool   `json:"active"`
 }
 
+type trayMeshPeer struct {
+	Name     string `json:"name"`
+	IP       string `json:"ip"`
+	OS       string `json:"os"`
+	Online   bool   `json:"online"`
+	Self     bool   `json:"self"`
+	LinkType string `json:"linkType"`
+}
+
+type trayMeshState struct {
+	Installed   bool           `json:"installed"`
+	Running     bool           `json:"running"`
+	State       string         `json:"state"`
+	SelfName    string         `json:"selfName"`
+	SelfIP      string         `json:"selfIP"`
+	OnlineCount int            `json:"onlineCount"`
+	TotalCount  int            `json:"totalCount"`
+	Peers       []trayMeshPeer `json:"peers"`
+}
+
 type trayState struct {
 	Online    bool            `json:"online"`
 	Version   string          `json:"version"`
@@ -52,6 +72,7 @@ type trayState struct {
 	UpSpeed   int64           `json:"upSpeed"`
 	DownSpeed int64           `json:"downSpeed"`
 	Routes    []trayRouteItem `json:"routes"`
+	Mesh      trayMeshState   `json:"mesh"`
 }
 
 type trayCallbacks struct {
@@ -75,7 +96,151 @@ var (
 	trayIconOnline   = -1
 	onTrayIconChange func(online bool)
 	onTrayMenuUpdate func(st trayState)
+
+	meshCacheMu   sync.Mutex
+	meshCacheAt   time.Time
+	meshCacheData trayMeshState
 )
+
+func findTailscaleBinary() string {
+	var candidates []string
+	if runtime.GOOS == "darwin" {
+		candidates = []string{
+			"/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+			"/usr/local/bin/tailscale",
+			"/opt/homebrew/bin/tailscale",
+		}
+	} else if runtime.GOOS == "windows" {
+		candidates = []string{
+			`C:\Program Files\Tailscale\tailscale.exe`,
+			`C:\Program Files (x86)\Tailscale\tailscale.exe`,
+		}
+	}
+	for _, p := range candidates {
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			return p
+		}
+	}
+	if p, err := exec.LookPath("tailscale"); err == nil {
+		return p
+	}
+	return ""
+}
+
+func firstIPv4(ips []string) string {
+	for _, ip := range ips {
+		if !strings.Contains(ip, ":") && strings.TrimSpace(ip) != "" {
+			return strings.TrimSpace(ip)
+		}
+	}
+	return ""
+}
+
+func readLocalMeshState() trayMeshState {
+	meshCacheMu.Lock()
+	if time.Since(meshCacheAt) < 5*time.Second && !meshCacheAt.IsZero() {
+		cached := meshCacheData
+		meshCacheMu.Unlock()
+		return cached
+	}
+	meshCacheMu.Unlock()
+
+	res := trayMeshState{State: "NotInstalled", Peers: []trayMeshPeer{}}
+	bin := findTailscaleBinary()
+	if bin == "" {
+		meshCacheMu.Lock()
+		meshCacheData = res
+		meshCacheAt = time.Now()
+		meshCacheMu.Unlock()
+		return res
+	}
+	res.Installed = true
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, bin, "status", "--json").Output()
+	if err != nil || len(out) == 0 {
+		res.State = "Stopped"
+		meshCacheMu.Lock()
+		meshCacheData = res
+		meshCacheAt = time.Now()
+		meshCacheMu.Unlock()
+		return res
+	}
+
+	var parsed struct {
+		BackendState string `json:"BackendState"`
+		Self         struct {
+			HostName     string   `json:"HostName"`
+			OS           string   `json:"OS"`
+			Online       bool     `json:"Online"`
+			TailscaleIPs []string `json:"TailscaleIPs"`
+		} `json:"Self"`
+		Peer map[string]struct {
+			HostName     string   `json:"HostName"`
+			OS           string   `json:"OS"`
+			Online       bool     `json:"Online"`
+			CurAddr      string   `json:"CurAddr"`
+			Relay        string   `json:"Relay"`
+			TailscaleIPs []string `json:"TailscaleIPs"`
+		} `json:"Peer"`
+	}
+	if err := json.Unmarshal(out, &parsed); err != nil {
+		res.State = "Stopped"
+	} else {
+		res.State = parsed.BackendState
+		res.Running = parsed.BackendState == "Running"
+		res.SelfName = strings.TrimSpace(parsed.Self.HostName)
+		res.SelfIP = firstIPv4(parsed.Self.TailscaleIPs)
+
+		if res.SelfIP != "" || res.SelfName != "" {
+			selfOn := res.Running
+			res.Peers = append(res.Peers, trayMeshPeer{
+				Name:     res.SelfName,
+				IP:       res.SelfIP,
+				OS:       parsed.Self.OS,
+				Online:   selfOn,
+				Self:     true,
+				LinkType: "本机",
+			})
+			res.TotalCount++
+			if selfOn {
+				res.OnlineCount++
+			}
+		}
+		for _, p := range parsed.Peer {
+			ip := firstIPv4(p.TailscaleIPs)
+			link := "离线"
+			if p.Online {
+				if strings.TrimSpace(p.CurAddr) != "" {
+					link = "P2P 直连"
+				} else if strings.Contains(strings.ToLower(p.Relay), "cn") || strings.Contains(strings.ToLower(p.Relay), "tencent") {
+					link = "国内中继"
+				} else if p.Relay != "" {
+					link = "中继 " + p.Relay
+				} else {
+					link = "在线"
+				}
+				res.OnlineCount++
+			}
+			res.TotalCount++
+			res.Peers = append(res.Peers, trayMeshPeer{
+				Name:     strings.TrimSpace(p.HostName),
+				IP:       ip,
+				OS:       p.OS,
+				Online:   p.Online,
+				Self:     false,
+				LinkType: link,
+			})
+		}
+	}
+
+	meshCacheMu.Lock()
+	meshCacheData = res
+	meshCacheAt = time.Now()
+	meshCacheMu.Unlock()
+	return res
+}
 
 func inferRouteProvider(name string) string {
 	s := strings.TrimSpace(name)
@@ -239,9 +404,11 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
+		st := snapshotTrayState()
+		st.Mesh = readLocalMeshState()
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
-		_ = json.NewEncoder(w).Encode(snapshotTrayState())
+		_ = json.NewEncoder(w).Encode(st)
 	})
 
 	mux.HandleFunc("/api/action", func(w http.ResponseWriter, r *http.Request) {

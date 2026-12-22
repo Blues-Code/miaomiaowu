@@ -156,6 +156,54 @@
   .spin { animation: spin 0.9s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
 
+  /* Segmented Tab Bar inside Main Card */
+  .seg-bar {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 4px;
+    padding: 6px 8px 0;
+  }
+  .seg-btn {
+    height: 27px; border-radius: 8px; border: 1px solid transparent;
+    background: var(--card-2); color: var(--muted);
+    font-size: 11.5px; font-weight: 600; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    transition: all 0.14s;
+  }
+  .seg-btn.active {
+    background: var(--accent-soft); color: var(--accent); border-color: rgba(59,130,246,0.28);
+  }
+  .seg-badge {
+    font-size: 10px; font-weight: 700; padding: 0 5px; border-radius: 99px;
+    background: rgba(100,116,139,0.14); color: inherit; font-variant-numeric: tabular-nums;
+  }
+  .seg-dot {
+    width: 6px; height: 6px; border-radius: 50%; background: var(--ok); display: inline-block;
+  }
+  .mesh-summary {
+    padding: 7px 10px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    font-size: 11px; color: var(--muted);
+  }
+  .mesh-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 7px 9px; border-radius: 8px; transition: background 0.12s;
+  }
+  .mesh-row:hover { background: var(--card-2); }
+  .mesh-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
+  .mesh-info { display: flex; flex-direction: column; min-width: 0; }
+  .mesh-name {
+    font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    display: flex; align-items: center; gap: 5px;
+  }
+  .mesh-sub { font-size: 10.5px; color: var(--muted); display: flex; align-items: center; gap: 5px; }
+  .self-pill {
+    font-size: 9.5px; font-weight: 700; padding: 0 5px; border-radius: 4px;
+    background: var(--accent-soft); color: var(--accent);
+  }
+  .link-pill {
+    font-size: 10px; font-weight: 600; color: var(--ok);
+  }
+  .link-pill.off { color: var(--muted); }
+
   /* Nodes Section */
   .nodes-card {
     flex: 1; min-height: 0; background: var(--card); border: 1px solid var(--border);
@@ -301,15 +349,39 @@
   </section>
 
   <section class="nodes-card">
-    <div class="nodes-head">
-      <div class="search-row">
-        <input class="search" id="searchInput" type="text" placeholder="搜索节点名称（点击即可秒切）…" oninput="renderNodes()" />
-        <span class="count-tag" id="nodeCount">0 节点</span>
-      </div>
-      <div class="providers" id="provBar"></div>
+    <div class="seg-bar">
+      <button type="button" class="seg-btn active" id="tabNodes" onclick="switchTab('nodes')">
+        <span>代理节点</span>
+        <span class="seg-badge" id="tabNodesBadge">0</span>
+      </button>
+      <button type="button" class="seg-btn" id="tabMesh" onclick="switchTab('mesh')">
+        <span class="seg-dot" id="meshTabDot" style="display:none"></span>
+        <span>异地组网</span>
+        <span class="seg-badge" id="tabMeshBadge">--</span>
+      </button>
     </div>
-    <div class="node-list" id="nodeList">
-      <div class="empty">正在读取本地节点列表…</div>
+
+    <div id="viewNodes" style="display:flex;flex-direction:column;flex:1;min-height:0;">
+      <div class="nodes-head">
+        <div class="search-row">
+          <input class="search" id="searchInput" type="text" placeholder="搜索节点名称（点击即可秒切）…" oninput="renderNodes()" />
+          <span class="count-tag" id="nodeCount">0 节点</span>
+        </div>
+        <div class="providers" id="provBar"></div>
+      </div>
+      <div class="node-list" id="nodeList">
+        <div class="empty">正在读取本地节点列表…</div>
+      </div>
+    </div>
+
+    <div id="viewMesh" style="display:none;flex-direction:column;flex:1;min-height:0;">
+      <div class="mesh-summary">
+        <span id="meshSummaryText">正在检测本机 Tailscale…</span>
+        <span class="ip-chip" id="meshSelfIp" style="display:none" title="点击复制本机专网 IP" onclick="copyTextVal(this.dataset.ip, '本机专网 IP')"></span>
+      </div>
+      <div class="node-list" id="meshList">
+        <div class="empty">正在读取组网设备…</div>
+      </div>
     </div>
   </section>
 
@@ -325,9 +397,28 @@
 <script>
 const token = new URLSearchParams(location.search).get('t') || '';
 let state = null;
+let activeTab = 'nodes';
 let selectedProv = '全部';
 let speedHistory = new Array(24).fill(0);
 let toastTimer = null;
+
+function switchTab(tab) {
+  activeTab = tab;
+  document.getElementById('tabNodes').classList.toggle('active', tab === 'nodes');
+  document.getElementById('tabMesh').classList.toggle('active', tab === 'mesh');
+  document.getElementById('viewNodes').style.display = tab === 'nodes' ? 'flex' : 'none';
+  document.getElementById('viewMesh').style.display = tab === 'mesh' ? 'flex' : 'none';
+  if (tab === 'mesh') renderMesh();
+}
+
+function copyTextVal(val, label) {
+  if (!val) return;
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(val).then(() => showToast('已复制' + (label || '') + ': ' + val));
+  } else {
+    showToast((label || '') + ': ' + val);
+  }
+}
 
 function showToast(msg) {
   const el = document.getElementById('toast');
@@ -452,6 +543,66 @@ function renderNodes() {
   }).join('');
 }
 
+function renderMesh() {
+  const mesh = state && state.mesh;
+  const badge = document.getElementById('tabMeshBadge');
+  const dot = document.getElementById('meshTabDot');
+  const sumEl = document.getElementById('meshSummaryText');
+  const selfIpEl = document.getElementById('meshSelfIp');
+  const listEl = document.getElementById('meshList');
+  if (!mesh || !mesh.installed) {
+    badge.textContent = '未装';
+    dot.style.display = 'none';
+    sumEl.textContent = '本机尚未安装 Tailscale 客户端';
+    selfIpEl.style.display = 'none';
+    listEl.innerHTML = '<div class="empty"><strong>未检测到 Tailscale</strong><span>点击下方「异地组网」查看免登录 2 步接入指南</span></div>';
+    return;
+  }
+  if (!mesh.running) {
+    badge.textContent = '未连';
+    dot.style.display = 'none';
+    sumEl.textContent = 'Tailscale 状态：' + (mesh.state || '未连接');
+    selfIpEl.style.display = 'none';
+    listEl.innerHTML = '<div class="empty"><strong>异地组网未连接</strong><span>请先打开 Tailscale 或在「异地组网」执行入网命令</span></div>';
+    return;
+  }
+  badge.textContent = mesh.onlineCount + '/' + mesh.totalCount;
+  dot.style.display = 'inline-block';
+  sumEl.textContent = '已入网 · ' + mesh.onlineCount + ' / ' + mesh.totalCount + ' 台在线';
+  if (mesh.selfIP) {
+    selfIpEl.style.display = 'inline-flex';
+    selfIpEl.dataset.ip = mesh.selfIP;
+    selfIpEl.textContent = '本机 ' + mesh.selfIP;
+  } else {
+    selfIpEl.style.display = 'none';
+  }
+  const peers = [...(mesh.peers || [])].sort((a, b) => {
+    if (a.self !== b.self) return a.self ? -1 : 1;
+    if (a.online !== b.online) return a.online ? -1 : 1;
+    return (a.name || '').localeCompare(b.name || '');
+  });
+  if (!peers.length) {
+    listEl.innerHTML = '<div class="empty">暂无组网设备</div>';
+    return;
+  }
+  listEl.innerHTML = peers.map(p => {
+    const safeName = (p.name || '未命名设备').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+    const safeIp = (p.ip || '').replace(/"/g,'&quot;');
+    const dotStyle = p.online ? 'background:var(--ok);opacity:1;box-shadow:0 0 0 3px rgba(16,185,129,0.2)' : '';
+    const linkCls = p.online ? 'link-pill' : 'link-pill off';
+    return `<div class="mesh-row">
+      <div class="mesh-left">
+        <span class="node-dot" style="${dotStyle}"></span>
+        <div class="mesh-info">
+          <div class="mesh-name"><span>${safeName}</span>${p.self ? '<span class="self-pill">本机</span>' : ''}</div>
+          <div class="mesh-sub"><span>${p.os || '设备'}</span><span>·</span><span class="${linkCls}">${p.linkType || (p.online ? '在线' : '离线')}</span></div>
+        </div>
+      </div>
+      ${safeIp ? `<button type="button" class="ip-chip" data-ip="${safeIp}" title="点击复制内网 IP" onclick="copyTextVal(this.dataset.ip, '内网 IP')">${safeIp}</button>` : ''}
+    </div>`;
+  }).join('');
+}
+
 function applyState(st) {
   state = st;
   document.getElementById('ver').textContent = 'v' + (st.version || '0.6.0');
@@ -489,8 +640,10 @@ function applyState(st) {
   document.getElementById('btnAll').disabled = !st.online;
   document.getElementById('btnAuto').disabled = !st.online;
 
+  document.getElementById('tabNodesBadge').textContent = st.online ? String((st.routes || []).length) : '0';
   renderProviders(st.routes || []);
   renderNodes();
+  renderMesh();
 }
 
 async function fetchState() {
