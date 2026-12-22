@@ -20,6 +20,11 @@ import (
 	"unsafe"
 )
 
+func init() {
+	// Ensure goroutine 1 stays pinned to OS thread 0 for Cocoa NSApplication / WKWebView
+	runtime.LockOSThread()
+}
+
 func setMacIcon(online bool) {
 	trayMu.Lock()
 	want := 0
@@ -75,7 +80,6 @@ func runWithTray(ctx context.Context, cancel context.CancelFunc, headless bool, 
 		worker()
 		return
 	}
-	runtime.LockOSThread()
 
 	panelURL, stopPanel := startLocalPanelServer(ctx, cancel, serverURL, cb)
 	defer stopPanel()
