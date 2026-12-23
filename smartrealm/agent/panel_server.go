@@ -62,14 +62,16 @@ type trayMeshState struct {
 }
 
 type trayTaskItem struct {
-	ID         string `json:"id"`
-	Action     string `json:"action"`
-	Label      string `json:"label"`
-	Detail     string `json:"detail"`
-	Source     string `json:"source"`
-	Status     string `json:"status"`
-	StartedAt  int64  `json:"startedAt"`
-	FinishedAt int64  `json:"finishedAt"`
+	ID         string    `json:"id"`
+	Action     string    `json:"action"`
+	Label      string    `json:"label"`
+	Detail     string    `json:"detail"`
+	Source     string    `json:"source"`
+	Status     string    `json:"status"`
+	StartedAt  int64     `json:"startedAt"`
+	FinishedAt int64     `json:"finishedAt"`
+	DurationMs int64     `json:"durationMs"`
+	startedMon time.Time `json:"-"`
 }
 
 type trayState struct {
@@ -366,45 +368,58 @@ func taskActionLabel(action string) string {
 }
 
 func trayTaskStart(id, source, action, detail string) {
-	now := time.Now().Unix()
+	now := time.Now()
 	if strings.TrimSpace(id) == "" {
-		id = action + "-" + time.Now().Format("150405.000")
+		id = action + "-" + now.Format("150405.000")
 	}
 	if strings.TrimSpace(source) == "" {
 		source = "管理端"
 	}
 	item := trayTaskItem{
-		ID:        id,
-		Action:    action,
-		Label:     taskActionLabel(action),
-		Detail:    strings.TrimSpace(detail),
-		Source:    source,
-		Status:    "running",
-		StartedAt: now,
+		ID:         id,
+		Action:     action,
+		Label:      taskActionLabel(action),
+		Detail:     strings.TrimSpace(detail),
+		Source:     source,
+		Status:     "running",
+		StartedAt:  now.Unix(),
+		startedMon: now,
 	}
 	trayMu.Lock()
 	defer trayMu.Unlock()
-	next := make([]trayTaskItem, 0, 10)
+	next := make([]trayTaskItem, 0, 15)
 	next = append(next, item)
 	for _, old := range trayTasks {
 		if old.ID == id {
 			continue
 		}
 		next = append(next, old)
-		if len(next) >= 10 {
+		if len(next) >= 15 {
 			break
 		}
 	}
 	trayTasks = next
 }
 
+func isSubstantiveRemoteAction(action string) bool {
+	switch action {
+	case "refreshSub", "select", "auto", "upgrade":
+		return true
+	default:
+		return false
+	}
+}
+
 func trayTaskFinish(id, detail string, err error) {
-	now := time.Now().Unix()
+	now := time.Now()
+	var notifyTitle, notifyBody string
 	trayMu.Lock()
-	defer trayMu.Unlock()
 	for i := range trayTasks {
 		if trayTasks[i].ID == id {
-			trayTasks[i].FinishedAt = now
+			trayTasks[i].FinishedAt = now.Unix()
+			if !trayTasks[i].startedMon.IsZero() {
+				trayTasks[i].DurationMs = now.Sub(trayTasks[i].startedMon).Milliseconds()
+			}
 			if err != nil {
 				trayTasks[i].Status = "error"
 				if d := strings.TrimSpace(err.Error()); d != "" {
@@ -419,9 +434,37 @@ func trayTaskFinish(id, detail string, err error) {
 					trayTasks[i].Detail = d
 				}
 			}
-			return
+			if trayTasks[i].Source == "管理端" && isSubstantiveRemoteAction(trayTasks[i].Action) {
+				notifyTitle = "SmartRealm · 收到管理端指令"
+				lbl := trayTasks[i].Label
+				if trayTasks[i].Detail != "" {
+					lbl += "（" + trayTasks[i].Detail + "）"
+				}
+				if err != nil {
+					notifyBody = lbl + " 执行失败"
+				} else {
+					notifyBody = lbl + " 已完成"
+				}
+			}
+			break
 		}
 	}
+	trayMu.Unlock()
+	if notifyTitle != "" && notifyBody != "" {
+		go notifyOS(notifyTitle, notifyBody)
+	}
+}
+
+func clearTrayTasks() {
+	trayMu.Lock()
+	kept := make([]trayTaskItem, 0, 2)
+	for _, t := range trayTasks {
+		if t.Status == "running" {
+			kept = append(kept, t)
+		}
+	}
+	trayTasks = kept
+	trayMu.Unlock()
 }
 
 func snapshotTrayState() trayState {
@@ -561,6 +604,8 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			}
 		case "log":
 			go openAgentLogFile()
+		case "clearTasks":
+			clearTrayTasks()
 		case "quit":
 			go func() {
 				if cb.OnQuit != nil {
