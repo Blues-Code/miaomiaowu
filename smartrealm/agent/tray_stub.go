@@ -39,6 +39,10 @@ func updateTraySpeed(_, _ int64) {}
 
 func updateTrayNodeDelays(_ map[string]int) {}
 
+func trayTaskStart(_, _, _, _ string) {}
+
+func trayTaskFinish(_, _ string, _ error) {}
+
 func updateTrayState(_ trayState) {}
 
 func stopTray() {}

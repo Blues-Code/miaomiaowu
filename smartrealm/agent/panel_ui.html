@@ -292,6 +292,63 @@
   }
   .nav-link:hover { color: var(--text); border-color: rgba(100,116,139,0.35); background: var(--card-2); }
 
+  /* Remote/Local Task Status Strip */
+  .task-wrap {
+    background: var(--card); border: 1px solid var(--border); border-radius: 11px;
+    box-shadow: var(--shadow); overflow: hidden; flex-shrink: 0;
+  }
+  .task-wrap.running {
+    background: rgba(37, 99, 235, 0.06); border-color: rgba(37, 99, 235, 0.28);
+  }
+  .task-wrap.error {
+    background: rgba(239, 68, 68, 0.06); border-color: rgba(239, 68, 68, 0.26);
+  }
+  .task-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    padding: 6px 9px; cursor: pointer; user-select: none;
+  }
+  .task-left { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
+  .task-ind {
+    width: 12px; height: 12px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center;
+  }
+  .task-spin {
+    width: 11px; height: 11px; border-radius: 50%;
+    border: 1.8px solid rgba(37, 99, 235, 0.25); border-top-color: var(--accent);
+    animation: srSpin 0.8s linear infinite;
+  }
+  @keyframes srSpin { to { transform: rotate(360deg); } }
+  .task-dot-ok { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
+  .task-dot-err { width: 7px; height: 7px; border-radius: 50%; background: var(--bad); }
+  .task-src {
+    font-size: 9.5px; font-weight: 700; padding: 1px 5px; border-radius: 5px; flex-shrink: 0;
+    background: rgba(37, 99, 235, 0.12); color: var(--accent);
+  }
+  .task-src.local { background: var(--card-2); color: var(--muted); }
+  .task-msg {
+    font-size: 11px; font-weight: 600; color: var(--text);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .task-right { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
+  .task-time { font-size: 10px; font-variant-numeric: tabular-nums; color: var(--muted); }
+  .task-chev { font-size: 10px; color: var(--muted); transition: transform 0.15s; }
+  .task-wrap.open .task-chev { transform: rotate(180deg); }
+  .task-drawer {
+    display: none; border-top: 1px solid var(--border); max-height: 112px; overflow-y: auto;
+    padding: 4px 8px 6px; background: var(--card);
+  }
+  .task-wrap.open .task-drawer { display: block; }
+  .task-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    padding: 3.5px 0; font-size: 10.5px; border-bottom: 1px dashed rgba(100,116,139,0.14);
+  }
+  .task-row:last-child { border-bottom: none; }
+  .task-row-l { display: flex; align-items: center; gap: 5px; min-width: 0; flex: 1; }
+  .task-row-txt { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text); }
+  .task-row-st { font-size: 10px; font-weight: 600; flex-shrink: 0; }
+  .task-row-st.running { color: var(--accent); }
+  .task-row-st.done { color: var(--ok); }
+  .task-row-st.error { color: var(--bad); }
+
   /* Toast */
   .toast {
     position: fixed; left: 50%; bottom: 44px; transform: translateX(-50%) translateY(8px);
@@ -366,6 +423,21 @@
     </button>
   </section>
 
+  <section class="task-wrap" id="taskWrap" style="display:none">
+    <div class="task-bar" onclick="toggleTaskDrawer()" title="点击展开/收起最近远控与操作记录">
+      <div class="task-left">
+        <span class="task-ind" id="taskInd"></span>
+        <span class="task-src" id="taskSrc">管理端</span>
+        <span class="task-msg" id="taskMsg"></span>
+      </div>
+      <div class="task-right">
+        <span class="task-time" id="taskTime"></span>
+        <span class="task-chev" id="taskChev">▾</span>
+      </div>
+    </div>
+    <div class="task-drawer" id="taskDrawer"></div>
+  </section>
+
   <section class="nodes-card">
     <div class="seg-bar">
       <button type="button" class="seg-btn active" id="tabNodes" onclick="switchTab('nodes')">
@@ -419,6 +491,67 @@ let activeTab = 'nodes';
 let selectedProv = '全部';
 let speedHistory = new Array(24).fill(0);
 let toastTimer = null;
+let taskDrawerOpen = false;
+
+function toggleTaskDrawer() {
+  taskDrawerOpen = !taskDrawerOpen;
+  document.getElementById('taskWrap').classList.toggle('open', taskDrawerOpen);
+}
+
+function fmtHMS(unixSec) {
+  if (!unixSec) return '';
+  const d = new Date(unixSec * 1000);
+  const pad = n => String(n).padStart(2, '0');
+  return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+}
+
+function escHtml(s) {
+  return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+function renderTasks(tasks) {
+  const wrap = document.getElementById('taskWrap');
+  if (!tasks || !tasks.length) {
+    wrap.style.display = 'none';
+    return;
+  }
+  wrap.style.display = 'block';
+  const latest = tasks[0];
+  wrap.className = 'task-wrap ' + (latest.status || '') + (taskDrawerOpen ? ' open' : '');
+
+  const ind = document.getElementById('taskInd');
+  if (latest.status === 'running') {
+    ind.innerHTML = '<span class="task-spin"></span>';
+  } else if (latest.status === 'error') {
+    ind.innerHTML = '<span class="task-dot-err"></span>';
+  } else {
+    ind.innerHTML = '<span class="task-dot-ok"></span>';
+  }
+
+  const srcEl = document.getElementById('taskSrc');
+  srcEl.textContent = latest.source || '管理端';
+  srcEl.className = 'task-src' + (latest.source === '本机' ? ' local' : '');
+
+  const detail = latest.detail ? (' · ' + latest.detail) : '';
+  const verb = latest.status === 'running' ? '正在执行 ' : (latest.status === 'error' ? '失败 · ' : '已完成 · ');
+  document.getElementById('taskMsg').textContent = verb + (latest.label || latest.action) + detail;
+  document.getElementById('taskTime').textContent = fmtHMS(latest.finishedAt || latest.startedAt);
+  document.getElementById('taskChev').textContent = tasks.length > 1 ? ('(' + tasks.length + ') ▾') : '▾';
+
+  document.getElementById('taskDrawer').innerHTML = tasks.slice(0, 8).map(t => {
+    const stText = t.status === 'running' ? '执行中' : (t.status === 'error' ? '失败' : '完成');
+    const srcCls = t.source === '本机' ? 'task-src local' : 'task-src';
+    const dTxt = t.detail ? (' · ' + t.detail) : '';
+    return `<div class="task-row">
+      <div class="task-row-l">
+        <span class="${srcCls}">${escHtml(t.source || '管理端')}</span>
+        <span class="task-row-txt" title="${escHtml((t.label || t.action) + dTxt)}">${escHtml((t.label || t.action) + dTxt)}</span>
+      </div>
+      <span class="task-row-st ${escHtml(t.status || 'done')}">${stText}</span>
+      <span class="task-time">${fmtHMS(t.finishedAt || t.startedAt)}</span>
+    </div>`;
+  }).join('');
+}
 
 function switchTab(tab) {
   activeTab = tab;
@@ -681,6 +814,7 @@ function applyState(st) {
   document.getElementById('btnAuto').disabled = !st.online;
 
   document.getElementById('tabNodesBadge').textContent = st.online ? String((st.routes || []).length) : '0';
+  renderTasks(st.tasks || []);
   renderProviders(st.routes || []);
   renderNodes();
   renderMesh();

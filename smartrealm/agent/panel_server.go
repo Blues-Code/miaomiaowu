@@ -61,6 +61,17 @@ type trayMeshState struct {
 	Peers       []trayMeshPeer `json:"peers"`
 }
 
+type trayTaskItem struct {
+	ID         string `json:"id"`
+	Action     string `json:"action"`
+	Label      string `json:"label"`
+	Detail     string `json:"detail"`
+	Source     string `json:"source"`
+	Status     string `json:"status"`
+	StartedAt  int64  `json:"startedAt"`
+	FinishedAt int64  `json:"finishedAt"`
+}
+
 type trayState struct {
 	Online    bool            `json:"online"`
 	Version   string          `json:"version"`
@@ -76,6 +87,7 @@ type trayState struct {
 	DownSpeed int64           `json:"downSpeed"`
 	Routes    []trayRouteItem `json:"routes"`
 	Mesh      trayMeshState   `json:"mesh"`
+	Tasks     []trayTaskItem  `json:"tasks"`
 }
 
 type trayCallbacks struct {
@@ -91,6 +103,7 @@ var (
 	trayActive       bool
 	trayLastState    trayState
 	trayNodeDelays   = map[string]int{}
+	trayTasks        []trayTaskItem
 	trayUpSpeed      int64
 	trayDownSpeed    int64
 	trayPanelURL     string
@@ -326,6 +339,91 @@ func updateTrayState(st trayState) {
 	}
 }
 
+func taskActionLabel(action string) string {
+	switch strings.TrimSpace(action) {
+	case "refreshSub":
+		return "远程刷新订阅"
+	case "select":
+		return "切换线路"
+	case "auto":
+		return "恢复自动择优"
+	case "measure":
+		return "探测当前线路"
+	case "all":
+		return "全量测速"
+	case "fullPath":
+		return "全链路探测"
+	case "upgrade":
+		return "在线热升级"
+	case "connections":
+		return "采集实时连接"
+	default:
+		if action == "" {
+			return "执行指令"
+		}
+		return action
+	}
+}
+
+func trayTaskStart(id, source, action, detail string) {
+	now := time.Now().Unix()
+	if strings.TrimSpace(id) == "" {
+		id = action + "-" + time.Now().Format("150405.000")
+	}
+	if strings.TrimSpace(source) == "" {
+		source = "管理端"
+	}
+	item := trayTaskItem{
+		ID:        id,
+		Action:    action,
+		Label:     taskActionLabel(action),
+		Detail:    strings.TrimSpace(detail),
+		Source:    source,
+		Status:    "running",
+		StartedAt: now,
+	}
+	trayMu.Lock()
+	defer trayMu.Unlock()
+	next := make([]trayTaskItem, 0, 10)
+	next = append(next, item)
+	for _, old := range trayTasks {
+		if old.ID == id {
+			continue
+		}
+		next = append(next, old)
+		if len(next) >= 10 {
+			break
+		}
+	}
+	trayTasks = next
+}
+
+func trayTaskFinish(id, detail string, err error) {
+	now := time.Now().Unix()
+	trayMu.Lock()
+	defer trayMu.Unlock()
+	for i := range trayTasks {
+		if trayTasks[i].ID == id {
+			trayTasks[i].FinishedAt = now
+			if err != nil {
+				trayTasks[i].Status = "error"
+				if d := strings.TrimSpace(err.Error()); d != "" {
+					if len(d) > 80 {
+						d = d[:80] + "…"
+					}
+					trayTasks[i].Detail = d
+				}
+			} else {
+				trayTasks[i].Status = "done"
+				if d := strings.TrimSpace(detail); d != "" {
+					trayTasks[i].Detail = d
+				}
+			}
+			return
+		}
+	}
+}
+
 func snapshotTrayState() trayState {
 	trayMu.Lock()
 	defer trayMu.Unlock()
@@ -345,6 +443,11 @@ func snapshotTrayState() trayState {
 			}
 		}
 		st.Routes = cp
+	}
+	if len(trayTasks) > 0 {
+		cp := make([]trayTaskItem, len(trayTasks))
+		copy(cp, trayTasks)
+		st.Tasks = cp
 	}
 	return st
 }

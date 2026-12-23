@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "0.7.1"
+	agentVersion           = "0.7.2"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -1456,23 +1456,34 @@ func cmdRun(args []string) error {
 		}
 		trayActionMu.Lock()
 		trayMeasureFn = func() {
-			if err := snapshot(); err != nil {
+			tid := "local-measure-" + time.Now().Format("150405.000")
+			trayTaskStart(tid, "本机", "measure", "")
+			err := snapshot()
+			if err != nil {
 				log.Printf("tray measure warning: %v", err)
 			}
+			trayTaskFinish(tid, "", err)
 		}
 		trayAllFn = func() {
+			tid := "local-all-" + time.Now().Format("150405.000")
+			trayTaskStart(tid, "本机", "all", "")
 			mu.Lock()
-			defer mu.Unlock()
-			if err := pushStatus(sessionCtx, cfg, apiBase, "", "all"); err != nil {
+			err := pushStatus(sessionCtx, cfg, apiBase, "", "all")
+			mu.Unlock()
+			if err != nil {
 				log.Printf("tray full speedtest warning: %v", err)
 			}
+			trayTaskFinish(tid, "", err)
 		}
 		traySelectFn = func(node string) {
+			tid := "local-select-" + time.Now().Format("150405.000")
+			trayTaskStart(tid, "本机", "select", node)
 			mu.Lock()
 			defer mu.Unlock()
 			st, err := readGroupState(sessionCtx, apiBase, cfg.ClashSecret, cfg.ProxyGroup)
 			if err != nil {
 				log.Printf("tray select read state failed: %v", err)
+				trayTaskFinish(tid, node, err)
 				return
 			}
 			rawName := st.rawByClean[node]
@@ -1482,19 +1493,31 @@ func cmdRun(args []string) error {
 			_, sc, err := clashRequest(sessionCtx, apiBase, cfg.ClashSecret, http.MethodPut, "/proxies/"+url.PathEscape(cfg.ProxyGroup), map[string]string{"name": rawName}, 5*time.Second)
 			if err != nil || sc < 200 || sc >= 300 {
 				log.Printf("tray select %q failed (HTTP %d): %v", node, sc, err)
+				if err == nil {
+					err = fmt.Errorf("HTTP %d", sc)
+				}
+				trayTaskFinish(tid, node, err)
 				return
 			}
-			_ = pushStatus(sessionCtx, cfg, apiBase, "", "select")
+			err = pushStatus(sessionCtx, cfg, apiBase, "", "select")
+			trayTaskFinish(tid, node, err)
 		}
 		trayAutoFn = func() {
+			tid := "local-auto-" + time.Now().Format("150405.000")
+			trayTaskStart(tid, "本机", "auto", "")
 			mu.Lock()
 			defer mu.Unlock()
 			_, sc, err := clashRequest(sessionCtx, apiBase, cfg.ClashSecret, http.MethodDelete, "/proxies/"+url.PathEscape(cfg.ProxyGroup), nil, 5*time.Second)
 			if err != nil || sc < 200 || sc >= 300 {
 				log.Printf("tray auto reset failed (HTTP %d): %v", sc, err)
+				if err == nil {
+					err = fmt.Errorf("HTTP %d", sc)
+				}
+				trayTaskFinish(tid, "", err)
 				return
 			}
-			_ = pushStatus(sessionCtx, cfg, apiBase, "", "auto")
+			err = pushStatus(sessionCtx, cfg, apiBase, "", "auto")
+			trayTaskFinish(tid, "", err)
 		}
 		trayActionMu.Unlock()
 
@@ -1568,6 +1591,11 @@ func cmdRun(args []string) error {
 					continue
 				}
 				log.Printf("received control job id=%s action=%s node=%s", job.ID, job.Action, job.Node)
+				taskDetail := strings.TrimSpace(job.Node)
+				if taskDetail == "" && job.Action == "upgrade" {
+					taskDetail = strings.TrimSpace(job.Target)
+				}
+				trayTaskStart(job.ID, "管理端", job.Action, taskDetail)
 				execute := func() error {
 					mu.Lock()
 					defer mu.Unlock()
@@ -1635,7 +1663,10 @@ func cmdRun(args []string) error {
 				}
 				if err := execute(); err != nil {
 					log.Printf("job %s execution failed: %v", job.ID, err)
+					trayTaskFinish(job.ID, taskDetail, err)
 					_, _, _ = cfg.signedPost(sessionCtx, map[string]any{"kind": "status", "id": job.ID, "failed": true}, 8*time.Second)
+				} else {
+					trayTaskFinish(job.ID, taskDetail, nil)
 				}
 			}
 		}()
