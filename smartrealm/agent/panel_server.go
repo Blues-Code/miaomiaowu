@@ -115,12 +115,14 @@ var (
 	onTrayIconChange func(online bool)
 	onTrayMenuUpdate func(st trayState)
 
-	meshCacheMu   sync.Mutex
-	meshCacheAt   time.Time
-	meshCacheData trayMeshState
+	meshCacheMu     sync.Mutex
+	meshCacheAt     time.Time
+	meshCacheData   trayMeshState
+	meshFailStreak  int
+	meshRefreshing  bool
 )
 
-func findTailscaleBinary() string {
+func findTailscaleBinaries() []string {
 	var candidates []string
 	if runtime.GOOS == "darwin" {
 		candidates = []string{
@@ -134,15 +136,22 @@ func findTailscaleBinary() string {
 			`C:\Program Files (x86)\Tailscale\tailscale.exe`,
 		}
 	}
+	if p, err := exec.LookPath("tailscale"); err == nil && p != "" {
+		candidates = append(candidates, p)
+	}
+	seen := map[string]struct{}{}
+	out := make([]string, 0, len(candidates))
 	for _, p := range candidates {
-		if st, err := os.Stat(p); err == nil && !st.IsDir() {
-			return p
+		clean := filepath.Clean(p)
+		if _, ok := seen[clean]; ok {
+			continue
+		}
+		if st, err := os.Stat(clean); err == nil && !st.IsDir() {
+			seen[clean] = struct{}{}
+			out = append(out, clean)
 		}
 	}
-	if p, err := exec.LookPath("tailscale"); err == nil {
-		return p
-	}
-	return ""
+	return out
 }
 
 func firstIPv4(ips []string) string {
@@ -154,38 +163,19 @@ func firstIPv4(ips []string) string {
 	return ""
 }
 
-func readLocalMeshState() trayMeshState {
-	meshCacheMu.Lock()
-	if time.Since(meshCacheAt) < 5*time.Second && !meshCacheAt.IsZero() {
-		cached := meshCacheData
-		meshCacheMu.Unlock()
-		return cached
-	}
-	meshCacheMu.Unlock()
-
-	res := trayMeshState{State: "NotInstalled", Peers: []trayMeshPeer{}}
-	bin := findTailscaleBinary()
-	if bin == "" {
-		meshCacheMu.Lock()
-		meshCacheData = res
-		meshCacheAt = time.Now()
-		meshCacheMu.Unlock()
-		return res
-	}
-	res.Installed = true
-
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+func probeTailscaleBinary(bin string) (trayMeshState, bool, bool) {
+	res := trayMeshState{Installed: true, State: "Stopped", Peers: []trayMeshPeer{}}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "status", "--json")
 	cmd.Env = append(os.Environ(), "TAILSCALE_BE_CLI=1")
 	out, err := cmd.Output()
 	if err != nil || len(out) == 0 {
-		res.State = "Stopped"
-		meshCacheMu.Lock()
-		meshCacheData = res
-		meshCacheAt = time.Now()
-		meshCacheMu.Unlock()
-		return res
+		if ctx.Err() == context.DeadlineExceeded {
+			res.State = "查询超时"
+			return res, false, true
+		}
+		return res, false, false
 	}
 
 	var parsed struct {
@@ -206,60 +196,141 @@ func readLocalMeshState() trayMeshState {
 		} `json:"Peer"`
 	}
 	if err := json.Unmarshal(out, &parsed); err != nil {
+		return res, false, false
+	}
+	res.State = parsed.BackendState
+	if res.State == "" {
 		res.State = "Stopped"
-	} else {
-		res.State = parsed.BackendState
-		res.Running = parsed.BackendState == "Running"
-		res.SelfName = strings.TrimSpace(parsed.Self.HostName)
-		res.SelfIP = firstIPv4(parsed.Self.TailscaleIPs)
+	}
+	res.Running = parsed.BackendState == "Running"
+	res.SelfName = strings.TrimSpace(parsed.Self.HostName)
+	res.SelfIP = firstIPv4(parsed.Self.TailscaleIPs)
 
-		if res.SelfIP != "" || res.SelfName != "" {
-			selfOn := res.Running
-			res.Peers = append(res.Peers, trayMeshPeer{
-				Name:     res.SelfName,
-				IP:       res.SelfIP,
-				OS:       parsed.Self.OS,
-				Online:   selfOn,
-				Self:     true,
-				LinkType: "本机",
-			})
-			res.TotalCount++
-			if selfOn {
-				res.OnlineCount++
-			}
+	if res.SelfIP != "" || res.SelfName != "" {
+		selfOn := res.Running
+		res.Peers = append(res.Peers, trayMeshPeer{
+			Name:     res.SelfName,
+			IP:       res.SelfIP,
+			OS:       parsed.Self.OS,
+			Online:   selfOn,
+			Self:     true,
+			LinkType: "本机",
+		})
+		res.TotalCount++
+		if selfOn {
+			res.OnlineCount++
 		}
-		for _, p := range parsed.Peer {
-			ip := firstIPv4(p.TailscaleIPs)
-			link := "离线"
-			if p.Online {
-				if strings.TrimSpace(p.CurAddr) != "" {
-					link = "P2P 直连"
-				} else if strings.Contains(strings.ToLower(p.Relay), "cn") || strings.Contains(strings.ToLower(p.Relay), "tencent") {
-					link = "国内中继"
-				} else if p.Relay != "" {
-					link = "中继 " + p.Relay
-				} else {
-					link = "在线"
-				}
-				res.OnlineCount++
+	}
+	for _, p := range parsed.Peer {
+		ip := firstIPv4(p.TailscaleIPs)
+		link := "离线"
+		if p.Online {
+			if strings.TrimSpace(p.CurAddr) != "" {
+				link = "P2P 直连"
+			} else if strings.Contains(strings.ToLower(p.Relay), "cn") || strings.Contains(strings.ToLower(p.Relay), "tencent") {
+				link = "国内中继"
+			} else if p.Relay != "" {
+				link = "中继 " + p.Relay
+			} else {
+				link = "在线"
 			}
-			res.TotalCount++
-			res.Peers = append(res.Peers, trayMeshPeer{
-				Name:     strings.TrimSpace(p.HostName),
-				IP:       ip,
-				OS:       p.OS,
-				Online:   p.Online,
-				Self:     false,
-				LinkType: link,
-			})
+			res.OnlineCount++
+		}
+		res.TotalCount++
+		res.Peers = append(res.Peers, trayMeshPeer{
+			Name:     strings.TrimSpace(p.HostName),
+			IP:       ip,
+			OS:       p.OS,
+			Online:   p.Online,
+			Self:     false,
+			LinkType: link,
+		})
+	}
+	return res, true, false
+}
+
+func refreshLocalMeshState() trayMeshState {
+	bins := findTailscaleBinaries()
+	if len(bins) == 0 {
+		res := trayMeshState{State: "NotInstalled", Peers: []trayMeshPeer{}}
+		meshCacheMu.Lock()
+		meshCacheData = res
+		meshCacheAt = time.Now()
+		meshFailStreak = 0
+		meshCacheMu.Unlock()
+		return res
+	}
+
+	var best trayMeshState
+	hasParsed := false
+	anyTimeout := false
+	for _, bin := range bins {
+		st, ok, timedOut := probeTailscaleBinary(bin)
+		if timedOut {
+			anyTimeout = true
+		}
+		if ok && st.Running {
+			meshCacheMu.Lock()
+			meshCacheData = st
+			meshCacheAt = time.Now()
+			meshFailStreak = 0
+			meshCacheMu.Unlock()
+			return st
+		}
+		if ok && !hasParsed {
+			best = st
+			hasParsed = true
+		}
+	}
+
+	if !hasParsed {
+		best = trayMeshState{Installed: true, State: "Stopped", Peers: []trayMeshPeer{}}
+		if anyTimeout {
+			best.State = "查询超时，重试中"
 		}
 	}
 
 	meshCacheMu.Lock()
-	meshCacheData = res
+	defer meshCacheMu.Unlock()
+	// Anti-flap debounce: if previously Running, require 2 consecutive misses before flipping offline.
+	if meshCacheData.Running && !best.Running {
+		meshFailStreak++
+		if meshFailStreak < 2 {
+			meshCacheAt = time.Now()
+			return meshCacheData
+		}
+	} else {
+		meshFailStreak = 0
+	}
+	meshCacheData = best
 	meshCacheAt = time.Now()
+	return best
+}
+
+func readLocalMeshState() trayMeshState {
+	meshCacheMu.Lock()
+	hasCache := !meshCacheAt.IsZero()
+	fresh := hasCache && time.Since(meshCacheAt) < 10*time.Second
+	cached := meshCacheData
+	refreshing := meshRefreshing
+	if !fresh && !refreshing && hasCache {
+		meshRefreshing = true
+		meshCacheMu.Unlock()
+		go func() {
+			defer func() {
+				meshCacheMu.Lock()
+				meshRefreshing = false
+				meshCacheMu.Unlock()
+			}()
+			_ = refreshLocalMeshState()
+		}()
+		return cached
+	}
 	meshCacheMu.Unlock()
-	return res
+	if fresh {
+		return cached
+	}
+	return refreshLocalMeshState()
 }
 
 func inferRouteProvider(name string) string {
