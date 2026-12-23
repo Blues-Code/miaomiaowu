@@ -1,7 +1,8 @@
 .page {
-  max-width: 1200px;
+  width: 100%;
+  max-width: 1240px;
   margin: 0 auto;
-  padding: 20px 20px 56px;
+  padding: 80px 20px 56px;
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -437,4 +438,96 @@
   border: 1px solid var(--border);
   background: var(--background);
   font-size: 12.5px;
+}
+
+.dirGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+@media (max-width: 820px) {
+  .dirGrid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.dirGroup {
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dirTitle {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--foreground);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.dirCards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 520px) {
+  .dirCards {
+    grid-template-columns: 1fr;
+  }
+}
+
+.dirCard {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  text-align: left;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.dirCard:hover {
+  border-color: rgba(124, 58, 237, 0.45);
+  background: rgba(124, 58, 237, 0.04);
+  transform: translateY(-1px);
+}
+
+.dirIcon {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.dirText {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.dirText strong {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--foreground);
+}
+
+.dirText span {
+  font-size: 11px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }

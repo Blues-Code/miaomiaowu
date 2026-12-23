@@ -1092,6 +1092,155 @@ function CheckupPage() {
               </div>
             </section>
           )}
+
+          {/* 工具直达目录（对标 1ms.dog 底部工具卡，点击即可单独运行对应检测） */}
+          <section className={s.dirGrid}>
+            <div className={s.dirGroup}>
+              <div className={s.dirTitle}>
+                <span>IP 与隐私工具</span>
+                <span className='text-[11px] font-normal text-muted-foreground'>点击单项即刻实测</span>
+              </div>
+              <div className={s.dirCards}>
+                <button
+                  type='button'
+                  className={s.dirCard}
+                  onClick={() => {
+                    setPillar('privacy')
+                    if (!whoami) void runWhoamiAndIP()
+                  }}
+                >
+                  <span className={s.dirIcon} style={{ background: 'rgba(16,185,129,0.12)', color: '#059669' }}>
+                    <Fingerprint className='h-4 w-4' />
+                  </span>
+                  <span className={s.dirText}>
+                    <strong>你是谁</strong>
+                    <span>浏览器指纹与 WebRTC 防泄露</span>
+                  </span>
+                </button>
+                <button
+                  type='button'
+                  className={s.dirCard}
+                  onClick={() => {
+                    setPillar('privacy')
+                    if (!ipQuality) void runWhoamiAndIP()
+                  }}
+                >
+                  <span className={s.dirIcon} style={{ background: 'rgba(124,58,237,0.12)', color: '#7c3aed' }}>
+                    <Shield className='h-4 w-4' />
+                  </span>
+                  <span className={s.dirText}>
+                    <strong>IP 质量与黑名单</strong>
+                    <span>纯净度评分、ASN 与 5 家 DNSBL</span>
+                  </span>
+                </button>
+                <button
+                  type='button'
+                  className={s.dirCard}
+                  onClick={() => {
+                    setPillar('privacy')
+                    if (!whoami) void runWhoamiAndIP()
+                  }}
+                >
+                  <span className={s.dirIcon} style={{ background: 'rgba(6,182,212,0.12)', color: '#0891b2' }}>
+                    <Radar className='h-4 w-4' />
+                  </span>
+                  <span className={s.dirText}>
+                    <strong>出口照妖镜</strong>
+                    <span>国内直连 vs 海外代理双出口</span>
+                  </span>
+                </button>
+                <button
+                  type='button'
+                  className={s.dirCard}
+                  onClick={() => {
+                    setPillar('privacy')
+                    if (!unlock) void runUnlock()
+                  }}
+                >
+                  <span className={s.dirIcon} style={{ background: 'rgba(236,72,153,0.12)', color: '#db2777' }}>
+                    <Lock className='h-4 w-4' />
+                  </span>
+                  <span className={s.dirText}>
+                    <strong>AI / 流媒体解锁</strong>
+                    <span>ChatGPT、Claude、Netflix 等 18 项</span>
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            <div className={s.dirGroup}>
+              <div className={s.dirTitle}>
+                <span>网络与连通工具</span>
+                <span className='text-[11px] font-normal text-muted-foreground'>全自建测速与诊断</span>
+              </div>
+              <div className={s.dirCards}>
+                <button
+                  type='button'
+                  className={s.dirCard}
+                  onClick={() => {
+                    setPillar('network')
+                    if (!speed) void runSpeedAndBloat()
+                  }}
+                >
+                  <span className={s.dirIcon} style={{ background: 'rgba(79,70,229,0.12)', color: '#4f46e5' }}>
+                    <Gauge className='h-4 w-4' />
+                  </span>
+                  <span className={s.dirText}>
+                    <strong>双向网速 & Bufferbloat</strong>
+                    <span>下载/上传曲线与满载延迟评级</span>
+                  </span>
+                </button>
+                <button
+                  type='button'
+                  className={s.dirCard}
+                  onClick={() => {
+                    setPillar('network')
+                    if (latencies.length === 0) void runLatencies()
+                  }}
+                >
+                  <span className={s.dirIcon} style={{ background: 'rgba(249,115,22,0.12)', color: '#ea580c' }}>
+                    <Activity className='h-4 w-4' />
+                  </span>
+                  <span className={s.dirText}>
+                    <strong>全球服务延迟</strong>
+                    <span>AI、国内直连、开发与流媒体 20 站</span>
+                  </span>
+                </button>
+                <button
+                  type='button'
+                  className={s.dirCard}
+                  onClick={() => {
+                    setPillar('network')
+                    if (!dnsData) void runDNS()
+                  }}
+                >
+                  <span className={s.dirIcon} style={{ background: 'rgba(14,165,233,0.12)', color: '#0284c7' }}>
+                    <Globe className='h-4 w-4' />
+                  </span>
+                  <span className={s.dirText}>
+                    <strong>DoH 竞速 & 域名透视</strong>
+                    <span>5 大公共 DoH 对比 + 完整 DNS 记录</span>
+                  </span>
+                </button>
+                <button
+                  type='button'
+                  className={s.dirCard}
+                  onClick={() => {
+                    setPillar('network')
+                    if (!whoami) void runWhoamiAndIP()
+                  }}
+                >
+                  <span className={s.dirIcon} style={{ background: 'rgba(20,184,166,0.12)', color: '#0d9488' }}>
+                    <Wifi className='h-4 w-4' />
+                  </span>
+                  <span className={s.dirText}>
+                    <strong>IPv6 协议栈检测</strong>
+                    <span>双栈可达性与防泄露状态检查</span>
+                  </span>
+                </button>
+              </div>
+            </div>
+          </section>
         </>
       )}
 
