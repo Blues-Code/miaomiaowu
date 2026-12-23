@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { QRCodeCanvas } from "qrcode.react";
-import { Check, ChevronDown, Copy, Pencil, Plus, ScanLine, Smartphone, Trash2, X } from "lucide-react";
+import { Check, ChevronDown, Copy, Download, Pencil, Plus, ScanLine, Smartphone, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import { confirmDialog } from "@/lib/confirm-dialog";
+import { SR_CN_ENTRY_ORIGIN } from "@/lib/smartrealm-config";
 import { api } from "@/lib/api";
 import { useNowSec } from "@/hooks/use-now-sec";
 import { Button } from "@/components/ui/button";
@@ -108,11 +109,42 @@ const MOBILE_API: Record<MobileDeviceScope, string> = {
 /** 有待扫码的配对时轮询间隔:手机扫完几秒内面板就能显示机型 */
 const PENDING_POLL_MS = 3000;
 
-/** 设备专属订阅地址。不带 t 参数,由服务端按客户端 UA 自动选择格式。 */
-export function mobileDeviceURL(token: string): string {
-  const origin =
+/** 设备专属订阅地址。默认走国内加密反代入口（裸网扫码免翻墙），可切换海外主站。 */
+export function mobileDeviceURL(token: string, useDomestic = true): string {
+  const fallbackOrigin =
     typeof window !== "undefined" ? window.location.origin : "http://localhost";
+  const origin = useDomestic && SR_CN_ENTRY_ORIGIN ? SR_CN_ENTRY_ORIGIN : fallbackOrigin;
   return `${origin}/api/mobile/sub/${encodeURIComponent(token)}`;
+}
+
+/** 离线兜底：直接导出该手机专属的 v2rayNG Xray JSON 配置文件，可通过微信/隔空投送发给手机离线导入。 */
+export async function downloadMobileOfflineConfig(d: MobileDeviceRecord): Promise<void> {
+  if (!d.token) return;
+  try {
+    const origin =
+      typeof window !== "undefined" ? window.location.origin : "http://localhost";
+    const res = await fetch(
+      `${origin}/api/mobile/sub/${encodeURIComponent(d.token)}?t=v2rayng`,
+      { cache: "no-store" },
+    );
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const text = await res.text();
+    const blob = new Blob([text], { type: "application/json;charset=utf-8" });
+    const blobUrl = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const safeLabel = (d.label || d.id).replace(/[^a-zA-Z0-9\u4e00-\u9fa5._-]+/g, "_");
+    a.href = blobUrl;
+    a.download = `SmartRealm-${safeLabel}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+    toast.success("已导出离线配置 JSON（可在 v2rayNG 里直接导入本地配置）");
+  } catch (err) {
+    toast.error(`导出离线配置失败：${err instanceof Error ? err.message : "请重试"}`);
+  }
 }
 
 const CLIENT_LABELS: Record<string, string> = {
@@ -356,9 +388,12 @@ export function MobilePairQR({
 }) {
   // 定时刷新的本地时钟,二维码到期后无需等轮询也能切到"已过期"
   const nowSec = useNowSec(5_000);
+  const [useDomestic, setUseDomestic] = useState(true);
   const expired =
     device.status === "pending" && device.expiresAt > 0 && device.expiresAt < nowSec;
-  const url = device.token ? `${mobileDeviceURL(device.token)}#${encodeURIComponent(subName)}` : "";
+  const url = device.token
+    ? `${mobileDeviceURL(device.token, useDomestic)}#${encodeURIComponent(subName)}`
+    : "";
 
   if (device.status === "active") {
     return (
@@ -385,11 +420,37 @@ export function MobilePairQR({
   }
   return (
     <div className="flex flex-col items-center gap-2">
+      {SR_CN_ENTRY_ORIGIN && (
+        <div className="inline-flex rounded-lg border border-border bg-muted/50 p-0.5 text-[11px]">
+          <button
+            type="button"
+            onClick={() => setUseDomestic(true)}
+            className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
+              useDomestic
+                ? "bg-background text-emerald-600 shadow-xs dark:text-emerald-400"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            国内直连（免翻墙）
+          </button>
+          <button
+            type="button"
+            onClick={() => setUseDomestic(false)}
+            className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
+              !useDomestic
+                ? "bg-background text-foreground shadow-xs"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            海外主站
+          </button>
+        </div>
+      )}
       <div className="rounded-xl bg-white p-2.5">
         <QRCodeCanvas value={url} size={size} level="M" />
       </div>
       <span className="text-center text-xs text-muted-foreground">
-        用手机相机或微信扫码：自动识别机型并引导导入
+        用手机相机或微信扫码：自动识别机型并引导导入（国内裸网直连秒开）
         <br />
         也可在 v2rayNG / 小火箭里直接扫（只能记录客户端名称）
       </span>
@@ -539,14 +600,24 @@ export function MobileDeviceCard({
               </button>
             )}
             {d.token && (
-              <button
-                type="button"
-                title="复制专属链接"
-                onClick={() => void copyLink()}
-                className="inline-flex size-6.5 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
-              >
-                <Copy className="size-3.5" />
-              </button>
+              <>
+                <button
+                  type="button"
+                  title="导出离线 JSON 配置（无网兜底）"
+                  onClick={() => void downloadMobileOfflineConfig(d)}
+                  className="inline-flex size-6.5 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+                >
+                  <Download className="size-3.5" />
+                </button>
+                <button
+                  type="button"
+                  title="复制专属链接（国内直连）"
+                  onClick={() => void copyLink()}
+                  className="inline-flex size-6.5 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+                >
+                  <Copy className="size-3.5" />
+                </button>
+              </>
             )}
             <button
               type="button"
@@ -739,9 +810,14 @@ export function MobileDevicesPanel({ nowSec }: { nowSec: number }) {
                         </button>
                       )}
                       {d.token && (
-                        <button type="button" title="复制专属链接" onClick={() => void copyLink(d)} className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted">
-                          <Copy className="size-3.5" />
-                        </button>
+                        <>
+                          <button type="button" title="导出离线 JSON 配置" onClick={() => void downloadMobileOfflineConfig(d)} className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted">
+                            <Download className="size-3.5" />
+                          </button>
+                          <button type="button" title="复制专属链接（国内直连）" onClick={() => void copyLink(d)} className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted">
+                            <Copy className="size-3.5" />
+                          </button>
+                        </>
                       )}
                       <button type="button" title={d.verified ? "吊销" : "移除"} onClick={() => void actions.revoke(d)} className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive">
                         <Trash2 className="size-3.5" />
