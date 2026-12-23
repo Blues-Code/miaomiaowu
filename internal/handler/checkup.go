@@ -1,0 +1,645 @@
+package handler
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+type checkupIPInfo struct {
+	IP          string  `json:"ip"`
+	Country     string  `json:"country"`
+	CountryCode string  `json:"countryCode"`
+	Region      string  `json:"region"`
+	City        string  `json:"city"`
+	ISP         string  `json:"isp"`
+	Org         string  `json:"org"`
+	ASN         string  `json:"asn"`
+	Timezone    string  `json:"timezone"`
+	Hosting     bool    `json:"hosting"`
+	Proxy       bool    `json:"proxy"`
+	Mobile      bool    `json:"mobile"`
+	Source      string  `json:"source"`
+	Lat         float64 `json:"lat,omitempty"`
+	Lon         float64 `json:"lon,omitempty"`
+}
+
+type dnsblResult struct {
+	Provider string `json:"provider"`
+	Listed   bool   `json:"listed"`
+}
+
+type ipQualityResp struct {
+	Info        checkupIPInfo `json:"info"`
+	Score       int           `json:"score"`
+	Grade       string        `json:"grade"`
+	Verdict     string        `json:"verdict"`
+	NetworkType string        `json:"networkType"`
+	Blacklists  []dnsblResult `json:"blacklists"`
+	ListedCount int           `json:"listedCount"`
+	Signals     []string      `json:"signals"`
+	CheckedAt   int64         `json:"checkedAt"`
+}
+
+var (
+	ipQualityCacheMu sync.RWMutex
+	ipQualityCache   = map[string]struct {
+		resp      ipQualityResp
+		expiresAt time.Time
+	}{}
+)
+
+func clientRemoteIP(r *http.Request) string {
+	for _, h := range []string{"CF-Connecting-IP", "X-Real-IP", "X-Forwarded-For"} {
+		v := strings.TrimSpace(r.Header.Get(h))
+		if v == "" {
+			continue
+		}
+		if idx := strings.Index(v, ","); idx >= 0 {
+			v = strings.TrimSpace(v[:idx])
+		}
+		if ip := net.ParseIP(v); ip != nil && !ip.IsLoopback() && !ip.IsPrivate() {
+			return ip.String()
+		}
+	}
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err == nil {
+		if ip := net.ParseIP(host); ip != nil {
+			return ip.String()
+		}
+	}
+	return strings.TrimSpace(r.RemoteAddr)
+}
+
+func fetchIPIntel(ctx context.Context, ip string) checkupIPInfo {
+	info := checkupIPInfo{IP: ip}
+	client := &http.Client{Timeout: 4 * time.Second}
+
+	// Primary: ip-api.com (rich hosting/proxy/mobile + ASN + timezone)
+	u1 := fmt.Sprintf("http://ip-api.com/json/%s?fields=status,country,countryCode,regionName,city,isp,org,as,timezone,hosting,proxy,mobile,lat,lon,query", url.PathEscape(ip))
+	if req, err := http.NewRequestWithContext(ctx, http.MethodGet, u1, nil); err == nil {
+		if resp, err := client.Do(req); err == nil {
+			defer resp.Body.Close()
+			if resp.StatusCode == 200 {
+				var d struct {
+					Status      string  `json:"status"`
+					Query       string  `json:"query"`
+					Country     string  `json:"country"`
+					CountryCode string  `json:"countryCode"`
+					RegionName  string  `json:"regionName"`
+					City        string  `json:"city"`
+					ISP         string  `json:"isp"`
+					Org         string  `json:"org"`
+					AS          string  `json:"as"`
+					Timezone    string  `json:"timezone"`
+					Hosting     bool    `json:"hosting"`
+					Proxy       bool    `json:"proxy"`
+					Mobile      bool    `json:"mobile"`
+					Lat         float64 `json:"lat"`
+					Lon         float64 `json:"lon"`
+				}
+				if json.NewDecoder(io.LimitReader(resp.Body, 32<<10)).Decode(&d) == nil && d.Status == "success" {
+					info.IP = d.Query
+					info.Country = d.Country
+					info.CountryCode = d.CountryCode
+					info.Region = d.RegionName
+					info.City = d.City
+					info.ISP = d.ISP
+					info.Org = d.Org
+					info.ASN = d.AS
+					info.Timezone = d.Timezone
+					info.Hosting = d.Hosting
+					info.Proxy = d.Proxy
+					info.Mobile = d.Mobile
+					info.Lat = d.Lat
+					info.Lon = d.Lon
+					info.Source = "ip-api"
+					return info
+				}
+			}
+		}
+	}
+
+	// Fallback: ipwho.is
+	u2 := "https://ipwho.is/" + url.PathEscape(ip)
+	if req, err := http.NewRequestWithContext(ctx, http.MethodGet, u2, nil); err == nil {
+		if resp, err := client.Do(req); err == nil {
+			defer resp.Body.Close()
+			if resp.StatusCode == 200 {
+				var d struct {
+					Success     bool    `json:"success"`
+					IP          string  `json:"ip"`
+					Country     string  `json:"country"`
+					CountryCode string  `json:"country_code"`
+					Region      string  `json:"region"`
+					City        string  `json:"city"`
+					Lat         float64 `json:"latitude"`
+					Lon         float64 `json:"longitude"`
+					Connection  struct {
+						ASN int    `json:"asn"`
+						Org string `json:"org"`
+						ISP string `json:"isp"`
+					} `json:"connection"`
+					Timezone struct {
+						ID string `json:"id"`
+					} `json:"timezone"`
+				}
+				if json.NewDecoder(io.LimitReader(resp.Body, 32<<10)).Decode(&d) == nil && d.Success {
+					info.IP = d.IP
+					info.Country = d.Country
+					info.CountryCode = d.CountryCode
+					info.Region = d.Region
+					info.City = d.City
+					info.ISP = d.Connection.ISP
+					info.Org = d.Connection.Org
+					if d.Connection.ASN > 0 {
+						info.ASN = fmt.Sprintf("AS%d %s", d.Connection.ASN, d.Connection.Org)
+					}
+					info.Timezone = d.Timezone.ID
+					info.Lat = d.Lat
+					info.Lon = d.Lon
+					info.Source = "ipwho.is"
+				}
+			}
+		}
+	}
+	return info
+}
+
+func checkDNSBLs(ctx context.Context, ipStr string) []dnsblResult {
+	providers := []struct {
+		name string
+		zone string
+	}{
+		{"Spamhaus ZEN", "zen.spamhaus.org"},
+		{"SpamCop", "bl.spamcop.net"},
+		{"Barracuda", "b.barracudacentral.org"},
+		{"DroneBL", "dnsbl.dronebl.org"},
+		{"UCEPROTECT-L1", "dnsbl-1.uceprotect.net"},
+	}
+	ip := net.ParseIP(ipStr).To4()
+	results := make([]dnsblResult, len(providers))
+	if ip == nil {
+		for i, p := range providers {
+			results[i] = dnsblResult{Provider: p.name, Listed: false}
+		}
+		return results
+	}
+	rev := fmt.Sprintf("%d.%d.%d.%d", ip[3], ip[2], ip[1], ip[0])
+	var wg sync.WaitGroup
+	r := &net.Resolver{}
+	for i, p := range providers {
+		wg.Add(1)
+		go func(idx int, name, zone string) {
+			defer wg.Done()
+			c, cancel := context.WithTimeout(ctx, 2*time.Second)
+			defer cancel()
+			addrs, err := r.LookupHost(c, rev+"."+zone)
+			listed := false
+			if err == nil && len(addrs) > 0 {
+				// Ignore Spamhaus query-refused error codes (127.255.255.x)
+				for _, a := range addrs {
+					if strings.HasPrefix(a, "127.0.0.") {
+						listed = true
+						break
+					}
+				}
+			}
+			results[idx] = dnsblResult{Provider: name, Listed: listed}
+		}(i, p.name, p.zone)
+	}
+	wg.Wait()
+	return results
+}
+
+func computeIPQuality(ctx context.Context, ip string) ipQualityResp {
+	ipQualityCacheMu.RLock()
+	if cached, ok := ipQualityCache[ip]; ok && time.Now().Before(cached.expiresAt) {
+		ipQualityCacheMu.RUnlock()
+		return cached.resp
+	}
+	ipQualityCacheMu.RUnlock()
+
+	var info checkupIPInfo
+	var bls []dnsblResult
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		info = fetchIPIntel(ctx, ip)
+	}()
+	go func() {
+		defer wg.Done()
+		bls = checkDNSBLs(ctx, ip)
+	}()
+	wg.Wait()
+
+	listed := 0
+	for _, b := range bls {
+		if b.Listed {
+			listed++
+		}
+	}
+
+	score := 100
+	signals := []string{}
+	netType := "住宅 / 普通宽带"
+	if info.Mobile {
+		netType = "移动蜂窝网络"
+	} else if info.Hosting {
+		netType = "机房 / 云服务器 (IDC)"
+		score -= 12
+		signals = append(signals, "识别为数据中心 / 云服务商 ASN（部分严格风控站点可能触发验证码）")
+	}
+	if info.Proxy {
+		score -= 22
+		signals = append(signals, "公共代理 / VPN 标记命中")
+	}
+	if listed > 0 {
+		score -= listed * 18
+		signals = append(signals, fmt.Sprintf("命中 %d / %d 个邮件与反垃圾黑名单", listed, len(bls)))
+	} else {
+		signals = append(signals, fmt.Sprintf("全部 %d 个权威 DNSBL 黑名单均未命中", len(bls)))
+	}
+	if score < 0 {
+		score = 0
+	}
+
+	grade, verdict := "A", "极佳 · 非常干净"
+	switch {
+	case score >= 92:
+		grade, verdict = "A+", "极佳 · 纯净度优秀"
+	case score >= 82:
+		grade, verdict = "A", "良好 · 干净可用"
+	case score >= 70:
+		grade, verdict = "B", "正常 · 常规机房出口"
+	case score >= 55:
+		grade, verdict = "C", "一般 · 存在风控风险"
+	default:
+		grade, verdict = "D", "较差 · 建议更换出口"
+	}
+
+	resp := ipQualityResp{
+		Info:        info,
+		Score:       score,
+		Grade:       grade,
+		Verdict:     verdict,
+		NetworkType: netType,
+		Blacklists:  bls,
+		ListedCount: listed,
+		Signals:     signals,
+		CheckedAt:   time.Now().Unix(),
+	}
+
+	ipQualityCacheMu.Lock()
+	ipQualityCache[ip] = struct {
+		resp      ipQualityResp
+		expiresAt time.Time
+	}{resp: resp, expiresAt: time.Now().Add(5 * time.Minute)}
+	ipQualityCacheMu.Unlock()
+	return resp
+}
+
+type unlockItem struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Group     string `json:"group"`
+	Status    string `json:"status"` // ok | blocked | timeout
+	HTTPCode  int    `json:"httpCode"`
+	LatencyMs int    `json:"latencyMs"`
+	Note      string `json:"note"`
+}
+
+func runUnlockChecks(ctx context.Context) []unlockItem {
+	targets := []struct {
+		id, name, group, url string
+		okCodes              []int
+	}{
+		{"chatgpt", "ChatGPT", "AI 服务", "https://chatgpt.com/", []int{200, 301, 302, 307, 403}},
+		{"openai-api", "OpenAI API", "AI 服务", "https://api.openai.com/v1/models", []int{200, 401}},
+		{"claude", "Claude", "AI 服务", "https://claude.ai/", []int{200, 301, 302, 403}},
+		{"gemini", "Google Gemini", "AI 服务", "https://gemini.google.com/", []int{200, 301, 302}},
+		{"perplexity", "Perplexity", "AI 服务", "https://www.perplexity.ai/", []int{200, 301, 302, 403}},
+		{"copilot", "GitHub Copilot", "AI 服务", "https://api.github.com/zen", []int{200}},
+
+		{"youtube", "YouTube", "流媒体", "https://www.youtube.com/generate_204", []int{200, 204}},
+		{"netflix", "Netflix", "流媒体", "https://www.netflix.com/title/80018499", []int{200, 301, 302}},
+		{"disney", "Disney+", "流媒体", "https://www.disneyplus.com/", []int{200, 301, 302}},
+		{"spotify", "Spotify", "流媒体", "https://open.spotify.com/", []int{200, 301, 302}},
+		{"tiktok", "TikTok", "流媒体", "https://www.tiktok.com/", []int{200, 301, 302}},
+		{"twitch", "Twitch", "流媒体", "https://www.twitch.tv/", []int{200, 301, 302}},
+
+		{"google", "Google", "开发与社交", "https://www.google.com/generate_204", []int{200, 204}},
+		{"github", "GitHub", "开发与社交", "https://github.com/", []int{200, 301, 302}},
+		{"x", "X (Twitter)", "开发与社交", "https://x.com/", []int{200, 301, 302, 403}},
+		{"telegram", "Telegram API", "开发与社交", "https://api.telegram.org/", []int{200, 301, 302, 404}},
+		{"discord", "Discord", "开发与社交", "https://discord.com/", []int{200, 301, 302}},
+		{"reddit", "Reddit", "开发与社交", "https://www.reddit.com/", []int{200, 301, 302}},
+	}
+
+	out := make([]unlockItem, len(targets))
+	client := &http.Client{
+		Timeout: 4 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+
+	var wg sync.WaitGroup
+	for i, t := range targets {
+		wg.Add(1)
+		go func(idx int, item struct {
+			id, name, group, url string
+			okCodes              []int
+		}) {
+			defer wg.Done()
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, item.url, nil)
+			if err != nil {
+				out[idx] = unlockItem{ID: item.id, Name: item.name, Group: item.group, Status: "timeout", Note: "请求构造失败"}
+				return
+			}
+			req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+			req.Header.Set("Accept-Language", "en-US,en;q=0.9")
+			t0 := time.Now()
+			resp, err := client.Do(req)
+			ms := int(time.Since(t0).Milliseconds())
+			if err != nil {
+				out[idx] = unlockItem{ID: item.id, Name: item.name, Group: item.group, Status: "timeout", LatencyMs: ms, Note: "连接超时或不可达"}
+				return
+			}
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			resp.Body.Close()
+
+			ok := false
+			for _, c := range item.okCodes {
+				if resp.StatusCode == c {
+					ok = true
+					break
+				}
+			}
+			status := "blocked"
+			note := fmt.Sprintf("HTTP %d", resp.StatusCode)
+			if ok {
+				status = "ok"
+				if resp.StatusCode == 403 {
+					note = "可达（CF 质询）"
+				} else if resp.StatusCode == 401 {
+					note = "API 可用"
+				} else {
+					note = "正常解锁"
+				}
+			} else if resp.StatusCode == 403 || resp.StatusCode == 451 {
+				note = fmt.Sprintf("地区/风控拦截 (%d)", resp.StatusCode)
+			}
+			out[idx] = unlockItem{
+				ID:        item.id,
+				Name:      item.name,
+				Group:     item.group,
+				Status:    status,
+				HTTPCode:  resp.StatusCode,
+				LatencyMs: ms,
+				Note:      note,
+			}
+		}(i, t)
+	}
+	wg.Wait()
+	return out
+}
+
+type dohBenchItem struct {
+	Name      string   `json:"name"`
+	Endpoint  string   `json:"endpoint"`
+	LatencyMs int      `json:"latencyMs"`
+	Status    string   `json:"status"`
+	Answers   []string `json:"answers"`
+}
+
+func runDNSBench(ctx context.Context, domain string) (map[string][]string, []dohBenchItem) {
+	if domain == "" {
+		domain = "cloudflare.com"
+	}
+	records := map[string][]string{}
+	r := &net.Resolver{}
+	c, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+
+	if ips, err := r.LookupIPAddr(c, domain); err == nil {
+		for _, ip := range ips {
+			if ip.IP.To4() != nil {
+				records["A"] = append(records["A"], ip.IP.String())
+			} else {
+				records["AAAA"] = append(records["AAAA"], ip.IP.String())
+			}
+		}
+	}
+	if cname, err := r.LookupCNAME(c, domain); err == nil && cname != "" && strings.TrimSuffix(cname, ".") != domain {
+		records["CNAME"] = []string{strings.TrimSuffix(cname, ".")}
+	}
+	if mxs, err := r.LookupMX(c, domain); err == nil {
+		for _, mx := range mxs {
+			records["MX"] = append(records["MX"], fmt.Sprintf("%d %s", mx.Pref, strings.TrimSuffix(mx.Host, ".")))
+		}
+	}
+	if nss, err := r.LookupNS(c, domain); err == nil {
+		for _, ns := range nss {
+			records["NS"] = append(records["NS"], strings.TrimSuffix(ns.Host, "."))
+		}
+	}
+	if txts, err := r.LookupTXT(c, domain); err == nil {
+		for i, t := range txts {
+			if i >= 6 {
+				break
+			}
+			if len(t) > 160 {
+				t = t[:160] + "…"
+			}
+			records["TXT"] = append(records["TXT"], t)
+		}
+	}
+
+	resolvers := []struct {
+		name string
+		url  string
+	}{
+		{"Cloudflare (1.1.1.1)", "https://cloudflare-dns.com/dns-query?type=A&name=" + url.QueryEscape(domain)},
+		{"Google (8.8.8.8)", "https://dns.google/resolve?type=A&name=" + url.QueryEscape(domain)},
+		{"AliDNS (223.5.5.5)", "https://dns.alidns.com/resolve?type=A&name=" + url.QueryEscape(domain)},
+		{"DNSPod (119.29.29.29)", "https://doh.pub/resolve?type=A&name=" + url.QueryEscape(domain)},
+		{"Quad9 (9.9.9.9)", "https://dns.quad9.net:5053/dns-query?type=A&name=" + url.QueryEscape(domain)},
+	}
+	benches := make([]dohBenchItem, len(resolvers))
+	client := &http.Client{Timeout: 3 * time.Second}
+	var wg sync.WaitGroup
+	for i, res := range resolvers {
+		wg.Add(1)
+		go func(idx int, name, endpoint string) {
+			defer wg.Done()
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+			if err != nil {
+				benches[idx] = dohBenchItem{Name: name, Endpoint: endpoint, Status: "error"}
+				return
+			}
+			req.Header.Set("Accept", "application/dns-json")
+			t0 := time.Now()
+			resp, err := client.Do(req)
+			ms := int(time.Since(t0).Milliseconds())
+			if err != nil {
+				benches[idx] = dohBenchItem{Name: name, Endpoint: endpoint, Status: "timeout", LatencyMs: ms}
+				return
+			}
+			defer resp.Body.Close()
+			var ans struct {
+				Answer []struct {
+					Data string `json:"data"`
+				} `json:"Answer"`
+			}
+			_ = json.NewDecoder(io.LimitReader(resp.Body, 32<<10)).Decode(&ans)
+			vals := make([]string, 0, len(ans.Answer))
+			for _, a := range ans.Answer {
+				if a.Data != "" {
+					vals = append(vals, a.Data)
+				}
+			}
+			st := "ok"
+			if resp.StatusCode >= 400 {
+				st = "error"
+			}
+			benches[idx] = dohBenchItem{Name: name, Endpoint: endpoint, LatencyMs: ms, Status: st, Answers: vals}
+		}(i, res.name, res.url)
+	}
+	wg.Wait()
+	return records, benches
+}
+
+// NewCheckupHandler provides the self-hosted Network Perspective ("网络透视"),
+// IP & Privacy ("IP 与隐私"), and Network & Connectivity ("网络与连通") APIs.
+func NewCheckupHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "private, no-store")
+		sub := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/checkup"), "/")
+
+		switch {
+		case r.Method == http.MethodGet && sub == "ping":
+			w.WriteHeader(http.StatusNoContent)
+			return
+
+		case r.Method == http.MethodGet && sub == "whoami":
+			w.Header().Set("Content-Type", "application/json")
+			ip := clientRemoteIP(r)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ip":         ip,
+				"userAgent":  r.UserAgent(),
+				"protocol":   r.Proto,
+				"serverTime": time.Now().UTC().Format(time.RFC3339),
+				"exitTarget": strings.TrimSpace(os.Getenv("SMARTREALM_TARGET_IP")),
+			})
+			return
+
+		case r.Method == http.MethodGet && sub == "ip-quality":
+			w.Header().Set("Content-Type", "application/json")
+			ip := strings.TrimSpace(r.URL.Query().Get("ip"))
+			if ip == "" {
+				ip = clientRemoteIP(r)
+			}
+			if parsed := net.ParseIP(ip); parsed == nil || parsed.IsLoopback() || parsed.IsPrivate() {
+				// Fallback to exit server public IP if client came via loopback/docker
+				if target := strings.TrimSpace(os.Getenv("SMARTREALM_TARGET_IP")); target != "" {
+					ip = target
+				} else {
+					writeError(w, http.StatusBadRequest, errors.New("请输入有效的公网 IP 地址"))
+					return
+				}
+			}
+			_ = json.NewEncoder(w).Encode(computeIPQuality(r.Context(), ip))
+			return
+
+		case r.Method == http.MethodGet && sub == "unlock":
+			w.Header().Set("Content-Type", "application/json")
+			items := runUnlockChecks(r.Context())
+			okCount, blockedCount, timeoutCount := 0, 0, 0
+			for _, it := range items {
+				switch it.Status {
+				case "ok":
+					okCount++
+				case "blocked":
+					blockedCount++
+				default:
+					timeoutCount++
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"items":     items,
+				"ok":        okCount,
+				"blocked":   blockedCount,
+				"timeout":   timeoutCount,
+				"total":     len(items),
+				"checkedAt": time.Now().Unix(),
+			})
+			return
+
+		case r.Method == http.MethodGet && sub == "dns":
+			w.Header().Set("Content-Type", "application/json")
+			domain := strings.TrimSpace(r.URL.Query().Get("domain"))
+			if domain == "" {
+				domain = "cloudflare.com"
+			}
+			if len(domain) > 128 || strings.ContainsAny(domain, " /\\:@?") {
+				writeError(w, http.StatusBadRequest, errors.New("域名格式无效"))
+				return
+			}
+			records, benches := runDNSBench(r.Context(), domain)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"domain":    domain,
+				"records":   records,
+				"resolvers": benches,
+				"checkedAt": time.Now().Unix(),
+			})
+			return
+
+		case r.Method == http.MethodGet && sub == "speed/down":
+			sz := 4 * 1024 * 1024
+			if raw := r.URL.Query().Get("bytes"); raw != "" {
+				if n, err := strconv.Atoi(raw); err == nil && n >= 65536 && n <= 8*1024*1024 {
+					sz = n
+				}
+			}
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("Content-Length", strconv.Itoa(sz))
+			chunk := make([]byte, 32768)
+			for i := range chunk {
+				chunk[i] = byte((i*31 + 17) & 0xff)
+			}
+			remaining := sz
+			for remaining > 0 {
+				n := len(chunk)
+				if remaining < n {
+					n = remaining
+				}
+				if _, err := w.Write(chunk[:n]); err != nil {
+					return
+				}
+				remaining -= n
+			}
+			return
+
+		case r.Method == http.MethodPost && sub == "speed/up":
+			w.Header().Set("Content-Type", "application/json")
+			n, _ := io.Copy(io.Discard, io.LimitReader(r.Body, 6*1024*1024))
+			_ = json.NewEncoder(w).Encode(map[string]any{"received": n})
+			return
+
+		default:
+			writeError(w, http.StatusNotFound, errors.New("未找到接口"))
+		}
+	})
+}

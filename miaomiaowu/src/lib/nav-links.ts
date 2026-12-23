@@ -36,6 +36,11 @@ export const baseNavLinks = [
     icon: Network,
   },
   {
+    title: '网络透视',
+    to: '/checkup',
+    icon: Radar,
+  },
+  {
     title: '路由策略',
     to: '/routing',
     icon: Route,

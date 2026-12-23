@@ -25,6 +25,7 @@ import { Route as LogsRouteImport } from './routes/logs'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as GeneratorRouteImport } from './routes/generator'
 import { Route as CustomRulesRouteImport } from './routes/custom-rules'
+import { Route as CheckupRouteImport } from './routes/checkup'
 import { Route as ChangePasswordRouteImport } from './routes/change-password'
 import { Route as R404RouteImport } from './routes/404'
 import { Route as IndexRouteImport } from './routes/index'
@@ -116,6 +117,11 @@ const CustomRulesRoute = CustomRulesRouteImport.update({
   path: '/custom-rules',
   getParentRoute: () => rootRouteImport,
 } as any)
+const CheckupRoute = CheckupRouteImport.update({
+  id: '/checkup',
+  path: '/checkup',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ChangePasswordRoute = ChangePasswordRouteImport.update({
   id: '/change-password',
   path: '/change-password',
@@ -171,6 +177,7 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/404': typeof R404Route
   '/change-password': typeof ChangePasswordRoute
+  '/checkup': typeof CheckupRoute
   '/custom-rules': typeof CustomRulesRouteWithChildren
   '/generator': typeof GeneratorRoute
   '/login': typeof LoginRoute
@@ -199,6 +206,7 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/404': typeof R404Route
   '/change-password': typeof ChangePasswordRoute
+  '/checkup': typeof CheckupRoute
   '/generator': typeof GeneratorRoute
   '/login': typeof LoginRoute
   '/logs': typeof LogsRoute
@@ -223,6 +231,7 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/404': typeof R404Route
   '/change-password': typeof ChangePasswordRoute
+  '/checkup': typeof CheckupRoute
   '/custom-rules': typeof CustomRulesRouteWithChildren
   '/generator': typeof GeneratorRoute
   '/login': typeof LoginRoute
@@ -253,6 +262,7 @@ export interface FileRouteTypes {
     | '/'
     | '/404'
     | '/change-password'
+    | '/checkup'
     | '/custom-rules'
     | '/generator'
     | '/login'
@@ -281,6 +291,7 @@ export interface FileRouteTypes {
     | '/'
     | '/404'
     | '/change-password'
+    | '/checkup'
     | '/generator'
     | '/login'
     | '/logs'
@@ -304,6 +315,7 @@ export interface FileRouteTypes {
     | '/'
     | '/404'
     | '/change-password'
+    | '/checkup'
     | '/custom-rules'
     | '/generator'
     | '/login'
@@ -333,6 +345,7 @@ export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   R404Route: typeof R404Route
   ChangePasswordRoute: typeof ChangePasswordRoute
+  CheckupRoute: typeof CheckupRoute
   CustomRulesRoute: typeof CustomRulesRouteWithChildren
   GeneratorRoute: typeof GeneratorRoute
   LoginRoute: typeof LoginRoute
@@ -464,6 +477,13 @@ declare module '@tanstack/react-router' {
       path: '/custom-rules'
       fullPath: '/custom-rules'
       preLoaderRoute: typeof CustomRulesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/checkup': {
+      id: '/checkup'
+      path: '/checkup'
+      fullPath: '/checkup'
+      preLoaderRoute: typeof CheckupRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/change-password': {
@@ -603,6 +623,7 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   R404Route: R404Route,
   ChangePasswordRoute: ChangePasswordRoute,
+  CheckupRoute: CheckupRoute,
   CustomRulesRoute: CustomRulesRouteWithChildren,
   GeneratorRoute: GeneratorRoute,
   LoginRoute: LoginRoute,
