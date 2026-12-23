@@ -37,7 +37,7 @@ import {
   type MobileDeviceRecord,
 } from "./mobile-devices-panel";
 import s from "./route-view.module.css";
-import { SR_TARGET_IP } from "@/lib/smartrealm-config";
+import { SR_TARGET_IP, SR_CN_ENTRY_ORIGIN } from "@/lib/smartrealm-config";
 
 function normalizeNode(name: string) {
   return name.replace(/\s*→\s*SmartRealm$/i, "").trim();
@@ -663,9 +663,10 @@ export function FleetSummary({
       return;
     }
     const origin =
-      typeof window !== "undefined" && window.location.origin
+      SR_CN_ENTRY_ORIGIN ||
+      (typeof window !== "undefined" && window.location.origin
         ? window.location.origin
-        : "";
+        : "");
     const isWin = (dev.os ?? "").toLowerCase() === "windows";
     const cmd = isWin
       ? `irm ${origin}/agent/upgrade.ps1 | iex`

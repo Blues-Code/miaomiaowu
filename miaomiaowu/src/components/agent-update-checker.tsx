@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { SR_CN_ENTRY_ORIGIN } from '@/lib/smartrealm-config'
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import {
@@ -291,9 +292,10 @@ export function AgentUpdateChecker() {
   })()
 
   const origin =
-    typeof window !== 'undefined' && window.location.origin
+    SR_CN_ENTRY_ORIGIN ||
+    (typeof window !== 'undefined' && window.location.origin
       ? window.location.origin
-      : ''
+      : '')
   const isWin = (localProbe?.os || browserOS) === 'windows'
   const upgradeCmd = isWin
     ? `irm ${origin}/agent/upgrade.ps1 | iex`

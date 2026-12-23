@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { SR_CN_ENTRY_ORIGIN } from '@/lib/smartrealm-config'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ArrowUpRight,
@@ -132,9 +133,10 @@ export function AgentConsole() {
   const busy = update.isPending || isFetching
   const current = data.versions.find((v) => v.version === data.active)
   const origin =
-    typeof window !== 'undefined' && window.location.origin
+    SR_CN_ENTRY_ORIGIN ||
+    (typeof window !== 'undefined' && window.location.origin
       ? window.location.origin
-      : ''
+      : '')
   const upgradeCmd =
     upgradeOs === 'unix'
       ? `curl -fsSL ${origin}/agent/upgrade.sh | bash`

@@ -63,7 +63,7 @@ import {
   ChartNoAxesColumn,
 } from "lucide-react";
 import { api } from "@/lib/api";
-import { SR_TARGET_IP, SR_SITE_HOST } from "@/lib/smartrealm-config";
+import { SR_TARGET_IP, SR_SITE_HOST, SR_CN_ENTRY_ORIGIN } from "@/lib/smartrealm-config";
 import { Trends, type Status } from "./monitor";
 import { RouteControls, type Device } from "./route-controls";
 import { NotifyPanel, type NotifyState } from "./notify-panel";
@@ -3414,12 +3414,13 @@ function DeviceFleetBar({
     }
   };
 
+  const agentOrigin = SR_CN_ENTRY_ORIGIN || `https://${SR_SITE_HOST}`;
   const enrollCmd = pairInfo
     ? pairPlat === "unix"
-      ? `curl -fsSL https://${SR_SITE_HOST}/agent/install.sh | bash -s -- --server https://${SR_SITE_HOST} --token ${pairInfo.token}${pairInfo.label ? ` --name "${pairInfo.label}"` : ""}`
+      ? `curl -fsSL ${agentOrigin}/agent/install.sh | bash -s -- --server ${agentOrigin} --token ${pairInfo.token}${pairInfo.label ? ` --name "${pairInfo.label}"` : ""}`
       : pairPlat === "win"
-        ? `[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $env:SR_SERVER="https://${SR_SITE_HOST}"; $env:SR_TOKEN="${pairInfo.token}";${pairInfo.label ? ` $env:SR_NAME="${pairInfo.label}";` : ""} irm https://${SR_SITE_HOST}/agent/install.ps1 | iex`
-        : `smartrealm-agent enroll --server https://${SR_SITE_HOST} --token ${pairInfo.token}${pairInfo.label ? ` --name "${pairInfo.label}"` : ""} && smartrealm-agent run`
+        ? `[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $env:SR_SERVER="${agentOrigin}"; $env:SR_TOKEN="${pairInfo.token}";${pairInfo.label ? ` $env:SR_NAME="${pairInfo.label}";` : ""} irm ${agentOrigin}/agent/install.ps1 | iex`
+        : `smartrealm-agent enroll --server ${agentOrigin} --token ${pairInfo.token}${pairInfo.label ? ` --name "${pairInfo.label}"` : ""} && smartrealm-agent run`
     : "";
 
   const copyCommand = async () => {

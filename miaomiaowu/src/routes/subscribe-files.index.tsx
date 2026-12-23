@@ -4,6 +4,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { load as parseYAML, dump as dumpYAML } from 'js-yaml'
 import { toast } from 'sonner'
 import { confirmDialog } from '@/lib/confirm-dialog'
+import { SR_CN_ENTRY_ORIGIN } from '@/lib/smartrealm-config'
 import { format, addDays, isPast, differenceInCalendarDays, isToday } from 'date-fns'
 import { useAuthStore } from '@/stores/auth-store'
 import { PersonalUsage, personalUsage } from '@/components/personal-usage'
@@ -3408,7 +3409,7 @@ const handleUpload = () => {
             <ProviderGroupMatrix
               mode='members'
               onCopyLink={(f) => {
-                const origin = typeof window !== 'undefined' ? window.location.origin : ''
+                const origin = SR_CN_ENTRY_ORIGIN || (typeof window !== 'undefined' ? window.location.origin : '')
                 const url = `${origin}/api/clash/subscribe?filename=${encodeURIComponent(f.filename)}&token=${encodeURIComponent(userToken)}`
                 void navigator.clipboard
                   .writeText(url)
