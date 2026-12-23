@@ -1,5 +1,6 @@
 import { RoutingPolicy } from '@/components/routing-policy'
 import { EditSubscription } from '@/components/edit-subscription'
+import { SR_CN_ENTRY_ORIGIN } from '@/lib/smartrealm-config'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, Link, redirect } from '@tanstack/react-router'
@@ -627,7 +628,8 @@ function SubscriptionPage() {
   )
 
   const baseURL =
-    api.defaults.baseURL ??
+    SR_CN_ENTRY_ORIGIN ||
+    api.defaults.baseURL ||
     (typeof window !== 'undefined'
       ? `${window.location.protocol}//${window.location.host}`
       : 'http://localhost:8080')
