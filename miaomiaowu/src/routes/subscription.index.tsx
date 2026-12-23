@@ -1324,7 +1324,7 @@ function SubscriptionPage() {
                         </button>
                       </div>
                       {desktopAgentPair && desktopAgentPair.fid === activeFile.id && (() => {
-                        const origin = typeof window !== 'undefined' ? window.location.origin : ''
+                        const origin = SR_CN_ENTRY_ORIGIN || (typeof window !== 'undefined' ? window.location.origin : '')
                         const cmd =
                           desktopPlat.id === 'windows'
                             ? `[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $env:SR_SERVER="${origin}"; $env:SR_TOKEN="${desktopAgentPair.token}";${desktopAgentPair.label ? ` $env:SR_NAME="${desktopAgentPair.label}";` : ''} irm ${origin}/agent/install.ps1 | iex`
@@ -1358,7 +1358,7 @@ function SubscriptionPage() {
                         </summary>
                         <div className='mt-2 space-y-1.5'>
                           {(() => {
-                            const origin = typeof window !== 'undefined' ? window.location.origin : ''
+                            const origin = SR_CN_ENTRY_ORIGIN || (typeof window !== 'undefined' ? window.location.origin : '')
                             const upCmd =
                               desktopPlat.id === 'windows'
                                 ? `[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $env:SR_SERVER="${origin}"; irm ${origin}/agent/upgrade.ps1 | iex`
