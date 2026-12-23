@@ -507,12 +507,75 @@ func openURLInBrowser(u string) {
 	}
 }
 
-func openAgentLogFile() {
+type logEntryItem struct {
+	Time  string `json:"time"`
+	Level string `json:"level"` // info | job | upgrade | warn | err
+	Tag   string `json:"tag"`
+	Msg   string `json:"msg"`
+}
+
+func resolveAgentLogPath() string {
 	home, err := os.UserHomeDir()
 	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".smartrealm-agent", "agent.log")
+}
+
+func readFormattedAgentLogs(maxLines int) (string, []logEntryItem) {
+	logPath := resolveAgentLogPath()
+	if logPath == "" {
+		return "", nil
+	}
+	raw, err := os.ReadFile(logPath)
+	if err != nil || len(raw) == 0 {
+		return logPath, nil
+	}
+	all := strings.Split(strings.TrimRight(string(raw), "\r\n"), "\n")
+	if len(all) > maxLines {
+		all = all[len(all)-maxLines:]
+	}
+	items := make([]logEntryItem, 0, len(all))
+	for i := len(all) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(all[i])
+		if line == "" {
+			continue
+		}
+		var ts, body string
+		// Standard Go log prefix: "2026/12/23 18:10:13 message..."
+		if len(line) >= 20 && line[4] == '/' && line[7] == '/' && line[10] == ' ' && line[13] == ':' && line[16] == ':' {
+			ts = line[11:19]
+			body = strings.TrimSpace(line[20:])
+		} else {
+			body = line
+		}
+		lower := strings.ToLower(body)
+		level, tag := "info", "运行"
+		switch {
+		case strings.Contains(lower, "received control job") || strings.Contains(lower, "refreshsub:"):
+			level, tag = "job", "远控"
+		case strings.Contains(lower, "hot-upgrade"):
+			level, tag = "upgrade", "升级"
+		case strings.Contains(lower, "failed") || strings.Contains(lower, "error") || strings.Contains(lower, "fatal"):
+			level, tag = "err", "错误"
+		case strings.Contains(lower, "warning") || strings.Contains(lower, "unavailable") || strings.Contains(lower, "skipped") || strings.Contains(lower, "incomplete"):
+			level, tag = "warn", "警告"
+		}
+		items = append(items, logEntryItem{
+			Time:  ts,
+			Level: level,
+			Tag:   tag,
+			Msg:   body,
+		})
+	}
+	return logPath, items
+}
+
+func openAgentLogFile() {
+	logPath := resolveAgentLogPath()
+	if logPath == "" {
 		return
 	}
-	logPath := filepath.Join(home, ".smartrealm-agent", "agent.log")
 	if runtime.GOOS == "darwin" {
 		_ = exec.Command("open", logPath).Start()
 	} else if runtime.GOOS == "windows" {
@@ -560,6 +623,20 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		_ = json.NewEncoder(w).Encode(st)
+	})
+
+	mux.HandleFunc("/api/logs", func(w http.ResponseWriter, r *http.Request) {
+		if !checkTok(r) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		p, items := readFormattedAgentLogs(160)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"path":  p,
+			"lines": items,
+		})
 	})
 
 	mux.HandleFunc("/api/action", func(w http.ResponseWriter, r *http.Request) {
@@ -621,6 +698,22 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	})
+
+	// Pre-warm Tailscale mesh cache immediately and keep it fresh in background
+	// so opening the popover or switching to the Mesh tab is always instant.
+	go func() {
+		_ = readLocalMeshState()
+		tk := time.NewTicker(15 * time.Second)
+		defer tk.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tk.C:
+				_ = readLocalMeshState()
+			}
+		}
+	}()
 
 	srv := &http.Server{
 		Handler:           mux,
