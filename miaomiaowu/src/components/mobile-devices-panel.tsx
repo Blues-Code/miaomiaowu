@@ -192,7 +192,7 @@ const NETWORK_LABELS: Record<string, string> = {
 /** IP 的展示文案:经本机节点时直接说明原因,避免用户把容器地址当成手机地址 */
 export function describeMobileIP(d: MobileDeviceRecord): string {
   if (!d.lastIp) return "";
-  return d.lastIpVia === "local-proxy" ? "经本机节点（VPN 已连接）" : d.lastIp;
+  return d.lastIpVia === "local-proxy" ? "上次拉取经本机节点" : d.lastIp;
 }
 
 function fmtDateTime(ts?: number): string {
@@ -485,7 +485,6 @@ export function MobileDeviceCard({
   const [editing, setEditing] = useState(false);
   const [aliasDraft, setAliasDraft] = useState("");
   const isVpnOnline = Boolean(d.vpnOnline);
-  const isRecent = d.lastSeen > 0 && nowSec - d.lastSeen < 86400;
   const missingModel = needsModelReport(d);
   const pingAgoSec =
     d.lastVpnPing && d.lastVpnPing > 0
@@ -544,9 +543,7 @@ export function MobileDeviceCard({
                   ? "bg-amber-400"
                   : isVpnOnline
                     ? "bg-emerald-500 ring-2 ring-emerald-500/30"
-                    : isRecent
-                      ? "bg-sky-500"
-                      : "bg-muted-foreground/40"
+                    : "bg-muted-foreground/40"
               }`}
             />
             <span className="truncate">{d.label || "待扫码设备"}</span>
@@ -554,7 +551,7 @@ export function MobileDeviceCard({
               <span className="shrink-0 rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
                 VPN 在线
               </span>
-            ) : d.xuiLastOnline ? (
+            ) : d.status !== "pending" ? (
               <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
                 离线
               </span>
@@ -750,7 +747,6 @@ export function MobileDevicesPanel({ nowSec }: { nowSec: number }) {
       ) : (
         <div className="mt-4 grid grid-cols-1 gap-2.5 md:grid-cols-2 xl:grid-cols-3">
           {visibleList.map((d) => {
-            const isRecent = d.lastSeen > 0 && nowSec - d.lastSeen < 86400;
             return (
               <div key={d.id} className="flex flex-col gap-1.5 rounded-xl border border-border bg-muted/25 p-3">
                 {editingId === d.id ? (
@@ -780,7 +776,7 @@ export function MobileDevicesPanel({ nowSec }: { nowSec: number }) {
                     <span className="flex min-w-0 items-center gap-1.5 text-sm font-medium">
                       <span
                         className={`size-2 shrink-0 rounded-full ${
-                          d.status === "pending" ? "bg-amber-400" : isRecent ? "bg-emerald-500" : "bg-muted-foreground/40"
+                          d.status === "pending" ? "bg-amber-400" : d.vpnOnline ? "bg-emerald-500" : "bg-muted-foreground/40"
                         }`}
                       />
                       <span className="truncate">{d.label || "待扫码设备"}</span>

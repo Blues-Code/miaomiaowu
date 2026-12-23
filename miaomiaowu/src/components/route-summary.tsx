@@ -1188,20 +1188,16 @@ export function FleetSummary({
                                   data-tone={
                                     m.vpnOnline
                                       ? "online"
-                                      : online
-                                        ? "active"
-                                        : m.status === "pending"
-                                          ? "warn"
-                                          : "muted"
+                                      : m.status === "pending"
+                                        ? "warn"
+                                        : "muted"
                                   }
                                 >
                                   {m.status === "pending"
                                     ? "待扫码"
                                     : m.vpnOnline
                                       ? "VPN 在线"
-                                      : online
-                                        ? "24h 活跃"
-                                        : "已绑定"}
+                                      : "离线"}
                                 </span>
                                 <span className={s.devSubStat}>
                                   拉取 {m.pullCount} 次

@@ -1284,8 +1284,6 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                           );
                         })}
                         {rowMobiles.map((m) => {
-                          const recentPull =
-                            m.lastSeen > 0 && refNowSec - m.lastSeen < 86400;
                           const key = `m:${m.id}`;
                           return (
                             <button
@@ -1295,6 +1293,7 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                               aria-selected={activeTab === key}
                               className={s.deckTab}
                               data-kind="mobile"
+                              data-fresh={m.vpnOnline ? "true" : "false"}
                               onClick={() => {
                                 setDrawerFocus((prev) => ({
                                   ...prev,
@@ -1305,22 +1304,12 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                             >
                               <i
                                 className={s.dockDot}
-                                data-state={
-                                  m.vpnOnline
-                                    ? "online"
-                                    : recentPull
-                                      ? "active"
-                                      : "sleep"
-                                }
+                                data-state={m.vpnOnline ? "online" : "sleep"}
                               />
                               <Smartphone size={12.5} />
                               <span className="truncate">{m.label}</span>
                               <small>
-                                {m.vpnOnline
-                                  ? "VPN"
-                                  : recentPull
-                                    ? "活跃"
-                                    : "手机"}
+                                {m.vpnOnline ? "VPN 在线" : "离线"}
                               </small>
                             </button>
                           );

@@ -2196,7 +2196,7 @@
   font-weight: 620;
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
 }
-.deckTab[data-kind="mobile"][aria-selected="true"] {
+.deckTab[data-kind="mobile"][data-fresh="true"][aria-selected="true"] {
   background: color-mix(in srgb, #10b981 10%, var(--card));
   border-color: color-mix(in srgb, #10b981 42%, var(--border));
 }
