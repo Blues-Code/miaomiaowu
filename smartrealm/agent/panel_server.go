@@ -367,6 +367,65 @@ func taskActionLabel(action string) string {
 	}
 }
 
+func resolveTasksFilePath() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".smartrealm-agent", "tasks.json")
+}
+
+func loadTrayTasks() {
+	p := resolveTasksFilePath()
+	if p == "" {
+		return
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil || len(raw) == 0 {
+		return
+	}
+	var loaded []trayTaskItem
+	if err := json.Unmarshal(raw, &loaded); err != nil {
+		return
+	}
+	now := time.Now().Unix()
+	changed := false
+	for i := range loaded {
+		if loaded[i].Status == "running" {
+			loaded[i].Status = "done"
+			if loaded[i].FinishedAt == 0 {
+				loaded[i].FinishedAt = now
+			}
+			changed = true
+		}
+	}
+	if len(loaded) > 30 {
+		loaded = loaded[:30]
+	}
+	trayMu.Lock()
+	trayTasks = loaded
+	trayMu.Unlock()
+	if changed {
+		saveTrayTasksLockedCopy(loaded)
+	}
+}
+
+func saveTrayTasksLockedCopy(items []trayTaskItem) {
+	p := resolveTasksFilePath()
+	if p == "" {
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(p), 0o700)
+	raw, err := json.Marshal(items)
+	if err != nil {
+		return
+	}
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err == nil {
+		_ = os.Rename(tmp, p)
+	}
+}
+
 func trayTaskStart(id, source, action, detail string) {
 	now := time.Now()
 	if strings.TrimSpace(id) == "" {
@@ -386,19 +445,21 @@ func trayTaskStart(id, source, action, detail string) {
 		startedMon: now,
 	}
 	trayMu.Lock()
-	defer trayMu.Unlock()
-	next := make([]trayTaskItem, 0, 15)
+	next := make([]trayTaskItem, 0, 30)
 	next = append(next, item)
 	for _, old := range trayTasks {
 		if old.ID == id {
 			continue
 		}
 		next = append(next, old)
-		if len(next) >= 15 {
+		if len(next) >= 30 {
 			break
 		}
 	}
 	trayTasks = next
+	cp := append([]trayTaskItem(nil), trayTasks...)
+	trayMu.Unlock()
+	go saveTrayTasksLockedCopy(cp)
 }
 
 func isSubstantiveRemoteAction(action string) bool {
@@ -449,7 +510,9 @@ func trayTaskFinish(id, detail string, err error) {
 			break
 		}
 	}
+	cp := append([]trayTaskItem(nil), trayTasks...)
 	trayMu.Unlock()
+	go saveTrayTasksLockedCopy(cp)
 	if notifyTitle != "" && notifyBody != "" {
 		go notifyOS(notifyTitle, notifyBody)
 	}
@@ -464,7 +527,9 @@ func clearTrayTasks() {
 		}
 	}
 	trayTasks = kept
+	cp := append([]trayTaskItem(nil), trayTasks...)
 	trayMu.Unlock()
+	go saveTrayTasksLockedCopy(cp)
 }
 
 func snapshotTrayState() trayState {
@@ -698,6 +763,9 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	})
+
+	// Restore persisted command history from disk before serving /api/state
+	loadTrayTasks()
 
 	// Pre-warm Tailscale mesh cache immediately and keep it fresh in background
 	// so opening the popover or switching to the Mesh tab is always instant.
