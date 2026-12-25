@@ -5,20 +5,12 @@
 
 @interface SRAppDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandler>
 @property (strong) NSStatusItem *statusItem;
-@property (strong) NSMenu *statusMenu;
-@property (strong) NSMenuItem *menuStatusTitle;
-@property (strong) NSMenuItem *menuStatusDetail;
-@property (strong) NSMenuItem *menuSysProxy;
-@property (strong) NSMenuItem *menuTun;
-@property (strong) NSMenuItem *menuRemote;
+@property (strong) NSPopover *popover;
+@property (strong) WKWebView *popoverWebView;
 @property (strong) NSWindow *mainWindow;
 @property (strong) WKWebView *webView;
 @property (strong) NSString *panelURL;
-@property (strong) NSString *actionBaseURL;
-@property (strong) NSData *lastIconData;
-@property (strong) NSString *lastTooltip;
 @property (assign) BOOL autoShowOnLaunch;
-@property (assign) BOOL menuBarHidden;
 @property (strong) NSMutableDictionary<NSString *, NSWindow *> *remoteWindows;
 @end
 
@@ -35,7 +27,7 @@ static SRAppDelegate *srDelegate = nil;
     [appMenu addItemWithTitle:@"显示主窗口" action:@selector(showMainWindow:) keyEquivalent:@"0"];
     [appMenu addItem:[NSMenuItem separatorItem]];
     [appMenu addItemWithTitle:@"关闭当前窗口" action:@selector(performClose:) keyEquivalent:@"w"];
-    [appMenu addItemWithTitle:@"退出 SmartRealm" action:@selector(quitSmartRealm:) keyEquivalent:@"q"];
+    [appMenu addItemWithTitle:@"退出 SmartRealm" action:@selector(terminate:) keyEquivalent:@"q"];
     [appItem setSubmenu:appMenu];
 
     // Edit menu so Cmd+C / Cmd+V / Cmd+A work inside inputs and remote desktop
@@ -52,108 +44,6 @@ static SRAppDelegate *srDelegate = nil;
     [NSApp setMainMenu:mainMenu];
 }
 
-- (void)buildStatusMenu {
-    NSMenu *menu = [[NSMenu alloc] initWithTitle:@"SmartRealm"];
-    menu.autoenablesItems = NO;
-
-    self.menuStatusTitle = [[NSMenuItem alloc] initWithTitle:@"○  SmartRealm · 待机中" action:nil keyEquivalent:@""];
-    self.menuStatusTitle.enabled = NO;
-    [menu addItem:self.menuStatusTitle];
-
-    self.menuStatusDetail = [[NSMenuItem alloc] initWithTitle:@"    打开主窗口即可一键开启加速" action:nil keyEquivalent:@""];
-    self.menuStatusDetail.enabled = NO;
-    [menu addItem:self.menuStatusDetail];
-
-    [menu addItem:[NSMenuItem separatorItem]];
-
-    NSMenuItem *openItem = [[NSMenuItem alloc] initWithTitle:@"打开 SmartRealm 主窗口" action:@selector(showMainWindow:) keyEquivalent:@""];
-    openItem.target = self;
-    [menu addItem:openItem];
-
-    [menu addItem:[NSMenuItem separatorItem]];
-
-    self.menuSysProxy = [[NSMenuItem alloc] initWithTitle:@"系统代理" action:@selector(menuActionToggleSysProxy:) keyEquivalent:@""];
-    self.menuSysProxy.target = self;
-    [menu addItem:self.menuSysProxy];
-
-    self.menuTun = [[NSMenuItem alloc] initWithTitle:@"TUN 虚拟网卡" action:@selector(menuActionToggleTun:) keyEquivalent:@""];
-    self.menuTun.target = self;
-    [menu addItem:self.menuTun];
-
-    self.menuRemote = [[NSMenuItem alloc] initWithTitle:@"允许本机被远程控制" action:@selector(menuActionToggleRemote:) keyEquivalent:@""];
-    self.menuRemote.target = self;
-    [menu addItem:self.menuRemote];
-
-    NSMenuItem *autoItem = [[NSMenuItem alloc] initWithTitle:@"自动择优线路" action:@selector(menuActionAutoRoute:) keyEquivalent:@""];
-    autoItem.target = self;
-    [menu addItem:autoItem];
-
-    [menu addItem:[NSMenuItem separatorItem]];
-
-    NSMenuItem *quitItem = [[NSMenuItem alloc] initWithTitle:@"退出 SmartRealm" action:@selector(quitSmartRealm:) keyEquivalent:@""];
-    quitItem.target = self;
-    [menu addItem:quitItem];
-
-    self.statusMenu = menu;
-}
-
-- (void)ensureStatusItemVisible:(BOOL)visible {
-    self.menuBarHidden = !visible;
-    if (!visible) {
-        if (self.statusItem) {
-            [[NSStatusBar systemStatusBar] removeStatusItem:self.statusItem];
-            self.statusItem = nil;
-        }
-        return;
-    }
-    if (!self.statusItem) {
-        self.statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
-        self.statusItem.menu = self.statusMenu;
-        if (self.lastIconData) {
-            [self updateIconBytes:self.lastIconData];
-        }
-        if (self.lastTooltip) {
-            self.statusItem.button.toolTip = self.lastTooltip;
-        } else {
-            self.statusItem.button.toolTip = @"SmartRealm";
-        }
-    }
-}
-
-- (void)postLocalAction:(NSString *)actionName {
-    if (!self.actionBaseURL || self.actionBaseURL.length == 0 || !actionName) return;
-    NSURL *u = [NSURL URLWithString:self.actionBaseURL];
-    if (!u) return;
-    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:u];
-    req.HTTPMethod = @"POST";
-    [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
-    NSData *body = [NSJSONSerialization dataWithJSONObject:@{@"action": actionName} options:0 error:nil];
-    req.HTTPBody = body;
-    [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
-        (void)d; (void)r; (void)e;
-    }] resume];
-}
-
-- (void)menuActionToggleSysProxy:(id)sender { (void)sender; [self postLocalAction:@"toggleSysProxy"]; }
-- (void)menuActionToggleTun:(id)sender      { (void)sender; [self postLocalAction:@"toggleTun"]; }
-- (void)menuActionAutoRoute:(id)sender      { (void)sender; [self postLocalAction:@"auto"]; }
-- (void)menuActionToggleRemote:(id)sender {
-    (void)sender;
-    if (self.menuRemote.state == NSControlStateValueOn) {
-        [self postLocalAction:@"stopRemote"];
-    } else {
-        [self postLocalAction:@"startRemote"];
-    }
-}
-
-- (void)quitSmartRealm:(id)sender {
-    (void)sender;
-    [self postLocalAction:@"quit"];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(250 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
-        [NSApp terminate:nil];
-    });
-}
-
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     (void)notification;
     self.remoteWindows = [NSMutableDictionary dictionary];
@@ -161,17 +51,28 @@ static SRAppDelegate *srDelegate = nil;
     // Regular macOS desktop app: shows in Dock, Cmd+Tab, and opens a real resizable window
     [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
     [self setupMainMenu];
-    [self buildStatusMenu];
 
-    if (self.panelURL && self.panelURL.length > 0) {
-        self.actionBaseURL = [self.panelURL stringByReplacingOccurrencesOfString:@"/panel?" withString:@"/api/action?"];
-    }
+    // 1. Classic independent Menu Bar S icon -> compact floating NSPopover (360x520)
+    self.statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
+    NSStatusBarButton *btn = self.statusItem.button;
+    btn.target = self;
+    btn.action = @selector(togglePopover:);
+    btn.toolTip = @"SmartRealm";
 
-    if (!self.menuBarHidden) {
-        [self ensureStatusItemVisible:YES];
-    }
+    self.popover = [[NSPopover alloc] init];
+    self.popover.contentSize = NSMakeSize(360, 520);
+    self.popover.behavior = NSPopoverBehaviorTransient;
+    self.popover.animates = YES;
 
-    // Native landscape desktop application window (940x640 unified macOS window)
+    WKWebViewConfiguration *popCfg = [[WKWebViewConfiguration alloc] init];
+    popCfg.preferences.javaScriptCanOpenWindowsAutomatically = NO;
+    self.popoverWebView = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 360, 520) configuration:popCfg];
+    self.popoverWebView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    NSViewController *popVC = [[NSViewController alloc] init];
+    popVC.view = self.popoverWebView;
+    self.popover.contentViewController = popVC;
+
+    // 2. Independent Desktop Main Window (940x640 unified macOS window)
     NSRect frame = NSMakeRect(0, 0, 940, 640);
     NSWindowStyleMask style = NSWindowStyleMaskTitled |
                               NSWindowStyleMaskClosable |
@@ -186,7 +87,7 @@ static SRAppDelegate *srDelegate = nil;
     self.mainWindow.titleVisibility = NSWindowTitleHidden;
     self.mainWindow.titlebarAppearsTransparent = YES;
     self.mainWindow.movableByWindowBackground = NO;
-    self.mainWindow.minSize = NSMakeSize(780, 520);
+    self.mainWindow.minSize = NSMakeSize(800, 540);
     self.mainWindow.maxSize = NSMakeSize(1440, 1000);
     self.mainWindow.releasedWhenClosed = NO;
     self.mainWindow.delegate = self;
@@ -205,6 +106,11 @@ static SRAppDelegate *srDelegate = nil;
         if (u) {
             [self.webView loadRequest:[NSURLRequest requestWithURL:u]];
         }
+        NSString *miniStr = [self.panelURL stringByAppendingString:@"&mode=mini"];
+        NSURL *miniU = [NSURL URLWithString:miniStr];
+        if (miniU) {
+            [self.popoverWebView loadRequest:[NSURLRequest requestWithURL:miniU]];
+        }
     }
 
     if (self.autoShowOnLaunch) {
@@ -212,7 +118,7 @@ static SRAppDelegate *srDelegate = nil;
     }
 }
 
-// JS -> Native bridge for native window dragging and titlebar double-click zoom
+// JS -> Native bridge for native window dragging & titlebar double-click zoom
 - (void)userContentController:(WKUserContentController *)userContentController
       didReceiveScriptMessage:(WKScriptMessage *)message {
     (void)userContentController;
@@ -234,7 +140,7 @@ static SRAppDelegate *srDelegate = nil;
     }
 }
 
-// Clicking Dock icon reopens and focuses the main window
+// Clicking Dock icon reopens and focuses the main desktop window
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)flag {
     (void)sender;
     (void)flag;
@@ -242,8 +148,8 @@ static SRAppDelegate *srDelegate = nil;
     return YES;
 }
 
-// Clicking red close button on main window hides it to background without stopping VPN;
-// closing a Remote Desktop child window closes and releases that child window cleanly.
+// Clicking red close button on main window hides it without stopping VPN;
+// closing a Remote Desktop child window closes and releases it cleanly.
 - (BOOL)windowShouldClose:(NSWindow *)sender {
     if (sender == self.mainWindow) {
         [sender orderOut:nil];
@@ -261,8 +167,24 @@ static SRAppDelegate *srDelegate = nil;
     }
 }
 
+- (void)togglePopover:(id)sender {
+    (void)sender;
+    if (!self.statusItem || !self.statusItem.button || !self.popover) return;
+    if (self.popover.isShown) {
+        [self.popover performClose:nil];
+    } else {
+        [self.popover showRelativeToRect:self.statusItem.button.bounds
+                                  ofView:self.statusItem.button
+                           preferredEdge:NSRectEdgeMinY];
+        [NSApp activateIgnoringOtherApps:YES];
+    }
+}
+
 - (void)showMainWindow:(id)sender {
     (void)sender;
+    if (self.popover && self.popover.isShown) {
+        [self.popover performClose:nil];
+    }
     if (!self.mainWindow) return;
     [self.mainWindow makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
@@ -270,6 +192,9 @@ static SRAppDelegate *srDelegate = nil;
 
 - (void)openRemoteWindowWithURL:(NSString *)urlStr title:(NSString *)title {
     if (!urlStr || urlStr.length == 0) return;
+    if (self.popover && self.popover.isShown) {
+        [self.popover performClose:nil];
+    }
     NSString *key = (title && title.length > 0) ? title : urlStr;
     NSWindow *existing = self.remoteWindows[key];
     if (existing) {
@@ -313,7 +238,6 @@ static SRAppDelegate *srDelegate = nil;
 }
 
 - (void)updateIconBytes:(NSData *)data {
-    self.lastIconData = data;
     if (!self.statusItem || !self.statusItem.button) return;
     NSImage *img = [[NSImage alloc] initWithData:data];
     if (!img) return;
@@ -323,41 +247,17 @@ static SRAppDelegate *srDelegate = nil;
 }
 
 - (void)updateTooltip:(NSString *)tip {
-    self.lastTooltip = tip;
     if (!self.statusItem || !self.statusItem.button) return;
     self.statusItem.button.toolTip = tip;
 }
 
-- (void)updateMenuTitle:(NSString *)title
-                 detail:(NSString *)detail
-             sysProxyOn:(BOOL)sysProxyOn
-                  tunOn:(BOOL)tunOn
-               remoteOn:(BOOL)remoteOn {
-    if (self.menuStatusTitle && title) {
-        self.menuStatusTitle.title = title;
-    }
-    if (self.menuStatusDetail && detail) {
-        self.menuStatusDetail.title = detail;
-    }
-    if (self.menuSysProxy) {
-        self.menuSysProxy.state = sysProxyOn ? NSControlStateValueOn : NSControlStateValueOff;
-    }
-    if (self.menuTun) {
-        self.menuTun.state = tunOn ? NSControlStateValueOn : NSControlStateValueOff;
-    }
-    if (self.menuRemote) {
-        self.menuRemote.state = remoteOn ? NSControlStateValueOn : NSControlStateValueOff;
-    }
-}
-
 @end
 
-void sr_mac_start(const char *panelURL, const void *iconBytes, int iconLen, int autoShow, int showMenuBar) {
+void sr_mac_start(const char *panelURL, const void *iconBytes, int iconLen, int autoShow) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         srDelegate = [[SRAppDelegate alloc] init];
         srDelegate.autoShowOnLaunch = (autoShow != 0);
-        srDelegate.menuBarHidden = (showMenuBar == 0);
         if (panelURL) {
             srDelegate.panelURL = [NSString stringWithUTF8String:panelURL];
         }
@@ -391,32 +291,6 @@ void sr_mac_set_tooltip(const char *tip) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if (srDelegate) {
                 [srDelegate updateTooltip:s];
-            }
-        });
-    }
-}
-
-void sr_mac_update_menu(const char *title, const char *detail, int sysProxyOn, int tunOn, int remoteOn) {
-    @autoreleasepool {
-        NSString *t = title ? [NSString stringWithUTF8String:title] : @"";
-        NSString *d = detail ? [NSString stringWithUTF8String:detail] : @"";
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (srDelegate) {
-                [srDelegate updateMenuTitle:t
-                                     detail:d
-                                 sysProxyOn:(sysProxyOn != 0)
-                                      tunOn:(tunOn != 0)
-                                   remoteOn:(remoteOn != 0)];
-            }
-        });
-    }
-}
-
-void sr_mac_set_menubar_visible(int visible) {
-    @autoreleasepool {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (srDelegate) {
-                [srDelegate ensureStatusItemVisible:(visible != 0)];
             }
         });
     }

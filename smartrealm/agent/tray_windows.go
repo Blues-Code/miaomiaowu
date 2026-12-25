@@ -44,8 +44,6 @@ func openRemoteViewerWindow(targetURL, _ string) {
 	openURLInBrowser(targetURL)
 }
 
-func setMenuBarVisible(_ bool) {}
-
 func setWinIcon(online bool) {
 	trayMu.Lock()
 	want := 0

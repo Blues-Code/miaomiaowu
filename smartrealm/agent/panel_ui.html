@@ -1,36 +1,115 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="glacier">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SmartRealm</title>
 <style>
-  :root {
-    --bg: #ffffff;
-    --sidebar: #f4f6fa;
-    --surface: #ffffff;
-    --surface-2: #f8fafc;
-    --border: #e6ebf2;
-    --border-strong: #d5dde8;
-    --text: #0f172a;
-    --text-2: #475569;
-    --muted: #8a97ab;
-    --accent: #2563eb;
-    --accent-hover: #1d4ed8;
-    --accent-soft: #eff6ff;
-    --accent-ring: rgba(37, 99, 235, 0.16);
-    --green: #10b981;
-    --green-dark: #059669;
-    --green-soft: #ecfdf5;
-    --amber: #d97706;
-    --amber-soft: #fffbeb;
-    --red: #dc2626;
-    --red-soft: #fef2f2;
-    --radius: 14px;
-    --radius-sm: 10px;
-    --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
-    --shadow-md: 0 10px 28px rgba(15, 23, 42, 0.12);
+  /* 01 · Glacier Slate (Light Default · WCAG AAA 13.7:1) */
+  :root,
+  [data-theme="glacier"] {
+    --bg: #F2F6F9;
+    --sidebar: #E8F0F5;
+    --surface: #E1EAF0;
+    --card: #FAFDFE;
+    --card-hover: #FFFFFF;
+    --border: rgba(20, 42, 54, 0.10);
+    --border-strong: rgba(20, 42, 54, 0.17);
+    --text: #142A36;
+    --text-2: #415D6C;
+    --muted: #6C8594;
+    --accent: #1F6F8B;
+    --accent-hover: #175A72;
+    --accent-soft: rgba(31, 111, 139, 0.11);
+    --accent-ring: rgba(31, 111, 139, 0.22);
+    --accent-fg: #FFFFFF;
+    --green: #15803D;
+    --green-dot: #10B981;
+    --green-soft: rgba(16, 185, 129, 0.13);
+    --amber: #B45309;
+    --amber-soft: rgba(217, 119, 6, 0.13);
+    --red: #B91C1C;
+    --red-soft: rgba(220, 38, 38, 0.12);
+    --input-bg: #FFFFFF;
+    --switch-off: #B9C8D3;
+    --log-bg: #0F202A;
+    --log-fg: #E2EEF4;
+    --toast-bg: #142A36;
+    --toast-fg: #F2F6F9;
+    --shadow-sm: 0 1px 2px rgba(20, 42, 54, 0.05);
+    --shadow-md: 0 12px 30px rgba(20, 42, 54, 0.14);
+    --hero-grad: linear-gradient(135deg, #FFFFFF 0%, #EAF2F7 100%);
     --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+
+  /* 06 · Deep Tide (Dark · WCAG AAA 15.3:1) */
+  [data-theme="deeptide"] {
+    --bg: #0B1622;
+    --sidebar: #0E1C2B;
+    --surface: #132434;
+    --card: #112131;
+    --card-hover: #162B3F;
+    --border: rgba(226, 237, 244, 0.10);
+    --border-strong: rgba(226, 237, 244, 0.18);
+    --text: #E2EDF4;
+    --text-2: #9AB3C5;
+    --muted: #6C889C;
+    --accent: #4FB3D9;
+    --accent-hover: #3BA2C9;
+    --accent-soft: rgba(79, 179, 217, 0.16);
+    --accent-ring: rgba(79, 179, 217, 0.28);
+    --accent-fg: #07131D;
+    --green: #4ADE80;
+    --green-dot: #34D399;
+    --green-soft: rgba(52, 211, 153, 0.15);
+    --amber: #FBBF24;
+    --amber-soft: rgba(251, 191, 36, 0.15);
+    --red: #F87171;
+    --red-soft: rgba(248, 113, 113, 0.16);
+    --input-bg: #0D1B29;
+    --switch-off: #274057;
+    --log-bg: #08101A;
+    --log-fg: #D5E6F2;
+    --toast-bg: #1A334A;
+    --toast-fg: #E2EDF4;
+    --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.25);
+    --shadow-md: 0 16px 36px rgba(0, 0, 0, 0.5);
+    --hero-grad: linear-gradient(135deg, #132434 0%, #0E1D2C 100%);
+  }
+
+  /* 04 · Volcanic Basalt (Dark Observability · WCAG AAA 14.9:1) */
+  [data-theme="basalt"] {
+    --bg: #15171A;
+    --sidebar: #1A1D21;
+    --surface: #1F2328;
+    --card: #1C2025;
+    --card-hover: #242930;
+    --border: rgba(232, 234, 237, 0.09);
+    --border-strong: rgba(232, 234, 237, 0.17);
+    --text: #E8EAED;
+    --text-2: #A6ADB7;
+    --muted: #78808C;
+    --accent: #F0915A;
+    --accent-hover: #E37E44;
+    --accent-soft: rgba(240, 145, 90, 0.16);
+    --accent-ring: rgba(240, 145, 90, 0.28);
+    --accent-fg: #18110C;
+    --green: #4ADE80;
+    --green-dot: #34D399;
+    --green-soft: rgba(52, 211, 153, 0.14);
+    --amber: #FBBF24;
+    --amber-soft: rgba(251, 191, 36, 0.14);
+    --red: #F87171;
+    --red-soft: rgba(248, 113, 113, 0.15);
+    --input-bg: #121417;
+    --switch-off: #353B45;
+    --log-bg: #0F1114;
+    --log-fg: #DFE3E8;
+    --toast-bg: #2A3038;
+    --toast-fg: #E8EAED;
+    --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.28);
+    --shadow-md: 0 16px 36px rgba(0, 0, 0, 0.55);
+    --hero-grad: linear-gradient(135deg, #21252B 0%, #191C20 100%);
   }
 
   * { box-sizing: border-box; margin: 0; padding: 0; -webkit-user-select: none; user-select: none; }
@@ -43,29 +122,23 @@
     -webkit-font-smoothing: antialiased;
   }
 
-  /* App Shell */
+  /* ==================== FULL DESKTOP APP SHELL ==================== */
   .app { display: flex; width: 100%; height: 100vh; overflow: hidden; }
 
-  /* Left Sidebar */
   .sidebar {
-    width: 208px; flex: 0 0 208px;
+    width: 212px; flex: 0 0 212px;
     background: var(--sidebar);
     border-right: 1px solid var(--border);
     display: flex; flex-direction: column;
     padding: 0 12px 14px;
   }
-  .sidebar-drag {
-    height: 38px; flex-shrink: 0;
-  }
-  .brand {
-    display: flex; align-items: center; gap: 10px;
-    padding: 6px 8px 18px;
-  }
+  .sidebar-drag { height: 38px; flex-shrink: 0; }
+  .brand { display: flex; align-items: center; gap: 10px; padding: 6px 8px 18px; }
   .brand-logo {
     width: 32px; height: 32px; border-radius: 9px; flex-shrink: 0;
-    background: linear-gradient(145deg, #1a5487, #0b243b);
+    background: linear-gradient(145deg, #1F6F8B, #0B243B);
     display: flex; align-items: center; justify-content: center;
-    box-shadow: 0 3px 10px rgba(11, 36, 59, 0.22);
+    box-shadow: 0 3px 10px rgba(11, 36, 59, 0.24);
   }
   .brand-title { font-size: 15px; font-weight: 700; letter-spacing: -0.02em; color: var(--text); }
   .brand-ver { font-size: 11px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
@@ -76,51 +149,53 @@
     padding: 10px 12px; border-radius: 10px;
     border: none; background: transparent; cursor: pointer;
     color: var(--text-2); font-size: 13.5px; font-weight: 500;
-    text-align: left; transition: background 0.15s, color 0.15s;
+    text-align: left; transition: background 0.14s, color 0.14s;
   }
-  .nav-item:hover { background: rgba(15, 23, 42, 0.045); color: var(--text); }
+  .nav-item:hover { background: var(--surface); color: var(--text); }
   .nav-item.active {
-    background: #ffffff; color: var(--accent); font-weight: 600;
-    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06), 0 0 0 1px rgba(15, 23, 42, 0.04);
+    background: var(--card); color: var(--accent); font-weight: 600;
+    box-shadow: var(--shadow-sm), 0 0 0 1px var(--border);
   }
   .nav-item svg { width: 17px; height: 17px; flex-shrink: 0; opacity: 0.85; }
   .nav-item.active svg { opacity: 1; color: var(--accent); }
   .nav-badge {
     margin-left: auto; font-size: 11px; font-weight: 600;
     padding: 1px 7px; border-radius: 99px;
-    background: rgba(15, 23, 42, 0.06); color: var(--text-2);
+    background: var(--surface); color: var(--text-2);
   }
   .nav-item.active .nav-badge { background: var(--accent-soft); color: var(--accent); }
-  .nav-dot {
-    margin-left: auto; width: 8px; height: 8px; border-radius: 50%;
-    background: #cbd5e1;
-  }
-  .nav-dot.on { background: var(--green); box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.18); }
+  .nav-dot { margin-left: auto; width: 8px; height: 8px; border-radius: 50%; background: var(--switch-off); }
+  .nav-dot.on { background: var(--green-dot); box-shadow: 0 0 0 3px var(--green-soft); }
 
   .sidebar-footer {
     margin-top: auto; display: flex; flex-direction: column; gap: 8px;
     padding-top: 12px; border-top: 1px solid var(--border);
   }
-  .speed-mini {
+  .theme-dots-row {
     display: flex; align-items: center; justify-content: space-between;
-    padding: 7px 10px; border-radius: 9px;
-    background: #ffffff; border: 1px solid var(--border);
-    font-size: 11px; font-variant-numeric: tabular-nums; color: var(--text-2);
+    padding: 4px 10px;
   }
-  .speed-mini .up { color: var(--accent); font-weight: 600; }
-  .speed-mini .dn { color: var(--green-dark); font-weight: 600; }
+  .theme-dots-label { font-size: 11.5px; color: var(--muted); }
+  .theme-dots { display: flex; align-items: center; gap: 7px; }
+  .theme-dot {
+    width: 18px; height: 18px; border-radius: 50%; border: 2px solid transparent;
+    cursor: pointer; padding: 0; transition: transform 0.14s, border-color 0.14s;
+    position: relative;
+  }
+  .theme-dot:hover { transform: scale(1.12); }
+  .theme-dot.active { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-ring); }
 
   .settings-btn {
     display: flex; align-items: center; gap: 9px;
     width: 100%; padding: 9px 12px; border-radius: 10px;
     border: none; background: transparent; cursor: pointer;
     color: var(--text-2); font-size: 13px; font-weight: 500;
-    transition: background 0.15s, color 0.15s;
+    transition: background 0.14s, color 0.14s;
   }
-  .settings-btn:hover { background: rgba(15, 23, 42, 0.05); color: var(--text); }
+  .settings-btn:hover { background: var(--surface); color: var(--text); }
   .settings-btn svg { width: 16px; height: 16px; }
 
-  /* Right Main Canvas */
+  /* Right Canvas */
   .main { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--bg); }
   .topbar {
     height: 54px; flex-shrink: 0;
@@ -131,127 +206,135 @@
   .topbar-actions { display: flex; align-items: center; gap: 8px; }
 
   .content {
-    flex: 1; overflow-y: auto; padding: 20px 24px 28px;
-    display: flex; flex-direction: column; gap: 16px;
+    flex: 1; overflow-y: auto; padding: 18px 24px 26px;
+    display: flex; flex-direction: column; gap: 14px;
   }
   .content::-webkit-scrollbar { width: 6px; }
-  .content::-webkit-scrollbar-thumb { background: rgba(15, 23, 42, 0.14); border-radius: 99px; }
+  .content::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 99px; }
 
   /* Buttons */
   .btn {
     display: inline-flex; align-items: center; justify-content: center; gap: 6px;
     height: 32px; padding: 0 13px; border-radius: 9px;
-    border: 1px solid var(--border-strong); background: #ffffff;
+    border: 1px solid var(--border-strong); background: var(--card);
     color: var(--text); font-size: 12.5px; font-weight: 500;
     cursor: pointer; transition: all 0.14s; white-space: nowrap;
   }
-  .btn:hover:not(:disabled) { background: var(--surface-2); border-color: #bcc7d8; }
+  .btn:hover:not(:disabled) { background: var(--card-hover); border-color: var(--accent); }
   .btn:active:not(:disabled) { transform: scale(0.985); }
   .btn:disabled { opacity: 0.5; cursor: not-allowed; }
   .btn-primary {
-    background: var(--accent); border-color: var(--accent); color: #ffffff; font-weight: 600;
+    background: var(--accent); border-color: var(--accent); color: var(--accent-fg); font-weight: 600;
   }
   .btn-primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
-  .btn-soft {
-    background: var(--accent-soft); border-color: transparent; color: var(--accent); font-weight: 600;
-  }
-  .btn-soft:hover:not(:disabled) { background: #dbeafe; }
   .btn-danger-soft {
     background: var(--red-soft); border-color: transparent; color: var(--red); font-weight: 600;
   }
-  .btn-danger-soft:hover:not(:disabled) { background: #fee2e2; }
   .btn-sm { height: 28px; padding: 0 10px; font-size: 12px; border-radius: 8px; }
 
-  /* Native Toggle Switch */
+  /* Switch */
   .switch {
     position: relative; width: 40px; height: 22px; flex-shrink: 0;
-    border-radius: 99px; border: none; background: #cbd5e1;
+    border-radius: 99px; border: none; background: var(--switch-off);
     cursor: pointer; transition: background 0.18s; padding: 0;
   }
   .switch::after {
     content: ""; position: absolute; top: 2px; left: 2px;
     width: 18px; height: 18px; border-radius: 50%; background: #ffffff;
-    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.2);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
     transition: transform 0.18s;
   }
-  .switch.on { background: var(--green); }
+  .switch.on { background: var(--green-dot); }
   .switch.on::after { transform: translateX(18px); }
   .switch:disabled { opacity: 0.5; cursor: not-allowed; }
 
-  /* Pills & Badges */
+  /* Pills */
   .pill {
     display: inline-flex; align-items: center; gap: 5px;
     height: 22px; padding: 0 8px; border-radius: 99px;
     font-size: 11px; font-weight: 600; white-space: nowrap;
   }
-  .pill-green { background: var(--green-soft); color: var(--green-dark); }
+  .pill-green { background: var(--green-soft); color: var(--green); }
   .pill-blue { background: var(--accent-soft); color: var(--accent); }
   .pill-amber { background: var(--amber-soft); color: var(--amber); }
-  .pill-gray { background: #f1f5f9; color: var(--text-2); }
+  .pill-gray { background: var(--surface); color: var(--text-2); }
   .pill-red { background: var(--red-soft); color: var(--red); }
 
   /* Proxy Hero Card */
   .hero-card {
     display: flex; align-items: center; gap: 16px;
-    padding: 18px 20px; border-radius: 16px;
-    background: linear-gradient(135deg, #f8fbff 0%, #ffffff 65%);
+    padding: 16px 18px; border-radius: 15px;
+    background: var(--hero-grad);
     border: 1px solid var(--border);
     box-shadow: var(--shadow-sm);
   }
   .power-btn {
-    width: 52px; height: 52px; border-radius: 15px; flex-shrink: 0;
-    border: none; cursor: pointer;
+    width: 50px; height: 50px; border-radius: 14px; flex-shrink: 0;
+    border: 1px solid var(--border); cursor: pointer;
     display: flex; align-items: center; justify-content: center;
-    background: #eef2f7; color: #64748b;
+    background: var(--surface); color: var(--text-2);
     transition: all 0.2s;
   }
-  .power-btn:hover { background: #e2e8f0; color: var(--text); }
+  .power-btn:hover { border-color: var(--accent); color: var(--accent); }
   .power-btn.on {
-    background: linear-gradient(145deg, #10b981, #059669); color: #ffffff;
-    box-shadow: 0 6px 18px rgba(16, 185, 129, 0.32);
+    background: var(--accent); border-color: var(--accent); color: var(--accent-fg);
+    box-shadow: 0 6px 18px var(--accent-ring);
   }
-  .power-btn.busy { opacity: 0.7; pointer-events: none; }
-  .power-btn svg { width: 24px; height: 24px; }
+  .power-btn.busy { opacity: 0.65; pointer-events: none; }
+  .power-btn svg { width: 22px; height: 22px; }
 
   .hero-info { flex: 1; min-width: 0; }
   .hero-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .hero-node {
-    font-size: 16px; font-weight: 700; color: var(--text);
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 340px;
+    font-size: 15.5px; font-weight: 700; color: var(--text);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 310px;
   }
   .hero-meta {
-    margin-top: 4px; font-size: 12px; color: var(--text-2);
+    margin-top: 3px; font-size: 12px; color: var(--text-2);
     display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
     font-variant-numeric: tabular-nums;
   }
-  .hero-controls {
-    display: flex; align-items: center; gap: 12px; flex-shrink: 0;
-  }
+  .hero-controls { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
   .mini-toggle {
     display: flex; align-items: center; gap: 7px;
-    padding: 6px 10px; border-radius: 10px;
-    background: var(--surface-2); border: 1px solid var(--border);
+    padding: 5px 9px; border-radius: 10px;
+    background: var(--surface); border: 1px solid var(--border);
     font-size: 12px; font-weight: 500; color: var(--text-2);
   }
 
-  /* Sub-notice inside Proxy */
+  /* Metrics + Traffic Usage Strip */
+  .metrics-grid {
+    display: grid; grid-template-columns: 1.35fr 1.2fr 1fr; gap: 10px;
+  }
+  .metric-card {
+    padding: 12px 14px; border-radius: 13px;
+    background: var(--card); border: 1px solid var(--border);
+    box-shadow: var(--shadow-sm);
+    display: flex; flex-direction: column; justify-content: space-between; gap: 6px;
+  }
+  .metric-head { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; color: var(--muted); font-weight: 600; }
+  .metric-val { font-size: 17px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+  .metric-sub { font-size: 11.5px; color: var(--text-2); font-variant-numeric: tabular-nums; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .speed-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 10px; }
+  .spark-svg { width: 110px; height: 32px; flex-shrink: 0; }
+  .c-up { color: var(--accent); font-weight: 600; }
+  .c-dn { color: var(--green); font-weight: 600; }
+
   .inline-tip {
     display: flex; align-items: center; justify-content: space-between; gap: 12px;
-    padding: 10px 14px; border-radius: 11px;
-    background: var(--accent-soft); color: #1e40af; font-size: 12px;
+    padding: 9px 14px; border-radius: 11px;
+    background: var(--accent-soft); color: var(--accent); font-size: 12px; font-weight: 500;
   }
 
   /* Node Filter & Grid */
-  .toolbar {
-    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-  }
-  .search-wrap { position: relative; width: 210px; }
+  .toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .search-wrap { position: relative; width: 200px; }
   .search-input {
     width: 100%; height: 32px; padding: 0 11px 0 30px;
     border-radius: 9px; border: 1px solid var(--border-strong);
-    background: var(--surface-2); color: var(--text); font-size: 12.5px; outline: none;
+    background: var(--input-bg); color: var(--text); font-size: 12.5px; outline: none;
   }
-  .search-input:focus { background: #ffffff; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
+  .search-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
   .search-icon {
     position: absolute; left: 9px; top: 50%; transform: translateY(-50%);
     width: 14px; height: 14px; color: var(--muted); pointer-events: none;
@@ -260,48 +343,37 @@
   .filter-pills::-webkit-scrollbar { display: none; }
   .chip {
     height: 28px; padding: 0 11px; border-radius: 99px; border: 1px solid transparent;
-    background: #f1f5f9; color: var(--text-2); font-size: 12px; font-weight: 500;
+    background: var(--surface); color: var(--text-2); font-size: 12px; font-weight: 500;
     cursor: pointer; white-space: nowrap; transition: all 0.14s;
   }
-  .chip:hover { background: #e2e8f0; color: var(--text); }
-  .chip.active { background: var(--accent); color: #ffffff; font-weight: 600; }
+  .chip:hover { color: var(--text); border-color: var(--border-strong); }
+  .chip.active { background: var(--accent); color: var(--accent-fg); font-weight: 600; }
 
-  .node-grid {
-    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px;
-  }
+  .node-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
   .node-card {
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
-    padding: 12px 14px; border-radius: 12px;
-    border: 1px solid var(--border); background: #ffffff;
+    padding: 11px 14px; border-radius: 12px;
+    border: 1px solid var(--border); background: var(--card);
     cursor: pointer; text-align: left; transition: all 0.14s;
   }
-  .node-card:hover { border-color: #bfd3f7; background: #fbfdff; }
+  .node-card:hover { border-color: var(--accent); background: var(--card-hover); }
   .node-card.active {
     border-color: var(--accent); background: var(--accent-soft);
     box-shadow: 0 0 0 2px var(--accent-ring);
   }
-  .node-name {
-    font-size: 13px; font-weight: 600; color: var(--text);
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  }
+  .node-name { font-size: 13px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .node-card.active .node-name { color: var(--accent); }
-  .node-delay {
-    font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums;
-    flex-shrink: 0; color: var(--muted);
-  }
-  .node-delay.fast { color: var(--green-dark); }
+  .node-delay { font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; flex-shrink: 0; color: var(--muted); }
+  .node-delay.fast { color: var(--green); }
   .node-delay.mid { color: var(--amber); }
   .node-delay.slow { color: var(--red); }
 
-  /* Remote Control Workspace (UU Remote Style) */
+  /* Remote Control */
   .host-bar {
-    border-radius: 15px; border: 1px solid var(--border);
-    background: var(--surface-2); overflow: hidden;
+    border-radius: 14px; border: 1px solid var(--border);
+    background: var(--card); overflow: hidden; box-shadow: var(--shadow-sm);
   }
-  .host-bar-top {
-    display: flex; align-items: center; justify-content: space-between; gap: 14px;
-    padding: 14px 18px;
-  }
+  .host-bar-top { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 14px 18px; }
   .host-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
   .host-icon {
     width: 38px; height: 38px; border-radius: 11px; flex-shrink: 0;
@@ -313,91 +385,115 @@
   .host-right { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
   .host-toggle-label { font-size: 12.5px; font-weight: 600; color: var(--text); }
 
-  /* Integrated Chinese Permission Guide (inside host-bar, zero English TailRemote popup!) */
   .perm-guide {
     border-top: 1px solid var(--border);
-    background: #fffdf7; padding: 12px 18px 14px;
+    background: var(--amber-soft); padding: 12px 18px 14px;
     display: flex; flex-direction: column; gap: 8px;
   }
-  .perm-title { font-size: 12px; font-weight: 600; color: #92400e; }
+  .perm-title { font-size: 12px; font-weight: 600; color: var(--amber); }
   .perm-row {
     display: flex; align-items: center; justify-content: space-between; gap: 12px;
     padding: 8px 12px; border-radius: 10px;
-    background: #ffffff; border: 1px solid #f3e4c3;
+    background: var(--card); border: 1px solid var(--border);
   }
   .perm-row-info { font-size: 12.5px; color: var(--text); font-weight: 500; }
   .perm-row-sub { font-size: 11.5px; color: var(--text-2); margin-left: 6px; font-weight: 400; }
-  .perm-foot {
-    display: flex; align-items: center; justify-content: space-between;
-    font-size: 11.5px; color: var(--text-2); padding-top: 2px;
-  }
-  .link-btn {
-    border: none; background: transparent; color: var(--accent);
-    font-size: 12px; font-weight: 500; cursor: pointer; padding: 2px 4px;
-  }
+  .perm-foot { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; color: var(--text-2); padding-top: 2px; }
+  .link-btn { border: none; background: transparent; color: var(--accent); font-size: 12px; font-weight: 600; cursor: pointer; padding: 2px 4px; }
   .link-btn:hover { text-decoration: underline; }
 
-  .sec-head {
-    display: flex; align-items: center; justify-content: space-between; gap: 10px;
-    margin-top: 2px;
-  }
+  .sec-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   .sec-title { font-size: 14px; font-weight: 700; color: var(--text); display: flex; align-items: center; gap: 8px; }
   .sec-count { font-size: 12px; font-weight: 500; color: var(--muted); }
 
-  .device-grid {
-    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px;
-  }
+  .device-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
   .device-card {
     display: flex; flex-direction: column; gap: 14px;
-    padding: 16px 18px; border-radius: 15px;
-    border: 1px solid var(--border); background: #ffffff;
-    box-shadow: var(--shadow-sm); transition: border-color 0.15s, box-shadow 0.15s;
+    padding: 16px 18px; border-radius: 14px;
+    border: 1px solid var(--border); background: var(--card);
+    box-shadow: var(--shadow-sm); transition: border-color 0.15s;
   }
-  .device-card:hover { border-color: #cad8ec; box-shadow: 0 4px 14px rgba(15, 23, 42, 0.05); }
-  .device-card.offline { opacity: 0.62; background: var(--surface-2); }
+  .device-card:hover { border-color: var(--accent); }
+  .device-card.offline { opacity: 0.58; }
   .device-top { display: flex; align-items: center; gap: 12px; }
   .device-avatar {
     width: 42px; height: 42px; border-radius: 12px; flex-shrink: 0;
-    background: #f1f5f9; color: var(--text-2);
+    background: var(--surface); color: var(--text-2);
     display: flex; align-items: center; justify-content: center;
   }
   .device-card.ready .device-avatar { background: var(--accent-soft); color: var(--accent); }
   .device-info { flex: 1; min-width: 0; }
-  .device-name {
-    font-size: 14px; font-weight: 700; color: var(--text);
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  }
+  .device-name { font-size: 14px; font-weight: 700; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .device-meta { font-size: 12px; color: var(--text-2); margin-top: 2px; display: flex; align-items: center; gap: 6px; }
-  .dot-sm { width: 7px; height: 7px; border-radius: 50%; background: #cbd5e1; display: inline-block; }
-  .dot-sm.on { background: var(--green); }
+  .dot-sm { width: 7px; height: 7px; border-radius: 50%; background: var(--switch-off); display: inline-block; }
+  .dot-sm.on { background: var(--green-dot); }
   .device-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   .device-ip { font-size: 11.5px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 
+  /* Logs & Tasks Tab */
+  .seg-tabs {
+    display: inline-flex; padding: 3px; border-radius: 10px;
+    background: var(--surface); border: 1px solid var(--border);
+  }
+  .seg-btn {
+    height: 26px; padding: 0 12px; border-radius: 7px; border: none;
+    background: transparent; color: var(--text-2); font-size: 12px; font-weight: 600; cursor: pointer;
+  }
+  .seg-btn.active { background: var(--card); color: var(--text); box-shadow: var(--shadow-sm); }
+
+  .log-panel {
+    flex: 1; min-height: 360px; overflow-y: auto;
+    padding: 12px 14px; border-radius: 13px;
+    background: var(--log-bg); color: var(--log-fg);
+    border: 1px solid var(--border);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; line-height: 1.6;
+  }
+  .log-row { display: flex; gap: 8px; padding: 2px 0; border-bottom: 1px dashed rgba(255, 255, 255, 0.05); }
+  .log-time { color: #7C92A4; flex-shrink: 0; }
+  .log-tag {
+    padding: 0 5px; border-radius: 4px; font-size: 10.5px; font-weight: 600; flex-shrink: 0;
+    background: rgba(255, 255, 255, 0.08); color: #CBD5E1;
+  }
+  .log-tag.job { background: rgba(79, 179, 217, 0.2); color: #7DD3FC; }
+  .log-tag.upgrade { background: rgba(167, 139, 250, 0.22); color: #C4B5FD; }
+  .log-tag.warn { background: rgba(251, 191, 36, 0.2); color: #FCD34D; }
+  .log-tag.err { background: rgba(248, 113, 113, 0.22); color: #FCA5A5; }
+  .log-msg { word-break: break-all; }
+
+  .task-list { display: flex; flex-direction: column; gap: 8px; }
+  .task-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 11px 14px; border-radius: 12px;
+    background: var(--card); border: 1px solid var(--border);
+  }
+  .task-title { font-size: 13px; font-weight: 600; color: var(--text); }
+  .task-sub { font-size: 11.5px; color: var(--text-2); margin-top: 2px; }
+
   /* Empty State */
   .empty-card {
-    flex: 1; min-height: 240px;
+    flex: 1; min-height: 220px;
     display: flex; flex-direction: column; align-items: center; justify-content: center;
-    text-align: center; gap: 10px; padding: 32px;
-    border-radius: 16px; border: 1px dashed var(--border-strong); background: var(--surface-2);
+    text-align: center; gap: 10px; padding: 28px;
+    border-radius: 15px; border: 1px dashed var(--border-strong); background: var(--card);
   }
   .empty-icon {
-    width: 48px; height: 48px; border-radius: 14px;
+    width: 46px; height: 46px; border-radius: 14px;
     background: var(--accent-soft); color: var(--accent);
     display: flex; align-items: center; justify-content: center;
   }
   .empty-title { font-size: 15px; font-weight: 700; color: var(--text); }
   .empty-sub { font-size: 12.5px; color: var(--text-2); max-width: 360px; }
 
-  /* Settings Slide-over Drawer */
+  /* Settings Slide-Over Drawer */
   .drawer-backdrop {
-    position: fixed; inset: 0; background: rgba(15, 23, 42, 0.24);
+    position: fixed; inset: 0; background: rgba(0, 0, 0, 0.34);
     opacity: 0; pointer-events: none; transition: opacity 0.18s; z-index: 40;
   }
   .drawer-backdrop.open { opacity: 1; pointer-events: auto; }
   .drawer {
     position: fixed; top: 0; right: 0; bottom: 0; width: 390px; max-width: 92vw;
-    background: #ffffff; border-left: 1px solid var(--border);
-    box-shadow: -12px 0 36px rgba(15, 23, 42, 0.14);
+    background: var(--bg); border-left: 1px solid var(--border);
+    box-shadow: var(--shadow-md);
     transform: translateX(100%); transition: transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
     z-index: 45; display: flex; flex-direction: column;
   }
@@ -407,98 +503,118 @@
     display: flex; align-items: center; justify-content: space-between; flex-shrink: 0;
   }
   .drawer-title { font-size: 15px; font-weight: 700; }
-  .drawer-body {
-    flex: 1; overflow-y: auto; padding: 16px 20px 24px;
-    display: flex; flex-direction: column; gap: 18px;
-  }
+  .drawer-body { flex: 1; overflow-y: auto; padding: 16px 20px 24px; display: flex; flex-direction: column; gap: 18px; }
   .set-group { display: flex; flex-direction: column; gap: 8px; }
-  .set-label { font-size: 11.5px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
-  .set-card {
-    border-radius: 12px; border: 1px solid var(--border); background: var(--surface-2);
-    overflow: hidden;
-  }
-  .set-row {
-    display: flex; align-items: center; justify-content: space-between; gap: 12px;
-    padding: 12px 14px; border-bottom: 1px solid var(--border);
-  }
+  .set-label { font-size: 11.5px; font-weight: 700; color: var(--muted); letter-spacing: 0.04em; }
+  .set-card { border-radius: 12px; border: 1px solid var(--border); background: var(--card); overflow: hidden; }
+  .set-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border-bottom: 1px solid var(--border); }
   .set-row:last-child { border-bottom: none; }
   .set-row-title { font-size: 13px; font-weight: 600; color: var(--text); }
   .set-row-sub { font-size: 11.5px; color: var(--text-2); margin-top: 1px; }
 
-  .log-box {
-    max-height: 220px; overflow-y: auto; padding: 10px 12px;
-    background: #0f172a; color: #e2e8f0; border-radius: 10px;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 1.55;
+  .theme-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .theme-card {
+    padding: 10px 9px; border-radius: 12px; border: 1.5px solid var(--border);
+    background: var(--card); cursor: pointer; text-align: left;
+    display: flex; flex-direction: column; gap: 7px; transition: border-color 0.14s, transform 0.14s;
   }
-  .log-line { white-space: pre-wrap; word-break: break-all; margin-bottom: 3px; }
-  .log-time { color: #64748b; margin-right: 6px; }
-  .log-err { color: #fca5a5; }
-  .log-warn { color: #fcd34d; }
-  .log-job { color: #93c5fd; }
+  .theme-card:hover { transform: translateY(-1px); border-color: var(--accent); }
+  .theme-card.active { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-ring); }
+  .theme-swatches { display: flex; height: 22px; border-radius: 7px; overflow: hidden; border: 1px solid rgba(128,128,128,0.18); }
+  .theme-swatches span { flex: 1; }
+  .theme-card-name { font-size: 12px; font-weight: 700; color: var(--text); }
+  .theme-card-sub { font-size: 10.5px; color: var(--muted); }
 
-  /* Modal (Manual Connect Code) */
+  /* Modal & Enroll */
   .modal-backdrop {
-    position: fixed; inset: 0; background: rgba(15, 23, 42, 0.32);
+    position: fixed; inset: 0; background: rgba(0, 0, 0, 0.4);
     display: none; align-items: center; justify-content: center; z-index: 60;
   }
   .modal-backdrop.open { display: flex; }
   .modal {
-    width: 420px; max-width: 90vw; background: #ffffff; border-radius: 16px;
+    width: 420px; max-width: 90vw; background: var(--card); border-radius: 16px;
     border: 1px solid var(--border); box-shadow: var(--shadow-md); padding: 20px;
     display: flex; flex-direction: column; gap: 14px;
   }
   .modal-title { font-size: 15px; font-weight: 700; }
   .field-input {
     width: 100%; height: 36px; padding: 0 12px; border-radius: 10px;
-    border: 1px solid var(--border-strong); font-size: 13px; outline: none;
+    border: 1px solid var(--border-strong); background: var(--input-bg); color: var(--text);
+    font-size: 13px; outline: none;
   }
   .field-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
 
-  /* First-Run Activation Overlay */
   .enroll-overlay {
-    position: fixed; inset: 0; z-index: 80;
-    background: linear-gradient(145deg, #f3f7fe 0%, #ffffff 60%);
+    position: fixed; inset: 0; z-index: 80; background: var(--bg);
     display: none; align-items: center; justify-content: center; padding: 24px;
   }
   .enroll-overlay.open { display: flex; }
   .enroll-card {
-    width: 440px; max-width: 94vw; background: #ffffff; border-radius: 20px;
+    width: 440px; max-width: 94vw; background: var(--card); border-radius: 20px;
     border: 1px solid var(--border); box-shadow: var(--shadow-md); padding: 28px;
     display: flex; flex-direction: column; gap: 16px;
   }
 
-  /* High-Contrast Floating Toast */
+  /* Toast */
   .toast {
-    position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%) translateY(14px);
-    background: #0f172a; color: #ffffff;
-    padding: 9px 16px; border-radius: 99px;
-    font-size: 12.5px; font-weight: 500;
-    box-shadow: 0 10px 26px rgba(15, 23, 42, 0.28);
-    opacity: 0; pointer-events: none; transition: opacity 0.18s, transform 0.18s;
-    z-index: 90; max-width: 78vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%) translateY(14px);
+    background: var(--toast-bg); color: var(--toast-fg);
+    padding: 9px 16px; border-radius: 99px; font-size: 12.5px; font-weight: 500;
+    box-shadow: var(--shadow-md); opacity: 0; pointer-events: none;
+    transition: opacity 0.18s, transform 0.18s; z-index: 90; max-width: 82vw;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
-  .toast.err { background: #b91c1c; }
+  .toast.err { background: #b91c1c; color: #ffffff; }
+
+  /* ==================== CLASSIC MENU BAR MINI POPOVER (?mode=mini) ==================== */
+  .mini-shell {
+    display: none; flex-direction: column; width: 100%; height: 100vh;
+    background: var(--bg); padding: 12px; gap: 10px; overflow: hidden;
+  }
+  body.mini-mode .app { display: none; }
+  body.mini-mode .mini-shell { display: flex; }
+
+  .mini-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .mini-brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 14px; }
+  .mini-card {
+    padding: 12px 13px; border-radius: 13px;
+    background: var(--card); border: 1px solid var(--border);
+    box-shadow: var(--shadow-sm); display: flex; flex-direction: column; gap: 8px;
+  }
+  .mini-actions { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+  .mini-act-btn {
+    padding: 8px 4px; border-radius: 10px; border: 1px solid var(--border);
+    background: var(--card); color: var(--text); font-size: 11.5px; font-weight: 600;
+    cursor: pointer; transition: border-color 0.14s, background 0.14s;
+  }
+  .mini-act-btn:hover { border-color: var(--accent); background: var(--card-hover); }
+  .mini-nodes {
+    flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 5px;
+    padding-right: 2px;
+  }
+  .mini-nodes::-webkit-scrollbar { width: 4px; }
+  .mini-nodes::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 99px; }
 
   .hidden { display: none !important; }
 </style>
 </head>
 <body>
 
+<!-- ==================== FULL DESKTOP WINDOW ==================== -->
 <div class="app">
-  <!-- Left Sidebar -->
   <aside class="sidebar">
     <div class="sidebar-drag" data-drag="1"></div>
     <div class="brand" data-drag="1">
       <div class="brand-logo">
         <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
           <path d="M16.5 6.5H10a3.5 3.5 0 0 0 0 7h4a3.5 3.5 0 0 1 0 7H7.5"/>
-          <circle cx="17.5" cy="6.5" r="1.7" fill="#34d399" stroke="none"/>
+          <circle cx="17.5" cy="6.5" r="1.7" fill="#5FC79A" stroke="none"/>
         </svg>
       </div>
       <div>
         <div class="brand-title">SmartRealm</div>
-        <div class="brand-ver" id="brandVer">v1.2.0</div>
+        <div class="brand-ver" id="brandVer">v1.3.0</div>
       </div>
     </div>
 
@@ -520,12 +636,26 @@
         <span>远程控制</span>
         <span class="nav-badge" id="navRemoteBadge">0</span>
       </button>
+
+      <button class="nav-item" data-tab="logs" onclick="switchTab('logs')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+          <polyline points="14 2 14 8 20 8"/>
+          <line x1="16" y1="13" x2="8" y2="13"/>
+          <line x1="16" y1="17" x2="8" y2="17"/>
+        </svg>
+        <span>运行日志</span>
+      </button>
     </nav>
 
     <div class="sidebar-footer">
-      <div class="speed-mini hidden" id="speedMini">
-        <span class="up" id="speedUp">↑ 0 B/s</span>
-        <span class="dn" id="speedDn">↓ 0 B/s</span>
+      <div class="theme-dots-row">
+        <span class="theme-dots-label">配色</span>
+        <div class="theme-dots">
+          <button class="theme-dot" data-pick="glacier" title="冰川板岩（浅色）" style="background:linear-gradient(135deg,#F2F6F9 50%,#1F6F8B 50%);" onclick="applyTheme('glacier',true)"></button>
+          <button class="theme-dot" data-pick="deeptide" title="深海潮汐（深色）" style="background:linear-gradient(135deg,#0B1622 50%,#4FB3D9 50%);" onclick="applyTheme('deeptide',true)"></button>
+          <button class="theme-dot" data-pick="basalt" title="火山玄武岩（深色）" style="background:linear-gradient(135deg,#15171A 50%,#F0915A 50%);" onclick="applyTheme('basalt',true)"></button>
+        </div>
       </div>
       <button class="settings-btn" onclick="openSettings()">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -537,14 +667,13 @@
     </div>
   </aside>
 
-  <!-- Right Main Area -->
   <main class="main">
     <header class="topbar" data-drag="1">
       <div class="topbar-title" id="topbarTitle">网络加速</div>
       <div class="topbar-actions" id="topbarActions" data-nodrag="1"></div>
     </header>
 
-    <!-- Tab 1: Proxy Acceleration -->
+    <!-- Tab 1: Proxy + Traffic Usage + Nodes -->
     <section class="content" id="tabProxy">
       <div class="hero-card">
         <button class="power-btn" id="powerBtn" onclick="toggleProxyPower()" title="开启 / 关闭加速">
@@ -563,8 +692,42 @@
         <div class="hero-controls" id="heroControls"></div>
       </div>
 
+      <!-- Real-Time Speed + Cumulative Traffic Usage + Link Quality -->
+      <div class="metrics-grid">
+        <div class="metric-card">
+          <div class="metric-head"><span>实时速率</span><span id="rateHint">实时监控</span></div>
+          <div class="speed-row">
+            <div>
+              <div class="metric-sub"><span class="c-dn" id="rateDn">↓ 0 B/s</span></div>
+              <div class="metric-sub" style="margin-top:2px;"><span class="c-up" id="rateUp">↑ 0 B/s</span></div>
+            </div>
+            <svg class="spark-svg" id="sparkSvg" viewBox="0 0 110 32" preserveAspectRatio="none">
+              <polyline id="sparkLine" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" points="0,30 110,30"/>
+            </svg>
+          </div>
+        </div>
+
+        <div class="metric-card">
+          <div class="metric-head"><span>本机累计流量</span><span>代理口径</span></div>
+          <div class="metric-val" id="trafficTotal">0 MB</div>
+          <div class="metric-sub">
+            <span id="trafficUp">↑ 0 MB</span>
+            <span id="trafficDn">↓ 0 MB</span>
+          </div>
+        </div>
+
+        <div class="metric-card">
+          <div class="metric-head"><span>链路质量</span><span id="qualityDelay">—</span></div>
+          <div class="metric-val" id="qualityMbps">—</div>
+          <div class="metric-sub">
+            <span id="qualityLoss">丢包 —</span>
+            <span id="qualityJitter">抖动 —</span>
+          </div>
+        </div>
+      </div>
+
       <div class="inline-tip hidden" id="externalProxyTip">
-        <span>当前正在接管外部代理客户端，可一键切换至内置内核，后续开机自动连接。</span>
+        <span>当前接管外部代理客户端，可一键切换至内置内核，后续开机自动连接。</span>
         <button class="btn btn-sm btn-primary" onclick="doAction('migrateCore','正在平滑切换至内置内核…')">切换内置内核</button>
       </div>
 
@@ -585,15 +748,14 @@
             <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
           </svg>
         </div>
-        <div class="empty-title" id="nodeEmptyTitle">加速服务未开启</div>
-        <div class="empty-sub" id="nodeEmptySub">点击上方开关或下方按钮一键开启，自动同步专属线路并保持固定出口。</div>
+        <div class="empty-title">加速服务未开启</div>
+        <div class="empty-sub">点击上方开关或下方按钮一键开启，自动同步专属线路并保持固定出口。</div>
         <button class="btn btn-primary" onclick="doAction('startCore','正在启动内置加速引擎…')">一键开启加速</button>
       </div>
     </section>
 
     <!-- Tab 2: Remote Control -->
     <section class="content hidden" id="tabRemote">
-      <!-- Compact Local Host Bar -->
       <div class="host-bar">
         <div class="host-bar-top">
           <div class="host-left">
@@ -607,18 +769,17 @@
             <div>
               <div class="host-name">
                 <span id="hostName">本机</span>
-                <span class="pill pill-gray" id="hostStatusPill">未开启被控</span>
+                <span class="pill pill-gray" id="hostStatusPill">未开启</span>
               </div>
-              <div class="host-sub" id="hostSub">开启后，登录同一账号的其他设备可一键进入本机桌面</div>
+              <div class="host-sub" id="hostSub">开启后，你的其他设备可随时一键远程控制这台电脑</div>
             </div>
           </div>
           <div class="host-right">
             <span class="host-toggle-label">允许被远程控制</span>
-            <button class="switch" id="hostRemoteSwitch" onclick="toggleHostRemote()" title="允许本机被远程控制"></button>
+            <button class="switch" id="hostRemoteSwitch" onclick="toggleHostRemote()"></button>
           </div>
         </div>
 
-        <!-- Integrated Chinese macOS Permission Guide (No English TailRemote window!) -->
         <div class="perm-guide hidden" id="permGuide">
           <div class="perm-title">首次允许被远程控制，需在 macOS 系统设置中勾选以下权限：</div>
           <div class="perm-row">
@@ -639,7 +800,6 @@
         </div>
       </div>
 
-      <!-- My Devices Header -->
       <div class="sec-head">
         <div class="sec-title">
           <span>我的设备</span>
@@ -651,10 +811,7 @@
         </div>
       </div>
 
-      <!-- Device Wall -->
       <div class="device-grid" id="deviceGrid"></div>
-
-      <!-- Empty / Mesh Off State -->
       <div class="empty-card hidden" id="remoteEmpty">
         <div class="empty-icon">
           <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -668,7 +825,80 @@
         <button class="btn btn-primary" id="remoteEmptyBtn" onclick="doAction('startMesh','正在开启设备互联…')">一键开启设备互联</button>
       </div>
     </section>
+
+    <!-- Tab 3: Logs & Command History (First-Class Sidebar Tab!) -->
+    <section class="content hidden" id="tabLogs">
+      <div class="toolbar">
+        <div class="seg-tabs">
+          <button class="seg-btn active" id="segLogs" onclick="switchLogSub('logs')">运行日志</button>
+          <button class="seg-btn" id="segTasks" onclick="switchLogSub('tasks')">历史指令</button>
+        </div>
+        <div class="filter-pills" id="logFilters">
+          <button class="chip active" data-lf="all" onclick="setLogFilter('all')">全部</button>
+          <button class="chip" data-lf="job" onclick="setLogFilter('job')">远控</button>
+          <button class="chip" data-lf="upgrade" onclick="setLogFilter('upgrade')">升级</button>
+          <button class="chip" data-lf="warn" onclick="setLogFilter('warn')">告警 / 错误</button>
+        </div>
+        <div class="search-wrap" id="logSearchWrap" style="width:170px;">
+          <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input class="search-input" id="logSearch" type="text" placeholder="筛选日志…" oninput="renderLogsView()">
+        </div>
+        <button class="btn btn-sm" id="btnLogRefresh" onclick="loadLogs(true)">刷新</button>
+        <button class="btn btn-sm" id="btnLogOpenFile" onclick="doAction('log','正在打开日志文件…')">打开原文件</button>
+        <button class="btn btn-sm hidden" id="btnClearTasks" onclick="doAction('clearTasks','已清空已完成指令')">清空已完成</button>
+      </div>
+
+      <div class="log-panel selectable" id="logPanel">正在加载运行日志…</div>
+      <div class="task-list hidden" id="taskList"></div>
+    </section>
   </main>
+</div>
+
+<!-- ==================== CLASSIC MENU BAR MINI POPOVER (?mode=mini) ==================== -->
+<div class="mini-shell">
+  <div class="mini-head">
+    <div class="mini-brand">
+      <div class="brand-logo" style="width:24px;height:24px;border-radius:7px;">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M16.5 6.5H10a3.5 3.5 0 0 0 0 7h4a3.5 3.5 0 0 1 0 7H7.5"/>
+          <circle cx="17.5" cy="6.5" r="1.7" fill="#5FC79A" stroke="none"/>
+        </svg>
+      </div>
+      <span>SmartRealm</span>
+      <span class="pill pill-gray" id="miniPill">待机</span>
+    </div>
+    <button class="btn btn-sm btn-primary" onclick="doAction('showMain')">打开主窗口</button>
+  </div>
+
+  <div class="mini-card">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+      <div style="font-size:14px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" id="miniNode">加速未开启</div>
+      <span style="font-size:12px;font-weight:700;color:var(--green);" id="miniDelay">—</span>
+    </div>
+    <div style="display:flex;align-items:center;justify-content:space-between;font-size:11.5px;color:var(--text-2);">
+      <span id="miniExit">出口 —</span>
+      <span id="miniTraffic">累计 0 MB</span>
+    </div>
+    <div class="speed-row" style="padding-top:2px;">
+      <div style="font-size:11.5px;display:flex;gap:10px;">
+        <span class="c-up" id="miniUp">↑ 0 B/s</span>
+        <span class="c-dn" id="miniDn">↓ 0 B/s</span>
+      </div>
+      <svg style="width:96px;height:24px;" viewBox="0 0 110 32" preserveAspectRatio="none">
+        <polyline id="miniSparkLine" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" points="0,30 110,30"/>
+      </svg>
+    </div>
+  </div>
+
+  <div class="mini-actions">
+    <button class="mini-act-btn" onclick="doAction('measure','正在测当前线…')">测当前线</button>
+    <button class="mini-act-btn" onclick="doAction('all','正在全量测速…')">全量测速</button>
+    <button class="mini-act-btn" onclick="doAction('auto','已恢复自动择优')">自动择优</button>
+    <button class="mini-act-btn" onclick="doAction('showMain')">远程控制</button>
+  </div>
+
+  <input class="search-input" id="miniSearch" type="text" placeholder="搜索并点击节点秒切…" oninput="renderMiniNodes()">
+  <div class="mini-nodes" id="miniNodes"></div>
 </div>
 
 <!-- Settings Slide-Over Drawer -->
@@ -680,15 +910,40 @@
   </div>
   <div class="drawer-body">
     <div class="set-group">
-      <div class="set-label">外观与托盘</div>
-      <div class="set-card">
-        <div class="set-row">
-          <div>
-            <div class="set-row-title">顶部菜单栏快捷图标</div>
-            <div class="set-row-sub">在顶部菜单栏显示轻量状态菜单（Dock 图标始终保留）</div>
+      <div class="set-label">主题配色（自然灵感 · AAA 对比度）</div>
+      <div class="theme-grid">
+        <button class="theme-card" data-theme-card="glacier" onclick="applyTheme('glacier',true)">
+          <div class="theme-swatches">
+            <span style="background:#F2F6F9;"></span>
+            <span style="background:#E1EAF0;"></span>
+            <span style="background:#1F6F8B;"></span>
+            <span style="background:#142A36;"></span>
           </div>
-          <button class="switch on" id="setMenuBarSwitch" onclick="toggleMenuBarPref()"></button>
-        </div>
+          <div class="theme-card-name">冰川板岩</div>
+          <div class="theme-card-sub">浅色 · 清透</div>
+        </button>
+
+        <button class="theme-card" data-theme-card="deeptide" onclick="applyTheme('deeptide',true)">
+          <div class="theme-swatches">
+            <span style="background:#0B1622;"></span>
+            <span style="background:#132434;"></span>
+            <span style="background:#4FB3D9;"></span>
+            <span style="background:#E2EDF4;"></span>
+          </div>
+          <div class="theme-card-name">深海潮汐</div>
+          <div class="theme-card-sub">深色 · 专业</div>
+        </button>
+
+        <button class="theme-card" data-theme-card="basalt" onclick="applyTheme('basalt',true)">
+          <div class="theme-swatches">
+            <span style="background:#15171A;"></span>
+            <span style="background:#1F2328;"></span>
+            <span style="background:#F0915A;"></span>
+            <span style="background:#E8EAED;"></span>
+          </div>
+          <div class="theme-card-name">火山玄武岩</div>
+          <div class="theme-card-sub">深色 · 监控</div>
+        </button>
       </div>
     </div>
 
@@ -706,7 +961,7 @@
     </div>
 
     <div class="set-group">
-      <div class="set-label">诊断与管理</div>
+      <div class="set-label">管理与关于</div>
       <div class="set-card">
         <div class="set-row">
           <div>
@@ -717,22 +972,8 @@
         </div>
         <div class="set-row">
           <div>
-            <div class="set-row-title">运行日志</div>
-            <div class="set-row-sub">排查线路或连接问题</div>
-          </div>
-          <button class="btn btn-sm" onclick="toggleLogViewer()">查看</button>
-        </div>
-      </div>
-      <div class="log-box hidden selectable" id="logBox">加载中…</div>
-    </div>
-
-    <div class="set-group">
-      <div class="set-label">应用</div>
-      <div class="set-card">
-        <div class="set-row">
-          <div>
             <div class="set-row-title">SmartRealm</div>
-            <div class="set-row-sub" id="setVerSub">版本 v1.2.0 · 支持静默自动更新</div>
+            <div class="set-row-sub" id="setVerSub">版本 v1.3.0 · 支持静默自动更新</div>
           </div>
           <button class="btn btn-sm btn-danger-soft" onclick="doAction('quit','正在退出 SmartRealm…')">退出应用</button>
         </div>
@@ -745,11 +986,9 @@
 <div class="modal-backdrop" id="connectModal" onclick="if(event.target===this)closeConnectModal()">
   <div class="modal">
     <div class="modal-title">连接码 / 协助链接</div>
-    <div style="font-size:12.5px;color:var(--text-2);">
-      输入对方分享的远程协助链接，或复制本机链接发给同专网设备：
-    </div>
+    <div style="font-size:12.5px;color:var(--text-2);">输入对方分享的远程协助链接，或复制本机链接发给同专网设备：</div>
     <input class="field-input" id="manualRemoteInput" type="text" placeholder="粘贴远程协助链接…">
-    <div id="selfShareRow" class="hidden" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:9px;background:var(--surface-2);border:1px solid var(--border);font-size:12px;">
+    <div id="selfShareRow" class="hidden" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:9px;background:var(--surface);border:1px solid var(--border);font-size:12px;">
       <span style="color:var(--text-2);">本机远程协助已开启</span>
       <button class="link-btn" onclick="copySelfRemoteURL()">复制本机协助链接</button>
     </div>
@@ -767,7 +1006,7 @@
       <div class="brand-logo" style="width:40px;height:40px;border-radius:12px;">
         <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
           <path d="M16.5 6.5H10a3.5 3.5 0 0 0 0 7h4a3.5 3.5 0 0 1 0 7H7.5"/>
-          <circle cx="17.5" cy="6.5" r="1.7" fill="#34d399" stroke="none"/>
+          <circle cx="17.5" cy="6.5" r="1.7" fill="#5FC79A" stroke="none"/>
         </svg>
       </div>
       <div>
@@ -788,45 +1027,67 @@
   </div>
 </div>
 
-<!-- High-Contrast Dark Toast -->
 <div class="toast" id="toast"></div>
 
 <script>
-const tok = new URLSearchParams(location.search).get('t') || '';
+const params = new URLSearchParams(location.search);
+const tok = params.get('t') || '';
+const isMini = params.get('mode') === 'mini';
+if (isMini) document.body.classList.add('mini-mode');
+
 let state = null;
 let activeTab = 'proxy';
 let selectedProvider = '全部';
 let connectingPeers = {};
-let logOpen = false;
+let logSub = 'logs';
+let logFilter = 'all';
+let logLines = [];
+let speedHistory = new Array(22).fill(0);
+let currentTheme = localStorage.getItem('sr_theme') || 'glacier';
 let toastTimer = null;
 
-// Native macOS window drag & double-click zoom via WKScriptMessageHandler
-document.addEventListener('mousedown', (e) => {
-  if (e.button !== 0) return;
-  if (e.target.closest('button, a, input, select, textarea, label, [data-nodrag]')) return;
-  if (!e.target.closest('[data-drag]')) return;
-  try {
-    if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.srNative) {
-      window.webkit.messageHandlers.srNative.postMessage({ action: 'drag' });
-    }
-  } catch (_) {}
-});
-document.addEventListener('dblclick', (e) => {
-  if (e.target.closest('button, a, input, select, textarea, label, [data-nodrag]')) return;
-  if (!e.target.closest('[data-drag]')) return;
-  try {
-    if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.srNative) {
-      window.webkit.messageHandlers.srNative.postMessage({ action: 'zoom' });
-    }
-  } catch (_) {}
-});
+function applyTheme(t, persist) {
+  if (t !== 'glacier' && t !== 'deeptide' && t !== 'basalt') t = 'glacier';
+  currentTheme = t;
+  document.documentElement.setAttribute('data-theme', t);
+  try { localStorage.setItem('sr_theme', t); } catch (_) {}
+  document.querySelectorAll('[data-pick]').forEach(b => b.classList.toggle('active', b.dataset.pick === t));
+  document.querySelectorAll('[data-theme-card]').forEach(b => b.classList.toggle('active', b.dataset.themeCard === t));
+  if (persist) {
+    apiPost('/api/action', { action: 'setTheme', theme: t }).catch(() => {});
+  }
+}
+applyTheme(currentTheme, false);
+
+// Native macOS window drag & double-click zoom (main window only)
+if (!isMini) {
+  document.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    if (e.target.closest('button, a, input, select, textarea, label, [data-nodrag]')) return;
+    if (!e.target.closest('[data-drag]')) return;
+    try {
+      if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.srNative) {
+        window.webkit.messageHandlers.srNative.postMessage({ action: 'drag' });
+      }
+    } catch (_) {}
+  });
+  document.addEventListener('dblclick', (e) => {
+    if (e.target.closest('button, a, input, select, textarea, label, [data-nodrag]')) return;
+    if (!e.target.closest('[data-drag]')) return;
+    try {
+      if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.srNative) {
+        window.webkit.messageHandlers.srNative.postMessage({ action: 'zoom' });
+      }
+    } catch (_) {}
+  });
+}
 
 function showToast(msg, isErr) {
   const el = document.getElementById('toast');
   el.textContent = msg;
   el.className = 'toast show' + (isErr ? ' err' : '');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { el.className = 'toast'; }, isErr ? 3600 : 2400);
+  toastTimer = setTimeout(() => { el.className = 'toast'; }, isErr ? 3600 : 2200);
 }
 
 function fmtRate(b) {
@@ -834,6 +1095,17 @@ function fmtRate(b) {
   if (b < 1024) return b + ' B/s';
   if (b < 1048576) return (b / 1024).toFixed(1) + ' KB/s';
   return (b / 1048576).toFixed(2) + ' MB/s';
+}
+
+function fmtBytes(b) {
+  if (!b || b <= 0) return '0 MB';
+  const kb = b / 1024;
+  if (kb < 1024) return kb.toFixed(0) + ' KB';
+  const mb = kb / 1024;
+  if (mb < 1024) return mb.toFixed(mb < 10 ? 1 : 0) + ' MB';
+  const gb = mb / 1024;
+  if (gb < 1024) return gb.toFixed(2) + ' GB';
+  return (gb / 1024).toFixed(2) + ' TB';
 }
 
 function esc(s) {
@@ -848,9 +1120,7 @@ async function apiPost(path, body) {
   });
   let data = {};
   try { data = await res.json(); } catch (_) {}
-  if (!res.ok || data.ok === false) {
-    throw new Error(data.error || ('请求失败 (' + res.status + ')'));
-  }
+  if (!res.ok || data.ok === false) throw new Error(data.error || ('请求失败 (' + res.status + ')'));
   return data;
 }
 
@@ -869,7 +1139,9 @@ function switchTab(tab) {
   document.querySelectorAll('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
   document.getElementById('tabProxy').classList.toggle('hidden', tab !== 'proxy');
   document.getElementById('tabRemote').classList.toggle('hidden', tab !== 'remote');
+  document.getElementById('tabLogs').classList.toggle('hidden', tab !== 'logs');
   renderTopbar();
+  if (tab === 'logs') loadLogs(false);
 }
 
 function renderTopbar() {
@@ -882,8 +1154,11 @@ function renderTopbar() {
       ? '<button class="btn btn-sm" onclick="doAction(\'measure\',\'正在实测当前线路…\')">测当前线</button>' +
         '<button class="btn btn-sm" onclick="doAction(\'auto\',\'已切换至自动择优\')">自动择优</button>'
       : '';
-  } else {
+  } else if (activeTab === 'remote') {
     title.textContent = '远程控制';
+    acts.innerHTML = '';
+  } else {
+    title.textContent = '运行日志';
     acts.innerHTML = '';
   }
 }
@@ -891,31 +1166,18 @@ function renderTopbar() {
 function toggleProxyPower() {
   if (!state) return;
   const c = state.core || {};
-  if (c.downloading) {
-    showToast('正在准备内置加速引擎，请稍候…');
-    return;
-  }
-  if (c.running) {
-    doAction('stopCore', '正在关闭加速…');
-  } else if (state.online && c.externalActive) {
-    doAction('migrateCore', '正在切换至内置加速引擎…');
-  } else {
-    doAction('startCore', '正在启动内置加速引擎…');
-  }
+  if (c.downloading) { showToast('正在准备内置加速引擎，请稍候…'); return; }
+  if (c.running) doAction('stopCore', '正在关闭加速…');
+  else if (state.online && c.externalActive) doAction('migrateCore', '正在切换至内置加速引擎…');
+  else doAction('startCore', '正在启动内置加速引擎…');
 }
 
 function toggleHostRemote() {
   if (!state) return;
   const r = state.remote || {};
-  if (r.downloading) {
-    showToast('正在准备远程协助组件，请稍候…');
-    return;
-  }
-  if (r.running) {
-    doAction('stopRemote', '已关闭本机远程被控');
-  } else {
-    doAction('startRemote', '正在开启本机远程被控…');
-  }
+  if (r.downloading) { showToast('正在准备远程协助组件，请稍候…'); return; }
+  if (r.running) doAction('stopRemote', '已关闭本机远程被控');
+  else doAction('startRemote', '正在开启本机远程被控…');
 }
 
 function openPermPane(pane) {
@@ -951,9 +1213,7 @@ function openConnectModal() {
   document.getElementById('connectModal').classList.add('open');
   setTimeout(() => document.getElementById('manualRemoteInput').focus(), 60);
 }
-function closeConnectModal() {
-  document.getElementById('connectModal').classList.remove('open');
-}
+function closeConnectModal() { document.getElementById('connectModal').classList.remove('open'); }
 async function connectManual() {
   const val = document.getElementById('manualRemoteInput').value.trim();
   if (!val) { showToast('请输入协助链接或设备 IP', true); return; }
@@ -976,47 +1236,86 @@ function closeSettings() {
   document.getElementById('drawerBackdrop').classList.remove('open');
   document.getElementById('settingsDrawer').classList.remove('open');
 }
-
-function toggleMenuBarPref() {
-  if (!state) return;
-  const nextVisible = !!state.hideMenuBar;
-  state.hideMenuBar = !nextVisible;
-  renderSettings();
-  doAction('setMenuBar', nextVisible ? '已显示顶部菜单栏图标' : '已隐藏顶部菜单栏图标', { visible: nextVisible });
-}
-
 function toggleMeshFromSettings() {
   if (!state) return;
-  const m = state.mesh || {};
-  if (m.running) {
-    doAction('stopMesh', '正在关闭设备互联…');
-  } else {
-    doAction('startMesh', '正在开启设备互联…');
+  if (state.mesh && state.mesh.running) doAction('stopMesh', '正在关闭设备互联…');
+  else doAction('startMesh', '正在开启设备互联…');
+}
+
+function switchLogSub(sub) {
+  logSub = sub;
+  document.getElementById('segLogs').classList.toggle('active', sub === 'logs');
+  document.getElementById('segTasks').classList.toggle('active', sub === 'tasks');
+  document.getElementById('logFilters').classList.toggle('hidden', sub !== 'logs');
+  document.getElementById('logSearchWrap').classList.toggle('hidden', sub !== 'logs');
+  document.getElementById('btnLogRefresh').classList.toggle('hidden', sub !== 'logs');
+  document.getElementById('btnLogOpenFile').classList.toggle('hidden', sub !== 'logs');
+  document.getElementById('btnClearTasks').classList.toggle('hidden', sub !== 'tasks');
+  document.getElementById('logPanel').classList.toggle('hidden', sub !== 'logs');
+  document.getElementById('taskList').classList.toggle('hidden', sub !== 'tasks');
+  if (sub === 'logs') loadLogs(false);
+  else renderTasksView();
+}
+
+function setLogFilter(f) {
+  logFilter = f;
+  document.querySelectorAll('#logFilters .chip').forEach(b => b.classList.toggle('active', b.dataset.lf === f));
+  renderLogsView();
+}
+
+async function loadLogs(showTip) {
+  try {
+    const res = await fetch('/api/logs?t=' + encodeURIComponent(tok), { cache: 'no-store' });
+    const data = await res.json();
+    logLines = data.lines || [];
+    renderLogsView();
+    if (showTip) showToast('日志已刷新');
+  } catch (_) {
+    document.getElementById('logPanel').textContent = '日志加载失败';
   }
 }
 
-async function toggleLogViewer() {
-  logOpen = !logOpen;
-  const box = document.getElementById('logBox');
-  box.classList.toggle('hidden', !logOpen);
-  if (logOpen) {
-    box.textContent = '加载中…';
-    try {
-      const res = await fetch('/api/logs?t=' + encodeURIComponent(tok));
-      const data = await res.json();
-      const lines = data.lines || [];
-      if (!lines.length) {
-        box.textContent = '暂无日志记录';
-        return;
-      }
-      box.innerHTML = lines.slice(0, 80).map(l => {
-        const cls = l.level === 'err' ? 'log-err' : (l.level === 'warn' ? 'log-warn' : (l.level === 'job' ? 'log-job' : ''));
-        return '<div class="log-line ' + cls + '"><span class="log-time">' + esc(l.time) + '</span>' + esc(l.msg) + '</div>';
-      }).join('');
-    } catch (_) {
-      box.textContent = '日志加载失败';
-    }
+function renderLogsView() {
+  const panel = document.getElementById('logPanel');
+  const q = (document.getElementById('logSearch').value || '').trim().toLowerCase();
+  const filtered = logLines.filter(l => {
+    if (logFilter === 'job' && l.level !== 'job') return false;
+    if (logFilter === 'upgrade' && l.level !== 'upgrade') return false;
+    if (logFilter === 'warn' && l.level !== 'warn' && l.level !== 'err') return false;
+    if (q && !(l.msg || '').toLowerCase().includes(q) && !(l.tag || '').toLowerCase().includes(q)) return false;
+    return true;
+  });
+  if (!filtered.length) {
+    panel.innerHTML = '<div style="color:#7C92A4;padding:12px;">暂无匹配的运行日志</div>';
+    return;
   }
+  panel.innerHTML = filtered.map(l =>
+    '<div class="log-row">' +
+      '<span class="log-time">' + esc(l.time || '') + '</span>' +
+      '<span class="log-tag ' + esc(l.level || '') + '">' + esc(l.tag || '运行') + '</span>' +
+      '<span class="log-msg">' + esc(l.msg || '') + '</span>' +
+    '</div>'
+  ).join('');
+}
+
+function renderTasksView() {
+  const list = document.getElementById('taskList');
+  const tasks = (state && state.tasks) || [];
+  if (!tasks.length) {
+    list.innerHTML = '<div class="empty-card"><div class="empty-title">暂无指令记录</div><div class="empty-sub">本地触发的测速、切线、升级或管理端下发的远控任务会展示在这里。</div></div>';
+    return;
+  }
+  list.innerHTML = tasks.map(t => {
+    const pillCls = t.status === 'done' ? 'pill-green' : (t.status === 'error' ? 'pill-red' : 'pill-blue');
+    const stTxt = t.status === 'done' ? '已完成' : (t.status === 'error' ? '失败' : '执行中');
+    const dur = t.durationMs > 0 ? ((t.durationMs / 1000).toFixed(1) + 's') : '';
+    const ts = t.startedAt ? new Date(t.startedAt * 1000).toLocaleTimeString('zh-CN', { hour12: false }) : '';
+    return '<div class="task-row">' +
+      '<div><div class="task-title">' + esc(t.label || t.action) + (t.detail ? ' · ' + esc(t.detail) : '') + '</div>' +
+      '<div class="task-sub">' + esc(t.source || '本机') + (ts ? ' · ' + ts : '') + (dur ? ' · 耗时 ' + dur : '') + '</div></div>' +
+      '<span class="pill ' + pillCls + '">' + stTxt + '</span>' +
+    '</div>';
+  }).join('');
 }
 
 async function submitEnroll() {
@@ -1040,15 +1339,23 @@ async function submitEnroll() {
   }
 }
 
+function buildSparkPoints() {
+  const maxVal = Math.max(1024, ...speedHistory);
+  const step = 110 / (speedHistory.length - 1);
+  return speedHistory.map((v, i) => {
+    const x = (i * step).toFixed(1);
+    const y = (30 - (v / maxVal) * 26).toFixed(1);
+    return x + ',' + y;
+  }).join(' ');
+}
+
 function renderProxy() {
   const s = state || {};
   const c = s.core || {};
   const online = !!s.online;
 
-  const pBtn = document.getElementById('powerBtn');
-  pBtn.classList.toggle('on', online);
-  pBtn.classList.toggle('busy', !!c.downloading);
-
+  document.getElementById('powerBtn').classList.toggle('on', online);
+  document.getElementById('powerBtn').classList.toggle('busy', !!c.downloading);
   document.getElementById('navProxyDot').classList.toggle('on', online);
 
   const nodeEl = document.getElementById('heroNode');
@@ -1084,15 +1391,24 @@ function renderProxy() {
     ctrlEl.innerHTML = '<span class="pill pill-blue">外部代理运行中</span>';
   }
 
+  // Real-time Speed + Sparkline + Traffic Usage + Quality
+  document.getElementById('rateUp').textContent = '↑ ' + fmtRate(s.upSpeed);
+  document.getElementById('rateDn').textContent = '↓ ' + fmtRate(s.downSpeed);
+  const pts = buildSparkPoints();
+  document.getElementById('sparkLine').setAttribute('points', pts);
+
+  const upTot = s.trafficUp || 0;
+  const dnTot = s.trafficDown || 0;
+  document.getElementById('trafficTotal').textContent = fmtBytes(upTot + dnTot);
+  document.getElementById('trafficUp').textContent = '↑ 上传 ' + fmtBytes(upTot);
+  document.getElementById('trafficDn').textContent = '↓ 下载 ' + fmtBytes(dnTot);
+
+  document.getElementById('qualityDelay').textContent = s.delayMs > 0 ? (s.delayMs + ' ms') : '—';
+  document.getElementById('qualityMbps').textContent = s.downMbps > 0 ? (s.downMbps.toFixed(1) + ' Mbps') : (online ? '就绪' : '—');
+  document.getElementById('qualityLoss').textContent = online ? ('丢包 ' + (s.lossPct || 0) + '%') : '丢包 —';
+  document.getElementById('qualityJitter').textContent = (online && s.jitterMs >= 0) ? ('抖动 ' + s.jitterMs + ' ms') : '抖动 —';
+
   document.getElementById('externalProxyTip').classList.toggle('hidden', !(online && c.externalActive && !c.running));
-
-  const speedEl = document.getElementById('speedMini');
-  speedEl.classList.toggle('hidden', !online);
-  if (online) {
-    document.getElementById('speedUp').textContent = '↑ ' + fmtRate(s.upSpeed);
-    document.getElementById('speedDn').textContent = '↓ ' + fmtRate(s.downSpeed);
-  }
-
   renderNodes();
 }
 
@@ -1112,12 +1428,8 @@ function renderNodes() {
   toolbar.classList.remove('hidden');
   empty.classList.add('hidden');
 
-  // Build provider chips
   const counts = { '全部': routes.length };
-  routes.forEach(r => {
-    const p = r.provider || '其他';
-    counts[p] = (counts[p] || 0) + 1;
-  });
+  routes.forEach(r => { const p = r.provider || '其他'; counts[p] = (counts[p] || 0) + 1; });
   const providers = ['全部', ...Object.keys(counts).filter(k => k !== '全部')];
   if (!counts[selectedProvider]) selectedProvider = '全部';
 
@@ -1155,7 +1467,6 @@ function osIconSVG(osName) {
   }
   return '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>';
 }
-
 function friendlyOS(osName) {
   const low = (osName || '').toLowerCase();
   if (low.includes('darwin') || low.includes('mac')) return 'macOS';
@@ -1163,7 +1474,6 @@ function friendlyOS(osName) {
   if (low.includes('linux')) return 'Linux';
   return osName || '电脑';
 }
-
 function friendlyLink(link) {
   if (!link) return '';
   if (link.includes('直连')) return '直连';
@@ -1179,10 +1489,7 @@ function renderRemote() {
   const onlinePeers = peers.filter(p => p.online);
 
   document.getElementById('navRemoteBadge').textContent = String(onlinePeers.length);
-
-  // Local host bar
-  const selfName = m.selfName || '本机';
-  document.getElementById('hostName').textContent = '本机 · ' + selfName;
+  document.getElementById('hostName').textContent = '本机 · ' + (m.selfName || '本机');
   const sw = document.getElementById('hostRemoteSwitch');
   sw.classList.toggle('on', !!r.running);
   sw.disabled = !!r.downloading || !r.supported;
@@ -1206,7 +1513,6 @@ function renderRemote() {
     sub.textContent = r.lastError ? ('上次开启失败：' + r.lastError) : '开启后，你的其他设备可随时一键远程控制这台电脑';
   }
 
-  // Chinese Permission Guide
   const guide = document.getElementById('permGuide');
   const showGuide = !!(r.running && r.needsPerm);
   guide.classList.toggle('hidden', !showGuide);
@@ -1219,7 +1525,6 @@ function renderRemote() {
       : '<span class="pill pill-green">已授权 ✓</span>';
   }
 
-  // Device Wall
   const grid = document.getElementById('deviceGrid');
   const empty = document.getElementById('remoteEmpty');
   const cntEl = document.getElementById('deviceCount');
@@ -1231,7 +1536,7 @@ function renderRemote() {
     document.getElementById('remoteEmptyTitle').textContent = m.connecting ? '正在连接设备互联网络…' : '开启设备互联';
     document.getElementById('remoteEmptySub').textContent = m.lastError
       ? ('连接提示：' + m.lastError)
-      : '开启后自动发现同一账号下的 Mac 与 Windows 设备，无需安装额外软件即可一键进入远程桌面。';
+      : '开启后自动发现同一账号下的 Mac 与 Windows 设备，无需额外软件即可一键进入远程桌面。';
     const eb = document.getElementById('remoteEmptyBtn');
     eb.disabled = !!m.connecting;
     eb.textContent = m.connecting ? '正在连接…' : '一键开启设备互联';
@@ -1256,31 +1561,19 @@ function renderRemote() {
   grid.classList.remove('hidden');
   cntEl.textContent = onlinePeers.length + ' 台在线 · 共 ' + peers.length + ' 台';
 
-  // Sort: controllable online first, then other online, then offline
-  const sorted = [...peers].sort((a, b) => {
-    const sa = (a.online ? 2 : 0) + (a.deviceId ? 1 : 0);
-    const sb = (b.online ? 2 : 0) + (b.deviceId ? 1 : 0);
-    return sb - sa;
-  });
-
+  const sorted = [...peers].sort((a, b) => ((b.online ? 2 : 0) + (b.deviceId ? 1 : 0)) - ((a.online ? 2 : 0) + (a.deviceId ? 1 : 0)));
   grid.innerHTML = sorted.map(p => {
     const canControl = !!(p.online && p.deviceId);
     const key = p.deviceId || p.ip;
     const busy = !!connectingPeers[key];
     const metaParts = [friendlyOS(p.os)];
-    if (p.online) {
-      const lk = friendlyLink(p.linkType);
-      if (lk) metaParts.push(lk);
-    } else {
-      metaParts.push('离线');
-    }
+    if (p.online) { const lk = friendlyLink(p.linkType); if (lk) metaParts.push(lk); }
+    else metaParts.push('离线');
 
     let actionHTML = '';
-    if (!p.online) {
-      actionHTML = '<span class="pill pill-gray">离线</span>';
-    } else if (canControl) {
-      actionHTML = '<button class="btn btn-sm btn-primary" ' + (busy ? 'disabled' : '') + ' onclick="connectPeer(\'' + esc(p.deviceId) + '\',\'' + esc(p.ip) + '\',\'' + esc(p.remoteUrl || '') + '\',\'' + esc(p.name).replace(/'/g, "\\'") + '\')">' +
-        (busy ? '正在连接…' : '进入桌面') + '</button>';
+    if (!p.online) actionHTML = '<span class="pill pill-gray">离线</span>';
+    else if (canControl) {
+      actionHTML = '<button class="btn btn-sm btn-primary" ' + (busy ? 'disabled' : '') + ' onclick="connectPeer(\'' + esc(p.deviceId) + '\',\'' + esc(p.ip) + '\',\'' + esc(p.remoteUrl || '') + '\',\'' + esc(p.name).replace(/'/g, "\\'") + '\')">' + (busy ? '正在连接…' : '进入桌面') + '</button>';
     } else {
       actionHTML = '<span class="pill pill-gray" title="请在该设备安装并登录 SmartRealm 客户端后即可一键远控">未装客户端</span>';
     }
@@ -1293,35 +1586,79 @@ function renderRemote() {
           '<div class="device-meta"><span class="dot-sm ' + (p.online ? 'on' : '') + '"></span><span>' + esc(metaParts.join(' · ')) + '</span></div>' +
         '</div>' +
       '</div>' +
-      '<div class="device-foot">' +
-        '<span class="device-ip">' + esc(p.ip || '') + '</span>' +
-        actionHTML +
-      '</div>' +
+      '<div class="device-foot"><span class="device-ip">' + esc(p.ip || '') + '</span>' + actionHTML + '</div>' +
     '</div>';
+  }).join('');
+}
+
+function renderMini() {
+  const s = state || {};
+  const online = !!s.online;
+  const pill = document.getElementById('miniPill');
+  pill.className = 'pill ' + (online ? 'pill-green' : 'pill-gray');
+  pill.textContent = online ? '已连接' : '待机';
+  document.getElementById('miniNode').textContent = online ? (s.node || '已连接') : '加速未开启';
+  document.getElementById('miniDelay').textContent = s.delayMs > 0 ? (s.delayMs + ' ms') : '—';
+  document.getElementById('miniExit').textContent = s.exitIP ? ('出口 ' + s.exitIP) : '出口 —';
+  document.getElementById('miniTraffic').textContent = '累计 ' + fmtBytes((s.trafficUp || 0) + (s.trafficDown || 0));
+  document.getElementById('miniUp').textContent = '↑ ' + fmtRate(s.upSpeed);
+  document.getElementById('miniDn').textContent = '↓ ' + fmtRate(s.downSpeed);
+  document.getElementById('miniSparkLine').setAttribute('points', buildSparkPoints());
+  renderMiniNodes();
+}
+
+function renderMiniNodes() {
+  const routes = (state && state.routes) || [];
+  const box = document.getElementById('miniNodes');
+  if (!routes.length) {
+    box.innerHTML = '<div style="text-align:center;color:var(--muted);padding:28px 10px;font-size:12px;">代理未开启，点击上方「打开主窗口」一键开启</div>';
+    return;
+  }
+  const q = (document.getElementById('miniSearch').value || '').trim().toLowerCase();
+  const list = q ? routes.filter(r => (r.name || '').toLowerCase().includes(q)) : routes;
+  box.innerHTML = list.map(r => {
+    let dText = '—', dCls = '';
+    if (r.delayMs > 0) {
+      dText = r.delayMs + ' ms';
+      dCls = r.delayMs < 260 ? 'fast' : (r.delayMs < 500 ? 'mid' : 'slow');
+    }
+    return '<button class="node-card ' + (r.active ? 'active' : '') + '" style="padding:8px 11px;border-radius:10px;" onclick="selectNode(\'' + esc(r.name).replace(/'/g, "\\'") + '\')">' +
+      '<span class="node-name" style="font-size:12px;">' + esc(r.name) + '</span>' +
+      '<span class="node-delay ' + dCls + '" style="font-size:11.5px;">' + dText + '</span>' +
+    '</button>';
   }).join('');
 }
 
 function renderSettings() {
   const s = state || {};
   const m = s.mesh || {};
-  document.getElementById('setMenuBarSwitch').classList.toggle('on', !s.hideMenuBar);
   document.getElementById('setMeshSwitch').classList.toggle('on', !!m.running);
   document.getElementById('setMeshSub').textContent = m.running
     ? ('已连接' + (m.selfIP ? ' · 专网地址 ' + m.selfIP : ''))
     : (m.connecting ? '正在连接…' : '未开启');
-  document.getElementById('setVerSub').textContent = '版本 v' + (s.version || '1.2.0') + ' · 支持静默自动更新';
+  document.getElementById('setVerSub').textContent = '版本 v' + (s.version || '1.3.0') + ' · 支持静默自动更新';
+  applyTheme(currentTheme, false);
 }
 
 function renderAll() {
   if (!state) return;
-  document.getElementById('brandVer').textContent = 'v' + (state.version || '1.2.0');
+  if (state.theme && state.theme !== currentTheme) {
+    applyTheme(state.theme, false);
+  }
+  speedHistory.push((state.upSpeed || 0) + (state.downSpeed || 0));
+  if (speedHistory.length > 22) speedHistory.shift();
+
+  if (isMini) {
+    renderMini();
+    return;
+  }
+  document.getElementById('brandVer').textContent = 'v' + (state.version || '1.3.0');
   document.getElementById('enrollOverlay').classList.toggle('open', !!state.needsEnroll);
   renderTopbar();
   renderProxy();
   renderRemote();
-  if (document.getElementById('settingsDrawer').classList.contains('open')) {
-    renderSettings();
-  }
+  if (activeTab === 'logs' && logSub === 'tasks') renderTasksView();
+  if (document.getElementById('settingsDrawer').classList.contains('open')) renderSettings();
 }
 
 async function refreshNow() {
@@ -1334,7 +1671,7 @@ async function refreshNow() {
 }
 
 refreshNow();
-setInterval(refreshNow, 2200);
+setInterval(refreshNow, 2000);
 </script>
 </body>
 </html>

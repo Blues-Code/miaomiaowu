@@ -81,30 +81,31 @@ type trayTaskItem struct {
 }
 
 type trayState struct {
-	NeedsEnroll bool             `json:"needsEnroll,omitempty"`
-	HideMenuBar bool             `json:"hideMenuBar,omitempty"`
-	Online      bool             `json:"online"`
-	Version     string           `json:"version"`
-	Node      string           `json:"node"`
-	Fixed     string           `json:"fixed"`
-	DelayMs   int              `json:"delayMs"`
-	LossPct   int              `json:"lossPct"`
-	JitterMs  int              `json:"jitterMs"`
-	DownMbps  float64          `json:"downMbps"`
-	ExitIP    string           `json:"exitIP"`
-	ServerURL string           `json:"serverURL"`
-	UpSpeed   int64            `json:"upSpeed"`
-	DownSpeed int64            `json:"downSpeed"`
-	Routes    []trayRouteItem    `json:"routes"`
-	Mesh      trayMeshState      `json:"mesh"`
-	Tasks     []trayTaskItem     `json:"tasks"`
-	Core      coreEngineStatus   `json:"core"`
-	Remote    remoteAssistStatus `json:"remote"`
+	NeedsEnroll bool               `json:"needsEnroll,omitempty"`
+	Theme       string             `json:"theme,omitempty"`
+	Online      bool               `json:"online"`
+	Version     string             `json:"version"`
+	Node        string             `json:"node"`
+	Fixed       string             `json:"fixed"`
+	DelayMs     int                `json:"delayMs"`
+	LossPct     int                `json:"lossPct"`
+	JitterMs    int                `json:"jitterMs"`
+	DownMbps    float64            `json:"downMbps"`
+	ExitIP      string             `json:"exitIP"`
+	ServerURL   string             `json:"serverURL"`
+	UpSpeed     int64              `json:"upSpeed"`
+	DownSpeed   int64              `json:"downSpeed"`
+	TrafficUp   int64              `json:"trafficUp"`
+	TrafficDown int64              `json:"trafficDown"`
+	Routes      []trayRouteItem    `json:"routes"`
+	Mesh        trayMeshState      `json:"mesh"`
+	Tasks       []trayTaskItem     `json:"tasks"`
+	Core        coreEngineStatus   `json:"core"`
+	Remote      remoteAssistStatus `json:"remote"`
 }
 
 type trayCallbacks struct {
 	AutoOpenPanel       bool
-	HideMenuBar         bool
 	NeedsEnroll         func() bool
 	OnEnroll            func(token, label, server string) error
 	OnMeasure           func()
@@ -129,8 +130,8 @@ type trayCallbacks struct {
 	GetRemoteStatus     func() remoteAssistStatus
 	EnrichMeshPeers     func(peers []trayMeshPeer) []trayMeshPeer
 	OnConnectRemote     func(deviceID, meshIP, rawURL, deviceName string) error
-	OnSetMenuBarVisible func(visible bool)
-	GetHideMenuBar      func() bool
+	OnSetTheme          func(theme string)
+	GetTheme            func() string
 }
 
 var (
@@ -663,6 +664,8 @@ func snapshotTrayState() trayState {
 	st.Version = agentVersion
 	st.UpSpeed = trayUpSpeed
 	st.DownSpeed = trayDownSpeed
+	loadTrafficTotals()
+	st.TrafficUp, st.TrafficDown, _, _ = snapshotTrafficTotals()
 	if st.ServerURL == "" {
 		st.ServerURL = trayServerURL
 	}
@@ -831,17 +834,11 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		if cb.GetRemoteStatus != nil {
 			st.Remote = cb.GetRemoteStatus()
 		}
-		if cb.GetHideMenuBar != nil {
-			st.HideMenuBar = cb.GetHideMenuBar()
+		if cb.GetTheme != nil {
+			st.Theme = cb.GetTheme()
 		}
 		if cb.EnrichMeshPeers != nil && len(st.Mesh.Peers) > 0 {
 			st.Mesh.Peers = cb.EnrichMeshPeers(st.Mesh.Peers)
-		}
-		trayMu.Lock()
-		menuUpd := onTrayMenuUpdate
-		trayMu.Unlock()
-		if menuUpd != nil {
-			menuUpd(st)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
@@ -903,7 +900,7 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			URL      string `json:"url"`
 			Name     string `json:"name"`
 			Pane     string `json:"pane"`
-			Visible  *bool  `json:"visible"`
+			Theme    string `json:"theme"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "bad request", http.StatusBadRequest)
@@ -987,10 +984,12 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			if cb.OnCheckRemotePerm != nil {
 				cb.OnCheckRemotePerm()
 			}
-		case "setMenuBar":
-			if cb.OnSetMenuBarVisible != nil && req.Visible != nil {
-				cb.OnSetMenuBarVisible(*req.Visible)
+		case "setTheme":
+			if cb.OnSetTheme != nil {
+				cb.OnSetTheme(req.Theme)
 			}
+		case "showMain":
+			showTrayPanel()
 		case "connectRemote":
 			if cb.OnConnectRemote != nil {
 				if err := cb.OnConnectRemote(req.DeviceID, req.IP, req.URL, req.Name); err != nil {

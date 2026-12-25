@@ -42,15 +42,15 @@
     background-image:
       radial-gradient(
         1050px 440px at 8% -12%,
-        rgba(37, 99, 235, 0.085),
+        rgba(31, 111, 139, 0.095),
         transparent 62%
       ),
       radial-gradient(
         920px 400px at 92% -10%,
-        rgba(13, 148, 136, 0.075),
+        rgba(13, 148, 136, 0.07),
         transparent 60%
       ),
-      radial-gradient(rgba(15, 23, 42, 0.055) 1px, transparent 1px);
+      radial-gradient(rgba(20, 42, 54, 0.048) 1px, transparent 1px);
     background-attachment: fixed, fixed, scroll;
     background-size:
       100% 100%,
@@ -100,20 +100,35 @@
   background-image:
     radial-gradient(
       960px 460px at 12% -10%,
-      rgba(59, 130, 246, 0.15),
+      rgba(79, 179, 217, 0.13),
       transparent 64%
     ),
     radial-gradient(
       840px 400px at 88% -12%,
-      rgba(45, 212, 191, 0.1),
+      rgba(95, 199, 154, 0.08),
       transparent 62%
     ),
-    radial-gradient(rgba(148, 163, 184, 0.08) 1px, transparent 1px);
+    radial-gradient(rgba(226, 237, 244, 0.065) 1px, transparent 1px);
   background-attachment: fixed, fixed, scroll;
   background-size:
     100% 100%,
     100% 100%,
     24px 24px;
+}
+
+.dark[data-palette='basalt'] body {
+  background-image:
+    radial-gradient(
+      960px 460px at 12% -10%,
+      rgba(240, 145, 90, 0.13),
+      transparent 64%
+    ),
+    radial-gradient(
+      840px 400px at 88% -12%,
+      rgba(95, 199, 154, 0.07),
+      transparent 62%
+    ),
+    radial-gradient(rgba(232, 234, 237, 0.055) 1px, transparent 1px);
 }
 
 @utility container {

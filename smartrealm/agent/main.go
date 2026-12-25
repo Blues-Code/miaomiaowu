@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "1.2.0"
+	agentVersion           = "1.3.0"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -386,7 +386,7 @@ type AgentConfig struct {
 	DisableManagedSysProxy bool   `json:"disableManagedSysProxy,omitempty"`
 	MeshEnabled            bool   `json:"meshEnabled,omitempty"`
 	DisableAutoUpgrade     bool   `json:"disableAutoUpgrade,omitempty"`
-	HideMenuBar            bool   `json:"hideMenuBar,omitempty"`
+	Theme                  string `json:"theme,omitempty"`
 }
 
 func (c *AgentConfig) effectiveClashSecret() string {
@@ -1627,7 +1627,6 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 
 	runWithTray(ctx, stop, *headless, cfg.Server, trayCallbacks{
 		AutoOpenPanel: interactiveLaunch,
-		HideMenuBar:   cfg.HideMenuBar,
 		OnMeasure: func() {
 			trayActionMu.RLock()
 			fn := trayMeasureFn
@@ -1798,13 +1797,20 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		GetRemoteStatus: func() remoteAssistStatus {
 			return remoteMgr.Status()
 		},
-		OnSetMenuBarVisible: func(visible bool) {
-			cfg.HideMenuBar = !visible
+		OnSetTheme: func(theme string) {
+			t := strings.ToLower(strings.TrimSpace(theme))
+			if t != "glacier" && t != "deeptide" && t != "basalt" {
+				t = "glacier"
+			}
+			cfg.Theme = t
 			_ = saveConfig(*cfgPath, cfg)
-			setMenuBarVisible(visible)
 		},
-		GetHideMenuBar: func() bool {
-			return cfg.HideMenuBar
+		GetTheme: func() string {
+			t := strings.ToLower(strings.TrimSpace(cfg.Theme))
+			if t == "glacier" || t == "deeptide" || t == "basalt" {
+				return t
+			}
+			return "glacier"
 		},
 		EnrichMeshPeers: func(peers []trayMeshPeer) []trayMeshPeer {
 			srvPeers := fetchPeersRemote(false)

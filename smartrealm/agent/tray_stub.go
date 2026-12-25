@@ -39,28 +39,29 @@ type trayMeshState struct {
 
 type trayState struct {
 	NeedsEnroll bool               `json:"needsEnroll,omitempty"`
-	HideMenuBar bool               `json:"hideMenuBar,omitempty"`
+	Theme       string             `json:"theme,omitempty"`
 	Online      bool               `json:"online"`
 	Version     string             `json:"version"`
-	Node      string             `json:"node"`
-	Fixed     string             `json:"fixed"`
-	DelayMs   int                `json:"delayMs"`
-	LossPct   int                `json:"lossPct"`
-	JitterMs  int                `json:"jitterMs"`
-	DownMbps  float64            `json:"downMbps"`
-	ExitIP    string             `json:"exitIP"`
-	ServerURL string             `json:"serverURL"`
-	UpSpeed   int64              `json:"upSpeed"`
-	DownSpeed int64              `json:"downSpeed"`
-	Routes    []trayRouteItem    `json:"routes"`
-	Mesh      trayMeshState      `json:"mesh"`
-	Core      coreEngineStatus   `json:"core"`
-	Remote    remoteAssistStatus `json:"remote"`
+	Node        string             `json:"node"`
+	Fixed       string             `json:"fixed"`
+	DelayMs     int                `json:"delayMs"`
+	LossPct     int                `json:"lossPct"`
+	JitterMs    int                `json:"jitterMs"`
+	DownMbps    float64            `json:"downMbps"`
+	ExitIP      string             `json:"exitIP"`
+	ServerURL   string             `json:"serverURL"`
+	UpSpeed     int64              `json:"upSpeed"`
+	DownSpeed   int64              `json:"downSpeed"`
+	TrafficUp   int64              `json:"trafficUp"`
+	TrafficDown int64              `json:"trafficDown"`
+	Routes      []trayRouteItem    `json:"routes"`
+	Mesh        trayMeshState      `json:"mesh"`
+	Core        coreEngineStatus   `json:"core"`
+	Remote      remoteAssistStatus `json:"remote"`
 }
 
 type trayCallbacks struct {
 	AutoOpenPanel       bool
-	HideMenuBar         bool
 	NeedsEnroll         func() bool
 	OnEnroll            func(token, label, server string) error
 	OnMeasure           func()
@@ -85,8 +86,8 @@ type trayCallbacks struct {
 	GetRemoteStatus     func() remoteAssistStatus
 	EnrichMeshPeers     func(peers []trayMeshPeer) []trayMeshPeer
 	OnConnectRemote     func(deviceID, meshIP, rawURL, deviceName string) error
-	OnSetMenuBarVisible func(visible bool)
-	GetHideMenuBar      func() bool
+	OnSetTheme          func(theme string)
+	GetTheme            func() string
 }
 
 func readLocalMeshState() trayMeshState { return trayMeshState{} }
@@ -108,8 +109,6 @@ func stopTray() {}
 func openURLInBrowser(_ string) {}
 
 func openRemoteViewerWindow(_, _ string) {}
-
-func setMenuBarVisible(_ bool) {}
 
 func runWithTray(_ context.Context, _ context.CancelFunc, _ bool, _ string, _ trayCallbacks, worker func()) {
 	worker()
