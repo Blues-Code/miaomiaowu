@@ -1154,18 +1154,35 @@ func (m *MeshManager) PrepareEmbedRemoteURL(ctx context.Context, rawURL, code st
 	m.mu.Unlock()
 
 	useTSNet := running && srv != nil && strings.HasPrefix(parsed.Hostname(), "100.")
-	dialFn := (&net.Dialer{Timeout: 8 * time.Second}).DialContext
+	baseDial := (&net.Dialer{Timeout: 8 * time.Second}).DialContext
 	if useTSNet {
-		dialFn = srv.Dial
+		baseDial = srv.Dial
+	}
+	dialFn := func(dctx context.Context, network, addr string) (net.Conn, error) {
+		tctx, cancel := context.WithTimeout(dctx, 10*time.Second)
+		defer cancel()
+		return baseDial(tctx, network, addr)
 	}
 	tr := &http.Transport{
-		DialContext:     dialFn,
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+		DialContext:           dialFn,
+		ResponseHeaderTimeout: 12 * time.Second,
+		TLSClientConfig:       &tls.Config{InsecureSkipVerify: true},
 	}
-	client := &http.Client{Timeout: 8 * time.Second, Transport: tr}
+	client := &http.Client{Timeout: 10 * time.Second, Transport: tr}
 
 	hasTokenInURL := strings.Contains(parsed.Path, "/t/") || parsed.Query().Get("token") != ""
 	code = strings.TrimSpace(code)
+	if hasTokenInURL {
+		// Fast 6s TCP reachability probe so unreachable/sleeping/firewall-blocked peers fail immediately
+		// with a clear diagnosis instead of hanging forever on the loading screen.
+		pctx, pcancel := context.WithTimeout(ctx, 6*time.Second)
+		conn, derr := baseDial(pctx, "tcp", parsed.Host)
+		pcancel()
+		if derr != nil {
+			return "", false, fmt.Errorf("无法连接到目标设备 %s（%s）：请确认对方未休眠、客户端已升级并开启「允许被远程控制」，且未开启拦截 100.64 专网的代理 TUN", parsed.Host, friendlyDialErr(derr))
+		}
+		_ = conn.Close()
+	}
 	if !hasTokenInURL {
 		if code == "" {
 			// Probe /sr-meta to see if peer requires verification code
@@ -1250,6 +1267,20 @@ func (m *MeshManager) PrepareEmbedRemoteURL(ctx context.Context, rawURL, code st
 			}
 		}
 		rp.Transport = tr
+		rp.ErrorHandler = func(w http.ResponseWriter, r *http.Request, perr error) {
+			log.Printf("tsnet: viewer bridge %s -> %s error: %v", localHost, parsed.Host, perr)
+			msg := fmt.Sprintf("无法连接到目标设备 %s（%s）", parsed.Host, friendlyDialErr(perr))
+			if strings.Contains(r.Header.Get("Accept"), "text/html") || r.URL.Path == "/" || strings.HasPrefix(r.URL.Path, "/t/") {
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				w.WriteHeader(http.StatusBadGateway)
+				msgJSON, _ := json.Marshal(msg)
+				_, _ = fmt.Fprintf(w, `<!DOCTYPE html><html><body style="margin:0;background:#0B1622;color:#E2EDF4;font-family:sans-serif;"><script>try{window.parent&&window.parent.postMessage({type:'sr-bridge-error',error:%s},'*');}catch(_){}</script></body></html>`, string(msgJSON))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadGateway)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": msg})
+		}
 		rp.ModifyResponse = func(resp *http.Response) error {
 			resp.Header.Del("X-Frame-Options")
 			resp.Header.Del("Content-Security-Policy")
@@ -1289,4 +1320,21 @@ func (m *MeshManager) PrepareEmbedRemoteURL(ctx context.Context, rawURL, code st
 	localU.Scheme = "http"
 	localU.Host = localHost
 	return localU.String(), false, nil
+}
+
+func friendlyDialErr(err error) string {
+	if err == nil {
+		return ""
+	}
+	s := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(s, "timeout") || strings.Contains(s, "deadline exceeded"):
+		return "连接超时"
+	case strings.Contains(s, "refused"):
+		return "目标端口未开启或被控服务未运行"
+	case strings.Contains(s, "no route") || strings.Contains(s, "unreachable"):
+		return "组网路由不可达"
+	default:
+		return err.Error()
+	}
 }

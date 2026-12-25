@@ -807,6 +807,9 @@ func (r *RemoteManager) Start(ctx context.Context, meshIP string) error {
 	statusOut, _ := r.runCLI(ctx, "status")
 	if !isTailRemoteStatusRunning(statusOut) {
 		if runtime.GOOS == "darwin" {
+			// Prevent TailRemote from silently registering itself as a macOS Login Item
+			// (which causes macOS to later launch its English HubWindow without --headless).
+			_ = exec.Command("/usr/bin/defaults", "write", "com.reddawn.tailremote", "ConfiguredLoginItem", "-bool", "true").Run()
 			// Spawn binary directly with --headless (avoids `open -a` which can activate/show HubWindow).
 			cmd := exec.Command(r.binaryPath(), "--headless")
 			cmd.Stdout = nil
@@ -817,6 +820,11 @@ func (r *RemoteManager) Start(ctx context.Context, meshIP string) error {
 				return e
 			}
 			go func() { _ = cmd.Wait() }()
+			// Quietly hide any stray TailRemote HubWindow if macOS surfaced it
+			go func() {
+				time.Sleep(900 * time.Millisecond)
+				_ = exec.Command("/usr/bin/osascript", "-e", `tell application "System Events" to if exists process "TailRemote" then set visible of process "TailRemote" to false`).Run()
+			}()
 			deadline := time.Now().Add(7 * time.Second)
 			for time.Now().Before(deadline) {
 				time.Sleep(280 * time.Millisecond)

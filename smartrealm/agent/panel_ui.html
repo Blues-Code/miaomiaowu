@@ -2060,12 +2060,16 @@
     <!-- Corner Translucent Network Stats HUD (UU-Style) -->
     <div class="remote-net-hud hidden" id="remoteNetHud"></div>
 
-    <!-- Frosted Glass Connecting Loader -->
+    <!-- Frosted Glass Connecting Loader / Error Diagnosis -->
     <div class="remote-loading-mask" id="remoteLoadingMask">
-      <div class="remote-loading-card">
-        <div class="remote-loading-ring"></div>
+      <div class="remote-loading-card" style="max-width:380px;text-align:center;">
+        <div class="remote-loading-ring" id="remoteLoadingRing"></div>
         <div class="remote-loading-title" id="remoteLoadingTitle">正在传输画面</div>
-        <div class="remote-loading-sub" id="remoteLoadingSub">正在建立端到端加密通道…</div>
+        <div class="remote-loading-sub" id="remoteLoadingSub" style="line-height:1.5;">正在建立端到端加密通道…</div>
+        <div id="remoteLoadingActions" class="hidden" style="display:flex;gap:8px;margin-top:6px;">
+          <button class="btn btn-sm btn-primary" type="button" onclick="retryActiveRemoteSession()">重新连接</button>
+          <button class="btn btn-sm" type="button" onclick="closeActiveRemoteSession()">关闭标签</button>
+        </div>
       </div>
     </div>
 
@@ -2563,6 +2567,8 @@ function openRemoteStage(embedUrl, title, meta) {
     iframeEl: iframe,
     startedAt: m.startedAt || Date.now(),
     videoReady: false,
+    connectError: '',
+    connectSlow: false,
     fpsUserChosen: false,
     accessibility: true,
     stats: null,
@@ -2580,6 +2586,7 @@ function openRemoteStage(embedUrl, title, meta) {
     prefs: { fps: 60, qualityMode: 'preset', preset: 'auto', customMbps: 20 }
   };
   remoteSessions.push(sess);
+  armRemoteSessionWatchdog(sess);
   switchRemoteTab(id, true);
   if (!isRemoteMode) {
     renderChrome();
@@ -2625,6 +2632,44 @@ async function syncRemoteDeskWindow() {
   } catch (_) {}
 }
 
+function armRemoteSessionWatchdog(sess) {
+  if (!sess) return;
+  if (sess.slowTimer) { clearTimeout(sess.slowTimer); sess.slowTimer = null; }
+  if (sess.timeoutTimer) { clearTimeout(sess.timeoutTimer); sess.timeoutTimer = null; }
+  sess.connectError = '';
+  sess.connectSlow = false;
+  sess.slowTimer = setTimeout(() => {
+    if (!sess.videoReady && !sess.connectError) {
+      sess.connectSlow = true;
+      updateRemoteLoadingMask();
+    }
+  }, 8000);
+  sess.timeoutTimer = setTimeout(() => {
+    if (!sess.videoReady && !sess.connectError) {
+      sess.connectError = '连接超时：对方设备可能处于休眠、离线、被控服务未运行，或被外部代理 TUN 拦截了 100.64 专网。';
+      updateRemoteLoadingMask();
+    }
+  }, 20000);
+}
+
+function retryActiveRemoteSession() {
+  const sess = getActiveRemoteSession();
+  if (!sess || !sess.iframeEl) return;
+  sess.videoReady = false;
+  armRemoteSessionWatchdog(sess);
+  updateRemoteLoadingMask();
+  try {
+    const base = sess.embedUrl.split('#')[0];
+    const sep = base.indexOf('?') === -1 ? '?' : '&';
+    sess.iframeEl.src = base + sep + '_r=' + Date.now();
+  } catch (_) {}
+}
+
+function closeActiveRemoteSession() {
+  const sess = getActiveRemoteSession();
+  if (sess) closeRemoteSession(sess.id);
+}
+
 function updateRemoteLoadingMask() {
   const mask = document.getElementById('remoteLoadingMask');
   if (!mask) return;
@@ -2633,8 +2678,21 @@ function updateRemoteLoadingMask() {
     mask.classList.remove('show');
     return;
   }
-  document.getElementById('remoteLoadingTitle').textContent = '正在传输画面';
-  document.getElementById('remoteLoadingSub').textContent = (sess.name || '远程设备') + ' · 正在建立加密直连通道…';
+  const ring = document.getElementById('remoteLoadingRing');
+  const titleEl = document.getElementById('remoteLoadingTitle');
+  const subEl = document.getElementById('remoteLoadingSub');
+  const acts = document.getElementById('remoteLoadingActions');
+  if (sess.connectError) {
+    if (ring) ring.style.display = 'none';
+    if (titleEl) titleEl.textContent = '远程连接失败';
+    if (subEl) subEl.textContent = sess.connectError;
+    if (acts) { acts.classList.remove('hidden'); acts.style.display = 'flex'; }
+  } else {
+    if (ring) ring.style.display = '';
+    if (titleEl) titleEl.textContent = '正在传输画面';
+    if (subEl) subEl.textContent = (sess.name || '远程设备') + (sess.connectSlow ? ' · 通道协商较慢，正在等待对方主机响应…' : ' · 正在建立加密直连通道…');
+    if (acts) { acts.classList.add('hidden'); acts.style.display = 'none'; }
+  }
   mask.classList.add('show');
 }
 
@@ -3382,12 +3440,24 @@ window.addEventListener('message', (e) => {
   if (!sess) return;
   if (d.type === 'sr-toggle-hide-bar') {
     toggleRemoteHideBar();
+  } else if (d.type === 'sr-bridge-error') {
+    if (sess.slowTimer) { clearTimeout(sess.slowTimer); sess.slowTimer = null; }
+    if (sess.timeoutTimer) { clearTimeout(sess.timeoutTimer); sess.timeoutTimer = null; }
+    sess.videoReady = false;
+    sess.connectError = (d.error || '无法连接到目标设备') + '。请确认对方设备在线、未休眠，且已开启「允许被远程控制」。';
+    if (sess.id === activeRemoteSessionId) updateRemoteLoadingMask();
   } else if (d.type === 'sr-video-ready') {
+    if (sess.slowTimer) { clearTimeout(sess.slowTimer); sess.slowTimer = null; }
+    if (sess.timeoutTimer) { clearTimeout(sess.timeoutTimer); sess.timeoutTimer = null; }
+    sess.connectError = '';
     sess.videoReady = true;
     if (sess.id === activeRemoteSessionId) updateRemoteLoadingMask();
   } else if (d.type === 'sr-remote-stats') {
     sess.stats = d;
     if (d.width > 0 && d.height > 0 && !sess.videoReady) {
+      if (sess.slowTimer) { clearTimeout(sess.slowTimer); sess.slowTimer = null; }
+      if (sess.timeoutTimer) { clearTimeout(sess.timeoutTimer); sess.timeoutTimer = null; }
+      sess.connectError = '';
       sess.videoReady = true;
       if (sess.id === activeRemoteSessionId) updateRemoteLoadingMask();
     }
