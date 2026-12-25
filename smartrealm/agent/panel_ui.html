@@ -168,22 +168,9 @@
   .nav-dot.on { background: var(--green-dot); box-shadow: 0 0 0 3px var(--green-soft); }
 
   .sidebar-footer {
-    margin-top: auto; display: flex; flex-direction: column; gap: 8px;
-    padding-top: 12px; border-top: 1px solid var(--border);
+    margin-top: auto; display: flex; flex-direction: column; gap: 6px;
+    padding-top: 10px; border-top: 1px solid var(--border);
   }
-  .theme-dots-row {
-    display: flex; align-items: center; justify-content: space-between;
-    padding: 4px 10px;
-  }
-  .theme-dots-label { font-size: 11.5px; color: var(--muted); }
-  .theme-dots { display: flex; align-items: center; gap: 7px; }
-  .theme-dot {
-    width: 18px; height: 18px; border-radius: 50%; border: 2px solid transparent;
-    cursor: pointer; padding: 0; transition: transform 0.14s, border-color 0.14s;
-    position: relative;
-  }
-  .theme-dot:hover { transform: scale(1.12); }
-  .theme-dot.active { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-ring); }
 
   .settings-btn {
     display: flex; align-items: center; gap: 9px;
@@ -350,11 +337,34 @@
   .chip:hover { color: var(--text); border-color: var(--border-strong); }
   .chip.active { background: var(--accent); color: var(--accent-fg); font-weight: 600; }
 
-  .node-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+  /* Nodes Section Panel (clear visual hierarchy vs top status/metrics) */
+  .nodes-panel {
+    display: flex; flex-direction: column; gap: 12px;
+    padding: 15px 16px 16px; border-radius: 15px;
+    background: var(--card); border: 1px solid var(--border);
+    box-shadow: var(--shadow-sm);
+  }
+  .nodes-panel-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  }
+  .nodes-panel-title {
+    font-size: 13.5px; font-weight: 700; color: var(--text);
+    display: flex; align-items: center; gap: 8px; flex-shrink: 0;
+  }
+  .nodes-panel-count {
+    font-size: 11.5px; font-weight: 600; color: var(--muted);
+    background: var(--surface); padding: 1px 8px; border-radius: 99px;
+  }
+  .nodes-panel-tools { display: flex; align-items: center; gap: 8px; flex: 1; justify-content: flex-end; }
+
+  .node-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; }
+  @media (max-width: 960px) {
+    .node-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
   .node-card {
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
-    padding: 11px 14px; border-radius: 12px;
-    border: 1px solid var(--border); background: var(--card);
+    padding: 10px 13px; border-radius: 11px;
+    border: 1px solid var(--border); background: var(--bg);
     cursor: pointer; text-align: left; transition: all 0.14s;
   }
   .node-card:hover { border-color: var(--accent); background: var(--card-hover); }
@@ -449,10 +459,12 @@
     border: 1px solid var(--border);
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; line-height: 1.6;
   }
-  .log-row { display: flex; gap: 8px; padding: 2px 0; border-bottom: 1px dashed rgba(255, 255, 255, 0.05); }
-  .log-time { color: #7C92A4; flex-shrink: 0; }
+  .log-row { display: flex; align-items: flex-start; gap: 8px; padding: 3px 0; border-bottom: 1px dashed rgba(255, 255, 255, 0.05); }
+  .log-time { color: #7C92A4; flex-shrink: 0; line-height: 19px; }
   .log-tag {
-    padding: 0 5px; border-radius: 4px; font-size: 10.5px; font-weight: 600; flex-shrink: 0;
+    display: inline-flex; align-items: center; justify-content: center;
+    height: 18px; line-height: 18px; margin-top: 1px;
+    padding: 0 6px; border-radius: 4px; font-size: 10.5px; font-weight: 600; flex-shrink: 0;
     background: rgba(255, 255, 255, 0.08); color: #CBD5E1;
   }
   .log-tag.job { background: rgba(79, 179, 217, 0.2); color: #7DD3FC; }
@@ -650,14 +662,6 @@
     </nav>
 
     <div class="sidebar-footer">
-      <div class="theme-dots-row">
-        <span class="theme-dots-label">配色</span>
-        <div class="theme-dots">
-          <button class="theme-dot" data-pick="glacier" title="冰川板岩（浅色）" style="background:linear-gradient(135deg,#F2F6F9 50%,#1F6F8B 50%);" onclick="applyTheme('glacier',true)"></button>
-          <button class="theme-dot" data-pick="deeptide" title="深海潮汐（深色）" style="background:linear-gradient(135deg,#0B1622 50%,#4FB3D9 50%);" onclick="applyTheme('deeptide',true)"></button>
-          <button class="theme-dot" data-pick="basalt" title="火山玄武岩（深色）" style="background:linear-gradient(135deg,#15171A 50%,#F0915A 50%);" onclick="applyTheme('basalt',true)"></button>
-        </div>
-      </div>
       <button class="settings-btn" onclick="openSettings()">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="12" cy="12" r="3"/>
@@ -732,21 +736,24 @@
         <button class="btn btn-sm btn-primary" onclick="doAction('migrateCore','正在平滑切换至内置内核…')">切换内置内核</button>
       </div>
 
-      <div class="toolbar" id="nodeToolbar">
-        <div class="toolbar-row">
-          <div class="search-wrap">
-            <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-            <input class="search-input" id="nodeSearch" type="text" placeholder="搜索节点名称…" oninput="renderNodes()">
+      <div class="nodes-panel" id="nodesPanel">
+        <div class="nodes-panel-head">
+          <div class="nodes-panel-title">
+            <span>代理节点</span>
+            <span class="nodes-panel-count" id="nodeTotalBadge">0</span>
           </div>
-          <div class="toolbar-actions">
+          <div class="nodes-panel-tools">
+            <div class="search-wrap" style="max-width:220px;">
+              <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <input class="search-input" id="nodeSearch" type="text" placeholder="搜索节点名称…" oninput="renderNodes()">
+            </div>
             <button class="btn btn-sm" onclick="doAction('all','正在测速所有节点…')">全量测速</button>
             <button class="btn btn-sm" onclick="doAction('refreshSub','正在同步最新订阅…')">同步订阅</button>
           </div>
         </div>
         <div class="filter-pills" id="providerPills"></div>
+        <div class="node-grid" id="nodeGrid"></div>
       </div>
-
-      <div class="node-grid" id="nodeGrid"></div>
       <div class="empty-card hidden" id="nodeEmpty">
         <div class="empty-icon">
           <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -1432,17 +1439,16 @@ function renderNodes() {
   const routes = (state && state.routes) || [];
   const grid = document.getElementById('nodeGrid');
   const empty = document.getElementById('nodeEmpty');
-  const toolbar = document.getElementById('nodeToolbar');
+  const panel = document.getElementById('nodesPanel');
 
   if (!routes.length) {
-    grid.classList.add('hidden');
-    toolbar.classList.add('hidden');
+    panel.classList.add('hidden');
     empty.classList.remove('hidden');
     return;
   }
-  grid.classList.remove('hidden');
-  toolbar.classList.remove('hidden');
+  panel.classList.remove('hidden');
   empty.classList.add('hidden');
+  document.getElementById('nodeTotalBadge').textContent = String(routes.length);
 
   const counts = { '全部': routes.length };
   routes.forEach(r => { const p = r.provider || '其他'; counts[p] = (counts[p] || 0) + 1; });

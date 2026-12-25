@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "1.3.1"
+	agentVersion           = "1.3.2"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -1152,7 +1152,7 @@ func pushStatus(ctx context.Context, cfg *AgentConfig, apiBase, jobID, action st
 	}
 	if effectiveFixed == "" && delay > 0 && jobID == "" && bestMeasured(ctx, cfg, apiBase, st.nowRaw) {
 		_, code, err = cfg.signedPost(ctx, map[string]any{"kind": "networkBest", "node": st.nowClean, "ms": delay}, 5*time.Second)
-		if err != nil || code != 200 {
+		if err != nil || (code != 200 && code != 400) {
 			log.Printf("network recommendation unavailable (HTTP %d)", code)
 		}
 	}

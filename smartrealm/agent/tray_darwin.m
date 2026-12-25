@@ -72,8 +72,8 @@ static SRAppDelegate *srDelegate = nil;
     popVC.view = self.popoverWebView;
     self.popover.contentViewController = popVC;
 
-    // 2. Independent Desktop Main Window (940x640 unified macOS window)
-    NSRect frame = NSMakeRect(0, 0, 940, 640);
+    // 2. Independent Desktop Main Window (1080x720 spacious macOS window)
+    NSRect frame = NSMakeRect(0, 0, 1080, 720);
     NSWindowStyleMask style = NSWindowStyleMaskTitled |
                               NSWindowStyleMaskClosable |
                               NSWindowStyleMaskMiniaturizable |
@@ -87,8 +87,8 @@ static SRAppDelegate *srDelegate = nil;
     self.mainWindow.titleVisibility = NSWindowTitleHidden;
     self.mainWindow.titlebarAppearsTransparent = YES;
     self.mainWindow.movableByWindowBackground = NO;
-    self.mainWindow.minSize = NSMakeSize(800, 540);
-    self.mainWindow.maxSize = NSMakeSize(1440, 1000);
+    self.mainWindow.minSize = NSMakeSize(900, 620);
+    self.mainWindow.maxSize = NSMakeSize(1600, 1100);
     self.mainWindow.releasedWhenClosed = NO;
     self.mainWindow.delegate = self;
     [self.mainWindow center];
