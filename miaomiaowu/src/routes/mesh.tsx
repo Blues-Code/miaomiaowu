@@ -1380,14 +1380,35 @@ function MeshPage() {
           <DialogHeader>
             <DialogTitle className='flex items-center gap-2'>
               <Terminal className='h-4 w-4 text-primary' />
-              一键接入新设备（免登录 2 步完成）
+              接入新设备到国内私密组网
             </DialogTitle>
             <DialogDescription>
-              无需注册 Tailscale 账号，安装客户端后运行专属命令即可自动接入国内私密组网。
+              推荐直接使用 SmartRealm 全合一客户端内置组网（免装 Tailscale）；需要系统级虚拟网卡或手机端可使用下方手动方式。
             </DialogDescription>
           </DialogHeader>
 
           <div className='space-y-4 py-1'>
+            {/* 推荐方式：SmartRealm Agent 内置组网（免装 Tailscale） */}
+            <div className='rounded-lg border border-primary/35 bg-primary/5 p-3.5 space-y-2'>
+              <div className='flex items-center justify-between gap-2 flex-wrap'>
+                <span className='text-xs font-semibold text-foreground flex items-center gap-1.5'>
+                  <span className='inline-flex items-center rounded-full bg-primary px-2 py-0.5 text-[10px] font-semibold text-primary-foreground'>
+                    推荐 · 免装 Tailscale
+                  </span>
+                  SmartRealm 全合一客户端内置组网
+                </span>
+              </div>
+              <p className='text-[11.5px] leading-relaxed text-muted-foreground'>
+                已安装 <strong className='text-foreground'>SmartRealm Agent (v0.9.0+)</strong> 的 macOS / Windows 电脑，无需下载 Tailscale 或敲任何命令：
+                直接点击托盘 <strong className='text-foreground'>S 图标 →「组网」→「一键加入异地组网」</strong>，即可自动获批密钥并分配固定 <code className='font-mono text-[11px]'>100.64.x.x</code> 内网 IP，同时支持一键开启浏览器远程协助。
+              </p>
+            </div>
+
+            <details open={!!generatedCmd} className='rounded-lg border border-border bg-muted/20 p-3 space-y-3'>
+              <summary className='cursor-pointer select-none text-xs font-semibold text-foreground'>
+                高级模式：手动安装官方 Tailscale 客户端（系统级虚拟网卡 / Linux 服务器 / 手机端）
+              </summary>
+              <div className='space-y-4 pt-3'>
             {/* 第 1 步：下载安装与防踩坑提示 */}
             <div className='rounded-lg border border-border bg-muted/30 p-3 space-y-2.5'>
               <div className='flex items-center justify-between gap-2 flex-wrap'>
@@ -1558,6 +1579,8 @@ function MeshPage() {
                 </p>
               </div>
             )}
+              </div>
+            </details>
           </div>
 
           <DialogFooter>

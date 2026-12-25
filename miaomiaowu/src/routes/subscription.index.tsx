@@ -1112,6 +1112,152 @@ function SubscriptionPage() {
                     )}
                   </div>
 
+                  {/* Primary Recommended: All-in-One SmartRealm Client (Zero v2rayN / Tailscale) */}
+                  {!activeFile.raw_output && (
+                    <div className={s.vaultPanel}>
+                      <div className={s.vaultMeta}>
+                        <span className='inline-flex items-center gap-2'>
+                          <span className='inline-flex items-center rounded-full bg-primary px-2 py-0.5 text-[10px] font-semibold text-primary-foreground'>
+                            推荐 · 一步安装
+                          </span>
+                          <strong>SmartRealm 全合一客户端（{desktopPlat.label}）</strong>
+                        </span>
+                        <span className='inline-flex items-center gap-1.5 text-[10.5px] text-muted-foreground'>
+                          <span>内置代理</span>·<span>异地组网</span>·<span>远程协助</span>
+                        </span>
+                      </div>
+                      <p className='text-[11.5px] leading-relaxed text-muted-foreground'>
+                        无需再单独安装 <strong>v2rayN</strong> 或 <strong>Tailscale</strong>。执行下方国内免梯命令安装后，自动同步专属订阅并接管系统代理；老用户已装 v2rayN 的也可在托盘「一键切换内置」无感迁移。
+                      </p>
+                      <div className='flex flex-wrap items-center gap-2'>
+                        <input
+                          type='text'
+                          value={desktopAgentLabel}
+                          onChange={(e) => setDesktopAgentLabel(e.target.value)}
+                          placeholder={`设备备注（可选，如：${desktopPlat.id === 'windows' ? '办公室 Windows' : 'MacBook Pro'}）`}
+                          className='h-9 flex-1 min-w-[180px] rounded-lg border border-border bg-background/80 px-3 text-xs text-foreground outline-none focus:border-primary'
+                        />
+                        <button
+                          type='button'
+                          className={s.primaryBtn}
+                          style={{ width: 'auto', padding: '0 14px', height: 36 }}
+                          disabled={desktopAgentCreating}
+                          onClick={async () => {
+                            if (!activeFile) return
+                            setDesktopAgentCreating(true)
+                            try {
+                              const res = await api.post('/api/smartrealm/overview', {
+                                action: 'device_pair',
+                                fid: String(activeFile.id),
+                                label: desktopAgentLabel.trim(),
+                              })
+                              if (!res.data?.ok || !res.data?.data?.token) {
+                                toast.error(res.data?.detail || '生成电脑配对码失败')
+                              } else {
+                                setDesktopAgentPair({
+                                  token: res.data.data.token,
+                                  fid: activeFile.id,
+                                  label: desktopAgentLabel.trim(),
+                                })
+                                toast.success('已生成 10 分钟一次性安装命令')
+                              }
+                            } catch (e: any) {
+                              toast.error(e?.response?.data?.detail || e?.message || '生成电脑配对码失败')
+                            } finally {
+                              setDesktopAgentCreating(false)
+                            }
+                          }}
+                        >
+                          <Sparkles size={14} />
+                          <span>{desktopAgentCreating ? '生成中...' : '生成一键安装命令'}</span>
+                        </button>
+                      </div>
+                      {desktopAgentPair && desktopAgentPair.fid === activeFile.id && (() => {
+                        const origin = SR_CN_ENTRY_ORIGIN || (typeof window !== 'undefined' ? window.location.origin : '')
+                        const cmd =
+                          desktopPlat.id === 'windows'
+                            ? `[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $env:SR_SERVER="${origin}"; $env:SR_TOKEN="${desktopAgentPair.token}";${desktopAgentPair.label ? ` $env:SR_NAME="${desktopAgentPair.label}";` : ''} irm ${origin}/agent/install.ps1 | iex`
+                            : `curl -fsSL ${origin}/agent/install.sh | bash -s -- --server ${origin} --token ${desktopAgentPair.token}${desktopAgentPair.label ? ` --name "${desktopAgentPair.label}"` : ''}`
+                        return (
+                          <div className='space-y-1.5'>
+                            <div className='flex items-center gap-2 rounded-lg border border-border bg-background/90 p-2.5'>
+                              <code className='flex-1 break-all font-mono text-[11px] text-foreground select-all'>
+                                {cmd}
+                              </code>
+                              <button
+                                type='button'
+                                className={s.secondaryBtn}
+                                onClick={() => void handleCopy(cmd, `${desktopPlat.label} 全合一安装命令`)}
+                              >
+                                {copiedKey === cmd ? <Check size={13} /> : <Copy size={13} />}
+                                <span>{copiedKey === cmd ? '已复制' : '复制命令'}</span>
+                              </button>
+                            </div>
+                            <p className='text-[11px] text-muted-foreground'>
+                              {desktopPlat.id === 'windows'
+                                ? '在 Windows PowerShell（非 CMD）粘贴回车即可完成安装并自动启动托盘 S 图标；配对码 10 分钟内有效。'
+                                : '在终端粘贴回车即可完成安装并自动启动顶部菜单栏 S 图标；配对码 10 分钟内有效。'}
+                            </p>
+                          </div>
+                        )
+                      })()}
+                      <details className='rounded-md border border-border/60 bg-background/40 px-2.5 py-1.5 text-[11px]'>
+                        <summary className='cursor-pointer select-none text-muted-foreground hover:text-foreground'>
+                          升级 / 彻底卸载本机 {desktopPlat.label} 客户端
+                        </summary>
+                        <div className='mt-2 space-y-1.5'>
+                          {(() => {
+                            const origin = SR_CN_ENTRY_ORIGIN || (typeof window !== 'undefined' ? window.location.origin : '')
+                            const upCmd =
+                              desktopPlat.id === 'windows'
+                                ? `[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $env:SR_SERVER="${origin}"; irm ${origin}/agent/upgrade.ps1 | iex`
+                                : `curl -fsSL ${origin}/agent/upgrade.sh | bash -s -- --server ${origin}`
+                            const unCmd =
+                              desktopPlat.id === 'windows'
+                                ? 'Get-Process smartrealm-agent -EA 0 | Stop-Process -Force; Remove-Item -Recurse -Force "$env:LOCALAPPDATA\\SmartRealm","$env:USERPROFILE\\.smartrealm-agent" -EA 0'
+                                : desktopPlat.id === 'linux'
+                                  ? 'systemctl --user disable --now smartrealm-agent.service 2>/dev/null; pkill -f smartrealm-agent 2>/dev/null; rm -f ~/.config/systemd/user/smartrealm-agent.service ~/.local/bin/smartrealm-agent; rm -rf ~/.smartrealm-agent'
+                                  : 'launchctl unload -w ~/Library/LaunchAgents/ai.smartrealm.agent.plist 2>/dev/null; rm -f ~/Library/LaunchAgents/ai.smartrealm.agent.plist ~/.local/bin/smartrealm-agent; rm -rf ~/.smartrealm-agent'
+                            return (
+                              <>
+                                <div className='flex items-center gap-2'>
+                                  <span className='shrink-0 text-[10px] font-medium text-muted-foreground'>升级</span>
+                                  <code className='flex-1 truncate font-mono text-[10.5px] text-foreground'>{upCmd}</code>
+                                  <button
+                                    type='button'
+                                    className={s.secondaryBtn}
+                                    onClick={() => void handleCopy(upCmd, `${desktopPlat.label} 客户端升级命令`)}
+                                  >
+                                    复制
+                                  </button>
+                                </div>
+                                <div className='flex items-center gap-2'>
+                                  <span className='shrink-0 text-[10px] font-medium text-rose-500'>卸载</span>
+                                  <code className='flex-1 truncate font-mono text-[10.5px] text-foreground'>{unCmd}</code>
+                                  <button
+                                    type='button'
+                                    className={s.secondaryBtn}
+                                    onClick={() => void handleCopy(unCmd, `${desktopPlat.label} 客户端卸载命令`)}
+                                  >
+                                    复制
+                                  </button>
+                                </div>
+                              </>
+                            )
+                          })()}
+                        </div>
+                      </details>
+                    </div>
+                  )}
+
+                  {/* Legacy Third-Party Clients (v2rayN / Clash Verge / FlClash) */}
+                  <details open={!!activeFile.raw_output} className='rounded-xl border border-border/70 bg-muted/15 p-3'>
+                    <summary className='cursor-pointer select-none text-xs font-semibold text-muted-foreground hover:text-foreground'>
+                      {activeFile.raw_output
+                        ? '原始订阅链接'
+                        : `兼容模式：手动导入第三方客户端（v2rayN / Clash Verge / FlClash）`}
+                    </summary>
+                    <div className='mt-3 space-y-3'>
                   {!activeFile.raw_output && (
                     <div className={s.toolGrid}>
                       {desktopPlat.tools.map((tool) => {
@@ -1272,134 +1418,8 @@ function SubscriptionPage() {
                       </div>
                     </div>
                   )}
-                  {/* Inline Desktop Agent Pairing (Mac / Windows / Linux) */}
-                  {!activeFile.raw_output && (
-                    <div className={s.stepsStrip}>
-                      <div className={s.stepsHead}>
-                        <span className='inline-flex items-center gap-1.5'>
-                          <Terminal className='size-3.5 text-primary' />
-                          接入 {desktopPlat.label} 电脑 Agent（可选 · 实时测速与订阅变更提醒）
-                        </span>
-                      </div>
-                      <div className='flex flex-wrap items-center gap-2 mt-2'>
-                        <input
-                          type='text'
-                          value={desktopAgentLabel}
-                          onChange={(e) => setDesktopAgentLabel(e.target.value)}
-                          placeholder={`备注名称（可选，如：${desktopPlat.id === 'windows' ? '办公室 Windows' : 'MacBook Pro'}）`}
-                          className='h-8 flex-1 min-w-[180px] rounded-md border border-border bg-background/70 px-2.5 text-xs text-foreground outline-none focus:border-primary'
-                        />
-                        <button
-                          type='button'
-                          className={s.secondaryBtn}
-                          disabled={desktopAgentCreating}
-                          onClick={async () => {
-                            if (!activeFile) return
-                            setDesktopAgentCreating(true)
-                            try {
-                              const res = await api.post('/api/smartrealm/overview', {
-                                action: 'device_pair',
-                                fid: String(activeFile.id),
-                                label: desktopAgentLabel.trim(),
-                              })
-                              if (!res.data?.ok || !res.data?.data?.token) {
-                                toast.error(res.data?.detail || '生成电脑配对码失败')
-                              } else {
-                                setDesktopAgentPair({
-                                  token: res.data.data.token,
-                                  fid: activeFile.id,
-                                  label: desktopAgentLabel.trim(),
-                                })
-                                toast.success('已生成 10 分钟一次性电脑配对码')
-                              }
-                            } catch (e: any) {
-                              toast.error(e?.response?.data?.detail || e?.message || '生成电脑配对码失败')
-                            } finally {
-                              setDesktopAgentCreating(false)
-                            }
-                          }}
-                        >
-                          <Sparkles size={13} />
-                          <span>{desktopAgentCreating ? '生成中...' : '生成一键安装命令'}</span>
-                        </button>
-                      </div>
-                      {desktopAgentPair && desktopAgentPair.fid === activeFile.id && (() => {
-                        const origin = SR_CN_ENTRY_ORIGIN || (typeof window !== 'undefined' ? window.location.origin : '')
-                        const cmd =
-                          desktopPlat.id === 'windows'
-                            ? `[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $env:SR_SERVER="${origin}"; $env:SR_TOKEN="${desktopAgentPair.token}";${desktopAgentPair.label ? ` $env:SR_NAME="${desktopAgentPair.label}";` : ''} irm ${origin}/agent/install.ps1 | iex`
-                            : `curl -fsSL ${origin}/agent/install.sh | bash -s -- --server ${origin} --token ${desktopAgentPair.token}${desktopAgentPair.label ? ` --name "${desktopAgentPair.label}"` : ''}`
-                        return (
-                          <div className='mt-2 space-y-1.5'>
-                            <div className='flex items-center gap-2 rounded-md border border-border bg-background/80 p-2'>
-                              <code className='flex-1 break-all font-mono text-[11px] text-foreground select-all'>
-                                {cmd}
-                              </code>
-                              <button
-                                type='button'
-                                className={s.secondaryBtn}
-                                onClick={() => void handleCopy(cmd, `${desktopPlat.label} Agent 安装命令`)}
-                              >
-                                {copiedKey === cmd ? <Check size={13} /> : <Copy size={13} />}
-                                <span>{copiedKey === cmd ? '已复制' : '复制命令'}</span>
-                              </button>
-                            </div>
-                            <p className='text-[11px] text-muted-foreground'>
-                              {desktopPlat.id === 'windows'
-                                ? '请在 Windows PowerShell（非 CMD）中粘贴回车即可完成首次安装；配对码 10 分钟内有效。'
-                                : '请在终端中粘贴回车即可完成首次安装；配对码 10 分钟内有效。'}
-                            </p>
-                          </div>
-                        )
-                      })()}
-                      <details className='mt-2 rounded-md border border-border/60 bg-background/40 px-2.5 py-1.5 text-[11px]'>
-                        <summary className='cursor-pointer select-none text-muted-foreground hover:text-foreground'>
-                          升级 / 彻底卸载本机 {desktopPlat.label} Agent
-                        </summary>
-                        <div className='mt-2 space-y-1.5'>
-                          {(() => {
-                            const origin = SR_CN_ENTRY_ORIGIN || (typeof window !== 'undefined' ? window.location.origin : '')
-                            const upCmd =
-                              desktopPlat.id === 'windows'
-                                ? `[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $env:SR_SERVER="${origin}"; irm ${origin}/agent/upgrade.ps1 | iex`
-                                : `curl -fsSL ${origin}/agent/upgrade.sh | bash -s -- --server ${origin}`
-                            const unCmd =
-                              desktopPlat.id === 'windows'
-                                ? 'Get-Process smartrealm-agent -EA 0 | Stop-Process -Force; Remove-Item -Recurse -Force "$env:LOCALAPPDATA\\SmartRealm","$env:USERPROFILE\\.smartrealm-agent" -EA 0'
-                                : desktopPlat.id === 'linux'
-                                  ? 'systemctl --user disable --now smartrealm-agent.service 2>/dev/null; pkill -f smartrealm-agent 2>/dev/null; rm -f ~/.config/systemd/user/smartrealm-agent.service ~/.local/bin/smartrealm-agent; rm -rf ~/.smartrealm-agent'
-                                  : 'launchctl unload -w ~/Library/LaunchAgents/ai.smartrealm.agent.plist 2>/dev/null; rm -f ~/Library/LaunchAgents/ai.smartrealm.agent.plist ~/.local/bin/smartrealm-agent; rm -rf ~/.smartrealm-agent'
-                            return (
-                              <>
-                                <div className='flex items-center gap-2'>
-                                  <span className='shrink-0 text-[10px] font-medium text-muted-foreground'>升级</span>
-                                  <code className='flex-1 truncate font-mono text-[10.5px] text-foreground'>{upCmd}</code>
-                                  <button
-                                    type='button'
-                                    className={s.secondaryBtn}
-                                    onClick={() => void handleCopy(upCmd, `${desktopPlat.label} Agent 升级命令`)}
-                                  >
-                                    复制
-                                  </button>
-                                </div>
-                                <div className='flex items-center gap-2'>
-                                  <span className='shrink-0 text-[10px] font-medium text-rose-500'>卸载</span>
-                                  <code className='flex-1 truncate font-mono text-[10.5px] text-foreground'>{unCmd}</code>
-                                  <button
-                                    type='button'
-                                    className={s.secondaryBtn}
-                                    onClick={() => void handleCopy(unCmd, `${desktopPlat.label} Agent 卸载命令`)}
-                                  >
-                                    复制
-                                  </button>
-                                </div>
-                              </>
-                            )
-                          })()}
-                        </div>
-                      </details>
                     </div>
-                  )}
+                  </details>
                 </div>
 
                 {/* === RIGHT TRACK: Mobile QR Onboarding & Bound Phones === */}

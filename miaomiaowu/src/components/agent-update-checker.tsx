@@ -298,8 +298,8 @@ export function AgentUpdateChecker() {
       : '')
   const isWin = (localProbe?.os || browserOS) === 'windows'
   const upgradeCmd = isWin
-    ? `irm ${origin}/agent/upgrade.ps1 | iex`
-    : `curl -fsSL ${origin}/agent/upgrade.sh | bash`
+    ? `$env:SR_SERVER="${origin}"; irm ${origin}/agent/upgrade.ps1 | iex`
+    : `curl -fsSL ${origin}/agent/upgrade.sh | bash -s -- --server ${origin}`
 
   const copyCommand = async () => {
     try {
@@ -539,7 +539,7 @@ export function AgentUpdateChecker() {
                           </span>
                           {localProbe?.proxyActive === false && (
                             <span className='inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground'>
-                              v2rayN 待机中
+                              代理未开启（可点托盘 S 一键启动内置内核）
                             </span>
                           )}
                           {localProbe?.autoUpgrade && (
@@ -616,7 +616,7 @@ export function AgentUpdateChecker() {
                     {canInPageUpdate
                       ? `支持直接从页面下发离线验签热更新至 ${latestVersion}（自动校验 Ed25519 + SHA256，约 3 秒生效）。`
                       : supportsAutoHotUpgrade
-                        ? `当前版本 ${currentVersion} 已开启后台静默热更，将在 1–2 分钟内自动升级至 ${latestVersion}（升至 v0.3.9+ 后即支持页面秒级手动触发）。`
+                        ? `当前版本 ${currentVersion} 已开启后台静默热更，设备在线后 1–2 分钟内将自动升至 ${latestVersion}；也可直接复制下方国内直连命令立即升级。`
                         : '该设备当前版本早于 v0.3.6，请最后一次在终端执行下方命令升级；升级后永久支持自动热更与页面一键更新。'}
                   </span>
                   {canInPageUpdate && (
@@ -638,9 +638,11 @@ export function AgentUpdateChecker() {
               )}
 
               {status === 'latest' && (
-                <div className='mt-3 flex items-center gap-2 rounded-lg bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300'>
-                  <CheckCircle2 className='size-4 shrink-0' />
-                  当前电脑已是最新签名版本，无需更新。
+                <div className='mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300'>
+                  <span className='inline-flex items-center gap-2'>
+                    <CheckCircle2 className='size-4 shrink-0' />
+                    当前电脑已是最新全合一签名版（内置代理 · 异地组网 · 远程协助）。
+                  </span>
                 </div>
               )}
 

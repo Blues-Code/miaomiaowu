@@ -677,7 +677,7 @@ export function FleetSummary({
     }
     if (hasAutoHot) {
       toast.info(
-        `${label} (${curVer}) 已开启后台静默热更，约 1–2 分钟内将自动升至 ${latestAgentVer}（升至 v0.3.9+ 后即支持页面秒级触发）`,
+        `${label} (${curVer}) 已开启后台静默热更，设备在线后 1–2 分钟内将自动升至 ${latestAgentVer}`,
       );
       return;
     }
@@ -688,8 +688,8 @@ export function FleetSummary({
         : "");
     const isWin = (dev.os ?? "").toLowerCase() === "windows";
     const cmd = isWin
-      ? `irm ${origin}/agent/upgrade.ps1 | iex`
-      : `curl -fsSL ${origin}/agent/upgrade.sh | bash`;
+      ? `$env:SR_SERVER="${origin}"; irm ${origin}/agent/upgrade.ps1 | iex`
+      : `curl -fsSL ${origin}/agent/upgrade.sh | bash -s -- --server ${origin}`;
     try {
       await navigator.clipboard.writeText(cmd);
       toast.success(
