@@ -271,7 +271,14 @@
   }
   .switch.on { background: var(--green); }
   .switch.on::after { transform: translateX(18px); }
-  .switch:disabled { opacity: 0.42; cursor: not-allowed; }
+  .switch.busy { opacity: 0.65; cursor: progress; }
+  .switch:disabled { opacity: 0.48; cursor: not-allowed; }
+  @keyframes srSpin { to { transform: rotate(360deg); } }
+  .spin-dot {
+    width: 11px; height: 11px; border-radius: 50%;
+    border: 2px solid currentColor; border-top-color: transparent;
+    display: inline-block; animation: srSpin 0.75s linear infinite;
+  }
 
   /* Live Task Banner */
   .live-banner {
@@ -1295,6 +1302,8 @@ let pollTimer = null;
 let refreshBusy = false;
 let showTempCode = false;
 let pendingRemotePeer = null;
+let hostRemotePending = null; // 'starting' | 'stopping' | null
+let hostRemotePendingTimer = null;
 
 let lastCoreCtrlSig = '';
 let lastNodesSig = '';
@@ -1444,9 +1453,23 @@ function copyExitIP() {
 function toggleHostRemote() {
   if (!state) return;
   const r = state.remote || {};
-  if (r.downloading) { showToast('正在准备远程协助组件，请稍候…'); return; }
-  if (r.running) doAction('stopRemote', '已关闭本机远程被控');
-  else doAction('startRemote', '正在开启本机远程被控…');
+  if (r.downloading || r.starting || r.stopping || hostRemotePending) {
+    showToast('正在处理远程协助状态，请稍候…');
+    return;
+  }
+  const willStart = !r.running;
+  hostRemotePending = willStart ? 'starting' : 'stopping';
+  clearTimeout(hostRemotePendingTimer);
+  hostRemotePendingTimer = setTimeout(() => { hostRemotePending = null; renderRemote(); }, 12000);
+  renderRemote();
+  doAction(
+    willStart ? 'startRemote' : 'stopRemote',
+    willStart ? '正在后台静默开启远程协助…' : '正在关闭本机远程被控…'
+  );
+  // Fast poll while starting/stopping so UI updates immediately once ready
+  setTimeout(refreshNow, 450);
+  setTimeout(refreshNow, 1100);
+  setTimeout(refreshNow, 1900);
 }
 
 function openPermPane(pane) {
@@ -2011,10 +2034,24 @@ function renderRemote() {
   const peers = (m.peers || []).filter(p => !p.self);
   const onlinePeers = peers.filter(p => p.online);
 
+  // Clear optimistic pending once backend reaches target state or reports an error
+  if (hostRemotePending === 'starting' && (r.running || r.lastError)) {
+    hostRemotePending = null;
+    clearTimeout(hostRemotePendingTimer);
+  } else if (hostRemotePending === 'stopping' && !r.running) {
+    hostRemotePending = null;
+    clearTimeout(hostRemotePendingTimer);
+  }
+
+  const isStarting = !!(r.starting || hostRemotePending === 'starting');
+  const isStopping = !!(r.stopping || hostRemotePending === 'stopping');
+  const isBusy = !!(r.downloading || isStarting || isStopping);
+
   document.getElementById('hostName').textContent = '本机 · ' + (m.selfName || '本机');
   const sw = document.getElementById('hostRemoteSwitch');
-  sw.classList.toggle('on', !!r.running);
-  sw.disabled = !!r.downloading || !r.supported;
+  sw.classList.toggle('on', isStarting ? true : (isStopping ? false : !!r.running));
+  sw.classList.toggle('busy', isBusy);
+  sw.disabled = isBusy || !r.supported;
 
   const pill = document.getElementById('hostStatusPill');
   const sub = document.getElementById('hostSub');
@@ -2022,8 +2059,14 @@ function renderRemote() {
     pill.className = 'pill pill-gray'; pill.textContent = '暂不支持被控';
     sub.textContent = '当前系统仅支持发起远程控制';
   } else if (r.downloading) {
-    pill.className = 'pill pill-blue'; pill.textContent = '准备组件中…';
-    sub.textContent = '正在下载并校验远程桌面引擎，请稍候';
+    pill.className = 'pill pill-blue'; pill.innerHTML = '<span class="spin-dot"></span>下载组件中…';
+    sub.textContent = '首次开启正在下载并校验远程桌面引擎，请稍候';
+  } else if (isStarting) {
+    pill.className = 'pill pill-blue'; pill.innerHTML = '<span class="spin-dot"></span>正在开启…';
+    sub.textContent = '正在后台静默启动远程桌面服务，通常需要 1～3 秒…';
+  } else if (isStopping) {
+    pill.className = 'pill pill-amber'; pill.innerHTML = '<span class="spin-dot"></span>正在关闭…';
+    sub.textContent = '正在断开并停止本机远程被控服务…';
   } else if (r.running && r.needsPerm) {
     pill.className = 'pill pill-amber'; pill.textContent = '需系统授权';
     sub.textContent = '请完成下方 macOS 权限授权，即可允许其他设备远程查看与操作本机';

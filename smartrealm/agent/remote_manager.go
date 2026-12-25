@@ -30,6 +30,8 @@ type remoteAssistStatus struct {
 	Supported         bool   `json:"supported"`
 	Installed         bool   `json:"installed"`
 	Running           bool   `json:"running"`
+	Starting          bool   `json:"starting,omitempty"`
+	Stopping          bool   `json:"stopping,omitempty"`
 	Downloading       bool   `json:"downloading"`
 	URL               string `json:"url,omitempty"`
 	DeviceCode        string `json:"deviceCode,omitempty"`
@@ -55,6 +57,8 @@ type RemoteManager struct {
 	cfgPath         string
 	cfg             *AgentConfig
 	running         bool
+	starting        bool
+	stopping        bool
 	downloading     bool
 	remoteURL       string
 	tempCode        string
@@ -167,6 +171,8 @@ func (r *RemoteManager) Status() remoteAssistStatus {
 		Supported:         r.IsSupported(),
 		Installed:         r.IsInstalled(),
 		Running:           r.running,
+		Starting:          r.starting,
+		Stopping:          r.stopping,
 		Downloading:       r.downloading,
 		URL:               r.remoteURL,
 		DeviceCode:        formatDeviceCode(r.cfg.DeviceID),
@@ -556,9 +562,34 @@ func (r *RemoteManager) restartHourlyRotatorIfNeeded() {
 	}()
 }
 
+func isTailRemoteStatusRunning(statusOut string) bool {
+	s := strings.TrimSpace(statusOut)
+	if s == "" {
+		return false
+	}
+	low := strings.ToLower(s)
+	if strings.Contains(low, "not running") {
+		return false
+	}
+	return strings.Contains(low, "status:") && (strings.Contains(low, "direct:") || strings.Contains(low, "ready") || strings.Contains(low, "action required"))
+}
+
 // Start launches TailRemote headlessly in Direct Network mode on port 7444 and reads its live 6-char TempCode.
 func (r *RemoteManager) Start(ctx context.Context, meshIP string) error {
-	r.setErr(nil)
+	r.mu.Lock()
+	if r.starting {
+		r.mu.Unlock()
+		return nil
+	}
+	r.starting = true
+	r.lastErr = ""
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		r.starting = false
+		r.mu.Unlock()
+	}()
+
 	if err := r.EnsureInstalled(ctx); err != nil {
 		r.setErr(err)
 		return err
@@ -566,10 +597,43 @@ func (r *RemoteManager) Start(ctx context.Context, meshIP string) error {
 	if out, err := r.runCLI(ctx, "direct", "on", "--port", fmt.Sprintf("%d", remoteDirectPort)); err != nil {
 		log.Printf("remote: direct on warning: %v (%s)", err, out)
 	}
-	if out, err := r.runCLI(ctx, "start", "--headless"); err != nil {
-		e := fmt.Errorf("启动远程协助失败: %s (%v)", out, err)
-		r.setErr(e)
-		return e
+
+	// Check if TailRemote host is already running before launching so we never trigger
+	// macOS applicationShouldHandleReopen (which pops up TailRemote's native English window).
+	statusOut, _ := r.runCLI(ctx, "status")
+	if !isTailRemoteStatusRunning(statusOut) {
+		if runtime.GOOS == "darwin" {
+			// Spawn binary directly with --headless (avoids `open -a` which can activate/show HubWindow).
+			cmd := exec.Command(r.binaryPath(), "--headless")
+			cmd.Stdout = nil
+			cmd.Stderr = nil
+			if err := cmd.Start(); err != nil {
+				e := fmt.Errorf("启动远程协助失败: %v", err)
+				r.setErr(e)
+				return e
+			}
+			go func() { _ = cmd.Wait() }()
+			deadline := time.Now().Add(7 * time.Second)
+			for time.Now().Before(deadline) {
+				time.Sleep(280 * time.Millisecond)
+				statusOut, _ = r.runCLI(ctx, "status")
+				if isTailRemoteStatusRunning(statusOut) {
+					break
+				}
+			}
+			if !isTailRemoteStatusRunning(statusOut) {
+				e := errors.New("启动远程协助超时，请稍后重试")
+				r.setErr(e)
+				return e
+			}
+		} else {
+			if out, err := r.runCLI(ctx, "start", "--headless"); err != nil {
+				e := fmt.Errorf("启动远程协助失败: %s (%v)", out, err)
+				r.setErr(e)
+				return e
+			}
+			statusOut, _ = r.runCLI(ctx, "status")
+		}
 	}
 
 	r.mu.Lock()
@@ -577,9 +641,9 @@ func (r *RemoteManager) Start(ctx context.Context, meshIP string) error {
 	r.mu.Unlock()
 	if rotOnStart {
 		_, _ = r.runCLI(ctx, "direct", "rotate-token")
+		statusOut, _ = r.runCLI(ctx, "status")
 	}
 
-	statusOut, _ := r.runCLI(ctx, "status")
 	directURL := parseTailRemoteURL(statusOut, meshIP)
 	tempCode := parseTailRemoteTempCode(directURL)
 	needsScreen, needsAccess, permHint := parseTailRemotePerms(statusOut)
@@ -707,6 +771,19 @@ func parseTailRemotePerms(statusOut string) (needsScreen bool, needsAccess bool,
 }
 
 func (r *RemoteManager) Stop() {
+	r.mu.Lock()
+	if r.stopping {
+		r.mu.Unlock()
+		return
+	}
+	r.stopping = true
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		r.stopping = false
+		r.mu.Unlock()
+	}()
+
 	if r.IsInstalled() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_, _ = r.runCLI(ctx, "stop")
