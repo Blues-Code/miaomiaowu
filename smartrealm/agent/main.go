@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "1.7.0"
+	agentVersion           = "1.7.1"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -406,6 +406,7 @@ type AgentConfig struct {
 	ManagedEnabled         bool   `json:"managedEnabled,omitempty"`
 	ManagedSecret          string `json:"managedSecret,omitempty"`
 	ManagedTUN             bool   `json:"managedTun,omitempty"`
+	ManagedAllowLAN        bool   `json:"managedAllowLan,omitempty"`
 	DisableManagedSysProxy bool   `json:"disableManagedSysProxy,omitempty"`
 	MeshEnabled             bool   `json:"meshEnabled,omitempty"`
 	MeshMode                string `json:"meshMode,omitempty"` // off | builtin | external
@@ -1827,6 +1828,61 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 				cancelCurrentSession()
 			}
 			trayTaskFinish(tid, lbl, err)
+		},
+		OnToggleAllowLAN: func() {
+			st := coreMgr.Status(!usingBuiltin.Load() && proxyActive.Load())
+			if err := coreMgr.SetAllowLAN(ctx, !st.AllowLAN); err != nil {
+				log.Printf("tray toggleAllowLan failed: %v", err)
+			}
+		},
+		GetConnections: func() ([]byte, error) {
+			apiBase := ""
+			secret := ""
+			if coreMgr.IsRunning() {
+				apiBase = coreMgr.ControllerURL()
+				secret = coreMgr.ControllerSecret()
+			} else {
+				apiBase = findActiveClashAPI(ctx, cfg.ClashAPI, cfg.ClashSecret)
+				secret = cfg.effectiveClashSecret()
+			}
+			if apiBase == "" {
+				return []byte(`{"connections":[]}`), nil
+			}
+			req, _ := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(apiBase, "/")+"/connections", nil)
+			if secret != "" {
+				req.Header.Set("Authorization", "Bearer "+secret)
+			}
+			resp, err := (&http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{Proxy: nil}}).Do(req)
+			if err != nil {
+				return nil, err
+			}
+			defer resp.Body.Close()
+			return io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+		},
+		OnCloseAllConns: func() error {
+			apiBase := ""
+			secret := ""
+			if coreMgr.IsRunning() {
+				apiBase = coreMgr.ControllerURL()
+				secret = coreMgr.ControllerSecret()
+			} else {
+				apiBase = findActiveClashAPI(ctx, cfg.ClashAPI, cfg.ClashSecret)
+				secret = cfg.effectiveClashSecret()
+			}
+			if apiBase == "" {
+				return nil
+			}
+			req, _ := http.NewRequestWithContext(ctx, http.MethodDelete, strings.TrimRight(apiBase, "/")+"/connections", nil)
+			if secret != "" {
+				req.Header.Set("Authorization", "Bearer "+secret)
+			}
+			resp, err := (&http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{Proxy: nil}}).Do(req)
+			if err != nil {
+				return err
+			}
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+			return nil
 		},
 		OnRefreshSub: func() {
 			tid := "local-refreshsub-" + time.Now().Format("150405.000")

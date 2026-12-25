@@ -14,6 +14,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -522,6 +523,24 @@ func startTSNetRemoteProxy(srv *tsnet.Server, port int, remoteMgr *RemoteManager
 			})
 			return
 		}
+		if r.URL.Path == "/sr-host-op" && r.Method == http.MethodPost {
+			w.Header().Set("Content-Type", "application/json")
+			var req struct {
+				Op string `json:"op"`
+			}
+			if err := json.NewDecoder(io.LimitReader(r.Body, 1024)).Decode(&req); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "invalid request"})
+				return
+			}
+			if err := runLocalHostOp(req.Op); err != nil {
+				w.WriteHeader(http.StatusInternalServerError)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+			return
+		}
 
 		// Quick check: probe if local TailRemote listens on port
 		conn, derr := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 800*time.Millisecond)
@@ -545,6 +564,37 @@ func startTSNetRemoteProxy(srv *tsnet.Server, port int, remoteMgr *RemoteManager
 		_ = pSrv.Serve(ln)
 	}()
 	return ln, pSrv
+}
+
+func runLocalHostOp(op string) error {
+	switch strings.ToLower(strings.TrimSpace(op)) {
+	case "lock":
+		if runtime.GOOS == "darwin" {
+			return exec.Command("pmset", "displaysleepnow").Start()
+		}
+		if runtime.GOOS == "windows" {
+			return exec.Command("rundll32.exe", "user32.dll,LockWorkStation").Start()
+		}
+	case "mute":
+		if runtime.GOOS == "darwin" {
+			return exec.Command("osascript", "-e", "set volume output muted true").Run()
+		}
+		if runtime.GOOS == "windows" {
+			return exec.Command("powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command",
+				"$w=New-Object -ComObject WScript.Shell; $w.SendKeys([char]173)").Start()
+		}
+	case "unmute":
+		if runtime.GOOS == "darwin" {
+			return exec.Command("osascript", "-e", "set volume output muted false").Run()
+		}
+		if runtime.GOOS == "windows" {
+			return exec.Command("powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command",
+				"$w=New-Object -ComObject WScript.Shell; $w.SendKeys([char]173)").Start()
+		}
+	default:
+		return fmt.Errorf("unknown host op: %s", op)
+	}
+	return nil
 }
 
 const viewerZhInjectScript = `<style>#toolbar,#revealBar,#statsHud{display:none!important;}#screen{image-rendering:-webkit-optimize-contrast;}</style><script>(function(){
@@ -634,10 +684,13 @@ function srSendStatusSnapshot(d){
     platform:d.platform||'',
     codecs:d.codecs||[],
     displays:disps,
+    virtualDisplays:d.virtualDisplays!==false,
+    virtualDriverInstalled:!!d.virtualDisplayDriverInstalled,
     accessibility:d.accessibility!==false,
     screenRecording:d.screenRecording!==false,
     remoteUnlock:!!d.remoteUnlock,
     codec:dp.codec||'auto',
+    hdr:!!dp.hdr,
     viewMode:dp.view||'fit',
     audio:audioOn
   });
@@ -763,17 +816,24 @@ setInterval(function(){
   if(window.parent===window)return;
   var vid=document.getElementById('screen');
   if(vid&&vid.videoWidth>0)srNotifyVideoReady(vid);
-  var out={type:'sr-remote-stats',width:(vid&&vid.videoWidth)||0,height:(vid&&vid.videoHeight)||0,fps:0,mbps:0,rtt:-1,codec:'',dropped:0};
+  var out={type:'sr-remote-stats',width:(vid&&vid.videoWidth)||0,height:(vid&&vid.videoHeight)||0,fps:0,mbps:0,rtt:-1,codec:'',dropped:0,lossPct:0,frameMs:0,netType:''};
   if(srLastPC&&srLastPC.connectionState==='connected'&&typeof srLastPC.getStats==='function'){
     srLastPC.getStats().then(function(stats){
-      var codecs={};
-      stats.forEach(function(r){if(r.type==='codec'&&r.id)codecs[r.id]=r;});
+      var codecs={},locals={},remotes={};
+      stats.forEach(function(r){
+        if(r.type==='codec'&&r.id)codecs[r.id]=r;
+        if(r.type==='local-candidate'&&r.id)locals[r.id]=r;
+        if(r.type==='remote-candidate'&&r.id)remotes[r.id]=r;
+      });
       stats.forEach(function(r){
         if(r.type==='inbound-rtp'&&r.kind==='video'){
           if(r.frameWidth)out.width=r.frameWidth;
           if(r.frameHeight)out.height=r.frameHeight;
           if(r.framesPerSecond)out.fps=Math.round(r.framesPerSecond);
           if(r.framesDropped)out.dropped=Number(r.framesDropped)||0;
+          var pkts=(Number(r.packetsReceived)||0)+(Number(r.packetsLost)||0);
+          if(pkts>0&&Number(r.packetsLost)>0)out.lossPct=Math.round((Number(r.packetsLost)/pkts)*1000)/10;
+          if(Number(r.totalDecodeTime)>0&&Number(r.framesDecoded)>0)out.frameMs=Math.round((Number(r.totalDecodeTime)/Number(r.framesDecoded))*10000)/10;
           var bytes=Number(r.bytesReceived)||0,ts=Number(r.timestamp)||Date.now();
           if(srPrevTs>0&&ts>srPrevTs&&bytes>=srPrevBytes){
             out.mbps=Math.round(((bytes-srPrevBytes)*8/((ts-srPrevTs)*1000))*10)/10;
@@ -783,8 +843,12 @@ setInterval(function(){
             out.codec=String(codecs[r.codecId].mimeType).split('/').pop().toUpperCase();
           }
         }
-        if(r.type==='candidate-pair'&&(r.selected||r.nominated&&r.state==='succeeded')&&Number.isFinite(r.currentRoundTripTime)){
-          out.rtt=Math.round(r.currentRoundTripTime*1000);
+        if(r.type==='candidate-pair'&&(r.selected||r.nominated&&r.state==='succeeded')){
+          if(Number.isFinite(r.currentRoundTripTime))out.rtt=Math.round(r.currentRoundTripTime*1000);
+          var lc=locals[r.localCandidateId],rc=remotes[r.remoteCandidateId];
+          var proto=((lc&&lc.protocol)||(rc&&rc.protocol)||'udp').toUpperCase();
+          var ctype=(lc&&lc.candidateType)==='relay'||(rc&&rc.candidateType)==='relay'?'中继':((out.rtt>=0&&out.rtt<=15)?'LAN':'P2P');
+          out.netType=proto+' '+ctype;
         }
       });
       // Full-Auto adaptive clarity: when user hasn't manually overridden bitrate, set crisp target based on live RTT
@@ -827,6 +891,9 @@ window.addEventListener('keydown',function(e){
   if(e.ctrlKey&&e.altKey&&(e.key==='ArrowLeft'||e.key==='ArrowRight')){
     e.preventDefault();e.stopPropagation();
     srStepDisplay(e.key==='ArrowRight'?1:-1);
+  }else if(e.ctrlKey&&e.altKey&&(e.key==='g'||e.key==='G')){
+    e.preventDefault();e.stopPropagation();
+    srPost({type:'sr-toggle-hide-bar'});
   }
 },true);
 
@@ -862,6 +929,32 @@ window.addEventListener('message',function(e){
       srWriteDisplayPrefs(srActiveDisplayId,{codec:c});
       location.reload();
     }
+  }else if(d.type==='sr-set-hdr'){
+    var hdrVal=!!d.hdr;
+    if(srActiveDisplayId){
+      srWriteDisplayPrefs(srActiveDisplayId,{hdr:hdrVal});
+      location.reload();
+    }
+  }else if(d.type==='sr-host-op'&&d.op){
+    origFetchRef('/sr-host-op',{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({op:String(d.op)}),
+      keepalive:true
+    }).catch(function(){});
+  }else if(d.type==='sr-remove-virtual'&&d.displayId){
+    origFetchRef('/api/displays/'+encodeURIComponent(d.displayId),{method:'DELETE'}).then(function(r){
+      if(r.ok){
+        srPost({type:'sr-mode-applied',ok:true,msg:'已退出超级屏并恢复物理显示器'});
+        origFetchRef('/api/status',{cache:'no-store'}).then(function(sr){return sr.json();}).then(function(st){
+          var pri=(st.displays||[]).find(function(x){return x.primary;})||(st.displays||[])[0];
+          if(pri&&pri.id)location.assign('/display/'+encodeURIComponent(pri.id));
+          else location.assign('/');
+        }).catch(function(){location.assign('/');});
+      }else{
+        srPost({type:'sr-mode-applied',ok:false,error:'退出超级屏失败'});
+      }
+    }).catch(function(){srPost({type:'sr-mode-applied',ok:false,error:'退出超级屏失败'});});
   }else if(d.type==='sr-set-view'){
     var vm=(d.viewMode==='actual')?'actual':'fit';
     if(srActiveDisplayId){
@@ -891,22 +984,26 @@ window.addEventListener('message',function(e){
       srPost({type:'sr-mode-applied',ok:false,error:String(err&&err.message||'切换失败')});
     });
   }else if(d.type==='sr-add-virtual'){
-    var w=Number(d.width)||1920,h=Number(d.height)||1080,hi=d.hiDPI!==false;
-    origFetchRef('/api/displays',{
+    var w=Number(d.width)||Math.round((window.innerWidth||1512)*(window.devicePixelRatio||1));
+    var h=Number(d.height)||Math.round((window.innerHeight||949)*(window.devicePixelRatio||1));
+    var hi=!!d.hiDPI;
+    var hasVirt=!!(srStatusCache&&Array.isArray(srStatusCache.displays)&&srStatusCache.displays.some(function(x){return x.isVirtual;}));
+    var ep=hasVirt?'/api/displays/virtual/mode':'/api/displays';
+    origFetchRef(ep,{
       method:'POST',
       headers:{'Content-Type':'application/json'},
       body:JSON.stringify({width:w,height:h,hiDPI:hi})
     }).then(function(r){
       return r.json().catch(function(){return {};}).then(function(res){
         if(r.ok&&res&&res.id){
-          srPost({type:'sr-mode-applied',ok:true});
+          srPost({type:'sr-mode-applied',ok:true,msg:'已切换至超级屏（'+w+'×'+h+'）'});
           location.assign('/display/'+encodeURIComponent(res.id));
         }else{
-          srPost({type:'sr-mode-applied',ok:false,error:res.error||'创建虚拟屏失败'});
+          srPost({type:'sr-mode-applied',ok:false,error:res.error||'创建超级屏失败（Windows 首次使用需在被控端确认虚拟屏驱动）'});
         }
       });
     }).catch(function(err){
-      srPost({type:'sr-mode-applied',ok:false,error:String(err&&err.message||'创建虚拟屏失败')});
+      srPost({type:'sr-mode-applied',ok:false,error:String(err&&err.message||'创建超级屏失败')});
     });
   }
 });

@@ -35,6 +35,7 @@ type coreEngineStatus struct {
 	Downloading   bool   `json:"downloading"`   // currently downloading mihomo
 	SystemProxy   bool   `json:"systemProxy"`   // OS HTTP/SOCKS system proxy enabled
 	TunEnabled    bool   `json:"tunEnabled"`    // mihomo TUN virtual NIC enabled
+	AllowLAN      bool   `json:"allowLan"`      // allow LAN devices to share proxy
 	MixedPort     int    `json:"mixedPort"`
 	LastError     string `json:"lastError,omitempty"`
 }
@@ -48,6 +49,7 @@ type CoreManager struct {
 	downloading bool
 	sysProxyOn  bool
 	tunOn       bool
+	allowLanOn  bool
 	lastErr     string
 	secret      string
 	stopCh      chan struct{}
@@ -63,10 +65,11 @@ func newCoreManager(cfgPath string, cfg *AgentConfig) *CoreManager {
 		_ = saveConfig(cfgPath, cfg)
 	}
 	return &CoreManager{
-		cfgPath: cfgPath,
-		cfg:     cfg,
-		secret:  secret,
-		tunOn:   cfg.ManagedTUN,
+		cfgPath:    cfgPath,
+		cfg:        cfg,
+		secret:     secret,
+		tunOn:      cfg.ManagedTUN,
+		allowLanOn: cfg.ManagedAllowLAN,
 	}
 }
 
@@ -192,6 +195,7 @@ func (m *CoreManager) Status(externalActive bool) coreEngineStatus {
 		Downloading:   m.downloading,
 		SystemProxy:   m.sysProxyOn,
 		TunEnabled:    m.tunOn,
+		AllowLAN:      m.allowLanOn,
 		MixedPort:     managedMixedPort,
 		LastError:     m.lastErr,
 	}
@@ -439,9 +443,10 @@ func (m *CoreManager) SyncSubscription(ctx context.Context, overrideURL string) 
 
 	m.mu.Lock()
 	tunEnabled := m.tunOn
+	allowLan := m.allowLanOn
 	m.mu.Unlock()
 
-	merged := buildManagedMihomoYAML(text, managedControllerAddr, m.secret, managedMixedPort, tunEnabled)
+	merged := buildManagedMihomoYAML(text, managedControllerAddr, m.secret, managedMixedPort, tunEnabled, allowLan)
 	if err := os.MkdirAll(m.coreDir(), 0o700); err != nil {
 		return err
 	}
@@ -457,8 +462,8 @@ func (m *CoreManager) SyncSubscription(ctx context.Context, overrideURL string) 
 }
 
 // buildManagedMihomoYAML strips conflicting top-level keys from upstream Clash YAML
-// and prepends SmartRealm's deterministic ports, controller, secret, and TUN block.
-func buildManagedMihomoYAML(raw, ctrlAddr, secret string, mixedPort int, tunEnable bool) string {
+// and prepends SmartRealm's deterministic ports, controller, secret, ipv6: false anti-blackhole, allow-lan, and TUN block.
+func buildManagedMihomoYAML(raw, ctrlAddr, secret string, mixedPort int, tunEnable bool, allowLan bool) string {
 	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
 	filtered := make([]string, 0, len(lines))
 	skipIndented := false
@@ -473,7 +478,8 @@ func buildManagedMihomoYAML(raw, ctrlAddr, secret string, mixedPort int, tunEnab
 				strings.HasPrefix(lower, "socks-port:") ||
 				strings.HasPrefix(lower, "external-controller:") ||
 				strings.HasPrefix(lower, "secret:") ||
-				strings.HasPrefix(lower, "allow-lan:") {
+				strings.HasPrefix(lower, "allow-lan:") ||
+				strings.HasPrefix(lower, "ipv6:") {
 				continue
 			}
 			if strings.HasPrefix(lower, "tun:") {
@@ -491,7 +497,12 @@ func buildManagedMihomoYAML(raw, ctrlAddr, secret string, mixedPort int, tunEnab
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "mixed-port: %d\n", mixedPort)
-	b.WriteString("allow-lan: false\n")
+	if allowLan {
+		b.WriteString("allow-lan: true\n")
+	} else {
+		b.WriteString("allow-lan: false\n")
+	}
+	b.WriteString("ipv6: false\n")
 	fmt.Fprintf(&b, "external-controller: %s\n", ctrlAddr)
 	if secret != "" {
 		fmt.Fprintf(&b, "secret: %s\n", secret)
@@ -718,7 +729,10 @@ func (m *CoreManager) rewriteTUNInYAML(enable bool) error {
 	if err != nil {
 		return err
 	}
-	merged := buildManagedMihomoYAML(string(raw), managedControllerAddr, m.secret, managedMixedPort, enable)
+	m.mu.Lock()
+	allowLAN := m.allowLanOn
+	m.mu.Unlock()
+	merged := buildManagedMihomoYAML(string(raw), managedControllerAddr, m.secret, managedMixedPort, enable, allowLAN)
 	return os.WriteFile(m.configYAMLPath(), []byte(merged), 0o600)
 }
 
@@ -746,6 +760,24 @@ func (m *CoreManager) SetTUN(ctx context.Context, enable bool) error {
 		m.Stop()
 		return m.Start(ctx)
 	}
+	return nil
+}
+
+func (m *CoreManager) SetAllowLAN(ctx context.Context, enable bool) error {
+	m.mu.Lock()
+	m.allowLanOn = enable
+	m.cfg.ManagedAllowLAN = enable
+	wasRunning := m.running
+	m.mu.Unlock()
+	_ = saveConfig(m.cfgPath, m.cfg)
+
+	if !wasRunning {
+		return nil
+	}
+	_, _, _ = clashRequest(ctx, managedControllerURL, m.secret, http.MethodPatch, "/configs", map[string]any{
+		"allow-lan": enable,
+	}, 4*time.Second)
+	_ = m.SyncSubscription(ctx, "")
 	return nil
 }
 

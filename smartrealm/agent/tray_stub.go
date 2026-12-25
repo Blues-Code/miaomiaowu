@@ -76,6 +76,9 @@ type trayCallbacks struct {
 	OnMigrateCore       func()
 	OnToggleSysProxy    func()
 	OnToggleTUN         func()
+	OnToggleAllowLAN    func()
+	GetConnections      func() ([]byte, error)
+	OnCloseAllConns     func() error
 	OnRefreshSub        func()
 	GetCoreStatus       func() coreEngineStatus
 	OnStartMesh         func()

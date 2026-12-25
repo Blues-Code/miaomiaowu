@@ -140,6 +140,9 @@ type trayCallbacks struct {
 	OnMigrateCore       func()
 	OnToggleSysProxy    func()
 	OnToggleTUN         func()
+	OnToggleAllowLAN    func()
+	GetConnections      func() ([]byte, error)
+	OnCloseAllConns     func() error
 	OnRefreshSub        func()
 	GetCoreStatus       func() coreEngineStatus
 	OnStartMesh         func()
@@ -1396,6 +1399,25 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		})
 	})
 
+	mux.HandleFunc("/api/connections", func(w http.ResponseWriter, r *http.Request) {
+		if !checkTok(r) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		if cb.GetConnections == nil {
+			_, _ = w.Write([]byte(`{"connections":[]}`))
+			return
+		}
+		raw, err := cb.GetConnections()
+		if err != nil || len(raw) == 0 {
+			_, _ = w.Write([]byte(`{"connections":[]}`))
+			return
+		}
+		_, _ = w.Write(raw)
+	})
+
 	mux.HandleFunc("/api/logs", func(w http.ResponseWriter, r *http.Request) {
 		if !checkTok(r) {
 			http.Error(w, "forbidden", http.StatusForbidden)
@@ -1516,6 +1538,14 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		case "toggleTun":
 			if cb.OnToggleTUN != nil {
 				go cb.OnToggleTUN()
+			}
+		case "toggleAllowLan":
+			if cb.OnToggleAllowLAN != nil {
+				go cb.OnToggleAllowLAN()
+			}
+		case "closeAllConns":
+			if cb.OnCloseAllConns != nil {
+				_ = cb.OnCloseAllConns()
 			}
 		case "refreshSub":
 			if cb.OnRefreshSub != nil {
