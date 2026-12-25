@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "1.3.3"
+	agentVersion           = "1.3.4"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -1599,14 +1599,8 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 	var peersRemoteMu sync.Mutex
 	var peersRemoteCache []serverPeerRemote
 	var peersRemoteAt time.Time
-	fetchPeersRemote := func(force bool) []serverPeerRemote {
-		peersRemoteMu.Lock()
-		if !force && time.Since(peersRemoteAt) < 12*time.Second && peersRemoteCache != nil {
-			cp := append([]serverPeerRemote(nil), peersRemoteCache...)
-			peersRemoteMu.Unlock()
-			return cp
-		}
-		peersRemoteMu.Unlock()
+	var peersRemoteInFlight bool
+	doPeersRemoteQuery := func() []serverPeerRemote {
 		raw, code, err := cfg.signedPost(ctx, map[string]any{"kind": "peersRemote"}, 8*time.Second)
 		if err != nil || code != http.StatusOK {
 			return nil
@@ -1621,6 +1615,31 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		peersRemoteCache = resp.Peers
 		peersRemoteAt = time.Now()
 		cp := append([]serverPeerRemote(nil), peersRemoteCache...)
+		peersRemoteMu.Unlock()
+		return cp
+	}
+	// Stale-while-revalidate: non-forced calls return cached peers in <1us and refresh asynchronously (30s TTL)
+	// so local /api/state never blocks on overseas network RTT.
+	fetchPeersRemote := func(force bool) []serverPeerRemote {
+		if force {
+			return doPeersRemoteQuery()
+		}
+		peersRemoteMu.Lock()
+		cp := append([]serverPeerRemote(nil), peersRemoteCache...)
+		stale := peersRemoteAt.IsZero() || time.Since(peersRemoteAt) >= 30*time.Second
+		if stale && !peersRemoteInFlight {
+			peersRemoteInFlight = true
+			peersRemoteMu.Unlock()
+			go func() {
+				defer func() {
+					peersRemoteMu.Lock()
+					peersRemoteInFlight = false
+					peersRemoteMu.Unlock()
+				}()
+				_ = doPeersRemoteQuery()
+			}()
+			return cp
+		}
 		peersRemoteMu.Unlock()
 		return cp
 	}

@@ -1045,22 +1045,8 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 
 	// Restore persisted command history from disk before serving /api/state
 	loadTrayTasks()
-
-	// Pre-warm Tailscale mesh cache immediately and keep it fresh in background
-	// so opening the popover or switching to the Mesh tab is always instant.
-	go func() {
-		_ = readLocalMeshState()
-		tk := time.NewTicker(15 * time.Second)
-		defer tk.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-tk.C:
-				_ = readLocalMeshState()
-			}
-		}
-	}()
+	// Note: external Tailscale CLI is probed on-demand with 15s cache inside readLocalMeshState()
+	// only when built-in tsnet is inactive and a visible UI/heartbeat actually requests it.
 
 	srv := &http.Server{
 		Handler:           mux,

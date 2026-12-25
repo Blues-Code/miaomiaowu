@@ -1075,6 +1075,14 @@ let logLines = [];
 let speedHistory = new Array(22).fill(0);
 let currentTheme = localStorage.getItem('sr_theme') || 'glacier';
 let toastTimer = null;
+let uiVisible = !document.hidden;
+let pollTimer = null;
+let refreshBusy = false;
+let lastHeroCtrlSig = '';
+let lastNodesSig = '';
+let lastMiniNodesSig = '';
+let lastRemoteSig = '';
+let lastTopbarSig = '';
 
 function applyTheme(t, persist) {
   if (t !== 'glacier' && t !== 'deeptide' && t !== 'basalt') t = 'glacier';
@@ -1176,11 +1184,14 @@ function switchTab(tab) {
 }
 
 function renderTopbar() {
+  const on = !!(state && state.online);
+  const sig = activeTab + '|' + (on ? '1' : '0');
+  if (sig === lastTopbarSig) return;
+  lastTopbarSig = sig;
   const title = document.getElementById('topbarTitle');
   const acts = document.getElementById('topbarActions');
   if (activeTab === 'proxy') {
     title.textContent = '网络加速';
-    const on = state && state.online;
     acts.innerHTML = on
       ? '<button class="btn btn-sm" onclick="doAction(\'measure\',\'正在实测当前线路…\')">测当前线</button>' +
         '<button class="btn btn-sm" onclick="doAction(\'auto\',\'已切换至自动择优\')">自动择优</button>'
@@ -1436,16 +1447,20 @@ function renderProxy() {
     metaEl.textContent = c.lastError ? ('上次启动失败：' + c.lastError) : '点击左侧电源按钮一键开启内置加速';
   }
 
-  if (builtinOn) {
-    ctrlEl.innerHTML =
-      '<div class="mini-toggle"><span>系统代理</span><button class="switch ' + (c.systemProxy ? 'on' : '') + '" onclick="doAction(\'toggleSysProxy\',\'正在切换系统代理…\')"></button></div>' +
-      '<div class="mini-toggle"><span>TUN 模式</span><button class="switch ' + (c.tunEnabled ? 'on' : '') + '" onclick="doAction(\'toggleTun\',\'正在切换 TUN 模式…\')"></button></div>';
-  } else if (!online) {
-    ctrlEl.innerHTML = '<button class="btn btn-primary" onclick="doAction(\'startCore\',\'正在启动内置加速引擎…\')">开启加速</button>';
-  } else {
-    ctrlEl.innerHTML =
-      '<span class="pill pill-blue">外部代理运行中</span>' +
-      '<button class="btn btn-sm btn-primary" onclick="doAction(\'migrateCore\',\'正在平滑切换至内置内核…\')">切换内置内核</button>';
+  const ctrlSig = (builtinOn ? 'B' : (online ? 'E' : 'O')) + '|' + (c.systemProxy ? '1' : '0') + '|' + (c.tunEnabled ? '1' : '0');
+  if (ctrlSig !== lastHeroCtrlSig) {
+    lastHeroCtrlSig = ctrlSig;
+    if (builtinOn) {
+      ctrlEl.innerHTML =
+        '<div class="mini-toggle"><span>系统代理</span><button class="switch ' + (c.systemProxy ? 'on' : '') + '" onclick="doAction(\'toggleSysProxy\',\'正在切换系统代理…\')"></button></div>' +
+        '<div class="mini-toggle"><span>TUN 模式</span><button class="switch ' + (c.tunEnabled ? 'on' : '') + '" onclick="doAction(\'toggleTun\',\'正在切换 TUN 模式…\')"></button></div>';
+    } else if (!online) {
+      ctrlEl.innerHTML = '<button class="btn btn-primary" onclick="doAction(\'startCore\',\'正在启动内置加速引擎…\')">开启加速</button>';
+    } else {
+      ctrlEl.innerHTML =
+        '<span class="pill pill-blue">外部代理运行中</span>' +
+        '<button class="btn btn-sm btn-primary" onclick="doAction(\'migrateCore\',\'正在平滑切换至内置内核…\')">切换内置内核</button>';
+    }
   }
 
   renderNodes();
@@ -1460,11 +1475,17 @@ function renderNodes() {
   if (!routes.length) {
     panel.classList.add('hidden');
     empty.classList.remove('hidden');
+    lastNodesSig = '';
     return;
   }
   panel.classList.remove('hidden');
   empty.classList.add('hidden');
   document.getElementById('nodeTotalBadge').textContent = String(routes.length);
+
+  const q = (document.getElementById('nodeSearch').value || '').trim().toLowerCase();
+  const sig = selectedProvider + '|' + q + '|' + routes.map(r => (r.name || '') + ':' + (r.provider || '') + ':' + (r.delayMs || 0) + ':' + (r.active ? 1 : 0)).join(',');
+  if (sig === lastNodesSig) return;
+  lastNodesSig = sig;
 
   const counts = { '全部': routes.length };
   routes.forEach(r => { const p = r.provider || '其他'; counts[p] = (counts[p] || 0) + 1; });
@@ -1475,7 +1496,6 @@ function renderNodes() {
     '<button class="chip ' + (p === selectedProvider ? 'active' : '') + '" onclick="selectProvider(\'' + esc(p) + '\')">' + esc(p) + ' ' + counts[p] + '</button>'
   ).join('');
 
-  const q = (document.getElementById('nodeSearch').value || '').trim().toLowerCase();
   const filtered = routes.filter(r => {
     if (selectedProvider !== '全部' && (r.provider || '其他') !== selectedProvider) return false;
     if (q && !(r.name || '').toLowerCase().includes(q)) return false;
@@ -1574,6 +1594,7 @@ function renderRemote() {
   const cntEl = document.getElementById('deviceCount');
 
   if (!m.running) {
+    lastRemoteSig = '';
     cntEl.textContent = m.connecting ? '连接中…' : '';
     grid.classList.add('hidden');
     empty.classList.remove('hidden');
@@ -1589,6 +1610,7 @@ function renderRemote() {
   }
 
   if (!peers.length) {
+    lastRemoteSig = '';
     cntEl.textContent = '0 台设备';
     grid.classList.add('hidden');
     empty.classList.remove('hidden');
@@ -1604,6 +1626,10 @@ function renderRemote() {
   empty.classList.add('hidden');
   grid.classList.remove('hidden');
   cntEl.textContent = onlinePeers.length + ' 台在线 · 共 ' + peers.length + ' 台';
+
+  const remoteSig = peers.map(p => (p.deviceId || '') + ':' + (p.ip || '') + ':' + (p.name || '') + ':' + (p.online ? 1 : 0) + ':' + (p.linkType || '') + ':' + (connectingPeers[p.deviceId || p.ip] ? 1 : 0)).join(',');
+  if (remoteSig === lastRemoteSig) return;
+  lastRemoteSig = remoteSig;
 
   const sorted = [...peers].sort((a, b) => ((b.online ? 2 : 0) + (b.deviceId ? 1 : 0)) - ((a.online ? 2 : 0) + (a.deviceId ? 1 : 0)));
   grid.innerHTML = sorted.map(p => {
@@ -1655,10 +1681,14 @@ function renderMiniNodes() {
   const routes = (state && state.routes) || [];
   const box = document.getElementById('miniNodes');
   if (!routes.length) {
+    lastMiniNodesSig = '';
     box.innerHTML = '<div style="text-align:center;color:var(--muted);padding:28px 10px;font-size:12px;">代理未开启，点击上方「打开主窗口」一键开启</div>';
     return;
   }
   const q = (document.getElementById('miniSearch').value || '').trim().toLowerCase();
+  const sig = q + '|' + routes.map(r => (r.name || '') + ':' + (r.delayMs || 0) + ':' + (r.active ? 1 : 0)).join(',');
+  if (sig === lastMiniNodesSig) return;
+  lastMiniNodesSig = sig;
   const list = (q ? routes.filter(r => (r.name || '').toLowerCase().includes(q)) : [...routes]).sort((a, b) => {
     if (a.active !== b.active) return a.active ? -1 : 1;
     const da = a.delayMs > 0 ? a.delayMs : 999999;
@@ -1712,16 +1742,44 @@ function renderAll() {
 }
 
 async function refreshNow() {
+  if (refreshBusy) return;
+  refreshBusy = true;
   try {
     const res = await fetch('/api/state?t=' + encodeURIComponent(tok), { cache: 'no-store' });
     if (!res.ok) return;
     state = await res.json();
     renderAll();
   } catch (_) {}
+  finally { refreshBusy = false; }
 }
 
-refreshNow();
-setInterval(refreshNow, 2000);
+function startPolling() {
+  if (pollTimer) return;
+  refreshNow();
+  pollTimer = setInterval(() => {
+    if (uiVisible && !document.hidden) refreshNow();
+  }, 2000);
+}
+
+function stopPolling() {
+  if (pollTimer) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+}
+
+window.__srSetVisible = function(vis) {
+  uiVisible = !!vis;
+  if (uiVisible) startPolling();
+  else stopPolling();
+};
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) stopPolling();
+  else if (uiVisible) startPolling();
+});
+
+if (uiVisible) startPolling();
 </script>
 </body>
 </html>

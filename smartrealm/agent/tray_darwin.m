@@ -3,12 +3,14 @@
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
 
-@interface SRAppDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate, WKScriptMessageHandler>
+@interface SRAppDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate, NSPopoverDelegate, WKScriptMessageHandler>
 @property (strong) NSStatusItem *statusItem;
 @property (strong) NSPopover *popover;
 @property (strong) WKWebView *popoverWebView;
+@property (assign) BOOL popoverLoaded;
 @property (strong) NSWindow *mainWindow;
 @property (strong) WKWebView *webView;
+@property (assign) BOOL mainLoaded;
 @property (strong) NSString *panelURL;
 @property (assign) BOOL autoShowOnLaunch;
 @property (strong) NSMutableDictionary<NSString *, NSWindow *> *remoteWindows;
@@ -44,6 +46,49 @@ static SRAppDelegate *srDelegate = nil;
     [NSApp setMainMenu:mainMenu];
 }
 
+- (void)notifyWebView:(WKWebView *)wv visible:(BOOL)visible {
+    if (!wv) return;
+    NSString *js = visible
+        ? @"window.__srSetVisible && window.__srSetVisible(true);"
+        : @"window.__srSetVisible && window.__srSetVisible(false);";
+    [wv evaluateJavaScript:js completionHandler:nil];
+}
+
+- (void)ensureMainWebViewLoaded {
+    if (self.mainLoaded || !self.webView || !self.panelURL || self.panelURL.length == 0) return;
+    NSURL *u = [NSURL URLWithString:self.panelURL];
+    if (u) {
+        self.mainLoaded = YES;
+        [self.webView loadRequest:[NSURLRequest requestWithURL:u]];
+    }
+}
+
+- (void)ensurePopoverCreatedAndLoaded {
+    if (!self.popover) {
+        self.popover = [[NSPopover alloc] init];
+        self.popover.contentSize = NSMakeSize(360, 520);
+        self.popover.behavior = NSPopoverBehaviorTransient;
+        self.popover.animates = YES;
+        self.popover.delegate = self;
+
+        WKWebViewConfiguration *popCfg = [[WKWebViewConfiguration alloc] init];
+        popCfg.preferences.javaScriptCanOpenWindowsAutomatically = NO;
+        self.popoverWebView = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 360, 520) configuration:popCfg];
+        self.popoverWebView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        NSViewController *popVC = [[NSViewController alloc] init];
+        popVC.view = self.popoverWebView;
+        self.popover.contentViewController = popVC;
+    }
+    if (!self.popoverLoaded && self.panelURL && self.panelURL.length > 0) {
+        NSString *miniStr = [self.panelURL stringByAppendingString:@"&mode=mini"];
+        NSURL *miniU = [NSURL URLWithString:miniStr];
+        if (miniU) {
+            self.popoverLoaded = YES;
+            [self.popoverWebView loadRequest:[NSURLRequest requestWithURL:miniU]];
+        }
+    }
+}
+
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     (void)notification;
     self.remoteWindows = [NSMutableDictionary dictionary];
@@ -52,27 +97,14 @@ static SRAppDelegate *srDelegate = nil;
     [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
     [self setupMainMenu];
 
-    // 1. Classic independent Menu Bar S icon -> compact floating NSPopover (360x520)
+    // 1. Classic independent Menu Bar S icon -> lazily creates compact NSPopover on first click
     self.statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
     NSStatusBarButton *btn = self.statusItem.button;
     btn.target = self;
     btn.action = @selector(togglePopover:);
     btn.toolTip = @"SmartRealm";
 
-    self.popover = [[NSPopover alloc] init];
-    self.popover.contentSize = NSMakeSize(360, 520);
-    self.popover.behavior = NSPopoverBehaviorTransient;
-    self.popover.animates = YES;
-
-    WKWebViewConfiguration *popCfg = [[WKWebViewConfiguration alloc] init];
-    popCfg.preferences.javaScriptCanOpenWindowsAutomatically = NO;
-    self.popoverWebView = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 360, 520) configuration:popCfg];
-    self.popoverWebView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-    NSViewController *popVC = [[NSViewController alloc] init];
-    popVC.view = self.popoverWebView;
-    self.popover.contentViewController = popVC;
-
-    // 2. Independent Desktop Main Window (1080x720 spacious macOS window)
+    // 2. Independent Desktop Main Window (1080x720 spacious macOS window; webView loads lazily when shown)
     NSRect frame = NSMakeRect(0, 0, 1080, 720);
     NSWindowStyleMask style = NSWindowStyleMaskTitled |
                               NSWindowStyleMaskClosable |
@@ -82,7 +114,7 @@ static SRAppDelegate *srDelegate = nil;
     self.mainWindow = [[NSWindow alloc] initWithContentRect:frame
                                                   styleMask:style
                                                     backing:NSBackingStoreBuffered
-                                                      defer:NO];
+                                                      defer:YES];
     self.mainWindow.title = @"SmartRealm";
     self.mainWindow.titleVisibility = NSWindowTitleHidden;
     self.mainWindow.titlebarAppearsTransparent = YES;
@@ -100,18 +132,6 @@ static SRAppDelegate *srDelegate = nil;
     self.webView = [[WKWebView alloc] initWithFrame:self.mainWindow.contentView.bounds configuration:cfg];
     self.webView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     [self.mainWindow.contentView addSubview:self.webView];
-
-    if (self.panelURL && self.panelURL.length > 0) {
-        NSURL *u = [NSURL URLWithString:self.panelURL];
-        if (u) {
-            [self.webView loadRequest:[NSURLRequest requestWithURL:u]];
-        }
-        NSString *miniStr = [self.panelURL stringByAppendingString:@"&mode=mini"];
-        NSURL *miniU = [NSURL URLWithString:miniStr];
-        if (miniU) {
-            [self.popoverWebView loadRequest:[NSURLRequest requestWithURL:miniU]];
-        }
-    }
 
     if (self.autoShowOnLaunch) {
         [self showMainWindow:nil];
@@ -148,14 +168,26 @@ static SRAppDelegate *srDelegate = nil;
     return YES;
 }
 
-// Clicking red close button on main window hides it without stopping VPN;
-// closing a Remote Desktop child window closes and releases it cleanly.
+// Clicking red close button on main window hides it and pauses JS polling (0 background CPU)
 - (BOOL)windowShouldClose:(NSWindow *)sender {
     if (sender == self.mainWindow) {
+        [self notifyWebView:self.webView visible:NO];
         [sender orderOut:nil];
         return NO;
     }
     return YES;
+}
+
+- (void)windowDidMiniaturize:(NSNotification *)notification {
+    if (notification.object == self.mainWindow) {
+        [self notifyWebView:self.webView visible:NO];
+    }
+}
+
+- (void)windowDidDeminiaturize:(NSNotification *)notification {
+    if (notification.object == self.mainWindow) {
+        [self notifyWebView:self.webView visible:YES];
+    }
 }
 
 - (void)windowWillClose:(NSNotification *)notification {
@@ -167,15 +199,27 @@ static SRAppDelegate *srDelegate = nil;
     }
 }
 
+- (void)popoverDidShow:(NSNotification *)notification {
+    (void)notification;
+    [self notifyWebView:self.popoverWebView visible:YES];
+}
+
+- (void)popoverDidClose:(NSNotification *)notification {
+    (void)notification;
+    [self notifyWebView:self.popoverWebView visible:NO];
+}
+
 - (void)togglePopover:(id)sender {
     (void)sender;
-    if (!self.statusItem || !self.statusItem.button || !self.popover) return;
+    if (!self.statusItem || !self.statusItem.button) return;
+    [self ensurePopoverCreatedAndLoaded];
     if (self.popover.isShown) {
         [self.popover performClose:nil];
     } else {
         [self.popover showRelativeToRect:self.statusItem.button.bounds
                                   ofView:self.statusItem.button
                            preferredEdge:NSRectEdgeMinY];
+        [self notifyWebView:self.popoverWebView visible:YES];
         [NSApp activateIgnoringOtherApps:YES];
     }
 }
@@ -186,7 +230,9 @@ static SRAppDelegate *srDelegate = nil;
         [self.popover performClose:nil];
     }
     if (!self.mainWindow) return;
+    [self ensureMainWebViewLoaded];
     [self.mainWindow makeKeyAndOrderFront:nil];
+    [self notifyWebView:self.webView visible:YES];
     [NSApp activateIgnoringOtherApps:YES];
 }
 

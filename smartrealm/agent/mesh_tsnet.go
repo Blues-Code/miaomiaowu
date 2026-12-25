@@ -23,6 +23,12 @@ import (
 	"tailscale.com/tsnet"
 )
 
+type viewerBridge struct {
+	localAddr string
+	ln        net.Listener
+	srv       *http.Server
+}
+
 type MeshManager struct {
 	mu            sync.Mutex
 	cfgPath       string
@@ -30,7 +36,7 @@ type MeshManager struct {
 	srv           *tsnet.Server
 	proxyLn       net.Listener
 	proxySrv      *http.Server
-	viewerBridges map[string]string
+	viewerBridges map[string]*viewerBridge
 	running       bool
 	connecting    bool
 	selfIP        string
@@ -42,7 +48,7 @@ func newMeshManager(cfgPath string, cfg *AgentConfig) *MeshManager {
 	return &MeshManager{
 		cfgPath:       cfgPath,
 		cfg:           cfg,
-		viewerBridges: map[string]string{},
+		viewerBridges: map[string]*viewerBridge{},
 	}
 }
 
@@ -261,13 +267,25 @@ func (m *MeshManager) Stop() {
 	srv := m.srv
 	ln := m.proxyLn
 	pSrv := m.proxySrv
+	bridges := m.viewerBridges
 	m.srv = nil
 	m.proxyLn = nil
 	m.proxySrv = nil
+	m.viewerBridges = map[string]*viewerBridge{}
 	m.running = false
 	m.selfIP = ""
 	m.mu.Unlock()
 
+	for _, b := range bridges {
+		if b != nil && b.srv != nil {
+			shCtx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+			_ = b.srv.Shutdown(shCtx)
+			cancel()
+		}
+		if b != nil && b.ln != nil {
+			_ = b.ln.Close()
+		}
+	}
 	if pSrv != nil {
 		shCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		_ = pSrv.Shutdown(shCtx)
@@ -486,7 +504,9 @@ func (m *MeshManager) OpenRemoteURL(rawURL, title string) (string, error) {
 	running := m.running
 	existingLocal := ""
 	if m.viewerBridges != nil {
-		existingLocal = m.viewerBridges[parsed.Host]
+		if vb := m.viewerBridges[parsed.Host]; vb != nil {
+			existingLocal = vb.localAddr
+		}
 	}
 	m.mu.Unlock()
 
@@ -510,9 +530,9 @@ func (m *MeshManager) OpenRemoteURL(rawURL, title string) (string, error) {
 				localHost = ln.Addr().String()
 				m.mu.Lock()
 				if m.viewerBridges == nil {
-					m.viewerBridges = map[string]string{}
+					m.viewerBridges = map[string]*viewerBridge{}
 				}
-				m.viewerBridges[parsed.Host] = localHost
+				m.viewerBridges[parsed.Host] = &viewerBridge{localAddr: localHost, ln: ln, srv: bridgeSrv}
 				m.mu.Unlock()
 				log.Printf("tsnet: started local viewer bridge http://%s -> %s", localHost, parsed.Host)
 			}
