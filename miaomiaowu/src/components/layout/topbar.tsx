@@ -179,7 +179,7 @@ export function Topbar() {
                   {opsSysGroup.length > 0 && (
                     <>
                       <DropdownMenuLabel className='px-2.5 py-1 text-[11px] font-medium text-muted-foreground'>
-                        探针与系统
+                        客户端与系统
                       </DropdownMenuLabel>
                       {opsSysGroup.map(({ title, to, icon: Icon }) => (
                         <DropdownMenuItem key={to} asChild>

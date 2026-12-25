@@ -1330,14 +1330,14 @@ function SubscriptionPage() {
                               <span className='inline-flex items-center rounded-full bg-primary px-2 py-0.5 text-[10px] font-semibold text-primary-foreground'>
                                 桌面应用 · 下载即用
                               </span>
-                              <strong>SmartRealm 全合一应用（{desktopPlat.label}）</strong>
+                              <strong>灵域 · CloudRealm 客户端（{desktopPlat.label}）</strong>
                             </span>
                             <span className='inline-flex items-center gap-1.5 text-[10.5px] text-muted-foreground'>
-                              <span>内置代理</span>·<span>异地组网</span>·<span>远程协助</span>
+                              <span>内置代理</span>·<span>异地组网</span>·<span>远程桌面</span>
                             </span>
                           </div>
                           <p className='text-[11.5px] leading-relaxed text-muted-foreground'>
-                            真正的独立桌面应用，<strong>无需再装 v2rayN、Tailscale 或 TailRemote</strong>，也不用敲终端命令。下载打开后粘贴激活码即自动联网。
+                            真正的独立桌面应用，<strong>无需再装 v2rayN、Tailscale 或额外探针</strong>，也不用敲任何终端命令。下载打开后粘贴激活码即自动联网与入网。
                           </p>
                           {/* Step 1: Real App Download Buttons */}
                           {(() => {
@@ -1345,16 +1345,16 @@ function SubscriptionPage() {
                             const appDls =
                               desktopPlat.id === 'macos'
                                 ? [
-                                    { label: '下载 SmartRealm.dmg (M 芯片)', file: 'SmartRealm-macOS-arm64.dmg', primary: true },
+                                    { label: '下载 灵域.dmg (M 芯片)', file: 'SmartRealm-macOS-arm64.dmg', primary: true },
                                     { label: 'Intel Mac (.dmg)', file: 'SmartRealm-macOS-amd64.dmg', primary: false },
                                   ]
                                 : desktopPlat.id === 'windows'
                                   ? [
-                                      { label: '下载 SmartRealm 安装包 (支持自定义路径)', file: 'SmartRealm-Windows-x64-Setup.exe', primary: true },
+                                      { label: '下载 灵域 安装包 (支持自定义路径)', file: 'SmartRealm-Windows-x64-Setup.exe', primary: true },
                                       { label: '绿色便携版 (.exe)', file: 'SmartRealm-Windows-x64.exe', primary: false },
                                     ]
                                   : [
-                                      { label: '下载 Linux x64', file: '../smartrealm-agent-linux-amd64', primary: true },
+                                      { label: '下载 Linux x64 (无界面 CLI)', file: '../smartrealm-agent-linux-amd64', primary: true },
                                       { label: 'Linux ARM64', file: '../smartrealm-agent-linux-arm64', primary: false },
                                     ]
                             return (
@@ -1384,19 +1384,19 @@ function SubscriptionPage() {
                               <span className={s.stepNum}>1</span>
                               <span>
                                 {desktopPlat.id === 'macos'
-                                  ? '下载上方 SmartRealm.dmg，把 SmartRealm 拖进「应用程序」并双击打开（首次若提示未验证开发者，右键点一次「打开」）'
+                                  ? '下载上方安装包，把「灵域」拖进「应用程序」并双击打开（首次若提示未验证开发者，右键点一次「打开」）'
                                   : desktopPlat.id === 'windows'
-                                    ? '下载上方 SmartRealm.exe 直接双击运行（首次 SmartScreen 点一次「更多信息 → 仍要运行」）'
-                                    : '下载对应架构二进制或使用下方终端一键安装命令'}
+                                    ? '下载上方安装包并运行（支持自定义安装路径；首次 SmartScreen 点一次「更多信息 → 仍要运行」）'
+                                    : '下载对应架构无界面二进制或使用下方终端一键安装命令'}
                               </span>
                             </div>
                             <div className={s.stepItem}>
                               <span className={s.stepNum}>2</span>
-                              <span>点击下方「获取 10 分钟激活码」，复制到应用弹出的激活窗口中点「立即激活」</span>
+                              <span>点击下方「获取 10 分钟激活码」，复制到应用弹出的激活窗口中点「激活并开始使用」</span>
                             </div>
                             <div className={s.stepItem}>
                               <span className={s.stepNum}>3</span>
-                              <span>自动配置开机自启并常驻托盘 S，一键开关代理、加入异地组网与远程协助</span>
+                              <span>自动配置内置代理、异地组网与远程桌面，常驻菜单栏云环图标一键管理</span>
                             </div>
                           </div>
                           <div className='flex flex-wrap items-center gap-2'>
@@ -1429,7 +1429,7 @@ function SubscriptionPage() {
                                       fid: activeFile.id,
                                       label: desktopAgentLabel.trim(),
                                     })
-                                    toast.success('已生成 10 分钟激活码，粘贴进 SmartRealm 应用即可')
+                                    toast.success('已生成 10 分钟激活码，粘贴进灵域桌面客户端即可')
                                   }
                                 } catch (e: any) {
                                   toast.error(e?.response?.data?.detail || e?.message || '生成激活码失败')
@@ -1453,7 +1453,7 @@ function SubscriptionPage() {
                                 <div className='flex items-center justify-between gap-2 rounded-lg border border-primary/35 bg-primary/5 px-3 py-2.5'>
                                   <div className='min-w-0'>
                                     <div className='text-[10.5px] font-medium text-muted-foreground'>
-                                      一次性激活码（10 分钟内有效 · 直接粘贴到 SmartRealm 桌面应用）
+                                      一次性激活码（10 分钟内有效 · 直接粘贴到灵域 · CloudRealm 桌面客户端）
                                     </div>
                                     <code className='mt-0.5 block font-mono text-sm font-bold tracking-wide text-primary select-all'>
                                       {desktopAgentPair.token}
@@ -1469,24 +1469,26 @@ function SubscriptionPage() {
                                     <span>{copiedKey === desktopAgentPair.token ? '已复制' : '复制激活码'}</span>
                                   </button>
                                 </div>
-                                <details className='rounded-lg border border-border/60 bg-background/60 px-2.5 py-1.5 text-[11px]'>
-                                  <summary className='cursor-pointer select-none text-muted-foreground hover:text-foreground'>
-                                    极客 / 服务器：改用终端一行命令全自动安装
-                                  </summary>
-                                  <div className='mt-2 flex items-center gap-2'>
-                                    <code className='flex-1 break-all font-mono text-[10.5px] text-foreground select-all'>
-                                      {cmd}
-                                    </code>
-                                    <button
-                                      type='button'
-                                      className={s.secondaryBtn}
-                                      style={{ height: 28, fontSize: 11 }}
-                                      onClick={() => void handleCopy(cmd, `${desktopPlat.label} 终端安装命令`)}
-                                    >
-                                      {copiedKey === cmd ? '已复制' : '复制'}
-                                    </button>
-                                  </div>
-                                </details>
+                                {desktopPlat.id === 'linux' && (
+                                  <details className='rounded-lg border border-border/60 bg-background/60 px-2.5 py-1.5 text-[11px]'>
+                                    <summary className='cursor-pointer select-none text-muted-foreground hover:text-foreground'>
+                                      Linux 服务器 / 软路由：终端一行命令无界面接入
+                                    </summary>
+                                    <div className='mt-2 flex items-center gap-2'>
+                                      <code className='flex-1 break-all font-mono text-[10.5px] text-foreground select-all'>
+                                        {cmd}
+                                      </code>
+                                      <button
+                                        type='button'
+                                        className={s.secondaryBtn}
+                                        style={{ height: 28, fontSize: 11 }}
+                                        onClick={() => void handleCopy(cmd, 'Linux 终端安装命令')}
+                                      >
+                                        {copiedKey === cmd ? '已复制' : '复制'}
+                                      </button>
+                                    </div>
+                                  </details>
+                                )}
                               </div>
                             )
                           })()}
@@ -1499,24 +1501,24 @@ function SubscriptionPage() {
                         const downloads =
                           desktopPlat.id === 'macos'
                             ? [
-                                { label: 'SmartRealm.dmg (M 芯片)', href: `${origin}/agent/core/SmartRealm-macOS-arm64.dmg` },
-                                { label: 'SmartRealm.dmg (Intel)', href: `${origin}/agent/core/SmartRealm-macOS-amd64.dmg` },
+                                { label: '灵域.dmg (M 芯片)', href: `${origin}/agent/core/SmartRealm-macOS-arm64.dmg` },
+                                { label: '灵域.dmg (Intel)', href: `${origin}/agent/core/SmartRealm-macOS-amd64.dmg` },
                               ]
                             : desktopPlat.id === 'windows'
                               ? [
-                                  { label: 'SmartRealm 安装包 (支持自定义路径)', href: `${origin}/agent/core/SmartRealm-Windows-x64-Setup.exe` },
+                                  { label: '灵域 安装包 (支持自定义路径)', href: `${origin}/agent/core/SmartRealm-Windows-x64-Setup.exe` },
                                   { label: '绿色便携版 (.exe)', href: `${origin}/agent/core/SmartRealm-Windows-x64.exe` },
                                 ]
                               : [
-                                  { label: 'Linux x64', href: `${origin}/agent/smartrealm-agent-linux-amd64` },
-                                  { label: 'Linux ARM64', href: `${origin}/agent/smartrealm-agent-linux-arm64` },
+                                  { label: 'Linux x64 (CLI)', href: `${origin}/agent/smartrealm-agent-linux-amd64` },
+                                  { label: 'Linux ARM64 (CLI)', href: `${origin}/agent/smartrealm-agent-linux-arm64` },
                                 ]
                         return (
                           <div className='rounded-xl border border-border/70 bg-muted/20 p-3 space-y-2'>
                             <div className='flex items-center justify-between gap-2 flex-wrap'>
                               <span className='inline-flex items-center gap-1.5 text-xs font-semibold text-foreground'>
                                 <Download className='size-3.5 text-primary' />
-                                下载 SmartRealm 桌面应用（{desktopPlat.label} · 国内免梯直连）
+                                下载 灵域 · CloudRealm 桌面应用（{desktopPlat.label} · 国内免梯直连）
                               </span>
                             </div>
                             <div className='flex flex-wrap items-center gap-2'>

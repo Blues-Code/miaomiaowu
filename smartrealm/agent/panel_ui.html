@@ -394,6 +394,36 @@
   .switch-meta { display: flex; flex-direction: column; gap: 2px; }
   .switch-name { font-size: 13px; font-weight: 600; }
   .switch-desc { font-size: 11.5px; color: var(--text-2); }
+
+  /* Overview Bottom Row (Golden 3-Tier Home: Quick Remote + Recent Activity) */
+  .home-list { display: flex; flex-direction: column; gap: 7px; margin-top: 2px; }
+  .home-peer-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 8px 10px; border-radius: 10px;
+    background: var(--card-2); border: 1px solid var(--border);
+    transition: border-color 0.14s, background 0.14s;
+  }
+  .home-peer-row:hover { border-color: var(--border-strong); background: var(--card-hover); }
+  .home-peer-left { display: flex; align-items: center; gap: 9px; min-width: 0; flex: 1; }
+  .home-peer-ico {
+    width: 30px; height: 30px; border-radius: 8px; flex-shrink: 0;
+    background: var(--card); border: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: center; color: var(--text-2);
+  }
+  .home-peer-name { font-size: 12.5px; font-weight: 700; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .home-peer-sub { font-size: 11px; color: var(--text-2); display: flex; align-items: center; gap: 5px; margin-top: 1px; font-variant-numeric: tabular-nums; }
+  .home-ev-row {
+    width: 100%; border: 1px solid var(--border); background: var(--card-2); color: inherit;
+    padding: 7px 10px; border-radius: 9px; cursor: pointer; text-align: left;
+    display: flex; align-items: center; gap: 8px; transition: border-color 0.14s, background 0.14s;
+  }
+  .home-ev-row:hover { border-color: var(--border-strong); background: var(--card-hover); }
+  .home-ev-title { flex: 1; min-width: 0; font-size: 12px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .home-ev-time { font-size: 11px; color: var(--muted); flex-shrink: 0; font-family: ui-monospace, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
+  .home-empty-hint {
+    padding: 16px 10px; text-align: center; font-size: 12px; color: var(--text-2);
+    border-radius: 10px; background: var(--card-2); border: 1px dashed var(--border-strong);
+  }
   .err-box {
     margin-top: 10px; padding: 8px 11px; border-radius: 9px;
     background: var(--red-soft); color: var(--red); font-size: 12px;
@@ -1342,6 +1372,30 @@
               <span class="switch-desc">允许同 Wi-Fi 下手机、平板或主机通过本机端口 28933 共享加速</span>
             </div>
             <button class="switch" id="swAllowLan" onclick="doAction('toggleAllowLan','正在切换局域网共享代理…')"></button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Row 3: Quick Remote Devices + Recent Event Activity -->
+      <div class="two-col">
+        <div class="card">
+          <div class="ctrl-head">
+            <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+              <span class="ctrl-title">快速远程 · 我的设备</span>
+              <span class="pill pill-gray" id="ovRemoteHostPill">被控未开</span>
+            </div>
+            <button class="link-btn" type="button" onclick="switchTab('remote')">全部设备 →</button>
+          </div>
+          <div class="home-list" id="ovQuickRemote"></div>
+        </div>
+
+        <div class="card">
+          <div class="ctrl-head">
+            <span class="ctrl-title">最近事件动态</span>
+            <button class="link-btn" type="button" onclick="switchTab('logs')">全部日志 →</button>
+          </div>
+          <div class="home-list" id="ovRecentEvents">
+            <div class="home-empty-hint">正在加载运行动态…</div>
           </div>
         </div>
       </div>
@@ -3760,6 +3814,7 @@ async function loadLogs(showTip) {
     logEvents = data.events || [];
     logLines = data.lines || [];
     renderLogsView();
+    if (activeTab === 'overview') renderOverviewBottomCards();
     if (showTip) showToast('日志已刷新');
   } catch (_) {
     document.getElementById('eventTimeline').innerHTML = '<div class="empty-card"><div class="empty-title">日志加载失败</div></div>';
@@ -4188,21 +4243,21 @@ function renderOverview() {
       box.innerHTML = '<div class="ctrl-desc">正在安全下载并校验内置 Mihomo 内核，请稍候几秒…</div>';
     } else if (builtinOn) {
       box.innerHTML =
-        '<div class="ctrl-desc">SmartRealm 内置 Mihomo 内核正在接管本机代理，支持开机自启与无感订阅更新。</div>' +
+        '<div class="ctrl-desc">灵域 · CloudRealm 内置 Mihomo 内核正在接管本机代理，支持开机自启与无感订阅更新。</div>' +
         '<div class="ctrl-actions">' +
           '<button class="btn btn-primary" onclick="switchTab(\'nodes\')">切换代理节点</button>' +
           '<button class="btn btn-danger-soft" onclick="doAction(\'stopCore\',\'正在停止内置内核…\')">停止内置内核</button>' +
         '</div>';
     } else if (online) {
       box.innerHTML =
-        '<div class="ctrl-desc">检测到外部代理正在运行。点击下方按钮可无感迁移至 SmartRealm 内置内核，之后无需再打开 v2rayN。</div>' +
+        '<div class="ctrl-desc">检测到外部代理正在运行。点击下方按钮可无感迁移至灵域内置内核，之后无需再打开外部客户端。</div>' +
         '<div class="ctrl-actions">' +
           '<button class="btn btn-primary" onclick="doAction(\'migrateCore\',\'正在平滑切换至内置内核…\')">一键迁移至内置内核</button>' +
           '<button class="btn" onclick="switchTab(\'nodes\')">查看全部节点</button>' +
         '</div>';
     } else {
       box.innerHTML =
-        '<div class="ctrl-desc">当前处于待机状态。点击下方按钮一键启动内置 Mihomo 引擎，自动拉取订阅并保持固定出口。</div>' +
+        '<div class="ctrl-desc">当前处于待机状态。点击下方按钮一键启动灵域内置 Mihomo 引擎，自动拉取订阅并保持固定出口。</div>' +
         '<div class="ctrl-actions">' +
           '<button class="btn btn-primary" onclick="doAction(\'startCore\',\'正在启动内置加速引擎…\')">一键启动内置内核</button>' +
         '</div>';
@@ -4223,6 +4278,108 @@ function renderOverview() {
   if (swLan) {
     swLan.classList.toggle('on', builtinOn && !!c.allowLan);
     swLan.disabled = !builtinOn;
+  }
+
+  renderOverviewBottomCards();
+}
+
+let lastOvQuickRemoteSig = '';
+let lastOvEventsSig = '';
+let ovLogFetchTick = 0;
+
+function renderOverviewBottomCards() {
+  const s = state || {};
+  const m = s.mesh || {};
+  const r = s.remote || {};
+
+  // 1. Bottom-Left Card: Quick Remote Devices
+  const hostPill = document.getElementById('ovRemoteHostPill');
+  if (hostPill) {
+    if (r.running && (r.activeSessions || 0) > 0) {
+      hostPill.className = 'pill pill-red';
+      hostPill.textContent = '正在被控';
+    } else if (r.running) {
+      hostPill.className = 'pill pill-green';
+      hostPill.textContent = '被控已就绪';
+    } else {
+      hostPill.className = 'pill pill-gray';
+      hostPill.textContent = '本机被控未开';
+    }
+  }
+
+  const qrBox = document.getElementById('ovQuickRemote');
+  if (qrBox) {
+    const peers = (m.peers || []).filter(p => !p.self);
+    const openPool = (s.remoteSessions) || remoteSessions;
+    const sig = (m.running ? '1' : '0') + '|' + (m.connecting ? '1' : '0') + '|' +
+      openPool.map(x => x.id + ':' + (x.deviceId || x.ip)).join(',') + '|' +
+      peers.map(p => (p.deviceId || p.ip) + ':' + (p.online ? 1 : 0) + ':' + (p.name || '') + ':' + (connectingPeers[p.deviceId || p.ip] ? 1 : 0)).join(',');
+    if (sig !== lastOvQuickRemoteSig) {
+      lastOvQuickRemoteSig = sig;
+      if (!m.running) {
+        qrBox.innerHTML = '<div class="home-empty-hint">' +
+          (m.connecting ? '正在连接内置异地组网…' : '设备互联未开启 · <button class="link-btn" onclick="setMeshMode(\'builtin\')">一键开启组网</button>') +
+        '</div>';
+      } else if (!peers.length) {
+        qrBox.innerHTML = '<div class="home-empty-hint">暂无其他同账号设备 · <button class="link-btn" onclick="openConnectModal()">使用连接码远程</button></div>';
+      } else {
+        const topPeers = [...peers]
+          .sort((a, b) => ((b.online ? 2 : 0) + (b.deviceId ? 1 : 0)) - ((a.online ? 2 : 0) + (a.deviceId ? 1 : 0)))
+          .slice(0, 4);
+        qrBox.innerHTML = topPeers.map(p => {
+          const canCtrl = !!(p.online && p.deviceId);
+          const key = p.deviceId || p.ip;
+          const busy = !!connectingPeers[key];
+          const activeSess = findRemoteSessionByPeer(p.deviceId, p.ip, p.name);
+          const lk = p.online ? (friendlyLink(p.linkType) || '在线') : '离线';
+          let act = '';
+          if (activeSess) {
+            act = '<button class="btn btn-sm btn-primary" onclick="resumeRemoteStage(\'' + esc(activeSess.id) + '\')">远控窗口</button>';
+          } else if (canCtrl) {
+            act = '<button class="btn btn-sm btn-primary" ' + (busy ? 'disabled' : '') + ' onclick="connectPeer(\'' + esc(p.deviceId) + '\',\'' + esc(p.ip) + '\',\'' + esc(p.remoteUrl || '') + '\',\'' + esc(p.name).replace(/'/g, "\\'") + '\')">' + (busy ? '连接中…' : '进入桌面') + '</button>';
+          } else if (!p.online) {
+            act = '<span class="pill pill-gray">离线</span>';
+          } else {
+            act = '<span class="pill pill-gray">未装客户端</span>';
+          }
+          return '<div class="home-peer-row">' +
+            '<div class="home-peer-left">' +
+              '<div class="home-peer-ico">' + osIconSVG(p.os) + '</div>' +
+              '<div style="min-width:0;flex:1;">' +
+                '<div class="home-peer-name">' + esc(p.name || p.ip) + '</div>' +
+                '<div class="home-peer-sub"><span class="dot-sm ' + (p.online ? 'on' : '') + '"></span><span>' + esc(p.ip || '') + '</span><span>·</span><span>' + esc(lk) + '</span></div>' +
+              '</div>' +
+            '</div>' +
+            act +
+          '</div>';
+        }).join('');
+      }
+    }
+  }
+
+  // 2. Bottom-Right Card: Latest 4 Chinese Timeline Events
+  const evBox = document.getElementById('ovRecentEvents');
+  if (evBox) {
+    const items = (logEvents && logEvents.length ? logEvents : []).slice(0, 4);
+    const evSig = items.map(e => (e.time || '') + '|' + (e.tag || '') + '|' + (e.title || '')).join(';;');
+    if (evSig !== lastOvEventsSig) {
+      lastOvEventsSig = evSig;
+      if (!items.length) {
+        evBox.innerHTML = '<div class="home-empty-hint">暂无近期运行动态</div>';
+      } else {
+        evBox.innerHTML = items.map(e => {
+          const mod = e.mod || 'sys';
+          const isErr = e.level === 'error';
+          const isWarn = e.level === 'warn';
+          const bCls = isErr ? 'm-err' : (isWarn ? 'm-warn' : ('m-' + mod));
+          return '<button type="button" class="home-ev-row" onclick="switchTab(\'logs\')">' +
+            '<span class="ev-badge ' + bCls + '">' + esc(e.tag || '系统') + '</span>' +
+            '<span class="home-ev-title">' + esc(e.title || e.raw || '') + '</span>' +
+            '<span class="home-ev-time">' + esc(e.time || '') + '</span>' +
+          '</button>';
+        }).join('');
+      }
+    }
   }
 }
 
@@ -4711,6 +4868,10 @@ function renderAll() {
   document.getElementById('enrollOverlay').classList.toggle('open', !!state.needsEnroll);
   renderChrome();
   renderOverview();
+  if (activeTab === 'overview') {
+    if (ovLogFetchTick === 0) loadLogs(false);
+    ovLogFetchTick = (ovLogFetchTick + 1) % 7;
+  }
   if (activeTab === 'nodes') renderNodes();
   if (activeTab === 'remote') renderRemote();
   if (activeTab === 'logs') {

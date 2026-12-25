@@ -824,7 +824,7 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
               <Link
                 to="/subscription"
                 className={s.addPhoneBtn}
-                title="前往「订阅与接入」统一管理订阅链接、电脑 Agent 与手机扫码"
+                title="前往「订阅与接入」统一管理订阅链接、灵域客户端与手机扫码"
               >
                 <Plus size={13} />
                 接入 / 管理设备
@@ -879,7 +879,7 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                   </div>
                   {allDesktops.length === 0 ? (
                     <div className={s.drawerPhoneEmpty}>
-                      <span>暂无上报中的电脑 Agent 终端</span>
+                      <span>暂无在线的灵域桌面客户端</span>
                     </div>
                   ) : (
                     <div className={s.desktopMiniGrid}>
