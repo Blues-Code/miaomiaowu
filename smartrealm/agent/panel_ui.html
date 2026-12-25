@@ -293,7 +293,22 @@
     display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
     padding: 18px 20px;
   }
-  .hero-left { display: flex; flex-direction: column; gap: 8px; min-width: 0; flex: 1; }
+  .hero-main { display: flex; align-items: center; gap: 15px; min-width: 0; flex: 1; }
+  .power-btn {
+    width: 48px; height: 48px; border-radius: 14px; flex-shrink: 0;
+    border: 1.5px solid var(--border-strong); background: var(--card-2); color: var(--text-2);
+    display: flex; align-items: center; justify-content: center; cursor: pointer;
+    transition: all 0.18s ease;
+  }
+  .power-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); transform: translateY(-1px); }
+  .power-btn.on {
+    background: var(--accent); border-color: var(--accent); color: #ffffff;
+    box-shadow: 0 6px 18px var(--accent-ring);
+  }
+  .power-btn.on:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); color: #ffffff; }
+  .power-btn.busy { opacity: 0.78; cursor: progress; }
+  .power-btn svg { width: 22px; height: 22px; }
+  .hero-left { display: flex; flex-direction: column; gap: 7px; min-width: 0; flex: 1; }
   .hero-node {
     font-size: 19px; font-weight: 800; letter-spacing: -0.02em;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -708,7 +723,7 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/>
           </svg>
-          <span>总览与加速</span>
+          <span>总览</span>
         </span>
         <span class="nav-badge" id="navOverviewBadge">待机</span>
       </button>
@@ -729,7 +744,7 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>
           </svg>
-          <span>我的设备 &amp; 远程</span>
+          <span>远程控制</span>
         </span>
         <span class="nav-badge" id="navRemoteBadge">--</span>
       </button>
@@ -739,7 +754,7 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
           </svg>
-          <span>指令与日志</span>
+          <span>运行日志</span>
         </span>
         <span class="nav-badge hidden" id="navTaskBadge">0</span>
       </button>
@@ -750,7 +765,7 @@
             <circle cx="12" cy="12" r="3"/>
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
           </svg>
-          <span>设置</span>
+          <span>系统设置</span>
         </span>
       </button>
     </nav>
@@ -778,10 +793,10 @@
 
   <main class="main">
     <header class="topbar" data-drag="1">
-      <div class="topbar-title" id="topbarTitle">总览与加速</div>
+      <div class="topbar-title" id="topbarTitle">总览</div>
       <div class="topbar-right" data-nodrag="1">
         <span class="pill pill-gray" id="topProxyPill"><span class="pill-dot"></span><span id="topProxyText">代理待机</span></span>
-        <span class="pill pill-green pill-click hidden" id="topMeshPill" onclick="switchTab('remote')" title="查看设备互联"><span class="pill-dot"></span><span id="topMeshText"></span></span>
+        <span class="pill pill-green pill-click hidden" id="topMeshPill" onclick="switchTab('remote')" title="查看远程控制"><span class="pill-dot"></span><span id="topMeshText"></span></span>
       </div>
     </header>
 
@@ -793,12 +808,19 @@
       </div>
 
       <div class="card hero">
-        <div class="hero-left">
-          <div class="hero-node" id="heroNode">正在检测代理链路…</div>
-          <div class="hero-tags">
-            <span class="pill pill-blue" id="heroModePill">自动择优</span>
-            <span class="pill pill-gray" id="heroEnginePill">检测内核…</span>
-            <span class="ip-chip" id="heroExitChip" title="点击复制固定出口 IP" onclick="copyExitIP()">出口 —</span>
+        <div class="hero-main">
+          <button class="power-btn" id="powerBtn" onclick="toggleProxyPower()" title="一键开启 / 关闭加速">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/>
+            </svg>
+          </button>
+          <div class="hero-left">
+            <div class="hero-node" id="heroNode">正在检测代理链路…</div>
+            <div class="hero-tags">
+              <span class="pill pill-blue" id="heroModePill">自动择优</span>
+              <span class="pill pill-gray" id="heroEnginePill">检测内核…</span>
+              <span class="ip-chip" id="heroExitChip" title="点击复制固定出口 IP" onclick="copyExitIP()">出口 —</span>
+            </div>
           </div>
         </div>
         <div class="hero-actions">
@@ -1280,11 +1302,11 @@ if (isMini) document.body.classList.add('mini-mode');
 if (isWindows) document.body.classList.add('os-win');
 
 const TAB_TITLES = {
-  overview: '总览与加速',
+  overview: '总览',
   nodes: '代理节点',
-  remote: '我的设备 & 远程',
-  logs: '指令与日志',
-  settings: '设置'
+  remote: '远程控制',
+  logs: '运行日志',
+  settings: '系统设置'
 };
 
 let state = null;
@@ -1304,6 +1326,8 @@ let showTempCode = false;
 let pendingRemotePeer = null;
 let hostRemotePending = null; // 'starting' | 'stopping' | null
 let hostRemotePendingTimer = null;
+let proxyPowerPending = null; // 'starting' | 'stopping' | 'migrating' | null
+let proxyPowerPendingTimer = null;
 
 let lastCoreCtrlSig = '';
 let lastNodesSig = '';
@@ -1448,6 +1472,34 @@ function copyText(txt, okMsg) {
 
 function copyExitIP() {
   if (state && state.exitIP) copyText(state.exitIP, '已复制固定出口 IP：' + state.exitIP);
+}
+
+function toggleProxyPower() {
+  if (!state) return;
+  const c = state.core || {};
+  const online = !!state.online;
+  const builtinOn = !!(c.coreRunning || c.mode === 'builtin');
+  if (c.downloading || proxyPowerPending) {
+    showToast('正在切换代理引擎状态，请稍候…');
+    return;
+  }
+  clearTimeout(proxyPowerPendingTimer);
+  proxyPowerPendingTimer = setTimeout(() => { proxyPowerPending = null; renderOverview(); }, 10000);
+  if (builtinOn) {
+    proxyPowerPending = 'stopping';
+    renderOverview();
+    doAction('stopCore', '正在关闭内置加速引擎…');
+  } else if (online) {
+    proxyPowerPending = 'migrating';
+    renderOverview();
+    doAction('migrateCore', '正在平滑切换至内置加速引擎…');
+  } else {
+    proxyPowerPending = 'starting';
+    renderOverview();
+    doAction('startCore', '正在启动内置加速引擎…');
+  }
+  setTimeout(refreshNow, 500);
+  setTimeout(refreshNow, 1300);
 }
 
 function toggleHostRemote() {
@@ -1823,6 +1875,29 @@ function renderOverview() {
   const c = s.core || {};
   const online = !!s.online;
   const builtinOn = !!(c.coreRunning || c.mode === 'builtin');
+
+  if (proxyPowerPending === 'starting' && (online || c.lastError)) {
+    proxyPowerPending = null;
+    clearTimeout(proxyPowerPendingTimer);
+  } else if (proxyPowerPending === 'stopping' && !builtinOn) {
+    proxyPowerPending = null;
+    clearTimeout(proxyPowerPendingTimer);
+  } else if (proxyPowerPending === 'migrating' && (builtinOn || c.lastError)) {
+    proxyPowerPending = null;
+    clearTimeout(proxyPowerPendingTimer);
+  }
+
+  const pBtn = document.getElementById('powerBtn');
+  const pBusy = !!(c.downloading || proxyPowerPending);
+  pBtn.classList.toggle('on', proxyPowerPending === 'stopping' ? false : (proxyPowerPending ? true : online));
+  pBtn.classList.toggle('busy', pBusy);
+  pBtn.disabled = pBusy;
+  pBtn.title = builtinOn
+    ? '点击关闭内置加速引擎'
+    : (online ? '当前为外部代理，点击平滑切换至内置内核' : '点击一键启动内置加速引擎');
+  pBtn.innerHTML = pBusy
+    ? '<span class="spin-dot" style="width:18px;height:18px;border-width:2.4px;"></span>'
+    : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>';
 
   // Running task banner
   const runningTask = (s.tasks || []).find(t => t.status === 'running');
