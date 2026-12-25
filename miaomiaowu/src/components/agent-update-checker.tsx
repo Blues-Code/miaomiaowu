@@ -8,6 +8,7 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Download,
   Laptop,
   Radio,
   RefreshCw,
@@ -453,12 +454,12 @@ export function AgentUpdateChecker() {
         }}
         title={
           status === 'latest'
-            ? `本机 Agent 已是最新 (${currentVersion})`
+            ? `本机灵域客户端已是最新 (${currentVersion})`
             : needsAction
-              ? `当前电脑 Agent 可更新至 ${latestVersion}，点击查看`
-              : `检测当前电脑 Agent 版本（服务端最新 ${latestVersion}）`
+              ? `当前电脑灵域客户端可更新至 ${latestVersion}，点击查看`
+              : `检测当前电脑灵域客户端版本（服务端最新 ${latestVersion}）`
         }
-        aria-label='本机 Agent 版本检测'
+        aria-label='本机灵域客户端版本检测'
         className={`relative hidden h-8.5 cursor-pointer items-center gap-1.5 rounded-lg border px-2 text-xs font-medium transition-colors md:inline-flex sm:px-2.5 ${
           needsAction
             ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 hover:bg-amber-500/15 dark:text-amber-300'
@@ -482,9 +483,9 @@ export function AgentUpdateChecker() {
           </>
         ) : (
           <>
-            <Terminal className='size-3.5 shrink-0' />
+            <Laptop className='size-3.5 shrink-0' />
             <span className='hidden whitespace-nowrap lg:inline'>
-              Agent 检测
+              客户端检测
             </span>
           </>
         )}
@@ -495,12 +496,12 @@ export function AgentUpdateChecker() {
           <DialogHeader className='border-b border-border/70 px-6 pt-5 pb-4 pr-12 text-left'>
             <DialogTitle className='flex items-center gap-2 text-[16px] font-semibold tracking-tight'>
               <span className='flex size-7 items-center justify-center rounded-lg bg-primary/10 text-primary'>
-                <Terminal className='size-4' />
+                <Laptop className='size-4' />
               </span>
-              当前电脑 Agent 检测
+              本机 灵域客户端检测
             </DialogTitle>
             <DialogDescription className='text-xs text-muted-foreground'>
-              仅检测当前电脑的本地 Agent 版本并与服务端离线签名版比对；其他成员设备版本可在「监控中心 → 全局节点评分」中查看。
+              检测当前电脑的「灵域 · CloudRealm」客户端版本并与服务端 Ed25519 签名版比对；其他设备可在「监控中心」查看。
             </DialogDescription>
           </DialogHeader>
 
@@ -539,7 +540,7 @@ export function AgentUpdateChecker() {
                           </span>
                           {localProbe?.proxyActive === false && (
                             <span className='inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground'>
-                              代理未开启（可点托盘 S 一键启动内置内核）
+                              代理待机中（可在灵域主界面一键开启）
                             </span>
                           )}
                           {localProbe?.autoUpgrade && (
@@ -590,9 +591,9 @@ export function AgentUpdateChecker() {
                   </div>
                   <div className='mt-0.5 font-mono text-sm font-semibold text-foreground'>
                     {status === 'none'
-                      ? '未检测到 Agent'
+                      ? '未检测到灵域客户端'
                       : status === 'legacy'
-                        ? '早期静态采集器'
+                        ? '早期版本'
                         : currentVersion || '旧版（未上报版本）'}
                   </div>
                 </div>
@@ -614,10 +615,12 @@ export function AgentUpdateChecker() {
                 <div className='mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-500/25 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-800 dark:text-amber-300'>
                   <span>
                     {canInPageUpdate
-                      ? `支持直接从页面下发离线验签热更新至 ${latestVersion}（自动校验 Ed25519 + SHA256，约 3 秒生效）。`
-                      : supportsAutoHotUpgrade
-                        ? `当前版本 ${currentVersion} 已开启后台静默热更，设备在线后 1–2 分钟内将自动升至 ${latestVersion}；也可直接复制下方国内直连命令立即升级。`
-                        : '该设备当前版本早于 v0.3.6，请最后一次在终端执行下方命令升级；升级后永久支持自动热更与页面一键更新。'}
+                      ? `检测到本机灵域客户端运行中，支持直接从页面一键离线验签更新至 ${latestVersion}（自动校验 Ed25519 + SHA256）。`
+                      : localProbe?.autoUpgrade
+                        ? `本机已开启后台自动热更，在线时将自动升至 ${latestVersion}；也可直接打开客户端点击版本号手动升级。`
+                        : supportsAutoHotUpgrade
+                          ? `发现新版本 ${latestVersion}（当前 ${currentVersion}）。为避免后台意外断网，默认不静默重启——请打开本机「灵域」客户端点击左上角版本号升级，或直接下载下方新版安装包。`
+                          : '当前版本较旧，建议直接下载下方最新桌面安装包覆盖安装，升级后永久支持应用内一键验签更新。'}
                   </span>
                   {canInPageUpdate && (
                     <Button
@@ -630,8 +633,8 @@ export function AgentUpdateChecker() {
                         className={`size-3.5 ${upgrading ? 'animate-spin' : ''}`}
                       />
                       {upgrading
-                        ? '正在热更新…'
-                        : `一键热更至 ${latestVersion}`}
+                        ? '正在更新…'
+                        : `一键更新至 ${latestVersion}`}
                     </Button>
                   )}
                 </div>
@@ -641,7 +644,7 @@ export function AgentUpdateChecker() {
                 <div className='mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300'>
                   <span className='inline-flex items-center gap-2'>
                     <CheckCircle2 className='size-4 shrink-0' />
-                    当前电脑已是最新全合一签名版（内置代理 · 异地组网 · 远程协助）。
+                    当前电脑已是最新「灵域 · CloudRealm」全合一签名版（内置代理 · 异地组网 · 原生远程桌面）。
                   </span>
                 </div>
               )}
@@ -649,7 +652,7 @@ export function AgentUpdateChecker() {
               {status === 'legacy' && (
                 <div className='mt-3 flex items-center justify-between gap-3 rounded-lg bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300'>
                   <span>
-                    当前电脑运行的是早期静态采集器，不支持 `upgrade.sh` 原地升级，请走「接入新设备」完成一次性迁移。
+                    当前电脑运行的是早期版本，建议前往「订阅与接入」下载最新「灵域 · CloudRealm」桌面安装包覆盖升级。
                   </span>
                   <Button
                     variant='outline'
@@ -657,10 +660,10 @@ export function AgentUpdateChecker() {
                     className='h-7 shrink-0 gap-1 rounded-lg px-2.5 text-[11px]'
                     onClick={() => {
                       setOpen(false)
-                      void navigate({ to: '/' })
+                      void navigate({ to: '/subscription' })
                     }}
                   >
-                    去迁移
+                    去下载
                     <ArrowUpRight className='size-3' />
                   </Button>
                 </div>
@@ -669,7 +672,7 @@ export function AgentUpdateChecker() {
               {status === 'none' && (
                 <div className='mt-3 flex items-center justify-between gap-3 rounded-lg bg-muted/60 px-3 py-2 text-xs text-muted-foreground'>
                   <span>
-                    当前电脑尚未接入 SmartRealm Agent，可前往「监控中心 → + 设备与接入」一键配对安装。
+                    当前电脑未运行灵域桌面客户端，可前往「订阅与接入」下载安装，或先手动打开已安装的「灵域」。
                   </span>
                   <Button
                     variant='outline'
@@ -677,10 +680,10 @@ export function AgentUpdateChecker() {
                     className='h-7 shrink-0 gap-1 rounded-lg px-2.5 text-[11px]'
                     onClick={() => {
                       setOpen(false)
-                      void navigate({ to: '/' })
+                      void navigate({ to: '/subscription' })
                     }}
                   >
-                    去接入
+                    去下载
                     <ArrowUpRight className='size-3' />
                   </Button>
                 </div>
@@ -688,46 +691,91 @@ export function AgentUpdateChecker() {
             </div>
           </div>
 
-          {/* Pinned Footer: Single OS-matched command bar when update is available or general upgrade */}
-          {status !== 'legacy' && status !== 'none' && (
-            <div className='border-t border-border/70 bg-muted/25 px-6 py-3.5'>
-              <div className='flex items-center justify-between gap-2 text-[11.5px] text-muted-foreground'>
-                <span>
-                  {status === 'outdated'
-                    ? `在当前电脑终端执行以下命令即可升级至 ${latestVersion}（自动验签并保留密钥）`
-                    : '如需手动重装或强制校验本机二进制，可执行：'}
-                </span>
-                <span className='font-mono text-[10.5px] opacity-80'>
-                  {isWin ? 'Windows' : 'macOS / Linux'}
-                </span>
+          {/* Pinned Footer: Desktop direct installers for macOS/Windows; CLI only for Linux */}
+          {status !== 'legacy' && status !== 'none' && (() => {
+            const origin = SR_CN_ENTRY_ORIGIN || (typeof window !== 'undefined' ? window.location.origin : '')
+            const detectedOS = (localProbe?.os || matchedOwnDevice?.os || browserOS || 'darwin').toLowerCase()
+            const isLinuxOS = detectedOS === 'linux'
+            if (!isLinuxOS) {
+              const downloads = isWin
+                ? [
+                    { label: `下载 灵域 安装包 (${latestVersion || '最新'})`, href: `${origin}/agent/core/SmartRealm-Windows-x64-Setup.exe`, primary: true },
+                    { label: '绿色便携版 (.exe)', href: `${origin}/agent/core/SmartRealm-Windows-x64.exe`, primary: false },
+                  ]
+                : [
+                    { label: `下载 灵域.dmg · M 芯片 (${latestVersion || '最新'})`, href: `${origin}/agent/core/SmartRealm-macOS-arm64.dmg`, primary: true },
+                    { label: 'Intel Mac (.dmg)', href: `${origin}/agent/core/SmartRealm-macOS-amd64.dmg`, primary: false },
+                  ]
+              return (
+                <div className='border-t border-border/70 bg-muted/25 px-6 py-3.5'>
+                  <div className='flex items-center justify-between gap-2 text-[11.5px] text-muted-foreground'>
+                    <span>
+                      {status === 'outdated'
+                        ? `下载最新桌面安装包覆盖安装即可升级至 ${latestVersion}（自动保留账号与配置）`
+                        : '如需重装或分享给其他电脑，可直接下载国内免梯安装包：'}
+                    </span>
+                    <span className='font-mono text-[10.5px] opacity-80'>
+                      {isWin ? 'Windows' : 'macOS'}
+                    </span>
+                  </div>
+                  <div className='mt-2.5 flex flex-wrap items-center gap-2'>
+                    {downloads.map((d) => (
+                      <a
+                        key={d.href}
+                        href={d.href}
+                        download
+                        className={`inline-flex h-8.5 items-center gap-1.5 rounded-lg px-3.5 text-xs font-medium transition-colors ${
+                          d.primary
+                            ? 'bg-primary text-primary-foreground hover:bg-primary/90'
+                            : 'border border-border bg-background text-foreground hover:border-primary/50 hover:text-primary'
+                        }`}
+                      >
+                        <Download className='size-3.5' />
+                        <span>{d.label}</span>
+                      </a>
+                    ))}
+                  </div>
+                </div>
+              )
+            }
+            return (
+              <div className='border-t border-border/70 bg-muted/25 px-6 py-3.5'>
+                <div className='flex items-center justify-between gap-2 text-[11.5px] text-muted-foreground'>
+                  <span>
+                    {status === 'outdated'
+                      ? `在 Linux 终端执行以下命令即可升级至 ${latestVersion}（自动验签并保留密钥）`
+                      : '如需在 Linux 终端手动重装或强制校验二进制，可执行：'}
+                  </span>
+                  <span className='font-mono text-[10.5px] opacity-80'>Linux</span>
+                </div>
+                <div className='mt-2 flex items-center gap-2 rounded-lg border border-slate-800/80 bg-slate-950 px-3 py-2 text-slate-100 dark:border-border'>
+                  <span className='select-none font-mono text-[11px] text-slate-500'>
+                    $
+                  </span>
+                  <code className='min-w-0 flex-1 overflow-x-auto font-mono text-[11.5px] whitespace-nowrap text-slate-100'>
+                    {upgradeCmd}
+                  </code>
+                  <button
+                    type='button'
+                    onClick={() => void copyCommand()}
+                    className='inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md bg-white/10 px-2 text-[11px] font-medium text-white transition-colors hover:bg-white/20'
+                  >
+                    {copied ? (
+                      <>
+                        <Check className='size-3 text-emerald-400' />
+                        已复制
+                      </>
+                    ) : (
+                      <>
+                        <Copy className='size-3' />
+                        复制
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
-              <div className='mt-2 flex items-center gap-2 rounded-lg border border-slate-800/80 bg-slate-950 px-3 py-2 text-slate-100 dark:border-border'>
-                <span className='select-none font-mono text-[11px] text-slate-500'>
-                  $
-                </span>
-                <code className='min-w-0 flex-1 overflow-x-auto font-mono text-[11.5px] whitespace-nowrap text-slate-100'>
-                  {upgradeCmd}
-                </code>
-                <button
-                  type='button'
-                  onClick={() => void copyCommand()}
-                  className='inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md bg-white/10 px-2 text-[11px] font-medium text-white transition-colors hover:bg-white/20'
-                >
-                  {copied ? (
-                    <>
-                      <Check className='size-3 text-emerald-400' />
-                      已复制
-                    </>
-                  ) : (
-                    <>
-                      <Copy className='size-3' />
-                      复制
-                    </>
-                  )}
-                </button>
-              </div>
-            </div>
-          )}
+            )
+          })()}
         </DialogContent>
       </Dialog>
     </>

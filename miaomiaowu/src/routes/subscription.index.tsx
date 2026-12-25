@@ -1540,7 +1540,7 @@ function SubscriptionPage() {
 
                       {/* Subtle single-line footer actions instead of raw shell blocks */}
                       <div className='flex items-center justify-between gap-2 px-1 text-[11px] text-muted-foreground'>
-                        <span>已支持后台 Ed25519 静默自动升级，无需手动更新</span>
+                        <span>内置 Ed25519 离线验签升级，应用内一键检测、由你决定是否更新</span>
                         {(() => {
                           const unCmd =
                             desktopPlat.id === 'windows'

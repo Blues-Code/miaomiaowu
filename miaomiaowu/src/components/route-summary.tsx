@@ -677,7 +677,7 @@ export function FleetSummary({
     }
     if (hasAutoHot) {
       toast.info(
-        `${label} (${curVer}) 已开启后台静默热更，设备在线后 1–2 分钟内将自动升至 ${latestAgentVer}`,
+        `${label} (${curVer}) 可更新至 ${latestAgentVer}，请在对应设备的「灵域」客户端内点击左上角版本号完成升级`,
       );
       return;
     }

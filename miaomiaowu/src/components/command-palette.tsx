@@ -178,9 +178,9 @@ export function CommandPalette() {
         {
           id: 'nav-probe',
           group: '页面导航',
-          title: '探针管理',
-          subtitle: '配置服务器流量探针与配额监控',
-          keywords: 'probe 探针 服务器',
+          title: '客户端与监控',
+          subtitle: '查看在线灵域客户端状态与流量监控',
+          keywords: 'probe 探针 客户端 灵域 服务器',
           hint: '/probe',
           icon: <Activity size={15} />,
           run: () => go('/probe'),
