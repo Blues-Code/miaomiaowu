@@ -711,3 +711,6 @@ func runWithTray(ctx context.Context, cancel context.CancelFunc, headless bool, 
 
 	systray.Run(onReady, onExit)
 }
+
+func showMacPermDragHelper(_, _ string) {}
+func hideMacPermDragHelper()           {}

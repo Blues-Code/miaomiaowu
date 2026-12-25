@@ -3,6 +3,310 @@
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
 #import <QuartzCore/QuartzCore.h>
+#import <CoreGraphics/CoreGraphics.h>
+
+extern int sr_mac_check_screen_perm(void);
+extern int sr_mac_check_access_perm(void);
+
+// ==================== Native Floating Drag-to-System-Settings Helper (Apple-Native UX) ====================
+
+@interface SRDragAppPillView : NSView <NSDraggingSource>
+@property (copy) NSString *appPath;
+@property (strong) NSImage *appIcon;
+@property (assign) NSPoint downPt;
+@property (assign) BOOL hovered;
+@end
+
+@implementation SRDragAppPillView
+
+- (instancetype)initWithFrame:(NSRect)frame appPath:(NSString *)path icon:(NSImage *)icon {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.appPath = path;
+        self.appIcon = icon;
+        self.wantsLayer = YES;
+        self.layer.cornerRadius = 11.0;
+        self.layer.borderWidth = 1.0;
+        self.layer.masksToBounds = YES;
+
+        NSImageView *iv = [[NSImageView alloc] initWithFrame:NSMakeRect(10, 7, 26, 26)];
+        iv.image = icon ?: [NSApp applicationIconImage];
+        iv.imageScaling = NSImageScaleProportionallyUpOrDown;
+        [self addSubview:iv];
+
+        NSTextField *lbl = [NSTextField labelWithString:@"灵域 · CloudRealm"];
+        lbl.frame = NSMakeRect(44, 10, frame.size.width - 108, 20);
+        lbl.font = [NSFont systemFontOfSize:13.5 weight:NSFontWeightMedium];
+        lbl.textColor = [NSColor labelColor];
+        lbl.lineBreakMode = NSLineBreakByTruncatingTail;
+        [self addSubview:lbl];
+
+        NSTextField *hint = [NSTextField labelWithString:@"按住拖入"];
+        hint.frame = NSMakeRect(frame.size.width - 62, 11, 52, 18);
+        hint.alignment = NSTextAlignmentRight;
+        hint.font = [NSFont systemFontOfSize:11 weight:NSFontWeightMedium];
+        hint.textColor = [NSColor secondaryLabelColor];
+        [self addSubview:hint];
+
+        [self updateAppearanceColors];
+        NSTrackingArea *ta = [[NSTrackingArea alloc] initWithRect:self.bounds
+                                                          options:(NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect)
+                                                            owner:self
+                                                         userInfo:nil];
+        [self addTrackingArea:ta];
+    }
+    return self;
+}
+
+- (void)updateAppearanceColors {
+    BOOL isDark = [self.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]] == NSAppearanceNameDarkAqua;
+    if (isDark) {
+        self.layer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:(self.hovered ? 0.16 : 0.11)].CGColor;
+        self.layer.borderColor = [NSColor colorWithWhite:1.0 alpha:(self.hovered ? 0.28 : 0.16)].CGColor;
+    } else {
+        self.layer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:(self.hovered ? 0.98 : 0.88)].CGColor;
+        self.layer.borderColor = [NSColor colorWithWhite:0.0 alpha:(self.hovered ? 0.18 : 0.10)].CGColor;
+    }
+}
+
+- (void)viewDidChangeEffectiveAppearance {
+    [super viewDidChangeEffectiveAppearance];
+    [self updateAppearanceColors];
+}
+
+- (void)mouseEntered:(NSEvent *)event {
+    (void)event;
+    self.hovered = YES;
+    [self updateAppearanceColors];
+    [[NSCursor openHandCursor] set];
+}
+
+- (void)mouseExited:(NSEvent *)event {
+    (void)event;
+    self.hovered = NO;
+    [self updateAppearanceColors];
+    [[NSCursor arrowCursor] set];
+}
+
+- (BOOL)acceptsFirstMouse:(NSEvent *)event {
+    (void)event;
+    return YES;
+}
+
+- (void)mouseDown:(NSEvent *)event {
+    self.downPt = event.locationInWindow;
+    [[NSCursor closedHandCursor] set];
+}
+
+- (void)mouseUp:(NSEvent *)event {
+    (void)event;
+    [[NSCursor openHandCursor] set];
+}
+
+- (void)mouseDragged:(NSEvent *)event {
+    if (!self.appPath || self.appPath.length == 0) return;
+    NSPoint p = event.locationInWindow;
+    if (hypot(p.x - self.downPt.x, p.y - self.downPt.y) < 3.0) return;
+
+    NSURL *appURL = [NSURL fileURLWithPath:self.appPath];
+    if (!appURL) return;
+
+    NSDraggingItem *item = [[NSDraggingItem alloc] initWithPasteboardWriter:appURL];
+    NSImage *img = self.appIcon ?: [NSApp applicationIconImage];
+    NSPoint localPt = [self convertPoint:p fromView:nil];
+    NSRect dragRect = NSMakeRect(localPt.x - 24, localPt.y - 24, 48, 48);
+    [item setDraggingFrame:dragRect contents:img];
+    [self beginDraggingSessionWithItems:@[item] event:event source:self];
+}
+
+- (NSDragOperation)draggingSession:(NSDraggingSession *)session sourceOperationMaskForDraggingContext:(NSDraggingContext)context {
+    (void)session;
+    (void)context;
+    return NSDragOperationCopy | NSDragOperationLink | NSDragOperationGeneric;
+}
+
+@end
+
+@interface SRPermDragHelper : NSObject
+@property (strong) NSPanel *panel;
+@property (strong) NSTimer *pollTimer;
+@property (copy) NSString *kind; // @"screen" or @"accessibility"
+@end
+
+static SRPermDragHelper *gPermHelper = nil;
+
+@implementation SRPermDragHelper
+
+- (void)dismiss:(id)sender {
+    (void)sender;
+    if (self.pollTimer) {
+        [self.pollTimer invalidate];
+        self.pollTimer = nil;
+    }
+    if (self.panel) {
+        [self.panel orderOut:nil];
+        self.panel = nil;
+    }
+}
+
+- (void)pollGranted:(NSTimer *)t {
+    (void)t;
+    BOOL ok = [self.kind isEqualToString:@"accessibility"]
+        ? (sr_mac_check_access_perm() != 0)
+        : (sr_mac_check_screen_perm() != 0);
+    if (ok) {
+        [self dismiss:nil];
+    }
+}
+
+- (NSRect)findSystemSettingsFrame {
+    NSArray *wins = (__bridge_transfer NSArray *)CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+        kCGNullWindowID
+    );
+    CGFloat primaryH = 0;
+    NSArray<NSScreen *> *screens = [NSScreen screens];
+    if (screens.count > 0) {
+        primaryH = screens[0].frame.size.height;
+    }
+    for (NSDictionary *w in wins) {
+        NSString *owner = w[(__bridge NSString *)kCGWindowOwnerName];
+        if (!owner) continue;
+        if ([owner isEqualToString:@"System Settings"] ||
+            [owner isEqualToString:@"系统设置"] ||
+            [owner isEqualToString:@"System Preferences"]) {
+            NSDictionary *b = w[(__bridge NSString *)kCGWindowBounds];
+            if (!b) continue;
+            CGFloat x = [b[@"X"] doubleValue];
+            CGFloat y = [b[@"Y"] doubleValue];
+            CGFloat width = [b[@"Width"] doubleValue];
+            CGFloat height = [b[@"Height"] doubleValue];
+            if (width >= 480 && height >= 360) {
+                CGFloat nsY = primaryH - y - height;
+                return NSMakeRect(x, nsY, width, height);
+            }
+        }
+    }
+    return NSZeroRect;
+}
+
+- (void)showForKind:(NSString *)kind appPath:(NSString *)appPath appIcon:(NSImage *)appIcon {
+    [self dismiss:nil];
+    self.kind = kind ?: @"screen";
+    BOOL isAccess = [self.kind isEqualToString:@"accessibility"];
+
+    CGFloat w = 446.0;
+    CGFloat h = 110.0;
+    NSPanel *p = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, w, h)
+                                            styleMask:(NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel)
+                                              backing:NSBackingStoreBuffered
+                                                defer:NO];
+    p.level = NSFloatingWindowLevel;
+    p.opaque = NO;
+    p.backgroundColor = [NSColor clearColor];
+    p.hasShadow = YES;
+    p.movableByWindowBackground = YES;
+    p.hidesOnDeactivate = NO;
+    p.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
+
+    NSVisualEffectView *bg = [[NSVisualEffectView alloc] initWithFrame:NSMakeRect(0, 0, w, h)];
+    bg.material = NSVisualEffectMaterialPopover;
+    bg.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+    bg.state = NSVisualEffectStateActive;
+    bg.wantsLayer = YES;
+    bg.layer.cornerRadius = 16.0;
+    bg.layer.borderWidth = 1.0;
+    bg.layer.borderColor = [NSColor colorWithWhite:0.5 alpha:0.25].CGColor;
+    bg.layer.masksToBounds = YES;
+    p.contentView = bg;
+
+    // Animated blue Up-Arrow indicator
+    NSImageView *arrow = [[NSImageView alloc] initWithFrame:NSMakeRect(58, h - 40, 22, 22)];
+    if (@available(macOS 11.0, *)) {
+        NSImageSymbolConfiguration *symCfg = [NSImageSymbolConfiguration configurationWithPointSize:18 weight:NSFontWeightBold];
+        NSImage *sym = [[NSImage imageWithSystemSymbolName:@"arrow.up.circle.fill" accessibilityDescription:@"向上拖拽"] imageWithSymbolConfiguration:symCfg];
+        arrow.image = sym;
+        arrow.contentTintColor = [NSColor systemBlueColor];
+    }
+    arrow.wantsLayer = YES;
+    CABasicAnimation *bounce = [CABasicAnimation animationWithKeyPath:@"transform.translation.y"];
+    bounce.fromValue = @(-2.0);
+    bounce.toValue = @(3.5);
+    bounce.duration = 0.75;
+    bounce.autoreverses = YES;
+    bounce.repeatCount = HUGE_VALF;
+    bounce.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    [arrow.layer addAnimation:bounce forKey:@"srArrowBounce"];
+    [bg addSubview:arrow];
+
+    NSString *permName = isAccess ? @"辅助功能" : @"屏幕录制";
+    NSMutableAttributedString *attr = [[NSMutableAttributedString alloc] initWithString:[NSString stringWithFormat:@"将「灵域」拖拽到上方列表中，开启「%@」", permName]
+                                                                            attributes:@{
+        NSFontAttributeName: [NSFont systemFontOfSize:13 weight:NSFontWeightRegular],
+        NSForegroundColorAttributeName: [NSColor secondaryLabelColor],
+    }];
+    NSRange r1 = [attr.string rangeOfString:@"「灵域」"];
+    if (r1.location != NSNotFound) {
+        [attr addAttributes:@{NSFontAttributeName: [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold], NSForegroundColorAttributeName: [NSColor labelColor]} range:r1];
+    }
+    NSRange r2 = [attr.string rangeOfString:[NSString stringWithFormat:@"「%@」", permName]];
+    if (r2.location != NSNotFound) {
+        [attr addAttributes:@{NSFontAttributeName: [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold], NSForegroundColorAttributeName: [NSColor labelColor]} range:r2];
+    }
+    NSTextField *titleLbl = [NSTextField labelWithAttributedString:attr];
+    titleLbl.frame = NSMakeRect(86, h - 38, w - 102, 20);
+    [bg addSubview:titleLbl];
+
+    // Close / Back button on left
+    NSButton *closeBtn = [[NSButton alloc] initWithFrame:NSMakeRect(16, 20, 28, 28)];
+    closeBtn.bezelStyle = NSBezelStyleTexturedRounded;
+    closeBtn.bordered = NO;
+    closeBtn.title = @"✕";
+    closeBtn.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
+    closeBtn.target = self;
+    closeBtn.action = @selector(dismiss:);
+    closeBtn.toolTip = @"关闭拖拽引导";
+    [bg addSubview:closeBtn];
+
+    // Draggable 灵域 App Pill (NSDraggingSource)
+    SRDragAppPillView *pill = [[SRDragAppPillView alloc] initWithFrame:NSMakeRect(54, 14, w - 70, 40)
+                                                               appPath:appPath
+                                                                  icon:appIcon];
+    [bg addSubview:pill];
+
+    self.panel = p;
+
+    void (^placePanel)(void) = ^{
+        if (!self.panel) return;
+        NSRect sysRect = [self findSystemSettingsFrame];
+        NSPoint origin;
+        if (!NSIsEmptyRect(sysRect)) {
+            // Position over the right pane's lower half of System Settings (just like ChatGPT Computer Use!)
+            CGFloat rightPaneCenterX = sysRect.origin.x + 215.0 + (sysRect.size.width - 215.0) / 2.0;
+            origin.x = rightPaneCenterX - w / 2.0;
+            origin.y = sysRect.origin.y + MAX(36.0, sysRect.size.height * 0.24);
+        } else {
+            NSRect vf = [NSScreen mainScreen].visibleFrame;
+            origin.x = NSMidX(vf) - w / 2.0;
+            origin.y = NSMidY(vf) - h / 2.0 - 90.0;
+        }
+        [self.panel setFrameOrigin:origin];
+        [self.panel orderFrontRegardless];
+    };
+
+    placePanel();
+    // Re-align once System Settings finishes opening/animating
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.55 * NSEC_PER_SEC)), dispatch_get_main_queue(), placePanel);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), placePanel);
+
+    self.pollTimer = [NSTimer scheduledTimerWithTimeInterval:0.65
+                                                      target:self
+                                                    selector:@selector(pollGranted:)
+                                                    userInfo:nil
+                                                     repeats:YES];
+}
+
+@end
 
 @interface SRAppDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate, NSPopoverDelegate, WKScriptMessageHandler>
 @property (strong) NSStatusItem *statusItem;
@@ -634,6 +938,33 @@ void sr_mac_window_mode(const char *mode) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if (srDelegate) {
                 [srDelegate applyMainWindowMode:m];
+            }
+        });
+    }
+}
+
+void sr_mac_show_perm_drag_helper(const char *kind, const char *appPath) {
+    @autoreleasepool {
+        NSString *k = kind ? [NSString stringWithUTF8String:kind] : @"screen";
+        NSString *p = appPath ? [NSString stringWithUTF8String:appPath] : @"";
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!gPermHelper) {
+                gPermHelper = [[SRPermDragHelper alloc] init];
+            }
+            NSImage *icon = nil;
+            if (srDelegate && srDelegate.appIconData && srDelegate.appIconData.length > 0) {
+                icon = [[NSImage alloc] initWithData:srDelegate.appIconData];
+            }
+            [gPermHelper showForKind:k appPath:p appIcon:icon];
+        });
+    }
+}
+
+void sr_mac_hide_perm_drag_helper(void) {
+    @autoreleasepool {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (gPermHelper) {
+                [gPermHelper dismiss:nil];
             }
         });
     }

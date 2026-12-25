@@ -540,35 +540,46 @@ func detectMacAppBundle(exePath string) string {
 	return ""
 }
 
-// OpenPermissionPane triggers macOS's native permission prompt under 灵域.app directly
-// and opens the exact System Settings Privacy pane so the user simply toggles 「灵域」 ON.
+// OpenPermissionPane opens the exact macOS System Settings Privacy pane AND floats
+// a native draggable 「灵域」 card directly over System Settings so the user can
+// drag 「灵域」 straight into the permission list in 1 second (zero Finder window!).
 func (r *RemoteManager) OpenPermissionPane(pane string) {
 	if runtime.GOOS != "darwin" {
 		return
 	}
-	revealSelfApp := func() {
+	findSelfApp := func() string {
 		if exe, err := os.Executable(); err == nil {
 			if resolved, err2 := filepath.EvalSymlinks(exe); err2 == nil && resolved != "" {
 				exe = resolved
 			}
 			if appDir := detectMacAppBundle(exe); appDir != "" {
-				_ = exec.Command("open", "-R", appDir).Start()
+				return appDir
 			}
 		}
+		return ""
 	}
+	appDir := findSelfApp()
 	switch strings.ToLower(strings.TrimSpace(pane)) {
 	case "accessibility", "access":
 		if r.host != nil {
 			go r.host.RequestPermission("accessibility")
 		}
 		_ = exec.Command("open", "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility").Start()
+		if appDir != "" {
+			showMacPermDragHelper("accessibility", appDir)
+		}
 	case "reveal", "finder":
-		revealSelfApp()
+		if appDir != "" {
+			_ = exec.Command("open", "-R", appDir).Start()
+		}
 	default:
 		if r.host != nil {
 			go r.host.RequestPermission("screen")
 		}
 		_ = exec.Command("open", "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture").Start()
+		if appDir != "" {
+			showMacPermDragHelper("screen", appDir)
+		}
 	}
 }
 

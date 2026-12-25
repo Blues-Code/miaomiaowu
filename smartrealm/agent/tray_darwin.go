@@ -16,6 +16,8 @@ void sr_mac_set_remote_desk_title(const char *title);
 void sr_mac_close_remote_desk(void);
 void sr_mac_window_mode(const char *mode);
 void sr_mac_show_popover(void);
+void sr_mac_show_perm_drag_helper(const char *kind, const char *appPath);
+void sr_mac_hide_perm_drag_helper(void);
 void sr_mac_stop(void);
 */
 import "C"
@@ -338,6 +340,29 @@ func showTrayPanel() {
 	trayMu.Unlock()
 	if active {
 		C.sr_mac_show_popover()
+	}
+}
+
+func showMacPermDragHelper(kind, appPath string) {
+	trayMu.Lock()
+	active := trayActive
+	trayMu.Unlock()
+	if !active || strings.TrimSpace(appPath) == "" {
+		return
+	}
+	cKind := C.CString(kind)
+	cPath := C.CString(appPath)
+	defer C.free(unsafe.Pointer(cKind))
+	defer C.free(unsafe.Pointer(cPath))
+	C.sr_mac_show_perm_drag_helper(cKind, cPath)
+}
+
+func hideMacPermDragHelper() {
+	trayMu.Lock()
+	active := trayActive
+	trayMu.Unlock()
+	if active {
+		C.sr_mac_hide_perm_drag_helper()
 	}
 }
 

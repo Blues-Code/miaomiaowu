@@ -1882,38 +1882,53 @@
   </div>
 </div>
 
-<!-- macOS Remote Permission Guided Modal (Direct Under 灵域.app — Zero Third-Party App!) -->
+<!-- macOS Remote Permission Guided Modal (Apple-Native Centered Stepper + Floating Drag Helper) -->
 <div class="modal-backdrop" id="macPermModal" onclick="if(event.target===this)closeMacPermModal()">
-  <div class="modal" style="max-width:450px;">
-    <div class="modal-head">
-      <div class="modal-head-left">
-        <div class="modal-icon" style="color:var(--accent);background:var(--accent-soft);">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+  <div class="modal" style="position:relative;max-width:430px;padding:24px 24px 20px;gap:14px;">
+    <button class="modal-close" type="button" onclick="closeMacPermModal()" aria-label="关闭" style="position:absolute;top:14px;right:14px;">&times;</button>
+    <div style="display:flex;flex-direction:column;align-items:center;text-align:center;gap:8px;padding-top:4px;">
+      <div class="brand-logo" style="width:52px;height:52px;border-radius:14px;box-shadow:0 8px 20px rgba(18,58,74,0.28);">
+        <svg viewBox="0 0 48 48" width="30" height="30" fill="none">
+          <path d="M33.5 31.5H17.2a7.2 7.2 0 0 1-1.1-14.3A9.6 9.6 0 0 1 34.4 17.5" stroke="#ffffff" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round"/>
+          <circle cx="34.2" cy="24.5" r="4.0" fill="#40E2BC"/>
+        </svg>
+      </div>
+      <div style="font-size:18px;font-weight:800;letter-spacing:-0.02em;margin-top:2px;">开启 灵域 远程控制</div>
+      <div style="font-size:12px;color:var(--text-2);line-height:1.5;max-width:330px;">
+        需要授予以下两项 macOS 系统权限，点击卡片会拉起系统设置并浮现拖拽卡片，直接拖入列表即可完成。
+      </div>
+    </div>
+
+    <div style="display:flex;flex-direction:column;gap:10px;">
+      <div id="permAccessCard" style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 14px;border-radius:14px;background:var(--card-2);border:1px solid var(--border);transition:all 0.16s;">
+        <div style="display:flex;align-items:center;gap:11px;min-width:0;">
+          <div style="width:36px;height:36px;border-radius:50%;flex-shrink:0;background:linear-gradient(145deg,#2596FF,#0070F3);display:flex;align-items:center;justify-content:center;color:#fff;box-shadow:0 3px 10px rgba(0,112,243,0.28);">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="2"/><path d="M5 9h14"/><path d="M12 9v5l-3 5"/><path d="M12 14l3 5"/></svg>
+          </div>
+          <div style="min-width:0;">
+            <div style="font-size:13.5px;font-weight:700;">辅助功能</div>
+            <div style="font-size:11.5px;color:var(--text-2);margin-top:1px;">允许远程操作本机鼠标与键盘</div>
+          </div>
         </div>
-        <div>
-          <div class="modal-title">开启 macOS 远程控制权限</div>
-          <div class="modal-sub">灵域已原生内置远程内核，直接在系统设置勾选「灵域」即可</div>
+        <div id="permAccessAct" style="flex-shrink:0;"></div>
+      </div>
+
+      <div id="permScreenCard" style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 14px;border-radius:14px;background:var(--card-2);border:1px solid var(--border);transition:all 0.16s;">
+        <div style="display:flex;align-items:center;gap:11px;min-width:0;">
+          <div style="width:36px;height:36px;border-radius:50%;flex-shrink:0;background:linear-gradient(145deg,#38C98F,#1F6F8B);display:flex;align-items:center;justify-content:center;color:#fff;box-shadow:0 3px 10px rgba(31,111,139,0.28);">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+          </div>
+          <div style="min-width:0;">
+            <div style="font-size:13.5px;font-weight:700;">屏幕录制</div>
+            <div style="font-size:11.5px;color:var(--text-2);margin-top:1px;">允许对方实时查看本机桌面画面</div>
+          </div>
         </div>
-      </div>
-      <button class="modal-close" type="button" onclick="closeMacPermModal()" aria-label="关闭">&times;</button>
-    </div>
-    <div style="display:flex;flex-direction:column;gap:10px;padding:4px 0 8px;">
-      <div class="perm-row" style="padding:10px 12px;border-radius:10px;background:var(--card-2);border:1px solid var(--border);">
-        <div class="perm-row-info" style="font-size:13px;font-weight:600;">1. 屏幕录制<span class="perm-row-sub" style="display:block;font-weight:400;">允许对方实时查看本机屏幕画面</span></div>
-        <div id="permScreenAct"></div>
-      </div>
-      <div class="perm-row" style="padding:10px 12px;border-radius:10px;background:var(--card-2);border:1px solid var(--border);">
-        <div class="perm-row-info" style="font-size:13px;font-weight:600;">2. 辅助功能<span class="perm-row-sub" style="display:block;font-weight:400;">允许远程操作本机鼠标与键盘</span></div>
-        <div id="permAccessAct"></div>
+        <div id="permScreenAct" style="flex-shrink:0;"></div>
       </div>
     </div>
-    <div style="font-size:11.5px;color:var(--text-2);line-height:1.55;padding:0 2px 4px;">
-      提示：点击「去授权」会直接打开系统设置并注册 <b>灵域</b>，只需打开 <b>灵域</b> 右侧开关即可（如列表中未出现，可点下方「定位应用」拖入）。授权后本窗口自动通过。
-    </div>
-    <div class="modal-foot">
-      <button class="btn" type="button" onclick="openPermPane('reveal')">定位应用</button>
-      <button class="btn" type="button" onclick="checkRemotePerm()">手动刷新</button>
-      <button class="btn btn-primary" type="button" onclick="closeMacPermModal()">稍后再说</button>
+
+    <div id="permDashBanner" style="padding:11px 14px;border-radius:12px;border:1.5px dashed var(--border-strong);text-align:center;font-size:11.5px;font-weight:700;letter-spacing:0.04em;color:var(--muted);">
+      请在系统设置中完成授权，通过后将自动关闭
     </div>
   </div>
 </div>
@@ -4687,13 +4702,13 @@ function renderRemote() {
     if (r.needsScreenPerm) missing.push('屏幕录制');
     if (r.needsAccessPerm) missing.push('辅助功能');
     const mh = document.getElementById('permMiniHint');
-    if (mh) mh.textContent = '尚未授权「' + missing.join('」「') + '」，点击右侧一键拉起系统设置并拖入组件';
+    if (mh) mh.textContent = '尚未授权「' + missing.join('」「') + '」，点击右侧打开系统设置并直接拖拽「灵域」完成授权';
     document.getElementById('permScreenAct').innerHTML = r.needsScreenPerm
-      ? '<button class="btn btn-sm btn-primary" onclick="openPermPane(\'screen\')">去授权（拉起并定位）</button>'
-      : '<span class="pill pill-green">已授权 ✓</span>';
+      ? '<button class="btn btn-sm btn-primary" onclick="openPermPane(\'screen\')">去授权</button>'
+      : '<span style="font-size:12.5px;font-weight:700;color:var(--green);">已完成 ✓</span>';
     document.getElementById('permAccessAct').innerHTML = r.needsAccessPerm
-      ? '<button class="btn btn-sm btn-primary" onclick="openPermPane(\'accessibility\')">去授权（拉起并定位）</button>'
-      : '<span class="pill pill-green">已授权 ✓</span>';
+      ? '<button class="btn btn-sm btn-primary" onclick="openPermPane(\'accessibility\')">去授权</button>'
+      : '<span style="font-size:12.5px;font-weight:700;color:var(--green);">已完成 ✓</span>';
     if (!macPermAutoShown && activeTab === 'remote') {
       macPermAutoShown = true;
       openMacPermModal();

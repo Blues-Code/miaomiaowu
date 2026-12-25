@@ -158,6 +158,9 @@ func setMainWindowMode(_ string) {}
 
 func syncMacAppBundleMetadata(_, _ string, _ bool) bool { return false }
 
+func showMacPermDragHelper(_, _ string) {}
+func hideMacPermDragHelper()           {}
+
 func runWithTray(_ context.Context, _ context.CancelFunc, _ bool, _ string, _ trayCallbacks, worker func()) {
 	worker()
 }
