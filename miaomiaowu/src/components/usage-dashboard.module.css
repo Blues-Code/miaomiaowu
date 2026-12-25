@@ -2173,17 +2173,28 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 30px;
-  max-width: 240px;
-  padding: 0 10px;
+  height: 32px;
+  max-width: 290px;
+  padding: 0 11px;
   border-radius: 9px;
   border: 1px solid color-mix(in srgb, var(--border) 88%, transparent);
   background: var(--card);
   color: var(--muted-foreground);
   font-size: 12px;
   font-weight: 540;
+  white-space: nowrap;
   cursor: pointer;
   transition: all 0.14s ease;
+}
+.deckTab > i,
+.deckTab > svg {
+  flex-shrink: 0;
+}
+.deckTab > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .deckTab:hover {
   color: var(--foreground);
@@ -2211,22 +2222,27 @@
   font-family: var(--font-mono);
   font-size: 10.5px;
   font-weight: 680;
-  padding: 0 5px;
-  height: 17px;
-  line-height: 17px;
+  padding: 0 6px;
+  height: 18px;
+  line-height: 18px;
   border-radius: 5px;
   background: var(--sr-teal-soft);
   color: var(--sr-teal);
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 .deckTab small {
-  font-size: 10px;
-  font-weight: 550;
-  padding: 0 5px;
-  height: 17px;
-  line-height: 17px;
+  font-size: 10.5px;
+  font-weight: 560;
+  font-variant-numeric: tabular-nums;
+  padding: 0 6px;
+  height: 18px;
+  line-height: 18px;
   border-radius: 9999px;
   background: var(--muted);
   color: var(--muted-foreground);
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 .deckTabStatic {
   display: inline-flex;
