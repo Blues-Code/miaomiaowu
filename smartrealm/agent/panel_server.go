@@ -22,6 +22,9 @@ import (
 //go:embed panel_ui.html
 var panelUIHTML []byte
 
+//go:embed popover_ui.html
+var popoverUIHTML []byte
+
 //go:embed icons/tray_mac_on.png
 var trayMacOnPNG []byte
 
@@ -831,6 +834,16 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = w.Write(panelUIHTML)
+	})
+
+	mux.HandleFunc("/popover", func(w http.ResponseWriter, r *http.Request) {
+		if !checkTok(r) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write(popoverUIHTML)
 	})
 
 	mux.HandleFunc("/api/state", func(w http.ResponseWriter, r *http.Request) {

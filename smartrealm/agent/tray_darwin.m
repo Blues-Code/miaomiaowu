@@ -66,25 +66,25 @@ static SRAppDelegate *srDelegate = nil;
 - (void)ensurePopoverCreatedAndLoaded {
     if (!self.popover) {
         self.popover = [[NSPopover alloc] init];
-        self.popover.contentSize = NSMakeSize(360, 520);
+        self.popover.contentSize = NSMakeSize(380, 560);
         self.popover.behavior = NSPopoverBehaviorTransient;
         self.popover.animates = YES;
         self.popover.delegate = self;
 
         WKWebViewConfiguration *popCfg = [[WKWebViewConfiguration alloc] init];
         popCfg.preferences.javaScriptCanOpenWindowsAutomatically = NO;
-        self.popoverWebView = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 360, 520) configuration:popCfg];
+        self.popoverWebView = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 380, 560) configuration:popCfg];
         self.popoverWebView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
         NSViewController *popVC = [[NSViewController alloc] init];
         popVC.view = self.popoverWebView;
         self.popover.contentViewController = popVC;
     }
     if (!self.popoverLoaded && self.panelURL && self.panelURL.length > 0) {
-        NSString *miniStr = [self.panelURL stringByAppendingString:@"&mode=mini"];
-        NSURL *miniU = [NSURL URLWithString:miniStr];
-        if (miniU) {
+        NSString *popStr = [self.panelURL stringByReplacingOccurrencesOfString:@"/panel?" withString:@"/popover?"];
+        NSURL *popU = [NSURL URLWithString:popStr];
+        if (popU) {
             self.popoverLoaded = YES;
-            [self.popoverWebView loadRequest:[NSURLRequest requestWithURL:miniU]];
+            [self.popoverWebView loadRequest:[NSURLRequest requestWithURL:popU]];
         }
     }
 }
