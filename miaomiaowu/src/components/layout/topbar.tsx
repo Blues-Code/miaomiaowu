@@ -98,11 +98,11 @@ export function Topbar() {
           >
             <img
               src={`${import.meta.env.BASE_URL}assets/smartrealm.svg`}
-              alt='SmartRealm Logo'
+              alt='灵域 · CloudRealm Logo'
               className='size-7.5 shrink-0 rounded-lg shadow-xs sm:size-8'
             />
             <span className='text-foreground hidden text-[16px] font-semibold tracking-tight whitespace-nowrap md:inline'>
-              SmartRealm
+              灵域 <span className='text-muted-foreground text-xs font-medium'>CloudRealm</span>
             </span>
           </Link>
 

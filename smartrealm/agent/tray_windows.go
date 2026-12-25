@@ -185,7 +185,7 @@ func openRemoteDeskWindow(urlStr, title string) {
 		return
 	}
 	if strings.TrimSpace(title) == "" {
-		title = "SmartRealm 远程桌面"
+		title = "灵域 远程桌面"
 	}
 	winPanelMu.Lock()
 	if winRemoteWV != nil && winRemoteHWND != 0 {
@@ -413,7 +413,7 @@ func openWindowsMiniPanel(panelURL string) {
 			DataPath:  winAppProfileDir(),
 			AutoFocus: true,
 			WindowOptions: webview2.WindowOptions{
-				Title:  "SmartRealm",
+				Title:  "灵域 · CloudRealm",
 				Width:  1100,
 				Height: 740,
 				IconId: 1,
@@ -454,7 +454,7 @@ func openRemoteViewerWindow(targetURL, title string) {
 		return
 	}
 	if strings.TrimSpace(title) == "" {
-		title = "SmartRealm 远程桌面"
+		title = "灵域 远程桌面"
 	}
 	go func() {
 		runtime.LockOSThread()
@@ -525,9 +525,9 @@ func updateWinMenu(st trayState) {
 			winDetailItem.SetTitle("    链路已就绪")
 		}
 		if st.DelayMs > 0 {
-			systray.SetTooltip(fmt.Sprintf("SmartRealm v%s · %s (%dms)", agentVersion, node, st.DelayMs))
+			systray.SetTooltip(fmt.Sprintf("灵域 · CloudRealm v%s · %s (%dms)", agentVersion, node, st.DelayMs))
 		} else {
-			systray.SetTooltip(fmt.Sprintf("SmartRealm v%s · %s", agentVersion, node))
+			systray.SetTooltip(fmt.Sprintf("灵域 · CloudRealm v%s · %s", agentVersion, node))
 		}
 		winMeasureItem.Enable()
 		winAllItem.Enable()
@@ -535,7 +535,7 @@ func updateWinMenu(st trayState) {
 	} else {
 		winStatusItem.SetTitle("○  代理未开启")
 		winDetailItem.SetTitle("    可一键启动内置代理（免 v2rayN）")
-		systray.SetTooltip(fmt.Sprintf("SmartRealm v%s · 代理未开启", agentVersion))
+		systray.SetTooltip(fmt.Sprintf("灵域 · CloudRealm v%s · 代理未开启", agentVersion))
 		winMeasureItem.Disable()
 		winAllItem.Disable()
 		winAutoItem.Disable()
@@ -592,9 +592,9 @@ func runWithTray(ctx context.Context, cancel context.CancelFunc, headless bool, 
 		trayIconOnline = -1
 		trayMu.Unlock()
 		setWinIcon(false)
-		systray.SetTooltip(fmt.Sprintf("SmartRealm v%s", agentVersion))
+		systray.SetTooltip(fmt.Sprintf("灵域 · CloudRealm v%s", agentVersion))
 
-		header := systray.AddMenuItem(fmt.Sprintf("SmartRealm · v%s", agentVersion), "自治链路监控与智能调度")
+		header := systray.AddMenuItem(fmt.Sprintf("灵域 · CloudRealm v%s", agentVersion), "代理加速 · 异地组网 · 远程桌面")
 		header.Disable()
 
 		statusItem := systray.AddMenuItem("○  检测本地代理…", "当前代理链路状态")
@@ -604,11 +604,11 @@ func runWithTray(ctx context.Context, cancel context.CancelFunc, headless bool, 
 
 		systray.AddSeparator()
 
-		openPanel := systray.AddMenuItem("打开控制浮窗（节点快切 / 测速）", "打开 SmartRealm 桌面控制浮窗")
-		startCoreItem := systray.AddMenuItem("启动内置代理（免 v2rayN）", "使用 SmartRealm 内置 Mihomo 内核一键联网")
+		openPanel := systray.AddMenuItem("打开主窗口（加速 / 组网 / 远程）", "打开 灵域 · CloudRealm 桌面窗口")
+		startCoreItem := systray.AddMenuItem("启动内置代理（免 v2rayN）", "使用内置 Mihomo 内核一键联网")
 		migrateCoreItem := systray.AddMenuItem("一键迁移至内置内核（脱离 v2rayN）", "自动拉取内置内核并平滑接管 v2rayN")
 		stopCoreItem := systray.AddMenuItem("停止内置代理", "停止内置内核并还原系统代理")
-		openWeb := systray.AddMenuItem("打开 Web 监控中心", "在浏览器中打开 SmartRealm 控制台")
+		openWeb := systray.AddMenuItem("打开 Web 控制台", "在浏览器中打开 灵域 · CloudRealm 控制台")
 		measureItem := systray.AddMenuItem("立即测当前线路", "立即实测当前代理延迟与出口 IP")
 		measureItem.Disable()
 		allItem := systray.AddMenuItem("全量节点测速", "并发测速所有候选节点")
@@ -618,8 +618,8 @@ func runWithTray(ctx context.Context, cancel context.CancelFunc, headless bool, 
 
 		systray.AddSeparator()
 
-		logItem := systray.AddMenuItem("查看运行日志", "打开本地探针运行日志")
-		quitItem := systray.AddMenuItem("退出 SmartRealm", "停止后台监控并关闭托盘图标")
+		logItem := systray.AddMenuItem("查看运行日志", "打开本地运行日志")
+		quitItem := systray.AddMenuItem("退出 灵域", "停止后台服务并关闭托盘图标")
 
 		trayMu.Lock()
 		trayActive = true

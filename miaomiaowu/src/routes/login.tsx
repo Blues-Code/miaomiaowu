@@ -187,15 +187,15 @@ function LoginView() {
         <div className='flex flex-col items-center gap-3 text-center'>
           <img
             src={`${import.meta.env.BASE_URL}assets/smartrealm.svg`}
-            alt='SmartRealm'
+            alt='灵域 · CloudRealm'
             className='size-12 rounded-2xl shadow-md ring-1 ring-black/5 dark:ring-white/10'
           />
           <div className='space-y-1'>
             <h1 className='text-2xl font-semibold tracking-tight text-foreground'>
-              SmartRealm
+              灵域 · CloudRealm
             </h1>
             <p className='text-sm text-muted-foreground'>
-              订阅管理与全链路智能监控
+              代理加速、异地组网与远程桌面控制台
             </p>
           </div>
         </div>
@@ -516,7 +516,7 @@ function InitialSetupView() {
     <div className='login-pixel-bg flex min-h-svh items-center justify-center px-4 py-12'>
       <Card className='w-full max-w-md shadow-lg'>
         <CardHeader className='space-y-2 text-center'>
-          <CardTitle className='text-2xl font-semibold'>欢迎使用 SmartRealm</CardTitle>
+          <CardTitle className='text-2xl font-semibold'>欢迎使用 灵域 · CloudRealm</CardTitle>
           <CardDescription>
             这是首次启动，请创建管理员账号。首次注册的用户将自动成为管理员。
           </CardDescription>

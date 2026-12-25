@@ -64,12 +64,12 @@ func setMacTooltip(st trayState) {
 			node = "已连接"
 		}
 		if st.DelayMs > 0 {
-			tip = fmt.Sprintf("SmartRealm v%s · %s (%dms)", agentVersion, node, st.DelayMs)
+			tip = fmt.Sprintf("灵域 · CloudRealm v%s · %s (%dms)", agentVersion, node, st.DelayMs)
 		} else {
-			tip = fmt.Sprintf("SmartRealm v%s · %s", agentVersion, node)
+			tip = fmt.Sprintf("灵域 · CloudRealm v%s · %s", agentVersion, node)
 		}
 	} else {
-		tip = fmt.Sprintf("SmartRealm v%s · 待机中", agentVersion)
+		tip = fmt.Sprintf("灵域 · CloudRealm v%s · 待机中", agentVersion)
 	}
 	cTip := C.CString(tip)
 	defer C.free(unsafe.Pointer(cTip))
@@ -89,7 +89,7 @@ func openRemoteViewerWindow(targetURL, title string) {
 		return
 	}
 	if strings.TrimSpace(title) == "" {
-		title = "SmartRealm 远程桌面"
+		title = "灵域 远程桌面"
 	}
 	cURL := C.CString(targetURL)
 	cTitle := C.CString(title)
@@ -111,7 +111,7 @@ func openRemoteDeskWindow(urlStr, title string) {
 		return
 	}
 	if strings.TrimSpace(title) == "" {
-		title = "SmartRealm 远程桌面"
+		title = "灵域 远程桌面"
 	}
 	cURL := C.CString(urlStr)
 	cTitle := C.CString(title)

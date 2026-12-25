@@ -6,7 +6,7 @@
 <link rel="icon" type="image/x-icon" href="/favicon.ico" />
 <link rel="icon" type="image/png" sizes="128x128" href="/icon.png" />
 <link rel="shortcut icon" href="/favicon.ico" />
-<title>SmartRealm</title>
+<title>灵域 · CloudRealm</title>
 <style>
   /* ==================== 3 Nature-Inspired High-Contrast Palettes (synced with Web Console) ==================== */
   :root,
@@ -1123,13 +1123,13 @@
     <div class="sidebar-drag" data-drag="1"></div>
     <div class="brand" data-drag="1">
       <div class="brand-logo">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M16.5 6.5H10a3.5 3.5 0 0 0 0 7h4a3.5 3.5 0 0 1 0 7H7.5"/>
-          <circle cx="17.5" cy="6.5" r="1.7" fill="#5FC79A" stroke="none"/>
+        <svg viewBox="0 0 48 48" width="20" height="20" fill="none">
+          <path d="M33.5 31.5H17.2a7.2 7.2 0 0 1-1.1-14.3A9.6 9.6 0 0 1 34.4 17.5" stroke="#ffffff" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round"/>
+          <circle cx="34.2" cy="24.5" r="4.0" fill="#40E2BC"/>
         </svg>
       </div>
       <div class="brand-meta">
-        <span class="brand-title">SmartRealm</span>
+        <span class="brand-title">灵域 <span style="font-size:11px;font-weight:600;color:var(--text-2);letter-spacing:0;">CloudRealm</span></span>
         <div class="brand-sub">
           <span class="online-dot" id="sideDot"></span>
           <button type="button" class="brand-ver brand-ver-btn" id="brandVer" onclick="onBrandVerClick()" data-tip="点击检查客户端更新">v1.7.7</button>
@@ -1243,7 +1243,7 @@
 
       <div class="side-btns">
         <button class="side-foot-btn" onclick="doAction('open','正在打开 Web 控制台…',{path:'/'})">Web 控制台 ↗</button>
-        <button class="side-foot-quit" onclick="doAction('quit','正在退出 SmartRealm…')" data-tip="退出 SmartRealm">退出</button>
+        <button class="side-foot-quit" onclick="doAction('quit','正在退出灵域…')" data-tip="退出灵域">退出</button>
       </div>
     </div>
   </aside>
@@ -1628,7 +1628,7 @@
               <div class="set-row-title">开机自动启动</div>
               <div class="set-row-sub" id="setAutoStartSub">登录电脑后自动运行一次（主动退出或强制退出后不会自动拉起）</div>
             </div>
-            <button class="switch" id="setAutoStartSwitch" onclick="toggleAutoStart()" data-tip="开启或关闭登录系统时自动启动 SmartRealm"></button>
+            <button class="switch" id="setAutoStartSwitch" onclick="toggleAutoStart()" data-tip="开启或关闭登录系统时自动启动灵域"></button>
           </div>
           <div class="set-row">
             <div>
@@ -1642,8 +1642,8 @@
           </div>
           <div class="set-row">
             <div>
-              <div class="set-row-title">SmartRealm 桌面客户端</div>
-              <div class="set-row-sub" id="setVerSub">版本 v1.7.7 · Ed25519 离线验签保护</div>
+              <div class="set-row-title">灵域 · CloudRealm 桌面客户端</div>
+              <div class="set-row-sub" id="setVerSub">版本 v1.8.0 · Ed25519 离线验签保护</div>
             </div>
             <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;" id="setVerRight">
               <span class="pill pill-gray" id="setVerBadge">v1.7.7</span>
@@ -1661,12 +1661,12 @@
   <div class="mini-head">
     <div class="mini-brand">
       <div class="brand-logo" style="width:24px;height:24px;border-radius:7px;">
-        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M16.5 6.5H10a3.5 3.5 0 0 0 0 7h4a3.5 3.5 0 0 1 0 7H7.5"/>
-          <circle cx="17.5" cy="6.5" r="1.7" fill="#5FC79A" stroke="none"/>
+        <svg viewBox="0 0 48 48" width="15" height="15" fill="none">
+          <path d="M33.5 31.5H17.2a7.2 7.2 0 0 1-1.1-14.3A9.6 9.6 0 0 1 34.4 17.5" stroke="#ffffff" stroke-width="4.8" stroke-linecap="round" stroke-linejoin="round"/>
+          <circle cx="34.2" cy="24.5" r="4.2" fill="#40E2BC"/>
         </svg>
       </div>
-      <span>SmartRealm</span>
+      <span>灵域 · CloudRealm</span>
       <span class="pill pill-gray" id="miniPill">待机</span>
     </div>
     <button class="btn btn-sm btn-primary" onclick="doAction('showMain')">打开主窗口</button>
@@ -1781,7 +1781,7 @@
       </div>
     </div>
     <div style="font-size:11.5px;color:var(--text-2);line-height:1.55;padding:0 2px 4px;">
-      提示：点击上方按钮会<b>同时打开系统设置与访达</b>，把高亮选中的 <b>TailRemote</b>（SmartRealm 内置已公证远程内核）直接拖进权限列表并打开开关即可，授权后本窗口会自动检测通过。
+      提示：点击上方按钮会<b>同时打开系统设置与访达</b>，把高亮选中的 <b>TailRemote</b>（灵域内置已公证远程内核）直接拖进权限列表并打开开关即可，授权后本窗口会自动检测通过。
     </div>
     <div class="modal-foot">
       <button class="btn" type="button" onclick="checkRemotePerm()">手动刷新</button>
@@ -1983,13 +1983,13 @@
   <div class="enroll-card">
     <div style="display:flex;align-items:center;gap:12px;">
       <div class="brand-logo" style="width:40px;height:40px;border-radius:12px;">
-        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M16.5 6.5H10a3.5 3.5 0 0 0 0 7h4a3.5 3.5 0 0 1 0 7H7.5"/>
-          <circle cx="17.5" cy="6.5" r="1.7" fill="#5FC79A" stroke="none"/>
+        <svg viewBox="0 0 48 48" width="24" height="24" fill="none">
+          <path d="M33.5 31.5H17.2a7.2 7.2 0 0 1-1.1-14.3A9.6 9.6 0 0 1 34.4 17.5" stroke="#ffffff" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round"/>
+          <circle cx="34.2" cy="24.5" r="4.0" fill="#40E2BC"/>
         </svg>
       </div>
       <div>
-        <div style="font-size:17px;font-weight:700;">欢迎使用 SmartRealm</div>
+        <div style="font-size:17px;font-weight:700;">欢迎使用 灵域 · CloudRealm</div>
         <div style="font-size:12px;color:var(--text-2);">输入控制台生成的激活码，自动同步加速线路与设备互联</div>
       </div>
     </div>
@@ -2306,7 +2306,7 @@ function toggleTempCodeVis() { showTempCode = !showTempCode; renderRemote(); }
 function copyIdAndTempCode() {
   const r = (state && state.remote) || {};
   if (!r.tempCode) { showToast('请先开启本机远程被控', true); return; }
-  copyText('SmartRealm 远程协助\n设备 ID：' + (r.deviceCode || '') + '\n临时验证码：' + r.tempCode, '已复制设备 ID 与临时验证码');
+  copyText('灵域 · CloudRealm 远程协助\n设备 ID：' + (r.deviceCode || '') + '\n临时验证码：' + r.tempCode, '已复制设备 ID 与临时验证码');
 }
 
 async function rotateTempCode() {
@@ -4483,7 +4483,7 @@ function renderSettings() {
   const acctTitle = document.getElementById('setAcctTitle');
   const acctSub = document.getElementById('setAcctSub');
   if (acctTitle) {
-    acctTitle.textContent = m.account ? ('当前绑定账号：@' + m.account) : '当前设备已绑定 SmartRealm 账号';
+    acctTitle.textContent = m.account ? ('当前绑定账号：@' + m.account) : '当前设备已绑定灵域账号';
   }
   if (acctSub) {
     const devPart = r.deviceCode ? ('设备 ID ' + r.deviceCode + ' · ') : '';

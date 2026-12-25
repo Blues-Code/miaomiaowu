@@ -612,7 +612,7 @@ func startTSNetRemoteProxy(srv *tsnet.Server, port int, remoteMgr *RemoteManager
 		// Quick check: probe if local TailRemote listens on port
 		conn, derr := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 800*time.Millisecond)
 		if derr != nil {
-			http.Error(w, "SmartRealm 远程协助未开启（请在目标设备开启「允许被远程控制」）", http.StatusServiceUnavailable)
+			http.Error(w, "灵域远程桌面未开启（请在目标设备开启「允许被远程控制」）", http.StatusServiceUnavailable)
 			return
 		}
 		_ = conn.Close()
@@ -679,8 +679,8 @@ func runLocalHostOp(op string, rm *RemoteManager) error {
 
 const viewerZhInjectScript = `<style>#toolbar,#revealBar,#statsHud{display:none!important;}#screen{image-rendering:-webkit-optimize-contrast;}#stage.sr-remote-cursor:not(.drag-active),#stage.sr-remote-cursor:not(.drag-active) *{cursor:url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=") 0 0,none!important;}</style><script>(function(){
 try{Object.defineProperty(navigator,'language',{get:function(){return 'zh-CN';},configurable:true});Object.defineProperty(navigator,'languages',{get:function(){return ['zh-CN','zh'];},configurable:true});}catch(_){}
-document.title='SmartRealm 远程桌面';
-window.addEventListener('DOMContentLoaded',function(){document.querySelectorAll('.connectionBrand span').forEach(function(el){if(el.textContent==='TailRemote')el.textContent='SmartRealm 远程桌面';});});
+document.title='灵域 · CloudRealm 远程桌面';
+window.addEventListener('DOMContentLoaded',function(){document.querySelectorAll('.connectionBrand span').forEach(function(el){if(el.textContent==='TailRemote')el.textContent='灵域 · CloudRealm 远程桌面';});});
 
 var srSessionId='';
 var srActiveDisplayId='';
@@ -1262,8 +1262,8 @@ func (m *MeshManager) PrepareEmbedRemoteURL(ctx context.Context, rawURL, code st
 				}
 				htmlStr := string(body)
 				htmlStr = strings.Replace(htmlStr, "<head>", "<head>"+viewerZhInjectScript, 1)
-				htmlStr = strings.ReplaceAll(htmlStr, "<title>TailRemote</title>", "<title>SmartRealm 远程桌面</title>")
-				htmlStr = strings.ReplaceAll(htmlStr, "<span>TailRemote</span>", "<span>SmartRealm 远程桌面</span>")
+				htmlStr = strings.ReplaceAll(htmlStr, "<title>TailRemote</title>", "<title>灵域 · CloudRealm 远程桌面</title>")
+				htmlStr = strings.ReplaceAll(htmlStr, "<span>TailRemote</span>", "<span>灵域 · CloudRealm 远程桌面</span>")
 				out := []byte(htmlStr)
 				resp.Body = io.NopCloser(bytes.NewReader(out))
 				resp.ContentLength = int64(len(out))

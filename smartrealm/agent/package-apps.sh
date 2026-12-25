@@ -8,7 +8,7 @@ set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DIST="${DIST:-$DIR/dist}"
 APPS_OUT="${APPS_OUT:-$DIR/dist-apps}"
-VERSION="${VERSION:-1.7.8}"
+VERSION="${VERSION:-1.8.0}"
 
 rm -rf "$APPS_OUT"
 mkdir -p "$APPS_OUT"
@@ -16,20 +16,26 @@ mkdir -p "$APPS_OUT"
 TMPDIR_WORK="$(mktemp -d)"
 trap 'rm -rf "$TMPDIR_WORK"' EXIT
 
-# 1. Render crisp 1024x1024 SmartRealm App Icon PNG & build AppIcon.icns
+# 1. Render crisp 1024x1024 灵域 · CloudRealm App Icon PNG & build AppIcon.icns
 ICON_SVG="$TMPDIR_WORK/icon.svg"
 cat > "$ICON_SVG" <<'SVG'
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
   <defs>
     <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#174975"/>
-      <stop offset="100%" stop-color="#0b243b"/>
+      <stop offset="0%" stop-color="#1F7191"/>
+      <stop offset="55%" stop-color="#124563"/>
+      <stop offset="100%" stop-color="#091F31"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.0"/>
     </linearGradient>
   </defs>
-  <rect x="64" y="64" width="896" height="896" rx="210" fill="url(#bg)"/>
-  <path d="M680 310H430c-78 0-140 58-140 132s62 132 140 132h164c64 0 116 50 116 114s-52 114-116 114H330"
-        fill="none" stroke="#ffffff" stroke-width="96" stroke-linecap="round" stroke-linejoin="round"/>
-  <circle cx="680" cy="310" r="82" fill="#40e2bc"/>
+  <rect x="88" y="88" width="848" height="848" rx="196" fill="url(#bg)"/>
+  <rect x="88" y="88" width="848" height="420" rx="196" fill="url(#sheen)"/>
+  <path d="M700 660H365c-84 0-152-66-152-148 0-72 52-133 122-145 22-86 100-149 193-149 98 0 180 71 196 164"
+        fill="none" stroke="#ffffff" stroke-width="88" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="712" cy="526" r="76" fill="#40E2BC"/>
 </svg>
 SVG
 
@@ -57,7 +63,7 @@ for arch in arm64 amd64; do
   [ -f "$BIN" ] || { echo "Missing $BIN"; exit 1; }
 
   STAGE="$TMPDIR_WORK/dmg-$arch"
-  APP="$STAGE/SmartRealm.app"
+  APP="$STAGE/灵域.app"
   mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
   cp "$BIN" "$APP/Contents/MacOS/SmartRealm"
   chmod 755 "$APP/Contents/MacOS/SmartRealm"
@@ -71,7 +77,7 @@ for arch in arm64 amd64; do
   <key>CFBundleDevelopmentRegion</key>
   <string>zh_CN</string>
   <key>CFBundleDisplayName</key>
-  <string>SmartRealm</string>
+  <string>灵域</string>
   <key>CFBundleExecutable</key>
   <string>SmartRealm</string>
   <key>CFBundleIconFile</key>
@@ -81,7 +87,7 @@ for arch in arm64 amd64; do
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleName</key>
-  <string>SmartRealm</string>
+  <string>灵域</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
@@ -104,7 +110,7 @@ PLIST
 
   OUT_DMG="$APPS_OUT/SmartRealm-macOS-${arch}.dmg"
   echo "Creating $OUT_DMG ..."
-  hdiutil create -volname "SmartRealm" -srcfolder "$STAGE" -ov -format UDZO "$OUT_DMG" >/dev/null
+  hdiutil create -volname "灵域 CloudRealm" -srcfolder "$STAGE" -ov -format UDZO "$OUT_DMG" >/dev/null
 done
 
 # 3. Copy icon-embedded Windows GUI executable (portable) & build custom-path NSIS Setup installer

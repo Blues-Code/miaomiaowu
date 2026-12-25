@@ -14,7 +14,7 @@ Unicode true
   !define OUT_FILE "dist-apps/SmartRealm-Windows-x64-Setup.exe"
 !endif
 
-Name "SmartRealm ${VERSION}"
+Name "灵域 CloudRealm ${VERSION}"
 OutFile "${OUT_FILE}"
 InstallDir "$LOCALAPPDATA\Programs\SmartRealm"
 InstallDirRegKey HKCU "Software\SmartRealm" "InstallDir"
@@ -24,9 +24,9 @@ SetCompressor /SOLID lzma
 !define MUI_ICON "${ICON_FILE}"
 !define MUI_UNICON "${ICON_FILE}"
 !define MUI_ABORTWARNING
-!define MUI_DIRECTORYPAGE_TEXT_TOP "请选择 SmartRealm 的安装目录（支持自定义任意磁盘与文件夹，例如 D:\SmartRealm）："
+!define MUI_DIRECTORYPAGE_TEXT_TOP "请选择 灵域 · CloudRealm 的安装目录（支持自定义任意磁盘与文件夹，例如 D:\CloudRealm）："
 !define MUI_FINISHPAGE_RUN "$INSTDIR\SmartRealm.exe"
-!define MUI_FINISHPAGE_RUN_TEXT "立即启动 SmartRealm"
+!define MUI_FINISHPAGE_RUN_TEXT "立即启动 灵域 · CloudRealm"
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
@@ -38,7 +38,7 @@ SetCompressor /SOLID lzma
 
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
-Section "SmartRealm 主程序" SecMain
+Section "灵域 · CloudRealm 主程序" SecMain
   SetOutPath "$INSTDIR"
 
   ; Stop any running older instances cleanly before replacing binary
@@ -55,9 +55,9 @@ Section "SmartRealm 主程序" SecMain
   WriteRegStr HKCU "Software\SmartRealm" "InstallDir" "$INSTDIR"
 
   ; Register in Windows Settings -> Apps & Features
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SmartRealm" "DisplayName" "SmartRealm"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SmartRealm" "DisplayName" "灵域 · CloudRealm"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SmartRealm" "DisplayVersion" "${VERSION}"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SmartRealm" "Publisher" "SmartRealm"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SmartRealm" "Publisher" "灵域 · CloudRealm"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SmartRealm" "DisplayIcon" "$INSTDIR\SmartRealm.ico"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SmartRealm" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SmartRealm" "UninstallString" '"$INSTDIR\Uninstall.exe"'
@@ -65,16 +65,25 @@ Section "SmartRealm 主程序" SecMain
   WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\SmartRealm" "NoRepair" 1
 
   ; Start Menu & Desktop shortcuts
-  CreateDirectory "$SMPROGRAMS\SmartRealm"
-  CreateShortCut "$SMPROGRAMS\SmartRealm\SmartRealm.lnk" "$INSTDIR\SmartRealm.exe" "" "$INSTDIR\SmartRealm.ico" 0
-  CreateShortCut "$SMPROGRAMS\SmartRealm\卸载 SmartRealm.lnk" "$INSTDIR\Uninstall.exe" "" "$INSTDIR\SmartRealm.ico" 0
-  CreateShortCut "$DESKTOP\SmartRealm.lnk" "$INSTDIR\SmartRealm.exe" "" "$INSTDIR\SmartRealm.ico" 0
+  CreateDirectory "$SMPROGRAMS\灵域"
+  CreateShortCut "$SMPROGRAMS\灵域\灵域.lnk" "$INSTDIR\SmartRealm.exe" "" "$INSTDIR\SmartRealm.ico" 0
+  CreateShortCut "$SMPROGRAMS\灵域\卸载 灵域.lnk" "$INSTDIR\Uninstall.exe" "" "$INSTDIR\SmartRealm.ico" 0
+  CreateShortCut "$DESKTOP\灵域.lnk" "$INSTDIR\SmartRealm.exe" "" "$INSTDIR\SmartRealm.ico" 0
+  ; Clean up older SmartRealm shortcuts if upgrading
+  Delete "$DESKTOP\SmartRealm.lnk"
+  Delete "$SMPROGRAMS\SmartRealm\SmartRealm.lnk"
+  Delete "$SMPROGRAMS\SmartRealm\卸载 SmartRealm.lnk"
+  RMDir "$SMPROGRAMS\SmartRealm"
 SectionEnd
 
 Section "Uninstall"
   nsExec::ExecToLog 'taskkill /F /IM SmartRealm.exe'
   Sleep 300
+  Delete "$DESKTOP\灵域.lnk"
   Delete "$DESKTOP\SmartRealm.lnk"
+  Delete "$SMPROGRAMS\灵域\灵域.lnk"
+  Delete "$SMPROGRAMS\灵域\卸载 灵域.lnk"
+  RMDir "$SMPROGRAMS\灵域"
   Delete "$SMPROGRAMS\SmartRealm\SmartRealm.lnk"
   Delete "$SMPROGRAMS\SmartRealm\卸载 SmartRealm.lnk"
   RMDir "$SMPROGRAMS\SmartRealm"

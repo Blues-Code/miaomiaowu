@@ -30,11 +30,11 @@ static SRAppDelegate *srDelegate = nil;
     NSMenuItem *appItem = [[NSMenuItem alloc] init];
     [mainMenu addItem:appItem];
 
-    NSMenu *appMenu = [[NSMenu alloc] initWithTitle:@"SmartRealm"];
+    NSMenu *appMenu = [[NSMenu alloc] initWithTitle:@"灵域 · CloudRealm"];
     [appMenu addItemWithTitle:@"显示主窗口" action:@selector(showMainWindow:) keyEquivalent:@"0"];
     [appMenu addItem:[NSMenuItem separatorItem]];
     [appMenu addItemWithTitle:@"关闭当前窗口" action:@selector(performClose:) keyEquivalent:@"w"];
-    [appMenu addItemWithTitle:@"退出 SmartRealm" action:@selector(terminate:) keyEquivalent:@"q"];
+    [appMenu addItemWithTitle:@"退出 灵域" action:@selector(terminate:) keyEquivalent:@"q"];
     [appItem setSubmenu:appMenu];
 
     // Edit menu so Cmd+C / Cmd+V / Cmd+A work inside inputs and remote desktop
@@ -107,7 +107,7 @@ static SRAppDelegate *srDelegate = nil;
     NSStatusBarButton *btn = self.statusItem.button;
     btn.target = self;
     btn.action = @selector(togglePopover:);
-    btn.toolTip = @"SmartRealm";
+    btn.toolTip = @"灵域 · CloudRealm";
 
     // 2. Independent Desktop Main Window (1080x720 spacious macOS window; webView loads lazily when shown)
     NSRect frame = NSMakeRect(0, 0, 1080, 720);
@@ -120,7 +120,7 @@ static SRAppDelegate *srDelegate = nil;
                                                   styleMask:style
                                                     backing:NSBackingStoreBuffered
                                                       defer:YES];
-    self.mainWindow.title = @"SmartRealm";
+    self.mainWindow.title = @"灵域 · CloudRealm";
     self.mainWindow.titleVisibility = NSWindowTitleHidden;
     self.mainWindow.titlebarAppearsTransparent = YES;
     self.mainWindow.movableByWindowBackground = NO;
@@ -291,7 +291,7 @@ static SRAppDelegate *srDelegate = nil;
                                                 styleMask:style
                                                   backing:NSBackingStoreBuffered
                                                     defer:NO];
-    win.title = (title && title.length > 0) ? title : @"SmartRealm 远程桌面";
+    win.title = (title && title.length > 0) ? title : @"灵域 远程桌面";
     win.minSize = NSMakeSize(800, 520);
     win.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
     win.releasedWhenClosed = NO;
@@ -532,7 +532,7 @@ void sr_mac_open_remote_window(const char *urlStr, const char *title) {
     if (!urlStr) return;
     @autoreleasepool {
         NSString *u = [NSString stringWithUTF8String:urlStr];
-        NSString *t = title ? [NSString stringWithUTF8String:title] : @"SmartRealm 远程桌面";
+        NSString *t = title ? [NSString stringWithUTF8String:title] : @"灵域 远程桌面";
         dispatch_async(dispatch_get_main_queue(), ^{
             if (srDelegate) {
                 [srDelegate openRemoteWindowWithURL:u title:t];

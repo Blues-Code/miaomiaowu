@@ -1397,12 +1397,12 @@ function MeshPage() {
                   <span className='inline-flex items-center rounded-full bg-primary px-2 py-0.5 text-[10px] font-semibold text-primary-foreground'>
                     推荐 · 免装 Tailscale
                   </span>
-                  SmartRealm 全合一客户端内置组网
+                  灵域 · CloudRealm 全合一客户端内置组网
                 </span>
               </div>
               <p className='text-[11.5px] leading-relaxed text-muted-foreground'>
                 macOS 与 Windows 电脑<strong className='text-foreground'>无需下载安装 Tailscale</strong>，也无需敲任何命令：
-                只需安装并登录 <strong className='text-foreground'>SmartRealm 桌面客户端</strong>，开启「异地组网（设备互联）」开关，即可自动获批密钥并分配固定 <code className='font-mono text-[11px]'>100.64.x.x</code> 专网 IP，同时开箱即用远程桌面。
+                只需安装并登录 <strong className='text-foreground'>灵域 · CloudRealm 桌面客户端</strong>，开启「异地组网（设备互联）」开关，即可自动获批密钥并分配固定 <code className='font-mono text-[11px]'>100.64.x.x</code> 专网 IP，同时开箱即用远程桌面。
               </p>
             </div>
 
@@ -1433,7 +1433,7 @@ function MeshPage() {
               <div className='flex items-start gap-2 rounded-md border border-amber-500/35 bg-amber-500/10 px-2.5 py-2 text-[11.5px] leading-relaxed text-amber-800 dark:text-amber-300'>
                 <AlertTriangle className='h-3.5 w-3.5 shrink-0 mt-0.5' />
                 <div>
-                  Mac / Windows 电脑请直接使用上方 <strong>SmartRealm 桌面客户端</strong>，不要重复装 Tailscale（避免产生重复离线节点）。仅 Linux 服务器 / NAS / 手机端需使用下方预授权命令接入。
+                  Mac / Windows 电脑请直接使用上方 <strong>灵域 · CloudRealm 桌面客户端</strong>，不要重复装 Tailscale（避免产生重复离线节点）。仅 Linux 服务器 / NAS / 手机端需使用下方预授权命令接入。
                 </div>
               </div>
             </div>
