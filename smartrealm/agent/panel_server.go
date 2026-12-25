@@ -367,17 +367,45 @@ func readLocalMeshState() trayMeshState {
 	return refreshLocalMeshState()
 }
 
+func stripLeadingEmojiAndPunct(s string) string {
+	s = strings.TrimSpace(s)
+	for len(s) > 0 {
+		var r rune
+		for _, ch := range s {
+			r = ch
+			break
+		}
+		isFlagOrSym := (r >= 0x1F1E6 && r <= 0x1F1FF) || // Regional Indicator flags 🇺🇸🇯🇵🇭🇰
+			(r >= 0x1F300 && r <= 0x1FAFF) || // Misc emoji
+			(r >= 0x2600 && r <= 0x27BF) ||
+			r == 0xFE0F || r == 0x200D || // VS16 / ZWJ
+			r == ' ' || r == '\t' || r == '[' || r == '【' || r == '|' || r == '-' || r == '_'
+		if !isFlagOrSym {
+			break
+		}
+		s = s[len(string(r)):]
+	}
+	return strings.TrimSpace(s)
+}
+
 func inferRouteProvider(name string) string {
 	s := strings.TrimSpace(name)
 	if s == "" {
 		return "其他"
 	}
-	if i := strings.IndexAny(s, "-_ ·|"); i > 0 {
-		prefix := strings.TrimSpace(s[:i])
-		if len(prefix) >= 2 && len(prefix) <= 20 {
-			if strings.EqualFold(prefix, "fu") || strings.Contains(strings.ToLower(s), "dmit") {
-				return "付总"
-			}
+	low := strings.ToLower(s)
+	switch {
+	case strings.Contains(low, "wgetcloud"):
+		return "WgetCloud"
+	case strings.Contains(low, "jms-") || strings.HasPrefix(low, "jms") || strings.Contains(low, " jms"):
+		return "JMS"
+	case strings.Contains(low, "dmit") || strings.Contains(s, "付总") || strings.HasPrefix(low, "fu-"):
+		return "付总"
+	}
+	clean := stripLeadingEmojiAndPunct(s)
+	if i := strings.IndexAny(clean, "-_ ·|/"); i > 0 {
+		prefix := strings.TrimSpace(clean[:i])
+		if len(prefix) >= 2 && len(prefix) <= 18 {
 			return prefix
 		}
 	}

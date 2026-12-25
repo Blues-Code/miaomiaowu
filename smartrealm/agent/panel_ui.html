@@ -326,9 +326,11 @@
     background: var(--accent-soft); color: var(--accent); font-size: 12px; font-weight: 500;
   }
 
-  /* Node Filter & Grid */
-  .toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .search-wrap { position: relative; width: 200px; }
+  /* Node Filter & Grid (2 clean rows: search+actions on row 1, wrapping chips on row 2) */
+  .toolbar { display: flex; flex-direction: column; gap: 9px; }
+  .toolbar-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .toolbar-actions { display: flex; align-items: center; gap: 7px; flex-shrink: 0; }
+  .search-wrap { position: relative; flex: 1; max-width: 280px; }
   .search-input {
     width: 100%; height: 32px; padding: 0 11px 0 30px;
     border-radius: 9px; border: 1px solid var(--border-strong);
@@ -339,8 +341,7 @@
     position: absolute; left: 9px; top: 50%; transform: translateY(-50%);
     width: 14px; height: 14px; color: var(--muted); pointer-events: none;
   }
-  .filter-pills { display: flex; align-items: center; gap: 5px; flex: 1; overflow-x: auto; }
-  .filter-pills::-webkit-scrollbar { display: none; }
+  .filter-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
   .chip {
     height: 28px; padding: 0 11px; border-radius: 99px; border: 1px solid transparent;
     background: var(--surface); color: var(--text-2); font-size: 12px; font-weight: 500;
@@ -732,13 +733,17 @@
       </div>
 
       <div class="toolbar" id="nodeToolbar">
-        <div class="search-wrap">
-          <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-          <input class="search-input" id="nodeSearch" type="text" placeholder="搜索节点…" oninput="renderNodes()">
+        <div class="toolbar-row">
+          <div class="search-wrap">
+            <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input class="search-input" id="nodeSearch" type="text" placeholder="搜索节点名称…" oninput="renderNodes()">
+          </div>
+          <div class="toolbar-actions">
+            <button class="btn btn-sm" onclick="doAction('all','正在测速所有节点…')">全量测速</button>
+            <button class="btn btn-sm" onclick="doAction('refreshSub','正在同步最新订阅…')">同步订阅</button>
+          </div>
         </div>
         <div class="filter-pills" id="providerPills"></div>
-        <button class="btn btn-sm" onclick="doAction('all','正在测速所有节点…')">全量测速</button>
-        <button class="btn btn-sm" onclick="doAction('refreshSub','正在同步最新订阅…')">同步订阅</button>
       </div>
 
       <div class="node-grid" id="nodeGrid"></div>
@@ -829,23 +834,29 @@
     <!-- Tab 3: Logs & Command History (First-Class Sidebar Tab!) -->
     <section class="content hidden" id="tabLogs">
       <div class="toolbar">
-        <div class="seg-tabs">
-          <button class="seg-btn active" id="segLogs" onclick="switchLogSub('logs')">运行日志</button>
-          <button class="seg-btn" id="segTasks" onclick="switchLogSub('tasks')">历史指令</button>
+        <div class="toolbar-row">
+          <div class="seg-tabs">
+            <button class="seg-btn active" id="segLogs" onclick="switchLogSub('logs')">运行日志</button>
+            <button class="seg-btn" id="segTasks" onclick="switchLogSub('tasks')">历史指令</button>
+          </div>
+          <div class="toolbar-actions">
+            <button class="btn btn-sm" id="btnLogRefresh" onclick="loadLogs(true)">刷新</button>
+            <button class="btn btn-sm" id="btnLogOpenFile" onclick="doAction('log','正在打开日志文件…')">打开原文件</button>
+            <button class="btn btn-sm hidden" id="btnClearTasks" onclick="doAction('clearTasks','已清空已完成指令')">清空已完成</button>
+          </div>
         </div>
-        <div class="filter-pills" id="logFilters">
-          <button class="chip active" data-lf="all" onclick="setLogFilter('all')">全部</button>
-          <button class="chip" data-lf="job" onclick="setLogFilter('job')">远控</button>
-          <button class="chip" data-lf="upgrade" onclick="setLogFilter('upgrade')">升级</button>
-          <button class="chip" data-lf="warn" onclick="setLogFilter('warn')">告警 / 错误</button>
+        <div class="toolbar-row" id="logFilterBar">
+          <div class="filter-pills" id="logFilters">
+            <button class="chip active" data-lf="all" onclick="setLogFilter('all')">全部</button>
+            <button class="chip" data-lf="job" onclick="setLogFilter('job')">远控</button>
+            <button class="chip" data-lf="upgrade" onclick="setLogFilter('upgrade')">升级</button>
+            <button class="chip" data-lf="warn" onclick="setLogFilter('warn')">告警 / 错误</button>
+          </div>
+          <div class="search-wrap" id="logSearchWrap" style="max-width:200px;">
+            <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input class="search-input" id="logSearch" type="text" placeholder="筛选日志…" oninput="renderLogsView()">
+          </div>
         </div>
-        <div class="search-wrap" id="logSearchWrap" style="width:170px;">
-          <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-          <input class="search-input" id="logSearch" type="text" placeholder="筛选日志…" oninput="renderLogsView()">
-        </div>
-        <button class="btn btn-sm" id="btnLogRefresh" onclick="loadLogs(true)">刷新</button>
-        <button class="btn btn-sm" id="btnLogOpenFile" onclick="doAction('log','正在打开日志文件…')">打开原文件</button>
-        <button class="btn btn-sm hidden" id="btnClearTasks" onclick="doAction('clearTasks','已清空已完成指令')">清空已完成</button>
       </div>
 
       <div class="log-panel selectable" id="logPanel">正在加载运行日志…</div>
@@ -1166,9 +1177,10 @@ function renderTopbar() {
 function toggleProxyPower() {
   if (!state) return;
   const c = state.core || {};
+  const builtinOn = !!(c.coreRunning || c.mode === 'builtin');
   if (c.downloading) { showToast('正在准备内置加速引擎，请稍候…'); return; }
-  if (c.running) doAction('stopCore', '正在关闭加速…');
-  else if (state.online && c.externalActive) doAction('migrateCore', '正在切换至内置加速引擎…');
+  if (builtinOn) doAction('stopCore', '正在关闭加速…');
+  else if (state.online && c.mode === 'external') doAction('migrateCore', '正在切换至内置加速引擎…');
   else doAction('startCore', '正在启动内置加速引擎…');
 }
 
@@ -1246,8 +1258,7 @@ function switchLogSub(sub) {
   logSub = sub;
   document.getElementById('segLogs').classList.toggle('active', sub === 'logs');
   document.getElementById('segTasks').classList.toggle('active', sub === 'tasks');
-  document.getElementById('logFilters').classList.toggle('hidden', sub !== 'logs');
-  document.getElementById('logSearchWrap').classList.toggle('hidden', sub !== 'logs');
+  document.getElementById('logFilterBar').classList.toggle('hidden', sub !== 'logs');
   document.getElementById('btnLogRefresh').classList.toggle('hidden', sub !== 'logs');
   document.getElementById('btnLogOpenFile').classList.toggle('hidden', sub !== 'logs');
   document.getElementById('btnClearTasks').classList.toggle('hidden', sub !== 'tasks');
@@ -1381,14 +1392,19 @@ function renderProxy() {
     metaEl.textContent = c.lastError ? ('上次启动失败：' + c.lastError) : '点击左侧电源按钮一键开启内置加速';
   }
 
-  if (c.running) {
+  const builtinOn = !!(c.coreRunning || c.mode === 'builtin');
+  const extOn = !builtinOn && (c.mode === 'external' || online);
+
+  if (builtinOn) {
     ctrlEl.innerHTML =
       '<div class="mini-toggle"><span>系统代理</span><button class="switch ' + (c.systemProxy ? 'on' : '') + '" onclick="doAction(\'toggleSysProxy\',\'正在切换系统代理…\')"></button></div>' +
       '<div class="mini-toggle"><span>TUN 模式</span><button class="switch ' + (c.tunEnabled ? 'on' : '') + '" onclick="doAction(\'toggleTun\',\'正在切换 TUN 模式…\')"></button></div>';
   } else if (!online) {
     ctrlEl.innerHTML = '<button class="btn btn-primary" onclick="doAction(\'startCore\',\'正在启动内置加速引擎…\')">开启加速</button>';
   } else {
-    ctrlEl.innerHTML = '<span class="pill pill-blue">外部代理运行中</span>';
+    ctrlEl.innerHTML =
+      '<span class="pill pill-blue">外部代理运行中</span>' +
+      '<button class="btn btn-sm btn-primary" onclick="doAction(\'migrateCore\',\'正在平滑切换至内置内核…\')">切换内置内核</button>';
   }
 
   // Real-time Speed + Sparkline + Traffic Usage + Quality
@@ -1408,7 +1424,7 @@ function renderProxy() {
   document.getElementById('qualityLoss').textContent = online ? ('丢包 ' + (s.lossPct || 0) + '%') : '丢包 —';
   document.getElementById('qualityJitter').textContent = (online && s.jitterMs >= 0) ? ('抖动 ' + s.jitterMs + ' ms') : '抖动 —';
 
-  document.getElementById('externalProxyTip').classList.toggle('hidden', !(online && c.externalActive && !c.running));
+  document.getElementById('externalProxyTip').classList.toggle('hidden', !extOn);
   renderNodes();
 }
 
@@ -1442,6 +1458,12 @@ function renderNodes() {
     if (selectedProvider !== '全部' && (r.provider || '其他') !== selectedProvider) return false;
     if (q && !(r.name || '').toLowerCase().includes(q)) return false;
     return true;
+  }).sort((a, b) => {
+    if (a.active !== b.active) return a.active ? -1 : 1;
+    const da = a.delayMs > 0 ? a.delayMs : 999999;
+    const db = b.delayMs > 0 ? b.delayMs : 999999;
+    if (da !== db) return da - db;
+    return (a.name || '').localeCompare(b.name || '');
   });
 
   grid.innerHTML = filtered.map(r => {
@@ -1615,7 +1637,12 @@ function renderMiniNodes() {
     return;
   }
   const q = (document.getElementById('miniSearch').value || '').trim().toLowerCase();
-  const list = q ? routes.filter(r => (r.name || '').toLowerCase().includes(q)) : routes;
+  const list = (q ? routes.filter(r => (r.name || '').toLowerCase().includes(q)) : [...routes]).sort((a, b) => {
+    if (a.active !== b.active) return a.active ? -1 : 1;
+    const da = a.delayMs > 0 ? a.delayMs : 999999;
+    const db = b.delayMs > 0 ? b.delayMs : 999999;
+    return da - db;
+  });
   box.innerHTML = list.map(r => {
     let dText = '—', dCls = '';
     if (r.delayMs > 0) {
