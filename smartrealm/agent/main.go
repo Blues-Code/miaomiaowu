@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "1.3.7"
+	agentVersion           = "1.4.0"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -383,9 +383,26 @@ type AgentConfig struct {
 	ManagedSecret          string `json:"managedSecret,omitempty"`
 	ManagedTUN             bool   `json:"managedTun,omitempty"`
 	DisableManagedSysProxy bool   `json:"disableManagedSysProxy,omitempty"`
-	MeshEnabled            bool   `json:"meshEnabled,omitempty"`
-	DisableAutoUpgrade     bool   `json:"disableAutoUpgrade,omitempty"`
-	Theme                  string `json:"theme,omitempty"`
+	MeshEnabled             bool   `json:"meshEnabled,omitempty"`
+	MeshMode                string `json:"meshMode,omitempty"` // off | builtin | external
+	DisableAutoUpgrade      bool   `json:"disableAutoUpgrade,omitempty"`
+	Theme                   string `json:"theme,omitempty"`
+	RemotePermEnabled       bool   `json:"remotePermEnabled,omitempty"`
+	RemotePermSalt          string `json:"remotePermSalt,omitempty"`
+	RemotePermHash          string `json:"remotePermHash,omitempty"`
+	RemoteSameAccountNoCode bool   `json:"remoteSameAccountNoCode,omitempty"`
+	RemoteTempRotatePolicy  string `json:"remoteTempRotatePolicy,omitempty"` // manual | onstart | hourly
+}
+
+func (c *AgentConfig) effectiveMeshMode() string {
+	switch strings.ToLower(strings.TrimSpace(c.MeshMode)) {
+	case "off", "builtin", "external":
+		return strings.ToLower(strings.TrimSpace(c.MeshMode))
+	}
+	if c.MeshEnabled {
+		return "builtin"
+	}
+	return "external"
 }
 
 func (c *AgentConfig) effectiveClashSecret() string {
@@ -1506,10 +1523,11 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 	meshMgr := newMeshManager(*cfgPath, cfg)
 	defer meshMgr.Stop()
 
-	remoteMgr := newRemoteManager(cfg)
+	remoteMgr := newRemoteManager(*cfgPath, cfg)
 	defer remoteMgr.Stop()
+	meshMgr.SetRemoteManager(remoteMgr)
 
-	if cfg.MeshEnabled {
+	if cfg.effectiveMeshMode() == "builtin" {
 		go func() {
 			if err := meshMgr.Start(ctx); err != nil {
 				log.Printf("tsnet: auto-start failed: %v", err)
@@ -1812,8 +1830,44 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		OnCheckRemotePerm: func() {
 			remoteMgr.RefreshPermissions(ctx)
 		},
+		OnRotateRemoteCode: func() error {
+			meshIP := meshMgr.SelfIP()
+			if meshIP == "" && cfg.effectiveMeshMode() == "external" {
+				if ext := readLocalMeshState(); ext.Running && ext.SelfIP != "" {
+					meshIP = ext.SelfIP
+				}
+			}
+			return remoteMgr.RotateTempCode(ctx, meshIP)
+		},
+		OnSetRemotePermPass: func(enabled bool, password string) error {
+			return remoteMgr.SetPermanentPassword(enabled, password)
+		},
+		OnSetRemotePolicy: func(sameAccountNoCode *bool, rotatePolicy string) error {
+			return remoteMgr.SetSecurityPolicy(sameAccountNoCode, rotatePolicy)
+		},
 		GetRemoteStatus: func() remoteAssistStatus {
 			return remoteMgr.Status()
+		},
+		OnSetMeshMode: func(mode string) {
+			m := strings.ToLower(strings.TrimSpace(mode))
+			if m != "off" && m != "builtin" && m != "external" {
+				return
+			}
+			cfg.MeshMode = m
+			cfg.MeshEnabled = (m == "builtin")
+			_ = saveConfig(*cfgPath, cfg)
+			if m == "builtin" {
+				if !meshMgr.IsRunning() && !meshMgr.IsConnecting() {
+					if err := meshMgr.Start(ctx); err != nil {
+						log.Printf("setMeshMode(builtin) failed: %v", err)
+					}
+				}
+			} else {
+				meshMgr.Stop()
+			}
+		},
+		GetMeshMode: func() string {
+			return cfg.effectiveMeshMode()
 		},
 		OnSetTheme: func(theme string) {
 			t := strings.ToLower(strings.TrimSpace(theme))
@@ -1864,22 +1918,32 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			}
 			return out
 		},
-		OnConnectRemote: func(deviceID, meshIP, rawURL, deviceName string) error {
+		OnConnectRemote: func(deviceID, meshIP, rawURL, deviceName, code string) (string, bool, error) {
 			did := strings.TrimSpace(deviceID)
 			ip := strings.TrimSpace(meshIP)
 			targetURL := strings.TrimSpace(rawURL)
-			title := strings.TrimSpace(deviceName)
-			if title != "" {
-				title = "SmartRealm 远程桌面 · " + title
-			} else if ip != "" {
-				title = "SmartRealm 远程桌面 · " + ip
-			} else {
-				title = "SmartRealm 远程桌面"
+			cleanCode := strings.TrimSpace(code)
+
+			// Support connecting by 8-char Device Code (e.g. "90C1 44D7" -> prefix match in server peers)
+			if did != "" && ip == "" && targetURL == "" {
+				norm := strings.ToLower(strings.ReplaceAll(did, " ", ""))
+				for _, sp := range fetchPeersRemote(true) {
+					if strings.HasPrefix(strings.ToLower(sp.DeviceID), norm) {
+						did = sp.DeviceID
+						ip = sp.MeshIP
+						if sp.RemoteRunning && sp.RemoteURL != "" {
+							targetURL = sp.RemoteURL
+						}
+						if deviceName == "" {
+							deviceName = sp.Computer
+						}
+						break
+					}
+				}
 			}
 
-			// Fail fast with an honest message if the peer does not have SmartRealm client installed
-			if targetURL == "" && did == "" {
-				return errors.New("对方设备未安装 SmartRealm 客户端，请先安装并登录后再发起远程桌面")
+			if targetURL == "" && did == "" && ip == "" {
+				return "", false, errors.New("未找到对应设备，请检查设备 ID 是否正确且对方已上线")
 			}
 
 			tid := "local-connect-" + time.Now().Format("150405.000")
@@ -1887,27 +1951,32 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			if detail == "" {
 				detail = ip
 			}
+			if detail == "" {
+				detail = did
+			}
 			trayTaskStart(tid, "本机", "connectRemote", detail)
 
 			if targetURL == "" && did != "" {
-				// First check fresh server state in case target already started remote
 				for _, sp := range fetchPeersRemote(true) {
 					if sp.DeviceID == did && sp.RemoteRunning && sp.RemoteURL != "" {
 						targetURL = sp.RemoteURL
+						if ip == "" {
+							ip = sp.MeshIP
+						}
 						break
 					}
 				}
 			}
 			if targetURL == "" && did != "" {
 				// Auto-wake TailRemote headlessly on target peer and wait up to 10s
-				_, code, err := cfg.signedPost(ctx, map[string]any{
+				_, statusCode, err := cfg.signedPost(ctx, map[string]any{
 					"kind":         "peerStartRemote",
 					"targetDevice": did,
 				}, 8*time.Second)
-				if err != nil || code != http.StatusOK {
+				if err != nil || statusCode != http.StatusOK {
 					err2 := fmt.Errorf("未能唤醒目标设备的远程桌面服务，请确认对方在线且已升级至最新版")
 					trayTaskFinish(tid, detail, err2)
-					return err2
+					return "", false, err2
 				}
 				deadline := time.Now().Add(10 * time.Second)
 				for time.Now().Before(deadline) {
@@ -1915,6 +1984,9 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 					for _, sp := range fetchPeersRemote(true) {
 						if sp.DeviceID == did && sp.RemoteRunning && sp.RemoteURL != "" {
 							targetURL = sp.RemoteURL
+							if ip == "" {
+								ip = sp.MeshIP
+							}
 							break
 						}
 					}
@@ -1923,14 +1995,21 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 					}
 				}
 			}
+			if targetURL == "" && ip != "" {
+				targetURL = fmt.Sprintf("http://%s:%d/", ip, remoteDirectPort)
+			}
 			if targetURL == "" {
 				err := errors.New("目标设备未响应远程桌面唤醒，请确认对方 SmartRealm 处于在线状态")
 				trayTaskFinish(tid, detail, err)
-				return err
+				return "", false, err
 			}
-			_, err := meshMgr.OpenRemoteURL(targetURL, title)
+			embedURL, needCode, err := meshMgr.PrepareEmbedRemoteURL(ctx, targetURL, cleanCode)
+			if needCode && err == nil {
+				trayTaskFinish(tid, detail+"（等待验证）", nil)
+				return "", true, nil
+			}
 			trayTaskFinish(tid, detail, err)
-			return err
+			return embedURL, needCode, err
 		},
 	}, func() {
 		loggedStandby := false
@@ -2046,19 +2125,31 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 					} else {
 						msg["engineMode"] = "external"
 					}
-					if mIP := meshMgr.SelfIP(); mIP != "" {
+					meshMode := cfg.effectiveMeshMode()
+					var activeMeshIP string
+					if meshMode == "off" {
+						msg["meshMode"] = "off"
+					} else if mIP := meshMgr.SelfIP(); mIP != "" {
 						msg["meshMode"] = "builtin"
 						msg["meshIp"] = mIP
-					} else if ext := readLocalMeshState(); ext.Running && ext.SelfIP != "" {
-						msg["meshMode"] = "external"
-						msg["meshIp"] = ext.SelfIP
+						activeMeshIP = mIP
+					} else if meshMode == "external" {
+						if ext := readLocalMeshState(); ext.Running && ext.SelfIP != "" {
+							msg["meshMode"] = "external"
+							msg["meshIp"] = ext.SelfIP
+							activeMeshIP = ext.SelfIP
+						} else {
+							msg["meshMode"] = "stopped"
+						}
 					} else {
 						msg["meshMode"] = "stopped"
 					}
 					rSt := remoteMgr.Status()
 					msg["remoteRunning"] = rSt.Running
-					if rSt.Running && rSt.URL != "" {
-						msg["remoteUrl"] = rSt.URL
+					if rSt.Running {
+						if pubURL := remoteMgr.PublicURLForServer(activeMeshIP); pubURL != "" {
+							msg["remoteUrl"] = pubURL
+						}
 					}
 					// 硬件清单(序列号、产品名、芯片、内存、磁盘、电池等),见 inventory.go;
 					// 首次心跳会同步采集一次静态信息(约 1~3 秒),之后走缓存。

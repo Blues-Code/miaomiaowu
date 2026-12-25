@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -16,6 +17,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -33,6 +35,7 @@ type MeshManager struct {
 	mu            sync.Mutex
 	cfgPath       string
 	cfg           *AgentConfig
+	remoteMgr     *RemoteManager
 	srv           *tsnet.Server
 	proxyLn       net.Listener
 	proxySrv      *http.Server
@@ -50,6 +53,12 @@ func newMeshManager(cfgPath string, cfg *AgentConfig) *MeshManager {
 		cfg:           cfg,
 		viewerBridges: map[string]*viewerBridge{},
 	}
+}
+
+func (m *MeshManager) SetRemoteManager(r *RemoteManager) {
+	m.mu.Lock()
+	m.remoteMgr = r
+	m.mu.Unlock()
 }
 
 func (m *MeshManager) stateDir() string {
@@ -233,8 +242,11 @@ func (m *MeshManager) Start(ctx context.Context) error {
 		}
 	}
 
+	m.mu.Lock()
+	rm := m.remoteMgr
+	m.mu.Unlock()
 	// Start embedded reverse proxy on tsnet :7444 -> local TailRemote direct listener (127.0.0.1:7444)
-	ln, pSrv := startTSNetRemoteProxy(srv, 7444)
+	ln, pSrv := startTSNetRemoteProxy(srv, 7444, rm)
 
 	m.mu.Lock()
 	m.srv = srv
@@ -247,6 +259,7 @@ func (m *MeshManager) Start(ctx context.Context) error {
 	m.mu.Unlock()
 
 	m.cfg.MeshEnabled = true
+	m.cfg.MeshMode = "builtin"
 	_ = saveConfig(m.cfgPath, m.cfg)
 	log.Printf("tsnet: embedded mesh connected (host=%s ip=%s control=%s)", host, selfIP, controlURL)
 	return nil
@@ -440,14 +453,13 @@ func (m *MeshManager) QueryMeshState() (trayMeshState, bool) {
 }
 
 // startTSNetRemoteProxy exposes local TailRemote (127.0.0.1:<port>) over the embedded tsnet IP
-// so any peer on our Headscale mesh can open http://<tsnet-ip>:<port>/?token=... in a browser.
-func startTSNetRemoteProxy(srv *tsnet.Server, port int) (net.Listener, *http.Server) {
+// and enforces SmartRealm's temporary + permanent verification code gate on /sr-auth & /sr-meta.
+func startTSNetRemoteProxy(srv *tsnet.Server, port int, remoteMgr *RemoteManager) (net.Listener, *http.Server) {
 	ln, err := srv.Listen("tcp", fmt.Sprintf(":%d", port))
 	if err != nil {
 		log.Printf("tsnet: remote proxy listen :%d failed: %v", port, err)
 		return nil, nil
 	}
-	// Detect whether local TailRemote listens on HTTP or HTTPS dynamically per request
 	httpTarget, _ := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", port))
 	httpsTarget, _ := url.Parse(fmt.Sprintf("https://127.0.0.1:%d", port))
 	insecureTr := &http.Transport{
@@ -458,10 +470,63 @@ func startTSNetRemoteProxy(srv *tsnet.Server, port int) (net.Listener, *http.Ser
 	httpsProxy.Transport = insecureTr
 
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Quick check: probe if local port speaks TLS or plain HTTP
+		if r.URL.Path == "/sr-meta" {
+			w.Header().Set("Content-Type", "application/json")
+			running := remoteMgr != nil && remoteMgr.IsRunning()
+			reqCode := remoteMgr == nil || remoteMgr.RequireCode()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"running":     running,
+				"requireCode": reqCode,
+			})
+			return
+		}
+		if r.URL.Path == "/sr-auth" && r.Method == http.MethodPost {
+			w.Header().Set("Content-Type", "application/json")
+			if remoteMgr == nil || !remoteMgr.IsRunning() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "目标设备尚未开启远程被控"})
+				return
+			}
+			var req struct {
+				Code string `json:"code"`
+			}
+			if err := json.NewDecoder(io.LimitReader(r.Body, 1024)).Decode(&req); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "请求格式无效"})
+				return
+			}
+			clientKey := r.RemoteAddr
+			if host, _, herr := net.SplitHostPort(clientKey); herr == nil && host != "" {
+				clientKey = host
+			}
+			realTok, remaining, lockedSecs, ok := remoteMgr.VerifyAccessCode(clientKey, req.Code)
+			if !ok {
+				if lockedSecs > 0 {
+					w.WriteHeader(http.StatusTooManyRequests)
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"ok":    false,
+						"error": fmt.Sprintf("验证码连续错误过多，请 %d 秒后重试", lockedSecs),
+					})
+					return
+				}
+				w.WriteHeader(http.StatusForbidden)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"ok":    false,
+					"error": fmt.Sprintf("验证码错误，还可尝试 %d 次", remaining),
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":   true,
+				"path": "/t/" + realTok,
+			})
+			return
+		}
+
+		// Quick check: probe if local TailRemote listens on port
 		conn, derr := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 800*time.Millisecond)
 		if derr != nil {
-			http.Error(w, "SmartRealm 远程协助未开启（请在目标设备托盘点击「开启远程协助」）", http.StatusServiceUnavailable)
+			http.Error(w, "SmartRealm 远程协助未开启（请在目标设备开启「允许被远程控制」）", http.StatusServiceUnavailable)
 			return
 		}
 		_ = conn.Close()
@@ -475,7 +540,6 @@ func startTSNetRemoteProxy(srv *tsnet.Server, port int) (net.Listener, *http.Ser
 		}
 		httpProxy.ServeHTTP(w, r)
 	})
-	_ = io.Discard
 	pSrv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		_ = pSrv.Serve(ln)
@@ -483,25 +547,101 @@ func startTSNetRemoteProxy(srv *tsnet.Server, port int) (net.Listener, *http.Ser
 	return ln, pSrv
 }
 
-// OpenRemoteURL opens a remote desktop URL inside SmartRealm's native remote desktop window.
-// When built-in tsnet is active, it automatically reuses a local 127.0.0.1 loopback proxy dialed
-// over tsnet.Server.Dial so zero Tailscale client installation is required on either machine.
-func (m *MeshManager) OpenRemoteURL(rawURL, title string) (string, error) {
+const viewerZhInjectScript = `<script>(function(){try{Object.defineProperty(navigator,'language',{get:function(){return 'zh-CN';},configurable:true});Object.defineProperty(navigator,'languages',{get:function(){return ['zh-CN','zh'];},configurable:true});}catch(_){}document.title='SmartRealm 远程桌面';window.addEventListener('DOMContentLoaded',function(){document.querySelectorAll('.connectionBrand span').forEach(function(el){if(el.textContent==='TailRemote')el.textContent='SmartRealm 远程桌面';});});})();</script>`
+
+// PrepareEmbedRemoteURL authenticates against the remote peer (verifying temp or permanent code when needed)
+// and returns a local 127.0.0.1 loopback URL with X-Frame-Options stripped & Simplified Chinese (zh-CN) forced
+// so the live 60fps remote desktop embeds cleanly right inside SmartRealm's own main window!
+func (m *MeshManager) PrepareEmbedRemoteURL(ctx context.Context, rawURL, code string) (embedURL string, needCode bool, err error) {
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {
-		return "", errors.New("空的远程协助链接")
+		return "", false, errors.New("空的远程协助地址")
 	}
 	if !strings.HasPrefix(rawURL, "http://") && !strings.HasPrefix(rawURL, "https://") {
 		rawURL = "http://" + rawURL
 	}
 	parsed, err := url.Parse(rawURL)
 	if err != nil || parsed.Host == "" {
-		return "", errors.New("无效的远程协助链接")
+		return "", false, errors.New("无效的远程协助地址")
 	}
 
 	m.mu.Lock()
 	srv := m.srv
 	running := m.running
+	m.mu.Unlock()
+
+	useTSNet := running && srv != nil && strings.HasPrefix(parsed.Hostname(), "100.")
+	dialFn := (&net.Dialer{Timeout: 8 * time.Second}).DialContext
+	if useTSNet {
+		dialFn = srv.Dial
+	}
+	tr := &http.Transport{
+		DialContext:     dialFn,
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+	}
+	client := &http.Client{Timeout: 8 * time.Second, Transport: tr}
+
+	hasTokenInURL := strings.Contains(parsed.Path, "/t/") || parsed.Query().Get("token") != ""
+	code = strings.TrimSpace(code)
+	if !hasTokenInURL {
+		if code == "" {
+			// Probe /sr-meta to see if peer requires verification code
+			metaURL := fmt.Sprintf("%s://%s/sr-meta", parsed.Scheme, parsed.Host)
+			req, _ := http.NewRequestWithContext(ctx, http.MethodGet, metaURL, nil)
+			if resp, rerr := client.Do(req); rerr == nil {
+				var meta struct {
+					Running     bool `json:"running"`
+					RequireCode bool `json:"requireCode"`
+				}
+				_ = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&meta)
+				resp.Body.Close()
+				if resp.StatusCode == http.StatusOK && meta.RequireCode {
+					return "", true, nil
+				}
+			}
+			// Always require code if URL has no token
+			return "", true, nil
+		}
+
+		// Verify user-supplied temp or permanent code against peer /sr-auth
+		authURL := fmt.Sprintf("%s://%s/sr-auth", parsed.Scheme, parsed.Host)
+		bodyBytes, _ := json.Marshal(map[string]string{"code": code})
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, authURL, bytes.NewReader(bodyBytes))
+		req.Header.Set("Content-Type", "application/json")
+		resp, rerr := client.Do(req)
+		if rerr != nil {
+			return "", false, fmt.Errorf("无法连接目标设备进行验证码校验: %v", rerr)
+		}
+		rawResp, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			var authRes struct {
+				OK   bool   `json:"ok"`
+				Path string `json:"path"`
+			}
+			if json.Unmarshal(rawResp, &authRes) == nil && authRes.OK && authRes.Path != "" {
+				parsed.Path = authRes.Path
+				parsed.RawQuery = ""
+			}
+		} else if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
+			var authErr struct {
+				Error string `json:"error"`
+			}
+			_ = json.Unmarshal(rawResp, &authErr)
+			msg := strings.TrimSpace(authErr.Error)
+			if msg == "" {
+				msg = "验证码校验未通过"
+			}
+			return "", true, errors.New(msg)
+		} else {
+			// Fallback for older host without /sr-auth: treat code directly as /t/<code>
+			parsed.Path = "/t/" + url.PathEscape(code)
+			parsed.RawQuery = ""
+		}
+	}
+
+	// Ensure local loopback bridge with X-Frame-Options stripped & Simplified Chinese injected
+	m.mu.Lock()
 	existingLocal := ""
 	if m.viewerBridges != nil {
 		if vb := m.viewerBridges[parsed.Host]; vb != nil {
@@ -510,41 +650,60 @@ func (m *MeshManager) OpenRemoteURL(rawURL, title string) (string, error) {
 	}
 	m.mu.Unlock()
 
-	openTarget := rawURL
-	// If built-in tsnet is running and target is a 100.64.x.x mesh IP, bridge via local loopback -> tsnet.Dial
-	if running && srv != nil && strings.HasPrefix(parsed.Hostname(), "100.") {
-		localHost := existingLocal
-		if localHost == "" {
-			ln, lerr := net.Listen("tcp", "127.0.0.1:0")
-			if lerr == nil {
-				targetOrigin := &url.URL{Scheme: parsed.Scheme, Host: parsed.Host}
-				rp := httputil.NewSingleHostReverseProxy(targetOrigin)
-				rp.Transport = &http.Transport{
-					DialContext:     srv.Dial,
-					TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
-				}
-				bridgeSrv := &http.Server{Handler: rp, ReadHeaderTimeout: 10 * time.Second}
-				go func() {
-					_ = bridgeSrv.Serve(ln)
-				}()
-				localHost = ln.Addr().String()
-				m.mu.Lock()
-				if m.viewerBridges == nil {
-					m.viewerBridges = map[string]*viewerBridge{}
-				}
-				m.viewerBridges[parsed.Host] = &viewerBridge{localAddr: localHost, ln: ln, srv: bridgeSrv}
-				m.mu.Unlock()
-				log.Printf("tsnet: started local viewer bridge http://%s -> %s", localHost, parsed.Host)
+	localHost := existingLocal
+	if localHost == "" {
+		ln, lerr := net.Listen("tcp", "127.0.0.1:0")
+		if lerr != nil {
+			return "", false, fmt.Errorf("启动本地远程画面通道失败: %w", lerr)
+		}
+		targetOrigin := &url.URL{Scheme: parsed.Scheme, Host: parsed.Host}
+		rp := httputil.NewSingleHostReverseProxy(targetOrigin)
+		origDirector := rp.Director
+		rp.Director = func(r *http.Request) {
+			origDirector(r)
+			// Request uncompressed HTML so ModifyResponse can cleanly inject zh-CN & SmartRealm branding
+			if strings.Contains(r.Header.Get("Accept"), "text/html") || r.URL.Path == "/" || strings.HasPrefix(r.URL.Path, "/t/") {
+				r.Header.Set("Accept-Encoding", "identity")
 			}
 		}
-		if localHost != "" {
-			localU := *parsed
-			localU.Scheme = "http"
-			localU.Host = localHost
-			openTarget = localU.String()
+		rp.Transport = tr
+		rp.ModifyResponse = func(resp *http.Response) error {
+			resp.Header.Del("X-Frame-Options")
+			resp.Header.Del("Content-Security-Policy")
+			ct := strings.ToLower(resp.Header.Get("Content-Type"))
+			if strings.Contains(ct, "text/html") && resp.Header.Get("Content-Encoding") == "" {
+				body, rerr := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+				_ = resp.Body.Close()
+				if rerr != nil {
+					return rerr
+				}
+				htmlStr := string(body)
+				htmlStr = strings.Replace(htmlStr, "<head>", "<head>"+viewerZhInjectScript, 1)
+				htmlStr = strings.ReplaceAll(htmlStr, "<title>TailRemote</title>", "<title>SmartRealm 远程桌面</title>")
+				htmlStr = strings.ReplaceAll(htmlStr, "<span>TailRemote</span>", "<span>SmartRealm 远程桌面</span>")
+				out := []byte(htmlStr)
+				resp.Body = io.NopCloser(bytes.NewReader(out))
+				resp.ContentLength = int64(len(out))
+				resp.Header.Set("Content-Length", strconv.Itoa(len(out)))
+			}
+			return nil
 		}
+		bridgeSrv := &http.Server{Handler: rp, ReadHeaderTimeout: 10 * time.Second}
+		go func() {
+			_ = bridgeSrv.Serve(ln)
+		}()
+		localHost = ln.Addr().String()
+		m.mu.Lock()
+		if m.viewerBridges == nil {
+			m.viewerBridges = map[string]*viewerBridge{}
+		}
+		m.viewerBridges[parsed.Host] = &viewerBridge{localAddr: localHost, ln: ln, srv: bridgeSrv}
+		m.mu.Unlock()
+		log.Printf("tsnet: started localized in-app viewer bridge http://%s -> %s", localHost, parsed.Host)
 	}
 
-	openRemoteViewerWindow(openTarget, title)
-	return openTarget, nil
+	localU := *parsed
+	localU.Scheme = "http"
+	localU.Host = localHost
+	return localU.String(), false, nil
 }

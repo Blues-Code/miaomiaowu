@@ -86,6 +86,7 @@ type trayTaskItem struct {
 type trayState struct {
 	NeedsEnroll bool               `json:"needsEnroll,omitempty"`
 	Theme       string             `json:"theme,omitempty"`
+	MeshMode    string             `json:"meshMode,omitempty"` // off | builtin | external
 	Online      bool               `json:"online"`
 	Version     string             `json:"version"`
 	Node        string             `json:"node"`
@@ -126,15 +127,20 @@ type trayCallbacks struct {
 	OnStartMesh         func()
 	OnStopMesh          func()
 	GetBuiltinMeshState func() (trayMeshState, bool)
-	OnStartRemote       func()
-	OnStopRemote        func()
-	OnGrantRemote       func(pane string)
-	OnCheckRemotePerm   func()
-	GetRemoteStatus     func() remoteAssistStatus
-	EnrichMeshPeers     func(peers []trayMeshPeer) []trayMeshPeer
-	OnConnectRemote     func(deviceID, meshIP, rawURL, deviceName string) error
-	OnSetTheme          func(theme string)
-	GetTheme            func() string
+	OnStartRemote         func()
+	OnStopRemote          func()
+	OnGrantRemote         func(pane string)
+	OnCheckRemotePerm     func()
+	OnRotateRemoteCode    func() error
+	OnSetRemotePermPass   func(enabled bool, password string) error
+	OnSetRemotePolicy     func(sameAccountNoCode *bool, rotatePolicy string) error
+	GetRemoteStatus       func() remoteAssistStatus
+	EnrichMeshPeers       func(peers []trayMeshPeer) []trayMeshPeer
+	OnConnectRemote       func(deviceID, meshIP, rawURL, deviceName, code string) (embedURL string, needCode bool, err error)
+	OnSetTheme            func(theme string)
+	GetTheme              func() string
+	OnSetMeshMode         func(mode string)
+	GetMeshMode           func() string
 }
 
 var (
@@ -856,16 +862,22 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		if cb.NeedsEnroll != nil {
 			st.NeedsEnroll = cb.NeedsEnroll()
 		}
-		if cb.GetBuiltinMeshState != nil {
+		meshMode := "builtin"
+		if cb.GetMeshMode != nil {
+			meshMode = cb.GetMeshMode()
+		}
+		st.MeshMode = meshMode
+		if meshMode == "off" {
+			st.Mesh = trayMeshState{Mode: "off", Running: false, State: "已关闭", Peers: []trayMeshPeer{}}
+		} else if meshMode == "external" {
+			ext := readLocalMeshState()
+			ext.Mode = "external"
+			st.Mesh = ext
+		} else if cb.GetBuiltinMeshState != nil {
 			if bms, ok := cb.GetBuiltinMeshState(); ok {
 				st.Mesh = bms
 			} else {
-				ext := readLocalMeshState()
-				ext.Mode = "external"
-				if bms.LastError != "" && !ext.Running {
-					ext.LastError = bms.LastError
-				}
-				st.Mesh = ext
+				st.Mesh = trayMeshState{Mode: "builtin", Installed: true, Running: false, State: "未连接", LastError: bms.LastError, Peers: []trayMeshPeer{}}
 			}
 		} else {
 			st.Mesh = readLocalMeshState()
@@ -934,15 +946,21 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			return
 		}
 		var req struct {
-			Action   string `json:"action"`
-			Node     string `json:"node"`
-			Path     string `json:"path"`
-			DeviceID string `json:"deviceId"`
-			IP       string `json:"ip"`
-			URL      string `json:"url"`
-			Name     string `json:"name"`
-			Pane     string `json:"pane"`
-			Theme    string `json:"theme"`
+			Action            string `json:"action"`
+			Node              string `json:"node"`
+			Path              string `json:"path"`
+			DeviceID          string `json:"deviceId"`
+			IP                string `json:"ip"`
+			URL               string `json:"url"`
+			Name              string `json:"name"`
+			Code              string `json:"code"`
+			Pane              string `json:"pane"`
+			Theme             string `json:"theme"`
+			MeshMode          string `json:"meshMode"`
+			Enabled           *bool  `json:"enabled"`
+			Password          string `json:"password"`
+			SameAccountNoCode *bool  `json:"sameAccountNoCode"`
+			RotatePolicy      string `json:"rotatePolicy"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "bad request", http.StatusBadRequest)
@@ -1030,16 +1048,58 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			if cb.OnSetTheme != nil {
 				cb.OnSetTheme(req.Theme)
 			}
-		case "showMain":
-			showTrayPanel()
-		case "connectRemote":
-			if cb.OnConnectRemote != nil {
-				if err := cb.OnConnectRemote(req.DeviceID, req.IP, req.URL, req.Name); err != nil {
+		case "setMeshMode":
+			if cb.OnSetMeshMode != nil {
+				go cb.OnSetMeshMode(req.MeshMode)
+			}
+		case "rotateRemoteCode":
+			if cb.OnRotateRemoteCode != nil {
+				if err := cb.OnRotateRemoteCode(); err != nil {
 					w.Header().Set("Content-Type", "application/json")
 					w.WriteHeader(http.StatusBadRequest)
 					_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
 					return
 				}
+			}
+		case "setRemotePermPass":
+			if cb.OnSetRemotePermPass != nil {
+				en := false
+				if req.Enabled != nil {
+					en = *req.Enabled
+				}
+				if err := cb.OnSetRemotePermPass(en, req.Password); err != nil {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusBadRequest)
+					_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+					return
+				}
+			}
+		case "setRemotePolicy":
+			if cb.OnSetRemotePolicy != nil {
+				if err := cb.OnSetRemotePolicy(req.SameAccountNoCode, req.RotatePolicy); err != nil {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusBadRequest)
+					_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+					return
+				}
+			}
+		case "showMain":
+			showTrayPanel()
+		case "connectRemote":
+			if cb.OnConnectRemote != nil {
+				embedURL, needCode, err := cb.OnConnectRemote(req.DeviceID, req.IP, req.URL, req.Name, req.Code)
+				w.Header().Set("Content-Type", "application/json")
+				if err != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "needCode": needCode, "error": err.Error()})
+					return
+				}
+				if needCode {
+					_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "needCode": true})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "embedUrl": embedURL})
+				return
 			}
 		case "quit":
 			go func() {

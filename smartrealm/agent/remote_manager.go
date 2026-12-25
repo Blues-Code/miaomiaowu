@@ -4,7 +4,9 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -25,33 +27,63 @@ import (
 const remoteDirectPort = 7444
 
 type remoteAssistStatus struct {
-	Supported       bool   `json:"supported"`
-	Installed       bool   `json:"installed"`
-	Running         bool   `json:"running"`
-	Downloading     bool   `json:"downloading"`
-	URL             string `json:"url,omitempty"`
-	NeedsPerm       bool   `json:"needsPerm,omitempty"`
-	NeedsScreenPerm bool   `json:"needsScreenPerm,omitempty"`
-	NeedsAccessPerm bool   `json:"needsAccessPerm,omitempty"`
-	PermHint        string `json:"permHint,omitempty"`
-	LastError       string `json:"lastError,omitempty"`
+	Supported         bool   `json:"supported"`
+	Installed         bool   `json:"installed"`
+	Running           bool   `json:"running"`
+	Downloading       bool   `json:"downloading"`
+	URL               string `json:"url,omitempty"`
+	DeviceCode        string `json:"deviceCode,omitempty"`
+	TempCode          string `json:"tempCode,omitempty"`
+	TempRotatePolicy  string `json:"tempRotatePolicy,omitempty"` // manual | onstart | hourly
+	PermEnabled       bool   `json:"permEnabled,omitempty"`
+	HasPermPassword   bool   `json:"hasPermPassword,omitempty"`
+	SameAccountNoCode bool   `json:"sameAccountNoCode,omitempty"`
+	NeedsPerm         bool   `json:"needsPerm,omitempty"`
+	NeedsScreenPerm   bool   `json:"needsScreenPerm,omitempty"`
+	NeedsAccessPerm   bool   `json:"needsAccessPerm,omitempty"`
+	PermHint          string `json:"permHint,omitempty"`
+	LastError         string `json:"lastError,omitempty"`
+}
+
+type authFailureState struct {
+	count       int
+	lockedUntil time.Time
 }
 
 type RemoteManager struct {
 	mu              sync.Mutex
+	cfgPath         string
 	cfg             *AgentConfig
 	running         bool
 	downloading     bool
 	remoteURL       string
+	tempCode        string
 	needsPerm       bool
 	needsScreenPerm bool
 	needsAccessPerm bool
 	permHint        string
 	lastErr         string
+	hourlyStopCh    chan struct{}
+	authFails       map[string]*authFailureState
 }
 
-func newRemoteManager(cfg *AgentConfig) *RemoteManager {
-	return &RemoteManager{cfg: cfg}
+func newRemoteManager(cfgPath string, cfg *AgentConfig) *RemoteManager {
+	return &RemoteManager{
+		cfgPath:   cfgPath,
+		cfg:       cfg,
+		authFails: map[string]*authFailureState{},
+	}
+}
+
+func formatDeviceCode(deviceID string) string {
+	id := strings.ToUpper(strings.TrimSpace(deviceID))
+	if len(id) > 8 {
+		id = id[:8]
+	}
+	if len(id) == 8 {
+		return id[:4] + " " + id[4:]
+	}
+	return id
 }
 
 func (r *RemoteManager) IsSupported() bool {
@@ -96,21 +128,175 @@ func (r *RemoteManager) IsInstalled() bool {
 	return err == nil && !st.IsDir() && st.Size() > 50*1024
 }
 
+func (r *RemoteManager) effectiveRotatePolicyLocked() string {
+	p := strings.ToLower(strings.TrimSpace(r.cfg.RemoteTempRotatePolicy))
+	if p == "onstart" || p == "hourly" || p == "manual" {
+		return p
+	}
+	return "manual"
+}
+
 func (r *RemoteManager) Status() remoteAssistStatus {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return remoteAssistStatus{
-		Supported:       r.IsSupported(),
-		Installed:       r.IsInstalled(),
-		Running:         r.running,
-		Downloading:     r.downloading,
-		URL:             r.remoteURL,
-		NeedsPerm:       r.needsPerm,
-		NeedsScreenPerm: r.needsScreenPerm,
-		NeedsAccessPerm: r.needsAccessPerm,
-		PermHint:        r.permHint,
-		LastError:       r.lastErr,
+		Supported:         r.IsSupported(),
+		Installed:         r.IsInstalled(),
+		Running:           r.running,
+		Downloading:       r.downloading,
+		URL:               r.remoteURL,
+		DeviceCode:        formatDeviceCode(r.cfg.DeviceID),
+		TempCode:          r.tempCode,
+		TempRotatePolicy:  r.effectiveRotatePolicyLocked(),
+		PermEnabled:       r.cfg.RemotePermEnabled && r.cfg.RemotePermHash != "",
+		HasPermPassword:   r.cfg.RemotePermHash != "",
+		SameAccountNoCode: r.cfg.RemoteSameAccountNoCode,
+		NeedsPerm:         r.needsPerm,
+		NeedsScreenPerm:   r.needsScreenPerm,
+		NeedsAccessPerm:   r.needsAccessPerm,
+		PermHint:          r.permHint,
+		LastError:         r.lastErr,
 	}
+}
+
+// PublicURLForServer returns what should be reported to the central server heartbeat:
+// if SameAccountNoCode is OFF (default), only report the base host:port WITHOUT the secret token!
+func (r *RemoteManager) PublicURLForServer(meshIP string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.running {
+		return ""
+	}
+	if r.cfg.RemoteSameAccountNoCode && r.remoteURL != "" {
+		return r.remoteURL
+	}
+	if meshIP != "" {
+		return fmt.Sprintf("http://%s:%d/", meshIP, remoteDirectPort)
+	}
+	return ""
+}
+
+// RequireCode returns true when remote connections must verify a temporary or permanent code.
+func (r *RemoteManager) RequireCode() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return !r.cfg.RemoteSameAccountNoCode
+}
+
+func (r *RemoteManager) CurrentTempCode() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.tempCode
+}
+
+func (r *RemoteManager) IsRunning() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.running
+}
+
+func hashPermPassword(salt, plain string) string {
+	sum := sha256.Sum256([]byte("sr-remote-perm:" + salt + ":" + plain))
+	return hex.EncodeToString(sum[:])
+}
+
+// SetPermanentPassword updates the salted SHA-256 hash of the unattended permanent password.
+func (r *RemoteManager) SetPermanentPassword(enabled bool, plain string) error {
+	plain = strings.TrimSpace(plain)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if plain != "" {
+		if len([]rune(plain)) < 6 || len([]rune(plain)) > 24 {
+			return errors.New("永久安全密码长度需为 6～24 位")
+		}
+		var saltRaw [16]byte
+		if _, err := rand.Read(saltRaw[:]); err != nil {
+			return err
+		}
+		salt := hex.EncodeToString(saltRaw[:])
+		r.cfg.RemotePermSalt = salt
+		r.cfg.RemotePermHash = hashPermPassword(salt, plain)
+		r.cfg.RemotePermEnabled = enabled
+	} else {
+		if enabled && r.cfg.RemotePermHash == "" {
+			return errors.New("请先设置 6～24 位永久安全密码")
+		}
+		r.cfg.RemotePermEnabled = enabled
+	}
+	return saveConfig(r.cfgPath, r.cfg)
+}
+
+// SetSecurityPolicy saves same-account passwordless toggle and temporary code rotation policy.
+func (r *RemoteManager) SetSecurityPolicy(sameAccountNoCode *bool, rotatePolicy string) error {
+	r.mu.Lock()
+	if sameAccountNoCode != nil {
+		r.cfg.RemoteSameAccountNoCode = *sameAccountNoCode
+	}
+	if p := strings.ToLower(strings.TrimSpace(rotatePolicy)); p == "manual" || p == "onstart" || p == "hourly" {
+		r.cfg.RemoteTempRotatePolicy = p
+	}
+	err := saveConfig(r.cfgPath, r.cfg)
+	running := r.running
+	r.mu.Unlock()
+	if err == nil && running {
+		r.restartHourlyRotatorIfNeeded()
+	}
+	return err
+}
+
+// VerifyAccessCode verifies a user-supplied code against the live 6-char TempCode OR
+// the salted SHA-256 Permanent Password, with per-client brute-force rate limiting (5 fails -> 60s lock).
+func (r *RemoteManager) VerifyAccessCode(clientKey, code string) (realToken string, remaining int, lockedSecs int, ok bool) {
+	code = strings.TrimSpace(code)
+	if clientKey == "" {
+		clientKey = "default"
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.running || r.tempCode == "" {
+		return "", 0, 0, false
+	}
+
+	now := time.Now()
+	st := r.authFails[clientKey]
+	if st != nil && now.Before(st.lockedUntil) {
+		secs := int(time.Until(st.lockedUntil).Seconds())
+		if secs < 1 {
+			secs = 1
+		}
+		return "", 0, secs, false
+	}
+
+	matched := false
+	// 1. Check 6-char temporary code (case-insensitive)
+	if len(code) > 0 && subtle.ConstantTimeCompare([]byte(strings.ToUpper(code)), []byte(strings.ToUpper(r.tempCode))) == 1 {
+		matched = true
+	}
+	// 2. Check permanent password (case-sensitive salted SHA-256)
+	if !matched && r.cfg.RemotePermEnabled && r.cfg.RemotePermHash != "" && len(code) > 0 {
+		cand := hashPermPassword(r.cfg.RemotePermSalt, code)
+		if subtle.ConstantTimeCompare([]byte(cand), []byte(r.cfg.RemotePermHash)) == 1 {
+			matched = true
+		}
+	}
+
+	if matched {
+		delete(r.authFails, clientKey)
+		return r.tempCode, 5, 0, true
+	}
+
+	if st == nil {
+		st = &authFailureState{}
+		r.authFails[clientKey] = st
+	}
+	st.count++
+	if st.count >= 5 {
+		st.count = 0
+		st.lockedUntil = now.Add(60 * time.Second)
+		return "", 0, 60, false
+	}
+	return "", 5 - st.count, 0, false
 }
 
 func (r *RemoteManager) setErr(err error) {
@@ -294,14 +480,62 @@ func (r *RemoteManager) runCLI(ctx context.Context, args ...string) (string, err
 
 var urlExtractRe = regexp.MustCompile(`https?://[^\s"'<>]+`)
 
-// Start launches TailRemote in Direct Network mode on port 7444 and returns the browser-ready URL.
+func parseTailRemoteTempCode(rawURL string) string {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return ""
+	}
+	if q := strings.TrimSpace(parsed.Query().Get("token")); q != "" {
+		return q
+	}
+	parts := strings.Split(strings.Trim(parsed.Path, "/"), "/")
+	if len(parts) >= 2 && parts[0] == "t" && parts[1] != "" {
+		return parts[1]
+	}
+	return ""
+}
+
+func (r *RemoteManager) stopHourlyRotatorLocked() {
+	if r.hourlyStopCh != nil {
+		close(r.hourlyStopCh)
+		r.hourlyStopCh = nil
+	}
+}
+
+func (r *RemoteManager) restartHourlyRotatorIfNeeded() {
+	r.mu.Lock()
+	r.stopHourlyRotatorLocked()
+	if !r.running || r.effectiveRotatePolicyLocked() != "hourly" {
+		r.mu.Unlock()
+		return
+	}
+	ch := make(chan struct{})
+	r.hourlyStopCh = ch
+	r.mu.Unlock()
+
+	go func() {
+		tk := time.NewTicker(1 * time.Hour)
+		defer tk.Stop()
+		for {
+			select {
+			case <-ch:
+				return
+			case <-tk.C:
+				cctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				_ = r.RotateTempCode(cctx, "")
+				cancel()
+			}
+		}
+	}()
+}
+
+// Start launches TailRemote headlessly in Direct Network mode on port 7444 and reads its live 6-char TempCode.
 func (r *RemoteManager) Start(ctx context.Context, meshIP string) error {
 	r.setErr(nil)
 	if err := r.EnsureInstalled(ctx); err != nil {
 		r.setErr(err)
 		return err
 	}
-	// Enable Direct Network mode on deterministic port 7444
 	if out, err := r.runCLI(ctx, "direct", "on", "--port", fmt.Sprintf("%d", remoteDirectPort)); err != nil {
 		log.Printf("remote: direct on warning: %v (%s)", err, out)
 	}
@@ -311,14 +545,23 @@ func (r *RemoteManager) Start(ctx context.Context, meshIP string) error {
 		return e
 	}
 
+	r.mu.Lock()
+	rotOnStart := r.effectiveRotatePolicyLocked() == "onstart"
+	r.mu.Unlock()
+	if rotOnStart {
+		_, _ = r.runCLI(ctx, "direct", "rotate-token")
+	}
+
 	statusOut, _ := r.runCLI(ctx, "status")
 	directURL := parseTailRemoteURL(statusOut, meshIP)
+	tempCode := parseTailRemoteTempCode(directURL)
 	needsScreen, needsAccess, permHint := parseTailRemotePerms(statusOut)
 	needsPerm := needsScreen || needsAccess
 
 	r.mu.Lock()
 	r.running = true
 	r.remoteURL = directURL
+	r.tempCode = tempCode
 	r.needsPerm = needsPerm
 	r.needsScreenPerm = needsScreen
 	r.needsAccessPerm = needsAccess
@@ -326,7 +569,31 @@ func (r *RemoteManager) Start(ctx context.Context, meshIP string) error {
 	r.lastErr = ""
 	r.mu.Unlock()
 
-	log.Printf("remote: TailRemote started (url=%s needsScreen=%v needsAccess=%v)", directURL, needsScreen, needsAccess)
+	r.restartHourlyRotatorIfNeeded()
+	log.Printf("remote: TailRemote started (codeLen=%d needsScreen=%v needsAccess=%v)", len(tempCode), needsScreen, needsAccess)
+	return nil
+}
+
+// RotateTempCode immediately rotates the real underlying TailRemote access token (old code is revoked immediately).
+func (r *RemoteManager) RotateTempCode(ctx context.Context, meshIP string) error {
+	if !r.IsInstalled() {
+		return errors.New("远程桌面组件尚未就绪")
+	}
+	if out, err := r.runCLI(ctx, "direct", "rotate-token"); err != nil {
+		return fmt.Errorf("刷新临时验证码失败: %s (%v)", out, err)
+	}
+	statusOut, _ := r.runCLI(ctx, "status")
+	directURL := parseTailRemoteURL(statusOut, meshIP)
+	tempCode := parseTailRemoteTempCode(directURL)
+	r.mu.Lock()
+	if directURL != "" {
+		r.remoteURL = directURL
+	}
+	if tempCode != "" {
+		r.tempCode = tempCode
+	}
+	r.mu.Unlock()
+	log.Printf("remote: rotated temporary verification code")
 	return nil
 }
 
@@ -352,7 +619,7 @@ func parseTailRemoteURL(statusOut, meshIP string) string {
 	candidates := urlExtractRe.FindAllString(statusOut, -1)
 	chosen := ""
 	for _, u := range candidates {
-		if strings.Contains(u, "token=") {
+		if strings.Contains(u, "/t/") || strings.Contains(u, "token=") {
 			chosen = u
 			break
 		}
@@ -372,7 +639,6 @@ func parseTailRemoteURL(statusOut, meshIP string) string {
 			if port == "" {
 				port = fmt.Sprintf("%d", remoteDirectPort)
 			}
-			// Our embedded tsnet listener accepts plain HTTP and proxies to TailRemote's local listener
 			parsed.Scheme = "http"
 			parsed.Host = fmt.Sprintf("%s:%s", meshIP, port)
 			return parsed.String()
@@ -420,8 +686,10 @@ func (r *RemoteManager) Stop() {
 		cancel()
 	}
 	r.mu.Lock()
+	r.stopHourlyRotatorLocked()
 	r.running = false
 	r.remoteURL = ""
+	r.tempCode = ""
 	r.needsPerm = false
 	r.needsScreenPerm = false
 	r.needsAccessPerm = false

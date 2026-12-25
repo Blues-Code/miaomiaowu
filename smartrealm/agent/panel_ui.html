@@ -430,6 +430,53 @@
   .link-btn { border: none; background: transparent; color: var(--accent); font-size: 12px; font-weight: 600; cursor: pointer; padding: 2px 4px; }
   .link-btn:hover { text-decoration: underline; }
 
+  /* UU-Remote Style Dual Verification Code Grid (Temp Code + Permanent Password) */
+  .code-panel {
+    border-top: 1px solid var(--border);
+    padding: 14px 18px 15px;
+    background: var(--bg);
+    display: flex; flex-direction: column; gap: 12px;
+  }
+  .code-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  @media (max-width: 960px) { .code-cards { grid-template-columns: 1fr; } }
+  .code-box {
+    padding: 11px 13px; border-radius: 11px;
+    background: var(--card); border: 1px solid var(--border);
+    display: flex; flex-direction: column; gap: 6px;
+  }
+  .code-box-head { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; font-weight: 600; color: var(--muted); }
+  .code-box-val {
+    font-size: 18px; font-weight: 700; letter-spacing: 0.08em; color: var(--text);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .code-box-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px; color: var(--text-2); }
+  .code-policy-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    font-size: 12px; color: var(--text-2);
+  }
+  .mini-select {
+    height: 26px; padding: 0 8px; border-radius: 7px;
+    border: 1px solid var(--border-strong); background: var(--input-bg); color: var(--text);
+    font-size: 11.5px; outline: none; cursor: pointer;
+  }
+
+  /* In-App Embedded Full-Canvas Remote Desktop Overlay (inside SmartRealm main window!) */
+  .remote-stage-overlay {
+    position: fixed; inset: 0; z-index: 75;
+    background: #090c10;
+    display: none; flex-direction: column;
+  }
+  .remote-stage-overlay.open { display: flex; }
+  .remote-stage-bar {
+    height: 44px; flex-shrink: 0;
+    padding: 0 14px 0 80px; /* leave clean space for macOS traffic lights */
+    background: #10151d; border-bottom: 1px solid rgba(255,255,255,0.1);
+    color: #e2edf4; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  }
+  .remote-stage-title { font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+  .remote-stage-frame { flex: 1; width: 100%; border: none; background: #090c10; }
+
   .sec-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   .sec-title { font-size: 14px; font-weight: 700; color: var(--text); display: flex; align-items: center; gap: 8px; }
   .sec-count { font-size: 12px; font-weight: 500; color: var(--muted); }
@@ -814,6 +861,62 @@
           </div>
         </div>
 
+        <!-- UU-Remote Style Local Device ID + Temp Code + Permanent Password -->
+        <div class="code-panel hidden" id="codePanel">
+          <div class="code-cards">
+            <div class="code-box">
+              <div class="code-box-head">
+                <span>本机设备 ID</span>
+                <button class="link-btn" onclick="copyText(state?.remote?.deviceCode || '', '已复制设备 ID')">复制</button>
+              </div>
+              <div class="code-box-val selectable" id="selfDeviceCode">---- ----</div>
+              <div class="code-box-foot"><span>固定设备识别码</span></div>
+            </div>
+
+            <div class="code-box">
+              <div class="code-box-head">
+                <span>临时验证码</span>
+                <div style="display:flex;gap:6px;">
+                  <button class="link-btn" id="btnToggleTempVis" onclick="toggleTempCodeVis()">显示</button>
+                  <button class="link-btn" onclick="rotateTempCode()">刷新</button>
+                </div>
+              </div>
+              <div class="code-box-val selectable" id="selfTempCode">••••••</div>
+              <div class="code-box-foot">
+                <span>刷新后旧码立即作废</span>
+                <button class="link-btn" onclick="copyIdAndTempCode()">一键复制</button>
+              </div>
+            </div>
+
+            <div class="code-box">
+              <div class="code-box-head">
+                <span>永久安全密码</span>
+                <button class="switch" id="permPassSwitch" style="transform:scale(0.84);" onclick="togglePermPassword()"></button>
+              </div>
+              <div class="code-box-val" id="selfPermState" style="font-size:14px;letter-spacing:0;">未设置</div>
+              <div class="code-box-foot">
+                <span>无人值守远程专用</span>
+                <button class="link-btn" onclick="openPermPassModal()">设置 / 修改</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="code-policy-row">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span>临时码自动刷新：</span>
+              <select class="mini-select" id="tempRotateSelect" onchange="updateTempRotatePolicy(this.value)">
+                <option value="manual">手动刷新</option>
+                <option value="onstart">每次开启时重置</option>
+                <option value="hourly">每小时自动刷新</option>
+              </select>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span>同账号设备免密直连</span>
+              <button class="switch" id="sameAcctNoCodeSwitch" style="transform:scale(0.88);" onclick="toggleSameAcctNoCode()"></button>
+            </div>
+          </div>
+        </div>
+
         <div class="perm-guide hidden" id="permGuide">
           <div class="perm-title">首次允许被远程控制，需在 macOS 系统设置中勾选以下权限：</div>
           <div class="perm-row">
@@ -955,10 +1058,14 @@
           </div>
           <div class="set-row">
             <div>
-              <div class="set-row-title">跨网设备互联</div>
+              <div class="set-row-title">异地组网（Tailscale）</div>
               <div class="set-row-sub" id="setMeshSub">未开启</div>
             </div>
-            <button class="switch" id="setMeshSwitch" onclick="toggleMeshFromSettings()"></button>
+            <div class="seg-tabs" id="meshModeSeg">
+              <button class="seg-btn" data-mm="off" onclick="setMeshMode('off')">关闭</button>
+              <button class="seg-btn" data-mm="builtin" onclick="setMeshMode('builtin')">内置组网</button>
+              <button class="seg-btn" data-mm="external" onclick="setMeshMode('external')">系统 Tailscale</button>
+            </div>
           </div>
         </div>
       </div>
@@ -1026,21 +1133,62 @@
   <div class="mini-nodes" id="miniNodes"></div>
 </div>
 
-<!-- Manual Connect Code Modal -->
+<!-- Manual Connect Modal (UU Remote style: Device ID + Verification Code) -->
 <div class="modal-backdrop" id="connectModal" onclick="if(event.target===this)closeConnectModal()">
   <div class="modal">
-    <div class="modal-title">连接码 / 协助链接</div>
-    <div style="font-size:12.5px;color:var(--text-2);">输入对方分享的远程协助链接，或复制本机链接发给同专网设备：</div>
-    <input class="field-input" id="manualRemoteInput" type="text" placeholder="粘贴远程协助链接…">
-    <div id="selfShareRow" class="hidden" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:9px;background:var(--surface);border:1px solid var(--border);font-size:12px;">
-      <span style="color:var(--text-2);">本机远程协助已开启</span>
-      <button class="link-btn" onclick="copySelfRemoteURL()">复制本机协助链接</button>
-    </div>
+    <div class="modal-title">输入设备 ID 与验证码连接</div>
+    <div style="font-size:12px;color:var(--text-2);">支持输入 8 位设备 ID（或专网 IP）与对方的 6 位临时验证码或永久安全密码：</div>
+    <input class="field-input" id="manualRemoteDevice" type="text" placeholder="对方设备 ID（如 90C1 44D7）或专网 IP">
+    <input class="field-input" id="manualRemoteCode" type="password" placeholder="6 位临时验证码 或 永久安全密码">
     <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
       <button class="btn" onclick="closeConnectModal()">取消</button>
-      <button class="btn btn-primary" onclick="connectManual()">进入桌面</button>
+      <button class="btn btn-primary" onclick="connectManual()">验证并进入桌面</button>
     </div>
   </div>
+</div>
+
+<!-- Verification Code Prompt Modal (when clicking "进入桌面" on a protected peer) -->
+<div class="modal-backdrop" id="verifyCodeModal" onclick="if(event.target===this)closeVerifyCodeModal()">
+  <div class="modal">
+    <div class="modal-title" id="verifyModalTitle">输入访问验证码</div>
+    <div style="font-size:12.5px;color:var(--text-2);" id="verifyModalSub">目标设备已开启验证码保护，请输入对方的 6 位临时验证码或永久安全密码：</div>
+    <input class="field-input" id="verifyCodeInput" type="password" placeholder="临时验证码 / 永久安全密码" onkeydown="if(event.key==='Enter')submitVerifyCode()">
+    <div id="verifyCodeErr" style="font-size:12px;color:var(--red);display:none;"></div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+      <button class="btn" onclick="closeVerifyCodeModal()">取消</button>
+      <button class="btn btn-primary" id="verifyCodeBtn" onclick="submitVerifyCode()">验证并进入桌面</button>
+    </div>
+  </div>
+</div>
+
+<!-- Set Permanent Password Modal -->
+<div class="modal-backdrop" id="permPassModal" onclick="if(event.target===this)closePermPassModal()">
+  <div class="modal">
+    <div class="modal-title">设置永久安全密码</div>
+    <div style="font-size:12px;color:var(--text-2);">用于无人值守远程连接本机（6～24 位），仅在本机加盐哈希保存，绝不上传明文。</div>
+    <input class="field-input" id="permPassInput1" type="password" placeholder="输入 6～24 位永久安全密码">
+    <input class="field-input" id="permPassInput2" type="password" placeholder="再次确认永久安全密码" onkeydown="if(event.key==='Enter')savePermPassModal()">
+    <div id="permPassErr" style="font-size:12px;color:var(--red);display:none;"></div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+      <button class="btn" onclick="closePermPassModal()">取消</button>
+      <button class="btn btn-primary" onclick="savePermPassModal()">保存并启用</button>
+    </div>
+  </div>
+</div>
+
+<!-- In-App Embedded Full-Canvas Chinese Remote Desktop Overlay -->
+<div class="remote-stage-overlay" id="remoteStageOverlay">
+  <div class="remote-stage-bar" data-drag="1">
+    <div class="remote-stage-title" data-nodrag="1">
+      <button class="btn btn-sm" style="background:rgba(255,255,255,0.1);border-color:rgba(255,255,255,0.18);color:#fff;" onclick="closeRemoteStage()">← 返回设备列表</button>
+      <span id="remoteStageTitle">SmartRealm 远程桌面</span>
+    </div>
+    <div style="display:flex;gap:8px;" data-nodrag="1">
+      <button class="btn btn-sm" style="background:rgba(255,255,255,0.1);border-color:rgba(255,255,255,0.18);color:#fff;" onclick="toggleRemoteStageFullscreen()">全屏</button>
+      <button class="btn btn-sm btn-danger-soft" onclick="closeRemoteStage()">断开连接</button>
+    </div>
+  </div>
+  <iframe class="remote-stage-frame" id="remoteStageFrame" allow="clipboard-read; clipboard-write; fullscreen; autoplay"></iframe>
 </div>
 
 <!-- First-Run Activation Overlay -->
@@ -1268,48 +1416,221 @@ async function checkRemotePerm() {
   setTimeout(refreshNow, 300);
 }
 
-async function connectPeer(deviceId, ip, url, name) {
+let showTempCode = false;
+let pendingRemotePeer = null;
+
+function copyText(txt, okMsg) {
+  if (!txt) { showToast('暂无可复制内容', true); return; }
+  navigator.clipboard.writeText(txt).then(() => showToast(okMsg || '已复制')).catch(() => showToast('复制失败', true));
+}
+
+function toggleTempCodeVis() {
+  showTempCode = !showTempCode;
+  renderRemote();
+}
+
+function copyIdAndTempCode() {
+  const r = (state && state.remote) || {};
+  if (!r.tempCode) { showToast('请先开启本机远程被控', true); return; }
+  copyText('SmartRealm 远程协助\n设备 ID：' + (r.deviceCode || '') + '\n临时验证码：' + r.tempCode, '已复制设备 ID 与临时验证码');
+}
+
+async function rotateTempCode() {
+  showToast('正在刷新临时验证码…');
+  try {
+    await apiPost('/api/action', { action: 'rotateRemoteCode' });
+    showTempCode = true;
+    showToast('已生成新的临时验证码，旧码已作废');
+    setTimeout(refreshNow, 300);
+  } catch (err) {
+    showToast(err.message || '刷新失败', true);
+  }
+}
+
+function openPermPassModal() {
+  document.getElementById('permPassInput1').value = '';
+  document.getElementById('permPassInput2').value = '';
+  document.getElementById('permPassErr').style.display = 'none';
+  document.getElementById('permPassModal').classList.add('open');
+  setTimeout(() => document.getElementById('permPassInput1').focus(), 60);
+}
+function closePermPassModal() { document.getElementById('permPassModal').classList.remove('open'); }
+
+async function savePermPassModal() {
+  const p1 = document.getElementById('permPassInput1').value.trim();
+  const p2 = document.getElementById('permPassInput2').value.trim();
+  const errEl = document.getElementById('permPassErr');
+  if (p1.length < 6 || p1.length > 24) {
+    errEl.textContent = '永久安全密码长度需为 6～24 位';
+    errEl.style.display = 'block';
+    return;
+  }
+  if (p1 !== p2) {
+    errEl.textContent = '两次输入的密码不一致';
+    errEl.style.display = 'block';
+    return;
+  }
+  try {
+    await apiPost('/api/action', { action: 'setRemotePermPass', enabled: true, password: p1 });
+    closePermPassModal();
+    showToast('永久安全密码已保存并启用');
+    setTimeout(refreshNow, 250);
+  } catch (err) {
+    errEl.textContent = err.message || '保存失败';
+    errEl.style.display = 'block';
+  }
+}
+
+async function togglePermPassword() {
+  const r = (state && state.remote) || {};
+  if (!r.permEnabled && !r.hasPermPassword) {
+    openPermPassModal();
+    return;
+  }
+  const next = !r.permEnabled;
+  try {
+    await apiPost('/api/action', { action: 'setRemotePermPass', enabled: next, password: '' });
+    showToast(next ? '已启用永久安全密码' : '已停用永久安全密码');
+    setTimeout(refreshNow, 250);
+  } catch (err) {
+    showToast(err.message || '切换失败', true);
+  }
+}
+
+async function toggleSameAcctNoCode() {
+  const r = (state && state.remote) || {};
+  const next = !r.sameAccountNoCode;
+  try {
+    await apiPost('/api/action', { action: 'setRemotePolicy', sameAccountNoCode: next });
+    showToast(next ? '已开启同账号设备免密直连' : '已开启全设备验证码保护');
+    setTimeout(refreshNow, 250);
+  } catch (err) {
+    showToast(err.message || '设置失败', true);
+  }
+}
+
+async function updateTempRotatePolicy(val) {
+  try {
+    await apiPost('/api/action', { action: 'setRemotePolicy', rotatePolicy: val });
+    showToast('已更新临时验证码刷新策略');
+    setTimeout(refreshNow, 250);
+  } catch (err) {
+    showToast(err.message || '设置失败', true);
+  }
+}
+
+function openRemoteStage(embedUrl, title) {
+  document.getElementById('remoteStageTitle').textContent = 'SmartRealm 远程桌面 · ' + (title || '远程设备');
+  document.getElementById('remoteStageFrame').src = embedUrl;
+  document.getElementById('remoteStageOverlay').classList.add('open');
+}
+
+function closeRemoteStage() {
+  document.getElementById('remoteStageOverlay').classList.remove('open');
+  document.getElementById('remoteStageFrame').src = 'about:blank';
+}
+
+function toggleRemoteStageFullscreen() {
+  const el = document.getElementById('remoteStageOverlay');
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  else if (el.requestFullscreen) el.requestFullscreen().catch(() => {});
+}
+
+function openVerifyCodeModal(peer) {
+  pendingRemotePeer = peer;
+  document.getElementById('verifyModalTitle').textContent = '验证并连接 · ' + (peer.name || peer.ip || peer.deviceId);
+  document.getElementById('verifyCodeInput').value = '';
+  document.getElementById('verifyCodeErr').style.display = 'none';
+  document.getElementById('verifyCodeModal').classList.add('open');
+  setTimeout(() => document.getElementById('verifyCodeInput').focus(), 60);
+}
+function closeVerifyCodeModal() {
+  document.getElementById('verifyCodeModal').classList.remove('open');
+  pendingRemotePeer = null;
+}
+
+async function submitVerifyCode() {
+  if (!pendingRemotePeer) return;
+  const code = document.getElementById('verifyCodeInput').value.trim();
+  const errEl = document.getElementById('verifyCodeErr');
+  const btn = document.getElementById('verifyCodeBtn');
+  if (!code) { errEl.textContent = '请输入临时验证码或永久安全密码'; errEl.style.display = 'block'; return; }
+  errEl.style.display = 'none';
+  btn.disabled = true; btn.textContent = '正在校验…';
+  try {
+    const data = await apiPost('/api/action', {
+      action: 'connectRemote',
+      deviceId: pendingRemotePeer.deviceId || '',
+      ip: pendingRemotePeer.ip || '',
+      url: pendingRemotePeer.url || '',
+      name: pendingRemotePeer.name || '',
+      code
+    });
+    const peerName = pendingRemotePeer.name || pendingRemotePeer.ip || pendingRemotePeer.deviceId;
+    closeVerifyCodeModal();
+    if (data.embedUrl) {
+      openRemoteStage(data.embedUrl, peerName);
+    } else {
+      showToast('已建立远程连接');
+    }
+  } catch (err) {
+    errEl.textContent = err.message || '验证码校验失败';
+    errEl.style.display = 'block';
+  } finally {
+    btn.disabled = false; btn.textContent = '验证并进入桌面';
+  }
+}
+
+async function connectPeer(deviceId, ip, url, name, code) {
   const key = deviceId || ip || url;
   if (connectingPeers[key]) return;
   connectingPeers[key] = true;
+  lastRemoteSig = '';
   renderRemote();
-  showToast('正在打开 ' + (name || ip) + ' 的远程桌面…');
+  showToast('正在连接 ' + (name || ip || deviceId) + '…');
   try {
-    await apiPost('/api/action', { action: 'connectRemote', deviceId: deviceId || '', ip: ip || '', url: url || '', name: name || '' });
-    showToast('已打开远程桌面窗口');
+    const data = await apiPost('/api/action', {
+      action: 'connectRemote',
+      deviceId: deviceId || '',
+      ip: ip || '',
+      url: url || '',
+      name: name || '',
+      code: code || ''
+    });
+    if (data.needCode) {
+      openVerifyCodeModal({ deviceId, ip, url, name });
+    } else if (data.embedUrl) {
+      openRemoteStage(data.embedUrl, name || ip || deviceId);
+    }
   } catch (err) {
     showToast(err.message || '无法建立远程桌面连接', true);
   } finally {
     delete connectingPeers[key];
+    lastRemoteSig = '';
     renderRemote();
   }
 }
 
 function openConnectModal() {
-  const r = (state && state.remote) || {};
-  document.getElementById('selfShareRow').classList.toggle('hidden', !(r.running && r.url));
-  document.getElementById('manualRemoteInput').value = '';
+  document.getElementById('manualRemoteDevice').value = '';
+  document.getElementById('manualRemoteCode').value = '';
   document.getElementById('connectModal').classList.add('open');
-  setTimeout(() => document.getElementById('manualRemoteInput').focus(), 60);
+  setTimeout(() => document.getElementById('manualRemoteDevice').focus(), 60);
 }
 function closeConnectModal() { document.getElementById('connectModal').classList.remove('open'); }
 async function connectManual() {
-  const val = document.getElementById('manualRemoteInput').value.trim();
-  if (!val) { showToast('请输入协助链接或设备 IP', true); return; }
+  const dev = document.getElementById('manualRemoteDevice').value.trim();
+  const code = document.getElementById('manualRemoteCode').value.trim();
+  if (!dev) { showToast('请输入对方设备 ID 或专网 IP', true); return; }
   closeConnectModal();
-  const isURL = val.startsWith('http://') || val.startsWith('https://');
-  await connectPeer('', isURL ? '' : val, isURL ? val : ('http://' + val + ':7444/'), val);
-}
-function copySelfRemoteURL() {
-  const u = state && state.remote && state.remote.url;
-  if (!u) return;
-  navigator.clipboard.writeText(u).then(() => showToast('已复制本机协助链接')).catch(() => showToast('复制失败', true));
+  const isURL = dev.startsWith('http://') || dev.startsWith('https://');
+  const isIP = /^\d+\.\d+\.\d+\.\d+/.test(dev);
+  await connectPeer(isURL || isIP ? '' : dev, isIP ? dev : '', isURL ? dev : '', dev, code);
 }
 
-function toggleMeshFromSettings() {
-  if (!state) return;
-  if (state.mesh && state.mesh.running) doAction('stopMesh', '正在关闭设备互联…');
-  else doAction('startMesh', '正在开启设备互联…');
+function setMeshMode(mode) {
+  const label = mode === 'off' ? '已关闭异地组网（Tailscale）' : (mode === 'builtin' ? '正在切换至内置组网…' : '已切换为跟随系统 Tailscale');
+  doAction('setMeshMode', label, { meshMode: mode });
 }
 
 function switchLogSub(sub) {
@@ -1610,6 +1931,22 @@ function renderRemote() {
     sub.textContent = r.lastError ? ('上次开启失败：' + r.lastError) : '开启后，你的其他设备可随时一键远程控制这台电脑';
   }
 
+  const codePanel = document.getElementById('codePanel');
+  codePanel.classList.toggle('hidden', !r.running);
+  if (r.running) {
+    document.getElementById('selfDeviceCode').textContent = r.deviceCode || '---- ----';
+    document.getElementById('selfTempCode').textContent = showTempCode ? (r.tempCode || '------') : '••••••';
+    document.getElementById('btnToggleTempVis').textContent = showTempCode ? '隐藏' : '显示';
+    const permSw = document.getElementById('permPassSwitch');
+    permSw.classList.toggle('on', !!r.permEnabled);
+    document.getElementById('selfPermState').textContent = r.permEnabled ? '已启用（••••••）' : (r.hasPermPassword ? '已暂停' : '未设置');
+    document.getElementById('sameAcctNoCodeSwitch').classList.toggle('on', !!r.sameAccountNoCode);
+    const sel = document.getElementById('tempRotateSelect');
+    if (sel && document.activeElement !== sel) {
+      sel.value = r.tempRotatePolicy || 'manual';
+    }
+  }
+
   const guide = document.getElementById('permGuide');
   const showGuide = !!(r.running && r.needsPerm);
   guide.classList.toggle('hidden', !showGuide);
@@ -1638,7 +1975,7 @@ function renderRemote() {
     const eb = document.getElementById('remoteEmptyBtn');
     eb.disabled = !!m.connecting;
     eb.textContent = m.connecting ? '正在连接…' : '一键开启设备互联';
-    eb.onclick = () => doAction('startMesh', '正在开启设备互联…');
+    eb.onclick = () => setMeshMode('builtin');
     return;
   }
 
@@ -1759,11 +2096,20 @@ function renderSettings() {
     coreAct.innerHTML = '<button class="btn btn-sm btn-primary" onclick="doAction(\'startCore\',\'正在启动内置加速引擎…\')">启动内置引擎</button>';
   }
 
-  document.getElementById('setMeshSwitch').classList.toggle('on', !!m.running);
-  document.getElementById('setMeshSub').textContent = m.running
-    ? ('已连接' + (m.selfIP ? ' · 专网地址 ' + m.selfIP : ''))
-    : (m.connecting ? '正在连接…' : '未开启');
-  document.getElementById('setVerSub').textContent = '版本 v' + (s.version || '1.3.5') + ' · Ed25519 离线验签 · 自动静默更新';
+  const meshMode = s.meshMode || 'builtin';
+  document.querySelectorAll('#meshModeSeg .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.mm === meshMode));
+  if (meshMode === 'off') {
+    document.getElementById('setMeshSub').textContent = '已关闭 · 不启动内置组网，也不探测外部 Tailscale（零占用）';
+  } else if (meshMode === 'external') {
+    document.getElementById('setMeshSub').textContent = m.running
+      ? ('跟随系统 Tailscale · 专网地址 ' + (m.selfIP || '已连接'))
+      : '跟随系统 Tailscale · 本机 Tailscale 当前未运行';
+  } else {
+    document.getElementById('setMeshSub').textContent = m.running
+      ? ('内置组网运行中 · 专网地址 ' + (m.selfIP || ''))
+      : (m.connecting ? '正在连接内置组网…' : '内置组网待机中');
+  }
+  document.getElementById('setVerSub').textContent = '版本 v' + (s.version || '1.4.0') + ' · Ed25519 离线验签 · 自动静默更新';
   applyTheme(currentTheme, false);
 }
 

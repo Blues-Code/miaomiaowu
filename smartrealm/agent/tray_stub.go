@@ -40,6 +40,7 @@ type trayMeshState struct {
 type trayState struct {
 	NeedsEnroll bool               `json:"needsEnroll,omitempty"`
 	Theme       string             `json:"theme,omitempty"`
+	MeshMode    string             `json:"meshMode,omitempty"` // off | builtin | external
 	Online      bool               `json:"online"`
 	Version     string             `json:"version"`
 	Node        string             `json:"node"`
@@ -79,15 +80,20 @@ type trayCallbacks struct {
 	OnStartMesh         func()
 	OnStopMesh          func()
 	GetBuiltinMeshState func() (trayMeshState, bool)
-	OnStartRemote       func()
-	OnStopRemote        func()
-	OnGrantRemote       func(pane string)
-	OnCheckRemotePerm   func()
-	GetRemoteStatus     func() remoteAssistStatus
-	EnrichMeshPeers     func(peers []trayMeshPeer) []trayMeshPeer
-	OnConnectRemote     func(deviceID, meshIP, rawURL, deviceName string) error
-	OnSetTheme          func(theme string)
-	GetTheme            func() string
+	OnStartRemote         func()
+	OnStopRemote          func()
+	OnGrantRemote         func(pane string)
+	OnCheckRemotePerm     func()
+	OnRotateRemoteCode    func() error
+	OnSetRemotePermPass   func(enabled bool, password string) error
+	OnSetRemotePolicy     func(sameAccountNoCode *bool, rotatePolicy string) error
+	GetRemoteStatus       func() remoteAssistStatus
+	EnrichMeshPeers       func(peers []trayMeshPeer) []trayMeshPeer
+	OnConnectRemote       func(deviceID, meshIP, rawURL, deviceName, code string) (embedURL string, needCode bool, err error)
+	OnSetTheme            func(theme string)
+	GetTheme              func() string
+	OnSetMeshMode         func(mode string)
+	GetMeshMode           func() string
 }
 
 func readLocalMeshState() trayMeshState { return trayMeshState{} }
