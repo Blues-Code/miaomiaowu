@@ -320,8 +320,8 @@ static SRAppDelegate *srDelegate = nil;
     if (!self.statusItem || !self.statusItem.button) return;
     NSImage *img = [[NSImage alloc] initWithData:data];
     if (!img) return;
-    [img setSize:NSMakeSize(18, 18)];
-    img.template = NO;
+    [img setSize:NSMakeSize(19, 19)];
+    img.template = YES;
     self.statusItem.button.image = img;
 }
 
