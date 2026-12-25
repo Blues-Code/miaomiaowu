@@ -266,8 +266,10 @@ func (r *RemoteManager) pollLocalSessions(token string, force bool) (int, []stri
 	}
 
 	var parsed struct {
-		Connections int `json:"connections"`
-		Sessions    []struct {
+		Connections     int   `json:"connections"`
+		ScreenRecording *bool `json:"screenRecording"`
+		Accessibility   *bool `json:"accessibility"`
+		Sessions        []struct {
 			ID          string `json:"id"`
 			SessionID   string `json:"sessionID"`
 			ClientID    string `json:"clientId"`
@@ -278,6 +280,25 @@ func (r *RemoteManager) pollLocalSessions(token string, force bool) (int, []stri
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return 0, nil
+	}
+	if runtime.GOOS == "darwin" && (parsed.ScreenRecording != nil || parsed.Accessibility != nil) {
+		ns := parsed.ScreenRecording != nil && !*parsed.ScreenRecording
+		na := parsed.Accessibility != nil && !*parsed.Accessibility
+		var hint string
+		switch {
+		case ns && na:
+			hint = "请开启「屏幕录制」与「辅助功能」权限以允许远程查看与操作"
+		case ns:
+			hint = "请开启「屏幕录制」权限以允许对方查看本机屏幕"
+		case na:
+			hint = "请开启「辅助功能」权限以允许远程控制鼠标与键盘"
+		}
+		r.mu.Lock()
+		r.needsScreenPerm = ns
+		r.needsAccessPerm = na
+		r.needsPerm = ns || na
+		r.permHint = hint
+		r.mu.Unlock()
 	}
 	var ids []string
 	var peers []string
@@ -427,7 +448,8 @@ func (r *RemoteManager) SetSecurityPolicy(sameAccountNoCode *bool, rotatePolicy 
 
 // VerifyAccessCode verifies a user-supplied code against the live 6-char TempCode OR
 // the salted SHA-256 Permanent Password, with per-client brute-force rate limiting (5 fails -> 60s lock).
-func (r *RemoteManager) VerifyAccessCode(clientKey, code string) (realToken string, remaining int, lockedSecs int, ok bool) {
+// usedTempCode is true ONLY when the temporary code matched (so callers can burn-after-use rotate it).
+func (r *RemoteManager) VerifyAccessCode(clientKey, code string) (realToken string, usedTempCode bool, remaining int, lockedSecs int, ok bool) {
 	code = strings.TrimSpace(code)
 	if clientKey == "" {
 		clientKey = "default"
@@ -436,7 +458,7 @@ func (r *RemoteManager) VerifyAccessCode(clientKey, code string) (realToken stri
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.running || r.tempCode == "" {
-		return "", 0, 0, false
+		return "", false, 0, 0, false
 	}
 
 	now := time.Now()
@@ -446,13 +468,15 @@ func (r *RemoteManager) VerifyAccessCode(clientKey, code string) (realToken stri
 		if secs < 1 {
 			secs = 1
 		}
-		return "", 0, secs, false
+		return "", false, 0, secs, false
 	}
 
 	matched := false
+	matchedTemp := false
 	// 1. Check 6-char temporary code (case-insensitive)
 	if len(code) > 0 && subtle.ConstantTimeCompare([]byte(strings.ToUpper(code)), []byte(strings.ToUpper(r.tempCode))) == 1 {
 		matched = true
+		matchedTemp = true
 	}
 	// 2. Check permanent password (case-sensitive salted SHA-256)
 	if !matched && r.cfg.RemotePermEnabled && r.cfg.RemotePermHash != "" && len(code) > 0 {
@@ -464,7 +488,7 @@ func (r *RemoteManager) VerifyAccessCode(clientKey, code string) (realToken stri
 
 	if matched {
 		delete(r.authFails, clientKey)
-		return r.tempCode, 5, 0, true
+		return r.tempCode, matchedTemp, 5, 0, true
 	}
 
 	if st == nil {
@@ -475,9 +499,9 @@ func (r *RemoteManager) VerifyAccessCode(clientKey, code string) (realToken stri
 	if st.count >= 5 {
 		st.count = 0
 		st.lockedUntil = now.Add(60 * time.Second)
-		return "", 0, 60, false
+		return "", false, 0, 60, false
 	}
-	return "", 5 - st.count, 0, false
+	return "", false, 5 - st.count, 0, false
 }
 
 func (r *RemoteManager) setErr(err error) {
@@ -841,7 +865,21 @@ func (r *RemoteManager) Start(ctx context.Context, meshIP string) error {
 	r.mu.Unlock()
 
 	r.restartHourlyRotatorIfNeeded()
-	log.Printf("remote: TailRemote started (codeLen=%d needsScreen=%v needsAccess=%v)", len(tempCode), needsScreen, needsAccess)
+	if tempCode != "" {
+		r.pollLocalSessions(tempCode, true)
+	}
+	r.mu.Lock()
+	ns := r.needsScreenPerm
+	na := r.needsAccessPerm
+	r.mu.Unlock()
+	if runtime.GOOS == "darwin" && (ns || na) {
+		if ns {
+			r.OpenPermissionPane("screen")
+		} else {
+			r.OpenPermissionPane("accessibility")
+		}
+	}
+	log.Printf("remote: TailRemote started (codeLen=%d needsScreen=%v needsAccess=%v)", len(tempCode), ns, na)
 	return nil
 }
 
@@ -998,4 +1036,16 @@ func (r *RemoteManager) OpenPermissionPane(pane string) {
 	default:
 		_ = exec.Command("open", "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture").Start()
 	}
+}
+
+// OpenVirtualDriverInstaller launches TailRemote's native UI on Windows so the user can approve
+// the one-time Microsoft-signed Virtual Display Driver (VDD) UAC installation.
+func (r *RemoteManager) OpenVirtualDriverInstaller() error {
+	if runtime.GOOS != "windows" {
+		return nil
+	}
+	if !r.IsInstalled() {
+		return errors.New("远程桌面组件尚未安装")
+	}
+	return exec.Command(r.binaryPath()).Start()
 }

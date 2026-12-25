@@ -13,6 +13,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -405,6 +406,7 @@ func (m *CoreManager) FetchSubscriptionURL(ctx context.Context) (string, error) 
 }
 
 // SyncSubscription downloads the Clash/Mihomo YAML and writes config.yaml with managed controller/port/TUN settings.
+// Retries across domestic + primary origins (and built-in proxy if running) so transient 502s or v2rayN teardown resets never break sync.
 func (m *CoreManager) SyncSubscription(ctx context.Context, overrideURL string) error {
 	subURL := strings.TrimSpace(overrideURL)
 	if subURL == "" {
@@ -418,28 +420,94 @@ func (m *CoreManager) SyncSubscription(ctx context.Context, overrideURL string) 
 		_ = saveConfig(m.cfgPath, m.cfg)
 	}
 
-	client := directCoreHTTPClient(20 * time.Second)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, subURL, nil)
-	if err != nil {
-		return err
+	// Build candidate URLs: primary subURL + alternate origin (mesh.smartrealm.net <-> cfg.Server)
+	candidates := []string{subURL}
+	if u, perr := url.Parse(subURL); perr == nil && u.Host != "" {
+		cn := strings.TrimRight(strings.TrimSpace(cnEntryOrigin), "/")
+		sv := strings.TrimRight(strings.TrimSpace(m.cfg.Server), "/")
+		for _, altOrigin := range []string{cn, sv} {
+			if altOrigin == "" {
+				continue
+			}
+			if au, aerr := url.Parse(altOrigin); aerr == nil && au.Host != "" && !strings.EqualFold(au.Host, u.Host) {
+				u2 := *u
+				u2.Scheme = au.Scheme
+				u2.Host = au.Host
+				candidates = append(candidates, u2.String())
+			}
+		}
 	}
-	req.Header.Set("User-Agent", "ClashMeta/1.18 SmartRealm-Agent/"+agentVersion)
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("拉取订阅配置失败: %w", err)
+
+	clients := []*http.Client{directCoreHTTPClient(20 * time.Second)}
+	if m.IsRunning() {
+		if pu, perr := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", managedMixedPort)); perr == nil {
+			clients = append(clients, &http.Client{
+				Timeout: 20 * time.Second,
+				Transport: &http.Transport{
+					Proxy:                 http.ProxyURL(pu),
+					DialContext:           (&net.Dialer{Timeout: 8 * time.Second}).DialContext,
+					TLSHandshakeTimeout:   8 * time.Second,
+					ResponseHeaderTimeout: 15 * time.Second,
+					DisableKeepAlives:     true,
+				},
+			})
+		}
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("拉取订阅配置返回 HTTP %d", resp.StatusCode)
+
+	var raw []byte
+	var lastErr error
+	for attempt := 0; attempt < 3 && len(raw) == 0; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Duration(attempt) * 800 * time.Millisecond):
+			}
+		}
+		for _, candURL := range candidates {
+			for _, cli := range clients {
+				req, err := http.NewRequestWithContext(ctx, http.MethodGet, candURL, nil)
+				if err != nil {
+					lastErr = err
+					continue
+				}
+				req.Header.Set("User-Agent", "ClashMeta/1.18 SmartRealm-Agent/"+agentVersion)
+				resp, err := cli.Do(req)
+				if err != nil {
+					lastErr = fmt.Errorf("拉取订阅配置失败: %w", err)
+					continue
+				}
+				body, rerr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+				resp.Body.Close()
+				if resp.StatusCode != http.StatusOK {
+					lastErr = fmt.Errorf("拉取订阅配置返回 HTTP %d", resp.StatusCode)
+					continue
+				}
+				if rerr != nil {
+					lastErr = rerr
+					continue
+				}
+				text := string(body)
+				if len(body) < 128 || !strings.Contains(text, "proxies:") || !strings.Contains(text, "rules:") {
+					lastErr = errors.New("订阅内容格式无效，缺少 proxies 或 rules")
+					continue
+				}
+				raw = body
+				lastErr = nil
+				break
+			}
+			if len(raw) > 0 {
+				break
+			}
+		}
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return err
+	if len(raw) == 0 {
+		if lastErr != nil {
+			return lastErr
+		}
+		return errors.New("拉取订阅配置失败")
 	}
 	text := string(raw)
-	if len(raw) < 128 || !strings.Contains(text, "proxies:") || !strings.Contains(text, "rules:") {
-		return errors.New("订阅内容格式无效，缺少 proxies 或 rules")
-	}
 
 	m.mu.Lock()
 	tunEnabled := m.tunOn
@@ -583,14 +651,16 @@ func (m *CoreManager) Start(ctx context.Context) error {
 		return err
 	}
 
-	// Enable System Proxy by default (even alongside TUN, or when TUN is off)
-	wantSysProxy := !m.cfg.DisableManagedSysProxy
+	// Ensure at least one takeover mode (System Proxy or TUN) is enabled when starting built-in core,
+	// so closing v2rayN never leaves built-in Mihomo running with neither System Proxy nor TUN active.
+	wantSysProxy := !m.cfg.DisableManagedSysProxy || !tunEnabled
 	if wantSysProxy {
 		if err := setSystemProxy(true, "127.0.0.1", managedMixedPort); err != nil {
 			log.Printf("core: setSystemProxy(true) warning: %v", err)
 		} else {
 			m.mu.Lock()
 			m.sysProxyOn = true
+			m.cfg.DisableManagedSysProxy = false
 			m.mu.Unlock()
 		}
 	}
@@ -817,8 +887,13 @@ func (m *CoreManager) MigrateFromExternal(ctx context.Context) error {
 		return err
 	}
 	if err := m.SyncSubscription(ctx, ""); err != nil {
-		m.setError(err)
-		return err
+		// If a valid cached config.yaml already exists on disk, don't abort cutover on transient network/502 error
+		if cached, rerr := os.ReadFile(m.configYAMLPath()); rerr == nil && len(cached) > 256 && strings.Contains(string(cached), "proxies:") {
+			log.Printf("core: subscription sync warning during migration (%v) — continuing with cached profile", err)
+		} else {
+			m.setError(err)
+			return err
+		}
 	}
 
 	// Start built-in mihomo in System Proxy mode first (zero elevation prompts)

@@ -392,6 +392,14 @@ func (m *MeshManager) QueryMeshState() (trayMeshState, bool) {
 	}
 	if st.Self != nil {
 		res.SelfName = strings.TrimSpace(st.Self.HostName)
+		if up, ok := st.User[st.Self.UserID]; ok {
+			acct := strings.TrimSpace(up.LoginName)
+			acct = strings.TrimPrefix(acct, "sr-")
+			if at := strings.IndexByte(acct, '@'); at > 0 {
+				acct = acct[:at]
+			}
+			res.Account = acct
+		}
 		for _, ip := range st.Self.TailscaleIPs {
 			if ip.Is4() {
 				res.SelfIP = ip.String()
@@ -470,6 +478,33 @@ func startTSNetRemoteProxy(srv *tsnet.Server, port int, remoteMgr *RemoteManager
 	httpsProxy := httputil.NewSingleHostReverseProxy(httpsTarget)
 	httpsProxy.Transport = insecureTr
 
+	var burnMu sync.Mutex
+	burnTokens := map[string]bool{}
+	triggerBurn := func(tok string) {
+		if remoteMgr == nil || tok == "" {
+			return
+		}
+		burnMu.Lock()
+		pending := burnTokens[tok]
+		if pending {
+			delete(burnTokens, tok)
+		}
+		burnMu.Unlock()
+		if !pending {
+			return
+		}
+		go func() {
+			time.Sleep(350 * time.Millisecond)
+			cctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			if err := remoteMgr.RotateTempCode(cctx, ""); err != nil {
+				log.Printf("remote: burn-after-use rotate failed: %v", err)
+			} else {
+				log.Printf("remote: temporary code burned & rotated after single use")
+			}
+			cancel()
+		}()
+	}
+
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/sr-meta" {
 			w.Header().Set("Content-Type", "application/json")
@@ -500,7 +535,7 @@ func startTSNetRemoteProxy(srv *tsnet.Server, port int, remoteMgr *RemoteManager
 			if host, _, herr := net.SplitHostPort(clientKey); herr == nil && host != "" {
 				clientKey = host
 			}
-			realTok, remaining, lockedSecs, ok := remoteMgr.VerifyAccessCode(clientKey, req.Code)
+			realTok, usedTemp, remaining, lockedSecs, ok := remoteMgr.VerifyAccessCode(clientKey, req.Code)
 			if !ok {
 				if lockedSecs > 0 {
 					w.WriteHeader(http.StatusTooManyRequests)
@@ -516,6 +551,13 @@ func startTSNetRemoteProxy(srv *tsnet.Server, port int, remoteMgr *RemoteManager
 					"error": fmt.Sprintf("验证码错误，还可尝试 %d 次", remaining),
 				})
 				return
+			}
+			if usedTemp && realTok != "" {
+				burnMu.Lock()
+				burnTokens[realTok] = true
+				burnMu.Unlock()
+				// Fallback auto-burn in case client doesn't redeem /t/<tok> within 4s
+				time.AfterFunc(4*time.Second, func() { triggerBurn(realTok) })
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"ok":   true,
@@ -533,7 +575,7 @@ func startTSNetRemoteProxy(srv *tsnet.Server, port int, remoteMgr *RemoteManager
 				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "invalid request"})
 				return
 			}
-			if err := runLocalHostOp(req.Op); err != nil {
+			if err := runLocalHostOp(req.Op, remoteMgr); err != nil {
 				w.WriteHeader(http.StatusInternalServerError)
 				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
 				return
@@ -550,14 +592,22 @@ func startTSNetRemoteProxy(srv *tsnet.Server, port int, remoteMgr *RemoteManager
 		}
 		_ = conn.Close()
 
+		redeemTok := ""
+		if strings.HasPrefix(r.URL.Path, "/t/") {
+			redeemTok = strings.Trim(strings.TrimPrefix(r.URL.Path, "/t/"), "/")
+		}
+
 		// Try HTTPS first (TailRemote Direct uses self-signed TLS by default), fallback to HTTP
 		tConn, terr := tls.DialWithDialer(&net.Dialer{Timeout: 800 * time.Millisecond}, "tcp", fmt.Sprintf("127.0.0.1:%d", port), &tls.Config{InsecureSkipVerify: true})
 		if terr == nil {
 			_ = tConn.Close()
 			httpsProxy.ServeHTTP(w, r)
-			return
+		} else {
+			httpProxy.ServeHTTP(w, r)
 		}
-		httpProxy.ServeHTTP(w, r)
+		if redeemTok != "" {
+			triggerBurn(redeemTok)
+		}
 	})
 	pSrv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 	go func() {
@@ -566,8 +616,13 @@ func startTSNetRemoteProxy(srv *tsnet.Server, port int, remoteMgr *RemoteManager
 	return ln, pSrv
 }
 
-func runLocalHostOp(op string) error {
+func runLocalHostOp(op string, rm *RemoteManager) error {
 	switch strings.ToLower(strings.TrimSpace(op)) {
+	case "install-vdd":
+		if rm != nil {
+			return rm.OpenVirtualDriverInstaller()
+		}
+		return nil
 	case "lock":
 		if runtime.GOOS == "darwin" {
 			return exec.Command("pmset", "displaysleepnow").Start()
@@ -1036,7 +1091,12 @@ window.addEventListener('message',function(e){
           srPost({type:'sr-mode-applied',ok:true,msg:'已切换至超级屏（'+w+'×'+h+'）'});
           location.assign('/display/'+encodeURIComponent(res.id));
         }else{
-          srPost({type:'sr-mode-applied',ok:false,error:res.error||'创建超级屏失败（Windows 首次使用需在被控端确认虚拟屏驱动）'});
+          var errMsg=String((res&&(res.error||res.message))||'');
+          if(errMsg.toLowerCase().indexOf('virtual display driver')!==-1||(res&&res.code==='vdd-not-installed')){
+            srPost({type:'sr-vdd-needed'});
+          }else{
+            srPost({type:'sr-mode-applied',ok:false,error:errMsg||'创建超级屏失败'});
+          }
         }
       });
     }).catch(function(err){

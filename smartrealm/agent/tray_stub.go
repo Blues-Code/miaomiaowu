@@ -29,6 +29,7 @@ type trayMeshState struct {
 	Running     bool           `json:"running"`
 	Connecting  bool           `json:"connecting,omitempty"`
 	State       string         `json:"state"`
+	Account     string         `json:"account,omitempty"`
 	SelfName    string         `json:"selfName"`
 	SelfIP      string         `json:"selfIP"`
 	OnlineCount int            `json:"onlineCount"`
@@ -114,6 +115,8 @@ func trayTaskStart(_, _, _, _ string) {}
 func trayTaskFinish(_, _ string, _ error) {}
 
 func updateTrayState(_ trayState) {}
+
+func snapshotTrayState() trayState { return trayState{} }
 
 func showTrayPanel() {}
 

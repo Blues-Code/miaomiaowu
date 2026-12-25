@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "1.7.2"
+	agentVersion           = "1.7.3"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -1098,6 +1098,32 @@ func pushStatus(ctx context.Context, cfg *AgentConfig, apiBase, jobID, action st
 	if err != nil {
 		return err
 	}
+	// Immediately publish live Online + Routes to local desktop UI so the panel NEVER stays stuck
+	// at "代理未开启 / 0 节点" if exitIP/speedtest is slow or url-test switches route mid-measurement.
+	trayRoutesInit := make([]trayRouteItem, 0, len(st.routes))
+	for _, cn := range st.routes {
+		trayRoutesInit = append(trayRoutesInit, trayRouteItem{
+			Name:   cn,
+			Active: cn == st.nowClean,
+		})
+	}
+	initDelay := 0
+	if rows := st.history[st.nowClean]; len(rows) > 0 {
+		initDelay = int(rows[len(rows)-1][1])
+	}
+	curSnap := snapshotTrayState()
+	updateTrayState(trayState{
+		Online:    true,
+		Node:      st.nowClean,
+		Fixed:     st.fixedClean,
+		DelayMs:   func() int { if initDelay > 0 { return initDelay }; return curSnap.DelayMs }(),
+		LossPct:   curSnap.LossPct,
+		JitterMs:  curSnap.JitterMs,
+		DownMbps:  curSnap.DownMbps,
+		ExitIP:    curSnap.ExitIP,
+		ServerURL: cfg.Server,
+		Routes:    trayRoutesInit,
+	})
 	exitIP, err := cfg.exitIP(ctx)
 	if err != nil {
 		return err
@@ -1119,6 +1145,25 @@ func pushStatus(ctx context.Context, cfg *AgentConfig, apiBase, jobID, action st
 	downMbps := measureThroughput(ctx, cfg.transport, cfg.Server, st.nowClean, action == "measure")
 	after, err := readGroupState(ctx, apiBase, secret, cfg.ProxyGroup)
 	if err != nil || after.nowRaw != st.nowRaw || after.fixedClean != st.fixedClean {
+		// Even if url-test switched routes during measurement, refresh tray immediately with the new active node
+		if err == nil && after != nil && len(after.routes) > 0 {
+			nextRoutes := make([]trayRouteItem, 0, len(after.routes))
+			for _, cn := range after.routes {
+				nextRoutes = append(nextRoutes, trayRouteItem{Name: cn, Active: cn == after.nowClean})
+			}
+			updateTrayState(trayState{
+				Online:    true,
+				Node:      after.nowClean,
+				Fixed:     after.fixedClean,
+				DelayMs:   warm,
+				LossPct:   lossPct,
+				JitterMs:  jitterMs,
+				DownMbps:  downMbps,
+				ExitIP:    exitIP,
+				ServerURL: cfg.Server,
+				Routes:    nextRoutes,
+			})
+		}
 		return errors.New("route changed during measurement")
 	}
 	effectiveFixed := st.fixedClean
@@ -2209,6 +2254,25 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		loggedStandby = false
 		setActiveClashBase(apiBase)
 		proxyActive.Store(true)
+		// Immediately hydrate local desktop UI with live nodes & active route (<20ms)
+		if initSt, rerr := readGroupState(ctx, apiBase, cfg.effectiveClashSecret(), cfg.ProxyGroup); rerr == nil && initSt != nil {
+			initRoutes := make([]trayRouteItem, 0, len(initSt.routes))
+			for _, cn := range initSt.routes {
+				initRoutes = append(initRoutes, trayRouteItem{Name: cn, Active: cn == initSt.nowClean})
+			}
+			initDelay := 0
+			if rows := initSt.history[initSt.nowClean]; len(rows) > 0 {
+				initDelay = int(rows[len(rows)-1][1])
+			}
+			updateTrayState(trayState{
+				Online:    true,
+				Node:      initSt.nowClean,
+				Fixed:     initSt.fixedClean,
+				DelayMs:   initDelay,
+				ServerURL: cfg.Server,
+				Routes:    initRoutes,
+			})
+		}
 		modeLabel := "external v2rayN/Mihomo"
 		if isBuiltin {
 			modeLabel = "built-in SmartRealm Mihomo"
