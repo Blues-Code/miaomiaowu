@@ -40,8 +40,10 @@ try {
         Remove-Item -Force $Target
         throw "SHA256 mismatch! expected=$Expected actual=$Actual"
     }
-    & $Target verify-release --sums $SumsPath --sig $SigPath --file $Target --name $BinName
-    if ($LASTEXITCODE -ne 0) {
+    $vp = Start-Process -FilePath $Target `
+        -ArgumentList @("verify-release", "--sums", $SumsPath, "--sig", $SigPath, "--file", $Target, "--name", $BinName) `
+        -Wait -PassThru -WindowStyle Hidden
+    if ($vp.ExitCode -ne 0) {
         Remove-Item -Force $Target
         throw "Ed25519 offline release signature verification FAILED!"
     }

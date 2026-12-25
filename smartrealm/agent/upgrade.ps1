@@ -3,6 +3,7 @@
 # Usage:
 #   irm https://sub.example.com/agent/upgrade.ps1 | iex
 $ErrorActionPreference = "Stop"
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072
 
 $CfgPath = Join-Path $env:USERPROFILE ".smartrealm-agent\config.json"
 $Server = $env:SR_SERVER
@@ -19,9 +20,17 @@ $InstallDir = Join-Path $env:LOCALAPPDATA "SmartRealm"
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 $BinName  = "smartrealm-agent-windows-amd64.exe"
 $Target   = Join-Path $InstallDir "smartrealm-agent.exe"
-$Tmp      = "$Target.new"
+# Must end with .exe on Windows so Start-Process can execute it for signature pre-flight
+$Tmp      = Join-Path $InstallDir "smartrealm-agent.new.exe"
 $SumsPath = Join-Path $InstallDir "SHA256SUMS.txt.tmp"
 $SigPath  = Join-Path $InstallDir "SHA256SUMS.txt.sig.tmp"
+
+function Invoke-VerifyBinary($ExePath, $Sums, $Sig, $FileToCheck, $NameInSums) {
+    $p = Start-Process -FilePath $ExePath `
+        -ArgumentList @("verify-release", "--sums", $Sums, "--sig", $Sig, "--file", $FileToCheck, "--name", $NameInSums) `
+        -Wait -PassThru -WindowStyle Hidden
+    return ($p.ExitCode -eq 0)
+}
 
 try {
     Write-Host "[1/4] Downloading signed manifest & offline Ed25519 signature ..." -ForegroundColor Cyan
@@ -34,11 +43,12 @@ try {
     Write-Host "[3/4] Verifying offline Ed25519 signature & SHA256 ..." -ForegroundColor Cyan
     $VerifiedWithLocal = $false
     if (Test-Path $Target) {
-        & $Target verify-release --sums $SumsPath --sig $SigPath --file $Tmp --name $BinName *> $null
-        if ($LASTEXITCODE -eq 0) {
-            $VerifiedWithLocal = $true
-            Write-Host "      Ed25519 signature + SHA256 verified OK (trusted local binary)." -ForegroundColor Green
-        }
+        try {
+            if (Invoke-VerifyBinary $Target $SumsPath $SigPath $Tmp $BinName) {
+                $VerifiedWithLocal = $true
+                Write-Host "      Ed25519 signature + SHA256 verified OK (trusted local binary)." -ForegroundColor Green
+            }
+        } catch {}
     }
     if (-not $VerifiedWithLocal) {
         $Sums = Get-Content $SumsPath -Raw
@@ -49,8 +59,7 @@ try {
         if ($Actual -ne $Expected) {
             throw "SHA256 mismatch! expected=$Expected actual=$Actual"
         }
-        & $Tmp verify-release --sums $SumsPath --sig $SigPath --file $Tmp --name $BinName
-        if ($LASTEXITCODE -ne 0) {
+        if (-not (Invoke-VerifyBinary $Tmp $SumsPath $SigPath $Tmp $BinName)) {
             throw "Ed25519 offline release signature verification FAILED!"
         }
         Write-Host "      SHA256 + Ed25519 verified OK." -ForegroundColor Green
@@ -58,9 +67,15 @@ try {
 
     Write-Host "[4/4] Restarting smartrealm-agent ..." -ForegroundColor Cyan
     Get-Process -Name "smartrealm-agent" -ErrorAction SilentlyContinue | Stop-Process -Force
+    Start-Sleep -Milliseconds 600
     Move-Item -Force $Tmp $Target
-    & $Target version
-    Start-Process -FilePath $Target -ArgumentList "run" -WindowStyle Hidden
+    $TaskName = "SmartRealmAgent"
+    try {
+        schtasks /Create /TN $TaskName /TR "`"$Target`" run" /SC ONLOGON /RL LIMITED /IT /F | Out-Null
+        schtasks /Run /TN $TaskName | Out-Null
+    } catch {
+        Start-Process -FilePath $Target -ArgumentList "run" -WindowStyle Hidden
+    }
     Write-Host "Upgraded & restarted cleanly!" -ForegroundColor Green
 } finally {
     Remove-Item -Force -ErrorAction SilentlyContinue $SumsPath, $SigPath, $Tmp
