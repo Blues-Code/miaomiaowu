@@ -547,6 +547,10 @@ func loadTrayTasks() {
 	now := time.Now().Unix()
 	changed := false
 	for i := range loaded {
+		if strings.ContainsRune(loaded[i].Detail, '\uFFFD') {
+			loaded[i].Detail = strings.ReplaceAll(loaded[i].Detail, "\uFFFD", "")
+			changed = true
+		}
 		if loaded[i].Status == "running" {
 			loaded[i].Status = "done"
 			if loaded[i].FinishedAt == 0 {
@@ -640,10 +644,7 @@ func trayTaskFinish(id, detail string, err error) {
 			if err != nil {
 				trayTasks[i].Status = "error"
 				if d := strings.TrimSpace(err.Error()); d != "" {
-					if len(d) > 80 {
-						d = d[:80] + "…"
-					}
-					trayTasks[i].Detail = d
+					trayTasks[i].Detail = truncateRunes(d, 64, true)
 				}
 			} else {
 				trayTasks[i].Status = "done"

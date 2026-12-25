@@ -34,13 +34,27 @@ import (
 )
 
 const (
-	agentVersion           = "1.3.6"
+	agentVersion           = "1.3.7"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
 	maxLogBytes            = 1 << 20 // 1 MiB hard cap for local log file
 	releaseVerifyPubKeyHex = "8a29616a39a96386a8339eae37fb1a408c6d15fe87cead5a2426530f3616be1d"
 )
+
+func truncateRunes(s string, max int, ellipsis bool) string {
+	if max <= 0 {
+		return ""
+	}
+	rs := []rune(s)
+	if len(rs) <= max {
+		return s
+	}
+	if ellipsis {
+		return string(rs[:max]) + "…"
+	}
+	return string(rs[:max])
+}
 
 func detectOSUser() string {
 	name := ""
@@ -59,10 +73,7 @@ func detectOSUser() string {
 	if idx := strings.LastIndex(name, "\\"); idx >= 0 && idx+1 < len(name) {
 		name = name[idx+1:]
 	}
-	if len(name) > 64 {
-		name = name[:64]
-	}
-	return name
+	return truncateRunes(name, 64, false)
 }
 
 // detectMachineID returns a privacy-preserving 16-hex SHA-256 fingerprint of the
@@ -290,11 +301,7 @@ func detectHardwareModel() string {
 		} else if hw != "" {
 			parts = append(parts, hw)
 		}
-		res := strings.Join(parts, " · ")
-		if len(res) > 64 {
-			res = res[:64]
-		}
-		return res
+		return truncateRunes(strings.Join(parts, " · "), 64, false)
 	case "linux":
 		distro := ""
 		if b, err := os.ReadFile("/etc/os-release"); err == nil {
@@ -324,19 +331,11 @@ func detectHardwareModel() string {
 		if hw != "" && !strings.EqualFold(hw, distro) {
 			parts = append(parts, hw)
 		}
-		res := strings.Join(parts, " · ")
-		if len(res) > 64 {
-			res = res[:64]
-		}
-		return res
+		return truncateRunes(strings.Join(parts, " · "), 64, false)
 	case "windows":
 		if out, err := exec.Command("powershell", "-NoProfile", "-Command",
 			"[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $os=(Get-CimInstance Win32_OperatingSystem).Caption -replace '^Microsoft\\s+',''; $m=(Get-CimInstance Win32_ComputerSystem).Model; if($m){ \"$os · $m\" } else { $os }").Output(); err == nil {
-			res := strings.TrimSpace(string(out))
-			if len(res) > 64 {
-				res = res[:64]
-			}
-			return res
+			return truncateRunes(strings.TrimSpace(string(out)), 64, false)
 		}
 	}
 	return ""
