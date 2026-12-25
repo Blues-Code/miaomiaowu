@@ -1280,6 +1280,16 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                               ) : !fresh ? (
                                 <small>休眠</small>
                               ) : null}
+                              {d.traffic &&
+                                d.traffic.todayUp + d.traffic.todayDown > 0 && (
+                                  <small
+                                    title={`本机今日流量 ↑${fmtBytes(d.traffic.todayUp)} ↓${fmtBytes(d.traffic.todayDown)} · 累计 ${fmtBytes(d.traffic.totalUp + d.traffic.totalDown)}`}
+                                  >
+                                    {fmtBytes(
+                                      d.traffic.todayUp + d.traffic.todayDown,
+                                    )}
+                                  </small>
+                                )}
                             </button>
                           );
                         })}

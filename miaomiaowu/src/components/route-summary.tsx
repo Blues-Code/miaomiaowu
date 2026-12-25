@@ -256,6 +256,17 @@ export function DeviceSummary({
             </strong>
           </div>
         )}
+        {d.traffic && (d.traffic.totalUp > 0 || d.traffic.totalDown > 0) && (
+          <div
+            title={`今日 ↑${fmtBytesShort(d.traffic.todayUp)} ↓${fmtBytesShort(d.traffic.todayDown)} · 累计 ↑${fmtBytesShort(d.traffic.totalUp)} ↓${fmtBytesShort(d.traffic.totalDown)}`}
+          >
+            本机流量
+            <strong>
+              {fmtBytesShort(d.traffic.todayUp + d.traffic.todayDown)}{" "}
+              <small>今日</small>
+            </strong>
+          </div>
+        )}
         <span data-alert={!exit}>
           {exit ? <ShieldCheck size={15} /> : <ShieldAlert size={15} />}
           {stale ? "上次出口" : exit ? "实测出口" : "出口异常"} {d.ip}
@@ -264,6 +275,14 @@ export function DeviceSummary({
     </div>
   );
 }
+
+const fmtBytesShort = (b: number) => {
+  if (!b || b <= 0) return "0 B";
+  if (b < 1024) return `${b} B`;
+  if (b < 1024 * 1024) return `${(b / 1024).toFixed(0)} K`;
+  if (b < 1024 * 1024 * 1024) return `${(b / 1024 / 1024).toFixed(1)} M`;
+  return `${(b / 1024 / 1024 / 1024).toFixed(2)} G`;
+};
 
 export function fleetRows(devices: Device[], now: number) {
   const groups = new Map<

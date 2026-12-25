@@ -60,6 +60,14 @@ if ($Name) { $ArgsList += @("--name", $Name) }
 & $Target @ArgsList
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-Write-Host "`nStarting SmartRealm Agent in background ..." -ForegroundColor Green
-Start-Process -FilePath $Target -ArgumentList "run" -WindowStyle Hidden
-Write-Host "Installed at $Target and running! Refresh SmartRealm console to view live status." -ForegroundColor Green
+Write-Host "`nStarting SmartRealm Agent & registering logon autostart ..." -ForegroundColor Green
+$TaskName = "SmartRealmAgent"
+try {
+    schtasks /Create /TN $TaskName /TR "`"$Target`" run" /SC ONLOGON /RL LIMITED /IT /F | Out-Null
+    schtasks /Run /TN $TaskName | Out-Null
+    Write-Host "Registered scheduled task '$TaskName' and started in desktop session!" -ForegroundColor Green
+} catch {
+    Start-Process -FilePath $Target -ArgumentList "run" -WindowStyle Hidden
+    Write-Host "Installed at $Target and started in background!" -ForegroundColor Green
+}
+Write-Host "Refresh SmartRealm console to view live status." -ForegroundColor Green

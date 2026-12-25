@@ -68,6 +68,15 @@ export type Device = {
   jitterMs?: number;
   p95Ms?: number;
   downMbps?: number;
+  traffic?: {
+    todayUp: number;
+    todayDown: number;
+    totalUp: number;
+    totalDown: number;
+    upRate: number;
+    downRate: number;
+    day?: string;
+  };
   values?: Record<string, number>;
   tested?: number;
   state?: string;

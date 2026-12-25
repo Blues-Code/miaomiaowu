@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "0.7.6"
+	agentVersion           = "0.7.7"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -892,6 +892,110 @@ func measureThroughput(ctx context.Context, tr *http.Transport, serverURL, node 
 	return mbps
 }
 
+var (
+	trafficMu      sync.Mutex
+	trafficUpTotal int64
+	trafficDnTotal int64
+	trafficUpRate  int64
+	trafficDnRate  int64
+	trafficLoaded  bool
+	trafficSaveAt  time.Time
+)
+
+func trafficFilePath() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".smartrealm-agent", "traffic.json")
+}
+
+func loadTrafficTotals() {
+	trafficMu.Lock()
+	defer trafficMu.Unlock()
+	if trafficLoaded {
+		return
+	}
+	trafficLoaded = true
+	p := trafficFilePath()
+	if p == "" {
+		return
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil || len(raw) == 0 {
+		return
+	}
+	var st struct {
+		Up   int64 `json:"up"`
+		Down int64 `json:"down"`
+	}
+	if json.Unmarshal(raw, &st) == nil {
+		if st.Up > 0 {
+			trafficUpTotal = st.Up
+		}
+		if st.Down > 0 {
+			trafficDnTotal = st.Down
+		}
+	}
+}
+
+func saveTrafficTotalsLocked() {
+	p := trafficFilePath()
+	if p == "" {
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(p), 0o700)
+	raw, err := json.Marshal(map[string]int64{
+		"up":   trafficUpTotal,
+		"down": trafficDnTotal,
+	})
+	if err != nil {
+		return
+	}
+	tmp := p + ".tmp"
+	if os.WriteFile(tmp, raw, 0o600) == nil {
+		_ = os.Rename(tmp, p)
+	}
+}
+
+func recordTrafficSample(up, down int64) {
+	if up < 0 {
+		up = 0
+	}
+	if down < 0 {
+		down = 0
+	}
+	trafficMu.Lock()
+	trafficUpRate = up
+	trafficDnRate = down
+	trafficUpTotal += up
+	trafficDnTotal += down
+	shouldSave := time.Since(trafficSaveAt) >= 30*time.Second
+	if shouldSave {
+		trafficSaveAt = time.Now()
+		go func(u, d int64) {
+			p := trafficFilePath()
+			if p == "" {
+				return
+			}
+			_ = os.MkdirAll(filepath.Dir(p), 0o700)
+			if raw, err := json.Marshal(map[string]int64{"up": u, "down": d}); err == nil {
+				tmp := p + ".tmp"
+				if os.WriteFile(tmp, raw, 0o600) == nil {
+					_ = os.Rename(tmp, p)
+				}
+			}
+		}(trafficUpTotal, trafficDnTotal)
+	}
+	trafficMu.Unlock()
+}
+
+func snapshotTrafficTotals() (upTotal, downTotal, upRate, downRate int64) {
+	trafficMu.Lock()
+	defer trafficMu.Unlock()
+	return trafficUpTotal, trafficDnTotal, trafficUpRate, trafficDnRate
+}
+
 func pushStatus(ctx context.Context, cfg *AgentConfig, apiBase, jobID, action string) error {
 	st, err := readGroupState(ctx, apiBase, cfg.ClashSecret, cfg.ProxyGroup)
 	if err != nil {
@@ -925,20 +1029,25 @@ func pushStatus(ctx context.Context, cfg *AgentConfig, apiBase, jobID, action st
 	if rows := st.history[st.nowClean]; len(rows) > 0 {
 		delay = int(rows[len(rows)-1][1])
 	}
+	tUp, tDown, uRate, dRate := snapshotTrafficTotals()
 	payload := map[string]any{
-		"kind":     "status",
-		"routes":   st.routes,
-		"node":     st.nowClean,
-		"fixed":    effectiveFixed,
-		"delay":    delay,
-		"cold":     cold,
-		"warm":     warm,
-		"lossPct":  lossPct,
-		"jitterMs": jitterMs,
-		"p95Ms":    p95Ms,
-		"downMbps": downMbps,
-		"ip":       exitIP,
-		"strategy": "native",
+		"kind":        "status",
+		"routes":      st.routes,
+		"node":        st.nowClean,
+		"fixed":       effectiveFixed,
+		"delay":       delay,
+		"cold":        cold,
+		"warm":        warm,
+		"lossPct":     lossPct,
+		"jitterMs":    jitterMs,
+		"p95Ms":       p95Ms,
+		"downMbps":    downMbps,
+		"trafficUp":   tUp,
+		"trafficDown": tDown,
+		"upRate":      uRate,
+		"downRate":    dRate,
+		"ip":          exitIP,
+		"strategy":    "native",
 	}
 	if len(st.history) > 0 {
 		payload["history"] = st.history
@@ -1032,6 +1141,8 @@ func findActiveClashAPI(ctx context.Context, configured, secret string) string {
 	add(configured)
 	for _, u := range []string{
 		"http://127.0.0.1:10814",
+		"http://127.0.0.1:10813",
+		"http://127.0.0.1:10812",
 		"http://127.0.0.1:9090",
 		"http://127.0.0.1:9097",
 		"http://127.0.0.1:10815",
@@ -1215,6 +1326,7 @@ func cmdRun(args []string) error {
 	osUser := detectOSUser()
 	machineID := detectMachineID()
 	trimLogIfOversized(*cfgPath)
+	loadTrafficTotals()
 
 	var proxyActive atomic.Bool
 	var activeClashMu sync.RWMutex
@@ -1376,6 +1488,7 @@ func cmdRun(args []string) error {
 			var lastSubRev string
 			for {
 				trimLogIfOversized(*cfgPath)
+	loadTrafficTotals()
 				host := detectComputerName()
 				if host != "" {
 					msg := map[string]any{
@@ -1553,6 +1666,7 @@ func cmdRun(args []string) error {
 					if err := dec.Decode(&pkt); err != nil {
 						break
 					}
+					recordTrafficSample(pkt.Up, pkt.Down)
 					updateTraySpeed(pkt.Up, pkt.Down)
 				}
 				resp.Body.Close()

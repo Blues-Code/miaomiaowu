@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"sync"
+	"time"
 
 	"fyne.io/systray"
 )
@@ -111,6 +113,16 @@ func runWithTray(ctx context.Context, cancel context.CancelFunc, headless bool, 
 	panelURL, stopPanel := startLocalPanelServer(ctx, cancel, serverURL, cb)
 	defer stopPanel()
 
+	var workerOnce sync.Once
+	startWorker := func() {
+		workerOnce.Do(func() {
+			go func() {
+				worker()
+				stopTray()
+			}()
+		})
+	}
+
 	onReady := func() {
 		trayMu.Lock()
 		trayIconOnline = -1
@@ -155,10 +167,7 @@ func runWithTray(ctx context.Context, cancel context.CancelFunc, headless bool, 
 		trayMu.Unlock()
 		updateWinMenu(st)
 
-		go func() {
-			worker()
-			stopTray()
-		}()
+		startWorker()
 
 		go func() {
 			for {
@@ -202,6 +211,17 @@ func runWithTray(ctx context.Context, cancel context.CancelFunc, headless bool, 
 		trayMu.Unlock()
 		cancel()
 	}
+
+	// Fallback: if systray fails to initialize (e.g. non-interactive Session 0),
+	// still run the telemetry/control worker so the device never stays permanently offline.
+	go func() {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(3 * time.Second):
+			startWorker()
+		}
+	}()
 
 	systray.Run(onReady, onExit)
 }
