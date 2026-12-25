@@ -1034,13 +1034,13 @@
           </div>
 
           <div class="code-policy-row">
-            <div style="display:flex;align-items:center;gap:8px;">
-              <span>临时码自动刷新：</span>
-              <select class="mini-select" id="tempRotateSelect" onchange="updateTempRotatePolicy(this.value)">
-                <option value="manual">手动刷新</option>
-                <option value="onstart">每次开启时重置</option>
-                <option value="hourly">每小时自动刷新</option>
-              </select>
+            <div style="display:flex;align-items:center;gap:10px;">
+              <span>临时码刷新</span>
+              <div class="seg-tabs" id="tempRotateSeg">
+                <button class="seg-btn" data-rp="manual" onclick="updateTempRotatePolicy('manual')">手动</button>
+                <button class="seg-btn" data-rp="onstart" onclick="updateTempRotatePolicy('onstart')">每次开启</button>
+                <button class="seg-btn" data-rp="hourly" onclick="updateTempRotatePolicy('hourly')">每小时</button>
+              </div>
             </div>
             <div style="display:flex;align-items:center;gap:8px;">
               <span>同账号设备免密直连</span>
@@ -2261,8 +2261,8 @@ function renderRemote() {
     document.getElementById('permPassSwitch').classList.toggle('on', !!r.permEnabled);
     document.getElementById('selfPermState').textContent = r.permEnabled ? '已启用（••••••）' : (r.hasPermPassword ? '已暂停' : '未设置');
     document.getElementById('sameAcctNoCodeSwitch').classList.toggle('on', !!r.sameAccountNoCode);
-    const sel = document.getElementById('tempRotateSelect');
-    if (sel && document.activeElement !== sel) sel.value = r.tempRotatePolicy || 'manual';
+    const rp = r.tempRotatePolicy || 'manual';
+    document.querySelectorAll('#tempRotateSeg .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.rp === rp));
   }
 
   const guide = document.getElementById('permGuide');
