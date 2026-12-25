@@ -75,29 +75,36 @@ type trayTaskItem struct {
 }
 
 type trayState struct {
-	Online    bool            `json:"online"`
-	Version   string          `json:"version"`
-	Node      string          `json:"node"`
-	Fixed     string          `json:"fixed"`
-	DelayMs   int             `json:"delayMs"`
-	LossPct   int             `json:"lossPct"`
-	JitterMs  int             `json:"jitterMs"`
-	DownMbps  float64         `json:"downMbps"`
-	ExitIP    string          `json:"exitIP"`
-	ServerURL string          `json:"serverURL"`
-	UpSpeed   int64           `json:"upSpeed"`
-	DownSpeed int64           `json:"downSpeed"`
-	Routes    []trayRouteItem `json:"routes"`
-	Mesh      trayMeshState   `json:"mesh"`
-	Tasks     []trayTaskItem  `json:"tasks"`
+	Online    bool             `json:"online"`
+	Version   string           `json:"version"`
+	Node      string           `json:"node"`
+	Fixed     string           `json:"fixed"`
+	DelayMs   int              `json:"delayMs"`
+	LossPct   int              `json:"lossPct"`
+	JitterMs  int              `json:"jitterMs"`
+	DownMbps  float64          `json:"downMbps"`
+	ExitIP    string           `json:"exitIP"`
+	ServerURL string           `json:"serverURL"`
+	UpSpeed   int64            `json:"upSpeed"`
+	DownSpeed int64            `json:"downSpeed"`
+	Routes    []trayRouteItem  `json:"routes"`
+	Mesh      trayMeshState    `json:"mesh"`
+	Tasks     []trayTaskItem   `json:"tasks"`
+	Core      coreEngineStatus `json:"core"`
 }
 
 type trayCallbacks struct {
-	OnMeasure func()
-	OnAll     func()
-	OnSelect  func(node string)
-	OnAuto    func()
-	OnQuit    func()
+	OnMeasure        func()
+	OnAll            func()
+	OnSelect         func(node string)
+	OnAuto           func()
+	OnQuit           func()
+	OnStartCore      func()
+	OnStopCore       func()
+	OnToggleSysProxy func()
+	OnToggleTUN      func()
+	OnRefreshSub     func()
+	GetCoreStatus    func() coreEngineStatus
 }
 
 var (
@@ -415,7 +422,15 @@ func updateTrayState(st trayState) {
 func taskActionLabel(action string) string {
 	switch strings.TrimSpace(action) {
 	case "refreshSub":
-		return "远程刷新订阅"
+		return "刷新订阅配置"
+	case "startCore":
+		return "启动内置代理"
+	case "stopCore":
+		return "停止内置代理"
+	case "toggleSysProxy":
+		return "切换系统代理"
+	case "toggleTun":
+		return "切换 TUN 全局"
 	case "select":
 		return "切换线路"
 	case "auto":
@@ -756,6 +771,9 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		}
 		st := snapshotTrayState()
 		st.Mesh = readLocalMeshState()
+		if cb.GetCoreStatus != nil {
+			st.Core = cb.GetCoreStatus()
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		_ = json.NewEncoder(w).Encode(st)
@@ -819,6 +837,26 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			go openAgentLogFile()
 		case "clearTasks":
 			clearTrayTasks()
+		case "startCore":
+			if cb.OnStartCore != nil {
+				go cb.OnStartCore()
+			}
+		case "stopCore":
+			if cb.OnStopCore != nil {
+				go cb.OnStopCore()
+			}
+		case "toggleSysProxy":
+			if cb.OnToggleSysProxy != nil {
+				go cb.OnToggleSysProxy()
+			}
+		case "toggleTun":
+			if cb.OnToggleTUN != nil {
+				go cb.OnToggleTUN()
+			}
+		case "refreshSub":
+			if cb.OnRefreshSub != nil {
+				go cb.OnRefreshSub()
+			}
 		case "quit":
 			go func() {
 				if cb.OnQuit != nil {

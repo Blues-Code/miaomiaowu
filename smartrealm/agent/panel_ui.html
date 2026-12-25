@@ -142,6 +142,37 @@
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
     padding-top: 7px; border-top: 1px solid var(--border);
   }
+  .core-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 5px;
+    padding-top: 7px; border-top: 1px solid var(--border);
+  }
+  .core-left { display: flex; align-items: center; gap: 4px; flex-wrap: nowrap; min-width: 0; }
+  .core-tag {
+    font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 5px;
+    background: var(--card-2); color: var(--muted); white-space: nowrap;
+  }
+  .core-tag.builtin { background: var(--ok-soft); color: var(--ok); }
+  .core-tag.external { background: var(--accent-soft); color: var(--accent); }
+  .core-pill {
+    font-size: 10px; font-weight: 600; padding: 2px 7px; border-radius: 6px;
+    border: 1px solid var(--border); background: var(--card-2); color: var(--muted);
+    cursor: pointer; transition: all 0.14s; white-space: nowrap;
+  }
+  .core-pill:hover { border-color: var(--accent); color: var(--accent); }
+  .core-pill.on { background: var(--ok-soft); color: var(--ok); border-color: transparent; }
+  .core-pill.stop:hover { background: var(--bad-soft); color: var(--bad); border-color: transparent; }
+  .core-start-btn {
+    width: 100%; height: 28px; border-radius: 8px; border: none;
+    background: var(--accent); color: #fff; font-size: 11.5px; font-weight: 600;
+    cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    transition: opacity 0.14s;
+  }
+  .core-start-btn:hover:not(:disabled) { opacity: 0.92; }
+  .core-start-btn:disabled { opacity: 0.55; cursor: wait; }
+  .core-err {
+    font-size: 10.5px; color: var(--bad); padding: 4px 7px; border-radius: 6px;
+    background: var(--bad-soft); word-break: break-word;
+  }
   .speeds {
     display: flex; align-items: center; gap: 10px;
     font-size: 11px; font-variant-numeric: tabular-nums; font-weight: 600;
@@ -488,6 +519,8 @@
         <polyline id="sparkLine" fill="none" stroke="#10b981" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" points="0,18 96,18"/>
       </svg>
     </div>
+    <div class="core-bar" id="coreBar"></div>
+    <div class="core-err" id="coreErr" style="display:none"></div>
   </section>
 
   <section class="actions">
@@ -877,6 +910,11 @@ async function doAction(action, extra) {
     if (action === 'all') showToast('正在并发测速全部节点…');
     if (action === 'auto') showToast('正在恢复自动择优…');
     if (action === 'select') showToast('正在切换至 ' + (extra && extra.node || ''));
+    if (action === 'startCore') showToast('正在启动 SmartRealm 内置代理…');
+    if (action === 'stopCore') showToast('正在停止内置代理并恢复系统代理…');
+    if (action === 'toggleSysProxy') showToast('正在切换系统代理…');
+    if (action === 'toggleTun') showToast('正在切换 TUN 全局模式…');
+    if (action === 'refreshSub') showToast('正在同步最新订阅配置…');
     const res = await fetch('/api/action?t=' + encodeURIComponent(token), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -927,7 +965,10 @@ function setProv(p) {
 function renderNodes() {
   const listEl = document.getElementById('nodeList');
   if (!state || !state.online) {
-    listEl.innerHTML = '<div class="empty"><strong>等待 v2rayN / Mihomo 启动</strong><span>开启本地代理后将自动接入节点列表</span></div>';
+    const downloading = state && state.core && state.core.downloading;
+    listEl.innerHTML = downloading
+      ? '<div class="empty"><strong>正在下载并校验内置代理内核…</strong><span>首次启动自动拉取约 10MB，完成后自动连接</span></div>'
+      : '<div class="empty"><strong>代理未开启</strong><span>点击上方「启动 SmartRealm 内置代理」即可免装 v2rayN 一键上网</span></div>';
     document.getElementById('nodeCount').textContent = '待机';
     return;
   }
@@ -1021,15 +1062,53 @@ function renderMesh() {
   }).join('');
 }
 
+function renderCoreBar(st) {
+  const bar = document.getElementById('coreBar');
+  const errEl = document.getElementById('coreErr');
+  const c = st.core || {};
+  if (c.lastError) {
+    errEl.style.display = 'block';
+    errEl.textContent = c.lastError;
+  } else {
+    errEl.style.display = 'none';
+  }
+  if (c.mode === 'builtin') {
+    const sysCls = c.systemProxy ? 'core-pill on' : 'core-pill';
+    const tunCls = c.tunEnabled ? 'core-pill on' : 'core-pill';
+    bar.innerHTML = `
+      <div class="core-left">
+        <span class="core-tag builtin">内置内核</span>
+        <button type="button" class="${sysCls}" onclick="doAction('toggleSysProxy')">系统代理</button>
+        <button type="button" class="${tunCls}" onclick="doAction('toggleTun')">TUN 全局</button>
+      </div>
+      <div class="core-left">
+        <button type="button" class="core-pill" onclick="doAction('refreshSub')">同步订阅</button>
+        <button type="button" class="core-pill stop" onclick="doAction('stopCore')">停止</button>
+      </div>`;
+  } else if (c.mode === 'external') {
+    bar.innerHTML = `
+      <div class="core-left">
+        <span class="core-tag external">外部 v2rayN</span>
+      </div>
+      <div class="core-left">
+        <button type="button" class="core-pill" onclick="doAction('refreshSub')">同步订阅</button>
+      </div>`;
+  } else {
+    const busy = !!c.downloading;
+    bar.innerHTML = `<button type="button" class="core-start-btn" ${busy ? 'disabled' : ''} onclick="doAction('startCore')">${busy ? '正在下载并启动内置内核…' : '一键启动 SmartRealm 内置代理'}</button>`;
+  }
+}
+
 function applyState(st) {
   state = st;
-  document.getElementById('ver').textContent = 'v' + (st.version || '0.6.0');
+  document.getElementById('ver').textContent = 'v' + (st.version || '0.8.0');
   const pill = document.getElementById('statusPill');
   const stText = document.getElementById('statusText');
   pill.classList.toggle('on', !!st.online);
-  stText.textContent = st.online ? '已连接' : '待机中';
+  stText.textContent = st.online ? '已连接' : '未连接';
 
-  document.getElementById('curNode').textContent = st.online ? (st.node || '已连接') : '等待 v2rayN / Mihomo 启动';
+  document.getElementById('curNode').textContent = st.online ? (st.node || '已连接') : 'SmartRealm 内置代理未启动';
+  renderCoreBar(st);
   const dEl = document.getElementById('curDelay');
   dEl.className = 'delay-badge ' + delayClass(st.delayMs);
   dEl.textContent = st.online && st.delayMs > 0 ? (st.delayMs + ' ms') : '-- ms';

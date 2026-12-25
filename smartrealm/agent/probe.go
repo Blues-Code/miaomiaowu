@@ -22,8 +22,13 @@ const latencyURL = "https://www.gstatic.com/generate_204"
 var expectedExit string
 
 func (c *AgentConfig) resolveProxy(ctx context.Context, base string) error {
-	if c.ProxyURL == "" {
-		raw, code, err := clashRequest(ctx, base, c.ClashSecret, "GET", "/configs", nil, 3*time.Second)
+	return c.resolveProxyWithSecret(ctx, base, c.effectiveClashSecret(), false)
+}
+
+func (c *AgentConfig) resolveProxyWithSecret(ctx context.Context, base, secret string, forceController bool) error {
+	proxyStr := c.ProxyURL
+	if forceController || proxyStr == "" {
+		raw, code, err := clashRequest(ctx, base, secret, "GET", "/configs", nil, 3*time.Second)
 		var ports struct {
 			Mixed int `json:"mixed-port"`
 			Socks int `json:"socks-port"`
@@ -46,9 +51,12 @@ func (c *AgentConfig) resolveProxy(ctx context.Context, base string) error {
 		if port < 1 || port > 65535 {
 			return errors.New("no active Mihomo proxy port; set --proxy")
 		}
-		c.ProxyURL = scheme + "://" + net.JoinHostPort(api.Hostname(), strconv.Itoa(port))
+		proxyStr = scheme + "://" + net.JoinHostPort(api.Hostname(), strconv.Itoa(port))
+		if !forceController {
+			c.ProxyURL = proxyStr
+		}
 	}
-	u, err := url.Parse(c.ProxyURL)
+	u, err := url.Parse(proxyStr)
 	if err != nil || u.Hostname() == "" || (u.Scheme != "socks5" && u.Scheme != "socks5h" && u.Scheme != "http" && u.Scheme != "https") {
 		return errors.New("invalid proxy URL")
 	}

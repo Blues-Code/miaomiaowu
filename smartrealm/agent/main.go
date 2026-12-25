@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "0.7.7"
+	agentVersion           = "0.8.0"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -331,7 +331,7 @@ func detectHardwareModel() string {
 		return res
 	case "windows":
 		if out, err := exec.Command("powershell", "-NoProfile", "-Command",
-			"$os=(Get-CimInstance Win32_OperatingSystem).Caption -replace '^Microsoft\\s+',''; $m=(Get-CimInstance Win32_ComputerSystem).Model; if($m){ \"$os · $m\" } else { $os }").Output(); err == nil {
+			"[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $os=(Get-CimInstance Win32_OperatingSystem).Caption -replace '^Microsoft\\s+',''; $m=(Get-CimInstance Win32_ComputerSystem).Model; if($m){ \"$os · $m\" } else { $os }").Output(); err == nil {
 			res := strings.TrimSpace(string(out))
 			if len(res) > 64 {
 				res = res[:64]
@@ -367,18 +367,35 @@ func trimLogIfOversized(cfgPath string) {
 }
 
 type AgentConfig struct {
-	ReportInterval     int `json:"reportInterval,omitempty"`
-	transport          *http.Transport
-	Server             string `json:"server"`
-	DeviceID           string `json:"deviceId"`
-	FID                string `json:"fid"`
-	Label              string `json:"label"`
-	PrivateKey         string `json:"privateKey"` // base64 raw 64-byte ed25519 private key
-	ClashAPI           string `json:"clashApi"`
-	ClashSecret        string `json:"clashSecret,omitempty"`
-	ProxyGroup         string `json:"proxyGroup,omitempty"`
-	ProxyURL           string `json:"proxyUrl,omitempty"`
-	DisableAutoUpgrade bool   `json:"disableAutoUpgrade,omitempty"`
+	ReportInterval         int `json:"reportInterval,omitempty"`
+	transport              *http.Transport
+	runtimeSecret          string
+	Server                 string `json:"server"`
+	DeviceID               string `json:"deviceId"`
+	FID                    string `json:"fid"`
+	Label                  string `json:"label"`
+	PrivateKey             string `json:"privateKey"` // base64 raw 64-byte ed25519 private key
+	ClashAPI               string `json:"clashApi"`
+	ClashSecret            string `json:"clashSecret,omitempty"`
+	ProxyGroup             string `json:"proxyGroup,omitempty"`
+	ProxyURL               string `json:"proxyUrl,omitempty"`
+	SubURL                 string `json:"subUrl,omitempty"`
+	ManagedEnabled         bool   `json:"managedEnabled,omitempty"`
+	ManagedSecret          string `json:"managedSecret,omitempty"`
+	ManagedTUN             bool   `json:"managedTun,omitempty"`
+	DisableManagedSysProxy bool   `json:"disableManagedSysProxy,omitempty"`
+	DisableAutoUpgrade     bool   `json:"disableAutoUpgrade,omitempty"`
+}
+
+func (c *AgentConfig) effectiveClashSecret() string {
+	if c.runtimeSecret != "" {
+		return c.runtimeSecret
+	}
+	return c.ClashSecret
+}
+
+func jsonUnmarshalHelper(data []byte, v any) error {
+	return json.Unmarshal(data, v)
 }
 
 func defaultConfigPath() string {
@@ -569,7 +586,7 @@ func clashRequest(ctx context.Context, base, secret, method, path string, body a
 // Use the controller's own completed URL-test round; a manual selector
 // or a single successful ping is not evidence of the best route.
 func bestMeasured(ctx context.Context, cfg *AgentConfig, base, current string) bool {
-	raw, code, err := clashRequest(ctx, base, cfg.ClashSecret, http.MethodGet, "/proxies", nil, 4*time.Second)
+	raw, code, err := clashRequest(ctx, base, cfg.effectiveClashSecret(), http.MethodGet, "/proxies", nil, 4*time.Second)
 	if err != nil || code != 200 {
 		return false
 	}
@@ -760,6 +777,7 @@ func cmdEnroll(args []string) error {
 		*proxyURL = fmt.Sprintf("socks5h://127.0.0.1:%d", opts.Proxy)
 	}
 	detectedAPI := discoverClashAPI(*clashAPI, *clashSecret)
+	hasExternal := findActiveClashAPI(context.Background(), *clashAPI, *clashSecret) != ""
 	cfg := &AgentConfig{
 		ReportInterval: opts.Interval,
 		Server:         strings.TrimRight(*server, "/"),
@@ -771,6 +789,7 @@ func cmdEnroll(args []string) error {
 		ClashSecret:    *clashSecret,
 		ProxyGroup:     *proxyGroup,
 		ProxyURL:       *proxyURL,
+		ManagedEnabled: !hasExternal,
 	}
 	if err := saveConfig(*cfgPath, cfg); err != nil {
 		return err
@@ -997,7 +1016,8 @@ func snapshotTrafficTotals() (upTotal, downTotal, upRate, downRate int64) {
 }
 
 func pushStatus(ctx context.Context, cfg *AgentConfig, apiBase, jobID, action string) error {
-	st, err := readGroupState(ctx, apiBase, cfg.ClashSecret, cfg.ProxyGroup)
+	secret := cfg.effectiveClashSecret()
+	st, err := readGroupState(ctx, apiBase, secret, cfg.ProxyGroup)
 	if err != nil {
 		return err
 	}
@@ -1020,7 +1040,7 @@ func pushStatus(ctx context.Context, cfg *AgentConfig, apiBase, jobID, action st
 		warm = burstMed
 	}
 	downMbps := measureThroughput(ctx, cfg.transport, cfg.Server, st.nowClean, action == "measure")
-	after, err := readGroupState(ctx, apiBase, cfg.ClashSecret, cfg.ProxyGroup)
+	after, err := readGroupState(ctx, apiBase, secret, cfg.ProxyGroup)
 	if err != nil || after.nowRaw != st.nowRaw || after.fixedClean != st.fixedClean {
 		return errors.New("route changed during measurement")
 	}
@@ -1092,7 +1112,7 @@ func pushStatus(ctx context.Context, cfg *AgentConfig, apiBase, jobID, action st
 				defer wg.Done()
 				sem <- struct{}{}
 				defer func() { <-sem }()
-				d := probeNodeDelay(ctx, apiBase, cfg.ClashSecret, st.rawByClean[cn])
+				d := probeNodeDelay(ctx, apiBase, secret, st.rawByClean[cn])
 				mu.Lock()
 				vals[cn] = d
 				mu.Unlock()
@@ -1331,6 +1351,7 @@ func cmdRun(args []string) error {
 	var proxyActive atomic.Bool
 	var activeClashMu sync.RWMutex
 	var activeClashBase string
+	var usingBuiltin atomic.Bool
 	getActiveClashBase := func() string {
 		activeClashMu.RLock()
 		defer activeClashMu.RUnlock()
@@ -1341,6 +1362,10 @@ func cmdRun(args []string) error {
 		activeClashBase = v
 		activeClashMu.Unlock()
 	}
+
+	coreMgr := newCoreManager(*cfgPath, cfg)
+	defer coreMgr.Stop()
+
 	var triggerUpgradeMu sync.Mutex
 	var triggerUpgradeFn func(string)
 	closeLocalServer := startLocalVersionServer(ctx, cfg, model, osUser, &proxyActive, getActiveClashBase, func(target string) {
@@ -1377,6 +1402,7 @@ func cmdRun(args []string) error {
 			if cancelActive != nil {
 				cancelActive()
 			}
+			coreMgr.Stop()
 			closeLocalServer()
 			stopTray()
 			if cfg.transport != nil {
@@ -1397,6 +1423,16 @@ func cmdRun(args []string) error {
 	var trayAllFn func()
 	var traySelectFn func(node string)
 	var trayAutoFn func()
+	var sessionCancelMu sync.Mutex
+	var activeSessionCancel context.CancelFunc
+	cancelCurrentSession := func() {
+		sessionCancelMu.Lock()
+		fn := activeSessionCancel
+		sessionCancelMu.Unlock()
+		if fn != nil {
+			fn()
+		}
+	}
 
 	runWithTray(ctx, stop, *headless, cfg.Server, trayCallbacks{
 		OnMeasure: func() {
@@ -1431,37 +1467,140 @@ func cmdRun(args []string) error {
 				fn()
 			}
 		},
+		OnQuit: func() {
+			coreMgr.Stop()
+		},
+		OnStartCore: func() {
+			tid := "local-startcore-" + time.Now().Format("150405.000")
+			trayTaskStart(tid, "本机", "startCore", "内置内核")
+			err := coreMgr.Start(ctx)
+			if err != nil {
+				log.Printf("tray startCore failed: %v", err)
+			} else {
+				cancelCurrentSession()
+			}
+			trayTaskFinish(tid, "", err)
+		},
+		OnStopCore: func() {
+			tid := "local-stopcore-" + time.Now().Format("150405.000")
+			trayTaskStart(tid, "本机", "stopCore", "")
+			coreMgr.DisableAndStop()
+			cancelCurrentSession()
+			trayTaskFinish(tid, "", nil)
+		},
+		OnToggleSysProxy: func() {
+			st := coreMgr.Status(!usingBuiltin.Load() && proxyActive.Load())
+			next := !st.SystemProxy
+			tid := "local-sysproxy-" + time.Now().Format("150405.000")
+			lbl := "关闭"
+			if next {
+				lbl = "开启"
+			}
+			trayTaskStart(tid, "本机", "toggleSysProxy", lbl)
+			err := coreMgr.SetSystemProxy(next)
+			if err != nil {
+				log.Printf("tray toggleSysProxy(%v) failed: %v", next, err)
+			}
+			trayTaskFinish(tid, lbl, err)
+		},
+		OnToggleTUN: func() {
+			st := coreMgr.Status(!usingBuiltin.Load() && proxyActive.Load())
+			next := !st.TunEnabled
+			tid := "local-tun-" + time.Now().Format("150405.000")
+			lbl := "关闭"
+			if next {
+				lbl = "开启"
+			}
+			trayTaskStart(tid, "本机", "toggleTun", lbl)
+			err := coreMgr.SetTUN(ctx, next)
+			if err != nil {
+				log.Printf("tray toggleTun(%v) failed: %v", next, err)
+			} else {
+				cancelCurrentSession()
+			}
+			trayTaskFinish(tid, lbl, err)
+		},
+		OnRefreshSub: func() {
+			tid := "local-refreshsub-" + time.Now().Format("150405.000")
+			trayTaskStart(tid, "本机", "refreshSub", "")
+			var err error
+			if coreMgr.IsRunning() {
+				err = coreMgr.ReloadSubscription(ctx, "")
+			} else if base := getActiveClashBase(); base != "" {
+				var subURL string
+				subURL, err = coreMgr.FetchSubscriptionURL(ctx)
+				if err == nil {
+					err = refreshLocalSubscription(ctx, base, cfg.effectiveClashSecret(), subURL)
+				}
+			} else {
+				err = coreMgr.SyncSubscription(ctx, "")
+			}
+			if err != nil {
+				log.Printf("tray refreshSub failed: %v", err)
+			}
+			trayTaskFinish(tid, "", err)
+		},
+		GetCoreStatus: func() coreEngineStatus {
+			return coreMgr.Status(!usingBuiltin.Load() && proxyActive.Load())
+		},
 	}, func() {
 		loggedStandby := false
+		autoBootTried := false
 		for ctx.Err() == nil {
-			apiBase := findActiveClashAPI(ctx, cfg.ClashAPI, cfg.ClashSecret)
+			var apiBase string
+			var isBuiltin bool
+			if coreMgr.IsRunning() && clashControllerAlive(ctx, coreMgr.ControllerURL(), coreMgr.ControllerSecret()) {
+				apiBase = coreMgr.ControllerURL()
+				isBuiltin = true
+			} else {
+				apiBase = findActiveClashAPI(ctx, cfg.ClashAPI, cfg.ClashSecret)
+				if apiBase == "" && cfg.ManagedEnabled && !autoBootTried {
+					autoBootTried = true
+					log.Println("core: ManagedEnabled=true and no external proxy detected — auto-starting built-in mihomo ...")
+					if err := coreMgr.Start(ctx); err != nil {
+						log.Printf("core: auto-start built-in mihomo failed: %v", err)
+					} else {
+						apiBase = coreMgr.ControllerURL()
+						isBuiltin = true
+					}
+				}
+			}
 			if apiBase == "" {
 				proxyActive.Store(false)
+				usingBuiltin.Store(false)
+				cfg.runtimeSecret = ""
 				updateTrayState(trayState{Online: false, ServerURL: cfg.Server})
 				if !loggedStandby {
-					log.Println("v2rayN/Mihomo not running — entering low-power standby (waiting for proxy to start)")
+					log.Println("no active proxy controller — standby (click Start Built-in Proxy in tray or start v2rayN)")
 					loggedStandby = true
 				}
 				select {
 				case <-ctx.Done():
 					log.Println("smartrealm-agent stopped cleanly")
 					return
-				case <-time.After(5 * time.Second):
+				case <-time.After(3 * time.Second):
 					continue
 				}
 			}
 
-			// v2rayN / Mihomo is running — resolve local proxy and enter Active session
-			if err := cfg.resolveProxy(ctx, apiBase); err != nil {
+			usingBuiltin.Store(isBuiltin)
+			if isBuiltin {
+				cfg.runtimeSecret = coreMgr.ControllerSecret()
+			} else {
+				cfg.runtimeSecret = ""
+			}
+
+			// Controller is running — resolve local proxy and enter Active session
+			if err := cfg.resolveProxyWithSecret(ctx, apiBase, cfg.effectiveClashSecret(), isBuiltin); err != nil {
 				updateTrayState(trayState{Online: false, ServerURL: cfg.Server})
 				if !loggedStandby {
-					log.Printf("v2rayN/Mihomo detected at %s but proxy not ready yet (%v) — waiting ...", apiBase, err)
+					log.Printf("Mihomo detected at %s but proxy not ready yet (%v) — waiting ...", apiBase, err)
 					loggedStandby = true
 				}
 				select {
 				case <-ctx.Done():
 					return
-				case <-time.After(5 * time.Second):
+				case <-time.After(3 * time.Second):
 					continue
 				}
 			}
@@ -1469,9 +1608,16 @@ func cmdRun(args []string) error {
 		loggedStandby = false
 		setActiveClashBase(apiBase)
 		proxyActive.Store(true)
-		log.Printf("v2rayN/Mihomo active at %s — telemetry & remote control resumed", apiBase)
+		modeLabel := "external v2rayN/Mihomo"
+		if isBuiltin {
+			modeLabel = "built-in SmartRealm Mihomo"
+		}
+		log.Printf("%s active at %s — telemetry & remote control resumed", modeLabel, apiBase)
 
 		sessionCtx, cancelSession := context.WithCancel(ctx)
+		sessionCancelMu.Lock()
+		activeSessionCancel = cancelSession
+		sessionCancelMu.Unlock()
 		triggerUpgradeMu.Lock()
 		triggerUpgradeFn = func(target string) {
 			tryHotUpgrade(target, cancelSession, true)
@@ -1517,7 +1663,7 @@ func cmdRun(args []string) error {
 							msg["localIsp"] = localISP
 						}
 					}
-					if sm := fetchSubMeta(sessionCtx, apiBase, cfg.ClashSecret, cfg.ProxyGroup); sm != nil {
+					if sm := fetchSubMeta(sessionCtx, apiBase, cfg.effectiveClashSecret(), cfg.ProxyGroup); sm != nil {
 						msg["ruleCount"] = sm.RuleCount
 						msg["proxyCount"] = sm.ProxyCount
 						if sm.RuleHash != "" {
@@ -1534,19 +1680,35 @@ func cmdRun(args []string) error {
 							LatestVersion string `json:"latestVersion"`
 							SubRevision   string `json:"subRevision"`
 							SubSummary    string `json:"subSummary"`
+							SubURL        string `json:"subUrl"`
 						}
 						if json.Unmarshal(respBody, &ack) == nil {
+							if u := strings.TrimSpace(ack.SubURL); u != "" && u != cfg.SubURL {
+								cfg.SubURL = u
+								_ = saveConfig(*cfgPath, cfg)
+							}
 							if ack.LatestVersion != "" {
 								go tryHotUpgrade(ack.LatestVersion, cancelSession, false)
 							}
 							if rev := strings.TrimSpace(ack.SubRevision); rev != "" {
 								if lastSubRev != "" && lastSubRev != rev {
-									msgText := strings.TrimSpace(ack.SubSummary)
-									if msgText == "" {
-										msgText = "服务端订阅配置已变更，请在 VPN 客户端点击「更新订阅」使其生效。"
+									if isBuiltin {
+										log.Printf("subscription updated (%s -> %s), auto-reloading built-in mihomo ...", lastSubRev, rev)
+										go func(su string) {
+											if rerr := coreMgr.ReloadSubscription(sessionCtx, su); rerr != nil {
+												log.Printf("core: auto-reload failed: %v", rerr)
+											} else {
+												notifyOS("SmartRealm 订阅已自动同步", "内置代理内核已无感切换至最新订阅配置。")
+											}
+										}(ack.SubURL)
+									} else {
+										msgText := strings.TrimSpace(ack.SubSummary)
+										if msgText == "" {
+											msgText = "服务端订阅配置已变更，请在 VPN 客户端点击「更新订阅」使其生效。"
+										}
+										log.Printf("subscription updated (%s -> %s), sending OS notification", lastSubRev, rev)
+										go notifyOS("SmartRealm 订阅已更新", msgText)
 									}
-									log.Printf("subscription updated (%s -> %s), sending OS notification", lastSubRev, rev)
-									go notifyOS("SmartRealm 订阅已更新", msgText)
 								}
 								lastSubRev = rev
 							}
@@ -1593,7 +1755,7 @@ func cmdRun(args []string) error {
 			trayTaskStart(tid, "本机", "select", node)
 			mu.Lock()
 			defer mu.Unlock()
-			st, err := readGroupState(sessionCtx, apiBase, cfg.ClashSecret, cfg.ProxyGroup)
+			st, err := readGroupState(sessionCtx, apiBase, cfg.effectiveClashSecret(), cfg.ProxyGroup)
 			if err != nil {
 				log.Printf("tray select read state failed: %v", err)
 				trayTaskFinish(tid, node, err)
@@ -1603,7 +1765,7 @@ func cmdRun(args []string) error {
 			if rawName == "" {
 				rawName = node
 			}
-			_, sc, err := clashRequest(sessionCtx, apiBase, cfg.ClashSecret, http.MethodPut, "/proxies/"+url.PathEscape(cfg.ProxyGroup), map[string]string{"name": rawName}, 5*time.Second)
+			_, sc, err := clashRequest(sessionCtx, apiBase, cfg.effectiveClashSecret(), http.MethodPut, "/proxies/"+url.PathEscape(cfg.ProxyGroup), map[string]string{"name": rawName}, 5*time.Second)
 			if err != nil || sc < 200 || sc >= 300 {
 				log.Printf("tray select %q failed (HTTP %d): %v", node, sc, err)
 				if err == nil {
@@ -1620,7 +1782,7 @@ func cmdRun(args []string) error {
 			trayTaskStart(tid, "本机", "auto", "")
 			mu.Lock()
 			defer mu.Unlock()
-			_, sc, err := clashRequest(sessionCtx, apiBase, cfg.ClashSecret, http.MethodDelete, "/proxies/"+url.PathEscape(cfg.ProxyGroup), nil, 5*time.Second)
+			_, sc, err := clashRequest(sessionCtx, apiBase, cfg.effectiveClashSecret(), http.MethodDelete, "/proxies/"+url.PathEscape(cfg.ProxyGroup), nil, 5*time.Second)
 			if err != nil || sc < 200 || sc >= 300 {
 				log.Printf("tray auto reset failed (HTTP %d): %v", sc, err)
 				if err == nil {
@@ -1645,8 +1807,8 @@ func cmdRun(args []string) error {
 				if err != nil {
 					return
 				}
-				if cfg.ClashSecret != "" {
-					req.Header.Set("Authorization", "Bearer "+cfg.ClashSecret)
+				if sec := cfg.effectiveClashSecret(); sec != "" {
+					req.Header.Set("Authorization", "Bearer "+sec)
 				}
 				resp, err := client.Do(req)
 				if err != nil {
@@ -1720,7 +1882,7 @@ func cmdRun(args []string) error {
 						method := "DELETE"
 						var reqBody any
 						if job.Action == "select" {
-							state, err := readGroupState(sessionCtx, apiBase, cfg.ClashSecret, cfg.ProxyGroup)
+							state, err := readGroupState(sessionCtx, apiBase, cfg.effectiveClashSecret(), cfg.ProxyGroup)
 							if err != nil {
 								return err
 							}
@@ -1735,7 +1897,7 @@ func cmdRun(args []string) error {
 							}
 							method = "PUT"
 						}
-						_, sc, err := clashRequest(sessionCtx, apiBase, cfg.ClashSecret, method, "/proxies/"+url.PathEscape(cfg.ProxyGroup), reqBody, 5*time.Second)
+						_, sc, err := clashRequest(sessionCtx, apiBase, cfg.effectiveClashSecret(), method, "/proxies/"+url.PathEscape(cfg.ProxyGroup), reqBody, 5*time.Second)
 						if err != nil || sc < 200 || sc >= 300 {
 							return fmt.Errorf("controller returned %d: %v", sc, err)
 						}
@@ -1747,7 +1909,7 @@ func cmdRun(args []string) error {
 					go tryHotUpgrade(targetVer, cancelSession, true)
 					return nil
 				case "connections":
-					snap, err := fetchLiveConnections(sessionCtx, apiBase, cfg.ClashSecret)
+					snap, err := fetchLiveConnections(sessionCtx, apiBase, cfg.effectiveClashSecret())
 					if err != nil {
 						return err
 					}
@@ -1765,7 +1927,11 @@ func cmdRun(args []string) error {
 					if subURL == "" {
 						return errors.New("missing subscription url")
 					}
-					if err := refreshLocalSubscription(sessionCtx, apiBase, cfg.ClashSecret, subURL); err != nil {
+					if isBuiltin {
+						if err := coreMgr.ReloadSubscription(sessionCtx, subURL); err != nil {
+							return err
+						}
+					} else if err := refreshLocalSubscription(sessionCtx, apiBase, cfg.effectiveClashSecret(), subURL); err != nil {
 						return err
 					}
 					time.Sleep(1200 * time.Millisecond)
@@ -1798,7 +1964,7 @@ func cmdRun(args []string) error {
 				case <-sessionCtx.Done():
 					return
 				case <-ticker.C:
-					if clashControllerAlive(sessionCtx, apiBase, cfg.ClashSecret) {
+					if clashControllerAlive(sessionCtx, apiBase, cfg.effectiveClashSecret()) {
 						misses = 0
 					} else {
 						misses++
@@ -2148,7 +2314,7 @@ func startLocalVersionServer(ctx context.Context, cfg *AgentConfig, model, osUse
 			_ = json.NewEncoder(w).Encode(map[string]any{"error": "v2rayN/Mihomo 当前未运行"})
 			return
 		}
-		snap, err := fetchLiveConnections(r.Context(), apiBase, cfg.ClashSecret)
+		snap, err := fetchLiveConnections(r.Context(), apiBase, cfg.effectiveClashSecret())
 		if err != nil {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadGateway)

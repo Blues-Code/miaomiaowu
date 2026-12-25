@@ -12,27 +12,34 @@ type trayRouteItem struct {
 }
 
 type trayState struct {
-	Online    bool            `json:"online"`
-	Version   string          `json:"version"`
-	Node      string          `json:"node"`
-	Fixed     string          `json:"fixed"`
-	DelayMs   int             `json:"delayMs"`
-	LossPct   int             `json:"lossPct"`
-	JitterMs  int             `json:"jitterMs"`
-	DownMbps  float64         `json:"downMbps"`
-	ExitIP    string          `json:"exitIP"`
-	ServerURL string          `json:"serverURL"`
-	UpSpeed   int64           `json:"upSpeed"`
-	DownSpeed int64           `json:"downSpeed"`
-	Routes    []trayRouteItem `json:"routes"`
+	Online    bool             `json:"online"`
+	Version   string           `json:"version"`
+	Node      string           `json:"node"`
+	Fixed     string           `json:"fixed"`
+	DelayMs   int              `json:"delayMs"`
+	LossPct   int              `json:"lossPct"`
+	JitterMs  int              `json:"jitterMs"`
+	DownMbps  float64          `json:"downMbps"`
+	ExitIP    string           `json:"exitIP"`
+	ServerURL string           `json:"serverURL"`
+	UpSpeed   int64            `json:"upSpeed"`
+	DownSpeed int64            `json:"downSpeed"`
+	Routes    []trayRouteItem  `json:"routes"`
+	Core      coreEngineStatus `json:"core"`
 }
 
 type trayCallbacks struct {
-	OnMeasure func()
-	OnAll     func()
-	OnSelect  func(node string)
-	OnAuto    func()
-	OnQuit    func()
+	OnMeasure        func()
+	OnAll            func()
+	OnSelect         func(node string)
+	OnAuto           func()
+	OnQuit           func()
+	OnStartCore      func()
+	OnStopCore       func()
+	OnToggleSysProxy func()
+	OnToggleTUN      func()
+	OnRefreshSub     func()
+	GetCoreStatus    func() coreEngineStatus
 }
 
 func updateTraySpeed(_, _ int64) {}
