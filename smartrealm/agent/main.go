@@ -1044,6 +1044,15 @@ func saveTrafficTotalsLocked() {
 	}
 }
 
+func flushTrafficTotals() {
+	trafficMu.Lock()
+	if trafficLoaded {
+		trafficSaveAt = time.Now()
+		saveTrafficTotalsLocked()
+	}
+	trafficMu.Unlock()
+}
+
 func recordTrafficSample(up, down int64) {
 	if up < 0 {
 		up = 0
@@ -1606,6 +1615,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			coreMgr.Stop()
 			remoteMgr.Stop()
 			meshMgr.Stop()
+			flushTrafficTotals()
 			closeLocalServer()
 			stopTray()
 			if cfg.transport != nil {
@@ -1728,6 +1738,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			}
 		},
 		OnQuit: func() {
+			flushTrafficTotals()
 			coreMgr.Stop()
 			remoteMgr.Stop()
 			meshMgr.Stop()

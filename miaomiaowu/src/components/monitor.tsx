@@ -679,18 +679,69 @@ export function Trends({
   const first = Math.max(...people.map((x) => x.started));
   const showBars = mode === "combo" || mode === "bar";
   const showLines = mode === "combo" || mode === "line";
-  const displayTitle = activeDevice
-    ? `${activeDevice.displayName || activeDevice.device} · 流量趋势`
-    : `${name} · 流量趋势`;
-  const showScopeBar = Boolean(onResetAll || (scopedDevices.length > 0 && onSelectDevice));
+  const devicePalette = ["#0ea5a4", "#3b82f6", "#f59e0b", "#8b5cf6", "#ec4899"];
+  const deviceShares = scopedDevices.map((d, idx) => {
+    const val = d.traffic ? d.traffic.todayUp + d.traffic.todayDown : 0;
+    return {
+      device: d,
+      val,
+      color: devicePalette[idx % devicePalette.length],
+    };
+  });
+  const deviceSumToday = deviceShares.reduce((acc, x) => acc + x.val, 0);
+  const showShareBar = Boolean(scopedDevices.length > 0 && onSelectDevice);
   return (
     <section className={s.trend}>
       <h2>
-        <span className={s.trendTitleLeft}>
-          <span className={s.trendTitleText} title={displayTitle}>
-            {displayTitle}
-          </span>
-        </span>
+        <nav className={s.trendBreadcrumb} aria-label="流量视图层级">
+          {onResetAll ? (
+            <>
+              <button
+                type="button"
+                className={s.trendCrumbLink}
+                onClick={onResetAll}
+                title="返回全部订阅汇总视图"
+              >
+                全部订阅
+              </button>
+              <span className={s.trendCrumbSep} aria-hidden>›</span>
+              {activeDevice && onSelectDevice ? (
+                <>
+                  <button
+                    type="button"
+                    className={s.trendCrumbLink}
+                    onClick={() => onSelectDevice(null)}
+                    title={`返回 ${name} 全部流量趋势`}
+                  >
+                    {name}
+                  </button>
+                  <span className={s.trendCrumbSep} aria-hidden>›</span>
+                  <strong className={s.trendCrumbCurrent} title={activeDevice.displayName || activeDevice.device}>
+                    {activeDevice.displayName || activeDevice.device}
+                  </strong>
+                </>
+              ) : (
+                <strong className={s.trendCrumbCurrent}>{name} · 流量趋势</strong>
+              )}
+            </>
+          ) : activeDevice && onSelectDevice ? (
+            <>
+              <button
+                type="button"
+                className={s.trendCrumbLink}
+                onClick={() => onSelectDevice(null)}
+              >
+                {name}
+              </button>
+              <span className={s.trendCrumbSep} aria-hidden>›</span>
+              <strong className={s.trendCrumbCurrent} title={activeDevice.displayName || activeDevice.device}>
+                {activeDevice.displayName || activeDevice.device}
+              </strong>
+            </>
+          ) : (
+            <strong className={s.trendCrumbCurrent}>{name} · 流量趋势</strong>
+          )}
+        </nav>
         <div className={s.trendControls}>
           <div className={s.tabs} role="group" aria-label="图表样式">
             {(
@@ -724,65 +775,100 @@ export function Trends({
           </div>
         </div>
       </h2>
-      {showScopeBar && (
-        <div className={s.trendScopeRow}>
-          <div className={s.trendScopeBar} role="group" aria-label="按成员或设备筛选流量趋势">
-            {onResetAll && (
-              <button
-                type="button"
-                className={s.trendBackBtn}
-                onClick={onResetAll}
-                title="清除成员筛选，返回查看全部订阅汇总趋势"
-              >
-                ← 全部订阅
-              </button>
-            )}
-            {scopedDevices.length > 0 && onSelectDevice && (
-              <>
-                <button
-                  type="button"
-                  className={s.trendScopeBtn}
-                  aria-pressed={!activeDevice}
-                  onClick={() => onSelectDevice(null)}
-                >
-                  {name} 全部
-                </button>
-                {scopedDevices.map((d) => {
-                  const devToday =
-                    d.traffic ? d.traffic.todayUp + d.traffic.todayDown : 0;
-                  return (
-                    <button
-                      key={d.device}
-                      type="button"
-                      className={s.trendScopeBtn}
-                      aria-pressed={activeDevice?.device === d.device}
-                      onClick={() => onSelectDevice(d.device)}
-                    >
-                      <span>{d.displayName || d.device}</span>
-                      {devToday > 0 && <small>{bytes(devToday)}</small>}
-                    </button>
-                  );
-                })}
-              </>
-            )}
+
+      {/* Compact Single-Row KPI Strip (matches right-side Global Score card density) */}
+      <div className={s.trendKpiStrip}>
+        <div className={s.trendKpiMetrics}>
+          <div className={s.trendKpiItem}>
+            <span>{days === 1 ? "今日合计" : `近 ${days} 天合计`}</span>
+            <b>{bytes(total)}</b>
           </div>
-          {activeDevice && <span className={s.trendScopeTag}>本机代理口径</span>}
+          <i className={s.trendKpiDiv} aria-hidden />
+          <div className={s.trendKpiItem}>
+            <span>{days === 1 ? "小时峰值" : "单日峰值"}</span>
+            <b>{peak > 0 ? bytes(peak) : "—"}</b>
+          </div>
+          <i className={s.trendKpiDiv} aria-hidden />
+          <div className={s.trendKpiItem}>
+            <span>{days === 1 ? "活跃时均" : "活跃日均"}</span>
+            <b>{avgBucket > 0 ? bytes(avgBucket) : "—"}</b>
+          </div>
+        </div>
+        <span
+          className={s.trendScopeTag}
+          data-mode={activeDevice ? "device" : "account"}
+          title={
+            activeDevice
+              ? "统计自该设备本地 Mihomo 代理内核流量"
+              : "统计自 3X-UI 服务端账单总流量（含电脑与手机全部终端）"
+          }
+        >
+          {activeDevice ? "本机代理口径" : "出口账单口径"}
+        </span>
+      </div>
+
+      {/* Proportional Device Share Bar + Compact Switcher (mirrors Global Score distribution bar) */}
+      {showShareBar && (
+        <div className={s.trendShareBlock}>
+          {deviceSumToday > 0 && (
+            <div className={s.trendShareTrack} aria-hidden>
+              {deviceShares.map((item) => {
+                if (item.val <= 0) return null;
+                const pct = Math.max(3, (item.val / deviceSumToday) * 100);
+                const dimmed = Boolean(
+                  activeDevice && activeDevice.device !== item.device.device,
+                );
+                return (
+                  <span
+                    key={item.device.device}
+                    style={{
+                      width: `${pct}%`,
+                      background: item.color,
+                      opacity: dimmed ? 0.25 : 1,
+                    }}
+                  />
+                );
+              })}
+            </div>
+          )}
+          <div className={s.trendShareLegend} role="group" aria-label="按设备切换流量趋势">
+            <button
+              type="button"
+              className={s.trendShareChip}
+              aria-pressed={!activeDevice}
+              onClick={() => onSelectDevice?.(null)}
+            >
+              <span>{name} 全部</span>
+            </button>
+            {deviceShares.map((item) => {
+              const pct =
+                deviceSumToday > 0
+                  ? Math.round((item.val / deviceSumToday) * 100)
+                  : 0;
+              return (
+                <button
+                  key={item.device.device}
+                  type="button"
+                  className={s.trendShareChip}
+                  aria-pressed={activeDevice?.device === item.device.device}
+                  onClick={() => onSelectDevice?.(item.device.device)}
+                >
+                  <i style={{ background: item.color }} />
+                  <span className={s.trendShareName}>
+                    {item.device.displayName || item.device.device}
+                  </span>
+                  {item.val > 0 && (
+                    <small>
+                      {bytes(item.val)}
+                      {deviceShares.length > 1 && pct > 0 ? ` (${pct}%)` : ""}
+                    </small>
+                  )}
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
-      <div className={s.trendKpiBar}>
-        <div className={s.trendKpiTile}>
-          <span>{days === 1 ? "今日合计" : `近 ${days} 天合计`}</span>
-          <b>{bytes(total)}</b>
-        </div>
-        <div className={s.trendKpiTile}>
-          <span>{days === 1 ? "小时峰值" : "单日峰值"}</span>
-          <b>{peak > 0 ? bytes(peak) : "—"}</b>
-        </div>
-        <div className={s.trendKpiTile}>
-          <span>{days === 1 ? "活跃时均" : "活跃日均"}</span>
-          <b>{avgBucket > 0 ? bytes(avgBucket) : "—"}</b>
-        </div>
-      </div>
       <div className={s.trendMeta}>
         <p>
           {activeDevice && activeDevice.traffic
