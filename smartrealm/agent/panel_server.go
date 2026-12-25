@@ -82,6 +82,7 @@ type trayTaskItem struct {
 
 type trayState struct {
 	NeedsEnroll bool             `json:"needsEnroll,omitempty"`
+	HideMenuBar bool             `json:"hideMenuBar,omitempty"`
 	Online      bool             `json:"online"`
 	Version     string           `json:"version"`
 	Node      string           `json:"node"`
@@ -103,6 +104,7 @@ type trayState struct {
 
 type trayCallbacks struct {
 	AutoOpenPanel       bool
+	HideMenuBar         bool
 	NeedsEnroll         func() bool
 	OnEnroll            func(token, label, server string) error
 	OnMeasure           func()
@@ -122,10 +124,13 @@ type trayCallbacks struct {
 	GetBuiltinMeshState func() (trayMeshState, bool)
 	OnStartRemote       func()
 	OnStopRemote        func()
-	OnGrantRemote       func()
+	OnGrantRemote       func(pane string)
+	OnCheckRemotePerm   func()
 	GetRemoteStatus     func() remoteAssistStatus
 	EnrichMeshPeers     func(peers []trayMeshPeer) []trayMeshPeer
-	OnConnectRemote     func(deviceID, meshIP, rawURL string) error
+	OnConnectRemote     func(deviceID, meshIP, rawURL, deviceName string) error
+	OnSetMenuBarVisible func(visible bool)
+	GetHideMenuBar      func() bool
 }
 
 var (
@@ -826,8 +831,17 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		if cb.GetRemoteStatus != nil {
 			st.Remote = cb.GetRemoteStatus()
 		}
+		if cb.GetHideMenuBar != nil {
+			st.HideMenuBar = cb.GetHideMenuBar()
+		}
 		if cb.EnrichMeshPeers != nil && len(st.Mesh.Peers) > 0 {
 			st.Mesh.Peers = cb.EnrichMeshPeers(st.Mesh.Peers)
+		}
+		trayMu.Lock()
+		menuUpd := onTrayMenuUpdate
+		trayMu.Unlock()
+		if menuUpd != nil {
+			menuUpd(st)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
@@ -887,6 +901,9 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			DeviceID string `json:"deviceId"`
 			IP       string `json:"ip"`
 			URL      string `json:"url"`
+			Name     string `json:"name"`
+			Pane     string `json:"pane"`
+			Visible  *bool  `json:"visible"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "bad request", http.StatusBadRequest)
@@ -964,13 +981,24 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			}
 		case "grantRemote":
 			if cb.OnGrantRemote != nil {
-				go cb.OnGrantRemote()
+				go cb.OnGrantRemote(req.Pane)
+			}
+		case "checkRemotePerm":
+			if cb.OnCheckRemotePerm != nil {
+				cb.OnCheckRemotePerm()
+			}
+		case "setMenuBar":
+			if cb.OnSetMenuBarVisible != nil && req.Visible != nil {
+				cb.OnSetMenuBarVisible(*req.Visible)
 			}
 		case "connectRemote":
 			if cb.OnConnectRemote != nil {
-				go func(did, ip, u string) {
-					_ = cb.OnConnectRemote(did, ip, u)
-				}(req.DeviceID, req.IP, req.URL)
+				if err := cb.OnConnectRemote(req.DeviceID, req.IP, req.URL, req.Name); err != nil {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusBadRequest)
+					_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+					return
+				}
 			}
 		case "quit":
 			go func() {

@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "1.1.0"
+	agentVersion           = "1.2.0"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -386,6 +386,7 @@ type AgentConfig struct {
 	DisableManagedSysProxy bool   `json:"disableManagedSysProxy,omitempty"`
 	MeshEnabled            bool   `json:"meshEnabled,omitempty"`
 	DisableAutoUpgrade     bool   `json:"disableAutoUpgrade,omitempty"`
+	HideMenuBar            bool   `json:"hideMenuBar,omitempty"`
 }
 
 func (c *AgentConfig) effectiveClashSecret() string {
@@ -1626,6 +1627,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 
 	runWithTray(ctx, stop, *headless, cfg.Server, trayCallbacks{
 		AutoOpenPanel: interactiveLaunch,
+		HideMenuBar:   cfg.HideMenuBar,
 		OnMeasure: func() {
 			trayActionMu.RLock()
 			fn := trayMeasureFn
@@ -1787,11 +1789,22 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			remoteMgr.Stop()
 			trayTaskFinish(tid, "", nil)
 		},
-		OnGrantRemote: func() {
-			remoteMgr.OpenGrantUI()
+		OnGrantRemote: func(pane string) {
+			remoteMgr.OpenPermissionPane(pane)
+		},
+		OnCheckRemotePerm: func() {
+			remoteMgr.RefreshPermissions(ctx)
 		},
 		GetRemoteStatus: func() remoteAssistStatus {
 			return remoteMgr.Status()
+		},
+		OnSetMenuBarVisible: func(visible bool) {
+			cfg.HideMenuBar = !visible
+			_ = saveConfig(*cfgPath, cfg)
+			setMenuBarVisible(visible)
+		},
+		GetHideMenuBar: func() bool {
+			return cfg.HideMenuBar
 		},
 		EnrichMeshPeers: func(peers []trayMeshPeer) []trayMeshPeer {
 			srvPeers := fetchPeersRemote(false)
@@ -1827,31 +1840,56 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			}
 			return out
 		},
-		OnConnectRemote: func(deviceID, meshIP, rawURL string) error {
+		OnConnectRemote: func(deviceID, meshIP, rawURL, deviceName string) error {
+			did := strings.TrimSpace(deviceID)
+			ip := strings.TrimSpace(meshIP)
+			targetURL := strings.TrimSpace(rawURL)
+			title := strings.TrimSpace(deviceName)
+			if title != "" {
+				title = "SmartRealm 远程桌面 · " + title
+			} else if ip != "" {
+				title = "SmartRealm 远程桌面 · " + ip
+			} else {
+				title = "SmartRealm 远程桌面"
+			}
+
+			// Fail fast with an honest message if the peer does not have SmartRealm client installed
+			if targetURL == "" && did == "" {
+				return errors.New("对方设备未安装 SmartRealm 客户端，请先安装并登录后再发起远程桌面")
+			}
+
 			tid := "local-connect-" + time.Now().Format("150405.000")
-			detail := strings.TrimSpace(meshIP)
+			detail := deviceName
 			if detail == "" {
-				detail = strings.TrimSpace(rawURL)
+				detail = ip
 			}
 			trayTaskStart(tid, "本机", "connectRemote", detail)
 
-			targetURL := strings.TrimSpace(rawURL)
-			if targetURL == "" && strings.TrimSpace(deviceID) != "" {
-				// Auto-wake TailRemote on target peer and wait up to 10s for its fresh remoteUrl!
+			if targetURL == "" && did != "" {
+				// First check fresh server state in case target already started remote
+				for _, sp := range fetchPeersRemote(true) {
+					if sp.DeviceID == did && sp.RemoteRunning && sp.RemoteURL != "" {
+						targetURL = sp.RemoteURL
+						break
+					}
+				}
+			}
+			if targetURL == "" && did != "" {
+				// Auto-wake TailRemote headlessly on target peer and wait up to 10s
 				_, code, err := cfg.signedPost(ctx, map[string]any{
 					"kind":         "peerStartRemote",
-					"targetDevice": strings.TrimSpace(deviceID),
+					"targetDevice": did,
 				}, 8*time.Second)
 				if err != nil || code != http.StatusOK {
-					err2 := fmt.Errorf("远程唤醒目标设备失败 (HTTP %d, %v)", code, err)
+					err2 := fmt.Errorf("未能唤醒目标设备的远程桌面服务，请确认对方在线且已升级至最新版")
 					trayTaskFinish(tid, detail, err2)
 					return err2
 				}
 				deadline := time.Now().Add(10 * time.Second)
 				for time.Now().Before(deadline) {
-					time.Sleep(1200 * time.Millisecond)
+					time.Sleep(1100 * time.Millisecond)
 					for _, sp := range fetchPeersRemote(true) {
-						if sp.DeviceID == strings.TrimSpace(deviceID) && sp.RemoteRunning && sp.RemoteURL != "" {
+						if sp.DeviceID == did && sp.RemoteRunning && sp.RemoteURL != "" {
 							targetURL = sp.RemoteURL
 							break
 						}
@@ -1861,15 +1899,12 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 					}
 				}
 			}
-			if targetURL == "" && strings.TrimSpace(meshIP) != "" {
-				targetURL = fmt.Sprintf("http://%s:%d/", strings.TrimSpace(meshIP), remoteDirectPort)
-			}
 			if targetURL == "" {
-				err := errors.New("目标设备未返回远程协助链接，请确认对方已升级至 v0.9.1+ 且在线")
+				err := errors.New("目标设备未响应远程桌面唤醒，请确认对方 SmartRealm 处于在线状态")
 				trayTaskFinish(tid, detail, err)
 				return err
 			}
-			_, err := meshMgr.OpenRemoteURL(targetURL)
+			_, err := meshMgr.OpenRemoteURL(targetURL, title)
 			trayTaskFinish(tid, detail, err)
 			return err
 		},

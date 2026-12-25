@@ -25,25 +25,29 @@ import (
 const remoteDirectPort = 7444
 
 type remoteAssistStatus struct {
-	Supported   bool   `json:"supported"`
-	Installed   bool   `json:"installed"`
-	Running     bool   `json:"running"`
-	Downloading bool   `json:"downloading"`
-	URL         string `json:"url,omitempty"`
-	NeedsPerm   bool   `json:"needsPerm,omitempty"`
-	PermHint    string `json:"permHint,omitempty"`
-	LastError   string `json:"lastError,omitempty"`
+	Supported       bool   `json:"supported"`
+	Installed       bool   `json:"installed"`
+	Running         bool   `json:"running"`
+	Downloading     bool   `json:"downloading"`
+	URL             string `json:"url,omitempty"`
+	NeedsPerm       bool   `json:"needsPerm,omitempty"`
+	NeedsScreenPerm bool   `json:"needsScreenPerm,omitempty"`
+	NeedsAccessPerm bool   `json:"needsAccessPerm,omitempty"`
+	PermHint        string `json:"permHint,omitempty"`
+	LastError       string `json:"lastError,omitempty"`
 }
 
 type RemoteManager struct {
-	mu          sync.Mutex
-	cfg         *AgentConfig
-	running     bool
-	downloading bool
-	remoteURL   string
-	needsPerm   bool
-	permHint    string
-	lastErr     string
+	mu              sync.Mutex
+	cfg             *AgentConfig
+	running         bool
+	downloading     bool
+	remoteURL       string
+	needsPerm       bool
+	needsScreenPerm bool
+	needsAccessPerm bool
+	permHint        string
+	lastErr         string
 }
 
 func newRemoteManager(cfg *AgentConfig) *RemoteManager {
@@ -96,14 +100,16 @@ func (r *RemoteManager) Status() remoteAssistStatus {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return remoteAssistStatus{
-		Supported:   r.IsSupported(),
-		Installed:   r.IsInstalled(),
-		Running:     r.running,
-		Downloading: r.downloading,
-		URL:         r.remoteURL,
-		NeedsPerm:   r.needsPerm,
-		PermHint:    r.permHint,
-		LastError:   r.lastErr,
+		Supported:       r.IsSupported(),
+		Installed:       r.IsInstalled(),
+		Running:         r.running,
+		Downloading:     r.downloading,
+		URL:             r.remoteURL,
+		NeedsPerm:       r.needsPerm,
+		NeedsScreenPerm: r.needsScreenPerm,
+		NeedsAccessPerm: r.needsAccessPerm,
+		PermHint:        r.permHint,
+		LastError:       r.lastErr,
 	}
 }
 
@@ -307,18 +313,39 @@ func (r *RemoteManager) Start(ctx context.Context, meshIP string) error {
 
 	statusOut, _ := r.runCLI(ctx, "status")
 	directURL := parseTailRemoteURL(statusOut, meshIP)
-	needsPerm, permHint := parseTailRemotePerms(statusOut)
+	needsScreen, needsAccess, permHint := parseTailRemotePerms(statusOut)
+	needsPerm := needsScreen || needsAccess
 
 	r.mu.Lock()
 	r.running = true
 	r.remoteURL = directURL
 	r.needsPerm = needsPerm
+	r.needsScreenPerm = needsScreen
+	r.needsAccessPerm = needsAccess
 	r.permHint = permHint
 	r.lastErr = ""
 	r.mu.Unlock()
 
-	log.Printf("remote: TailRemote started (url=%s needsPerm=%v)", directURL, needsPerm)
+	log.Printf("remote: TailRemote started (url=%s needsScreen=%v needsAccess=%v)", directURL, needsScreen, needsAccess)
 	return nil
+}
+
+// RefreshPermissions re-checks macOS Screen Recording & Accessibility permissions headlessly.
+func (r *RemoteManager) RefreshPermissions(ctx context.Context) {
+	if !r.IsInstalled() {
+		return
+	}
+	statusOut, err := r.runCLI(ctx, "status")
+	if err != nil && statusOut == "" {
+		return
+	}
+	needsScreen, needsAccess, permHint := parseTailRemotePerms(statusOut)
+	r.mu.Lock()
+	r.needsScreenPerm = needsScreen
+	r.needsAccessPerm = needsAccess
+	r.needsPerm = needsScreen || needsAccess
+	r.permHint = permHint
+	r.mu.Unlock()
 }
 
 func parseTailRemoteURL(statusOut, meshIP string) string {
@@ -354,15 +381,36 @@ func parseTailRemoteURL(statusOut, meshIP string) string {
 	return chosen
 }
 
-func parseTailRemotePerms(statusOut string) (bool, string) {
-	lower := strings.ToLower(statusOut)
-	if strings.Contains(lower, "screen recording") && (strings.Contains(lower, "denied") || strings.Contains(lower, "missing") || strings.Contains(lower, "grant") || strings.Contains(lower, "required")) {
-		return true, "macOS 首次被控需授权「屏幕录制」与「辅助功能」"
+func parseTailRemotePerms(statusOut string) (needsScreen bool, needsAccess bool, hint string) {
+	if runtime.GOOS != "darwin" {
+		return false, false, ""
 	}
-	if strings.Contains(lower, "accessibility") && (strings.Contains(lower, "denied") || strings.Contains(lower, "missing") || strings.Contains(lower, "grant") || strings.Contains(lower, "required")) {
-		return true, "macOS 首次被控需授权「辅助功能」以允许远程键鼠控制"
+	for _, line := range strings.Split(statusOut, "\n") {
+		low := strings.ToLower(strings.TrimSpace(line))
+		if strings.HasPrefix(low, "status:") && strings.Contains(low, "ready") {
+			return false, false, ""
+		}
+		bad := strings.Contains(low, "denied") || strings.Contains(low, "missing") || strings.Contains(low, "grant") || strings.Contains(low, "required") || strings.Contains(low, "not granted") || strings.Contains(low, "no")
+		if strings.Contains(low, "screen recording") && bad && !strings.Contains(low, "granted") {
+			needsScreen = true
+		}
+		if strings.Contains(low, "accessibility") && bad && !strings.Contains(low, "granted") {
+			needsAccess = true
+		}
 	}
-	return false, ""
+	if !needsScreen && !needsAccess && strings.Contains(strings.ToLower(statusOut), "setup needed") {
+		needsScreen = true
+		needsAccess = true
+	}
+	switch {
+	case needsScreen && needsAccess:
+		hint = "请开启「屏幕录制」与「辅助功能」权限以允许远程查看与操作"
+	case needsScreen:
+		hint = "请开启「屏幕录制」权限以允许对方查看本机屏幕"
+	case needsAccess:
+		hint = "请开启「辅助功能」权限以允许远程控制鼠标与键盘"
+	}
+	return needsScreen, needsAccess, hint
 }
 
 func (r *RemoteManager) Stop() {
@@ -375,20 +423,27 @@ func (r *RemoteManager) Stop() {
 	r.running = false
 	r.remoteURL = ""
 	r.needsPerm = false
+	r.needsScreenPerm = false
+	r.needsAccessPerm = false
 	r.permHint = ""
 	r.mu.Unlock()
 	log.Printf("remote: TailRemote stopped")
 }
 
-// OpenGrantUI opens TailRemote's native window so the user can click its built-in Grant buttons.
-func (r *RemoteManager) OpenGrantUI() {
-	if !r.IsInstalled() {
+// OpenPermissionPane opens macOS System Settings directly (never launches TailRemote's English GUI).
+func (r *RemoteManager) OpenPermissionPane(pane string) {
+	if runtime.GOOS != "darwin" {
 		return
 	}
-	if runtime.GOOS == "darwin" {
-		appPath := filepath.Join(r.remoteDir(), "TailRemote.app")
-		_ = exec.Command("open", appPath).Start()
-	} else if runtime.GOOS == "windows" {
-		_ = exec.Command(r.binaryPath()).Start()
+	switch strings.ToLower(strings.TrimSpace(pane)) {
+	case "accessibility", "access":
+		_ = exec.Command("open", "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility").Start()
+	case "reveal", "finder":
+		if r.IsInstalled() {
+			appPath := filepath.Join(r.remoteDir(), "TailRemote.app")
+			_ = exec.Command("open", "-R", appPath).Start()
+		}
+	default:
+		_ = exec.Command("open", "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture").Start()
 	}
 }

@@ -1,1277 +1,1340 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SmartRealm</title>
 <style>
   :root {
-    --bg: #f5f7fb;
-    --sidebar: #eef2f8;
-    --card: #ffffff;
-    --card-2: #f1f5f9;
-    --border: rgba(15, 23, 42, 0.08);
+    --bg: #ffffff;
+    --sidebar: #f4f6fa;
+    --surface: #ffffff;
+    --surface-2: #f8fafc;
+    --border: #e6ebf2;
+    --border-strong: #d5dde8;
     --text: #0f172a;
-    --muted: #64748b;
-    --accent: #1d63ed;
-    --accent-hover: #1553cc;
-    --accent-soft: rgba(29, 99, 237, 0.10);
-    --ok: #10b981;
-    --ok-soft: rgba(16, 185, 129, 0.12);
-    --warn: #f59e0b;
-    --warn-soft: rgba(245, 158, 11, 0.13);
-    --bad: #ef4444;
-    --bad-soft: rgba(239, 68, 68, 0.12);
-    --shadow: 0 1px 3px rgba(15, 23, 42, 0.04), 0 1px 2px rgba(15, 23, 42, 0.03);
+    --text-2: #475569;
+    --muted: #8a97ab;
+    --accent: #2563eb;
+    --accent-hover: #1d4ed8;
+    --accent-soft: #eff6ff;
+    --accent-ring: rgba(37, 99, 235, 0.16);
+    --green: #10b981;
+    --green-dark: #059669;
+    --green-soft: #ecfdf5;
+    --amber: #d97706;
+    --amber-soft: #fffbeb;
+    --red: #dc2626;
+    --red-soft: #fef2f2;
+    --radius: 14px;
+    --radius-sm: 10px;
+    --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
+    --shadow-md: 0 10px 28px rgba(15, 23, 42, 0.12);
+    --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", sans-serif;
   }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #11151d;
-      --sidebar: #161b25;
-      --card: #1c222e;
-      --card-2: #242c3b;
-      --border: rgba(255, 255, 255, 0.08);
-      --text: #f1f5f9;
-      --muted: #94a3b8;
-      --accent: #3b82f6;
-      --accent-hover: #2563eb;
-      --accent-soft: rgba(59, 130, 246, 0.16);
-      --ok: #34d399;
-      --ok-soft: rgba(52, 211, 153, 0.14);
-      --warn: #fbbf24;
-      --warn-soft: rgba(251, 191, 36, 0.14);
-      --bad: #f87171;
-      --bad-soft: rgba(248, 113, 113, 0.14);
-      --shadow: 0 2px 6px rgba(0, 0, 0, 0.28);
-    }
-  }
+
   * { box-sizing: border-box; margin: 0; padding: 0; -webkit-user-select: none; user-select: none; }
+  input, textarea, pre, code, .selectable { -webkit-user-select: text; user-select: text; }
+
   html, body {
     width: 100%; height: 100%; overflow: hidden;
     background: var(--bg); color: var(--text);
-    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", sans-serif;
-    font-size: 13px; line-height: 1.45;
+    font-family: var(--font); font-size: 13px; line-height: 1.45;
     -webkit-font-smoothing: antialiased;
   }
 
-  /* Landscape Desktop App Shell (UU Remote style) */
-  .shell {
-    display: flex; width: 100vw; height: 100vh; overflow: hidden;
-  }
+  /* App Shell */
+  .app { display: flex; width: 100%; height: 100vh; overflow: hidden; }
 
-  /* Left Navigation Sidebar */
+  /* Left Sidebar */
   .sidebar {
-    width: 214px; flex-shrink: 0;
+    width: 208px; flex: 0 0 208px;
     background: var(--sidebar);
     border-right: 1px solid var(--border);
     display: flex; flex-direction: column;
-    padding: 38px 12px 14px; gap: 14px;
-    -webkit-app-region: drag;
+    padding: 0 12px 14px;
   }
-  .sidebar button, .sidebar a, .sidebar input { -webkit-app-region: no-drag; }
-
+  .sidebar-drag {
+    height: 38px; flex-shrink: 0;
+  }
   .brand {
-    display: flex; align-items: center; gap: 10px; padding: 4px 6px 6px;
+    display: flex; align-items: center; gap: 10px;
+    padding: 6px 8px 18px;
   }
-  .logo {
+  .brand-logo {
     width: 32px; height: 32px; border-radius: 9px; flex-shrink: 0;
-    box-shadow: 0 3px 10px rgba(17, 54, 87, 0.28);
+    background: linear-gradient(145deg, #1a5487, #0b243b);
+    display: flex; align-items: center; justify-content: center;
+    box-shadow: 0 3px 10px rgba(11, 36, 59, 0.22);
   }
-  .brand-meta { display: flex; flex-direction: column; min-width: 0; }
-  .brand-title { font-size: 15px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.2; }
-  .brand-sub { display: flex; align-items: center; gap: 5px; margin-top: 2px; }
-  .ver {
-    font-size: 10px; font-weight: 700; color: var(--muted);
-    background: var(--card); border: 1px solid var(--border);
-    padding: 0 5px; border-radius: 99px; font-variant-numeric: tabular-nums;
-  }
-  .online-dot {
-    width: 7px; height: 7px; border-radius: 50%; background: var(--muted); opacity: 0.45;
-  }
-  .online-dot.on { background: var(--ok); opacity: 1; box-shadow: 0 0 0 3px rgba(16,185,129,0.22); }
+  .brand-title { font-size: 15px; font-weight: 700; letter-spacing: -0.02em; color: var(--text); }
+  .brand-ver { font-size: 11px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 
-  .nav {
-    display: flex; flex-direction: column; gap: 4px; flex: 1;
-  }
+  .nav { display: flex; flex-direction: column; gap: 4px; flex: 1; }
   .nav-item {
-    height: 38px; padding: 0 11px; border-radius: 10px; border: 1px solid transparent;
-    background: transparent; color: var(--muted);
-    display: flex; align-items: center; justify-content: space-between; gap: 8px;
-    font-size: 13px; font-weight: 600; cursor: pointer; transition: all 0.14s ease;
-    text-align: left;
+    display: flex; align-items: center; gap: 10px;
+    padding: 10px 12px; border-radius: 10px;
+    border: none; background: transparent; cursor: pointer;
+    color: var(--text-2); font-size: 13.5px; font-weight: 500;
+    text-align: left; transition: background 0.15s, color 0.15s;
   }
-  .nav-item:hover { background: rgba(100,116,139,0.09); color: var(--text); }
+  .nav-item:hover { background: rgba(15, 23, 42, 0.045); color: var(--text); }
   .nav-item.active {
-    background: var(--card); color: var(--accent);
-    border-color: var(--border); box-shadow: var(--shadow);
+    background: #ffffff; color: var(--accent); font-weight: 600;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06), 0 0 0 1px rgba(15, 23, 42, 0.04);
   }
-  .nav-left { display: flex; align-items: center; gap: 9px; min-width: 0; }
-  .nav-left svg { width: 16px; height: 16px; flex-shrink: 0; }
+  .nav-item svg { width: 17px; height: 17px; flex-shrink: 0; opacity: 0.85; }
+  .nav-item.active svg { opacity: 1; color: var(--accent); }
   .nav-badge {
-    font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 99px;
-    background: rgba(100,116,139,0.13); color: var(--muted); font-variant-numeric: tabular-nums;
+    margin-left: auto; font-size: 11px; font-weight: 600;
+    padding: 1px 7px; border-radius: 99px;
+    background: rgba(15, 23, 42, 0.06); color: var(--text-2);
   }
   .nav-item.active .nav-badge { background: var(--accent-soft); color: var(--accent); }
-  .nav-badge.ok { background: var(--ok-soft); color: var(--ok); }
+  .nav-dot {
+    margin-left: auto; width: 8px; height: 8px; border-radius: 50%;
+    background: #cbd5e1;
+  }
+  .nav-dot.on { background: var(--green); box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.18); }
 
-  /* Sidebar Footer: Live Traffic + Quick Links */
-  .side-foot {
-    display: flex; flex-direction: column; gap: 8px;
-    padding-top: 10px; border-top: 1px solid var(--border);
+  .sidebar-footer {
+    margin-top: auto; display: flex; flex-direction: column; gap: 8px;
+    padding-top: 12px; border-top: 1px solid var(--border);
   }
-  .side-speed {
-    background: var(--card); border: 1px solid var(--border); border-radius: 10px;
-    padding: 8px 10px; display: flex; flex-direction: column; gap: 5px;
-  }
-  .side-speed-row {
+  .speed-mini {
     display: flex; align-items: center; justify-content: space-between;
-    font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums;
+    padding: 7px 10px; border-radius: 9px;
+    background: #ffffff; border: 1px solid var(--border);
+    font-size: 11px; font-variant-numeric: tabular-nums; color: var(--text-2);
   }
-  .sp-up { color: #3b82f6; }
-  .sp-dn { color: var(--ok); }
-  .spark { width: 100%; height: 18px; display: block; }
-  .side-btns { display: grid; grid-template-columns: 1fr auto; gap: 6px; }
-  .side-btn {
-    height: 30px; border-radius: 8px; border: 1px solid var(--border);
-    background: var(--card); color: var(--muted); font-size: 11.5px; font-weight: 600;
-    cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 5px;
-    padding: 0 9px; transition: all 0.14s;
-  }
-  .side-btn:hover { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
-  .side-btn.danger:hover { color: var(--bad); border-color: transparent; background: var(--bad-soft); }
+  .speed-mini .up { color: var(--accent); font-weight: 600; }
+  .speed-mini .dn { color: var(--green-dark); font-weight: 600; }
 
-  /* Main Content Area */
-  .main {
-    flex: 1; min-width: 0; height: 100vh;
-    display: flex; flex-direction: column; overflow: hidden;
+  .settings-btn {
+    display: flex; align-items: center; gap: 9px;
+    width: 100%; padding: 9px 12px; border-radius: 10px;
+    border: none; background: transparent; cursor: pointer;
+    color: var(--text-2); font-size: 13px; font-weight: 500;
+    transition: background 0.15s, color 0.15s;
   }
+  .settings-btn:hover { background: rgba(15, 23, 42, 0.05); color: var(--text); }
+  .settings-btn svg { width: 16px; height: 16px; }
+
+  /* Right Main Canvas */
+  .main { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--bg); }
   .topbar {
-    height: 54px; flex-shrink: 0; padding: 0 24px;
-    display: flex; align-items: center; justify-content: space-between; gap: 12px;
-    border-bottom: 1px solid var(--border); background: var(--bg);
-    -webkit-app-region: drag;
+    height: 54px; flex-shrink: 0;
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 24px; border-bottom: 1px solid var(--border);
   }
-  .topbar button, .topbar input { -webkit-app-region: no-drag; }
-  .page-title { font-size: 16px; font-weight: 800; letter-spacing: -0.02em; }
-  .topbar-right { display: flex; align-items: center; gap: 8px; }
-
-  .pill {
-    display: inline-flex; align-items: center; gap: 6px;
-    font-size: 11.5px; font-weight: 600; padding: 4px 10px; border-radius: 99px;
-    background: var(--card); color: var(--muted); border: 1px solid var(--border);
-  }
-  .pill.on { background: var(--ok-soft); color: var(--ok); border-color: transparent; }
-  .pill.accent { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
-  .pill.warn { background: var(--warn-soft); color: var(--warn); border-color: transparent; }
-  .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+  .topbar-title { font-size: 16px; font-weight: 700; letter-spacing: -0.015em; color: var(--text); }
+  .topbar-actions { display: flex; align-items: center; gap: 8px; }
 
   .content {
-    flex: 1; min-height: 0; overflow-y: auto; padding: 18px 24px 22px;
-    display: flex; flex-direction: column; gap: 14px;
+    flex: 1; overflow-y: auto; padding: 20px 24px 28px;
+    display: flex; flex-direction: column; gap: 16px;
   }
-  .page { display: none; flex-direction: column; gap: 14px; height: 100%; }
-  .page.active { display: flex; }
+  .content::-webkit-scrollbar { width: 6px; }
+  .content::-webkit-scrollbar-thumb { background: rgba(15, 23, 42, 0.14); border-radius: 99px; }
 
-  /* Cards & Buttons */
-  .card {
-    background: var(--card); border: 1px solid var(--border); border-radius: 14px;
-    padding: 16px 18px; box-shadow: var(--shadow);
-  }
+  /* Buttons */
   .btn {
-    height: 32px; padding: 0 13px; border-radius: 9px; border: 1px solid var(--border);
-    background: var(--card); color: var(--text); font-size: 12px; font-weight: 600;
-    cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-    transition: all 0.14s; white-space: nowrap;
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    height: 32px; padding: 0 13px; border-radius: 9px;
+    border: 1px solid var(--border-strong); background: #ffffff;
+    color: var(--text); font-size: 12.5px; font-weight: 500;
+    cursor: pointer; transition: all 0.14s; white-space: nowrap;
   }
-  .btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
-  .btn:disabled { opacity: 0.48; cursor: not-allowed; }
-  .btn.primary { background: var(--accent); color: #fff; border-color: transparent; }
-  .btn.primary:hover:not(:disabled) { background: var(--accent-hover); color: #fff; }
-  .btn.ok { background: var(--ok-soft); color: var(--ok); border-color: transparent; }
-  .btn.danger:hover:not(:disabled) { background: var(--bad-soft); color: var(--bad); border-color: transparent; }
-  .btn.sm { height: 28px; padding: 0 10px; font-size: 11.5px; border-radius: 8px; }
+  .btn:hover:not(:disabled) { background: var(--surface-2); border-color: #bcc7d8; }
+  .btn:active:not(:disabled) { transform: scale(0.985); }
+  .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  .btn-primary {
+    background: var(--accent); border-color: var(--accent); color: #ffffff; font-weight: 600;
+  }
+  .btn-primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+  .btn-soft {
+    background: var(--accent-soft); border-color: transparent; color: var(--accent); font-weight: 600;
+  }
+  .btn-soft:hover:not(:disabled) { background: #dbeafe; }
+  .btn-danger-soft {
+    background: var(--red-soft); border-color: transparent; color: var(--red); font-weight: 600;
+  }
+  .btn-danger-soft:hover:not(:disabled) { background: #fee2e2; }
+  .btn-sm { height: 28px; padding: 0 10px; font-size: 12px; border-radius: 8px; }
 
-  /* Hero Card (Overview) */
-  .hero {
-    display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+  /* Native Toggle Switch */
+  .switch {
+    position: relative; width: 40px; height: 22px; flex-shrink: 0;
+    border-radius: 99px; border: none; background: #cbd5e1;
+    cursor: pointer; transition: background 0.18s; padding: 0;
   }
-  .hero-left { display: flex; flex-direction: column; gap: 6px; min-width: 0; flex: 1; }
+  .switch::after {
+    content: ""; position: absolute; top: 2px; left: 2px;
+    width: 18px; height: 18px; border-radius: 50%; background: #ffffff;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.2);
+    transition: transform 0.18s;
+  }
+  .switch.on { background: var(--green); }
+  .switch.on::after { transform: translateX(18px); }
+  .switch:disabled { opacity: 0.5; cursor: not-allowed; }
+
+  /* Pills & Badges */
+  .pill {
+    display: inline-flex; align-items: center; gap: 5px;
+    height: 22px; padding: 0 8px; border-radius: 99px;
+    font-size: 11px; font-weight: 600; white-space: nowrap;
+  }
+  .pill-green { background: var(--green-soft); color: var(--green-dark); }
+  .pill-blue { background: var(--accent-soft); color: var(--accent); }
+  .pill-amber { background: var(--amber-soft); color: var(--amber); }
+  .pill-gray { background: #f1f5f9; color: var(--text-2); }
+  .pill-red { background: var(--red-soft); color: var(--red); }
+
+  /* Proxy Hero Card */
+  .hero-card {
+    display: flex; align-items: center; gap: 16px;
+    padding: 18px 20px; border-radius: 16px;
+    background: linear-gradient(135deg, #f8fbff 0%, #ffffff 65%);
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow-sm);
+  }
+  .power-btn {
+    width: 52px; height: 52px; border-radius: 15px; flex-shrink: 0;
+    border: none; cursor: pointer;
+    display: flex; align-items: center; justify-content: center;
+    background: #eef2f7; color: #64748b;
+    transition: all 0.2s;
+  }
+  .power-btn:hover { background: #e2e8f0; color: var(--text); }
+  .power-btn.on {
+    background: linear-gradient(145deg, #10b981, #059669); color: #ffffff;
+    box-shadow: 0 6px 18px rgba(16, 185, 129, 0.32);
+  }
+  .power-btn.busy { opacity: 0.7; pointer-events: none; }
+  .power-btn svg { width: 24px; height: 24px; }
+
+  .hero-info { flex: 1; min-width: 0; }
+  .hero-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .hero-node {
-    font-size: 18px; font-weight: 800; letter-spacing: -0.02em;
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    font-size: 16px; font-weight: 700; color: var(--text);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 340px;
   }
-  .hero-tags { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .ip-chip {
-    display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 7px;
-    background: var(--card-2); color: var(--text); font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 11.5px; font-weight: 600; cursor: pointer; border: 1px solid transparent; transition: all 0.14s;
+  .hero-meta {
+    margin-top: 4px; font-size: 12px; color: var(--text-2);
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    font-variant-numeric: tabular-nums;
   }
-  .ip-chip:hover { border-color: var(--accent); color: var(--accent); }
-  .hero-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-
-  /* 4-Column Metric Grid */
-  .metrics-grid {
-    display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px;
+  .hero-controls {
+    display: flex; align-items: center; gap: 12px; flex-shrink: 0;
   }
-  .metric-card {
-    background: var(--card); border: 1px solid var(--border); border-radius: 12px;
-    padding: 13px 15px; box-shadow: var(--shadow);
-  }
-  .metric-label { font-size: 11.5px; color: var(--muted); font-weight: 600; }
-  .metric-val {
-    font-size: 22px; font-weight: 800; margin-top: 4px; font-variant-numeric: tabular-nums;
-    letter-spacing: -0.02em;
-  }
-  .metric-val.good { color: var(--ok); }
-  .metric-val.mid { color: var(--warn); }
-  .metric-val.bad { color: var(--bad); }
-
-  /* Two-column Control Grid */
-  .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
-  .ctrl-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
-  .ctrl-title { font-size: 13.5px; font-weight: 700; }
-  .switch-row {
-    display: flex; align-items: center; justify-content: space-between; gap: 10px;
-    padding: 9px 0; border-top: 1px solid var(--border);
-  }
-  .switch-row:first-of-type { border-top: none; padding-top: 2px; }
-  .switch-meta { display: flex; flex-direction: column; gap: 2px; }
-  .switch-name { font-size: 12.5px; font-weight: 600; }
-  .switch-desc { font-size: 11px; color: var(--muted); }
-  .toggle {
-    width: 40px; height: 22px; border-radius: 99px; border: none;
-    background: var(--card-2); position: relative; cursor: pointer; flex-shrink: 0;
-    transition: background 0.16s ease;
-  }
-  .toggle::after {
-    content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px;
-    border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,0.2);
-    transition: transform 0.16s ease;
-  }
-  .toggle.on { background: var(--ok); }
-  .toggle.on::after { transform: translateX(18px); }
-  .toggle:disabled { opacity: 0.45; cursor: not-allowed; }
-
-  /* Live Task Banner */
-  .live-banner {
-    display: none; align-items: center; justify-content: space-between; gap: 10px;
-    padding: 9px 14px; border-radius: 10px;
-    background: var(--accent-soft); border: 1px solid rgba(59,130,246,0.22);
-    font-size: 12px; font-weight: 600; color: var(--accent); cursor: pointer;
-  }
-  .live-banner.show { display: flex; }
-  .err-box {
-    margin-top: 8px; padding: 7px 10px; border-radius: 8px;
-    background: var(--bad-soft); color: var(--bad); font-size: 11.5px; font-weight: 600;
+  .mini-toggle {
+    display: flex; align-items: center; gap: 7px;
+    padding: 6px 10px; border-radius: 10px;
+    background: var(--surface-2); border: 1px solid var(--border);
+    font-size: 12px; font-weight: 500; color: var(--text-2);
   }
 
-  /* Nodes Page (2-col wide grid) */
-  .toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  /* Sub-notice inside Proxy */
+  .inline-tip {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 10px 14px; border-radius: 11px;
+    background: var(--accent-soft); color: #1e40af; font-size: 12px;
+  }
+
+  /* Node Filter & Grid */
+  .toolbar {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  }
+  .search-wrap { position: relative; width: 210px; }
   .search-input {
-    height: 34px; border-radius: 9px; border: 1px solid var(--border);
-    background: var(--card); color: var(--text); padding: 0 12px; font-size: 12.5px;
-    outline: none; flex: 1; min-width: 180px; -webkit-user-select: text; user-select: text;
+    width: 100%; height: 32px; padding: 0 11px 0 30px;
+    border-radius: 9px; border: 1px solid var(--border-strong);
+    background: var(--surface-2); color: var(--text); font-size: 12.5px; outline: none;
   }
-  .search-input:focus { border-color: var(--accent); }
-  .chips { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .search-input:focus { background: #ffffff; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
+  .search-icon {
+    position: absolute; left: 9px; top: 50%; transform: translateY(-50%);
+    width: 14px; height: 14px; color: var(--muted); pointer-events: none;
+  }
+  .filter-pills { display: flex; align-items: center; gap: 5px; flex: 1; overflow-x: auto; }
+  .filter-pills::-webkit-scrollbar { display: none; }
   .chip {
-    padding: 4px 11px; border-radius: 99px; font-size: 11.5px; font-weight: 600;
-    background: var(--card); color: var(--muted); border: 1px solid var(--border);
-    cursor: pointer; transition: all 0.12s;
+    height: 28px; padding: 0 11px; border-radius: 99px; border: 1px solid transparent;
+    background: #f1f5f9; color: var(--text-2); font-size: 12px; font-weight: 500;
+    cursor: pointer; white-space: nowrap; transition: all 0.14s;
   }
-  .chip.active { background: var(--accent); color: #fff; border-color: transparent; }
+  .chip:hover { background: #e2e8f0; color: var(--text); }
+  .chip.active { background: var(--accent); color: #ffffff; font-weight: 600; }
 
-  .nodes-grid {
+  .node-grid {
     display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px;
   }
   .node-card {
-    background: var(--card); border: 1px solid var(--border); border-radius: 11px;
-    padding: 11px 13px; cursor: pointer; text-align: left;
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
-    transition: all 0.14s; box-shadow: var(--shadow);
+    padding: 12px 14px; border-radius: 12px;
+    border: 1px solid var(--border); background: #ffffff;
+    cursor: pointer; text-align: left; transition: all 0.14s;
   }
-  .node-card:hover { border-color: var(--accent); transform: translateY(-1px); }
+  .node-card:hover { border-color: #bfd3f7; background: #fbfdff; }
   .node-card.active {
     border-color: var(--accent); background: var(--accent-soft);
+    box-shadow: 0 0 0 2px var(--accent-ring);
   }
-  .node-left { display: flex; align-items: center; gap: 9px; min-width: 0; flex: 1; }
-  .node-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); opacity: 0.35; flex-shrink: 0; }
-  .node-card.active .node-dot { background: var(--ok); opacity: 1; box-shadow: 0 0 0 3px rgba(16,185,129,0.22); }
-  .node-title {
-    font-size: 12.5px; font-weight: 600; color: var(--text);
+  .node-name {
+    font-size: 13px; font-weight: 600; color: var(--text);
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
-  .node-ms {
-    font-size: 11.5px; font-weight: 700; font-variant-numeric: tabular-nums;
-    padding: 2px 7px; border-radius: 6px; background: var(--card-2); color: var(--muted); flex-shrink: 0;
+  .node-card.active .node-name { color: var(--accent); }
+  .node-delay {
+    font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums;
+    flex-shrink: 0; color: var(--muted);
   }
-  .node-ms.good { background: var(--ok-soft); color: var(--ok); }
-  .node-ms.mid { background: var(--warn-soft); color: var(--warn); }
-  .node-ms.bad { background: var(--bad-soft); color: var(--bad); }
+  .node-delay.fast { color: var(--green-dark); }
+  .node-delay.mid { color: var(--amber); }
+  .node-delay.slow { color: var(--red); }
 
-  /* Devices & Remote Desktop Page (UU Remote flagship) */
-  .quick-connect {
-    display: flex; align-items: center; gap: 10px;
+  /* Remote Control Workspace (UU Remote Style) */
+  .host-bar {
+    border-radius: 15px; border: 1px solid var(--border);
+    background: var(--surface-2); overflow: hidden;
   }
-  .host-banner {
-    display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
-    background: linear-gradient(135deg, rgba(29,99,237,0.08), rgba(16,185,129,0.06));
-    border: 1px solid rgba(29,99,237,0.22); border-radius: 14px; padding: 15px 18px;
+  .host-bar-top {
+    display: flex; align-items: center; justify-content: space-between; gap: 14px;
+    padding: 14px 18px;
   }
-  .host-left { display: flex; align-items: center; gap: 13px; min-width: 0; }
+  .host-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
   .host-icon {
-    width: 42px; height: 42px; border-radius: 11px;
-    background: var(--accent); color: #fff;
-    display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+    width: 38px; height: 38px; border-radius: 11px; flex-shrink: 0;
+    background: var(--accent-soft); color: var(--accent);
+    display: flex; align-items: center; justify-content: center;
   }
-  .host-title { font-size: 14.5px; font-weight: 800; display: flex; align-items: center; gap: 8px; }
-  .host-sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .host-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .host-name { font-size: 14px; font-weight: 700; color: var(--text); display: flex; align-items: center; gap: 8px; }
+  .host-sub { font-size: 12px; color: var(--text-2); margin-top: 2px; }
+  .host-right { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+  .host-toggle-label { font-size: 12.5px; font-weight: 600; color: var(--text); }
 
-  .devices-grid {
+  /* Integrated Chinese Permission Guide (inside host-bar, zero English TailRemote popup!) */
+  .perm-guide {
+    border-top: 1px solid var(--border);
+    background: #fffdf7; padding: 12px 18px 14px;
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .perm-title { font-size: 12px; font-weight: 600; color: #92400e; }
+  .perm-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 8px 12px; border-radius: 10px;
+    background: #ffffff; border: 1px solid #f3e4c3;
+  }
+  .perm-row-info { font-size: 12.5px; color: var(--text); font-weight: 500; }
+  .perm-row-sub { font-size: 11.5px; color: var(--text-2); margin-left: 6px; font-weight: 400; }
+  .perm-foot {
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 11.5px; color: var(--text-2); padding-top: 2px;
+  }
+  .link-btn {
+    border: none; background: transparent; color: var(--accent);
+    font-size: 12px; font-weight: 500; cursor: pointer; padding: 2px 4px;
+  }
+  .link-btn:hover { text-decoration: underline; }
+
+  .sec-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    margin-top: 2px;
+  }
+  .sec-title { font-size: 14px; font-weight: 700; color: var(--text); display: flex; align-items: center; gap: 8px; }
+  .sec-count { font-size: 12px; font-weight: 500; color: var(--muted); }
+
+  .device-grid {
     display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px;
   }
-  .dev-card {
-    background: var(--card); border: 1px solid var(--border); border-radius: 13px;
-    padding: 14px 16px; box-shadow: var(--shadow);
-    display: flex; flex-direction: column; gap: 10px; transition: border-color 0.14s;
+  .device-card {
+    display: flex; flex-direction: column; gap: 14px;
+    padding: 16px 18px; border-radius: 15px;
+    border: 1px solid var(--border); background: #ffffff;
+    box-shadow: var(--shadow-sm); transition: border-color 0.15s, box-shadow 0.15s;
   }
-  .dev-card:hover { border-color: rgba(59,130,246,0.38); }
-  .dev-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-  .dev-id { display: flex; align-items: center; gap: 10px; min-width: 0; }
-  .dev-avatar {
-    width: 36px; height: 36px; border-radius: 10px; background: var(--card-2); color: var(--text);
-    display: flex; align-items: center; justify-content: center; flex-shrink: 0; position: relative;
+  .device-card:hover { border-color: #cad8ec; box-shadow: 0 4px 14px rgba(15, 23, 42, 0.05); }
+  .device-card.offline { opacity: 0.62; background: var(--surface-2); }
+  .device-top { display: flex; align-items: center; gap: 12px; }
+  .device-avatar {
+    width: 42px; height: 42px; border-radius: 12px; flex-shrink: 0;
+    background: #f1f5f9; color: var(--text-2);
+    display: flex; align-items: center; justify-content: center;
   }
-  .dev-avatar.on { background: var(--accent-soft); color: var(--accent); }
-  .dev-dot {
-    position: absolute; right: -2px; bottom: -2px; width: 10px; height: 10px;
-    border-radius: 50%; border: 2px solid var(--card); background: var(--muted);
+  .device-card.ready .device-avatar { background: var(--accent-soft); color: var(--accent); }
+  .device-info { flex: 1; min-width: 0; }
+  .device-name {
+    font-size: 14px; font-weight: 700; color: var(--text);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
-  .dev-dot.on { background: var(--ok); }
-  .dev-name { font-size: 13.5px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .dev-meta { font-size: 11px; color: var(--muted); display: flex; align-items: center; gap: 6px; margin-top: 1px; }
-  .dev-foot {
-    display: flex; align-items: center; justify-content: space-between; gap: 8px;
-    padding-top: 9px; border-top: 1px solid var(--border);
+  .device-meta { font-size: 12px; color: var(--text-2); margin-top: 2px; display: flex; align-items: center; gap: 6px; }
+  .dot-sm { width: 7px; height: 7px; border-radius: 50%; background: #cbd5e1; display: inline-block; }
+  .dot-sm.on { background: var(--green); }
+  .device-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .device-ip { font-size: 11.5px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+  /* Empty State */
+  .empty-card {
+    flex: 1; min-height: 240px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    text-align: center; gap: 10px; padding: 32px;
+    border-radius: 16px; border: 1px dashed var(--border-strong); background: var(--surface-2);
+  }
+  .empty-icon {
+    width: 48px; height: 48px; border-radius: 14px;
+    background: var(--accent-soft); color: var(--accent);
+    display: flex; align-items: center; justify-content: center;
+  }
+  .empty-title { font-size: 15px; font-weight: 700; color: var(--text); }
+  .empty-sub { font-size: 12.5px; color: var(--text-2); max-width: 360px; }
+
+  /* Settings Slide-over Drawer */
+  .drawer-backdrop {
+    position: fixed; inset: 0; background: rgba(15, 23, 42, 0.24);
+    opacity: 0; pointer-events: none; transition: opacity 0.18s; z-index: 40;
+  }
+  .drawer-backdrop.open { opacity: 1; pointer-events: auto; }
+  .drawer {
+    position: fixed; top: 0; right: 0; bottom: 0; width: 390px; max-width: 92vw;
+    background: #ffffff; border-left: 1px solid var(--border);
+    box-shadow: -12px 0 36px rgba(15, 23, 42, 0.14);
+    transform: translateX(100%); transition: transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+    z-index: 45; display: flex; flex-direction: column;
+  }
+  .drawer.open { transform: translateX(0); }
+  .drawer-head {
+    height: 54px; padding: 0 20px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; flex-shrink: 0;
+  }
+  .drawer-title { font-size: 15px; font-weight: 700; }
+  .drawer-body {
+    flex: 1; overflow-y: auto; padding: 16px 20px 24px;
+    display: flex; flex-direction: column; gap: 18px;
+  }
+  .set-group { display: flex; flex-direction: column; gap: 8px; }
+  .set-label { font-size: 11.5px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+  .set-card {
+    border-radius: 12px; border: 1px solid var(--border); background: var(--surface-2);
+    overflow: hidden;
+  }
+  .set-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 12px 14px; border-bottom: 1px solid var(--border);
+  }
+  .set-row:last-child { border-bottom: none; }
+  .set-row-title { font-size: 13px; font-weight: 600; color: var(--text); }
+  .set-row-sub { font-size: 11.5px; color: var(--text-2); margin-top: 1px; }
+
+  .log-box {
+    max-height: 220px; overflow-y: auto; padding: 10px 12px;
+    background: #0f172a; color: #e2e8f0; border-radius: 10px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 1.55;
+  }
+  .log-line { white-space: pre-wrap; word-break: break-all; margin-bottom: 3px; }
+  .log-time { color: #64748b; margin-right: 6px; }
+  .log-err { color: #fca5a5; }
+  .log-warn { color: #fcd34d; }
+  .log-job { color: #93c5fd; }
+
+  /* Modal (Manual Connect Code) */
+  .modal-backdrop {
+    position: fixed; inset: 0; background: rgba(15, 23, 42, 0.32);
+    display: none; align-items: center; justify-content: center; z-index: 60;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal {
+    width: 420px; max-width: 90vw; background: #ffffff; border-radius: 16px;
+    border: 1px solid var(--border); box-shadow: var(--shadow-md); padding: 20px;
+    display: flex; flex-direction: column; gap: 14px;
+  }
+  .modal-title { font-size: 15px; font-weight: 700; }
+  .field-input {
+    width: 100%; height: 36px; padding: 0 12px; border-radius: 10px;
+    border: 1px solid var(--border-strong); font-size: 13px; outline: none;
+  }
+  .field-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
+
+  /* First-Run Activation Overlay */
+  .enroll-overlay {
+    position: fixed; inset: 0; z-index: 80;
+    background: linear-gradient(145deg, #f3f7fe 0%, #ffffff 60%);
+    display: none; align-items: center; justify-content: center; padding: 24px;
+  }
+  .enroll-overlay.open { display: flex; }
+  .enroll-card {
+    width: 440px; max-width: 94vw; background: #ffffff; border-radius: 20px;
+    border: 1px solid var(--border); box-shadow: var(--shadow-md); padding: 28px;
+    display: flex; flex-direction: column; gap: 16px;
   }
 
-  /* Activity & Logs Split View */
-  .split-logs {
-    display: grid; grid-template-columns: 42% 1fr; gap: 14px; flex: 1; min-height: 0;
-  }
-  .pane-card {
-    background: var(--card); border: 1px solid var(--border); border-radius: 14px;
-    display: flex; flex-direction: column; overflow: hidden; box-shadow: var(--shadow); min-height: 0;
-  }
-  .pane-head {
-    padding: 11px 14px; border-bottom: 1px solid var(--border);
-    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
-  }
-  .pane-body {
-    flex: 1; overflow-y: auto; padding: 10px 14px;
-  }
-  .tl-item {
-    display: flex; align-items: flex-start; gap: 9px;
-    padding: 8px 0; border-bottom: 1px solid var(--border);
-  }
-  .tl-item:last-child { border-bottom: none; }
-  .tl-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); margin-top: 5px; flex-shrink: 0; }
-  .tl-dot.error { background: var(--bad); }
-  .tl-dot.running { background: var(--accent); }
-  .tl-body { flex: 1; min-width: 0; }
-  .tl-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; font-weight: 600; }
-  .tl-sub { font-size: 11px; color: var(--muted); margin-top: 2px; word-break: break-word; }
-
-  .log-row {
-    display: flex; align-items: flex-start; gap: 7px; padding: 4px 0;
-    border-bottom: 1px dashed rgba(100,116,139,0.14);
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px;
-  }
-  .log-ts { color: var(--muted); flex-shrink: 0; }
-  .log-tag { font-family: -apple-system, sans-serif; font-size: 10px; font-weight: 700; padding: 1px 5px; border-radius: 4px; flex-shrink: 0; }
-  .log-tag.info { background: var(--card-2); color: var(--muted); }
-  .log-tag.job { background: var(--accent-soft); color: var(--accent); }
-  .log-tag.upgrade { background: rgba(139,92,246,0.14); color: #7c3aed; }
-  .log-tag.warn { background: var(--warn-soft); color: #b45309; }
-  .log-tag.err { background: var(--bad-soft); color: var(--bad); }
-  .log-msg { color: var(--text); word-break: break-word; flex: 1; min-width: 0; -webkit-user-select: text; user-select: text; }
-
-  .empty {
-    padding: 36px 16px; text-align: center; color: var(--muted);
-    display: flex; flex-direction: column; align-items: center; gap: 6px;
-  }
-  .empty strong { color: var(--text); font-size: 13.5px; }
-
-  /* First-run Desktop Activation Overlay (Landscape 2-column) */
-  .onboard-overlay {
-    position: fixed; inset: 0; background: var(--bg); z-index: 60;
-    display: none; align-items: center; justify-content: center; padding: 32px;
-  }
-  .onboard-overlay.open { display: flex; }
-  .ob-shell {
-    width: 100%; max-width: 680px; background: var(--card);
-    border: 1px solid var(--border); border-radius: 18px; box-shadow: 0 20px 50px rgba(15,23,42,0.12);
-    display: grid; grid-template-columns: 1fr 1.15fr; overflow: hidden;
-  }
-  .ob-left {
-    background: linear-gradient(160deg, #16446e, #0c2640); color: #fff;
-    padding: 32px 26px; display: flex; flex-direction: column; justify-content: space-between;
-  }
-  .ob-right {
-    padding: 30px 28px; display: flex; flex-direction: column; gap: 14px; justify-content: center;
-  }
-  .ob-input {
-    height: 38px; border-radius: 9px; border: 1px solid var(--border);
-    background: var(--card-2); color: var(--text); padding: 0 12px;
-    font-size: 13px; outline: none; -webkit-user-select: text; user-select: text;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; width: 100%;
-  }
-  .ob-input:focus { border-color: var(--accent); background: var(--card); }
-
+  /* High-Contrast Floating Toast */
   .toast {
-    position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%) translateY(8px);
-    background: rgba(15, 23, 42, 0.92); color: #fff; font-size: 12px; font-weight: 600;
-    padding: 7px 16px; border-radius: 99px; opacity: 0; pointer-events: none;
-    transition: all 0.18s ease; z-index: 99; white-space: nowrap;
+    position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%) translateY(14px);
+    background: #0f172a; color: #ffffff;
+    padding: 9px 16px; border-radius: 99px;
+    font-size: 12.5px; font-weight: 500;
+    box-shadow: 0 10px 26px rgba(15, 23, 42, 0.28);
+    opacity: 0; pointer-events: none; transition: opacity 0.18s, transform 0.18s;
+    z-index: 90; max-width: 78vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  .toast.err { background: #b91c1c; }
+
+  .hidden { display: none !important; }
 </style>
 </head>
 <body>
-<div class="shell">
-  <!-- Left Navigation Sidebar -->
+
+<div class="app">
+  <!-- Left Sidebar -->
   <aside class="sidebar">
-    <div class="brand">
-      <svg class="logo" viewBox="0 0 48 48" xmlns="http://www.w3.org/2000/svg">
-        <rect width="48" height="48" rx="13" fill="#113657"/>
-        <path d="M34 13H20a6 6 0 0 0 0 12h8a5 5 0 1 1 0 10H14" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round"/>
-        <circle cx="34" cy="13" r="4.5" fill="#40e2bc"/>
-      </svg>
-      <div class="brand-meta">
-        <span class="brand-title">SmartRealm</span>
-        <div class="brand-sub">
-          <span class="online-dot" id="sideDot"></span>
-          <span class="ver" id="ver">v1.1.0</span>
-        </div>
+    <div class="sidebar-drag" data-drag="1"></div>
+    <div class="brand" data-drag="1">
+      <div class="brand-logo">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M16.5 6.5H10a3.5 3.5 0 0 0 0 7h4a3.5 3.5 0 0 1 0 7H7.5"/>
+          <circle cx="17.5" cy="6.5" r="1.7" fill="#34d399" stroke="none"/>
+        </svg>
+      </div>
+      <div>
+        <div class="brand-title">SmartRealm</div>
+        <div class="brand-ver" id="brandVer">v1.2.0</div>
       </div>
     </div>
 
     <nav class="nav">
-      <button type="button" class="nav-item active" id="navHome" onclick="switchPage('home')">
-        <span class="nav-left">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
-          <span>总览与加速</span>
-        </span>
-        <span class="nav-badge" id="navProxyBadge">待机</span>
+      <button class="nav-item active" data-tab="proxy" onclick="switchTab('proxy')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+        </svg>
+        <span>网络加速</span>
+        <span class="nav-dot" id="navProxyDot"></span>
       </button>
 
-      <button type="button" class="nav-item" id="navNodes" onclick="switchPage('nodes')">
-        <span class="nav-left">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
-          <span>代理节点</span>
-        </span>
-        <span class="nav-badge" id="navNodesBadge">0</span>
-      </button>
-
-      <button type="button" class="nav-item" id="navRemote" onclick="switchPage('remote')">
-        <span class="nav-left">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
-          <span>我的设备 & 远程</span>
-        </span>
-        <span class="nav-badge" id="navMeshBadge">--</span>
-      </button>
-
-      <button type="button" class="nav-item" id="navActivity" onclick="switchPage('activity')">
-        <span class="nav-left">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
-          <span>指令与日志</span>
-        </span>
-        <span class="nav-badge" id="navTaskBadge" style="display:none">0</span>
+      <button class="nav-item" data-tab="remote" onclick="switchTab('remote')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="2" y="3" width="20" height="14" rx="2"/>
+          <line x1="8" y1="21" x2="16" y2="21"/>
+          <line x1="12" y1="17" x2="12" y2="21"/>
+        </svg>
+        <span>远程控制</span>
+        <span class="nav-badge" id="navRemoteBadge">0</span>
       </button>
     </nav>
 
-    <div class="side-foot">
-      <div class="side-speed">
-        <div class="side-speed-row">
-          <span class="sp-up" id="upSpeed">↑ 0 B/s</span>
-          <span class="sp-dn" id="dnSpeed">↓ 0 B/s</span>
-        </div>
-        <svg class="spark" viewBox="0 0 180 18" preserveAspectRatio="none">
-          <polyline id="sparkLine" fill="none" stroke="#10b981" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" points="0,16 180,16"/>
+    <div class="sidebar-footer">
+      <div class="speed-mini hidden" id="speedMini">
+        <span class="up" id="speedUp">↑ 0 B/s</span>
+        <span class="dn" id="speedDn">↓ 0 B/s</span>
+      </div>
+      <button class="settings-btn" onclick="openSettings()">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="3"/>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
         </svg>
-      </div>
-      <div class="side-btns">
-        <button type="button" class="side-btn" onclick="doAction('open', {path: '/'})">Web 控制台 ↗</button>
-        <button type="button" class="side-btn danger" title="退出 SmartRealm" onclick="doAction('quit')">退出</button>
-      </div>
+        <span>设置</span>
+      </button>
     </div>
   </aside>
 
-  <!-- Right Main Canvas -->
-  <div class="main">
-    <header class="topbar">
-      <div class="page-title" id="pageTitle">总览与加速</div>
-      <div class="topbar-right">
-        <span class="pill" id="topProxyPill"><span class="dot"></span><span id="topProxyText">检测中</span></span>
-        <span class="pill" id="topMeshPill" style="display:none"><span class="dot"></span><span id="topMeshText"></span></span>
-      </div>
+  <!-- Right Main Area -->
+  <main class="main">
+    <header class="topbar" data-drag="1">
+      <div class="topbar-title" id="topbarTitle">网络加速</div>
+      <div class="topbar-actions" id="topbarActions" data-nodrag="1"></div>
     </header>
 
-    <div class="content">
-      <div class="live-banner" id="liveBanner" onclick="switchPage('activity')">
-        <span id="liveBannerText"></span>
-        <span>查看详情 ›</span>
+    <!-- Tab 1: Proxy Acceleration -->
+    <section class="content" id="tabProxy">
+      <div class="hero-card">
+        <button class="power-btn" id="powerBtn" onclick="toggleProxyPower()" title="开启 / 关闭加速">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M18.36 6.64a9 9 0 1 1-12.73 0"/>
+            <line x1="12" y1="2" x2="12" y2="12"/>
+          </svg>
+        </button>
+        <div class="hero-info">
+          <div class="hero-row">
+            <span class="hero-node" id="heroNode">加速未开启</span>
+            <span class="pill pill-gray" id="heroStatePill">待机中</span>
+          </div>
+          <div class="hero-meta" id="heroMeta">点击左侧按钮即可一键开启内置加速</div>
+        </div>
+        <div class="hero-controls" id="heroControls"></div>
       </div>
 
-      <!-- PAGE 1: Overview & Proxy Engine -->
-      <section class="page active" id="pageHome">
-        <div class="card hero">
-          <div class="hero-left">
-            <div class="hero-node" id="curNode">正在连接代理内核…</div>
-            <div class="hero-tags">
-              <span class="pill accent" id="modeChip">自动择优</span>
-              <span class="pill" id="engineBadge">检测内核…</span>
-              <span class="ip-chip" id="exitIp" title="点击复制固定出口 IP" onclick="copyExitIP()">出口检测中…</span>
-            </div>
-          </div>
-          <div class="hero-actions">
-            <button type="button" class="btn" id="btnMeasure" onclick="doAction('measure')">测当前线</button>
-            <button type="button" class="btn" id="btnAll" onclick="doAction('all')">全量测速</button>
-            <button type="button" class="btn primary" id="btnAuto" onclick="doAction('auto')">自动择优</button>
-          </div>
+      <div class="inline-tip hidden" id="externalProxyTip">
+        <span>当前正在接管外部代理客户端，可一键切换至内置内核，后续开机自动连接。</span>
+        <button class="btn btn-sm btn-primary" onclick="doAction('migrateCore','正在平滑切换至内置内核…')">切换内置内核</button>
+      </div>
+
+      <div class="toolbar" id="nodeToolbar">
+        <div class="search-wrap">
+          <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input class="search-input" id="nodeSearch" type="text" placeholder="搜索节点…" oninput="renderNodes()">
         </div>
+        <div class="filter-pills" id="providerPills"></div>
+        <button class="btn btn-sm" onclick="doAction('all','正在测速所有节点…')">全量测速</button>
+        <button class="btn btn-sm" onclick="doAction('refreshSub','正在同步最新订阅…')">同步订阅</button>
+      </div>
 
-        <div class="metrics-grid">
-          <div class="metric-card">
-            <div class="metric-label">往返延迟</div>
-            <div class="metric-val" id="mDelay">-- ms</div>
-          </div>
-          <div class="metric-card">
-            <div class="metric-label">实时丢包</div>
-            <div class="metric-val" id="mLoss">--</div>
-          </div>
-          <div class="metric-card">
-            <div class="metric-label">网络抖动</div>
-            <div class="metric-val" id="mJitter">--</div>
-          </div>
-          <div class="metric-card">
-            <div class="metric-label">实测吞吐</div>
-            <div class="metric-val" id="mMbps">--</div>
-          </div>
+      <div class="node-grid" id="nodeGrid"></div>
+      <div class="empty-card hidden" id="nodeEmpty">
+        <div class="empty-icon">
+          <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+          </svg>
         </div>
+        <div class="empty-title" id="nodeEmptyTitle">加速服务未开启</div>
+        <div class="empty-sub" id="nodeEmptySub">点击上方开关或下方按钮一键开启，自动同步专属线路并保持固定出口。</div>
+        <button class="btn btn-primary" onclick="doAction('startCore','正在启动内置加速引擎…')">一键开启加速</button>
+      </div>
+    </section>
 
-        <div class="two-col">
-          <div class="card">
-            <div class="ctrl-head">
-              <span class="ctrl-title">代理引擎与订阅</span>
-              <button type="button" class="btn sm" onclick="doAction('refreshSub')">同步订阅</button>
-            </div>
-            <div id="coreControlsBox"></div>
-            <div class="err-box" id="coreErr" style="display:none"></div>
-          </div>
-
-          <div class="card">
-            <div class="ctrl-head">
-              <span class="ctrl-title">接管模式（内置内核）</span>
-            </div>
-            <div class="switch-row">
-              <div class="switch-meta">
-                <span class="switch-name">系统代理（HTTP / SOCKS5）</span>
-                <span class="switch-desc">免管理员权限，浏览器与主流软件即时生效</span>
-              </div>
-              <button type="button" class="toggle" id="swSysProxy" onclick="doAction('toggleSysProxy')"></button>
-            </div>
-            <div class="switch-row">
-              <div class="switch-meta">
-                <span class="switch-name">TUN 全局虚拟网卡</span>
-                <span class="switch-desc">接管终端、游戏与全部应用流量（自动放行 100.64 专网）</span>
-              </div>
-              <button type="button" class="toggle" id="swTun" onclick="doAction('toggleTun')"></button>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- PAGE 2: Proxy Nodes (2-col wide grid) -->
-      <section class="page" id="pageNodes">
-        <div class="toolbar">
-          <input class="search-input" id="searchInput" type="text" placeholder="搜索节点名称（点击任意节点立即切换）…" oninput="renderNodes()" />
-          <button type="button" class="btn" id="btnNodesAll" onclick="doAction('all')">全量测速</button>
-          <button type="button" class="btn primary" id="btnNodesAuto" onclick="doAction('auto')">自动择优</button>
-        </div>
-        <div class="chips" id="provBar"></div>
-        <div class="nodes-grid" id="nodeList"></div>
-      </section>
-
-      <!-- PAGE 3: My Devices & Remote Desktop (UU Remote Style) -->
-      <section class="page" id="pageRemote">
-        <div class="card quick-connect">
-          <input class="search-input" id="quickRemoteInput" type="text" placeholder="输入远程协助链接或对方专网 IP（例如 http://100.64.0.3:7444/?token=...）" />
-          <button type="button" class="btn primary" onclick="connectQuickRemote()">立即远程连接</button>
-        </div>
-
-        <div class="host-banner">
+    <!-- Tab 2: Remote Control -->
+    <section class="content hidden" id="tabRemote">
+      <!-- Compact Local Host Bar -->
+      <div class="host-bar">
+        <div class="host-bar-top">
           <div class="host-left">
             <div class="host-icon">
-              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="2" y="3" width="20" height="14" rx="2"/>
+                <line x1="8" y1="21" x2="16" y2="21"/>
+                <line x1="12" y1="17" x2="12" y2="21"/>
+              </svg>
             </div>
             <div>
-              <div class="host-title">
-                <span id="hostSelfName">本机设备</span>
-                <span class="pill" id="hostMeshModePill">未入网</span>
+              <div class="host-name">
+                <span id="hostName">本机</span>
+                <span class="pill pill-gray" id="hostStatusPill">未开启被控</span>
               </div>
-              <div class="host-sub" id="hostSelfSub">免装 Tailscale 一键加入国内专网，开启远程协助后任意浏览器直连控制</div>
+              <div class="host-sub" id="hostSub">开启后，登录同一账号的其他设备可一键进入本机桌面</div>
             </div>
           </div>
-          <div class="host-right" id="hostActions"></div>
-        </div>
-        <div class="err-box" id="meshErrBox" style="display:none"></div>
-        <div class="err-box" id="remoteErrBox" style="display:none"></div>
-
-        <div style="display:flex;align-items:center;justify-content:space-between;">
-          <strong style="font-size:13.5px;" id="devGridTitle">我的设备</strong>
-          <div style="display:flex;gap:8px;">
-            <button type="button" class="btn sm" onclick="fetchState()">刷新设备</button>
-            <button type="button" class="btn sm" onclick="doAction('open', {path: '/mesh'})">组网管理 ↗</button>
+          <div class="host-right">
+            <span class="host-toggle-label">允许被远程控制</span>
+            <button class="switch" id="hostRemoteSwitch" onclick="toggleHostRemote()" title="允许本机被远程控制"></button>
           </div>
         </div>
-        <div class="devices-grid" id="meshList"></div>
-      </section>
 
-      <!-- PAGE 4: Activity Timeline & Live Logs -->
-      <section class="page" id="pageActivity">
-        <div class="split-logs">
-          <div class="pane-card">
-            <div class="pane-head">
-              <strong style="font-size:13px;" id="taskSummaryText">指令记录</strong>
-              <button type="button" class="btn sm" id="btnClearTasks" style="display:none" onclick="doAction('clearTasks')">清空</button>
+        <!-- Integrated Chinese macOS Permission Guide (No English TailRemote window!) -->
+        <div class="perm-guide hidden" id="permGuide">
+          <div class="perm-title">首次允许被远程控制，需在 macOS 系统设置中勾选以下权限：</div>
+          <div class="perm-row">
+            <div class="perm-row-info">1. 屏幕录制<span class="perm-row-sub">允许对方实时查看本机画面</span></div>
+            <div id="permScreenAct"></div>
+          </div>
+          <div class="perm-row">
+            <div class="perm-row-info">2. 辅助功能<span class="perm-row-sub">允许远程操作鼠标与键盘</span></div>
+            <div id="permAccessAct"></div>
+          </div>
+          <div class="perm-foot">
+            <span>在系统设置列表中勾选 <b>TailRemote</b>（若列表中没有，点右侧定位后拖入即可）</span>
+            <div>
+              <button class="link-btn" onclick="openPermPane('reveal')">在访达中定位组件</button>
+              <button class="link-btn" onclick="checkRemotePerm()">重新检测权限</button>
             </div>
-            <div class="pane-body" id="taskList"></div>
-          </div>
-
-          <div class="pane-card">
-            <div class="pane-head">
-              <div style="display:flex;align-items:center;gap:6px;">
-                <strong style="font-size:13px;">运行日志</strong>
-                <span class="ver" id="logCount">0 条</span>
-              </div>
-              <div style="display:flex;align-items:center;gap:5px;">
-                <button type="button" class="btn sm" onclick="setLogFilter('all')" id="lfAll">全部</button>
-                <button type="button" class="btn sm" onclick="setLogFilter('job')" id="lfJob">远控</button>
-                <button type="button" class="btn sm" onclick="setLogFilter('warn')" id="lfWarn">异常</button>
-                <button type="button" class="btn sm" onclick="loadLogs()">刷新</button>
-                <button type="button" class="btn sm" onclick="copyLogs()">复制</button>
-              </div>
-            </div>
-            <div class="pane-body" id="logBody"></div>
           </div>
         </div>
-      </section>
+      </div>
+
+      <!-- My Devices Header -->
+      <div class="sec-head">
+        <div class="sec-title">
+          <span>我的设备</span>
+          <span class="sec-count" id="deviceCount"></span>
+        </div>
+        <div style="display:flex;gap:8px;">
+          <button class="btn btn-sm" onclick="openConnectModal()">连接码</button>
+          <button class="btn btn-sm" onclick="refreshNow()">刷新</button>
+        </div>
+      </div>
+
+      <!-- Device Wall -->
+      <div class="device-grid" id="deviceGrid"></div>
+
+      <!-- Empty / Mesh Off State -->
+      <div class="empty-card hidden" id="remoteEmpty">
+        <div class="empty-icon">
+          <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="3" width="20" height="14" rx="2"/>
+            <line x1="8" y1="21" x2="16" y2="21"/>
+            <line x1="12" y1="17" x2="12" y2="21"/>
+          </svg>
+        </div>
+        <div class="empty-title" id="remoteEmptyTitle">开启设备互联</div>
+        <div class="empty-sub" id="remoteEmptySub">开启后自动发现同一账号下的 Mac 与 Windows 设备，无需额外软件即可一键进入远程桌面。</div>
+        <button class="btn btn-primary" id="remoteEmptyBtn" onclick="doAction('startMesh','正在开启设备互联…')">一键开启设备互联</button>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- Settings Slide-Over Drawer -->
+<div class="drawer-backdrop" id="drawerBackdrop" onclick="closeSettings()"></div>
+<aside class="drawer" id="settingsDrawer">
+  <div class="drawer-head">
+    <span class="drawer-title">设置</span>
+    <button class="btn btn-sm" onclick="closeSettings()">完成</button>
+  </div>
+  <div class="drawer-body">
+    <div class="set-group">
+      <div class="set-label">外观与托盘</div>
+      <div class="set-card">
+        <div class="set-row">
+          <div>
+            <div class="set-row-title">顶部菜单栏快捷图标</div>
+            <div class="set-row-sub">在顶部菜单栏显示轻量状态菜单（Dock 图标始终保留）</div>
+          </div>
+          <button class="switch on" id="setMenuBarSwitch" onclick="toggleMenuBarPref()"></button>
+        </div>
+      </div>
+    </div>
+
+    <div class="set-group">
+      <div class="set-label">设备互联</div>
+      <div class="set-card">
+        <div class="set-row">
+          <div>
+            <div class="set-row-title">跨网设备互联</div>
+            <div class="set-row-sub" id="setMeshSub">未开启</div>
+          </div>
+          <button class="switch" id="setMeshSwitch" onclick="toggleMeshFromSettings()"></button>
+        </div>
+      </div>
+    </div>
+
+    <div class="set-group">
+      <div class="set-label">诊断与管理</div>
+      <div class="set-card">
+        <div class="set-row">
+          <div>
+            <div class="set-row-title">Web 管理控制台</div>
+            <div class="set-row-sub">查看全局监控、流量与成员设备</div>
+          </div>
+          <button class="btn btn-sm" onclick="doAction('open','正在打开控制台…',{path:'/'})">打开 ↗</button>
+        </div>
+        <div class="set-row">
+          <div>
+            <div class="set-row-title">运行日志</div>
+            <div class="set-row-sub">排查线路或连接问题</div>
+          </div>
+          <button class="btn btn-sm" onclick="toggleLogViewer()">查看</button>
+        </div>
+      </div>
+      <div class="log-box hidden selectable" id="logBox">加载中…</div>
+    </div>
+
+    <div class="set-group">
+      <div class="set-label">应用</div>
+      <div class="set-card">
+        <div class="set-row">
+          <div>
+            <div class="set-row-title">SmartRealm</div>
+            <div class="set-row-sub" id="setVerSub">版本 v1.2.0 · 支持静默自动更新</div>
+          </div>
+          <button class="btn btn-sm btn-danger-soft" onclick="doAction('quit','正在退出 SmartRealm…')">退出应用</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</aside>
+
+<!-- Manual Connect Code Modal -->
+<div class="modal-backdrop" id="connectModal" onclick="if(event.target===this)closeConnectModal()">
+  <div class="modal">
+    <div class="modal-title">连接码 / 协助链接</div>
+    <div style="font-size:12.5px;color:var(--text-2);">
+      输入对方分享的远程协助链接，或复制本机链接发给同专网设备：
+    </div>
+    <input class="field-input" id="manualRemoteInput" type="text" placeholder="粘贴远程协助链接…">
+    <div id="selfShareRow" class="hidden" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:9px;background:var(--surface-2);border:1px solid var(--border);font-size:12px;">
+      <span style="color:var(--text-2);">本机远程协助已开启</span>
+      <button class="link-btn" onclick="copySelfRemoteURL()">复制本机协助链接</button>
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+      <button class="btn" onclick="closeConnectModal()">取消</button>
+      <button class="btn btn-primary" onclick="connectManual()">进入桌面</button>
     </div>
   </div>
 </div>
 
-<!-- First-run Desktop Activation Screen -->
-<div class="onboard-overlay" id="onboardOverlay">
-  <div class="ob-shell">
-    <div class="ob-left">
-      <div>
-        <svg style="width:44px;height:44px;border-radius:12px;" viewBox="0 0 48 48" xmlns="http://www.w3.org/2000/svg">
-          <rect width="48" height="48" rx="13" fill="rgba(255,255,255,0.12)"/>
-          <path d="M34 13H20a6 6 0 0 0 0 12h8a5 5 0 1 1 0 10H14" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round"/>
-          <circle cx="34" cy="13" r="4.5" fill="#40e2bc"/>
+<!-- First-Run Activation Overlay -->
+<div class="enroll-overlay" id="enrollOverlay">
+  <div class="enroll-card">
+    <div style="display:flex;align-items:center;gap:12px;">
+      <div class="brand-logo" style="width:40px;height:40px;border-radius:12px;">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M16.5 6.5H10a3.5 3.5 0 0 0 0 7h4a3.5 3.5 0 0 1 0 7H7.5"/>
+          <circle cx="17.5" cy="6.5" r="1.7" fill="#34d399" stroke="none"/>
         </svg>
-        <h2 style="font-size:20px;font-weight:800;margin-top:14px;">SmartRealm</h2>
-        <p style="font-size:12.5px;opacity:0.82;margin-top:6px;line-height:1.6;">
-          全合一桌面客户端：一个应用搞定固定出口代理、国内私密异地组网与 P2P 远程桌面控制，无需再装 v2rayN 或 Tailscale。
-        </p>
       </div>
-      <div style="font-size:11px;opacity:0.7;">国内免梯直连 · Ed25519 离线验签</div>
-    </div>
-    <div class="ob-right">
-      <h3 style="font-size:16px;font-weight:800;">首次激活本机</h3>
-      <div style="display:flex;flex-direction:column;gap:5px;">
-        <label style="font-size:11.5px;font-weight:600;color:var(--muted);" for="obToken">激活配对码（在后台「订阅与接入」获取）</label>
-        <input class="ob-input" id="obToken" type="text" placeholder="粘贴 SR-xxxx 激活码…" autocomplete="off" />
-      </div>
-      <div style="display:flex;flex-direction:column;gap:5px;">
-        <label style="font-size:11.5px;font-weight:600;color:var(--muted);" for="obLabel">设备备注名（可选）</label>
-        <input class="ob-input" id="obLabel" type="text" placeholder="例如：公司 MacBook / 家里台式机" style="font-family:inherit;" />
-      </div>
-      <div class="err-box" id="obErr" style="display:none;margin-top:0;"></div>
-      <button type="button" class="btn primary" style="height:38px;font-size:13px;" id="obSubmitBtn" onclick="submitEnroll()">立即激活并自动联网</button>
-      <div style="display:flex;justify-content:space-between;font-size:11.5px;margin-top:4px;">
-        <button type="button" class="btn sm" onclick="doAction('open', {path: '/subscription'})">去后台获取激活码 ↗</button>
-        <button type="button" class="btn sm danger" onclick="doAction('quit')">退出</button>
+      <div>
+        <div style="font-size:17px;font-weight:700;">欢迎使用 SmartRealm</div>
+        <div style="font-size:12px;color:var(--text-2);">输入控制台生成的激活码，自动同步加速线路与设备互联</div>
       </div>
     </div>
+    <div>
+      <div style="font-size:12px;font-weight:600;margin-bottom:6px;">激活码</div>
+      <input class="field-input" id="enrollToken" type="text" placeholder="例如 SR-xxxx-xxxx">
+    </div>
+    <div>
+      <div style="font-size:12px;font-weight:600;margin-bottom:6px;">设备备注（可选）</div>
+      <input class="field-input" id="enrollLabel" type="text" placeholder="例如 公司 MacBook Pro">
+    </div>
+    <div id="enrollErr" style="font-size:12px;color:var(--red);display:none;"></div>
+    <button class="btn btn-primary" id="enrollBtn" style="height:38px;font-size:13.5px;" onclick="submitEnroll()">激活并开始使用</button>
   </div>
 </div>
 
+<!-- High-Contrast Dark Toast -->
 <div class="toast" id="toast"></div>
 
 <script>
-const token = new URLSearchParams(location.search).get('t') || '';
+const tok = new URLSearchParams(location.search).get('t') || '';
 let state = null;
-let currentPage = 'home';
-let selectedProv = '全部';
-let speedHistory = new Array(28).fill(0);
+let activeTab = 'proxy';
+let selectedProvider = '全部';
+let connectingPeers = {};
+let logOpen = false;
 let toastTimer = null;
-let cachedLogs = [];
-let logFilter = 'all';
 
-const pageTitles = {
-  home: '总览与加速',
-  nodes: '代理节点',
-  remote: '我的设备 & 远程协助',
-  activity: '指令与运行日志'
-};
+// Native macOS window drag & double-click zoom via WKScriptMessageHandler
+document.addEventListener('mousedown', (e) => {
+  if (e.button !== 0) return;
+  if (e.target.closest('button, a, input, select, textarea, label, [data-nodrag]')) return;
+  if (!e.target.closest('[data-drag]')) return;
+  try {
+    if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.srNative) {
+      window.webkit.messageHandlers.srNative.postMessage({ action: 'drag' });
+    }
+  } catch (_) {}
+});
+document.addEventListener('dblclick', (e) => {
+  if (e.target.closest('button, a, input, select, textarea, label, [data-nodrag]')) return;
+  if (!e.target.closest('[data-drag]')) return;
+  try {
+    if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.srNative) {
+      window.webkit.messageHandlers.srNative.postMessage({ action: 'zoom' });
+    }
+  } catch (_) {}
+});
 
-function esc(s) {
-  return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
-}
-
-function showToast(msg) {
+function showToast(msg, isErr) {
   const el = document.getElementById('toast');
   el.textContent = msg;
-  el.classList.add('show');
+  el.className = 'toast show' + (isErr ? ' err' : '');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+  toastTimer = setTimeout(() => { el.className = 'toast'; }, isErr ? 3600 : 2400);
 }
 
-function copyTextVal(val, label) {
-  if (!val) return;
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(val).then(() => showToast('已复制' + (label || '') + ': ' + val));
-  } else {
-    showToast((label || '') + ': ' + val);
-  }
+function fmtRate(b) {
+  if (!b || b <= 0) return '0 B/s';
+  if (b < 1024) return b + ' B/s';
+  if (b < 1048576) return (b / 1024).toFixed(1) + ' KB/s';
+  return (b / 1048576).toFixed(2) + ' MB/s';
 }
 
-function copyExitIP() {
-  if (state && state.exitIP) copyTextVal(state.exitIP, '固定出口 IP');
+function esc(s) {
+  return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
 
-function fmtSpeed(bps) {
-  if (!bps || bps < 0) return '0 B/s';
-  if (bps < 1024) return bps + ' B/s';
-  if (bps < 1024 * 1024) return (bps / 1024).toFixed(1) + ' KB/s';
-  return (bps / 1024 / 1024).toFixed(2) + ' MB/s';
-}
-
-function fmtHMS(unixSec) {
-  if (!unixSec) return '';
-  const d = new Date(unixSec * 1000);
-  const p = n => String(n).padStart(2, '0');
-  return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
-}
-
-function delayClass(ms) {
-  if (!ms || ms <= 0) return '';
-  if (ms < 450) return 'good';
-  if (ms < 1100) return 'mid';
-  return 'bad';
-}
-
-function switchPage(page) {
-  currentPage = page;
-  document.getElementById('pageTitle').textContent = pageTitles[page] || 'SmartRealm';
-  ['home', 'nodes', 'remote', 'activity'].forEach(p => {
-    const cap = p.charAt(0).toUpperCase() + p.slice(1);
-    document.getElementById('nav' + cap).classList.toggle('active', p === page);
-    document.getElementById('page' + cap).classList.toggle('active', p === page);
+async function apiPost(path, body) {
+  const res = await fetch(path + '?t=' + encodeURIComponent(tok), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body || {})
   });
-  if (page === 'activity') loadLogs();
+  let data = {};
+  try { data = await res.json(); } catch (_) {}
+  if (!res.ok || data.ok === false) {
+    throw new Error(data.error || ('请求失败 (' + res.status + ')'));
+  }
+  return data;
 }
 
-async function doAction(action, extra) {
+async function doAction(action, tip, extra) {
+  if (tip) showToast(tip);
   try {
-    const body = Object.assign({ action }, extra || {});
-    const hints = {
-      measure: '正在探测当前线路…',
-      all: '正在并发测速全部节点…',
-      auto: '正在恢复自动择优…',
-      select: '正在切换至 ' + (extra && extra.node || ''),
-      startCore: '正在启动内置代理内核…',
-      stopCore: '正在停止内置代理…',
-      migrateCore: '正在预检并一键切换至内置内核…',
-      toggleSysProxy: '正在切换系统代理…',
-      toggleTun: '正在切换 TUN 全局模式…',
-      refreshSub: '正在同步最新订阅…',
-      startMesh: '正在申请密钥并加入国内专网…',
-      stopMesh: '正在断开内置组网…',
-      startRemote: '正在开启本机远程协助…',
-      stopRemote: '正在关闭本机远程协助…',
-      connectRemote: '正在建立远程桌面连接（如未开启将自动唤醒目标机）…',
-    };
-    if (hints[action]) showToast(hints[action]);
-    const res = await fetch('/api/action?t=' + encodeURIComponent(token), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body)
-    });
-    if (!res.ok) {
-      showToast('操作失败 (HTTP ' + res.status + ')');
-      return;
-    }
-    setTimeout(fetchState, 400);
-  } catch (e) {
-    showToast('连接本地服务失败');
+    await apiPost('/api/action', Object.assign({ action }, extra || {}));
+    setTimeout(refreshNow, 450);
+  } catch (err) {
+    showToast(err.message || '操作失败', true);
   }
 }
 
-function connectQuickRemote() {
-  const val = (document.getElementById('quickRemoteInput').value || '').trim();
-  if (!val) {
-    showToast('请先粘贴远程协助链接或专网 IP');
-    return;
-  }
-  doAction('connectRemote', { url: val });
+function switchTab(tab) {
+  activeTab = tab;
+  document.querySelectorAll('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+  document.getElementById('tabProxy').classList.toggle('hidden', tab !== 'proxy');
+  document.getElementById('tabRemote').classList.toggle('hidden', tab !== 'remote');
+  renderTopbar();
 }
 
-function connectPeerRemote(deviceId, ip, url) {
-  doAction('connectRemote', { deviceId: deviceId || '', ip: ip || '', url: url || '' });
-}
-
-function renderSpark() {
-  const max = Math.max(1024, ...speedHistory);
-  const pts = speedHistory.map((v, i) => {
-    const x = (i / (speedHistory.length - 1)) * 180;
-    const y = 16 - Math.min(1, v / max) * 14;
-    return x.toFixed(1) + ',' + y.toFixed(1);
-  }).join(' ');
-  document.getElementById('sparkLine').setAttribute('points', pts);
-}
-
-function renderCoreControls(st) {
-  const box = document.getElementById('coreControlsBox');
-  const errEl = document.getElementById('coreErr');
-  const badge = document.getElementById('engineBadge');
-  const swSys = document.getElementById('swSysProxy');
-  const swTun = document.getElementById('swTun');
-  const c = st.core || {};
-
-  if (c.lastError) {
-    errEl.style.display = 'block';
-    errEl.textContent = c.lastError;
+function renderTopbar() {
+  const title = document.getElementById('topbarTitle');
+  const acts = document.getElementById('topbarActions');
+  if (activeTab === 'proxy') {
+    title.textContent = '网络加速';
+    const on = state && state.online;
+    acts.innerHTML = on
+      ? '<button class="btn btn-sm" onclick="doAction(\'measure\',\'正在实测当前线路…\')">测当前线</button>' +
+        '<button class="btn btn-sm" onclick="doAction(\'auto\',\'已切换至自动择优\')">自动择优</button>'
+      : '';
   } else {
-    errEl.style.display = 'none';
+    title.textContent = '远程控制';
+    acts.innerHTML = '';
   }
+}
 
-  const isBuiltin = c.mode === 'builtin';
-  swSys.disabled = !isBuiltin;
-  swTun.disabled = !isBuiltin;
-  swSys.classList.toggle('on', isBuiltin && !!c.systemProxy);
-  swTun.classList.toggle('on', isBuiltin && !!c.tunEnabled);
-
-  if (isBuiltin) {
-    badge.className = 'pill on';
-    badge.textContent = '内置 Mihomo 内核';
-    box.innerHTML = `
-      <p style="font-size:12px;color:var(--muted);margin-bottom:12px;line-height:1.6;">
-        当前由 SmartRealm 独立托管代理内核（端口 127.0.0.1:${c.mixedPort || 28933}），完全脱离 v2rayN，订阅变更时自动热重载。
-      </p>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <button type="button" class="btn danger" onclick="doAction('stopCore')">停止内置代理</button>
-      </div>`;
-  } else if (c.mode === 'external') {
-    badge.className = 'pill warn';
-    badge.textContent = '外部 v2rayN';
-    box.innerHTML = `
-      <p style="font-size:12px;color:var(--muted);margin-bottom:12px;line-height:1.6;">
-        检测到外部 v2rayN 正在运行。点击下方按钮可无感迁移至 SmartRealm 内置内核，之后无需再打开 v2rayN。
-      </p>
-      <button type="button" class="btn primary" ${c.downloading ? 'disabled' : ''} onclick="doAction('migrateCore')">${c.downloading ? '正在迁移内置内核…' : '一键迁移至内置内核'}</button>`;
+function toggleProxyPower() {
+  if (!state) return;
+  const c = state.core || {};
+  if (c.downloading) {
+    showToast('正在准备内置加速引擎，请稍候…');
+    return;
+  }
+  if (c.running) {
+    doAction('stopCore', '正在关闭加速…');
+  } else if (state.online && c.externalActive) {
+    doAction('migrateCore', '正在切换至内置加速引擎…');
   } else {
-    badge.className = 'pill';
-    badge.textContent = '未启动';
-    box.innerHTML = `
-      <p style="font-size:12px;color:var(--muted);margin-bottom:12px;line-height:1.6;">
-        内置代理尚未开启。点击一键启动即可免装 v2rayN 自动联网。
-      </p>
-      <button type="button" class="btn primary" ${c.downloading ? 'disabled' : ''} onclick="doAction('startCore')">${c.downloading ? '正在下载并启动内置内核…' : '一键启动 SmartRealm 内置代理'}</button>`;
+    doAction('startCore', '正在启动内置加速引擎…');
   }
 }
 
-function renderNodes() {
-  const listEl = document.getElementById('nodeList');
-  if (!state || !state.online) {
-    listEl.innerHTML = '<div class="empty" style="grid-column:1/-1;"><strong>代理未启动</strong><span>请先在「总览与加速」开启内置代理</span></div>';
+function toggleHostRemote() {
+  if (!state) return;
+  const r = state.remote || {};
+  if (r.downloading) {
+    showToast('正在准备远程协助组件，请稍候…');
     return;
   }
-  const q = (document.getElementById('searchInput').value || '').trim().toLowerCase();
-  const routes = (state.routes || []).filter(r => {
-    if (selectedProv !== '全部' && (r.provider || '其他') !== selectedProv) return false;
-    if (q && !r.name.toLowerCase().includes(q)) return false;
-    return true;
-  });
-  routes.sort((a, b) => {
-    if (a.active !== b.active) return a.active ? -1 : 1;
-    const da = a.delayMs > 0 ? a.delayMs : 999999;
-    const db = b.delayMs > 0 ? b.delayMs : 999999;
-    if (da !== db) return da - db;
-    return a.name.localeCompare(b.name);
-  });
-  if (!routes.length) {
-    listEl.innerHTML = '<div class="empty" style="grid-column:1/-1;">没有匹配的节点</div>';
-    return;
-  }
-  listEl.innerHTML = routes.map(r => {
-    const cls = r.active ? 'node-card active' : 'node-card';
-    const msText = r.delayMs > 0 ? (r.delayMs + ' ms') : '—';
-    const msCls = 'node-ms ' + delayClass(r.delayMs);
-    const safeName = esc(r.name);
-    return `<button type="button" class="${cls}" data-node="${safeName}" onclick="doAction('select', {node: this.dataset.node})">
-      <span class="node-left"><span class="node-dot"></span><span class="node-title" title="${safeName}">${safeName}</span></span>
-      <span class="${msCls}">${msText}</span>
-    </button>`;
-  }).join('');
-}
-
-function renderProviders(routes) {
-  const counts = {};
-  for (const r of routes) {
-    const p = r.provider || '其他';
-    counts[p] = (counts[p] || 0) + 1;
-  }
-  const list = ['全部', ...Object.keys(counts).sort()];
-  if (!list.includes(selectedProv)) selectedProv = '全部';
-  document.getElementById('provBar').innerHTML = list.map(p => {
-    const n = p === '全部' ? routes.length : counts[p];
-    const cls = p === selectedProv ? 'chip active' : 'chip';
-    return `<button type="button" class="${cls}" onclick="setProv('${p.replace(/'/g, "\\'")}')">${esc(p)} (${n})</button>`;
-  }).join('');
-}
-
-function setProv(p) {
-  selectedProv = p;
-  renderNodes();
-  if (state) renderProviders(state.routes || []);
-}
-
-function osIconSVG(osName) {
-  const o = (osName || '').toLowerCase();
-  if (o.includes('win')) {
-    return '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>';
-  }
-  if (o.includes('mac') || o.includes('darwin')) {
-    return '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="12" rx="2"/><line x1="2" y1="20" x2="22" y2="20"/></svg>';
-  }
-  return '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"/><line x1="8" y1="9" x2="16" y2="9"/><line x1="8" y1="13" x2="14" y2="13"/></svg>';
-}
-
-function renderMeshAndRemote() {
-  const mesh = (state && state.mesh) || {};
-  const rem = (state && state.remote) || {};
-  const navBadge = document.getElementById('navMeshBadge');
-  const topPill = document.getElementById('topMeshPill');
-  const topText = document.getElementById('topMeshText');
-  const hostName = document.getElementById('hostSelfName');
-  const hostMode = document.getElementById('hostMeshModePill');
-  const hostSub = document.getElementById('hostSelfSub');
-  const hostActs = document.getElementById('hostActions');
-  const meshErr = document.getElementById('meshErrBox');
-  const remErr = document.getElementById('remoteErrBox');
-  const listEl = document.getElementById('meshList');
-
-  if (mesh.lastError) { meshErr.style.display = 'block'; meshErr.textContent = mesh.lastError; }
-  else { meshErr.style.display = 'none'; }
-
-  if (rem.lastError) { remErr.style.display = 'block'; remErr.textContent = rem.lastError; }
-  else if (rem.needsPerm && rem.permHint) { remErr.style.display = 'block'; remErr.textContent = rem.permHint; }
-  else { remErr.style.display = 'none'; }
-
-  // Top & Host Banner
-  hostName.textContent = mesh.selfName ? ('本机 · ' + mesh.selfName) : '本机设备';
-  if (mesh.running) {
-    navBadge.textContent = mesh.onlineCount + '/' + mesh.totalCount;
-    navBadge.className = 'nav-badge ok';
-    topPill.style.display = 'inline-flex';
-    topPill.className = 'pill on';
-    topText.textContent = (mesh.mode === 'builtin' ? '内置组网 ' : '组网 ') + (mesh.selfIP || '');
-    hostMode.className = 'pill on';
-    hostMode.textContent = (mesh.mode === 'builtin' ? '内置组网 ' : 'Tailscale ') + (mesh.selfIP || '');
-    hostSub.innerHTML = rem.running
-      ? '<span style="color:var(--ok);font-weight:700;">● 允许本机被远程控制（已开启）</span> · 同专网设备可直接点击远程连接'
-      : '已接入国内私密专网，开启「允许远程控制」后其他设备可随时浏览器直连控制本机';
+  if (r.running) {
+    doAction('stopRemote', '已关闭本机远程被控');
   } else {
-    navBadge.textContent = mesh.connecting ? '连入中' : '未连';
-    navBadge.className = 'nav-badge';
-    topPill.style.display = 'none';
-    hostMode.className = 'pill';
-    hostMode.textContent = mesh.connecting ? '正在入网…' : '未入网';
-    hostSub.textContent = '无需安装 Tailscale 客户端，点击右侧一键加入国内专网即可与所有设备互通与远程协助';
+    doAction('startRemote', '正在开启本机远程被控…');
   }
-
-  // Host Action Buttons
-  let btns = '';
-  if (!mesh.running) {
-    btns += `<button type="button" class="btn primary" ${mesh.connecting ? 'disabled' : ''} onclick="doAction('startMesh')">${mesh.connecting ? '正在自动入网…' : '一键加入异地组网'}</button>`;
-  } else if (mesh.mode === 'builtin') {
-    btns += `<button type="button" class="btn sm danger" onclick="doAction('stopMesh')">断开组网</button>`;
-  }
-  if (rem.supported) {
-    if (rem.running) {
-      if (rem.url) {
-        btns += `<button type="button" class="btn ok" data-url="${esc(rem.url)}" onclick="copyTextVal(this.dataset.url, '远程协助链接')">复制本机协助链接</button>`;
-      }
-      if (rem.needsPerm) {
-        btns += `<button type="button" class="btn" onclick="doAction('grantRemote')">去授权</button>`;
-      }
-      btns += `<button type="button" class="btn danger" onclick="doAction('stopRemote')">关闭远程被控</button>`;
-    } else {
-      btns += `<button type="button" class="btn primary" ${rem.downloading ? 'disabled' : ''} onclick="doAction('startRemote')">${rem.downloading ? '准备组件中…' : '允许本机被远程控制'}</button>`;
-    }
-  }
-  hostActs.innerHTML = btns;
-
-  // Peer Device Cards (UU Remote Device Wall)
-  const peers = [...(mesh.peers || [])].filter(p => !p.self).sort((a, b) => {
-    if (a.online !== b.online) return a.online ? -1 : 1;
-    return (a.name || '').localeCompare(b.name || '');
-  });
-  document.getElementById('devGridTitle').textContent = '我的设备（' + peers.length + ' 台可连接设备）';
-
-  if (!mesh.running) {
-    listEl.innerHTML = '<div class="empty" style="grid-column:1/-1;"><strong>尚未加入异地组网</strong><span>点击上方「一键加入异地组网」后，你账号下的所有电脑将自动出现在这里</span></div>';
-    return;
-  }
-  if (!peers.length) {
-    listEl.innerHTML = '<div class="empty" style="grid-column:1/-1;"><strong>暂无其他组网设备</strong><span>在另一台电脑打开 SmartRealm 加入组网，即可在此一键发起远程控制</span></div>';
-    return;
-  }
-  listEl.innerHTML = peers.map(p => {
-    const safeName = esc(p.name || '未命名设备');
-    const safeIp = esc(p.ip || '');
-    const safeDid = esc(p.deviceId || '');
-    const safeUrl = esc(p.remoteUrl || '');
-    const remBadge = p.remoteRunning
-      ? '<span class="pill on" style="font-size:10.5px;padding:2px 7px;">远程就绪</span>'
-      : (p.online ? '<span class="pill" style="font-size:10.5px;padding:2px 7px;">在线</span>' : '<span class="pill" style="font-size:10.5px;padding:2px 7px;opacity:0.65;">离线</span>');
-    return `<div class="dev-card">
-      <div class="dev-top">
-        <div class="dev-id">
-          <div class="dev-avatar ${p.online ? 'on' : ''}">
-            ${osIconSVG(p.os)}
-            <span class="dev-dot ${p.online ? 'on' : ''}"></span>
-          </div>
-          <div style="min-width:0;">
-            <div class="dev-name" title="${safeName}">${safeName}</div>
-            <div class="dev-meta">
-              <span>${esc(p.os || '设备')}</span>
-              <span>·</span>
-              <span style="color:${p.online ? 'var(--ok)' : 'var(--muted)'};font-weight:600;">${esc(p.linkType || (p.online ? '在线' : '离线'))}</span>
-            </div>
-          </div>
-        </div>
-        ${remBadge}
-      </div>
-      <div class="dev-foot">
-        ${safeIp ? `<button type="button" class="ip-chip" data-ip="${safeIp}" onclick="copyTextVal(this.dataset.ip, '设备内网 IP')">${safeIp}</button>` : '<span></span>'}
-        <div style="display:flex;gap:6px;">
-          <button type="button" class="btn sm primary" ${!p.online ? 'disabled' : ''} data-did="${safeDid}" data-ip="${safeIp}" data-url="${safeUrl}" onclick="connectPeerRemote(this.dataset.did, this.dataset.ip, this.dataset.url)">远程控制</button>
-        </div>
-      </div>
-    </div>`;
-  }).join('');
 }
 
-function renderTasks(tasks) {
-  const list = Array.isArray(tasks) ? tasks : [];
-  const badge = document.getElementById('navTaskBadge');
-  const liveBanner = document.getElementById('liveBanner');
-  const liveText = document.getElementById('liveBannerText');
-  const running = list.find(t => t.status === 'running');
-  if (running) {
-    liveBanner.classList.add('show');
-    liveText.textContent = '[' + (running.source || '本机') + '] 正在执行 ' + (running.label || running.action) + (running.detail ? ' · ' + running.detail : '');
-  } else {
-    liveBanner.classList.remove('show');
-  }
-  badge.style.display = list.length ? 'inline-block' : 'none';
-  badge.textContent = String(list.length);
-
-  const sum = document.getElementById('taskSummaryText');
-  const clr = document.getElementById('btnClearTasks');
-  const el = document.getElementById('taskList');
-  if (!list.length) {
-    sum.textContent = '指令记录';
-    clr.style.display = 'none';
-    el.innerHTML = '<div class="empty"><strong>暂无指令记录</strong><span>远控切线、测速或本机操作会实时记录在此</span></div>';
-    return;
-  }
-  sum.textContent = '指令记录（' + list.length + ' 条）';
-  clr.style.display = 'inline-block';
-  el.innerHTML = list.map(t => `<div class="tl-item">
-    <span class="tl-dot ${t.status === 'error' ? 'error' : t.status === 'running' ? 'running' : ''}"></span>
-    <div class="tl-body">
-      <div class="tl-top">
-        <span>[${esc(t.source || '本机')}] ${esc(t.label || t.action)}</span>
-        <span style="font-size:10.5px;color:var(--muted);font-weight:500;">${fmtHMS(t.finishedAt || t.startedAt)}</span>
-      </div>
-      ${t.detail ? `<div class="tl-sub" style="color:${t.status === 'error' ? 'var(--bad)' : 'var(--muted)'}">${esc(t.detail)}</div>` : ''}
-    </div>
-  </div>`).join('');
+function openPermPane(pane) {
+  doAction('grantRemote', pane === 'reveal' ? '已在访达中定位组件' : '已打开 macOS 系统设置', { pane });
 }
 
-async function loadLogs() {
+async function checkRemotePerm() {
+  await doAction('checkRemotePerm', '正在重新检测系统权限…');
+  setTimeout(refreshNow, 300);
+}
+
+async function connectPeer(deviceId, ip, url, name) {
+  const key = deviceId || ip || url;
+  if (connectingPeers[key]) return;
+  connectingPeers[key] = true;
+  renderRemote();
+  showToast('正在打开 ' + (name || ip) + ' 的远程桌面…');
   try {
-    const res = await fetch('/api/logs?t=' + encodeURIComponent(token));
-    if (res.ok) {
+    await apiPost('/api/action', { action: 'connectRemote', deviceId: deviceId || '', ip: ip || '', url: url || '', name: name || '' });
+    showToast('已打开远程桌面窗口');
+  } catch (err) {
+    showToast(err.message || '无法建立远程桌面连接', true);
+  } finally {
+    delete connectingPeers[key];
+    renderRemote();
+  }
+}
+
+function openConnectModal() {
+  const r = (state && state.remote) || {};
+  document.getElementById('selfShareRow').classList.toggle('hidden', !(r.running && r.url));
+  document.getElementById('manualRemoteInput').value = '';
+  document.getElementById('connectModal').classList.add('open');
+  setTimeout(() => document.getElementById('manualRemoteInput').focus(), 60);
+}
+function closeConnectModal() {
+  document.getElementById('connectModal').classList.remove('open');
+}
+async function connectManual() {
+  const val = document.getElementById('manualRemoteInput').value.trim();
+  if (!val) { showToast('请输入协助链接或设备 IP', true); return; }
+  closeConnectModal();
+  const isURL = val.startsWith('http://') || val.startsWith('https://');
+  await connectPeer('', isURL ? '' : val, isURL ? val : ('http://' + val + ':7444/'), val);
+}
+function copySelfRemoteURL() {
+  const u = state && state.remote && state.remote.url;
+  if (!u) return;
+  navigator.clipboard.writeText(u).then(() => showToast('已复制本机协助链接')).catch(() => showToast('复制失败', true));
+}
+
+function openSettings() {
+  document.getElementById('drawerBackdrop').classList.add('open');
+  document.getElementById('settingsDrawer').classList.add('open');
+  renderSettings();
+}
+function closeSettings() {
+  document.getElementById('drawerBackdrop').classList.remove('open');
+  document.getElementById('settingsDrawer').classList.remove('open');
+}
+
+function toggleMenuBarPref() {
+  if (!state) return;
+  const nextVisible = !!state.hideMenuBar;
+  state.hideMenuBar = !nextVisible;
+  renderSettings();
+  doAction('setMenuBar', nextVisible ? '已显示顶部菜单栏图标' : '已隐藏顶部菜单栏图标', { visible: nextVisible });
+}
+
+function toggleMeshFromSettings() {
+  if (!state) return;
+  const m = state.mesh || {};
+  if (m.running) {
+    doAction('stopMesh', '正在关闭设备互联…');
+  } else {
+    doAction('startMesh', '正在开启设备互联…');
+  }
+}
+
+async function toggleLogViewer() {
+  logOpen = !logOpen;
+  const box = document.getElementById('logBox');
+  box.classList.toggle('hidden', !logOpen);
+  if (logOpen) {
+    box.textContent = '加载中…';
+    try {
+      const res = await fetch('/api/logs?t=' + encodeURIComponent(tok));
       const data = await res.json();
-      cachedLogs = data.lines || [];
-      renderLogs();
+      const lines = data.lines || [];
+      if (!lines.length) {
+        box.textContent = '暂无日志记录';
+        return;
+      }
+      box.innerHTML = lines.slice(0, 80).map(l => {
+        const cls = l.level === 'err' ? 'log-err' : (l.level === 'warn' ? 'log-warn' : (l.level === 'job' ? 'log-job' : ''));
+        return '<div class="log-line ' + cls + '"><span class="log-time">' + esc(l.time) + '</span>' + esc(l.msg) + '</div>';
+      }).join('');
+    } catch (_) {
+      box.textContent = '日志加载失败';
     }
-  } catch (e) {}
-}
-
-function setLogFilter(lv) {
-  logFilter = lv;
-  renderLogs();
-}
-
-function renderLogs() {
-  const rows = cachedLogs.filter(x => {
-    if (logFilter === 'all') return true;
-    if (logFilter === 'job') return x.level === 'job' || x.level === 'upgrade';
-    if (logFilter === 'warn') return x.level === 'warn' || x.level === 'err';
-    return true;
-  });
-  document.getElementById('logCount').textContent = rows.length + ' 条';
-  const body = document.getElementById('logBody');
-  if (!rows.length) {
-    body.innerHTML = '<div class="empty">当前筛选条件下暂无日志</div>';
-    return;
   }
-  body.innerHTML = rows.map(x => `<div class="log-row">
-    <span class="log-ts">${esc(x.time || '--:--:--')}</span>
-    <span class="log-tag ${esc(x.level || 'info')}">${esc(x.tag || '运行')}</span>
-    <span class="log-msg">${esc(x.msg)}</span>
-  </div>`).join('');
-}
-
-function copyLogs() {
-  if (!cachedLogs.length) return;
-  const txt = cachedLogs.slice(0, 80).map(x => `[${x.time}] [${x.tag}] ${x.msg}`).join('\n');
-  copyTextVal(txt, '运行日志');
 }
 
 async function submitEnroll() {
-  const tokEl = document.getElementById('obToken');
-  const lblEl = document.getElementById('obLabel');
-  const errEl = document.getElementById('obErr');
-  const btn = document.getElementById('obSubmitBtn');
-  const tok = (tokEl.value || '').trim();
-  if (!tok) {
+  const token = document.getElementById('enrollToken').value.trim();
+  const label = document.getElementById('enrollLabel').value.trim();
+  const errEl = document.getElementById('enrollErr');
+  const btn = document.getElementById('enrollBtn');
+  if (!token) { errEl.textContent = '请输入激活码'; errEl.style.display = 'block'; return; }
+  errEl.style.display = 'none';
+  btn.disabled = true; btn.textContent = '正在激活…';
+  try {
+    await apiPost('/api/enroll', { token, label });
+    document.getElementById('enrollOverlay').classList.remove('open');
+    showToast('激活成功，正在初始化…');
+    setTimeout(refreshNow, 1200);
+  } catch (err) {
+    errEl.textContent = err.message || '激活失败';
     errEl.style.display = 'block';
-    errEl.textContent = '请先粘贴从后台复制的激活配对码（SR-...）';
-    tokEl.focus();
+  } finally {
+    btn.disabled = false; btn.textContent = '激活并开始使用';
+  }
+}
+
+function renderProxy() {
+  const s = state || {};
+  const c = s.core || {};
+  const online = !!s.online;
+
+  const pBtn = document.getElementById('powerBtn');
+  pBtn.classList.toggle('on', online);
+  pBtn.classList.toggle('busy', !!c.downloading);
+
+  document.getElementById('navProxyDot').classList.toggle('on', online);
+
+  const nodeEl = document.getElementById('heroNode');
+  const pillEl = document.getElementById('heroStatePill');
+  const metaEl = document.getElementById('heroMeta');
+  const ctrlEl = document.getElementById('heroControls');
+
+  if (c.downloading) {
+    nodeEl.textContent = '正在准备内置加速内核…';
+    pillEl.className = 'pill pill-blue'; pillEl.textContent = '准备中';
+    metaEl.textContent = '首次启动自动校验下载，请稍候几秒';
+  } else if (online) {
+    nodeEl.textContent = s.node || '已连接';
+    pillEl.className = 'pill pill-green'; pillEl.textContent = '已连接';
+    const parts = [];
+    if (s.delayMs > 0) parts.push('延迟 ' + s.delayMs + ' ms');
+    if (s.exitIP) parts.push('出口 ' + s.exitIP);
+    parts.push(s.fixed ? '手动锁定' : '自动择优');
+    metaEl.textContent = parts.join('  ·  ');
+  } else {
+    nodeEl.textContent = '加速未开启';
+    pillEl.className = 'pill pill-gray'; pillEl.textContent = '未开启';
+    metaEl.textContent = c.lastError ? ('上次启动失败：' + c.lastError) : '点击左侧电源按钮一键开启内置加速';
+  }
+
+  if (c.running) {
+    ctrlEl.innerHTML =
+      '<div class="mini-toggle"><span>系统代理</span><button class="switch ' + (c.systemProxy ? 'on' : '') + '" onclick="doAction(\'toggleSysProxy\',\'正在切换系统代理…\')"></button></div>' +
+      '<div class="mini-toggle"><span>TUN 模式</span><button class="switch ' + (c.tunEnabled ? 'on' : '') + '" onclick="doAction(\'toggleTun\',\'正在切换 TUN 模式…\')"></button></div>';
+  } else if (!online) {
+    ctrlEl.innerHTML = '<button class="btn btn-primary" onclick="doAction(\'startCore\',\'正在启动内置加速引擎…\')">开启加速</button>';
+  } else {
+    ctrlEl.innerHTML = '<span class="pill pill-blue">外部代理运行中</span>';
+  }
+
+  document.getElementById('externalProxyTip').classList.toggle('hidden', !(online && c.externalActive && !c.running));
+
+  const speedEl = document.getElementById('speedMini');
+  speedEl.classList.toggle('hidden', !online);
+  if (online) {
+    document.getElementById('speedUp').textContent = '↑ ' + fmtRate(s.upSpeed);
+    document.getElementById('speedDn').textContent = '↓ ' + fmtRate(s.downSpeed);
+  }
+
+  renderNodes();
+}
+
+function renderNodes() {
+  const routes = (state && state.routes) || [];
+  const grid = document.getElementById('nodeGrid');
+  const empty = document.getElementById('nodeEmpty');
+  const toolbar = document.getElementById('nodeToolbar');
+
+  if (!routes.length) {
+    grid.classList.add('hidden');
+    toolbar.classList.add('hidden');
+    empty.classList.remove('hidden');
     return;
   }
-  errEl.style.display = 'none';
-  btn.disabled = true;
-  btn.textContent = '正在激活并配置开机自启…';
-  try {
-    const res = await fetch('/api/enroll?t=' + encodeURIComponent(token), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token: tok, label: (lblEl.value || '').trim() })
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data.ok) {
-      errEl.style.display = 'block';
-      errEl.textContent = data.error || '激活失败，请检查激活码是否过期';
-      btn.disabled = false;
-      btn.textContent = '立即激活并自动联网';
-      return;
-    }
-    showToast('激活成功！正在自动启动内置代理…');
-    document.getElementById('onboardOverlay').classList.remove('open');
-    setTimeout(fetchState, 500);
-  } catch (e) {
-    errEl.style.display = 'block';
-    errEl.textContent = '连接本地应用失败，请重试';
-    btn.disabled = false;
-    btn.textContent = '立即激活并自动联网';
-  }
-}
+  grid.classList.remove('hidden');
+  toolbar.classList.remove('hidden');
+  empty.classList.add('hidden');
 
-function applyState(st) {
-  state = st;
-  const ob = document.getElementById('onboardOverlay');
-  if (ob) ob.classList.toggle('open', !!st.needsEnroll);
+  // Build provider chips
+  const counts = { '全部': routes.length };
+  routes.forEach(r => {
+    const p = r.provider || '其他';
+    counts[p] = (counts[p] || 0) + 1;
+  });
+  const providers = ['全部', ...Object.keys(counts).filter(k => k !== '全部')];
+  if (!counts[selectedProvider]) selectedProvider = '全部';
 
-  document.getElementById('ver').textContent = 'v' + (st.version || '1.1.0');
-  document.getElementById('sideDot').classList.toggle('on', !!st.online);
+  document.getElementById('providerPills').innerHTML = providers.map(p =>
+    '<button class="chip ' + (p === selectedProvider ? 'active' : '') + '" onclick="selectProvider(\'' + esc(p) + '\')">' + esc(p) + ' ' + counts[p] + '</button>'
+  ).join('');
 
-  const pBadge = document.getElementById('navProxyBadge');
-  pBadge.textContent = st.online ? '在线' : '未连';
-  pBadge.className = st.online ? 'nav-badge ok' : 'nav-badge';
-
-  const topP = document.getElementById('topProxyPill');
-  topP.className = st.online ? 'pill on' : 'pill';
-  document.getElementById('topProxyText').textContent = st.online ? '代理已连接' : '代理未开启';
-
-  document.getElementById('curNode').textContent = st.online ? (st.node || '已连接') : 'SmartRealm 代理未启动';
-  const modeChip = document.getElementById('modeChip');
-  if (!st.online) { modeChip.className = 'pill'; modeChip.textContent = '待机中'; }
-  else if (st.fixed) { modeChip.className = 'pill warn'; modeChip.textContent = '手动锁定'; }
-  else { modeChip.className = 'pill accent'; modeChip.textContent = '自动择优'; }
-
-  document.getElementById('exitIp').textContent = st.online ? (st.exitIP ? '出口 ' + st.exitIP : '检测出口…') : '未连接出口';
-
-  const mDelay = document.getElementById('mDelay');
-  const mLoss = document.getElementById('mLoss');
-  const mJitter = document.getElementById('mJitter');
-  const mMbps = document.getElementById('mMbps');
-  if (!st.online) {
-    mDelay.className = 'metric-val'; mDelay.textContent = '-- ms';
-    mLoss.className = 'metric-val'; mLoss.textContent = '--';
-    mJitter.className = 'metric-val'; mJitter.textContent = '--';
-    mMbps.className = 'metric-val'; mMbps.textContent = '--';
-  } else {
-    mDelay.className = 'metric-val ' + delayClass(st.delayMs);
-    mDelay.textContent = st.delayMs > 0 ? (st.delayMs + ' ms') : '-- ms';
-    const loss = Number(st.lossPct || 0);
-    mLoss.className = 'metric-val ' + (loss === 0 ? 'good' : loss < 20 ? 'mid' : 'bad');
-    mLoss.textContent = loss + '%';
-    const jit = Number(st.jitterMs || 0);
-    mJitter.className = 'metric-val ' + (jit <= 60 ? 'good' : jit <= 180 ? 'mid' : 'bad');
-    mJitter.textContent = jit + ' ms';
-    const mbps = Number(st.downMbps || 0);
-    mMbps.className = 'metric-val ' + (mbps >= 15 ? 'good' : mbps >= 4 ? 'mid' : mbps > 0 ? 'bad' : '');
-    mMbps.textContent = mbps > 0 ? (mbps.toFixed(1) + ' Mbps') : '--';
-  }
-
-  document.getElementById('upSpeed').textContent = '↑ ' + fmtSpeed(st.upSpeed);
-  document.getElementById('dnSpeed').textContent = '↓ ' + fmtSpeed(st.downSpeed);
-  speedHistory.push((st.upSpeed || 0) + (st.downSpeed || 0));
-  if (speedHistory.length > 28) speedHistory.shift();
-  renderSpark();
-
-  ['btnMeasure', 'btnAll', 'btnAuto', 'btnNodesAll', 'btnNodesAuto'].forEach(id => {
-    const el = document.getElementById(id);
-    if (el) el.disabled = !st.online;
+  const q = (document.getElementById('nodeSearch').value || '').trim().toLowerCase();
+  const filtered = routes.filter(r => {
+    if (selectedProvider !== '全部' && (r.provider || '其他') !== selectedProvider) return false;
+    if (q && !(r.name || '').toLowerCase().includes(q)) return false;
+    return true;
   });
 
-  document.getElementById('navNodesBadge').textContent = st.online ? String((st.routes || []).length) : '0';
-  renderCoreControls(st);
-  renderTasks(st.tasks || []);
-  renderProviders(st.routes || []);
-  renderNodes();
-  renderMeshAndRemote();
+  grid.innerHTML = filtered.map(r => {
+    let dText = '—', dCls = '';
+    if (r.delayMs > 0) {
+      dText = r.delayMs + ' ms';
+      dCls = r.delayMs < 260 ? 'fast' : (r.delayMs < 500 ? 'mid' : 'slow');
+    }
+    return '<button class="node-card ' + (r.active ? 'active' : '') + '" onclick="selectNode(\'' + esc(r.name).replace(/'/g, "\\'") + '\')">' +
+      '<span class="node-name">' + esc(r.name) + '</span>' +
+      '<span class="node-delay ' + dCls + '">' + dText + '</span>' +
+    '</button>';
+  }).join('');
 }
 
-async function fetchState() {
+function selectProvider(p) { selectedProvider = p; renderNodes(); }
+function selectNode(name) { doAction('select', '正在切换至 ' + name + '…', { node: name }); }
+
+function osIconSVG(osName) {
+  const low = (osName || '').toLowerCase();
+  if (low.includes('win')) {
+    return '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="8" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/><rect x="13" y="13" width="8" height="8" rx="1"/></svg>';
+  }
+  return '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>';
+}
+
+function friendlyOS(osName) {
+  const low = (osName || '').toLowerCase();
+  if (low.includes('darwin') || low.includes('mac')) return 'macOS';
+  if (low.includes('win')) return 'Windows';
+  if (low.includes('linux')) return 'Linux';
+  return osName || '电脑';
+}
+
+function friendlyLink(link) {
+  if (!link) return '';
+  if (link.includes('直连')) return '直连';
+  if (link.includes('中继')) return '中继';
+  return link;
+}
+
+function renderRemote() {
+  const s = state || {};
+  const m = s.mesh || {};
+  const r = s.remote || {};
+  const peers = (m.peers || []).filter(p => !p.self);
+  const onlinePeers = peers.filter(p => p.online);
+
+  document.getElementById('navRemoteBadge').textContent = String(onlinePeers.length);
+
+  // Local host bar
+  const selfName = m.selfName || '本机';
+  document.getElementById('hostName').textContent = '本机 · ' + selfName;
+  const sw = document.getElementById('hostRemoteSwitch');
+  sw.classList.toggle('on', !!r.running);
+  sw.disabled = !!r.downloading || !r.supported;
+
+  const pill = document.getElementById('hostStatusPill');
+  const sub = document.getElementById('hostSub');
+  if (!r.supported) {
+    pill.className = 'pill pill-gray'; pill.textContent = '暂不支持被控';
+    sub.textContent = '当前系统仅支持发起远程控制';
+  } else if (r.downloading) {
+    pill.className = 'pill pill-blue'; pill.textContent = '准备组件中…';
+    sub.textContent = '正在下载并校验远程桌面引擎，请稍候';
+  } else if (r.running && r.needsPerm) {
+    pill.className = 'pill pill-amber'; pill.textContent = '需系统授权';
+    sub.textContent = '请完成下方 macOS 权限授权，即可允许其他设备远程查看与操作本机';
+  } else if (r.running) {
+    pill.className = 'pill pill-green'; pill.textContent = '已就绪';
+    sub.textContent = '同一账号的其他 SmartRealm 设备可直接一键进入本机桌面';
+  } else {
+    pill.className = 'pill pill-gray'; pill.textContent = '未开启';
+    sub.textContent = r.lastError ? ('上次开启失败：' + r.lastError) : '开启后，你的其他设备可随时一键远程控制这台电脑';
+  }
+
+  // Chinese Permission Guide
+  const guide = document.getElementById('permGuide');
+  const showGuide = !!(r.running && r.needsPerm);
+  guide.classList.toggle('hidden', !showGuide);
+  if (showGuide) {
+    document.getElementById('permScreenAct').innerHTML = r.needsScreenPerm
+      ? '<button class="btn btn-sm btn-primary" onclick="openPermPane(\'screen\')">前往系统设置</button>'
+      : '<span class="pill pill-green">已授权 ✓</span>';
+    document.getElementById('permAccessAct').innerHTML = r.needsAccessPerm
+      ? '<button class="btn btn-sm btn-primary" onclick="openPermPane(\'accessibility\')">前往系统设置</button>'
+      : '<span class="pill pill-green">已授权 ✓</span>';
+  }
+
+  // Device Wall
+  const grid = document.getElementById('deviceGrid');
+  const empty = document.getElementById('remoteEmpty');
+  const cntEl = document.getElementById('deviceCount');
+
+  if (!m.running) {
+    cntEl.textContent = m.connecting ? '连接中…' : '';
+    grid.classList.add('hidden');
+    empty.classList.remove('hidden');
+    document.getElementById('remoteEmptyTitle').textContent = m.connecting ? '正在连接设备互联网络…' : '开启设备互联';
+    document.getElementById('remoteEmptySub').textContent = m.lastError
+      ? ('连接提示：' + m.lastError)
+      : '开启后自动发现同一账号下的 Mac 与 Windows 设备，无需安装额外软件即可一键进入远程桌面。';
+    const eb = document.getElementById('remoteEmptyBtn');
+    eb.disabled = !!m.connecting;
+    eb.textContent = m.connecting ? '正在连接…' : '一键开启设备互联';
+    eb.onclick = () => doAction('startMesh', '正在开启设备互联…');
+    return;
+  }
+
+  if (!peers.length) {
+    cntEl.textContent = '0 台设备';
+    grid.classList.add('hidden');
+    empty.classList.remove('hidden');
+    document.getElementById('remoteEmptyTitle').textContent = '暂无其他已登录设备';
+    document.getElementById('remoteEmptySub').textContent = '在另一台 Mac 或 Windows 电脑上安装并登录 SmartRealm 后，会自动出现在这里。';
+    const eb = document.getElementById('remoteEmptyBtn');
+    eb.disabled = false;
+    eb.textContent = '刷新设备列表';
+    eb.onclick = refreshNow;
+    return;
+  }
+
+  empty.classList.add('hidden');
+  grid.classList.remove('hidden');
+  cntEl.textContent = onlinePeers.length + ' 台在线 · 共 ' + peers.length + ' 台';
+
+  // Sort: controllable online first, then other online, then offline
+  const sorted = [...peers].sort((a, b) => {
+    const sa = (a.online ? 2 : 0) + (a.deviceId ? 1 : 0);
+    const sb = (b.online ? 2 : 0) + (b.deviceId ? 1 : 0);
+    return sb - sa;
+  });
+
+  grid.innerHTML = sorted.map(p => {
+    const canControl = !!(p.online && p.deviceId);
+    const key = p.deviceId || p.ip;
+    const busy = !!connectingPeers[key];
+    const metaParts = [friendlyOS(p.os)];
+    if (p.online) {
+      const lk = friendlyLink(p.linkType);
+      if (lk) metaParts.push(lk);
+    } else {
+      metaParts.push('离线');
+    }
+
+    let actionHTML = '';
+    if (!p.online) {
+      actionHTML = '<span class="pill pill-gray">离线</span>';
+    } else if (canControl) {
+      actionHTML = '<button class="btn btn-sm btn-primary" ' + (busy ? 'disabled' : '') + ' onclick="connectPeer(\'' + esc(p.deviceId) + '\',\'' + esc(p.ip) + '\',\'' + esc(p.remoteUrl || '') + '\',\'' + esc(p.name).replace(/'/g, "\\'") + '\')">' +
+        (busy ? '正在连接…' : '进入桌面') + '</button>';
+    } else {
+      actionHTML = '<span class="pill pill-gray" title="请在该设备安装并登录 SmartRealm 客户端后即可一键远控">未装客户端</span>';
+    }
+
+    return '<div class="device-card ' + (p.online ? (canControl ? 'ready' : '') : 'offline') + '">' +
+      '<div class="device-top">' +
+        '<div class="device-avatar">' + osIconSVG(p.os) + '</div>' +
+        '<div class="device-info">' +
+          '<div class="device-name">' + esc(p.name || p.ip) + '</div>' +
+          '<div class="device-meta"><span class="dot-sm ' + (p.online ? 'on' : '') + '"></span><span>' + esc(metaParts.join(' · ')) + '</span></div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="device-foot">' +
+        '<span class="device-ip">' + esc(p.ip || '') + '</span>' +
+        actionHTML +
+      '</div>' +
+    '</div>';
+  }).join('');
+}
+
+function renderSettings() {
+  const s = state || {};
+  const m = s.mesh || {};
+  document.getElementById('setMenuBarSwitch').classList.toggle('on', !s.hideMenuBar);
+  document.getElementById('setMeshSwitch').classList.toggle('on', !!m.running);
+  document.getElementById('setMeshSub').textContent = m.running
+    ? ('已连接' + (m.selfIP ? ' · 专网地址 ' + m.selfIP : ''))
+    : (m.connecting ? '正在连接…' : '未开启');
+  document.getElementById('setVerSub').textContent = '版本 v' + (s.version || '1.2.0') + ' · 支持静默自动更新';
+}
+
+function renderAll() {
+  if (!state) return;
+  document.getElementById('brandVer').textContent = 'v' + (state.version || '1.2.0');
+  document.getElementById('enrollOverlay').classList.toggle('open', !!state.needsEnroll);
+  renderTopbar();
+  renderProxy();
+  renderRemote();
+  if (document.getElementById('settingsDrawer').classList.contains('open')) {
+    renderSettings();
+  }
+}
+
+async function refreshNow() {
   try {
-    const res = await fetch('/api/state?t=' + encodeURIComponent(token));
-    if (res.ok) applyState(await res.json());
-  } catch (e) {}
+    const res = await fetch('/api/state?t=' + encodeURIComponent(tok), { cache: 'no-store' });
+    if (!res.ok) return;
+    state = await res.json();
+    renderAll();
+  } catch (_) {}
 }
 
-fetchState();
-setInterval(fetchState, 1500);
+refreshNow();
+setInterval(refreshNow, 2200);
 </script>
 </body>
 </html>

@@ -24,23 +24,25 @@ import (
 )
 
 type MeshManager struct {
-	mu          sync.Mutex
-	cfgPath     string
-	cfg         *AgentConfig
-	srv         *tsnet.Server
-	proxyLn     net.Listener
-	proxySrv    *http.Server
-	running     bool
-	connecting  bool
-	selfIP      string
-	selfName    string
-	lastErr     string
+	mu            sync.Mutex
+	cfgPath       string
+	cfg           *AgentConfig
+	srv           *tsnet.Server
+	proxyLn       net.Listener
+	proxySrv      *http.Server
+	viewerBridges map[string]string
+	running       bool
+	connecting    bool
+	selfIP        string
+	selfName      string
+	lastErr       string
 }
 
 func newMeshManager(cfgPath string, cfg *AgentConfig) *MeshManager {
 	return &MeshManager{
-		cfgPath: cfgPath,
-		cfg:     cfg,
+		cfgPath:       cfgPath,
+		cfg:           cfg,
+		viewerBridges: map[string]string{},
 	}
 }
 
@@ -463,10 +465,10 @@ func startTSNetRemoteProxy(srv *tsnet.Server, port int) (net.Listener, *http.Ser
 	return ln, pSrv
 }
 
-// OpenRemoteURL opens a remote desktop URL (e.g. http://100.64.0.3:7444/?token=...) in a browser window.
-// When built-in tsnet is active (so the OS may not have a 100.64.x.x virtual NIC), it automatically
-// creates a local 127.0.0.1 loopback proxy dialed over tsnet.Server.Dial so zero Tailscale app is needed!
-func (m *MeshManager) OpenRemoteURL(rawURL string) (string, error) {
+// OpenRemoteURL opens a remote desktop URL inside SmartRealm's native remote desktop window.
+// When built-in tsnet is active, it automatically reuses a local 127.0.0.1 loopback proxy dialed
+// over tsnet.Server.Dial so zero Tailscale client installation is required on either machine.
+func (m *MeshManager) OpenRemoteURL(rawURL, title string) (string, error) {
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {
 		return "", errors.New("空的远程协助链接")
@@ -482,31 +484,47 @@ func (m *MeshManager) OpenRemoteURL(rawURL string) (string, error) {
 	m.mu.Lock()
 	srv := m.srv
 	running := m.running
+	existingLocal := ""
+	if m.viewerBridges != nil {
+		existingLocal = m.viewerBridges[parsed.Host]
+	}
 	m.mu.Unlock()
 
 	openTarget := rawURL
 	// If built-in tsnet is running and target is a 100.64.x.x mesh IP, bridge via local loopback -> tsnet.Dial
 	if running && srv != nil && strings.HasPrefix(parsed.Hostname(), "100.") {
-		ln, lerr := net.Listen("tcp", "127.0.0.1:0")
-		if lerr == nil {
-			targetOrigin := &url.URL{Scheme: parsed.Scheme, Host: parsed.Host}
-			rp := httputil.NewSingleHostReverseProxy(targetOrigin)
-			rp.Transport = &http.Transport{
-				DialContext:     srv.Dial,
-				TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+		localHost := existingLocal
+		if localHost == "" {
+			ln, lerr := net.Listen("tcp", "127.0.0.1:0")
+			if lerr == nil {
+				targetOrigin := &url.URL{Scheme: parsed.Scheme, Host: parsed.Host}
+				rp := httputil.NewSingleHostReverseProxy(targetOrigin)
+				rp.Transport = &http.Transport{
+					DialContext:     srv.Dial,
+					TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+				}
+				bridgeSrv := &http.Server{Handler: rp, ReadHeaderTimeout: 10 * time.Second}
+				go func() {
+					_ = bridgeSrv.Serve(ln)
+				}()
+				localHost = ln.Addr().String()
+				m.mu.Lock()
+				if m.viewerBridges == nil {
+					m.viewerBridges = map[string]string{}
+				}
+				m.viewerBridges[parsed.Host] = localHost
+				m.mu.Unlock()
+				log.Printf("tsnet: started local viewer bridge http://%s -> %s", localHost, parsed.Host)
 			}
-			bridgeSrv := &http.Server{Handler: rp, ReadHeaderTimeout: 10 * time.Second}
-			go func() {
-				_ = bridgeSrv.Serve(ln)
-			}()
+		}
+		if localHost != "" {
 			localU := *parsed
 			localU.Scheme = "http"
-			localU.Host = ln.Addr().String()
+			localU.Host = localHost
 			openTarget = localU.String()
-			log.Printf("tsnet: started local viewer bridge %s -> %s", openTarget, parsed.Host)
 		}
 	}
 
-	openURLInBrowser(openTarget)
+	openRemoteViewerWindow(openTarget, title)
 	return openTarget, nil
 }

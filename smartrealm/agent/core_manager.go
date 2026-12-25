@@ -556,6 +556,12 @@ func (m *CoreManager) spawnProcess() error {
 	if err := os.MkdirAll(m.coreDir(), 0o700); err != nil {
 		return err
 	}
+	// Clean up any orphaned managed mihomo from a previous crashed/upgraded instance
+	// so ports 28932/28933 are never stolen by a stale process.
+	if runtime.GOOS != "windows" {
+		_ = exec.Command("pkill", "-f", m.binaryPath()).Run()
+		time.Sleep(150 * time.Millisecond)
+	}
 	logF, err := os.OpenFile(m.logFilePath(), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err

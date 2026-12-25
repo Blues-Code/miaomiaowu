@@ -33,6 +33,19 @@ func openWindowsMiniPanel(panelURL string) {
 	openURLInBrowser(panelURL)
 }
 
+func openRemoteViewerWindow(targetURL, _ string) {
+	targetURL = strings.TrimSpace(targetURL)
+	if targetURL == "" {
+		return
+	}
+	if err := exec.Command("msedge.exe", "--app="+targetURL, "--window-size=1240,780").Start(); err == nil {
+		return
+	}
+	openURLInBrowser(targetURL)
+}
+
+func setMenuBarVisible(_ bool) {}
+
 func setWinIcon(online bool) {
 	trayMu.Lock()
 	want := 0

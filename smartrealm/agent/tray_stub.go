@@ -39,6 +39,7 @@ type trayMeshState struct {
 
 type trayState struct {
 	NeedsEnroll bool               `json:"needsEnroll,omitempty"`
+	HideMenuBar bool               `json:"hideMenuBar,omitempty"`
 	Online      bool               `json:"online"`
 	Version     string             `json:"version"`
 	Node      string             `json:"node"`
@@ -59,6 +60,7 @@ type trayState struct {
 
 type trayCallbacks struct {
 	AutoOpenPanel       bool
+	HideMenuBar         bool
 	NeedsEnroll         func() bool
 	OnEnroll            func(token, label, server string) error
 	OnMeasure           func()
@@ -78,10 +80,13 @@ type trayCallbacks struct {
 	GetBuiltinMeshState func() (trayMeshState, bool)
 	OnStartRemote       func()
 	OnStopRemote        func()
-	OnGrantRemote       func()
+	OnGrantRemote       func(pane string)
+	OnCheckRemotePerm   func()
 	GetRemoteStatus     func() remoteAssistStatus
 	EnrichMeshPeers     func(peers []trayMeshPeer) []trayMeshPeer
-	OnConnectRemote     func(deviceID, meshIP, rawURL string) error
+	OnConnectRemote     func(deviceID, meshIP, rawURL, deviceName string) error
+	OnSetMenuBarVisible func(visible bool)
+	GetHideMenuBar      func() bool
 }
 
 func readLocalMeshState() trayMeshState { return trayMeshState{} }
@@ -101,6 +106,10 @@ func showTrayPanel() {}
 func stopTray() {}
 
 func openURLInBrowser(_ string) {}
+
+func openRemoteViewerWindow(_, _ string) {}
+
+func setMenuBarVisible(_ bool) {}
 
 func runWithTray(_ context.Context, _ context.CancelFunc, _ bool, _ string, _ trayCallbacks, worker func()) {
 	worker()
