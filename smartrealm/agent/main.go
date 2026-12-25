@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "1.7.4"
+	agentVersion           = "1.7.5"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -1486,6 +1486,30 @@ func tryFocusOrTakeoverRunningInstance() bool {
 	return true
 }
 
+// disableDarwinLaunchKeepAlive migrates legacy KeepAlive=true LaunchAgent plists to KeepAlive=false
+// so macOS launchd NEVER resurrects SmartRealm after the user clicks Quit or Force Quits it.
+func disableDarwinLaunchKeepAlive() {
+	if runtime.GOOS != "darwin" {
+		return
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return
+	}
+	plistPath := filepath.Join(home, "Library", "LaunchAgents", "ai.smartrealm.agent.plist")
+	raw, err := os.ReadFile(plistPath)
+	if err != nil {
+		return
+	}
+	txt := string(raw)
+	updated := strings.ReplaceAll(txt, "<key>KeepAlive</key>\n  <true/>", "<key>KeepAlive</key>\n  <false/>")
+	updated = strings.ReplaceAll(updated, "<key>KeepAlive</key><true/>", "<key>KeepAlive</key><false/>")
+	updated = strings.ReplaceAll(updated, "<key>KeepAlive</key>\n\t<true/>", "<key>KeepAlive</key>\n\t<false/>")
+	if updated != txt {
+		_ = os.WriteFile(plistPath, []byte(updated), 0o644)
+	}
+}
+
 func cmdRunWithMode(args []string, interactiveLaunch bool) error {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	cfgPath := fs.String("config", defaultConfigPath(), "Config file path")
@@ -1638,6 +1662,9 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 
 	log.Printf("smartrealm-agent v%s started (device=%s os=%s/%s autoUpgrade=%v) — following v2rayN/Mihomo state",
 		agentVersion, cfg.DeviceID[:8], runtime.GOOS, runtime.GOARCH, !cfg.DisableAutoUpgrade)
+	if runtime.GOOS == "darwin" {
+		disableDarwinLaunchKeepAlive()
+	}
 
 	var upgradeMu sync.Mutex
 	lastUpgradeAttempt := map[string]time.Time{}
@@ -1811,6 +1838,11 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			coreMgr.Stop()
 			remoteMgr.Stop()
 			meshMgr.Stop()
+			// On macOS, ensure an older KeepAlive=true LaunchAgent registration never resurrects the app after user quits.
+			if runtime.GOOS == "darwin" {
+				disableDarwinLaunchKeepAlive()
+				_ = exec.Command("launchctl", "remove", "ai.smartrealm.agent").Start()
+			}
 		},
 		OnStartCore: func() {
 			tid := "local-startcore-" + time.Now().Format("150405.000")

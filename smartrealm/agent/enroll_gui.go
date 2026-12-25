@@ -177,7 +177,7 @@ func registerLoginAutostart() {
   <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
-  <true/>
+  <false/>
   <key>StandardOutPath</key>
   <string>%s</string>
   <key>StandardErrorPath</key>

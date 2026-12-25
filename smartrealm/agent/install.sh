@@ -191,7 +191,7 @@ if [ "$GOOS" = "darwin" ]; then
   <key>ProgramArguments</key>
   <array><string>${TARGET}</string><string>run</string></array>
   <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
+  <key>KeepAlive</key><false/>
   <key>StandardOutPath</key><string>${HOME}/.smartrealm-agent/agent.log</string>
   <key>StandardErrorPath</key><string>${HOME}/.smartrealm-agent/agent.log</string>
 </dict>
