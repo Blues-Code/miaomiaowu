@@ -643,21 +643,95 @@
   .modal-backdrop {
     position: fixed; inset: 0; background: rgba(11, 22, 34, 0.56);
     display: none; align-items: center; justify-content: center; z-index: 90;
-    backdrop-filter: blur(4px);
+    backdrop-filter: blur(5px); -webkit-backdrop-filter: blur(5px);
+    padding: 16px;
   }
   .modal-backdrop.open { display: flex; }
   .modal {
-    width: 400px; max-width: 92vw; padding: 20px; border-radius: 16px;
+    width: 432px; max-width: 100%; padding: 22px 24px 20px; border-radius: 18px;
     background: var(--card); border: 1px solid var(--border-strong);
-    box-shadow: var(--shadow-md); display: flex; flex-direction: column; gap: 12px;
+    box-shadow: 0 20px 50px rgba(10, 24, 38, 0.24);
+    display: flex; flex-direction: column; gap: 14px;
   }
-  .modal-title { font-size: 15px; font-weight: 700; }
+  .modal-head {
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+  }
+  .modal-head-left { display: flex; align-items: center; gap: 11px; min-width: 0; }
+  .modal-icon {
+    width: 36px; height: 36px; border-radius: 11px; flex-shrink: 0;
+    background: var(--accent-soft); color: var(--accent);
+    display: flex; align-items: center; justify-content: center;
+  }
+  .modal-title { font-size: 15.5px; font-weight: 700; line-height: 1.25; color: var(--text); }
+  .modal-sub { font-size: 12px; color: var(--text-2); margin-top: 2px; line-height: 1.4; }
+  .modal-close {
+    width: 28px; height: 28px; border-radius: 8px; flex-shrink: 0;
+    border: none; background: transparent; color: var(--muted);
+    cursor: pointer; display: flex; align-items: center; justify-content: center;
+    font-size: 18px; line-height: 1; transition: background 0.14s, color 0.14s;
+  }
+  .modal-close:hover { background: var(--card-2); color: var(--text); }
+  .modal-paste-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 9px 12px; border-radius: 11px;
+    background: var(--card-2); border: 1px dashed var(--border-strong);
+    font-size: 12px; color: var(--text-2); transition: all 0.18s;
+  }
+  .modal-paste-bar.parsed {
+    background: var(--green-soft); border: 1px solid rgba(20, 122, 83, 0.28);
+    color: var(--green);
+  }
+  .modal-paste-text {
+    display: flex; align-items: center; gap: 7px; min-width: 0;
+    line-height: 1.35; font-weight: 500;
+  }
+  .modal-paste-btn {
+    flex-shrink: 0; height: 26px; padding: 0 10px; border-radius: 7px;
+    border: 1px solid var(--border-strong); background: var(--card); color: var(--accent);
+    font-size: 11.5px; font-weight: 600; cursor: pointer; transition: all 0.14s;
+  }
+  .modal-paste-btn:hover { background: var(--accent-soft); border-color: var(--accent); }
+  .field-group { display: flex; flex-direction: column; gap: 6px; }
+  .field-label {
+    font-size: 12px; font-weight: 600; color: var(--text-2);
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .field-wrap { position: relative; display: flex; align-items: center; width: 100%; }
   .field-input {
-    width: 100%; height: 36px; padding: 0 12px; border-radius: 9px;
+    width: 100%; height: 40px; padding: 0 13px; border-radius: 10px;
     border: 1px solid var(--border-strong); background: var(--bg); color: var(--text);
-    font-size: 13px; outline: none;
+    font-size: 13.5px; outline: none; transition: border-color 0.15s, box-shadow 0.15s, background 0.15s;
   }
-  .field-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .field-input.mono {
+    font-family: "SF Mono", Menlo, Consolas, ui-monospace, monospace;
+    letter-spacing: 0.04em;
+  }
+  .field-input.has-eye { padding-right: 40px; }
+  .field-input::placeholder {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", sans-serif;
+    letter-spacing: 0; color: var(--muted); font-size: 12.5px;
+  }
+  .field-input:focus {
+    border-color: var(--accent); background: var(--card);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+  .field-eye {
+    position: absolute; right: 6px; width: 28px; height: 28px; border-radius: 7px;
+    border: none; background: transparent; color: var(--muted);
+    cursor: pointer; display: flex; align-items: center; justify-content: center;
+    transition: background 0.14s, color 0.14s;
+  }
+  .field-eye:hover { background: var(--card-2); color: var(--text); }
+  .modal-err {
+    display: none; padding: 8px 11px; border-radius: 9px;
+    background: var(--red-soft); color: var(--red);
+    font-size: 12px; font-weight: 500; line-height: 1.4;
+  }
+  .modal-foot {
+    display: flex; align-items: center; justify-content: flex-end; gap: 10px;
+    padding-top: 14px; margin-top: 2px; border-top: 1px solid var(--border);
+  }
+  .modal-foot .btn { height: 36px; padding: 0 16px; border-radius: 10px; font-size: 13px; }
 
   .remote-stage-overlay {
     position: fixed; inset: 0; z-index: 120;
@@ -1285,28 +1359,92 @@
 
 <!-- Manual Connect Modal -->
 <div class="modal-backdrop" id="connectModal" onclick="if(event.target===this)closeConnectModal()">
-  <div class="modal">
-    <div class="modal-title">输入设备 ID 与验证码连接</div>
-    <div style="font-size:12px;color:var(--text-2);">支持输入 8 位设备 ID（或专网 IP）与对方的 6 位临时验证码或永久安全密码：</div>
-    <input class="field-input" id="manualRemoteDevice" type="text" placeholder="对方设备 ID（如 90C1 44D7）或专网 IP">
-    <input class="field-input" id="manualRemoteCode" type="password" placeholder="6 位临时验证码 或 永久安全密码">
-    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
-      <button class="btn" onclick="closeConnectModal()">取消</button>
-      <button class="btn btn-primary" onclick="connectManual()">验证并进入桌面</button>
+  <div class="modal" onpaste="handleConnectModalPaste(event)">
+    <div class="modal-head">
+      <div class="modal-head-left">
+        <div class="modal-icon">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+        </div>
+        <div>
+          <div class="modal-title">连接远程设备</div>
+          <div class="modal-sub">输入设备 ID 或专网 IP，支持整段粘贴邀请信息</div>
+        </div>
+      </div>
+      <button class="modal-close" type="button" onclick="closeConnectModal()" aria-label="关闭">&times;</button>
+    </div>
+
+    <div class="modal-paste-bar" id="connectPasteBar">
+      <span class="modal-paste-text" id="connectPasteHint">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+        <span>直接粘贴「一键复制」内容，自动拆分 ID 与验证码</span>
+      </span>
+      <button class="modal-paste-btn" type="button" onclick="pasteAndParseInvite()">粘贴识别</button>
+    </div>
+
+    <div class="field-group">
+      <label class="field-label" for="manualRemoteDevice">对方设备 ID / 专网 IP</label>
+      <div class="field-wrap">
+        <input class="field-input mono" id="manualRemoteDevice" type="text" autocomplete="off" spellcheck="false"
+          placeholder="例如 E940 A61B 或 100.64.0.3"
+          oninput="onManualDeviceInput()"
+          onkeydown="if(event.key==='Enter'){if(document.getElementById('manualRemoteCode').value.trim())connectManual();else document.getElementById('manualRemoteCode').focus();}">
+      </div>
+    </div>
+
+    <div class="field-group">
+      <label class="field-label" for="manualRemoteCode">临时验证码 / 永久安全密码</label>
+      <div class="field-wrap">
+        <input class="field-input mono has-eye" id="manualRemoteCode" type="password" autocomplete="off" spellcheck="false"
+          placeholder="6 位临时验证码或永久密码（免密设备可留空）"
+          onkeydown="if(event.key==='Enter')connectManual()">
+        <button class="field-eye" type="button" onclick="toggleInputVis('manualRemoteCode', this)" data-tip="显示 / 隐藏验证码" aria-label="显示或隐藏">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="modal-err" id="manualConnectErr"></div>
+
+    <div class="modal-foot">
+      <button class="btn" type="button" onclick="closeConnectModal()">取消</button>
+      <button class="btn btn-primary" type="button" id="manualConnectBtn" onclick="connectManual()">验证并进入桌面</button>
     </div>
   </div>
 </div>
 
 <!-- Verification Code Modal -->
 <div class="modal-backdrop" id="verifyCodeModal" onclick="if(event.target===this)closeVerifyCodeModal()">
-  <div class="modal">
-    <div class="modal-title" id="verifyModalTitle">输入访问验证码</div>
-    <div style="font-size:12.5px;color:var(--text-2);">目标设备已开启验证码保护，请输入对方的 6 位临时验证码或永久安全密码：</div>
-    <input class="field-input" id="verifyCodeInput" type="password" placeholder="临时验证码 / 永久安全密码" onkeydown="if(event.key==='Enter')submitVerifyCode()">
-    <div id="verifyCodeErr" style="font-size:12px;color:var(--red);display:none;"></div>
-    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
-      <button class="btn" onclick="closeVerifyCodeModal()">取消</button>
-      <button class="btn btn-primary" id="verifyCodeBtn" onclick="submitVerifyCode()">验证并进入桌面</button>
+  <div class="modal" onpaste="handleVerifyModalPaste(event)">
+    <div class="modal-head">
+      <div class="modal-head-left">
+        <div class="modal-icon">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+        </div>
+        <div>
+          <div class="modal-title" id="verifyModalTitle">输入访问验证码</div>
+          <div class="modal-sub">支持直接粘贴整段邀请文本，自动提取验证码</div>
+        </div>
+      </div>
+      <button class="modal-close" type="button" onclick="closeVerifyCodeModal()" aria-label="关闭">&times;</button>
+    </div>
+
+    <div class="field-group">
+      <label class="field-label" for="verifyCodeInput">6 位临时验证码 / 永久安全密码</label>
+      <div class="field-wrap">
+        <input class="field-input mono has-eye" id="verifyCodeInput" type="password" autocomplete="off" spellcheck="false"
+          placeholder="请输入或直接粘贴对方验证码"
+          onkeydown="if(event.key==='Enter')submitVerifyCode()">
+        <button class="field-eye" type="button" onclick="toggleInputVis('verifyCodeInput', this)" data-tip="显示 / 隐藏验证码" aria-label="显示或隐藏">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="modal-err" id="verifyCodeErr"></div>
+
+    <div class="modal-foot">
+      <button class="btn" type="button" onclick="closeVerifyCodeModal()">取消</button>
+      <button class="btn btn-primary" type="button" id="verifyCodeBtn" onclick="submitVerifyCode()">验证并进入桌面</button>
     </div>
   </div>
 </div>
@@ -1314,14 +1452,46 @@
 <!-- Permanent Password Modal -->
 <div class="modal-backdrop" id="permPassModal" onclick="if(event.target===this)closePermPassModal()">
   <div class="modal">
-    <div class="modal-title">设置永久安全密码</div>
-    <div style="font-size:12px;color:var(--text-2);">用于无人值守远程连接本机（6～24 位），仅在本机加盐哈希保存，绝不上传明文。</div>
-    <input class="field-input" id="permPassInput1" type="password" placeholder="输入 6～24 位永久安全密码">
-    <input class="field-input" id="permPassInput2" type="password" placeholder="再次确认永久安全密码" onkeydown="if(event.key==='Enter')savePermPassModal()">
-    <div id="permPassErr" style="font-size:12px;color:var(--red);display:none;"></div>
-    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
-      <button class="btn" onclick="closePermPassModal()">取消</button>
-      <button class="btn btn-primary" onclick="savePermPassModal()">保存并启用</button>
+    <div class="modal-head">
+      <div class="modal-head-left">
+        <div class="modal-icon">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+        </div>
+        <div>
+          <div class="modal-title">设置永久安全密码</div>
+          <div class="modal-sub">无人值守远程专用（6～24 位），仅在本机加盐哈希保存</div>
+        </div>
+      </div>
+      <button class="modal-close" type="button" onclick="closePermPassModal()" aria-label="关闭">&times;</button>
+    </div>
+
+    <div class="field-group">
+      <label class="field-label" for="permPassInput1">永久安全密码</label>
+      <div class="field-wrap">
+        <input class="field-input has-eye" id="permPassInput1" type="password" autocomplete="new-password" placeholder="输入 6～24 位永久安全密码"
+          onkeydown="if(event.key==='Enter')document.getElementById('permPassInput2').focus()">
+        <button class="field-eye" type="button" onclick="toggleInputVis('permPassInput1', this)" data-tip="显示 / 隐藏密码" aria-label="显示或隐藏">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="field-group">
+      <label class="field-label" for="permPassInput2">确认永久安全密码</label>
+      <div class="field-wrap">
+        <input class="field-input has-eye" id="permPassInput2" type="password" autocomplete="new-password" placeholder="再次输入以确认"
+          onkeydown="if(event.key==='Enter')savePermPassModal()">
+        <button class="field-eye" type="button" onclick="toggleInputVis('permPassInput2', this)" data-tip="显示 / 隐藏密码" aria-label="显示或隐藏">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="modal-err" id="permPassErr"></div>
+
+    <div class="modal-foot">
+      <button class="btn" type="button" onclick="closePermPassModal()">取消</button>
+      <button class="btn btn-primary" type="button" onclick="savePermPassModal()">保存并启用</button>
     </div>
   </div>
 </div>
@@ -1752,19 +1922,180 @@ function toggleRemoteStageFullscreen() {
   else if (el.requestFullscreen) el.requestFullscreen().catch(() => {});
 }
 
+function toggleInputVis(inputId, btn) {
+  const inp = document.getElementById(inputId);
+  if (!inp) return;
+  const show = inp.type === 'password';
+  inp.type = show ? 'text' : 'password';
+  if (btn) {
+    btn.innerHTML = show
+      ? '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>'
+      : '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
+  }
+}
+
+function formatDeviceCode(raw) {
+  const clean = (raw || '').replace(/[^a-fA-F0-9]/g, '').toUpperCase();
+  if (clean.length === 8) return clean.slice(0, 4) + ' ' + clean.slice(4);
+  return (raw || '').trim();
+}
+
+// Parse SmartRealm copied invite text, TailRemote URLs, or "ID CODE" pairs
+function parseRemoteInvite(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return null;
+  let device = '', code = '', matchedInvite = false;
+
+  // 1. TailRemote direct URL: http://100.64.x.x:7444/t/CODE
+  const urlMatch = text.match(/https?:\/\/([0-9a-zA-Z._-]+)(?::\d+)?\/t\/([A-Za-z0-9]{4,24})/);
+  if (urlMatch) {
+    return { device: urlMatch[1], code: urlMatch[2], isInvite: true };
+  }
+
+  // 2. Structured SmartRealm invite fields (multi-line or single-line)
+  const idLabelMatch = text.match(/(?:设备\s*ID|Device\s*ID|设备码|ID)\s*[:：]\s*([0-9a-fA-F]{4}\s*[0-9a-fA-F]{4}|\d{1,3}(?:\.\d{1,3}){3})/i);
+  if (idLabelMatch) {
+    const v = idLabelMatch[1].trim();
+    device = /^\d{1,3}(?:\.\d{1,3}){3}$/.test(v) ? v : formatDeviceCode(v);
+    matchedInvite = true;
+  }
+  const codeLabelMatch = text.match(/(?:临时验证码|安全密码|永久密码|验证码|密码|Code|Pass(?:word)?)\s*[:：]\s*([^\s\r\n]{4,24})/i);
+  if (codeLabelMatch) {
+    code = codeLabelMatch[1].trim();
+    matchedInvite = true;
+  }
+  if (matchedInvite && (device || code)) {
+    return { device, code, isInvite: true };
+  }
+
+  // 3. Whitespace/newline pair: "E940 A61B G38ZZD" / "E940A61B G38ZZD" / "100.64.0.3 G38ZZD"
+  const pairHex = text.match(/^([0-9a-fA-F]{4})\s*([0-9a-fA-F]{4})[\s,;，；|/]+([A-Za-z0-9!@#$%^&*._-]{4,24})$/);
+  if (pairHex) {
+    return { device: (pairHex[1] + ' ' + pairHex[2]).toUpperCase(), code: pairHex[3], isInvite: true };
+  }
+  const pairIP = text.match(/^(\d{1,3}(?:\.\d{1,3}){3})[\s,;，；|/]+([A-Za-z0-9!@#$%^&*._-]{4,24})$/);
+  if (pairIP) {
+    return { device: pairIP[1], code: pairIP[2], isInvite: true };
+  }
+  return null;
+}
+
+function setConnectPasteStatus(parsed, msg) {
+  const bar = document.getElementById('connectPasteBar');
+  const hint = document.getElementById('connectPasteHint');
+  if (!bar || !hint) return;
+  bar.classList.toggle('parsed', !!parsed);
+  hint.innerHTML = parsed
+    ? '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><polyline points="20 6 9 17 4 12"/></svg><span>' + esc(msg) + '</span>'
+    : '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><span>直接粘贴「一键复制」内容，自动拆分 ID 与验证码</span>';
+}
+
+function applyParsedInviteToConnectModal(parsed, sourceLabel) {
+  if (!parsed) return false;
+  const devEl = document.getElementById('manualRemoteDevice');
+  const codeEl = document.getElementById('manualRemoteCode');
+  const errEl = document.getElementById('manualConnectErr');
+  if (errEl) errEl.style.display = 'none';
+  if (parsed.device) devEl.value = parsed.device;
+  if (parsed.code) codeEl.value = parsed.code;
+  const summary = parsed.device && parsed.code
+    ? (sourceLabel + '：' + parsed.device + ' · 验证码已填入')
+    : (parsed.device ? (sourceLabel + '设备 ID：' + parsed.device) : (sourceLabel + '验证码已填入'));
+  setConnectPasteStatus(true, summary);
+  if (parsed.device && parsed.code) {
+    setTimeout(() => document.getElementById('manualConnectBtn').focus(), 20);
+  } else if (parsed.device) {
+    setTimeout(() => codeEl.focus(), 20);
+  }
+  return true;
+}
+
+function handleConnectModalPaste(e) {
+  const raw = (e.clipboardData && e.clipboardData.getData('text')) || '';
+  const parsed = parseRemoteInvite(raw);
+  if (parsed && (parsed.device || parsed.code)) {
+    e.preventDefault();
+    applyParsedInviteToConnectModal(parsed, '已自动识别');
+  }
+}
+
+function onManualDeviceInput() {
+  const devEl = document.getElementById('manualRemoteDevice');
+  const parsed = parseRemoteInvite(devEl.value);
+  if (parsed && parsed.device && parsed.code) {
+    applyParsedInviteToConnectModal(parsed, '已自动识别');
+  }
+}
+
+async function pasteAndParseInvite() {
+  try {
+    if (!navigator.clipboard || !navigator.clipboard.readText) {
+      showToast('当前环境不支持直接读取剪贴板，请在输入框中按粘贴快捷键', true);
+      return;
+    }
+    const text = await navigator.clipboard.readText();
+    const parsed = parseRemoteInvite(text);
+    if (parsed && (parsed.device || parsed.code)) {
+      applyParsedInviteToConnectModal(parsed, '已从剪贴板识别');
+      return;
+    }
+    const trimmed = (text || '').trim();
+    if (!trimmed) { showToast('剪贴板为空', true); return; }
+    if (/^[0-9a-fA-F]{4}\s*[0-9a-fA-F]{4}$/.test(trimmed) || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(trimmed)) {
+      document.getElementById('manualRemoteDevice').value = /^\d/.test(trimmed) && trimmed.includes('.') ? trimmed : formatDeviceCode(trimmed);
+      setConnectPasteStatus(true, '已填入设备 ID，请继续输入验证码');
+      document.getElementById('manualRemoteCode').focus();
+    } else {
+      showToast('未在剪贴板中识别到 SmartRealm 邀请信息', true);
+    }
+  } catch (_) {
+    showToast('请在任意输入框中按 Ctrl+V / ⌘V 直接粘贴即可自动拆分');
+  }
+}
+
+function handleVerifyModalPaste(e) {
+  const raw = (e.clipboardData && e.clipboardData.getData('text')) || '';
+  const parsed = parseRemoteInvite(raw);
+  if (parsed && parsed.code) {
+    e.preventDefault();
+    document.getElementById('verifyCodeInput').value = parsed.code;
+    document.getElementById('verifyCodeErr').style.display = 'none';
+    showToast('已从粘贴内容自动提取验证码');
+  }
+}
+
 function openVerifyCodeModal(peer) {
   pendingRemotePeer = peer;
   document.getElementById('verifyModalTitle').textContent = '验证并连接 · ' + (peer.name || peer.ip || peer.deviceId);
-  document.getElementById('verifyCodeInput').value = '';
+  const inp = document.getElementById('verifyCodeInput');
+  inp.value = '';
+  inp.type = 'password';
   document.getElementById('verifyCodeErr').style.display = 'none';
   document.getElementById('verifyCodeModal').classList.add('open');
-  setTimeout(() => document.getElementById('verifyCodeInput').focus(), 60);
+  // Silently pre-fill if clipboard contains matching invite text for this device
+  if (navigator.clipboard && navigator.clipboard.readText) {
+    navigator.clipboard.readText().then((txt) => {
+      const parsed = parseRemoteInvite(txt);
+      if (!parsed || !parsed.code || !pendingRemotePeer) return;
+      const pDid = (pendingRemotePeer.deviceId || '').replace(/[^a-fA-F0-9]/g, '').toLowerCase();
+      const cDid = (parsed.device || '').replace(/[^a-fA-F0-9]/g, '').toLowerCase();
+      if ((cDid && pDid && pDid.startsWith(cDid)) || (parsed.device && parsed.device === pendingRemotePeer.ip)) {
+        if (!inp.value) {
+          inp.value = parsed.code;
+          showToast('已自动识别剪贴板中该设备的验证码');
+        }
+      }
+    }).catch(() => {});
+  }
+  setTimeout(() => inp.focus(), 60);
 }
 function closeVerifyCodeModal() { document.getElementById('verifyCodeModal').classList.remove('open'); pendingRemotePeer = null; }
 
 async function submitVerifyCode() {
   if (!pendingRemotePeer) return;
-  const code = document.getElementById('verifyCodeInput').value.trim();
+  let code = document.getElementById('verifyCodeInput').value.trim();
+  const parsed = parseRemoteInvite(code);
+  if (parsed && parsed.code) code = parsed.code;
   const errEl = document.getElementById('verifyCodeErr');
   const btn = document.getElementById('verifyCodeBtn');
   if (!code) { errEl.textContent = '请输入临时验证码或永久安全密码'; errEl.style.display = 'block'; return; }
@@ -1815,21 +2146,84 @@ async function connectPeer(deviceId, ip, url, name, code) {
 }
 
 function openConnectModal() {
-  document.getElementById('manualRemoteDevice').value = '';
-  document.getElementById('manualRemoteCode').value = '';
+  const devEl = document.getElementById('manualRemoteDevice');
+  const codeEl = document.getElementById('manualRemoteCode');
+  devEl.value = '';
+  codeEl.value = '';
+  codeEl.type = 'password';
+  document.getElementById('manualConnectErr').style.display = 'none';
+  setConnectPasteStatus(false, '');
   document.getElementById('connectModal').classList.add('open');
-  setTimeout(() => document.getElementById('manualRemoteDevice').focus(), 60);
+  // Silently try auto-parsing clipboard if it already holds SmartRealm invite text
+  if (navigator.clipboard && navigator.clipboard.readText) {
+    navigator.clipboard.readText().then((txt) => {
+      if (!document.getElementById('connectModal').classList.contains('open')) return;
+      if (devEl.value || codeEl.value) return;
+      const parsed = parseRemoteInvite(txt);
+      if (parsed && parsed.device && parsed.code) {
+        applyParsedInviteToConnectModal(parsed, '已从剪贴板自动识别');
+      }
+    }).catch(() => {});
+  }
+  setTimeout(() => devEl.focus(), 60);
 }
 function closeConnectModal() { document.getElementById('connectModal').classList.remove('open'); }
 async function connectManual() {
-  const dev = document.getElementById('manualRemoteDevice').value.trim();
-  const code = document.getElementById('manualRemoteCode').value.trim();
-  if (!dev) { showToast('请输入对方设备 ID 或专网 IP', true); return; }
-  closeConnectModal();
-  const isURL = dev.startsWith('http://') || dev.startsWith('https://');
-  const isIP = /^\d+\.\d+\.\d+\.\d+/.test(dev);
-  await connectPeer(isURL || isIP ? '' : dev, isIP ? dev : '', isURL ? dev : '', dev, code);
+  const devEl = document.getElementById('manualRemoteDevice');
+  const codeEl = document.getElementById('manualRemoteCode');
+  const errEl = document.getElementById('manualConnectErr');
+  const btn = document.getElementById('manualConnectBtn');
+
+  let dev = devEl.value.trim();
+  let code = codeEl.value.trim();
+  const parsed = parseRemoteInvite(dev);
+  if (parsed && parsed.device) {
+    dev = parsed.device;
+    devEl.value = dev;
+    if (!code && parsed.code) { code = parsed.code; codeEl.value = code; }
+  }
+  if (!dev) {
+    errEl.textContent = '请输入对方设备 ID（如 E940 A61B）或专网 IP';
+    errEl.style.display = 'block';
+    devEl.focus();
+    return;
+  }
+  errEl.style.display = 'none';
+  btn.disabled = true; btn.textContent = '正在连接…';
+  try {
+    const isURL = dev.startsWith('http://') || dev.startsWith('https://');
+    const isIP = /^\d{1,3}(?:\.\d{1,3}){3}$/.test(dev);
+    const data = await apiPost('/api/action', {
+      action: 'connectRemote',
+      deviceId: isURL || isIP ? '' : dev,
+      ip: isIP ? dev : '',
+      url: isURL ? dev : '',
+      name: dev,
+      code
+    });
+    if (data.needCode) {
+      errEl.textContent = '目标设备已开启验证码保护，请填写对方的 6 位临时验证码或永久安全密码';
+      errEl.style.display = 'block';
+      codeEl.focus();
+      return;
+    }
+    closeConnectModal();
+    if (data.embedUrl) openRemoteStage(data.embedUrl, dev);
+    else showToast('已建立远程连接');
+  } catch (err) {
+    errEl.textContent = err.message || '连接失败，请检查设备 ID 与验证码是否正确';
+    errEl.style.display = 'block';
+  } finally {
+    btn.disabled = false; btn.textContent = '验证并进入桌面';
+  }
 }
+
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  if (document.getElementById('connectModal').classList.contains('open')) closeConnectModal();
+  else if (document.getElementById('verifyCodeModal').classList.contains('open')) closeVerifyCodeModal();
+  else if (document.getElementById('permPassModal').classList.contains('open')) closePermPassModal();
+});
 
 function setMeshMode(mode) {
   const label = mode === 'off' ? '已关闭异地组网（Tailscale）' : (mode === 'builtin' ? '正在切换至内置组网…' : '已切换为跟随系统 Tailscale');
