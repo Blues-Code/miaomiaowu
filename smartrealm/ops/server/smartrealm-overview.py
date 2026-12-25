@@ -3,7 +3,7 @@ import http.client,json,time,socket
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 
-import base64,ipaddress,threading
+import base64,hashlib,ipaddress,secrets,threading
 import sys
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import operations as ops
