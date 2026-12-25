@@ -622,13 +622,22 @@ func startTSNetRemoteProxy(srv *tsnet.Server, port int, remoteMgr *RemoteManager
 			redeemTok = strings.Trim(strings.TrimPrefix(r.URL.Path, "/t/"), "/")
 		}
 
-		// Try HTTPS first (TailRemote Direct uses self-signed TLS by default), fallback to HTTP
-		tConn, terr := tls.DialWithDialer(&net.Dialer{Timeout: 800 * time.Millisecond}, "tcp", fmt.Sprintf("127.0.0.1:%d", port), &tls.Config{InsecureSkipVerify: true})
-		if terr == nil {
-			_ = tConn.Close()
-			httpsProxy.ServeHTTP(w, r)
-		} else {
+		if remoteIP, _, herr := net.SplitHostPort(r.RemoteAddr); herr == nil && remoteIP != "" {
+			r.Header.Set("X-Real-IP", remoteIP)
+		}
+
+		// Native built-in host listens plain HTTP on loopback (end-to-end encrypted by tsnet WireGuard)
+		if remoteMgr != nil && remoteMgr.IsNativeHost() {
 			httpProxy.ServeHTTP(w, r)
+		} else {
+			// Backward compatibility fallback if TLS host is running on port
+			tConn, terr := tls.DialWithDialer(&net.Dialer{Timeout: 800 * time.Millisecond}, "tcp", fmt.Sprintf("127.0.0.1:%d", port), &tls.Config{InsecureSkipVerify: true})
+			if terr == nil {
+				_ = tConn.Close()
+				httpsProxy.ServeHTTP(w, r)
+			} else {
+				httpProxy.ServeHTTP(w, r)
+			}
 		}
 		if redeemTok != "" {
 			triggerBurn(redeemTok)
@@ -1284,6 +1293,10 @@ func (m *MeshManager) PrepareEmbedRemoteURL(ctx context.Context, rawURL, code st
 		rp.ModifyResponse = func(resp *http.Response) error {
 			resp.Header.Del("X-Frame-Options")
 			resp.Header.Del("Content-Security-Policy")
+			// Native 灵域 viewer already ships localized zh-CN UI & postMessage Control Center bridge
+			if resp.Header.Get("X-SR-Native") == "1" {
+				return nil
+			}
 			ct := strings.ToLower(resp.Header.Get("Content-Type"))
 			if strings.Contains(ct, "text/html") && resp.Header.Get("Content-Encoding") == "" {
 				body, rerr := io.ReadAll(io.LimitReader(resp.Body, 2<<20))

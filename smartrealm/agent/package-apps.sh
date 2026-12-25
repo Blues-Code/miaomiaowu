@@ -8,7 +8,7 @@ set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DIST="${DIST:-$DIR/dist}"
 APPS_OUT="${APPS_OUT:-$DIR/dist-apps}"
-VERSION="${VERSION:-1.8.8}"
+VERSION="${VERSION:-1.9.0}"
 
 rm -rf "$APPS_OUT"
 mkdir -p "$APPS_OUT"

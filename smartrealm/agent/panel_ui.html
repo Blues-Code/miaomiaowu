@@ -1882,7 +1882,7 @@
   </div>
 </div>
 
-<!-- macOS Remote Permission Guided Modal (Double-Launch System Settings + Finder Drag-in) -->
+<!-- macOS Remote Permission Guided Modal (Direct Under 灵域.app — Zero Third-Party App!) -->
 <div class="modal-backdrop" id="macPermModal" onclick="if(event.target===this)closeMacPermModal()">
   <div class="modal" style="max-width:450px;">
     <div class="modal-head">
@@ -1892,7 +1892,7 @@
         </div>
         <div>
           <div class="modal-title">开启 macOS 远程控制权限</div>
-          <div class="modal-sub">点击「去授权」自动打开系统设置 + 访达组件位置，拖入勾选即可</div>
+          <div class="modal-sub">灵域已原生内置远程内核，直接在系统设置勾选「灵域」即可</div>
         </div>
       </div>
       <button class="modal-close" type="button" onclick="closeMacPermModal()" aria-label="关闭">&times;</button>
@@ -1908,9 +1908,10 @@
       </div>
     </div>
     <div style="font-size:11.5px;color:var(--text-2);line-height:1.55;padding:0 2px 4px;">
-      提示：点击上方按钮会<b>同时打开系统设置与访达</b>，把高亮选中的 <b>TailRemote</b>（灵域内置已公证远程内核）直接拖进权限列表并打开开关即可，授权后本窗口会自动检测通过。
+      提示：点击「去授权」会直接打开系统设置并注册 <b>灵域</b>，只需打开 <b>灵域</b> 右侧开关即可（如列表中未出现，可点下方「定位应用」拖入）。授权后本窗口自动通过。
     </div>
     <div class="modal-foot">
+      <button class="btn" type="button" onclick="openPermPane('reveal')">定位应用</button>
       <button class="btn" type="button" onclick="checkRemotePerm()">手动刷新</button>
       <button class="btn btn-primary" type="button" onclick="closeMacPermModal()">稍后再说</button>
     </div>
@@ -2050,7 +2051,7 @@
     </div>
   </div>
   <div class="remote-perm-banner hidden" id="remotePermBanner">
-    <span>⚠ 对方 Mac 尚未授权「辅助功能」，当前仅可观看画面、无法操作鼠标键盘 — 请在对方「系统设置 → 隐私与安全性 → 辅助功能」勾选 TailRemote（SmartRealm 内置已公证远程内核）</span>
+    <span>⚠ 对方 Mac 尚未授权「辅助功能」，当前仅可观看画面、无法操作鼠标键盘 — 请在对方「系统设置 → 隐私与安全性 → 辅助功能」勾选「灵域」</span>
     <button class="btn btn-sm" type="button" onclick="remoteFrameCmd('sr-get-status');showToast('正在重新检测对方控制权限…')">重新检测</button>
   </div>
   <div class="remote-bar-hover-zone" onmouseenter="document.getElementById('remoteStageOverlay').classList.add('bar-peek')" onmouseleave="setTimeout(()=>document.getElementById('remoteStageOverlay').classList.remove('bar-peek'),600)"></div>

@@ -5,29 +5,9 @@ package main
 import (
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
-	"strings"
 	"syscall"
 )
-
-// detectMacAppBundle returns the enclosing .app directory if exePath lives under <App>.app/Contents/MacOS/<Bin>.
-func detectMacAppBundle(exePath string) string {
-	clean := filepath.Clean(exePath)
-	macOSDir := filepath.Dir(clean)
-	if filepath.Base(macOSDir) != "MacOS" {
-		return ""
-	}
-	contentsDir := filepath.Dir(macOSDir)
-	if filepath.Base(contentsDir) != "Contents" {
-		return ""
-	}
-	appDir := filepath.Dir(contentsDir)
-	if strings.HasSuffix(strings.ToLower(appDir), ".app") {
-		return appDir
-	}
-	return ""
-}
 
 func atomicSwapAndRestart(exePath, tmpPath string, beforeExec func()) error {
 	if err := os.Chmod(tmpPath, 0o755); err != nil {
