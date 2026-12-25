@@ -1081,14 +1081,21 @@
       </div>
 
       <div class="set-group">
-        <div class="set-label">关于客户端</div>
+        <div class="set-label">更新与关于</div>
         <div class="set-card">
           <div class="set-row">
             <div>
-              <div class="set-row-title">SmartRealm 桌面客户端</div>
-              <div class="set-row-sub" id="setVerSub">版本 v1.3.5 · Ed25519 离线验签 · 自动静默更新</div>
+              <div class="set-row-title">自动静默更新</div>
+              <div class="set-row-sub" id="setAutoUpgradeSub">后台通过 Ed25519 离线验签自动升级至最新版</div>
             </div>
-            <span class="pill pill-green">已开启自动更新</span>
+            <button class="switch on" id="setAutoUpgradeSwitch" onclick="toggleAutoUpgrade()" title="开启或关闭自动静默更新"></button>
+          </div>
+          <div class="set-row">
+            <div>
+              <div class="set-row-title">SmartRealm 桌面客户端</div>
+              <div class="set-row-sub" id="setVerSub">版本 v1.4.2 · Ed25519 离线验签保护</div>
+            </div>
+            <span class="pill pill-gray" id="setVerBadge">v1.4.2</span>
           </div>
         </div>
       </div>
@@ -2102,6 +2109,14 @@ function renderMiniNodes() {
   }).join('');
 }
 
+function toggleAutoUpgrade() {
+  if (!state) return;
+  const next = !state.autoUpgrade;
+  state.autoUpgrade = next;
+  renderSettings();
+  doAction('setAutoUpgrade', next ? '已开启自动静默更新' : '已关闭自动静默更新', { enabled: next });
+}
+
 function renderSettings() {
   const s = state || {};
   const m = s.mesh || {};
@@ -2133,7 +2148,19 @@ function renderSettings() {
       ? ('内置组网运行中 · 专网地址 ' + (m.selfIP || ''))
       : (m.connecting ? '正在连接内置组网…' : '内置组网待机中');
   }
-  document.getElementById('setVerSub').textContent = '版本 v' + (s.version || '1.4.0') + ' · Ed25519 离线验签 · 自动静默更新';
+  const autoUp = state ? (state.autoUpgrade !== false) : true;
+  const auSw = document.getElementById('setAutoUpgradeSwitch');
+  if (auSw) auSw.classList.toggle('on', autoUp);
+  const auSub = document.getElementById('setAutoUpgradeSub');
+  if (auSub) {
+    auSub.textContent = autoUp
+      ? '后台通过 Ed25519 离线验签自动升级至最新版'
+      : '已关闭自动更新 · 仅在你手动触发时更新版本';
+  }
+  const ver = 'v' + (s.version || '1.4.2');
+  document.getElementById('setVerSub').textContent = '版本 ' + ver + ' · Ed25519 离线验签保护';
+  const verBadge = document.getElementById('setVerBadge');
+  if (verBadge) verBadge.textContent = ver;
   applyTheme(currentTheme, false);
 }
 

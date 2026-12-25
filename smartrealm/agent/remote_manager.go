@@ -104,9 +104,33 @@ func (r *RemoteManager) binaryPath() string {
 		return filepath.Join(r.remoteDir(), "TailRemote.app", "Contents", "MacOS", "TailRemote")
 	}
 	if runtime.GOOS == "windows" {
-		return filepath.Join(r.remoteDir(), "TailRemote.exe")
+		nested := filepath.Join(r.remoteDir(), "TailRemote", "TailRemote.exe")
+		if st, err := os.Stat(nested); err == nil && !st.IsDir() {
+			return nested
+		}
+		flat := filepath.Join(r.remoteDir(), "TailRemote.exe")
+		if st, err := os.Stat(flat); err == nil && !st.IsDir() {
+			return flat
+		}
+		return nested
 	}
 	return ""
+}
+
+func (r *RemoteManager) cliBinaryPath() string {
+	if runtime.GOOS == "windows" {
+		// Windows TailRemote zip ships a console CLI wrapper (tailremote.com) that
+		// properly prints stdout/stderr for subcommands (`direct`, `start`, `status`).
+		for _, cand := range []string{
+			filepath.Join(r.remoteDir(), "TailRemote", "tailremote.com"),
+			filepath.Join(r.remoteDir(), "tailremote.com"),
+		} {
+			if st, err := os.Stat(cand); err == nil && !st.IsDir() && st.Size() > 1024 {
+				return cand
+			}
+		}
+	}
+	return r.binaryPath()
 }
 
 func (r *RemoteManager) assetName() string {
@@ -418,6 +442,9 @@ func (r *RemoteManager) EnsureInstalled(ctx context.Context) error {
 	if p := r.binaryPath(); p != "" {
 		_ = os.Chmod(p, 0o755)
 	}
+	if p := r.cliBinaryPath(); p != "" {
+		_ = os.Chmod(p, 0o755)
+	}
 	log.Printf("remote: installed verified TailRemote (%s) at %s", actualHash[:12], destDir)
 	return nil
 }
@@ -466,7 +493,7 @@ func extractZipSafe(data []byte, destDir string) error {
 }
 
 func (r *RemoteManager) runCLI(ctx context.Context, args ...string) (string, error) {
-	p := r.binaryPath()
+	p := r.cliBinaryPath()
 	if p == "" {
 		return "", errors.New("unsupported platform")
 	}

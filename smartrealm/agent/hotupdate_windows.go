@@ -5,6 +5,7 @@ package main
 import (
 	"os"
 	"os/exec"
+	"time"
 )
 
 func atomicSwapAndRestart(exePath, tmpPath string, beforeExec func()) error {
@@ -21,10 +22,21 @@ func atomicSwapAndRestart(exePath, tmpPath string, beforeExec func()) error {
 	if beforeExec != nil {
 		beforeExec()
 	}
-	cmd := exec.Command(exePath, os.Args[1:]...)
-	if err := cmd.Start(); err != nil {
-		return err
+	args := os.Args[1:]
+	if len(args) == 0 {
+		// Silent background restart after hot-upgrade (avoid popping an unexpected Edge window)
+		args = []string{"run"}
 	}
-	os.Exit(0)
-	return nil
+	var startErr error
+	for attempt := 0; attempt < 5; attempt++ {
+		cmd := exec.Command(exePath, args...)
+		hideSubprocessWindow(cmd)
+		if startErr = cmd.Start(); startErr == nil {
+			os.Exit(0)
+			return nil
+		}
+		// Windows Defender real-time scan can briefly lock a freshly renamed .exe
+		time.Sleep(500 * time.Millisecond)
+	}
+	return startErr
 }

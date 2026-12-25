@@ -146,12 +146,12 @@ func (c *AgentConfig) measurePath(ctx context.Context, base, id, target string) 
 	}
 	ctx, cancel := context.WithTimeout(ctx, 82*time.Second)
 	defer cancel()
-	initial, err := readGroupState(ctx, base, c.ClashSecret, c.ProxyGroup)
+	initial, err := readGroupState(ctx, base, c.effectiveClashSecret(), c.ProxyGroup)
 	if err != nil {
 		return err
 	}
 	check := func() error {
-		current, err := readGroupState(ctx, base, c.ClashSecret, c.ProxyGroup)
+		current, err := readGroupState(ctx, base, c.effectiveClashSecret(), c.ProxyGroup)
 		if err != nil || current.nowRaw != initial.nowRaw || current.fixedClean != initial.fixedClean {
 			return errors.New("route changed during full path")
 		}

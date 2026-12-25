@@ -87,6 +87,7 @@ type trayState struct {
 	NeedsEnroll bool               `json:"needsEnroll,omitempty"`
 	Theme       string             `json:"theme,omitempty"`
 	MeshMode    string             `json:"meshMode,omitempty"` // off | builtin | external
+	AutoUpgrade bool               `json:"autoUpgrade"`
 	Online      bool               `json:"online"`
 	Version     string             `json:"version"`
 	Node        string             `json:"node"`
@@ -141,6 +142,8 @@ type trayCallbacks struct {
 	GetTheme              func() string
 	OnSetMeshMode         func(mode string)
 	GetMeshMode           func() string
+	OnSetAutoUpgrade      func(enabled bool)
+	GetAutoUpgrade        func() bool
 }
 
 var (
@@ -891,6 +894,11 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		if cb.GetTheme != nil {
 			st.Theme = cb.GetTheme()
 		}
+		if cb.GetAutoUpgrade != nil {
+			st.AutoUpgrade = cb.GetAutoUpgrade()
+		} else {
+			st.AutoUpgrade = true
+		}
 		if cb.EnrichMeshPeers != nil && len(st.Mesh.Peers) > 0 {
 			st.Mesh.Peers = cb.EnrichMeshPeers(st.Mesh.Peers)
 		}
@@ -1051,6 +1059,10 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		case "setMeshMode":
 			if cb.OnSetMeshMode != nil {
 				go cb.OnSetMeshMode(req.MeshMode)
+			}
+		case "setAutoUpgrade":
+			if cb.OnSetAutoUpgrade != nil && req.Enabled != nil {
+				cb.OnSetAutoUpgrade(*req.Enabled)
 			}
 		case "rotateRemoteCode":
 			if cb.OnRotateRemoteCode != nil {

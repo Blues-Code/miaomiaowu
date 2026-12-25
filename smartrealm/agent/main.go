@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "1.4.1"
+	agentVersion           = "1.4.2"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -365,6 +365,30 @@ func trimLogIfOversized(cfgPath string) {
 	_, _ = f.WriteAt(tail, 0)
 }
 
+func setupAgentLogFile(cfgPath string) func() {
+	logPath := filepath.Join(filepath.Dir(cfgPath), "agent.log")
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
+		return func() {}
+	}
+	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return func() {}
+	}
+	// If stderr is already redirected to this exact file (e.g. macOS LaunchAgent),
+	// keep stderr as-is to avoid duplicate log lines.
+	if stErr, e1 := os.Stderr.Stat(); e1 == nil {
+		if stLog, e2 := f.Stat(); e2 == nil && os.SameFile(stErr, stLog) {
+			_ = f.Close()
+			return func() {}
+		}
+	}
+	log.SetOutput(io.MultiWriter(os.Stderr, f))
+	return func() {
+		log.SetOutput(os.Stderr)
+		_ = f.Close()
+	}
+}
+
 type AgentConfig struct {
 	ReportInterval         int `json:"reportInterval,omitempty"`
 	transport              *http.Transport
@@ -519,6 +543,12 @@ func (c *AgentConfig) signedPost(ctx context.Context, payload map[string]any, ti
 	}
 	if c.transport == nil {
 		return nil, 0, errors.New("proxy not initialized")
+	}
+	if primary := strings.TrimRight(strings.TrimSpace(siteOrigin), "/"); primary != "" && primary != strings.TrimRight(strings.TrimSpace(c.Server), "/") {
+		b2, c2, e2 := doPost(primary+"/api/smartrealm/overview", c.transport)
+		if e2 == nil && c2 < 500 {
+			return b2, c2, nil
+		}
 	}
 	return doPost(c.overviewURL(), c.transport)
 }
@@ -1302,8 +1332,8 @@ func downloadVerifiedReleaseBinary(ctx context.Context, server string) (binBytes
 
 // performHotUpgrade verifies Ed25519 signature + SHA256 + pre-flight smoke test,
 // then atomically swaps the binary and hot-restarts in place.
-func performHotUpgrade(ctx context.Context, cfg *AgentConfig, targetVersion string, beforeExec func()) error {
-	if cfg.DisableAutoUpgrade {
+func performHotUpgrade(ctx context.Context, cfg *AgentConfig, targetVersion string, force bool, beforeExec func()) error {
+	if !force && cfg.DisableAutoUpgrade {
 		return nil
 	}
 	if compareSemver(targetVersion, "v"+agentVersion) <= 0 {
@@ -1500,6 +1530,8 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 	osUser := detectOSUser()
 	machineID := detectMachineID()
 	trimLogIfOversized(*cfgPath)
+	closeLogFile := setupAgentLogFile(*cfgPath)
+	defer closeLogFile()
 	loadTrafficTotals()
 
 	var proxyActive atomic.Bool
@@ -1567,7 +1599,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		lastUpgradeAttempt[latestVer] = time.Now()
 		upgradeMu.Unlock()
 
-		if err := performHotUpgrade(ctx, cfg, latestVer, func() {
+		if err := performHotUpgrade(ctx, cfg, latestVer, force, func() {
 			if cancelActive != nil {
 				cancelActive()
 			}
@@ -1868,6 +1900,14 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		},
 		GetMeshMode: func() string {
 			return cfg.effectiveMeshMode()
+		},
+		OnSetAutoUpgrade: func(enabled bool) {
+			cfg.DisableAutoUpgrade = !enabled
+			_ = saveConfig(*cfgPath, cfg)
+			log.Printf("settings: autoUpgrade=%v", enabled)
+		},
+		GetAutoUpgrade: func() bool {
+			return !cfg.DisableAutoUpgrade
 		},
 		OnSetTheme: func(theme string) {
 			t := strings.ToLower(strings.TrimSpace(theme))
