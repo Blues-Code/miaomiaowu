@@ -1421,53 +1421,27 @@ function SubscriptionPage() {
                         </div>
                       )}
 
-                      {/* Compact Upgrade / Uninstall Foldout */}
-                      <details className='rounded-xl border border-border/60 bg-muted/15 px-3 py-2 text-[11.5px]'>
-                        <summary className='cursor-pointer select-none font-medium text-muted-foreground hover:text-foreground'>
-                          升级 / 彻底卸载本机 {desktopPlat.label} 客户端
-                        </summary>
-                        <div className='mt-2.5 space-y-1.5'>
-                          {(() => {
-                            const origin = SR_CN_ENTRY_ORIGIN || (typeof window !== 'undefined' ? window.location.origin : '')
-                            const upCmd =
-                              desktopPlat.id === 'windows'
-                                ? `[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $env:SR_SERVER="${origin}"; irm ${origin}/agent/upgrade.ps1 | iex`
-                                : `curl -fsSL ${origin}/agent/upgrade.sh | bash -s -- --server ${origin}`
-                            const unCmd =
-                              desktopPlat.id === 'windows'
-                                ? 'Get-Process smartrealm-agent -EA 0 | Stop-Process -Force; Remove-Item -Recurse -Force "$env:LOCALAPPDATA\\SmartRealm","$env:USERPROFILE\\.smartrealm-agent" -EA 0'
-                                : desktopPlat.id === 'linux'
-                                  ? 'systemctl --user disable --now smartrealm-agent.service 2>/dev/null; pkill -f smartrealm-agent 2>/dev/null; rm -f ~/.config/systemd/user/smartrealm-agent.service ~/.local/bin/smartrealm-agent; rm -rf ~/.smartrealm-agent'
-                                  : 'launchctl unload -w ~/Library/LaunchAgents/ai.smartrealm.agent.plist 2>/dev/null; rm -f ~/Library/LaunchAgents/ai.smartrealm.agent.plist ~/.local/bin/smartrealm-agent; rm -rf ~/.smartrealm-agent'
-                            return (
-                              <>
-                                <div className='flex items-center gap-2'>
-                                  <span className='shrink-0 text-[10.5px] font-medium text-muted-foreground'>升级</span>
-                                  <code className='flex-1 truncate font-mono text-[10.5px] text-foreground'>{upCmd}</code>
-                                  <button
-                                    type='button'
-                                    className={s.secondaryBtn}
-                                    onClick={() => void handleCopy(upCmd, `${desktopPlat.label} 客户端升级命令`)}
-                                  >
-                                    复制
-                                  </button>
-                                </div>
-                                <div className='flex items-center gap-2'>
-                                  <span className='shrink-0 text-[10.5px] font-medium text-rose-500'>卸载</span>
-                                  <code className='flex-1 truncate font-mono text-[10.5px] text-foreground'>{unCmd}</code>
-                                  <button
-                                    type='button'
-                                    className={s.secondaryBtn}
-                                    onClick={() => void handleCopy(unCmd, `${desktopPlat.label} 客户端卸载命令`)}
-                                  >
-                                    复制
-                                  </button>
-                                </div>
-                              </>
-                            )
-                          })()}
-                        </div>
-                      </details>
+                      {/* Subtle single-line footer actions instead of raw shell blocks */}
+                      <div className='flex items-center justify-between gap-2 px-1 text-[11px] text-muted-foreground'>
+                        <span>已支持后台 Ed25519 静默自动升级，无需手动更新</span>
+                        {(() => {
+                          const unCmd =
+                            desktopPlat.id === 'windows'
+                              ? 'Get-Process smartrealm-agent -EA 0 | Stop-Process -Force; Remove-Item -Recurse -Force "$env:LOCALAPPDATA\\SmartRealm","$env:USERPROFILE\\.smartrealm-agent" -EA 0'
+                              : desktopPlat.id === 'linux'
+                                ? 'systemctl --user disable --now smartrealm-agent.service 2>/dev/null; pkill -f smartrealm-agent 2>/dev/null; rm -f ~/.config/systemd/user/smartrealm-agent.service ~/.local/bin/smartrealm-agent; rm -rf ~/.smartrealm-agent'
+                                : 'launchctl unload -w ~/Library/LaunchAgents/ai.smartrealm.agent.plist 2>/dev/null; rm -f ~/Library/LaunchAgents/ai.smartrealm.agent.plist ~/.local/bin/smartrealm-agent; rm -rf ~/.smartrealm-agent'
+                          return (
+                            <button
+                              type='button'
+                              className='cursor-pointer text-muted-foreground underline-offset-2 hover:text-rose-500 hover:underline'
+                              onClick={() => void handleCopy(unCmd, `${desktopPlat.label} 卸载命令`)}
+                            >
+                              复制卸载命令
+                            </button>
+                          )
+                        })()}
+                      </div>
                     </div>
                   )}
 
