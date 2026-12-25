@@ -327,14 +327,34 @@
     font-size: 12px; font-weight: 600; color: var(--accent); cursor: pointer;
   }
 
-  /* ==================== Page 1: Overview & Acceleration (v1.1.0 Signature) ==================== */
-  .hero {
-    display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
-    padding: 18px 20px;
+  /* ==================== Page 1: Overview & Acceleration (Single-Screen Zero-Scroll Layout) ==================== */
+  #tabOverview {
+    overflow: hidden;
+    padding: 14px 22px 16px;
+    gap: 11px;
   }
-  .hero-main { display: flex; align-items: center; gap: 15px; min-width: 0; flex: 1; }
+  @media (max-height: 600px) {
+    #tabOverview { overflow-y: auto; }
+  }
+  #tabOverview .card { padding: 12px 16px; }
+  #tabOverview .ctrl-head { margin-bottom: 8px; }
+  #tabOverview .ctrl-desc { font-size: 12px; line-height: 1.5; margin-bottom: 10px; }
+  #tabOverview .switch-row { padding: 7px 0; }
+  #tabOverview .switch-row:first-of-type { padding-top: 0; }
+  #tabOverview .switch-row:last-of-type { padding-bottom: 0; }
+  #tabOverview .switch-meta { min-width: 0; flex: 1; }
+  #tabOverview .switch-name { font-size: 12.5px; }
+  #tabOverview .switch-desc {
+    font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  #tabOverview .two-col { gap: 12px; }
+  .hero {
+    display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+    padding: 13px 18px !important;
+  }
+  .hero-main { display: flex; align-items: center; gap: 13px; min-width: 0; flex: 1; }
   .power-btn {
-    width: 48px; height: 48px; border-radius: 14px; flex-shrink: 0;
+    width: 44px; height: 44px; border-radius: 13px; flex-shrink: 0;
     border: 1.5px solid var(--border-strong); background: var(--card-2); color: var(--text-2);
     display: flex; align-items: center; justify-content: center; cursor: pointer;
     transition: all 0.18s ease;
@@ -346,13 +366,13 @@
   }
   .power-btn.on:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); color: #ffffff; }
   .power-btn.busy { opacity: 0.78; cursor: progress; }
-  .power-btn svg { width: 22px; height: 22px; }
-  .hero-left { display: flex; flex-direction: column; gap: 7px; min-width: 0; flex: 1; }
+  .power-btn svg { width: 20px; height: 20px; }
+  .hero-left { display: flex; flex-direction: column; gap: 5px; min-width: 0; flex: 1; }
   .hero-node {
-    font-size: 19px; font-weight: 800; letter-spacing: -0.02em;
+    font-size: 17.5px; font-weight: 800; letter-spacing: -0.02em;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
-  .hero-tags { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .hero-tags { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
   .ip-chip {
     display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px; border-radius: 7px;
     background: var(--card-2); color: var(--text);
@@ -363,14 +383,14 @@
   .ip-chip:hover { border-color: var(--accent); color: var(--accent); }
   .hero-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
-  .metrics-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+  .metrics-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 11px; }
   .metric-card {
     background: var(--card); border: 1px solid var(--border); border-radius: 13px;
-    padding: 15px 17px; box-shadow: var(--shadow-sm);
+    padding: 11px 15px; box-shadow: var(--shadow-sm);
   }
-  .metric-label { font-size: 12px; color: var(--text-2); font-weight: 600; }
+  .metric-label { font-size: 11.5px; color: var(--text-2); font-weight: 600; }
   .metric-val {
-    font-size: 24px; font-weight: 800; margin-top: 6px;
+    font-size: 21px; font-weight: 800; margin-top: 4px;
     font-variant-numeric: tabular-nums; letter-spacing: -0.025em;
   }
   .metric-val.good { color: var(--green); }
@@ -396,17 +416,19 @@
   .switch-desc { font-size: 11.5px; color: var(--text-2); }
 
   /* Overview Bottom Row (Golden 3-Tier Home: Quick Remote + Recent Activity) */
-  .home-list { display: flex; flex-direction: column; gap: 7px; margin-top: 2px; }
+  .ov-bottom-row { min-height: 0; }
+  .ov-bottom-row > .card { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+  .home-list { display: flex; flex-direction: column; gap: 6px; margin-top: 0; min-height: 0; overflow: hidden; }
   .home-peer-row {
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
-    padding: 8px 10px; border-radius: 10px;
+    padding: 7px 10px; border-radius: 9px;
     background: var(--card-2); border: 1px solid var(--border);
     transition: border-color 0.14s, background 0.14s;
   }
   .home-peer-row:hover { border-color: var(--border-strong); background: var(--card-hover); }
   .home-peer-left { display: flex; align-items: center; gap: 9px; min-width: 0; flex: 1; }
   .home-peer-ico {
-    width: 30px; height: 30px; border-radius: 8px; flex-shrink: 0;
+    width: 28px; height: 28px; border-radius: 8px; flex-shrink: 0;
     background: var(--card); border: 1px solid var(--border);
     display: flex; align-items: center; justify-content: center; color: var(--text-2);
   }
@@ -414,15 +436,15 @@
   .home-peer-sub { font-size: 11px; color: var(--text-2); display: flex; align-items: center; gap: 5px; margin-top: 1px; font-variant-numeric: tabular-nums; }
   .home-ev-row {
     width: 100%; border: 1px solid var(--border); background: var(--card-2); color: inherit;
-    padding: 7px 10px; border-radius: 9px; cursor: pointer; text-align: left;
+    padding: 6px 10px; border-radius: 9px; cursor: pointer; text-align: left;
     display: flex; align-items: center; gap: 8px; transition: border-color 0.14s, background 0.14s;
   }
   .home-ev-row:hover { border-color: var(--border-strong); background: var(--card-hover); }
   .home-ev-title { flex: 1; min-width: 0; font-size: 12px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .home-ev-time { font-size: 11px; color: var(--muted); flex-shrink: 0; font-family: ui-monospace, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
   .home-empty-hint {
-    padding: 16px 10px; text-align: center; font-size: 12px; color: var(--text-2);
-    border-radius: 10px; background: var(--card-2); border: 1px dashed var(--border-strong);
+    padding: 14px 10px; text-align: center; font-size: 12px; color: var(--text-2);
+    border-radius: 9px; background: var(--card-2); border: 1px dashed var(--border-strong);
   }
   .err-box {
     margin-top: 10px; padding: 8px 11px; border-radius: 9px;
@@ -1362,14 +1384,14 @@
           <div class="switch-row">
             <div class="switch-meta">
               <span class="switch-name">TUN 全局虚拟网卡</span>
-              <span class="switch-desc">接管终端、游戏与全部应用（自动放行 100.64 专网 · 已禁用 IPv6 黑洞）</span>
+              <span class="switch-desc">全局接管终端与游戏（自动放行专网 · 已禁用 IPv6 黑洞）</span>
             </div>
             <button class="switch" id="swTun" onclick="doAction('toggleTun','正在切换 TUN 模式…')"></button>
           </div>
           <div class="switch-row">
             <div class="switch-meta">
               <span class="switch-name">局域网共享代理（Allow LAN）</span>
-              <span class="switch-desc">允许同 Wi-Fi 下手机、平板或主机通过本机端口 28933 共享加速</span>
+              <span class="switch-desc">同 Wi-Fi 手机、平板或主机通过本机 28933 端口共享加速</span>
             </div>
             <button class="switch" id="swAllowLan" onclick="doAction('toggleAllowLan','正在切换局域网共享代理…')"></button>
           </div>
@@ -1377,7 +1399,7 @@
       </div>
 
       <!-- Row 3: Quick Remote Devices + Recent Event Activity -->
-      <div class="two-col">
+      <div class="two-col ov-bottom-row">
         <div class="card">
           <div class="ctrl-head">
             <div style="display:flex;align-items:center;gap:8px;min-width:0;">
@@ -4325,7 +4347,7 @@ function renderOverviewBottomCards() {
       } else {
         const topPeers = [...peers]
           .sort((a, b) => ((b.online ? 2 : 0) + (b.deviceId ? 1 : 0)) - ((a.online ? 2 : 0) + (a.deviceId ? 1 : 0)))
-          .slice(0, 4);
+          .slice(0, 3);
         qrBox.innerHTML = topPeers.map(p => {
           const canCtrl = !!(p.online && p.deviceId);
           const key = p.deviceId || p.ip;
