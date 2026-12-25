@@ -51,14 +51,17 @@ type trayMeshPeer struct {
 }
 
 type trayMeshState struct {
+	Mode        string         `json:"mode,omitempty"` // "builtin" | "external"
 	Installed   bool           `json:"installed"`
 	Running     bool           `json:"running"`
+	Connecting  bool           `json:"connecting,omitempty"`
 	State       string         `json:"state"`
 	SelfName    string         `json:"selfName"`
 	SelfIP      string         `json:"selfIP"`
 	OnlineCount int            `json:"onlineCount"`
 	TotalCount  int            `json:"totalCount"`
 	Peers       []trayMeshPeer `json:"peers"`
+	LastError   string         `json:"lastError,omitempty"`
 }
 
 type trayTaskItem struct {
@@ -87,25 +90,33 @@ type trayState struct {
 	ServerURL string           `json:"serverURL"`
 	UpSpeed   int64            `json:"upSpeed"`
 	DownSpeed int64            `json:"downSpeed"`
-	Routes    []trayRouteItem  `json:"routes"`
-	Mesh      trayMeshState    `json:"mesh"`
-	Tasks     []trayTaskItem   `json:"tasks"`
-	Core      coreEngineStatus `json:"core"`
+	Routes    []trayRouteItem    `json:"routes"`
+	Mesh      trayMeshState      `json:"mesh"`
+	Tasks     []trayTaskItem     `json:"tasks"`
+	Core      coreEngineStatus   `json:"core"`
+	Remote    remoteAssistStatus `json:"remote"`
 }
 
 type trayCallbacks struct {
-	OnMeasure        func()
-	OnAll            func()
-	OnSelect         func(node string)
-	OnAuto           func()
-	OnQuit           func()
-	OnStartCore      func()
-	OnStopCore       func()
-	OnMigrateCore    func()
-	OnToggleSysProxy func()
-	OnToggleTUN      func()
-	OnRefreshSub     func()
-	GetCoreStatus    func() coreEngineStatus
+	OnMeasure           func()
+	OnAll               func()
+	OnSelect            func(node string)
+	OnAuto              func()
+	OnQuit              func()
+	OnStartCore         func()
+	OnStopCore          func()
+	OnMigrateCore       func()
+	OnToggleSysProxy    func()
+	OnToggleTUN         func()
+	OnRefreshSub        func()
+	GetCoreStatus       func() coreEngineStatus
+	OnStartMesh         func()
+	OnStopMesh          func()
+	GetBuiltinMeshState func() (trayMeshState, bool)
+	OnStartRemote       func()
+	OnStopRemote        func()
+	OnGrantRemote       func()
+	GetRemoteStatus     func() remoteAssistStatus
 }
 
 var (
@@ -430,6 +441,14 @@ func taskActionLabel(action string) string {
 		return "停止内置代理"
 	case "migrateCore":
 		return "一键迁移至内置内核"
+	case "startMesh":
+		return "连接内置异地组网"
+	case "stopMesh":
+		return "断开内置异地组网"
+	case "startRemote":
+		return "开启远程协助"
+	case "stopRemote":
+		return "关闭远程协助"
 	case "toggleSysProxy":
 		return "切换系统代理"
 	case "toggleTun":
@@ -773,9 +792,25 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			return
 		}
 		st := snapshotTrayState()
-		st.Mesh = readLocalMeshState()
+		if cb.GetBuiltinMeshState != nil {
+			if bms, ok := cb.GetBuiltinMeshState(); ok {
+				st.Mesh = bms
+			} else {
+				ext := readLocalMeshState()
+				ext.Mode = "external"
+				if bms.LastError != "" && !ext.Running {
+					ext.LastError = bms.LastError
+				}
+				st.Mesh = ext
+			}
+		} else {
+			st.Mesh = readLocalMeshState()
+		}
 		if cb.GetCoreStatus != nil {
 			st.Core = cb.GetCoreStatus()
+		}
+		if cb.GetRemoteStatus != nil {
+			st.Remote = cb.GetRemoteStatus()
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
@@ -863,6 +898,26 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		case "refreshSub":
 			if cb.OnRefreshSub != nil {
 				go cb.OnRefreshSub()
+			}
+		case "startMesh":
+			if cb.OnStartMesh != nil {
+				go cb.OnStartMesh()
+			}
+		case "stopMesh":
+			if cb.OnStopMesh != nil {
+				go cb.OnStopMesh()
+			}
+		case "startRemote":
+			if cb.OnStartRemote != nil {
+				go cb.OnStartRemote()
+			}
+		case "stopRemote":
+			if cb.OnStopRemote != nil {
+				go cb.OnStopRemote()
+			}
+		case "grantRemote":
+			if cb.OnGrantRemote != nil {
+				go cb.OnGrantRemote()
 			}
 		case "quit":
 			go func() {

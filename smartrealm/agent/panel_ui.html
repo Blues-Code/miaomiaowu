@@ -587,9 +587,17 @@
 
     <div id="viewMesh" style="display:none;flex-direction:column;flex:1;min-height:0;">
       <div class="mesh-summary">
-        <span id="meshSummaryText">正在检测本机 Tailscale…</span>
-        <span class="ip-chip" id="meshSelfIp" style="display:none" title="点击复制本机专网 IP" onclick="copyTextVal(this.dataset.ip, '本机专网 IP')"></span>
+        <span id="meshSummaryText">正在检测异地组网…</span>
+        <div style="display:flex;align-items:center;gap:4px;">
+          <span class="ip-chip" id="meshSelfIp" style="display:none" title="点击复制本机专网 IP" onclick="copyTextVal(this.dataset.ip, '本机专网 IP')"></span>
+          <button type="button" class="core-pill stop" id="btnStopMesh" style="display:none" onclick="doAction('stopMesh')">断开</button>
+        </div>
       </div>
+      <div id="meshActionRow" style="display:none;padding:6px 10px;border-bottom:1px solid var(--border);">
+        <button type="button" class="core-start-btn" id="btnStartMesh" onclick="doAction('startMesh')">一键加入异地组网（免装 Tailscale）</button>
+        <div class="core-err" id="meshErr" style="display:none;margin-top:5px;"></div>
+      </div>
+      <div id="remoteBar" style="padding:6px 10px;border-bottom:1px solid var(--border);display:flex;flex-direction:column;gap:5px;"></div>
       <div class="node-list" id="meshList">
         <div class="empty">正在读取组网设备…</div>
       </div>
@@ -913,6 +921,10 @@ async function doAction(action, extra) {
     if (action === 'startCore') showToast('正在启动 SmartRealm 内置代理…');
     if (action === 'stopCore') showToast('正在停止内置代理并恢复系统代理…');
     if (action === 'migrateCore') showToast('正在预下载内置内核并平滑接管 v2rayN…');
+    if (action === 'startMesh') showToast('正在自动申请密钥并加入异地组网…');
+    if (action === 'stopMesh') showToast('正在断开内置异地组网…');
+    if (action === 'startRemote') showToast('正在启动远程协助（TailRemote）…');
+    if (action === 'stopRemote') showToast('正在关闭远程协助…');
     if (action === 'toggleSysProxy') showToast('正在切换系统代理…');
     if (action === 'toggleTun') showToast('正在切换 TUN 全局模式…');
     if (action === 'refreshSub') showToast('正在同步最新订阅配置…');
@@ -1003,32 +1015,77 @@ function renderNodes() {
   }).join('');
 }
 
+function renderRemoteBar() {
+  const el = document.getElementById('remoteBar');
+  const r = (state && state.remote) || {};
+  if (!r.supported) {
+    el.style.display = 'none';
+    return;
+  }
+  el.style.display = 'flex';
+  if (r.running) {
+    const safeUrl = (r.url || '').replace(/"/g, '&quot;');
+    el.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+        <div class="core-left">
+          <span class="core-tag builtin">远程协助已开启</span>
+        </div>
+        <div class="core-left">
+          ${safeUrl ? `<button type="button" class="core-pill on" data-url="${safeUrl}" onclick="copyTextVal(this.dataset.url, '远程协助链接')">复制链接</button>` : ''}
+          ${r.needsPerm ? `<button type="button" class="core-pill" onclick="doAction('grantRemote')">去授权</button>` : ''}
+          <button type="button" class="core-pill stop" onclick="doAction('stopRemote')">关闭</button>
+        </div>
+      </div>
+      ${r.needsPerm && r.permHint ? `<div class="core-err">${escHtml(r.permHint)}</div>` : ''}`;
+  } else {
+    const busy = !!r.downloading;
+    el.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+        <span style="font-size:11px;color:var(--muted);">远程桌面协助（浏览器直连）</span>
+        <button type="button" class="core-pill on" ${busy ? 'disabled' : ''} onclick="doAction('startRemote')">${busy ? '下载中…' : '开启远程协助'}</button>
+      </div>
+      ${r.lastError ? `<div class="core-err">${escHtml(r.lastError)}</div>` : ''}`;
+  }
+}
+
 function renderMesh() {
+  renderRemoteBar();
   const mesh = state && state.mesh;
   const badge = document.getElementById('tabMeshBadge');
   const dot = document.getElementById('meshTabDot');
   const sumEl = document.getElementById('meshSummaryText');
   const selfIpEl = document.getElementById('meshSelfIp');
+  const stopBtn = document.getElementById('btnStopMesh');
+  const actRow = document.getElementById('meshActionRow');
+  const startBtn = document.getElementById('btnStartMesh');
+  const errEl = document.getElementById('meshErr');
   const listEl = document.getElementById('meshList');
-  if (!mesh || !mesh.installed) {
-    badge.textContent = '未装';
+
+  if (!mesh || !mesh.running) {
+    badge.textContent = (mesh && mesh.connecting) ? '连入中' : '未连';
     dot.style.display = 'none';
-    sumEl.textContent = '本机尚未安装 Tailscale 客户端';
+    stopBtn.style.display = 'none';
     selfIpEl.style.display = 'none';
-    listEl.innerHTML = '<div class="empty"><strong>未检测到 Tailscale</strong><span>点击下方「异地组网」查看免登录 2 步接入指南</span></div>';
+    actRow.style.display = 'block';
+    startBtn.disabled = !!(mesh && mesh.connecting);
+    startBtn.textContent = (mesh && mesh.connecting) ? '正在自动入网（mesh.smartrealm.net）…' : '一键加入异地组网（免装 Tailscale）';
+    if (mesh && mesh.lastError) {
+      errEl.style.display = 'block';
+      errEl.textContent = mesh.lastError;
+    } else {
+      errEl.style.display = 'none';
+    }
+    sumEl.textContent = (mesh && mesh.connecting) ? '正在连接内置异地组网…' : '未加入异地组网';
+    listEl.innerHTML = '<div class="empty"><strong>支持免装 Tailscale 一键入网</strong><span>点击上方按钮自动获取密钥并接入国内专网</span></div>';
     return;
   }
-  if (!mesh.running) {
-    badge.textContent = '未连';
-    dot.style.display = 'none';
-    sumEl.textContent = 'Tailscale 状态：' + (mesh.state || '未连接');
-    selfIpEl.style.display = 'none';
-    listEl.innerHTML = '<div class="empty"><strong>异地组网未连接</strong><span>请先打开 Tailscale 或在「异地组网」执行入网命令</span></div>';
-    return;
-  }
+
+  actRow.style.display = 'none';
+  stopBtn.style.display = mesh.mode === 'builtin' ? 'inline-block' : 'none';
   badge.textContent = mesh.onlineCount + '/' + mesh.totalCount;
   dot.style.display = 'inline-block';
-  sumEl.textContent = '已入网 · ' + mesh.onlineCount + ' / ' + mesh.totalCount + ' 台在线';
+  const modeTag = mesh.mode === 'builtin' ? '内置组网' : '外部 Tailscale';
+  sumEl.textContent = modeTag + ' · ' + mesh.onlineCount + ' / ' + mesh.totalCount + ' 台在线';
   if (mesh.selfIP) {
     selfIpEl.style.display = 'inline-flex';
     selfIpEl.dataset.ip = mesh.selfIP;

@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "0.8.2"
+	agentVersion           = "0.9.0"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -384,6 +384,7 @@ type AgentConfig struct {
 	ManagedSecret          string `json:"managedSecret,omitempty"`
 	ManagedTUN             bool   `json:"managedTun,omitempty"`
 	DisableManagedSysProxy bool   `json:"disableManagedSysProxy,omitempty"`
+	MeshEnabled            bool   `json:"meshEnabled,omitempty"`
 	DisableAutoUpgrade     bool   `json:"disableAutoUpgrade,omitempty"`
 }
 
@@ -482,11 +483,11 @@ func (c *AgentConfig) signedPost(ctx context.Context, payload map[string]any, ti
 		return body, resp.StatusCode, nil
 	}
 
-	if payload["kind"] == "access" || payload["kind"] == "networkBest" {
+	if payload["kind"] == "access" || payload["kind"] == "networkBest" || payload["kind"] == "meshKey" {
 		// Observe the direct connection, not the configured HTTP proxy.
 		directTr := &http.Transport{Proxy: nil, DisableKeepAlives: true}
 		body, code, err := doPost(c.overviewURL(), directTr)
-		if (err != nil || code != http.StatusOK) && payload["kind"] == "access" {
+		if (err != nil || code != http.StatusOK) && (payload["kind"] == "access" || payload["kind"] == "meshKey") {
 			cnBase := strings.TrimRight(strings.TrimSpace(cnEntryOrigin), "/")
 			if cnBase != "" && cnBase != strings.TrimRight(strings.TrimSpace(c.Server), "/") {
 				if b2, c2, e2 := doPost(cnBase+"/api/smartrealm/overview", directTr); e2 == nil && c2 == http.StatusOK {
@@ -1382,6 +1383,20 @@ func cmdRun(args []string) error {
 	coreMgr := newCoreManager(*cfgPath, cfg)
 	defer coreMgr.Stop()
 
+	meshMgr := newMeshManager(*cfgPath, cfg)
+	defer meshMgr.Stop()
+
+	remoteMgr := newRemoteManager(cfg)
+	defer remoteMgr.Stop()
+
+	if cfg.MeshEnabled {
+		go func() {
+			if err := meshMgr.Start(ctx); err != nil {
+				log.Printf("tsnet: auto-start failed: %v", err)
+			}
+		}()
+	}
+
 	var triggerUpgradeMu sync.Mutex
 	var triggerUpgradeFn func(string)
 	closeLocalServer := startLocalVersionServer(ctx, cfg, model, osUser, &proxyActive, getActiveClashBase, func(target string) {
@@ -1419,6 +1434,8 @@ func cmdRun(args []string) error {
 				cancelActive()
 			}
 			coreMgr.Stop()
+			remoteMgr.Stop()
+			meshMgr.Stop()
 			closeLocalServer()
 			stopTray()
 			if cfg.transport != nil {
@@ -1485,6 +1502,8 @@ func cmdRun(args []string) error {
 		},
 		OnQuit: func() {
 			coreMgr.Stop()
+			remoteMgr.Stop()
+			meshMgr.Stop()
 		},
 		OnStartCore: func() {
 			tid := "local-startcore-" + time.Now().Format("150405.000")
@@ -1570,6 +1589,51 @@ func cmdRun(args []string) error {
 		},
 		GetCoreStatus: func() coreEngineStatus {
 			return coreMgr.Status(!usingBuiltin.Load() && proxyActive.Load())
+		},
+		OnStartMesh: func() {
+			tid := "local-startmesh-" + time.Now().Format("150405.000")
+			trayTaskStart(tid, "本机", "startMesh", "内置 tsnet")
+			err := meshMgr.Start(ctx)
+			if err != nil {
+				log.Printf("tray startMesh failed: %v", err)
+			}
+			trayTaskFinish(tid, meshMgr.SelfIP(), err)
+		},
+		OnStopMesh: func() {
+			tid := "local-stopmesh-" + time.Now().Format("150405.000")
+			trayTaskStart(tid, "本机", "stopMesh", "")
+			meshMgr.DisableAndStop()
+			trayTaskFinish(tid, "", nil)
+		},
+		GetBuiltinMeshState: func() (trayMeshState, bool) {
+			return meshMgr.QueryMeshState()
+		},
+		OnStartRemote: func() {
+			tid := "local-startremote-" + time.Now().Format("150405.000")
+			trayTaskStart(tid, "本机", "startRemote", "TailRemote")
+			meshIP := meshMgr.SelfIP()
+			if meshIP == "" {
+				if ext := readLocalMeshState(); ext.Running && ext.SelfIP != "" {
+					meshIP = ext.SelfIP
+				}
+			}
+			err := remoteMgr.Start(ctx, meshIP)
+			if err != nil {
+				log.Printf("tray startRemote failed: %v", err)
+			}
+			trayTaskFinish(tid, "", err)
+		},
+		OnStopRemote: func() {
+			tid := "local-stopremote-" + time.Now().Format("150405.000")
+			trayTaskStart(tid, "本机", "stopRemote", "")
+			remoteMgr.Stop()
+			trayTaskFinish(tid, "", nil)
+		},
+		OnGrantRemote: func() {
+			remoteMgr.OpenGrantUI()
+		},
+		GetRemoteStatus: func() remoteAssistStatus {
+			return remoteMgr.Status()
 		},
 	}, func() {
 		loggedStandby := false

@@ -11,37 +11,71 @@ type trayRouteItem struct {
 	Active   bool   `json:"active"`
 }
 
+type trayMeshPeer struct {
+	Name     string `json:"name"`
+	IP       string `json:"ip"`
+	OS       string `json:"os"`
+	Online   bool   `json:"online"`
+	Self     bool   `json:"self"`
+	LinkType string `json:"linkType"`
+}
+
+type trayMeshState struct {
+	Mode        string         `json:"mode,omitempty"`
+	Installed   bool           `json:"installed"`
+	Running     bool           `json:"running"`
+	Connecting  bool           `json:"connecting,omitempty"`
+	State       string         `json:"state"`
+	SelfName    string         `json:"selfName"`
+	SelfIP      string         `json:"selfIP"`
+	OnlineCount int            `json:"onlineCount"`
+	TotalCount  int            `json:"totalCount"`
+	Peers       []trayMeshPeer `json:"peers"`
+	LastError   string         `json:"lastError,omitempty"`
+}
+
 type trayState struct {
-	Online    bool             `json:"online"`
-	Version   string           `json:"version"`
-	Node      string           `json:"node"`
-	Fixed     string           `json:"fixed"`
-	DelayMs   int              `json:"delayMs"`
-	LossPct   int              `json:"lossPct"`
-	JitterMs  int              `json:"jitterMs"`
-	DownMbps  float64          `json:"downMbps"`
-	ExitIP    string           `json:"exitIP"`
-	ServerURL string           `json:"serverURL"`
-	UpSpeed   int64            `json:"upSpeed"`
-	DownSpeed int64            `json:"downSpeed"`
-	Routes    []trayRouteItem  `json:"routes"`
-	Core      coreEngineStatus `json:"core"`
+	Online    bool               `json:"online"`
+	Version   string             `json:"version"`
+	Node      string             `json:"node"`
+	Fixed     string             `json:"fixed"`
+	DelayMs   int                `json:"delayMs"`
+	LossPct   int                `json:"lossPct"`
+	JitterMs  int                `json:"jitterMs"`
+	DownMbps  float64            `json:"downMbps"`
+	ExitIP    string             `json:"exitIP"`
+	ServerURL string             `json:"serverURL"`
+	UpSpeed   int64              `json:"upSpeed"`
+	DownSpeed int64              `json:"downSpeed"`
+	Routes    []trayRouteItem    `json:"routes"`
+	Mesh      trayMeshState      `json:"mesh"`
+	Core      coreEngineStatus   `json:"core"`
+	Remote    remoteAssistStatus `json:"remote"`
 }
 
 type trayCallbacks struct {
-	OnMeasure        func()
-	OnAll            func()
-	OnSelect         func(node string)
-	OnAuto           func()
-	OnQuit           func()
-	OnStartCore      func()
-	OnStopCore       func()
-	OnMigrateCore    func()
-	OnToggleSysProxy func()
-	OnToggleTUN      func()
-	OnRefreshSub     func()
-	GetCoreStatus    func() coreEngineStatus
+	OnMeasure           func()
+	OnAll               func()
+	OnSelect            func(node string)
+	OnAuto              func()
+	OnQuit              func()
+	OnStartCore         func()
+	OnStopCore          func()
+	OnMigrateCore       func()
+	OnToggleSysProxy    func()
+	OnToggleTUN         func()
+	OnRefreshSub        func()
+	GetCoreStatus       func() coreEngineStatus
+	OnStartMesh         func()
+	OnStopMesh          func()
+	GetBuiltinMeshState func() (trayMeshState, bool)
+	OnStartRemote       func()
+	OnStopRemote        func()
+	OnGrantRemote       func()
+	GetRemoteStatus     func() remoteAssistStatus
 }
+
+func readLocalMeshState() trayMeshState { return trayMeshState{} }
 
 func updateTraySpeed(_, _ int64) {}
 
