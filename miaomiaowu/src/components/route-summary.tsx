@@ -700,6 +700,35 @@ export function FleetSummary({
     }
   }
 
+  async function sendRemoteDeviceAction(
+    dev: Device,
+    label: string,
+    action: "migrateCore" | "startRemote" | "stopRemote",
+  ) {
+    const verb =
+      action === "migrateCore"
+        ? "一键迁移内置内核"
+        : action === "startRemote"
+          ? "开启远程协助"
+          : "关闭远程协助";
+    try {
+      await api.post("/api/smartrealm/overview", {
+        action,
+        device: dev.device,
+      });
+      toast.success(
+        action === "migrateCore"
+          ? `已向 ${label} 下发「${verb}」指令，约 15 秒完成无感切换`
+          : `已向 ${label} 下发「${verb}」指令，稍后自动刷新状态`,
+      );
+      setTimeout(() => {
+        void qc.invalidateQueries({ queryKey: ["sr-overview"] });
+      }, action === "migrateCore" ? 6000 : 2500);
+    } catch (e: any) {
+      toast.error(e?.response?.data?.detail || `下发「${verb}」失败，请稍后重试`);
+    }
+  }
+
   async function saveAlias(deviceId: string) {
     setSavingAlias(true);
     try {
@@ -1506,6 +1535,102 @@ export function FleetSummary({
                                 <span className={s.devAlertTag}>
                                   出口异常
                                 </span>
+                              )}
+                              {online && dev.access?.engineMode === "builtin" && (
+                                <span
+                                  className={s.devStatusPill}
+                                  data-tone="ok"
+                                  title="使用 SmartRealm 内置 Mihomo 内核，无需 v2rayN"
+                                >
+                                  内置内核
+                                </span>
+                              )}
+                              {online && dev.access?.engineMode === "external" && (
+                                <>
+                                  <span
+                                    className={s.devStatusPill}
+                                    data-tone="muted"
+                                    title="当前通过外部 v2rayN 代理运行"
+                                  >
+                                    v2rayN
+                                  </span>
+                                  {ver && compareVer(ver, "v0.9.1") >= 0 && (
+                                    <button
+                                      type="button"
+                                      className={s.devUpdateBtn}
+                                      title="远程静默拉取内置内核并平滑接管 v2rayN"
+                                      onClick={() =>
+                                        void sendRemoteDeviceAction(
+                                          dev,
+                                          label,
+                                          "migrateCore",
+                                        )
+                                      }
+                                    >
+                                      迁移内置
+                                    </button>
+                                  )}
+                                </>
+                              )}
+                              {dev.access?.meshIp && (
+                                <button
+                                  type="button"
+                                  className={s.devSubStat}
+                                  style={{ cursor: "pointer", fontFamily: "ui-monospace, monospace" }}
+                                  title={`点击复制专网 IP (${dev.access.meshMode === "builtin" ? "内置组网" : "Tailscale"})`}
+                                  onClick={() => {
+                                    void navigator.clipboard.writeText(dev.access!.meshIp!);
+                                    toast.success(`已复制专网 IP: ${dev.access!.meshIp}`);
+                                  }}
+                                >
+                                  {dev.access.meshIp}
+                                </button>
+                              )}
+                              {online && ver && compareVer(ver, "v0.9.1") >= 0 && (
+                                dev.access?.remoteRunning && dev.access?.remoteUrl ? (
+                                  <>
+                                    <a
+                                      href={dev.access.remoteUrl}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className={s.devUpdateBtn}
+                                      style={{ textDecoration: "none" }}
+                                      title="在浏览器打开目标电脑远程桌面"
+                                    >
+                                      打开远程桌面
+                                    </a>
+                                    <button
+                                      type="button"
+                                      className={s.devQuietBtn}
+                                      title="关闭目标电脑远程协助"
+                                      onClick={() =>
+                                        void sendRemoteDeviceAction(
+                                          dev,
+                                          label,
+                                          "stopRemote",
+                                        )
+                                      }
+                                    >
+                                      <X size={11} />
+                                    </button>
+                                  </>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    className={s.devQuietBtn}
+                                    style={{ padding: "2px 6px", width: "auto", fontSize: 10.5 }}
+                                    title="远程开启目标电脑的浏览器远程协助（TailRemote）"
+                                    onClick={() =>
+                                      void sendRemoteDeviceAction(
+                                        dev,
+                                        label,
+                                        "startRemote",
+                                      )
+                                    }
+                                  >
+                                    远程协助
+                                  </button>
+                                )
                               )}
                             </div>
                             <div className={s.devRouteFoot}>

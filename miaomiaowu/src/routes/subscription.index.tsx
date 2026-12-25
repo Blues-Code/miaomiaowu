@@ -160,7 +160,7 @@ const DESKTOP_PLATFORMS: Array<{
         icon: clashIcon,
         scheme: 'v2rayn',
         fixedExit: true,
-        desc: '主力推荐 · 配合本机 Agent 实现自动择优与远程监控',
+        desc: '传统第三方客户端（兼容模式）',
         steps: [
           '点击下方「复制专属链接」获取完整 Mihomo YAML（?t=clash）',
           '打开 v2rayN → 顶部「订阅分组」→ 添加订阅并粘贴，点击更新',
@@ -1073,8 +1073,8 @@ function SubscriptionPage() {
                         <Laptop size={17} />
                       </span>
                       <div className={s.trackTitleText}>
-                        <h3>电脑与路由订阅</h3>
-                        <p>复制专属链接或本机一键拉起，默认双跳固定出口</p>
+                        <h3>电脑与路由接入</h3>
+                        <p>一步安装全合一客户端（内置代理 · 组网 · 远程协助），无需单独装 v2rayN</p>
                       </div>
                     </div>
 
@@ -1129,6 +1129,20 @@ function SubscriptionPage() {
                       <p className='text-[11.5px] leading-relaxed text-muted-foreground'>
                         无需再单独安装 <strong>v2rayN</strong> 或 <strong>Tailscale</strong>。执行下方国内免梯命令安装后，自动同步专属订阅并接管系统代理；老用户已装 v2rayN 的也可在托盘「一键切换内置」无感迁移。
                       </p>
+                      <div className={s.stepsList}>
+                        <div className={s.stepItem}>
+                          <span className={s.stepNum}>1</span>
+                          <span>点右侧「生成一键安装命令」并复制</span>
+                        </div>
+                        <div className={s.stepItem}>
+                          <span className={s.stepNum}>2</span>
+                          <span>{desktopPlat.id === 'windows' ? '打开 PowerShell 粘贴回车，自动装好并常驻托盘 S' : '打开终端粘贴回车，自动装好并常驻顶部菜单栏 S'}</span>
+                        </div>
+                        <div className={s.stepItem}>
+                          <span className={s.stepNum}>3</span>
+                          <span>点托盘 S 一键开关代理、加入异地组网或开启远程协助</span>
+                        </div>
+                      </div>
                       <div className='flex flex-wrap items-center gap-2'>
                         <input
                           type='text'

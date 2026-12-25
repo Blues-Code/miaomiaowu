@@ -51,6 +51,11 @@ export type Device = {
     region?: string;
     isp?: string;
     seen?: number;
+    engineMode?: "builtin" | "external" | "stopped";
+    meshMode?: "builtin" | "external" | "stopped";
+    meshIp?: string;
+    remoteRunning?: boolean;
+    remoteUrl?: string;
     /** 电脑硬件清单(Agent v0.4.1+),见 computer-hardware.tsx */
     hw?: ComputerInventory;
   };

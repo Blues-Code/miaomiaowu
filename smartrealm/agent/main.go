@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "0.9.0"
+	agentVersion           = "0.9.1"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -1743,6 +1743,26 @@ func cmdRun(args []string) error {
 					if machineID != "" {
 						msg["machineId"] = machineID
 					}
+					// Report All-in-One engine, mesh, and remote assist state to Web Console
+					if isBuiltin {
+						msg["engineMode"] = "builtin"
+					} else {
+						msg["engineMode"] = "external"
+					}
+					if mIP := meshMgr.SelfIP(); mIP != "" {
+						msg["meshMode"] = "builtin"
+						msg["meshIp"] = mIP
+					} else if ext := readLocalMeshState(); ext.Running && ext.SelfIP != "" {
+						msg["meshMode"] = "external"
+						msg["meshIp"] = ext.SelfIP
+					} else {
+						msg["meshMode"] = "stopped"
+					}
+					rSt := remoteMgr.Status()
+					msg["remoteRunning"] = rSt.Running
+					if rSt.Running && rSt.URL != "" {
+						msg["remoteUrl"] = rSt.URL
+					}
 					// 硬件清单(序列号、产品名、芯片、内存、磁盘、电池等),见 inventory.go;
 					// 首次心跳会同步采集一次静态信息(约 1~3 秒),之后走缓存。
 					msg["hw"] = currentInventory()
@@ -2027,6 +2047,47 @@ func cmdRun(args []string) error {
 						return err
 					}
 					time.Sleep(1200 * time.Millisecond)
+				case "migrateCore":
+					if isBuiltin {
+						return nil
+					}
+					if err := coreMgr.MigrateFromExternal(sessionCtx); err != nil {
+						return err
+					}
+					go notifyOS("SmartRealm 已切换至内置内核", "管理端已为你平滑脱离 v2rayN，后续开机自动联网。")
+					cancelSession()
+					return nil
+				case "startRemote":
+					meshIP := meshMgr.SelfIP()
+					if meshIP == "" {
+						if ext := readLocalMeshState(); ext.Running && ext.SelfIP != "" {
+							meshIP = ext.SelfIP
+						}
+					}
+					if err := remoteMgr.Start(sessionCtx, meshIP); err != nil {
+						return err
+					}
+					rSt := remoteMgr.Status()
+					_, _, _ = cfg.signedPost(sessionCtx, map[string]any{
+						"kind":          "access",
+						"computer":      detectComputerName(),
+						"agentVersion":  "v" + agentVersion,
+						"engineMode":    map[bool]string{true: "builtin", false: "external"}[isBuiltin],
+						"meshIp":        meshIP,
+						"remoteRunning": rSt.Running,
+						"remoteUrl":     rSt.URL,
+					}, 8*time.Second)
+					return nil
+				case "stopRemote":
+					remoteMgr.Stop()
+					_, _, _ = cfg.signedPost(sessionCtx, map[string]any{
+						"kind":          "access",
+						"computer":      detectComputerName(),
+						"agentVersion":  "v" + agentVersion,
+						"remoteRunning": false,
+						"remoteUrl":     "",
+					}, 8*time.Second)
+					return nil
 				case "measure", "all":
 					default:
 						return errors.New("unsupported action")
