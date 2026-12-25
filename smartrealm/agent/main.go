@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "0.8.0"
+	agentVersion           = "0.8.1"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -443,6 +443,9 @@ func (c *AgentConfig) privKey() (ed25519.PrivateKey, error) {
 	return ed25519.PrivateKey(b), nil
 }
 
+// Set at build time via -ldflags "-X main.cnEntryOrigin=https://..."
+var cnEntryOrigin string
+
 func (c *AgentConfig) overviewURL() string {
 	return strings.TrimRight(c.Server, "/") + "/api/smartrealm/overview"
 }
@@ -459,31 +462,44 @@ func (c *AgentConfig) signedPost(ctx context.Context, payload map[string]any, ti
 		return nil, 0, err
 	}
 	sig := ed25519.Sign(priv, raw)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.overviewURL(), bytes.NewReader(raw))
-	if err != nil {
-		return nil, 0, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-SR-Control", "1")
-	req.Header.Set("X-SR-Signature", base64.StdEncoding.EncodeToString(sig))
+	sigB64 := base64.StdEncoding.EncodeToString(sig)
 
-	client := &http.Client{Timeout: timeout, CheckRedirect: noRedirect}
+	doPost := func(targetURL string, tr http.RoundTripper) ([]byte, int, error) {
+		req, rerr := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(raw))
+		if rerr != nil {
+			return nil, 0, rerr
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-SR-Control", "1")
+		req.Header.Set("X-SR-Signature", sigB64)
+		client := &http.Client{Timeout: timeout, CheckRedirect: noRedirect, Transport: tr}
+		resp, derr := client.Do(req)
+		if derr != nil {
+			return nil, 0, derr
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		return body, resp.StatusCode, nil
+	}
+
 	if payload["kind"] == "access" || payload["kind"] == "networkBest" {
 		// Observe the direct connection, not the configured HTTP proxy.
-		client.Transport = &http.Transport{DisableKeepAlives: true}
-	} else {
-		if c.transport == nil {
-			return nil, 0, errors.New("proxy not initialized")
+		directTr := &http.Transport{Proxy: nil, DisableKeepAlives: true}
+		body, code, err := doPost(c.overviewURL(), directTr)
+		if (err != nil || code != http.StatusOK) && payload["kind"] == "access" {
+			cnBase := strings.TrimRight(strings.TrimSpace(cnEntryOrigin), "/")
+			if cnBase != "" && cnBase != strings.TrimRight(strings.TrimSpace(c.Server), "/") {
+				if b2, c2, e2 := doPost(cnBase+"/api/smartrealm/overview", directTr); e2 == nil && c2 == http.StatusOK {
+					return b2, c2, nil
+				}
+			}
 		}
-		client.Transport = c.transport
+		return body, code, err
 	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, 0, err
+	if c.transport == nil {
+		return nil, 0, errors.New("proxy not initialized")
 	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	return body, resp.StatusCode, nil
+	return doPost(c.overviewURL(), c.transport)
 }
 
 // --- Clash / Mihomo External Controller helpers ---

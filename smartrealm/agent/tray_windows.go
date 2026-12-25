@@ -84,9 +84,9 @@ func updateWinMenu(st trayState) {
 		winAllItem.Enable()
 		winAutoItem.Enable()
 	} else {
-		winStatusItem.SetTitle("○  待机中")
-		winDetailItem.SetTitle("    等待 v2rayN / Mihomo 启动")
-		systray.SetTooltip(fmt.Sprintf("SmartRealm v%s · 待机中", agentVersion))
+		winStatusItem.SetTitle("○  代理未开启")
+		winDetailItem.SetTitle("    可一键启动内置代理（免 v2rayN）")
+		systray.SetTooltip(fmt.Sprintf("SmartRealm v%s · 代理未开启", agentVersion))
 		winMeasureItem.Disable()
 		winAllItem.Disable()
 		winAutoItem.Disable()
@@ -141,6 +141,8 @@ func runWithTray(ctx context.Context, cancel context.CancelFunc, headless bool, 
 		systray.AddSeparator()
 
 		openPanel := systray.AddMenuItem("打开控制浮窗（节点快切 / 测速）", "打开 SmartRealm 桌面控制浮窗")
+		startCoreItem := systray.AddMenuItem("启动内置代理（免 v2rayN）", "使用 SmartRealm 内置 Mihomo 内核一键联网")
+		stopCoreItem := systray.AddMenuItem("停止内置代理", "停止内置内核并还原系统代理")
 		openWeb := systray.AddMenuItem("打开 Web 监控中心", "在浏览器中打开 SmartRealm 控制台")
 		measureItem := systray.AddMenuItem("立即测当前线路", "立即实测当前代理延迟与出口 IP")
 		measureItem.Disable()
@@ -177,6 +179,14 @@ func runWithTray(ctx context.Context, cancel context.CancelFunc, headless bool, 
 					return
 				case <-openPanel.ClickedCh:
 					go openWindowsMiniPanel(panelURL)
+				case <-startCoreItem.ClickedCh:
+					if cb.OnStartCore != nil {
+						go cb.OnStartCore()
+					}
+				case <-stopCoreItem.ClickedCh:
+					if cb.OnStopCore != nil {
+						go cb.OnStopCore()
+					}
 				case <-openWeb.ClickedCh:
 					openURLInBrowser(serverURL)
 				case <-measureItem.ClickedCh:

@@ -106,9 +106,26 @@ func (m *CoreManager) ControllerSecret() string {
 	return m.secret
 }
 
+func (m *CoreManager) geoSitePath() string {
+	return filepath.Join(m.coreDir(), "GeoSite.dat")
+}
+
+func (m *CoreManager) countryMMDBPath() string {
+	return filepath.Join(m.coreDir(), "Country.mmdb")
+}
+
 func (m *CoreManager) IsInstalled() bool {
 	st, err := os.Stat(m.binaryPath())
-	return err == nil && !st.IsDir() && st.Size() > 1<<20
+	if err != nil || st.IsDir() || st.Size() <= 1<<20 {
+		return false
+	}
+	if _, err := os.Stat(m.geoSitePath()); err != nil {
+		return false
+	}
+	if _, err := os.Stat(m.countryMMDBPath()); err != nil {
+		return false
+	}
+	return true
 }
 
 func (m *CoreManager) IsRunning() bool {
@@ -186,91 +203,128 @@ func (m *CoreManager) EnsureBinary(ctx context.Context) error {
 		return err
 	}
 
-	base := strings.TrimRight(strings.TrimSpace(m.cfg.Server), "/") + "/agent/core/"
+	bases := make([]string, 0, 2)
+	if cn := strings.TrimRight(strings.TrimSpace(cnEntryOrigin), "/"); cn != "" {
+		bases = append(bases, cn+"/agent/core/")
+	}
+	if sv := strings.TrimRight(strings.TrimSpace(m.cfg.Server), "/"); sv != "" {
+		cand := sv + "/agent/core/"
+		if len(bases) == 0 || bases[0] != cand {
+			bases = append(bases, cand)
+		}
+	}
 	assetName := m.coreAssetName()
 	client := directCoreHTTPClient(120 * time.Second)
 
-	log.Printf("core: downloading %sSHA256SUMS.txt ...", base)
-	sumReq, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"SHA256SUMS.txt", nil)
-	if err != nil {
-		return err
-	}
-	sumResp, err := client.Do(sumReq)
-	if err != nil {
-		return fmt.Errorf("下载内核校验清单失败: %w", err)
-	}
-	sumBytes, _ := io.ReadAll(io.LimitReader(sumResp.Body, 64*1024))
-	sumResp.Body.Close()
-	if sumResp.StatusCode != http.StatusOK {
-		return fmt.Errorf("内核校验清单返回 HTTP %d", sumResp.StatusCode)
-	}
-
-	expectedHash := ""
-	for _, line := range strings.Split(string(sumBytes), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) >= 2 && (fields[1] == assetName || filepath.Base(fields[1]) == assetName) {
-			expectedHash = strings.ToLower(fields[0])
+	var base string
+	var sumBytes []byte
+	var lastSumErr error
+	for _, b := range bases {
+		log.Printf("core: downloading %sSHA256SUMS.txt ...", b)
+		sumReq, err := http.NewRequestWithContext(ctx, http.MethodGet, b+"SHA256SUMS.txt", nil)
+		if err != nil {
+			lastSumErr = err
+			continue
+		}
+		sumResp, err := client.Do(sumReq)
+		if err != nil {
+			lastSumErr = fmt.Errorf("下载内核校验清单失败: %w", err)
+			continue
+		}
+		rawSum, _ := io.ReadAll(io.LimitReader(sumResp.Body, 64*1024))
+		sumResp.Body.Close()
+		if sumResp.StatusCode == http.StatusOK && len(rawSum) > 0 {
+			base = b
+			sumBytes = rawSum
+			lastSumErr = nil
 			break
 		}
+		lastSumErr = fmt.Errorf("内核校验清单返回 HTTP %d (%s)", sumResp.StatusCode, b)
 	}
-	if expectedHash == "" {
-		return fmt.Errorf("校验清单中缺少 %s", assetName)
-	}
-
-	log.Printf("core: downloading %s%s ...", base, assetName)
-	binReq, err := http.NewRequestWithContext(ctx, http.MethodGet, base+assetName, nil)
-	if err != nil {
-		return err
-	}
-	binResp, err := client.Do(binReq)
-	if err != nil {
-		return fmt.Errorf("下载内置内核失败: %w", err)
-	}
-	defer binResp.Body.Close()
-	if binResp.StatusCode != http.StatusOK {
-		return fmt.Errorf("下载内置内核返回 HTTP %d", binResp.StatusCode)
+	if lastSumErr != nil || base == "" {
+		return lastSumErr
 	}
 
-	gzBytes, err := io.ReadAll(io.LimitReader(binResp.Body, 64<<20))
-	if err != nil {
-		return fmt.Errorf("读取内核数据失败: %w", err)
-	}
-	h := sha256.Sum256(gzBytes)
-	actualHash := hex.EncodeToString(h[:])
-	if actualHash != expectedHash {
-		return fmt.Errorf("内置内核 SHA256 校验失败 (expected %s, got %s)", expectedHash[:12], actualHash[:12])
+	downloadVerifiedGz := func(asset, destPath string, perm os.FileMode) error {
+		expectedHash := ""
+		for _, line := range strings.Split(string(sumBytes), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) >= 2 && (fields[1] == asset || filepath.Base(fields[1]) == asset) {
+				expectedHash = strings.ToLower(fields[0])
+				break
+			}
+		}
+		if expectedHash == "" {
+			return fmt.Errorf("校验清单中缺少 %s", asset)
+		}
+		log.Printf("core: downloading %s%s ...", base, asset)
+		binReq, err := http.NewRequestWithContext(ctx, http.MethodGet, base+asset, nil)
+		if err != nil {
+			return err
+		}
+		binResp, err := client.Do(binReq)
+		if err != nil {
+			return fmt.Errorf("下载 %s 失败: %w", asset, err)
+		}
+		defer binResp.Body.Close()
+		if binResp.StatusCode != http.StatusOK {
+			return fmt.Errorf("下载 %s 返回 HTTP %d", asset, binResp.StatusCode)
+		}
+		gzBytes, err := io.ReadAll(io.LimitReader(binResp.Body, 64<<20))
+		if err != nil {
+			return fmt.Errorf("读取 %s 数据失败: %w", asset, err)
+		}
+		h := sha256.Sum256(gzBytes)
+		actualHash := hex.EncodeToString(h[:])
+		if actualHash != expectedHash {
+			return fmt.Errorf("%s SHA256 校验失败 (expected %s, got %s)", asset, expectedHash[:12], actualHash[:12])
+		}
+		gzr, err := gzip.NewReader(bytes.NewReader(gzBytes))
+		if err != nil {
+			return fmt.Errorf("解压 %s 失败: %w", asset, err)
+		}
+		defer gzr.Close()
+		tmp := destPath + ".tmp"
+		f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
+		if err != nil {
+			return err
+		}
+		if _, err := io.Copy(f, io.LimitReader(gzr, 96<<20)); err != nil {
+			f.Close()
+			_ = os.Remove(tmp)
+			return fmt.Errorf("写入 %s 失败: %w", asset, err)
+		}
+		if err := f.Close(); err != nil {
+			_ = os.Remove(tmp)
+			return err
+		}
+		if err := os.Chmod(tmp, perm); err != nil {
+			_ = os.Remove(tmp)
+			return err
+		}
+		if err := os.Rename(tmp, destPath); err != nil {
+			_ = os.Remove(tmp)
+			return err
+		}
+		log.Printf("core: installed verified %s (%s)", filepath.Base(destPath), actualHash[:12])
+		return nil
 	}
 
-	gzr, err := gzip.NewReader(bytes.NewReader(gzBytes))
-	if err != nil {
-		return fmt.Errorf("解压内置内核失败: %w", err)
+	if st, err := os.Stat(m.binaryPath()); err != nil || st.IsDir() || st.Size() <= 1<<20 {
+		if err := downloadVerifiedGz(assetName, m.binaryPath(), 0o755); err != nil {
+			return err
+		}
 	}
-	defer gzr.Close()
-
-	target := m.binaryPath()
-	tmp := target + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
-	if err != nil {
-		return err
+	if _, err := os.Stat(m.geoSitePath()); err != nil {
+		if err := downloadVerifiedGz("GeoSite.dat.gz", m.geoSitePath(), 0o644); err != nil {
+			return err
+		}
 	}
-	if _, err := io.Copy(f, io.LimitReader(gzr, 96<<20)); err != nil {
-		f.Close()
-		_ = os.Remove(tmp)
-		return fmt.Errorf("写入内置内核失败: %w", err)
+	if _, err := os.Stat(m.countryMMDBPath()); err != nil {
+		if err := downloadVerifiedGz("Country.mmdb.gz", m.countryMMDBPath(), 0o644); err != nil {
+			return err
+		}
 	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := os.Chmod(tmp, 0o755); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := os.Rename(tmp, target); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	log.Printf("core: installed verified mihomo binary at %s (%s)", target, actualHash[:12])
 	return nil
 }
 
@@ -459,8 +513,8 @@ func (m *CoreManager) Start(ctx context.Context) error {
 		return err
 	}
 
-	// Wait up to 6s for managed controller to respond
-	deadline := time.Now().Add(6 * time.Second)
+	// Wait up to 15s for managed controller to respond
+	deadline := time.Now().Add(15 * time.Second)
 	ready := false
 	for time.Now().Before(deadline) {
 		if clashControllerAlive(ctx, managedControllerURL, m.secret) {
