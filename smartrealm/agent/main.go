@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "1.7.5"
+	agentVersion           = "1.7.6"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -2078,6 +2078,34 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		},
 		GetAutoUpgrade: func() bool {
 			return !cfg.DisableAutoUpgrade
+		},
+		OnUnbindAccount: func() error {
+			log.Printf("account: unbinding device %s and switching to activation mode ...", cfg.DeviceID[:8])
+			flushTrafficTotals()
+			remoteMgr.Stop()
+			meshMgr.Stop()
+			coreMgr.Stop()
+			baseDir := filepath.Dir(*cfgPath)
+			_ = os.Remove(*cfgPath)
+			_ = os.RemoveAll(filepath.Join(baseDir, "tsnet"))
+			_ = os.Remove(filepath.Join(baseDir, "core", "config.yaml"))
+			if runtime.GOOS == "darwin" {
+				disableDarwinLaunchKeepAlive()
+			}
+			if exe, err := os.Executable(); err == nil && exe != "" {
+				if runtime.GOOS == "darwin" {
+					c := exec.Command("/bin/sh", "-c", `sleep 0.45; exec "$1" run --config "$2" >/dev/null 2>&1`, "_", exe, *cfgPath)
+					_ = c.Start()
+				} else {
+					c := exec.Command(exe, "run", "--config", *cfgPath)
+					hideSubprocessWindow(c)
+					_ = c.Start()
+				}
+			}
+			stop()
+			time.Sleep(250 * time.Millisecond)
+			os.Exit(0)
+			return nil
 		},
 		OnSetTheme: func(theme string) {
 			t := strings.ToLower(strings.TrimSpace(theme))

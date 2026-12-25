@@ -102,6 +102,7 @@ type trayCallbacks struct {
 	GetMeshMode           func() string
 	OnSetAutoUpgrade      func(enabled bool)
 	GetAutoUpgrade        func() bool
+	OnUnbindAccount       func() error
 }
 
 func readLocalMeshState() trayMeshState { return trayMeshState{} }

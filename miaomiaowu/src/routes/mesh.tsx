@@ -758,7 +758,9 @@ function MeshPage() {
           <span className={s.statValue} style={{ fontSize: 16 }}>
             100.64.0.0/10
           </span>
-          <span className={s.statHint}>已与 SmartRealm 订阅无冲突兼容</span>
+          <span className={s.statHint} title='Tailscale/Headscale 通用 RFC 6598 共享私网地址池；不同账号间由服务端 ACL 策略强制隔离，互相不可见且不可互通'>
+            全站共享地址池 · 账号级 ACL 严格隔离
+          </span>
         </div>
       </section>
 

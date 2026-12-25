@@ -166,6 +166,7 @@ type trayCallbacks struct {
 	GetMeshMode           func() string
 	OnSetAutoUpgrade      func(enabled bool)
 	GetAutoUpgrade        func() bool
+	OnUnbindAccount       func() error
 }
 
 var (
@@ -1587,6 +1588,19 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		case "setAutoUpgrade":
 			if cb.OnSetAutoUpgrade != nil && req.Enabled != nil {
 				cb.OnSetAutoUpgrade(*req.Enabled)
+			}
+		case "unbindAccount":
+			if cb.OnUnbindAccount != nil {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+				if fl, ok := w.(http.Flusher); ok {
+					fl.Flush()
+				}
+				go func() {
+					time.Sleep(180 * time.Millisecond)
+					_ = cb.OnUnbindAccount()
+				}()
+				return
 			}
 		case "rotateRemoteCode":
 			if cb.OnRotateRemoteCode != nil {
