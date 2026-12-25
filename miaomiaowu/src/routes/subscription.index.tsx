@@ -1328,33 +1328,74 @@ function SubscriptionPage() {
                           <div className={s.vaultMeta}>
                             <span className='inline-flex items-center gap-2'>
                               <span className='inline-flex items-center rounded-full bg-primary px-2 py-0.5 text-[10px] font-semibold text-primary-foreground'>
-                                一步安装
+                                桌面应用 · 下载即用
                               </span>
-                              <strong>SmartRealm 全合一客户端（{desktopPlat.label}）</strong>
+                              <strong>SmartRealm 全合一应用（{desktopPlat.label}）</strong>
                             </span>
                             <span className='inline-flex items-center gap-1.5 text-[10.5px] text-muted-foreground'>
                               <span>内置代理</span>·<span>异地组网</span>·<span>远程协助</span>
                             </span>
                           </div>
                           <p className='text-[11.5px] leading-relaxed text-muted-foreground'>
-                            新电脑只需安装这 1 个程序，<strong>无需再装 v2rayN、Tailscale 或 TailRemote</strong>。国内免梯直连下载，装完自动拉取订阅并常驻托盘。
+                            真正的独立桌面应用，<strong>无需再装 v2rayN、Tailscale 或 TailRemote</strong>，也不用敲终端命令。下载打开后粘贴激活码即自动联网。
                           </p>
+                          {/* Step 1: Real App Download Buttons */}
+                          {(() => {
+                            const origin = SR_CN_ENTRY_ORIGIN || (typeof window !== 'undefined' ? window.location.origin : '')
+                            const appDls =
+                              desktopPlat.id === 'macos'
+                                ? [
+                                    { label: '下载 SmartRealm.dmg (M 芯片)', file: 'SmartRealm-macOS-arm64.dmg', primary: true },
+                                    { label: 'Intel Mac (.dmg)', file: 'SmartRealm-macOS-amd64.dmg', primary: false },
+                                  ]
+                                : desktopPlat.id === 'windows'
+                                  ? [
+                                      { label: '下载 SmartRealm.exe (Win10/11 64位)', file: 'SmartRealm-Windows-x64.exe', primary: true },
+                                    ]
+                                  : [
+                                      { label: '下载 Linux x64', file: '../smartrealm-agent-linux-amd64', primary: true },
+                                      { label: 'Linux ARM64', file: '../smartrealm-agent-linux-arm64', primary: false },
+                                    ]
+                            return (
+                              <div className='flex flex-wrap items-center gap-2'>
+                                {appDls.map((d) => {
+                                  const href = d.file.startsWith('../')
+                                    ? `${origin}/agent/${d.file.slice(3)}`
+                                    : `${origin}/agent/core/${d.file}`
+                                  return (
+                                    <a
+                                      key={d.file}
+                                      href={href}
+                                      download={d.file.replace('../', '')}
+                                      className={d.primary ? s.primaryBtn : s.secondaryBtn}
+                                      style={d.primary ? { width: 'auto', padding: '0 14px', height: 36, fontSize: 12.5 } : { height: 36, fontSize: 12 }}
+                                    >
+                                      <Download size={14} />
+                                      <span>{d.label}</span>
+                                    </a>
+                                  )
+                                })}
+                              </div>
+                            )
+                          })()}
                           <div className={s.stepsList}>
                             <div className={s.stepItem}>
                               <span className={s.stepNum}>1</span>
-                              <span>点击下方「生成一键安装命令」并复制</span>
-                            </div>
-                            <div className={s.stepItem}>
-                              <span className={s.stepNum}>2</span>
                               <span>
-                                {desktopPlat.id === 'windows'
-                                  ? '打开 Windows PowerShell（非 CMD）粘贴回车，自动安装并常驻托盘 S'
-                                  : '打开终端粘贴回车，自动安装并常驻顶部菜单栏 S'}
+                                {desktopPlat.id === 'macos'
+                                  ? '下载上方 SmartRealm.dmg，把 SmartRealm 拖进「应用程序」并双击打开（首次若提示未验证开发者，右键点一次「打开」）'
+                                  : desktopPlat.id === 'windows'
+                                    ? '下载上方 SmartRealm.exe 直接双击运行（首次 SmartScreen 点一次「更多信息 → 仍要运行」）'
+                                    : '下载对应架构二进制或使用下方终端一键安装命令'}
                               </span>
                             </div>
                             <div className={s.stepItem}>
+                              <span className={s.stepNum}>2</span>
+                              <span>点击下方「获取 10 分钟激活码」，复制到应用弹出的激活窗口中点「立即激活」</span>
+                            </div>
+                            <div className={s.stepItem}>
                               <span className={s.stepNum}>3</span>
-                              <span>点托盘 S 一键开关代理、加入异地组网或开启远程协助</span>
+                              <span>自动配置开机自启并常驻托盘 S，一键开关代理、加入异地组网与远程协助</span>
                             </div>
                           </div>
                           <div className='flex flex-wrap items-center gap-2'>
@@ -1367,8 +1408,8 @@ function SubscriptionPage() {
                             />
                             <button
                               type='button'
-                              className={s.primaryBtn}
-                              style={{ width: 'auto', padding: '0 14px', height: 36 }}
+                              className={s.secondaryBtn}
+                              style={{ height: 36, padding: '0 14px', fontSize: 12 }}
                               disabled={desktopAgentCreating}
                               onClick={async () => {
                                 if (!activeFile) return
@@ -1380,24 +1421,24 @@ function SubscriptionPage() {
                                     label: desktopAgentLabel.trim(),
                                   })
                                   if (!res.data?.ok || !res.data?.data?.token) {
-                                    toast.error(res.data?.detail || '生成电脑配对码失败')
+                                    toast.error(res.data?.detail || '生成激活码失败')
                                   } else {
                                     setDesktopAgentPair({
                                       token: res.data.data.token,
                                       fid: activeFile.id,
                                       label: desktopAgentLabel.trim(),
                                     })
-                                    toast.success('已生成 10 分钟一次性安装命令')
+                                    toast.success('已生成 10 分钟激活码，粘贴进 SmartRealm 应用即可')
                                   }
                                 } catch (e: any) {
-                                  toast.error(e?.response?.data?.detail || e?.message || '生成电脑配对码失败')
+                                  toast.error(e?.response?.data?.detail || e?.message || '生成激活码失败')
                                 } finally {
                                   setDesktopAgentCreating(false)
                                 }
                               }}
                             >
                               <Sparkles size={14} />
-                              <span>{desktopAgentCreating ? '生成中...' : '生成一键安装命令'}</span>
+                              <span>{desktopAgentCreating ? '生成中...' : '获取 10 分钟激活码'}</span>
                             </button>
                           </div>
                           {desktopAgentPair && desktopAgentPair.fid === activeFile.id && (() => {
@@ -1408,90 +1449,84 @@ function SubscriptionPage() {
                                 : `curl -fsSL ${origin}/agent/install.sh | bash -s -- --server ${origin} --token ${desktopAgentPair.token}${desktopAgentPair.label ? ` --name "${desktopAgentPair.label}"` : ''}`
                             return (
                               <div className='space-y-2'>
-                                <div className='flex flex-wrap items-center gap-2'>
-                                  {desktopPlat.id === 'windows' && (
-                                    <button
-                                      type='button'
-                                      className={s.primaryBtn}
-                                      style={{ width: 'auto', padding: '0 14px', height: 34, fontSize: 12 }}
-                                      onClick={() => {
-                                        const bat = `@echo off\r\nchcp 65001 >nul\r\necho Starting SmartRealm All-in-One Installer...\r\npowershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $env:SR_SERVER='${origin}'; $env:SR_TOKEN='${desktopAgentPair.token}';${desktopAgentPair.label ? ` $env:SR_NAME='${desktopAgentPair.label.replace(/'/g, '')}';` : ''} irm '${origin}/agent/install.ps1' | iex"\r\npause\r\n`
-                                        const blob = new Blob([bat], { type: 'application/octet-stream' })
-                                        const a = document.createElement('a')
-                                        a.href = URL.createObjectURL(blob)
-                                        a.download = 'SmartRealm-一键安装.bat'
-                                        a.click()
-                                        URL.revokeObjectURL(a.href)
-                                        toast.success('已下载 SmartRealm-一键安装.bat，双击运行即可自动装完')
-                                      }}
-                                    >
-                                      <Download size={13.5} />
-                                      <span>下载双击安装包 (.bat)</span>
-                                    </button>
-                                  )}
+                                <div className='flex items-center justify-between gap-2 rounded-lg border border-primary/35 bg-primary/5 px-3 py-2.5'>
+                                  <div className='min-w-0'>
+                                    <div className='text-[10.5px] font-medium text-muted-foreground'>
+                                      一次性激活码（10 分钟内有效 · 直接粘贴到 SmartRealm 桌面应用）
+                                    </div>
+                                    <code className='mt-0.5 block font-mono text-sm font-bold tracking-wide text-primary select-all'>
+                                      {desktopAgentPair.token}
+                                    </code>
+                                  </div>
                                   <button
                                     type='button'
-                                    className={s.secondaryBtn}
-                                    style={{ height: 34, fontSize: 12 }}
-                                    onClick={() => void handleCopy(cmd, `${desktopPlat.label} 全合一安装命令`)}
+                                    className={s.primaryBtn}
+                                    style={{ width: 'auto', height: 32, padding: '0 12px', fontSize: 12 }}
+                                    onClick={() => void handleCopy(desktopAgentPair.token, '激活码')}
                                   >
-                                    {copiedKey === cmd ? <Check size={13} /> : <Copy size={13} />}
-                                    <span>{copiedKey === cmd ? '已复制命令' : '复制终端一键命令'}</span>
+                                    {copiedKey === desktopAgentPair.token ? <Check size={13} /> : <Copy size={13} />}
+                                    <span>{copiedKey === desktopAgentPair.token ? '已复制' : '复制激活码'}</span>
                                   </button>
                                 </div>
-                                <div className='flex items-center gap-2 rounded-lg border border-border bg-background/90 p-2.5'>
-                                  <code className='flex-1 break-all font-mono text-[11px] text-foreground select-all'>
-                                    {cmd}
-                                  </code>
-                                </div>
-                                <p className='text-[11px] text-muted-foreground'>
-                                  配对码 10 分钟内有效，走国内免梯通道 <code>mesh.smartrealm.net</code> 自动下载、验签并启动托盘 S。
-                                </p>
+                                <details className='rounded-lg border border-border/60 bg-background/60 px-2.5 py-1.5 text-[11px]'>
+                                  <summary className='cursor-pointer select-none text-muted-foreground hover:text-foreground'>
+                                    极客 / 服务器：改用终端一行命令全自动安装
+                                  </summary>
+                                  <div className='mt-2 flex items-center gap-2'>
+                                    <code className='flex-1 break-all font-mono text-[10.5px] text-foreground select-all'>
+                                      {cmd}
+                                    </code>
+                                    <button
+                                      type='button'
+                                      className={s.secondaryBtn}
+                                      style={{ height: 28, fontSize: 11 }}
+                                      onClick={() => void handleCopy(cmd, `${desktopPlat.label} 终端安装命令`)}
+                                    >
+                                      {copiedKey === cmd ? '已复制' : '复制'}
+                                    </button>
+                                  </div>
+                                </details>
                               </div>
                             )
                           })()}
                         </div>
                       )}
 
-                      {/* Direct Client Binary Downloads (Always visible so users always know where to download) */}
-                      {(() => {
+                      {/* Direct App Download Strip when already installed locally (for sharing to other devices) */}
+                      {localAgentDetected && !showNewPcInstaller && (() => {
                         const origin = SR_CN_ENTRY_ORIGIN || (typeof window !== 'undefined' ? window.location.origin : '')
                         const downloads =
                           desktopPlat.id === 'macos'
                             ? [
-                                { label: 'macOS Apple Silicon (M 芯片)', file: 'smartrealm-agent-darwin-arm64', size: '19 MB' },
-                                { label: 'macOS Intel', file: 'smartrealm-agent-darwin-amd64', size: '21 MB' },
+                                { label: 'SmartRealm.dmg (M 芯片)', href: `${origin}/agent/core/SmartRealm-macOS-arm64.dmg` },
+                                { label: 'SmartRealm.dmg (Intel)', href: `${origin}/agent/core/SmartRealm-macOS-amd64.dmg` },
                               ]
                             : desktopPlat.id === 'windows'
                               ? [
-                                  { label: 'Windows 64 位 (.exe)', file: 'smartrealm-agent-windows-amd64.exe', size: '21 MB' },
+                                  { label: 'SmartRealm.exe (Win10/11 64位)', href: `${origin}/agent/core/SmartRealm-Windows-x64.exe` },
                                 ]
                               : [
-                                  { label: 'Linux x64 (amd64)', file: 'smartrealm-agent-linux-amd64', size: '23 MB' },
-                                  { label: 'Linux ARM64', file: 'smartrealm-agent-linux-arm64', size: '21 MB' },
+                                  { label: 'Linux x64', href: `${origin}/agent/smartrealm-agent-linux-amd64` },
+                                  { label: 'Linux ARM64', href: `${origin}/agent/smartrealm-agent-linux-arm64` },
                                 ]
                         return (
                           <div className='rounded-xl border border-border/70 bg-muted/20 p-3 space-y-2'>
                             <div className='flex items-center justify-between gap-2 flex-wrap'>
                               <span className='inline-flex items-center gap-1.5 text-xs font-semibold text-foreground'>
                                 <Download className='size-3.5 text-primary' />
-                                客户端程序直链下载（{desktopPlat.label} · 国内免梯直连）
-                              </span>
-                              <span className='text-[10.5px] text-muted-foreground'>
-                                含 Ed25519 离线签名校验
+                                下载 SmartRealm 桌面应用（{desktopPlat.label} · 国内免梯直连）
                               </span>
                             </div>
                             <div className='flex flex-wrap items-center gap-2'>
                               {downloads.map((d) => (
                                 <a
-                                  key={d.file}
-                                  href={`${origin}/agent/${d.file}`}
-                                  download={d.file}
+                                  key={d.href}
+                                  href={d.href}
+                                  download
                                   className='inline-flex items-center gap-1.5 rounded-lg border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-primary/60 hover:text-primary'
                                 >
                                   <Download className='size-3.5 text-primary' />
                                   <span>{d.label}</span>
-                                  <span className='text-[10.5px] text-muted-foreground'>{d.size}</span>
                                 </a>
                               ))}
                             </div>

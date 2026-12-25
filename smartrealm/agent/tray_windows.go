@@ -170,6 +170,13 @@ func runWithTray(ctx context.Context, cancel context.CancelFunc, headless bool, 
 		trayMu.Unlock()
 		updateWinMenu(st)
 
+		if cb.AutoOpenPanel {
+			go func() {
+				time.Sleep(400 * time.Millisecond)
+				openWindowsMiniPanel(panelURL)
+			}()
+		}
+
 		startWorker()
 
 		go func() {

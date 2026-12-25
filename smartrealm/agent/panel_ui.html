@@ -466,6 +466,44 @@
   .log-tag.err { background: rgba(239,68,68,0.14); color: var(--bad); }
   .log-msg { color: var(--text); word-break: break-word; flex: 1; min-width: 0; }
 
+  /* First-run GUI Activation Overlay */
+  .onboard-overlay {
+    position: fixed; inset: 0; background: var(--bg); z-index: 60;
+    display: none; flex-direction: column; padding: 18px 16px 14px; gap: 12px;
+  }
+  .onboard-overlay.open { display: flex; }
+  .ob-hero {
+    display: flex; flex-direction: column; align-items: center; text-align: center;
+    padding: 12px 8px 6px; gap: 8px;
+  }
+  .ob-logo { width: 46px; height: 46px; border-radius: 13px; box-shadow: 0 6px 18px rgba(17,54,87,0.28); }
+  .ob-title { font-size: 16px; font-weight: 800; letter-spacing: -0.02em; }
+  .ob-sub { font-size: 11.5px; color: var(--muted); line-height: 1.5; }
+  .ob-card {
+    background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+    padding: 14px; display: flex; flex-direction: column; gap: 10px; box-shadow: var(--shadow);
+  }
+  .ob-field { display: flex; flex-direction: column; gap: 4px; }
+  .ob-label { font-size: 11px; font-weight: 600; color: var(--muted); }
+  .ob-input {
+    height: 34px; border-radius: 8px; border: 1px solid var(--border);
+    background: var(--card-2); color: var(--text); padding: 0 10px;
+    font-size: 12.5px; outline: none; -webkit-user-select: text; user-select: text;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  .ob-input:focus { border-color: var(--accent); background: var(--card); }
+  .ob-btn {
+    height: 36px; border-radius: 9px; border: none; background: var(--accent); color: #fff;
+    font-size: 13px; font-weight: 700; cursor: pointer; transition: opacity 0.14s;
+  }
+  .ob-btn:hover:not(:disabled) { opacity: 0.92; }
+  .ob-btn:disabled { opacity: 0.55; cursor: wait; }
+  .ob-pills { display: flex; justify-content: center; gap: 6px; flex-wrap: wrap; }
+  .ob-pill {
+    font-size: 10.5px; font-weight: 600; padding: 2px 8px; border-radius: 99px;
+    background: var(--accent-soft); color: var(--accent);
+  }
+
   /* Toast */
   .toast {
     position: fixed; left: 50%; bottom: 44px; transform: translateX(-50%) translateY(8px);
@@ -620,6 +658,39 @@
     <button class="nav-link" onclick="doAction('open', {path: '/mesh'})">异地组网</button>
     <button class="nav-link" onclick="openLogViewer()">运行日志</button>
   </footer>
+</div>
+
+<div class="onboard-overlay" id="onboardOverlay">
+  <div class="ob-hero">
+    <svg class="ob-logo" viewBox="0 0 48 48" xmlns="http://www.w3.org/2000/svg">
+      <rect width="48" height="48" rx="13" fill="#113657"/>
+      <path d="M34 13H20a6 6 0 0 0 0 12h8a5 5 0 1 1 0 10H14" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round"/>
+      <circle cx="34" cy="13" r="4.5" fill="#40e2bc"/>
+    </svg>
+    <div class="ob-title">欢迎使用 SmartRealm</div>
+    <div class="ob-sub">免装 v2rayN / Tailscale · 一站式固定出口代理、异地组网与远程协助</div>
+    <div class="ob-pills">
+      <span class="ob-pill">内置代理内核</span>
+      <span class="ob-pill">内置异地组网</span>
+      <span class="ob-pill">浏览器远程协助</span>
+    </div>
+  </div>
+  <div class="ob-card">
+    <div class="ob-field">
+      <label class="ob-label" for="obToken">激活配对码（在后台「订阅与接入」一键生成）</label>
+      <input class="ob-input" id="obToken" type="text" placeholder="粘贴 SR-xxxx 配对码…" autocomplete="off" />
+    </div>
+    <div class="ob-field">
+      <label class="ob-label" for="obLabel">设备备注名（可选）</label>
+      <input class="ob-input" id="obLabel" type="text" placeholder="例如：公司 MacBook / 家里台式机" style="font-family:inherit" />
+    </div>
+    <div class="core-err" id="obErr" style="display:none"></div>
+    <button type="button" class="ob-btn" id="obSubmitBtn" onclick="submitEnroll()">立即激活并自动联网</button>
+  </div>
+  <div style="margin-top:auto;display:flex;justify-content:space-between;align-items:center;font-size:11px;color:var(--muted);">
+    <button type="button" class="nav-link" style="flex:0 0 auto;padding:4px 10px;" onclick="doAction('open', {path: '/subscription'})">去后台获取激活码 ↗</button>
+    <button type="button" class="nav-link" style="flex:0 0 auto;padding:4px 10px;" onclick="doAction('quit')">退出</button>
+  </div>
 </div>
 
 <div class="log-overlay" id="logOverlay">
@@ -1159,9 +1230,53 @@ function renderCoreBar(st) {
   }
 }
 
+async function submitEnroll() {
+  const tokEl = document.getElementById('obToken');
+  const lblEl = document.getElementById('obLabel');
+  const errEl = document.getElementById('obErr');
+  const btn = document.getElementById('obSubmitBtn');
+  const tok = (tokEl.value || '').trim();
+  if (!tok) {
+    errEl.style.display = 'block';
+    errEl.textContent = '请先粘贴从后台复制的激活配对码（SR-...）';
+    tokEl.focus();
+    return;
+  }
+  errEl.style.display = 'none';
+  btn.disabled = true;
+  btn.textContent = '正在激活并配置开机自启…';
+  try {
+    const res = await fetch('/api/enroll?t=' + encodeURIComponent(token), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: tok, label: (lblEl.value || '').trim() })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      errEl.style.display = 'block';
+      errEl.textContent = data.error || '激活失败，请检查激活码是否过期';
+      btn.disabled = false;
+      btn.textContent = '立即激活并自动联网';
+      return;
+    }
+    showToast('激活成功！正在自动启动内置代理…');
+    document.getElementById('onboardOverlay').classList.remove('open');
+    setTimeout(fetchState, 400);
+  } catch (e) {
+    errEl.style.display = 'block';
+    errEl.textContent = '连接本地应用失败，请重试';
+    btn.disabled = false;
+    btn.textContent = '立即激活并自动联网';
+  }
+}
+
 function applyState(st) {
   state = st;
-  document.getElementById('ver').textContent = 'v' + (st.version || '0.8.0');
+  const ob = document.getElementById('onboardOverlay');
+  if (ob) {
+    ob.classList.toggle('open', !!st.needsEnroll);
+  }
+  document.getElementById('ver').textContent = 'v' + (st.version || '1.0.0');
   const pill = document.getElementById('statusPill');
   const stText = document.getElementById('statusText');
   pill.classList.toggle('on', !!st.online);

@@ -35,8 +35,9 @@ type trayMeshState struct {
 }
 
 type trayState struct {
-	Online    bool               `json:"online"`
-	Version   string             `json:"version"`
+	NeedsEnroll bool               `json:"needsEnroll,omitempty"`
+	Online      bool               `json:"online"`
+	Version     string             `json:"version"`
 	Node      string             `json:"node"`
 	Fixed     string             `json:"fixed"`
 	DelayMs   int                `json:"delayMs"`
@@ -54,6 +55,9 @@ type trayState struct {
 }
 
 type trayCallbacks struct {
+	AutoOpenPanel       bool
+	NeedsEnroll         func() bool
+	OnEnroll            func(token, label, server string) error
 	OnMeasure           func()
 	OnAll               func()
 	OnSelect            func(node string)

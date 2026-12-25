@@ -78,8 +78,9 @@ type trayTaskItem struct {
 }
 
 type trayState struct {
-	Online    bool             `json:"online"`
-	Version   string           `json:"version"`
+	NeedsEnroll bool             `json:"needsEnroll,omitempty"`
+	Online      bool             `json:"online"`
+	Version     string           `json:"version"`
 	Node      string           `json:"node"`
 	Fixed     string           `json:"fixed"`
 	DelayMs   int              `json:"delayMs"`
@@ -98,6 +99,9 @@ type trayState struct {
 }
 
 type trayCallbacks struct {
+	AutoOpenPanel       bool
+	NeedsEnroll         func() bool
+	OnEnroll            func(token, label, server string) error
 	OnMeasure           func()
 	OnAll               func()
 	OnSelect            func(node string)
@@ -792,6 +796,9 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			return
 		}
 		st := snapshotTrayState()
+		if cb.NeedsEnroll != nil {
+			st.NeedsEnroll = cb.NeedsEnroll()
+		}
 		if cb.GetBuiltinMeshState != nil {
 			if bms, ok := cb.GetBuiltinMeshState(); ok {
 				st.Mesh = bms
@@ -829,6 +836,33 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			"path":  p,
 			"lines": items,
 		})
+	})
+
+	mux.HandleFunc("/api/enroll", func(w http.ResponseWriter, r *http.Request) {
+		if !checkTok(r) || r.Method != http.MethodPost {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		if cb.OnEnroll == nil {
+			http.Error(w, "enroll unavailable", http.StatusBadRequest)
+			return
+		}
+		var req struct {
+			Token  string `json:"token"`
+			Label  string `json:"label"`
+			Server string `json:"server"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := cb.OnEnroll(req.Token, req.Label, req.Server); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 	})
 
 	mux.HandleFunc("/api/action", func(w http.ResponseWriter, r *http.Request) {

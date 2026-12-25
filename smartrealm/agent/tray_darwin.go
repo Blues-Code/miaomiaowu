@@ -7,7 +7,7 @@ package main
 #cgo LDFLAGS: -framework Cocoa -framework WebKit
 #include <stdlib.h>
 
-void sr_mac_start(const char *panelURL, const void *iconBytes, int iconLen);
+void sr_mac_start(const char *panelURL, const void *iconBytes, int iconLen, int autoShow);
 void sr_mac_set_icon(const void *iconBytes, int iconLen);
 void sr_mac_set_tooltip(const char *tip);
 void sr_mac_stop(void);
@@ -108,7 +108,11 @@ func runWithTray(ctx context.Context, cancel context.CancelFunc, headless bool, 
 	if len(icon) > 0 {
 		iconPtr = unsafe.Pointer(&icon[0])
 	}
-	C.sr_mac_start(cURL, iconPtr, C.int(len(icon)))
+	autoShow := C.int(0)
+	if cb.AutoOpenPanel {
+		autoShow = C.int(1)
+	}
+	C.sr_mac_start(cURL, iconPtr, C.int(len(icon)), autoShow)
 
 	trayMu.Lock()
 	trayActive = false

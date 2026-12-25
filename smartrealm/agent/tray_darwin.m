@@ -105,7 +105,7 @@ static SRPopoverDelegate *srDelegate = nil;
 
 @end
 
-void sr_mac_start(const char *panelURL, const void *iconBytes, int iconLen) {
+void sr_mac_start(const char *panelURL, const void *iconBytes, int iconLen, int autoShow) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         srDelegate = [[SRPopoverDelegate alloc] init];
@@ -117,6 +117,13 @@ void sr_mac_start(const char *panelURL, const void *iconBytes, int iconLen) {
             NSData *data = [NSData dataWithBytes:iconBytes length:(NSUInteger)iconLen];
             dispatch_async(dispatch_get_main_queue(), ^{
                 [srDelegate updateIconBytes:data];
+            });
+        }
+        if (autoShow) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(450 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+                if (srDelegate && !srDelegate.popover.isShown) {
+                    [srDelegate togglePopover:nil];
+                }
             });
         }
         [NSApp run];

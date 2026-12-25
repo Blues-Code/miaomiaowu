@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "0.9.2"
+	agentVersion           = "1.0.0"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -1347,8 +1347,72 @@ func cmdRun(args []string) error {
 
 	cfg, err := loadConfig(*cfgPath)
 	if err != nil {
-		return err
+		if *headless {
+			return err
+		}
+		// Brand-new desktop double-click launch: open GUI activation wizard instead of exiting!
+		return cmdRunWithOnboarding(*cfgPath, *interval, *headless)
 	}
+	return runActiveAgent(cfg, *cfgPath, *interval, *headless)
+}
+
+func cmdRunWithOnboarding(cfgPath string, interval time.Duration, headless bool) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	var enrolledMu sync.Mutex
+	var enrolledCfg *AgentConfig
+	enrolledCh := make(chan *AgentConfig, 1)
+
+	defaultSrv := defaultActivationServer()
+	webSrv := strings.TrimRight(strings.TrimSpace(siteOrigin), "/")
+	if webSrv == "" {
+		webSrv = defaultSrv
+	}
+
+	runWithTray(ctx, stop, headless, webSrv, trayCallbacks{
+		AutoOpenPanel: true,
+		NeedsEnroll: func() bool {
+			enrolledMu.Lock()
+			defer enrolledMu.Unlock()
+			return enrolledCfg == nil
+		},
+		OnEnroll: func(token, label, server string) error {
+			newCfg, err := enrollInProcess(ctx, server, token, label, cfgPath)
+			if err != nil {
+				return err
+			}
+			enrolledMu.Lock()
+			enrolledCfg = newCfg
+			enrolledMu.Unlock()
+			select {
+			case enrolledCh <- newCfg:
+			default:
+			}
+			return nil
+		},
+	}, func() {
+		select {
+		case <-ctx.Done():
+			return
+		case <-enrolledCh:
+			// Spawn fresh active SmartRealm process cleanly (macOS Cocoa NSApp cannot be run twice in one PID)
+			time.Sleep(300 * time.Millisecond)
+			if exe, err := os.Executable(); err == nil && exe != "" {
+				c := exec.Command(exe, "run", "--config", cfgPath)
+				hideSubprocessWindow(c)
+				_ = c.Start()
+			}
+			stop()
+		}
+	})
+	return nil
+}
+
+func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Duration, headlessVal bool) error {
+	cfgPath := &cfgPathVal
+	interval := &intervalVal
+	headless := &headlessVal
 	if *interval == 0 {
 		*interval = 30 * time.Second
 		if cfg.ReportInterval == 60 || cfg.ReportInterval == 120 {
@@ -2774,9 +2838,14 @@ func cmdUpgrade(args []string) error {
 }
 
 func main() {
-	if len(os.Args) < 2 {
-		fmt.Printf("smartrealm-agent v%s\nUsage:\n  smartrealm-agent enroll --server https://... --token SR-... [--name ...]\n  smartrealm-agent run\n  smartrealm-agent upgrade\n  smartrealm-agent verify-release --sums <SHA256SUMS.txt> --sig <SHA256SUMS.txt.sig> [--file <bin> --name <binName>]\n  smartrealm-agent status\n  smartrealm-agent version\n", agentVersion)
-		os.Exit(1)
+	// Double-clicking SmartRealm.app on macOS or SmartRealm.exe on Windows passes no args (or macOS -psn_*).
+	// Default directly into GUI tray/activation mode instead of exiting with CLI usage!
+	if len(os.Args) < 2 || strings.HasPrefix(os.Args[1], "-psn_") {
+		if err := cmdRun(nil); err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			os.Exit(1)
+		}
+		return
 	}
 	var err error
 	switch os.Args[1] {
