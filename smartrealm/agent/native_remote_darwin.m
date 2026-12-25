@@ -20,7 +20,16 @@ static dispatch_queue_t srCapQueue(void) {
     static dispatch_queue_t q = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        q = dispatch_queue_create("com.smartrealm.native.capture", DISPATCH_QUEUE_SERIAL);
+        q = dispatch_queue_create("com.smartrealm.native.capture.ctrl", DISPATCH_QUEUE_SERIAL);
+    });
+    return q;
+}
+
+static dispatch_queue_t srFrameQueue(void) {
+    static dispatch_queue_t q = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        q = dispatch_queue_create("com.smartrealm.native.capture.frames", DISPATCH_QUEUE_SERIAL);
     });
     return q;
 }
@@ -433,6 +442,8 @@ static void srVTOutputCallback(void *outputCallbackRefCon,
         }
     }
     [self teardownVT];
+    // Drain any in-flight frame callback safely on separate frame queue without deadlocking srCapQueue
+    dispatch_sync(srFrameQueue(), ^{});
 }
 
 @end
@@ -502,7 +513,7 @@ int sr_mac_capture_start(uint32_t displayID, int fps, int maxMbps, int codec, in
 
                 SCStream *stream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:gCapturer];
                 NSError *addErr = nil;
-                [stream addStreamOutput:gCapturer type:SCStreamOutputTypeScreen sampleHandlerQueue:srCapQueue() error:&addErr];
+                [stream addStreamOutput:gCapturer type:SCStreamOutputTypeScreen sampleHandlerQueue:srFrameQueue() error:&addErr];
                 if (addErr) {
                     result = -2;
                     dispatch_semaphore_signal(sem);

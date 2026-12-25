@@ -151,6 +151,7 @@ type trayCallbacks struct {
 	OnSelect            func(node string)
 	OnAuto              func()
 	OnQuit              func()
+	OnRelaunch          func()
 	OnStartCore         func()
 	OnStopCore          func()
 	OnMigrateCore       func()
@@ -924,12 +925,17 @@ func parseOneAgentLogLine(line string) logEntryItem {
 	}
 	lower := strings.ToLower(body)
 
-	// 1. Benign restart / OS framework noise -> keep in Raw terminal, hide in Events timeline
+	// 1. Benign restart / OS framework / tsnet handshake noise -> keep in Raw terminal, hide in Events timeline
 	if strings.Contains(lower, "imkcfrunloopwakeupereliable") ||
 		strings.Contains(lower, "imkcfrunloopwakeupreliable") ||
 		strings.Contains(lower, "systray error: unable to set tooltip") ||
 		(strings.Contains(lower, "incomplete latency pair") && strings.Contains(lower, "context canceled")) ||
-		strings.Contains(lower, "hot-upgrade: spawned new windows process") {
+		strings.Contains(lower, "hot-upgrade: spawned new windows process") ||
+		strings.Contains(lower, "tsnet running state path") ||
+		strings.Contains(lower, "tsnet starting with hostname") ||
+		strings.Contains(lower, "authloop: state is running") ||
+		strings.Contains(lower, "health(warnable=warming-up)") ||
+		strings.Contains(lower, "checkcaptiveportalendpoint failed") {
 		item.Noise = true
 		item.Module = "system"
 		item.Level = "info"
@@ -940,10 +946,28 @@ func parseOneAgentLogLine(line string) logEntryItem {
 	}
 
 	// 2. Remote desktop & control commands
-	if strings.HasPrefix(lower, "remote:") {
+	if strings.HasPrefix(lower, "remote:") || strings.HasPrefix(lower, "native-remote:") {
 		item.Module = "remote"
 		item.Tag = "远程"
 		switch {
+		case strings.Contains(lower, "removed legacy tailremote"):
+			item.Level = "ok"
+			item.Title = "已切换至灵域原生远程内核"
+			item.Detail = "已自动清理旧版第三方组件"
+		case strings.Contains(lower, "native ") && strings.Contains(lower, "remote host ready"):
+			item.Level = "ok"
+			item.Title = "已开启本机原生远程被控服务"
+			if strings.Contains(lower, "needsscreen=true") || strings.Contains(lower, "needsaccess=true") {
+				item.Level = "warn"
+				item.Detail = "待完成系统权限授权（屏幕录制 / 辅助功能）"
+			} else {
+				item.Detail = "临时验证码已就绪，允许同账号设备远程连接"
+			}
+		case strings.Contains(lower, "started built-in") && strings.Contains(lower, "host on"):
+			item.Noise = true
+			item.Level = "ok"
+			item.Title = "原生远程监听端口已就绪"
+			item.Detail = strings.TrimSpace(strings.TrimPrefix(body, "native-remote:"))
 		case strings.Contains(lower, "adopted live tailremote"):
 			item.Level = "ok"
 			item.Title = "已无感接管远程被控服务"
@@ -957,16 +981,21 @@ func parseOneAgentLogLine(line string) logEntryItem {
 			} else {
 				item.Detail = "临时验证码已就绪，允许同账号设备远程连接"
 			}
-		case strings.Contains(lower, "tailremote stopped"):
+		case strings.Contains(lower, "tailremote stopped") || strings.Contains(lower, "native remote host stopped") || strings.Contains(lower, "host stopped"):
 			item.Title = "已关闭本机远程被控服务"
+		case strings.Contains(lower, "last viewer disconnected"):
+			item.Title = "远程桌面会话已结束"
+			item.Detail = "已自动停止采屏，释放后台占用"
+		case strings.Contains(lower, "rotated"):
+			item.Title = "已刷新本机临时验证码"
 		case strings.Contains(lower, "failed") || strings.Contains(lower, "error"):
 			item.Level = "err"
 			item.Tag = "异常"
 			item.Title = "远程桌面服务异常"
-			item.Detail = strings.TrimSpace(strings.TrimPrefix(body, "remote:"))
+			item.Detail = strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(body, "remote:"), "native-remote:"))
 		default:
 			item.Title = "远程服务状态更新"
-			item.Detail = strings.TrimSpace(strings.TrimPrefix(body, "remote:"))
+			item.Detail = strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(body, "remote:"), "native-remote:"))
 		}
 		return item
 	}
@@ -1087,19 +1116,40 @@ func parseOneAgentLogLine(line string) logEntryItem {
 		return item
 	}
 
-	// 5. Mesh / Tailscale
+	// 5. Mesh / Embedded Private Network
 	if strings.HasPrefix(lower, "tsnet:") || strings.HasPrefix(lower, "mesh:") || strings.Contains(lower, "setmeshmode") {
 		item.Module = "mesh"
 		item.Tag = "组网"
-		if strings.Contains(lower, "failed") || strings.Contains(lower, "error") {
+		switch {
+		case strings.Contains(lower, "embedded mesh connected"):
+			item.Level = "ok"
+			item.Title = "设备互联已连接"
+			ip := ""
+			if idx := strings.Index(body, "ip="); idx >= 0 {
+				rest := body[idx+3:]
+				if sp := strings.IndexAny(rest, " )"); sp >= 0 {
+					ip = rest[:sp]
+				} else {
+					ip = rest
+				}
+			}
+			if ip != "" {
+				item.Detail = "本机专网 IP " + ip
+			} else {
+				item.Detail = "内置加密专网就绪"
+			}
+		case strings.Contains(lower, "embedded mesh stopped"):
+			item.Title = "设备互联已断开"
+		case strings.Contains(lower, "failed") || strings.Contains(lower, "error"):
 			item.Level = "err"
 			item.Tag = "异常"
 			item.Title = "设备互联组网异常"
-		} else {
+			item.Detail = strings.TrimSpace(strings.TrimPrefix(body, "tsnet:"))
+		default:
 			item.Level = "ok"
-			item.Title = "设备互联组网状态更新"
+			item.Title = "设备互联状态更新"
+			item.Detail = strings.TrimSpace(strings.TrimPrefix(body, "tsnet:"))
 		}
-		item.Detail = body
 		return item
 	}
 
@@ -1113,17 +1163,17 @@ func parseOneAgentLogLine(line string) logEntryItem {
 		if len(parts) >= 2 {
 			ver = parts[1]
 		}
-		item.Title = "SmartRealm 客户端已启动 " + ver
+		item.Title = "灵域客户端已启动 " + ver
 		if strings.Contains(lower, "autoupgrade=false") {
-			item.Detail = "自动更新：已关闭（稳定模式）"
+			item.Detail = "自动更新已关闭（稳定模式）"
 		} else {
-			item.Detail = "自动更新：已开启 · 实时监测运行中"
+			item.Detail = "自动更新已开启 · 实时监测运行中"
 		}
 		return item
 	}
 	if strings.Contains(lower, "smartrealm-agent stopped cleanly") {
 		item.Module = "system"
-		item.Title = "SmartRealm 客户端已正常退出"
+		item.Title = "灵域客户端已正常退出"
 		return item
 	}
 	if strings.HasPrefix(lower, "settings: autoupgrade=") {
@@ -1609,6 +1659,16 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		case "checkRemotePerm":
 			if cb.OnCheckRemotePerm != nil {
 				cb.OnCheckRemotePerm()
+			}
+		case "hidePermHelper":
+			hideMacPermDragHelper()
+		case "relaunchApp":
+			hideMacPermDragHelper()
+			if cb.OnRelaunch != nil {
+				go func() {
+					time.Sleep(180 * time.Millisecond)
+					cb.OnRelaunch()
+				}()
 			}
 		case "setTheme":
 			if cb.OnSetTheme != nil {

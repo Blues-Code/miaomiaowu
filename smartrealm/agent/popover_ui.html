@@ -1005,13 +1005,13 @@ async function doAction(action, extra) {
     if (action === 'all') showToast('正在并发测速全部节点…');
     if (action === 'auto') showToast('正在恢复自动择优…');
     if (action === 'select') showToast('正在切换至 ' + (extra && extra.node || ''));
-    if (action === 'startCore') showToast('正在启动 SmartRealm 内置代理…');
+    if (action === 'startCore') showToast('正在启动灵域内置代理…');
     if (action === 'stopCore') showToast('正在停止内置代理并恢复系统代理…');
-    if (action === 'migrateCore') showToast('正在预下载内置内核并平滑接管 v2rayN…');
+    if (action === 'migrateCore') showToast('正在预下载内置内核并平滑接管代理…');
     if (action === 'startMesh') showToast('正在自动申请密钥并加入异地组网…');
     if (action === 'stopMesh') showToast('正在断开内置异地组网…');
-    if (action === 'startRemote') showToast('正在启动远程协助（TailRemote）…');
-    if (action === 'stopRemote') showToast('正在关闭远程协助…');
+    if (action === 'startRemote') showToast('正在启动灵域原生远程桌面…');
+    if (action === 'stopRemote') showToast('正在关闭远程桌面…');
     if (action === 'toggleSysProxy') showToast('正在切换系统代理…');
     if (action === 'toggleTun') showToast('正在切换 TUN 全局模式…');
     if (action === 'refreshSub') showToast('正在同步最新订阅配置…');
@@ -1068,7 +1068,7 @@ function renderNodes() {
     const downloading = state && state.core && state.core.downloading;
     listEl.innerHTML = downloading
       ? '<div class="empty"><strong>正在下载并校验内置代理内核…</strong><span>首次启动自动拉取约 10MB，完成后自动连接</span></div>'
-      : '<div class="empty"><strong>代理未开启</strong><span>点击上方「启动 SmartRealm 内置代理」即可免装 v2rayN 一键上网</span></div>';
+      : '<div class="empty"><strong>代理未开启</strong><span>点击上方「启动灵域内置代理」即可一键上网</span></div>';
     document.getElementById('nodeCount').textContent = '待机';
     return;
   }
@@ -1155,7 +1155,7 @@ function renderMesh() {
     selfIpEl.style.display = 'none';
     actRow.style.display = 'block';
     startBtn.disabled = !!(mesh && mesh.connecting);
-    startBtn.textContent = (mesh && mesh.connecting) ? '正在自动入网（mesh.smartrealm.net）…' : '一键加入异地组网（免装 Tailscale）';
+    startBtn.textContent = (mesh && mesh.connecting) ? '正在自动加入内置专网…' : '一键加入异地组网';
     if (mesh && mesh.lastError) {
       errEl.style.display = 'block';
       errEl.textContent = mesh.lastError;
@@ -1163,7 +1163,7 @@ function renderMesh() {
       errEl.style.display = 'none';
     }
     sumEl.textContent = (mesh && mesh.connecting) ? '正在连接内置异地组网…' : '未加入异地组网';
-    listEl.innerHTML = '<div class="empty"><strong>支持免装 Tailscale 一键入网</strong><span>点击上方按钮自动获取密钥并接入国内专网</span></div>';
+    listEl.innerHTML = '<div class="empty"><strong>内置零配置异地组网</strong><span>点击上方按钮自动获取密钥并接入私有专网</span></div>';
     return;
   }
 
@@ -1171,7 +1171,7 @@ function renderMesh() {
   stopBtn.style.display = mesh.mode === 'builtin' ? 'inline-block' : 'none';
   badge.textContent = mesh.onlineCount + '/' + mesh.totalCount;
   dot.style.display = 'inline-block';
-  const modeTag = mesh.mode === 'builtin' ? '内置组网' : '外部 Tailscale';
+  const modeTag = '内置专网';
   sumEl.textContent = modeTag + ' · ' + mesh.onlineCount + ' / ' + mesh.totalCount + ' 台在线';
   if (mesh.selfIP) {
     selfIpEl.style.display = 'inline-flex';
@@ -1242,7 +1242,7 @@ function renderCoreBar(st) {
       </div>`;
   } else {
     const busy = !!c.downloading;
-    bar.innerHTML = `<button type="button" class="core-start-btn" ${busy ? 'disabled' : ''} onclick="doAction('startCore')">${busy ? '正在下载并启动内置内核…' : '一键启动 SmartRealm 内置代理'}</button>`;
+    bar.innerHTML = `<button type="button" class="core-start-btn" ${busy ? 'disabled' : ''} onclick="doAction('startCore')">${busy ? '正在下载并启动内置内核…' : '一键启动灵域内置代理'}</button>`;
   }
 }
 
@@ -1313,7 +1313,7 @@ function applyState(st) {
   pill.classList.toggle('on', !!st.online);
   stText.textContent = st.online ? '已连接' : '未连接';
 
-  document.getElementById('curNode').textContent = st.online ? (st.node || '已连接') : 'SmartRealm 内置代理未启动';
+  document.getElementById('curNode').textContent = st.online ? (st.node || '已连接') : '灵域内置代理未启动';
   renderCoreBar(st);
   const dEl = document.getElementById('curDelay');
   dEl.className = 'delay-badge ' + delayClass(st.delayMs);

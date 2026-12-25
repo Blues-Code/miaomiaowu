@@ -49,6 +49,8 @@ var (
 	procBitBlt             = modGdi32Rem.NewProc("BitBlt")
 
 	procGlobalAlloc  = modKernel32Rem.NewProc("GlobalAlloc")
+	procGlobalFree   = modKernel32Rem.NewProc("GlobalFree")
+	procGlobalSize   = modKernel32Rem.NewProc("GlobalSize")
 	procGlobalLock   = modKernel32Rem.NewProc("GlobalLock")
 	procGlobalUnlock = modKernel32Rem.NewProc("GlobalUnlock")
 
@@ -598,7 +600,7 @@ func (d *winRemoteDriver) captureLoop(stopCh <-chan struct{}, forceKeyCh <-chan 
 			}
 		}
 
-		curBGRA := unsafe.Slice((*byte)(unsafe.Pointer(bitsPtr)), w*h*4)
+		curBGRA := ptrToByteSlice(bitsPtr, w*h*4)
 		stride := w * 4
 
 		// Diff 128x128 tiles
@@ -969,6 +971,14 @@ func (d *winRemoteDriver) InjectText(text string) {
 	}
 }
 
+func ptrToByteSlice(addr uintptr, n int) []byte {
+	return unsafe.Slice((*byte)(*(*unsafe.Pointer)(unsafe.Pointer(&addr))), n)
+}
+
+func ptrToUint16Slice(addr uintptr, n int) []uint16 {
+	return unsafe.Slice((*uint16)(*(*unsafe.Pointer)(unsafe.Pointer(&addr))), n)
+}
+
 func (d *winRemoteDriver) GetClipboard() string {
 	const cfUnicodeText = 13
 	if r, _, _ := procOpenClipboard.Call(0); r == 0 {
@@ -979,12 +989,20 @@ func (d *winRemoteDriver) GetClipboard() string {
 	if h == 0 {
 		return ""
 	}
+	sizeBytes, _, _ := procGlobalSize.Call(h)
+	maxUnits := int(sizeBytes / 2)
+	if maxUnits <= 0 {
+		return ""
+	}
+	if maxUnits > 65536 {
+		maxUnits = 65536
+	}
 	ptr, _, _ := procGlobalLock.Call(h)
 	if ptr == 0 {
 		return ""
 	}
 	defer procGlobalUnlock.Call(h)
-	u16 := unsafe.Slice((*uint16)(unsafe.Pointer(ptr)), 65536)
+	u16 := ptrToUint16Slice(ptr, maxUnits)
 	n := 0
 	for n < len(u16) && u16[n] != 0 {
 		n++
@@ -1011,10 +1029,13 @@ func (d *winRemoteDriver) SetClipboard(text string) {
 	}
 	ptr, _, _ := procGlobalLock.Call(h)
 	if ptr == 0 {
+		procGlobalFree.Call(h)
 		return
 	}
-	dst := unsafe.Slice((*uint16)(unsafe.Pointer(ptr)), len(u16))
+	dst := ptrToUint16Slice(ptr, len(u16))
 	copy(dst, u16)
 	procGlobalUnlock.Call(h)
-	procSetClipboardData.Call(cfUnicodeText, h)
+	if ret, _, _ := procSetClipboardData.Call(cfUnicodeText, h); ret == 0 {
+		procGlobalFree.Call(h)
+	}
 }

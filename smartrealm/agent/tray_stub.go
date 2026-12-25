@@ -87,6 +87,7 @@ type trayCallbacks struct {
 	OnSelect            func(node string)
 	OnAuto              func()
 	OnQuit              func()
+	OnRelaunch          func()
 	OnStartCore         func()
 	OnStopCore          func()
 	OnMigrateCore       func()

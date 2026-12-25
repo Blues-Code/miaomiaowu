@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "1.9.1"
+	agentVersion           = "1.9.2"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -2005,6 +2005,26 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 				_ = exec.Command("launchctl", "remove", "ai.smartrealm.agent").Start()
 			}
 		},
+		OnRelaunch: func() {
+			flushTrafficTotals()
+			coreMgr.DetachForHotUpgrade()
+			remoteMgr.Stop()
+			meshMgr.Stop()
+			exePath, err := os.Executable()
+			if err == nil && exePath != "" {
+				if resolved, err2 := filepath.EvalSymlinks(exePath); err2 == nil && resolved != "" {
+					exePath = resolved
+				}
+				if runtime.GOOS == "darwin" {
+					if appDir := detectMacAppBundle(exePath); appDir != "" {
+						_ = exec.Command("/bin/sh", "-c", `sleep 0.45; /usr/bin/open -n "$1" >/dev/null 2>&1 &`, "_", appDir).Start()
+					} else {
+						_ = exec.Command("/bin/sh", "-c", `sleep 0.45; "$1" run >/dev/null 2>&1 &`, "_", exePath).Start()
+					}
+				}
+			}
+			os.Exit(0)
+		},
 		OnStartCore: func() {
 			tid := "local-startcore-" + time.Now().Format("150405.000")
 			trayTaskStart(tid, "本机", "startCore", "内置内核")
@@ -2165,7 +2185,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		},
 		OnStartRemote: func() {
 			tid := "local-startremote-" + time.Now().Format("150405.000")
-			trayTaskStart(tid, "本机", "startRemote", "TailRemote")
+			trayTaskStart(tid, "本机", "startRemote", "灵域原生远程")
 			meshIP := meshMgr.SelfIP()
 			if meshIP == "" {
 				if ext := readLocalMeshState(); ext.Running && ext.SelfIP != "" {

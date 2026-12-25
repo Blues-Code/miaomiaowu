@@ -93,6 +93,17 @@ extern int sr_mac_check_access_perm(void);
     return YES;
 }
 
+- (BOOL)mouseDownCanMoveWindow {
+    return NO;
+}
+
+- (NSView *)hitTest:(NSPoint)point {
+    if (NSPointInRect(point, self.frame)) {
+        return self;
+    }
+    return nil;
+}
+
 - (void)mouseDown:(NSEvent *)event {
     self.downPt = event.locationInWindow;
     [[NSCursor closedHandCursor] set];
@@ -119,6 +130,24 @@ extern int sr_mac_check_access_perm(void);
     [self beginDraggingSessionWithItems:@[item] event:event source:self];
 }
 
+- (void)draggingSession:(NSDraggingSession *)session willBeginAtPoint:(NSPoint)screenPoint {
+    (void)session;
+    (void)screenPoint;
+    if (self.window) {
+        self.window.alphaValue = 0.22;
+    }
+}
+
+- (void)draggingSession:(NSDraggingSession *)session endedAtPoint:(NSPoint)screenPoint operation:(NSDragOperation)operation {
+    (void)session;
+    (void)screenPoint;
+    (void)operation;
+    if (self.window) {
+        self.window.alphaValue = 1.0;
+    }
+    [[NSCursor arrowCursor] set];
+}
+
 - (NSDragOperation)draggingSession:(NSDraggingSession *)session sourceOperationMaskForDraggingContext:(NSDraggingContext)context {
     (void)session;
     (void)context;
@@ -130,6 +159,7 @@ extern int sr_mac_check_access_perm(void);
 @interface SRPermDragHelper : NSObject
 @property (strong) NSPanel *panel;
 @property (strong) NSTimer *pollTimer;
+@property (strong) id workspaceObserver;
 @property (copy) NSString *kind; // @"screen" or @"accessibility"
 @end
 
@@ -142,6 +172,10 @@ static SRPermDragHelper *gPermHelper = nil;
     if (self.pollTimer) {
         [self.pollTimer invalidate];
         self.pollTimer = nil;
+    }
+    if (self.workspaceObserver) {
+        [[[NSWorkspace sharedWorkspace] notificationCenter] removeObserver:self.workspaceObserver];
+        self.workspaceObserver = nil;
     }
     if (self.panel) {
         [self.panel orderOut:nil];
@@ -205,9 +239,9 @@ static SRPermDragHelper *gPermHelper = nil;
     p.opaque = NO;
     p.backgroundColor = [NSColor clearColor];
     p.hasShadow = YES;
-    p.movableByWindowBackground = YES;
+    p.movableByWindowBackground = NO;
     p.hidesOnDeactivate = NO;
-    p.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
+    p.collectionBehavior = NSWindowCollectionBehaviorMoveToActiveSpace;
 
     NSVisualEffectView *bg = [[NSVisualEffectView alloc] initWithFrame:NSMakeRect(0, 0, w, h)];
     bg.material = NSVisualEffectMaterialPopover;
@@ -281,23 +315,45 @@ static SRPermDragHelper *gPermHelper = nil;
         NSRect sysRect = [self findSystemSettingsFrame];
         NSPoint origin;
         if (!NSIsEmptyRect(sysRect)) {
-            // Position over the right pane's lower half of System Settings (just like ChatGPT Computer Use!)
+            // Anchor near the bottom of System Settings right pane so the entire list above is 100% uncovered!
             CGFloat rightPaneCenterX = sysRect.origin.x + 215.0 + (sysRect.size.width - 215.0) / 2.0;
             origin.x = rightPaneCenterX - w / 2.0;
-            origin.y = sysRect.origin.y + MAX(36.0, sysRect.size.height * 0.24);
+            origin.y = sysRect.origin.y + 20.0;
         } else {
             NSRect vf = [NSScreen mainScreen].visibleFrame;
             origin.x = NSMidX(vf) - w / 2.0;
-            origin.y = NSMidY(vf) - h / 2.0 - 90.0;
+            origin.y = vf.origin.y + 60.0;
         }
         [self.panel setFrameOrigin:origin];
-        [self.panel orderFrontRegardless];
+        NSRunningApplication *front = [[NSWorkspace sharedWorkspace] frontmostApplication];
+        NSString *bid = front ? (front.bundleIdentifier ?: @"") : @"";
+        if ([bid isEqualToString:@"com.apple.systempreferences"] || [bid isEqualToString:@"com.apple.Settings"]) {
+            [self.panel orderFrontRegardless];
+        }
     };
 
-    placePanel();
-    // Re-align once System Settings finishes opening/animating
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.55 * NSEC_PER_SEC)), dispatch_get_main_queue(), placePanel);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), placePanel);
+    // Only float while System Settings is the frontmost active window (never cover Terminal / 灵域 / other apps!)
+    __weak SRPermDragHelper *weakSelf = self;
+    self.workspaceObserver = [[[NSWorkspace sharedWorkspace] notificationCenter]
+        addObserverForName:NSWorkspaceDidActivateApplicationNotification
+                    object:nil
+                     queue:[NSOperationQueue mainQueue]
+                usingBlock:^(NSNotification *note) {
+                    SRPermDragHelper *strongSelf = weakSelf;
+                    if (!strongSelf || !strongSelf.panel) return;
+                    NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
+                    NSString *bid = app ? (app.bundleIdentifier ?: @"") : @"";
+                    if ([bid isEqualToString:@"com.apple.systempreferences"] || [bid isEqualToString:@"com.apple.Settings"]) {
+                        placePanel();
+                        [strongSelf.panel orderFrontRegardless];
+                    } else {
+                        [strongSelf.panel orderOut:nil];
+                    }
+                }];
+
+    // Wait briefly for System Settings to come to front before placing & showing
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), placePanel);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), placePanel);
 
     self.pollTimer = [NSTimer scheduledTimerWithTimeInterval:0.65
                                                       target:self

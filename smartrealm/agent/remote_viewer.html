@@ -459,6 +459,21 @@
     wsSend({ type: 'wheel', nx, ny, dx: Math.round(dx), dy: Math.round(dy) });
   }, { passive: false });
 
+  const pressedKeys = new Set();
+
+  function releaseAllKeys() {
+    if (!pressedKeys.size) return;
+    for (const code of pressedKeys) {
+      wsSend({ type: 'key', ev: 'up', code, key: '', shift: false, ctrl: false, alt: false, meta: false });
+    }
+    pressedKeys.clear();
+  }
+
+  window.addEventListener('blur', releaseAllKeys);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) releaseAllKeys();
+  });
+
   window.addEventListener('keydown', (e) => {
     // Allow host app's hide-topbar shortcut Ctrl+Alt+G to bubble to parent
     if (e.ctrlKey && e.altKey && (e.code === 'KeyG' || e.key === 'g' || e.key === 'G')) {
@@ -468,6 +483,7 @@
     }
     if (e.isComposing || e.keyCode === 229) return;
     e.preventDefault();
+    if (e.code) pressedKeys.add(e.code);
     wsSend({
       type: 'key',
       ev: 'down',
@@ -483,6 +499,7 @@
   window.addEventListener('keyup', (e) => {
     if (e.isComposing || e.keyCode === 229) return;
     e.preventDefault();
+    if (e.code) pressedKeys.delete(e.code);
     wsSend({
       type: 'key',
       ev: 'up',
