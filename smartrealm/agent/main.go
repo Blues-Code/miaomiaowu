@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "1.5.4"
+	agentVersion           = "1.5.5"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -1559,6 +1559,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 	}
 
 	coreMgr := newCoreManager(*cfgPath, cfg)
+	coreMgr.AdoptIfRunning(ctx)
 	defer coreMgr.Stop()
 
 	meshMgr := newMeshManager(*cfgPath, cfg)
@@ -1567,6 +1568,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 	remoteMgr := newRemoteManager(*cfgPath, cfg)
 	defer remoteMgr.Stop()
 	meshMgr.SetRemoteManager(remoteMgr)
+	go remoteMgr.AdoptIfRunning(ctx, "")
 
 	if cfg.effectiveMeshMode() == "builtin" {
 		go func() {
@@ -1614,10 +1616,11 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			}
 			// Run cleanup with a hard 3s ceiling so Windows systray.Quit() or subprocess
 			// teardown can NEVER block atomicSwapAndRestart from spawning the new exe.
+			// Detach built-in Mihomo (instead of killing it) so proxy traffic does NOT drop
+			// during hot-upgrade; the new process adopts it immediately on boot.
 			cleanDone := make(chan struct{})
 			go func() {
-				coreMgr.Stop()
-				remoteMgr.Stop()
+				coreMgr.DetachForHotUpgrade()
 				meshMgr.Stop()
 				flushTrafficTotals()
 				closeLocalServer()

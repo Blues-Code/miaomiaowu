@@ -1206,9 +1206,12 @@
           <div class="set-row">
             <div>
               <div class="set-row-title">自动静默更新</div>
-              <div class="set-row-sub" id="setAutoUpgradeSub">后台通过 Ed25519 离线验签自动升级至最新版</div>
+              <div class="set-row-sub" id="setAutoUpgradeSub">热更新重启进程时可能导致内置组网、远程连接或网络短暂中断，请谨慎开启</div>
             </div>
-            <button class="switch on" id="setAutoUpgradeSwitch" onclick="toggleAutoUpgrade()" title="开启或关闭自动静默更新"></button>
+            <div style="display:flex;align-items:center;gap:10px;flex-shrink:0;">
+              <span class="pill pill-red" title="后台自动热更新会重启客户端进程，可能导致内置组网、远程控制或网络短暂中断，请谨慎开启">风险 · 慎用</span>
+              <button class="switch on" id="setAutoUpgradeSwitch" onclick="toggleAutoUpgrade()" title="开启或关闭自动静默更新（存在短暂断联风险，慎用）"></button>
+            </div>
           </div>
           <div class="set-row">
             <div>
@@ -2366,8 +2369,8 @@ function renderSettings() {
   const autoUp = state ? (state.autoUpgrade !== false) : true;
   document.getElementById('setAutoUpgradeSwitch').classList.toggle('on', autoUp);
   document.getElementById('setAutoUpgradeSub').textContent = autoUp
-    ? '后台通过 Ed25519 离线验签自动升级至最新版'
-    : '已关闭自动更新 · 仅在你手动触发时更新版本';
+    ? '已开启 · 后台热更新重启进程时可能导致内置组网、远程会话或网络短暂中断，请谨慎使用'
+    : '已关闭（推荐稳定模式）· 不会后台自动重启进程，仅在手动更新时升级';
 
   const ver = 'v' + (s.version || '1.5.0');
   document.getElementById('setVerSub').textContent = '版本 ' + ver + ' · Ed25519 离线验签保护';

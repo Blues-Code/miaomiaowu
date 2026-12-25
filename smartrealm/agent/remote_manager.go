@@ -574,6 +574,35 @@ func isTailRemoteStatusRunning(statusOut string) bool {
 	return strings.Contains(low, "status:") && (strings.Contains(low, "direct:") || strings.Contains(low, "ready") || strings.Contains(low, "action required"))
 }
 
+// AdoptIfRunning detects a live TailRemote host preserved across a hot-upgrade.
+func (r *RemoteManager) AdoptIfRunning(ctx context.Context, meshIP string) {
+	if !r.IsInstalled() {
+		return
+	}
+	statusOut, err := r.runCLI(ctx, "status")
+	if err != nil && statusOut == "" {
+		return
+	}
+	if !isTailRemoteStatusRunning(statusOut) {
+		return
+	}
+	directURL := parseTailRemoteURL(statusOut, meshIP)
+	tempCode := parseTailRemoteTempCode(directURL)
+	needsScreen, needsAccess, permHint := parseTailRemotePerms(statusOut)
+	r.mu.Lock()
+	r.running = true
+	r.remoteURL = directURL
+	r.tempCode = tempCode
+	r.needsScreenPerm = needsScreen
+	r.needsAccessPerm = needsAccess
+	r.needsPerm = needsScreen || needsAccess
+	r.permHint = permHint
+	r.lastErr = ""
+	r.mu.Unlock()
+	r.restartHourlyRotatorIfNeeded()
+	log.Printf("remote: adopted live TailRemote after hot-upgrade (codeLen=%d)", len(tempCode))
+}
+
 // Start launches TailRemote headlessly in Direct Network mode on port 7444 and reads its live 6-char TempCode.
 func (r *RemoteManager) Start(ctx context.Context, meshIP string) error {
 	r.mu.Lock()

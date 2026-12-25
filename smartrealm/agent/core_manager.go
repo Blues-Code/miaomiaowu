@@ -94,6 +94,48 @@ func (m *CoreManager) logFilePath() string {
 	return filepath.Join(m.coreDir(), "mihomo.log")
 }
 
+func (m *CoreManager) pidFilePath() string {
+	return filepath.Join(m.coreDir(), "mihomo.pid")
+}
+
+// AdoptIfRunning seamlessly takes over an already-running managed Mihomo instance
+// (e.g. preserved across a SmartRealm hot-upgrade) with zero network interruption.
+func (m *CoreManager) AdoptIfRunning(ctx context.Context) bool {
+	if !m.cfg.ManagedEnabled || !m.IsInstalled() {
+		return false
+	}
+	if !clashControllerAlive(ctx, managedControllerURL, m.secret) {
+		return false
+	}
+	m.mu.Lock()
+	m.running = true
+	m.sysProxyOn = !m.cfg.DisableManagedSysProxy
+	m.lastErr = ""
+	m.mu.Unlock()
+	log.Printf("core: adopted live built-in mihomo after hot-upgrade (zero network drop)")
+	return true
+}
+
+// DetachForHotUpgrade leaves the running managed Mihomo process, system proxy, and TUN
+// completely untouched during a binary hot-upgrade so active network connections stay alive.
+func (m *CoreManager) DetachForHotUpgrade() {
+	m.mu.Lock()
+	stopCh := m.stopCh
+	m.cmd = nil
+	m.stopCh = nil
+	m.running = false
+	m.sysProxyOn = false
+	m.mu.Unlock()
+	if stopCh != nil {
+		select {
+		case <-stopCh:
+		default:
+			close(stopCh)
+		}
+	}
+	log.Printf("core: detached live built-in mihomo for zero-drop hot-upgrade handover")
+}
+
 func (m *CoreManager) coreAssetName() string {
 	return fmt.Sprintf("mihomo-%s-%s.gz", runtime.GOOS, runtime.GOARCH)
 }
@@ -576,6 +618,7 @@ func (m *CoreManager) spawnProcess() error {
 		logF.Close()
 		return fmt.Errorf("启动内置内核进程失败: %w", err)
 	}
+	_ = os.WriteFile(m.pidFilePath(), []byte(fmt.Sprintf("%d", cmd.Process.Pid)), 0o600)
 
 	stopCh := make(chan struct{})
 	m.cmd = cmd
@@ -625,7 +668,15 @@ func (m *CoreManager) Stop() {
 	}
 	if cmd != nil && cmd.Process != nil {
 		_ = cmd.Process.Kill()
+	} else if rawPid, err := os.ReadFile(m.pidFilePath()); err == nil {
+		var pid int
+		if _, serr := fmt.Sscanf(strings.TrimSpace(string(rawPid)), "%d", &pid); serr == nil && pid > 0 {
+			if proc, perr := os.FindProcess(pid); perr == nil && proc != nil {
+				_ = proc.Kill()
+			}
+		}
 	}
+	_ = os.Remove(m.pidFilePath())
 	if wasSysProxy {
 		if err := setSystemProxy(false, "", 0); err != nil {
 			log.Printf("core: restore system proxy warning: %v", err)
