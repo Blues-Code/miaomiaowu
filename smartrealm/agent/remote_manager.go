@@ -8,11 +8,13 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
 	"os"
 	"os/exec"
@@ -40,11 +42,13 @@ type remoteAssistStatus struct {
 	PermEnabled       bool   `json:"permEnabled,omitempty"`
 	HasPermPassword   bool   `json:"hasPermPassword,omitempty"`
 	SameAccountNoCode bool   `json:"sameAccountNoCode,omitempty"`
-	NeedsPerm         bool   `json:"needsPerm,omitempty"`
-	NeedsScreenPerm   bool   `json:"needsScreenPerm,omitempty"`
-	NeedsAccessPerm   bool   `json:"needsAccessPerm,omitempty"`
-	PermHint          string `json:"permHint,omitempty"`
-	LastError         string `json:"lastError,omitempty"`
+	NeedsPerm         bool     `json:"needsPerm,omitempty"`
+	NeedsScreenPerm   bool     `json:"needsScreenPerm,omitempty"`
+	NeedsAccessPerm   bool     `json:"needsAccessPerm,omitempty"`
+	PermHint          string   `json:"permHint,omitempty"`
+	ActiveSessions    int      `json:"activeSessions,omitempty"`
+	SessionPeers      []string `json:"sessionPeers,omitempty"`
+	LastError         string   `json:"lastError,omitempty"`
 }
 
 type authFailureState struct {
@@ -69,6 +73,15 @@ type RemoteManager struct {
 	lastErr         string
 	hourlyStopCh    chan struct{}
 	authFails       map[string]*authFailureState
+
+	// Lightweight loopback probe cache for live "being controlled" host session detection
+	sessMu           sync.Mutex
+	sessClient       *http.Client
+	sessAuthToken    string
+	sessLastFetch    time.Time
+	activeSessions   int
+	activeSessionIDs []string
+	sessionPeers     []string
 }
 
 func newRemoteManager(cfgPath string, cfg *AgentConfig) *RemoteManager {
@@ -166,8 +179,9 @@ func (r *RemoteManager) effectiveRotatePolicyLocked() string {
 
 func (r *RemoteManager) Status() remoteAssistStatus {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	return remoteAssistStatus{
+	running := r.running
+	code := r.tempCode
+	st := remoteAssistStatus{
 		Supported:         r.IsSupported(),
 		Installed:         r.IsInstalled(),
 		Running:           r.running,
@@ -187,6 +201,143 @@ func (r *RemoteManager) Status() remoteAssistStatus {
 		PermHint:          r.permHint,
 		LastError:         r.lastErr,
 	}
+	r.mu.Unlock()
+
+	if running && code != "" {
+		cnt, peers := r.pollLocalSessions(code, false)
+		st.ActiveSessions = cnt
+		st.SessionPeers = peers
+	}
+	return st
+}
+
+func (r *RemoteManager) ensureLocalSessionClientLocked(token string) *http.Client {
+	if r.sessClient == nil || r.sessAuthToken != token {
+		jar, _ := cookiejar.New(nil)
+		r.sessClient = &http.Client{
+			Timeout: 1200 * time.Millisecond,
+			Jar:     jar,
+			Transport: &http.Transport{
+				Proxy: nil,
+			},
+		}
+		r.sessAuthToken = token
+		// Authenticate once against local TailRemote Direct Network loopback
+		authURL := fmt.Sprintf("http://127.0.0.1:%d/t/%s", remoteDirectPort, url.PathEscape(token))
+		if resp, err := r.sessClient.Get(authURL); err == nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+		}
+	}
+	return r.sessClient
+}
+
+func (r *RemoteManager) pollLocalSessions(token string, force bool) (int, []string) {
+	r.sessMu.Lock()
+	defer r.sessMu.Unlock()
+	if !force && time.Since(r.sessLastFetch) < 2500*time.Millisecond && r.sessAuthToken == token {
+		out := append([]string(nil), r.sessionPeers...)
+		return r.activeSessions, out
+	}
+	r.sessLastFetch = time.Now()
+	client := r.ensureLocalSessionClientLocked(token)
+	statusURL := fmt.Sprintf("http://127.0.0.1:%d/api/status", remoteDirectPort)
+	resp, err := client.Get(statusURL)
+	if err != nil {
+		return r.activeSessions, append([]string(nil), r.sessionPeers...)
+	}
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+	_ = resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized {
+		// Cookie expired or rotated — re-auth once
+		r.sessAuthToken = ""
+		client = r.ensureLocalSessionClientLocked(token)
+		resp2, err2 := client.Get(statusURL)
+		if err2 != nil {
+			return 0, nil
+		}
+		raw, _ = io.ReadAll(io.LimitReader(resp2.Body, 256*1024))
+		_ = resp2.Body.Close()
+		if resp2.StatusCode != http.StatusOK {
+			return 0, nil
+		}
+	} else if resp.StatusCode != http.StatusOK {
+		return r.activeSessions, append([]string(nil), r.sessionPeers...)
+	}
+
+	var parsed struct {
+		Connections int `json:"connections"`
+		Sessions    []struct {
+			ID          string `json:"id"`
+			SessionID   string `json:"sessionID"`
+			ClientID    string `json:"clientId"`
+			Peer        string `json:"peer"`
+			DisplayName string `json:"displayName"`
+			RemoteAddr  string `json:"remoteAddr"`
+		} `json:"sessions"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return 0, nil
+	}
+	var ids []string
+	var peers []string
+	for _, s := range parsed.Sessions {
+		id := strings.TrimSpace(s.ID)
+		if id == "" {
+			id = strings.TrimSpace(s.SessionID)
+		}
+		if id != "" {
+			ids = append(ids, id)
+		}
+		label := strings.TrimSpace(s.Peer)
+		if label == "" {
+			label = strings.TrimSpace(s.RemoteAddr)
+		}
+		if label == "" {
+			label = strings.TrimSpace(s.DisplayName)
+		}
+		if label == "" {
+			label = strings.TrimSpace(s.ClientID)
+		}
+		if label != "" {
+			peers = append(peers, label)
+		}
+	}
+	cnt := parsed.Connections
+	if len(parsed.Sessions) > cnt {
+		cnt = len(parsed.Sessions)
+	}
+	r.activeSessions = cnt
+	r.activeSessionIDs = ids
+	r.sessionPeers = peers
+	return cnt, append([]string(nil), peers...)
+}
+
+// DisconnectAllSessions immediately disconnects all active incoming remote control sessions on this host.
+func (r *RemoteManager) DisconnectAllSessions(ctx context.Context) error {
+	r.mu.Lock()
+	running := r.running
+	code := r.tempCode
+	r.mu.Unlock()
+	if !running || code == "" {
+		return nil
+	}
+	r.pollLocalSessions(code, true)
+	r.sessMu.Lock()
+	ids := append([]string(nil), r.activeSessionIDs...)
+	client := r.ensureLocalSessionClientLocked(code)
+	r.sessMu.Unlock()
+
+	for _, id := range ids {
+		delURL := fmt.Sprintf("http://127.0.0.1:%d/api/sessions/%s", remoteDirectPort, url.PathEscape(id))
+		req, _ := http.NewRequestWithContext(ctx, http.MethodDelete, delURL, nil)
+		if resp, err := client.Do(req); err == nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+		}
+	}
+	r.pollLocalSessions(code, true)
+	return nil
 }
 
 // PublicURLForServer returns what should be reported to the central server heartbeat:

@@ -551,29 +551,94 @@ const viewerZhInjectScript = `<script>(function(){
 try{Object.defineProperty(navigator,'language',{get:function(){return 'zh-CN';},configurable:true});Object.defineProperty(navigator,'languages',{get:function(){return ['zh-CN','zh'];},configurable:true});}catch(_){}
 document.title='SmartRealm 远程桌面';
 window.addEventListener('DOMContentLoaded',function(){document.querySelectorAll('.connectionBrand span').forEach(function(el){if(el.textContent==='TailRemote')el.textContent='SmartRealm 远程桌面';});});
-// 1. Uncap client-side maxWidth/maxHeight on /api/offer when not in Data Saver so 2K/4K/Retina hosts stream at full native resolution
+
+var srSessionId='';
+var srActiveDisplayId='';
+var srStatusCache=null;
+var srUserPrefs={fps:0,maxBitrateMbps:undefined};
+var srLastPC=null,srPrevBytes=0,srPrevTs=0;
+
+function srPost(payload){
+  if(window.parent&&window.parent!==window){
+    try{window.parent.postMessage(payload,'*');}catch(_){}
+  }
+}
+
+function srFetchAndSendStatus(){
+  origFetchRef('/api/status',{cache:'no-store'}).then(function(r){
+    return r.ok?r.json():null;
+  }).then(function(d){
+    if(!d||!Array.isArray(d.displays))return;
+    srStatusCache=d;
+    var activeId=srActiveDisplayId;
+    var m=location.pathname.match(/\/display\/([^/?#]+)/);
+    if(m&&m[1])activeId=decodeURIComponent(m[1]);
+    if(!activeId&&d.displays.length){
+      var pri=d.displays.find(function(x){return x.primary;})||d.displays[0];
+      if(pri)activeId=pri.id;
+    }
+    srActiveDisplayId=activeId;
+    srPost({
+      type:'sr-remote-status',
+      sessionId:srSessionId,
+      activeDisplayId:srActiveDisplayId,
+      platform:d.platform||'',
+      codecs:d.codecs||[],
+      displays:d.displays||[]
+    });
+  }).catch(function(){});
+}
+
+// 1. Intercept fetch for /api/offer (uncap 4K native resolution + honor user FPS/bitrate prefs + capture sessionID)
+var origFetchRef=window.fetch.bind(window);
 try{
   var origFetch=window.fetch;
   if(typeof origFetch==='function'){
     window.fetch=function(input,init){
-      try{
-        var u=(typeof input==='string')?input:(input&&input.url?input.url:'');
-        if(u&&u.indexOf('/api/offer')!==-1&&init&&typeof init.body==='string'){
+      var u=(typeof input==='string')?input:(input&&input.url?input.url:'');
+      var isOffer=!!(u&&u.indexOf('/api/offer')!==-1);
+      if(isOffer&&init&&typeof init.body==='string'){
+        try{
           var obj=JSON.parse(init.body);
-          if(obj&&!obj.maxBitrateMbps){
-            obj.maxWidth=Math.max(Number(obj.maxWidth)||0,3840);
-            obj.maxHeight=Math.max(Number(obj.maxHeight)||0,2160);
-            if(Number(obj.fps)>0&&Number(obj.fps)<60)obj.fps=60;
+          if(obj){
+            if(obj.displayID)srActiveDisplayId=String(obj.displayID);
+            if(srUserPrefs.fps>0)obj.fps=srUserPrefs.fps;
+            else if(Number(obj.fps)>0&&Number(obj.fps)<60)obj.fps=60;
+            if(srUserPrefs.maxBitrateMbps===null){
+              delete obj.maxBitrateMbps;
+              obj.maxWidth=Math.max(Number(obj.maxWidth)||0,3840);
+              obj.maxHeight=Math.max(Number(obj.maxHeight)||0,2160);
+            }else if(typeof srUserPrefs.maxBitrateMbps==='number'&&srUserPrefs.maxBitrateMbps>0){
+              obj.maxBitrateMbps=srUserPrefs.maxBitrateMbps;
+              obj.maxWidth=Math.max(Number(obj.maxWidth)||0,3840);
+              obj.maxHeight=Math.max(Number(obj.maxHeight)||0,2160);
+            }else if(!obj.maxBitrateMbps){
+              obj.maxWidth=Math.max(Number(obj.maxWidth)||0,3840);
+              obj.maxHeight=Math.max(Number(obj.maxHeight)||0,2160);
+            }
             init=Object.assign({},init,{body:JSON.stringify(obj)});
           }
-        }
-      }catch(_){}
-      return origFetch.call(this,input,init);
+        }catch(_){}
+      }
+      var p=origFetch.call(this,input,init);
+      if(isOffer&&p&&typeof p.then==='function'){
+        p.then(function(res){
+          try{
+            res.clone().json().then(function(data){
+              if(data&&data.sessionID){
+                srSessionId=String(data.sessionID);
+                srFetchAndSendStatus();
+              }
+            }).catch(function(){});
+          }catch(_){}
+        }).catch(function(){});
+      }
+      return p;
     };
   }
 }catch(_){}
+
 // 2. Track active WebRTC peer connection and stream live resolution/FPS/codec/bitrate/RTT to SmartRealm parent bar
-var srLastPC=null,srPrevBytes=0,srPrevTs=0;
 try{
   var OrigPC=window.RTCPeerConnection;
   if(typeof OrigPC==='function'){
@@ -587,6 +652,7 @@ try{
     window.RTCPeerConnection=WrappedPC;
   }
 }catch(_){}
+
 setInterval(function(){
   if(window.parent===window)return;
   var vid=document.getElementById('screen');
@@ -613,17 +679,95 @@ setInterval(function(){
           out.rtt=Math.round(r.currentRoundTripTime*1000);
         }
       });
-      try{window.parent.postMessage(out,'*');}catch(_){}
-    }).catch(function(){try{window.parent.postMessage(out,'*');}catch(_){}});
+      srPost(out);
+    }).catch(function(){srPost(out);});
   }else if(out.width>0){
-    try{window.parent.postMessage(out,'*');}catch(_){}
+    srPost(out);
   }
 },1500);
-// 3. Parent toolbar commands -> open TailRemote Display/Resolution or Stream/Codec drawer cleanly
+
+function srStepDisplay(delta){
+  var list=(srStatusCache&&srStatusCache.displays)||[];
+  if(list.length<2)return;
+  var idx=list.findIndex(function(d){return d.id===srActiveDisplayId;});
+  if(idx<0)idx=0;
+  var next=list[(idx+delta+list.length)%list.length];
+  if(next&&next.id){
+    srActiveDisplayId=next.id;
+    location.assign('/display/'+encodeURIComponent(next.id));
+  }
+}
+
+// Ctrl+Alt+Left/Right quick display switching inside remote iframe
+window.addEventListener('keydown',function(e){
+  if(e.ctrlKey&&e.altKey&&(e.key==='ArrowLeft'||e.key==='ArrowRight')){
+    e.preventDefault();e.stopPropagation();
+    srStepDisplay(e.key==='ArrowRight'?1:-1);
+  }
+},true);
+
+// 3. Parent toolbar & UU-style Display/Quality drawer commands
 window.addEventListener('message',function(e){
   var d=e&&e.data;
   if(!d||typeof d.type!=='string')return;
-  if(d.type==='sr-open-display'){
+  if(d.type==='sr-get-status'){
+    srFetchAndSendStatus();
+  }else if(d.type==='sr-set-stream'){
+    var fps=Number(d.fps)||60;
+    var mbps=(d.maxBitrateMbps===null||d.maxBitrateMbps===undefined)?null:Number(d.maxBitrateMbps);
+    srUserPrefs.fps=fps;
+    srUserPrefs.maxBitrateMbps=mbps;
+    if(srSessionId){
+      origFetchRef('/api/sessions/'+encodeURIComponent(srSessionId)+'/stream',{
+        method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({fps:fps,updateBitrate:true,maxBitrateMbps:mbps})
+      }).then(function(r){
+        srPost({type:'sr-stream-applied',ok:r.ok,fps:fps,maxBitrateMbps:mbps});
+      }).catch(function(){
+        srPost({type:'sr-stream-applied',ok:false,fps:fps,maxBitrateMbps:mbps});
+      });
+    }else{
+      srPost({type:'sr-stream-applied',ok:true,fps:fps,maxBitrateMbps:mbps});
+    }
+  }else if(d.type==='sr-switch-display'&&d.displayId){
+    srActiveDisplayId=String(d.displayId);
+    location.assign('/display/'+encodeURIComponent(d.displayId));
+  }else if(d.type==='sr-step-display'){
+    srStepDisplay(Number(d.delta)||1);
+  }else if(d.type==='sr-set-mode'&&d.displayId){
+    var body=d.restore?{restore:true,sessionID:srSessionId}:{width:Number(d.width),height:Number(d.height),hiDPI:!!d.hiDPI,sessionID:srSessionId};
+    origFetchRef('/api/displays/'+encodeURIComponent(d.displayId)+'/mode',{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(body)
+    }).then(function(r){
+      return r.json().catch(function(){return {};}).then(function(res){
+        srPost({type:'sr-mode-applied',ok:r.ok,error:res.error||''});
+        setTimeout(srFetchAndSendStatus,450);
+      });
+    }).catch(function(err){
+      srPost({type:'sr-mode-applied',ok:false,error:String(err&&err.message||'切换失败')});
+    });
+  }else if(d.type==='sr-add-virtual'){
+    var w=Number(d.width)||1920,h=Number(d.height)||1080,hi=d.hiDPI!==false;
+    origFetchRef('/api/displays',{
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({width:w,height:h,hiDPI:hi})
+    }).then(function(r){
+      return r.json().catch(function(){return {};}).then(function(res){
+        if(r.ok&&res&&res.id){
+          srPost({type:'sr-mode-applied',ok:true});
+          location.assign('/display/'+encodeURIComponent(res.id));
+        }else{
+          srPost({type:'sr-mode-applied',ok:false,error:res.error||'创建虚拟屏失败'});
+        }
+      });
+    }).catch(function(err){
+      srPost({type:'sr-mode-applied',ok:false,error:String(err&&err.message||'创建虚拟屏失败')});
+    });
+  }else if(d.type==='sr-open-display'){
     var mb=document.getElementById('displayMoreButton');
     var db=document.getElementById('displayButton');
     var target=(mb&&mb.offsetParent!==null)?mb:db;
@@ -633,6 +777,7 @@ window.addEventListener('message',function(e){
     if(qb)qb.click();
   }
 });
+window.addEventListener('load',function(){setTimeout(srFetchAndSendStatus,700);});
 })();</script>`
 
 // PrepareEmbedRemoteURL authenticates against the remote peer (verifying temp or permanent code when needed)

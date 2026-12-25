@@ -141,6 +141,7 @@ type trayCallbacks struct {
 	OnRotateRemoteCode    func() error
 	OnSetRemotePermPass   func(enabled bool, password string) error
 	OnSetRemotePolicy     func(sameAccountNoCode *bool, rotatePolicy string) error
+	OnKickRemoteSessions  func() error
 	GetRemoteStatus       func() remoteAssistStatus
 	EnrichMeshPeers       func(peers []trayMeshPeer) []trayMeshPeer
 	OnConnectRemote       func(deviceID, meshIP, rawURL, deviceName, code string) (embedURL string, needCode bool, err error)
@@ -1108,6 +1109,15 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		case "setRemotePolicy":
 			if cb.OnSetRemotePolicy != nil {
 				if err := cb.OnSetRemotePolicy(req.SameAccountNoCode, req.RotatePolicy); err != nil {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusBadRequest)
+					_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+					return
+				}
+			}
+		case "kickRemoteSessions":
+			if cb.OnKickRemoteSessions != nil {
+				if err := cb.OnKickRemoteSessions(); err != nil {
 					w.Header().Set("Content-Type", "application/json")
 					w.WriteHeader(http.StatusBadRequest)
 					_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})

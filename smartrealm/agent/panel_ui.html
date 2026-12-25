@@ -164,6 +164,7 @@
   }
   .nav-item.active .nav-badge { background: var(--accent-soft); color: var(--accent); }
   .nav-badge.ok { background: var(--green-soft); color: var(--green); }
+  .nav-badge.warn { background: var(--red-soft); color: var(--red); }
 
   /* Sidebar 3-Card Telemetry Dock */
   .side-dock {
@@ -733,30 +734,196 @@
   }
   .modal-foot .btn { height: 36px; padding: 0 16px; border-radius: 10px; font-size: 13px; }
 
+  @keyframes srPulse { 0%,100% { opacity: 1; } 50% { opacity: 0.45; } }
+  .pill-controlled {
+    background: rgba(217, 56, 56, 0.16); color: var(--red); border: 1px solid rgba(217, 56, 56, 0.34);
+    cursor: pointer; font-weight: 700;
+  }
+  .pill-controlled .pill-dot { background: var(--red); animation: srPulse 1.4s ease-in-out infinite; }
+  .pill-sessions {
+    background: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent-ring);
+    cursor: pointer; font-weight: 700;
+  }
+  .pill-sessions .pill-dot { background: var(--green); animation: srPulse 1.8s ease-in-out infinite; }
+  .controlled-banner {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 10px 14px; border-radius: 11px; margin-top: 12px;
+    background: rgba(217, 56, 56, 0.10); border: 1px solid rgba(217, 56, 56, 0.30);
+    color: var(--red);
+  }
+  .controlled-banner-left { display: flex; align-items: center; gap: 9px; font-size: 12.5px; font-weight: 600; min-width: 0; }
+  .controlled-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--red); flex-shrink: 0; animation: srPulse 1.2s ease-in-out infinite; }
+
   .remote-stage-overlay {
     position: fixed; inset: 0; z-index: 120;
     background: #0B1622; display: none; flex-direction: column;
   }
   .remote-stage-overlay.open { display: flex; }
   .remote-stage-bar {
-    height: 40px; flex-shrink: 0; padding: 0 14px 0 80px;
-    background: #0F1D2C; border-bottom: 1px solid rgba(148,189,214,0.16);
-    display: flex; align-items: center; justify-content: space-between; gap: 10px; color: #E2EDF4;
+    height: 38px; flex-shrink: 0; padding: 0 10px 0 78px;
+    background: #0D1926; border-bottom: 1px solid rgba(148,189,214,0.16);
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; color: #E2EDF4;
   }
-  body.os-win .remote-stage-bar { padding-left: 14px; }
-  .remote-stage-title { font-size: 13px; font-weight: 700; display: flex; align-items: center; gap: 9px; min-width: 0; }
+  body.os-win .remote-stage-bar { height: 40px; padding: 0 12px; }
+  .remote-bar-left { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; height: 100%; }
+  .remote-bar-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; height: 100%; }
+  .remote-bar-btn {
+    height: 26px; padding: 0 10px; border-radius: 7px; font-size: 12px; font-weight: 600;
+    display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; flex-shrink: 0;
+    background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.15); color: #E8F1F8;
+    cursor: pointer; transition: background 0.14s, border-color 0.14s, color 0.14s;
+  }
+  .remote-bar-btn:hover { background: rgba(255,255,255,0.16); border-color: rgba(255,255,255,0.28); color: #ffffff; }
+  .remote-bar-btn.active { background: rgba(59, 130, 246, 0.28); border-color: rgba(96, 165, 250, 0.65); color: #ffffff; }
+  .remote-tabs {
+    display: flex; align-items: center; gap: 4px; min-width: 0; overflow-x: auto;
+    scrollbar-width: none; height: 100%; padding: 0 2px;
+  }
+  .remote-tabs::-webkit-scrollbar { display: none; }
+  .remote-tab {
+    height: 26px; max-width: 185px; padding: 0 6px 0 9px; border-radius: 7px;
+    display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0;
+    background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.10);
+    color: #9EB6C8; font-size: 12px; font-weight: 600; cursor: pointer;
+    transition: background 0.14s, border-color 0.14s, color 0.14s;
+  }
+  .remote-tab:hover { background: rgba(255,255,255,0.11); color: #E8F1F8; }
+  .remote-tab.active {
+    background: rgba(59, 130, 246, 0.22); border-color: rgba(96, 165, 250, 0.55);
+    color: #ffffff;
+  }
+  .remote-tab-dot { width: 6px; height: 6px; border-radius: 50%; background: #38C98F; flex-shrink: 0; }
+  .remote-tab-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .remote-tab-x {
+    width: 16px; height: 16px; border-radius: 4px; border: none; background: transparent;
+    color: inherit; opacity: 0.65; cursor: pointer; display: inline-flex;
+    align-items: center; justify-content: center; font-size: 13px; line-height: 1; flex-shrink: 0;
+  }
+  .remote-tab-x:hover { opacity: 1; background: rgba(240, 109, 109, 0.32); color: #fff; }
+  .remote-tab-add {
+    width: 26px; height: 26px; border-radius: 7px; flex-shrink: 0;
+    border: 1px dashed rgba(255,255,255,0.22); background: transparent; color: #9EB6C8;
+    font-size: 15px; line-height: 1; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+  }
+  .remote-tab-add:hover { background: rgba(255,255,255,0.12); color: #fff; border-style: solid; }
   .remote-stream-badge {
+    height: 24px; padding: 0 9px; border-radius: 99px; white-space: nowrap;
+    display: inline-flex; align-items: center;
     font-size: 11px; font-weight: 600; color: #9FD4E8;
     background: rgba(79, 179, 217, 0.14); border: 1px solid rgba(79, 179, 217, 0.28);
-    padding: 2px 8px; border-radius: 99px; white-space: nowrap;
     font-family: "SF Mono", Menlo, Consolas, ui-monospace, monospace;
     font-variant-numeric: tabular-nums;
   }
-  .remote-bar-btn {
-    background: rgba(255,255,255,0.09); border: 1px solid rgba(255,255,255,0.16); color: #E8F1F8;
+  .remote-stage-body { position: relative; flex: 1; width: 100%; overflow: hidden; background: #0B1622; }
+  .remote-stage-frames { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .remote-stage-frame { width: 100%; height: 100%; border: none; background: #0B1622; display: none; }
+  .remote-stage-frame.active { display: block; }
+
+  /* UU-Remote Style Display & Quality Slide-over Drawer */
+  .rd-backdrop {
+    position: absolute; inset: 0; z-index: 20; background: rgba(4, 10, 18, 0.38);
+    display: none; justify-content: flex-end;
   }
-  .remote-bar-btn:hover { background: rgba(255,255,255,0.18); border-color: rgba(255,255,255,0.28); color: #ffffff; }
-  .remote-stage-frame { flex: 1; width: 100%; border: none; background: #0B1622; }
+  .rd-backdrop.open { display: flex; }
+  .rd-drawer {
+    width: 368px; max-width: 92vw; height: 100%; overflow-y: auto;
+    background: rgba(24, 27, 34, 0.96); color: #F1F5F9;
+    border-left: 1px solid rgba(255, 255, 255, 0.10);
+    backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+    box-shadow: -12px 0 36px rgba(0, 0, 0, 0.45);
+    display: flex; flex-direction: column; padding: 16px 18px 22px; gap: 16px;
+  }
+  .rd-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding-bottom: 10px; border-bottom: 1px solid rgba(255,255,255,0.08);
+  }
+  .rd-head-title { font-size: 15px; font-weight: 700; color: #FFFFFF; }
+  .rd-close {
+    width: 28px; height: 28px; border-radius: 8px; border: none;
+    background: rgba(255,255,255,0.08); color: #CBD5E1; font-size: 17px; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .rd-close:hover { background: rgba(255,255,255,0.16); color: #fff; }
+  .rd-sec { display: flex; flex-direction: column; gap: 9px; }
+  .rd-sec-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .rd-sec-title { font-size: 13px; font-weight: 600; color: #E2E8F0; }
+  .rd-sec-hint { font-size: 11.5px; color: #94A3B8; }
+  .rd-box {
+    background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.11);
+    border-radius: 12px; padding: 4px; display: flex; flex-direction: column; gap: 4px;
+  }
+  .rd-seg { display: grid; gap: 4px; }
+  .rd-seg.cols-2 { grid-template-columns: repeat(2, 1fr); }
+  .rd-seg.cols-4 { grid-template-columns: repeat(4, 1fr); }
+  .rd-seg-btn {
+    border: none; background: transparent; color: #CBD5E1; border-radius: 9px;
+    padding: 9px 4px; cursor: pointer; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 2px; position: relative;
+    font-size: 13px; font-weight: 600; transition: background 0.14s, color 0.14s;
+  }
+  .rd-seg-btn:hover { background: rgba(255,255,255,0.08); color: #fff; }
+  .rd-seg-btn.active { background: #3B82F6; color: #FFFFFF; box-shadow: 0 2px 10px rgba(59, 130, 246, 0.35); }
+  .rd-seg-btn.active::after {
+    content: ""; width: 12px; height: 2.5px; border-radius: 99px;
+    background: rgba(255,255,255,0.9); margin-top: 2px;
+  }
+  .rd-seg-btn.dim { opacity: 0.45; }
+  .rd-seg-sub { font-size: 11px; font-weight: 500; opacity: 0.78; font-variant-numeric: tabular-nums; }
+  .rd-slider-box { padding: 10px 10px 8px; display: flex; flex-direction: column; gap: 8px; }
+  .rd-slider-top { display: flex; justify-content: space-between; align-items: center; font-size: 12.5px; }
+  .rd-slider-val { font-family: "SF Mono", Menlo, Consolas, monospace; font-weight: 700; color: #60A5FA; }
+  .rd-slider { width: 100%; accent-color: #3B82F6; cursor: pointer; }
+  .rd-traffic-est {
+    font-size: 12px; color: #94A3B8; padding: 0 2px;
+    font-variant-numeric: tabular-nums;
+  }
+  .rd-traffic-est strong { color: #E2E8F0; font-weight: 600; }
+  .rd-disp-list { display: flex; flex-direction: column; gap: 8px; }
+  .rd-disp-card {
+    background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 12px; overflow: hidden; transition: border-color 0.15s, background 0.15s;
+  }
+  .rd-disp-card.active { border-color: rgba(59, 130, 246, 0.65); background: rgba(59, 130, 246, 0.10); }
+  .rd-disp-main {
+    width: 100%; border: none; background: transparent; color: #F1F5F9;
+    padding: 11px 13px; display: flex; align-items: center; gap: 10px;
+    cursor: pointer; text-align: left;
+  }
+  .rd-disp-main:hover { background: rgba(255,255,255,0.04); }
+  .rd-radio {
+    width: 16px; height: 16px; border-radius: 50%; flex-shrink: 0;
+    border: 2px solid #64748B; display: flex; align-items: center; justify-content: center;
+  }
+  .rd-disp-card.active .rd-radio { border-color: #3B82F6; background: #3B82F6; }
+  .rd-disp-card.active .rd-radio::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #fff; }
+  .rd-disp-name { font-size: 13px; font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .rd-disp-hz { font-size: 11px; color: #94A3B8; flex-shrink: 0; }
+  .rd-res-row {
+    width: 100%; border: none; border-top: 1px solid rgba(255,255,255,0.08);
+    background: rgba(0,0,0,0.16); color: #CBD5E1; padding: 10px 13px;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    font-size: 12.5px; cursor: pointer;
+  }
+  .rd-res-row:hover { background: rgba(255,255,255,0.06); color: #fff; }
+  .rd-mode-list {
+    max-height: 190px; overflow-y: auto; border-top: 1px solid rgba(255,255,255,0.08);
+    background: rgba(0,0,0,0.28); padding: 4px; display: flex; flex-direction: column; gap: 2px;
+  }
+  .rd-mode-item {
+    width: 100%; border: none; background: transparent; color: #CBD5E1;
+    padding: 7px 10px; border-radius: 7px; font-size: 12px; cursor: pointer;
+    display: flex; align-items: center; justify-content: space-between;
+    font-family: "SF Mono", Menlo, Consolas, monospace;
+  }
+  .rd-mode-item:hover { background: rgba(255,255,255,0.09); color: #fff; }
+  .rd-mode-item.active { background: rgba(59, 130, 246, 0.25); color: #93C5FD; font-weight: 700; }
+  .rd-foot-acts { display: flex; gap: 8px; margin-top: 4px; }
+  .rd-foot-btn {
+    flex: 1; height: 34px; border-radius: 9px; border: 1px solid rgba(255,255,255,0.14);
+    background: rgba(255,255,255,0.06); color: #E2E8F0; font-size: 12px; font-weight: 600;
+    cursor: pointer; transition: background 0.14s;
+  }
+  .rd-foot-btn:hover { background: rgba(255,255,255,0.14); color: #fff; }
 
   .enroll-overlay {
     position: fixed; inset: 0; background: var(--bg); z-index: 100;
@@ -955,6 +1122,8 @@
     <header class="topbar" data-drag="1">
       <div class="topbar-title" id="topbarTitle">总览</div>
       <div class="topbar-right" data-nodrag="1">
+        <span class="pill pill-controlled hidden" id="topControlledPill" onclick="switchTab('remote')" data-tip="本机正被远程控制，点击查看或立即断开"><span class="pill-dot"></span><span id="topControlledText">正在被远程控制</span></span>
+        <span class="pill pill-sessions hidden" id="topSessionsPill" onclick="resumeRemoteStage()" data-tip="有后台保持连接的远程桌面，点击立即切回画面"><span class="pill-dot"></span><span id="topSessionsText">远程连接中</span></span>
         <span class="pill pill-gray" id="topProxyPill"><span class="pill-dot"></span><span id="topProxyText">代理待机</span></span>
         <span class="pill pill-green pill-click hidden" id="topMeshPill" onclick="switchTab('remote')" data-tip="查看远程控制"><span class="pill-dot"></span><span id="topMeshText"></span></span>
       </div>
@@ -1090,6 +1259,14 @@
             <span class="host-toggle-label">允许被远程控制</span>
             <button class="switch" id="hostRemoteSwitch" onclick="toggleHostRemote()"></button>
           </div>
+        </div>
+
+        <div class="controlled-banner hidden" id="hostControlledBanner">
+          <div class="controlled-banner-left">
+            <span class="controlled-dot"></span>
+            <span id="hostControlledText">本机当前正被远程控制</span>
+          </div>
+          <button class="btn btn-sm btn-danger-soft" type="button" onclick="kickRemoteSessions()">立即断开对方</button>
         </div>
 
         <div class="code-panel hidden" id="codePanel">
@@ -1507,22 +1684,81 @@
   </div>
 </div>
 
-<!-- Embedded Chinese Remote Desktop Overlay -->
+<!-- Embedded Multi-Tab Chinese Remote Desktop Overlay -->
 <div class="remote-stage-overlay" id="remoteStageOverlay">
   <div class="remote-stage-bar" data-drag="1">
-    <div class="remote-stage-title" data-nodrag="1">
-      <button class="btn btn-sm remote-bar-btn" onclick="closeRemoteStage()">← 返回</button>
-      <span id="remoteStageTitle">SmartRealm 远程桌面</span>
-      <span class="remote-stream-badge hidden" id="remoteStreamBadge"></span>
+    <div class="remote-bar-left" data-nodrag="1">
+      <button class="remote-bar-btn" type="button" onclick="minimizeRemoteStage()" data-tip="返回 SmartRealm 主界面（远程连接会在后台保持不断开）">← 返回应用</button>
+      <div class="remote-tabs" id="remoteTabsBar"></div>
+      <button class="remote-tab-add" type="button" onclick="minimizeRemoteStage('remote')" data-tip="返回设备列表再连一台设备（支持多设备 Tab 切换）">+</button>
     </div>
-    <div style="display:flex;align-items:center;gap:6px;" data-nodrag="1">
-      <button class="btn btn-sm remote-bar-btn" onclick="remoteFrameCmd('sr-open-display')" data-tip="切换显示器、调整分辨率、1:1 原尺寸或添加虚拟高分屏">显示 / 分辨率</button>
-      <button class="btn btn-sm remote-bar-btn" onclick="remoteFrameCmd('sr-open-stream')" data-tip="切换原画高清 / 省流模式与 H.265 / H.264 编码">画质 / 编码</button>
-      <button class="btn btn-sm remote-bar-btn" onclick="toggleRemoteStageFullscreen()" data-tip="切换原生全屏以获得最高清晰度">全屏</button>
-      <button class="btn btn-sm btn-danger-soft" onclick="closeRemoteStage()">断开连接</button>
+    <div class="remote-bar-right" data-nodrag="1">
+      <span class="remote-stream-badge hidden" id="remoteStreamBadge"></span>
+      <button class="remote-bar-btn" type="button" id="btnRemoteDisplayDrawer" onclick="toggleRemoteDisplayDrawer()" data-tip="帧率、画质码率、流量消耗预估与多显示屏管理">显示与画质</button>
+      <button class="remote-bar-btn" type="button" onclick="toggleRemoteStageFullscreen()" data-tip="切换系统原生全屏">全屏</button>
     </div>
   </div>
-  <iframe class="remote-stage-frame" id="remoteStageFrame" allow="clipboard-read; clipboard-write; fullscreen; autoplay"></iframe>
+  <div class="remote-stage-body">
+    <div class="remote-stage-frames" id="remoteStageFrames"></div>
+
+    <!-- UU-Remote Style Display & Quality Drawer -->
+    <div class="rd-backdrop" id="remoteDisplayBackdrop" onclick="if(event.target===this)closeRemoteDisplayDrawer()">
+      <aside class="rd-drawer">
+        <div class="rd-head">
+          <span class="rd-head-title">显示与画质</span>
+          <button class="rd-close" type="button" onclick="closeRemoteDisplayDrawer()" aria-label="关闭">&times;</button>
+        </div>
+
+        <div class="rd-sec">
+          <div class="rd-sec-head">
+            <span class="rd-sec-title">帧率与画面</span>
+            <span class="rd-sec-hint" id="rdFpsHint">实时自适应</span>
+          </div>
+          <div class="rd-box">
+            <div class="rd-seg cols-4" id="rdFpsSeg"></div>
+          </div>
+        </div>
+
+        <div class="rd-sec">
+          <div class="rd-box">
+            <div class="rd-seg cols-2" id="rdQualModeSeg">
+              <button class="rd-seg-btn active" type="button" data-qm="preset" onclick="setRemoteQualityMode('preset')">预设画质</button>
+              <button class="rd-seg-btn" type="button" data-qm="custom" onclick="setRemoteQualityMode('custom')">自定义码率</button>
+            </div>
+            <div class="rd-seg cols-4" id="rdPresetSeg">
+              <button class="rd-seg-btn active" type="button" data-pr="auto" onclick="applyRemotePreset('auto')"><span>自动</span><span class="rd-seg-sub">--</span></button>
+              <button class="rd-seg-btn" type="button" data-pr="8" onclick="applyRemotePreset('8')"><span>高清</span><span class="rd-seg-sub">8M</span></button>
+              <button class="rd-seg-btn" type="button" data-pr="14" onclick="applyRemotePreset('14')"><span>超清</span><span class="rd-seg-sub">14M</span></button>
+              <button class="rd-seg-btn" type="button" data-pr="30" onclick="applyRemotePreset('30')"><span>原画</span><span class="rd-seg-sub">30M</span></button>
+            </div>
+            <div class="rd-slider-box hidden" id="rdCustomBox">
+              <div class="rd-slider-top">
+                <span>目标最高码率</span>
+                <span class="rd-slider-val" id="rdCustomVal">20 Mbps</span>
+              </div>
+              <input class="rd-slider" id="rdCustomSlider" type="range" min="2" max="50" step="1" value="20"
+                oninput="previewRemoteCustomMbps(this.value)" onchange="applyRemoteCustomMbps(this.value)">
+            </div>
+          </div>
+          <div class="rd-traffic-est" id="rdTrafficEst">使用流量时，预估消耗：<strong>自动自适应</strong></div>
+        </div>
+
+        <div class="rd-sec">
+          <div class="rd-sec-head">
+            <span class="rd-sec-title">多显示屏管理</span>
+            <span class="rd-sec-hint">Ctrl + Alt + ←/→ 快速切屏</span>
+          </div>
+          <div class="rd-disp-list" id="rdDisplayList">
+            <div style="font-size:12px;color:#94A3B8;padding:8px 4px;">正在读取被控端显示器信息…</div>
+          </div>
+          <div class="rd-foot-acts">
+            <button class="rd-foot-btn" type="button" onclick="addRemoteVirtualDisplay()">+ 添加虚拟高分屏</button>
+            <button class="rd-foot-btn" type="button" onclick="closeRemoteDisplayDrawer();remoteFrameCmd('sr-open-stream')">编码 / HDR 设置</button>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </div>
 </div>
 
 <!-- First-Run Activation Overlay -->
@@ -1921,22 +2157,157 @@ async function updateTempRotatePolicy(val) {
   } catch (err) { showToast(err.message || '设置失败', true); }
 }
 
-function openRemoteStage(embedUrl, title) {
-  document.getElementById('remoteStageTitle').textContent = '远程桌面 · ' + (title || '远程设备');
+let remoteSessions = [];
+let activeRemoteSessionId = null;
+let expandedDisplayModeId = null;
+
+function getActiveRemoteSession() {
+  return remoteSessions.find(s => s.id === activeRemoteSessionId) || null;
+}
+
+function findRemoteSessionByPeer(deviceId, ip, name) {
+  return remoteSessions.find(s =>
+    (deviceId && s.deviceId && s.deviceId === deviceId) ||
+    (ip && s.ip && s.ip === ip) ||
+    (name && s.name === name)
+  ) || null;
+}
+
+function openRemoteStage(embedUrl, title, meta) {
+  const m = meta || {};
+  const label = title || m.name || m.ip || m.deviceId || '远程设备';
+  const existing = findRemoteSessionByPeer(m.deviceId, m.ip, label);
+  if (existing) {
+    if (embedUrl && existing.embedUrl !== embedUrl) {
+      existing.embedUrl = embedUrl;
+      existing.iframeEl.src = embedUrl;
+    }
+    switchRemoteTab(existing.id, true);
+    return;
+  }
+
+  const id = 'rs-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
+  const iframe = document.createElement('iframe');
+  iframe.className = 'remote-stage-frame';
+  iframe.setAttribute('allow', 'clipboard-read; clipboard-write; fullscreen; autoplay');
+  iframe.src = embedUrl;
+  document.getElementById('remoteStageFrames').appendChild(iframe);
+
+  const sess = {
+    id,
+    deviceId: m.deviceId || '',
+    ip: m.ip || '',
+    name: label,
+    embedUrl,
+    iframeEl: iframe,
+    stats: null,
+    displays: [],
+    activeDisplayId: '',
+    platform: '',
+    prefs: { fps: 60, qualityMode: 'preset', preset: 'auto', customMbps: 20 }
+  };
+  remoteSessions.push(sess);
+  switchRemoteTab(id, true);
+  renderChrome();
+  lastRemoteSig = '';
+  if (activeTab === 'remote') renderRemote();
+}
+
+function switchRemoteTab(id, ensureOpen) {
+  const sess = remoteSessions.find(s => s.id === id);
+  if (!sess) return;
+  activeRemoteSessionId = id;
+  expandedDisplayModeId = null;
+  remoteSessions.forEach(s => s.iframeEl.classList.toggle('active', s.id === id));
+  renderRemoteTabs();
+  renderRemoteStreamBadge();
+  if (document.getElementById('remoteDisplayBackdrop').classList.contains('open')) {
+    renderRemoteDisplayDrawer();
+  }
+  if (ensureOpen) {
+    const ov = document.getElementById('remoteStageOverlay');
+    const wasOpen = ov.classList.contains('open');
+    ov.classList.add('open');
+    if (!wasOpen) {
+      apiPost('/api/action', { action: 'windowMode', mode: 'enterRemote' }).catch(() => {});
+    }
+  }
+  remoteFrameCmd('sr-get-status');
+}
+
+function renderRemoteTabs() {
+  const bar = document.getElementById('remoteTabsBar');
+  if (!bar) return;
+  bar.innerHTML = remoteSessions.map(s => {
+    const active = s.id === activeRemoteSessionId;
+    return '<div class="remote-tab ' + (active ? 'active' : '') + '" onclick="switchRemoteTab(\'' + esc(s.id) + '\', false)">' +
+      '<span class="remote-tab-dot"></span>' +
+      '<span class="remote-tab-label">' + esc(s.name) + '</span>' +
+      '<button class="remote-tab-x" type="button" onclick="event.stopPropagation();closeRemoteTab(\'' + esc(s.id) + '\')" data-tip="断开此设备">&times;</button>' +
+    '</div>';
+  }).join('');
+}
+
+function renderRemoteStreamBadge() {
   const badge = document.getElementById('remoteStreamBadge');
-  badge.textContent = '原画高清连接中…';
+  if (!badge) return;
+  const sess = getActiveRemoteSession();
+  if (!sess) { badge.classList.add('hidden'); return; }
+  const d = sess.stats;
+  if (!d) {
+    badge.textContent = '连接中…';
+    badge.classList.remove('hidden');
+    return;
+  }
+  const parts = [];
+  if (d.width > 0 && d.height > 0) parts.push(d.width + '×' + d.height);
+  if (d.fps > 0) parts.push(d.fps + 'fps');
+  if (d.codec) parts.push(d.codec);
+  if (d.mbps > 0) parts.push(d.mbps.toFixed(1) + 'M');
+  if (d.rtt >= 0) parts.push(d.rtt + 'ms');
+  badge.textContent = parts.length ? parts.join(' · ') : '已连接';
   badge.classList.remove('hidden');
-  document.getElementById('remoteStageFrame').src = embedUrl;
-  document.getElementById('remoteStageOverlay').classList.add('open');
-  // Automatically expand native window to ~94% screen / maximized for sharp native-resolution viewing
-  apiPost('/api/action', { action: 'windowMode', mode: 'enterRemote' }).catch(() => {});
 }
-function closeRemoteStage() {
+
+// Minimize remote overlay back to main SmartRealm app WITHOUT disconnecting active sessions!
+function minimizeRemoteStage(targetTab) {
+  closeRemoteDisplayDrawer();
   document.getElementById('remoteStageOverlay').classList.remove('open');
-  document.getElementById('remoteStageFrame').src = 'about:blank';
-  document.getElementById('remoteStreamBadge').classList.add('hidden');
   apiPost('/api/action', { action: 'windowMode', mode: 'exitRemote' }).catch(() => {});
+  if (targetTab) switchTab(targetTab);
+  renderChrome();
+  lastRemoteSig = '';
+  if (activeTab === 'remote') renderRemote();
 }
+
+function resumeRemoteStage(sessionId) {
+  if (!remoteSessions.length) return;
+  const targetId = sessionId || activeRemoteSessionId || remoteSessions[0].id;
+  switchRemoteTab(targetId, true);
+}
+
+function closeRemoteTab(id) {
+  const idx = remoteSessions.findIndex(s => s.id === id);
+  if (idx < 0) return;
+  const [removed] = remoteSessions.splice(idx, 1);
+  try { removed.iframeEl.src = 'about:blank'; removed.iframeEl.remove(); } catch (_) {}
+  if (remoteSessions.length === 0) {
+    activeRemoteSessionId = null;
+    closeRemoteDisplayDrawer();
+    document.getElementById('remoteStageOverlay').classList.remove('open');
+    document.getElementById('remoteStreamBadge').classList.add('hidden');
+    apiPost('/api/action', { action: 'windowMode', mode: 'exitRemote' }).catch(() => {});
+  } else if (activeRemoteSessionId === id) {
+    const next = remoteSessions[Math.min(idx, remoteSessions.length - 1)];
+    switchRemoteTab(next.id, false);
+  } else {
+    renderRemoteTabs();
+  }
+  renderChrome();
+  lastRemoteSig = '';
+  if (activeTab === 'remote') renderRemote();
+}
+
 function toggleRemoteStageFullscreen() {
   apiPost('/api/action', { action: 'windowMode', mode: 'toggleFullscreen' }).catch(() => {
     const el = document.getElementById('remoteStageOverlay');
@@ -1944,26 +2315,242 @@ function toggleRemoteStageFullscreen() {
     else if (el.requestFullscreen) el.requestFullscreen().catch(() => {});
   });
 }
-function remoteFrameCmd(type) {
-  const f = document.getElementById('remoteStageFrame');
-  if (f && f.contentWindow) {
-    try { f.contentWindow.postMessage({ type }, '*'); } catch (_) {}
+
+function remoteFrameCmd(type, extra) {
+  const sess = getActiveRemoteSession();
+  if (sess && sess.iframeEl && sess.iframeEl.contentWindow) {
+    try { sess.iframeEl.contentWindow.postMessage(Object.assign({ type }, extra || {}), '*'); } catch (_) {}
   }
 }
+
+function toggleRemoteDisplayDrawer() {
+  const bd = document.getElementById('remoteDisplayBackdrop');
+  if (bd.classList.contains('open')) {
+    closeRemoteDisplayDrawer();
+  } else {
+    bd.classList.add('open');
+    document.getElementById('btnRemoteDisplayDrawer').classList.add('active');
+    remoteFrameCmd('sr-get-status');
+    renderRemoteDisplayDrawer();
+  }
+}
+function closeRemoteDisplayDrawer() {
+  const bd = document.getElementById('remoteDisplayBackdrop');
+  if (bd) bd.classList.remove('open');
+  const btn = document.getElementById('btnRemoteDisplayDrawer');
+  if (btn) btn.classList.remove('active');
+}
+
+function estimateMBPerMin(mbps) {
+  if (!mbps || mbps <= 0) return 0;
+  // 1 Mbps = 0.125 MB/s = 7.5 MB/min (use ~7.2 typical VBR factor -> 30M ≈ 216 MB/min)
+  return Math.round(mbps * 7.2);
+}
+
+function renderRemoteDisplayDrawer() {
+  const sess = getActiveRemoteSession();
+  if (!sess) return;
+  const p = sess.prefs;
+  const activeDisp = (sess.displays || []).find(d => d.id === sess.activeDisplayId) || (sess.displays || [])[0] || null;
+  const maxHz = (activeDisp && activeDisp.refreshRate) ? Math.round(activeDisp.refreshRate) : 120;
+
+  // 1. FPS segmented control
+  const fpsList = maxHz >= 140 ? [30, 60, 90, 144] : [30, 60, 90, 120];
+  document.getElementById('rdFpsHint').textContent = activeDisp && activeDisp.refreshRate
+    ? ('当前屏最高支持 ' + maxHz + ' 帧')
+    : '根据被控端刷新率实时调节';
+  document.getElementById('rdFpsSeg').innerHTML = fpsList.map(f => {
+    const over = activeDisp && activeDisp.refreshRate && f > maxHz;
+    const isAct = p.fps === f;
+    return '<button class="rd-seg-btn ' + (isAct ? 'active' : '') + (over ? ' dim' : '') + '" type="button" onclick="applyRemoteFps(' + f + ')">' + f + ' 帧</button>';
+  }).join('');
+
+  // 2. Quality preset vs custom bitrate
+  document.querySelectorAll('#rdQualModeSeg .rd-seg-btn').forEach(b => b.classList.toggle('active', b.dataset.qm === p.qualityMode));
+  document.getElementById('rdPresetSeg').classList.toggle('hidden', p.qualityMode !== 'preset');
+  document.getElementById('rdCustomBox').classList.toggle('hidden', p.qualityMode !== 'custom');
+  document.querySelectorAll('#rdPresetSeg .rd-seg-btn').forEach(b => b.classList.toggle('active', b.dataset.pr === String(p.preset)));
+  document.getElementById('rdCustomSlider').value = String(p.customMbps);
+  document.getElementById('rdCustomVal').textContent = p.customMbps + ' Mbps';
+
+  // Traffic consumption estimate
+  const estEl = document.getElementById('rdTrafficEst');
+  let targetMbps = null;
+  if (p.qualityMode === 'custom') targetMbps = p.customMbps;
+  else if (p.preset !== 'auto') targetMbps = Number(p.preset);
+  if (targetMbps) {
+    estEl.innerHTML = '使用流量时，预估消耗：<strong>约 ' + estimateMBPerMin(targetMbps) + ' MB/分钟</strong>（上限 ' + targetMbps + ' Mbps）';
+  } else if (sess.stats && sess.stats.mbps > 0) {
+    estEl.innerHTML = '当前实时码率 <strong>' + sess.stats.mbps.toFixed(1) + ' Mbps</strong> · 预估消耗：<strong>' + estimateMBPerMin(sess.stats.mbps) + ' MB/分钟</strong>';
+  } else {
+    estEl.innerHTML = '使用流量时，预估消耗：<strong>自动按画面动态调节</strong>';
+  }
+
+  // 3. Multi-display management list
+  const listEl = document.getElementById('rdDisplayList');
+  const displays = sess.displays || [];
+  if (!displays.length) {
+    listEl.innerHTML = '<div style="font-size:12px;color:#94A3B8;padding:8px 4px;">正在同步被控端显示器列表…</div>';
+    return;
+  }
+  listEl.innerHTML = displays.map((d, idx) => {
+    const isAct = d.id === (activeDisp && activeDisp.id);
+    const isHi = d.pixelWidth && d.width && (d.pixelWidth / d.width >= 1.5);
+    const resLabel = d.width && d.height ? (d.width + ' × ' + d.height + (isHi ? ' (HiDPI)' : '')) : '默认分辨率';
+    const title = '显示屏 ' + (idx + 1) + (d.name ? ('（' + d.name + '）') : '') + (d.isVirtual ? ' · 虚拟屏' : '');
+    const expanded = expandedDisplayModeId === d.id;
+    let modesHTML = '';
+    if (isAct && expanded && Array.isArray(d.modes) && d.modes.length) {
+      const seen = new Set();
+      const uniq = [];
+      d.modes.forEach(m => {
+        if (!Array.isArray(m) || m.length < 2) return;
+        const hi = m[2] >= 2;
+        const k = m[0] + 'x' + m[1] + ':' + (hi ? 2 : 1);
+        if (!seen.has(k)) { seen.add(k); uniq.push([m[0], m[1], hi]); }
+      });
+      modesHTML = '<div class="rd-mode-list">' +
+        (d.canRestore ? '<button class="rd-mode-item" type="button" onclick="applyRemoteDisplayMode(\'' + esc(d.id) + '\',0,0,false,true)"><span>恢复显示器原始分辨率</span><span>还原</span></button>' : '') +
+        uniq.map(([w, h, hi]) => {
+          const cur = (w === d.width && h === d.height && hi === isHi);
+          return '<button class="rd-mode-item ' + (cur ? 'active' : '') + '" type="button" onclick="applyRemoteDisplayMode(\'' + esc(d.id) + '\',' + w + ',' + h + ',' + (hi ? 'true' : 'false') + ',false)">' +
+            '<span>' + w + ' × ' + h + (hi ? ' (HiDPI)' : '') + '</span>' +
+            '<span>' + (cur ? '当前' : '切换') + '</span>' +
+          '</button>';
+        }).join('') +
+      '</div>';
+    }
+    return '<div class="rd-disp-card ' + (isAct ? 'active' : '') + '">' +
+      '<button class="rd-disp-main" type="button" onclick="switchRemoteDisplay(\'' + esc(d.id) + '\')">' +
+        '<span class="rd-radio"></span>' +
+        '<span class="rd-disp-name">' + esc(title) + '</span>' +
+        (d.refreshRate ? '<span class="rd-disp-hz">' + Math.round(d.refreshRate) + 'Hz</span>' : '') +
+      '</button>' +
+      (isAct ? ('<button class="rd-res-row" type="button" onclick="toggleDisplayModePicker(\'' + esc(d.id) + '\')">' +
+        '<span>分辨率</span>' +
+        '<span>' + esc(resLabel) + (Array.isArray(d.modes) && d.modes.length ? (expanded ? ' ▾' : ' ›') : '') + '</span>' +
+      '</button>' + modesHTML) : '') +
+    '</div>';
+  }).join('');
+}
+
+function sendActiveStreamPrefs() {
+  const sess = getActiveRemoteSession();
+  if (!sess) return;
+  const p = sess.prefs;
+  const mbps = p.qualityMode === 'custom' ? p.customMbps : (p.preset === 'auto' ? null : Number(p.preset));
+  remoteFrameCmd('sr-set-stream', { fps: p.fps, maxBitrateMbps: mbps });
+}
+
+function applyRemoteFps(fps) {
+  const sess = getActiveRemoteSession();
+  if (!sess) return;
+  sess.prefs.fps = fps;
+  renderRemoteDisplayDrawer();
+  sendActiveStreamPrefs();
+  showToast('已切换目标帧率：' + fps + ' 帧');
+}
+
+function setRemoteQualityMode(mode) {
+  const sess = getActiveRemoteSession();
+  if (!sess) return;
+  sess.prefs.qualityMode = mode;
+  renderRemoteDisplayDrawer();
+  sendActiveStreamPrefs();
+}
+
+function applyRemotePreset(preset) {
+  const sess = getActiveRemoteSession();
+  if (!sess) return;
+  sess.prefs.qualityMode = 'preset';
+  sess.prefs.preset = preset;
+  renderRemoteDisplayDrawer();
+  sendActiveStreamPrefs();
+  const names = { auto: '自动原画', '8': '高清 8M', '14': '超清 14M', '30': '原画 30M' };
+  showToast('已切换画质：' + (names[preset] || preset));
+}
+
+function previewRemoteCustomMbps(val) {
+  const sess = getActiveRemoteSession();
+  if (!sess) return;
+  sess.prefs.customMbps = Number(val) || 20;
+  document.getElementById('rdCustomVal').textContent = sess.prefs.customMbps + ' Mbps';
+  document.getElementById('rdTrafficEst').innerHTML = '使用流量时，预估消耗：<strong>约 ' + estimateMBPerMin(sess.prefs.customMbps) + ' MB/分钟</strong>（上限 ' + sess.prefs.customMbps + ' Mbps）';
+}
+
+function applyRemoteCustomMbps(val) {
+  const sess = getActiveRemoteSession();
+  if (!sess) return;
+  sess.prefs.qualityMode = 'custom';
+  sess.prefs.customMbps = Number(val) || 20;
+  renderRemoteDisplayDrawer();
+  sendActiveStreamPrefs();
+  showToast('已应用自定义码率上限：' + sess.prefs.customMbps + ' Mbps');
+}
+
+function switchRemoteDisplay(displayId) {
+  const sess = getActiveRemoteSession();
+  if (!sess || !displayId) return;
+  if (sess.activeDisplayId === displayId) return;
+  sess.activeDisplayId = displayId;
+  expandedDisplayModeId = null;
+  renderRemoteDisplayDrawer();
+  remoteFrameCmd('sr-switch-display', { displayId });
+  showToast('正在切换显示屏…');
+}
+
+function toggleDisplayModePicker(displayId) {
+  expandedDisplayModeId = (expandedDisplayModeId === displayId) ? null : displayId;
+  renderRemoteDisplayDrawer();
+}
+
+function applyRemoteDisplayMode(displayId, width, height, hiDPI, restore) {
+  remoteFrameCmd('sr-set-mode', { displayId, width, height, hiDPI, restore });
+  expandedDisplayModeId = null;
+  renderRemoteDisplayDrawer();
+  showToast(restore ? '正在恢复原始分辨率…' : ('正在切换分辨率至 ' + width + '×' + height + '…'));
+}
+
+function addRemoteVirtualDisplay() {
+  const w = Math.max(1280, Math.min(2560, Math.round(window.screen.width || 1920)));
+  const h = Math.max(720, Math.min(1600, Math.round(window.screen.height || 1080)));
+  remoteFrameCmd('sr-add-virtual', { width: w, height: h, hiDPI: (window.devicePixelRatio || 1) >= 1.5 });
+  showToast('正在创建虚拟高分屏…');
+}
+
+async function kickRemoteSessions() {
+  try {
+    await apiPost('/api/action', { action: 'kickRemoteSessions' });
+    showToast('已立即断开当前远程控制会话');
+    setTimeout(refreshNow, 300);
+  } catch (err) {
+    showToast(err.message || '断开失败', true);
+  }
+}
+
 window.addEventListener('message', (e) => {
   const d = e && e.data;
-  if (!d || d.type !== 'sr-remote-stats') return;
-  const badge = document.getElementById('remoteStreamBadge');
-  if (!badge) return;
-  const parts = [];
-  if (d.width > 0 && d.height > 0) parts.push(d.width + '×' + d.height);
-  if (d.fps > 0) parts.push(d.fps + 'fps');
-  if (d.codec) parts.push(d.codec);
-  if (d.mbps > 0) parts.push(d.mbps.toFixed(1) + ' Mbps');
-  if (d.rtt >= 0) parts.push(d.rtt + 'ms');
-  if (parts.length) {
-    badge.textContent = parts.join(' · ');
-    badge.classList.remove('hidden');
+  if (!d || typeof d.type !== 'string') return;
+  const sess = remoteSessions.find(s => s.iframeEl && s.iframeEl.contentWindow === e.source) || getActiveRemoteSession();
+  if (!sess) return;
+  if (d.type === 'sr-remote-stats') {
+    sess.stats = d;
+    if (sess.id === activeRemoteSessionId) {
+      renderRemoteStreamBadge();
+      if (document.getElementById('remoteDisplayBackdrop').classList.contains('open') && sess.prefs.qualityMode === 'preset' && sess.prefs.preset === 'auto') {
+        renderRemoteDisplayDrawer();
+      }
+    }
+  } else if (d.type === 'sr-remote-status') {
+    if (Array.isArray(d.displays)) sess.displays = d.displays;
+    if (d.activeDisplayId) sess.activeDisplayId = d.activeDisplayId;
+    if (d.platform) sess.platform = d.platform;
+    if (sess.id === activeRemoteSessionId && document.getElementById('remoteDisplayBackdrop').classList.contains('open')) {
+      renderRemoteDisplayDrawer();
+    }
+  } else if (d.type === 'sr-mode-applied') {
+    if (!d.ok && d.error) showToast(d.error, true);
+    else if (d.ok) showToast('显示分辨率已更新');
   }
 });
 
@@ -2156,8 +2743,9 @@ async function submitVerifyCode() {
       code
     });
     const peerName = pendingRemotePeer.name || pendingRemotePeer.ip || pendingRemotePeer.deviceId;
+    const peerMeta = { deviceId: pendingRemotePeer.deviceId, ip: pendingRemotePeer.ip, name: peerName };
     closeVerifyCodeModal();
-    if (data.embedUrl) openRemoteStage(data.embedUrl, peerName);
+    if (data.embedUrl) openRemoteStage(data.embedUrl, peerName, peerMeta);
     else showToast('已建立远程连接');
   } catch (err) {
     errEl.textContent = err.message || '验证码校验失败';
@@ -2168,6 +2756,11 @@ async function submitVerifyCode() {
 }
 
 async function connectPeer(deviceId, ip, url, name, code) {
+  const existing = findRemoteSessionByPeer(deviceId, ip, name);
+  if (existing) {
+    resumeRemoteStage(existing.id);
+    return;
+  }
   const key = deviceId || ip || url;
   if (connectingPeers[key]) return;
   connectingPeers[key] = true;
@@ -2180,7 +2773,7 @@ async function connectPeer(deviceId, ip, url, name, code) {
       deviceId: deviceId || '', ip: ip || '', url: url || '', name: name || '', code: code || ''
     });
     if (data.needCode) openVerifyCodeModal({ deviceId, ip, url, name });
-    else if (data.embedUrl) openRemoteStage(data.embedUrl, name || ip || deviceId);
+    else if (data.embedUrl) openRemoteStage(data.embedUrl, name || ip || deviceId, { deviceId, ip, name: name || ip || deviceId });
   } catch (err) {
     showToast(err.message || '无法建立远程桌面连接', true);
   } finally {
@@ -2253,7 +2846,7 @@ async function connectManual() {
       return;
     }
     closeConnectModal();
-    if (data.embedUrl) openRemoteStage(data.embedUrl, dev);
+    if (data.embedUrl) openRemoteStage(data.embedUrl, dev, { deviceId: isURL || isIP ? '' : dev, ip: isIP ? dev : '', name: dev });
     else showToast('已建立远程连接');
   } catch (err) {
     errEl.textContent = err.message || '连接失败，请检查设备 ID 与验证码是否正确';
@@ -2264,8 +2857,16 @@ async function connectManual() {
 }
 
 document.addEventListener('keydown', (e) => {
+  if (e.ctrlKey && e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+    if (document.getElementById('remoteStageOverlay').classList.contains('open')) {
+      e.preventDefault();
+      remoteFrameCmd('sr-step-display', { delta: e.key === 'ArrowRight' ? 1 : -1 });
+      return;
+    }
+  }
   if (e.key !== 'Escape') return;
-  if (document.getElementById('connectModal').classList.contains('open')) closeConnectModal();
+  if (document.getElementById('remoteDisplayBackdrop').classList.contains('open')) closeRemoteDisplayDrawer();
+  else if (document.getElementById('connectModal').classList.contains('open')) closeConnectModal();
   else if (document.getElementById('verifyCodeModal').classList.contains('open')) closeVerifyCodeModal();
   else if (document.getElementById('permPassModal').classList.contains('open')) closePermPassModal();
 });
@@ -2408,7 +3009,11 @@ function renderChrome() {
   document.getElementById('navNodesBadge').textContent = String(routes.length);
 
   const meshB = document.getElementById('navRemoteBadge');
-  if (m.running) {
+  const activeIncoming = (s.remote && s.remote.activeSessions) || 0;
+  if (activeIncoming > 0) {
+    meshB.textContent = '受控中';
+    meshB.className = 'nav-badge warn';
+  } else if (m.running) {
     meshB.textContent = (m.onlineCount || 0) + '/' + (m.totalCount || 0);
     meshB.className = 'nav-badge ok';
   } else {
@@ -2419,6 +3024,24 @@ function renderChrome() {
   const taskB = document.getElementById('navTaskBadge');
   taskB.classList.toggle('hidden', !tasks.length);
   taskB.textContent = String(tasks.length);
+
+  // Topbar live controlled indicator & background remote sessions pill
+  const ctrlPill = document.getElementById('topControlledPill');
+  if (activeIncoming > 0) {
+    ctrlPill.classList.remove('hidden');
+    document.getElementById('topControlledText').textContent = '正在被远程控制' + (activeIncoming > 1 ? (' (' + activeIncoming + ')') : '');
+  } else {
+    ctrlPill.classList.add('hidden');
+  }
+
+  const sessPill = document.getElementById('topSessionsPill');
+  const stageOpen = document.getElementById('remoteStageOverlay').classList.contains('open');
+  if (remoteSessions.length > 0 && !stageOpen) {
+    sessPill.classList.remove('hidden');
+    document.getElementById('topSessionsText').textContent = remoteSessions.length + ' 台远程中 · 切回画面';
+  } else {
+    sessPill.classList.add('hidden');
+  }
 
   // Topbar status pills
   const tp = document.getElementById('topProxyPill');
@@ -2742,12 +3365,23 @@ function renderRemote() {
   } else if (r.running && r.needsPerm) {
     pill.className = 'pill pill-amber'; pill.textContent = '需系统授权';
     sub.textContent = '请完成下方 macOS 权限授权，即可允许其他设备远程查看与操作本机';
+  } else if (r.running && (r.activeSessions || 0) > 0) {
+    pill.className = 'pill pill-red'; pill.textContent = '正在被控制';
+    sub.textContent = '当前有 ' + r.activeSessions + ' 个活跃远程控制会话正在访问本机桌面';
   } else if (r.running) {
     pill.className = 'pill pill-green'; pill.textContent = '已就绪';
     sub.textContent = '你账号下的其他 SmartRealm 设备可凭验证码或安全密码远程控制本机';
   } else {
     pill.className = 'pill pill-gray'; pill.textContent = '未开启';
     sub.textContent = r.lastError ? ('上次开启失败：' + r.lastError) : '开启后，你的其他设备可随时通过验证码远程控制这台电脑';
+  }
+
+  const ctrlBanner = document.getElementById('hostControlledBanner');
+  const incomingCnt = (r.running && r.activeSessions) ? r.activeSessions : 0;
+  ctrlBanner.classList.toggle('hidden', incomingCnt <= 0);
+  if (incomingCnt > 0) {
+    const peerInfo = (r.sessionPeers && r.sessionPeers.length) ? ('（' + r.sessionPeers.join('、') + '）') : '';
+    document.getElementById('hostControlledText').textContent = '本机当前正被远程控制 · ' + incomingCnt + ' 个活跃会话' + peerInfo;
   }
 
   const codePanel = document.getElementById('codePanel');
@@ -2813,7 +3447,8 @@ function renderRemote() {
   grid.classList.remove('hidden');
   cntEl.textContent = onlinePeers.length + ' 台在线 · 共 ' + peers.length + ' 台';
 
-  const remoteSig = peers.map(p => (p.deviceId || '') + ':' + (p.ip || '') + ':' + (p.name || '') + ':' + (p.online ? 1 : 0) + ':' + (p.linkType || '') + ':' + (connectingPeers[p.deviceId || p.ip] ? 1 : 0)).join(',');
+  const openKeys = remoteSessions.map(x => x.deviceId || x.ip || x.name).join('|');
+  const remoteSig = openKeys + '||' + peers.map(p => (p.deviceId || '') + ':' + (p.ip || '') + ':' + (p.name || '') + ':' + (p.online ? 1 : 0) + ':' + (p.linkType || '') + ':' + (connectingPeers[p.deviceId || p.ip] ? 1 : 0)).join(',');
   if (remoteSig === lastRemoteSig) return;
   lastRemoteSig = remoteSig;
 
@@ -2822,12 +3457,16 @@ function renderRemote() {
     const canControl = !!(p.online && p.deviceId);
     const key = p.deviceId || p.ip;
     const busy = !!connectingPeers[key];
+    const activeSess = findRemoteSessionByPeer(p.deviceId, p.ip, p.name);
     const metaParts = [friendlyOS(p.os)];
     if (p.online) { const lk = friendlyLink(p.linkType); if (lk) metaParts.push(lk); }
     else metaParts.push('离线');
+    if (activeSess) metaParts.push('远程连接中');
 
     let actionHTML = '';
-    if (!p.online) actionHTML = '<span class="pill pill-gray">离线</span>';
+    if (activeSess) {
+      actionHTML = '<button class="btn btn-sm btn-primary" onclick="resumeRemoteStage(\'' + esc(activeSess.id) + '\')">切回画面</button>';
+    } else if (!p.online) actionHTML = '<span class="pill pill-gray">离线</span>';
     else if (canControl) {
       actionHTML = '<button class="btn btn-sm btn-primary" ' + (busy ? 'disabled' : '') + ' onclick="connectPeer(\'' + esc(p.deviceId) + '\',\'' + esc(p.ip) + '\',\'' + esc(p.remoteUrl || '') + '\',\'' + esc(p.name).replace(/'/g, "\\'") + '\')">' + (busy ? '正在连接…' : '进入桌面') + '</button>';
     } else {

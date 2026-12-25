@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "1.6.3"
+	agentVersion           = "1.6.4"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -1910,6 +1910,9 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		},
 		OnSetRemotePolicy: func(sameAccountNoCode *bool, rotatePolicy string) error {
 			return remoteMgr.SetSecurityPolicy(sameAccountNoCode, rotatePolicy)
+		},
+		OnKickRemoteSessions: func() error {
+			return remoteMgr.DisconnectAllSessions(ctx)
 		},
 		GetRemoteStatus: func() remoteAssistStatus {
 			return remoteMgr.Status()
