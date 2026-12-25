@@ -517,6 +517,49 @@ function SubscriptionPage() {
     fid: number
     label: string
   } | null>(null)
+
+  type LocalDetectedApp = {
+    id: string
+    name: string
+    toolGroup: string
+    format: string
+    path: string
+    running: boolean
+    importMethod: string
+    importHint: string
+  }
+  const [localApps, setLocalApps] = useState<LocalDetectedApp[]>([])
+  const [localAgentDetected, setLocalAgentDetected] = useState(false)
+  const [localBuiltinRunning, setLocalBuiltinRunning] = useState(false)
+  const [probingLocalApps, setProbingLocalApps] = useState(false)
+  const [importingAppId, setImportingAppId] = useState<string | null>(null)
+
+  const probeLocalApps = async () => {
+    setProbingLocalApps(true)
+    const ctrl = new AbortController()
+    const timer = setTimeout(() => ctrl.abort(), 1800)
+    try {
+      const res = await fetch('http://127.0.0.1:28931/apps', {
+        signal: ctrl.signal,
+        cache: 'no-store',
+      })
+      if (res.ok) {
+        const data = await res.json()
+        setLocalAgentDetected(true)
+        setLocalBuiltinRunning(!!data?.builtinRunning)
+        setLocalApps(Array.isArray(data?.apps) ? data.apps : [])
+      }
+    } catch {
+      // Agent not installed or older than v0.9.2
+    } finally {
+      clearTimeout(timer)
+      setProbingLocalApps(false)
+    }
+  }
+
+  useEffect(() => {
+    void probeLocalApps()
+  }, [])
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
   const [rotateConfirmOpen, setRotateConfirmOpen] = useState(false)
   const [selectedMobileId, setSelectedMobileId] = useState<string>('')
@@ -806,6 +849,53 @@ function SubscriptionPage() {
     : qrMode === 'deeplink' && mobileLaunchURL
       ? mobileLaunchURL
       : mobileCopyURL
+
+  const handleDirectImport = async (app: {
+    id: string
+    name: string
+    format: string
+  }) => {
+    if (!activeFile) return
+    const targetSubURL = activeFile.raw_output
+      ? buildSubscriptionURL(
+          activeFile.filename,
+          activeFile.file_short_code,
+          activeFile.custom_short_code,
+          undefined
+        )
+      : buildSubscriptionURL(
+          activeFile.filename,
+          activeFile.file_short_code,
+          activeFile.custom_short_code,
+          app.format || 'clash'
+        )
+    if (!targetSubURL) {
+      toast.error('当前订阅链接尚未就绪')
+      return
+    }
+    setImportingAppId(app.id)
+    try {
+      const res = await fetch('http://127.0.0.1:28931/import-app', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          appId: app.id,
+          subUrl: targetSubURL,
+          name: activeFile.name || 'SmartRealm',
+        }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok || !data?.ok) {
+        toast.error(data?.error || `导入到 ${app.name} 失败`)
+      } else {
+        toast.success(data.message || `已直接导入到 ${app.name}`)
+      }
+    } catch {
+      toast.error('未连接到本机 SmartRealm Agent（需 v0.9.2+）')
+    } finally {
+      setImportingAppId(null)
+    }
+  }
 
   const handleCopy = async (urlText: string, label: string) => {
     if (!urlText) return
@@ -1264,6 +1354,74 @@ function SubscriptionPage() {
                     </div>
                   )}
 
+                  {/* Auto-Detected Installed Local Apps -> 1-Click Direct Import */}
+                  {!activeFile.raw_output && localAgentDetected && (
+                    <div className='rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3 space-y-2.5'>
+                      <div className='flex items-center justify-between gap-2 flex-wrap'>
+                        <span className='inline-flex items-center gap-1.5 text-xs font-semibold text-foreground'>
+                          <span className='inline-block size-2 rounded-full bg-emerald-500' />
+                          已检测到本机可导入应用
+                          {localApps.length > 0 && (
+                            <span className='rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300'>
+                              {localApps.length} 个第三方 + 内置内核
+                            </span>
+                          )}
+                        </span>
+                        <button
+                          type='button'
+                          className='inline-flex items-center gap-1 rounded-md border border-border bg-background/80 px-2 py-0.5 text-[11px] text-muted-foreground hover:text-foreground cursor-pointer'
+                          disabled={probingLocalApps}
+                          onClick={() => void probeLocalApps()}
+                        >
+                          <RefreshCw className={`size-3 ${probingLocalApps ? 'animate-spin' : ''}`} />
+                          <span>重新检测</span>
+                        </button>
+                      </div>
+                      <div className='flex flex-col gap-1.5'>
+                        <div className='flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-background/80 px-2.5 py-2'>
+                          <div className='min-w-0 flex items-center gap-2'>
+                            <span className='text-xs font-semibold text-foreground'>SmartRealm 内置内核</span>
+                            <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${localBuiltinRunning ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' : 'bg-muted text-muted-foreground'}`}>
+                              {localBuiltinRunning ? '运行中' : '就绪'}
+                            </span>
+                          </div>
+                          <button
+                            type='button'
+                            className={s.secondaryBtn}
+                            style={{ height: 28, padding: '0 10px', fontSize: 11.5 }}
+                            disabled={importingAppId === 'builtin'}
+                            onClick={() => void handleDirectImport({ id: 'builtin', name: 'SmartRealm 内置内核', format: 'clash' })}
+                          >
+                            {importingAppId === 'builtin' ? '导入中…' : '一键导入并生效'}
+                          </button>
+                        </div>
+                        {localApps.map((app) => (
+                          <div
+                            key={app.id}
+                            className='flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-background/80 px-2.5 py-2'
+                          >
+                            <div className='min-w-0 flex flex-wrap items-center gap-1.5'>
+                              <span className='text-xs font-semibold text-foreground'>{app.name}</span>
+                              <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${app.running ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' : 'bg-primary/10 text-primary'}`}>
+                                {app.running ? '运行中' : '已安装'}
+                              </span>
+                              <span className='text-[10.5px] text-muted-foreground'>{app.importHint}</span>
+                            </div>
+                            <button
+                              type='button'
+                              className={s.secondaryBtn}
+                              style={{ height: 28, padding: '0 10px', fontSize: 11.5 }}
+                              disabled={importingAppId === app.id}
+                              onClick={() => void handleDirectImport(app)}
+                            >
+                              {importingAppId === app.id ? '导入中…' : '直接导入'}
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                   {/* Legacy Third-Party Clients (v2rayN / Clash Verge / FlClash) */}
                   <details open={!!activeFile.raw_output} className='rounded-xl border border-border/70 bg-muted/15 p-3'>
                     <summary className='cursor-pointer select-none text-xs font-semibold text-muted-foreground hover:text-foreground'>
@@ -1276,6 +1434,7 @@ function SubscriptionPage() {
                     <div className={s.toolGrid}>
                       {desktopPlat.tools.map((tool) => {
                         const isToolActive = tool.id === desktopTool.id
+                        const matchedInstalled = localApps.find((a) => a.toolGroup === tool.scheme)
                         return (
                           <button
                             key={tool.id}
@@ -1293,14 +1452,21 @@ function SubscriptionPage() {
                             <div className={s.toolCardBody}>
                               <div className={s.toolCardHead}>
                                 <strong>{tool.name}</strong>
-                                <span
-                                  className={s.toolTag}
-                                  data-tone={
-                                    tool.fixedExit ? 'fixed' : 'single'
-                                  }
-                                >
-                                  {tool.fixedExit ? '双跳固定' : '标准'}
-                                </span>
+                                <div className='inline-flex items-center gap-1'>
+                                  {matchedInstalled && (
+                                    <span className='rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300'>
+                                      {matchedInstalled.running ? '运行中' : '已安装'}
+                                    </span>
+                                  )}
+                                  <span
+                                    className={s.toolTag}
+                                    data-tone={
+                                      tool.fixedExit ? 'fixed' : 'single'
+                                    }
+                                  >
+                                    {tool.fixedExit ? '双跳固定' : '标准'}
+                                  </span>
+                                </div>
                               </div>
                               <p className={s.toolDesc}>{tool.desc}</p>
                             </div>

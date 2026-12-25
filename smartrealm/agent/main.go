@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "0.9.1"
+	agentVersion           = "0.9.2"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -444,8 +444,11 @@ func (c *AgentConfig) privKey() (ed25519.PrivateKey, error) {
 	return ed25519.PrivateKey(b), nil
 }
 
-// Set at build time via -ldflags "-X main.cnEntryOrigin=https://..."
-var cnEntryOrigin string
+// Set at build time via -ldflags "-X main.cnEntryOrigin=https://... -X main.siteOrigin=https://..."
+var (
+	cnEntryOrigin string
+	siteOrigin    string
+)
 
 func (c *AgentConfig) overviewURL() string {
 	return strings.TrimRight(c.Server, "/") + "/api/smartrealm/overview"
@@ -1399,7 +1402,7 @@ func cmdRun(args []string) error {
 
 	var triggerUpgradeMu sync.Mutex
 	var triggerUpgradeFn func(string)
-	closeLocalServer := startLocalVersionServer(ctx, cfg, model, osUser, &proxyActive, getActiveClashBase, func(target string) {
+	closeLocalServer := startLocalVersionServer(ctx, cfg, model, osUser, &proxyActive, getActiveClashBase, coreMgr, func(target string) {
 		triggerUpgradeMu.Lock()
 		fn := triggerUpgradeFn
 		triggerUpgradeMu.Unlock()
@@ -2391,10 +2394,18 @@ func fetchLiveConnections(ctx context.Context, apiBase, secret string) (*liveCon
 // startLocalVersionServer binds ONLY on 127.0.0.1:28931 and serves a tiny read-only
 // GET /version JSON payload, CORS-protected GET /connections snapshot, and POST /upgrade trigger
 // so the SmartRealm web panel can inspect live routing and trigger Ed25519-verified hot-updates.
-func startLocalVersionServer(ctx context.Context, cfg *AgentConfig, model, osUser string, proxyActive *atomic.Bool, getClashBase func() string, onUpgrade func(string)) func() {
+func startLocalVersionServer(ctx context.Context, cfg *AgentConfig, model, osUser string, proxyActive *atomic.Bool, getClashBase func() string, coreMgr *CoreManager, onUpgrade func(string)) func() {
 	allowedOrigin := strings.TrimRight(strings.TrimSpace(cfg.Server), "/")
+	cnAllowed := strings.TrimRight(strings.TrimSpace(cnEntryOrigin), "/")
+	siteAllowed := strings.TrimRight(strings.TrimSpace(siteOrigin), "/")
 	isAllowedOrigin := func(origin string) bool {
-		return origin != "" && (origin == allowedOrigin || strings.HasPrefix(origin, "http://localhost") || strings.HasPrefix(origin, "http://127.0.0.1"))
+		if origin == "" {
+			return false
+		}
+		if origin == allowedOrigin || (cnAllowed != "" && origin == cnAllowed) || (siteAllowed != "" && origin == siteAllowed) {
+			return true
+		}
+		return strings.HasPrefix(origin, "http://localhost") || strings.HasPrefix(origin, "http://127.0.0.1")
 	}
 	ln, err := net.Listen("tcp", localStatusListenAddr)
 	if err != nil {
@@ -2476,6 +2487,65 @@ func startLocalVersionServer(ctx context.Context, cfg *AgentConfig, model, osUse
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(snap)
+	})
+	mux.HandleFunc("/apps", func(w http.ResponseWriter, r *http.Request) {
+		originOK := setCORS(w, r)
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if !originOK {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		apps := detectInstalledProxyApps()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"os":             runtime.GOOS,
+			"arch":           runtime.GOARCH,
+			"builtinRunning": coreMgr != nil && coreMgr.IsRunning(),
+			"apps":           apps,
+		})
+	})
+	mux.HandleFunc("/import-app", func(w http.ResponseWriter, r *http.Request) {
+		originOK := setCORS(w, r)
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if !originOK {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		var req struct {
+			AppID  string `json:"appId"`
+			SubURL string `json:"subUrl"`
+			Name   string `json:"name"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		apiBase := ""
+		if getClashBase != nil {
+			apiBase = getClashBase()
+		}
+		msg, err := importSubscriptionToLocalApp(r.Context(), req.AppID, req.SubURL, req.Name, apiBase, cfg.effectiveClashSecret(), coreMgr)
+		w.Header().Set("Content-Type", "application/json")
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "message": msg})
 	})
 	mux.HandleFunc("/upgrade", func(w http.ResponseWriter, r *http.Request) {
 		originOK := setCORS(w, r)
