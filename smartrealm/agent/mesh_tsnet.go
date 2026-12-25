@@ -557,11 +557,18 @@ var srActiveDisplayId='';
 var srStatusCache=null;
 var srModesCache={};
 var srUserPrefs={fps:0,maxBitrateMbps:undefined};
-var srLastPC=null,srPrevBytes=0,srPrevTs=0,srVideoReadySent=false;
+var srLastPC=null,srPrevBytes=0,srPrevTs=0,srVideoReadySent=false,srAutoBitrateApplied=0;
 
+function srFocusStage(){
+  try{
+    var st=document.getElementById('stage');
+    if(st&&typeof st.focus==='function')st.focus({preventScroll:true});
+  }catch(_){}
+}
 function srNotifyVideoReady(vid){
   if(srVideoReadySent||!vid||!vid.videoWidth||!vid.videoHeight)return;
   srVideoReadySent=true;
+  srFocusStage();
   srPost({type:'sr-video-ready',width:vid.videoWidth,height:vid.videoHeight});
 }
 window.addEventListener('DOMContentLoaded',function(){
@@ -571,6 +578,8 @@ window.addEventListener('DOMContentLoaded',function(){
       vid.addEventListener(ev,function(){srNotifyVideoReady(vid);});
     });
   }
+  window.addEventListener('pointerdown',srFocusStage,true);
+  window.addEventListener('focus',srFocusStage);
 });
 
 function srPost(payload){
@@ -625,6 +634,9 @@ function srSendStatusSnapshot(d){
     platform:d.platform||'',
     codecs:d.codecs||[],
     displays:disps,
+    accessibility:d.accessibility!==false,
+    screenRecording:d.screenRecording!==false,
+    remoteUnlock:!!d.remoteUnlock,
     codec:dp.codec||'auto',
     viewMode:dp.view||'fit',
     audio:audioOn
@@ -775,6 +787,23 @@ setInterval(function(){
           out.rtt=Math.round(r.currentRoundTripTime*1000);
         }
       });
+      // Full-Auto adaptive clarity: when user hasn't manually overridden bitrate, set crisp target based on live RTT
+      if(srUserPrefs.maxBitrateMbps===undefined&&srSessionId&&out.rtt>=0){
+        var autoCap=out.rtt<30?24:(out.rtt<80?14:6);
+        if(autoCap!==srAutoBitrateApplied){
+          srAutoBitrateApplied=autoCap;
+          var targetFps=60;
+          if(srStatusCache&&Array.isArray(srStatusCache.displays)){
+            var ad=srStatusCache.displays.find(function(x){return x.id===srActiveDisplayId;})||srStatusCache.displays[0];
+            if(ad&&Number(ad.refreshRate)>0)targetFps=Math.min(120,Math.round(Number(ad.refreshRate)));
+          }
+          origFetchRef('/api/sessions/'+encodeURIComponent(srSessionId)+'/stream',{
+            method:'POST',
+            headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({fps:srUserPrefs.fps>0?srUserPrefs.fps:targetFps,updateBitrate:true,maxBitrateMbps:autoCap})
+          }).catch(function(){});
+        }
+      }
       srPost(out);
     }).catch(function(){srPost(out);});
   }else if(out.width>0){
@@ -807,6 +836,8 @@ window.addEventListener('message',function(e){
   if(!d||typeof d.type!=='string')return;
   if(d.type==='sr-get-status'){
     srFetchAndSendStatus();
+  }else if(d.type==='sr-focus-stage'){
+    srFocusStage();
   }else if(d.type==='sr-set-stream'){
     var fps=Number(d.fps)||60;
     var mbps=(d.maxBitrateMbps===null||d.maxBitrateMbps===undefined)?null:Number(d.maxBitrateMbps);

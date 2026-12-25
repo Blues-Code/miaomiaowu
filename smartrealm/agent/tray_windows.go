@@ -40,17 +40,22 @@ var (
 	procSetWindowPos        = winUser32.NewProc("SetWindowPos")
 	procMonitorFromWindow   = winUser32.NewProc("MonitorFromWindow")
 	procGetMonitorInfoW     = winUser32.NewProc("GetMonitorInfoW")
+	procSetWindowTextW      = winUser32.NewProc("SetWindowTextW")
+	procPostMessageW        = winUser32.NewProc("PostMessageW")
 	winIconOnce             sync.Once
 	winIconSmall            uintptr
 	winIconBig              uintptr
 
-	winPanelMu       sync.Mutex
-	winPanelWV       webview2.WebView
-	winPanelHWND     uintptr
-	winFullscreen    bool
-	winSavedStyle    uintptr
-	winSavedRect     winRect
-	winWasMaximized  bool
+	winPanelMu      sync.Mutex
+	winPanelWV      webview2.WebView
+	winPanelHWND    uintptr
+	winRemoteWV     webview2.WebView
+	winRemoteHWND   uintptr
+	winFullscreen   bool
+	winFSScopeHWND  uintptr
+	winSavedStyle   uintptr
+	winSavedRect    winRect
+	winWasMaximized bool
 )
 
 type winRect struct {
@@ -66,7 +71,12 @@ type winMonitorInfo struct {
 
 func setMainWindowMode(mode string) {
 	winPanelMu.Lock()
+	m := strings.TrimSpace(mode)
 	hwnd := winPanelHWND
+	if m == "remoteFullscreen" && winRemoteHWND != 0 {
+		hwnd = winRemoteHWND
+		m = "toggleFullscreen"
+	}
 	if hwnd == 0 {
 		winPanelMu.Unlock()
 		return
@@ -86,23 +96,28 @@ func setMainWindowMode(mode string) {
 		if !winFullscreen {
 			return
 		}
+		target := winFSScopeHWND
+		if target == 0 {
+			target = hwnd
+		}
 		winFullscreen = false
+		winFSScopeHWND = 0
 		if winSavedStyle != 0 {
-			procSetWindowLongW.Call(hwnd, gwlStyle, winSavedStyle)
+			procSetWindowLongW.Call(target, gwlStyle, winSavedStyle)
 		}
 		w := winSavedRect.Right - winSavedRect.Left
 		h := winSavedRect.Bottom - winSavedRect.Top
 		if w > 100 && h > 100 {
-			procSetWindowPos.Call(hwnd, 0,
+			procSetWindowPos.Call(target, 0,
 				uintptr(winSavedRect.Left), uintptr(winSavedRect.Top),
 				uintptr(w), uintptr(h),
 				swpFrameChanged|swpNoOwnerZOrder|swpShowWindow)
 		}
 		if winWasMaximized {
-			procShowWindow.Call(hwnd, swMaximize)
+			procShowWindow.Call(target, swMaximize)
 		}
 	}
-	switch strings.TrimSpace(mode) {
+	switch m {
 	case "enterRemote":
 		if !winFullscreen {
 			var cur winRect
@@ -148,6 +163,7 @@ func setMainWindowMode(mode string) {
 			ok, _, _ := procGetMonitorInfoW.Call(mon, uintptr(unsafe.Pointer(&mi)))
 			if ok != 0 {
 				winFullscreen = true
+				winFSScopeHWND = hwnd
 				procSetWindowLongW.Call(hwnd, gwlStyle, style & ^uintptr(wsOverlappedWindow))
 				w := mi.RcMonitor.Right - mi.RcMonitor.Left
 				h := mi.RcMonitor.Bottom - mi.RcMonitor.Top
@@ -161,6 +177,121 @@ func setMainWindowMode(mode string) {
 		}
 	}
 	winPanelMu.Unlock()
+}
+
+func openRemoteDeskWindow(urlStr, title string) {
+	urlStr = strings.TrimSpace(urlStr)
+	if urlStr == "" {
+		return
+	}
+	if strings.TrimSpace(title) == "" {
+		title = "SmartRealm 远程桌面"
+	}
+	winPanelMu.Lock()
+	if winRemoteWV != nil && winRemoteHWND != 0 {
+		hwnd := winRemoteHWND
+		winPanelMu.Unlock()
+		if p, err := syscall.UTF16PtrFromString(title); err == nil {
+			procSetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(p)))
+		}
+		const swRestore = 9
+		procShowWindow.Call(hwnd, swRestore)
+		procSetForegroundWindow.Call(hwnd)
+		return
+	}
+	winPanelMu.Unlock()
+
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		wv := webview2.NewWithOptions(webview2.WebViewOptions{
+			Debug:     false,
+			DataPath:  winAppProfileDir(),
+			AutoFocus: true,
+			WindowOptions: webview2.WindowOptions{
+				Title:  title,
+				Width:  1280,
+				Height: 800,
+				IconId: 1,
+				Center: true,
+			},
+		})
+		if wv == nil {
+			openEdgeAppFallback(urlStr, 1280, 800)
+			return
+		}
+		hwnd := uintptr(wv.Window())
+		applyIconToHWND(hwnd)
+		wv.SetSize(860, 560, webview2.HintMin)
+
+		winPanelMu.Lock()
+		winRemoteWV = wv
+		winRemoteHWND = hwnd
+		winPanelMu.Unlock()
+
+		// Smooth 4-corner expand toward work area
+		go func(h uintptr) {
+			time.Sleep(80 * time.Millisecond)
+			const (
+				monitorDefaultNear = 2
+				swpNoOwnerZOrder   = 0x0200
+				swpShowWindow      = 0x0040
+				swMaximize         = 3
+			)
+			var cur winRect
+			procGetWindowRect.Call(h, uintptr(unsafe.Pointer(&cur)))
+			mon, _, _ := procMonitorFromWindow.Call(h, monitorDefaultNear)
+			var mi winMonitorInfo
+			mi.CbSize = uint32(unsafe.Sizeof(mi))
+			if ok, _, _ := procGetMonitorInfoW.Call(mon, uintptr(unsafe.Pointer(&mi))); ok != 0 && cur.Right > cur.Left {
+				dst := mi.RcWork
+				for i := 1; i <= 10; i++ {
+					t := float64(i) / 10.0
+					ease := 1 - (1-t)*(1-t)*(1-t)
+					l := cur.Left + int32(float64(dst.Left-cur.Left)*ease)
+					tp := cur.Top + int32(float64(dst.Top-cur.Top)*ease)
+					r := cur.Right + int32(float64(dst.Right-cur.Right)*ease)
+					b := cur.Bottom + int32(float64(dst.Bottom-cur.Bottom)*ease)
+					procSetWindowPos.Call(h, 0, uintptr(l), uintptr(tp), uintptr(r-l), uintptr(b-tp), swpNoOwnerZOrder|swpShowWindow)
+					time.Sleep(15 * time.Millisecond)
+				}
+				procShowWindow.Call(h, swMaximize)
+			}
+		}(hwnd)
+
+		wv.Navigate(urlStr)
+		wv.Run()
+		wv.Destroy()
+
+		winPanelMu.Lock()
+		if winRemoteWV == wv {
+			winRemoteWV = nil
+			winRemoteHWND = 0
+		}
+		winPanelMu.Unlock()
+		clearRemoteDeskSessions()
+	}()
+}
+
+func setRemoteDeskTitle(title string) {
+	winPanelMu.Lock()
+	hwnd := winRemoteHWND
+	winPanelMu.Unlock()
+	if hwnd != 0 && strings.TrimSpace(title) != "" {
+		if p, err := syscall.UTF16PtrFromString(strings.TrimSpace(title)); err == nil {
+			procSetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(p)))
+		}
+	}
+}
+
+func closeRemoteDeskWindow() {
+	winPanelMu.Lock()
+	hwnd := winRemoteHWND
+	winPanelMu.Unlock()
+	if hwnd != 0 {
+		const wmClose = 0x0010
+		procPostMessageW.Call(hwnd, wmClose, 0, 0)
+	}
 }
 
 func winAppProfileDir() string {

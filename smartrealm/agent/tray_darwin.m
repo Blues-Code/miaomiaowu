@@ -12,6 +12,8 @@
 @property (strong) NSWindow *mainWindow;
 @property (strong) WKWebView *webView;
 @property (assign) BOOL mainLoaded;
+@property (strong) NSWindow *remoteDeskWindow;
+@property (strong) WKWebView *remoteDeskWebView;
 @property (strong) NSString *panelURL;
 @property (assign) BOOL autoShowOnLaunch;
 @property (assign) NSRect preRemoteFrame;
@@ -157,14 +159,15 @@ static SRAppDelegate *srDelegate = nil;
     NSString *action = dict[@"action"];
     if (![action isKindOfClass:[NSString class]]) return;
 
+    NSWindow *targetWin = (message.webView == self.remoteDeskWebView && self.remoteDeskWindow) ? self.remoteDeskWindow : self.mainWindow;
     if ([action isEqualToString:@"drag"]) {
         NSEvent *ev = [NSApp currentEvent];
-        if (ev && self.mainWindow) {
-            [self.mainWindow performWindowDragWithEvent:ev];
+        if (ev && targetWin) {
+            [targetWin performWindowDragWithEvent:ev];
         }
     } else if ([action isEqualToString:@"zoom"]) {
-        if (self.mainWindow) {
-            [self.mainWindow performZoom:nil];
+        if (targetWin) {
+            [targetWin performZoom:nil];
         }
     } else if ([action isEqualToString:@"appearance"]) {
         NSString *mode = dict[@"mode"];
@@ -177,6 +180,7 @@ static SRAppDelegate *srDelegate = nil;
             }
         }
         if (self.mainWindow) self.mainWindow.appearance = ap;
+        if (self.remoteDeskWindow) self.remoteDeskWindow.appearance = ap;
         if (self.popover) self.popover.appearance = ap;
     }
 }
@@ -214,6 +218,14 @@ static SRAppDelegate *srDelegate = nil;
 - (void)windowWillClose:(NSNotification *)notification {
     NSWindow *w = notification.object;
     if (!w || w == self.mainWindow) return;
+    if (w == self.remoteDeskWindow) {
+        if (self.remoteDeskWebView) {
+            [self.remoteDeskWebView loadHTMLString:@"" baseURL:nil];
+        }
+        self.remoteDeskWindow = nil;
+        self.remoteDeskWebView = nil;
+        return;
+    }
     NSArray<NSString *> *keys = [self.remoteWindows allKeysForObject:w];
     for (NSString *k in keys) {
         [self.remoteWindows removeObjectForKey:k];
@@ -318,8 +330,105 @@ static SRAppDelegate *srDelegate = nil;
     self.statusItem.button.toolTip = tip;
 }
 
+- (void)openRemoteDeskWithURL:(NSString *)urlStr title:(NSString *)title {
+    if (!urlStr || urlStr.length == 0) return;
+    if (self.popover && self.popover.isShown) {
+        [self.popover performClose:nil];
+    }
+    NSString *winTitle = (title && title.length > 0) ? title : @"远程桌面";
+    if (self.remoteDeskWindow) {
+        self.remoteDeskWindow.title = winTitle;
+        if (self.remoteDeskWindow.isMiniaturized) {
+            [self.remoteDeskWindow deminiaturize:nil];
+        }
+        [self.remoteDeskWindow makeKeyAndOrderFront:nil];
+        [NSApp activateIgnoringOtherApps:YES];
+        return;
+    }
+
+    NSScreen *scr = (self.mainWindow && self.mainWindow.screen) ? self.mainWindow.screen : [NSScreen mainScreen];
+    NSRect vf = scr ? scr.visibleFrame : NSMakeRect(0, 0, 1440, 900);
+    CGFloat tw = floor(vf.size.width * 0.90);
+    CGFloat th = floor(vf.size.height * 0.90);
+    if (tw < 1180) tw = MIN(vf.size.width, 1180);
+    if (th < 740) th = MIN(vf.size.height, 740);
+    NSRect target = NSMakeRect(
+        vf.origin.x + floor((vf.size.width - tw) / 2.0),
+        vf.origin.y + floor((vf.size.height - th) / 2.0),
+        tw, th);
+    // Start slightly smaller around center and bloom outward toward all 4 corners
+    CGFloat sw = floor(tw * 0.78);
+    CGFloat sh = floor(th * 0.78);
+    NSRect startRect = NSMakeRect(
+        NSMidX(target) - floor(sw / 2.0),
+        NSMidY(target) - floor(sh / 2.0),
+        sw, sh);
+
+    NSWindowStyleMask style = NSWindowStyleMaskTitled |
+                              NSWindowStyleMaskClosable |
+                              NSWindowStyleMaskMiniaturizable |
+                              NSWindowStyleMaskResizable |
+                              NSWindowStyleMaskFullSizeContentView;
+    NSWindow *win = [[NSWindow alloc] initWithContentRect:startRect
+                                                styleMask:style
+                                                  backing:NSBackingStoreBuffered
+                                                    defer:NO];
+    win.title = winTitle;
+    win.titleVisibility = NSWindowTitleHidden;
+    win.titlebarAppearsTransparent = YES;
+    win.movableByWindowBackground = NO;
+    win.minSize = NSMakeSize(860, 560);
+    win.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
+    win.releasedWhenClosed = YES;
+    win.delegate = self;
+    if (self.mainWindow && self.mainWindow.appearance) {
+        win.appearance = self.mainWindow.appearance;
+    }
+
+    WKWebViewConfiguration *cfg = [[WKWebViewConfiguration alloc] init];
+    cfg.preferences.javaScriptCanOpenWindowsAutomatically = NO;
+    if (@available(macOS 10.12, *)) {
+        cfg.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
+    }
+    if (@available(macOS 12.3, *)) {
+        cfg.preferences.elementFullscreenEnabled = YES;
+    }
+    [cfg.userContentController addScriptMessageHandler:self name:@"srNative"];
+
+    WKWebView *wv = [[WKWebView alloc] initWithFrame:win.contentView.bounds configuration:cfg];
+    wv.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    [win.contentView addSubview:wv];
+
+    NSURL *u = [NSURL URLWithString:urlStr];
+    if (u) {
+        [wv loadRequest:[NSURLRequest requestWithURL:u]];
+    }
+
+    self.remoteDeskWindow = win;
+    self.remoteDeskWebView = wv;
+    win.alphaValue = 0.0;
+    [win makeKeyAndOrderFront:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
+        ctx.duration = 0.28;
+        ctx.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+        [[win animator] setFrame:target display:YES];
+        [[win animator] setAlphaValue:1.0];
+    } completionHandler:nil];
+}
+
 - (void)applyMainWindowMode:(NSString *)mode {
-    if (!self.mainWindow || !mode) return;
+    if (!mode) return;
+    if ([mode isEqualToString:@"remoteFullscreen"]) {
+        if (self.remoteDeskWindow) {
+            [self.remoteDeskWindow toggleFullScreen:nil];
+        } else if (self.mainWindow) {
+            [self.mainWindow toggleFullScreen:nil];
+        }
+        return;
+    }
+    if (!self.mainWindow) return;
     BOOL isFS = (self.mainWindow.styleMask & NSWindowStyleMaskFullScreen) != 0;
     if ([mode isEqualToString:@"toggleFullscreen"]) {
         [self.mainWindow toggleFullScreen:nil];
@@ -437,6 +546,41 @@ void sr_mac_show_popover(void) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if (srDelegate) {
                 [srDelegate showMainWindow:nil];
+            }
+        });
+    }
+}
+
+void sr_mac_open_remote_desk(const char *urlStr, const char *title) {
+    if (!urlStr) return;
+    @autoreleasepool {
+        NSString *u = [NSString stringWithUTF8String:urlStr];
+        NSString *t = title ? [NSString stringWithUTF8String:title] : @"远程桌面";
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (srDelegate) {
+                [srDelegate openRemoteDeskWithURL:u title:t];
+            }
+        });
+    }
+}
+
+void sr_mac_set_remote_desk_title(const char *title) {
+    if (!title) return;
+    @autoreleasepool {
+        NSString *t = [NSString stringWithUTF8String:title];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (srDelegate && srDelegate.remoteDeskWindow) {
+                srDelegate.remoteDeskWindow.title = t;
+            }
+        });
+    }
+}
+
+void sr_mac_close_remote_desk(void) {
+    @autoreleasepool {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (srDelegate && srDelegate.remoteDeskWindow) {
+                [srDelegate.remoteDeskWindow close];
             }
         });
     }

@@ -11,6 +11,9 @@ void sr_mac_start(const char *panelURL, const void *iconBytes, int iconLen, int 
 void sr_mac_set_icon(const void *iconBytes, int iconLen);
 void sr_mac_set_tooltip(const char *tip);
 void sr_mac_open_remote_window(const char *urlStr, const char *title);
+void sr_mac_open_remote_desk(const char *urlStr, const char *title);
+void sr_mac_set_remote_desk_title(const char *title);
+void sr_mac_close_remote_desk(void);
 void sr_mac_window_mode(const char *mode);
 void sr_mac_show_popover(void);
 void sr_mac_stop(void);
@@ -93,6 +96,49 @@ func openRemoteViewerWindow(targetURL, title string) {
 	defer C.free(unsafe.Pointer(cURL))
 	defer C.free(unsafe.Pointer(cTitle))
 	C.sr_mac_open_remote_window(cURL, cTitle)
+}
+
+func openRemoteDeskWindow(urlStr, title string) {
+	urlStr = strings.TrimSpace(urlStr)
+	if urlStr == "" {
+		return
+	}
+	trayMu.Lock()
+	active := trayActive
+	trayMu.Unlock()
+	if !active {
+		openURLInBrowser(urlStr)
+		return
+	}
+	if strings.TrimSpace(title) == "" {
+		title = "SmartRealm 远程桌面"
+	}
+	cURL := C.CString(urlStr)
+	cTitle := C.CString(title)
+	defer C.free(unsafe.Pointer(cURL))
+	defer C.free(unsafe.Pointer(cTitle))
+	C.sr_mac_open_remote_desk(cURL, cTitle)
+}
+
+func setRemoteDeskTitle(title string) {
+	trayMu.Lock()
+	active := trayActive
+	trayMu.Unlock()
+	if !active || strings.TrimSpace(title) == "" {
+		return
+	}
+	cTitle := C.CString(strings.TrimSpace(title))
+	defer C.free(unsafe.Pointer(cTitle))
+	C.sr_mac_set_remote_desk_title(cTitle)
+}
+
+func closeRemoteDeskWindow() {
+	trayMu.Lock()
+	active := trayActive
+	trayMu.Unlock()
+	if active {
+		C.sr_mac_close_remote_desk()
+	}
 }
 
 func setMainWindowMode(mode string) {

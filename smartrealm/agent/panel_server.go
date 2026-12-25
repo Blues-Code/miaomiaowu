@@ -112,8 +112,18 @@ type trayState struct {
 	Routes      []trayRouteItem    `json:"routes"`
 	Mesh        trayMeshState      `json:"mesh"`
 	Tasks       []trayTaskItem     `json:"tasks"`
-	Core        coreEngineStatus   `json:"core"`
-	Remote      remoteAssistStatus `json:"remote"`
+	Core           coreEngineStatus    `json:"core"`
+	Remote         remoteAssistStatus  `json:"remote"`
+	RemoteSessions []remoteDeskSession `json:"remoteSessions,omitempty"`
+}
+
+type remoteDeskSession struct {
+	ID        string `json:"id"`
+	DeviceID  string `json:"deviceId"`
+	IP        string `json:"ip"`
+	Name      string `json:"name"`
+	EmbedURL  string `json:"embedUrl"`
+	StartedAt int64  `json:"startedAt"`
 }
 
 type trayCallbacks struct {
@@ -174,7 +184,98 @@ var (
 	meshCacheData   trayMeshState
 	meshFailStreak  int
 	meshRefreshing  bool
+
+	remoteDeskMu       sync.Mutex
+	remoteDeskList     []remoteDeskSession
+	remoteDeskActiveID string
+	remoteDeskSeq      int64
 )
+
+func getRemoteDeskSnapshot() (int64, string, []remoteDeskSession) {
+	remoteDeskMu.Lock()
+	defer remoteDeskMu.Unlock()
+	cp := make([]remoteDeskSession, len(remoteDeskList))
+	copy(cp, remoteDeskList)
+	return remoteDeskSeq, remoteDeskActiveID, cp
+}
+
+func upsertRemoteDeskSession(deviceID, ip, name, embedURL string) remoteDeskSession {
+	remoteDeskMu.Lock()
+	defer remoteDeskMu.Unlock()
+	label := strings.TrimSpace(name)
+	if label == "" {
+		label = strings.TrimSpace(ip)
+	}
+	if label == "" {
+		label = strings.TrimSpace(deviceID)
+	}
+	if label == "" {
+		label = "远程设备"
+	}
+	for i := range remoteDeskList {
+		s := &remoteDeskList[i]
+		if (deviceID != "" && s.DeviceID == deviceID) || (ip != "" && s.IP == ip) || (s.Name == label) {
+			if embedURL != "" {
+				s.EmbedURL = embedURL
+			}
+			if label != "" {
+				s.Name = label
+			}
+			remoteDeskActiveID = s.ID
+			remoteDeskSeq++
+			return *s
+		}
+	}
+	var rb [4]byte
+	_, _ = rand.Read(rb[:])
+	s := remoteDeskSession{
+		ID:        "rs-" + hex.EncodeToString(rb[:]),
+		DeviceID:  strings.TrimSpace(deviceID),
+		IP:        strings.TrimSpace(ip),
+		Name:      label,
+		EmbedURL:  embedURL,
+		StartedAt: time.Now().UnixMilli(),
+	}
+	remoteDeskList = append(remoteDeskList, s)
+	remoteDeskActiveID = s.ID
+	remoteDeskSeq++
+	return s
+}
+
+func removeRemoteDeskSession(sessionID string) int {
+	remoteDeskMu.Lock()
+	defer remoteDeskMu.Unlock()
+	if sessionID == "all" || sessionID == "" {
+		remoteDeskList = nil
+		remoteDeskActiveID = ""
+		remoteDeskSeq++
+		return 0
+	}
+	out := remoteDeskList[:0]
+	for _, s := range remoteDeskList {
+		if s.ID != sessionID {
+			out = append(out, s)
+		}
+	}
+	remoteDeskList = out
+	if remoteDeskActiveID == sessionID {
+		if len(remoteDeskList) > 0 {
+			remoteDeskActiveID = remoteDeskList[len(remoteDeskList)-1].ID
+		} else {
+			remoteDeskActiveID = ""
+		}
+	}
+	remoteDeskSeq++
+	return len(remoteDeskList)
+}
+
+func clearRemoteDeskSessions() {
+	remoteDeskMu.Lock()
+	remoteDeskList = nil
+	remoteDeskActiveID = ""
+	remoteDeskSeq++
+	remoteDeskMu.Unlock()
+}
 
 func findTailscaleBinaries() []string {
 	var candidates []string
@@ -733,6 +834,7 @@ func snapshotTrayState() trayState {
 		copy(cp, trayTasks)
 		st.Tasks = cp
 	}
+	_, _, st.RemoteSessions = getRemoteDeskSnapshot()
 	return st
 }
 
@@ -1279,6 +1381,21 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		_ = json.NewEncoder(w).Encode(st)
 	})
 
+	mux.HandleFunc("/api/remote-sessions", func(w http.ResponseWriter, r *http.Request) {
+		if !checkTok(r) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		seq, activeID, list := getRemoteDeskSnapshot()
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"seq":      seq,
+			"activeId": activeID,
+			"sessions": list,
+		})
+	})
+
 	mux.HandleFunc("/api/logs", func(w http.ResponseWriter, r *http.Request) {
 		if !checkTok(r) {
 			http.Error(w, "forbidden", http.StatusForbidden)
@@ -1343,6 +1460,8 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			SameAccountNoCode *bool  `json:"sameAccountNoCode"`
 			RotatePolicy      string `json:"rotatePolicy"`
 			Mode              string `json:"mode"`
+			SessionID         string `json:"sessionId"`
+			Title             string `json:"title"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "bad request", http.StatusBadRequest)
@@ -1482,6 +1601,41 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			showTrayPanel()
 		case "windowMode":
 			setMainWindowMode(req.Mode)
+		case "focusRemoteWindow":
+			if req.SessionID != "" {
+				remoteDeskMu.Lock()
+				for _, s := range remoteDeskList {
+					if s.ID == req.SessionID {
+						remoteDeskActiveID = s.ID
+						remoteDeskSeq++
+						break
+					}
+				}
+				remoteDeskMu.Unlock()
+			}
+			trayMu.Lock()
+			basePanel := trayPanelURL
+			trayMu.Unlock()
+			_, actID, list := getRemoteDeskSnapshot()
+			winTitle := "远程桌面"
+			for _, s := range list {
+				if s.ID == actID {
+					winTitle = "远程桌面 · " + s.Name
+					break
+				}
+			}
+			if basePanel != "" && len(list) > 0 {
+				openRemoteDeskWindow(basePanel+"&mode=remote", winTitle)
+			}
+		case "setRemoteWindowTitle":
+			if req.Title != "" {
+				setRemoteDeskTitle(req.Title)
+			}
+		case "closeRemoteSession":
+			rem := removeRemoteDeskSession(strings.TrimSpace(req.SessionID))
+			if rem == 0 {
+				closeRemoteDeskWindow()
+			}
 		case "connectRemote":
 			if cb.OnConnectRemote != nil {
 				embedURL, needCode, err := cb.OnConnectRemote(req.DeviceID, req.IP, req.URL, req.Name, req.Code)
@@ -1495,7 +1649,14 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 					_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "needCode": true})
 					return
 				}
-				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "embedUrl": embedURL})
+				sess := upsertRemoteDeskSession(req.DeviceID, req.IP, req.Name, embedURL)
+				trayMu.Lock()
+				basePanel := trayPanelURL
+				trayMu.Unlock()
+				if basePanel != "" {
+					openRemoteDeskWindow(basePanel+"&mode=remote", "远程桌面 · "+sess.Name)
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "embedUrl": embedURL, "sessionId": sess.ID, "openedWindow": basePanel != ""})
 				return
 			}
 		case "quit":

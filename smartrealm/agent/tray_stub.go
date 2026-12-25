@@ -120,6 +120,12 @@ func openURLInBrowser(_ string) {}
 
 func openRemoteViewerWindow(_, _ string) {}
 
+func openRemoteDeskWindow(_, _ string) {}
+
+func setRemoteDeskTitle(_ string) {}
+
+func closeRemoteDeskWindow() {}
+
 func setMainWindowMode(_ string) {}
 
 func runWithTray(_ context.Context, _ context.CancelFunc, _ bool, _ string, _ trayCallbacks, worker func()) {

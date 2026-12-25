@@ -898,6 +898,15 @@
   .remote-sig-bars i:nth-child(1) { height: 4px; }
   .remote-sig-bars i:nth-child(2) { height: 7px; }
   .remote-sig-bars i:nth-child(3) { height: 10px; }
+  body.remote-window-mode .app, body.remote-window-mode .mini-shell { display: none !important; }
+  body.remote-window-mode .remote-stage-overlay { display: flex !important; }
+  .remote-perm-banner {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 7px 14px; flex-shrink: 0;
+    background: rgba(240, 180, 76, 0.16); border-bottom: 1px solid rgba(240, 180, 76, 0.35);
+    color: var(--amber); font-size: 12px; font-weight: 600;
+  }
+  .remote-perm-banner.hidden { display: none; }
   .remote-stage-body { position: relative; flex: 1; width: 100%; overflow: hidden; background: #0B1622; }
   .remote-stage-frames { position: absolute; inset: 0; width: 100%; height: 100%; }
   .remote-stage-frame { width: 100%; height: 100%; border: none; background: #0B1622; display: none; }
@@ -1843,10 +1852,10 @@
 <div class="remote-stage-overlay" id="remoteStageOverlay">
   <div class="remote-stage-bar" data-drag="1">
     <div class="remote-bar-left" data-nodrag="1">
-      <button class="remote-bar-btn" type="button" onclick="minimizeRemoteStage()" data-tip="返回主界面（远程连接会在后台保持不断开）">← 返回</button>
+      <button class="remote-bar-btn" type="button" onclick="minimizeRemoteStage()" data-tip="切换到 SmartRealm 主窗口（远程桌面保持独立运行不断开）">← 主界面</button>
       <div class="remote-tabs" id="remoteTabsBar"></div>
-      <button class="remote-tab-add" type="button" onclick="minimizeRemoteStage('remote')" data-tip="再连一台设备（同窗口多 Tab 切换）">+</button>
-      <span class="remote-signal-pill hidden" id="remoteSignalPill" data-tip="实时连接时长与延迟">
+      <button class="remote-tab-add" type="button" onclick="minimizeRemoteStage('remote')" data-tip="切回设备列表再连一台设备（同窗口多 Tab 切换）">+</button>
+      <span class="remote-signal-pill hidden" id="remoteSignalPill" data-tip="实时连接时长与延迟（分辨率/画质/帧率全自动优化中）">
         <span class="remote-sig-bars"><i></i><i></i><i></i></span>
         <span id="remoteTimerText">00:00:00</span>
         <span id="remoteRttText"></span>
@@ -1861,6 +1870,10 @@
         <span>控制中心</span>
       </button>
     </div>
+  </div>
+  <div class="remote-perm-banner hidden" id="remotePermBanner">
+    <span>⚠ 对方 Mac 尚未授权「辅助功能」，当前仅可观看画面、无法操作鼠标键盘 — 请在对方「系统设置 → 隐私与安全性 → 辅助功能」勾选 TailRemote</span>
+    <button class="btn btn-sm" type="button" onclick="remoteFrameCmd('sr-get-status');showToast('正在重新检测对方控制权限…')">重新检测</button>
   </div>
   <div class="remote-stage-body">
     <div class="remote-stage-frames" id="remoteStageFrames"></div>
@@ -2056,8 +2069,10 @@
 const params = new URLSearchParams(location.search);
 const tok = params.get('t') || '';
 const isMini = params.get('mode') === 'mini';
+const isRemoteMode = params.get('mode') === 'remote';
 const isWindows = /win/i.test(navigator.platform || navigator.userAgent || '');
 if (isMini) document.body.classList.add('mini-mode');
+if (isRemoteMode) document.body.classList.add('remote-window-mode');
 if (isWindows) document.body.classList.add('os-win');
 
 const TAB_TITLES = {
@@ -2420,23 +2435,38 @@ async function updateTempRotatePolicy(val) {
 let remoteSessions = [];
 let activeRemoteSessionId = null;
 let expandedDisplayModeId = null;
+let lastRemoteDeskSeq = -1;
 
 function getActiveRemoteSession() {
   return remoteSessions.find(s => s.id === activeRemoteSessionId) || null;
 }
 
 function findRemoteSessionByPeer(deviceId, ip, name) {
-  return remoteSessions.find(s =>
+  const pool = isRemoteMode ? remoteSessions : ((state && state.remoteSessions) || remoteSessions);
+  return pool.find(s =>
     (deviceId && s.deviceId && s.deviceId === deviceId) ||
     (ip && s.ip && s.ip === ip) ||
     (name && s.name === name)
   ) || null;
 }
 
+function updateRemotePermBanner() {
+  const b = document.getElementById('remotePermBanner');
+  if (!b) return;
+  const sess = getActiveRemoteSession();
+  const blocked = !!(sess && sess.platform === 'macos' && sess.accessibility === false);
+  b.classList.toggle('hidden', !blocked);
+}
+
 function openRemoteStage(embedUrl, title, meta) {
   const m = meta || {};
   const label = title || m.name || m.ip || m.deviceId || '远程设备';
-  const existing = findRemoteSessionByPeer(m.deviceId, m.ip, label);
+  const existing = remoteSessions.find(s =>
+    (m.id && s.id === m.id) ||
+    (m.deviceId && s.deviceId && s.deviceId === m.deviceId) ||
+    (m.ip && s.ip && s.ip === m.ip) ||
+    (label && s.name === label)
+  );
   if (existing) {
     if (embedUrl && existing.embedUrl !== embedUrl) {
       existing.embedUrl = embedUrl;
@@ -2446,7 +2476,7 @@ function openRemoteStage(embedUrl, title, meta) {
     return;
   }
 
-  const id = 'rs-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
+  const id = m.id || ('rs-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6));
   const iframe = document.createElement('iframe');
   iframe.className = 'remote-stage-frame';
   iframe.setAttribute('allow', 'clipboard-read; clipboard-write; fullscreen; autoplay');
@@ -2460,9 +2490,10 @@ function openRemoteStage(embedUrl, title, meta) {
     name: label,
     embedUrl,
     iframeEl: iframe,
-    startedAt: Date.now(),
+    startedAt: m.startedAt || Date.now(),
     videoReady: false,
     fpsUserChosen: false,
+    accessibility: true,
     stats: null,
     displays: [],
     activeDisplayId: '',
@@ -2474,9 +2505,48 @@ function openRemoteStage(embedUrl, title, meta) {
   };
   remoteSessions.push(sess);
   switchRemoteTab(id, true);
-  renderChrome();
-  lastRemoteSig = '';
-  if (activeTab === 'remote') renderRemote();
+  if (!isRemoteMode) {
+    renderChrome();
+    lastRemoteSig = '';
+    if (activeTab === 'remote') renderRemote();
+  }
+}
+
+async function syncRemoteDeskWindow() {
+  if (!isRemoteMode) return;
+  try {
+    const res = await fetch('/api/remote-sessions?t=' + encodeURIComponent(tok), { cache: 'no-store' });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (data.seq === lastRemoteDeskSeq) return;
+    lastRemoteDeskSeq = data.seq;
+    const srvList = data.sessions || [];
+    const keepIds = new Set(srvList.map(s => s.id));
+    // Remove closed tabs
+    for (let i = remoteSessions.length - 1; i >= 0; i--) {
+      if (!keepIds.has(remoteSessions[i].id)) {
+        const [rem] = remoteSessions.splice(i, 1);
+        try { rem.iframeEl.src = 'about:blank'; rem.iframeEl.remove(); } catch (_) {}
+      }
+    }
+    // Add newly opened tabs
+    srvList.forEach(s => {
+      const ex = remoteSessions.find(x => x.id === s.id);
+      if (!ex) {
+        openRemoteStage(s.embedUrl, s.name, { id: s.id, deviceId: s.deviceId, ip: s.ip, name: s.name, startedAt: s.startedAt });
+      } else if (s.embedUrl && ex.embedUrl !== s.embedUrl) {
+        ex.embedUrl = s.embedUrl;
+        ex.iframeEl.src = s.embedUrl;
+      }
+    });
+    if (data.activeId && remoteSessions.some(x => x.id === data.activeId)) {
+      switchRemoteTab(data.activeId, false);
+    } else if (remoteSessions.length && !remoteSessions.some(x => x.id === activeRemoteSessionId)) {
+      switchRemoteTab(remoteSessions[remoteSessions.length - 1].id, false);
+    } else {
+      renderRemoteTabs();
+    }
+  } catch (_) {}
 }
 
 function updateRemoteLoadingMask() {
@@ -2518,12 +2588,17 @@ function switchRemoteTab(id, ensureOpen) {
   renderRemoteTabs();
   renderRemoteStreamBadge();
   updateRemoteLoadingMask();
+  updateRemotePermBanner();
   renderTopSoundBtn();
+  if (isRemoteMode) {
+    document.title = '远程桌面 · ' + sess.name;
+    apiPost('/api/action', { action: 'setRemoteWindowTitle', title: '远程桌面 · ' + sess.name }).catch(() => {});
+  }
   if (document.getElementById('remoteCtrlBackdrop').classList.contains('open')) renderRemoteCtrlMenu();
   if (document.getElementById('remoteDisplayBackdrop').classList.contains('open')) {
     renderRemoteDisplayDrawer();
   }
-  if (ensureOpen) {
+  if (ensureOpen && !isRemoteMode) {
     const ov = document.getElementById('remoteStageOverlay');
     const wasOpen = ov.classList.contains('open');
     ov.classList.add('open');
@@ -2532,6 +2607,10 @@ function switchRemoteTab(id, ensureOpen) {
     }
   }
   remoteFrameCmd('sr-get-status');
+  setTimeout(() => {
+    try { sess.iframeEl.focus(); } catch (_) {}
+    remoteFrameCmd('sr-focus-stage');
+  }, 80);
 }
 
 function renderTopSoundBtn() {
@@ -2617,10 +2696,14 @@ function closeActiveRemoteTab() {
   if (activeRemoteSessionId) closeRemoteTab(activeRemoteSessionId);
 }
 
-// Minimize remote overlay back to main SmartRealm app WITHOUT disconnecting active sessions!
+// Bring main SmartRealm window to front WITHOUT disconnecting remote sessions!
 function minimizeRemoteStage(targetTab) {
   closeRemoteCtrlMenu();
   closeRemoteDisplayDrawer();
+  if (isRemoteMode) {
+    apiPost('/api/action', { action: 'showMain' }).catch(() => {});
+    return;
+  }
   document.getElementById('remoteStageOverlay').classList.remove('open');
   apiPost('/api/action', { action: 'windowMode', mode: 'exitRemote' }).catch(() => {});
   if (targetTab) switchTab(targetTab);
@@ -2630,37 +2713,46 @@ function minimizeRemoteStage(targetTab) {
 }
 
 function resumeRemoteStage(sessionId) {
+  if (!isRemoteMode) {
+    const srvList = (state && state.remoteSessions) || [];
+    if (srvList.length > 0) {
+      apiPost('/api/action', { action: 'focusRemoteWindow', sessionId: sessionId || '' }).catch(() => {});
+      return;
+    }
+  }
   if (!remoteSessions.length) return;
   const targetId = sessionId || activeRemoteSessionId || remoteSessions[0].id;
   switchRemoteTab(targetId, true);
 }
 
 function closeRemoteTab(id) {
+  if (!isRemoteMode) {
+    apiPost('/api/action', { action: 'closeRemoteSession', sessionId: id }).then(() => setTimeout(refreshNow, 200)).catch(() => {});
+    return;
+  }
   const idx = remoteSessions.findIndex(s => s.id === id);
-  if (idx < 0) return;
-  const [removed] = remoteSessions.splice(idx, 1);
-  try { removed.iframeEl.src = 'about:blank'; removed.iframeEl.remove(); } catch (_) {}
+  if (idx >= 0) {
+    const [removed] = remoteSessions.splice(idx, 1);
+    try { removed.iframeEl.src = 'about:blank'; removed.iframeEl.remove(); } catch (_) {}
+  }
+  apiPost('/api/action', { action: 'closeRemoteSession', sessionId: id }).catch(() => {});
   if (remoteSessions.length === 0) {
     activeRemoteSessionId = null;
     closeRemoteCtrlMenu();
     closeRemoteDisplayDrawer();
-    document.getElementById('remoteStageOverlay').classList.remove('open');
     document.getElementById('remoteSignalPill').classList.add('hidden');
     updateRemoteLoadingMask();
-    apiPost('/api/action', { action: 'windowMode', mode: 'exitRemote' }).catch(() => {});
+    updateRemotePermBanner();
   } else if (activeRemoteSessionId === id) {
-    const next = remoteSessions[Math.min(idx, remoteSessions.length - 1)];
+    const next = remoteSessions[Math.min(Math.max(0, idx), remoteSessions.length - 1)];
     switchRemoteTab(next.id, false);
   } else {
     renderRemoteTabs();
   }
-  renderChrome();
-  lastRemoteSig = '';
-  if (activeTab === 'remote') renderRemote();
 }
 
 function toggleRemoteStageFullscreen() {
-  apiPost('/api/action', { action: 'windowMode', mode: 'toggleFullscreen' }).catch(() => {
+  apiPost('/api/action', { action: 'windowMode', mode: isRemoteMode ? 'remoteFullscreen' : 'toggleFullscreen' }).catch(() => {
     const el = document.getElementById('remoteStageOverlay');
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     else if (el.requestFullscreen) el.requestFullscreen().catch(() => {});
@@ -2960,6 +3052,7 @@ window.addEventListener('message', (e) => {
     if (Array.isArray(d.displays)) sess.displays = d.displays;
     if (d.activeDisplayId) sess.activeDisplayId = d.activeDisplayId;
     if (d.platform) sess.platform = d.platform;
+    if (typeof d.accessibility === 'boolean') sess.accessibility = d.accessibility;
     if (d.codec) sess.codec = d.codec;
     if (d.viewMode) sess.viewMode = d.viewMode;
     if (typeof d.audio === 'boolean') sess.audio = d.audio;
@@ -2972,6 +3065,7 @@ window.addEventListener('message', (e) => {
     }
     if (sess.id === activeRemoteSessionId) {
       renderTopSoundBtn();
+      updateRemotePermBanner();
       if (document.getElementById('remoteCtrlBackdrop').classList.contains('open')) renderRemoteCtrlMenu();
       if (document.getElementById('remoteDisplayBackdrop').classList.contains('open')) renderRemoteDisplayDrawer();
     }
@@ -3170,9 +3264,10 @@ async function submitVerifyCode() {
       code
     });
     const peerName = pendingRemotePeer.name || pendingRemotePeer.ip || pendingRemotePeer.deviceId;
-    const peerMeta = { deviceId: pendingRemotePeer.deviceId, ip: pendingRemotePeer.ip, name: peerName };
+    const peerMeta = { id: data.sessionId || '', deviceId: pendingRemotePeer.deviceId, ip: pendingRemotePeer.ip, name: peerName };
     closeVerifyCodeModal();
-    if (data.embedUrl) openRemoteStage(data.embedUrl, peerName, peerMeta);
+    if (data.openedWindow) { showToast('已在独立远程窗口打开 ' + peerName); setTimeout(refreshNow, 250); }
+    else if (data.embedUrl) openRemoteStage(data.embedUrl, peerName, peerMeta);
     else showToast('已建立远程连接');
   } catch (err) {
     errEl.textContent = err.message || '验证码校验失败';
@@ -3200,7 +3295,8 @@ async function connectPeer(deviceId, ip, url, name, code) {
       deviceId: deviceId || '', ip: ip || '', url: url || '', name: name || '', code: code || ''
     });
     if (data.needCode) openVerifyCodeModal({ deviceId, ip, url, name });
-    else if (data.embedUrl) openRemoteStage(data.embedUrl, name || ip || deviceId, { deviceId, ip, name: name || ip || deviceId });
+    else if (data.openedWindow) { showToast('已在独立远程窗口打开 ' + (name || ip || deviceId)); setTimeout(refreshNow, 250); }
+    else if (data.embedUrl) openRemoteStage(data.embedUrl, name || ip || deviceId, { id: data.sessionId || '', deviceId, ip, name: name || ip || deviceId });
   } catch (err) {
     showToast(err.message || '无法建立远程桌面连接', true);
   } finally {
@@ -3273,7 +3369,8 @@ async function connectManual() {
       return;
     }
     closeConnectModal();
-    if (data.embedUrl) openRemoteStage(data.embedUrl, dev, { deviceId: isURL || isIP ? '' : dev, ip: isIP ? dev : '', name: dev });
+    if (data.openedWindow) { showToast('已在独立远程窗口打开 ' + dev); setTimeout(refreshNow, 250); }
+    else if (data.embedUrl) openRemoteStage(data.embedUrl, dev, { id: data.sessionId || '', deviceId: isURL || isIP ? '' : dev, ip: isIP ? dev : '', name: dev });
     else showToast('已建立远程连接');
   } catch (err) {
     errEl.textContent = err.message || '连接失败，请检查设备 ID 与验证码是否正确';
@@ -3593,9 +3690,10 @@ function renderChrome() {
 
   const sessPill = document.getElementById('topSessionsPill');
   const stageOpen = document.getElementById('remoteStageOverlay').classList.contains('open');
-  if (remoteSessions.length > 0 && !stageOpen) {
+  const liveDeskCnt = ((s.remoteSessions && s.remoteSessions.length) || 0) || remoteSessions.length;
+  if (liveDeskCnt > 0 && !stageOpen) {
     sessPill.classList.remove('hidden');
-    document.getElementById('topSessionsText').textContent = remoteSessions.length + ' 台远程中 · 切回画面';
+    document.getElementById('topSessionsText').textContent = liveDeskCnt + ' 台远程中 · 显示远控窗口';
   } else {
     sessPill.classList.add('hidden');
   }
@@ -4004,7 +4102,8 @@ function renderRemote() {
   grid.classList.remove('hidden');
   cntEl.textContent = onlinePeers.length + ' 台在线 · 共 ' + peers.length + ' 台';
 
-  const openKeys = remoteSessions.map(x => x.deviceId || x.ip || x.name).join('|');
+  const openPool = (state && state.remoteSessions) || remoteSessions;
+  const openKeys = openPool.map(x => (x.id || '') + ':' + (x.deviceId || x.ip || x.name)).join('|');
   const remoteSig = openKeys + '||' + peers.map(p => (p.deviceId || '') + ':' + (p.ip || '') + ':' + (p.name || '') + ':' + (p.online ? 1 : 0) + ':' + (p.linkType || '') + ':' + (connectingPeers[p.deviceId || p.ip] ? 1 : 0)).join(',');
   if (remoteSig === lastRemoteSig) return;
   lastRemoteSig = remoteSig;
@@ -4169,11 +4268,31 @@ async function refreshNow() {
 }
 
 function startPolling() {
+  if (isRemoteMode) {
+    if (pollTimer) return;
+    syncRemoteDeskWindow();
+    pollTimer = setInterval(() => {
+      if (uiVisible && !document.hidden) syncRemoteDeskWindow();
+    }, 1200);
+    return;
+  }
   if (pollTimer) return;
   refreshNow();
   pollTimer = setInterval(() => {
     if (uiVisible && !document.hidden) refreshNow();
   }, 2000);
+}
+if (isRemoteMode) {
+  window.addEventListener('beforeunload', () => {
+    try {
+      fetch('/api/action?t=' + encodeURIComponent(tok), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'closeRemoteSession', sessionId: 'all' }),
+        keepalive: true
+      });
+    } catch (_) {}
+  });
 }
 function stopPolling() {
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
