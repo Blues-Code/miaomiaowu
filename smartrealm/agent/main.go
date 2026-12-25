@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "1.8.0"
+	agentVersion           = "1.8.1"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -1335,16 +1335,33 @@ func compareSemver(a, b string) int {
 	return 0
 }
 
-func downloadVerifiedReleaseBinary(ctx context.Context, server string) (binBytes []byte, binName string, err error) {
+var (
+	upgradeStateMu sync.RWMutex
+	upgradeState   trayUpgradeState
+)
+
+func setUpgradeProgress(st trayUpgradeState) {
+	upgradeStateMu.Lock()
+	upgradeState = st
+	upgradeStateMu.Unlock()
+}
+
+func getUpgradeProgress() trayUpgradeState {
+	upgradeStateMu.RLock()
+	defer upgradeStateMu.RUnlock()
+	return upgradeState
+}
+
+func downloadVerifiedReleaseBinary(ctx context.Context, server string, targetVersion string) (binBytes []byte, binName string, err error) {
 	ext := ""
 	if runtime.GOOS == "windows" {
 		ext = ".exe"
 	}
 	binName = fmt.Sprintf("smartrealm-agent-%s-%s%s", runtime.GOOS, runtime.GOARCH, ext)
 	base := strings.TrimRight(strings.TrimSpace(server), "/") + "/agent/"
-	client := &http.Client{Timeout: 60 * time.Second}
+	client := &http.Client{Timeout: 120 * time.Second}
 
-	fetch := func(urlStr string, limit int64) ([]byte, error) {
+	fetch := func(urlStr string, limit int64, reportProgress bool) ([]byte, error) {
 		req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, urlStr, nil)
 		if rerr != nil {
 			return nil, rerr
@@ -1357,24 +1374,87 @@ func downloadVerifiedReleaseBinary(ctx context.Context, server string) (binBytes
 		if resp.StatusCode != http.StatusOK {
 			return nil, fmt.Errorf("HTTP %d from %s", resp.StatusCode, urlStr)
 		}
-		return io.ReadAll(io.LimitReader(resp.Body, limit))
+		if !reportProgress {
+			return io.ReadAll(io.LimitReader(resp.Body, limit))
+		}
+		total := resp.ContentLength
+		var buf bytes.Buffer
+		if total > 0 && total < limit {
+			buf.Grow(int(total))
+		}
+		chunk := make([]byte, 32*1024)
+		var done int64
+		lastReport := time.Time{}
+		lr := io.LimitReader(resp.Body, limit)
+		for {
+			n, rerr := lr.Read(chunk)
+			if n > 0 {
+				buf.Write(chunk[:n])
+				done += int64(n)
+				now := time.Now()
+				if now.Sub(lastReport) >= 120*time.Millisecond || rerr == io.EOF {
+					lastReport = now
+					pct := 12
+					msg := fmt.Sprintf("正在下载 %s (%.1f MB)…", targetVersion, float64(done)/(1024*1024))
+					if total > 0 {
+						pct = 10 + int(float64(done)/float64(total)*75.0)
+						if pct > 85 {
+							pct = 85
+						}
+						msg = fmt.Sprintf("正在下载 %s · %d%% (%.1f / %.1f MB)", targetVersion, int(float64(done)/float64(total)*100.0), float64(done)/(1024*1024), float64(total)/(1024*1024))
+					}
+					setUpgradeProgress(trayUpgradeState{
+						Active:        true,
+						TargetVersion: targetVersion,
+						Stage:         "downloading",
+						Message:       msg,
+						BytesDone:     done,
+						BytesTotal:    total,
+						Percent:       pct,
+					})
+				}
+			}
+			if rerr == io.EOF {
+				break
+			}
+			if rerr != nil {
+				return nil, rerr
+			}
+		}
+		return buf.Bytes(), nil
 	}
 
-	sumRaw, err := fetch(base+"SHA256SUMS.txt", 1<<16)
+	setUpgradeProgress(trayUpgradeState{
+		Active:        true,
+		TargetVersion: targetVersion,
+		Stage:         "manifest",
+		Message:       "正在获取校验清单与 Ed25519 签名…",
+		Percent:       5,
+	})
+	sumRaw, err := fetch(base+"SHA256SUMS.txt", 1<<16, false)
 	if err != nil {
 		return nil, binName, fmt.Errorf("download SHA256SUMS.txt: %w", err)
 	}
-	sigRaw, err := fetch(base+"SHA256SUMS.txt.sig", 4096)
+	sigRaw, err := fetch(base+"SHA256SUMS.txt.sig", 4096, false)
 	if err != nil {
 		return nil, binName, fmt.Errorf("download SHA256SUMS.txt.sig: %w", err)
 	}
 	if err := verifyReleaseSignatureWithPubKey(releaseVerifyPubKeyHex, sumRaw, string(sigRaw)); err != nil {
 		return nil, binName, err
 	}
-	binBytes, err = fetch(base+binName, 64<<20)
+	binBytes, err = fetch(base+binName, 64<<20, true)
 	if err != nil {
 		return nil, binName, fmt.Errorf("download %s: %w", binName, err)
 	}
+	setUpgradeProgress(trayUpgradeState{
+		Active:        true,
+		TargetVersion: targetVersion,
+		Stage:         "verifying",
+		Message:       "正在校验 Ed25519 离线签名与 SHA256…",
+		BytesDone:     int64(len(binBytes)),
+		BytesTotal:    int64(len(binBytes)),
+		Percent:       90,
+	})
 	if err := verifyReleaseArtifactWithPubKey(releaseVerifyPubKeyHex, sumRaw, string(sigRaw), binName, binBytes); err != nil {
 		return nil, binName, err
 	}
@@ -1390,34 +1470,58 @@ func performHotUpgrade(ctx context.Context, cfg *AgentConfig, targetVersion stri
 	if compareSemver(targetVersion, "v"+agentVersion) <= 0 {
 		return nil
 	}
+	failUpgrade := func(err error) error {
+		setUpgradeProgress(trayUpgradeState{
+			Active:        false,
+			TargetVersion: targetVersion,
+			Stage:         "error",
+			Message:       "更新失败：" + err.Error(),
+			Error:         err.Error(),
+		})
+		return err
+	}
 	exePath, err := os.Executable()
 	if err != nil {
-		return fmt.Errorf("resolve executable: %w", err)
+		return failUpgrade(fmt.Errorf("resolve executable: %w", err))
 	}
 	if resolved, rerr := filepath.EvalSymlinks(exePath); rerr == nil && resolved != "" {
 		exePath = resolved
 	}
 	log.Printf("hot-upgrade: new release %s detected (current v%s) — downloading & verifying Ed25519 signature ...", targetVersion, agentVersion)
-	binBytes, binName, err := downloadVerifiedReleaseBinary(ctx, cfg.Server)
+	binBytes, binName, err := downloadVerifiedReleaseBinary(ctx, cfg.Server, targetVersion)
 	if err != nil {
-		return err
+		return failUpgrade(err)
 	}
 	tmpPath := exePath + ".new"
 	if err := os.WriteFile(tmpPath, binBytes, 0o755); err != nil {
-		return fmt.Errorf("stage %s: %w", tmpPath, err)
+		return failUpgrade(fmt.Errorf("stage %s: %w", tmpPath, err))
 	}
+	setUpgradeProgress(trayUpgradeState{
+		Active:        true,
+		TargetVersion: targetVersion,
+		Stage:         "testing",
+		Message:       "正在运行新版本冒烟自检…",
+		Percent:       95,
+	})
 	// Pre-flight smoke test: confirm the downloaded binary runs and reports the expected target version
 	smokeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(smokeCtx, tmpPath, "version").CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "smartrealm-agent "+targetVersion) {
 		_ = os.Remove(tmpPath)
-		return fmt.Errorf("pre-flight check failed for %s (err=%v, out=%q)", binName, err, strings.TrimSpace(string(out)))
+		return failUpgrade(fmt.Errorf("pre-flight check failed for %s (err=%v, out=%q)", binName, err, strings.TrimSpace(string(out))))
 	}
+	setUpgradeProgress(trayUpgradeState{
+		Active:        true,
+		TargetVersion: targetVersion,
+		Stage:         "restarting",
+		Message:       "验签通过，正在重新签名并平滑重启…",
+		Percent:       100,
+	})
 	log.Printf("hot-upgrade: Ed25519 + SHA256 + smoke test OK (%s) — swapping binary & hot-restarting ...", strings.TrimSpace(string(out)))
 	if err := atomicSwapAndRestart(exePath, tmpPath, beforeExec); err != nil {
 		_ = os.Remove(tmpPath)
-		return fmt.Errorf("atomic swap/restart failed: %w", err)
+		return failUpgrade(fmt.Errorf("atomic swap/restart failed: %w", err))
 	}
 	return nil
 }
@@ -2137,6 +2241,9 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		},
 		GetLatestVersion: func() string {
 			return getCachedLatestVer()
+		},
+		GetUpgradeState: func() trayUpgradeState {
+			return getUpgradeProgress()
 		},
 		OnCheckUpdate: func() (string, bool, error) {
 			cctx, cancel := context.WithTimeout(ctx, 10*time.Second)

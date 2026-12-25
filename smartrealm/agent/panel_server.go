@@ -91,8 +91,19 @@ type trayTaskItem struct {
 	startedMon time.Time `json:"-"`
 }
 
+type trayUpgradeState struct {
+	Active        bool   `json:"active"`
+	TargetVersion string `json:"targetVersion,omitempty"`
+	Stage         string `json:"stage,omitempty"` // manifest | downloading | verifying | testing | restarting | error
+	Message       string `json:"message,omitempty"`
+	BytesDone     int64  `json:"bytesDone,omitempty"`
+	BytesTotal    int64  `json:"bytesTotal,omitempty"`
+	Percent       int    `json:"percent,omitempty"`
+	Error         string `json:"error,omitempty"`
+}
+
 type trayState struct {
-	NeedsEnroll bool               `json:"needsEnroll,omitempty"`
+	NeedsEnroll     bool               `json:"needsEnroll,omitempty"`
 	Theme           string             `json:"theme,omitempty"`
 	MeshMode        string             `json:"meshMode,omitempty"` // off | builtin
 	AutoUpgrade     bool               `json:"autoUpgrade"`
@@ -101,6 +112,7 @@ type trayState struct {
 	Version         string             `json:"version"`
 	LatestVersion   string             `json:"latestVersion,omitempty"`
 	UpdateAvailable bool               `json:"updateAvailable,omitempty"`
+	Upgrade         trayUpgradeState   `json:"upgrade"`
 	Node            string             `json:"node"`
 	Fixed       string             `json:"fixed"`
 	DelayMs     int                `json:"delayMs"`
@@ -172,6 +184,7 @@ type trayCallbacks struct {
 	OnSetAutoStart        func(enabled bool) error
 	GetAutoStart          func() bool
 	GetLatestVersion      func() string
+	GetUpgradeState       func() trayUpgradeState
 	OnCheckUpdate         func() (latest string, hasUpdate bool, err error)
 	OnApplyUpdate         func() error
 	OnUnbindAccount       func() error
@@ -1394,6 +1407,9 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 				st.LatestVersion = lv
 				st.UpdateAvailable = compareSemver(lv, "v"+agentVersion) > 0
 			}
+		}
+		if cb.GetUpgradeState != nil {
+			st.Upgrade = cb.GetUpgradeState()
 		}
 		if cb.EnrichMeshPeers != nil && len(st.Mesh.Peers) > 0 {
 			st.Mesh.Peers = cb.EnrichMeshPeers(st.Mesh.Peers)

@@ -5,16 +5,52 @@ package main
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 )
+
+// detectMacAppBundle returns the enclosing .app directory if exePath lives under <App>.app/Contents/MacOS/<Bin>.
+func detectMacAppBundle(exePath string) string {
+	clean := filepath.Clean(exePath)
+	macOSDir := filepath.Dir(clean)
+	if filepath.Base(macOSDir) != "MacOS" {
+		return ""
+	}
+	contentsDir := filepath.Dir(macOSDir)
+	if filepath.Base(contentsDir) != "Contents" {
+		return ""
+	}
+	appDir := filepath.Dir(contentsDir)
+	if strings.HasSuffix(strings.ToLower(appDir), ".app") {
+		return appDir
+	}
+	return ""
+}
 
 func atomicSwapAndRestart(exePath, tmpPath string, beforeExec func()) error {
 	if err := os.Chmod(tmpPath, 0o755); err != nil {
 		return err
 	}
+	if runtime.GOOS == "darwin" {
+		// Unlink old binary first so the running process keeps its old valid inode
+		// intact in memory while the new binary takes the path cleanly.
+		_ = os.Remove(exePath)
+	}
 	if err := os.Rename(tmpPath, exePath); err != nil {
 		return err
+	}
+	if runtime.GOOS == "darwin" {
+		// CRITICAL on Apple Silicon / macOS 15+: re-sign the enclosing .app bundle
+		// immediately after replacing Contents/MacOS/<bin> so AMFI/Launch Constraints
+		// never kill the updated app with SIGKILL (Code Signature Invalid)!
+		if appDir := detectMacAppBundle(exePath); appDir != "" {
+			_ = exec.Command("/usr/bin/xattr", "-dr", "com.apple.quarantine", appDir).Run()
+			_ = exec.Command("/usr/bin/codesign", "--force", "--deep", "--sign", "-", appDir).Run()
+		} else {
+			_ = exec.Command("/usr/bin/codesign", "--force", "--sign", "-", exePath).Run()
+		}
 	}
 	if beforeExec != nil {
 		beforeExec()

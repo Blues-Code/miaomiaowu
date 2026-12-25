@@ -38,16 +38,28 @@ type trayMeshState struct {
 	LastError   string         `json:"lastError,omitempty"`
 }
 
+type trayUpgradeState struct {
+	Active        bool   `json:"active"`
+	TargetVersion string `json:"targetVersion,omitempty"`
+	Stage         string `json:"stage,omitempty"`
+	Message       string `json:"message,omitempty"`
+	BytesDone     int64  `json:"bytesDone,omitempty"`
+	BytesTotal    int64  `json:"bytesTotal,omitempty"`
+	Percent       int    `json:"percent,omitempty"`
+	Error         string `json:"error,omitempty"`
+}
+
 type trayState struct {
-	NeedsEnroll bool               `json:"needsEnroll,omitempty"`
-	Theme       string             `json:"theme,omitempty"`
-	MeshMode    string             `json:"meshMode,omitempty"` // off | builtin
-	AutoUpgrade bool               `json:"autoUpgrade"`
-	AutoStart   bool               `json:"autoStart"`
+	NeedsEnroll     bool               `json:"needsEnroll,omitempty"`
+	Theme           string             `json:"theme,omitempty"`
+	MeshMode        string             `json:"meshMode,omitempty"` // off | builtin
+	AutoUpgrade     bool               `json:"autoUpgrade"`
+	AutoStart       bool               `json:"autoStart"`
 	Online          bool               `json:"online"`
 	Version         string             `json:"version"`
 	LatestVersion   string             `json:"latestVersion,omitempty"`
 	UpdateAvailable bool               `json:"updateAvailable,omitempty"`
+	Upgrade         trayUpgradeState   `json:"upgrade"`
 	Node            string             `json:"node"`
 	Fixed       string             `json:"fixed"`
 	DelayMs     int                `json:"delayMs"`
@@ -108,6 +120,7 @@ type trayCallbacks struct {
 	OnSetAutoStart        func(enabled bool) error
 	GetAutoStart          func() bool
 	GetLatestVersion      func() string
+	GetUpgradeState       func() trayUpgradeState
 	OnCheckUpdate         func() (latest string, hasUpdate bool, err error)
 	OnApplyUpdate         func() error
 	OnUnbindAccount       func() error
