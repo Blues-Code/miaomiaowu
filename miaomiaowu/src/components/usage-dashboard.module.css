@@ -2355,7 +2355,7 @@
 }
 .inspectorHead {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 10px 16px;
@@ -2364,8 +2364,8 @@
 }
 .inspectorWho {
   display: flex;
-  align-items: flex-start;
-  gap: 10px;
+  align-items: center;
+  gap: 12px;
   min-width: 0;
 }
 .inspectorTitleBlock {
@@ -2633,7 +2633,7 @@
 }
 .detailHead {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 10px 16px;
@@ -2642,9 +2642,15 @@
 }
 .detailWho {
   display: flex;
-  align-items: flex-start;
-  gap: 10px;
+  align-items: center;
+  gap: 12px;
   min-width: 0;
+}
+.detailWho .laneAvatar {
+  width: 40px;
+  height: 40px;
+  border-radius: 11px;
+  font-size: 15px;
 }
 
 @media (max-width: 960px) {
