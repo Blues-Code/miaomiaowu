@@ -833,7 +833,7 @@
         <div class="side-meta-list">
           <div class="side-meta-row">
             <span class="side-meta-k">固定出口</span>
-            <span class="side-meta-v" id="sideExit">—</span>
+            <span class="side-meta-v" id="sideExit" style="cursor:pointer;" title="点击复制固定出口 IP" onclick="copyExitIP()">—</span>
           </div>
           <div class="side-meta-row">
             <span class="side-meta-k">实测吞吐</span>
@@ -841,7 +841,7 @@
           </div>
           <div class="side-meta-row">
             <span class="side-meta-k">设备互联</span>
-            <span class="side-meta-v" id="sideMesh">未开启</span>
+            <span class="side-meta-v" id="sideMesh" style="cursor:pointer;" title="点击复制本机互联 IP" onclick="copyMeshIP()">未开启</span>
           </div>
         </div>
       </div>
@@ -1539,6 +1539,11 @@ function copyExitIP() {
   if (state && state.exitIP) copyText(state.exitIP, '已复制固定出口 IP：' + state.exitIP);
 }
 
+function copyMeshIP() {
+  const ip = state && state.mesh && state.mesh.selfIP;
+  if (ip) copyText(ip, '已复制本机互联 IP：' + ip);
+}
+
 function toggleProxyPower() {
   if (!state) return;
   const c = state.core || {};
@@ -1951,7 +1956,17 @@ function renderChrome() {
   document.getElementById('sideExit').textContent = s.exitIP || '—';
   document.getElementById('sideMbps').textContent = s.downMbps > 0 ? (s.downMbps.toFixed(1) + ' Mbps') : (online ? '就绪' : '—');
   const peerOn = (m.peers || []).filter(p => !p.self && p.online).length;
-  document.getElementById('sideMesh').textContent = m.running ? (peerOn + ' 台在线') : (m.connecting ? '连接中…' : '未开启');
+  const sideMeshEl = document.getElementById('sideMesh');
+  if (m.running && m.selfIP) {
+    sideMeshEl.textContent = m.selfIP;
+    sideMeshEl.title = '点击复制本机互联 IP（' + m.selfIP + ' · ' + peerOn + ' 台对端在线）';
+  } else if (m.running) {
+    sideMeshEl.textContent = peerOn + ' 台在线';
+    sideMeshEl.title = '设备互联已连接';
+  } else {
+    sideMeshEl.textContent = m.connecting ? '连接中…' : '未开启';
+    sideMeshEl.title = '设备互联未开启';
+  }
 }
 
 function renderOverview() {
