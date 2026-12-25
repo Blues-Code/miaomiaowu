@@ -156,6 +156,8 @@ func closeRemoteDeskWindow() {}
 
 func setMainWindowMode(_ string) {}
 
+func syncMacAppBundleMetadata(_, _ string, _ bool) bool { return false }
+
 func runWithTray(_ context.Context, _ context.CancelFunc, _ bool, _ string, _ trayCallbacks, worker func()) {
 	worker()
 }

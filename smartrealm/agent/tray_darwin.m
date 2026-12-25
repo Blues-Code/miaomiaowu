@@ -15,6 +15,7 @@
 @property (strong) NSWindow *remoteDeskWindow;
 @property (strong) WKWebView *remoteDeskWebView;
 @property (strong) NSString *panelURL;
+@property (strong) NSData *appIconData;
 @property (assign) BOOL autoShowOnLaunch;
 @property (assign) NSRect preRemoteFrame;
 @property (assign) BOOL hasPreRemoteFrame;
@@ -100,6 +101,12 @@ static SRAppDelegate *srDelegate = nil;
 
     // Regular macOS desktop app: shows in Dock, Cmd+Tab, and opens a real resizable window
     [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+    if (self.appIconData && self.appIconData.length > 0) {
+        NSImage *dockImg = [[NSImage alloc] initWithData:self.appIconData];
+        if (dockImg) {
+            [NSApp setApplicationIconImage:dockImg];
+        }
+    }
     [self setupMainMenu];
 
     // 1. Classic independent Menu Bar S icon -> lazily creates compact NSPopover on first click
@@ -485,13 +492,20 @@ static SRAppDelegate *srDelegate = nil;
 
 @end
 
-void sr_mac_start(const char *panelURL, const void *iconBytes, int iconLen, int autoShow) {
+void sr_mac_start(const char *panelURL, const void *iconBytes, int iconLen, const void *appIconBytes, int appIconLen, int autoShow) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         srDelegate = [[SRAppDelegate alloc] init];
         srDelegate.autoShowOnLaunch = (autoShow != 0);
         if (panelURL) {
             srDelegate.panelURL = [NSString stringWithUTF8String:panelURL];
+        }
+        if (appIconBytes && appIconLen > 0) {
+            srDelegate.appIconData = [NSData dataWithBytes:appIconBytes length:(NSUInteger)appIconLen];
+            NSImage *dockImg = [[NSImage alloc] initWithData:srDelegate.appIconData];
+            if (dockImg) {
+                [NSApp setApplicationIconImage:dockImg];
+            }
         }
         [NSApp setDelegate:srDelegate];
         if (iconBytes && iconLen > 0) {

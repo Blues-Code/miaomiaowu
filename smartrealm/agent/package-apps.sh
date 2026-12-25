@@ -8,7 +8,7 @@ set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DIST="${DIST:-$DIR/dist}"
 APPS_OUT="${APPS_OUT:-$DIR/dist-apps}"
-VERSION="${VERSION:-1.8.5}"
+VERSION="${VERSION:-1.8.6}"
 
 rm -rf "$APPS_OUT"
 mkdir -p "$APPS_OUT"
@@ -44,6 +44,10 @@ for arch in arm64 amd64; do
   cp "$BIN" "$APP/Contents/MacOS/SmartRealm"
   chmod 755 "$APP/Contents/MacOS/SmartRealm"
   cp "$TMPDIR_WORK/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
+  for lproj in zh-Hans.lproj zh_CN.lproj en.lproj Base.lproj; do
+    mkdir -p "$APP/Contents/Resources/$lproj"
+    printf '"CFBundleDisplayName" = "灵域";\n"CFBundleName" = "灵域";\n' > "$APP/Contents/Resources/$lproj/InfoPlist.strings"
+  done
 
   cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -70,6 +74,8 @@ for arch in arm64 amd64; do
   <string>${VERSION}</string>
   <key>CFBundleVersion</key>
   <string>${VERSION}</string>
+  <key>LSHasLocalizedDisplayName</key>
+  <true/>
   <key>LSMinimumSystemVersion</key>
   <string>12.0</string>
   <key>NSHighResolutionCapable</key>

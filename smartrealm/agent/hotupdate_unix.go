@@ -42,12 +42,14 @@ func atomicSwapAndRestart(exePath, tmpPath string, beforeExec func()) error {
 		return err
 	}
 	if runtime.GOOS == "darwin" {
-		// CRITICAL on Apple Silicon / macOS 15+: re-sign the enclosing .app bundle
-		// immediately after replacing Contents/MacOS/<bin> so AMFI/Launch Constraints
-		// never kill the updated app with SIGKILL (Code Signature Invalid)!
+		// CRITICAL on Apple Silicon / macOS 15+: refresh bundle metadata/icon and re-sign
+		// the enclosing .app bundle immediately after replacing Contents/MacOS/<bin> so
+		// AMFI/Launch Constraints never kill the updated app with SIGKILL (Code Signature Invalid)!
 		if appDir := detectMacAppBundle(exePath); appDir != "" {
-			_ = exec.Command("/usr/bin/xattr", "-dr", "com.apple.quarantine", appDir).Run()
-			_ = exec.Command("/usr/bin/codesign", "--force", "--deep", "--sign", "-", appDir).Run()
+			if !syncMacAppBundleMetadata(appDir, exePath, false) {
+				_ = exec.Command("/usr/bin/xattr", "-dr", "com.apple.quarantine", appDir).Run()
+				_ = exec.Command("/usr/bin/codesign", "--force", "--deep", "--sign", "-", appDir).Run()
+			}
 		} else {
 			_ = exec.Command("/usr/bin/codesign", "--force", "--sign", "-", exePath).Run()
 		}
