@@ -323,10 +323,21 @@
     });
   }
 
+  let netTypeLabel = '组网直连';
+
+  function mapTransportLabel(t) {
+    if (t === 'p2p') return '公网 P2P 直连';
+    if (t === 'relay') return '国内 443 加密中继';
+    if (t === 'mesh') return '组网直连';
+    return netTypeLabel;
+  }
+
   async function fetchFreshStatus() {
     try {
       const r = await fetch('/api/status', { cache: 'no-store' });
       if (!r.ok) return;
+      const tr = (r.headers && r.headers.get('X-SR-Transport')) || '';
+      if (tr) netTypeLabel = mapTransportLabel(tr.toLowerCase());
       const st = await r.json();
       hostMeta.displays = st.displays || hostMeta.displays;
       hostMeta.activeDisplayId = st.activeDisplayId || hostMeta.activeDisplayId;
@@ -411,7 +422,8 @@
       lossPct: 0,
       width: lastFrameW,
       height: lastFrameH,
-      codec: curCodec
+      codec: curCodec,
+      netType: netTypeLabel
     });
   }, 1000);
 

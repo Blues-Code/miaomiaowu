@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "1.9.4"
+	agentVersion           = "2.0.0"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -1744,6 +1744,9 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 
 	remoteMgr := newRemoteManager(*cfgPath, cfg)
 	defer remoteMgr.Stop()
+	pubRemoteMgr := newPublicRemoteManager("", cfg, remoteMgr)
+	defer pubRemoteMgr.StopHost()
+	defer pubRemoteMgr.CloseAllViewerBridges()
 	meshMgr.SetRemoteManager(remoteMgr)
 	go remoteMgr.AdoptIfRunning(ctx, "")
 
@@ -1997,6 +2000,8 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		OnQuit: func() {
 			flushTrafficTotals()
 			coreMgr.Stop()
+			pubRemoteMgr.StopHost()
+			pubRemoteMgr.CloseAllViewerBridges()
 			remoteMgr.Stop()
 			meshMgr.Stop()
 			// On macOS, ensure an older KeepAlive=true LaunchAgent registration never resurrects the app after user quits.
@@ -2008,6 +2013,8 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		OnRelaunch: func() {
 			flushTrafficTotals()
 			coreMgr.DetachForHotUpgrade()
+			pubRemoteMgr.StopHost()
+			pubRemoteMgr.CloseAllViewerBridges()
 			remoteMgr.Stop()
 			meshMgr.Stop()
 			exePath, err := os.Executable()
@@ -2187,7 +2194,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			tid := "local-startremote-" + time.Now().Format("150405.000")
 			trayTaskStart(tid, "本机", "startRemote", "灵域原生远程")
 			meshIP := meshMgr.SelfIP()
-			if meshIP == "" {
+			if meshIP == "" && cfg.effectiveMeshMode() == "external" {
 				if ext := readLocalMeshState(); ext.Running && ext.SelfIP != "" {
 					meshIP = ext.SelfIP
 				}
@@ -2195,12 +2202,15 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			err := remoteMgr.Start(ctx, meshIP)
 			if err != nil {
 				log.Printf("tray startRemote failed: %v", err)
+			} else {
+				pubRemoteMgr.StartHost(ctx)
 			}
 			trayTaskFinish(tid, "", err)
 		},
 		OnStopRemote: func() {
 			tid := "local-stopremote-" + time.Now().Format("150405.000")
 			trayTaskStart(tid, "本机", "stopRemote", "")
+			pubRemoteMgr.StopHost()
 			remoteMgr.Stop()
 			trayTaskFinish(tid, "", nil)
 		},
@@ -2229,7 +2239,9 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			return remoteMgr.DisconnectAllSessions(ctx)
 		},
 		GetRemoteStatus: func() remoteAssistStatus {
-			return remoteMgr.Status()
+			st := remoteMgr.Status()
+			st.PublicReady, st.PublicLastError = pubRemoteMgr.PublicReady()
+			return st
 		},
 		OnSetMeshMode: func(mode string) {
 			m := strings.ToLower(strings.TrimSpace(mode))
@@ -2307,6 +2319,8 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		OnUnbindAccount: func() error {
 			log.Printf("account: unbinding device %s and switching to activation mode ...", cfg.DeviceID[:8])
 			flushTrafficTotals()
+			pubRemoteMgr.StopHost()
+			pubRemoteMgr.CloseAllViewerBridges()
 			remoteMgr.Stop()
 			meshMgr.Stop()
 			coreMgr.Stop()
@@ -2383,16 +2397,20 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		},
 		OnConnectRemote: func(deviceID, meshIP, rawURL, deviceName, code string) (string, bool, error) {
 			did := strings.TrimSpace(deviceID)
+			origCode := normalizePublicDeviceCode(did)
 			ip := strings.TrimSpace(meshIP)
 			targetURL := strings.TrimSpace(rawURL)
 			cleanCode := strings.TrimSpace(code)
 
-			// Support connecting by 8-char Device Code (e.g. "90C1 44D7" -> prefix match in server peers)
+			// 1. Check if device matches one of the current account's peers
+			inAccountPeer := false
 			if did != "" && ip == "" && targetURL == "" {
 				norm := strings.ToLower(strings.ReplaceAll(did, " ", ""))
 				for _, sp := range fetchPeersRemote(true) {
 					if strings.HasPrefix(strings.ToLower(sp.DeviceID), norm) {
+						inAccountPeer = true
 						did = sp.DeviceID
+						origCode = normalizePublicDeviceCode(formatDeviceCode(sp.DeviceID))
 						ip = sp.MeshIP
 						if sp.RemoteRunning && sp.RemoteURL != "" {
 							targetURL = sp.RemoteURL
@@ -2403,10 +2421,15 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 						break
 					}
 				}
+			} else if did != "" {
+				inAccountPeer = true
+				if origCode == "" {
+					origCode = normalizePublicDeviceCode(formatDeviceCode(did))
+				}
 			}
 
 			if targetURL == "" && did == "" && ip == "" {
-				return "", false, errors.New("未找到对应设备，请检查设备 ID 是否正确且对方已上线")
+				return "", false, errors.New("请输入有效的设备 ID 或专网 IP")
 			}
 
 			tid := "local-connect-" + time.Now().Format("150405.000")
@@ -2419,31 +2442,10 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			}
 			trayTaskStart(tid, "本机", "connectRemote", detail)
 
-			if targetURL == "" && did != "" {
-				for _, sp := range fetchPeersRemote(true) {
-					if sp.DeviceID == did && sp.RemoteRunning && sp.RemoteURL != "" {
-						targetURL = sp.RemoteURL
-						if ip == "" {
-							ip = sp.MeshIP
-						}
-						break
-					}
-				}
-			}
-			if targetURL == "" && did != "" {
-				// Auto-wake TailRemote headlessly on target peer and wait up to 10s
-				_, statusCode, err := cfg.signedPost(ctx, map[string]any{
-					"kind":         "peerStartRemote",
-					"targetDevice": did,
-				}, 8*time.Second)
-				if err != nil || statusCode != http.StatusOK {
-					err2 := fmt.Errorf("未能唤醒目标设备的远程桌面服务，请确认对方在线且已升级至最新版")
-					trayTaskFinish(tid, detail, err2)
-					return "", false, err2
-				}
-				deadline := time.Now().Add(10 * time.Second)
-				for time.Now().Before(deadline) {
-					time.Sleep(1100 * time.Millisecond)
+			// Tier 1: Same-account Mesh direct connect (fastest, supports sameAccountNoCode)
+			meshAvailable := meshMgr.IsRunning()
+			if meshAvailable && inAccountPeer {
+				if targetURL == "" && did != "" {
 					for _, sp := range fetchPeersRemote(true) {
 						if sp.DeviceID == did && sp.RemoteRunning && sp.RemoteURL != "" {
 							targetURL = sp.RemoteURL
@@ -2453,26 +2455,94 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 							break
 						}
 					}
-					if targetURL != "" {
-						break
+				}
+				if targetURL == "" && did != "" {
+					// Auto-wake native remote host on same-account peer and wait up to 8s
+					_, statusCode, err := cfg.signedPost(ctx, map[string]any{
+						"kind":         "peerStartRemote",
+						"targetDevice": did,
+					}, 8*time.Second)
+					if err == nil && statusCode == http.StatusOK {
+						deadline := time.Now().Add(8 * time.Second)
+						for time.Now().Before(deadline) {
+							time.Sleep(1000 * time.Millisecond)
+							for _, sp := range fetchPeersRemote(true) {
+								if sp.DeviceID == did && sp.RemoteRunning && sp.RemoteURL != "" {
+									targetURL = sp.RemoteURL
+									if ip == "" {
+										ip = sp.MeshIP
+									}
+									break
+								}
+							}
+							if targetURL != "" {
+								break
+							}
+						}
 					}
 				}
+				if targetURL == "" && ip != "" {
+					targetURL = fmt.Sprintf("http://%s:%d/", ip, remoteDirectPort)
+				}
+				if targetURL != "" {
+					embedURL, needCode, merr := meshMgr.PrepareEmbedRemoteURL(ctx, targetURL, cleanCode)
+					if merr == nil {
+						if needCode {
+							trayTaskFinish(tid, detail+"（等待验证）", nil)
+							return "", true, nil
+						}
+						trayTaskFinish(tid, detail+"（组网直连）", nil)
+						return embedURL, false, nil
+					}
+					// If verification code itself was wrong/locked, surface immediately without switching transport
+					if needCode {
+						trayTaskFinish(tid, detail, merr)
+						return "", true, merr
+					}
+					log.Printf("remote: mesh direct to %s failed (%v) — falling back to standalone public WebRTC P2P/Relay", detail, merr)
+				}
 			}
-			if targetURL == "" && ip != "" {
-				targetURL = fmt.Sprintf("http://%s:%d/", ip, remoteDirectPort)
+
+			// Tier 2 & 3: Standalone Public WebRTC P2P (STUN ICE) -> automatic 443 E2EE Relay fallback
+			// Works completely without Mesh AND across different accounts via 8-char Device ID + verification code!
+			pubTarget := origCode
+			if pubTarget == "" {
+				pubTarget = normalizePublicDeviceCode(did)
 			}
-			if targetURL == "" {
-				err := errors.New("目标设备未响应远程桌面唤醒，请确认对方 SmartRealm 处于在线状态")
+			if len(pubTarget) < 6 {
+				if targetURL != "" {
+					embedURL, needCode, err := meshMgr.PrepareEmbedRemoteURL(ctx, targetURL, cleanCode)
+					trayTaskFinish(tid, detail, err)
+					return embedURL, needCode, err
+				}
+				err := errors.New("未找到对应设备：跨网或未开启组网时请输入对方 8 位设备 ID")
 				trayTaskFinish(tid, detail, err)
 				return "", false, err
 			}
-			embedURL, needCode, err := meshMgr.PrepareEmbedRemoteURL(ctx, targetURL, cleanCode)
-			if needCode && err == nil {
-				trayTaskFinish(tid, detail+"（等待验证）", nil)
+
+			// If same-account peer hasn't started remote yet, send a best-effort wake-up first
+			if inAccountPeer && did != "" {
+				_, _, _ = cfg.signedPost(ctx, map[string]any{
+					"kind":         "peerStartRemote",
+					"targetDevice": did,
+				}, 5*time.Second)
+			}
+
+			embedURL, needCode, transport, perr := pubRemoteMgr.PreparePublicEmbedURL(ctx, pubTarget, cleanCode)
+			if needCode && perr == nil {
+				trayTaskFinish(tid, detail+"（等待公网验证）", nil)
 				return "", true, nil
 			}
-			trayTaskFinish(tid, detail, err)
-			return embedURL, needCode, err
+			if perr == nil {
+				label := "公网 P2P"
+				if transport == "relay" {
+					label = "国内 443 中继"
+				}
+				trayTaskFinish(tid, detail+"（"+label+"）", nil)
+				return embedURL, false, nil
+			}
+			trayTaskFinish(tid, detail, perr)
+			return "", needCode, perr
 		},
 	}, func() {
 		loggedStandby := false
@@ -2938,6 +3008,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 					if err := remoteMgr.Start(sessionCtx, meshIP); err != nil {
 						return err
 					}
+					pubRemoteMgr.StartHost(ctx)
 					rSt := remoteMgr.Status()
 					_, _, _ = cfg.signedPost(sessionCtx, map[string]any{
 						"kind":          "access",
@@ -2950,6 +3021,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 					}, 8*time.Second)
 					return nil
 				case "stopRemote":
+					pubRemoteMgr.StopHost()
 					remoteMgr.Stop()
 					_, _, _ = cfg.signedPost(sessionCtx, map[string]any{
 						"kind":          "access",

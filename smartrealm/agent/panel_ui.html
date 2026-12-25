@@ -1563,15 +1563,6 @@
 
     <!-- ==================== Page 4: Remote Control (Independent) ==================== -->
     <section class="content hidden" id="tabRemote">
-      <div class="controlled-banner hidden" id="remoteMeshOffBanner" style="margin-top:0;background:var(--amber-soft);border-color:rgba(240,180,76,0.38);">
-        <div class="controlled-banner-left">
-          <span class="controlled-tag" style="color:var(--amber);">专网通道未开启</span>
-          <span class="controlled-sep"></span>
-          <span class="controlled-sub">远程控制通过内置异地组网加密直连传输，开启异地组网后即可发现同账号桌面设备</span>
-        </div>
-        <button class="btn btn-sm btn-primary" type="button" onclick="setMeshMode('builtin')">一键开启异地组网</button>
-      </div>
-
       <div class="host-bar">
         <div class="host-bar-top">
           <div class="host-left">
@@ -1584,8 +1575,9 @@
               <div class="host-name">
                 <span id="hostName">本机</span>
                 <span class="pill pill-gray" id="hostStatusPill">未开启</span>
+                <span class="pill pill-blue hidden" id="hostPublicPill">公网通道连接中</span>
               </div>
-              <div class="host-sub" id="hostSub">开启后，你账号下的其他设备可通过验证码或安全密码远程控制本机</div>
+              <div class="host-sub" id="hostSub">独立于异地组网运行：开启后支持公网 P2P 直连 + 国内 443 加密中继，跨账号也能凭设备 ID + 验证码协助</div>
             </div>
           </div>
           <div class="host-right">
@@ -1686,9 +1678,12 @@
             <rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>
           </svg>
         </div>
-        <div class="empty-title" id="remoteEmptyTitle">开启设备互联</div>
-        <div class="empty-sub" id="remoteEmptySub">开启后自动发现同一账号下的 Mac 与 Windows 设备（不同账号间严格隔离），无需额外软件即可一键远程桌面。</div>
-        <button class="btn btn-primary" id="remoteEmptyBtn" onclick="setMeshMode('builtin')">一键开启设备互联</button>
+        <div class="empty-title" id="remoteEmptyTitle">通过连接码直接公网远程</div>
+        <div class="empty-sub" id="remoteEmptySub">无需开启异地组网，点击下方「输入连接码远程」即可通过公网 P2P / 443 加密中继连接任意设备；开启异地组网后还将自动发现你的同账号桌面设备。</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;">
+          <button class="btn btn-primary" id="remoteEmptyBtn" onclick="openConnectModal()">输入连接码远程</button>
+          <button class="btn" id="remoteEmptyMeshBtn" onclick="setMeshMode('builtin')">开启异地组网</button>
+        </div>
       </div>
     </section>
 
@@ -1957,7 +1952,7 @@
         </div>
         <div>
           <div class="modal-title">连接远程设备</div>
-          <div class="modal-sub">输入设备 ID 或专网 IP，支持整段粘贴邀请信息</div>
+          <div class="modal-sub">支持跨账号公网 P2P / 443 加密中继（无需组网），支持整段粘贴邀请信息</div>
         </div>
       </div>
       <button class="modal-close" type="button" onclick="closeConnectModal()" aria-label="关闭">&times;</button>
@@ -4935,8 +4930,22 @@ function renderRemote() {
   const peers = allPeers.filter(isDesktopPeer);
   const onlinePeers = peers.filter(p => p.online);
 
-  const meshOffBanner = document.getElementById('remoteMeshOffBanner');
-  if (meshOffBanner) meshOffBanner.classList.toggle('hidden', !!m.running);
+  const pubPill = document.getElementById('hostPublicPill');
+  if (pubPill) {
+    if (!r.running) {
+      pubPill.classList.add('hidden');
+    } else if (r.publicReady) {
+      pubPill.classList.remove('hidden');
+      pubPill.className = 'pill pill-green';
+      pubPill.textContent = '公网 P2P 就绪';
+      pubPill.dataset.tip = '已注册至灵域公网信令，关闭异地组网或跨账号也可通过设备 ID + 验证码远程连接';
+    } else {
+      pubPill.classList.remove('hidden');
+      pubPill.className = 'pill pill-blue';
+      pubPill.textContent = '公网通道连接中';
+      pubPill.dataset.tip = r.publicLastError || '正在连接灵域公网远控信令…';
+    }
+  }
 
   // Clear optimistic pending once backend reaches target state or reports an error
   if (hostRemotePending === 'starting' && (r.running || r.lastError)) {
@@ -4979,10 +4988,12 @@ function renderRemote() {
     sub.textContent = '当前有 ' + r.activeSessions + ' 个活跃远程控制会话正在访问本机桌面';
   } else if (r.running) {
     pill.className = 'pill pill-green'; pill.textContent = '已就绪';
-    sub.textContent = '你账号下的其他 SmartRealm 设备可凭验证码或安全密码远程控制本机';
+    sub.textContent = r.publicReady
+      ? '公网 P2P / 443 加密中继已就绪（脱离组网可用），凭本机设备 ID + 验证码即可安全远程协助'
+      : '本机远程被控已就绪，可通过验证码或永久安全密码远程控制本机';
   } else {
     pill.className = 'pill pill-gray'; pill.textContent = '未开启';
-    sub.textContent = r.lastError ? ('上次开启失败：' + r.lastError) : '开启后，你的其他设备可随时通过验证码远程控制这台电脑';
+    sub.textContent = r.lastError ? ('上次开启失败：' + r.lastError) : '独立于异地组网运行：开启后支持公网 P2P 直连 + 国内 443 加密中继，跨账号也能凭验证码远程协助';
   }
 
   const ctrlBanner = document.getElementById('hostControlledBanner');
@@ -5040,19 +5051,27 @@ function renderRemote() {
 
   if (!m.running) {
     lastRemoteSig = '';
-    cntEl.textContent = m.connecting ? '连接中…' : '';
+    cntEl.textContent = '公网独立模式';
     grid.classList.add('hidden');
     empty.classList.remove('hidden');
-    document.getElementById('remoteEmptyTitle').textContent = m.connecting ? '正在连接设备互联网络…' : '开启设备互联';
-    document.getElementById('remoteEmptySub').textContent = m.lastError
-      ? ('连接提示：' + m.lastError)
-      : '开启后自动发现同一账号下的 Mac 与 Windows 设备（不同账号间严格隔离），无需额外软件即可一键远程桌面。';
+    document.getElementById('remoteEmptyTitle').textContent = '公网远程已就绪（无需开启异地组网）';
+    document.getElementById('remoteEmptySub').textContent = '点击下方「输入连接码远程」即可凭 8 位设备 ID + 验证码直接公网 P2P / 443 加密中继连接任意设备；如需自动展示同账号设备列表，可按需开启异地组网。';
     const eb = document.getElementById('remoteEmptyBtn');
-    eb.disabled = !!m.connecting;
-    eb.textContent = m.connecting ? '正在连接…' : '一键开启设备互联';
-    eb.onclick = () => setMeshMode('builtin');
+    eb.disabled = false;
+    eb.textContent = '输入连接码远程';
+    eb.onclick = () => openConnectModal();
+    const mb = document.getElementById('remoteEmptyMeshBtn');
+    if (mb) {
+      mb.classList.remove('hidden');
+      mb.disabled = !!m.connecting;
+      mb.textContent = m.connecting ? '组网连接中…' : '开启异地组网';
+      mb.onclick = () => setMeshMode('builtin');
+    }
     return;
   }
+
+  const mbHide = document.getElementById('remoteEmptyMeshBtn');
+  if (mbHide) mbHide.classList.add('hidden');
 
   if (!peers.length) {
     lastRemoteSig = '';

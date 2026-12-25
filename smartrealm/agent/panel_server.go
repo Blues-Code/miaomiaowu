@@ -1013,6 +1013,44 @@ func parseOneAgentLogLine(line string) logEntryItem {
 	}
 
 	// 2. Remote desktop & control commands
+	if strings.HasPrefix(lower, "public-remote:") {
+		item.Module = "remote"
+		item.Tag = "远程"
+		switch {
+		case strings.Contains(lower, "host registered on public signaling"):
+			item.Level = "ok"
+			item.Title = "公网远程通道已就绪"
+			item.Detail = "支持脱离异地组网，通过设备 ID 与验证码跨网 P2P / 443 加密连接"
+		case strings.Contains(lower, "via webrtc p2p direct"):
+			item.Level = "ok"
+			item.Title = "已通过公网 P2P 直连建立远程桌面"
+			item.Detail = "WebRTC ICE UDP 打洞直连 · DTLS 端到端加密"
+		case strings.Contains(lower, "via 443 e2ee relay"):
+			item.Level = "ok"
+			item.Title = "已通过国内 443 加密中继建立远程桌面"
+			item.Detail = "X25519 + ChaCha20-Poly1305 端到端加密兜底"
+		case strings.Contains(lower, "host p2p webrtc datachannel opened"):
+			item.Level = "ok"
+			item.Title = "收到远程连接（公网 P2P 直连）"
+			item.Detail = strings.TrimSpace(strings.TrimPrefix(body, "public-remote:"))
+		case strings.Contains(lower, "host 443 e2ee relay established"):
+			item.Level = "ok"
+			item.Title = "收到远程连接（国内 443 加密中继）"
+			item.Detail = strings.TrimSpace(strings.TrimPrefix(body, "public-remote:"))
+		case strings.Contains(lower, "falling back to 443 e2ee relay"):
+			item.Level = "info"
+			item.Title = "公网直连未穿透，自动切换国内 443 加密中继"
+			item.Detail = "对称 NAT 或防火墙限制，已启用端到端加密中继兜底"
+		case strings.Contains(lower, "failed") || strings.Contains(lower, "disconnected"):
+			item.Level = "warn"
+			item.Title = "公网远程通道重连中"
+			item.Detail = strings.TrimSpace(strings.TrimPrefix(body, "public-remote:"))
+		default:
+			item.Title = "公网远程通道状态更新"
+			item.Detail = strings.TrimSpace(strings.TrimPrefix(body, "public-remote:"))
+		}
+		return item
+	}
 	if strings.HasPrefix(lower, "remote:") || strings.HasPrefix(lower, "native-remote:") {
 		item.Module = "remote"
 		item.Tag = "远程"

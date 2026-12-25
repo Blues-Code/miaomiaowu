@@ -1,0 +1,15 @@
+[Unit]
+Description=SmartRealm Public WebRTC Signaling & 443 Encrypted Relay Service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/sr-signal -listen 127.0.0.1:18985
+Restart=always
+RestartSec=2
+LimitNOFILE=65536
+Environment=SR_SIGNAL_LISTEN=127.0.0.1:18985
+
+[Install]
+WantedBy=multi-user.target

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -40,6 +41,8 @@ type remoteAssistStatus struct {
 	PermHint          string   `json:"permHint,omitempty"`
 	ActiveSessions    int      `json:"activeSessions,omitempty"`
 	SessionPeers      []string `json:"sessionPeers,omitempty"`
+	PublicReady       bool     `json:"publicReady,omitempty"`
+	PublicLastError   string   `json:"publicLastError,omitempty"`
 	LastError         string   `json:"lastError,omitempty"`
 }
 
@@ -246,6 +249,13 @@ func (r *RemoteManager) IsRunning() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.running
+}
+
+func (r *RemoteManager) IsRequestAuthed(req *http.Request) bool {
+	if r == nil || r.host == nil || req == nil {
+		return false
+	}
+	return r.host.isAuthed(req)
 }
 
 func hashPermPassword(salt, plain string) string {
