@@ -812,109 +812,184 @@
   .pill-sessions .pill-dot { background: var(--green); animation: srPulse 1.8s ease-in-out infinite; }
   .controlled-banner {
     display: flex; align-items: center; justify-content: space-between; gap: 12px;
-    padding: 10px 14px; border-radius: 11px; margin-top: 12px;
-    background: rgba(217, 56, 56, 0.10); border: 1px solid rgba(217, 56, 56, 0.30);
-    color: var(--red);
+    padding: 10px 14px; border-radius: 12px; margin-top: 12px;
+    background: linear-gradient(90deg, rgba(59, 130, 246, 0.14), rgba(59, 130, 246, 0.06));
+    border: 1px solid rgba(59, 130, 246, 0.30);
+    color: var(--text);
   }
-  .controlled-banner-left { display: flex; align-items: center; gap: 9px; font-size: 12.5px; font-weight: 600; min-width: 0; }
-  .controlled-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--red); flex-shrink: 0; animation: srPulse 1.2s ease-in-out infinite; }
+  .controlled-banner-left { display: flex; align-items: center; gap: 10px; font-size: 13px; min-width: 0; }
+  .controlled-tag {
+    display: inline-flex; align-items: center; gap: 6px; font-weight: 700; color: #2563EB; flex-shrink: 0;
+  }
+  [data-theme="deeptide"] .controlled-tag, [data-theme="basalt"] .controlled-tag { color: #60A5FA; }
+  .controlled-sep { width: 1px; height: 13px; background: var(--border-strong); flex-shrink: 0; }
+  .controlled-sub { font-size: 12.5px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .controlled-dot { width: 7px; height: 7px; border-radius: 50%; background: #3B82F6; flex-shrink: 0; animation: srPulse 1.4s ease-in-out infinite; }
 
   .remote-stage-overlay {
     position: fixed; inset: 0; z-index: 120;
-    background: #0B1622; display: none; flex-direction: column;
+    background: var(--bg); display: none; flex-direction: column;
   }
   .remote-stage-overlay.open { display: flex; }
   .remote-stage-bar {
     height: 38px; flex-shrink: 0; padding: 0 10px 0 78px;
-    background: #0D1926; border-bottom: 1px solid rgba(148,189,214,0.16);
-    display: flex; align-items: center; justify-content: space-between; gap: 8px; color: #E2EDF4;
+    background: var(--card); border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--text);
   }
   body.os-win .remote-stage-bar { height: 40px; padding: 0 12px; }
   .remote-bar-left { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; height: 100%; }
   .remote-bar-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; height: 100%; }
   .remote-bar-btn {
-    height: 26px; padding: 0 10px; border-radius: 7px; font-size: 12px; font-weight: 600;
+    height: 26px; padding: 0 10px; border-radius: 99px; font-size: 12px; font-weight: 600;
     display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; flex-shrink: 0;
-    background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.15); color: #E8F1F8;
+    background: var(--card-2); border: 1px solid var(--border); color: var(--text);
     cursor: pointer; transition: background 0.14s, border-color 0.14s, color 0.14s;
   }
-  .remote-bar-btn:hover { background: rgba(255,255,255,0.16); border-color: rgba(255,255,255,0.28); color: #ffffff; }
-  .remote-bar-btn.active { background: rgba(59, 130, 246, 0.28); border-color: rgba(96, 165, 250, 0.65); color: #ffffff; }
+  .remote-bar-btn:hover { background: var(--card-hover); border-color: var(--border-strong); }
+  .remote-bar-btn.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+  .remote-icon-btn {
+    width: 28px; height: 26px; padding: 0; border-radius: 8px; flex-shrink: 0;
+    display: inline-flex; align-items: center; justify-content: center;
+    border: 1px solid transparent; background: transparent; color: var(--text-2);
+    cursor: pointer; transition: background 0.14s, color 0.14s;
+  }
+  .remote-icon-btn:hover { background: var(--card-2); color: var(--text); }
+  .remote-icon-btn.muted { color: var(--red); }
   .remote-tabs {
     display: flex; align-items: center; gap: 4px; min-width: 0; overflow-x: auto;
     scrollbar-width: none; height: 100%; padding: 0 2px;
   }
   .remote-tabs::-webkit-scrollbar { display: none; }
   .remote-tab {
-    height: 26px; max-width: 185px; padding: 0 6px 0 9px; border-radius: 7px;
+    height: 26px; max-width: 190px; padding: 0 6px 0 9px; border-radius: 8px;
     display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0;
-    background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.10);
-    color: #9EB6C8; font-size: 12px; font-weight: 600; cursor: pointer;
+    background: transparent; border: 1px solid transparent;
+    color: var(--text-2); font-size: 12px; font-weight: 600; cursor: pointer;
     transition: background 0.14s, border-color 0.14s, color 0.14s;
   }
-  .remote-tab:hover { background: rgba(255,255,255,0.11); color: #E8F1F8; }
+  .remote-tab:hover { background: var(--card-2); color: var(--text); }
   .remote-tab.active {
-    background: rgba(59, 130, 246, 0.22); border-color: rgba(96, 165, 250, 0.55);
-    color: #ffffff;
+    background: var(--card-2); border-color: var(--border-strong);
+    color: var(--text); box-shadow: var(--shadow-sm);
   }
-  .remote-tab-dot { width: 6px; height: 6px; border-radius: 50%; background: #38C98F; flex-shrink: 0; }
+  .remote-tab-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--green); flex-shrink: 0; }
   .remote-tab-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .remote-tab-x {
     width: 16px; height: 16px; border-radius: 4px; border: none; background: transparent;
-    color: inherit; opacity: 0.65; cursor: pointer; display: inline-flex;
+    color: inherit; opacity: 0.55; cursor: pointer; display: inline-flex;
     align-items: center; justify-content: center; font-size: 13px; line-height: 1; flex-shrink: 0;
   }
-  .remote-tab-x:hover { opacity: 1; background: rgba(240, 109, 109, 0.32); color: #fff; }
+  .remote-tab-x:hover { opacity: 1; background: var(--red-soft); color: var(--red); }
   .remote-tab-add {
-    width: 26px; height: 26px; border-radius: 7px; flex-shrink: 0;
-    border: 1px dashed rgba(255,255,255,0.22); background: transparent; color: #9EB6C8;
-    font-size: 15px; line-height: 1; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+    width: 24px; height: 24px; border-radius: 7px; flex-shrink: 0;
+    border: 1px solid transparent; background: transparent; color: var(--text-2);
+    font-size: 16px; line-height: 1; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
   }
-  .remote-tab-add:hover { background: rgba(255,255,255,0.12); color: #fff; border-style: solid; }
-  .remote-stream-badge {
-    height: 24px; padding: 0 9px; border-radius: 99px; white-space: nowrap;
-    display: inline-flex; align-items: center;
-    font-size: 11px; font-weight: 600; color: #9FD4E8;
-    background: rgba(79, 179, 217, 0.14); border: 1px solid rgba(79, 179, 217, 0.28);
+  .remote-tab-add:hover { background: var(--card-2); color: var(--text); }
+  .remote-signal-pill {
+    height: 24px; padding: 0 8px; border-radius: 99px; white-space: nowrap; flex-shrink: 0;
+    display: inline-flex; align-items: center; gap: 5px;
+    font-size: 11.5px; font-weight: 600; color: var(--text-2);
     font-family: "SF Mono", Menlo, Consolas, ui-monospace, monospace;
     font-variant-numeric: tabular-nums;
   }
+  .remote-sig-bars { display: inline-flex; align-items: flex-end; gap: 1.5px; height: 11px; }
+  .remote-sig-bars i { width: 2.5px; border-radius: 1px; background: var(--green); display: block; }
+  .remote-sig-bars i:nth-child(1) { height: 4px; }
+  .remote-sig-bars i:nth-child(2) { height: 7px; }
+  .remote-sig-bars i:nth-child(3) { height: 10px; }
   .remote-stage-body { position: relative; flex: 1; width: 100%; overflow: hidden; background: #0B1622; }
   .remote-stage-frames { position: absolute; inset: 0; width: 100%; height: 100%; }
   .remote-stage-frame { width: 100%; height: 100%; border: none; background: #0B1622; display: none; }
   .remote-stage-frame.active { display: block; }
 
+  /* UU-Style Frosted Connecting State Overlay */
+  .remote-loading-mask {
+    position: absolute; inset: 0; z-index: 15;
+    display: flex; align-items: center; justify-content: center;
+    background: radial-gradient(circle at 30% 25%, rgba(190, 215, 232, 0.72), rgba(226, 236, 244, 0.88) 55%, rgba(206, 222, 236, 0.84));
+    backdrop-filter: blur(26px); -webkit-backdrop-filter: blur(26px);
+    opacity: 0; pointer-events: none; transition: opacity 0.28s ease;
+  }
+  [data-theme="deeptide"] .remote-loading-mask, [data-theme="basalt"] .remote-loading-mask {
+    background: radial-gradient(circle at 30% 25%, rgba(22, 42, 62, 0.82), rgba(11, 22, 34, 0.92) 60%, rgba(15, 29, 44, 0.88));
+  }
+  .remote-loading-mask.show { opacity: 1; pointer-events: auto; }
+  .remote-loading-card {
+    min-width: 176px; padding: 18px 26px; border-radius: 14px;
+    background: var(--card); border: 1px solid var(--border);
+    box-shadow: 0 12px 36px rgba(10, 24, 38, 0.16);
+    display: flex; flex-direction: column; align-items: center; gap: 10px;
+    transform: scale(0.96); transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .remote-loading-mask.show .remote-loading-card { transform: scale(1); }
+  .remote-loading-ring {
+    width: 24px; height: 24px; border-radius: 50%;
+    border: 2.4px solid var(--border-strong); border-top-color: var(--accent);
+    animation: spin 0.75s linear infinite;
+  }
+  .remote-loading-title { font-size: 13.5px; font-weight: 600; color: var(--text); }
+  .remote-loading-sub { font-size: 11.5px; color: var(--text-2); }
+
+  /* UU-Style Floating Control Center Popover Menu */
+  .rc-menu-backdrop {
+    position: absolute; inset: 0; z-index: 25; display: none;
+  }
+  .rc-menu-backdrop.open { display: block; }
+  .rc-menu {
+    position: absolute; top: 8px; right: 10px; width: 248px;
+    background: var(--card); color: var(--text);
+    border: 1px solid var(--border-strong); border-radius: 14px;
+    box-shadow: 0 14px 40px rgba(10, 24, 38, 0.24);
+    backdrop-filter: blur(22px); -webkit-backdrop-filter: blur(22px);
+    padding: 6px; display: flex; flex-direction: column; gap: 2px;
+    transform-origin: top right; animation: rcPopIn 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  @keyframes rcPopIn { from { opacity: 0; transform: scale(0.95) translateY(-4px); } to { opacity: 1; transform: scale(1) translateY(0); } }
+  .rc-menu-item {
+    width: 100%; border: none; background: transparent; color: var(--text);
+    padding: 8px 10px; border-radius: 9px; font-size: 13px; font-weight: 500;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    cursor: pointer; text-align: left; transition: background 0.12s;
+  }
+  .rc-menu-item:hover { background: var(--card-2); }
+  .rc-menu-item.danger { color: var(--red); }
+  .rc-menu-item.danger:hover { background: var(--red-soft); }
+  .rc-menu-left { display: flex; align-items: center; gap: 9px; min-width: 0; }
+  .rc-menu-left svg { width: 15px; height: 15px; flex-shrink: 0; opacity: 0.78; }
+  .rc-menu-right { font-size: 11.5px; color: var(--muted); white-space: nowrap; flex-shrink: 0; display: inline-flex; align-items: center; gap: 4px; }
+  .rc-menu-sep { height: 1px; background: var(--border); margin: 4px 6px; }
+
   /* UU-Remote Style Display & Quality Slide-over Drawer */
   .rd-backdrop {
-    position: absolute; inset: 0; z-index: 20; background: rgba(4, 10, 18, 0.38);
+    position: absolute; inset: 0; z-index: 26; background: rgba(4, 10, 18, 0.32);
     display: none; justify-content: flex-end;
   }
   .rd-backdrop.open { display: flex; }
   .rd-drawer {
-    width: 368px; max-width: 92vw; height: 100%; overflow-y: auto;
-    background: rgba(24, 27, 34, 0.96); color: #F1F5F9;
-    border-left: 1px solid rgba(255, 255, 255, 0.10);
-    backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
-    box-shadow: -12px 0 36px rgba(0, 0, 0, 0.45);
+    width: 376px; max-width: 92vw; height: 100%; overflow-y: auto;
+    background: var(--card); color: var(--text);
+    border-left: 1px solid var(--border-strong);
+    box-shadow: -12px 0 36px rgba(0, 0, 0, 0.24);
     display: flex; flex-direction: column; padding: 16px 18px 22px; gap: 16px;
   }
   .rd-head {
     display: flex; align-items: center; justify-content: space-between;
-    padding-bottom: 10px; border-bottom: 1px solid rgba(255,255,255,0.08);
+    padding-bottom: 10px; border-bottom: 1px solid var(--border);
   }
-  .rd-head-title { font-size: 15px; font-weight: 700; color: #FFFFFF; }
+  .rd-head-title { font-size: 15px; font-weight: 700; color: var(--text); }
   .rd-close {
     width: 28px; height: 28px; border-radius: 8px; border: none;
-    background: rgba(255,255,255,0.08); color: #CBD5E1; font-size: 17px; cursor: pointer;
+    background: var(--card-2); color: var(--text-2); font-size: 17px; cursor: pointer;
     display: inline-flex; align-items: center; justify-content: center;
   }
-  .rd-close:hover { background: rgba(255,255,255,0.16); color: #fff; }
-  .rd-sec { display: flex; flex-direction: column; gap: 9px; }
+  .rd-close:hover { background: var(--border-strong); color: var(--text); }
+  .rd-sec { display: flex; flex-direction: column; gap: 8px; }
   .rd-sec-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-  .rd-sec-title { font-size: 13px; font-weight: 600; color: #E2E8F0; }
-  .rd-sec-hint { font-size: 11.5px; color: #94A3B8; }
+  .rd-sec-title { font-size: 13px; font-weight: 600; color: var(--text); }
+  .rd-sec-hint { font-size: 11.5px; color: var(--muted); white-space: nowrap; }
   .rd-box {
-    background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.11);
+    background: var(--bg); border: 1px solid var(--border);
     border-radius: 12px; padding: 4px; display: flex; flex-direction: column; gap: 4px;
   }
   .rd-seg { display: grid; gap: 4px; }
@@ -922,81 +997,82 @@
   .rd-seg.cols-3 { grid-template-columns: repeat(3, 1fr); }
   .rd-seg.cols-4 { grid-template-columns: repeat(4, 1fr); }
   .rd-diag {
-    background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08);
-    border-radius: 10px; padding: 9px 12px; display: flex; flex-direction: column; gap: 5px;
-    font-size: 11.5px; color: #94A3B8; font-family: "SF Mono", Menlo, Consolas, monospace;
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px;
+    font-size: 12px; color: var(--text-2); font-family: "SF Mono", Menlo, Consolas, monospace;
   }
-  .rd-diag-row { display: flex; justify-content: space-between; gap: 8px; }
-  .rd-diag-val { color: #E2E8F0; font-weight: 600; text-align: right; }
+  .rd-diag-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+  .rd-diag-val { color: var(--text); font-weight: 600; text-align: right; white-space: nowrap; }
   .rd-seg-btn {
-    border: none; background: transparent; color: #CBD5E1; border-radius: 9px;
-    padding: 9px 4px; cursor: pointer; display: flex; flex-direction: column;
+    border: none; background: transparent; color: var(--text-2); border-radius: 9px;
+    padding: 8px 4px; cursor: pointer; display: flex; flex-direction: column;
     align-items: center; justify-content: center; gap: 2px; position: relative;
-    font-size: 13px; font-weight: 600; transition: background 0.14s, color 0.14s;
+    font-size: 12.5px; font-weight: 600; white-space: nowrap; transition: background 0.14s, color 0.14s;
   }
-  .rd-seg-btn:hover { background: rgba(255,255,255,0.08); color: #fff; }
-  .rd-seg-btn.active { background: #3B82F6; color: #FFFFFF; box-shadow: 0 2px 10px rgba(59, 130, 246, 0.35); }
+  .rd-seg-btn:hover { background: var(--card-2); color: var(--text); }
+  .rd-seg-btn.active { background: #3B82F6; color: #FFFFFF; box-shadow: 0 2px 8px rgba(59, 130, 246, 0.30); }
   .rd-seg-btn.active::after {
     content: ""; width: 12px; height: 2.5px; border-radius: 99px;
     background: rgba(255,255,255,0.9); margin-top: 2px;
   }
   .rd-seg-btn.dim { opacity: 0.45; }
-  .rd-seg-sub { font-size: 11px; font-weight: 500; opacity: 0.78; font-variant-numeric: tabular-nums; }
+  .rd-seg-sub { font-size: 11px; font-weight: 500; opacity: 0.8; font-variant-numeric: tabular-nums; }
   .rd-slider-box { padding: 10px 10px 8px; display: flex; flex-direction: column; gap: 8px; }
   .rd-slider-top { display: flex; justify-content: space-between; align-items: center; font-size: 12.5px; }
-  .rd-slider-val { font-family: "SF Mono", Menlo, Consolas, monospace; font-weight: 700; color: #60A5FA; }
+  .rd-slider-val { font-family: "SF Mono", Menlo, Consolas, monospace; font-weight: 700; color: #3B82F6; }
   .rd-slider { width: 100%; accent-color: #3B82F6; cursor: pointer; }
   .rd-traffic-est {
-    font-size: 12px; color: #94A3B8; padding: 0 2px;
+    font-size: 12px; color: var(--text-2); padding: 0 2px;
     font-variant-numeric: tabular-nums;
   }
-  .rd-traffic-est strong { color: #E2E8F0; font-weight: 600; }
+  .rd-traffic-est strong { color: var(--text); font-weight: 600; }
   .rd-disp-list { display: flex; flex-direction: column; gap: 8px; }
   .rd-disp-card {
-    background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.10);
+    background: var(--bg); border: 1px solid var(--border);
     border-radius: 12px; overflow: hidden; transition: border-color 0.15s, background 0.15s;
   }
-  .rd-disp-card.active { border-color: rgba(59, 130, 246, 0.65); background: rgba(59, 130, 246, 0.10); }
+  .rd-disp-card.active { border-color: rgba(59, 130, 246, 0.65); background: rgba(59, 130, 246, 0.08); }
   .rd-disp-main {
-    width: 100%; border: none; background: transparent; color: #F1F5F9;
+    width: 100%; border: none; background: transparent; color: var(--text);
     padding: 11px 13px; display: flex; align-items: center; gap: 10px;
     cursor: pointer; text-align: left;
   }
-  .rd-disp-main:hover { background: rgba(255,255,255,0.04); }
+  .rd-disp-main:hover { background: var(--card-2); }
   .rd-radio {
     width: 16px; height: 16px; border-radius: 50%; flex-shrink: 0;
-    border: 2px solid #64748B; display: flex; align-items: center; justify-content: center;
+    border: 2px solid var(--muted); display: flex; align-items: center; justify-content: center;
   }
   .rd-disp-card.active .rd-radio { border-color: #3B82F6; background: #3B82F6; }
   .rd-disp-card.active .rd-radio::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #fff; }
   .rd-disp-name { font-size: 13px; font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .rd-disp-hz { font-size: 11px; color: #94A3B8; flex-shrink: 0; }
+  .rd-disp-hz { font-size: 11px; color: var(--muted); flex-shrink: 0; }
   .rd-res-row {
-    width: 100%; border: none; border-top: 1px solid rgba(255,255,255,0.08);
-    background: rgba(0,0,0,0.16); color: #CBD5E1; padding: 10px 13px;
+    width: 100%; border: none; border-top: 1px solid var(--border);
+    background: transparent; color: var(--text-2); padding: 10px 13px;
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
     font-size: 12.5px; cursor: pointer;
   }
-  .rd-res-row:hover { background: rgba(255,255,255,0.06); color: #fff; }
+  .rd-res-row:hover { background: var(--card-2); color: var(--text); }
   .rd-mode-list {
-    max-height: 190px; overflow-y: auto; border-top: 1px solid rgba(255,255,255,0.08);
-    background: rgba(0,0,0,0.28); padding: 4px; display: flex; flex-direction: column; gap: 2px;
+    max-height: 190px; overflow-y: auto; border-top: 1px solid var(--border);
+    background: var(--card); padding: 4px; display: flex; flex-direction: column; gap: 2px;
   }
   .rd-mode-item {
-    width: 100%; border: none; background: transparent; color: #CBD5E1;
+    width: 100%; border: none; background: transparent; color: var(--text-2);
     padding: 7px 10px; border-radius: 7px; font-size: 12px; cursor: pointer;
     display: flex; align-items: center; justify-content: space-between;
     font-family: "SF Mono", Menlo, Consolas, monospace;
   }
-  .rd-mode-item:hover { background: rgba(255,255,255,0.09); color: #fff; }
-  .rd-mode-item.active { background: rgba(59, 130, 246, 0.25); color: #93C5FD; font-weight: 700; }
+  .rd-mode-item:hover { background: var(--card-2); color: var(--text); }
+  .rd-mode-item.active { background: rgba(59, 130, 246, 0.18); color: #3B82F6; font-weight: 700; }
   .rd-foot-acts { display: flex; gap: 8px; margin-top: 4px; }
   .rd-foot-btn {
-    flex: 1; height: 34px; border-radius: 9px; border: 1px solid rgba(255,255,255,0.14);
-    background: rgba(255,255,255,0.06); color: #E2E8F0; font-size: 12px; font-weight: 600;
-    cursor: pointer; transition: background 0.14s;
+    flex: 1; height: 34px; padding: 0 12px; border-radius: 9px;
+    border: 1px solid var(--border-strong); background: var(--card-2); color: var(--text);
+    font-size: 12px; font-weight: 600; white-space: nowrap; flex-shrink: 0;
+    cursor: pointer; transition: background 0.14s, border-color 0.14s;
   }
-  .rd-foot-btn:hover { background: rgba(255,255,255,0.14); color: #fff; }
+  .rd-foot-btn:hover { background: var(--card-hover); border-color: var(--accent); color: var(--accent); }
 
   .enroll-overlay {
     position: fixed; inset: 0; background: var(--bg); z-index: 100;
@@ -1336,10 +1412,11 @@
 
         <div class="controlled-banner hidden" id="hostControlledBanner">
           <div class="controlled-banner-left">
-            <span class="controlled-dot"></span>
-            <span id="hostControlledText">本机当前正被远程控制</span>
+            <span class="controlled-tag"><span class="controlled-dot"></span><span>被控中</span></span>
+            <span class="controlled-sep"></span>
+            <span class="controlled-sub" id="hostControlledText">正在被其他设备控制</span>
           </div>
-          <button class="btn btn-sm btn-danger-soft" type="button" onclick="kickRemoteSessions()">立即断开对方</button>
+          <button class="btn btn-sm" type="button" onclick="kickRemoteSessions()">断开所有远控</button>
         </div>
 
         <div class="code-panel hidden" id="codePanel">
@@ -1762,22 +1839,98 @@
   </div>
 </div>
 
-<!-- Embedded Multi-Tab Chinese Remote Desktop Overlay -->
+<!-- Embedded Multi-Tab Chinese Remote Desktop Overlay (UU-Style) -->
 <div class="remote-stage-overlay" id="remoteStageOverlay">
   <div class="remote-stage-bar" data-drag="1">
     <div class="remote-bar-left" data-nodrag="1">
-      <button class="remote-bar-btn" type="button" onclick="minimizeRemoteStage()" data-tip="返回 SmartRealm 主界面（远程连接会在后台保持不断开）">← 返回应用</button>
+      <button class="remote-bar-btn" type="button" onclick="minimizeRemoteStage()" data-tip="返回主界面（远程连接会在后台保持不断开）">← 返回</button>
       <div class="remote-tabs" id="remoteTabsBar"></div>
-      <button class="remote-tab-add" type="button" onclick="minimizeRemoteStage('remote')" data-tip="返回设备列表再连一台设备（支持多设备 Tab 切换）">+</button>
+      <button class="remote-tab-add" type="button" onclick="minimizeRemoteStage('remote')" data-tip="再连一台设备（同窗口多 Tab 切换）">+</button>
+      <span class="remote-signal-pill hidden" id="remoteSignalPill" data-tip="实时连接时长与延迟">
+        <span class="remote-sig-bars"><i></i><i></i><i></i></span>
+        <span id="remoteTimerText">00:00:00</span>
+        <span id="remoteRttText"></span>
+      </span>
     </div>
     <div class="remote-bar-right" data-nodrag="1">
-      <span class="remote-stream-badge hidden" id="remoteStreamBadge"></span>
-      <button class="remote-bar-btn" type="button" id="btnRemoteDisplayDrawer" onclick="toggleRemoteDisplayDrawer()" data-tip="帧率、画质码率、流量消耗预估与多显示屏管理">显示与画质</button>
-      <button class="remote-bar-btn" type="button" onclick="toggleRemoteStageFullscreen()" data-tip="切换系统原生全屏">全屏</button>
+      <button class="remote-icon-btn" type="button" id="btnTopSound" onclick="toggleRemoteSound()" data-tip="远端声音开关" aria-label="声音">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+      </button>
+      <button class="remote-bar-btn" type="button" id="btnRemoteCtrlCenter" onclick="toggleRemoteCtrlMenu()">
+        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7"/><circle cx="9" cy="7" r="2"/><line x1="4" y1="17" x2="20" y2="17"/><circle cx="15" cy="17" r="2"/></svg>
+        <span>控制中心</span>
+      </button>
     </div>
   </div>
   <div class="remote-stage-body">
     <div class="remote-stage-frames" id="remoteStageFrames"></div>
+
+    <!-- Frosted Glass Connecting Loader -->
+    <div class="remote-loading-mask" id="remoteLoadingMask">
+      <div class="remote-loading-card">
+        <div class="remote-loading-ring"></div>
+        <div class="remote-loading-title" id="remoteLoadingTitle">正在传输画面</div>
+        <div class="remote-loading-sub" id="remoteLoadingSub">正在建立端到端加密通道…</div>
+      </div>
+    </div>
+
+    <!-- UU-Style Floating Control Center Menu -->
+    <div class="rc-menu-backdrop" id="remoteCtrlBackdrop" onclick="if(event.target===this)closeRemoteCtrlMenu()">
+      <div class="rc-menu">
+        <button class="rc-menu-item" type="button" onclick="openRemoteDrawerFromMenu('display')">
+          <span class="rc-menu-left">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+            <span id="rcMenuDispLabel">显示屏 1</span>
+          </span>
+          <span class="rc-menu-right"><span id="rcMenuDispRes"></span> ›</span>
+        </button>
+        <button class="rc-menu-item" type="button" onclick="closeRemoteCtrlMenu();remoteFrameCmd('sr-step-display',{delta:1})">
+          <span class="rc-menu-left">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+            <span>切换下一个屏幕</span>
+          </span>
+          <span class="rc-menu-right">⌃⌥→</span>
+        </button>
+        <div class="rc-menu-sep"></div>
+        <button class="rc-menu-item" type="button" onclick="openRemoteDrawerFromMenu('quality')">
+          <span class="rc-menu-left">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M10 9l5 3-5 3V9z"/></svg>
+            <span>画质与帧率</span>
+          </span>
+          <span class="rc-menu-right"><span id="rcMenuQualVal">自动 · 60帧</span> ›</span>
+        </button>
+        <button class="rc-menu-item" type="button" onclick="closeRemoteCtrlMenu();toggleRemoteViewModeQuick()">
+          <span class="rc-menu-left">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+            <span>画面比例</span>
+          </span>
+          <span class="rc-menu-right" id="rcMenuScaleVal">适应窗口</span>
+        </button>
+        <button class="rc-menu-item" type="button" onclick="toggleRemoteSound();renderRemoteCtrlMenu()">
+          <span class="rc-menu-left">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
+            <span>远端声音</span>
+          </span>
+          <span class="rc-menu-right" id="rcMenuSoundVal">已开启</span>
+        </button>
+        <div class="rc-menu-sep"></div>
+        <button class="rc-menu-item" type="button" onclick="closeRemoteCtrlMenu();toggleRemoteStageFullscreen()">
+          <span class="rc-menu-left">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
+            <span>进入 / 退出全屏</span>
+          </span>
+          <span class="rc-menu-right"></span>
+        </button>
+        <div class="rc-menu-sep"></div>
+        <button class="rc-menu-item danger" type="button" onclick="closeRemoteCtrlMenu();closeActiveRemoteTab()">
+          <span class="rc-menu-left">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+            <span>退出当前远控</span>
+          </span>
+          <span class="rc-menu-right"></span>
+        </button>
+      </div>
+    </div>
 
     <!-- UU-Remote Style Display & Quality Drawer -->
     <div class="rd-backdrop" id="remoteDisplayBackdrop" onclick="if(event.target===this)closeRemoteDisplayDrawer()">
@@ -1827,7 +1980,7 @@
             <span class="rd-sec-hint">Ctrl + Alt + ←/→ 快速切屏</span>
           </div>
           <div class="rd-disp-list" id="rdDisplayList">
-            <div style="font-size:12px;color:#94A3B8;padding:8px 4px;">正在读取被控端显示器信息…</div>
+            <div style="font-size:12px;color:var(--muted);padding:8px 4px;">正在读取被控端显示器信息…</div>
           </div>
           <div class="rd-foot-acts">
             <button class="rd-foot-btn" type="button" onclick="matchRemoteToLocalResolution()" data-tip="将对方屏幕分辨率一键匹配为最适合本机查看的清晰比例">一键匹配本机分辨率</button>
@@ -1838,7 +1991,7 @@
         <div class="rd-sec">
           <div class="rd-sec-head">
             <span class="rd-sec-title">画面缩放与视频编码</span>
-            <span class="rd-sec-hint">文字发糊可切 1:1 或 H.264</span>
+            <span class="rd-sec-hint">发糊可切 1:1 或 H.264</span>
           </div>
           <div class="rd-box">
             <div class="rd-seg cols-2" id="rdViewModeSeg">
@@ -1855,8 +2008,7 @@
 
         <div class="rd-sec">
           <div class="rd-sec-head">
-            <span class="rd-sec-title">音频与连接状态</span>
-            <button class="rd-foot-btn" type="button" id="rdSoundBtn" style="flex:0;padding:0 12px;height:26px;font-size:11.5px;" onclick="toggleRemoteSound()">远端声音：开启</button>
+            <span class="rd-sec-title">实时连接状态</span>
           </div>
           <div class="rd-diag" id="rdDiagBox">
             <div class="rd-diag-row"><span>推流分辨率</span><span class="rd-diag-val" id="rdDiagRes">—</span></div>
@@ -2308,6 +2460,9 @@ function openRemoteStage(embedUrl, title, meta) {
     name: label,
     embedUrl,
     iframeEl: iframe,
+    startedAt: Date.now(),
+    videoReady: false,
+    fpsUserChosen: false,
     stats: null,
     displays: [],
     activeDisplayId: '',
@@ -2324,6 +2479,36 @@ function openRemoteStage(embedUrl, title, meta) {
   if (activeTab === 'remote') renderRemote();
 }
 
+function updateRemoteLoadingMask() {
+  const mask = document.getElementById('remoteLoadingMask');
+  if (!mask) return;
+  const sess = getActiveRemoteSession();
+  if (!sess || sess.videoReady) {
+    mask.classList.remove('show');
+    return;
+  }
+  document.getElementById('remoteLoadingTitle').textContent = '正在传输画面';
+  document.getElementById('remoteLoadingSub').textContent = (sess.name || '远程设备') + ' · 正在建立加密直连通道…';
+  mask.classList.add('show');
+}
+
+function fmtElapsed(ms) {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  const pad = n => String(n).padStart(2, '0');
+  return pad(h) + ':' + pad(m) + ':' + pad(sec);
+}
+
+setInterval(() => {
+  if (!document.getElementById('remoteStageOverlay').classList.contains('open')) return;
+  const sess = getActiveRemoteSession();
+  if (!sess) return;
+  const tEl = document.getElementById('remoteTimerText');
+  if (tEl) tEl.textContent = fmtElapsed(Date.now() - (sess.startedAt || Date.now()));
+}, 1000);
+
 function switchRemoteTab(id, ensureOpen) {
   const sess = remoteSessions.find(s => s.id === id);
   if (!sess) return;
@@ -2332,6 +2517,9 @@ function switchRemoteTab(id, ensureOpen) {
   remoteSessions.forEach(s => s.iframeEl.classList.toggle('active', s.id === id));
   renderRemoteTabs();
   renderRemoteStreamBadge();
+  updateRemoteLoadingMask();
+  renderTopSoundBtn();
+  if (document.getElementById('remoteCtrlBackdrop').classList.contains('open')) renderRemoteCtrlMenu();
   if (document.getElementById('remoteDisplayBackdrop').classList.contains('open')) {
     renderRemoteDisplayDrawer();
   }
@@ -2344,6 +2532,17 @@ function switchRemoteTab(id, ensureOpen) {
     }
   }
   remoteFrameCmd('sr-get-status');
+}
+
+function renderTopSoundBtn() {
+  const btn = document.getElementById('btnTopSound');
+  if (!btn) return;
+  const sess = getActiveRemoteSession();
+  const muted = !!(sess && sess.audio === false);
+  btn.classList.toggle('muted', muted);
+  btn.innerHTML = muted
+    ? '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>'
+    : '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>';
 }
 
 function renderRemoteTabs() {
@@ -2360,28 +2559,67 @@ function renderRemoteTabs() {
 }
 
 function renderRemoteStreamBadge() {
-  const badge = document.getElementById('remoteStreamBadge');
-  if (!badge) return;
+  const pill = document.getElementById('remoteSignalPill');
+  if (!pill) return;
   const sess = getActiveRemoteSession();
-  if (!sess) { badge.classList.add('hidden'); return; }
+  if (!sess) { pill.classList.add('hidden'); return; }
+  pill.classList.remove('hidden');
+  document.getElementById('remoteTimerText').textContent = fmtElapsed(Date.now() - (sess.startedAt || Date.now()));
   const d = sess.stats;
-  if (!d) {
-    badge.textContent = '连接中…';
-    badge.classList.remove('hidden');
-    return;
+  const rttEl = document.getElementById('remoteRttText');
+  if (d && d.rtt >= 0) rttEl.textContent = '· ' + d.rtt + 'ms';
+  else if (d && d.width > 0) rttEl.textContent = '· ' + d.width + '×' + d.height;
+  else rttEl.textContent = '';
+}
+
+function toggleRemoteCtrlMenu() {
+  const bd = document.getElementById('remoteCtrlBackdrop');
+  if (bd.classList.contains('open')) {
+    closeRemoteCtrlMenu();
+  } else {
+    closeRemoteDisplayDrawer();
+    bd.classList.add('open');
+    document.getElementById('btnRemoteCtrlCenter').classList.add('active');
+    remoteFrameCmd('sr-get-status');
+    renderRemoteCtrlMenu();
   }
-  const parts = [];
-  if (d.width > 0 && d.height > 0) parts.push(d.width + '×' + d.height);
-  if (d.fps > 0) parts.push(d.fps + 'fps');
-  if (d.codec) parts.push(d.codec);
-  if (d.mbps > 0) parts.push(d.mbps.toFixed(1) + 'M');
-  if (d.rtt >= 0) parts.push(d.rtt + 'ms');
-  badge.textContent = parts.length ? parts.join(' · ') : '已连接';
-  badge.classList.remove('hidden');
+}
+function closeRemoteCtrlMenu() {
+  const bd = document.getElementById('remoteCtrlBackdrop');
+  if (bd) bd.classList.remove('open');
+  const btn = document.getElementById('btnRemoteCtrlCenter');
+  if (btn) btn.classList.remove('active');
+}
+function renderRemoteCtrlMenu() {
+  const sess = getActiveRemoteSession();
+  if (!sess) return;
+  const disps = sess.displays || [];
+  const idx = Math.max(0, disps.findIndex(d => d.id === sess.activeDisplayId));
+  const cur = disps[idx] || disps[0] || null;
+  document.getElementById('rcMenuDispLabel').textContent = '显示屏 ' + (idx + 1);
+  document.getElementById('rcMenuDispRes').textContent = cur && cur.width && cur.height ? (cur.width + '×' + cur.height) : '';
+  const p = sess.prefs;
+  const qName = p.qualityMode === 'custom' ? (p.customMbps + 'M') : ({ auto: '自动', '8': '高清', '14': '超清', '30': '原画' }[String(p.preset)] || '自动');
+  document.getElementById('rcMenuQualVal').textContent = qName + ' · ' + p.fps + '帧';
+  document.getElementById('rcMenuScaleVal').textContent = sess.viewMode === 'actual' ? '1:1 原始像素' : '适应窗口';
+  document.getElementById('rcMenuSoundVal').textContent = sess.audio === false ? '已静音' : '已开启';
+}
+function openRemoteDrawerFromMenu() {
+  closeRemoteCtrlMenu();
+  toggleRemoteDisplayDrawer();
+}
+function toggleRemoteViewModeQuick() {
+  const sess = getActiveRemoteSession();
+  if (!sess) return;
+  applyRemoteViewMode(sess.viewMode === 'actual' ? 'fit' : 'actual');
+}
+function closeActiveRemoteTab() {
+  if (activeRemoteSessionId) closeRemoteTab(activeRemoteSessionId);
 }
 
 // Minimize remote overlay back to main SmartRealm app WITHOUT disconnecting active sessions!
 function minimizeRemoteStage(targetTab) {
+  closeRemoteCtrlMenu();
   closeRemoteDisplayDrawer();
   document.getElementById('remoteStageOverlay').classList.remove('open');
   apiPost('/api/action', { action: 'windowMode', mode: 'exitRemote' }).catch(() => {});
@@ -2404,9 +2642,11 @@ function closeRemoteTab(id) {
   try { removed.iframeEl.src = 'about:blank'; removed.iframeEl.remove(); } catch (_) {}
   if (remoteSessions.length === 0) {
     activeRemoteSessionId = null;
+    closeRemoteCtrlMenu();
     closeRemoteDisplayDrawer();
     document.getElementById('remoteStageOverlay').classList.remove('open');
-    document.getElementById('remoteStreamBadge').classList.add('hidden');
+    document.getElementById('remoteSignalPill').classList.add('hidden');
+    updateRemoteLoadingMask();
     apiPost('/api/action', { action: 'windowMode', mode: 'exitRemote' }).catch(() => {});
   } else if (activeRemoteSessionId === id) {
     const next = remoteSessions[Math.min(idx, remoteSessions.length - 1)];
@@ -2439,8 +2679,8 @@ function toggleRemoteDisplayDrawer() {
   if (bd.classList.contains('open')) {
     closeRemoteDisplayDrawer();
   } else {
+    closeRemoteCtrlMenu();
     bd.classList.add('open');
-    document.getElementById('btnRemoteDisplayDrawer').classList.add('active');
     remoteFrameCmd('sr-get-status');
     renderRemoteDisplayDrawer();
   }
@@ -2448,8 +2688,6 @@ function toggleRemoteDisplayDrawer() {
 function closeRemoteDisplayDrawer() {
   const bd = document.getElementById('remoteDisplayBackdrop');
   if (bd) bd.classList.remove('open');
-  const btn = document.getElementById('btnRemoteDisplayDrawer');
-  if (btn) btn.classList.remove('active');
 }
 
 function estimateMBPerMin(mbps) {
@@ -2577,6 +2815,7 @@ function toggleRemoteSound() {
   const sess = getActiveRemoteSession();
   if (!sess) return;
   sess.audio = sess.audio === false ? true : false;
+  renderTopSoundBtn();
   renderRemoteDisplayDrawer();
   remoteFrameCmd('sr-toggle-sound');
 }
@@ -2613,6 +2852,7 @@ function sendActiveStreamPrefs() {
 function applyRemoteFps(fps) {
   const sess = getActiveRemoteSession();
   if (!sess) return;
+  sess.fpsUserChosen = true;
   sess.prefs.fps = fps;
   renderRemoteDisplayDrawer();
   sendActiveStreamPrefs();
@@ -2701,8 +2941,15 @@ window.addEventListener('message', (e) => {
   if (!d || typeof d.type !== 'string') return;
   const sess = remoteSessions.find(s => s.iframeEl && s.iframeEl.contentWindow === e.source) || getActiveRemoteSession();
   if (!sess) return;
-  if (d.type === 'sr-remote-stats') {
+  if (d.type === 'sr-video-ready') {
+    sess.videoReady = true;
+    if (sess.id === activeRemoteSessionId) updateRemoteLoadingMask();
+  } else if (d.type === 'sr-remote-stats') {
     sess.stats = d;
+    if (d.width > 0 && d.height > 0 && !sess.videoReady) {
+      sess.videoReady = true;
+      if (sess.id === activeRemoteSessionId) updateRemoteLoadingMask();
+    }
     if (sess.id === activeRemoteSessionId) {
       renderRemoteStreamBadge();
       if (document.getElementById('remoteDisplayBackdrop').classList.contains('open')) {
@@ -2716,8 +2963,17 @@ window.addEventListener('message', (e) => {
     if (d.codec) sess.codec = d.codec;
     if (d.viewMode) sess.viewMode = d.viewMode;
     if (typeof d.audio === 'boolean') sess.audio = d.audio;
-    if (sess.id === activeRemoteSessionId && document.getElementById('remoteDisplayBackdrop').classList.contains('open')) {
-      renderRemoteDisplayDrawer();
+    if (!sess.fpsUserChosen && Array.isArray(sess.displays) && sess.displays.length) {
+      const ad = sess.displays.find(x => x.id === sess.activeDisplayId) || sess.displays[0];
+      if (ad && ad.refreshRate) {
+        const hz = Math.round(ad.refreshRate);
+        sess.prefs.fps = hz >= 120 ? 120 : (hz >= 90 ? 90 : (hz >= 60 ? 60 : 30));
+      }
+    }
+    if (sess.id === activeRemoteSessionId) {
+      renderTopSoundBtn();
+      if (document.getElementById('remoteCtrlBackdrop').classList.contains('open')) renderRemoteCtrlMenu();
+      if (document.getElementById('remoteDisplayBackdrop').classList.contains('open')) renderRemoteDisplayDrawer();
     }
   } else if (d.type === 'sr-mode-applied') {
     if (!d.ok && d.error) showToast(d.error, true);
@@ -3036,7 +3292,8 @@ document.addEventListener('keydown', (e) => {
     }
   }
   if (e.key !== 'Escape') return;
-  if (document.getElementById('remoteDisplayBackdrop').classList.contains('open')) closeRemoteDisplayDrawer();
+  if (document.getElementById('remoteCtrlBackdrop').classList.contains('open')) closeRemoteCtrlMenu();
+  else if (document.getElementById('remoteDisplayBackdrop').classList.contains('open')) closeRemoteDisplayDrawer();
   else if (document.getElementById('connectModal').classList.contains('open')) closeConnectModal();
   else if (document.getElementById('verifyCodeModal').classList.contains('open')) closeVerifyCodeModal();
   else if (document.getElementById('permPassModal').classList.contains('open')) closePermPassModal();
@@ -3765,7 +4022,7 @@ function renderRemote() {
 
     let actionHTML = '';
     if (activeSess) {
-      actionHTML = '<button class="btn btn-sm btn-primary" onclick="resumeRemoteStage(\'' + esc(activeSess.id) + '\')">切回画面</button>';
+      actionHTML = '<div style="display:flex;gap:6px;"><button class="btn btn-sm btn-primary" onclick="resumeRemoteStage(\'' + esc(activeSess.id) + '\')">显示远控窗口</button><button class="btn btn-sm" onclick="closeRemoteTab(\'' + esc(activeSess.id) + '\')">断开</button></div>';
     } else if (!p.online) actionHTML = '<span class="pill pill-gray">离线</span>';
     else if (canControl) {
       actionHTML = '<button class="btn btn-sm btn-primary" ' + (busy ? 'disabled' : '') + ' onclick="connectPeer(\'' + esc(p.deviceId) + '\',\'' + esc(p.ip) + '\',\'' + esc(p.remoteUrl || '') + '\',\'' + esc(p.name).replace(/'/g, "\\'") + '\')">' + (busy ? '正在连接…' : '进入桌面') + '</button>';

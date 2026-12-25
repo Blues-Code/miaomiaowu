@@ -2,6 +2,7 @@
 
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
+#import <QuartzCore/QuartzCore.h>
 
 @interface SRAppDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate, NSPopoverDelegate, WKScriptMessageHandler>
 @property (strong) NSStatusItem *statusItem;
@@ -330,16 +331,27 @@ static SRAppDelegate *srDelegate = nil;
             }
             NSScreen *scr = self.mainWindow.screen ?: [NSScreen mainScreen];
             if (scr) {
+                NSRect cur = self.mainWindow.frame;
                 NSRect vf = scr.visibleFrame;
                 CGFloat w = floor(vf.size.width * 0.94);
                 CGFloat h = floor(vf.size.height * 0.94);
                 if (w < 1200) w = vf.size.width;
                 if (h < 760) h = vf.size.height;
-                NSRect target = NSMakeRect(
-                    vf.origin.x + floor((vf.size.width - w) / 2.0),
-                    vf.origin.y + floor((vf.size.height - h) / 2.0),
-                    w, h);
-                [self.mainWindow setFrame:target display:YES animate:YES];
+                // Expand symmetrically outward from the current window center toward all 4 corners
+                CGFloat cx = NSMidX(cur);
+                CGFloat cy = NSMidY(cur);
+                CGFloat x = floor(cx - w / 2.0);
+                CGFloat y = floor(cy - h / 2.0);
+                if (x < vf.origin.x) x = vf.origin.x;
+                if (y < vf.origin.y) y = vf.origin.y;
+                if (x + w > NSMaxX(vf)) x = NSMaxX(vf) - w;
+                if (y + h > NSMaxY(vf)) y = NSMaxY(vf) - h;
+                NSRect target = NSMakeRect(x, y, w, h);
+                [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
+                    ctx.duration = 0.30;
+                    ctx.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+                    [[self.mainWindow animator] setFrame:target display:YES];
+                } completionHandler:nil];
             }
         }
     } else if ([mode isEqualToString:@"exitRemote"]) {
@@ -351,7 +363,11 @@ static SRAppDelegate *srDelegate = nil;
             self.hasPreRemoteFrame = NO;
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((isFS ? 0.45 : 0.01) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 if (self.mainWindow && (self.mainWindow.styleMask & NSWindowStyleMaskFullScreen) == 0) {
-                    [self.mainWindow setFrame:restore display:YES animate:YES];
+                    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
+                        ctx.duration = 0.24;
+                        ctx.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+                        [[self.mainWindow animator] setFrame:restore display:YES];
+                    } completionHandler:nil];
                 }
             });
         }

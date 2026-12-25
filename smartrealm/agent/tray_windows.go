@@ -105,7 +105,31 @@ func setMainWindowMode(mode string) {
 	switch strings.TrimSpace(mode) {
 	case "enterRemote":
 		if !winFullscreen {
-			procShowWindow.Call(hwnd, swMaximize)
+			var cur winRect
+			procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&cur)))
+			mon, _, _ := procMonitorFromWindow.Call(hwnd, monitorDefaultNear)
+			var mi winMonitorInfo
+			mi.CbSize = uint32(unsafe.Sizeof(mi))
+			ok, _, _ := procGetMonitorInfoW.Call(mon, uintptr(unsafe.Pointer(&mi)))
+			if ok != 0 && cur.Right > cur.Left && cur.Bottom > cur.Top {
+				dst := mi.RcWork
+				go func(h uintptr, s, d winRect) {
+					const steps = 10
+					for i := 1; i <= steps; i++ {
+						t := float64(i) / float64(steps)
+						ease := 1 - (1-t)*(1-t)*(1-t)
+						l := s.Left + int32(float64(d.Left-s.Left)*ease)
+						tp := s.Top + int32(float64(d.Top-s.Top)*ease)
+						r := s.Right + int32(float64(d.Right-s.Right)*ease)
+						b := s.Bottom + int32(float64(d.Bottom-s.Bottom)*ease)
+						procSetWindowPos.Call(h, 0, uintptr(l), uintptr(tp), uintptr(r-l), uintptr(b-tp), swpNoOwnerZOrder|swpShowWindow)
+						time.Sleep(16 * time.Millisecond)
+					}
+					procShowWindow.Call(h, swMaximize)
+				}(hwnd, cur, dst)
+			} else {
+				procShowWindow.Call(hwnd, swMaximize)
+			}
 		}
 	case "exitRemote":
 		exitFS()
