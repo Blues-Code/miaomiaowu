@@ -108,11 +108,11 @@
 
   /* Left Navigation Sidebar */
   .sidebar {
-    width: 222px; flex-shrink: 0;
+    width: 236px; flex-shrink: 0;
     background: var(--sidebar);
     border-right: 1px solid var(--border);
     display: flex; flex-direction: column;
-    padding: 0 12px 14px;
+    padding: 0 12px 12px;
   }
   .sidebar-drag { height: 38px; flex-shrink: 0; }
   body.os-win .sidebar-drag { height: 12px; }
@@ -165,29 +165,53 @@
   .nav-item.active .nav-badge { background: var(--accent-soft); color: var(--accent); }
   .nav-badge.ok { background: var(--green-soft); color: var(--green); }
 
-  /* Sleek Compact Sidebar Footer (v1.1.0 style) */
-  .side-foot {
+  /* Sidebar 3-Card Telemetry Dock */
+  .side-dock {
     display: flex; flex-direction: column; gap: 8px;
-    padding-top: 10px; border-top: 1px solid var(--border);
+    padding-top: 8px;
   }
-  .side-speed {
-    background: var(--card); border: 1px solid var(--border); border-radius: 11px;
-    padding: 9px 11px; display: flex; flex-direction: column; gap: 5px;
+  .side-card {
+    background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+    padding: 10px 12px; display: flex; flex-direction: column; gap: 6px;
     box-shadow: var(--shadow-sm);
   }
-  .side-speed-row {
+  .side-card-head {
     display: flex; align-items: center; justify-content: space-between;
-    font-size: 11.5px; font-weight: 700; font-variant-numeric: tabular-nums;
+    font-size: 11px; font-weight: 600; color: var(--text-2);
+    font-variant-numeric: tabular-nums;
+  }
+  .side-spark-row {
+    display: flex; align-items: flex-end; justify-content: space-between; gap: 8px;
+  }
+  .side-rates {
+    display: flex; flex-direction: column; gap: 2px;
+    font-size: 11.5px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap;
   }
   .c-up { color: var(--accent); }
   .c-dn { color: var(--green); }
-  .side-spark { width: 100%; height: 22px; display: block; }
-  .side-traffic-line {
-    display: flex; align-items: center; justify-content: space-between;
-    font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums;
-    padding-top: 3px; border-top: 1px dashed var(--border);
+  .side-spark { width: 96px; height: 28px; display: block; flex-shrink: 0; }
+  .side-traffic-val {
+    font-size: 18px; font-weight: 800; letter-spacing: -0.02em;
+    font-variant-numeric: tabular-nums; line-height: 1.15;
   }
-  .side-btns { display: flex; gap: 6px; }
+  .ratio-bar {
+    height: 5px; border-radius: 99px; overflow: hidden; display: flex; gap: 1.5px;
+    background: var(--card-2);
+  }
+  .ratio-up { background: var(--accent); border-radius: 99px 0 0 99px; transition: width 0.25s ease; }
+  .ratio-dn { background: var(--green); border-radius: 0 99px 99px 0; transition: width 0.25s ease; }
+  .side-traffic-sub {
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 11px; color: var(--text-2); font-variant-numeric: tabular-nums;
+  }
+  .side-meta-list { display: flex; flex-direction: column; gap: 5px; }
+  .side-meta-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    font-size: 11.5px;
+  }
+  .side-meta-k { color: var(--text-2); }
+  .side-meta-v { font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
+  .side-btns { display: flex; gap: 6px; padding-top: 2px; }
   .side-foot-btn {
     flex: 1; height: 31px; padding: 0 10px; border-radius: 9px;
     border: 1px solid var(--border); background: var(--card); color: var(--text-2);
@@ -772,20 +796,56 @@
       </button>
     </nav>
 
-    <div class="side-foot">
-      <div class="side-speed">
-        <div class="side-speed-row">
-          <span class="c-up" id="rateUp">↑ 0 B/s</span>
-          <span class="c-dn" id="rateDn">↓ 0 B/s</span>
+    <div class="side-dock">
+      <div class="side-card">
+        <div class="side-card-head">
+          <span>实时速率</span>
+          <span id="sideDelay">—</span>
         </div>
-        <svg class="side-spark" viewBox="0 0 180 24" preserveAspectRatio="none">
-          <polyline id="sparkLine" fill="none" stroke="var(--green)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" points="0,22 180,22"/>
-        </svg>
-        <div class="side-traffic-line">
-          <span>本机累计流量</span>
-          <strong id="trafficTotal" style="color:var(--text);">0 MB</strong>
+        <div class="side-spark-row">
+          <div class="side-rates">
+            <span class="c-dn" id="rateDn">↓ 0 B/s</span>
+            <span class="c-up" id="rateUp">↑ 0 B/s</span>
+          </div>
+          <svg class="side-spark" viewBox="0 0 110 32" preserveAspectRatio="none">
+            <polyline id="sparkLine" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" points="0,30 110,30"/>
+          </svg>
         </div>
       </div>
+
+      <div class="side-card">
+        <div class="side-card-head">
+          <span>本机累计流量</span>
+          <span>代理口径</span>
+        </div>
+        <div class="side-traffic-val" id="trafficTotal">0 MB</div>
+        <div class="ratio-bar">
+          <div class="ratio-up" id="ratioUp" style="width:50%;"></div>
+          <div class="ratio-dn" id="ratioDn" style="width:50%;"></div>
+        </div>
+        <div class="side-traffic-sub">
+          <span id="trafficUp">↑ 0 MB</span>
+          <span id="trafficDn">↓ 0 MB</span>
+        </div>
+      </div>
+
+      <div class="side-card">
+        <div class="side-meta-list">
+          <div class="side-meta-row">
+            <span class="side-meta-k">固定出口</span>
+            <span class="side-meta-v" id="sideExit">—</span>
+          </div>
+          <div class="side-meta-row">
+            <span class="side-meta-k">实测吞吐</span>
+            <span class="side-meta-v" id="sideMbps">—</span>
+          </div>
+          <div class="side-meta-row">
+            <span class="side-meta-k">设备互联</span>
+            <span class="side-meta-v" id="sideMesh">未开启</span>
+          </div>
+        </div>
+      </div>
+
       <div class="side-btns">
         <button class="side-foot-btn" onclick="doAction('open','正在打开 Web 控制台…',{path:'/'})">Web 控制台 ↗</button>
         <button class="side-foot-quit" onclick="doAction('quit','正在退出 SmartRealm…')" title="退出 SmartRealm">退出</button>
@@ -1813,12 +1873,14 @@ async function submitEnroll() {
   }
 }
 
-function buildSparkPoints() {
+function buildSparkPoints(w, h) {
+  w = w || 110;
+  h = h || 32;
   const maxVal = Math.max(1024, ...speedHistory);
-  const step = 180 / (speedHistory.length - 1);
+  const step = w / (speedHistory.length - 1);
   return speedHistory.map((v, i) => {
     const x = (i * step).toFixed(1);
-    const y = (22 - (v / maxVal) * 18).toFixed(1);
+    const y = ((h - 2) - (v / maxVal) * (h - 6)).toFixed(1);
     return x + ',' + y;
   }).join(' ');
 }
@@ -1865,11 +1927,28 @@ function renderChrome() {
     tm.classList.add('hidden');
   }
 
-  // Sidebar compact speed & traffic footer
+  // Sidebar 3-card telemetry dock
   document.getElementById('rateUp').textContent = '↑ ' + fmtRate(s.upSpeed);
   document.getElementById('rateDn').textContent = '↓ ' + fmtRate(s.downSpeed);
-  document.getElementById('sparkLine').setAttribute('points', buildSparkPoints());
-  document.getElementById('trafficTotal').textContent = fmtBytes((s.trafficUp || 0) + (s.trafficDown || 0));
+  document.getElementById('sideDelay').textContent = s.delayMs > 0 ? (s.delayMs + ' ms') : (online ? '在线' : '待机');
+  document.getElementById('sparkLine').setAttribute('points', buildSparkPoints(110, 32));
+
+  const upTot = s.trafficUp || 0;
+  const dnTot = s.trafficDown || 0;
+  const sum = upTot + dnTot;
+  document.getElementById('trafficTotal').textContent = fmtBytes(sum);
+  document.getElementById('trafficUp').textContent = '↑ ' + fmtBytes(upTot);
+  document.getElementById('trafficDn').textContent = '↓ ' + fmtBytes(dnTot);
+  if (sum > 0) {
+    const upPct = Math.max(8, Math.min(92, Math.round((upTot / sum) * 100)));
+    document.getElementById('ratioUp').style.width = upPct + '%';
+    document.getElementById('ratioDn').style.width = (100 - upPct) + '%';
+  }
+
+  document.getElementById('sideExit').textContent = s.exitIP || '—';
+  document.getElementById('sideMbps').textContent = s.downMbps > 0 ? (s.downMbps.toFixed(1) + ' Mbps') : (online ? '就绪' : '—');
+  const peerOn = (m.peers || []).filter(p => !p.self && p.online).length;
+  document.getElementById('sideMesh').textContent = m.running ? (peerOn + ' 台在线') : (m.connecting ? '连接中…' : '未开启');
 }
 
 function renderOverview() {
@@ -2308,7 +2387,7 @@ function renderMini() {
   document.getElementById('miniTraffic').textContent = '累计 ' + fmtBytes((s.trafficUp || 0) + (s.trafficDown || 0));
   document.getElementById('miniUp').textContent = '↑ ' + fmtRate(s.upSpeed);
   document.getElementById('miniDn').textContent = '↓ ' + fmtRate(s.downSpeed);
-  document.getElementById('miniSparkLine').setAttribute('points', buildSparkPoints());
+  document.getElementById('miniSparkLine').setAttribute('points', buildSparkPoints(180, 24));
   renderMiniNodes();
 }
 

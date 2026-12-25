@@ -3,8 +3,10 @@
 package main
 
 import (
+	"log"
 	"os"
 	"os/exec"
+	"syscall"
 	"time"
 )
 
@@ -27,16 +29,28 @@ func atomicSwapAndRestart(exePath, tmpPath string, beforeExec func()) error {
 		// Silent background restart after hot-upgrade (avoid popping an unexpected Edge window)
 		args = []string{"run"}
 	}
+	const (
+		createNoWindow  = 0x08000000
+		detachedProcess = 0x00000008
+	)
 	var startErr error
-	for attempt := 0; attempt < 5; attempt++ {
+	for attempt := 0; attempt < 6; attempt++ {
 		cmd := exec.Command(exePath, args...)
-		hideSubprocessWindow(cmd)
+		cmd.SysProcAttr = &syscall.SysProcAttr{
+			HideWindow:    true,
+			CreationFlags: syscall.CREATE_NEW_PROCESS_GROUP | createNoWindow | detachedProcess,
+		}
 		if startErr = cmd.Start(); startErr == nil {
+			log.Printf("hot-upgrade: spawned new Windows process pid=%d (%s) — exiting old process", cmd.Process.Pid, exePath)
 			os.Exit(0)
 			return nil
 		}
+		log.Printf("hot-upgrade: Windows spawn attempt %d failed: %v", attempt+1, startErr)
 		// Windows Defender real-time scan can briefly lock a freshly renamed .exe
-		time.Sleep(500 * time.Millisecond)
+		time.Sleep(600 * time.Millisecond)
 	}
+	// Roll back binary if all spawn attempts failed
+	_ = os.Remove(exePath)
+	_ = os.Rename(oldPath, exePath)
 	return startErr
 }

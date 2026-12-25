@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "1.5.3"
+	agentVersion           = "1.5.4"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -1612,14 +1612,34 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			if cancelActive != nil {
 				cancelActive()
 			}
-			coreMgr.Stop()
-			remoteMgr.Stop()
-			meshMgr.Stop()
-			flushTrafficTotals()
-			closeLocalServer()
-			stopTray()
-			if cfg.transport != nil {
-				cfg.transport.CloseIdleConnections()
+			// Run cleanup with a hard 3s ceiling so Windows systray.Quit() or subprocess
+			// teardown can NEVER block atomicSwapAndRestart from spawning the new exe.
+			cleanDone := make(chan struct{})
+			go func() {
+				coreMgr.Stop()
+				remoteMgr.Stop()
+				meshMgr.Stop()
+				flushTrafficTotals()
+				closeLocalServer()
+				if cfg.transport != nil {
+					cfg.transport.CloseIdleConnections()
+				}
+				close(cleanDone)
+			}()
+			select {
+			case <-cleanDone:
+			case <-time.After(3 * time.Second):
+				log.Printf("hot-upgrade: cleanup timed out after 3s — proceeding with restart")
+			}
+			// On Windows, fyne.io/systray.Quit() can block or race main(); only fire non-blockingly.
+			trayDone := make(chan struct{})
+			go func() {
+				stopTray()
+				close(trayDone)
+			}()
+			select {
+			case <-trayDone:
+			case <-time.After(300 * time.Millisecond):
 			}
 		}); err != nil {
 			log.Printf("hot-upgrade to %s skipped/failed (will retry later): %v", latestVer, err)
