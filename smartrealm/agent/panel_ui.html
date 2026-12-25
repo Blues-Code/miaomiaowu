@@ -9,8 +9,8 @@
   :root,
   [data-theme="glacier"] {
     --bg: #F2F6F9;
-    --sidebar: #E8F0F5;
-    --surface: #E1EAF0;
+    --sidebar: #E6EFF4;
+    --surface: #DCE7EE;
     --card: #FAFDFE;
     --card-hover: #FFFFFF;
     --border: rgba(20, 42, 54, 0.10);
@@ -81,7 +81,7 @@
   [data-theme="basalt"] {
     --bg: #15171A;
     --sidebar: #1A1D21;
-    --surface: #1F2328;
+    --surface: #22262C;
     --card: #1C2025;
     --card-hover: #242930;
     --border: rgba(232, 234, 237, 0.09);
@@ -125,15 +125,16 @@
   /* ==================== FULL DESKTOP APP SHELL ==================== */
   .app { display: flex; width: 100%; height: 100vh; overflow: hidden; }
 
+  /* Left Sidebar (238px: Nav + Always-Visible Live Telemetry Dock + Footer) */
   .sidebar {
-    width: 212px; flex: 0 0 212px;
+    width: 238px; flex: 0 0 238px;
     background: var(--sidebar);
     border-right: 1px solid var(--border);
     display: flex; flex-direction: column;
-    padding: 0 12px 14px;
+    padding: 0 12px 12px;
   }
   .sidebar-drag { height: 38px; flex-shrink: 0; }
-  .brand { display: flex; align-items: center; gap: 10px; padding: 6px 8px 18px; }
+  .brand { display: flex; align-items: center; gap: 10px; padding: 4px 8px 16px; }
   .brand-logo {
     width: 32px; height: 32px; border-radius: 9px; flex-shrink: 0;
     background: linear-gradient(145deg, #1F6F8B, #0B243B);
@@ -143,10 +144,10 @@
   .brand-title { font-size: 15px; font-weight: 700; letter-spacing: -0.02em; color: var(--text); }
   .brand-ver { font-size: 11px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 
-  .nav { display: flex; flex-direction: column; gap: 4px; flex: 1; }
+  .nav { display: flex; flex-direction: column; gap: 3px; }
   .nav-item {
     display: flex; align-items: center; gap: 10px;
-    padding: 10px 12px; border-radius: 10px;
+    padding: 9px 11px; border-radius: 10px;
     border: none; background: transparent; cursor: pointer;
     color: var(--text-2); font-size: 13.5px; font-weight: 500;
     text-align: left; transition: background 0.14s, color 0.14s;
@@ -156,7 +157,7 @@
     background: var(--card); color: var(--accent); font-weight: 600;
     box-shadow: var(--shadow-sm), 0 0 0 1px var(--border);
   }
-  .nav-item svg { width: 17px; height: 17px; flex-shrink: 0; opacity: 0.85; }
+  .nav-item svg { width: 16px; height: 16px; flex-shrink: 0; opacity: 0.85; }
   .nav-item.active svg { opacity: 1; color: var(--accent); }
   .nav-badge {
     margin-left: auto; font-size: 11px; font-weight: 600;
@@ -167,33 +168,70 @@
   .nav-dot { margin-left: auto; width: 8px; height: 8px; border-radius: 50%; background: var(--switch-off); }
   .nav-dot.on { background: var(--green-dot); box-shadow: 0 0 0 3px var(--green-soft); }
 
-  .sidebar-footer {
-    margin-top: auto; display: flex; flex-direction: column; gap: 6px;
-    padding-top: 10px; border-top: 1px solid var(--border);
+  /* Sidebar Live Telemetry Dock (uses the left sidebar meaningfully!) */
+  .side-dock {
+    margin-top: auto; display: flex; flex-direction: column; gap: 8px;
+    padding-top: 12px;
   }
-
-  .settings-btn {
-    display: flex; align-items: center; gap: 9px;
-    width: 100%; padding: 9px 12px; border-radius: 10px;
-    border: none; background: transparent; cursor: pointer;
-    color: var(--text-2); font-size: 13px; font-weight: 500;
-    transition: background 0.14s, color 0.14s;
+  .side-card {
+    padding: 11px 12px; border-radius: 12px;
+    background: var(--card); border: 1px solid var(--border);
+    box-shadow: var(--shadow-sm);
+    display: flex; flex-direction: column; gap: 7px;
   }
-  .settings-btn:hover { background: var(--surface); color: var(--text); }
-  .settings-btn svg { width: 16px; height: 16px; }
+  .side-card-head {
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 11px; font-weight: 600; color: var(--muted);
+  }
+  .side-spark-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 8px; }
+  .side-rates { display: flex; flex-direction: column; gap: 2px; font-size: 11.5px; font-variant-numeric: tabular-nums; }
+  .side-spark { width: 88px; height: 30px; flex-shrink: 0; }
+  .c-up { color: var(--accent); font-weight: 600; }
+  .c-dn { color: var(--green); font-weight: 600; }
 
-  /* Right Canvas */
+  .side-traffic-val { font-size: 16px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+  .ratio-bar {
+    width: 100%; height: 5px; border-radius: 99px; overflow: hidden;
+    background: var(--surface); display: flex;
+  }
+  .ratio-up { background: var(--accent); height: 100%; transition: width 0.3s; }
+  .ratio-dn { background: var(--green-dot); height: 100%; transition: width 0.3s; }
+  .side-traffic-sub { display: flex; justify-content: space-between; font-size: 11px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+
+  .side-meta-list { display: flex; flex-direction: column; gap: 5px; font-size: 11.5px; }
+  .side-meta-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .side-meta-k { color: var(--muted); }
+  .side-meta-v { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .side-foot {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    padding-top: 8px; margin-top: 4px; border-top: 1px solid var(--border);
+  }
+  .side-foot-btn {
+    flex: 1; height: 30px; border-radius: 8px; border: 1px solid var(--border);
+    background: var(--card); color: var(--text-2); font-size: 12px; font-weight: 500;
+    cursor: pointer; transition: all 0.14s;
+  }
+  .side-foot-btn:hover { color: var(--text); border-color: var(--accent); }
+  .side-foot-quit {
+    height: 30px; padding: 0 10px; border-radius: 8px; border: 1px solid transparent;
+    background: transparent; color: var(--muted); font-size: 12px; font-weight: 500;
+    cursor: pointer; transition: all 0.14s;
+  }
+  .side-foot-quit:hover { background: var(--red-soft); color: var(--red); }
+
+  /* Right Main Canvas */
   .main { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--bg); }
   .topbar {
-    height: 54px; flex-shrink: 0;
+    height: 52px; flex-shrink: 0;
     display: flex; align-items: center; justify-content: space-between;
-    padding: 0 24px; border-bottom: 1px solid var(--border);
+    padding: 0 22px; border-bottom: 1px solid var(--border);
   }
-  .topbar-title { font-size: 16px; font-weight: 700; letter-spacing: -0.015em; color: var(--text); }
+  .topbar-title { font-size: 15.5px; font-weight: 700; letter-spacing: -0.015em; color: var(--text); }
   .topbar-actions { display: flex; align-items: center; gap: 8px; }
 
   .content {
-    flex: 1; overflow-y: auto; padding: 18px 24px 26px;
+    flex: 1; overflow-y: auto; padding: 16px 22px 22px;
     display: flex; flex-direction: column; gap: 14px;
   }
   .content::-webkit-scrollbar { width: 6px; }
@@ -247,16 +285,17 @@
   .pill-gray { background: var(--surface); color: var(--text-2); }
   .pill-red { background: var(--red-soft); color: var(--red); }
 
-  /* Proxy Hero Card */
+  /* Compact Proxy Hero Strip (no redundant metric row or duplicate banner!) */
   .hero-card {
-    display: flex; align-items: center; gap: 16px;
-    padding: 16px 18px; border-radius: 15px;
+    display: flex; align-items: center; gap: 14px;
+    padding: 14px 18px; border-radius: 14px;
     background: var(--hero-grad);
     border: 1px solid var(--border);
     box-shadow: var(--shadow-sm);
+    flex-shrink: 0;
   }
   .power-btn {
-    width: 50px; height: 50px; border-radius: 14px; flex-shrink: 0;
+    width: 46px; height: 46px; border-radius: 13px; flex-shrink: 0;
     border: 1px solid var(--border); cursor: pointer;
     display: flex; align-items: center; justify-content: center;
     background: var(--surface); color: var(--text-2);
@@ -265,23 +304,23 @@
   .power-btn:hover { border-color: var(--accent); color: var(--accent); }
   .power-btn.on {
     background: var(--accent); border-color: var(--accent); color: var(--accent-fg);
-    box-shadow: 0 6px 18px var(--accent-ring);
+    box-shadow: 0 5px 15px var(--accent-ring);
   }
   .power-btn.busy { opacity: 0.65; pointer-events: none; }
-  .power-btn svg { width: 22px; height: 22px; }
+  .power-btn svg { width: 21px; height: 21px; }
 
   .hero-info { flex: 1; min-width: 0; }
   .hero-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .hero-node {
     font-size: 15.5px; font-weight: 700; color: var(--text);
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 310px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 340px;
   }
   .hero-meta {
     margin-top: 3px; font-size: 12px; color: var(--text-2);
     display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
     font-variant-numeric: tabular-nums;
   }
-  .hero-controls { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+  .hero-controls { display: flex; align-items: center; gap: 9px; flex-shrink: 0; }
   .mini-toggle {
     display: flex; align-items: center; gap: 7px;
     padding: 5px 9px; border-radius: 10px;
@@ -289,58 +328,11 @@
     font-size: 12px; font-weight: 500; color: var(--text-2);
   }
 
-  /* Metrics + Traffic Usage Strip */
-  .metrics-grid {
-    display: grid; grid-template-columns: 1.35fr 1.2fr 1fr; gap: 10px;
-  }
-  .metric-card {
-    padding: 12px 14px; border-radius: 13px;
-    background: var(--card); border: 1px solid var(--border);
-    box-shadow: var(--shadow-sm);
-    display: flex; flex-direction: column; justify-content: space-between; gap: 6px;
-  }
-  .metric-head { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; color: var(--muted); font-weight: 600; }
-  .metric-val { font-size: 17px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
-  .metric-sub { font-size: 11.5px; color: var(--text-2); font-variant-numeric: tabular-nums; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-  .speed-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 10px; }
-  .spark-svg { width: 110px; height: 32px; flex-shrink: 0; }
-  .c-up { color: var(--accent); font-weight: 600; }
-  .c-dn { color: var(--green); font-weight: 600; }
-
-  .inline-tip {
-    display: flex; align-items: center; justify-content: space-between; gap: 12px;
-    padding: 9px 14px; border-radius: 11px;
-    background: var(--accent-soft); color: var(--accent); font-size: 12px; font-weight: 500;
-  }
-
-  /* Node Filter & Grid (2 clean rows: search+actions on row 1, wrapping chips on row 2) */
-  .toolbar { display: flex; flex-direction: column; gap: 9px; }
-  .toolbar-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-  .toolbar-actions { display: flex; align-items: center; gap: 7px; flex-shrink: 0; }
-  .search-wrap { position: relative; flex: 1; max-width: 280px; }
-  .search-input {
-    width: 100%; height: 32px; padding: 0 11px 0 30px;
-    border-radius: 9px; border: 1px solid var(--border-strong);
-    background: var(--input-bg); color: var(--text); font-size: 12.5px; outline: none;
-  }
-  .search-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
-  .search-icon {
-    position: absolute; left: 9px; top: 50%; transform: translateY(-50%);
-    width: 14px; height: 14px; color: var(--muted); pointer-events: none;
-  }
-  .filter-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-  .chip {
-    height: 28px; padding: 0 11px; border-radius: 99px; border: 1px solid transparent;
-    background: var(--surface); color: var(--text-2); font-size: 12px; font-weight: 500;
-    cursor: pointer; white-space: nowrap; transition: all 0.14s;
-  }
-  .chip:hover { color: var(--text); border-color: var(--border-strong); }
-  .chip.active { background: var(--accent); color: var(--accent-fg); font-weight: 600; }
-
-  /* Nodes Section Panel (clear visual hierarchy vs top status/metrics) */
+  /* Nodes Section Panel (spacious 3-col workspace occupying 75%+ of the screen!) */
   .nodes-panel {
-    display: flex; flex-direction: column; gap: 12px;
-    padding: 15px 16px 16px; border-radius: 15px;
+    flex: 1; min-height: 0;
+    display: flex; flex-direction: column; gap: 11px;
+    padding: 14px 16px 16px; border-radius: 15px;
     background: var(--card); border: 1px solid var(--border);
     box-shadow: var(--shadow-sm);
   }
@@ -357,13 +349,38 @@
   }
   .nodes-panel-tools { display: flex; align-items: center; gap: 8px; flex: 1; justify-content: flex-end; }
 
-  .node-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; }
+  .search-wrap { position: relative; flex: 1; max-width: 240px; }
+  .search-input {
+    width: 100%; height: 31px; padding: 0 11px 0 30px;
+    border-radius: 9px; border: 1px solid var(--border-strong);
+    background: var(--input-bg); color: var(--text); font-size: 12.5px; outline: none;
+  }
+  .search-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
+  .search-icon {
+    position: absolute; left: 9px; top: 50%; transform: translateY(-50%);
+    width: 14px; height: 14px; color: var(--muted); pointer-events: none;
+  }
+  .filter-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .chip {
+    height: 27px; padding: 0 11px; border-radius: 99px; border: 1px solid transparent;
+    background: var(--surface); color: var(--text-2); font-size: 12px; font-weight: 500;
+    cursor: pointer; white-space: nowrap; transition: all 0.14s;
+  }
+  .chip:hover { color: var(--text); border-color: var(--border-strong); }
+  .chip.active { background: var(--accent); color: var(--accent-fg); font-weight: 600; }
+
+  .node-grid {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px;
+    overflow-y: auto; padding-right: 2px;
+  }
+  .node-grid::-webkit-scrollbar { width: 5px; }
+  .node-grid::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 99px; }
   @media (max-width: 960px) {
     .node-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
   .node-card {
-    display: flex; align-items: center; justify-content: space-between; gap: 10px;
-    padding: 10px 13px; border-radius: 11px;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 10px 12px; border-radius: 10px;
     border: 1px solid var(--border); background: var(--bg);
     cursor: pointer; text-align: left; transition: all 0.14s;
   }
@@ -372,9 +389,9 @@
     border-color: var(--accent); background: var(--accent-soft);
     box-shadow: 0 0 0 2px var(--accent-ring);
   }
-  .node-name { font-size: 13px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .node-name { font-size: 12.5px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .node-card.active .node-name { color: var(--accent); }
-  .node-delay { font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; flex-shrink: 0; color: var(--muted); }
+  .node-delay { font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; flex-shrink: 0; color: var(--muted); }
   .node-delay.fast { color: var(--green); }
   .node-delay.mid { color: var(--amber); }
   .node-delay.slow { color: var(--red); }
@@ -442,6 +459,9 @@
   .device-ip { font-size: 11.5px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 
   /* Logs & Tasks Tab */
+  .toolbar { display: flex; flex-direction: column; gap: 9px; flex-shrink: 0; }
+  .toolbar-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  .toolbar-actions { display: flex; align-items: center; gap: 7px; flex-shrink: 0; }
   .seg-tabs {
     display: inline-flex; padding: 3px; border-radius: 10px;
     background: var(--surface); border: 1px solid var(--border);
@@ -457,7 +477,7 @@
     padding: 12px 14px; border-radius: 13px;
     background: var(--log-bg); color: var(--log-fg);
     border: 1px solid var(--border);
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; line-height: 1.6;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; line-height: 1.65;
   }
   .log-row { display: flex; align-items: flex-start; gap: 8px; padding: 3px 0; border-bottom: 1px dashed rgba(255, 255, 255, 0.05); }
   .log-time { color: #7C92A4; flex-shrink: 0; line-height: 19px; }
@@ -467,7 +487,7 @@
     padding: 0 6px; border-radius: 4px; font-size: 10.5px; font-weight: 600; flex-shrink: 0;
     background: rgba(255, 255, 255, 0.08); color: #CBD5E1;
   }
-  .log-tag.job { background: rgba(79, 179, 217, 0.2); color: #7DD3FC; }
+  .log-tag.job { background: rgba(79, 179, 217, 0.22); color: #7DD3FC; }
   .log-tag.upgrade { background: rgba(167, 139, 250, 0.22); color: #C4B5FD; }
   .log-tag.warn { background: rgba(251, 191, 36, 0.2); color: #FCD34D; }
   .log-tag.err { background: rgba(248, 113, 113, 0.22); color: #FCA5A5; }
@@ -481,6 +501,29 @@
   }
   .task-title { font-size: 13px; font-weight: 600; color: var(--text); }
   .task-sub { font-size: 11.5px; color: var(--text-2); margin-top: 2px; }
+
+  /* Settings Page (First-Class 4th Tab!) */
+  .set-group { display: flex; flex-direction: column; gap: 9px; max-width: 720px; }
+  .set-label { font-size: 12px; font-weight: 700; color: var(--muted); letter-spacing: 0.03em; }
+  .set-card { border-radius: 14px; border: 1px solid var(--border); background: var(--card); overflow: hidden; box-shadow: var(--shadow-sm); }
+  .set-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 14px 16px; border-bottom: 1px solid var(--border); }
+  .set-row:last-child { border-bottom: none; }
+  .set-row-title { font-size: 13.5px; font-weight: 600; color: var(--text); }
+  .set-row-sub { font-size: 12px; color: var(--text-2); margin-top: 2px; }
+
+  .theme-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  .theme-card {
+    padding: 14px; border-radius: 14px; border: 1.5px solid var(--border);
+    background: var(--card); cursor: pointer; text-align: left;
+    display: flex; flex-direction: column; gap: 9px; transition: border-color 0.14s, transform 0.14s;
+    box-shadow: var(--shadow-sm);
+  }
+  .theme-card:hover { transform: translateY(-1px); border-color: var(--accent); }
+  .theme-card.active { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-ring); }
+  .theme-swatches { display: flex; height: 30px; border-radius: 8px; overflow: hidden; border: 1px solid rgba(128,128,128,0.18); }
+  .theme-swatches span { flex: 1; }
+  .theme-card-name { font-size: 13.5px; font-weight: 700; color: var(--text); }
+  .theme-card-sub { font-size: 11.5px; color: var(--muted); }
 
   /* Empty State */
   .empty-card {
@@ -496,47 +539,6 @@
   }
   .empty-title { font-size: 15px; font-weight: 700; color: var(--text); }
   .empty-sub { font-size: 12.5px; color: var(--text-2); max-width: 360px; }
-
-  /* Settings Slide-Over Drawer */
-  .drawer-backdrop {
-    position: fixed; inset: 0; background: rgba(0, 0, 0, 0.34);
-    opacity: 0; pointer-events: none; transition: opacity 0.18s; z-index: 40;
-  }
-  .drawer-backdrop.open { opacity: 1; pointer-events: auto; }
-  .drawer {
-    position: fixed; top: 0; right: 0; bottom: 0; width: 390px; max-width: 92vw;
-    background: var(--bg); border-left: 1px solid var(--border);
-    box-shadow: var(--shadow-md);
-    transform: translateX(100%); transition: transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
-    z-index: 45; display: flex; flex-direction: column;
-  }
-  .drawer.open { transform: translateX(0); }
-  .drawer-head {
-    height: 54px; padding: 0 20px; border-bottom: 1px solid var(--border);
-    display: flex; align-items: center; justify-content: space-between; flex-shrink: 0;
-  }
-  .drawer-title { font-size: 15px; font-weight: 700; }
-  .drawer-body { flex: 1; overflow-y: auto; padding: 16px 20px 24px; display: flex; flex-direction: column; gap: 18px; }
-  .set-group { display: flex; flex-direction: column; gap: 8px; }
-  .set-label { font-size: 11.5px; font-weight: 700; color: var(--muted); letter-spacing: 0.04em; }
-  .set-card { border-radius: 12px; border: 1px solid var(--border); background: var(--card); overflow: hidden; }
-  .set-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border-bottom: 1px solid var(--border); }
-  .set-row:last-child { border-bottom: none; }
-  .set-row-title { font-size: 13px; font-weight: 600; color: var(--text); }
-  .set-row-sub { font-size: 11.5px; color: var(--text-2); margin-top: 1px; }
-
-  .theme-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
-  .theme-card {
-    padding: 10px 9px; border-radius: 12px; border: 1.5px solid var(--border);
-    background: var(--card); cursor: pointer; text-align: left;
-    display: flex; flex-direction: column; gap: 7px; transition: border-color 0.14s, transform 0.14s;
-  }
-  .theme-card:hover { transform: translateY(-1px); border-color: var(--accent); }
-  .theme-card.active { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-ring); }
-  .theme-swatches { display: flex; height: 22px; border-radius: 7px; overflow: hidden; border: 1px solid rgba(128,128,128,0.18); }
-  .theme-swatches span { flex: 1; }
-  .theme-card-name { font-size: 12px; font-weight: 700; color: var(--text); }
-  .theme-card-sub { font-size: 10.5px; color: var(--muted); }
 
   /* Modal & Enroll */
   .modal-backdrop {
@@ -614,7 +616,7 @@
 </head>
 <body>
 
-<!-- ==================== FULL DESKTOP WINDOW ==================== -->
+<!-- ==================== FULL DESKTOP WINDOW (1080x720) ==================== -->
 <div class="app">
   <aside class="sidebar">
     <div class="sidebar-drag" data-drag="1"></div>
@@ -627,7 +629,7 @@
       </div>
       <div>
         <div class="brand-title">SmartRealm</div>
-        <div class="brand-ver" id="brandVer">v1.3.0</div>
+        <div class="brand-ver" id="brandVer">v1.3.3</div>
       </div>
     </div>
 
@@ -659,16 +661,71 @@
         </svg>
         <span>运行日志</span>
       </button>
-    </nav>
 
-    <div class="sidebar-footer">
-      <button class="settings-btn" onclick="openSettings()">
+      <button class="nav-item" data-tab="settings" onclick="switchTab('settings')">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="12" cy="12" r="3"/>
           <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
         </svg>
         <span>设置</span>
       </button>
+    </nav>
+
+    <!-- Always-Visible Left Sidebar Telemetry Dock (zero wasted space!) -->
+    <div class="side-dock">
+      <div class="side-card">
+        <div class="side-card-head">
+          <span>实时速率</span>
+          <span id="sideDelay">—</span>
+        </div>
+        <div class="side-spark-row">
+          <div class="side-rates">
+            <span class="c-dn" id="rateDn">↓ 0 B/s</span>
+            <span class="c-up" id="rateUp">↑ 0 B/s</span>
+          </div>
+          <svg class="side-spark" viewBox="0 0 110 32" preserveAspectRatio="none">
+            <polyline id="sparkLine" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" points="0,30 110,30"/>
+          </svg>
+        </div>
+      </div>
+
+      <div class="side-card">
+        <div class="side-card-head">
+          <span>本机累计流量</span>
+          <span>代理口径</span>
+        </div>
+        <div class="side-traffic-val" id="trafficTotal">0 MB</div>
+        <div class="ratio-bar">
+          <div class="ratio-up" id="ratioUp" style="width:50%;"></div>
+          <div class="ratio-dn" id="ratioDn" style="width:50%;"></div>
+        </div>
+        <div class="side-traffic-sub">
+          <span id="trafficUp">↑ 0 MB</span>
+          <span id="trafficDn">↓ 0 MB</span>
+        </div>
+      </div>
+
+      <div class="side-card">
+        <div class="side-meta-list">
+          <div class="side-meta-row">
+            <span class="side-meta-k">固定出口</span>
+            <span class="side-meta-v" id="sideExit">—</span>
+          </div>
+          <div class="side-meta-row">
+            <span class="side-meta-k">实测吞吐</span>
+            <span class="side-meta-v" id="sideMbps">—</span>
+          </div>
+          <div class="side-meta-row">
+            <span class="side-meta-k">设备互联</span>
+            <span class="side-meta-v" id="sideMesh">未开启</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="side-foot">
+        <button class="side-foot-btn" onclick="doAction('open','正在打开 Web 控制台…',{path:'/'})">Web 控制台 ↗</button>
+        <button class="side-foot-quit" onclick="doAction('quit','正在退出 SmartRealm…')" title="退出 SmartRealm">退出</button>
+      </div>
     </div>
   </aside>
 
@@ -678,7 +735,7 @@
       <div class="topbar-actions" id="topbarActions" data-nodrag="1"></div>
     </header>
 
-    <!-- Tab 1: Proxy + Traffic Usage + Nodes -->
+    <!-- Tab 1: Proxy + Spacious 3-Column Node Panel -->
     <section class="content" id="tabProxy">
       <div class="hero-card">
         <button class="power-btn" id="powerBtn" onclick="toggleProxyPower()" title="开启 / 关闭加速">
@@ -697,45 +754,6 @@
         <div class="hero-controls" id="heroControls"></div>
       </div>
 
-      <!-- Real-Time Speed + Cumulative Traffic Usage + Link Quality -->
-      <div class="metrics-grid">
-        <div class="metric-card">
-          <div class="metric-head"><span>实时速率</span><span id="rateHint">实时监控</span></div>
-          <div class="speed-row">
-            <div>
-              <div class="metric-sub"><span class="c-dn" id="rateDn">↓ 0 B/s</span></div>
-              <div class="metric-sub" style="margin-top:2px;"><span class="c-up" id="rateUp">↑ 0 B/s</span></div>
-            </div>
-            <svg class="spark-svg" id="sparkSvg" viewBox="0 0 110 32" preserveAspectRatio="none">
-              <polyline id="sparkLine" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" points="0,30 110,30"/>
-            </svg>
-          </div>
-        </div>
-
-        <div class="metric-card">
-          <div class="metric-head"><span>本机累计流量</span><span>代理口径</span></div>
-          <div class="metric-val" id="trafficTotal">0 MB</div>
-          <div class="metric-sub">
-            <span id="trafficUp">↑ 0 MB</span>
-            <span id="trafficDn">↓ 0 MB</span>
-          </div>
-        </div>
-
-        <div class="metric-card">
-          <div class="metric-head"><span>链路质量</span><span id="qualityDelay">—</span></div>
-          <div class="metric-val" id="qualityMbps">—</div>
-          <div class="metric-sub">
-            <span id="qualityLoss">丢包 —</span>
-            <span id="qualityJitter">抖动 —</span>
-          </div>
-        </div>
-      </div>
-
-      <div class="inline-tip hidden" id="externalProxyTip">
-        <span>当前接管外部代理客户端，可一键切换至内置内核，后续开机自动连接。</span>
-        <button class="btn btn-sm btn-primary" onclick="doAction('migrateCore','正在平滑切换至内置内核…')">切换内置内核</button>
-      </div>
-
       <div class="nodes-panel" id="nodesPanel">
         <div class="nodes-panel-head">
           <div class="nodes-panel-title">
@@ -743,7 +761,7 @@
             <span class="nodes-panel-count" id="nodeTotalBadge">0</span>
           </div>
           <div class="nodes-panel-tools">
-            <div class="search-wrap" style="max-width:220px;">
+            <div class="search-wrap">
               <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
               <input class="search-input" id="nodeSearch" type="text" placeholder="搜索节点名称…" oninput="renderNodes()">
             </div>
@@ -754,6 +772,7 @@
         <div class="filter-pills" id="providerPills"></div>
         <div class="node-grid" id="nodeGrid"></div>
       </div>
+
       <div class="empty-card hidden" id="nodeEmpty">
         <div class="empty-icon">
           <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -838,7 +857,7 @@
       </div>
     </section>
 
-    <!-- Tab 3: Logs & Command History (First-Class Sidebar Tab!) -->
+    <!-- Tab 3: Logs & Command History -->
     <section class="content hidden" id="tabLogs">
       <div class="toolbar">
         <div class="toolbar-row">
@@ -859,7 +878,7 @@
             <button class="chip" data-lf="upgrade" onclick="setLogFilter('upgrade')">升级</button>
             <button class="chip" data-lf="warn" onclick="setLogFilter('warn')">告警 / 错误</button>
           </div>
-          <div class="search-wrap" id="logSearchWrap" style="max-width:200px;">
+          <div class="search-wrap" id="logSearchWrap" style="max-width:220px;">
             <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
             <input class="search-input" id="logSearch" type="text" placeholder="筛选日志…" oninput="renderLogsView()">
           </div>
@@ -868,6 +887,80 @@
 
       <div class="log-panel selectable" id="logPanel">正在加载运行日志…</div>
       <div class="task-list hidden" id="taskList"></div>
+    </section>
+
+    <!-- Tab 4: Settings Page -->
+    <section class="content hidden" id="tabSettings">
+      <div class="set-group">
+        <div class="set-label">主题配色（与 Web 控制台同步 · WCAG AAA 对比度）</div>
+        <div class="theme-grid">
+          <button class="theme-card" data-theme-card="glacier" onclick="applyTheme('glacier',true)">
+            <div class="theme-swatches">
+              <span style="background:#F2F6F9;"></span>
+              <span style="background:#E1EAF0;"></span>
+              <span style="background:#1F6F8B;"></span>
+              <span style="background:#142A36;"></span>
+            </div>
+            <div class="theme-card-name">冰川板岩</div>
+            <div class="theme-card-sub">浅色 · 清透默认</div>
+          </button>
+
+          <button class="theme-card" data-theme-card="deeptide" onclick="applyTheme('deeptide',true)">
+            <div class="theme-swatches">
+              <span style="background:#0B1622;"></span>
+              <span style="background:#132434;"></span>
+              <span style="background:#4FB3D9;"></span>
+              <span style="background:#E2EDF4;"></span>
+            </div>
+            <div class="theme-card-name">深海潮汐</div>
+            <div class="theme-card-sub">深色 · 专业深海</div>
+          </button>
+
+          <button class="theme-card" data-theme-card="basalt" onclick="applyTheme('basalt',true)">
+            <div class="theme-swatches">
+              <span style="background:#15171A;"></span>
+              <span style="background:#1F2328;"></span>
+              <span style="background:#F0915A;"></span>
+              <span style="background:#E8EAED;"></span>
+            </div>
+            <div class="theme-card-name">火山玄武岩</div>
+            <div class="theme-card-sub">深色 · 暖橙监控</div>
+          </button>
+        </div>
+      </div>
+
+      <div class="set-group">
+        <div class="set-label">设备互联</div>
+        <div class="set-card">
+          <div class="set-row">
+            <div>
+              <div class="set-row-title">跨网设备互联</div>
+              <div class="set-row-sub" id="setMeshSub">未开启</div>
+            </div>
+            <button class="switch" id="setMeshSwitch" onclick="toggleMeshFromSettings()"></button>
+          </div>
+        </div>
+      </div>
+
+      <div class="set-group">
+        <div class="set-label">管理与关于</div>
+        <div class="set-card">
+          <div class="set-row">
+            <div>
+              <div class="set-row-title">Web 管理控制台</div>
+              <div class="set-row-sub">在浏览器查看全局节点评分、全员设备与订阅管理</div>
+            </div>
+            <button class="btn btn-sm" onclick="doAction('open','正在打开控制台…',{path:'/'})">打开 ↗</button>
+          </div>
+          <div class="set-row">
+            <div>
+              <div class="set-row-title">SmartRealm 桌面客户端</div>
+              <div class="set-row-sub" id="setVerSub">版本 v1.3.3 · 支持后台静默自动更新</div>
+            </div>
+            <button class="btn btn-sm btn-danger-soft" onclick="doAction('quit','正在退出 SmartRealm…')">退出应用</button>
+          </div>
+        </div>
+      </div>
     </section>
   </main>
 </div>
@@ -897,7 +990,7 @@
       <span id="miniExit">出口 —</span>
       <span id="miniTraffic">累计 0 MB</span>
     </div>
-    <div class="speed-row" style="padding-top:2px;">
+    <div class="side-spark-row" style="padding-top:2px;">
       <div style="font-size:11.5px;display:flex;gap:10px;">
         <span class="c-up" id="miniUp">↑ 0 B/s</span>
         <span class="c-dn" id="miniDn">↓ 0 B/s</span>
@@ -918,87 +1011,6 @@
   <input class="search-input" id="miniSearch" type="text" placeholder="搜索并点击节点秒切…" oninput="renderMiniNodes()">
   <div class="mini-nodes" id="miniNodes"></div>
 </div>
-
-<!-- Settings Slide-Over Drawer -->
-<div class="drawer-backdrop" id="drawerBackdrop" onclick="closeSettings()"></div>
-<aside class="drawer" id="settingsDrawer">
-  <div class="drawer-head">
-    <span class="drawer-title">设置</span>
-    <button class="btn btn-sm" onclick="closeSettings()">完成</button>
-  </div>
-  <div class="drawer-body">
-    <div class="set-group">
-      <div class="set-label">主题配色（自然灵感 · AAA 对比度）</div>
-      <div class="theme-grid">
-        <button class="theme-card" data-theme-card="glacier" onclick="applyTheme('glacier',true)">
-          <div class="theme-swatches">
-            <span style="background:#F2F6F9;"></span>
-            <span style="background:#E1EAF0;"></span>
-            <span style="background:#1F6F8B;"></span>
-            <span style="background:#142A36;"></span>
-          </div>
-          <div class="theme-card-name">冰川板岩</div>
-          <div class="theme-card-sub">浅色 · 清透</div>
-        </button>
-
-        <button class="theme-card" data-theme-card="deeptide" onclick="applyTheme('deeptide',true)">
-          <div class="theme-swatches">
-            <span style="background:#0B1622;"></span>
-            <span style="background:#132434;"></span>
-            <span style="background:#4FB3D9;"></span>
-            <span style="background:#E2EDF4;"></span>
-          </div>
-          <div class="theme-card-name">深海潮汐</div>
-          <div class="theme-card-sub">深色 · 专业</div>
-        </button>
-
-        <button class="theme-card" data-theme-card="basalt" onclick="applyTheme('basalt',true)">
-          <div class="theme-swatches">
-            <span style="background:#15171A;"></span>
-            <span style="background:#1F2328;"></span>
-            <span style="background:#F0915A;"></span>
-            <span style="background:#E8EAED;"></span>
-          </div>
-          <div class="theme-card-name">火山玄武岩</div>
-          <div class="theme-card-sub">深色 · 监控</div>
-        </button>
-      </div>
-    </div>
-
-    <div class="set-group">
-      <div class="set-label">设备互联</div>
-      <div class="set-card">
-        <div class="set-row">
-          <div>
-            <div class="set-row-title">跨网设备互联</div>
-            <div class="set-row-sub" id="setMeshSub">未开启</div>
-          </div>
-          <button class="switch" id="setMeshSwitch" onclick="toggleMeshFromSettings()"></button>
-        </div>
-      </div>
-    </div>
-
-    <div class="set-group">
-      <div class="set-label">管理与关于</div>
-      <div class="set-card">
-        <div class="set-row">
-          <div>
-            <div class="set-row-title">Web 管理控制台</div>
-            <div class="set-row-sub">查看全局监控、流量与成员设备</div>
-          </div>
-          <button class="btn btn-sm" onclick="doAction('open','正在打开控制台…',{path:'/'})">打开 ↗</button>
-        </div>
-        <div class="set-row">
-          <div>
-            <div class="set-row-title">SmartRealm</div>
-            <div class="set-row-sub" id="setVerSub">版本 v1.3.0 · 支持静默自动更新</div>
-          </div>
-          <button class="btn btn-sm btn-danger-soft" onclick="doAction('quit','正在退出 SmartRealm…')">退出应用</button>
-        </div>
-      </div>
-    </div>
-  </div>
-</aside>
 
 <!-- Manual Connect Code Modal -->
 <div class="modal-backdrop" id="connectModal" onclick="if(event.target===this)closeConnectModal()">
@@ -1069,7 +1081,6 @@ function applyTheme(t, persist) {
   currentTheme = t;
   document.documentElement.setAttribute('data-theme', t);
   try { localStorage.setItem('sr_theme', t); } catch (_) {}
-  document.querySelectorAll('[data-pick]').forEach(b => b.classList.toggle('active', b.dataset.pick === t));
   document.querySelectorAll('[data-theme-card]').forEach(b => b.classList.toggle('active', b.dataset.themeCard === t));
   if (persist) {
     apiPost('/api/action', { action: 'setTheme', theme: t }).catch(() => {});
@@ -1158,8 +1169,10 @@ function switchTab(tab) {
   document.getElementById('tabProxy').classList.toggle('hidden', tab !== 'proxy');
   document.getElementById('tabRemote').classList.toggle('hidden', tab !== 'remote');
   document.getElementById('tabLogs').classList.toggle('hidden', tab !== 'logs');
+  document.getElementById('tabSettings').classList.toggle('hidden', tab !== 'settings');
   renderTopbar();
   if (tab === 'logs') loadLogs(false);
+  if (tab === 'settings') renderSettings();
 }
 
 function renderTopbar() {
@@ -1175,8 +1188,11 @@ function renderTopbar() {
   } else if (activeTab === 'remote') {
     title.textContent = '远程控制';
     acts.innerHTML = '';
-  } else {
+  } else if (activeTab === 'logs') {
     title.textContent = '运行日志';
+    acts.innerHTML = '';
+  } else {
+    title.textContent = '设置';
     acts.innerHTML = '';
   }
 }
@@ -1246,15 +1262,6 @@ function copySelfRemoteURL() {
   navigator.clipboard.writeText(u).then(() => showToast('已复制本机协助链接')).catch(() => showToast('复制失败', true));
 }
 
-function openSettings() {
-  document.getElementById('drawerBackdrop').classList.add('open');
-  document.getElementById('settingsDrawer').classList.add('open');
-  renderSettings();
-}
-function closeSettings() {
-  document.getElementById('drawerBackdrop').classList.remove('open');
-  document.getElementById('settingsDrawer').classList.remove('open');
-}
 function toggleMeshFromSettings() {
   if (!state) return;
   if (state.mesh && state.mesh.running) doAction('stopMesh', '正在关闭设备互联…');
@@ -1367,10 +1374,39 @@ function buildSparkPoints() {
   }).join(' ');
 }
 
+function renderSidebarDock() {
+  const s = state || {};
+  const m = s.mesh || {};
+  const online = !!s.online;
+
+  document.getElementById('rateUp').textContent = '↑ ' + fmtRate(s.upSpeed);
+  document.getElementById('rateDn').textContent = '↓ ' + fmtRate(s.downSpeed);
+  document.getElementById('sideDelay').textContent = s.delayMs > 0 ? (s.delayMs + ' ms') : (online ? '在线' : '待机');
+  document.getElementById('sparkLine').setAttribute('points', buildSparkPoints());
+
+  const upTot = s.trafficUp || 0;
+  const dnTot = s.trafficDown || 0;
+  const sum = upTot + dnTot;
+  document.getElementById('trafficTotal').textContent = fmtBytes(sum);
+  document.getElementById('trafficUp').textContent = '↑ ' + fmtBytes(upTot);
+  document.getElementById('trafficDn').textContent = '↓ ' + fmtBytes(dnTot);
+  if (sum > 0) {
+    const upPct = Math.max(8, Math.min(92, Math.round((upTot / sum) * 100)));
+    document.getElementById('ratioUp').style.width = upPct + '%';
+    document.getElementById('ratioDn').style.width = (100 - upPct) + '%';
+  }
+
+  document.getElementById('sideExit').textContent = s.exitIP || '—';
+  document.getElementById('sideMbps').textContent = s.downMbps > 0 ? (s.downMbps.toFixed(1) + ' Mbps') : (online ? '就绪' : '—');
+  const peerOn = (m.peers || []).filter(p => !p.self && p.online).length;
+  document.getElementById('sideMesh').textContent = m.running ? (peerOn + ' 台在线') : (m.connecting ? '连接中…' : '未开启');
+}
+
 function renderProxy() {
   const s = state || {};
   const c = s.core || {};
   const online = !!s.online;
+  const builtinOn = !!(c.coreRunning || c.mode === 'builtin');
 
   document.getElementById('powerBtn').classList.toggle('on', online);
   document.getElementById('powerBtn').classList.toggle('busy', !!c.downloading);
@@ -1390,7 +1426,8 @@ function renderProxy() {
     pillEl.className = 'pill pill-green'; pillEl.textContent = '已连接';
     const parts = [];
     if (s.delayMs > 0) parts.push('延迟 ' + s.delayMs + ' ms');
-    if (s.exitIP) parts.push('出口 ' + s.exitIP);
+    parts.push('丢包 ' + (s.lossPct || 0) + '%');
+    if (s.jitterMs > 0) parts.push('抖动 ' + s.jitterMs + ' ms');
     parts.push(s.fixed ? '手动锁定' : '自动择优');
     metaEl.textContent = parts.join('  ·  ');
   } else {
@@ -1398,9 +1435,6 @@ function renderProxy() {
     pillEl.className = 'pill pill-gray'; pillEl.textContent = '未开启';
     metaEl.textContent = c.lastError ? ('上次启动失败：' + c.lastError) : '点击左侧电源按钮一键开启内置加速';
   }
-
-  const builtinOn = !!(c.coreRunning || c.mode === 'builtin');
-  const extOn = !builtinOn && (c.mode === 'external' || online);
 
   if (builtinOn) {
     ctrlEl.innerHTML =
@@ -1414,24 +1448,6 @@ function renderProxy() {
       '<button class="btn btn-sm btn-primary" onclick="doAction(\'migrateCore\',\'正在平滑切换至内置内核…\')">切换内置内核</button>';
   }
 
-  // Real-time Speed + Sparkline + Traffic Usage + Quality
-  document.getElementById('rateUp').textContent = '↑ ' + fmtRate(s.upSpeed);
-  document.getElementById('rateDn').textContent = '↓ ' + fmtRate(s.downSpeed);
-  const pts = buildSparkPoints();
-  document.getElementById('sparkLine').setAttribute('points', pts);
-
-  const upTot = s.trafficUp || 0;
-  const dnTot = s.trafficDown || 0;
-  document.getElementById('trafficTotal').textContent = fmtBytes(upTot + dnTot);
-  document.getElementById('trafficUp').textContent = '↑ 上传 ' + fmtBytes(upTot);
-  document.getElementById('trafficDn').textContent = '↓ 下载 ' + fmtBytes(dnTot);
-
-  document.getElementById('qualityDelay').textContent = s.delayMs > 0 ? (s.delayMs + ' ms') : '—';
-  document.getElementById('qualityMbps').textContent = s.downMbps > 0 ? (s.downMbps.toFixed(1) + ' Mbps') : (online ? '就绪' : '—');
-  document.getElementById('qualityLoss').textContent = online ? ('丢包 ' + (s.lossPct || 0) + '%') : '丢包 —';
-  document.getElementById('qualityJitter').textContent = (online && s.jitterMs >= 0) ? ('抖动 ' + s.jitterMs + ' ms') : '抖动 —';
-
-  document.getElementById('externalProxyTip').classList.toggle('hidden', !extOn);
   renderNodes();
 }
 
@@ -1669,7 +1685,7 @@ function renderSettings() {
   document.getElementById('setMeshSub').textContent = m.running
     ? ('已连接' + (m.selfIP ? ' · 专网地址 ' + m.selfIP : ''))
     : (m.connecting ? '正在连接…' : '未开启');
-  document.getElementById('setVerSub').textContent = '版本 v' + (s.version || '1.3.0') + ' · 支持静默自动更新';
+  document.getElementById('setVerSub').textContent = '版本 v' + (s.version || '1.3.3') + ' · 支持后台静默自动更新';
   applyTheme(currentTheme, false);
 }
 
@@ -1685,13 +1701,14 @@ function renderAll() {
     renderMini();
     return;
   }
-  document.getElementById('brandVer').textContent = 'v' + (state.version || '1.3.0');
+  document.getElementById('brandVer').textContent = 'v' + (state.version || '1.3.3');
   document.getElementById('enrollOverlay').classList.toggle('open', !!state.needsEnroll);
   renderTopbar();
+  renderSidebarDock();
   renderProxy();
   renderRemote();
   if (activeTab === 'logs' && logSub === 'tasks') renderTasksView();
-  if (document.getElementById('settingsDrawer').classList.contains('open')) renderSettings();
+  if (activeTab === 'settings') renderSettings();
 }
 
 async function refreshNow() {
