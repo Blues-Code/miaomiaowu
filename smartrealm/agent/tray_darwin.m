@@ -377,6 +377,8 @@ static SRPermDragHelper *gPermHelper = nil;
 @property (strong) NSString *panelURL;
 @property (strong) NSData *appIconData;
 @property (strong) NSData *pendingTrayIconData;
+@property (assign) int trayStatusMode;
+@property (strong) id themeObserver;
 @property (assign) BOOL autoShowOnLaunch;
 @property (assign) NSRect preRemoteFrame;
 @property (assign) BOOL hasPreRemoteFrame;
@@ -497,22 +499,29 @@ static SRAppDelegate *srDelegate = nil;
     }
     [self setupMainMenu];
 
-    // 1. Always-visible macOS Menu Bar cloud-C icon -> lazily creates compact NSPopover on first click
+    // 1. Always-visible macOS Menu Bar Cloud-C icon with 4-state live status color dot -> opens compact NSPopover
     self.statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSSquareStatusItemLength];
     self.statusItem.visible = YES;
     NSStatusBarButton *btn = self.statusItem.button;
     btn.target = self;
     btn.action = @selector(togglePopover:);
     btn.toolTip = @"灵域 · CloudRealm";
-    if (self.pendingTrayIconData && self.pendingTrayIconData.length > 0) {
-        [self updateIconBytes:self.pendingTrayIconData];
-    } else if (@available(macOS 11.0, *)) {
-        NSImage *fallback = [NSImage imageWithSystemSymbolName:@"cloud.fill" accessibilityDescription:@"灵域"];
-        if (fallback) {
-            fallback.template = YES;
-            btn.image = fallback;
-        }
-    }
+    [self renderStatusBarIcon];
+
+    __weak SRAppDelegate *weakSelf = self;
+    self.themeObserver = [[NSDistributedNotificationCenter defaultCenter]
+        addObserverForName:@"AppleInterfaceThemeChangedNotification"
+                    object:nil
+                     queue:[NSOperationQueue mainQueue]
+                usingBlock:^(NSNotification *note) {
+                    (void)note;
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                        SRAppDelegate *strongSelf = weakSelf;
+                        if (strongSelf) {
+                            [strongSelf renderStatusBarIcon];
+                        }
+                    });
+                }];
 
     // 2. Independent Desktop Main Window (1080x720 spacious macOS window; webView loads lazily when shown)
     NSRect frame = NSMakeRect(0, 0, 1080, 720);
@@ -721,19 +730,91 @@ static SRAppDelegate *srDelegate = nil;
     [NSApp activateIgnoringOtherApps:YES];
 }
 
+- (void)renderStatusBarIcon {
+    if (!self.statusItem || !self.statusItem.button) return;
+    int mode = self.trayStatusMode;
+    NSStatusBarButton *btn = self.statusItem.button;
+    BOOL isDarkBar = [btn.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]] == NSAppearanceNameDarkAqua;
+
+    // Retina vector rendering of 灵域 Cloud-C emblem with 4-state colored status dot:
+    // mode 3 = Red (#FF5B5B)   — actively being remotely controlled (with soft alert halo)
+    // mode 2 = Green (#2CE2A2) — proxy / acceleration online
+    // mode 1 = Blue (#4FB3D9)  — proxy standby, built-in mesh online
+    // mode 0 = Gray (#8E9BA6)  — standby
+    NSImage *img = [NSImage imageWithSize:NSMakeSize(19.0, 19.0) flipped:NO drawingHandler:^BOOL(NSRect dstRect) {
+        (void)dstRect;
+        const CGFloat sc = 0.475;
+        CGFloat (^sx)(CGFloat) = ^CGFloat(CGFloat v) { return 9.5 + (v - 24.5) * sc; };
+        CGFloat (^sy)(CGFloat) = ^CGFloat(CGFloat v) { return 9.5 + (21.075 - v) * sc; };
+
+        NSColor *cloudStroke = isDarkBar
+            ? [NSColor colorWithSRGBRed:1.0 green:1.0 blue:1.0 alpha:(mode == 0 ? 0.62 : 0.96)]
+            : [NSColor colorWithSRGBRed:0.10 green:0.16 blue:0.22 alpha:(mode == 0 ? 0.56 : 0.92)];
+
+        NSBezierPath *cloud = [NSBezierPath bezierPath];
+        [cloud moveToPoint:NSMakePoint(sx(33.5), sy(31.5))];
+        [cloud lineToPoint:NSMakePoint(sx(17.2), sy(31.5))];
+        [cloud appendBezierPathWithArcWithCenter:NSMakePoint(sx(17.2), sy(24.3))
+                                          radius:(7.2 * sc)
+                                      startAngle:270.0
+                                        endAngle:98.8
+                                       clockwise:YES];
+        [cloud appendBezierPathWithArcWithCenter:NSMakePoint(sx(25.25), sy(20.25))
+                                          radius:(9.6 * sc)
+                                      startAngle:161.6
+                                        endAngle:16.7
+                                       clockwise:YES];
+        cloud.lineWidth = 2.05;
+        cloud.lineCapStyle = NSLineCapStyleRound;
+        cloud.lineJoinStyle = NSLineJoinStyleRound;
+        [cloudStroke setStroke];
+        [cloud stroke];
+
+        NSColor *dotColor = nil;
+        if (mode == 3) {
+            dotColor = [NSColor colorWithSRGBRed:1.0 green:0.35 blue:0.35 alpha:1.0];
+        } else if (mode == 2) {
+            dotColor = isDarkBar
+                ? [NSColor colorWithSRGBRed:0.17 green:0.89 blue:0.64 alpha:1.0]
+                : [NSColor colorWithSRGBRed:0.06 green:0.72 blue:0.50 alpha:1.0];
+        } else if (mode == 1) {
+            dotColor = isDarkBar
+                ? [NSColor colorWithSRGBRed:0.31 green:0.70 blue:0.85 alpha:1.0]
+                : [NSColor colorWithSRGBRed:0.01 green:0.52 blue:0.78 alpha:1.0];
+        } else {
+            dotColor = isDarkBar
+                ? [NSColor colorWithSRGBRed:0.58 green:0.64 blue:0.70 alpha:0.88]
+                : [NSColor colorWithSRGBRed:0.42 green:0.48 blue:0.54 alpha:0.85];
+        }
+
+        NSPoint dotCenter = NSMakePoint(sx(34.2), sy(24.5));
+        if (mode == 3) {
+            CGFloat haloR = 3.6;
+            NSBezierPath *halo = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(dotCenter.x - haloR, dotCenter.y - haloR, haloR * 2.0, haloR * 2.0)];
+            [[NSColor colorWithSRGBRed:1.0 green:0.35 blue:0.35 alpha:0.34] setFill];
+            [halo fill];
+        }
+        CGFloat dotR = 2.45;
+        NSBezierPath *dot = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(dotCenter.x - dotR, dotCenter.y - dotR, dotR * 2.0, dotR * 2.0)];
+        [dotColor setFill];
+        [dot fill];
+        return YES;
+    }];
+    img.template = NO;
+    btn.image = img;
+    self.statusItem.visible = YES;
+}
+
+- (void)updateStatusMode:(int)mode {
+    self.trayStatusMode = mode;
+    [self renderStatusBarIcon];
+}
+
 - (void)updateIconBytes:(NSData *)data {
     if (data && data.length > 0) {
         self.pendingTrayIconData = data;
     }
-    if (!self.statusItem || !self.statusItem.button) return;
-    NSData *useData = (data && data.length > 0) ? data : self.pendingTrayIconData;
-    if (!useData || useData.length == 0) return;
-    NSImage *img = [[NSImage alloc] initWithData:useData];
-    if (!img) return;
-    [img setSize:NSMakeSize(18, 18)];
-    img.template = YES;
-    self.statusItem.button.image = img;
-    self.statusItem.visible = YES;
+    [self renderStatusBarIcon];
 }
 
 - (void)updateTooltip:(NSString *)tip {
@@ -930,6 +1011,16 @@ void sr_mac_set_icon(const void *iconBytes, int iconLen) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if (srDelegate) {
                 [srDelegate updateIconBytes:data];
+            }
+        });
+    }
+}
+
+void sr_mac_set_status_mode(int mode) {
+    @autoreleasepool {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (srDelegate) {
+                [srDelegate updateStatusMode:mode];
             }
         });
     }

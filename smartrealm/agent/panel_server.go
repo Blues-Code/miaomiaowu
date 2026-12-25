@@ -203,7 +203,10 @@ var (
 	trayPanelToken   string
 	trayServerURL    string
 	trayIconOnline   = -1
+	trayStatusMode   = -1
+	trayCB           trayCallbacks
 	onTrayIconChange func(online bool)
+	onTrayStatusMode func(mode int)
 	onTrayMenuUpdate func(st trayState)
 
 	meshCacheMu     sync.Mutex
@@ -580,6 +583,77 @@ func updateTrayNodeDelays(vals map[string]int) {
 	trayMu.Unlock()
 }
 
+func computeTrayStatusMode(st trayState) int {
+	// 3 = Red (currently being remotely controlled)
+	// 2 = Emerald Green (proxy/acceleration online)
+	// 1 = Lake Blue (proxy standby, built-in mesh online)
+	// 0 = Muted Gray (standby)
+	if st.Remote.Running && st.Remote.ActiveSessions > 0 {
+		return 3
+	}
+	if st.Online {
+		return 2
+	}
+	if st.Mesh.Running {
+		return 1
+	}
+	return 0
+}
+
+func enrichTrayStateLive(st trayState, cb trayCallbacks) trayState {
+	if cb.GetMeshMode != nil {
+		st.MeshMode = cb.GetMeshMode()
+	}
+	if st.MeshMode == "off" {
+		st.Mesh = trayMeshState{Mode: "off", Running: false, State: "已关闭"}
+	} else if cb.GetBuiltinMeshState != nil {
+		if bms, ok := cb.GetBuiltinMeshState(); ok {
+			st.Mesh = bms
+		} else {
+			st.Mesh = trayMeshState{Mode: "builtin", Installed: true, Running: false, State: "未连接", LastError: bms.LastError}
+		}
+	}
+	if cb.GetRemoteStatus != nil {
+		st.Remote = cb.GetRemoteStatus()
+	}
+	return st
+}
+
+func pushTrayIndicators(st trayState) {
+	trayMu.Lock()
+	active := trayActive
+	cb := trayCB
+	iconCb := onTrayIconChange
+	modeCb := onTrayStatusMode
+	menuCb := onTrayMenuUpdate
+	trayMu.Unlock()
+	if !active {
+		return
+	}
+	enriched := enrichTrayStateLive(st, cb)
+	mode := computeTrayStatusMode(enriched)
+	if modeCb != nil {
+		modeCb(mode)
+	}
+	if iconCb != nil {
+		iconCb(enriched.Online)
+	}
+	if menuCb != nil {
+		menuCb(enriched)
+	}
+}
+
+func refreshTrayIndicators() {
+	trayMu.Lock()
+	active := trayActive
+	st := trayLastState
+	trayMu.Unlock()
+	if !active {
+		return
+	}
+	pushTrayIndicators(st)
+}
+
 func updateTrayState(st trayState) {
 	trayMu.Lock()
 	st.Version = agentVersion
@@ -607,18 +681,11 @@ func updateTrayState(st trayState) {
 	st.UpSpeed = trayUpSpeed
 	st.DownSpeed = trayDownSpeed
 	trayLastState = st
-	iconCb := onTrayIconChange
-	menuCb := onTrayMenuUpdate
 	active := trayActive
 	trayMu.Unlock()
 
 	if active {
-		if iconCb != nil {
-			iconCb(st.Online)
-		}
-		if menuCb != nil {
-			menuCb(st)
-		}
+		pushTrayIndicators(st)
 	}
 }
 
@@ -1362,6 +1429,7 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 	trayMu.Lock()
 	trayPanelToken = tok
 	trayServerURL = strings.TrimRight(strings.TrimSpace(serverURL), "/")
+	trayCB = cb
 	trayMu.Unlock()
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -1638,19 +1706,31 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			}
 		case "startMesh":
 			if cb.OnStartMesh != nil {
-				go cb.OnStartMesh()
+				go func() {
+					cb.OnStartMesh()
+					refreshTrayIndicators()
+				}()
 			}
 		case "stopMesh":
 			if cb.OnStopMesh != nil {
-				go cb.OnStopMesh()
+				go func() {
+					cb.OnStopMesh()
+					refreshTrayIndicators()
+				}()
 			}
 		case "startRemote":
 			if cb.OnStartRemote != nil {
-				go cb.OnStartRemote()
+				go func() {
+					cb.OnStartRemote()
+					refreshTrayIndicators()
+				}()
 			}
 		case "stopRemote":
 			if cb.OnStopRemote != nil {
-				go cb.OnStopRemote()
+				go func() {
+					cb.OnStopRemote()
+					refreshTrayIndicators()
+				}()
 			}
 		case "grantRemote":
 			if cb.OnGrantRemote != nil {
@@ -1676,7 +1756,10 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			}
 		case "setMeshMode":
 			if cb.OnSetMeshMode != nil {
-				go cb.OnSetMeshMode(req.MeshMode)
+				go func() {
+					cb.OnSetMeshMode(req.MeshMode)
+					refreshTrayIndicators()
+				}()
 			}
 		case "setAutoUpgrade":
 			if cb.OnSetAutoUpgrade != nil && req.Enabled != nil {
@@ -1769,6 +1852,7 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 					_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
 					return
 				}
+				go refreshTrayIndicators()
 			}
 		case "showMain":
 			showTrayPanel()
@@ -1860,6 +1944,19 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 	go func() {
 		_ = srv.Serve(ln)
 	}()
+	go func() {
+		tk := time.NewTicker(2 * time.Second)
+		defer tk.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tk.C:
+				refreshTrayIndicators()
+			}
+		}
+	}()
+
 	go func() {
 		<-ctx.Done()
 		shCtx, shCancel := context.WithTimeout(context.Background(), 2*time.Second)

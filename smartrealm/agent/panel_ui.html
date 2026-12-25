@@ -152,9 +152,9 @@
     display: inline-block; animation: srPulse 1.6s ease-in-out infinite;
   }
 
-  .nav { display: flex; flex-direction: column; gap: 4px; flex: 1; }
+  .nav { display: flex; flex-direction: column; gap: 3px; flex: 1; }
   .nav-item {
-    height: 38px; padding: 0 11px; border-radius: 10px; border: 1px solid transparent;
+    height: 34px; padding: 0 11px; border-radius: 10px; border: 1px solid transparent;
     background: transparent; color: var(--text-2);
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
     font-size: 13px; font-weight: 600; cursor: pointer;
@@ -1222,6 +1222,17 @@
         <span class="nav-badge" id="navNodesBadge">0</span>
       </button>
 
+      <button class="nav-item" data-tab="mesh" onclick="switchTab('mesh')">
+        <span class="nav-left">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="12" cy="18" r="3"/>
+            <line x1="8.7" y1="7.4" x2="15.3" y2="7.4"/><line x1="7.4" y1="8.7" x2="10.6" y2="15.3"/><line x1="16.6" y1="8.7" x2="13.4" y2="15.3"/>
+          </svg>
+          <span>异地组网</span>
+        </span>
+        <span class="nav-badge" id="navMeshBadge">未开</span>
+      </button>
+
       <button class="nav-item" data-tab="remote" onclick="switchTab('remote')">
         <span class="nav-left">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -1317,7 +1328,7 @@
         <span class="pill pill-controlled hidden" id="topControlledPill" onclick="switchTab('remote')" data-tip="本机正被远程控制，点击查看或立即断开"><span class="pill-dot"></span><span id="topControlledText">正在被远程控制</span></span>
         <span class="pill pill-sessions hidden" id="topSessionsPill" onclick="resumeRemoteStage()" data-tip="有后台保持连接的远程桌面，点击立即切回画面"><span class="pill-dot"></span><span id="topSessionsText">远程连接中</span></span>
         <span class="pill pill-gray" id="topProxyPill"><span class="pill-dot"></span><span id="topProxyText">代理待机</span></span>
-        <span class="pill pill-green pill-click hidden" id="topMeshPill" onclick="switchTab('remote')" data-tip="查看远程控制"><span class="pill-dot"></span><span id="topMeshText"></span></span>
+        <span class="pill pill-green pill-click hidden" id="topMeshPill" onclick="switchTab('mesh')" data-tip="查看异地组网"><span class="pill-dot"></span><span id="topMeshText"></span></span>
       </div>
     </header>
 
@@ -1460,8 +1471,107 @@
       </div>
     </section>
 
-    <!-- ==================== Page 3: My Devices & Remote Control ==================== -->
+    <!-- ==================== Page 3: Private Mesh Network (Independent) ==================== -->
+    <section class="content hidden" id="tabMesh">
+      <div class="host-bar">
+        <div class="host-bar-top">
+          <div class="host-left">
+            <div class="host-icon">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="12" cy="18" r="3"/>
+                <line x1="8.7" y1="7.4" x2="15.3" y2="7.4"/><line x1="7.4" y1="8.7" x2="10.6" y2="15.3"/><line x1="16.6" y1="8.7" x2="13.4" y2="15.3"/>
+              </svg>
+            </div>
+            <div>
+              <div class="host-name">
+                <span id="meshSelfName">本机专网</span>
+                <span class="pill pill-gray" id="meshStatusPill">未开启</span>
+                <span class="pill pill-blue hidden" id="meshAcctPill"></span>
+              </div>
+              <div class="host-sub" id="meshSub">内置加密异地组网（免装 Tailscale），账号级 ACL 严格隔离，支持跨网直连 SSH / SMB / 内网服务</div>
+            </div>
+          </div>
+          <div class="host-right">
+            <span class="host-toggle-label">开启异地组网</span>
+            <button class="switch" id="meshPageSwitch" onclick="toggleBuiltinMesh()"></button>
+          </div>
+        </div>
+
+        <div class="code-panel hidden" id="meshInfoPanel">
+          <div class="code-cards">
+            <div class="code-box">
+              <div class="code-box-head">
+                <span>本机专网 IP</span>
+                <button class="link-btn" onclick="copyMeshIP()">复制</button>
+              </div>
+              <div class="code-box-val selectable" id="meshSelfIPVal" style="font-size:17px;letter-spacing:0.02em;">—</div>
+              <div class="code-box-foot"><span>账号级隔离内网地址</span></div>
+            </div>
+
+            <div class="code-box">
+              <div class="code-box-head">
+                <span>在线节点</span>
+                <button class="link-btn" onclick="refreshNow()">刷新</button>
+              </div>
+              <div class="code-box-val" id="meshOnlineVal" style="font-size:17px;letter-spacing:0;">0 / 0</div>
+              <div class="code-box-foot"><span id="meshRelayHint">优先 P2P 直连 · 自动国内中继</span></div>
+            </div>
+
+            <div class="code-box">
+              <div class="code-box-head">
+                <span>内网互通能力</span>
+              </div>
+              <div class="code-box-val" style="font-size:14.5px;letter-spacing:0;">SSH · SMB · Web</div>
+              <div class="code-box-foot"><span>直接使用 100.64.x.x 跨网直连</span></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="controlled-banner hidden" id="meshErrBanner" style="background:var(--red-soft);border-color:rgba(196,59,59,0.28);">
+          <div class="controlled-banner-left">
+            <span class="controlled-tag" style="color:var(--red);">组网异常</span>
+            <span class="controlled-sep"></span>
+            <span class="controlled-sub" id="meshErrText"></span>
+          </div>
+          <button class="btn btn-sm" type="button" onclick="setMeshMode('builtin')">重新连接</button>
+        </div>
+      </div>
+
+      <div class="sec-head">
+        <div class="sec-title">
+          <span>组网设备</span>
+          <span class="sec-count" id="meshDeviceCount"></span>
+        </div>
+        <div style="display:flex;gap:8px;">
+          <button class="btn btn-sm" onclick="refreshNow()">刷新</button>
+        </div>
+      </div>
+
+      <div class="device-grid" id="meshDeviceGrid"></div>
+      <div class="empty-card hidden" id="meshEmpty">
+        <div class="empty-icon">
+          <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="12" cy="18" r="3"/>
+            <line x1="8.7" y1="7.4" x2="15.3" y2="7.4"/><line x1="7.4" y1="8.7" x2="10.6" y2="15.3"/><line x1="16.6" y1="8.7" x2="13.4" y2="15.3"/>
+          </svg>
+        </div>
+        <div class="empty-title" id="meshEmptyTitle">开启内置异地组网</div>
+        <div class="empty-sub" id="meshEmptySub">一键连接同一账号下的 Mac、Windows、Linux 服务器与路由器，无需安装 Tailscale，随时使用 100.64 专网地址直连访问。</div>
+        <button class="btn btn-primary" id="meshEmptyBtn" onclick="setMeshMode('builtin')">一键开启异地组网</button>
+      </div>
+    </section>
+
+    <!-- ==================== Page 4: Remote Control (Independent) ==================== -->
     <section class="content hidden" id="tabRemote">
+      <div class="controlled-banner hidden" id="remoteMeshOffBanner" style="margin-top:0;background:var(--amber-soft);border-color:rgba(240,180,76,0.38);">
+        <div class="controlled-banner-left">
+          <span class="controlled-tag" style="color:var(--amber);">专网通道未开启</span>
+          <span class="controlled-sep"></span>
+          <span class="controlled-sub">远程控制通过内置异地组网加密直连传输，开启异地组网后即可发现同账号桌面设备</span>
+        </div>
+        <button class="btn btn-sm btn-primary" type="button" onclick="setMeshMode('builtin')">一键开启异地组网</button>
+      </div>
+
       <div class="host-bar">
         <div class="host-bar-top">
           <div class="host-left">
@@ -1560,7 +1670,7 @@
 
       <div class="sec-head">
         <div class="sec-title">
-          <span>我的设备</span>
+          <span>可远控桌面</span>
           <span class="sec-count" id="deviceCount"></span>
         </div>
         <div style="display:flex;gap:8px;">
@@ -2183,6 +2293,7 @@ if (isWindows) document.body.classList.add('os-win');
 const TAB_TITLES = {
   overview: '总览',
   nodes: '代理节点',
+  mesh: '异地组网',
   remote: '远程控制',
   logs: '运行日志',
   settings: '系统设置'
@@ -2211,6 +2322,7 @@ let proxyPowerPendingTimer = null;
 let lastCoreCtrlSig = '';
 let lastNodesSig = '';
 let lastMiniNodesSig = '';
+let lastMeshSig = '';
 let lastRemoteSig = '';
 
 const darkMedia = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)');
@@ -2379,11 +2491,13 @@ function switchTab(tab) {
   document.querySelectorAll('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
   document.getElementById('tabOverview').classList.toggle('hidden', tab !== 'overview');
   document.getElementById('tabNodes').classList.toggle('hidden', tab !== 'nodes');
+  document.getElementById('tabMesh').classList.toggle('hidden', tab !== 'mesh');
   document.getElementById('tabRemote').classList.toggle('hidden', tab !== 'remote');
   document.getElementById('tabLogs').classList.toggle('hidden', tab !== 'logs');
   document.getElementById('tabSettings').classList.toggle('hidden', tab !== 'settings');
-  document.getElementById('topbarTitle').textContent = TAB_TITLES[tab] || 'SmartRealm';
+  document.getElementById('topbarTitle').textContent = TAB_TITLES[tab] || '灵域 · CloudRealm';
   if (tab === 'nodes') renderNodes();
+  if (tab === 'mesh') renderMesh();
   if (tab === 'remote') renderRemote();
   if (tab === 'logs') { if (logSub === 'tasks') renderTasksView(); else if (logSub === 'conns') loadConnections(); else loadLogs(false); }
   if (tab === 'settings') renderSettings();
@@ -4208,17 +4322,35 @@ function renderChrome() {
 
   document.getElementById('navNodesBadge').textContent = String(routes.length);
 
-  const meshB = document.getElementById('navRemoteBadge');
+  const navMeshB = document.getElementById('navMeshBadge');
+  if (navMeshB) {
+    if (m.running) {
+      navMeshB.textContent = (m.onlineCount || 0) + '/' + (m.totalCount || 0);
+      navMeshB.className = 'nav-badge ok';
+    } else if (m.connecting) {
+      navMeshB.textContent = '连接中';
+      navMeshB.className = 'nav-badge';
+    } else {
+      navMeshB.textContent = '未开';
+      navMeshB.className = 'nav-badge';
+    }
+  }
+
+  const navRemB = document.getElementById('navRemoteBadge');
   const activeIncoming = (s.remote && s.remote.activeSessions) || 0;
+  const liveDeskCntBadge = ((s.remoteSessions && s.remoteSessions.length) || 0) || remoteSessions.length;
   if (activeIncoming > 0) {
-    meshB.textContent = '受控中';
-    meshB.className = 'nav-badge warn';
-  } else if (m.running) {
-    meshB.textContent = (m.onlineCount || 0) + '/' + (m.totalCount || 0);
-    meshB.className = 'nav-badge ok';
+    navRemB.textContent = '受控中';
+    navRemB.className = 'nav-badge warn';
+  } else if (liveDeskCntBadge > 0) {
+    navRemB.textContent = '远控中';
+    navRemB.className = 'nav-badge ok';
+  } else if (s.remote && s.remote.running) {
+    navRemB.textContent = '就绪';
+    navRemB.className = 'nav-badge ok';
   } else {
-    meshB.textContent = m.connecting ? '…' : '--';
-    meshB.className = 'nav-badge';
+    navRemB.textContent = '未开';
+    navRemB.className = 'nav-badge';
   }
 
   const taskB = document.getElementById('navTaskBadge');
@@ -4484,7 +4616,9 @@ function renderOverviewBottomCards() {
 
   const qrBox = document.getElementById('ovQuickRemote');
   if (qrBox) {
-    const peers = (m.peers || []).filter(p => !p.self);
+    const allPeers = (m.peers || []).filter(p => !p.self);
+    const deskPeers = allPeers.filter(isDesktopPeer);
+    const peers = deskPeers.length ? deskPeers : allPeers;
     const openPool = (s.remoteSessions) || remoteSessions;
     const sig = (m.running ? '1' : '0') + '|' + (m.connecting ? '1' : '0') + '|' +
       openPool.map(x => x.id + ':' + (x.deviceId || x.ip)).join(',') + '|' +
@@ -4625,7 +4759,17 @@ function osIconSVG(osName) {
   if (low.includes('win')) {
     return '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="8" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/><rect x="13" y="13" width="8" height="8" rx="1"/></svg>';
   }
+  if (low.includes('linux')) {
+    return '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><polyline points="7 10 10 13 7 16"/><line x1="13" y1="16" x2="17" y2="16"/></svg>';
+  }
   return '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>';
+}
+function isDesktopPeer(p) {
+  if (!p) return false;
+  if (p.deviceId || p.remoteUrl || p.remoteRunning) return true;
+  const low = (p.os || '').toLowerCase();
+  if (low.includes('darwin') || low.includes('mac') || low.includes('win')) return true;
+  return false;
 }
 function friendlyOS(osName) {
   const low = (osName || '').toLowerCase();
@@ -4641,12 +4785,158 @@ function friendlyLink(link) {
   return link;
 }
 
+function renderMesh() {
+  const s = state || {};
+  const m = s.mesh || {};
+  const meshOn = (s.meshMode || 'builtin') !== 'off';
+  const peers = (m.peers || []).filter(p => !p.self);
+  const onlinePeers = peers.filter(p => p.online);
+
+  const selfNameEl = document.getElementById('meshSelfName');
+  if (selfNameEl) selfNameEl.textContent = '本机专网 · ' + (m.selfName || '本机');
+
+  const sw = document.getElementById('meshPageSwitch');
+  if (sw) {
+    sw.classList.toggle('on', meshOn);
+    sw.classList.toggle('busy', !!m.connecting);
+    sw.disabled = !!m.connecting;
+  }
+
+  const pill = document.getElementById('meshStatusPill');
+  const acctPill = document.getElementById('meshAcctPill');
+  const sub = document.getElementById('meshSub');
+  if (acctPill) {
+    if (m.account) {
+      acctPill.textContent = '@' + m.account;
+      acctPill.classList.remove('hidden');
+    } else {
+      acctPill.classList.add('hidden');
+    }
+  }
+  if (m.running) {
+    pill.className = 'pill pill-green';
+    pill.textContent = '已连接';
+    sub.textContent = '内置加密异地组网在线，同账号设备已自动互联（账号级 ACL 严格隔离）';
+  } else if (m.connecting) {
+    pill.className = 'pill pill-blue';
+    pill.innerHTML = '<span class="spin-dot"></span>正在连接…';
+    sub.textContent = '正在协商国内组网中继与加密隧道，通常需要 1～3 秒…';
+  } else if (!meshOn) {
+    pill.className = 'pill pill-gray';
+    pill.textContent = '已关闭';
+    sub.textContent = '已关闭异地组网（零后台占用），开启后可随时跨网访问同账号设备';
+  } else {
+    pill.className = 'pill pill-gray';
+    pill.textContent = '未连接';
+    sub.textContent = '内置异地组网待机中，点击右侧开关或刷新重连';
+  }
+
+  const infoPanel = document.getElementById('meshInfoPanel');
+  if (infoPanel) {
+    infoPanel.classList.toggle('hidden', !m.running);
+    if (m.running) {
+      document.getElementById('meshSelfIPVal').textContent = m.selfIP || '分配中…';
+      document.getElementById('meshOnlineVal').textContent = (m.onlineCount || 0) + ' / ' + (m.totalCount || 0) + ' 台在线';
+      const p2pCnt = onlinePeers.filter(p => (p.linkType || '').includes('直连')).length;
+      document.getElementById('meshRelayHint').textContent = p2pCnt > 0
+        ? ('当前 ' + p2pCnt + ' 台 P2P 直连 · 自动国内中继兜底')
+        : '优先 P2P 直连 · 自动国内中继兜底';
+    }
+  }
+
+  const errBanner = document.getElementById('meshErrBanner');
+  if (errBanner) {
+    const showErr = !!(!m.running && meshOn && m.lastError);
+    errBanner.classList.toggle('hidden', !showErr);
+    if (showErr) document.getElementById('meshErrText').textContent = m.lastError;
+  }
+
+  const grid = document.getElementById('meshDeviceGrid');
+  const empty = document.getElementById('meshEmpty');
+  const cntEl = document.getElementById('meshDeviceCount');
+
+  if (!m.running) {
+    lastMeshSig = '';
+    cntEl.textContent = m.connecting ? '连接中…' : '';
+    grid.classList.add('hidden');
+    empty.classList.remove('hidden');
+    document.getElementById('meshEmptyTitle').textContent = m.connecting ? '正在连接内置异地组网…' : '开启内置异地组网';
+    document.getElementById('meshEmptySub').textContent = m.lastError
+      ? ('连接提示：' + m.lastError)
+      : '一键连接同一账号下的 Mac、Windows、Linux 服务器与路由器，无需安装 Tailscale，随时使用 100.64 专网地址直连访问。';
+    const eb = document.getElementById('meshEmptyBtn');
+    eb.disabled = !!m.connecting;
+    eb.textContent = m.connecting ? '正在连接…' : '一键开启异地组网';
+    eb.onclick = () => setMeshMode('builtin');
+    return;
+  }
+
+  if (!peers.length) {
+    lastMeshSig = '';
+    cntEl.textContent = '0 台对端设备';
+    grid.classList.add('hidden');
+    empty.classList.remove('hidden');
+    document.getElementById('meshEmptyTitle').textContent = '当前专网内暂无其他设备';
+    document.getElementById('meshEmptySub').textContent = '在其他 Mac、Windows 电脑或 Linux 服务器上登录同一灵域账号后，会自动加入当前专网并分配 100.64 地址。';
+    const eb = document.getElementById('meshEmptyBtn');
+    eb.disabled = false;
+    eb.textContent = '刷新设备列表';
+    eb.onclick = refreshNow;
+    return;
+  }
+
+  empty.classList.add('hidden');
+  grid.classList.remove('hidden');
+  cntEl.textContent = onlinePeers.length + ' 台在线 · 共 ' + peers.length + ' 台';
+
+  const meshSig = peers.map(p => (p.ip || '') + ':' + (p.name || '') + ':' + (p.os || '') + ':' + (p.online ? 1 : 0) + ':' + (p.linkType || '') + ':' + (p.deviceId || '')).join(',');
+  if (meshSig === lastMeshSig) return;
+  lastMeshSig = meshSig;
+
+  const sorted = [...peers].sort((a, b) => (b.online ? 1 : 0) - (a.online ? 1 : 0) || (a.name || '').localeCompare(b.name || ''));
+  grid.innerHTML = sorted.map(p => {
+    const metaParts = [friendlyOS(p.os)];
+    if (p.online) {
+      metaParts.push(p.linkType || '在线');
+    } else {
+      metaParts.push('离线');
+    }
+    const canRemote = !!(p.online && p.deviceId);
+    const ipStr = p.ip || '';
+    const copyBtn = ipStr
+      ? '<button class="btn btn-sm" onclick="copyText(\'' + esc(ipStr) + '\',\'已复制专网 IP：' + esc(ipStr) + '\')">复制 IP</button>'
+      : '';
+    let rightBtns = copyBtn;
+    if (canRemote) {
+      rightBtns += '<button class="btn btn-sm btn-primary" onclick="connectPeer(\'' + esc(p.deviceId) + '\',\'' + esc(ipStr) + '\',\'' + esc(p.remoteUrl || '') + '\',\'' + esc(p.name).replace(/'/g, "\\'") + '\')">远程 ↗</button>';
+    } else if (!p.online) {
+      rightBtns += '<span class="pill pill-gray">离线</span>';
+    } else {
+      rightBtns += '<span class="pill pill-gray">仅组网互通</span>';
+    }
+    return '<div class="device-card ' + (p.online ? 'ready' : 'offline') + '">' +
+      '<div class="device-top">' +
+        '<div class="device-avatar">' + osIconSVG(p.os) + '</div>' +
+        '<div class="device-info">' +
+          '<div class="device-name">' + esc(p.name || ipStr) + '</div>' +
+          '<div class="device-meta"><span class="dot-sm ' + (p.online ? 'on' : '') + '"></span><span>' + esc(metaParts.join(' · ')) + '</span></div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="device-foot"><span class="device-ip selectable">' + esc(ipStr || '—') + '</span><div style="display:flex;align-items:center;gap:6px;">' + rightBtns + '</div></div>' +
+    '</div>';
+  }).join('');
+}
+
 function renderRemote() {
   const s = state || {};
   const m = s.mesh || {};
   const r = s.remote || {};
-  const peers = (m.peers || []).filter(p => !p.self);
+  const allPeers = (m.peers || []).filter(p => !p.self);
+  const peers = allPeers.filter(isDesktopPeer);
   const onlinePeers = peers.filter(p => p.online);
+
+  const meshOffBanner = document.getElementById('remoteMeshOffBanner');
+  if (meshOffBanner) meshOffBanner.classList.toggle('hidden', !!m.running);
 
   // Clear optimistic pending once backend reaches target state or reports an error
   if (hostRemotePending === 'starting' && (r.running || r.lastError)) {
@@ -4766,15 +5056,24 @@ function renderRemote() {
 
   if (!peers.length) {
     lastRemoteSig = '';
-    cntEl.textContent = '0 台设备';
+    cntEl.textContent = '0 台桌面设备';
     grid.classList.add('hidden');
     empty.classList.remove('hidden');
-    document.getElementById('remoteEmptyTitle').textContent = '暂无其他已登录设备';
-    document.getElementById('remoteEmptySub').textContent = '在另一台 Mac 或 Windows 电脑上登录同一 SmartRealm 账号后，会自动出现在这里。';
-    const eb = document.getElementById('remoteEmptyBtn');
-    eb.disabled = false;
-    eb.textContent = '刷新设备列表';
-    eb.onclick = refreshNow;
+    if (allPeers.length > 0) {
+      document.getElementById('remoteEmptyTitle').textContent = '暂无可远程控制的桌面设备';
+      document.getElementById('remoteEmptySub').textContent = '当前专网内有 ' + allPeers.length + ' 台服务器/路由节点，可在「异地组网」页面查看与复制内网 IP。';
+      const eb = document.getElementById('remoteEmptyBtn');
+      eb.disabled = false;
+      eb.textContent = '前往异地组网';
+      eb.onclick = () => switchTab('mesh');
+    } else {
+      document.getElementById('remoteEmptyTitle').textContent = '暂无其他可远控设备';
+      document.getElementById('remoteEmptySub').textContent = '在另一台 Mac 或 Windows 电脑上登录同一灵域账号后，会自动出现在这里，也可直接点击上方「连接码」远程协助。';
+      const eb = document.getElementById('remoteEmptyBtn');
+      eb.disabled = false;
+      eb.textContent = '刷新设备列表';
+      eb.onclick = refreshNow;
+    }
     return;
   }
 
@@ -5112,6 +5411,7 @@ function renderAll() {
     ovLogFetchTick = (ovLogFetchTick + 1) % 7;
   }
   if (activeTab === 'nodes') renderNodes();
+  if (activeTab === 'mesh') renderMesh();
   if (activeTab === 'remote') renderRemote();
   if (activeTab === 'logs') {
     if (logSub === 'tasks') renderTasksView();

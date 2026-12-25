@@ -9,6 +9,7 @@ package main
 
 void sr_mac_start(const char *panelURL, const void *iconBytes, int iconLen, const void *appIconBytes, int appIconLen, int autoShow);
 void sr_mac_set_icon(const void *iconBytes, int iconLen);
+void sr_mac_set_status_mode(int mode);
 void sr_mac_set_tooltip(const char *tip);
 void sr_mac_open_remote_window(const char *urlStr, const char *title);
 void sr_mac_open_remote_desk(const char *urlStr, const char *title);
@@ -213,45 +214,54 @@ func init() {
 	runtime.LockOSThread()
 }
 
-func setMacIcon(online bool) {
+var macLastTooltip string
+
+func setMacStatusMode(mode int) {
 	trayMu.Lock()
-	want := 0
-	if online {
-		want = 1
-	}
-	if trayIconOnline == want {
+	if trayStatusMode == mode {
 		trayMu.Unlock()
 		return
 	}
-	trayIconOnline = want
+	trayStatusMode = mode
 	trayMu.Unlock()
-
-	var data []byte
-	if online {
-		data = trayMacOnPNG
-	} else {
-		data = trayMacOffPNG
-	}
-	if len(data) > 0 {
-		C.sr_mac_set_icon(unsafe.Pointer(&data[0]), C.int(len(data)))
-	}
+	C.sr_mac_set_status_mode(C.int(mode))
 }
 
 func setMacTooltip(st trayState) {
-	var tip string
+	parts := []string{fmt.Sprintf("灵域 · CloudRealm v%s", agentVersion)}
+	if st.Remote.Running && st.Remote.ActiveSessions > 0 {
+		parts = append(parts, fmt.Sprintf("⚠ 正在被远程控制 (%d)", st.Remote.ActiveSessions))
+	}
 	if st.Online {
 		node := strings.TrimSpace(st.Node)
 		if node == "" {
-			node = "已连接"
+			node = "代理已连接"
 		}
 		if st.DelayMs > 0 {
-			tip = fmt.Sprintf("灵域 · CloudRealm v%s · %s (%dms)", agentVersion, node, st.DelayMs)
+			parts = append(parts, fmt.Sprintf("%s (%dms)", node, st.DelayMs))
 		} else {
-			tip = fmt.Sprintf("灵域 · CloudRealm v%s · %s", agentVersion, node)
+			parts = append(parts, node)
 		}
 	} else {
-		tip = fmt.Sprintf("灵域 · CloudRealm v%s · 待机中", agentVersion)
+		parts = append(parts, "代理待机")
 	}
+	if st.Mesh.Running {
+		if ip := strings.TrimSpace(st.Mesh.SelfIP); ip != "" {
+			parts = append(parts, "组网 "+ip)
+		} else {
+			parts = append(parts, "组网已连接")
+		}
+	}
+	tip := strings.Join(parts, " · ")
+
+	trayMu.Lock()
+	if macLastTooltip == tip {
+		trayMu.Unlock()
+		return
+	}
+	macLastTooltip = tip
+	trayMu.Unlock()
+
 	cTip := C.CString(tip)
 	defer C.free(unsafe.Pointer(cTip))
 	C.sr_mac_set_tooltip(cTip)
@@ -388,7 +398,9 @@ func runWithTray(ctx context.Context, cancel context.CancelFunc, headless bool, 
 	trayMu.Lock()
 	trayActive = true
 	trayIconOnline = -1
-	onTrayIconChange = setMacIcon
+	trayStatusMode = -1
+	macLastTooltip = ""
+	onTrayStatusMode = setMacStatusMode
 	onTrayMenuUpdate = setMacTooltip
 	trayMu.Unlock()
 
