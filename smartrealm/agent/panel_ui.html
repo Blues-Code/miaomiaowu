@@ -575,16 +575,81 @@
     font-size: 12px; line-height: 1.6;
   }
   .log-row { display: flex; align-items: flex-start; gap: 8px; padding: 2px 0; }
-  .log-time { color: #7C92A4; flex-shrink: 0; }
+  .log-time { color: #7C92A4; flex-shrink: 0; font-variant-numeric: tabular-nums; }
   .log-tag {
     font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 4px; flex-shrink: 0;
     background: rgba(124,146,164,0.2); color: #BFD2DF; line-height: 1.4;
   }
-  .log-tag.job { background: rgba(79,179,217,0.22); color: #7FD1F0; }
+  .log-tag.proxy { background: rgba(139,92,246,0.22); color: #C4B5FD; }
+  .log-tag.remote { background: rgba(79,179,217,0.22); color: #7FD1F0; }
+  .log-tag.mesh { background: rgba(45,212,191,0.20); color: #5EEAD4; }
   .log-tag.upgrade { background: rgba(56,201,143,0.22); color: #6BE0AE; }
   .log-tag.warn { background: rgba(240,180,76,0.24); color: #F5C773; }
   .log-tag.err { background: rgba(240,109,109,0.24); color: #F79494; }
   .log-msg { word-break: break-word; flex: 1; min-width: 0; }
+
+  /* Redesigned Event Timeline View */
+  .ev-timeline { flex: 1; min-height: 260px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding-right: 2px; }
+  .ev-date-sep {
+    font-size: 11.5px; font-weight: 700; color: var(--muted);
+    padding: 6px 4px 2px; display: flex; align-items: center; gap: 8px;
+  }
+  .ev-date-sep::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+  .ev-card {
+    border-radius: 12px; background: var(--card); border: 1px solid var(--border);
+    box-shadow: var(--shadow-sm); overflow: hidden; transition: border-color 0.14s;
+  }
+  .ev-card:hover { border-color: var(--border-strong); }
+  .ev-card.lv-err { border-left: 3px solid var(--red); }
+  .ev-card.lv-warn { border-left: 3px solid var(--amber); }
+  .ev-card-main {
+    width: 100%; border: none; background: transparent; color: inherit; text-align: left;
+    padding: 10px 14px; display: flex; align-items: flex-start; gap: 11px; cursor: pointer;
+  }
+  .ev-badge {
+    font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 6px;
+    flex-shrink: 0; margin-top: 1px; letter-spacing: 0.01em;
+    background: var(--card-2); color: var(--text-2);
+  }
+  .ev-badge.m-proxy { background: rgba(124, 58, 237, 0.14); color: #8B5CF6; }
+  .ev-badge.m-remote { background: var(--accent-soft); color: var(--accent); }
+  .ev-badge.m-mesh { background: rgba(13, 148, 136, 0.14); color: #14B8A6; }
+  .ev-badge.m-upgrade { background: var(--green-soft); color: var(--green); }
+  .ev-badge.m-err { background: var(--red-soft); color: var(--red); }
+  .ev-badge.m-warn { background: var(--amber-soft); color: var(--amber); }
+  .ev-body { flex: 1; min-width: 0; }
+  .ev-title { font-size: 13px; font-weight: 600; color: var(--text); line-height: 1.4; }
+  .ev-detail { font-size: 11.5px; color: var(--text-2); margin-top: 2px; line-height: 1.4; word-break: break-word; }
+  .ev-meta {
+    display: flex; align-items: center; gap: 6px; flex-shrink: 0; margin-top: 2px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums;
+  }
+  .ev-steps-cnt {
+    font-family: inherit; font-size: 10.5px; padding: 1px 6px; border-radius: 99px;
+    background: var(--card-2); color: var(--text-2);
+  }
+  .ev-chev { font-size: 13px; opacity: 0.6; transition: transform 0.15s; }
+  .ev-card.open .ev-chev { transform: rotate(90deg); opacity: 1; }
+  .ev-raw {
+    display: none; padding: 10px 14px; border-top: 1px solid var(--border);
+    background: var(--log-bg); color: var(--log-text);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11.5px; line-height: 1.55;
+  }
+  .ev-card.open .ev-raw { display: block; }
+  .ev-raw-head {
+    display: flex; align-items: center; justify-content: space-between;
+    margin-bottom: 6px; font-size: 11px; color: #7C92A4;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+  }
+  .ev-raw-line { white-space: pre-wrap; word-break: break-all; padding: 1px 0; }
+  .chip-cnt { margin-left: 4px; font-size: 10.5px; opacity: 0.72; font-variant-numeric: tabular-nums; }
+  .chip.has-err:not(.active) { border-color: rgba(217, 56, 56, 0.35); color: var(--red); }
+  .btn-live { display: inline-flex; align-items: center; gap: 5px; }
+  .btn-live .live-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
+  .btn-live.on { border-color: var(--green); color: var(--green); background: var(--green-soft); }
+  .btn-live.on .live-dot { background: var(--green); animation: srPulse 1.8s ease-in-out infinite; }
 
   .task-list { display: flex; flex-direction: column; gap: 8px; }
   .task-row {
@@ -1381,30 +1446,35 @@
       <div class="toolbar">
         <div class="toolbar-row">
           <div class="seg-tabs">
-            <button class="seg-btn active" id="segLogs" onclick="switchLogSub('logs')">运行日志</button>
+            <button class="seg-btn active" id="segEvents" onclick="switchLogSub('events')">事件动态</button>
             <button class="seg-btn" id="segTasks" onclick="switchLogSub('tasks')">历史指令</button>
+            <button class="seg-btn" id="segRaw" onclick="switchLogSub('raw')">原始日志</button>
           </div>
-          <div style="display:flex;gap:8px;">
-            <button class="btn btn-sm" id="btnLogRefresh" onclick="loadLogs(true)">刷新</button>
+          <div style="display:flex;align-items:center;gap:7px;">
+            <button class="btn btn-sm btn-live on" id="btnLogAuto" onclick="toggleLogAutoRefresh()" data-tip="每 4 秒自动刷新最新日志"><span class="live-dot"></span><span>实时</span></button>
+            <button class="btn btn-sm" id="btnLogCopy" onclick="copyRecentLogs()" data-tip="复制最近 50 条原始日志用于排查">复制排障日志</button>
             <button class="btn btn-sm" id="btnLogOpenFile" onclick="doAction('log','正在打开日志文件…')">打开原文件</button>
             <button class="btn btn-sm hidden" id="btnClearTasks" onclick="doAction('clearTasks','已清空已完成指令')">清空已完成</button>
           </div>
         </div>
         <div class="toolbar-row" id="logFilterBar">
           <div class="filter-pills" id="logFilters">
-            <button class="chip active" data-lf="all" onclick="setLogFilter('all')">全部</button>
-            <button class="chip" data-lf="job" onclick="setLogFilter('job')">远控</button>
-            <button class="chip" data-lf="upgrade" onclick="setLogFilter('upgrade')">升级</button>
-            <button class="chip" data-lf="warn" onclick="setLogFilter('warn')">告警 / 错误</button>
+            <button class="chip active" data-lf="all" onclick="setLogFilter('all')">全部<span class="chip-cnt" id="cntAll"></span></button>
+            <button class="chip" data-lf="proxy" onclick="setLogFilter('proxy')">代理<span class="chip-cnt" id="cntProxy"></span></button>
+            <button class="chip" data-lf="remote" onclick="setLogFilter('remote')">远程<span class="chip-cnt" id="cntRemote"></span></button>
+            <button class="chip" data-lf="mesh" onclick="setLogFilter('mesh')">组网<span class="chip-cnt" id="cntMesh"></span></button>
+            <button class="chip" data-lf="upgrade" onclick="setLogFilter('upgrade')">升级<span class="chip-cnt" id="cntUpgrade"></span></button>
+            <button class="chip" data-lf="err" id="chipErr" onclick="setLogFilter('err')">异常<span class="chip-cnt" id="cntErr"></span></button>
           </div>
           <div class="search-wrap" style="max-width:220px;">
             <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-            <input class="search-input" id="logSearch" type="text" placeholder="筛选日志…" oninput="renderLogsView()">
+            <input class="search-input" id="logSearch" type="text" placeholder="搜索事件、IP、版本…" oninput="renderLogsView()">
           </div>
         </div>
       </div>
 
-      <div class="log-panel selectable" id="logPanel">正在加载运行日志…</div>
+      <div class="ev-timeline" id="eventTimeline">正在加载事件动态…</div>
+      <div class="log-panel selectable hidden" id="logPanel"></div>
       <div class="task-list hidden" id="taskList"></div>
     </section>
 
@@ -1850,7 +1920,7 @@ let state = null;
 let activeTab = 'overview';
 let selectedProvider = '全部';
 let connectingPeers = {};
-let logSub = 'logs';
+let logSub = 'events';
 let logFilter = 'all';
 let logLines = [];
 let speedHistory = new Array(24).fill(0);
@@ -2043,7 +2113,7 @@ function switchTab(tab) {
   document.getElementById('topbarTitle').textContent = TAB_TITLES[tab] || 'SmartRealm';
   if (tab === 'nodes') renderNodes();
   if (tab === 'remote') renderRemote();
-  if (tab === 'logs') { if (logSub === 'logs') loadLogs(false); else renderTasksView(); }
+  if (tab === 'logs') { if (logSub !== 'tasks') loadLogs(false); else renderTasksView(); }
   if (tab === 'settings') renderSettings();
 }
 
@@ -2985,18 +3055,41 @@ function toggleAutoUpgrade() {
   doAction('setAutoUpgrade', next ? '已开启自动静默更新' : '已关闭自动静默更新', { enabled: next });
 }
 
+let logEvents = [];
+let logAutoRefresh = true;
+let logPollTick = 0;
+let expandedEventKeys = {};
+
 function switchLogSub(sub) {
   logSub = sub;
-  document.getElementById('segLogs').classList.toggle('active', sub === 'logs');
+  document.getElementById('segEvents').classList.toggle('active', sub === 'events');
   document.getElementById('segTasks').classList.toggle('active', sub === 'tasks');
-  document.getElementById('logFilterBar').classList.toggle('hidden', sub !== 'logs');
-  document.getElementById('btnLogRefresh').classList.toggle('hidden', sub !== 'logs');
-  document.getElementById('btnLogOpenFile').classList.toggle('hidden', sub !== 'logs');
-  document.getElementById('btnClearTasks').classList.toggle('hidden', sub !== 'tasks');
-  document.getElementById('logPanel').classList.toggle('hidden', sub !== 'logs');
+  document.getElementById('segRaw').classList.toggle('active', sub === 'raw');
+  const isTask = (sub === 'tasks');
+  document.getElementById('logFilterBar').classList.toggle('hidden', isTask);
+  document.getElementById('btnLogAuto').classList.toggle('hidden', isTask);
+  document.getElementById('btnLogCopy').classList.toggle('hidden', isTask);
+  document.getElementById('btnLogOpenFile').classList.toggle('hidden', isTask);
+  document.getElementById('btnClearTasks').classList.toggle('hidden', !isTask);
+  document.getElementById('eventTimeline').classList.toggle('hidden', sub !== 'events');
+  document.getElementById('logPanel').classList.toggle('hidden', sub !== 'raw');
   document.getElementById('taskList').classList.toggle('hidden', sub !== 'tasks');
-  if (sub === 'logs') loadLogs(false);
-  else renderTasksView();
+  if (isTask) renderTasksView();
+  else loadLogs(false);
+}
+
+function toggleLogAutoRefresh() {
+  logAutoRefresh = !logAutoRefresh;
+  const btn = document.getElementById('btnLogAuto');
+  btn.classList.toggle('on', logAutoRefresh);
+  showToast(logAutoRefresh ? '已开启日志实时刷新' : '已暂停日志自动刷新');
+  if (logAutoRefresh) loadLogs(false);
+}
+
+function copyRecentLogs() {
+  const src = (logLines || []).slice(0, 50).map(l => l.raw || ((l.time || '') + ' ' + (l.title || ''))).reverse().join('\n');
+  if (!src) { showToast('暂无可复制的日志', true); return; }
+  copyText(src, '已复制最近 ' + Math.min(50, logLines.length) + ' 条排障日志');
 }
 
 function setLogFilter(f) {
@@ -3009,35 +3102,130 @@ async function loadLogs(showTip) {
   try {
     const res = await fetch('/api/logs?t=' + encodeURIComponent(tok), { cache: 'no-store' });
     const data = await res.json();
+    logEvents = data.events || [];
     logLines = data.lines || [];
     renderLogsView();
     if (showTip) showToast('日志已刷新');
   } catch (_) {
-    document.getElementById('logPanel').textContent = '日志加载失败';
+    document.getElementById('eventTimeline').innerHTML = '<div class="empty-card"><div class="empty-title">日志加载失败</div></div>';
   }
 }
 
+function fmtDateLabel(dateStr) {
+  if (!dateStr) return '近期记录';
+  const now = new Date();
+  const pad = n => String(n).padStart(2, '0');
+  const today = now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate());
+  const y = new Date(now.getTime() - 86400000);
+  const yesterday = y.getFullYear() + '-' + pad(y.getMonth() + 1) + '-' + pad(y.getDate());
+  if (dateStr === today) return '今天 · ' + dateStr;
+  if (dateStr === yesterday) return '昨天 · ' + dateStr;
+  return dateStr;
+}
+
+function toggleEventExpand(key) {
+  expandedEventKeys[key] = !expandedEventKeys[key];
+  renderLogsView();
+}
+
+function copyEventRaw(idx) {
+  const list = window.__srFilteredEvents || [];
+  const item = list[idx];
+  if (!item) return;
+  const txt = (item.steps && item.steps.length) ? item.steps.join('\n') : (item.raw || item.title || '');
+  copyText(txt, '已复制该事件原始报文');
+}
+
+function matchLogFilter(item, f) {
+  if (f === 'all') return true;
+  if (f === 'err') return item.level === 'err' || item.level === 'warn';
+  return item.module === f;
+}
+
 function renderLogsView() {
-  const panel = document.getElementById('logPanel');
-  const q = (document.getElementById('logSearch').value || '').trim().toLowerCase();
-  const filtered = logLines.filter(l => {
-    if (logFilter === 'job' && l.level !== 'job') return false;
-    if (logFilter === 'upgrade' && l.level !== 'upgrade') return false;
-    if (logFilter === 'warn' && l.level !== 'warn' && l.level !== 'err') return false;
-    if (q && !(l.msg || '').toLowerCase().includes(q) && !(l.tag || '').toLowerCase().includes(q)) return false;
-    return true;
+  const source = (logSub === 'raw') ? logLines : logEvents;
+  const counts = { all: source.length, proxy: 0, remote: 0, mesh: 0, upgrade: 0, err: 0 };
+  source.forEach(l => {
+    if (l.module === 'proxy') counts.proxy++;
+    if (l.module === 'remote') counts.remote++;
+    if (l.module === 'mesh') counts.mesh++;
+    if (l.module === 'upgrade') counts.upgrade++;
+    if (l.level === 'err' || l.level === 'warn') counts.err++;
   });
-  if (!filtered.length) {
-    panel.innerHTML = '<div style="color:#7C92A4;padding:12px;">暂无匹配的运行日志</div>';
+  const setCnt = (id, n) => { const el = document.getElementById(id); if (el) el.textContent = n > 0 ? String(n) : ''; };
+  setCnt('cntAll', counts.all);
+  setCnt('cntProxy', counts.proxy);
+  setCnt('cntRemote', counts.remote);
+  setCnt('cntMesh', counts.mesh);
+  setCnt('cntUpgrade', counts.upgrade);
+  setCnt('cntErr', counts.err);
+  const chipErr = document.getElementById('chipErr');
+  if (chipErr) chipErr.classList.toggle('has-err', counts.err > 0);
+
+  const q = (document.getElementById('logSearch').value || '').trim().toLowerCase();
+  const filtered = source.filter(l => {
+    if (!matchLogFilter(l, logFilter)) return false;
+    if (!q) return true;
+    const hay = ((l.title || '') + ' ' + (l.detail || '') + ' ' + (l.raw || '') + ' ' + (l.tag || '')).toLowerCase();
+    return hay.includes(q);
+  });
+
+  if (logSub === 'raw') {
+    const panel = document.getElementById('logPanel');
+    if (!filtered.length) {
+      panel.innerHTML = '<div style="color:#7C92A4;padding:12px;">暂无匹配的原始日志</div>';
+      return;
+    }
+    panel.innerHTML = filtered.map(l => {
+      const cls = (l.level === 'err' || l.level === 'warn') ? l.level : (l.module || '');
+      return '<div class="log-row">' +
+        '<span class="log-time">' + esc(l.time || '--:--:--') + '</span>' +
+        '<span class="log-tag ' + esc(cls) + '">' + esc(l.tag || '系统') + '</span>' +
+        '<span class="log-msg">' + esc(l.raw || l.title || '') + '</span>' +
+      '</div>';
+    }).join('');
     return;
   }
-  panel.innerHTML = filtered.map(l =>
-    '<div class="log-row">' +
-      '<span class="log-time">' + esc(l.time || '') + '</span>' +
-      '<span class="log-tag ' + esc(l.level || '') + '">' + esc(l.tag || '运行') + '</span>' +
-      '<span class="log-msg">' + esc(l.msg || '') + '</span>' +
-    '</div>'
-  ).join('');
+
+  const timeline = document.getElementById('eventTimeline');
+  window.__srFilteredEvents = filtered;
+  if (!filtered.length) {
+    timeline.innerHTML = '<div class="empty-card"><div class="empty-title">暂无匹配的运行事件</div><div class="empty-sub">当前筛选条件下没有记录，可切换至「全部」或「原始日志」查看底层输出。</div></div>';
+    return;
+  }
+
+  let html = '';
+  let lastDate = null;
+  filtered.forEach((l, idx) => {
+    const d = l.date || '';
+    if (d !== lastDate) {
+      lastDate = d;
+      html += '<div class="ev-date-sep">' + esc(fmtDateLabel(d)) + '</div>';
+    }
+    const key = (l.date || '') + '|' + (l.time || '') + '|' + (l.title || '') + '|' + idx;
+    const open = !!expandedEventKeys[key];
+    const isErr = l.level === 'err';
+    const isWarn = l.level === 'warn';
+    const badgeCls = isErr ? 'm-err' : (isWarn ? 'm-warn' : ('m-' + (l.module || 'system')));
+    const cardCls = isErr ? ' lv-err' : (isWarn ? ' lv-warn' : '');
+    const rawLines = (l.steps && l.steps.length) ? l.steps : [l.raw || l.title || ''];
+    const stepsBadge = (l.steps && l.steps.length > 1) ? ('<span class="ev-steps-cnt">' + l.steps.length + ' 步</span>') : '';
+    html += '<div class="ev-card' + cardCls + (open ? ' open' : '') + '">' +
+      '<button class="ev-card-main" type="button" onclick="toggleEventExpand(\'' + esc(key).replace(/'/g, "\\'") + '\')">' +
+        '<span class="ev-badge ' + badgeCls + '">' + esc(l.tag || '系统') + '</span>' +
+        '<div class="ev-body">' +
+          '<div class="ev-title">' + esc(l.title || l.raw || '') + '</div>' +
+          (l.detail ? '<div class="ev-detail">' + esc(l.detail) + '</div>' : '') +
+        '</div>' +
+        '<div class="ev-meta">' + stepsBadge + '<span>' + esc(l.time || '') + '</span><span class="ev-chev">›</span></div>' +
+      '</button>' +
+      '<div class="ev-raw selectable">' +
+        '<div class="ev-raw-head"><span>原始日志报文</span><button class="link-btn" type="button" onclick="event.stopPropagation();copyEventRaw(' + idx + ')">复制报文</button></div>' +
+        rawLines.map(rl => '<div class="ev-raw-line">' + esc(rl) + '</div>').join('') +
+      '</div>' +
+    '</div>';
+  });
+  timeline.innerHTML = html;
 }
 
 function renderTasksView() {
@@ -3123,8 +3311,19 @@ function renderChrome() {
   }
 
   const taskB = document.getElementById('navTaskBadge');
-  taskB.classList.toggle('hidden', !tasks.length);
-  taskB.textContent = String(tasks.length);
+  const runningCnt = tasks.filter(t => t.status === 'running').length;
+  const recentErrCnt = (logEvents || []).filter(e => e.level === 'err').length;
+  if (runningCnt > 0) {
+    taskB.classList.remove('hidden');
+    taskB.textContent = '执行中';
+    taskB.className = 'nav-badge ok';
+  } else if (recentErrCnt > 0) {
+    taskB.classList.remove('hidden');
+    taskB.textContent = String(recentErrCnt);
+    taskB.className = 'nav-badge warn';
+  } else {
+    taskB.classList.add('hidden');
+  }
 
   // Topbar live controlled indicator & background remote sessions pill
   const ctrlPill = document.getElementById('topControlledPill');
@@ -3690,7 +3889,13 @@ function renderAll() {
   renderOverview();
   if (activeTab === 'nodes') renderNodes();
   if (activeTab === 'remote') renderRemote();
-  if (activeTab === 'logs' && logSub === 'tasks') renderTasksView();
+  if (activeTab === 'logs') {
+    if (logSub === 'tasks') renderTasksView();
+    else if (logAutoRefresh) {
+      logPollTick = (logPollTick + 1) % 2;
+      if (logPollTick === 0) loadLogs(false);
+    }
+  }
   if (activeTab === 'settings') renderSettings();
 }
 

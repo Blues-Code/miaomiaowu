@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -748,10 +749,16 @@ func openURLInBrowser(u string) {
 }
 
 type logEntryItem struct {
-	Time  string `json:"time"`
-	Level string `json:"level"` // info | job | upgrade | warn | err
-	Tag   string `json:"tag"`
-	Msg   string `json:"msg"`
+	Date   string   `json:"date"`
+	Time   string   `json:"time"`
+	Module string   `json:"module"`           // proxy | remote | mesh | upgrade | system
+	Level  string   `json:"level"`            // ok | info | warn | err
+	Tag    string   `json:"tag"`              // 代理 | 远程 | 组网 | 升级 | 系统 | 异常
+	Title  string   `json:"title"`            // Human-friendly Chinese summary
+	Detail string   `json:"detail,omitempty"` // Secondary explanation
+	Raw    string   `json:"raw"`              // Original raw log line
+	Steps  []string `json:"steps,omitempty"`  // Coalesced raw lines (e.g. hot-upgrade sequence)
+	Noise  bool     `json:"noise,omitempty"`  // Benign framework/restart noise hidden in Events view
 }
 
 func resolveAgentLogPath() string {
@@ -762,53 +769,399 @@ func resolveAgentLogPath() string {
 	return filepath.Join(home, ".smartrealm-agent", "agent.log")
 }
 
-func readFormattedAgentLogs(maxLines int) (string, []logEntryItem) {
+func parseOneAgentLogLine(line string) logEntryItem {
+	var dateStr, ts, body string
+	// Standard Go log prefix: "2026/12/23 18:10:13 message..."
+	if len(line) >= 20 && line[4] == '/' && line[7] == '/' && line[10] == ' ' && line[13] == ':' && line[16] == ':' {
+		dateStr = strings.ReplaceAll(line[0:10], "/", "-")
+		ts = line[11:19]
+		body = strings.TrimSpace(line[20:])
+	} else if len(line) >= 20 && line[4] == '-' && line[7] == '-' && line[10] == ' ' && line[13] == ':' && line[16] == ':' {
+		// macOS Cocoa NSLog prefix: "2026-12-25 18:04:07.819 SmartRealm[...]"
+		dateStr = line[0:10]
+		ts = line[11:19]
+		body = strings.TrimSpace(line[20:])
+	} else {
+		body = line
+	}
+
+	item := logEntryItem{
+		Date:   dateStr,
+		Time:   ts,
+		Module: "system",
+		Level:  "info",
+		Tag:    "系统",
+		Title:  body,
+		Raw:    line,
+	}
+	lower := strings.ToLower(body)
+
+	// 1. Benign restart / OS framework noise -> keep in Raw terminal, hide in Events timeline
+	if strings.Contains(lower, "imkcfrunloopwakeupereliable") ||
+		strings.Contains(lower, "imkcfrunloopwakeupreliable") ||
+		strings.Contains(lower, "systray error: unable to set tooltip") ||
+		(strings.Contains(lower, "incomplete latency pair") && strings.Contains(lower, "context canceled")) ||
+		strings.Contains(lower, "hot-upgrade: spawned new windows process") {
+		item.Noise = true
+		item.Module = "system"
+		item.Level = "info"
+		item.Tag = "调试"
+		item.Title = "系统内部状态同步"
+		item.Detail = body
+		return item
+	}
+
+	// 2. Remote desktop & control commands
+	if strings.HasPrefix(lower, "remote:") {
+		item.Module = "remote"
+		item.Tag = "远程"
+		switch {
+		case strings.Contains(lower, "adopted live tailremote"):
+			item.Level = "ok"
+			item.Title = "已无感接管远程被控服务"
+			item.Detail = "热更后原验证码与远控服务保持在线"
+		case strings.Contains(lower, "tailremote started"):
+			item.Level = "ok"
+			item.Title = "已开启本机远程被控服务"
+			if strings.Contains(lower, "needsscreen=true") || strings.Contains(lower, "needsaccess=true") {
+				item.Level = "warn"
+				item.Detail = "待完成系统权限授权（屏幕录制 / 辅助功能）"
+			} else {
+				item.Detail = "临时验证码已就绪，允许同账号设备远程连接"
+			}
+		case strings.Contains(lower, "tailremote stopped"):
+			item.Title = "已关闭本机远程被控服务"
+		case strings.Contains(lower, "failed") || strings.Contains(lower, "error"):
+			item.Level = "err"
+			item.Tag = "异常"
+			item.Title = "远程桌面服务异常"
+			item.Detail = strings.TrimSpace(strings.TrimPrefix(body, "remote:"))
+		default:
+			item.Title = "远程服务状态更新"
+			item.Detail = strings.TrimSpace(strings.TrimPrefix(body, "remote:"))
+		}
+		return item
+	}
+	if strings.Contains(lower, "viewer bridge") {
+		item.Module = "remote"
+		item.Level = "ok"
+		item.Tag = "远程"
+		target := ""
+		if idx := strings.Index(body, "->"); idx >= 0 {
+			target = strings.TrimSpace(body[idx+2:])
+			if host, _, err := net.SplitHostPort(target); err == nil && host != "" {
+				target = host
+			}
+		}
+		if target != "" {
+			item.Title = "已建立远程桌面连接 → " + target
+		} else {
+			item.Title = "已建立远程桌面连接"
+		}
+		item.Detail = "本地加密画面桥接通道就绪"
+		return item
+	}
+	if strings.Contains(lower, "received control job") {
+		item.Module = "remote"
+		item.Level = "info"
+		item.Tag = "远程"
+		act := ""
+		if idx := strings.Index(body, "action="); idx >= 0 {
+			rest := body[idx+len("action="):]
+			if sp := strings.IndexByte(rest, ' '); sp >= 0 {
+				act = rest[:sp]
+			} else {
+				act = rest
+			}
+		}
+		item.Title = "收到云端指令：" + taskActionLabel(act)
+		item.Detail = body
+		return item
+	}
+
+	// 3. Hot-upgrade events
+	if strings.HasPrefix(lower, "hot-upgrade:") {
+		item.Module = "upgrade"
+		item.Tag = "升级"
+		switch {
+		case strings.Contains(lower, "new release"):
+			item.Title = "检测到新版本，开始下载并验签"
+			item.Detail = strings.TrimSpace(strings.TrimPrefix(body, "hot-upgrade:"))
+		case strings.Contains(lower, "ed25519 + sha256"):
+			item.Level = "ok"
+			item.Title = "版本验签与自检通过，准备热重启"
+			item.Detail = strings.TrimSpace(strings.TrimPrefix(body, "hot-upgrade:"))
+		case strings.Contains(lower, "failed") || strings.Contains(lower, "error"):
+			item.Level = "err"
+			item.Tag = "异常"
+			item.Title = "自动热更新失败"
+			item.Detail = strings.TrimSpace(strings.TrimPrefix(body, "hot-upgrade:"))
+		default:
+			item.Title = "版本更新"
+			item.Detail = strings.TrimSpace(strings.TrimPrefix(body, "hot-upgrade:"))
+		}
+		return item
+	}
+
+	// 4. Proxy / Core / Subscription
+	if strings.Contains(lower, "external v2rayn/mihomo active") {
+		item.Module = "proxy"
+		item.Level = "ok"
+		item.Tag = "代理"
+		addr := ""
+		if idx := strings.Index(body, "http://"); idx >= 0 {
+			rest := body[idx+len("http://"):]
+			if sp := strings.IndexByte(rest, ' '); sp >= 0 {
+				addr = rest[:sp]
+			} else {
+				addr = rest
+			}
+		}
+		item.Title = "已接管本机外部代理"
+		if addr != "" {
+			item.Detail = "本地端口 " + addr + " · 流量监测与自动测速已恢复"
+		} else {
+			item.Detail = "流量监测与自动测速已恢复"
+		}
+		return item
+	}
+	if strings.HasPrefix(lower, "core:") {
+		item.Module = "proxy"
+		item.Tag = "代理"
+		switch {
+		case strings.Contains(lower, "detached live built-in mihomo"):
+			item.Level = "info"
+			item.Title = "内置代理内核进入热更无感交接"
+			item.Detail = "升级期间保持现有网络连接不断开"
+		case strings.Contains(lower, "built-in mihomo started") || strings.Contains(lower, "adopted live built-in mihomo"):
+			item.Level = "ok"
+			item.Title = "内置 Mihomo 加速引擎已就绪"
+			item.Detail = strings.TrimSpace(strings.TrimPrefix(body, "core:"))
+		case strings.Contains(lower, "built-in mihomo stopped"):
+			item.Title = "内置 Mihomo 加速引擎已停止"
+		case strings.Contains(lower, "failed") || strings.Contains(lower, "error"):
+			item.Level = "err"
+			item.Tag = "异常"
+			item.Title = "内置加速引擎异常"
+			item.Detail = strings.TrimSpace(strings.TrimPrefix(body, "core:"))
+		default:
+			item.Title = "代理引擎状态变更"
+			item.Detail = strings.TrimSpace(strings.TrimPrefix(body, "core:"))
+		}
+		return item
+	}
+	if strings.Contains(lower, "refreshsub:") {
+		item.Module = "proxy"
+		item.Level = "ok"
+		item.Tag = "代理"
+		item.Title = "订阅节点同步完成"
+		item.Detail = body
+		return item
+	}
+
+	// 5. Mesh / Tailscale
+	if strings.HasPrefix(lower, "tsnet:") || strings.HasPrefix(lower, "mesh:") || strings.Contains(lower, "setmeshmode") {
+		item.Module = "mesh"
+		item.Tag = "组网"
+		if strings.Contains(lower, "failed") || strings.Contains(lower, "error") {
+			item.Level = "err"
+			item.Tag = "异常"
+			item.Title = "设备互联组网异常"
+		} else {
+			item.Level = "ok"
+			item.Title = "设备互联组网状态更新"
+		}
+		item.Detail = body
+		return item
+	}
+
+	// 6. Agent lifecycle & settings
+	if strings.HasPrefix(lower, "smartrealm-agent v") && strings.Contains(lower, " started ") {
+		item.Module = "system"
+		item.Level = "ok"
+		item.Tag = "系统"
+		ver := ""
+		parts := strings.Fields(body)
+		if len(parts) >= 2 {
+			ver = parts[1]
+		}
+		item.Title = "SmartRealm 客户端已启动 " + ver
+		if strings.Contains(lower, "autoupgrade=false") {
+			item.Detail = "自动更新：已关闭（稳定模式）"
+		} else {
+			item.Detail = "自动更新：已开启 · 实时监测运行中"
+		}
+		return item
+	}
+	if strings.Contains(lower, "smartrealm-agent stopped cleanly") {
+		item.Module = "system"
+		item.Title = "SmartRealm 客户端已正常退出"
+		return item
+	}
+	if strings.HasPrefix(lower, "settings: autoupgrade=") {
+		item.Module = "system"
+		item.Tag = "系统"
+		if strings.Contains(lower, "true") {
+			item.Title = "已开启自动静默更新"
+		} else {
+			item.Title = "已关闭自动静默更新"
+		}
+		return item
+	}
+
+	// 7. Generic warning / error fallback
+	switch {
+	case strings.Contains(lower, "failed") || strings.Contains(lower, "error") || strings.Contains(lower, "fatal"):
+		item.Level = "err"
+		item.Tag = "异常"
+		item.Title = "运行发生错误"
+		item.Detail = body
+	case strings.Contains(lower, "warning") || strings.Contains(lower, "unavailable") || strings.Contains(lower, "skipped") || strings.Contains(lower, "incomplete"):
+		item.Level = "warn"
+		item.Tag = "异常"
+		item.Title = "运行状态告警"
+		item.Detail = body
+	}
+	return item
+}
+
+var reHotUpgradeRelease = regexp.MustCompile(`new release (v[0-9.]+) detected \(current (v[0-9.]+)\)`)
+
+func readFormattedAgentLogs(maxLines int) (string, []logEntryItem, []logEntryItem) {
 	logPath := resolveAgentLogPath()
 	if logPath == "" {
-		return "", nil
+		return "", nil, nil
 	}
 	raw, err := os.ReadFile(logPath)
 	if err != nil || len(raw) == 0 {
-		return logPath, nil
+		return logPath, nil, nil
 	}
 	all := strings.Split(strings.TrimRight(string(raw), "\r\n"), "\n")
 	if len(all) > maxLines {
 		all = all[len(all)-maxLines:]
 	}
-	items := make([]logEntryItem, 0, len(all))
-	for i := len(all) - 1; i >= 0; i-- {
-		line := strings.TrimSpace(all[i])
+
+	// Parse in chronological order first so we can coalesce hot-upgrade bursts cleanly
+	chron := make([]logEntryItem, 0, len(all))
+	for _, rawLine := range all {
+		line := strings.TrimSpace(rawLine)
 		if line == "" {
 			continue
 		}
-		var ts, body string
-		// Standard Go log prefix: "2026/12/23 18:10:13 message..."
-		if len(line) >= 20 && line[4] == '/' && line[7] == '/' && line[10] == ' ' && line[13] == ':' && line[16] == ':' {
-			ts = line[11:19]
-			body = strings.TrimSpace(line[20:])
-		} else {
-			body = line
-		}
-		lower := strings.ToLower(body)
-		level, tag := "info", "运行"
-		switch {
-		case strings.Contains(lower, "received control job") || strings.Contains(lower, "refreshsub:"):
-			level, tag = "job", "远控"
-		case strings.Contains(lower, "hot-upgrade"):
-			level, tag = "upgrade", "升级"
-		case strings.Contains(lower, "failed") || strings.Contains(lower, "error") || strings.Contains(lower, "fatal"):
-			level, tag = "err", "错误"
-		case strings.Contains(lower, "warning") || strings.Contains(lower, "unavailable") || strings.Contains(lower, "skipped") || strings.Contains(lower, "incomplete"):
-			level, tag = "warn", "警告"
-		}
-		items = append(items, logEntryItem{
-			Time:  ts,
-			Level: level,
-			Tag:   tag,
-			Msg:   body,
-		})
+		chron = append(chron, parseOneAgentLogLine(line))
 	}
-	return logPath, items
+
+	// Raw view: reverse chronological (newest first)
+	rawItems := make([]logEntryItem, len(chron))
+	for i := range chron {
+		rawItems[len(chron)-1-i] = chron[i]
+	}
+
+	// Coalesced human-friendly Events view (chronological -> then reversed)
+	eventsChron := make([]logEntryItem, 0, len(chron))
+	for i := 0; i < len(chron); i++ {
+		it := chron[i]
+		if it.Noise {
+			continue
+		}
+		// Coalesce hot-upgrade burst: "detected" + "Ed25519 OK" + "detached" + "started" + "active/adopted"
+		if it.Module == "upgrade" && strings.Contains(strings.ToLower(it.Raw), "new release") {
+			steps := []string{it.Raw}
+			newVer, oldVer := "", ""
+			if m := reHotUpgradeRelease.FindStringSubmatch(it.Raw); len(m) == 3 {
+				newVer, oldVer = m[1], m[2]
+			}
+			adoptedRemote := false
+			detachedCore := false
+			verifiedOK := false
+			endTime := it.Time
+			endDate := it.Date
+			// Absorb subsequent upgrade-handover lines within next 8 log entries
+			j := i + 1
+			for j < len(chron) && j <= i+8 {
+				nx := chron[j]
+				low := strings.ToLower(nx.Raw)
+				isPart := nx.Noise ||
+					nx.Module == "upgrade" ||
+					strings.Contains(low, "detached live built-in mihomo") ||
+					strings.Contains(low, "stopped cleanly") ||
+					(strings.Contains(low, "smartrealm-agent v") && strings.Contains(low, " started ")) ||
+					strings.Contains(low, "external v2rayn/mihomo active") ||
+					strings.Contains(low, "adopted live tailremote") ||
+					strings.Contains(low, "adopted live built-in mihomo")
+				if !isPart {
+					break
+				}
+				if strings.Contains(low, "new release") {
+					break
+				}
+				steps = append(steps, nx.Raw)
+				if nx.Time != "" {
+					endTime = nx.Time
+				}
+				if nx.Date != "" {
+					endDate = nx.Date
+				}
+				if strings.Contains(low, "ed25519 + sha256") {
+					verifiedOK = true
+				}
+				if strings.Contains(low, "detached live") || strings.Contains(low, "adopted live built-in") {
+					detachedCore = true
+				}
+				if strings.Contains(low, "adopted live tailremote") {
+					adoptedRemote = true
+				}
+				j++
+			}
+			i = j - 1
+			title := "客户端热更新完成"
+			if newVer != "" {
+				title = "客户端热更新至 " + newVer
+			}
+			var dParts []string
+			if oldVer != "" {
+				dParts = append(dParts, "由 "+oldVer+" 升级")
+			}
+			if verifiedOK {
+				dParts = append(dParts, "Ed25519 验签通过")
+			}
+			if detachedCore && adoptedRemote {
+				dParts = append(dParts, "内核与远程无感接管")
+			} else if detachedCore {
+				dParts = append(dParts, "代理内核无感交接")
+			} else if adoptedRemote {
+				dParts = append(dParts, "远程服务无感接管")
+			}
+			eventsChron = append(eventsChron, logEntryItem{
+				Date:   endDate,
+				Time:   endTime,
+				Module: "upgrade",
+				Level:  "ok",
+				Tag:    "升级",
+				Title:  title,
+				Detail: strings.Join(dParts, " · "),
+				Raw:    it.Raw,
+				Steps:  steps,
+			})
+			continue
+		}
+		// Deduplicate back-to-back identical non-error status lines
+		if len(eventsChron) > 0 {
+			prev := eventsChron[len(eventsChron)-1]
+			if prev.Module == it.Module && prev.Title == it.Title && prev.Detail == it.Detail && it.Level != "err" {
+				eventsChron[len(eventsChron)-1].Time = it.Time
+				eventsChron[len(eventsChron)-1].Date = it.Date
+				continue
+			}
+		}
+		eventsChron = append(eventsChron, it)
+	}
+
+	events := make([]logEntryItem, len(eventsChron))
+	for i := range eventsChron {
+		events[len(eventsChron)-1-i] = eventsChron[i]
+	}
+	return logPath, events, rawItems
 }
 
 func openAgentLogFile() {
@@ -931,12 +1284,13 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
-		p, items := readFormattedAgentLogs(160)
+		p, events, rawItems := readFormattedAgentLogs(220)
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"path":  p,
-			"lines": items,
+			"path":   p,
+			"events": events,
+			"lines":  rawItems,
 		})
 	})
 
