@@ -597,7 +597,7 @@ func runLocalHostOp(op string) error {
 	return nil
 }
 
-const viewerZhInjectScript = `<style>#toolbar,#revealBar,#statsHud{display:none!important;}#screen{image-rendering:-webkit-optimize-contrast;}</style><script>(function(){
+const viewerZhInjectScript = `<style>#toolbar,#revealBar,#statsHud{display:none!important;}#screen{image-rendering:-webkit-optimize-contrast;}#stage.sr-remote-cursor:not(.drag-active),#stage.sr-remote-cursor:not(.drag-active) *{cursor:url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=") 0 0,none!important;}</style><script>(function(){
 try{Object.defineProperty(navigator,'language',{get:function(){return 'zh-CN';},configurable:true});Object.defineProperty(navigator,'languages',{get:function(){return ['zh-CN','zh'];},configurable:true});}catch(_){}
 document.title='SmartRealm 远程桌面';
 window.addEventListener('DOMContentLoaded',function(){document.querySelectorAll('.connectionBrand span').forEach(function(el){if(el.textContent==='TailRemote')el.textContent='SmartRealm 远程桌面';});});
@@ -608,6 +608,17 @@ var srStatusCache=null;
 var srModesCache={};
 var srUserPrefs={fps:0,maxBitrateMbps:undefined};
 var srLastPC=null,srPrevBytes=0,srPrevTs=0,srVideoReadySent=false,srAutoBitrateApplied=0;
+var srRemoteCursor=true;
+try{if(localStorage.getItem('sr.remoteCursor')==='0')srRemoteCursor=false;}catch(_){}
+
+function srApplyCursorMode(){
+  try{
+    var st=document.getElementById('stage');
+    if(!st)return;
+    st.classList.toggle('sr-remote-cursor',!!srRemoteCursor);
+    if(srRemoteCursor&&st.style.cursor)st.style.cursor='';
+  }catch(_){}
+}
 
 function srFocusStage(){
   try{
@@ -618,10 +629,18 @@ function srFocusStage(){
 function srNotifyVideoReady(vid){
   if(srVideoReadySent||!vid||!vid.videoWidth||!vid.videoHeight)return;
   srVideoReadySent=true;
+  srApplyCursorMode();
   srFocusStage();
   srPost({type:'sr-video-ready',width:vid.videoWidth,height:vid.videoHeight});
 }
 window.addEventListener('DOMContentLoaded',function(){
+  srApplyCursorMode();
+  var st=document.getElementById('stage');
+  if(st&&typeof MutationObserver==='function'){
+    new MutationObserver(function(){
+      if(srRemoteCursor&&st.style.cursor)st.style.cursor='';
+    }).observe(st,{attributes:true,attributeFilter:['style','class']});
+  }
   var vid=document.getElementById('screen');
   if(vid){
     ['playing','loadeddata','resize'].forEach(function(ev){
@@ -692,7 +711,8 @@ function srSendStatusSnapshot(d){
     codec:dp.codec||'auto',
     hdr:!!dp.hdr,
     viewMode:dp.view||'fit',
-    audio:audioOn
+    audio:audioOn,
+    remoteCursor:srRemoteCursor
   });
 }
 
@@ -729,25 +749,30 @@ try{
     window.fetch=function(input,init){
       var u=(typeof input==='string')?input:(input&&input.url?input.url:'');
       var isOffer=!!(u&&u.indexOf('/api/offer')!==-1);
-      var isAutoStream=!!(u&&u.indexOf('/api/sessions/')!==-1&&u.indexOf('/stream')!==-1);
-      if(isAutoStream&&init&&typeof init.body==='string'&&srUserPrefs.fps===0){
+      var isAutoStream=!!(u&&u.indexOf('/api/sessions/')!==-1&&(u.indexOf('/stream')!==-1||u.indexOf('/display')!==-1));
+      if(isAutoStream&&init&&typeof init.body==='string'){
         try{
           var sobj=JSON.parse(init.body);
-          var smax=60;
-          if(srStatusCache&&Array.isArray(srStatusCache.displays)){
-            var sad=srStatusCache.displays.find(function(x){return x.id===srActiveDisplayId;})||srStatusCache.displays[0];
-            if(sad&&Number(sad.refreshRate)>0)smax=Math.round(Number(sad.refreshRate));
+          var changed=false;
+          if(sobj&&srUserPrefs.fps===0){
+            var smax=60;
+            if(srStatusCache&&Array.isArray(srStatusCache.displays)){
+              var sad=srStatusCache.displays.find(function(x){return x.id===srActiveDisplayId;})||srStatusCache.displays[0];
+              if(sad&&Number(sad.refreshRate)>0)smax=Math.round(Number(sad.refreshRate));
+            }
+            if(Number(sobj.fps)>smax){sobj.fps=smax;changed=true;}
           }
-          if(sobj&&Number(sobj.fps)>smax){
-            sobj.fps=smax;
-            init=Object.assign({},init,{body:JSON.stringify(sobj)});
+          if(sobj&&sobj.showCursor!==srRemoteCursor){
+            sobj.showCursor=srRemoteCursor;changed=true;
           }
+          if(changed)init=Object.assign({},init,{body:JSON.stringify(sobj)});
         }catch(_){}
       }
       if(isOffer&&init&&typeof init.body==='string'){
         try{
           var obj=JSON.parse(init.body);
           if(obj){
+            obj.showCursor=srRemoteCursor;
             if(obj.displayID)srActiveDisplayId=String(obj.displayID);
             // CRITICAL FIX: Cap auto FPS to target display's native refreshRate (default 60Hz if unknown)
             // so 120Hz MacBook viewers never send fps=120 to a 60Hz 2560x1440 Windows host (which exceeds HEVC Level 5.0 and crushes resolution to 1984x1116!)
@@ -935,6 +960,18 @@ window.addEventListener('message',function(e){
       srWriteDisplayPrefs(srActiveDisplayId,{hdr:hdrVal});
       location.reload();
     }
+  }else if(d.type==='sr-set-cursor-mode'){
+    srRemoteCursor=!!d.remoteCursor;
+    try{localStorage.setItem('sr.remoteCursor',srRemoteCursor?'1':'0');}catch(_){}
+    srApplyCursorMode();
+    if(srSessionId){
+      origFetchRef('/api/sessions/'+encodeURIComponent(srSessionId)+'/stream',{
+        method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({showCursor:srRemoteCursor})
+      }).catch(function(){});
+    }
+    if(srStatusCache)srSendStatusSnapshot(srStatusCache);
   }else if(d.type==='sr-host-op'&&d.op){
     origFetchRef('/sr-host-op',{
       method:'POST',
