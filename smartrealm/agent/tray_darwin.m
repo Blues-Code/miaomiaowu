@@ -52,6 +52,33 @@ static SRAppDelegate *srDelegate = nil;
     [NSApp setMainMenu:mainMenu];
 }
 
+- (NSMenu *)applicationDockMenu:(NSApplication *)sender {
+    (void)sender;
+    NSMenu *dockMenu = [[NSMenu alloc] initWithTitle:@"灵域"];
+    [dockMenu addItemWithTitle:@"显示主窗口" action:@selector(showMainWindow:) keyEquivalent:@""];
+    [dockMenu addItemWithTitle:@"远程控制" action:@selector(dockOpenRemote:) keyEquivalent:@""];
+    [dockMenu addItemWithTitle:@"检查更新…" action:@selector(dockCheckUpdate:) keyEquivalent:@""];
+    return dockMenu;
+}
+
+- (void)dockOpenRemote:(id)sender {
+    [self showMainWindow:sender];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (self.webView) {
+            [self.webView evaluateJavaScript:@"window.switchTab && window.switchTab('remote');" completionHandler:nil];
+        }
+    });
+}
+
+- (void)dockCheckUpdate:(id)sender {
+    [self showMainWindow:sender];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (self.webView) {
+            [self.webView evaluateJavaScript:@"window.onBrandVerClick && window.onBrandVerClick();" completionHandler:nil];
+        }
+    });
+}
+
 - (void)notifyWebView:(WKWebView *)wv visible:(BOOL)visible {
     if (!wv) return;
     NSString *js = visible

@@ -1787,6 +1787,46 @@
   <div class="mini-nodes" id="miniNodes"></div>
 </div>
 
+<!-- Update Decision & Progress Modal (In-Place, Never Jumps Tabs) -->
+<div class="modal-backdrop" id="appUpdateModal" onclick="if(event.target===this && !(state && state.upgrade && state.upgrade.active))closeUpdateModal()">
+  <div class="modal" style="max-width:420px;">
+    <div class="modal-head">
+      <div class="modal-head-left">
+        <div class="modal-icon" style="color:var(--accent);background:var(--accent-soft);">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        </div>
+        <div>
+          <div class="modal-title" id="updModalTitle">发现新版本</div>
+          <div class="modal-sub" id="updModalSub">Ed25519 离线验签保护</div>
+        </div>
+      </div>
+      <button class="modal-close" type="button" id="updModalCloseBtn" onclick="closeUpdateModal()" aria-label="关闭">&times;</button>
+    </div>
+    <div id="updModalBody" style="display:flex;flex-direction:column;gap:10px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 12px;border-radius:10px;background:var(--card-2);border:1px solid var(--border);font-size:12.5px;">
+        <span style="color:var(--text-2);">版本变更</span>
+        <span style="font-weight:700;font-variant-numeric:tabular-nums;" id="updModalVersions">—</span>
+      </div>
+      <div id="updModalNotice" style="font-size:12px;color:var(--text-2);line-height:1.55;">
+        升级过程将下载新版安装包、校验 Ed25519 签名并短暂重启客户端，期间内置组网与远程连接会瞬间中断并自动恢复。
+      </div>
+      <div id="updModalProgBox" class="hidden" style="padding:10px 12px;border-radius:10px;background:var(--card-2);border:1px solid var(--border);">
+        <div style="display:flex;align-items:center;justify-content:space-between;font-size:12px;margin-bottom:7px;">
+          <span id="updModalProgMsg" style="color:var(--text);font-weight:600;">正在准备更新…</span>
+          <span id="updModalProgPct" style="color:var(--accent);font-weight:700;font-variant-numeric:tabular-nums;">0%</span>
+        </div>
+        <div style="height:6px;border-radius:99px;background:var(--border);overflow:hidden;">
+          <div id="updModalProgBar" style="height:100%;width:0%;background:linear-gradient(90deg,var(--accent),#2DC686);border-radius:99px;transition:width .25s ease;"></div>
+        </div>
+      </div>
+    </div>
+    <div class="modal-foot" id="updModalFoot">
+      <button class="btn" type="button" id="updModalCancelBtn" onclick="closeUpdateModal()">暂不升级</button>
+      <button class="btn btn-primary" type="button" id="updModalConfirmBtn" onclick="applyAppUpdate()">立即升级</button>
+    </div>
+  </div>
+</div>
+
 <!-- Manual Connect Modal -->
 <div class="modal-backdrop" id="connectModal" onclick="if(event.target===this)closeConnectModal()">
   <div class="modal" onpaste="handleConnectModalPaste(event)">
@@ -4028,10 +4068,14 @@ function renderChrome() {
       bv.className = 'brand-ver brand-ver-btn has-update';
       bv.innerHTML = '<span class="spin-dot" style="width:8px;height:8px;border-width:1.6px;"></span><span>' + (upg.percent || 0) + '%</span>';
       bv.setAttribute('data-tip', upg.message || '正在更新客户端…');
+    } else if (checkingUpdateBusy) {
+      bv.className = 'brand-ver brand-ver-btn';
+      bv.innerHTML = '<span class="spin-dot" style="width:8px;height:8px;border-width:1.6px;"></span><span>检查中</span>';
+      bv.setAttribute('data-tip', '正在检查是否有新版本…');
     } else if (s.updateAvailable && s.latestVersion) {
       bv.className = 'brand-ver brand-ver-btn has-update';
       bv.innerHTML = '<span>' + esc(verStr) + '</span><span class="brand-ver-dot"></span><span>新</span>';
-      bv.setAttribute('data-tip', '发现新版本 ' + s.latestVersion + '，点击前往立即更新');
+      bv.setAttribute('data-tip', '发现新版本 ' + s.latestVersion + '，点击查看并决定是否升级');
     } else {
       bv.className = 'brand-ver brand-ver-btn';
       bv.textContent = verStr;
@@ -4717,7 +4761,7 @@ function renderSettings() {
   if (autoStartSub) {
     autoStartSub.textContent = autoStartOn
       ? '已开启 · 登录电脑时自动运行一次（主动退出或强制退出绝不会复活拉起）'
-      : '已关闭 · 仅在你手动打开 SmartRealm 时运行';
+      : '已关闭 · 仅在你手动打开灵域时运行';
   }
 
   const autoUp = state ? (state.autoUpgrade !== false) : true;
@@ -4768,6 +4812,64 @@ function renderSettings() {
     }
   }
   applyTheme(currentTheme, false);
+  renderUpdateModal();
+}
+
+function openUpdateModal() {
+  const m = document.getElementById('appUpdateModal');
+  if (!m) return;
+  renderUpdateModal();
+  m.classList.add('open');
+}
+
+function closeUpdateModal() {
+  const m = document.getElementById('appUpdateModal');
+  if (m) m.classList.remove('open');
+}
+
+function renderUpdateModal() {
+  const m = document.getElementById('appUpdateModal');
+  if (!m) return;
+  const s = state || {};
+  const ver = 'v' + (s.version || '');
+  const latest = s.latestVersion || (s.upgrade && s.upgrade.targetVersion) || '';
+  const upg = s.upgrade || {};
+
+  const titleEl = document.getElementById('updModalTitle');
+  const subEl = document.getElementById('updModalSub');
+  const versEl = document.getElementById('updModalVersions');
+  const progBox = document.getElementById('updModalProgBox');
+  const progMsg = document.getElementById('updModalProgMsg');
+  const progPct = document.getElementById('updModalProgPct');
+  const progBar = document.getElementById('updModalProgBar');
+  const cancelBtn = document.getElementById('updModalCancelBtn');
+  const confirmBtn = document.getElementById('updModalConfirmBtn');
+  const closeBtn = document.getElementById('updModalCloseBtn');
+
+  if (titleEl) titleEl.textContent = upg.active ? ('正在升级至 ' + (latest || '新版本')) : ('发现新版本 ' + (latest || ''));
+  if (subEl) subEl.textContent = 'Ed25519 离线验签保护 · 由你决定是否立即升级';
+  if (versEl) versEl.textContent = latest ? (ver + '  →  ' + latest) : ver;
+
+  if (upg.active) {
+    if (progBox) progBox.classList.remove('hidden');
+    if (progMsg) progMsg.textContent = upg.message || '正在下载更新…';
+    if (progPct) progPct.textContent = (upg.percent || 0) + '%';
+    if (progBar) progBar.style.width = Math.max(3, Math.min(100, upg.percent || 0)) + '%';
+    if (confirmBtn) { confirmBtn.disabled = true; confirmBtn.textContent = '升级中 ' + (upg.percent || 0) + '%'; }
+    if (cancelBtn) cancelBtn.textContent = '后台升级';
+    if (closeBtn) closeBtn.style.visibility = 'visible';
+  } else if (upg.stage === 'error' && upg.error) {
+    if (progBox) progBox.classList.remove('hidden');
+    if (progMsg) progMsg.textContent = upg.message || ('更新失败：' + upg.error);
+    if (progPct) progPct.textContent = '失败';
+    if (progBar) progBar.style.width = '100%';
+    if (confirmBtn) { confirmBtn.disabled = false; confirmBtn.textContent = '重试升级'; }
+    if (cancelBtn) cancelBtn.textContent = '暂不升级';
+  } else {
+    if (progBox) progBox.classList.add('hidden');
+    if (confirmBtn) { confirmBtn.disabled = false; confirmBtn.textContent = '立即升级'; }
+    if (cancelBtn) cancelBtn.textContent = '暂不升级';
+  }
 }
 
 let upgradePollTimer = null;
@@ -4792,29 +4894,32 @@ async function checkAppUpdate(fromSidebar) {
   if (checkingUpdateBusy) return;
   checkingUpdateBusy = true;
   const btn = document.getElementById('btnCheckUpdate');
+  const brandVer = document.getElementById('brandVer');
+  const prevBrandHTML = brandVer ? brandVer.innerHTML : '';
   if (btn) { btn.disabled = true; btn.textContent = '检查中…'; }
+  if (fromSidebar && brandVer) { brandVer.textContent = '检查中…'; }
   try {
     const res = await apiPost('/api/action', { action: 'checkUpdate' });
     await refreshNow();
     if (res && res.updateAvailable && res.latest) {
-      showToast('发现新版本 ' + res.latest + '，可点击「立即更新」升级');
-      if (fromSidebar) switchTab('settings');
+      openUpdateModal();
     } else {
       showToast('当前已是最新版本 ' + ((res && res.current) || ('v' + (state && state.version || ''))));
     }
   } catch (e) {
     showToast('检查更新失败：' + (e.message || e), true);
+    if (fromSidebar && brandVer && prevBrandHTML) brandVer.innerHTML = prevBrandHTML;
   } finally {
     checkingUpdateBusy = false;
     const b2 = document.getElementById('btnCheckUpdate');
     if (b2) { b2.disabled = false; b2.textContent = '检查更新'; }
+    renderChrome();
   }
 }
 
 function onBrandVerClick() {
-  if (state && state.updateAvailable && state.latestVersion) {
-    switchTab('settings');
-    showToast('发现新版本 ' + state.latestVersion + '，点击「立即更新」即可升级');
+  if (state && state.upgrade && state.upgrade.active) {
+    openUpdateModal();
     return;
   }
   checkAppUpdate(true);
@@ -4822,13 +4927,16 @@ function onBrandVerClick() {
 
 async function applyAppUpdate() {
   const btn = document.getElementById('btnApplyUpdate');
+  const mBtn = document.getElementById('updModalConfirmBtn');
   if (btn) { btn.disabled = true; btn.textContent = '正在准备更新…'; }
+  if (mBtn) { mBtn.disabled = true; mBtn.textContent = '正在准备更新…'; }
   try {
     await apiPost('/api/action', { action: 'applyUpdate' });
     startUpgradeProgressPoll();
     setTimeout(refreshNow, 250);
   } catch (e) {
     if (btn) { btn.disabled = false; btn.textContent = '立即更新'; }
+    if (mBtn) { mBtn.disabled = false; mBtn.textContent = '立即升级'; }
     showToast('更新失败：' + (e.message || e), true);
   }
 }
