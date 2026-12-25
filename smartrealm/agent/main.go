@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "1.8.1"
+	agentVersion           = "1.8.2"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -1542,7 +1542,7 @@ func cmdRun(args []string) error {
 	return cmdRunWithMode(args, false)
 }
 
-func tryFocusOrTakeoverRunningInstance() bool {
+func tryFocusOrTakeoverRunningInstance(interactiveLaunch bool) bool {
 	client := &http.Client{Timeout: 800 * time.Millisecond}
 	resp, err := client.Get("http://" + localStatusListenAddr + "/version")
 	if err != nil || resp == nil {
@@ -1578,16 +1578,21 @@ func tryFocusOrTakeoverRunningInstance() bool {
 		return false
 	}
 
-	// Same app already running -> bring its main window to front and exit this duplicate process!
-	req, _ := http.NewRequest(http.MethodPost, "http://"+localStatusListenAddr+"/show", nil)
-	if r2, e2 := client.Do(req); e2 == nil && r2 != nil {
-		r2.Body.Close()
+	// Same app already running: ONLY pop main window to front on explicit user double-click
+	// (interactiveLaunch == true). Background `run` spawns (e.g. launchd/schtasks) must exit silently
+	// without ever un-minimizing or stealing focus from the user!
+	if interactiveLaunch {
+		req, _ := http.NewRequest(http.MethodPost, "http://"+localStatusListenAddr+"/show", nil)
+		if r2, e2 := client.Do(req); e2 == nil && r2 != nil {
+			r2.Body.Close()
+		}
 	}
 	return true
 }
 
 // disableDarwinLaunchKeepAlive migrates legacy KeepAlive=true LaunchAgent plists to KeepAlive=false
-// so macOS launchd NEVER resurrects SmartRealm after the user clicks Quit or Force Quits it.
+// and purges any lingering in-memory launchd KeepAlive zombie job (when not running under launchd itself)
+// so macOS launchd NEVER resurrects or pops up SmartRealm on a 10s timer!
 func disableDarwinLaunchKeepAlive() {
 	if runtime.GOOS != "darwin" {
 		return
@@ -1598,15 +1603,17 @@ func disableDarwinLaunchKeepAlive() {
 	}
 	plistPath := filepath.Join(home, "Library", "LaunchAgents", "ai.smartrealm.agent.plist")
 	raw, err := os.ReadFile(plistPath)
-	if err != nil {
-		return
+	if err == nil {
+		txt := string(raw)
+		updated := strings.ReplaceAll(txt, "<key>KeepAlive</key>\n  <true/>", "<key>KeepAlive</key>\n  <false/>")
+		updated = strings.ReplaceAll(updated, "<key>KeepAlive</key><true/>", "<key>KeepAlive</key><false/>")
+		updated = strings.ReplaceAll(updated, "<key>KeepAlive</key>\n\t<true/>", "<key>KeepAlive</key>\n\t<false/>")
+		if updated != txt {
+			_ = os.WriteFile(plistPath, []byte(updated), 0o644)
+		}
 	}
-	txt := string(raw)
-	updated := strings.ReplaceAll(txt, "<key>KeepAlive</key>\n  <true/>", "<key>KeepAlive</key>\n  <false/>")
-	updated = strings.ReplaceAll(updated, "<key>KeepAlive</key><true/>", "<key>KeepAlive</key><false/>")
-	updated = strings.ReplaceAll(updated, "<key>KeepAlive</key>\n\t<true/>", "<key>KeepAlive</key>\n\t<false/>")
-	if updated != txt {
-		_ = os.WriteFile(plistPath, []byte(updated), 0o644)
+	if os.Getenv("XPC_SERVICE_NAME") != "ai.smartrealm.agent" {
+		_ = exec.Command("/bin/launchctl", "remove", "ai.smartrealm.agent").Run()
 	}
 }
 
@@ -1619,8 +1626,8 @@ func cmdRunWithMode(args []string, interactiveLaunch bool) error {
 
 	cleanupUpgradeResidue()
 
-	// Single-instance guard: never spawn duplicate S icons or competing mihomo processes!
-	if !*headless && tryFocusOrTakeoverRunningInstance() {
+	// Single-instance guard: never spawn duplicate tray icons or competing mihomo processes!
+	if !*headless && tryFocusOrTakeoverRunningInstance(interactiveLaunch) {
 		return nil
 	}
 
@@ -2264,6 +2271,13 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 				}
 				lv = nlv
 			}
+			setUpgradeProgress(trayUpgradeState{
+				Active:        true,
+				TargetVersion: lv,
+				Stage:         "manifest",
+				Message:       "正在连接发布服务器并获取校验清单…",
+				Percent:       2,
+			})
 			sessionCancelMu.Lock()
 			cs := activeSessionCancel
 			sessionCancelMu.Unlock()

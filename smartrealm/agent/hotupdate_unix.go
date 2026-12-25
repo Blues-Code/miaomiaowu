@@ -59,7 +59,9 @@ func atomicSwapAndRestart(exePath, tmpPath string, beforeExec func()) error {
 		// On macOS, syscall.Exec reuses the same PID and WindowServer drops the
 		// NSStatusBar tray icon. Spawn a detached child with a fresh PID instead
 		// of relying on LaunchAgent KeepAlive=true (so user Quit / Force Quit is always respected).
-		cmd := exec.Command("/bin/sh", "-c", `sleep 0.45; exec "$1" run >/dev/null 2>&1`, "_", exePath)
+		// Also clear any legacy in-memory launchd KeepAlive job after the old PID exits
+		// so launchd never enters a 10s respawn/pop-to-front loop.
+		cmd := exec.Command("/bin/sh", "-c", `sleep 0.45; /bin/launchctl remove ai.smartrealm.agent >/dev/null 2>&1 || true; exec "$1" run >/dev/null 2>&1`, "_", exePath)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 		_ = cmd.Start()
 		os.Exit(0)
