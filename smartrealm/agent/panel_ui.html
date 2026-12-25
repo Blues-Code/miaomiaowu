@@ -695,6 +695,19 @@
   .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
   .toast.err { background: var(--red); color: #ffffff; }
 
+  .sr-tip {
+    position: fixed; left: 0; top: 0; z-index: 160; pointer-events: none;
+    max-width: 280px; padding: 6px 10px; border-radius: 8px;
+    background: rgba(15, 28, 39, 0.94); color: #F1F6FA;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    font-size: 11.5px; font-weight: 500; line-height: 1.4;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24);
+    backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+    opacity: 0; transform: translateY(3px);
+    transition: opacity 0.14s ease, transform 0.14s ease;
+  }
+  .sr-tip.show { opacity: 1; transform: translateY(0); }
+
   /* ==================== Mini Popover Mode (?mode=mini) ==================== */
   .mini-shell {
     display: none; flex-direction: column; height: 100vh; width: 100vw;
@@ -833,7 +846,7 @@
         <div class="side-meta-list">
           <div class="side-meta-row">
             <span class="side-meta-k">固定出口</span>
-            <span class="side-meta-v" id="sideExit" style="cursor:pointer;" title="点击复制固定出口 IP" onclick="copyExitIP()">—</span>
+            <span class="side-meta-v" id="sideExit" style="cursor:pointer;" data-tip="点击复制固定出口 IP" onclick="copyExitIP()">—</span>
           </div>
           <div class="side-meta-row">
             <span class="side-meta-k">实测吞吐</span>
@@ -841,14 +854,14 @@
           </div>
           <div class="side-meta-row">
             <span class="side-meta-k">设备互联</span>
-            <span class="side-meta-v" id="sideMesh" style="cursor:pointer;" title="点击复制本机互联 IP" onclick="copyMeshIP()">未开启</span>
+            <span class="side-meta-v" id="sideMesh" style="cursor:pointer;" data-tip="点击复制本机互联 IP" onclick="copyMeshIP()">未开启</span>
           </div>
         </div>
       </div>
 
       <div class="side-btns">
         <button class="side-foot-btn" onclick="doAction('open','正在打开 Web 控制台…',{path:'/'})">Web 控制台 ↗</button>
-        <button class="side-foot-quit" onclick="doAction('quit','正在退出 SmartRealm…')" title="退出 SmartRealm">退出</button>
+        <button class="side-foot-quit" onclick="doAction('quit','正在退出 SmartRealm…')" data-tip="退出 SmartRealm">退出</button>
       </div>
     </div>
   </aside>
@@ -858,7 +871,7 @@
       <div class="topbar-title" id="topbarTitle">总览</div>
       <div class="topbar-right" data-nodrag="1">
         <span class="pill pill-gray" id="topProxyPill"><span class="pill-dot"></span><span id="topProxyText">代理待机</span></span>
-        <span class="pill pill-green pill-click hidden" id="topMeshPill" onclick="switchTab('remote')" title="查看远程控制"><span class="pill-dot"></span><span id="topMeshText"></span></span>
+        <span class="pill pill-green pill-click hidden" id="topMeshPill" onclick="switchTab('remote')" data-tip="查看远程控制"><span class="pill-dot"></span><span id="topMeshText"></span></span>
       </div>
     </header>
 
@@ -871,7 +884,7 @@
 
       <div class="card hero">
         <div class="hero-main">
-          <button class="power-btn" id="powerBtn" onclick="toggleProxyPower()" title="一键开启 / 关闭加速">
+          <button class="power-btn" id="powerBtn" onclick="toggleProxyPower()" data-tip="一键开启 / 关闭加速">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
               <path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/>
             </svg>
@@ -881,7 +894,7 @@
             <div class="hero-tags">
               <span class="pill pill-blue" id="heroModePill">自动择优</span>
               <span class="pill pill-gray" id="heroEnginePill">检测内核…</span>
-              <span class="ip-chip" id="heroExitChip" title="点击复制固定出口 IP" onclick="copyExitIP()">出口 —</span>
+              <span class="ip-chip" id="heroExitChip" data-tip="点击复制固定出口 IP" onclick="copyExitIP()">出口 —</span>
             </div>
           </div>
         </div>
@@ -1209,8 +1222,8 @@
               <div class="set-row-sub" id="setAutoUpgradeSub">热更新重启进程时可能导致内置组网、远程连接或网络短暂中断，请谨慎开启</div>
             </div>
             <div style="display:flex;align-items:center;gap:10px;flex-shrink:0;">
-              <span class="pill pill-red" title="后台自动热更新会重启客户端进程，可能导致内置组网、远程控制或网络短暂中断，请谨慎开启">风险 · 慎用</span>
-              <button class="switch on" id="setAutoUpgradeSwitch" onclick="toggleAutoUpgrade()" title="开启或关闭自动静默更新（存在短暂断联风险，慎用）"></button>
+              <span class="pill pill-red" data-tip="后台自动热更新会重启客户端进程，可能导致内置组网、远程控制或网络短暂中断，请谨慎开启">风险 · 慎用</span>
+              <button class="switch on" id="setAutoUpgradeSwitch" onclick="toggleAutoUpgrade()" data-tip="开启或关闭自动静默更新（存在短暂断联风险，慎用）"></button>
             </div>
           </div>
           <div class="set-row">
@@ -1357,6 +1370,7 @@
 </div>
 
 <div class="toast" id="toast"></div>
+<div class="sr-tip" id="srTip"></div>
 
 <script>
 const params = new URLSearchParams(location.search);
@@ -1460,6 +1474,51 @@ function showToast(msg, isErr) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { el.className = 'toast'; }, isErr ? 3600 : 2200);
 }
+
+// Custom frosted dark tooltip (replaces ugly native browser title boxes)
+(function initCustomTooltip() {
+  let tipEl = null, tipTimer = null, tipTarget = null;
+  function hideTip() {
+    clearTimeout(tipTimer);
+    tipTarget = null;
+    if (tipEl) tipEl.classList.remove('show');
+  }
+  function showTipFor(el) {
+    const txt = (el && el.dataset && el.dataset.tip) ? el.dataset.tip.trim() : '';
+    if (!txt) { hideTip(); return; }
+    tipEl = tipEl || document.getElementById('srTip');
+    if (!tipEl) return;
+    tipEl.textContent = txt;
+    tipEl.style.left = '-999px';
+    tipEl.style.top = '-999px';
+    tipEl.classList.add('show');
+    const r = el.getBoundingClientRect();
+    const tr = tipEl.getBoundingClientRect();
+    let left = r.left + (r.width - tr.width) / 2;
+    left = Math.max(10, Math.min(window.innerWidth - tr.width - 10, left));
+    let top = r.bottom + 8;
+    if (top + tr.height > window.innerHeight - 10) top = Math.max(10, r.top - tr.height - 8);
+    tipEl.style.left = Math.round(left) + 'px';
+    tipEl.style.top = Math.round(top) + 'px';
+  }
+  document.addEventListener('mouseover', (e) => {
+    const el = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
+    if (el === tipTarget) return;
+    hideTip();
+    if (!el || !el.dataset.tip) return;
+    tipTarget = el;
+    tipTimer = setTimeout(() => showTipFor(el), 220);
+  });
+  document.addEventListener('mouseout', (e) => {
+    if (!tipTarget) return;
+    const rel = e.relatedTarget;
+    if (!rel || !tipTarget.contains(rel)) hideTip();
+  });
+  document.addEventListener('mousedown', hideTip);
+  document.addEventListener('scroll', hideTip, true);
+  document.addEventListener('mouseleave', hideTip);
+  window.addEventListener('blur', hideTip);
+})();
 
 function fmtRate(b) {
   if (!b || b <= 0) return '0 B/s';
@@ -1959,13 +2018,13 @@ function renderChrome() {
   const sideMeshEl = document.getElementById('sideMesh');
   if (m.running && m.selfIP) {
     sideMeshEl.textContent = m.selfIP;
-    sideMeshEl.title = '点击复制本机互联 IP（' + m.selfIP + ' · ' + peerOn + ' 台对端在线）';
+    sideMeshEl.dataset.tip = '点击复制本机互联 IP（' + m.selfIP + ' · ' + peerOn + ' 台对端在线）';
   } else if (m.running) {
     sideMeshEl.textContent = peerOn + ' 台在线';
-    sideMeshEl.title = '设备互联已连接';
+    sideMeshEl.dataset.tip = '设备互联已连接';
   } else {
     sideMeshEl.textContent = m.connecting ? '连接中…' : '未开启';
-    sideMeshEl.title = '设备互联未开启';
+    sideMeshEl.dataset.tip = '设备互联未开启';
   }
 }
 
@@ -1991,7 +2050,7 @@ function renderOverview() {
   pBtn.classList.toggle('on', proxyPowerPending === 'stopping' ? false : (proxyPowerPending ? true : online));
   pBtn.classList.toggle('busy', pBusy);
   pBtn.disabled = pBusy;
-  pBtn.title = builtinOn
+  pBtn.dataset.tip = builtinOn
     ? '点击关闭内置加速引擎'
     : (online ? '当前为外部代理，点击平滑切换至内置内核' : '点击一键启动内置加速引擎');
   pBtn.innerHTML = pBusy
@@ -2333,7 +2392,7 @@ function renderRemote() {
     else if (canControl) {
       actionHTML = '<button class="btn btn-sm btn-primary" ' + (busy ? 'disabled' : '') + ' onclick="connectPeer(\'' + esc(p.deviceId) + '\',\'' + esc(p.ip) + '\',\'' + esc(p.remoteUrl || '') + '\',\'' + esc(p.name).replace(/'/g, "\\'") + '\')">' + (busy ? '正在连接…' : '进入桌面') + '</button>';
     } else {
-      actionHTML = '<span class="pill pill-gray" title="请在该设备安装并登录 SmartRealm 客户端后即可一键远控">未装客户端</span>';
+      actionHTML = '<span class="pill pill-gray" data-tip="请在该设备安装并登录 SmartRealm 客户端后即可一键远控">未装客户端</span>';
     }
 
     return '<div class="device-card ' + (p.online ? (canControl ? 'ready' : '') : 'offline') + '">' +
