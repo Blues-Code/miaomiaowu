@@ -547,7 +547,7 @@ func startTSNetRemoteProxy(srv *tsnet.Server, port int, remoteMgr *RemoteManager
 	return ln, pSrv
 }
 
-const viewerZhInjectScript = `<script>(function(){
+const viewerZhInjectScript = `<style>#toolbar,#revealBar,#statsHud{display:none!important;}#screen{image-rendering:-webkit-optimize-contrast;}</style><script>(function(){
 try{Object.defineProperty(navigator,'language',{get:function(){return 'zh-CN';},configurable:true});Object.defineProperty(navigator,'languages',{get:function(){return ['zh-CN','zh'];},configurable:true});}catch(_){}
 document.title='SmartRealm 远程桌面';
 window.addEventListener('DOMContentLoaded',function(){document.querySelectorAll('.connectionBrand span').forEach(function(el){if(el.textContent==='TailRemote')el.textContent='SmartRealm 远程桌面';});});
@@ -555,6 +555,7 @@ window.addEventListener('DOMContentLoaded',function(){document.querySelectorAll(
 var srSessionId='';
 var srActiveDisplayId='';
 var srStatusCache=null;
+var srModesCache={};
 var srUserPrefs={fps:0,maxBitrateMbps:undefined};
 var srLastPC=null,srPrevBytes=0,srPrevTs=0;
 
@@ -564,28 +565,80 @@ function srPost(payload){
   }
 }
 
+function srReadDisplayPrefs(dispId){
+  try{
+    var raw=localStorage.getItem('tailremote.display.'+dispId);
+    if(raw)return JSON.parse(raw)||{};
+  }catch(_){}
+  return {};
+}
+
+function srWriteDisplayPrefs(dispId,patch){
+  try{
+    var key='tailremote.display.'+dispId;
+    var cur=srReadDisplayPrefs(dispId);
+    var next=Object.assign({codec:'auto',dataSaver:false,audio:true,touch:'mouse',view:'fit',hud:false,hdr:false},cur,patch||{});
+    localStorage.setItem(key,JSON.stringify(next));
+    return next;
+  }catch(_){}
+  return null;
+}
+
+function srSendStatusSnapshot(d){
+  if(!d||!Array.isArray(d.displays))return;
+  var activeId=srActiveDisplayId;
+  var m=location.pathname.match(/\/display\/([^/?#]+)/);
+  if(m&&m[1])activeId=decodeURIComponent(m[1]);
+  if(!activeId&&d.displays.length){
+    var pri=d.displays.find(function(x){return x.primary;})||d.displays[0];
+    if(pri)activeId=pri.id;
+  }
+  srActiveDisplayId=activeId;
+  var disps=d.displays.map(function(x){
+    var copy=Object.assign({},x);
+    if((!Array.isArray(copy.modes)||!copy.modes.length)&&srModesCache[copy.id]){
+      copy.modes=srModesCache[copy.id];
+    }
+    return copy;
+  });
+  var dp=activeId?srReadDisplayPrefs(activeId):{};
+  var soundBtn=document.getElementById('sound');
+  var audioOn=soundBtn?(soundBtn.getAttribute('aria-pressed')==='true'):(dp.audio!==false);
+  srPost({
+    type:'sr-remote-status',
+    sessionId:srSessionId,
+    activeDisplayId:srActiveDisplayId,
+    platform:d.platform||'',
+    codecs:d.codecs||[],
+    displays:disps,
+    codec:dp.codec||'auto',
+    viewMode:dp.view||'fit',
+    audio:audioOn
+  });
+}
+
 function srFetchAndSendStatus(){
   origFetchRef('/api/status',{cache:'no-store'}).then(function(r){
     return r.ok?r.json():null;
   }).then(function(d){
     if(!d||!Array.isArray(d.displays))return;
     srStatusCache=d;
-    var activeId=srActiveDisplayId;
-    var m=location.pathname.match(/\/display\/([^/?#]+)/);
-    if(m&&m[1])activeId=decodeURIComponent(m[1]);
-    if(!activeId&&d.displays.length){
-      var pri=d.displays.find(function(x){return x.primary;})||d.displays[0];
-      if(pri)activeId=pri.id;
+    srSendStatusSnapshot(d);
+    // On Windows hosts, modes live at /api/displays/<id>/modes — fetch lazily if missing
+    var cur=d.displays.find(function(x){return x.id===srActiveDisplayId;})||d.displays[0];
+    if(cur&&(!Array.isArray(cur.modes)||!cur.modes.length)&&!srModesCache[cur.id]){
+      origFetchRef('/api/displays/'+encodeURIComponent(cur.id)+'/modes',{cache:'no-store'}).then(function(mr){
+        return mr.ok?mr.json():null;
+      }).then(function(modes){
+        if(Array.isArray(modes)&&modes.length){
+          srModesCache[cur.id]=modes.map(function(item){
+            if(Array.isArray(item))return item;
+            return [Number(item.width)||0,Number(item.height)||0,item.hiDPI?2:1];
+          }).filter(function(x){return x[0]>=800&&x[1]>=600;});
+          srSendStatusSnapshot(srStatusCache);
+        }
+      }).catch(function(){});
     }
-    srActiveDisplayId=activeId;
-    srPost({
-      type:'sr-remote-status',
-      sessionId:srSessionId,
-      activeDisplayId:srActiveDisplayId,
-      platform:d.platform||'',
-      codecs:d.codecs||[],
-      displays:d.displays||[]
-    });
   }).catch(function(){});
 }
 
@@ -656,7 +709,7 @@ try{
 setInterval(function(){
   if(window.parent===window)return;
   var vid=document.getElementById('screen');
-  var out={type:'sr-remote-stats',width:(vid&&vid.videoWidth)||0,height:(vid&&vid.videoHeight)||0,fps:0,mbps:0,rtt:-1,codec:''};
+  var out={type:'sr-remote-stats',width:(vid&&vid.videoWidth)||0,height:(vid&&vid.videoHeight)||0,fps:0,mbps:0,rtt:-1,codec:'',dropped:0};
   if(srLastPC&&srLastPC.connectionState==='connected'&&typeof srLastPC.getStats==='function'){
     srLastPC.getStats().then(function(stats){
       var codecs={};
@@ -666,6 +719,7 @@ setInterval(function(){
           if(r.frameWidth)out.width=r.frameWidth;
           if(r.frameHeight)out.height=r.frameHeight;
           if(r.framesPerSecond)out.fps=Math.round(r.framesPerSecond);
+          if(r.framesDropped)out.dropped=Number(r.framesDropped)||0;
           var bytes=Number(r.bytesReceived)||0,ts=Number(r.timestamp)||Date.now();
           if(srPrevTs>0&&ts>srPrevTs&&bytes>=srPrevBytes){
             out.mbps=Math.round(((bytes-srPrevBytes)*8/((ts-srPrevTs)*1000))*10)/10;
@@ -698,7 +752,6 @@ function srStepDisplay(delta){
   }
 }
 
-// Ctrl+Alt+Left/Right quick display switching inside remote iframe
 window.addEventListener('keydown',function(e){
   if(e.ctrlKey&&e.altKey&&(e.key==='ArrowLeft'||e.key==='ArrowRight')){
     e.preventDefault();e.stopPropagation();
@@ -730,6 +783,21 @@ window.addEventListener('message',function(e){
     }else{
       srPost({type:'sr-stream-applied',ok:true,fps:fps,maxBitrateMbps:mbps});
     }
+  }else if(d.type==='sr-set-codec'){
+    var c=String(d.codec||'auto');
+    if(srActiveDisplayId){
+      srWriteDisplayPrefs(srActiveDisplayId,{codec:c});
+      location.reload();
+    }
+  }else if(d.type==='sr-set-view'){
+    var vm=(d.viewMode==='actual')?'actual':'fit';
+    if(srActiveDisplayId){
+      srWriteDisplayPrefs(srActiveDisplayId,{view:vm});
+      location.reload();
+    }
+  }else if(d.type==='sr-toggle-sound'){
+    var sb=document.getElementById('sound');
+    if(sb){sb.click();setTimeout(srFetchAndSendStatus,200);}
   }else if(d.type==='sr-switch-display'&&d.displayId){
     srActiveDisplayId=String(d.displayId);
     location.assign('/display/'+encodeURIComponent(d.displayId));
@@ -767,14 +835,6 @@ window.addEventListener('message',function(e){
     }).catch(function(err){
       srPost({type:'sr-mode-applied',ok:false,error:String(err&&err.message||'创建虚拟屏失败')});
     });
-  }else if(d.type==='sr-open-display'){
-    var mb=document.getElementById('displayMoreButton');
-    var db=document.getElementById('displayButton');
-    var target=(mb&&mb.offsetParent!==null)?mb:db;
-    if(target)target.click();
-  }else if(d.type==='sr-open-stream'){
-    var qb=document.getElementById('qualityButton');
-    if(qb)qb.click();
   }
 });
 window.addEventListener('load',function(){setTimeout(srFetchAndSendStatus,700);});

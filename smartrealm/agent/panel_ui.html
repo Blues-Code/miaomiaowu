@@ -854,7 +854,15 @@
   }
   .rd-seg { display: grid; gap: 4px; }
   .rd-seg.cols-2 { grid-template-columns: repeat(2, 1fr); }
+  .rd-seg.cols-3 { grid-template-columns: repeat(3, 1fr); }
   .rd-seg.cols-4 { grid-template-columns: repeat(4, 1fr); }
+  .rd-diag {
+    background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08);
+    border-radius: 10px; padding: 9px 12px; display: flex; flex-direction: column; gap: 5px;
+    font-size: 11.5px; color: #94A3B8; font-family: "SF Mono", Menlo, Consolas, monospace;
+  }
+  .rd-diag-row { display: flex; justify-content: space-between; gap: 8px; }
+  .rd-diag-val { color: #E2E8F0; font-weight: 600; text-align: right; }
   .rd-seg-btn {
     border: none; background: transparent; color: #CBD5E1; border-radius: 9px;
     padding: 9px 4px; cursor: pointer; display: flex; flex-direction: column;
@@ -1752,8 +1760,38 @@
             <div style="font-size:12px;color:#94A3B8;padding:8px 4px;">正在读取被控端显示器信息…</div>
           </div>
           <div class="rd-foot-acts">
-            <button class="rd-foot-btn" type="button" onclick="addRemoteVirtualDisplay()">+ 添加虚拟高分屏</button>
-            <button class="rd-foot-btn" type="button" onclick="closeRemoteDisplayDrawer();remoteFrameCmd('sr-open-stream')">编码 / HDR 设置</button>
+            <button class="rd-foot-btn" type="button" onclick="matchRemoteToLocalResolution()" data-tip="将对方屏幕分辨率一键匹配为最适合本机查看的清晰比例">一键匹配本机分辨率</button>
+            <button class="rd-foot-btn" type="button" onclick="addRemoteVirtualDisplay()">+ 虚拟高分屏</button>
+          </div>
+        </div>
+
+        <div class="rd-sec">
+          <div class="rd-sec-head">
+            <span class="rd-sec-title">画面缩放与视频编码</span>
+            <span class="rd-sec-hint">文字发糊可切 1:1 或 H.264</span>
+          </div>
+          <div class="rd-box">
+            <div class="rd-seg cols-2" id="rdViewModeSeg">
+              <button class="rd-seg-btn active" type="button" data-vm="fit" onclick="applyRemoteViewMode('fit')">适应窗口</button>
+              <button class="rd-seg-btn" type="button" data-vm="actual" onclick="applyRemoteViewMode('actual')">1:1 原始像素</button>
+            </div>
+            <div class="rd-seg cols-3" id="rdCodecSeg">
+              <button class="rd-seg-btn active" type="button" data-cd="auto" onclick="applyRemoteCodec('auto')">自动编码</button>
+              <button class="rd-seg-btn" type="button" data-cd="H265" onclick="applyRemoteCodec('H265')">H.265</button>
+              <button class="rd-seg-btn" type="button" data-cd="H264" onclick="applyRemoteCodec('H264')">H.264</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="rd-sec">
+          <div class="rd-sec-head">
+            <span class="rd-sec-title">音频与连接状态</span>
+            <button class="rd-foot-btn" type="button" id="rdSoundBtn" style="flex:0;padding:0 12px;height:26px;font-size:11.5px;" onclick="toggleRemoteSound()">远端声音：开启</button>
+          </div>
+          <div class="rd-diag" id="rdDiagBox">
+            <div class="rd-diag-row"><span>推流分辨率</span><span class="rd-diag-val" id="rdDiagRes">—</span></div>
+            <div class="rd-diag-row"><span>编码与帧率</span><span class="rd-diag-val" id="rdDiagCodec">—</span></div>
+            <div class="rd-diag-row"><span>实时码率与延迟</span><span class="rd-diag-val" id="rdDiagNet">—</span></div>
           </div>
         </div>
       </aside>
@@ -2204,6 +2242,9 @@ function openRemoteStage(embedUrl, title, meta) {
     displays: [],
     activeDisplayId: '',
     platform: '',
+    codec: 'auto',
+    viewMode: 'fit',
+    audio: true,
     prefs: { fps: 60, qualityMode: 'preset', preset: 'auto', customMbps: 20 }
   };
   remoteSessions.push(sess);
@@ -2386,6 +2427,16 @@ function renderRemoteDisplayDrawer() {
     estEl.innerHTML = '使用流量时，预估消耗：<strong>自动按画面动态调节</strong>';
   }
 
+  // 4. View mode, codec, audio & live diagnostics (always update even while display list loads)
+  document.querySelectorAll('#rdViewModeSeg .rd-seg-btn').forEach(b => b.classList.toggle('active', b.dataset.vm === (sess.viewMode || 'fit')));
+  document.querySelectorAll('#rdCodecSeg .rd-seg-btn').forEach(b => b.classList.toggle('active', b.dataset.cd === (sess.codec || 'auto')));
+  const sb = document.getElementById('rdSoundBtn');
+  if (sb) sb.textContent = sess.audio === false ? '远端声音：已静音' : '远端声音：开启';
+  const st = sess.stats;
+  document.getElementById('rdDiagRes').textContent = (st && st.width && st.height) ? (st.width + ' × ' + st.height) : '等待画面…';
+  document.getElementById('rdDiagCodec').textContent = st ? ((st.codec || '自动') + ' · ' + (st.fps || 0) + ' 帧 · 丢帧 ' + (st.dropped || 0)) : '—';
+  document.getElementById('rdDiagNet').textContent = st ? ((st.mbps > 0 ? st.mbps.toFixed(1) + ' Mbps' : '静态省流') + (st.rtt >= 0 ? (' · ' + st.rtt + ' ms') : '')) : '—';
+
   // 3. Multi-display management list
   const listEl = document.getElementById('rdDisplayList');
   const displays = sess.displays || [];
@@ -2432,6 +2483,53 @@ function renderRemoteDisplayDrawer() {
       '</button>' + modesHTML) : '') +
     '</div>';
   }).join('');
+}
+
+function applyRemoteViewMode(vm) {
+  const sess = getActiveRemoteSession();
+  if (!sess) return;
+  sess.viewMode = vm;
+  renderRemoteDisplayDrawer();
+  remoteFrameCmd('sr-set-view', { viewMode: vm });
+  showToast(vm === 'actual' ? '已切换 1:1 原始像素（无缩放模糊）' : '已切换适应窗口');
+}
+
+function applyRemoteCodec(codec) {
+  const sess = getActiveRemoteSession();
+  if (!sess) return;
+  sess.codec = codec;
+  renderRemoteDisplayDrawer();
+  remoteFrameCmd('sr-set-codec', { codec });
+  showToast('正在切换编码器为 ' + (codec === 'auto' ? '自动' : codec) + '…');
+}
+
+function toggleRemoteSound() {
+  const sess = getActiveRemoteSession();
+  if (!sess) return;
+  sess.audio = sess.audio === false ? true : false;
+  renderRemoteDisplayDrawer();
+  remoteFrameCmd('sr-toggle-sound');
+}
+
+function matchRemoteToLocalResolution() {
+  const sess = getActiveRemoteSession();
+  if (!sess) return;
+  const activeDisp = (sess.displays || []).find(d => d.id === sess.activeDisplayId) || (sess.displays || [])[0];
+  if (!activeDisp) { showToast('尚未获取到对方显示器信息', true); return; }
+  const isWin = sess.platform === 'windows';
+  const targetW = isWin ? Math.min(1920, Math.max(1280, Math.round(window.innerWidth || 1600))) : Math.round(window.screen.width || 1512);
+  const targetH = isWin ? Math.round(targetW * 9 / 16) : Math.round(window.screen.height || 982);
+  let pickW = targetW, pickH = targetH, pickHi = !isWin && (window.devicePixelRatio || 1) >= 1.5;
+  if (Array.isArray(activeDisp.modes) && activeDisp.modes.length) {
+    let best = null, bestDiff = 1e9;
+    activeDisp.modes.forEach(m => {
+      if (!Array.isArray(m) || m.length < 2) return;
+      const diff = Math.abs(m[0] - targetW) + Math.abs(m[1] - targetH);
+      if (diff < bestDiff) { bestDiff = diff; best = m; }
+    });
+    if (best) { pickW = best[0]; pickH = best[1]; pickHi = best[2] >= 2; }
+  }
+  applyRemoteDisplayMode(activeDisp.id, pickW, pickH, pickHi, false);
 }
 
 function sendActiveStreamPrefs() {
@@ -2537,7 +2635,7 @@ window.addEventListener('message', (e) => {
     sess.stats = d;
     if (sess.id === activeRemoteSessionId) {
       renderRemoteStreamBadge();
-      if (document.getElementById('remoteDisplayBackdrop').classList.contains('open') && sess.prefs.qualityMode === 'preset' && sess.prefs.preset === 'auto') {
+      if (document.getElementById('remoteDisplayBackdrop').classList.contains('open')) {
         renderRemoteDisplayDrawer();
       }
     }
@@ -2545,6 +2643,9 @@ window.addEventListener('message', (e) => {
     if (Array.isArray(d.displays)) sess.displays = d.displays;
     if (d.activeDisplayId) sess.activeDisplayId = d.activeDisplayId;
     if (d.platform) sess.platform = d.platform;
+    if (d.codec) sess.codec = d.codec;
+    if (d.viewMode) sess.viewMode = d.viewMode;
+    if (typeof d.audio === 'boolean') sess.audio = d.audio;
     if (sess.id === activeRemoteSessionId && document.getElementById('remoteDisplayBackdrop').classList.contains('open')) {
       renderRemoteDisplayDrawer();
     }
