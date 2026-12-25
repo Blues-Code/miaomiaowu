@@ -142,6 +142,7 @@ func runWithTray(ctx context.Context, cancel context.CancelFunc, headless bool, 
 
 		openPanel := systray.AddMenuItem("打开控制浮窗（节点快切 / 测速）", "打开 SmartRealm 桌面控制浮窗")
 		startCoreItem := systray.AddMenuItem("启动内置代理（免 v2rayN）", "使用 SmartRealm 内置 Mihomo 内核一键联网")
+		migrateCoreItem := systray.AddMenuItem("一键迁移至内置内核（脱离 v2rayN）", "自动拉取内置内核并平滑接管 v2rayN")
 		stopCoreItem := systray.AddMenuItem("停止内置代理", "停止内置内核并还原系统代理")
 		openWeb := systray.AddMenuItem("打开 Web 监控中心", "在浏览器中打开 SmartRealm 控制台")
 		measureItem := systray.AddMenuItem("立即测当前线路", "立即实测当前代理延迟与出口 IP")
@@ -182,6 +183,10 @@ func runWithTray(ctx context.Context, cancel context.CancelFunc, headless bool, 
 				case <-startCoreItem.ClickedCh:
 					if cb.OnStartCore != nil {
 						go cb.OnStartCore()
+					}
+				case <-migrateCoreItem.ClickedCh:
+					if cb.OnMigrateCore != nil {
+						go cb.OnMigrateCore()
 					}
 				case <-stopCoreItem.ClickedCh:
 					if cb.OnStopCore != nil {

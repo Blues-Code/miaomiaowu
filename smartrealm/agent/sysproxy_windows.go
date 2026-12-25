@@ -67,3 +67,14 @@ func ensureTUNPrivilege(binPath string) error {
 	}
 	return nil
 }
+
+// stopExternalV2rayN gracefully closes v2rayN on Windows so it releases system proxy cleanly.
+func stopExternalV2rayN() {
+	cmd := exec.Command("taskkill", "/IM", "v2rayN.exe", "/T")
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	if err := cmd.Run(); err != nil {
+		cmd2 := exec.Command("taskkill", "/IM", "v2rayN.exe", "/F", "/T")
+		cmd2.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+		_ = cmd2.Run()
+	}
+}

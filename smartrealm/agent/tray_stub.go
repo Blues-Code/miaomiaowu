@@ -36,6 +36,7 @@ type trayCallbacks struct {
 	OnQuit           func()
 	OnStartCore      func()
 	OnStopCore       func()
+	OnMigrateCore    func()
 	OnToggleSysProxy func()
 	OnToggleTUN      func()
 	OnRefreshSub     func()

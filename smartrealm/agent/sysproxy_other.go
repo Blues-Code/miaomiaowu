@@ -23,3 +23,7 @@ func ensureTUNPrivilege(binPath string) error {
 	}
 	return errors.New("Linux TUN mode requires root or CAP_NET_ADMIN")
 }
+
+func stopExternalV2rayN() {
+	_ = exec.Command("pkill", "-x", "v2rayN").Run()
+}

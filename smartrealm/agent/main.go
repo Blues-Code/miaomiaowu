@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "0.8.1"
+	agentVersion           = "0.8.2"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -1503,6 +1503,18 @@ func cmdRun(args []string) error {
 			coreMgr.DisableAndStop()
 			cancelCurrentSession()
 			trayTaskFinish(tid, "", nil)
+		},
+		OnMigrateCore: func() {
+			tid := "local-migrate-" + time.Now().Format("150405.000")
+			trayTaskStart(tid, "本机", "migrateCore", "v2rayN → 内置内核")
+			err := coreMgr.MigrateFromExternal(ctx)
+			if err != nil {
+				log.Printf("tray migrateCore failed: %v", err)
+			} else {
+				cancelCurrentSession()
+				go notifyOS("SmartRealm 已切换至内置内核", "已平滑脱离 v2rayN，后续开机自动连接，无需再打开 v2rayN。")
+			}
+			trayTaskFinish(tid, "", err)
 		},
 		OnToggleSysProxy: func() {
 			st := coreMgr.Status(!usingBuiltin.Load() && proxyActive.Load())

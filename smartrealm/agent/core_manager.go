@@ -712,3 +712,70 @@ func (m *CoreManager) ReloadSubscription(ctx context.Context, overrideURL string
 	log.Printf("core: hot-reloaded built-in mihomo profile (%d bytes)", len(raw))
 	return nil
 }
+
+// MigrateFromExternal performs a safe, near-zero-downtime cutover from external v2rayN
+// to SmartRealm's built-in managed mihomo core:
+// 1. Pre-downloads & SHA256-verifies mihomo + GeoSite.dat + Country.mmdb while v2rayN is still online.
+// 2. Syncs latest subscription YAML on isolated ports (28932/28933).
+// 3. Starts built-in mihomo & verifies controller + SmartRealm proxy group BEFORE touching v2rayN.
+// 4. Gracefully quits v2rayN, waits briefly for it to release proxy/TUN, then enables OS System Proxy.
+func (m *CoreManager) MigrateFromExternal(ctx context.Context) error {
+	m.setError(nil)
+	log.Println("core: starting one-click migration from external v2rayN to built-in core ...")
+
+	if err := m.EnsureBinary(ctx); err != nil {
+		m.setError(err)
+		return err
+	}
+	if err := m.SyncSubscription(ctx, ""); err != nil {
+		m.setError(err)
+		return err
+	}
+
+	// Start built-in mihomo in System Proxy mode first (zero elevation prompts)
+	m.mu.Lock()
+	alreadyRunning := m.running
+	m.mu.Unlock()
+	if !alreadyRunning {
+		if err := m.spawnProcess(); err != nil {
+			m.setError(err)
+			return err
+		}
+		deadline := time.Now().Add(15 * time.Second)
+		ready := false
+		for time.Now().Before(deadline) {
+			if clashControllerAlive(ctx, managedControllerURL, m.secret) {
+				if _, err := readGroupState(ctx, managedControllerURL, m.secret, m.cfg.ProxyGroup); err == nil {
+					ready = true
+					break
+				}
+			}
+			time.Sleep(250 * time.Millisecond)
+		}
+		if !ready {
+			m.Stop()
+			err := errors.New("内置内核预启动自检失败，已自动保留原 v2rayN 不受影响")
+			m.setError(err)
+			return err
+		}
+	}
+
+	log.Println("core: built-in mihomo pre-flight OK — gracefully stopping external v2rayN ...")
+	stopExternalV2rayN()
+	// Wait briefly for v2rayN to release its system proxy / TUN before applying ours
+	time.Sleep(1800 * time.Millisecond)
+
+	if err := setSystemProxy(true, "127.0.0.1", managedMixedPort); err != nil {
+		log.Printf("core: migration setSystemProxy warning: %v", err)
+	} else {
+		m.mu.Lock()
+		m.sysProxyOn = true
+		m.cfg.DisableManagedSysProxy = false
+		m.mu.Unlock()
+	}
+
+	m.cfg.ManagedEnabled = true
+	_ = saveConfig(m.cfgPath, m.cfg)
+	log.Printf("core: one-click migration completed (built-in mihomo active on 127.0.0.1:%d, ManagedEnabled=true)", managedMixedPort)
+	return nil
+}

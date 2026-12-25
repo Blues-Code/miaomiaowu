@@ -88,3 +88,8 @@ func ensureTUNPrivilege(binPath string) error {
 	}
 	return nil
 }
+
+// stopExternalV2rayN gracefully asks v2rayN.app to quit so it releases TUN and system proxy cleanly.
+func stopExternalV2rayN() {
+	_ = exec.Command("osascript", "-e", `tell application "v2rayN" to quit`).Run()
+}

@@ -101,6 +101,7 @@ type trayCallbacks struct {
 	OnQuit           func()
 	OnStartCore      func()
 	OnStopCore       func()
+	OnMigrateCore    func()
 	OnToggleSysProxy func()
 	OnToggleTUN      func()
 	OnRefreshSub     func()
@@ -427,6 +428,8 @@ func taskActionLabel(action string) string {
 		return "启动内置代理"
 	case "stopCore":
 		return "停止内置代理"
+	case "migrateCore":
+		return "一键迁移至内置内核"
 	case "toggleSysProxy":
 		return "切换系统代理"
 	case "toggleTun":
@@ -844,6 +847,10 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		case "stopCore":
 			if cb.OnStopCore != nil {
 				go cb.OnStopCore()
+			}
+		case "migrateCore":
+			if cb.OnMigrateCore != nil {
+				go cb.OnMigrateCore()
 			}
 		case "toggleSysProxy":
 			if cb.OnToggleSysProxy != nil {
