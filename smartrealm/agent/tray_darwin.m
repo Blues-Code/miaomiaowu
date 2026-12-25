@@ -157,6 +157,18 @@ static SRAppDelegate *srDelegate = nil;
         if (self.mainWindow) {
             [self.mainWindow performZoom:nil];
         }
+    } else if ([action isEqualToString:@"appearance"]) {
+        NSString *mode = dict[@"mode"];
+        NSAppearance *ap = nil;
+        if ([mode isKindOfClass:[NSString class]]) {
+            if ([mode isEqualToString:@"dark"]) {
+                ap = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+            } else if ([mode isEqualToString:@"light"]) {
+                ap = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+            }
+        }
+        if (self.mainWindow) self.mainWindow.appearance = ap;
+        if (self.popover) self.popover.appearance = ap;
     }
 }
 

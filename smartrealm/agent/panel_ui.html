@@ -223,16 +223,16 @@
   /* Right Main Canvas */
   .main { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--bg); }
   .topbar {
-    height: 52px; flex-shrink: 0;
+    height: 54px; flex-shrink: 0;
     display: flex; align-items: center; justify-content: space-between;
-    padding: 0 22px; border-bottom: 1px solid var(--border);
+    padding: 0 24px; border-bottom: 1px solid var(--border);
   }
-  .topbar-title { font-size: 15.5px; font-weight: 700; letter-spacing: -0.015em; color: var(--text); }
+  .topbar-title { font-size: 16px; font-weight: 700; letter-spacing: -0.015em; color: var(--text); }
   .topbar-actions { display: flex; align-items: center; gap: 8px; }
 
   .content {
-    flex: 1; overflow-y: auto; padding: 16px 22px 22px;
-    display: flex; flex-direction: column; gap: 14px;
+    flex: 1; overflow-y: auto; padding: 20px 24px 26px;
+    display: flex; flex-direction: column; gap: 18px;
   }
   .content::-webkit-scrollbar { width: 6px; }
   .content::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 99px; }
@@ -502,27 +502,30 @@
   .task-title { font-size: 13px; font-weight: 600; color: var(--text); }
   .task-sub { font-size: 11.5px; color: var(--text-2); margin-top: 2px; }
 
-  /* Settings Page (First-Class 4th Tab!) */
-  .set-group { display: flex; flex-direction: column; gap: 9px; max-width: 720px; }
-  .set-label { font-size: 12px; font-weight: 700; color: var(--muted); letter-spacing: 0.03em; }
+  /* Settings Page (Full-width symmetric margins matching all other tabs) */
+  .set-group { width: 100%; display: flex; flex-direction: column; gap: 10px; }
+  .set-label { font-size: 12px; font-weight: 700; color: var(--muted); letter-spacing: 0.03em; padding-left: 2px; }
   .set-card { border-radius: 14px; border: 1px solid var(--border); background: var(--card); overflow: hidden; box-shadow: var(--shadow-sm); }
-  .set-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 14px 16px; border-bottom: 1px solid var(--border); }
+  .set-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 15px 18px; border-bottom: 1px solid var(--border); }
   .set-row:last-child { border-bottom: none; }
   .set-row-title { font-size: 13.5px; font-weight: 600; color: var(--text); }
   .set-row-sub { font-size: 12px; color: var(--text-2); margin-top: 2px; }
 
-  .theme-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  .theme-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+  @media (max-width: 960px) {
+    .theme-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
   .theme-card {
     padding: 14px; border-radius: 14px; border: 1.5px solid var(--border);
     background: var(--card); cursor: pointer; text-align: left;
-    display: flex; flex-direction: column; gap: 9px; transition: border-color 0.14s, transform 0.14s;
+    display: flex; flex-direction: column; gap: 10px; transition: border-color 0.14s, transform 0.14s;
     box-shadow: var(--shadow-sm);
   }
   .theme-card:hover { transform: translateY(-1px); border-color: var(--accent); }
   .theme-card.active { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-ring); }
-  .theme-swatches { display: flex; height: 30px; border-radius: 8px; overflow: hidden; border: 1px solid rgba(128,128,128,0.18); }
+  .theme-swatches { display: flex; height: 32px; border-radius: 8px; overflow: hidden; border: 1px solid rgba(128,128,128,0.18); }
   .theme-swatches span { flex: 1; }
-  .theme-card-name { font-size: 13.5px; font-weight: 700; color: var(--text); }
+  .theme-card-name { font-size: 13.5px; font-weight: 700; color: var(--text); display: flex; align-items: center; justify-content: space-between; }
   .theme-card-sub { font-size: 11.5px; color: var(--muted); }
 
   /* Empty State */
@@ -892,8 +895,19 @@
     <!-- Tab 4: Settings Page -->
     <section class="content hidden" id="tabSettings">
       <div class="set-group">
-        <div class="set-label">主题配色（与 Web 控制台同步 · WCAG AAA 对比度）</div>
+        <div class="set-label">外观与主题配色（与 Web 控制台同步 · WCAG AAA 对比度）</div>
         <div class="theme-grid">
+          <button class="theme-card" data-theme-card="system" onclick="applyTheme('system',true)">
+            <div class="theme-swatches">
+              <span style="background:#F2F6F9;"></span>
+              <span style="background:#1F6F8B;"></span>
+              <span style="background:#4FB3D9;"></span>
+              <span style="background:#0B1622;"></span>
+            </div>
+            <div class="theme-card-name">跟随系统</div>
+            <div class="theme-card-sub">浅色冰川 · 深色深海</div>
+          </button>
+
           <button class="theme-card" data-theme-card="glacier" onclick="applyTheme('glacier',true)">
             <div class="theme-swatches">
               <span style="background:#F2F6F9;"></span>
@@ -902,7 +916,7 @@
               <span style="background:#142A36;"></span>
             </div>
             <div class="theme-card-name">冰川板岩</div>
-            <div class="theme-card-sub">浅色 · 清透默认</div>
+            <div class="theme-card-sub">浅色 · 清透</div>
           </button>
 
           <button class="theme-card" data-theme-card="deeptide" onclick="applyTheme('deeptide',true)">
@@ -930,8 +944,15 @@
       </div>
 
       <div class="set-group">
-        <div class="set-label">设备互联</div>
+        <div class="set-label">加速引擎与设备互联</div>
         <div class="set-card">
+          <div class="set-row">
+            <div>
+              <div class="set-row-title">代理加速引擎</div>
+              <div class="set-row-sub" id="setCoreSub">检测中…</div>
+            </div>
+            <div id="setCoreAct"></div>
+          </div>
           <div class="set-row">
             <div>
               <div class="set-row-title">跨网设备互联</div>
@@ -943,21 +964,14 @@
       </div>
 
       <div class="set-group">
-        <div class="set-label">管理与关于</div>
+        <div class="set-label">关于客户端</div>
         <div class="set-card">
           <div class="set-row">
             <div>
-              <div class="set-row-title">Web 管理控制台</div>
-              <div class="set-row-sub">在浏览器查看全局节点评分、全员设备与订阅管理</div>
-            </div>
-            <button class="btn btn-sm" onclick="doAction('open','正在打开控制台…',{path:'/'})">打开 ↗</button>
-          </div>
-          <div class="set-row">
-            <div>
               <div class="set-row-title">SmartRealm 桌面客户端</div>
-              <div class="set-row-sub" id="setVerSub">版本 v1.3.3 · 支持后台静默自动更新</div>
+              <div class="set-row-sub" id="setVerSub">版本 v1.3.5 · Ed25519 离线验签 · 自动静默更新</div>
             </div>
-            <button class="btn btn-sm btn-danger-soft" onclick="doAction('quit','正在退出 SmartRealm…')">退出应用</button>
+            <span class="pill pill-green">已开启自动更新</span>
           </div>
         </div>
       </div>
@@ -1073,7 +1087,7 @@ let logSub = 'logs';
 let logFilter = 'all';
 let logLines = [];
 let speedHistory = new Array(22).fill(0);
-let currentTheme = localStorage.getItem('sr_theme') || 'glacier';
+let currentTheme = localStorage.getItem('sr_theme') || 'system';
 let toastTimer = null;
 let uiVisible = !document.hidden;
 let pollTimer = null;
@@ -1084,15 +1098,34 @@ let lastMiniNodesSig = '';
 let lastRemoteSig = '';
 let lastTopbarSig = '';
 
+const darkMedia = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)');
+
+function resolveTheme(pref) {
+  if (pref === 'glacier' || pref === 'deeptide' || pref === 'basalt') return pref;
+  return (darkMedia && darkMedia.matches) ? 'deeptide' : 'glacier';
+}
+
 function applyTheme(t, persist) {
-  if (t !== 'glacier' && t !== 'deeptide' && t !== 'basalt') t = 'glacier';
+  if (t !== 'system' && t !== 'glacier' && t !== 'deeptide' && t !== 'basalt') t = 'system';
   currentTheme = t;
-  document.documentElement.setAttribute('data-theme', t);
+  const resolved = resolveTheme(t);
+  document.documentElement.setAttribute('data-theme', resolved);
   try { localStorage.setItem('sr_theme', t); } catch (_) {}
   document.querySelectorAll('[data-theme-card]').forEach(b => b.classList.toggle('active', b.dataset.themeCard === t));
+  try {
+    if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.srNative) {
+      const mode = t === 'system' ? 'system' : (resolved === 'glacier' ? 'light' : 'dark');
+      window.webkit.messageHandlers.srNative.postMessage({ action: 'appearance', mode });
+    }
+  } catch (_) {}
   if (persist) {
     apiPost('/api/action', { action: 'setTheme', theme: t }).catch(() => {});
   }
+}
+if (darkMedia && darkMedia.addEventListener) {
+  darkMedia.addEventListener('change', () => {
+    if (currentTheme === 'system') applyTheme('system', false);
+  });
 }
 applyTheme(currentTheme, false);
 
@@ -1711,11 +1744,26 @@ function renderMiniNodes() {
 function renderSettings() {
   const s = state || {};
   const m = s.mesh || {};
+  const c = s.core || {};
+  const builtinOn = !!(c.coreRunning || c.mode === 'builtin');
+  const coreSub = document.getElementById('setCoreSub');
+  const coreAct = document.getElementById('setCoreAct');
+  if (builtinOn) {
+    coreSub.textContent = '内置 Mihomo 引擎运行中' + (c.tunEnabled ? ' · TUN 已启用' : '') + (c.systemProxy ? ' · 系统代理已开启' : '');
+    coreAct.innerHTML = '<button class="btn btn-sm" onclick="doAction(\'stopCore\',\'正在停止内置引擎…\')">停止内置引擎</button>';
+  } else if (s.online) {
+    coreSub.textContent = '当前接管外部代理客户端，可一键切换至内置引擎实现开机自启';
+    coreAct.innerHTML = '<button class="btn btn-sm btn-primary" onclick="doAction(\'migrateCore\',\'正在平滑切换至内置内核…\')">切换内置内核</button>';
+  } else {
+    coreSub.textContent = '当前处于待机状态，点击一键启动内置引擎';
+    coreAct.innerHTML = '<button class="btn btn-sm btn-primary" onclick="doAction(\'startCore\',\'正在启动内置加速引擎…\')">启动内置引擎</button>';
+  }
+
   document.getElementById('setMeshSwitch').classList.toggle('on', !!m.running);
   document.getElementById('setMeshSub').textContent = m.running
     ? ('已连接' + (m.selfIP ? ' · 专网地址 ' + m.selfIP : ''))
     : (m.connecting ? '正在连接…' : '未开启');
-  document.getElementById('setVerSub').textContent = '版本 v' + (s.version || '1.3.3') + ' · 支持后台静默自动更新';
+  document.getElementById('setVerSub').textContent = '版本 v' + (s.version || '1.3.5') + ' · Ed25519 离线验签 · 自动静默更新';
   applyTheme(currentTheme, false);
 }
 

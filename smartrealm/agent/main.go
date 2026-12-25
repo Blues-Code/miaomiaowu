@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "1.3.4"
+	agentVersion           = "1.3.5"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -1818,18 +1818,18 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		},
 		OnSetTheme: func(theme string) {
 			t := strings.ToLower(strings.TrimSpace(theme))
-			if t != "glacier" && t != "deeptide" && t != "basalt" {
-				t = "glacier"
+			if t != "system" && t != "glacier" && t != "deeptide" && t != "basalt" {
+				t = "system"
 			}
 			cfg.Theme = t
 			_ = saveConfig(*cfgPath, cfg)
 		},
 		GetTheme: func() string {
 			t := strings.ToLower(strings.TrimSpace(cfg.Theme))
-			if t == "glacier" || t == "deeptide" || t == "basalt" {
+			if t == "system" || t == "glacier" || t == "deeptide" || t == "basalt" {
 				return t
 			}
-			return "glacier"
+			return "system"
 		},
 		EnrichMeshPeers: func(peers []trayMeshPeer) []trayMeshPeer {
 			srvPeers := fetchPeersRemote(false)

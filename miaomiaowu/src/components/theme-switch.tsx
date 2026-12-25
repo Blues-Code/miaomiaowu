@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { Check, Palette as PaletteIcon } from 'lucide-react'
+import { Check, Monitor, Palette as PaletteIcon } from 'lucide-react'
 import { useTheme, type Palette } from '@/context/theme-provider'
 import { Button } from '@/components/ui/button'
 import {
@@ -18,6 +18,13 @@ const PALETTES: Array<{
   swatches: [string, string, string, string]
   metaColor: string
 }> = [
+  {
+    id: 'system',
+    name: '跟随系统',
+    desc: '浅色冰川 · 深色深海',
+    swatches: ['#F2F6F9', '#1F6F8B', '#4FB3D9', '#0B1622'],
+    metaColor: '#F2F6F9',
+  },
   {
     id: 'glacier',
     name: '冰川板岩',
@@ -42,13 +49,14 @@ const PALETTES: Array<{
 ]
 
 export function ThemeSwitch() {
-  const { palette, setPalette } = useTheme()
+  const { palette, resolvedPalette, setPalette } = useTheme()
   const active = PALETTES.find((p) => p.id === palette) ?? PALETTES[0]
+  const activeResolved = PALETTES.find((p) => p.id === resolvedPalette) ?? PALETTES[1]
 
   useEffect(() => {
     const metaThemeColor = document.querySelector("meta[name='theme-color']")
-    if (metaThemeColor) metaThemeColor.setAttribute('content', active.metaColor)
-  }, [active.metaColor])
+    if (metaThemeColor) metaThemeColor.setAttribute('content', activeResolved.metaColor)
+  }, [activeResolved.metaColor])
 
   return (
     <DropdownMenu>
@@ -60,17 +68,21 @@ export function ThemeSwitch() {
           title={`当前配色：${active.name}`}
           className='h-9 gap-2 px-2.5'
         >
-          <span
-            className='inline-block h-3.5 w-3.5 rounded-full border border-black/15 dark:border-white/20'
-            style={{
-              background: `linear-gradient(135deg, ${active.swatches[0]} 48%, ${active.swatches[2]} 52%)`,
-            }}
-          />
+          {palette === 'system' ? (
+            <Monitor className='size-4 opacity-80' />
+          ) : (
+            <span
+              className='inline-block h-3.5 w-3.5 rounded-full border border-black/15 dark:border-white/20'
+              style={{
+                background: `linear-gradient(135deg, ${activeResolved.swatches[0]} 48%, ${activeResolved.swatches[2]} 52%)`,
+              }}
+            />
+          )}
           <PaletteIcon className='size-4 opacity-80' />
           <span className='hidden text-xs font-medium sm:inline'>{active.name}</span>
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align='end' className='w-56'>
+      <DropdownMenuContent align='end' className='w-60'>
         <DropdownMenuLabel className='text-xs text-muted-foreground'>
           主题配色（与客户端同步）
         </DropdownMenuLabel>
