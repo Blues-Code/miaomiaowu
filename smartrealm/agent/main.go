@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "1.7.7"
+	agentVersion           = "1.7.8"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -420,14 +420,10 @@ type AgentConfig struct {
 }
 
 func (c *AgentConfig) effectiveMeshMode() string {
-	switch strings.ToLower(strings.TrimSpace(c.MeshMode)) {
-	case "off", "builtin", "external":
-		return strings.ToLower(strings.TrimSpace(c.MeshMode))
+	if strings.EqualFold(strings.TrimSpace(c.MeshMode), "off") {
+		return "off"
 	}
-	if c.MeshEnabled {
-		return "builtin"
-	}
-	return "external"
+	return "builtin"
 }
 
 func (c *AgentConfig) effectiveClashSecret() string {
@@ -2132,6 +2128,12 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		},
 		GetAutoUpgrade: func() bool {
 			return !cfg.DisableAutoUpgrade
+		},
+		GetAutoStart: func() bool {
+			return isLoginAutostartEnabled()
+		},
+		OnSetAutoStart: func(enabled bool) error {
+			return setLoginAutostartEnabled(enabled)
 		},
 		GetLatestVersion: func() string {
 			return getCachedLatestVer()

@@ -1020,21 +1020,27 @@ func (r *RemoteManager) Stop() {
 	log.Printf("remote: TailRemote stopped")
 }
 
-// OpenPermissionPane opens macOS System Settings directly (never launches TailRemote's English GUI).
+// OpenPermissionPane opens macOS System Settings AND reveals TailRemote.app in Finder side-by-side
+// so the user can drag-and-drop it straight into the permission list in one click.
 func (r *RemoteManager) OpenPermissionPane(pane string) {
 	if runtime.GOOS != "darwin" {
 		return
 	}
-	switch strings.ToLower(strings.TrimSpace(pane)) {
-	case "accessibility", "access":
-		_ = exec.Command("open", "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility").Start()
-	case "reveal", "finder":
+	revealApp := func() {
 		if r.IsInstalled() {
 			appPath := filepath.Join(r.remoteDir(), "TailRemote.app")
 			_ = exec.Command("open", "-R", appPath).Start()
 		}
+	}
+	switch strings.ToLower(strings.TrimSpace(pane)) {
+	case "accessibility", "access":
+		_ = exec.Command("open", "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility").Start()
+		go func() { time.Sleep(350 * time.Millisecond); revealApp() }()
+	case "reveal", "finder":
+		revealApp()
 	default:
 		_ = exec.Command("open", "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture").Start()
+		go func() { time.Sleep(350 * time.Millisecond); revealApp() }()
 	}
 }
 

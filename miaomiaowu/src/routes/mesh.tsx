@@ -1401,14 +1401,14 @@ function MeshPage() {
                 </span>
               </div>
               <p className='text-[11.5px] leading-relaxed text-muted-foreground'>
-                已安装 <strong className='text-foreground'>SmartRealm Agent (v0.9.0+)</strong> 的 macOS / Windows 电脑，无需下载 Tailscale 或敲任何命令：
-                直接点击托盘 <strong className='text-foreground'>S 图标 →「组网」→「一键加入异地组网」</strong>，即可自动获批密钥并分配固定 <code className='font-mono text-[11px]'>100.64.x.x</code> 内网 IP，同时支持一键开启浏览器远程协助。
+                macOS 与 Windows 电脑<strong className='text-foreground'>无需下载安装 Tailscale</strong>，也无需敲任何命令：
+                只需安装并登录 <strong className='text-foreground'>SmartRealm 桌面客户端</strong>，开启「异地组网（设备互联）」开关，即可自动获批密钥并分配固定 <code className='font-mono text-[11px]'>100.64.x.x</code> 专网 IP，同时开箱即用远程桌面。
               </p>
             </div>
 
             <details open={!!generatedCmd} className='rounded-lg border border-border bg-muted/20 p-3 space-y-3'>
               <summary className='cursor-pointer select-none text-xs font-semibold text-foreground'>
-                高级模式：手动安装官方 Tailscale 客户端（系统级虚拟网卡 / Linux 服务器 / 手机端）
+                Linux 服务器 / NAS / 路由器 / 手机端命令行接入（仅无桌面客户端设备使用）
               </summary>
               <div className='space-y-4 pt-3'>
             {/* 第 1 步：下载安装与防踩坑提示 */}
@@ -1416,34 +1416,16 @@ function MeshPage() {
               <div className='flex items-center justify-between gap-2 flex-wrap'>
                 <span className='text-xs font-semibold flex items-center gap-1.5'>
                   <Download className='h-3.5 w-3.5 text-primary' />
-                  第 1 步：在目标设备下载并安装 Tailscale
+                  第 1 步：在 Linux 服务器 / 手机端安装兼容客户端
                 </span>
                 <div className='flex items-center gap-1.5 flex-wrap'>
-                  <a
-                    href='https://tailscale.com/download/mac'
-                    target='_blank'
-                    rel='noreferrer'
-                    className='inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-0.5 text-[11px] font-medium hover:border-primary/50 hover:text-primary transition-colors'
-                  >
-                    macOS 下载
-                    <ExternalLink className='h-2.5 w-2.5' />
-                  </a>
-                  <a
-                    href='https://tailscale.com/download/windows'
-                    target='_blank'
-                    rel='noreferrer'
-                    className='inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-0.5 text-[11px] font-medium hover:border-primary/50 hover:text-primary transition-colors'
-                  >
-                    Windows 下载
-                    <ExternalLink className='h-2.5 w-2.5' />
-                  </a>
                   <a
                     href='https://tailscale.com/download/linux'
                     target='_blank'
                     rel='noreferrer'
                     className='inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-0.5 text-[11px] font-medium hover:border-primary/50 hover:text-primary transition-colors'
                   >
-                    Linux / 手机
+                    Linux / 手机端下载
                     <ExternalLink className='h-2.5 w-2.5' />
                   </a>
                 </div>
@@ -1451,8 +1433,7 @@ function MeshPage() {
               <div className='flex items-start gap-2 rounded-md border border-amber-500/35 bg-amber-500/10 px-2.5 py-2 text-[11.5px] leading-relaxed text-amber-800 dark:text-amber-300'>
                 <AlertTriangle className='h-3.5 w-3.5 shrink-0 mt-0.5' />
                 <div>
-                  <strong>不要点击「Sign in to your network」登录！</strong>
-                  安装并打开 Tailscale 后，保持窗口或菜单栏图标运行即可（若系统弹窗提示「允许添加 VPN 配置」，点一次允许），然后直接执行下方第 2 步命令。
+                  Mac / Windows 电脑请直接使用上方 <strong>SmartRealm 桌面客户端</strong>，不要重复装 Tailscale（避免产生重复离线节点）。仅 Linux 服务器 / NAS / 手机端需使用下方预授权命令接入。
                 </div>
               </div>
             </div>

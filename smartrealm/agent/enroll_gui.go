@@ -141,28 +141,66 @@ func enrollInProcess(ctx context.Context, server, token, label, cfgPath string) 
 	return cfg, nil
 }
 
-// registerLoginAutostart configures OS login autostart pointing to the current executable
-// (e.g. /Applications/SmartRealm.app/Contents/MacOS/SmartRealm or %LOCALAPPDATA%\SmartRealm\SmartRealm.exe).
+// registerLoginAutostart configures OS login autostart pointing to the current executable.
 func registerLoginAutostart() {
-	exePath, err := os.Executable()
-	if err != nil || exePath == "" {
-		return
-	}
-	if resolved, rerr := filepath.EvalSymlinks(exePath); rerr == nil && resolved != "" {
-		exePath = resolved
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return
-	}
+	_ = setLoginAutostartEnabled(true)
+}
 
+func darwinLaunchAgentPlistPath() string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	return filepath.Join(home, "Library", "LaunchAgents", "ai.smartrealm.agent.plist")
+}
+
+func isLoginAutostartEnabled() bool {
 	switch runtime.GOOS {
 	case "darwin":
-		agentsDir := filepath.Join(home, "Library", "LaunchAgents")
-		_ = os.MkdirAll(agentsDir, 0o755)
+		p := darwinLaunchAgentPlistPath()
+		if p == "" {
+			return false
+		}
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			return false
+		}
+		return !strings.Contains(string(raw), "<key>RunAtLoad</key>\n  <false/>") &&
+			!strings.Contains(string(raw), "<key>RunAtLoad</key><false/>")
+	case "windows":
+		cmd := exec.Command("schtasks", "/Query", "/TN", "SmartRealmAgent")
+		hideSubprocessWindow(cmd)
+		return cmd.Run() == nil
+	default:
+		return false
+	}
+}
+
+func setLoginAutostartEnabled(enable bool) error {
+	switch runtime.GOOS {
+	case "darwin":
+		plistPath := darwinLaunchAgentPlistPath()
+		if plistPath == "" {
+			return errors.New("无法定位用户目录")
+		}
+		if !enable {
+			_ = exec.Command("launchctl", "remove", "ai.smartrealm.agent").Run()
+			if err := os.Remove(plistPath); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+			return nil
+		}
+		exePath, err := os.Executable()
+		if err != nil || exePath == "" {
+			return errors.New("无法定位当前程序路径")
+		}
+		if resolved, rerr := filepath.EvalSymlinks(exePath); rerr == nil && resolved != "" {
+			exePath = resolved
+		}
+		home, _ := os.UserHomeDir()
+		_ = os.MkdirAll(filepath.Dir(plistPath), 0o755)
 		logPath := filepath.Join(home, ".smartrealm-agent", "agent.log")
 		_ = os.MkdirAll(filepath.Dir(logPath), 0o700)
-		plistPath := filepath.Join(agentsDir, "ai.smartrealm.agent.plist")
 		plist := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -185,13 +223,27 @@ func registerLoginAutostart() {
 </dict>
 </plist>
 `, exePath, logPath, logPath)
-		_ = os.WriteFile(plistPath, []byte(plist), 0o644)
+		return os.WriteFile(plistPath, []byte(plist), 0o644)
 	case "windows":
-		// Register interactive Session 1 logon task so tray icon starts automatically on reboot
+		if !enable {
+			cmd := exec.Command("schtasks", "/Delete", "/TN", "SmartRealmAgent", "/F")
+			hideSubprocessWindow(cmd)
+			_ = cmd.Run()
+			return nil
+		}
+		exePath, err := os.Executable()
+		if err != nil || exePath == "" {
+			return errors.New("无法定位当前程序路径")
+		}
+		if resolved, rerr := filepath.EvalSymlinks(exePath); rerr == nil && resolved != "" {
+			exePath = resolved
+		}
 		cmd := exec.Command("schtasks", "/Create", "/TN", "SmartRealmAgent",
 			"/TR", fmt.Sprintf(`"%s" run`, exePath),
 			"/SC", "ONLOGON", "/RL", "LIMITED", "/IT", "/F")
 		hideSubprocessWindow(cmd)
-		_ = cmd.Run()
+		return cmd.Run()
+	default:
+		return nil
 	}
 }

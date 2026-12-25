@@ -1462,23 +1462,13 @@
           </div>
         </div>
 
-        <div class="perm-guide hidden" id="permGuide">
-          <div class="perm-title">首次允许被远程控制，需在 macOS 系统设置中勾选以下权限：</div>
-          <div class="perm-row">
-            <div class="perm-row-info">1. 屏幕录制<span class="perm-row-sub">允许对方实时查看本机画面</span></div>
-            <div id="permScreenAct"></div>
+        <div class="controlled-banner hidden" id="permGuide" style="background:var(--amber-soft);border-color:rgba(240,180,76,0.38);">
+          <div class="controlled-banner-left">
+            <span class="controlled-tag" style="color:var(--amber);">需 macOS 系统授权</span>
+            <span class="controlled-sep"></span>
+            <span class="controlled-sub" id="permMiniHint">缺少屏幕录制或辅助功能权限，点击右侧一键拉起系统设置并拖入组件</span>
           </div>
-          <div class="perm-row">
-            <div class="perm-row-info">2. 辅助功能<span class="perm-row-sub">允许远程操作鼠标与键盘</span></div>
-            <div id="permAccessAct"></div>
-          </div>
-          <div class="perm-foot">
-            <span>在系统设置列表中勾选 <b>TailRemote</b>（SmartRealm 内置已公证远程内核；若未出现请点右侧定位拖入）</span>
-            <div>
-              <button class="link-btn" onclick="openPermPane('reveal')">在访达中定位组件</button>
-              <button class="link-btn" onclick="checkRemotePerm()">重新检测权限</button>
-            </div>
-          </div>
+          <button class="btn btn-sm btn-primary" type="button" onclick="openMacPermModal()">一键去授权</button>
         </div>
       </div>
 
@@ -1622,21 +1612,24 @@
           </div>
           <div class="set-row">
             <div>
-              <div class="set-row-title">异地组网（Tailscale）</div>
-              <div class="set-row-sub" id="setMeshSub">未开启</div>
+              <div class="set-row-title">异地组网（设备互联）</div>
+              <div class="set-row-sub" id="setMeshSub">内置加密专网，免装 Tailscale，按账号严格隔离</div>
             </div>
-            <div class="seg-tabs" id="meshModeSeg">
-              <button class="seg-btn" data-mm="off" onclick="setMeshMode('off')">关闭</button>
-              <button class="seg-btn" data-mm="builtin" onclick="setMeshMode('builtin')">内置组网</button>
-              <button class="seg-btn" data-mm="external" onclick="setMeshMode('external')">系统 Tailscale</button>
-            </div>
+            <button class="switch on" id="setMeshSwitch" onclick="toggleBuiltinMesh()" data-tip="开启或关闭内置异地组网（设备互联）"></button>
           </div>
         </div>
       </div>
 
       <div class="set-group">
-        <div class="set-label">更新与关于</div>
+        <div class="set-label">启动、更新与关于</div>
         <div class="set-card">
+          <div class="set-row">
+            <div>
+              <div class="set-row-title">开机自动启动</div>
+              <div class="set-row-sub" id="setAutoStartSub">登录电脑后自动运行一次（主动退出或强制退出后不会自动拉起）</div>
+            </div>
+            <button class="switch" id="setAutoStartSwitch" onclick="toggleAutoStart()" data-tip="开启或关闭登录系统时自动启动 SmartRealm"></button>
+          </div>
           <div class="set-row">
             <div>
               <div class="set-row-title">自动静默更新</div>
@@ -1758,6 +1751,41 @@
     <div class="modal-foot">
       <button class="btn" type="button" onclick="closeConnectModal()">取消</button>
       <button class="btn btn-primary" type="button" id="manualConnectBtn" onclick="connectManual()">验证并进入桌面</button>
+    </div>
+  </div>
+</div>
+
+<!-- macOS Remote Permission Guided Modal (Double-Launch System Settings + Finder Drag-in) -->
+<div class="modal-backdrop" id="macPermModal" onclick="if(event.target===this)closeMacPermModal()">
+  <div class="modal" style="max-width:450px;">
+    <div class="modal-head">
+      <div class="modal-head-left">
+        <div class="modal-icon" style="color:var(--accent);background:var(--accent-soft);">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+        </div>
+        <div>
+          <div class="modal-title">开启 macOS 远程控制权限</div>
+          <div class="modal-sub">点击「去授权」自动打开系统设置 + 访达组件位置，拖入勾选即可</div>
+        </div>
+      </div>
+      <button class="modal-close" type="button" onclick="closeMacPermModal()" aria-label="关闭">&times;</button>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:10px;padding:4px 0 8px;">
+      <div class="perm-row" style="padding:10px 12px;border-radius:10px;background:var(--card-2);border:1px solid var(--border);">
+        <div class="perm-row-info" style="font-size:13px;font-weight:600;">1. 屏幕录制<span class="perm-row-sub" style="display:block;font-weight:400;">允许对方实时查看本机屏幕画面</span></div>
+        <div id="permScreenAct"></div>
+      </div>
+      <div class="perm-row" style="padding:10px 12px;border-radius:10px;background:var(--card-2);border:1px solid var(--border);">
+        <div class="perm-row-info" style="font-size:13px;font-weight:600;">2. 辅助功能<span class="perm-row-sub" style="display:block;font-weight:400;">允许远程操作本机鼠标与键盘</span></div>
+        <div id="permAccessAct"></div>
+      </div>
+    </div>
+    <div style="font-size:11.5px;color:var(--text-2);line-height:1.55;padding:0 2px 4px;">
+      提示：点击上方按钮会<b>同时打开系统设置与访达</b>，把高亮选中的 <b>TailRemote</b>（SmartRealm 内置已公证远程内核）直接拖进权限列表并打开开关即可，授权后本窗口会自动检测通过。
+    </div>
+    <div class="modal-foot">
+      <button class="btn" type="button" onclick="checkRemotePerm()">手动刷新</button>
+      <button class="btn btn-primary" type="button" onclick="closeMacPermModal()">稍后再说</button>
     </div>
   </div>
 </div>
@@ -2682,6 +2710,50 @@ function positionRcSub2Panel(anchorEl) {
   const sub2H = sp2.offsetHeight || 160;
   const clamped = Math.max(0, Math.min(rawTop, Math.max(0, stageH - sub2H)));
   sp2.style.top = clamped + 'px';
+}
+
+let macPermPollTimer = null;
+let macPermAutoShown = false;
+function openMacPermModal() {
+  const m = document.getElementById('macPermModal');
+  if (!m) return;
+  m.classList.add('open');
+  if (!macPermPollTimer) {
+    macPermPollTimer = setInterval(() => {
+      const mm = document.getElementById('macPermModal');
+      if (!mm || !mm.classList.contains('open')) {
+        clearInterval(macPermPollTimer);
+        macPermPollTimer = null;
+        return;
+      }
+      apiPost('/api/action', { action: 'checkRemotePerm' }).then(() => refreshNow()).catch(() => {});
+    }, 1800);
+  }
+}
+function closeMacPermModal() {
+  const m = document.getElementById('macPermModal');
+  if (m) m.classList.remove('open');
+  if (macPermPollTimer) { clearInterval(macPermPollTimer); macPermPollTimer = null; }
+}
+
+async function toggleBuiltinMesh() {
+  const curOn = !!(state && state.meshMode !== 'off');
+  await setMeshMode(curOn ? 'off' : 'builtin');
+}
+
+async function toggleAutoStart() {
+  const cur = !!(state && state.autoStart);
+  const next = !cur;
+  const sw = document.getElementById('setAutoStartSwitch');
+  if (sw) sw.classList.toggle('on', next);
+  try {
+    await apiPost('/api/action', { action: 'setAutoStart', enabled: next });
+    showToast(next ? '已开启开机自动启动' : '已关闭开机自动启动');
+    setTimeout(refreshNow, 200);
+  } catch (e) {
+    if (sw) sw.classList.toggle('on', cur);
+    showToast('设置失败：' + (e.message || e), true);
+  }
 }
 
 function openUnbindModal() {
@@ -4299,13 +4371,29 @@ function renderRemote() {
   const guide = document.getElementById('permGuide');
   const showGuide = !!(r.running && r.needsPerm);
   guide.classList.toggle('hidden', !showGuide);
+  const pm = document.getElementById('macPermModal');
   if (showGuide) {
+    const missing = [];
+    if (r.needsScreenPerm) missing.push('屏幕录制');
+    if (r.needsAccessPerm) missing.push('辅助功能');
+    const mh = document.getElementById('permMiniHint');
+    if (mh) mh.textContent = '尚未授权「' + missing.join('」「') + '」，点击右侧一键拉起系统设置并拖入组件';
     document.getElementById('permScreenAct').innerHTML = r.needsScreenPerm
-      ? '<button class="btn btn-sm btn-primary" onclick="openPermPane(\'screen\')">前往系统设置</button>'
+      ? '<button class="btn btn-sm btn-primary" onclick="openPermPane(\'screen\')">去授权（拉起并定位）</button>'
       : '<span class="pill pill-green">已授权 ✓</span>';
     document.getElementById('permAccessAct').innerHTML = r.needsAccessPerm
-      ? '<button class="btn btn-sm btn-primary" onclick="openPermPane(\'accessibility\')">前往系统设置</button>'
+      ? '<button class="btn btn-sm btn-primary" onclick="openPermPane(\'accessibility\')">去授权（拉起并定位）</button>'
       : '<span class="pill pill-green">已授权 ✓</span>';
+    if (!macPermAutoShown && activeTab === 'remote') {
+      macPermAutoShown = true;
+      openMacPermModal();
+    }
+  } else {
+    if (pm && pm.classList.contains('open')) {
+      closeMacPermModal();
+      showToast('macOS 远程控制权限已全部就绪！');
+    }
+    if (!r.running) macPermAutoShown = false;
   }
 
   const grid = document.getElementById('deviceGrid');
@@ -4416,18 +4504,25 @@ function renderSettings() {
     coreAct.innerHTML = '<button class="btn btn-sm btn-primary" onclick="doAction(\'startCore\',\'正在启动内置加速引擎…\')">启动内置引擎</button>';
   }
 
-  const meshMode = s.meshMode || 'builtin';
-  document.querySelectorAll('#meshModeSeg .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.mm === meshMode));
-  if (meshMode === 'off') {
-    document.getElementById('setMeshSub').textContent = '已关闭 · 不启动内置组网，也不探测外部 Tailscale（零占用）';
-  } else if (meshMode === 'external') {
-    document.getElementById('setMeshSub').textContent = m.running
-      ? ('跟随系统 Tailscale · 专网地址 ' + (m.selfIP || '已连接'))
-      : '跟随系统 Tailscale · 本机 Tailscale 当前未运行';
+  const meshOn = (s.meshMode || 'builtin') !== 'off';
+  const meshSw = document.getElementById('setMeshSwitch');
+  if (meshSw) meshSw.classList.toggle('on', meshOn);
+  if (!meshOn) {
+    document.getElementById('setMeshSub').textContent = '已关闭 · 零后台占用，开启后可跨网互联与远程控制本人设备';
   } else {
     document.getElementById('setMeshSub').textContent = m.running
-      ? ('内置组网运行中 · 专网地址 ' + (m.selfIP || ''))
-      : (m.connecting ? '正在连接内置组网…' : '内置组网待机中（按账号严格隔离）');
+      ? ('内置专网已连接 · 专网 IP ' + (m.selfIP || '') + '（按账号严格隔离，免装 Tailscale）')
+      : (m.connecting ? '正在连接内置异地组网…' : '内置组网待机中（按账号严格隔离，免装 Tailscale）');
+  }
+
+  const autoStartOn = !!(state && state.autoStart);
+  const autoStartSw = document.getElementById('setAutoStartSwitch');
+  if (autoStartSw) autoStartSw.classList.toggle('on', autoStartOn);
+  const autoStartSub = document.getElementById('setAutoStartSub');
+  if (autoStartSub) {
+    autoStartSub.textContent = autoStartOn
+      ? '已开启 · 登录电脑时自动运行一次（主动退出或强制退出绝不会复活拉起）'
+      : '已关闭 · 仅在你手动打开 SmartRealm 时运行';
   }
 
   const autoUp = state ? (state.autoUpgrade !== false) : true;

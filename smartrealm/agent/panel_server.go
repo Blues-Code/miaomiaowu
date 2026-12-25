@@ -93,9 +93,10 @@ type trayTaskItem struct {
 
 type trayState struct {
 	NeedsEnroll bool               `json:"needsEnroll,omitempty"`
-	Theme       string             `json:"theme,omitempty"`
-	MeshMode    string             `json:"meshMode,omitempty"` // off | builtin | external
-	AutoUpgrade bool               `json:"autoUpgrade"`
+	Theme           string             `json:"theme,omitempty"`
+	MeshMode        string             `json:"meshMode,omitempty"` // off | builtin
+	AutoUpgrade     bool               `json:"autoUpgrade"`
+	AutoStart       bool               `json:"autoStart"`
 	Online          bool               `json:"online"`
 	Version         string             `json:"version"`
 	LatestVersion   string             `json:"latestVersion,omitempty"`
@@ -168,6 +169,8 @@ type trayCallbacks struct {
 	GetMeshMode           func() string
 	OnSetAutoUpgrade      func(enabled bool)
 	GetAutoUpgrade        func() bool
+	OnSetAutoStart        func(enabled bool) error
+	GetAutoStart          func() bool
 	GetLatestVersion      func() string
 	OnCheckUpdate         func() (latest string, hasUpdate bool, err error)
 	OnApplyUpdate         func() error
@@ -1383,6 +1386,9 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		} else {
 			st.AutoUpgrade = true
 		}
+		if cb.GetAutoStart != nil {
+			st.AutoStart = cb.GetAutoStart()
+		}
 		if cb.GetLatestVersion != nil {
 			if lv := strings.TrimSpace(cb.GetLatestVersion()); lv != "" {
 				st.LatestVersion = lv
@@ -1599,6 +1605,15 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		case "setAutoUpgrade":
 			if cb.OnSetAutoUpgrade != nil && req.Enabled != nil {
 				cb.OnSetAutoUpgrade(*req.Enabled)
+			}
+		case "setAutoStart":
+			if cb.OnSetAutoStart != nil && req.Enabled != nil {
+				if err := cb.OnSetAutoStart(*req.Enabled); err != nil {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusBadRequest)
+					_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+					return
+				}
 			}
 		case "checkUpdate":
 			if cb.OnCheckUpdate != nil {
