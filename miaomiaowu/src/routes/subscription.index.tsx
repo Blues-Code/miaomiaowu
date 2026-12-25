@@ -30,6 +30,7 @@ import {
   Network,
   ChevronDown,
   ChevronUp,
+  Download,
 } from 'lucide-react'
 import {
   describeMobileDevice,
@@ -127,6 +128,7 @@ interface DesktopTool {
   icon: string
   scheme: QrSchemeId
   fixedExit?: boolean
+  downloadUrl?: string
   desc: string
   steps: [string, string, string]
 }
@@ -160,6 +162,7 @@ const DESKTOP_PLATFORMS: Array<{
         icon: clashIcon,
         scheme: 'v2rayn',
         fixedExit: true,
+        downloadUrl: 'https://github.com/2dust/v2rayN/releases',
         desc: '传统第三方客户端（兼容模式）',
         steps: [
           '点击下方「复制专属链接」获取完整 Mihomo YAML（?t=clash）',
@@ -175,6 +178,7 @@ const DESKTOP_PLATFORMS: Array<{
         icon: clashIcon,
         scheme: 'clash',
         fixedExit: true,
+        downloadUrl: 'https://github.com/clash-verge-rev/clash-verge-rev/releases',
         desc: '原生 Mihomo 内核 · 支持一键拉起免手动粘贴',
         steps: [
           '确认已安装 Clash Verge Rev / Mihomo Party / FlClash',
@@ -189,6 +193,7 @@ const DESKTOP_PLATFORMS: Array<{
         format: 'surgemac',
         icon: surgeMacIcon,
         scheme: 'surge',
+        downloadUrl: 'https://nssurge.com/',
         desc: 'macOS 经典专业网络工具 · 专属 Surge 配置格式',
         steps: [
           '点击下方「一键拉起」或复制 Surge 专属订阅链接',
@@ -204,6 +209,7 @@ const DESKTOP_PLATFORMS: Array<{
         icon: stashIcon,
         scheme: 'clash',
         fixedExit: true,
+        downloadUrl: 'https://stash.ws/',
         desc: 'Apple 生态原生兼容 Mihomo 两跳链式规则',
         steps: [
           '点击下方「一键拉起」或复制 Stash 订阅地址',
@@ -225,7 +231,8 @@ const DESKTOP_PLATFORMS: Array<{
         icon: clashIcon,
         scheme: 'v2rayn',
         fixedExit: true,
-        desc: 'Windows 主力推荐 · 完整保留两跳固定出口与智能择优',
+        downloadUrl: 'https://github.com/2dust/v2rayN/releases',
+        desc: '传统第三方客户端（兼容模式）',
         steps: [
           '点击下方「复制专属链接」获取完整 Mihomo 配置（?t=clash）',
           '打开 v2rayN → 订阅分组设置 → 添加 → 粘贴 URL 并更新订阅',
@@ -240,6 +247,7 @@ const DESKTOP_PLATFORMS: Array<{
         icon: clashIcon,
         scheme: 'clash',
         fixedExit: true,
+        downloadUrl: 'https://github.com/clash-verge-rev/clash-verge-rev/releases',
         desc: '图形化界面清爽 · 支持本机一键拉起导入',
         steps: [
           '安装并打开 Clash Verge Rev 或 FlClash',
@@ -254,6 +262,7 @@ const DESKTOP_PLATFORMS: Array<{
         format: 'sing-box',
         icon: singboxIcon,
         scheme: 'raw',
+        downloadUrl: 'https://sing-box.sagernet.org/clients/',
         desc: '标准 sing-box JSON 订阅格式输出',
         steps: [
           '点击下方「复制专属链接」获取 sing-box 地址（?t=sing-box）',
@@ -1398,28 +1407,97 @@ function SubscriptionPage() {
                                 ? `[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $env:SR_SERVER="${origin}"; $env:SR_TOKEN="${desktopAgentPair.token}";${desktopAgentPair.label ? ` $env:SR_NAME="${desktopAgentPair.label}";` : ''} irm ${origin}/agent/install.ps1 | iex`
                                 : `curl -fsSL ${origin}/agent/install.sh | bash -s -- --server ${origin} --token ${desktopAgentPair.token}${desktopAgentPair.label ? ` --name "${desktopAgentPair.label}"` : ''}`
                             return (
-                              <div className='space-y-1.5'>
+                              <div className='space-y-2'>
+                                <div className='flex flex-wrap items-center gap-2'>
+                                  {desktopPlat.id === 'windows' && (
+                                    <button
+                                      type='button'
+                                      className={s.primaryBtn}
+                                      style={{ width: 'auto', padding: '0 14px', height: 34, fontSize: 12 }}
+                                      onClick={() => {
+                                        const bat = `@echo off\r\nchcp 65001 >nul\r\necho Starting SmartRealm All-in-One Installer...\r\npowershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $env:SR_SERVER='${origin}'; $env:SR_TOKEN='${desktopAgentPair.token}';${desktopAgentPair.label ? ` $env:SR_NAME='${desktopAgentPair.label.replace(/'/g, '')}';` : ''} irm '${origin}/agent/install.ps1' | iex"\r\npause\r\n`
+                                        const blob = new Blob([bat], { type: 'application/octet-stream' })
+                                        const a = document.createElement('a')
+                                        a.href = URL.createObjectURL(blob)
+                                        a.download = 'SmartRealm-一键安装.bat'
+                                        a.click()
+                                        URL.revokeObjectURL(a.href)
+                                        toast.success('已下载 SmartRealm-一键安装.bat，双击运行即可自动装完')
+                                      }}
+                                    >
+                                      <Download size={13.5} />
+                                      <span>下载双击安装包 (.bat)</span>
+                                    </button>
+                                  )}
+                                  <button
+                                    type='button'
+                                    className={s.secondaryBtn}
+                                    style={{ height: 34, fontSize: 12 }}
+                                    onClick={() => void handleCopy(cmd, `${desktopPlat.label} 全合一安装命令`)}
+                                  >
+                                    {copiedKey === cmd ? <Check size={13} /> : <Copy size={13} />}
+                                    <span>{copiedKey === cmd ? '已复制命令' : '复制终端一键命令'}</span>
+                                  </button>
+                                </div>
                                 <div className='flex items-center gap-2 rounded-lg border border-border bg-background/90 p-2.5'>
                                   <code className='flex-1 break-all font-mono text-[11px] text-foreground select-all'>
                                     {cmd}
                                   </code>
-                                  <button
-                                    type='button'
-                                    className={s.secondaryBtn}
-                                    onClick={() => void handleCopy(cmd, `${desktopPlat.label} 全合一安装命令`)}
-                                  >
-                                    {copiedKey === cmd ? <Check size={13} /> : <Copy size={13} />}
-                                    <span>{copiedKey === cmd ? '已复制' : '复制命令'}</span>
-                                  </button>
                                 </div>
                                 <p className='text-[11px] text-muted-foreground'>
-                                  配对码 10 分钟内有效，已走国内免梯通道 <code>mesh.smartrealm.net</code>。
+                                  配对码 10 分钟内有效，走国内免梯通道 <code>mesh.smartrealm.net</code> 自动下载、验签并启动托盘 S。
                                 </p>
                               </div>
                             )
                           })()}
                         </div>
                       )}
+
+                      {/* Direct Client Binary Downloads (Always visible so users always know where to download) */}
+                      {(() => {
+                        const origin = SR_CN_ENTRY_ORIGIN || (typeof window !== 'undefined' ? window.location.origin : '')
+                        const downloads =
+                          desktopPlat.id === 'macos'
+                            ? [
+                                { label: 'macOS Apple Silicon (M 芯片)', file: 'smartrealm-agent-darwin-arm64', size: '19 MB' },
+                                { label: 'macOS Intel', file: 'smartrealm-agent-darwin-amd64', size: '21 MB' },
+                              ]
+                            : desktopPlat.id === 'windows'
+                              ? [
+                                  { label: 'Windows 64 位 (.exe)', file: 'smartrealm-agent-windows-amd64.exe', size: '21 MB' },
+                                ]
+                              : [
+                                  { label: 'Linux x64 (amd64)', file: 'smartrealm-agent-linux-amd64', size: '23 MB' },
+                                  { label: 'Linux ARM64', file: 'smartrealm-agent-linux-arm64', size: '21 MB' },
+                                ]
+                        return (
+                          <div className='rounded-xl border border-border/70 bg-muted/20 p-3 space-y-2'>
+                            <div className='flex items-center justify-between gap-2 flex-wrap'>
+                              <span className='inline-flex items-center gap-1.5 text-xs font-semibold text-foreground'>
+                                <Download className='size-3.5 text-primary' />
+                                客户端程序直链下载（{desktopPlat.label} · 国内免梯直连）
+                              </span>
+                              <span className='text-[10.5px] text-muted-foreground'>
+                                含 Ed25519 离线签名校验
+                              </span>
+                            </div>
+                            <div className='flex flex-wrap items-center gap-2'>
+                              {downloads.map((d) => (
+                                <a
+                                  key={d.file}
+                                  href={`${origin}/agent/${d.file}`}
+                                  download={d.file}
+                                  className='inline-flex items-center gap-1.5 rounded-lg border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-primary/60 hover:text-primary'
+                                >
+                                  <Download className='size-3.5 text-primary' />
+                                  <span>{d.label}</span>
+                                  <span className='text-[10.5px] text-muted-foreground'>{d.size}</span>
+                                </a>
+                              ))}
+                            </div>
+                          </div>
+                        )
+                      })()}
 
                       {/* Subtle single-line footer actions instead of raw shell blocks */}
                       <div className='flex items-center justify-between gap-2 px-1 text-[11px] text-muted-foreground'>
@@ -1655,6 +1733,17 @@ function SubscriptionPage() {
                                     <a href={desktopLaunchURL} className={s.secondaryBtn}>
                                       <ExternalLink size={14} />
                                       <span>一键拉起</span>
+                                    </a>
+                                  )}
+                                  {desktopTool.downloadUrl && (
+                                    <a
+                                      href={desktopTool.downloadUrl}
+                                      target='_blank'
+                                      rel='noreferrer'
+                                      className={s.secondaryBtn}
+                                    >
+                                      <Download size={14} />
+                                      <span>下载 {desktopTool.short}</span>
                                     </a>
                                   )}
                                 </>
