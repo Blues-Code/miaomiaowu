@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "1.0.0"
+	agentVersion           = "1.0.1"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -1337,6 +1337,54 @@ func cleanupUpgradeResidue() {
 }
 
 func cmdRun(args []string) error {
+	return cmdRunWithMode(args, false)
+}
+
+func tryFocusOrTakeoverRunningInstance() bool {
+	client := &http.Client{Timeout: 800 * time.Millisecond}
+	resp, err := client.Get("http://" + localStatusListenAddr + "/version")
+	if err != nil || resp == nil {
+		return false
+	}
+	var info struct {
+		Exe string `json:"exe"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&info)
+	resp.Body.Close()
+
+	myExe, _ := os.Executable()
+	if r, err := filepath.EvalSymlinks(myExe); err == nil && r != "" {
+		myExe = r
+	}
+	// If the user opened SmartRealm.app while an old CLI ~/.local/bin/smartrealm-agent is running,
+	// cleanly ask the old CLI daemon to quit and hand over to SmartRealm.app!
+	if strings.Contains(myExe, ".app/") && info.Exe != "" && !strings.Contains(info.Exe, ".app/") {
+		log.Printf("single-instance: SmartRealm.app taking over from legacy CLI agent (%s) ...", info.Exe)
+		registerLoginAutostart()
+		req, _ := http.NewRequest(http.MethodPost, "http://"+localStatusListenAddr+"/shutdown", nil)
+		if r2, e2 := client.Do(req); e2 == nil && r2 != nil {
+			r2.Body.Close()
+		}
+		if runtime.GOOS == "darwin" {
+			home, _ := os.UserHomeDir()
+			plist := filepath.Join(home, "Library", "LaunchAgents", "ai.smartrealm.agent.plist")
+			_ = exec.Command("launchctl", "bootout", fmt.Sprintf("gui/%d/ai.smartrealm.agent", os.Getuid())).Run()
+			_ = exec.Command("pkill", "-f", ".local/bin/smartrealm-agent").Run()
+			_ = plist
+		}
+		time.Sleep(800 * time.Millisecond)
+		return false
+	}
+
+	// Same app already running -> bring its main window to front and exit this duplicate process!
+	req, _ := http.NewRequest(http.MethodPost, "http://"+localStatusListenAddr+"/show", nil)
+	if r2, e2 := client.Do(req); e2 == nil && r2 != nil {
+		r2.Body.Close()
+	}
+	return true
+}
+
+func cmdRunWithMode(args []string, interactiveLaunch bool) error {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	cfgPath := fs.String("config", defaultConfigPath(), "Config file path")
 	interval := fs.Duration("interval", 0, "Telemetry report interval")
@@ -1344,6 +1392,11 @@ func cmdRun(args []string) error {
 	_ = fs.Parse(args)
 
 	cleanupUpgradeResidue()
+
+	// Single-instance guard: never spawn duplicate S icons or competing mihomo processes!
+	if !*headless && tryFocusOrTakeoverRunningInstance() {
+		return nil
+	}
 
 	cfg, err := loadConfig(*cfgPath)
 	if err != nil {
@@ -1353,7 +1406,7 @@ func cmdRun(args []string) error {
 		// Brand-new desktop double-click launch: open GUI activation wizard instead of exiting!
 		return cmdRunWithOnboarding(*cfgPath, *interval, *headless)
 	}
-	return runActiveAgent(cfg, *cfgPath, *interval, *headless)
+	return runActiveAgent(cfg, *cfgPath, *interval, *headless, interactiveLaunch)
 }
 
 func cmdRunWithOnboarding(cfgPath string, interval time.Duration, headless bool) error {
@@ -1409,7 +1462,7 @@ func cmdRunWithOnboarding(cfgPath string, interval time.Duration, headless bool)
 	return nil
 }
 
-func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Duration, headlessVal bool) error {
+func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Duration, headlessVal bool, interactiveLaunch bool) error {
 	cfgPath := &cfgPathVal
 	interval := &intervalVal
 	headless := &headlessVal
@@ -1466,7 +1519,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 
 	var triggerUpgradeMu sync.Mutex
 	var triggerUpgradeFn func(string)
-	closeLocalServer := startLocalVersionServer(ctx, cfg, model, osUser, &proxyActive, getActiveClashBase, coreMgr, func(target string) {
+	closeLocalServer := startLocalVersionServer(ctx, stop, cfg, model, osUser, &proxyActive, getActiveClashBase, coreMgr, func(target string) {
 		triggerUpgradeMu.Lock()
 		fn := triggerUpgradeFn
 		triggerUpgradeMu.Unlock()
@@ -1535,6 +1588,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 	}
 
 	runWithTray(ctx, stop, *headless, cfg.Server, trayCallbacks{
+		AutoOpenPanel: interactiveLaunch,
 		OnMeasure: func() {
 			trayActionMu.RLock()
 			fn := trayMeasureFn
@@ -2458,7 +2512,7 @@ func fetchLiveConnections(ctx context.Context, apiBase, secret string) (*liveCon
 // startLocalVersionServer binds ONLY on 127.0.0.1:28931 and serves a tiny read-only
 // GET /version JSON payload, CORS-protected GET /connections snapshot, and POST /upgrade trigger
 // so the SmartRealm web panel can inspect live routing and trigger Ed25519-verified hot-updates.
-func startLocalVersionServer(ctx context.Context, cfg *AgentConfig, model, osUser string, proxyActive *atomic.Bool, getClashBase func() string, coreMgr *CoreManager, onUpgrade func(string)) func() {
+func startLocalVersionServer(ctx context.Context, stopApp context.CancelFunc, cfg *AgentConfig, model, osUser string, proxyActive *atomic.Bool, getClashBase func() string, coreMgr *CoreManager, onUpgrade func(string)) func() {
 	allowedOrigin := strings.TrimRight(strings.TrimSpace(cfg.Server), "/")
 	cnAllowed := strings.TrimRight(strings.TrimSpace(cnEntryOrigin), "/")
 	siteAllowed := strings.TrimRight(strings.TrimSpace(siteOrigin), "/")
@@ -2503,6 +2557,7 @@ func startLocalVersionServer(ctx context.Context, cfg *AgentConfig, model, osUse
 		if len(shortID) > 8 {
 			shortID = shortID[:8]
 		}
+		exePath, _ := os.Executable()
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"version":     "v" + agentVersion,
@@ -2512,11 +2567,34 @@ func startLocalVersionServer(ctx context.Context, cfg *AgentConfig, model, osUse
 			"osUser":      osUser,
 			"os":          runtime.GOOS,
 			"arch":        runtime.GOARCH,
+			"exe":         exePath,
 			"proxyActive": proxyActive != nil && proxyActive.Load(),
 			"autoUpgrade": !cfg.DisableAutoUpgrade,
 			"canTrigger":  true,
 			"canInspect":  true,
 		})
+	})
+	mux.HandleFunc("/show", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		showTrayPanel()
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("/shutdown", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		go func() {
+			time.Sleep(100 * time.Millisecond)
+			if stopApp != nil {
+				stopApp()
+			}
+			stopTray()
+		}()
 	})
 	mux.HandleFunc("/connections", func(w http.ResponseWriter, r *http.Request) {
 		originOK := setCORS(w, r)
@@ -2841,7 +2919,7 @@ func main() {
 	// Double-clicking SmartRealm.app on macOS or SmartRealm.exe on Windows passes no args (or macOS -psn_*).
 	// Default directly into GUI tray/activation mode instead of exiting with CLI usage!
 	if len(os.Args) < 2 || strings.HasPrefix(os.Args[1], "-psn_") {
-		if err := cmdRun(nil); err != nil {
+		if err := cmdRunWithMode(nil, true); err != nil {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 			os.Exit(1)
 		}

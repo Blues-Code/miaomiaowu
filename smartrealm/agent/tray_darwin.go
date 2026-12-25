@@ -10,6 +10,7 @@ package main
 void sr_mac_start(const char *panelURL, const void *iconBytes, int iconLen, int autoShow);
 void sr_mac_set_icon(const void *iconBytes, int iconLen);
 void sr_mac_set_tooltip(const char *tip);
+void sr_mac_show_popover(void);
 void sr_mac_stop(void);
 */
 import "C"
@@ -63,6 +64,15 @@ func setMacTooltip(st trayState) {
 	cs := C.CString(tip)
 	defer C.free(unsafe.Pointer(cs))
 	C.sr_mac_set_tooltip(cs)
+}
+
+func showTrayPanel() {
+	trayMu.Lock()
+	active := trayActive
+	trayMu.Unlock()
+	if active {
+		C.sr_mac_show_popover()
+	}
 }
 
 func stopTray() {

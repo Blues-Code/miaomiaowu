@@ -93,6 +93,15 @@ func updateWinMenu(st trayState) {
 	}
 }
 
+func showTrayPanel() {
+	trayMu.Lock()
+	u := trayPanelURL
+	trayMu.Unlock()
+	if u != "" {
+		go openWindowsMiniPanel(u)
+	}
+}
+
 func stopTray() {
 	trayMu.Lock()
 	active := trayActive

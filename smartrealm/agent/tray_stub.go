@@ -91,6 +91,8 @@ func trayTaskFinish(_, _ string, _ error) {}
 
 func updateTrayState(_ trayState) {}
 
+func showTrayPanel() {}
+
 func stopTray() {}
 
 func runWithTray(_ context.Context, _ context.CancelFunc, _ bool, _ string, _ trayCallbacks, worker func()) {

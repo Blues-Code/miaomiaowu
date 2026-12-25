@@ -3,43 +3,79 @@
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
 
-@interface SRPopoverDelegate : NSObject <NSApplicationDelegate, NSPopoverDelegate>
+@interface SRAppDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate>
 @property (strong) NSStatusItem *statusItem;
-@property (strong) NSPopover *popover;
+@property (strong) NSWindow *mainWindow;
 @property (strong) WKWebView *webView;
 @property (strong) NSString *panelURL;
-@property (strong) id eventMonitor;
+@property (assign) BOOL autoShowOnLaunch;
 @end
 
-static SRPopoverDelegate *srDelegate = nil;
+static SRAppDelegate *srDelegate = nil;
 
-@implementation SRPopoverDelegate
+@implementation SRAppDelegate
+
+- (void)setupMainMenu {
+    NSMenu *mainMenu = [[NSMenu alloc] init];
+    NSMenuItem *appItem = [[NSMenuItem alloc] init];
+    [mainMenu addItem:appItem];
+
+    NSMenu *appMenu = [[NSMenu alloc] initWithTitle:@"SmartRealm"];
+    [appMenu addItemWithTitle:@"显示主窗口" action:@selector(showMainWindow:) keyEquivalent:@"0"];
+    [appMenu addItem:[NSMenuItem separatorItem]];
+    [appMenu addItemWithTitle:@"隐藏窗口" action:@selector(hideMainWindow:) keyEquivalent:@"w"];
+    [appMenu addItemWithTitle:@"退出 SmartRealm" action:@selector(terminate:) keyEquivalent:@"q"];
+    [appItem setSubmenu:appMenu];
+
+    // Edit menu so Cmd+C / Cmd+V / Cmd+A work inside activation & search inputs
+    NSMenuItem *editItem = [[NSMenuItem alloc] init];
+    [mainMenu addItem:editItem];
+    NSMenu *editMenu = [[NSMenu alloc] initWithTitle:@"编辑"];
+    [editMenu addItemWithTitle:@"撤销" action:@selector(undo:) keyEquivalent:@"z"];
+    [editMenu addItemWithTitle:@"剪切" action:@selector(cut:) keyEquivalent:@"x"];
+    [editMenu addItemWithTitle:@"拷贝" action:@selector(copy:) keyEquivalent:@"c"];
+    [editMenu addItemWithTitle:@"粘贴" action:@selector(paste:) keyEquivalent:@"v"];
+    [editMenu addItemWithTitle:@"全选" action:@selector(selectAll:) keyEquivalent:@"a"];
+    [editItem setSubmenu:editMenu];
+
+    [NSApp setMainMenu:mainMenu];
+}
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     (void)notification;
-    // Accessory policy: no Dock icon, lives cleanly in macOS menu bar
-    [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+    // Regular macOS desktop app: shows in Dock, Cmd+Tab, and opens a real resizable window
+    [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+    [self setupMainMenu];
 
+    // Menu bar quick-access S icon
     self.statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
     NSStatusBarButton *btn = self.statusItem.button;
     btn.target = self;
-    btn.action = @selector(togglePopover:);
+    btn.action = @selector(toggleMainWindow:);
     btn.toolTip = @"SmartRealm";
 
-    NSViewController *vc = [[NSViewController alloc] init];
+    // Native desktop application window
+    NSRect frame = NSMakeRect(0, 0, 440, 680);
+    NSWindowStyleMask style = NSWindowStyleMaskTitled |
+                              NSWindowStyleMaskClosable |
+                              NSWindowStyleMaskMiniaturizable |
+                              NSWindowStyleMaskResizable;
+    self.mainWindow = [[NSWindow alloc] initWithContentRect:frame
+                                                  styleMask:style
+                                                    backing:NSBackingStoreBuffered
+                                                      defer:NO];
+    self.mainWindow.title = @"SmartRealm";
+    self.mainWindow.minSize = NSMakeSize(380, 540);
+    self.mainWindow.maxSize = NSMakeSize(640, 920);
+    self.mainWindow.releasedWhenClosed = NO;
+    self.mainWindow.delegate = self;
+    [self.mainWindow center];
+
     WKWebViewConfiguration *cfg = [[WKWebViewConfiguration alloc] init];
     cfg.preferences.javaScriptCanOpenWindowsAutomatically = NO;
-
-    self.webView = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 368, 540) configuration:cfg];
-    [self.webView setValue:@(NO) forKey:@"drawsBackground"];
-    vc.view = self.webView;
-
-    self.popover = [[NSPopover alloc] init];
-    self.popover.contentSize = NSMakeSize(368, 540);
-    self.popover.behavior = NSPopoverBehaviorTransient;
-    self.popover.animates = YES;
-    self.popover.contentViewController = vc;
-    self.popover.delegate = self;
+    self.webView = [[WKWebView alloc] initWithFrame:self.mainWindow.contentView.bounds configuration:cfg];
+    self.webView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    [self.mainWindow.contentView addSubview:self.webView];
 
     if (self.panelURL && self.panelURL.length > 0) {
         NSURL *u = [NSURL URLWithString:self.panelURL];
@@ -47,45 +83,47 @@ static SRPopoverDelegate *srDelegate = nil;
             [self.webView loadRequest:[NSURLRequest requestWithURL:u]];
         }
     }
+
+    if (self.autoShowOnLaunch) {
+        [self showMainWindow:nil];
+    }
 }
 
-- (void)togglePopover:(id)sender {
+// Clicking Dock icon reopens and focuses the main window
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)flag {
     (void)sender;
-    if (self.popover.isShown) {
-        [self closePopover];
+    (void)flag;
+    [self showMainWindow:nil];
+    return YES;
+}
+
+// Clicking the red close button hides to menu bar / Dock instead of killing the VPN
+- (BOOL)windowShouldClose:(NSWindow *)sender {
+    [sender orderOut:nil];
+    return NO;
+}
+
+- (void)showMainWindow:(id)sender {
+    (void)sender;
+    if (!self.mainWindow) return;
+    [self.mainWindow makeKeyAndOrderFront:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+}
+
+- (void)hideMainWindow:(id)sender {
+    (void)sender;
+    if (self.mainWindow) {
+        [self.mainWindow orderOut:nil];
+    }
+}
+
+- (void)toggleMainWindow:(id)sender {
+    (void)sender;
+    if (!self.mainWindow) return;
+    if (self.mainWindow.isVisible && self.mainWindow.isKeyWindow) {
+        [self.mainWindow orderOut:nil];
     } else {
-        NSStatusBarButton *btn = self.statusItem.button;
-        if (!btn) return;
-        [NSApp activateIgnoringOtherApps:YES];
-        [self.popover showRelativeToRect:btn.bounds ofView:btn preferredEdge:NSRectEdgeMinY];
-        // Close popover if user clicks outside anywhere on screen
-        __weak SRPopoverDelegate *weakSelf = self;
-        if (!self.eventMonitor) {
-            self.eventMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:(NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown)
-                                                                       handler:^(NSEvent *event) {
-                (void)event;
-                SRPopoverDelegate *strongSelf = weakSelf;
-                if (strongSelf && strongSelf.popover.isShown) {
-                    [strongSelf closePopover];
-                }
-            }];
-        }
-    }
-}
-
-- (void)closePopover {
-    [self.popover performClose:nil];
-    if (self.eventMonitor) {
-        [NSEvent removeMonitor:self.eventMonitor];
-        self.eventMonitor = nil;
-    }
-}
-
-- (void)popoverDidClose:(NSNotification *)notification {
-    (void)notification;
-    if (self.eventMonitor) {
-        [NSEvent removeMonitor:self.eventMonitor];
-        self.eventMonitor = nil;
+        [self showMainWindow:nil];
     }
 }
 
@@ -108,7 +146,8 @@ static SRPopoverDelegate *srDelegate = nil;
 void sr_mac_start(const char *panelURL, const void *iconBytes, int iconLen, int autoShow) {
     @autoreleasepool {
         [NSApplication sharedApplication];
-        srDelegate = [[SRPopoverDelegate alloc] init];
+        srDelegate = [[SRAppDelegate alloc] init];
+        srDelegate.autoShowOnLaunch = (autoShow != 0);
         if (panelURL) {
             srDelegate.panelURL = [NSString stringWithUTF8String:panelURL];
         }
@@ -117,13 +156,6 @@ void sr_mac_start(const char *panelURL, const void *iconBytes, int iconLen, int 
             NSData *data = [NSData dataWithBytes:iconBytes length:(NSUInteger)iconLen];
             dispatch_async(dispatch_get_main_queue(), ^{
                 [srDelegate updateIconBytes:data];
-            });
-        }
-        if (autoShow) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(450 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
-                if (srDelegate && !srDelegate.popover.isShown) {
-                    [srDelegate togglePopover:nil];
-                }
             });
         }
         [NSApp run];
@@ -154,11 +186,21 @@ void sr_mac_set_tooltip(const char *tip) {
     }
 }
 
-void sr_mac_stop(void) {
+void sr_mac_show_popover(void) {
     @autoreleasepool {
         dispatch_async(dispatch_get_main_queue(), ^{
             if (srDelegate) {
-                [srDelegate closePopover];
+                [srDelegate showMainWindow:nil];
+            }
+        });
+    }
+}
+
+void sr_mac_stop(void) {
+    @autoreleasepool {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (srDelegate && srDelegate.mainWindow) {
+                [srDelegate.mainWindow orderOut:nil];
             }
             [NSApp terminate:nil];
         });
