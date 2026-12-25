@@ -249,6 +249,7 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
   }
   const snapshot = monitor.isError ? undefined : monitor.data;
   const [selected, select] = useState<number | null>(null);
+  const [trendDeviceId, setTrendDeviceId] = useState<string | null>(null);
   const [expandedRow, setExpandedRow] = useState<number | null>(null);
   const [drawerFocus, setDrawerFocus] = useState<Record<number, string>>({});
   const inspectorRef = useRef<HTMLDivElement | null>(null);
@@ -592,8 +593,14 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                 color: sl.color,
                 pct: percent(sl.fraction),
               })),
-              onToggle: toggle,
-              onClear: () => select(null),
+              onToggle: (id: number) => {
+                setTrendDeviceId(null);
+                toggle(id);
+              },
+              onClear: () => {
+                select(null);
+                setTrendDeviceId(null);
+              },
             }}
           />
         ) : (
@@ -738,7 +745,10 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                   <button
                     type="button"
                     className={s.filterPill}
-                    onClick={() => select(null)}
+                    onClick={() => {
+                      select(null);
+                      setTrendDeviceId(null);
+                    }}
                   >
                     聚焦：{active.name}
                     <X size={12} />
@@ -1068,6 +1078,7 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                           style={{ "--lane-accent": r.color } as React.CSSProperties}
                           onClick={() => {
                             setExpandedRow(r.id);
+                            setTrendDeviceId(null);
                             if (active?.id !== r.id) select(r.id);
                           }}
                         >
@@ -1258,12 +1269,16 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                               className={s.deckTab}
                               data-kind="desktop"
                               data-fresh={fresh ? "true" : "false"}
-                              onClick={() =>
+                              onClick={() => {
                                 setDrawerFocus((prev) => ({
                                   ...prev,
                                   [focusedRow.id]: key,
-                                }))
-                              }
+                                }));
+                                if (!single && active?.id !== focusedRow.id) {
+                                  select(focusedRow.id);
+                                }
+                                setTrendDeviceId(d.device);
+                              }}
                             >
                               <i
                                 className={s.dockDot}
@@ -1420,8 +1435,37 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
             <div className={s.analyticsPrimary}>
               <Trends
                 data={live}
-                id={active?.id}
+                id={active?.id ?? (single ? rows[0]?.id : undefined)}
                 name={active?.name ?? (single ? rows[0].name : "全部订阅")}
+                deviceId={trendDeviceId}
+                devices={
+                  active
+                    ? live.clients[active.id]?.devices ?? []
+                    : single && rows[0]
+                      ? live.clients[rows[0].id]?.devices ?? []
+                      : []
+                }
+                onSelectDevice={(did) => {
+                  setTrendDeviceId(did);
+                  if (did) {
+                    const targetFid = active?.id ?? (single ? rows[0]?.id : undefined);
+                    if (targetFid != null) {
+                      setExpandedRow(targetFid);
+                      setDrawerFocus((prev) => ({
+                        ...prev,
+                        [targetFid]: `d:${did}`,
+                      }));
+                    }
+                  }
+                }}
+                onResetAll={
+                  !single && active
+                    ? () => {
+                        select(null);
+                        setTrendDeviceId(null);
+                      }
+                    : undefined
+                }
               />
             </div>
             {profile.data?.is_admin && (

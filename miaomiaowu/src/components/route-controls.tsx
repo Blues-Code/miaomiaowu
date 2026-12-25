@@ -81,6 +81,7 @@ export type Device = {
     upRate: number;
     downRate: number;
     day?: string;
+    history?: [number, number, number][];
   };
   values?: Record<string, number>;
   tested?: number;

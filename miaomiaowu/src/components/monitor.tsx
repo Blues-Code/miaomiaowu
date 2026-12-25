@@ -595,10 +595,18 @@ export function Trends({
   data,
   id,
   name,
+  deviceId,
+  devices,
+  onSelectDevice,
+  onResetAll,
 }: {
   data: Status;
   id?: number;
   name: string;
+  deviceId?: string | null;
+  devices?: Device[];
+  onSelectDevice?: (deviceId: string | null) => void;
+  onResetAll?: () => void;
 }) {
   const [days, set] = useState(1);
   const [mode, setMode] = useState<"combo" | "bar" | "line">("combo");
@@ -606,6 +614,12 @@ export function Trends({
     ? [data.clients[id]].filter(Boolean)
     : Object.values(data.clients);
   if (!people.length) return null;
+  const scopedDevices = devices ?? (id ? (data.clients[id]?.devices ?? []) : []);
+  const activeDevice =
+    deviceId && scopedDevices.length > 0
+      ? scopedDevices.find((d) => d.device === deviceId) ?? null
+      : null;
+
   const end = Math.floor(data.time / 3600),
     today = Math.floor((end + 8) / 24) * 24 - 8;
   const start = today - (days - 1) * 24;
@@ -622,27 +636,69 @@ export function Trends({
     }),
   );
   let total = 0;
-  people.forEach((c) =>
-    c.history.forEach(([bucket, u, d]) => {
-      const p = points[Math.floor((bucket - start) / (days === 1 ? 1 : 24))];
+  if (activeDevice) {
+    const devHist = activeDevice.traffic?.history ?? [];
+    if (devHist.length > 0) {
+      devHist.forEach(([bucket, u, d]) => {
+        const p = points[Math.floor((bucket - start) / (days === 1 ? 1 : 24))];
+        if (p) {
+          p.up = (p.up ?? 0) + u;
+          p.down = (p.down ?? 0) + d;
+          p.total = p.up + p.down;
+          total += u + d;
+        }
+      });
+    } else if (
+      activeDevice.traffic &&
+      activeDevice.traffic.todayUp + activeDevice.traffic.todayDown > 0
+    ) {
+      const p = points[points.length - 1];
       if (p) {
-        p.up = (p.up ?? 0) + u;
-        p.down = (p.down ?? 0) + d;
+        p.up = activeDevice.traffic.todayUp;
+        p.down = activeDevice.traffic.todayDown;
         p.total = p.up + p.down;
-        total += u + d;
+        total = p.total;
       }
-    }),
-  );
+    }
+  } else {
+    people.forEach((c) =>
+      c.history.forEach(([bucket, u, d]) => {
+        const p = points[Math.floor((bucket - start) / (days === 1 ? 1 : 24))];
+        if (p) {
+          p.up = (p.up ?? 0) + u;
+          p.down = (p.down ?? 0) + d;
+          p.total = p.up + p.down;
+          total += u + d;
+        }
+      }),
+    );
+  }
   const peak = Math.max(0, ...points.map((p) => p.total ?? 0));
   const nonEmptyBuckets = points.filter((p) => (p.total ?? 0) > 0).length;
   const avgBucket = nonEmptyBuckets > 0 ? total / nonEmptyBuckets : 0;
   const first = Math.max(...people.map((x) => x.started));
   const showBars = mode === "combo" || mode === "bar";
   const showLines = mode === "combo" || mode === "line";
+  const displayTitle = activeDevice
+    ? `${activeDevice.displayName || activeDevice.device} · 设备流量趋势`
+    : `${name} · 流量趋势`;
   return (
     <section className={s.trend}>
       <h2>
-        {name} · 流量趋势
+        <span className={s.trendTitleLeft}>
+          <span>{displayTitle}</span>
+          {activeDevice && <span className={s.trendScopeTag}>本机代理口径</span>}
+          {onResetAll && (
+            <button
+              type="button"
+              className={s.trendBackBtn}
+              onClick={onResetAll}
+              title="清除成员筛选，返回查看全部订阅汇总趋势"
+            >
+              ← 全部订阅
+            </button>
+          )}
+        </span>
         <div className={s.trendControls}>
           <div className={s.tabs} role="group" aria-label="图表样式">
             {(
@@ -676,6 +732,34 @@ export function Trends({
           </div>
         </div>
       </h2>
+      {scopedDevices.length > 0 && onSelectDevice && (
+        <div className={s.trendScopeBar} role="group" aria-label="按设备筛选流量趋势">
+          <button
+            type="button"
+            className={s.trendScopeBtn}
+            aria-pressed={!activeDevice}
+            onClick={() => onSelectDevice(null)}
+          >
+            {name} 全部
+          </button>
+          {scopedDevices.map((d) => {
+            const devToday =
+              d.traffic ? d.traffic.todayUp + d.traffic.todayDown : 0;
+            return (
+              <button
+                key={d.device}
+                type="button"
+                className={s.trendScopeBtn}
+                aria-pressed={activeDevice?.device === d.device}
+                onClick={() => onSelectDevice(d.device)}
+              >
+                <span>{d.displayName || d.device}</span>
+                {devToday > 0 && <small>{bytes(devToday)}</small>}
+              </button>
+            );
+          })}
+        </div>
+      )}
       <div className={s.trendKpiBar}>
         <div className={s.trendKpiTile}>
           <span>{days === 1 ? "今日合计" : `近 ${days} 天合计`}</span>
@@ -692,9 +776,11 @@ export function Trends({
       </div>
       <div className={s.trendMeta}>
         <p>
-          {first > start * 3600
-            ? "采样自 " + date(first) + " " + clock(first) + " · "
-            : ""}
+          {activeDevice && activeDevice.traffic
+            ? `累计 ↑${bytes(activeDevice.traffic.totalUp)} · ↓${bytes(activeDevice.traffic.totalDown)} · `
+            : first > start * 3600
+              ? "采样自 " + date(first) + " " + clock(first) + " · "
+              : ""}
           UTC+8
         </p>
         <div className={s.trendLegend} aria-hidden>
