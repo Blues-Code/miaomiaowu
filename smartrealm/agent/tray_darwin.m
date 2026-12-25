@@ -13,6 +13,8 @@
 @property (assign) BOOL mainLoaded;
 @property (strong) NSString *panelURL;
 @property (assign) BOOL autoShowOnLaunch;
+@property (assign) NSRect preRemoteFrame;
+@property (assign) BOOL hasPreRemoteFrame;
 @property (strong) NSMutableDictionary<NSString *, NSWindow *> *remoteWindows;
 @end
 
@@ -120,13 +122,19 @@ static SRAppDelegate *srDelegate = nil;
     self.mainWindow.titlebarAppearsTransparent = YES;
     self.mainWindow.movableByWindowBackground = NO;
     self.mainWindow.minSize = NSMakeSize(900, 620);
-    self.mainWindow.maxSize = NSMakeSize(1600, 1100);
+    self.mainWindow.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
     self.mainWindow.releasedWhenClosed = NO;
     self.mainWindow.delegate = self;
     [self.mainWindow center];
 
     WKWebViewConfiguration *cfg = [[WKWebViewConfiguration alloc] init];
     cfg.preferences.javaScriptCanOpenWindowsAutomatically = NO;
+    if (@available(macOS 10.12, *)) {
+        cfg.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
+    }
+    if (@available(macOS 12.3, *)) {
+        cfg.preferences.elementFullscreenEnabled = YES;
+    }
     [cfg.userContentController addScriptMessageHandler:self name:@"srNative"];
 
     self.webView = [[WKWebView alloc] initWithFrame:self.mainWindow.contentView.bounds configuration:cfg];
@@ -309,6 +317,47 @@ static SRAppDelegate *srDelegate = nil;
     self.statusItem.button.toolTip = tip;
 }
 
+- (void)applyMainWindowMode:(NSString *)mode {
+    if (!self.mainWindow || !mode) return;
+    BOOL isFS = (self.mainWindow.styleMask & NSWindowStyleMaskFullScreen) != 0;
+    if ([mode isEqualToString:@"toggleFullscreen"]) {
+        [self.mainWindow toggleFullScreen:nil];
+    } else if ([mode isEqualToString:@"enterRemote"]) {
+        if (!isFS) {
+            if (!self.hasPreRemoteFrame) {
+                self.preRemoteFrame = self.mainWindow.frame;
+                self.hasPreRemoteFrame = YES;
+            }
+            NSScreen *scr = self.mainWindow.screen ?: [NSScreen mainScreen];
+            if (scr) {
+                NSRect vf = scr.visibleFrame;
+                CGFloat w = floor(vf.size.width * 0.94);
+                CGFloat h = floor(vf.size.height * 0.94);
+                if (w < 1200) w = vf.size.width;
+                if (h < 760) h = vf.size.height;
+                NSRect target = NSMakeRect(
+                    vf.origin.x + floor((vf.size.width - w) / 2.0),
+                    vf.origin.y + floor((vf.size.height - h) / 2.0),
+                    w, h);
+                [self.mainWindow setFrame:target display:YES animate:YES];
+            }
+        }
+    } else if ([mode isEqualToString:@"exitRemote"]) {
+        if (isFS) {
+            [self.mainWindow toggleFullScreen:nil];
+        }
+        if (self.hasPreRemoteFrame) {
+            NSRect restore = self.preRemoteFrame;
+            self.hasPreRemoteFrame = NO;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((isFS ? 0.45 : 0.01) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                if (self.mainWindow && (self.mainWindow.styleMask & NSWindowStyleMaskFullScreen) == 0) {
+                    [self.mainWindow setFrame:restore display:YES animate:YES];
+                }
+            });
+        }
+    }
+}
+
 @end
 
 void sr_mac_start(const char *panelURL, const void *iconBytes, int iconLen, int autoShow) {
@@ -372,6 +421,18 @@ void sr_mac_show_popover(void) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if (srDelegate) {
                 [srDelegate showMainWindow:nil];
+            }
+        });
+    }
+}
+
+void sr_mac_window_mode(const char *mode) {
+    if (!mode) return;
+    @autoreleasepool {
+        NSString *m = [NSString stringWithUTF8String:mode];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (srDelegate) {
+                [srDelegate applyMainWindowMode:m];
             }
         });
     }

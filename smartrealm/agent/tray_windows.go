@@ -34,14 +34,110 @@ var (
 	procSetForegroundWindow = winUser32.NewProc("SetForegroundWindow")
 	procSendMessageW        = winUser32.NewProc("SendMessageW")
 	procLoadImageW          = winUser32.NewProc("LoadImageW")
+	procGetWindowLongW      = winUser32.NewProc("GetWindowLongW")
+	procSetWindowLongW      = winUser32.NewProc("SetWindowLongW")
+	procGetWindowRect       = winUser32.NewProc("GetWindowRect")
+	procSetWindowPos        = winUser32.NewProc("SetWindowPos")
+	procMonitorFromWindow   = winUser32.NewProc("MonitorFromWindow")
+	procGetMonitorInfoW     = winUser32.NewProc("GetMonitorInfoW")
 	winIconOnce             sync.Once
 	winIconSmall            uintptr
 	winIconBig              uintptr
 
-	winPanelMu   sync.Mutex
-	winPanelWV   webview2.WebView
-	winPanelHWND uintptr
+	winPanelMu       sync.Mutex
+	winPanelWV       webview2.WebView
+	winPanelHWND     uintptr
+	winFullscreen    bool
+	winSavedStyle    uintptr
+	winSavedRect     winRect
+	winWasMaximized  bool
 )
+
+type winRect struct {
+	Left, Top, Right, Bottom int32
+}
+
+type winMonitorInfo struct {
+	CbSize    uint32
+	RcMonitor winRect
+	RcWork    winRect
+	DwFlags   uint32
+}
+
+func setMainWindowMode(mode string) {
+	winPanelMu.Lock()
+	hwnd := winPanelHWND
+	if hwnd == 0 {
+		winPanelMu.Unlock()
+		return
+	}
+	const (
+		swMaximize          = 3
+		swRestore           = 9
+		gwlStyle            = ^uintptr(15) // -16
+		wsOverlappedWindow  = 0x00CF0000
+		wsMaximized         = 0x01000000
+		monitorDefaultNear  = 2
+		swpFrameChanged     = 0x0020
+		swpNoOwnerZOrder    = 0x0200
+		swpShowWindow       = 0x0040
+	)
+	exitFS := func() {
+		if !winFullscreen {
+			return
+		}
+		winFullscreen = false
+		if winSavedStyle != 0 {
+			procSetWindowLongW.Call(hwnd, gwlStyle, winSavedStyle)
+		}
+		w := winSavedRect.Right - winSavedRect.Left
+		h := winSavedRect.Bottom - winSavedRect.Top
+		if w > 100 && h > 100 {
+			procSetWindowPos.Call(hwnd, 0,
+				uintptr(winSavedRect.Left), uintptr(winSavedRect.Top),
+				uintptr(w), uintptr(h),
+				swpFrameChanged|swpNoOwnerZOrder|swpShowWindow)
+		}
+		if winWasMaximized {
+			procShowWindow.Call(hwnd, swMaximize)
+		}
+	}
+	switch strings.TrimSpace(mode) {
+	case "enterRemote":
+		if !winFullscreen {
+			procShowWindow.Call(hwnd, swMaximize)
+		}
+	case "exitRemote":
+		exitFS()
+		procShowWindow.Call(hwnd, swRestore)
+	case "toggleFullscreen":
+		if winFullscreen {
+			exitFS()
+		} else {
+			style, _, _ := procGetWindowLongW.Call(hwnd, gwlStyle)
+			winSavedStyle = style
+			winWasMaximized = (style & wsMaximized) != 0
+			procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&winSavedRect)))
+			mon, _, _ := procMonitorFromWindow.Call(hwnd, monitorDefaultNear)
+			var mi winMonitorInfo
+			mi.CbSize = uint32(unsafe.Sizeof(mi))
+			ok, _, _ := procGetMonitorInfoW.Call(mon, uintptr(unsafe.Pointer(&mi)))
+			if ok != 0 {
+				winFullscreen = true
+				procSetWindowLongW.Call(hwnd, gwlStyle, style & ^uintptr(wsOverlappedWindow))
+				w := mi.RcMonitor.Right - mi.RcMonitor.Left
+				h := mi.RcMonitor.Bottom - mi.RcMonitor.Top
+				procSetWindowPos.Call(hwnd, 0,
+					uintptr(mi.RcMonitor.Left), uintptr(mi.RcMonitor.Top),
+					uintptr(w), uintptr(h),
+					swpFrameChanged|swpNoOwnerZOrder|swpShowWindow)
+			} else {
+				procShowWindow.Call(hwnd, swMaximize)
+			}
+		}
+	}
+	winPanelMu.Unlock()
+}
 
 func winAppProfileDir() string {
 	if base, err := os.UserCacheDir(); err == nil && base != "" {

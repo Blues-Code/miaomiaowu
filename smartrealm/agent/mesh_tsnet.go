@@ -547,7 +547,93 @@ func startTSNetRemoteProxy(srv *tsnet.Server, port int, remoteMgr *RemoteManager
 	return ln, pSrv
 }
 
-const viewerZhInjectScript = `<script>(function(){try{Object.defineProperty(navigator,'language',{get:function(){return 'zh-CN';},configurable:true});Object.defineProperty(navigator,'languages',{get:function(){return ['zh-CN','zh'];},configurable:true});}catch(_){}document.title='SmartRealm 远程桌面';window.addEventListener('DOMContentLoaded',function(){document.querySelectorAll('.connectionBrand span').forEach(function(el){if(el.textContent==='TailRemote')el.textContent='SmartRealm 远程桌面';});});})();</script>`
+const viewerZhInjectScript = `<script>(function(){
+try{Object.defineProperty(navigator,'language',{get:function(){return 'zh-CN';},configurable:true});Object.defineProperty(navigator,'languages',{get:function(){return ['zh-CN','zh'];},configurable:true});}catch(_){}
+document.title='SmartRealm 远程桌面';
+window.addEventListener('DOMContentLoaded',function(){document.querySelectorAll('.connectionBrand span').forEach(function(el){if(el.textContent==='TailRemote')el.textContent='SmartRealm 远程桌面';});});
+// 1. Uncap client-side maxWidth/maxHeight on /api/offer when not in Data Saver so 2K/4K/Retina hosts stream at full native resolution
+try{
+  var origFetch=window.fetch;
+  if(typeof origFetch==='function'){
+    window.fetch=function(input,init){
+      try{
+        var u=(typeof input==='string')?input:(input&&input.url?input.url:'');
+        if(u&&u.indexOf('/api/offer')!==-1&&init&&typeof init.body==='string'){
+          var obj=JSON.parse(init.body);
+          if(obj&&!obj.maxBitrateMbps){
+            obj.maxWidth=Math.max(Number(obj.maxWidth)||0,3840);
+            obj.maxHeight=Math.max(Number(obj.maxHeight)||0,2160);
+            if(Number(obj.fps)>0&&Number(obj.fps)<60)obj.fps=60;
+            init=Object.assign({},init,{body:JSON.stringify(obj)});
+          }
+        }
+      }catch(_){}
+      return origFetch.call(this,input,init);
+    };
+  }
+}catch(_){}
+// 2. Track active WebRTC peer connection and stream live resolution/FPS/codec/bitrate/RTT to SmartRealm parent bar
+var srLastPC=null,srPrevBytes=0,srPrevTs=0;
+try{
+  var OrigPC=window.RTCPeerConnection;
+  if(typeof OrigPC==='function'){
+    var WrappedPC=function(){
+      var pc=new (Function.prototype.bind.apply(OrigPC,[null].concat(Array.prototype.slice.call(arguments))))();
+      srLastPC=pc;srPrevBytes=0;srPrevTs=0;
+      return pc;
+    };
+    WrappedPC.prototype=OrigPC.prototype;
+    Object.setPrototypeOf(WrappedPC,OrigPC);
+    window.RTCPeerConnection=WrappedPC;
+  }
+}catch(_){}
+setInterval(function(){
+  if(window.parent===window)return;
+  var vid=document.getElementById('screen');
+  var out={type:'sr-remote-stats',width:(vid&&vid.videoWidth)||0,height:(vid&&vid.videoHeight)||0,fps:0,mbps:0,rtt:-1,codec:''};
+  if(srLastPC&&srLastPC.connectionState==='connected'&&typeof srLastPC.getStats==='function'){
+    srLastPC.getStats().then(function(stats){
+      var codecs={};
+      stats.forEach(function(r){if(r.type==='codec'&&r.id)codecs[r.id]=r;});
+      stats.forEach(function(r){
+        if(r.type==='inbound-rtp'&&r.kind==='video'){
+          if(r.frameWidth)out.width=r.frameWidth;
+          if(r.frameHeight)out.height=r.frameHeight;
+          if(r.framesPerSecond)out.fps=Math.round(r.framesPerSecond);
+          var bytes=Number(r.bytesReceived)||0,ts=Number(r.timestamp)||Date.now();
+          if(srPrevTs>0&&ts>srPrevTs&&bytes>=srPrevBytes){
+            out.mbps=Math.round(((bytes-srPrevBytes)*8/((ts-srPrevTs)*1000))*10)/10;
+          }
+          srPrevBytes=bytes;srPrevTs=ts;
+          if(r.codecId&&codecs[r.codecId]&&codecs[r.codecId].mimeType){
+            out.codec=String(codecs[r.codecId].mimeType).split('/').pop().toUpperCase();
+          }
+        }
+        if(r.type==='candidate-pair'&&(r.selected||r.nominated&&r.state==='succeeded')&&Number.isFinite(r.currentRoundTripTime)){
+          out.rtt=Math.round(r.currentRoundTripTime*1000);
+        }
+      });
+      try{window.parent.postMessage(out,'*');}catch(_){}
+    }).catch(function(){try{window.parent.postMessage(out,'*');}catch(_){}});
+  }else if(out.width>0){
+    try{window.parent.postMessage(out,'*');}catch(_){}
+  }
+},1500);
+// 3. Parent toolbar commands -> open TailRemote Display/Resolution or Stream/Codec drawer cleanly
+window.addEventListener('message',function(e){
+  var d=e&&e.data;
+  if(!d||typeof d.type!=='string')return;
+  if(d.type==='sr-open-display'){
+    var mb=document.getElementById('displayMoreButton');
+    var db=document.getElementById('displayButton');
+    var target=(mb&&mb.offsetParent!==null)?mb:db;
+    if(target)target.click();
+  }else if(d.type==='sr-open-stream'){
+    var qb=document.getElementById('qualityButton');
+    if(qb)qb.click();
+  }
+});
+})();</script>`
 
 // PrepareEmbedRemoteURL authenticates against the remote peer (verifying temp or permanent code when needed)
 // and returns a local 127.0.0.1 loopback URL with X-Frame-Options stripped & Simplified Chinese (zh-CN) forced

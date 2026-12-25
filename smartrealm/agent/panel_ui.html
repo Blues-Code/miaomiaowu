@@ -739,12 +739,23 @@
   }
   .remote-stage-overlay.open { display: flex; }
   .remote-stage-bar {
-    height: 44px; flex-shrink: 0; padding: 0 16px 0 80px;
-    background: #102030; border-bottom: 1px solid rgba(148,189,214,0.16);
-    display: flex; align-items: center; justify-content: space-between; gap: 12px; color: #E2EDF4;
+    height: 40px; flex-shrink: 0; padding: 0 14px 0 80px;
+    background: #0F1D2C; border-bottom: 1px solid rgba(148,189,214,0.16);
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; color: #E2EDF4;
   }
-  body.os-win .remote-stage-bar { padding-left: 16px; }
-  .remote-stage-title { font-size: 13px; font-weight: 700; display: flex; align-items: center; gap: 10px; }
+  body.os-win .remote-stage-bar { padding-left: 14px; }
+  .remote-stage-title { font-size: 13px; font-weight: 700; display: flex; align-items: center; gap: 9px; min-width: 0; }
+  .remote-stream-badge {
+    font-size: 11px; font-weight: 600; color: #9FD4E8;
+    background: rgba(79, 179, 217, 0.14); border: 1px solid rgba(79, 179, 217, 0.28);
+    padding: 2px 8px; border-radius: 99px; white-space: nowrap;
+    font-family: "SF Mono", Menlo, Consolas, ui-monospace, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+  .remote-bar-btn {
+    background: rgba(255,255,255,0.09); border: 1px solid rgba(255,255,255,0.16); color: #E8F1F8;
+  }
+  .remote-bar-btn:hover { background: rgba(255,255,255,0.18); border-color: rgba(255,255,255,0.28); color: #ffffff; }
   .remote-stage-frame { flex: 1; width: 100%; border: none; background: #0B1622; }
 
   .enroll-overlay {
@@ -1500,11 +1511,14 @@
 <div class="remote-stage-overlay" id="remoteStageOverlay">
   <div class="remote-stage-bar" data-drag="1">
     <div class="remote-stage-title" data-nodrag="1">
-      <button class="btn btn-sm" style="background:rgba(255,255,255,0.1);border-color:rgba(255,255,255,0.18);color:#fff;" onclick="closeRemoteStage()">← 返回设备列表</button>
+      <button class="btn btn-sm remote-bar-btn" onclick="closeRemoteStage()">← 返回</button>
       <span id="remoteStageTitle">SmartRealm 远程桌面</span>
+      <span class="remote-stream-badge hidden" id="remoteStreamBadge"></span>
     </div>
-    <div style="display:flex;gap:8px;" data-nodrag="1">
-      <button class="btn btn-sm" style="background:rgba(255,255,255,0.1);border-color:rgba(255,255,255,0.18);color:#fff;" onclick="toggleRemoteStageFullscreen()">全屏</button>
+    <div style="display:flex;align-items:center;gap:6px;" data-nodrag="1">
+      <button class="btn btn-sm remote-bar-btn" onclick="remoteFrameCmd('sr-open-display')" data-tip="切换显示器、调整分辨率、1:1 原尺寸或添加虚拟高分屏">显示 / 分辨率</button>
+      <button class="btn btn-sm remote-bar-btn" onclick="remoteFrameCmd('sr-open-stream')" data-tip="切换原画高清 / 省流模式与 H.265 / H.264 编码">画质 / 编码</button>
+      <button class="btn btn-sm remote-bar-btn" onclick="toggleRemoteStageFullscreen()" data-tip="切换原生全屏以获得最高清晰度">全屏</button>
       <button class="btn btn-sm btn-danger-soft" onclick="closeRemoteStage()">断开连接</button>
     </div>
   </div>
@@ -1908,19 +1922,50 @@ async function updateTempRotatePolicy(val) {
 }
 
 function openRemoteStage(embedUrl, title) {
-  document.getElementById('remoteStageTitle').textContent = 'SmartRealm 远程桌面 · ' + (title || '远程设备');
+  document.getElementById('remoteStageTitle').textContent = '远程桌面 · ' + (title || '远程设备');
+  const badge = document.getElementById('remoteStreamBadge');
+  badge.textContent = '原画高清连接中…';
+  badge.classList.remove('hidden');
   document.getElementById('remoteStageFrame').src = embedUrl;
   document.getElementById('remoteStageOverlay').classList.add('open');
+  // Automatically expand native window to ~94% screen / maximized for sharp native-resolution viewing
+  apiPost('/api/action', { action: 'windowMode', mode: 'enterRemote' }).catch(() => {});
 }
 function closeRemoteStage() {
   document.getElementById('remoteStageOverlay').classList.remove('open');
   document.getElementById('remoteStageFrame').src = 'about:blank';
+  document.getElementById('remoteStreamBadge').classList.add('hidden');
+  apiPost('/api/action', { action: 'windowMode', mode: 'exitRemote' }).catch(() => {});
 }
 function toggleRemoteStageFullscreen() {
-  const el = document.getElementById('remoteStageOverlay');
-  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-  else if (el.requestFullscreen) el.requestFullscreen().catch(() => {});
+  apiPost('/api/action', { action: 'windowMode', mode: 'toggleFullscreen' }).catch(() => {
+    const el = document.getElementById('remoteStageOverlay');
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    else if (el.requestFullscreen) el.requestFullscreen().catch(() => {});
+  });
 }
+function remoteFrameCmd(type) {
+  const f = document.getElementById('remoteStageFrame');
+  if (f && f.contentWindow) {
+    try { f.contentWindow.postMessage({ type }, '*'); } catch (_) {}
+  }
+}
+window.addEventListener('message', (e) => {
+  const d = e && e.data;
+  if (!d || d.type !== 'sr-remote-stats') return;
+  const badge = document.getElementById('remoteStreamBadge');
+  if (!badge) return;
+  const parts = [];
+  if (d.width > 0 && d.height > 0) parts.push(d.width + '×' + d.height);
+  if (d.fps > 0) parts.push(d.fps + 'fps');
+  if (d.codec) parts.push(d.codec);
+  if (d.mbps > 0) parts.push(d.mbps.toFixed(1) + ' Mbps');
+  if (d.rtt >= 0) parts.push(d.rtt + 'ms');
+  if (parts.length) {
+    badge.textContent = parts.join(' · ');
+    badge.classList.remove('hidden');
+  }
+});
 
 function toggleInputVis(inputId, btn) {
   const inp = document.getElementById(inputId);

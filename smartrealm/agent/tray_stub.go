@@ -119,6 +119,8 @@ func openURLInBrowser(_ string) {}
 
 func openRemoteViewerWindow(_, _ string) {}
 
+func setMainWindowMode(_ string) {}
+
 func runWithTray(_ context.Context, _ context.CancelFunc, _ bool, _ string, _ trayCallbacks, worker func()) {
 	worker()
 }

@@ -11,6 +11,7 @@ void sr_mac_start(const char *panelURL, const void *iconBytes, int iconLen, int 
 void sr_mac_set_icon(const void *iconBytes, int iconLen);
 void sr_mac_set_tooltip(const char *tip);
 void sr_mac_open_remote_window(const char *urlStr, const char *title);
+void sr_mac_window_mode(const char *mode);
 void sr_mac_show_popover(void);
 void sr_mac_stop(void);
 */
@@ -92,6 +93,18 @@ func openRemoteViewerWindow(targetURL, title string) {
 	defer C.free(unsafe.Pointer(cURL))
 	defer C.free(unsafe.Pointer(cTitle))
 	C.sr_mac_open_remote_window(cURL, cTitle)
+}
+
+func setMainWindowMode(mode string) {
+	trayMu.Lock()
+	active := trayActive
+	trayMu.Unlock()
+	if !active || strings.TrimSpace(mode) == "" {
+		return
+	}
+	cMode := C.CString(strings.TrimSpace(mode))
+	defer C.free(unsafe.Pointer(cMode))
+	C.sr_mac_window_mode(cMode)
 }
 
 func showTrayPanel() {

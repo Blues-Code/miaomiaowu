@@ -987,6 +987,7 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			Password          string `json:"password"`
 			SameAccountNoCode *bool  `json:"sameAccountNoCode"`
 			RotatePolicy      string `json:"rotatePolicy"`
+			Mode              string `json:"mode"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "bad request", http.StatusBadRequest)
@@ -1115,6 +1116,8 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			}
 		case "showMain":
 			showTrayPanel()
+		case "windowMode":
+			setMainWindowMode(req.Mode)
 		case "connectRemote":
 			if cb.OnConnectRemote != nil {
 				embedURL, needCode, err := cb.OnConnectRemote(req.DeviceID, req.IP, req.URL, req.Name, req.Code)
