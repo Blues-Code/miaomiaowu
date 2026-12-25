@@ -179,7 +179,14 @@ func (m *MeshManager) Start(ctx context.Context) error {
 		authKey = key
 	}
 
-	host := sanitizeMeshHostname(detectComputerName())
+	rawHost := strings.TrimSpace(detectComputerName())
+	if rawHost == "" {
+		rawHost = strings.TrimSpace(m.cfg.Label)
+	}
+	host := rawHost
+	if host == "" {
+		host = sanitizeMeshHostname(rawHost)
+	}
 	srv := &tsnet.Server{
 		Dir:        dir,
 		Hostname:   host,
@@ -390,8 +397,21 @@ func (m *MeshManager) QueryMeshState() (trayMeshState, bool) {
 		State:     st.BackendState,
 		Peers:     []trayMeshPeer{},
 	}
+	normalizePeerKey := func(s string) string {
+		clean := meshHostSanitizeRe.ReplaceAllString(strings.ToLower(strings.TrimSpace(s)), "")
+		return strings.ReplaceAll(clean, "-", "")
+	}
+	selfKey := ""
 	if st.Self != nil {
+		friendly := strings.TrimSpace(detectComputerName())
+		if friendly == "" {
+			friendly = strings.TrimSpace(m.cfg.Label)
+		}
 		res.SelfName = strings.TrimSpace(st.Self.HostName)
+		if friendly != "" && (res.SelfName == "" || normalizePeerKey(res.SelfName) == normalizePeerKey(friendly)) {
+			res.SelfName = friendly
+		}
+		selfKey = normalizePeerKey(res.SelfName)
 		if up, ok := st.User[st.Self.UserID]; ok {
 			acct := strings.TrimSpace(up.LoginName)
 			acct = strings.TrimPrefix(acct, "sr-")
@@ -426,6 +446,11 @@ func (m *MeshManager) QueryMeshState() (trayMeshState, bool) {
 	}
 	for _, p := range st.Peer {
 		if p == nil {
+			continue
+		}
+		pName := strings.TrimSpace(p.HostName)
+		if !p.Online && selfKey != "" && normalizePeerKey(pName) == selfKey {
+			// Skip stale offline ghost duplicate of this same computer (e.g. left over after switching external Tailscale -> built-in tsnet)
 			continue
 		}
 		ipStr := ""
