@@ -11,7 +11,9 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
+	"unsafe"
 
 	"fyne.io/systray"
 )
@@ -33,6 +35,80 @@ func winAppProfileDir() string {
 	return ""
 }
 
+var (
+	winUser32           = syscall.NewLazyDLL("user32.dll")
+	procEnumWindows     = winUser32.NewProc("EnumWindows")
+	procIsWindowVisible = winUser32.NewProc("IsWindowVisible")
+	procGetWindowTextW  = winUser32.NewProc("GetWindowTextW")
+	procSendMessageW    = winUser32.NewProc("SendMessageW")
+	procLoadImageW      = winUser32.NewProc("LoadImageW")
+	winIconOnce         sync.Once
+	winIconSmall        uintptr
+	winIconBig          uintptr
+)
+
+func loadWinAppIcons() (small, big uintptr) {
+	winIconOnce.Do(func() {
+		base, err := os.UserCacheDir()
+		if err != nil || base == "" {
+			return
+		}
+		icoPath := filepath.Join(base, "SmartRealm", "SmartRealm.ico")
+		_ = os.MkdirAll(filepath.Dir(icoPath), 0o700)
+		if err := os.WriteFile(icoPath, appIconICO, 0o600); err != nil {
+			return
+		}
+		p, err := syscall.UTF16PtrFromString(icoPath)
+		if err != nil {
+			return
+		}
+		const (
+			imageIcon      = 1
+			lrLoadFromFile = 0x00000010
+		)
+		winIconSmall, _, _ = procLoadImageW.Call(0, uintptr(unsafe.Pointer(p)), imageIcon, 16, 16, lrLoadFromFile)
+		winIconBig, _, _ = procLoadImageW.Call(0, uintptr(unsafe.Pointer(p)), imageIcon, 48, 48, lrLoadFromFile)
+	})
+	return winIconSmall, winIconBig
+}
+
+func stampWindowsAppIcon() {
+	small, big := loadWinAppIcons()
+	if small == 0 && big == 0 {
+		return
+	}
+	const (
+		wmSetIcon = 0x0080
+		iconSmall = 0
+		iconBig   = 1
+	)
+	cb := syscall.NewCallback(func(hwnd uintptr, _ uintptr) uintptr {
+		vis, _, _ := procIsWindowVisible.Call(hwnd)
+		if vis == 0 {
+			return 1
+		}
+		var buf [128]uint16
+		n, _, _ := procGetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+		if n == 0 {
+			return 1
+		}
+		title := syscall.UTF16ToString(buf[:n])
+		if title == "SmartRealm" || strings.HasPrefix(title, "SmartRealm ") {
+			if small != 0 {
+				procSendMessageW.Call(hwnd, wmSetIcon, iconSmall, small)
+			}
+			if big != 0 {
+				procSendMessageW.Call(hwnd, wmSetIcon, iconBig, big)
+			}
+		}
+		return 1
+	})
+	for i := 0; i < 12; i++ {
+		time.Sleep(350 * time.Millisecond)
+		procEnumWindows.Call(cb, 0)
+	}
+}
+
 func openWindowsMiniPanel(panelURL string) {
 	if panelURL == "" {
 		return
@@ -46,6 +122,7 @@ func openWindowsMiniPanel(panelURL string) {
 		args = append(args, "--user-data-dir="+prof)
 	}
 	if err := exec.Command("msedge.exe", args...).Start(); err == nil {
+		go stampWindowsAppIcon()
 		return
 	}
 	openURLInBrowser(panelURL)

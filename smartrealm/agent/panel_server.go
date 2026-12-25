@@ -37,6 +37,12 @@ var trayWinOnICO []byte
 //go:embed icons/tray_win_off.ico
 var trayWinOffICO []byte
 
+//go:embed icons/app_icon.ico
+var appIconICO []byte
+
+//go:embed icons/app_icon.png
+var appIconPNG []byte
+
 type trayRouteItem struct {
 	Name     string `json:"name"`
 	Provider string `json:"provider"`
@@ -835,6 +841,18 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 	checkTok := func(r *http.Request) bool {
 		return r.URL.Query().Get("t") == tok
 	}
+
+	mux.HandleFunc("/favicon.ico", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/x-icon")
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		_, _ = w.Write(appIconICO)
+	})
+
+	mux.HandleFunc("/icon.png", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		_, _ = w.Write(appIconPNG)
+	})
 
 	mux.HandleFunc("/panel", func(w http.ResponseWriter, r *http.Request) {
 		if !checkTok(r) {
