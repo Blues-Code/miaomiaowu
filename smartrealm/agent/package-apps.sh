@@ -8,7 +8,7 @@ set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DIST="${DIST:-$DIR/dist}"
 APPS_OUT="${APPS_OUT:-$DIR/dist-apps}"
-VERSION="${VERSION:-1.5.7}"
+VERSION="${VERSION:-1.6.0}"
 
 rm -rf "$APPS_OUT"
 mkdir -p "$APPS_OUT"
@@ -107,7 +107,17 @@ PLIST
   hdiutil create -volname "SmartRealm" -srcfolder "$STAGE" -ov -format UDZO "$OUT_DMG" >/dev/null
 done
 
-# 3. Copy icon-embedded Windows GUI executable with friendly App name
+# 3. Copy icon-embedded Windows GUI executable (portable) & build custom-path NSIS Setup installer
 cp "$DIST/smartrealm-agent-windows-amd64.exe" "$APPS_OUT/SmartRealm-Windows-x64.exe"
+
+if command -v makensis >/dev/null 2>&1 && [ -f "$DIR/installer_windows.nsi" ]; then
+  echo "Creating $APPS_OUT/SmartRealm-Windows-x64-Setup.exe ..."
+  makensis -V2 \
+    -DVERSION="$VERSION" \
+    -DSRC_EXE="$DIST/smartrealm-agent-windows-amd64.exe" \
+    -DICON_FILE="$DIR/icons/app_icon.ico" \
+    -DOUT_FILE="$APPS_OUT/SmartRealm-Windows-x64-Setup.exe" \
+    "$DIR/installer_windows.nsi"
+fi
 
 ls -lh "$APPS_OUT"

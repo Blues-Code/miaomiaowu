@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"unsafe"
 
 	"fyne.io/systray"
+	webview2 "github.com/jchv/go-webview2"
 )
 
 var (
@@ -26,26 +28,29 @@ var (
 	winAutoItem    *systray.MenuItem
 )
 
+var (
+	winUser32               = syscall.NewLazyDLL("user32.dll")
+	procShowWindow          = winUser32.NewProc("ShowWindow")
+	procSetForegroundWindow = winUser32.NewProc("SetForegroundWindow")
+	procSendMessageW        = winUser32.NewProc("SendMessageW")
+	procLoadImageW          = winUser32.NewProc("LoadImageW")
+	winIconOnce             sync.Once
+	winIconSmall            uintptr
+	winIconBig              uintptr
+
+	winPanelMu   sync.Mutex
+	winPanelWV   webview2.WebView
+	winPanelHWND uintptr
+)
+
 func winAppProfileDir() string {
 	if base, err := os.UserCacheDir(); err == nil && base != "" {
-		dir := filepath.Join(base, "SmartRealm", "ui-profile")
+		dir := filepath.Join(base, "SmartRealm", "webview2")
 		_ = os.MkdirAll(dir, 0o700)
 		return dir
 	}
 	return ""
 }
-
-var (
-	winUser32           = syscall.NewLazyDLL("user32.dll")
-	procEnumWindows     = winUser32.NewProc("EnumWindows")
-	procIsWindowVisible = winUser32.NewProc("IsWindowVisible")
-	procGetWindowTextW  = winUser32.NewProc("GetWindowTextW")
-	procSendMessageW    = winUser32.NewProc("SendMessageW")
-	procLoadImageW      = winUser32.NewProc("LoadImageW")
-	winIconOnce         sync.Once
-	winIconSmall        uintptr
-	winIconBig          uintptr
-)
 
 func loadWinAppIcons() (small, big uintptr) {
 	winIconOnce.Do(func() {
@@ -72,75 +77,158 @@ func loadWinAppIcons() (small, big uintptr) {
 	return winIconSmall, winIconBig
 }
 
-func stampWindowsAppIcon() {
-	small, big := loadWinAppIcons()
-	if small == 0 && big == 0 {
+func applyIconToHWND(hwnd uintptr) {
+	if hwnd == 0 {
 		return
 	}
+	small, big := loadWinAppIcons()
 	const (
 		wmSetIcon = 0x0080
 		iconSmall = 0
 		iconBig   = 1
 	)
-	cb := syscall.NewCallback(func(hwnd uintptr, _ uintptr) uintptr {
-		vis, _, _ := procIsWindowVisible.Call(hwnd)
-		if vis == 0 {
-			return 1
-		}
-		var buf [128]uint16
-		n, _, _ := procGetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
-		if n == 0 {
-			return 1
-		}
-		title := syscall.UTF16ToString(buf[:n])
-		if title == "SmartRealm" || strings.HasPrefix(title, "SmartRealm ") {
-			if small != 0 {
-				procSendMessageW.Call(hwnd, wmSetIcon, iconSmall, small)
-			}
-			if big != 0 {
-				procSendMessageW.Call(hwnd, wmSetIcon, iconBig, big)
-			}
-		}
-		return 1
-	})
-	for i := 0; i < 12; i++ {
-		time.Sleep(350 * time.Millisecond)
-		procEnumWindows.Call(cb, 0)
+	if small != 0 {
+		procSendMessageW.Call(hwnd, wmSetIcon, iconSmall, small)
 	}
+	if big != 0 {
+		procSendMessageW.Call(hwnd, wmSetIcon, iconBig, big)
+	}
+}
+
+func findWindowsEdgeExecutable() string {
+	candidates := []string{
+		`C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`,
+		`C:\Program Files\Microsoft\Edge\Application\msedge.exe`,
+		`C:\Program Files\Google\Chrome\Application\chrome.exe`,
+		`C:\Program Files (x86)\Google\Chrome\Application\chrome.exe`,
+	}
+	if pf := os.Getenv("ProgramFiles(x86)"); pf != "" {
+		candidates = append([]string{filepath.Join(pf, "Microsoft", "Edge", "Application", "msedge.exe")}, candidates...)
+	}
+	if pf := os.Getenv("ProgramFiles"); pf != "" {
+		candidates = append([]string{filepath.Join(pf, "Microsoft", "Edge", "Application", "msedge.exe")}, candidates...)
+	}
+	for _, p := range candidates {
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			return p
+		}
+	}
+	if p, err := exec.LookPath("msedge.exe"); err == nil && p != "" {
+		return p
+	}
+	return ""
+}
+
+func openEdgeAppFallback(targetURL string, width, height int) {
+	if edge := findWindowsEdgeExecutable(); edge != "" {
+		args := []string{
+			"--app=" + targetURL,
+			fmt.Sprintf("--window-size=%d,%d", width, height),
+			"--disable-features=msEdgeSidebarV2",
+		}
+		if base, err := os.UserCacheDir(); err == nil && base != "" {
+			prof := filepath.Join(base, "SmartRealm", "edge-app-profile")
+			_ = os.MkdirAll(prof, 0o700)
+			args = append(args, "--user-data-dir="+prof)
+		}
+		if err := exec.Command(edge, args...).Start(); err == nil {
+			return
+		}
+	}
+	openURLInBrowser(targetURL)
 }
 
 func openWindowsMiniPanel(panelURL string) {
 	if panelURL == "" {
 		return
 	}
-	args := []string{
-		"--app=" + panelURL,
-		"--window-size=1100,740",
-		"--disable-features=msEdgeSidebarV2",
-	}
-	if prof := winAppProfileDir(); prof != "" {
-		args = append(args, "--user-data-dir="+prof)
-	}
-	if err := exec.Command("msedge.exe", args...).Start(); err == nil {
-		go stampWindowsAppIcon()
+	winPanelMu.Lock()
+	if winPanelWV != nil && winPanelHWND != 0 {
+		hwnd := winPanelHWND
+		winPanelMu.Unlock()
+		const swRestore = 9
+		procShowWindow.Call(hwnd, swRestore)
+		procSetForegroundWindow.Call(hwnd)
 		return
 	}
-	openURLInBrowser(panelURL)
+	winPanelMu.Unlock()
+
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+
+		wv := webview2.NewWithOptions(webview2.WebViewOptions{
+			Debug:     false,
+			DataPath:  winAppProfileDir(),
+			AutoFocus: true,
+			WindowOptions: webview2.WindowOptions{
+				Title:  "SmartRealm",
+				Width:  1100,
+				Height: 740,
+				IconId: 1,
+				Center: true,
+			},
+		})
+		if wv == nil {
+			log.Printf("ui: WebView2 runtime unavailable — falling back to Edge app window")
+			openEdgeAppFallback(panelURL, 1100, 740)
+			return
+		}
+
+		hwnd := uintptr(wv.Window())
+		applyIconToHWND(hwnd)
+		wv.SetSize(960, 640, webview2.HintMin)
+
+		winPanelMu.Lock()
+		winPanelWV = wv
+		winPanelHWND = hwnd
+		winPanelMu.Unlock()
+
+		wv.Navigate(panelURL)
+		wv.Run()
+		wv.Destroy()
+
+		winPanelMu.Lock()
+		if winPanelWV == wv {
+			winPanelWV = nil
+			winPanelHWND = 0
+		}
+		winPanelMu.Unlock()
+	}()
 }
 
-func openRemoteViewerWindow(targetURL, _ string) {
+func openRemoteViewerWindow(targetURL, title string) {
 	targetURL = strings.TrimSpace(targetURL)
 	if targetURL == "" {
 		return
 	}
-	args := []string{"--app=" + targetURL, "--window-size=1240,780"}
-	if prof := winAppProfileDir(); prof != "" {
-		args = append(args, "--user-data-dir="+prof)
+	if strings.TrimSpace(title) == "" {
+		title = "SmartRealm 远程桌面"
 	}
-	if err := exec.Command("msedge.exe", args...).Start(); err == nil {
-		return
-	}
-	openURLInBrowser(targetURL)
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		wv := webview2.NewWithOptions(webview2.WebViewOptions{
+			Debug:     false,
+			DataPath:  winAppProfileDir(),
+			AutoFocus: true,
+			WindowOptions: webview2.WindowOptions{
+				Title:  title,
+				Width:  1240,
+				Height: 780,
+				IconId: 1,
+				Center: true,
+			},
+		})
+		if wv == nil {
+			openEdgeAppFallback(targetURL, 1240, 780)
+			return
+		}
+		applyIconToHWND(uintptr(wv.Window()))
+		wv.Navigate(targetURL)
+		wv.Run()
+		wv.Destroy()
+	}()
 }
 
 func setWinIcon(online bool) {
@@ -213,6 +301,12 @@ func showTrayPanel() {
 }
 
 func stopTray() {
+	winPanelMu.Lock()
+	wv := winPanelWV
+	winPanelMu.Unlock()
+	if wv != nil {
+		wv.Terminate()
+	}
 	trayMu.Lock()
 	active := trayActive
 	trayActive = false

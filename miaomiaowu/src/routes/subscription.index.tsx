@@ -1350,7 +1350,8 @@ function SubscriptionPage() {
                                   ]
                                 : desktopPlat.id === 'windows'
                                   ? [
-                                      { label: '下载 SmartRealm.exe (Win10/11 64位)', file: 'SmartRealm-Windows-x64.exe', primary: true },
+                                      { label: '下载 SmartRealm 安装包 (支持自定义路径)', file: 'SmartRealm-Windows-x64-Setup.exe', primary: true },
+                                      { label: '绿色便携版 (.exe)', file: 'SmartRealm-Windows-x64.exe', primary: false },
                                     ]
                                   : [
                                       { label: '下载 Linux x64', file: '../smartrealm-agent-linux-amd64', primary: true },
@@ -1503,7 +1504,8 @@ function SubscriptionPage() {
                               ]
                             : desktopPlat.id === 'windows'
                               ? [
-                                  { label: 'SmartRealm.exe (Win10/11 64位)', href: `${origin}/agent/core/SmartRealm-Windows-x64.exe` },
+                                  { label: 'SmartRealm 安装包 (支持自定义路径)', href: `${origin}/agent/core/SmartRealm-Windows-x64-Setup.exe` },
+                                  { label: '绿色便携版 (.exe)', href: `${origin}/agent/core/SmartRealm-Windows-x64.exe` },
                                 ]
                               : [
                                   { label: 'Linux x64', href: `${origin}/agent/smartrealm-agent-linux-amd64` },
