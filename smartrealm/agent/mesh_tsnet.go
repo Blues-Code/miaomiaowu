@@ -462,3 +462,51 @@ func startTSNetRemoteProxy(srv *tsnet.Server, port int) (net.Listener, *http.Ser
 	}()
 	return ln, pSrv
 }
+
+// OpenRemoteURL opens a remote desktop URL (e.g. http://100.64.0.3:7444/?token=...) in a browser window.
+// When built-in tsnet is active (so the OS may not have a 100.64.x.x virtual NIC), it automatically
+// creates a local 127.0.0.1 loopback proxy dialed over tsnet.Server.Dial so zero Tailscale app is needed!
+func (m *MeshManager) OpenRemoteURL(rawURL string) (string, error) {
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return "", errors.New("空的远程协助链接")
+	}
+	if !strings.HasPrefix(rawURL, "http://") && !strings.HasPrefix(rawURL, "https://") {
+		rawURL = "http://" + rawURL
+	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil || parsed.Host == "" {
+		return "", errors.New("无效的远程协助链接")
+	}
+
+	m.mu.Lock()
+	srv := m.srv
+	running := m.running
+	m.mu.Unlock()
+
+	openTarget := rawURL
+	// If built-in tsnet is running and target is a 100.64.x.x mesh IP, bridge via local loopback -> tsnet.Dial
+	if running && srv != nil && strings.HasPrefix(parsed.Hostname(), "100.") {
+		ln, lerr := net.Listen("tcp", "127.0.0.1:0")
+		if lerr == nil {
+			targetOrigin := &url.URL{Scheme: parsed.Scheme, Host: parsed.Host}
+			rp := httputil.NewSingleHostReverseProxy(targetOrigin)
+			rp.Transport = &http.Transport{
+				DialContext:     srv.Dial,
+				TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+			}
+			bridgeSrv := &http.Server{Handler: rp, ReadHeaderTimeout: 10 * time.Second}
+			go func() {
+				_ = bridgeSrv.Serve(ln)
+			}()
+			localU := *parsed
+			localU.Scheme = "http"
+			localU.Host = ln.Addr().String()
+			openTarget = localU.String()
+			log.Printf("tsnet: started local viewer bridge %s -> %s", openTarget, parsed.Host)
+		}
+	}
+
+	openURLInBrowser(openTarget)
+	return openTarget, nil
+}

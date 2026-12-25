@@ -12,12 +12,15 @@ type trayRouteItem struct {
 }
 
 type trayMeshPeer struct {
-	Name     string `json:"name"`
-	IP       string `json:"ip"`
-	OS       string `json:"os"`
-	Online   bool   `json:"online"`
-	Self     bool   `json:"self"`
-	LinkType string `json:"linkType"`
+	Name          string `json:"name"`
+	IP            string `json:"ip"`
+	OS            string `json:"os"`
+	Online        bool   `json:"online"`
+	Self          bool   `json:"self"`
+	LinkType      string `json:"linkType"`
+	DeviceID      string `json:"deviceId,omitempty"`
+	RemoteRunning bool   `json:"remoteRunning,omitempty"`
+	RemoteURL     string `json:"remoteUrl,omitempty"`
 }
 
 type trayMeshState struct {
@@ -77,6 +80,8 @@ type trayCallbacks struct {
 	OnStopRemote        func()
 	OnGrantRemote       func()
 	GetRemoteStatus     func() remoteAssistStatus
+	EnrichMeshPeers     func(peers []trayMeshPeer) []trayMeshPeer
+	OnConnectRemote     func(deviceID, meshIP, rawURL string) error
 }
 
 func readLocalMeshState() trayMeshState { return trayMeshState{} }
@@ -94,6 +99,8 @@ func updateTrayState(_ trayState) {}
 func showTrayPanel() {}
 
 func stopTray() {}
+
+func openURLInBrowser(_ string) {}
 
 func runWithTray(_ context.Context, _ context.CancelFunc, _ bool, _ string, _ trayCallbacks, worker func()) {
 	worker()

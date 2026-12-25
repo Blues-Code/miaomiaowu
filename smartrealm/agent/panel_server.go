@@ -42,12 +42,15 @@ type trayRouteItem struct {
 }
 
 type trayMeshPeer struct {
-	Name     string `json:"name"`
-	IP       string `json:"ip"`
-	OS       string `json:"os"`
-	Online   bool   `json:"online"`
-	Self     bool   `json:"self"`
-	LinkType string `json:"linkType"`
+	Name          string `json:"name"`
+	IP            string `json:"ip"`
+	OS            string `json:"os"`
+	Online        bool   `json:"online"`
+	Self          bool   `json:"self"`
+	LinkType      string `json:"linkType"`
+	DeviceID      string `json:"deviceId,omitempty"`
+	RemoteRunning bool   `json:"remoteRunning,omitempty"`
+	RemoteURL     string `json:"remoteUrl,omitempty"`
 }
 
 type trayMeshState struct {
@@ -121,6 +124,8 @@ type trayCallbacks struct {
 	OnStopRemote        func()
 	OnGrantRemote       func()
 	GetRemoteStatus     func() remoteAssistStatus
+	EnrichMeshPeers     func(peers []trayMeshPeer) []trayMeshPeer
+	OnConnectRemote     func(deviceID, meshIP, rawURL string) error
 }
 
 var (
@@ -453,6 +458,8 @@ func taskActionLabel(action string) string {
 		return "开启远程协助"
 	case "stopRemote":
 		return "关闭远程协助"
+	case "connectRemote":
+		return "发起远程控制"
 	case "toggleSysProxy":
 		return "切换系统代理"
 	case "toggleTun":
@@ -819,6 +826,9 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		if cb.GetRemoteStatus != nil {
 			st.Remote = cb.GetRemoteStatus()
 		}
+		if cb.EnrichMeshPeers != nil && len(st.Mesh.Peers) > 0 {
+			st.Mesh.Peers = cb.EnrichMeshPeers(st.Mesh.Peers)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		_ = json.NewEncoder(w).Encode(st)
@@ -871,9 +881,12 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			return
 		}
 		var req struct {
-			Action string `json:"action"`
-			Node   string `json:"node"`
-			Path   string `json:"path"`
+			Action   string `json:"action"`
+			Node     string `json:"node"`
+			Path     string `json:"path"`
+			DeviceID string `json:"deviceId"`
+			IP       string `json:"ip"`
+			URL      string `json:"url"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "bad request", http.StatusBadRequest)
@@ -952,6 +965,12 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		case "grantRemote":
 			if cb.OnGrantRemote != nil {
 				go cb.OnGrantRemote()
+			}
+		case "connectRemote":
+			if cb.OnConnectRemote != nil {
+				go func(did, ip, u string) {
+					_ = cb.OnConnectRemote(did, ip, u)
+				}(req.DeviceID, req.IP, req.URL)
 			}
 		case "quit":
 			go func() {

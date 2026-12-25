@@ -54,19 +54,23 @@ static SRAppDelegate *srDelegate = nil;
     btn.action = @selector(toggleMainWindow:);
     btn.toolTip = @"SmartRealm";
 
-    // Native desktop application window
-    NSRect frame = NSMakeRect(0, 0, 440, 680);
+    // Native landscape desktop application window (UU Remote / native macOS unified style)
+    NSRect frame = NSMakeRect(0, 0, 940, 640);
     NSWindowStyleMask style = NSWindowStyleMaskTitled |
                               NSWindowStyleMaskClosable |
                               NSWindowStyleMaskMiniaturizable |
-                              NSWindowStyleMaskResizable;
+                              NSWindowStyleMaskResizable |
+                              NSWindowStyleMaskFullSizeContentView;
     self.mainWindow = [[NSWindow alloc] initWithContentRect:frame
                                                   styleMask:style
                                                     backing:NSBackingStoreBuffered
                                                       defer:NO];
     self.mainWindow.title = @"SmartRealm";
-    self.mainWindow.minSize = NSMakeSize(380, 540);
-    self.mainWindow.maxSize = NSMakeSize(640, 920);
+    self.mainWindow.titleVisibility = NSWindowTitleHidden;
+    self.mainWindow.titlebarAppearsTransparent = YES;
+    self.mainWindow.movableByWindowBackground = YES;
+    self.mainWindow.minSize = NSMakeSize(780, 520);
+    self.mainWindow.maxSize = NSMakeSize(1440, 1000);
     self.mainWindow.releasedWhenClosed = NO;
     self.mainWindow.delegate = self;
     [self.mainWindow center];

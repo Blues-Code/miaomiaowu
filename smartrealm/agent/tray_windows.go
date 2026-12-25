@@ -26,8 +26,8 @@ func openWindowsMiniPanel(panelURL string) {
 	if panelURL == "" {
 		return
 	}
-	// Prefer Edge app mode (frameless 386x585 mini floating window, preinstalled on Win10/11)
-	if err := exec.Command("msedge.exe", "--app="+panelURL, "--window-size=386,585").Start(); err == nil {
+	// Prefer Edge app mode (landscape 960x660 desktop window, preinstalled on Win10/11)
+	if err := exec.Command("msedge.exe", "--app="+panelURL, "--window-size=960,660").Start(); err == nil {
 		return
 	}
 	openURLInBrowser(panelURL)

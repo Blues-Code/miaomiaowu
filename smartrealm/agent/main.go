@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "1.0.1"
+	agentVersion           = "1.1.0"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -486,11 +486,11 @@ func (c *AgentConfig) signedPost(ctx context.Context, payload map[string]any, ti
 		return body, resp.StatusCode, nil
 	}
 
-	if payload["kind"] == "access" || payload["kind"] == "networkBest" || payload["kind"] == "meshKey" {
+	if payload["kind"] == "access" || payload["kind"] == "networkBest" || payload["kind"] == "meshKey" || payload["kind"] == "peersRemote" || payload["kind"] == "peerStartRemote" {
 		// Observe the direct connection, not the configured HTTP proxy.
 		directTr := &http.Transport{Proxy: nil, DisableKeepAlives: true}
 		body, code, err := doPost(c.overviewURL(), directTr)
-		if (err != nil || code != http.StatusOK) && (payload["kind"] == "access" || payload["kind"] == "meshKey") {
+		if (err != nil || code != http.StatusOK) && payload["kind"] != "networkBest" {
 			cnBase := strings.TrimRight(strings.TrimSpace(cnEntryOrigin), "/")
 			if cnBase != "" && cnBase != strings.TrimRight(strings.TrimSpace(c.Server), "/") {
 				if b2, c2, e2 := doPost(cnBase+"/api/smartrealm/overview", directTr); e2 == nil && c2 == http.StatusOK {
@@ -1587,6 +1587,43 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		}
 	}
 
+	type serverPeerRemote struct {
+		DeviceID      string `json:"deviceId"`
+		Computer      string `json:"computer"`
+		OS            string `json:"os"`
+		MeshIP        string `json:"meshIp"`
+		RemoteRunning bool   `json:"remoteRunning"`
+		RemoteURL     string `json:"remoteUrl"`
+	}
+	var peersRemoteMu sync.Mutex
+	var peersRemoteCache []serverPeerRemote
+	var peersRemoteAt time.Time
+	fetchPeersRemote := func(force bool) []serverPeerRemote {
+		peersRemoteMu.Lock()
+		if !force && time.Since(peersRemoteAt) < 12*time.Second && peersRemoteCache != nil {
+			cp := append([]serverPeerRemote(nil), peersRemoteCache...)
+			peersRemoteMu.Unlock()
+			return cp
+		}
+		peersRemoteMu.Unlock()
+		raw, code, err := cfg.signedPost(ctx, map[string]any{"kind": "peersRemote"}, 8*time.Second)
+		if err != nil || code != http.StatusOK {
+			return nil
+		}
+		var resp struct {
+			Peers []serverPeerRemote `json:"peers"`
+		}
+		if json.Unmarshal(raw, &resp) != nil {
+			return nil
+		}
+		peersRemoteMu.Lock()
+		peersRemoteCache = resp.Peers
+		peersRemoteAt = time.Now()
+		cp := append([]serverPeerRemote(nil), peersRemoteCache...)
+		peersRemoteMu.Unlock()
+		return cp
+	}
+
 	runWithTray(ctx, stop, *headless, cfg.Server, trayCallbacks{
 		AutoOpenPanel: interactiveLaunch,
 		OnMeasure: func() {
@@ -1755,6 +1792,86 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		},
 		GetRemoteStatus: func() remoteAssistStatus {
 			return remoteMgr.Status()
+		},
+		EnrichMeshPeers: func(peers []trayMeshPeer) []trayMeshPeer {
+			srvPeers := fetchPeersRemote(false)
+			if len(srvPeers) == 0 {
+				return peers
+			}
+			byIP := map[string]serverPeerRemote{}
+			byHost := map[string]serverPeerRemote{}
+			for _, sp := range srvPeers {
+				if sp.MeshIP != "" {
+					byIP[sp.MeshIP] = sp
+				}
+				if h := sanitizeMeshHostname(sp.Computer); h != "" {
+					byHost[h] = sp
+				}
+			}
+			out := make([]trayMeshPeer, len(peers))
+			copy(out, peers)
+			for i := range out {
+				var m serverPeerRemote
+				var ok bool
+				if out[i].IP != "" {
+					m, ok = byIP[out[i].IP]
+				}
+				if !ok && out[i].Name != "" {
+					m, ok = byHost[sanitizeMeshHostname(out[i].Name)]
+				}
+				if ok {
+					out[i].DeviceID = m.DeviceID
+					out[i].RemoteRunning = m.RemoteRunning
+					out[i].RemoteURL = m.RemoteURL
+				}
+			}
+			return out
+		},
+		OnConnectRemote: func(deviceID, meshIP, rawURL string) error {
+			tid := "local-connect-" + time.Now().Format("150405.000")
+			detail := strings.TrimSpace(meshIP)
+			if detail == "" {
+				detail = strings.TrimSpace(rawURL)
+			}
+			trayTaskStart(tid, "本机", "connectRemote", detail)
+
+			targetURL := strings.TrimSpace(rawURL)
+			if targetURL == "" && strings.TrimSpace(deviceID) != "" {
+				// Auto-wake TailRemote on target peer and wait up to 10s for its fresh remoteUrl!
+				_, code, err := cfg.signedPost(ctx, map[string]any{
+					"kind":         "peerStartRemote",
+					"targetDevice": strings.TrimSpace(deviceID),
+				}, 8*time.Second)
+				if err != nil || code != http.StatusOK {
+					err2 := fmt.Errorf("远程唤醒目标设备失败 (HTTP %d, %v)", code, err)
+					trayTaskFinish(tid, detail, err2)
+					return err2
+				}
+				deadline := time.Now().Add(10 * time.Second)
+				for time.Now().Before(deadline) {
+					time.Sleep(1200 * time.Millisecond)
+					for _, sp := range fetchPeersRemote(true) {
+						if sp.DeviceID == strings.TrimSpace(deviceID) && sp.RemoteRunning && sp.RemoteURL != "" {
+							targetURL = sp.RemoteURL
+							break
+						}
+					}
+					if targetURL != "" {
+						break
+					}
+				}
+			}
+			if targetURL == "" && strings.TrimSpace(meshIP) != "" {
+				targetURL = fmt.Sprintf("http://%s:%d/", strings.TrimSpace(meshIP), remoteDirectPort)
+			}
+			if targetURL == "" {
+				err := errors.New("目标设备未返回远程协助链接，请确认对方已升级至 v0.9.1+ 且在线")
+				trayTaskFinish(tid, detail, err)
+				return err
+			}
+			_, err := meshMgr.OpenRemoteURL(targetURL)
+			trayTaskFinish(tid, detail, err)
+			return err
 		},
 	}, func() {
 		loggedStandby := false
