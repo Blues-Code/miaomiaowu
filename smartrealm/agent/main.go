@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "1.7.6"
+	agentVersion           = "1.7.7"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -1667,6 +1667,60 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 	}
 
 	var upgradeMu sync.Mutex
+	var latestVerMu sync.RWMutex
+	var cachedLatestVer string
+	setCachedLatestVer := func(v string) {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			return
+		}
+		latestVerMu.Lock()
+		cachedLatestVer = v
+		latestVerMu.Unlock()
+	}
+	getCachedLatestVer := func() string {
+		latestVerMu.RLock()
+		defer latestVerMu.RUnlock()
+		return cachedLatestVer
+	}
+	checkLatestVerNow := func(cctx context.Context) (string, bool, error) {
+		host := detectComputerName()
+		if host == "" {
+			host = runtime.GOOS + "-" + runtime.GOARCH
+		}
+		msg := map[string]any{
+			"kind":         "access",
+			"computer":     host,
+			"agentVersion": "v" + agentVersion,
+		}
+		body, code, err := cfg.signedPost(cctx, msg, 8*time.Second)
+		if err != nil || code != http.StatusOK {
+			return getCachedLatestVer(), false, fmt.Errorf("检查更新失败 (HTTP %d, %v)", code, err)
+		}
+		var ack struct {
+			LatestVersion string `json:"latestVersion"`
+		}
+		if err := json.Unmarshal(body, &ack); err != nil {
+			return getCachedLatestVer(), false, err
+		}
+		lv := strings.TrimSpace(ack.LatestVersion)
+		if lv != "" {
+			setCachedLatestVer(lv)
+		} else {
+			lv = "v" + agentVersion
+		}
+		return lv, compareSemver(lv, "v"+agentVersion) > 0, nil
+	}
+	go func() {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(4 * time.Second):
+			cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			_, _, _ = checkLatestVerNow(cctx)
+			cancel()
+		}
+	}()
 	lastUpgradeAttempt := map[string]time.Time{}
 	tryHotUpgrade := func(latestVer string, cancelActive context.CancelFunc, force bool) {
 		latestVer = strings.TrimSpace(latestVer)
@@ -2079,6 +2133,34 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		GetAutoUpgrade: func() bool {
 			return !cfg.DisableAutoUpgrade
 		},
+		GetLatestVersion: func() string {
+			return getCachedLatestVer()
+		},
+		OnCheckUpdate: func() (string, bool, error) {
+			cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			return checkLatestVerNow(cctx)
+		},
+		OnApplyUpdate: func() error {
+			lv := getCachedLatestVer()
+			if lv == "" || compareSemver(lv, "v"+agentVersion) <= 0 {
+				cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				nlv, hasUp, err := checkLatestVerNow(cctx)
+				cancel()
+				if err != nil {
+					return err
+				}
+				if !hasUp {
+					return errors.New("当前已是最新版本 v" + agentVersion)
+				}
+				lv = nlv
+			}
+			sessionCancelMu.Lock()
+			cs := activeSessionCancel
+			sessionCancelMu.Unlock()
+			go tryHotUpgrade(lv, cs, true)
+			return nil
+		},
 		OnUnbindAccount: func() error {
 			log.Printf("account: unbinding device %s and switching to activation mode ...", cfg.DeviceID[:8])
 			flushTrafficTotals()
@@ -2445,6 +2527,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 								_ = saveConfig(*cfgPath, cfg)
 							}
 							if ack.LatestVersion != "" {
+								setCachedLatestVer(ack.LatestVersion)
 								go tryHotUpgrade(ack.LatestVersion, cancelSession, false)
 							}
 							if rev := strings.TrimSpace(ack.SubRevision); rev != "" {

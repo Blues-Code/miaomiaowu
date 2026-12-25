@@ -96,9 +96,11 @@ type trayState struct {
 	Theme       string             `json:"theme,omitempty"`
 	MeshMode    string             `json:"meshMode,omitempty"` // off | builtin | external
 	AutoUpgrade bool               `json:"autoUpgrade"`
-	Online      bool               `json:"online"`
-	Version     string             `json:"version"`
-	Node        string             `json:"node"`
+	Online          bool               `json:"online"`
+	Version         string             `json:"version"`
+	LatestVersion   string             `json:"latestVersion,omitempty"`
+	UpdateAvailable bool               `json:"updateAvailable,omitempty"`
+	Node            string             `json:"node"`
 	Fixed       string             `json:"fixed"`
 	DelayMs     int                `json:"delayMs"`
 	LossPct     int                `json:"lossPct"`
@@ -166,6 +168,9 @@ type trayCallbacks struct {
 	GetMeshMode           func() string
 	OnSetAutoUpgrade      func(enabled bool)
 	GetAutoUpgrade        func() bool
+	GetLatestVersion      func() string
+	OnCheckUpdate         func() (latest string, hasUpdate bool, err error)
+	OnApplyUpdate         func() error
 	OnUnbindAccount       func() error
 }
 
@@ -1378,6 +1383,12 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		} else {
 			st.AutoUpgrade = true
 		}
+		if cb.GetLatestVersion != nil {
+			if lv := strings.TrimSpace(cb.GetLatestVersion()); lv != "" {
+				st.LatestVersion = lv
+				st.UpdateAvailable = compareSemver(lv, "v"+agentVersion) > 0
+			}
+		}
 		if cb.EnrichMeshPeers != nil && len(st.Mesh.Peers) > 0 {
 			st.Mesh.Peers = cb.EnrichMeshPeers(st.Mesh.Peers)
 		}
@@ -1588,6 +1599,32 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		case "setAutoUpgrade":
 			if cb.OnSetAutoUpgrade != nil && req.Enabled != nil {
 				cb.OnSetAutoUpgrade(*req.Enabled)
+			}
+		case "checkUpdate":
+			if cb.OnCheckUpdate != nil {
+				latest, hasUp, err := cb.OnCheckUpdate()
+				w.Header().Set("Content-Type", "application/json")
+				if err != nil {
+					w.WriteHeader(http.StatusBadGateway)
+					_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"ok":              true,
+					"current":         "v" + agentVersion,
+					"latest":          latest,
+					"updateAvailable": hasUp,
+				})
+				return
+			}
+		case "applyUpdate":
+			if cb.OnApplyUpdate != nil {
+				if err := cb.OnApplyUpdate(); err != nil {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusBadRequest)
+					_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+					return
+				}
 			}
 		case "unbindAccount":
 			if cb.OnUnbindAccount != nil {

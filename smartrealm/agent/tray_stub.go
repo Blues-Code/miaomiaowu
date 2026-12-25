@@ -43,9 +43,11 @@ type trayState struct {
 	Theme       string             `json:"theme,omitempty"`
 	MeshMode    string             `json:"meshMode,omitempty"` // off | builtin | external
 	AutoUpgrade bool               `json:"autoUpgrade"`
-	Online      bool               `json:"online"`
-	Version     string             `json:"version"`
-	Node        string             `json:"node"`
+	Online          bool               `json:"online"`
+	Version         string             `json:"version"`
+	LatestVersion   string             `json:"latestVersion,omitempty"`
+	UpdateAvailable bool               `json:"updateAvailable,omitempty"`
+	Node            string             `json:"node"`
 	Fixed       string             `json:"fixed"`
 	DelayMs     int                `json:"delayMs"`
 	LossPct     int                `json:"lossPct"`
@@ -102,6 +104,9 @@ type trayCallbacks struct {
 	GetMeshMode           func() string
 	OnSetAutoUpgrade      func(enabled bool)
 	GetAutoUpgrade        func() bool
+	GetLatestVersion      func() string
+	OnCheckUpdate         func() (latest string, hasUpdate bool, err error)
+	OnApplyUpdate         func() error
 	OnUnbindAccount       func() error
 }
 
