@@ -533,6 +533,8 @@ function SubscriptionPage() {
   const [localBuiltinRunning, setLocalBuiltinRunning] = useState(false)
   const [probingLocalApps, setProbingLocalApps] = useState(false)
   const [importingAppId, setImportingAppId] = useState<string | null>(null)
+  const [desktopModeTab, setDesktopModeTab] = useState<'allinone' | 'thirdparty'>('allinone')
+  const [showNewPcInstaller, setShowNewPcInstaller] = useState(false)
 
   const probeLocalApps = async () => {
     setProbingLocalApps(true)
@@ -1202,114 +1204,229 @@ function SubscriptionPage() {
                     )}
                   </div>
 
-                  {/* Primary Recommended: All-in-One SmartRealm Client (Zero v2rayN / Tailscale) */}
+                  {/* Clean 2-Tab Mode Switcher: All-in-One Client vs Third-Party Apps */}
                   {!activeFile.raw_output && (
-                    <div className={s.vaultPanel}>
-                      <div className={s.vaultMeta}>
-                        <span className='inline-flex items-center gap-2'>
-                          <span className='inline-flex items-center rounded-full bg-primary px-2 py-0.5 text-[10px] font-semibold text-primary-foreground'>
-                            推荐 · 一步安装
+                    <div
+                      className='grid grid-cols-2 gap-1.5 rounded-xl border border-border/70 bg-muted/40 p-1'
+                      role='tablist'
+                      aria-label='选择电脑接入方式'
+                    >
+                      <button
+                        type='button'
+                        role='tab'
+                        aria-selected={desktopModeTab === 'allinone'}
+                        onClick={() => setDesktopModeTab('allinone')}
+                        className={`flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-all ${
+                          desktopModeTab === 'allinone'
+                            ? 'bg-background text-foreground shadow-xs ring-1 ring-border/70'
+                            : 'text-muted-foreground hover:text-foreground'
+                        }`}
+                      >
+                        <Sparkles className='size-3.5 text-primary' />
+                        <span>全合一客户端</span>
+                        <span className='rounded-full bg-primary/12 px-1.5 py-0.5 text-[10px] font-semibold text-primary'>
+                          推荐
+                        </span>
+                      </button>
+                      <button
+                        type='button'
+                        role='tab'
+                        aria-selected={desktopModeTab === 'thirdparty'}
+                        onClick={() => setDesktopModeTab('thirdparty')}
+                        className={`flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-all ${
+                          desktopModeTab === 'thirdparty'
+                            ? 'bg-background text-foreground shadow-xs ring-1 ring-border/70'
+                            : 'text-muted-foreground hover:text-foreground'
+                        }`}
+                      >
+                        <Laptop className='size-3.5' />
+                        <span>第三方应用 / 手动导入</span>
+                        {localApps.length > 0 && (
+                          <span className='rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300'>
+                            已检测 {localApps.length}
                           </span>
-                          <strong>SmartRealm 全合一客户端（{desktopPlat.label}）</strong>
-                        </span>
-                        <span className='inline-flex items-center gap-1.5 text-[10.5px] text-muted-foreground'>
-                          <span>内置代理</span>·<span>异地组网</span>·<span>远程协助</span>
-                        </span>
-                      </div>
-                      <p className='text-[11.5px] leading-relaxed text-muted-foreground'>
-                        无需再单独安装 <strong>v2rayN</strong> 或 <strong>Tailscale</strong>。执行下方国内免梯命令安装后，自动同步专属订阅并接管系统代理；老用户已装 v2rayN 的也可在托盘「一键切换内置」无感迁移。
-                      </p>
-                      <div className={s.stepsList}>
-                        <div className={s.stepItem}>
-                          <span className={s.stepNum}>1</span>
-                          <span>点右侧「生成一键安装命令」并复制</span>
-                        </div>
-                        <div className={s.stepItem}>
-                          <span className={s.stepNum}>2</span>
-                          <span>{desktopPlat.id === 'windows' ? '打开 PowerShell 粘贴回车，自动装好并常驻托盘 S' : '打开终端粘贴回车，自动装好并常驻顶部菜单栏 S'}</span>
-                        </div>
-                        <div className={s.stepItem}>
-                          <span className={s.stepNum}>3</span>
-                          <span>点托盘 S 一键开关代理、加入异地组网或开启远程协助</span>
-                        </div>
-                      </div>
-                      <div className='flex flex-wrap items-center gap-2'>
-                        <input
-                          type='text'
-                          value={desktopAgentLabel}
-                          onChange={(e) => setDesktopAgentLabel(e.target.value)}
-                          placeholder={`设备备注（可选，如：${desktopPlat.id === 'windows' ? '办公室 Windows' : 'MacBook Pro'}）`}
-                          className='h-9 flex-1 min-w-[180px] rounded-lg border border-border bg-background/80 px-3 text-xs text-foreground outline-none focus:border-primary'
-                        />
-                        <button
-                          type='button'
-                          className={s.primaryBtn}
-                          style={{ width: 'auto', padding: '0 14px', height: 36 }}
-                          disabled={desktopAgentCreating}
-                          onClick={async () => {
-                            if (!activeFile) return
-                            setDesktopAgentCreating(true)
-                            try {
-                              const res = await api.post('/api/smartrealm/overview', {
-                                action: 'device_pair',
-                                fid: String(activeFile.id),
-                                label: desktopAgentLabel.trim(),
-                              })
-                              if (!res.data?.ok || !res.data?.data?.token) {
-                                toast.error(res.data?.detail || '生成电脑配对码失败')
-                              } else {
-                                setDesktopAgentPair({
-                                  token: res.data.data.token,
-                                  fid: activeFile.id,
-                                  label: desktopAgentLabel.trim(),
-                                })
-                                toast.success('已生成 10 分钟一次性安装命令')
-                              }
-                            } catch (e: any) {
-                              toast.error(e?.response?.data?.detail || e?.message || '生成电脑配对码失败')
-                            } finally {
-                              setDesktopAgentCreating(false)
-                            }
-                          }}
-                        >
-                          <Sparkles size={14} />
-                          <span>{desktopAgentCreating ? '生成中...' : '生成一键安装命令'}</span>
-                        </button>
-                      </div>
-                      {desktopAgentPair && desktopAgentPair.fid === activeFile.id && (() => {
-                        const origin = SR_CN_ENTRY_ORIGIN || (typeof window !== 'undefined' ? window.location.origin : '')
-                        const cmd =
-                          desktopPlat.id === 'windows'
-                            ? `[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $env:SR_SERVER="${origin}"; $env:SR_TOKEN="${desktopAgentPair.token}";${desktopAgentPair.label ? ` $env:SR_NAME="${desktopAgentPair.label}";` : ''} irm ${origin}/agent/install.ps1 | iex`
-                            : `curl -fsSL ${origin}/agent/install.sh | bash -s -- --server ${origin} --token ${desktopAgentPair.token}${desktopAgentPair.label ? ` --name "${desktopAgentPair.label}"` : ''}`
-                        return (
-                          <div className='space-y-1.5'>
-                            <div className='flex items-center gap-2 rounded-lg border border-border bg-background/90 p-2.5'>
-                              <code className='flex-1 break-all font-mono text-[11px] text-foreground select-all'>
-                                {cmd}
-                              </code>
-                              <button
-                                type='button'
-                                className={s.secondaryBtn}
-                                onClick={() => void handleCopy(cmd, `${desktopPlat.label} 全合一安装命令`)}
-                              >
-                                {copiedKey === cmd ? <Check size={13} /> : <Copy size={13} />}
-                                <span>{copiedKey === cmd ? '已复制' : '复制命令'}</span>
-                              </button>
+                        )}
+                      </button>
+                    </div>
+                  )}
+
+                  {/* === TAB 1: All-in-One SmartRealm Client === */}
+                  {!activeFile.raw_output && desktopModeTab === 'allinone' && (
+                    <div className='space-y-3'>
+                      {/* When local SmartRealm Agent is already installed on THIS computer */}
+                      {localAgentDetected && (
+                        <div className='rounded-xl border border-emerald-500/30 bg-emerald-500/6 p-3.5 space-y-2.5'>
+                          <div className='flex items-center justify-between gap-2 flex-wrap'>
+                            <div className='flex items-center gap-2'>
+                              <span className='inline-block size-2 rounded-full bg-emerald-500 shadow-[0_0_0_3px_rgba(16,185,129,0.2)]' />
+                              <strong className='text-xs text-foreground'>本机已安装 SmartRealm 全合一客户端</strong>
+                              <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${localBuiltinRunning ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' : 'bg-muted text-muted-foreground'}`}>
+                                {localBuiltinRunning ? '内置内核运行中' : '内置内核就绪'}
+                              </span>
                             </div>
-                            <p className='text-[11px] text-muted-foreground'>
-                              {desktopPlat.id === 'windows'
-                                ? '在 Windows PowerShell（非 CMD）粘贴回车即可完成安装并自动启动托盘 S 图标；配对码 10 分钟内有效。'
-                                : '在终端粘贴回车即可完成安装并自动启动顶部菜单栏 S 图标；配对码 10 分钟内有效。'}
-                            </p>
+                            <button
+                              type='button'
+                              className='inline-flex items-center gap-1 rounded-md border border-border bg-background/80 px-2 py-0.5 text-[11px] text-muted-foreground hover:text-foreground cursor-pointer'
+                              disabled={probingLocalApps}
+                              onClick={() => void probeLocalApps()}
+                            >
+                              <RefreshCw className={`size-3 ${probingLocalApps ? 'animate-spin' : ''}`} />
+                              <span>刷新状态</span>
+                            </button>
                           </div>
-                        )
-                      })()}
-                      <details className='rounded-md border border-border/60 bg-background/40 px-2.5 py-1.5 text-[11px]'>
-                        <summary className='cursor-pointer select-none text-muted-foreground hover:text-foreground'>
+                          <p className='text-[11.5px] leading-relaxed text-muted-foreground'>
+                            可直接把当前订阅一键同步到本机内置内核（免 v2rayN）；异地组网与远程协助在菜单栏 / 托盘 <strong>S 图标</strong> 中一键开关。
+                          </p>
+                          <div className='flex flex-wrap items-center gap-2'>
+                            <button
+                              type='button'
+                              className={s.primaryBtn}
+                              style={{ width: 'auto', padding: '0 14px', height: 34, fontSize: 12 }}
+                              disabled={importingAppId === 'builtin'}
+                              onClick={() =>
+                                void handleDirectImport({
+                                  id: 'builtin',
+                                  name: 'SmartRealm 内置内核',
+                                  format: 'clash',
+                                })
+                              }
+                            >
+                              <Sparkles size={13.5} />
+                              <span>
+                                {importingAppId === 'builtin'
+                                  ? '正在同步生效…'
+                                  : localBuiltinRunning
+                                    ? '一键同步最新订阅'
+                                    : '一键导入并启动内置代理'}
+                              </span>
+                            </button>
+                            <button
+                              type='button'
+                              className={s.secondaryBtn}
+                              style={{ height: 34, fontSize: 12 }}
+                              onClick={() => setShowNewPcInstaller((v) => !v)}
+                            >
+                              <Plus size={13.5} />
+                              <span>{showNewPcInstaller ? '收起新电脑安装' : '给其他新电脑安装'}</span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* New PC 1-Step Installer (always open if agent not detected locally, toggleable otherwise) */}
+                      {(!localAgentDetected || showNewPcInstaller) && (
+                        <div className={s.vaultPanel}>
+                          <div className={s.vaultMeta}>
+                            <span className='inline-flex items-center gap-2'>
+                              <span className='inline-flex items-center rounded-full bg-primary px-2 py-0.5 text-[10px] font-semibold text-primary-foreground'>
+                                一步安装
+                              </span>
+                              <strong>SmartRealm 全合一客户端（{desktopPlat.label}）</strong>
+                            </span>
+                            <span className='inline-flex items-center gap-1.5 text-[10.5px] text-muted-foreground'>
+                              <span>内置代理</span>·<span>异地组网</span>·<span>远程协助</span>
+                            </span>
+                          </div>
+                          <p className='text-[11.5px] leading-relaxed text-muted-foreground'>
+                            新电脑只需安装这 1 个程序，<strong>无需再装 v2rayN、Tailscale 或 TailRemote</strong>。国内免梯直连下载，装完自动拉取订阅并常驻托盘。
+                          </p>
+                          <div className={s.stepsList}>
+                            <div className={s.stepItem}>
+                              <span className={s.stepNum}>1</span>
+                              <span>点击下方「生成一键安装命令」并复制</span>
+                            </div>
+                            <div className={s.stepItem}>
+                              <span className={s.stepNum}>2</span>
+                              <span>
+                                {desktopPlat.id === 'windows'
+                                  ? '打开 Windows PowerShell（非 CMD）粘贴回车，自动安装并常驻托盘 S'
+                                  : '打开终端粘贴回车，自动安装并常驻顶部菜单栏 S'}
+                              </span>
+                            </div>
+                            <div className={s.stepItem}>
+                              <span className={s.stepNum}>3</span>
+                              <span>点托盘 S 一键开关代理、加入异地组网或开启远程协助</span>
+                            </div>
+                          </div>
+                          <div className='flex flex-wrap items-center gap-2'>
+                            <input
+                              type='text'
+                              value={desktopAgentLabel}
+                              onChange={(e) => setDesktopAgentLabel(e.target.value)}
+                              placeholder={`设备备注（可选，如：${desktopPlat.id === 'windows' ? '办公室 Windows' : 'MacBook Pro'}）`}
+                              className='h-9 flex-1 min-w-[180px] rounded-lg border border-border bg-background/80 px-3 text-xs text-foreground outline-none focus:border-primary'
+                            />
+                            <button
+                              type='button'
+                              className={s.primaryBtn}
+                              style={{ width: 'auto', padding: '0 14px', height: 36 }}
+                              disabled={desktopAgentCreating}
+                              onClick={async () => {
+                                if (!activeFile) return
+                                setDesktopAgentCreating(true)
+                                try {
+                                  const res = await api.post('/api/smartrealm/overview', {
+                                    action: 'device_pair',
+                                    fid: String(activeFile.id),
+                                    label: desktopAgentLabel.trim(),
+                                  })
+                                  if (!res.data?.ok || !res.data?.data?.token) {
+                                    toast.error(res.data?.detail || '生成电脑配对码失败')
+                                  } else {
+                                    setDesktopAgentPair({
+                                      token: res.data.data.token,
+                                      fid: activeFile.id,
+                                      label: desktopAgentLabel.trim(),
+                                    })
+                                    toast.success('已生成 10 分钟一次性安装命令')
+                                  }
+                                } catch (e: any) {
+                                  toast.error(e?.response?.data?.detail || e?.message || '生成电脑配对码失败')
+                                } finally {
+                                  setDesktopAgentCreating(false)
+                                }
+                              }}
+                            >
+                              <Sparkles size={14} />
+                              <span>{desktopAgentCreating ? '生成中...' : '生成一键安装命令'}</span>
+                            </button>
+                          </div>
+                          {desktopAgentPair && desktopAgentPair.fid === activeFile.id && (() => {
+                            const origin = SR_CN_ENTRY_ORIGIN || (typeof window !== 'undefined' ? window.location.origin : '')
+                            const cmd =
+                              desktopPlat.id === 'windows'
+                                ? `[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $env:SR_SERVER="${origin}"; $env:SR_TOKEN="${desktopAgentPair.token}";${desktopAgentPair.label ? ` $env:SR_NAME="${desktopAgentPair.label}";` : ''} irm ${origin}/agent/install.ps1 | iex`
+                                : `curl -fsSL ${origin}/agent/install.sh | bash -s -- --server ${origin} --token ${desktopAgentPair.token}${desktopAgentPair.label ? ` --name "${desktopAgentPair.label}"` : ''}`
+                            return (
+                              <div className='space-y-1.5'>
+                                <div className='flex items-center gap-2 rounded-lg border border-border bg-background/90 p-2.5'>
+                                  <code className='flex-1 break-all font-mono text-[11px] text-foreground select-all'>
+                                    {cmd}
+                                  </code>
+                                  <button
+                                    type='button'
+                                    className={s.secondaryBtn}
+                                    onClick={() => void handleCopy(cmd, `${desktopPlat.label} 全合一安装命令`)}
+                                  >
+                                    {copiedKey === cmd ? <Check size={13} /> : <Copy size={13} />}
+                                    <span>{copiedKey === cmd ? '已复制' : '复制命令'}</span>
+                                  </button>
+                                </div>
+                                <p className='text-[11px] text-muted-foreground'>
+                                  配对码 10 分钟内有效，已走国内免梯通道 <code>mesh.smartrealm.net</code>。
+                                </p>
+                              </div>
+                            )
+                          })()}
+                        </div>
+                      )}
+
+                      {/* Compact Upgrade / Uninstall Foldout */}
+                      <details className='rounded-xl border border-border/60 bg-muted/15 px-3 py-2 text-[11.5px]'>
+                        <summary className='cursor-pointer select-none font-medium text-muted-foreground hover:text-foreground'>
                           升级 / 彻底卸载本机 {desktopPlat.label} 客户端
                         </summary>
-                        <div className='mt-2 space-y-1.5'>
+                        <div className='mt-2.5 space-y-1.5'>
                           {(() => {
                             const origin = SR_CN_ENTRY_ORIGIN || (typeof window !== 'undefined' ? window.location.origin : '')
                             const upCmd =
@@ -1325,7 +1442,7 @@ function SubscriptionPage() {
                             return (
                               <>
                                 <div className='flex items-center gap-2'>
-                                  <span className='shrink-0 text-[10px] font-medium text-muted-foreground'>升级</span>
+                                  <span className='shrink-0 text-[10.5px] font-medium text-muted-foreground'>升级</span>
                                   <code className='flex-1 truncate font-mono text-[10.5px] text-foreground'>{upCmd}</code>
                                   <button
                                     type='button'
@@ -1336,7 +1453,7 @@ function SubscriptionPage() {
                                   </button>
                                 </div>
                                 <div className='flex items-center gap-2'>
-                                  <span className='shrink-0 text-[10px] font-medium text-rose-500'>卸载</span>
+                                  <span className='shrink-0 text-[10.5px] font-medium text-rose-500'>卸载</span>
                                   <code className='flex-1 truncate font-mono text-[10.5px] text-foreground'>{unCmd}</code>
                                   <button
                                     type='button'
@@ -1354,252 +1471,246 @@ function SubscriptionPage() {
                     </div>
                   )}
 
-                  {/* Auto-Detected Installed Local Apps -> 1-Click Direct Import */}
-                  {!activeFile.raw_output && localAgentDetected && (
-                    <div className='rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3 space-y-2.5'>
-                      <div className='flex items-center justify-between gap-2 flex-wrap'>
-                        <span className='inline-flex items-center gap-1.5 text-xs font-semibold text-foreground'>
-                          <span className='inline-block size-2 rounded-full bg-emerald-500' />
-                          已检测到本机可导入应用
-                          {localApps.length > 0 && (
-                            <span className='rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300'>
-                              {localApps.length} 个第三方 + 内置内核
+                  {/* === TAB 2: Detected Local Third-Party Apps + Manual Import === */}
+                  {(activeFile.raw_output || desktopModeTab === 'thirdparty') && (
+                    <div className='space-y-3'>
+                      {!activeFile.raw_output && localAgentDetected && (
+                        <div className='rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3 space-y-2'>
+                          <div className='flex items-center justify-between gap-2 flex-wrap'>
+                            <span className='inline-flex items-center gap-1.5 text-xs font-semibold text-foreground'>
+                              <span className='inline-block size-2 rounded-full bg-emerald-500' />
+                              {localApps.length > 0
+                                ? `已检测到本机安装的 ${localApps.length} 个第三方应用`
+                                : '未检测到本机第三方代理应用'}
                             </span>
-                          )}
-                        </span>
-                        <button
-                          type='button'
-                          className='inline-flex items-center gap-1 rounded-md border border-border bg-background/80 px-2 py-0.5 text-[11px] text-muted-foreground hover:text-foreground cursor-pointer'
-                          disabled={probingLocalApps}
-                          onClick={() => void probeLocalApps()}
-                        >
-                          <RefreshCw className={`size-3 ${probingLocalApps ? 'animate-spin' : ''}`} />
-                          <span>重新检测</span>
-                        </button>
-                      </div>
-                      <div className='flex flex-col gap-1.5'>
-                        <div className='flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-background/80 px-2.5 py-2'>
-                          <div className='min-w-0 flex items-center gap-2'>
-                            <span className='text-xs font-semibold text-foreground'>SmartRealm 内置内核</span>
-                            <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${localBuiltinRunning ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' : 'bg-muted text-muted-foreground'}`}>
-                              {localBuiltinRunning ? '运行中' : '就绪'}
-                            </span>
-                          </div>
-                          <button
-                            type='button'
-                            className={s.secondaryBtn}
-                            style={{ height: 28, padding: '0 10px', fontSize: 11.5 }}
-                            disabled={importingAppId === 'builtin'}
-                            onClick={() => void handleDirectImport({ id: 'builtin', name: 'SmartRealm 内置内核', format: 'clash' })}
-                          >
-                            {importingAppId === 'builtin' ? '导入中…' : '一键导入并生效'}
-                          </button>
-                        </div>
-                        {localApps.map((app) => (
-                          <div
-                            key={app.id}
-                            className='flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-background/80 px-2.5 py-2'
-                          >
-                            <div className='min-w-0 flex flex-wrap items-center gap-1.5'>
-                              <span className='text-xs font-semibold text-foreground'>{app.name}</span>
-                              <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${app.running ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' : 'bg-primary/10 text-primary'}`}>
-                                {app.running ? '运行中' : '已安装'}
-                              </span>
-                              <span className='text-[10.5px] text-muted-foreground'>{app.importHint}</span>
-                            </div>
                             <button
                               type='button'
-                              className={s.secondaryBtn}
-                              style={{ height: 28, padding: '0 10px', fontSize: 11.5 }}
-                              disabled={importingAppId === app.id}
-                              onClick={() => void handleDirectImport(app)}
+                              className='inline-flex items-center gap-1 rounded-md border border-border bg-background/80 px-2 py-0.5 text-[11px] text-muted-foreground hover:text-foreground cursor-pointer'
+                              disabled={probingLocalApps}
+                              onClick={() => void probeLocalApps()}
                             >
-                              {importingAppId === app.id ? '导入中…' : '直接导入'}
+                              <RefreshCw className={`size-3 ${probingLocalApps ? 'animate-spin' : ''}`} />
+                              <span>重新检测</span>
                             </button>
                           </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
+                          {localApps.length > 0 && (
+                            <div className='flex flex-col gap-1.5'>
+                              {localApps.map((app) => (
+                                <div
+                                  key={app.id}
+                                  className='flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-background/85 px-2.5 py-2'
+                                >
+                                  <div className='min-w-0 flex flex-wrap items-center gap-1.5'>
+                                    <span className='text-xs font-semibold text-foreground'>{app.name}</span>
+                                    <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${app.running ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' : 'bg-primary/10 text-primary'}`}>
+                                      {app.running ? '运行中' : '已安装'}
+                                    </span>
+                                    <span className='text-[10.5px] text-muted-foreground'>{app.importHint}</span>
+                                  </div>
+                                  <button
+                                    type='button'
+                                    className={s.primaryBtn}
+                                    style={{ width: 'auto', height: 28, padding: '0 12px', fontSize: 11.5 }}
+                                    disabled={importingAppId === app.id}
+                                    onClick={() => void handleDirectImport(app)}
+                                  >
+                                    {importingAppId === app.id ? '导入中…' : '直接导入'}
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
 
-                  {/* Legacy Third-Party Clients (v2rayN / Clash Verge / FlClash) */}
-                  <details open={!!activeFile.raw_output} className='rounded-xl border border-border/70 bg-muted/15 p-3'>
-                    <summary className='cursor-pointer select-none text-xs font-semibold text-muted-foreground hover:text-foreground'>
-                      {activeFile.raw_output
-                        ? '原始订阅链接'
-                        : `兼容模式：手动导入第三方客户端（v2rayN / Clash Verge / FlClash）`}
-                    </summary>
-                    <div className='mt-3 space-y-3'>
-                  {!activeFile.raw_output && (
-                    <div className={s.toolGrid}>
-                      {desktopPlat.tools.map((tool) => {
-                        const isToolActive = tool.id === desktopTool.id
-                        const matchedInstalled = localApps.find((a) => a.toolGroup === tool.scheme)
-                        return (
-                          <button
-                            key={tool.id}
-                            type='button'
-                            className={s.toolCard}
-                            data-active={isToolActive ? 'true' : 'false'}
-                            onClick={() =>
-                              setSelectedDesktopToolByOs((prev) => ({
-                                ...prev,
-                                [desktopPlat.id]: tool.id,
-                              }))
+                      {!activeFile.raw_output && (
+                        <div className={s.toolGrid}>
+                          {desktopPlat.tools.map((tool) => {
+                            const isToolActive = tool.id === desktopTool.id
+                            const matchedInstalled = localApps.find((a) => a.toolGroup === tool.scheme)
+                            return (
+                              <button
+                                key={tool.id}
+                                type='button'
+                                className={s.toolCard}
+                                data-active={isToolActive ? 'true' : 'false'}
+                                onClick={() =>
+                                  setSelectedDesktopToolByOs((prev) => ({
+                                    ...prev,
+                                    [desktopPlat.id]: tool.id,
+                                  }))
+                                }
+                              >
+                                <img src={tool.icon} alt={tool.name} />
+                                <div className={s.toolCardBody}>
+                                  <div className={s.toolCardHead}>
+                                    <strong>{tool.name}</strong>
+                                    <div className='inline-flex items-center gap-1'>
+                                      {matchedInstalled && (
+                                        <span className='rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300'>
+                                          {matchedInstalled.running ? '运行中' : '已安装'}
+                                        </span>
+                                      )}
+                                      <span
+                                        className={s.toolTag}
+                                        data-tone={tool.fixedExit ? 'fixed' : 'single'}
+                                      >
+                                        {tool.fixedExit ? '双跳固定' : '标准'}
+                                      </span>
+                                    </div>
+                                  </div>
+                                  <p className={s.toolDesc}>{tool.desc}</p>
+                                </div>
+                              </button>
+                            )
+                          })}
+                        </div>
+                      )}
+
+                      {/* Desktop Vault & Primary Actions */}
+                      <div className={s.vaultPanel}>
+                        <div className={s.vaultMeta}>
+                          <span>
+                            当前签发：
+                            <strong>
+                              {activeFile.raw_output
+                                ? '原始订阅直出'
+                                : `${desktopPlat.label} · ${desktopTool.short}`}
+                            </strong>
+                          </span>
+                          {!activeFile.raw_output && (
+                            <span className={s.formatBadge}>
+                              ?t={desktopTool.format}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className={s.vaultBox}>
+                          <Link2 className='size-3.5 shrink-0 text-muted-foreground' />
+                          <code
+                            title={
+                              revealDesktopUrl
+                                ? desktopURL
+                                : '已脱敏展示，点右侧眼睛可查看完整链接'
                             }
                           >
-                            <img src={tool.icon} alt={tool.name} />
-                            <div className={s.toolCardBody}>
-                              <div className={s.toolCardHead}>
-                                <strong>{tool.name}</strong>
-                                <div className='inline-flex items-center gap-1'>
-                                  {matchedInstalled && (
-                                    <span className='rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300'>
-                                      {matchedInstalled.running ? '运行中' : '已安装'}
+                            {revealDesktopUrl ? desktopURL : maskUrl(desktopURL)}
+                          </code>
+                          <button
+                            type='button'
+                            className={s.vaultIconBtn}
+                            title={revealDesktopUrl ? '隐藏完整链接' : '查看完整链接'}
+                            onClick={() => setRevealDesktopUrl((v) => !v)}
+                          >
+                            {revealDesktopUrl ? <EyeOff size={13.5} /> : <Eye size={13.5} />}
+                          </button>
+                          <button
+                            type='button'
+                            className={s.vaultIconBtn}
+                            data-copied={copiedKey === desktopURL ? 'true' : undefined}
+                            title='复制完整链接'
+                            onClick={() =>
+                              void handleCopy(
+                                desktopURL,
+                                `${activeShortName} (${desktopTool.short})`
+                              )
+                            }
+                          >
+                            {copiedKey === desktopURL ? <Check size={13.5} /> : <Copy size={13.5} />}
+                          </button>
+                        </div>
+
+                        {(() => {
+                          const matchedApp = !activeFile.raw_output
+                            ? localApps.find((a) => a.toolGroup === desktopTool.scheme)
+                            : undefined
+                          return (
+                            <div className={matchedApp || desktopLaunchURL ? s.actionRow : s.actionRowSingle}>
+                              {matchedApp ? (
+                                <>
+                                  <button
+                                    type='button'
+                                    className={s.primaryBtn}
+                                    disabled={importingAppId === matchedApp.id}
+                                    onClick={() => void handleDirectImport(matchedApp)}
+                                  >
+                                    <Sparkles size={15} />
+                                    <span>
+                                      {importingAppId === matchedApp.id
+                                        ? `正在导入到 ${matchedApp.name}…`
+                                        : `直接导入到 ${matchedApp.name}`}
                                     </span>
-                                  )}
-                                  <span
-                                    className={s.toolTag}
-                                    data-tone={
-                                      tool.fixedExit ? 'fixed' : 'single'
+                                  </button>
+                                  <button
+                                    type='button'
+                                    className={s.secondaryBtn}
+                                    onClick={() =>
+                                      void handleCopy(
+                                        desktopURL,
+                                        `${activeShortName} (${desktopTool.short})`
+                                      )
                                     }
                                   >
-                                    {tool.fixedExit ? '双跳固定' : '标准'}
-                                  </span>
-                                </div>
-                              </div>
-                              <p className={s.toolDesc}>{tool.desc}</p>
+                                    {copiedKey === desktopURL ? <Check size={14} /> : <Copy size={14} />}
+                                    <span>{copiedKey === desktopURL ? '已复制' : '复制链接'}</span>
+                                  </button>
+                                </>
+                              ) : (
+                                <>
+                                  <button
+                                    type='button'
+                                    className={s.primaryBtn}
+                                    data-copied={copiedKey === desktopURL ? 'true' : undefined}
+                                    onClick={() =>
+                                      void handleCopy(
+                                        desktopURL,
+                                        `${activeShortName} (${desktopTool.short})`
+                                      )
+                                    }
+                                  >
+                                    {copiedKey === desktopURL ? <Check size={15} /> : <Copy size={15} />}
+                                    <span>
+                                      {copiedKey === desktopURL
+                                        ? '已复制电脑订阅链接'
+                                        : activeFile.raw_output
+                                          ? '复制原始订阅链接'
+                                          : `复制 ${desktopTool.short} 专属链接`}
+                                    </span>
+                                  </button>
+                                  {desktopLaunchURL && (
+                                    <a href={desktopLaunchURL} className={s.secondaryBtn}>
+                                      <ExternalLink size={14} />
+                                      <span>一键拉起</span>
+                                    </a>
+                                  )}
+                                </>
+                              )}
                             </div>
-                          </button>
-                        )
-                      })}
-                    </div>
-                  )}
+                          )
+                        })()}
+                      </div>
 
-                  {/* Desktop Vault & Primary Actions */}
-                  <div className={s.vaultPanel}>
-                    <div className={s.vaultMeta}>
-                      <span>
-                        当前签发：
-                        <strong>
-                          {activeFile.raw_output
-                            ? '原始订阅直出'
-                            : `${desktopPlat.label} · ${desktopTool.short}`}
-                        </strong>
-                      </span>
+                      {/* Compact 3-Step Onboarding Strip */}
                       {!activeFile.raw_output && (
-                        <span className={s.formatBadge}>
-                          ?t={desktopTool.format}
-                        </span>
-                      )}
-                    </div>
-
-                    <div className={s.vaultBox}>
-                      <Link2 className='size-3.5 shrink-0 text-muted-foreground' />
-                      <code
-                        title={
-                          revealDesktopUrl
-                            ? desktopURL
-                            : '已脱敏展示，点右侧眼睛可查看完整链接'
-                        }
-                      >
-                        {revealDesktopUrl ? desktopURL : maskUrl(desktopURL)}
-                      </code>
-                      <button
-                        type='button'
-                        className={s.vaultIconBtn}
-                        title={revealDesktopUrl ? '隐藏完整链接' : '查看完整链接'}
-                        onClick={() => setRevealDesktopUrl((v) => !v)}
-                      >
-                        {revealDesktopUrl ? (
-                          <EyeOff size={13.5} />
-                        ) : (
-                          <Eye size={13.5} />
-                        )}
-                      </button>
-                      <button
-                        type='button'
-                        className={s.vaultIconBtn}
-                        data-copied={
-                          copiedKey === desktopURL ? 'true' : undefined
-                        }
-                        title='复制完整链接'
-                        onClick={() =>
-                          void handleCopy(
-                            desktopURL,
-                            `${activeShortName} (${desktopTool.short})`
-                          )
-                        }
-                      >
-                        {copiedKey === desktopURL ? (
-                          <Check size={13.5} />
-                        ) : (
-                          <Copy size={13.5} />
-                        )}
-                      </button>
-                    </div>
-
-                    <div
-                      className={
-                        desktopLaunchURL ? s.actionRow : s.actionRowSingle
-                      }
-                    >
-                      <button
-                        type='button'
-                        className={s.primaryBtn}
-                        data-copied={
-                          copiedKey === desktopURL ? 'true' : undefined
-                        }
-                        onClick={() =>
-                          void handleCopy(
-                            desktopURL,
-                            `${activeShortName} (${desktopTool.short})`
-                          )
-                        }
-                      >
-                        {copiedKey === desktopURL ? (
-                          <Check size={15} />
-                        ) : (
-                          <Copy size={15} />
-                        )}
-                        <span>
-                          {copiedKey === desktopURL
-                            ? '已复制电脑订阅链接'
-                            : activeFile.raw_output
-                              ? '复制原始订阅链接'
-                              : `复制 ${desktopTool.short} 专属链接`}
-                        </span>
-                      </button>
-                      {desktopLaunchURL && (
-                        <a href={desktopLaunchURL} className={s.secondaryBtn}>
-                          <ExternalLink size={14} />
-                          <span>一键拉起</span>
-                        </a>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Compact 3-Step Onboarding Strip */}
-                  {!activeFile.raw_output && (
-                    <div className={s.stepsStrip}>
-                      <div className={s.stepsHead}>
-                        <span className='inline-flex items-center gap-1.5'>
-                          <Sparkles className='size-3.5 text-primary' />
-                          {desktopPlat.label} · {desktopTool.short} 接入步骤
-                        </span>
-                      </div>
-                      <div className={s.stepsList}>
-                        {desktopTool.steps.map((stepText, idx) => (
-                          <div key={idx} className={s.stepItem}>
-                            <span className={s.stepNum}>{idx + 1}</span>
-                            <span>{stepText}</span>
+                        <div className={s.stepsStrip}>
+                          <div className={s.stepsHead}>
+                            <span className='inline-flex items-center gap-1.5'>
+                              <Sparkles className='size-3.5 text-primary' />
+                              {desktopPlat.label} · {desktopTool.short} 手动接入步骤
+                            </span>
                           </div>
-                        ))}
-                      </div>
+                          <div className={s.stepsList}>
+                            {desktopTool.steps.map((stepText, idx) => (
+                              <div key={idx} className={s.stepItem}>
+                                <span className={s.stepNum}>{idx + 1}</span>
+                                <span>{stepText}</span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
-                    </div>
-                  </details>
                 </div>
 
                 {/* === RIGHT TRACK: Mobile QR Onboarding & Bound Phones === */}
@@ -1847,8 +1958,8 @@ function SubscriptionPage() {
         </>
       )}
 
-      {/* Zone 2.5: Universal Tailscale Mesh Compatibility Card (Decoupled Service) */}
-      <section className={s.meshCard} aria-label='异地组网与 Tailscale 原生兼容'>
+      {/* Zone 2.5: All-in-One Mesh & Remote Assist Capability Bar */}
+      <section className={s.meshCard} aria-label='异地组网与远程协助内置能力'>
         <div className={s.meshHead}>
           <div className={s.meshTitleGroup}>
             <span className={s.meshIcon}>
@@ -1856,30 +1967,19 @@ function SubscriptionPage() {
             </span>
             <div>
               <div className={s.meshTitleRow}>
-                <h2>异地组网 · Tailscale 原生兼容</h2>
-                <span className={s.meshBadge}>全员通用 · 已内置</span>
+                <h2>异地组网 & 远程协助 · 全合一已内置</h2>
+                <span className={s.meshBadge}>免装 Tailscale · 开箱即用</span>
               </div>
               <p>
-                本 VPN 已为所有成员订阅内置 Tailscale 专网放行规则（与订阅完全解耦，按需使用）。开着科学上网也能顺畅 P2P 异地直连公司/家里电脑、NAS 与内网服务。
+                安装上方 SmartRealm 全合一客户端后，点击托盘 <strong>S → 组网</strong> 即可一键加入国内私密专网并开启浏览器远程桌面协助；同时兼容外部 Tailscale 专网分流，直连互访不走代理流量。
               </p>
             </div>
           </div>
           <div className={s.meshActions}>
-            {profile?.is_admin && (
-              <Link to='/mesh' className={s.auditLinkBtn}>
-                <Network size={13} />
-                打开组网管理
-              </Link>
-            )}
-            <a
-              href='https://tailscale.com/download'
-              target='_blank'
-              rel='noreferrer'
-              className={s.auditLinkBtn}
-            >
-              下载客户端
-              <ExternalLink size={12} />
-            </a>
+            <Link to='/mesh' className={s.auditLinkBtn}>
+              <Network size={13} />
+              打开组网管理
+            </Link>
             <Button
               variant='outline'
               size='sm'
@@ -1887,12 +1987,12 @@ function SubscriptionPage() {
             >
               {showMeshGuide ? (
                 <>
-                  收起指南
+                  收起高级说明
                   <ChevronUp className='size-3.5' />
                 </>
               ) : (
                 <>
-                  接入指南
+                  手动装 Tailscale（服务器/手机端）
                   <ChevronDown className='size-3.5' />
                 </>
               )}
@@ -1903,15 +2003,15 @@ function SubscriptionPage() {
         <div className={s.meshPills}>
           <span className={s.meshPill}>
             <span className={s.meshDot} />
-            TUN 专网分流 · <code>100.64.0.0/10</code>
+            内置 <code>tsnet</code> 专网 · <code>100.64.0.0/10</code>
           </span>
           <span className={s.meshPill}>
             <span className={s.meshDot} />
-            MagicDNS 直连 · <code>*.ts.net</code>
+            浏览器直连远程桌面 · <code>TailRemote</code>
           </span>
           <span className={s.meshPill}>
             <span className={s.meshDot} />
-            P2P 直连 · 不走机场流量
+            P2P 直连 · 不走代理流量
           </span>
         </div>
 
@@ -1920,27 +2020,27 @@ function SubscriptionPage() {
             <div className={s.meshStep}>
               <span className={s.meshStepNum}>1</span>
               <div>
-                <strong>两端安装 Tailscale</strong>
+                <strong>电脑端（推荐内置免装）</strong>
                 <p>
-                  在需要互连的电脑或手机上安装官方 Tailscale 客户端（macOS / Windows / iOS / Android / Linux），并登录同一个账号。
+                  已装 SmartRealm 客户端（v0.9.0+）的 macOS / Windows 电脑，直接点托盘 S →「组网」→「一键加入异地组网」即可，无需下载 Tailscale 客户端。
                 </p>
               </div>
             </div>
             <div className={s.meshStep}>
               <span className={s.meshStepNum}>2</span>
               <div>
-                <strong>刷新一次 SmartRealm 订阅</strong>
+                <strong>Linux 服务器 / 手机端 / 系统级虚拟网卡</strong>
                 <p>
-                  在本地代理客户端点击一次「更新订阅」，即可自动应用 Tailscale TUN 放行与 MagicDNS 兼容规则（新导入订阅已默认生效）。
+                  如需在无桌面服务器、手机或第三方终端里直接 <code>ssh 100.64.x.x</code>，可前往「打开组网管理 → 接入新设备 → 高级模式」下载官方 Tailscale 客户端并执行入网命令。
                 </p>
               </div>
             </div>
             <div className={s.meshStep}>
               <span className={s.meshStepNum}>3</span>
               <div>
-                <strong>直接用 100.x.y.z 或机器名互连</strong>
+                <strong>一键浏览器远程协助</strong>
                 <p>
-                  开着或关掉 SmartRealm VPN 都能直接 SSH、远程桌面或访问对方本地端口；如需跨网访问整个局域网，只需在目标内网一台常开设备开启子网路由。
+                  在托盘「组网」或「监控中心」设备卡片开启远程协助后，控制端无需安装任何 App，同专网浏览器直接点开链接即可低延迟远程桌面控制。
                 </p>
               </div>
             </div>
