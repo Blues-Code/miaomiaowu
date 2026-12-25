@@ -376,6 +376,7 @@ static SRPermDragHelper *gPermHelper = nil;
 @property (strong) WKWebView *remoteDeskWebView;
 @property (strong) NSString *panelURL;
 @property (strong) NSData *appIconData;
+@property (strong) NSData *pendingTrayIconData;
 @property (assign) BOOL autoShowOnLaunch;
 @property (assign) NSRect preRemoteFrame;
 @property (assign) BOOL hasPreRemoteFrame;
@@ -496,12 +497,22 @@ static SRAppDelegate *srDelegate = nil;
     }
     [self setupMainMenu];
 
-    // 1. Classic independent Menu Bar S icon -> lazily creates compact NSPopover on first click
-    self.statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
+    // 1. Always-visible macOS Menu Bar cloud-C icon -> lazily creates compact NSPopover on first click
+    self.statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSSquareStatusItemLength];
+    self.statusItem.visible = YES;
     NSStatusBarButton *btn = self.statusItem.button;
     btn.target = self;
     btn.action = @selector(togglePopover:);
     btn.toolTip = @"灵域 · CloudRealm";
+    if (self.pendingTrayIconData && self.pendingTrayIconData.length > 0) {
+        [self updateIconBytes:self.pendingTrayIconData];
+    } else if (@available(macOS 11.0, *)) {
+        NSImage *fallback = [NSImage imageWithSystemSymbolName:@"cloud.fill" accessibilityDescription:@"灵域"];
+        if (fallback) {
+            fallback.template = YES;
+            btn.image = fallback;
+        }
+    }
 
     // 2. Independent Desktop Main Window (1080x720 spacious macOS window; webView loads lazily when shown)
     NSRect frame = NSMakeRect(0, 0, 1080, 720);
@@ -711,12 +722,18 @@ static SRAppDelegate *srDelegate = nil;
 }
 
 - (void)updateIconBytes:(NSData *)data {
+    if (data && data.length > 0) {
+        self.pendingTrayIconData = data;
+    }
     if (!self.statusItem || !self.statusItem.button) return;
-    NSImage *img = [[NSImage alloc] initWithData:data];
+    NSData *useData = (data && data.length > 0) ? data : self.pendingTrayIconData;
+    if (!useData || useData.length == 0) return;
+    NSImage *img = [[NSImage alloc] initWithData:useData];
     if (!img) return;
-    [img setSize:NSMakeSize(19, 19)];
+    [img setSize:NSMakeSize(18, 18)];
     img.template = YES;
     self.statusItem.button.image = img;
+    self.statusItem.visible = YES;
 }
 
 - (void)updateTooltip:(NSString *)tip {
@@ -897,6 +914,7 @@ void sr_mac_start(const char *panelURL, const void *iconBytes, int iconLen, cons
         [NSApp setDelegate:srDelegate];
         if (iconBytes && iconLen > 0) {
             NSData *data = [NSData dataWithBytes:iconBytes length:(NSUInteger)iconLen];
+            srDelegate.pendingTrayIconData = data;
             dispatch_async(dispatch_get_main_queue(), ^{
                 [srDelegate updateIconBytes:data];
             });
