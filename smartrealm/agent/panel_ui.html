@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SmartRealm</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%231F6F8B'/%3E%3Cstop offset='100%25' stop-color='%230B243B'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Cpath d='M43 18H27a9 9 0 0 0 0 18h10a9 9 0 0 1 0 18H20' fill='none' stroke='%23fff' stroke-width='6.5' stroke-linecap='round'/%3E%3Ccircle cx='46' cy='18' r='4.5' fill='%235FC79A'/%3E%3C/svg%3E">
 <style>
   /* 01 · Glacier Slate (Light Default · WCAG AAA 13.7:1) */
   :root,
@@ -134,6 +135,15 @@
     padding: 0 12px 12px;
   }
   .sidebar-drag { height: 38px; flex-shrink: 0; }
+  body.os-win .sidebar-drag { height: 14px; }
+  body.os-win .remote-stage-bar { padding-left: 14px; }
+  .region-tag {
+    display: inline-flex; align-items: center; justify-content: center;
+    height: 16px; padding: 0 5px; margin-right: 4px; border-radius: 4px;
+    background: var(--accent-soft); color: var(--accent);
+    font-size: 10px; font-weight: 700; letter-spacing: 0.03em; vertical-align: 1px;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  }
   .brand { display: flex; align-items: center; gap: 10px; padding: 4px 8px 16px; }
   .brand-logo {
     width: 32px; height: 32px; border-radius: 9px; flex-shrink: 0;
@@ -328,9 +338,9 @@
     font-size: 12px; font-weight: 500; color: var(--text-2);
   }
 
-  /* Nodes Section Panel (spacious 3-col workspace occupying 75%+ of the screen!) */
+  /* Nodes Section Panel (adapts cleanly to content height without stretching empty whitespace!) */
   .nodes-panel {
-    flex: 1; min-height: 0;
+    flex: 0 1 auto; min-height: 0;
     display: flex; flex-direction: column; gap: 11px;
     padding: 14px 16px 16px; border-radius: 15px;
     background: var(--card); border: 1px solid var(--border);
@@ -1225,7 +1235,9 @@
 const params = new URLSearchParams(location.search);
 const tok = params.get('t') || '';
 const isMini = params.get('mode') === 'mini';
+const isWindows = /win/i.test(navigator.platform || navigator.userAgent || '');
 if (isMini) document.body.classList.add('mini-mode');
+if (isWindows) document.body.classList.add('os-win');
 
 let state = null;
 let activeTab = 'proxy';
@@ -1328,6 +1340,18 @@ function fmtBytes(b) {
 
 function esc(s) {
   return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+// On Windows (where Segoe UI Emoji lacks country flag glyphs), turn flag pairs into crisp region badges
+function fmtNodeHTML(name) {
+  const safe = esc(name || '');
+  if (!isWindows) return safe;
+  return safe.replace(/[\uD83C][\uDDE6-\uDDFF][\uD83C][\uDDE6-\uDDFF]/g, (m) => {
+    const c1 = m.codePointAt(0) - 0x1F1E6 + 65;
+    const c2 = m.codePointAt(2) - 0x1F1E6 + 65;
+    const code = String.fromCharCode(c1, c2);
+    return '<span class="region-tag">' + code + '</span>';
+  });
 }
 
 async function apiPost(path, body) {
@@ -1787,7 +1811,7 @@ function renderProxy() {
     pillEl.className = 'pill pill-blue'; pillEl.textContent = '准备中';
     metaEl.textContent = '首次启动自动校验下载，请稍候几秒';
   } else if (online) {
-    nodeEl.textContent = s.node || '已连接';
+    nodeEl.innerHTML = fmtNodeHTML(s.node || '已连接');
     pillEl.className = 'pill pill-green'; pillEl.textContent = '已连接';
     const parts = [];
     if (s.delayMs > 0) parts.push('延迟 ' + s.delayMs + ' ms');
@@ -1869,7 +1893,7 @@ function renderNodes() {
       dCls = r.delayMs < 260 ? 'fast' : (r.delayMs < 500 ? 'mid' : 'slow');
     }
     return '<button class="node-card ' + (r.active ? 'active' : '') + '" onclick="selectNode(\'' + esc(r.name).replace(/'/g, "\\'") + '\')">' +
-      '<span class="node-name">' + esc(r.name) + '</span>' +
+      '<span class="node-name">' + fmtNodeHTML(r.name) + '</span>' +
       '<span class="node-delay ' + dCls + '">' + dText + '</span>' +
     '</button>';
   }).join('');

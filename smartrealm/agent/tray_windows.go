@@ -5,7 +5,9 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -22,12 +24,28 @@ var (
 	winAutoItem    *systray.MenuItem
 )
 
+func winAppProfileDir() string {
+	if base, err := os.UserCacheDir(); err == nil && base != "" {
+		dir := filepath.Join(base, "SmartRealm", "ui-profile")
+		_ = os.MkdirAll(dir, 0o700)
+		return dir
+	}
+	return ""
+}
+
 func openWindowsMiniPanel(panelURL string) {
 	if panelURL == "" {
 		return
 	}
-	// Prefer Edge app mode (landscape 1100x740 desktop window, preinstalled on Win10/11)
-	if err := exec.Command("msedge.exe", "--app="+panelURL, "--window-size=1100,740").Start(); err == nil {
+	args := []string{
+		"--app=" + panelURL,
+		"--window-size=1100,740",
+		"--disable-features=msEdgeSidebarV2",
+	}
+	if prof := winAppProfileDir(); prof != "" {
+		args = append(args, "--user-data-dir="+prof)
+	}
+	if err := exec.Command("msedge.exe", args...).Start(); err == nil {
 		return
 	}
 	openURLInBrowser(panelURL)
@@ -38,7 +56,11 @@ func openRemoteViewerWindow(targetURL, _ string) {
 	if targetURL == "" {
 		return
 	}
-	if err := exec.Command("msedge.exe", "--app="+targetURL, "--window-size=1240,780").Start(); err == nil {
+	args := []string{"--app=" + targetURL, "--window-size=1240,780"}
+	if prof := winAppProfileDir(); prof != "" {
+		args = append(args, "--user-data-dir="+prof)
+	}
+	if err := exec.Command("msedge.exe", args...).Start(); err == nil {
 		return
 	}
 	openURLInBrowser(targetURL)
