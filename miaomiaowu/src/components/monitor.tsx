@@ -680,24 +680,16 @@ export function Trends({
   const showBars = mode === "combo" || mode === "bar";
   const showLines = mode === "combo" || mode === "line";
   const displayTitle = activeDevice
-    ? `${activeDevice.displayName || activeDevice.device} · 设备流量趋势`
+    ? `${activeDevice.displayName || activeDevice.device} · 流量趋势`
     : `${name} · 流量趋势`;
+  const showScopeBar = Boolean(onResetAll || (scopedDevices.length > 0 && onSelectDevice));
   return (
     <section className={s.trend}>
       <h2>
         <span className={s.trendTitleLeft}>
-          <span>{displayTitle}</span>
-          {activeDevice && <span className={s.trendScopeTag}>本机代理口径</span>}
-          {onResetAll && (
-            <button
-              type="button"
-              className={s.trendBackBtn}
-              onClick={onResetAll}
-              title="清除成员筛选，返回查看全部订阅汇总趋势"
-            >
-              ← 全部订阅
-            </button>
-          )}
+          <span className={s.trendTitleText} title={displayTitle}>
+            {displayTitle}
+          </span>
         </span>
         <div className={s.trendControls}>
           <div className={s.tabs} role="group" aria-label="图表样式">
@@ -732,32 +724,49 @@ export function Trends({
           </div>
         </div>
       </h2>
-      {scopedDevices.length > 0 && onSelectDevice && (
-        <div className={s.trendScopeBar} role="group" aria-label="按设备筛选流量趋势">
-          <button
-            type="button"
-            className={s.trendScopeBtn}
-            aria-pressed={!activeDevice}
-            onClick={() => onSelectDevice(null)}
-          >
-            {name} 全部
-          </button>
-          {scopedDevices.map((d) => {
-            const devToday =
-              d.traffic ? d.traffic.todayUp + d.traffic.todayDown : 0;
-            return (
+      {showScopeBar && (
+        <div className={s.trendScopeRow}>
+          <div className={s.trendScopeBar} role="group" aria-label="按成员或设备筛选流量趋势">
+            {onResetAll && (
               <button
-                key={d.device}
                 type="button"
-                className={s.trendScopeBtn}
-                aria-pressed={activeDevice?.device === d.device}
-                onClick={() => onSelectDevice(d.device)}
+                className={s.trendBackBtn}
+                onClick={onResetAll}
+                title="清除成员筛选，返回查看全部订阅汇总趋势"
               >
-                <span>{d.displayName || d.device}</span>
-                {devToday > 0 && <small>{bytes(devToday)}</small>}
+                ← 全部订阅
               </button>
-            );
-          })}
+            )}
+            {scopedDevices.length > 0 && onSelectDevice && (
+              <>
+                <button
+                  type="button"
+                  className={s.trendScopeBtn}
+                  aria-pressed={!activeDevice}
+                  onClick={() => onSelectDevice(null)}
+                >
+                  {name} 全部
+                </button>
+                {scopedDevices.map((d) => {
+                  const devToday =
+                    d.traffic ? d.traffic.todayUp + d.traffic.todayDown : 0;
+                  return (
+                    <button
+                      key={d.device}
+                      type="button"
+                      className={s.trendScopeBtn}
+                      aria-pressed={activeDevice?.device === d.device}
+                      onClick={() => onSelectDevice(d.device)}
+                    >
+                      <span>{d.displayName || d.device}</span>
+                      {devToday > 0 && <small>{bytes(devToday)}</small>}
+                    </button>
+                  );
+                })}
+              </>
+            )}
+          </div>
+          {activeDevice && <span className={s.trendScopeTag}>本机代理口径</span>}
         </div>
       )}
       <div className={s.trendKpiBar}>
