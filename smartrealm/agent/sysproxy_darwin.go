@@ -38,6 +38,11 @@ func listActiveMacNetworkServices() []string {
 	return services
 }
 
+func ensureSystemProxyBypassHosts(hosts ...string) bool {
+	// macOS tsnet does not query WinHTTP; system proxy bypass is applied in setSystemProxy.
+	return false
+}
+
 func setSystemProxy(enable bool, host string, port int) error {
 	services := listActiveMacNetworkServices()
 	bypass := []string{
@@ -45,6 +50,7 @@ func setSystemProxy(enable bool, host string, port int) error {
 		"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10",
 		"*.cmcm.com",
 	}
+	bypass = append(bypass, managedProxyBypassHosts()...)
 	portStr := strconv.Itoa(port)
 	var firstErr error
 	for _, svc := range services {

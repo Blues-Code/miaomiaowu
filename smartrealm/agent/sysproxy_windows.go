@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"strings"
 	"syscall"
 )
 
 const (
 	winInetSettingsChanged = 39
 	winInetRefresh         = 37
+	winInetRegKey          = `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings`
 )
 
 func hideSubprocessWindow(cmd *exec.Cmd) {
@@ -35,22 +37,80 @@ func runHiddenReg(args ...string) error {
 	return nil
 }
 
+func queryHiddenRegValue(valueName string) (string, bool) {
+	cmd := exec.Command("reg", "query", winInetRegKey, "/v", valueName)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", false
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(strings.ToLower(line), strings.ToLower(valueName)) {
+			continue
+		}
+		// Format: "<Name>    REG_SZ|REG_DWORD    <Data>"
+		fields := strings.Fields(line)
+		if len(fields) >= 3 {
+			idx := strings.Index(line, fields[1])
+			if idx >= 0 {
+				rest := strings.TrimSpace(line[idx+len(fields[1]):])
+				return rest, true
+			}
+			return fields[2], true
+		}
+		if len(fields) == 2 {
+			return "", true
+		}
+	}
+	return "", false
+}
+
+// ensureSystemProxyBypassHosts ensures that when Windows System Proxy (ProxyEnable=1) is active
+// — whether managed by our built-in Mihomo or external v2rayN/Clash — the given domestic mesh hosts
+// are included in ProxyOverride so WinHTTP / tshttpproxy dials them directly instead of stalling.
+func ensureSystemProxyBypassHosts(hosts ...string) bool {
+	if len(hosts) == 0 {
+		return false
+	}
+	enableVal, ok := queryHiddenRegValue("ProxyEnable")
+	if !ok {
+		return false
+	}
+	ev := strings.ToLower(strings.TrimSpace(enableVal))
+	if ev != "0x1" && ev != "1" {
+		return false
+	}
+	existing, _ := queryHiddenRegValue("ProxyOverride")
+	if strings.TrimSpace(existing) == "" {
+		existing = baseWindowsProxyOverride
+	}
+	merged, changed := mergeWindowsProxyOverride(existing, hosts)
+	if !changed {
+		return false
+	}
+	if err := runHiddenReg("add", winInetRegKey, "/v", "ProxyOverride", "/t", "REG_SZ", "/d", merged, "/f"); err != nil {
+		return false
+	}
+	notifyWinINetProxyChange()
+	return true
+}
+
 func setSystemProxy(enable bool, host string, port int) error {
-	const key = `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings`
 	if enable {
 		server := fmt.Sprintf("%s:%d", host, port)
-		override := "localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;192.168.*;100.64.*;*.cmcm.com;<local>"
-		if err := runHiddenReg("add", key, "/v", "ProxyServer", "/t", "REG_SZ", "/d", server, "/f"); err != nil {
+		override := defaultWindowsProxyOverride(managedProxyBypassHosts())
+		if err := runHiddenReg("add", winInetRegKey, "/v", "ProxyServer", "/t", "REG_SZ", "/d", server, "/f"); err != nil {
 			return err
 		}
-		if err := runHiddenReg("add", key, "/v", "ProxyOverride", "/t", "REG_SZ", "/d", override, "/f"); err != nil {
+		if err := runHiddenReg("add", winInetRegKey, "/v", "ProxyOverride", "/t", "REG_SZ", "/d", override, "/f"); err != nil {
 			return err
 		}
-		if err := runHiddenReg("add", key, "/v", "ProxyEnable", "/t", "REG_DWORD", "/d", "1", "/f"); err != nil {
+		if err := runHiddenReg("add", winInetRegKey, "/v", "ProxyEnable", "/t", "REG_DWORD", "/d", "1", "/f"); err != nil {
 			return err
 		}
 	} else {
-		if err := runHiddenReg("add", key, "/v", "ProxyEnable", "/t", "REG_DWORD", "/d", "0", "/f"); err != nil {
+		if err := runHiddenReg("add", winInetRegKey, "/v", "ProxyEnable", "/t", "REG_DWORD", "/d", "0", "/f"); err != nil {
 			return err
 		}
 	}

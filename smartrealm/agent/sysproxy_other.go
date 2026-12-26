@@ -12,6 +12,10 @@ func hideSubprocessWindow(cmd *exec.Cmd) {
 	// no-op on linux
 }
 
+func ensureSystemProxyBypassHosts(hosts ...string) bool {
+	return false
+}
+
 func setSystemProxy(enable bool, host string, port int) error {
 	// Linux desktop environments vary widely; managed mixed-port is always listening on 127.0.0.1:28933
 	return nil

@@ -116,6 +116,9 @@ func (m *CoreManager) AdoptIfRunning(ctx context.Context) bool {
 	m.sysProxyOn = !m.cfg.DisableManagedSysProxy
 	m.lastErr = ""
 	m.mu.Unlock()
+	if !m.cfg.DisableManagedSysProxy {
+		_ = ensureSystemProxyBypassHosts(managedProxyBypassHosts()...)
+	}
 	log.Printf("core: adopted live built-in mihomo after hot-upgrade (zero network drop)")
 	return true
 }
@@ -529,12 +532,16 @@ func (m *CoreManager) SyncSubscription(ctx context.Context, overrideURL string) 
 	return nil
 }
 
-// buildManagedMihomoYAML strips conflicting top-level keys from upstream Clash YAML
+// buildManagedMihomoYAML strips conflicting top-level keys from upstream Clash YAML,
+// injects DIRECT + fake-ip-filter bypasses for domestic SmartRealm mesh/control hosts,
 // and prepends SmartRealm's deterministic ports, controller, secret, ipv6: false anti-blackhole, allow-lan, and TUN block.
 func buildManagedMihomoYAML(raw, ctrlAddr, secret string, mixedPort int, tunEnable bool, allowLan bool) string {
+	directHosts := managedProxyBypassHosts()
 	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
-	filtered := make([]string, 0, len(lines))
+	filtered := make([]string, 0, len(lines)+len(directHosts)*2)
 	skipIndented := false
+	lowerRaw := strings.ToLower(raw)
+
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
 		isTopLevel := len(line) > 0 && line[0] != ' ' && line[0] != '\t' && !strings.HasPrefix(trimmed, "#")
@@ -561,6 +568,26 @@ func buildManagedMihomoYAML(raw, ctrlAddr, secret string, mixedPort int, tunEnab
 			skipIndented = false
 		}
 		filtered = append(filtered, line)
+
+		// Ensure domestic mesh/control hosts never get Fake-IP'd or routed overseas through Mihomo.
+		if len(directHosts) > 0 {
+			lowerTrim := strings.ToLower(trimmed)
+			if isTopLevel && lowerTrim == "rules:" {
+				for _, h := range directHosts {
+					rule := "DOMAIN," + h + ",DIRECT"
+					if !strings.Contains(lowerRaw, strings.ToLower(rule)) {
+						filtered = append(filtered, "  - "+rule)
+					}
+				}
+			} else if lowerTrim == "fake-ip-filter:" {
+				indent := line[:len(line)-len(strings.TrimLeft(line, " \t"))] + "  "
+				for _, h := range directHosts {
+					if !strings.Contains(lowerRaw, "'"+strings.ToLower(h)+"'") && !strings.Contains(lowerRaw, `"`+strings.ToLower(h)+`"`) {
+						filtered = append(filtered, indent+"- '"+h+"'")
+					}
+				}
+			}
+		}
 	}
 
 	var b strings.Builder
@@ -606,6 +633,12 @@ func (m *CoreManager) Start(ctx context.Context) error {
 			m.setError(err)
 			return err
 		}
+	} else {
+		// Upgrade existing on-disk config.yaml with latest SmartRealm managed rules (e.g. DIRECT mesh bypass).
+		m.mu.Lock()
+		tunCur := m.tunOn
+		m.mu.Unlock()
+		_ = m.rewriteTUNInYAML(tunCur)
 	}
 
 	m.mu.Lock()

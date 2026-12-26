@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"tailscale.com/net/tshttpproxy"
 	"tailscale.com/tsnet"
 )
 
@@ -179,6 +180,18 @@ func (m *MeshManager) Start(ctx context.Context) error {
 		authKey = key
 	}
 
+	// Ensure domestic mesh control plane & DERP bypass any OS System Proxy (critical on Windows
+	// where tailscale's tshttpproxy queries WinHTTP/Registry ProxyServer) and connect directly over TLS 443.
+	controlHost := extractHostFromOrigin(controlURL)
+	bypassHosts := managedProxyBypassHosts(controlHost)
+	appendNoProxyEnv(bypassHosts...)
+	_ = os.Setenv("TS_FORCE_NOISE_443", "1")
+	tshttpproxy.SetSelfProxy(fmt.Sprintf("127.0.0.1:%d", managedMixedPort))
+	if ensureSystemProxyBypassHosts(bypassHosts...) {
+		log.Printf("tsnet: updated Windows system proxy bypass for %v", bypassHosts)
+	}
+	tshttpproxy.InvalidateCache()
+
 	rawHost := strings.TrimSpace(detectComputerName())
 	if rawHost == "" {
 		rawHost = strings.TrimSpace(m.cfg.Label)
@@ -187,25 +200,76 @@ func (m *MeshManager) Start(ctx context.Context) error {
 	if host == "" {
 		host = sanitizeMeshHostname(rawHost)
 	}
+
+	var diagMu sync.Mutex
+	var diagLines []string
+	makeTSLogf := func() func(string, ...any) {
+		return func(format string, args ...any) {
+			msg := strings.TrimSpace(fmt.Sprintf(format, args...))
+			if msg == "" {
+				return
+			}
+			low := strings.ToLower(msg)
+			interesting := strings.Contains(low, "error") ||
+				strings.Contains(low, "failed") ||
+				strings.Contains(low, "timeout") ||
+				strings.Contains(low, "proxy") ||
+				strings.Contains(low, "loggedout") ||
+				strings.Contains(low, "needslogin") ||
+				strings.Contains(low, "refused") ||
+				strings.Contains(low, "unreachable") ||
+				strings.Contains(low, "noise") ||
+				strings.Contains(low, "control")
+			if interesting {
+				log.Printf("tsnet: %s", msg)
+				diagMu.Lock()
+				if len(diagLines) >= 8 {
+					diagLines = append(diagLines[1:], msg)
+				} else {
+					diagLines = append(diagLines, msg)
+				}
+				diagMu.Unlock()
+			}
+		}
+	}
+	formatUpErr := func(baseErr error) error {
+		diagMu.Lock()
+		last := ""
+		for i := len(diagLines) - 1; i >= 0; i-- {
+			l := strings.ToLower(diagLines[i])
+			if strings.Contains(l, "error") || strings.Contains(l, "failed") || strings.Contains(l, "proxy") || strings.Contains(l, "timeout") || strings.Contains(l, "refused") {
+				last = diagLines[i]
+				break
+			}
+		}
+		diagMu.Unlock()
+		if last != "" {
+			if len(last) > 160 {
+				last = last[:160] + "…"
+			}
+			return fmt.Errorf("内置组网连接失败: %w（%s）", baseErr, last)
+		}
+		return fmt.Errorf("内置组网连接失败: %w", baseErr)
+	}
+
 	srv := &tsnet.Server{
 		Dir:        dir,
 		Hostname:   host,
 		ControlURL: controlURL,
 		AuthKey:    authKey,
-		Logf: func(format string, args ...any) {
-			// Keep agent.log quiet; only log major tsnet errors
-			msg := fmt.Sprintf(format, args...)
-			if strings.Contains(msg, "error") || strings.Contains(msg, "failed") || strings.Contains(msg, "LoggedOut") {
-				log.Printf("tsnet: %s", msg)
-			}
-		},
+		Logf:       makeTSLogf(),
 	}
 
-	upCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	upCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()
 	st, err := srv.Up(upCtx)
 	if err != nil {
 		_ = srv.Close()
+		// If a fresh join failed before completing registration, remove half-initialized state
+		// so the next attempt doesn't mistake it for an existing node and burn two timeouts.
+		if authKey != "" {
+			_ = os.RemoveAll(dir)
+		}
 		// If stored state was expired/logged out, retry once with a fresh preauth key
 		if authKey == "" && m.hasExistingState() {
 			log.Printf("tsnet: stored state failed (%v), requesting fresh preauth key ...", err)
@@ -218,25 +282,34 @@ func (m *MeshManager) Start(ctx context.Context) error {
 			}
 			if su != "" {
 				controlURL = su
+				if ch := extractHostFromOrigin(controlURL); ch != "" {
+					bh := managedProxyBypassHosts(ch)
+					appendNoProxyEnv(bh...)
+					ensureSystemProxyBypassHosts(bh...)
+					tshttpproxy.InvalidateCache()
+				}
 			}
 			srv = &tsnet.Server{
 				Dir:        dir,
 				Hostname:   host,
 				ControlURL: controlURL,
 				AuthKey:    key,
-				Logf:       func(string, ...any) {},
+				Logf:       makeTSLogf(),
 			}
-			upCtx2, cancel2 := context.WithTimeout(ctx, 25*time.Second)
+			upCtx2, cancel2 := context.WithTimeout(ctx, 35*time.Second)
 			defer cancel2()
 			st, err = srv.Up(upCtx2)
 			if err != nil {
 				_ = srv.Close()
-				m.setErr(fmt.Errorf("内置组网连接失败: %w", err))
-				return err
+				_ = os.RemoveAll(dir)
+				ferr := formatUpErr(err)
+				m.setErr(ferr)
+				return ferr
 			}
 		} else {
-			m.setErr(fmt.Errorf("内置组网连接失败: %w", err))
-			return err
+			ferr := formatUpErr(err)
+			m.setErr(ferr)
+			return ferr
 		}
 	}
 
