@@ -182,6 +182,7 @@ func (m *MeshManager) Start(ctx context.Context) error {
 	bypassHosts := managedProxyBypassHosts(controlHost)
 	appendNoProxyEnv(bypassHosts...)
 	_ = os.Setenv("TS_FORCE_NOISE_443", "1")
+	_ = os.Setenv("TS_NO_LOGS_NO_SUPPORT", "1")
 	tshttpproxy.SetSelfProxy(fmt.Sprintf("127.0.0.1:%d", managedMixedPort))
 	if ensureSystemProxyBypassHosts(bypassHosts...) {
 		log.Printf("tsnet: updated system proxy bypass for %v", bypassHosts)
@@ -206,6 +207,9 @@ func (m *MeshManager) Start(ctx context.Context) error {
 				return
 			}
 			low := strings.ToLower(msg)
+			if strings.Contains(low, "log.tailscale.io") || strings.Contains(low, "bootstrapdns(") {
+				return
+			}
 			interesting := strings.Contains(low, "error") ||
 				strings.Contains(low, "failed") ||
 				strings.Contains(low, "timeout") ||
