@@ -59,7 +59,7 @@ func TestChunkedStreamConnLargeWriteTinyRead(t *testing.T) {
 	}()
 
 	var got bytes.Buffer
-	buf := make([]byte, 13) // deliberately tiny read buffer (< packet size)
+	buf := make([]byte, 13)
 	for got.Len() < len(payload) {
 		n, err := b.Read(buf)
 		if err != nil {
@@ -166,12 +166,9 @@ func TestE2EERelayConnBidirectionalEncryption(t *testing.T) {
 }
 
 func TestPublicRemoteHostAndViewerWebRTCEndToEnd(t *testing.T) {
-	// Spin up an in-process mock signaling server matching sr-signal's exact protocol
-	var mu sync.Mutex
-	var hostSig *websocket.Conn
-	var viewerSig *websocket.Conn
 	hostCh := make(chan []byte, 32)
 	viewerCh := make(chan []byte, 32)
+	var sawHeaderSecret string
 
 	sigSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
@@ -181,9 +178,10 @@ func TestPublicRemoteHostAndViewerWebRTCEndToEnd(t *testing.T) {
 		defer c.Close(websocket.StatusNormalClosure, "")
 		role := r.URL.Query().Get("role")
 		if role == "host" {
-			mu.Lock()
-			hostSig = c
-			mu.Unlock()
+			sawHeaderSecret = r.Header.Get("X-SR-Secret")
+			if r.URL.Query().Get("secret") != "" {
+				t.Errorf("secret must not be sent in URL query string")
+			}
 			ack, _ := json.Marshal(pubSignalMsg{Type: "registered", Code: "E940A61B"})
 			_ = c.Write(r.Context(), websocket.MessageText, ack)
 			go func() {
@@ -202,10 +200,6 @@ func TestPublicRemoteHostAndViewerWebRTCEndToEnd(t *testing.T) {
 				}
 			}
 		} else if role == "viewer" {
-			mu.Lock()
-			viewerSig = c
-			mu.Unlock()
-			_ = viewerSig
 			sid := "sid-e2e-webrtc"
 			inc, _ := json.Marshal(pubSignalMsg{Type: "incoming", SessionID: sid, RelayToken: "tok-e2e", ViewerIP: "1.2.3.4"})
 			hostCh <- inc
@@ -229,11 +223,9 @@ func TestPublicRemoteHostAndViewerWebRTCEndToEnd(t *testing.T) {
 				}
 			}
 		}
-		_ = hostSig
 	}))
 	defer sigSrv.Close()
 
-	// Set up a mock RemoteManager with an active temp code
 	cfg := &AgentConfig{
 		DeviceID:                "e940a61b99999999",
 		PrivateKey:              "test-device-key-0123456789abcdef",
@@ -251,7 +243,6 @@ func TestPublicRemoteHostAndViewerWebRTCEndToEnd(t *testing.T) {
 	hostMgr.StartHost(ctx)
 	defer hostMgr.StopHost()
 
-	// Wait for host registration
 	deadline := time.Now().Add(4 * time.Second)
 	for time.Now().Before(deadline) {
 		if ok, _ := hostMgr.PublicReady(); ok {
@@ -262,27 +253,41 @@ func TestPublicRemoteHostAndViewerWebRTCEndToEnd(t *testing.T) {
 	if ok, lastErr := hostMgr.PublicReady(); !ok {
 		t.Fatalf("host did not become public-ready: %s", lastErr)
 	}
+	if len(sawHeaderSecret) < 12 {
+		t.Fatalf("expected X-SR-Secret header, got %q", sawHeaderSecret)
+	}
 
 	viewerCfg := &AgentConfig{DeviceID: "1111222233334444", PrivateKey: "viewer-key-0123456789abcdef"}
 	viewerMgr := newPublicRemoteManager(sigSrv.URL, viewerCfg, nil)
 	defer viewerMgr.CloseAllViewerBridges()
 
-	// 1. Connecting without code MUST return needCode=true (even when host has SameAccountNoCode=true!)
-	_, needCode, transport, err := viewerMgr.PreparePublicEmbedURL(ctx, "E940 A61B", "")
-	if err != nil || !needCode || transport != "p2p" {
-		t.Fatalf("expected needCode=true transport=p2p err=nil, got needCode=%v transport=%q err=%v", needCode, transport, err)
+	// 1. Empty code MUST return needCode=true immediately without leaking a bridge
+	_, needCode, _, err := viewerMgr.PreparePublicEmbedURL(ctx, "E940 A61B", "")
+	if err != nil || !needCode {
+		t.Fatalf("expected needCode=true err=nil on empty code, got needCode=%v err=%v", needCode, err)
+	}
+	viewerMgr.mu.Lock()
+	if len(viewerMgr.bridges) != 0 {
+		t.Fatalf("expected 0 bridges allocated on empty code prompt, got %d", len(viewerMgr.bridges))
+	}
+	viewerMgr.mu.Unlock()
+
+	// 2. Wrong code establishes P2P bridge and rejects with needCode=true
+	_, needCode, transport, err := viewerMgr.PreparePublicEmbedURL(ctx, "E940 A61B", "WRONG1")
+	if err == nil || !needCode || transport != "p2p" {
+		t.Fatalf("expected wrong code rejection over p2p, got needCode=%v transport=%q err=%v", needCode, transport, err)
 	}
 
-	// 2. Wrong code MUST be rejected
-	_, needCode, _, err = viewerMgr.PreparePublicEmbedURL(ctx, "E940 A61B", "WRONG1")
-	if err == nil || !needCode {
-		t.Fatalf("expected wrong code rejection, got needCode=%v err=%v", needCode, err)
-	}
-
-	// 3. Valid temp code MUST authenticate over the already-warm WebRTC P2P bridge and return embed URL
+	// 3. Valid temp code authenticates over P2P, returns one-time 64-char ticket URL, and atomically burns ABC234
 	embedURL, needCode, transport, err := viewerMgr.PreparePublicEmbedURL(ctx, "E940 A61B", "abc234")
-	if err != nil || needCode || transport != "p2p" || !strings.Contains(embedURL, "/t/ABC234") {
-		t.Fatalf("expected valid P2P embed URL, got url=%q needCode=%v transport=%q err=%v", embedURL, needCode, transport, err)
+	if err != nil || needCode || transport != "p2p" || !strings.Contains(embedURL, "/t/") {
+		t.Fatalf("expected valid P2P ticket URL, got url=%q needCode=%v transport=%q err=%v", embedURL, needCode, transport, err)
+	}
+	if strings.Contains(embedURL, "ABC234") {
+		t.Fatalf("embedURL must contain opaque one-time ticket, not raw 6-char tempCode: %s", embedURL)
+	}
+	if rm.CurrentTempCode() == "ABC234" {
+		t.Fatalf("tempCode must be atomically rotated immediately upon /sr-auth success")
 	}
 
 	// 4. Unauthenticated /sr-host-op over public WebRTC MUST be rejected with 401
@@ -297,5 +302,27 @@ func TestPublicRemoteHostAndViewerWebRTCEndToEnd(t *testing.T) {
 	}
 	if gotTr := resp.Header.Get("X-SR-Transport"); gotTr != "p2p" {
 		t.Fatalf("expected X-SR-Transport=p2p, got %q", gotTr)
+	}
+
+	// 5. Cross-origin request to local loopback bridge MUST be rejected with 403
+	reqBadOrigin, _ := http.NewRequest("POST", baseURL+"/sr-host-op", strings.NewReader(`{"op":"lock"}`))
+	reqBadOrigin.Header.Set("Origin", "http://127.0.0.1:9999")
+	reqBadOrigin.Header.Set("Content-Type", "application/json")
+	respBad, err := http.DefaultClient.Do(reqBadOrigin)
+	if err != nil {
+		t.Fatalf("bad origin request failed: %v", err)
+	}
+	respBad.Body.Close()
+	if respBad.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 on cross-port 127.0.0.1 origin, got %d", respBad.StatusCode)
+	}
+
+	// 6. CloseViewerBridge cleanly closes and evicts the bridge
+	viewerMgr.CloseViewerBridge("E940 A61B")
+	viewerMgr.mu.Lock()
+	rem := len(viewerMgr.bridges)
+	viewerMgr.mu.Unlock()
+	if rem != 0 {
+		t.Fatalf("expected 0 bridges after CloseViewerBridge, got %d", rem)
 	}
 }

@@ -49,6 +49,7 @@ type remoteAssistStatus struct {
 type authFailureState struct {
 	count       int
 	lockedUntil time.Time
+	lastSeen    time.Time
 }
 
 type RemoteManager struct {
@@ -309,8 +310,9 @@ func (r *RemoteManager) SetSecurityPolicy(sameAccountNoCode *bool, rotatePolicy 
 
 // VerifyAccessCode verifies a user-supplied code against the live 6-char TempCode OR
 // the salted SHA-256 Permanent Password, with per-client brute-force rate limiting (5 fails -> 60s lock).
-// usedTempCode is true ONLY when the temporary code matched (so callers can burn-after-use rotate it).
-func (r *RemoteManager) VerifyAccessCode(clientKey, code string) (realToken string, usedTempCode bool, remaining int, lockedSecs int, ok bool) {
+// When the temporary code matches, it is atomically rotated immediately (strict burn-after-use),
+// and a single-use 256-bit redemption ticket is returned for /t/<ticket>.
+func (r *RemoteManager) VerifyAccessCode(clientKey, code string) (redeemTicket string, usedTempCode bool, remaining int, lockedSecs int, ok bool) {
 	code = strings.TrimSpace(code)
 	if clientKey == "" {
 		clientKey = "default"
@@ -323,6 +325,25 @@ func (r *RemoteManager) VerifyAccessCode(clientKey, code string) (realToken stri
 	}
 
 	now := time.Now()
+	// Periodically prune stale authFails entries and bound map size against key-rotation DoS
+	if len(r.authFails) > 64 {
+		for k, v := range r.authFails {
+			if now.After(v.lockedUntil) && now.Sub(v.lastSeen) > 10*time.Minute {
+				delete(r.authFails, k)
+			}
+		}
+		if len(r.authFails) > 512 {
+			for k := range r.authFails {
+				if k != clientKey {
+					delete(r.authFails, k)
+					if len(r.authFails) <= 256 {
+						break
+					}
+				}
+			}
+		}
+	}
+
 	st := r.authFails[clientKey]
 	if st != nil && now.Before(st.lockedUntil) {
 		secs := int(time.Until(st.lockedUntil).Seconds())
@@ -349,13 +370,35 @@ func (r *RemoteManager) VerifyAccessCode(clientKey, code string) (realToken stri
 
 	if matched {
 		delete(r.authFails, clientKey)
-		return r.tempCode, matchedTemp, 5, 0, true
+		// Atomic burn-after-use: immediately rotate the 6-char temporary code before returning
+		if matchedTemp {
+			if r.host != nil {
+				newCode := r.host.RotateToken()
+				r.tempCode = newCode
+				if r.remoteURL != "" {
+					if idx := strings.Index(r.remoteURL, "/t/"); idx > 0 {
+						r.remoteURL = r.remoteURL[:idx] + "/t/" + newCode
+					}
+				}
+			} else {
+				r.tempCode = randomTempCode6()
+			}
+			log.Printf("remote: temporary code atomically burned & rotated after verification")
+		}
+		ticket := ""
+		if r.host != nil {
+			ticket = r.host.IssueRedeemTicket()
+		} else {
+			ticket = randomHexToken(32)
+		}
+		return ticket, matchedTemp, 5, 0, true
 	}
 
 	if st == nil {
 		st = &authFailureState{}
 		r.authFails[clientKey] = st
 	}
+	st.lastSeen = now
 	st.count++
 	if st.count >= 5 {
 		st.count = 0

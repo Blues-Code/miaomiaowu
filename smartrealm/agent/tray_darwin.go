@@ -31,6 +31,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"unsafe"
 )
 
@@ -214,9 +215,19 @@ func init() {
 	runtime.LockOSThread()
 }
 
-var macLastTooltip string
+var (
+	macTrayDispatchMu sync.Mutex
+	macLastTooltip    string
+)
+
+//export srMacOnRemoteDeskClosed
+func srMacOnRemoteDeskClosed() {
+	go clearAllRemoteDeskSessionsAndNotify()
+}
 
 func setMacStatusMode(mode int) {
+	macTrayDispatchMu.Lock()
+	defer macTrayDispatchMu.Unlock()
 	trayMu.Lock()
 	if trayStatusMode == mode {
 		trayMu.Unlock()
@@ -254,13 +265,12 @@ func setMacTooltip(st trayState) {
 	}
 	tip := strings.Join(parts, " · ")
 
-	trayMu.Lock()
+	macTrayDispatchMu.Lock()
+	defer macTrayDispatchMu.Unlock()
 	if macLastTooltip == tip {
-		trayMu.Unlock()
 		return
 	}
 	macLastTooltip = tip
-	trayMu.Unlock()
 
 	cTip := C.CString(tip)
 	defer C.free(unsafe.Pointer(cTip))

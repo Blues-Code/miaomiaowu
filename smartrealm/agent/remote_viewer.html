@@ -371,6 +371,7 @@
         wsSend({ type: 'ping', t: Date.now() });
       }, 2000);
       wsSend({ type: 'ping', t: Date.now() });
+      fetchFreshStatus();
     };
 
     ws.onmessage = (ev) => {
@@ -530,26 +531,58 @@
   });
 
   // ==================== Parent Control Center postMessage Bridge ====================
+  function isAllowedParentOrigin(origin) {
+    if (!origin) return false;
+    try {
+      const u = new URL(origin);
+      const h = (u.hostname || '').toLowerCase();
+      return (u.protocol === 'http:' || u.protocol === 'https:') && (h === '127.0.0.1' || h === 'localhost' || h === '[::1]');
+    } catch (_) {
+      return false;
+    }
+  }
 
   window.addEventListener('message', (e) => {
-    const d = e && e.data;
+    if (!e || e.source !== window.parent || !isAllowedParentOrigin(e.origin)) return;
+    const d = e.data;
     if (!d || typeof d.type !== 'string') return;
     if (d.type === 'sr-get-status') {
       fetchFreshStatus();
-    } else if (d.type === 'sr-set-prefs') {
+    } else if (d.type === 'sr-focus-stage') {
+      try { canvas.focus({ preventScroll: true }); } catch (_) {}
+    } else if (d.type === 'sr-set-cursor-mode') {
+      canvas.style.cursor = d.remoteCursor ? 'none' : 'default';
+    } else if (d.type === 'sr-set-prefs' || d.type === 'sr-set-stream' || d.type === 'sr-set-codec') {
       const cfg = { type: 'config' };
       if (d.fps) cfg.fps = Number(d.fps);
       if (d.maxMbps) cfg.maxMbps = Number(d.maxMbps);
-      if (d.codec === 'h264' || d.codec === 'jpeg') cfg.codec = d.codec;
+      if (d.maxBitrateMbps) cfg.maxMbps = Number(d.maxBitrateMbps);
+      if (d.codec) {
+        const c = String(d.codec).toLowerCase();
+        if (c === 'h264' || c === 'auto' || c === 'h265') cfg.codec = 'h264';
+        else if (c === 'jpeg') cfg.codec = 'jpeg';
+      }
       if (d.quality) cfg.quality = Number(d.quality);
       wsSend(cfg);
-    } else if (d.type === 'sr-set-view-mode') {
-      viewMode = d.mode || 'fit';
+    } else if (d.type === 'sr-set-view-mode' || d.type === 'sr-set-view') {
+      viewMode = d.mode || d.viewMode || 'fit';
       stage.className = viewMode === 'cover' ? 'mode-cover' : (viewMode === 'actual' ? 'mode-actual' : '');
       fitCanvasCSS();
     } else if (d.type === 'sr-switch-display' && d.displayId) {
       wsSend({ type: 'config', displayId: String(d.displayId) });
-    } else if (d.type === 'sr-set-display-mode') {
+    } else if (d.type === 'sr-step-display') {
+      const list = Array.isArray(hostMeta.displays) ? hostMeta.displays : [];
+      if (list.length > 1) {
+        const curIdx = Math.max(0, list.findIndex(x => x.id === hostMeta.activeDisplayId));
+        const delta = Number(d.delta) || 1;
+        const next = list[(curIdx + delta + list.length) % list.length];
+        if (next && next.id) {
+          hostMeta.activeDisplayId = next.id;
+          wsSend({ type: 'config', displayId: String(next.id) });
+          pushStatusToParent();
+        }
+      }
+    } else if (d.type === 'sr-set-display-mode' || d.type === 'sr-set-mode') {
       const id = d.displayId || hostMeta.activeDisplayId || '1';
       fetch('/api/displays/' + encodeURIComponent(id) + '/mode', {
         method: 'POST',
@@ -558,7 +591,8 @@
           width: Number(d.width) || 1920,
           height: Number(d.height) || 1080,
           refreshHz: Number(d.refreshHz) || 60,
-          hiDPI: !!d.hiDPI
+          hiDPI: !!d.hiDPI,
+          restore: !!d.restore
         })
       }).then(r => r.json().catch(() => ({}))).then(res => {
         if (res && res.ok) {

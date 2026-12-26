@@ -16,10 +16,17 @@ func TestRemoteManagerAuthAndRateLimit(t *testing.T) {
 	rm.tempCode = "A3B4C5"
 	rm.mu.Unlock()
 
-	// Case-insensitive temp code match
+	// Case-insensitive temp code match -> returns 64-char one-time ticket and IMMEDIATELY burns/rotates tempCode
 	tok, usedTemp, _, locked, ok := rm.VerifyAccessCode("100.64.0.9", "a3b4c5")
-	if !ok || !usedTemp || tok != "A3B4C5" || locked != 0 {
-		t.Fatalf("expected temp code ok, got ok=%v usedTemp=%v tok=%q locked=%d", ok, usedTemp, tok, locked)
+	if !ok || !usedTemp || len(tok) != 64 || locked != 0 {
+		t.Fatalf("expected temp code ok with 64-char ticket, got ok=%v usedTemp=%v tok=%q locked=%d", ok, usedTemp, tok, locked)
+	}
+	if cur := rm.CurrentTempCode(); cur == "A3B4C5" || len(cur) != 6 {
+		t.Fatalf("expected temp code atomically rotated after single use, got %q", cur)
+	}
+	// Reusing burned temp code MUST fail immediately
+	if _, _, _, _, ok2 := rm.VerifyAccessCode("100.64.0.9", "A3B4C5"); ok2 {
+		t.Fatalf("burned temp code should not succeed twice")
 	}
 
 	// Set salted SHA-256 permanent password
@@ -27,8 +34,8 @@ func TestRemoteManagerAuthAndRateLimit(t *testing.T) {
 		t.Fatalf("SetPermanentPassword: %v", err)
 	}
 	tok, usedTemp, _, _, ok = rm.VerifyAccessCode("100.64.0.9", "MySecret123")
-	if !ok || usedTemp || tok != "A3B4C5" {
-		t.Fatalf("expected perm password ok (usedTemp=false), got ok=%v usedTemp=%v", ok, usedTemp)
+	if !ok || usedTemp || len(tok) != 64 {
+		t.Fatalf("expected perm password ok (usedTemp=false, 64-char ticket), got ok=%v usedTemp=%v len=%d", ok, usedTemp, len(tok))
 	}
 
 	// Wrong case permanent password must fail & 5 failures must trigger 60s lockout
@@ -46,7 +53,7 @@ func TestRemoteManagerAuthAndRateLimit(t *testing.T) {
 	}
 
 	// Even correct code must be rejected during lockout
-	_, _, _, lockSec, ok := rm.VerifyAccessCode("100.64.0.88", "A3B4C5")
+	_, _, _, lockSec, ok := rm.VerifyAccessCode("100.64.0.88", rm.CurrentTempCode())
 	if ok || lockSec <= 0 {
 		t.Fatalf("expected locked rejection, got ok=%v lockSec=%d", ok, lockSec)
 	}

@@ -2449,6 +2449,12 @@ function esc(s) {
   return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
 
+// jsArg safely serializes an untrusted string into a JS string literal for HTML event attributes
+// (handles apostrophes like "Wei's MacBook Pro", quotes, backslashes, and prevents XSS breakout).
+function jsArg(s) {
+  return esc(JSON.stringify(String(s || '')));
+}
+
 function fmtNodeHTML(name) {
   const safe = esc(name || '');
   if (!isWindows) return safe;
@@ -2806,7 +2812,7 @@ function retryActiveRemoteSession() {
 
 function closeActiveRemoteSession() {
   const sess = getActiveRemoteSession();
-  if (sess) closeRemoteSession(sess.id);
+  if (sess) closeRemoteTab(sess.id);
 }
 
 function updateRemoteLoadingMask() {
@@ -3189,29 +3195,31 @@ function renderRcSub() {
 
   if (rcActiveSub === 'display') {
     const loc = getLocalViewportNativeRes();
-    const curW = cur ? (cur.pixelWidth || cur.width || 0) : 0;
-    const curH = cur ? (cur.pixelHeight || cur.height || 0) : 0;
+    const curW = cur ? (Number(cur.pixelWidth) || Number(cur.width) || 0) : 0;
+    const curH = cur ? (Number(cur.pixelHeight) || Number(cur.height) || 0) : 0;
     const isMatched = curW > 0 && Math.abs(curW - loc.w) <= 32 && Math.abs(curH - loc.h) <= 32;
     if (disps.length > 1) {
       disps.forEach((d, i) => {
         const isAct = cur && d.id === cur.id;
-        html += '<button class="rc-item" type="button" onclick="switchRemoteDisplay(\'' + esc(d.id) + '\');closeRemoteCtrlMenu()">' +
+        html += '<button class="rc-item" type="button" onclick="switchRemoteDisplay(' + jsArg(d.id) + ');closeRemoteCtrlMenu()">' +
           '<span class="rc-left">' + chk(isAct) + '<span>' + esc(d.isVirtual ? '超级屏（虚拟屏）' : ('显示屏 ' + (i + 1) + (d.name ? ' · ' + d.name : ''))) + '</span></span>' +
-          '<span class="rc-right">' + (d.refreshRate ? Math.round(d.refreshRate) + 'Hz' : '') + '</span></button>';
+          '<span class="rc-right">' + (Number(d.refreshRate) ? Math.round(Number(d.refreshRate)) + 'Hz' : '') + '</span></button>';
       });
       html += '<div class="rc-sep"></div>';
     }
     html += '<button class="rc-item" type="button" onclick="followLocalSuperResolution();closeRemoteCtrlMenu()">' +
       '<span class="rc-left">' + chk(isMatched) + '<span>跟随当前显示屏（' + loc.w + ' × ' + loc.h + '）</span></span></button>';
     if (cur) {
+      const dispW = Number(cur.width) || curW;
+      const dispH = Number(cur.height) || curH;
       html += '<button class="rc-item" type="button" onclick="restoreHostNativeResolution();closeRemoteCtrlMenu()">' +
-        '<span class="rc-left">' + chk(!isMatched && !cur.isVirtual) + '<span>跟随被控端（' + (cur.width || curW) + ' × ' + (cur.height || curH) + '）</span></span></button>';
+        '<span class="rc-left">' + chk(!isMatched && !cur.isVirtual) + '<span>跟随被控端（' + dispW + ' × ' + dispH + '）</span></span></button>';
     }
     html += '<button class="rc-item ' + (rcActiveSub2 === 'modes' ? 'hovered' : '') + '" type="button" onmouseenter="openRcSub2(\'modes\',this)" onclick="openRcSub2(\'modes\',this)">' +
       '<span class="rc-left"><span class="rc-chk"></span><span>其他分辨率</span></span><span class="rc-right">›</span></button>';
     html += '<div class="rc-sep"></div>';
     if (cur && cur.isVirtual) {
-      html += '<button class="rc-item danger" type="button" onclick="removeRemoteVirtualDisplay(\'' + esc(cur.id) + '\');closeRemoteCtrlMenu()">' +
+      html += '<button class="rc-item danger" type="button" onclick="removeRemoteVirtualDisplay(' + jsArg(cur.id) + ');closeRemoteCtrlMenu()">' +
         '<span class="rc-left"><span class="rc-chk"></span><span>退出超级屏</span></span></button>';
     } else {
       html += '<button class="rc-item" type="button" onclick="addRemoteVirtualDisplay();closeRemoteCtrlMenu()">' +
@@ -3282,13 +3290,16 @@ function renderRcSub2() {
       const seen = new Set();
       cur.modes.forEach(m => {
         if (!Array.isArray(m) || m.length < 2) return;
-        const hi = m[2] >= 2;
-        const k = m[0] + 'x' + m[1] + ':' + (hi ? 2 : 1);
+        const mw = Math.round(Number(m[0]) || 0);
+        const mh = Math.round(Number(m[1]) || 0);
+        if (mw <= 0 || mh <= 0) return;
+        const hi = Number(m[2]) >= 2;
+        const k = mw + 'x' + mh + ':' + (hi ? 2 : 1);
         if (seen.has(k)) return;
         seen.add(k);
-        const active = (m[0] === cur.width && m[1] === cur.height && hi === isHiCur);
-        html += '<button class="rc-item" type="button" onclick="applyRemoteDisplayMode(\'' + esc(cur.id) + '\',' + m[0] + ',' + m[1] + ',' + (hi ? 'true' : 'false') + ',false);closeRemoteCtrlMenu()">' +
-          '<span class="rc-left">' + chk(active) + '<span>' + m[0] + ' × ' + m[1] + (hi ? ' (HiDPI)' : '') + '</span></span></button>';
+        const active = (mw === Number(cur.width) && mh === Number(cur.height) && hi === isHiCur);
+        html += '<button class="rc-item" type="button" onclick="applyRemoteDisplayMode(' + jsArg(cur.id) + ',' + mw + ',' + mh + ',' + (hi ? 'true' : 'false') + ',false);closeRemoteCtrlMenu()">' +
+          '<span class="rc-left">' + chk(active) + '<span>' + mw + ' × ' + mh + (hi ? ' (HiDPI)' : '') + '</span></span></button>';
       });
     }
   } else if (rcActiveSub2 === 'customMbps') {
@@ -3584,8 +3595,15 @@ async function kickRemoteSessions() {
 window.addEventListener('message', (e) => {
   const d = e && e.data;
   if (!d || typeof d.type !== 'string') return;
-  const sess = remoteSessions.find(s => s.iframeEl && s.iframeEl.contentWindow === e.source) || getActiveRemoteSession();
+  // Strictly bind message to the originating remote session iframe and verify exact bridge origin
+  const sess = remoteSessions.find(s => s.iframeEl && s.iframeEl.contentWindow === e.source);
   if (!sess) return;
+  try {
+    const expectedOrigin = new URL(sess.embedUrl, location.href).origin;
+    if (e.origin !== expectedOrigin) return;
+  } catch (_) {
+    return;
+  }
   if (d.type === 'sr-toggle-hide-bar') {
     toggleRemoteHideBar();
   } else if (d.type === 'sr-bridge-error') {
@@ -3614,7 +3632,19 @@ window.addEventListener('message', (e) => {
       if (sess.showNetHud) renderRemoteNetHud();
     }
   } else if (d.type === 'sr-remote-status') {
-    if (Array.isArray(d.displays)) sess.displays = d.displays;
+    if (Array.isArray(d.displays)) {
+      sess.displays = d.displays.map(x => ({
+        id: String((x && x.id) || ''),
+        name: String((x && x.name) || ''),
+        width: Number(x && x.width) || 0,
+        height: Number(x && x.height) || 0,
+        pixelWidth: Number(x && x.pixelWidth) || 0,
+        pixelHeight: Number(x && x.pixelHeight) || 0,
+        refreshRate: Number(x && x.refreshRate) || 0,
+        isVirtual: !!(x && x.isVirtual),
+        modes: Array.isArray(x && x.modes) ? x.modes.map(m => Array.isArray(m) ? [Number(m[0]) || 0, Number(m[1]) || 0, Number(m[2]) || 1] : null).filter(Boolean) : []
+      }));
+    }
     if (d.activeDisplayId) sess.activeDisplayId = d.activeDisplayId;
     if (d.platform) sess.platform = d.platform;
     if (typeof d.accessibility === 'boolean') sess.accessibility = d.accessibility;
@@ -4201,7 +4231,7 @@ function renderLogsView() {
     const rawLines = (l.steps && l.steps.length) ? l.steps : [l.raw || l.title || ''];
     const stepsBadge = (l.steps && l.steps.length > 1) ? ('<span class="ev-steps-cnt">' + l.steps.length + ' 步</span>') : '';
     html += '<div class="ev-card' + cardCls + (open ? ' open' : '') + '">' +
-      '<button class="ev-card-main" type="button" onclick="toggleEventExpand(\'' + esc(key).replace(/'/g, "\\'") + '\')">' +
+      '<button class="ev-card-main" type="button" onclick="toggleEventExpand(' + jsArg(key) + ')">' +
         '<span class="ev-badge ' + badgeCls + '">' + esc(l.tag || '系统') + '</span>' +
         '<div class="ev-body">' +
           '<div class="ev-title">' + esc(l.title || l.raw || '') + '</div>' +
@@ -4640,7 +4670,7 @@ function renderOverviewBottomCards() {
           if (activeSess) {
             act = '<button class="btn btn-sm btn-primary" onclick="resumeRemoteStage(\'' + esc(activeSess.id) + '\')">远控窗口</button>';
           } else if (canCtrl) {
-            act = '<button class="btn btn-sm btn-primary" ' + (busy ? 'disabled' : '') + ' onclick="connectPeer(\'' + esc(p.deviceId) + '\',\'' + esc(p.ip) + '\',\'' + esc(p.remoteUrl || '') + '\',\'' + esc(p.name).replace(/'/g, "\\'") + '\')">' + (busy ? '连接中…' : '进入桌面') + '</button>';
+            act = '<button class="btn btn-sm btn-primary" ' + (busy ? 'disabled' : '') + ' onclick="connectPeer(' + jsArg(p.deviceId) + ',' + jsArg(p.ip) + ',' + jsArg(p.remoteUrl || '') + ',' + jsArg(p.name) + ')">' + (busy ? '连接中…' : '进入桌面') + '</button>';
           } else if (!p.online) {
             act = '<span class="pill pill-gray">离线</span>';
           } else {
@@ -4672,8 +4702,8 @@ function renderOverviewBottomCards() {
         evBox.innerHTML = '<div class="home-empty-hint">暂无近期运行动态</div>';
       } else {
         evBox.innerHTML = items.map(e => {
-          const mod = e.mod || 'sys';
-          const isErr = e.level === 'error';
+          const mod = e.module || 'system';
+          const isErr = e.level === 'err';
           const isWarn = e.level === 'warn';
           const bCls = isErr ? 'm-err' : (isWarn ? 'm-warn' : ('m-' + mod));
           return '<button type="button" class="home-ev-row" onclick="switchTab(\'logs\')">' +
@@ -4718,7 +4748,7 @@ function renderNodes() {
   if (!counts[selectedProvider]) selectedProvider = '全部';
 
   pills.innerHTML = providers.map(p =>
-    '<button class="chip ' + (p === selectedProvider ? 'active' : '') + '" onclick="selectProvider(\'' + esc(p) + '\')">' + esc(p) + ' ' + counts[p] + '</button>'
+    '<button class="chip ' + (p === selectedProvider ? 'active' : '') + '" onclick="selectProvider(' + jsArg(p) + ')">' + esc(p) + ' ' + counts[p] + '</button>'
   ).join('');
 
   const filtered = routes.filter(r => {
@@ -4739,7 +4769,7 @@ function renderNodes() {
       dText = r.delayMs + ' ms';
       dCls = r.delayMs < 260 ? 'fast' : (r.delayMs < 500 ? 'mid' : 'slow');
     }
-    return '<button class="node-card ' + (r.active ? 'active' : '') + '" onclick="selectNode(\'' + esc(r.name).replace(/'/g, "\\'") + '\')">' +
+    return '<button class="node-card ' + (r.active ? 'active' : '') + '" onclick="selectNode(' + jsArg(r.name) + ')">' +
       '<span class="node-name">' + fmtNodeHTML(r.name) + '</span>' +
       '<span class="node-delay ' + dCls + '">' + dText + '</span>' +
     '</button>';
@@ -4788,7 +4818,7 @@ function renderMesh() {
   const onlinePeers = peers.filter(p => p.online);
 
   const selfNameEl = document.getElementById('meshSelfName');
-  if (selfNameEl) selfNameEl.textContent = '本机专网 · ' + (m.selfName || '本机');
+  if (selfNameEl) selfNameEl.textContent = (m.selfName && m.selfName !== '本机') ? ('本机专网 · ' + m.selfName) : '本机专网';
 
   const sw = document.getElementById('meshPageSwitch');
   if (sw) {
@@ -4899,11 +4929,11 @@ function renderMesh() {
     const canRemote = !!(p.online && p.deviceId);
     const ipStr = p.ip || '';
     const copyBtn = ipStr
-      ? '<button class="btn btn-sm" onclick="copyText(\'' + esc(ipStr) + '\',\'已复制专网 IP：' + esc(ipStr) + '\')">复制 IP</button>'
+      ? '<button class="btn btn-sm" onclick="copyText(' + jsArg(ipStr) + ',' + jsArg('已复制专网 IP：' + ipStr) + ')">复制 IP</button>'
       : '';
     let rightBtns = copyBtn;
     if (canRemote) {
-      rightBtns += '<button class="btn btn-sm btn-primary" onclick="connectPeer(\'' + esc(p.deviceId) + '\',\'' + esc(ipStr) + '\',\'' + esc(p.remoteUrl || '') + '\',\'' + esc(p.name).replace(/'/g, "\\'") + '\')">远程 ↗</button>';
+      rightBtns += '<button class="btn btn-sm btn-primary" onclick="connectPeer(' + jsArg(p.deviceId) + ',' + jsArg(ipStr) + ',' + jsArg(p.remoteUrl || '') + ',' + jsArg(p.name) + ')">远程 ↗</button>';
     } else if (!p.online) {
       rightBtns += '<span class="pill pill-gray">离线</span>';
     } else {
@@ -4960,7 +4990,7 @@ function renderRemote() {
   const isStopping = !!(r.stopping || hostRemotePending === 'stopping');
   const isBusy = !!(r.downloading || isStarting || isStopping);
 
-  document.getElementById('hostName').textContent = '本机 · ' + (m.selfName || '本机');
+  document.getElementById('hostName').textContent = (m.selfName && m.selfName !== '本机') ? ('本机 · ' + m.selfName) : '本机';
   const sw = document.getElementById('hostRemoteSwitch');
   sw.classList.toggle('on', isStarting ? true : (isStopping ? false : !!r.running));
   sw.classList.toggle('busy', isBusy);
@@ -5123,7 +5153,7 @@ function renderRemote() {
       actionHTML = '<div style="display:flex;gap:6px;"><button class="btn btn-sm btn-primary" onclick="resumeRemoteStage(\'' + esc(activeSess.id) + '\')">显示远控窗口</button><button class="btn btn-sm" onclick="closeRemoteTab(\'' + esc(activeSess.id) + '\')">断开</button></div>';
     } else if (!p.online) actionHTML = '<span class="pill pill-gray">离线</span>';
     else if (canControl) {
-      actionHTML = '<button class="btn btn-sm btn-primary" ' + (busy ? 'disabled' : '') + ' onclick="connectPeer(\'' + esc(p.deviceId) + '\',\'' + esc(p.ip) + '\',\'' + esc(p.remoteUrl || '') + '\',\'' + esc(p.name).replace(/'/g, "\\'") + '\')">' + (busy ? '正在连接…' : '进入桌面') + '</button>';
+      actionHTML = '<button class="btn btn-sm btn-primary" ' + (busy ? 'disabled' : '') + ' onclick="connectPeer(' + jsArg(p.deviceId) + ',' + jsArg(p.ip) + ',' + jsArg(p.remoteUrl || '') + ',' + jsArg(p.name) + ')">' + (busy ? '正在连接…' : '进入桌面') + '</button>';
     } else {
       actionHTML = '<span class="pill pill-gray" data-tip="请在该设备安装并登录 SmartRealm 客户端后即可一键远控">未装客户端</span>';
     }
@@ -5408,7 +5438,7 @@ function renderMiniNodes() {
       dText = r.delayMs + ' ms';
       dCls = r.delayMs < 260 ? 'fast' : (r.delayMs < 500 ? 'mid' : 'slow');
     }
-    return '<button class="node-card ' + (r.active ? 'active' : '') + '" style="padding:8px 11px;border-radius:10px;" onclick="selectNode(\'' + esc(r.name).replace(/'/g, "\\'") + '\')">' +
+    return '<button class="node-card ' + (r.active ? 'active' : '') + '" style="padding:8px 11px;border-radius:10px;" onclick="selectNode(' + jsArg(r.name) + ')">' +
       '<span class="node-name" style="font-size:12px;">' + fmtNodeHTML(r.name) + '</span>' +
       '<span class="node-delay ' + dCls + '" style="font-size:11.5px;">' + dText + '</span>' +
     '</button>';

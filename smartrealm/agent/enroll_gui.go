@@ -27,7 +27,7 @@ func defaultActivationServer() string {
 	if s := strings.TrimRight(strings.TrimSpace(siteOrigin), "/"); s != "" {
 		return s
 	}
-	return "https://mesh.smartrealm.net"
+	return ""
 }
 
 // enrollInProcess performs Ed25519 key generation + X-SR-Enroll pairing directly inside the GUI app,

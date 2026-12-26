@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdh"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
@@ -14,13 +15,13 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -32,7 +33,11 @@ import (
 const (
 	publicP2PBudget     = 5500 * time.Millisecond
 	publicChunkMaxBytes = 16384 // safe SCTP DataChannel chunk size
+	maxHostPubSessions  = 8
+	hostSignalReadLimit = 65 * time.Second
 )
+
+type srViewerIPCtxKey struct{}
 
 var fallbackPublicSTUN = []webrtc.ICEServer{
 	{URLs: []string{
@@ -101,6 +106,40 @@ func newPublicYamuxConfig() *yamux.Config {
 	return cfg
 }
 
+// sanitizeDialErr strips query parameters / URL credentials before logging or surfacing errors.
+func sanitizeDialErr(err error) string {
+	if err == nil {
+		return ""
+	}
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		if ue.Err != nil {
+			return ue.Err.Error()
+		}
+	}
+	s := err.Error()
+	if i := strings.Index(s, "?"); i > 0 {
+		if j := strings.IndexAny(s[i:], " \":"); j > 0 {
+			s = s[:i] + s[i+j:]
+		} else {
+			s = s[:i]
+		}
+	}
+	return s
+}
+
+// hkdfSHA256Derive32 performs RFC 5869 HKDF-SHA256 (Extract + 1-block Expand) to derive a 32-byte key.
+func hkdfSHA256Derive32(secret, salt, info []byte) []byte {
+	ext := hmac.New(sha256.New, salt)
+	ext.Write(secret)
+	prk := ext.Sum(nil)
+
+	exp := hmac.New(sha256.New, prk)
+	exp.Write(info)
+	exp.Write([]byte{0x01})
+	return exp.Sum(nil)
+}
+
 // chunkedStreamConn adapts message-oriented pion/datachannel ReadWriteCloser to a byte stream
 // suitable for yamux: buffers leftover bytes on Read (preventing io.ErrShortBuffer) and
 // splits large Writes into <=16 KiB SCTP frames.
@@ -161,8 +200,8 @@ func (c *chunkedStreamConn) Close() error {
 	return c.rwc.Close()
 }
 
-// e2eeRelayConn wraps a paired 443 WSS relay connection with ephemeral X25519 + ChaCha20-Poly1305
-// end-to-end encryption so the relay server only ever sees opaque ciphertext bytes.
+// e2eeRelayConn wraps a paired 443 WSS relay connection with ephemeral X25519 + HKDF-SHA256
+// transcript-bound ChaCha20-Poly1305 AEAD encryption (with explicit AAD and nonce-overflow guard).
 type e2eeRelayConn struct {
 	conn    *websocket.Conn
 	ctx     context.Context
@@ -173,6 +212,8 @@ type e2eeRelayConn struct {
 	rxAEAD interface {
 		Open(dst, nonce, ciphertext, additionalData []byte) ([]byte, error)
 	}
+	txAAD   []byte
+	rxAAD   []byte
 	txSeq   uint64
 	rxSeq   uint64
 	readMu  sync.Mutex
@@ -192,7 +233,6 @@ func newE2EERelayConn(parentCtx context.Context, conn *websocket.Conn, sid strin
 	hsCtx, hsCancel := context.WithTimeout(parentCtx, 15*time.Second)
 	defer hsCancel()
 
-	// Send and receive ephemeral X25519 public keys concurrently so neither side blocks
 	sendErrCh := make(chan error, 1)
 	go func() {
 		sendErrCh <- conn.Write(hsCtx, websocket.MessageBinary, myPub)
@@ -217,21 +257,33 @@ func newE2EERelayConn(parentCtx context.Context, conn *websocket.Conn, sid strin
 		return nil, fmt.Errorf("ECDH 密钥派生失败: %w", err)
 	}
 
-	deriveKey := func(label string) []byte {
-		h := sha256.New()
-		h.Write([]byte(label))
-		h.Write([]byte(sid))
-		h.Write(shared)
-		return h.Sum(nil)
+	// Bind HKDF salt to the full ordered handshake transcript: sid || viewerPub || hostPub
+	var viewerPub, hostPub []byte
+	if isViewer {
+		viewerPub, hostPub = myPub, peerPubBytes
+	} else {
+		viewerPub, hostPub = peerPubBytes, myPub
 	}
-	v2hKey := deriveKey("sr-e2ee-v1:v2h:")
-	h2vKey := deriveKey("sr-e2ee-v1:h2v:")
+	trHash := sha256.New()
+	trHash.Write([]byte("sr-e2ee-v2:"))
+	trHash.Write([]byte(sid))
+	trHash.Write(viewerPub)
+	trHash.Write(hostPub)
+	salt := trHash.Sum(nil)
+
+	v2hKey := hkdfSHA256Derive32(shared, salt, []byte("sr-e2ee-v2:v2h"))
+	h2vKey := hkdfSHA256Derive32(shared, salt, []byte("sr-e2ee-v2:h2v"))
 
 	var txKey, rxKey []byte
+	var txAAD, rxAAD []byte
 	if isViewer {
 		txKey, rxKey = v2hKey, h2vKey
+		txAAD = []byte("sr-e2ee-v2:v2h:" + sid)
+		rxAAD = []byte("sr-e2ee-v2:h2v:" + sid)
 	} else {
 		txKey, rxKey = h2vKey, v2hKey
+		txAAD = []byte("sr-e2ee-v2:h2v:" + sid)
+		rxAAD = []byte("sr-e2ee-v2:v2h:" + sid)
 	}
 	txAEAD, err := chacha20poly1305.New(txKey)
 	if err != nil {
@@ -249,6 +301,8 @@ func newE2EERelayConn(parentCtx context.Context, conn *websocket.Conn, sid strin
 		cancel: cancel,
 		txAEAD: txAEAD,
 		rxAEAD: rxAEAD,
+		txAAD:  txAAD,
+		rxAAD:  rxAAD,
 	}, nil
 }
 
@@ -266,6 +320,10 @@ func (c *e2eeRelayConn) Read(p []byte) (int, error) {
 		c.readBuf = c.readBuf[n:]
 		return n, nil
 	}
+	if c.rxSeq == math.MaxUint64 {
+		_ = c.Close()
+		return 0, errors.New("中继接收序号已达上限")
+	}
 	mt, ct, err := c.conn.Read(c.ctx)
 	if err != nil {
 		return 0, io.EOF
@@ -274,7 +332,7 @@ func (c *e2eeRelayConn) Read(p []byte) (int, error) {
 		return 0, io.EOF
 	}
 	c.rxSeq++
-	plain, err := c.rxAEAD.Open(nil, makeRelayNonce(c.rxSeq), ct, nil)
+	plain, err := c.rxAEAD.Open(nil, makeRelayNonce(c.rxSeq), ct, c.rxAAD)
 	if err != nil {
 		return 0, fmt.Errorf("中继密文校验失败: %w", err)
 	}
@@ -291,12 +349,16 @@ func (c *e2eeRelayConn) Write(p []byte) (int, error) {
 	total := 0
 	const maxChunk = 32768
 	for len(p) > 0 {
+		if c.txSeq == math.MaxUint64 {
+			_ = c.Close()
+			return total, errors.New("中继发送序号已达上限")
+		}
 		chunk := p
 		if len(chunk) > maxChunk {
 			chunk = p[:maxChunk]
 		}
 		c.txSeq++
-		ct := c.txAEAD.Seal(nil, makeRelayNonce(c.txSeq), chunk, nil)
+		ct := c.txAEAD.Seal(nil, makeRelayNonce(c.txSeq), chunk, c.txAAD)
 		wctx, wcancel := context.WithTimeout(c.ctx, 15*time.Second)
 		err := c.conn.Write(wctx, websocket.MessageBinary, ct)
 		wcancel()
@@ -314,9 +376,26 @@ func (c *e2eeRelayConn) Close() error {
 	return c.conn.Close(websocket.StatusNormalClosure, "closed")
 }
 
+// isStrictBridgeOrigin validates that any browser-supplied Origin matches the exact loopback bridge host:port.
+func isStrictBridgeOrigin(r *http.Request, localAddr string) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	return strings.EqualFold(u.Host, localAddr)
+}
+
 // newRemoteHostHTTPHandler builds the unified host-side HTTP/WS handler used by BOTH
 // the Mesh (:7444) listener and Public WebRTC/443-Relay yamux listeners.
-// When isPublic is true, verification code is ALWAYS enforced and /sr-host-op requires an active session cookie.
+// Security invariants:
+//   - Incoming X-SR-Viewer-IP / X-SR-Allow-Direct-Token headers are ALWAYS stripped so clients cannot spoof them.
+//   - Viewer IP is sourced strictly from Go context (public) or r.RemoteAddr (mesh).
+//   - Public transport ALWAYS enforces /sr-auth verification and one-time 256-bit tickets.
+//   - /sr-host-op ALWAYS requires an authenticated session cookie (both Mesh and Public).
 func newRemoteHostHTTPHandler(remoteMgr *RemoteManager, port int, isPublic bool, transportTag string) http.Handler {
 	httpsTarget, _ := url.Parse(fmt.Sprintf("https://127.0.0.1:%d", port))
 	httpsProxy := httputil.NewSingleHostReverseProxy(httpsTarget)
@@ -326,33 +405,27 @@ func newRemoteHostHTTPHandler(remoteMgr *RemoteManager, port int, isPublic bool,
 	httpTarget, _ := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", port))
 	httpProxy := httputil.NewSingleHostReverseProxy(httpTarget)
 
-	// Track temporary tokens redeemed via /sr-auth so each temp code is strictly burn-after-use
-	var burnMu sync.Mutex
-	burnTokens := map[string]bool{}
-	triggerBurn := func(tok string) {
-		if tok == "" || remoteMgr == nil {
-			return
-		}
-		burnMu.Lock()
-		shouldBurn := burnTokens[tok]
-		if shouldBurn {
-			delete(burnTokens, tok)
-		}
-		burnMu.Unlock()
-		if shouldBurn {
-			go func() {
-				bctx, bcancel := context.WithTimeout(context.Background(), 5*time.Second)
-				defer bcancel()
-				_ = remoteMgr.RotateTempCode(bctx, "")
-				log.Printf("remote: burned temporary code after single use (transport=%s)", transportTag)
-			}()
-		}
-	}
-
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Never trust client-supplied internal headers
+		r.Header.Del("X-SR-Viewer-IP")
+		r.Header.Del("X-SR-Allow-Direct-Token")
+
 		if transportTag != "" {
 			w.Header().Set("X-SR-Transport", transportTag)
 		}
+
+		// Determine authoritative client IP for rate limiting & peer display
+		clientKey := ""
+		if v, ok := r.Context().Value(srViewerIPCtxKey{}).(string); ok && strings.TrimSpace(v) != "" {
+			clientKey = strings.TrimSpace(v)
+		}
+		if clientKey == "" {
+			clientKey = r.RemoteAddr
+			if host, _, herr := net.SplitHostPort(clientKey); herr == nil && host != "" {
+				clientKey = host
+			}
+		}
+
 		if r.URL.Path == "/sr-meta" {
 			w.Header().Set("Content-Type", "application/json")
 			running := remoteMgr != nil && remoteMgr.IsRunning()
@@ -379,14 +452,8 @@ func newRemoteHostHTTPHandler(remoteMgr *RemoteManager, port int, isPublic bool,
 				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "请求格式无效"})
 				return
 			}
-			clientKey := r.Header.Get("X-SR-Viewer-IP")
-			if clientKey == "" {
-				clientKey = r.RemoteAddr
-				if host, _, herr := net.SplitHostPort(clientKey); herr == nil && host != "" {
-					clientKey = host
-				}
-			}
-			realTok, usedTemp, remaining, lockedSecs, ok := remoteMgr.VerifyAccessCode(clientKey, req.Code)
+			// VerifyAccessCode atomically burns/rotates tempCode on match and returns a single-use 256-bit ticket
+			ticket, _, remaining, lockedSecs, ok := remoteMgr.VerifyAccessCode(clientKey, req.Code)
 			if !ok {
 				if lockedSecs > 0 {
 					w.WriteHeader(http.StatusTooManyRequests)
@@ -403,24 +470,23 @@ func newRemoteHostHTTPHandler(remoteMgr *RemoteManager, port int, isPublic bool,
 				})
 				return
 			}
-			if usedTemp && realTok != "" {
-				burnMu.Lock()
-				burnTokens[realTok] = true
-				burnMu.Unlock()
-				time.AfterFunc(4*time.Second, func() { triggerBurn(realTok) })
-			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"ok":        true,
-				"path":      "/t/" + realTok,
+				"path":      "/t/" + ticket,
 				"transport": transportTag,
 			})
 			return
 		}
 		if r.URL.Path == "/sr-host-op" && r.Method == http.MethodPost {
 			w.Header().Set("Content-Type", "application/json")
-			if isPublic && (remoteMgr == nil || !remoteMgr.IsRequestAuthed(r)) {
+			if remoteMgr == nil || !remoteMgr.IsRequestAuthed(r) {
 				w.WriteHeader(http.StatusUnauthorized)
 				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "未授权操作"})
+				return
+			}
+			if ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type"))); !strings.HasPrefix(ct, "application/json") {
+				w.WriteHeader(http.StatusUnsupportedMediaType)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "invalid content-type"})
 				return
 			}
 			var req struct {
@@ -448,15 +514,13 @@ func newRemoteHostHTTPHandler(remoteMgr *RemoteManager, port int, isPublic bool,
 		}
 		_ = conn.Close()
 
-		redeemTok := ""
-		if strings.HasPrefix(r.URL.Path, "/t/") {
-			redeemTok = strings.Trim(strings.TrimPrefix(r.URL.Path, "/t/"), "/")
+		// Only allow legacy direct /t/<6-char-code> on same-account Mesh when passwordless mode is explicitly enabled
+		if !isPublic && remoteMgr != nil && !remoteMgr.RequireCode() {
+			r.Header.Set("X-SR-Allow-Direct-Token", "1")
 		}
-
-		if remoteIP := strings.TrimSpace(r.Header.Get("X-SR-Viewer-IP")); remoteIP != "" {
-			r.Header.Set("X-Real-IP", remoteIP)
-		} else if remoteIP, _, herr := net.SplitHostPort(r.RemoteAddr); herr == nil && remoteIP != "" {
-			r.Header.Set("X-Real-IP", remoteIP)
+		if clientKey != "" {
+			r.Header.Set("X-Real-IP", clientKey)
+			r.Header.Del("X-Forwarded-For")
 		}
 
 		if remoteMgr != nil && remoteMgr.IsNativeHost() {
@@ -469,9 +533,6 @@ func newRemoteHostHTTPHandler(remoteMgr *RemoteManager, port int, isPublic bool,
 			} else {
 				httpProxy.ServeHTTP(w, r)
 			}
-		}
-		if redeemTok != "" {
-			triggerBurn(redeemTok)
 		}
 	})
 }
@@ -508,41 +569,83 @@ func (b *publicViewerBridge) Alive() bool {
 	return b != nil && b.session != nil && !b.session.IsClosed()
 }
 
+type pubSessionMode int
+
+const (
+	pubModeNone pubSessionMode = iota
+	pubModeP2P
+	pubModeRelay
+)
+
 type hostActivePubSession struct {
-	sid       string
-	pc        *webrtc.PeerConnection
-	sigSend   func(pubSignalMsg)
-	relayTok  string
-	viewerIP  string
-	started   atomic.Bool
-	closeOnce sync.Once
-	mu        sync.Mutex
-	ymux      *yamux.Session
-	httpSrv   *http.Server
+	sid      string
+	relayTok string
+	viewerIP string
+	sigSend  func(pubSignalMsg)
+	onClose  func(sid string)
+
+	mu            sync.Mutex
+	closed        bool
+	mode          pubSessionMode
+	pc            *webrtc.PeerConnection
+	remoteDescSet bool
+	pendingICE    []webrtc.ICECandidateInit
+	ymux          *yamux.Session
+	httpSrv       *http.Server
 }
 
 func (s *hostActivePubSession) close() {
-	s.closeOnce.Do(func() {
-		s.mu.Lock()
-		hs := s.httpSrv
-		ym := s.ymux
+	s.mu.Lock()
+	if s.closed {
 		s.mu.Unlock()
-		if hs != nil {
-			_ = hs.Close()
+		return
+	}
+	s.closed = true
+	hs := s.httpSrv
+	ym := s.ymux
+	pc := s.pc
+	s.httpSrv = nil
+	s.ymux = nil
+	s.pc = nil
+	cb := s.onClose
+	s.mu.Unlock()
+
+	if hs != nil {
+		_ = hs.Close()
+	}
+	if ym != nil {
+		_ = ym.Close()
+	}
+	if pc != nil {
+		_ = pc.Close()
+	}
+	if cb != nil {
+		cb(s.sid)
+	}
+}
+
+func (s *hostActivePubSession) addRemoteICE(init webrtc.ICECandidateInit) {
+	s.mu.Lock()
+	if s.closed || s.pc == nil {
+		s.mu.Unlock()
+		return
+	}
+	if !s.remoteDescSet {
+		if len(s.pendingICE) < 64 {
+			s.pendingICE = append(s.pendingICE, init)
 		}
-		if ym != nil {
-			_ = ym.Close()
-		}
-		if s.pc != nil {
-			_ = s.pc.Close()
-		}
-	})
+		s.mu.Unlock()
+		return
+	}
+	pc := s.pc
+	s.mu.Unlock()
+	_ = pc.AddICECandidate(init)
 }
 
 // PublicRemoteManager manages standalone public WebRTC P2P + 443 E2EE Relay remote desktop transport,
 // completely decoupled from Headscale/tsnet mesh networking.
 type PublicRemoteManager struct {
-	signalBaseURL string // e.g. https://mesh.smartrealm.net/remote-signal
+	signalBaseURL string
 	deviceCode    string // normalized 8-char code e.g. E940A61B
 	hostSecret    string
 	remoteMgr     *RemoteManager
@@ -613,8 +716,6 @@ func (p *PublicRemoteManager) PublicReady() (bool, string) {
 	return p.hostReady, p.hostLastErr
 }
 
-// StartHost registers this device's 8-char code with the public signaling server
-// so viewers can connect over WebRTC P2P or 443 E2EE relay even when Mesh is OFF.
 func (p *PublicRemoteManager) StartHost(parentCtx context.Context) {
 	if p == nil || p.signalBaseURL == "" || p.deviceCode == "" {
 		return
@@ -640,7 +741,10 @@ func (p *PublicRemoteManager) StopHost() {
 	p.hostCancel = nil
 	p.hostReady = false
 	p.hostLastErr = ""
-	sessions := p.hostSess
+	sessions := make([]*hostActivePubSession, 0, len(p.hostSess))
+	for _, s := range p.hostSess {
+		sessions = append(sessions, s)
+	}
 	p.hostSess = map[string]*hostActivePubSession{}
 	p.mu.Unlock()
 	if cancel != nil {
@@ -648,6 +752,41 @@ func (p *PublicRemoteManager) StopHost() {
 	}
 	for _, s := range sessions {
 		s.close()
+	}
+}
+
+// CloseAllHostSessions drops all active incoming public WebRTC/Relay tunnels (used on Kick All).
+func (p *PublicRemoteManager) CloseAllHostSessions() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	sessions := make([]*hostActivePubSession, 0, len(p.hostSess))
+	for _, s := range p.hostSess {
+		sessions = append(sessions, s)
+	}
+	p.hostSess = map[string]*hostActivePubSession{}
+	p.mu.Unlock()
+	for _, s := range sessions {
+		s.close()
+	}
+}
+
+// CloseViewerBridge closes and removes the cached public bridge for a specific device code.
+func (p *PublicRemoteManager) CloseViewerBridge(targetCode string) {
+	if p == nil {
+		return
+	}
+	norm := normalizePublicDeviceCode(targetCode)
+	if norm == "" {
+		return
+	}
+	p.mu.Lock()
+	b := p.bridges[norm]
+	delete(p.bridges, norm)
+	p.mu.Unlock()
+	if b != nil {
+		b.Close()
 	}
 }
 
@@ -667,18 +806,21 @@ func (p *PublicRemoteManager) CloseAllViewerBridges() {
 func (p *PublicRemoteManager) hostSignalLoop(ctx context.Context) {
 	backoff := 2 * time.Second
 	for ctx.Err() == nil {
-		err := p.runHostSignalOnce(ctx)
+		registered, err := p.runHostSignalOnce(ctx)
+		if registered {
+			backoff = 2 * time.Second
+		}
 		p.mu.Lock()
 		p.hostReady = false
 		if err != nil && ctx.Err() == nil {
-			p.hostLastErr = err.Error()
+			p.hostLastErr = sanitizeDialErr(err)
 		}
 		p.mu.Unlock()
 		if ctx.Err() != nil {
 			return
 		}
 		if err != nil {
-			log.Printf("public-remote: host signaling disconnected (%v), retrying in %v", err, backoff)
+			log.Printf("public-remote: host signaling disconnected (%s), retrying in %v", sanitizeDialErr(err), backoff)
 		}
 		select {
 		case <-ctx.Done():
@@ -694,17 +836,17 @@ func (p *PublicRemoteManager) hostSignalLoop(ctx context.Context) {
 	}
 }
 
-func (p *PublicRemoteManager) runHostSignalOnce(ctx context.Context) error {
-	wsURL := fmt.Sprintf("%s/ws?role=host&code=%s&secret=%s",
+func (p *PublicRemoteManager) runHostSignalOnce(ctx context.Context) (bool, error) {
+	wsURL := fmt.Sprintf("%s/ws?role=host&code=%s",
 		p.wsBaseURL(),
 		url.QueryEscape(p.deviceCode),
-		url.QueryEscape(p.hostSecret),
 	)
+	hdr := http.Header{"X-SR-Secret": []string{p.hostSecret}}
 	dctx, dcancel := context.WithTimeout(ctx, 12*time.Second)
-	conn, _, err := websocket.Dial(dctx, wsURL, nil)
+	conn, _, err := websocket.Dial(dctx, wsURL, &websocket.DialOptions{HTTPHeader: hdr})
 	dcancel()
 	if err != nil {
-		return fmt.Errorf("连接公网信令失败: %w", err)
+		return false, fmt.Errorf("连接公网信令失败: %s", sanitizeDialErr(err))
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "host stop")
 	conn.SetReadLimit(128 << 10)
@@ -725,6 +867,7 @@ func (p *PublicRemoteManager) runHostSignalOnce(ctx context.Context) error {
 		}
 	}
 
+	// Active WebSocket ping detects half-open TCP after OS sleep / Wi-Fi switch within <= 33s
 	go func() {
 		tk := time.NewTicker(25 * time.Second)
 		defer tk.Stop()
@@ -741,15 +884,34 @@ func (p *PublicRemoteManager) runHostSignalOnce(ctx context.Context) error {
 					return
 				}
 			case <-tk.C:
-				sendMsg(pubSignalMsg{Type: "ping"})
+				pctx, pc := context.WithTimeout(wctx, 8*time.Second)
+				err := conn.Ping(pctx)
+				pc()
+				if err != nil {
+					wcancel()
+					return
+				}
 			}
 		}
 	}()
 
+	wasRegistered := false
 	for {
-		_, raw, err := conn.Read(wctx)
+		rctx, rcancel := context.WithTimeout(wctx, hostSignalReadLimit)
+		_, raw, err := conn.Read(rctx)
+		rcancel()
 		if err != nil {
-			return err
+			// Idle timeout without server traffic: probe via Ping before treating as dead
+			if errors.Is(err, context.DeadlineExceeded) && wctx.Err() == nil {
+				pctx, pc := context.WithTimeout(wctx, 8*time.Second)
+				perr := conn.Ping(pctx)
+				pc()
+				if perr == nil {
+					continue
+				}
+				return wasRegistered, fmt.Errorf("公网信令心跳超时: %w", perr)
+			}
+			return wasRegistered, err
 		}
 		var m pubSignalMsg
 		if json.Unmarshal(raw, &m) != nil {
@@ -757,6 +919,7 @@ func (p *PublicRemoteManager) runHostSignalOnce(ctx context.Context) error {
 		}
 		switch m.Type {
 		case "registered":
+			wasRegistered = true
 			p.mu.Lock()
 			p.hostReady = true
 			p.hostLastErr = ""
@@ -764,7 +927,8 @@ func (p *PublicRemoteManager) runHostSignalOnce(ctx context.Context) error {
 			log.Printf("public-remote: host registered on public signaling (code=%s)", p.deviceCode)
 		case "incoming":
 			if m.SessionID != "" {
-				go p.startHostIncomingSession(ctx, m, sendMsg)
+				// Register synchronously so immediately following "offer" / "ice" messages NEVER miss p.hostSess[sid]
+				p.registerHostIncomingSession(ctx, m, sendMsg)
 			}
 		case "offer":
 			p.mu.Lock()
@@ -777,10 +941,10 @@ func (p *PublicRemoteManager) runHostSignalOnce(ctx context.Context) error {
 			p.mu.Lock()
 			s := p.hostSess[m.SessionID]
 			p.mu.Unlock()
-			if s != nil && s.pc != nil && m.Candidate != "" {
+			if s != nil && m.Candidate != "" {
 				var init webrtc.ICECandidateInit
 				if json.Unmarshal([]byte(m.Candidate), &init) == nil {
-					_ = s.pc.AddICECandidate(init)
+					s.addRemoteICE(init)
 				}
 			}
 		case "relay_fallback":
@@ -802,7 +966,15 @@ func (p *PublicRemoteManager) runHostSignalOnce(ctx context.Context) error {
 	}
 }
 
-func (p *PublicRemoteManager) startHostIncomingSession(ctx context.Context, inc pubSignalMsg, sendMsg func(pubSignalMsg)) {
+func (p *PublicRemoteManager) registerHostIncomingSession(ctx context.Context, inc pubSignalMsg, sendMsg func(pubSignalMsg)) {
+	p.mu.Lock()
+	if len(p.hostSess) >= maxHostPubSessions {
+		p.mu.Unlock()
+		sendMsg(pubSignalMsg{Type: "error", SessionID: inc.SessionID, Error: "目标设备并发远控连接数已达上限，请稍后重试"})
+		return
+	}
+	p.mu.Unlock()
+
 	api := newPublicWebRTCAPI()
 	pc, err := api.NewPeerConnection(webrtc.Configuration{
 		ICEServers: convertICEServers(inc.ICEServers),
@@ -812,12 +984,20 @@ func (p *PublicRemoteManager) startHostIncomingSession(ctx context.Context, inc 
 		return
 	}
 
-	s := &hostActivePubSession{
+	var s *hostActivePubSession
+	s = &hostActivePubSession{
 		sid:      inc.SessionID,
-		pc:       pc,
-		sigSend:  sendMsg,
 		relayTok: inc.RelayToken,
 		viewerIP: inc.ViewerIP,
+		sigSend:  sendMsg,
+		pc:       pc,
+		onClose: func(sid string) {
+			p.mu.Lock()
+			if cur, ok := p.hostSess[sid]; ok && cur == s {
+				delete(p.hostSess, sid)
+			}
+			p.mu.Unlock()
+		},
 	}
 	p.mu.Lock()
 	p.hostSess[inc.SessionID] = s
@@ -838,10 +1018,15 @@ func (p *PublicRemoteManager) startHostIncomingSession(ctx context.Context, inc 
 			return
 		}
 		dc.OnOpen(func() {
-			if !s.started.CompareAndSwap(false, true) {
+			s.mu.Lock()
+			if s.closed || s.mode != pubModeNone {
+				s.mu.Unlock()
 				_ = dc.Close()
 				return
 			}
+			s.mode = pubModeP2P
+			s.mu.Unlock()
+
 			rwc, derr := dc.Detach()
 			if derr != nil {
 				log.Printf("public-remote: host detach datachannel failed: %v", derr)
@@ -849,20 +1034,17 @@ func (p *PublicRemoteManager) startHostIncomingSession(ctx context.Context, inc 
 				return
 			}
 			log.Printf("public-remote: host P2P WebRTC DataChannel opened (sid=%s viewer=%s)", s.sid, s.viewerIP)
-			p.serveHostYamux(s, newChunkedStreamConn(rwc), "p2p")
+			p.serveHostYamux(s, newChunkedStreamConn(rwc), pubModeP2P, "p2p")
 		})
 	})
 
 	pc.OnConnectionStateChange(func(st webrtc.PeerConnectionState) {
 		if st == webrtc.PeerConnectionStateClosed || st == webrtc.PeerConnectionStateFailed {
-			// Only tear down if relay fallback wasn't started
-			if s.started.Load() {
-				s.mu.Lock()
-				hasMux := s.ymux != nil
-				s.mu.Unlock()
-				if hasMux && st == webrtc.PeerConnectionStateFailed {
-					s.close()
-				}
+			s.mu.Lock()
+			shouldClose := !s.closed && s.mode == pubModeP2P && s.ymux != nil
+			s.mu.Unlock()
+			if shouldClose {
+				s.close()
 			}
 		}
 	})
@@ -873,10 +1055,10 @@ func (p *PublicRemoteManager) startHostIncomingSession(ctx context.Context, inc 
 		case <-ctx.Done():
 			s.close()
 		case <-time.After(35 * time.Second):
-			if !s.started.Load() {
-				p.mu.Lock()
-				delete(p.hostSess, s.sid)
-				p.mu.Unlock()
+			s.mu.Lock()
+			unattached := !s.closed && s.mode == pubModeNone
+			s.mu.Unlock()
+			if unattached {
 				s.close()
 			}
 		}
@@ -884,45 +1066,84 @@ func (p *PublicRemoteManager) startHostIncomingSession(ctx context.Context, inc 
 }
 
 func (p *PublicRemoteManager) handleHostOffer(s *hostActivePubSession, sdpStr string) {
-	if s.pc == nil || sdpStr == "" {
+	if sdpStr == "" {
 		return
 	}
-	if err := s.pc.SetRemoteDescription(webrtc.SessionDescription{
+	s.mu.Lock()
+	if s.closed || s.pc == nil {
+		s.mu.Unlock()
+		return
+	}
+	pc := s.pc
+	s.mu.Unlock()
+
+	if err := pc.SetRemoteDescription(webrtc.SessionDescription{
 		Type: webrtc.SDPTypeOffer,
 		SDP:  sdpStr,
 	}); err != nil {
 		s.sigSend(pubSignalMsg{Type: "error", SessionID: s.sid, Error: "处理 SDP Offer 失败: " + err.Error()})
 		return
 	}
-	ans, err := s.pc.CreateAnswer(nil)
+
+	// Mark remoteDescSet and flush any Trickle ICE candidates that arrived before offer
+	s.mu.Lock()
+	s.remoteDescSet = true
+	queued := s.pendingICE
+	s.pendingICE = nil
+	s.mu.Unlock()
+	for _, c := range queued {
+		_ = pc.AddICECandidate(c)
+	}
+
+	ans, err := pc.CreateAnswer(nil)
 	if err != nil {
 		s.sigSend(pubSignalMsg{Type: "error", SessionID: s.sid, Error: "生成 SDP Answer 失败: " + err.Error()})
 		return
 	}
-	if err := s.pc.SetLocalDescription(ans); err != nil {
+	// Send Answer before SetLocalDescription triggers ICE gathering bursts so Viewer receives Answer first
+	s.sigSend(pubSignalMsg{Type: "answer", SessionID: s.sid, SDP: ans.SDP})
+	if err := pc.SetLocalDescription(ans); err != nil {
 		s.sigSend(pubSignalMsg{Type: "error", SessionID: s.sid, Error: "设置 SDP Answer 失败: " + err.Error()})
 		return
 	}
-	s.sigSend(pubSignalMsg{Type: "answer", SessionID: s.sid, SDP: ans.SDP})
 }
 
 func (p *PublicRemoteManager) startHostRelayFallback(ctx context.Context, s *hostActivePubSession) {
-	if !s.started.CompareAndSwap(false, true) {
+	// Allow relay_fallback to cleanly supersede pubModeNone OR a racing pubModeP2P whose viewer closed PC at budget edge
+	s.mu.Lock()
+	if s.closed || s.mode == pubModeRelay {
+		s.mu.Unlock()
 		return
 	}
-	if s.pc != nil {
-		_ = s.pc.Close()
+	oldPC := s.pc
+	oldYM := s.ymux
+	oldHS := s.httpSrv
+	s.pc = nil
+	s.ymux = nil
+	s.httpSrv = nil
+	s.mode = pubModeRelay
+	s.mu.Unlock()
+
+	if oldHS != nil {
+		_ = oldHS.Close()
 	}
-	relayURL := fmt.Sprintf("%s/relay?sid=%s&role=host&tok=%s",
+	if oldYM != nil {
+		_ = oldYM.Close()
+	}
+	if oldPC != nil {
+		_ = oldPC.Close()
+	}
+
+	relayURL := fmt.Sprintf("%s/relay?sid=%s&role=host",
 		p.wsBaseURL(),
 		url.QueryEscape(s.sid),
-		url.QueryEscape(s.relayTok),
 	)
+	hdr := http.Header{"X-SR-Relay-Token": []string{s.relayTok}}
 	dctx, dcancel := context.WithTimeout(ctx, 15*time.Second)
-	conn, _, err := websocket.Dial(dctx, relayURL, nil)
+	conn, _, err := websocket.Dial(dctx, relayURL, &websocket.DialOptions{HTTPHeader: hdr})
 	dcancel()
 	if err != nil {
-		log.Printf("public-remote: host 443 relay dial failed (sid=%s): %v", s.sid, err)
+		log.Printf("public-remote: host 443 relay dial failed (sid=%s): %s", s.sid, sanitizeDialErr(err))
 		s.close()
 		return
 	}
@@ -934,10 +1155,10 @@ func (p *PublicRemoteManager) startHostRelayFallback(ctx context.Context, s *hos
 		return
 	}
 	log.Printf("public-remote: host 443 E2EE relay established (sid=%s viewer=%s)", s.sid, s.viewerIP)
-	p.serveHostYamux(s, e2ee, "relay")
+	p.serveHostYamux(s, e2ee, pubModeRelay, "relay")
 }
 
-func (p *PublicRemoteManager) serveHostYamux(s *hostActivePubSession, stream io.ReadWriteCloser, transportTag string) {
+func (p *PublicRemoteManager) serveHostYamux(s *hostActivePubSession, stream io.ReadWriteCloser, expectedMode pubSessionMode, transportTag string) {
 	ym, err := yamux.Server(stream, newPublicYamuxConfig())
 	if err != nil {
 		_ = stream.Close()
@@ -947,7 +1168,7 @@ func (p *PublicRemoteManager) serveHostYamux(s *hostActivePubSession, stream io.
 	baseHandler := newRemoteHostHTTPHandler(p.remoteMgr, remoteDirectPort, true, transportTag)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.viewerIP != "" {
-			r.Header.Set("X-SR-Viewer-IP", s.viewerIP)
+			r = r.WithContext(context.WithValue(r.Context(), srViewerIPCtxKey{}, s.viewerIP))
 		}
 		baseHandler.ServeHTTP(w, r)
 	})
@@ -955,17 +1176,26 @@ func (p *PublicRemoteManager) serveHostYamux(s *hostActivePubSession, stream io.
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+
 	s.mu.Lock()
+	if s.closed || s.mode != expectedMode {
+		s.mu.Unlock()
+		_ = ym.Close()
+		return
+	}
 	s.ymux = ym
 	s.httpSrv = httpSrv
 	s.mu.Unlock()
 
 	go func() {
 		defer func() {
-			p.mu.Lock()
-			delete(p.hostSess, s.sid)
-			p.mu.Unlock()
-			s.close()
+			// Only close the whole session if we are still the active transport (not superseded by relay_fallback)
+			s.mu.Lock()
+			stillMine := s.ymux == ym
+			s.mu.Unlock()
+			if stillMine {
+				s.close()
+			}
 		}()
 		_ = httpSrv.Serve(ym)
 	}()
@@ -987,7 +1217,7 @@ func (p *PublicRemoteManager) dialPublicSession(ctx context.Context, targetCode 
 	sigConn, _, err := websocket.Dial(dctx, wsURL, nil)
 	dcancel()
 	if err != nil {
-		return nil, nil, "", fmt.Errorf("无法连接公网远控信令服务: %w", err)
+		return nil, nil, "", fmt.Errorf("无法连接公网远控信令服务: %s", sanitizeDialErr(err))
 	}
 	defer sigConn.Close(websocket.StatusNormalClosure, "done")
 	sigConn.SetReadLimit(128 << 10)
@@ -1078,10 +1308,15 @@ func (p *PublicRemoteManager) dialPublicSession(ctx context.Context, targetCode 
 		}
 	})
 
-	// Background signaling reader for answer & remote ICE candidates
+	// Background signaling reader with Trickle ICE buffering until SetRemoteDescription(answer)
 	sigErrCh := make(chan error, 1)
 	sigLoopCtx, sigLoopCancel := context.WithCancel(ctx)
 	defer sigLoopCancel()
+
+	var iceMu sync.Mutex
+	var remoteDescSet bool
+	var pendingICE []webrtc.ICECandidateInit
+
 	go func() {
 		for {
 			_, raw, rerr := sigConn.Read(sigLoopCtx)
@@ -1095,16 +1330,34 @@ func (p *PublicRemoteManager) dialPublicSession(ctx context.Context, targetCode 
 			switch m.Type {
 			case "answer":
 				if m.SDP != "" {
-					_ = pc.SetRemoteDescription(webrtc.SessionDescription{
+					if serr := pc.SetRemoteDescription(webrtc.SessionDescription{
 						Type: webrtc.SDPTypeAnswer,
 						SDP:  m.SDP,
-					})
+					}); serr == nil {
+						iceMu.Lock()
+						remoteDescSet = true
+						queued := pendingICE
+						pendingICE = nil
+						iceMu.Unlock()
+						for _, cand := range queued {
+							_ = pc.AddICECandidate(cand)
+						}
+					}
 				}
 			case "ice":
 				if m.Candidate != "" {
 					var init webrtc.ICECandidateInit
 					if json.Unmarshal([]byte(m.Candidate), &init) == nil {
-						_ = pc.AddICECandidate(init)
+						iceMu.Lock()
+						if !remoteDescSet {
+							if len(pendingICE) < 64 {
+								pendingICE = append(pendingICE, init)
+							}
+							iceMu.Unlock()
+						} else {
+							iceMu.Unlock()
+							_ = pc.AddICECandidate(init)
+						}
 					}
 				}
 			case "error":
@@ -1123,21 +1376,20 @@ func (p *PublicRemoteManager) dialPublicSession(ctx context.Context, targetCode 
 		_ = pc.Close()
 		return nil, nil, "", fmt.Errorf("创建 SDP Offer 失败: %w", err)
 	}
-	if err := pc.SetLocalDescription(offer); err != nil {
-		_ = pc.Close()
-		return nil, nil, "", fmt.Errorf("设置本地 SDP 失败: %w", err)
-	}
 	if err := sendSig(pubSignalMsg{Type: "offer", SDP: offer.SDP}); err != nil {
 		_ = pc.Close()
 		return nil, nil, "", fmt.Errorf("发送 SDP Offer 失败: %w", err)
+	}
+	if err := pc.SetLocalDescription(offer); err != nil {
+		_ = pc.Close()
+		return nil, nil, "", fmt.Errorf("设置本地 SDP 失败: %w", err)
 	}
 
 	// Step 3: Race P2P WebRTC DataChannel against publicP2PBudget -> auto fallback to 443 E2EE Relay
 	p2pTimer := time.NewTimer(publicP2PBudget)
 	defer p2pTimer.Stop()
 
-	select {
-	case rwc := <-dcOpenCh:
+	finishP2P := func(rwc io.ReadWriteCloser) (*yamux.Session, *webrtc.PeerConnection, string, error) {
 		ym, yerr := yamux.Client(newChunkedStreamConn(rwc), newPublicYamuxConfig())
 		if yerr != nil {
 			_ = rwc.Close()
@@ -1146,6 +1398,11 @@ func (p *PublicRemoteManager) dialPublicSession(ctx context.Context, targetCode 
 		}
 		log.Printf("public-remote: viewer connected to %s via WebRTC P2P Direct!", code)
 		return ym, pc, "p2p", nil
+	}
+
+	select {
+	case rwc := <-dcOpenCh:
+		return finishP2P(rwc)
 	case serr := <-sigErrCh:
 		_ = pc.Close()
 		return nil, nil, "", serr
@@ -1155,24 +1412,35 @@ func (p *PublicRemoteManager) dialPublicSession(ctx context.Context, targetCode 
 	case <-p2pFailCh:
 		log.Printf("public-remote: P2P ICE failed for %s — falling back to 443 E2EE relay", code)
 	case <-p2pTimer.C:
+		// Check non-blockingly in case DataChannel opened right at the deadline
+		select {
+		case rwc := <-dcOpenCh:
+			return finishP2P(rwc)
+		default:
+		}
 		log.Printf("public-remote: P2P timed out (%v) for %s — falling back to 443 E2EE relay", publicP2PBudget, code)
 	}
 
-	// Step 4: Seamless 443 TLS + X25519/ChaCha20-Poly1305 E2EE Relay Fallback
+	// Step 4: Seamless 443 TLS + X25519/HKDF/ChaCha20-Poly1305 E2EE Relay Fallback
 	_ = pc.Close()
+	select {
+	case stale := <-dcOpenCh:
+		_ = stale.Close()
+	default:
+	}
 	if err := sendSig(pubSignalMsg{Type: "relay_fallback"}); err != nil {
 		return nil, nil, "", fmt.Errorf("切换 443 中继通道失败: %w", err)
 	}
-	relayURL := fmt.Sprintf("%s/relay?sid=%s&role=viewer&tok=%s",
+	relayURL := fmt.Sprintf("%s/relay?sid=%s&role=viewer",
 		p.wsBaseURL(),
 		url.QueryEscape(ready.SessionID),
-		url.QueryEscape(ready.RelayToken),
 	)
+	hdr := http.Header{"X-SR-Relay-Token": []string{ready.RelayToken}}
 	rdCtx, rdCancel := context.WithTimeout(ctx, 15*time.Second)
-	rConn, _, rerr := websocket.Dial(rdCtx, relayURL, nil)
+	rConn, _, rerr := websocket.Dial(rdCtx, relayURL, &websocket.DialOptions{HTTPHeader: hdr})
 	rdCancel()
 	if rerr != nil {
-		return nil, nil, "", fmt.Errorf("连接国内 443 中继失败: %w", rerr)
+		return nil, nil, "", fmt.Errorf("连接国内 443 中继失败: %s", sanitizeDialErr(rerr))
 	}
 	e2ee, err := newE2EERelayConn(ctx, rConn, ready.SessionID, true)
 	if err != nil {
@@ -1197,6 +1465,13 @@ func (p *PublicRemoteManager) PreparePublicEmbedURL(ctx context.Context, targetC
 		return "", false, "", errors.New("请输入有效的 8 位设备 ID")
 	}
 
+	// Public remote ALWAYS requires a verification code — prompt BEFORE dialing P2P/Relay
+	// so cancelling the modal never leaks an idle relay or WebRTC PeerConnection!
+	code = strings.TrimSpace(code)
+	if code == "" {
+		return "", true, "", nil
+	}
+
 	p.mu.Lock()
 	bridge := p.bridges[norm]
 	if bridge != nil && !bridge.Alive() {
@@ -1219,6 +1494,7 @@ func (p *PublicRemoteManager) PreparePublicEmbedURL(ctx context.Context, targetC
 			}
 			return "", false, "", fmt.Errorf("启动本地远程通道失败: %w", lerr)
 		}
+		localAddr := ln.Addr().String()
 
 		tr := &http.Transport{
 			DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) {
@@ -1249,14 +1525,22 @@ func (p *PublicRemoteManager) PreparePublicEmbedURL(ctx context.Context, targetC
 			resp.Header.Set("X-SR-Transport", transport)
 			return nil
 		}
-		srv := &http.Server{Handler: rp, ReadHeaderTimeout: 10 * time.Second}
+		// Enforce strict same-port Origin on the local loopback bridge to block cross-port 127.0.0.1 CSWSH/CSRF
+		bridgeHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !isStrictBridgeOrigin(r, localAddr) {
+				http.Error(w, "forbidden origin", http.StatusForbidden)
+				return
+			}
+			rp.ServeHTTP(w, r)
+		})
+		srv := &http.Server{Handler: bridgeHandler, ReadHeaderTimeout: 10 * time.Second}
 		go func() {
 			_ = srv.Serve(ln)
 		}()
 
 		bridge = &publicViewerBridge{
 			targetCode: norm,
-			localAddr:  ln.Addr().String(),
+			localAddr:  localAddr,
 			transport:  transport,
 			session:    ym,
 			pc:         pc,
@@ -1272,10 +1556,13 @@ func (p *PublicRemoteManager) PreparePublicEmbedURL(ctx context.Context, targetC
 		log.Printf("public-remote: viewer bridge http://%s -> %s (%s)", bridge.localAddr, norm, transport)
 	}
 
-	// Authenticate over the already-established P2P/Relay loopback bridge
-	code = strings.TrimSpace(code)
-	if code == "" {
-		return "", true, bridge.transport, nil
+	evictBridge := func() {
+		p.mu.Lock()
+		if p.bridges[norm] == bridge {
+			delete(p.bridges, norm)
+		}
+		p.mu.Unlock()
+		bridge.Close()
 	}
 
 	cli := &http.Client{Timeout: 10 * time.Second}
@@ -1284,13 +1571,7 @@ func (p *PublicRemoteManager) PreparePublicEmbedURL(ctx context.Context, targetC
 	authReq.Header.Set("Content-Type", "application/json")
 	resp, err := cli.Do(authReq)
 	if err != nil {
-		// Stale bridge — clean up so next retry reconnects fresh
-		p.mu.Lock()
-		if p.bridges[norm] == bridge {
-			delete(p.bridges, norm)
-		}
-		p.mu.Unlock()
-		bridge.Close()
+		evictBridge()
 		return "", false, bridge.transport, fmt.Errorf("验证码校验通信失败: %w", err)
 	}
 	rawResp, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
@@ -1304,6 +1585,19 @@ func (p *PublicRemoteManager) PreparePublicEmbedURL(ctx context.Context, targetC
 		if json.Unmarshal(rawResp, &authRes) == nil && authRes.OK && authRes.Path != "" {
 			return "http://" + bridge.localAddr + authRes.Path, false, bridge.transport, nil
 		}
+	}
+	if resp.StatusCode >= 500 {
+		// Upstream tunnel/host failed (502/503/504) — evict broken bridge instead of keeping stale cache
+		evictBridge()
+		var authErr struct {
+			Error string `json:"error"`
+		}
+		_ = json.Unmarshal(rawResp, &authErr)
+		msg := strings.TrimSpace(authErr.Error)
+		if msg == "" {
+			msg = "远端主机通道已断开，请重试连接"
+		}
+		return "", false, bridge.transport, errors.New(msg)
 	}
 	var authErr struct {
 		Error string `json:"error"`

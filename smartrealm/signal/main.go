@@ -25,12 +25,16 @@ import (
 )
 
 const (
-	maxSignalMsgBytes = 128 << 10 // 128 KiB (SDP + ICE)
-	maxRelayMsgBytes  = 4 << 20   // 4 MiB per binary relay frame
-	maxActiveRelays   = 256
-	relayIdleTimeout  = 5 * time.Minute
-	relayPairTimeout  = 20 * time.Second
-	sessionTTL        = 2 * time.Minute
+	maxSignalMsgBytes  = 128 << 10 // 128 KiB (SDP + ICE)
+	maxRelayMsgBytes   = 4 << 20   // 4 MiB per binary relay frame
+	maxRegisteredHosts = 4096
+	maxPendingSessions = 2048
+	maxActiveRelays    = 256
+	maxIPRateEntries   = 10000
+	relayIdleTimeout   = 5 * time.Minute
+	relayPairTimeout   = 20 * time.Second
+	sessionTTL         = 2 * time.Minute
+	viewerReadTimeout  = 90 * time.Second
 )
 
 var defaultSTUNServers = []string{
@@ -133,21 +137,49 @@ type relaySlot struct {
 	closed    bool
 }
 
-type signalHub struct {
-	stunServers []string
-	turnURL     string
-	turnSecret  string
-
-	mu       sync.Mutex
-	hosts    map[string]*hostEntry
-	sessions map[string]*pendingSession
-	relays   map[string]*relaySlot
-	ipRates  map[string]*rateWindow
-}
-
 type rateWindow struct {
 	count int
 	reset time.Time
+}
+
+type signalHub struct {
+	stunServers    []string
+	turnURL        string
+	turnSecret     string
+	trustedProxies []*net.IPNet
+
+	mu           sync.Mutex
+	hosts        map[string]*hostEntry
+	sessions     map[string]*pendingSession
+	relays       map[string]*relaySlot
+	activeRelays int
+	ipRates      map[string]*rateWindow
+}
+
+func parseTrustedProxies(raw string) []*net.IPNet {
+	if strings.TrimSpace(raw) == "" {
+		raw = "127.0.0.1/32,::1/128"
+	}
+	var out []*net.IPNet
+	for _, tok := range strings.Split(raw, ",") {
+		tok = strings.TrimSpace(tok)
+		if tok == "" {
+			continue
+		}
+		if !strings.Contains(tok, "/") {
+			if ip := net.ParseIP(tok); ip != nil {
+				if ip.To4() != nil {
+					tok += "/32"
+				} else {
+					tok += "/128"
+				}
+			}
+		}
+		if _, cidr, err := net.ParseCIDR(tok); err == nil {
+			out = append(out, cidr)
+		}
+	}
+	return out
 }
 
 func newSignalHub(stun []string, turnURL, turnSecret string) *signalHub {
@@ -155,13 +187,14 @@ func newSignalHub(stun []string, turnURL, turnSecret string) *signalHub {
 		stun = append([]string(nil), defaultSTUNServers...)
 	}
 	return &signalHub{
-		stunServers: stun,
-		turnURL:     strings.TrimSpace(turnURL),
-		turnSecret:  strings.TrimSpace(turnSecret),
-		hosts:       map[string]*hostEntry{},
-		sessions:    map[string]*pendingSession{},
-		relays:      map[string]*relaySlot{},
-		ipRates:     map[string]*rateWindow{},
+		stunServers:    stun,
+		turnURL:        strings.TrimSpace(turnURL),
+		turnSecret:     strings.TrimSpace(turnSecret),
+		trustedProxies: parseTrustedProxies(os.Getenv("SR_TRUSTED_PROXIES")),
+		hosts:          map[string]*hostEntry{},
+		sessions:       map[string]*pendingSession{},
+		relays:         map[string]*relaySlot{},
+		ipRates:        map[string]*rateWindow{},
 	}
 }
 
@@ -186,20 +219,45 @@ func randomHex(n int) string {
 	return hex.EncodeToString(b)
 }
 
-func clientIP(r *http.Request) string {
-	if x := strings.TrimSpace(r.Header.Get("X-Real-IP")); x != "" {
-		return x
+func (h *signalHub) isTrustedProxy(remoteHost string) bool {
+	ip := net.ParseIP(strings.TrimSpace(remoteHost))
+	if ip == nil {
+		return false
 	}
-	if x := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); x != "" {
-		if i := strings.IndexByte(x, ','); i > 0 {
-			return strings.TrimSpace(x[:i])
+	for _, cidr := range h.trustedProxies {
+		if cidr.Contains(ip) {
+			return true
 		}
-		return x
 	}
-	if h, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-		return h
+	return false
+}
+
+// clientIP only trusts X-Real-IP / X-Forwarded-For when RemoteAddr is a configured
+// trusted local reverse proxy (Caddy on loopback by default), preventing IP spoofing.
+func (h *signalHub) clientIP(r *http.Request) string {
+	peerHost := r.RemoteAddr
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil && host != "" {
+		peerHost = host
 	}
-	return r.RemoteAddr
+	if !h.isTrustedProxy(peerHost) {
+		return peerHost
+	}
+	if x := strings.TrimSpace(r.Header.Get("X-Real-IP")); x != "" {
+		if ip := net.ParseIP(x); ip != nil {
+			return ip.String()
+		}
+	}
+	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+		parts := strings.Split(xff, ",")
+		// Walk right-to-left to pick the rightmost untrusted client hop
+		for i := len(parts) - 1; i >= 0; i-- {
+			cand := strings.TrimSpace(parts[i])
+			if ip := net.ParseIP(cand); ip != nil && !h.isTrustedProxy(ip.String()) {
+				return ip.String()
+			}
+		}
+	}
+	return peerHost
 }
 
 func (h *signalHub) allowRate(ip string, limit int, window time.Duration) bool {
@@ -208,6 +266,24 @@ func (h *signalHub) allowRate(ip string, limit int, window time.Duration) bool {
 	defer h.mu.Unlock()
 	rw := h.ipRates[ip]
 	if rw == nil || now.After(rw.reset) {
+		if len(h.ipRates) >= maxIPRateEntries {
+			// Sweep expired entries first; if still full, evict a small batch
+			for k, v := range h.ipRates {
+				if now.After(v.reset) {
+					delete(h.ipRates, k)
+				}
+			}
+			if len(h.ipRates) >= maxIPRateEntries {
+				dropped := 0
+				for k := range h.ipRates {
+					delete(h.ipRates, k)
+					dropped++
+					if dropped >= 512 {
+						break
+					}
+				}
+			}
+		}
 		h.ipRates[ip] = &rateWindow{count: 1, reset: now.Add(window)}
 		return true
 	}
@@ -234,7 +310,7 @@ func (h *signalHub) buildICEServers(tag string) []iceServerConfig {
 
 func (h *signalHub) startJanitor(ctx context.Context) {
 	go func() {
-		tk := time.NewTicker(30 * time.Second)
+		tk := time.NewTicker(20 * time.Second)
 		defer tk.Stop()
 		for {
 			select {
@@ -242,15 +318,22 @@ func (h *signalHub) startJanitor(ctx context.Context) {
 				return
 			case <-tk.C:
 				now := time.Now()
+				var staleViewers []*viewerEntry
 				h.mu.Lock()
 				for sid, s := range h.sessions {
 					if now.Sub(s.createdAt) > sessionTTL {
 						delete(h.sessions, sid)
+						if s.viewer != nil {
+							staleViewers = append(staleViewers, s.viewer)
+						}
 					}
 				}
 				for sid, rs := range h.relays {
 					rs.mu.Lock()
-					stale := !rs.paired && now.Sub(rs.createdAt) > sessionTTL
+					stale := !rs.paired && now.Sub(rs.createdAt) > relayPairTimeout+10*time.Second
+					if stale {
+						rs.closed = true
+					}
 					rs.mu.Unlock()
 					if stale {
 						delete(h.relays, sid)
@@ -262,6 +345,9 @@ func (h *signalHub) startJanitor(ctx context.Context) {
 					}
 				}
 				h.mu.Unlock()
+				for _, v := range staleViewers {
+					v.close()
+				}
 			}
 		}
 	}()
@@ -270,7 +356,6 @@ func (h *signalHub) startJanitor(ctx context.Context) {
 func (h *signalHub) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", h.handleHealth)
-	mux.HandleFunc("/ice", h.handleICE)
 	mux.HandleFunc("/ws", h.handleWS)
 	mux.HandleFunc("/relay", h.handleRelay)
 	return mux
@@ -280,29 +365,22 @@ func (h *signalHub) handleHealth(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
 	hc := len(h.hosts)
 	sc := len(h.sessions)
-	rc := len(h.relays)
+	rc := h.activeRelays
+	pendingRelays := len(h.relays)
 	h.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"ok":       true,
-		"hosts":    hc,
-		"sessions": sc,
-		"relays":   rc,
-		"stun":     h.stunServers,
-	})
-}
-
-func (h *signalHub) handleICE(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"ok":         true,
-		"iceServers": h.buildICEServers("sr"),
+		"ok":            true,
+		"hosts":         hc,
+		"sessions":      sc,
+		"relays":        rc,
+		"pendingRelays": pendingRelays,
+		"stun":          h.stunServers,
 	})
 }
 
 func (h *signalHub) handleWS(w http.ResponseWriter, r *http.Request) {
-	ip := clientIP(r)
+	ip := h.clientIP(r)
 	if !h.allowRate(ip, 60, time.Minute) {
 		http.Error(w, "rate limited", http.StatusTooManyRequests)
 		return
@@ -318,15 +396,27 @@ func (h *signalHub) handleWS(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func readSecretFromRequest(r *http.Request, headerName, queryName string) string {
+	if v := strings.TrimSpace(r.Header.Get(headerName)); v != "" {
+		return v
+	}
+	if auth := strings.TrimSpace(r.Header.Get("Authorization")); strings.HasPrefix(auth, "Bearer ") {
+		if v := strings.TrimSpace(strings.TrimPrefix(auth, "Bearer ")); v != "" {
+			return v
+		}
+	}
+	// Legacy query fallback for v2.0.0 clients during rolling upgrade
+	return strings.TrimSpace(r.URL.Query().Get(queryName))
+}
+
 func (h *signalHub) handleHostWS(w http.ResponseWriter, r *http.Request, ip string) {
 	code := normalizeCode(r.URL.Query().Get("code"))
-	secret := strings.TrimSpace(r.URL.Query().Get("secret"))
+	secret := readSecretFromRequest(r, "X-SR-Secret", "secret")
 	if code == "" || len(secret) < 12 {
 		http.Error(w, "invalid code or secret", http.StatusBadRequest)
 		return
 	}
 
-	// Prevent an unrelated client from hijacking an already online host code with a different secret
 	h.mu.Lock()
 	if existing, ok := h.hosts[code]; ok {
 		if subtle.ConstantTimeCompare([]byte(existing.secret), []byte(secret)) != 1 {
@@ -334,6 +424,10 @@ func (h *signalHub) handleHostWS(w http.ResponseWriter, r *http.Request, ip stri
 			http.Error(w, "device code conflict", http.StatusConflict)
 			return
 		}
+	} else if len(h.hosts) >= maxRegisteredHosts {
+		h.mu.Unlock()
+		http.Error(w, "host capacity reached", http.StatusServiceUnavailable)
+		return
 	}
 	h.mu.Unlock()
 
@@ -351,9 +445,19 @@ func (h *signalHub) handleHostWS(w http.ResponseWriter, r *http.Request, ip stri
 		closed: make(chan struct{}),
 	}
 
+	// Re-verify secret under lock after Accept to close TOCTOU overwrite race
 	h.mu.Lock()
 	if prev, ok := h.hosts[code]; ok {
+		if subtle.ConstantTimeCompare([]byte(prev.secret), []byte(secret)) != 1 {
+			h.mu.Unlock()
+			_ = conn.Close(websocket.StatusPolicyViolation, "device code conflict")
+			return
+		}
 		prev.close()
+	} else if len(h.hosts) >= maxRegisteredHosts {
+		h.mu.Unlock()
+		_ = conn.Close(websocket.StatusTryAgainLater, "host capacity reached")
+		return
 	}
 	h.hosts[code] = entry
 	h.mu.Unlock()
@@ -397,7 +501,6 @@ func (h *signalHub) handleHostWS(w http.ResponseWriter, r *http.Request, ip stri
 		}
 	}()
 
-	// Send registered ack
 	ack, _ := json.Marshal(signalMsg{
 		Type:       "registered",
 		Code:       code,
@@ -443,15 +546,21 @@ func (h *signalHub) handleViewerWS(w http.ResponseWriter, r *http.Request, ip st
 		return
 	}
 
+	h.mu.Lock()
+	if len(h.sessions) >= maxPendingSessions {
+		h.mu.Unlock()
+		http.Error(w, "signaling busy", http.StatusServiceUnavailable)
+		return
+	}
+	host := h.hosts[target]
+	h.mu.Unlock()
+
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
 		return
 	}
 	conn.SetReadLimit(maxSignalMsgBytes)
 
-	h.mu.Lock()
-	host := h.hosts[target]
-	h.mu.Unlock()
 	if host == nil {
 		errMsg, _ := json.Marshal(signalMsg{
 			Type:  "error",
@@ -480,17 +589,9 @@ func (h *signalHub) handleViewerWS(w http.ResponseWriter, r *http.Request, ip st
 		relayToken: relayTok,
 		createdAt:  time.Now(),
 	}
-	rs := &relaySlot{
-		sid:       sid,
-		token:     relayTok,
-		createdAt: time.Now(),
-		ready:     make(chan struct{}),
-		done:      make(chan struct{}),
-	}
 
 	h.mu.Lock()
 	h.sessions[sid] = sess
-	h.relays[sid] = rs
 	h.mu.Unlock()
 
 	defer func() {
@@ -518,7 +619,6 @@ func (h *signalHub) handleViewerWS(w http.ResponseWriter, r *http.Request, ip st
 	}()
 
 	iceCfg := h.buildICEServers(sid)
-	// Notify host of incoming session
 	incMsg, _ := json.Marshal(signalMsg{
 		Type:       "incoming",
 		SessionID:  sid,
@@ -532,7 +632,6 @@ func (h *signalHub) handleViewerWS(w http.ResponseWriter, r *http.Request, ip st
 		time.Sleep(150 * time.Millisecond)
 		return
 	}
-	// Notify viewer that session is ready to send SDP offer
 	readyMsg, _ := json.Marshal(signalMsg{
 		Type:       "session_ready",
 		SessionID:  sid,
@@ -542,7 +641,9 @@ func (h *signalHub) handleViewerWS(w http.ResponseWriter, r *http.Request, ip st
 	viewer.send(readyMsg)
 
 	for {
-		_, data, err := conn.Read(r.Context())
+		rctx, rcancel := context.WithTimeout(r.Context(), viewerReadTimeout)
+		_, data, err := conn.Read(rctx)
+		rcancel()
 		if err != nil {
 			return
 		}
@@ -552,7 +653,29 @@ func (h *signalHub) handleViewerWS(w http.ResponseWriter, r *http.Request, ip st
 		}
 		m.SessionID = sid
 		switch m.Type {
-		case "offer", "ice", "relay_fallback", "close":
+		case "relay_fallback":
+			// Lazily allocate a relay slot ONLY when viewer actually falls back from P2P,
+			// preventing P2P handshakes from exhausting relay capacity.
+			h.mu.Lock()
+			if h.activeRelays >= maxActiveRelays {
+				h.mu.Unlock()
+				errMsg, _ := json.Marshal(signalMsg{Type: "error", SessionID: sid, Error: "国内中继通道当前繁忙，请稍后重试"})
+				viewer.send(errMsg)
+				continue
+			}
+			if _, exists := h.relays[sid]; !exists {
+				h.relays[sid] = &relaySlot{
+					sid:       sid,
+					token:     relayTok,
+					createdAt: time.Now(),
+					ready:     make(chan struct{}),
+					done:      make(chan struct{}),
+				}
+			}
+			h.mu.Unlock()
+			fwd, _ := json.Marshal(m)
+			host.send(fwd)
+		case "offer", "ice", "close":
 			fwd, _ := json.Marshal(m)
 			host.send(fwd)
 		}
@@ -560,16 +683,21 @@ func (h *signalHub) handleViewerWS(w http.ResponseWriter, r *http.Request, ip st
 }
 
 func (h *signalHub) handleRelay(w http.ResponseWriter, r *http.Request) {
+	ip := h.clientIP(r)
+	if !h.allowRate(ip, 60, time.Minute) {
+		http.Error(w, "rate limited", http.StatusTooManyRequests)
+		return
+	}
 	sid := strings.TrimSpace(r.URL.Query().Get("sid"))
 	role := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("role")))
-	tok := strings.TrimSpace(r.URL.Query().Get("tok"))
+	tok := readSecretFromRequest(r, "X-SR-Relay-Token", "tok")
 	if sid == "" || tok == "" || (role != "host" && role != "viewer") {
 		http.Error(w, "invalid relay params", http.StatusBadRequest)
 		return
 	}
 
 	h.mu.Lock()
-	if len(h.relays) > maxActiveRelays {
+	if h.activeRelays >= maxActiveRelays {
 		h.mu.Unlock()
 		http.Error(w, "relay capacity reached", http.StatusServiceUnavailable)
 		return
@@ -638,12 +766,13 @@ func (h *signalHub) handleRelay(w http.ResponseWriter, r *http.Request) {
 			h.mu.Unlock()
 			return
 		}
-		// Wait until the pump goroutine finishes so the HTTP handler keeps the hijacked conn alive cleanly
 		<-slot.done
 		return
 	}
 
-	// Second peer joined: pump binary frames bidirectionally between host & viewer
+	h.mu.Lock()
+	h.activeRelays++
+	h.mu.Unlock()
 	log.Printf("signal: relay paired sid=%s", sid)
 	defer func() {
 		slot.mu.Lock()
@@ -659,6 +788,9 @@ func (h *signalHub) handleRelay(w http.ResponseWriter, r *http.Request) {
 		close(slot.done)
 		h.mu.Lock()
 		delete(h.relays, sid)
+		if h.activeRelays > 0 {
+			h.activeRelays--
+		}
 		h.mu.Unlock()
 		log.Printf("signal: relay ended sid=%s", sid)
 	}()

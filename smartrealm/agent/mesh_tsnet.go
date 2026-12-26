@@ -327,6 +327,16 @@ func (m *MeshManager) DisableAndStop() {
 	m.Stop()
 }
 
+// QuickStatus returns cached mesh running state and self IP without invoking a tsnet LocalClient RPC.
+func (m *MeshManager) QuickStatus() (bool, string) {
+	if m == nil {
+		return false, ""
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.running, m.selfIP
+}
+
 // QueryMeshState queries the live tsnet LocalClient status and returns a trayMeshState snapshot.
 func (m *MeshManager) QueryMeshState() (trayMeshState, bool) {
 	m.mu.Lock()
@@ -1167,11 +1177,18 @@ func (m *MeshManager) PrepareEmbedRemoteURL(ctx context.Context, rawURL, code st
 			}
 			return nil
 		}
-		bridgeSrv := &http.Server{Handler: rp, ReadHeaderTimeout: 10 * time.Second}
+		localHost = ln.Addr().String()
+		bridgeHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !isStrictBridgeOrigin(r, localHost) {
+				http.Error(w, "forbidden origin", http.StatusForbidden)
+				return
+			}
+			rp.ServeHTTP(w, r)
+		})
+		bridgeSrv := &http.Server{Handler: bridgeHandler, ReadHeaderTimeout: 10 * time.Second}
 		go func() {
 			_ = bridgeSrv.Serve(ln)
 		}()
-		localHost = ln.Addr().String()
 		m.mu.Lock()
 		if m.viewerBridges == nil {
 			m.viewerBridges = map[string]*viewerBridge{}

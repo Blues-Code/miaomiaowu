@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "2.0.0"
+	agentVersion           = "2.0.1"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -1742,6 +1742,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 	meshMgr := newMeshManager(*cfgPath, cfg)
 	defer meshMgr.Stop()
 
+	var cfgMu sync.RWMutex
 	remoteMgr := newRemoteManager(*cfgPath, cfg)
 	defer remoteMgr.Stop()
 	pubRemoteMgr := newPublicRemoteManager("", cfg, remoteMgr)
@@ -2190,6 +2191,9 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		GetBuiltinMeshState: func() (trayMeshState, bool) {
 			return meshMgr.QueryMeshState()
 		},
+		GetQuickMeshState: func() (bool, string) {
+			return meshMgr.QuickStatus()
+		},
 		OnStartRemote: func() {
 			tid := "local-startremote-" + time.Now().Format("150405.000")
 			trayTaskStart(tid, "本机", "startRemote", "灵域原生远程")
@@ -2236,7 +2240,15 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			return remoteMgr.SetSecurityPolicy(sameAccountNoCode, rotatePolicy)
 		},
 		OnKickRemoteSessions: func() error {
+			pubRemoteMgr.CloseAllHostSessions()
 			return remoteMgr.DisconnectAllSessions(ctx)
+		},
+		OnCloseRemoteSession: func(deviceID string) {
+			if strings.TrimSpace(deviceID) == "" {
+				pubRemoteMgr.CloseAllViewerBridges()
+			} else {
+				pubRemoteMgr.CloseViewerBridge(deviceID)
+			}
 		},
 		GetRemoteStatus: func() remoteAssistStatus {
 			st := remoteMgr.Status()
@@ -2248,9 +2260,11 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			if m != "off" && m != "builtin" && m != "external" {
 				return
 			}
+			cfgMu.Lock()
 			cfg.MeshMode = m
 			cfg.MeshEnabled = (m == "builtin")
 			_ = saveConfig(*cfgPath, cfg)
+			cfgMu.Unlock()
 			if m == "builtin" {
 				if !meshMgr.IsRunning() && !meshMgr.IsConnecting() {
 					if err := meshMgr.Start(ctx); err != nil {
@@ -2262,15 +2276,23 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			}
 		},
 		GetMeshMode: func() string {
-			return cfg.effectiveMeshMode()
+			cfgMu.RLock()
+			m := cfg.effectiveMeshMode()
+			cfgMu.RUnlock()
+			return m
 		},
 		OnSetAutoUpgrade: func(enabled bool) {
+			cfgMu.Lock()
 			cfg.DisableAutoUpgrade = !enabled
 			_ = saveConfig(*cfgPath, cfg)
+			cfgMu.Unlock()
 			log.Printf("settings: autoUpgrade=%v", enabled)
 		},
 		GetAutoUpgrade: func() bool {
-			return !cfg.DisableAutoUpgrade
+			cfgMu.RLock()
+			v := !cfg.DisableAutoUpgrade
+			cfgMu.RUnlock()
+			return v
 		},
 		GetAutoStart: func() bool {
 			return isLoginAutostartEnabled()
@@ -2351,11 +2373,15 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			if t != "system" && t != "glacier" && t != "deeptide" && t != "basalt" {
 				t = "system"
 			}
+			cfgMu.Lock()
 			cfg.Theme = t
 			_ = saveConfig(*cfgPath, cfg)
+			cfgMu.Unlock()
 		},
 		GetTheme: func() string {
+			cfgMu.RLock()
 			t := strings.ToLower(strings.TrimSpace(cfg.Theme))
+			cfgMu.RUnlock()
 			if t == "system" || t == "glacier" || t == "deeptide" || t == "basalt" {
 				return t
 			}
@@ -2521,14 +2547,28 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			}
 
 			// If same-account peer hasn't started remote yet, send a best-effort wake-up first
+			wokePeer := false
 			if inAccountPeer && did != "" {
-				_, _, _ = cfg.signedPost(ctx, map[string]any{
+				if _, sc, werr := cfg.signedPost(ctx, map[string]any{
 					"kind":         "peerStartRemote",
 					"targetDevice": did,
-				}, 5*time.Second)
+				}, 5*time.Second); werr == nil && sc == http.StatusOK {
+					wokePeer = true
+				}
 			}
 
 			embedURL, needCode, transport, perr := pubRemoteMgr.PreparePublicEmbedURL(ctx, pubTarget, cleanCode)
+			if perr != nil && !needCode && wokePeer && strings.Contains(perr.Error(), "离线") {
+				// Peer was just woken by peerStartRemote — retry for up to 7s until it registers on sr-signal
+				deadline := time.Now().Add(7 * time.Second)
+				for time.Now().Before(deadline) && ctx.Err() == nil {
+					time.Sleep(1100 * time.Millisecond)
+					embedURL, needCode, transport, perr = pubRemoteMgr.PreparePublicEmbedURL(ctx, pubTarget, cleanCode)
+					if perr == nil || needCode || !strings.Contains(perr.Error(), "离线") {
+						break
+					}
+				}
+			}
 			if needCode && perr == nil {
 				trayTaskFinish(tid, detail+"（等待公网验证）", nil)
 				return "", true, nil
@@ -3017,7 +3057,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 						"engineMode":    map[bool]string{true: "builtin", false: "external"}[isBuiltin],
 						"meshIp":        meshIP,
 						"remoteRunning": rSt.Running,
-						"remoteUrl":     rSt.URL,
+						"remoteUrl":     remoteMgr.PublicURLForServer(meshIP),
 					}, 8*time.Second)
 					return nil
 				case "stopRemote":

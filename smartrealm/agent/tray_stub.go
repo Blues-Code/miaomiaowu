@@ -100,7 +100,8 @@ type trayCallbacks struct {
 	GetCoreStatus       func() coreEngineStatus
 	OnStartMesh         func()
 	OnStopMesh          func()
-	GetBuiltinMeshState func() (trayMeshState, bool)
+	GetBuiltinMeshState   func() (trayMeshState, bool)
+	GetQuickMeshState     func() (bool, string)
 	OnStartRemote         func()
 	OnStopRemote          func()
 	OnGrantRemote         func(pane string)
@@ -112,6 +113,7 @@ type trayCallbacks struct {
 	GetRemoteStatus       func() remoteAssistStatus
 	EnrichMeshPeers       func(peers []trayMeshPeer) []trayMeshPeer
 	OnConnectRemote       func(deviceID, meshIP, rawURL, deviceName, code string) (embedURL string, needCode bool, err error)
+	OnCloseRemoteSession  func(deviceID string)
 	OnSetTheme            func(theme string)
 	GetTheme              func() string
 	OnSetMeshMode         func(mode string)

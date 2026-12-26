@@ -7,6 +7,7 @@
 
 extern int sr_mac_check_screen_perm(void);
 extern int sr_mac_check_access_perm(void);
+extern void srMacOnRemoteDeskClosed(void);
 
 // ==================== Native Floating Drag-to-System-Settings Helper (Apple-Native UX) ====================
 
@@ -159,6 +160,7 @@ extern int sr_mac_check_access_perm(void);
 @interface SRPermDragHelper : NSObject
 @property (strong) NSPanel *panel;
 @property (strong) NSTimer *pollTimer;
+@property (assign) int pollCount;
 @property (strong) id workspaceObserver;
 @property (copy) NSString *kind; // @"screen" or @"accessibility"
 @end
@@ -185,6 +187,12 @@ static SRPermDragHelper *gPermHelper = nil;
 
 - (void)pollGranted:(NSTimer *)t {
     (void)t;
+    self.pollCount++;
+    if (self.pollCount > 460) {
+        // Stop polling automatically after ~5 minutes if user abandoned System Settings
+        [self dismiss:nil];
+        return;
+    }
     BOOL ok = [self.kind isEqualToString:@"accessibility"]
         ? (sr_mac_check_access_perm() != 0)
         : (sr_mac_check_screen_perm() != 0);
@@ -309,10 +317,13 @@ static SRPermDragHelper *gPermHelper = nil;
     [bg addSubview:pill];
 
     self.panel = p;
+    self.pollCount = 0;
 
+    __weak SRPermDragHelper *weakSelf = self;
     void (^placePanel)(void) = ^{
-        if (!self.panel) return;
-        NSRect sysRect = [self findSystemSettingsFrame];
+        SRPermDragHelper *strongSelf = weakSelf;
+        if (!strongSelf || !strongSelf.panel) return;
+        NSRect sysRect = [strongSelf findSystemSettingsFrame];
         NSPoint origin;
         if (!NSIsEmptyRect(sysRect)) {
             // Anchor near the bottom of System Settings right pane so the entire list above is 100% uncovered!
@@ -324,16 +335,15 @@ static SRPermDragHelper *gPermHelper = nil;
             origin.x = NSMidX(vf) - w / 2.0;
             origin.y = vf.origin.y + 60.0;
         }
-        [self.panel setFrameOrigin:origin];
+        [strongSelf.panel setFrameOrigin:origin];
         NSRunningApplication *front = [[NSWorkspace sharedWorkspace] frontmostApplication];
         NSString *bid = front ? (front.bundleIdentifier ?: @"") : @"";
         if ([bid isEqualToString:@"com.apple.systempreferences"] || [bid isEqualToString:@"com.apple.Settings"]) {
-            [self.panel orderFrontRegardless];
+            [strongSelf.panel orderFrontRegardless];
         }
     };
 
     // Only float while System Settings is the frontmost active window (never cover Terminal / 灵域 / other apps!)
-    __weak SRPermDragHelper *weakSelf = self;
     self.workspaceObserver = [[[NSWorkspace sharedWorkspace] notificationCenter]
         addObserverForName:NSWorkspaceDidActivateApplicationNotification
                     object:nil
@@ -364,7 +374,7 @@ static SRPermDragHelper *gPermHelper = nil;
 
 @end
 
-@interface SRAppDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate, NSPopoverDelegate, WKScriptMessageHandler>
+@interface SRAppDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate, NSPopoverDelegate, WKScriptMessageHandler, WKNavigationDelegate>
 @property (strong) NSStatusItem *statusItem;
 @property (strong) NSPopover *popover;
 @property (strong) WKWebView *popoverWebView;
@@ -372,6 +382,8 @@ static SRPermDragHelper *gPermHelper = nil;
 @property (strong) NSWindow *mainWindow;
 @property (strong) WKWebView *webView;
 @property (assign) BOOL mainLoaded;
+@property (assign) BOOL mainNavFinished;
+@property (copy) NSString *pendingDockJS;
 @property (strong) NSWindow *remoteDeskWindow;
 @property (strong) WKWebView *remoteDeskWebView;
 @property (strong) NSString *panelURL;
@@ -424,22 +436,35 @@ static SRAppDelegate *srDelegate = nil;
     return dockMenu;
 }
 
+- (void)runOrQueueMainJS:(NSString *)js {
+    if (!js || js.length == 0) return;
+    if (self.webView && self.mainNavFinished) {
+        [self.webView evaluateJavaScript:js completionHandler:nil];
+    } else {
+        self.pendingDockJS = js;
+    }
+}
+
+- (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
+    (void)navigation;
+    if (webView == self.webView) {
+        self.mainNavFinished = YES;
+        if (self.pendingDockJS && self.pendingDockJS.length > 0) {
+            NSString *js = self.pendingDockJS;
+            self.pendingDockJS = nil;
+            [self.webView evaluateJavaScript:js completionHandler:nil];
+        }
+    }
+}
+
 - (void)dockOpenRemote:(id)sender {
     [self showMainWindow:sender];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        if (self.webView) {
-            [self.webView evaluateJavaScript:@"window.switchTab && window.switchTab('remote');" completionHandler:nil];
-        }
-    });
+    [self runOrQueueMainJS:@"window.switchTab && window.switchTab('remote');"];
 }
 
 - (void)dockCheckUpdate:(id)sender {
     [self showMainWindow:sender];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        if (self.webView) {
-            [self.webView evaluateJavaScript:@"window.onBrandVerClick && window.onBrandVerClick();" completionHandler:nil];
-        }
-    });
+    [self runOrQueueMainJS:@"window.onBrandVerClick && window.onBrandVerClick();"];
 }
 
 - (void)notifyWebView:(WKWebView *)wv visible:(BOOL)visible {
@@ -555,6 +580,7 @@ static SRAppDelegate *srDelegate = nil;
     [cfg.userContentController addScriptMessageHandler:self name:@"srNative"];
 
     self.webView = [[WKWebView alloc] initWithFrame:self.mainWindow.contentView.bounds configuration:cfg];
+    self.webView.navigationDelegate = self;
     self.webView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     [self.mainWindow.contentView addSubview:self.webView];
 
@@ -634,10 +660,13 @@ static SRAppDelegate *srDelegate = nil;
     if (!w || w == self.mainWindow) return;
     if (w == self.remoteDeskWindow) {
         if (self.remoteDeskWebView) {
+            [self.remoteDeskWebView.configuration.userContentController removeScriptMessageHandlerForName:@"srNative"];
             [self.remoteDeskWebView loadHTMLString:@"" baseURL:nil];
         }
+        self.remoteDeskWindow.delegate = nil;
         self.remoteDeskWindow = nil;
         self.remoteDeskWebView = nil;
+        srMacOnRemoteDeskClosed();
         return;
     }
     NSArray<NSString *> *keys = [self.remoteWindows allKeysForObject:w];
@@ -734,15 +763,25 @@ static SRAppDelegate *srDelegate = nil;
     if (!self.statusItem || !self.statusItem.button) return;
     int mode = self.trayStatusMode;
     NSStatusBarButton *btn = self.statusItem.button;
-    BOOL isDarkBar = [btn.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]] == NSAppearanceNameDarkAqua;
+    __weak NSStatusBarButton *weakBtn = btn;
 
     // Retina vector rendering of 灵域 Cloud-C emblem with 4-state colored status dot:
+    // Evaluates active drawing appearance INSIDE drawingHandler so multi-monitor & wallpaper changes stay crisp!
     // mode 3 = Red (#FF5B5B)   — actively being remotely controlled (with soft alert halo)
     // mode 2 = Green (#2CE2A2) — proxy / acceleration online
     // mode 1 = Blue (#4FB3D9)  — proxy standby, built-in mesh online
     // mode 0 = Gray (#8E9BA6)  — standby
     NSImage *img = [NSImage imageWithSize:NSMakeSize(19.0, 19.0) flipped:NO drawingHandler:^BOOL(NSRect dstRect) {
         (void)dstRect;
+        NSAppearance *ap = nil;
+        if (@available(macOS 11.0, *)) {
+            ap = [NSAppearance currentDrawingAppearance];
+        }
+        if (!ap) {
+            NSStatusBarButton *sb = weakBtn;
+            ap = sb ? sb.effectiveAppearance : [NSApp effectiveAppearance];
+        }
+        BOOL isDarkBar = [ap bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]] == NSAppearanceNameDarkAqua;
         const CGFloat sc = 0.475;
         CGFloat (^sx)(CGFloat) = ^CGFloat(CGFloat v) { return 9.5 + (v - 24.5) * sc; };
         CGFloat (^sy)(CGFloat) = ^CGFloat(CGFloat v) { return 9.5 + (21.075 - v) * sc; };
@@ -871,7 +910,7 @@ static SRAppDelegate *srDelegate = nil;
     win.movableByWindowBackground = NO;
     win.minSize = NSMakeSize(860, 560);
     win.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
-    win.releasedWhenClosed = YES;
+    win.releasedWhenClosed = NO;
     win.delegate = self;
     if (self.mainWindow && self.mainWindow.appearance) {
         win.appearance = self.mainWindow.appearance;

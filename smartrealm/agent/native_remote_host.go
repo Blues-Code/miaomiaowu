@@ -14,6 +14,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -43,8 +44,9 @@ type nativeRemoteHost struct {
 	running      bool
 	ln           net.Listener
 	srv          *http.Server
-	accessToken  string // current 6-char temporary code (also accepted by /t/<code>)
-	sessionKey   string // random HttpOnly cookie value issued upon /t/<code> redemption
+	accessToken  string               // current 6-char temporary code
+	sessionKey   string               // random HttpOnly cookie value issued upon ticket redemption
+	tickets      map[string]time.Time // single-use 256-bit redemption tickets issued after /sr-auth
 	sessions     map[string]*nativeViewerSession
 	capActive    bool
 	capCfg       nativeCaptureConfig
@@ -55,6 +57,7 @@ type nativeRemoteHost struct {
 func newNativeRemoteHost() *nativeRemoteHost {
 	return &nativeRemoteHost{
 		driver:   newNativeRemoteDriver(),
+		tickets:  map[string]time.Time{},
 		sessions: map[string]*nativeViewerSession{},
 		capCfg: nativeCaptureConfig{
 			FPS:       60,
@@ -116,6 +119,48 @@ func (h *nativeRemoteHost) RotateToken() string {
 	return code
 }
 
+// IssueRedeemTicket mints a single-use 256-bit redemption ticket (30s TTL) for /t/<ticket>.
+func (h *nativeRemoteHost) IssueRedeemTicket() string {
+	tok := randomHexToken(32)
+	now := time.Now()
+	h.mu.Lock()
+	if h.tickets == nil {
+		h.tickets = map[string]time.Time{}
+	}
+	for k, exp := range h.tickets {
+		if now.After(exp) {
+			delete(h.tickets, k)
+		}
+	}
+	if len(h.tickets) >= 64 {
+		// Evict oldest / arbitrary expired-prone entries to bound memory
+		for k := range h.tickets {
+			delete(h.tickets, k)
+			if len(h.tickets) < 48 {
+				break
+			}
+		}
+	}
+	h.tickets[tok] = now.Add(30 * time.Second)
+	h.mu.Unlock()
+	return tok
+}
+
+func (h *nativeRemoteHost) consumeRedeemTicket(code string) bool {
+	if len(code) < 32 {
+		return false
+	}
+	now := time.Now()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	exp, ok := h.tickets[code]
+	if !ok {
+		return false
+	}
+	delete(h.tickets, code)
+	return now.Before(exp)
+}
+
 func (h *nativeRemoteHost) Start(port int) (string, error) {
 	h.mu.Lock()
 	if h.running {
@@ -134,6 +179,7 @@ func (h *nativeRemoteHost) Start(port int) (string, error) {
 	code := randomTempCode6()
 	h.accessToken = code
 	h.sessionKey = randomHexToken(24)
+	h.tickets = map[string]time.Time{}
 	h.ln = ln
 	h.running = true
 	h.sessions = map[string]*nativeViewerSession{}
@@ -238,6 +284,9 @@ func (h *nativeRemoteHost) ActiveSessions() (int, []string) {
 
 func (h *nativeRemoteHost) DisconnectAllSessions() {
 	h.mu.Lock()
+	// Rotate sessionKey and clear pending tickets so kicked sessions cannot reconnect with old cookies
+	h.sessionKey = randomHexToken(24)
+	h.tickets = map[string]time.Time{}
 	sessions := make([]*nativeViewerSession, 0, len(h.sessions))
 	for _, s := range h.sessions {
 		sessions = append(sessions, s)
@@ -251,13 +300,9 @@ func (h *nativeRemoteHost) DisconnectAllSessions() {
 func (h *nativeRemoteHost) isAuthed(r *http.Request) bool {
 	h.mu.Lock()
 	sessKey := h.sessionKey
-	tok := h.accessToken
 	h.mu.Unlock()
 
 	if c, err := r.Cookie("sr_rem_sess"); err == nil && sessKey != "" && subtle.ConstantTimeCompare([]byte(c.Value), []byte(sessKey)) == 1 {
-		return true
-	}
-	if q := strings.TrimSpace(r.URL.Query().Get("token")); q != "" && tok != "" && subtle.ConstantTimeCompare([]byte(strings.ToUpper(q)), []byte(strings.ToUpper(tok))) == 1 {
 		return true
 	}
 	return false
@@ -272,7 +317,7 @@ func (h *nativeRemoteHost) setSessionCookie(w http.ResponseWriter) {
 		Value:    sessKey,
 		Path:     "/",
 		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
+		SameSite: http.SameSiteStrictMode,
 		MaxAge:   86400,
 	})
 }
@@ -282,10 +327,16 @@ func (h *nativeRemoteHost) handleTokenRedeem(w http.ResponseWriter, r *http.Requ
 	if idx := strings.IndexByte(code, '/'); idx != -1 {
 		code = code[:idx]
 	}
-	h.mu.Lock()
-	expected := h.accessToken
-	h.mu.Unlock()
-	if code == "" || expected == "" || subtle.ConstantTimeCompare([]byte(strings.ToUpper(code)), []byte(strings.ToUpper(expected))) != 1 {
+	ok := h.consumeRedeemTicket(code)
+	if !ok && r.Header.Get("X-SR-Allow-Direct-Token") == "1" {
+		h.mu.Lock()
+		expected := h.accessToken
+		h.mu.Unlock()
+		if code != "" && expected != "" && subtle.ConstantTimeCompare([]byte(strings.ToUpper(code)), []byte(strings.ToUpper(expected))) == 1 {
+			ok = true
+		}
+	}
+	if !ok {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = io.WriteString(w, `<!DOCTYPE html><html><body style="margin:0;background:#0B1622;color:#E2EDF4;font-family:sans-serif;"><script>try{window.parent&&window.parent.postMessage({type:'sr-bridge-error',error:'验证码已失效或已使用，请重新获取验证码'},'*');}catch(_){}</script></body></html>`)
@@ -445,13 +496,37 @@ func (h *nativeRemoteHost) handleSessionDelete(w http.ResponseWriter, r *http.Re
 	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 }
 
+func isAllowedLocalWSOrigin(r *http.Request) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	oh := strings.ToLower(u.Hostname())
+	if oh == "127.0.0.1" || oh == "localhost" || oh == "::1" {
+		return true
+	}
+	rh := r.Host
+	if h, _, herr := net.SplitHostPort(rh); herr == nil && h != "" {
+		rh = h
+	}
+	return strings.EqualFold(oh, rh)
+}
+
 func (h *nativeRemoteHost) handleWS(w http.ResponseWriter, r *http.Request) {
 	if !h.isAuthed(r) {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
+	if !isAllowedLocalWSOrigin(r) {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		InsecureSkipVerify: true, // Authenticated via HttpOnly cookie over tsnet/loopback
+		InsecureSkipVerify: true, // Origin explicitly verified above against loopback/Host
 		CompressionMode:    websocket.CompressionDisabled,
 	})
 	if err != nil {

@@ -164,7 +164,8 @@ type trayCallbacks struct {
 	GetCoreStatus       func() coreEngineStatus
 	OnStartMesh         func()
 	OnStopMesh          func()
-	GetBuiltinMeshState func() (trayMeshState, bool)
+	GetBuiltinMeshState   func() (trayMeshState, bool)
+	GetQuickMeshState     func() (bool, string)
 	OnStartRemote         func()
 	OnStopRemote          func()
 	OnGrantRemote         func(pane string)
@@ -176,6 +177,7 @@ type trayCallbacks struct {
 	GetRemoteStatus       func() remoteAssistStatus
 	EnrichMeshPeers       func(peers []trayMeshPeer) []trayMeshPeer
 	OnConnectRemote       func(deviceID, meshIP, rawURL, deviceName, code string) (embedURL string, needCode bool, err error)
+	OnCloseRemoteSession  func(deviceID string)
 	OnSetTheme            func(theme string)
 	GetTheme              func() string
 	OnSetMeshMode         func(mode string)
@@ -272,19 +274,23 @@ func upsertRemoteDeskSession(deviceID, ip, name, embedURL string) remoteDeskSess
 	return s
 }
 
-func removeRemoteDeskSession(sessionID string) int {
+func removeRemoteDeskSession(sessionID string) (int, []remoteDeskSession) {
 	remoteDeskMu.Lock()
 	defer remoteDeskMu.Unlock()
 	if sessionID == "all" || sessionID == "" {
+		removed := append([]remoteDeskSession(nil), remoteDeskList...)
 		remoteDeskList = nil
 		remoteDeskActiveID = ""
 		remoteDeskSeq++
-		return 0
+		return 0, removed
 	}
+	var removed []remoteDeskSession
 	out := remoteDeskList[:0]
 	for _, s := range remoteDeskList {
 		if s.ID != sessionID {
 			out = append(out, s)
+		} else {
+			removed = append(removed, s)
 		}
 	}
 	remoteDeskList = out
@@ -296,7 +302,25 @@ func removeRemoteDeskSession(sessionID string) int {
 		}
 	}
 	remoteDeskSeq++
-	return len(remoteDeskList)
+	return len(remoteDeskList), removed
+}
+
+func clearAllRemoteDeskSessionsAndNotify() {
+	_, removed := removeRemoteDeskSession("all")
+	trayMu.Lock()
+	cb := trayCB.OnCloseRemoteSession
+	trayMu.Unlock()
+	if cb != nil {
+		if len(removed) == 0 {
+			go cb("")
+		} else {
+			for _, s := range removed {
+				did := s.DeviceID
+				go cb(did)
+			}
+			go cb("")
+		}
+	}
 }
 
 func clearRemoteDeskSessions() {
@@ -606,6 +630,15 @@ func enrichTrayStateLive(st trayState, cb trayCallbacks) trayState {
 	}
 	if st.MeshMode == "off" {
 		st.Mesh = trayMeshState{Mode: "off", Running: false, State: "已关闭"}
+	} else if st.MeshMode == "external" {
+		meshCacheMu.Lock()
+		cached := meshCacheData
+		meshCacheMu.Unlock()
+		cached.Mode = "external"
+		st.Mesh = cached
+	} else if cb.GetQuickMeshState != nil {
+		running, selfIP := cb.GetQuickMeshState()
+		st.Mesh = trayMeshState{Mode: "builtin", Installed: true, Running: running, SelfIP: selfIP}
 	} else if cb.GetBuiltinMeshState != nil {
 		if bms, ok := cb.GetBuiltinMeshState(); ok {
 			st.Mesh = bms
@@ -1927,7 +1960,20 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 				setRemoteDeskTitle(req.Title)
 			}
 		case "closeRemoteSession":
-			rem := removeRemoteDeskSession(strings.TrimSpace(req.SessionID))
+			sid := strings.TrimSpace(req.SessionID)
+			rem, removed := removeRemoteDeskSession(sid)
+			if cb.OnCloseRemoteSession != nil {
+				if sid == "all" || sid == "" {
+					go cb.OnCloseRemoteSession("")
+				} else {
+					for _, s := range removed {
+						if s.DeviceID != "" {
+							did := s.DeviceID
+							go cb.OnCloseRemoteSession(did)
+						}
+					}
+				}
+			}
 			if rem == 0 {
 				closeRemoteDeskWindow()
 			}
@@ -1983,7 +2029,7 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		_ = srv.Serve(ln)
 	}()
 	go func() {
-		tk := time.NewTicker(2 * time.Second)
+		tk := time.NewTicker(4 * time.Second)
 		defer tk.Stop()
 		for {
 			select {
