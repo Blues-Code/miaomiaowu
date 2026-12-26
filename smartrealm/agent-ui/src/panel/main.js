@@ -2010,9 +2010,20 @@ function buildSparkPoints(w, h) {
 function renderChrome() {
   const s = state || {};
   const m = s.mesh || {};
+  const c = s.core || {};
   const online = !!s.online;
   const routes = s.routes || [];
   const tasks = s.tasks || [];
+
+  const egBanner = document.getElementById('exitGuardBanner');
+  if (egBanner) {
+    const blocked = !!c.exitGuardBlocked;
+    egBanner.classList.toggle('hidden', !blocked);
+    if (blocked) {
+      const egText = document.getElementById('exitGuardText');
+      if (egText) egText.textContent = c.exitGuardReason || ('固定出口 ' + (c.expectedExit || '') + ' 异常，外网已强制 REJECT 拒网防止泄漏');
+    }
+  }
 
   const verStr = 'v' + (s.version || '1.8.1');
   const upg = s.upgrade || {};

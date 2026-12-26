@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "2.2.0"
+	agentVersion           = "2.2.1"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -1856,6 +1856,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 
 	coreMgr := newCoreManager(*cfgPath, cfg)
 	coreMgr.AdoptIfRunning(ctx)
+	coreMgr.StartExitGuardLoop(ctx)
 	healStaleSystemTUNDNS(coreMgr.IsRunning() && cfg.ManagedTUN)
 	defer coreMgr.Stop()
 
@@ -2165,6 +2166,11 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 				}
 			}
 			os.Exit(0)
+		},
+		OnProbeExitGuard: func() {
+			pCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			coreMgr.TriggerExitGuardProbe(pCtx)
 		},
 		OnStartCore: func() {
 			tid := "local-startcore-" + time.Now().Format("150405.000")

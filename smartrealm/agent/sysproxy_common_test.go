@@ -96,6 +96,38 @@ func TestBuildManagedMihomoYAMLInjectsDirectAndFakeIPFilter(t *testing.T) {
 	if strings.Contains(meshOff, "SR-MESH") || !strings.Contains(meshOff, "route-exclude-address:") {
 		t.Fatalf("SR-MESH should be stripped and route-exclude-address restored when disabled:\n%s", meshOff)
 	}
+
+	// Verify SR-EXIT-GUARD Fail-Closed Kill-Switch injection + probe exemption + IPv6 reject + idempotency
+	rawSR := strings.Join([]string{
+		"proxies:",
+		"  - name: p1",
+		"proxy-groups:",
+		"  - name: SmartRealm",
+		"    type: url-test",
+		"    proxies:",
+		"      - p1",
+		"rules:",
+		"  - DOMAIN,api.ipify.org,SmartRealm",
+		"  - DOMAIN-SUFFIX,chatgpt.com,SmartRealm",
+		"  - MATCH,SmartRealm",
+	}, "\n")
+	guarded := buildManagedMihomoYAML(rawSR, "127.0.0.1:28932", "sec", 28933, true, false, true)
+	if !strings.Contains(guarded, "name: SR-EXIT-GUARD, type: select, proxies: [SmartRealm, REJECT]") {
+		t.Fatalf("missing SR-EXIT-GUARD group:\n%s", guarded)
+	}
+	if !strings.Contains(guarded, "  - DOMAIN,api.ipify.org,SmartRealm\n") {
+		t.Fatalf("api.ipify.org must stay directly on SmartRealm for recovery probing:\n%s", guarded)
+	}
+	if !strings.Contains(guarded, "  - DOMAIN-SUFFIX,chatgpt.com,SR-EXIT-GUARD\n") || !strings.Contains(guarded, "  - MATCH,SR-EXIT-GUARD") {
+		t.Fatalf("user rules must route through SR-EXIT-GUARD:\n%s", guarded)
+	}
+	if !strings.Contains(guarded, "  - IP-CIDR6,::/0,REJECT,no-resolve\n") {
+		t.Fatalf("missing IPv6 REJECT rule:\n%s", guarded)
+	}
+	guarded2 := buildManagedMihomoYAML(guarded, "127.0.0.1:28932", "sec", 28933, true, false, true)
+	if strings.Count(guarded2, "name: SR-EXIT-GUARD,") != 1 || strings.Count(guarded2, "IP-CIDR6,::/0,REJECT,no-resolve") != 1 {
+		t.Fatalf("duplicate SR-EXIT-GUARD or IPv6 REJECT after rewrite:\n%s", guarded2)
+	}
 }
 
 func TestMigrateLegacyDataDir(t *testing.T) {

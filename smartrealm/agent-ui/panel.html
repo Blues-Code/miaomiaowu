@@ -163,6 +163,14 @@
       </div>
     </header>
 
+    <div class="exit-guard-banner hidden" id="exitGuardBanner" role="alert">
+      <div class="exit-guard-left">
+        <span class="exit-guard-dot"></span>
+        <span id="exitGuardText">固定出口熔断保护已触发：外网流量已强制 REJECT 拒网</span>
+      </div>
+      <button class="btn btn-sm" onclick="doAction('probeExitGuard','正在复测固定出口…')">立即重测恢复</button>
+    </div>
+
     <!-- ==================== Page 1: Overview & Acceleration ==================== -->
     <section class="content" id="tabOverview">
       <div class="live-banner hidden" id="liveBanner" onclick="switchTab('logs');switchLogSub('tasks');">

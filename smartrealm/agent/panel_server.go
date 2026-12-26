@@ -153,6 +153,7 @@ type trayCallbacks struct {
 	OnQuit              func()
 	OnRelaunch          func()
 	OnStartCore         func()
+	OnProbeExitGuard    func()
 	OnStopCore          func()
 	OnMigrateCore       func()
 	OnToggleSysProxy    func()
@@ -1752,6 +1753,10 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		case "startCore":
 			if cb.OnStartCore != nil {
 				go cb.OnStartCore()
+			}
+		case "probeExitGuard":
+			if cb.OnProbeExitGuard != nil {
+				go cb.OnProbeExitGuard()
 			}
 		case "stopCore":
 			if cb.OnStopCore != nil {
