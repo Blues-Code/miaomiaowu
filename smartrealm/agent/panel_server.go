@@ -154,7 +154,7 @@ type trayCallbacks struct {
 	OnRelaunch          func()
 	OnStartCore         func()
 	OnProbeExitGuard    func()
-	OnSetSSFPMode       func(enable bool)
+	OnSetSSFPMode       func(enable bool) error
 	OnStopCore          func()
 	OnMigrateCore       func()
 	OnToggleSysProxy    func()
@@ -1760,8 +1760,13 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 				go cb.OnProbeExitGuard()
 			}
 		case "setSSFPMode":
-			if cb.OnSetSSFPMode != nil && req.Enabled != nil {
-				go cb.OnSetSSFPMode(*req.Enabled)
+			if cb.OnSetSSFPMode == nil || req.Enabled == nil {
+				http.Error(w, "ssfp toggle unavailable", http.StatusBadRequest)
+				return
+			}
+			if err := cb.OnSetSSFPMode(*req.Enabled); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
 			}
 		case "stopCore":
 			if cb.OnStopCore != nil {

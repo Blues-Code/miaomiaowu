@@ -582,18 +582,21 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
     </button>
   );
   const [hardeningBusy, setHardeningBusy] = useState<string | null>(null);
-  async function triggerHardening(action: string, delayMs?: number) {
+  const [hardeningErr, setHardeningErr] = useState<string | null>(null);
+  async function triggerHardening(op: string, delayMs?: number) {
     if (hardeningBusy) return;
-    setHardeningBusy(action);
+    setHardeningBusy(op);
+    setHardeningErr(null);
     try {
       await api.post("/api/smartrealm/overview", {
-        command: "hardening",
-        action,
+        action: "hardening",
+        op,
         ...(delayMs ? { delayMs } : {}),
       });
       await monitor.refetch();
-    } catch {
-      // handled cleanly by state refresh
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : "操作失败，请重试";
+      setHardeningErr(msg);
     } finally {
       setHardeningBusy(null);
     }
@@ -747,7 +750,7 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                   </button>
                 </div>
                 <div style={{ fontSize: 11.5, color: "var(--muted-foreground)" }}>
-                  已改写 SYN <strong>{live.hardening.ebpf.rewritten}</strong> · 漏改 {live.hardening.ebpf.unchanged} · 失败 {live.hardening.ebpf.adjust_fail}
+                  已改写 SYN <strong>{live.hardening.ebpf?.rewritten ?? 0}</strong> · 漏改 {live.hardening.ebpf?.unchanged ?? 0} · 失败 {live.hardening.ebpf?.adjust_fail ?? 0}
                 </div>
               </div>
               <div
@@ -812,6 +815,11 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                 </div>
               </div>
             </div>
+            {hardeningErr && (
+              <div style={{ fontSize: 11.5, color: "#dc2626" }}>
+                操作失败：{hardeningErr}
+              </div>
+            )}
           </section>
         )}
         {!live && (

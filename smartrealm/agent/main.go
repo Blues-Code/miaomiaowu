@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "2.2.3"
+	agentVersion           = "2.2.4"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -368,7 +368,20 @@ func trimLogIfOversized(cfgPath string) {
 var (
 	agentLogMu   sync.Mutex
 	agentLogFile *os.File
+	agentLogPath string
 )
+
+type lockedLogWriter struct{}
+
+func (lockedLogWriter) Write(p []byte) (int, error) {
+	_, _ = os.Stderr.Write(p)
+	agentLogMu.Lock()
+	defer agentLogMu.Unlock()
+	if agentLogFile != nil {
+		_, _ = agentLogFile.Write(p)
+	}
+	return len(p), nil
+}
 
 func setupAgentLogFile(cfgPath string) func() {
 	logPath := filepath.Join(filepath.Dir(cfgPath), "agent.log")
@@ -384,13 +397,17 @@ func setupAgentLogFile(cfgPath string) func() {
 	if stErr, e1 := os.Stderr.Stat(); e1 == nil {
 		if stLog, e2 := f.Stat(); e2 == nil && os.SameFile(stErr, stLog) {
 			_ = f.Close()
+			agentLogMu.Lock()
+			agentLogPath = logPath
+			agentLogMu.Unlock()
 			return func() {}
 		}
 	}
 	agentLogMu.Lock()
 	agentLogFile = f
+	agentLogPath = logPath
 	agentLogMu.Unlock()
-	log.SetOutput(io.MultiWriter(os.Stderr, f))
+	log.SetOutput(lockedLogWriter{})
 	return func() {
 		log.SetOutput(os.Stderr)
 		agentLogMu.Lock()
@@ -403,17 +420,18 @@ func setupAgentLogFile(cfgPath string) func() {
 }
 
 func clearAgentLogFile() error {
-	p := filepath.Join(agentDataDir(), "agent.log")
 	agentLogMu.Lock()
-	f := agentLogFile
-	if f != nil {
-		if err := f.Truncate(0); err == nil {
-			_, _ = f.Seek(0, 0)
-			agentLogMu.Unlock()
+	defer agentLogMu.Unlock()
+	p := agentLogPath
+	if p == "" {
+		p = filepath.Join(agentDataDir(), "agent.log")
+	}
+	if agentLogFile != nil {
+		if err := agentLogFile.Truncate(0); err == nil {
+			_, _ = agentLogFile.Seek(0, 0)
 			return nil
 		}
 	}
-	agentLogMu.Unlock()
 	if err := os.Truncate(p, 0); err != nil && !os.IsNotExist(err) {
 		return err
 	}
@@ -2173,12 +2191,14 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			defer cancel()
 			coreMgr.TriggerExitGuardProbe(pCtx)
 		},
-		OnSetSSFPMode: func(enable bool) {
+		OnSetSSFPMode: func(enable bool) error {
 			sCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 			defer cancel()
 			if err := coreMgr.SetSSFPMode(sCtx, enable); err != nil {
 				log.Printf("core: SetSSFPMode(%v) failed: %v", enable, err)
+				return err
 			}
+			return nil
 		},
 		OnStartCore: func() {
 			tid := "local-startcore-" + time.Now().Format("150405.000")

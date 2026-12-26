@@ -35,11 +35,11 @@ func atomicSwapAndRestart(exePath, tmpPath string, beforeExec func()) error {
 	} else {
 		_ = exec.Command("/usr/bin/codesign", "--force", "--sign", "-", exePath).Run()
 	}
-	if beforeExec != nil {
-		beforeExec()
-	}
 	if err := spawnUpgradedDarwin(os.Getpid(), exePath); err != nil {
 		return fmt.Errorf("spawn upgraded darwin process: %w", err)
+	}
+	if beforeExec != nil {
+		beforeExec()
 	}
 	os.Exit(0)
 	return nil
@@ -49,7 +49,7 @@ func atomicSwapAndRestart(exePath, tmpPath string, beforeExec func()) error {
 // (releasing single-instance locks and local ports) before exec'ing the upgraded binary silently.
 func spawnUpgradedDarwin(oldPID int, targetExe string) error {
 	script := `old_pid="$1"; exe="$2"; i=0
-while kill -0 "$old_pid" 2>/dev/null && [ "$i" -lt 80 ]; do
+while kill -0 "$old_pid" 2>/dev/null && [ "$i" -lt 150 ]; do
   sleep 0.1
   i=$((i + 1))
 done
@@ -121,11 +121,9 @@ func tryPlatformSignedAppUpgrade(ctx context.Context, server, targetVersion, exe
 		return false, fmt.Errorf("swap new app: %w", err)
 	}
 	targetExe := filepath.Join(appDir, "Contents", "MacOS", "SmartRealm")
-	if beforeExec != nil {
-		beforeExec()
-	}
+	// Spawn the PID-waiting relaunch helper BEFORE beforeExec() (which calls stopTray() / NSApp terminate),
+	// so rollback stays clean on spawn failure and NSApp terminate can never race ahead of spawning.
 	if err := spawnUpgradedDarwin(os.Getpid(), targetExe); err != nil {
-		// Roll back atomically so the user is never left with a dead app
 		log.Printf("hot-upgrade: spawn failed (%v), rolling back .app bundle", err)
 		_ = os.Rename(appDir, newAppDir)
 		_ = os.Rename(oldAppDir, appDir)
@@ -133,6 +131,9 @@ func tryPlatformSignedAppUpgrade(ctx context.Context, server, targetVersion, exe
 	}
 	_ = os.RemoveAll(oldAppDir)
 	_ = os.RemoveAll(stageDir)
+	if beforeExec != nil {
+		beforeExec()
+	}
 	os.Exit(0)
 	return true, nil
 }

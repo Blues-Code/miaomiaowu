@@ -392,7 +392,7 @@ func (m *MeshManager) Start(ctx context.Context) error {
 	m.cfg.MeshEnabled = true
 	m.cfg.MeshMode = "builtin"
 	_ = saveConfig(m.cfgPath, m.cfg)
-	if onChange != nil {
+	if onChange != nil && socksLn != nil {
 		go onChange(true)
 	}
 	log.Printf("tsnet: embedded mesh connected (host=%s ip=%s socks=127.0.0.1:%d control=%s)", host, selfIP, meshSocksPort, controlURL)
@@ -1483,23 +1483,28 @@ func handleTSNetSocksConn(srv *tsnet.Server, conn net.Conn) {
 	pipeBidirectional(conn, upstream)
 }
 
-// isInternalOnlyMeshPort returns true for agent-private loopback control ports that
-// must never be exposed to remote mesh peers via the fallback TCP forwarder.
-func isInternalOnlyMeshPort(port uint16) bool {
-	switch int(port) {
-	case 7444, 28931, managedCtrlPort, managedMixedPort, meshSocksPort:
+// isAllowedMeshForwardPort restricts incoming mesh TCP forwarding to an explicit allowlist
+// of standard remote-access and local development ports so private agent/proxy control ports
+// and arbitrary unauthenticated loopback services are never exposed to mesh peers.
+func isAllowedMeshForwardPort(port uint16) bool {
+	switch port {
+	case 22, // SSH
+		80, 443, // HTTP / HTTPS
+		3000, 3001, 5173, 8000, 8080, 8443, 8888, 9000, // Local web/dev servers
+		3306, 5432, 6379, // MySQL / Postgres / Redis
+		3389, 5900: // RDP / VNC
 		return true
 	default:
 		return false
 	}
 }
 
-// registerTSNetLocalForwarder forwards incoming mesh TCP flows (e.g. SSH :22, RDP :3389,
-// local web/DB ports) arriving on this tsnet node directly to the host OS loopback services.
+// registerTSNetLocalForwarder forwards allowlisted incoming mesh TCP flows (e.g. SSH :22,
+// RDP :3389, standard dev servers) arriving on this tsnet node to host OS loopback services.
 func registerTSNetLocalForwarder(srv *tsnet.Server) func() {
 	return srv.RegisterFallbackTCPHandler(func(src, dst netip.AddrPort) (func(net.Conn), bool) {
 		p := dst.Port()
-		if p == 0 || isInternalOnlyMeshPort(p) {
+		if !isAllowedMeshForwardPort(p) {
 			return nil, false
 		}
 		return func(c net.Conn) {

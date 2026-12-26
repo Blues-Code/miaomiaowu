@@ -30,6 +30,7 @@ const (
 	managedMixedPort      = 28933
 	managedControllerURL  = "http://" + managedControllerAddr
 	exitGuardGroupName    = "SR-EXIT-GUARD"
+	exitProbeGroupName    = "SR-EXIT-PROBE"
 )
 
 type coreEngineStatus struct {
@@ -53,6 +54,8 @@ type coreEngineStatus struct {
 
 type CoreManager struct {
 	mu               sync.Mutex
+	yamlMu           sync.Mutex
+	probeMu          sync.Mutex
 	cfgPath          string
 	cfg              *AgentConfig
 	cmd              *exec.Cmd
@@ -68,6 +71,8 @@ type CoreManager struct {
 	exitGuardReason  string
 	exitGuardLastIP  string
 	exitGuardFails   int
+	crashCount       int
+	lastStartAt      time.Time
 	lastErr          string
 	secret           string
 	stopCh           chan struct{}
@@ -95,7 +100,7 @@ func newCoreManager(cfgPath string, cfg *AgentConfig) *CoreManager {
 		secret:      secret,
 		tunOn:       cfg.ManagedTUN,
 		allowLanOn:  cfg.ManagedAllowLAN,
-		meshRouteOn: cfg.MeshEnabled && cfg.MeshMode != "system",
+		meshRouteOn: cfg.effectiveMeshMode() == "builtin",
 		ssfpEnabled: cfg.SSFPMode,
 	}
 }
@@ -148,7 +153,8 @@ func (m *CoreManager) AdoptIfRunning(ctx context.Context) bool {
 		m.detectSSFPAvailability(rawStr)
 		needsReload := (tunOn && strings.Contains(rawStr, "- 192.168.0.0/16")) ||
 			(meshOn && !strings.Contains(rawStr, "SR-MESH")) ||
-			(strings.Contains(rawStr, "SmartRealm") && !strings.Contains(rawStr, exitGuardGroupName)) ||
+			(strings.Contains(rawStr, "SmartRealm") && (!strings.Contains(rawStr, exitGuardGroupName) || !strings.Contains(rawStr, exitProbeGroupName) || !strings.Contains(rawStr, "DOMAIN,api.ipify.org,"+exitProbeGroupName))) ||
+			!strings.Contains(rawStr, "IP-CIDR6,::1/128,DIRECT,no-resolve") ||
 			(strings.Contains(rawStr, ssfpTargetGroupForOS()) && !strings.Contains(rawStr, `"`+ssfpTargetGroupForOS()+`"`))
 		if needsReload && m.rewriteTUNInYAML(tunOn) == nil {
 			if updated, uerr := os.ReadFile(m.configYAMLPath()); uerr == nil {
@@ -158,9 +164,7 @@ func (m *CoreManager) AdoptIfRunning(ctx context.Context) bool {
 			}
 		}
 	}
-	if m.cfg.SSFPMode {
-		_ = m.applyActiveExitGroup(ctx)
-	}
+	_ = m.reapplyExitGroups(ctx)
 	if tunOn {
 		setSystemTUNDNS(true)
 	}
@@ -571,14 +575,19 @@ func (m *CoreManager) SyncSubscription(ctx context.Context, overrideURL string) 
 	m.mu.Unlock()
 
 	merged := buildManagedMihomoYAML(text, managedControllerAddr, m.secret, managedMixedPort, tunEnabled, allowLan, meshRoute)
-	if err := os.MkdirAll(m.coreDir(), 0o700); err != nil {
-		return err
-	}
-	tmp := m.configYAMLPath() + ".tmp"
-	if err := os.WriteFile(tmp, []byte(merged), 0o600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, m.configYAMLPath()); err != nil {
+	m.yamlMu.Lock()
+	err := func() error {
+		if err := os.MkdirAll(m.coreDir(), 0o700); err != nil {
+			return err
+		}
+		tmp := m.configYAMLPath() + ".tmp"
+		if err := os.WriteFile(tmp, []byte(merged), 0o600); err != nil {
+			return err
+		}
+		return os.Rename(tmp, m.configYAMLPath())
+	}()
+	m.yamlMu.Unlock()
+	if err != nil {
 		return err
 	}
 	m.detectSSFPAvailability(merged)
@@ -628,6 +637,7 @@ func buildManagedMihomoYAML(raw, ctrlAddr, secret string, mixedPort int, tunEnab
 		strings.Contains(raw, "name: 'SmartRealm'") ||
 		strings.Contains(raw, `name: "SmartRealm"`) ||
 		strings.Contains(raw, "name: "+exitGuardGroupName)
+	siteHost := extractHostFromOrigin(siteOrigin)
 	inRulesSection := false
 
 	for _, line := range lines {
@@ -656,22 +666,27 @@ func buildManagedMihomoYAML(raw, ctrlAddr, secret string, mixedPort int, tunEnab
 			}
 			skipIndented = false
 		}
-		// Strip previously injected SR-MESH / SR-EXIT-GUARD / IPv6-reject lines so rewrites are 100% idempotent.
+		// Strip previously injected SR-MESH / SR-EXIT-GUARD / SR-EXIT-PROBE / IPv6 lines so rewrites are 100% idempotent.
 		if strings.Contains(trimmed, "name: "+meshSocksProxyName+",") ||
 			strings.Contains(trimmed, ","+meshSocksProxyName+",no-resolve") ||
 			strings.Contains(trimmed, "name: "+exitGuardGroupName+",") ||
+			strings.Contains(trimmed, "name: "+exitProbeGroupName+",") ||
+			trimmed == "- DOMAIN,api.ipify.org,"+exitProbeGroupName ||
+			trimmed == "- IP-CIDR6,::1/128,DIRECT,no-resolve" ||
+			trimmed == "- IP-CIDR6,fe80::/10,DIRECT,no-resolve" ||
+			trimmed == "- IP-CIDR6,fc00::/7,DIRECT,no-resolve" ||
 			trimmed == "- IP-CIDR6,::/0,REJECT,no-resolve" {
 			continue
 		}
 
 		outLine := line
 		// Route user traffic through SR-EXIT-GUARD (Fail-Closed Kill-Switch), while keeping
-		// probe/control domains directly on SmartRealm so auto-recovery can verify 99.85.52.144.
+		// probe/control domains exempt so auto-recovery can verify the expected exit IP.
 		if hasSmartRealmGroup && inRulesSection && !isTopLevel && strings.HasPrefix(trimmed, "-") {
 			lowLine := strings.ToLower(trimmed)
 			isProbeExempt := strings.Contains(lowLine, "api.ipify.org") ||
 				strings.Contains(lowLine, "www.gstatic.com") ||
-				strings.Contains(lowLine, "sub.smartrealm.ai")
+				(siteHost != "" && strings.Contains(lowLine, siteHost))
 			if !isProbeExempt && strings.Contains(outLine, ",SmartRealm") {
 				outLine = strings.Replace(outLine, ",SmartRealm", ","+exitGuardGroupName, 1)
 			}
@@ -683,24 +698,35 @@ func buildManagedMihomoYAML(raw, ctrlAddr, secret string, mixedPort int, tunEnab
 			filtered = append(filtered, fmt.Sprintf("  - {name: %s, type: socks5, server: 127.0.0.1, port: %d, udp: false}", meshSocksProxyName, meshSocksPort))
 		}
 		if isTopLevel && lowerTrim == "proxy-groups:" && hasSmartRealmGroup {
-			egProxies := []string{"SmartRealm"}
+			probeProxies := []string{"SmartRealm"}
 			if strings.Contains(raw, "SSFP · Apple") {
-				egProxies = append(egProxies, `"SSFP · Apple"`)
+				probeProxies = append(probeProxies, `"SSFP · Apple"`)
 			}
 			if strings.Contains(raw, "SSFP · Windows") {
-				egProxies = append(egProxies, `"SSFP · Windows"`)
+				probeProxies = append(probeProxies, `"SSFP · Windows"`)
 			}
-			egProxies = append(egProxies, "REJECT")
-			filtered = append(filtered, fmt.Sprintf("  - {name: %s, type: select, proxies: [%s]}", exitGuardGroupName, strings.Join(egProxies, ", ")))
+			egProxies := append(append([]string(nil), probeProxies...), "REJECT")
+			filtered = append(filtered,
+				fmt.Sprintf("  - {name: %s, type: select, proxies: [%s]}", exitProbeGroupName, strings.Join(probeProxies, ", ")),
+				fmt.Sprintf("  - {name: %s, type: select, proxies: [%s]}", exitGuardGroupName, strings.Join(egProxies, ", ")),
+			)
 		}
 		if isTopLevel && lowerTrim == "rules:" {
+			if hasSmartRealmGroup {
+				filtered = append(filtered, "  - DOMAIN,api.ipify.org,"+exitProbeGroupName)
+			}
 			if meshRouteEnable {
 				filtered = append(filtered,
 					"  - IP-CIDR,100.64.0.0/10,"+meshSocksProxyName+",no-resolve",
 					"  - IP-CIDR6,fd7a:115c:a1e0::/48,"+meshSocksProxyName+",no-resolve",
 				)
 			}
-			filtered = append(filtered, "  - IP-CIDR6,::/0,REJECT,no-resolve")
+			filtered = append(filtered,
+				"  - IP-CIDR6,::1/128,DIRECT,no-resolve",
+				"  - IP-CIDR6,fe80::/10,DIRECT,no-resolve",
+				"  - IP-CIDR6,fc00::/7,DIRECT,no-resolve",
+				"  - IP-CIDR6,::/0,REJECT,no-resolve",
+			)
 			for _, h := range directHosts {
 				rule := "DOMAIN," + h + ",DIRECT"
 				if !strings.Contains(lowerRaw, strings.ToLower(rule)) {
@@ -807,7 +833,15 @@ func (m *CoreManager) Start(ctx context.Context) error {
 		time.Sleep(200 * time.Millisecond)
 	}
 	if !ready {
-		m.Stop()
+		m.mu.Lock()
+		managed := m.cfg.ManagedEnabled
+		m.mu.Unlock()
+		if managed {
+			// Preserve system proxy fail-closed pin when recovering a managed core.
+			m.stopProcessOnly()
+		} else {
+			m.Stop()
+		}
 		err := errors.New("内置代理内核启动超时，请查看运行日志")
 		m.setError(err)
 		return err
@@ -833,10 +867,10 @@ func (m *CoreManager) Start(ctx context.Context) error {
 	if raw, rerr := os.ReadFile(m.configYAMLPath()); rerr == nil {
 		m.detectSSFPAvailability(string(raw))
 	}
-	if m.cfg.SSFPMode {
-		_ = m.applyActiveExitGroup(ctx)
-	}
+	_ = m.reapplyExitGroups(ctx)
+	m.mu.Lock()
 	m.cfg.ManagedEnabled = true
+	m.mu.Unlock()
 	_ = saveConfig(m.cfgPath, m.cfg)
 	log.Printf("core: built-in mihomo started (controller=%s mixed=%d sysProxy=%v tun=%v)",
 		managedControllerAddr, managedMixedPort, m.sysProxyOn, tunEnabled)
@@ -876,6 +910,7 @@ func (m *CoreManager) spawnProcess() error {
 	stopCh := make(chan struct{})
 	m.cmd = cmd
 	m.running = true
+	m.lastStartAt = time.Now()
 	m.stopCh = stopCh
 
 	go func() {
@@ -893,19 +928,44 @@ func (m *CoreManager) spawnProcess() error {
 			m.running = false
 		}
 		wasTun := m.tunOn
+		managed := m.cfg.ManagedEnabled
+		if time.Since(m.lastStartAt) >= 30*time.Second {
+			m.crashCount = 0
+		}
+		m.crashCount++
+		attempt := m.crashCount
 		m.mu.Unlock()
-		if !wasExpected {
-			log.Printf("core: managed mihomo exited unexpectedly (%v) — auto-restarting to protect exit IP ...", err)
+		if !wasExpected && managed {
+			const maxAutoRestarts = 8
+			if attempt > maxAutoRestarts {
+				msg := fmt.Errorf("内置内核连续异常退出超过 %d 次，已暂停自动拉起（系统代理保持拒网保护）", maxAutoRestarts)
+				m.setError(msg)
+				log.Printf("core: %v", msg)
+				if wasTun {
+					setSystemTUNDNS(false)
+				}
+				return
+			}
+			backoffs := []time.Duration{1500 * time.Millisecond, 3 * time.Second, 6 * time.Second, 15 * time.Second, 30 * time.Second}
+			delay := backoffs[len(backoffs)-1]
+			if attempt-1 < len(backoffs) {
+				delay = backoffs[attempt-1]
+			}
+			log.Printf("core: managed mihomo exited unexpectedly (%v) — auto-restarting in %v (attempt %d/%d) to protect exit IP ...", err, delay, attempt, maxAutoRestarts)
 			// Keep system proxy pinned to 127.0.0.1:28933 during recovery so browsers fail-closed instead of leaking direct.
 			go func() {
-				time.Sleep(1500 * time.Millisecond)
-				if !m.cfg.ManagedEnabled || m.IsRunning() {
+				time.Sleep(delay)
+				m.mu.Lock()
+				stillManaged := m.cfg.ManagedEnabled
+				alreadyRunning := m.running
+				m.mu.Unlock()
+				if !stillManaged || alreadyRunning {
 					return
 				}
 				rCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 				defer cancel()
 				if rerr := m.Start(rCtx); rerr != nil {
-					log.Printf("core: auto-restart failed: %v", rerr)
+					log.Printf("core: auto-restart attempt %d failed: %v", attempt, rerr)
 					if wasTun {
 						setSystemTUNDNS(false)
 					}
@@ -914,6 +974,36 @@ func (m *CoreManager) spawnProcess() error {
 		}
 	}()
 	return nil
+}
+
+// stopProcessOnly terminates only the managed mihomo subprocess without touching OS system proxy settings.
+func (m *CoreManager) stopProcessOnly() {
+	m.mu.Lock()
+	cmd := m.cmd
+	stopCh := m.stopCh
+	m.cmd = nil
+	m.running = false
+	m.stopCh = nil
+	m.mu.Unlock()
+
+	if stopCh != nil {
+		select {
+		case <-stopCh:
+		default:
+			close(stopCh)
+		}
+	}
+	if cmd != nil && cmd.Process != nil {
+		_ = cmd.Process.Kill()
+	} else if rawPid, err := os.ReadFile(m.pidFilePath()); err == nil {
+		var pid int
+		if _, serr := fmt.Sscanf(strings.TrimSpace(string(rawPid)), "%d", &pid); serr == nil && pid > 0 {
+			if proc, perr := os.FindProcess(pid); perr == nil && proc != nil {
+				_ = proc.Kill()
+			}
+		}
+	}
+	_ = os.Remove(m.pidFilePath())
 }
 
 // Stop terminates the managed mihomo process and cleanly restores OS system proxy settings.
@@ -959,7 +1049,9 @@ func (m *CoreManager) Stop() {
 }
 
 func (m *CoreManager) DisableAndStop() {
+	m.mu.Lock()
 	m.cfg.ManagedEnabled = false
+	m.mu.Unlock()
 	_ = saveConfig(m.cfgPath, m.cfg)
 	m.Stop()
 }
@@ -987,6 +1079,8 @@ func (m *CoreManager) SetSystemProxy(enable bool) error {
 }
 
 func (m *CoreManager) rewriteTUNInYAML(enable bool) error {
+	m.yamlMu.Lock()
+	defer m.yamlMu.Unlock()
 	raw, err := os.ReadFile(m.configYAMLPath())
 	if err != nil {
 		return err
@@ -996,7 +1090,11 @@ func (m *CoreManager) rewriteTUNInYAML(enable bool) error {
 	meshRoute := m.meshRouteOn
 	m.mu.Unlock()
 	merged := buildManagedMihomoYAML(string(raw), managedControllerAddr, m.secret, managedMixedPort, enable, allowLAN, meshRoute)
-	return os.WriteFile(m.configYAMLPath(), []byte(merged), 0o600)
+	tmp := m.configYAMLPath() + ".tmp"
+	if err := os.WriteFile(tmp, []byte(merged), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, m.configYAMLPath())
 }
 
 // SetMeshRouting toggles transparent 100.64.0.0/10 -> SR-MESH (tsnet SOCKS5) routing in Mihomo.
@@ -1023,6 +1121,7 @@ func (m *CoreManager) SetMeshRouting(ctx context.Context, enable bool) {
 			_, _, _ = clashRequest(ctx, managedControllerURL, m.secret, http.MethodPut, "/configs?force=true", map[string]string{
 				"payload": string(updated),
 			}, 8*time.Second)
+			_ = m.reapplyExitGroups(ctx)
 			log.Printf("core: reloaded mihomo transparent mesh routing (enabled=%v, socks=127.0.0.1:%d)", enable, meshSocksPort)
 		}
 	}
@@ -1093,6 +1192,7 @@ func (m *CoreManager) ReloadSubscription(ctx context.Context, overrideURL string
 	if err != nil || sc < 200 || sc >= 300 {
 		return fmt.Errorf("热重载内置内核配置失败 (HTTP %d): %s %v", sc, strings.TrimSpace(string(respBody)), err)
 	}
+	_ = m.reapplyExitGroups(ctx)
 	log.Printf("core: hot-reloaded built-in mihomo profile (%d bytes)", len(raw))
 	return nil
 }
@@ -1184,6 +1284,31 @@ func (m *CoreManager) StartExitGuardLoop(ctx context.Context) {
 		case <-time.After(6 * time.Second):
 		}
 		for {
+			// Guard adopted Mihomo (where m.cmd == nil after hot-upgrade) against silent process exit.
+			m.mu.Lock()
+			adopted := m.running && m.cmd == nil
+			managed := m.cfg.ManagedEnabled
+			secret := m.secret
+			m.mu.Unlock()
+			if adopted && managed {
+				cCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+				alive := clashControllerAlive(cCtx, managedControllerURL, secret)
+				cancel()
+				if !alive {
+					log.Printf("core: adopted mihomo process disappeared — restarting to maintain fail-closed exit guard")
+					m.mu.Lock()
+					if m.cmd == nil {
+						m.running = false
+					}
+					m.mu.Unlock()
+					rCtx, rCancel := context.WithTimeout(ctx, 20*time.Second)
+					if rerr := m.Start(rCtx); rerr != nil {
+						log.Printf("core: adopted mihomo recovery start failed: %v", rerr)
+					}
+					rCancel()
+				}
+			}
+
 			m.TriggerExitGuardProbe(ctx)
 			m.mu.Lock()
 			blocked := m.exitGuardBlocked
@@ -1204,6 +1329,8 @@ func (m *CoreManager) StartExitGuardLoop(ctx context.Context) {
 
 // TriggerExitGuardProbe runs one synchronous fail-closed exit-IP verification cycle.
 func (m *CoreManager) TriggerExitGuardProbe(ctx context.Context) (string, bool) {
+	m.probeMu.Lock()
+	defer m.probeMu.Unlock()
 	exp := strings.TrimSpace(expectedExit)
 	if exp == "" || !m.IsRunning() {
 		return "", false
@@ -1359,23 +1486,38 @@ func (m *CoreManager) desiredActiveExitGroup() string {
 	return "SmartRealm"
 }
 
-func (m *CoreManager) applyActiveExitGroup(ctx context.Context) error {
+// reapplyExitGroups synchronizes both SR-EXIT-PROBE and SR-EXIT-GUARD in Mihomo
+// after hot-reloads, startup, adoption, or SSFP toggles, preserving any active REJECT lock.
+func (m *CoreManager) reapplyExitGroups(ctx context.Context) error {
 	m.mu.Lock()
 	running := m.running
 	blocked := m.exitGuardBlocked
 	secret := m.secret
 	m.mu.Unlock()
-	if !running || blocked {
+	if !running {
 		return nil
 	}
-	target := m.desiredActiveExitGroup()
-	_, _, err := clashRequest(ctx, managedControllerURL, secret, http.MethodPut, "/proxies/"+exitGuardGroupName, map[string]any{
-		"name": target,
+	active := m.desiredActiveExitGroup()
+	_, _, probeErr := clashRequest(ctx, managedControllerURL, secret, http.MethodPut, "/proxies/"+exitProbeGroupName, map[string]any{
+		"name": active,
 	}, 4*time.Second)
-	if err == nil {
-		log.Printf("core: exit group %s -> %s", exitGuardGroupName, target)
+	if probeErr != nil {
+		log.Printf("core: probe group %s -> %s warning: %v", exitProbeGroupName, active, probeErr)
 	}
-	return err
+	guardTarget := active
+	if blocked {
+		guardTarget = "REJECT"
+	}
+	_, _, guardErr := clashRequest(ctx, managedControllerURL, secret, http.MethodPut, "/proxies/"+exitGuardGroupName, map[string]any{
+		"name": guardTarget,
+	}, 4*time.Second)
+	if guardErr == nil {
+		log.Printf("core: exit groups synced (%s=%s, %s=%s)", exitProbeGroupName, active, exitGuardGroupName, guardTarget)
+	}
+	if guardErr != nil {
+		return guardErr
+	}
+	return probeErr
 }
 
 // SetSSFPMode toggles per-device SSFP anti-fingerprint + RTT-shaping exit group on this client only.
@@ -1391,7 +1533,20 @@ func (m *CoreManager) SetSSFPMode(ctx context.Context, enable bool) error {
 	}
 	m.ssfpEnabled = enable
 	m.cfg.SSFPMode = enable
+	running := m.running
+	secret := m.secret
 	m.mu.Unlock()
 	_ = saveConfig(m.cfgPath, m.cfg)
-	return m.applyActiveExitGroup(ctx)
+	if err := m.reapplyExitGroups(ctx); err != nil {
+		return err
+	}
+	if running {
+		m.severExitGuardConnections(ctx, secret)
+		go func() {
+			pCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			m.TriggerExitGuardProbe(pCtx)
+		}()
+	}
+	return nil
 }

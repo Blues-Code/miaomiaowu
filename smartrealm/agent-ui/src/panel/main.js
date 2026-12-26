@@ -2247,12 +2247,12 @@ function renderOverview() {
   document.getElementById('heroExitChip').textContent = s.exitIP ? ('出口 ' + s.exitIP) : '出口 —';
   const ssfpPill = document.getElementById('heroSSFPPill');
   if (ssfpPill) {
-    const avail = !!core.ssfpAvailable;
+    const avail = !!c.ssfpAvailable;
     ssfpPill.classList.toggle('hidden', !avail);
     if (avail) {
-      const on = !!core.ssfpEnabled;
+      const on = !!c.ssfpEnabled;
       ssfpPill.className = 'pill pill-click ' + (on ? 'pill-green' : 'pill-gray');
-      ssfpPill.textContent = on ? ('抗指纹 ' + (core.ssfpGroup || 'SSFP') + ' · 已开启') : '抗指纹 SSFP · 未开启';
+      ssfpPill.textContent = on ? ('抗指纹 ' + (c.ssfpGroup || 'SSFP') + ' · 已开启') : '抗指纹 SSFP · 未开启';
     }
   }
   document.getElementById('btnMeasure').disabled = !online;
@@ -3275,9 +3275,21 @@ function toggleSSFPMode() {
   doAction('setSSFPMode', next ? '正在切换至 SSFP 抗指纹模式…' : '正在切回标准 VLESS 链路…', { enabled: next });
 }
 
+function copyDeviceID() {
+  copyText((state && state.remote && state.remote.deviceCode) || '', '已复制设备 ID');
+}
+
+function onUpdateModalBackdropClick(ev) {
+  if (ev && ev.target === ev.currentTarget && !(state && state.upgrade && state.upgrade.active)) {
+    closeUpdateModal();
+  }
+}
+
 // Expose panel handlers for HTML inline event attributes
 Object.assign(window, {
   toggleSSFPMode,
+  copyDeviceID,
+  onUpdateModalBackdropClick,
   resolveTheme,
   applyTheme,
   showToast,

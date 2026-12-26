@@ -90,7 +90,7 @@ type trayCallbacks struct {
 	OnRelaunch          func()
 	OnStartCore         func()
 	OnProbeExitGuard    func()
-	OnSetSSFPMode       func(enable bool)
+	OnSetSSFPMode       func(enable bool) error
 	OnStopCore          func()
 	OnMigrateCore       func()
 	OnToggleSysProxy    func()

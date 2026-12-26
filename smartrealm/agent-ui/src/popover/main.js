@@ -318,7 +318,8 @@ function renderProviders(routes) {
   bar.innerHTML = list.map(p => {
     const n = p === '全部' ? routes.length : counts[p];
     const cls = p === selectedProv ? 'prov-chip active' : 'prov-chip';
-    return `<button type="button" class="${cls}" onclick="setProv('${p.replace(/'/g, "\\'")}')">${p} ${n}</button>`;
+    const safeP = escHtml(p);
+    return `<button type="button" class="${cls}" data-prov="${safeP}" onclick="setProv(this.dataset.prov)">${safeP} ${n}</button>`;
   }).join('');
 }
 
@@ -456,8 +457,10 @@ function renderMesh() {
     return;
   }
   listEl.innerHTML = peers.map(p => {
-    const safeName = (p.name || '未命名设备').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-    const safeIp = (p.ip || '').replace(/"/g,'&quot;');
+    const safeName = escHtml(p.name || '未命名设备');
+    const safeOs = escHtml(p.os || '设备');
+    const safeLink = escHtml(p.linkType || (p.online ? '在线' : '离线'));
+    const safeIp = escHtml(p.ip || '');
     const dotStyle = p.online ? 'background:var(--ok);opacity:1;box-shadow:0 0 0 3px rgba(16,185,129,0.2)' : '';
     const linkCls = p.online ? 'link-pill' : 'link-pill off';
     return `<div class="mesh-row">
@@ -465,7 +468,7 @@ function renderMesh() {
         <span class="node-dot" style="${dotStyle}"></span>
         <div class="mesh-info">
           <div class="mesh-name"><span>${safeName}</span>${p.self ? '<span class="self-pill">本机</span>' : ''}</div>
-          <div class="mesh-sub"><span>${p.os || '设备'}</span><span>·</span><span class="${linkCls}">${p.linkType || (p.online ? '在线' : '离线')}</span></div>
+          <div class="mesh-sub"><span>${safeOs}</span><span>·</span><span class="${linkCls}">${safeLink}</span></div>
         </div>
       </div>
       ${safeIp ? `<button type="button" class="ip-chip" data-ip="${safeIp}" title="点击复制内网 IP" onclick="copyTextVal(this.dataset.ip, '内网 IP')">${safeIp}</button>` : ''}

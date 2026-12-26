@@ -322,7 +322,8 @@
   font-size: 12.5px;
   font-weight: 500;
 }
-[data-theme="dark"] .exit-guard-banner {
+[data-theme="deeptide"] .exit-guard-banner,
+[data-theme="basalt"] .exit-guard-banner {
   background: rgba(239, 68, 68, 0.16);
   border-color: rgba(239, 68, 68, 0.42);
   color: #fca5a5;

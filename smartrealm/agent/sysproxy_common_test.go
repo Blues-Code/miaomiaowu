@@ -97,7 +97,12 @@ func TestBuildManagedMihomoYAMLInjectsDirectAndFakeIPFilter(t *testing.T) {
 		t.Fatalf("SR-MESH should be stripped and route-exclude-address restored when disabled:\n%s", meshOff)
 	}
 
-	// Verify SR-EXIT-GUARD Fail-Closed Kill-Switch injection + probe exemption + IPv6 reject + idempotency
+	// Verify SR-EXIT-GUARD + SR-EXIT-PROBE Fail-Closed Kill-Switch injection, SSFP options,
+	// IPv6 local DIRECT exceptions before ::/0 REJECT, dynamic siteOrigin exemption, and idempotency.
+	prevSite := siteOrigin
+	siteOrigin = "https://console.example.test"
+	defer func() { siteOrigin = prevSite }()
+
 	rawSR := strings.Join([]string{
 		"proxies:",
 		"  - name: p1",
@@ -106,27 +111,45 @@ func TestBuildManagedMihomoYAMLInjectsDirectAndFakeIPFilter(t *testing.T) {
 		"    type: url-test",
 		"    proxies:",
 		"      - p1",
+		"  - name: SSFP · Apple",
+		"    type: url-test",
+		"    proxies:",
+		"      - p1",
 		"rules:",
-		"  - DOMAIN,api.ipify.org,SmartRealm",
+		"  - DOMAIN,console.example.test,SmartRealm",
 		"  - DOMAIN-SUFFIX,chatgpt.com,SmartRealm",
 		"  - MATCH,SmartRealm",
 	}, "\n")
 	guarded := buildManagedMihomoYAML(rawSR, "127.0.0.1:28932", "sec", 28933, true, false, true)
-	if !strings.Contains(guarded, "name: SR-EXIT-GUARD, type: select, proxies: [SmartRealm, REJECT]") {
-		t.Fatalf("missing SR-EXIT-GUARD group:\n%s", guarded)
+	if !strings.Contains(guarded, `name: SR-EXIT-PROBE, type: select, proxies: [SmartRealm, "SSFP · Apple"]`) {
+		t.Fatalf("missing SR-EXIT-PROBE group with SSFP:\n%s", guarded)
 	}
-	if !strings.Contains(guarded, "  - DOMAIN,api.ipify.org,SmartRealm\n") {
-		t.Fatalf("api.ipify.org must stay directly on SmartRealm for recovery probing:\n%s", guarded)
+	if !strings.Contains(guarded, `name: SR-EXIT-GUARD, type: select, proxies: [SmartRealm, "SSFP · Apple", REJECT]`) {
+		t.Fatalf("missing SR-EXIT-GUARD group with SSFP:\n%s", guarded)
+	}
+	if !strings.Contains(guarded, "  - DOMAIN,api.ipify.org,SR-EXIT-PROBE\n") {
+		t.Fatalf("api.ipify.org must always be prepended to SR-EXIT-PROBE even when omitted upstream:\n%s", guarded)
+	}
+	if !strings.Contains(guarded, "  - DOMAIN,console.example.test,SmartRealm\n") {
+		t.Fatalf("siteOrigin host must remain exempt on SmartRealm:\n%s", guarded)
 	}
 	if !strings.Contains(guarded, "  - DOMAIN-SUFFIX,chatgpt.com,SR-EXIT-GUARD\n") || !strings.Contains(guarded, "  - MATCH,SR-EXIT-GUARD") {
 		t.Fatalf("user rules must route through SR-EXIT-GUARD:\n%s", guarded)
 	}
-	if !strings.Contains(guarded, "  - IP-CIDR6,::/0,REJECT,no-resolve\n") {
-		t.Fatalf("missing IPv6 REJECT rule:\n%s", guarded)
+	idxLoopback := strings.Index(guarded, "  - IP-CIDR6,::1/128,DIRECT,no-resolve\n")
+	idxLinkLocal := strings.Index(guarded, "  - IP-CIDR6,fe80::/10,DIRECT,no-resolve\n")
+	idxULA := strings.Index(guarded, "  - IP-CIDR6,fc00::/7,DIRECT,no-resolve\n")
+	idxReject := strings.Index(guarded, "  - IP-CIDR6,::/0,REJECT,no-resolve\n")
+	if idxLoopback < 0 || idxLinkLocal < 0 || idxULA < 0 || idxReject < 0 || !(idxLoopback < idxReject && idxLinkLocal < idxReject && idxULA < idxReject) {
+		t.Fatalf("IPv6 local DIRECT rules must appear before IP-CIDR6,::/0,REJECT:\n%s", guarded)
 	}
 	guarded2 := buildManagedMihomoYAML(guarded, "127.0.0.1:28932", "sec", 28933, true, false, true)
-	if strings.Count(guarded2, "name: SR-EXIT-GUARD,") != 1 || strings.Count(guarded2, "IP-CIDR6,::/0,REJECT,no-resolve") != 1 {
-		t.Fatalf("duplicate SR-EXIT-GUARD or IPv6 REJECT after rewrite:\n%s", guarded2)
+	if strings.Count(guarded2, "name: SR-EXIT-GUARD,") != 1 ||
+		strings.Count(guarded2, "name: SR-EXIT-PROBE,") != 1 ||
+		strings.Count(guarded2, "DOMAIN,api.ipify.org,SR-EXIT-PROBE") != 1 ||
+		strings.Count(guarded2, "IP-CIDR6,::1/128,DIRECT,no-resolve") != 1 ||
+		strings.Count(guarded2, "IP-CIDR6,::/0,REJECT,no-resolve") != 1 {
+		t.Fatalf("duplicate SR-EXIT-GUARD/PROBE or IPv6 rules after rewrite:\n%s", guarded2)
 	}
 }
 

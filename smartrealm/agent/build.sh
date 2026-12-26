@@ -6,7 +6,11 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OUT="${OUT:-$DIR/dist}"
 mkdir -p "$OUT"
 
-if [ -d "$DIR/../agent-ui/node_modules" ]; then
+if [ -d "$DIR/../agent-ui" ]; then
+  if [ ! -d "$DIR/../agent-ui/node_modules" ]; then
+    echo "ERROR: $DIR/../agent-ui/node_modules is missing; run 'npm ci' in smartrealm/agent-ui first." >&2
+    exit 1
+  fi
   echo "Building agent-ui (Vite + TypeScript) -> ui_dist/ ..."
   (cd "$DIR/../agent-ui" && npm run build)
 fi

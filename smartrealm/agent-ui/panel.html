@@ -441,7 +441,7 @@
             <div class="code-box">
               <div class="code-box-head">
                 <span>本机设备 ID</span>
-                <button class="link-btn" onclick="copyText(state?.remote?.deviceCode || '', '已复制设备 ID')">复制</button>
+                <button class="link-btn" onclick="copyDeviceID()">复制</button>
               </div>
               <div class="code-box-val selectable" id="selfDeviceCode">---- ----</div>
               <div class="code-box-foot"><span>固定设备识别码</span></div>
@@ -745,7 +745,7 @@
 </div>
 
 <!-- Update Decision & Progress Modal (In-Place, Never Jumps Tabs) -->
-<div class="modal-backdrop" id="appUpdateModal" onclick="if(event.target===this && !(state && state.upgrade && state.upgrade.active))closeUpdateModal()">
+<div class="modal-backdrop" id="appUpdateModal" onclick="onUpdateModalBackdropClick(event)">
   <div class="modal" style="max-width:420px;">
     <div class="modal-head">
       <div class="modal-head-left">
