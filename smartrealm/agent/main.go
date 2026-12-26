@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "2.2.5"
+	agentVersion           = "2.2.6"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -2446,7 +2446,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		OnProbeExitGuard: func() {
 			pCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
-			coreMgr.TriggerExitGuardProbe(pCtx)
+			coreMgr.TriggerExitGuardProbeManual(pCtx)
 		},
 		OnSetSSFPMode: func(enable bool) error {
 			sCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
@@ -2456,6 +2456,17 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 				return err
 			}
 			return nil
+		},
+		OnSeverGuardConns: func() int {
+			sCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+			defer cancel()
+			return coreMgr.SeverGuardConnections(sCtx)
+		},
+		GetSecurityEvents: func() []securityEventItem {
+			return coreMgr.SecurityEvents()
+		},
+		OnClearSecurityEvents: func() {
+			coreMgr.ClearSecurityEvents()
 		},
 		OnStartCore: func() {
 			tid := "local-startcore-" + time.Now().Format("150405.000")

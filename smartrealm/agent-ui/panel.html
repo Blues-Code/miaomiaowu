@@ -22,11 +22,13 @@
         </svg>
       </div>
       <div class="brand-meta">
-        <span class="brand-title">灵域 <span style="font-size:11px;font-weight:600;color:var(--text-2);letter-spacing:0;">CloudRealm</span></span>
+        <div class="brand-title-row">
+          <span class="brand-title">灵域 <span class="brand-sub-en">CloudRealm</span></span>
+          <button type="button" class="brand-acct hidden" id="brandAcct" onclick="switchTab('settings')" data-tip="当前绑定账号，点击管理账号与设置"></button>
+        </div>
         <div class="brand-sub">
           <span class="online-dot" id="sideDot"></span>
-          <button type="button" class="brand-ver brand-ver-btn" id="brandVer" onclick="onBrandVerClick()" data-tip="点击检查客户端更新">v1.7.7</button>
-          <span class="brand-ver hidden" id="brandAcct" style="margin-left:4px;color:var(--text-2);"></span>
+          <button type="button" class="brand-ver brand-ver-btn" id="brandVer" onclick="onBrandVerClick()" data-tip="点击检查客户端更新">v2.2.6</button>
         </div>
       </div>
     </div>
@@ -72,6 +74,17 @@
           <span>远程控制</span>
         </span>
         <span class="nav-badge" id="navRemoteBadge">--</span>
+      </button>
+
+      <button class="nav-item" data-tab="security" onclick="switchTab('security')">
+        <span class="nav-left">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+            <polyline points="9 12 11 14 15 10"/>
+          </svg>
+          <span>安全加固</span>
+        </span>
+        <span class="nav-badge" id="navSecurityBadge">待机</span>
       </button>
 
       <button class="nav-item" data-tab="logs" onclick="switchTab('logs')">
@@ -191,7 +204,7 @@
               <span class="pill pill-blue" id="heroModePill">自动择优</span>
               <span class="pill pill-gray" id="heroEnginePill">检测内核…</span>
               <span class="ip-chip" id="heroExitChip" data-tip="点击复制固定出口 IP" onclick="copyExitIP()">出口 —</span>
-              <button type="button" class="pill pill-gray pill-click hidden" id="heroSSFPPill" onclick="toggleSSFPMode()" data-tip="单机独立切换 SSFP eBPF 指纹伪装 + 双段 RTT 时序整形（受固定出口熔断保护）">抗指纹 SSFP</button>
+              <button type="button" class="pill pill-gray pill-click hidden" id="heroSSFPPill" onclick="switchTab('security')" data-tip="点击进入独立「安全加固」页面，查看 SSFP 实时链路、生效连接与应用日志">抗指纹 SSFP</button>
             </div>
           </div>
         </div>
@@ -528,7 +541,133 @@
       </div>
     </section>
 
-    <!-- ==================== Page 4: Commands & Logs ==================== -->
+    <!-- ==================== Page 4: Security Hardening & Exit Guard ==================== -->
+    <section class="content hidden" id="tabSecurity">
+      <div class="card sec-hero-card">
+        <div class="sec-hero-top">
+          <div class="sec-hero-left">
+            <div class="sec-hero-icon" id="secHeroIcon">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                <polyline points="9 12 11 14 15 10"/>
+              </svg>
+            </div>
+            <div style="min-width:0;">
+              <div class="sec-hero-title-row">
+                <span class="sec-hero-title">SSFP 抗指纹与出口安全加固</span>
+                <span class="pill pill-gray" id="secOsProfilePill">自动匹配画像</span>
+                <span class="pill pill-gray" id="secSSFPStatusPill">待机</span>
+              </div>
+              <div class="sec-hero-sub" id="secHeroSub">
+                单机独立控制，仅影响本机流量（不干扰其他设备与成员）。开启后通过落地机 eBPF 改写 TCP SYN 协议栈指纹 + 双段 RTT 时序整形，并全程受固定出口 Fail-Closed 熔断保护。
+              </div>
+            </div>
+          </div>
+          <div class="sec-hero-right">
+            <span class="host-toggle-label" id="secSwitchLabel">本机启用 SSFP</span>
+            <button class="switch" id="secSSFPSwitch" type="button" onclick="toggleSSFPMode()"></button>
+          </div>
+        </div>
+
+        <div class="sec-pipeline" id="secPipeline">
+          <div class="sec-hop ok">
+            <div class="sec-hop-k">1. 本机流量</div>
+            <div class="sec-hop-v" id="secHopLocal">内置 Mihomo</div>
+            <div class="sec-hop-s" id="secHopLocalSub">系统代理 / TUN</div>
+          </div>
+          <div class="sec-arrow">→</div>
+          <div class="sec-hop" id="secHopGuard">
+            <div class="sec-hop-k">2. 出口熔断守卫</div>
+            <div class="sec-hop-v" id="secHopGuardVal">SR-EXIT-GUARD</div>
+            <div class="sec-hop-s" id="secHopGuardSub">校验中…</div>
+          </div>
+          <div class="sec-arrow">→</div>
+          <div class="sec-hop" id="secHopGroup">
+            <div class="sec-hop-k">3. 出口策略组</div>
+            <div class="sec-hop-v" id="secHopGroupVal">SmartRealm</div>
+            <div class="sec-hop-s" id="secHopGroupSub">标准 VLESS 链路</div>
+          </div>
+          <div class="sec-arrow">→</div>
+          <div class="sec-hop" id="secHopExit">
+            <div class="sec-hop-k">4. 落地节点与固定出口</div>
+            <div class="sec-hop-v" id="secHopExitVal">—</div>
+            <div class="sec-hop-s" id="secHopExitSub">等待实测出口…</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="sec-grid-3">
+        <div class="card sec-mini-card">
+          <div class="sec-mini-head">
+            <span class="sec-mini-title">固定出口熔断守卫</span>
+            <span class="pill pill-gray" id="secGuardPill">待机</span>
+          </div>
+          <div class="sec-kv-list">
+            <div class="sec-kv-row"><span>目标固定出口</span><strong id="secExpExit">—</strong></div>
+            <div class="sec-kv-row"><span>最近实测出口</span><strong id="secLastExit">—</strong></div>
+            <div class="sec-kv-row"><span>最近核验</span><span id="secProbeMeta">尚未探测</span></div>
+            <div class="sec-kv-row"><span>独立探针通道</span><span id="secProbePath">SR-EXIT-PROBE</span></div>
+          </div>
+          <div class="sec-mini-foot">
+            <button class="btn btn-sm btn-primary" type="button" id="btnSecProbeNow" onclick="triggerSecurityProbe()">立即复检出口</button>
+          </div>
+        </div>
+
+        <div class="card sec-mini-card">
+          <div class="sec-mini-head">
+            <span class="sec-mini-title">实时应用与连接分布</span>
+            <span class="pill pill-blue" id="secConnTotalPill">0 活跃</span>
+          </div>
+          <div class="sec-kv-list">
+            <div class="sec-kv-row"><span>SSFP 抗指纹连接</span><strong class="c-dn" id="secCntSSFP">0 条</strong></div>
+            <div class="sec-kv-row"><span>标准 VLESS 连接</span><strong class="c-up" id="secCntVless">0 条</strong></div>
+            <div class="sec-kv-row"><span>本地 / 组网直连</span><span id="secCntDirect">0 条</span></div>
+            <div class="sec-kv-row"><span>当前生效节点</span><span id="secActiveNode" class="sec-trunc">—</span></div>
+          </div>
+          <div class="sec-mini-foot">
+            <button class="btn btn-sm" type="button" onclick="severGuardConnsNow()" data-tip="立即断开旧的外网长连接，让浏览器与应用新连接立刻切入当前选定的出口模式">旧连接立即切流</button>
+          </div>
+        </div>
+
+        <div class="card sec-mini-card">
+          <div class="sec-mini-head">
+            <span class="sec-mini-title">本地防泄漏规则实装</span>
+            <span class="pill pill-green" id="secRulesPill">已生效</span>
+          </div>
+          <div class="sec-rule-list" id="secRuleList">
+            <div class="sec-rule-row"><span class="sec-rule-dot ok" id="secRuleGuardDot"></span><span class="sec-rule-name">外网兜底熔断</span><span class="sec-rule-val">SR-EXIT-GUARD</span></div>
+            <div class="sec-rule-row"><span class="sec-rule-dot ok" id="secRuleProbeDot"></span><span class="sec-rule-name">自愈探测豁免</span><span class="sec-rule-val">SR-EXIT-PROBE</span></div>
+            <div class="sec-rule-row"><span class="sec-rule-dot ok" id="secRuleIpv6Dot"></span><span class="sec-rule-name">IPv6 泄漏阻断</span><span class="sec-rule-val" id="secRuleIpv6Val">::/0 REJECT</span></div>
+            <div class="sec-rule-row"><span class="sec-rule-dot ok" id="secRuleMeshDot"></span><span class="sec-rule-name">组网专网隔离</span><span class="sec-rule-val" id="secRuleMeshVal">100.64 → SR-MESH</span></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card sec-audit-card">
+        <div class="sec-audit-head">
+          <div class="seg-tabs">
+            <button class="seg-btn active" id="secSubLogs" type="button" onclick="switchSecSub('logs')">加固与应用日志</button>
+            <button class="seg-btn" id="secSubConns" type="button" onclick="switchSecSub('conns')">实时生效连接</button>
+          </div>
+          <div style="display:flex;align-items:center;gap:7px;">
+            <button class="btn btn-sm" type="button" onclick="loadSecurityData(true)">刷新</button>
+            <button class="btn btn-sm" type="button" id="btnSecClearLogs" onclick="clearSecurityLogs()">清空日志</button>
+          </div>
+        </div>
+
+        <div class="filter-pills" id="secLogFilters">
+          <button class="chip active" data-sf="all" onclick="setSecLogFilter('all')">全部<span class="chip-cnt" id="secCntAll"></span></button>
+          <button class="chip" data-sf="ssfp" onclick="setSecLogFilter('ssfp')">SSFP 切换<span class="chip-cnt" id="secCntEvSsfp"></span></button>
+          <button class="chip" data-sf="guard" onclick="setSecLogFilter('guard')">出口核验与熔断<span class="chip-cnt" id="secCntEvGuard"></span></button>
+          <button class="chip" data-sf="rule" onclick="setSecLogFilter('rule')">规则与切流<span class="chip-cnt" id="secCntEvRule"></span></button>
+        </div>
+
+        <div class="sec-ev-list" id="secLogList">正在加载安全加固日志…</div>
+        <div class="sec-conn-list hidden" id="secConnList"></div>
+      </div>
+    </section>
+
+    <!-- ==================== Page 5: Commands & Logs ==================== -->
     <section class="content hidden" id="tabLogs">
       <div class="toolbar">
         <div class="toolbar-row">
@@ -553,6 +692,7 @@
             <button class="chip" data-lf="proxy" onclick="setLogFilter('proxy')">代理<span class="chip-cnt" id="cntProxy"></span></button>
             <button class="chip" data-lf="remote" onclick="setLogFilter('remote')">远程<span class="chip-cnt" id="cntRemote"></span></button>
             <button class="chip" data-lf="mesh" onclick="setLogFilter('mesh')">组网<span class="chip-cnt" id="cntMesh"></span></button>
+            <button class="chip" data-lf="security" onclick="setLogFilter('security')">安全<span class="chip-cnt" id="cntSecurity"></span></button>
             <button class="chip" data-lf="upgrade" onclick="setLogFilter('upgrade')">升级<span class="chip-cnt" id="cntUpgrade"></span></button>
             <button class="chip" data-lf="err" id="chipErr" onclick="setLogFilter('err')">异常<span class="chip-cnt" id="cntErr"></span></button>
           </div>

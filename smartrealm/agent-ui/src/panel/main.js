@@ -17,6 +17,7 @@ const TAB_TITLES = {
   nodes: '代理节点',
   mesh: '异地组网',
   remote: '远程控制',
+  security: '安全加固',
   logs: '运行日志',
   settings: '系统设置'
 };
@@ -221,12 +222,14 @@ function switchTab(tab) {
   document.getElementById('tabNodes').classList.toggle('hidden', tab !== 'nodes');
   document.getElementById('tabMesh').classList.toggle('hidden', tab !== 'mesh');
   document.getElementById('tabRemote').classList.toggle('hidden', tab !== 'remote');
+  document.getElementById('tabSecurity').classList.toggle('hidden', tab !== 'security');
   document.getElementById('tabLogs').classList.toggle('hidden', tab !== 'logs');
   document.getElementById('tabSettings').classList.toggle('hidden', tab !== 'settings');
   document.getElementById('topbarTitle').textContent = TAB_TITLES[tab] || '灵域 · CloudRealm';
   if (tab === 'nodes') renderNodes();
   if (tab === 'mesh') renderMesh();
   if (tab === 'remote') renderRemote();
+  if (tab === 'security') { renderSecurity(); loadSecurityData(false); }
   if (tab === 'logs') { if (logSub === 'tasks') renderTasksView(); else if (logSub === 'conns') loadConnections(); else loadLogs(false); }
   if (tab === 'settings') renderSettings();
 }
@@ -1870,11 +1873,12 @@ function matchLogFilter(item, f) {
 
 function renderLogsView() {
   const source = (logSub === 'raw') ? logLines : logEvents;
-  const counts = { all: source.length, proxy: 0, remote: 0, mesh: 0, upgrade: 0, err: 0 };
+  const counts = { all: source.length, proxy: 0, remote: 0, mesh: 0, security: 0, upgrade: 0, err: 0 };
   source.forEach(l => {
     if (l.module === 'proxy') counts.proxy++;
     if (l.module === 'remote') counts.remote++;
     if (l.module === 'mesh') counts.mesh++;
+    if (l.module === 'security') counts.security++;
     if (l.module === 'upgrade') counts.upgrade++;
     if (l.level === 'err' || l.level === 'warn') counts.err++;
   });
@@ -1883,6 +1887,7 @@ function renderLogsView() {
   setCnt('cntProxy', counts.proxy);
   setCnt('cntRemote', counts.remote);
   setCnt('cntMesh', counts.mesh);
+  setCnt('cntSecurity', counts.security);
   setCnt('cntUpgrade', counts.upgrade);
   setCnt('cntErr', counts.err);
   const chipErr = document.getElementById('chipErr');
@@ -2099,6 +2104,23 @@ function renderChrome() {
     navRemB.className = 'nav-badge';
   }
 
+  const navSecB = document.getElementById('navSecurityBadge');
+  if (navSecB) {
+    if (c.exitGuardBlocked) {
+      navSecB.textContent = '熔断';
+      navSecB.className = 'nav-badge warn';
+    } else if (c.ssfpEnabled && c.coreRunning) {
+      navSecB.textContent = 'SSFP';
+      navSecB.className = 'nav-badge ok';
+    } else if (c.coreRunning) {
+      navSecB.textContent = '标准';
+      navSecB.className = 'nav-badge';
+    } else {
+      navSecB.textContent = '待机';
+      navSecB.className = 'nav-badge';
+    }
+  }
+
   const taskB = document.getElementById('navTaskBadge');
   const runningCnt = tasks.filter(t => t.status === 'running').length;
   const recentErrCnt = (logEvents || []).filter(e => e.level === 'err').length;
@@ -2251,12 +2273,19 @@ function renderOverview() {
   document.getElementById('heroExitChip').textContent = s.exitIP ? ('出口 ' + s.exitIP) : '出口 —';
   const ssfpPill = document.getElementById('heroSSFPPill');
   if (ssfpPill) {
-    const avail = !!c.ssfpAvailable;
-    ssfpPill.classList.toggle('hidden', !avail);
-    if (avail) {
-      const on = !!c.ssfpEnabled;
-      ssfpPill.className = 'pill pill-click ' + (on ? 'pill-green' : 'pill-gray');
-      ssfpPill.textContent = on ? ('抗指纹 ' + (c.ssfpGroup || 'SSFP') + ' · 已开启') : '抗指纹 SSFP · 未开启';
+    const showBadge = builtinOn || !!c.ssfpAvailable;
+    ssfpPill.classList.toggle('hidden', !showBadge);
+    if (showBadge) {
+      if (c.exitGuardBlocked) {
+        ssfpPill.className = 'pill pill-click pill-red';
+        ssfpPill.textContent = '出口已熔断 · 点击查看';
+      } else if (c.ssfpEnabled && c.ssfpAvailable) {
+        ssfpPill.className = 'pill pill-click pill-green';
+        ssfpPill.textContent = '抗指纹 ' + (c.ssfpGroup || 'SSFP') + ' · 已开启';
+      } else {
+        ssfpPill.className = 'pill pill-click pill-gray';
+        ssfpPill.textContent = '安全加固 · 标准模式';
+      }
     }
   }
   document.getElementById('btnMeasure').disabled = !online;
@@ -3421,6 +3450,11 @@ function renderAll() {
   if (activeTab === 'nodes') renderNodes();
   if (activeTab === 'mesh') renderMesh();
   if (activeTab === 'remote') renderRemote();
+  if (activeTab === 'security') {
+    renderSecurity();
+    secPollTick = (secPollTick + 1) % 2;
+    if (secPollTick === 0) loadSecurityData(false);
+  }
   if (activeTab === 'logs') {
     if (logSub === 'tasks') renderTasksView();
     else if (logSub === 'conns') {
@@ -3489,10 +3523,323 @@ document.addEventListener('visibilitychange', () => {
 
 if (uiVisible) startPolling();
 
-function toggleSSFPMode() {
+let secSub = 'logs';
+let secLogFilter = 'all';
+let secEvents = [];
+let secConns = [];
+let secPollTick = 0;
+
+function fmtSecTime(ts) {
+  if (!ts) return '--:--:--';
+  const d = new Date(ts * 1000);
+  const pad = n => String(n).padStart(2, '0');
+  return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+}
+
+function fmtSecAgo(ts) {
+  if (!ts) return '尚未探测';
+  const diff = Math.max(0, Math.floor(Date.now() / 1000) - ts);
+  if (diff < 5) return '刚刚';
+  if (diff < 60) return diff + ' 秒前';
+  if (diff < 3600) return Math.floor(diff / 60) + ' 分钟前';
+  return Math.floor(diff / 3600) + ' 小时前';
+}
+
+function switchSecSub(sub) {
+  secSub = sub;
+  const bL = document.getElementById('secSubLogs');
+  const bC = document.getElementById('secSubConns');
+  const fBar = document.getElementById('secLogFilters');
+  const lBox = document.getElementById('secLogList');
+  const cBox = document.getElementById('secConnList');
+  const clrBtn = document.getElementById('btnSecClearLogs');
+  if (bL) bL.classList.toggle('active', sub === 'logs');
+  if (bC) bC.classList.toggle('active', sub === 'conns');
+  if (fBar) fBar.classList.toggle('hidden', sub !== 'logs');
+  if (lBox) lBox.classList.toggle('hidden', sub !== 'logs');
+  if (cBox) cBox.classList.toggle('hidden', sub !== 'conns');
+  if (clrBtn) clrBtn.classList.toggle('hidden', sub !== 'logs');
+  renderSecurityAudit();
+}
+
+function setSecLogFilter(f) {
+  secLogFilter = f;
+  document.querySelectorAll('#secLogFilters .chip').forEach(el => {
+    el.classList.toggle('active', el.dataset.sf === f);
+  });
+  renderSecurityAudit();
+}
+
+function renderSecurity() {
+  const s = state || {};
+  const c = s.core || {};
+  const builtinOn = !!(c.coreRunning || c.mode === 'builtin');
+  const ssfpOn = !!(c.ssfpEnabled && c.ssfpAvailable);
+  const blocked = !!c.exitGuardBlocked;
+  const ssfpGroup = c.ssfpGroup || (isWindows ? 'SSFP · Windows' : 'SSFP · Apple');
+
+  const heroIcon = document.getElementById('secHeroIcon');
+  if (heroIcon) {
+    heroIcon.className = 'sec-hero-icon' + (blocked ? ' blocked' : (ssfpOn ? ' on' : ''));
+  }
+  const osPill = document.getElementById('secOsProfilePill');
+  if (osPill) {
+    osPill.textContent = isWindows ? 'Windows 指纹画像' : 'Apple (macOS/iOS) 指纹画像';
+    osPill.className = 'pill ' + (c.ssfpAvailable ? 'pill-blue' : 'pill-gray');
+  }
+  const stPill = document.getElementById('secSSFPStatusPill');
+  if (stPill) {
+    if (!builtinOn) {
+      stPill.className = 'pill pill-gray';
+      stPill.textContent = '需启用内置内核';
+    } else if (blocked) {
+      stPill.className = 'pill pill-red';
+      stPill.textContent = '出口熔断拒网中';
+    } else if (!c.ssfpAvailable) {
+      stPill.className = 'pill pill-amber';
+      stPill.textContent = '订阅未含 SSFP 节点';
+    } else if (ssfpOn) {
+      stPill.className = 'pill pill-green';
+      stPill.textContent = 'SSFP 已生效';
+    } else {
+      stPill.className = 'pill pill-gray';
+      stPill.textContent = '标准 VLESS 模式';
+    }
+  }
+
+  const sw = document.getElementById('secSSFPSwitch');
+  if (sw) {
+    sw.classList.toggle('on', ssfpOn);
+    sw.disabled = !builtinOn || !c.ssfpAvailable;
+  }
+
+  // 4-Hop Live Traffic Pipeline
+  const hopLocal = document.getElementById('secHopLocal');
+  const hopLocalSub = document.getElementById('secHopLocalSub');
+  if (hopLocal) hopLocal.textContent = builtinOn ? '内置 Mihomo' : (s.online ? '外部代理' : '未启动');
+  if (hopLocalSub) hopLocalSub.textContent = builtinOn ? ((c.tunEnabled ? 'TUN 全局' : '系统代理') + ' :' + (c.mixedPort || 28933)) : '请先启用内置内核';
+
+  const hopGuard = document.getElementById('secHopGuard');
+  const hopGuardVal = document.getElementById('secHopGuardVal');
+  const hopGuardSub = document.getElementById('secHopGuardSub');
+  if (hopGuard) hopGuard.className = 'sec-hop ' + (blocked ? 'blocked' : (builtinOn ? 'ok' : ''));
+  if (hopGuardVal) hopGuardVal.textContent = blocked ? 'SR-EXIT-GUARD · REJECT' : 'SR-EXIT-GUARD';
+  if (hopGuardSub) hopGuardSub.textContent = blocked ? '异常拒网防泄漏' : (builtinOn ? '放行 → ' + (c.exitGuardTarget || 'SmartRealm') : '待机中');
+
+  const hopGroup = document.getElementById('secHopGroup');
+  const hopGroupVal = document.getElementById('secHopGroupVal');
+  const hopGroupSub = document.getElementById('secHopGroupSub');
+  if (hopGroup) hopGroup.className = 'sec-hop ' + (ssfpOn ? 'ssfp' : (builtinOn ? 'ok' : ''));
+  if (hopGroupVal) hopGroupVal.textContent = ssfpOn ? ssfpGroup : 'SmartRealm';
+  if (hopGroupSub) hopGroupSub.textContent = ssfpOn ? 'eBPF SYN 伪装 + RTT 整形' : '标准 VLESS 固定出口链路';
+
+  const hopExit = document.getElementById('secHopExit');
+  const hopExitVal = document.getElementById('secHopExitVal');
+  const hopExitSub = document.getElementById('secHopExitSub');
+  const realExit = c.exitGuardLastIP || s.exitIP || c.expectedExit || '—';
+  if (hopExit) hopExit.className = 'sec-hop ' + (blocked ? 'blocked' : (builtinOn && realExit !== '—' ? (ssfpOn ? 'ssfp' : 'ok') : ''));
+  if (hopExitVal) hopExitVal.textContent = realExit;
+  if (hopExitSub) hopExitSub.textContent = c.activeExitNode ? ('节点 ' + c.activeExitNode) : (c.expectedExit ? ('目标 ' + c.expectedExit) : '等待探测');
+
+  // Card 1: Exit Guard
+  const gPill = document.getElementById('secGuardPill');
+  if (gPill) {
+    if (blocked) { gPill.className = 'pill pill-red'; gPill.textContent = '熔断拒网'; }
+    else if (builtinOn) { gPill.className = 'pill pill-green'; gPill.textContent = '防护中'; }
+    else { gPill.className = 'pill pill-gray'; gPill.textContent = '待机'; }
+  }
+  const elExp = document.getElementById('secExpExit');
+  if (elExp) elExp.textContent = c.expectedExit || '—';
+  const elLast = document.getElementById('secLastExit');
+  if (elLast) elLast.textContent = c.exitGuardLastIP || s.exitIP || '—';
+  const elPMeta = document.getElementById('secProbeMeta');
+  if (elPMeta) {
+    elPMeta.textContent = c.exitGuardLastAt
+      ? ((c.exitGuardProbeMs > 0 ? c.exitGuardProbeMs + ' ms · ' : '') + fmtSecAgo(c.exitGuardLastAt))
+      : '尚未探测';
+  }
+  const elPPath = document.getElementById('secProbePath');
+  if (elPPath) elPPath.textContent = 'SR-EXIT-PROBE → ' + (c.exitGuardProbePath || 'SmartRealm');
+
+  // Card 2: Active node
+  const elNode = document.getElementById('secActiveNode');
+  if (elNode) elNode.textContent = c.activeExitNode || s.node || '—';
+
+  // Card 3: Rules
+  const ipv6Dot = document.getElementById('secRuleIpv6Dot');
+  const ipv6Val = document.getElementById('secRuleIpv6Val');
+  if (ipv6Dot) ipv6Dot.className = 'sec-rule-dot ' + (c.ipv6Rejected ? 'ok' : '');
+  if (ipv6Val) ipv6Val.textContent = c.ipv6Rejected ? '::/0 REJECT (已生效)' : '未检测到规则';
+  const meshDot = document.getElementById('secRuleMeshDot');
+  const meshVal = document.getElementById('secRuleMeshVal');
+  if (meshDot) meshDot.className = 'sec-rule-dot ' + (c.meshBypassGuard ? 'ok' : '');
+  if (meshVal) meshVal.textContent = c.meshBypassGuard ? '100.64 → SR-MESH' : '组网未启用';
+
+  renderSecurityAudit();
+}
+
+function renderSecurityAudit() {
+  // Update live connection distribution counters from secConns
+  let cntSsfp = 0, cntVless = 0, cntDirect = 0;
+  const guardedConns = [];
+  (secConns || []).forEach(cn => {
+    const chains = cn.chains || [];
+    const hasSSFP = chains.some(ch => ch.indexOf('SSFP') >= 0);
+    const hasGuard = chains.includes('SR-EXIT-GUARD') || chains.includes('SmartRealm') || hasSSFP;
+    if (hasSSFP) cntSsfp++;
+    else if (hasGuard) cntVless++;
+    else cntDirect++;
+    if (hasGuard) guardedConns.push({ cn, hasSSFP });
+  });
+  const elS = document.getElementById('secCntSSFP');
+  const elV = document.getElementById('secCntVless');
+  const elD = document.getElementById('secCntDirect');
+  const elTot = document.getElementById('secConnTotalPill');
+  if (elS) elS.textContent = cntSsfp + ' 条';
+  if (elV) elV.textContent = cntVless + ' 条';
+  if (elD) elD.textContent = cntDirect + ' 条';
+  if (elTot) elTot.textContent = (secConns || []).length + ' 活跃';
+
+  // Logs filter counts
+  const counts = { all: secEvents.length, ssfp: 0, guard: 0, rule: 0 };
+  secEvents.forEach(ev => {
+    if (ev.kind === 'ssfp') counts.ssfp++;
+    else if (ev.kind === 'guard') counts.guard++;
+    else counts.rule++;
+  });
+  const sc = (id, n) => { const el = document.getElementById(id); if (el) el.textContent = n > 0 ? String(n) : ''; };
+  sc('secCntAll', counts.all);
+  sc('secCntEvSsfp', counts.ssfp);
+  sc('secCntEvGuard', counts.guard);
+  sc('secCntEvRule', counts.rule);
+
+  const logBox = document.getElementById('secLogList');
+  if (logBox) {
+    const list = secEvents.filter(ev => {
+      if (secLogFilter === 'all') return true;
+      if (secLogFilter === 'rule') return ev.kind === 'rule' || ev.kind === 'conn';
+      return ev.kind === secLogFilter;
+    });
+    if (!list.length) {
+      logBox.innerHTML = '<div style="padding:20px;text-align:center;color:var(--muted);font-size:12px;">暂无安全加固记录 — 点击上方「立即复检出口」或切换 SSFP 开关后，所有应用明细会实时记录在这里</div>';
+    } else {
+      const kindLabel = { ssfp: 'SSFP', guard: '出口核验', rule: '规则', conn: '切流' };
+      logBox.innerHTML = list.map(ev => {
+        const lvCls = ev.level === 'err' ? ' lv-err' : (ev.level === 'warn' ? ' lv-warn' : '');
+        const tagCls = ev.level === 'err' ? 'k-err' : ('k-' + (ev.kind || 'rule'));
+        return '<div class="sec-ev-row' + lvCls + '">' +
+          '<span class="sec-ev-tag ' + tagCls + '">' + esc(kindLabel[ev.kind] || '安全') + '</span>' +
+          '<div class="sec-ev-body">' +
+            '<div class="sec-ev-title">' + esc(ev.title || '') + '</div>' +
+            (ev.detail ? '<div class="sec-ev-detail selectable">' + esc(ev.detail) + '</div>' : '') +
+          '</div>' +
+          '<span class="sec-ev-time">' + esc(fmtSecTime(ev.time)) + '</span>' +
+        '</div>';
+      }).join('');
+    }
+  }
+
+  const connBox = document.getElementById('secConnList');
+  if (connBox) {
+    if (!guardedConns.length) {
+      connBox.innerHTML = '<div style="padding:20px;text-align:center;color:var(--muted);font-size:12px;">当前暂无活跃的外网受保护连接（打开浏览器访问外网站点后将实时显示命中的链路与节点）</div>';
+    } else {
+      connBox.innerHTML = guardedConns.slice(0, 60).map(({ cn, hasSSFP }) => {
+        const meta = cn.metadata || {};
+        const host = (meta.host || meta.destinationIP || '未知目标') + (meta.destinationPort ? (':' + meta.destinationPort) : '');
+        const chains = [...(cn.chains || [])].reverse().join(' → ');
+        const rule = [cn.rule, cn.rulePayload].filter(Boolean).join(',');
+        const badge = hasSSFP
+          ? '<span class="pill pill-green" style="font-size:10.5px;padding:1px 7px;">SSFP 抗指纹</span>'
+          : '<span class="pill pill-blue" style="font-size:10.5px;padding:1px 7px;">标准 VLESS</span>';
+        return '<div class="sec-conn-row">' +
+          '<div class="sec-conn-main">' +
+            '<div class="sec-conn-host">' + esc(host) + '</div>' +
+            '<div class="sec-conn-chain">' + esc(chains) + (rule ? (' · 规则 ' + esc(rule)) : '') + '</div>' +
+          '</div>' +
+          '<div class="sec-conn-right">' +
+            badge +
+            '<span>↑ ' + fmtBytes(cn.upload || 0) + ' / ↓ ' + fmtBytes(cn.download || 0) + '</span>' +
+          '</div>' +
+        '</div>';
+      }).join('');
+    }
+  }
+}
+
+async function loadSecurityData(showTip) {
+  try {
+    const [evRes, cnRes] = await Promise.all([
+      fetch('/api/security/events?t=' + encodeURIComponent(tok), { cache: 'no-store' }),
+      fetch('/api/connections?t=' + encodeURIComponent(tok), { cache: 'no-store' })
+    ]);
+    if (evRes.ok) {
+      const d = await evRes.json();
+      secEvents = Array.isArray(d.events) ? d.events : [];
+    }
+    if (cnRes.ok) {
+      const d2 = await cnRes.json();
+      secConns = Array.isArray(d2.connections) ? d2.connections : [];
+    }
+    renderSecurityAudit();
+    if (showTip) showToast('已刷新安全加固状态与实时连接');
+  } catch (_) {}
+}
+
+async function triggerSecurityProbe() {
+  const btn = document.getElementById('btnSecProbeNow');
+  if (btn) { btn.disabled = true; btn.textContent = '复检中…'; }
+  try {
+    await apiPost('/api/action', { action: 'probeExitGuard' });
+    showToast('已发起固定出口实测，结果即将写入日志');
+    setTimeout(async () => {
+      await refreshNow();
+      await loadSecurityData(false);
+      if (btn) { btn.disabled = false; btn.textContent = '立即复检出口'; }
+    }, 1400);
+  } catch (e) {
+    showToast('探测失败：' + (e.message || e), true);
+    if (btn) { btn.disabled = false; btn.textContent = '立即复检出口'; }
+  }
+}
+
+async function severGuardConnsNow() {
+  try {
+    const res = await apiPost('/api/action', { action: 'severGuardConns' });
+    showToast('已断开 ' + ((res && res.closed) || 0) + ' 条旧外网连接，新连接立即切流');
+    await loadSecurityData(false);
+  } catch (e) {
+    showToast('切流失败：' + (e.message || e), true);
+  }
+}
+
+async function clearSecurityLogs() {
+  try {
+    await apiPost('/api/security/events/clear', {});
+    secEvents = [];
+    renderSecurityAudit();
+    showToast('已清空安全加固日志');
+  } catch (e) {
+    showToast('清空失败：' + (e.message || e), true);
+  }
+}
+
+async function toggleSSFPMode() {
   const core = (state && state.core) || {};
   const next = !core.ssfpEnabled;
-  doAction('setSSFPMode', next ? '正在切换至 SSFP 抗指纹模式…' : '正在切回标准 VLESS 链路…', { enabled: next });
+  const sw = document.getElementById('secSSFPSwitch');
+  if (sw) sw.classList.add('busy');
+  try {
+    showToast(next ? '正在切换至 SSFP 抗指纹模式…' : '正在切回标准 VLESS 链路…');
+    await apiPost('/api/action', { action: 'setSSFPMode', enabled: next });
+    await refreshNow();
+    await loadSecurityData(false);
+    setTimeout(() => { refreshNow(); loadSecurityData(false); }, 1600);
+  } catch (err) {
+    showToast(err.message || '切换失败', true);
+  } finally {
+    if (sw) sw.classList.remove('busy');
+  }
 }
 
 function copyDeviceID() {
@@ -3508,6 +3855,13 @@ function onUpdateModalBackdropClick(ev) {
 // Expose panel handlers for HTML inline event attributes
 Object.assign(window, {
   toggleSSFPMode,
+  renderSecurity,
+  loadSecurityData,
+  switchSecSub,
+  setSecLogFilter,
+  triggerSecurityProbe,
+  severGuardConnsNow,
+  clearSecurityLogs,
   copyDeviceID,
   onUpdateModalBackdropClick,
   resolveTheme,

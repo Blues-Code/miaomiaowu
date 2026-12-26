@@ -33,23 +33,38 @@ const (
 	exitProbeGroupName    = "SR-EXIT-PROBE"
 )
 
+type securityEventItem struct {
+	Time   int64  `json:"time"`
+	Kind   string `json:"kind"`  // "ssfp" | "guard" | "rule" | "conn"
+	Level  string `json:"level"` // "ok" | "info" | "warn" | "err"
+	Title  string `json:"title"`
+	Detail string `json:"detail,omitempty"`
+}
+
 type coreEngineStatus struct {
-	Mode             string `json:"mode"`          // "builtin" | "external" | "stopped"
-	CoreInstalled    bool   `json:"coreInstalled"` // mihomo binary exists
-	CoreRunning      bool   `json:"coreRunning"`   // managed mihomo subprocess alive
-	Downloading      bool   `json:"downloading"`   // currently downloading mihomo
-	SystemProxy      bool   `json:"systemProxy"`   // OS HTTP/SOCKS system proxy enabled
-	TunEnabled       bool   `json:"tunEnabled"`    // mihomo TUN virtual NIC enabled
-	AllowLAN         bool   `json:"allowLan"`      // allow LAN devices to share proxy
-	MixedPort        int    `json:"mixedPort"`
-	LastError        string `json:"lastError,omitempty"`
-	ExitGuardBlocked bool   `json:"exitGuardBlocked,omitempty"`
-	ExitGuardReason  string `json:"exitGuardReason,omitempty"`
-	ExitGuardLastIP  string `json:"exitGuardLastIP,omitempty"`
-	ExpectedExit     string `json:"expectedExit,omitempty"`
-	SSFPAvailable    bool   `json:"ssfpAvailable,omitempty"`
-	SSFPEnabled      bool   `json:"ssfpEnabled,omitempty"`
-	SSFPGroup        string `json:"ssfpGroup,omitempty"`
+	Mode               string `json:"mode"`          // "builtin" | "external" | "stopped"
+	CoreInstalled      bool   `json:"coreInstalled"` // mihomo binary exists
+	CoreRunning        bool   `json:"coreRunning"`   // managed mihomo subprocess alive
+	Downloading        bool   `json:"downloading"`   // currently downloading mihomo
+	SystemProxy        bool   `json:"systemProxy"`   // OS HTTP/SOCKS system proxy enabled
+	TunEnabled         bool   `json:"tunEnabled"`    // mihomo TUN virtual NIC enabled
+	AllowLAN           bool   `json:"allowLan"`      // allow LAN devices to share proxy
+	MixedPort          int    `json:"mixedPort"`
+	LastError          string `json:"lastError,omitempty"`
+	ExitGuardBlocked   bool   `json:"exitGuardBlocked,omitempty"`
+	ExitGuardReason    string `json:"exitGuardReason,omitempty"`
+	ExitGuardLastIP    string `json:"exitGuardLastIP,omitempty"`
+	ExitGuardLastAt    int64  `json:"exitGuardLastAt,omitempty"`
+	ExitGuardProbeMs   int    `json:"exitGuardProbeMs,omitempty"`
+	ExitGuardProbePath string `json:"exitGuardProbePath,omitempty"`
+	ExitGuardTarget    string `json:"exitGuardTarget,omitempty"`
+	ExpectedExit       string `json:"expectedExit,omitempty"`
+	SSFPAvailable      bool   `json:"ssfpAvailable,omitempty"`
+	SSFPEnabled        bool   `json:"ssfpEnabled,omitempty"`
+	SSFPGroup          string `json:"ssfpGroup,omitempty"`
+	ActiveExitNode     string `json:"activeExitNode,omitempty"`
+	IPv6Rejected       bool   `json:"ipv6Rejected,omitempty"`
+	MeshBypassGuard    bool   `json:"meshBypassGuard,omitempty"`
 }
 
 type CoreManager struct {
@@ -67,10 +82,18 @@ type CoreManager struct {
 	meshRouteOn      bool
 	ssfpAvailable    bool
 	ssfpEnabled      bool
+	ipv6Rejected     bool
+	meshBypassGuard  bool
+	activeExitNode   string
 	exitGuardBlocked bool
 	exitGuardReason  string
 	exitGuardLastIP  string
+	exitGuardLastAt  int64
+	exitGuardProbeMs int
 	exitGuardFails   int
+	lastProbeLogAt   time.Time
+	rulesLoggedOnce  bool
+	secEvents        []securityEventItem
 	crashCount       int
 	lastStartAt      time.Time
 	lastErr          string
@@ -241,24 +264,73 @@ func (m *CoreManager) Status(externalActive bool) coreEngineStatus {
 	} else if externalActive {
 		mode = "external"
 	}
-	return coreEngineStatus{
-		Mode:             mode,
-		CoreInstalled:    m.IsInstalled(),
-		CoreRunning:      m.running,
-		Downloading:      m.downloading,
-		SystemProxy:      m.sysProxyOn,
-		TunEnabled:       m.tunOn,
-		AllowLAN:         m.allowLanOn,
-		MixedPort:        managedMixedPort,
-		LastError:        m.lastErr,
-		ExitGuardBlocked: m.exitGuardBlocked,
-		ExitGuardReason:  m.exitGuardReason,
-		ExitGuardLastIP:  m.exitGuardLastIP,
-		ExpectedExit:     expectedExit,
-		SSFPAvailable:    m.ssfpAvailable,
-		SSFPEnabled:      m.ssfpEnabled && m.ssfpAvailable,
-		SSFPGroup:        ssfpTargetGroupForOS(),
+	ssfpOn := m.ssfpEnabled && m.ssfpAvailable
+	probePath := "SmartRealm"
+	if ssfpOn {
+		probePath = ssfpTargetGroupForOS()
 	}
+	guardTarget := probePath
+	if m.exitGuardBlocked {
+		guardTarget = "REJECT"
+	}
+	return coreEngineStatus{
+		Mode:               mode,
+		CoreInstalled:      m.IsInstalled(),
+		CoreRunning:        m.running,
+		Downloading:        m.downloading,
+		SystemProxy:        m.sysProxyOn,
+		TunEnabled:         m.tunOn,
+		AllowLAN:           m.allowLanOn,
+		MixedPort:          managedMixedPort,
+		LastError:          m.lastErr,
+		ExitGuardBlocked:   m.exitGuardBlocked,
+		ExitGuardReason:    m.exitGuardReason,
+		ExitGuardLastIP:    m.exitGuardLastIP,
+		ExitGuardLastAt:    m.exitGuardLastAt,
+		ExitGuardProbeMs:   m.exitGuardProbeMs,
+		ExitGuardProbePath: probePath,
+		ExitGuardTarget:    guardTarget,
+		ExpectedExit:       expectedExit,
+		SSFPAvailable:      m.ssfpAvailable,
+		SSFPEnabled:        ssfpOn,
+		SSFPGroup:          ssfpTargetGroupForOS(),
+		ActiveExitNode:     m.activeExitNode,
+		IPv6Rejected:       m.ipv6Rejected,
+		MeshBypassGuard:    m.meshBypassGuard,
+	}
+}
+
+func (m *CoreManager) recordSecurityEvent(kind, level, title, detail string) {
+	ev := securityEventItem{
+		Time:   time.Now().Unix(),
+		Kind:   kind,
+		Level:  level,
+		Title:  title,
+		Detail: detail,
+	}
+	m.mu.Lock()
+	m.secEvents = append(m.secEvents, ev)
+	if len(m.secEvents) > 120 {
+		m.secEvents = m.secEvents[len(m.secEvents)-120:]
+	}
+	m.mu.Unlock()
+}
+
+func (m *CoreManager) SecurityEvents() []securityEventItem {
+	m.mu.Lock()
+	n := len(m.secEvents)
+	out := make([]securityEventItem, n)
+	for i := 0; i < n; i++ {
+		out[i] = m.secEvents[n-1-i]
+	}
+	m.mu.Unlock()
+	return out
+}
+
+func (m *CoreManager) ClearSecurityEvents() {
+	m.mu.Lock()
+	m.secEvents = nil
+	m.mu.Unlock()
 }
 
 func (m *CoreManager) setError(err error) {
@@ -1329,24 +1401,54 @@ func (m *CoreManager) StartExitGuardLoop(ctx context.Context) {
 
 // TriggerExitGuardProbe runs one synchronous fail-closed exit-IP verification cycle.
 func (m *CoreManager) TriggerExitGuardProbe(ctx context.Context) (string, bool) {
+	return m.triggerExitGuardProbe(ctx, false)
+}
+
+// TriggerExitGuardProbeManual runs one user-initiated exit-IP verification cycle and always records a security log entry.
+func (m *CoreManager) TriggerExitGuardProbeManual(ctx context.Context) (string, bool) {
+	return m.triggerExitGuardProbe(ctx, true)
+}
+
+func (m *CoreManager) triggerExitGuardProbe(ctx context.Context, manual bool) (string, bool) {
 	m.probeMu.Lock()
 	defer m.probeMu.Unlock()
 	exp := strings.TrimSpace(expectedExit)
 	if exp == "" || !m.IsRunning() {
 		return "", false
 	}
+	m.refreshActiveExitNode(ctx)
+	probePath := m.desiredActiveExitGroup()
+	t0 := time.Now()
 	pCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	gotIP, err := m.probeManagedExitIP(pCtx)
 	cancel()
+	probeMs := int(time.Since(t0).Milliseconds())
+	now := time.Now()
 
 	if err == nil && gotIP == exp {
 		m.mu.Lock()
 		wasBlocked := m.exitGuardBlocked
 		m.exitGuardFails = 0
 		m.exitGuardLastIP = gotIP
+		m.exitGuardLastAt = now.Unix()
+		m.exitGuardProbeMs = probeMs
+		activeNode := m.activeExitNode
+		shouldLog := manual || wasBlocked || m.lastProbeLogAt.IsZero() || now.Sub(m.lastProbeLogAt) >= 3*time.Minute
+		if shouldLog {
+			m.lastProbeLogAt = now
+		}
 		m.mu.Unlock()
 		if wasBlocked {
 			m.setExitGuardBlocked(ctx, false, "", gotIP)
+		}
+		if shouldLog {
+			nodeSuffix := ""
+			if activeNode != "" {
+				nodeSuffix = " · 落地节点 " + activeNode
+			}
+			detail := fmt.Sprintf("经 %s (%s) 探测 api.ipify.org = %s == 固定出口 %s · 耗时 %dms%s", exitProbeGroupName, probePath, gotIP, exp, probeMs, nodeSuffix)
+			m.recordSecurityEvent("guard", "ok", "固定出口核验通过", detail)
+			log.Printf("exit-guard: [核验通过] %s", detail)
 		}
 		return gotIP, false
 	}
@@ -1357,6 +1459,8 @@ func (m *CoreManager) TriggerExitGuardProbe(ctx context.Context) (string, bool) 
 		m.mu.Lock()
 		m.exitGuardFails = 2
 		m.exitGuardLastIP = gotIP
+		m.exitGuardLastAt = now.Unix()
+		m.exitGuardProbeMs = probeMs
 		m.mu.Unlock()
 		m.setExitGuardBlocked(ctx, true, reason, gotIP)
 		return gotIP, true
@@ -1366,11 +1470,18 @@ func (m *CoreManager) TriggerExitGuardProbe(ctx context.Context) (string, bool) 
 	m.mu.Lock()
 	m.exitGuardFails++
 	fails := m.exitGuardFails
+	m.exitGuardLastAt = now.Unix()
+	m.exitGuardProbeMs = probeMs
 	m.mu.Unlock()
 	if fails >= 2 {
-		reason := fmt.Sprintf("固定出口 %s 连续探测断联，已强制 REJECT 拒网防止泄漏", exp)
+		reason := fmt.Sprintf("固定出口 %s 连续 %d 次探测断联（经 %s），已强制 REJECT 拒网防止泄漏", exp, fails, probePath)
 		m.setExitGuardBlocked(ctx, true, reason, "")
 		return "", true
+	}
+	if manual {
+		detail := fmt.Sprintf("经 %s 探测失败（%v），已记录告警并准备二次复检", probePath, err)
+		m.recordSecurityEvent("guard", "warn", "出口探测暂未响应", detail)
+		log.Printf("exit-guard: [探测异常] %s", detail)
 	}
 	return "", false
 }
@@ -1434,21 +1545,25 @@ func (m *CoreManager) setExitGuardBlocked(ctx context.Context, blocked bool, rea
 		log.Printf("exit-guard: switch %s -> %s warning: %v", exitGuardGroupName, target, err)
 	}
 	if blocked {
-		m.severExitGuardConnections(ctx, secret)
+		closed := m.severExitGuardConnections(ctx, secret)
 		if !prev {
-			log.Printf("exit-guard: [KILL-SWITCH TRIPPED] %s", reason)
+			detail := fmt.Sprintf("%s（已强制切断 %d 条外网活跃连接）", reason, closed)
+			m.recordSecurityEvent("guard", "err", "出口熔断拒网已触发", detail)
+			log.Printf("exit-guard: [KILL-SWITCH TRIPPED] %s", detail)
 		}
 	} else if prev {
-		log.Printf("exit-guard: [RECOVERED] 固定出口 %s 校验通过，已自动解除熔断放行", lastIP)
+		detail := fmt.Sprintf("固定出口 %s 校验通过，SR-EXIT-GUARD 已恢复放行至 %s", lastIP, target)
+		m.recordSecurityEvent("guard", "ok", "出口熔断已自动解除", detail)
+		log.Printf("exit-guard: [RECOVERED] %s", detail)
 	}
 }
 
 // severExitGuardConnections closes only active connections routed through SR-EXIT-GUARD,
 // leaving local/domestic DIRECT and SR-MESH (SSH/remote desktop) sessions untouched.
-func (m *CoreManager) severExitGuardConnections(ctx context.Context, secret string) {
+func (m *CoreManager) severExitGuardConnections(ctx context.Context, secret string) int {
 	raw, status, err := clashRequest(ctx, managedControllerURL, secret, http.MethodGet, "/connections", nil, 3*time.Second)
 	if err != nil || status != http.StatusOK || len(raw) == 0 {
-		return
+		return 0
 	}
 	var payload struct {
 		Connections []struct {
@@ -1457,23 +1572,84 @@ func (m *CoreManager) severExitGuardConnections(ctx context.Context, secret stri
 		} `json:"connections"`
 	}
 	if json.Unmarshal(raw, &payload) != nil {
-		return
+		return 0
 	}
+	closed := 0
 	for _, c := range payload.Connections {
 		for _, ch := range c.Chains {
 			if ch == exitGuardGroupName {
 				_, _, _ = clashRequest(ctx, managedControllerURL, secret, http.MethodDelete, "/connections/"+c.ID, nil, 2*time.Second)
+				closed++
 				break
 			}
 		}
+	}
+	return closed
+}
+
+// SeverGuardConnections lets the user manually flush existing guarded overseas connections so they immediately re-dial on the current exit mode.
+func (m *CoreManager) SeverGuardConnections(ctx context.Context) int {
+	m.mu.Lock()
+	running := m.running
+	secret := m.secret
+	m.mu.Unlock()
+	if !running {
+		return 0
+	}
+	closed := m.severExitGuardConnections(ctx, secret)
+	target := m.desiredActiveExitGroup()
+	detail := fmt.Sprintf("手动断开 %d 条旧外网连接，后续新连接立即命中 %s", closed, target)
+	m.recordSecurityEvent("conn", "info", "外网旧连接已切流", detail)
+	log.Printf("security: [切流] %s", detail)
+	return closed
+}
+
+func (m *CoreManager) refreshActiveExitNode(ctx context.Context) {
+	m.mu.Lock()
+	running := m.running
+	secret := m.secret
+	m.mu.Unlock()
+	if !running {
+		return
+	}
+	group := m.desiredActiveExitGroup()
+	raw, status, err := clashRequest(ctx, managedControllerURL, secret, http.MethodGet, "/proxies/"+url.PathEscape(group), nil, 2500*time.Millisecond)
+	if err != nil || status != http.StatusOK || len(raw) == 0 {
+		return
+	}
+	var resp struct {
+		Now string `json:"now"`
+	}
+	if json.Unmarshal(raw, &resp) == nil && strings.TrimSpace(resp.Now) != "" {
+		m.mu.Lock()
+		m.activeExitNode = strings.TrimSpace(resp.Now)
+		m.mu.Unlock()
 	}
 }
 
 func (m *CoreManager) detectSSFPAvailability(yamlText string) {
 	avail := strings.Contains(yamlText, ssfpTargetGroupForOS())
+	ipv6Rej := strings.Contains(yamlText, "IP-CIDR6,::/0,REJECT,no-resolve")
+	meshGuard := strings.Contains(yamlText, ","+meshSocksProxyName+",no-resolve")
 	m.mu.Lock()
 	m.ssfpAvailable = avail
+	m.ipv6Rejected = ipv6Rej
+	m.meshBypassGuard = meshGuard
+	firstLoad := !m.rulesLoggedOnce
+	if firstLoad {
+		m.rulesLoggedOnce = true
+	}
+	ssfpOn := m.ssfpEnabled && avail
 	m.mu.Unlock()
+	if firstLoad {
+		modeDesc := "标准 VLESS (SmartRealm)"
+		if ssfpOn {
+			modeDesc = "SSFP 抗指纹 (" + ssfpTargetGroupForOS() + ")"
+		}
+		detail := fmt.Sprintf("当前出口模式：%s · 守卫组 %s / 探针组 %s · IPv6 阻断=%v · 组网隔离=%v", modeDesc, exitGuardGroupName, exitProbeGroupName, ipv6Rej, meshGuard)
+		m.recordSecurityEvent("rule", "ok", "安全加固与防泄漏规则已加载", detail)
+		log.Printf("security: [规则加载] %s", detail)
+	}
 }
 
 func (m *CoreManager) desiredActiveExitGroup() string {
@@ -1514,6 +1690,7 @@ func (m *CoreManager) reapplyExitGroups(ctx context.Context) error {
 	if guardErr == nil {
 		log.Printf("core: exit groups synced (%s=%s, %s=%s)", exitProbeGroupName, active, exitGuardGroupName, guardTarget)
 	}
+	m.refreshActiveExitNode(ctx)
 	if guardErr != nil {
 		return guardErr
 	}
@@ -1540,12 +1717,25 @@ func (m *CoreManager) SetSSFPMode(ctx context.Context, enable bool) error {
 	if err := m.reapplyExitGroups(ctx); err != nil {
 		return err
 	}
+	target := m.desiredActiveExitGroup()
+	closed := 0
 	if running {
-		m.severExitGuardConnections(ctx, secret)
+		closed = m.severExitGuardConnections(ctx, secret)
+	}
+	if enable {
+		detail := fmt.Sprintf("出口守卫 %s 与探针 %s 已切换至 %s；已断开 %d 条旧外网连接，新流量立即走 SSFP 抗指纹链路", exitGuardGroupName, exitProbeGroupName, target, closed)
+		m.recordSecurityEvent("ssfp", "ok", "已开启本机 SSFP 抗指纹模式", detail)
+		log.Printf("security: [SSFP开启] %s", detail)
+	} else {
+		detail := fmt.Sprintf("出口守卫 %s 与探针 %s 已切回标准链路 %s；已断开 %d 条旧外网连接", exitGuardGroupName, exitProbeGroupName, target, closed)
+		m.recordSecurityEvent("ssfp", "info", "已切回标准 VLESS 出口链路", detail)
+		log.Printf("security: [SSFP关闭] %s", detail)
+	}
+	if running {
 		go func() {
 			pCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			m.TriggerExitGuardProbe(pCtx)
+			m.TriggerExitGuardProbeManual(pCtx)
 		}()
 	}
 	return nil

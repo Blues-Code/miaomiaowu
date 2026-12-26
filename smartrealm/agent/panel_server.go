@@ -157,8 +157,11 @@ type trayCallbacks struct {
 	OnQuit              func()
 	OnRelaunch          func()
 	OnStartCore         func()
-	OnProbeExitGuard    func()
-	OnSetSSFPMode       func(enable bool) error
+	OnProbeExitGuard       func()
+	OnSetSSFPMode          func(enable bool) error
+	OnSeverGuardConns      func() int
+	GetSecurityEvents      func() []securityEventItem
+	OnClearSecurityEvents  func()
 	OnStopCore          func()
 	OnMigrateCore       func()
 	OnToggleSysProxy    func()
@@ -1220,6 +1223,43 @@ func parseOneAgentLogLine(line string) logEntryItem {
 		}
 		return item
 	}
+	if strings.HasPrefix(lower, "security:") || strings.HasPrefix(lower, "exit-guard:") {
+		item.Module = "security"
+		item.Tag = "安全"
+		clean := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(body, "security:"), "exit-guard:"))
+		switch {
+		case strings.Contains(lower, "kill-switch tripped") || strings.Contains(lower, "熔断触发"):
+			item.Level = "err"
+			item.Tag = "熔断"
+			item.Title = "固定出口熔断拒网已触发"
+			item.Detail = clean
+		case strings.Contains(lower, "recovered") || strings.Contains(lower, "自动解除"):
+			item.Level = "ok"
+			item.Title = "固定出口熔断已自动解除"
+			item.Detail = clean
+		case strings.Contains(lower, "ssfp开启"):
+			item.Level = "ok"
+			item.Title = "已开启本机 SSFP 抗指纹模式"
+			item.Detail = clean
+		case strings.Contains(lower, "ssfp关闭"):
+			item.Level = "info"
+			item.Title = "已切回标准 VLESS 出口链路"
+			item.Detail = clean
+		case strings.Contains(lower, "核验通过"):
+			item.Level = "ok"
+			item.Title = "固定出口核验通过"
+			item.Detail = clean
+		case strings.Contains(lower, "规则加载"):
+			item.Level = "ok"
+			item.Title = "安全加固与防泄漏规则已加载"
+			item.Detail = clean
+		default:
+			item.Level = "info"
+			item.Title = "安全加固状态更新"
+			item.Detail = clean
+		}
+		return item
+	}
 	if strings.HasPrefix(lower, "core:") {
 		item.Module = "proxy"
 		item.Tag = "代理"
@@ -1642,6 +1682,36 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		_, _ = w.Write(raw)
 	})
 
+	mux.HandleFunc("/api/security/events", func(w http.ResponseWriter, r *http.Request) {
+		if !checkTok(r) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		var evs []securityEventItem
+		if cb.GetSecurityEvents != nil {
+			evs = cb.GetSecurityEvents()
+		}
+		if evs == nil {
+			evs = []securityEventItem{}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"events": evs})
+	})
+
+	mux.HandleFunc("/api/security/events/clear", func(w http.ResponseWriter, r *http.Request) {
+		if !checkTok(r) || r.Method != http.MethodPost {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		if cb.OnClearSecurityEvents != nil {
+			cb.OnClearSecurityEvents()
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
+
 	mux.HandleFunc("/api/logs", func(w http.ResponseWriter, r *http.Request) {
 		if !checkTok(r) {
 			http.Error(w, "forbidden", http.StatusForbidden)
@@ -1774,6 +1844,14 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
+		case "severGuardConns":
+			closed := 0
+			if cb.OnSeverGuardConns != nil {
+				closed = cb.OnSeverGuardConns()
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "closed": closed})
+			return
 		case "stopCore":
 			if cb.OnStopCore != nil {
 				go cb.OnStopCore()
