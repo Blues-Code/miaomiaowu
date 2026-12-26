@@ -56,6 +56,7 @@
   let h264Configured = false;
   let h264NeedKey = true;
   let h264Failed = false;
+  let h264NoOutputTimer = null;
   let viewMode = 'fit';
 
   // Live telemetry counters
@@ -82,6 +83,10 @@
 
   async function detectH264Support() {
     if (h264Failed || typeof VideoDecoder === 'undefined') return false;
+    // Safari / macOS WKWebView reports supported:true for avc:{format:'annexb'}
+    // but silently outputs zero frames without an avcC description box.
+    // Only enable Annex-B WebCodecs H.264 on Chromium-family engines (Edge/WebView2/Chrome).
+    if (!/Chrome|Chromium|Edg\//i.test(navigator.userAgent || '')) return false;
     try {
       const res = await VideoDecoder.isConfigSupported({
         codec: 'avc1.4D4028',
@@ -101,6 +106,7 @@
   }
 
   function resetH264Decoder() {
+    if (h264NoOutputTimer) { clearTimeout(h264NoOutputTimer); h264NoOutputTimer = null; }
     if (h264Decoder) {
       try { h264Decoder.close(); } catch (_) {}
       h264Decoder = null;
@@ -137,6 +143,7 @@
             lastFrameH = fh;
             statFrames++;
             statFrameMs = performance.now() - t0;
+            if (h264NoOutputTimer) { clearTimeout(h264NoOutputTimer); h264NoOutputTimer = null; }
             if (!videoReadySent) {
               videoReadySent = true;
               srPost({ type: 'sr-video-ready', width: fw, height: fh });
@@ -264,8 +271,19 @@
     const payload = new Uint8Array(arrayBuf, 16);
 
     if (codec === 1) {
+      if (h264Failed) {
+        wsSend({ type: 'config', codec: 'jpeg' });
+        wsSend({ type: 'keyframe' });
+        return;
+      }
       curCodec = 'h264';
       if (!ensureH264Decoder(w, h)) return;
+      if (!videoReadySent && !h264NoOutputTimer) {
+        h264NoOutputTimer = setTimeout(() => {
+          h264NoOutputTimer = null;
+          if (!videoReadySent && !h264Failed) fallbackToJPEG('h264-no-output');
+        }, 1500);
+      }
       if (h264NeedKey) {
         if (!isKey) {
           wsSend({ type: 'keyframe' });

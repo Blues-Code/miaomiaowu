@@ -867,9 +867,9 @@ func (p *PublicRemoteManager) runHostSignalOnce(ctx context.Context) (bool, erro
 		}
 	}
 
-	// Active WebSocket ping detects half-open TCP after OS sleep / Wi-Fi switch within <= 33s
+	// Active WebSocket ping keeps Caddy reverse proxy alive and detects half-open TCP quickly
 	go func() {
-		tk := time.NewTicker(25 * time.Second)
+		tk := time.NewTicker(15 * time.Second)
 		defer tk.Stop()
 		for {
 			select {
