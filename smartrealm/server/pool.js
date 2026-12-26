@@ -38,7 +38,7 @@ function main(config) {
     });
   }
   out.tun={
-    'route-exclude-address':['100.64.0.0/10','fd7a:115c:a1e0::/48']
+    'route-exclude-address':['100.64.0.0/10','fd7a:115c:a1e0::/48','192.168.0.0/16','10.0.0.0/8','172.16.0.0/12']
   };
   out.dns={
     enable:true,
