@@ -47,6 +47,7 @@ export type Status = {
   time: number;
   network: { time: number; ip: string | null; lines: Line[] } | null;
   clients: Record<number, Client>;
+  subscriptionVisits?: Record<string, { client: string; visited: number }>;
   samples?: number[][];
   host?: {
     uptime: number;

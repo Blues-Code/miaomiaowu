@@ -113,6 +113,26 @@ function memberInitial(name: string) {
   const clean = name.trim();
   return clean ? clean.slice(0, 1).toUpperCase() : "?";
 }
+function formatSubClient(raw?: string) {
+  const k = (raw || "").trim().toLowerCase();
+  if (!k) return "第三方客户端";
+  if (k === "clash") return "Clash";
+  if (k === "v2ray") return "v2ray";
+  if (k === "singbox" || k === "sing-box") return "sing-box";
+  if (k === "shadowrocket") return "Shadowrocket";
+  if (k === "stash") return "Stash";
+  if (k === "surge") return "Surge";
+  return raw!.trim();
+}
+function formatVisitAgo(visitedSec?: number, nowSec?: number) {
+  if (!visitedSec || visitedSec <= 0) return "";
+  const ref = nowSec && nowSec > 0 ? nowSec : Math.floor(Date.now() / 1000);
+  const diff = Math.max(0, ref - visitedSec);
+  if (diff < 60) return "刚刚";
+  if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`;
+  return `${Math.floor(diff / 86400)} 天前`;
+}
 function shortNode(name: string) {
   return prettyNode(name).replace(/^(WgetCloud|JMS)\s*·\s*/i, "");
 }
@@ -1066,6 +1086,8 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                       const isCur = r.id === focusedRow.id;
                       const sharePct = ratio(r.total) * 100;
                       const termCount = devs.length + mobs.length;
+                      const subVisit = live?.subscriptionVisits?.[String(r.id)];
+                      const visitAgo = subVisit ? formatVisitAgo(subVisit.visited, live?.time) : "";
 
                       return (
                         <button
@@ -1115,6 +1137,11 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                                   {devs.length > 0 ? `${devs.length} 电脑` : ""}
                                   {devs.length > 0 && mobs.length > 0 ? " · " : ""}
                                   {mobs.length > 0 ? `${mobs.length} 手机` : ""}
+                                </span>
+                              ) : subVisit ? (
+                                <span title={`第三方客户端 ${formatSubClient(subVisit.client)} · ${visitAgo}拉取订阅`}>
+                                  {formatSubClient(subVisit.client)}
+                                  {visitAgo ? ` · ${visitAgo}` : ""}
                                 </span>
                               ) : (
                                 <span>未接入终端</span>
@@ -1384,9 +1411,14 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                         )}
                         <div className={s.drawerPhoneEmpty}>
                           <span>
-                            {focusedRow.name} 暂未接入电脑 Agent 或手机凭证（固定落地{" "}
-                            {client?.landing ?? SR_TARGET_IP}
-                            ）。导入订阅即可直接使用，或前往「订阅与接入」绑定电脑 / 手机。
+                            {(() => {
+                              const sv = live?.subscriptionVisits?.[String(focusedRow.id)];
+                              if (sv) {
+                                const ago = formatVisitAgo(sv.visited, live?.time);
+                                return `${focusedRow.name} 当前通过第三方客户端（${formatSubClient(sv.client)}${ago ? ` · ${ago}拉取订阅` : ""}）接入，暂未安装灵域客户端或绑定手机（固定落地 ${client?.landing ?? SR_TARGET_IP}）。如需自动择快、异地组网或远程控制，可前往「订阅与接入」安装灵域。`;
+                              }
+                              return `${focusedRow.name} 暂未接入电脑 Agent 或手机凭证（固定落地 ${client?.landing ?? SR_TARGET_IP}）。导入订阅即可直接使用，或前往「订阅与接入」绑定电脑 / 手机。`;
+                            })()}
                           </span>
                           <div className={s.deckEmptyActions}>
                             <Link to="/subscription" className={s.drawerMiniAddBtn}>
