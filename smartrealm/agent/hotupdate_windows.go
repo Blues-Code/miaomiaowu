@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"os"
 	"os/exec"
@@ -11,7 +12,24 @@ import (
 	"time"
 )
 
-func atomicSwapAndRestart(exePath, tmpPath string, beforeExec func()) error {
+func waitForPIDExit(pid int, maxWait time.Duration) {
+	if pid <= 0 || pid == os.Getpid() {
+		return
+	}
+	const synchronize = 0x00100000
+	h, err := syscall.OpenProcess(synchronize, false, uint32(pid))
+	if err != nil {
+		return
+	}
+	defer syscall.CloseHandle(h)
+	ms := uint32(maxWait.Milliseconds())
+	if ms == 0 {
+		ms = 10000
+	}
+	_, _ = syscall.WaitForSingleObject(h, ms)
+}
+
+func atomicSwapAndRestart(exePath, tmpPath string, beforeExec func(), reopenWindow bool) error {
 	oldPath := exePath + ".old"
 	_ = os.Remove(oldPath)
 	if err := os.Rename(exePath, oldPath); err != nil {
@@ -22,14 +40,12 @@ func atomicSwapAndRestart(exePath, tmpPath string, beforeExec func()) error {
 		_ = os.Rename(oldPath, exePath)
 		return err
 	}
-	if beforeExec != nil {
-		beforeExec()
+	args := []string{"run", "--wait-pid", fmt.Sprintf("%d", os.Getpid())}
+	if reopenWindow {
+		args = append(args, "--show")
 	}
-	args := os.Args[1:]
-	if len(args) == 0 {
-		// Silent background restart after hot-upgrade (avoid popping an unexpected Edge window)
-		args = []string{"run"}
-	}
+	args = append(args, preserveConfigArgs(os.Args[1:])...)
+
 	const (
 		createNoWindow  = 0x08000000
 		detachedProcess = 0x00000008
@@ -42,7 +58,10 @@ func atomicSwapAndRestart(exePath, tmpPath string, beforeExec func()) error {
 			CreationFlags: syscall.CREATE_NEW_PROCESS_GROUP | createNoWindow | detachedProcess,
 		}
 		if startErr = cmd.Start(); startErr == nil {
-			log.Printf("hot-upgrade: spawned new Windows process pid=%d (%s) — exiting old process", cmd.Process.Pid, exePath)
+			log.Printf("hot-upgrade: spawned new Windows process pid=%d (reopen=%v, waiting for old pid=%d)", cmd.Process.Pid, reopenWindow, os.Getpid())
+			if beforeExec != nil {
+				beforeExec()
+			}
 			os.Exit(0)
 			return nil
 		}
@@ -56,6 +75,10 @@ func atomicSwapAndRestart(exePath, tmpPath string, beforeExec func()) error {
 	return startErr
 }
 
-func tryPlatformSignedAppUpgrade(_ context.Context, _, _, _ string, _ func()) (bool, error) {
-	return false, nil
+func stagePlatformSignedApp(_ context.Context, _ []string, _, _ string) (*stagedUpgrade, error) {
+	return nil, nil
+}
+
+func commitStagedSignedApp(_ *stagedUpgrade, _ func(), _ bool) error {
+	return fmt.Errorf("signed .app swap unsupported on windows")
 }

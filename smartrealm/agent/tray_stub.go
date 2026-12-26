@@ -39,14 +39,18 @@ type trayMeshState struct {
 }
 
 type trayUpgradeState struct {
-	Active        bool   `json:"active"`
-	TargetVersion string `json:"targetVersion,omitempty"`
-	Stage         string `json:"stage,omitempty"`
-	Message       string `json:"message,omitempty"`
-	BytesDone     int64  `json:"bytesDone,omitempty"`
-	BytesTotal    int64  `json:"bytesTotal,omitempty"`
-	Percent       int    `json:"percent,omitempty"`
-	Error         string `json:"error,omitempty"`
+	Active         bool   `json:"active"`
+	TargetVersion  string `json:"targetVersion,omitempty"`
+	Stage          string `json:"stage,omitempty"`
+	Message        string `json:"message,omitempty"`
+	BytesDone      int64  `json:"bytesDone,omitempty"`
+	BytesTotal     int64  `json:"bytesTotal,omitempty"`
+	SpeedBytesPerS int64  `json:"speedBytesPerS,omitempty"`
+	Percent        int    `json:"percent,omitempty"`
+	Error          string `json:"error,omitempty"`
+	CanCancel      bool   `json:"canCancel,omitempty"`
+	ReadyToInstall bool   `json:"readyToInstall,omitempty"`
+	SourceOrigin   string `json:"sourceOrigin,omitempty"`
 }
 
 type trayState struct {
@@ -126,9 +130,11 @@ type trayCallbacks struct {
 	GetAutoStart          func() bool
 	GetLatestVersion      func() string
 	GetUpgradeState       func() trayUpgradeState
-	OnCheckUpdate         func() (latest string, hasUpdate bool, err error)
-	OnApplyUpdate         func() error
-	OnUnbindAccount       func() error
+	OnCheckUpdate          func() (latest string, hasUpdate bool, err error)
+	OnApplyUpdate          func() error
+	OnConfirmInstallUpdate func() error
+	OnCancelUpdate         func() error
+	OnUnbindAccount        func() error
 }
 
 func readLocalMeshState() trayMeshState { return trayMeshState{} }

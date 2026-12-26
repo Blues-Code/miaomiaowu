@@ -746,40 +746,71 @@
 
 <!-- Update Decision & Progress Modal (In-Place, Never Jumps Tabs) -->
 <div class="modal-backdrop" id="appUpdateModal" onclick="onUpdateModalBackdropClick(event)">
-  <div class="modal" style="max-width:420px;">
+  <div class="modal" style="max-width:456px;">
     <div class="modal-head">
       <div class="modal-head-left">
-        <div class="modal-icon" style="color:var(--accent);background:var(--accent-soft);">
+        <div class="modal-icon upd-modal-icon" id="updModalIcon" style="color:var(--accent);background:var(--accent-soft);">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
         </div>
         <div>
           <div class="modal-title" id="updModalTitle">发现新版本</div>
-          <div class="modal-sub" id="updModalSub">Ed25519 离线验签保护</div>
+          <div class="modal-sub" id="updModalSub">Ed25519 离线验签保护 · 下载完成后由你确认安装</div>
         </div>
       </div>
       <button class="modal-close" type="button" id="updModalCloseBtn" onclick="closeUpdateModal()" aria-label="关闭">&times;</button>
     </div>
-    <div id="updModalBody" style="display:flex;flex-direction:column;gap:10px;">
-      <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 12px;border-radius:10px;background:var(--card-2);border:1px solid var(--border);font-size:12.5px;">
+    <div id="updModalBody" style="display:flex;flex-direction:column;gap:12px;">
+      <div class="upd-ver-card">
         <span style="color:var(--text-2);">版本变更</span>
-        <span style="font-weight:700;font-variant-numeric:tabular-nums;" id="updModalVersions">—</span>
-      </div>
-      <div id="updModalNotice" style="font-size:12px;color:var(--text-2);line-height:1.55;">
-        升级过程将下载新版安装包、校验 Ed25519 签名并短暂重启客户端，期间内置组网与远程连接会瞬间中断并自动恢复。
-      </div>
-      <div id="updModalProgBox" class="hidden" style="padding:10px 12px;border-radius:10px;background:var(--card-2);border:1px solid var(--border);">
-        <div style="display:flex;align-items:center;justify-content:space-between;font-size:12px;margin-bottom:7px;">
-          <span id="updModalProgMsg" style="color:var(--text);font-weight:600;">正在准备更新…</span>
-          <span id="updModalProgPct" style="color:var(--accent);font-weight:700;font-variant-numeric:tabular-nums;">0%</span>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span class="upd-ver-text" id="updModalVersions">—</span>
+          <span class="pill pill-green" style="font-size:10.5px;padding:1px 7px;">Ed25519</span>
         </div>
-        <div style="height:6px;border-radius:99px;background:var(--border);overflow:hidden;">
-          <div id="updModalProgBar" style="height:100%;width:0%;background:linear-gradient(90deg,var(--accent),#2DC686);border-radius:99px;transition:width .25s ease;"></div>
+      </div>
+
+      <div class="upd-steps hidden" id="updModalSteps">
+        <div class="upd-step" data-step="manifest"><span class="upd-step-dot">1</span><span>校验清单</span></div>
+        <div class="upd-step-line"></div>
+        <div class="upd-step" data-step="downloading"><span class="upd-step-dot">2</span><span>下载安装包</span></div>
+        <div class="upd-step-line"></div>
+        <div class="upd-step" data-step="verifying"><span class="upd-step-dot">3</span><span>签名自检</span></div>
+        <div class="upd-step-line"></div>
+        <div class="upd-step" data-step="ready"><span class="upd-step-dot">4</span><span>确认安装</span></div>
+      </div>
+
+      <div id="updModalNotice" style="font-size:12px;color:var(--text-2);line-height:1.6;">
+        点击「下载更新」将先高速拉取安装包并完成 Ed25519 离线验签与冒烟自检；<strong>不会自动强行重启</strong>，待全部就绪后再由你确认是否立即安装重启。
+      </div>
+
+      <div id="updModalProgBox" class="upd-prog-card hidden">
+        <div class="upd-prog-top">
+          <span id="updModalProgMsg" class="upd-prog-msg">正在准备更新…</span>
+          <span id="updModalProgPct" class="upd-prog-pct">0%</span>
+        </div>
+        <div class="upd-prog-track">
+          <div id="updModalProgBar" class="upd-prog-fill" style="width:0%;"></div>
+        </div>
+        <div class="upd-meta-row" id="updModalProgMeta">
+          <span id="updModalProgBytes">准备连接下载源…</span>
+          <span id="updModalProgSpeed"></span>
+        </div>
+      </div>
+
+      <div id="updModalReadyBox" class="upd-ready-box hidden">
+        <div class="upd-ready-title">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+          <span>安装包已就绪，请确认是否现在安装</span>
+        </div>
+        <div class="upd-ready-desc">
+          已通过 Ed25519 离线签名、SHA256 完整性与新版本冒烟自检。点击「确定安装并重启」将原子替换并自动重启灵域，代理流量保持不断流。
         </div>
       </div>
     </div>
     <div class="modal-foot" id="updModalFoot">
-      <button class="btn" type="button" id="updModalCancelBtn" onclick="closeUpdateModal()">暂不升级</button>
-      <button class="btn btn-primary" type="button" id="updModalConfirmBtn" onclick="applyAppUpdate()">立即升级</button>
+      <button class="btn btn-danger-soft hidden" type="button" id="updModalAbortBtn" onclick="cancelAppUpdate()">取消下载</button>
+      <div style="flex:1;"></div>
+      <button class="btn" type="button" id="updModalCancelBtn" onclick="onUpdateModalSecondaryClick()">暂不升级</button>
+      <button class="btn btn-primary" type="button" id="updModalConfirmBtn" onclick="onUpdateModalPrimaryClick()">下载更新</button>
     </div>
   </div>
 </div>

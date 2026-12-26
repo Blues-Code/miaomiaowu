@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "2.2.4"
+	agentVersion           = "2.2.5"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -1463,9 +1463,25 @@ func compareSemver(a, b string) int {
 	return 0
 }
 
+type stagedUpgrade struct {
+	Version   string
+	Kind      string // "binary" | "mac_app"
+	ExePath   string
+	TmpPath   string // for "binary"
+	AppDir    string // for "mac_app"
+	StageDir  string // for "mac_app"
+	NewAppDir string // for "mac_app"
+	TotalSize int64
+	Origin    string
+}
+
 var (
-	upgradeStateMu sync.RWMutex
-	upgradeState   trayUpgradeState
+	upgradeStateMu   sync.RWMutex
+	upgradeState     trayUpgradeState
+	stagedUpgradeMu  sync.Mutex
+	stagedUpgradeVal *stagedUpgrade
+	upgradeCancelMu  sync.Mutex
+	upgradeCancelFn  context.CancelFunc
 )
 
 func setUpgradeProgress(st trayUpgradeState) {
@@ -1480,130 +1496,270 @@ func getUpgradeProgress() trayUpgradeState {
 	return upgradeState
 }
 
-func downloadVerifiedReleaseBinary(ctx context.Context, server string, targetVersion string) (binBytes []byte, binName string, err error) {
+func setStagedUpgrade(st *stagedUpgrade) {
+	stagedUpgradeMu.Lock()
+	stagedUpgradeVal = st
+	stagedUpgradeMu.Unlock()
+}
+
+func getStagedUpgrade() *stagedUpgrade {
+	stagedUpgradeMu.Lock()
+	defer stagedUpgradeMu.Unlock()
+	return stagedUpgradeVal
+}
+
+func stagedUpgradeIntact(st *stagedUpgrade) bool {
+	if st == nil || st.Version == "" {
+		return false
+	}
+	if st.Kind == "mac_app" {
+		if st.NewAppDir == "" {
+			return false
+		}
+		_, err := os.Stat(filepath.Join(st.NewAppDir, "Contents", "MacOS", "SmartRealm"))
+		return err == nil
+	}
+	if st.TmpPath == "" {
+		return false
+	}
+	info, err := os.Stat(st.TmpPath)
+	return err == nil && !info.IsDir() && info.Size() > 1<<20
+}
+
+func preserveConfigArgs(args []string) []string {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--config" || a == "-config" {
+			if i+1 < len(args) {
+				return []string{"--config", args[i+1]}
+			}
+		} else if strings.HasPrefix(a, "--config=") || strings.HasPrefix(a, "-config=") {
+			return []string{a}
+		}
+	}
+	return nil
+}
+
+func releaseDownloadOrigins(server string) []string {
+	out := make([]string, 0, 2)
+	add := func(raw string) {
+		u := strings.TrimRight(strings.TrimSpace(raw), "/")
+		if u == "" {
+			return
+		}
+		for _, ex := range out {
+			if strings.EqualFold(ex, u) {
+				return
+			}
+		}
+		out = append(out, u)
+	}
+	// Prefer fast domestic mirror first, then primary origin as fallback.
+	add(cnEntryOrigin)
+	add(server)
+	return out
+}
+
+func downloadVerifiedReleaseBinary(ctx context.Context, origins []string, targetVersion string) (binBytes []byte, binName string, srcHost string, err error) {
 	ext := ""
 	if runtime.GOOS == "windows" {
 		ext = ".exe"
 	}
 	binName = fmt.Sprintf("smartrealm-agent-%s-%s%s", runtime.GOOS, runtime.GOARCH, ext)
-	binBytes, err = downloadVerifiedReleaseAsset(ctx, server, targetVersion, binName)
-	return binBytes, binName, err
+	binBytes, srcHost, err = downloadVerifiedReleaseAsset(ctx, origins, targetVersion, binName)
+	return binBytes, binName, srcHost, err
 }
 
-func downloadVerifiedReleaseAsset(ctx context.Context, server string, targetVersion string, assetName string) ([]byte, error) {
-	base := strings.TrimRight(strings.TrimSpace(server), "/") + "/agent/"
-	client := &http.Client{Timeout: 120 * time.Second}
+func downloadVerifiedReleaseAsset(ctx context.Context, origins []string, targetVersion string, assetName string) ([]byte, string, error) {
+	if len(origins) == 0 {
+		return nil, "", errors.New("未配置发布服务器地址")
+	}
 
-	fetch := func(urlStr string, limit int64, reportProgress bool) ([]byte, error) {
-		req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, urlStr, nil)
-		if rerr != nil {
-			return nil, rerr
+	var lastErr error
+	cnHost := extractHostFromOrigin(cnEntryOrigin)
+
+	for _, origin := range origins {
+		if ctx.Err() != nil {
+			return nil, "", ctx.Err()
 		}
-		resp, derr := client.Do(req)
-		if derr != nil {
-			return nil, derr
+		base := strings.TrimRight(strings.TrimSpace(origin), "/") + "/agent/"
+		srcHost := extractHostFromOrigin(origin)
+		var client *http.Client
+		if cnHost != "" && strings.EqualFold(srcHost, cnHost) {
+			client = directCoreHTTPClient(120 * time.Second)
+		} else {
+			client = &http.Client{Timeout: 120 * time.Second}
 		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("HTTP %d from %s", resp.StatusCode, urlStr)
-		}
-		if !reportProgress {
-			return io.ReadAll(io.LimitReader(resp.Body, limit))
-		}
-		total := resp.ContentLength
-		var buf bytes.Buffer
-		if total > 0 && total < limit {
-			buf.Grow(int(total))
-		}
-		chunk := make([]byte, 32*1024)
-		var done int64
-		lastReport := time.Time{}
-		lr := io.LimitReader(resp.Body, limit)
-		for {
-			n, rerr := lr.Read(chunk)
-			if n > 0 {
-				buf.Write(chunk[:n])
-				done += int64(n)
-				now := time.Now()
-				if now.Sub(lastReport) >= 120*time.Millisecond || rerr == io.EOF {
-					lastReport = now
-					pct := 12
-					msg := fmt.Sprintf("正在下载 %s (%.1f MB)…", targetVersion, float64(done)/(1024*1024))
-					if total > 0 {
-						pct = 10 + int(float64(done)/float64(total)*75.0)
-						if pct > 85 {
-							pct = 85
-						}
-						msg = fmt.Sprintf("正在下载 %s · %d%% (%.1f / %.1f MB)", targetVersion, int(float64(done)/float64(total)*100.0), float64(done)/(1024*1024), float64(total)/(1024*1024))
-					}
-					setUpgradeProgress(trayUpgradeState{
-						Active:        true,
-						TargetVersion: targetVersion,
-						Stage:         "downloading",
-						Message:       msg,
-						BytesDone:     done,
-						BytesTotal:    total,
-						Percent:       pct,
-					})
-				}
-			}
-			if rerr == io.EOF {
-				break
-			}
+
+		fetch := func(urlStr string, limit int64, reportProgress bool) ([]byte, error) {
+			req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, urlStr, nil)
 			if rerr != nil {
 				return nil, rerr
 			}
+			resp, derr := client.Do(req)
+			if derr != nil {
+				return nil, derr
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				return nil, fmt.Errorf("HTTP %d from %s", resp.StatusCode, urlStr)
+			}
+			if !reportProgress {
+				return io.ReadAll(io.LimitReader(resp.Body, limit))
+			}
+			total := resp.ContentLength
+			var buf bytes.Buffer
+			if total > 0 && total < limit {
+				buf.Grow(int(total))
+			}
+			chunk := make([]byte, 32*1024)
+			var done int64
+			startTime := time.Now()
+			lastReport := time.Time{}
+			sampleAt := startTime
+			var sampleBytes int64
+			var smoothSpeed float64
+			lr := io.LimitReader(resp.Body, limit)
+			for {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				n, rerr := lr.Read(chunk)
+				if n > 0 {
+					buf.Write(chunk[:n])
+					done += int64(n)
+					now := time.Now()
+					if dt := now.Sub(sampleAt).Seconds(); dt >= 0.35 {
+						inst := float64(done-sampleBytes) / dt
+						if smoothSpeed == 0 {
+							smoothSpeed = inst
+						} else {
+							smoothSpeed = smoothSpeed*0.6 + inst*0.4
+						}
+						sampleAt = now
+						sampleBytes = done
+					}
+					if now.Sub(lastReport) >= 100*time.Millisecond || rerr == io.EOF {
+						lastReport = now
+						pct := 12
+						msg := fmt.Sprintf("正在下载 %s…", targetVersion)
+						if total > 0 {
+							frac := float64(done) / float64(total)
+							pct = 8 + int(frac*78.0)
+							if pct > 86 {
+								pct = 86
+							}
+							msg = fmt.Sprintf("正在下载 %s 安装包 (%d%%)", targetVersion, int(frac*100.0))
+						}
+						spd := int64(smoothSpeed)
+						if spd <= 0 {
+							if elapsed := now.Sub(startTime).Seconds(); elapsed > 0.05 {
+								spd = int64(float64(done) / elapsed)
+							}
+						}
+						setUpgradeProgress(trayUpgradeState{
+							Active:         true,
+							TargetVersion:  targetVersion,
+							Stage:          "downloading",
+							Message:        msg,
+							BytesDone:      done,
+							BytesTotal:     total,
+							SpeedBytesPerS: spd,
+							Percent:        pct,
+							CanCancel:      true,
+							SourceOrigin:   srcHost,
+						})
+					}
+				}
+				if rerr == io.EOF {
+					break
+				}
+				if rerr != nil {
+					return nil, rerr
+				}
+			}
+			return buf.Bytes(), nil
 		}
-		return buf.Bytes(), nil
-	}
 
-	setUpgradeProgress(trayUpgradeState{
-		Active:        true,
-		TargetVersion: targetVersion,
-		Stage:         "manifest",
-		Message:       "正在获取校验清单与 Ed25519 签名…",
-		Percent:       5,
-	})
-	sumRaw, err := fetch(base+"SHA256SUMS.txt", 1<<16, false)
-	if err != nil {
-		return nil, fmt.Errorf("download SHA256SUMS.txt: %w", err)
+		setUpgradeProgress(trayUpgradeState{
+			Active:        true,
+			TargetVersion: targetVersion,
+			Stage:         "manifest",
+			Message:       "正在获取校验清单与 Ed25519 签名…",
+			Percent:       4,
+			CanCancel:     true,
+			SourceOrigin:  srcHost,
+		})
+		sumRaw, err := fetch(base+"SHA256SUMS.txt", 1<<16, false)
+		if err != nil {
+			lastErr = fmt.Errorf("download SHA256SUMS.txt (%s): %w", srcHost, err)
+			continue
+		}
+		sigRaw, err := fetch(base+"SHA256SUMS.txt.sig", 4096, false)
+		if err != nil {
+			lastErr = fmt.Errorf("download SHA256SUMS.txt.sig (%s): %w", srcHost, err)
+			continue
+		}
+		if err := verifyReleaseSignatureWithPubKey(releaseVerifyPubKeyHex, sumRaw, string(sigRaw)); err != nil {
+			lastErr = err
+			continue
+		}
+		binBytes, err := fetch(base+assetName, 64<<20, true)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, srcHost, ctx.Err()
+			}
+			lastErr = fmt.Errorf("download %s (%s): %w", assetName, srcHost, err)
+			continue
+		}
+		setUpgradeProgress(trayUpgradeState{
+			Active:        true,
+			TargetVersion: targetVersion,
+			Stage:         "verifying",
+			Message:       "正在校验 Ed25519 离线签名与 SHA256…",
+			BytesDone:     int64(len(binBytes)),
+			BytesTotal:    int64(len(binBytes)),
+			Percent:       90,
+			SourceOrigin:  srcHost,
+		})
+		if err := verifyReleaseArtifactWithPubKey(releaseVerifyPubKeyHex, sumRaw, string(sigRaw), assetName, binBytes); err != nil {
+			lastErr = err
+			continue
+		}
+		return binBytes, srcHost, nil
 	}
-	sigRaw, err := fetch(base+"SHA256SUMS.txt.sig", 4096, false)
-	if err != nil {
-		return nil, fmt.Errorf("download SHA256SUMS.txt.sig: %w", err)
+	if lastErr == nil {
+		lastErr = errors.New("下载发布包失败")
 	}
-	if err := verifyReleaseSignatureWithPubKey(releaseVerifyPubKeyHex, sumRaw, string(sigRaw)); err != nil {
-		return nil, err
-	}
-	binBytes, err := fetch(base+assetName, 64<<20, true)
-	if err != nil {
-		return nil, fmt.Errorf("download %s: %w", assetName, err)
-	}
-	setUpgradeProgress(trayUpgradeState{
-		Active:        true,
-		TargetVersion: targetVersion,
-		Stage:         "verifying",
-		Message:       "正在校验 Ed25519 离线签名与 SHA256…",
-		BytesDone:     int64(len(binBytes)),
-		BytesTotal:    int64(len(binBytes)),
-		Percent:       90,
-	})
-	if err := verifyReleaseArtifactWithPubKey(releaseVerifyPubKeyHex, sumRaw, string(sigRaw), assetName, binBytes); err != nil {
-		return nil, err
-	}
-	return binBytes, nil
+	return nil, "", lastErr
 }
 
-// performHotUpgrade verifies Ed25519 signature + SHA256 + pre-flight smoke test,
-// then atomically swaps the binary and hot-restarts in place.
-func performHotUpgrade(ctx context.Context, cfg *AgentConfig, targetVersion string, force bool, beforeExec func()) error {
-	if !force && cfg.DisableAutoUpgrade {
-		return nil
-	}
+// stageHotUpgrade downloads, Ed25519-verifies, and smoke-tests targetVersion on disk,
+// stopping cleanly at Stage="ready" so the user can explicitly confirm installation.
+func stageHotUpgrade(ctx context.Context, cfg *AgentConfig, targetVersion string) (*stagedUpgrade, error) {
 	if compareSemver(targetVersion, "v"+agentVersion) <= 0 {
-		return nil
+		return nil, fmt.Errorf("当前已是最新版本 v%s", agentVersion)
 	}
-	failUpgrade := func(err error) error {
+	// Reuse already-verified staged package on disk if intact.
+	if existing := getStagedUpgrade(); existing != nil && existing.Version == targetVersion && stagedUpgradeIntact(existing) {
+		setUpgradeProgress(trayUpgradeState{
+			Active:         false,
+			ReadyToInstall: true,
+			TargetVersion:  targetVersion,
+			Stage:          "ready",
+			Message:        fmt.Sprintf("%s 已下载并通过 Ed25519 验签与自检，等待你确认安装", targetVersion),
+			BytesDone:      existing.TotalSize,
+			BytesTotal:     existing.TotalSize,
+			Percent:        100,
+			SourceOrigin:   existing.Origin,
+		})
+		return existing, nil
+	}
+	failUpgrade := func(err error) (*stagedUpgrade, error) {
+		if errors.Is(err, context.Canceled) {
+			setUpgradeProgress(trayUpgradeState{})
+			return nil, err
+		}
 		setUpgradeProgress(trayUpgradeState{
 			Active:        false,
 			TargetVersion: targetVersion,
@@ -1611,7 +1767,7 @@ func performHotUpgrade(ctx context.Context, cfg *AgentConfig, targetVersion stri
 			Message:       "更新失败：" + err.Error(),
 			Error:         err.Error(),
 		})
-		return err
+		return nil, err
 	}
 	exePath, err := os.Executable()
 	if err != nil {
@@ -1620,13 +1776,32 @@ func performHotUpgrade(ctx context.Context, cfg *AgentConfig, targetVersion stri
 	if resolved, rerr := filepath.EvalSymlinks(exePath); rerr == nil && resolved != "" {
 		exePath = resolved
 	}
-	log.Printf("hot-upgrade: new release %s detected (current v%s) — downloading & verifying Ed25519 signature ...", targetVersion, agentVersion)
-	if handled, herr := tryPlatformSignedAppUpgrade(ctx, cfg.Server, targetVersion, exePath, beforeExec); handled {
-		return nil
+	origins := releaseDownloadOrigins(cfg.Server)
+	log.Printf("hot-upgrade: staging release %s (current v%s, origins=%v) ...", targetVersion, agentVersion, origins)
+
+	if st, herr := stagePlatformSignedApp(ctx, origins, targetVersion, exePath); st != nil && herr == nil {
+		setStagedUpgrade(st)
+		setUpgradeProgress(trayUpgradeState{
+			Active:         false,
+			ReadyToInstall: true,
+			TargetVersion:  targetVersion,
+			Stage:          "ready",
+			Message:        fmt.Sprintf("%s 已下载并通过 Ed25519 验签与自检，等待你确认安装", targetVersion),
+			BytesDone:      st.TotalSize,
+			BytesTotal:     st.TotalSize,
+			Percent:        100,
+			SourceOrigin:   st.Origin,
+		})
+		log.Printf("hot-upgrade: macOS signed .app %s staged & ready for install confirmation", targetVersion)
+		return st, nil
 	} else if herr != nil {
-		log.Printf("hot-upgrade: signed .app bundle swap skipped/failed (%v), falling back to binary swap", herr)
+		if errors.Is(herr, context.Canceled) {
+			return failUpgrade(herr)
+		}
+		log.Printf("hot-upgrade: signed .app staging skipped/failed (%v), falling back to binary staging", herr)
 	}
-	binBytes, binName, err := downloadVerifiedReleaseBinary(ctx, cfg.Server, targetVersion)
+
+	binBytes, binName, srcHost, err := downloadVerifiedReleaseBinary(ctx, origins, targetVersion)
 	if err != nil {
 		return failUpgrade(err)
 	}
@@ -1639,29 +1814,97 @@ func performHotUpgrade(ctx context.Context, cfg *AgentConfig, targetVersion stri
 		TargetVersion: targetVersion,
 		Stage:         "testing",
 		Message:       "正在运行新版本冒烟自检…",
+		BytesDone:     int64(len(binBytes)),
+		BytesTotal:    int64(len(binBytes)),
 		Percent:       95,
+		SourceOrigin:  srcHost,
 	})
-	// Pre-flight smoke test: confirm the downloaded binary runs and reports the expected target version
 	smokeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-	defer cancel()
 	out, err := exec.CommandContext(smokeCtx, tmpPath, "version").CombinedOutput()
+	cancel()
 	if err != nil || !strings.Contains(string(out), "smartrealm-agent "+targetVersion) {
 		_ = os.Remove(tmpPath)
 		return failUpgrade(fmt.Errorf("pre-flight check failed for %s (err=%v, out=%q)", binName, err, strings.TrimSpace(string(out))))
 	}
+	st := &stagedUpgrade{
+		Version:   targetVersion,
+		Kind:      "binary",
+		ExePath:   exePath,
+		TmpPath:   tmpPath,
+		TotalSize: int64(len(binBytes)),
+		Origin:    srcHost,
+	}
+	setStagedUpgrade(st)
+	setUpgradeProgress(trayUpgradeState{
+		Active:         false,
+		ReadyToInstall: true,
+		TargetVersion:  targetVersion,
+		Stage:          "ready",
+		Message:        fmt.Sprintf("%s 已下载并通过 Ed25519 验签与自检，等待你确认安装", targetVersion),
+		BytesDone:      st.TotalSize,
+		BytesTotal:     st.TotalSize,
+		Percent:        100,
+		SourceOrigin:   srcHost,
+	})
+	log.Printf("hot-upgrade: Ed25519 + SHA256 + smoke test OK (%s) — staged & ready for install confirmation", strings.TrimSpace(string(out)))
+	return st, nil
+}
+
+// commitStagedUpgrade atomically swaps the verified staged artifact into place and restarts into the new version.
+func commitStagedUpgrade(st *stagedUpgrade, beforeExec func(), reopenWindow bool) error {
+	if !stagedUpgradeIntact(st) {
+		err := errors.New("安装包文件已失效，请重新下载更新")
+		setUpgradeProgress(trayUpgradeState{
+			Active:        false,
+			TargetVersion: "",
+			Stage:         "error",
+			Message:       "安装失败：" + err.Error(),
+			Error:         err.Error(),
+		})
+		return err
+	}
 	setUpgradeProgress(trayUpgradeState{
 		Active:        true,
-		TargetVersion: targetVersion,
+		TargetVersion: st.Version,
 		Stage:         "restarting",
-		Message:       "验签通过，正在重新签名并平滑重启…",
+		Message:       fmt.Sprintf("正在安装 %s 并自动重启…", st.Version),
+		BytesDone:     st.TotalSize,
+		BytesTotal:    st.TotalSize,
 		Percent:       100,
+		SourceOrigin:  st.Origin,
 	})
-	log.Printf("hot-upgrade: Ed25519 + SHA256 + smoke test OK (%s) — swapping binary & hot-restarting ...", strings.TrimSpace(string(out)))
-	if err := atomicSwapAndRestart(exePath, tmpPath, beforeExec); err != nil {
-		_ = os.Remove(tmpPath)
-		return failUpgrade(fmt.Errorf("atomic swap/restart failed: %w", err))
+	log.Printf("hot-upgrade: committing staged %s (%s, reopenWindow=%v) ...", st.Version, st.Kind, reopenWindow)
+	var err error
+	if st.Kind == "mac_app" {
+		err = commitStagedSignedApp(st, beforeExec, reopenWindow)
+	} else {
+		err = atomicSwapAndRestart(st.ExePath, st.TmpPath, beforeExec, reopenWindow)
 	}
-	return nil
+	if err != nil {
+		setUpgradeProgress(trayUpgradeState{
+			Active:        false,
+			TargetVersion: st.Version,
+			Stage:         "error",
+			Message:       "安装失败：" + err.Error(),
+			Error:         err.Error(),
+		})
+	}
+	return err
+}
+
+// performHotUpgrade runs stage + immediate silent commit (for unattended auto-upgrade / remote /upgrade).
+func performHotUpgrade(ctx context.Context, cfg *AgentConfig, targetVersion string, force bool, beforeExec func()) error {
+	if !force && cfg.DisableAutoUpgrade {
+		return nil
+	}
+	if compareSemver(targetVersion, "v"+agentVersion) <= 0 {
+		return nil
+	}
+	st, err := stageHotUpgrade(ctx, cfg, targetVersion)
+	if err != nil {
+		return err
+	}
+	return commitStagedUpgrade(st, beforeExec, false)
 }
 
 func cleanupUpgradeResidue() {
@@ -1674,6 +1917,10 @@ func cleanupUpgradeResidue() {
 	}
 	_ = os.Remove(exePath + ".old")
 	_ = os.Remove(exePath + ".new")
+	if appDir := detectMacAppBundle(exePath); appDir != "" {
+		_ = os.RemoveAll(appDir + ".old")
+		_ = os.RemoveAll(filepath.Join(filepath.Dir(appDir), ".smartrealm-upgrade-stage"))
+	}
 }
 
 func cmdRun(args []string) error {
@@ -1760,12 +2007,19 @@ func cmdRunWithMode(args []string, interactiveLaunch bool) error {
 	cfgPath := fs.String("config", defaultConfigPath(), "Config file path")
 	interval := fs.Duration("interval", 0, "Telemetry report interval")
 	headless := fs.Bool("headless", false, "Run without desktop system tray icon")
+	showPanel := fs.Bool("show", false, "Open main desktop panel window on startup")
+	waitPID := fs.Int("wait-pid", 0, "Wait for previous process PID to exit before startup")
 	_ = fs.Parse(args)
 
+	if *waitPID > 0 {
+		waitForPIDExit(*waitPID, 15*time.Second)
+	}
 	cleanupUpgradeResidue()
 
+	effectiveShow := interactiveLaunch || *showPanel
+
 	// Single-instance guard: never spawn duplicate tray icons or competing mihomo processes!
-	if !*headless && tryFocusOrTakeoverRunningInstance(interactiveLaunch) {
+	if !*headless && tryFocusOrTakeoverRunningInstance(effectiveShow) {
 		return nil
 	}
 
@@ -1777,7 +2031,7 @@ func cmdRunWithMode(args []string, interactiveLaunch bool) error {
 		// Brand-new desktop double-click launch: open GUI activation wizard instead of exiting!
 		return cmdRunWithOnboarding(*cfgPath, *interval, *headless)
 	}
-	return runActiveAgent(cfg, *cfgPath, *interval, *headless, interactiveLaunch)
+	return runActiveAgent(cfg, *cfgPath, *interval, *headless, effectiveShow)
 }
 
 func cmdRunWithOnboarding(cfgPath string, interval time.Duration, headless bool) error {
@@ -1985,23 +2239,8 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			cancel()
 		}
 	}()
-	lastUpgradeAttempt := map[string]time.Time{}
-	tryHotUpgrade := func(latestVer string, cancelActive context.CancelFunc, force bool) {
-		latestVer = strings.TrimSpace(latestVer)
-		if (!force && cfg.DisableAutoUpgrade) || compareSemver(latestVer, "v"+agentVersion) <= 0 {
-			return
-		}
-		upgradeMu.Lock()
-		if !force {
-			if prev, ok := lastUpgradeAttempt[latestVer]; ok && time.Since(prev) < 10*time.Minute {
-				upgradeMu.Unlock()
-				return
-			}
-		}
-		lastUpgradeAttempt[latestVer] = time.Now()
-		upgradeMu.Unlock()
-
-		if err := performHotUpgrade(ctx, cfg, latestVer, force, func() {
+	buildUpgradeBeforeExec := func(cancelActive context.CancelFunc) func() {
+		return func() {
 			if cancelActive != nil {
 				cancelActive()
 			}
@@ -2035,7 +2274,25 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			case <-trayDone:
 			case <-time.After(300 * time.Millisecond):
 			}
-		}); err != nil {
+		}
+	}
+	lastUpgradeAttempt := map[string]time.Time{}
+	tryHotUpgrade := func(latestVer string, cancelActive context.CancelFunc, force bool) {
+		latestVer = strings.TrimSpace(latestVer)
+		if (!force && cfg.DisableAutoUpgrade) || compareSemver(latestVer, "v"+agentVersion) <= 0 {
+			return
+		}
+		upgradeMu.Lock()
+		if !force {
+			if prev, ok := lastUpgradeAttempt[latestVer]; ok && time.Since(prev) < 10*time.Minute {
+				upgradeMu.Unlock()
+				return
+			}
+		}
+		lastUpgradeAttempt[latestVer] = time.Now()
+		upgradeMu.Unlock()
+
+		if err := performHotUpgrade(ctx, cfg, latestVer, force, buildUpgradeBeforeExec(cancelActive)); err != nil {
 			log.Printf("hot-upgrade to %s skipped/failed (will retry later): %v", latestVer, err)
 		}
 	}
@@ -2479,6 +2736,10 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			return checkLatestVerNow(cctx)
 		},
 		OnApplyUpdate: func() error {
+			cur := getUpgradeProgress()
+			if cur.Active {
+				return nil
+			}
 			lv := getCachedLatestVer()
 			if lv == "" || compareSemver(lv, "v"+agentVersion) <= 0 {
 				cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -2492,17 +2753,79 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 				}
 				lv = nlv
 			}
+			if cur.ReadyToInstall && cur.TargetVersion == lv && stagedUpgradeIntact(getStagedUpgrade()) {
+				return nil
+			}
 			setUpgradeProgress(trayUpgradeState{
 				Active:        true,
 				TargetVersion: lv,
 				Stage:         "manifest",
 				Message:       "正在连接发布服务器并获取校验清单…",
 				Percent:       2,
+				CanCancel:     true,
+			})
+			dlCtx, cancelDl := context.WithCancel(ctx)
+			upgradeCancelMu.Lock()
+			if upgradeCancelFn != nil {
+				upgradeCancelFn()
+			}
+			upgradeCancelFn = cancelDl
+			upgradeCancelMu.Unlock()
+			go func() {
+				defer func() {
+					cancelDl()
+					upgradeCancelMu.Lock()
+					upgradeCancelFn = nil
+					upgradeCancelMu.Unlock()
+				}()
+				if _, err := stageHotUpgrade(dlCtx, cfg, lv); err != nil && !errors.Is(err, context.Canceled) {
+					log.Printf("hot-upgrade staging to %s failed: %v", lv, err)
+				}
+			}()
+			return nil
+		},
+		OnConfirmInstallUpdate: func() error {
+			st := getStagedUpgrade()
+			if !stagedUpgradeIntact(st) {
+				setStagedUpgrade(nil)
+				return errors.New("暂存安装包不存在或已过期，请重新下载")
+			}
+			setUpgradeProgress(trayUpgradeState{
+				Active:         true,
+				ReadyToInstall: false,
+				CanCancel:      false,
+				TargetVersion:  st.Version,
+				Stage:          "restarting",
+				Message:        fmt.Sprintf("正在安装 %s 并自动重启…", st.Version),
+				BytesDone:      st.TotalSize,
+				BytesTotal:     st.TotalSize,
+				Percent:        100,
+				SourceOrigin:   st.Origin,
 			})
 			sessionCancelMu.Lock()
 			cs := activeSessionCancel
 			sessionCancelMu.Unlock()
-			go tryHotUpgrade(lv, cs, true)
+			go func() {
+				// Let the HTTP 200 response flush to the UI cleanly before swapping & exiting.
+				time.Sleep(180 * time.Millisecond)
+				if err := commitStagedUpgrade(st, buildUpgradeBeforeExec(cs), true); err != nil {
+					log.Printf("hot-upgrade commit %s failed: %v", st.Version, err)
+				}
+			}()
+			return nil
+		},
+		OnCancelUpdate: func() error {
+			upgradeCancelMu.Lock()
+			fn := upgradeCancelFn
+			upgradeCancelFn = nil
+			upgradeCancelMu.Unlock()
+			if fn != nil {
+				fn()
+			}
+			cur := getUpgradeProgress()
+			if cur.Active || cur.Stage == "error" {
+				setUpgradeProgress(trayUpgradeState{})
+			}
 			return nil
 		},
 		OnUnbindAccount: func() error {

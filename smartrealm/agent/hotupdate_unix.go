@@ -4,11 +4,26 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"syscall"
+	"time"
 )
 
-func atomicSwapAndRestart(exePath, tmpPath string, beforeExec func()) error {
+func waitForPIDExit(pid int, maxWait time.Duration) {
+	if pid <= 0 || pid == os.Getpid() {
+		return
+	}
+	deadline := time.Now().Add(maxWait)
+	for time.Now().Before(deadline) {
+		if err := syscall.Kill(pid, 0); err != nil {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func atomicSwapAndRestart(exePath, tmpPath string, beforeExec func(), _ bool) error {
 	if err := os.Chmod(tmpPath, 0o755); err != nil {
 		return err
 	}
@@ -22,6 +37,10 @@ func atomicSwapAndRestart(exePath, tmpPath string, beforeExec func()) error {
 	return syscall.Exec(exePath, os.Args, os.Environ())
 }
 
-func tryPlatformSignedAppUpgrade(_ context.Context, _, _, _ string, _ func()) (bool, error) {
-	return false, nil
+func stagePlatformSignedApp(_ context.Context, _ []string, _, _ string) (*stagedUpgrade, error) {
+	return nil, nil
+}
+
+func commitStagedSignedApp(_ *stagedUpgrade, _ func(), _ bool) error {
+	return fmt.Errorf("signed .app swap unsupported on this OS")
 }

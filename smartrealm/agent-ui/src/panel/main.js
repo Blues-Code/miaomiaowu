@@ -2032,7 +2032,11 @@ function renderChrome() {
     if (upg.active) {
       bv.className = 'brand-ver brand-ver-btn has-update';
       bv.innerHTML = '<span class="spin-dot" style="width:8px;height:8px;border-width:1.6px;"></span><span>' + (upg.percent || 0) + '%</span>';
-      bv.setAttribute('data-tip', upg.message || '正在更新客户端…');
+      bv.setAttribute('data-tip', upg.message || '正在下载客户端更新…');
+    } else if (upg.readyToInstall && upg.targetVersion) {
+      bv.className = 'brand-ver brand-ver-btn has-update';
+      bv.innerHTML = '<span class="brand-ver-dot" style="background:var(--green);"></span><span>待安装</span>';
+      bv.setAttribute('data-tip', upg.targetVersion + ' 已下载并验签完成，点击确认安装并重启');
     } else if (checkingUpdateBusy) {
       bv.className = 'brand-ver brand-ver-btn';
       bv.innerHTML = '<span class="spin-dot" style="width:8px;height:8px;border-width:1.6px;"></span><span>检查中</span>';
@@ -2972,13 +2976,25 @@ function renderSettings() {
   const verRight = document.getElementById('setVerRight');
   const progBox = document.getElementById('setUpgradeProgBox');
   if (upg.active) {
-    if (verSub) verSub.textContent = '正在升级至 ' + (upg.targetVersion || s.latestVersion || '新版本') + ' · 请稍候';
-    if (verRight) verRight.innerHTML = '<span class="pill pill-blue"><span class="spin-dot" style="width:9px;height:9px;margin-right:4px;"></span>升级中 ' + (upg.percent || 0) + '%</span>';
+    if (verSub) verSub.textContent = '正在准备更新至 ' + (upg.targetVersion || s.latestVersion || '新版本') + ' · 请稍候';
+    if (verRight) {
+      verRight.innerHTML =
+        '<span class="pill pill-blue"><span class="spin-dot" style="width:9px;height:9px;margin-right:4px;"></span>' + (upg.percent || 0) + '%</span>' +
+        '<button class="btn btn-sm" type="button" onclick="openUpdateModal()">查看进度</button>';
+    }
     if (progBox) {
       progBox.classList.remove('hidden');
       document.getElementById('setUpgradeMsg').textContent = upg.message || '正在下载更新…';
       document.getElementById('setUpgradePct').textContent = (upg.percent || 0) + '%';
       document.getElementById('setUpgradeBar').style.width = Math.max(3, Math.min(100, upg.percent || 0)) + '%';
+    }
+  } else if (upg.readyToInstall && upg.targetVersion) {
+    if (progBox) progBox.classList.add('hidden');
+    if (verSub) verSub.textContent = upg.targetVersion + ' 已下载并通过 Ed25519 验签，等待你确认安装并重启';
+    if (verRight) {
+      verRight.innerHTML =
+        '<span class="pill pill-green">已就绪 ' + esc(upg.targetVersion) + '</span>' +
+        '<button class="btn btn-sm btn-primary btn-ready-install" type="button" onclick="openUpdateModal()">确认安装</button>';
     }
   } else {
     if (progBox) {
@@ -2996,7 +3012,7 @@ function renderSettings() {
       if (verRight) {
         verRight.innerHTML =
           '<span class="pill pill-green">新版本 ' + esc(s.latestVersion) + '</span>' +
-          '<button class="btn btn-sm btn-primary" type="button" id="btnApplyUpdate" onclick="applyAppUpdate()">立即更新</button>';
+          '<button class="btn btn-sm btn-primary" type="button" id="btnApplyUpdate" onclick="openUpdateModal();applyAppUpdate()">下载更新</button>';
       }
     } else {
       if (verSub) verSub.textContent = '当前 ' + ver + (s.latestVersion ? '（已是最新）' : '') + ' · Ed25519 离线验签保护';
@@ -3008,7 +3024,19 @@ function renderSettings() {
     }
   }
   applyTheme(currentTheme, false);
-  renderUpdateModal();
+}
+
+let autoOpenedReadyVer = '';
+let preUpgradeVersion = '';
+
+function fmtUpgradeEta(bytesDone, bytesTotal, speedBps) {
+  if (!speedBps || speedBps <= 0 || !bytesTotal || bytesTotal <= bytesDone) return '';
+  const sec = Math.ceil((bytesTotal - bytesDone) / speedBps);
+  if (sec <= 1) return '剩余 <1 秒';
+  if (sec < 60) return '剩余约 ' + sec + ' 秒';
+  const m = Math.floor(sec / 60);
+  const r = sec % 60;
+  return '剩余约 ' + m + ' 分 ' + r + ' 秒';
 }
 
 function openUpdateModal() {
@@ -3019,6 +3047,8 @@ function openUpdateModal() {
 }
 
 function closeUpdateModal() {
+  const upg = (state && state.upgrade) || {};
+  if (upg.stage === 'restarting') return;
   const m = document.getElementById('appUpdateModal');
   if (m) m.classList.remove('open');
 }
@@ -3028,43 +3058,187 @@ function renderUpdateModal() {
   if (!m) return;
   const s = state || {};
   const ver = 'v' + (s.version || '');
-  const latest = s.latestVersion || (s.upgrade && s.upgrade.targetVersion) || '';
   const upg = s.upgrade || {};
+  const latest = upg.targetVersion || s.latestVersion || '';
+  const stage = upg.stage || '';
 
+  // Auto-detect successful restart into newer version when the panel reconnects
+  if (preUpgradeVersion && s.version && s.version !== preUpgradeVersion) {
+    preUpgradeVersion = '';
+    autoOpenedReadyVer = '';
+    closeUpdateModal();
+    showToast('已成功升级并重启至 v' + s.version);
+    return;
+  }
+
+  // Keep fast polling alive whenever download or restart is active
+  if (upg.active || stage === 'restarting') {
+    startUpgradeProgressPoll();
+  }
+
+  // Once download & verification finish, pop the modal open once to ask for explicit install confirmation
+  if (upg.readyToInstall && latest && autoOpenedReadyVer !== latest) {
+    autoOpenedReadyVer = latest;
+    m.classList.add('open');
+  }
+
+  const iconEl = document.getElementById('updModalIcon');
   const titleEl = document.getElementById('updModalTitle');
   const subEl = document.getElementById('updModalSub');
   const versEl = document.getElementById('updModalVersions');
+  const stepsEl = document.getElementById('updModalSteps');
+  const noticeEl = document.getElementById('updModalNotice');
   const progBox = document.getElementById('updModalProgBox');
   const progMsg = document.getElementById('updModalProgMsg');
   const progPct = document.getElementById('updModalProgPct');
   const progBar = document.getElementById('updModalProgBar');
+  const progBytes = document.getElementById('updModalProgBytes');
+  const progSpeed = document.getElementById('updModalProgSpeed');
+  const readyBox = document.getElementById('updModalReadyBox');
+  const abortBtn = document.getElementById('updModalAbortBtn');
   const cancelBtn = document.getElementById('updModalCancelBtn');
   const confirmBtn = document.getElementById('updModalConfirmBtn');
   const closeBtn = document.getElementById('updModalCloseBtn');
 
-  if (titleEl) titleEl.textContent = upg.active ? ('正在升级至 ' + (latest || '新版本')) : ('发现新版本 ' + (latest || ''));
-  if (subEl) subEl.textContent = 'Ed25519 离线验签保护 · 由你决定是否立即升级';
   if (versEl) versEl.textContent = latest ? (ver + '  →  ' + latest) : ver;
 
-  if (upg.active) {
+  const isWorking = !!(upg.active && stage !== 'restarting');
+  const isReady = !!(upg.readyToInstall || stage === 'ready');
+  const isRestarting = stage === 'restarting';
+  const isError = stage === 'error' && !!upg.error;
+  const showPipeline = isWorking || isReady || isRestarting;
+
+  if (stepsEl) {
+    stepsEl.classList.toggle('hidden', !showPipeline);
+    if (showPipeline) {
+      const rankMap = { manifest: 0, downloading: 1, verifying: 2, testing: 2, ready: 3, restarting: 4 };
+      const curRank = rankMap[stage] ?? 0;
+      const stepOrder = ['manifest', 'downloading', 'verifying', 'ready'];
+      stepsEl.querySelectorAll('.upd-step').forEach((el, idx) => {
+        const dot = el.querySelector('.upd-step-dot');
+        const done = idx < curRank || (isReady && idx < 3) || isRestarting;
+        const active = !done && (idx === curRank || (isReady && idx === 3));
+        el.classList.toggle('done', done);
+        el.classList.toggle('active', active);
+        if (dot) dot.textContent = done ? '✓' : String(idx + 1);
+      });
+    }
+  }
+
+  if (noticeEl) noticeEl.classList.toggle('hidden', showPipeline || isError);
+  if (readyBox) readyBox.classList.toggle('hidden', !isReady);
+  if (abortBtn) abortBtn.classList.toggle('hidden', !(isWorking && upg.canCancel));
+  if (closeBtn) closeBtn.style.visibility = isRestarting ? 'hidden' : 'visible';
+
+  if (confirmBtn) confirmBtn.classList.remove('btn-ready-install');
+
+  if (isRestarting) {
+    if (iconEl) {
+      iconEl.style.color = 'var(--accent)';
+      iconEl.style.background = 'var(--accent-soft)';
+      iconEl.innerHTML = '<span class="spin-dot" style="width:16px;height:16px;border-width:2.2px;"></span>';
+    }
+    if (titleEl) titleEl.textContent = '正在安装并自动重启…';
+    if (subEl) subEl.textContent = '正在替换程序并重新拉起灵域，请稍候几秒';
     if (progBox) progBox.classList.remove('hidden');
+    if (progMsg) progMsg.textContent = upg.message || ('正在安装 ' + latest + ' 并自动重启…');
+    if (progPct) { progPct.textContent = '100%'; progPct.style.color = 'var(--green)'; }
+    if (progBar) { progBar.style.width = '100%'; progBar.className = 'upd-prog-fill is-ready is-moving'; }
+    if (progBytes) progBytes.textContent = '代理连接保持不断流，完成后窗口将自动重新打开';
+    if (progSpeed) progSpeed.textContent = '';
+    if (cancelBtn) cancelBtn.classList.add('hidden');
+    if (confirmBtn) {
+      confirmBtn.disabled = true;
+      confirmBtn.innerHTML = '<span class="spin-dot" style="width:12px;height:12px;border-width:2px;margin-right:6px;"></span>正在自动重启…';
+    }
+  } else if (isReady) {
+    if (iconEl) {
+      iconEl.style.color = 'var(--green)';
+      iconEl.style.background = 'rgba(16, 185, 129, 0.14)';
+      iconEl.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>';
+    }
+    if (titleEl) titleEl.textContent = '更新已就绪 · ' + (latest || '新版本');
+    if (subEl) subEl.textContent = '已完成下载、Ed25519 验签与冒烟自检，等待你确认';
+    if (progBox) progBox.classList.remove('hidden');
+    if (progMsg) progMsg.textContent = '下载与签名自检全部通过';
+    if (progPct) { progPct.textContent = '100%'; progPct.style.color = 'var(--green)'; }
+    if (progBar) { progBar.style.width = '100%'; progBar.className = 'upd-prog-fill is-ready'; }
+    if (progBytes) {
+      const sz = upg.bytesTotal > 0 ? fmtBytes(upg.bytesTotal) : '';
+      const src = upg.sourceOrigin ? (' · ' + upg.sourceOrigin) : '';
+      progBytes.textContent = (sz ? ('安装包 ' + sz + src) : 'Ed25519 + SHA256 校验通过');
+    }
+    if (progSpeed) progSpeed.textContent = '随时可安装';
+    if (cancelBtn) { cancelBtn.classList.remove('hidden'); cancelBtn.textContent = '取消'; }
+    if (confirmBtn) {
+      confirmBtn.disabled = false;
+      confirmBtn.classList.add('btn-ready-install');
+      confirmBtn.textContent = '确定安装并重启';
+    }
+  } else if (isWorking) {
+    if (iconEl) {
+      iconEl.style.color = 'var(--accent)';
+      iconEl.style.background = 'var(--accent-soft)';
+      iconEl.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>';
+    }
+    if (titleEl) titleEl.textContent = '正在准备更新 ' + (latest || '');
+    if (subEl) subEl.textContent = '下载与验签完成后将弹窗请你确认，不会突然重启';
+    if (progBox) progBox.classList.remove('hidden');
+    const pct = Math.max(2, Math.min(100, upg.percent || 0));
     if (progMsg) progMsg.textContent = upg.message || '正在下载更新…';
-    if (progPct) progPct.textContent = (upg.percent || 0) + '%';
-    if (progBar) progBar.style.width = Math.max(3, Math.min(100, upg.percent || 0)) + '%';
-    if (confirmBtn) { confirmBtn.disabled = true; confirmBtn.textContent = '升级中 ' + (upg.percent || 0) + '%'; }
-    if (cancelBtn) cancelBtn.textContent = '后台升级';
-    if (closeBtn) closeBtn.style.visibility = 'visible';
-  } else if (upg.stage === 'error' && upg.error) {
+    if (progPct) { progPct.textContent = pct + '%'; progPct.style.color = 'var(--accent)'; }
+    if (progBar) { progBar.style.width = pct + '%'; progBar.className = 'upd-prog-fill is-moving'; }
+    if (progBytes) {
+      const src = upg.sourceOrigin ? (' · ' + upg.sourceOrigin) : '';
+      if (upg.bytesTotal > 0) {
+        progBytes.textContent = fmtBytes(upg.bytesDone || 0) + ' / ' + fmtBytes(upg.bytesTotal) + src;
+      } else if (upg.bytesDone > 0) {
+        progBytes.textContent = '已下载 ' + fmtBytes(upg.bytesDone) + src;
+      } else {
+        progBytes.textContent = upg.sourceOrigin ? ('来源 ' + upg.sourceOrigin) : '正在连接高速镜像源…';
+      }
+    }
+    if (progSpeed) {
+      if (stage === 'downloading' && upg.speedBytesPerS > 0) {
+        const eta = fmtUpgradeEta(upg.bytesDone || 0, upg.bytesTotal || 0, upg.speedBytesPerS);
+        progSpeed.textContent = fmtRate(upg.speedBytesPerS) + (eta ? (' · ' + eta) : '');
+      } else if (stage === 'verifying') {
+        progSpeed.textContent = 'Ed25519 + SHA256';
+      } else if (stage === 'testing') {
+        progSpeed.textContent = '冒烟自检';
+      } else {
+        progSpeed.textContent = '';
+      }
+    }
+    if (cancelBtn) { cancelBtn.classList.remove('hidden'); cancelBtn.textContent = '后台下载'; }
+    if (confirmBtn) { confirmBtn.disabled = true; confirmBtn.textContent = '下载中 ' + pct + '%'; }
+  } else if (isError) {
+    if (iconEl) {
+      iconEl.style.color = '#ef4444';
+      iconEl.style.background = 'rgba(239, 68, 68, 0.12)';
+      iconEl.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>';
+    }
+    if (titleEl) titleEl.textContent = '更新未能完成';
+    if (subEl) subEl.textContent = '原版本完全不受影响，可随时重试下载';
     if (progBox) progBox.classList.remove('hidden');
     if (progMsg) progMsg.textContent = upg.message || ('更新失败：' + upg.error);
-    if (progPct) progPct.textContent = '失败';
-    if (progBar) progBar.style.width = '100%';
-    if (confirmBtn) { confirmBtn.disabled = false; confirmBtn.textContent = '重试升级'; }
-    if (cancelBtn) cancelBtn.textContent = '暂不升级';
+    if (progPct) { progPct.textContent = '失败'; progPct.style.color = '#ef4444'; }
+    if (progBar) { progBar.style.width = '100%'; progBar.className = 'upd-prog-fill is-error'; }
+    if (progBytes) progBytes.textContent = upg.error || '';
+    if (progSpeed) progSpeed.textContent = '';
+    if (cancelBtn) { cancelBtn.classList.remove('hidden'); cancelBtn.textContent = '关闭'; }
+    if (confirmBtn) { confirmBtn.disabled = false; confirmBtn.textContent = '重试下载'; }
   } else {
+    if (iconEl) {
+      iconEl.style.color = 'var(--accent)';
+      iconEl.style.background = 'var(--accent-soft)';
+      iconEl.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>';
+    }
+    if (titleEl) titleEl.textContent = '发现新版本 ' + (latest || '');
+    if (subEl) subEl.textContent = 'Ed25519 离线验签保护 · 下载完成后由你确认安装';
     if (progBox) progBox.classList.add('hidden');
-    if (confirmBtn) { confirmBtn.disabled = false; confirmBtn.textContent = '立即升级'; }
-    if (cancelBtn) cancelBtn.textContent = '暂不升级';
+    if (cancelBtn) { cancelBtn.classList.remove('hidden'); cancelBtn.textContent = '暂不升级'; }
+    if (confirmBtn) { confirmBtn.disabled = false; confirmBtn.textContent = '下载更新'; }
   }
 }
 
@@ -3082,7 +3256,7 @@ function startUpgradeProgressPoll() {
     } catch (_) {
       // Restarting — keep polling until new version comes back online
     }
-  }, 450);
+  }, 350);
 }
 
 let checkingUpdateBusy = false;
@@ -3114,26 +3288,71 @@ async function checkAppUpdate(fromSidebar) {
 }
 
 function onBrandVerClick() {
-  if (state && state.upgrade && state.upgrade.active) {
+  const upg = (state && state.upgrade) || {};
+  if (upg.active || upg.readyToInstall || upg.stage === 'restarting') {
     openUpdateModal();
     return;
   }
   checkAppUpdate(true);
 }
 
+function onUpdateModalPrimaryClick() {
+  const upg = (state && state.upgrade) || {};
+  if (upg.readyToInstall || upg.stage === 'ready') {
+    confirmInstallUpdate();
+  } else {
+    applyAppUpdate();
+  }
+}
+
+function onUpdateModalSecondaryClick() {
+  closeUpdateModal();
+}
+
 async function applyAppUpdate() {
   const btn = document.getElementById('btnApplyUpdate');
   const mBtn = document.getElementById('updModalConfirmBtn');
-  if (btn) { btn.disabled = true; btn.textContent = '正在准备更新…'; }
-  if (mBtn) { mBtn.disabled = true; mBtn.textContent = '正在准备更新…'; }
+  if (btn) { btn.disabled = true; btn.textContent = '连接中…'; }
+  if (mBtn) { mBtn.disabled = true; mBtn.textContent = '连接下载源…'; }
+  autoOpenedReadyVer = '';
   try {
     await apiPost('/api/action', { action: 'applyUpdate' });
     startUpgradeProgressPoll();
-    setTimeout(refreshNow, 250);
+    setTimeout(refreshNow, 120);
   } catch (e) {
-    if (btn) { btn.disabled = false; btn.textContent = '立即更新'; }
-    if (mBtn) { mBtn.disabled = false; mBtn.textContent = '立即升级'; }
-    showToast('更新失败：' + (e.message || e), true);
+    if (btn) { btn.disabled = false; btn.textContent = '下载更新'; }
+    if (mBtn) { mBtn.disabled = false; mBtn.textContent = '下载更新'; }
+    showToast('下载失败：' + (e.message || e), true);
+  }
+}
+
+async function confirmInstallUpdate() {
+  const mBtn = document.getElementById('updModalConfirmBtn');
+  if (mBtn) {
+    mBtn.disabled = true;
+    mBtn.innerHTML = '<span class="spin-dot" style="width:12px;height:12px;border-width:2px;margin-right:6px;"></span>正在安装并重启…';
+  }
+  preUpgradeVersion = (state && state.version) || '';
+  try {
+    await apiPost('/api/action', { action: 'confirmInstallUpdate' });
+    startUpgradeProgressPoll();
+    setTimeout(refreshNow, 100);
+  } catch (e) {
+    preUpgradeVersion = '';
+    if (mBtn) { mBtn.disabled = false; mBtn.textContent = '确定安装并重启'; }
+    showToast('安装启动失败：' + (e.message || e), true);
+  }
+}
+
+async function cancelAppUpdate() {
+  try {
+    await apiPost('/api/action', { action: 'cancelUpdate' });
+    if (upgradePollTimer) { clearInterval(upgradePollTimer); upgradePollTimer = null; }
+    await refreshNow();
+    showToast('已取消下载更新');
+    closeUpdateModal();
+  } catch (e) {
+    showToast('取消失败：' + (e.message || e), true);
   }
 }
 
@@ -3193,6 +3412,7 @@ function renderAll() {
   if (isMini) { renderMini(); return; }
   document.getElementById('enrollOverlay').classList.toggle('open', !!state.needsEnroll);
   renderChrome();
+  renderUpdateModal();
   renderOverview();
   if (activeTab === 'overview') {
     if (ovLogFetchTick === 0) loadLogs(false);
@@ -3435,7 +3655,11 @@ Object.assign(window, {
   startUpgradeProgressPoll,
   checkAppUpdate,
   onBrandVerClick,
+  onUpdateModalPrimaryClick,
+  onUpdateModalSecondaryClick,
   applyAppUpdate,
+  confirmInstallUpdate,
+  cancelAppUpdate,
   renderMini,
   renderMiniNodes,
   renderAll,
