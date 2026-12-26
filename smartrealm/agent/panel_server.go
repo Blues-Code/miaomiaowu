@@ -1649,6 +1649,20 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		})
 	})
 
+	mux.HandleFunc("/api/logs/clear", func(w http.ResponseWriter, r *http.Request) {
+		if !checkTok(r) || r.Method != http.MethodPost {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		if err := clearAgentLogFile(); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
+
 	mux.HandleFunc("/api/enroll", func(w http.ResponseWriter, r *http.Request) {
 		if !checkTok(r) || r.Method != http.MethodPost {
 			http.Error(w, "forbidden", http.StatusForbidden)

@@ -225,7 +225,7 @@ func (m *MeshManager) Start(ctx context.Context) error {
 				return
 			}
 			low := strings.ToLower(msg)
-			if strings.Contains(low, "log.tailscale.io") || strings.Contains(low, "bootstrapdns(") {
+			if strings.Contains(low, "log.tailscale.io") {
 				return
 			}
 			interesting := strings.Contains(low, "error") ||

@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "2.1.6"
+	agentVersion           = "2.1.7"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -365,6 +365,11 @@ func trimLogIfOversized(cfgPath string) {
 	_, _ = f.WriteAt(tail, 0)
 }
 
+var (
+	agentLogMu   sync.Mutex
+	agentLogFile *os.File
+)
+
 func setupAgentLogFile(cfgPath string) func() {
 	logPath := filepath.Join(filepath.Dir(cfgPath), "agent.log")
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
@@ -382,11 +387,37 @@ func setupAgentLogFile(cfgPath string) func() {
 			return func() {}
 		}
 	}
+	agentLogMu.Lock()
+	agentLogFile = f
+	agentLogMu.Unlock()
 	log.SetOutput(io.MultiWriter(os.Stderr, f))
 	return func() {
 		log.SetOutput(os.Stderr)
+		agentLogMu.Lock()
+		if agentLogFile == f {
+			agentLogFile = nil
+		}
+		agentLogMu.Unlock()
 		_ = f.Close()
 	}
+}
+
+func clearAgentLogFile() error {
+	p := filepath.Join(agentDataDir(), "agent.log")
+	agentLogMu.Lock()
+	f := agentLogFile
+	if f != nil {
+		if err := f.Truncate(0); err == nil {
+			_, _ = f.Seek(0, 0)
+			agentLogMu.Unlock()
+			return nil
+		}
+	}
+	agentLogMu.Unlock()
+	if err := os.Truncate(p, 0); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
 }
 
 type AgentConfig struct {

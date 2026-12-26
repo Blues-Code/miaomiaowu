@@ -1702,6 +1702,7 @@
             <button class="btn btn-sm btn-live on" id="btnLogAuto" onclick="toggleLogAutoRefresh()" data-tip="每 4 秒自动刷新最新日志"><span class="live-dot"></span><span>实时</span></button>
             <button class="btn btn-sm" id="btnLogCopy" onclick="copyRecentLogs()" data-tip="复制最近 50 条原始日志用于排查">复制排障日志</button>
             <button class="btn btn-sm" id="btnLogOpenFile" onclick="doAction('log','正在打开日志文件…')">打开原文件</button>
+            <button class="btn btn-sm" id="btnLogClear" onclick="clearLogs()">清空日志</button>
             <button class="btn btn-sm hidden" id="btnCloseConns" onclick="closeAllProxyConns()">断开全部连接</button>
             <button class="btn btn-sm hidden" id="btnClearTasks" onclick="doAction('clearTasks','已清空已完成指令')">清空已完成</button>
           </div>
@@ -4042,6 +4043,8 @@ function switchLogSub(sub) {
   document.getElementById('btnLogAuto').classList.toggle('hidden', isTask);
   document.getElementById('btnLogCopy').classList.toggle('hidden', isTask || isConn);
   document.getElementById('btnLogOpenFile').classList.toggle('hidden', isTask || isConn);
+  const btnClear = document.getElementById('btnLogClear');
+  if (btnClear) btnClear.classList.toggle('hidden', isTask || isConn);
   document.getElementById('btnCloseConns').classList.toggle('hidden', !isConn);
   document.getElementById('btnClearTasks').classList.toggle('hidden', !isTask);
   document.getElementById('eventTimeline').classList.toggle('hidden', sub !== 'events');
@@ -4125,6 +4128,20 @@ function setLogFilter(f) {
   logFilter = f;
   document.querySelectorAll('#logFilters .chip').forEach(b => b.classList.toggle('active', b.dataset.lf === f));
   renderLogsView();
+}
+
+async function clearLogs() {
+  try {
+    const res = await fetch('/api/logs/clear?t=' + encodeURIComponent(tok), { method: 'POST' });
+    if (!res.ok) throw new Error(await res.text());
+    logEvents = [];
+    logLines = [];
+    renderLogsView();
+    if (activeTab === 'overview') renderOverviewBottomCards();
+    showToast('运行日志已清空');
+  } catch (e) {
+    showToast('清空日志失败：' + (e && e.message ? e.message : '未知错误'), true);
+  }
 }
 
 async function loadLogs(showTip) {
