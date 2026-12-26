@@ -84,8 +84,27 @@ for arch in arm64 amd64; do
 </plist>
 PLIST
 
-  # Ad-hoc code sign so Apple Silicon executes cleanly
-  codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
+  # Sign with persistent Code Signing certificate so macOS TCC (Accessibility + Screen Recording)
+  # preserves permissions permanently across every future upgrade (never falls back to cdhash-only ad-hoc
+  # unless no certificate is installed on the build host).
+  SIGN_SHA1="${SR_MAC_SIGN_SHA1:-}"
+  if [ -z "$SIGN_SHA1" ]; then
+    SIGN_SHA1="$(security find-identity -p codesigning 2>/dev/null | awk '/"SmartRealm Code Signing"/{print $2; exit}')"
+  fi
+  if [ -n "$SIGN_SHA1" ]; then
+    SIGN_SHA1_LOWER="$(echo "$SIGN_SHA1" | tr '[:upper:]' '[:lower:]')"
+    codesign --force --deep --sign "$SIGN_SHA1" --identifier "ai.smartrealm.app" \
+      -r="designated => identifier \"ai.smartrealm.app\" and certificate leaf = H\"$SIGN_SHA1_LOWER\"" \
+      "$APP"
+    codesign --verify --deep --strict "$APP"
+  else
+    codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
+  fi
+
+  # Also archive the pre-signed 灵域.app bundle for macOS hot-upgrades so target Macs
+  # swap the signed bundle atomically without ever re-signing ad-hoc (preserving TCC forever).
+  APP_TAR="$DIST/smartrealm-app-darwin-${arch}.tar.gz"
+  COPYFILE_DISABLE=1 tar -C "$STAGE" -czf "$APP_TAR" "灵域.app"
 
   # Add /Applications drag-and-drop shortcut inside the DMG
   ln -s /Applications "$STAGE/Applications"

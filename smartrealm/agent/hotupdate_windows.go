@@ -54,3 +54,7 @@ func atomicSwapAndRestart(exePath, tmpPath string, beforeExec func()) error {
 	_ = os.Rename(oldPath, exePath)
 	return startErr
 }
+
+func atomicSwapMacAppAndRestart(_, _, _ string, _ func()) error {
+	return nil
+}

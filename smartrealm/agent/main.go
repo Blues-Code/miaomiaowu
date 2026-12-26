@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "2.0.3"
+	agentVersion           = "2.0.4"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -1358,6 +1358,11 @@ func downloadVerifiedReleaseBinary(ctx context.Context, server string, targetVer
 		ext = ".exe"
 	}
 	binName = fmt.Sprintf("smartrealm-agent-%s-%s%s", runtime.GOOS, runtime.GOARCH, ext)
+	binBytes, err = downloadVerifiedReleaseAsset(ctx, server, targetVersion, binName)
+	return binBytes, binName, err
+}
+
+func downloadVerifiedReleaseAsset(ctx context.Context, server string, targetVersion string, assetName string) ([]byte, error) {
 	base := strings.TrimRight(strings.TrimSpace(server), "/") + "/agent/"
 	client := &http.Client{Timeout: 120 * time.Second}
 
@@ -1433,18 +1438,18 @@ func downloadVerifiedReleaseBinary(ctx context.Context, server string, targetVer
 	})
 	sumRaw, err := fetch(base+"SHA256SUMS.txt", 1<<16, false)
 	if err != nil {
-		return nil, binName, fmt.Errorf("download SHA256SUMS.txt: %w", err)
+		return nil, fmt.Errorf("download SHA256SUMS.txt: %w", err)
 	}
 	sigRaw, err := fetch(base+"SHA256SUMS.txt.sig", 4096, false)
 	if err != nil {
-		return nil, binName, fmt.Errorf("download SHA256SUMS.txt.sig: %w", err)
+		return nil, fmt.Errorf("download SHA256SUMS.txt.sig: %w", err)
 	}
 	if err := verifyReleaseSignatureWithPubKey(releaseVerifyPubKeyHex, sumRaw, string(sigRaw)); err != nil {
-		return nil, binName, err
+		return nil, err
 	}
-	binBytes, err = fetch(base+binName, 64<<20, true)
+	binBytes, err := fetch(base+assetName, 64<<20, true)
 	if err != nil {
-		return nil, binName, fmt.Errorf("download %s: %w", binName, err)
+		return nil, fmt.Errorf("download %s: %w", assetName, err)
 	}
 	setUpgradeProgress(trayUpgradeState{
 		Active:        true,
@@ -1455,10 +1460,10 @@ func downloadVerifiedReleaseBinary(ctx context.Context, server string, targetVer
 		BytesTotal:    int64(len(binBytes)),
 		Percent:       90,
 	})
-	if err := verifyReleaseArtifactWithPubKey(releaseVerifyPubKeyHex, sumRaw, string(sigRaw), binName, binBytes); err != nil {
-		return nil, binName, err
+	if err := verifyReleaseArtifactWithPubKey(releaseVerifyPubKeyHex, sumRaw, string(sigRaw), assetName, binBytes); err != nil {
+		return nil, err
 	}
-	return binBytes, binName, nil
+	return binBytes, nil
 }
 
 // performHotUpgrade verifies Ed25519 signature + SHA256 + pre-flight smoke test,
@@ -1488,6 +1493,52 @@ func performHotUpgrade(ctx context.Context, cfg *AgentConfig, targetVersion stri
 		exePath = resolved
 	}
 	log.Printf("hot-upgrade: new release %s detected (current v%s) — downloading & verifying Ed25519 signature ...", targetVersion, agentVersion)
+	// On macOS inside a .app bundle, prefer the pre-signed .app tarball so we swap the bundle
+	// atomically with our persistent Code Signing certificate intact (preserving macOS TCC forever).
+	if runtime.GOOS == "darwin" {
+		if appDir := detectMacAppBundle(exePath); appDir != "" {
+			tarAsset := fmt.Sprintf("smartrealm-app-darwin-%s.tar.gz", runtime.GOARCH)
+			if tarBytes, terr := downloadVerifiedReleaseAsset(ctx, cfg.Server, targetVersion, tarAsset); terr == nil && len(tarBytes) > 0 {
+				stageDir := filepath.Join(filepath.Dir(appDir), ".smartrealm-upgrade-stage")
+				_ = os.RemoveAll(stageDir)
+				if mkErr := os.MkdirAll(stageDir, 0o755); mkErr == nil {
+					tarPath := filepath.Join(stageDir, tarAsset)
+					if wErr := os.WriteFile(tarPath, tarBytes, 0o600); wErr == nil {
+						if xErr := exec.CommandContext(ctx, "/usr/bin/tar", "-xzf", tarPath, "-C", stageDir).Run(); xErr == nil {
+							newAppDir := filepath.Join(stageDir, "灵域.app")
+							newExe := filepath.Join(newAppDir, "Contents", "MacOS", "SmartRealm")
+							setUpgradeProgress(trayUpgradeState{
+								Active:        true,
+								TargetVersion: targetVersion,
+								Stage:         "testing",
+								Message:       "正在校验签名并运行新版本自检…",
+								Percent:       95,
+							})
+							smokeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+							out, serr := exec.CommandContext(smokeCtx, newExe, "version").CombinedOutput()
+							cancel()
+							if serr == nil && strings.Contains(string(out), "smartrealm-agent "+targetVersion) {
+								setUpgradeProgress(trayUpgradeState{
+									Active:        true,
+									TargetVersion: targetVersion,
+									Stage:         "restarting",
+									Message:       "验签通过，正在保持系统授权并平滑重启…",
+									Percent:       100,
+								})
+								targetExe := filepath.Join(appDir, "Contents", "MacOS", "SmartRealm")
+								if swapErr := atomicSwapMacAppAndRestart(appDir, newAppDir, targetExe, beforeExec); swapErr == nil {
+									return nil
+								} else {
+									log.Printf("hot-upgrade: signed .app swap failed (%v), falling back to binary swap", swapErr)
+								}
+							}
+						}
+					}
+				}
+				_ = os.RemoveAll(stageDir)
+			}
+		}
+	}
 	binBytes, binName, err := downloadVerifiedReleaseBinary(ctx, cfg.Server, targetVersion)
 	if err != nil {
 		return failUpgrade(err)

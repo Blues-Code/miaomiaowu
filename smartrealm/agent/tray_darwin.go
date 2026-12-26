@@ -110,8 +110,25 @@ func cloneExeToFreshInode(exePath string) error {
 // syncMacAppBundleMetadata updates Info.plist, localized display names ("灵域"),
 // and AppIcon.icns inside an existing macOS .app bundle so hot-upgraded installs
 // immediately show the new brand name and icon in Dock, Finder, and Spotlight.
+// isMacAppSignedWithCertificate reports whether appDir carries a real certificate signature
+// (e.g. "SmartRealm Code Signing" or Developer ID) rather than an ad-hoc signature.
+// Such bundles must never be mutated or re-signed ad-hoc at runtime, or macOS TCC would revoke permissions.
+func isMacAppSignedWithCertificate(appDir string) bool {
+	if appDir == "" {
+		return false
+	}
+	out, err := exec.Command("/usr/bin/codesign", "-dvv", appDir).CombinedOutput()
+	if err != nil {
+		return false
+	}
+	return strings.Contains(string(out), "Authority=")
+}
+
 func syncMacAppBundleMetadata(appDir, exePath string, detachRunningInode bool) bool {
 	if appDir == "" {
+		return false
+	}
+	if isMacAppSignedWithCertificate(appDir) {
 		return false
 	}
 	contentsDir := filepath.Join(appDir, "Contents")
