@@ -55,6 +55,10 @@
   }
 
   .nav { display: flex; flex-direction: column; gap: 3px; flex: 1; }
+  .nav-divider {
+    height: 1px; margin: 4px 10px;
+    background: var(--border); opacity: 0.7; flex-shrink: 0;
+  }
   .nav-item {
     height: 34px; padding: 0 11px; border-radius: 10px; border: 1px solid transparent;
     background: transparent; color: var(--text-2);
