@@ -551,7 +551,7 @@ func (h *nativeRemoteHost) handleWS(w http.ResponseWriter, r *http.Request) {
 		remoteAddr: r.RemoteAddr,
 		conn:       conn,
 		cancel:     cancel,
-		sendCh:     make(chan []byte, 4),
+		sendCh:     make(chan []byte, 1),
 		wantH264:   h.driver.Platform() == "macos",
 	}
 

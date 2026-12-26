@@ -341,11 +341,11 @@ static void srVTOutputCallback(void *outputCallbackRefCon,
 - (void)applyVTRateLimits {
     if (!self.vtSession) return;
     int fps = self.fps > 0 ? self.fps : 60;
-    int mbps = self.maxMbps > 0 ? self.maxMbps : 16;
+    int mbps = self.maxMbps > 0 ? self.maxMbps : 8;
     if (mbps < 2) mbps = 2;
-    if (mbps > 50) mbps = 50;
+    if (mbps > 30) mbps = 30;
     int bitrate = mbps * 1000 * 1000;
-    int keyInt = fps * 3;
+    int keyInt = fps * 2;
     VTSessionSetProperty(self.vtSession, kVTCompressionPropertyKey_ExpectedFrameRate, (__bridge CFNumberRef)@(fps));
     VTSessionSetProperty(self.vtSession, kVTCompressionPropertyKey_MaxKeyFrameInterval, (__bridge CFNumberRef)@(keyInt));
     VTSessionSetProperty(self.vtSession, kVTCompressionPropertyKey_AverageBitRate, (__bridge CFNumberRef)@(bitrate));

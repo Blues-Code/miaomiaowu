@@ -57,6 +57,7 @@
   let h264NeedKey = true;
   let h264Failed = false;
   let h264NoOutputTimer = null;
+  let h264AvccKey = '';
   let viewMode = 'fit';
 
   // Live telemetry counters
@@ -81,22 +82,94 @@
     }
   }
 
+  // Parse Annex-B (00 00 00 01 / 00 00 01) into individual NALUs
+  function splitAnnexBNALUs(bytes) {
+    const nalus = [];
+    const n = bytes.length;
+    let i = 0;
+    const findStart = (pos) => {
+      for (let j = pos; j + 2 < n; j++) {
+        if (bytes[j] === 0 && bytes[j + 1] === 0) {
+          if (bytes[j + 2] === 1) return [j, 3];
+          if (j + 3 < n && bytes[j + 2] === 0 && bytes[j + 3] === 1) return [j, 4];
+        }
+      }
+      return [-1, 0];
+    };
+    let [start, scLen] = findStart(0);
+    while (start !== -1) {
+      const bodyStart = start + scLen;
+      const [nextStart, nextLen] = findStart(bodyStart);
+      const bodyEnd = nextStart === -1 ? n : nextStart;
+      if (bodyEnd > bodyStart) {
+        nalus.push(bytes.subarray(bodyStart, bodyEnd));
+      }
+      start = nextStart;
+      scLen = nextLen;
+      i = bodyEnd;
+    }
+    return nalus;
+  }
+
+  // Convert Annex-B frame to standard AVCC (4-byte length prefix) + extract avcC description on keyframes.
+  // AVCC works universally on Safari / macOS WKWebView AND Chromium / Windows WebView2 hardware VideoDecoder!
+  function annexBToAVCC(payload) {
+    const nalus = splitAnnexBNALUs(payload);
+    let sps = null, pps = null;
+    const vcl = [];
+    let totalBytes = 0;
+    for (const u of nalus) {
+      const nt = u[0] & 0x1F;
+      if (nt === 7) { sps = u; continue; }
+      if (nt === 8) { pps = u; continue; }
+      vcl.push(u);
+      totalBytes += 4 + u.length;
+    }
+    let avcC = null;
+    let codecStr = '';
+    if (sps && pps && sps.length >= 4) {
+      avcC = new Uint8Array(11 + sps.length + pps.length);
+      avcC[0] = 1;
+      avcC[1] = sps[1];
+      avcC[2] = sps[2];
+      avcC[3] = sps[3];
+      avcC[4] = 0xFF;
+      avcC[5] = 0xE1;
+      avcC[6] = (sps.length >> 8) & 0xFF;
+      avcC[7] = sps.length & 0xFF;
+      avcC.set(sps, 8);
+      const pOff = 8 + sps.length;
+      avcC[pOff] = 1;
+      avcC[pOff + 1] = (pps.length >> 8) & 0xFF;
+      avcC[pOff + 2] = pps.length & 0xFF;
+      avcC.set(pps, pOff + 3);
+      const hx = (b) => b.toString(16).padStart(2, '0').toUpperCase();
+      codecStr = 'avc1.' + hx(sps[1]) + hx(sps[2]) + hx(sps[3]);
+    }
+    const avccData = new Uint8Array(totalBytes);
+    let off = 0;
+    for (const u of vcl) {
+      const len = u.length;
+      avccData[off] = (len >>> 24) & 0xFF;
+      avccData[off + 1] = (len >>> 16) & 0xFF;
+      avccData[off + 2] = (len >>> 8) & 0xFF;
+      avccData[off + 3] = len & 0xFF;
+      avccData.set(u, off + 4);
+      off += 4 + len;
+    }
+    return { avccData, avcC, codecStr };
+  }
+
   async function detectH264Support() {
     if (h264Failed || typeof VideoDecoder === 'undefined') return false;
-    // Safari / macOS WKWebView reports supported:true for avc:{format:'annexb'}
-    // but silently outputs zero frames without an avcC description box.
-    // Only enable Annex-B WebCodecs H.264 on Chromium-family engines (Edge/WebView2/Chrome).
-    if (!/Chrome|Chromium|Edg\//i.test(navigator.userAgent || '')) return false;
     try {
       const res = await VideoDecoder.isConfigSupported({
         codec: 'avc1.4D4028',
-        avc: { format: 'annexb' },
         optimizeForLatency: true
       });
       if (res && res.supported) return true;
       const res2 = await VideoDecoder.isConfigSupported({
         codec: 'avc1.42E01F',
-        avc: { format: 'annexb' },
         optimizeForLatency: true
       });
       return !!(res2 && res2.supported);
@@ -113,18 +186,21 @@
     }
     h264Configured = false;
     h264NeedKey = true;
+    h264AvccKey = '';
   }
 
   function fallbackToJPEG(reason) {
     h264Failed = true;
     resetH264Decoder();
     curCodec = 'jpeg';
-    wsSend({ type: 'config', codec: 'jpeg' });
+    wsSend({ type: 'config', codec: 'jpeg', quality: 68, fps: 30 });
     wsSend({ type: 'keyframe' });
   }
 
-  function ensureH264Decoder(w, h) {
-    if (h264Decoder && h264Configured && lastFrameW === w && lastFrameH === h) return true;
+  function ensureH264Decoder(w, h, avcC, codecStr) {
+    const key = w + 'x' + h + ':' + (codecStr || 'avc1.4D4028');
+    if (h264Decoder && h264Configured && h264AvccKey === key) return true;
+    if (!avcC) return false; // Wait for keyframe containing SPS+PPS to configure AVCC cleanly
     resetH264Decoder();
     try {
       h264Decoder = new VideoDecoder({
@@ -157,13 +233,14 @@
         }
       });
       h264Decoder.configure({
-        codec: 'avc1.4D4028',
+        codec: codecStr || 'avc1.4D4028',
         codedWidth: w,
         codedHeight: h,
-        avc: { format: 'annexb' },
+        description: avcC,
         optimizeForLatency: true
       });
       h264Configured = true;
+      h264AvccKey = key;
       h264NeedKey = true;
       return true;
     } catch (e) {
@@ -272,12 +349,17 @@
 
     if (codec === 1) {
       if (h264Failed) {
-        wsSend({ type: 'config', codec: 'jpeg' });
+        wsSend({ type: 'config', codec: 'jpeg', quality: 68, fps: 30 });
         wsSend({ type: 'keyframe' });
         return;
       }
       curCodec = 'h264';
-      if (!ensureH264Decoder(w, h)) return;
+      const { avccData, avcC, codecStr } = annexBToAVCC(payload);
+      if (avccData.length === 0) return;
+      if (!ensureH264Decoder(w, h, avcC, codecStr)) {
+        wsSend({ type: 'keyframe' });
+        return;
+      }
       if (!videoReadySent && !h264NoOutputTimer) {
         h264NoOutputTimer = setTimeout(() => {
           h264NoOutputTimer = null;
@@ -291,7 +373,7 @@
         }
         h264NeedKey = false;
       }
-      if (h264Decoder.decodeQueueSize > 4 && !isKey) {
+      if (h264Decoder.decodeQueueSize > 3 && !isKey) {
         // Drop backlog delta frames to stay low-latency
         return;
       }
@@ -299,7 +381,7 @@
         h264Decoder.decode(new EncodedVideoChunk({
           type: isKey ? 'key' : 'delta',
           timestamp: ptsUs || Math.round(performance.now() * 1000),
-          data: payload
+          data: avccData
         }));
       } catch (e) {
         fallbackToJPEG(e && e.message);
@@ -380,7 +462,7 @@
         type: 'hello',
         codecs: canH264 ? ['h264', 'jpeg'] : ['jpeg'],
         fps: 60,
-        maxMbps: 20,
+        maxMbps: 8,
         maxWidth: Math.min(2560, Math.round((window.innerWidth || 1440) * dpr)),
         maxHeight: Math.min(1600, Math.round((window.innerHeight || 900) * dpr))
       });
