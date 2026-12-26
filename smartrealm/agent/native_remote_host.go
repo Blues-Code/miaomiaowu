@@ -801,10 +801,13 @@ func (h *nativeRemoteHost) handleViewerMessage(ctx context.Context, sess *native
 			cfg.MaxMbps = msg.MaxMbps
 		}
 		if h.driver.Platform() == "macos" {
+			wantCodec := "jpeg"
 			if supportsH264 {
-				cfg.Codec = "h264"
-			} else {
-				cfg.Codec = "jpeg"
+				wantCodec = "h264"
+			}
+			if cfg.Codec != wantCodec {
+				cfg.Codec = wantCodec
+				h.lastKeyFrame = nil
 			}
 		}
 		if msg.MaxWidth > 0 && msg.MaxHeight > 0 {
@@ -834,8 +837,9 @@ func (h *nativeRemoteHost) handleViewerMessage(ctx context.Context, sess *native
 			cfg.Quality = msg.Quality
 		}
 		if msg.Codec == "h264" || msg.Codec == "jpeg" {
-			if h.driver.Platform() == "macos" {
+			if h.driver.Platform() == "macos" && cfg.Codec != msg.Codec {
 				cfg.Codec = msg.Codec
+				h.lastKeyFrame = nil
 			}
 		}
 		h.capCfg = cfg
@@ -845,6 +849,7 @@ func (h *nativeRemoteHost) handleViewerMessage(ctx context.Context, sess *native
 			h.sendHello(ctx, sess)
 		} else {
 			_ = h.driver.UpdateCapture(cfg)
+			h.driver.ForceKeyFrame()
 		}
 	case "keyframe":
 		h.driver.ForceKeyFrame()

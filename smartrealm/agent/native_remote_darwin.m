@@ -209,6 +209,7 @@ int sr_mac_set_display_mode(uint32_t displayID, int width, int height, int refre
 @property (assign) int maxH;
 @property (assign) BOOL forceNextKey;
 @property (assign) BOOL active;
+@property (assign) CVPixelBufferRef lastPB;
 @property (strong) CIContext *ciCtx;
 @end
 
@@ -401,12 +402,27 @@ static void srVTOutputCallback(void *outputCallbackRefCon,
     int h = (int)CVPixelBufferGetHeight(pb);
     if (w <= 0 || h <= 0) return;
 
+    // Cache latest pixel buffer on srFrameQueue so codec switches (e.g. H.264 -> JPEG)
+    // and keyframe requests on a static macOS desktop immediately emit a fresh frame.
+    if (self.lastPB != pb) {
+        if (self.lastPB) CVPixelBufferRelease(self.lastPB);
+        self.lastPB = CVPixelBufferRetain(pb);
+    }
+
     CMTime pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer);
     uint64_t ptsUs = 0;
     if (CMTIME_IS_VALID(pts) && pts.timescale > 0) {
         ptsUs = (uint64_t)((double)pts.value * 1000000.0 / (double)pts.timescale);
     }
 
+    [self encodePixelBuffer:pb pts:pts ptsUs:ptsUs];
+}
+
+- (void)encodePixelBuffer:(CVImageBufferRef)pb pts:(CMTime)pts ptsUs:(uint64_t)ptsUs {
+    if (!self.active || !pb) return;
+    int w = (int)CVPixelBufferGetWidth(pb);
+    int h = (int)CVPixelBufferGetHeight(pb);
+    if (w <= 0 || h <= 0) return;
     if (self.codec == 1) {
         if ([self ensureVTForWidth:w height:h]) {
             NSDictionary *frameProps = nil;
@@ -420,6 +436,16 @@ static void srVTOutputCallback(void *outputCallbackRefCon,
         }
     }
     [self encodeJPEGFromPixelBuffer:pb ptsUs:ptsUs];
+}
+
+- (void)reemitLastFrameAsync {
+    dispatch_async(srFrameQueue(), ^{
+        if (!self.active || !self.lastPB) return;
+        self.forceNextKey = YES;
+        uint64_t nowUs = (uint64_t)(CACurrentMediaTime() * 1000000.0);
+        CMTime pts = CMTimeMake((int64_t)nowUs, 1000000);
+        [self encodePixelBuffer:self.lastPB pts:pts ptsUs:nowUs];
+    });
 }
 
 - (void)stream:(SCStream *)stream didStopWithError:(NSError *)error API_AVAILABLE(macos(12.3)) {
@@ -443,7 +469,12 @@ static void srVTOutputCallback(void *outputCallbackRefCon,
     }
     [self teardownVT];
     // Drain any in-flight frame callback safely on separate frame queue without deadlocking srCapQueue
-    dispatch_sync(srFrameQueue(), ^{});
+    dispatch_sync(srFrameQueue(), ^{
+        if (self.lastPB) {
+            CVPixelBufferRelease(self.lastPB);
+            self.lastPB = NULL;
+        }
+    });
 }
 
 @end
@@ -541,6 +572,8 @@ void sr_mac_capture_update(int fps, int maxMbps, int codec, int jpegQuality) {
     dispatch_async(srCapQueue(), ^{
         if (!gCapturer || !gCapturer.active) return;
         BOOL fpsChanged = (fps > 0 && fps != gCapturer.fps);
+        BOOL codecOrQualityChanged = ((codec == 1 || codec == 2) && codec != gCapturer.codec) ||
+                                     (jpegQuality >= 45 && jpegQuality <= 95 && jpegQuality != gCapturer.jpegQuality);
         if (fps > 0 && fps <= 120) gCapturer.fps = fps;
         if (maxMbps > 0) gCapturer.maxMbps = maxMbps;
         if (codec == 1 || codec == 2) gCapturer.codec = codec;
@@ -561,12 +594,18 @@ void sr_mac_capture_update(int fps, int maxMbps, int codec, int jpegQuality) {
                 }
             }
         }
+        if (codecOrQualityChanged) {
+            [gCapturer reemitLastFrameAsync];
+        }
     });
 }
 
 void sr_mac_capture_force_keyframe(void) {
     dispatch_async(srCapQueue(), ^{
-        if (gCapturer) gCapturer.forceNextKey = YES;
+        if (gCapturer && gCapturer.active) {
+            gCapturer.forceNextKey = YES;
+            [gCapturer reemitLastFrameAsync];
+        }
     });
 }
 

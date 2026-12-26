@@ -3648,6 +3648,15 @@ window.addEventListener('message', (e) => {
     if (d.activeDisplayId) sess.activeDisplayId = d.activeDisplayId;
     if (d.platform) sess.platform = d.platform;
     if (typeof d.accessibility === 'boolean') sess.accessibility = d.accessibility;
+    if (typeof d.screenRecording === 'boolean') {
+      sess.screenRecording = d.screenRecording;
+      if (d.screenRecording === false && !sess.videoReady) {
+        if (sess.slowTimer) { clearTimeout(sess.slowTimer); sess.slowTimer = null; }
+        if (sess.timeoutTimer) { clearTimeout(sess.timeoutTimer); sess.timeoutTimer = null; }
+        sess.connectError = '对方 Mac 未授予「屏幕录制」权限（热更新后原授权可能失效，请在对方「系统设置 → 隐私与安全性 → 屏幕与系统录音」中删除旧项后重新添加「灵域」并重启应用）。';
+        if (sess.id === activeRemoteSessionId) updateRemoteLoadingMask();
+      }
+    }
     if (d.codec) sess.codec = d.codec;
     if (typeof d.hdr === 'boolean') sess.hdr = d.hdr;
     if (d.viewMode) sess.viewMode = d.viewMode;
