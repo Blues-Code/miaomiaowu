@@ -462,9 +462,9 @@
         type: 'hello',
         codecs: canH264 ? ['h264', 'jpeg'] : ['jpeg'],
         fps: 60,
-        maxMbps: 8,
-        maxWidth: Math.min(2560, Math.round((window.innerWidth || 1440) * dpr)),
-        maxHeight: Math.min(1600, Math.round((window.innerHeight || 900) * dpr))
+        maxMbps: 12,
+        maxWidth: Math.min(3840, Math.round((window.innerWidth || 1440) * dpr)),
+        maxHeight: Math.min(2160, Math.round((window.innerHeight || 900) * dpr))
       });
       if (pingTimer) clearInterval(pingTimer);
       pingTimer = setInterval(() => {

@@ -331,7 +331,8 @@ static void srVTOutputCallback(void *outputCallbackRefCon,
     }
     VTSessionSetProperty(self.vtSession, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
     VTSessionSetProperty(self.vtSession, kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse);
-    VTSessionSetProperty(self.vtSession, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_Main_AutoLevel);
+    VTSessionSetProperty(self.vtSession, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_High_AutoLevel);
+    VTSessionSetProperty(self.vtSession, kVTCompressionPropertyKey_Quality, (__bridge CFNumberRef)@(0.88));
     [self applyVTRateLimits];
     VTCompressionSessionPrepareToEncodeFrames(self.vtSession);
     self.forceNextKey = YES;
@@ -341,9 +342,9 @@ static void srVTOutputCallback(void *outputCallbackRefCon,
 - (void)applyVTRateLimits {
     if (!self.vtSession) return;
     int fps = self.fps > 0 ? self.fps : 60;
-    int mbps = self.maxMbps > 0 ? self.maxMbps : 8;
+    int mbps = self.maxMbps > 0 ? self.maxMbps : 12;
     if (mbps < 2) mbps = 2;
-    if (mbps > 30) mbps = 30;
+    if (mbps > 40) mbps = 40;
     int bitrate = mbps * 1000 * 1000;
     int keyInt = fps * 2;
     VTSessionSetProperty(self.vtSession, kVTCompressionPropertyKey_ExpectedFrameRate, (__bridge CFNumberRef)@(fps));
@@ -493,8 +494,8 @@ int sr_mac_capture_start(uint32_t displayID, int fps, int maxMbps, int codec, in
             gCapturer.maxMbps = (maxMbps > 0) ? maxMbps : 16;
             gCapturer.codec = (codec == 2) ? 2 : 1;
             gCapturer.jpegQuality = (jpegQuality >= 45 && jpegQuality <= 95) ? jpegQuality : 84;
-            gCapturer.maxW = maxW > 0 ? maxW : 2560;
-            gCapturer.maxH = maxH > 0 ? maxH : 1600;
+            gCapturer.maxW = maxW > 0 ? maxW : 3840;
+            gCapturer.maxH = maxH > 0 ? maxH : 2160;
             gCapturer.forceNextKey = YES;
 
             dispatch_semaphore_t sem = dispatch_semaphore_create(0);
@@ -573,6 +574,7 @@ void sr_mac_capture_update(int fps, int maxMbps, int codec, int jpegQuality) {
         if (!gCapturer || !gCapturer.active) return;
         BOOL fpsChanged = (fps > 0 && fps != gCapturer.fps);
         BOOL codecOrQualityChanged = ((codec == 1 || codec == 2) && codec != gCapturer.codec) ||
+                                     (maxMbps > 0 && maxMbps != gCapturer.maxMbps) ||
                                      (jpegQuality >= 45 && jpegQuality <= 95 && jpegQuality != gCapturer.jpegQuality);
         if (fps > 0 && fps <= 120) gCapturer.fps = fps;
         if (maxMbps > 0) gCapturer.maxMbps = maxMbps;
