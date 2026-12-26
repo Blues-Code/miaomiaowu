@@ -56,6 +56,7 @@
   let h264Configured = false;
   let h264NeedKey = true;
   let h264Failed = false;
+  let h264ErrCount = 0;
   let h264NoOutputTimer = null;
   let h264AvccKey = '';
   let viewMode = 'fit';
@@ -219,6 +220,7 @@
             lastFrameH = fh;
             statFrames++;
             statFrameMs = performance.now() - t0;
+            h264ErrCount = 0;
             if (h264NoOutputTimer) { clearTimeout(h264NoOutputTimer); h264NoOutputTimer = null; }
             if (!videoReadySent) {
               videoReadySent = true;
@@ -229,7 +231,13 @@
           }
         },
         error: (err) => {
-          fallbackToJPEG(err && err.message);
+          h264ErrCount++;
+          if (h264ErrCount <= 3) {
+            resetH264Decoder();
+            wsSend({ type: 'keyframe' });
+          } else {
+            fallbackToJPEG(err && err.message);
+          }
         }
       });
       h264Decoder.configure({

@@ -27,14 +27,15 @@ import (
 var nativeRemoteViewerHTML []byte
 
 type nativeViewerSession struct {
-	id         string
-	peer       string
-	remoteAddr string
-	conn       *websocket.Conn
-	cancel     context.CancelFunc
-	sendCh     chan []byte
-	wantH264   bool
-	closed     atomic.Bool
+	id           string
+	peer         string
+	remoteAddr   string
+	conn         *websocket.Conn
+	cancel       context.CancelFunc
+	sendCh       chan []byte
+	wantH264     bool
+	needKeyFrame atomic.Bool
+	closed       atomic.Bool
 }
 
 type nativeRemoteHost struct {
@@ -61,11 +62,11 @@ func newNativeRemoteHost() *nativeRemoteHost {
 		sessions: map[string]*nativeViewerSession{},
 		capCfg: nativeCaptureConfig{
 			FPS:       60,
-			MaxMbps:   18,
+			MaxMbps:   10,
 			Codec:     "h264",
-			Quality:   84,
-			MaxWidth:  2560,
-			MaxHeight: 1600,
+			Quality:   72,
+			MaxWidth:  3840,
+			MaxHeight: 2160,
 		},
 	}
 }
@@ -551,9 +552,10 @@ func (h *nativeRemoteHost) handleWS(w http.ResponseWriter, r *http.Request) {
 		remoteAddr: r.RemoteAddr,
 		conn:       conn,
 		cancel:     cancel,
-		sendCh:     make(chan []byte, 1),
+		sendCh:     make(chan []byte, 8),
 		wantH264:   h.driver.Platform() == "macos",
 	}
+	sess.needKeyFrame.Store(true)
 
 	h.mu.Lock()
 	h.sessions[sess.id] = sess
@@ -730,11 +732,44 @@ func (h *nativeRemoteHost) onEncodedFrame(f nativeFrame) {
 	}
 	h.mu.Unlock()
 
+	needForceKey := false
 	for _, s := range targets {
+		if f.Codec == remoteCodecH264 {
+			if f.IsKey {
+				// Keyframe clears any previous P-frame drop gap cleanly
+				for len(s.sendCh) > 0 {
+					select {
+					case <-s.sendCh:
+					default:
+					}
+				}
+				select {
+				case s.sendCh <- pkt:
+					s.needKeyFrame.Store(false)
+				default:
+				}
+				continue
+			}
+			if s.needKeyFrame.Load() {
+				// Skip orphan P-frames until a fresh IDR keyframe arrives so VideoDecoder never corrupts
+				continue
+			}
+			select {
+			case s.sendCh <- pkt:
+			default:
+				// Buffer full: mark session as needing a clean IDR keyframe instead of sending broken P-frames
+				s.needKeyFrame.Store(true)
+				needForceKey = true
+			}
+			continue
+		}
+		// JPEG / Tile mode: keep at most 1 frame in flight to prevent TCP bufferbloat
+		if len(s.sendCh) > 0 && !f.IsKey {
+			continue
+		}
 		select {
 		case s.sendCh <- pkt:
 		default:
-			// Backpressure: drop stale non-key frame so live latency stays minimal
 			if f.IsKey {
 				select {
 				case <-s.sendCh:
@@ -746,6 +781,9 @@ func (h *nativeRemoteHost) onEncodedFrame(f nativeFrame) {
 				}
 			}
 		}
+	}
+	if needForceKey {
+		h.driver.ForceKeyFrame()
 	}
 }
 

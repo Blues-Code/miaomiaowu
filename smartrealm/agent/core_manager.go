@@ -613,6 +613,9 @@ func buildManagedMihomoYAML(raw, ctrlAddr, secret string, mixedPort int, tunEnab
 		b.WriteString("  route-exclude-address:\n")
 		b.WriteString("    - 100.64.0.0/10\n")
 		b.WriteString("    - fd7a:115c:a1e0::/48\n")
+		b.WriteString("    - 192.168.0.0/16\n")
+		b.WriteString("    - 10.0.0.0/8\n")
+		b.WriteString("    - 172.16.0.0/12\n")
 	} else {
 		b.WriteString("tun:\n")
 		b.WriteString("  enable: false\n")
