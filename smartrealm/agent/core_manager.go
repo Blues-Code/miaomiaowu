@@ -1444,9 +1444,17 @@ func (m *CoreManager) triggerExitGuardProbe(ctx context.Context, manual bool) (s
 		if shouldLog {
 			nodeSuffix := ""
 			if activeNode != "" {
-				nodeSuffix = " · 落地节点 " + activeNode
+				nodeSuffix = " · 节点 " + activeNode
 			}
-			detail := fmt.Sprintf("经 %s (%s) 探测 api.ipify.org = %s == 固定出口 %s · 耗时 %dms%s", exitProbeGroupName, probePath, gotIP, exp, probeMs, nodeSuffix)
+			pathLabel := "标准加速通道"
+			if strings.Contains(probePath, "SSFP") {
+				if runtime.GOOS == "windows" {
+					pathLabel = "抗指纹 · Windows 通道"
+				} else {
+					pathLabel = "抗指纹 · 苹果通道"
+				}
+			}
+			detail := fmt.Sprintf("经「%s」实测出口 %s，与固定出口一致（耗时 %dms%s）", pathLabel, gotIP, probeMs, nodeSuffix)
 			m.recordSecurityEvent("guard", "ok", "固定出口核验通过", detail)
 			log.Printf("exit-guard: [核验通过] %s", detail)
 		}
@@ -1642,12 +1650,24 @@ func (m *CoreManager) detectSSFPAvailability(yamlText string) {
 	ssfpOn := m.ssfpEnabled && avail
 	m.mu.Unlock()
 	if firstLoad {
-		modeDesc := "标准 VLESS (SmartRealm)"
+		modeDesc := "标准加速模式（原生加密 :443）"
 		if ssfpOn {
-			modeDesc = "SSFP 抗指纹 (" + ssfpTargetGroupForOS() + ")"
+			if runtime.GOOS == "windows" {
+				modeDesc = "抗指纹模式（Windows 画像 :8388）"
+			} else {
+				modeDesc = "抗指纹模式（苹果画像 :8388）"
+			}
 		}
-		detail := fmt.Sprintf("当前出口模式：%s · 守卫组 %s / 探针组 %s · IPv6 阻断=%v · 组网隔离=%v", modeDesc, exitGuardGroupName, exitProbeGroupName, ipv6Rej, meshGuard)
-		m.recordSecurityEvent("rule", "ok", "安全加固与防泄漏规则已加载", detail)
+		ipv6Txt := "IPv6 阻断已生效"
+		if !ipv6Rej {
+			ipv6Txt = "IPv6 阻断未启用"
+		}
+		meshTxt := "异地组网直通已生效"
+		if !meshGuard {
+			meshTxt = "异地组网未开启"
+		}
+		detail := fmt.Sprintf("当前模式：%s · 固定出口熔断与独立探测已就绪 · %s · %s", modeDesc, ipv6Txt, meshTxt)
+		m.recordSecurityEvent("rule", "ok", "本地安全与防泄漏规则已加载", detail)
 		log.Printf("security: [规则加载] %s", detail)
 	}
 }
@@ -1717,18 +1737,21 @@ func (m *CoreManager) SetSSFPMode(ctx context.Context, enable bool) error {
 	if err := m.reapplyExitGroups(ctx); err != nil {
 		return err
 	}
-	target := m.desiredActiveExitGroup()
 	closed := 0
 	if running {
 		closed = m.severExitGuardConnections(ctx, secret)
 	}
 	if enable {
-		detail := fmt.Sprintf("出口守卫 %s 与探针 %s 已切换至 %s；已断开 %d 条旧外网连接，新流量立即走 SSFP 抗指纹链路", exitGuardGroupName, exitProbeGroupName, target, closed)
-		m.recordSecurityEvent("ssfp", "ok", "已开启本机 SSFP 抗指纹模式", detail)
+		prof := "苹果画像"
+		if runtime.GOOS == "windows" {
+			prof = "Windows 画像"
+		}
+		detail := fmt.Sprintf("本机已切入落地机抗指纹通道（%s · 独立端口 :8388），并已断开 %d 条旧外网连接，新流量立即生效", prof, closed)
+		m.recordSecurityEvent("ssfp", "ok", "已开启本机抗指纹伪装模式", detail)
 		log.Printf("security: [SSFP开启] %s", detail)
 	} else {
-		detail := fmt.Sprintf("出口守卫 %s 与探针 %s 已切回标准链路 %s；已断开 %d 条旧外网连接", exitGuardGroupName, exitProbeGroupName, target, closed)
-		m.recordSecurityEvent("ssfp", "info", "已切回标准 VLESS 出口链路", detail)
+		detail := fmt.Sprintf("本机已切回标准加速通道（:443），并已断开 %d 条旧外网连接，不再经由抗指纹端口", closed)
+		m.recordSecurityEvent("ssfp", "info", "已切回标准加速链路", detail)
 		log.Printf("security: [SSFP关闭] %s", detail)
 	}
 	if running {

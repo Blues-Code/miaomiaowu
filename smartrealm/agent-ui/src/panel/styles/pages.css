@@ -905,8 +905,8 @@
   .sec-rule-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex-shrink: 0; }
   .sec-rule-dot.ok { background: var(--green); box-shadow: 0 0 0 3px var(--green-soft); }
   .sec-rule-dot.warn { background: var(--red); }
-  .sec-rule-name { font-weight: 600; color: var(--text); flex: 1; }
-  .sec-rule-val { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--text-2); }
+  .sec-rule-name { font-weight: 600; color: var(--text); flex: 1; white-space: nowrap; }
+  .sec-rule-val { font-size: 11px; font-weight: 600; color: var(--text-2); white-space: nowrap; }
 
   .sec-audit-card { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; flex: 1; min-height: 220px; }
   .sec-audit-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }

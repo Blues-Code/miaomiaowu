@@ -3584,7 +3584,7 @@ function renderSecurity() {
   }
   const osPill = document.getElementById('secOsProfilePill');
   if (osPill) {
-    osPill.textContent = isWindows ? 'Windows 指纹画像' : 'Apple (macOS/iOS) 指纹画像';
+    osPill.textContent = isWindows ? 'Windows 伪装画像' : '苹果 (macOS/iOS) 伪装画像';
     osPill.className = 'pill ' + (c.ssfpAvailable ? 'pill-blue' : 'pill-gray');
   }
   const stPill = document.getElementById('secSSFPStatusPill');
@@ -3597,13 +3597,13 @@ function renderSecurity() {
       stPill.textContent = '出口熔断拒网中';
     } else if (!c.ssfpAvailable) {
       stPill.className = 'pill pill-amber';
-      stPill.textContent = '订阅未含 SSFP 节点';
+      stPill.textContent = '订阅未含抗指纹节点';
     } else if (ssfpOn) {
       stPill.className = 'pill pill-green';
-      stPill.textContent = 'SSFP 已生效';
+      stPill.textContent = '抗指纹已生效';
     } else {
       stPill.className = 'pill pill-gray';
-      stPill.textContent = '标准 VLESS 模式';
+      stPill.textContent = '标准加速模式';
     }
   }
 
@@ -3613,25 +3613,26 @@ function renderSecurity() {
     sw.disabled = !builtinOn || !c.ssfpAvailable;
   }
 
-  // 4-Hop Live Traffic Pipeline
+  // 4-Hop Live Traffic Pipeline (full Chinese labels)
   const hopLocal = document.getElementById('secHopLocal');
   const hopLocalSub = document.getElementById('secHopLocalSub');
-  if (hopLocal) hopLocal.textContent = builtinOn ? '内置 Mihomo' : (s.online ? '外部代理' : '未启动');
-  if (hopLocalSub) hopLocalSub.textContent = builtinOn ? ((c.tunEnabled ? 'TUN 全局' : '系统代理') + ' :' + (c.mixedPort || 28933)) : '请先启用内置内核';
+  if (hopLocal) hopLocal.textContent = builtinOn ? '内置加速内核' : (s.online ? '外部代理' : '未启动');
+  if (hopLocalSub) hopLocalSub.textContent = builtinOn ? ((c.tunEnabled ? '全局虚拟网卡' : '系统代理') + ' · 端口 ' + (c.mixedPort || 28933)) : '请先启用内置内核';
 
   const hopGuard = document.getElementById('secHopGuard');
   const hopGuardVal = document.getElementById('secHopGuardVal');
   const hopGuardSub = document.getElementById('secHopGuardSub');
   if (hopGuard) hopGuard.className = 'sec-hop ' + (blocked ? 'blocked' : (builtinOn ? 'ok' : ''));
-  if (hopGuardVal) hopGuardVal.textContent = blocked ? 'SR-EXIT-GUARD · REJECT' : 'SR-EXIT-GUARD';
-  if (hopGuardSub) hopGuardSub.textContent = blocked ? '异常拒网防泄漏' : (builtinOn ? '放行 → ' + (c.exitGuardTarget || 'SmartRealm') : '待机中');
+  if (hopGuardVal) hopGuardVal.textContent = blocked ? '已熔断拒网' : (builtinOn ? '安全放行中' : '待机中');
+  if (hopGuardSub) hopGuardSub.textContent = blocked ? '出口异常已拦截外网' : (builtinOn ? '偏离固定出口自动断网' : '内置内核未运行');
 
   const hopGroup = document.getElementById('secHopGroup');
   const hopGroupVal = document.getElementById('secHopGroupVal');
   const hopGroupSub = document.getElementById('secHopGroupSub');
+  const ssfpCnName = isWindows ? '抗指纹 · Windows 通道' : '抗指纹 · 苹果通道';
   if (hopGroup) hopGroup.className = 'sec-hop ' + (ssfpOn ? 'ssfp' : (builtinOn ? 'ok' : ''));
-  if (hopGroupVal) hopGroupVal.textContent = ssfpOn ? ssfpGroup : 'SmartRealm';
-  if (hopGroupSub) hopGroupSub.textContent = ssfpOn ? 'eBPF SYN 伪装 + RTT 整形' : '标准 VLESS 固定出口链路';
+  if (hopGroupVal) hopGroupVal.textContent = ssfpOn ? ssfpCnName : '标准加速链路';
+  if (hopGroupSub) hopGroupSub.textContent = ssfpOn ? '指纹伪装 + 时序整形 (:8388)' : '原生加密传输 (:443)';
 
   const hopExit = document.getElementById('secHopExit');
   const hopExitVal = document.getElementById('secHopExitVal');
@@ -3639,7 +3640,7 @@ function renderSecurity() {
   const realExit = c.exitGuardLastIP || s.exitIP || c.expectedExit || '—';
   if (hopExit) hopExit.className = 'sec-hop ' + (blocked ? 'blocked' : (builtinOn && realExit !== '—' ? (ssfpOn ? 'ssfp' : 'ok') : ''));
   if (hopExitVal) hopExitVal.textContent = realExit;
-  if (hopExitSub) hopExitSub.textContent = c.activeExitNode ? ('节点 ' + c.activeExitNode) : (c.expectedExit ? ('目标 ' + c.expectedExit) : '等待探测');
+  if (hopExitSub) hopExitSub.textContent = c.activeExitNode ? ('落地节点 ' + c.activeExitNode) : (c.expectedExit ? ('固定出口 ' + c.expectedExit) : '等待探测');
 
   // Card 1: Exit Guard
   const gPill = document.getElementById('secGuardPill');
@@ -3659,7 +3660,10 @@ function renderSecurity() {
       : '尚未探测';
   }
   const elPPath = document.getElementById('secProbePath');
-  if (elPPath) elPPath.textContent = 'SR-EXIT-PROBE → ' + (c.exitGuardProbePath || 'SmartRealm');
+  if (elPPath) {
+    const pIsSsfp = (c.exitGuardProbePath || '').indexOf('SSFP') >= 0;
+    elPPath.textContent = pIsSsfp ? ssfpCnName : '标准加速通道';
+  }
 
   // Card 2: Active node
   const elNode = document.getElementById('secActiveNode');
@@ -3669,11 +3673,11 @@ function renderSecurity() {
   const ipv6Dot = document.getElementById('secRuleIpv6Dot');
   const ipv6Val = document.getElementById('secRuleIpv6Val');
   if (ipv6Dot) ipv6Dot.className = 'sec-rule-dot ' + (c.ipv6Rejected ? 'ok' : '');
-  if (ipv6Val) ipv6Val.textContent = c.ipv6Rejected ? '::/0 REJECT (已生效)' : '未检测到规则';
+  if (ipv6Val) ipv6Val.textContent = c.ipv6Rejected ? '已禁止公网 IPv6' : '未启用';
   const meshDot = document.getElementById('secRuleMeshDot');
   const meshVal = document.getElementById('secRuleMeshVal');
   if (meshDot) meshDot.className = 'sec-rule-dot ' + (c.meshBypassGuard ? 'ok' : '');
-  if (meshVal) meshVal.textContent = c.meshBypassGuard ? '100.64 → SR-MESH' : '组网未启用';
+  if (meshVal) meshVal.textContent = c.meshBypassGuard ? '专网流量直通' : '组网未启用';
 
   renderSecurityAudit();
 }
@@ -3723,7 +3727,7 @@ function renderSecurityAudit() {
     if (!list.length) {
       logBox.innerHTML = '<div style="padding:20px;text-align:center;color:var(--muted);font-size:12px;">暂无安全加固记录 — 点击上方「立即复检出口」或切换 SSFP 开关后，所有应用明细会实时记录在这里</div>';
     } else {
-      const kindLabel = { ssfp: 'SSFP', guard: '出口核验', rule: '规则', conn: '切流' };
+      const kindLabel = { ssfp: '抗指纹', guard: '出口核验', rule: '防泄漏', conn: '切流' };
       logBox.innerHTML = list.map(ev => {
         const lvCls = ev.level === 'err' ? ' lv-err' : (ev.level === 'warn' ? ' lv-warn' : '');
         const tagCls = ev.level === 'err' ? 'k-err' : ('k-' + (ev.kind || 'rule'));
@@ -3750,8 +3754,8 @@ function renderSecurityAudit() {
         const chains = [...(cn.chains || [])].reverse().join(' → ');
         const rule = [cn.rule, cn.rulePayload].filter(Boolean).join(',');
         const badge = hasSSFP
-          ? '<span class="pill pill-green" style="font-size:10.5px;padding:1px 7px;">SSFP 抗指纹</span>'
-          : '<span class="pill pill-blue" style="font-size:10.5px;padding:1px 7px;">标准 VLESS</span>';
+          ? '<span class="pill pill-green" style="font-size:10.5px;padding:1px 7px;">抗指纹通道</span>'
+          : '<span class="pill pill-blue" style="font-size:10.5px;padding:1px 7px;">标准通道</span>';
         return '<div class="sec-conn-row">' +
           '<div class="sec-conn-main">' +
             '<div class="sec-conn-host">' + esc(host) + '</div>' +
