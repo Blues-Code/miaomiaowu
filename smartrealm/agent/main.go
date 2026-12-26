@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "2.0.8"
+	agentVersion           = "2.0.9"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -412,6 +412,7 @@ type AgentConfig struct {
 	MeshMode                string `json:"meshMode,omitempty"` // off | builtin | external
 	DisableAutoUpgrade      bool   `json:"disableAutoUpgrade,omitempty"`
 	Theme                   string `json:"theme,omitempty"`
+	RemoteEnabled           bool   `json:"remoteEnabled,omitempty"`
 	RemotePermEnabled       bool   `json:"remotePermEnabled,omitempty"`
 	RemotePermSalt          string `json:"remotePermSalt,omitempty"`
 	RemotePermHash          string `json:"remotePermHash,omitempty"`
@@ -1800,7 +1801,17 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 	defer pubRemoteMgr.StopHost()
 	defer pubRemoteMgr.CloseAllViewerBridges()
 	meshMgr.SetRemoteManager(remoteMgr)
-	go remoteMgr.AdoptIfRunning(ctx, "")
+	if cfg.RemoteEnabled {
+		go func() {
+			if err := remoteMgr.Start(ctx, meshMgr.SelfIP()); err != nil {
+				log.Printf("remote: auto-start failed: %v", err)
+			} else {
+				pubRemoteMgr.StartHost(ctx)
+			}
+		}()
+	} else {
+		go remoteMgr.AdoptIfRunning(ctx, "")
+	}
 
 	if cfg.effectiveMeshMode() == "builtin" {
 		go func() {
@@ -2266,7 +2277,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			tid := "local-stopremote-" + time.Now().Format("150405.000")
 			trayTaskStart(tid, "本机", "stopRemote", "")
 			pubRemoteMgr.StopHost()
-			remoteMgr.Stop()
+			remoteMgr.DisableAndStop()
 			trayTaskFinish(tid, "", nil)
 		},
 		OnGrantRemote: func(pane string) {

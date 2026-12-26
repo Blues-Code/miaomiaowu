@@ -513,6 +513,13 @@ func (r *RemoteManager) Start(_ context.Context, meshIP string) error {
 	na := r.needsAccessPerm
 	r.mu.Unlock()
 
+	if r.cfg != nil && !r.cfg.RemoteEnabled {
+		r.cfg.RemoteEnabled = true
+		if r.cfgPath != "" {
+			_ = saveConfig(r.cfgPath, r.cfg)
+		}
+	}
+
 	r.restartHourlyRotatorIfNeeded()
 	log.Printf("remote: native %s remote host ready (port=%d needsScreen=%v needsAccess=%v)", r.host.Platform(), remoteDirectPort, ns, na)
 	return nil
@@ -543,6 +550,16 @@ func (r *RemoteManager) RefreshPermissions(_ context.Context) {
 	r.mu.Lock()
 	r.refreshPermStateLocked()
 	r.mu.Unlock()
+}
+
+func (r *RemoteManager) DisableAndStop() {
+	if r.cfg != nil && r.cfg.RemoteEnabled {
+		r.cfg.RemoteEnabled = false
+		if r.cfgPath != "" {
+			_ = saveConfig(r.cfgPath, r.cfg)
+		}
+	}
+	r.Stop()
 }
 
 func (r *RemoteManager) Stop() {
