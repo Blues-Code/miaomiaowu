@@ -228,6 +228,26 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
     gcTime: 0,
   });
   const [busy, setBusy] = useState<"host" | "probe" | null>(null);
+  const [hardeningBusy, setHardeningBusy] = useState<string | null>(null);
+  const [hardeningErr, setHardeningErr] = useState<string | null>(null);
+  async function triggerHardening(op: string, delayMs?: number) {
+    if (hardeningBusy) return;
+    setHardeningBusy(op);
+    setHardeningErr(null);
+    try {
+      await api.post("/api/smartrealm/overview", {
+        action: "hardening",
+        op,
+        ...(delayMs ? { delayMs } : {}),
+      });
+      await monitor.refetch();
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : "操作失败，请重试";
+      setHardeningErr(msg);
+    } finally {
+      setHardeningBusy(null);
+    }
+  }
   async function trigger(action: "host" | "probe") {
     if (busy) return;
     setBusy(action);
@@ -581,26 +601,6 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
       </span>
     </button>
   );
-  const [hardeningBusy, setHardeningBusy] = useState<string | null>(null);
-  const [hardeningErr, setHardeningErr] = useState<string | null>(null);
-  async function triggerHardening(op: string, delayMs?: number) {
-    if (hardeningBusy) return;
-    setHardeningBusy(op);
-    setHardeningErr(null);
-    try {
-      await api.post("/api/smartrealm/overview", {
-        action: "hardening",
-        op,
-        ...(delayMs ? { delayMs } : {}),
-      });
-      await monitor.refetch();
-    } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : "操作失败，请重试";
-      setHardeningErr(msg);
-    } finally {
-      setHardeningBusy(null);
-    }
-  }
 
   return (
     <main className={s.page}>
