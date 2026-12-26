@@ -1486,6 +1486,7 @@
               <div class="host-name">
                 <span id="meshSelfName">本机专网</span>
                 <span class="pill pill-gray" id="meshStatusPill">未开启</span>
+                <span class="pill pill-blue" id="meshEnginePill">内置 tsnet · 自建国内 Headscale</span>
                 <span class="pill pill-blue hidden" id="meshAcctPill"></span>
               </div>
               <div class="host-sub" id="meshSub">内置加密异地组网（免装 Tailscale），账号级 ACL 严格隔离，支持跨网直连 SSH / SMB / 内网服务</div>
@@ -4837,8 +4838,20 @@ function renderMesh() {
   }
 
   const pill = document.getElementById('meshStatusPill');
+  const enginePill = document.getElementById('meshEnginePill');
   const acctPill = document.getElementById('meshAcctPill');
   const sub = document.getElementById('meshSub');
+  if (enginePill) {
+    if (m.mode === 'external') {
+      enginePill.className = 'pill pill-purple';
+      enginePill.textContent = '系统 Tailscale 客户端';
+      enginePill.setAttribute('data-tip', '当前复用本机已安装的系统 Tailscale 虚拟网卡');
+    } else {
+      enginePill.className = 'pill pill-blue';
+      enginePill.textContent = '内置 tsnet · 自建国内 Headscale';
+      enginePill.setAttribute('data-tip', '灵域内置 WireGuard/tsnet 引擎，直连自建国内 Headscale 控制面（免装系统 Tailscale）');
+    }
+  }
   if (acctPill) {
     if (m.account) {
       acctPill.textContent = '@' + m.account;
