@@ -43,6 +43,22 @@ func ensureSystemProxyBypassHosts(hosts ...string) bool {
 	return false
 }
 
+// setMacTUNDNS directs macOS system DNS to Mihomo's TUN virtual subnet (198.18.0.2)
+// when TUN mode is active so DNS queries never leak out en0 to a LAN router (192.168.x.1)
+// where ISP/GFW DNS poisoning returns fake IPs (e.g. Facebook IPs for chatgpt.com).
+// When TUN is disabled or stopped, restores DHCP automatic DNS ("empty").
+func setMacTUNDNS(enable bool) {
+	services := listActiveMacNetworkServices()
+	for _, svc := range services {
+		if enable {
+			_ = exec.Command("networksetup", "-setdnsservers", svc, "198.18.0.2").Run()
+		} else {
+			_ = exec.Command("networksetup", "-setdnsservers", svc, "empty").Run()
+		}
+	}
+	_ = exec.Command("dscacheutil", "-flushcache").Run()
+}
+
 func setSystemProxy(enable bool, host string, port int) error {
 	services := listActiveMacNetworkServices()
 	bypass := []string{

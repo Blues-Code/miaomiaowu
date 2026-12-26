@@ -110,10 +110,25 @@ func (m *CoreManager) AdoptIfRunning(ctx context.Context) bool {
 	m.mu.Lock()
 	m.running = true
 	m.sysProxyOn = !m.cfg.DisableManagedSysProxy
+	tunOn := m.tunOn
 	m.lastErr = ""
 	m.mu.Unlock()
 	if !m.cfg.DisableManagedSysProxy {
 		_ = ensureSystemProxyBypassHosts(managedProxyBypassHosts()...)
+	}
+	if tunOn {
+		// Ensure macOS TUN DNS routes through 198.18.0.2 (anti-GFW DNS poisoning) and
+		// hot-reload config.yaml if a previous version had stale LAN route-exclude-address.
+		if raw, rerr := os.ReadFile(m.configYAMLPath()); rerr == nil && strings.Contains(string(raw), "- 192.168.0.0/16") {
+			if m.rewriteTUNInYAML(true) == nil {
+				if updated, uerr := os.ReadFile(m.configYAMLPath()); uerr == nil {
+					_, _, _ = clashRequest(ctx, managedControllerURL, m.secret, http.MethodPut, "/configs?force=true", map[string]string{
+						"payload": string(updated),
+					}, 8*time.Second)
+				}
+			}
+		}
+		setMacTUNDNS(true)
 	}
 	log.Printf("core: adopted live built-in mihomo after hot-upgrade (zero network drop)")
 	return true
@@ -694,6 +709,9 @@ func (m *CoreManager) Start(ctx context.Context) error {
 		}
 	}
 
+	if tunEnabled {
+		setMacTUNDNS(true)
+	}
 	m.cfg.ManagedEnabled = true
 	_ = saveConfig(m.cfgPath, m.cfg)
 	log.Printf("core: built-in mihomo started (controller=%s mixed=%d sysProxy=%v tun=%v)",
@@ -763,6 +781,7 @@ func (m *CoreManager) Stop() {
 	cmd := m.cmd
 	stopCh := m.stopCh
 	wasSysProxy := m.sysProxyOn
+	wasTun := m.tunOn
 	m.cmd = nil
 	m.running = false
 	m.sysProxyOn = false
@@ -787,6 +806,9 @@ func (m *CoreManager) Stop() {
 		}
 	}
 	_ = os.Remove(m.pidFilePath())
+	if wasTun {
+		setMacTUNDNS(false)
+	}
 	if wasSysProxy {
 		if err := setSystemProxy(false, "", 0); err != nil {
 			log.Printf("core: restore system proxy warning: %v", err)
@@ -851,6 +873,9 @@ func (m *CoreManager) SetTUN(ctx context.Context, enable bool) error {
 	m.mu.Unlock()
 	_ = saveConfig(m.cfgPath, m.cfg)
 
+	if !enable {
+		setMacTUNDNS(false)
+	}
 	if err := m.rewriteTUNInYAML(enable); err != nil {
 		return err
 	}

@@ -118,6 +118,8 @@ func setSystemProxy(enable bool, host string, port int) error {
 	return nil
 }
 
+func setMacTUNDNS(_ bool) {}
+
 func ensureTUNPrivilege(binPath string) error {
 	// Check whether current process has Administrator privileges (required by Wintun)
 	cmd := exec.Command("net", "session")

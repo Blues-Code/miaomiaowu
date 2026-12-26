@@ -21,6 +21,8 @@ func setSystemProxy(enable bool, host string, port int) error {
 	return nil
 }
 
+func setMacTUNDNS(_ bool) {}
+
 func ensureTUNPrivilege(binPath string) error {
 	if os.Geteuid() == 0 {
 		return nil
