@@ -43,11 +43,35 @@ type Line = {
   ok: number;
   tests: number;
 };
+export type HardeningStatus = {
+  ntp: boolean;
+  bbr: string;
+  tcpRmemMax: number;
+  conntrackAcct: boolean;
+  ssfpActive: boolean;
+  ssfpVersion: string;
+  ebpf: {
+    rewritten: number;
+    unchanged: number;
+    adjust_fail: number;
+    parse_fail: number;
+    marked: number;
+  };
+  latencyActive: boolean;
+  handshakeDelayMs: number;
+  handshakeJitterMs: number;
+  ackDelayMs: number;
+  dropped: number;
+  overlimits: number;
+  updatedAt?: number;
+};
+
 export type Status = {
   time: number;
   network: { time: number; ip: string | null; lines: Line[] } | null;
   clients: Record<number, Client>;
   subscriptionVisits?: Record<string, { client: string; visited: number }>;
+  hardening?: HardeningStatus;
   samples?: number[][];
   host?: {
     uptime: number;

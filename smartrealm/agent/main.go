@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "2.2.1"
+	agentVersion           = "2.2.2"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -438,6 +438,7 @@ type AgentConfig struct {
 	ManagedSecret          string `json:"managedSecret,omitempty"`
 	ManagedTUN             bool   `json:"managedTun,omitempty"`
 	ManagedAllowLAN        bool   `json:"managedAllowLan,omitempty"`
+	SSFPMode               bool   `json:"ssfpMode,omitempty"`
 	DisableManagedSysProxy bool   `json:"disableManagedSysProxy,omitempty"`
 	MeshEnabled             bool   `json:"meshEnabled,omitempty"`
 	MeshMode                string `json:"meshMode,omitempty"` // off | builtin | external
@@ -2171,6 +2172,13 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			pCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
 			coreMgr.TriggerExitGuardProbe(pCtx)
+		},
+		OnSetSSFPMode: func(enable bool) {
+			sCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+			defer cancel()
+			if err := coreMgr.SetSSFPMode(sCtx, enable); err != nil {
+				log.Printf("core: SetSSFPMode(%v) failed: %v", enable, err)
+			}
 		},
 		OnStartCore: func() {
 			tid := "local-startcore-" + time.Now().Format("150405.000")

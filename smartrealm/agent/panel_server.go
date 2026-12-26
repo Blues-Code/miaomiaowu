@@ -154,6 +154,7 @@ type trayCallbacks struct {
 	OnRelaunch          func()
 	OnStartCore         func()
 	OnProbeExitGuard    func()
+	OnSetSSFPMode       func(enable bool)
 	OnStopCore          func()
 	OnMigrateCore       func()
 	OnToggleSysProxy    func()
@@ -1757,6 +1758,10 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		case "probeExitGuard":
 			if cb.OnProbeExitGuard != nil {
 				go cb.OnProbeExitGuard()
+			}
+		case "setSSFPMode":
+			if cb.OnSetSSFPMode != nil && req.Enabled != nil {
+				go cb.OnSetSSFPMode(*req.Enabled)
 			}
 		case "stopCore":
 			if cb.OnStopCore != nil {

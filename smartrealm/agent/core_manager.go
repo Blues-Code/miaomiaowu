@@ -46,6 +46,9 @@ type coreEngineStatus struct {
 	ExitGuardReason  string `json:"exitGuardReason,omitempty"`
 	ExitGuardLastIP  string `json:"exitGuardLastIP,omitempty"`
 	ExpectedExit     string `json:"expectedExit,omitempty"`
+	SSFPAvailable    bool   `json:"ssfpAvailable,omitempty"`
+	SSFPEnabled      bool   `json:"ssfpEnabled,omitempty"`
+	SSFPGroup        string `json:"ssfpGroup,omitempty"`
 }
 
 type CoreManager struct {
@@ -59,6 +62,8 @@ type CoreManager struct {
 	tunOn            bool
 	allowLanOn       bool
 	meshRouteOn      bool
+	ssfpAvailable    bool
+	ssfpEnabled      bool
 	exitGuardBlocked bool
 	exitGuardReason  string
 	exitGuardLastIP  string
@@ -66,6 +71,13 @@ type CoreManager struct {
 	lastErr          string
 	secret           string
 	stopCh           chan struct{}
+}
+
+func ssfpTargetGroupForOS() string {
+	if runtime.GOOS == "windows" {
+		return "SSFP · Windows"
+	}
+	return "SSFP · Apple"
 }
 
 func newCoreManager(cfgPath string, cfg *AgentConfig) *CoreManager {
@@ -84,6 +96,7 @@ func newCoreManager(cfgPath string, cfg *AgentConfig) *CoreManager {
 		tunOn:       cfg.ManagedTUN,
 		allowLanOn:  cfg.ManagedAllowLAN,
 		meshRouteOn: cfg.MeshEnabled && cfg.MeshMode != "system",
+		ssfpEnabled: cfg.SSFPMode,
 	}
 }
 
@@ -132,9 +145,11 @@ func (m *CoreManager) AdoptIfRunning(ctx context.Context) bool {
 	}
 	if raw, rerr := os.ReadFile(m.configYAMLPath()); rerr == nil {
 		rawStr := string(raw)
+		m.detectSSFPAvailability(rawStr)
 		needsReload := (tunOn && strings.Contains(rawStr, "- 192.168.0.0/16")) ||
 			(meshOn && !strings.Contains(rawStr, "SR-MESH")) ||
-			(strings.Contains(rawStr, "SmartRealm") && !strings.Contains(rawStr, exitGuardGroupName))
+			(strings.Contains(rawStr, "SmartRealm") && !strings.Contains(rawStr, exitGuardGroupName)) ||
+			(strings.Contains(rawStr, ssfpTargetGroupForOS()) && !strings.Contains(rawStr, `"`+ssfpTargetGroupForOS()+`"`))
 		if needsReload && m.rewriteTUNInYAML(tunOn) == nil {
 			if updated, uerr := os.ReadFile(m.configYAMLPath()); uerr == nil {
 				_, _, _ = clashRequest(ctx, managedControllerURL, m.secret, http.MethodPut, "/configs?force=true", map[string]string{
@@ -142,6 +157,9 @@ func (m *CoreManager) AdoptIfRunning(ctx context.Context) bool {
 				}, 8*time.Second)
 			}
 		}
+	}
+	if m.cfg.SSFPMode {
+		_ = m.applyActiveExitGroup(ctx)
 	}
 	if tunOn {
 		setSystemTUNDNS(true)
@@ -233,6 +251,9 @@ func (m *CoreManager) Status(externalActive bool) coreEngineStatus {
 		ExitGuardReason:  m.exitGuardReason,
 		ExitGuardLastIP:  m.exitGuardLastIP,
 		ExpectedExit:     expectedExit,
+		SSFPAvailable:    m.ssfpAvailable,
+		SSFPEnabled:      m.ssfpEnabled && m.ssfpAvailable,
+		SSFPGroup:        ssfpTargetGroupForOS(),
 	}
 }
 
@@ -560,6 +581,7 @@ func (m *CoreManager) SyncSubscription(ctx context.Context, overrideURL string) 
 	if err := os.Rename(tmp, m.configYAMLPath()); err != nil {
 		return err
 	}
+	m.detectSSFPAvailability(merged)
 	log.Printf("core: synced subscription profile (%d bytes, tun=%v)", len(merged), tunEnabled)
 	return nil
 }
@@ -661,7 +683,15 @@ func buildManagedMihomoYAML(raw, ctrlAddr, secret string, mixedPort int, tunEnab
 			filtered = append(filtered, fmt.Sprintf("  - {name: %s, type: socks5, server: 127.0.0.1, port: %d, udp: false}", meshSocksProxyName, meshSocksPort))
 		}
 		if isTopLevel && lowerTrim == "proxy-groups:" && hasSmartRealmGroup {
-			filtered = append(filtered, fmt.Sprintf("  - {name: %s, type: select, proxies: [SmartRealm, REJECT]}", exitGuardGroupName))
+			egProxies := []string{"SmartRealm"}
+			if strings.Contains(raw, "SSFP · Apple") {
+				egProxies = append(egProxies, `"SSFP · Apple"`)
+			}
+			if strings.Contains(raw, "SSFP · Windows") {
+				egProxies = append(egProxies, `"SSFP · Windows"`)
+			}
+			egProxies = append(egProxies, "REJECT")
+			filtered = append(filtered, fmt.Sprintf("  - {name: %s, type: select, proxies: [%s]}", exitGuardGroupName, strings.Join(egProxies, ", ")))
 		}
 		if isTopLevel && lowerTrim == "rules:" {
 			if meshRouteEnable {
@@ -799,6 +829,12 @@ func (m *CoreManager) Start(ctx context.Context) error {
 
 	if tunEnabled {
 		setSystemTUNDNS(true)
+	}
+	if raw, rerr := os.ReadFile(m.configYAMLPath()); rerr == nil {
+		m.detectSSFPAvailability(string(raw))
+	}
+	if m.cfg.SSFPMode {
+		_ = m.applyActiveExitGroup(ctx)
 	}
 	m.cfg.ManagedEnabled = true
 	_ = saveConfig(m.cfgPath, m.cfg)
@@ -1260,7 +1296,7 @@ func (m *CoreManager) setExitGuardBlocked(ctx context.Context, blocked bool, rea
 	secret := m.secret
 	m.mu.Unlock()
 
-	target := "SmartRealm"
+	target := m.desiredActiveExitGroup()
 	if blocked {
 		target = "REJECT"
 	}
@@ -1304,4 +1340,58 @@ func (m *CoreManager) severExitGuardConnections(ctx context.Context, secret stri
 			}
 		}
 	}
+}
+
+func (m *CoreManager) detectSSFPAvailability(yamlText string) {
+	avail := strings.Contains(yamlText, ssfpTargetGroupForOS())
+	m.mu.Lock()
+	m.ssfpAvailable = avail
+	m.mu.Unlock()
+}
+
+func (m *CoreManager) desiredActiveExitGroup() string {
+	m.mu.Lock()
+	en := m.ssfpEnabled && m.ssfpAvailable
+	m.mu.Unlock()
+	if en {
+		return ssfpTargetGroupForOS()
+	}
+	return "SmartRealm"
+}
+
+func (m *CoreManager) applyActiveExitGroup(ctx context.Context) error {
+	m.mu.Lock()
+	running := m.running
+	blocked := m.exitGuardBlocked
+	secret := m.secret
+	m.mu.Unlock()
+	if !running || blocked {
+		return nil
+	}
+	target := m.desiredActiveExitGroup()
+	_, _, err := clashRequest(ctx, managedControllerURL, secret, http.MethodPut, "/proxies/"+exitGuardGroupName, map[string]any{
+		"name": target,
+	}, 4*time.Second)
+	if err == nil {
+		log.Printf("core: exit group %s -> %s", exitGuardGroupName, target)
+	}
+	return err
+}
+
+// SetSSFPMode toggles per-device SSFP anti-fingerprint + RTT-shaping exit group on this client only.
+func (m *CoreManager) SetSSFPMode(ctx context.Context, enable bool) error {
+	if raw, err := os.ReadFile(m.configYAMLPath()); err == nil {
+		m.detectSSFPAvailability(string(raw))
+	}
+	m.mu.Lock()
+	avail := m.ssfpAvailable
+	if enable && !avail {
+		m.mu.Unlock()
+		return errors.New("当前订阅未包含 SSFP 抗指纹节点，请先更新订阅")
+	}
+	m.ssfpEnabled = enable
+	m.cfg.SSFPMode = enable
+	m.mu.Unlock()
+	_ = saveConfig(m.cfgPath, m.cfg)
+	return m.applyActiveExitGroup(ctx)
 }

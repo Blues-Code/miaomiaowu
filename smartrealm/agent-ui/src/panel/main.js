@@ -2245,6 +2245,16 @@ function renderOverview() {
   }
 
   document.getElementById('heroExitChip').textContent = s.exitIP ? ('出口 ' + s.exitIP) : '出口 —';
+  const ssfpPill = document.getElementById('heroSSFPPill');
+  if (ssfpPill) {
+    const avail = !!core.ssfpAvailable;
+    ssfpPill.classList.toggle('hidden', !avail);
+    if (avail) {
+      const on = !!core.ssfpEnabled;
+      ssfpPill.className = 'pill pill-click ' + (on ? 'pill-green' : 'pill-gray');
+      ssfpPill.textContent = on ? ('抗指纹 ' + (core.ssfpGroup || 'SSFP') + ' · 已开启') : '抗指纹 SSFP · 未开启';
+    }
+  }
   document.getElementById('btnMeasure').disabled = !online;
   document.getElementById('btnAll').disabled = !online;
   document.getElementById('btnAuto').disabled = !online;
@@ -3259,8 +3269,15 @@ document.addEventListener('visibilitychange', () => {
 
 if (uiVisible) startPolling();
 
+function toggleSSFPMode() {
+  const core = (state && state.core) || {};
+  const next = !core.ssfpEnabled;
+  doAction('setSSFPMode', next ? '正在切换至 SSFP 抗指纹模式…' : '正在切回标准 VLESS 链路…', { enabled: next });
+}
+
 // Expose panel handlers for HTML inline event attributes
 Object.assign(window, {
+  toggleSSFPMode,
   resolveTheme,
   applyTheme,
   showToast,

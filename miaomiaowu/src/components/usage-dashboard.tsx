@@ -581,6 +581,24 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
       </span>
     </button>
   );
+  const [hardeningBusy, setHardeningBusy] = useState<string | null>(null);
+  async function triggerHardening(action: string, delayMs?: number) {
+    if (hardeningBusy) return;
+    setHardeningBusy(action);
+    try {
+      await api.post("/api/smartrealm/overview", {
+        command: "hardening",
+        action,
+        ...(delayMs ? { delayMs } : {}),
+      });
+      await monitor.refetch();
+    } catch {
+      // handled cleanly by state refresh
+    } finally {
+      setHardeningBusy(null);
+    }
+  }
+
   return (
     <main className={s.page}>
       <Operations
@@ -623,7 +641,180 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
               },
             }}
           />
-        ) : (
+        ) : null}
+        {profile.data?.is_admin && live?.hardening && (
+          <section
+            style={{
+              marginTop: 14,
+              padding: "14px 16px",
+              borderRadius: 14,
+              border: "1px solid var(--border)",
+              background: "var(--card)",
+              display: "grid",
+              gap: 12,
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                flexWrap: "wrap",
+                gap: 8,
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <strong style={{ fontSize: 13.5 }}>落地机抗指纹与时序加固（{SR_TARGET_IP}）</strong>
+                <span
+                  style={{
+                    fontSize: 11,
+                    padding: "2px 8px",
+                    borderRadius: 999,
+                    background: "rgba(16,185,129,0.12)",
+                    color: "#059669",
+                    fontWeight: 600,
+                  }}
+                >
+                  仅影响 SSFP 独立端口 · 443 主链路 0 影响
+                </span>
+              </div>
+              <span style={{ fontSize: 11.5, color: "var(--muted-foreground)" }}>
+                SSFP {live.hardening.ssfpVersion ? `v${live.hardening.ssfpVersion}` : ""} · ens3 eBPF + nftables
+              </span>
+            </div>
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+                gap: 10,
+              }}
+            >
+              <div
+                style={{
+                  padding: "10px 12px",
+                  borderRadius: 10,
+                  border: "1px solid var(--border)",
+                  background: "var(--background)",
+                  display: "grid",
+                  gap: 6,
+                }}
+              >
+                <div style={{ fontSize: 12, fontWeight: 600 }}>1. 内核与时钟基线</div>
+                <div style={{ fontSize: 11.5, color: "var(--muted-foreground)", display: "flex", flexWrap: "wrap", gap: 6 }}>
+                  <span>NTP: {live.hardening.ntp ? "已同步 ✓" : "未同步"}</span>
+                  <span>·</span>
+                  <span>拥塞: {live.hardening.bbr || "—"}</span>
+                  <span>·</span>
+                  <span>rmem: {Math.round((live.hardening.tcpRmemMax || 0) / 1048576)}MB</span>
+                  <span>·</span>
+                  <span>conntrack: {live.hardening.conntrackAcct ? "开启 ✓" : "关闭"}</span>
+                </div>
+              </div>
+              <div
+                style={{
+                  padding: "10px 12px",
+                  borderRadius: 10,
+                  border: "1px solid var(--border)",
+                  background: "var(--background)",
+                  display: "grid",
+                  gap: 6,
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                  <span style={{ fontSize: 12, fontWeight: 600 }}>
+                    2. SSFP eBPF 指纹伪装
+                  </span>
+                  <button
+                    type="button"
+                    disabled={!!hardeningBusy}
+                    onClick={() => triggerHardening(live.hardening!.ssfpActive ? "ssfp_off" : "ssfp_on")}
+                    style={{
+                      fontSize: 11,
+                      padding: "2px 10px",
+                      borderRadius: 999,
+                      border: "1px solid var(--border)",
+                      cursor: hardeningBusy ? "wait" : "pointer",
+                      background: live.hardening.ssfpActive ? "rgba(16,185,129,0.14)" : "var(--muted)",
+                      color: live.hardening.ssfpActive ? "#059669" : "var(--muted-foreground)",
+                      fontWeight: 600,
+                    }}
+                  >
+                    {hardeningBusy === "ssfp_on" || hardeningBusy === "ssfp_off"
+                      ? "切换中…"
+                      : live.hardening.ssfpActive
+                        ? "运行中 · 点击停用"
+                        : "已停用 · 点击开启"}
+                  </button>
+                </div>
+                <div style={{ fontSize: 11.5, color: "var(--muted-foreground)" }}>
+                  已改写 SYN <strong>{live.hardening.ebpf.rewritten}</strong> · 漏改 {live.hardening.ebpf.unchanged} · 失败 {live.hardening.ebpf.adjust_fail}
+                </div>
+              </div>
+              <div
+                style={{
+                  padding: "10px 12px",
+                  borderRadius: 10,
+                  border: "1px solid var(--border)",
+                  background: "var(--background)",
+                  display: "grid",
+                  gap: 6,
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                  <span style={{ fontSize: 12, fontWeight: 600 }}>
+                    3. 双段 RTT 时序整形
+                  </span>
+                  <button
+                    type="button"
+                    disabled={!!hardeningBusy}
+                    onClick={() => triggerHardening(live.hardening!.latencyActive ? "latency_off" : "latency_on")}
+                    style={{
+                      fontSize: 11,
+                      padding: "2px 10px",
+                      borderRadius: 999,
+                      border: "1px solid var(--border)",
+                      cursor: hardeningBusy ? "wait" : "pointer",
+                      background: live.hardening.latencyActive ? "rgba(16,185,129,0.14)" : "var(--muted)",
+                      color: live.hardening.latencyActive ? "#059669" : "var(--muted-foreground)",
+                      fontWeight: 600,
+                    }}
+                  >
+                    {hardeningBusy === "latency_on" || hardeningBusy === "latency_off"
+                      ? "切换中…"
+                      : live.hardening.latencyActive
+                        ? `运行中 ${live.hardening.handshakeDelayMs}±${live.hardening.handshakeJitterMs}ms`
+                        : "已停用 · 点击开启"}
+                  </button>
+                </div>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 11.5, color: "var(--muted-foreground)", gap: 6 }}>
+                  <span>丢包 {live.hardening.dropped} · 超限 {live.hardening.overlimits}</span>
+                  <span style={{ display: "inline-flex", gap: 4 }}>
+                    {[145, 165, 185].map((ms) => (
+                      <button
+                        key={ms}
+                        type="button"
+                        disabled={!!hardeningBusy}
+                        onClick={() => triggerHardening("latency_set", ms)}
+                        style={{
+                          fontSize: 10.5,
+                          padding: "1px 6px",
+                          borderRadius: 6,
+                          border: "1px solid var(--border)",
+                          cursor: hardeningBusy ? "wait" : "pointer",
+                          background: live.hardening!.handshakeDelayMs === ms ? "var(--primary)" : "transparent",
+                          color: live.hardening!.handshakeDelayMs === ms ? "var(--primary-foreground)" : "var(--muted-foreground)",
+                        }}
+                      >
+                        {ms}ms
+                      </button>
+                    ))}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </section>
+        )}
+        {!live && (
           <p className="mb-4 text-muted-foreground">
             {monitor.isError
               ? "实时监控暂不可用，保留上次流量统计"
