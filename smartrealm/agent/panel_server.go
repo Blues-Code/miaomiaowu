@@ -769,11 +769,7 @@ func taskActionLabel(action string) string {
 }
 
 func resolveTasksFilePath() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(home, ".smartrealm-agent", "tasks.json")
+	return filepath.Join(agentDataDir(), "tasks.json")
 }
 
 func loadTrayTasks() {
@@ -991,11 +987,7 @@ type logEntryItem struct {
 }
 
 func resolveAgentLogPath() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(home, ".smartrealm-agent", "agent.log")
+	return filepath.Join(agentDataDir(), "agent.log")
 }
 
 func parseOneAgentLogLine(line string) logEntryItem {

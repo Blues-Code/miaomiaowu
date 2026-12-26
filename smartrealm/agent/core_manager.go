@@ -75,11 +75,7 @@ func newCoreManager(cfgPath string, cfg *AgentConfig) *CoreManager {
 }
 
 func (m *CoreManager) coreDir() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return filepath.Join(".", "core")
-	}
-	return filepath.Join(home, ".smartrealm-agent", "core")
+	return filepath.Join(agentDataDir(), "core")
 }
 
 func (m *CoreManager) binaryPath() string {

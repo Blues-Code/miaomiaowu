@@ -192,8 +192,8 @@ if [ "$GOOS" = "darwin" ]; then
   <array><string>${TARGET}</string><string>run</string></array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><false/>
-  <key>StandardOutPath</key><string>${HOME}/.smartrealm-agent/agent.log</string>
-  <key>StandardErrorPath</key><string>${HOME}/.smartrealm-agent/agent.log</string>
+  <key>StandardOutPath</key><string>${HOME}/.cloudrealm/agent.log</string>
+  <key>StandardErrorPath</key><string>${HOME}/.cloudrealm/agent.log</string>
 </dict>
 </plist>
 EOF

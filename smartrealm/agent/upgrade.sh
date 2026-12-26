@@ -10,7 +10,10 @@ RELEASE_PUB_PEM='-----BEGIN PUBLIC KEY-----
 MCowBQYDK2VwAyEAiilhajmpY4aoM56uN/saQIxtFf6Hzq1aJCZTDzYWvh0=
 -----END PUBLIC KEY-----'
 
-CFG_FILE="${HOME}/.smartrealm-agent/config.json"
+CFG_FILE="${HOME}/.cloudrealm/config.json"
+if [ ! -f "$CFG_FILE" ] && [ -f "${HOME}/.smartrealm-agent/config.json" ]; then
+  CFG_FILE="${HOME}/.smartrealm-agent/config.json"
+fi
 SERVER="${SR_SERVER:-}"
 
 while [ $# -gt 0 ]; do

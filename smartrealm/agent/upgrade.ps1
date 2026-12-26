@@ -5,7 +5,11 @@
 $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072
 
-$CfgPath = Join-Path $env:USERPROFILE ".smartrealm-agent\config.json"
+$CfgPath = Join-Path $env:USERPROFILE ".cloudrealm\config.json"
+if (-not (Test-Path $CfgPath)) {
+    $LegacyCfg = Join-Path $env:USERPROFILE ".smartrealm-agent\config.json"
+    if (Test-Path $LegacyCfg) { $CfgPath = $LegacyCfg }
+}
 $Server = $env:SR_SERVER
 if (-not $Server -and (Test-Path $CfgPath)) {
     $Server = (Get-Content $CfgPath -Raw | ConvertFrom-Json).server

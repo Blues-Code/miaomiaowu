@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "2.0.9"
+	agentVersion           = "2.1.0"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -438,12 +438,87 @@ func jsonUnmarshalHelper(data []byte, v any) error {
 	return json.Unmarshal(data, v)
 }
 
-func defaultConfigPath() string {
-	home, err := os.UserHomeDir()
+var (
+	agentDataDirOnce sync.Once
+	agentDataDirPath string
+)
+
+func copyFileSimple(src, dst string, mode os.FileMode) error {
+	in, err := os.Open(src)
 	if err != nil {
-		return "smartrealm-agent.json"
+		return err
 	}
-	return filepath.Join(home, ".smartrealm-agent", "config.json")
+	defer in.Close()
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		return err
+	}
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+	if err != nil {
+		return err
+	}
+	_, cerr := io.Copy(out, in)
+	serr := out.Close()
+	if cerr != nil {
+		return cerr
+	}
+	return serr
+}
+
+func migrateLegacyDataDir(home string) string {
+	newDir := filepath.Join(home, ".cloudrealm")
+	oldDir := filepath.Join(home, ".smartrealm-agent")
+	if _, err := os.Stat(filepath.Join(newDir, "config.json")); err == nil {
+		return newDir
+	}
+	st, err := os.Lstat(oldDir)
+	if err != nil || !st.IsDir() {
+		return newDir
+	}
+	// If newDir doesn't exist yet, try instant atomic rename first.
+	if _, nerr := os.Stat(newDir); os.IsNotExist(nerr) {
+		if rerr := os.Rename(oldDir, newDir); rerr == nil {
+			return newDir
+		}
+	}
+	// Fallback (e.g. Windows hot-upgrade while mihomo.exe holds a handle in oldDir/core):
+	// copy files into ~/.cloudrealm so all config, keys, tsnet state, and core binaries carry over seamlessly.
+	_ = os.MkdirAll(newDir, 0o700)
+	_ = filepath.Walk(oldDir, func(p string, info os.FileInfo, werr error) error {
+		if werr != nil || info == nil {
+			return nil
+		}
+		rel, rerr := filepath.Rel(oldDir, p)
+		if rerr != nil || rel == "." {
+			return nil
+		}
+		dst := filepath.Join(newDir, rel)
+		if info.IsDir() {
+			_ = os.MkdirAll(dst, info.Mode().Perm())
+			return nil
+		}
+		if _, exists := os.Stat(dst); exists == nil {
+			return nil
+		}
+		_ = copyFileSimple(p, dst, info.Mode().Perm())
+		return nil
+	})
+	return newDir
+}
+
+func agentDataDir() string {
+	agentDataDirOnce.Do(func() {
+		home, err := os.UserHomeDir()
+		if err != nil || strings.TrimSpace(home) == "" {
+			agentDataDirPath = filepath.Join(".", ".cloudrealm")
+			return
+		}
+		agentDataDirPath = migrateLegacyDataDir(home)
+	})
+	return agentDataDirPath
+}
+
+func defaultConfigPath() string {
+	return filepath.Join(agentDataDir(), "config.json")
 }
 
 func loadConfig(path string) (*AgentConfig, error) {
@@ -987,11 +1062,7 @@ var (
 )
 
 func trafficFilePath() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(home, ".smartrealm-agent", "traffic.json")
+	return filepath.Join(agentDataDir(), "traffic.json")
 }
 
 func loadTrafficTotals() {

@@ -105,11 +105,7 @@ func (r *RemoteManager) IsNativeHost() bool {
 }
 
 func (r *RemoteManager) legacyRemoteDir() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(home, ".smartrealm-agent", "remote")
+	return filepath.Join(agentDataDir(), "remote")
 }
 
 // cleanupLegacyTailRemote stops and removes any leftover third-party TailRemote binary

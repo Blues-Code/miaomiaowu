@@ -31,7 +31,7 @@ func defaultActivationServer() string {
 }
 
 // enrollInProcess performs Ed25519 key generation + X-SR-Enroll pairing directly inside the GUI app,
-// persists ~/.smartrealm-agent/config.json, and registers OS login autostart.
+// persists ~/.cloudrealm/config.json, and registers OS login autostart.
 func enrollInProcess(ctx context.Context, server, token, label, cfgPath string) (*AgentConfig, error) {
 	token = strings.TrimSpace(token)
 	if token == "" {
@@ -197,9 +197,8 @@ func setLoginAutostartEnabled(enable bool) error {
 		if resolved, rerr := filepath.EvalSymlinks(exePath); rerr == nil && resolved != "" {
 			exePath = resolved
 		}
-		home, _ := os.UserHomeDir()
 		_ = os.MkdirAll(filepath.Dir(plistPath), 0o755)
-		logPath := filepath.Join(home, ".smartrealm-agent", "agent.log")
+		logPath := filepath.Join(agentDataDir(), "agent.log")
 		_ = os.MkdirAll(filepath.Dir(logPath), 0o700)
 		plist := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

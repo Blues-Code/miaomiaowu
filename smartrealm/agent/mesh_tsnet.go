@@ -64,11 +64,7 @@ func (m *MeshManager) SetRemoteManager(r *RemoteManager) {
 }
 
 func (m *MeshManager) stateDir() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return filepath.Join(".", "tsnet")
-	}
-	return filepath.Join(home, ".smartrealm-agent", "tsnet")
+	return filepath.Join(agentDataDir(), "tsnet")
 }
 
 func (m *MeshManager) hasExistingState() bool {

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -73,5 +75,33 @@ func TestBuildManagedMihomoYAMLInjectsDirectAndFakeIPFilter(t *testing.T) {
 	}
 	if strings.Count(out2, "'mesh.example.test'") != 1 {
 		t.Fatalf("duplicate fake-ip-filter after rewrite:\n%s", out2)
+	}
+}
+
+func TestMigrateLegacyDataDir(t *testing.T) {
+	home := t.TempDir()
+	oldDir := filepath.Join(home, ".smartrealm-agent")
+	if err := os.MkdirAll(filepath.Join(oldDir, "tsnet"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldDir, "config.json"), []byte(`{"deviceId":"abc"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldDir, "tsnet", "tailscaled.state"), []byte("state-data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	got := migrateLegacyDataDir(home)
+	want := filepath.Join(home, ".cloudrealm")
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	raw, err := os.ReadFile(filepath.Join(want, "config.json"))
+	if err != nil || string(raw) != `{"deviceId":"abc"}` {
+		t.Fatalf("migrated config.json mismatch: %q err=%v", string(raw), err)
+	}
+	st, err := os.ReadFile(filepath.Join(want, "tsnet", "tailscaled.state"))
+	if err != nil || string(st) != "state-data" {
+		t.Fatalf("migrated tsnet state mismatch: %q err=%v", string(st), err)
 	}
 }
