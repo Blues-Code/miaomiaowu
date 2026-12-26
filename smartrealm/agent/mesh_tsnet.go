@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"tailscale.com/logtail"
 	"tailscale.com/net/tshttpproxy"
 	"tailscale.com/tsnet"
 )
@@ -183,6 +184,7 @@ func (m *MeshManager) Start(ctx context.Context) error {
 	appendNoProxyEnv(bypassHosts...)
 	_ = os.Setenv("TS_FORCE_NOISE_443", "1")
 	_ = os.Setenv("TS_NO_LOGS_NO_SUPPORT", "1")
+	logtail.Disable()
 	tshttpproxy.SetSelfProxy(fmt.Sprintf("127.0.0.1:%d", managedMixedPort))
 	if ensureSystemProxyBypassHosts(bypassHosts...) {
 		log.Printf("tsnet: updated system proxy bypass for %v", bypassHosts)
