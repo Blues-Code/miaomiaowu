@@ -507,13 +507,14 @@ func (r *RemoteManager) Start(_ context.Context, meshIP string) error {
 	r.refreshPermStateLocked()
 	ns := r.needsScreenPerm
 	na := r.needsAccessPerm
+	needSave := r.cfg != nil && !r.cfg.RemoteEnabled
+	if needSave {
+		r.cfg.RemoteEnabled = true
+	}
 	r.mu.Unlock()
 
-	if r.cfg != nil && !r.cfg.RemoteEnabled {
-		r.cfg.RemoteEnabled = true
-		if r.cfgPath != "" {
-			_ = saveConfig(r.cfgPath, r.cfg)
-		}
+	if needSave && r.cfgPath != "" {
+		_ = saveConfig(r.cfgPath, r.cfg)
 	}
 
 	r.restartHourlyRotatorIfNeeded()
@@ -549,11 +550,14 @@ func (r *RemoteManager) RefreshPermissions(_ context.Context) {
 }
 
 func (r *RemoteManager) DisableAndStop() {
-	if r.cfg != nil && r.cfg.RemoteEnabled {
+	r.mu.Lock()
+	needSave := r.cfg != nil && r.cfg.RemoteEnabled
+	if needSave {
 		r.cfg.RemoteEnabled = false
-		if r.cfgPath != "" {
-			_ = saveConfig(r.cfgPath, r.cfg)
-		}
+	}
+	r.mu.Unlock()
+	if needSave && r.cfgPath != "" {
+		_ = saveConfig(r.cfgPath, r.cfg)
 	}
 	r.Stop()
 }

@@ -128,7 +128,7 @@ func (m *CoreManager) AdoptIfRunning(ctx context.Context) bool {
 				}
 			}
 		}
-		setMacTUNDNS(true)
+		setSystemTUNDNS(true)
 	}
 	log.Printf("core: adopted live built-in mihomo after hot-upgrade (zero network drop)")
 	return true
@@ -553,6 +553,32 @@ func buildManagedMihomoYAML(raw, ctrlAddr, secret string, mixedPort int, tunEnab
 	skipIndented := false
 	lowerRaw := strings.ToLower(raw)
 
+	// Pre-scan fake-ip-filter section only (avoid whole-file false positives if host appears elsewhere)
+	inFakeIP := false
+	fakeIPIndent := -1
+	existingFakeIP := make(map[string]struct{})
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		curIndent := len(line) - len(strings.TrimLeft(line, " \t"))
+		if strings.ToLower(trimmed) == "fake-ip-filter:" {
+			inFakeIP = true
+			fakeIPIndent = curIndent
+			continue
+		}
+		if inFakeIP {
+			if curIndent <= fakeIPIndent {
+				inFakeIP = false
+			} else if strings.HasPrefix(trimmed, "-") {
+				val := strings.TrimSpace(strings.TrimPrefix(trimmed, "-"))
+				val = strings.Trim(val, `"'`)
+				existingFakeIP[strings.ToLower(val)] = struct{}{}
+			}
+		}
+	}
+
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
 		isTopLevel := len(line) > 0 && line[0] != ' ' && line[0] != '\t' && !strings.HasPrefix(trimmed, "#")
@@ -593,7 +619,7 @@ func buildManagedMihomoYAML(raw, ctrlAddr, secret string, mixedPort int, tunEnab
 			} else if lowerTrim == "fake-ip-filter:" {
 				indent := line[:len(line)-len(strings.TrimLeft(line, " \t"))] + "  "
 				for _, h := range directHosts {
-					if !strings.Contains(lowerRaw, "'"+strings.ToLower(h)+"'") && !strings.Contains(lowerRaw, `"`+strings.ToLower(h)+`"`) {
+					if _, ok := existingFakeIP[strings.ToLower(h)]; !ok {
 						filtered = append(filtered, indent+"- '"+h+"'")
 					}
 				}
@@ -710,7 +736,7 @@ func (m *CoreManager) Start(ctx context.Context) error {
 	}
 
 	if tunEnabled {
-		setMacTUNDNS(true)
+		setSystemTUNDNS(true)
 	}
 	m.cfg.ManagedEnabled = true
 	_ = saveConfig(m.cfgPath, m.cfg)
@@ -726,10 +752,11 @@ func (m *CoreManager) spawnProcess() error {
 	if err := os.MkdirAll(m.coreDir(), 0o700); err != nil {
 		return err
 	}
-	// Clean up any orphaned managed mihomo from a previous crashed/upgraded instance
+	// Clean up any orphaned managed mihomo from a previous crashed/upgraded/migrated instance
 	// so ports 28932/28933 are never stolen by a stale process.
 	if runtime.GOOS != "windows" {
 		_ = exec.Command("pkill", "-f", m.binaryPath()).Run()
+		_ = exec.Command("pkill", "-f", ".smartrealm-agent/core/mihomo").Run()
 		time.Sleep(150 * time.Millisecond)
 	}
 	logF, err := os.OpenFile(m.logFilePath(), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
@@ -767,8 +794,12 @@ func (m *CoreManager) spawnProcess() error {
 			m.cmd = nil
 			m.running = false
 		}
+		wasTun := m.tunOn
 		m.mu.Unlock()
 		if !wasExpected {
+			if wasTun {
+				setSystemTUNDNS(false)
+			}
 			log.Printf("core: managed mihomo exited unexpectedly: %v", err)
 		}
 	}()
@@ -807,7 +838,7 @@ func (m *CoreManager) Stop() {
 	}
 	_ = os.Remove(m.pidFilePath())
 	if wasTun {
-		setMacTUNDNS(false)
+		setSystemTUNDNS(false)
 	}
 	if wasSysProxy {
 		if err := setSystemProxy(false, "", 0); err != nil {
@@ -874,7 +905,7 @@ func (m *CoreManager) SetTUN(ctx context.Context, enable bool) error {
 	_ = saveConfig(m.cfgPath, m.cfg)
 
 	if !enable {
-		setMacTUNDNS(false)
+		setSystemTUNDNS(false)
 	}
 	if err := m.rewriteTUNInYAML(enable); err != nil {
 		return err

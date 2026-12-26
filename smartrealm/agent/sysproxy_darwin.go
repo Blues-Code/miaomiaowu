@@ -3,9 +3,11 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -43,20 +45,89 @@ func ensureSystemProxyBypassHosts(hosts ...string) bool {
 	return false
 }
 
-// setMacTUNDNS directs macOS system DNS to Mihomo's TUN virtual subnet (198.18.0.2)
+const macTUNDNSAddr = "198.18.0.2"
+
+func macDNSBackupPath() string {
+	return filepath.Join(agentDataDir(), "dns_backup.json")
+}
+
+func getMacServiceDNS(svc string) []string {
+	out, err := exec.Command("networksetup", "-getdnsservers", svc).Output()
+	if err != nil {
+		return nil
+	}
+	var servers []string
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.Contains(strings.ToLower(line), "there aren't any") {
+			continue
+		}
+		servers = append(servers, line)
+	}
+	return servers
+}
+
+// setSystemTUNDNS directs macOS system DNS to Mihomo's TUN virtual subnet (198.18.0.2)
 // when TUN mode is active so DNS queries never leak out en0 to a LAN router (192.168.x.1)
 // where ISP/GFW DNS poisoning returns fake IPs (e.g. Facebook IPs for chatgpt.com).
-// When TUN is disabled or stopped, restores DHCP automatic DNS ("empty").
-func setMacTUNDNS(enable bool) {
+// Preserves user-configured custom DNS in dns_backup.json and restores it cleanly when TUN stops.
+func setSystemTUNDNS(enable bool) {
 	services := listActiveMacNetworkServices()
-	for _, svc := range services {
-		if enable {
-			_ = exec.Command("networksetup", "-setdnsservers", svc, "198.18.0.2").Run()
-		} else {
-			_ = exec.Command("networksetup", "-setdnsservers", svc, "empty").Run()
+	backupPath := macDNSBackupPath()
+	if enable {
+		// Back up any non-TUN custom DNS servers before overwriting (never clobber an existing backup).
+		if _, err := os.Stat(backupPath); os.IsNotExist(err) {
+			backup := make(map[string][]string, len(services))
+			for _, svc := range services {
+				cur := getMacServiceDNS(svc)
+				if len(cur) == 1 && cur[0] == macTUNDNSAddr {
+					continue
+				}
+				backup[svc] = cur // empty slice means DHCP automatic ("empty")
+			}
+			if raw, err := json.Marshal(backup); err == nil {
+				_ = os.MkdirAll(filepath.Dir(backupPath), 0o700)
+				_ = os.WriteFile(backupPath, raw, 0o600)
+			}
 		}
+		for _, svc := range services {
+			_ = exec.Command("networksetup", "-setdnsservers", svc, macTUNDNSAddr).Run()
+		}
+	} else {
+		var backup map[string][]string
+		if raw, err := os.ReadFile(backupPath); err == nil {
+			_ = json.Unmarshal(raw, &backup)
+		}
+		for _, svc := range services {
+			if orig, ok := backup[svc]; ok && len(orig) > 0 {
+				args := append([]string{"-setdnsservers", svc}, orig...)
+				_ = exec.Command("networksetup", args...).Run()
+			} else {
+				cur := getMacServiceDNS(svc)
+				// Only reset services that actually hold our TUN DNS (avoid wiping untouched custom DNS)
+				if len(cur) == 1 && cur[0] == macTUNDNSAddr {
+					_ = exec.Command("networksetup", "-setdnsservers", svc, "empty").Run()
+				}
+			}
+		}
+		_ = os.Remove(backupPath)
 	}
 	_ = exec.Command("dscacheutil", "-flushcache").Run()
+}
+
+// healStaleSystemTUNDNS restores macOS DNS on startup if a previous crash/SIGKILL/reboot
+// left 198.18.0.2 persisted while built-in TUN is NOT running.
+func healStaleSystemTUNDNS(tunActive bool) {
+	if tunActive {
+		return
+	}
+	for _, svc := range listActiveMacNetworkServices() {
+		cur := getMacServiceDNS(svc)
+		if len(cur) == 1 && cur[0] == macTUNDNSAddr {
+			setSystemTUNDNS(false)
+			return
+		}
+	}
 }
 
 func setSystemProxy(enable bool, host string, port int) error {

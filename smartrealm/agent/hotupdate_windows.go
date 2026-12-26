@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"log"
 	"os"
 	"os/exec"
@@ -55,6 +56,6 @@ func atomicSwapAndRestart(exePath, tmpPath string, beforeExec func()) error {
 	return startErr
 }
 
-func atomicSwapMacAppAndRestart(_, _, _ string, _ func()) error {
-	return nil
+func tryPlatformSignedAppUpgrade(_ context.Context, _, _, _ string, _ func()) (bool, error) {
+	return false, nil
 }

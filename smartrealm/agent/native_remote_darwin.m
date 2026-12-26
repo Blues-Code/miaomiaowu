@@ -468,9 +468,10 @@ static void srVTOutputCallback(void *outputCallbackRefCon,
             dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)));
         }
     }
-    [self teardownVT];
-    // Drain any in-flight frame callback safely on separate frame queue without deadlocking srCapQueue
+    // Drain srFrameQueue FIRST, then tear down VTCompressionSession and cached pixel buffer
+    // exclusively on srFrameQueue so no in-flight encode callback can ever race with teardownVT.
     dispatch_sync(srFrameQueue(), ^{
+        [self teardownVT];
         if (self.lastPB) {
             CVPixelBufferRelease(self.lastPB);
             self.lastPB = NULL;
@@ -580,8 +581,13 @@ void sr_mac_capture_update(int fps, int maxMbps, int codec, int jpegQuality) {
         if (maxMbps > 0) gCapturer.maxMbps = maxMbps;
         if (codec == 1 || codec == 2) gCapturer.codec = codec;
         if (jpegQuality >= 45 && jpegQuality <= 95) gCapturer.jpegQuality = jpegQuality;
-        [gCapturer applyVTRateLimits];
         gCapturer.forceNextKey = YES;
+        SRMacCapturer *cap = gCapturer;
+        dispatch_async(srFrameQueue(), ^{
+            if (cap && cap.active) {
+                [cap applyVTRateLimits];
+            }
+        });
         if (fpsChanged) {
             if (@available(macOS 12.3, *)) {
                 if (gCapturer.stream) {

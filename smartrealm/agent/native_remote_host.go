@@ -600,9 +600,11 @@ func (h *nativeRemoteHost) handleWS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
-		if len(cachedKey) > 0 {
+		// Only flush cached keyframe if its codec matches what this viewer expects; otherwise wait for hello/ForceKeyFrame.
+		if len(cachedKey) > 0 && ((cachedKey[0] == remoteCodecH264) == sess.wantH264) {
 			select {
 			case sess.sendCh <- cachedKey:
+				sess.needKeyFrame.Store(false)
 			default:
 			}
 		}
@@ -763,12 +765,23 @@ func (h *nativeRemoteHost) onEncodedFrame(f nativeFrame) {
 			}
 			continue
 		}
-		// JPEG / Tile mode: keep at most 1 frame in flight to prevent TCP bufferbloat
+		// JPEG / Tile mode: keep at most 1 frame in flight to prevent TCP bufferbloat.
+		// If a Tile delta batch (codec=3) is dropped, require a clean full JPEG keyframe so dirty rects never stick.
 		if len(s.sendCh) > 0 && !f.IsKey {
+			if f.Codec == remoteCodecTileJPEG {
+				s.needKeyFrame.Store(true)
+				needForceKey = true
+			}
+			continue
+		}
+		if f.Codec == remoteCodecTileJPEG && !f.IsKey && s.needKeyFrame.Load() {
 			continue
 		}
 		select {
 		case s.sendCh <- pkt:
+			if f.IsKey {
+				s.needKeyFrame.Store(false)
+			}
 		default:
 			if f.IsKey {
 				select {
@@ -777,8 +790,12 @@ func (h *nativeRemoteHost) onEncodedFrame(f nativeFrame) {
 				}
 				select {
 				case s.sendCh <- pkt:
+					s.needKeyFrame.Store(false)
 				default:
 				}
+			} else if f.Codec == remoteCodecTileJPEG {
+				s.needKeyFrame.Store(true)
+				needForceKey = true
 			}
 		}
 	}

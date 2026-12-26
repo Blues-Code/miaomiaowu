@@ -59,6 +59,7 @@
   let h264ErrCount = 0;
   let h264NoOutputTimer = null;
   let h264AvccKey = '';
+  let lastKeyframeReqTs = 0;
   let viewMode = 'fit';
 
   // Live telemetry counters
@@ -83,11 +84,17 @@
     }
   }
 
+  function requestKeyframe() {
+    const now = performance.now();
+    if (now - lastKeyframeReqTs < 400) return;
+    lastKeyframeReqTs = now;
+    wsSend({ type: 'keyframe' });
+  }
+
   // Parse Annex-B (00 00 00 01 / 00 00 01) into individual NALUs
   function splitAnnexBNALUs(bytes) {
     const nalus = [];
     const n = bytes.length;
-    let i = 0;
     const findStart = (pos) => {
       for (let j = pos; j + 2 < n; j++) {
         if (bytes[j] === 0 && bytes[j + 1] === 0) {
@@ -107,7 +114,6 @@
       }
       start = nextStart;
       scLen = nextLen;
-      i = bodyEnd;
     }
     return nalus;
   }
@@ -234,7 +240,7 @@
           h264ErrCount++;
           if (h264ErrCount <= 3) {
             resetH264Decoder();
-            wsSend({ type: 'keyframe' });
+            requestKeyframe();
           } else {
             fallbackToJPEG(err && err.message);
           }
@@ -357,15 +363,14 @@
 
     if (codec === 1) {
       if (h264Failed) {
-        wsSend({ type: 'config', codec: 'jpeg', quality: 68, fps: 30 });
-        wsSend({ type: 'keyframe' });
+        requestKeyframe();
         return;
       }
       curCodec = 'h264';
       const { avccData, avcC, codecStr } = annexBToAVCC(payload);
       if (avccData.length === 0) return;
       if (!ensureH264Decoder(w, h, avcC, codecStr)) {
-        wsSend({ type: 'keyframe' });
+        requestKeyframe();
         return;
       }
       if (!videoReadySent && !h264NoOutputTimer) {
@@ -376,13 +381,15 @@
       }
       if (h264NeedKey) {
         if (!isKey) {
-          wsSend({ type: 'keyframe' });
+          requestKeyframe();
           return;
         }
         h264NeedKey = false;
       }
       if (h264Decoder.decodeQueueSize > 3 && !isKey) {
-        // Drop backlog delta frames to stay low-latency
+        // Dropping a delta frame breaks subsequent P-frame references; wait for clean IDR keyframe
+        h264NeedKey = true;
+        requestKeyframe();
         return;
       }
       try {
@@ -465,6 +472,8 @@
     ws.binaryType = 'arraybuffer';
 
     ws.onopen = () => {
+      h264ErrCount = 0;
+      h264NeedKey = true;
       const dpr = Math.max(1, window.devicePixelRatio || 1);
       wsSend({
         type: 'hello',

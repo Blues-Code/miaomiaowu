@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "2.1.3"
+	agentVersion           = "2.1.4"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -499,7 +499,9 @@ func migrateLegacyDataDir(home string) string {
 		if _, exists := os.Stat(dst); exists == nil {
 			return nil
 		}
-		_ = copyFileSimple(p, dst, info.Mode().Perm())
+		if err := copyFileSimple(p, dst, info.Mode().Perm()); err != nil {
+			log.Printf("data-dir: copy %s -> %s warning: %v", rel, dst, err)
+		}
 		return nil
 	})
 	return newDir
@@ -539,7 +541,11 @@ func loadConfig(path string) (*AgentConfig, error) {
 	return &cfg, nil
 }
 
+var configSaveMu sync.Mutex
+
 func saveConfig(path string, cfg *AgentConfig) error {
+	configSaveMu.Lock()
+	defer configSaveMu.Unlock()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
@@ -1565,51 +1571,10 @@ func performHotUpgrade(ctx context.Context, cfg *AgentConfig, targetVersion stri
 		exePath = resolved
 	}
 	log.Printf("hot-upgrade: new release %s detected (current v%s) — downloading & verifying Ed25519 signature ...", targetVersion, agentVersion)
-	// On macOS inside a .app bundle, prefer the pre-signed .app tarball so we swap the bundle
-	// atomically with our persistent Code Signing certificate intact (preserving macOS TCC forever).
-	if runtime.GOOS == "darwin" {
-		if appDir := detectMacAppBundle(exePath); appDir != "" {
-			tarAsset := fmt.Sprintf("smartrealm-app-darwin-%s.tar.gz", runtime.GOARCH)
-			if tarBytes, terr := downloadVerifiedReleaseAsset(ctx, cfg.Server, targetVersion, tarAsset); terr == nil && len(tarBytes) > 0 {
-				stageDir := filepath.Join(filepath.Dir(appDir), ".smartrealm-upgrade-stage")
-				_ = os.RemoveAll(stageDir)
-				if mkErr := os.MkdirAll(stageDir, 0o755); mkErr == nil {
-					tarPath := filepath.Join(stageDir, tarAsset)
-					if wErr := os.WriteFile(tarPath, tarBytes, 0o600); wErr == nil {
-						if xErr := exec.CommandContext(ctx, "/usr/bin/tar", "-xzf", tarPath, "-C", stageDir).Run(); xErr == nil {
-							newAppDir := filepath.Join(stageDir, "灵域.app")
-							newExe := filepath.Join(newAppDir, "Contents", "MacOS", "SmartRealm")
-							setUpgradeProgress(trayUpgradeState{
-								Active:        true,
-								TargetVersion: targetVersion,
-								Stage:         "testing",
-								Message:       "正在校验签名并运行新版本自检…",
-								Percent:       95,
-							})
-							smokeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-							out, serr := exec.CommandContext(smokeCtx, newExe, "version").CombinedOutput()
-							cancel()
-							if serr == nil && strings.Contains(string(out), "smartrealm-agent "+targetVersion) {
-								setUpgradeProgress(trayUpgradeState{
-									Active:        true,
-									TargetVersion: targetVersion,
-									Stage:         "restarting",
-									Message:       "验签通过，正在保持系统授权并平滑重启…",
-									Percent:       100,
-								})
-								targetExe := filepath.Join(appDir, "Contents", "MacOS", "SmartRealm")
-								if swapErr := atomicSwapMacAppAndRestart(appDir, newAppDir, targetExe, beforeExec); swapErr == nil {
-									return nil
-								} else {
-									log.Printf("hot-upgrade: signed .app swap failed (%v), falling back to binary swap", swapErr)
-								}
-							}
-						}
-					}
-				}
-				_ = os.RemoveAll(stageDir)
-			}
-		}
+	if handled, herr := tryPlatformSignedAppUpgrade(ctx, cfg.Server, targetVersion, exePath, beforeExec); handled {
+		return nil
+	} else if herr != nil {
+		log.Printf("hot-upgrade: signed .app bundle swap skipped/failed (%v), falling back to binary swap", herr)
 	}
 	binBytes, binName, err := downloadVerifiedReleaseBinary(ctx, cfg.Server, targetVersion)
 	if err != nil {
@@ -1860,6 +1825,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 
 	coreMgr := newCoreManager(*cfgPath, cfg)
 	coreMgr.AdoptIfRunning(ctx)
+	healStaleSystemTUNDNS(coreMgr.IsRunning() && cfg.ManagedTUN)
 	defer coreMgr.Stop()
 
 	meshMgr := newMeshManager(*cfgPath, cfg)

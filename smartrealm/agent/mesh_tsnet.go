@@ -184,7 +184,7 @@ func (m *MeshManager) Start(ctx context.Context) error {
 	_ = os.Setenv("TS_FORCE_NOISE_443", "1")
 	tshttpproxy.SetSelfProxy(fmt.Sprintf("127.0.0.1:%d", managedMixedPort))
 	if ensureSystemProxyBypassHosts(bypassHosts...) {
-		log.Printf("tsnet: updated Windows system proxy bypass for %v", bypassHosts)
+		log.Printf("tsnet: updated system proxy bypass for %v", bypassHosts)
 	}
 	tshttpproxy.InvalidateCache()
 
@@ -256,19 +256,43 @@ func (m *MeshManager) Start(ctx context.Context) error {
 		Logf:       makeTSLogf(),
 	}
 
+	isAuthRejection := func(baseErr error) bool {
+		check := func(s string) bool {
+			l := strings.ToLower(s)
+			return strings.Contains(l, "needslogin") ||
+				strings.Contains(l, "loggedout") ||
+				strings.Contains(l, "node not found") ||
+				strings.Contains(l, "unauthorized") ||
+				strings.Contains(l, "invalid key") ||
+				strings.Contains(l, "expired")
+		}
+		if baseErr != nil && check(baseErr.Error()) {
+			return true
+		}
+		diagMu.Lock()
+		defer diagMu.Unlock()
+		for _, dl := range diagLines {
+			if check(dl) {
+				return true
+			}
+		}
+		return false
+	}
+
 	upCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()
 	st, err := srv.Up(upCtx)
 	if err != nil {
 		_ = srv.Close()
 		// If a fresh join failed before completing registration, remove half-initialized state
-		// so the next attempt doesn't mistake it for an existing node and burn two timeouts.
+		// so the next attempt doesn't mistake it for an existing node.
 		if authKey != "" {
 			_ = os.RemoveAll(dir)
 		}
-		// If stored state was expired/logged out, retry once with a fresh preauth key
-		if authKey == "" && m.hasExistingState() {
-			log.Printf("tsnet: stored state failed (%v), requesting fresh preauth key ...", err)
+		// ONLY wipe stored state and re-register when Headscale explicitly rejected/expired auth;
+		// NEVER delete valid tailscaled.state on transient offline/timeout errors!
+		if authKey == "" && m.hasExistingState() && isAuthRejection(err) {
+			log.Printf("tsnet: stored state rejected by control plane (%v), requesting fresh preauth key ...", err)
 			_ = os.RemoveAll(dir)
 			_ = os.MkdirAll(dir, 0o700)
 			su, key, kerr := m.requestAuthKey(ctx)
