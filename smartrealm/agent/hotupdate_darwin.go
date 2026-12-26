@@ -38,13 +38,26 @@ func atomicSwapAndRestart(exePath, tmpPath string, beforeExec func()) error {
 	if beforeExec != nil {
 		beforeExec()
 	}
-	cmd := exec.Command("/bin/sh", "-c", `sleep 0.45; /bin/launchctl remove ai.smartrealm.agent >/dev/null 2>&1 || true; exec "$1" run >/dev/null 2>&1`, "_", exePath)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err := cmd.Start(); err != nil {
+	if err := spawnUpgradedDarwin(os.Getpid(), exePath); err != nil {
 		return fmt.Errorf("spawn upgraded darwin process: %w", err)
 	}
 	os.Exit(0)
 	return nil
+}
+
+// spawnUpgradedDarwin launches a detached helper shell that waits for the old PID to fully exit
+// (releasing single-instance locks and local ports) before exec'ing the upgraded binary silently.
+func spawnUpgradedDarwin(oldPID int, targetExe string) error {
+	script := `old_pid="$1"; exe="$2"; i=0
+while kill -0 "$old_pid" 2>/dev/null && [ "$i" -lt 80 ]; do
+  sleep 0.1
+  i=$((i + 1))
+done
+/bin/launchctl remove ai.smartrealm.agent >/dev/null 2>&1 || true
+exec "$exe" run >/dev/null 2>&1`
+	cmd := exec.Command("/bin/sh", "-c", script, "_", fmt.Sprintf("%d", oldPID), targetExe)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	return cmd.Start()
 }
 
 // tryPlatformSignedAppUpgrade downloads and atomically swaps the pre-signed 灵域.app bundle
@@ -108,17 +121,15 @@ func tryPlatformSignedAppUpgrade(ctx context.Context, server, targetVersion, exe
 		return false, fmt.Errorf("swap new app: %w", err)
 	}
 	targetExe := filepath.Join(appDir, "Contents", "MacOS", "SmartRealm")
-	cmd := exec.Command("/bin/sh", "-c", `sleep 0.45; /bin/launchctl remove ai.smartrealm.agent >/dev/null 2>&1 || true; exec "$1" run >/dev/null 2>&1`, "_", targetExe)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err := cmd.Start(); err != nil {
+	if beforeExec != nil {
+		beforeExec()
+	}
+	if err := spawnUpgradedDarwin(os.Getpid(), targetExe); err != nil {
 		// Roll back atomically so the user is never left with a dead app
 		log.Printf("hot-upgrade: spawn failed (%v), rolling back .app bundle", err)
 		_ = os.Rename(appDir, newAppDir)
 		_ = os.Rename(oldAppDir, appDir)
 		return false, fmt.Errorf("spawn upgraded app: %w", err)
-	}
-	if beforeExec != nil {
-		beforeExec()
 	}
 	_ = os.RemoveAll(oldAppDir)
 	_ = os.RemoveAll(stageDir)
