@@ -11,7 +11,7 @@ Unicode true
   !define ICON_FILE "icons/app_icon.ico"
 !endif
 !ifndef OUT_FILE
-  !define OUT_FILE "dist-apps/SmartRealm-Windows-x64-Setup.exe"
+  !define OUT_FILE "dist-apps/CloudRealm-Windows-x64-Setup.exe"
 !endif
 
 Name "灵域 CloudRealm ${VERSION}"
@@ -44,6 +44,7 @@ Section "灵域 · CloudRealm 主程序" SecMain
   ; Stop any running older instances cleanly before replacing binary
   nsExec::ExecToLog 'taskkill /F /IM SmartRealm.exe'
   nsExec::ExecToLog 'taskkill /F /IM SmartRealm-Windows-x64.exe'
+  nsExec::ExecToLog 'taskkill /F /IM CloudRealm-Windows-x64.exe'
   Sleep 400
 
   File "/oname=SmartRealm.exe" "${SRC_EXE}"

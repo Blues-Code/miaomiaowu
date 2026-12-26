@@ -2165,7 +2165,7 @@
 <div class="remote-stage-overlay" id="remoteStageOverlay">
   <div class="remote-stage-bar" data-drag="1">
     <div class="remote-bar-left" data-nodrag="1">
-      <button class="remote-bar-btn" type="button" onclick="minimizeRemoteStage()" data-tip="切换到 SmartRealm 主窗口（远程桌面保持独立运行不断开）">← 主界面</button>
+      <button class="remote-bar-btn" type="button" onclick="minimizeRemoteStage()" data-tip="切换到 灵域 主窗口（远程桌面保持独立运行不断开）">← 主界面</button>
       <div class="remote-tabs" id="remoteTabsBar"></div>
       <button class="remote-tab-add" type="button" onclick="minimizeRemoteStage('remote')" data-tip="切回设备列表再连一台设备（同窗口多 Tab 切换）">+</button>
       <span class="remote-signal-pill hidden" id="remoteSignalPill" data-tip="实时连接时长与延迟（分辨率/画质/帧率全自动优化中）">
@@ -3806,7 +3806,7 @@ async function pasteAndParseInvite() {
       setConnectPasteStatus(true, '已填入设备 ID，请继续输入验证码');
       document.getElementById('manualRemoteCode').focus();
     } else {
-      showToast('未在剪贴板中识别到 SmartRealm 邀请信息', true);
+      showToast('未在剪贴板中识别到 灵域 邀请信息', true);
     }
   } catch (_) {
     showToast('请在任意输入框中按 Ctrl+V / ⌘V 直接粘贴即可自动拆分');
@@ -5164,7 +5164,7 @@ function renderRemote() {
     else if (canControl) {
       actionHTML = '<button class="btn btn-sm btn-primary" ' + (busy ? 'disabled' : '') + ' onclick="connectPeer(' + jsArg(p.deviceId) + ',' + jsArg(p.ip) + ',' + jsArg(p.remoteUrl || '') + ',' + jsArg(p.name) + ')">' + (busy ? '正在连接…' : '进入桌面') + '</button>';
     } else {
-      actionHTML = '<span class="pill pill-gray" data-tip="请在该设备安装并登录 SmartRealm 客户端后即可一键远控">未装客户端</span>';
+      actionHTML = '<span class="pill pill-gray" data-tip="请在该设备安装并登录 灵域 客户端后即可一键远控">未装客户端</span>';
     }
 
     return '<div class="device-card ' + (p.online ? (canControl ? 'ready' : '') : 'offline') + '">' +

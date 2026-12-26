@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Package real double-clickable desktop apps:
-# - SmartRealm-macOS-arm64.dmg (with SmartRealm.app + AppIcon.icns + Applications symlink)
-# - SmartRealm-macOS-amd64.dmg (with SmartRealm.app + AppIcon.icns + Applications symlink)
-# - SmartRealm-Windows-x64.exe (GUI subsystem + embedded S icon)
+# - CloudRealm-macOS-arm64.dmg (with 灵域.app + AppIcon.icns + Applications symlink)
+# - CloudRealm-macOS-amd64.dmg (with 灵域.app + AppIcon.icns + Applications symlink)
+# - CloudRealm-Windows-x64-Setup.exe (NSIS custom-path installer) & CloudRealm-Windows-x64.exe (portable)
 set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -109,21 +109,21 @@ PLIST
   # Add /Applications drag-and-drop shortcut inside the DMG
   ln -s /Applications "$STAGE/Applications"
 
-  OUT_DMG="$APPS_OUT/SmartRealm-macOS-${arch}.dmg"
+  OUT_DMG="$APPS_OUT/CloudRealm-macOS-${arch}.dmg"
   echo "Creating $OUT_DMG ..."
   hdiutil create -volname "灵域 CloudRealm" -srcfolder "$STAGE" -ov -format UDZO "$OUT_DMG" >/dev/null
 done
 
 # 3. Copy icon-embedded Windows GUI executable (portable) & build custom-path NSIS Setup installer
-cp "$DIST/smartrealm-agent-windows-amd64.exe" "$APPS_OUT/SmartRealm-Windows-x64.exe"
+cp "$DIST/smartrealm-agent-windows-amd64.exe" "$APPS_OUT/CloudRealm-Windows-x64.exe"
 
 if command -v makensis >/dev/null 2>&1 && [ -f "$DIR/installer_windows.nsi" ]; then
-  echo "Creating $APPS_OUT/SmartRealm-Windows-x64-Setup.exe ..."
+  echo "Creating $APPS_OUT/CloudRealm-Windows-x64-Setup.exe ..."
   makensis -V2 \
     -DVERSION="$VERSION" \
     -DSRC_EXE="$DIST/smartrealm-agent-windows-amd64.exe" \
     -DICON_FILE="$DIR/icons/app_icon.ico" \
-    -DOUT_FILE="$APPS_OUT/SmartRealm-Windows-x64-Setup.exe" \
+    -DOUT_FILE="$APPS_OUT/CloudRealm-Windows-x64-Setup.exe" \
     "$DIR/installer_windows.nsi"
 fi
 

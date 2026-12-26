@@ -699,12 +699,12 @@ export function AgentUpdateChecker() {
             if (!isLinuxOS) {
               const downloads = isWin
                 ? [
-                    { label: `下载 灵域 安装包 (${latestVersion || '最新'})`, href: `${origin}/agent/core/SmartRealm-Windows-x64-Setup.exe`, primary: true },
-                    { label: '绿色便携版 (.exe)', href: `${origin}/agent/core/SmartRealm-Windows-x64.exe`, primary: false },
+                    { label: `下载 灵域 安装包 (${latestVersion || '最新'})`, href: `${origin}/agent/core/CloudRealm-Windows-x64-Setup.exe`, primary: true },
+                    { label: '绿色便携版 (.exe)', href: `${origin}/agent/core/CloudRealm-Windows-x64.exe`, primary: false },
                   ]
                 : [
-                    { label: `下载 灵域.dmg · M 芯片 (${latestVersion || '最新'})`, href: `${origin}/agent/core/SmartRealm-macOS-arm64.dmg`, primary: true },
-                    { label: 'Intel Mac (.dmg)', href: `${origin}/agent/core/SmartRealm-macOS-amd64.dmg`, primary: false },
+                    { label: `下载 灵域.dmg · M 芯片 (${latestVersion || '最新'})`, href: `${origin}/agent/core/CloudRealm-macOS-arm64.dmg`, primary: true },
+                    { label: 'Intel Mac (.dmg)', href: `${origin}/agent/core/CloudRealm-macOS-amd64.dmg`, primary: false },
                   ]
               return (
                 <div className='border-t border-border/70 bg-muted/25 px-6 py-3.5'>

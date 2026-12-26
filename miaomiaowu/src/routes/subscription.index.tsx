@@ -1268,7 +1268,7 @@ function SubscriptionPage() {
                           <div className='flex items-center justify-between gap-2 flex-wrap'>
                             <div className='flex items-center gap-2'>
                               <span className='inline-block size-2 rounded-full bg-emerald-500 shadow-[0_0_0_3px_rgba(16,185,129,0.2)]' />
-                              <strong className='text-xs text-foreground'>本机已安装 SmartRealm 全合一客户端</strong>
+                              <strong className='text-xs text-foreground'>本机已安装 灵域 · CloudRealm 全合一客户端</strong>
                               <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${localBuiltinRunning ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' : 'bg-muted text-muted-foreground'}`}>
                                 {localBuiltinRunning ? '内置内核运行中' : '内置内核就绪'}
                               </span>
@@ -1295,7 +1295,7 @@ function SubscriptionPage() {
                               onClick={() =>
                                 void handleDirectImport({
                                   id: 'builtin',
-                                  name: 'SmartRealm 内置内核',
+                                  name: '灵域 内置内核',
                                   format: 'clash',
                                 })
                               }
@@ -1345,13 +1345,13 @@ function SubscriptionPage() {
                             const appDls =
                               desktopPlat.id === 'macos'
                                 ? [
-                                    { label: '下载 灵域.dmg (M 芯片)', file: 'SmartRealm-macOS-arm64.dmg', primary: true },
-                                    { label: 'Intel Mac (.dmg)', file: 'SmartRealm-macOS-amd64.dmg', primary: false },
+                                    { label: '下载 CloudRealm.dmg (M 芯片)', file: 'CloudRealm-macOS-arm64.dmg', primary: true },
+                                    { label: 'Intel Mac (.dmg)', file: 'CloudRealm-macOS-amd64.dmg', primary: false },
                                   ]
                                 : desktopPlat.id === 'windows'
                                   ? [
-                                      { label: '下载 灵域 安装包 (支持自定义路径)', file: 'SmartRealm-Windows-x64-Setup.exe', primary: true },
-                                      { label: '绿色便携版 (.exe)', file: 'SmartRealm-Windows-x64.exe', primary: false },
+                                      { label: '下载 灵域 安装包 (支持自定义路径)', file: 'CloudRealm-Windows-x64-Setup.exe', primary: true },
+                                      { label: '绿色便携版 (.exe)', file: 'CloudRealm-Windows-x64.exe', primary: false },
                                     ]
                                   : [
                                       { label: '下载 Linux x64 (无界面 CLI)', file: '../smartrealm-agent-linux-amd64', primary: true },
@@ -1501,13 +1501,13 @@ function SubscriptionPage() {
                         const downloads =
                           desktopPlat.id === 'macos'
                             ? [
-                                { label: '灵域.dmg (M 芯片)', href: `${origin}/agent/core/SmartRealm-macOS-arm64.dmg` },
-                                { label: '灵域.dmg (Intel)', href: `${origin}/agent/core/SmartRealm-macOS-amd64.dmg` },
+                                { label: 'CloudRealm.dmg (M 芯片)', href: `${origin}/agent/core/CloudRealm-macOS-arm64.dmg` },
+                                { label: 'CloudRealm.dmg (Intel)', href: `${origin}/agent/core/CloudRealm-macOS-amd64.dmg` },
                               ]
                             : desktopPlat.id === 'windows'
                               ? [
-                                  { label: '灵域 安装包 (支持自定义路径)', href: `${origin}/agent/core/SmartRealm-Windows-x64-Setup.exe` },
-                                  { label: '绿色便携版 (.exe)', href: `${origin}/agent/core/SmartRealm-Windows-x64.exe` },
+                                  { label: '灵域 安装包 (支持自定义路径)', href: `${origin}/agent/core/CloudRealm-Windows-x64-Setup.exe` },
+                                  { label: '绿色便携版 (.exe)', href: `${origin}/agent/core/CloudRealm-Windows-x64.exe` },
                                 ]
                               : [
                                   { label: 'Linux x64 (CLI)', href: `${origin}/agent/smartrealm-agent-linux-amd64` },
@@ -2073,7 +2073,7 @@ function SubscriptionPage() {
                 <span className={s.meshBadge}>免装 Tailscale · 开箱即用</span>
               </div>
               <p>
-                安装上方 SmartRealm 全合一客户端后，点击托盘 <strong>S → 组网</strong> 即可一键加入国内私密专网并开启浏览器远程桌面协助；同时兼容外部 Tailscale 专网分流，直连互访不走代理流量。
+                安装上方 灵域 · CloudRealm 全合一客户端后，点击顶部菜单栏 <strong>灵域图标 → 异地组网</strong> 即可一键加入国内私密专网并开启远程桌面协助；同时兼容外部 Tailscale 专网分流，直连互访不走代理流量。
               </p>
             </div>
           </div>
@@ -2124,7 +2124,7 @@ function SubscriptionPage() {
               <div>
                 <strong>电脑端（推荐内置免装）</strong>
                 <p>
-                  已装 SmartRealm 客户端（v0.9.0+）的 macOS / Windows 电脑，直接点托盘 S →「组网」→「一键加入异地组网」即可，无需下载 Tailscale 客户端。
+                  已装 灵域 · CloudRealm 客户端的 macOS / Windows 电脑，直接点菜单栏灵域图标 →「异地组网」→「开启异地组网」即可，无需下载 Tailscale 客户端。
                 </p>
               </div>
             </div>

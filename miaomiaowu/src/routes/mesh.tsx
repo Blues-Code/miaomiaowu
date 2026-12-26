@@ -1293,7 +1293,7 @@ function MeshPage() {
                 <strong>100.64.0.0/10 · fd7a:115c:a1e0::/48</strong>
               </div>
               <div className={s.infoItem}>
-                <span>SmartRealm VPN 兼容状态</span>
+                <span>灵域 · CloudRealm VPN 兼容状态</span>
                 <strong>全员订阅已内置 TUN 放行 + MagicDNS</strong>
               </div>
               <div className={s.infoItem}>
@@ -1385,7 +1385,7 @@ function MeshPage() {
               接入新设备到国内私密组网
             </DialogTitle>
             <DialogDescription>
-              推荐直接使用 SmartRealm 全合一客户端内置组网（免装 Tailscale）；需要系统级虚拟网卡或手机端可使用下方手动方式。
+              推荐直接使用 灵域 · CloudRealm 全合一客户端内置组网（免装 Tailscale）；需要系统级虚拟网卡或手机端可使用下方手动方式。
             </DialogDescription>
           </DialogHeader>
 
