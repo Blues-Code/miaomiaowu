@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>灵域 · CloudRealm</title>
+</head>
+<body>
+<div class="app">
+  <header class="top">
+    <div class="brand">
+      <svg class="logo" viewBox="0 0 48 48" xmlns="http://www.w3.org/2000/svg">
+        <rect width="48" height="48" rx="13" fill="#155372"/>
+        <path d="M33.5 31.5H17.2a7.2 7.2 0 0 1-1.1-14.3A9.6 9.6 0 0 1 34.4 17.5" fill="none" stroke="#fff" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round"/>
+        <circle cx="34.2" cy="24.5" r="4.0" fill="#40e2bc"/>
+      </svg>
+      <span class="brand-title">灵域 · CloudRealm</span>
+      <span class="ver" id="ver">v0.6.0</span>
+    </div>
+    <div class="top-right">
+      <span class="status-pill" id="statusPill"><span class="dot"></span><span id="statusText">检测中</span></span>
+      <button class="icon-btn danger" title="退出 灵域" onclick="doAction('quit')">
+        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <section class="hero">
+    <div class="hero-row">
+      <div class="node-name" id="curNode">正在连接本地代理…</div>
+      <span class="delay-badge" id="curDelay">-- ms</span>
+    </div>
+    <div class="meta-row">
+      <span class="mode-chip" id="modeChip">自动择优</span>
+      <span class="ip-chip" id="exitIp" title="点击复制固定落地出口 IP" onclick="copyExitIP()">出口检测中…</span>
+    </div>
+    <div class="q-strip">
+      <div class="q-pill" id="qLoss"><span>丢包</span><strong>--</strong></div>
+      <div class="q-pill" id="qJitter"><span>抖动</span><strong>--</strong></div>
+      <div class="q-pill" id="qMbps"><span>吞吐</span><strong>--</strong></div>
+    </div>
+    <div class="speed-bar">
+      <div class="speeds">
+        <span class="sp-up" id="upSpeed">↑ 0 B/s</span>
+        <span class="sp-dn" id="dnSpeed">↓ 0 B/s</span>
+      </div>
+      <svg class="spark" id="spark" viewBox="0 0 96 20" preserveAspectRatio="none">
+        <polyline id="sparkLine" fill="none" stroke="#10b981" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" points="0,18 96,18"/>
+      </svg>
+    </div>
+    <div class="core-bar" id="coreBar"></div>
+    <div class="core-err" id="coreErr" style="display:none"></div>
+  </section>
+
+  <section class="actions">
+    <button class="act-btn" id="btnMeasure" onclick="doAction('measure')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+      <span>测当前线</span>
+    </button>
+    <button class="act-btn" id="btnAll" onclick="doAction('all')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>
+      <span>全量测速</span>
+    </button>
+    <button class="act-btn" id="btnAuto" onclick="doAction('auto')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4"/><path d="M12 18v4"/><path d="M4.93 4.93l2.83 2.83"/><path d="M16.24 16.24l2.83 2.83"/><path d="M2 12h4"/><path d="M18 12h4"/></svg>
+      <span>自动择优</span>
+    </button>
+    <button class="act-btn" onclick="doAction('open', {path: '/'})">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
+      <span>监控中心</span>
+    </button>
+  </section>
+
+  <div class="live-pill" id="livePill" style="display:none" onclick="openTasksTab()">
+    <div class="live-left">
+      <span class="live-ind" id="liveInd"></span>
+      <span class="task-src" id="liveSrc">管理端</span>
+      <span class="live-msg" id="liveMsg"></span>
+    </div>
+    <div class="live-right">
+      <span class="live-link" id="liveLink">详情 ›</span>
+      <button type="button" class="live-close" id="liveClose" style="display:none" title="忽略" onclick="dismissLivePill(event)">✕</button>
+    </div>
+  </div>
+
+  <section class="nodes-card">
+    <div class="seg-bar">
+      <button type="button" class="seg-btn active" id="tabNodes" onclick="switchTab('nodes')">
+        <span>节点</span>
+        <span class="seg-badge" id="tabNodesBadge">0</span>
+      </button>
+      <button type="button" class="seg-btn" id="tabMesh" onclick="switchTab('mesh')">
+        <span class="seg-dot" id="meshTabDot" style="display:none"></span>
+        <span>组网</span>
+        <span class="seg-badge" id="tabMeshBadge">--</span>
+      </button>
+      <button type="button" class="seg-btn" id="tabTasks" onclick="switchTab('tasks')">
+        <span class="seg-unread" id="taskUnreadDot" style="display:none"></span>
+        <span>指令</span>
+        <span class="seg-badge" id="tabTasksBadge" style="display:none">0</span>
+      </button>
+    </div>
+
+    <div id="viewNodes" style="display:flex;flex-direction:column;flex:1;min-height:0;">
+      <div class="nodes-head">
+        <div class="search-row">
+          <input class="search" id="searchInput" type="text" placeholder="搜索节点名称（点击即可秒切）…" oninput="renderNodes()" />
+          <span class="count-tag" id="nodeCount">0 节点</span>
+        </div>
+        <div class="providers" id="provBar"></div>
+      </div>
+      <div class="node-list" id="nodeList">
+        <div class="empty">正在读取本地节点列表…</div>
+      </div>
+    </div>
+
+    <div id="viewMesh" style="display:none;flex-direction:column;flex:1;min-height:0;">
+      <div class="mesh-summary">
+        <span id="meshSummaryText">正在检测异地组网…</span>
+        <div style="display:flex;align-items:center;gap:4px;">
+          <span class="ip-chip" id="meshSelfIp" style="display:none" title="点击复制本机专网 IP" onclick="copyTextVal(this.dataset.ip, '本机专网 IP')"></span>
+          <button type="button" class="core-pill stop" id="btnStopMesh" style="display:none" onclick="doAction('stopMesh')">断开</button>
+        </div>
+      </div>
+      <div id="meshActionRow" style="display:none;padding:6px 10px;border-bottom:1px solid var(--border);">
+        <button type="button" class="core-start-btn" id="btnStartMesh" onclick="doAction('startMesh')">一键加入异地组网（免装 Tailscale）</button>
+        <div class="core-err" id="meshErr" style="display:none;margin-top:5px;"></div>
+      </div>
+      <div id="remoteBar" style="padding:6px 10px;border-bottom:1px solid var(--border);display:flex;flex-direction:column;gap:5px;"></div>
+      <div class="node-list" id="meshList">
+        <div class="empty">正在读取组网设备…</div>
+      </div>
+    </div>
+
+    <div id="viewTasks" style="display:none;flex-direction:column;flex:1;min-height:0;">
+      <div class="mesh-summary">
+        <span id="taskSummaryText">暂无远控或本机指令记录</span>
+        <button type="button" class="clear-btn" id="btnClearTasks" style="display:none" onclick="clearTasks()">清空</button>
+      </div>
+      <div class="node-list" id="taskList">
+        <div class="empty"><strong>暂无指令记录</strong><span>管理端下发刷新订阅、测速或切线时，会在此实时记录</span></div>
+      </div>
+    </div>
+  </section>
+
+  <footer class="footer">
+    <button class="nav-link" onclick="doAction('open', {path: '/subscription'})">订阅接入</button>
+    <button class="nav-link" onclick="doAction('open', {path: '/routing'})">路由策略</button>
+    <button class="nav-link" onclick="doAction('open', {path: '/mesh'})">异地组网</button>
+    <button class="nav-link" onclick="openLogViewer()">运行日志</button>
+  </footer>
+</div>
+
+<div class="onboard-overlay" id="onboardOverlay">
+  <div class="ob-hero">
+    <svg class="ob-logo" viewBox="0 0 48 48" xmlns="http://www.w3.org/2000/svg">
+      <rect width="48" height="48" rx="13" fill="#113657"/>
+      <path d="M34 13H20a6 6 0 0 0 0 12h8a5 5 0 1 1 0 10H14" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round"/>
+      <circle cx="34" cy="13" r="4.5" fill="#40e2bc"/>
+    </svg>
+    <div class="ob-title">欢迎使用 灵域 · CloudRealm</div>
+    <div class="ob-sub">免装 v2rayN / Tailscale · 一站式固定出口代理、异地组网与远程协助</div>
+    <div class="ob-pills">
+      <span class="ob-pill">内置代理内核</span>
+      <span class="ob-pill">内置异地组网</span>
+      <span class="ob-pill">浏览器远程协助</span>
+    </div>
+  </div>
+  <div class="ob-card">
+    <div class="ob-field">
+      <label class="ob-label" for="obToken">激活配对码（在后台「订阅与接入」一键生成）</label>
+      <input class="ob-input" id="obToken" type="text" placeholder="粘贴 SR-xxxx 配对码…" autocomplete="off" />
+    </div>
+    <div class="ob-field">
+      <label class="ob-label" for="obLabel">设备备注名（可选）</label>
+      <input class="ob-input" id="obLabel" type="text" placeholder="例如：公司 MacBook / 家里台式机" style="font-family:inherit" />
+    </div>
+    <div class="core-err" id="obErr" style="display:none"></div>
+    <button type="button" class="ob-btn" id="obSubmitBtn" onclick="submitEnroll()">立即激活并自动联网</button>
+  </div>
+  <div style="margin-top:auto;display:flex;justify-content:space-between;align-items:center;font-size:11px;color:var(--muted);">
+    <button type="button" class="nav-link" style="flex:0 0 auto;padding:4px 10px;" onclick="doAction('open', {path: '/subscription'})">去后台获取激活码 ↗</button>
+    <button type="button" class="nav-link" style="flex:0 0 auto;padding:4px 10px;" onclick="doAction('quit')">退出</button>
+  </div>
+</div>
+
+<div class="log-overlay" id="logOverlay">
+  <div class="log-head">
+    <div class="log-head-l">
+      <span class="log-title">运行日志</span>
+      <span class="ver" id="logCount">0 条</span>
+    </div>
+    <div class="log-head-r">
+      <button type="button" class="log-btn" onclick="loadLogs()">刷新</button>
+      <button type="button" class="log-btn" onclick="copyLogs()">复制</button>
+      <button type="button" class="log-btn" onclick="doAction('log')" title="在外部编辑器打开原始日志文件">原文件</button>
+      <button type="button" class="log-btn" onclick="closeLogViewer()">关闭</button>
+    </div>
+  </div>
+  <div class="log-filters" id="logFilters">
+    <button type="button" class="log-chip active" data-lv="all" onclick="setLogFilter('all')">全部</button>
+    <button type="button" class="log-chip" data-lv="job" onclick="setLogFilter('job')">远控/升级</button>
+    <button type="button" class="log-chip" data-lv="warn" onclick="setLogFilter('warn')">警告/错误</button>
+  </div>
+  <div class="log-body" id="logBody">
+    <div class="empty">正在读取运行日志…</div>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script type="module" src="/src/popover/main.js"></script>
+</body>
+</html>

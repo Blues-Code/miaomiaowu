@@ -23,7 +23,7 @@ import (
 	"github.com/coder/websocket"
 )
 
-//go:embed remote_viewer.html
+//go:embed ui_dist/remote_viewer.html
 var nativeRemoteViewerHTML []byte
 
 type nativeViewerSession struct {

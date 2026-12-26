@@ -1,0 +1,20 @@
+{
+  "name": "cloudrealm-agent-ui",
+  "version": "2.2.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "build:panel": "VITE_ENTRY=panel vite build",
+    "build:popover": "VITE_ENTRY=popover vite build",
+    "build:remote": "VITE_ENTRY=remote_viewer vite build",
+    "build": "npm run typecheck && npm run build:panel && npm run build:popover && npm run build:remote"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3",
+    "vite": "^6.1.0",
+    "vite-plugin-singlefile": "^2.2.0",
+    "vitest": "^3.0.5"
+  }
+}

@@ -20,10 +20,10 @@ import (
 	"time"
 )
 
-//go:embed panel_ui.html
+//go:embed ui_dist/panel.html
 var panelUIHTML []byte
 
-//go:embed popover_ui.html
+//go:embed ui_dist/popover.html
 var popoverUIHTML []byte
 
 //go:embed icons/tray_mac_on.png

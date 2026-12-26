@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>灵域 · CloudRealm</title>
+  <script type="module" crossorigin>(function(){const t=document.createElement("link").relList;if(t&&t.supports&&t.supports("modulepreload"))return;for(const s of document.querySelectorAll('link[rel="modulepreload"]'))o(s);new MutationObserver(s=>{for(const l of s)if(l.type==="childList")for(const r of l.addedNodes)r.tagName==="LINK"&&r.rel==="modulepreload"&&o(r)}).observe(document,{childList:!0,subtree:!0});function n(s){const l={};return s.integrity&&(l.integrity=s.integrity),s.referrerPolicy&&(l.referrerPolicy=s.referrerPolicy),s.crossOrigin==="use-credentials"?l.credentials="include":s.crossOrigin==="anonymous"?l.credentials="omit":l.credentials="same-origin",l}function o(s){if(s.ep)return;s.ep=!0;const l=n(s);fetch(s.href,l)}})();const S=new URLSearchParams(location.search).get("t")||"";let d=null,w="nodes",E="全部",I=new Array(24).fill(0),J=null,_="",K="";function z(e){if(!e)return"";const t=new Date(e*1e3),n=o=>String(o).padStart(2,"0");return n(t.getHours())+":"+n(t.getMinutes())+":"+n(t.getSeconds())}function q(e){return!e||e<=0?"":e<1e3?e+"ms":(e/1e3).toFixed(1)+"s"}function y(e){return String(e||"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;")}function se(){Q("tasks")}function oe(e){e&&e.stopPropagation();const t=d&&d.tasks||[];t.length&&(_=t[0].id),document.getElementById("livePill").style.display="none"}function le(){X("clearTasks"),c("已清空历史记录")}function j(e){const t=e||[],n=document.getElementById("livePill"),o=document.getElementById("tabTasksBadge"),s=document.getElementById("taskUnreadDot"),l=document.getElementById("taskSummaryText"),r=document.getElementById("btnClearTasks"),m=document.getElementById("taskList");t.length>0?(o.style.display="inline-block",o.textContent=String(t.length)):o.style.display="none";const p=t.find(a=>a.source==="管理端");w==="tasks"&&p&&(K=p.id);const f=!!(p&&p.id!==K&&w!=="tasks");s.style.display=f?"inline-block":"none";const i=t.find(a=>a.status==="running")||t[0],g=Math.floor(Date.now()/1e3);let u=!1;if(w!=="tasks"&&i&&i.id!==_&&(i.status==="running"||i.status==="error"||i.status==="done"&&i.finishedAt&&g-i.finishedAt<=12)&&(u=!0),u&&i){n.style.display="flex",n.className="live-pill "+(i.status||"");const a=document.getElementById("liveInd");i.status==="running"?a.innerHTML='<span class="task-spin"></span>':i.status==="error"?a.innerHTML='<svg viewBox="0 0 16 16" width="13" height="13" fill="none"><circle cx="8" cy="8" r="6.5" stroke="#ef4444" stroke-width="1.6"/><path d="M8 4.8v3.6M8 10.9v.5" stroke="#ef4444" stroke-width="1.6" stroke-linecap="round"/></svg>':a.innerHTML='<svg viewBox="0 0 16 16" width="13" height="13" fill="none"><circle cx="8" cy="8" r="6.5" stroke="#10b981" stroke-width="1.6"/><path d="M5.2 8.2l1.9 1.9 3.7-3.9" stroke="#10b981" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';const h=document.getElementById("liveSrc");h.textContent=i.source||"管理端",h.className="task-src"+(i.source==="本机"?" local":"");const v=q(i.durationMs),T=i.detail?" · "+i.detail:"";i.status==="running"?document.getElementById("liveMsg").textContent="正在执行 "+(i.label||i.action)+T+"…":i.status==="error"?document.getElementById("liveMsg").textContent=(i.label||i.action)+" 失败"+T:document.getElementById("liveMsg").textContent="已完成 · "+(i.label||i.action)+(v?" ("+v+")":""),document.getElementById("liveLink").textContent=i.status==="error"?"查看 ›":"详情 ›",document.getElementById("liveClose").style.display=i.status==="error"?"inline-block":"none"}else n.style.display="none";if(!t.length){l.textContent="暂无远控或本机指令记录",r.style.display="none",m.innerHTML='<div class="empty"><strong>暂无指令记录</strong><span>管理端下发刷新订阅、测速或切线时，会在此实时记录</span></div>';return}const b=t.filter(a=>a.source==="管理端").length;l.textContent="共 "+t.length+" 条记录"+(b?" · 管理端 "+b+" 条":""),r.style.display="inline-block",m.innerHTML=t.map(a=>{const h=a.source==="本机"?"task-src local":"task-src",v=q(a.durationMs),T=a.status==="running"?'<span class="task-spin"></span>':`<span class="tl-dot ${a.status==="error"?"error":""}"></span>`,ne=a.detail?`<div class="tl-detail ${a.status==="error"?"error":""}" title="${y(a.detail)}">${y(a.detail)}</div>`:"";return`<div class="tl-item">
+      <div class="tl-axis">${T}</div>
+      <div class="tl-body">
+        <div class="tl-top">
+          <div class="tl-title-wrap">
+            <span class="${h}">${y(a.source||"管理端")}</span>
+            <span class="tl-title">${y(a.label||a.action)}</span>
+          </div>
+          <div class="tl-meta">
+            ${v?`<span class="tl-dur">${v}</span>`:""}
+            <span>${z(a.finishedAt||a.startedAt)}</span>
+          </div>
+        </div>
+        ${ne}
+      </div>
+    </div>`}).join("")}let $=[],M="all";function ie(){document.getElementById("logOverlay").classList.add("open"),G()}function ae(){document.getElementById("logOverlay").classList.remove("open")}function re(e){M=e,document.querySelectorAll("#logFilters .log-chip").forEach(t=>{t.classList.toggle("active",t.dataset.lv===e)}),O()}async function G(){try{const e=await fetch("/api/logs?t="+encodeURIComponent(S));e.ok&&($=(await e.json()).lines||[],O())}catch{document.getElementById("logBody").innerHTML='<div class="empty">读取日志失败</div>'}}function O(){const e=$.filter(n=>M==="all"?!0:M==="job"?n.level==="job"||n.level==="upgrade":M==="warn"?n.level==="warn"||n.level==="err":!0);document.getElementById("logCount").textContent=e.length+" 条";const t=document.getElementById("logBody");if(!e.length){t.innerHTML='<div class="empty">当前筛选条件下暂无日志</div>';return}t.innerHTML=e.map(n=>`<div class="log-row">
+    <span class="log-ts">${y(n.time||"--:--:--")}</span>
+    <span class="log-tag ${y(n.level||"info")}">${y(n.tag||"运行")}</span>
+    <span class="log-msg">${y(n.msg)}</span>
+  </div>`).join("")}function ce(){if(!$.length)return;const e=$.slice(0,60).map(t=>`[${t.time}] [${t.tag}] ${t.msg}`).join(`
+`);W(e,"最近日志")}function Q(e){w=e,document.getElementById("tabNodes").classList.toggle("active",e==="nodes"),document.getElementById("tabMesh").classList.toggle("active",e==="mesh"),document.getElementById("tabTasks").classList.toggle("active",e==="tasks"),document.getElementById("viewNodes").style.display=e==="nodes"?"flex":"none",document.getElementById("viewMesh").style.display=e==="mesh"?"flex":"none",document.getElementById("viewTasks").style.display=e==="tasks"?"flex":"none",e==="mesh"&&(D(),(!d||!d.mesh||!d.mesh.installed)&&B()),d&&j(d.tasks||[])}function W(e,t){e&&(navigator.clipboard&&navigator.clipboard.writeText?navigator.clipboard.writeText(e).then(()=>c("已复制"+(t||"")+": "+e)):c((t||"")+": "+e))}function c(e){const t=document.getElementById("toast");t.textContent=e,t.classList.add("show"),clearTimeout(J),J=setTimeout(()=>t.classList.remove("show"),1800)}function A(e){return!e||e<0?"0 B/s":e<1024?e+" B/s":e<1024*1024?(e/1024).toFixed(1)+" KB/s":(e/1024/1024).toFixed(2)+" MB/s"}function R(e){return!e||e<=0?"":e<450?"good":e<1100?"mid":"bad"}function de(){const e=d&&d.exitIP;e&&(navigator.clipboard&&navigator.clipboard.writeText?navigator.clipboard.writeText(e).then(()=>c("已复制出口 IP: "+e)):c("当前出口: "+e))}async function X(e,t){try{const n=Object.assign({action:e},t||{});e==="measure"&&c("正在探测当前线路…"),e==="all"&&c("正在并发测速全部节点…"),e==="auto"&&c("正在恢复自动择优…"),e==="select"&&c("正在切换至 "+(t&&t.node||"")),e==="startCore"&&c("正在启动灵域内置代理…"),e==="stopCore"&&c("正在停止内置代理并恢复系统代理…"),e==="migrateCore"&&c("正在预下载内置内核并平滑接管代理…"),e==="startMesh"&&c("正在自动申请密钥并加入异地组网…"),e==="stopMesh"&&c("正在断开内置异地组网…"),e==="startRemote"&&c("正在启动灵域原生远程桌面…"),e==="stopRemote"&&c("正在关闭远程桌面…"),e==="toggleSysProxy"&&c("正在切换系统代理…"),e==="toggleTun"&&c("正在切换 TUN 全局模式…"),e==="refreshSub"&&c("正在同步最新订阅配置…");const o=await fetch("/api/action?t="+encodeURIComponent(S),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(n)});if(!o.ok){c("操作失败 (HTTP "+o.status+")");return}setTimeout(B,350)}catch{c("连接本地探针失败")}}function Y(){const e=Math.max(1024,...I),t=I.map((n,o)=>{const s=o/(I.length-1)*96,l=18-Math.min(1,n/e)*15;return s.toFixed(1)+","+l.toFixed(1)}).join(" ");document.getElementById("sparkLine").setAttribute("points",t)}function F(e){const t={};for(const s of e){const l=s.provider||"其他";t[l]=(t[l]||0)+1}const n=["全部",...Object.keys(t).sort()];n.includes(E)||(E="全部");const o=document.getElementById("provBar");o.innerHTML=n.map(s=>{const l=s==="全部"?e.length:t[s];return`<button type="button" class="${s===E?"prov-chip active":"prov-chip"}" onclick="setProv('${s.replace(/'/g,"\\'")}')">${s} ${l}</button>`}).join("")}function ue(e){E=e,U(),d&&F(d.routes||[])}function U(){const e=document.getElementById("nodeList");if(!d||!d.online){const o=d&&d.core&&d.core.downloading;e.innerHTML=o?'<div class="empty"><strong>正在下载并校验内置代理内核…</strong><span>首次启动自动拉取约 10MB，完成后自动连接</span></div>':'<div class="empty"><strong>代理未开启</strong><span>点击上方「启动灵域内置代理」即可一键上网</span></div>',document.getElementById("nodeCount").textContent="待机";return}const t=(document.getElementById("searchInput").value||"").trim().toLowerCase(),n=(d.routes||[]).filter(o=>!(E!=="全部"&&(o.provider||"其他")!==E||t&&!o.name.toLowerCase().includes(t)));if(n.sort((o,s)=>{if(o.active!==s.active)return o.active?-1:1;const l=o.delayMs>0?o.delayMs:999999,r=s.delayMs>0?s.delayMs:999999;return l!==r?l-r:o.name.localeCompare(s.name)}),document.getElementById("nodeCount").textContent=n.length+" 节点",!n.length){e.innerHTML='<div class="empty">没有匹配的节点</div>';return}e.innerHTML=n.map(o=>{const s=o.active?"node-item active":"node-item",l=o.delayMs>0?o.delayMs+" ms":"—",r="node-ms "+R(o.delayMs),m=o.name.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");return`<button type="button" class="${s}" data-node="${m}" onclick="doAction('select', {node: this.dataset.node})">
+      <span class="node-left"><span class="node-dot"></span><span class="node-title" title="${m}">${m}</span></span>
+      <span class="${r}">${l}</span>
+    </button>`}).join("")}function Z(){const e=document.getElementById("remoteBar"),t=d&&d.remote||{};if(!t.supported){e.style.display="none";return}if(e.style.display="flex",t.running){const n=(t.url||"").replace(/"/g,"&quot;");e.innerHTML=`
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+        <div class="core-left">
+          <span class="core-tag builtin">远程协助已开启</span>
+        </div>
+        <div class="core-left">
+          ${n?`<button type="button" class="core-pill on" data-url="${n}" onclick="copyTextVal(this.dataset.url, '远程协助链接')">复制链接</button>`:""}
+          ${t.needsPerm?`<button type="button" class="core-pill" onclick="doAction('grantRemote')">去授权</button>`:""}
+          <button type="button" class="core-pill stop" onclick="doAction('stopRemote')">关闭</button>
+        </div>
+      </div>
+      ${t.needsPerm&&t.permHint?`<div class="core-err">${y(t.permHint)}</div>`:""}`}else{const n=!!t.downloading;e.innerHTML=`
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+        <span style="font-size:11px;color:var(--muted);">远程桌面协助（浏览器直连）</span>
+        <button type="button" class="core-pill on" ${n?"disabled":""} onclick="doAction('startRemote')">${n?"下载中…":"开启远程协助"}</button>
+      </div>
+      ${t.lastError?`<div class="core-err">${y(t.lastError)}</div>`:""}`}}function D(){Z();const e=d&&d.mesh,t=document.getElementById("tabMeshBadge"),n=document.getElementById("meshTabDot"),o=document.getElementById("meshSummaryText"),s=document.getElementById("meshSelfIp"),l=document.getElementById("btnStopMesh"),r=document.getElementById("meshActionRow"),m=document.getElementById("btnStartMesh"),p=document.getElementById("meshErr"),f=document.getElementById("meshList");if(!e||!e.running){t.textContent=e&&e.connecting?"连入中":"未连",n.style.display="none",l.style.display="none",s.style.display="none",r.style.display="block",m.disabled=!!(e&&e.connecting),m.textContent=e&&e.connecting?"正在自动加入内置专网…":"一键加入异地组网",e&&e.lastError?(p.style.display="block",p.textContent=e.lastError):p.style.display="none",o.textContent=e&&e.connecting?"正在连接内置异地组网…":"未加入异地组网",f.innerHTML='<div class="empty"><strong>内置零配置异地组网</strong><span>点击上方按钮自动获取密钥并接入私有专网</span></div>';return}r.style.display="none",l.style.display=e.mode==="builtin"?"inline-block":"none",t.textContent=e.onlineCount+"/"+e.totalCount,n.style.display="inline-block";const i="内置专网";o.textContent=i+" · "+e.onlineCount+" / "+e.totalCount+" 台在线",e.selfIP?(s.style.display="inline-flex",s.dataset.ip=e.selfIP,s.textContent="本机 "+e.selfIP):s.style.display="none";const g=[...e.peers||[]].sort((u,b)=>u.self!==b.self?u.self?-1:1:u.online!==b.online?u.online?-1:1:(u.name||"").localeCompare(b.name||""));if(!g.length){f.innerHTML='<div class="empty">暂无组网设备</div>';return}f.innerHTML=g.map(u=>{const b=(u.name||"未命名设备").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;"),a=(u.ip||"").replace(/"/g,"&quot;"),h=u.online?"background:var(--ok);opacity:1;box-shadow:0 0 0 3px rgba(16,185,129,0.2)":"",v=u.online?"link-pill":"link-pill off";return`<div class="mesh-row">
+      <div class="mesh-left">
+        <span class="node-dot" style="${h}"></span>
+        <div class="mesh-info">
+          <div class="mesh-name"><span>${b}</span>${u.self?'<span class="self-pill">本机</span>':""}</div>
+          <div class="mesh-sub"><span>${u.os||"设备"}</span><span>·</span><span class="${v}">${u.linkType||(u.online?"在线":"离线")}</span></div>
+        </div>
+      </div>
+      ${a?`<button type="button" class="ip-chip" data-ip="${a}" title="点击复制内网 IP" onclick="copyTextVal(this.dataset.ip, '内网 IP')">${a}</button>`:""}
+    </div>`}).join("")}function ee(e){const t=document.getElementById("coreBar"),n=document.getElementById("coreErr"),o=e.core||{};if(o.lastError?(n.style.display="block",n.textContent=o.lastError):n.style.display="none",o.mode==="builtin"){const s=o.systemProxy?"core-pill on":"core-pill",l=o.tunEnabled?"core-pill on":"core-pill";t.innerHTML=`
+      <div class="core-left">
+        <span class="core-tag builtin">内置内核</span>
+        <button type="button" class="${s}" onclick="doAction('toggleSysProxy')">系统代理</button>
+        <button type="button" class="${l}" onclick="doAction('toggleTun')">TUN 全局</button>
+      </div>
+      <div class="core-left">
+        <button type="button" class="core-pill" onclick="doAction('refreshSub')">同步订阅</button>
+        <button type="button" class="core-pill stop" onclick="doAction('stopCore')">停止</button>
+      </div>`}else if(o.mode==="external"){const s=!!o.downloading;t.innerHTML=`
+      <div class="core-left">
+        <span class="core-tag external">外部 v2rayN</span>
+      </div>
+      <div class="core-left">
+        <button type="button" class="core-pill on" ${s?"disabled":""} onclick="doAction('migrateCore')">${s?"迁移中…":"一键切换内置"}</button>
+        <button type="button" class="core-pill" onclick="doAction('refreshSub')">同步订阅</button>
+      </div>`}else{const s=!!o.downloading;t.innerHTML=`<button type="button" class="core-start-btn" ${s?"disabled":""} onclick="doAction('startCore')">${s?"正在下载并启动内置内核…":"一键启动灵域内置代理"}</button>`}}async function me(){const e=document.getElementById("obToken"),t=document.getElementById("obLabel"),n=document.getElementById("obErr"),o=document.getElementById("obSubmitBtn"),s=(e.value||"").trim();if(!s){n.style.display="block",n.textContent="请先粘贴从后台复制的激活配对码（SR-...）",e.focus();return}n.style.display="none",o.disabled=!0,o.textContent="正在激活并配置开机自启…";try{const l=await fetch("/api/enroll?t="+encodeURIComponent(S),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({token:s,label:(t.value||"").trim()})}),r=await l.json().catch(()=>({}));if(!l.ok||!r.ok){n.style.display="block",n.textContent=r.error||"激活失败，请检查激活码是否过期",o.disabled=!1,o.textContent="立即激活并自动联网";return}c("激活成功！正在自动启动内置代理…"),document.getElementById("onboardOverlay").classList.remove("open"),setTimeout(B,400)}catch{n.style.display="block",n.textContent="连接本地应用失败，请重试",o.disabled=!1,o.textContent="立即激活并自动联网"}}const x=window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)");let L="system";function P(e){(e==="system"||e==="glacier"||e==="deeptide"||e==="basalt")&&(L=e);const t=L==="system"?x&&x.matches?"deeptide":"glacier":L;document.documentElement.setAttribute("data-theme",t)}x&&x.addEventListener&&x.addEventListener("change",()=>{L==="system"&&P("system")});P("system");function te(e){d=e,e.theme&&P(e.theme);const t=document.getElementById("onboardOverlay");t&&t.classList.toggle("open",!!e.needsEnroll),document.getElementById("ver").textContent="v"+(e.version||"1.0.0");const n=document.getElementById("statusPill"),o=document.getElementById("statusText");n.classList.toggle("on",!!e.online),o.textContent=e.online?"已连接":"未连接",document.getElementById("curNode").textContent=e.online?e.node||"已连接":"灵域内置代理未启动",ee(e);const s=document.getElementById("curDelay");s.className="delay-badge "+R(e.delayMs),s.textContent=e.online&&e.delayMs>0?e.delayMs+" ms":"-- ms";const l=document.getElementById("modeChip");e.online?e.fixed?(l.className="mode-chip fixed",l.textContent="手动锁定"):(l.className="mode-chip",l.textContent="自动择优"):(l.className="mode-chip",l.textContent="低功耗待机"),document.getElementById("exitIp").textContent=e.online?e.exitIP?"出口 "+e.exitIP:"检测出口…":"未连接代理";const r=document.getElementById("qLoss"),m=document.getElementById("qJitter"),p=document.getElementById("qMbps");if(!e.online)r.className="q-pill",r.querySelector("strong").textContent="--",m.className="q-pill",m.querySelector("strong").textContent="--",p.className="q-pill",p.querySelector("strong").textContent="--";else{const f=Number(e.lossPct||0);r.className="q-pill "+(f===0?"good":f<20?"mid":"bad"),r.querySelector("strong").textContent=f+"%";const i=Number(e.jitterMs||0);m.className="q-pill "+(i<=60?"good":i<=180?"mid":"bad"),m.querySelector("strong").textContent=i+"ms";const g=Number(e.downMbps||0);p.className="q-pill "+(g>=15?"good":g>=4?"mid":g>0?"bad":""),p.querySelector("strong").textContent=g>0?g.toFixed(1)+"M":"--"}document.getElementById("upSpeed").textContent="↑ "+A(e.upSpeed),document.getElementById("dnSpeed").textContent="↓ "+A(e.downSpeed),I.push((e.upSpeed||0)+(e.downSpeed||0)),I.length>24&&I.shift(),Y(),document.getElementById("btnMeasure").disabled=!e.online,document.getElementById("btnAll").disabled=!e.online,document.getElementById("btnAuto").disabled=!e.online,document.getElementById("tabNodesBadge").textContent=e.online?String((e.routes||[]).length):"0",j(e.tasks||[]),F(e.routes||[]),U(),D()}let C=!document.hidden,k=null,H=!1;async function B(){if(!H){H=!0;try{const e=await fetch("/api/state?t="+encodeURIComponent(S),{cache:"no-store"});e.ok&&te(await e.json())}catch{}finally{H=!1}}}function N(){k||(B(),k=setInterval(()=>{C&&!document.hidden&&B()},1800))}function V(){k&&(clearInterval(k),k=null)}window.__srSetVisible=function(e){C=!!e,C?N():V()};document.addEventListener("visibilitychange",()=>{document.hidden?V():C&&N()});C&&N();Object.assign(window,{fmtHMS:z,fmtDur:q,escHtml:y,openTasksTab:se,dismissLivePill:oe,clearTasks:le,renderTasks:j,openLogViewer:ie,closeLogViewer:ae,setLogFilter:re,loadLogs:G,renderLogs:O,copyLogs:ce,switchTab:Q,copyTextVal:W,showToast:c,fmtSpeed:A,delayClass:R,copyExitIP:de,doAction:X,renderSpark:Y,renderProviders:F,setProv:ue,renderNodes:U,renderRemoteBar:Z,renderMesh:D,renderCoreBar:ee,submitEnroll:me,syncPopTheme:P,applyState:te,fetchState:B,startPopPoll:N,stopPopPoll:V});</script>
+  <style rel="stylesheet" crossorigin>:root,[data-theme=glacier]{--bg: #F2F6F9;--card: #FAFDFE;--card-2: #E1EAF0;--border: rgba(20, 42, 54, .1);--text: #142A36;--muted: #557282;--accent: #1F6F8B;--accent-soft: rgba(31, 111, 139, .12);--ok: #10b981;--ok-soft: rgba(16, 185, 129, .13);--warn: #d97706;--warn-soft: rgba(217, 119, 6, .13);--bad: #dc2626;--bad-soft: rgba(220, 38, 38, .12);--shadow: 0 1px 2px rgba(20, 42, 54, .05)}[data-theme=deeptide]{--bg: #0B1622;--card: #132434;--card-2: #1A3044;--border: rgba(226, 237, 244, .1);--text: #E2EDF4;--muted: #8FA9BC;--accent: #4FB3D9;--accent-soft: rgba(79, 179, 217, .16);--ok: #34d399;--ok-soft: rgba(52, 211, 153, .14);--warn: #fbbf24;--warn-soft: rgba(251, 191, 36, .14);--bad: #f87171;--bad-soft: rgba(248, 113, 113, .14);--shadow: 0 1px 3px rgba(0, 0, 0, .3)}[data-theme=basalt]{--bg: #15171A;--card: #1F2328;--card-2: #282D34;--border: rgba(232, 234, 237, .1);--text: #E8EAED;--muted: #9BA3AE;--accent: #F0915A;--accent-soft: rgba(240, 145, 90, .16);--ok: #34d399;--ok-soft: rgba(52, 211, 153, .14);--warn: #fbbf24;--warn-soft: rgba(251, 191, 36, .14);--bad: #f87171;--bad-soft: rgba(248, 113, 113, .14);--shadow: 0 1px 3px rgba(0, 0, 0, .34)}*{box-sizing:border-box;margin:0;padding:0;-webkit-user-select:none;user-select:none}html,body{width:100%;height:100%;overflow:hidden;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,SF Pro Text,PingFang SC,Segoe UI,sans-serif;font-size:12.5px;line-height:1.4;-webkit-font-smoothing:antialiased}.app{display:flex;flex-direction:column;height:100vh;padding:12px 12px 10px;gap:10px}.top{display:flex;align-items:center;justify-content:space-between}.brand{display:flex;align-items:center;gap:8px}.logo{width:24px;height:24px;border-radius:7px;flex-shrink:0;box-shadow:0 2px 6px #0d2b4740}.brand-title{font-size:14px;font-weight:700;letter-spacing:-.02em}.ver{font-size:10.5px;font-weight:600;color:var(--muted);background:var(--card-2);border:1px solid var(--border);padding:1px 6px;border-radius:99px;font-variant-numeric:tabular-nums}.top-right{display:flex;align-items:center;gap:6px}.status-pill{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:600;padding:3px 8px;border-radius:99px;background:var(--card-2);color:var(--muted);border:1px solid var(--border)}.status-pill.on{background:var(--ok-soft);color:var(--ok);border-color:transparent}.dot{width:6px;height:6px;border-radius:50%;background:currentColor}.status-pill.on .dot{box-shadow:0 0 0 3px #10b98138}.icon-btn{width:26px;height:26px;border-radius:7px;border:1px solid var(--border);background:var(--card);color:var(--muted);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;transition:all .14s ease}.icon-btn:hover{color:var(--text);border-color:#64748b59;background:var(--card-2)}.icon-btn.danger:hover{color:var(--bad);background:var(--bad-soft);border-color:transparent}.hero{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:11px 12px;box-shadow:var(--shadow);display:flex;flex-direction:column;gap:8px}.hero-row{display:flex;align-items:center;justify-content:space-between;gap:8px}.node-name{font-size:13.5px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;flex:1;letter-spacing:-.01em}.delay-badge{font-size:11.5px;font-weight:700;font-variant-numeric:tabular-nums;padding:2px 7px;border-radius:6px;flex-shrink:0;background:var(--card-2);color:var(--muted)}.delay-badge.good{background:var(--ok-soft);color:var(--ok)}.delay-badge.mid{background:var(--warn-soft);color:var(--warn)}.delay-badge.bad{background:var(--bad-soft);color:var(--bad)}.meta-row{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11px;color:var(--muted)}.mode-chip{display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:6px;font-weight:600;font-size:10.5px;background:var(--accent-soft);color:var(--accent)}.mode-chip.fixed{background:var(--warn-soft);color:var(--warn)}.ip-chip{display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:6px;background:var(--card-2);color:var(--text);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;cursor:pointer;border:1px solid transparent;transition:all .14s}.ip-chip:hover{border-color:var(--accent);color:var(--accent)}.q-strip{display:grid;grid-template-columns:repeat(3,1fr);gap:5px}.q-pill{display:flex;align-items:center;justify-content:space-between;padding:3px 7px;border-radius:7px;background:var(--card-2);font-size:10.5px;color:var(--muted);font-variant-numeric:tabular-nums}.q-pill strong{font-weight:700;color:var(--text)}.q-pill.good strong{color:var(--ok)}.q-pill.mid strong{color:var(--warn)}.q-pill.bad strong{color:var(--bad)}.speed-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:7px;border-top:1px solid var(--border)}.core-bar{display:flex;align-items:center;justify-content:space-between;gap:5px;padding-top:7px;border-top:1px solid var(--border)}.core-left{display:flex;align-items:center;gap:4px;flex-wrap:nowrap;min-width:0}.core-tag{font-size:10px;font-weight:700;padding:2px 6px;border-radius:5px;background:var(--card-2);color:var(--muted);white-space:nowrap}.core-tag.builtin{background:var(--ok-soft);color:var(--ok)}.core-tag.external{background:var(--accent-soft);color:var(--accent)}.core-pill{font-size:10px;font-weight:600;padding:2px 7px;border-radius:6px;border:1px solid var(--border);background:var(--card-2);color:var(--muted);cursor:pointer;transition:all .14s;white-space:nowrap}.core-pill:hover{border-color:var(--accent);color:var(--accent)}.core-pill.on{background:var(--ok-soft);color:var(--ok);border-color:transparent}.core-pill.stop:hover{background:var(--bad-soft);color:var(--bad);border-color:transparent}.core-start-btn{width:100%;height:28px;border-radius:8px;border:none;background:var(--accent);color:#fff;font-size:11.5px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px;transition:opacity .14s}.core-start-btn:hover:not(:disabled){opacity:.92}.core-start-btn:disabled{opacity:.55;cursor:wait}.core-err{font-size:10.5px;color:var(--bad);padding:4px 7px;border-radius:6px;background:var(--bad-soft);word-break:break-word}.speeds{display:flex;align-items:center;gap:10px;font-size:11px;font-variant-numeric:tabular-nums;font-weight:600}.sp-up{color:#3b82f6}.sp-dn{color:var(--ok)}.spark{width:96px;height:20px;display:block}.actions{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}.act-btn{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:8px 4px 7px;cursor:pointer;color:var(--text);display:flex;flex-direction:column;align-items:center;gap:4px;font-size:11px;font-weight:600;transition:all .14s ease;box-shadow:var(--shadow)}.act-btn:hover:not(:disabled){border-color:var(--accent);color:var(--accent);background:var(--accent-soft);transform:translateY(-.5px)}.act-btn:disabled{opacity:.45;cursor:not-allowed}.act-btn svg{width:15px;height:15px}.spin{animation:spin .9s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}.seg-bar{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;padding:6px 8px 0}.seg-btn{height:27px;border-radius:8px;border:1px solid transparent;background:var(--card-2);color:var(--muted);font-size:11px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:4px;transition:all .14s;white-space:nowrap;overflow:hidden;padding:0 4px}.seg-btn.active{background:var(--accent-soft);color:var(--accent);border-color:#3b82f647}.seg-badge{font-size:10px;font-weight:700;padding:0 5px;border-radius:99px;background:#64748b24;color:inherit;font-variant-numeric:tabular-nums}.seg-dot{width:6px;height:6px;border-radius:50%;background:var(--ok);display:inline-block}.mesh-summary{padding:7px 10px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;color:var(--muted)}.mesh-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 9px;border-radius:8px;transition:background .12s}.mesh-row:hover{background:var(--card-2)}.mesh-left{display:flex;align-items:center;gap:8px;min-width:0;flex:1}.mesh-info{display:flex;flex-direction:column;min-width:0}.mesh-name{font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex;align-items:center;gap:5px}.mesh-sub{font-size:10.5px;color:var(--muted);display:flex;align-items:center;gap:5px}.self-pill{font-size:9.5px;font-weight:700;padding:0 5px;border-radius:4px;background:var(--accent-soft);color:var(--accent)}.link-pill{font-size:10px;font-weight:600;color:var(--ok)}.link-pill.off{color:var(--muted)}.nodes-card{flex:1;min-height:0;background:var(--card);border:1px solid var(--border);border-radius:12px;display:flex;flex-direction:column;overflow:hidden;box-shadow:var(--shadow)}.nodes-head{padding:8px 10px;border-bottom:1px solid var(--border);display:flex;flex-direction:column;gap:6px}.search-row{display:flex;align-items:center;gap:6px}.search{flex:1;height:26px;border-radius:7px;border:1px solid var(--border);background:var(--card-2);color:var(--text);padding:0 8px;font-size:11.5px;outline:none;transition:border-color .14s}.search:focus{border-color:var(--accent)}.count-tag{font-size:10.5px;color:var(--muted);font-weight:600;white-space:nowrap}.providers{display:flex;align-items:center;gap:4px;overflow-x:auto;scrollbar-width:none}.providers::-webkit-scrollbar{display:none}.prov-chip{padding:2px 8px;border-radius:99px;font-size:10.5px;font-weight:600;background:var(--card-2);color:var(--muted);border:1px solid transparent;cursor:pointer;white-space:nowrap;transition:all .12s}.prov-chip.active{background:var(--accent);color:#fff}.node-list{flex:1;overflow-y:auto;padding:5px;display:flex;flex-direction:column;gap:2px}.node-list::-webkit-scrollbar{width:5px}.node-list::-webkit-scrollbar-thumb{background:#94a3b84d;border-radius:99px}.node-item{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:8px;cursor:pointer;border:1px solid transparent;transition:all .12s;background:transparent;color:var(--text);text-align:left;width:100%}.node-item:hover{background:var(--card-2)}.node-item.active{background:var(--accent-soft);border-color:#3b82f659}.node-left{display:flex;align-items:center;gap:7px;min-width:0;flex:1}.node-dot{width:6px;height:6px;border-radius:50%;flex-shrink:0;background:var(--muted);opacity:.35}.node-item.active .node-dot{background:var(--ok);opacity:1;box-shadow:0 0 0 3px #10b98138}.node-title{font-size:12px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.node-item.active .node-title{font-weight:700;color:var(--accent)}.node-ms{font-size:11px;font-weight:600;font-variant-numeric:tabular-nums;flex-shrink:0;color:var(--muted)}.node-ms.good{color:var(--ok)}.node-ms.mid{color:var(--warn)}.node-ms.bad{color:var(--bad)}.empty{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:20px;text-align:center;color:var(--muted);font-size:12px;gap:4px}.footer{display:flex;align-items:center;justify-content:space-between;gap:4px;padding-top:2px}.nav-link{flex:1;height:28px;border-radius:8px;border:1px solid var(--border);background:var(--card);color:var(--muted);font-size:11px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:4px;transition:all .14s}.nav-link:hover{color:var(--text);border-color:#64748b59;background:var(--card-2)}.live-pill{display:flex;align-items:center;justify-content:space-between;gap:7px;padding:6px 10px;border-radius:11px;flex-shrink:0;background:var(--card);border:1px solid var(--border);box-shadow:var(--shadow);cursor:pointer;user-select:none;animation:srSlideIn .2s cubic-bezier(.16,1,.3,1)}@keyframes srSlideIn{0%{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:translateY(0)}}.live-pill.running{background:linear-gradient(90deg,#2563eb17,#0ea5e90d);border-color:#2563eb4d;box-shadow:0 2px 10px #2563eb14}.live-pill.done{background:#10b98112;border-color:#10b98147}.live-pill.error{background:#ef444412;border-color:#ef444447}.live-left{display:flex;align-items:center;gap:6px;min-width:0;flex:1}.live-ind{width:14px;height:14px;flex-shrink:0;display:inline-flex;align-items:center;justify-content:center}.task-spin{width:11px;height:11px;border-radius:50%;border:1.8px solid rgba(37,99,235,.22);border-top-color:var(--accent);animation:srSpin .75s linear infinite}@keyframes srSpin{to{transform:rotate(360deg)}}.task-src{font-size:9.5px;font-weight:700;padding:1px 5px;border-radius:5px;flex-shrink:0;background:#2563eb1f;color:var(--accent)}.task-src.local{background:var(--card-2);color:var(--muted)}.live-msg{font-size:11px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.live-right{display:flex;align-items:center;gap:5px;flex-shrink:0}.live-link{font-size:10.5px;font-weight:600;color:var(--accent)}.live-close{border:none;background:transparent;color:var(--muted);cursor:pointer;font-size:12px;line-height:1;padding:2px 3px;border-radius:4px}.live-close:hover{background:var(--card-2);color:var(--text)}.seg-unread{width:6px;height:6px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 2px #2563eb38;flex-shrink:0}.clear-btn{border:none;background:transparent;color:var(--muted);font-size:10.5px;font-weight:600;cursor:pointer;padding:2px 6px;border-radius:6px}.clear-btn:hover{background:var(--card-2);color:var(--text)}.tl-item{display:flex;align-items:flex-start;gap:8px;padding:7px 6px;border-radius:9px;position:relative}.tl-item:hover{background:var(--card-2)}.tl-axis{display:flex;flex-direction:column;align-items:center;padding-top:3px;width:14px;flex-shrink:0}.tl-dot{width:8px;height:8px;border-radius:50%;background:var(--ok);flex-shrink:0}.tl-dot.error{background:var(--bad)}.tl-body{min-width:0;flex:1;display:flex;flex-direction:column;gap:2px}.tl-top{display:flex;align-items:center;justify-content:space-between;gap:6px}.tl-title-wrap{display:flex;align-items:center;gap:5px;min-width:0}.tl-title{font-size:11.5px;font-weight:650;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.tl-meta{display:flex;align-items:center;gap:5px;flex-shrink:0;font-size:10px;font-variant-numeric:tabular-nums;color:var(--muted)}.tl-dur{padding:0 4px;border-radius:4px;background:var(--card-2);font-size:9.5px;font-weight:600;color:var(--muted)}.tl-detail{font-size:10.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.tl-detail.error{color:var(--bad)}.log-overlay{position:fixed;inset:0;z-index:80;background:var(--bg);display:none;flex-direction:column;padding:10px 12px;gap:8px}.log-overlay.open{display:flex}.log-head{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-shrink:0}.log-head-l{display:flex;align-items:center;gap:6px}.log-title{font-size:13px;font-weight:700;color:var(--text)}.log-head-r{display:flex;align-items:center;gap:4px}.log-btn{height:24px;padding:0 8px;border-radius:7px;border:1px solid var(--border);background:var(--card);color:var(--muted);font-size:10.5px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:4px}.log-btn:hover{color:var(--text);border-color:#64748b59;background:var(--card-2)}.log-filters{display:flex;align-items:center;gap:5px;flex-shrink:0}.log-chip{border:1px solid var(--border);background:var(--card);color:var(--muted);font-size:10.5px;font-weight:600;padding:3px 9px;border-radius:99px;cursor:pointer}.log-chip.active{background:var(--accent);color:#fff;border-color:var(--accent)}.log-body{flex:1;min-height:0;overflow-y:auto;background:var(--card);border:1px solid var(--border);border-radius:11px;padding:6px 8px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:10.5px;line-height:1.45}.log-row{display:flex;align-items:flex-start;gap:6px;padding:4px 2px;border-bottom:1px dashed rgba(100,116,139,.14)}.log-row:last-child{border-bottom:none}.log-ts{color:var(--muted);flex-shrink:0;font-variant-numeric:tabular-nums;font-size:10px;padding-top:1px}.log-tag{flex-shrink:0;font-family:-apple-system,BlinkMacSystemFont,sans-serif;font-size:9.5px;font-weight:700;padding:1px 5px;border-radius:4px}.log-tag.info{background:var(--card-2);color:var(--muted)}.log-tag.job{background:#2563eb1f;color:var(--accent)}.log-tag.upgrade{background:#8b5cf624;color:#7c3aed}.log-tag.warn{background:#f59e0b24;color:#b45309}.log-tag.err{background:#ef444424;color:var(--bad)}.log-msg{color:var(--text);word-break:break-word;flex:1;min-width:0}.onboard-overlay{position:fixed;inset:0;background:var(--bg);z-index:60;display:none;flex-direction:column;padding:18px 16px 14px;gap:12px}.onboard-overlay.open{display:flex}.ob-hero{display:flex;flex-direction:column;align-items:center;text-align:center;padding:12px 8px 6px;gap:8px}.ob-logo{width:46px;height:46px;border-radius:13px;box-shadow:0 6px 18px #11365747}.ob-title{font-size:16px;font-weight:800;letter-spacing:-.02em}.ob-sub{font-size:11.5px;color:var(--muted);line-height:1.5}.ob-card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:14px;display:flex;flex-direction:column;gap:10px;box-shadow:var(--shadow)}.ob-field{display:flex;flex-direction:column;gap:4px}.ob-label{font-size:11px;font-weight:600;color:var(--muted)}.ob-input{height:34px;border-radius:8px;border:1px solid var(--border);background:var(--card-2);color:var(--text);padding:0 10px;font-size:12.5px;outline:none;-webkit-user-select:text;user-select:text;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}.ob-input:focus{border-color:var(--accent);background:var(--card)}.ob-btn{height:36px;border-radius:9px;border:none;background:var(--accent);color:#fff;font-size:13px;font-weight:700;cursor:pointer;transition:opacity .14s}.ob-btn:hover:not(:disabled){opacity:.92}.ob-btn:disabled{opacity:.55;cursor:wait}.ob-pills{display:flex;justify-content:center;gap:6px;flex-wrap:wrap}.ob-pill{font-size:10.5px;font-weight:600;padding:2px 8px;border-radius:99px;background:var(--accent-soft);color:var(--accent)}.toast{position:fixed;left:50%;bottom:44px;transform:translate(-50%) translateY(8px);background:#0f172aeb;color:#fff;font-size:11.5px;font-weight:600;padding:5px 12px;border-radius:99px;opacity:0;pointer-events:none;transition:all .18s ease;z-index:99;white-space:nowrap}.toast.show{opacity:1;transform:translate(-50%) translateY(0)}</style>
+</head>
+<body>
+<div class="app">
+  <header class="top">
+    <div class="brand">
+      <svg class="logo" viewBox="0 0 48 48" xmlns="http://www.w3.org/2000/svg">
+        <rect width="48" height="48" rx="13" fill="#155372"/>
+        <path d="M33.5 31.5H17.2a7.2 7.2 0 0 1-1.1-14.3A9.6 9.6 0 0 1 34.4 17.5" fill="none" stroke="#fff" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round"/>
+        <circle cx="34.2" cy="24.5" r="4.0" fill="#40e2bc"/>
+      </svg>
+      <span class="brand-title">灵域 · CloudRealm</span>
+      <span class="ver" id="ver">v0.6.0</span>
+    </div>
+    <div class="top-right">
+      <span class="status-pill" id="statusPill"><span class="dot"></span><span id="statusText">检测中</span></span>
+      <button class="icon-btn danger" title="退出 灵域" onclick="doAction('quit')">
+        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <section class="hero">
+    <div class="hero-row">
+      <div class="node-name" id="curNode">正在连接本地代理…</div>
+      <span class="delay-badge" id="curDelay">-- ms</span>
+    </div>
+    <div class="meta-row">
+      <span class="mode-chip" id="modeChip">自动择优</span>
+      <span class="ip-chip" id="exitIp" title="点击复制固定落地出口 IP" onclick="copyExitIP()">出口检测中…</span>
+    </div>
+    <div class="q-strip">
+      <div class="q-pill" id="qLoss"><span>丢包</span><strong>--</strong></div>
+      <div class="q-pill" id="qJitter"><span>抖动</span><strong>--</strong></div>
+      <div class="q-pill" id="qMbps"><span>吞吐</span><strong>--</strong></div>
+    </div>
+    <div class="speed-bar">
+      <div class="speeds">
+        <span class="sp-up" id="upSpeed">↑ 0 B/s</span>
+        <span class="sp-dn" id="dnSpeed">↓ 0 B/s</span>
+      </div>
+      <svg class="spark" id="spark" viewBox="0 0 96 20" preserveAspectRatio="none">
+        <polyline id="sparkLine" fill="none" stroke="#10b981" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" points="0,18 96,18"/>
+      </svg>
+    </div>
+    <div class="core-bar" id="coreBar"></div>
+    <div class="core-err" id="coreErr" style="display:none"></div>
+  </section>
+
+  <section class="actions">
+    <button class="act-btn" id="btnMeasure" onclick="doAction('measure')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+      <span>测当前线</span>
+    </button>
+    <button class="act-btn" id="btnAll" onclick="doAction('all')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>
+      <span>全量测速</span>
+    </button>
+    <button class="act-btn" id="btnAuto" onclick="doAction('auto')">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4"/><path d="M12 18v4"/><path d="M4.93 4.93l2.83 2.83"/><path d="M16.24 16.24l2.83 2.83"/><path d="M2 12h4"/><path d="M18 12h4"/></svg>
+      <span>自动择优</span>
+    </button>
+    <button class="act-btn" onclick="doAction('open', {path: '/'})">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
+      <span>监控中心</span>
+    </button>
+  </section>
+
+  <div class="live-pill" id="livePill" style="display:none" onclick="openTasksTab()">
+    <div class="live-left">
+      <span class="live-ind" id="liveInd"></span>
+      <span class="task-src" id="liveSrc">管理端</span>
+      <span class="live-msg" id="liveMsg"></span>
+    </div>
+    <div class="live-right">
+      <span class="live-link" id="liveLink">详情 ›</span>
+      <button type="button" class="live-close" id="liveClose" style="display:none" title="忽略" onclick="dismissLivePill(event)">✕</button>
+    </div>
+  </div>
+
+  <section class="nodes-card">
+    <div class="seg-bar">
+      <button type="button" class="seg-btn active" id="tabNodes" onclick="switchTab('nodes')">
+        <span>节点</span>
+        <span class="seg-badge" id="tabNodesBadge">0</span>
+      </button>
+      <button type="button" class="seg-btn" id="tabMesh" onclick="switchTab('mesh')">
+        <span class="seg-dot" id="meshTabDot" style="display:none"></span>
+        <span>组网</span>
+        <span class="seg-badge" id="tabMeshBadge">--</span>
+      </button>
+      <button type="button" class="seg-btn" id="tabTasks" onclick="switchTab('tasks')">
+        <span class="seg-unread" id="taskUnreadDot" style="display:none"></span>
+        <span>指令</span>
+        <span class="seg-badge" id="tabTasksBadge" style="display:none">0</span>
+      </button>
+    </div>
+
+    <div id="viewNodes" style="display:flex;flex-direction:column;flex:1;min-height:0;">
+      <div class="nodes-head">
+        <div class="search-row">
+          <input class="search" id="searchInput" type="text" placeholder="搜索节点名称（点击即可秒切）…" oninput="renderNodes()" />
+          <span class="count-tag" id="nodeCount">0 节点</span>
+        </div>
+        <div class="providers" id="provBar"></div>
+      </div>
+      <div class="node-list" id="nodeList">
+        <div class="empty">正在读取本地节点列表…</div>
+      </div>
+    </div>
+
+    <div id="viewMesh" style="display:none;flex-direction:column;flex:1;min-height:0;">
+      <div class="mesh-summary">
+        <span id="meshSummaryText">正在检测异地组网…</span>
+        <div style="display:flex;align-items:center;gap:4px;">
+          <span class="ip-chip" id="meshSelfIp" style="display:none" title="点击复制本机专网 IP" onclick="copyTextVal(this.dataset.ip, '本机专网 IP')"></span>
+          <button type="button" class="core-pill stop" id="btnStopMesh" style="display:none" onclick="doAction('stopMesh')">断开</button>
+        </div>
+      </div>
+      <div id="meshActionRow" style="display:none;padding:6px 10px;border-bottom:1px solid var(--border);">
+        <button type="button" class="core-start-btn" id="btnStartMesh" onclick="doAction('startMesh')">一键加入异地组网（免装 Tailscale）</button>
+        <div class="core-err" id="meshErr" style="display:none;margin-top:5px;"></div>
+      </div>
+      <div id="remoteBar" style="padding:6px 10px;border-bottom:1px solid var(--border);display:flex;flex-direction:column;gap:5px;"></div>
+      <div class="node-list" id="meshList">
+        <div class="empty">正在读取组网设备…</div>
+      </div>
+    </div>
+
+    <div id="viewTasks" style="display:none;flex-direction:column;flex:1;min-height:0;">
+      <div class="mesh-summary">
+        <span id="taskSummaryText">暂无远控或本机指令记录</span>
+        <button type="button" class="clear-btn" id="btnClearTasks" style="display:none" onclick="clearTasks()">清空</button>
+      </div>
+      <div class="node-list" id="taskList">
+        <div class="empty"><strong>暂无指令记录</strong><span>管理端下发刷新订阅、测速或切线时，会在此实时记录</span></div>
+      </div>
+    </div>
+  </section>
+
+  <footer class="footer">
+    <button class="nav-link" onclick="doAction('open', {path: '/subscription'})">订阅接入</button>
+    <button class="nav-link" onclick="doAction('open', {path: '/routing'})">路由策略</button>
+    <button class="nav-link" onclick="doAction('open', {path: '/mesh'})">异地组网</button>
+    <button class="nav-link" onclick="openLogViewer()">运行日志</button>
+  </footer>
+</div>
+
+<div class="onboard-overlay" id="onboardOverlay">
+  <div class="ob-hero">
+    <svg class="ob-logo" viewBox="0 0 48 48" xmlns="http://www.w3.org/2000/svg">
+      <rect width="48" height="48" rx="13" fill="#113657"/>
+      <path d="M34 13H20a6 6 0 0 0 0 12h8a5 5 0 1 1 0 10H14" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round"/>
+      <circle cx="34" cy="13" r="4.5" fill="#40e2bc"/>
+    </svg>
+    <div class="ob-title">欢迎使用 灵域 · CloudRealm</div>
+    <div class="ob-sub">免装 v2rayN / Tailscale · 一站式固定出口代理、异地组网与远程协助</div>
+    <div class="ob-pills">
+      <span class="ob-pill">内置代理内核</span>
+      <span class="ob-pill">内置异地组网</span>
+      <span class="ob-pill">浏览器远程协助</span>
+    </div>
+  </div>
+  <div class="ob-card">
+    <div class="ob-field">
+      <label class="ob-label" for="obToken">激活配对码（在后台「订阅与接入」一键生成）</label>
+      <input class="ob-input" id="obToken" type="text" placeholder="粘贴 SR-xxxx 配对码…" autocomplete="off" />
+    </div>
+    <div class="ob-field">
+      <label class="ob-label" for="obLabel">设备备注名（可选）</label>
+      <input class="ob-input" id="obLabel" type="text" placeholder="例如：公司 MacBook / 家里台式机" style="font-family:inherit" />
+    </div>
+    <div class="core-err" id="obErr" style="display:none"></div>
+    <button type="button" class="ob-btn" id="obSubmitBtn" onclick="submitEnroll()">立即激活并自动联网</button>
+  </div>
+  <div style="margin-top:auto;display:flex;justify-content:space-between;align-items:center;font-size:11px;color:var(--muted);">
+    <button type="button" class="nav-link" style="flex:0 0 auto;padding:4px 10px;" onclick="doAction('open', {path: '/subscription'})">去后台获取激活码 ↗</button>
+    <button type="button" class="nav-link" style="flex:0 0 auto;padding:4px 10px;" onclick="doAction('quit')">退出</button>
+  </div>
+</div>
+
+<div class="log-overlay" id="logOverlay">
+  <div class="log-head">
+    <div class="log-head-l">
+      <span class="log-title">运行日志</span>
+      <span class="ver" id="logCount">0 条</span>
+    </div>
+    <div class="log-head-r">
+      <button type="button" class="log-btn" onclick="loadLogs()">刷新</button>
+      <button type="button" class="log-btn" onclick="copyLogs()">复制</button>
+      <button type="button" class="log-btn" onclick="doAction('log')" title="在外部编辑器打开原始日志文件">原文件</button>
+      <button type="button" class="log-btn" onclick="closeLogViewer()">关闭</button>
+    </div>
+  </div>
+  <div class="log-filters" id="logFilters">
+    <button type="button" class="log-chip active" data-lv="all" onclick="setLogFilter('all')">全部</button>
+    <button type="button" class="log-chip" data-lv="job" onclick="setLogFilter('job')">远控/升级</button>
+    <button type="button" class="log-chip" data-lv="warn" onclick="setLogFilter('warn')">警告/错误</button>
+  </div>
+  <div class="log-body" id="logBody">
+    <div class="empty">正在读取运行日志…</div>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+</body>
+</html>

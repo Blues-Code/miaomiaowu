@@ -6,6 +6,11 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OUT="${OUT:-$DIR/dist}"
 mkdir -p "$OUT"
 
+if [ -d "$DIR/../agent-ui/node_modules" ]; then
+  echo "Building agent-ui (Vite + TypeScript) -> ui_dist/ ..."
+  (cd "$DIR/../agent-ui" && npm run build)
+fi
+
 cd "$DIR"
 targets=(
   "darwin arm64"
