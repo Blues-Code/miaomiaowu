@@ -106,6 +106,14 @@ func newPublicYamuxConfig() *yamux.Config {
 	return cfg
 }
 
+// directWSHTTPClient returns an HTTP client that bypasses OS/environment HTTP proxies
+// so domestic signaling and 443 relay WebSockets never detour through overseas proxies.
+func directWSHTTPClient() *http.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.Proxy = nil
+	return &http.Client{Transport: tr}
+}
+
 // sanitizeDialErr strips query parameters / URL credentials before logging or surfacing errors.
 func sanitizeDialErr(err error) string {
 	if err == nil {
@@ -843,7 +851,7 @@ func (p *PublicRemoteManager) runHostSignalOnce(ctx context.Context) (bool, erro
 	)
 	hdr := http.Header{"X-SR-Secret": []string{p.hostSecret}}
 	dctx, dcancel := context.WithTimeout(ctx, 12*time.Second)
-	conn, _, err := websocket.Dial(dctx, wsURL, &websocket.DialOptions{HTTPHeader: hdr})
+	conn, _, err := websocket.Dial(dctx, wsURL, &websocket.DialOptions{HTTPHeader: hdr, HTTPClient: directWSHTTPClient()})
 	dcancel()
 	if err != nil {
 		return false, fmt.Errorf("连接公网信令失败: %s", sanitizeDialErr(err))
@@ -1140,7 +1148,7 @@ func (p *PublicRemoteManager) startHostRelayFallback(ctx context.Context, s *hos
 	)
 	hdr := http.Header{"X-SR-Relay-Token": []string{s.relayTok}}
 	dctx, dcancel := context.WithTimeout(ctx, 15*time.Second)
-	conn, _, err := websocket.Dial(dctx, relayURL, &websocket.DialOptions{HTTPHeader: hdr})
+	conn, _, err := websocket.Dial(dctx, relayURL, &websocket.DialOptions{HTTPHeader: hdr, HTTPClient: directWSHTTPClient()})
 	dcancel()
 	if err != nil {
 		log.Printf("public-remote: host 443 relay dial failed (sid=%s): %s", s.sid, sanitizeDialErr(err))
@@ -1214,7 +1222,7 @@ func (p *PublicRemoteManager) dialPublicSession(ctx context.Context, targetCode 
 
 	wsURL := fmt.Sprintf("%s/ws?role=viewer&target=%s", p.wsBaseURL(), url.QueryEscape(code))
 	dctx, dcancel := context.WithTimeout(ctx, 10*time.Second)
-	sigConn, _, err := websocket.Dial(dctx, wsURL, nil)
+	sigConn, _, err := websocket.Dial(dctx, wsURL, &websocket.DialOptions{HTTPClient: directWSHTTPClient()})
 	dcancel()
 	if err != nil {
 		return nil, nil, "", fmt.Errorf("无法连接公网远控信令服务: %s", sanitizeDialErr(err))
@@ -1437,7 +1445,7 @@ func (p *PublicRemoteManager) dialPublicSession(ctx context.Context, targetCode 
 	)
 	hdr := http.Header{"X-SR-Relay-Token": []string{ready.RelayToken}}
 	rdCtx, rdCancel := context.WithTimeout(ctx, 15*time.Second)
-	rConn, _, rerr := websocket.Dial(rdCtx, relayURL, &websocket.DialOptions{HTTPHeader: hdr})
+	rConn, _, rerr := websocket.Dial(rdCtx, relayURL, &websocket.DialOptions{HTTPHeader: hdr, HTTPClient: directWSHTTPClient()})
 	rdCancel()
 	if rerr != nil {
 		return nil, nil, "", fmt.Errorf("连接国内 443 中继失败: %s", sanitizeDialErr(rerr))

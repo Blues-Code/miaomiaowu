@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -28,6 +30,11 @@ import (
 	"tailscale.com/tsnet"
 )
 
+const (
+	meshSocksPort      = 28935
+	meshSocksProxyName = "SR-MESH"
+)
+
 type viewerBridge struct {
 	localAddr string
 	ln        net.Listener
@@ -42,6 +49,9 @@ type MeshManager struct {
 	srv           *tsnet.Server
 	proxyLn       net.Listener
 	proxySrv      *http.Server
+	socksLn       net.Listener
+	deregFallback func()
+	onStateChange func(bool)
 	viewerBridges map[string]*viewerBridge
 	running       bool
 	connecting    bool
@@ -61,6 +71,12 @@ func newMeshManager(cfgPath string, cfg *AgentConfig) *MeshManager {
 func (m *MeshManager) SetRemoteManager(r *RemoteManager) {
 	m.mu.Lock()
 	m.remoteMgr = r
+	m.mu.Unlock()
+}
+
+func (m *MeshManager) SetOnStateChange(fn func(bool)) {
+	m.mu.Lock()
+	m.onStateChange = fn
 	m.mu.Unlock()
 }
 
@@ -354,21 +370,32 @@ func (m *MeshManager) Start(ctx context.Context) error {
 	m.mu.Unlock()
 	// Start embedded reverse proxy on tsnet :7444 -> local TailRemote direct listener (127.0.0.1:7444)
 	ln, pSrv := startTSNetRemoteProxy(srv, 7444, rm)
+	// Start local loopback SOCKS5 bridge (127.0.0.1:28935 -> tsnet.Dial) so Mihomo TUN & CLI tools (ssh/scp/curl)
+	// can reach 100.64.0.0/10 peers transparently without installing system Tailscale.
+	socksLn := startTSNetSocksProxy(srv, meshSocksPort)
+	// Forward incoming mesh TCP flows (e.g. SSH :22, RDP :3389, dev servers) to local loopback services.
+	deregFallback := registerTSNetLocalForwarder(srv)
 
 	m.mu.Lock()
 	m.srv = srv
 	m.proxyLn = ln
 	m.proxySrv = pSrv
+	m.socksLn = socksLn
+	m.deregFallback = deregFallback
 	m.running = true
 	m.selfIP = selfIP
 	m.selfName = host
 	m.lastErr = ""
+	onChange := m.onStateChange
 	m.mu.Unlock()
 
 	m.cfg.MeshEnabled = true
 	m.cfg.MeshMode = "builtin"
 	_ = saveConfig(m.cfgPath, m.cfg)
-	log.Printf("tsnet: embedded mesh connected (host=%s ip=%s control=%s)", host, selfIP, controlURL)
+	if onChange != nil {
+		go onChange(true)
+	}
+	log.Printf("tsnet: embedded mesh connected (host=%s ip=%s socks=127.0.0.1:%d control=%s)", host, selfIP, meshSocksPort, controlURL)
 	return nil
 }
 
@@ -387,15 +414,27 @@ func (m *MeshManager) Stop() {
 	srv := m.srv
 	ln := m.proxyLn
 	pSrv := m.proxySrv
+	socksLn := m.socksLn
+	dereg := m.deregFallback
+	onChange := m.onStateChange
+	wasRunning := m.running
 	bridges := m.viewerBridges
 	m.srv = nil
 	m.proxyLn = nil
 	m.proxySrv = nil
+	m.socksLn = nil
+	m.deregFallback = nil
 	m.viewerBridges = map[string]*viewerBridge{}
 	m.running = false
 	m.selfIP = ""
 	m.mu.Unlock()
 
+	if dereg != nil {
+		dereg()
+	}
+	if socksLn != nil {
+		_ = socksLn.Close()
+	}
 	for _, b := range bridges {
 		if b != nil && b.srv != nil {
 			shCtx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
@@ -417,6 +456,9 @@ func (m *MeshManager) Stop() {
 	if srv != nil {
 		_ = srv.Close()
 		log.Printf("tsnet: embedded mesh stopped")
+	}
+	if wasRunning && onChange != nil {
+		go onChange(false)
 	}
 }
 
@@ -1318,4 +1360,161 @@ func friendlyDialErr(err error) string {
 	default:
 		return err.Error()
 	}
+}
+
+func pipeBidirectional(a, b net.Conn) {
+	defer a.Close()
+	defer b.Close()
+	var wg sync.WaitGroup
+	wg.Add(2)
+	copyHalf := func(dst, src net.Conn) {
+		defer wg.Done()
+		_, _ = io.Copy(dst, src)
+		if cw, ok := dst.(interface{ CloseWrite() error }); ok {
+			_ = cw.CloseWrite()
+		}
+	}
+	go copyHalf(a, b)
+	go copyHalf(b, a)
+	wg.Wait()
+}
+
+// startTSNetSocksProxy exposes a loopback-only RFC 1928 SOCKS5 TCP proxy backed by srv.Dial,
+// allowing built-in Mihomo TUN (100.64.0.0/10 -> SR-MESH) and CLI tools (ssh/scp/curl) to reach
+// mesh peers transparently without installing the system Tailscale client.
+func startTSNetSocksProxy(srv *tsnet.Server, port int) net.Listener {
+	addr := fmt.Sprintf("127.0.0.1:%d", port)
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		log.Printf("tsnet: socks5 bridge listen %s failed: %v", addr, err)
+		return nil
+	}
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go handleTSNetSocksConn(srv, conn)
+		}
+	}()
+	return ln
+}
+
+func handleTSNetSocksConn(srv *tsnet.Server, conn net.Conn) {
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
+
+	var hdr [2]byte
+	if _, err := io.ReadFull(conn, hdr[:]); err != nil || hdr[0] != 0x05 {
+		return
+	}
+	nMethods := int(hdr[1])
+	if nMethods > 0 {
+		methods := make([]byte, nMethods)
+		if _, err := io.ReadFull(conn, methods); err != nil {
+			return
+		}
+	}
+	// Reply: SOCKS5, NO AUTHENTICATION REQUIRED
+	if _, err := conn.Write([]byte{0x05, 0x00}); err != nil {
+		return
+	}
+
+	var req [4]byte
+	if _, err := io.ReadFull(conn, req[:]); err != nil || req[0] != 0x05 {
+		return
+	}
+	cmd, atyp := req[1], req[3]
+	if cmd != 0x01 { // Only CONNECT is supported
+		_, _ = conn.Write([]byte{0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		return
+	}
+
+	var host string
+	switch atyp {
+	case 0x01: // IPv4
+		var ip [4]byte
+		if _, err := io.ReadFull(conn, ip[:]); err != nil {
+			return
+		}
+		host = net.IP(ip[:]).String()
+	case 0x03: // Domain
+		var l [1]byte
+		if _, err := io.ReadFull(conn, l[:]); err != nil {
+			return
+		}
+		dom := make([]byte, int(l[0]))
+		if _, err := io.ReadFull(conn, dom); err != nil {
+			return
+		}
+		host = string(dom)
+	case 0x04: // IPv6
+		var ip [16]byte
+		if _, err := io.ReadFull(conn, ip[:]); err != nil {
+			return
+		}
+		host = net.IP(ip[:]).String()
+	default:
+		_, _ = conn.Write([]byte{0x05, 0x08, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		return
+	}
+
+	var portBuf [2]byte
+	if _, err := io.ReadFull(conn, portBuf[:]); err != nil {
+		return
+	}
+	port := binary.BigEndian.Uint16(portBuf[:])
+	target := net.JoinHostPort(host, strconv.Itoa(int(port)))
+
+	dialCtx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	upstream, err := srv.Dial(dialCtx, "tcp", target)
+	cancel()
+	if err != nil {
+		_, _ = conn.Write([]byte{0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		return
+	}
+	defer upstream.Close()
+
+	if _, err := conn.Write([]byte{0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0}); err != nil {
+		return
+	}
+	_ = conn.SetDeadline(time.Time{})
+	pipeBidirectional(conn, upstream)
+}
+
+// isInternalOnlyMeshPort returns true for agent-private loopback control ports that
+// must never be exposed to remote mesh peers via the fallback TCP forwarder.
+func isInternalOnlyMeshPort(port uint16) bool {
+	switch int(port) {
+	case 7444, 28931, managedCtrlPort, managedMixedPort, meshSocksPort:
+		return true
+	default:
+		return false
+	}
+}
+
+// registerTSNetLocalForwarder forwards incoming mesh TCP flows (e.g. SSH :22, RDP :3389,
+// local web/DB ports) arriving on this tsnet node directly to the host OS loopback services.
+func registerTSNetLocalForwarder(srv *tsnet.Server) func() {
+	return srv.RegisterFallbackTCPHandler(func(src, dst netip.AddrPort) (func(net.Conn), bool) {
+		p := dst.Port()
+		if p == 0 || isInternalOnlyMeshPort(p) {
+			return nil, false
+		}
+		return func(c net.Conn) {
+			defer c.Close()
+			d := net.Dialer{Timeout: 5 * time.Second}
+			local, err := d.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", p))
+			if err != nil {
+				// Fallback to IPv6 loopback for services bound exclusively to ::1
+				local, err = d.Dial("tcp", fmt.Sprintf("[::1]:%d", p))
+				if err != nil {
+					return
+				}
+			}
+			defer local.Close()
+			pipeBidirectional(c, local)
+		}, true
+	})
 }

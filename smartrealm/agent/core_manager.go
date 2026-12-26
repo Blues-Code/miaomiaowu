@@ -24,6 +24,7 @@ import (
 )
 
 const (
+	managedCtrlPort       = 28932
 	managedControllerAddr = "127.0.0.1:28932"
 	managedMixedPort      = 28933
 	managedControllerURL  = "http://" + managedControllerAddr
@@ -51,6 +52,7 @@ type CoreManager struct {
 	sysProxyOn  bool
 	tunOn       bool
 	allowLanOn  bool
+	meshRouteOn bool
 	lastErr     string
 	secret      string
 	stopCh      chan struct{}
@@ -66,11 +68,12 @@ func newCoreManager(cfgPath string, cfg *AgentConfig) *CoreManager {
 		_ = saveConfig(cfgPath, cfg)
 	}
 	return &CoreManager{
-		cfgPath:    cfgPath,
-		cfg:        cfg,
-		secret:     secret,
-		tunOn:      cfg.ManagedTUN,
-		allowLanOn: cfg.ManagedAllowLAN,
+		cfgPath:     cfgPath,
+		cfg:         cfg,
+		secret:      secret,
+		tunOn:       cfg.ManagedTUN,
+		allowLanOn:  cfg.ManagedAllowLAN,
+		meshRouteOn: cfg.MeshEnabled && cfg.MeshMode != "system",
 	}
 }
 
@@ -111,23 +114,25 @@ func (m *CoreManager) AdoptIfRunning(ctx context.Context) bool {
 	m.running = true
 	m.sysProxyOn = !m.cfg.DisableManagedSysProxy
 	tunOn := m.tunOn
+	meshOn := m.meshRouteOn
 	m.lastErr = ""
 	m.mu.Unlock()
 	if !m.cfg.DisableManagedSysProxy {
 		_ = ensureSystemProxyBypassHosts(managedProxyBypassHosts()...)
 	}
-	if tunOn {
-		// Ensure macOS TUN DNS routes through 198.18.0.2 (anti-GFW DNS poisoning) and
-		// hot-reload config.yaml if a previous version had stale LAN route-exclude-address.
-		if raw, rerr := os.ReadFile(m.configYAMLPath()); rerr == nil && strings.Contains(string(raw), "- 192.168.0.0/16") {
-			if m.rewriteTUNInYAML(true) == nil {
-				if updated, uerr := os.ReadFile(m.configYAMLPath()); uerr == nil {
-					_, _, _ = clashRequest(ctx, managedControllerURL, m.secret, http.MethodPut, "/configs?force=true", map[string]string{
-						"payload": string(updated),
-					}, 8*time.Second)
-				}
+	if raw, rerr := os.ReadFile(m.configYAMLPath()); rerr == nil {
+		rawStr := string(raw)
+		needsReload := (tunOn && strings.Contains(rawStr, "- 192.168.0.0/16")) ||
+			(meshOn && !strings.Contains(rawStr, "SR-MESH"))
+		if needsReload && m.rewriteTUNInYAML(tunOn) == nil {
+			if updated, uerr := os.ReadFile(m.configYAMLPath()); uerr == nil {
+				_, _, _ = clashRequest(ctx, managedControllerURL, m.secret, http.MethodPut, "/configs?force=true", map[string]string{
+					"payload": string(updated),
+				}, 8*time.Second)
 			}
 		}
+	}
+	if tunOn {
 		setSystemTUNDNS(true)
 	}
 	log.Printf("core: adopted live built-in mihomo after hot-upgrade (zero network drop)")
@@ -526,9 +531,10 @@ func (m *CoreManager) SyncSubscription(ctx context.Context, overrideURL string) 
 	m.mu.Lock()
 	tunEnabled := m.tunOn
 	allowLan := m.allowLanOn
+	meshRoute := m.meshRouteOn
 	m.mu.Unlock()
 
-	merged := buildManagedMihomoYAML(text, managedControllerAddr, m.secret, managedMixedPort, tunEnabled, allowLan)
+	merged := buildManagedMihomoYAML(text, managedControllerAddr, m.secret, managedMixedPort, tunEnabled, allowLan, meshRoute)
 	if err := os.MkdirAll(m.coreDir(), 0o700); err != nil {
 		return err
 	}
@@ -545,11 +551,12 @@ func (m *CoreManager) SyncSubscription(ctx context.Context, overrideURL string) 
 
 // buildManagedMihomoYAML strips conflicting top-level keys from upstream Clash YAML,
 // injects DIRECT + fake-ip-filter bypasses for domestic SmartRealm mesh/control hosts,
+// optionally injects transparent SR-MESH routing (100.64.0.0/10 -> 127.0.0.1:28935 tsnet SOCKS5),
 // and prepends SmartRealm's deterministic ports, controller, secret, ipv6: false anti-blackhole, allow-lan, and TUN block.
-func buildManagedMihomoYAML(raw, ctrlAddr, secret string, mixedPort int, tunEnable bool, allowLan bool) string {
+func buildManagedMihomoYAML(raw, ctrlAddr, secret string, mixedPort int, tunEnable bool, allowLan bool, meshRouteEnable bool) string {
 	directHosts := managedProxyBypassHosts()
 	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
-	filtered := make([]string, 0, len(lines)+len(directHosts)*2)
+	filtered := make([]string, 0, len(lines)+len(directHosts)*2+6)
 	skipIndented := false
 	lowerRaw := strings.ToLower(raw)
 
@@ -604,24 +611,35 @@ func buildManagedMihomoYAML(raw, ctrlAddr, secret string, mixedPort int, tunEnab
 			}
 			skipIndented = false
 		}
+		// Strip previously injected SR-MESH proxy/rule lines so toggling built-in mesh is 100% idempotent.
+		if strings.Contains(trimmed, "name: "+meshSocksProxyName+",") ||
+			strings.Contains(trimmed, ","+meshSocksProxyName+",no-resolve") {
+			continue
+		}
 		filtered = append(filtered, line)
 
-		// Ensure domestic mesh/control hosts never get Fake-IP'd or routed overseas through Mihomo.
-		if len(directHosts) > 0 {
-			lowerTrim := strings.ToLower(trimmed)
-			if isTopLevel && lowerTrim == "rules:" {
-				for _, h := range directHosts {
-					rule := "DOMAIN," + h + ",DIRECT"
-					if !strings.Contains(lowerRaw, strings.ToLower(rule)) {
-						filtered = append(filtered, "  - "+rule)
-					}
+		lowerTrim := strings.ToLower(trimmed)
+		if isTopLevel && lowerTrim == "proxies:" && meshRouteEnable {
+			filtered = append(filtered, fmt.Sprintf("  - {name: %s, type: socks5, server: 127.0.0.1, port: %d, udp: false}", meshSocksProxyName, meshSocksPort))
+		}
+		if isTopLevel && lowerTrim == "rules:" {
+			if meshRouteEnable {
+				filtered = append(filtered,
+					"  - IP-CIDR,100.64.0.0/10,"+meshSocksProxyName+",no-resolve",
+					"  - IP-CIDR6,fd7a:115c:a1e0::/48,"+meshSocksProxyName+",no-resolve",
+				)
+			}
+			for _, h := range directHosts {
+				rule := "DOMAIN," + h + ",DIRECT"
+				if !strings.Contains(lowerRaw, strings.ToLower(rule)) {
+					filtered = append(filtered, "  - "+rule)
 				}
-			} else if lowerTrim == "fake-ip-filter:" {
-				indent := line[:len(line)-len(strings.TrimLeft(line, " \t"))] + "  "
-				for _, h := range directHosts {
-					if _, ok := existingFakeIP[strings.ToLower(h)]; !ok {
-						filtered = append(filtered, indent+"- '"+h+"'")
-					}
+			}
+		} else if len(directHosts) > 0 && lowerTrim == "fake-ip-filter:" {
+			indent := line[:len(line)-len(strings.TrimLeft(line, " \t"))] + "  "
+			for _, h := range directHosts {
+				if _, ok := existingFakeIP[strings.ToLower(h)]; !ok {
+					filtered = append(filtered, indent+"- '"+h+"'")
 				}
 			}
 		}
@@ -647,9 +665,11 @@ func buildManagedMihomoYAML(raw, ctrlAddr, secret string, mixedPort int, tunEnab
 		b.WriteString("  auto-detect-interface: true\n")
 		b.WriteString("  dns-hijack:\n")
 		b.WriteString("    - any:53\n")
-		b.WriteString("  route-exclude-address:\n")
-		b.WriteString("    - 100.64.0.0/10\n")
-		b.WriteString("    - fd7a:115c:a1e0::/48\n")
+		if !meshRouteEnable {
+			b.WriteString("  route-exclude-address:\n")
+			b.WriteString("    - 100.64.0.0/10\n")
+			b.WriteString("    - fd7a:115c:a1e0::/48\n")
+		}
 	} else {
 		b.WriteString("tun:\n")
 		b.WriteString("  enable: false\n")
@@ -883,9 +903,39 @@ func (m *CoreManager) rewriteTUNInYAML(enable bool) error {
 	}
 	m.mu.Lock()
 	allowLAN := m.allowLanOn
+	meshRoute := m.meshRouteOn
 	m.mu.Unlock()
-	merged := buildManagedMihomoYAML(string(raw), managedControllerAddr, m.secret, managedMixedPort, enable, allowLAN)
+	merged := buildManagedMihomoYAML(string(raw), managedControllerAddr, m.secret, managedMixedPort, enable, allowLAN, meshRoute)
 	return os.WriteFile(m.configYAMLPath(), []byte(merged), 0o600)
+}
+
+// SetMeshRouting toggles transparent 100.64.0.0/10 -> SR-MESH (tsnet SOCKS5) routing in Mihomo.
+func (m *CoreManager) SetMeshRouting(ctx context.Context, enable bool) {
+	m.mu.Lock()
+	changed := m.meshRouteOn != enable
+	m.meshRouteOn = enable
+	tunOn := m.tunOn
+	running := m.running
+	m.mu.Unlock()
+	if !changed && running {
+		if raw, err := os.ReadFile(m.configYAMLPath()); err == nil {
+			hasMesh := strings.Contains(string(raw), "name: "+meshSocksProxyName+",")
+			if hasMesh == enable {
+				return
+			}
+		}
+	}
+	if err := m.rewriteTUNInYAML(tunOn); err != nil {
+		return
+	}
+	if running {
+		if updated, err := os.ReadFile(m.configYAMLPath()); err == nil {
+			_, _, _ = clashRequest(ctx, managedControllerURL, m.secret, http.MethodPut, "/configs?force=true", map[string]string{
+				"payload": string(updated),
+			}, 8*time.Second)
+			log.Printf("core: reloaded mihomo transparent mesh routing (enabled=%v, socks=127.0.0.1:%d)", enable, meshSocksPort)
+		}
+	}
 }
 
 func (m *CoreManager) SetTUN(ctx context.Context, enable bool) error {

@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "2.1.5"
+	agentVersion           = "2.1.6"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -1829,6 +1829,9 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 	defer coreMgr.Stop()
 
 	meshMgr := newMeshManager(*cfgPath, cfg)
+	meshMgr.SetOnStateChange(func(active bool) {
+		coreMgr.SetMeshRouting(ctx, active)
+	})
 	defer meshMgr.Stop()
 
 	var cfgMu sync.RWMutex

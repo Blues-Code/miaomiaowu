@@ -60,7 +60,7 @@ func TestBuildManagedMihomoYAMLInjectsDirectAndFakeIPFilter(t *testing.T) {
 		"  - MATCH,PROXY",
 	}, "\n")
 
-	out := buildManagedMihomoYAML(raw, "127.0.0.1:28932", "sec", 28933, false, false)
+	out := buildManagedMihomoYAML(raw, "127.0.0.1:28932", "sec", 28933, false, false, false)
 	if !strings.Contains(out, "  - DOMAIN,mesh.example.test,DIRECT\n") {
 		t.Fatalf("missing DIRECT rule in output:\n%s", out)
 	}
@@ -69,12 +69,32 @@ func TestBuildManagedMihomoYAMLInjectsDirectAndFakeIPFilter(t *testing.T) {
 	}
 
 	// Verify idempotency when rewritten on startup
-	out2 := buildManagedMihomoYAML(out, "127.0.0.1:28932", "sec", 28933, false, false)
+	out2 := buildManagedMihomoYAML(out, "127.0.0.1:28932", "sec", 28933, false, false, false)
 	if strings.Count(out2, "DOMAIN,mesh.example.test,DIRECT") != 1 {
 		t.Fatalf("duplicate DIRECT rule after rewrite:\n%s", out2)
 	}
 	if strings.Count(out2, "'mesh.example.test'") != 1 {
 		t.Fatalf("duplicate fake-ip-filter after rewrite:\n%s", out2)
+	}
+
+	// Verify transparent SR-MESH routing injection + TUN route-exclude toggle + idempotency
+	meshOn := buildManagedMihomoYAML(out2, "127.0.0.1:28932", "sec", 28933, true, false, true)
+	if !strings.Contains(meshOn, "name: SR-MESH, type: socks5, server: 127.0.0.1, port: 28935") {
+		t.Fatalf("missing SR-MESH socks5 proxy:\n%s", meshOn)
+	}
+	if !strings.Contains(meshOn, "  - IP-CIDR,100.64.0.0/10,SR-MESH,no-resolve\n") {
+		t.Fatalf("missing 100.64.0.0/10 SR-MESH rule:\n%s", meshOn)
+	}
+	if strings.Contains(meshOn, "route-exclude-address:") {
+		t.Fatalf("route-exclude-address should be omitted when built-in SR-MESH is active:\n%s", meshOn)
+	}
+	meshOn2 := buildManagedMihomoYAML(meshOn, "127.0.0.1:28932", "sec", 28933, true, false, true)
+	if strings.Count(meshOn2, "name: SR-MESH,") != 1 || strings.Count(meshOn2, "IP-CIDR,100.64.0.0/10,SR-MESH,no-resolve") != 1 {
+		t.Fatalf("duplicate SR-MESH entries after rewrite:\n%s", meshOn2)
+	}
+	meshOff := buildManagedMihomoYAML(meshOn2, "127.0.0.1:28932", "sec", 28933, true, false, false)
+	if strings.Contains(meshOff, "SR-MESH") || !strings.Contains(meshOff, "route-exclude-address:") {
+		t.Fatalf("SR-MESH should be stripped and route-exclude-address restored when disabled:\n%s", meshOff)
 	}
 }
 
