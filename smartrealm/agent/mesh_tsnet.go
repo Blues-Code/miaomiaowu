@@ -561,7 +561,7 @@ func (m *MeshManager) QueryMeshState() (trayMeshState, bool) {
 		SharedPorts: m.GetSharedPorts(),
 		Forwards:    m.SnapshotPortForwards(),
 		Transfers:   m.SnapshotTransfers(),
-		DropDir:     meshDropDir(),
+		DropDir:     m.EffectiveDropDir(),
 	}
 	ss := m.ensureServiceState()
 	ss.mu.Lock()

@@ -193,7 +193,8 @@ type trayCallbacks struct {
 	OnMeshStartForward    func(peerIP, peerName string, remotePort int, label, proto string, openBrowser bool) (meshPortForwardInfo, error)
 	OnMeshStopForward     func(id string) bool
 	OnMeshOpenTerminal    func(peerIP, peerName, peerOS string) (string, int, error)
-	OnMeshSendFile        func(ctx context.Context, peerIP, peerName, fileName string, totalSize int64, body io.Reader) (meshFileTransferInfo, error)
+	OnMeshSendFile        func(ctx context.Context, peerIP, peerName, fileName, dest string, totalSize int64, body io.Reader) (meshFileTransferInfo, error)
+	OnMeshSetDropDir      func(dir string) (string, error)
 	OnMeshCancelTransfer  func(id string) bool
 	OnMeshClearTransfers  func()
 	OnMeshRevealPath      func(path string) error
@@ -1983,13 +1984,42 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		peerIP := strings.TrimSpace(r.URL.Query().Get("peerIP"))
 		peerName := strings.TrimSpace(r.URL.Query().Get("peerName"))
 		fileName := strings.TrimSpace(r.URL.Query().Get("name"))
-		info, err := cb.OnMeshSendFile(r.Context(), peerIP, peerName, fileName, r.ContentLength, r.Body)
+		dest := strings.TrimSpace(r.URL.Query().Get("dest"))
+		info, err := cb.OnMeshSendFile(r.Context(), peerIP, peerName, fileName, dest, r.ContentLength, r.Body)
 		if err != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "transfer": info})
+	})
+
+	mux.HandleFunc("/api/mesh/drop-dir", func(w http.ResponseWriter, r *http.Request) {
+		if !checkTok(r) || r.Method != http.MethodPost {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		var req struct {
+			Dir string `json:"dir"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		if cb.OnMeshSetDropDir == nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "暂不支持修改目录"})
+			return
+		}
+		saved, err := cb.OnMeshSetDropDir(req.Dir)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "dropDir": saved})
 	})
 
 	mux.HandleFunc("/api/mesh/transfer/cancel", func(w http.ResponseWriter, r *http.Request) {

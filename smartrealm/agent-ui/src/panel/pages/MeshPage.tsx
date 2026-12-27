@@ -51,8 +51,18 @@ export function MeshPage({
   const [manualProto, setManualProto] = useState<'http' | 'tcp'>('http');
   const [savingPorts, setSavingPorts] = useState(false);
 
+  // Local inbox directory modal
+  const [dropDirModalOpen, setDropDirModalOpen] = useState(false);
+  const [dropDirDraft, setDropDirDraft] = useState('');
+  const [savingDropDir, setSavingDropDir] = useState(false);
+
+  // Send-file target path modal
+  const [sendModalPeer, setSendModalPeer] = useState<MeshPeer | null>(null);
+  const [sendDestPreset, setSendDestPreset] = useState<'default' | 'desktop' | 'downloads' | 'custom'>('default');
+  const [sendDestCustom, setSendDestCustom] = useState('');
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const uploadTargetRef = useRef<MeshPeer | null>(null);
+  const uploadTargetRef = useRef<{ peer: MeshPeer; dest: string } | null>(null);
 
   let statusCls = 'pill pill-gray';
   let statusNode: ReactNode = '未连接';
@@ -103,9 +113,9 @@ export function MeshPage({
         peerOS: peer.os || '',
       });
       if (res.sshCmd) {
-        onToast(`已通过加密隧道打开「${peer.name || peer.ip}」终端（本地 :${res.localPort || ''}）`);
+        onToast(`已免密直连「${peer.name || peer.ip}」内置终端（加密隧道 :${res.localPort || ''}）`);
       } else {
-        onToast(`已打开「${peer.name || peer.ip}」终端`);
+        onToast(`已打开「${peer.name || peer.ip}」免密终端`);
       }
     } catch (e) {
       onToast(e instanceof Error ? e.message : '无法打开终端', true);
@@ -114,7 +124,7 @@ export function MeshPage({
     }
   }
 
-  async function sendFilesToPeer(peer: MeshPeer, fileList: FileList | File[]) {
+  async function sendFilesToPeer(peer: MeshPeer, fileList: FileList | File[], dest = 'default') {
     const files = Array.from(fileList || []);
     if (!files.length || !peer.ip) return;
     for (const file of files) {
@@ -126,22 +136,28 @@ export function MeshPage({
           peerIP: peer.ip,
           peerName: peer.name || peer.ip,
           name: file.name,
+          dest: dest || 'default',
         });
         const res = await fetch(`/api/mesh/send-file?${qs.toString()}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/octet-stream' },
           body: file,
         });
-        let data: Record<string, unknown> = {};
+        let data: { ok?: boolean; error?: string; transfer?: { savedPath?: string } } = {};
         try {
-          data = (await res.json()) as Record<string, unknown>;
+          data = (await res.json()) as { ok?: boolean; error?: string; transfer?: { savedPath?: string } };
         } catch {
           // ignore
         }
         if (!res.ok || data.ok === false) {
           throw new Error(typeof data.error === 'string' && data.error ? data.error : `发送失败 (${res.status})`);
         }
-        onToast(`已送达：${file.name} → ${peer.name || peer.ip}`);
+        const savedPath = data.transfer?.savedPath || '';
+        onToast(
+          savedPath
+            ? `已送达 ${peer.name || peer.ip}：${savedPath}`
+            : `已送达：${file.name} → ${peer.name || peer.ip}`,
+        );
         onRefresh();
       } catch (e) {
         onToast(e instanceof Error ? e.message : `发送 ${file.name} 失败`, true);
@@ -150,12 +166,58 @@ export function MeshPage({
     }
   }
 
-  function triggerFilePicker(peer: MeshPeer) {
-    uploadTargetRef.current = peer;
+  function openSendModal(peer: MeshPeer) {
+    setSendModalPeer(peer);
+    setSendDestPreset('default');
+    setSendDestCustom('');
+  }
+
+  function confirmSendPickFiles() {
+    if (!sendModalPeer) return;
+    let dest = 'default';
+    if (sendDestPreset === 'desktop') dest = 'desktop';
+    else if (sendDestPreset === 'downloads') dest = 'downloads';
+    else if (sendDestPreset === 'custom') {
+      const c = sendDestCustom.trim();
+      if (!c) {
+        onToast('请输入目标电脑上的保存路径，或选择快捷目录', true);
+        return;
+      }
+      dest = `custom:${c}`;
+    }
+    uploadTargetRef.current = { peer: sendModalPeer, dest };
+    setSendModalPeer(null);
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
       fileInputRef.current.click();
     }
+  }
+
+  function openDropDirModal() {
+    setDropDirDraft(m.dropDir || '');
+    setDropDirModalOpen(true);
+  }
+
+  async function saveDropDir(overrideDir?: string) {
+    setSavingDropDir(true);
+    try {
+      const target = overrideDir !== undefined ? overrideDir : dropDirDraft.trim();
+      const res = await apiPost<{ dropDir?: string }>('/api/mesh/drop-dir', { dir: target });
+      onToast(`收件箱目录已更新：${res.dropDir || target || '默认下载/SmartRealm'}`);
+      setDropDirModalOpen(false);
+      onRefresh();
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : '更新目录失败', true);
+    } finally {
+      setSavingDropDir(false);
+    }
+  }
+
+  function formatShortDir(p?: string) {
+    const raw = (p || '').trim();
+    if (!raw) return '~/Downloads/SmartRealm';
+    const norm = raw.replace(/^\/Users\/[^/]+/, '~').replace(/^\/home\/[^/]+/, '~').replace(/^[A-Za-z]:\\Users\\[^\\]+/i, '~');
+    return norm.length > 32 ? `…${norm.slice(-30)}` : norm;
   }
 
   function handleCardDragOver(e: DragEvent<HTMLDivElement>, peer: MeshPeer) {
@@ -310,7 +372,7 @@ export function MeshPage({
         onChange={(e) => {
           const target = uploadTargetRef.current;
           if (target && e.target.files && e.target.files.length > 0) {
-            void sendFilesToPeer(target, e.target.files);
+            void sendFilesToPeer(target.peer, e.target.files, target.dest);
           }
         }}
       />
@@ -392,15 +454,20 @@ export function MeshPage({
               <div className="code-box">
                 <div className="code-box-head">
                   <span>隔空直传收件箱</span>
-                  <button type="button" className="link-btn" onClick={() => void handleReveal('')}>
-                    打开目录
-                  </button>
+                  <div style={{ display: 'flex', gap: 10 }}>
+                    <button type="button" className="link-btn" onClick={openDropDirModal}>
+                      修改目录
+                    </button>
+                    <button type="button" className="link-btn" onClick={() => void handleReveal('')}>
+                      打开
+                    </button>
+                  </div>
                 </div>
-                <div className="code-box-val" style={{ fontSize: 14.5, letterSpacing: 0 }}>
-                  拖文件到下方卡片直传
+                <div className="code-box-val" style={{ fontSize: 13.5, letterSpacing: 0 }} title={m.dropDir || ''}>
+                  {formatShortDir(m.dropDir)}
                 </div>
                 <div className="code-box-foot">
-                  <span>Mac ↔ Windows 加密满速直连 · 保存到下载目录</span>
+                  <span>拖入卡片直传默认目录 · 点「传文件」可指定路径</span>
                 </div>
               </div>
             </div>
@@ -594,8 +661,8 @@ export function MeshPage({
                   <span className="mesh-foot-hint">
                     {p.online
                       ? p.sshReady
-                        ? `SSH 就绪${p.osUser ? ` (${p.osUser})` : ''}`
-                        : '内网加密直连'
+                        ? `免密终端就绪${p.osUser ? ` · ${p.osUser}` : ''}`
+                        : '内置免密终端 · Win/Mac 通用'
                       : '设备离线'}
                   </span>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -604,7 +671,7 @@ export function MeshPage({
                         <button
                           type="button"
                           className="btn btn-sm"
-                          onClick={() => triggerFilePicker(p)}
+                          onClick={() => openSendModal(p)}
                         >
                           传文件
                         </button>
@@ -709,9 +776,10 @@ export function MeshPage({
                   <strong className="mesh-activity-title" title={tr.fileName}>
                     {tr.fileName}
                   </strong>
-                  <span className="mesh-activity-sub">
+                  <span className="mesh-activity-sub" title={tr.savedPath || ''}>
                     {dirLabel} · {fmtBytes(tr.bytesDone)}
                     {tr.status === 'transferring' && tr.speedBps > 0 ? ` · ${fmtRate(tr.speedBps)}` : ''}
+                    {tr.status === 'done' && tr.savedPath ? ` · ${formatShortDir(tr.savedPath)}` : ''}
                     {tr.error ? ` · ${tr.error}` : ''}
                   </span>
                 </div>
@@ -860,6 +928,139 @@ export function MeshPage({
             </button>
             <button type="button" className="btn btn-primary" disabled={savingPorts} onClick={() => void saveSharedPorts()}>
               {savingPorts ? '保存中…' : '保存生效'}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Send File Target Path Modal */}
+      <div
+        className={`modal-backdrop${sendModalPeer ? ' open' : ''}`}
+        onClick={(e) => {
+          if (e.target === e.currentTarget) setSendModalPeer(null);
+        }}
+      >
+        <div className="modal" style={{ maxWidth: 440 }}>
+          <div className="modal-head">
+            <h3>发送文件到「{sendModalPeer?.name || sendModalPeer?.ip || ''}」</h3>
+            <button type="button" className="modal-close" onClick={() => setSendModalPeer(null)}>
+              ×
+            </button>
+          </div>
+          <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div style={{ fontSize: 12.5, color: 'var(--text-2)', lineHeight: 1.5 }}>
+              选择文件在目标电脑上的保存位置（也可直接把文件拖到设备卡片上，快速投递到对方默认收件箱）：
+            </div>
+            <div className="mesh-detect-list">
+              {(
+                [
+                  { id: 'default', label: '对方默认收件箱' },
+                  { id: 'desktop', label: '桌面 (Desktop)' },
+                  { id: 'downloads', label: '下载 (Downloads)' },
+                  { id: 'custom', label: '自定义路径' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className={`mesh-detect-chip${sendDestPreset === opt.id ? ' on' : ''}`}
+                  onClick={() => setSendDestPreset(opt.id)}
+                >
+                  <span>{sendDestPreset === opt.id ? '✓' : '○'}</span>
+                  <span>{opt.label}</span>
+                </button>
+              ))}
+            </div>
+            {sendDestPreset === 'custom' ? (
+              <div>
+                <input
+                  type="text"
+                  className="mesh-input"
+                  style={{ width: '100%' }}
+                  placeholder={
+                    (sendModalPeer?.os || '').toLowerCase().includes('win')
+                      ? '例如：D:\\Inbox 或 ~\\Desktop\\work'
+                      : '例如：~/Desktop/work 或 /Users/mac/Projects'
+                  }
+                  value={sendDestCustom}
+                  onChange={(e) => setSendDestCustom(e.target.value)}
+                />
+                <div style={{ fontSize: 11.5, color: 'var(--text-3)', marginTop: 6 }}>
+                  支持 <code>~</code> 代表对方用户主目录；若目录不存在将自动创建（系统目录受保护不会写入）。
+                </div>
+              </div>
+            ) : null}
+          </div>
+          <div className="modal-foot">
+            <button type="button" className="btn" onClick={() => setSendModalPeer(null)}>
+              取消
+            </button>
+            <button type="button" className="btn btn-primary" onClick={confirmSendPickFiles}>
+              选择文件并发送
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Configure Local Default Drop Dir Modal */}
+      <div
+        className={`modal-backdrop${dropDirModalOpen ? ' open' : ''}`}
+        onClick={(e) => {
+          if (e.target === e.currentTarget) setDropDirModalOpen(false);
+        }}
+      >
+        <div className="modal" style={{ maxWidth: 440 }}>
+          <div className="modal-head">
+            <h3>设置本机隔空直传默认收件箱</h3>
+            <button type="button" className="modal-close" onClick={() => setDropDirModalOpen(false)}>
+              ×
+            </button>
+          </div>
+          <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div style={{ fontSize: 12.5, color: 'var(--text-2)', lineHeight: 1.5 }}>
+              其他设备未单独指定路径（或直接拖入卡片）时，文件将默认保存到此目录：
+            </div>
+            <div className="mesh-detect-list">
+              <button
+                type="button"
+                className="mesh-detect-chip"
+                onClick={() => setDropDirDraft('~/Downloads/SmartRealm')}
+              >
+                <span>默认 ~/Downloads/SmartRealm</span>
+              </button>
+              <button
+                type="button"
+                className="mesh-detect-chip"
+                onClick={() => setDropDirDraft('~/Desktop')}
+              >
+                <span>桌面 ~/Desktop</span>
+              </button>
+              <button
+                type="button"
+                className="mesh-detect-chip"
+                onClick={() => setDropDirDraft('~/Downloads')}
+              >
+                <span>下载 ~/Downloads</span>
+              </button>
+            </div>
+            <input
+              type="text"
+              className="mesh-input"
+              style={{ width: '100%' }}
+              placeholder="输入绝对路径或 ~/路径（留空恢复默认）"
+              value={dropDirDraft}
+              onChange={(e) => setDropDirDraft(e.target.value)}
+            />
+          </div>
+          <div className="modal-foot">
+            <button type="button" className="btn" disabled={savingDropDir} onClick={() => void saveDropDir('')}>
+              恢复默认
+            </button>
+            <button type="button" className="btn" onClick={() => setDropDirModalOpen(false)}>
+              取消
+            </button>
+            <button type="button" className="btn btn-primary" disabled={savingDropDir} onClick={() => void saveDropDir()}>
+              {savingDropDir ? '保存中…' : '保存生效'}
             </button>
           </div>
         </div>

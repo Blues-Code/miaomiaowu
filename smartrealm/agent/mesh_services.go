@@ -90,7 +90,9 @@ type meshPeerInfoPayload struct {
 	OSUser      string           `json:"osUser"`
 	SSHReady    bool             `json:"sshReady"`
 	SSHPort     int              `json:"sshPort"`
+	BuiltinSSH  bool             `json:"builtinSsh"`
 	DropReady   bool             `json:"dropReady"`
+	DropDir     string           `json:"dropDir"`
 	SharedPorts []meshSharedPort `json:"sharedPorts"`
 }
 
@@ -109,10 +111,12 @@ type meshServiceState struct {
 	mu            sync.Mutex
 	svcLn         net.Listener
 	svcSrv        *http.Server
+	sshLn         net.Listener
 	bgStop        context.CancelFunc
 	peerCache     map[string]*meshPeerExtra
 	forwards      map[string]*activePortForward
 	sshBridges    map[string]*activePortForward
+	termTickets   map[string]meshTermTicket
 	transfers     []*activeTransferEntry
 	transfersByID map[string]*activeTransferEntry
 }
@@ -122,6 +126,7 @@ func newMeshServiceState() *meshServiceState {
 		peerCache:     map[string]*meshPeerExtra{},
 		forwards:      map[string]*activePortForward{},
 		sshBridges:    map[string]*activePortForward{},
+		termTickets:   map[string]meshTermTicket{},
 		transfersByID: map[string]*activeTransferEntry{},
 	}
 }
@@ -352,6 +357,106 @@ func meshDropDir() string {
 	return filepath.Join(home, "Downloads", "SmartRealm")
 }
 
+func expandHomePath(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			if p == "~" {
+				return home
+			}
+			return filepath.Join(home, p[2:])
+		}
+	}
+	return filepath.Clean(p)
+}
+
+func (m *MeshManager) EffectiveDropDir() string {
+	if m != nil && m.cfg != nil {
+		m.mu.Lock()
+		custom := strings.TrimSpace(m.cfg.MeshDropDir)
+		m.mu.Unlock()
+		if custom != "" {
+			return expandHomePath(custom)
+		}
+	}
+	return meshDropDir()
+}
+
+func (m *MeshManager) SetDropDir(raw string) (string, error) {
+	cleaned := expandHomePath(raw)
+	if cleaned == "" {
+		m.mu.Lock()
+		m.cfg.MeshDropDir = ""
+		m.mu.Unlock()
+		_ = saveConfig(m.cfgPath, m.cfg)
+		return meshDropDir(), nil
+	}
+	if !filepath.IsAbs(cleaned) {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			cleaned = filepath.Join(home, cleaned)
+		}
+	}
+	if err := os.MkdirAll(cleaned, 0o755); err != nil {
+		return "", fmt.Errorf("目录不可写或无法创建：%w", err)
+	}
+	m.mu.Lock()
+	m.cfg.MeshDropDir = cleaned
+	m.mu.Unlock()
+	_ = saveConfig(m.cfgPath, m.cfg)
+	return cleaned, nil
+}
+
+// resolveDropTargetDir maps a sender-specified destination ("default", "desktop", "downloads", or custom path)
+// to a concrete local directory on the receiver.
+func (m *MeshManager) resolveDropTargetDir(dest string) string {
+	dest = strings.TrimSpace(dest)
+	home, _ := os.UserHomeDir()
+	switch strings.ToLower(dest) {
+	case "", "default":
+		return m.EffectiveDropDir()
+	case "desktop":
+		if home != "" {
+			return filepath.Join(home, "Desktop")
+		}
+		return m.EffectiveDropDir()
+	case "downloads":
+		if home != "" {
+			return filepath.Join(home, "Downloads")
+		}
+		return m.EffectiveDropDir()
+	default:
+		if strings.HasPrefix(dest, "custom:") {
+			dest = strings.TrimSpace(strings.TrimPrefix(dest, "custom:"))
+		}
+		if dest == "" {
+			return m.EffectiveDropDir()
+		}
+		resolved := expandHomePath(dest)
+		if !filepath.IsAbs(resolved) && home != "" {
+			resolved = filepath.Join(home, resolved)
+		}
+		// Reject root/system paths (including subdirectories) to prevent accidental writes outside user directories
+		low := strings.ToLower(filepath.ToSlash(filepath.Clean(resolved)))
+		isBlockedSysPath := low == "/" || low == "" ||
+			low == "/etc" || strings.HasPrefix(low, "/etc/") ||
+			low == "/usr" || strings.HasPrefix(low, "/usr/") ||
+			low == "/bin" || strings.HasPrefix(low, "/bin/") ||
+			low == "/sbin" || strings.HasPrefix(low, "/sbin/") ||
+			low == "/system" || strings.HasPrefix(low, "/system/") ||
+			low == "/library" || strings.HasPrefix(low, "/library/") ||
+			low == "c:/windows" || strings.HasPrefix(low, "c:/windows/") ||
+			low == "c:/program files" || strings.HasPrefix(low, "c:/program files/") ||
+			low == "c:/program files (x86)" || strings.HasPrefix(low, "c:/program files (x86)/")
+		if isBlockedSysPath {
+			return m.EffectiveDropDir()
+		}
+		return resolved
+	}
+}
+
 func uniqueDropFilePath(dir, name string) string {
 	base := filepath.Join(dir, name)
 	if _, err := os.Stat(base); errors.Is(err, os.ErrNotExist) {
@@ -414,6 +519,7 @@ func (m *MeshManager) startMeshServices(srv *tsnet.Server) {
 	go func() {
 		_ = httpSrv.Serve(ln)
 	}()
+	m.startMeshSSHServer(srv)
 	go m.peerProbeBackgroundLoop(bgCtx)
 	log.Printf("tsnet: mesh peer service listener ready on :%d", meshServicePort)
 }
@@ -430,11 +536,13 @@ func (m *MeshManager) stopMeshServices() {
 	bgStop := ss.bgStop
 	svcSrv := ss.svcSrv
 	svcLn := ss.svcLn
+	sshLn := ss.sshLn
 	fwds := ss.forwards
 	sshs := ss.sshBridges
 	ss.bgStop = nil
 	ss.svcSrv = nil
 	ss.svcLn = nil
+	ss.sshLn = nil
 	ss.forwards = map[string]*activePortForward{}
 	ss.sshBridges = map[string]*activePortForward{}
 	for _, tr := range ss.transfers {
@@ -446,6 +554,9 @@ func (m *MeshManager) stopMeshServices() {
 
 	if bgStop != nil {
 		bgStop()
+	}
+	if sshLn != nil {
+		_ = sshLn.Close()
 	}
 	for _, f := range fwds {
 		if f != nil && f.ln != nil {
@@ -499,14 +610,38 @@ func (m *MeshManager) newMeshServiceHTTPHandler() http.Handler {
 			Name:        selfName,
 			OS:          runtime.GOOS,
 			OSUser:      detectOSUser(),
-			SSHReady:    isLocalPortListening(22),
-			SSHPort:     22,
+			SSHReady:    true,
+			SSHPort:     meshSSHPort,
+			BuiltinSSH:  true,
 			DropReady:   true,
+			DropDir:     m.EffectiveDropDir(),
 			SharedPorts: m.GetSharedPorts(),
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		_ = json.NewEncoder(w).Encode(payload)
+	})
+
+	mux.HandleFunc("/mesh/term-ticket", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		peerIP, ok := checkMeshPeer(r)
+		if !ok {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		ticket := m.issueTermTicket(peerIP)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":      true,
+			"ticket":  ticket,
+			"sshPort": meshSSHPort,
+			"os":      runtime.GOOS,
+			"osUser":  detectOSUser(),
+		})
 	})
 
 	mux.HandleFunc("/mesh/drop", func(w http.ResponseWriter, r *http.Request) {
@@ -528,15 +663,16 @@ func (m *MeshManager) newMeshServiceHTTPHandler() http.Handler {
 		if peerName == "" {
 			peerName = peerIP
 		}
+		destSpec := strings.TrimSpace(r.URL.Query().Get("dest"))
 		totalBytes := r.ContentLength
 		if totalBytes > meshDropMaxBytes {
 			http.Error(w, "file too large (max 4 GiB)", http.StatusRequestEntityTooLarge)
 			return
 		}
 
-		dropDir := meshDropDir()
+		dropDir := m.resolveDropTargetDir(destSpec)
 		if err := os.MkdirAll(dropDir, 0o755); err != nil {
-			http.Error(w, "cannot create downloads directory", http.StatusInternalServerError)
+			http.Error(w, "cannot create destination directory: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
 		finalPath := uniqueDropFilePath(dropDir, fileName)
@@ -624,7 +760,7 @@ func (m *MeshManager) newMeshServiceHTTPHandler() http.Handler {
 		}
 		m.finishTransfer(trID, written, written, "done", finalPath, "")
 		log.Printf("mesh-drop: received %s (%s) from %s -> %s", filepath.Base(finalPath), formatBytesShort(written), peerName, finalPath)
-		go notifyOS("灵域 · 收到跨设备文件", fmt.Sprintf("%s 发来 %s（%s），已保存到下载/SmartRealm", peerName, filepath.Base(finalPath), formatBytesShort(written)))
+		go notifyOS("灵域 · 收到跨设备文件", fmt.Sprintf("%s 发来 %s（%s），已保存到 %s", peerName, filepath.Base(finalPath), formatBytesShort(written), filepath.Dir(finalPath)))
 
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -874,7 +1010,7 @@ func (m *MeshManager) PingPeer(ctx context.Context, peerIP string) (*meshPeerExt
 }
 
 // SendFileStream streams a file directly over tsnet to a peer's /mesh/drop endpoint with progress tracking.
-func (m *MeshManager) SendFileStream(ctx context.Context, peerIP, peerName, fileName string, totalSize int64, body io.Reader) (meshFileTransferInfo, error) {
+func (m *MeshManager) SendFileStream(ctx context.Context, peerIP, peerName, fileName, dest string, totalSize int64, body io.Reader) (meshFileTransferInfo, error) {
 	peerIP = strings.TrimSpace(peerIP)
 	if !isMeshCGNATAddr(peerIP) {
 		return meshFileTransferInfo{}, errors.New("目标专网 IP 无效")
@@ -950,8 +1086,8 @@ func (m *MeshManager) SendFileStream(ctx context.Context, peerIP, peerName, file
 		}
 	}()
 
-	targetURL := fmt.Sprintf("http://%s:%d/mesh/drop?name=%s&from=%s",
-		peerIP, meshServicePort, url.QueryEscape(cleanName), url.QueryEscape(selfName))
+	targetURL := fmt.Sprintf("http://%s:%d/mesh/drop?name=%s&from=%s&dest=%s",
+		peerIP, meshServicePort, url.QueryEscape(cleanName), url.QueryEscape(selfName), url.QueryEscape(strings.TrimSpace(dest)))
 	req, err := http.NewRequestWithContext(trCtx, http.MethodPost, targetURL, pr)
 	if err != nil {
 		m.finishTransfer(trID, 0, totalSize, "error", "", err.Error())
@@ -992,8 +1128,12 @@ func (m *MeshManager) SendFileStream(ctx context.Context, peerIP, peerName, file
 	}
 
 	doneBytes := sent.Load()
-	m.finishTransfer(trID, doneBytes, doneBytes, "done", "", "")
-	log.Printf("mesh-drop: sent %s (%s) -> %s (%s)", cleanName, formatBytesShort(doneBytes), peerName, peerIP)
+	var dropAck struct {
+		SavedPath string `json:"savedPath"`
+	}
+	_ = json.Unmarshal(rawResp, &dropAck)
+	m.finishTransfer(trID, doneBytes, doneBytes, "done", dropAck.SavedPath, "")
+	log.Printf("mesh-drop: sent %s (%s) -> %s (%s) saved=%s", cleanName, formatBytesShort(doneBytes), peerName, peerIP, dropAck.SavedPath)
 	ss := m.ensureServiceState()
 	ss.mu.Lock()
 	var finalInfo meshFileTransferInfo
@@ -1114,7 +1254,9 @@ func (m *MeshManager) StopPortForward(id string) bool {
 	return false
 }
 
-// OpenPeerTerminal creates a reusable loopback TCP bridge -> tsnet -> peer:22 and launches the OS terminal.
+// OpenPeerTerminal connects to the peer's built-in passwordless SmartRealm SSH server (:19851,
+// works identically on macOS, Windows ConPTY & Linux with zero OS password or sshd setup)
+// via a reusable loopback bridge over tsnet and launches the local OS terminal.
 func (m *MeshManager) OpenPeerTerminal(ctx context.Context, peerIP, peerName, peerOS string) (sshCmd string, localPort int, err error) {
 	peerIP = strings.TrimSpace(peerIP)
 	if !isMeshCGNATAddr(peerIP) {
@@ -1128,49 +1270,57 @@ func (m *MeshManager) OpenPeerTerminal(ctx context.Context, peerIP, peerName, pe
 		return "", 0, errors.New("请先开启异地组网")
 	}
 
-	// Quick probe peer :22 over tsnet so we give a crystal-clear hint if SSH isn't enabled on the peer.
-	pctx, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
-	probeConn, derr := srv.Dial(pctx, "tcp", net.JoinHostPort(peerIP, "22"))
-	cancel()
-	if derr != nil {
-		if strings.Contains(strings.ToLower(peerOS), "win") {
-			return "", 0, errors.New("对方 Windows 未开启 SSH 服务（22 端口）：可在「设置 → 系统 → 可选功能」安装并启动 OpenSSH 服务器")
-		}
-		return "", 0, fmt.Errorf("无法连接对方 SSH 22 端口（%s）：macOS 请在「系统设置 → 通用 → 共享」开启远程登录", friendlyDialErr(derr))
+	// 1. Request a one-time 60s passwordless terminal ticket from peer's :19850/mesh/term-ticket over tsnet
+	cli := &http.Client{
+		Timeout: 4 * time.Second,
+		Transport: &http.Transport{
+			DialContext:       srv.Dial,
+			DisableKeepAlives: true,
+		},
 	}
-	_ = probeConn.Close()
+	treq, _ := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("http://%s:%d/mesh/term-ticket", peerIP, meshServicePort), nil)
+	tresp, terr := cli.Do(treq)
+	if terr != nil {
+		return "", 0, fmt.Errorf("无法连接对端灵域终端服务（%s）：请确认对方在线且已升级至 v2.6.1", friendlyDialErr(terr))
+	}
+	var ticketResp struct {
+		OK      bool   `json:"ok"`
+		Ticket  string `json:"ticket"`
+		SSHPort int    `json:"sshPort"`
+		OS      string `json:"os"`
+		OSUser  string `json:"osUser"`
+	}
+	_ = json.NewDecoder(io.LimitReader(tresp.Body, 4096)).Decode(&ticketResp)
+	_ = tresp.Body.Close()
+	if tresp.StatusCode == http.StatusNotFound {
+		return "", 0, errors.New("对方客户端尚未升级到 v2.6.1，请先在对方灵域里更新版本以启用免密终端（支持 Windows/macOS 免配 SSH）")
+	}
+	if tresp.StatusCode != http.StatusOK || !ticketResp.OK || strings.TrimSpace(ticketResp.Ticket) == "" {
+		return "", 0, fmt.Errorf("申请对端免密终端票据失败 (HTTP %d)", tresp.StatusCode)
+	}
+	targetPort := ticketResp.SSHPort
+	if targetPort <= 0 {
+		targetPort = meshSSHPort
+	}
 
-	// Find peer's OS username (cached from /mesh/info or probe now)
+	// 2. Reuse or create loopback TCP bridge -> tsnet -> peerIP:19851
 	ss := m.ensureServiceState()
+	bridgeKey := fmt.Sprintf("%s:%d", peerIP, targetPort)
 	ss.mu.Lock()
-	cached := ss.peerCache[peerIP]
-	osUser := ""
-	if cached != nil {
-		osUser = cached.OSUser
-	}
-	ss.mu.Unlock()
-	if osUser == "" {
-		if info, perr := m.PingPeer(ctx, peerIP); perr == nil && info != nil {
-			osUser = info.OSUser
-		}
-	}
-
-	// Reuse or create loopback SSH bridge for this peerIP
-	ss.mu.Lock()
-	bridge := ss.sshBridges[peerIP]
+	bridge := ss.sshBridges[bridgeKey]
 	ss.mu.Unlock()
 	if bridge == nil {
 		ln, lerr := net.Listen("tcp", "127.0.0.1:0")
 		if lerr != nil {
-			return "", 0, fmt.Errorf("无法创建本地 SSH 隧道端口: %w", lerr)
+			return "", 0, fmt.Errorf("无法创建本地终端隧道端口: %w", lerr)
 		}
 		lp := ln.Addr().(*net.TCPAddr).Port
 		bridge = &activePortForward{
 			info: meshPortForwardInfo{
-				ID:         "ssh-" + peerIP,
+				ID:         "ssh-" + bridgeKey,
 				PeerIP:     peerIP,
 				PeerName:   peerName,
-				RemotePort: 22,
+				RemotePort: targetPort,
 				LocalPort:  lp,
 				Label:      "SSH",
 				Proto:      "tcp",
@@ -1179,9 +1329,9 @@ func (m *MeshManager) OpenPeerTerminal(ctx context.Context, peerIP, peerName, pe
 			ln: ln,
 		}
 		ss.mu.Lock()
-		ss.sshBridges[peerIP] = bridge
+		ss.sshBridges[bridgeKey] = bridge
 		ss.mu.Unlock()
-		target := net.JoinHostPort(peerIP, "22")
+		target := net.JoinHostPort(peerIP, strconv.Itoa(targetPort))
 		go func() {
 			for {
 				c, aerr := ln.Accept()
@@ -1203,13 +1353,16 @@ func (m *MeshManager) OpenPeerTerminal(ctx context.Context, peerIP, peerName, pe
 	}
 
 	localPort = bridge.info.LocalPort
-	dest := "127.0.0.1"
-	if osUser != "" && !strings.ContainsAny(osUser, " \t\r\n'\"$`;&|") {
-		dest = osUser + "@127.0.0.1"
+	nullHosts := "/dev/null"
+	if runtime.GOOS == "windows" {
+		nullHosts = "NUL"
 	}
-	sshCmd = fmt.Sprintf("ssh -o StrictHostKeyChecking=accept-new -p %d %s", localPort, dest)
+	sshCmd = fmt.Sprintf(
+		"ssh -t -o StrictHostKeyChecking=no -o UserKnownHostsFile=%s -o LogLevel=ERROR -p %d %s%s@127.0.0.1",
+		nullHosts, localPort, meshTermTicketPrefix, ticketResp.Ticket,
+	)
 	if lerr := launchNativeTerminalSSH(sshCmd, peerName); lerr != nil {
-		log.Printf("mesh-terminal: launch terminal warning (%v), returning command: %s", lerr, sshCmd)
+		log.Printf("mesh-terminal: launch terminal warning (%v)", lerr)
 	}
 	return sshCmd, localPort, nil
 }
