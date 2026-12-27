@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"golang.org/x/crypto/bcrypt"
 
@@ -25,9 +26,20 @@ type userEntry struct {
 	// 订阅获取开关:on / off,见 subscription_fetch.go。
 	SubscriptionFetch string `json:"subscription_fetch"`
 	// 限时打开的到期时刻(unix 秒),只在 on 且限时打开时有值;已到期的这里已经折算成 off(#1497)。
-	SubscriptionFetchUntil int64 `json:"subscription_fetch_until,omitempty"`
-	TwoFactorEnabled       bool  `json:"two_factor_enabled"`
-	PasskeyCount           int   `json:"passkey_count"`
+	SubscriptionFetchUntil int64    `json:"subscription_fetch_until,omitempty"`
+	SubAuthMode            string   `json:"sub_auth_mode"`
+	MaxDevices             int      `json:"max_devices"`
+	MaxIPs24h              int      `json:"max_ips_24h"`
+	AutoBlockExcess        bool     `json:"auto_block_excess"`
+	NakedAllowUntil        int64    `json:"naked_allow_until,omitempty"`
+	AuthorizedDesktopCount int      `json:"authorized_desktop_count"`
+	AuthorizedMobileCount  int      `json:"authorized_mobile_count"`
+	UniqueIPCount24h       int      `json:"unique_ip_count_24h"`
+	BlockedPulls24h        int      `json:"blocked_pulls_24h"`
+	RiskLevel              string   `json:"risk_level,omitempty"`
+	RiskReasons            []string `json:"risk_reasons,omitempty"`
+	TwoFactorEnabled       bool     `json:"two_factor_enabled"`
+	PasskeyCount           int      `json:"passkey_count"`
 }
 
 type userStatusRequest struct {
@@ -76,24 +88,52 @@ func NewUserListHandler(repo *storage.TrafficRepository) http.Handler {
 		// 订阅获取开关一次查完(避免 N+1)。读失败时列表照常出,开关一律显示为开。
 		// 限时打开已到期的按 off 显示(只折算不写库,下次拉订阅时会写回)。
 		subFetchMap, _ := repo.ListUserSubscriptionFetch(r.Context())
+		policyMap, _ := repo.ListUserSubscriptionPolicies(r.Context())
+		mobileCounts, _ := repo.CountActiveMobileDevicesByOwner(r.Context())
+		desktopMap := desktopDevicesByUser(r.Context(), repo)
+		visitStats, _ := repo.ListUserVisitStats24h(r.Context(), time.Now().Unix()-86400)
 		passkeyCounts, _ := repo.CountWebAuthnCredentialsByUser(r.Context())
 		subFetchNow := subscriptionFetchNow()
 
 		entries := make([]userEntry, 0, len(users))
 		for _, user := range users {
 			customCode, _ := repo.GetUserCustomShortCode(r.Context(), user.Username)
+			pol, ok := policyMap[user.Username]
+			if !ok {
+				pol = storage.UserSubscriptionPolicy{
+					Username:    user.Username,
+					SubAuthMode: storage.SubAuthModeMonitored,
+					MaxDevices:  storage.DefaultMaxDevices,
+					MaxIPs24h:   storage.DefaultMaxIPs24h,
+				}
+			}
+			dCnt := len(desktopMap[user.Username])
+			mCnt := mobileCounts[user.Username]
+			vst := visitStats[user.Username]
+			riskLvl, riskReasons := computeUserRisk(pol, dCnt, mCnt, vst)
 			entry := userEntry{
-				Username:            user.Username,
-				Email:               user.Email,
-				Nickname:            user.Nickname,
-				Avatar:              user.AvatarURL,
-				Role:                user.Role,
-				IsActive:            user.IsActive,
-				Remark:              user.Remark,
-				CustomUserShortCode: customCode,
-				SubscriptionFetch:   storage.SubscriptionFetchOn,
-				TwoFactorEnabled:    user.TOTPEnabled,
-				PasskeyCount:        passkeyCounts[user.Username],
+				Username:               user.Username,
+				Email:                  user.Email,
+				Nickname:               user.Nickname,
+				Avatar:                 user.AvatarURL,
+				Role:                   user.Role,
+				IsActive:               user.IsActive,
+				Remark:                 user.Remark,
+				CustomUserShortCode:    customCode,
+				SubscriptionFetch:      storage.SubscriptionFetchOn,
+				SubAuthMode:            pol.SubAuthMode,
+				MaxDevices:             pol.MaxDevices,
+				MaxIPs24h:              pol.MaxIPs24h,
+				AutoBlockExcess:        pol.AutoBlockExcess,
+				NakedAllowUntil:        pol.NakedAllowUntil,
+				AuthorizedDesktopCount: dCnt,
+				AuthorizedMobileCount:  mCnt,
+				UniqueIPCount24h:       vst.UniqueIPCount,
+				BlockedPulls24h:        vst.BlockedPulls,
+				RiskLevel:              riskLvl,
+				RiskReasons:            riskReasons,
+				TwoFactorEnabled:       user.TOTPEnabled,
+				PasskeyCount:           passkeyCounts[user.Username],
 			}
 			if st, ok := subFetchMap[user.Username]; ok {
 				st = st.Effective(subFetchNow)

@@ -170,6 +170,14 @@ func (h *MobileSubscriptionHandler) serve(w http.ResponseWriter, r *http.Request
 	}
 	ctx := auth.ContextWithUsername(r.Context(), device.Owner)
 	ctx = context.WithValue(ctx, mobileDeviceCtxKey{}, device.ID)
+	ctx = withSubAuthInfo(ctx, subAuthInfo{
+		AuthKind:    "mobile_device",
+		DeviceID:    device.ID,
+		DeviceLabel: device.Label,
+		XuiUUID:     device.XuiUUID,
+		AllowedFID:  device.FID,
+		VisitStatus: "ok",
+	})
 	inner := r.Clone(ctx)
 	u := *r.URL
 	u.RawQuery = q.Encode()

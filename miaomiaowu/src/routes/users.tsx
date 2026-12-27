@@ -28,7 +28,7 @@ import { api } from '@/lib/api'
 import { handleServerError } from '@/lib/handle-server-error'
 import { profileQueryFn } from '@/lib/profile'
 import { useAuthStore } from '@/stores/auth-store'
-import { Pencil } from 'lucide-react'
+import { Pencil, RefreshCw, ShieldAlert, ShieldCheck } from 'lucide-react'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 
@@ -54,8 +54,29 @@ type UserRow = {
   // 订阅获取开关:on / off;限时打开时 subscription_fetch_until 为到期时刻(unix 秒)
   subscription_fetch?: string
   subscription_fetch_until?: number
+  // 订阅安全与设备授权策略
+  sub_auth_mode?: 'monitored' | 'strict' | string
+  max_devices?: number
+  max_ips_24h?: number
+  auto_block_excess?: boolean
+  naked_allow_until?: number
+  authorized_desktop_count?: number
+  authorized_mobile_count?: number
+  unique_ip_count_24h?: number
+  blocked_pulls_24h?: number
+  risk_level?: 'ok' | 'warn' | 'high' | string
+  risk_reasons?: string[]
   two_factor_enabled?: boolean
   passkey_count?: number
+}
+
+type SubscriptionPolicyPayload = {
+  username: string
+  sub_auth_mode?: 'monitored' | 'strict'
+  max_devices?: number
+  max_ips_24h?: number
+  auto_block_excess?: boolean
+  naked_open_seconds?: number
 }
 
 // /api/subscriptions 返回的订阅文件条目；这里只声明用户分配弹窗实际用到的字段
@@ -101,6 +122,267 @@ const SUBSCRIPTION_FETCH_DURATIONS = [
 
 const formatFetchUntil = (until: number) =>
   new Date(until * 1000).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+
+function SubscriptionSecurityControl({
+  user,
+  pending,
+  resettingToken,
+  onSavePolicy,
+  onResetToken,
+}: {
+  user: UserRow
+  pending: boolean
+  resettingToken: boolean
+  onSavePolicy: (payload: SubscriptionPolicyPayload) => void
+  onResetToken: (username: string) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [mode, setMode] = useState<'monitored' | 'strict'>(
+    user.sub_auth_mode === 'strict' ? 'strict' : 'monitored'
+  )
+  const [maxDevices, setMaxDevices] = useState(String(user.max_devices ?? 5))
+  const [maxIPs, setMaxIPs] = useState(String(user.max_ips_24h ?? 3))
+  const [autoBlock, setAutoBlock] = useState(Boolean(user.auto_block_excess))
+  const [confirmReset, setConfirmReset] = useState(false)
+
+  useEffect(() => {
+    if (!open) return
+    setMode(user.sub_auth_mode === 'strict' ? 'strict' : 'monitored')
+    setMaxDevices(String(user.max_devices ?? 5))
+    setMaxIPs(String(user.max_ips_24h ?? 3))
+    setAutoBlock(Boolean(user.auto_block_excess))
+    setConfirmReset(false)
+  }, [open, user.sub_auth_mode, user.max_devices, user.max_ips_24h, user.auto_block_excess])
+
+  const isStrict = user.sub_auth_mode === 'strict'
+  const deskCnt = user.authorized_desktop_count ?? 0
+  const mobCnt = user.authorized_mobile_count ?? 0
+  const totalDev = deskCnt + mobCnt
+  const devQuota = user.max_devices ?? 5
+  const ips24h = user.unique_ip_count_24h ?? 0
+  const blocked24h = user.blocked_pulls_24h ?? 0
+  const risk = user.risk_level ?? 'ok'
+  const nakedUntil = user.naked_allow_until ?? 0
+  const nakedTempOpen = isStrict && nakedUntil > Math.floor(Date.now() / 1000)
+
+  const saveDraft = () => {
+    const md = Math.max(0, Math.min(100, parseInt(maxDevices, 10) || 0))
+    const mi = Math.max(0, Math.min(100, parseInt(maxIPs, 10) || 0))
+    onSavePolicy({
+      username: user.username,
+      sub_auth_mode: mode,
+      max_devices: md,
+      max_ips_24h: mi,
+      auto_block_excess: autoBlock,
+    })
+    setOpen(false)
+  }
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button
+          type='button'
+          className='inline-flex flex-col items-start gap-1 rounded-lg border border-transparent px-2 py-1 text-left transition hover:border-border hover:bg-muted/60'
+        >
+          <div className='flex items-center gap-1.5'>
+            <span
+              className={
+                isStrict
+                  ? 'inline-flex items-center gap-1 rounded-full bg-emerald-500/12 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300'
+                  : 'inline-flex items-center gap-1 rounded-full bg-sky-500/12 px-2 py-0.5 text-[11px] font-medium text-sky-700 dark:text-sky-300'
+              }
+            >
+              <ShieldCheck className='h-3 w-3' />
+              {isStrict ? '严格授权' : '监控模式'}
+            </span>
+            {risk !== 'ok' && (
+              <span
+                className={
+                  risk === 'high'
+                    ? 'inline-flex items-center gap-0.5 rounded-full bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 dark:text-rose-300'
+                    : 'inline-flex items-center gap-0.5 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300'
+                }
+              >
+                <ShieldAlert className='h-3 w-3' />
+                {risk === 'high' ? '疑似共享' : '有拦截'}
+              </span>
+            )}
+          </div>
+          <div className='text-[11px] text-muted-foreground tabular-nums'>
+            设备 {totalDev}/{devQuota > 0 ? devQuota : '∞'} · 24h {ips24h} IP
+            {blocked24h > 0 ? ` · 拦截 ${blocked24h}` : ''}
+          </div>
+        </button>
+      </PopoverTrigger>
+      <PopoverContent className='w-80 space-y-3 p-3.5' align='start'>
+        <div className='flex items-center justify-between'>
+          <div className='text-sm font-semibold'>订阅防共享策略 · {user.username}</div>
+          <span className='text-xs text-muted-foreground'>
+            桌面 {deskCnt} · 手机 {mobCnt}
+          </span>
+        </div>
+
+        {(user.risk_reasons?.length ?? 0) > 0 && (
+          <div className='rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-xs text-rose-700 dark:text-rose-300'>
+            {user.risk_reasons!.join('；')}
+          </div>
+        )}
+
+        <div className='space-y-1.5'>
+          <Label className='text-xs'>订阅鉴权模式</Label>
+          <div className='grid grid-cols-2 gap-1.5'>
+            <button
+              type='button'
+              className={
+                'rounded-md border px-2.5 py-1.5 text-left text-xs transition ' +
+                (mode === 'strict'
+                  ? 'border-emerald-500 bg-emerald-500/10 font-medium text-emerald-700 dark:text-emerald-300'
+                  : 'border-border text-muted-foreground hover:bg-muted/50')
+              }
+              onClick={() => setMode('strict')}
+            >
+              <div>严格设备授权</div>
+              <div className='text-[10px] opacity-80'>仅限灵域客户端与已登记手机</div>
+            </button>
+            <button
+              type='button'
+              className={
+                'rounded-md border px-2.5 py-1.5 text-left text-xs transition ' +
+                (mode === 'monitored'
+                  ? 'border-sky-500 bg-sky-500/10 font-medium text-sky-700 dark:text-sky-300'
+                  : 'border-border text-muted-foreground hover:bg-muted/50')
+              }
+              onClick={() => setMode('monitored')}
+            >
+              <div>兼容监控模式</div>
+              <div className='text-[10px] opacity-80'>允许裸链，按 24h IP 监控预警</div>
+            </button>
+          </div>
+        </div>
+
+        <div className='grid grid-cols-2 gap-2.5'>
+          <div className='space-y-1'>
+            <Label className='text-xs'>最大授权设备数</Label>
+            <Input
+              type='number'
+              min={0}
+              max={100}
+              value={maxDevices}
+              onChange={(e) => setMaxDevices(e.target.value)}
+              className='h-8 text-xs'
+            />
+            <div className='text-[10px] text-muted-foreground'>0 = 不限（推荐 3~5）</div>
+          </div>
+          <div className='space-y-1'>
+            <Label className='text-xs'>24h 独立 IP 阈值</Label>
+            <Input
+              type='number'
+              min={0}
+              max={100}
+              value={maxIPs}
+              onChange={(e) => setMaxIPs(e.target.value)}
+              className='h-8 text-xs'
+            />
+            <div className='text-[10px] text-muted-foreground'>超限触发疑似共享告警</div>
+          </div>
+        </div>
+
+        {mode === 'monitored' && (
+          <div className='flex items-center justify-between rounded-lg border px-2.5 py-2'>
+            <div>
+              <div className='text-xs font-medium'>24h IP 超限自动拦截</div>
+              <div className='text-[10px] text-muted-foreground'>
+                超出阈值的新公网 IP 直接返回 403
+              </div>
+            </div>
+            <Switch checked={autoBlock} onCheckedChange={setAutoBlock} />
+          </div>
+        )}
+
+        {isStrict && (
+          <div className='flex items-center justify-between rounded-lg border bg-muted/40 px-2.5 py-2'>
+            <div className='text-[11px]'>
+              {nakedTempOpen ? (
+                <span className='font-medium text-amber-600 dark:text-amber-400'>
+                  裸链临时放行至 {formatFetchUntil(nakedUntil)}
+                </span>
+              ) : (
+                <span className='text-muted-foreground'>需导入第三方客户端？</span>
+              )}
+            </div>
+            {nakedTempOpen ? (
+              <Button
+                size='sm'
+                variant='outline'
+                className='h-6 px-2 text-[11px]'
+                disabled={pending}
+                onClick={() =>
+                  onSavePolicy({ username: user.username, naked_open_seconds: 0 })
+                }
+              >
+                立即关闭
+              </Button>
+            ) : (
+              <Button
+                size='sm'
+                variant='outline'
+                className='h-6 px-2 text-[11px]'
+                disabled={pending}
+                onClick={() =>
+                  onSavePolicy({ username: user.username, naked_open_seconds: 600 })
+                }
+              >
+                临时放行 10 分钟
+              </Button>
+            )}
+          </div>
+        )}
+
+        <div className='flex items-center justify-between border-t pt-2.5'>
+          {confirmReset ? (
+            <div className='flex items-center gap-1.5'>
+              <Button
+                size='sm'
+                variant='destructive'
+                className='h-7 px-2 text-xs'
+                disabled={resettingToken}
+                onClick={() => {
+                  onResetToken(user.username)
+                  setConfirmReset(false)
+                }}
+              >
+                确认作废旧裸链
+              </Button>
+              <Button
+                size='sm'
+                variant='ghost'
+                className='h-7 px-2 text-xs'
+                onClick={() => setConfirmReset(false)}
+              >
+                取消
+              </Button>
+            </div>
+          ) : (
+            <Button
+              size='sm'
+              variant='ghost'
+              className='h-7 px-2 text-xs text-rose-600 hover:text-rose-700'
+              disabled={resettingToken}
+              onClick={() => setConfirmReset(true)}
+            >
+              <RefreshCw className='mr-1 h-3 w-3' />
+              重置裸链 Token
+            </Button>
+          )}
+          <Button size='sm' className='h-7 px-3 text-xs' disabled={pending} onClick={saveDraft}>
+            保存策略
+          </Button>
+        </div>
+      </PopoverContent>
+    </Popover>
+  )
+}
 
 // 订阅获取开关:关掉后该用户的所有订阅链接一律 403;限时打开到期自动回到关闭。
 function SubscriptionFetchControl({
@@ -366,6 +648,36 @@ function UsersPage() {
     onSuccess: (_, payload) => {
       queryClient.invalidateQueries({ queryKey: ['admin-users'] })
       toast.success(payload.enabled ? '订阅获取已打开' : '订阅获取已关闭，该用户的订阅链接将被拒绝')
+    },
+    onError: handleServerError,
+  })
+
+  const subscriptionPolicyMutation = useMutation({
+    mutationFn: async (payload: SubscriptionPolicyPayload) => {
+      const res = await api.post('/api/admin/users/subscription-policy', payload)
+      return res.data
+    },
+    onSuccess: (_, payload) => {
+      queryClient.invalidateQueries({ queryKey: ['admin-users'] })
+      if (payload.naked_open_seconds && payload.naked_open_seconds > 0) {
+        toast.success('已临时放行该用户裸订阅链接 10 分钟（到期自动恢复严格拦截）')
+      } else if (payload.naked_open_seconds === 0) {
+        toast.success('已立即关闭临时放行窗口')
+      } else {
+        toast.success('订阅防共享与设备配额策略已保存')
+      }
+    },
+    onError: handleServerError,
+  })
+
+  const resetUserTokenMutation = useMutation({
+    mutationFn: async (username: string) => {
+      const res = await api.post('/api/admin/users/reset-token', { username })
+      return res.data as { message?: string }
+    },
+    onSuccess: (data) => {
+      queryClient.invalidateQueries({ queryKey: ['admin-users'] })
+      toast.success(data?.message || '已重置用户明文订阅链接 Token')
     },
     onError: handleServerError,
   })
@@ -652,6 +964,18 @@ function UsersPage() {
                   ),
                 },
                 {
+                  header: '设备与防共享',
+                  cell: (user) => (
+                    <SubscriptionSecurityControl
+                      user={user}
+                      pending={subscriptionPolicyMutation.isPending}
+                      resettingToken={resetUserTokenMutation.isPending}
+                      onSavePolicy={(payload) => subscriptionPolicyMutation.mutate(payload)}
+                      onResetToken={(username) => resetUserTokenMutation.mutate(username)}
+                    />
+                  ),
+                },
+                {
                   header: '操作',
                   cell: (user) => {
                     const isAdminRow = user.role === 'admin'
@@ -783,6 +1107,18 @@ function UsersPage() {
                         user={user}
                         pending={subscriptionFetchMutation.isPending}
                         onChange={(payload) => subscriptionFetchMutation.mutate(payload)}
+                      />
+                    )
+                  },
+                  {
+                    label: '设备与防共享',
+                    value: (user) => (
+                      <SubscriptionSecurityControl
+                        user={user}
+                        pending={subscriptionPolicyMutation.isPending}
+                        resettingToken={resetUserTokenMutation.isPending}
+                        onSavePolicy={(payload) => subscriptionPolicyMutation.mutate(payload)}
+                        onResetToken={(username) => resetUserTokenMutation.mutate(username)}
                       />
                     )
                   }

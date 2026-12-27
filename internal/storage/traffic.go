@@ -891,6 +891,9 @@ END;
 	if _, err := r.db.Exec(subscribeFilesSchema); err != nil {
 		return fmt.Errorf("migrate subscribe_files: %w", err)
 	}
+	if err := r.ensureSubscriptionSecuritySchema(); err != nil {
+		return fmt.Errorf("migrate subscription_security: %w", err)
+	}
 
 	// 用户-订阅关联表（多对多关系）
 	// 关联到 subscribe_files 表

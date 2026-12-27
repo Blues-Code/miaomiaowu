@@ -3,6 +3,7 @@ package handler
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -163,6 +164,15 @@ func (h *MobileDevicesHandler) create(w http.ResponseWriter, r *http.Request, _ 
 	if !h.scope.canUseFile(h, r, username, body.FID) {
 		writeError(w, http.StatusForbidden, errors.New("无权为该订阅添加手机"))
 		return
+	}
+	// Enforce per-user authorized device quota (active mobile + desktop devices).
+	if policy, perr := h.repo.GetUserSubscriptionPolicy(r.Context(), username); perr == nil && policy.MaxDevices > 0 {
+		mobCnt, _ := h.repo.CountActiveMobileDevicesForUser(r.Context(), username)
+		deskCnt := len(desktopDevicesByUser(r.Context(), h.repo)[username])
+		if mobCnt+deskCnt >= policy.MaxDevices {
+			writeError(w, http.StatusForbidden, fmt.Errorf("已达到该账号授权设备上限（%d / %d 台），请先吊销闲置设备或联系管理员扩容", mobCnt+deskCnt, policy.MaxDevices))
+			return
+		}
 	}
 	device, err := h.repo.CreateMobileDevice(r.Context(), storage.MobileDeviceCreate{
 		FID:        body.FID,

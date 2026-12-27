@@ -184,12 +184,24 @@ func (s *subscriptionEndpoint) authorizeRequest(w http.ResponseWriter, r *http.R
 	// username parameter is only trusted when injected internally (e.g. short link handler sets context directly).
 	// Never trust username from external query string — skip it here.
 
-	// Check for token parameter (legacy/direct access)
+	// 1. Check Ed25519-backed device-signed desktop subscription URL (dev + fid + user + exp + sig)
+	if devUser, devInfo, derr := verifyDesktopDeviceSubAuth(r); derr == nil {
+		ctx := auth.ContextWithUsername(r.Context(), devUser)
+		ctx = withSubAuthInfo(ctx, devInfo)
+		return r.WithContext(ctx), true
+	} else if !errors.Is(derr, errDesktopSubNotPresent) {
+		w.Header().Set("Cache-Control", "no-store")
+		http.Error(w, derr.Error(), http.StatusForbidden)
+		return nil, false
+	}
+
+	// 2. Check for token parameter (legacy/direct access)
 	queryToken := strings.TrimSpace(r.URL.Query().Get("token"))
 	if queryToken != "" && s.repo != nil {
 		username, err := s.repo.ValidateUserToken(r.Context(), queryToken)
 		if err == nil {
 			ctx := auth.ContextWithUsername(r.Context(), username)
+			ctx = withSubAuthInfo(ctx, subAuthInfo{AuthKind: "user_token", VisitStatus: "ok"})
 			return r.WithContext(ctx), true
 		}
 		if !errors.Is(err, storage.ErrTokenNotFound) {
@@ -198,11 +210,12 @@ func (s *subscriptionEndpoint) authorizeRequest(w http.ResponseWriter, r *http.R
 		}
 	}
 
-	// Check for header token (session-based access)
+	// 3. Check for header token (session-based access)
 	headerToken := strings.TrimSpace(r.Header.Get(auth.AuthHeader))
 	username, ok := s.tokens.Lookup(headerToken)
 	if ok {
 		ctx := auth.ContextWithUsername(r.Context(), username)
+		ctx = withSubAuthInfo(ctx, subAuthInfo{AuthKind: "session", VisitStatus: "ok"})
 		return r.WithContext(ctx), true
 	}
 
@@ -308,6 +321,13 @@ func (h *SubscriptionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
+
+	// 订阅安全策略门禁：严格设备授权模式 / 24h 多 IP 共享监测与拦截（见 subscription_security.go）
+	secInfo, secAllowed := h.enforceSubscriptionSecurityPolicy(w, r, username, subscribeFile.ID, displayName)
+	if !secAllowed {
+		return
+	}
+	r = r.WithContext(withSubAuthInfo(r.Context(), secInfo))
 
 	cleanedName := filepath.Clean(filename)
 	if strings.HasPrefix(cleanedName, "..") || filepath.IsAbs(cleanedName) {
@@ -1108,6 +1128,9 @@ func (h *SubscriptionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		headerValue := buildSubscriptionHeader(finalLimit, finalUsed, expireAt)
 		w.Header().Set("subscription-userinfo", headerValue)
 		logger.Info("[Subscription] 设置订阅用户信息头", "header", headerValue)
+	}
+	if secInfo.XuiUUID != "" {
+		data = applyDeviceCredentialOverride(data, secInfo.XuiUUID)
 	}
 	isSmartRealmChained := strings.HasPrefix(filename, "smartrealm-") || bytes.Contains(data, []byte(" → SmartRealm"))
 	if hasSubscribeFile && username != "" && isSmartRealmChained &&

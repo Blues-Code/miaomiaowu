@@ -587,6 +587,7 @@ func (m *CoreManager) SyncSubscription(ctx context.Context, overrideURL string) 
 
 	var raw []byte
 	var lastErr error
+	refreshedStaleURL := false
 	for attempt := 0; attempt < 3 && len(raw) == 0; attempt++ {
 		if attempt > 0 {
 			select {
@@ -595,6 +596,7 @@ func (m *CoreManager) SyncSubscription(ctx context.Context, overrideURL string) 
 			case <-time.After(time.Duration(attempt) * 800 * time.Millisecond):
 			}
 		}
+		gotAuthRejected := false
 		for _, candURL := range candidates {
 			for _, cli := range clients {
 				req, err := http.NewRequestWithContext(ctx, http.MethodGet, candURL, nil)
@@ -610,6 +612,11 @@ func (m *CoreManager) SyncSubscription(ctx context.Context, overrideURL string) 
 				}
 				body, rerr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 				resp.Body.Close()
+				if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+					gotAuthRejected = true
+					lastErr = fmt.Errorf("拉取订阅配置返回 HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+					continue
+				}
 				if resp.StatusCode != http.StatusOK {
 					lastErr = fmt.Errorf("拉取订阅配置返回 HTTP %d", resp.StatusCode)
 					continue
@@ -629,6 +636,30 @@ func (m *CoreManager) SyncSubscription(ctx context.Context, overrideURL string) 
 			}
 			if len(raw) > 0 {
 				break
+			}
+		}
+		// If cached device-signed subscription URL expired or naked token was rotated/blocked,
+		// fetch a fresh Ed25519-backed device-signed URL from server and retry once immediately.
+		if len(raw) == 0 && gotAuthRejected && !refreshedStaleURL && overrideURL == "" {
+			refreshedStaleURL = true
+			m.cfg.SubURL = ""
+			if freshURL, ferr := m.FetchSubscriptionURL(ctx); ferr == nil && freshURL != "" {
+				candidates = []string{freshURL}
+				if u, perr := url.Parse(freshURL); perr == nil && u.Host != "" {
+					cn := strings.TrimRight(strings.TrimSpace(cnEntryOrigin), "/")
+					sv := strings.TrimRight(strings.TrimSpace(m.cfg.Server), "/")
+					for _, altOrigin := range []string{cn, sv} {
+						if altOrigin == "" {
+							continue
+						}
+						if au, aerr := url.Parse(altOrigin); aerr == nil && au.Host != "" && !strings.EqualFold(au.Host, u.Host) {
+							u2 := *u
+							u2.Scheme = au.Scheme
+							u2.Host = au.Host
+							candidates = append(candidates, u2.String())
+						}
+					}
+				}
 			}
 		}
 	}

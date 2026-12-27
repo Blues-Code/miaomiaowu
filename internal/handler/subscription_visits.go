@@ -10,27 +10,59 @@ import (
 	"time"
 )
 
-// Local Caddy overwrites X-Real-IP with its TCP peer.
+// Local Caddy (or Docker host gateway bridge 172.16.0.0/12) overwrites X-Real-IP / X-Forwarded-For with the client IP.
 func visitIP(r *http.Request) string {
 	peer, err := netip.ParseAddrPort(r.RemoteAddr)
 	if err != nil {
-		return ""
+		return GetClientIP(r)
 	}
 	ip := peer.Addr().Unmap()
-	if ip.IsLoopback() {
+	if ip.IsLoopback() || ip.IsPrivate() {
 		if origin, err := netip.ParseAddr(strings.TrimSpace(r.Header.Get("X-Real-IP"))); err == nil {
 			return origin.Unmap().String()
+		}
+		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+			first := strings.TrimSpace(strings.Split(xff, ",")[0])
+			if origin, err := netip.ParseAddr(first); err == nil {
+				return origin.Unmap().String()
+			}
 		}
 	}
 	return ip.String()
 }
 
 func (h *SubscriptionHandler) recordVisit(r *http.Request, fid int64, user string) {
+	info := subAuthInfoFromContext(r.Context())
+	h.recordVisitWithInfo(r, fid, user, info)
+}
+
+func (h *SubscriptionHandler) recordVisitWithInfo(r *http.Request, fid int64, user string, info subAuthInfo) {
 	client := detectClientTypeFromUA(r.UserAgent())
 	if client == "" {
-		client = "未知客户端"
+		if info.AuthKind == "desktop_device" {
+			client = "cloudrealm"
+		} else {
+			client = "未知客户端"
+		}
 	}
-	if err := h.repo.AddSubscriptionVisit(r.Context(), storage.SubscriptionVisit{FID: fid, Username: user, IP: visitIP(r), Client: client, Visited: time.Now().Unix()}); err != nil {
+	ua := strings.TrimSpace(r.UserAgent())
+	if len(ua) > 180 {
+		ua = ua[:180]
+	}
+	v := storage.SubscriptionVisit{
+		FID:         fid,
+		Username:    user,
+		IP:          visitIP(r),
+		Client:      client,
+		Visited:     time.Now().Unix(),
+		AuthKind:    info.AuthKind,
+		DeviceID:    info.DeviceID,
+		DeviceLabel: info.DeviceLabel,
+		UserAgent:   ua,
+		Status:      info.VisitStatus,
+		Reason:      info.VisitReason,
+	}
+	if err := h.repo.AddSubscriptionVisit(r.Context(), v); err != nil {
 		logger.Info("订阅访问记录写入失败", "fid", fid, "error", err)
 	}
 }

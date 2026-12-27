@@ -85,6 +85,7 @@ func (h *shortLinkHandler) TryServe(w http.ResponseWriter, r *http.Request) bool
 	newURL.RawQuery = q.Encode()
 
 	newCtx := auth.ContextWithUsername(ctx, username)
+	newCtx = withSubAuthInfo(newCtx, subAuthInfo{AuthKind: "short_link", VisitStatus: "ok"})
 	newRequest := r.Clone(newCtx)
 	newRequest.URL = &newURL
 	h.subscriptionHandler.ServeHTTP(w, newRequest)
