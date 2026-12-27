@@ -24,12 +24,18 @@ import {
   Server,
   Radio,
   Clock3,
+  CircleHelp,
   X,
 } from "lucide-react";
 import { zhCN } from "date-fns/locale";
 import type { DateRange } from "react-day-picker";
 import { Calendar } from "@/components/ui/calendar";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import {
+  Tooltip as UiTooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import s from "./monitor.module.css";
 import { SR_TARGET_IP } from "@/lib/smartrealm-config";
 type Client = {
@@ -1019,6 +1025,106 @@ export function Trends({
   const peak = Math.max(0, ...points.map((p) => p.total ?? 0));
   const nonEmptyBuckets = points.filter((p) => (p.total ?? 0) > 0).length;
   const avgBucket = nonEmptyBuckets > 0 ? total / nonEmptyBuckets : 0;
+
+  // Fair apples-to-apples 环比 (Period-over-Period) comparison:
+  // - 今日 / 自定义今天: compares against yesterday's EXACT same hours (e.g. 00:00~03:00 vs yesterday 00:00~03:00)
+  // - 近 24h: compares against preceding 24h
+  // - 近 7 天 / 近 30 天 / 自定义区间: compares against preceding equal-length window ending at same hour-of-day
+  const prevShiftHours =
+    range === "24h" || range === "today" || customSingleDay
+      ? 24
+      : days * 24;
+  const prevStart = start - prevShiftHours;
+  const prevEnd = rangeEndBucket - prevShiftHours;
+  let prevTotal = 0;
+  if (activeDevice) {
+    const devHist = activeDevice.traffic?.history ?? [];
+    for (const [bucket, u, dn] of devHist) {
+      if (bucket >= prevStart && bucket <= prevEnd) prevTotal += u + dn;
+    }
+  } else {
+    for (const c of people) {
+      for (const [bucket, u, dn] of c.history) {
+        if (bucket >= prevStart && bucket <= prevEnd) prevTotal += u + dn;
+      }
+    }
+  }
+  const prevSpanLen = Math.max(1, prevEnd - prevStart + 1);
+  const coveredPrevHours = Math.max(
+    0,
+    prevEnd - Math.max(prevStart, earliestBucket) + 1,
+  );
+  const hasEnoughPrev =
+    prevEnd >= earliestBucket && coveredPrevHours >= Math.ceil(prevSpanLen * 0.5);
+  const partialPrev = hasEnoughPrev && prevStart < earliestBucket;
+
+  const fmtBucketClock = (b: number) => {
+    const h = ((b + 8) % 24 + 24) % 24;
+    return `${date(b * 3600)} ${String(h).padStart(2, "0")}:00`;
+  };
+  const fmtWindowRange = (b0: number, b1: number) => {
+    const d0 = date(b0 * 3600);
+    const d1 = date(b1 * 3600);
+    const h0 = ((b0 + 8) % 24 + 24) % 24;
+    const h1 = ((b1 + 8) % 24 + 24) % 24;
+    if (d0 === d1 && h0 === 0 && h1 === 23) return `${d0} 全天`;
+    if (d0 === d1)
+      return `${d0} ${String(h0).padStart(2, "0")}:00~${String(h1).padStart(2, "0")}:59`;
+    if (hourly) return `${fmtBucketClock(b0)} ~ ${fmtBucketClock(b1)}`;
+    return `${d0} ~ ${d1}`;
+  };
+  const curWinLabel = fmtWindowRange(start, rangeEndBucket);
+  const prevWinLabel = fmtWindowRange(prevStart, prevEnd);
+  const momPeriodTitle =
+    range === "24h"
+      ? "前 24h"
+      : range === "today"
+        ? "昨日同期"
+        : range === "custom"
+          ? customSingleDay
+            ? "前一日"
+            : `前 ${days} 天`
+          : `前 ${days} 天同期`;
+
+  const mom = (() => {
+    if (!hasEnoughPrev) {
+      return {
+        text: "环比 —",
+        tone: "muted" as const,
+        detail: `历史记录始于 ${minDateStr}，暂不足以覆盖${momPeriodTitle}（${prevWinLabel}）对比窗口`,
+      };
+    }
+    if (prevTotal === 0 && total === 0) {
+      return {
+        text: "环比 0.0%",
+        tone: "muted" as const,
+        detail: `与${momPeriodTitle}持平（均为 0 B）`,
+      };
+    }
+    if (prevTotal === 0) {
+      return {
+        text: "环比 新增",
+        tone: "up" as const,
+        detail: `${momPeriodTitle}为 0 B，本期新增 ${bytes(total)}`,
+      };
+    }
+    const pct = ((total - prevTotal) / prevTotal) * 100;
+    const diff = total - prevTotal;
+    const pctStr =
+      Math.abs(pct) >= 1000
+        ? `${pct > 0 ? "+" : ""}${Math.round(pct)}%`
+        : `${pct > 0 ? "+" : ""}${pct.toFixed(1)}%`;
+    const tone =
+      pct > 0.5 ? ("up" as const) : pct < -0.5 ? ("down" as const) : ("muted" as const);
+    const arrow = pct > 0.5 ? "↑ " : pct < -0.5 ? "↓ " : "";
+    const diffStr = `${diff >= 0 ? "+" : "-"}${bytes(Math.abs(diff))}`;
+    return {
+      text: `${arrow}${pctStr}`,
+      tone,
+      detail: `较${momPeriodTitle} ${diff >= 0 ? "增加" : "减少"} ${diffStr}（${pctStr}）`,
+    };
+  })();
+
   const first = Math.max(...people.map((x) => x.started));
   const showBars = mode === "combo" || mode === "bar";
   const showLines = mode === "combo" || mode === "line";
@@ -1339,6 +1445,39 @@ export function Trends({
                     : `近 ${days} 天合计`}
             </span>
             <b>{bytes(total)}</b>
+            <UiTooltip>
+              <TooltipTrigger asChild>
+                <span className={s.momPill} data-tone={mom.tone} tabIndex={0}>
+                  <span>{mom.text}</span>
+                  <CircleHelp size={11} />
+                </span>
+              </TooltipTrigger>
+              <TooltipContent
+                side="bottom"
+                align="start"
+                sideOffset={6}
+                className="max-w-[280px] rounded-xl border border-border bg-popover p-2.5 text-popover-foreground shadow-lg"
+              >
+                <div className={s.momTip}>
+                  <strong>环比说明（同时长口径）</strong>
+                  <div>
+                    <span>本期：</span>
+                    <em>{curWinLabel}</em>
+                    <b>{bytes(total)}</b>
+                  </div>
+                  <div>
+                    <span>{momPeriodTitle}：</span>
+                    <em>{prevWinLabel}</em>
+                    <b>{hasEnoughPrev ? bytes(prevTotal) : "样本不足"}</b>
+                  </div>
+                  <p>{mom.detail}</p>
+                  {partialPrev && (
+                    <small>注：历史采样始于 {minDateStr}，上期按已有样本汇总</small>
+                  )}
+                  <small>公式：(本期 − 上期) ÷ 上期 × 100%</small>
+                </div>
+              </TooltipContent>
+            </UiTooltip>
           </div>
           <i className={s.trendKpiDiv} aria-hidden />
           <div className={s.trendKpiItem}>
