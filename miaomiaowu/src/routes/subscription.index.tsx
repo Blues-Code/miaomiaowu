@@ -1027,7 +1027,7 @@ function SubscriptionPage() {
                     : 0
                 const sum = usage ? Number(usage.up) + Number(usage.down) : 0
                 const filePhoneCount = allMobileDevices.filter(
-                  (m) => m.fid === file.id && m.token && m.status === 'active'
+                  (m) => m.fid === file.id && m.status !== 'pending'
                 ).length
 
                 return (
@@ -1077,46 +1077,46 @@ function SubscriptionPage() {
                               : '永久有效'}
                           </span>
                           {filePhoneCount > 0 && (
-                            <span>· {filePhoneCount} 台手机</span>
+                            <span>· {filePhoneCount} 手机</span>
                           )}
                         </div>
                       </div>
                       {profile?.is_admin && (
                         <div onClick={(e) => e.stopPropagation()}>
-                          <EditSubscription file={file} />
+                          <EditSubscription file={file} compact />
                         </div>
                       )}
                     </div>
-                    {usage && (
-                      <>
-                        <div className={s.credUsageRow}>
-                          <b>{usage.total} GiB</b>
-                          <span>
-                            {sharePct > 0 && sharePct < 0.1
+                    <div className={s.credFoot}>
+                      <div className={s.credUsageRow}>
+                        <b>{usage ? `${usage.total} GiB` : '0.00 GiB'}</b>
+                        <span>
+                          {!usage || sharePct <= 0
+                            ? '—'
+                            : sharePct < 0.1
                               ? '<0.1%'
                               : `${sharePct.toFixed(1)}%`}
-                          </span>
-                        </div>
-                        <div className={s.credMiniBar} aria-hidden>
-                          {sum > 0 && (
-                            <>
-                              <div
-                                style={{
-                                  width: `${(100 * Number(usage.up)) / sum}%`,
-                                  background: '#3b82f6',
-                                }}
-                              />
-                              <div
-                                style={{
-                                  flex: 1,
-                                  background: '#14b8a6',
-                                }}
-                              />
-                            </>
-                          )}
-                        </div>
-                      </>
-                    )}
+                        </span>
+                      </div>
+                      <div className={s.credMiniBar} aria-hidden>
+                        {sum > 0 && (
+                          <>
+                            <div
+                              style={{
+                                width: `${(100 * Number(usage!.up)) / sum}%`,
+                                background: '#3b82f6',
+                              }}
+                            />
+                            <div
+                              style={{
+                                flex: 1,
+                                background: '#14b8a6',
+                              }}
+                            />
+                          </>
+                        )}
+                      </div>
+                    </div>
                   </div>
                 )
               })}

@@ -151,32 +151,35 @@
 /* === Zone 1: Compact Member Credential Rail === */
 .credRail {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
   gap: 10px;
 }
 
 .credTile {
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  justify-content: space-between;
+  gap: 10px;
   padding: 11px 13px;
   border-radius: 14px;
   border: 1px solid var(--border);
   background: var(--card);
   cursor: pointer;
-  transition: all 0.14s ease;
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.14s ease, box-shadow 0.14s ease;
   text-align: left;
+  min-width: 0;
 }
 
-.credTile:hover {
-  border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
+.credTile:hover:not([data-active='true']) {
+  border-color: color-mix(in srgb, var(--foreground) 24%, var(--border));
+  background: color-mix(in srgb, var(--muted) 35%, var(--card));
   transform: translateY(-1px);
 }
 
 .credTile[data-active='true'] {
-  background: color-mix(in srgb, var(--primary) 6%, var(--card));
-  border-color: color-mix(in srgb, var(--primary) 62%, var(--border));
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 12%, transparent);
+  background: color-mix(in srgb, var(--primary) 7%, var(--card));
+  border-color: color-mix(in srgb, var(--primary) 68%, var(--border));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 16%, transparent);
 }
 
 .credTileTop {
@@ -207,7 +210,8 @@
 .credNameRow {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  min-width: 0;
 }
 
 .credNameRow strong {
@@ -230,14 +234,29 @@
   font-family: var(--font-mono);
   font-size: 10px;
   font-weight: 600;
+  flex-shrink: 0;
 }
 
 .credSubMeta {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  margin-top: 2px;
   font-size: 11px;
   color: var(--muted-foreground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.credSubMeta span {
+  white-space: nowrap;
+}
+
+.credFoot {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
 }
 
 .credUsageRow {

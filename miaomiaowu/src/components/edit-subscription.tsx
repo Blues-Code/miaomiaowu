@@ -59,7 +59,13 @@ async function read(card: Card) {
   if (!file) throw Error("订阅已变更，请刷新页面");
   return file;
 }
-export function EditSubscription({ file }: { file: Card }) {
+export function EditSubscription({
+  file,
+  compact = false,
+}: {
+  file: Card;
+  compact?: boolean;
+}) {
   const cache = useQueryClient();
   const [open, setOpen] = useState(false);
   const [initial, setInitial] = useState<FileInfo>();
@@ -176,15 +182,27 @@ export function EditSubscription({ file }: { file: Card }) {
   return (
     <Dialog open={open} onOpenChange={change}>
       <DialogTrigger asChild>
-        <Button
-          variant="outline"
-          size="sm"
-          className="shrink-0 self-start"
-          aria-label={"编辑 " + file.name}
-        >
-          <Pencil />
-          编辑
-        </Button>
+        {compact ? (
+          <Button
+            variant="ghost"
+            size="icon"
+            className="size-7 shrink-0 rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground"
+            title={"编辑 " + file.name}
+            aria-label={"编辑 " + file.name}
+          >
+            <Pencil className="size-3.5" />
+          </Button>
+        ) : (
+          <Button
+            variant="outline"
+            size="sm"
+            className="shrink-0 self-start"
+            aria-label={"编辑 " + file.name}
+          >
+            <Pencil />
+            编辑
+          </Button>
+        )}
       </DialogTrigger>
       <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-xl">
         <DialogHeader>
