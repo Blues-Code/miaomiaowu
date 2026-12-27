@@ -1144,10 +1144,9 @@ window.addEventListener('message',function(e){
 window.addEventListener('load',function(){setTimeout(srFetchAndSendStatus,700);});
 })();</script>`
 
-// PrepareEmbedRemoteURL authenticates against the remote peer (verifying temp or permanent code when needed)
-// and returns a local 127.0.0.1 loopback URL with X-Frame-Options stripped & Simplified Chinese (zh-CN) forced
-// so the live 60fps remote desktop embeds cleanly right inside SmartRealm's own main window!
-func (m *MeshManager) PrepareEmbedRemoteURL(ctx context.Context, rawURL, code string) (embedURL string, needCode bool, err error) {
+// PrepareEmbedRemoteURL authenticates against the remote peer (via Ed25519 same-account challenge-response,
+// private Mesh passwordless auth, or temporary/permanent code on /sr-auth) and returns a local 127.0.0.1 loopback URL.
+func (m *MeshManager) PrepareEmbedRemoteURL(ctx context.Context, rawURL, code string, sameAccount ...*sameAccountAuthSpec) (embedURL string, needCode bool, err error) {
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {
 		return "", false, errors.New("空的远程协助地址")
@@ -1158,6 +1157,10 @@ func (m *MeshManager) PrepareEmbedRemoteURL(ctx context.Context, rawURL, code st
 	parsed, err := url.Parse(rawURL)
 	if err != nil || parsed.Host == "" {
 		return "", false, errors.New("无效的远程协助地址")
+	}
+	var sa *sameAccountAuthSpec
+	if len(sameAccount) > 0 {
+		sa = sameAccount[0]
 	}
 
 	m.mu.Lock()
@@ -1184,9 +1187,9 @@ func (m *MeshManager) PrepareEmbedRemoteURL(ctx context.Context, rawURL, code st
 
 	hasTokenInURL := strings.Contains(parsed.Path, "/t/") || parsed.Query().Get("token") != ""
 	code = strings.TrimSpace(code)
-	if hasTokenInURL {
-		// Fast 6s TCP reachability probe so unreachable/sleeping/firewall-blocked peers fail immediately
-		// with a clear diagnosis instead of hanging forever on the loading screen.
+
+	// Fast 6s TCP reachability probe when connecting to a Mesh peer so sleeping/unreachable peers fail cleanly
+	if useTSNet {
 		pctx, pcancel := context.WithTimeout(ctx, 6*time.Second)
 		conn, derr := baseDial(pctx, "tcp", parsed.Host)
 		pcancel()
@@ -1195,26 +1198,77 @@ func (m *MeshManager) PrepareEmbedRemoteURL(ctx context.Context, rawURL, code st
 		}
 		_ = conn.Close()
 	}
-	if !hasTokenInURL {
-		if code == "" {
-			// Probe /sr-meta to see if peer requires verification code
-			metaURL := fmt.Sprintf("%s://%s/sr-meta", parsed.Scheme, parsed.Host)
-			req, _ := http.NewRequestWithContext(ctx, http.MethodGet, metaURL, nil)
-			if resp, rerr := client.Do(req); rerr == nil {
-				var meta struct {
-					Running     bool `json:"running"`
-					RequireCode bool `json:"requireCode"`
-				}
-				_ = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&meta)
-				resp.Body.Close()
-				if resp.StatusCode == http.StatusOK && meta.RequireCode {
-					return "", true, nil
-				}
+
+	if code == "" {
+		// Always probe /sr-meta first to prefer fresh 256-bit same-account tickets over any potentially stale /t/<CODE>
+		metaURL := fmt.Sprintf("%s://%s/sr-meta", parsed.Scheme, parsed.Host)
+		metaReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, metaURL, nil)
+		metaOK := false
+		var meta struct {
+			Running           bool   `json:"running"`
+			RequireCode       bool   `json:"requireCode"`
+			SameAccountNoCode bool   `json:"sameAccountNoCode"`
+			DeviceID          string `json:"deviceId"`
+			Nonce             string `json:"nonce"`
+		}
+		if resp, rerr := client.Do(metaReq); rerr == nil {
+			_ = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&meta)
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				metaOK = true
 			}
-			// Always require code if URL has no token
-			return "", true, nil
+		} else if !hasTokenInURL {
+			return "", false, fmt.Errorf("无法连接到目标设备 %s（%s）", parsed.Host, friendlyDialErr(rerr))
 		}
 
+		if metaOK && !meta.Running {
+			return "", false, errors.New("目标设备尚未开启远程被控")
+		}
+
+		// Try fresh passwordless ticket via /sr-auth whenever peer allows SameAccountNoCode (never stale, never burns tempCode!)
+		authedViaTicket := false
+		if metaOK && (meta.SameAccountNoCode || !meta.RequireCode) {
+			authPayload := map[string]string{}
+			if sa != nil && meta.DeviceID != "" && meta.Nonce != "" {
+				if sig, ok := sa.Sign(meta.DeviceID, meta.Nonce); ok {
+					authPayload["sameAccountDeviceId"] = sa.DeviceID
+					authPayload["nonce"] = meta.Nonce
+					authPayload["signature"] = sig
+				}
+			}
+			bodyBytes, _ := json.Marshal(authPayload)
+			authURL := fmt.Sprintf("%s://%s/sr-auth", parsed.Scheme, parsed.Host)
+			areq, _ := http.NewRequestWithContext(ctx, http.MethodPost, authURL, bytes.NewReader(bodyBytes))
+			areq.Header.Set("Content-Type", "application/json")
+			if aresp, aerr := client.Do(areq); aerr == nil {
+				rawResp, _ := io.ReadAll(io.LimitReader(aresp.Body, 4096))
+				aresp.Body.Close()
+				if aresp.StatusCode == http.StatusOK {
+					var authRes struct {
+						OK   bool   `json:"ok"`
+						Path string `json:"path"`
+					}
+					if json.Unmarshal(rawResp, &authRes) == nil && authRes.OK && authRes.Path != "" {
+						parsed.Path = authRes.Path
+						parsed.RawQuery = ""
+						authedViaTicket = true
+					}
+				}
+			}
+		}
+
+		if !authedViaTicket {
+			if metaOK && meta.RequireCode && !meta.SameAccountNoCode {
+				// Peer explicitly turned OFF same-account passwordless
+				return "", true, nil
+			}
+			if !hasTokenInURL {
+				// Older host without passwordless /sr-auth AND no /t/<CODE> token in URL -> ask user for code
+				return "", true, nil
+			}
+			// Legacy compatibility: older host (e.g. v2.2.4) with SameAccountNoCode=true uses direct /t/<CODE> over Mesh
+		}
+	} else {
 		// Verify user-supplied temp or permanent code against peer /sr-auth
 		authURL := fmt.Sprintf("%s://%s/sr-auth", parsed.Scheme, parsed.Host)
 		bodyBytes, _ := json.Marshal(map[string]string{"code": code})

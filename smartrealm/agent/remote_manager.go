@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -20,6 +22,27 @@ import (
 )
 
 const remoteDirectPort = 7444
+
+type sameAccountAuthSpec struct {
+	DeviceID   string
+	PrivateKey ed25519.PrivateKey
+}
+
+func sameAccountAuthMessage(targetDeviceID, viewerDeviceID, nonce string) string {
+	return "sr-same-acct-v1:" + strings.TrimSpace(targetDeviceID) + ":" + strings.TrimSpace(viewerDeviceID) + ":" + strings.TrimSpace(nonce)
+}
+
+func (s *sameAccountAuthSpec) Sign(targetDeviceID, nonce string) (string, bool) {
+	if s == nil || strings.TrimSpace(s.DeviceID) == "" || len(s.PrivateKey) != ed25519.PrivateKeySize {
+		return "", false
+	}
+	if strings.TrimSpace(targetDeviceID) == "" || strings.TrimSpace(nonce) == "" {
+		return "", false
+	}
+	msg := sameAccountAuthMessage(targetDeviceID, s.DeviceID, nonce)
+	sig := ed25519.Sign(s.PrivateKey, []byte(msg))
+	return base64.StdEncoding.EncodeToString(sig), true
+}
 
 type remoteAssistStatus struct {
 	Supported         bool     `json:"supported"`
@@ -69,15 +92,49 @@ type RemoteManager struct {
 	lastErr         string
 	hourlyStopCh    chan struct{}
 	authFails       map[string]*authFailureState
+	authNonces      map[string]time.Time
+	peerPubKeyFn    func(deviceID string) (ed25519.PublicKey, bool)
+	onStateChange   func()
 }
 
 func newRemoteManager(cfgPath string, cfg *AgentConfig) *RemoteManager {
 	return &RemoteManager{
-		cfgPath:   cfgPath,
-		cfg:       cfg,
-		host:      newNativeRemoteHost(),
-		authFails: map[string]*authFailureState{},
+		cfgPath:    cfgPath,
+		cfg:        cfg,
+		host:       newNativeRemoteHost(),
+		authFails:  map[string]*authFailureState{},
+		authNonces: map[string]time.Time{},
 	}
+}
+
+func (r *RemoteManager) SetSameAccountPeerKeyLookup(fn func(deviceID string) (ed25519.PublicKey, bool)) {
+	r.mu.Lock()
+	r.peerPubKeyFn = fn
+	r.mu.Unlock()
+}
+
+func (r *RemoteManager) SetOnStateChange(fn func()) {
+	r.mu.Lock()
+	r.onStateChange = fn
+	r.mu.Unlock()
+}
+
+func (r *RemoteManager) notifyStateChange() {
+	r.mu.Lock()
+	fn := r.onStateChange
+	r.mu.Unlock()
+	if fn != nil {
+		go fn()
+	}
+}
+
+func (r *RemoteManager) DeviceID() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.cfg == nil {
+		return ""
+	}
+	return strings.TrimSpace(r.cfg.DeviceID)
 }
 
 func formatDeviceCode(deviceID string) string {
@@ -141,12 +198,22 @@ func (r *RemoteManager) cleanupLegacyTailRemote() {
 	}
 }
 
+func (r *RemoteManager) effectiveSameAccountNoCodeLocked() bool {
+	if r.cfg == nil {
+		return true
+	}
+	return r.cfg.effectiveSameAccountNoCode()
+}
+
 func (r *RemoteManager) effectiveRotatePolicyLocked() string {
+	if r.cfg == nil {
+		return "afteruse"
+	}
 	p := strings.ToLower(strings.TrimSpace(r.cfg.RemoteTempRotatePolicy))
-	if p == "onstart" || p == "hourly" || p == "manual" {
+	if p == "afteruse" || p == "onstart" || p == "hourly" || p == "manual" {
 		return p
 	}
-	return "manual"
+	return "afteruse"
 }
 
 func (r *RemoteManager) refreshPermStateLocked() {
@@ -193,7 +260,7 @@ func (r *RemoteManager) Status() remoteAssistStatus {
 		TempRotatePolicy:  r.effectiveRotatePolicyLocked(),
 		PermEnabled:       r.cfg.RemotePermEnabled && r.cfg.RemotePermHash != "",
 		HasPermPassword:   r.cfg.RemotePermHash != "",
-		SameAccountNoCode: r.cfg.RemoteSameAccountNoCode,
+		SameAccountNoCode: r.effectiveSameAccountNoCodeLocked(),
 		NeedsPerm:         r.needsPerm,
 		NeedsScreenPerm:   r.needsScreenPerm,
 		NeedsAccessPerm:   r.needsAccessPerm,
@@ -219,27 +286,153 @@ func (r *RemoteManager) DisconnectAllSessions(_ context.Context) error {
 }
 
 // PublicURLForServer returns what should be reported to the central server heartbeat:
-// if SameAccountNoCode is OFF (default), only report the base host:port WITHOUT the secret token!
+// NEVER reports 127.0.0.1/localhost (prevents cross-device loopback bug when Remote starts before Mesh!).
 func (r *RemoteManager) PublicURLForServer(meshIP string) string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.running {
 		return ""
 	}
-	if r.cfg.RemoteSameAccountNoCode && r.remoteURL != "" {
+	ip := strings.TrimSpace(meshIP)
+	if ip == "" || ip == "127.0.0.1" || strings.EqualFold(ip, "localhost") {
+		return ""
+	}
+	if r.effectiveSameAccountNoCodeLocked() && r.tempCode != "" {
+		r.remoteURL = buildNativeRemoteURL(ip, r.tempCode)
 		return r.remoteURL
 	}
-	if meshIP != "" {
-		return fmt.Sprintf("http://%s:%d/", meshIP, remoteDirectPort)
-	}
-	return ""
+	return fmt.Sprintf("http://%s:%d/", ip, remoteDirectPort)
 }
 
 // RequireCode returns true when remote connections must verify a temporary or permanent code.
 func (r *RemoteManager) RequireCode() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return !r.cfg.RemoteSameAccountNoCode
+	return !r.effectiveSameAccountNoCodeLocked()
+}
+
+// IssueAuthNonce mints a single-use 128-bit challenge nonce (30s TTL) for Ed25519 same-account auth.
+func (r *RemoteManager) IssueAuthNonce() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.running || !r.effectiveSameAccountNoCodeLocked() {
+		return ""
+	}
+	now := time.Now()
+	if r.authNonces == nil {
+		r.authNonces = map[string]time.Time{}
+	}
+	for k, exp := range r.authNonces {
+		if now.After(exp) {
+			delete(r.authNonces, k)
+		}
+	}
+	if len(r.authNonces) >= 64 {
+		for k := range r.authNonces {
+			delete(r.authNonces, k)
+			if len(r.authNonces) < 48 {
+				break
+			}
+		}
+	}
+	nonce := randomHexToken(16)
+	r.authNonces[nonce] = now.Add(30 * time.Second)
+	return nonce
+}
+
+// IssueSameAccountMeshTicket issues a single-use 256-bit ticket for an authenticated private Mesh peer
+// without touching or burning the 6-char temporary code.
+func (r *RemoteManager) IssueSameAccountMeshTicket() (string, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.running || !r.effectiveSameAccountNoCodeLocked() {
+		return "", false
+	}
+	if r.host != nil {
+		return r.host.IssueRedeemTicket(), true
+	}
+	return randomHexToken(32), true
+}
+
+// VerifySameAccountProof verifies an Ed25519 challenge-response signature from a peer device
+// belonging to the same SmartRealm account (works over both Mesh AND Public WebRTC P2P/443 Relay)
+// without touching or burning the 6-char temporary verification code.
+func (r *RemoteManager) VerifySameAccountProof(clientKey, viewerDeviceID, nonce, sigB64 string) (string, bool) {
+	viewerDeviceID = strings.TrimSpace(viewerDeviceID)
+	nonce = strings.TrimSpace(nonce)
+	sigB64 = strings.TrimSpace(sigB64)
+	if clientKey == "" {
+		clientKey = "default"
+	}
+	if viewerDeviceID == "" || nonce == "" || sigB64 == "" {
+		return "", false
+	}
+
+	r.mu.Lock()
+	if !r.running || !r.effectiveSameAccountNoCodeLocked() || r.cfg == nil || strings.TrimSpace(r.cfg.DeviceID) == "" {
+		r.mu.Unlock()
+		return "", false
+	}
+	now := time.Now()
+	if st := r.authFails[clientKey]; st != nil && now.Before(st.lockedUntil) {
+		r.mu.Unlock()
+		return "", false
+	}
+	exp, ok := r.authNonces[nonce]
+	if !ok || now.After(exp) {
+		delete(r.authNonces, nonce)
+		r.mu.Unlock()
+		return "", false
+	}
+	// Atomically consume nonce before signature check to prevent any replay
+	delete(r.authNonces, nonce)
+	hostDeviceID := strings.TrimSpace(r.cfg.DeviceID)
+	lookup := r.peerPubKeyFn
+	r.mu.Unlock()
+
+	if lookup == nil {
+		return "", false
+	}
+	pub, found := lookup(viewerDeviceID)
+	if !found || len(pub) != ed25519.PublicKeySize {
+		return "", false
+	}
+	sig, err := base64.StdEncoding.DecodeString(sigB64)
+	if err != nil {
+		sig, err = base64.RawURLEncoding.DecodeString(sigB64)
+	}
+	if err != nil || len(sig) != ed25519.SignatureSize {
+		return "", false
+	}
+	msg := sameAccountAuthMessage(hostDeviceID, viewerDeviceID, nonce)
+	if !ed25519.Verify(pub, []byte(msg), sig) {
+		r.mu.Lock()
+		st := r.authFails[clientKey]
+		if st == nil {
+			st = &authFailureState{}
+			r.authFails[clientKey] = st
+		}
+		st.lastSeen = time.Now()
+		st.count++
+		if st.count >= 5 {
+			st.count = 0
+			st.lockedUntil = st.lastSeen.Add(60 * time.Second)
+		}
+		r.mu.Unlock()
+		return "", false
+	}
+
+	r.mu.Lock()
+	delete(r.authFails, clientKey)
+	var ticket string
+	if r.host != nil {
+		ticket = r.host.IssueRedeemTicket()
+	} else {
+		ticket = randomHexToken(32)
+	}
+	r.mu.Unlock()
+	log.Printf("remote: same-account Ed25519 passwordless auth succeeded (viewer=%s)", formatDeviceCode(viewerDeviceID))
+	return ticket, true
 }
 
 func (r *RemoteManager) CurrentTempCode() string {
@@ -296,16 +489,20 @@ func (r *RemoteManager) SetPermanentPassword(enabled bool, plain string) error {
 func (r *RemoteManager) SetSecurityPolicy(sameAccountNoCode *bool, rotatePolicy string) error {
 	r.mu.Lock()
 	if sameAccountNoCode != nil {
-		r.cfg.RemoteSameAccountNoCode = *sameAccountNoCode
+		v := *sameAccountNoCode
+		r.cfg.RemoteSameAccountNoCode = &v
 	}
-	if p := strings.ToLower(strings.TrimSpace(rotatePolicy)); p == "manual" || p == "onstart" || p == "hourly" {
+	if p := strings.ToLower(strings.TrimSpace(rotatePolicy)); p == "afteruse" || p == "manual" || p == "onstart" || p == "hourly" {
 		r.cfg.RemoteTempRotatePolicy = p
 	}
 	err := saveConfig(r.cfgPath, r.cfg)
 	running := r.running
 	r.mu.Unlock()
-	if err == nil && running {
-		r.restartHourlyRotatorIfNeeded()
+	if err == nil {
+		if running {
+			r.restartHourlyRotatorIfNeeded()
+		}
+		r.notifyStateChange()
 	}
 	return err
 }
@@ -372,26 +569,41 @@ func (r *RemoteManager) VerifyAccessCode(clientKey, code string) (redeemTicket s
 
 	if matched {
 		delete(r.authFails, clientKey)
-		// Atomic burn-after-use: immediately rotate the 6-char temporary code before returning
-		if matchedTemp {
+		rotated := false
+		// When rotate policy is "afteruse" (default), immediately burn & reset tempCode to a brand-new 6-char code.
+		// When user explicitly chose manual/onstart/hourly, honor their setting instead of silently destroying the code.
+		if matchedTemp && r.effectiveRotatePolicyLocked() == "afteruse" {
+			oldCode := r.tempCode
+			var newCode string
 			if r.host != nil {
-				newCode := r.host.RotateToken()
-				r.tempCode = newCode
-				if r.remoteURL != "" {
-					if idx := strings.Index(r.remoteURL, "/t/"); idx > 0 {
-						r.remoteURL = r.remoteURL[:idx] + "/t/" + newCode
+				newCode = r.host.RotateToken()
+			} else {
+				for i := 0; i < 8; i++ {
+					newCode = randomTempCode6()
+					if newCode != oldCode {
+						break
 					}
 				}
-			} else {
-				r.tempCode = randomTempCode6()
 			}
-			log.Printf("remote: temporary code atomically burned & rotated after verification")
+			r.tempCode = newCode
+			if r.remoteURL != "" {
+				if idx := strings.Index(r.remoteURL, "/t/"); idx > 0 {
+					r.remoteURL = r.remoteURL[:idx] + "/t/" + newCode
+				}
+			}
+			rotated = true
+			log.Printf("remote: temporary code atomically rotated to a new code after verification")
 		}
 		ticket := ""
 		if r.host != nil {
 			ticket = r.host.IssueRedeemTicket()
 		} else {
 			ticket = randomHexToken(32)
+		}
+		if rotated {
+			if fn := r.onStateChange; fn != nil {
+				go fn()
+			}
 		}
 		return ticket, matchedTemp, 5, 0, true
 	}
@@ -524,6 +736,7 @@ func (r *RemoteManager) Start(_ context.Context, meshIP string) error {
 	}
 
 	r.restartHourlyRotatorIfNeeded()
+	r.notifyStateChange()
 	log.Printf("remote: native %s remote host ready (port=%d needsScreen=%v needsAccess=%v)", r.host.Platform(), remoteDirectPort, ns, na)
 	return nil
 }
@@ -536,14 +749,16 @@ func (r *RemoteManager) RotateTempCode(_ context.Context, meshIP string) error {
 	code := r.host.RotateToken()
 	r.mu.Lock()
 	r.tempCode = code
-	if meshIP != "" {
-		r.remoteURL = buildNativeRemoteURL(meshIP, code)
+	ip := strings.TrimSpace(meshIP)
+	if ip != "" && ip != "127.0.0.1" && !strings.EqualFold(ip, "localhost") {
+		r.remoteURL = buildNativeRemoteURL(ip, code)
 	} else if r.remoteURL != "" {
 		if idx := strings.Index(r.remoteURL, "/t/"); idx > 0 {
 			r.remoteURL = r.remoteURL[:idx] + "/t/" + code
 		}
 	}
 	r.mu.Unlock()
+	r.notifyStateChange()
 	log.Printf("remote: rotated native temporary verification code")
 	return nil
 }
@@ -590,11 +805,13 @@ func (r *RemoteManager) Stop() {
 	r.running = false
 	r.remoteURL = ""
 	r.tempCode = ""
+	r.authNonces = map[string]time.Time{}
 	r.needsPerm = false
 	r.needsScreenPerm = false
 	r.needsAccessPerm = false
 	r.permHint = ""
 	r.mu.Unlock()
+	r.notifyStateChange()
 	log.Printf("remote: native remote host stopped")
 }
 

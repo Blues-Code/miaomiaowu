@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
 	"io"
@@ -229,13 +230,21 @@ func TestPublicRemoteHostAndViewerWebRTCEndToEnd(t *testing.T) {
 	cfg := &AgentConfig{
 		DeviceID:                "e940a61b99999999",
 		PrivateKey:              "test-device-key-0123456789abcdef",
-		RemoteSameAccountNoCode: true, // Public path MUST still require verification code!
+		RemoteSameAccountNoCode: boolPtr(true), // Cross-account public path MUST still require verification code!
 	}
 	rm := newRemoteManager(t.TempDir()+"/config.json", cfg)
 	rm.mu.Lock()
 	rm.running = true
 	rm.tempCode = "ABC234"
 	rm.mu.Unlock()
+
+	sameAcctPub, sameAcctPriv, _ := ed25519.GenerateKey(rand.Reader)
+	rm.SetSameAccountPeerKeyLookup(func(did string) (ed25519.PublicKey, bool) {
+		if did == "same-acct-viewer-0001" {
+			return sameAcctPub, true
+		}
+		return nil, false
+	})
 
 	hostMgr := newPublicRemoteManager(sigSrv.URL, cfg, rm)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -317,7 +326,26 @@ func TestPublicRemoteHostAndViewerWebRTCEndToEnd(t *testing.T) {
 		t.Fatalf("expected 403 on cross-port 127.0.0.1 origin, got %d", respBad.StatusCode)
 	}
 
-	// 6. CloseViewerBridge cleanly closes and evicts the bridge
+	// 6. Same-account Ed25519 viewer MUST authenticate passwordlessly over Public WebRTC P2P without burning tempCode
+	tempBeforeSA := rm.CurrentTempCode()
+	sa := &sameAccountAuthSpec{DeviceID: "same-acct-viewer-0001", PrivateKey: sameAcctPriv}
+	saURL, saNeedCode, saTransport, saErr := viewerMgr.PreparePublicEmbedURL(ctx, "E940 A61B", "", sa)
+	if saErr != nil || saNeedCode || saTransport != "p2p" || !strings.Contains(saURL, "/t/") {
+		t.Fatalf("expected same-account passwordless P2P URL, got url=%q needCode=%v tr=%q err=%v", saURL, saNeedCode, saTransport, saErr)
+	}
+	if rm.CurrentTempCode() != tempBeforeSA {
+		t.Fatalf("same-account passwordless auth must not burn 6-char tempCode")
+	}
+
+	// 7. Unknown/other-account Ed25519 viewer MUST NOT bypass code gate on public WebRTC
+	_, otherPriv, _ := ed25519.GenerateKey(rand.Reader)
+	otherSA := &sameAccountAuthSpec{DeviceID: "other-acct-attacker-99", PrivateKey: otherPriv}
+	_, otherNeedCode, _, otherErr := viewerMgr.PreparePublicEmbedURL(ctx, "E940 A61B", "", otherSA)
+	if otherErr != nil || !otherNeedCode {
+		t.Fatalf("other-account Ed25519 key must fall back to needCode=true, got needCode=%v err=%v", otherNeedCode, otherErr)
+	}
+
+	// 8. CloseViewerBridge cleanly closes and evicts the bridge
 	viewerMgr.CloseViewerBridge("E940 A61B")
 	viewerMgr.mu.Lock()
 	rem := len(viewerMgr.bridges)

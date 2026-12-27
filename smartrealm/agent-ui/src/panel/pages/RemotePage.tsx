@@ -269,7 +269,15 @@ export function RemotePage({
                 </div>
                 <div className="code-box-val selectable">{showTempCode ? r.tempCode || '------' : '••••••'}</div>
                 <div className="code-box-foot">
-                  <span>用后即焚 · 连接后自动刷新</span>
+                  <span>
+                    {(r.tempRotatePolicy || 'afteruse') === 'afteruse'
+                      ? '用后自动重置新码'
+                      : r.tempRotatePolicy === 'hourly'
+                        ? '每小时自动重置新码'
+                        : r.tempRotatePolicy === 'onstart'
+                          ? '每次开启被控时重置'
+                          : '手动刷新前持续有效'}
+                  </span>
                   <button
                     type="button"
                     className="link-btn"
@@ -316,14 +324,15 @@ export function RemotePage({
                 <span>临时码刷新</span>
                 <div className="seg-tabs">
                   {([
-                    ['manual', '手动'],
-                    ['onstart', '每次开启'],
+                    ['afteruse', '用后重置'],
                     ['hourly', '每小时'],
+                    ['onstart', '每次开启'],
+                    ['manual', '手动'],
                   ] as const).map(([val, label]) => (
                     <button
                       key={val}
                       type="button"
-                      className={`seg-btn${(r.tempRotatePolicy || 'manual') === val ? ' active' : ''}`}
+                      className={`seg-btn${(r.tempRotatePolicy || 'afteruse') === val ? ' active' : ''}`}
                       onClick={() => updateRotatePolicy(val)}
                     >
                       {label}
@@ -331,7 +340,10 @@ export function RemotePage({
                   ))}
                 </div>
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <div
+                style={{ display: 'flex', alignItems: 'center', gap: 8 }}
+                data-tip="开启后，同一灵域账号下的设备无论走组网直连还是公网 P2P/443 中继，均通过 Ed25519 密钥自动免密直连，不消耗临时验证码"
+              >
                 <span>同账号设备免密直连</span>
                 <button
                   type="button"

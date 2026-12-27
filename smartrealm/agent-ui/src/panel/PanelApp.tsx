@@ -549,7 +549,8 @@ export function PanelApp() {
           action: 'connectRemote',
           deviceId,
           ip,
-          url,
+          // Never pass cached peer.remoteUrl when deviceId is known; let backend resolve fresh peer state & Ed25519 auth
+          url: deviceId ? '' : url,
           name,
           code: '',
         });

@@ -71,7 +71,7 @@ func TestNativeRemoteHostLifecycleAndAuth(t *testing.T) {
 		t.Fatalf("expected X-SR-Native=1 header")
 	}
 
-	// Reusing the same one-time ticket MUST fail with 401
+	// Reusing the same one-time ticket WITHOUT session cookie MUST fail with 401
 	respReplay, err := http.Get("http://127.0.0.1:28977/t/" + ticket)
 	if err != nil {
 		t.Fatalf("GET replay ticket: %v", err)
@@ -79,6 +79,16 @@ func TestNativeRemoteHostLifecycleAndAuth(t *testing.T) {
 	respReplay.Body.Close()
 	if respReplay.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expected 401 on one-time ticket replay, got %d", respReplay.StatusCode)
+	}
+
+	// Reloading the same /t/<ticket> WITH the already-authenticated session cookie MUST succeed (no spurious "已失效" on iframe reload)
+	respReload, err := cli.Get("http://127.0.0.1:28977/t/" + ticket)
+	if err != nil {
+		t.Fatalf("GET authed reload /t/ticket: %v", err)
+	}
+	respReload.Body.Close()
+	if respReload.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on already-authenticated iframe reload, got %d", respReload.StatusCode)
 	}
 
 	// Authenticated /api/status must return 200

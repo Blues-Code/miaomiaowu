@@ -436,12 +436,23 @@ func newRemoteHostHTTPHandler(remoteMgr *RemoteManager, port int, isPublic bool,
 		if r.URL.Path == "/sr-meta" {
 			w.Header().Set("Content-Type", "application/json")
 			running := remoteMgr != nil && remoteMgr.IsRunning()
-			reqCode := isPublic || remoteMgr == nil || remoteMgr.RequireCode()
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"running":     running,
-				"requireCode": reqCode,
-				"transport":   transportTag,
-			})
+			sameAcctNoCode := remoteMgr != nil && !remoteMgr.RequireCode()
+			reqCode := isPublic || !sameAcctNoCode
+			meta := map[string]any{
+				"running":           running,
+				"requireCode":       reqCode,
+				"sameAccountNoCode": sameAcctNoCode,
+				"transport":         transportTag,
+			}
+			if running && sameAcctNoCode && remoteMgr != nil {
+				if did := remoteMgr.DeviceID(); did != "" {
+					meta["deviceId"] = did
+					if nonce := remoteMgr.IssueAuthNonce(); nonce != "" {
+						meta["nonce"] = nonce
+					}
+				}
+			}
+			_ = json.NewEncoder(w).Encode(meta)
 			return
 		}
 		if r.URL.Path == "/sr-auth" && r.Method == http.MethodPost {
@@ -452,14 +463,59 @@ func newRemoteHostHTTPHandler(remoteMgr *RemoteManager, port int, isPublic bool,
 				return
 			}
 			var req struct {
-				Code string `json:"code"`
+				Code                string `json:"code"`
+				SameAccountDeviceID string `json:"sameAccountDeviceId"`
+				Nonce               string `json:"nonce"`
+				Signature           string `json:"signature"`
 			}
-			if err := json.NewDecoder(io.LimitReader(r.Body, 1024)).Decode(&req); err != nil {
+			if err := json.NewDecoder(io.LimitReader(r.Body, 2048)).Decode(&req); err != nil {
 				w.WriteHeader(http.StatusBadRequest)
 				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "请求格式无效"})
 				return
 			}
-			// VerifyAccessCode atomically burns/rotates tempCode on match and returns a single-use 256-bit ticket
+			// Path A: Cryptographic Ed25519 same-account challenge-response (works on Mesh AND Public P2P/443 Relay)
+			if strings.TrimSpace(req.SameAccountDeviceID) != "" && strings.TrimSpace(req.Nonce) != "" && strings.TrimSpace(req.Signature) != "" {
+				if ticket, ok := remoteMgr.VerifySameAccountProof(clientKey, req.SameAccountDeviceID, req.Nonce, req.Signature); ok {
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"ok":        true,
+						"path":      "/t/" + ticket,
+						"transport": transportTag,
+						"authMode":  "same-account",
+					})
+					return
+				}
+				// If over private same-account Mesh and passwordless is enabled, still allow Mesh fallback
+				if !isPublic && !remoteMgr.RequireCode() && strings.TrimSpace(req.Code) == "" {
+					if ticket, ok := remoteMgr.IssueSameAccountMeshTicket(); ok {
+						_ = json.NewEncoder(w).Encode(map[string]any{
+							"ok":        true,
+							"path":      "/t/" + ticket,
+							"transport": transportTag,
+							"authMode":  "mesh-same-account",
+						})
+						return
+					}
+				}
+				w.WriteHeader(http.StatusForbidden)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"ok":    false,
+					"error": "同账号免密校验未通过，请输入验证码",
+				})
+				return
+			}
+			// Path B: Same-account private Mesh passwordless ticket issuance (never burns 6-char tempCode)
+			if !isPublic && !remoteMgr.RequireCode() && strings.TrimSpace(req.Code) == "" {
+				if ticket, ok := remoteMgr.IssueSameAccountMeshTicket(); ok {
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"ok":        true,
+						"path":      "/t/" + ticket,
+						"transport": transportTag,
+						"authMode":  "mesh-same-account",
+					})
+					return
+				}
+			}
+			// Path C: Temporary verification code or permanent password
 			ticket, _, remaining, lockedSecs, ok := remoteMgr.VerifyAccessCode(clientKey, req.Code)
 			if !ok {
 				if lockedSecs > 0 {
@@ -1493,18 +1549,22 @@ func (p *PublicRemoteManager) dialPublicSession(ctx context.Context, targetCode 
 }
 
 // PreparePublicEmbedURL connects to targetCode via standalone WebRTC P2P (with 443 E2EE relay fallback),
-// verifies the temporary/permanent code against the host's /sr-auth, and returns a local loopback URL
-// ready to load in the native remote desktop window.
-func (p *PublicRemoteManager) PreparePublicEmbedURL(ctx context.Context, targetCode, code string) (string, bool, string, error) {
+// authenticates via either Ed25519 same-account challenge-response (when target is a same-account peer with
+// SameAccountNoCode enabled) or temporary/permanent code against /sr-auth, and returns a local loopback URL.
+func (p *PublicRemoteManager) PreparePublicEmbedURL(ctx context.Context, targetCode, code string, sameAccount ...*sameAccountAuthSpec) (string, bool, string, error) {
 	norm := normalizePublicDeviceCode(targetCode)
 	if len(norm) < 6 {
 		return "", false, "", errors.New("请输入有效的 8 位设备 ID")
 	}
+	var sa *sameAccountAuthSpec
+	if len(sameAccount) > 0 {
+		sa = sameAccount[0]
+	}
 
-	// Public remote ALWAYS requires a verification code — prompt BEFORE dialing P2P/Relay
+	// Cross-account / unknown targets ALWAYS require a verification code — prompt BEFORE dialing P2P/Relay
 	// so cancelling the modal never leaks an idle relay or WebRTC PeerConnection!
 	code = strings.TrimSpace(code)
-	if code == "" {
+	if code == "" && sa == nil {
 		return "", true, "", nil
 	}
 
@@ -1602,6 +1662,61 @@ func (p *PublicRemoteManager) PreparePublicEmbedURL(ctx context.Context, targetC
 	}
 
 	cli := &http.Client{Timeout: 10 * time.Second}
+
+	// Same-account passwordless challenge-response over Public WebRTC P2P / 443 Relay
+	if code == "" && sa != nil {
+		metaReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+bridge.localAddr+"/sr-meta", nil)
+		metaResp, merr := cli.Do(metaReq)
+		if merr != nil {
+			evictBridge()
+			return "", false, bridge.transport, fmt.Errorf("公网远控状态探测失败: %w", merr)
+		}
+		var meta struct {
+			Running           bool   `json:"running"`
+			SameAccountNoCode bool   `json:"sameAccountNoCode"`
+			DeviceID          string `json:"deviceId"`
+			Nonce             string `json:"nonce"`
+		}
+		_ = json.NewDecoder(io.LimitReader(metaResp.Body, 4096)).Decode(&meta)
+		metaResp.Body.Close()
+
+		if metaResp.StatusCode >= 500 {
+			evictBridge()
+			return "", false, bridge.transport, errors.New("远端主机通道已断开，请重试连接")
+		}
+		if !meta.Running {
+			evictBridge()
+			return "", false, bridge.transport, errors.New("目标设备尚未开启远程被控")
+		}
+		if meta.SameAccountNoCode && meta.DeviceID != "" && meta.Nonce != "" {
+			if sig, ok := sa.Sign(meta.DeviceID, meta.Nonce); ok {
+				proofBody, _ := json.Marshal(map[string]string{
+					"sameAccountDeviceId": sa.DeviceID,
+					"nonce":               meta.Nonce,
+					"signature":           sig,
+				})
+				authReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+bridge.localAddr+"/sr-auth", bytes.NewReader(proofBody))
+				authReq.Header.Set("Content-Type", "application/json")
+				resp, aerr := cli.Do(authReq)
+				if aerr == nil {
+					rawResp, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+					resp.Body.Close()
+					if resp.StatusCode == http.StatusOK {
+						var authRes struct {
+							OK   bool   `json:"ok"`
+							Path string `json:"path"`
+						}
+						if json.Unmarshal(rawResp, &authRes) == nil && authRes.OK && authRes.Path != "" {
+							return "http://" + bridge.localAddr + authRes.Path, false, bridge.transport, nil
+						}
+					}
+				}
+			}
+		}
+		// Host has SameAccountNoCode disabled or older version -> prompt user for verification code
+		return "", true, bridge.transport, nil
+	}
+
 	bodyBytes, _ := json.Marshal(map[string]string{"code": code})
 	authReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+bridge.localAddr+"/sr-auth", bytes.NewReader(bodyBytes))
 	authReq.Header.Set("Content-Type", "application/json")

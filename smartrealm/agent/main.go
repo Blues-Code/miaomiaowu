@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "2.3.4"
+	agentVersion           = "2.3.5"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -466,8 +466,42 @@ type AgentConfig struct {
 	RemotePermEnabled       bool   `json:"remotePermEnabled,omitempty"`
 	RemotePermSalt          string `json:"remotePermSalt,omitempty"`
 	RemotePermHash          string `json:"remotePermHash,omitempty"`
-	RemoteSameAccountNoCode bool   `json:"remoteSameAccountNoCode,omitempty"`
-	RemoteTempRotatePolicy  string `json:"remoteTempRotatePolicy,omitempty"` // manual | onstart | hourly
+	RemoteSameAccountNoCode *bool  `json:"remoteSameAccountNoCode,omitempty"`
+	RemoteTempRotatePolicy  string `json:"remoteTempRotatePolicy,omitempty"` // afteruse | manual | onstart | hourly
+}
+
+func boolPtr(v bool) *bool { return &v }
+
+func (c *AgentConfig) effectiveSameAccountNoCode() bool {
+	if c == nil || c.RemoteSameAccountNoCode == nil {
+		return true
+	}
+	return *c.RemoteSameAccountNoCode
+}
+
+func sanitizePeerRemoteURL(rawURL, meshIP string) string {
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return ""
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" {
+		return rawURL
+	}
+	host := u.Hostname()
+	if host == "127.0.0.1" || strings.EqualFold(host, "localhost") || host == "::1" {
+		ip := strings.TrimSpace(meshIP)
+		if ip == "" || ip == "127.0.0.1" || strings.EqualFold(ip, "localhost") {
+			return ""
+		}
+		port := u.Port()
+		if port == "" {
+			port = fmt.Sprintf("%d", remoteDirectPort)
+		}
+		u.Host = net.JoinHostPort(ip, port)
+		return u.String()
+	}
+	return rawURL
 }
 
 func (c *AgentConfig) effectiveMeshMode() string {
@@ -2133,14 +2167,24 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 	healStaleSystemTUNDNS(coreMgr.IsRunning() && cfg.ManagedTUN)
 	defer coreMgr.Stop()
 
+	heartbeatPokeCh := make(chan struct{}, 1)
+	pokeHeartbeat := func() {
+		select {
+		case heartbeatPokeCh <- struct{}{}:
+		default:
+		}
+	}
+
 	meshMgr := newMeshManager(*cfgPath, cfg)
 	meshMgr.SetOnStateChange(func(active bool) {
 		coreMgr.SetMeshRouting(ctx, active)
+		pokeHeartbeat()
 	})
 	defer meshMgr.Stop()
 
 	var cfgMu sync.RWMutex
 	remoteMgr := newRemoteManager(*cfgPath, cfg)
+	remoteMgr.SetOnStateChange(pokeHeartbeat)
 	defer remoteMgr.Stop()
 	pubRemoteMgr := newPublicRemoteManager("", cfg, remoteMgr)
 	remoteMgr.SetICEServerProvider(pubRemoteMgr.CurrentICEServers)
@@ -2326,11 +2370,13 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		MeshIP        string `json:"meshIp"`
 		RemoteRunning bool   `json:"remoteRunning"`
 		RemoteURL     string `json:"remoteUrl"`
+		PublicKey     string `json:"publicKey,omitempty"`
 	}
 	var peersRemoteMu sync.Mutex
 	var peersRemoteCache []serverPeerRemote
 	var peersRemoteAt time.Time
 	var peersRemoteInFlight bool
+	var peersKeyForceAt time.Time
 	doPeersRemoteQuery := func() []serverPeerRemote {
 		raw, code, err := cfg.signedPost(ctx, map[string]any{"kind": "peersRemote"}, 8*time.Second)
 		if err != nil || code != http.StatusOK {
@@ -2374,6 +2420,39 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		peersRemoteMu.Unlock()
 		return cp
 	}
+
+	// Wire cryptographic same-account peer public key lookup for Ed25519 passwordless auth
+	// (works across both Mesh and Public WebRTC P2P / 443 Relay, rate-limited against miss storms).
+	remoteMgr.SetSameAccountPeerKeyLookup(func(viewerDeviceID string) (ed25519.PublicKey, bool) {
+		target := strings.ToLower(strings.TrimSpace(viewerDeviceID))
+		if target == "" {
+			return nil, false
+		}
+		findIn := func(list []serverPeerRemote) (ed25519.PublicKey, bool) {
+			for _, sp := range list {
+				if strings.EqualFold(strings.TrimSpace(sp.DeviceID), target) && strings.TrimSpace(sp.PublicKey) != "" {
+					raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(sp.PublicKey))
+					if err == nil && len(raw) == ed25519.PublicKeySize {
+						return ed25519.PublicKey(raw), true
+					}
+				}
+			}
+			return nil, false
+		}
+		if pub, ok := findIn(fetchPeersRemote(false)); ok {
+			return pub, true
+		}
+		peersRemoteMu.Lock()
+		canForce := time.Since(peersKeyForceAt) >= 15*time.Second
+		if canForce {
+			peersKeyForceAt = time.Now()
+		}
+		peersRemoteMu.Unlock()
+		if !canForce {
+			return nil, false
+		}
+		return findIn(fetchPeersRemote(true))
+	})
 
 	runWithTray(ctx, stop, *headless, cfg.Server, trayCallbacks{
 		AutoOpenPanel: interactiveLaunch,
@@ -2934,18 +3013,25 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			targetURL := strings.TrimSpace(rawURL)
 			cleanCode := strings.TrimSpace(code)
 
-			// 1. Check if device matches one of the current account's peers
+			// 1. Always check fresh same-account peer metadata (matches by DeviceID prefix OR Mesh IP)
+			// so stale UI remoteUrl or legacy 127.0.0.1 URLs can NEVER hijack the connection.
 			inAccountPeer := false
-			if did != "" && ip == "" && targetURL == "" {
-				norm := strings.ToLower(strings.ReplaceAll(did, " ", ""))
+			normDid := strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(did, " ", ""), "-", ""))
+			if normDid != "" || ip != "" {
 				for _, sp := range fetchPeersRemote(true) {
-					if strings.HasPrefix(strings.ToLower(sp.DeviceID), norm) {
+					spNorm := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(sp.DeviceID), "-", ""))
+					matched := (normDid != "" && strings.HasPrefix(spNorm, normDid)) || (ip != "" && sp.MeshIP == ip)
+					if matched {
 						inAccountPeer = true
 						did = sp.DeviceID
 						origCode = normalizePublicDeviceCode(formatDeviceCode(sp.DeviceID))
-						ip = sp.MeshIP
+						if sp.MeshIP != "" {
+							ip = sp.MeshIP
+						}
 						if sp.RemoteRunning && sp.RemoteURL != "" {
-							targetURL = sp.RemoteURL
+							targetURL = sanitizePeerRemoteURL(sp.RemoteURL, ip)
+						} else {
+							targetURL = ""
 						}
 						if deviceName == "" {
 							deviceName = sp.Computer
@@ -2953,10 +3039,17 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 						break
 					}
 				}
-			} else if did != "" {
-				inAccountPeer = true
-				if origCode == "" {
-					origCode = normalizePublicDeviceCode(formatDeviceCode(did))
+			}
+			// Never allow connecting to local 127.0.0.1/localhost via a stale remoteUrl
+			targetURL = sanitizePeerRemoteURL(targetURL, ip)
+
+			var sameAcctAuth *sameAccountAuthSpec
+			if inAccountPeer {
+				if priv, perr := cfg.privKey(); perr == nil && cfg.DeviceID != "" {
+					sameAcctAuth = &sameAccountAuthSpec{
+						DeviceID:   cfg.DeviceID,
+						PrivateKey: priv,
+					}
 				}
 			}
 
@@ -2974,20 +3067,9 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			}
 			trayTaskStart(tid, "本机", "connectRemote", detail)
 
-			// Tier 1: Same-account Mesh direct connect (fastest, supports sameAccountNoCode)
+			// Tier 1: Same-account Mesh direct connect (fastest, supports Ed25519 + Mesh passwordless auth)
 			meshAvailable := meshMgr.IsRunning()
 			if meshAvailable && inAccountPeer {
-				if targetURL == "" && did != "" {
-					for _, sp := range fetchPeersRemote(true) {
-						if sp.DeviceID == did && sp.RemoteRunning && sp.RemoteURL != "" {
-							targetURL = sp.RemoteURL
-							if ip == "" {
-								ip = sp.MeshIP
-							}
-							break
-						}
-					}
-				}
 				if targetURL == "" && did != "" {
 					// Auto-wake native remote host on same-account peer and wait up to 8s
 					_, statusCode, err := cfg.signedPost(ctx, map[string]any{
@@ -2999,10 +3081,13 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 						for time.Now().Before(deadline) {
 							time.Sleep(1000 * time.Millisecond)
 							for _, sp := range fetchPeersRemote(true) {
-								if sp.DeviceID == did && sp.RemoteRunning && sp.RemoteURL != "" {
-									targetURL = sp.RemoteURL
-									if ip == "" {
+								if sp.DeviceID == did && sp.RemoteRunning {
+									if sp.MeshIP != "" {
 										ip = sp.MeshIP
+									}
+									targetURL = sanitizePeerRemoteURL(sp.RemoteURL, ip)
+									if targetURL == "" && ip != "" {
+										targetURL = fmt.Sprintf("http://%s:%d/", ip, remoteDirectPort)
 									}
 									break
 								}
@@ -3017,7 +3102,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 					targetURL = fmt.Sprintf("http://%s:%d/", ip, remoteDirectPort)
 				}
 				if targetURL != "" {
-					embedURL, needCode, merr := meshMgr.PrepareEmbedRemoteURL(ctx, targetURL, cleanCode)
+					embedURL, needCode, merr := meshMgr.PrepareEmbedRemoteURL(ctx, targetURL, cleanCode, sameAcctAuth)
 					if merr == nil {
 						if needCode {
 							trayTaskFinish(tid, detail+"（等待验证）", nil)
@@ -3036,14 +3121,14 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			}
 
 			// Tier 2 & 3: Standalone Public WebRTC P2P (STUN ICE) -> automatic 443 E2EE Relay fallback
-			// Works completely without Mesh AND across different accounts via 8-char Device ID + verification code!
+			// Supports BOTH Ed25519 same-account passwordless (no Mesh required!) AND cross-account code verification!
 			pubTarget := origCode
 			if pubTarget == "" {
 				pubTarget = normalizePublicDeviceCode(did)
 			}
 			if len(pubTarget) < 6 {
 				if targetURL != "" {
-					embedURL, needCode, err := meshMgr.PrepareEmbedRemoteURL(ctx, targetURL, cleanCode)
+					embedURL, needCode, err := meshMgr.PrepareEmbedRemoteURL(ctx, targetURL, cleanCode, sameAcctAuth)
 					trayTaskFinish(tid, detail, err)
 					return embedURL, needCode, err
 				}
@@ -3063,13 +3148,13 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 				}
 			}
 
-			embedURL, needCode, transport, perr := pubRemoteMgr.PreparePublicEmbedURL(ctx, pubTarget, cleanCode)
+			embedURL, needCode, transport, perr := pubRemoteMgr.PreparePublicEmbedURL(ctx, pubTarget, cleanCode, sameAcctAuth)
 			if perr != nil && !needCode && wokePeer && strings.Contains(perr.Error(), "离线") {
 				// Peer was just woken by peerStartRemote — retry for up to 7s until it registers on sr-signal
 				deadline := time.Now().Add(7 * time.Second)
 				for time.Now().Before(deadline) && ctx.Err() == nil {
 					time.Sleep(1100 * time.Millisecond)
-					embedURL, needCode, transport, perr = pubRemoteMgr.PreparePublicEmbedURL(ctx, pubTarget, cleanCode)
+					embedURL, needCode, transport, perr = pubRemoteMgr.PreparePublicEmbedURL(ctx, pubTarget, cleanCode, sameAcctAuth)
 					if perr == nil || needCode || !strings.Contains(perr.Error(), "离线") {
 						break
 					}
@@ -3318,6 +3403,13 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 				case <-sessionCtx.Done():
 					return
 				case <-ticker.C:
+				case <-heartbeatPokeCh:
+					// Brief coalesce window when startup remote + mesh ready fire back-to-back
+					select {
+					case <-sessionCtx.Done():
+						return
+					case <-time.After(600 * time.Millisecond):
+					}
 				}
 			}
 		}()

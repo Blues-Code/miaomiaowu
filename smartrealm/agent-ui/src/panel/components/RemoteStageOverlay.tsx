@@ -33,6 +33,9 @@ export interface RemoteStageSession {
   videoReady: boolean;
   connectError: string;
   connectSlow: boolean;
+  needCodeOnRetry?: boolean;
+  retryBusy?: boolean;
+  autoRetriedAuth?: boolean;
   fpsUserChosen: boolean;
   accessibility: boolean;
   screenRecording?: boolean;
@@ -142,6 +145,7 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
     const [subTop, setSubTop] = useState(0);
     const [sub2Top, setSub2Top] = useState(0);
     const [vddOpen, setVddOpen] = useState(false);
+    const [retryCode, setRetryCode] = useState('');
 
     const sessionsRef = useRef<RemoteStageSession[]>([]);
     const activeIdRef = useRef<string | null>(null);
@@ -236,6 +240,7 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
         const sess = sessionsRef.current.find((s) => s.id === id);
         setActiveId(id);
         activeIdRef.current = id;
+        setRetryCode('');
         if (isRemoteWindowMode && sess) {
           document.title = `远程桌面 · ${sess.name}`;
           apiPost('/api/action', { action: 'setRemoteWindowTitle', title: `远程桌面 · ${sess.name}` }).catch(
@@ -485,6 +490,98 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
       onToast(nextHide ? '已隐藏顶栏（鼠标贴顶或按 ⌃⌥G 呼出）' : '已恢复显示顶栏');
     }, [onToast, updateSession]);
 
+    const reconnectSessionFresh = useCallback(
+      async (sid: string, suppliedCode?: string) => {
+        const sess = sessionsRef.current.find((s) => s.id === sid);
+        if (!sess) return;
+        const cleanCode = (suppliedCode || '').trim();
+        if (!sess.deviceId && !sess.ip) {
+          const base = sess.embedUrl.split('#')[0];
+          const sep = base.includes('?') ? '&' : '?';
+          updateSession(sid, (s) => ({
+            ...s,
+            videoReady: false,
+            connectError: '',
+            connectSlow: false,
+            needCodeOnRetry: false,
+            retryBusy: false,
+            iframeSrc: `${base}${sep}_r=${Date.now()}`,
+          }));
+          armWatchdog(sid);
+          return;
+        }
+        updateSession(sid, (s) => ({
+          ...s,
+          videoReady: false,
+          connectError: '',
+          connectSlow: false,
+          retryBusy: true,
+        }));
+        armWatchdog(sid);
+        try {
+          const data = await apiPost<{
+            needCode?: boolean;
+            embedUrl?: string;
+            sessionId?: string;
+          }>('/api/action', {
+            action: 'connectRemote',
+            deviceId: sess.deviceId || '',
+            ip: sess.ip || '',
+            url: '',
+            name: sess.name || '',
+            code: cleanCode,
+          });
+          if (data.needCode) {
+            clearSessionTimers(sid);
+            updateSession(sid, (s) => ({
+              ...s,
+              videoReady: false,
+              retryBusy: false,
+              needCodeOnRetry: true,
+              connectError: cleanCode
+                ? '验证码校验未通过，请输入对方最新的 6 位临时验证码或永久安全密码'
+                : '对方设备需要验证码授权，请输入最新临时验证码或永久安全密码重连',
+            }));
+            return;
+          }
+          if (data.embedUrl) {
+            setRetryCode('');
+            updateSession(sid, (s) => ({
+              ...s,
+              embedUrl: data.embedUrl!,
+              iframeSrc: data.embedUrl!,
+              videoReady: false,
+              connectError: '',
+              connectSlow: false,
+              needCodeOnRetry: false,
+              retryBusy: false,
+            }));
+            armWatchdog(sid);
+            return;
+          }
+          clearSessionTimers(sid);
+          updateSession(sid, (s) => ({
+            ...s,
+            videoReady: false,
+            retryBusy: false,
+            connectError: '未能获取新的远程连接通道，请稍后重试',
+          }));
+        } catch (e) {
+          clearSessionTimers(sid);
+          const msg = e instanceof Error ? e.message : '重新连接失败，请确认对方设备在线并开启远程控制';
+          const likelyAuthErr = msg.includes('验证码') || msg.includes('密码') || msg.includes('锁定');
+          updateSession(sid, (s) => ({
+            ...s,
+            videoReady: false,
+            retryBusy: false,
+            needCodeOnRetry: likelyAuthErr || s.needCodeOnRetry,
+            connectError: msg,
+          }));
+        }
+      },
+      [armWatchdog, clearSessionTimers, updateSession],
+    );
+
     // Strict origin-checked postMessage bridge from remote-viewer iframes
     useEffect(() => {
       const onMessage = (e: MessageEvent) => {
@@ -511,14 +608,34 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
           toggleHideBar();
         } else if (d.type === 'sr-bridge-error') {
           clearSessionTimers(sid);
+          const rawErr = String(d.error || '无法连接到目标设备');
+          const isAuthExpired =
+            rawErr.includes('已失效') || rawErr.includes('未授权') || rawErr.includes('已过期');
+          // Silently re-issue a fresh ticket once (auto-heals same-account sessions & host restarts!)
+          if (isAuthExpired && !matched.autoRetriedAuth && (matched.deviceId || matched.ip)) {
+            updateSession(sid, (s) => ({ ...s, autoRetriedAuth: true }));
+            void reconnectSessionFresh(sid);
+            return;
+          }
           updateSession(sid, (s) => ({
             ...s,
             videoReady: false,
-            connectError: `${d.error || '无法连接到目标设备'}。请确认对方设备在线、未休眠，且已开启「允许被远程控制」。`,
+            retryBusy: false,
+            needCodeOnRetry: isAuthExpired,
+            connectError: isAuthExpired
+              ? `${rawErr}。若为同账号设备请确认对方已升级并开启免密直连；跨账号请在下方输入对方最新验证码重连。`
+              : `${rawErr}。请确认对方设备在线、未休眠，且已开启「允许被远程控制」。`,
           }));
         } else if (d.type === 'sr-video-ready') {
           clearSessionTimers(sid);
-          updateSession(sid, (s) => ({ ...s, videoReady: true, connectError: '' }));
+          updateSession(sid, (s) => ({
+            ...s,
+            videoReady: true,
+            connectError: '',
+            needCodeOnRetry: false,
+            retryBusy: false,
+            autoRetriedAuth: false,
+          }));
         } else if (d.type === 'sr-remote-stats') {
           const hasFrame = Number(d.width) > 0 && Number(d.height) > 0;
           if (hasFrame && !matched.videoReady) clearSessionTimers(sid);
@@ -591,7 +708,7 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
 
       window.addEventListener('message', onMessage);
       return () => window.removeEventListener('message', onMessage);
-    }, [clearSessionTimers, onToast, toggleHideBar, updateSession]);
+    }, [clearSessionTimers, onToast, reconnectSessionFresh, toggleHideBar, updateSession]);
 
     // Global remote desktop hotkeys (Ctrl+Alt+Arrow, Ctrl+Alt+G, Esc for menu/vdd)
     useEffect(() => {
@@ -630,17 +747,8 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
     }
 
     function retryActive() {
-      if (!activeSess) return;
-      const base = activeSess.embedUrl.split('#')[0];
-      const sep = base.includes('?') ? '&' : '?';
-      updateSession(activeSess.id, (s) => ({
-        ...s,
-        videoReady: false,
-        connectError: '',
-        connectSlow: false,
-        iframeSrc: `${base}${sep}_r=${Date.now()}`,
-      }));
-      armWatchdog(activeSess.id);
+      if (!activeSess || activeSess.retryBusy) return;
+      void reconnectSessionFresh(activeSess.id, activeSess.needCodeOnRetry ? retryCode : '');
     }
 
     function toggleFullscreen() {
@@ -995,10 +1103,36 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
                         : ' · 正在建立加密直连通道…'
                     }`}
               </div>
+              {activeSess?.connectError && activeSess?.needCodeOnRetry && (
+                <div style={{ width: '100%', marginTop: 8 }}>
+                  <input
+                    className="field-input mono"
+                    type="text"
+                    autoComplete="off"
+                    spellCheck={false}
+                    placeholder="输入对方最新 6 位临时码或永久密码"
+                    value={retryCode}
+                    onChange={(e) => setRetryCode(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') retryActive();
+                    }}
+                    style={{ textAlign: 'center', letterSpacing: '0.08em' }}
+                  />
+                </div>
+              )}
               {activeSess?.connectError && (
-                <div id="remoteLoadingActions" style={{ display: 'flex', gap: 8, marginTop: 6 }}>
-                  <button className="btn btn-sm btn-primary" type="button" onClick={retryActive}>
-                    重新连接
+                <div id="remoteLoadingActions" style={{ display: 'flex', gap: 8, marginTop: 8, justifyContent: 'center' }}>
+                  <button
+                    className="btn btn-sm btn-primary"
+                    type="button"
+                    disabled={!!activeSess.retryBusy}
+                    onClick={retryActive}
+                  >
+                    {activeSess.retryBusy
+                      ? '正在重连…'
+                      : activeSess.needCodeOnRetry
+                        ? '验证并重连'
+                        : '重新连接'}
                   </button>
                   <button
                     className="btn btn-sm"

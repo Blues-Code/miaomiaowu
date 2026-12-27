@@ -248,7 +248,14 @@ func (h *nativeRemoteHost) AccessToken() string {
 
 func (h *nativeRemoteHost) RotateToken() string {
 	h.mu.Lock()
-	code := randomTempCode6()
+	old := h.accessToken
+	var code string
+	for i := 0; i < 8; i++ {
+		code = randomTempCode6()
+		if code != old {
+			break
+		}
+	}
 	h.accessToken = code
 	h.mu.Unlock()
 	return code
@@ -459,6 +466,13 @@ func (h *nativeRemoteHost) setSessionCookie(w http.ResponseWriter) {
 }
 
 func (h *nativeRemoteHost) handleTokenRedeem(w http.ResponseWriter, r *http.Request) {
+	// If this viewer iframe ALREADY holds a valid active session cookie (and was not kicked),
+	// redirect straight to "/" instead of failing reloads/retries of a consumed one-time ticket.
+	if h.isAuthed(r) {
+		h.setSessionCookie(w)
+		http.Redirect(w, r, "/", http.StatusFound)
+		return
+	}
 	code := strings.TrimSpace(strings.TrimPrefix(r.URL.Path, "/t/"))
 	if idx := strings.IndexByte(code, '/'); idx != -1 {
 		code = code[:idx]
