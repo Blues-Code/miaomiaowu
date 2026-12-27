@@ -4,10 +4,11 @@ package main
 
 /*
 #cgo CFLAGS: -x objective-c -fobjc-arc
-#cgo LDFLAGS: -framework Cocoa -framework CoreImage -framework CoreGraphics -framework CoreMedia -framework CoreVideo -framework VideoToolbox -framework AudioToolbox -framework ImageIO -framework ApplicationServices -framework ScreenCaptureKit -framework UniformTypeIdentifiers
+#cgo LDFLAGS: -framework Cocoa -framework CoreImage -framework CoreGraphics -framework CoreMedia -framework CoreVideo -framework VideoToolbox -framework AudioToolbox -framework CoreAudio -framework ImageIO -framework ApplicationServices -framework ScreenCaptureKit -framework UniformTypeIdentifiers
 #include <stdint.h>
 #include <stdlib.h>
 
+int sr_mac_supports_hevc(void);
 int sr_mac_check_screen_perm(void);
 int sr_mac_check_access_perm(void);
 void sr_mac_request_screen_perm(void);
@@ -27,6 +28,8 @@ void sr_mac_inject_key(int keyCode, int isDown, uint64_t flags);
 void sr_mac_inject_unicode(const char *utf8);
 char *sr_mac_get_clipboard(void);
 void sr_mac_set_clipboard(const char *utf8);
+int sr_mac_lock_screen(void);
+int sr_mac_set_host_muted(int muted);
 */
 import "C"
 import (
@@ -94,6 +97,7 @@ func newNativeRemoteDriver() nativeRemoteDriver {
 
 func (d *darwinRemoteDriver) Platform() string   { return "macos" }
 func (d *darwinRemoteDriver) SupportsH264() bool { return true }
+func (d *darwinRemoteDriver) SupportsH265() bool { return C.sr_mac_supports_hevc() != 0 }
 
 func (d *darwinRemoteDriver) StartAudio(onAudio func(nativeAudioFrame)) error {
 	enc, err := newNativeOpusAudioEncoder(onAudio)
@@ -183,6 +187,8 @@ func (d *darwinRemoteDriver) StartCapture(cfg nativeCaptureConfig, onFrame func(
 	codec := 1
 	if strings.EqualFold(cfg.Codec, "jpeg") {
 		codec = 2
+	} else if strings.EqualFold(cfg.Codec, "h265") || strings.EqualFold(cfg.Codec, "hevc") {
+		codec = 4
 	}
 	fps := cfg.FPS
 	if fps <= 0 {
@@ -238,6 +244,8 @@ func (d *darwinRemoteDriver) UpdateCapture(cfg nativeCaptureConfig) error {
 	codec := 1
 	if strings.EqualFold(cfg.Codec, "jpeg") {
 		codec = 2
+	} else if strings.EqualFold(cfg.Codec, "h265") || strings.EqualFold(cfg.Codec, "hevc") {
+		codec = 4
 	}
 	C.sr_mac_capture_update(C.int(cfg.FPS), C.int(cfg.MaxMbps), C.int(codec), C.int(cfg.Quality))
 	return nil
@@ -359,4 +367,22 @@ func (d *darwinRemoteDriver) SetClipboard(text string) {
 	cStr := C.CString(text)
 	defer C.free(unsafe.Pointer(cStr))
 	C.sr_mac_set_clipboard(cStr)
+}
+
+func (d *darwinRemoteDriver) LockScreen() error {
+	if rc := C.sr_mac_lock_screen(); rc != 0 {
+		return fmt.Errorf("macOS 锁屏失败 (code=%d)", int(rc))
+	}
+	return nil
+}
+
+func (d *darwinRemoteDriver) SetHostMuted(muted bool) error {
+	v := 0
+	if muted {
+		v = 1
+	}
+	if rc := C.sr_mac_set_host_muted(C.int(v)); rc != 0 {
+		return fmt.Errorf("macOS 外放静音控制失败 (code=%d)", int(rc))
+	}
+	return nil
 }

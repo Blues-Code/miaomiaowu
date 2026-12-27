@@ -10,6 +10,7 @@ func newNativeRemoteDriver() nativeRemoteDriver { return &stubRemoteDriver{} }
 
 func (d *stubRemoteDriver) Platform() string                         { return "linux" }
 func (d *stubRemoteDriver) SupportsH264() bool                       { return false }
+func (d *stubRemoteDriver) SupportsH265() bool                       { return false }
 func (d *stubRemoteDriver) CheckPermissions() nativePermStatus       { return nativePermStatus{} }
 func (d *stubRemoteDriver) RequestPermission(string)                 {}
 func (d *stubRemoteDriver) ListDisplays() []nativeDisplay            { return nil }
@@ -32,3 +33,5 @@ func (d *stubRemoteDriver) InjectKey(nativeKeyEvent)                {}
 func (d *stubRemoteDriver) InjectText(string)                       {}
 func (d *stubRemoteDriver) GetClipboard() string                    { return "" }
 func (d *stubRemoteDriver) SetClipboard(string)                     {}
+func (d *stubRemoteDriver) LockScreen() error                       { return errors.New("当前平台暂不支持远程锁屏") }
+func (d *stubRemoteDriver) SetHostMuted(bool) error                 { return errors.New("当前平台暂不支持远端静音") }

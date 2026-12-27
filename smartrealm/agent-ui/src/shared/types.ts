@@ -222,6 +222,15 @@ export interface RemoteStreamStats {
   height: number;
   codec?: string;
   netType?: string;
+  audio?: boolean;
+}
+
+export interface RemoteFileEntry {
+  name: string;
+  path: string;
+  isDir: boolean;
+  size: number;
+  modTime: number;
 }
 
 export interface PendingRemotePeer {

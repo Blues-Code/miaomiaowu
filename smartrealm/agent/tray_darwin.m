@@ -374,7 +374,7 @@ static SRPermDragHelper *gPermHelper = nil;
 
 @end
 
-@interface SRAppDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate, NSPopoverDelegate, WKScriptMessageHandler, WKNavigationDelegate>
+@interface SRAppDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate, NSPopoverDelegate, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate>
 @property (strong) NSStatusItem *statusItem;
 @property (strong) NSPopover *popover;
 @property (strong) WKWebView *popoverWebView;
@@ -455,6 +455,85 @@ static SRAppDelegate *srDelegate = nil;
             [self.webView evaluateJavaScript:js completionHandler:nil];
         }
     }
+}
+
+- (void)webView:(WKWebView *)webView
+    runOpenPanelWithParameters:(WKOpenPanelParameters *)parameters
+              initiatedByFrame:(WKFrameInfo *)frame
+             completionHandler:(void (^)(NSArray<NSURL *> * _Nullable URLs))completionHandler {
+    (void)frame;
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    panel.canChooseFiles = YES;
+    panel.canChooseDirectories = parameters.allowsDirectories;
+    panel.allowsMultipleSelection = parameters.allowsMultipleSelection;
+    NSWindow *hostWin = (webView == self.remoteDeskWebView && self.remoteDeskWindow) ? self.remoteDeskWindow : self.mainWindow;
+    if (hostWin) {
+        [panel beginSheetModalForWindow:hostWin completionHandler:^(NSModalResponse resp) {
+            completionHandler(resp == NSModalResponseOK ? panel.URLs : nil);
+        }];
+    } else {
+        NSModalResponse resp = [panel runModal];
+        completionHandler(resp == NSModalResponseOK ? panel.URLs : nil);
+    }
+}
+
+- (void)webView:(WKWebView *)webView
+    decidePolicyForNavigationResponse:(WKNavigationResponse *)navigationResponse
+                      decisionHandler:(void (^)(WKNavigationResponsePolicy))decisionHandler {
+    (void)webView;
+    BOOL wantsDownload = !navigationResponse.canShowMIMEType;
+    if ([navigationResponse.response isKindOfClass:[NSHTTPURLResponse class]]) {
+        NSHTTPURLResponse *httpResp = (NSHTTPURLResponse *)navigationResponse.response;
+        NSString *cd = httpResp.allHeaderFields[@"Content-Disposition"];
+        if (!cd) cd = httpResp.allHeaderFields[@"content-disposition"];
+        if ([cd isKindOfClass:[NSString class]] && [[cd lowercaseString] containsString:@"attachment"]) {
+            wantsDownload = YES;
+        }
+    }
+    if (wantsDownload) {
+        if (@available(macOS 11.3, *)) {
+            decisionHandler(WKNavigationResponsePolicyDownload);
+            return;
+        }
+        decisionHandler(WKNavigationResponsePolicyCancel);
+        return;
+    }
+    decisionHandler(WKNavigationResponsePolicyAllow);
+}
+
+- (void)webView:(WKWebView *)webView
+    navigationResponse:(WKNavigationResponse *)navigationResponse
+     didBecomeDownload:(WKDownload *)download API_AVAILABLE(macos(11.3)) {
+    (void)webView;
+    (void)navigationResponse;
+    download.delegate = self;
+}
+
+- (void)download:(WKDownload *)download
+    decideDestinationUsingResponse:(NSURLResponse *)response
+                 suggestedFilename:(NSString *)suggestedFilename
+                 completionHandler:(void (^)(NSURL * _Nullable destination))completionHandler API_AVAILABLE(macos(11.3)) {
+    (void)download;
+    (void)response;
+    NSString *downloadsDir = [NSSearchPathForDirectoriesInDomains(NSDownloadsDirectory, NSUserDomainMask, YES) firstObject];
+    if (!downloadsDir || downloadsDir.length == 0) {
+        downloadsDir = [NSHomeDirectory() stringByAppendingPathComponent:@"Downloads"];
+    }
+    NSString *cleanName = [suggestedFilename lastPathComponent];
+    if (!cleanName || cleanName.length == 0 || [cleanName isEqualToString:@"."] || [cleanName isEqualToString:@".."]) {
+        cleanName = @"downloaded-file";
+    }
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *ext = [cleanName pathExtension];
+    NSString *stem = (ext.length > 0) ? [cleanName stringByDeletingPathExtension] : cleanName;
+    NSString *destPath = [downloadsDir stringByAppendingPathComponent:cleanName];
+    for (int i = 1; i <= 999 && [fm fileExistsAtPath:destPath]; i++) {
+        NSString *alt = (ext.length > 0)
+            ? [NSString stringWithFormat:@"%@ (%d).%@", stem, i, ext]
+            : [NSString stringWithFormat:@"%@ (%d)", stem, i];
+        destPath = [downloadsDir stringByAppendingPathComponent:alt];
+    }
+    completionHandler([NSURL fileURLWithPath:destPath]);
 }
 
 - (void)dockOpenRemote:(id)sender {
@@ -581,6 +660,7 @@ static SRAppDelegate *srDelegate = nil;
 
     self.webView = [[WKWebView alloc] initWithFrame:self.mainWindow.contentView.bounds configuration:cfg];
     self.webView.navigationDelegate = self;
+    self.webView.UIDelegate = self;
     self.webView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     [self.mainWindow.contentView addSubview:self.webView];
 
@@ -746,6 +826,8 @@ static SRAppDelegate *srDelegate = nil;
         cfg.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
     }
     WKWebView *wv = [[WKWebView alloc] initWithFrame:win.contentView.bounds configuration:cfg];
+    wv.navigationDelegate = self;
+    wv.UIDelegate = self;
     wv.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     [win.contentView addSubview:wv];
 
@@ -927,6 +1009,8 @@ static SRAppDelegate *srDelegate = nil;
     [cfg.userContentController addScriptMessageHandler:self name:@"srNative"];
 
     WKWebView *wv = [[WKWebView alloc] initWithFrame:win.contentView.bounds configuration:cfg];
+    wv.navigationDelegate = self;
+    wv.UIDelegate = self;
     wv.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     [win.contentView addSubview:wv];
 

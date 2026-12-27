@@ -10,7 +10,10 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <AudioToolbox/AudioToolbox.h>
+#import <CoreAudio/CoreAudio.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
+#include <dlfcn.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -209,11 +212,12 @@ int sr_mac_set_display_mode(uint32_t displayID, int width, int height, int refre
 @interface SRMacCapturer : NSObject <SCStreamOutput, SCStreamDelegate>
 @property (strong) SCStream *stream API_AVAILABLE(macos(12.3));
 @property (assign) VTCompressionSessionRef vtSession;
+@property (assign) int vtCodec; // 1=H264, 4=H265
 @property (assign) uint32_t displayID;
 @property (assign) int fps;
 @property (assign) int maxMbps;
 @property (assign) int bitrateKbps;
-@property (assign) int codec; // 1=H264, 2=JPEG
+@property (assign) int codec; // 1=H264, 2=JPEG, 4=H265
 @property (assign) int jpegQuality;
 @property (assign) int capW;
 @property (assign) int capH;
@@ -229,6 +233,39 @@ int sr_mac_set_display_mode(uint32_t displayID, int width, int height, int refre
 
 static SRMacCapturer *gCapturer = nil;
 static volatile int gMacAudioEnabled = 0;
+static volatile int gMacHEVCUnavailable = 0;
+
+int sr_mac_supports_hevc(void) {
+    if (gMacHEVCUnavailable) return 0;
+    static int supported = 0;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        @autoreleasepool {
+            NSMutableDictionary *spec = [NSMutableDictionary dictionaryWithDictionary:@{
+                (__bridge NSString *)kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: @YES,
+                (__bridge NSString *)kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: @YES,
+            }];
+            VTCompressionSessionRef probe = NULL;
+            OSStatus st = VTCompressionSessionCreate(
+                kCFAllocatorDefault,
+                1280, 720,
+                kCMVideoCodecType_HEVC,
+                (__bridge CFDictionaryRef)spec,
+                NULL,
+                NULL,
+                NULL,
+                NULL,
+                &probe
+            );
+            if (st == noErr && probe) {
+                supported = 1;
+                VTCompressionSessionInvalidate(probe);
+                CFRelease(probe);
+            }
+        }
+    });
+    return gMacHEVCUnavailable ? 0 : supported;
+}
 
 static void srVTOutputCallback(void *outputCallbackRefCon,
                                void *sourceFrameRefCon,
@@ -258,23 +295,44 @@ static void srVTOutputCallback(void *outputCallbackRefCon,
 
     CMFormatDescriptionRef fmt = CMSampleBufferGetFormatDescription(sampleBuffer);
     int w = cap.capW, h = cap.capH;
+    BOOL isHEVC = (cap.vtCodec == 4);
     if (fmt) {
         CMVideoDimensions dims = CMVideoFormatDescriptionGetDimensions(fmt);
         if (dims.width > 0 && dims.height > 0) {
             w = dims.width;
             h = dims.height;
         }
+        FourCharCode subType = CMFormatDescriptionGetMediaSubType(fmt);
+        if (subType == kCMVideoCodecType_HEVC) {
+            isHEVC = YES;
+        } else if (subType == kCMVideoCodecType_H264) {
+            isHEVC = NO;
+        }
     }
 
     if (isKey && fmt) {
         size_t paramCount = 0;
-        CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fmt, 0, NULL, NULL, &paramCount, NULL);
-        for (size_t i = 0; i < paramCount; i++) {
-            const uint8_t *psPtr = NULL;
-            size_t psLen = 0;
-            if (CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fmt, i, &psPtr, &psLen, NULL, NULL) == noErr && psPtr && psLen > 0) {
-                [annexB appendBytes:startCode length:4];
-                [annexB appendBytes:psPtr length:psLen];
+        if (isHEVC) {
+            if (@available(macOS 10.13, *)) {
+                CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(fmt, 0, NULL, NULL, &paramCount, NULL);
+                for (size_t i = 0; i < paramCount; i++) {
+                    const uint8_t *psPtr = NULL;
+                    size_t psLen = 0;
+                    if (CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(fmt, i, &psPtr, &psLen, NULL, NULL) == noErr && psPtr && psLen > 0) {
+                        [annexB appendBytes:startCode length:4];
+                        [annexB appendBytes:psPtr length:psLen];
+                    }
+                }
+            }
+        } else {
+            CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fmt, 0, NULL, NULL, &paramCount, NULL);
+            for (size_t i = 0; i < paramCount; i++) {
+                const uint8_t *psPtr = NULL;
+                size_t psLen = 0;
+                if (CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fmt, i, &psPtr, &psLen, NULL, NULL) == noErr && psPtr && psLen > 0) {
+                    [annexB appendBytes:startCode length:4];
+                    [annexB appendBytes:psPtr length:psLen];
+                }
             }
         }
     }
@@ -305,7 +363,7 @@ static void srVTOutputCallback(void *outputCallbackRefCon,
         if (CMTIME_IS_VALID(pts) && pts.timescale > 0) {
             ptsUs = (uint64_t)((double)pts.value * 1000000.0 / (double)pts.timescale);
         }
-        srMacOnEncodedFrame(1, isKey ? 1 : 0, w, h, ptsUs, annexB.bytes, (int)annexB.length);
+        srMacOnEncodedFrame(isHEVC ? 4 : 1, isKey ? 1 : 0, w, h, ptsUs, annexB.bytes, (int)annexB.length);
     }
 }
 
@@ -317,26 +375,32 @@ static void srVTOutputCallback(void *outputCallbackRefCon,
         CFRelease(self.vtSession);
         self.vtSession = NULL;
     }
+    self.vtCodec = 0;
 }
 
-- (BOOL)ensureVTForWidth:(int)w height:(int)h {
-    if (self.vtSession && self.capW == w && self.capH == h) {
+- (BOOL)ensureVTForWidth:(int)w height:(int)h wantCodec:(int)wantCodec {
+    int targetCodec = (wantCodec == 4 && !gMacHEVCUnavailable) ? 4 : 1;
+    if (self.vtSession && self.capW == w && self.capH == h && self.vtCodec == targetCodec) {
         return YES;
     }
     [self teardownVT];
     self.capW = w;
     self.capH = h;
 
+    BOOL useHEVC = (targetCodec == 4);
     NSMutableDictionary *encoderSpec = [NSMutableDictionary dictionaryWithDictionary:@{
         (__bridge NSString *)kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: @YES,
     }];
+    if (useHEVC) {
+        encoderSpec[(__bridge NSString *)kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder] = @YES;
+    }
     if (@available(macOS 11.3, *)) {
         encoderSpec[(__bridge NSString *)kVTVideoEncoderSpecification_EnableLowLatencyRateControl] = @YES;
     }
     OSStatus st = VTCompressionSessionCreate(
         kCFAllocatorDefault,
         w, h,
-        kCMVideoCodecType_H264,
+        useHEVC ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264,
         (__bridge CFDictionaryRef)encoderSpec,
         NULL,
         NULL,
@@ -344,14 +408,76 @@ static void srVTOutputCallback(void *outputCallbackRefCon,
         (__bridge void *)self,
         &_vtSession
     );
+    // If hardware HEVC rejected EnableLowLatencyRateControl (e.g. older Intel Macs), retry HEVC without it first
+    if ((st != noErr || !self.vtSession) && useHEVC) {
+        if (@available(macOS 11.3, *)) {
+            [encoderSpec removeObjectForKey:(__bridge NSString *)kVTVideoEncoderSpecification_EnableLowLatencyRateControl];
+            st = VTCompressionSessionCreate(
+                kCFAllocatorDefault,
+                w, h,
+                kCMVideoCodecType_HEVC,
+                (__bridge CFDictionaryRef)encoderSpec,
+                NULL,
+                NULL,
+                srVTOutputCallback,
+                (__bridge void *)self,
+                &_vtSession
+            );
+        }
+    }
+    if ((st != noErr || !self.vtSession) && useHEVC) {
+        // Permanently mark HEVC unavailable so we never thrash recreating sessions every frame
+        gMacHEVCUnavailable = 1;
+        useHEVC = NO;
+        targetCodec = 1;
+        self.codec = 1;
+        [encoderSpec removeObjectForKey:(__bridge NSString *)kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder];
+        if (@available(macOS 11.3, *)) {
+            encoderSpec[(__bridge NSString *)kVTVideoEncoderSpecification_EnableLowLatencyRateControl] = @YES;
+        }
+        st = VTCompressionSessionCreate(
+            kCFAllocatorDefault,
+            w, h,
+            kCMVideoCodecType_H264,
+            (__bridge CFDictionaryRef)encoderSpec,
+            NULL,
+            NULL,
+            srVTOutputCallback,
+            (__bridge void *)self,
+            &_vtSession
+        );
+    }
+    if ((st != noErr || !self.vtSession) && !useHEVC) {
+        if (@available(macOS 11.3, *)) {
+            [encoderSpec removeObjectForKey:(__bridge NSString *)kVTVideoEncoderSpecification_EnableLowLatencyRateControl];
+            st = VTCompressionSessionCreate(
+                kCFAllocatorDefault,
+                w, h,
+                kCMVideoCodecType_H264,
+                (__bridge CFDictionaryRef)encoderSpec,
+                NULL,
+                NULL,
+                srVTOutputCallback,
+                (__bridge void *)self,
+                &_vtSession
+            );
+        }
+    }
     if (st != noErr || !self.vtSession) {
         return NO;
     }
+    self.vtCodec = targetCodec;
     VTSessionSetProperty(self.vtSession, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
     VTSessionSetProperty(self.vtSession, kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse);
     VTSessionSetProperty(self.vtSession, kVTCompressionPropertyKey_MaxFrameDelayCount, (__bridge CFNumberRef)@(0));
-    VTSessionSetProperty(self.vtSession, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_Main_AutoLevel);
-    VTSessionSetProperty(self.vtSession, kVTCompressionPropertyKey_H264EntropyMode, kVTH264EntropyMode_CABAC);
+    if (useHEVC) {
+        if (@available(macOS 10.13, *)) {
+            VTSessionSetProperty(self.vtSession, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_HEVC_Main_AutoLevel);
+        }
+    } else {
+        VTSessionSetProperty(self.vtSession, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_Main_AutoLevel);
+        VTSessionSetProperty(self.vtSession, kVTCompressionPropertyKey_H264EntropyMode, kVTH264EntropyMode_CABAC);
+    }
     VTSessionSetProperty(self.vtSession, kVTCompressionPropertyKey_Quality, (__bridge CFNumberRef)@(0.85));
     [self applyVTRateLimits];
     VTCompressionSessionPrepareToEncodeFrames(self.vtSession);
@@ -569,16 +695,34 @@ static void srVTOutputCallback(void *outputCallbackRefCon,
     int w = (int)CVPixelBufferGetWidth(pb);
     int h = (int)CVPixelBufferGetHeight(pb);
     if (w <= 0 || h <= 0) return;
-    if (self.codec == 1) {
-        if ([self ensureVTForWidth:w height:h]) {
+    int curCodec = self.codec;
+    if (curCodec == 1 || curCodec == 4) {
+        if ([self ensureVTForWidth:w height:h wantCodec:curCodec]) {
             NSDictionary *frameProps = nil;
             if (self.forceNextKey) {
                 self.forceNextKey = NO;
                 frameProps = @{(__bridge NSString *)kVTEncodeFrameOptionKey_ForceKeyFrame: @YES};
             }
             CMTime dur = CMTimeMake(1, self.fps > 0 ? self.fps : 60);
-            VTCompressionSessionEncodeFrame(self.vtSession, pb, pts, dur, (__bridge CFDictionaryRef)frameProps, NULL, NULL);
-            return;
+            OSStatus encSt = VTCompressionSessionEncodeFrame(self.vtSession, pb, pts, dur, (__bridge CFDictionaryRef)frameProps, NULL, NULL);
+            if (encSt == noErr) {
+                return;
+            }
+            // Recover automatically from kVTInvalidSessionErr after display sleep / GPU reset
+            int failedCodec = self.vtCodec;
+            [self teardownVT];
+            if (failedCodec == 4) {
+                gMacHEVCUnavailable = 1;
+                self.codec = 1;
+                curCodec = 1;
+            }
+            if ([self ensureVTForWidth:w height:h wantCodec:curCodec]) {
+                self.forceNextKey = NO;
+                NSDictionary *keyProps = @{(__bridge NSString *)kVTEncodeFrameOptionKey_ForceKeyFrame: @YES};
+                if (VTCompressionSessionEncodeFrame(self.vtSession, pb, pts, dur, (__bridge CFDictionaryRef)keyProps, NULL, NULL) == noErr) {
+                    return;
+                }
+            }
         }
     }
     [self encodeJPEGFromPixelBuffer:pb ptsUs:ptsUs];
@@ -639,7 +783,7 @@ int sr_mac_capture_start(uint32_t displayID, int fps, int maxMbps, int codec, in
             gCapturer.fps = (fps > 0 && fps <= 120) ? fps : 60;
             gCapturer.maxMbps = (maxMbps > 0) ? maxMbps : 16;
             gCapturer.bitrateKbps = gCapturer.maxMbps * 1000;
-            gCapturer.codec = (codec == 2) ? 2 : 1;
+            gCapturer.codec = (codec == 2) ? 2 : (codec == 4 ? 4 : 1);
             gCapturer.jpegQuality = (jpegQuality >= 45 && jpegQuality <= 95) ? jpegQuality : 84;
             gCapturer.maxW = maxW > 0 ? maxW : 3840;
             gCapturer.maxH = maxH > 0 ? maxH : 2160;
@@ -772,48 +916,62 @@ int sr_mac_capture_start(uint32_t displayID, int fps, int maxMbps, int codec, in
 void sr_mac_capture_update(int fps, int maxMbps, int codec, int jpegQuality) {
     dispatch_async(srCapQueue(), ^{
         if (!gCapturer || !gCapturer.active) return;
-        BOOL fpsChanged = (fps > 0 && fps != gCapturer.fps);
-        BOOL codecOrQualityChanged = ((codec == 1 || codec == 2) && codec != gCapturer.codec) ||
-                                     (maxMbps > 0 && maxMbps != gCapturer.maxMbps) ||
-                                     (jpegQuality >= 45 && jpegQuality <= 95 && jpegQuality != gCapturer.jpegQuality);
-        if (fps > 0 && fps <= 120) gCapturer.fps = fps;
-        if (maxMbps > 0) {
-            gCapturer.maxMbps = maxMbps;
-            gCapturer.bitrateKbps = maxMbps * 1000;
-        }
-        if (codec == 1 || codec == 2) gCapturer.codec = codec;
-        if (jpegQuality >= 45 && jpegQuality <= 95) gCapturer.jpegQuality = jpegQuality;
-        gCapturer.forceNextKey = YES;
         SRMacCapturer *cap = gCapturer;
-        dispatch_async(srFrameQueue(), ^{
-            if (cap && cap.active) {
-                [cap applyVTRateLimits];
+        __block BOOL fpsChanged = NO;
+        __block int nextFPS = 60;
+        __block int curCapW = 1920;
+        __block int curCapH = 1080;
+        // Mutate all encoder properties strictly on srFrameQueue to eliminate cross-queue TOCTOU races
+        dispatch_sync(srFrameQueue(), ^{
+            if (!cap.active) return;
+            fpsChanged = (fps > 0 && fps <= 120 && fps != cap.fps);
+            BOOL codecOrQualityChanged = ((codec == 1 || codec == 2 || codec == 4) && codec != cap.codec) ||
+                                         (maxMbps > 0 && maxMbps != cap.maxMbps) ||
+                                         (jpegQuality >= 45 && jpegQuality <= 95 && jpegQuality != cap.jpegQuality);
+            if (fps > 0 && fps <= 120) cap.fps = fps;
+            if (maxMbps > 0) {
+                cap.maxMbps = maxMbps;
+                cap.bitrateKbps = maxMbps * 1000;
+            }
+            if (codec == 1 || codec == 2 || codec == 4) {
+                cap.codec = codec;
+                if (codec == 2) {
+                    [cap teardownVT];
+                }
+            }
+            if (jpegQuality >= 45 && jpegQuality <= 95) cap.jpegQuality = jpegQuality;
+            cap.forceNextKey = YES;
+            [cap applyVTRateLimits];
+            nextFPS = cap.fps;
+            curCapW = cap.capW > 0 ? cap.capW : 1920;
+            curCapH = cap.capH > 0 ? cap.capH : 1080;
+            if (codecOrQualityChanged && cap.lastPB) {
+                uint64_t nowUs = (uint64_t)(CACurrentMediaTime() * 1000000.0);
+                CMTime pts = CMTimeMake((int64_t)nowUs, 1000000);
+                [cap encodePixelBuffer:cap.lastPB pts:pts ptsUs:nowUs];
             }
         });
         if (fpsChanged) {
             if (@available(macOS 12.3, *)) {
-                if (gCapturer.stream) {
+                if (cap.stream) {
                     SCStreamConfiguration *cfg = [[SCStreamConfiguration alloc] init];
-                    cfg.width = (size_t)(gCapturer.capW > 0 ? gCapturer.capW : 1920);
-                    cfg.height = (size_t)(gCapturer.capH > 0 ? gCapturer.capH : 1080);
-                    cfg.minimumFrameInterval = CMTimeMake(1, gCapturer.fps);
+                    cfg.width = (size_t)curCapW;
+                    cfg.height = (size_t)curCapH;
+                    cfg.minimumFrameInterval = CMTimeMake(1, nextFPS);
                     cfg.pixelFormat = kCVPixelFormatType_32BGRA;
                     cfg.showsCursor = YES;
                     cfg.queueDepth = 4;
                     if (@available(macOS 13.0, *)) {
-                        cfg.capturesAudio = gCapturer.audioCaptureActive;
+                        cfg.capturesAudio = cap.audioCaptureActive;
                         cfg.excludesCurrentProcessAudio = YES;
-                        if (gCapturer.audioCaptureActive) {
+                        if (cap.audioCaptureActive) {
                             cfg.sampleRate = 48000;
                             cfg.channelCount = 2;
                         }
                     }
-                    [gCapturer.stream updateConfiguration:cfg completionHandler:nil];
+                    [cap.stream updateConfiguration:cfg completionHandler:nil];
                 }
             }
-        }
-        if (codecOrQualityChanged) {
-            [gCapturer reemitLastFrameAsync];
         }
     });
 }
@@ -927,9 +1085,7 @@ void sr_mac_inject_wheel(uint32_t displayID, double nx, double ny, int dx, int d
 void sr_mac_inject_key(int keyCode, int isDown, uint64_t flags) {
     CGEventRef ev = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)keyCode, isDown != 0);
     if (ev) {
-        if (flags != 0) {
-            CGEventSetFlags(ev, (CGEventFlags)flags);
-        }
+        CGEventSetFlags(ev, (CGEventFlags)flags);
         CGEventPost(kCGHIDEventTap, ev);
         CFRelease(ev);
     }
@@ -977,4 +1133,132 @@ void sr_mac_set_clipboard(const char *utf8) {
         [pb clearContents];
         [pb setString:s forType:NSPasteboardTypeString];
     }
+}
+
+int sr_mac_lock_screen(void) {
+    typedef void (*SACLockFn)(void);
+    static SACLockFn sLockFn = NULL;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        // Never dlclose Apple private system frameworks — keep mapped with RTLD_NODELETE
+        void *h = dlopen("/System/Library/PrivateFrameworks/login.framework/Versions/Current/login", RTLD_LAZY | RTLD_NODELETE);
+        if (h) {
+            sLockFn = (SACLockFn)dlsym(h, "SACLockScreenImmediate");
+        }
+    });
+    if (sLockFn) {
+        sLockFn();
+        return 0;
+    }
+    int rc = system("/usr/bin/pmset displaysleepnow >/dev/null 2>&1");
+    return rc == 0 ? 0 : -1;
+}
+
+static pthread_mutex_t gMacMuteLock = PTHREAD_MUTEX_INITIALIZER;
+static BOOL gMacSavedMuteValid = NO;
+static UInt32 gMacSavedMuteVal = 0;
+static AudioDeviceID gMacSavedMuteDev = kAudioObjectUnknown;
+
+static AudioDeviceID srMacDefaultOutputDevice(void) {
+    AudioDeviceID dev = kAudioObjectUnknown;
+    UInt32 size = sizeof(dev);
+    AudioObjectPropertyAddress addr = {
+        kAudioHardwarePropertyDefaultOutputDevice,
+        kAudioObjectPropertyScopeGlobal,
+        kAudioObjectPropertyElementMain
+    };
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &addr, 0, NULL, &size, &dev) != noErr) {
+        return kAudioObjectUnknown;
+    }
+    return dev;
+}
+
+static BOOL srMacReadMute(AudioDeviceID dev, UInt32 *outMuted) {
+    AudioObjectPropertyElement elems[3] = {kAudioObjectPropertyElementMain, 1, 2};
+    for (int i = 0; i < 3; i++) {
+        AudioObjectPropertyAddress addr = {
+            kAudioDevicePropertyMute,
+            kAudioDevicePropertyScopeOutput,
+            elems[i]
+        };
+        if (AudioObjectHasProperty(dev, &addr)) {
+            UInt32 val = 0;
+            UInt32 sz = sizeof(val);
+            if (AudioObjectGetPropertyData(dev, &addr, 0, NULL, &sz, &val) == noErr) {
+                if (outMuted) *outMuted = val;
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
+static BOOL srMacWriteMute(AudioDeviceID dev, UInt32 muted) {
+    BOOL any = NO;
+    AudioObjectPropertyElement elems[3] = {kAudioObjectPropertyElementMain, 1, 2};
+    for (int i = 0; i < 3; i++) {
+        AudioObjectPropertyAddress addr = {
+            kAudioDevicePropertyMute,
+            kAudioDevicePropertyScopeOutput,
+            elems[i]
+        };
+        Boolean settable = false;
+        if (AudioObjectHasProperty(dev, &addr) &&
+            AudioObjectIsPropertySettable(dev, &addr, &settable) == noErr &&
+            settable) {
+            UInt32 val = muted ? 1 : 0;
+            if (AudioObjectSetPropertyData(dev, &addr, 0, NULL, sizeof(val), &val) == noErr) {
+                any = YES;
+                if (i == 0) break;
+            }
+        }
+    }
+    return any;
+}
+
+int sr_mac_set_host_muted(int muted) {
+    pthread_mutex_lock(&gMacMuteLock);
+    int rc = 0;
+    if (muted) {
+        AudioDeviceID dev = srMacDefaultOutputDevice();
+        if (dev == kAudioObjectUnknown) {
+            pthread_mutex_unlock(&gMacMuteLock);
+            return -1;
+        }
+        UInt32 cur = 0;
+        BOOL readOK = srMacReadMute(dev, &cur);
+        if (!srMacWriteMute(dev, 1)) {
+            pthread_mutex_unlock(&gMacMuteLock);
+            return -2;
+        }
+        if (!gMacSavedMuteValid && readOK) {
+            gMacSavedMuteVal = cur;
+            gMacSavedMuteDev = dev;
+            gMacSavedMuteValid = YES;
+        }
+    } else {
+        AudioDeviceID dev = (gMacSavedMuteValid && gMacSavedMuteDev != kAudioObjectUnknown)
+            ? gMacSavedMuteDev
+            : srMacDefaultOutputDevice();
+        if (dev == kAudioObjectUnknown) {
+            pthread_mutex_unlock(&gMacMuteLock);
+            return -1;
+        }
+        UInt32 restore = gMacSavedMuteValid ? gMacSavedMuteVal : 0;
+        if (!srMacWriteMute(dev, restore)) {
+            // Fallback to current default device if original saved device was unplugged
+            AudioDeviceID fallbackDev = srMacDefaultOutputDevice();
+            if (fallbackDev == kAudioObjectUnknown || fallbackDev == dev || !srMacWriteMute(fallbackDev, 0)) {
+                rc = -2;
+            } else {
+                gMacSavedMuteValid = NO;
+                gMacSavedMuteDev = kAudioObjectUnknown;
+            }
+        } else {
+            gMacSavedMuteValid = NO;
+            gMacSavedMuteDev = kAudioObjectUnknown;
+        }
+    }
+    pthread_mutex_unlock(&gMacMuteLock);
+    return rc;
 }

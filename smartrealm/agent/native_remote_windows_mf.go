@@ -5,6 +5,7 @@ package main
 import (
 	"fmt"
 	"log"
+	"runtime"
 	"syscall"
 	"time"
 	"unsafe"
@@ -49,8 +50,9 @@ var (
 	mfTransformAsync        = winGUID{0xf81a699a, 0x649a, 0x497d, [8]byte{0x8c, 0x73, 0x29, 0xf8, 0xfe, 0xd6, 0xad, 0x7a}}
 	mfTransformAsyncUnlock  = winGUID{0xe5666d6b, 0x3422, 0x4eb6, [8]byte{0xa4, 0x21, 0xda, 0x7d, 0xb1, 0xf8, 0xe2, 0x07}}
 
-	mfMediaTypeVideo = winGUID{0x73646976, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}}
+	mfMediaTypeVideo  = winGUID{0x73646976, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}}
 	mfVideoFormatH264 = winGUID{0x34363248, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}} // FCC('H264')
+	mfVideoFormatHEVC = winGUID{0x43564548, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}} // FCC('HEVC')
 	mfVideoFormatNV12 = winGUID{0x3231564e, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}} // FCC('NV12')
 
 	codecAPIAVLowLatencyMode      = winGUID{0x9c27891a, 0xed7a, 0x40e1, [8]byte{0x88, 0xe8, 0xb2, 0x27, 0x27, 0xa0, 0x24, 0xee}}
@@ -67,6 +69,7 @@ const (
 
 	mfVideoInterlaceProgressive = 2
 	eAVEncH264VProfileMain      = 77
+	eAVEncH265VProfileMain      = 1 // eAVEncH265VProfile_Main_420_8
 	eAVEncCommonRateControlCBR  = 0
 
 	mftEnumFlagSyncMFT       = 0x00000001
@@ -149,6 +152,7 @@ func mfSetCodecAPIBool(codecAPI uintptr, key *winGUID, on bool) {
 
 type winMFH264Encoder struct {
 	mfStarted        bool
+	isHEVC           bool
 	activate         uintptr // IMFActivate for hardware MFT (must call ShutdownObject on Close!)
 	mft              uintptr
 	codecAPI         uintptr
@@ -163,11 +167,57 @@ type winMFH264Encoder struct {
 	fps              int
 	bitrateBps       uint32
 	frameIndex       int64
+	cachedVPS        []byte
 	cachedSPS        []byte
 	cachedPPS        []byte
 }
 
-func newWinMFH264Encoder(width, height, fps, bitrateKbps int, allowHardware bool) (*winMFH264Encoder, error) {
+// probeWinMFHardwareHEVC safely checks whether a GPU hardware HEVC (H.265) encoder MFT is available.
+func probeWinMFHardwareHEVC() bool {
+	if err := procMFStartup.Find(); err != nil {
+		return false
+	}
+	if err := procMFTEnumEx.Find(); err != nil {
+		return false
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	coHR, _, _ := procCoInitializeEx.Call(0, coinitMultithreaded)
+	if hrSucceeded(coHR) {
+		defer procCoUninitialize.Call()
+	}
+	hr, _, _ := procMFStartup.Call(mfVersion, mfStartupNoSocket)
+	if !hrSucceeded(hr) {
+		return false
+	}
+	defer procMFShutdown.Call()
+
+	inInfo := mftRegisterTypeInfo{MajorType: mfMediaTypeVideo, Subtype: mfVideoFormatNV12}
+	outInfo := mftRegisterTypeInfo{MajorType: mfMediaTypeVideo, Subtype: mfVideoFormatHEVC}
+	var activatesPtr uintptr
+	var count uint32
+	flags := uintptr(mftEnumFlagHardware | mftEnumFlagSortAndFilter)
+	ehr, _, _ := procMFTEnumEx.Call(
+		uintptr(unsafe.Pointer(&mftCategoryVideoEncoder)),
+		flags,
+		uintptr(unsafe.Pointer(&inInfo)),
+		uintptr(unsafe.Pointer(&outInfo)),
+		uintptr(unsafe.Pointer(&activatesPtr)),
+		uintptr(unsafe.Pointer(&count)),
+	)
+	if !hrSucceeded(ehr) || count == 0 || activatesPtr == 0 {
+		return false
+	}
+	defer procCoTaskMemFree.Call(activatesPtr)
+	activates := unsafe.Slice((*uintptr)(ptrFromAddr(activatesPtr)), int(count))
+	for i := range activates {
+		comRelease(&activates[i])
+	}
+	return count > 0
+}
+
+func newWinMFVideoEncoder(wantHEVC bool, width, height, fps, bitrateKbps int, allowHardware bool) (*winMFH264Encoder, error) {
 	if err := procMFStartup.Find(); err != nil {
 		return nil, fmt.Errorf("mfplat.dll 不可用: %w", err)
 	}
@@ -194,9 +244,24 @@ func newWinMFH264Encoder(width, height, fps, bitrateKbps int, allowHardware bool
 		return nil, fmt.Errorf("MFStartup 失败 (hr=0x%x)", uint32(hr))
 	}
 
+	if wantHEVC {
+		if !allowHardware {
+			procMFShutdown.Call()
+			return nil, fmt.Errorf("HEVC 仅启用 GPU 硬件编码器")
+		}
+		enc, err := initWinMFTransform(true, width, height, fps, uint32(bitrateKbps*1000), true)
+		if err != nil {
+			procMFShutdown.Call()
+			return nil, err
+		}
+		enc.mfStarted = true
+		log.Printf("native-remote: Windows GPU Hardware H.265/HEVC MFT initialized (%dx%d@%dfps %dkbps async=%v)", width, height, fps, bitrateKbps, enc.isAsync)
+		return enc, nil
+	}
+
 	// Attempt 1: Hardware GPU H.264 MFT (NVENC / QuickSync / AMF)
 	if allowHardware {
-		if enc, err := initWinMFTransform(width, height, fps, uint32(bitrateKbps*1000), true); err == nil {
+		if enc, err := initWinMFTransform(false, width, height, fps, uint32(bitrateKbps*1000), true); err == nil {
 			enc.mfStarted = true
 			log.Printf("native-remote: Windows GPU Hardware H.264 MFT initialized (%dx%d@%dfps %dkbps async=%v)", width, height, fps, bitrateKbps, enc.isAsync)
 			return enc, nil
@@ -206,7 +271,7 @@ func newWinMFH264Encoder(width, height, fps, bitrateKbps int, allowHardware bool
 	}
 
 	// Attempt 2: Microsoft Inbox Synchronous H.264 MFT (CLSID_CMSH264EncoderMFT — ships on all Win10/11)
-	enc, err := initWinMFTransform(width, height, fps, uint32(bitrateKbps*1000), false)
+	enc, err := initWinMFTransform(false, width, height, fps, uint32(bitrateKbps*1000), false)
 	if err != nil {
 		procMFShutdown.Call()
 		return nil, err
@@ -216,73 +281,82 @@ func newWinMFH264Encoder(width, height, fps, bitrateKbps int, allowHardware bool
 	return enc, nil
 }
 
-func activateHardwareH264MFT() (mft uintptr, activate uintptr, err error) {
-	if err := procMFTEnumEx.Find(); err != nil {
-		return 0, 0, err
+func initWinMFTransform(isHEVC bool, width, height, fps int, bitrateBps uint32, tryHardware bool) (*winMFH264Encoder, error) {
+	outSubtype := mfVideoFormatH264
+	if isHEVC {
+		outSubtype = mfVideoFormatHEVC
 	}
-	inInfo := mftRegisterTypeInfo{MajorType: mfMediaTypeVideo, Subtype: mfVideoFormatNV12}
-	outInfo := mftRegisterTypeInfo{MajorType: mfMediaTypeVideo, Subtype: mfVideoFormatH264}
-	var activatesPtr uintptr
-	var count uint32
-	// Hardware-only filter: do NOT OR with mftEnumFlagSyncMFT/AsyncMFT (which are inclusive software flags!)
-	flags := uintptr(mftEnumFlagHardware | mftEnumFlagSortAndFilter)
-	hr, _, _ := procMFTEnumEx.Call(
-		uintptr(unsafe.Pointer(&mftCategoryVideoEncoder)),
-		flags,
-		uintptr(unsafe.Pointer(&inInfo)),
-		uintptr(unsafe.Pointer(&outInfo)),
-		uintptr(unsafe.Pointer(&activatesPtr)),
-		uintptr(unsafe.Pointer(&count)),
-	)
-	if !hrSucceeded(hr) || count == 0 || activatesPtr == 0 {
-		return 0, 0, fmt.Errorf("MFTEnumEx 未发现硬件 H.264 编码器 (hr=0x%x count=%d)", uint32(hr), count)
-	}
-	defer procCoTaskMemFree.Call(activatesPtr)
-
-	activates := unsafe.Slice((*uintptr)(ptrFromAddr(activatesPtr)), int(count))
-	defer func() {
-		for i := range activates {
-			comRelease(&activates[i])
-		}
-	}()
-
-	for _, act := range activates {
-		if act == 0 {
-			continue
-		}
-		var obj uintptr
-		ahr := comCall(act, 33, uintptr(unsafe.Pointer(&iidIMFTransform)), uintptr(unsafe.Pointer(&obj))) // IMFActivate::ActivateObject
-		if hrSucceeded(ahr) && obj != 0 {
-			// Retain IMFActivate so Close() can call IMFActivate::ShutdownObject (slot 34) and release GPU sessions
-			comCall(act, 1) // AddRef
-			return obj, act, nil
-		}
-	}
-	return 0, 0, fmt.Errorf("硬件 H.264 MFT 激活失败")
-}
-
-func initWinMFTransform(width, height, fps int, bitrateBps uint32, tryHardware bool) (*winMFH264Encoder, error) {
-	var mft, act uintptr
-	var err error
 	if tryHardware {
-		mft, act, err = activateHardwareH264MFT()
-		if err != nil {
+		if err := procMFTEnumEx.Find(); err != nil {
 			return nil, err
 		}
-	} else {
-		hr, _, _ := procCoCreateInstance.Call(
-			uintptr(unsafe.Pointer(&clsidCMSH264EncoderMFT)),
-			0,
-			clsctxInprocServer,
-			uintptr(unsafe.Pointer(&iidIMFTransform)),
-			uintptr(unsafe.Pointer(&mft)),
+		inInfo := mftRegisterTypeInfo{MajorType: mfMediaTypeVideo, Subtype: mfVideoFormatNV12}
+		outInfo := mftRegisterTypeInfo{MajorType: mfMediaTypeVideo, Subtype: outSubtype}
+		var activatesPtr uintptr
+		var count uint32
+		flags := uintptr(mftEnumFlagHardware | mftEnumFlagSortAndFilter)
+		hr, _, _ := procMFTEnumEx.Call(
+			uintptr(unsafe.Pointer(&mftCategoryVideoEncoder)),
+			flags,
+			uintptr(unsafe.Pointer(&inInfo)),
+			uintptr(unsafe.Pointer(&outInfo)),
+			uintptr(unsafe.Pointer(&activatesPtr)),
+			uintptr(unsafe.Pointer(&count)),
 		)
-		if !hrSucceeded(hr) || mft == 0 {
-			return nil, fmt.Errorf("CoCreateInstance(CMSH264EncoderMFT) 失败 (hr=0x%x)", uint32(hr))
+		if !hrSucceeded(hr) || count == 0 || activatesPtr == 0 {
+			return nil, fmt.Errorf("MFTEnumEx 未发现硬件视频编码器 (hr=0x%x count=%d)", uint32(hr), count)
 		}
+		defer procCoTaskMemFree.Call(activatesPtr)
+
+		activates := unsafe.Slice((*uintptr)(ptrFromAddr(activatesPtr)), int(count))
+		defer func() {
+			for i := range activates {
+				comRelease(&activates[i])
+			}
+		}()
+
+		var lastErr error
+		// Iterate ALL hardware GPU adapters (e.g. hybrid Intel iGPU + NVIDIA dGPU) until one configures cleanly
+		for _, act := range activates {
+			if act == 0 {
+				continue
+			}
+			var obj uintptr
+			ahr := comCall(act, 33, uintptr(unsafe.Pointer(&iidIMFTransform)), uintptr(unsafe.Pointer(&obj))) // IMFActivate::ActivateObject
+			if !hrSucceeded(ahr) || obj == 0 {
+				lastErr = fmt.Errorf("IMFActivate::ActivateObject 失败 (hr=0x%x)", uint32(ahr))
+				continue
+			}
+			comCall(act, 1) // Retain IMFActivate for ShutdownObject on cleanup/Close
+			enc, cerr := configureWinMFTransform(obj, act, isHEVC, true, outSubtype, width, height, fps, bitrateBps)
+			if cerr == nil {
+				return enc, nil
+			}
+			lastErr = cerr
+		}
+		if lastErr != nil {
+			return nil, lastErr
+		}
+		return nil, fmt.Errorf("硬件视频 MFT 激活或配置失败")
 	}
 
+	var mft uintptr
+	hr, _, _ := procCoCreateInstance.Call(
+		uintptr(unsafe.Pointer(&clsidCMSH264EncoderMFT)),
+		0,
+		clsctxInprocServer,
+		uintptr(unsafe.Pointer(&iidIMFTransform)),
+		uintptr(unsafe.Pointer(&mft)),
+	)
+	if !hrSucceeded(hr) || mft == 0 {
+		return nil, fmt.Errorf("CoCreateInstance(CMSH264EncoderMFT) 失败 (hr=0x%x)", uint32(hr))
+	}
+	return configureWinMFTransform(mft, 0, false, false, outSubtype, width, height, fps, bitrateBps)
+}
+
+func configureWinMFTransform(mft, act uintptr, isHEVC, tryHardware bool, outSubtype winGUID, width, height, fps int, bitrateBps uint32) (*winMFH264Encoder, error) {
 	enc := &winMFH264Encoder{
+		isHEVC:     isHEVC,
 		activate:   act,
 		mft:        mft,
 		isHardware: tryHardware,
@@ -328,10 +402,12 @@ func initWinMFTransform(width, height, fps int, bitrateBps uint32, tryHardware b
 		mfSetCodecAPIUI4(capi, &codecAPIAVEncRateControlMode, eAVEncCommonRateControlCBR)
 		mfSetCodecAPIUI4(capi, &codecAPIAVEncCommonMeanBitrat, bitrateBps)
 		mfSetCodecAPIUI4(capi, &codecAPIAVEncMPVGOPSize, uint32(fps*2))
-		mfSetCodecAPIBool(capi, &codecAPIAVEncH264CABACEnable, true)
+		if !isHEVC {
+			mfSetCodecAPIBool(capi, &codecAPIAVEncH264CABACEnable, true)
+		}
 	}
 
-	// 1. Configure Output Media Type (H.264 Main Profile, Progressive)
+	// 1. Configure Output Media Type (H.265 Main or H.264 Main Profile, Progressive)
 	var outMT uintptr
 	if hr, _, _ := procMFCreateMediaType.Call(uintptr(unsafe.Pointer(&outMT))); !hrSucceeded(hr) || outMT == 0 {
 		cleanup()
@@ -339,17 +415,21 @@ func initWinMFTransform(width, height, fps int, bitrateBps uint32, tryHardware b
 	}
 	defer comRelease(&outMT)
 	comCall(outMT, 24, uintptr(unsafe.Pointer(&mfMTMajorType)), uintptr(unsafe.Pointer(&mfMediaTypeVideo)))
-	comCall(outMT, 24, uintptr(unsafe.Pointer(&mfMTSubtype)), uintptr(unsafe.Pointer(&mfVideoFormatH264)))
+	comCall(outMT, 24, uintptr(unsafe.Pointer(&mfMTSubtype)), uintptr(unsafe.Pointer(&outSubtype)))
 	comCall(outMT, 21, uintptr(unsafe.Pointer(&mfMTAvgBitrate)), uintptr(bitrateBps))
 	comCall(outMT, 21, uintptr(unsafe.Pointer(&mfMTInterlaceMode)), mfVideoInterlaceProgressive)
-	comCall(outMT, 21, uintptr(unsafe.Pointer(&mfMTMPEG2Profile)), eAVEncH264VProfileMain)
+	if isHEVC {
+		comCall(outMT, 21, uintptr(unsafe.Pointer(&mfMTMPEG2Profile)), eAVEncH265VProfileMain)
+	} else {
+		comCall(outMT, 21, uintptr(unsafe.Pointer(&mfMTMPEG2Profile)), eAVEncH264VProfileMain)
+	}
 	comCall(outMT, 22, uintptr(unsafe.Pointer(&mfMTFrameSize)), uintptr(packUINT64Pair(uint32(width), uint32(height))))
 	comCall(outMT, 22, uintptr(unsafe.Pointer(&mfMTFrameRate)), uintptr(packUINT64Pair(uint32(fps), 1)))
 	comCall(outMT, 22, uintptr(unsafe.Pointer(&mfMTPixelAspectRatio)), uintptr(packUINT64Pair(1, 1)))
 
 	if hr := comCall(mft, 16, 0, outMT, 0); !hrSucceeded(hr) { // IMFTransform::SetOutputType
 		cleanup()
-		return nil, fmt.Errorf("SetOutputType(H264) 失败 (hr=0x%x)", uint32(hr))
+		return nil, fmt.Errorf("SetOutputType(hevc=%v) 失败 (hr=0x%x)", isHEVC, uint32(hr))
 	}
 
 	// 2. Configure Input Media Type (NV12)
@@ -654,6 +734,14 @@ func (e *winMFH264Encoder) pullOneOutput() ([]byte, bool, error) {
 	raw := make([]byte, curLen)
 	copy(raw, ptrToByteSlice(ptr, int(curLen)))
 
+	if e.isHEVC {
+		out, hasIRAP, nextVPS, nextSPS, nextPPS := ensureH265AnnexBKeyHasParamSets(raw, e.cachedVPS, e.cachedSPS, e.cachedPPS)
+		e.cachedVPS = nextVPS
+		e.cachedSPS = nextSPS
+		e.cachedPPS = nextPPS
+		isKey := hasIRAP || cleanPoint != 0
+		return out, isKey, nil
+	}
 	out, hasIDR, nextSPS, nextPPS := ensureAnnexBKeyHasParamSets(raw, e.cachedSPS, e.cachedPPS)
 	e.cachedSPS = nextSPS
 	e.cachedPPS = nextPPS

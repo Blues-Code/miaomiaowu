@@ -43,6 +43,7 @@ var (
 	procEmptyClipboard            = modUser32Rem.NewProc("EmptyClipboard")
 	procGetClipboardData          = modUser32Rem.NewProc("GetClipboardData")
 	procSetClipboardData          = modUser32Rem.NewProc("SetClipboardData")
+	procLockWorkStation           = modUser32Rem.NewProc("LockWorkStation")
 
 	procCreateCompatibleDC = modGdi32Rem.NewProc("CreateCompatibleDC")
 	procDeleteDC           = modGdi32Rem.NewProc("DeleteDC")
@@ -187,6 +188,9 @@ type winRemoteDriver struct {
 	onFrame           func(nativeFrame)
 	running           bool
 	h264Unavailable   atomic.Bool
+	h265ProbeOnce     sync.Once
+	h265Supported     bool
+	h265Unavailable   atomic.Bool
 	audio             winWASAPILoopback
 	monitorsMu        sync.RWMutex
 	monDevNames       map[string]string // displayID -> \\.\DISPLAY1
@@ -202,6 +206,30 @@ func newNativeRemoteDriver() nativeRemoteDriver {
 
 func (d *winRemoteDriver) Platform() string   { return "windows" }
 func (d *winRemoteDriver) SupportsH264() bool { return !d.h264Unavailable.Load() }
+func (d *winRemoteDriver) SupportsH265() bool {
+	if d.h265Unavailable.Load() {
+		return false
+	}
+	d.h265ProbeOnce.Do(func() {
+		d.h265Supported = probeWinMFHardwareHEVC()
+	})
+	return d.h265Supported
+}
+
+func (d *winRemoteDriver) LockScreen() error {
+	if err := procLockWorkStation.Find(); err != nil {
+		return fmt.Errorf("LockWorkStation 不可用: %w", err)
+	}
+	r, _, _ := procLockWorkStation.Call()
+	if r == 0 {
+		return fmt.Errorf("Windows 锁屏调用失败")
+	}
+	return nil
+}
+
+func (d *winRemoteDriver) SetHostMuted(muted bool) error {
+	return winSetSystemMute(muted)
+}
 
 func (d *winRemoteDriver) StartAudio(onAudio func(nativeAudioFrame)) error {
 	return d.audio.Start(onAudio)
@@ -443,7 +471,7 @@ func (d *winRemoteDriver) UpdateCapture(cfg nativeCaptureConfig) error {
 		d.cfg.MaxMbps = cfg.MaxMbps
 		d.targetBitrateKbps = cfg.MaxMbps * 1000
 	}
-	if cfg.Codec == "h264" || cfg.Codec == "jpeg" {
+	if cfg.Codec == "h264" || cfg.Codec == "h265" || cfg.Codec == "jpeg" {
 		d.cfg.Codec = cfg.Codec
 	}
 	if cfg.Quality >= 45 && cfg.Quality <= 95 {
@@ -552,11 +580,13 @@ func (d *winRemoteDriver) captureLoop(stopCh <-chan struct{}, forceKeyCh <-chan 
 		dxgiDevName   string
 		dxgiLoggedErr bool
 
-		// Tier 1/2: Windows Media Foundation H.264 encoder (GPU Hardware MFT -> Inbox Sync MFT)
+		// Tier 1/2: Windows Media Foundation H.265/H.264 encoder (GPU Hardware MFT -> Inbox Sync MFT)
 		mfEnc        *winMFH264Encoder
 		mfW, mfH     int
 		mfFPS        int
+		mfIsHEVC     bool
 		allowHWMFT   = true
+		allowHEVCMFT = true
 		mfFailed     bool
 		nv12Buf      []byte
 		hasLastNV12  bool
@@ -653,8 +683,9 @@ func (d *winRemoteDriver) captureLoop(stopCh <-chan struct{}, forceKeyCh <-chan 
 			lastDispCheck = time.Now()
 		}
 
-		wantH264 := !strings.EqualFold(cfg.Codec, "jpeg") && !mfFailed
-		if !wantH264 && mfEnc != nil {
+		wantHEVC := strings.EqualFold(cfg.Codec, "h265") && allowHEVCMFT && !d.h265Unavailable.Load()
+		wantMFVideo := !strings.EqualFold(cfg.Codec, "jpeg") && !mfFailed
+		if !wantMFVideo && mfEnc != nil {
 			cleanupMF()
 			hasLastNV12 = false
 		}
@@ -709,18 +740,57 @@ func (d *winRemoteDriver) captureLoop(stopCh <-chan struct{}, forceKeyCh <-chan 
 		// Re-emit cached keyframe immediately on static desktop when a new viewer joins, codec switches, or PLI arrives
 		if usingDXGI && !frameChanged {
 			if forceFull {
-				if wantH264 && hasLastNV12 && mfEnc != nil && len(nv12Buf) == mfW*mfH*3/2 {
+				if wantMFVideo && (mfEnc == nil || mfIsHEVC != wantHEVC) && len(dxgiCap.frameBuf) > 0 && dxgiCap.width > 0 && dxgiCap.height > 0 {
+					// Codec switched (H.264 <-> H.265 or JPEG -> Video) on a static desktop: reuse cached DXGI frame
+					// and fall through to the normal MF encoder setup + encode path below instead of spinning!
+					curBGRA = dxgiCap.frameBuf
+					stride = dxgiCap.width * 4
+					w, h = dxgiCap.width, dxgiCap.height
+				} else if wantMFVideo && hasLastNV12 && mfEnc != nil && mfIsHEVC == wantHEVC && len(nv12Buf) == mfW*mfH*3/2 {
+					prevW, prevH, prevFPS := mfW, mfH, mfFPS
 					mfEnc.SetBitrateKbps(targetBitrateKbps)
 					pkts, keys, eerr := mfEnc.EncodeNV12(nv12Buf, true, stopCh)
 					if eerr != nil {
 						wasHW := mfEnc.isHardware
-						log.Printf("native-remote: Windows MF H.264 static-keyframe error (hw=%v): %v", wasHW, eerr)
+						wasHEVC := mfEnc.isHEVC
+						log.Printf("native-remote: Windows MF static-keyframe error (hevc=%v hw=%v): %v", wasHEVC, wasHW, eerr)
 						cleanupMF()
-						if wasHW {
+						if wasHEVC {
+							allowHEVCMFT = false
+							d.h265Unavailable.Store(true)
+							wantHEVC = false
+							if allowHWMFT {
+								if retryEnc, rerr := newWinMFVideoEncoder(false, prevW, prevH, prevFPS, targetBitrateKbps, true); rerr == nil {
+									mfEnc = retryEnc
+									mfW, mfH, mfFPS, mfIsHEVC = prevW, prevH, prevFPS, false
+									pkts, keys, eerr = mfEnc.EncodeNV12(nv12Buf, true, stopCh)
+									if eerr != nil {
+										cleanupMF()
+										allowHWMFT = false
+									}
+								} else {
+									allowHWMFT = false
+								}
+							}
+							if eerr != nil {
+								if retryEnc, rerr := newWinMFVideoEncoder(false, prevW, prevH, prevFPS, targetBitrateKbps, false); rerr == nil {
+									mfEnc = retryEnc
+									mfW, mfH, mfFPS, mfIsHEVC = prevW, prevH, prevFPS, false
+									pkts, keys, eerr = mfEnc.EncodeNV12(nv12Buf, true, stopCh)
+									if eerr != nil {
+										cleanupMF()
+									}
+								}
+							}
+						} else if wasHW {
 							allowHWMFT = false
-							if retryEnc, rerr := newWinMFH264Encoder(mfW, mfH, mfFPS, targetBitrateKbps, false); rerr == nil {
+							if retryEnc, rerr := newWinMFVideoEncoder(false, prevW, prevH, prevFPS, targetBitrateKbps, false); rerr == nil {
 								mfEnc = retryEnc
+								mfW, mfH, mfFPS, mfIsHEVC = prevW, prevH, prevFPS, false
 								pkts, keys, eerr = mfEnc.EncodeNV12(nv12Buf, true, stopCh)
+								if eerr != nil {
+									cleanupMF()
+								}
 							}
 						}
 						if eerr != nil {
@@ -731,9 +801,13 @@ func (d *winRemoteDriver) captureLoop(stopCh <-chan struct{}, forceKeyCh <-chan 
 					if eerr == nil && len(pkts) > 0 {
 						forceFull = false
 						ptsUs := uint64(time.Now().UnixMicro())
+						codecByte := remoteCodecH264
+						if mfEnc != nil && mfEnc.isHEVC {
+							codecByte = remoteCodecH265
+						}
 						for i, pkt := range pkts {
 							onFrame(nativeFrame{
-								Codec:       remoteCodecH264,
+								Codec:       codecByte,
 								IsKey:       keys[i],
 								Width:       mfW,
 								Height:      mfH,
@@ -742,7 +816,8 @@ func (d *winRemoteDriver) captureLoop(stopCh <-chan struct{}, forceKeyCh <-chan 
 							})
 						}
 					}
-				} else if !wantH264 && len(dxgiCap.frameBuf) > 0 && dxgiCap.width > 0 && dxgiCap.height > 0 {
+					continue
+				} else if !wantMFVideo && len(dxgiCap.frameBuf) > 0 && dxgiCap.width > 0 && dxgiCap.height > 0 {
 					// JPEG fallback on static DXGI desktop: immediately emit full JPEG from cached DXGI surface
 					gw, gh := dxgiCap.width, dxgiCap.height
 					if rgbaImg == nil || rgbaImg.Bounds().Dx() != gw || rgbaImg.Bounds().Dy() != gh {
@@ -769,9 +844,13 @@ func (d *winRemoteDriver) captureLoop(stopCh <-chan struct{}, forceKeyCh <-chan 
 							Data:        out,
 						})
 					}
+					continue
+				} else {
+					continue
 				}
+			} else {
+				continue
 			}
-			continue
 		}
 
 		// GDI fallback capture when DXGI is unavailable
@@ -871,8 +950,8 @@ func (d *winRemoteDriver) captureLoop(stopCh <-chan struct{}, forceKeyCh <-chan 
 			continue
 		}
 
-		// ==================== H.264 Media Foundation Encoding Path ====================
-		if wantH264 {
+		// ==================== H.265 / H.264 Media Foundation Encoding Path ====================
+		if wantMFVideo {
 			maxW, maxH := cfg.MaxWidth, cfg.MaxHeight
 			if maxW <= 0 {
 				maxW = 2560
@@ -889,22 +968,35 @@ func (d *winRemoteDriver) captureLoop(stopCh <-chan struct{}, forceKeyCh <-chan 
 				encFPS = 60
 			}
 
-			if mfEnc == nil || mfW != encW || mfH != encH || mfFPS != encFPS {
+			if mfEnc == nil || mfW != encW || mfH != encH || mfFPS != encFPS || mfIsHEVC != wantHEVC {
 				cleanupMF()
-				newEnc, merr := newWinMFH264Encoder(encW, encH, encFPS, targetBitrateKbps, allowHWMFT)
+				var newEnc *winMFH264Encoder
+				var merr error
+				if wantHEVC {
+					newEnc, merr = newWinMFVideoEncoder(true, encW, encH, encFPS, targetBitrateKbps, allowHWMFT)
+					if merr != nil {
+						log.Printf("native-remote: Windows GPU HEVC MFT unavailable (%v) — falling back to H.264", merr)
+						allowHEVCMFT = false
+						d.h265Unavailable.Store(true)
+						wantHEVC = false
+					}
+				}
+				if newEnc == nil {
+					newEnc, merr = newWinMFVideoEncoder(false, encW, encH, encFPS, targetBitrateKbps, allowHWMFT)
+				}
 				if merr != nil {
 					log.Printf("native-remote: Windows Media Foundation H.264 unavailable (%v) — falling back to Tile-JPEG", merr)
 					mfFailed = true
 					d.h264Unavailable.Store(true)
-					wantH264 = false
+					wantMFVideo = false
 				} else {
 					mfEnc = newEnc
-					mfW, mfH, mfFPS = encW, encH, encFPS
+					mfW, mfH, mfFPS, mfIsHEVC = encW, encH, encFPS, newEnc.isHEVC
 					forceFull = true
 				}
 			}
 
-			if wantH264 && mfEnc != nil {
+			if wantMFVideo && mfEnc != nil {
 				needNV12 := encW * encH * 3 / 2
 				if len(nv12Buf) != needNV12 {
 					nv12Buf = make([]byte, needNV12)
@@ -920,30 +1012,66 @@ func (d *winRemoteDriver) captureLoop(stopCh <-chan struct{}, forceKeyCh <-chan 
 				pkts, keys, eerr := mfEnc.EncodeNV12(nv12Buf, sendKey, stopCh)
 				if eerr != nil {
 					wasHW := mfEnc.isHardware
-					log.Printf("native-remote: Windows MF H.264 encode error (hw=%v): %v", wasHW, eerr)
+					wasHEVC := mfEnc.isHEVC
+					log.Printf("native-remote: Windows MF encode error (hevc=%v hw=%v): %v", wasHEVC, wasHW, eerr)
 					cleanupMF()
-					if wasHW {
+					if wasHEVC {
+						allowHEVCMFT = false
+						d.h265Unavailable.Store(true)
+						wantHEVC = false
+						if allowHWMFT {
+							if retryEnc, rerr := newWinMFVideoEncoder(false, encW, encH, encFPS, targetBitrateKbps, true); rerr == nil {
+								mfEnc = retryEnc
+								mfW, mfH, mfFPS, mfIsHEVC = encW, encH, encFPS, false
+								pkts, keys, eerr = mfEnc.EncodeNV12(nv12Buf, true, stopCh)
+								if eerr != nil {
+									cleanupMF()
+									allowHWMFT = false
+								}
+							} else {
+								allowHWMFT = false
+							}
+						}
+						if eerr != nil {
+							// Full fallback ladder: also try Microsoft inbox software H.264 MFT before abandoning H.264
+							if retryEnc, rerr := newWinMFVideoEncoder(false, encW, encH, encFPS, targetBitrateKbps, false); rerr == nil {
+								mfEnc = retryEnc
+								mfW, mfH, mfFPS, mfIsHEVC = encW, encH, encFPS, false
+								pkts, keys, eerr = mfEnc.EncodeNV12(nv12Buf, true, stopCh)
+								if eerr != nil {
+									cleanupMF()
+								}
+							}
+						}
+					} else if wasHW {
 						// Gracefully downgrade from Hardware GPU MFT -> Inbox Microsoft H.264 MFT without dropping H.264!
 						allowHWMFT = false
-						if retryEnc, rerr := newWinMFH264Encoder(encW, encH, encFPS, targetBitrateKbps, false); rerr == nil {
+						if retryEnc, rerr := newWinMFVideoEncoder(false, encW, encH, encFPS, targetBitrateKbps, false); rerr == nil {
 							mfEnc = retryEnc
-							mfW, mfH, mfFPS = encW, encH, encFPS
+							mfW, mfH, mfFPS, mfIsHEVC = encW, encH, encFPS, false
 							pkts, keys, eerr = mfEnc.EncodeNV12(nv12Buf, true, stopCh)
+							if eerr != nil {
+								cleanupMF()
+							}
 						}
 					}
 					if eerr != nil {
 						mfFailed = true
 						d.h264Unavailable.Store(true)
-						wantH264 = false
+						wantMFVideo = false
 					}
 				}
-				if wantH264 && eerr == nil {
+				if wantMFVideo && eerr == nil {
 					if len(pkts) > 0 {
 						forceFull = false
 						ptsUs := uint64(time.Now().UnixMicro())
+						codecByte := remoteCodecH264
+						if mfEnc != nil && mfEnc.isHEVC {
+							codecByte = remoteCodecH265
+						}
 						for i, pkt := range pkts {
 							onFrame(nativeFrame{
-								Codec:       remoteCodecH264,
+								Codec:       codecByte,
 								IsKey:       keys[i],
 								Width:       encW,
 								Height:      encH,
@@ -1374,7 +1502,7 @@ func (d *winRemoteDriver) GetClipboard() string {
 	for n < len(u16) && u16[n] != 0 {
 		n++
 	}
-	return strings.TrimSpace(string(utf16.Decode(u16[:n])))
+	return string(utf16.Decode(u16[:n]))
 }
 
 func (d *winRemoteDriver) SetClipboard(text string) {

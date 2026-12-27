@@ -7,6 +7,7 @@ import (
 	"log"
 	"runtime"
 	"sync"
+	"syscall"
 	"time"
 	"unsafe"
 )
@@ -19,6 +20,7 @@ var (
 	iidIMMDeviceEnumerator  = winGUID{0xa95664d2, 0x9614, 0x4f35, [8]byte{0xa7, 0x46, 0xde, 0x8d, 0xb6, 0x36, 0x17, 0xe6}}
 	iidIAudioClient         = winGUID{0x1cb9ad4c, 0xdbfa, 0x4c32, [8]byte{0xb1, 0x78, 0xc2, 0xf5, 0x68, 0xa7, 0x03, 0xb2}}
 	iidIAudioCaptureClient  = winGUID{0xc8adbd64, 0xe71e, 0x48a0, [8]byte{0xa4, 0xde, 0x18, 0x5c, 0x39, 0x5c, 0xd3, 0x17}}
+	iidIAudioEndpointVolume = winGUID{0x5cdf2c82, 0x841e, 0x4546, [8]byte{0x97, 0x22, 0x0c, 0xf7, 0x40, 0x78, 0x22, 0x9a}}
 
 	ksSubFormatIEEEFloat = winGUID{0x00000003, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}}
 	ksSubFormatPCM       = winGUID{0x00000001, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}}
@@ -254,4 +256,105 @@ func runWASAPILoopbackOnce(stopCh <-chan struct{}, opusEnc *nativeOpusAudioEncod
 			comCall(capClient, 4, uintptr(numFrames)) // ReleaseBuffer
 		}
 	}
+}
+
+var (
+	winMuteMu         sync.Mutex
+	winSavedMuteValid bool
+	winSavedMuteVal   int32
+	winSavedMuteDevID string
+)
+
+func winReadWideCString(ptr uintptr) string {
+	if ptr == 0 {
+		return ""
+	}
+	u16 := ptrToUint16Slice(ptr, 512)
+	n := 0
+	for n < len(u16) && u16[n] != 0 {
+		n++
+	}
+	return syscall.UTF16ToString(u16[:n])
+}
+
+// winSetSystemMute toggles the Windows playback endpoint mute via IAudioEndpointVolume
+// (vtable slots verified against mingw-w64 endpointvolume.h & mmdeviceapi.h:
+//  IMMDeviceEnumerator: 4=GetDefaultAudioEndpoint, 5=GetDevice;
+//  IMMDevice: 3=Activate, 5=GetId; IAudioEndpointVolume: 14=SetMute, 15=GetMute)
+// and saves the muted endpoint ID so device switches never strand speakers muted.
+func winSetSystemMute(muted bool) error {
+	winMuteMu.Lock()
+	defer winMuteMu.Unlock()
+
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	coHR, _, _ := procCoInitializeEx.Call(0, coinitMultithreaded)
+	if hrSucceeded(coHR) {
+		defer procCoUninitialize.Call()
+	}
+
+	var enumerator uintptr
+	hr, _, _ := procCoCreateInstance.Call(
+		uintptr(unsafe.Pointer(&clsidMMDeviceEnumerator)),
+		0,
+		clsctxAll,
+		uintptr(unsafe.Pointer(&iidIMMDeviceEnumerator)),
+		uintptr(unsafe.Pointer(&enumerator)),
+	)
+	if !hrSucceeded(hr) || enumerator == 0 {
+		return fmt.Errorf("CoCreateInstance(MMDeviceEnumerator) 失败 (hr=0x%x)", uint32(hr))
+	}
+	defer comRelease(&enumerator)
+
+	var mmDev uintptr
+	if !muted && winSavedMuteValid && winSavedMuteDevID != "" {
+		if idPtr, err := syscall.UTF16PtrFromString(winSavedMuteDevID); err == nil {
+			// IMMDeviceEnumerator::GetDevice (slot 5) targets the exact originally muted endpoint
+			_ = comCall(enumerator, 5, uintptr(unsafe.Pointer(idPtr)), uintptr(unsafe.Pointer(&mmDev)))
+		}
+	}
+	if mmDev == 0 {
+		if hr = comCall(enumerator, 4, wasapiERender, wasapiEConsole, uintptr(unsafe.Pointer(&mmDev))); !hrSucceeded(hr) || mmDev == 0 {
+			return fmt.Errorf("GetDefaultAudioEndpoint 失败 (hr=0x%x)", uint32(hr))
+		}
+	}
+	defer comRelease(&mmDev)
+
+	var epVol uintptr
+	if hr = comCall(mmDev, 3, uintptr(unsafe.Pointer(&iidIAudioEndpointVolume)), clsctxAll, 0, uintptr(unsafe.Pointer(&epVol))); !hrSucceeded(hr) || epVol == 0 {
+		return fmt.Errorf("IMMDevice::Activate(IAudioEndpointVolume) 失败 (hr=0x%x)", uint32(hr))
+	}
+	defer comRelease(&epVol)
+
+	if muted {
+		var prev int32
+		prevOK := hrSucceeded(comCall(epVol, 15, uintptr(unsafe.Pointer(&prev)))) // GetMute
+		var devID string
+		var idPtr uintptr
+		if hrSucceeded(comCall(mmDev, 5, uintptr(unsafe.Pointer(&idPtr)))) && idPtr != 0 { // IMMDevice::GetId
+			devID = winReadWideCString(idPtr)
+			procCoTaskMemFree.Call(idPtr)
+		}
+		if hr = comCall(epVol, 14, 1, 0); !hrSucceeded(hr) { // SetMute(TRUE, NULL)
+			return fmt.Errorf("IAudioEndpointVolume::SetMute(true) 失败 (hr=0x%x)", uint32(hr))
+		}
+		// Only latch saved state AFTER SetMute succeeded
+		if !winSavedMuteValid && prevOK {
+			winSavedMuteVal = prev
+			winSavedMuteDevID = devID
+			winSavedMuteValid = true
+		}
+		return nil
+	}
+	restore := uintptr(0)
+	if winSavedMuteValid && winSavedMuteVal != 0 {
+		restore = 1
+	}
+	if hr = comCall(epVol, 14, restore, 0); !hrSucceeded(hr) { // SetMute(restore, NULL)
+		return fmt.Errorf("IAudioEndpointVolume::SetMute(false) 失败 (hr=0x%x)", uint32(hr))
+	}
+	winSavedMuteValid = false
+	winSavedMuteDevID = ""
+	return nil
 }

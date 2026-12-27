@@ -27,23 +27,52 @@ type mockRTCRemoteDriver struct {
 	lastMouseNY  float64
 	active       bool
 	audioActive  bool
+	allowH265    bool
+	lastCodec    string
+	clipText     string
+	lockedCount  atomic.Int32
+	mutedState   atomic.Bool
+	modes        []nativeDisplayMode
+	lastMode     nativeDisplayMode
 }
 
 func (d *mockRTCRemoteDriver) Platform() string                         { return "macos" }
 func (d *mockRTCRemoteDriver) SupportsH264() bool                       { return true }
+func (d *mockRTCRemoteDriver) SupportsH265() bool                       { return d.allowH265 }
 func (d *mockRTCRemoteDriver) CheckPermissions() nativePermStatus       { return nativePermStatus{true, true} }
 func (d *mockRTCRemoteDriver) RequestPermission(string)                 {}
-func (d *mockRTCRemoteDriver) ListDisplays() []nativeDisplay            { return []nativeDisplay{{ID: "1", Name: "Mock", Width: 1920, Height: 1080, IsPrimary: true}} }
-func (d *mockRTCRemoteDriver) ListDisplayModes(string) []nativeDisplayMode { return nil }
-func (d *mockRTCRemoteDriver) SetDisplayMode(string, int, int, int, bool) error { return nil }
-func (d *mockRTCRemoteDriver) StartCapture(_ nativeCaptureConfig, onFrame func(nativeFrame)) error {
+func (d *mockRTCRemoteDriver) ListDisplays() []nativeDisplay {
+	return []nativeDisplay{{ID: "1", Name: "Mock", Width: 2560, Height: 1600, LogWidth: 1280, LogHeight: 800, RefreshHz: 60, IsPrimary: true}}
+}
+func (d *mockRTCRemoteDriver) ListDisplayModes(string) []nativeDisplayMode {
+	if len(d.modes) > 0 {
+		return d.modes
+	}
+	return []nativeDisplayMode{
+		{Width: 1280, Height: 800, RefreshHz: 60, HiDPI: true},
+		{Width: 1920, Height: 1080, RefreshHz: 60, HiDPI: false},
+	}
+}
+func (d *mockRTCRemoteDriver) SetDisplayMode(_ string, w, h, hz int, hi bool) error {
+	d.mu.Lock()
+	d.lastMode = nativeDisplayMode{Width: w, Height: h, RefreshHz: hz, HiDPI: hi}
+	d.mu.Unlock()
+	return nil
+}
+func (d *mockRTCRemoteDriver) StartCapture(cfg nativeCaptureConfig, onFrame func(nativeFrame)) error {
 	d.mu.Lock()
 	d.onFrame = onFrame
+	d.lastCodec = cfg.Codec
 	d.active = true
 	d.mu.Unlock()
 	return nil
 }
-func (d *mockRTCRemoteDriver) UpdateCapture(nativeCaptureConfig) error { return nil }
+func (d *mockRTCRemoteDriver) UpdateCapture(cfg nativeCaptureConfig) error {
+	d.mu.Lock()
+	d.lastCodec = cfg.Codec
+	d.mu.Unlock()
+	return nil
+}
 func (d *mockRTCRemoteDriver) SetBitrateKbps(kbps int)                 { d.lastBitrate.Store(int32(kbps)) }
 func (d *mockRTCRemoteDriver) ForceKeyFrame()                          { d.forceKeys.Add(1) }
 func (d *mockRTCRemoteDriver) StopCapture() {
@@ -83,8 +112,27 @@ func (d *mockRTCRemoteDriver) InjectMouse(_ string, ev nativeMouseEvent) {
 func (d *mockRTCRemoteDriver) InjectWheel(string, nativeWheelEvent) {}
 func (d *mockRTCRemoteDriver) InjectKey(nativeKeyEvent)             {}
 func (d *mockRTCRemoteDriver) InjectText(string)                    {}
-func (d *mockRTCRemoteDriver) GetClipboard() string                 { return "mock-clip" }
-func (d *mockRTCRemoteDriver) SetClipboard(string)                  {}
+func (d *mockRTCRemoteDriver) GetClipboard() string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.clipText != "" {
+		return d.clipText
+	}
+	return "mock-clip"
+}
+func (d *mockRTCRemoteDriver) SetClipboard(txt string) {
+	d.mu.Lock()
+	d.clipText = txt
+	d.mu.Unlock()
+}
+func (d *mockRTCRemoteDriver) LockScreen() error {
+	d.lockedCount.Add(1)
+	return nil
+}
+func (d *mockRTCRemoteDriver) SetHostMuted(muted bool) error {
+	d.mutedState.Store(muted)
+	return nil
+}
 
 func (d *mockRTCRemoteDriver) emit(f nativeFrame) {
 	d.mu.Lock()
@@ -141,7 +189,7 @@ func TestNativeRemoteWebRTCRTPAndDualDataChannels(t *testing.T) {
 	}
 
 	// Build viewer-side WebRTC PeerConnection with H.264 recvonly + TWCC + sr-ctrl & sr-move DataChannels
-	viewerAPI, err := newMediaWebRTCAPI(true, 6_000_000, 1_200_000, 12_000_000, nil)
+	viewerAPI, err := newMediaWebRTCAPI(remoteCodecH264, true, 6_000_000, 1_200_000, 12_000_000, nil)
 	if err != nil {
 		t.Fatalf("viewer api: %v", err)
 	}
@@ -423,7 +471,7 @@ func TestNativeRemoteWebRTCFallbackWithoutTWCC(t *testing.T) {
 	_, _, _ = wsConn.Read(ctx) // hello
 
 	// Viewer explicitly WITHOUT TWCC extension (simulates older WebView/browser)
-	viewerAPI, err := newMediaWebRTCAPI(false, 6_000_000, 1_200_000, 12_000_000, nil)
+	viewerAPI, err := newMediaWebRTCAPI(remoteCodecH264, false, 6_000_000, 1_200_000, 12_000_000, nil)
 	if err != nil {
 		t.Fatalf("viewer api: %v", err)
 	}
@@ -571,7 +619,7 @@ func TestNativeRemoteWebRTCOpusAudioLoopbackAndMute(t *testing.T) {
 	}
 	defer wsConn.Close(websocket.StatusNormalClosure, "")
 
-	viewerAPI, err := newMediaWebRTCAPI(true, 6_000_000, 1_200_000, 12_000_000, nil)
+	viewerAPI, err := newMediaWebRTCAPI(remoteCodecH264, true, 6_000_000, 1_200_000, 12_000_000, nil)
 	if err != nil {
 		t.Fatalf("viewer api: %v", err)
 	}

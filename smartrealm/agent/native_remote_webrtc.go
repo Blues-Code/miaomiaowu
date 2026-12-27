@@ -21,9 +21,9 @@ import (
 )
 
 // nativeWebRTCPeer encapsulates a direct Host -> Viewer WebRTC session carrying:
-//   - Video RTP/SRTP over UDP (H.264 with NACK, PLI/FIR, TWCC, and GCC send-side BWE)
+//   - Video RTP/SRTP over UDP (H.265/HEVC or H.264 with NACK, PLI/FIR, TWCC, and GCC send-side BWE)
 //   - Audio RTP/SRTP over UDP (Opus 48kHz stereo system audio loopback with zero-overhead silence gate)
-//   - Control DataChannel ("sr-ctrl", ordered & reliable for clicks, keyboard, config, ping)
+//   - Control DataChannel ("sr-ctrl", ordered & reliable for clicks, keyboard, config, clipboard, ping)
 //   - Mouse Move DataChannel ("sr-move", unordered, maxRetransmits=0 for zero-HoL cursor tracking)
 type nativeWebRTCPeer struct {
 	sid        string
@@ -32,6 +32,7 @@ type nativeWebRTCPeer struct {
 	pc         *webrtc.PeerConnection
 	track      *webrtc.TrackLocalStaticSample
 	audioTrack *webrtc.TrackLocalStaticSample
+	videoCodec uint8 // remoteCodecH265 or remoteCodecH264
 	frameCh    chan nativeFrame
 	audioCh    chan nativeAudioFrame
 	ctx        context.Context
@@ -39,6 +40,7 @@ type nativeWebRTCPeer struct {
 	closeOnce  sync.Once
 
 	mu            sync.Mutex
+	ctrlDC        *webrtc.DataChannel
 	remoteDescSet bool
 	pendingICE    []webrtc.ICECandidateInit
 	lastFrameAt   time.Time
@@ -46,14 +48,93 @@ type nativeWebRTCPeer struct {
 	lastNetType   string
 	bweKbps       int
 
-	connected    atomic.Bool
-	needKey      atomic.Bool
-	audioEnabled atomic.Bool
+	connected        atomic.Bool
+	needKey          atomic.Bool
+	audioEnabled     atomic.Bool
+	renegotSent      atomic.Bool
 }
 
 var testAllowLoopbackICE atomic.Bool
 
-func newMediaWebRTCAPI(enableTWCC bool, initBps, minBps, maxBps int, onBWE func(bps int)) (*webrtc.API, error) {
+func (p *nativeWebRTCPeer) codecName() string {
+	if p != nil && p.videoCodec == remoteCodecH265 {
+		return "h265"
+	}
+	return "h264"
+}
+
+// sdpSupportsH265Main checks whether the m=video section of a viewer's SDP Offer advertises
+// RFC 7798 H265/90000 compatible with Main 8-bit profile (profile-id=1 or omitted, tier-flag=0, tx-mode=SRST).
+func sdpSupportsH265Main(offerSDP string) bool {
+	inVideo := false
+	h265PTs := map[string]bool{}
+	fmtps := map[string]string{}
+	for _, rawLine := range strings.Split(offerSDP, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if strings.HasPrefix(line, "m=") {
+			inVideo = strings.HasPrefix(line, "m=video ")
+			continue
+		}
+		if !inVideo {
+			continue
+		}
+		if strings.HasPrefix(line, "a=rtpmap:") {
+			rest := strings.TrimPrefix(line, "a=rtpmap:")
+			parts := strings.SplitN(rest, " ", 2)
+			if len(parts) == 2 {
+				enc := strings.ToUpper(strings.TrimSpace(parts[1]))
+				if strings.HasPrefix(enc, "H265/90000") {
+					h265PTs[strings.TrimSpace(parts[0])] = true
+				}
+			}
+		} else if strings.HasPrefix(line, "a=fmtp:") {
+			rest := strings.TrimPrefix(line, "a=fmtp:")
+			parts := strings.SplitN(rest, " ", 2)
+			if len(parts) == 2 {
+				fmtps[strings.TrimSpace(parts[0])] = strings.TrimSpace(parts[1])
+			}
+		}
+	}
+	for pt := range h265PTs {
+		line := fmtps[pt]
+		if line == "" {
+			return true
+		}
+		ok := true
+		for _, kv := range strings.Split(line, ";") {
+			kv = strings.TrimSpace(kv)
+			if kv == "" {
+				continue
+			}
+			pair := strings.SplitN(kv, "=", 2)
+			if len(pair) != 2 {
+				continue
+			}
+			k := strings.ToLower(strings.TrimSpace(pair[0]))
+			v := strings.TrimSpace(pair[1])
+			switch k {
+			case "profile-id":
+				if v != "1" {
+					ok = false
+				}
+			case "tier-flag":
+				if v != "0" {
+					ok = false
+				}
+			case "tx-mode":
+				if !strings.EqualFold(v, "SRST") {
+					ok = false
+				}
+			}
+		}
+		if ok {
+			return true
+		}
+	}
+	return false
+}
+
+func newMediaWebRTCAPI(videoCodec uint8, enableTWCC bool, initBps, minBps, maxBps int, onBWE func(bps int)) (*webrtc.API, error) {
 	me := &webrtc.MediaEngine{}
 	rtcpFeedback := []webrtc.RTCPFeedback{
 		{Type: "goog-remb", Parameter: ""},
@@ -64,28 +145,43 @@ func newMediaWebRTCAPI(enableTWCC bool, initBps, minBps, maxBps int, onBWE func(
 	if enableTWCC {
 		rtcpFeedback = append(rtcpFeedback, webrtc.RTCPFeedback{Type: "transport-cc", Parameter: ""})
 	}
-	// Register standard H.264 profiles accepted across WKWebView (macOS) & WebView2 (Windows Chromium).
-	// Profile order matches VideoToolbox Main/Constrained Baseline output with packetization-mode=1.
-	h264Profiles := []struct {
-		pt   webrtc.PayloadType
-		fmtp string
-	}{
-		{102, "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"},
-		{106, "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=4d001f"},
-		{108, "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=64001f"},
-		{100, "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42001f"},
-	}
-	for _, prof := range h264Profiles {
+	if videoCodec == remoteCodecH265 {
+		// Register RFC 7798 H.265/HEVC Main profile (Pion H265FMTP defaults profile-id=1, tier-flag=0, tx-mode=SRST
+		// and ignores level-id per W3C correction 52, matching both Apple WKWebView and Chromium WebView2).
 		if err := me.RegisterCodec(webrtc.RTPCodecParameters{
 			RTPCodecCapability: webrtc.RTPCodecCapability{
-				MimeType:     webrtc.MimeTypeH264,
+				MimeType:     webrtc.MimeTypeH265,
 				ClockRate:    90000,
-				SDPFmtpLine:  prof.fmtp,
 				RTCPFeedback: rtcpFeedback,
 			},
-			PayloadType: prof.pt,
+			PayloadType: 116,
 		}, webrtc.RTPCodecTypeVideo); err != nil {
 			return nil, err
+		}
+	} else {
+		// Register standard H.264 profiles accepted across WKWebView (macOS) & WebView2 (Windows Chromium).
+		// Profile order matches VideoToolbox Main/Constrained Baseline output with packetization-mode=1.
+		h264Profiles := []struct {
+			pt   webrtc.PayloadType
+			fmtp string
+		}{
+			{102, "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"},
+			{106, "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=4d001f"},
+			{108, "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=64001f"},
+			{100, "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42001f"},
+		}
+		for _, prof := range h264Profiles {
+			if err := me.RegisterCodec(webrtc.RTPCodecParameters{
+				RTPCodecCapability: webrtc.RTPCodecCapability{
+					MimeType:     webrtc.MimeTypeH264,
+					ClockRate:    90000,
+					SDPFmtpLine:  prof.fmtp,
+					RTCPFeedback: rtcpFeedback,
+				},
+				PayloadType: prof.pt,
+			}, webrtc.RTPCodecTypeVideo); err != nil {
+				return nil, err
+			}
 		}
 	}
 	// Register 48kHz stereo Opus audio for system audio loopback (supported natively by WKWebView & WebView2)
@@ -176,18 +272,44 @@ func newMediaWebRTCAPI(enableTWCC bool, initBps, minBps, maxBps int, onBWE func(
 	), nil
 }
 
-func (h *nativeRemoteHost) startWebRTCPeer(parentCtx context.Context, sess *nativeViewerSession, offerSDP string) (string, error) {
+func (h *nativeRemoteHost) startWebRTCPeer(parentCtx context.Context, sess *nativeViewerSession, offerSDP string, codecPref string, offerSeq uint64) (string, string, error) {
 	if offerSDP == "" {
-		return "", errors.New("empty SDP offer")
+		return "", "", errors.New("empty SDP offer")
 	}
+	pref := strings.ToLower(strings.TrimSpace(codecPref))
+	tryH265 := (pref == "" || pref == "auto" || pref == "h265" || pref == "hevc") &&
+		h.driver.SupportsH265() &&
+		sdpSupportsH265Main(offerSDP) &&
+		!h.hasOtherNonH265Session(sess.id)
+
+	if tryH265 {
+		ans, err := h.startWebRTCPeerWithCodec(parentCtx, sess, offerSDP, remoteCodecH265, offerSeq)
+		if err == nil {
+			return ans, "h265", nil
+		}
+		if errors.Is(err, errStaleRTCOffer) {
+			return "", "", err
+		}
+		log.Printf("native-remote: H.265 WebRTC negotiation fell back to H.264 (sid=%s): %v", sess.id, err)
+	}
+	ans, err := h.startWebRTCPeerWithCodec(parentCtx, sess, offerSDP, remoteCodecH264, offerSeq)
+	if err != nil {
+		return "", "", err
+	}
+	return ans, "h264", nil
+}
+
+var errStaleRTCOffer = errors.New("stale rtc offer superseded by newer offer")
+
+func (h *nativeRemoteHost) startWebRTCPeerWithCodec(parentCtx context.Context, sess *nativeViewerSession, offerSDP string, videoCodec uint8, offerSeq uint64) (string, error) {
 	h.mu.Lock()
 	maxMbps := h.capCfg.MaxMbps
 	h.mu.Unlock()
 	if maxMbps <= 0 {
 		maxMbps = 12
 	}
-	if maxMbps > 35 {
-		maxMbps = 35
+	if maxMbps > 50 {
+		maxMbps = 50
 	}
 	initMbps := maxMbps
 	if initMbps > 8 {
@@ -196,14 +318,15 @@ func (h *nativeRemoteHost) startWebRTCPeer(parentCtx context.Context, sess *nati
 
 	pctx, cancel := context.WithCancel(parentCtx)
 	peer := &nativeWebRTCPeer{
-		sid:     sess.id,
-		host:    h,
-		sess:    sess,
-		frameCh: make(chan nativeFrame, 4),
-		audioCh: make(chan nativeAudioFrame, 12),
-		ctx:     pctx,
-		cancel:  cancel,
-		bweKbps: initMbps * 1000,
+		sid:        sess.id,
+		host:       h,
+		sess:       sess,
+		videoCodec: videoCodec,
+		frameCh:    make(chan nativeFrame, 4),
+		audioCh:    make(chan nativeAudioFrame, 12),
+		ctx:        pctx,
+		cancel:     cancel,
+		bweKbps:    initMbps * 1000,
 	}
 	peer.needKey.Store(true)
 	peer.audioEnabled.Store(true)
@@ -212,6 +335,7 @@ func (h *nativeRemoteHost) startWebRTCPeer(parentCtx context.Context, sess *nati
 	// the transport-wide-cc header extension; otherwise Pion's TWCC sender rejects WriteSample.
 	enableTWCC := strings.Contains(offerSDP, "transport-wide-cc-extensions-01")
 	api, err := newMediaWebRTCAPI(
+		videoCodec,
 		enableTWCC,
 		initMbps*1_000_000,
 		1_200_000,
@@ -235,15 +359,19 @@ func (h *nativeRemoteHost) startWebRTCPeer(parentCtx context.Context, sess *nati
 	}
 	peer.pc = pc
 
+	mimeType := webrtc.MimeTypeH264
+	if videoCodec == remoteCodecH265 {
+		mimeType = webrtc.MimeTypeH265
+	}
 	track, err := webrtc.NewTrackLocalStaticSample(
-		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264},
+		webrtc.RTPCodecCapability{MimeType: mimeType},
 		"video",
 		"smartrealm-screen",
 	)
 	if err != nil {
 		_ = pc.Close()
 		cancel()
-		return "", fmt.Errorf("create h264 track: %w", err)
+		return "", fmt.Errorf("create %s track: %w", peer.codecName(), err)
 	}
 	peer.track = track
 
@@ -251,7 +379,7 @@ func (h *nativeRemoteHost) startWebRTCPeer(parentCtx context.Context, sess *nati
 	if err != nil {
 		_ = pc.Close()
 		cancel()
-		return "", fmt.Errorf("add h264 track: %w", err)
+		return "", fmt.Errorf("add %s track: %w", peer.codecName(), err)
 	}
 
 	// Read incoming RTCP feedback (PLI/FIR) on the video sender so packet loss recovers in 1 RTT
@@ -299,6 +427,18 @@ func (h *nativeRemoteHost) startWebRTCPeer(parentCtx context.Context, sess *nati
 		if label != "sr-ctrl" && label != "sr-move" {
 			return
 		}
+		if label == "sr-ctrl" {
+			peer.mu.Lock()
+			peer.ctrlDC = dc
+			peer.mu.Unlock()
+			dc.OnClose(func() {
+				peer.mu.Lock()
+				if peer.ctrlDC == dc {
+					peer.ctrlDC = nil
+				}
+				peer.mu.Unlock()
+			})
+		}
 		replyDC := func(v any) {
 			b, merr := json.Marshal(v)
 			if merr != nil {
@@ -324,14 +464,16 @@ func (h *nativeRemoteHost) startWebRTCPeer(parentCtx context.Context, sess *nati
 			peer.lastNetType = netLabel
 			kbps := peer.bweKbps
 			peer.mu.Unlock()
-			log.Printf("native-remote: WebRTC UDP RTP connected (sid=%s transport=%s)", sess.id, netLabel)
+			log.Printf("native-remote: WebRTC UDP RTP connected (sid=%s codec=%s transport=%s)", sess.id, peer.codecName(), netLabel)
 			h.sendJSON(pctx, sess.conn, map[string]any{
 				"type":        "rtc_state",
 				"state":       "connected",
+				"codec":       peer.codecName(),
 				"netType":     netLabel,
 				"bitrateKbps": kbps,
 			})
-			// Immediately emit an IDR keyframe + one quick follow-up frame so static desktops paint <200ms
+			// Ensure host capture codec matches this peer and emit an instant IDR/IRAP keyframe
+			h.reconcileCaptureCodec()
 			h.driver.ForceKeyFrame()
 			time.AfterFunc(180*time.Millisecond, func() {
 				if pctx.Err() == nil && peer.connected.Load() {
@@ -340,7 +482,7 @@ func (h *nativeRemoteHost) startWebRTCPeer(parentCtx context.Context, sess *nati
 			})
 		case webrtc.PeerConnectionStateFailed, webrtc.PeerConnectionStateClosed:
 			peer.connected.Store(false)
-			if sess.getRTCPeer() == peer {
+			if sess.clearRTCPeerIf(peer) {
 				sess.rtcVideoActive.Store(false)
 				if pctx.Err() == nil {
 					h.sendJSON(pctx, sess.conn, map[string]any{
@@ -348,6 +490,8 @@ func (h *nativeRemoteHost) startWebRTCPeer(parentCtx context.Context, sess *nati
 						"state": st.String(),
 					})
 				}
+				// Reconcile capture codec back to H.264 immediately so WS fallback paints cleanly when UDP is blocked!
+				go h.reconcileCaptureCodec()
 			}
 			go peer.Close()
 		case webrtc.PeerConnectionStateDisconnected:
@@ -388,7 +532,15 @@ func (h *nativeRemoteHost) startWebRTCPeer(parentCtx context.Context, sess *nati
 		return "", fmt.Errorf("set local answer: %w", err)
 	}
 
-	// Attach peer to session (closing any previous peer cleanly) and start RTP writer loops
+	// Abort if a newer rtc_offer already superseded this goroutine
+	if offerSeq != 0 && sess.offerSeq.Load() != offerSeq {
+		peer.Close()
+		return "", errStaleRTCOffer
+	}
+
+	// Attach peer to session (closing any previous peer cleanly) and start RTP writer loops.
+	// Deliberately wait until PeerConnectionStateConnected before switching host encoder to H.265
+	// so WS H.264 fallback keeps painting smoothly during ICE negotiation or on UDP-blocked networks.
 	sess.setRTCPeer(peer)
 	go peer.writeLoop()
 	if peer.audioTrack != nil {
@@ -417,7 +569,7 @@ func (p *nativeWebRTCPeer) AddRemoteICE(init webrtc.ICECandidateInit) {
 }
 
 func (p *nativeWebRTCPeer) EnqueueFrame(f nativeFrame) {
-	if f.Codec != remoteCodecH264 || !p.connected.Load() || p.ctx.Err() != nil {
+	if f.Codec != p.videoCodec || !p.connected.Load() || p.ctx.Err() != nil {
 		return
 	}
 	if f.IsKey {
@@ -602,6 +754,23 @@ func (p *nativeWebRTCPeer) detectSelectedNetLabel() string {
 		return "UDP 局域网直连"
 	}
 	return "UDP P2P 直连"
+}
+
+func (p *nativeWebRTCPeer) SendCtrlJSON(v any) bool {
+	if p == nil || !p.connected.Load() || p.ctx.Err() != nil {
+		return false
+	}
+	p.mu.Lock()
+	dc := p.ctrlDC
+	p.mu.Unlock()
+	if dc == nil || dc.ReadyState() != webrtc.DataChannelStateOpen {
+		return false
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return false
+	}
+	return dc.SendText(string(b)) == nil
 }
 
 func (p *nativeWebRTCPeer) Close() {

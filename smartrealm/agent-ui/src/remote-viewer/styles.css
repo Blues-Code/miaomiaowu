@@ -35,5 +35,62 @@ html, body {
 #stage.mode-actual #screen,
 #stage.mode-actual #rtcVideo:not(.rtc-standby) { max-width: none; max-height: none; width: auto; height: auto; }
 #imeSink {
-  position: fixed; left: -9999px; top: 0; width: 1px; height: 1px; opacity: 0;
+  position: fixed;
+  left: 16px;
+  bottom: 16px;
+  width: 2px;
+  height: 2px;
+  opacity: 0.001;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: transparent;
+  caret-color: transparent;
+  pointer-events: none;
+  z-index: 1;
 }
+#dropOverlay {
+  position: fixed;
+  inset: 14px;
+  z-index: 90;
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-radius: 16px;
+  border: 2px dashed rgba(56, 189, 248, 0.85);
+  background: rgba(11, 22, 34, 0.78);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: #E2EDF4;
+  pointer-events: none;
+}
+#dropOverlay.show { display: flex; }
+#dropOverlay .drop-title { font-size: 17px; font-weight: 600; letter-spacing: 0.02em; }
+#dropOverlay .drop-sub { font-size: 12.5px; color: rgba(226, 237, 244, 0.78); }
+#uploadToast {
+  position: fixed;
+  left: 50%;
+  bottom: 22px;
+  transform: translateX(-50%);
+  z-index: 95;
+  min-width: 260px;
+  max-width: 440px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: rgba(11, 22, 34, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+  color: #E2EDF4;
+  font-size: 12.5px;
+  display: none;
+  flex-direction: column;
+  gap: 6px;
+  pointer-events: none;
+}
+#uploadToast.show { display: flex; }
+#uploadToast .ut-row { display: flex; justify-content: space-between; gap: 12px; align-items: center; }
+#uploadToast .ut-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+#uploadToast .ut-bar { width: 100%; height: 4px; border-radius: 99px; background: rgba(255, 255, 255, 0.14); overflow: hidden; }
+#uploadToast .ut-fill { height: 100%; width: 0%; background: linear-gradient(90deg, #0EA5E9, #22C55E); transition: width 0.12s linear; }

@@ -35,9 +35,11 @@ type nativeViewerSession struct {
 	cancel         context.CancelFunc
 	sendCh         chan []byte
 	wantH264       bool
-	needKeyFrame   atomic.Bool
-	rtcVideoActive atomic.Bool
-	closed         atomic.Bool
+	needKeyFrame         atomic.Bool
+	rtcVideoActive       atomic.Bool
+	autoLockOnDisconnect atomic.Bool
+	closed               atomic.Bool
+	offerSeq             atomic.Uint64
 
 	rtcMu         sync.Mutex
 	rtcPeer       *nativeWebRTCPeer
@@ -99,37 +101,66 @@ func (s *nativeViewerSession) closeRTCPeer() {
 	}
 }
 
+func (s *nativeViewerSession) clearRTCPeerIf(target *nativeWebRTCPeer) bool {
+	s.rtcMu.Lock()
+	if s.rtcPeer != target {
+		s.rtcMu.Unlock()
+		return false
+	}
+	s.rtcPeer = nil
+	s.pendingRTCICE = nil
+	s.rtcMu.Unlock()
+	return true
+}
+
+type cachedDisplayModes struct {
+	at    time.Time
+	modes [][3]int
+}
+
 type nativeRemoteHost struct {
 	driver nativeRemoteDriver
 
-	mu            sync.Mutex
-	running       bool
-	ln            net.Listener
-	srv           *http.Server
-	accessToken   string               // current 6-char temporary code
-	sessionKey    string               // random HttpOnly cookie value issued upon ticket redemption
-	tickets       map[string]time.Time // single-use 256-bit redemption tickets issued after /sr-auth
-	sessions      map[string]*nativeViewerSession
-	capActive     bool
-	audioActive   bool
-	capCfg        nativeCaptureConfig
-	activeDispID  string
-	lastKeyFrame  []byte // cached latest H.264 IDR or full JPEG binary packet for instant join
-	iceProvider   func() []pubSignalICEServer
-	lastAdaptAt   time.Time
-	lastAdaptKbps int
+	mu               sync.Mutex
+	running          bool
+	ln               net.Listener
+	srv              *http.Server
+	accessToken      string               // current 6-char temporary code
+	sessionCookie    string               // per-host unique cookie name (avoids multi-tab 127.0.0.1 collision)
+	sessionKey       string               // random HttpOnly cookie value issued upon ticket redemption
+	tickets          map[string]time.Time // single-use 256-bit redemption tickets issued after /sr-auth
+	sessions         map[string]*nativeViewerSession
+	capActive        bool
+	audioActive      bool
+	hostMuteMu       sync.Mutex // serializes speaker mute/unmute with disconnect auto-restore
+	hostMuted        bool
+	clipMu           sync.Mutex // serializes OS clipboard IPC & lastClipText without ever holding h.mu
+	clipStopCh       chan struct{}
+	clipCancel       context.CancelFunc
+	lastClipText     string
+	origDisplayModes map[string]nativeDisplayMode
+	modesCache       map[string]cachedDisplayModes
+	capCfg           nativeCaptureConfig
+	codecSwitchedAt  time.Time
+	activeDispID     string
+	lastKeyFrame     []byte // cached latest H.264 IDR or full JPEG binary packet for instant join
+	iceProvider      func() []pubSignalICEServer
+	lastAdaptAt      time.Time
+	lastAdaptKbps    int
 }
 
 func newNativeRemoteHost() *nativeRemoteHost {
 	return &nativeRemoteHost{
-		driver:   newNativeRemoteDriver(),
-		tickets:  map[string]time.Time{},
-		sessions: map[string]*nativeViewerSession{},
+		driver:           newNativeRemoteDriver(),
+		tickets:          map[string]time.Time{},
+		sessions:         map[string]*nativeViewerSession{},
+		origDisplayModes: map[string]nativeDisplayMode{},
+		modesCache:       map[string]cachedDisplayModes{},
 		capCfg: nativeCaptureConfig{
 			FPS:       60,
-			MaxMbps:   10,
+			MaxMbps:   14,
 			Codec:     "h264",
-			Quality:   72,
+			Quality:   78,
 			MaxWidth:  3840,
 			MaxHeight: 2160,
 		},
@@ -186,7 +217,7 @@ func (h *nativeRemoteHost) getICEServers() []pubSignalICEServer {
 // minimum GCC send-side bandwidth estimate across active WebRTC viewers (with hysteresis).
 func (h *nativeRemoteHost) applyAdaptiveBitrateKbps() {
 	h.mu.Lock()
-	if !h.capActive || h.capCfg.Codec != "h264" {
+	if !h.capActive || (h.capCfg.Codec != "h264" && h.capCfg.Codec != "h265") {
 		h.mu.Unlock()
 		return
 	}
@@ -328,8 +359,11 @@ func (h *nativeRemoteHost) Start(port int) (string, error) {
 	}
 	code := randomTempCode6()
 	h.accessToken = code
+	h.sessionCookie = "sr_rem_sess_" + randomHexToken(4)
 	h.sessionKey = randomHexToken(24)
 	h.tickets = map[string]time.Time{}
+	h.origDisplayModes = map[string]nativeDisplayMode{}
+	h.modesCache = map[string]cachedDisplayModes{}
 	h.ln = ln
 	h.running = true
 	h.sessions = map[string]*nativeViewerSession{}
@@ -352,6 +386,10 @@ func (h *nativeRemoteHost) Start(port int) (string, error) {
 	mux.HandleFunc("/api/displays", h.handleDisplays)
 	mux.HandleFunc("/api/displays/", h.handleDisplaySub)
 	mux.HandleFunc("/api/sessions/", h.handleSessionDelete)
+	mux.HandleFunc("/api/files/upload", h.handleFileUpload)
+	mux.HandleFunc("/api/files/list", h.handleFileList)
+	mux.HandleFunc("/api/files/download", h.handleFileDownload)
+	mux.HandleFunc("/sr-host-op", h.handleHostOp)
 	mux.HandleFunc("/api/ws", h.handleWS)
 	mux.HandleFunc("/display/", h.handleViewerPage)
 	mux.HandleFunc("/", h.handleViewerPage)
@@ -390,10 +428,24 @@ func (h *nativeRemoteHost) Stop() {
 	h.sessions = map[string]*nativeViewerSession{}
 	wasCap := h.capActive
 	wasAudio := h.audioActive
+	clipStop := h.clipStopCh
+	clipCancel := h.clipCancel
 	h.capActive = false
 	h.audioActive = false
+	h.clipStopCh = nil
+	h.clipCancel = nil
+	h.origDisplayModes = map[string]nativeDisplayMode{}
+	h.modesCache = map[string]cachedDisplayModes{}
 	h.lastKeyFrame = nil
 	h.mu.Unlock()
+
+	if clipCancel != nil {
+		clipCancel()
+	}
+	if clipStop != nil {
+		close(clipStop)
+	}
+	h.restoreHostMuteIfNeeded()
 
 	for _, s := range sessions {
 		s.closed.Store(true)
@@ -438,6 +490,20 @@ func (h *nativeRemoteHost) ActiveSessions() (int, []string) {
 	return len(h.sessions), peers
 }
 
+func (h *nativeRemoteHost) restoreHostMuteIfNeeded() {
+	h.hostMuteMu.Lock()
+	defer h.hostMuteMu.Unlock()
+	h.mu.Lock()
+	muted := h.hostMuted
+	if muted {
+		h.hostMuted = false
+	}
+	h.mu.Unlock()
+	if muted {
+		_ = h.driver.SetHostMuted(false)
+	}
+}
+
 func (h *nativeRemoteHost) DisconnectAllSessions() {
 	h.mu.Lock()
 	// Rotate sessionKey and clear pending tickets so kicked sessions cannot reconnect with old cookies
@@ -451,14 +517,23 @@ func (h *nativeRemoteHost) DisconnectAllSessions() {
 	for _, s := range sessions {
 		h.removeSession(s.id)
 	}
+	h.restoreHostMuteIfNeeded()
 }
 
 func (h *nativeRemoteHost) isAuthed(r *http.Request) bool {
 	h.mu.Lock()
+	cookieName := h.sessionCookie
 	sessKey := h.sessionKey
 	h.mu.Unlock()
-
-	if c, err := r.Cookie("sr_rem_sess"); err == nil && sessKey != "" && subtle.ConstantTimeCompare([]byte(c.Value), []byte(sessKey)) == 1 {
+	if sessKey == "" {
+		return false
+	}
+	if cookieName != "" {
+		if c, err := r.Cookie(cookieName); err == nil && subtle.ConstantTimeCompare([]byte(c.Value), []byte(sessKey)) == 1 {
+			return true
+		}
+	}
+	if c, err := r.Cookie("sr_rem_sess"); err == nil && subtle.ConstantTimeCompare([]byte(c.Value), []byte(sessKey)) == 1 {
 		return true
 	}
 	return false
@@ -466,10 +541,14 @@ func (h *nativeRemoteHost) isAuthed(r *http.Request) bool {
 
 func (h *nativeRemoteHost) setSessionCookie(w http.ResponseWriter) {
 	h.mu.Lock()
+	cookieName := h.sessionCookie
 	sessKey := h.sessionKey
 	h.mu.Unlock()
+	if cookieName == "" {
+		cookieName = "sr_rem_sess"
+	}
 	http.SetCookie(w, &http.Cookie{
-		Name:     "sr_rem_sess",
+		Name:     cookieName,
 		Value:    sessKey,
 		Path:     "/",
 		HttpOnly: true,
@@ -523,13 +602,83 @@ func (h *nativeRemoteHost) handleViewerPage(w http.ResponseWriter, r *http.Reque
 	_, _ = w.Write(nativeRemoteViewerHTML)
 }
 
+func (h *nativeRemoteHost) cachedModesForDisplay(dispID string) [][3]int {
+	now := time.Now()
+	h.mu.Lock()
+	if c, ok := h.modesCache[dispID]; ok && now.Sub(c.at) < 5*time.Second {
+		modes := c.modes
+		h.mu.Unlock()
+		return modes
+	}
+	h.mu.Unlock()
+
+	rawModes := h.driver.ListDisplayModes(dispID)
+	var modes [][3]int
+	if len(rawModes) > 0 {
+		modes = make([][3]int, 0, len(rawModes))
+		seen := make(map[string]bool, len(rawModes))
+		for _, m := range rawModes {
+			if m.Width <= 0 || m.Height <= 0 {
+				continue
+			}
+			scale := 1
+			if m.HiDPI {
+				scale = 2
+			}
+			k := fmt.Sprintf("%dx%d:%d", m.Width, m.Height, scale)
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
+			modes = append(modes, [3]int{m.Width, m.Height, scale})
+		}
+	}
+	h.mu.Lock()
+	if h.modesCache == nil {
+		h.modesCache = map[string]cachedDisplayModes{}
+	}
+	h.modesCache[dispID] = cachedDisplayModes{at: now, modes: modes}
+	h.mu.Unlock()
+	return modes
+}
+
+func (h *nativeRemoteHost) enrichDisplays(raw []nativeDisplay) []nativeDisplay {
+	out := make([]nativeDisplay, len(raw))
+	for i, d := range raw {
+		pixW, pixH := d.Width, d.Height
+		logW, logH := d.LogWidth, d.LogHeight
+		if logW <= 0 || logH <= 0 {
+			logW, logH = pixW, pixH
+		}
+		d.PixelWidth = pixW
+		d.PixelHeight = pixH
+		if h.driver.Platform() == "windows" {
+			// On Windows ChangeDisplaySettingsExW operates on physical pixel modes
+			d.Width = pixW
+			d.Height = pixH
+		} else {
+			d.Width = logW
+			d.Height = logH
+		}
+		if d.RefreshRate <= 0 {
+			d.RefreshRate = d.RefreshHz
+		}
+		if d.RefreshRate <= 0 {
+			d.RefreshRate = 60
+		}
+		d.Modes = h.cachedModesForDisplay(d.ID)
+		out[i] = d
+	}
+	return out
+}
+
 func (h *nativeRemoteHost) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if !h.isAuthed(r) {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
 	perms := h.driver.CheckPermissions()
-	displays := h.driver.ListDisplays()
+	displays := h.enrichDisplays(h.driver.ListDisplays())
 
 	h.mu.Lock()
 	activeDisp := h.activeDispID
@@ -537,6 +686,8 @@ func (h *nativeRemoteHost) handleStatus(w http.ResponseWriter, r *http.Request) 
 		activeDisp = displays[0].ID
 		h.activeDispID = activeDisp
 	}
+	codec := h.capCfg.Codec
+	hostMuted := h.hostMuted
 	sessList := make([]map[string]any, 0, len(h.sessions))
 	for _, s := range h.sessions {
 		sessList = append(sessList, map[string]any{
@@ -557,8 +708,80 @@ func (h *nativeRemoteHost) handleStatus(w http.ResponseWriter, r *http.Request) 
 		"accessibility":   perms.Accessibility,
 		"activeDisplayId": activeDisp,
 		"displays":        displays,
+		"codec":           codec,
+		"h265":            h.driver.SupportsH265(),
+		"hostMuted":       hostMuted,
+		"fileTransfer":    true,
 		"sessions":        sessList,
 	})
+}
+
+func (h *nativeRemoteHost) handleHostOp(w http.ResponseWriter, r *http.Request) {
+	if !h.isAuthed(r) {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	if !isSameOriginMutatingRequest(r) {
+		writeRemoteJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "跨源指令被拒绝"})
+		return
+	}
+	if ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type"))); ct != "" && !strings.HasPrefix(ct, "application/json") {
+		writeRemoteJSON(w, http.StatusUnsupportedMediaType, map[string]any{"ok": false, "error": "invalid content-type"})
+		return
+	}
+	var req struct {
+		Op string `json:"op"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 2048)).Decode(&req); err != nil {
+		writeRemoteJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "无效的指令格式"})
+		return
+	}
+	switch strings.ToLower(strings.TrimSpace(req.Op)) {
+	case "lock":
+		if err := h.driver.LockScreen(); err != nil {
+			writeRemoteJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeRemoteJSON(w, http.StatusOK, map[string]any{"ok": true, "op": "lock"})
+	case "mute":
+		h.hostMuteMu.Lock()
+		err := h.driver.SetHostMuted(true)
+		if err != nil {
+			h.hostMuteMu.Unlock()
+			writeRemoteJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		h.mu.Lock()
+		running := h.running
+		if running {
+			h.hostMuted = true
+		}
+		h.mu.Unlock()
+		if !running {
+			_ = h.driver.SetHostMuted(false)
+		}
+		h.hostMuteMu.Unlock()
+		writeRemoteJSON(w, http.StatusOK, map[string]any{"ok": true, "op": "mute"})
+	case "unmute":
+		h.hostMuteMu.Lock()
+		err := h.driver.SetHostMuted(false)
+		if err != nil {
+			h.hostMuteMu.Unlock()
+			writeRemoteJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		h.mu.Lock()
+		h.hostMuted = false
+		h.mu.Unlock()
+		h.hostMuteMu.Unlock()
+		writeRemoteJSON(w, http.StatusOK, map[string]any{"ok": true, "op": "unmute"})
+	default:
+		writeRemoteJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "不支持的主机指令"})
+	}
 }
 
 func (h *nativeRemoteHost) handleDisplays(w http.ResponseWriter, r *http.Request) {
@@ -575,7 +798,7 @@ func (h *nativeRemoteHost) handleDisplays(w http.ResponseWriter, r *http.Request
 		})
 		return
 	}
-	displays := h.driver.ListDisplays()
+	displays := h.enrichDisplays(h.driver.ListDisplays())
 	h.mu.Lock()
 	activeDisp := h.activeDispID
 	h.mu.Unlock()
@@ -610,15 +833,62 @@ func (h *nativeRemoteHost) handleDisplaySub(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if sub == "mode" && r.Method == http.MethodPost {
+		if !isSameOriginMutatingRequest(r) {
+			writeRemoteJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "跨源请求被拒绝"})
+			return
+		}
 		var req struct {
 			Width     int  `json:"width"`
 			Height    int  `json:"height"`
 			RefreshHz int  `json:"refreshHz"`
 			HiDPI     bool `json:"hiDPI"`
+			Restore   bool `json:"restore"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			return
+		}
+		var pendingOrig *nativeDisplayMode
+		if req.Restore {
+			h.mu.Lock()
+			orig, ok := h.origDisplayModes[dispID]
+			h.mu.Unlock()
+			if !ok || orig.Width <= 0 || orig.Height <= 0 {
+				writeRemoteJSON(w, http.StatusOK, map[string]any{"ok": true, "msg": "当前已是原始分辨率"})
+				return
+			}
+			req.Width = orig.Width
+			req.Height = orig.Height
+			req.RefreshHz = orig.RefreshHz
+			req.HiDPI = orig.HiDPI
+		} else {
+			if req.Width < 640 || req.Height < 480 || req.Width > 16384 || req.Height > 16384 {
+				writeRemoteJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "分辨率参数超出有效范围"})
+				return
+			}
+			// Snapshot original display mode (committed ONLY after SetDisplayMode succeeds)
+			h.mu.Lock()
+			_, hasOrig := h.origDisplayModes[dispID]
+			h.mu.Unlock()
+			if !hasOrig {
+				for _, d := range h.driver.ListDisplays() {
+					if d.ID == dispID {
+						snapW, snapH := d.Width, d.Height
+						hi := false
+						if h.driver.Platform() != "windows" && d.LogWidth > 0 && d.LogHeight > 0 {
+							snapW, snapH = d.LogWidth, d.LogHeight
+							hi = d.Width > d.LogWidth
+						}
+						pendingOrig = &nativeDisplayMode{
+							Width:     snapW,
+							Height:    snapH,
+							RefreshHz: d.RefreshHz,
+							HiDPI:     hi,
+						}
+						break
+					}
+				}
+			}
 		}
 		if err := h.driver.SetDisplayMode(dispID, req.Width, req.Height, req.RefreshHz, req.HiDPI); err != nil {
 			w.Header().Set("Content-Type", "application/json")
@@ -626,8 +896,18 @@ func (h *nativeRemoteHost) handleDisplaySub(w http.ResponseWriter, r *http.Reque
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
-		// Restart/update capture so new resolution takes effect immediately
 		h.mu.Lock()
+		delete(h.modesCache, dispID)
+		if req.Restore {
+			delete(h.origDisplayModes, dispID)
+		} else if pendingOrig != nil {
+			if h.origDisplayModes == nil {
+				h.origDisplayModes = map[string]nativeDisplayMode{}
+			}
+			if _, exists := h.origDisplayModes[dispID]; !exists {
+				h.origDisplayModes[dispID] = *pendingOrig
+			}
+		}
 		capActive := h.capActive
 		cfg := h.capCfg
 		cfg.DisplayID = dispID
@@ -635,10 +915,20 @@ func (h *nativeRemoteHost) handleDisplaySub(w http.ResponseWriter, r *http.Reque
 		h.activeDispID = dispID
 		h.mu.Unlock()
 		if capActive {
-			_ = h.driver.StartCapture(cfg, h.onEncodedFrame)
+			if err := h.driver.StartCapture(cfg, h.onEncodedFrame); err == nil {
+				h.mu.Lock()
+				orphan := len(h.sessions) == 0 || !h.capActive
+				h.mu.Unlock()
+				if orphan {
+					h.driver.StopCapture()
+				}
+			}
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		msg := fmt.Sprintf("已切换分辨率至 %d×%d", req.Width, req.Height)
+		if req.Restore {
+			msg = fmt.Sprintf("已恢复原始分辨率 %d×%d", req.Width, req.Height)
+		}
+		writeRemoteJSON(w, http.StatusOK, map[string]any{"ok": true, "msg": msg})
 		return
 	}
 	w.WriteHeader(http.StatusNotFound)
@@ -651,6 +941,10 @@ func (h *nativeRemoteHost) handleSessionDelete(w http.ResponseWriter, r *http.Re
 	}
 	if r.Method != http.MethodDelete {
 		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	if !isSameOriginMutatingRequest(r) {
+		w.WriteHeader(http.StatusForbidden)
 		return
 	}
 	sid := strings.TrimSpace(strings.TrimPrefix(r.URL.Path, "/api/sessions/"))
@@ -825,7 +1119,144 @@ func (h *nativeRemoteHost) ensureCaptureStarted(cfg nativeCaptureConfig) error {
 	} else {
 		log.Printf("native-remote: system audio loopback unavailable (%v) — continuing video-only", err)
 	}
+	h.startClipboardWatcher()
 	return nil
+}
+
+func (h *nativeRemoteHost) startClipboardWatcher() {
+	h.mu.Lock()
+	if h.clipStopCh != nil || len(h.sessions) == 0 {
+		h.mu.Unlock()
+		return
+	}
+	ch := make(chan struct{})
+	cctx, ccancel := context.WithCancel(context.Background())
+	h.clipStopCh = ch
+	h.clipCancel = ccancel
+	h.mu.Unlock()
+
+	go func(stopCh <-chan struct{}, clipCtx context.Context) {
+		// Initialize baseline clipboard outside h.mu under dedicated clipMu
+		h.clipMu.Lock()
+		h.lastClipText = h.driver.GetClipboard()
+		h.clipMu.Unlock()
+
+		ticker := time.NewTicker(450 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopCh:
+				return
+			case <-ticker.C:
+			}
+			h.clipMu.Lock()
+			cur := h.driver.GetClipboard()
+			if cur == "" || len(cur) > 256*1024 || cur == h.lastClipText {
+				h.clipMu.Unlock()
+				continue
+			}
+			h.lastClipText = cur
+			h.clipMu.Unlock()
+
+			h.mu.Lock()
+			targets := make([]*nativeViewerSession, 0, len(h.sessions))
+			for _, s := range h.sessions {
+				if !s.closed.Load() {
+					targets = append(targets, s)
+				}
+			}
+			h.mu.Unlock()
+			if len(targets) == 0 {
+				continue
+			}
+
+			payload := map[string]any{"type": "clipboard", "text": cur}
+			for _, s := range targets {
+				if p := s.getRTCPeer(); p != nil && p.SendCtrlJSON(payload) {
+					continue
+				}
+				if s.conn != nil {
+					h.sendJSON(clipCtx, s.conn, payload)
+				}
+			}
+		}
+	}(ch, cctx)
+}
+
+func (h *nativeRemoteHost) hasOtherNonH265Session(excludeSID string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for id, s := range h.sessions {
+		if id == excludeSID || s.closed.Load() {
+			continue
+		}
+		p := s.getRTCPeer()
+		if p == nil || !p.connected.Load() || p.videoCodec != remoteCodecH265 {
+			return true
+		}
+	}
+	return false
+}
+
+// reconcileCaptureCodec keeps the host's hardware encoder aligned with active CONNECTED WebRTC peers
+// (H.265 only when every active session has a connected H.265 peer, otherwise H.264 unless explicitly JPEG).
+func (h *nativeRemoteHost) reconcileCaptureCodec() {
+	h.mu.Lock()
+	if !h.capActive || h.capCfg.Codec == "jpeg" {
+		h.mu.Unlock()
+		return
+	}
+	h265Peers := 0
+	h264Peers := 0
+	nonRTCPeers := 0
+	var downgradeH265 []*nativeViewerSession
+	for _, s := range h.sessions {
+		if s.closed.Load() {
+			continue
+		}
+		if p := s.getRTCPeer(); p != nil && p.connected.Load() {
+			if p.videoCodec == remoteCodecH265 {
+				h265Peers++
+				downgradeH265 = append(downgradeH265, s)
+			} else {
+				h264Peers++
+			}
+		} else {
+			nonRTCPeers++
+		}
+	}
+	wantCodec := h.capCfg.Codec
+	if h265Peers > 0 && h264Peers == 0 && nonRTCPeers == 0 && h.driver.SupportsH265() {
+		wantCodec = "h265"
+	} else if h.driver.SupportsH264() {
+		wantCodec = "h264"
+	}
+	changed := wantCodec != h.capCfg.Codec
+	if changed {
+		h.capCfg.Codec = wantCodec
+		h.codecSwitchedAt = time.Now()
+		h.lastKeyFrame = nil
+		h.lastAdaptKbps = 0
+	}
+	cfg := h.capCfg
+	h.mu.Unlock()
+
+	if changed {
+		log.Printf("native-remote: switching host encoder to %s (h265Peers=%d h264Peers=%d nonRTC=%d)", wantCodec, h265Peers, h264Peers, nonRTCPeers)
+		_ = h.driver.UpdateCapture(cfg)
+		h.driver.ForceKeyFrame()
+		// If multi-viewer or capability change forced downgrade H.265 -> H.264, notify connected H.265 peers cleanly
+		if wantCodec == "h264" && len(downgradeH265) > 0 {
+			for _, s := range downgradeH265 {
+				if p := s.getRTCPeer(); p != nil && p.videoCodec == remoteCodecH265 && p.renegotSent.CompareAndSwap(false, true) && s.conn != nil {
+					go h.sendJSON(context.Background(), s.conn, map[string]any{
+						"type":  "rtc_renegotiate",
+						"codec": "h264",
+					})
+				}
+			}
+		}
+	}
 }
 
 func (h *nativeRemoteHost) onAudioFrame(a nativeAudioFrame) {
@@ -855,8 +1286,18 @@ func (h *nativeRemoteHost) removeSession(sid string) {
 	}
 	stopCap := len(h.sessions) == 0 && h.capActive
 	stopAudio := len(h.sessions) == 0 && h.audioActive
+	noMoreSessions := len(h.sessions) == 0
+	var clipStop chan struct{}
+	var clipCancel context.CancelFunc
+	if noMoreSessions && h.clipStopCh != nil {
+		clipStop = h.clipStopCh
+		clipCancel = h.clipCancel
+		h.clipStopCh = nil
+		h.clipCancel = nil
+	}
 	if stopCap {
 		h.capActive = false
+		h.capCfg.Codec = "h264"
 		h.lastKeyFrame = nil
 		h.lastAdaptKbps = 0
 	}
@@ -865,7 +1306,15 @@ func (h *nativeRemoteHost) removeSession(sid string) {
 	}
 	h.mu.Unlock()
 
+	if clipCancel != nil {
+		clipCancel()
+	}
+	if clipStop != nil {
+		close(clipStop)
+	}
+	autoLock := false
 	if ok && sess != nil {
+		autoLock = sess.autoLockOnDisconnect.Load()
 		sess.closed.Store(true)
 		sess.closeRTCPeer()
 		if sess.cancel != nil {
@@ -875,12 +1324,20 @@ func (h *nativeRemoteHost) removeSession(sid string) {
 			_ = sess.conn.Close(websocket.StatusNormalClosure, "closed")
 		}
 	}
+	if noMoreSessions {
+		h.restoreHostMuteIfNeeded()
+	}
+	if autoLock {
+		_ = h.driver.LockScreen()
+	}
 	if stopAudio {
 		h.driver.StopAudio()
 	}
 	if stopCap {
 		h.driver.StopCapture()
 		log.Printf("native-remote: last viewer disconnected — capture & audio stopped (0%% idle CPU)")
+	} else {
+		h.reconcileCaptureCodec()
 	}
 }
 
@@ -896,7 +1353,7 @@ func (h *nativeRemoteHost) sendJSON(ctx context.Context, conn *websocket.Conn, v
 
 func (h *nativeRemoteHost) sendHello(ctx context.Context, sess *nativeViewerSession) {
 	perms := h.driver.CheckPermissions()
-	displays := h.driver.ListDisplays()
+	displays := h.enrichDisplays(h.driver.ListDisplays())
 	h.mu.Lock()
 	activeDisp := h.activeDispID
 	if activeDisp == "" && len(displays) > 0 {
@@ -907,6 +1364,7 @@ func (h *nativeRemoteHost) sendHello(ctx context.Context, sess *nativeViewerSess
 	if !h.driver.SupportsH264() {
 		codec = "jpeg"
 	}
+	hostMuted := h.hostMuted
 	h.mu.Unlock()
 	h.sendJSON(ctx, sess.conn, map[string]any{
 		"type":            "hello",
@@ -918,7 +1376,10 @@ func (h *nativeRemoteHost) sendHello(ctx context.Context, sess *nativeViewerSess
 		"screenRecording": perms.ScreenRecording,
 		"codec":           codec,
 		"webrtc":          h.driver.SupportsH264(),
+		"h265":            h.driver.SupportsH265(),
 		"audio":           true,
+		"hostMuted":       hostMuted,
+		"fileTransfer":    true,
 		"iceServers":      h.getICEServers(),
 	})
 }
@@ -942,6 +1403,8 @@ func (h *nativeRemoteHost) onEncodedFrame(f nativeFrame) {
 	if f.IsKey && (f.Codec == remoteCodecH264 || f.Codec == remoteCodecJPEG) {
 		h.lastKeyFrame = pkt
 	}
+	capCodec := h.capCfg.Codec
+	switchedAt := h.codecSwitchedAt
 	targets := make([]*nativeViewerSession, 0, len(h.sessions))
 	for _, s := range h.sessions {
 		if !s.closed.Load() {
@@ -952,13 +1415,29 @@ func (h *nativeRemoteHost) onEncodedFrame(f nativeFrame) {
 
 	needForceKey := false
 	for _, s := range targets {
-		if f.Codec == remoteCodecH264 {
+		if f.Codec == remoteCodecH264 || f.Codec == remoteCodecH265 {
 			if p := s.getRTCPeer(); p != nil && p.connected.Load() {
-				p.EnqueueFrame(f)
-				// Once the browser confirms WebRTC <video> playback, stop sending duplicate WS frames
-				if s.rtcVideoActive.Load() {
-					continue
+				if p.videoCodec == f.Codec {
+					p.EnqueueFrame(f)
+					// Once the browser confirms WebRTC <video> playback, stop sending duplicate WS frames
+					if s.rtcVideoActive.Load() {
+						continue
+					}
+				} else if p.videoCodec == remoteCodecH265 && f.Codec == remoteCodecH264 {
+					// Ignore brief in-flight H.264 frames during async H.264 -> H.265 encoder switchover;
+					// only trigger H.264 renegotiation if hardware HEVC actually became unavailable or switch grace elapsed.
+					gracePassed := switchedAt.IsZero() || time.Since(switchedAt) > 900*time.Millisecond
+					if (!h.driver.SupportsH265() || capCodec == "h264" || gracePassed) && p.renegotSent.CompareAndSwap(false, true) && s.conn != nil {
+						go h.sendJSON(context.Background(), s.conn, map[string]any{
+							"type":  "rtc_renegotiate",
+							"codec": "h264",
+						})
+					}
 				}
+			}
+			// Legacy WebCodecs WS fallback only accepts H.264 (H.265 rides strictly over WebRTC RTP)
+			if f.Codec == remoteCodecH265 {
+				continue
 			}
 			if f.IsKey {
 				// Keyframe clears any previous P-frame drop gap cleanly
@@ -1047,10 +1526,11 @@ func (h *nativeRemoteHost) handleControlMessage(ctx context.Context, sess *nativ
 		MaxWidth  int      `json:"maxWidth"`
 		MaxHeight int      `json:"maxHeight"`
 		// WebRTC signaling over authenticated WS
-		SDP       string          `json:"sdp"`
-		Candidate json.RawMessage `json:"candidate"`
-		Active    bool            `json:"active"`
-		Enabled   bool            `json:"enabled"`
+		SDP                  string          `json:"sdp"`
+		Candidate            json.RawMessage `json:"candidate"`
+		Active               bool            `json:"active"`
+		Enabled              bool            `json:"enabled"`
+		AutoLockOnDisconnect *bool           `json:"autoLockOnDisconnect"`
 		// Mouse / Wheel / Key / Text / Clipboard
 		Ev     string  `json:"ev"`
 		NX     float64 `json:"nx"`
@@ -1074,15 +1554,22 @@ func (h *nativeRemoteHost) handleControlMessage(ctx context.Context, sess *nativ
 	case "ping":
 		reply(map[string]any{"type": "pong", "t": msg.T})
 	case "rtc_offer":
-		go func(sdp string) {
-			ansSDP, err := h.startWebRTCPeer(ctx, sess, sdp)
+		seq := sess.offerSeq.Add(1)
+		go func(sdp string, codecPref string, offerSeq uint64) {
+			ansSDP, negCodec, err := h.startWebRTCPeer(ctx, sess, sdp, codecPref, offerSeq)
 			if err != nil {
+				if errors.Is(err, errStaleRTCOffer) {
+					return
+				}
 				log.Printf("native-remote: rtc_offer failed (sid=%s): %v", sess.id, err)
 				h.sendJSON(ctx, sess.conn, map[string]any{"type": "rtc_error", "error": err.Error()})
 				return
 			}
-			h.sendJSON(ctx, sess.conn, map[string]any{"type": "rtc_answer", "sdp": ansSDP})
-		}(msg.SDP)
+			if sess.offerSeq.Load() != offerSeq {
+				return
+			}
+			h.sendJSON(ctx, sess.conn, map[string]any{"type": "rtc_answer", "sdp": ansSDP, "codec": negCodec})
+		}(msg.SDP, msg.Codec, seq)
 	case "rtc_ice":
 		if len(msg.Candidate) > 0 {
 			var init webrtc.ICECandidateInit
@@ -1118,12 +1605,14 @@ func (h *nativeRemoteHost) handleControlMessage(ctx context.Context, sess *nativ
 			cfg.MaxMbps = msg.MaxMbps
 		}
 		if h.driver.SupportsH264() {
-			wantCodec := "jpeg"
-			if supportsH264 {
-				wantCodec = "h264"
-			}
-			if cfg.Codec != wantCodec {
-				cfg.Codec = wantCodec
+			// Preserve active H.265 stream for multi-viewer / reconnect until WebRTC negotiation reconciles codec
+			if !supportsH264 {
+				if cfg.Codec != "jpeg" {
+					cfg.Codec = "jpeg"
+					h.lastKeyFrame = nil
+				}
+			} else if cfg.Codec == "jpeg" || cfg.Codec == "" {
+				cfg.Codec = "h264"
 				h.lastKeyFrame = nil
 			}
 		}
@@ -1154,12 +1643,23 @@ func (h *nativeRemoteHost) handleControlMessage(ctx context.Context, sess *nativ
 		if msg.Quality >= 45 && msg.Quality <= 95 {
 			cfg.Quality = msg.Quality
 		}
-		if msg.Codec == "h264" || msg.Codec == "jpeg" {
-			if h.driver.SupportsH264() && cfg.Codec != msg.Codec {
-				cfg.Codec = msg.Codec
+		if msg.AutoLockOnDisconnect != nil {
+			sess.autoLockOnDisconnect.Store(*msg.AutoLockOnDisconnect)
+		}
+		if msg.Codec == "h265" || msg.Codec == "h264" || msg.Codec == "jpeg" {
+			want := msg.Codec
+			if want == "h265" && !h.driver.SupportsH265() {
+				want = "h264"
+			}
+			if (want == "h264" || want == "h265") && !h.driver.SupportsH264() {
+				want = "jpeg"
+			}
+			if cfg.Codec != want {
+				cfg.Codec = want
+				h.codecSwitchedAt = time.Now()
 				h.lastKeyFrame = nil
 			}
-			if msg.Codec == "jpeg" {
+			if want == "jpeg" {
 				sess.rtcVideoActive.Store(false)
 			}
 		}
@@ -1167,7 +1667,14 @@ func (h *nativeRemoteHost) handleControlMessage(ctx context.Context, sess *nativ
 		h.lastAdaptKbps = 0
 		h.mu.Unlock()
 		if needRestart {
-			_ = h.driver.StartCapture(cfg, h.onEncodedFrame)
+			if err := h.driver.StartCapture(cfg, h.onEncodedFrame); err == nil {
+				h.mu.Lock()
+				orphan := len(h.sessions) == 0 || !h.capActive
+				h.mu.Unlock()
+				if orphan {
+					h.driver.StopCapture()
+				}
+			}
 			h.sendHello(ctx, sess)
 		} else {
 			_ = h.driver.UpdateCapture(cfg)
@@ -1209,9 +1716,21 @@ func (h *nativeRemoteHost) handleControlMessage(ctx context.Context, sess *nativ
 		h.driver.InjectText(msg.Text)
 	case "clipboard":
 		if msg.Text != "" {
-			h.driver.SetClipboard(msg.Text)
+			if len(msg.Text) <= 256*1024 {
+				h.clipMu.Lock()
+				h.driver.SetClipboard(msg.Text)
+				// Re-read after SetClipboard to capture OS newline normalization and prevent echo loop
+				if actual := h.driver.GetClipboard(); actual != "" {
+					h.lastClipText = actual
+				} else {
+					h.lastClipText = msg.Text
+				}
+				h.clipMu.Unlock()
+			}
 		} else {
+			h.clipMu.Lock()
 			txt := h.driver.GetClipboard()
+			h.clipMu.Unlock()
 			reply(map[string]any{"type": "clipboard", "text": txt})
 		}
 	}

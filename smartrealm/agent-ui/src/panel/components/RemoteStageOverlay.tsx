@@ -12,6 +12,7 @@ import type {
   PanelTab,
   RemoteDeskSessionInfo,
   RemoteDisplayInfo,
+  RemoteFileEntry,
   RemoteStreamStats,
 } from '../../shared/types';
 
@@ -44,7 +45,8 @@ export interface RemoteStageSession {
   activeDisplayId: string;
   platform: string;
   codec: string;
-  hdr: boolean;
+  activeCodec?: string;
+  h265Supported?: boolean;
   viewMode: 'fit' | 'actual';
   audio: boolean;
   remoteCursor: boolean;
@@ -80,8 +82,16 @@ interface RemoteStageOverlayProps {
   onToast: (msg: string, isErr?: boolean) => void;
 }
 
-type RcSubKey = '' | 'display' | 'quality' | 'window' | 'sound' | 'security' | 'more';
+type RcSubKey = '' | 'display' | 'quality' | 'window' | 'sound' | 'keys' | 'security' | 'more';
 type RcSub2Key = '' | 'modes' | 'customMbps';
+
+function fmtFileBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
 
 function getLocalViewportNativeRes() {
   const dpr = Math.max(1, window.devicePixelRatio || 1);
@@ -110,7 +120,8 @@ function createSessionObj(embedUrl: string, label: string, meta?: OpenStageMeta)
     activeDisplayId: '',
     platform: '',
     codec: 'auto',
-    hdr: false,
+    activeCodec: '',
+    h265Supported: false,
     viewMode: 'fit',
     audio: true,
     remoteCursor: true,
@@ -144,8 +155,15 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
     const [rcSub2, setRcSub2] = useState<RcSub2Key>('');
     const [subTop, setSubTop] = useState(0);
     const [sub2Top, setSub2Top] = useState(0);
-    const [vddOpen, setVddOpen] = useState(false);
     const [retryCode, setRetryCode] = useState('');
+    const [filesOpen, setFilesOpen] = useState(false);
+    const [filesLoading, setFilesLoading] = useState(false);
+    const [filesErr, setFilesErr] = useState('');
+    const [filesDir, setFilesDir] = useState('desktop');
+    const [filesDirLabel, setFilesDirLabel] = useState('桌面');
+    const [filesParent, setFilesParent] = useState('');
+    const [filesEntries, setFilesEntries] = useState<RemoteFileEntry[]>([]);
+    const [uploadStatus, setUploadStatus] = useState<{ name: string; pct: number } | null>(null);
 
     const sessionsRef = useRef<RemoteStageSession[]>([]);
     const activeIdRef = useRef<string | null>(null);
@@ -156,6 +174,9 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
     const barPeekTimerRef = useRef<number | null>(null);
     const stageBodyRef = useRef<HTMLDivElement>(null);
     const subPanelRef = useRef<HTMLDivElement>(null);
+    const fileInputRef = useRef<HTMLInputElement>(null);
+    const filesDirRef = useRef('desktop');
+    filesDirRef.current = filesDir;
 
     sessionsRef.current = sessions;
     activeIdRef.current = activeId;
@@ -241,6 +262,9 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
         setActiveId(id);
         activeIdRef.current = id;
         setRetryCode('');
+        setFilesOpen(false);
+        setFilesEntries([]);
+        setUploadStatus(null);
         if (isRemoteWindowMode && sess) {
           document.title = `远程桌面 · ${sess.name}`;
           apiPost('/api/action', { action: 'setRemoteWindowTitle', title: `远程桌面 · ${sess.name}` }).catch(
@@ -691,15 +715,57 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
                 ? '对方 Mac 未授予「屏幕录制」权限（热更新后原授权可能失效，请在对方「系统设置 → 隐私与安全性 → 屏幕与系统录音」中删除旧项后重新添加「灵域」并重启应用）。'
                 : s.connectError,
               codec: d.codec ? String(d.codec) : s.codec,
-              hdr: typeof d.hdr === 'boolean' ? d.hdr : s.hdr,
+              activeCodec: d.activeCodec ? String(d.activeCodec) : s.activeCodec,
+              h265Supported: typeof d.h265Supported === 'boolean' ? d.h265Supported : s.h265Supported,
+              hostMuted: typeof d.hostMuted === 'boolean' ? d.hostMuted : s.hostMuted,
               viewMode: d.viewMode === 'actual' || d.viewMode === 'fit' ? d.viewMode : s.viewMode,
               audio: typeof d.audio === 'boolean' ? d.audio : s.audio,
               remoteCursor: typeof d.remoteCursor === 'boolean' ? d.remoteCursor : s.remoteCursor,
               prefs: nextFps !== s.prefs.fps ? { ...s.prefs, fps: nextFps } : s.prefs,
             };
           });
-        } else if (d.type === 'sr-vdd-needed') {
-          setVddOpen(true);
+        } else if (d.type === 'sr-toast' && d.msg) {
+          onToast(String(d.msg), !!d.isErr);
+        } else if (d.type === 'sr-remote-clipboard' && typeof d.text === 'string' && d.text) {
+          try {
+            navigator.clipboard?.writeText(d.text).catch(() => {});
+          } catch {
+            // ignore
+          }
+        } else if (d.type === 'sr-host-op-result') {
+          if (!d.ok) {
+            if (d.op === 'mute' || d.op === 'unmute') {
+              updateSession(sid, (s) => ({ ...s, hostMuted: d.op === 'unmute' }));
+            }
+            onToast(String(d.error || '被控端指令执行失败'), true);
+          }
+        } else if (d.type === 'sr-file-list-result') {
+          if (sid !== activeIdRef.current) return;
+          setFilesLoading(false);
+          if (d.ok) {
+            setFilesErr('');
+            setFilesDir(String(d.dir || 'desktop'));
+            setFilesDirLabel(String(d.dirLabel || '目录'));
+            setFilesParent(String(d.parent || ''));
+            setFilesEntries(Array.isArray(d.entries) ? (d.entries as RemoteFileEntry[]) : []);
+          } else {
+            setFilesErr(String(d.error || '获取远端文件列表失败'));
+          }
+        } else if (d.type === 'sr-file-upload-progress') {
+          if (sid !== activeIdRef.current) return;
+          setUploadStatus({ name: String(d.name || '文件'), pct: Number(d.pct) || 0 });
+        } else if (d.type === 'sr-file-uploaded') {
+          if (sid === activeIdRef.current) {
+            setUploadStatus(null);
+          }
+          if (d.ok) {
+            onToast(String(d.msg || '文件已发送至对方设备'));
+            if (sid === activeIdRef.current) {
+              frameCmd('sr-file-list', { dir: filesDirRef.current || 'desktop' }, sid);
+            }
+          } else {
+            onToast(String(d.error || '文件上传失败'), true);
+          }
         } else if (d.type === 'sr-mode-applied') {
           if (!d.ok && d.error) onToast(String(d.error), true);
           else if (d.ok) onToast(String(d.msg || '显示配置已生效'));
@@ -708,9 +774,9 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
 
       window.addEventListener('message', onMessage);
       return () => window.removeEventListener('message', onMessage);
-    }, [clearSessionTimers, onToast, reconnectSessionFresh, toggleHideBar, updateSession]);
+    }, [clearSessionTimers, frameCmd, onToast, reconnectSessionFresh, toggleHideBar, updateSession]);
 
-    // Global remote desktop hotkeys (Ctrl+Alt+Arrow, Ctrl+Alt+G, Esc for menu/vdd)
+    // Global remote desktop hotkeys (Ctrl+Alt+Arrow, Ctrl+Alt+G, Esc for menu/files)
     useEffect(() => {
       const onKeyDown = (e: KeyboardEvent) => {
         const active = isRemoteWindowMode || openRef.current;
@@ -725,13 +791,13 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
           return;
         }
         if (e.key === 'Escape') {
-          if (vddOpen) setVddOpen(false);
+          if (filesOpen) setFilesOpen(false);
           else if (ctrlOpen) closeCtrlMenu();
         }
       };
       document.addEventListener('keydown', onKeyDown);
       return () => document.removeEventListener('keydown', onKeyDown);
-    }, [closeCtrlMenu, ctrlOpen, frameCmd, toggleHideBar, vddOpen]);
+    }, [closeCtrlMenu, ctrlOpen, filesOpen, frameCmd, toggleHideBar]);
 
     const activeSess = sessions.find((s) => s.id === activeId) || null;
 
@@ -779,45 +845,60 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
       frameCmd('sr-toggle-sound', { enabled: nextAudio });
     }
 
+    function openRemoteFilesModal(targetDir = 'desktop') {
+      closeCtrlMenu();
+      setFilesOpen(true);
+      setFilesLoading(true);
+      setFilesErr('');
+      frameCmd('sr-file-list', { dir: targetDir });
+    }
+
+    function loadRemoteDir(targetDir: string) {
+      setFilesLoading(true);
+      setFilesErr('');
+      frameCmd('sr-file-list', { dir: targetDir });
+    }
+
     function applyDisplayMode(displayId: string, width: number, height: number, hiDPI: boolean, restore: boolean) {
-      frameCmd('sr-set-mode', { displayId, width, height, hiDPI, restore });
+      const disp = activeSess?.displays.find((d) => d.id === displayId);
+      frameCmd('sr-set-mode', {
+        displayId,
+        width,
+        height,
+        refreshHz: disp?.refreshRate || 0,
+        hiDPI,
+        restore,
+      });
       onToast(restore ? '正在恢复原始分辨率…' : `正在切换分辨率至 ${width}×${height}…`);
     }
 
-    function addVirtualDisplay() {
-      if (!activeSess) return;
-      const loc = getLocalViewportNativeRes();
-      const isMacHost = activeSess.platform === 'macos';
-      const w = isMacHost ? Math.round(loc.w / loc.dpr) : loc.w;
-      const h = isMacHost ? Math.round(loc.h / loc.dpr) : loc.h;
-      frameCmd('sr-add-virtual', { width: w, height: h, hiDPI: isMacHost && loc.dpr >= 1.5 });
-      onToast(`正在创建超级屏（${loc.w}×${loc.h}）…`);
-    }
-
-    function removeVirtualDisplay(displayId: string) {
-      frameCmd('sr-remove-virtual', { displayId });
-      onToast('正在退出超级屏并恢复物理显示器…');
-    }
-
-    function followLocalSuperRes() {
+    function followLocalBestMode() {
       if (!activeSess) return;
       const loc = getLocalViewportNativeRes();
       const cur =
         activeSess.displays.find((d) => d.id === activeSess.activeDisplayId) || activeSess.displays[0];
-      if (cur && cur.isVirtual) {
-        frameCmd('sr-add-virtual', {
-          width: loc.w,
-          height: loc.h,
-          hiDPI: activeSess.platform === 'macos' && loc.dpr >= 1.5,
-        });
-        onToast(`正在将超级屏调整为 ${loc.w}×${loc.h}…`);
+      if (!cur || !Array.isArray(cur.modes) || cur.modes.length === 0) {
+        onToast('正在读取对方支持的分辨率列表，请稍后重试', true);
+        frameCmd('sr-get-status');
         return;
       }
-      if (cur && Array.isArray(cur.modes) && cur.modes.some((m) => m[0] === loc.w && m[1] === loc.h)) {
-        applyDisplayMode(cur.id, loc.w, loc.h, activeSess.platform === 'macos' && loc.dpr >= 1.5, false);
-        return;
+      const wantHi = activeSess.platform === 'macos' && loc.dpr >= 1.5;
+      const targetW = activeSess.platform === 'macos' ? Math.round(loc.w / loc.dpr) : loc.w;
+      const targetH = activeSess.platform === 'macos' ? Math.round(loc.h / loc.dpr) : loc.h;
+      let best = cur.modes[0];
+      let bestScore = Number.POSITIVE_INFINITY;
+      for (const m of cur.modes) {
+        const mw = Number(m[0]) || 0;
+        const mh = Number(m[1]) || 0;
+        const mHi = Number(m[2]) >= 2;
+        if (mw <= 0 || mh <= 0) continue;
+        const score = Math.abs(mw - targetW) + Math.abs(mh - targetH) + (mHi === wantHi ? 0 : 120);
+        if (score < bestScore) {
+          bestScore = score;
+          best = m;
+        }
       }
-      addVirtualDisplay();
+      applyDisplayMode(cur.id, best[0], best[1], Number(best[2]) >= 2, false);
     }
 
     function restoreHostNativeRes() {
@@ -825,8 +906,25 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
       const cur =
         activeSess.displays.find((d) => d.id === activeSess.activeDisplayId) || activeSess.displays[0];
       if (!cur) return;
-      if (cur.isVirtual) removeVirtualDisplay(cur.id);
-      else applyDisplayMode(cur.id, 0, 0, false, true);
+      applyDisplayMode(cur.id, 0, 0, false, true);
+    }
+
+    async function manualPushClipboard() {
+      try {
+        if (!navigator.clipboard?.readText) {
+          onToast('当前环境不支持读取本机剪贴板，请直接在远端按粘贴快捷键', true);
+          return;
+        }
+        const txt = await navigator.clipboard.readText();
+        if (!txt) {
+          onToast('本机剪贴板当前为空');
+          return;
+        }
+        frameCmd('sr-clipboard-sync', { text: txt });
+        onToast('已同步本机剪贴板到远端');
+      } catch {
+        onToast('读取本机剪贴板被系统拦截，请直接点击远端画面后按粘贴快捷键', true);
+      }
     }
 
     function openSubMenu(key: RcSubKey, anchor?: HTMLElement | null) {
@@ -859,7 +957,10 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
     const locRes = getLocalViewportNativeRes();
     const curW = curDisp ? Number(curDisp.pixelWidth) || Number(curDisp.width) || 0 : 0;
     const curH = curDisp ? Number(curDisp.pixelHeight) || Number(curDisp.height) || 0 : 0;
-    const isMatched = curW > 0 && Math.abs(curW - locRes.w) <= 32 && Math.abs(curH - locRes.h) <= 32;
+    const isMatched =
+      curW > 0 &&
+      Math.abs(curW - locRes.w) <= 64 &&
+      Math.abs(curH - locRes.h) <= Math.round(64 * locRes.dpr);
     const maxHz = curDisp?.refreshRate ? Math.round(curDisp.refreshRate) : 120;
     const fpsChoices = maxHz >= 140 ? [144, 90, 60, 30] : [120, 90, 60, 30];
 
@@ -948,6 +1049,27 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
             )}
           </div>
           <div className="remote-bar-right" data-nodrag="1">
+            <button
+              className="remote-icon-btn"
+              type="button"
+              id="btnTopFiles"
+              onClick={() => openRemoteFilesModal('desktop')}
+              data-tip="双向文件传输（也支持直接拖拽本地文件到画面上传到对方桌面）"
+              aria-label="文件传输"
+            >
+              <svg
+                viewBox="0 0 24 24"
+                width="15"
+                height="15"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+              </svg>
+            </button>
             <button
               className={`remote-icon-btn ${muted ? 'muted' : ''}`}
               type="button"
@@ -1072,6 +1194,13 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
             <div className="remote-net-hud" id="remoteNetHud">
               <div>{fmtElapsed(nowMs - (activeSess.startedAt || nowMs))}</div>
               <div>{stats?.netType || 'P2P 直连'}</div>
+              <div>
+                {(stats?.codec || activeSess.activeCodec || 'h264').toUpperCase() === 'H265'
+                  ? 'H.265 硬编'
+                  : (stats?.codec || activeSess.activeCodec || 'h264').toUpperCase() === 'H264'
+                    ? 'H.264 硬编'
+                    : 'JPEG'}
+              </div>
               <div>{`${stats?.fps || 0} fps`}</div>
               <div>{`${(stats?.mbps || 0) > 0 ? (stats?.mbps || 0).toFixed(1) : '0.0'} Mbps`}</div>
               <div>{`${typeof stats?.rtt === 'number' && stats.rtt >= 0 ? stats.rtt : '--'} ms`}</div>
@@ -1084,6 +1213,7 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
                   ? `${stats?.width}×${stats?.height}`
                   : 'auto'}
               </div>
+              <div>{activeSess.audio === false ? '音频静音' : 'Opus 48kHz'}</div>
             </div>
           )}
 
@@ -1146,52 +1276,184 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
             </div>
           </div>
 
-          {/* Windows Super Screen Virtual Driver Guide Modal */}
-          {vddOpen && (
+          {/* Bidirectional Remote File Transfer Modal */}
+          {filesOpen && activeSess && (
             <div
               className="modal-backdrop open"
-              id="vddInstallModal"
+              id="remoteFilesModal"
               onClick={(e) => {
-                if (e.target === e.currentTarget) setVddOpen(false);
+                if (e.target === e.currentTarget) setFilesOpen(false);
               }}
             >
-              <div className="modal" style={{ maxWidth: 420 }}>
+              <div className="modal" style={{ maxWidth: 560, width: '92vw' }}>
                 <div className="modal-head">
                   <div className="modal-head-left">
                     <div className="modal-icon">
                       <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2">
-                        <rect x="2" y="3" width="20" height="14" rx="2" />
-                        <line x1="8" y1="21" x2="16" y2="21" />
-                        <line x1="12" y1="17" x2="12" y2="21" />
+                        <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
                       </svg>
                     </div>
                     <div>
-                      <div className="modal-title">需在被控 Windows 安装超级屏驱动</div>
-                      <div className="modal-sub">仅首次使用超级屏需要安装一次（约 5 秒）</div>
+                      <div className="modal-title">{`文件传输 · ${activeSess.name}`}</div>
+                      <div className="modal-sub">支持双向传文件，也可直接将本地文件拖入远程画面上传到对方桌面</div>
                     </div>
                   </div>
-                  <button className="modal-close" type="button" onClick={() => setVddOpen(false)} aria-label="关闭">
+                  <button className="modal-close" type="button" onClick={() => setFilesOpen(false)} aria-label="关闭">
                     &times;
                   </button>
                 </div>
-                <div style={{ fontSize: 12.5, lineHeight: 1.65, color: 'var(--text-2)', padding: '2px 2px 6px' }}>
-                  被控端 Windows 尚未安装微软签名虚拟显示器驱动（VDD）。点击下方按钮会在被控端弹出驱动安装界面，点一下{' '}
-                  <b>Add Virtual Display</b> 并同意 Windows UAC 提示即可完成；完成后随时可自由匹配本机高分屏与高刷。
-                </div>
-                <div className="modal-foot">
-                  <button className="btn" type="button" onClick={() => setVddOpen(false)}>
-                    暂不安装
+
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginBottom: 10 }}>
+                  <button className="btn btn-sm" type="button" onClick={() => loadRemoteDir('desktop')}>
+                    桌面
                   </button>
-                  <button
-                    className="btn btn-primary"
-                    type="button"
-                    onClick={() => {
-                      setVddOpen(false);
-                      frameCmd('sr-host-op', { op: 'install-vdd' });
-                      onToast('已在被控 Windows 打开虚拟屏驱动安装界面，请点击 Add Virtual Display 并确认授权');
+                  <button className="btn btn-sm" type="button" onClick={() => loadRemoteDir('downloads')}>
+                    下载
+                  </button>
+                  <button className="btn btn-sm" type="button" onClick={() => loadRemoteDir('home')}>
+                    主目录
+                  </button>
+                  {filesParent && (
+                    <button className="btn btn-sm" type="button" onClick={() => loadRemoteDir(filesParent)}>
+                      ↑ 上级目录
+                    </button>
+                  )}
+                  <button className="btn btn-sm" type="button" onClick={() => loadRemoteDir(filesDir || 'desktop')}>
+                    刷新
+                  </button>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    multiple
+                    style={{ display: 'none' }}
+                    onChange={(e) => {
+                      const files = e.target.files ? Array.from(e.target.files) : [];
+                      if (files.length > 0) {
+                        frameCmd('sr-file-upload-files', { dir: filesDir || 'desktop', files });
+                      }
+                      e.target.value = '';
                     }}
+                  />
+                  <button
+                    className="btn btn-sm btn-primary"
+                    type="button"
+                    style={{ marginLeft: 'auto' }}
+                    onClick={() => fileInputRef.current?.click()}
                   >
-                    在被控端打开驱动安装
+                    上传文件到此目录
+                  </button>
+                </div>
+
+                <div
+                  className="mono"
+                  style={{
+                    fontSize: 11.5,
+                    color: 'var(--muted)',
+                    marginBottom: 8,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {`当前位置（${filesDirLabel}）：${filesDir}`}
+                </div>
+
+                {uploadStatus && (
+                  <div style={{ marginBottom: 10 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 4 }}>
+                      <span>{`正在上传：${uploadStatus.name}`}</span>
+                      <span>{`${uploadStatus.pct}%`}</span>
+                    </div>
+                    <div style={{ height: 5, borderRadius: 99, background: 'var(--line)', overflow: 'hidden' }}>
+                      <div
+                        style={{
+                          height: '100%',
+                          width: `${Math.min(100, Math.max(0, uploadStatus.pct))}%`,
+                          background: '#0EA5E9',
+                          transition: 'width 0.12s linear',
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div
+                  style={{
+                    maxHeight: 320,
+                    overflowY: 'auto',
+                    border: '1px solid var(--line)',
+                    borderRadius: 10,
+                    background: 'var(--bg-soft, transparent)',
+                  }}
+                >
+                  {filesLoading ? (
+                    <div style={{ padding: 24, textAlign: 'center', fontSize: 12.5, color: 'var(--muted)' }}>
+                      正在读取远端目录…
+                    </div>
+                  ) : filesErr ? (
+                    <div style={{ padding: 20, textAlign: 'center', fontSize: 12.5, color: 'var(--danger, #ef4444)' }}>
+                      {filesErr}
+                    </div>
+                  ) : filesEntries.length === 0 ? (
+                    <div style={{ padding: 24, textAlign: 'center', fontSize: 12.5, color: 'var(--muted)' }}>
+                      当前目录为空，可点击右上角按钮或直接拖文件到远程桌面上传
+                    </div>
+                  ) : (
+                    filesEntries.map((ent) => (
+                      <div
+                        key={ent.path}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 10,
+                          padding: '8px 12px',
+                          borderBottom: '1px solid var(--line)',
+                          fontSize: 12.5,
+                        }}
+                      >
+                        <span style={{ opacity: 0.78 }}>{ent.isDir ? '📁' : '📄'}</span>
+                        <span
+                          style={{
+                            flex: 1,
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                            cursor: ent.isDir ? 'pointer' : 'default',
+                            fontWeight: ent.isDir ? 500 : 400,
+                          }}
+                          onClick={() => {
+                            if (ent.isDir) loadRemoteDir(ent.path);
+                          }}
+                        >
+                          {ent.name}
+                        </span>
+                        <span className="mono" style={{ fontSize: 11.5, color: 'var(--muted)' }}>
+                          {ent.isDir ? '文件夹' : fmtFileBytes(ent.size)}
+                        </span>
+                        {ent.isDir ? (
+                          <button className="btn btn-sm" type="button" onClick={() => loadRemoteDir(ent.path)}>
+                            打开
+                          </button>
+                        ) : (
+                          <button
+                            className="btn btn-sm"
+                            type="button"
+                            onClick={() => {
+                              frameCmd('sr-file-download', { path: ent.path });
+                              onToast(`开始下载：${ent.name}`);
+                            }}
+                          >
+                            下载
+                          </button>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                <div className="modal-foot">
+                  <button className="btn" type="button" onClick={() => setFilesOpen(false)}>
+                    关闭
                   </button>
                 </div>
               </div>
@@ -1293,6 +1555,36 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
                         <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
                       </svg>
                       <span>声音</span>
+                    </span>
+                    <span className="rc-right">›</span>
+                  </button>
+
+                  <button
+                    className="rc-item"
+                    type="button"
+                    onMouseEnter={() => openSubMenu('')}
+                    onClick={() => openRemoteFilesModal('desktop')}
+                  >
+                    <span className="rc-left">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                        <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+                      </svg>
+                      <span>双向文件传输</span>
+                    </span>
+                  </button>
+
+                  <button
+                    className={`rc-item ${rcSub === 'keys' ? 'hovered' : ''}`}
+                    type="button"
+                    onMouseEnter={(e) => openSubMenu('keys', e.currentTarget)}
+                    onClick={(e) => openSubMenu('keys', e.currentTarget)}
+                  >
+                    <span className="rc-left">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                        <rect x="2" y="4" width="20" height="16" rx="2" />
+                        <path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M8 12h.01M12 12h.01M16 12h.01M7 16h10" />
+                      </svg>
+                      <span>快捷组合键</span>
                     </span>
                     <span className="rc-right">›</span>
                   </button>
@@ -1415,13 +1707,13 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
                           className="rc-item"
                           type="button"
                           onClick={() => {
-                            followLocalSuperRes();
+                            followLocalBestMode();
                             closeCtrlMenu();
                           }}
                         >
                           <span className="rc-left">
                             {chk(isMatched)}
-                            <span>{`跟随当前显示屏（${locRes.w} × ${locRes.h}）`}</span>
+                            <span>{`匹配本机最接近分辨率（${locRes.w} × ${locRes.h}）`}</span>
                           </span>
                         </button>
                         {curDisp && (
@@ -1434,8 +1726,8 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
                             }}
                           >
                             <span className="rc-left">
-                              {chk(!isMatched && !curDisp.isVirtual)}
-                              <span>{`跟随被控端（${Number(curDisp.width) || curW} × ${Number(curDisp.height) || curH}）`}</span>
+                              {chk(!isMatched)}
+                              <span>{`恢复被控端原始分辨率（${Number(curDisp.width) || curW} × ${Number(curDisp.height) || curH}）`}</span>
                             </span>
                           </button>
                         )}
@@ -1451,36 +1743,6 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
                           </span>
                           <span className="rc-right">›</span>
                         </button>
-                        <div className="rc-sep" />
-                        {curDisp?.isVirtual ? (
-                          <button
-                            className="rc-item danger"
-                            type="button"
-                            onClick={() => {
-                              removeVirtualDisplay(curDisp.id);
-                              closeCtrlMenu();
-                            }}
-                          >
-                            <span className="rc-left">
-                              <span className="rc-chk" />
-                              <span>退出超级屏</span>
-                            </span>
-                          </button>
-                        ) : (
-                          <button
-                            className="rc-item"
-                            type="button"
-                            onClick={() => {
-                              addVirtualDisplay();
-                              closeCtrlMenu();
-                            }}
-                          >
-                            <span className="rc-left">
-                              <span className="rc-chk" />
-                              <span>{`切换使用超级屏（${locRes.w}×${locRes.h}）`}</span>
-                            </span>
-                          </button>
-                        )}
                       </>
                     )}
 
@@ -1552,31 +1814,16 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
                               {chk(activeSess.prefs.fps === f)}
                               <span>{`${f} 帧`}</span>
                             </span>
-                            {curDisp?.refreshRate && f > maxHz ? <span className="rc-right">需超级屏</span> : null}
+                            {curDisp?.refreshRate && f > maxHz ? <span className="rc-right">超屏刷新</span> : null}
                           </button>
                         ))}
                         <div className="rc-sep" />
-                        <button
-                          className="rc-item"
-                          type="button"
-                          onClick={() => {
-                            const nextHdr = !activeSess.hdr;
-                            updateSession(activeSess.id, (s) => ({ ...s, hdr: nextHdr }));
-                            frameCmd('sr-set-hdr', { hdr: nextHdr });
-                            onToast(nextHdr ? '正在开启 HDR 10-bit 色彩…' : '已切换回常规色彩');
-                          }}
-                        >
-                          <span className="rc-left">
-                            {chk(activeSess.hdr)}
-                            <span>HDR（高动态范围）</span>
-                          </span>
-                        </button>
-                        <div className="rc-sep" />
                         {(
                           [
-                            ['auto', '编码：自动'],
-                            ['H265', '编码：H.265'],
-                            ['H264', '编码：H.264（文字锐利）'],
+                            ['auto', activeSess.h265Supported ? '编码：自动（优先 H.265）' : '编码：自动（H.264 硬编）'],
+                            ['H265', activeSess.h265Supported ? '编码：H.265（省流高清）' : '编码：H.265（需硬件支持）'],
+                            ['H264', '编码：H.264（高兼容低延迟）'],
+                            ['JPEG', '编码：JPEG（兼容兜底）'],
                           ] as const
                         ).map(([codec, label]) => (
                           <button
@@ -1662,6 +1909,57 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
                       </>
                     )}
 
+                    {rcSub === 'keys' && (
+                      <>
+                        {(activeSess.platform === 'windows'
+                          ? ([
+                              ['任务管理器', 'Ctrl+Shift+Esc', ['ControlLeft', 'ShiftLeft', 'Escape']],
+                              ['切换窗口', 'Alt+Tab', ['AltLeft', 'Tab']],
+                              ['显示 / 恢复桌面', 'Win+D', ['MetaLeft', 'KeyD']],
+                              ['打开运行框', 'Win+R', ['MetaLeft', 'KeyR']],
+                              ['截屏工具', 'Win+Shift+S', ['MetaLeft', 'ShiftLeft', 'KeyS']],
+                            ] as const)
+                          : ([
+                              ['聚焦搜索', '⌘+Space', ['MetaLeft', 'Space']],
+                              ['切换应用', '⌘+Tab', ['MetaLeft', 'Tab']],
+                              ['强制退出窗口', '⌘+⌥+Esc', ['MetaLeft', 'AltLeft', 'Escape']],
+                              ['截屏工具', '⌘+⇧+5', ['MetaLeft', 'ShiftLeft', 'Digit5']],
+                            ] as const)
+                        ).map(([label, hint, keys]) => (
+                          <button
+                            key={label}
+                            className="rc-item"
+                            type="button"
+                            onClick={() => {
+                              frameCmd('sr-send-key', { keys: [...keys] });
+                              onToast(`已发送组合键：${label}`);
+                              closeCtrlMenu();
+                            }}
+                          >
+                            <span className="rc-left">
+                              <span className="rc-chk" />
+                              <span>{label}</span>
+                            </span>
+                            <span className="rc-right">{hint}</span>
+                          </button>
+                        ))}
+                        <div className="rc-sep" />
+                        <button
+                          className="rc-item"
+                          type="button"
+                          onClick={() => {
+                            void manualPushClipboard();
+                            closeCtrlMenu();
+                          }}
+                        >
+                          <span className="rc-left">
+                            <span className="rc-chk" />
+                            <span>立即同步本机剪贴板到远端</span>
+                          </span>
+                        </button>
+                      </>
+                    )}
+
                     {rcSub === 'security' && (
                       <>
                         <button
@@ -1670,6 +1968,7 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
                           onClick={() => {
                             const nextLock = !activeSess.autoLockOnExit;
                             updateSession(activeSess.id, (s) => ({ ...s, autoLockOnExit: nextLock }));
+                            frameCmd('sr-set-auto-lock', { enabled: nextLock });
                             onToast(nextLock ? '已开启：远程结束后自动锁屏被控端' : '已关闭结束后自动锁屏');
                           }}
                         >

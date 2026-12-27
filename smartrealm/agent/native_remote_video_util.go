@@ -216,3 +216,127 @@ func ensureAnnexBKeyHasParamSets(data []byte, cachedSPS, cachedPPS []byte) ([]by
 	}
 	return data, isKey, sps, pps
 }
+
+type h265AnnexBInfo struct {
+	HasVPS  bool
+	HasSPS  bool
+	HasPPS  bool
+	HasIRAP bool
+	VPS     []byte // with 4-byte start code
+	SPS     []byte // with 4-byte start code
+	PPS     []byte // with 4-byte start code
+}
+
+// inspectH265AnnexB scans Annex-B HEVC/H.265 NAL units (3-byte or 4-byte start codes) and reports
+// whether VPS (32), SPS (33), PPS (34), or IRAP random-access slices (16..21: BLA/IDR/CRA) are present.
+func inspectH265AnnexB(data []byte) h265AnnexBInfo {
+	var info h265AnnexBInfo
+	n := len(data)
+	findStart := func(from int) (pos, scLen int) {
+		for i := from; i+2 < n; i++ {
+			if data[i] == 0 && data[i+1] == 0 {
+				if data[i+2] == 1 {
+					return i, 3
+				}
+				if i+3 < n && data[i+2] == 0 && data[i+3] == 1 {
+					return i, 4
+				}
+			}
+		}
+		return -1, 0
+	}
+
+	pos, scLen := findStart(0)
+	for pos >= 0 {
+		nalStart := pos + scLen
+		nextPos, nextSC := findStart(nalStart)
+		nalEnd := n
+		if nextPos >= 0 {
+			nalEnd = nextPos
+		}
+		if nalStart+2 <= nalEnd {
+			nalType := (data[nalStart] >> 1) & 0x3F
+			switch {
+			case nalType >= 16 && nalType <= 21:
+				info.HasIRAP = true
+			case nalType == 32:
+				info.HasVPS = true
+				nal := make([]byte, 4+(nalEnd-nalStart))
+				nal[3] = 1
+				copy(nal[4:], data[nalStart:nalEnd])
+				info.VPS = nal
+			case nalType == 33:
+				info.HasSPS = true
+				nal := make([]byte, 4+(nalEnd-nalStart))
+				nal[3] = 1
+				copy(nal[4:], data[nalStart:nalEnd])
+				info.SPS = nal
+			case nalType == 34:
+				info.HasPPS = true
+				nal := make([]byte, 4+(nalEnd-nalStart))
+				nal[3] = 1
+				copy(nal[4:], data[nalStart:nalEnd])
+				info.PPS = nal
+			}
+		}
+		pos, scLen = nextPos, nextSC
+	}
+	return info
+}
+
+// ensureH265AnnexBKeyHasParamSets guarantees every HEVC IRAP keyframe carries inline VPS->SPS->PPS
+// in canonical RFC 7798 / ITU-T H.265 order before slice NALUs.
+func ensureH265AnnexBKeyHasParamSets(data []byte, cachedVPS, cachedSPS, cachedPPS []byte) ([]byte, bool, []byte, []byte, []byte) {
+	info := inspectH265AnnexB(data)
+	vps, sps, pps := cachedVPS, cachedSPS, cachedPPS
+	if len(info.VPS) > 0 {
+		vps = info.VPS
+	}
+	if len(info.SPS) > 0 {
+		sps = info.SPS
+	}
+	if len(info.PPS) > 0 {
+		pps = info.PPS
+	}
+	isKey := info.HasIRAP
+	if isKey && (!info.HasVPS || !info.HasSPS || !info.HasPPS) && len(vps) > 0 && len(sps) > 0 && len(pps) > 0 {
+		out := make([]byte, 0, len(vps)+len(sps)+len(pps)+len(data))
+		// Emit canonical VPS -> SPS -> PPS order first, then strip any duplicate param-set NALUs from data
+		out = append(out, vps...)
+		out = append(out, sps...)
+		out = append(out, pps...)
+		n := len(data)
+		findStart := func(from int) (pos, scLen int) {
+			for i := from; i+2 < n; i++ {
+				if data[i] == 0 && data[i+1] == 0 {
+					if data[i+2] == 1 {
+						return i, 3
+					}
+					if i+3 < n && data[i+2] == 0 && data[i+3] == 1 {
+						return i, 4
+					}
+				}
+			}
+			return -1, 0
+		}
+		pos, scLen := findStart(0)
+		for pos >= 0 {
+			nalStart := pos + scLen
+			nextPos, nextSC := findStart(nalStart)
+			nalEnd := n
+			if nextPos >= 0 {
+				nalEnd = nextPos
+			}
+			if nalStart+2 <= nalEnd {
+				nalType := (data[nalStart] >> 1) & 0x3F
+				if nalType != 32 && nalType != 33 && nalType != 34 {
+					out = append(out, 0, 0, 0, 1)
+					out = append(out, data[nalStart:nalEnd]...)
+				}
+			}
+			pos, scLen = nextPos, nextSC
+		}
+		return out, true, vps, sps, pps
+	}
+	return data, isKey, vps, sps, pps
+}

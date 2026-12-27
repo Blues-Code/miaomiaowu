@@ -541,32 +541,38 @@ func newRemoteHostHTTPHandler(remoteMgr *RemoteManager, port int, isPublic bool,
 			return
 		}
 		if r.URL.Path == "/sr-host-op" && r.Method == http.MethodPost {
-			w.Header().Set("Content-Type", "application/json")
-			if remoteMgr == nil || !remoteMgr.IsRequestAuthed(r) {
-				w.WriteHeader(http.StatusUnauthorized)
-				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "未授权操作"})
+			// Native remote host handles /sr-host-op directly (tracks hostMuted state, auto-restores
+			// speaker mute on disconnect, and uses CoreAudio/WASAPI + SACLockScreenImmediate/LockWorkStation).
+			if remoteMgr != nil && remoteMgr.IsNativeHost() {
+				// Fall through to local native host reverse proxy below
+			} else {
+				w.Header().Set("Content-Type", "application/json")
+				if remoteMgr == nil || !remoteMgr.IsRequestAuthed(r) {
+					w.WriteHeader(http.StatusUnauthorized)
+					_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "未授权操作"})
+					return
+				}
+				if ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type"))); !strings.HasPrefix(ct, "application/json") {
+					w.WriteHeader(http.StatusUnsupportedMediaType)
+					_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "invalid content-type"})
+					return
+				}
+				var req struct {
+					Op string `json:"op"`
+				}
+				if err := json.NewDecoder(io.LimitReader(r.Body, 1024)).Decode(&req); err != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "invalid request"})
+					return
+				}
+				if err := runLocalHostOp(req.Op, remoteMgr); err != nil {
+					w.WriteHeader(http.StatusInternalServerError)
+					_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 				return
 			}
-			if ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type"))); !strings.HasPrefix(ct, "application/json") {
-				w.WriteHeader(http.StatusUnsupportedMediaType)
-				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "invalid content-type"})
-				return
-			}
-			var req struct {
-				Op string `json:"op"`
-			}
-			if err := json.NewDecoder(io.LimitReader(r.Body, 1024)).Decode(&req); err != nil {
-				w.WriteHeader(http.StatusBadRequest)
-				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "invalid request"})
-				return
-			}
-			if err := runLocalHostOp(req.Op, remoteMgr); err != nil {
-				w.WriteHeader(http.StatusInternalServerError)
-				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
-				return
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
-			return
 		}
 
 		// Quick check: probe if local native remote host listens on port

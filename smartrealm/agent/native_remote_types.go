@@ -8,21 +8,26 @@ const (
 	remoteCodecH264     uint8 = 1 // Annex-B H.264 NAL units (SPS/PPS + IDR on keyframes)
 	remoteCodecJPEG     uint8 = 2 // Full-frame JPEG
 	remoteCodecTileJPEG uint8 = 3 // Dirty-tile JPEG batch: [u16 x, u16 y, u16 w, u16 h, u32 len, jpeg]...
+	remoteCodecH265     uint8 = 4 // Annex-B H.265/HEVC NAL units (VPS/SPS/PPS + IRAP on keyframes)
 )
 
 type nativeDisplay struct {
-	ID        string  `json:"id"`
-	Name      string  `json:"name"`
-	Width     int     `json:"width"`
-	Height    int     `json:"height"`
-	Scale     float64 `json:"scale"`
-	RefreshHz int     `json:"refreshHz"`
-	IsPrimary bool    `json:"isPrimary"`
-	IsVirtual bool    `json:"isVirtual"`
-	X         int     `json:"x"`
-	Y         int     `json:"y"`
-	LogWidth  int     `json:"logWidth,omitempty"`
-	LogHeight int     `json:"logHeight,omitempty"`
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Width       int      `json:"width"`
+	Height      int      `json:"height"`
+	PixelWidth  int      `json:"pixelWidth,omitempty"`
+	PixelHeight int      `json:"pixelHeight,omitempty"`
+	Scale       float64  `json:"scale"`
+	RefreshHz   int      `json:"refreshHz"`
+	RefreshRate int      `json:"refreshRate,omitempty"`
+	IsPrimary   bool     `json:"isPrimary"`
+	IsVirtual   bool     `json:"isVirtual"`
+	X           int      `json:"x"`
+	Y           int      `json:"y"`
+	LogWidth    int      `json:"logWidth,omitempty"`
+	LogHeight   int      `json:"logHeight,omitempty"`
+	Modes       [][3]int `json:"modes,omitempty"`
 }
 
 type nativeDisplayMode struct {
@@ -41,7 +46,7 @@ type nativeCaptureConfig struct {
 	DisplayID string
 	FPS       int
 	MaxMbps   int
-	Codec     string // "h264" or "jpeg"
+	Codec     string // "h265", "h264", or "jpeg"
 	Quality   int    // 50..95 for JPEG
 	MaxWidth  int
 	MaxHeight int
@@ -89,6 +94,7 @@ type nativeKeyEvent struct {
 type nativeRemoteDriver interface {
 	Platform() string
 	SupportsH264() bool
+	SupportsH265() bool
 	CheckPermissions() nativePermStatus
 	RequestPermission(kind string)
 	ListDisplays() []nativeDisplay
@@ -107,4 +113,6 @@ type nativeRemoteDriver interface {
 	InjectText(text string)
 	GetClipboard() string
 	SetClipboard(text string)
+	LockScreen() error
+	SetHostMuted(muted bool) error
 }
