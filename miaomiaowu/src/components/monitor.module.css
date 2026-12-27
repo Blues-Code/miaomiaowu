@@ -582,16 +582,14 @@
   align-items: center;
   gap: 4px;
 }
-.dateBar {
+.datePopHead {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 8px 10px;
-  margin-top: 10px;
-  padding: 7px 10px;
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--muted) 45%, var(--card));
-  border: 1px solid color-mix(in srgb, var(--border) 82%, transparent);
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px 8px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--muted) 42%, var(--popover));
 }
 .dateModeSwitch {
   display: inline-flex;
@@ -617,55 +615,53 @@
   background: var(--primary);
   color: var(--primary-foreground);
 }
-.dateInputs {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-.dateInput {
-  height: 26px;
-  padding: 0 8px;
-  border-radius: 7px;
-  border: 1px solid var(--border);
-  background: var(--card);
-  color: var(--foreground);
+.datePopHint {
   font-family: var(--font-mono);
-  font-size: 11.5px;
-  outline: none;
+  font-size: 10.5px;
+  color: var(--muted-foreground);
 }
-.dateInput:focus {
-  border-color: var(--primary);
+.datePopFoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--border);
+  background: color-mix(in srgb, var(--muted) 32%, var(--popover));
 }
-.dateStepBtn {
+.dateQuickRow {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 26px;
-  border-radius: 7px;
+  gap: 4px;
+}
+.dateQuickBtn {
   border: 1px solid var(--border);
   background: var(--card);
-  color: var(--foreground);
+  color: var(--muted-foreground);
+  font-size: 11px;
+  font-weight: 540;
+  padding: 3px 7px;
+  border-radius: 6px;
   cursor: pointer;
   transition: all 0.14s ease;
 }
-.dateStepBtn:hover:not(:disabled) {
-  background: var(--muted);
+.dateQuickBtn:hover {
+  color: var(--foreground);
   border-color: var(--sr-border-strong);
+  background: var(--muted);
 }
-.dateStepBtn:disabled {
-  opacity: 0.35;
-  cursor: not-allowed;
-}
-.dateSep {
-  font-size: 11.5px;
-  color: var(--muted-foreground);
-}
-.dateHint {
-  margin-left: auto;
-  font-family: var(--font-mono);
+.dateDoneBtn {
+  border: none;
+  background: var(--primary);
+  color: var(--primary-foreground);
   font-size: 11px;
-  color: var(--muted-foreground);
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.dateDoneBtn:hover {
+  opacity: 0.92;
 }
 .trendMeta {
   display: flex;

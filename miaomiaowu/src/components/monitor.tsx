@@ -19,15 +19,17 @@ import {
   Waypoints,
   Globe2,
   ChevronDown,
-  ChevronLeft,
-  ChevronRight,
-  Calendar,
+  Calendar as CalendarIcon,
   Activity,
   Server,
   Radio,
   Clock3,
   X,
 } from "lucide-react";
+import { zhCN } from "date-fns/locale";
+import type { DateRange } from "react-day-picker";
+import { Calendar } from "@/components/ui/calendar";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import s from "./monitor.module.css";
 import { SR_TARGET_IP } from "@/lib/smartrealm-config";
 type Client = {
@@ -108,6 +110,12 @@ const shiftYmd = (s: string, deltaDays: number) => {
     .toISOString()
     .slice(0, 10);
 };
+const parseLocalDate = (s: string) => {
+  const [y, m, d] = s.split("-").map(Number);
+  return new Date(y, (m || 1) - 1, d || 1);
+};
+const formatLocalYmd = (dt: Date) =>
+  `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
 function bytes(x: number) {
   const i = Math.min(4, Math.floor(Math.log(Math.max(x, 1)) / Math.log(1024)));
   return (
@@ -1135,144 +1143,147 @@ export function Trends({
                 {label}
               </button>
             ))}
-            <button
-              type="button"
-              className={s.dateToggleBtn}
-              aria-pressed={range === "custom" || pickerOpen}
-              onClick={() => {
-                if (range !== "custom") {
-                  setRange("custom");
-                  setPickerOpen(true);
-                } else {
-                  setPickerOpen((v) => !v);
-                }
-              }}
-              title="按指定日期或日期区间查看流量"
-            >
-              <Calendar size={11.5} />
-              <span>
-                {range === "custom"
-                  ? customMode === "day"
-                    ? pickDate.slice(5)
-                    : `${safeStartStr.slice(5)}~${safeEndStr.slice(5)}`
-                  : "日期"}
-              </span>
-            </button>
+            <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  className={s.dateToggleBtn}
+                  aria-pressed={range === "custom" || pickerOpen}
+                  title="按指定日期或日期区间查看流量"
+                >
+                  <CalendarIcon size={11.5} />
+                  <span>
+                    {range === "custom"
+                      ? customMode === "day" || safeStartStr === safeEndStr
+                        ? (customMode === "day" ? pickDate : safeStartStr).slice(5)
+                        : `${safeStartStr.slice(5)}~${safeEndStr.slice(5)}`
+                      : "日期"}
+                  </span>
+                </button>
+              </PopoverTrigger>
+              <PopoverContent
+                align="end"
+                sideOffset={8}
+                className="w-auto p-0 rounded-xl border border-border/90 bg-popover shadow-lg overflow-hidden"
+              >
+                <div className={s.datePopHead}>
+                  <div className={s.dateModeSwitch} role="group" aria-label="日期选择模式">
+                    <button
+                      type="button"
+                      aria-pressed={customMode === "day"}
+                      onClick={() => setCustomMode("day")}
+                    >
+                      单日 (24h)
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={customMode === "span"}
+                      onClick={() => setCustomMode("span")}
+                    >
+                      区间
+                    </button>
+                  </div>
+                  <span className={s.datePopHint}>
+                    {minDateStr.slice(5)} ~ {todayStr.slice(5)}
+                  </span>
+                </div>
+                {customMode === "day" ? (
+                  <Calendar
+                    mode="single"
+                    locale={zhCN}
+                    weekStartsOn={1}
+                    selected={parseLocalDate(pickDate)}
+                    defaultMonth={parseLocalDate(pickDate)}
+                    disabled={{
+                      before: parseLocalDate(minDateStr),
+                      after: parseLocalDate(todayStr),
+                    }}
+                    onSelect={(day) => {
+                      if (!day) return;
+                      setPickDate(formatLocalYmd(day));
+                      setRange("custom");
+                      setPickerOpen(false);
+                    }}
+                    className="p-2.5 [--cell-size:2rem]"
+                  />
+                ) : (
+                  <Calendar
+                    mode="range"
+                    locale={zhCN}
+                    weekStartsOn={1}
+                    selected={{
+                      from: parseLocalDate(safeStartStr),
+                      to: parseLocalDate(safeEndStr),
+                    }}
+                    defaultMonth={parseLocalDate(safeEndStr)}
+                    disabled={{
+                      before: parseLocalDate(minDateStr),
+                      after: parseLocalDate(todayStr),
+                    }}
+                    onSelect={(sel: DateRange | undefined) => {
+                      if (!sel?.from) return;
+                      const fromStr = formatLocalYmd(sel.from);
+                      const toStr = sel.to ? formatLocalYmd(sel.to) : fromStr;
+                      setPickStart(fromStr);
+                      setPickEnd(toStr);
+                      setRange("custom");
+                      if (sel.to && fromStr !== toStr) {
+                        setPickerOpen(false);
+                      }
+                    }}
+                    className="p-2.5 [--cell-size:2rem]"
+                  />
+                )}
+                <div className={s.datePopFoot}>
+                  <div className={s.dateQuickRow}>
+                    {[
+                      { label: "昨天", d: shiftYmd(todayStr, -1) },
+                      { label: "前天", d: shiftYmd(todayStr, -2) },
+                    ]
+                      .filter((q) => q.d >= minDateStr)
+                      .map((q) => (
+                        <button
+                          key={q.label}
+                          type="button"
+                          className={s.dateQuickBtn}
+                          onClick={() => {
+                            setCustomMode("day");
+                            setPickDate(q.d);
+                            setRange("custom");
+                            setPickerOpen(false);
+                          }}
+                        >
+                          {q.label}
+                        </button>
+                      ))}
+                    <button
+                      type="button"
+                      className={s.dateQuickBtn}
+                      onClick={() => {
+                        const s3 = shiftYmd(todayStr, -2);
+                        setCustomMode("span");
+                        setPickStart(s3 < minDateStr ? minDateStr : s3);
+                        setPickEnd(todayStr);
+                        setRange("custom");
+                        setPickerOpen(false);
+                      }}
+                    >
+                      近 3 天
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    className={s.dateDoneBtn}
+                    onClick={() => setPickerOpen(false)}
+                  >
+                    完成
+                  </button>
+                </div>
+              </PopoverContent>
+            </Popover>
           </div>
         </div>
       </h2>
-
-      {(pickerOpen || range === "custom") && (
-        <div className={s.dateBar}>
-          <div className={s.dateModeSwitch} role="group" aria-label="日期选择模式">
-            <button
-              type="button"
-              aria-pressed={customMode === "day"}
-              onClick={() => {
-                setCustomMode("day");
-                setRange("custom");
-              }}
-            >
-              单日 (24h)
-            </button>
-            <button
-              type="button"
-              aria-pressed={customMode === "span"}
-              onClick={() => {
-                setCustomMode("span");
-                setRange("custom");
-              }}
-            >
-              日期区间
-            </button>
-          </div>
-          {customMode === "day" ? (
-            <div className={s.dateInputs}>
-              <button
-                type="button"
-                className={s.dateStepBtn}
-                disabled={pickDate <= minDateStr}
-                onClick={() => {
-                  setPickDate((d) => {
-                    const prev = shiftYmd(d, -1);
-                    return prev < minDateStr ? minDateStr : prev;
-                  });
-                  setRange("custom");
-                }}
-                title="前一天"
-                aria-label="前一天"
-              >
-                <ChevronLeft size={13} />
-              </button>
-              <input
-                type="date"
-                className={s.dateInput}
-                value={pickDate}
-                min={minDateStr}
-                max={todayStr}
-                aria-label="选择日期"
-                onChange={(e) => {
-                  if (e.target.value) {
-                    setPickDate(e.target.value);
-                    setRange("custom");
-                  }
-                }}
-              />
-              <button
-                type="button"
-                className={s.dateStepBtn}
-                disabled={pickDate >= todayStr}
-                onClick={() => {
-                  setPickDate((d) => {
-                    const next = shiftYmd(d, 1);
-                    return next > todayStr ? todayStr : next;
-                  });
-                  setRange("custom");
-                }}
-                title="后一天"
-                aria-label="后一天"
-              >
-                <ChevronRight size={13} />
-              </button>
-            </div>
-          ) : (
-            <div className={s.dateInputs}>
-              <input
-                type="date"
-                className={s.dateInput}
-                value={pickStart}
-                min={minDateStr}
-                max={pickEnd}
-                aria-label="开始日期"
-                onChange={(e) => {
-                  if (e.target.value) {
-                    setPickStart(e.target.value);
-                    setRange("custom");
-                  }
-                }}
-              />
-              <span className={s.dateSep}>至</span>
-              <input
-                type="date"
-                className={s.dateInput}
-                value={pickEnd}
-                min={pickStart}
-                max={todayStr}
-                aria-label="结束日期"
-                onChange={(e) => {
-                  if (e.target.value) {
-                    setPickEnd(e.target.value);
-                    setRange("custom");
-                  }
-                }}
-              />
-            </div>
-          )}
-          <span className={s.dateHint}>
-            已有记录 {minDateStr.slice(5)} ~ {todayStr.slice(5)}
-          </span>
-        </div>
-      )}
 
       {/* Compact Single-Row KPI Strip (matches right-side Global Score card density) */}
       <div className={s.trendKpiStrip}>
