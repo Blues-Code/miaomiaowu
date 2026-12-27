@@ -650,6 +650,25 @@
   border-color: var(--sr-border-strong);
   background: var(--muted);
 }
+.dateActionRow {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.dateCancelBtn {
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  font-weight: 540;
+  padding: 3px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.dateCancelBtn:hover {
+  color: var(--foreground);
+  background: var(--muted);
+}
 .dateDoneBtn {
   border: none;
   background: var(--primary);
@@ -660,8 +679,12 @@
   border-radius: 6px;
   cursor: pointer;
 }
-.dateDoneBtn:hover {
+.dateDoneBtn:hover:not(:disabled) {
   opacity: 0.92;
+}
+.dateDoneBtn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 .trendMeta {
   display: flex;

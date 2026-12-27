@@ -879,6 +879,12 @@ export function Trends({
   );
   const [pickEnd, setPickEnd] = useState<string>(() => ymd(data.time));
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [draftMode, setDraftMode] = useState<"day" | "span">("day");
+  const [draftDate, setDraftDate] = useState<string>(() => ymd(data.time));
+  const [draftRange, setDraftRange] = useState<DateRange | undefined>(() => ({
+    from: parseLocalDate(shiftYmd(ymd(data.time), -6)),
+    to: parseLocalDate(ymd(data.time)),
+  }));
   const [mode, setMode] = useState<"combo" | "bar" | "line">("combo");
   const people = id
     ? [data.clients[id]].filter(Boolean)
@@ -1143,7 +1149,20 @@ export function Trends({
                 {label}
               </button>
             ))}
-            <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
+            <Popover
+              open={pickerOpen}
+              onOpenChange={(nextOpen) => {
+                if (nextOpen) {
+                  setDraftMode(customMode);
+                  setDraftDate(pickDate);
+                  setDraftRange({
+                    from: parseLocalDate(safeStartStr),
+                    to: parseLocalDate(safeEndStr),
+                  });
+                }
+                setPickerOpen(nextOpen);
+              }}
+            >
               <PopoverTrigger asChild>
                 <button
                   type="button"
@@ -1170,39 +1189,45 @@ export function Trends({
                   <div className={s.dateModeSwitch} role="group" aria-label="日期选择模式">
                     <button
                       type="button"
-                      aria-pressed={customMode === "day"}
-                      onClick={() => setCustomMode("day")}
+                      aria-pressed={draftMode === "day"}
+                      onClick={() => setDraftMode("day")}
                     >
                       单日 (24h)
                     </button>
                     <button
                       type="button"
-                      aria-pressed={customMode === "span"}
-                      onClick={() => setCustomMode("span")}
+                      aria-pressed={draftMode === "span"}
+                      onClick={() => setDraftMode("span")}
                     >
                       区间
                     </button>
                   </div>
                   <span className={s.datePopHint}>
-                    {minDateStr.slice(5)} ~ {todayStr.slice(5)}
+                    {draftMode === "day"
+                      ? draftDate.slice(5)
+                      : draftRange?.from
+                        ? draftRange.to &&
+                          formatLocalYmd(draftRange.from) !==
+                            formatLocalYmd(draftRange.to)
+                          ? `${formatLocalYmd(draftRange.from).slice(5)}~${formatLocalYmd(draftRange.to).slice(5)}`
+                          : `${formatLocalYmd(draftRange.from).slice(5)} 起`
+                        : `${minDateStr.slice(5)}~${todayStr.slice(5)}`}
                   </span>
                 </div>
-                {customMode === "day" ? (
+                {draftMode === "day" ? (
                   <Calendar
                     mode="single"
                     locale={zhCN}
                     weekStartsOn={1}
-                    selected={parseLocalDate(pickDate)}
-                    defaultMonth={parseLocalDate(pickDate)}
+                    selected={parseLocalDate(draftDate)}
+                    defaultMonth={parseLocalDate(draftDate)}
                     disabled={{
                       before: parseLocalDate(minDateStr),
                       after: parseLocalDate(todayStr),
                     }}
                     onSelect={(day) => {
                       if (!day) return;
-                      setPickDate(formatLocalYmd(day));
-                      setRange("custom");
-                      setPickerOpen(false);
+                      setDraftDate(formatLocalYmd(day));
                     }}
                     className="p-2.5 [--cell-size:2rem]"
                   />
@@ -1211,25 +1236,14 @@ export function Trends({
                     mode="range"
                     locale={zhCN}
                     weekStartsOn={1}
-                    selected={{
-                      from: parseLocalDate(safeStartStr),
-                      to: parseLocalDate(safeEndStr),
-                    }}
-                    defaultMonth={parseLocalDate(safeEndStr)}
+                    selected={draftRange}
+                    defaultMonth={draftRange?.to ?? draftRange?.from ?? parseLocalDate(todayStr)}
                     disabled={{
                       before: parseLocalDate(minDateStr),
                       after: parseLocalDate(todayStr),
                     }}
                     onSelect={(sel: DateRange | undefined) => {
-                      if (!sel?.from) return;
-                      const fromStr = formatLocalYmd(sel.from);
-                      const toStr = sel.to ? formatLocalYmd(sel.to) : fromStr;
-                      setPickStart(fromStr);
-                      setPickEnd(toStr);
-                      setRange("custom");
-                      if (sel.to && fromStr !== toStr) {
-                        setPickerOpen(false);
-                      }
+                      setDraftRange(sel);
                     }}
                     className="p-2.5 [--cell-size:2rem]"
                   />
@@ -1247,10 +1261,8 @@ export function Trends({
                           type="button"
                           className={s.dateQuickBtn}
                           onClick={() => {
-                            setCustomMode("day");
-                            setPickDate(q.d);
-                            setRange("custom");
-                            setPickerOpen(false);
+                            setDraftMode("day");
+                            setDraftDate(q.d);
                           }}
                         >
                           {q.label}
@@ -1261,23 +1273,49 @@ export function Trends({
                       className={s.dateQuickBtn}
                       onClick={() => {
                         const s3 = shiftYmd(todayStr, -2);
-                        setCustomMode("span");
-                        setPickStart(s3 < minDateStr ? minDateStr : s3);
-                        setPickEnd(todayStr);
-                        setRange("custom");
-                        setPickerOpen(false);
+                        const fromStr = s3 < minDateStr ? minDateStr : s3;
+                        setDraftMode("span");
+                        setDraftRange({
+                          from: parseLocalDate(fromStr),
+                          to: parseLocalDate(todayStr),
+                        });
                       }}
                     >
                       近 3 天
                     </button>
                   </div>
-                  <button
-                    type="button"
-                    className={s.dateDoneBtn}
-                    onClick={() => setPickerOpen(false)}
-                  >
-                    完成
-                  </button>
+                  <div className={s.dateActionRow}>
+                    <button
+                      type="button"
+                      className={s.dateCancelBtn}
+                      onClick={() => setPickerOpen(false)}
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      className={s.dateDoneBtn}
+                      disabled={draftMode === "span" && !draftRange?.from}
+                      onClick={() => {
+                        if (draftMode === "day") {
+                          setCustomMode("day");
+                          setPickDate(draftDate);
+                        } else if (draftRange?.from) {
+                          const fromStr = formatLocalYmd(draftRange.from);
+                          const toStr = draftRange.to
+                            ? formatLocalYmd(draftRange.to)
+                            : fromStr;
+                          setCustomMode("span");
+                          setPickStart(fromStr);
+                          setPickEnd(toStr);
+                        }
+                        setRange("custom");
+                        setPickerOpen(false);
+                      }}
+                    >
+                      确定
+                    </button>
+                  </div>
                 </div>
               </PopoverContent>
             </Popover>
