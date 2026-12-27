@@ -612,7 +612,21 @@ func TestMobileHarmonyOSAndV2BoxStrictMode(t *testing.T) {
 		t.Fatalf("严格模式下 V2Box 使用手机专属链接应 200 返回订阅, 得到 %d %s %s", sub.Code, sub.Header().Get("Content-Type"), sub.Body.String())
 	}
 	gotV := f.device(t, vDev.ID)
-	if gotV.Status != storage.MobileStatusActive || gotV.Platform != "ios" || gotV.Client != "v2box" || gotV.Label != "iPhone · v2box" || gotV.PullCount != 1 {
+	if gotV.Status != storage.MobileStatusActive || gotV.Platform != "ios" || gotV.Client != "v2box" || gotV.OSVersion != "27.2.1" || gotV.PullCount != 1 {
 		t.Fatalf("V2Box 认领信息不对: %+v", gotV)
+	}
+
+	// 3. iOS 27 Safari UA 冻结 OS 18_7，应从 Version/27.2 还原真实版本并包含 iPhone 18 Pro 候选
+	uaIOS27Safari := "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Mobile/15E148 Safari/604.1"
+	if _, ver := parseMobileUA(uaIOS27Safari); ver != "27.2" {
+		t.Fatalf("iOS 27 Safari 应还原为 27.2, 得到 %q", ver)
+	}
+	if rep := f.report(vDev.Token, uaIOS27Safari, `{"screen":"402x874@3"}`); rep.Code != http.StatusOK {
+		t.Fatalf("iOS 27 Safari 补报机型失败: %d %s", rep.Code, rep.Body.String())
+	}
+	gotV2 := f.device(t, vDev.ID)
+	// V2Box 先上报了更精确的 27.2.1，不应被 Safari 27.2 降级；候选应包含 iPhone 18 Pro
+	if gotV2.OSVersion != "27.2.1" || !strings.Contains(gotV2.Details.Product, "18 Pro") {
+		t.Fatalf("iOS 27 版本与机型候选不对: os=%q product=%q cands=%v", gotV2.OSVersion, gotV2.Details.Product, gotV2.Details.ProductCandidates)
 	}
 }

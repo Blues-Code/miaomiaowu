@@ -518,10 +518,19 @@ func (r *TrafficRepository) RecordMobileSighting(ctx context.Context, token stri
 	}
 	now := time.Now().Unix()
 	model := truncateRunes(s.Model, 64)
-	osVersion := truncateRunes(s.OSVersion, 32)
+	osVersion := preferBetterOSVersion(d.OSVersion, truncateRunes(s.OSVersion, 32))
 	details, err := mergeMobileDetails(d.Details, s.Details)
 	if err != nil {
 		return d, fmt.Errorf("merge mobile details: %w", err)
+	}
+	effectivePlatform := firstNonEmpty(d.Platform, platform)
+	effectiveScreen := firstNonEmpty(s.Screen, d.Screen)
+	if effectivePlatform == "ios" && effectiveScreen != "" && osVersion != "" {
+		if cands := devicedb.GuessIPhone(effectiveScreen, osVersion); len(cands) > 0 {
+			details.Brand = "Apple"
+			details.ProductCandidates = cands
+			details.Product = devicedb.IPhoneDisplay(cands)
+		}
 	}
 	detailsJSON, err := json.Marshal(details)
 	if err != nil {
@@ -642,4 +651,61 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+// preferBetterOSVersion avoids downgrading a real native OS version (e.g. "27.2.1")
+// back to a frozen browser UA string (e.g. iOS 26+ Safari's frozen "18.7").
+func preferBetterOSVersion(existing, incoming string) string {
+	existing = strings.TrimSpace(existing)
+	incoming = strings.TrimSpace(incoming)
+	if incoming == "" {
+		return existing
+	}
+	if existing == "" {
+		return incoming
+	}
+	ea := parseDotVersion(existing)
+	ia := parseDotVersion(incoming)
+	if len(ea) == 0 || len(ia) == 0 {
+		return incoming
+	}
+	n := len(ea)
+	if len(ia) > n {
+		n = len(ia)
+	}
+	for i := 0; i < n; i++ {
+		ev, iv := 0, 0
+		if i < len(ea) {
+			ev = ea[i]
+		}
+		if i < len(ia) {
+			iv = ia[i]
+		}
+		if iv > ev {
+			return incoming
+		}
+		if iv < ev {
+			return existing
+		}
+	}
+	if len(incoming) > len(existing) {
+		return incoming
+	}
+	return existing
+}
+
+func parseDotVersion(v string) []int {
+	parts := strings.Split(strings.TrimSpace(v), ".")
+	out := make([]int, 0, len(parts))
+	for _, p := range parts {
+		if p == "" {
+			return nil
+		}
+		n, err := strconv.Atoi(p)
+		if err != nil {
+			return nil
+		}
+		out = append(out, n)
+	}
+	return out
 }

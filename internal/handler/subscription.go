@@ -1681,6 +1681,11 @@ func (h *SubscriptionHandler) convertSubscription(ctx context.Context, yamlData 
 		return nil, fmt.Errorf("unsupported client type '%s': %w", clientType, err)
 	}
 
+	var v2rayPins map[string]string
+	if clientType == "v2ray" || clientType == "uri" {
+		proxies, v2rayPins = prepareV2RayProxiesForModernXray(proxies)
+	}
+
 	// 调用Produce方法生成转换后的节点, 传入完整配置供需要的 Producer 使用（如 Stash）
 	// 获取系统配置以获取客户端兼容模式设置
 	systemConfig, _ := h.repo.GetSystemConfig(ctx)
@@ -1694,8 +1699,14 @@ func (h *SubscriptionHandler) convertSubscription(ctx context.Context, yamlData 
 	}
 	switch v := result.(type) {
 	case string:
+		if clientType == "v2ray" || clientType == "uri" {
+			v = normalizeV2RayURIPayload(v, clientType == "v2ray", v2rayPins)
+		}
 		return []byte(v), nil
 	case []byte:
+		if clientType == "v2ray" || clientType == "uri" {
+			v = []byte(normalizeV2RayURIPayload(string(v), clientType == "v2ray", v2rayPins))
+		}
 		return v, nil
 	default:
 		return nil, fmt.Errorf("unexpected result type from producer: %T, expected string or []byte", result)

@@ -152,8 +152,9 @@ func (h *MobileSubscriptionHandler) serve(w http.ResponseWriter, r *http.Request
 	if client == "" {
 		client = detectClientTypeFromUA(ua)
 	}
+	uaModel, uaOS := parseMobileUA(ua)
 	if _, err := h.repo.RecordMobileSighting(r.Context(), token, storage.MobileDeviceSighting{
-		Platform: platform, Client: client, UserAgent: ua, IP: GetClientIP(r),
+		Platform: platform, Client: client, Model: uaModel, OSVersion: uaOS, UserAgent: ua, IP: GetClientIP(r),
 	}); err != nil {
 		h.failMobile(w, r, err, false)
 		return
@@ -395,13 +396,31 @@ func uaMobilePlatform(ua string) string {
 var (
 	// Android UA 形如 "Linux; Android 14; 23127PN0CC Build/UKQ1..." 或精简版 "Linux; Android 10; K"。
 	androidUARe = regexp.MustCompile(`Android ([0-9.]+)(?:; ([^;)]+?))?(?: Build/[^;)]*)?[;)]`)
-	// iOS UA 形如 "iPhone; CPU iPhone OS 17_5 like Mac OS X"。
-	iosUARe = regexp.MustCompile(`OS (\d+(?:_\d+)*) like Mac OS X`)
+	// iOS Safari UA 形如 "iPhone; CPU iPhone OS 17_5 like Mac OS X"; iOS 26+ 起 Apple 冻结为 OS 18_6/18_7,
+	// 真实版本需要从同 UA 中的 Version/26.x / Version/27.x 获取。
+	iosUARe           = regexp.MustCompile(`OS (\d+(?:_\d+)*) like Mac OS X`)
+	safariVersionRe   = regexp.MustCompile(`Version/(\d+(?:\.\d+)*)`)
+	nativeIOSAppUARe  = regexp.MustCompile(`(?i)\biOS[ /](\d+(?:\.\d+)*)`)
 	// HarmonyOS NEXT / OpenHarmony UA 形如 "Phone; OpenHarmony 7.0" 或 "HarmonyOS 5.0"。
 	harmonyUARe = regexp.MustCompile(`(?:OpenHarmony|HarmonyOS)[ /]([0-9.]+)`)
 )
 
-// parseMobileUA 在拿不到 UA Client Hints(iOS Safari、旧版 Chrome、鸿蒙浏览器)时,从传统 UA 里尽量解析机型与系统版本。
+func majorVersionInt(v string) int {
+	v = strings.TrimSpace(v)
+	if i := strings.IndexAny(v, "._"); i >= 0 {
+		v = v[:i]
+	}
+	n := 0
+	for _, ch := range v {
+		if ch < '0' || ch > '9' {
+			return 0
+		}
+		n = n*10 + int(ch-'0')
+	}
+	return n
+}
+
+// parseMobileUA 在拿不到 UA Client Hints(iOS Safari、旧版 Chrome、鸿蒙浏览器、原生客户端)时,从 UA 解析机型与系统版本。
 // Chrome 的 UA 精简会把机型写成 "K",这种占位值丢弃。
 func parseMobileUA(ua string) (model, osVersion string) {
 	if m := harmonyUARe.FindStringSubmatch(ua); m != nil {
@@ -415,7 +434,17 @@ func parseMobileUA(ua string) (model, osVersion string) {
 		return model, osVersion
 	}
 	if m := iosUARe.FindStringSubmatch(ua); m != nil {
-		return "", strings.ReplaceAll(m[1], "_", ".")
+		ver := strings.ReplaceAll(m[1], "_", ".")
+		// iOS 26+ Safari 冻结 CPU iPhone OS 18_6/18_7, 用 Version/26+ 还原真实 iOS 版本
+		if sm := safariVersionRe.FindStringSubmatch(ua); sm != nil {
+			if majorVersionInt(ver) <= 18 && majorVersionInt(sm[1]) >= 26 {
+				ver = sm[1]
+			}
+		}
+		return "", ver
+	}
+	if m := nativeIOSAppUARe.FindStringSubmatch(ua); m != nil {
+		return "", m[1]
 	}
 	return "", ""
 }

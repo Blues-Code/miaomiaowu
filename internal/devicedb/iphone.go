@@ -64,6 +64,9 @@ var iphoneModels = []iphoneModel{
 	{"iPhone Air", 420, 912, 3, 26, 0},
 	{"iPhone 17 Pro", 402, 874, 3, 26, 0},
 	{"iPhone 17 Pro Max", 440, 956, 3, 26, 0},
+	{"iPhone 18", 402, 874, 3, 27, 0},
+	{"iPhone 18 Pro", 402, 874, 3, 27, 0},
+	{"iPhone 18 Pro Max", 440, 956, 3, 27, 0},
 }
 
 // GuessIPhone 按屏幕串("393x852@3",横竖屏均可)和 iOS 版本("17.5.1",可空)返回候选机型。

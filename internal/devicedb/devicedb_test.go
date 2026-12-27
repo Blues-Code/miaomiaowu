@@ -40,7 +40,8 @@ func TestGuessIPhone(t *testing.T) {
 		{"414x896@2", "26.0", []string{"iPhone 11"}},
 		{"414x896@3.0000001", "26.0", []string{"iPhone 11 Pro Max"}},
 		{"420x912@3", "26.1", []string{"iPhone Air"}},
-		{"440x956@3", "", []string{"iPhone 16 Pro Max", "iPhone 17 Pro Max"}},
+		{"402x874@3", "27.2.1", []string{"iPhone 16 Pro", "iPhone 17", "iPhone 17 Pro", "iPhone 18", "iPhone 18 Pro"}},
+		{"440x956@3", "", []string{"iPhone 16 Pro Max", "iPhone 17 Pro Max", "iPhone 18 Pro Max"}},
 		{"1x1@1", "18", nil},
 		{"garbage", "18", nil},
 	}
