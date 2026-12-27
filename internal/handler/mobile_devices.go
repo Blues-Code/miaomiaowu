@@ -140,6 +140,7 @@ type mobileCreateBody struct {
 	Label      string `json:"label"`
 	Platform   string `json:"platform"`
 	ClientHint string `json:"clientHint"`
+	Owner      string `json:"owner"`
 }
 
 func decodeMobileBody(r *http.Request, v any) error {
@@ -165,10 +166,20 @@ func (h *MobileDevicesHandler) create(w http.ResponseWriter, r *http.Request, _ 
 		writeError(w, http.StatusForbidden, errors.New("无权为该订阅添加手机"))
 		return
 	}
+	owner := username
+	// 管理员给某个专属用户订阅签发手机时，自动归属到该订阅的唯一绑定用户，
+	// 避免普通用户登录监控中心/订阅页看不到管理员代建的手机或分流规则错位。
+	if h.scope.prefix == MobileDevicesAdminPrefix {
+		if explicit := strings.TrimSpace(body.Owner); explicit != "" {
+			owner = explicit
+		} else if sole, err := h.repo.SoleSubscriptionUser(r.Context(), body.FID); err == nil && sole != "" {
+			owner = sole
+		}
+	}
 	// Enforce per-user authorized device quota (active mobile + desktop devices).
-	if policy, perr := h.repo.GetUserSubscriptionPolicy(r.Context(), username); perr == nil && policy.MaxDevices > 0 {
-		mobCnt, _ := h.repo.CountActiveMobileDevicesForUser(r.Context(), username)
-		deskCnt := len(desktopDevicesByUser(r.Context(), h.repo)[username])
+	if policy, perr := h.repo.GetUserSubscriptionPolicy(r.Context(), owner); perr == nil && policy.MaxDevices > 0 {
+		mobCnt, _ := h.repo.CountActiveMobileDevicesForUser(r.Context(), owner)
+		deskCnt := len(desktopDevicesByUser(r.Context(), h.repo)[owner])
 		if mobCnt+deskCnt >= policy.MaxDevices {
 			writeError(w, http.StatusForbidden, fmt.Errorf("已达到该账号授权设备上限（%d / %d 台），请先吊销闲置设备或联系管理员扩容", mobCnt+deskCnt, policy.MaxDevices))
 			return
@@ -176,7 +187,7 @@ func (h *MobileDevicesHandler) create(w http.ResponseWriter, r *http.Request, _ 
 	}
 	device, err := h.repo.CreateMobileDevice(r.Context(), storage.MobileDeviceCreate{
 		FID:        body.FID,
-		Owner:      username,
+		Owner:      owner,
 		Label:      body.Label,
 		Platform:   body.Platform,
 		ClientHint: body.ClientHint,

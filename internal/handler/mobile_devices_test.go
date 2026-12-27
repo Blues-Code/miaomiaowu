@@ -409,7 +409,7 @@ func TestMobileDeviceUserScope(t *testing.T) {
 	if rec := do("bob", http.MethodPost, MobileDevicesUserPrefix, `{"fid":`+itoa(f.fid)+`,"mode":"pair"}`); rec.Code != http.StatusForbidden {
 		t.Fatalf("bob 无权使用该订阅应 403,得到 %d", rec.Code)
 	}
-	adminDev := f.create(t, `{"fid":`+itoa(f.fid)+`,"mode":"pair"}`) // 管理员 boss 名下
+	adminDev := f.create(t, `{"fid":`+itoa(f.fid)+`,"mode":"pair","owner":"boss"}`) // 管理员 boss 名下
 
 	var list struct{ Devices []storage.MobileDevice }
 	_ = json.Unmarshal(do("alice", http.MethodGet, MobileDevicesUserPrefix, "").Body.Bytes(), &list)
@@ -442,6 +442,25 @@ func TestMobileDeviceUserScope(t *testing.T) {
 	}
 	if rec := f.get(created.Device.Token, "", uaClashAndroid); rec.Code != http.StatusForbidden {
 		t.Fatalf("吊销后应 403,得到 %d", rec.Code)
+	}
+
+	// 管理员为专属订阅(仅绑定 alice)代建手机时，应自动归属给 alice，alice 可见且可改名/吊销，bob 仍不可见。
+	delegated := f.create(t, `{"fid":`+itoa(f.fid)+`,"mode":"manual","label":"管理员代建手机","platform":"ios"}`)
+	if delegated.Owner != "alice" {
+		t.Fatalf("管理员给 alice 专属订阅代建的手机应归属 alice, 得到 %q", delegated.Owner)
+	}
+	_ = json.Unmarshal(do("alice", http.MethodGet, MobileDevicesUserPrefix, "").Body.Bytes(), &list)
+	if len(list.Devices) != 1 || list.Devices[0].ID != delegated.ID {
+		t.Fatalf("alice 应看到管理员为其订阅代建的手机: %+v", list.Devices)
+	}
+	if rec := do("alice", http.MethodPatch, MobileDevicesUserPrefix+"/"+delegated.ID, `{"label":"Alice iPhone"}`); rec.Code != http.StatusNoContent {
+		t.Fatalf("alice 应能改名自己的手机, 得到 %d", rec.Code)
+	}
+	if rec := do("bob", http.MethodDelete, MobileDevicesUserPrefix+"/"+delegated.ID, ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("bob 不应能吊销 alice 的手机, 得到 %d", rec.Code)
+	}
+	if rec := do("alice", http.MethodDelete, MobileDevicesUserPrefix+"/"+delegated.ID, ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("alice 应能吊销自己的手机, 得到 %d", rec.Code)
 	}
 
 	// 管理员视图仍能看到全部

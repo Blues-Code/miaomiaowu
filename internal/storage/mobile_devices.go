@@ -399,6 +399,42 @@ func (r *TrafficRepository) reusablePair(ctx context.Context, fid int64, owner s
 	return d, err
 }
 
+// SoleSubscriptionUser 返回某订阅唯一绑定的非管理员用户名。
+// 当订阅未分配给任何普通用户，或同时分配给多个普通用户时返回空串。
+func (r *TrafficRepository) SoleSubscriptionUser(ctx context.Context, fid int64) (string, error) {
+	if r == nil || r.db == nil || fid <= 0 {
+		return "", nil
+	}
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT us.username
+		FROM user_subscriptions us
+		INNER JOIN users u ON u.username = us.username
+		WHERE us.subscription_id = ? AND u.role != ?
+		ORDER BY us.created_at ASC
+		LIMIT 2`, fid, RoleAdmin)
+	if err != nil {
+		return "", fmt.Errorf("query sole subscription user: %w", err)
+	}
+	defer rows.Close()
+	var users []string
+	for rows.Next() {
+		var u string
+		if err := rows.Scan(&u); err != nil {
+			return "", err
+		}
+		if u = strings.TrimSpace(u); u != "" {
+			users = append(users, u)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	if len(users) == 1 {
+		return users[0], nil
+	}
+	return "", nil
+}
+
 // GetMobileDevice 按 id 读取设备。
 func (r *TrafficRepository) GetMobileDevice(ctx context.Context, id string) (MobileDevice, error) {
 	d, err := scanMobileDevice(r.db.QueryRowContext(ctx, mobileDeviceSelect+` WHERE id = ?`, strings.TrimSpace(id)))
