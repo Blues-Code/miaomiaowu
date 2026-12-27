@@ -70,6 +70,7 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
   let activeRemoteCursor = true;
   let wsConnected = false;
   let hostKicked = false;
+  let hostFatalError = false;
   let lastSyncedClipboard = '';
   let lastClipPullTs = 0;
   let clipReqSeq = 0;
@@ -1033,6 +1034,7 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
     ws.onopen = () => {
       wsConnected = true;
       hostKicked = false;
+      hostFatalError = false;
       h264ErrCount = 0;
       h264NeedKey = true;
       rtcRenegotiateCount = 0;
@@ -1154,6 +1156,7 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
         } else if (m.type === 'pong' && typeof m.t === 'number') {
           statRtt = Math.max(0, Date.now() - m.t);
         } else if (m.type === 'error' && m.error) {
+          hostFatalError = true;
           srPost({ type: 'sr-bridge-error', error: String(m.error) });
         } else if (m.type === 'clipboard' && typeof m.text === 'string' && m.text) {
           applyLocalClipboardFromHost(m.text);
@@ -1175,6 +1178,9 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
       lastFrameH = 0;
       statFrames = 0;
       statBytes = 0;
+      if (hostFatalError) {
+        return;
+      }
       if (ev.code === 4001 || ev.code === 1000) {
         hostKicked = true;
         srPost({

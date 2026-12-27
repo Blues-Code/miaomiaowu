@@ -2,6 +2,12 @@
 
 > 本文件由 [`smartrealm/agent/releases.json`](smartrealm/agent/releases.json) 自动生成，与桌面端更新弹窗、历史更新日志及 Web 控制台版本库共享同一份签名数据源。
 
+## v2.5.3 (2026-12-27) — 修复 macOS 15/26 远程桌面连接假死与错误覆盖
+
+### 问题修复
+- 修复 macOS 15/26 上 ScreenCaptureKit 在 SCShareableContent 回调队列内同步等待 startCapture 导致的 8 秒（4s+4s）XPC 串行队列死锁，彻底解决连接 macOS 被控端时长时间卡死在「正在建立加密直连通道…」并报 code=-3 的问题
+- 修复远端主机返回致命采集错误后，WebSocket 紧随其后的正常关闭帧（code=1000）覆盖真实报错文案的问题，同时增强 ScreenCaptureKit 启动失败日志
+
 ## v2.5.2 (2026-12-27) — 原生系统剪贴板桥接与 Windows 静音免打扰音频回环
 
 ### 新增

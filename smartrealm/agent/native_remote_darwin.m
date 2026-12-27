@@ -815,125 +815,137 @@ static void srVTOutputCallback(void *outputCallbackRefCon,
 }
 
 - (int)startStreamLocked API_AVAILABLE(macos(12.3)) {
-    __block int result = 0;
-    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    __block SCDisplay *target = nil;
+    __block NSError *contentErr = nil;
+    dispatch_semaphore_t contentSem = dispatch_semaphore_create(0);
     [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:YES completionHandler:^(SCShareableContent * _Nullable content, NSError * _Nullable err) {
-        if (err || !content || content.displays.count == 0) {
-            result = -1;
-            dispatch_semaphore_signal(sem);
-            return;
-        }
-        SCDisplay *target = nil;
-        for (SCDisplay *d in content.displays) {
-            if (d.displayID == self.displayID) {
-                target = d;
-                break;
-            }
-        }
-        if (!target) target = content.displays.firstObject;
-        self.displayID = target.displayID;
-
-        CGDisplayModeRef mode = CGDisplayCopyDisplayMode(target.displayID);
-        int pw = mode ? (int)CGDisplayModeGetPixelWidth(mode) : (int)target.width;
-        int ph = mode ? (int)CGDisplayModeGetPixelHeight(mode) : (int)target.height;
-        if (mode) CGDisplayModeRelease(mode);
-        if (pw <= 0 || ph <= 0) { pw = (int)target.width; ph = (int)target.height; }
-
-        if (pw > self.maxW || ph > self.maxH) {
-            double rx = (double)self.maxW / (double)pw;
-            double ry = (double)self.maxH / (double)ph;
-            double r = rx < ry ? rx : ry;
-            pw = (int)(pw * r);
-            ph = (int)(ph * r);
-        }
-        pw = (pw / 2) * 2;
-        ph = (ph / 2) * 2;
-        if (pw < 320) pw = 320;
-        if (ph < 240) ph = 240;
-        self.capW = pw;
-        self.capH = ph;
-
-        SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:target excludingWindows:@[]];
-
-        BOOL (^tryStartStream)(BOOL) = ^BOOL(BOOL withAudio) {
-            SCStreamConfiguration *cfg = [[SCStreamConfiguration alloc] init];
-            cfg.width = (size_t)pw;
-            cfg.height = (size_t)ph;
-            cfg.minimumFrameInterval = CMTimeMake(1, self.fps);
-            cfg.pixelFormat = kCVPixelFormatType_32BGRA;
-            cfg.showsCursor = YES;
-            cfg.queueDepth = 4;
-            if (@available(macOS 13.0, *)) {
-                cfg.capturesAudio = withAudio;
-                cfg.excludesCurrentProcessAudio = YES;
-                if (withAudio) {
-                    cfg.sampleRate = 48000;
-                    cfg.channelCount = 2;
+        contentErr = err;
+        if (!err && content && content.displays.count > 0) {
+            for (SCDisplay *d in content.displays) {
+                if (d.displayID == self.displayID) {
+                    target = d;
+                    break;
                 }
             }
+            if (!target) target = content.displays.firstObject;
+        }
+        dispatch_semaphore_signal(contentSem);
+    }];
+    if (dispatch_semaphore_wait(contentSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC))) != 0) {
+        NSLog(@"native-remote: SCShareableContent timed out after 5s");
+        return -4;
+    }
+    if (contentErr || !target) {
+        NSLog(@"native-remote: SCShareableContent failed: %@", contentErr ? contentErr.localizedDescription : @"no displays");
+        return -1;
+    }
 
-            SCStream *stream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:self];
-            NSError *addErr = nil;
-            [stream addStreamOutput:self type:SCStreamOutputTypeScreen sampleHandlerQueue:srFrameQueue() error:&addErr];
-            if (addErr) {
-                return NO;
-            }
+    // Run SCStream startCapture OUTSIDE SCShareableContent's completion handler:
+    // on macOS 15/26, ScreenCaptureKit delivers both completion handlers on the same internal
+    // XPC serial queue, so waiting on a semaphore inside getShareableContent's callback deadlocks!
+    self.displayID = target.displayID;
+
+    CGDisplayModeRef mode = CGDisplayCopyDisplayMode(target.displayID);
+    int pw = mode ? (int)CGDisplayModeGetPixelWidth(mode) : (int)target.width;
+    int ph = mode ? (int)CGDisplayModeGetPixelHeight(mode) : (int)target.height;
+    if (mode) CGDisplayModeRelease(mode);
+    if (pw <= 0 || ph <= 0) { pw = (int)target.width; ph = (int)target.height; }
+
+    if (pw > self.maxW || ph > self.maxH) {
+        double rx = (double)self.maxW / (double)pw;
+        double ry = (double)self.maxH / (double)ph;
+        double r = rx < ry ? rx : ry;
+        pw = (int)(pw * r);
+        ph = (int)(ph * r);
+    }
+    pw = (pw / 2) * 2;
+    ph = (ph / 2) * 2;
+    if (pw < 320) pw = 320;
+    if (ph < 240) ph = 240;
+    self.capW = pw;
+    self.capH = ph;
+
+    SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:target excludingWindows:@[]];
+
+    BOOL (^tryStartStream)(BOOL) = ^BOOL(BOOL withAudio) {
+        SCStreamConfiguration *cfg = [[SCStreamConfiguration alloc] init];
+        cfg.width = (size_t)pw;
+        cfg.height = (size_t)ph;
+        cfg.minimumFrameInterval = CMTimeMake(1, self.fps);
+        cfg.pixelFormat = kCVPixelFormatType_32BGRA;
+        cfg.showsCursor = YES;
+        cfg.queueDepth = 4;
+        if (@available(macOS 13.0, *)) {
+            cfg.capturesAudio = withAudio;
+            cfg.excludesCurrentProcessAudio = YES;
             if (withAudio) {
-                if (@available(macOS 13.0, *)) {
-                    NSError *audioAddErr = nil;
-                    [stream addStreamOutput:self type:SCStreamOutputTypeAudio sampleHandlerQueue:srAudioQueue() error:&audioAddErr];
-                    if (audioAddErr) {
-                        withAudio = NO;
-                    }
-                } else {
+                cfg.sampleRate = 48000;
+                cfg.channelCount = 2;
+            }
+        }
+
+        SCStream *stream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:self];
+        NSError *addErr = nil;
+        [stream addStreamOutput:self type:SCStreamOutputTypeScreen sampleHandlerQueue:srFrameQueue() error:&addErr];
+        if (addErr) {
+            NSLog(@"native-remote: addStreamOutput(screen) failed: %@", addErr.localizedDescription);
+            return NO;
+        }
+        if (withAudio) {
+            if (@available(macOS 13.0, *)) {
+                NSError *audioAddErr = nil;
+                [stream addStreamOutput:self type:SCStreamOutputTypeAudio sampleHandlerQueue:srAudioQueue() error:&audioAddErr];
+                if (audioAddErr) {
                     withAudio = NO;
                 }
+            } else {
+                withAudio = NO;
             }
-            self.stream = stream;
-            self.active = YES;
-            self.audioCaptureActive = withAudio;
+        }
+        self.stream = stream;
+        self.active = YES;
+        self.audioCaptureActive = withAudio;
 
-            __block BOOL started = NO;
-            dispatch_semaphore_t startSem = dispatch_semaphore_create(0);
-            [stream startCaptureWithCompletionHandler:^(NSError * _Nullable startErr) {
-                if (!startErr) {
-                    started = YES;
-                } else if (self.stream == stream) {
-                    self.active = NO;
-                    self.stream = nil;
-                    self.audioCaptureActive = NO;
-                }
-                dispatch_semaphore_signal(startSem);
-            }];
-            if (dispatch_semaphore_wait(startSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4 * NSEC_PER_SEC))) != 0) {
-                // Stop timed-out stream cleanly so it cannot leak or race with the fallback stream
+        __block BOOL started = NO;
+        __block NSError *capStartErr = nil;
+        dispatch_semaphore_t startSem = dispatch_semaphore_create(0);
+        [stream startCaptureWithCompletionHandler:^(NSError * _Nullable startErr) {
+            if (!startErr) {
+                started = YES;
+            } else {
+                capStartErr = startErr;
                 if (self.stream == stream) {
                     self.active = NO;
                     self.stream = nil;
                     self.audioCaptureActive = NO;
                 }
-                [stream stopCaptureWithCompletionHandler:nil];
-                return NO;
             }
-            return started;
-        };
+            dispatch_semaphore_signal(startSem);
+        }];
+        if (dispatch_semaphore_wait(startSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4 * NSEC_PER_SEC))) != 0) {
+            NSLog(@"native-remote: SCStream startCapture(audio=%d) timed out after 4s", withAudio ? 1 : 0);
+            if (self.stream == stream) {
+                self.active = NO;
+                self.stream = nil;
+                self.audioCaptureActive = NO;
+            }
+            [stream stopCaptureWithCompletionHandler:nil];
+            return NO;
+        }
+        if (!started && capStartErr) {
+            NSLog(@"native-remote: SCStream startCapture(audio=%d) failed: %@ (code=%ld)", withAudio ? 1 : 0, capStartErr.localizedDescription, (long)capStartErr.code);
+        }
+        return started;
+    };
 
-        BOOL ok = NO;
-        if (@available(macOS 13.0, *)) {
-            ok = tryStartStream(YES);
-        }
-        if (!ok) {
-            ok = tryStartStream(NO);
-        }
-        if (!ok) {
-            result = -3;
-        }
-        dispatch_semaphore_signal(sem);
-    }];
-    if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(10 * NSEC_PER_SEC))) != 0) {
-        result = -4;
+    BOOL ok = NO;
+    if (@available(macOS 13.0, *)) {
+        ok = tryStartStream(YES);
     }
-    return result;
+    if (!ok) {
+        ok = tryStartStream(NO);
+    }
+    return ok ? 0 : -3;
 }
 
 - (void)scheduleRestartLocked {
