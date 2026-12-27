@@ -1744,26 +1744,28 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
                     <span className="rc-right">›</span>
                   </button>
 
-                  <button
-                    className="rc-item"
-                    type="button"
-                    onMouseEnter={() => openSubMenu('')}
-                    onClick={() => {
-                      closeCtrlMenu();
-                      frameCmd('sr-step-display', { delta: 1 });
-                    }}
-                  >
-                    <span className="rc-left">
-                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                        <polyline points="17 1 21 5 17 9" />
-                        <path d="M3 11V9a4 4 0 0 1 4-4h14" />
-                        <polyline points="7 23 3 19 7 15" />
-                        <path d="M21 13v2a4 4 0 0 1-4 4H3" />
-                      </svg>
-                      <span>切换下一个屏幕</span>
-                    </span>
-                    <span className="rc-right">⌃⌥→</span>
-                  </button>
+                  {disps.length > 1 && (
+                    <button
+                      className="rc-item"
+                      type="button"
+                      onMouseEnter={() => openSubMenu('')}
+                      onClick={() => {
+                        closeCtrlMenu();
+                        frameCmd('sr-step-display', { delta: 1 });
+                      }}
+                    >
+                      <span className="rc-left">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                          <polyline points="17 1 21 5 17 9" />
+                          <path d="M3 11V9a4 4 0 0 1 4-4h14" />
+                          <polyline points="7 23 3 19 7 15" />
+                          <path d="M21 13v2a4 4 0 0 1-4 4H3" />
+                        </svg>
+                        <span>切换下一个屏幕</span>
+                      </span>
+                      <span className="rc-right">⌃⌥→</span>
+                    </button>
+                  )}
 
                   <div className="rc-sep" />
 
@@ -1969,8 +1971,9 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
                         >
                           <span className="rc-left">
                             {chk(isMatched)}
-                            <span>{`匹配本机最接近分辨率（${locRes.w} × ${locRes.h}）`}</span>
+                            <span>匹配本机分辨率</span>
                           </span>
+                          <span className="rc-right">{`${locRes.w}×${locRes.h}`}</span>
                         </button>
                         {activeSess?.platform === 'macos' && (
                           <button
@@ -1995,15 +1998,14 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
                           >
                             <span className="rc-left">
                               {chk(hasVirtualDisp)}
-                              <span>
-                                {hasVirtualDisp
-                                  ? '关闭 Retina 2x 超级屏（恢复原始显示）'
-                                  : `开启 Retina 2x 超级屏（${idealRetinaLogW}×${idealRetinaLogH} @ 2x）`}
-                              </span>
+                              <span>Retina 2x 超级屏</span>
+                            </span>
+                            <span className="rc-right">
+                              {hasVirtualDisp ? '已开启 · 关闭' : `${idealRetinaLogW}×${idealRetinaLogH}`}
                             </span>
                           </button>
                         )}
-                        {curDisp && (
+                        {curDisp && !hasVirtualDisp && (
                           <button
                             className="rc-item"
                             type="button"
@@ -2014,9 +2016,12 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
                           >
                             <span className="rc-left">
                               {chk(!isMatched)}
-                              <span>{`恢复被控端原始分辨率（${
-                                Number(curDisp.origWidth) || Number(curDisp.width) || curW
-                              } × ${Number(curDisp.origHeight) || Number(curDisp.height) || curH}）`}</span>
+                              <span>恢复原始分辨率</span>
+                            </span>
+                            <span className="rc-right">
+                              {`${Number(curDisp.origWidth) || Number(curDisp.width) || curW}×${
+                                Number(curDisp.origHeight) || Number(curDisp.height) || curH
+                              }`}
                             </span>
                           </button>
                         )}
