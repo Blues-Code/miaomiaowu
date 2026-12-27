@@ -571,10 +571,101 @@
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
   flex-shrink: 0;
 }
 .trendControls .tabs {
   margin-left: 0;
+}
+.dateToggleBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.dateBar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  margin-top: 10px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--muted) 45%, var(--card));
+  border: 1px solid color-mix(in srgb, var(--border) 82%, transparent);
+}
+.dateModeSwitch {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  gap: 2px;
+}
+.dateModeSwitch button {
+  border: none;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  font-weight: 560;
+  padding: 3px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.dateModeSwitch button[aria-pressed="true"] {
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+.dateInputs {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.dateInput {
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--foreground);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  outline: none;
+}
+.dateInput:focus {
+  border-color: var(--primary);
+}
+.dateStepBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 26px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--foreground);
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.dateStepBtn:hover:not(:disabled) {
+  background: var(--muted);
+  border-color: var(--sr-border-strong);
+}
+.dateStepBtn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+.dateSep {
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+.dateHint {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted-foreground);
 }
 .trendMeta {
   display: flex;

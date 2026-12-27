@@ -18,6 +18,9 @@ import {
   Waypoints,
   Globe2,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Calendar,
   Activity,
   Server,
   Radio,
@@ -93,6 +96,17 @@ const clock = (t: number) =>
   });
 const date = (t: number) =>
   new Date((t + 28800) * 1000).toISOString().slice(5, 10);
+const ymd = (t: number) =>
+  new Date((t + 28800) * 1000).toISOString().slice(0, 10);
+const dayStartBucket = (s: string) =>
+  Math.floor(Date.parse(`${s}T00:00:00+08:00`) / 3600000);
+const shiftYmd = (s: string, deltaDays: number) => {
+  const ms = Date.parse(`${s}T00:00:00+08:00`);
+  if (!Number.isFinite(ms)) return s;
+  return new Date(ms + deltaDays * 86400000 + 28800000)
+    .toISOString()
+    .slice(0, 10);
+};
 function bytes(x: number) {
   const i = Math.min(4, Math.floor(Math.log(Math.max(x, 1)) / Math.log(1024)));
   return (
@@ -835,7 +849,17 @@ export function Trends({
   onSelectDevice?: (deviceId: string | null) => void;
   onResetAll?: () => void;
 }) {
-  const [range, setRange] = useState<"24h" | "today" | "7d" | "30d">("24h");
+  const todayStr = ymd(data.time);
+  const [range, setRange] = useState<
+    "24h" | "today" | "7d" | "30d" | "custom"
+  >("24h");
+  const [customMode, setCustomMode] = useState<"day" | "span">("day");
+  const [pickDate, setPickDate] = useState<string>(() => ymd(data.time));
+  const [pickStart, setPickStart] = useState<string>(() =>
+    shiftYmd(ymd(data.time), -6),
+  );
+  const [pickEnd, setPickEnd] = useState<string>(() => ymd(data.time));
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [mode, setMode] = useState<"combo" | "bar" | "line">("combo");
   const people = id
     ? [data.clients[id]].filter(Boolean)
@@ -847,16 +871,63 @@ export function Trends({
       ? scopedDevices.find((d) => d.device === deviceId) ?? null
       : null;
 
-  const hourly = range === "24h" || range === "today";
-  const days = range === "30d" ? 30 : range === "7d" ? 7 : 1;
   const end = Math.floor(data.time / 3600);
   const today = Math.floor((end + 8) / 24) * 24 - 8;
+
+  // Earliest available date in history for date-picker min bound & hint
+  let earliestBucket = end - 29 * 24;
+  if (activeDevice && (activeDevice.traffic?.history?.length ?? 0) > 0) {
+    earliestBucket = Math.min(
+      ...activeDevice.traffic!.history!.map((r) => r[0]),
+    );
+  } else {
+    const mins = people
+      .map((c) => c.history[0]?.[0])
+      .filter((b): b is number => typeof b === "number" && b > 0);
+    if (mins.length > 0) earliestBucket = Math.min(...mins);
+  }
+  const minDateStr = ymd(earliestBucket * 3600);
+
+  const safeStartStr = pickStart <= pickEnd ? pickStart : pickEnd;
+  const safeEndStr = pickStart <= pickEnd ? pickEnd : pickStart;
+  const customSingleDay =
+    range === "custom" && (customMode === "day" || safeStartStr === safeEndStr);
+  const hourly = range === "24h" || range === "today" || customSingleDay;
+  const customSpanDays =
+    range === "custom" && !customSingleDay
+      ? Math.max(
+          1,
+          Math.min(
+            90,
+            Math.round(
+              (dayStartBucket(safeEndStr) - dayStartBucket(safeStartStr)) / 24,
+            ) + 1,
+          ),
+        )
+      : 1;
+  const days =
+    range === "30d"
+      ? 30
+      : range === "7d"
+        ? 7
+        : range === "custom" && !customSingleDay
+          ? customSpanDays
+          : 1;
   const start =
     range === "24h"
       ? end - 23
       : range === "today"
         ? today
-        : today - (days - 1) * 24;
+        : range === "custom"
+          ? dayStartBucket(customMode === "day" ? pickDate : safeStartStr)
+          : today - (days - 1) * 24;
+  const rangeEndBucket =
+    range === "custom"
+      ? Math.min(
+          end,
+          dayStartBucket(customMode === "day" ? pickDate : safeEndStr) + 23,
+        )
+      : end;
   const pointCount = hourly ? 24 : days;
   const points = Array.from({ length: pointCount }, (_, i) => {
     const bucket = start + (hourly ? i : 24 * i);
@@ -878,7 +949,7 @@ export function Trends({
     const devHist = activeDevice.traffic?.history ?? [];
     if (devHist.length > 0) {
       devHist.forEach(([bucket, u, d]) => {
-        if (bucket < start || bucket > end) return;
+        if (bucket < start || bucket > rangeEndBucket) return;
         const idx = Math.floor((bucket - start) / (hourly ? 1 : 24));
         const p = points[idx];
         if (p) {
@@ -890,7 +961,9 @@ export function Trends({
       });
     } else if (
       activeDevice.traffic &&
-      activeDevice.traffic.todayUp + activeDevice.traffic.todayDown > 0
+      activeDevice.traffic.todayUp + activeDevice.traffic.todayDown > 0 &&
+      end >= start &&
+      end <= rangeEndBucket
     ) {
       const curIdx = hourly
         ? Math.min(points.length - 1, Math.max(0, end - start))
@@ -906,7 +979,7 @@ export function Trends({
   } else {
     people.forEach((c) =>
       c.history.forEach(([bucket, u, d]) => {
-        if (bucket < start || bucket > end) return;
+        if (bucket < start || bucket > rangeEndBucket) return;
         const idx = Math.floor((bucket - start) / (hourly ? 1 : 24));
         const p = points[idx];
         if (p) {
@@ -1019,14 +1092,152 @@ export function Trends({
                 key={k}
                 type="button"
                 aria-pressed={range === k}
-                onClick={() => setRange(k)}
+                onClick={() => {
+                  setRange(k);
+                  setPickerOpen(false);
+                }}
               >
                 {label}
               </button>
             ))}
+            <button
+              type="button"
+              className={s.dateToggleBtn}
+              aria-pressed={range === "custom" || pickerOpen}
+              onClick={() => {
+                if (range !== "custom") {
+                  setRange("custom");
+                  setPickerOpen(true);
+                } else {
+                  setPickerOpen((v) => !v);
+                }
+              }}
+              title="按指定日期或日期区间查看流量"
+            >
+              <Calendar size={11.5} />
+              <span>
+                {range === "custom"
+                  ? customMode === "day"
+                    ? pickDate.slice(5)
+                    : `${safeStartStr.slice(5)}~${safeEndStr.slice(5)}`
+                  : "日期"}
+              </span>
+            </button>
           </div>
         </div>
       </h2>
+
+      {(pickerOpen || range === "custom") && (
+        <div className={s.dateBar}>
+          <div className={s.dateModeSwitch} role="group" aria-label="日期选择模式">
+            <button
+              type="button"
+              aria-pressed={customMode === "day"}
+              onClick={() => {
+                setCustomMode("day");
+                setRange("custom");
+              }}
+            >
+              单日 (24h)
+            </button>
+            <button
+              type="button"
+              aria-pressed={customMode === "span"}
+              onClick={() => {
+                setCustomMode("span");
+                setRange("custom");
+              }}
+            >
+              日期区间
+            </button>
+          </div>
+          {customMode === "day" ? (
+            <div className={s.dateInputs}>
+              <button
+                type="button"
+                className={s.dateStepBtn}
+                disabled={pickDate <= minDateStr}
+                onClick={() => {
+                  setPickDate((d) => {
+                    const prev = shiftYmd(d, -1);
+                    return prev < minDateStr ? minDateStr : prev;
+                  });
+                  setRange("custom");
+                }}
+                title="前一天"
+                aria-label="前一天"
+              >
+                <ChevronLeft size={13} />
+              </button>
+              <input
+                type="date"
+                className={s.dateInput}
+                value={pickDate}
+                min={minDateStr}
+                max={todayStr}
+                aria-label="选择日期"
+                onChange={(e) => {
+                  if (e.target.value) {
+                    setPickDate(e.target.value);
+                    setRange("custom");
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className={s.dateStepBtn}
+                disabled={pickDate >= todayStr}
+                onClick={() => {
+                  setPickDate((d) => {
+                    const next = shiftYmd(d, 1);
+                    return next > todayStr ? todayStr : next;
+                  });
+                  setRange("custom");
+                }}
+                title="后一天"
+                aria-label="后一天"
+              >
+                <ChevronRight size={13} />
+              </button>
+            </div>
+          ) : (
+            <div className={s.dateInputs}>
+              <input
+                type="date"
+                className={s.dateInput}
+                value={pickStart}
+                min={minDateStr}
+                max={pickEnd}
+                aria-label="开始日期"
+                onChange={(e) => {
+                  if (e.target.value) {
+                    setPickStart(e.target.value);
+                    setRange("custom");
+                  }
+                }}
+              />
+              <span className={s.dateSep}>至</span>
+              <input
+                type="date"
+                className={s.dateInput}
+                value={pickEnd}
+                min={pickStart}
+                max={todayStr}
+                aria-label="结束日期"
+                onChange={(e) => {
+                  if (e.target.value) {
+                    setPickEnd(e.target.value);
+                    setRange("custom");
+                  }
+                }}
+              />
+            </div>
+          )}
+          <span className={s.dateHint}>
+            已有记录 {minDateStr.slice(5)} ~ {todayStr.slice(5)}
+          </span>
+        </div>
+      )}
 
       {/* Compact Single-Row KPI Strip (matches right-side Global Score card density) */}
       <div className={s.trendKpiStrip}>
@@ -1037,7 +1248,11 @@ export function Trends({
                 ? "近 24h 合计"
                 : range === "today"
                   ? "今日合计"
-                  : `近 ${days} 天合计`}
+                  : range === "custom"
+                    ? customMode === "day"
+                      ? `${pickDate.slice(5)} 合计`
+                      : `${safeStartStr.slice(5)}~${safeEndStr.slice(5)} 合计`
+                    : `近 ${days} 天合计`}
             </span>
             <b>{bytes(total)}</b>
           </div>
