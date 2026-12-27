@@ -87,6 +87,8 @@ export type Device = {
   tested?: number;
   state?: string;
   action?: string;
+  jobId?: string;
+  jobError?: string;
   subDrift?: {
     stale: boolean;
     reasons: string[];
@@ -151,11 +153,15 @@ export function RouteControls({ d }: { d: Device }) {
       }
     } else if (d.state === "failed") {
       const act = actions[d.action as keyof typeof actions] ?? "操作";
-      toast.error(`${act}失败，请核对本机代理与出口状态`);
+      toast.error(
+        d.jobError
+          ? `${act}失败：${d.jobError}`
+          : `${act}失败，请核对本机代理与出口状态`,
+      );
     } else if (d.state === "expired") {
-      toast.error("设备响应超时，请确认 Mac 监控客户端在线");
+      toast.error("设备响应超时，请确认灵域客户端在线");
     }
-  }, [d.state, d.action, d.cold, d.warm, d.ip, d.node, d.routes, d.values]);
+  }, [d.state, d.action, d.jobError, d.cold, d.warm, d.ip, d.node, d.routes, d.values]);
 
   if (!d.routes) {
     return (

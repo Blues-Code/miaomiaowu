@@ -3370,6 +3370,7 @@ function DeviceFleetBar({
 
   const handleRefreshSub = async (deviceId: string, deviceName: string) => {
     setRefreshingSubId(deviceId);
+    const toastId = `refresh-sub-${deviceId}`;
     try {
       const res = await api.post(
         "/api/smartrealm/overview",
@@ -3377,10 +3378,62 @@ function DeviceFleetBar({
         { timeout: 10000 },
       );
       if (res.status === 202 || res.status === 200) {
-        toast.success(`已向「${deviceName}」下发远程刷新订阅指令（Agent v0.4.5+ 自动热重载）`);
-        window.setTimeout(() => {
-          void qc.invalidateQueries({ queryKey: ["sr-overview"] });
-        }, 2500);
+        toast.loading(
+          `已向「${deviceName}」下发刷新订阅，等待客户端拉取并热重载…`,
+          { id: toastId },
+        );
+        let settled = false;
+        for (let attempt = 0; attempt < 20; attempt++) {
+          await new Promise((r) => window.setTimeout(r, 1200));
+          try {
+            const ov = await api.get("/api/smartrealm/overview", { timeout: 6000 });
+            const clientsMap = ov.data?.clients ?? {};
+            let matched: Device | undefined;
+            for (const c of Object.values(clientsMap) as Array<{ devices?: Device[] }>) {
+              const found = (c.devices ?? []).find((x) => x.device === deviceId);
+              if (found) {
+                matched = found;
+                break;
+              }
+            }
+            if (matched && matched.action === "refreshSub") {
+              if (matched.state === "done") {
+                toast.success(`「${deviceName}」订阅刷新成功，已热重载生效`, {
+                  id: toastId,
+                });
+                settled = true;
+                break;
+              }
+              if (matched.state === "failed") {
+                toast.error(
+                  matched.jobError
+                    ? `「${deviceName}」刷新订阅失败：${matched.jobError}`
+                    : `「${deviceName}」刷新订阅失败，请查看客户端日志`,
+                  { id: toastId },
+                );
+                settled = true;
+                break;
+              }
+              if (matched.state === "expired") {
+                toast.error(
+                  `「${deviceName}」刷新订阅超时未响应，请确认客户端在线`,
+                  { id: toastId },
+                );
+                settled = true;
+                break;
+              }
+            }
+          } catch {
+            // transient poll error, continue polling
+          }
+        }
+        if (!settled) {
+          toast.warning(
+            `「${deviceName}」刷新指令仍未确认结果，请稍后刷新查看`,
+            { id: toastId },
+          );
+        }
+        void qc.invalidateQueries({ queryKey: ["sr-overview"] });
       }
     } catch (err: any) {
       const code = err?.response?.status;
@@ -3388,6 +3441,7 @@ function DeviceFleetBar({
         code === 409
           ? `「${deviceName}」当前正在执行其他指令或已离线，请稍后再试`
           : err?.response?.data?.error || "下发远程刷新订阅失败",
+        { id: toastId },
       );
     } finally {
       setRefreshingSubId(null);
