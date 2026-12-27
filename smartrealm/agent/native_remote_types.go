@@ -1,5 +1,7 @@
 package main
 
+import "time"
+
 // Shared types for the built-in native remote desktop engine (macOS & Windows).
 
 const (
@@ -55,6 +57,11 @@ type nativeFrame struct {
 	Data        []byte
 }
 
+type nativeAudioFrame struct {
+	Data     []byte
+	Duration time.Duration
+}
+
 type nativeMouseEvent struct {
 	Kind   string  `json:"ev"`  // move | down | up
 	NX     float64 `json:"nx"`  // normalized 0..1 within active display
@@ -81,6 +88,7 @@ type nativeKeyEvent struct {
 
 type nativeRemoteDriver interface {
 	Platform() string
+	SupportsH264() bool
 	CheckPermissions() nativePermStatus
 	RequestPermission(kind string)
 	ListDisplays() []nativeDisplay
@@ -91,6 +99,8 @@ type nativeRemoteDriver interface {
 	SetBitrateKbps(kbps int)
 	ForceKeyFrame()
 	StopCapture()
+	StartAudio(onAudio func(nativeAudioFrame)) error
+	StopAudio()
 	InjectMouse(displayID string, ev nativeMouseEvent)
 	InjectWheel(displayID string, ev nativeWheelEvent)
 	InjectKey(ev nativeKeyEvent)

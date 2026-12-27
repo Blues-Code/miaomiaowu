@@ -9,12 +9,14 @@
 #import <ImageIO/ImageIO.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <ApplicationServices/ApplicationServices.h>
+#import <AudioToolbox/AudioToolbox.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
 extern void srMacOnEncodedFrame(int codec, int isKey, int width, int height, uint64_t ptsUs, const void *data, int dataLen);
+extern void srMacOnAudioPCM(int sampleRate, int channels, const float *samples, int totalFloats);
 
 static dispatch_queue_t srCapQueue(void) {
     static dispatch_queue_t q = nil;
@@ -30,6 +32,15 @@ static dispatch_queue_t srFrameQueue(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         q = dispatch_queue_create("com.smartrealm.native.capture.frames", DISPATCH_QUEUE_SERIAL);
+    });
+    return q;
+}
+
+static dispatch_queue_t srAudioQueue(void) {
+    static dispatch_queue_t q = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        q = dispatch_queue_create("com.smartrealm.native.capture.audio", DISPATCH_QUEUE_SERIAL);
     });
     return q;
 }
@@ -210,11 +221,14 @@ int sr_mac_set_display_mode(uint32_t displayID, int width, int height, int refre
 @property (assign) int maxH;
 @property (assign) BOOL forceNextKey;
 @property (assign) BOOL active;
+@property (assign) BOOL audioEnabled;
+@property (assign) BOOL audioCaptureActive;
 @property (assign) CVPixelBufferRef lastPB;
 @property (strong) CIContext *ciCtx;
 @end
 
 static SRMacCapturer *gCapturer = nil;
+static volatile int gMacAudioEnabled = 0;
 
 static void srVTOutputCallback(void *outputCallbackRefCon,
                                void *sourceFrameRefCon,
@@ -395,10 +409,130 @@ static void srVTOutputCallback(void *outputCallbackRefCon,
     CGImageRelease(cg);
 }
 
+- (void)handleAudioSampleBuffer:(CMSampleBufferRef)sampleBuffer {
+    if (!self.active || !self.audioEnabled || !sampleBuffer || !CMSampleBufferDataIsReady(sampleBuffer)) return;
+    CMFormatDescriptionRef fmt = CMSampleBufferGetFormatDescription(sampleBuffer);
+    if (!fmt) return;
+    const AudioStreamBasicDescription *asbd = CMAudioFormatDescriptionGetStreamBasicDescription(fmt);
+    if (!asbd || asbd->mSampleRate <= 0 || asbd->mChannelsPerFrame == 0) return;
+
+    int sampleRate = (int)llround(asbd->mSampleRate);
+    int channels = (int)asbd->mChannelsPerFrame;
+    if (channels > 2) channels = 2;
+    BOOL isFloat = (asbd->mFormatFlags & kAudioFormatFlagIsFloat) != 0;
+    BOOL isNonInterleaved = (asbd->mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0;
+    if (!isFloat) return;
+
+    CMBlockBufferRef blockBuf = NULL;
+    size_t sizeNeeded = 0;
+    OSStatus sizeSt = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+        sampleBuffer,
+        &sizeNeeded,
+        NULL,
+        0,
+        NULL,
+        NULL,
+        0,
+        NULL
+    );
+    if (sizeSt != noErr || sizeNeeded < sizeof(AudioBufferList) || sizeNeeded > 4096) {
+        return;
+    }
+
+    _Alignas(AudioBufferList) uint8_t stackStorage[sizeof(AudioBufferList) + sizeof(AudioBuffer) * 8];
+    void *heapStorage = NULL;
+    AudioBufferList *abl = (AudioBufferList *)stackStorage;
+    size_t ablCap = sizeof(stackStorage);
+    if (sizeNeeded > sizeof(stackStorage)) {
+        heapStorage = malloc(sizeNeeded);
+        if (!heapStorage) return;
+        abl = (AudioBufferList *)heapStorage;
+        ablCap = sizeNeeded;
+    }
+
+    OSStatus st = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+        sampleBuffer,
+        NULL,
+        abl,
+        ablCap,
+        kCFAllocatorDefault,
+        kCFAllocatorDefault,
+        kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment,
+        &blockBuf
+    );
+    if (st != noErr || abl->mNumberBuffers == 0) {
+        if (blockBuf) CFRelease(blockBuf);
+        if (heapStorage) free(heapStorage);
+        return;
+    }
+
+    if (!isNonInterleaved) {
+        int rawCh = (int)asbd->mChannelsPerFrame;
+        const float *src = (const float *)abl->mBuffers[0].mData;
+        int totalFloats = (int)(abl->mBuffers[0].mDataByteSize / sizeof(float));
+        if (src && totalFloats > 0) {
+            if (rawCh == channels) {
+                srMacOnAudioPCM(sampleRate, channels, src, totalFloats);
+            } else if (rawCh > 2) {
+                int frames = totalFloats / rawCh;
+                float *down = (float *)malloc(sizeof(float) * (size_t)(frames * 2));
+                if (down) {
+                    for (int i = 0; i < frames; i++) {
+                        float l = src[i * rawCh];
+                        float r = src[i * rawCh + 1];
+                        if (rawCh >= 6) {
+                            float c = src[i * rawCh + 2] * 0.70710678f;
+                            l = (l + c) * 0.75f;
+                            r = (r + c) * 0.75f;
+                        }
+                        down[i * 2] = l;
+                        down[i * 2 + 1] = r;
+                    }
+                    srMacOnAudioPCM(sampleRate, 2, down, frames * 2);
+                    free(down);
+                }
+            }
+        }
+    } else {
+        // Non-interleaved planar float32 (ScreenCaptureKit standard layout): interleave L/R safely
+        const float *ch0 = (const float *)abl->mBuffers[0].mData;
+        int frames = (int)(abl->mBuffers[0].mDataByteSize / sizeof(float));
+        const float *ch1 = ch0;
+        if (abl->mNumberBuffers >= 2 && abl->mBuffers[1].mData) {
+            int frames1 = (int)(abl->mBuffers[1].mDataByteSize / sizeof(float));
+            if (frames1 < frames) frames = frames1;
+            ch1 = (const float *)abl->mBuffers[1].mData;
+        }
+        if (ch0 && frames > 0) {
+            float *interleaved = (float *)malloc(sizeof(float) * (size_t)(frames * 2));
+            if (interleaved) {
+                for (int i = 0; i < frames; i++) {
+                    interleaved[i * 2] = ch0[i];
+                    interleaved[i * 2 + 1] = ch1[i];
+                }
+                srMacOnAudioPCM(sampleRate, 2, interleaved, frames * 2);
+                free(interleaved);
+            }
+        }
+    }
+
+    if (blockBuf) CFRelease(blockBuf);
+    if (heapStorage) free(heapStorage);
+}
+
 - (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer ofType:(SCStreamOutputType)type API_AVAILABLE(macos(12.3)) {
     (void)stream;
-    if (!self.active || type != SCStreamOutputTypeScreen || !sampleBuffer) return;
+    if (!self.active || !sampleBuffer) return;
 
+    if (@available(macOS 13.0, *)) {
+        if (type == SCStreamOutputTypeAudio) {
+            [self handleAudioSampleBuffer:sampleBuffer];
+            return;
+        }
+    }
+    if (type != SCStreamOutputTypeScreen) return;
+
+    // SCFrameStatusIdle already drops unchanged frames cleanly at the compositor level without freezing cursor movement
     CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, false);
     if (attachments && CFArrayGetCount(attachments) > 0) {
         CFDictionaryRef dict = (CFDictionaryRef)CFArrayGetValueAtIndex(attachments, 0);
@@ -479,8 +613,7 @@ static void srVTOutputCallback(void *outputCallbackRefCon,
             dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)));
         }
     }
-    // Drain srFrameQueue FIRST, then tear down VTCompressionSession and cached pixel buffer
-    // exclusively on srFrameQueue so no in-flight encode callback can ever race with teardownVT.
+    // Drain BOTH srFrameQueue and srAudioQueue before returning so no in-flight callback can race with restart/teardown.
     dispatch_sync(srFrameQueue(), ^{
         [self teardownVT];
         if (self.lastPB) {
@@ -488,6 +621,7 @@ static void srVTOutputCallback(void *outputCallbackRefCon,
             self.lastPB = NULL;
         }
     });
+    dispatch_sync(srAudioQueue(), ^{});
 }
 
 @end
@@ -510,6 +644,8 @@ int sr_mac_capture_start(uint32_t displayID, int fps, int maxMbps, int codec, in
             gCapturer.maxW = maxW > 0 ? maxW : 3840;
             gCapturer.maxH = maxH > 0 ? maxH : 2160;
             gCapturer.forceNextKey = YES;
+            gCapturer.audioEnabled = (gMacAudioEnabled != 0);
+            gCapturer.audioCaptureActive = NO;
 
             dispatch_semaphore_t sem = dispatch_semaphore_create(0);
             [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:YES completionHandler:^(SCShareableContent * _Nullable content, NSError * _Nullable err) {
@@ -546,36 +682,87 @@ int sr_mac_capture_start(uint32_t displayID, int fps, int maxMbps, int codec, in
                 ph = (ph / 2) * 2;
                 if (pw < 320) pw = 320;
                 if (ph < 240) ph = 240;
+                gCapturer.capW = pw;
+                gCapturer.capH = ph;
 
                 SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:target excludingWindows:@[]];
-                SCStreamConfiguration *cfg = [[SCStreamConfiguration alloc] init];
-                cfg.width = (size_t)pw;
-                cfg.height = (size_t)ph;
-                cfg.minimumFrameInterval = CMTimeMake(1, gCapturer.fps);
-                cfg.pixelFormat = kCVPixelFormatType_32BGRA;
-                cfg.showsCursor = YES;
-                cfg.queueDepth = 4;
 
-                SCStream *stream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:gCapturer];
-                NSError *addErr = nil;
-                [stream addStreamOutput:gCapturer type:SCStreamOutputTypeScreen sampleHandlerQueue:srFrameQueue() error:&addErr];
-                if (addErr) {
-                    result = -2;
-                    dispatch_semaphore_signal(sem);
-                    return;
-                }
-                gCapturer.stream = stream;
-                gCapturer.active = YES;
-                [stream startCaptureWithCompletionHandler:^(NSError * _Nullable startErr) {
-                    if (startErr) {
+                BOOL (^tryStartStream)(BOOL) = ^BOOL(BOOL withAudio) {
+                    SCStreamConfiguration *cfg = [[SCStreamConfiguration alloc] init];
+                    cfg.width = (size_t)pw;
+                    cfg.height = (size_t)ph;
+                    cfg.minimumFrameInterval = CMTimeMake(1, gCapturer.fps);
+                    cfg.pixelFormat = kCVPixelFormatType_32BGRA;
+                    cfg.showsCursor = YES;
+                    cfg.queueDepth = 4;
+                    if (@available(macOS 13.0, *)) {
+                        cfg.capturesAudio = withAudio;
+                        cfg.excludesCurrentProcessAudio = YES;
+                        if (withAudio) {
+                            cfg.sampleRate = 48000;
+                            cfg.channelCount = 2;
+                        }
+                    }
+
+                    SCStream *stream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:gCapturer];
+                    NSError *addErr = nil;
+                    [stream addStreamOutput:gCapturer type:SCStreamOutputTypeScreen sampleHandlerQueue:srFrameQueue() error:&addErr];
+                    if (addErr) {
+                        return NO;
+                    }
+                    if (withAudio) {
+                        if (@available(macOS 13.0, *)) {
+                            NSError *audioAddErr = nil;
+                            [stream addStreamOutput:gCapturer type:SCStreamOutputTypeAudio sampleHandlerQueue:srAudioQueue() error:&audioAddErr];
+                            if (audioAddErr) {
+                                withAudio = NO;
+                            }
+                        } else {
+                            withAudio = NO;
+                        }
+                    }
+                    gCapturer.stream = stream;
+                    gCapturer.active = YES;
+                    gCapturer.audioCaptureActive = withAudio;
+
+                    __block BOOL started = NO;
+                    dispatch_semaphore_t startSem = dispatch_semaphore_create(0);
+                    [stream startCaptureWithCompletionHandler:^(NSError * _Nullable startErr) {
+                        if (!startErr) {
+                            started = YES;
+                        } else {
+                            gCapturer.active = NO;
+                            gCapturer.stream = nil;
+                            gCapturer.audioCaptureActive = NO;
+                        }
+                        dispatch_semaphore_signal(startSem);
+                    }];
+                    if (dispatch_semaphore_wait(startSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4 * NSEC_PER_SEC))) != 0) {
                         gCapturer.active = NO;
                         gCapturer.stream = nil;
-                        result = -3;
+                        gCapturer.audioCaptureActive = NO;
+                        return NO;
                     }
-                    dispatch_semaphore_signal(sem);
-                }];
+                    return started;
+                };
+
+                // Try with ScreenCaptureKit audio first on macOS 13+; if audio fails (headless Mac / TCC audio quirk),
+                // immediately retry video-only so screen capture is NEVER killed by an audio init error!
+                BOOL ok = NO;
+                if (@available(macOS 13.0, *)) {
+                    ok = tryStartStream(YES);
+                }
+                if (!ok) {
+                    ok = tryStartStream(NO);
+                }
+                if (!ok) {
+                    result = -3;
+                }
+                dispatch_semaphore_signal(sem);
             }];
-            dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC)));
+            if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(10 * NSEC_PER_SEC))) != 0) {
+                result = -4;
+            }
         });
         return result;
     }
@@ -613,6 +800,14 @@ void sr_mac_capture_update(int fps, int maxMbps, int codec, int jpegQuality) {
                     cfg.pixelFormat = kCVPixelFormatType_32BGRA;
                     cfg.showsCursor = YES;
                     cfg.queueDepth = 4;
+                    if (@available(macOS 13.0, *)) {
+                        cfg.capturesAudio = gCapturer.audioCaptureActive;
+                        cfg.excludesCurrentProcessAudio = YES;
+                        if (gCapturer.audioCaptureActive) {
+                            cfg.sampleRate = 48000;
+                            cfg.channelCount = 2;
+                        }
+                    }
                     [gCapturer.stream updateConfiguration:cfg completionHandler:nil];
                 }
             }
@@ -643,6 +838,15 @@ void sr_mac_capture_force_keyframe(void) {
         if (gCapturer && gCapturer.active) {
             gCapturer.forceNextKey = YES;
             [gCapturer reemitLastFrameAsync];
+        }
+    });
+}
+
+void sr_mac_audio_set_enabled(int enabled) {
+    gMacAudioEnabled = enabled ? 1 : 0;
+    dispatch_async(srCapQueue(), ^{
+        if (gCapturer) {
+            gCapturer.audioEnabled = (enabled != 0);
         }
     });
 }

@@ -67,6 +67,13 @@ func (s *nativeViewerSession) queueOrAddRTCICE(init webrtc.ICECandidateInit) {
 
 func (s *nativeViewerSession) setRTCPeer(p *nativeWebRTCPeer) {
 	s.rtcMu.Lock()
+	if s.closed.Load() {
+		s.rtcMu.Unlock()
+		if p != nil {
+			p.Close()
+		}
+		return
+	}
 	old := s.rtcPeer
 	s.rtcPeer = p
 	queued := s.pendingRTCICE
@@ -104,6 +111,7 @@ type nativeRemoteHost struct {
 	tickets       map[string]time.Time // single-use 256-bit redemption tickets issued after /sr-auth
 	sessions      map[string]*nativeViewerSession
 	capActive     bool
+	audioActive   bool
 	capCfg        nativeCaptureConfig
 	activeDispID  string
 	lastKeyFrame  []byte // cached latest H.264 IDR or full JPEG binary packet for instant join
@@ -381,7 +389,9 @@ func (h *nativeRemoteHost) Stop() {
 	}
 	h.sessions = map[string]*nativeViewerSession{}
 	wasCap := h.capActive
+	wasAudio := h.audioActive
 	h.capActive = false
+	h.audioActive = false
 	h.lastKeyFrame = nil
 	h.mu.Unlock()
 
@@ -394,6 +404,9 @@ func (h *nativeRemoteHost) Stop() {
 		if s.conn != nil {
 			_ = s.conn.Close(websocket.StatusGoingAway, "host stopped")
 		}
+	}
+	if wasAudio {
+		h.driver.StopAudio()
 	}
 	if wasCap {
 		h.driver.StopCapture()
@@ -702,7 +715,7 @@ func (h *nativeRemoteHost) handleWS(w http.ResponseWriter, r *http.Request) {
 		conn:       conn,
 		cancel:     cancel,
 		sendCh:     make(chan []byte, 8),
-		wantH264:   h.driver.Platform() == "macos",
+		wantH264:   h.driver.SupportsH264(),
 	}
 	sess.needKeyFrame.Store(true)
 
@@ -789,7 +802,49 @@ func (h *nativeRemoteHost) ensureCaptureStarted(cfg nativeCaptureConfig) error {
 		h.mu.Unlock()
 		return err
 	}
+	// Re-check after StartCapture in case the last viewer disconnected while StartCapture was in flight
+	h.mu.Lock()
+	if len(h.sessions) == 0 || !h.capActive {
+		h.capActive = false
+		h.mu.Unlock()
+		h.driver.StopCapture()
+		return nil
+	}
+	h.mu.Unlock()
+
+	if err := h.driver.StartAudio(h.onAudioFrame); err == nil {
+		h.mu.Lock()
+		if len(h.sessions) == 0 || !h.capActive {
+			h.audioActive = false
+			h.mu.Unlock()
+			h.driver.StopAudio()
+			return nil
+		}
+		h.audioActive = true
+		h.mu.Unlock()
+	} else {
+		log.Printf("native-remote: system audio loopback unavailable (%v) — continuing video-only", err)
+	}
 	return nil
+}
+
+func (h *nativeRemoteHost) onAudioFrame(a nativeAudioFrame) {
+	if len(a.Data) == 0 {
+		return
+	}
+	h.mu.Lock()
+	targets := make([]*nativeViewerSession, 0, len(h.sessions))
+	for _, s := range h.sessions {
+		if !s.closed.Load() {
+			targets = append(targets, s)
+		}
+	}
+	h.mu.Unlock()
+	for _, s := range targets {
+		if p := s.getRTCPeer(); p != nil && p.connected.Load() {
+			p.EnqueueAudio(a)
+		}
+	}
 }
 
 func (h *nativeRemoteHost) removeSession(sid string) {
@@ -799,10 +854,14 @@ func (h *nativeRemoteHost) removeSession(sid string) {
 		delete(h.sessions, sid)
 	}
 	stopCap := len(h.sessions) == 0 && h.capActive
+	stopAudio := len(h.sessions) == 0 && h.audioActive
 	if stopCap {
 		h.capActive = false
 		h.lastKeyFrame = nil
 		h.lastAdaptKbps = 0
+	}
+	if stopAudio {
+		h.audioActive = false
 	}
 	h.mu.Unlock()
 
@@ -816,9 +875,12 @@ func (h *nativeRemoteHost) removeSession(sid string) {
 			_ = sess.conn.Close(websocket.StatusNormalClosure, "closed")
 		}
 	}
+	if stopAudio {
+		h.driver.StopAudio()
+	}
 	if stopCap {
 		h.driver.StopCapture()
-		log.Printf("native-remote: last viewer disconnected — capture stopped (0%% idle CPU)")
+		log.Printf("native-remote: last viewer disconnected — capture & audio stopped (0%% idle CPU)")
 	}
 }
 
@@ -842,7 +904,7 @@ func (h *nativeRemoteHost) sendHello(ctx context.Context, sess *nativeViewerSess
 		h.activeDispID = activeDisp
 	}
 	codec := h.capCfg.Codec
-	if h.driver.Platform() == "windows" {
+	if !h.driver.SupportsH264() {
 		codec = "jpeg"
 	}
 	h.mu.Unlock()
@@ -855,7 +917,8 @@ func (h *nativeRemoteHost) sendHello(ctx context.Context, sess *nativeViewerSess
 		"accessibility":   perms.Accessibility,
 		"screenRecording": perms.ScreenRecording,
 		"codec":           codec,
-		"webrtc":          h.driver.Platform() == "macos",
+		"webrtc":          h.driver.SupportsH264(),
+		"audio":           true,
 		"iceServers":      h.getICEServers(),
 	})
 }
@@ -987,6 +1050,7 @@ func (h *nativeRemoteHost) handleControlMessage(ctx context.Context, sess *nativ
 		SDP       string          `json:"sdp"`
 		Candidate json.RawMessage `json:"candidate"`
 		Active    bool            `json:"active"`
+		Enabled   bool            `json:"enabled"`
 		// Mouse / Wheel / Key / Text / Clipboard
 		Ev     string  `json:"ev"`
 		NX     float64 `json:"nx"`
@@ -1032,6 +1096,10 @@ func (h *nativeRemoteHost) handleControlMessage(ctx context.Context, sess *nativ
 			sess.needKeyFrame.Store(true)
 			h.driver.ForceKeyFrame()
 		}
+	case "audio":
+		if p := sess.getRTCPeer(); p != nil {
+			p.audioEnabled.Store(msg.Enabled)
+		}
 	case "hello":
 		supportsH264 := false
 		for _, c := range msg.Codecs {
@@ -1040,7 +1108,7 @@ func (h *nativeRemoteHost) handleControlMessage(ctx context.Context, sess *nativ
 				break
 			}
 		}
-		sess.wantH264 = supportsH264
+		sess.wantH264 = supportsH264 && h.driver.SupportsH264()
 		h.mu.Lock()
 		cfg := h.capCfg
 		if msg.FPS > 0 {
@@ -1049,7 +1117,7 @@ func (h *nativeRemoteHost) handleControlMessage(ctx context.Context, sess *nativ
 		if msg.MaxMbps > 0 {
 			cfg.MaxMbps = msg.MaxMbps
 		}
-		if h.driver.Platform() == "macos" {
+		if h.driver.SupportsH264() {
 			wantCodec := "jpeg"
 			if supportsH264 {
 				wantCodec = "h264"
@@ -1087,7 +1155,7 @@ func (h *nativeRemoteHost) handleControlMessage(ctx context.Context, sess *nativ
 			cfg.Quality = msg.Quality
 		}
 		if msg.Codec == "h264" || msg.Codec == "jpeg" {
-			if h.driver.Platform() == "macos" && cfg.Codec != msg.Codec {
+			if h.driver.SupportsH264() && cfg.Codec != msg.Codec {
 				cfg.Codec = msg.Codec
 				h.lastKeyFrame = nil
 			}

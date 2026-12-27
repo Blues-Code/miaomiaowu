@@ -22,18 +22,21 @@ import (
 
 // nativeWebRTCPeer encapsulates a direct Host -> Viewer WebRTC session carrying:
 //   - Video RTP/SRTP over UDP (H.264 with NACK, PLI/FIR, TWCC, and GCC send-side BWE)
+//   - Audio RTP/SRTP over UDP (Opus 48kHz stereo system audio loopback with zero-overhead silence gate)
 //   - Control DataChannel ("sr-ctrl", ordered & reliable for clicks, keyboard, config, ping)
 //   - Mouse Move DataChannel ("sr-move", unordered, maxRetransmits=0 for zero-HoL cursor tracking)
 type nativeWebRTCPeer struct {
-	sid       string
-	host      *nativeRemoteHost
-	sess      *nativeViewerSession
-	pc        *webrtc.PeerConnection
-	track     *webrtc.TrackLocalStaticSample
-	frameCh   chan nativeFrame
-	ctx       context.Context
-	cancel    context.CancelFunc
-	closeOnce sync.Once
+	sid        string
+	host       *nativeRemoteHost
+	sess       *nativeViewerSession
+	pc         *webrtc.PeerConnection
+	track      *webrtc.TrackLocalStaticSample
+	audioTrack *webrtc.TrackLocalStaticSample
+	frameCh    chan nativeFrame
+	audioCh    chan nativeAudioFrame
+	ctx        context.Context
+	cancel     context.CancelFunc
+	closeOnce  sync.Once
 
 	mu            sync.Mutex
 	remoteDescSet bool
@@ -43,8 +46,9 @@ type nativeWebRTCPeer struct {
 	lastNetType   string
 	bweKbps       int
 
-	connected atomic.Bool
-	needKey   atomic.Bool
+	connected    atomic.Bool
+	needKey      atomic.Bool
+	audioEnabled atomic.Bool
 }
 
 var testAllowLoopbackICE atomic.Bool
@@ -83,6 +87,18 @@ func newMediaWebRTCAPI(enableTWCC bool, initBps, minBps, maxBps int, onBWE func(
 		}, webrtc.RTPCodecTypeVideo); err != nil {
 			return nil, err
 		}
+	}
+	// Register 48kHz stereo Opus audio for system audio loopback (supported natively by WKWebView & WebView2)
+	if err := me.RegisterCodec(webrtc.RTPCodecParameters{
+		RTPCodecCapability: webrtc.RTPCodecCapability{
+			MimeType:    webrtc.MimeTypeOpus,
+			ClockRate:   48000,
+			Channels:    2,
+			SDPFmtpLine: "minptime=10;useinbandfec=1;stereo=1;sprop-stereo=1",
+		},
+		PayloadType: 111,
+	}, webrtc.RTPCodecTypeAudio); err != nil {
+		return nil, err
 	}
 
 	ir := &interceptor.Registry{}
@@ -184,11 +200,13 @@ func (h *nativeRemoteHost) startWebRTCPeer(parentCtx context.Context, sess *nati
 		host:    h,
 		sess:    sess,
 		frameCh: make(chan nativeFrame, 4),
+		audioCh: make(chan nativeAudioFrame, 12),
 		ctx:     pctx,
 		cancel:  cancel,
 		bweKbps: initMbps * 1000,
 	}
 	peer.needKey.Store(true)
+	peer.audioEnabled.Store(true)
 
 	// Only attach TWCC/GCC send-side BWE when the viewer's SDP Offer actually advertises
 	// the transport-wide-cc header extension; otherwise Pion's TWCC sender rejects WriteSample.
@@ -238,6 +256,31 @@ func (h *nativeRemoteHost) startWebRTCPeer(parentCtx context.Context, sess *nati
 
 	// Read incoming RTCP feedback (PLI/FIR) on the video sender so packet loss recovers in 1 RTT
 	go peer.readRTCP(rtpSender)
+
+	// Attach Opus stereo audio track on the same MediaStream whenever the viewer advertises m=audio
+	if strings.Contains(offerSDP, "m=audio") {
+		aTrack, aerr := webrtc.NewTrackLocalStaticSample(
+			webrtc.RTPCodecCapability{
+				MimeType:  webrtc.MimeTypeOpus,
+				ClockRate: 48000,
+				Channels:  2,
+			},
+			"audio",
+			"smartrealm-screen",
+		)
+		if aerr == nil {
+			if aSender, serr := pc.AddTrack(aTrack); serr == nil {
+				peer.audioTrack = aTrack
+				go func(s *webrtc.RTPSender) {
+					for {
+						if _, _, err := s.ReadRTCP(); err != nil {
+							return
+						}
+					}
+				}(aSender)
+			}
+		}
+	}
 
 	// Trickle ICE Host -> Viewer over the authenticated signaling WebSocket
 	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
@@ -297,14 +340,16 @@ func (h *nativeRemoteHost) startWebRTCPeer(parentCtx context.Context, sess *nati
 			})
 		case webrtc.PeerConnectionStateFailed, webrtc.PeerConnectionStateClosed:
 			peer.connected.Store(false)
-			sess.rtcVideoActive.Store(false)
-			if pctx.Err() == nil {
-				h.sendJSON(pctx, sess.conn, map[string]any{
-					"type":  "rtc_state",
-					"state": st.String(),
-				})
+			if sess.getRTCPeer() == peer {
+				sess.rtcVideoActive.Store(false)
+				if pctx.Err() == nil {
+					h.sendJSON(pctx, sess.conn, map[string]any{
+						"type":  "rtc_state",
+						"state": st.String(),
+					})
+				}
 			}
-			peer.Close()
+			go peer.Close()
 		case webrtc.PeerConnectionStateDisconnected:
 			peer.connected.Store(false)
 			if pctx.Err() == nil {
@@ -343,9 +388,12 @@ func (h *nativeRemoteHost) startWebRTCPeer(parentCtx context.Context, sess *nati
 		return "", fmt.Errorf("set local answer: %w", err)
 	}
 
-	// Attach peer to session (closing any previous peer cleanly) and start RTP writer loop
+	// Attach peer to session (closing any previous peer cleanly) and start RTP writer loops
 	sess.setRTCPeer(peer)
 	go peer.writeLoop()
+	if peer.audioTrack != nil {
+		go peer.audioWriteLoop()
+	}
 
 	return ans.SDP, nil
 }
@@ -396,6 +444,60 @@ func (p *nativeWebRTCPeer) EnqueueFrame(f nativeFrame) {
 		// Channel full: require clean IDR so decoder never sees broken P-frame references
 		p.needKey.Store(true)
 		p.requestKeyFrameDebounced()
+	}
+}
+
+func (p *nativeWebRTCPeer) EnqueueAudio(a nativeAudioFrame) {
+	if p.audioTrack == nil || !p.connected.Load() || !p.audioEnabled.Load() || p.ctx.Err() != nil || len(a.Data) == 0 {
+		return
+	}
+	select {
+	case p.audioCh <- a:
+	default:
+		// Drop oldest buffered audio packet to prevent latency accumulation
+		select {
+		case <-p.audioCh:
+		default:
+		}
+		select {
+		case p.audioCh <- a:
+		default:
+		}
+	}
+}
+
+func (p *nativeWebRTCPeer) audioWriteLoop() {
+	var lastAudioAt time.Time
+	for {
+		select {
+		case <-p.ctx.Done():
+			return
+		case a := <-p.audioCh:
+			if !p.connected.Load() || !p.audioEnabled.Load() || len(a.Data) == 0 || p.audioTrack == nil {
+				continue
+			}
+			dur := a.Duration
+			if dur <= 0 {
+				dur = remoteAudioDuration
+			}
+			now := time.Now()
+			// Advance RTP timestamp cleanly across silence-gate or mute gaps so WebRTC NetEQ never spikes
+			if !lastAudioAt.IsZero() {
+				if gap := now.Sub(lastAudioAt) - dur; gap > 60*time.Millisecond {
+					if gap > 10*time.Second {
+						gap = 10 * time.Second
+					}
+					_ = p.audioTrack.WriteSample(media.Sample{Data: nil, Duration: gap})
+				}
+			}
+			lastAudioAt = now
+			if err := p.audioTrack.WriteSample(media.Sample{
+				Data:     a.Data,
+				Duration: dur,
+			}); err != nil {
+				return
+			}
+		}
 	}
 }
 

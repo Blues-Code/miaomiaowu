@@ -68,11 +68,14 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
   let lastKeyframeReqTs = 0;
   let viewMode: 'fit' | 'cover' | 'actual' = 'fit';
 
-  // Native WebRTC UDP RTP + Dual DataChannel state
+  // Native WebRTC UDP RTP + Opus Audio + Dual DataChannel state
   let rtcPC: RTCPeerConnection | null = null;
+  let rtcStream: MediaStream | null = null;
   let ctrlDC: RTCDataChannel | null = null;
   let moveDC: RTCDataChannel | null = null;
   let rtcVideoActive = false;
+  let audioEnabled = true;
+  let audioNeedsGestureUnmute = false;
   let rtcRemoteDescSet = false;
   let rtcPendingICE: RTCIceCandidateInit[] = [];
   let rtcFallbackTimer: number | null = null;
@@ -236,6 +239,8 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
     }
     const wasActive = rtcVideoActive;
     rtcVideoActive = false;
+    rtcStream = null;
+    audioNeedsGestureUnmute = false;
     rtcRemoteDescSet = false;
     rtcPendingICE = [];
     rtcPrevBytes = 0;
@@ -274,6 +279,7 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
       rtcPC = null;
     }
     try {
+      rtcVideo.muted = true;
       rtcVideo.srcObject = null;
     } catch {
       // ignore
@@ -291,6 +297,37 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
       }
     } else if (notifyHost && !wasActive && typeof VideoDecoder === 'undefined' && !userForcedJPEG) {
       fallbackToJPEG('webrtc-failed-no-webcodecs');
+    }
+  }
+
+  function applyAudioMuteState(fromUserGesture = false) {
+    if (!audioEnabled) {
+      rtcVideo.muted = true;
+      audioNeedsGestureUnmute = false;
+      return;
+    }
+    if (!rtcVideoActive && !fromUserGesture) {
+      // Keep muted until video is painting so autoplay policies never block first frame
+      rtcVideo.muted = true;
+      return;
+    }
+    rtcVideo.muted = false;
+    rtcVideo
+      .play()
+      .then(() => {
+        audioNeedsGestureUnmute = false;
+      })
+      .catch(() => {
+        // Browser autoplay policy blocked unmuted playback before user click — stay muted until first click/key
+        rtcVideo.muted = true;
+        audioNeedsGestureUnmute = true;
+        rtcVideo.play().catch(() => {});
+      });
+  }
+
+  function unlockAudioOnGesture() {
+    if (audioEnabled && (audioNeedsGestureUnmute || rtcVideo.muted)) {
+      applyAudioMuteState(true);
     }
   }
 
@@ -312,12 +349,14 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
     canvas.style.display = 'none';
     rtcVideo.classList.remove('rtc-standby');
     fitSurfaceCSS();
+    applyAudioMuteState(false);
     try {
       rtcVideo.focus({ preventScroll: true });
     } catch {
       // ignore
     }
     wsSend({ type: 'rtc_active', active: true });
+    sendCtrl({ type: 'audio', enabled: audioEnabled });
     if (!videoReadySent) {
       videoReadySent = true;
       srPost({ type: 'sr-video-ready', width: w, height: h });
@@ -328,6 +367,14 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
   rtcVideo.addEventListener('loadeddata', activateRTCVideoSurface);
   rtcVideo.addEventListener('canplay', activateRTCVideoSurface);
   rtcVideo.addEventListener('playing', activateRTCVideoSurface);
+  rtcVideo.addEventListener('pause', () => {
+    // Recover seamlessly if a browser autoplay policy pauses <video> after a late audio track attaches
+    if (rtcVideoActive && !rtcVideo.muted && rtcPC) {
+      rtcVideo.muted = true;
+      audioNeedsGestureUnmute = true;
+      rtcVideo.play().catch(() => {});
+    }
+  });
   rtcVideo.addEventListener('resize', () => {
     if (rtcVideo.videoWidth > 0 && rtcVideo.videoHeight > 0) {
       lastFrameW = rtcVideo.videoWidth;
@@ -367,6 +414,7 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
 
     try {
       pc.addTransceiver('video', { direction: 'recvonly' });
+      pc.addTransceiver('audio', { direction: 'recvonly' });
     } catch {
       stopWebRTC(false);
       return;
@@ -379,13 +427,15 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
     };
     ctrlDC.onopen = () => {
       sendCtrl({ type: 'ping', t: Date.now() });
+      sendCtrl({ type: 'audio', enabled: audioEnabled });
     };
 
     moveDC = pc.createDataChannel('sr-move', { ordered: false, maxRetransmits: 0 });
 
+    rtcStream = new MediaStream();
     pc.ontrack = (ev: RTCTrackEvent) => {
       if (rtcPC !== pc) return;
-      // Cut browser WebRTC video jitter buffer down to minimum for interactive desktop responsiveness
+      // Cut browser WebRTC video & audio jitter buffer down to minimum for interactive desktop responsiveness
       const rx = ev.receiver as ExtendedRTCRtpReceiver | undefined;
       if (rx) {
         try {
@@ -395,9 +445,18 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
           // ignore browser-specific property restrictions
         }
       }
-      const stream = ev.streams && ev.streams[0] ? ev.streams[0] : new MediaStream([ev.track]);
-      rtcVideo.srcObject = stream;
-      rtcVideo.play().catch(() => {});
+      if (!rtcStream) rtcStream = new MediaStream();
+      if (!rtcStream.getTracks().some((t) => t.id === ev.track.id)) {
+        rtcStream.addTrack(ev.track);
+      }
+      if (rtcVideo.srcObject !== rtcStream) {
+        rtcVideo.srcObject = rtcStream;
+      }
+      if (ev.track.kind === 'video') {
+        rtcVideo.play().catch(() => {});
+      } else if (ev.track.kind === 'audio' && rtcVideoActive) {
+        applyAudioMuteState(false);
+      }
     };
 
     pc.onicecandidate = (ev: RTCPeerConnectionIceEvent) => {
@@ -429,9 +488,17 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
 
     // Safety timer: if WebRTC UDP/TURN fails to produce video within 7s (e.g. strict UDP-blocked firewall),
     // cleanly release PeerConnection and continue on the authenticated WS fallback channel.
+    // Note: if host fell back to JPEG (e.g. Windows N Edition without MF H.264) and WebRTC DataChannels/Opus audio
+    // are connected, keep rtcPC alive for audio & input while letting Canvas paint JPEG cleanly!
     rtcFallbackTimer = window.setTimeout(() => {
       rtcFallbackTimer = null;
       if (rtcPC === pc && !rtcVideoActive) {
+        if (curCodec === 'jpeg' && videoReadySent) {
+          if (pc.connectionState !== 'connected') {
+            stopWebRTC(false);
+          }
+          return;
+        }
         stopWebRTC(true);
       }
     }, 7000);
@@ -758,6 +825,7 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
       platform: hostMeta.platform || '',
       accessibility: hostMeta.accessibility !== false,
       screenRecording: hostMeta.screenRecording !== false,
+      audio: audioEnabled,
     });
   }
 
@@ -956,6 +1024,7 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
     el.addEventListener('pointerdown', (e: PointerEvent) => {
       e.preventDefault();
       el.focus({ preventScroll: true });
+      unlockAudioOnGesture();
       if (rtcVideoActive && rtcVideo.paused) {
         rtcVideo.play().catch(() => {});
       }
@@ -1015,6 +1084,7 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
   });
 
   window.addEventListener('keydown', (e: KeyboardEvent) => {
+    unlockAudioOnGesture();
     if (e.ctrlKey && e.altKey && (e.code === 'KeyG' || e.key === 'g' || e.key === 'G')) {
       e.preventDefault();
       srPost({ type: 'sr-toggle-hide-bar' });
@@ -1074,6 +1144,11 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
     if (!d || typeof d.type !== 'string') return;
     if (d.type === 'sr-get-status') {
       fetchFreshStatus();
+    } else if (d.type === 'sr-toggle-sound') {
+      audioEnabled = typeof d.enabled === 'boolean' ? d.enabled : !audioEnabled;
+      applyAudioMuteState(true);
+      sendCtrl({ type: 'audio', enabled: audioEnabled });
+      pushStatusToParent();
     } else if (d.type === 'sr-focus-stage') {
       try {
         activeSurface().focus({ preventScroll: true });

@@ -1,13 +1,16 @@
 module smartrealm-agent
 
-go 1.24.0
+go 1.26
 
 require (
 	fyne.io/systray v1.12.2
 	github.com/coder/websocket v1.8.12
 	github.com/hashicorp/yamux v0.1.2
 	github.com/jchv/go-webview2 v0.0.0-20260205173254-56598839c808
+	github.com/pion/interceptor v0.1.53
+	github.com/pion/rtcp v1.2.21
 	github.com/pion/webrtc/v4 v4.2.30
+	github.com/tphakala/go-opus v1.0.0
 	golang.org/x/crypto v0.48.0
 	tailscale.com v1.78.3
 )
@@ -65,11 +68,9 @@ require (
 	github.com/pion/datachannel v1.6.4 // indirect
 	github.com/pion/dtls/v3 v3.1.16 // indirect
 	github.com/pion/ice/v4 v4.4.10 // indirect
-	github.com/pion/interceptor v0.1.53 // indirect
 	github.com/pion/logging v0.2.4 // indirect
 	github.com/pion/mdns/v2 v2.2.2 // indirect
 	github.com/pion/randutil v0.1.0 // indirect
-	github.com/pion/rtcp v1.2.21 // indirect
 	github.com/pion/rtp v1.10.6 // indirect
 	github.com/pion/sctp v1.12.3 // indirect
 	github.com/pion/sdp/v3 v3.0.20 // indirect
@@ -89,6 +90,7 @@ require (
 	github.com/tailscale/web-client-prebuilt v0.0.0-20240226180453-5db17b287bf1 // indirect
 	github.com/tailscale/wireguard-go v0.0.0-20241113014420-4e883d38c8d3 // indirect
 	github.com/tcnksm/go-httpstat v0.2.0 // indirect
+	github.com/tphakala/simd v1.8.0 // indirect
 	github.com/u-root/uio v0.0.0-20240118234441-a3c409a6018e // indirect
 	github.com/vishvananda/netns v0.0.4 // indirect
 	github.com/wlynxg/anet v0.0.5 // indirect
@@ -99,7 +101,7 @@ require (
 	golang.org/x/mod v0.32.0 // indirect
 	golang.org/x/net v0.50.0 // indirect
 	golang.org/x/sync v0.19.0 // indirect
-	golang.org/x/sys v0.41.0 // indirect
+	golang.org/x/sys v0.45.0 // indirect
 	golang.org/x/term v0.40.0 // indirect
 	golang.org/x/text v0.34.0 // indirect
 	golang.org/x/time v0.14.0 // indirect

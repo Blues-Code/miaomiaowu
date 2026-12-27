@@ -8,9 +8,12 @@ import (
 	"fmt"
 	"image"
 	"image/jpeg"
+	"log"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf16"
@@ -176,14 +179,18 @@ type winKeyInput struct {
 }
 
 type winRemoteDriver struct {
-	mu          sync.Mutex
-	stopCh      chan struct{}
-	forceKeyCh  chan struct{}
-	cfg         nativeCaptureConfig
-	onFrame     func(nativeFrame)
-	running     bool
-	monitorsMu  sync.RWMutex
-	monDevNames map[string]string // displayID -> \\.\DISPLAY1
+	mu                sync.Mutex
+	stopCh            chan struct{}
+	forceKeyCh        chan struct{}
+	cfg               nativeCaptureConfig
+	targetBitrateKbps int
+	onFrame           func(nativeFrame)
+	running           bool
+	h264Unavailable   atomic.Bool
+	audio             winWASAPILoopback
+	monitorsMu        sync.RWMutex
+	monDevNames       map[string]string // displayID -> \\.\DISPLAY1
+	cachedDisplays    []nativeDisplay
 }
 
 func newNativeRemoteDriver() nativeRemoteDriver {
@@ -193,7 +200,16 @@ func newNativeRemoteDriver() nativeRemoteDriver {
 	}
 }
 
-func (d *winRemoteDriver) Platform() string { return "windows" }
+func (d *winRemoteDriver) Platform() string   { return "windows" }
+func (d *winRemoteDriver) SupportsH264() bool { return !d.h264Unavailable.Load() }
+
+func (d *winRemoteDriver) StartAudio(onAudio func(nativeAudioFrame)) error {
+	return d.audio.Start(onAudio)
+}
+
+func (d *winRemoteDriver) StopAudio() {
+	d.audio.Stop()
+}
 
 func (d *winRemoteDriver) CheckPermissions() nativePermStatus {
 	return nativePermStatus{ScreenRecording: true, Accessibility: true}
@@ -201,66 +217,105 @@ func (d *winRemoteDriver) CheckPermissions() nativePermStatus {
 
 func (d *winRemoteDriver) RequestPermission(string) {}
 
+// Single package-level callback prevents exhausting Go's permanent 2,000-slot syscall.NewCallback table!
+var (
+	winEnumMonMu     sync.Mutex
+	winEnumMonList   []nativeDisplay
+	winEnumMonDevMap map[string]string
+	winEnumMonIdx    int
+	winEnumMonCB     = syscall.NewCallback(winEnumMonitorsProc)
+)
+
+func winEnumMonitorsProc(hMon uintptr, _ uintptr, _ uintptr, _ uintptr) uintptr {
+	winEnumMonIdx++
+	var mi winMONITORINFOEXW
+	mi.CbSize = uint32(unsafe.Sizeof(mi))
+	ret, _, _ := procGetMonitorInfoWRem.Call(hMon, uintptr(unsafe.Pointer(&mi)))
+	if ret == 0 {
+		return 1
+	}
+	devName := syscall.UTF16ToString(mi.SzDevice[:])
+	id := strconv.Itoa(winEnumMonIdx)
+	winEnumMonDevMap[id] = devName
+
+	w := int(mi.RcMonitor.Right - mi.RcMonitor.Left)
+	h := int(mi.RcMonitor.Bottom - mi.RcMonitor.Top)
+	hz := 60
+	var dm winDEVMODEW
+	dm.DmSize = uint16(unsafe.Sizeof(dm))
+	const enumCurrentSettings = ^uintptr(0) // (DWORD)-1
+	if r2, _, _ := procEnumDisplaySettingsW.Call(uintptr(unsafe.Pointer(&mi.SzDevice[0])), enumCurrentSettings, uintptr(unsafe.Pointer(&dm))); r2 != 0 {
+		if dm.DmPelsWidth > 0 && dm.DmPelsHeight > 0 {
+			w = int(dm.DmPelsWidth)
+			h = int(dm.DmPelsHeight)
+		}
+		if dm.DmDisplayFrequency >= 24 && dm.DmDisplayFrequency <= 360 {
+			hz = int(dm.DmDisplayFrequency)
+		}
+	}
+	isPrimary := (mi.DwFlags & 1) != 0
+	label := fmt.Sprintf("显示器 %d", winEnumMonIdx)
+	if isPrimary {
+		label = fmt.Sprintf("主显示器 (%d)", winEnumMonIdx)
+	}
+	winEnumMonList = append(winEnumMonList, nativeDisplay{
+		ID:        id,
+		Name:      label,
+		Width:     w,
+		Height:    h,
+		LogWidth:  int(mi.RcMonitor.Right - mi.RcMonitor.Left),
+		LogHeight: int(mi.RcMonitor.Bottom - mi.RcMonitor.Top),
+		Scale:     1.0,
+		RefreshHz: hz,
+		IsPrimary: isPrimary,
+		IsVirtual: false,
+		X:         int(mi.RcMonitor.Left),
+		Y:         int(mi.RcMonitor.Top),
+	})
+	return 1
+}
+
 func (d *winRemoteDriver) ListDisplays() []nativeDisplay {
 	ensureWinDPIAwareness()
-	var list []nativeDisplay
-	devMap := map[string]string{}
-	idx := 0
-
-	cb := syscall.NewCallback(func(hMon uintptr, hdc uintptr, rc uintptr, data uintptr) uintptr {
-		idx++
-		var mi winMONITORINFOEXW
-		mi.CbSize = uint32(unsafe.Sizeof(mi))
-		ret, _, _ := procGetMonitorInfoWRem.Call(hMon, uintptr(unsafe.Pointer(&mi)))
-		if ret == 0 {
-			return 1
-		}
-		devName := syscall.UTF16ToString(mi.SzDevice[:])
-		id := strconv.Itoa(idx)
-		devMap[id] = devName
-
-		w := int(mi.RcMonitor.Right - mi.RcMonitor.Left)
-		h := int(mi.RcMonitor.Bottom - mi.RcMonitor.Top)
-		hz := 60
-		var dm winDEVMODEW
-		dm.DmSize = uint16(unsafe.Sizeof(dm))
-		const enumCurrentSettings = ^uintptr(0) // (DWORD)-1
-		if r2, _, _ := procEnumDisplaySettingsW.Call(uintptr(unsafe.Pointer(&mi.SzDevice[0])), enumCurrentSettings, uintptr(unsafe.Pointer(&dm))); r2 != 0 {
-			if dm.DmPelsWidth > 0 && dm.DmPelsHeight > 0 {
-				w = int(dm.DmPelsWidth)
-				h = int(dm.DmPelsHeight)
-			}
-			if dm.DmDisplayFrequency >= 24 && dm.DmDisplayFrequency <= 360 {
-				hz = int(dm.DmDisplayFrequency)
-			}
-		}
-		isPrimary := (mi.DwFlags & 1) != 0
-		label := fmt.Sprintf("显示器 %d", idx)
-		if isPrimary {
-			label = fmt.Sprintf("主显示器 (%d)", idx)
-		}
-		list = append(list, nativeDisplay{
-			ID:        id,
-			Name:      label,
-			Width:     w,
-			Height:    h,
-			LogWidth:  int(mi.RcMonitor.Right - mi.RcMonitor.Left),
-			LogHeight: int(mi.RcMonitor.Bottom - mi.RcMonitor.Top),
-			Scale:     1.0,
-			RefreshHz: hz,
-			IsPrimary: isPrimary,
-			IsVirtual: false,
-			X:         int(mi.RcMonitor.Left),
-			Y:         int(mi.RcMonitor.Top),
-		})
-		return 1
-	})
-	procEnumDisplayMonitors.Call(0, 0, cb, 0)
+	winEnumMonMu.Lock()
+	winEnumMonList = nil
+	winEnumMonDevMap = map[string]string{}
+	winEnumMonIdx = 0
+	procEnumDisplayMonitors.Call(0, 0, winEnumMonCB, 0)
+	list := append([]nativeDisplay(nil), winEnumMonList...)
+	devMap := winEnumMonDevMap
+	winEnumMonList = nil
+	winEnumMonDevMap = nil
+	winEnumMonMu.Unlock()
 
 	d.monitorsMu.Lock()
 	d.monDevNames = devMap
+	d.cachedDisplays = list
 	d.monitorsMu.Unlock()
 	return list
+}
+
+func (d *winRemoteDriver) resolveCachedDisplay(displayID string) nativeDisplay {
+	d.monitorsMu.RLock()
+	list := d.cachedDisplays
+	d.monitorsMu.RUnlock()
+	if len(list) == 0 {
+		list = d.ListDisplays()
+	}
+	for _, disp := range list {
+		if disp.ID == displayID {
+			return disp
+		}
+	}
+	for _, disp := range list {
+		if disp.IsPrimary {
+			return disp
+		}
+	}
+	if len(list) > 0 {
+		return list[0]
+	}
+	return nativeDisplay{ID: "1", Width: 1920, Height: 1080, LogWidth: 1920, LogHeight: 1080}
 }
 
 func (d *winRemoteDriver) deviceNameForID(displayID string) string {
@@ -354,12 +409,19 @@ func (d *winRemoteDriver) StartCapture(cfg nativeCaptureConfig, onFrame func(nat
 	d.StopCapture()
 	d.mu.Lock()
 	if cfg.FPS <= 0 {
-		cfg.FPS = 30
+		cfg.FPS = 60
+	}
+	if cfg.MaxMbps <= 0 {
+		cfg.MaxMbps = 10
 	}
 	if cfg.Quality <= 0 {
 		cfg.Quality = 84
 	}
+	if cfg.Codec == "" {
+		cfg.Codec = "h264"
+	}
 	d.cfg = cfg
+	d.targetBitrateKbps = cfg.MaxMbps * 1000
 	d.onFrame = onFrame
 	stopCh := make(chan struct{})
 	forceKeyCh := make(chan struct{}, 2)
@@ -379,9 +441,17 @@ func (d *winRemoteDriver) UpdateCapture(cfg nativeCaptureConfig) error {
 	}
 	if cfg.MaxMbps > 0 {
 		d.cfg.MaxMbps = cfg.MaxMbps
+		d.targetBitrateKbps = cfg.MaxMbps * 1000
+	}
+	if cfg.Codec == "h264" || cfg.Codec == "jpeg" {
+		d.cfg.Codec = cfg.Codec
 	}
 	if cfg.Quality >= 45 && cfg.Quality <= 95 {
 		d.cfg.Quality = cfg.Quality
+	}
+	if cfg.MaxWidth > 0 && cfg.MaxHeight > 0 {
+		d.cfg.MaxWidth = cfg.MaxWidth
+		d.cfg.MaxHeight = cfg.MaxHeight
 	}
 	if cfg.DisplayID != "" && cfg.DisplayID != d.cfg.DisplayID {
 		d.cfg.DisplayID = cfg.DisplayID
@@ -401,12 +471,14 @@ func (d *winRemoteDriver) SetBitrateKbps(kbps int) {
 	if kbps <= 0 {
 		return
 	}
-	d.mu.Lock()
-	mbps := (kbps + 500) / 1000
-	if mbps < 1 {
-		mbps = 1
+	if kbps < 1000 {
+		kbps = 1000
 	}
-	d.cfg.MaxMbps = mbps
+	if kbps > 35000 {
+		kbps = 35000
+	}
+	d.mu.Lock()
+	d.targetBitrateKbps = kbps
 	d.mu.Unlock()
 }
 
@@ -457,6 +529,15 @@ func (d *winRemoteDriver) resolveActiveDisplay(displayID string) nativeDisplay {
 }
 
 func (d *winRemoteDriver) captureLoop(stopCh <-chan struct{}, forceKeyCh <-chan struct{}) {
+	// Pin capture thread to a single OS thread for COM (DXGI + Media Foundation MFT) affinity
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	coHR, _, _ := procCoInitializeEx.Call(0, coinitMultithreaded)
+	if hrSucceeded(coHR) {
+		defer procCoUninitialize.Call()
+	}
+
 	const (
 		srccopy    = 0x00CC0020
 		captureblt = 0x40000000
@@ -465,6 +546,22 @@ func (d *winRemoteDriver) captureLoop(stopCh <-chan struct{}, forceKeyCh <-chan 
 	)
 
 	var (
+		// Tier 1: DXGI 1.2 Desktop Duplication GPU capture
+		dxgiCap       *winDXGICapturer
+		dxgiRetryAt   time.Time
+		dxgiDevName   string
+		dxgiLoggedErr bool
+
+		// Tier 1/2: Windows Media Foundation H.264 encoder (GPU Hardware MFT -> Inbox Sync MFT)
+		mfEnc        *winMFH264Encoder
+		mfW, mfH     int
+		mfFPS        int
+		allowHWMFT   = true
+		mfFailed     bool
+		nv12Buf      []byte
+		hasLastNV12  bool
+
+		// Tier 3 Fallback: Win32 GDI BitBlt + Tile-JPEG
 		hdcScreen uintptr
 		hdcMem    uintptr
 		hBitmap   uintptr
@@ -500,12 +597,31 @@ func (d *winRemoteDriver) captureLoop(stopCh <-chan struct{}, forceKeyCh <-chan 
 		allocW, allocH = 0, 0
 		prevBGRA = nil
 	}
-	defer cleanupGDI()
+	cleanupMF := func() {
+		if mfEnc != nil {
+			mfEnc.Close()
+			mfEnc = nil
+		}
+		mfW, mfH, mfFPS = 0, 0, 0
+	}
+	cleanupDXGI := func() {
+		if dxgiCap != nil {
+			dxgiCap.Close()
+			dxgiCap = nil
+		}
+		dxgiDevName = ""
+	}
+	defer func() {
+		cleanupMF()
+		cleanupDXGI()
+		cleanupGDI()
+	}()
 
 	forceFull := true
 	lastDispCheck := time.Time{}
 	var activeDisp nativeDisplay
 	lastDispID := ""
+	lastGDIMode := false
 
 	for {
 		select {
@@ -519,6 +635,7 @@ func (d *winRemoteDriver) captureLoop(stopCh <-chan struct{}, forceKeyCh <-chan 
 		frameStart := time.Now()
 		d.mu.Lock()
 		cfg := d.cfg
+		targetBitrateKbps := d.targetBitrateKbps
 		onFrame := d.onFrame
 		d.mu.Unlock()
 		if onFrame == nil {
@@ -528,7 +645,7 @@ func (d *winRemoteDriver) captureLoop(stopCh <-chan struct{}, forceKeyCh <-chan 
 
 		if cfg.DisplayID != lastDispID || time.Since(lastDispCheck) > 3*time.Second {
 			nextDisp := d.resolveActiveDisplay(cfg.DisplayID)
-			if nextDisp.ID != activeDisp.ID || nextDisp.LogWidth != activeDisp.LogWidth || nextDisp.LogHeight != activeDisp.LogHeight {
+			if nextDisp.ID != activeDisp.ID || nextDisp.Width != activeDisp.Width || nextDisp.Height != activeDisp.Height {
 				forceFull = true
 			}
 			activeDisp = nextDisp
@@ -536,85 +653,318 @@ func (d *winRemoteDriver) captureLoop(stopCh <-chan struct{}, forceKeyCh <-chan 
 			lastDispCheck = time.Now()
 		}
 
-		w := activeDisp.LogWidth
-		h := activeDisp.LogHeight
-		if w <= 0 || h <= 0 {
-			w, h = activeDisp.Width, activeDisp.Height
+		wantH264 := !strings.EqualFold(cfg.Codec, "jpeg") && !mfFailed
+		if !wantH264 && mfEnc != nil {
+			cleanupMF()
+			hasLastNV12 = false
 		}
-		if w <= 0 || h <= 0 {
-			time.Sleep(100 * time.Millisecond)
+
+		// Acquire raw BGRA frame via DXGI Desktop Duplication first (event-driven GPU capture, 0% idle cost),
+		// falling back seamlessly to GDI BitBlt only if DXGI is temporarily unavailable (e.g. RDP / UAC / headless VM).
+		var curBGRA []byte
+		var stride, w, h int
+		var frameChanged bool
+		usingDXGI := false
+
+		devName := d.deviceNameForID(activeDisp.ID)
+		if dxgiCap != nil && dxgiDevName != devName {
+			cleanupDXGI()
+			hasLastNV12 = false
+			forceFull = true
+		}
+		if dxgiCap == nil && time.Now().After(dxgiRetryAt) {
+			capObj, derr := newWinDXGICapturer(devName)
+			if derr == nil {
+				dxgiCap = capObj
+				dxgiDevName = devName
+				dxgiLoggedErr = false
+				log.Printf("native-remote: Windows DXGI Desktop Duplication active (%s)", devName)
+				cleanupGDI()
+				lastGDIMode = false
+			} else {
+				if !dxgiLoggedErr {
+					log.Printf("native-remote: Windows DXGI Desktop Duplication unavailable (%v) — using GDI capture fallback", derr)
+					dxgiLoggedErr = true
+				}
+				dxgiRetryAt = time.Now().Add(4 * time.Second)
+			}
+		}
+
+		if dxgiCap != nil {
+			// When H.264 is active, wait up to 50ms in DXGI kernel wait -> true 0% idle CPU & dynamic FPS drop!
+			timeoutMs := uint32(50)
+			if forceFull {
+				timeoutMs = 8
+			}
+			bgra, st, dw, dh, chg, lost, aerr := dxgiCap.AcquireFrame(timeoutMs)
+			if lost || aerr != nil {
+				cleanupDXGI()
+				dxgiRetryAt = time.Now().Add(1 * time.Second)
+			} else {
+				usingDXGI = true
+				curBGRA, stride, w, h, frameChanged = bgra, st, dw, dh, chg
+			}
+		}
+
+		// Re-emit cached keyframe immediately on static desktop when a new viewer joins, codec switches, or PLI arrives
+		if usingDXGI && !frameChanged {
+			if forceFull {
+				if wantH264 && hasLastNV12 && mfEnc != nil && len(nv12Buf) == mfW*mfH*3/2 {
+					mfEnc.SetBitrateKbps(targetBitrateKbps)
+					pkts, keys, eerr := mfEnc.EncodeNV12(nv12Buf, true, stopCh)
+					if eerr != nil {
+						wasHW := mfEnc.isHardware
+						log.Printf("native-remote: Windows MF H.264 static-keyframe error (hw=%v): %v", wasHW, eerr)
+						cleanupMF()
+						if wasHW {
+							allowHWMFT = false
+							if retryEnc, rerr := newWinMFH264Encoder(mfW, mfH, mfFPS, targetBitrateKbps, false); rerr == nil {
+								mfEnc = retryEnc
+								pkts, keys, eerr = mfEnc.EncodeNV12(nv12Buf, true, stopCh)
+							}
+						}
+						if eerr != nil {
+							mfFailed = true
+							d.h264Unavailable.Store(true)
+						}
+					}
+					if eerr == nil && len(pkts) > 0 {
+						forceFull = false
+						ptsUs := uint64(time.Now().UnixMicro())
+						for i, pkt := range pkts {
+							onFrame(nativeFrame{
+								Codec:       remoteCodecH264,
+								IsKey:       keys[i],
+								Width:       mfW,
+								Height:      mfH,
+								TimestampUs: ptsUs,
+								Data:        pkt,
+							})
+						}
+					}
+				} else if !wantH264 && len(dxgiCap.frameBuf) > 0 && dxgiCap.width > 0 && dxgiCap.height > 0 {
+					// JPEG fallback on static DXGI desktop: immediately emit full JPEG from cached DXGI surface
+					gw, gh := dxgiCap.width, dxgiCap.height
+					if rgbaImg == nil || rgbaImg.Bounds().Dx() != gw || rgbaImg.Bounds().Dy() != gh {
+						rgbaImg = image.NewRGBA(image.Rect(0, 0, gw, gh))
+					}
+					bgraToRGBA(dxgiCap.frameBuf, rgbaImg.Pix, gw, gh)
+					tileBuf.Reset()
+					q := cfg.Quality
+					if q < 50 {
+						q = 78
+					}
+					if q > 95 {
+						q = 95
+					}
+					if err := jpeg.Encode(&tileBuf, rgbaImg, &jpeg.Options{Quality: q}); err == nil && tileBuf.Len() > 0 {
+						forceFull = false
+						out := append([]byte(nil), tileBuf.Bytes()...)
+						onFrame(nativeFrame{
+							Codec:       remoteCodecJPEG,
+							IsKey:       true,
+							Width:       gw,
+							Height:      gh,
+							TimestampUs: uint64(time.Now().UnixMicro()),
+							Data:        out,
+						})
+					}
+				}
+			}
 			continue
 		}
 
-		if w != allocW || h != allocH || hdcScreen == 0 {
-			cleanupGDI()
-			hdcScreen, _, _ = procGetDC.Call(0)
-			if hdcScreen == 0 {
+		// GDI fallback capture when DXGI is unavailable
+		if !usingDXGI {
+			if !lastGDIMode {
+				lastGDIMode = true
+				forceFull = true
+			}
+			w = activeDisp.LogWidth
+			h = activeDisp.LogHeight
+			if w <= 0 || h <= 0 {
+				w, h = activeDisp.Width, activeDisp.Height
+			}
+			if w <= 0 || h <= 0 {
 				time.Sleep(100 * time.Millisecond)
 				continue
 			}
-			hdcMem, _, _ = procCreateCompatibleDC.Call(hdcScreen)
-			if hdcMem == 0 {
+
+			if w != allocW || h != allocH || hdcScreen == 0 {
 				cleanupGDI()
-				time.Sleep(100 * time.Millisecond)
+				hdcScreen, _, _ = procGetDC.Call(0)
+				if hdcScreen == 0 {
+					time.Sleep(100 * time.Millisecond)
+					continue
+				}
+				hdcMem, _, _ = procCreateCompatibleDC.Call(hdcScreen)
+				if hdcMem == 0 {
+					cleanupGDI()
+					time.Sleep(100 * time.Millisecond)
+					continue
+				}
+				var bi winBITMAPINFO
+				bi.BmiHeader.BiSize = uint32(unsafe.Sizeof(bi.BmiHeader))
+				bi.BmiHeader.BiWidth = int32(w)
+				bi.BmiHeader.BiHeight = -int32(h) // top-down DIB
+				bi.BmiHeader.BiPlanes = 1
+				bi.BmiHeader.BiBitCount = 32
+				bi.BmiHeader.BiCompression = 0 // BI_RGB
+				hBitmap, _, _ = procCreateDIBSection.Call(hdcMem, uintptr(unsafe.Pointer(&bi)), dibRGB, uintptr(unsafe.Pointer(&bitsPtr)), 0, 0)
+				if hBitmap == 0 || bitsPtr == 0 {
+					cleanupGDI()
+					time.Sleep(100 * time.Millisecond)
+					continue
+				}
+				oldObj, _, _ = procSelectObject.Call(hdcMem, hBitmap)
+				allocW, allocH = w, h
+				prevBGRA = make([]byte, w*h*4)
+				rgbaImg = image.NewRGBA(image.Rect(0, 0, w, h))
+				tileImg = image.NewRGBA(image.Rect(0, 0, tileSize, tileSize))
+				forceFull = true
+			}
+
+			ok, _, _ := procBitBlt.Call(
+				hdcMem, 0, 0, uintptr(w), uintptr(h),
+				hdcScreen, uintptr(activeDisp.X), uintptr(activeDisp.Y),
+				srccopy|captureblt,
+			)
+			if ok == 0 {
+				time.Sleep(40 * time.Millisecond)
 				continue
 			}
-			var bi winBITMAPINFO
-			bi.BmiHeader.BiSize = uint32(unsafe.Sizeof(bi.BmiHeader))
-			bi.BmiHeader.BiWidth = int32(w)
-			bi.BmiHeader.BiHeight = -int32(h) // top-down DIB
-			bi.BmiHeader.BiPlanes = 1
-			bi.BmiHeader.BiBitCount = 32
-			bi.BmiHeader.BiCompression = 0 // BI_RGB
-			hBitmap, _, _ = procCreateDIBSection.Call(hdcMem, uintptr(unsafe.Pointer(&bi)), dibRGB, uintptr(unsafe.Pointer(&bitsPtr)), 0, 0)
-			if hBitmap == 0 || bitsPtr == 0 {
-				cleanupGDI()
-				time.Sleep(100 * time.Millisecond)
+
+			// Draw live Windows cursor onto GDI capture
+			var ci winCURSORINFO
+			ci.CbSize = uint32(unsafe.Sizeof(ci))
+			if r, _, _ := procGetCursorInfo.Call(uintptr(unsafe.Pointer(&ci))); r != 0 && (ci.Flags&1) != 0 && ci.HCursor != 0 {
+				cx := int(ci.PtScreenPos.X) - activeDisp.X
+				cy := int(ci.PtScreenPos.Y) - activeDisp.Y
+				if cx >= -32 && cx < w+32 && cy >= -32 && cy < h+32 {
+					var ii winICONINFO
+					if ir, _, _ := procGetIconInfo.Call(ci.HCursor, uintptr(unsafe.Pointer(&ii))); ir != 0 {
+						cx -= int(ii.XHotspot)
+						cy -= int(ii.YHotspot)
+						if ii.HbmMask != 0 {
+							procDeleteObject.Call(ii.HbmMask)
+						}
+						if ii.HbmColor != 0 {
+							procDeleteObject.Call(ii.HbmColor)
+						}
+					}
+					const diNormal = 0x0003
+					procDrawIconEx.Call(hdcMem, uintptr(cx), uintptr(cy), ci.HCursor, 0, 0, 0, 0, diNormal)
+				}
+			}
+
+			curBGRA = ptrToByteSlice(bitsPtr, w*h*4)
+			stride = w * 4
+			if !forceFull && bytes.Equal(curBGRA, prevBGRA) {
+				sleepFrame(frameStart, cfg.FPS, stopCh)
 				continue
 			}
-			oldObj, _, _ = procSelectObject.Call(hdcMem, hBitmap)
-			allocW, allocH = w, h
+			frameChanged = true
+		}
+
+		if len(curBGRA) == 0 || w <= 0 || h <= 0 {
+			sleepFrame(frameStart, cfg.FPS, stopCh)
+			continue
+		}
+
+		// ==================== H.264 Media Foundation Encoding Path ====================
+		if wantH264 {
+			maxW, maxH := cfg.MaxWidth, cfg.MaxHeight
+			if maxW <= 0 {
+				maxW = 2560
+			}
+			if maxH <= 0 {
+				maxH = 1440
+			}
+			encW, encH := fitEvenVideoDims(w, h, maxW, maxH)
+			encFPS := cfg.FPS
+			if encFPS <= 0 {
+				encFPS = 60
+			}
+			if encFPS > 60 {
+				encFPS = 60
+			}
+
+			if mfEnc == nil || mfW != encW || mfH != encH || mfFPS != encFPS {
+				cleanupMF()
+				newEnc, merr := newWinMFH264Encoder(encW, encH, encFPS, targetBitrateKbps, allowHWMFT)
+				if merr != nil {
+					log.Printf("native-remote: Windows Media Foundation H.264 unavailable (%v) — falling back to Tile-JPEG", merr)
+					mfFailed = true
+					d.h264Unavailable.Store(true)
+					wantH264 = false
+				} else {
+					mfEnc = newEnc
+					mfW, mfH, mfFPS = encW, encH, encFPS
+					forceFull = true
+				}
+			}
+
+			if wantH264 && mfEnc != nil {
+				needNV12 := encW * encH * 3 / 2
+				if len(nv12Buf) != needNV12 {
+					nv12Buf = make([]byte, needNV12)
+				}
+				convertBGRAToNV12(curBGRA, stride, w, h, nv12Buf, encW, encH)
+				hasLastNV12 = true
+				if !usingDXGI && len(prevBGRA) == len(curBGRA) {
+					copy(prevBGRA, curBGRA)
+				}
+
+				mfEnc.SetBitrateKbps(targetBitrateKbps)
+				sendKey := forceFull
+				pkts, keys, eerr := mfEnc.EncodeNV12(nv12Buf, sendKey, stopCh)
+				if eerr != nil {
+					wasHW := mfEnc.isHardware
+					log.Printf("native-remote: Windows MF H.264 encode error (hw=%v): %v", wasHW, eerr)
+					cleanupMF()
+					if wasHW {
+						// Gracefully downgrade from Hardware GPU MFT -> Inbox Microsoft H.264 MFT without dropping H.264!
+						allowHWMFT = false
+						if retryEnc, rerr := newWinMFH264Encoder(encW, encH, encFPS, targetBitrateKbps, false); rerr == nil {
+							mfEnc = retryEnc
+							mfW, mfH, mfFPS = encW, encH, encFPS
+							pkts, keys, eerr = mfEnc.EncodeNV12(nv12Buf, true, stopCh)
+						}
+					}
+					if eerr != nil {
+						mfFailed = true
+						d.h264Unavailable.Store(true)
+						wantH264 = false
+					}
+				}
+				if wantH264 && eerr == nil {
+					if len(pkts) > 0 {
+						forceFull = false
+						ptsUs := uint64(time.Now().UnixMicro())
+						for i, pkt := range pkts {
+							onFrame(nativeFrame{
+								Codec:       remoteCodecH264,
+								IsKey:       keys[i],
+								Width:       encW,
+								Height:      encH,
+								TimestampUs: ptsUs,
+								Data:        pkt,
+							})
+						}
+					}
+					sleepFrame(frameStart, encFPS, stopCh)
+					continue
+				}
+			}
+		}
+
+		// ==================== JPEG / Dirty-Tile Fallback Path ====================
+		if len(prevBGRA) != w*h*4 {
 			prevBGRA = make([]byte, w*h*4)
 			rgbaImg = image.NewRGBA(image.Rect(0, 0, w, h))
 			tileImg = image.NewRGBA(image.Rect(0, 0, tileSize, tileSize))
 			forceFull = true
 		}
-
-		ok, _, _ := procBitBlt.Call(
-			hdcMem, 0, 0, uintptr(w), uintptr(h),
-			hdcScreen, uintptr(activeDisp.X), uintptr(activeDisp.Y),
-			srccopy|captureblt,
-		)
-		if ok == 0 {
-			time.Sleep(40 * time.Millisecond)
-			continue
-		}
-
-		// Draw live Windows cursor onto the captured frame so viewer has crisp single cursor
-		var ci winCURSORINFO
-		ci.CbSize = uint32(unsafe.Sizeof(ci))
-		if r, _, _ := procGetCursorInfo.Call(uintptr(unsafe.Pointer(&ci))); r != 0 && (ci.Flags&1) != 0 && ci.HCursor != 0 {
-			cx := int(ci.PtScreenPos.X) - activeDisp.X
-			cy := int(ci.PtScreenPos.Y) - activeDisp.Y
-			if cx >= -32 && cx < w+32 && cy >= -32 && cy < h+32 {
-				var ii winICONINFO
-				if ir, _, _ := procGetIconInfo.Call(ci.HCursor, uintptr(unsafe.Pointer(&ii))); ir != 0 {
-					cx -= int(ii.XHotspot)
-					cy -= int(ii.YHotspot)
-					if ii.HbmMask != 0 {
-						procDeleteObject.Call(ii.HbmMask)
-					}
-					if ii.HbmColor != 0 {
-						procDeleteObject.Call(ii.HbmColor)
-					}
-				}
-				const diNormal = 0x0003
-				procDrawIconEx.Call(hdcMem, uintptr(cx), uintptr(cy), ci.HCursor, 0, 0, 0, 0, diNormal)
-			}
-		}
-
-		curBGRA := ptrToByteSlice(bitsPtr, w*h*4)
-		stride := w * 4
 
 		// Diff 128x128 tiles
 		cols := (w + tileSize - 1) / tileSize
@@ -638,7 +988,8 @@ func (d *winRemoteDriver) captureLoop(stopCh <-chan struct{}, forceKeyCh <-chan 
 					rowBytes := tw * 4
 					for y := ty; y < ty+th; y++ {
 						off := y*stride + tx*4
-						if !bytes.Equal(curBGRA[off:off+rowBytes], prevBGRA[off:off+rowBytes]) {
+						pOff := y*w*4 + tx*4
+						if !bytes.Equal(curBGRA[off:off+rowBytes], prevBGRA[pOff:pOff+rowBytes]) {
 							changed = true
 							break
 						}
@@ -651,12 +1002,17 @@ func (d *winRemoteDriver) captureLoop(stopCh <-chan struct{}, forceKeyCh <-chan 
 		}
 
 		if !forceFull && len(dirty) == 0 {
-			// Idle screen — zero bytes sent
 			sleepFrame(frameStart, cfg.FPS, stopCh)
 			continue
 		}
 
-		copy(prevBGRA, curBGRA)
+		if stride == w*4 {
+			copy(prevBGRA, curBGRA[:w*h*4])
+		} else {
+			for y := 0; y < h; y++ {
+				copy(prevBGRA[y*w*4:(y+1)*w*4], curBGRA[y*stride:y*stride+w*4])
+			}
+		}
 		ptsUs := uint64(time.Now().UnixMicro())
 		q := cfg.Quality
 		if q < 50 {
@@ -668,12 +1024,11 @@ func (d *winRemoteDriver) captureLoop(stopCh <-chan struct{}, forceKeyCh <-chan 
 
 		if forceFull || len(dirty)*100 >= totalTiles*55 {
 			forceFull = false
-			// Convert full BGRA -> RGBA and send single Full JPEG
-			bgraToRGBA(curBGRA, rgbaImg.Pix, w, h)
+			bgraToRGBA(prevBGRA, rgbaImg.Pix, w, h)
 			tileBuf.Reset()
 			fullQ := q
 			if len(dirty)*100 >= totalTiles*75 && fullQ > 78 {
-				fullQ = 78 // Keep high FPS during full-screen video/scroll motion
+				fullQ = 78
 			}
 			if err := jpeg.Encode(&tileBuf, rgbaImg, &jpeg.Options{Quality: fullQ}); err == nil && tileBuf.Len() > 0 {
 				out := append([]byte(nil), tileBuf.Bytes()...)
@@ -687,7 +1042,6 @@ func (d *winRemoteDriver) captureLoop(stopCh <-chan struct{}, forceKeyCh <-chan 
 				})
 			}
 		} else {
-			// Encode ONLY dirty tiles as crisp Q88-90 Tile JPEG batch
 			batchBuf.Reset()
 			var hdr [12]byte
 			var sent uint16
@@ -697,7 +1051,7 @@ func (d *winRemoteDriver) captureLoop(stopCh <-chan struct{}, forceKeyCh <-chan 
 			}
 			for _, t := range dirty {
 				sub := tileImg.SubImage(image.Rect(0, 0, t.tw, t.th)).(*image.RGBA)
-				bgraTileToRGBA(curBGRA, stride, t.x, t.y, t.tw, t.th, sub)
+				bgraTileToRGBA(prevBGRA, w*4, t.x, t.y, t.tw, t.th, sub)
 				tileBuf.Reset()
 				if err := jpeg.Encode(&tileBuf, sub, &jpeg.Options{Quality: tileQ}); err != nil || tileBuf.Len() == 0 {
 					continue
@@ -789,7 +1143,7 @@ func (d *winRemoteDriver) mapVirtualCoords(displayID string, nx, ny float64) (in
 	if ny > 1 {
 		ny = 1
 	}
-	disp := d.resolveActiveDisplay(displayID)
+	disp := d.resolveCachedDisplay(displayID)
 	w := disp.LogWidth
 	h := disp.LogHeight
 	if w <= 0 {

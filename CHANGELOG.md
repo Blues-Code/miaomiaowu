@@ -2,6 +2,18 @@
 
 > 本文件由 [`smartrealm/agent/releases.json`](smartrealm/agent/releases.json) 自动生成，与桌面端更新弹窗、历史更新日志及 Web 控制台版本库共享同一份签名数据源。
 
+## v2.4.0 (2026-12-27) — 远程桌面全平台满血版：Windows DXGI GPU 硬件 H.264 + 双端 Opus 系统音频回环 + 空闲零带宽
+
+### 新增
+- Windows 被控端全面升级为纯原生 DXGI 1.2 桌面复制（事件驱动 GPU 抓屏 + 硬件光标合成）+ Media Foundation 硬件/低延迟 H.264 编码（NVENC / QuickSync / AMF 优先，自动降级内置 H.264 MFT 与 Tile-JPEG 兜底），正式接入 WebRTC UDP RTP + GCC 动态码率 + 独立控制/鼠标双通道
+- macOS（ScreenCaptureKit Audio）与 Windows（WASAPI Loopback）全双平台新增 48kHz 立体声 Opus 系统音频回环，随 WebRTC 视频同流音画同步传输，内置静音零带宽门控与工具栏一键静音联动
+
+### 优化体验
+- 桌面静止时自动动态降帧并抑制静默音频包（CPU/GPU 与带宽趋近于 0%），有操作瞬间无感拉满 60fps
+
+### 问题修复
+- 修复 Windows 鼠标移动时重复创建 EnumDisplayMonitors 回调导致约 33 秒触发 2000 槽位上限崩溃的隐藏隐患，以及 macOS 音频初始化异常时自动降级纯视频采集
+
 ## v2.3.5 (2026-12-27) — 修复远程连接码误报失效、同账号全链路 Ed25519 免密直连与无缝重连
 
 ### 新增

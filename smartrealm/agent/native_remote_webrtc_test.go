@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/cookiejar"
 	"strings"
@@ -18,15 +19,18 @@ import (
 type mockRTCRemoteDriver struct {
 	mu           sync.Mutex
 	onFrame      func(nativeFrame)
+	onAudio      func(nativeAudioFrame)
 	forceKeys    atomic.Int32
 	lastBitrate  atomic.Int32
 	mouseEvents  atomic.Int32
 	lastMouseNX  float64
 	lastMouseNY  float64
 	active       bool
+	audioActive  bool
 }
 
 func (d *mockRTCRemoteDriver) Platform() string                         { return "macos" }
+func (d *mockRTCRemoteDriver) SupportsH264() bool                       { return true }
 func (d *mockRTCRemoteDriver) CheckPermissions() nativePermStatus       { return nativePermStatus{true, true} }
 func (d *mockRTCRemoteDriver) RequestPermission(string)                 {}
 func (d *mockRTCRemoteDriver) ListDisplays() []nativeDisplay            { return []nativeDisplay{{ID: "1", Name: "Mock", Width: 1920, Height: 1080, IsPrimary: true}} }
@@ -47,6 +51,27 @@ func (d *mockRTCRemoteDriver) StopCapture() {
 	d.active = false
 	d.onFrame = nil
 	d.mu.Unlock()
+}
+func (d *mockRTCRemoteDriver) StartAudio(onAudio func(nativeAudioFrame)) error {
+	d.mu.Lock()
+	d.onAudio = onAudio
+	d.audioActive = true
+	d.mu.Unlock()
+	return nil
+}
+func (d *mockRTCRemoteDriver) StopAudio() {
+	d.mu.Lock()
+	d.audioActive = false
+	d.onAudio = nil
+	d.mu.Unlock()
+}
+func (d *mockRTCRemoteDriver) emitAudio(a nativeAudioFrame) {
+	d.mu.Lock()
+	cb := d.onAudio
+	d.mu.Unlock()
+	if cb != nil {
+		cb(a)
+	}
 }
 func (d *mockRTCRemoteDriver) InjectMouse(_ string, ev nativeMouseEvent) {
 	d.mu.Lock()
@@ -504,5 +529,182 @@ func TestNativeRemoteWebRTCFallbackWithoutTWCC(t *testing.T) {
 	case <-rtpReceived:
 	case <-ctx.Done():
 		t.Fatalf("timed out waiting for H.264 RTP packet on non-TWCC viewer")
+	}
+}
+
+func TestNativeRemoteWebRTCOpusAudioLoopbackAndMute(t *testing.T) {
+	prevLoop := testAllowLoopbackICE.Swap(true)
+	defer testAllowLoopbackICE.Store(prevLoop)
+
+	drv := &mockRTCRemoteDriver{}
+	h := newNativeRemoteHost()
+	h.driver = drv
+	h.SetICEServerProvider(func() []pubSignalICEServer { return nil })
+
+	if _, err := h.Start(28983); err != nil {
+		t.Fatalf("host start: %v", err)
+	}
+	defer h.Stop()
+
+	ticket := h.IssueRedeemTicket()
+	jar, _ := cookiejar.New(nil)
+	cli := &http.Client{Jar: jar, Timeout: 5 * time.Second}
+	resp, err := cli.Get("http://127.0.0.1:28983/t/" + ticket)
+	if err != nil {
+		t.Fatalf("redeem ticket: %v", err)
+	}
+	resp.Body.Close()
+
+	var cookieHdr string
+	for _, c := range jar.Cookies(resp.Request.URL) {
+		cookieHdr += c.Name + "=" + c.Value + "; "
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+
+	wsConn, _, err := websocket.Dial(ctx, "ws://127.0.0.1:28983/api/ws", &websocket.DialOptions{
+		HTTPHeader: http.Header{"Cookie": {cookieHdr}},
+	})
+	if err != nil {
+		t.Fatalf("ws dial: %v", err)
+	}
+	defer wsConn.Close(websocket.StatusNormalClosure, "")
+
+	viewerAPI, err := newMediaWebRTCAPI(true, 6_000_000, 1_200_000, 12_000_000, nil)
+	if err != nil {
+		t.Fatalf("viewer api: %v", err)
+	}
+	vpc, err := viewerAPI.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatalf("viewer pc: %v", err)
+	}
+	defer vpc.Close()
+
+	if _, err := vpc.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionRecvonly}); err != nil {
+		t.Fatalf("add video transceiver: %v", err)
+	}
+	if _, err := vpc.AddTransceiverFromKind(webrtc.RTPCodecTypeAudio, webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionRecvonly}); err != nil {
+		t.Fatalf("add audio transceiver: %v", err)
+	}
+	ctrlDC, _ := vpc.CreateDataChannel("sr-ctrl", nil)
+
+	audioRTPCh := make(chan int, 8)
+	vpc.OnTrack(func(remote *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
+		if remote.Kind() != webrtc.RTPCodecTypeAudio {
+			return
+		}
+		buf := make([]byte, 1500)
+		for {
+			n, _, rerr := remote.Read(buf)
+			if rerr != nil {
+				return
+			}
+			if n > 0 {
+				select {
+				case audioRTPCh <- n:
+				default:
+				}
+			}
+		}
+	})
+
+	vpc.OnICECandidate(func(c *webrtc.ICECandidate) {
+		if c == nil {
+			return
+		}
+		b, _ := json.Marshal(map[string]any{"type": "rtc_ice", "candidate": c.ToJSON()})
+		_ = wsConn.Write(ctx, websocket.MessageText, b)
+	})
+
+	offer, err := vpc.CreateOffer(nil)
+	if err != nil {
+		t.Fatalf("create offer: %v", err)
+	}
+	if err := vpc.SetLocalDescription(offer); err != nil {
+		t.Fatalf("set local offer: %v", err)
+	}
+	offerPayload, _ := json.Marshal(map[string]any{"type": "rtc_offer", "sdp": offer.SDP})
+	_ = wsConn.Write(ctx, websocket.MessageText, offerPayload)
+
+	rtcConnected := make(chan struct{}, 1)
+	go func() {
+		for {
+			mt, raw, rerr := wsConn.Read(ctx)
+			if rerr != nil {
+				return
+			}
+			if mt != websocket.MessageText {
+				continue
+			}
+			var m struct {
+				Type      string          `json:"type"`
+				SDP       string          `json:"sdp"`
+				Candidate json.RawMessage `json:"candidate"`
+				State     string          `json:"state"`
+			}
+			if json.Unmarshal(raw, &m) != nil {
+				continue
+			}
+			switch m.Type {
+			case "rtc_answer":
+				_ = vpc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: m.SDP})
+			case "rtc_ice":
+				var cand webrtc.ICECandidateInit
+				if json.Unmarshal(m.Candidate, &cand) == nil {
+					_ = vpc.AddICECandidate(cand)
+				}
+			case "rtc_state":
+				if m.State == "connected" {
+					select {
+					case rtcConnected <- struct{}{}:
+					default:
+					}
+				}
+			}
+		}
+	}()
+
+	select {
+	case <-rtcConnected:
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for audio+video WebRTC connected")
+	}
+
+	// Produce real 48kHz stereo Opus packets using nativeOpusAudioEncoder and stream over live WebRTC UDP RTP
+	opusEnc, err := newNativeOpusAudioEncoder(func(af nativeAudioFrame) {
+		drv.emitAudio(af)
+	})
+	if err != nil {
+		t.Fatalf("newNativeOpusAudioEncoder: %v", err)
+	}
+	tone := make([]float32, 960*2*5)
+	for i := 0; i < 960*5; i++ {
+		s := float32(0.4 * math.Sin(2*math.Pi*440*float64(i)/48000.0))
+		tone[i*2] = s
+		tone[i*2+1] = s
+	}
+	opusEnc.PushFloat32(48000, 2, false, tone)
+
+	select {
+	case pktLen := <-audioRTPCh:
+		if pktLen <= 12 {
+			t.Fatalf("expected valid Opus RTP packet (>12B), got %dB", pktLen)
+		}
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for live Opus RTP packet over WebRTC")
+	}
+
+	// Verify muting via ctrl DataChannel suppresses further Opus RTP transmission
+	_ = ctrlDC.SendText(`{"type":"audio","enabled":false}`)
+	time.Sleep(120 * time.Millisecond)
+	for len(audioRTPCh) > 0 {
+		<-audioRTPCh
+	}
+	opusEnc.PushFloat32(48000, 2, false, tone[:960*2*2])
+	select {
+	case <-audioRTPCh:
+		t.Fatalf("expected 0 Opus RTP packets while viewer audio is muted")
+	case <-time.After(180 * time.Millisecond):
 	}
 }

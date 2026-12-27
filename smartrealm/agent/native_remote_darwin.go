@@ -4,7 +4,7 @@ package main
 
 /*
 #cgo CFLAGS: -x objective-c -fobjc-arc
-#cgo LDFLAGS: -framework Cocoa -framework CoreImage -framework CoreGraphics -framework CoreMedia -framework CoreVideo -framework VideoToolbox -framework ImageIO -framework ApplicationServices -framework ScreenCaptureKit -framework UniformTypeIdentifiers
+#cgo LDFLAGS: -framework Cocoa -framework CoreImage -framework CoreGraphics -framework CoreMedia -framework CoreVideo -framework VideoToolbox -framework AudioToolbox -framework ImageIO -framework ApplicationServices -framework ScreenCaptureKit -framework UniformTypeIdentifiers
 #include <stdint.h>
 #include <stdlib.h>
 
@@ -19,6 +19,7 @@ int sr_mac_capture_start(uint32_t displayID, int fps, int maxMbps, int codec, in
 void sr_mac_capture_update(int fps, int maxMbps, int codec, int jpegQuality);
 void sr_mac_capture_set_bitrate(int kbps);
 void sr_mac_capture_force_keyframe(void);
+void sr_mac_audio_set_enabled(int enabled);
 void sr_mac_capture_stop(void);
 void sr_mac_inject_mouse(uint32_t displayID, int kind, double nx, double ny, int button);
 void sr_mac_inject_wheel(uint32_t displayID, double nx, double ny, int dx, int dy);
@@ -38,9 +39,26 @@ import (
 )
 
 var (
-	macCapCbMu sync.RWMutex
-	macCapCb   func(nativeFrame)
+	macCapCbMu   sync.RWMutex
+	macCapCb     func(nativeFrame)
+	macAudioMu   sync.RWMutex
+	macAudioEnc  *nativeOpusAudioEncoder
 )
+
+//export srMacOnAudioPCM
+func srMacOnAudioPCM(sampleRate C.int, channels C.int, samples *C.float, totalFloats C.int) {
+	if samples == nil || totalFloats <= 0 {
+		return
+	}
+	macAudioMu.RLock()
+	enc := macAudioEnc
+	macAudioMu.RUnlock()
+	if enc == nil {
+		return
+	}
+	slice := unsafe.Slice((*float32)(unsafe.Pointer(samples)), int(totalFloats))
+	enc.PushFloat32(int(sampleRate), int(channels), false, slice)
+}
 
 //export srMacOnEncodedFrame
 func srMacOnEncodedFrame(codec C.int, isKey C.int, width C.int, height C.int, ptsUs C.uint64_t, data unsafe.Pointer, dataLen C.int) {
@@ -74,7 +92,27 @@ func newNativeRemoteDriver() nativeRemoteDriver {
 	return &darwinRemoteDriver{}
 }
 
-func (d *darwinRemoteDriver) Platform() string { return "macos" }
+func (d *darwinRemoteDriver) Platform() string   { return "macos" }
+func (d *darwinRemoteDriver) SupportsH264() bool { return true }
+
+func (d *darwinRemoteDriver) StartAudio(onAudio func(nativeAudioFrame)) error {
+	enc, err := newNativeOpusAudioEncoder(onAudio)
+	if err != nil {
+		return err
+	}
+	macAudioMu.Lock()
+	macAudioEnc = enc
+	macAudioMu.Unlock()
+	C.sr_mac_audio_set_enabled(1)
+	return nil
+}
+
+func (d *darwinRemoteDriver) StopAudio() {
+	C.sr_mac_audio_set_enabled(0)
+	macAudioMu.Lock()
+	macAudioEnc = nil
+	macAudioMu.Unlock()
+}
 
 func (d *darwinRemoteDriver) CheckPermissions() nativePermStatus {
 	return nativePermStatus{

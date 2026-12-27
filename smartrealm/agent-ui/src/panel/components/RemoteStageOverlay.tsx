@@ -776,7 +776,7 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
       if (!activeSess) return;
       const nextAudio = activeSess.audio === false;
       updateSession(activeSess.id, (s) => ({ ...s, audio: nextAudio }));
-      frameCmd('sr-toggle-sound');
+      frameCmd('sr-toggle-sound', { enabled: nextAudio });
     }
 
     function applyDisplayMode(displayId: string, width: number, height: number, hiDPI: boolean, restore: boolean) {
