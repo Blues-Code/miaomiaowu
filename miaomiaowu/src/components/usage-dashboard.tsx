@@ -551,14 +551,24 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
     });
   const totalDesktopCount = allDesktops.length;
   const totalMobileCount = activeMobileList.length;
+  const onlineDesktopCount = live
+    ? allDesktops.filter(({ device }) => live.time - device.received <= 150).length
+    : 0;
+  const onlineMobileCount = activeMobileList.filter((m) => m.vpnOnline).length;
+  const onlineTerminalCount = onlineDesktopCount + onlineMobileCount;
   const activeMemberCount = live
     ? rows.filter((r) => {
         const c = live.clients[r.id];
+        const hasOnlineDev = (c?.devices ?? []).some(
+          (d) => live.time - d.received <= 150,
+        );
         const hasVpnPhone = (mobilesByFid.get(r.id) ?? []).some(
           (m) => m.vpnOnline,
         );
         return (
-          hasVpnPhone || Boolean(c && c.last > 0 && live.time - c.last <= 60)
+          hasOnlineDev ||
+          hasVpnPhone ||
+          Boolean(c && c.last > 0 && live.time - c.last <= 60)
         );
       }).length
     : 0;
@@ -950,14 +960,24 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                 {live && (
                   <span
                     className={s.activePill}
-                    data-idle={activeMemberCount === 0 ? "true" : undefined}
+                    data-idle={
+                      activeMemberCount === 0 && onlineTerminalCount === 0
+                        ? "true"
+                        : undefined
+                    }
                   >
                     <i />
                     {single
-                      ? activeMemberCount > 0
-                        ? "实时活跃"
-                        : "当前空闲"
-                      : `${activeMemberCount} 活跃`}
+                      ? onlineTerminalCount > 0
+                        ? `${onlineTerminalCount} 台在线`
+                        : activeMemberCount > 0
+                          ? "实时活跃"
+                          : "当前空闲"
+                      : onlineTerminalCount > 0
+                        ? `${activeMemberCount} 位活跃 · ${onlineTerminalCount} 台在线`
+                        : activeMemberCount > 0
+                          ? `${activeMemberCount} 位活跃`
+                          : "当前空闲"}
                   </span>
                 )}
                 {!single && active && listView === "subs" && (
