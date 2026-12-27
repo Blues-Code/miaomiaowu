@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -95,12 +96,13 @@ func probePeerTLSHint(server string, port int, sni string) tlsPeerHint {
 // This unlocks full 2-hop fixed exit (sockopt.dialerProxy) + automatic leastPing
 // failover (burstObservatory + balancer) + SmartRealm split routing directly in v2rayNG.
 func isV2rayXrayClient(r *http.Request, clientType string) bool {
-	if strings.EqualFold(clientType, "v2rayng") || strings.EqualFold(clientType, "v2rayn") {
+	if strings.EqualFold(clientType, "v2rayng") || strings.EqualFold(clientType, "v2rayn") || strings.EqualFold(clientType, "v2box") {
 		return true
 	}
 	ua := strings.ToLower(r.Header.Get("User-Agent"))
-	// Android v2rayNG only supports Xray JSON, never Clash YAML.
-	if strings.Contains(ua, "v2rayng") {
+	// Android v2rayNG and iOS V2Box both run Xray-core v26+ and support full Xray JSON
+	// subscriptions with 2-hop dialerProxy fixed exit + burstObservatory leastPing + live 204 ping.
+	if strings.Contains(ua, "v2rayng") || strings.Contains(ua, "v2box") {
 		return true
 	}
 	// Desktop v2rayN uses Mihomo core for Clash YAML (needed by SmartRealm Agent);
@@ -410,13 +412,16 @@ func clashProxyToXrayOutbound(p map[string]interface{}, tag, dialerProxyTag stri
 			tSet["serverName"] = sni
 		}
 		if asBool(p["skip-cert-verify"]) {
-			// Xray 26+ removed allowInsecure; inspect peer cert dynamically to
-			// emit verifyPeerCertByName (CA-verified) or pinnedPeerCertSha256 (self-signed).
+			// Xray 26+ removed allowInsecure; inspect peer cert dynamically to use its
+			// real CA-verified hostname as serverName (zero SNI mismatch, zero allowInsecure)
+			// or pinnedPeerCertSha256 for self-signed certs.
 			hint := probePeerTLSHint(server, port, sni)
-			if hint.verifyByName != "" {
-				tSet["verifyPeerCertByName"] = hint.verifyByName
-			} else if sni != "" && sniFallbackVerify[sni] != "" {
-				tSet["verifyPeerCertByName"] = sniFallbackVerify[sni]
+			verifyName := hint.verifyByName
+			if verifyName == "" && sni != "" {
+				verifyName = sniFallbackVerify[sni]
+			}
+			if verifyName != "" {
+				tSet["serverName"] = verifyName
 			} else if hint.pinnedSHA256 != "" {
 				tSet["pinnedPeerCertSha256"] = hint.pinnedSHA256
 			}
@@ -683,22 +688,79 @@ func buildSmartRealmXrayJSON(clashYAML []byte, displayName string, preferredNode
 		}
 	}
 
-	// Put the live #1 preferred node (or highest-tier Asia relay) first so sr-0 /
-	// balancer.fallbackTag is immediately healthy on first connect.
+	// Sort chainedProxies by priority so sr-0 (fallbackTag) is always the #1 live
+	// recommended / top Asia relay, and cap large pools to 8 diverse relays (avoiding
+	// burst rate-limiting on shared relay IPs and staying well within iOS 50MB NE RAM).
+	const maxChainedRelays = 8
 	if len(chainedProxies) > 1 {
-		bestIdx := 0
-		bestScore := scoreFallbackPriority(asString(chainedProxies[0]["name"]), pref)
-		for i := 1; i < len(chainedProxies); i++ {
-			sc := scoreFallbackPriority(asString(chainedProxies[i]["name"]), pref)
-			if sc > bestScore {
-				bestScore = sc
-				bestIdx = i
-			}
+		type scoredChain struct {
+			p     map[string]interface{}
+			score int
+			idx   int
 		}
-		if bestIdx > 0 {
-			best := chainedProxies[bestIdx]
-			copy(chainedProxies[1:bestIdx+1], chainedProxies[0:bestIdx])
-			chainedProxies[0] = best
+		scored := make([]scoredChain, len(chainedProxies))
+		for i, cp := range chainedProxies {
+			scored[i] = scoredChain{p: cp, score: scoreFallbackPriority(asString(cp["name"]), pref), idx: i}
+		}
+		sort.SliceStable(scored, func(i, j int) bool {
+			if scored[i].score != scored[j].score {
+				return scored[i].score > scored[j].score
+			}
+			return scored[i].idx < scored[j].idx
+		})
+		if len(scored) > maxChainedRelays {
+			// Pick up to 6 top primary relays + up to 2 backup provider relays (e.g. JMS) for diversity.
+			selected := make([]map[string]interface{}, 0, maxChainedRelays)
+			var backups []map[string]interface{}
+			for _, sc := range scored {
+				nameLow := strings.ToLower(asString(sc.p["name"]))
+				if strings.Contains(nameLow, "jms") {
+					if len(backups) < 2 {
+						backups = append(backups, sc.p)
+					}
+					continue
+				}
+				if len(selected) < maxChainedRelays-2 {
+					selected = append(selected, sc.p)
+				}
+			}
+			selected = append(selected, backups...)
+			// Fill any remaining slots if fewer than 2 backups existed.
+			if len(selected) < maxChainedRelays {
+				used := make(map[string]bool, len(selected))
+				for _, p := range selected {
+					used[asString(p["name"])] = true
+				}
+				for _, sc := range scored {
+					if len(selected) >= maxChainedRelays {
+						break
+					}
+					nm := asString(sc.p["name"])
+					if !used[nm] {
+						used[nm] = true
+						selected = append(selected, sc.p)
+					}
+				}
+			}
+			chainedProxies = selected
+			// Keep only hops referenced by the capped chainedProxies to minimize mobile memory & probes.
+			needHops := make(map[string]bool, len(chainedProxies))
+			for _, cp := range chainedProxies {
+				needHops[strings.TrimSpace(asString(cp["dialer-proxy"]))] = true
+			}
+			filteredHops := make([]map[string]interface{}, 0, len(chainedProxies))
+			for _, hp := range hopProxies {
+				if needHops[strings.TrimSpace(asString(hp["name"]))] {
+					filteredHops = append(filteredHops, hp)
+				}
+			}
+			if len(filteredHops) > 0 {
+				hopProxies = filteredHops
+			}
+		} else {
+			for i, sc := range scored {
+				chainedProxies[i] = sc.p
+			}
 		}
 	}
 
@@ -873,8 +935,8 @@ func buildSmartRealmXrayJSON(clashYAML []byte, displayName string, preferredNode
 				"destination":  probeDestination,
 				"connectivity": "",
 				"interval":     "60s",
-				"sampling":     3,
-				"timeout":      "5s",
+				"sampling":     2,
+				"timeout":      "6s",
 			},
 		},
 		"routing": map[string]interface{}{

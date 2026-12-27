@@ -35,9 +35,16 @@ func TestPrepareV2RayProxiesForModernXray_RewritesVerifiedSNI(t *testing.T) {
 		"sni":              "baidu.com",
 		"skip-cert-verify": true,
 	}
-	out, pins := prepareV2RayProxiesForModernXray([]substore.Proxy{orig})
+	chained := substore.Proxy{
+		"name":         "Relay-HK-01 → SmartRealm",
+		"type":         "vless",
+		"server":       "192.0.2.10",
+		"port":         443,
+		"dialer-proxy": "Relay-HK-01",
+	}
+	out, pins := prepareV2RayProxiesForModernXray([]substore.Proxy{orig, chained})
 	if len(out) != 1 {
-		t.Fatalf("len(out)=%d want 1", len(out))
+		t.Fatalf("len(out)=%d want 1 (dialer-proxy duplicate should be omitted for flat URI)", len(out))
 	}
 	if orig["sni"] != "baidu.com" || orig["skip-cert-verify"] != true {
 		t.Fatalf("caller proxy map was mutated: %+v", orig)

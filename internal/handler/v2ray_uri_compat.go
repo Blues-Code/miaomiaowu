@@ -22,19 +22,32 @@ func prepareV2RayProxiesForModernXray(proxies []substore.Proxy) ([]substore.Prox
 	if len(proxies) == 0 {
 		return proxies, nil
 	}
-	cloned := make([]substore.Proxy, len(proxies))
+	// Flat URI lists (trojan://, vless://) cannot express Clash dialer-proxy chains.
+	// When non-chained relays exist, drop dialer-proxy landing duplicates so plain URI
+	// clients don't receive dozens of dead direct-to-landing timeout entries.
+	hasNonChained := false
+	for _, p := range proxies {
+		if strings.TrimSpace(asString(p["dialer-proxy"])) == "" {
+			hasNonChained = true
+			break
+		}
+	}
+	cloned := make([]substore.Proxy, 0, len(proxies))
 	type probeKey struct {
 		server string
 		port   int
 		sni    string
 	}
 	toProbe := make(map[probeKey]struct{})
-	for i, p := range proxies {
+	for _, p := range proxies {
+		if hasNonChained && strings.TrimSpace(asString(p["dialer-proxy"])) != "" {
+			continue
+		}
 		cp := make(substore.Proxy, len(p))
 		for k, v := range p {
 			cp[k] = v
 		}
-		cloned[i] = cp
+		cloned = append(cloned, cp)
 
 		if !asBool(cp["skip-cert-verify"]) {
 			continue

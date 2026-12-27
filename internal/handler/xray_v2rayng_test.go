@@ -14,6 +14,12 @@ func TestWantsSmartRealmV2rayNGXray(t *testing.T) {
 		t.Fatalf("expected v2rayNG UA + smartrealm file to enable full Xray JSON")
 	}
 
+	reqV2Box := httptest.NewRequest(http.MethodGet, "/sub?t=auto", nil)
+	reqV2Box.Header.Set("User-Agent", "V2Box 10.2.0/iOS 27.2.1")
+	if !wantsSmartRealmV2rayNGXray(reqV2Box, "smartrealm-lei.yaml", "v2ray") {
+		t.Fatalf("expected V2Box UA + smartrealm file to enable full Xray JSON")
+	}
+
 	reqExplicit := httptest.NewRequest(http.MethodGet, "/sub?t=v2rayng", nil)
 	if !wantsSmartRealmV2rayNGXray(reqExplicit, "smartrealm-wei.yaml", "v2rayng") {
 		t.Fatalf("expected explicit ?t=v2rayng + smartrealm file to enable full Xray JSON")
