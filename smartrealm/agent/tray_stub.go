@@ -131,8 +131,9 @@ type trayCallbacks struct {
 	GetAutoUpgrade        func() bool
 	OnSetAutoStart        func(enabled bool) error
 	GetAutoStart          func() bool
-	GetLatestVersion      func() string
-	GetUpgradeState       func() trayUpgradeState
+	GetLatestVersion       func() string
+	GetUpgradeState        func() trayUpgradeState
+	GetReleaseNotes        func(forceRefresh bool) ([]releaseNoteEntry, string)
 	OnCheckUpdate          func() (latest string, hasUpdate bool, err error)
 	OnApplyUpdate          func() error
 	OnConfirmInstallUpdate func() error

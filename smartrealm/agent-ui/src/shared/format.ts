@@ -123,3 +123,38 @@ export function estimateMBPerMin(mbps: number): number {
   if (!mbps || mbps <= 0) return 0;
   return Math.round(mbps * 7.2);
 }
+
+export function compareSemver(a?: string, b?: string): number {
+  const parse = (v?: string) =>
+    String(v || '')
+      .trim()
+      .replace(/^v/i, '')
+      .split('.')
+      .map((p) => parseInt(p.replace(/[^0-9].*$/, ''), 10) || 0);
+  const pa = parse(a);
+  const pb = parse(b);
+  const n = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < n; i++) {
+    const da = pa[i] || 0;
+    const db = pb[i] || 0;
+    if (da !== db) return da > db ? 1 : -1;
+  }
+  return 0;
+}
+
+export function releaseTypeMeta(t?: string): { label: string; cls: string } {
+  switch (t) {
+    case 'feat':
+      return { label: '新增', cls: 't-feat' };
+    case 'security':
+      return { label: '安全', cls: 't-sec' };
+    case 'perf':
+      return { label: '优化', cls: 't-perf' };
+    case 'fix':
+      return { label: '修复', cls: 't-fix' };
+    case 'refactor':
+      return { label: '架构', cls: 't-ref' };
+    default:
+      return { label: '更新', cls: 't-feat' };
+  }
+}

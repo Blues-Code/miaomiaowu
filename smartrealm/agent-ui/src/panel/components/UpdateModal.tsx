@@ -1,13 +1,16 @@
-import { fmtBytes, fmtRate, fmtUpgradeEta } from '../../shared/format';
-import type { AgentState } from '../../shared/types';
+import { useMemo } from 'react';
+import { compareSemver, fmtBytes, fmtRate, fmtUpgradeEta, releaseTypeMeta } from '../../shared/format';
+import type { AgentState, ReleaseNoteEntry } from '../../shared/types';
 
 interface UpdateModalProps {
   open: boolean;
   state: AgentState | null;
+  releases: ReleaseNoteEntry[];
   onClose: () => void;
   onStartDownload: () => void;
   onConfirmInstall: () => void;
   onCancelDownload: () => void;
+  onOpenChangelog: () => void;
 }
 
 const STEPS = [
@@ -29,17 +32,37 @@ const RANK_MAP: Record<string, number> = {
 export function UpdateModal({
   open,
   state,
+  releases,
   onClose,
   onStartDownload,
   onConfirmInstall,
   onCancelDownload,
+  onOpenChangelog,
 }: UpdateModalProps) {
-  if (!open) return null;
-
   const s = state || {};
   const ver = 'v' + (s.version || '');
   const upg = s.upgrade || {};
   const latest = upg.targetVersion || s.latestVersion || '';
+
+  // Aggregate all releases strictly newer than current version up to target version
+  const pendingNotes = useMemo(() => {
+    if (!releases.length) return [];
+    const cur = s.version ? `v${s.version}` : '';
+    const span = releases.filter((r) => {
+      const gtCur = !cur || compareSemver(r.version, cur) > 0;
+      const leTarget = !latest || compareSemver(r.version, latest) <= 0;
+      return gtCur && leTarget;
+    });
+    if (span.length > 0) return span;
+    if (latest) {
+      const exact = releases.find((r) => compareSemver(r.version, latest) === 0);
+      if (exact) return [exact];
+    }
+    return releases.slice(0, 1);
+  }, [latest, releases, s.version]);
+
+  if (!open) return null;
+
   const stage = upg.stage || '';
 
   const isRestarting = stage === 'restarting';
@@ -106,7 +129,7 @@ export function UpdateModal({
         if (e.target === e.currentTarget && !isWorking && !isRestarting) onClose();
       }}
     >
-      <div className="modal" style={{ maxWidth: 456 }}>
+      <div className="modal" style={{ maxWidth: 488 }}>
         <div className="modal-head">
           <div className="modal-head-left">
             <div className="modal-icon upd-modal-icon" style={iconStyle}>
@@ -176,6 +199,51 @@ export function UpdateModal({
             <div style={{ fontSize: 12, color: 'var(--text-2)', lineHeight: 1.6 }}>
               点击「下载更新」将先高速拉取安装包并完成 Ed25519 离线验签与冒烟自检；
               <strong>不会自动强行重启</strong>，待全部就绪后再由你确认是否立即安装重启。
+            </div>
+          ) : null}
+
+          {pendingNotes.length > 0 && !isRestarting ? (
+            <div className="upd-notes-box">
+              <div className="upd-notes-head">
+                <span>
+                  {pendingNotes.length > 1
+                    ? `本次升级包含 ${pendingNotes.length} 个版本的更新内容`
+                    : `本次更新内容 · ${pendingNotes[0].version}`}
+                </span>
+                <button
+                  type="button"
+                  className="link-btn"
+                  style={{ fontSize: 11.5 }}
+                  onClick={() => {
+                    onClose();
+                    onOpenChangelog();
+                  }}
+                >
+                  全部历史 →
+                </button>
+              </div>
+              <div className="upd-notes-scroll">
+                {pendingNotes.map((rel) => (
+                  <div key={rel.version} className="upd-notes-group">
+                    <div className="upd-notes-ver">
+                      <span>{rel.version}</span>
+                      {rel.title ? <span className="upd-notes-title">{rel.title}</span> : null}
+                      {rel.date ? <span className="upd-notes-date">{rel.date}</span> : null}
+                    </div>
+                    <ul className="cl-items">
+                      {(rel.items || []).map((it, idx) => {
+                        const meta = releaseTypeMeta(it.type);
+                        return (
+                          <li key={idx} className="cl-item">
+                            <span className={`cl-tag ${meta.cls}`}>{meta.label}</span>
+                            <span className="cl-item-text">{it.text}</span>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                ))}
+              </div>
             </div>
           ) : null}
 

@@ -4,8 +4,11 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ArrowUpRight,
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Download,
+  FileText,
   History,
   Package,
   RefreshCw,
@@ -37,11 +40,36 @@ import {
 
 type Settings = { controller: number; proxy: number; interval: number }
 type Change = 'agent_settings' | 'agent_publish' | 'agent_rollback'
+type ReleaseNoteItem = { type: string; text: string }
+type ReleaseNote = { date?: string; title?: string; items?: ReleaseNoteItem[] }
 type Entry = {
   version: string
   created: number
   bytes?: number
   error?: string
+  note?: ReleaseNote | null
+}
+const NOTE_TYPE_META: Record<string, { label: string; cls: string }> = {
+  feat: {
+    label: '新增',
+    cls: 'bg-sky-500/12 text-sky-700 dark:text-sky-300',
+  },
+  security: {
+    label: '安全',
+    cls: 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300',
+  },
+  perf: {
+    label: '优化',
+    cls: 'bg-amber-500/12 text-amber-700 dark:text-amber-300',
+  },
+  fix: {
+    label: '修复',
+    cls: 'bg-rose-500/12 text-rose-700 dark:text-rose-300',
+  },
+  refactor: {
+    label: '架构',
+    cls: 'bg-muted text-muted-foreground',
+  },
 }
 type Channel = {
   active: string
@@ -91,6 +119,9 @@ export function AgentConsole() {
     'macos' | 'linux' | 'win' | 'legacy'
   >('macos')
   const [copiedUpgrade, setCopiedUpgrade] = useState(false)
+  const [expandedVers, setExpandedVers] = useState<Record<string, boolean>>({})
+  const toggleVerNotes = (ver: string) =>
+    setExpandedVers((prev) => ({ ...prev, [ver]: !prev[ver] }))
   const { data, isFetching, refetch, isError } = useQuery({
     queryKey,
     queryFn: async () =>
@@ -184,6 +215,12 @@ export function AgentConsole() {
             <div className='my-2 text-3xl font-semibold tracking-tight'>
               {data.active || '沿用原下载源'}
             </div>
+            {current?.note?.title && (
+              <div className='text-foreground/90 mb-1 flex items-center gap-1.5 text-sm font-medium'>
+                <FileText size={14} className='text-primary shrink-0' />
+                <span>{current.note.title}</span>
+              </div>
+            )}
             <p className={detail}>
               {current?.error ||
                 '发布和回滚只影响新下载与手动升级，不会重启在线设备。'}
@@ -355,50 +392,102 @@ export function AgentConsole() {
               </p>
             )}
             <div className='mt-3 divide-y'>
-              {data.versions.map((v) => (
-                <div
-                  key={v.version}
-                  className='flex flex-wrap items-center justify-between gap-3 py-4'
-                >
-                  <div>
-                    <div className='flex items-center gap-2 font-mono text-base font-semibold'>
-                      {v.version}
-                      {data.active === v.version && (
-                        <span className='rounded-md bg-emerald-500/10 px-2 py-0.5 font-sans text-xs text-emerald-700 dark:text-emerald-300'>
-                          当前
-                        </span>
-                      )}
+              {data.versions.map((v) => {
+                const isActive = data.active === v.version
+                const noteItems = v.note?.items ?? []
+                const expanded =
+                  expandedVers[v.version] !== undefined
+                    ? expandedVers[v.version]
+                    : isActive
+                return (
+                  <div key={v.version} className='py-4'>
+                    <div className='flex flex-wrap items-center justify-between gap-3'>
+                      <div className='min-w-0 flex-1'>
+                        <div className='flex flex-wrap items-center gap-2 font-mono text-base font-semibold'>
+                          {v.version}
+                          {isActive && (
+                            <span className='rounded-md bg-emerald-500/10 px-2 py-0.5 font-sans text-xs text-emerald-700 dark:text-emerald-300'>
+                              当前
+                            </span>
+                          )}
+                          {v.note?.title && (
+                            <span className='text-foreground/90 font-sans text-sm font-medium'>
+                              {v.note.title}
+                            </span>
+                          )}
+                        </div>
+                        <div className={detail}>
+                          {v.note?.date ? `${v.note.date} · ` : ''}
+                          {date(v.created)} ·{' '}
+                          {v.error ||
+                            ((v.bytes ?? 0) / 1048576).toFixed(1) + ' MiB'}
+                        </div>
+                      </div>
+                      <div className='flex items-center gap-2'>
+                        {noteItems.length > 0 && (
+                          <Button
+                            size='sm'
+                            variant='ghost'
+                            onClick={() => toggleVerNotes(v.version)}
+                          >
+                            {expanded ? '收起说明' : `更新说明 (${noteItems.length})`}
+                            {expanded ? (
+                              <ChevronUp size={14} />
+                            ) : (
+                              <ChevronDown size={14} />
+                            )}
+                          </Button>
+                        )}
+                        {isActive ? (
+                          <Check size={18} className='text-emerald-600' />
+                        ) : (
+                          <Button
+                            size='sm'
+                            disabled={busy || !!v.error}
+                            variant={
+                              v.version === data.versions[0].version
+                                ? 'default'
+                                : 'outline'
+                            }
+                            onClick={() =>
+                              setPending({
+                                action: 'agent_publish',
+                                version: v.version,
+                                revision: data.revision,
+                              })
+                            }
+                          >
+                            发布 <ArrowUpRight />
+                          </Button>
+                        )}
+                      </div>
                     </div>
-                    <div className={detail}>
-                      {date(v.created)} ·{' '}
-                      {v.error ||
-                        ((v.bytes ?? 0) / 1048576).toFixed(1) + ' MiB'}
-                    </div>
+                    {expanded && noteItems.length > 0 && (
+                      <ul className='bg-muted/40 mt-3 space-y-1.5 rounded-xl border px-3.5 py-2.5 text-xs leading-5'>
+                        {noteItems.map((it, idx) => {
+                          const meta =
+                            NOTE_TYPE_META[it.type] ?? NOTE_TYPE_META.feat
+                          return (
+                            <li key={idx} className='flex items-start gap-2'>
+                              <span
+                                className={
+                                  'mt-0.5 shrink-0 rounded px-1.5 py-0.5 text-[10px] font-semibold ' +
+                                  meta.cls
+                                }
+                              >
+                                {meta.label}
+                              </span>
+                              <span className='text-muted-foreground flex-1'>
+                                {it.text}
+                              </span>
+                            </li>
+                          )
+                        })}
+                      </ul>
+                    )}
                   </div>
-                  {data.active === v.version ? (
-                    <Check size={18} />
-                  ) : (
-                    <Button
-                      size='sm'
-                      disabled={busy || !!v.error}
-                      variant={
-                        v.version === data.versions[0].version
-                          ? 'default'
-                          : 'outline'
-                      }
-                      onClick={() =>
-                        setPending({
-                          action: 'agent_publish',
-                          version: v.version,
-                          revision: data.revision,
-                        })
-                      }
-                    >
-                      发布 <ArrowUpRight />
-                    </Button>
-                  )}
-                </div>
-              ))}
+                )
+              })}
             </div>
           </section>
           <section className={panel}>

@@ -6,6 +6,10 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OUT="${OUT:-$DIR/dist}"
 mkdir -p "$OUT"
 
+if [ -f "$DIR/scripts/sync-changelog.mjs" ] && command -v node >/dev/null 2>&1; then
+  node "$DIR/scripts/sync-changelog.mjs" --check
+fi
+
 if [ -d "$DIR/../agent-ui" ]; then
   if [ ! -d "$DIR/../agent-ui/node_modules" ]; then
     echo "ERROR: $DIR/../agent-ui/node_modules is missing; run 'npm ci' in smartrealm/agent-ui first." >&2
@@ -47,5 +51,9 @@ for t in "${targets[@]}"; do
   CGO_ENABLED="$cgo" GOOS="$goos" GOARCH="$goarch" \
     go build -trimpath -ldflags="$strip_flags $extra_ld -X main.expectedExit=${SR_TARGET_IP:-} -X main.cnEntryOrigin=${SR_CN_ENTRY_ORIGIN:-} -X main.siteOrigin=${SR_SITE_ORIGIN:-}" -o "$out_bin" .
 done
+
+if [ -f "$DIR/releases.json" ]; then
+  cp "$DIR/releases.json" "$OUT/release-notes.json"
+fi
 
 ls -lh "$OUT"

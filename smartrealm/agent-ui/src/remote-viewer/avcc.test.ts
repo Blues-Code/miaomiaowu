@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { splitAnnexBNALUs, annexBToAVCC } from './avcc';
-import { escHtml, fmtBytes, fmtRate, fmtElapsed } from '../shared/format';
+import { escHtml, fmtBytes, fmtRate, fmtElapsed, compareSemver } from '../shared/format';
 
 describe('H.264 Annex-B to AVCC', () => {
   it('extracts SPS/PPS into avcC and prefixes IDR NALU with 4-byte length', () => {
@@ -46,5 +46,8 @@ describe('shared format helpers', () => {
     expect(fmtBytes(1536)).toBe('1.5 KB');
     expect(fmtRate(2048)).toBe('2.0 KB/s');
     expect(fmtElapsed(3661000)).toBe('01:01:01');
+    expect(compareSemver('v2.3.1', 'v2.3.0')).toBe(1);
+    expect(compareSemver('v2.2.8', 'v2.3.0')).toBe(-1);
+    expect(compareSemver('2.3.1', 'v2.3.1')).toBe(0);
   });
 });

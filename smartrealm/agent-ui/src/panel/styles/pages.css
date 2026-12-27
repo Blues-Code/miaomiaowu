@@ -944,4 +944,68 @@
   .sec-conn-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; font-size: 11px; color: var(--text-2); font-variant-numeric: tabular-nums; }
   .ev-badge.m-security { background: var(--green-soft); color: var(--green); }
 
+  /* ==================== Release Notes & Changelog ==================== */
+  .upd-notes-box {
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--card-2);
+    padding: 10px 12px;
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .upd-notes-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    font-size: 12px; font-weight: 700; color: var(--text);
+  }
+  .upd-notes-scroll {
+    max-height: 185px; overflow-y: auto;
+    display: flex; flex-direction: column; gap: 10px;
+    padding-right: 4px;
+  }
+  .upd-notes-scroll::-webkit-scrollbar, .cl-list::-webkit-scrollbar { width: 5px; }
+  .upd-notes-scroll::-webkit-scrollbar-thumb, .cl-list::-webkit-scrollbar-thumb {
+    background: var(--border-strong); border-radius: 99px;
+  }
+  .upd-notes-group { display: flex; flex-direction: column; gap: 5px; }
+  .upd-notes-ver {
+    display: flex; align-items: center; gap: 7px; flex-wrap: wrap;
+    font-size: 11.5px; font-weight: 700; color: var(--accent);
+    font-variant-numeric: tabular-nums;
+  }
+  .upd-notes-title { color: var(--text); font-weight: 600; }
+  .upd-notes-date { margin-left: auto; font-size: 11px; font-weight: 500; color: var(--muted); }
+
+  .cl-modal { max-width: 580px; width: 92vw; }
+  .cl-toolbar {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  }
+  .cl-list {
+    max-height: 58vh; overflow-y: auto;
+    display: flex; flex-direction: column; gap: 10px;
+    padding-right: 4px;
+  }
+  .cl-card {
+    border: 1px solid var(--border); border-radius: 12px;
+    background: var(--card-2); padding: 12px 14px;
+    display: flex; flex-direction: column; gap: 7px;
+  }
+  .cl-card.is-current { border-color: var(--accent-ring); background: var(--accent-soft); }
+  .cl-card.is-newer { border-color: rgba(45, 198, 134, 0.42); }
+  .cl-ver-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .cl-ver-left { display: flex; align-items: center; gap: 7px; }
+  .cl-ver-num { font-size: 14px; font-weight: 800; font-variant-numeric: tabular-nums; color: var(--text); }
+  .cl-ver-date { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .cl-ver-title { font-size: 12.5px; font-weight: 600; color: var(--text); line-height: 1.4; }
+  .cl-items { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; }
+  .cl-item { display: flex; align-items: flex-start; gap: 7px; font-size: 12px; line-height: 1.5; color: var(--text-2); }
+  .cl-item-text { flex: 1; min-width: 0; }
+  .cl-tag {
+    font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 5px;
+    flex-shrink: 0; margin-top: 2px; line-height: 1.5;
+  }
+  .cl-tag.t-feat { background: var(--accent-soft); color: var(--accent); }
+  .cl-tag.t-sec { background: var(--green-soft); color: var(--green); }
+  .cl-tag.t-perf { background: var(--amber-soft); color: var(--amber); }
+  .cl-tag.t-fix { background: var(--red-soft); color: var(--red); }
+  .cl-tag.t-ref { background: var(--card); border: 1px solid var(--border); color: var(--text-2); }
+
   .hidden { display: none !important; }

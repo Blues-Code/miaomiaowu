@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "2.3.0"
+	agentVersion           = "2.3.1"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -2741,9 +2741,13 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		GetUpgradeState: func() trayUpgradeState {
 			return getUpgradeProgress()
 		},
+		GetReleaseNotes: func(forceRefresh bool) ([]releaseNoteEntry, string) {
+			return getReleaseNotesSnapshot(ctx, cfg.Server, forceRefresh)
+		},
 		OnCheckUpdate: func() (string, bool, error) {
 			cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
+			go getReleaseNotesSnapshot(ctx, cfg.Server, true)
 			return checkLatestVerNow(cctx)
 		},
 		OnApplyUpdate: func() error {

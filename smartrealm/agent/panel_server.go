@@ -195,8 +195,9 @@ type trayCallbacks struct {
 	GetAutoUpgrade        func() bool
 	OnSetAutoStart        func(enabled bool) error
 	GetAutoStart          func() bool
-	GetLatestVersion      func() string
-	GetUpgradeState       func() trayUpgradeState
+	GetLatestVersion       func() string
+	GetUpgradeState        func() trayUpgradeState
+	GetReleaseNotes        func(forceRefresh bool) ([]releaseNoteEntry, string)
 	OnCheckUpdate          func() (latest string, hasUpdate bool, err error)
 	OnApplyUpdate          func() error
 	OnConfirmInstallUpdate func() error
@@ -1680,6 +1681,41 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			return
 		}
 		_, _ = w.Write(raw)
+	})
+
+	mux.HandleFunc("/api/releases", func(w http.ResponseWriter, r *http.Request) {
+		if !checkTok(r) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		force := r.URL.Query().Get("refresh") == "1"
+		var list []releaseNoteEntry
+		source := "embedded"
+		if cb.GetReleaseNotes != nil {
+			list, source = cb.GetReleaseNotes(force)
+		} else {
+			list = getEmbeddedReleaseNotes()
+		}
+		if list == nil {
+			list = []releaseNoteEntry{}
+		}
+		lv := ""
+		hasUp := false
+		if cb.GetLatestVersion != nil {
+			if v := strings.TrimSpace(cb.GetLatestVersion()); v != "" {
+				lv = v
+				hasUp = compareSemver(lv, "v"+agentVersion) > 0
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"current":         "v" + agentVersion,
+			"latest":          lv,
+			"updateAvailable": hasUp,
+			"source":          source,
+			"releases":        list,
+		})
 	})
 
 	mux.HandleFunc("/api/security/events", func(w http.ResponseWriter, r *http.Request) {

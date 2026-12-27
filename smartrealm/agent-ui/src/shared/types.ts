@@ -230,3 +230,25 @@ export interface PendingRemotePeer {
   url?: string;
   name?: string;
 }
+
+export type ReleaseNoteType = 'feat' | 'security' | 'perf' | 'fix' | 'refactor' | string;
+
+export interface ReleaseNoteItem {
+  type: ReleaseNoteType;
+  text: string;
+}
+
+export interface ReleaseNoteEntry {
+  version: string;
+  date: string;
+  title: string;
+  items: ReleaseNoteItem[];
+}
+
+export interface ReleaseNotesResponse {
+  current?: string;
+  latest?: string;
+  updateAvailable?: boolean;
+  source?: string;
+  releases: ReleaseNoteEntry[];
+}

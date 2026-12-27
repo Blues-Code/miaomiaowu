@@ -13,9 +13,12 @@ import type {
   MeshPeer,
   PanelTab,
   PendingRemotePeer,
+  ReleaseNoteEntry,
+  ReleaseNotesResponse,
   RemoteDeskSessionInfo,
   ThemePref,
 } from '../shared/types';
+import { ChangelogModal } from './components/ChangelogModal';
 import { MiniPopoverView } from './components/MiniPopoverView';
 import {
   ConnectModal,
@@ -71,6 +74,10 @@ export function PanelApp() {
 
   // Modals & Stage
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [changelogModalOpen, setChangelogModalOpen] = useState(false);
+  const [releases, setReleases] = useState<ReleaseNoteEntry[]>([]);
+  const [releasesSource, setReleasesSource] = useState('embedded');
+  const [releasesLoading, setReleasesLoading] = useState(false);
   const [connectModalOpen, setConnectModalOpen] = useState(false);
   const [verifyPeer, setVerifyPeer] = useState<PendingRemotePeer | null>(null);
   const [permPassModalOpen, setPermPassModalOpen] = useState(false);
@@ -255,13 +262,33 @@ export function PanelApp() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
-      if (connectModalOpen) setConnectModalOpen(false);
+      if (changelogModalOpen) setChangelogModalOpen(false);
+      else if (connectModalOpen) setConnectModalOpen(false);
       else if (verifyPeer) setVerifyPeer(null);
       else if (permPassModalOpen) setPermPassModalOpen(false);
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, [connectModalOpen, permPassModalOpen, verifyPeer]);
+  }, [changelogModalOpen, connectModalOpen, permPassModalOpen, verifyPeer]);
+
+  const loadReleaseNotes = useCallback(async (forceRefresh = false) => {
+    setReleasesLoading(true);
+    try {
+      const data = await apiGet<ReleaseNotesResponse>(forceRefresh ? '/api/releases?refresh=1' : '/api/releases');
+      if (Array.isArray(data.releases)) setReleases(data.releases);
+      if (data.source) setReleasesSource(data.source);
+    } catch {
+      // ignore transient error
+    } finally {
+      setReleasesLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isMiniMode && !isRemoteWindowMode) {
+      loadReleaseNotes(false);
+    }
+  }, [loadReleaseNotes]);
 
   const loadLogs = useCallback(
     async (showTip = false) => {
@@ -638,6 +665,7 @@ export function PanelApp() {
       );
       await refreshNow();
       if (res.updateAvailable && res.latest) {
+        loadReleaseNotes(true);
         setUpdateModalOpen(true);
       } else {
         showToast(`当前已是最新版本 ${res.current || `v${stateRef.current?.version || ''}`}`);
@@ -868,11 +896,18 @@ export function PanelApp() {
                 onToggleAutoStart={toggleAutoStart}
                 onToggleAutoUpgrade={toggleAutoUpgrade}
                 onCheckUpdate={checkAppUpdate}
-                onOpenUpdateModal={() => setUpdateModalOpen(true)}
-              onStartUpdateDownload={startUpdateDownload}
-              onOpenUnbindModal={() => setUnbindModalOpen(true)}
-            />
-          )}
+                onOpenUpdateModal={() => {
+                  loadReleaseNotes(false);
+                  setUpdateModalOpen(true);
+                }}
+                onOpenChangelog={() => {
+                  setChangelogModalOpen(true);
+                  loadReleaseNotes(true);
+                }}
+                onStartUpdateDownload={startUpdateDownload}
+                onOpenUnbindModal={() => setUnbindModalOpen(true)}
+              />
+            )}
         </main>
       </div>
 
@@ -880,10 +915,26 @@ export function PanelApp() {
       <UpdateModal
         open={updateModalOpen}
         state={state}
+        releases={releases}
         onClose={() => setUpdateModalOpen(false)}
         onStartDownload={startUpdateDownload}
         onConfirmInstall={confirmInstallUpdate}
         onCancelDownload={cancelUpdateDownload}
+        onOpenChangelog={() => {
+          setChangelogModalOpen(true);
+          loadReleaseNotes(false);
+        }}
+      />
+
+      <ChangelogModal
+        open={changelogModalOpen}
+        state={state}
+        releases={releases}
+        source={releasesSource}
+        loading={releasesLoading}
+        onClose={() => setChangelogModalOpen(false)}
+        onRefresh={() => loadReleaseNotes(true)}
+        onOpenUpdateModal={() => setUpdateModalOpen(true)}
       />
 
       <ConnectModal

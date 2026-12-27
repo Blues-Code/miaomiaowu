@@ -11,6 +11,7 @@ interface SettingsPageProps {
   onToggleAutoUpgrade: () => void;
   onCheckUpdate: () => void;
   onOpenUpdateModal: () => void;
+  onOpenChangelog: () => void;
   onStartUpdateDownload: () => void;
   onOpenUnbindModal: () => void;
 }
@@ -33,6 +34,7 @@ export function SettingsPage({
   onToggleAutoUpgrade,
   onCheckUpdate,
   onOpenUpdateModal,
+  onOpenChangelog,
   onStartUpdateDownload,
   onOpenUnbindModal,
 }: SettingsPageProps) {
@@ -203,6 +205,14 @@ export function SettingsPage({
                 </div>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={onOpenChangelog}
+                  data-tip="查看各版本发版记录与更新说明"
+                >
+                  更新日志
+                </button>
                 {upg.active ? (
                   <>
                     <span className="pill pill-blue">
