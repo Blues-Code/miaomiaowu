@@ -278,7 +278,9 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
     } catch {
       // ignore
     }
-    rtcVideo.style.display = 'none';
+    rtcVideo.classList.add('rtc-standby');
+    rtcVideo.style.width = '';
+    rtcVideo.style.height = '';
     canvas.style.display = 'block';
     netTypeLabel = wsTransportFallbackLabel;
     fitSurfaceCSS();
@@ -308,7 +310,7 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
     // Free legacy WebCodecs decoder and suppress duplicate WS video frames immediately
     resetH264Decoder();
     canvas.style.display = 'none';
-    rtcVideo.style.display = 'block';
+    rtcVideo.classList.remove('rtc-standby');
     fitSurfaceCSS();
     try {
       rtcVideo.focus({ preventScroll: true });
@@ -322,7 +324,9 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
     }
   }
 
+  rtcVideo.addEventListener('loadedmetadata', activateRTCVideoSurface);
   rtcVideo.addEventListener('loadeddata', activateRTCVideoSurface);
+  rtcVideo.addEventListener('canplay', activateRTCVideoSurface);
   rtcVideo.addEventListener('playing', activateRTCVideoSurface);
   rtcVideo.addEventListener('resize', () => {
     if (rtcVideo.videoWidth > 0 && rtcVideo.videoHeight > 0) {

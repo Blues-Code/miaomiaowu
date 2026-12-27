@@ -174,7 +174,15 @@ func (m *CoreManager) AdoptIfRunning(ctx context.Context) bool {
 	if raw, rerr := os.ReadFile(m.configYAMLPath()); rerr == nil {
 		rawStr := string(raw)
 		m.detectSSFPAvailability(rawStr)
-		needsReload := (tunOn && strings.Contains(rawStr, "- 192.168.0.0/16")) ||
+		missingBypass := false
+		for _, bh := range managedProxyBypassHosts(managedWebRTCStunHosts()...) {
+			if !strings.Contains(rawStr, "DOMAIN,"+bh+",DIRECT") {
+				missingBypass = true
+				break
+			}
+		}
+		needsReload := missingBypass ||
+			(tunOn && strings.Contains(rawStr, "- 192.168.0.0/16")) ||
 			(meshOn && !strings.Contains(rawStr, "SR-MESH")) ||
 			(strings.Contains(rawStr, "SmartRealm") && (!strings.Contains(rawStr, exitGuardGroupName) || !strings.Contains(rawStr, exitProbeGroupName) || !strings.Contains(rawStr, "DOMAIN,api.ipify.org,"+exitProbeGroupName))) ||
 			!strings.Contains(rawStr, "IP-CIDR6,::1/128,DIRECT,no-resolve") ||
@@ -881,6 +889,28 @@ func buildManagedMihomoYAML(raw, ctrlAddr, secret string, mixedPort int, tunEnab
 			b.WriteString("  route-exclude-address:\n")
 			b.WriteString("    - 100.64.0.0/10\n")
 			b.WriteString("    - fd7a:115c:a1e0::/48\n")
+		}
+		// If the upstream subscription YAML omits a top-level dns: section (e.g. minimal templates),
+		// inject a safe fake-ip DNS block with explicit fake-ip-filter bypasses so domestic control/STUN hosts
+		// never get hijacked into 198.18.0.x Fake-IPs.
+		if !strings.Contains(lowerRaw, "\ndns:\n") && !strings.HasPrefix(lowerRaw, "dns:\n") && len(directHosts) > 0 {
+			b.WriteString("dns:\n")
+			b.WriteString("  enable: true\n")
+			b.WriteString("  ipv6: false\n")
+			b.WriteString("  enhanced-mode: fake-ip\n")
+			b.WriteString("  fake-ip-range: 198.18.0.1/16\n")
+			b.WriteString("  default-nameserver:\n")
+			b.WriteString("    - 223.5.5.5\n")
+			b.WriteString("    - 119.29.29.29\n")
+			b.WriteString("  nameserver:\n")
+			b.WriteString("    - 223.5.5.5\n")
+			b.WriteString("    - 119.29.29.29\n")
+			b.WriteString("  fake-ip-filter:\n")
+			b.WriteString("    - '*.lan'\n")
+			b.WriteString("    - '*.local'\n")
+			for _, h := range directHosts {
+				b.WriteString("    - '" + h + "'\n")
+			}
 		}
 	} else {
 		b.WriteString("tun:\n")

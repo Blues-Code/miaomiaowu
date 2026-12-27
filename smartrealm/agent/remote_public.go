@@ -34,7 +34,6 @@ const (
 	publicP2PBudget     = 5500 * time.Millisecond
 	publicChunkMaxBytes = 16384 // safe SCTP DataChannel chunk size
 	maxHostPubSessions  = 8
-	hostSignalReadLimit = 65 * time.Second
 )
 
 type srViewerIPCtxKey struct{}
@@ -934,20 +933,11 @@ func (p *PublicRemoteManager) runHostSignalOnce(ctx context.Context) (bool, erro
 
 	wasRegistered := false
 	for {
-		rctx, rcancel := context.WithTimeout(wctx, hostSignalReadLimit)
-		_, raw, err := conn.Read(rctx)
-		rcancel()
+		// Read with wctx (no per-read timeout): coder/websocket permanently closes the
+		// underlying connection whenever any Read context expires. Dead TCP links are
+		// caught promptly by the 15s Ping goroutine above, which cancels wctx on failure.
+		_, raw, err := conn.Read(wctx)
 		if err != nil {
-			// Idle timeout without server traffic: probe via Ping before treating as dead
-			if errors.Is(err, context.DeadlineExceeded) && wctx.Err() == nil {
-				pctx, pc := context.WithTimeout(wctx, 8*time.Second)
-				perr := conn.Ping(pctx)
-				pc()
-				if perr == nil {
-					continue
-				}
-				return wasRegistered, fmt.Errorf("公网信令心跳超时: %w", perr)
-			}
 			return wasRegistered, err
 		}
 		var m pubSignalMsg

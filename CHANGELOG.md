@@ -2,6 +2,13 @@
 
 > 本文件由 [`smartrealm/agent/releases.json`](smartrealm/agent/releases.json) 自动生成，与桌面端更新弹窗、历史更新日志及 Web 控制台版本库共享同一份签名数据源。
 
+## v2.3.3 (2026-12-27) — 修复 macOS WKWebView 硬件解码首帧死锁与信令 65 秒重连抖动
+
+### 问题修复
+- 修复 macOS WKWebView 下 standby <video> 使用 display:none 导致硬件 H.264 解码不触发 loadeddata 进而 7 秒回退 WebSocket 的关键缺陷（实机 WKWebView + VideoToolbox 实测验证通过）
+- 修复公网远程信令长连接每 65 秒因读超时触发底层连接关闭与重连抖动的问题，改由 15 秒心跳保活精确探活
+- 热更新接管运行中内核时自动热重载补齐 STUN 与国内控制面 DIRECT / fake-ip-filter 绕行规则；同时为缺少 dns 段落的精简订阅自动补齐 Fake-IP 过滤，避免组网与 STUN 绕行海外落地机
+
 ## v2.3.2 (2026-12-27) — 远程桌面传输层换心：真 WebRTC UDP RTP + GCC 动态码率 + 国内 UDP TURN 中继
 
 ### 新增
