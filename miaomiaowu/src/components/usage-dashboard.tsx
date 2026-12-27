@@ -1726,6 +1726,25 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                       ? live.clients[rows[0].id]?.devices ?? []
                       : []
                 }
+                mobiles={
+                  active
+                    ? (mobilesByFid.get(active.id) ?? []).map((m) => ({
+                        id: m.id,
+                        label: m.label || "手机",
+                        vpnOnline: m.vpnOnline,
+                        xuiUp: m.xuiUp,
+                        xuiDown: m.xuiDown,
+                      }))
+                    : single && rows[0]
+                      ? (mobilesByFid.get(rows[0].id) ?? []).map((m) => ({
+                          id: m.id,
+                          label: m.label || "手机",
+                          vpnOnline: m.vpnOnline,
+                          xuiUp: m.xuiUp,
+                          xuiDown: m.xuiDown,
+                        }))
+                      : []
+                }
                 onSelectDevice={(did) => {
                   setTrendDeviceId(did);
                   if (did) {

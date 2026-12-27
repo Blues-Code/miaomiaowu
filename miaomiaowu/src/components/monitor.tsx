@@ -15,6 +15,7 @@ import {
 import {
   ArrowRight,
   Laptop,
+  Smartphone,
   Waypoints,
   Globe2,
   ChevronDown,
@@ -832,12 +833,21 @@ export function Overview({
     </div>
   );
 }
+export type TrendMobile = {
+  id: string;
+  label: string;
+  vpnOnline?: boolean;
+  xuiUp?: number;
+  xuiDown?: number;
+};
+
 export function Trends({
   data,
   id,
   name,
   deviceId,
   devices,
+  mobiles,
   onSelectDevice,
   onResetAll,
 }: {
@@ -846,6 +856,7 @@ export function Trends({
   name: string;
   deviceId?: string | null;
   devices?: Device[];
+  mobiles?: TrendMobile[];
   onSelectDevice?: (deviceId: string | null) => void;
   onResetAll?: () => void;
 }) {
@@ -998,16 +1009,40 @@ export function Trends({
   const showBars = mode === "combo" || mode === "bar";
   const showLines = mode === "combo" || mode === "line";
   const devicePalette = ["#0ea5a4", "#3b82f6", "#f59e0b", "#8b5cf6", "#ec4899"];
+  const scopedMobiles = mobiles ?? [];
+
+  // Account total across the currently selected window (used for accurate share percentages even when drilled into a device)
+  let accountWindowTotal = 0;
+  people.forEach((c) =>
+    c.history.forEach(([bucket, u, d]) => {
+      if (bucket < start || bucket > rangeEndBucket) return;
+      accountWindowTotal += u + d;
+    }),
+  );
+
+  // Per-desktop traffic summed over the exact currently selected window (falls back to todayUp+todayDown only if no hourly history)
   const deviceShares = scopedDevices.map((d, idx) => {
-    const val = d.traffic ? d.traffic.todayUp + d.traffic.todayDown : 0;
+    const devHist = d.traffic?.history ?? [];
+    let val = 0;
+    if (devHist.length > 0) {
+      for (const [bucket, u, dn] of devHist) {
+        if (bucket >= start && bucket <= rangeEndBucket) val += u + dn;
+      }
+    } else if (d.traffic && end >= start && end <= rangeEndBucket) {
+      val = d.traffic.todayUp + d.traffic.todayDown;
+    }
     return {
       device: d,
       val,
       color: devicePalette[idx % devicePalette.length],
     };
   });
-  const deviceSumToday = deviceShares.reduce((acc, x) => acc + x.val, 0);
-  const showShareBar = Boolean(scopedDevices.length > 0 && onSelectDevice);
+  const desktopWindowSum = deviceShares.reduce((acc, x) => acc + x.val, 0);
+  const otherWindowTraffic = Math.max(0, accountWindowTotal - desktopWindowSum);
+  const shareDenominator = Math.max(accountWindowTotal, desktopWindowSum);
+  const showShareBar = Boolean(
+    (scopedDevices.length > 0 || scopedMobiles.length > 0) && onSelectDevice,
+  );
   return (
     <section className={s.trend}>
       <h2>
@@ -1283,11 +1318,11 @@ export function Trends({
       {/* Proportional Device Share Bar + Compact Switcher (mirrors Global Score distribution bar) */}
       {showShareBar && (
         <div className={s.trendShareBlock}>
-          {deviceSumToday > 0 && (
+          {shareDenominator > 0 && (
             <div className={s.trendShareTrack} aria-hidden>
               {deviceShares.map((item) => {
                 if (item.val <= 0) return null;
-                const pct = Math.max(3, (item.val / deviceSumToday) * 100);
+                const pct = Math.max(3, (item.val / shareDenominator) * 100);
                 const dimmed = Boolean(
                   activeDevice && activeDevice.device !== item.device.device,
                 );
@@ -1302,6 +1337,16 @@ export function Trends({
                   />
                 );
               })}
+              {otherWindowTraffic > 0 && (
+                <span
+                  title={`${scopedMobiles.length > 0 ? "手机及其他终端" : "其他客户端"}：${bytes(otherWindowTraffic)}`}
+                  style={{
+                    width: `${Math.max(3, (otherWindowTraffic / shareDenominator) * 100)}%`,
+                    background: "#94a3b8",
+                    opacity: activeDevice ? 0.2 : 0.65,
+                  }}
+                />
+              )}
             </div>
           )}
           <div className={s.trendShareLegend} role="group" aria-label="按设备切换流量趋势">
@@ -1315,8 +1360,8 @@ export function Trends({
             </button>
             {deviceShares.map((item) => {
               const pct =
-                deviceSumToday > 0
-                  ? Math.round((item.val / deviceSumToday) * 100)
+                shareDenominator > 0
+                  ? Math.round((item.val / shareDenominator) * 100)
                   : 0;
               return (
                 <button
@@ -1333,10 +1378,35 @@ export function Trends({
                   {item.val > 0 && (
                     <small>
                       {bytes(item.val)}
-                      {deviceShares.length > 1 && pct > 0 ? ` (${pct}%)` : ""}
+                      {pct > 0 ? ` (${pct}%)` : ""}
                     </small>
                   )}
                 </button>
+              );
+            })}
+            {scopedMobiles.map((m) => {
+              const mTot = (m.xuiUp ?? 0) + (m.xuiDown ?? 0);
+              return (
+                <span
+                  key={`mob:${m.id}`}
+                  className={s.trendShareChip}
+                  style={{ cursor: "default", opacity: 0.92 }}
+                  title={
+                    mTot > 0
+                      ? `${m.label} 累计独立流量 ${bytes(mTot)}`
+                      : `${m.label}（${m.vpnOnline ? "VPN 在线" : "离线"}）：当前共享订阅主凭证，流量计入「${name} 全部」`
+                  }
+                >
+                  <Smartphone size={11} style={{ color: m.vpnOnline ? "var(--sr-teal)" : "var(--muted-foreground)" }} />
+                  <span className={s.trendShareName}>{m.label}</span>
+                  <small>
+                    {mTot > 0
+                      ? bytes(mTot)
+                      : scopedMobiles.length === 1 && otherWindowTraffic > 0
+                        ? `约 ${bytes(otherWindowTraffic)} · 含其他`
+                        : "计入总账单"}
+                  </small>
+                </span>
               );
             })}
           </div>
