@@ -220,7 +220,13 @@ func (d *darwinRemoteDriver) StartCapture(cfg nativeCaptureConfig, onFrame func(
 		macCapCbMu.Lock()
 		macCapCb = nil
 		macCapCbMu.Unlock()
-		return fmt.Errorf("macOS 屏幕采集启动失败 (code=%d)，请确认已在系统设置中授予「灵域」屏幕录制权限", int(rc))
+		if C.sr_mac_check_screen_perm() == 0 {
+			return fmt.Errorf("对方 Mac 未授予「灵域」屏幕录制权限 (code=%d)，请在对方「系统设置 → 隐私与安全性 → 屏幕与系统录音」中勾选「灵域」", int(rc))
+		}
+		if rc == -4 {
+			return fmt.Errorf("对方 Mac 屏幕采集服务响应超时 (code=%d)，可能处于锁屏、显示器休眠或系统繁忙，请稍后重试", int(rc))
+		}
+		return fmt.Errorf("对方 Mac 屏幕采集启动失败 (code=%d)，权限正常，可能处于锁屏或显示器休眠，请唤醒对方屏幕后重试", int(rc))
 	}
 	d.curDisp = did
 	d.running = true

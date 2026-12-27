@@ -44,6 +44,10 @@ import s from "./usage-dashboard.module.css";
 
 type FileInfo = { id: number; name: string; description?: string };
 const palette = ["#2563eb", "#0d9488", "#d97706", "#7c3aed", "#e11d48"];
+// Desktop agent counts as online if its last heartbeat is within this window (seconds)
+const DESKTOP_FRESH_SECS = 150;
+// Member counts as active if traffic was seen within this window (seconds)
+const MEMBER_ACTIVE_SECS = 60;
 const fmt = (n: number) =>
   n.toLocaleString("en-US", {
     minimumFractionDigits: 2,
@@ -544,23 +548,25 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
       })),
     )
     .sort((a, b) => {
-      const aFresh = live ? live.time - a.device.received <= 150 : false;
-      const bFresh = live ? live.time - b.device.received <= 150 : false;
+      const aFresh = live ? live.time - a.device.received <= DESKTOP_FRESH_SECS : false;
+      const bFresh = live ? live.time - b.device.received <= DESKTOP_FRESH_SECS : false;
       if (aFresh !== bFresh) return aFresh ? -1 : 1;
       return (b.device.received || 0) - (a.device.received || 0);
     });
   const totalDesktopCount = allDesktops.length;
   const totalMobileCount = activeMobileList.length;
   const onlineDesktopCount = live
-    ? allDesktops.filter(({ device }) => live.time - device.received <= 150).length
+    ? allDesktops.filter(({ device }) => live.time - device.received <= DESKTOP_FRESH_SECS).length
     : 0;
-  const onlineMobileCount = activeMobileList.filter((m) => m.vpnOnline).length;
+  const onlineMobileCount = rows
+    .flatMap((r) => mobilesByFid.get(r.id) ?? [])
+    .filter((m) => m.vpnOnline).length;
   const onlineTerminalCount = onlineDesktopCount + onlineMobileCount;
   const activeMemberCount = live
     ? rows.filter((r) => {
         const c = live.clients[r.id];
         const hasOnlineDev = (c?.devices ?? []).some(
-          (d) => live.time - d.received <= 150,
+          (d) => live.time - d.received <= DESKTOP_FRESH_SECS,
         );
         const hasVpnPhone = (mobilesByFid.get(r.id) ?? []).some(
           (m) => m.vpnOnline,
@@ -568,7 +574,7 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
         return (
           hasOnlineDev ||
           hasVpnPhone ||
-          Boolean(c && c.last > 0 && live.time - c.last <= 60)
+          Boolean(c && c.last > 0 && live.time - c.last <= MEMBER_ACTIVE_SECS)
         );
       }).length
     : 0;
@@ -1124,7 +1130,7 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                     <div className={s.desktopMiniGrid}>
                       {allDesktops.map(({ subId, subName, device }) => {
                         const fresh = live
-                          ? live.time - device.received <= 150
+                          ? live.time - device.received <= DESKTOP_FRESH_SECS
                           : false;
                         const lat = device.warm || device.delay || 0;
                         return (
@@ -1246,8 +1252,8 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
             const client = live?.clients[focusedRow.id];
             const rawDevices = client?.devices ?? [];
             const devices = [...rawDevices].sort((a, b) => {
-              const aFresh = live ? live.time - a.received <= 150 : false;
-              const bFresh = live ? live.time - b.received <= 150 : false;
+              const aFresh = live ? live.time - a.received <= DESKTOP_FRESH_SECS : false;
+              const bFresh = live ? live.time - b.received <= DESKTOP_FRESH_SECS : false;
               if (aFresh !== bFresh) return aFresh ? -1 : 1;
               return (b.received || 0) - (a.received || 0);
             });
@@ -1291,13 +1297,13 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                       const devs = c?.devices ?? [];
                       const mobs = mobilesByFid.get(r.id) ?? [];
                       const onlineDevs = devs.filter((d) =>
-                        live ? live.time - d.received <= 150 : false,
+                        live ? live.time - d.received <= DESKTOP_FRESH_SECS : false,
                       ).length;
                       const onlineMobs = mobs.filter((m) => m.vpnOnline).length;
                       const isLive = Boolean(
                         onlineMobs > 0 ||
                           onlineDevs > 0 ||
-                          (c && live && c.last > 0 && live.time - c.last <= 60),
+                          (c && live && c.last > 0 && live.time - c.last <= MEMBER_ACTIVE_SECS),
                       );
                       const rateActive = Boolean(
                         c?.rate && (c.rate[0] > 0 || c.rate[1] > 0),
@@ -1501,7 +1507,7 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                       >
                         {devices.map((d) => {
                           const fresh = live
-                            ? live.time - d.received <= 150
+                            ? live.time - d.received <= DESKTOP_FRESH_SECS
                             : false;
                           const score = d.scores?.[d.node]?.combined;
                           const lat = d.warm || d.delay || 0;

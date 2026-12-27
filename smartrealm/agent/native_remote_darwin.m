@@ -866,6 +866,9 @@ static void srVTOutputCallback(void *outputCallbackRefCon,
     self.capH = ph;
 
     SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:target excludingWindows:@[]];
+    // Restart attempts (scheduleRestartLocked) run with active=YES and must keep it on failure,
+    // otherwise the next retry bails out on !self.active and auto-recovery silently stops.
+    BOOL prevActive = self.active;
 
     BOOL (^tryStartStream)(BOOL) = ^BOOL(BOOL withAudio) {
         SCStreamConfiguration *cfg = [[SCStreamConfiguration alloc] init];
@@ -915,7 +918,7 @@ static void srVTOutputCallback(void *outputCallbackRefCon,
             } else {
                 capStartErr = startErr;
                 if (self.stream == stream) {
-                    self.active = NO;
+                    self.active = prevActive;
                     self.stream = nil;
                     self.audioCaptureActive = NO;
                 }
@@ -925,7 +928,7 @@ static void srVTOutputCallback(void *outputCallbackRefCon,
         if (dispatch_semaphore_wait(startSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4 * NSEC_PER_SEC))) != 0) {
             NSLog(@"native-remote: SCStream startCapture(audio=%d) timed out after 4s", withAudio ? 1 : 0);
             if (self.stream == stream) {
-                self.active = NO;
+                self.active = prevActive;
                 self.stream = nil;
                 self.audioCaptureActive = NO;
             }
@@ -944,6 +947,9 @@ static void srVTOutputCallback(void *outputCallbackRefCon,
     }
     if (!ok) {
         ok = tryStartStream(NO);
+    }
+    if (!ok) {
+        self.active = prevActive;
     }
     return ok ? 0 : -3;
 }

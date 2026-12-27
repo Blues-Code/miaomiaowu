@@ -1156,8 +1156,9 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
         } else if (m.type === 'pong' && typeof m.t === 'number') {
           statRtt = Math.max(0, Date.now() - m.t);
         } else if (m.type === 'error' && m.error) {
+          // Host reports this right before closing the WS (code 1000); keep it visible instead of the generic close text
           hostFatalError = true;
-          srPost({ type: 'sr-bridge-error', error: String(m.error) });
+          srPost({ type: 'sr-bridge-error', error: String(m.error), hostError: true });
         } else if (m.type === 'clipboard' && typeof m.text === 'string' && m.text) {
           applyLocalClipboardFromHost(m.text);
         }
@@ -1178,7 +1179,7 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
       lastFrameH = 0;
       statFrames = 0;
       statBytes = 0;
-      if (hostFatalError) {
+      if (hostFatalError && ev.code === 1000) {
         return;
       }
       if (ev.code === 4001 || ev.code === 1000) {

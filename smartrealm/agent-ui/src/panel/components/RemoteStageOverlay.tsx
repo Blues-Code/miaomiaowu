@@ -689,8 +689,10 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
           clearSessionTimers(sid);
           const rawErr = String(d.error || '无法连接到目标设备');
           const isKicked = d.kicked === true;
+          const isHostError = d.hostError === true;
           const isAuthExpired =
             !isKicked &&
+            !isHostError &&
             (rawErr.includes('已失效') || rawErr.includes('未授权') || rawErr.includes('已过期'));
           // Silently re-issue a fresh ticket once (auto-heals same-account sessions & host restarts!)
           if (isAuthExpired && !matched.autoRetriedAuth && (matched.deviceId || matched.ip)) {
@@ -705,7 +707,9 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
             needCodeOnRetry: isAuthExpired,
             connectError: isKicked
               ? `${rawErr}。如需继续控制，请点击下方「重新连接」。`
-              : isAuthExpired
+              : isHostError
+                ? rawErr
+                : isAuthExpired
                 ? `${rawErr}。若为同账号设备请确认对方已升级并开启免密直连；跨账号请在下方输入对方最新验证码重连。`
                 : `${rawErr}。请确认对方设备在线、未休眠，且已开启「允许被远程控制」。`,
           }));
