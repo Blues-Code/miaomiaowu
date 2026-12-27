@@ -1275,6 +1275,12 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
               const aFresh = live ? live.time - a.received <= DESKTOP_FRESH_SECS : false;
               const bFresh = live ? live.time - b.received <= DESKTOP_FRESH_SECS : false;
               if (aFresh !== bFresh) return aFresh ? -1 : 1;
+              if (aFresh) {
+                return (a.displayName || a.device).localeCompare(
+                  b.displayName || b.device,
+                  "zh-CN",
+                );
+              }
               return (b.received || 0) - (a.received || 0);
             });
             const rowMobiles = mobilesByFid.get(focusedRow.id) ?? [];
