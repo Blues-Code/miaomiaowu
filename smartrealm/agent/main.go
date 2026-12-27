@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion          = "2.5.6"
+	agentVersion          = "2.6.0"
 	localStatusListenAddr = "127.0.0.1:28931"
 	probeEndpoint         = "https://www.gstatic.com/generate_204"
 	routeSuffix           = " → SmartRealm"
@@ -460,8 +460,9 @@ type AgentConfig struct {
 	ManagedAllowLAN        bool   `json:"managedAllowLan,omitempty"`
 	SSFPMode               bool   `json:"ssfpMode,omitempty"`
 	DisableManagedSysProxy bool   `json:"disableManagedSysProxy,omitempty"`
-	MeshEnabled             bool   `json:"meshEnabled,omitempty"`
-	MeshMode                string `json:"meshMode,omitempty"` // off | builtin | external
+	MeshEnabled             bool             `json:"meshEnabled,omitempty"`
+	MeshMode                string           `json:"meshMode,omitempty"` // off | builtin | external
+	MeshSharedPorts         []meshSharedPort `json:"meshSharedPorts,omitempty"`
 	DisableAutoUpgrade      bool   `json:"disableAutoUpgrade,omitempty"`
 	Theme                   string `json:"theme,omitempty"`
 	RemoteEnabled           bool   `json:"remoteEnabled,omitempty"`
@@ -2718,6 +2719,39 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		},
 		GetQuickMeshState: func() (bool, string) {
 			return meshMgr.QuickStatus()
+		},
+		OnMeshPing: func(peerIP string) (any, error) {
+			if strings.TrimSpace(peerIP) == "" {
+				return meshMgr.PingAllPeers(ctx), nil
+			}
+			return meshMgr.PingPeer(ctx, peerIP)
+		},
+		OnMeshLocalPorts: func() ([]meshLocalPortCandidate, []meshSharedPort) {
+			return meshMgr.DiscoverLocalPorts(), meshMgr.GetSharedPorts()
+		},
+		OnMeshSetSharedPorts: func(ports []meshSharedPort) []meshSharedPort {
+			return meshMgr.SetSharedPorts(ports)
+		},
+		OnMeshStartForward: func(peerIP, peerName string, remotePort int, label, proto string, openBrowser bool) (meshPortForwardInfo, error) {
+			return meshMgr.StartPortForward(peerIP, peerName, remotePort, label, proto, openBrowser)
+		},
+		OnMeshStopForward: func(id string) bool {
+			return meshMgr.StopPortForward(id)
+		},
+		OnMeshOpenTerminal: func(peerIP, peerName, peerOS string) (string, int, error) {
+			return meshMgr.OpenPeerTerminal(ctx, peerIP, peerName, peerOS)
+		},
+		OnMeshSendFile: func(reqCtx context.Context, peerIP, peerName, fileName string, totalSize int64, body io.Reader) (meshFileTransferInfo, error) {
+			return meshMgr.SendFileStream(reqCtx, peerIP, peerName, fileName, totalSize, body)
+		},
+		OnMeshCancelTransfer: func(id string) bool {
+			return meshMgr.CancelTransfer(id)
+		},
+		OnMeshClearTransfers: func() {
+			meshMgr.ClearFinishedTransfers()
+		},
+		OnMeshRevealPath: func(p string) error {
+			return revealLocalPath(p)
 		},
 		OnStartRemote: func() {
 			tid := "local-startremote-" + time.Now().Format("150405.000")

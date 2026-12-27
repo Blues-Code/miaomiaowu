@@ -2,7 +2,10 @@
 
 package main
 
-import "context"
+import (
+	"context"
+	"io"
+)
 
 type trayRouteItem struct {
 	Name     string `json:"name"`
@@ -12,30 +15,39 @@ type trayRouteItem struct {
 }
 
 type trayMeshPeer struct {
-	Name          string `json:"name"`
-	IP            string `json:"ip"`
-	OS            string `json:"os"`
-	Online        bool   `json:"online"`
-	Self          bool   `json:"self"`
-	LinkType      string `json:"linkType"`
-	DeviceID      string `json:"deviceId,omitempty"`
-	RemoteRunning bool   `json:"remoteRunning,omitempty"`
-	RemoteURL     string `json:"remoteUrl,omitempty"`
+	Name          string           `json:"name"`
+	IP            string           `json:"ip"`
+	OS            string           `json:"os"`
+	Online        bool             `json:"online"`
+	Self          bool             `json:"self"`
+	LinkType      string           `json:"linkType"`
+	LatencyMs     int              `json:"latencyMs,omitempty"`
+	OSUser        string           `json:"osUser,omitempty"`
+	SSHReady      bool             `json:"sshReady,omitempty"`
+	DropReady     bool             `json:"dropReady,omitempty"`
+	SharedPorts   []meshSharedPort `json:"sharedPorts,omitempty"`
+	DeviceID      string           `json:"deviceId,omitempty"`
+	RemoteRunning bool             `json:"remoteRunning,omitempty"`
+	RemoteURL     string           `json:"remoteUrl,omitempty"`
 }
 
 type trayMeshState struct {
-	Mode        string         `json:"mode,omitempty"`
-	Installed   bool           `json:"installed"`
-	Running     bool           `json:"running"`
-	Connecting  bool           `json:"connecting,omitempty"`
-	State       string         `json:"state"`
-	Account     string         `json:"account,omitempty"`
-	SelfName    string         `json:"selfName"`
-	SelfIP      string         `json:"selfIP"`
-	OnlineCount int            `json:"onlineCount"`
-	TotalCount  int            `json:"totalCount"`
-	Peers       []trayMeshPeer `json:"peers"`
-	LastError   string         `json:"lastError,omitempty"`
+	Mode        string                 `json:"mode,omitempty"`
+	Installed   bool                   `json:"installed"`
+	Running     bool                   `json:"running"`
+	Connecting  bool                   `json:"connecting,omitempty"`
+	State       string                 `json:"state"`
+	Account     string                 `json:"account,omitempty"`
+	SelfName    string                 `json:"selfName"`
+	SelfIP      string                 `json:"selfIP"`
+	OnlineCount int                    `json:"onlineCount"`
+	TotalCount  int                    `json:"totalCount"`
+	Peers       []trayMeshPeer         `json:"peers"`
+	SharedPorts []meshSharedPort       `json:"sharedPorts,omitempty"`
+	Forwards    []meshPortForwardInfo  `json:"forwards,omitempty"`
+	Transfers   []meshFileTransferInfo `json:"transfers,omitempty"`
+	DropDir     string                 `json:"dropDir,omitempty"`
+	LastError   string                 `json:"lastError,omitempty"`
 }
 
 type trayUpgradeState struct {
@@ -111,6 +123,16 @@ type trayCallbacks struct {
 	OnStopMesh          func()
 	GetBuiltinMeshState   func() (trayMeshState, bool)
 	GetQuickMeshState     func() (bool, string)
+	OnMeshPing            func(peerIP string) (any, error)
+	OnMeshLocalPorts      func() ([]meshLocalPortCandidate, []meshSharedPort)
+	OnMeshSetSharedPorts  func(ports []meshSharedPort) []meshSharedPort
+	OnMeshStartForward    func(peerIP, peerName string, remotePort int, label, proto string, openBrowser bool) (meshPortForwardInfo, error)
+	OnMeshStopForward     func(id string) bool
+	OnMeshOpenTerminal    func(peerIP, peerName, peerOS string) (string, int, error)
+	OnMeshSendFile        func(ctx context.Context, peerIP, peerName, fileName string, totalSize int64, body io.Reader) (meshFileTransferInfo, error)
+	OnMeshCancelTransfer  func(id string) bool
+	OnMeshClearTransfers  func()
+	OnMeshRevealPath      func(path string) error
 	OnStartRemote         func()
 	OnStopRemote          func()
 	OnGrantRemote         func(pane string)

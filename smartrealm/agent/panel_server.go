@@ -8,6 +8,7 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -54,30 +55,39 @@ type trayRouteItem struct {
 }
 
 type trayMeshPeer struct {
-	Name          string `json:"name"`
-	IP            string `json:"ip"`
-	OS            string `json:"os"`
-	Online        bool   `json:"online"`
-	Self          bool   `json:"self"`
-	LinkType      string `json:"linkType"`
-	DeviceID      string `json:"deviceId,omitempty"`
-	RemoteRunning bool   `json:"remoteRunning,omitempty"`
-	RemoteURL     string `json:"remoteUrl,omitempty"`
+	Name          string           `json:"name"`
+	IP            string           `json:"ip"`
+	OS            string           `json:"os"`
+	Online        bool             `json:"online"`
+	Self          bool             `json:"self"`
+	LinkType      string           `json:"linkType"`
+	LatencyMs     int              `json:"latencyMs,omitempty"`
+	OSUser        string           `json:"osUser,omitempty"`
+	SSHReady      bool             `json:"sshReady,omitempty"`
+	DropReady     bool             `json:"dropReady,omitempty"`
+	SharedPorts   []meshSharedPort `json:"sharedPorts,omitempty"`
+	DeviceID      string           `json:"deviceId,omitempty"`
+	RemoteRunning bool             `json:"remoteRunning,omitempty"`
+	RemoteURL     string           `json:"remoteUrl,omitempty"`
 }
 
 type trayMeshState struct {
-	Mode        string         `json:"mode,omitempty"` // "builtin" | "external"
-	Installed   bool           `json:"installed"`
-	Running     bool           `json:"running"`
-	Connecting  bool           `json:"connecting,omitempty"`
-	State       string         `json:"state"`
-	Account     string         `json:"account,omitempty"`
-	SelfName    string         `json:"selfName"`
-	SelfIP      string         `json:"selfIP"`
-	OnlineCount int            `json:"onlineCount"`
-	TotalCount  int            `json:"totalCount"`
-	Peers       []trayMeshPeer `json:"peers"`
-	LastError   string         `json:"lastError,omitempty"`
+	Mode        string                 `json:"mode,omitempty"` // "builtin" | "external"
+	Installed   bool                   `json:"installed"`
+	Running     bool                   `json:"running"`
+	Connecting  bool                   `json:"connecting,omitempty"`
+	State       string                 `json:"state"`
+	Account     string                 `json:"account,omitempty"`
+	SelfName    string                 `json:"selfName"`
+	SelfIP      string                 `json:"selfIP"`
+	OnlineCount int                    `json:"onlineCount"`
+	TotalCount  int                    `json:"totalCount"`
+	Peers       []trayMeshPeer         `json:"peers"`
+	SharedPorts []meshSharedPort       `json:"sharedPorts,omitempty"`
+	Forwards    []meshPortForwardInfo  `json:"forwards,omitempty"`
+	Transfers   []meshFileTransferInfo `json:"transfers,omitempty"`
+	DropDir     string                 `json:"dropDir,omitempty"`
+	LastError   string                 `json:"lastError,omitempty"`
 }
 
 type trayTaskItem struct {
@@ -177,6 +187,16 @@ type trayCallbacks struct {
 	OnStopMesh          func()
 	GetBuiltinMeshState   func() (trayMeshState, bool)
 	GetQuickMeshState     func() (bool, string)
+	OnMeshPing            func(peerIP string) (any, error)
+	OnMeshLocalPorts      func() ([]meshLocalPortCandidate, []meshSharedPort)
+	OnMeshSetSharedPorts  func(ports []meshSharedPort) []meshSharedPort
+	OnMeshStartForward    func(peerIP, peerName string, remotePort int, label, proto string, openBrowser bool) (meshPortForwardInfo, error)
+	OnMeshStopForward     func(id string) bool
+	OnMeshOpenTerminal    func(peerIP, peerName, peerOS string) (string, int, error)
+	OnMeshSendFile        func(ctx context.Context, peerIP, peerName, fileName string, totalSize int64, body io.Reader) (meshFileTransferInfo, error)
+	OnMeshCancelTransfer  func(id string) bool
+	OnMeshClearTransfers  func()
+	OnMeshRevealPath      func(path string) error
 	OnStartRemote         func()
 	OnStopRemote          func()
 	OnGrantRemote         func(pane string)
@@ -1796,6 +1816,227 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
+
+	mux.HandleFunc("/api/mesh/ping", func(w http.ResponseWriter, r *http.Request) {
+		if !checkTok(r) || r.Method != http.MethodPost {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		var req struct {
+			IP string `json:"ip"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		if cb.OnMeshPing == nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "组网测通暂不可用"})
+			return
+		}
+		data, err := cb.OnMeshPing(req.IP)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "data": data})
+	})
+
+	mux.HandleFunc("/api/mesh/local-ports", func(w http.ResponseWriter, r *http.Request) {
+		if !checkTok(r) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		if cb.OnMeshLocalPorts == nil {
+			_ = json.NewEncoder(w).Encode(map[string]any{"detected": []any{}, "shared": []any{}})
+			return
+		}
+		det, shared := cb.OnMeshLocalPorts()
+		if det == nil {
+			det = []meshLocalPortCandidate{}
+		}
+		if shared == nil {
+			shared = []meshSharedPort{}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"detected": det, "shared": shared})
+	})
+
+	mux.HandleFunc("/api/mesh/shared-ports", func(w http.ResponseWriter, r *http.Request) {
+		if !checkTok(r) || r.Method != http.MethodPost {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		var req struct {
+			Ports []meshSharedPort `json:"ports"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		if cb.OnMeshSetSharedPorts == nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "端口共享暂不可用"})
+			return
+		}
+		saved := cb.OnMeshSetSharedPorts(req.Ports)
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "shared": saved})
+	})
+
+	mux.HandleFunc("/api/mesh/forward/start", func(w http.ResponseWriter, r *http.Request) {
+		if !checkTok(r) || r.Method != http.MethodPost {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		var req struct {
+			PeerIP      string `json:"peerIP"`
+			PeerName    string `json:"peerName"`
+			RemotePort  int    `json:"remotePort"`
+			Label       string `json:"label"`
+			Proto       string `json:"proto"`
+			OpenBrowser bool   `json:"openBrowser"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		if cb.OnMeshStartForward == nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "端口映射暂不可用"})
+			return
+		}
+		info, err := cb.OnMeshStartForward(req.PeerIP, req.PeerName, req.RemotePort, req.Label, req.Proto, req.OpenBrowser)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "forward": info})
+	})
+
+	mux.HandleFunc("/api/mesh/forward/stop", func(w http.ResponseWriter, r *http.Request) {
+		if !checkTok(r) || r.Method != http.MethodPost {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		var req struct {
+			ID string `json:"id"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if cb.OnMeshStopForward != nil {
+			cb.OnMeshStopForward(req.ID)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
+
+	mux.HandleFunc("/api/mesh/terminal", func(w http.ResponseWriter, r *http.Request) {
+		if !checkTok(r) || r.Method != http.MethodPost {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		var req struct {
+			PeerIP   string `json:"peerIP"`
+			PeerName string `json:"peerName"`
+			PeerOS   string `json:"peerOS"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		if cb.OnMeshOpenTerminal == nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "终端通道暂不可用"})
+			return
+		}
+		sshCmd, lp, err := cb.OnMeshOpenTerminal(req.PeerIP, req.PeerName, req.PeerOS)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "sshCmd": sshCmd, "localPort": lp})
+	})
+
+	mux.HandleFunc("/api/mesh/send-file", func(w http.ResponseWriter, r *http.Request) {
+		if !checkTok(r) || r.Method != http.MethodPost {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		if cb.OnMeshSendFile == nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "隔空传文件暂不可用"})
+			return
+		}
+		peerIP := strings.TrimSpace(r.URL.Query().Get("peerIP"))
+		peerName := strings.TrimSpace(r.URL.Query().Get("peerName"))
+		fileName := strings.TrimSpace(r.URL.Query().Get("name"))
+		info, err := cb.OnMeshSendFile(r.Context(), peerIP, peerName, fileName, r.ContentLength, r.Body)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "transfer": info})
+	})
+
+	mux.HandleFunc("/api/mesh/transfer/cancel", func(w http.ResponseWriter, r *http.Request) {
+		if !checkTok(r) || r.Method != http.MethodPost {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		var req struct {
+			ID string `json:"id"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if cb.OnMeshCancelTransfer != nil {
+			cb.OnMeshCancelTransfer(req.ID)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
+
+	mux.HandleFunc("/api/mesh/transfer/clear", func(w http.ResponseWriter, r *http.Request) {
+		if !checkTok(r) || r.Method != http.MethodPost {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		if cb.OnMeshClearTransfers != nil {
+			cb.OnMeshClearTransfers()
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
+
+	mux.HandleFunc("/api/mesh/reveal", func(w http.ResponseWriter, r *http.Request) {
+		if !checkTok(r) || r.Method != http.MethodPost {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		var req struct {
+			Path string `json:"path"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		if cb.OnMeshRevealPath != nil {
+			if err := cb.OnMeshRevealPath(req.Path); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+		}
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	})
 

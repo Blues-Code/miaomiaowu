@@ -243,6 +243,103 @@
   }
   .device-ip { font-size: 11.5px; color: var(--muted); font-family: ui-monospace, Menlo, monospace; }
 
+  /* Mesh Workbench Enhancements */
+  .mesh-peer-card { position: relative; transition: border-color 0.16s, box-shadow 0.16s; }
+  .mesh-peer-card.drag-over {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+  .mesh-drop-overlay {
+    position: absolute; inset: 0; z-index: 5; border-radius: inherit;
+    background: color-mix(in srgb, var(--accent) 14%, var(--card));
+    backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px);
+    display: flex; align-items: center; justify-content: center; padding: 16px;
+    font-size: 13px; font-weight: 700; color: var(--accent); text-align: center;
+    pointer-events: none;
+  }
+  .mesh-ip-copy {
+    border: none; background: transparent; padding: 0; margin: 0; cursor: pointer;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px;
+    color: var(--text-2); transition: color 0.14s;
+  }
+  .mesh-ip-copy:hover { color: var(--accent); text-decoration: underline; }
+  .mesh-ping-pill {
+    margin-left: auto; flex-shrink: 0;
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 3px 9px; border-radius: 99px;
+    border: 1px solid var(--border); background: var(--card-2);
+    color: var(--text-2); font-size: 11px; font-weight: 600;
+    font-variant-numeric: tabular-nums; cursor: pointer; transition: all 0.14s;
+  }
+  .mesh-ping-pill:hover:not(:disabled) { border-color: var(--border-strong); color: var(--text); }
+  .mesh-ping-pill.p2p { border-color: rgba(45, 212, 191, 0.35); background: rgba(13, 148, 136, 0.10); color: var(--green); }
+  .mesh-svc-area { min-height: 26px; display: flex; align-items: center; }
+  .mesh-svc-row { display: flex; flex-wrap: wrap; gap: 6px; width: 100%; }
+  .mesh-svc-pill {
+    display: inline-flex; align-items: center; border-radius: 8px;
+    border: 1px solid var(--border); background: var(--card-2); overflow: hidden;
+    font-size: 11.5px; transition: border-color 0.14s;
+  }
+  .mesh-svc-pill.active { border-color: rgba(45, 212, 191, 0.45); background: var(--green-soft); }
+  .mesh-svc-main {
+    border: none; background: transparent; color: var(--text);
+    padding: 4px 8px; display: inline-flex; align-items: center; gap: 5px;
+    font-size: 11.5px; font-weight: 600; cursor: pointer;
+  }
+  .mesh-svc-main em { font-style: normal; font-family: ui-monospace, Menlo, monospace; font-size: 11px; color: var(--text-2); }
+  .mesh-svc-close {
+    border: none; border-left: 1px solid var(--border); background: transparent;
+    color: var(--text-2); padding: 4px 7px; font-size: 13px; line-height: 1; cursor: pointer;
+  }
+  .mesh-svc-close:hover { color: var(--red); background: var(--red-soft); }
+  .mesh-svc-empty { font-size: 11.5px; color: var(--muted); }
+  .mesh-foot-hint { font-size: 11.5px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .mesh-activity-card {
+    border-radius: 13px; background: var(--card); border: 1px solid var(--border);
+    box-shadow: var(--shadow-sm); padding: 12px 15px; display: flex; flex-direction: column; gap: 8px;
+  }
+  .mesh-activity-head {
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 12px; font-weight: 700; color: var(--text-2);
+  }
+  .mesh-activity-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    padding: 8px 10px; border-radius: 9px; background: var(--card-2); border: 1px solid var(--border);
+  }
+  .mesh-activity-info { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
+  .mesh-activity-title { font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 240px; }
+  .mesh-activity-sub { font-size: 11.5px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mesh-activity-actions { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .mesh-progress { width: 100%; height: 4px; border-radius: 99px; background: var(--border); overflow: hidden; }
+  .mesh-progress i { display: block; height: 100%; background: var(--accent); border-radius: 99px; transition: width 0.2s ease; }
+
+  .mesh-modal-sec {
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 12px; font-weight: 700; color: var(--text-2); margin-bottom: 6px;
+  }
+  .mesh-detect-list { display: flex; flex-wrap: wrap; gap: 6px; }
+  .mesh-detect-chip {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 5px 10px; border-radius: 8px; cursor: pointer;
+    border: 1px solid var(--border); background: var(--card-2); color: var(--text);
+    font-size: 12px; font-weight: 600; transition: all 0.14s;
+  }
+  .mesh-detect-chip.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+  .mesh-manual-row { display: flex; align-items: center; gap: 6px; }
+  .mesh-input {
+    height: 30px; padding: 0 9px; border-radius: 8px;
+    border: 1px solid var(--border); background: var(--card-2); color: var(--text);
+    font-size: 12px; outline: none;
+  }
+  .mesh-input:focus { border-color: var(--accent); }
+  .mesh-shared-list { display: flex; flex-direction: column; gap: 5px; max-height: 150px; overflow-y: auto; }
+  .mesh-shared-item {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 6px 10px; border-radius: 8px; background: var(--card-2); border: 1px solid var(--border);
+    font-size: 12px;
+  }
+
   /* ==================== Page 4: Logs & Command History ==================== */
   .toolbar { display: flex; flex-direction: column; gap: 8px; }
   .toolbar-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }

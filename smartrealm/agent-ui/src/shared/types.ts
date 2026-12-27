@@ -17,6 +17,46 @@ export interface RouteItem {
   active: boolean;
 }
 
+export interface MeshSharedPort {
+  port: number;
+  label: string;
+  proto: 'http' | 'tcp' | string;
+}
+
+export interface MeshLocalPortCandidate {
+  port: number;
+  label: string;
+  proto: 'http' | 'tcp' | string;
+  shared: boolean;
+}
+
+export interface MeshPortForwardInfo {
+  id: string;
+  peerIP: string;
+  peerName: string;
+  remotePort: number;
+  localPort: number;
+  label: string;
+  proto: 'http' | 'tcp' | string;
+  activeConns: number;
+  startedAt: number;
+}
+
+export interface MeshFileTransferInfo {
+  id: string;
+  direction: 'in' | 'out' | string;
+  peerIP: string;
+  peerName: string;
+  fileName: string;
+  bytesDone: number;
+  bytesTotal: number;
+  speedBps: number;
+  status: 'transferring' | 'done' | 'error' | 'canceled' | string;
+  savedPath?: string;
+  error?: string;
+  updatedAt: number;
+}
+
 export interface MeshPeer {
   name: string;
   ip: string;
@@ -24,6 +64,11 @@ export interface MeshPeer {
   online: boolean;
   self: boolean;
   linkType?: string;
+  latencyMs?: number;
+  osUser?: string;
+  sshReady?: boolean;
+  dropReady?: boolean;
+  sharedPorts?: MeshSharedPort[];
   deviceId?: string;
   remoteRunning?: boolean;
   remoteUrl?: string;
@@ -41,6 +86,10 @@ export interface MeshState {
   onlineCount?: number;
   totalCount?: number;
   peers?: MeshPeer[];
+  sharedPorts?: MeshSharedPort[];
+  forwards?: MeshPortForwardInfo[];
+  transfers?: MeshFileTransferInfo[];
+  dropDir?: string;
   lastError?: string;
 }
 

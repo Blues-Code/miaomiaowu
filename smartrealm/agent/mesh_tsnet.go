@@ -59,6 +59,7 @@ type MeshManager struct {
 	deregFallback func()
 	onStateChange func(bool)
 	viewerBridges map[string]*viewerBridge
+	svcState      *meshServiceState
 	running       bool
 	connecting    bool
 	selfIP        string
@@ -71,6 +72,7 @@ func newMeshManager(cfgPath string, cfg *AgentConfig) *MeshManager {
 		cfgPath:       cfgPath,
 		cfg:           cfg,
 		viewerBridges: map[string]*viewerBridge{},
+		svcState:      newMeshServiceState(),
 	}
 }
 
@@ -379,8 +381,10 @@ func (m *MeshManager) Start(ctx context.Context) error {
 	// Start local loopback SOCKS5 bridge (127.0.0.1:28935 -> tsnet.Dial) so Mihomo TUN & CLI tools (ssh/scp/curl)
 	// can reach 100.64.0.0/10 peers transparently without installing system Tailscale.
 	socksLn := startTSNetSocksProxy(srv, meshSocksPort)
-	// Forward incoming mesh TCP flows (e.g. SSH :22, RDP :3389, dev servers) to local loopback services.
-	deregFallback := registerTSNetLocalForwarder(srv)
+	// Forward incoming mesh TCP flows (e.g. SSH :22, user-shared ports, standard dev servers) to local loopback services.
+	deregFallback := registerTSNetLocalForwarder(srv, m.isDynamicSharedPort)
+	// Start embedded peer service API on tsnet :19850 (MeshDrop file transfer + /mesh/info discovery).
+	m.startMeshServices(srv)
 
 	m.mu.Lock()
 	m.srv = srv
@@ -435,6 +439,7 @@ func (m *MeshManager) Stop() {
 	m.selfIP = ""
 	m.mu.Unlock()
 
+	m.stopMeshServices()
 	if dereg != nil {
 		dereg()
 	}
@@ -548,12 +553,25 @@ func (m *MeshManager) QueryMeshState() (trayMeshState, bool) {
 	}
 
 	res := trayMeshState{
-		Mode:      "builtin",
-		Installed: true,
-		Running:   st.BackendState == "Running",
-		State:     st.BackendState,
-		Peers:     []trayMeshPeer{},
+		Mode:        "builtin",
+		Installed:   true,
+		Running:     st.BackendState == "Running",
+		State:       st.BackendState,
+		Peers:       []trayMeshPeer{},
+		SharedPorts: m.GetSharedPorts(),
+		Forwards:    m.SnapshotPortForwards(),
+		Transfers:   m.SnapshotTransfers(),
+		DropDir:     meshDropDir(),
 	}
+	ss := m.ensureServiceState()
+	ss.mu.Lock()
+	peerCacheSnap := make(map[string]meshPeerExtra, len(ss.peerCache))
+	for k, v := range ss.peerCache {
+		if v != nil {
+			peerCacheSnap[k] = *v
+		}
+	}
+	ss.mu.Unlock()
 	normalizePeerKey := func(s string) string {
 		clean := meshHostSanitizeRe.ReplaceAllString(strings.ToLower(strings.TrimSpace(s)), "")
 		return strings.ReplaceAll(clean, "-", "")
@@ -631,14 +649,27 @@ func (m *MeshManager) QueryMeshState() (trayMeshState, bool) {
 			res.OnlineCount++
 		}
 		res.TotalCount++
-		res.Peers = append(res.Peers, trayMeshPeer{
+		peerItem := trayMeshPeer{
 			Name:     strings.TrimSpace(p.HostName),
 			IP:       ipStr,
 			OS:       p.OS,
 			Online:   p.Online,
 			Self:     false,
 			LinkType: link,
-		})
+		}
+		if p.Online && ipStr != "" {
+			if ex, ok := peerCacheSnap[ipStr]; ok {
+				peerItem.LatencyMs = ex.LatencyMs
+				if ex.LinkType != "" {
+					peerItem.LinkType = ex.LinkType
+				}
+				peerItem.OSUser = ex.OSUser
+				peerItem.SSHReady = ex.SSHReady
+				peerItem.DropReady = ex.DropReady
+				peerItem.SharedPorts = ex.SharedPorts
+			}
+		}
+		res.Peers = append(res.Peers, peerItem)
 	}
 	return res, true
 }
@@ -1116,11 +1147,11 @@ func isAllowedMeshForwardPort(port uint16) bool {
 }
 
 // registerTSNetLocalForwarder forwards allowlisted incoming mesh TCP flows (e.g. SSH :22,
-// RDP :3389, standard dev servers) arriving on this tsnet node to host OS loopback services.
-func registerTSNetLocalForwarder(srv *tsnet.Server) func() {
+// user-shared localhost ports, standard dev servers) arriving on this tsnet node to host OS loopback services.
+func registerTSNetLocalForwarder(srv *tsnet.Server, extraAllow func(uint16) bool) func() {
 	return srv.RegisterFallbackTCPHandler(func(src, dst netip.AddrPort) (func(net.Conn), bool) {
 		p := dst.Port()
-		if !isAllowedMeshForwardPort(p) {
+		if !isAllowedMeshForwardPort(p) && (extraAllow == nil || !extraAllow(p)) {
 			return nil, false
 		}
 		return func(c net.Conn) {

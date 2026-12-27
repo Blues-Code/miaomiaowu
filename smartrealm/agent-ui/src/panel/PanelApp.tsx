@@ -889,8 +889,8 @@ export function PanelApp() {
                 onSetMeshMode={setMeshMode}
                 onCopyMeshIP={copyMeshIP}
                 onCopyText={copyText}
-                onConnectPeer={connectPeer}
                 onRefresh={refreshNow}
+                onToast={showToast}
               />
             )}
 

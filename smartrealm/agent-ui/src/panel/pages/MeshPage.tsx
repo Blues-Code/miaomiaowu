@@ -1,6 +1,13 @@
-import type { ReactNode } from 'react';
-import { friendlyOS } from '../../shared/format';
-import type { AgentState, MeshPeer } from '../../shared/types';
+import { useRef, useState, type DragEvent, type ReactNode } from 'react';
+import { apiGet, apiPost, authToken } from '../../shared/api';
+import { fmtBytes, fmtRate, friendlyOS } from '../../shared/format';
+import type {
+  AgentState,
+  MeshLocalPortCandidate,
+  MeshPeer,
+  MeshPortForwardInfo,
+  MeshSharedPort,
+} from '../../shared/types';
 import { OsIcon } from '../components/Icons';
 
 interface MeshPageProps {
@@ -9,8 +16,8 @@ interface MeshPageProps {
   onSetMeshMode: (mode: string) => void;
   onCopyMeshIP: () => void;
   onCopyText: (txt: string, okMsg: string) => void;
-  onConnectPeer: (peer: MeshPeer) => void;
   onRefresh: () => void;
+  onToast: (msg: string, isErr?: boolean) => void;
 }
 
 export function MeshPage({
@@ -19,8 +26,8 @@ export function MeshPage({
   onSetMeshMode,
   onCopyMeshIP,
   onCopyText,
-  onConnectPeer,
   onRefresh,
+  onToast,
 }: MeshPageProps) {
   const s = state || {};
   const m = s.mesh || {};
@@ -28,14 +35,32 @@ export function MeshPage({
   const peers = (m.peers || []).filter((p) => !p.self);
   const onlinePeers = peers.filter((p) => p.online);
   const p2pCnt = onlinePeers.filter((p) => (p.linkType || '').includes('直连')).length;
+  const sharedPorts = m.sharedPorts || [];
+  const forwards = m.forwards || [];
+  const transfers = m.transfers || [];
+
+  const [pingingKey, setPingingKey] = useState<string>('');
+  const [termBusyIP, setTermBusyIP] = useState<string>('');
+  const [dragOverIP, setDragOverIP] = useState<string>('');
+  const [portModalOpen, setPortModalOpen] = useState(false);
+  const [scanningPorts, setScanningPorts] = useState(false);
+  const [detectedPorts, setDetectedPorts] = useState<MeshLocalPortCandidate[]>([]);
+  const [draftPorts, setDraftPorts] = useState<MeshSharedPort[]>([]);
+  const [manualPort, setManualPort] = useState('');
+  const [manualLabel, setManualLabel] = useState('');
+  const [manualProto, setManualProto] = useState<'http' | 'tcp'>('http');
+  const [savingPorts, setSavingPorts] = useState(false);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const uploadTargetRef = useRef<MeshPeer | null>(null);
 
   let statusCls = 'pill pill-gray';
   let statusNode: ReactNode = '未连接';
-  let sub = '内置异地组网待机中，点击右侧开关或刷新重连';
+  let sub = '内置异地组网待机中，点击右侧开关即可接入同账号加密专网';
   if (m.running) {
     statusCls = 'pill pill-green';
     statusNode = '已连接';
-    sub = '内置加密异地组网在线，同账号设备已自动互联（账号级 ACL 严格隔离）';
+    sub = '内置加密异地组网在线，支持跨平台隔空传文件、共享本地服务与直连终端';
   } else if (m.connecting) {
     statusCls = 'pill pill-blue';
     statusNode = (
@@ -47,15 +72,250 @@ export function MeshPage({
     sub = '正在协商国内组网中继与加密隧道，通常需要 1～3 秒…';
   } else if (!meshOn) {
     statusNode = '已关闭';
-    sub = '已关闭异地组网（零后台占用），开启后可随时跨网访问同账号设备';
+    sub = '已关闭异地组网（零后台占用），开启后可随时跨网直连同账号设备';
   }
 
   const sortedPeers = [...peers].sort(
     (a, b) => (b.online ? 1 : 0) - (a.online ? 1 : 0) || (a.name || '').localeCompare(b.name || ''),
   );
 
+  async function handlePing(ip = '') {
+    const key = ip || '__all__';
+    setPingingKey(key);
+    try {
+      await apiPost('/api/mesh/ping', ip ? { ip } : {});
+      onRefresh();
+      onToast(ip ? '已刷新链路延迟与共享服务' : '已完成全部在线节点测通');
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : '测通失败', true);
+    } finally {
+      setPingingKey('');
+    }
+  }
+
+  async function handleOpenTerminal(peer: MeshPeer) {
+    if (!peer.ip) return;
+    setTermBusyIP(peer.ip);
+    try {
+      const res = await apiPost<{ sshCmd?: string; localPort?: number }>('/api/mesh/terminal', {
+        peerIP: peer.ip,
+        peerName: peer.name || peer.ip,
+        peerOS: peer.os || '',
+      });
+      if (res.sshCmd) {
+        onToast(`已通过加密隧道打开「${peer.name || peer.ip}」终端（本地 :${res.localPort || ''}）`);
+      } else {
+        onToast(`已打开「${peer.name || peer.ip}」终端`);
+      }
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : '无法打开终端', true);
+    } finally {
+      setTermBusyIP('');
+    }
+  }
+
+  async function sendFilesToPeer(peer: MeshPeer, fileList: FileList | File[]) {
+    const files = Array.from(fileList || []);
+    if (!files.length || !peer.ip) return;
+    for (const file of files) {
+      if (file.size === 0 && !file.name) continue;
+      onToast(`正在加密直传 ${file.name} → ${peer.name || peer.ip}…`);
+      try {
+        const qs = new URLSearchParams({
+          t: authToken,
+          peerIP: peer.ip,
+          peerName: peer.name || peer.ip,
+          name: file.name,
+        });
+        const res = await fetch(`/api/mesh/send-file?${qs.toString()}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: file,
+        });
+        let data: Record<string, unknown> = {};
+        try {
+          data = (await res.json()) as Record<string, unknown>;
+        } catch {
+          // ignore
+        }
+        if (!res.ok || data.ok === false) {
+          throw new Error(typeof data.error === 'string' && data.error ? data.error : `发送失败 (${res.status})`);
+        }
+        onToast(`已送达：${file.name} → ${peer.name || peer.ip}`);
+        onRefresh();
+      } catch (e) {
+        onToast(e instanceof Error ? e.message : `发送 ${file.name} 失败`, true);
+        onRefresh();
+      }
+    }
+  }
+
+  function triggerFilePicker(peer: MeshPeer) {
+    uploadTargetRef.current = peer;
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+      fileInputRef.current.click();
+    }
+  }
+
+  function handleCardDragOver(e: DragEvent<HTMLDivElement>, peer: MeshPeer) {
+    if (!peer.online || !peer.ip) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+    if (dragOverIP !== peer.ip) setDragOverIP(peer.ip);
+  }
+
+  function handleCardDragLeave(e: DragEvent<HTMLDivElement>, peer: MeshPeer) {
+    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+    if (dragOverIP === peer.ip) setDragOverIP('');
+  }
+
+  function handleCardDrop(e: DragEvent<HTMLDivElement>, peer: MeshPeer) {
+    e.preventDefault();
+    setDragOverIP('');
+    if (!peer.online || !peer.ip) return;
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      void sendFilesToPeer(peer, e.dataTransfer.files);
+    }
+  }
+
+  async function openPortModal() {
+    setPortModalOpen(true);
+    setDraftPorts(sharedPorts);
+    await scanLocalPorts();
+  }
+
+  async function scanLocalPorts() {
+    setScanningPorts(true);
+    try {
+      const res = await apiGet<{ detected?: MeshLocalPortCandidate[]; shared?: MeshSharedPort[] }>('/api/mesh/local-ports');
+      setDetectedPorts(Array.isArray(res.detected) ? res.detected : []);
+      if (Array.isArray(res.shared)) setDraftPorts(res.shared);
+    } catch {
+      // ignore
+    } finally {
+      setScanningPorts(false);
+    }
+  }
+
+  function toggleDraftPort(cand: MeshLocalPortCandidate) {
+    setDraftPorts((prev) => {
+      if (prev.some((p) => p.port === cand.port)) {
+        return prev.filter((p) => p.port !== cand.port);
+      }
+      return [...prev, { port: cand.port, label: cand.label, proto: cand.proto }].sort((a, b) => a.port - b.port);
+    });
+  }
+
+  function addManualPort() {
+    const portNum = parseInt(manualPort.trim(), 10);
+    if (!Number.isFinite(portNum) || portNum < 1024 || portNum > 65535) {
+      onToast('请输入 1024～65535 之间的端口号', true);
+      return;
+    }
+    if (draftPorts.some((p) => p.port === portNum)) {
+      onToast(`端口 :${portNum} 已在共享列表中`);
+      return;
+    }
+    const lbl = manualLabel.trim() || `端口 ${portNum}`;
+    setDraftPorts((prev) => [...prev, { port: portNum, label: lbl, proto: manualProto }].sort((a, b) => a.port - b.port));
+    setManualPort('');
+    setManualLabel('');
+  }
+
+  async function saveSharedPorts() {
+    setSavingPorts(true);
+    try {
+      await apiPost('/api/mesh/shared-ports', { ports: draftPorts });
+      onToast(`已保存本机共享端口（共 ${draftPorts.length} 个）`);
+      setPortModalOpen(false);
+      onRefresh();
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : '保存失败', true);
+    } finally {
+      setSavingPorts(false);
+    }
+  }
+
+  async function handleClickPeerPort(peer: MeshPeer, sp: MeshSharedPort, activeFwd?: MeshPortForwardInfo) {
+    try {
+      const res = await apiPost<{ forward?: MeshPortForwardInfo }>('/api/mesh/forward/start', {
+        peerIP: peer.ip,
+        peerName: peer.name || peer.ip,
+        remotePort: sp.port,
+        label: sp.label,
+        proto: sp.proto || 'http',
+        openBrowser: sp.proto !== 'tcp',
+      });
+      const fwd = res.forward || activeFwd;
+      if (fwd) {
+        if (fwd.proto === 'tcp') {
+          onCopyText(`127.0.0.1:${fwd.localPort}`, `已映射并复制本地地址：127.0.0.1:${fwd.localPort}`);
+        } else {
+          onToast(`已映射至 http://127.0.0.1:${fwd.localPort} 并打开浏览器`);
+        }
+      }
+      onRefresh();
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : '启动端口映射失败', true);
+    }
+  }
+
+  async function handleStopForward(id: string) {
+    try {
+      await apiPost('/api/mesh/forward/stop', { id });
+      onToast('已断开本地端口映射');
+      onRefresh();
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : '断开失败', true);
+    }
+  }
+
+  async function handleReveal(path = '') {
+    try {
+      await apiPost('/api/mesh/reveal', { path });
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : '无法打开目录', true);
+    }
+  }
+
+  async function handleCancelTransfer(id: string) {
+    try {
+      await apiPost('/api/mesh/transfer/cancel', { id });
+      onRefresh();
+    } catch {
+      // ignore
+    }
+  }
+
+  async function handleClearTransfers() {
+    try {
+      await apiPost('/api/mesh/transfer/clear', {});
+      onRefresh();
+    } catch {
+      // ignore
+    }
+  }
+
+  const hasActivity = transfers.length > 0 || forwards.length > 0;
+  const hasFinishedTransfers = transfers.some((t) => t.status !== 'transferring');
+
   return (
     <section className="content">
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          const target = uploadTargetRef.current;
+          if (target && e.target.files && e.target.files.length > 0) {
+            void sendFilesToPeer(target, e.target.files);
+          }
+        }}
+      />
+
+      {/* Band 1: Local Mesh Node + Shared Services Summary */}
       <div className="host-bar">
         <div className="host-bar-top">
           <div className="host-left">
@@ -73,16 +333,6 @@ export function MeshPage({
               <div className="host-name">
                 <span>{m.selfName && m.selfName !== '本机' ? `本机专网 · ${m.selfName}` : '本机专网'}</span>
                 <span className={statusCls}>{statusNode}</span>
-                <span
-                  className={`pill ${m.mode === 'external' ? 'pill-purple' : 'pill-blue'}`}
-                  data-tip={
-                    m.mode === 'external'
-                      ? '当前复用本机已安装的系统 Tailscale 虚拟网卡'
-                      : '灵域内置 WireGuard/tsnet 引擎，直连自建国内 Headscale 控制面（免装系统 Tailscale）'
-                  }
-                >
-                  {m.mode === 'external' ? '系统 Tailscale 客户端' : '内置 tsnet · 自建国内 Headscale'}
-                </span>
                 {m.account ? <span className="pill pill-blue">@{m.account}</span> : null}
               </div>
               <div className="host-sub">{sub}</div>
@@ -112,28 +362,46 @@ export function MeshPage({
                 <div className="code-box-val selectable" style={{ fontSize: 17, letterSpacing: '0.02em' }}>
                   {m.selfIP || '分配中…'}
                 </div>
-                <div className="code-box-foot"><span>账号级隔离内网地址</span></div>
+                <div className="code-box-foot">
+                  <span>
+                    {m.onlineCount || 0}/{m.totalCount || 0} 台在线
+                    {p2pCnt > 0 ? ` · ${p2pCnt} 台 P2P 直连` : ' · 自动中继兜底'}
+                  </span>
+                </div>
               </div>
 
               <div className="code-box">
                 <div className="code-box-head">
-                  <span>在线节点</span>
-                  <button type="button" className="link-btn" onClick={onRefresh}>
-                    刷新
+                  <span>本机共享端口</span>
+                  <button type="button" className="link-btn" onClick={openPortModal}>
+                    管理
                   </button>
                 </div>
-                <div className="code-box-val" style={{ fontSize: 17, letterSpacing: 0 }}>
-                  {m.onlineCount || 0} / {m.totalCount || 0} 台在线
+                <div className="code-box-val" style={{ fontSize: 15.5, letterSpacing: 0 }}>
+                  {sharedPorts.length > 0 ? `已共享 ${sharedPorts.length} 个服务` : '未共享本地端口'}
                 </div>
                 <div className="code-box-foot">
-                  <span>{p2pCnt > 0 ? `当前 ${p2pCnt} 台 P2P 直连 · 自动国内中继兜底` : '优先 P2P 直连 · 自动国内中继兜底'}</span>
+                  <span>
+                    {sharedPorts.length > 0
+                      ? sharedPorts.slice(0, 3).map((p) => `:${p.port}`).join(' · ') + (sharedPorts.length > 3 ? ` 等` : '')
+                      : '把本机 localhost 服务一键共享给其他设备'}
+                  </span>
                 </div>
               </div>
 
               <div className="code-box">
-                <div className="code-box-head"><span>内网互通能力</span></div>
-                <div className="code-box-val" style={{ fontSize: 14.5, letterSpacing: 0 }}>SSH · SMB · Web</div>
-                <div className="code-box-foot"><span>直接使用 100.64.x.x 跨网直连</span></div>
+                <div className="code-box-head">
+                  <span>隔空直传收件箱</span>
+                  <button type="button" className="link-btn" onClick={() => void handleReveal('')}>
+                    打开目录
+                  </button>
+                </div>
+                <div className="code-box-val" style={{ fontSize: 14.5, letterSpacing: 0 }}>
+                  拖文件到下方卡片直传
+                </div>
+                <div className="code-box-foot">
+                  <span>Mac ↔ Windows 加密满速直连 · 保存到下载目录</span>
+                </div>
               </div>
             </div>
           </div>
@@ -153,6 +421,7 @@ export function MeshPage({
         ) : null}
       </div>
 
+      {/* Band 2: Mesh Peers Grid */}
       <div className="sec-head">
         <div className="sec-title">
           <span>组网设备</span>
@@ -161,6 +430,16 @@ export function MeshPage({
           </span>
         </div>
         <div style={{ display: 'flex', gap: 8 }}>
+          {m.running && onlinePeers.length > 0 ? (
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={pingingKey !== ''}
+              onClick={() => void handlePing('')}
+            >
+              {pingingKey === '__all__' ? '测通中…' : '全部测通'}
+            </button>
+          ) : null}
           <button type="button" className="btn btn-sm" onClick={onRefresh}>
             刷新
           </button>
@@ -183,7 +462,7 @@ export function MeshPage({
           <div className="empty-sub">
             {m.lastError
               ? `连接提示：${m.lastError}`
-              : '一键连接同一账号下的 Mac、Windows、Linux 服务器与路由器，无需安装 Tailscale，随时使用 100.64 专网地址直连访问。'}
+              : '一键连接同一账号下的 Mac、Windows 与 Linux 设备，无需安装 Tailscale，随时隔空传文件、共享端口或直连终端。'}
           </div>
           <button type="button" className="btn btn-primary" disabled={!!m.connecting} onClick={() => onSetMeshMode('builtin')}>
             {m.connecting ? '正在连接…' : '一键开启异地组网'}
@@ -202,11 +481,29 @@ export function MeshPage({
       ) : (
         <div className="device-grid">
           {sortedPeers.map((p) => {
-            const canRemote = !!(p.online && p.deviceId);
             const ipStr = p.ip || '';
-            const metaParts = [friendlyOS(p.os), p.online ? p.linkType || '在线' : '离线'];
+            const peerPorts = p.sharedPorts || [];
+            const isDraggingHere = dragOverIP !== '' && dragOverIP === ipStr;
+            const isPinging = pingingKey === ipStr || pingingKey === '__all__';
+            const isP2P = (p.linkType || '').includes('直连');
+            const linkLabel = p.online
+              ? `${p.linkType || '在线'}${p.latencyMs && p.latencyMs > 0 ? ` · ${p.latencyMs} ms` : ''}`
+              : '离线';
+
             return (
-              <div key={p.deviceId || ipStr || p.name} className={`device-card ${p.online ? 'ready' : 'offline'}`}>
+              <div
+                key={p.deviceId || ipStr || p.name}
+                className={`device-card mesh-peer-card ${p.online ? 'ready' : 'offline'}${isDraggingHere ? ' drag-over' : ''}`}
+                onDragOver={(e) => handleCardDragOver(e, p)}
+                onDragLeave={(e) => handleCardDragLeave(e, p)}
+                onDrop={(e) => handleCardDrop(e, p)}
+              >
+                {isDraggingHere ? (
+                  <div className="mesh-drop-overlay">
+                    <span>松开即可加密直传至「{p.name || ipStr}」</span>
+                  </div>
+                ) : null}
+
                 <div className="device-top">
                   <div className="device-avatar">
                     <OsIcon os={p.os} />
@@ -214,25 +511,114 @@ export function MeshPage({
                   <div className="device-info">
                     <div className="device-name">{p.name || ipStr}</div>
                     <div className="device-meta">
-                      <span className={`dot-sm${p.online ? ' on' : ''}`} />
-                      <span>{metaParts.join(' · ')}</span>
+                      <span>{friendlyOS(p.os)}</span>
+                      {ipStr ? (
+                        <>
+                          <span>·</span>
+                          <button
+                            type="button"
+                            className="mesh-ip-copy"
+                            title="点击复制专网 IP"
+                            onClick={() => onCopyText(ipStr, `已复制专网 IP：${ipStr}`)}
+                          >
+                            {ipStr}
+                          </button>
+                        </>
+                      ) : null}
                     </div>
                   </div>
+                  {p.online && ipStr ? (
+                    <button
+                      type="button"
+                      className={`mesh-ping-pill${isP2P ? ' p2p' : ''}`}
+                      disabled={isPinging}
+                      title="点击单台测通延迟并刷新共享端口"
+                      onClick={() => void handlePing(ipStr)}
+                    >
+                      <span className="dot-sm on" />
+                      <span>{isPinging ? '测通中…' : linkLabel}</span>
+                    </button>
+                  ) : (
+                    <span className="pill pill-gray">离线</span>
+                  )}
                 </div>
-                <div className="device-foot">
-                  <span className="device-ip selectable">{ipStr || '—'}</span>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    {ipStr ? (
-                      <button type="button" className="btn btn-sm" onClick={() => onCopyText(ipStr, `已复制专网 IP：${ipStr}`)}>
-                        复制 IP
-                      </button>
-                    ) : null}
-                    {canRemote ? (
-                      <button type="button" className="btn btn-sm btn-primary" onClick={() => onConnectPeer(p)}>
-                        远程 ↗
-                      </button>
+
+                {/* Middle: Peer's Shared Services (or subtle drag-drop hint) */}
+                {p.online ? (
+                  <div className="mesh-svc-area">
+                    {peerPorts.length > 0 ? (
+                      <div className="mesh-svc-row">
+                        {peerPorts.map((sp) => {
+                          const fwdKey = `${ipStr}:${sp.port}`;
+                          const activeFwd = forwards.find((f) => f.id === fwdKey);
+                          return (
+                            <span key={sp.port} className={`mesh-svc-pill${activeFwd ? ' active' : ''}`}>
+                              <button
+                                type="button"
+                                className="mesh-svc-main"
+                                title={
+                                  activeFwd
+                                    ? `已映射至 localhost:${activeFwd.localPort}，点击再次打开`
+                                    : `一键映射 ${p.name}:${sp.port} 到本机 localhost`
+                                }
+                                onClick={() => void handleClickPeerPort(p, sp, activeFwd)}
+                              >
+                                <span className={`dot-sm${activeFwd ? ' on' : ''}`} />
+                                <span>{sp.label}</span>
+                                <em>:{activeFwd ? activeFwd.localPort : sp.port}</em>
+                              </button>
+                              {activeFwd ? (
+                                <button
+                                  type="button"
+                                  className="mesh-svc-close"
+                                  title="断开该端口映射"
+                                  onClick={() => void handleStopForward(activeFwd.id)}
+                                >
+                                  ×
+                                </button>
+                              ) : null}
+                            </span>
+                          );
+                        })}
+                      </div>
                     ) : (
-                      <span className="pill pill-gray">{p.online ? '仅组网互通' : '离线'}</span>
+                      <div className="mesh-svc-empty">
+                        拖入文件到此卡片即可加密直传 · 对端暂无共享端口
+                      </div>
+                    )}
+                  </div>
+                ) : null}
+
+                {/* Footer: Clean 2-action bar (Send File + Terminal) */}
+                <div className="device-foot">
+                  <span className="mesh-foot-hint">
+                    {p.online
+                      ? p.sshReady
+                        ? `SSH 就绪${p.osUser ? ` (${p.osUser})` : ''}`
+                        : '内网加密直连'
+                      : '设备离线'}
+                  </span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    {p.online && ipStr ? (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => triggerFilePicker(p)}
+                        >
+                          传文件
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary"
+                          disabled={termBusyIP === ipStr}
+                          onClick={() => void handleOpenTerminal(p)}
+                        >
+                          {termBusyIP === ipStr ? '连接中…' : '终端 >_'}
+                        </button>
+                      </>
+                    ) : (
+                      <span className="pill pill-gray">不可达</span>
                     )}
                   </div>
                 </div>
@@ -241,6 +627,243 @@ export function MeshPage({
           })}
         </div>
       )}
+
+      {/* Band 3: Collapsible Activity Strip (only renders when transfers or active port forwards exist) */}
+      {hasActivity ? (
+        <div className="mesh-activity-card">
+          <div className="mesh-activity-head">
+            <span>活动传输与端口映射</span>
+            {hasFinishedTransfers ? (
+              <button type="button" className="link-btn" onClick={() => void handleClearTransfers()}>
+                清空已完成记录
+              </button>
+            ) : null}
+          </div>
+
+          {forwards.map((f) => (
+            <div key={f.id} className="mesh-activity-row">
+              <div className="mesh-activity-info">
+                <span className="pill pill-green">映射中</span>
+                <strong className="mesh-activity-title">
+                  localhost:{f.localPort} → {f.peerName}:{f.remotePort}
+                </strong>
+                <span className="mesh-activity-sub">{f.label}</span>
+              </div>
+              <div className="mesh-activity-actions">
+                {f.proto !== 'tcp' ? (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() =>
+                      void handleClickPeerPort(
+                        { name: f.peerName, ip: f.peerIP, os: '', online: true, self: false },
+                        { port: f.remotePort, label: f.label, proto: f.proto },
+                        f,
+                      )
+                    }
+                  >
+                    打开
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => onCopyText(`127.0.0.1:${f.localPort}`, `已复制 127.0.0.1:${f.localPort}`)}
+                  >
+                    复制地址
+                  </button>
+                )}
+                <button type="button" className="btn btn-sm" onClick={() => void handleStopForward(f.id)}>
+                  断开
+                </button>
+              </div>
+            </div>
+          ))}
+
+          {transfers.map((tr) => {
+            const pct =
+              tr.bytesTotal > 0 ? Math.min(100, Math.round((tr.bytesDone / tr.bytesTotal) * 100)) : tr.status === 'done' ? 100 : 0;
+            const dirLabel = tr.direction === 'in' ? `来自 ${tr.peerName}` : `发往 ${tr.peerName}`;
+            return (
+              <div key={tr.id} className="mesh-activity-row">
+                <div className="mesh-activity-info">
+                  <span
+                    className={`pill ${
+                      tr.status === 'done'
+                        ? 'pill-green'
+                        : tr.status === 'transferring'
+                          ? 'pill-blue'
+                          : 'pill-red'
+                    }`}
+                  >
+                    {tr.status === 'done'
+                      ? tr.direction === 'in'
+                        ? '已收到'
+                        : '已送达'
+                      : tr.status === 'transferring'
+                        ? `${pct}%`
+                        : tr.status === 'canceled'
+                          ? '已取消'
+                          : '失败'}
+                  </span>
+                  <strong className="mesh-activity-title" title={tr.fileName}>
+                    {tr.fileName}
+                  </strong>
+                  <span className="mesh-activity-sub">
+                    {dirLabel} · {fmtBytes(tr.bytesDone)}
+                    {tr.status === 'transferring' && tr.speedBps > 0 ? ` · ${fmtRate(tr.speedBps)}` : ''}
+                    {tr.error ? ` · ${tr.error}` : ''}
+                  </span>
+                </div>
+                <div className="mesh-activity-actions">
+                  {tr.status === 'transferring' ? (
+                    <button type="button" className="btn btn-sm" onClick={() => void handleCancelTransfer(tr.id)}>
+                      取消
+                    </button>
+                  ) : tr.status === 'done' && tr.direction === 'in' && tr.savedPath ? (
+                    <button type="button" className="btn btn-sm" onClick={() => void handleReveal(tr.savedPath || '')}>
+                      打开位置
+                    </button>
+                  ) : null}
+                </div>
+                {tr.status === 'transferring' ? (
+                  <div className="mesh-progress">
+                    <i style={{ width: `${Math.max(4, pct)}%` }} />
+                  </div>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
+
+      {/* Share Local Ports Modal */}
+      <div
+        className={`modal-backdrop${portModalOpen ? ' open' : ''}`}
+        onClick={(e) => {
+          if (e.target === e.currentTarget) setPortModalOpen(false);
+        }}
+      >
+        <div className="modal" style={{ maxWidth: 480 }}>
+          <div className="modal-head">
+            <h3>管理本机共享端口</h3>
+            <button type="button" className="modal-close" onClick={() => setPortModalOpen(false)}>
+              ×
+            </button>
+          </div>
+          <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <div style={{ fontSize: 12.5, color: 'var(--text-2)', lineHeight: 1.55 }}>
+              勾选或添加本机正在运行的 <code>localhost</code> 服务端口，同账号的其他组网设备即可一键映射并直接打开（仅同账号加密专网可见）。
+            </div>
+
+            <div>
+              <div className="mesh-modal-sec">
+                <span>自动发现的本地服务</span>
+                <button type="button" className="link-btn" disabled={scanningPorts} onClick={() => void scanLocalPorts()}>
+                  {scanningPorts ? '扫描中…' : '重新扫描'}
+                </button>
+              </div>
+              {detectedPorts.length > 0 ? (
+                <div className="mesh-detect-list">
+                  {detectedPorts.map((c) => {
+                    const checked = draftPorts.some((p) => p.port === c.port);
+                    return (
+                      <button
+                        key={c.port}
+                        type="button"
+                        className={`mesh-detect-chip${checked ? ' on' : ''}`}
+                        onClick={() => toggleDraftPort(c)}
+                      >
+                        <span>{checked ? '✓' : '+'}</span>
+                        <strong>:{c.port}</strong>
+                        <span>{c.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="mesh-svc-empty" style={{ padding: '6px 0' }}>
+                  {scanningPorts ? '正在扫描常用本地开发与 AI 端口…' : '未探测到常用运行中端口，可在下方手动添加'}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <div className="mesh-modal-sec">
+                <span>手动添加端口</span>
+              </div>
+              <div className="mesh-manual-row">
+                <input
+                  type="number"
+                  min={1024}
+                  max={65535}
+                  placeholder="端口 (如 3000)"
+                  value={manualPort}
+                  onChange={(e) => setManualPort(e.target.value)}
+                  className="mesh-input"
+                  style={{ width: 124 }}
+                />
+                <input
+                  type="text"
+                  placeholder="服务名称 (如 Web)"
+                  value={manualLabel}
+                  onChange={(e) => setManualLabel(e.target.value)}
+                  className="mesh-input"
+                  style={{ flex: 1 }}
+                />
+                <select
+                  value={manualProto}
+                  onChange={(e) => setManualProto(e.target.value === 'tcp' ? 'tcp' : 'http')}
+                  className="mesh-input"
+                  style={{ width: 78 }}
+                >
+                  <option value="http">HTTP</option>
+                  <option value="tcp">TCP</option>
+                </select>
+                <button type="button" className="btn btn-sm" onClick={addManualPort}>
+                  添加
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <div className="mesh-modal-sec">
+                <span>已选共享端口（{draftPorts.length}）</span>
+              </div>
+              {draftPorts.length > 0 ? (
+                <div className="mesh-shared-list">
+                  {draftPorts.map((sp) => (
+                    <div key={sp.port} className="mesh-shared-item">
+                      <span>
+                        <strong>:{sp.port}</strong> · {sp.label}{' '}
+                        <em style={{ fontStyle: 'normal', opacity: 0.65, fontSize: 11 }}>({sp.proto.toUpperCase()})</em>
+                      </span>
+                      <button
+                        type="button"
+                        className="link-btn"
+                        style={{ color: 'var(--red)' }}
+                        onClick={() => setDraftPorts((prev) => prev.filter((x) => x.port !== sp.port))}
+                      >
+                        移除
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="mesh-svc-empty">暂未共享任何端口</div>
+              )}
+            </div>
+          </div>
+          <div className="modal-foot">
+            <button type="button" className="btn" onClick={() => setPortModalOpen(false)}>
+              取消
+            </button>
+            <button type="button" className="btn btn-primary" disabled={savingPorts} onClick={() => void saveSharedPorts()}>
+              {savingPorts ? '保存中…' : '保存生效'}
+            </button>
+          </div>
+        </div>
+      </div>
     </section>
   );
 }
