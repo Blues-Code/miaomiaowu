@@ -33,11 +33,13 @@ import {
   Download,
 } from 'lucide-react'
 import {
+  AddPhoneDialog,
   describeMobileDevice,
   MobileDetailGrid,
   needsModelReport,
   mobileDeviceURL,
   type MobileDeviceRecord,
+  type MobileDeviceScope,
   useMobileDeviceActions,
   useMobileDevices,
 } from '@/components/mobile-devices-panel'
@@ -115,6 +117,7 @@ type QrSchemeId =
   | 'raw'
   | 'v2rayn'
   | 'v2rayng'
+  | 'v2box'
   | 'shadowrocket'
   | 'clash'
   | 'surge'
@@ -399,6 +402,16 @@ const MOBILE_TOOLS: MobileTool[] = [
     hint: 'iOS 固定出口首选：用 iPhone 相机扫码或手机端直接点「一键拉起」，完整支持两跳链式代理。',
   },
   {
+    id: 'mob-v2box',
+    name: 'V2Box',
+    short: 'V2Box',
+    osTag: 'iOS',
+    format: 'v2ray',
+    icon: v2rayIcon,
+    scheme: 'v2box',
+    hint: 'iOS / 鸿蒙 / Android 通用：复制下方手机专属链接粘贴到 V2Box 订阅导入，或用系统相机扫码拉起。',
+  },
+  {
     id: 'mob-shadowrocket',
     name: 'Shadowrocket',
     short: '小火箭',
@@ -471,6 +484,8 @@ function buildAppLaunchLink(
     return `shadowrocket://add/sub://${Base64.encode(url)}?remark=${encName}`
   if (scheme === 'v2rayng')
     return `v2rayng://install-sub?url=${encUrl}#${encName}`
+  if (scheme === 'v2box')
+    return `v2box://install-sub?url=${encUrl}&name=${encName}`
   if (scheme === 'surge') return `surge:///install-config?url=${encUrl}`
   if (scheme === 'loon') return `loon://import?sub=${encUrl}&name=${encName}`
   return null
@@ -576,8 +591,11 @@ function SubscriptionPage() {
   const [selectedMobileId, setSelectedMobileId] = useState<string>('')
   const [showMobileDetails, setShowMobileDetails] = useState(false)
   const [showMeshGuide, setShowMeshGuide] = useState(false)
+  const [addPhoneOpen, setAddPhoneOpen] = useState(false)
+  const [pairFailedFid, setPairFailedFid] = useState<number | null>(null)
   const nowSec = useNowSec(5_000)
-  const mobileActions = useMobileDeviceActions('user')
+  const mobileScope: MobileDeviceScope = profile?.is_admin ? 'admin' : 'user'
+  const mobileActions = useMobileDeviceActions(mobileScope)
 
   const { data: subscribeFilesData } = useQuery({
     refetchInterval: 60_000,
@@ -639,10 +657,11 @@ function SubscriptionPage() {
   })
 
   const { data: mobileDevicesData } = useMobileDevices(
-    Boolean(auth.accessToken),
-    'user'
+    Boolean(auth.accessToken && profile),
+    mobileScope
   )
-  const allMobileDevices = (mobileDevicesData ?? []).filter(
+  const rawMobileDevices = mobileDevicesData ?? []
+  const allMobileDevices = rawMobileDevices.filter(
     (d) => d.status !== 'pending'
   )
 
@@ -743,17 +762,17 @@ function SubscriptionPage() {
   const mobileTool =
     MOBILE_TOOLS.find((t) => t.id === selectedMobileToolId) ?? MOBILE_TOOLS[0]
 
-  const activeFileMobiles = activeFile
-    ? allMobileDevices.filter((m) => m.fid === activeFile.id)
+  const activeFileRawMobiles = activeFile
+    ? rawMobileDevices.filter((m) => m.fid === activeFile.id)
     : []
-  const boundMobiles = activeFileMobiles.filter(
+  const boundMobiles = activeFileRawMobiles.filter(
     (m) => m.token && m.status === 'active'
   )
   const activeMobileDev =
     boundMobiles.find((m) => m.id === selectedMobileId) ?? null
 
   const pairDevice: MobileDeviceRecord | null = !activeMobileDev
-    ? activeFileMobiles.find(
+    ? activeFileRawMobiles.find(
         (m) =>
           m.status === 'pending' &&
           m.token &&
@@ -766,7 +785,8 @@ function SubscriptionPage() {
     activeFile &&
       !activeMobileDev &&
       !pairDevice &&
-      mobileDevicesData !== undefined
+      mobileDevicesData !== undefined &&
+      pairFailedFid !== activeFile.id
   )
   const activeFileId = activeFile?.id
   const pairRequestRef = useRef<number | null>(null)
@@ -774,9 +794,15 @@ function SubscriptionPage() {
     if (!needPair || activeFileId === undefined) return
     if (pairRequestRef.current === activeFileId) return
     pairRequestRef.current = activeFileId
-    void mobileActions.createPair(activeFileId).finally(() => {
-      pairRequestRef.current = null
-    })
+    void mobileActions
+      .createPair(activeFileId)
+      .then((created) => {
+        if (!created) setPairFailedFid(activeFileId)
+        else setPairFailedFid(null)
+      })
+      .finally(() => {
+        pairRequestRef.current = null
+      })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [needPair, activeFileId])
 
@@ -822,26 +848,11 @@ function SubscriptionPage() {
       ? buildAppLaunchLink(desktopTool.scheme, desktopBaseURL, activeFile.name)
       : null
 
-  // Mobile URL, QR value & launch link
-  const mobileFallbackBaseURL = activeFile
-    ? activeFile.raw_output
-      ? buildSubscriptionURL(
-          activeFile.filename,
-          activeFile.file_short_code,
-          activeFile.custom_short_code,
-          undefined
-        )
-      : buildSubscriptionURL(
-          activeFile.filename,
-          activeFile.file_short_code,
-          activeFile.custom_short_code,
-          mobileTool.format
-        )
-    : ''
+  // Mobile URL, QR value & launch link — STRICTLY device-bound (/api/mobile/sub/<token>), never fall back to naked short links!
   const pairBaseURL = pairDevice?.token ? mobileDeviceURL(pairDevice.token) : ''
   const activeMobileBaseURL = activeMobileDev?.token
     ? mobileDeviceURL(activeMobileDev.token)
-    : pairBaseURL || mobileFallbackBaseURL
+    : pairBaseURL
 
   const mobileCopyURL = activeMobileBaseURL
     ? `${activeMobileBaseURL}${remark}`
@@ -1867,12 +1878,46 @@ function SubscriptionPage() {
                   <div className={s.qrHero}>
                     <div className={s.qrFrame}>
                       <div className={s.qrWhiteBox}>
-                        <QRCodeCanvas
-                          value={mobileQrValue || baseURL}
-                          size={168}
-                          level='M'
-                          includeMargin={false}
-                        />
+                        {mobileQrValue ? (
+                          <QRCodeCanvas
+                            value={mobileQrValue}
+                            size={168}
+                            level='M'
+                            includeMargin={false}
+                          />
+                        ) : (
+                          <div
+                            style={{
+                              width: 168,
+                              height: 168,
+                              display: 'flex',
+                              flexDirection: 'column',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              gap: 8,
+                              color: '#64748b',
+                              fontSize: 12,
+                              textAlign: 'center',
+                              padding: 12,
+                            }}
+                          >
+                            <span>
+                              {pairFailedFid === activeFile.id
+                                ? '专属码生成失败（可能已达设备上限）'
+                                : '正在签发手机专属码…'}
+                            </span>
+                            {pairFailedFid === activeFile.id && (
+                              <button
+                                type='button'
+                                className={s.miniCopyBtn}
+                                onClick={() => setPairFailedFid(null)}
+                              >
+                                <RefreshCw size={12} />
+                                <span>重试</span>
+                              </button>
+                            )}
+                          </div>
+                        )}
                       </div>
                       {!activeMobileDev &&
                         mobileLaunchURL &&
@@ -1911,8 +1956,10 @@ function SubscriptionPage() {
                         {activeMobileDev
                           ? `已登记 · ${activeMobileDev.label || '手机设备'}`
                           : pairBaseURL
-                            ? '新手机专属码 · 扫完自动换新'
-                            : `${mobileTool.short} 订阅码`}
+                            ? '新手机专属码 · 24h 内扫码/转发导入自动绑定'
+                            : pairFailedFid === activeFile.id
+                              ? '专属码未就绪'
+                              : '正在签发新手机专属码…'}
                       </span>
 
                       <p className={s.qrHintText}>
@@ -1920,34 +1967,40 @@ function SubscriptionPage() {
                           ? '这是这台手机的专属链接。如需补全或刷新机型信息，用手机相机再扫一次即可，无需重新导入。'
                           : activeFile.raw_output
                             ? '手机扫描二维码或直接复制专属链接导入。'
-                            : mobileTool.hint}
+                            : `${mobileTool.hint}（专属链接可直接发微信粘贴导入，严格模式自动放行）`}
                       </p>
 
                       <div className={s.qrMiniActions}>
                         <button
                           type='button'
                           className={s.miniCopyBtn}
+                          disabled={!mobileCopyURL}
                           data-copied={
-                            copiedKey === mobileCopyURL ? 'true' : undefined
+                            mobileCopyURL && copiedKey === mobileCopyURL
+                              ? 'true'
+                              : undefined
                           }
-                          onClick={() =>
+                          onClick={() => {
+                            if (!mobileCopyURL) return
                             void handleCopy(
                               mobileCopyURL,
                               activeMobileDev
                                 ? activeMobileDev.label || '手机专属'
-                                : `手机 (${mobileTool.short})`
+                                : `${activeShortName} 新手机专属`
                             )
-                          }
+                          }}
                         >
-                          {copiedKey === mobileCopyURL ? (
+                          {mobileCopyURL && copiedKey === mobileCopyURL ? (
                             <Check size={13} />
                           ) : (
                             <Copy size={13} />
                           )}
                           <span>
-                            {copiedKey === mobileCopyURL
-                              ? '已复制手机链接'
-                              : '复制手机链接'}
+                            {!mobileCopyURL
+                              ? '生成专属链接中…'
+                              : copiedKey === mobileCopyURL
+                                ? '已复制手机专属链接'
+                                : '复制手机专属链接'}
                           </span>
                         </button>
 
@@ -1957,6 +2010,15 @@ function SubscriptionPage() {
                             <span>手机一键拉起</span>
                           </a>
                         )}
+
+                        <button
+                          type='button'
+                          className={s.miniCopyBtn}
+                          onClick={() => setAddPhoneOpen(true)}
+                        >
+                          <Plus size={13} />
+                          <span>命名并生成永久专属链</span>
+                        </button>
                       </div>
                     </div>
                   </div>
@@ -2047,14 +2109,24 @@ function SubscriptionPage() {
                           </div>
                         </div>
 
-                        {showMobileDetails && (
-                          <MobileDetailGrid device={activeMobileDev} />
-                        )}
-                      </div>
-                    )}
-                  </div>
+                      {showMobileDetails && (
+                        <MobileDetailGrid device={activeMobileDev} />
+                      )}
+                    </div>
+                  )}
                 </div>
-              </section>
+
+                <AddPhoneDialog
+                  open={addPhoneOpen}
+                  onOpenChange={setAddPhoneOpen}
+                  subs={subscribeFiles.map((f) => ({ id: f.id, name: f.name }))}
+                  devices={rawMobileDevices}
+                  defaultFid={activeFile.id}
+                  defaultMode='manual'
+                  scope={mobileScope}
+                />
+              </div>
+            </section>
             </>
           )}
         </>

@@ -555,3 +555,64 @@ func TestMobileReportCollectsDetails(t *testing.T) {
 		t.Fatalf("来源 IP 分类不对: ip=%q via=%q", got.LastIP, got.LastIPVia)
 	}
 }
+
+// HarmonyOS NEXT (OpenHarmony) 浏览器登记 + iOS V2Box 严格模式直连导入回归测试。
+func TestMobileHarmonyOSAndV2BoxStrictMode(t *testing.T) {
+	f := newMobileDevFixture(t)
+	ctx := context.Background()
+
+	// 开启严格模式：裸链/短链被 403 拦截，但手机专属 /api/mobile/sub/<token> 必须放行
+	if _, err := f.repo.SetUserSubscriptionPolicy(ctx, storage.UserSubscriptionPolicy{
+		Username:        "boss",
+		SubAuthMode:     storage.SubAuthModeStrict,
+		MaxDevices:      10,
+		MaxIPs24h:       3,
+		AutoBlockExcess: true,
+	}); err != nil {
+		t.Fatalf("设置严格模式失败: %v", err)
+	}
+
+	// 1. 华为鸿蒙微信 UA 应识别为 harmonyos 手机而非电脑
+	uaHarmonyWeChat := "Mozilla/5.0 (Phone; OpenHarmony 7.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36 ArkWeb/7.0.0.40 Mobile MicroMessenger/8.0.24.51(0xf3801833) WeChat/arm64"
+	if got := uaMobilePlatform(uaHarmonyWeChat); got != "harmonyos" {
+		t.Fatalf("OpenHarmony UA 应识别为 harmonyos, 得到 %q", got)
+	}
+	if _, osVer := parseMobileUA(uaHarmonyWeChat); osVer != "7.0" {
+		t.Fatalf("OpenHarmony 系统版本解析错误: got=%q want=7.0", osVer)
+	}
+	if !isBrowserUA(uaHarmonyWeChat) {
+		t.Fatal("OpenHarmony 微信 UA 应走登记页分支")
+	}
+
+	hDev := f.create(t, `{"fid":`+itoa(f.fid)+`,"mode":"pair"}`)
+	page := f.get(hDev.Token, "", uaHarmonyWeChat)
+	if page.Code != http.StatusOK || strings.Contains(page.Body.String(), "电脑浏览器打开不会登记设备") {
+		t.Fatalf("鸿蒙手机打开登记页不应被当成电脑: code=%d body=%.240s", page.Code, page.Body.String())
+	}
+	if !strings.Contains(page.Body.String(), "V2Box") {
+		t.Fatalf("登记页应包含 V2Box 一键导入项")
+	}
+	rep := f.report(hDev.Token, uaHarmonyWeChat, `{"screen":"412x915@3"}`)
+	if rep.Code != http.StatusOK {
+		t.Fatalf("鸿蒙手机上报应成功, 得到 %d: %s", rep.Code, rep.Body.String())
+	}
+	gotH := f.device(t, hDev.ID)
+	if gotH.Status != storage.MobileStatusActive || gotH.Platform != "harmonyos" || gotH.OSVersion != "7.0" || gotH.Label != "HarmonyOS 7.0" {
+		t.Fatalf("鸿蒙手机入库状态不对: %+v", gotH)
+	}
+
+	// 2. iOS V2Box 直接粘贴手机专属链接：即使账号开启严格模式，也应 200 返回订阅并完成认领
+	uaV2BoxIOS := "V2Box 10.2.0/iOS 27.2.1"
+	if isBrowserUA(uaV2BoxIOS) {
+		t.Fatal("V2Box UA 不应被当成浏览器")
+	}
+	vDev := f.create(t, `{"fid":`+itoa(f.fid)+`,"mode":"pair"}`)
+	sub := f.get(vDev.Token, "", uaV2BoxIOS)
+	if sub.Code != http.StatusOK || strings.HasPrefix(sub.Header().Get("Content-Type"), "text/html") || sub.Body.Len() == 0 {
+		t.Fatalf("严格模式下 V2Box 使用手机专属链接应 200 返回订阅, 得到 %d %s %s", sub.Code, sub.Header().Get("Content-Type"), sub.Body.String())
+	}
+	gotV := f.device(t, vDev.ID)
+	if gotV.Status != storage.MobileStatusActive || gotV.Platform != "ios" || gotV.Client != "v2box" || gotV.Label != "iPhone · v2box" || gotV.PullCount != 1 {
+		t.Fatalf("V2Box 认领信息不对: %+v", gotV)
+	}
+}

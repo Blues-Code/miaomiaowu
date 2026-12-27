@@ -150,6 +150,17 @@ func detectMobileAutoClient(ua string) (string, string, string) {
 		return "ios", "egern", "iPhone · Egern"
 	case strings.Contains(low, "sfi/"):
 		return "ios", "sing-box", "iPhone · sing-box"
+	case strings.Contains(low, "v2box"):
+		switch {
+		case strings.Contains(low, "ios") || strings.Contains(low, "iphone") || strings.Contains(low, "ipad"):
+			return "ios", "v2box", "iPhone · V2Box"
+		case strings.Contains(low, "openharmony") || strings.Contains(low, "harmonyos"):
+			return "harmonyos", "v2box", "HarmonyOS · V2Box"
+		case strings.Contains(low, "android"):
+			return "android", "v2box", "Android · V2Box"
+		default:
+			return "", "v2box", "V2Box"
+		}
 	default:
 		return "", "", ""
 	}

@@ -73,9 +73,9 @@ const (
 	MobileStatusPending = "pending"
 	MobileStatusActive  = "active"
 
-	// MobilePairTTL 扫码配对码的有效期:二维码展示出来到手机扫完,10 分钟足够,
-	// 再长就会让截图外泄的二维码长时间可用。
-	MobilePairTTL = 10 * time.Minute
+	// MobilePairTTL 扫码/微信转发手机专属配对码的有效期: 24 小时内首次打开登记页或导入客户端即自动锁定为该手机(active),
+	// 既方便微信发给本人/好友导入,又仍严格保持一机一码、随时可单台吊销。
+	MobilePairTTL = 24 * time.Hour
 
 	mobileAutoIDPrefix = "auto-"
 	mobileUAMaxLen     = 180
@@ -315,6 +315,8 @@ func normalizeMobilePlatform(p string) string {
 		return "ios"
 	case "android":
 		return "android"
+	case "harmonyos", "openharmony":
+		return "harmonyos"
 	default:
 		return ""
 	}
@@ -383,7 +385,7 @@ func (r *TrafficRepository) CreateMobileDevice(ctx context.Context, in MobileDev
 
 // mobilePairReuseMinLeft 复用待扫码记录时要求的最短剩余有效期:快过期的码展示出来
 // 没扫完就失效,体验更差,不如直接换新。
-const mobilePairReuseMinLeft = time.Minute
+const mobilePairReuseMinLeft = 10 * time.Minute
 
 // reusablePair 查找可复用的待扫码记录(同一用户、同一订阅、未吊销、剩余有效期足够)。
 func (r *TrafficRepository) reusablePair(ctx context.Context, fid int64, owner string) (MobileDevice, error) {
@@ -569,7 +571,11 @@ func (r *TrafficRepository) RecordMobileSighting(ctx context.Context, token stri
 // model 传展示用机型(有产品名用产品名);它本身已以平台前缀开头时(iPhone 候选
 // "iPhone 15 / 15 Pro")直接用,避免出现 "iPhone · iPhone 15"。
 func defaultMobileLabel(platform, model, osVersion, client string) string {
-	prefix := map[string]string{"android": "Android", "ios": "iPhone"}[platform]
+	prefix := map[string]string{
+		"android":   "Android",
+		"ios":       "iPhone",
+		"harmonyos": "HarmonyOS",
+	}[platform]
 	if prefix == "" {
 		prefix = "手机"
 	}
@@ -578,6 +584,9 @@ func defaultMobileLabel(platform, model, osVersion, client string) string {
 	}
 	for _, detail := range []string{model, osVersionLabel(platform, osVersion), client} {
 		if detail != "" {
+			if strings.HasPrefix(detail, prefix+" ") {
+				return detail
+			}
 			return prefix + " · " + detail
 		}
 	}
@@ -588,10 +597,14 @@ func osVersionLabel(platform, v string) string {
 	if v == "" {
 		return ""
 	}
-	if platform == "ios" {
+	switch platform {
+	case "ios":
 		return "iOS " + v
+	case "harmonyos":
+		return "HarmonyOS " + v
+	default:
+		return "Android " + v
 	}
-	return "Android " + v
 }
 
 // TouchAutoMobileDevice 在用户用普通订阅链接拉取时,按 UA 自动登记/刷新一条"未验证"的手机记录。
@@ -600,7 +613,7 @@ func (r *TrafficRepository) TouchAutoMobileDevice(ctx context.Context, fid int64
 	if r == nil || r.db == nil || fid <= 0 || client == "" {
 		return
 	}
-	if platform != "ios" {
+	if platform != "ios" && platform != "harmonyos" {
 		platform = "android"
 	}
 	autoID := mobileAutoIDPrefix + strconv.FormatInt(fid, 10) + "-" + platform + "-" + strings.ToLower(strings.TrimSpace(client))

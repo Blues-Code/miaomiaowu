@@ -275,7 +275,9 @@ func (b mobileReportBody) toDetails(platform, model, osVersion, ua string) *stor
 	}
 	browser := devicedb.ParseBrowser(ua)
 	d.Browser, d.BrowserVersion, d.InApp = browser.Name, truncate(browser.Version, 24), browser.InApp
-	mobileProductResolvers[platform](d, model, osVersion, b.Screen)
+	if fn := mobileProductResolvers[platform]; fn != nil {
+		fn(d, model, osVersion, b.Screen)
+	}
 	return d
 }
 
@@ -286,6 +288,13 @@ var mobileProductResolvers = map[string]func(d *storage.MobileDeviceDetails, mod
 		if p, ok := devicedb.LookupAndroid(model); ok {
 			d.Brand, d.Product = p.Brand, p.Display
 		}
+	},
+	"harmonyos": func(d *storage.MobileDeviceDetails, model, _, _ string) {
+		if p, ok := devicedb.LookupAndroid(model); ok {
+			d.Brand, d.Product = p.Brand, p.Display
+			return
+		}
+		d.Brand = "Huawei"
 	},
 	"ios": func(d *storage.MobileDeviceDetails, _, osVersion, screen string) {
 		d.Brand = "Apple"
@@ -374,6 +383,8 @@ func uaMobilePlatform(ua string) string {
 	switch {
 	case strings.Contains(low, "iphone"), strings.Contains(low, "ipad"), strings.Contains(low, "ipod"):
 		return "ios"
+	case strings.Contains(low, "openharmony"), strings.Contains(low, "harmonyos"):
+		return "harmonyos"
 	case strings.Contains(low, "android"):
 		return "android"
 	default:
@@ -386,11 +397,16 @@ var (
 	androidUARe = regexp.MustCompile(`Android ([0-9.]+)(?:; ([^;)]+?))?(?: Build/[^;)]*)?[;)]`)
 	// iOS UA 形如 "iPhone; CPU iPhone OS 17_5 like Mac OS X"。
 	iosUARe = regexp.MustCompile(`OS (\d+(?:_\d+)*) like Mac OS X`)
+	// HarmonyOS NEXT / OpenHarmony UA 形如 "Phone; OpenHarmony 7.0" 或 "HarmonyOS 5.0"。
+	harmonyUARe = regexp.MustCompile(`(?:OpenHarmony|HarmonyOS)[ /]([0-9.]+)`)
 )
 
-// parseMobileUA 在拿不到 UA Client Hints(iOS Safari、旧版 Chrome)时,从传统 UA 里尽量解析机型与系统版本。
+// parseMobileUA 在拿不到 UA Client Hints(iOS Safari、旧版 Chrome、鸿蒙浏览器)时,从传统 UA 里尽量解析机型与系统版本。
 // Chrome 的 UA 精简会把机型写成 "K",这种占位值丢弃。
 func parseMobileUA(ua string) (model, osVersion string) {
+	if m := harmonyUARe.FindStringSubmatch(ua); m != nil {
+		return "", m[1]
+	}
 	if m := androidUARe.FindStringSubmatch(ua); m != nil {
 		osVersion = m[1]
 		if name := strings.TrimSpace(m[2]); name != "" && name != "K" && !strings.EqualFold(name, "wv") {
@@ -443,7 +459,7 @@ h1{font-size:20px;margin:0 0 4px}.muted{color:#94a3b8;font-size:13px}
 <h1>无法使用此链接</h1><p class="err">{{.Error}}</p>
 {{else}}
 <h1>{{.SubName}}</h1><p class="muted">手机专属订阅 · 扫码即登记</p>
-{{if .InWeChat}}<div class="card err">微信内无法唤起代理客户端，请点右上角「…」选择「在浏览器打开」。</div>{{end}}
+{{if .InWeChat}}<div class="card err">微信内无法直接拉起代理客户端：你可以直接点下方「复制订阅链接」粘贴进客户端导入，或点右上角「…」在系统浏览器打开后一键拉起。</div>{{end}}
 {{if not .Platform}}
 <div class="card err">请用手机扫描面板上的二维码打开此页面，电脑浏览器打开不会登记设备。</div>
 {{else}}
@@ -465,10 +481,18 @@ h1{font-size:20px;margin:0 0 4px}.muted{color:#94a3b8;font-size:13px}
     android: [
       ["v2rayNG", "v2rayng://install-sub?url=" + enc(base) + "#" + enc(name)],
       ["Clash Meta / FlClash", "clash://install-config?url=" + enc(base) + "&name=" + enc(name)],
+      ["V2Box", "v2box://install-sub?url=" + enc(base) + "&name=" + enc(name)],
+      ["sing-box", "sing-box://import-remote-profile?url=" + enc(base) + "#" + enc(name)]
+    ],
+    harmonyos: [
+      ["Clash Meta / FlClash", "clash://install-config?url=" + enc(base) + "&name=" + enc(name)],
+      ["v2rayNG", "v2rayng://install-sub?url=" + enc(base) + "#" + enc(name)],
+      ["V2Box", "v2box://install-sub?url=" + enc(base) + "&name=" + enc(name)],
       ["sing-box", "sing-box://import-remote-profile?url=" + enc(base) + "#" + enc(name)]
     ],
     ios: [
       ["Shadowrocket", "shadowrocket://add/sub://" + btoa(base) + "?remark=" + enc(name)],
+      ["V2Box", "v2box://install-sub?url=" + enc(base) + "&name=" + enc(name)],
       ["Stash", "stash://install-config?url=" + enc(base) + "&name=" + enc(name)],
       ["Loon", "loon://import?sub=" + enc(base) + "&name=" + enc(name)],
       ["Surge", "surge:///install-config?url=" + enc(base)]

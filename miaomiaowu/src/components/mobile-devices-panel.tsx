@@ -151,6 +151,7 @@ const CLIENT_LABELS: Record<string, string> = {
   clash: "Clash Meta / FlClash",
   v2ray: "v2rayNG",
   v2rayng: "v2rayNG",
+  v2box: "V2Box",
   shadowrocket: "Shadowrocket",
   stash: "Stash",
   surge: "Surge",
@@ -164,6 +165,7 @@ const CLIENT_LABELS: Record<string, string> = {
 const PLATFORM_LABELS: Record<string, string> = {
   android: "Android",
   ios: "iOS",
+  harmonyos: "HarmonyOS",
 };
 
 function osLabel(d: MobileDeviceRecord): string {
@@ -304,7 +306,7 @@ export function useMobileDeviceActions(scope: MobileDeviceScope) {
     async createManual(input: {
       fid: number;
       label: string;
-      platform: "android" | "ios";
+      platform: "android" | "ios" | "harmonyos";
     }): Promise<MobileDeviceRecord | null> {
       try {
         const res = await api.post<{ device: MobileDeviceRecord }>(base, {
@@ -450,12 +452,23 @@ export function MobilePairQR({
         <QRCodeCanvas value={url} size={size} level="M" />
       </div>
       <span className="text-center text-xs text-muted-foreground">
-        用手机相机或微信扫码：自动识别机型并引导导入（国内裸网直连秒开）
-        <br />
-        也可在 v2rayNG / 小火箭里直接扫（只能记录客户端名称）
+        用手机相机或微信扫码，或复制专属链接发微信粘贴进 V2Box / 小火箭 / v2rayNG（国内裸网直连）
       </span>
+      <button
+        type="button"
+        onClick={() =>
+          void navigator.clipboard
+            .writeText(url)
+            .then(() => toast.success("已复制手机专属链接（24 小时内首次导入即绑定该手机）"))
+            .catch(() => toast.error("复制失败，请手动复制"))
+        }
+        className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground hover:border-primary/60 hover:text-primary"
+      >
+        <Copy className="size-3.5" />
+        复制手机专属链接（适合微信转发）
+      </button>
       <span className="text-[11px] text-amber-600">
-        等待扫码…（10 分钟内有效，仅限一台手机）
+        等待扫码或导入…（24 小时内有效，仅限一台手机，导入后永久绑定）
       </span>
     </div>
   );
@@ -922,6 +935,7 @@ export function AddPhoneDialog({
   subs,
   devices,
   defaultFid,
+  defaultMode = "pair",
   scope = "admin",
 }: {
   open: boolean;
@@ -929,21 +943,23 @@ export function AddPhoneDialog({
   subs: SubMetaEntry[];
   devices: MobileDeviceRecord[];
   defaultFid?: number;
+  defaultMode?: "pair" | "manual";
   scope?: MobileDeviceScope;
 }) {
   const qc = useQueryClient();
   const actions = useMobileDeviceActions(scope);
   const [fid, setFid] = useState<number>(defaultFid ?? 0);
-  const [mode, setMode] = useState<"pair" | "manual">("pair");
+  const [mode, setMode] = useState<"pair" | "manual">(defaultMode);
   const [pairId, setPairId] = useState<string | null>(null);
   const [label, setLabel] = useState("");
-  const [platform, setPlatform] = useState<"android" | "ios">("android");
+  const [platform, setPlatform] = useState<"android" | "ios" | "harmonyos">("android");
 
   useEffect(() => {
     if (open) {
       setFid(defaultFid ?? 0);
+      setMode(defaultMode);
     }
-  }, [open, defaultFid]);
+  }, [open, defaultFid, defaultMode]);
 
   const effectiveFid = fid || defaultFid || subs[0]?.id || 0;
   const pairDevice = devices.find((d) => d.id === pairId) ?? null;
@@ -1063,7 +1079,7 @@ export function AddPhoneDialog({
                 className="h-9 w-full rounded-md border border-border bg-background px-2"
               />
               <div className="flex gap-1.5">
-                {(["android", "ios"] as const).map((p) => (
+                {(["android", "ios", "harmonyos"] as const).map((p) => (
                   <button
                     key={p}
                     type="button"
