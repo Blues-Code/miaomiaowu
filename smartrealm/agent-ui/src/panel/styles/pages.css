@@ -50,12 +50,56 @@
   }
   .filter-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
   .chip {
+    display: inline-flex; align-items: center; gap: 5px;
     height: 27px; padding: 0 11px; border-radius: 99px;
     border: 1px solid var(--border); background: var(--card); color: var(--text-2);
     font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap; transition: all 0.14s;
   }
   .chip:hover { color: var(--text); border-color: var(--border-strong); }
+  .chip.has-active:not(.active) { border-color: var(--accent-ring); color: var(--accent); background: var(--accent-soft); }
   .chip.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .chip-live-dot {
+    width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0;
+    background: var(--green); box-shadow: 0 0 0 2px rgba(22, 163, 74, 0.22);
+  }
+  .chip.active .chip-live-dot { background: #86efac; box-shadow: none; }
+
+  .node-groups { display: flex; flex-direction: column; gap: 14px; }
+  .node-groups-empty {
+    padding: 36px 16px; text-align: center; font-size: 13px; color: var(--muted);
+    background: var(--card); border: 1px dashed var(--border); border-radius: 12px;
+  }
+  .node-group {
+    display: flex; flex-direction: column; gap: 9px;
+    padding: 12px 13px 13px; border-radius: 14px;
+    background: var(--card); border: 1px solid var(--border);
+    box-shadow: var(--shadow-sm);
+  }
+  .node-group.active-group {
+    border-color: var(--accent-ring);
+    background: linear-gradient(180deg, var(--accent-soft) 0%, var(--card) 58px);
+  }
+  .node-group-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    width: 100%; padding: 0 2px; border: 0; background: transparent;
+    cursor: pointer; text-align: left; color: var(--text);
+  }
+  .node-group-title-wrap { display: inline-flex; align-items: center; gap: 7px; min-width: 0; }
+  .node-group-chevron { color: var(--muted); transition: transform 0.16s ease; flex-shrink: 0; }
+  .node-group-chevron.collapsed { transform: rotate(-90deg); }
+  .node-group-name { font-size: 13.5px; font-weight: 700; color: var(--text); letter-spacing: -0.01em; }
+  .node-group-count {
+    font-size: 11px; font-weight: 600; color: var(--muted);
+    padding: 1px 7px; border-radius: 99px; background: var(--card-2);
+  }
+  .node-group-live-badge {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-size: 11px; font-weight: 700; color: var(--green);
+    padding: 2px 8px; border-radius: 99px;
+    background: var(--green-soft); border: 1px solid rgba(20, 122, 83, 0.25);
+  }
+  .node-group-meta { display: inline-flex; align-items: center; gap: 8px; font-size: 11.5px; flex-shrink: 0; }
+  .node-group-muted { color: var(--muted); font-size: 11.5px; }
 
   .node-grid {
     display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px;
