@@ -835,7 +835,7 @@ export function Trends({
   onSelectDevice?: (deviceId: string | null) => void;
   onResetAll?: () => void;
 }) {
-  const [days, set] = useState(1);
+  const [range, setRange] = useState<"24h" | "today" | "7d" | "30d">("24h");
   const [mode, setMode] = useState<"combo" | "bar" | "line">("combo");
   const people = id
     ? [data.clients[id]].filter(Boolean)
@@ -847,27 +847,40 @@ export function Trends({
       ? scopedDevices.find((d) => d.device === deviceId) ?? null
       : null;
 
-  const end = Math.floor(data.time / 3600),
-    today = Math.floor((end + 8) / 24) * 24 - 8;
-  const start = today - (days - 1) * 24;
-  const points = Array.from(
-    { length: days === 1 ? end - start + 1 : days },
-    (_, i) => ({
-      label:
-        days === 1
-          ? String(i).padStart(2, "0") + ":00"
-          : date((start + 24 * i) * 3600),
+  const hourly = range === "24h" || range === "today";
+  const days = range === "30d" ? 30 : range === "7d" ? 7 : 1;
+  const end = Math.floor(data.time / 3600);
+  const today = Math.floor((end + 8) / 24) * 24 - 8;
+  const start =
+    range === "24h"
+      ? end - 23
+      : range === "today"
+        ? today
+        : today - (days - 1) * 24;
+  const pointCount = hourly ? 24 : days;
+  const points = Array.from({ length: pointCount }, (_, i) => {
+    const bucket = start + (hourly ? i : 24 * i);
+    const localHour = ((bucket + 8) % 24 + 24) % 24;
+    return {
+      label: hourly
+        ? String(localHour).padStart(2, "0") + ":00"
+        : date(bucket * 3600),
+      fullLabel: hourly
+        ? `${date(bucket * 3600)} ${String(localHour).padStart(2, "0")}:00`
+        : date(bucket * 3600),
       up: null as null | number,
       down: null as null | number,
       total: null as null | number,
-    }),
-  );
+    };
+  });
   let total = 0;
   if (activeDevice) {
     const devHist = activeDevice.traffic?.history ?? [];
     if (devHist.length > 0) {
       devHist.forEach(([bucket, u, d]) => {
-        const p = points[Math.floor((bucket - start) / (days === 1 ? 1 : 24))];
+        if (bucket < start || bucket > end) return;
+        const idx = Math.floor((bucket - start) / (hourly ? 1 : 24));
+        const p = points[idx];
         if (p) {
           p.up = (p.up ?? 0) + u;
           p.down = (p.down ?? 0) + d;
@@ -879,7 +892,10 @@ export function Trends({
       activeDevice.traffic &&
       activeDevice.traffic.todayUp + activeDevice.traffic.todayDown > 0
     ) {
-      const p = points[points.length - 1];
+      const curIdx = hourly
+        ? Math.min(points.length - 1, Math.max(0, end - start))
+        : points.length - 1;
+      const p = points[curIdx];
       if (p) {
         p.up = activeDevice.traffic.todayUp;
         p.down = activeDevice.traffic.todayDown;
@@ -890,7 +906,9 @@ export function Trends({
   } else {
     people.forEach((c) =>
       c.history.forEach(([bucket, u, d]) => {
-        const p = points[Math.floor((bucket - start) / (days === 1 ? 1 : 24))];
+        if (bucket < start || bucket > end) return;
+        const idx = Math.floor((bucket - start) / (hourly ? 1 : 24));
+        const p = points[idx];
         if (p) {
           p.up = (p.up ?? 0) + u;
           p.down = (p.down ?? 0) + d;
@@ -989,14 +1007,21 @@ export function Trends({
             ))}
           </div>
           <div className={s.tabs} role="group" aria-label="时间范围">
-            {[1, 7, 30].map((n) => (
+            {(
+              [
+                ["24h", "近 24h"],
+                ["today", "今日"],
+                ["7d", "近 7 天"],
+                ["30d", "近 30 天"],
+              ] as const
+            ).map(([k, label]) => (
               <button
-                key={n}
+                key={k}
                 type="button"
-                aria-pressed={days === n}
-                onClick={() => set(n)}
+                aria-pressed={range === k}
+                onClick={() => setRange(k)}
               >
-                {n === 1 ? "今日" : "近 " + n + " 天"}
+                {label}
               </button>
             ))}
           </div>
@@ -1007,17 +1032,23 @@ export function Trends({
       <div className={s.trendKpiStrip}>
         <div className={s.trendKpiMetrics}>
           <div className={s.trendKpiItem}>
-            <span>{days === 1 ? "今日合计" : `近 ${days} 天合计`}</span>
+            <span>
+              {range === "24h"
+                ? "近 24h 合计"
+                : range === "today"
+                  ? "今日合计"
+                  : `近 ${days} 天合计`}
+            </span>
             <b>{bytes(total)}</b>
           </div>
           <i className={s.trendKpiDiv} aria-hidden />
           <div className={s.trendKpiItem}>
-            <span>{days === 1 ? "小时峰值" : "单日峰值"}</span>
+            <span>{hourly ? "小时峰值" : "单日峰值"}</span>
             <b>{peak > 0 ? bytes(peak) : "—"}</b>
           </div>
           <i className={s.trendKpiDiv} aria-hidden />
           <div className={s.trendKpiItem}>
-            <span>{days === 1 ? "活跃时均" : "活跃日均"}</span>
+            <span>{hourly ? "活跃时均" : "活跃日均"}</span>
             <b>{avgBucket > 0 ? bytes(avgBucket) : "—"}</b>
           </div>
         </div>
@@ -1147,7 +1178,7 @@ export function Trends({
               fontSize={11}
             />
             <YAxis
-              width={52}
+              width={62}
               tickLine={false}
               axisLine={false}
               fontSize={10.5}
@@ -1156,6 +1187,10 @@ export function Trends({
             />
             <Tooltip
               contentStyle={tip}
+              labelFormatter={(_, payload) =>
+                (payload?.[0]?.payload as { fullLabel?: string } | undefined)
+                  ?.fullLabel ?? ""
+              }
               formatter={(v) => bytes(Number(v))}
               cursor={{
                 fill: showBars ? "color-mix(in srgb, var(--muted) 70%, transparent)" : "transparent",
