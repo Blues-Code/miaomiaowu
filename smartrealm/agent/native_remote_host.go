@@ -21,38 +21,95 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/pion/webrtc/v4"
 )
 
 //go:embed ui_dist/remote_viewer.html
 var nativeRemoteViewerHTML []byte
 
 type nativeViewerSession struct {
-	id           string
-	peer         string
-	remoteAddr   string
-	conn         *websocket.Conn
-	cancel       context.CancelFunc
-	sendCh       chan []byte
-	wantH264     bool
-	needKeyFrame atomic.Bool
-	closed       atomic.Bool
+	id             string
+	peer           string
+	remoteAddr     string
+	conn           *websocket.Conn
+	cancel         context.CancelFunc
+	sendCh         chan []byte
+	wantH264       bool
+	needKeyFrame   atomic.Bool
+	rtcVideoActive atomic.Bool
+	closed         atomic.Bool
+
+	rtcMu         sync.Mutex
+	rtcPeer       *nativeWebRTCPeer
+	pendingRTCICE []webrtc.ICECandidateInit
+}
+
+func (s *nativeViewerSession) getRTCPeer() *nativeWebRTCPeer {
+	s.rtcMu.Lock()
+	p := s.rtcPeer
+	s.rtcMu.Unlock()
+	return p
+}
+
+func (s *nativeViewerSession) queueOrAddRTCICE(init webrtc.ICECandidateInit) {
+	s.rtcMu.Lock()
+	p := s.rtcPeer
+	if p == nil {
+		if len(s.pendingRTCICE) < 64 {
+			s.pendingRTCICE = append(s.pendingRTCICE, init)
+		}
+		s.rtcMu.Unlock()
+		return
+	}
+	s.rtcMu.Unlock()
+	p.AddRemoteICE(init)
+}
+
+func (s *nativeViewerSession) setRTCPeer(p *nativeWebRTCPeer) {
+	s.rtcMu.Lock()
+	old := s.rtcPeer
+	s.rtcPeer = p
+	queued := s.pendingRTCICE
+	s.pendingRTCICE = nil
+	s.rtcMu.Unlock()
+	if old != nil && old != p {
+		old.Close()
+	}
+	for _, c := range queued {
+		p.AddRemoteICE(c)
+	}
+}
+
+func (s *nativeViewerSession) closeRTCPeer() {
+	s.rtcVideoActive.Store(false)
+	s.rtcMu.Lock()
+	old := s.rtcPeer
+	s.rtcPeer = nil
+	s.pendingRTCICE = nil
+	s.rtcMu.Unlock()
+	if old != nil {
+		old.Close()
+	}
 }
 
 type nativeRemoteHost struct {
 	driver nativeRemoteDriver
 
-	mu           sync.Mutex
-	running      bool
-	ln           net.Listener
-	srv          *http.Server
-	accessToken  string               // current 6-char temporary code
-	sessionKey   string               // random HttpOnly cookie value issued upon ticket redemption
-	tickets      map[string]time.Time // single-use 256-bit redemption tickets issued after /sr-auth
-	sessions     map[string]*nativeViewerSession
-	capActive    bool
-	capCfg       nativeCaptureConfig
-	activeDispID string
-	lastKeyFrame []byte // cached latest H.264 IDR or full JPEG binary packet for instant join
+	mu            sync.Mutex
+	running       bool
+	ln            net.Listener
+	srv           *http.Server
+	accessToken   string               // current 6-char temporary code
+	sessionKey    string               // random HttpOnly cookie value issued upon ticket redemption
+	tickets       map[string]time.Time // single-use 256-bit redemption tickets issued after /sr-auth
+	sessions      map[string]*nativeViewerSession
+	capActive     bool
+	capCfg        nativeCaptureConfig
+	activeDispID  string
+	lastKeyFrame  []byte // cached latest H.264 IDR or full JPEG binary packet for instant join
+	iceProvider   func() []pubSignalICEServer
+	lastAdaptAt   time.Time
+	lastAdaptKbps int
 }
 
 func newNativeRemoteHost() *nativeRemoteHost {
@@ -90,6 +147,83 @@ func randomTempCode6() string {
 
 func (h *nativeRemoteHost) Platform() string {
 	return h.driver.Platform()
+}
+
+func (h *nativeRemoteHost) SetICEServerProvider(fn func() []pubSignalICEServer) {
+	h.mu.Lock()
+	h.iceProvider = fn
+	h.mu.Unlock()
+}
+
+func (h *nativeRemoteHost) getICEServers() []pubSignalICEServer {
+	h.mu.Lock()
+	fn := h.iceProvider
+	h.mu.Unlock()
+	if fn != nil {
+		if servers := fn(); len(servers) > 0 {
+			return servers
+		}
+	}
+	var urls []string
+	if host := extractHostFromOrigin(cnEntryOrigin); host != "" {
+		urls = append(urls, "stun:"+host+":3478")
+	}
+	for _, s := range fallbackPublicSTUN {
+		urls = append(urls, s.URLs...)
+	}
+	return []pubSignalICEServer{{URLs: urls}}
+}
+
+// applyAdaptiveBitrateKbps smoothly adjusts encoder target bitrate based on the
+// minimum GCC send-side bandwidth estimate across active WebRTC viewers (with hysteresis).
+func (h *nativeRemoteHost) applyAdaptiveBitrateKbps() {
+	h.mu.Lock()
+	if !h.capActive || h.capCfg.Codec != "h264" {
+		h.mu.Unlock()
+		return
+	}
+	maxKbps := h.capCfg.MaxMbps * 1000
+	if maxKbps <= 0 {
+		maxKbps = 12000
+	}
+	minBWE := 0
+	for _, s := range h.sessions {
+		p := s.getRTCPeer()
+		if p != nil && p.connected.Load() {
+			k := p.CurrentBWEKbps()
+			if k > 0 && (minBWE == 0 || k < minBWE) {
+				minBWE = k
+			}
+		}
+	}
+	if minBWE <= 0 {
+		h.mu.Unlock()
+		return
+	}
+	target := minBWE
+	if target < 1200 {
+		target = 1200
+	}
+	if target > maxKbps {
+		target = maxKbps
+	}
+	now := time.Now()
+	prev := h.lastAdaptKbps
+	if prev > 0 {
+		diff := target - prev
+		if diff < 0 {
+			diff = -diff
+		}
+		if now.Sub(h.lastAdaptAt) < 600*time.Millisecond || (diff*100 < prev*12 && diff < 500) {
+			h.mu.Unlock()
+			return
+		}
+	}
+	h.lastAdaptAt = now
+	h.lastAdaptKbps = target
+	h.mu.Unlock()
+
+	h.driver.SetBitrateKbps(target)
 }
 
 func (h *nativeRemoteHost) CheckPermissions() nativePermStatus {
@@ -246,6 +380,7 @@ func (h *nativeRemoteHost) Stop() {
 
 	for _, s := range sessions {
 		s.closed.Store(true)
+		s.closeRTCPeer()
 		if s.cancel != nil {
 			s.cancel()
 		}
@@ -653,11 +788,13 @@ func (h *nativeRemoteHost) removeSession(sid string) {
 	if stopCap {
 		h.capActive = false
 		h.lastKeyFrame = nil
+		h.lastAdaptKbps = 0
 	}
 	h.mu.Unlock()
 
 	if ok && sess != nil {
 		sess.closed.Store(true)
+		sess.closeRTCPeer()
 		if sess.cancel != nil {
 			sess.cancel()
 		}
@@ -704,6 +841,8 @@ func (h *nativeRemoteHost) sendHello(ctx context.Context, sess *nativeViewerSess
 		"accessibility":   perms.Accessibility,
 		"screenRecording": perms.ScreenRecording,
 		"codec":           codec,
+		"webrtc":          h.driver.Platform() == "macos",
+		"iceServers":      h.getICEServers(),
 	})
 }
 
@@ -737,6 +876,13 @@ func (h *nativeRemoteHost) onEncodedFrame(f nativeFrame) {
 	needForceKey := false
 	for _, s := range targets {
 		if f.Codec == remoteCodecH264 {
+			if p := s.getRTCPeer(); p != nil && p.connected.Load() {
+				p.EnqueueFrame(f)
+				// Once the browser confirms WebRTC <video> playback, stop sending duplicate WS frames
+				if s.rtcVideoActive.Load() {
+					continue
+				}
+			}
 			if f.IsKey {
 				// Keyframe clears any previous P-frame drop gap cleanly
 				for len(s.sendCh) > 0 {
@@ -805,6 +951,13 @@ func (h *nativeRemoteHost) onEncodedFrame(f nativeFrame) {
 }
 
 func (h *nativeRemoteHost) handleViewerMessage(ctx context.Context, sess *nativeViewerSession, raw []byte) {
+	replyWS := func(v any) {
+		h.sendJSON(ctx, sess.conn, v)
+	}
+	h.handleControlMessage(ctx, sess, raw, replyWS)
+}
+
+func (h *nativeRemoteHost) handleControlMessage(ctx context.Context, sess *nativeViewerSession, raw []byte, reply func(any)) {
 	var msg struct {
 		Type      string   `json:"type"`
 		T         int64    `json:"t"`
@@ -816,6 +969,10 @@ func (h *nativeRemoteHost) handleViewerMessage(ctx context.Context, sess *native
 		Quality   int      `json:"quality"`
 		MaxWidth  int      `json:"maxWidth"`
 		MaxHeight int      `json:"maxHeight"`
+		// WebRTC signaling over authenticated WS
+		SDP       string          `json:"sdp"`
+		Candidate json.RawMessage `json:"candidate"`
+		Active    bool            `json:"active"`
 		// Mouse / Wheel / Key / Text / Clipboard
 		Ev     string  `json:"ev"`
 		NX     float64 `json:"nx"`
@@ -837,7 +994,30 @@ func (h *nativeRemoteHost) handleViewerMessage(ctx context.Context, sess *native
 
 	switch msg.Type {
 	case "ping":
-		h.sendJSON(ctx, sess.conn, map[string]any{"type": "pong", "t": msg.T})
+		reply(map[string]any{"type": "pong", "t": msg.T})
+	case "rtc_offer":
+		go func(sdp string) {
+			ansSDP, err := h.startWebRTCPeer(ctx, sess, sdp)
+			if err != nil {
+				log.Printf("native-remote: rtc_offer failed (sid=%s): %v", sess.id, err)
+				h.sendJSON(ctx, sess.conn, map[string]any{"type": "rtc_error", "error": err.Error()})
+				return
+			}
+			h.sendJSON(ctx, sess.conn, map[string]any{"type": "rtc_answer", "sdp": ansSDP})
+		}(msg.SDP)
+	case "rtc_ice":
+		if len(msg.Candidate) > 0 {
+			var init webrtc.ICECandidateInit
+			if json.Unmarshal(msg.Candidate, &init) == nil {
+				sess.queueOrAddRTCICE(init)
+			}
+		}
+	case "rtc_active":
+		sess.rtcVideoActive.Store(msg.Active)
+		if !msg.Active {
+			sess.needKeyFrame.Store(true)
+			h.driver.ForceKeyFrame()
+		}
 	case "hello":
 		supportsH264 := false
 		for _, c := range msg.Codecs {
@@ -870,6 +1050,7 @@ func (h *nativeRemoteHost) handleViewerMessage(ctx context.Context, sess *native
 			cfg.MaxHeight = msg.MaxHeight
 		}
 		h.capCfg = cfg
+		h.lastAdaptKbps = 0
 		h.mu.Unlock()
 		_ = h.driver.UpdateCapture(cfg)
 		h.driver.ForceKeyFrame()
@@ -896,8 +1077,12 @@ func (h *nativeRemoteHost) handleViewerMessage(ctx context.Context, sess *native
 				cfg.Codec = msg.Codec
 				h.lastKeyFrame = nil
 			}
+			if msg.Codec == "jpeg" {
+				sess.rtcVideoActive.Store(false)
+			}
 		}
 		h.capCfg = cfg
+		h.lastAdaptKbps = 0
 		h.mu.Unlock()
 		if needRestart {
 			_ = h.driver.StartCapture(cfg, h.onEncodedFrame)
@@ -945,7 +1130,7 @@ func (h *nativeRemoteHost) handleViewerMessage(ctx context.Context, sess *native
 			h.driver.SetClipboard(msg.Text)
 		} else {
 			txt := h.driver.GetClipboard()
-			h.sendJSON(ctx, sess.conn, map[string]any{"type": "clipboard", "text": txt})
+			reply(map[string]any{"type": "clipboard", "text": txt})
 		}
 	}
 }

@@ -2,6 +2,20 @@
 
 > 本文件由 [`smartrealm/agent/releases.json`](smartrealm/agent/releases.json) 自动生成，与桌面端更新弹窗、历史更新日志及 Web 控制台版本库共享同一份签名数据源。
 
+## v2.3.2 (2026-12-27) — 远程桌面传输层换心：真 WebRTC UDP RTP + GCC 动态码率 + 国内 UDP TURN 中继
+
+### 新增
+- 鼠键通道与视频彻底隔离：新增独立可靠控制通道与零重传 UDP 鼠标移动通道，高负载下光标与键盘依然跟手
+- 国内节点上线认证 Coturn UDP TURN 中继，并自动为 STUN 域名配置 Fake-IP / DIRECT 绕行，解决开启 TUN 后 P2P 打洞被劫持问题
+
+### 安全加固
+- 桌面客户端全面支持设备级 HMAC 签名订阅自动续签（遇到 401/403 自动通过心跳刷新签名链接）
+
+### 优化体验
+- 远程视频流彻底告别 TCP / 有序 SCTP 队头阻塞，升级为标准 WebRTC UDP RTP/SRTP 硬件视频轨（含 NACK / PLI 丢包快速恢复）
+- 控制端升级为原生 RTCPeerConnection + GPU 硬件 <video> 零拷贝渲染（playoutDelayHint=0 极低缓冲），实测延迟大幅降低
+- 接入 Pion GCC 发送端实时带宽估计与 macOS VideoToolbox 低延迟硬件码控，弱网平滑降码率不卡顿、不爆关键帧
+
 ## v2.3.1 (2026-12-27) — 全端发版记录与更新说明（Ed25519 签名校验）
 
 ### 新增

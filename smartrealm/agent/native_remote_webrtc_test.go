@@ -1,0 +1,508 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/cookiejar"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/pion/webrtc/v4"
+)
+
+type mockRTCRemoteDriver struct {
+	mu           sync.Mutex
+	onFrame      func(nativeFrame)
+	forceKeys    atomic.Int32
+	lastBitrate  atomic.Int32
+	mouseEvents  atomic.Int32
+	lastMouseNX  float64
+	lastMouseNY  float64
+	active       bool
+}
+
+func (d *mockRTCRemoteDriver) Platform() string                         { return "macos" }
+func (d *mockRTCRemoteDriver) CheckPermissions() nativePermStatus       { return nativePermStatus{true, true} }
+func (d *mockRTCRemoteDriver) RequestPermission(string)                 {}
+func (d *mockRTCRemoteDriver) ListDisplays() []nativeDisplay            { return []nativeDisplay{{ID: "1", Name: "Mock", Width: 1920, Height: 1080, IsPrimary: true}} }
+func (d *mockRTCRemoteDriver) ListDisplayModes(string) []nativeDisplayMode { return nil }
+func (d *mockRTCRemoteDriver) SetDisplayMode(string, int, int, int, bool) error { return nil }
+func (d *mockRTCRemoteDriver) StartCapture(_ nativeCaptureConfig, onFrame func(nativeFrame)) error {
+	d.mu.Lock()
+	d.onFrame = onFrame
+	d.active = true
+	d.mu.Unlock()
+	return nil
+}
+func (d *mockRTCRemoteDriver) UpdateCapture(nativeCaptureConfig) error { return nil }
+func (d *mockRTCRemoteDriver) SetBitrateKbps(kbps int)                 { d.lastBitrate.Store(int32(kbps)) }
+func (d *mockRTCRemoteDriver) ForceKeyFrame()                          { d.forceKeys.Add(1) }
+func (d *mockRTCRemoteDriver) StopCapture() {
+	d.mu.Lock()
+	d.active = false
+	d.onFrame = nil
+	d.mu.Unlock()
+}
+func (d *mockRTCRemoteDriver) InjectMouse(_ string, ev nativeMouseEvent) {
+	d.mu.Lock()
+	d.lastMouseNX = ev.NX
+	d.lastMouseNY = ev.NY
+	d.mu.Unlock()
+	d.mouseEvents.Add(1)
+}
+func (d *mockRTCRemoteDriver) InjectWheel(string, nativeWheelEvent) {}
+func (d *mockRTCRemoteDriver) InjectKey(nativeKeyEvent)             {}
+func (d *mockRTCRemoteDriver) InjectText(string)                    {}
+func (d *mockRTCRemoteDriver) GetClipboard() string                 { return "mock-clip" }
+func (d *mockRTCRemoteDriver) SetClipboard(string)                  {}
+
+func (d *mockRTCRemoteDriver) emit(f nativeFrame) {
+	d.mu.Lock()
+	cb := d.onFrame
+	d.mu.Unlock()
+	if cb != nil {
+		cb(f)
+	}
+}
+
+func TestNativeRemoteWebRTCRTPAndDualDataChannels(t *testing.T) {
+	prevLoop := testAllowLoopbackICE.Swap(true)
+	defer testAllowLoopbackICE.Store(prevLoop)
+
+	drv := &mockRTCRemoteDriver{}
+	h := newNativeRemoteHost()
+	h.driver = drv
+	h.SetICEServerProvider(func() []pubSignalICEServer { return nil })
+
+	if _, err := h.Start(28981); err != nil {
+		t.Fatalf("host start: %v", err)
+	}
+	defer h.Stop()
+
+	ticket := h.IssueRedeemTicket()
+	jar, _ := cookiejar.New(nil)
+	cli := &http.Client{Jar: jar, Timeout: 5 * time.Second}
+	resp, err := cli.Get("http://127.0.0.1:28981/t/" + ticket)
+	if err != nil {
+		t.Fatalf("redeem ticket: %v", err)
+	}
+	resp.Body.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	wsConn, _, err := websocket.Dial(ctx, "ws://127.0.0.1:28981/api/ws", &websocket.DialOptions{HTTPClient: cli})
+	if err != nil {
+		t.Fatalf("ws dial: %v", err)
+	}
+	defer wsConn.Close(websocket.StatusNormalClosure, "")
+
+	// Read host hello and verify webrtc=true
+	_, rawHello, err := wsConn.Read(ctx)
+	if err != nil {
+		t.Fatalf("read hello: %v", err)
+	}
+	var hello map[string]any
+	if err := json.Unmarshal(rawHello, &hello); err != nil {
+		t.Fatalf("parse hello: %v", err)
+	}
+	if hello["webrtc"] != true {
+		t.Fatalf("expected hello.webrtc=true, got %v", hello["webrtc"])
+	}
+
+	// Build viewer-side WebRTC PeerConnection with H.264 recvonly + TWCC + sr-ctrl & sr-move DataChannels
+	viewerAPI, err := newMediaWebRTCAPI(true, 6_000_000, 1_200_000, 12_000_000, nil)
+	if err != nil {
+		t.Fatalf("viewer api: %v", err)
+	}
+	vpc, err := viewerAPI.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatalf("viewer pc: %v", err)
+	}
+	defer vpc.Close()
+
+	if _, err := vpc.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{
+		Direction: webrtc.RTPTransceiverDirectionRecvonly,
+	}); err != nil {
+		t.Fatalf("add video transceiver: %v", err)
+	}
+
+	rtpReceived := make(chan struct{}, 1)
+	vpc.OnTrack(func(tr *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
+		if !strings.EqualFold(tr.Codec().MimeType, webrtc.MimeTypeH264) {
+			return
+		}
+		buf := make([]byte, 1500)
+		if n, _, rerr := tr.Read(buf); rerr == nil && n > 0 {
+			select {
+			case rtpReceived <- struct{}{}:
+			default:
+			}
+		}
+	})
+
+	ctrlOpen := make(chan struct{}, 1)
+	pongCh := make(chan float64, 1)
+	ctrlDC, err := vpc.CreateDataChannel("sr-ctrl", nil)
+	if err != nil {
+		t.Fatalf("create sr-ctrl: %v", err)
+	}
+	ctrlDC.OnOpen(func() {
+		select {
+		case ctrlOpen <- struct{}{}:
+		default:
+		}
+	})
+	ctrlDC.OnMessage(func(m webrtc.DataChannelMessage) {
+		var msg map[string]any
+		if json.Unmarshal(m.Data, &msg) == nil && msg["type"] == "pong" {
+			if tv, ok := msg["t"].(float64); ok {
+				select {
+				case pongCh <- tv:
+				default:
+				}
+			}
+		}
+	})
+
+	ordered := false
+	maxRetx := uint16(0)
+	moveOpen := make(chan struct{}, 1)
+	moveDC, err := vpc.CreateDataChannel("sr-move", &webrtc.DataChannelInit{
+		Ordered:        &ordered,
+		MaxRetransmits: &maxRetx,
+	})
+	if err != nil {
+		t.Fatalf("create sr-move: %v", err)
+	}
+	moveDC.OnOpen(func() {
+		select {
+		case moveOpen <- struct{}{}:
+		default:
+		}
+	})
+
+	vpc.OnICECandidate(func(c *webrtc.ICECandidate) {
+		if c == nil {
+			return
+		}
+		b, _ := json.Marshal(map[string]any{"type": "rtc_ice", "candidate": c.ToJSON()})
+		_ = wsConn.Write(ctx, websocket.MessageText, b)
+	})
+
+	offer, err := vpc.CreateOffer(nil)
+	if err != nil {
+		t.Fatalf("create offer: %v", err)
+	}
+	if err := vpc.SetLocalDescription(offer); err != nil {
+		t.Fatalf("set local offer: %v", err)
+	}
+	offerPayload, _ := json.Marshal(map[string]any{"type": "rtc_offer", "sdp": offer.SDP})
+	if err := wsConn.Write(ctx, websocket.MessageText, offerPayload); err != nil {
+		t.Fatalf("send offer: %v", err)
+	}
+
+	wsBinaryAfterActive := atomic.Int32{}
+	rtcActivated := atomic.Bool{}
+	rtcConnected := make(chan string, 1)
+
+	go func() {
+		for {
+			mt, raw, rerr := wsConn.Read(ctx)
+			if rerr != nil {
+				return
+			}
+			if mt == websocket.MessageBinary {
+				if rtcActivated.Load() {
+					wsBinaryAfterActive.Add(1)
+				}
+				continue
+			}
+			var m struct {
+				Type      string          `json:"type"`
+				SDP       string          `json:"sdp"`
+				Candidate json.RawMessage `json:"candidate"`
+				State     string          `json:"state"`
+				NetType   string          `json:"netType"`
+			}
+			if json.Unmarshal(raw, &m) != nil {
+				continue
+			}
+			switch m.Type {
+			case "rtc_answer":
+				_ = vpc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: m.SDP})
+			case "rtc_ice":
+				var cand webrtc.ICECandidateInit
+				if json.Unmarshal(m.Candidate, &cand) == nil {
+					_ = vpc.AddICECandidate(cand)
+				}
+			case "rtc_state":
+				if m.State == "connected" {
+					select {
+					case rtcConnected <- m.NetType:
+					default:
+					}
+				}
+			}
+		}
+	}()
+
+	select {
+	case netLabel := <-rtcConnected:
+		if netLabel == "" {
+			t.Fatalf("expected non-empty netType label")
+		}
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for WebRTC PeerConnection connected")
+	}
+
+	select {
+	case <-ctrlOpen:
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for sr-ctrl open")
+	}
+	select {
+	case <-moveOpen:
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for sr-move open")
+	}
+
+	// Confirm rtc_active=true suppresses duplicate WS binary frames
+	actBytes, _ := json.Marshal(map[string]any{"type": "rtc_active", "active": true})
+	if err := wsConn.Write(ctx, websocket.MessageText, actBytes); err != nil {
+		t.Fatalf("send rtc_active: %v", err)
+	}
+	time.Sleep(80 * time.Millisecond)
+	rtcActivated.Store(true)
+
+	// Emit synthetic Annex-B H.264 SPS + PPS + IDR frame -> must arrive over UDP RTP, NOT WS!
+	sampleH264 := []byte{
+		0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xe0, 0x1f, 0xda, 0x01, 0x40, 0x16, 0xe4,
+		0x00, 0x00, 0x00, 0x01, 0x68, 0xce, 0x3c, 0x80,
+		0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x00, 0x33, 0xff,
+	}
+	for i := 0; i < 4; i++ {
+		drv.emit(nativeFrame{
+			Codec:       remoteCodecH264,
+			IsKey:       true,
+			Width:       1920,
+			Height:      1080,
+			TimestampUs: uint64((i + 1) * 16667),
+			Data:        sampleH264,
+		})
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	select {
+	case <-rtpReceived:
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for H.264 RTP packet on viewer WebRTC track")
+	}
+
+	if got := wsBinaryAfterActive.Load(); got != 0 {
+		t.Fatalf("expected 0 duplicate WS binary frames after rtc_active=true, got %d", got)
+	}
+
+	// Verify sr-ctrl DataChannel ping/pong
+	if err := ctrlDC.SendText(`{"type":"ping","t":123456}`); err != nil {
+		t.Fatalf("send sr-ctrl ping: %v", err)
+	}
+	select {
+	case pv := <-pongCh:
+		if int64(pv) != 123456 {
+			t.Fatalf("unexpected pong timestamp: %v", pv)
+		}
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for sr-ctrl pong")
+	}
+
+	// Verify sr-move unordered DataChannel delivers mouse motion directly to driver
+	if err := moveDC.SendText(`{"type":"mouse","ev":"move","nx":0.42,"ny":0.73,"btn":0}`); err != nil {
+		t.Fatalf("send sr-move: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && drv.mouseEvents.Load() == 0 {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if drv.mouseEvents.Load() == 0 {
+		t.Fatalf("expected mouse move via sr-move DataChannel")
+	}
+	drv.mu.Lock()
+	nx, ny := drv.lastMouseNX, drv.lastMouseNY
+	drv.mu.Unlock()
+	if nx != 0.42 || ny != 0.73 {
+		t.Fatalf("unexpected mouse coords: (%.2f, %.2f)", nx, ny)
+	}
+
+	// Verify GCC adaptive bitrate callback smoothly updates driver bitrate within configured bounds
+	h.mu.Lock()
+	var activePeer *nativeWebRTCPeer
+	for _, s := range h.sessions {
+		activePeer = s.getRTCPeer()
+		break
+	}
+	h.mu.Unlock()
+	if activePeer == nil {
+		t.Fatalf("expected active WebRTC peer on host session")
+	}
+	activePeer.onGCCBitrateChange(4_500_000)
+	if got := drv.lastBitrate.Load(); got != 4500 {
+		t.Fatalf("expected adaptive bitrate 4500 kbps, got %d", got)
+	}
+	// Clamped floor at 1200 kbps on severe congestion
+	h.mu.Lock()
+	h.lastAdaptAt = time.Time{} // bypass debounce for unit test
+	h.mu.Unlock()
+	activePeer.onGCCBitrateChange(300_000)
+	if got := drv.lastBitrate.Load(); got != 1200 {
+		t.Fatalf("expected floored adaptive bitrate 1200 kbps, got %d", got)
+	}
+}
+
+func TestNativeRemoteWebRTCFallbackWithoutTWCC(t *testing.T) {
+	prevLoop := testAllowLoopbackICE.Swap(true)
+	defer testAllowLoopbackICE.Store(prevLoop)
+
+	drv := &mockRTCRemoteDriver{}
+	h := newNativeRemoteHost()
+	h.driver = drv
+	h.SetICEServerProvider(func() []pubSignalICEServer { return nil })
+
+	if _, err := h.Start(28982); err != nil {
+		t.Fatalf("host start: %v", err)
+	}
+	defer h.Stop()
+
+	ticket := h.IssueRedeemTicket()
+	jar, _ := cookiejar.New(nil)
+	cli := &http.Client{Jar: jar, Timeout: 5 * time.Second}
+	resp, err := cli.Get("http://127.0.0.1:28982/t/" + ticket)
+	if err != nil {
+		t.Fatalf("redeem ticket: %v", err)
+	}
+	resp.Body.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	wsConn, _, err := websocket.Dial(ctx, "ws://127.0.0.1:28982/api/ws", &websocket.DialOptions{HTTPClient: cli})
+	if err != nil {
+		t.Fatalf("ws dial: %v", err)
+	}
+	defer wsConn.Close(websocket.StatusNormalClosure, "")
+	_, _, _ = wsConn.Read(ctx) // hello
+
+	// Viewer explicitly WITHOUT TWCC extension (simulates older WebView/browser)
+	viewerAPI, err := newMediaWebRTCAPI(false, 6_000_000, 1_200_000, 12_000_000, nil)
+	if err != nil {
+		t.Fatalf("viewer api: %v", err)
+	}
+	vpc, err := viewerAPI.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatalf("viewer pc: %v", err)
+	}
+	defer vpc.Close()
+
+	if _, err := vpc.AddTransceiverFromKind(webrtc.RTPCodecTypeVideo, webrtc.RTPTransceiverInit{
+		Direction: webrtc.RTPTransceiverDirectionRecvonly,
+	}); err != nil {
+		t.Fatalf("add video transceiver: %v", err)
+	}
+
+	rtpReceived := make(chan struct{}, 1)
+	vpc.OnTrack(func(tr *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
+		buf := make([]byte, 1500)
+		if n, _, rerr := tr.Read(buf); rerr == nil && n > 0 {
+			select {
+			case rtpReceived <- struct{}{}:
+			default:
+			}
+		}
+	})
+
+	vpc.OnICECandidate(func(c *webrtc.ICECandidate) {
+		if c == nil {
+			return
+		}
+		b, _ := json.Marshal(map[string]any{"type": "rtc_ice", "candidate": c.ToJSON()})
+		_ = wsConn.Write(ctx, websocket.MessageText, b)
+	})
+
+	offer, err := vpc.CreateOffer(nil)
+	if err != nil {
+		t.Fatalf("create offer: %v", err)
+	}
+	if strings.Contains(offer.SDP, "transport-wide-cc-extensions-01") {
+		t.Fatalf("expected non-TWCC offer SDP")
+	}
+	if err := vpc.SetLocalDescription(offer); err != nil {
+		t.Fatalf("set local offer: %v", err)
+	}
+	offerPayload, _ := json.Marshal(map[string]any{"type": "rtc_offer", "sdp": offer.SDP})
+	_ = wsConn.Write(ctx, websocket.MessageText, offerPayload)
+
+	rtcConnected := make(chan struct{}, 1)
+	go func() {
+		for {
+			mt, raw, rerr := wsConn.Read(ctx)
+			if rerr != nil {
+				return
+			}
+			if mt != websocket.MessageText {
+				continue
+			}
+			var m struct {
+				Type      string          `json:"type"`
+				SDP       string          `json:"sdp"`
+				Candidate json.RawMessage `json:"candidate"`
+				State     string          `json:"state"`
+			}
+			if json.Unmarshal(raw, &m) != nil {
+				continue
+			}
+			switch m.Type {
+			case "rtc_answer":
+				_ = vpc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeAnswer, SDP: m.SDP})
+			case "rtc_ice":
+				var cand webrtc.ICECandidateInit
+				if json.Unmarshal(m.Candidate, &cand) == nil {
+					_ = vpc.AddICECandidate(cand)
+				}
+			case "rtc_state":
+				if m.State == "connected" {
+					select {
+					case rtcConnected <- struct{}{}:
+					default:
+					}
+				}
+			}
+		}
+	}()
+
+	select {
+	case <-rtcConnected:
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for non-TWCC WebRTC connected")
+	}
+
+	sampleH264 := []byte{
+		0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xe0, 0x1f, 0xda, 0x01, 0x40, 0x16, 0xe4,
+		0x00, 0x00, 0x00, 0x01, 0x68, 0xce, 0x3c, 0x80,
+		0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x00, 0x33, 0xff,
+	}
+	for i := 0; i < 4; i++ {
+		drv.emit(nativeFrame{Codec: remoteCodecH264, IsKey: true, Width: 1280, Height: 720, TimestampUs: uint64((i + 1) * 16667), Data: sampleH264})
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	select {
+	case <-rtpReceived:
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for H.264 RTP packet on non-TWCC viewer")
+	}
+}

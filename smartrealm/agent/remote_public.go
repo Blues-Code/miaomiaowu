@@ -662,6 +662,7 @@ type PublicRemoteManager struct {
 	hostCancel  context.CancelFunc
 	hostReady   bool
 	hostLastErr string
+	iceServers  []pubSignalICEServer
 	hostSess    map[string]*hostActivePubSession
 	bridges     map[string]*publicViewerBridge
 }
@@ -722,6 +723,29 @@ func (p *PublicRemoteManager) PublicReady() (bool, string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.hostReady, p.hostLastErr
+}
+
+// CurrentICEServers returns the latest authenticated STUN/TURN ICE server list from sr-signal
+// (falling back to domestic STUN servers if signaling has not registered yet).
+func (p *PublicRemoteManager) CurrentICEServers() []pubSignalICEServer {
+	if p != nil {
+		p.mu.Lock()
+		cached := p.iceServers
+		p.mu.Unlock()
+		if len(cached) > 0 {
+			out := make([]pubSignalICEServer, len(cached))
+			copy(out, cached)
+			return out
+		}
+	}
+	var urls []string
+	if h := extractHostFromOrigin(cnEntryOrigin); h != "" {
+		urls = append(urls, "stun:"+h+":3478")
+	}
+	for _, s := range fallbackPublicSTUN {
+		urls = append(urls, s.URLs...)
+	}
+	return []pubSignalICEServer{{URLs: urls}}
 }
 
 func (p *PublicRemoteManager) StartHost(parentCtx context.Context) {
@@ -875,10 +899,13 @@ func (p *PublicRemoteManager) runHostSignalOnce(ctx context.Context) (bool, erro
 		}
 	}
 
-	// Active WebSocket ping keeps Caddy reverse proxy alive and detects half-open TCP quickly
+	// Active WebSocket ping keeps Caddy reverse proxy alive and detects half-open TCP quickly;
+	// periodic refresh_ice keeps time-limited Coturn UDP TURN credentials fresh for long sessions.
 	go func() {
 		tk := time.NewTicker(15 * time.Second)
+		iceTk := time.NewTicker(45 * time.Minute)
 		defer tk.Stop()
+		defer iceTk.Stop()
 		for {
 			select {
 			case <-wctx.Done():
@@ -891,6 +918,8 @@ func (p *PublicRemoteManager) runHostSignalOnce(ctx context.Context) (bool, erro
 					wcancel()
 					return
 				}
+			case <-iceTk.C:
+				sendMsg(pubSignalMsg{Type: "refresh_ice"})
 			case <-tk.C:
 				pctx, pc := context.WithTimeout(wctx, 8*time.Second)
 				err := conn.Ping(pctx)
@@ -931,8 +960,17 @@ func (p *PublicRemoteManager) runHostSignalOnce(ctx context.Context) (bool, erro
 			p.mu.Lock()
 			p.hostReady = true
 			p.hostLastErr = ""
+			if len(m.ICEServers) > 0 {
+				p.iceServers = append([]pubSignalICEServer(nil), m.ICEServers...)
+			}
 			p.mu.Unlock()
-			log.Printf("public-remote: host registered on public signaling (code=%s)", p.deviceCode)
+			log.Printf("public-remote: host registered on public signaling (code=%s iceServers=%d)", p.deviceCode, len(m.ICEServers))
+		case "ice_config":
+			if len(m.ICEServers) > 0 {
+				p.mu.Lock()
+				p.iceServers = append([]pubSignalICEServer(nil), m.ICEServers...)
+				p.mu.Unlock()
+			}
 		case "incoming":
 			if m.SessionID != "" {
 				// Register synchronously so immediately following "offer" / "ice" messages NEVER miss p.hostSess[sid]

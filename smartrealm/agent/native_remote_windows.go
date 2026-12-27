@@ -397,6 +397,19 @@ func (d *winRemoteDriver) UpdateCapture(cfg nativeCaptureConfig) error {
 	return nil
 }
 
+func (d *winRemoteDriver) SetBitrateKbps(kbps int) {
+	if kbps <= 0 {
+		return
+	}
+	d.mu.Lock()
+	mbps := (kbps + 500) / 1000
+	if mbps < 1 {
+		mbps = 1
+	}
+	d.cfg.MaxMbps = mbps
+	d.mu.Unlock()
+}
+
 func (d *winRemoteDriver) ForceKeyFrame() {
 	d.mu.Lock()
 	fk := d.forceKeyCh

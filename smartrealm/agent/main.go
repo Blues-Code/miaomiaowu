@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion           = "2.3.1"
+	agentVersion           = "2.3.2"
 	localStatusListenAddr  = "127.0.0.1:28931"
 	probeEndpoint          = "https://www.gstatic.com/generate_204"
 	routeSuffix            = " → SmartRealm"
@@ -2143,6 +2143,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 	remoteMgr := newRemoteManager(*cfgPath, cfg)
 	defer remoteMgr.Stop()
 	pubRemoteMgr := newPublicRemoteManager("", cfg, remoteMgr)
+	remoteMgr.SetICEServerProvider(pubRemoteMgr.CurrentICEServers)
 	defer pubRemoteMgr.StopHost()
 	defer pubRemoteMgr.CloseAllViewerBridges()
 	meshMgr.SetRemoteManager(remoteMgr)

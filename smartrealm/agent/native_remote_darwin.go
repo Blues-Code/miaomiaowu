@@ -17,6 +17,7 @@ char *sr_mac_list_modes_json(uint32_t displayID);
 int sr_mac_set_display_mode(uint32_t displayID, int width, int height, int refreshHz, int hiDPI);
 int sr_mac_capture_start(uint32_t displayID, int fps, int maxMbps, int codec, int jpegQuality, int maxW, int maxH);
 void sr_mac_capture_update(int fps, int maxMbps, int codec, int jpegQuality);
+void sr_mac_capture_set_bitrate(int kbps);
 void sr_mac_capture_force_keyframe(void);
 void sr_mac_capture_stop(void);
 void sr_mac_inject_mouse(uint32_t displayID, int kind, double nx, double ny, int button);
@@ -202,6 +203,16 @@ func (d *darwinRemoteDriver) UpdateCapture(cfg nativeCaptureConfig) error {
 	}
 	C.sr_mac_capture_update(C.int(cfg.FPS), C.int(cfg.MaxMbps), C.int(codec), C.int(cfg.Quality))
 	return nil
+}
+
+func (d *darwinRemoteDriver) SetBitrateKbps(kbps int) {
+	d.mu.Lock()
+	running := d.running
+	d.mu.Unlock()
+	if !running {
+		return
+	}
+	C.sr_mac_capture_set_bitrate(C.int(kbps))
 }
 
 func (d *darwinRemoteDriver) ForceKeyFrame() {

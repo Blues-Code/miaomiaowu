@@ -104,6 +104,12 @@ func (r *RemoteManager) IsNativeHost() bool {
 	return true
 }
 
+func (r *RemoteManager) SetICEServerProvider(fn func() []pubSignalICEServer) {
+	if r != nil && r.host != nil {
+		r.host.SetICEServerProvider(fn)
+	}
+}
+
 func (r *RemoteManager) legacyRemoteDir() string {
 	return filepath.Join(agentDataDir(), "remote")
 }

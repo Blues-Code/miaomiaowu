@@ -201,6 +201,7 @@ int sr_mac_set_display_mode(uint32_t displayID, int width, int height, int refre
 @property (assign) uint32_t displayID;
 @property (assign) int fps;
 @property (assign) int maxMbps;
+@property (assign) int bitrateKbps;
 @property (assign) int codec; // 1=H264, 2=JPEG
 @property (assign) int jpegQuality;
 @property (assign) int capW;
@@ -312,9 +313,12 @@ static void srVTOutputCallback(void *outputCallbackRefCon,
     self.capW = w;
     self.capH = h;
 
-    NSDictionary *encoderSpec = @{
+    NSMutableDictionary *encoderSpec = [NSMutableDictionary dictionaryWithDictionary:@{
         (__bridge NSString *)kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: @YES,
-    };
+    }];
+    if (@available(macOS 11.3, *)) {
+        encoderSpec[(__bridge NSString *)kVTVideoEncoderSpecification_EnableLowLatencyRateControl] = @YES;
+    }
     OSStatus st = VTCompressionSessionCreate(
         kCFAllocatorDefault,
         w, h,
@@ -331,8 +335,10 @@ static void srVTOutputCallback(void *outputCallbackRefCon,
     }
     VTSessionSetProperty(self.vtSession, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
     VTSessionSetProperty(self.vtSession, kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse);
-    VTSessionSetProperty(self.vtSession, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_High_AutoLevel);
-    VTSessionSetProperty(self.vtSession, kVTCompressionPropertyKey_Quality, (__bridge CFNumberRef)@(0.88));
+    VTSessionSetProperty(self.vtSession, kVTCompressionPropertyKey_MaxFrameDelayCount, (__bridge CFNumberRef)@(0));
+    VTSessionSetProperty(self.vtSession, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_Main_AutoLevel);
+    VTSessionSetProperty(self.vtSession, kVTCompressionPropertyKey_H264EntropyMode, kVTH264EntropyMode_CABAC);
+    VTSessionSetProperty(self.vtSession, kVTCompressionPropertyKey_Quality, (__bridge CFNumberRef)@(0.85));
     [self applyVTRateLimits];
     VTCompressionSessionPrepareToEncodeFrames(self.vtSession);
     self.forceNextKey = YES;
@@ -342,15 +348,20 @@ static void srVTOutputCallback(void *outputCallbackRefCon,
 - (void)applyVTRateLimits {
     if (!self.vtSession) return;
     int fps = self.fps > 0 ? self.fps : 60;
-    int mbps = self.maxMbps > 0 ? self.maxMbps : 12;
-    if (mbps < 2) mbps = 2;
-    if (mbps > 40) mbps = 40;
-    int bitrate = mbps * 1000 * 1000;
+    int kbps = self.bitrateKbps;
+    if (kbps <= 0) {
+        int mbps = self.maxMbps > 0 ? self.maxMbps : 12;
+        kbps = mbps * 1000;
+    }
+    if (kbps < 1000) kbps = 1000;
+    if (kbps > 40000) kbps = 40000;
+    int bitrate = kbps * 1000;
     int keyInt = fps * 2;
     VTSessionSetProperty(self.vtSession, kVTCompressionPropertyKey_ExpectedFrameRate, (__bridge CFNumberRef)@(fps));
     VTSessionSetProperty(self.vtSession, kVTCompressionPropertyKey_MaxKeyFrameInterval, (__bridge CFNumberRef)@(keyInt));
+    VTSessionSetProperty(self.vtSession, kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, (__bridge CFNumberRef)@(2.0));
     VTSessionSetProperty(self.vtSession, kVTCompressionPropertyKey_AverageBitRate, (__bridge CFNumberRef)@(bitrate));
-    NSArray *limits = @[@(bitrate / 8 * 1.5), @(1.0)];
+    NSArray *limits = @[@((int)(bitrate / 8 * 1.4)), @(1.0)];
     VTSessionSetProperty(self.vtSession, kVTCompressionPropertyKey_DataRateLimits, (__bridge CFArrayRef)limits);
 }
 
@@ -493,6 +504,7 @@ int sr_mac_capture_start(uint32_t displayID, int fps, int maxMbps, int codec, in
             gCapturer.displayID = initDisp;
             gCapturer.fps = (fps > 0 && fps <= 120) ? fps : 60;
             gCapturer.maxMbps = (maxMbps > 0) ? maxMbps : 16;
+            gCapturer.bitrateKbps = gCapturer.maxMbps * 1000;
             gCapturer.codec = (codec == 2) ? 2 : 1;
             gCapturer.jpegQuality = (jpegQuality >= 45 && jpegQuality <= 95) ? jpegQuality : 84;
             gCapturer.maxW = maxW > 0 ? maxW : 3840;
@@ -578,7 +590,10 @@ void sr_mac_capture_update(int fps, int maxMbps, int codec, int jpegQuality) {
                                      (maxMbps > 0 && maxMbps != gCapturer.maxMbps) ||
                                      (jpegQuality >= 45 && jpegQuality <= 95 && jpegQuality != gCapturer.jpegQuality);
         if (fps > 0 && fps <= 120) gCapturer.fps = fps;
-        if (maxMbps > 0) gCapturer.maxMbps = maxMbps;
+        if (maxMbps > 0) {
+            gCapturer.maxMbps = maxMbps;
+            gCapturer.bitrateKbps = maxMbps * 1000;
+        }
         if (codec == 1 || codec == 2) gCapturer.codec = codec;
         if (jpegQuality >= 45 && jpegQuality <= 95) gCapturer.jpegQuality = jpegQuality;
         gCapturer.forceNextKey = YES;
@@ -605,6 +620,21 @@ void sr_mac_capture_update(int fps, int maxMbps, int codec, int jpegQuality) {
         if (codecOrQualityChanged) {
             [gCapturer reemitLastFrameAsync];
         }
+    });
+}
+
+void sr_mac_capture_set_bitrate(int kbps) {
+    if (kbps < 1000) kbps = 1000;
+    if (kbps > 40000) kbps = 40000;
+    dispatch_async(srCapQueue(), ^{
+        if (!gCapturer || !gCapturer.active) return;
+        gCapturer.bitrateKbps = kbps;
+        SRMacCapturer *cap = gCapturer;
+        dispatch_async(srFrameQueue(), ^{
+            if (cap && cap.active) {
+                [cap applyVTRateLimits];
+            }
+        });
     });
 }
 

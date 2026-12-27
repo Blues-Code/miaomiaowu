@@ -294,7 +294,7 @@ func (h *signalHub) allowRate(ip string, limit int, window time.Duration) bool {
 func (h *signalHub) buildICEServers(tag string) []iceServerConfig {
 	out := []iceServerConfig{{URLs: append([]string(nil), h.stunServers...)}}
 	if h.turnURL != "" && h.turnSecret != "" {
-		expiry := time.Now().Add(10 * time.Minute).Unix()
+		expiry := time.Now().Add(2 * time.Hour).Unix()
 		user := fmt.Sprintf("%d:%s", expiry, tag)
 		mac := hmac.New(sha1.New, []byte(h.turnSecret))
 		_, _ = mac.Write([]byte(user))
@@ -520,6 +520,15 @@ func (h *signalHub) handleHostWS(w http.ResponseWriter, r *http.Request, ip stri
 		if m.Type == "ping" {
 			pong, _ := json.Marshal(signalMsg{Type: "pong"})
 			entry.send(pong)
+			continue
+		}
+		if m.Type == "refresh_ice" {
+			cfgMsg, _ := json.Marshal(signalMsg{
+				Type:       "ice_config",
+				Code:       code,
+				ICEServers: h.buildICEServers(code),
+			})
+			entry.send(cfgMsg)
 			continue
 		}
 		if m.SessionID == "" {

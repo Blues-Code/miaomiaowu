@@ -20,6 +20,7 @@ func (d *stubRemoteDriver) StartCapture(nativeCaptureConfig, func(nativeFrame)) 
 	return errors.New("当前平台暂不支持原生远程被控")
 }
 func (d *stubRemoteDriver) UpdateCapture(nativeCaptureConfig) error { return nil }
+func (d *stubRemoteDriver) SetBitrateKbps(int)                      {}
 func (d *stubRemoteDriver) ForceKeyFrame()                          {}
 func (d *stubRemoteDriver) StopCapture()                            {}
 func (d *stubRemoteDriver) InjectMouse(string, nativeMouseEvent)    {}

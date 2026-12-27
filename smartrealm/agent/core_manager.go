@@ -698,12 +698,23 @@ func (m *CoreManager) SyncSubscription(ctx context.Context, overrideURL string) 
 	return nil
 }
 
+// managedWebRTCStunHosts lists public STUN hosts used by WebRTC NAT traversal.
+// They must bypass Fake-IP and route DIRECT so P2P UDP never detours through overseas proxies.
+func managedWebRTCStunHosts() []string {
+	return []string{
+		"stun.miwifi.com",
+		"stun.chat.bilibili.com",
+		"stun.hitv.com",
+		"stun.cloudflare.com",
+	}
+}
+
 // buildManagedMihomoYAML strips conflicting top-level keys from upstream Clash YAML,
-// injects DIRECT + fake-ip-filter bypasses for domestic SmartRealm mesh/control hosts,
+// injects DIRECT + fake-ip-filter bypasses for domestic SmartRealm mesh/control hosts and WebRTC STUN hosts,
 // optionally injects transparent SR-MESH routing (100.64.0.0/10 -> 127.0.0.1:28935 tsnet SOCKS5),
 // and prepends SmartRealm's deterministic ports, controller, secret, ipv6: false anti-blackhole, allow-lan, and TUN block.
 func buildManagedMihomoYAML(raw, ctrlAddr, secret string, mixedPort int, tunEnable bool, allowLan bool, meshRouteEnable bool) string {
-	directHosts := managedProxyBypassHosts()
+	directHosts := managedProxyBypassHosts(managedWebRTCStunHosts()...)
 	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
 	filtered := make([]string, 0, len(lines)+len(directHosts)*2+6)
 	skipIndented := false

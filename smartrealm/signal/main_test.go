@@ -48,6 +48,20 @@ func TestSignalOfferAnswerAndOnDemandRelayPairing(t *testing.T) {
 		t.Fatalf("unexpected host ack: %s", string(rawAck))
 	}
 
+	// 1b. Authenticated host can refresh ICE/TURN config on demand over its WS
+	refreshReq, _ := json.Marshal(signalMsg{Type: "refresh_ice"})
+	if err := hostConn.Write(ctx, websocket.MessageText, refreshReq); err != nil {
+		t.Fatalf("host write refresh_ice: %v", err)
+	}
+	_, rawICE, err := hostConn.Read(ctx)
+	if err != nil {
+		t.Fatalf("host read ice_config: %v", err)
+	}
+	var iceAck signalMsg
+	if err := json.Unmarshal(rawICE, &iceAck); err != nil || iceAck.Type != "ice_config" || len(iceAck.ICEServers) == 0 {
+		t.Fatalf("unexpected ice_config: %s", string(rawICE))
+	}
+
 	// 2. Conflict check: different secret cannot hijack online host code
 	badHdr := http.Header{"X-SR-Secret": []string{"wrong-secret-999999"}}
 	_, resp, err := websocket.Dial(ctx, wsBase+"/ws?role=host&code=E940A61B", &websocket.DialOptions{HTTPHeader: badHdr})

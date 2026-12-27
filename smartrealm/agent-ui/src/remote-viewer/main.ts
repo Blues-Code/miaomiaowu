@@ -9,6 +9,8 @@ interface HostMeta {
   accessibility: boolean;
   screenRecording: boolean;
   codec: string;
+  webrtc: boolean;
+  iceServers: RTCIceServer[];
 }
 
 interface PendingTilePkt {
@@ -19,13 +21,19 @@ interface PendingTilePkt {
   tileCount: number;
 }
 
+interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
+  playoutDelayHint?: number;
+}
+
 (() => {
   const stageEl = document.getElementById('stage');
+  const videoEl = document.getElementById('rtcVideo') as HTMLVideoElement | null;
   const canvasEl = document.getElementById('screen') as HTMLCanvasElement | null;
   const imeSinkEl = document.getElementById('imeSink') as HTMLTextAreaElement | null;
-  if (!stageEl || !canvasEl || !imeSinkEl) return;
+  if (!stageEl || !videoEl || !canvasEl || !imeSinkEl) return;
 
   const stage = stageEl;
+  const rtcVideo = videoEl;
   const canvas = canvasEl;
   const imeSink = imeSinkEl;
   const ctxRaw = canvas.getContext('2d', { alpha: false, desynchronized: true });
@@ -43,8 +51,13 @@ interface PendingTilePkt {
     accessibility: true,
     screenRecording: true,
     codec: 'h264',
+    webrtc: false,
+    iceServers: [],
   };
   let curCodec: 'h264' | 'jpeg' = 'jpeg';
+  let userForcedJPEG = false;
+
+  // Legacy WebCodecs / Canvas fallback state (used for Windows JPEG or UDP-blocked fallback)
   let h264Decoder: VideoDecoder | null = null;
   let h264Configured = false;
   let h264NeedKey = true;
@@ -54,6 +67,22 @@ interface PendingTilePkt {
   let h264AvccKey = '';
   let lastKeyframeReqTs = 0;
   let viewMode: 'fit' | 'cover' | 'actual' = 'fit';
+
+  // Native WebRTC UDP RTP + Dual DataChannel state
+  let rtcPC: RTCPeerConnection | null = null;
+  let ctrlDC: RTCDataChannel | null = null;
+  let moveDC: RTCDataChannel | null = null;
+  let rtcVideoActive = false;
+  let rtcRemoteDescSet = false;
+  let rtcPendingICE: RTCIceCandidateInit[] = [];
+  let rtcFallbackTimer: number | null = null;
+  let rtcDisconnectTimer: number | null = null;
+  let rtcPrevBytes = 0;
+  let rtcPrevFrames = 0;
+  let rtcPrevDecodeTime = 0;
+  let rtcPrevPktsRecv = 0;
+  let rtcPrevPktsLost = 0;
+  let rtcPrevStatsTs = 0;
 
   // Live telemetry counters
   let statFrames = 0;
@@ -67,6 +96,7 @@ interface PendingTilePkt {
   let decodingTileBusy = false;
   let pendingTilePkt: PendingTilePkt | null = null;
   let netTypeLabel = '组网直连';
+  let wsTransportFallbackLabel = '组网直连';
 
   function srPost(msg: Record<string, unknown>) {
     try {
@@ -86,14 +116,45 @@ interface PendingTilePkt {
     }
   }
 
+  // Send reliable control/input event over isolated WebRTC ctrl DataChannel when open, else WS
+  function sendCtrl(obj: Record<string, unknown>) {
+    if (ctrlDC && ctrlDC.readyState === 'open') {
+      try {
+        ctrlDC.send(JSON.stringify(obj));
+        return;
+      } catch {
+        // fallback to WS
+      }
+    }
+    wsSend(obj);
+  }
+
+  // Send mouse motion over unordered fire-and-forget UDP DataChannel (zero retransmission stall!)
+  function sendMove(obj: Record<string, unknown>) {
+    if (moveDC && moveDC.readyState === 'open') {
+      try {
+        moveDC.send(JSON.stringify(obj));
+        return;
+      } catch {
+        // fallback
+      }
+    }
+    sendCtrl(obj);
+  }
+
+  function activeSurface(): HTMLElement {
+    return rtcVideoActive ? rtcVideo : canvas;
+  }
+
   function requestKeyframe() {
     const now = performance.now();
     if (now - lastKeyframeReqTs < 400) return;
     lastKeyframeReqTs = now;
-    wsSend({ type: 'keyframe' });
+    sendCtrl({ type: 'keyframe' });
   }
 
   async function detectH264Support(): Promise<boolean> {
+    if (typeof RTCPeerConnection !== 'undefined' && !userForcedJPEG) return true;
     if (h264Failed || typeof VideoDecoder === 'undefined') return false;
     try {
       const res = await VideoDecoder.isConfigSupported({
@@ -133,29 +194,343 @@ interface PendingTilePkt {
     h264Failed = true;
     resetH264Decoder();
     curCodec = 'jpeg';
-    wsSend({ type: 'config', codec: 'jpeg', quality: 68, fps: 30 });
-    wsSend({ type: 'keyframe' });
+    sendCtrl({ type: 'config', codec: 'jpeg', quality: 68, fps: 30 });
+    sendCtrl({ type: 'keyframe' });
   }
 
-  function fitCanvasCSS() {
+  function fitSurfaceCSS() {
+    const el = activeSurface();
+    const natW = rtcVideoActive ? rtcVideo.videoWidth : canvas.width;
+    const natH = rtcVideoActive ? rtcVideo.videoHeight : canvas.height;
     if (viewMode === 'actual') {
-      canvas.style.width = `${canvas.width}px`;
-      canvas.style.height = `${canvas.height}px`;
+      if (natW && natH) {
+        el.style.width = `${natW}px`;
+        el.style.height = `${natH}px`;
+      }
       return;
     }
     if (viewMode === 'cover') {
-      canvas.style.width = '100%';
-      canvas.style.height = '100%';
+      el.style.width = '100%';
+      el.style.height = '100%';
       return;
     }
     const sw = stage.clientWidth || window.innerWidth;
     const sh = stage.clientHeight || window.innerHeight;
-    if (!canvas.width || !canvas.height || !sw || !sh) return;
-    const r = Math.min(sw / canvas.width, sh / canvas.height);
-    canvas.style.width = `${Math.max(1, Math.floor(canvas.width * r))}px`;
-    canvas.style.height = `${Math.max(1, Math.floor(canvas.height * r))}px`;
+    if (!natW || !natH || !sw || !sh) return;
+    const r = Math.min(sw / natW, sh / natH);
+    el.style.width = `${Math.max(1, Math.floor(natW * r))}px`;
+    el.style.height = `${Math.max(1, Math.floor(natH * r))}px`;
   }
-  window.addEventListener('resize', fitCanvasCSS);
+  window.addEventListener('resize', fitSurfaceCSS);
+
+  // ==================== Native WebRTC UDP RTP Engine ====================
+
+  function stopWebRTC(notifyHost: boolean) {
+    if (rtcFallbackTimer) {
+      window.clearTimeout(rtcFallbackTimer);
+      rtcFallbackTimer = null;
+    }
+    if (rtcDisconnectTimer) {
+      window.clearTimeout(rtcDisconnectTimer);
+      rtcDisconnectTimer = null;
+    }
+    const wasActive = rtcVideoActive;
+    rtcVideoActive = false;
+    rtcRemoteDescSet = false;
+    rtcPendingICE = [];
+    rtcPrevBytes = 0;
+    rtcPrevFrames = 0;
+    rtcPrevDecodeTime = 0;
+    rtcPrevPktsRecv = 0;
+    rtcPrevPktsLost = 0;
+    rtcPrevStatsTs = 0;
+
+    if (ctrlDC) {
+      try {
+        ctrlDC.close();
+      } catch {
+        // ignore
+      }
+      ctrlDC = null;
+    }
+    if (moveDC) {
+      try {
+        moveDC.close();
+      } catch {
+        // ignore
+      }
+      moveDC = null;
+    }
+    if (rtcPC) {
+      try {
+        rtcPC.ontrack = null;
+        rtcPC.onicecandidate = null;
+        rtcPC.onconnectionstatechange = null;
+        rtcPC.oniceconnectionstatechange = null;
+        rtcPC.close();
+      } catch {
+        // ignore
+      }
+      rtcPC = null;
+    }
+    try {
+      rtcVideo.srcObject = null;
+    } catch {
+      // ignore
+    }
+    rtcVideo.style.display = 'none';
+    canvas.style.display = 'block';
+    netTypeLabel = wsTransportFallbackLabel;
+    fitSurfaceCSS();
+    if (notifyHost && wasActive) {
+      wsSend({ type: 'rtc_active', active: false });
+      if (typeof VideoDecoder === 'undefined' && !userForcedJPEG) {
+        fallbackToJPEG('no-webcodecs-fallback');
+      }
+    } else if (notifyHost && !wasActive && typeof VideoDecoder === 'undefined' && !userForcedJPEG) {
+      fallbackToJPEG('webrtc-failed-no-webcodecs');
+    }
+  }
+
+  function activateRTCVideoSurface() {
+    if (!rtcPC || rtcVideoActive) return;
+    const w = rtcVideo.videoWidth || 0;
+    const h = rtcVideo.videoHeight || 0;
+    if (w <= 0 || h <= 0) return;
+    if (rtcFallbackTimer) {
+      window.clearTimeout(rtcFallbackTimer);
+      rtcFallbackTimer = null;
+    }
+    rtcVideoActive = true;
+    curCodec = 'h264';
+    lastFrameW = w;
+    lastFrameH = h;
+    // Free legacy WebCodecs decoder and suppress duplicate WS video frames immediately
+    resetH264Decoder();
+    canvas.style.display = 'none';
+    rtcVideo.style.display = 'block';
+    fitSurfaceCSS();
+    try {
+      rtcVideo.focus({ preventScroll: true });
+    } catch {
+      // ignore
+    }
+    wsSend({ type: 'rtc_active', active: true });
+    if (!videoReadySent) {
+      videoReadySent = true;
+      srPost({ type: 'sr-video-ready', width: w, height: h });
+    }
+  }
+
+  rtcVideo.addEventListener('loadeddata', activateRTCVideoSurface);
+  rtcVideo.addEventListener('playing', activateRTCVideoSurface);
+  rtcVideo.addEventListener('resize', () => {
+    if (rtcVideo.videoWidth > 0 && rtcVideo.videoHeight > 0) {
+      lastFrameW = rtcVideo.videoWidth;
+      lastFrameH = rtcVideo.videoHeight;
+      if (!rtcVideoActive) activateRTCVideoSurface();
+      else fitSurfaceCSS();
+    }
+  });
+
+  function handleDataChannelMessage(raw: string) {
+    try {
+      const m = JSON.parse(raw) as Record<string, unknown>;
+      if (m.type === 'pong' && typeof m.t === 'number') {
+        statRtt = Math.max(0, Date.now() - m.t);
+      } else if (m.type === 'clipboard' && typeof m.text === 'string' && m.text) {
+        try {
+          navigator.clipboard?.writeText(m.text);
+        } catch {
+          // ignore
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  async function startWebRTC(iceServers: RTCIceServer[]) {
+    if (typeof RTCPeerConnection === 'undefined' || userForcedJPEG) return;
+    stopWebRTC(false);
+
+    const pc = new RTCPeerConnection({
+      iceServers: iceServers && iceServers.length ? iceServers : undefined,
+      bundlePolicy: 'max-bundle',
+      rtcpMuxPolicy: 'require',
+    });
+    rtcPC = pc;
+
+    try {
+      pc.addTransceiver('video', { direction: 'recvonly' });
+    } catch {
+      stopWebRTC(false);
+      return;
+    }
+
+    // Isolated reliable control DataChannel + unordered zero-retransmit mouse motion DataChannel
+    ctrlDC = pc.createDataChannel('sr-ctrl', { ordered: true });
+    ctrlDC.onmessage = (ev: MessageEvent) => {
+      if (typeof ev.data === 'string') handleDataChannelMessage(ev.data);
+    };
+    ctrlDC.onopen = () => {
+      sendCtrl({ type: 'ping', t: Date.now() });
+    };
+
+    moveDC = pc.createDataChannel('sr-move', { ordered: false, maxRetransmits: 0 });
+
+    pc.ontrack = (ev: RTCTrackEvent) => {
+      if (rtcPC !== pc) return;
+      // Cut browser WebRTC video jitter buffer down to minimum for interactive desktop responsiveness
+      const rx = ev.receiver as ExtendedRTCRtpReceiver | undefined;
+      if (rx) {
+        try {
+          if ('playoutDelayHint' in rx) rx.playoutDelayHint = 0;
+          if ('jitterBufferTarget' in rx) rx.jitterBufferTarget = 0;
+        } catch {
+          // ignore browser-specific property restrictions
+        }
+      }
+      const stream = ev.streams && ev.streams[0] ? ev.streams[0] : new MediaStream([ev.track]);
+      rtcVideo.srcObject = stream;
+      rtcVideo.play().catch(() => {});
+    };
+
+    pc.onicecandidate = (ev: RTCPeerConnectionIceEvent) => {
+      if (rtcPC !== pc || !ev.candidate) return;
+      wsSend({ type: 'rtc_ice', candidate: ev.candidate.toJSON() });
+    };
+
+    pc.onconnectionstatechange = () => {
+      if (rtcPC !== pc) return;
+      const st = pc.connectionState;
+      if (st === 'connected') {
+        if (rtcDisconnectTimer) {
+          window.clearTimeout(rtcDisconnectTimer);
+          rtcDisconnectTimer = null;
+        }
+      } else if (st === 'disconnected') {
+        if (!rtcDisconnectTimer) {
+          rtcDisconnectTimer = window.setTimeout(() => {
+            rtcDisconnectTimer = null;
+            if (rtcPC === pc && (pc.connectionState === 'disconnected' || pc.connectionState === 'failed')) {
+              stopWebRTC(true);
+            }
+          }, 3500);
+        }
+      } else if (st === 'failed' || st === 'closed') {
+        stopWebRTC(true);
+      }
+    };
+
+    // Safety timer: if WebRTC UDP/TURN fails to produce video within 7s (e.g. strict UDP-blocked firewall),
+    // cleanly release PeerConnection and continue on the authenticated WS fallback channel.
+    rtcFallbackTimer = window.setTimeout(() => {
+      rtcFallbackTimer = null;
+      if (rtcPC === pc && !rtcVideoActive) {
+        stopWebRTC(true);
+      }
+    }, 7000);
+
+    try {
+      const offer = await pc.createOffer();
+      if (rtcPC !== pc) return;
+      await pc.setLocalDescription(offer);
+      if (rtcPC !== pc) return;
+      wsSend({ type: 'rtc_offer', sdp: offer.sdp || '' });
+    } catch {
+      stopWebRTC(false);
+    }
+  }
+
+  async function pollWebRTCStats(): Promise<boolean> {
+    if (!rtcPC || !rtcVideoActive) return false;
+    try {
+      const report = await rtcPC.getStats();
+      const now = performance.now();
+      const dt = rtcPrevStatsTs > 0 ? Math.max(0.2, (now - rtcPrevStatsTs) / 1000) : 1.0;
+
+      let bytesRecv = 0;
+      let framesDecoded = 0;
+      let totalDecodeTime = 0;
+      let reportedFps = 0;
+      let pktsRecv = 0;
+      let pktsLost = 0;
+      let pairRttMs = -1;
+      let selectedLocalId = '';
+      let selectedRemoteId = '';
+      const candTypes = new Map<string, string>();
+
+      report.forEach((st: Record<string, unknown>) => {
+        const t = st.type;
+        if (t === 'inbound-rtp' && (st.kind === 'video' || st.mediaType === 'video')) {
+          bytesRecv = Number(st.bytesReceived) || 0;
+          framesDecoded = Number(st.framesDecoded) || 0;
+          totalDecodeTime = Number(st.totalDecodeTime) || 0;
+          reportedFps = Number(st.framesPerSecond) || 0;
+          pktsRecv = Number(st.packetsReceived) || 0;
+          pktsLost = Number(st.packetsLost) || 0;
+        } else if (t === 'candidate-pair' && (st.nominated || st.selected) && st.state === 'succeeded') {
+          if (typeof st.currentRoundTripTime === 'number' && st.currentRoundTripTime >= 0) {
+            pairRttMs = Math.round(st.currentRoundTripTime * 1000);
+          }
+          selectedLocalId = String(st.localCandidateId || '');
+          selectedRemoteId = String(st.remoteCandidateId || '');
+        } else if (t === 'local-candidate' || t === 'remote-candidate') {
+          if (typeof st.id === 'string' && typeof st.candidateType === 'string') {
+            candTypes.set(st.id, st.candidateType);
+          }
+        }
+      });
+
+      if (selectedLocalId && selectedRemoteId) {
+        const lt = candTypes.get(selectedLocalId) || '';
+        const rt = candTypes.get(selectedRemoteId) || '';
+        if (lt === 'relay' || rt === 'relay') netTypeLabel = 'UDP 国内中继';
+        else if (lt === 'host' && rt === 'host') netTypeLabel = 'UDP 局域网直连';
+        else if (lt || rt) netTypeLabel = 'UDP P2P 直连';
+      }
+
+      const dBytes = rtcPrevStatsTs > 0 ? Math.max(0, bytesRecv - rtcPrevBytes) : 0;
+      const dFrames = rtcPrevStatsTs > 0 ? Math.max(0, framesDecoded - rtcPrevFrames) : 0;
+      const dDecode = rtcPrevStatsTs > 0 ? Math.max(0, totalDecodeTime - rtcPrevDecodeTime) : 0;
+      const dPkts = rtcPrevStatsTs > 0 ? Math.max(0, pktsRecv - rtcPrevPktsRecv) : 0;
+      const dLost = rtcPrevStatsTs > 0 ? Math.max(0, pktsLost - rtcPrevPktsLost) : 0;
+
+      rtcPrevBytes = bytesRecv;
+      rtcPrevFrames = framesDecoded;
+      rtcPrevDecodeTime = totalDecodeTime;
+      rtcPrevPktsRecv = pktsRecv;
+      rtcPrevPktsLost = pktsLost;
+      rtcPrevStatsTs = now;
+
+      const fps = reportedFps > 0 ? Math.round(reportedFps) : Math.round(dFrames / dt);
+      const mbps = (dBytes * 8) / dt / 1e6;
+      const frameMs = dFrames > 0 ? (dDecode / dFrames) * 1000 : statFrameMs;
+      const lossPct = dPkts + dLost > 0 ? (dLost / (dPkts + dLost)) * 100 : 0;
+      const rtt = pairRttMs >= 0 ? pairRttMs : statRtt;
+      const w = rtcVideo.videoWidth || lastFrameW;
+      const h = rtcVideo.videoHeight || lastFrameH;
+
+      srPost({
+        type: 'sr-remote-stats',
+        fps,
+        mbps: Number(mbps.toFixed(2)),
+        rtt,
+        frameMs: Number(frameMs.toFixed(1)),
+        lossPct: Number(lossPct.toFixed(1)),
+        width: w,
+        height: h,
+        codec: 'h264',
+        netType: netTypeLabel,
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // ==================== Legacy WebCodecs / JPEG Canvas Fallback ====================
 
   function ensureH264Decoder(w: number, h: number, avcC: Uint8Array | null, codecStr: string): boolean {
     const key = `${w}x${h}:${codecStr || 'avc1.4D4028'}`;
@@ -167,12 +542,13 @@ interface PendingTilePkt {
         output: (frame: VideoFrame) => {
           const t0 = performance.now();
           try {
+            if (rtcVideoActive) return;
             const fw = frame.displayWidth || frame.codedWidth || w;
             const fh = frame.displayHeight || frame.codedHeight || h;
             if (canvas.width !== fw || canvas.height !== fh) {
               canvas.width = fw;
               canvas.height = fh;
-              fitCanvasCSS();
+              fitSurfaceCSS();
             }
             ctx.drawImage(frame, 0, 0, fw, fh);
             lastFrameW = fw;
@@ -224,12 +600,13 @@ interface PendingTilePkt {
     const blob = new Blob([payload], { type: 'image/jpeg' });
     const bmp = await createImageBitmap(blob);
     try {
+      if (rtcVideoActive) return;
       const fw = bmp.width || w;
       const fh = bmp.height || h;
       if (canvas.width !== fw || canvas.height !== fh) {
         canvas.width = fw;
         canvas.height = fh;
-        fitCanvasCSS();
+        fitSurfaceCSS();
       }
       ctx.drawImage(bmp, 0, 0);
       lastFrameW = fw;
@@ -247,10 +624,11 @@ interface PendingTilePkt {
 
   async function drawTileBatch(buf: Uint8Array<ArrayBuffer>, tileCount: number, w: number, h: number) {
     const t0 = performance.now();
+    if (rtcVideoActive) return;
     if (canvas.width !== w || canvas.height !== h) {
       canvas.width = w;
       canvas.height = h;
-      fitCanvasCSS();
+      fitSurfaceCSS();
     }
     const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
     let off = 0;
@@ -285,6 +663,7 @@ interface PendingTilePkt {
   }
 
   async function handleBinaryFrame(arrayBuf: ArrayBuffer) {
+    if (rtcVideoActive) return;
     if (!arrayBuf || arrayBuf.byteLength <= 16) return;
     statBytes += arrayBuf.byteLength;
     const dv = new DataView(arrayBuf);
@@ -314,8 +693,8 @@ interface PendingTilePkt {
       if (!videoReadySent && !h264NoOutputTimer) {
         h264NoOutputTimer = window.setTimeout(() => {
           h264NoOutputTimer = null;
-          if (!videoReadySent && !h264Failed) fallbackToJPEG('h264-no-output');
-        }, 1500);
+          if (!videoReadySent && !h264Failed && !rtcVideoActive) fallbackToJPEG('h264-no-output');
+        }, 1800);
       }
       if (h264NeedKey) {
         if (!isKey) {
@@ -382,7 +761,7 @@ interface PendingTilePkt {
     if (t === 'p2p') return '公网 P2P 直连';
     if (t === 'relay') return '国内 443 加密中继';
     if (t === 'mesh') return '组网直连';
-    return netTypeLabel;
+    return wsTransportFallbackLabel;
   }
 
   async function fetchFreshStatus() {
@@ -390,7 +769,10 @@ interface PendingTilePkt {
       const r = await fetch('/api/status', { cache: 'no-store' });
       if (!r.ok) return;
       const tr = r.headers.get('X-SR-Transport') || '';
-      if (tr) netTypeLabel = mapTransportLabel(tr.toLowerCase());
+      if (tr) {
+        wsTransportFallbackLabel = mapTransportLabel(tr.toLowerCase());
+        if (!rtcVideoActive) netTypeLabel = wsTransportFallbackLabel;
+      }
       const st = (await r.json()) as Partial<HostMeta>;
       hostMeta.displays = st.displays || hostMeta.displays;
       hostMeta.activeDisplayId = st.activeDisplayId || hostMeta.activeDisplayId;
@@ -428,13 +810,13 @@ interface PendingTilePkt {
       });
       if (pingTimer) window.clearInterval(pingTimer);
       pingTimer = window.setInterval(() => {
-        wsSend({ type: 'ping', t: Date.now() });
+        sendCtrl({ type: 'ping', t: Date.now() });
       }, 2000);
-      wsSend({ type: 'ping', t: Date.now() });
+      sendCtrl({ type: 'ping', t: Date.now() });
       fetchFreshStatus();
     };
 
-    ws.onmessage = (ev: MessageEvent) => {
+    ws.onmessage = async (ev: MessageEvent) => {
       if (ev.data instanceof ArrayBuffer) {
         handleBinaryFrame(ev.data);
         return;
@@ -443,6 +825,7 @@ interface PendingTilePkt {
       try {
         const m = JSON.parse(ev.data) as Record<string, unknown>;
         if (m.type === 'hello') {
+          const iceList = Array.isArray(m.iceServers) ? (m.iceServers as RTCIceServer[]) : [];
           hostMeta = {
             platform: String(m.platform || ''),
             displays: Array.isArray(m.displays) ? (m.displays as RemoteDisplayInfo[]) : [],
@@ -450,6 +833,8 @@ interface PendingTilePkt {
             accessibility: m.accessibility !== false,
             screenRecording: m.screenRecording !== false,
             codec: String(m.codec || 'h264'),
+            webrtc: m.webrtc === true,
+            iceServers: iceList,
           };
           pushStatusToParent();
           if (m.screenRecording === false) {
@@ -457,7 +842,39 @@ interface PendingTilePkt {
               type: 'sr-bridge-error',
               error: '对方 Mac 尚未授予「灵域」屏幕录制权限，请先在对方系统设置中勾选「灵域」',
             });
+          } else if (hostMeta.webrtc && !userForcedJPEG && !rtcPC) {
+            startWebRTC(hostMeta.iceServers).catch(() => {});
           }
+        } else if (m.type === 'rtc_answer' && typeof m.sdp === 'string' && rtcPC) {
+          const pc = rtcPC;
+          try {
+            await pc.setRemoteDescription({ type: 'answer', sdp: m.sdp });
+            if (rtcPC !== pc) return;
+            rtcRemoteDescSet = true;
+            const queued = rtcPendingICE;
+            rtcPendingICE = [];
+            for (const cand of queued) {
+              await pc.addIceCandidate(cand).catch(() => {});
+            }
+          } catch {
+            stopWebRTC(true);
+          }
+        } else if (m.type === 'rtc_ice' && m.candidate && rtcPC) {
+          const cand = m.candidate as RTCIceCandidateInit;
+          if (!rtcRemoteDescSet) {
+            if (rtcPendingICE.length < 64) rtcPendingICE.push(cand);
+          } else {
+            rtcPC.addIceCandidate(cand).catch(() => {});
+          }
+        } else if (m.type === 'rtc_state') {
+          if (typeof m.netType === 'string' && m.netType) {
+            netTypeLabel = m.netType;
+          }
+          if (m.state === 'failed' || m.state === 'closed') {
+            stopWebRTC(true);
+          }
+        } else if (m.type === 'rtc_error') {
+          stopWebRTC(true);
         } else if (m.type === 'pong' && typeof m.t === 'number') {
           statRtt = Math.max(0, Date.now() - m.t);
         } else if (m.type === 'error' && m.error) {
@@ -479,13 +896,18 @@ interface PendingTilePkt {
         window.clearInterval(pingTimer);
         pingTimer = null;
       }
+      stopWebRTC(false);
       resetH264Decoder();
       if (ev.code === 1000) return;
       reconnectTimer = window.setTimeout(connectWS, 1500);
     };
   }
 
-  window.setInterval(() => {
+  window.setInterval(async () => {
+    if (rtcVideoActive) {
+      const ok = await pollWebRTCStats();
+      if (ok) return;
+    }
     const now = performance.now();
     const dt = Math.max(0.2, (now - statLastTs) / 1000);
     const fps = Math.round(statFrames / dt);
@@ -510,66 +932,75 @@ interface PendingTilePkt {
   // ==================== Mouse, Wheel & Keyboard Input Forwarding ====================
 
   function normCoords(e: MouseEvent): { nx: number; ny: number } {
-    const rect = canvas.getBoundingClientRect();
+    const rect = activeSurface().getBoundingClientRect();
     if (!rect.width || !rect.height) return { nx: 0.5, ny: 0.5 };
     const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
     return { nx, ny };
   }
 
-  canvas.addEventListener('pointermove', (e: PointerEvent) => {
-    const now = performance.now();
-    if (e.buttons === 0 && now - lastMoveSent < 12) return;
-    lastMoveSent = now;
-    const { nx, ny } = normCoords(e);
-    wsSend({ type: 'mouse', ev: 'move', nx, ny, btn: 0 });
-  });
+  function attachPointerSurface(el: HTMLElement) {
+    el.addEventListener('pointermove', (e: PointerEvent) => {
+      const now = performance.now();
+      const minInterval = moveDC && moveDC.readyState === 'open' ? 6 : 12;
+      if (e.buttons === 0 && now - lastMoveSent < minInterval) return;
+      lastMoveSent = now;
+      const { nx, ny } = normCoords(e);
+      sendMove({ type: 'mouse', ev: 'move', nx, ny, btn: 0 });
+    });
 
-  canvas.addEventListener('pointerdown', (e: PointerEvent) => {
-    e.preventDefault();
-    canvas.focus({ preventScroll: true });
-    try {
-      canvas.setPointerCapture(e.pointerId);
-    } catch {
-      // ignore
-    }
-    const { nx, ny } = normCoords(e);
-    wsSend({ type: 'mouse', ev: 'down', nx, ny, btn: e.button });
-  });
+    el.addEventListener('pointerdown', (e: PointerEvent) => {
+      e.preventDefault();
+      el.focus({ preventScroll: true });
+      if (rtcVideoActive && rtcVideo.paused) {
+        rtcVideo.play().catch(() => {});
+      }
+      try {
+        el.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+      const { nx, ny } = normCoords(e);
+      sendCtrl({ type: 'mouse', ev: 'down', nx, ny, btn: e.button });
+    });
 
-  canvas.addEventListener('pointerup', (e: PointerEvent) => {
-    e.preventDefault();
-    const { nx, ny } = normCoords(e);
-    wsSend({ type: 'mouse', ev: 'up', nx, ny, btn: e.button });
-  });
-
-  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
-
-  canvas.addEventListener(
-    'wheel',
-    (e: WheelEvent) => {
+    el.addEventListener('pointerup', (e: PointerEvent) => {
       e.preventDefault();
       const { nx, ny } = normCoords(e);
-      let dx = e.deltaX || 0;
-      let dy = e.deltaY || 0;
-      if (e.deltaMode === 1) {
-        dx *= 24;
-        dy *= 24;
-      } else if (e.deltaMode === 2) {
-        dx *= 240;
-        dy *= 240;
-      }
-      wsSend({ type: 'wheel', nx, ny, dx: Math.round(dx), dy: Math.round(dy) });
-    },
-    { passive: false },
-  );
+      sendCtrl({ type: 'mouse', ev: 'up', nx, ny, btn: e.button });
+    });
+
+    el.addEventListener('contextmenu', (e) => e.preventDefault());
+
+    el.addEventListener(
+      'wheel',
+      (e: WheelEvent) => {
+        e.preventDefault();
+        const { nx, ny } = normCoords(e);
+        let dx = e.deltaX || 0;
+        let dy = e.deltaY || 0;
+        if (e.deltaMode === 1) {
+          dx *= 24;
+          dy *= 24;
+        } else if (e.deltaMode === 2) {
+          dx *= 240;
+          dy *= 240;
+        }
+        sendCtrl({ type: 'wheel', nx, ny, dx: Math.round(dx), dy: Math.round(dy) });
+      },
+      { passive: false },
+    );
+  }
+
+  attachPointerSurface(canvas);
+  attachPointerSurface(rtcVideo);
 
   const pressedKeys = new Set<string>();
 
   function releaseAllKeys() {
     if (!pressedKeys.size) return;
     for (const code of pressedKeys) {
-      wsSend({ type: 'key', ev: 'up', code, key: '', shift: false, ctrl: false, alt: false, meta: false });
+      sendCtrl({ type: 'key', ev: 'up', code, key: '', shift: false, ctrl: false, alt: false, meta: false });
     }
     pressedKeys.clear();
   }
@@ -588,7 +1019,7 @@ interface PendingTilePkt {
     if (e.isComposing || e.keyCode === 229) return;
     e.preventDefault();
     if (e.code) pressedKeys.add(e.code);
-    wsSend({
+    sendCtrl({
       type: 'key',
       ev: 'down',
       code: e.code || '',
@@ -604,7 +1035,7 @@ interface PendingTilePkt {
     if (e.isComposing || e.keyCode === 229) return;
     e.preventDefault();
     if (e.code) pressedKeys.delete(e.code);
-    wsSend({
+    sendCtrl({
       type: 'key',
       ev: 'up',
       code: e.code || '',
@@ -617,7 +1048,7 @@ interface PendingTilePkt {
   });
 
   imeSink.addEventListener('compositionend', (e: CompositionEvent) => {
-    if (e.data) wsSend({ type: 'text', text: e.data });
+    if (e.data) sendCtrl({ type: 'text', text: e.data });
     imeSink.value = '';
   });
 
@@ -641,12 +1072,14 @@ interface PendingTilePkt {
       fetchFreshStatus();
     } else if (d.type === 'sr-focus-stage') {
       try {
-        canvas.focus({ preventScroll: true });
+        activeSurface().focus({ preventScroll: true });
       } catch {
         // ignore
       }
     } else if (d.type === 'sr-set-cursor-mode') {
-      canvas.style.cursor = d.remoteCursor ? 'none' : 'default';
+      const cur = d.remoteCursor ? 'none' : 'default';
+      canvas.style.cursor = cur;
+      rtcVideo.style.cursor = cur;
     } else if (d.type === 'sr-set-prefs' || d.type === 'sr-set-stream' || d.type === 'sr-set-codec') {
       const cfg: Record<string, unknown> = { type: 'config' };
       if (d.fps) cfg.fps = Number(d.fps);
@@ -654,18 +1087,25 @@ interface PendingTilePkt {
       if (d.maxBitrateMbps) cfg.maxMbps = Number(d.maxBitrateMbps);
       if (d.codec) {
         const c = String(d.codec).toLowerCase();
-        if (c === 'h264' || c === 'auto' || c === 'h265') cfg.codec = 'h264';
-        else if (c === 'jpeg') cfg.codec = 'jpeg';
+        if (c === 'h264' || c === 'auto' || c === 'h265') {
+          cfg.codec = 'h264';
+          userForcedJPEG = false;
+          if (hostMeta.webrtc && !rtcPC) startWebRTC(hostMeta.iceServers).catch(() => {});
+        } else if (c === 'jpeg') {
+          cfg.codec = 'jpeg';
+          userForcedJPEG = true;
+          stopWebRTC(true);
+        }
       }
       if (d.quality) cfg.quality = Number(d.quality);
-      wsSend(cfg);
+      sendCtrl(cfg);
     } else if (d.type === 'sr-set-view-mode' || d.type === 'sr-set-view') {
       const raw = String(d.mode || d.viewMode || 'fit');
       viewMode = raw === 'cover' || raw === 'actual' ? raw : 'fit';
       stage.className = viewMode === 'cover' ? 'mode-cover' : viewMode === 'actual' ? 'mode-actual' : '';
-      fitCanvasCSS();
+      fitSurfaceCSS();
     } else if (d.type === 'sr-switch-display' && d.displayId) {
-      wsSend({ type: 'config', displayId: String(d.displayId) });
+      sendCtrl({ type: 'config', displayId: String(d.displayId) });
     } else if (d.type === 'sr-step-display') {
       const list = Array.isArray(hostMeta.displays) ? hostMeta.displays : [];
       if (list.length > 1) {
@@ -677,7 +1117,7 @@ interface PendingTilePkt {
         const next = list[(curIdx + delta + list.length) % list.length];
         if (next && next.id) {
           hostMeta.activeDisplayId = next.id;
-          wsSend({ type: 'config', displayId: String(next.id) });
+          sendCtrl({ type: 'config', displayId: String(next.id) });
           pushStatusToParent();
         }
       }
@@ -708,9 +1148,9 @@ interface PendingTilePkt {
         });
     } else if (d.type === 'sr-send-key' && Array.isArray(d.keys)) {
       const keys = d.keys.map(String);
-      for (const k of keys) wsSend({ type: 'key', ev: 'down', code: k, key: '' });
+      for (const k of keys) sendCtrl({ type: 'key', ev: 'down', code: k, key: '' });
       window.setTimeout(() => {
-        for (let i = keys.length - 1; i >= 0; i--) wsSend({ type: 'key', ev: 'up', code: keys[i], key: '' });
+        for (let i = keys.length - 1; i >= 0; i--) sendCtrl({ type: 'key', ev: 'up', code: keys[i], key: '' });
       }, 45);
     } else if (d.type === 'sr-host-op' && d.op) {
       fetch('/sr-host-op', {
@@ -726,7 +1166,7 @@ interface PendingTilePkt {
           srPost({ type: 'sr-host-op-result', op: d.op, ok: false, error: '指令发送失败' });
         });
     } else if (d.type === 'sr-clipboard-sync') {
-      wsSend({ type: 'clipboard', text: typeof d.text === 'string' ? d.text : '' });
+      sendCtrl({ type: 'clipboard', text: typeof d.text === 'string' ? d.text : '' });
     }
   });
 

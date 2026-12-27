@@ -88,6 +88,7 @@ type nativeRemoteDriver interface {
 	SetDisplayMode(displayID string, width, height, refreshHz int, hiDPI bool) error
 	StartCapture(cfg nativeCaptureConfig, onFrame func(nativeFrame)) error
 	UpdateCapture(cfg nativeCaptureConfig) error
+	SetBitrateKbps(kbps int)
 	ForceKeyFrame()
 	StopCapture()
 	InjectMouse(displayID string, ev nativeMouseEvent)
