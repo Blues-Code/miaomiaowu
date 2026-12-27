@@ -171,6 +171,10 @@ func closeRemoteDeskWindow() {}
 
 func setMainWindowMode(_ string) {}
 
+func setWindowDarkTheme(_ string) {}
+
+func localPanelOrigin() string { return "" }
+
 func syncMacAppBundleMetadata(_, _ string, _ bool) bool { return false }
 
 func showMacPermDragHelper(_, _ string) {}

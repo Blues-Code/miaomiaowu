@@ -27,6 +27,8 @@ type nativeDisplay struct {
 	Y           int      `json:"y"`
 	LogWidth    int      `json:"logWidth,omitempty"`
 	LogHeight   int      `json:"logHeight,omitempty"`
+	OrigWidth   int      `json:"origWidth,omitempty"`
+	OrigHeight  int      `json:"origHeight,omitempty"`
 	Modes       [][3]int `json:"modes,omitempty"`
 }
 
@@ -111,8 +113,10 @@ type nativeRemoteDriver interface {
 	InjectWheel(displayID string, ev nativeWheelEvent)
 	InjectKey(ev nativeKeyEvent)
 	InjectText(text string)
+	ReleaseAllInputs()
 	GetClipboard() string
 	SetClipboard(text string)
 	LockScreen() error
 	SetHostMuted(muted bool) error
+	RestoreHostMute() error
 }

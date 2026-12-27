@@ -350,6 +350,8 @@ func setRemoteDeskTitle(title string) {
 	C.sr_mac_set_remote_desk_title(cTitle)
 }
 
+func setWindowDarkTheme(_ string) {}
+
 func closeRemoteDeskWindow() {
 	trayMu.Lock()
 	active := trayActive

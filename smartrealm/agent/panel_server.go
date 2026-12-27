@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -317,6 +318,22 @@ func removeRemoteDeskSession(sessionID string) (int, []remoteDeskSession) {
 	return len(remoteDeskList), removed
 }
 
+// localPanelOrigin returns the exact loopback origin (e.g. "http://127.0.0.1:54321")
+// of the running desktop panel server for strict Content-Security-Policy frame-ancestors enforcement.
+func localPanelOrigin() string {
+	trayMu.Lock()
+	raw := trayPanelURL
+	trayMu.Unlock()
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host
+}
+
 func clearAllRemoteDeskSessionsAndNotify() {
 	_, removed := removeRemoteDeskSession("all")
 	trayMu.Lock()
@@ -327,8 +344,12 @@ func clearAllRemoteDeskSessionsAndNotify() {
 			go cb("")
 		} else {
 			for _, s := range removed {
-				did := s.DeviceID
-				go cb(did)
+				if did := strings.TrimSpace(s.DeviceID); did != "" {
+					go cb(did)
+				}
+				if ip := strings.TrimSpace(s.IP); ip != "" {
+					go cb(ip)
+				}
 			}
 			go cb("")
 		}
@@ -1963,6 +1984,7 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 				}()
 			}
 		case "setTheme":
+			setWindowDarkTheme(req.Theme)
 			if cb.OnSetTheme != nil {
 				cb.OnSetTheme(req.Theme)
 			}
@@ -2088,8 +2110,10 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 				remoteDeskMu.Lock()
 				for _, s := range remoteDeskList {
 					if s.ID == req.SessionID {
-						remoteDeskActiveID = s.ID
-						remoteDeskSeq++
+						if remoteDeskActiveID != s.ID {
+							remoteDeskActiveID = s.ID
+							remoteDeskSeq++
+						}
 						break
 					}
 				}
@@ -2121,9 +2145,11 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 					go cb.OnCloseRemoteSession("")
 				} else {
 					for _, s := range removed {
-						if s.DeviceID != "" {
-							did := s.DeviceID
+						if did := strings.TrimSpace(s.DeviceID); did != "" {
 							go cb.OnCloseRemoteSession(did)
+						}
+						if ip := strings.TrimSpace(s.IP); ip != "" {
+							go cb.OnCloseRemoteSession(ip)
 						}
 					}
 				}

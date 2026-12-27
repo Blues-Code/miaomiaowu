@@ -2,7 +2,7 @@ Unicode true
 !include "MUI2.nsh"
 
 !ifndef VERSION
-  !define VERSION "1.6.0"
+  !define VERSION "2.5.1"
 !endif
 !ifndef SRC_EXE
   !define SRC_EXE "dist/smartrealm-agent-windows-amd64.exe"
@@ -43,6 +43,7 @@ Section "灵域 · CloudRealm 主程序" SecMain
 
   ; Stop any running older instances cleanly before replacing binary
   nsExec::ExecToLog 'taskkill /F /IM SmartRealm.exe'
+  nsExec::ExecToLog 'taskkill /F /IM smartrealm-agent.exe'
   nsExec::ExecToLog 'taskkill /F /IM SmartRealm-Windows-x64.exe'
   nsExec::ExecToLog 'taskkill /F /IM CloudRealm-Windows-x64.exe'
   Sleep 400

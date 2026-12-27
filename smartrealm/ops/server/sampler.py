@@ -6,13 +6,52 @@ from contextlib import closing
 from usage import BINDINGS,SOURCE,DEST
 
 ROOT=Path('/var/lib/smartrealm-monitor')
+TARGET_IP=os.environ.get('SR_TARGET_IP','203.0.113.10')
+
+def _detect_wan_iface():
+    explicit=os.environ.get('SR_WAN_IFACE','').strip()
+    if explicit and Path('/sys/class/net',explicit,'statistics').exists():
+        return explicit
+    try:
+        for line in Path('/proc/net/route').read_text().splitlines()[1:]:
+            parts=line.split()
+            if len(parts)>=2 and parts[1]=='00000000' and Path('/sys/class/net',parts[0],'statistics').exists():
+                return parts[0]
+    except OSError:
+        pass
+    try:
+        for p in sorted(Path('/sys/class/net').iterdir()):
+            if p.name!='lo' and (p/'statistics'/'tx_bytes').exists():
+                return p.name
+    except OSError:
+        pass
+    return 'eth0'
+
+WAN_IFACE=_detect_wan_iface()
+
+def _load_ingress_countries():
+    raw=os.environ.get('SR_INGRESS_COUNTRIES_JSON','').strip()
+    if raw:
+        try:
+            d=json.loads(raw)
+            if isinstance(d,dict):return d
+        except Exception:pass
+    for fp in ('/etc/smartrealm-ingress-countries.json',str(ROOT/'ingress-countries.json')):
+        pf=Path(fp)
+        if pf.exists():
+            try:
+                d=json.loads(pf.read_text())
+                if isinstance(d,dict):return d
+            except Exception:pass
+    return {}
+
 def rows(file,query):
     with closing(sqlite3.connect('file:'+file+'?mode=ro',uri=True,timeout=2)) as db:
         return db.execute(query).fetchall()
 
 def ticks():
     c=list(map(int,Path('/proc/stat').read_text().splitlines()[0].split()[1:9]))
-    return time.monotonic(),sum(c),c[3]+c[4],*[int(Path('/sys/class/net/ens3/statistics/'+d+'_bytes').read_text()) for d in ('tx','rx')]
+    return time.monotonic(),sum(c),c[3]+c[4],*[int(Path('/sys/class/net',WAN_IFACE,'statistics',d+'_bytes').read_text()) for d in ('tx','rx')]
 
 def system(prev,cur):
     t,c,i,tx,rx=cur
@@ -34,8 +73,8 @@ def system(prev,cur):
         uptime=int(float(Path('/proc/uptime').read_text().split()[0])),services=services,connections=len(links),
         tx=max(0,round((tx-prev[3])/dt)),rx=max(0,round((rx-prev[4])/dt)))
 
-# Verified provider ingress IPs. Do not carry a country over to an unknown new address.
-COUNTRIES={'65.49.221.221':'美国','176.122.166.48':'美国','104.243.22.133':'美国','23.106.128.202':'日本','104.245.96.200':'荷兰','174.137.59.140':'美国'}
+# Optional provider ingress IP -> country map loaded from config/env (never hardcoded in repo).
+COUNTRIES=_load_ingress_countries()
 def probe(item):
     tag,name,host,port=item
     label=name.removeprefix(tag+'-')
@@ -75,7 +114,7 @@ def configured():
     routes={}
     for fid,cid,email in BINDINGS:
         targets=[(ip,port) for k,fn,t,ip,port in sources if k==fid and fn=='smartrealm-'+email.lower()+'.yaml']
-        if targets==[('203.0.113.10',443)]:routes[fid]='203.0.113.10'
+        if targets==[(TARGET_IP,443)]:routes[fid]=TARGET_IP
     return routes
 
 def account(db,now):

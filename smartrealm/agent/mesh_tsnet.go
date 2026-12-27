@@ -16,7 +16,6 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -34,6 +33,13 @@ const (
 	meshSocksPort      = 28935
 	meshSocksProxyName = "SR-MESH"
 )
+
+var meshCGNATPrefix = netip.MustParsePrefix("100.64.0.0/10")
+
+func isMeshCGNATAddr(host string) bool {
+	ip, err := netip.ParseAddr(strings.TrimSpace(host))
+	return err == nil && meshCGNATPrefix.Contains(ip)
+}
 
 type viewerBridge struct {
 	localAddr string
@@ -368,8 +374,8 @@ func (m *MeshManager) Start(ctx context.Context) error {
 	m.mu.Lock()
 	rm := m.remoteMgr
 	m.mu.Unlock()
-	// Start embedded reverse proxy on tsnet :7444 -> local TailRemote direct listener (127.0.0.1:7444)
-	ln, pSrv := startTSNetRemoteProxy(srv, 7444, rm)
+	// Start embedded reverse proxy on tsnet :remoteDirectPort -> local native remote listener
+	ln, pSrv := startTSNetRemoteProxy(srv, remoteDirectPort, rm)
 	// Start local loopback SOCKS5 bridge (127.0.0.1:28935 -> tsnet.Dial) so Mihomo TUN & CLI tools (ssh/scp/curl)
 	// can reach 100.64.0.0/10 peers transparently without installing system Tailscale.
 	socksLn := startTSNetSocksProxy(srv, meshSocksPort)
@@ -653,496 +659,59 @@ func startTSNetRemoteProxy(srv *tsnet.Server, port int, remoteMgr *RemoteManager
 	return ln, pSrv
 }
 
-func runLocalHostOp(op string, rm *RemoteManager) error {
-	switch strings.ToLower(strings.TrimSpace(op)) {
-	case "install-vdd":
-		if rm != nil {
-			return rm.OpenVirtualDriverInstaller()
-		}
-		return nil
-	case "lock":
-		if runtime.GOOS == "darwin" {
-			return exec.Command("pmset", "displaysleepnow").Start()
-		}
-		if runtime.GOOS == "windows" {
-			return exec.Command("rundll32.exe", "user32.dll,LockWorkStation").Start()
-		}
-	case "mute":
-		if runtime.GOOS == "darwin" {
-			return exec.Command("osascript", "-e", "set volume output muted true").Run()
-		}
-		if runtime.GOOS == "windows" {
-			return exec.Command("powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command",
-				"$w=New-Object -ComObject WScript.Shell; $w.SendKeys([char]173)").Start()
-		}
-	case "unmute":
-		if runtime.GOOS == "darwin" {
-			return exec.Command("osascript", "-e", "set volume output muted false").Run()
-		}
-		if runtime.GOOS == "windows" {
-			return exec.Command("powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command",
-				"$w=New-Object -ComObject WScript.Shell; $w.SendKeys([char]173)").Start()
-		}
-	default:
-		return fmt.Errorf("unknown host op: %s", op)
+// CloseViewerBridge closes any cached Mesh loopback bridge targeting hostOrIP (matching either full host:port or IP).
+func (m *MeshManager) CloseViewerBridge(hostOrIP string) {
+	if m == nil {
+		return
 	}
-	return nil
+	needle := strings.TrimSpace(hostOrIP)
+	if needle == "" {
+		return
+	}
+	var toClose []*viewerBridge
+	m.mu.Lock()
+	for k, vb := range m.viewerBridges {
+		kh := k
+		if h, _, err := net.SplitHostPort(k); err == nil && h != "" {
+			kh = h
+		}
+		if strings.EqualFold(k, needle) || strings.EqualFold(kh, needle) {
+			toClose = append(toClose, vb)
+			delete(m.viewerBridges, k)
+		}
+	}
+	m.mu.Unlock()
+	for _, vb := range toClose {
+		if vb != nil {
+			if vb.srv != nil {
+				_ = vb.srv.Close()
+			}
+			if vb.ln != nil {
+				_ = vb.ln.Close()
+			}
+		}
+	}
 }
 
-const viewerZhInjectScript = `<style>#toolbar,#revealBar,#statsHud{display:none!important;}#screen{image-rendering:-webkit-optimize-contrast;}#stage.sr-remote-cursor:not(.drag-active),#stage.sr-remote-cursor:not(.drag-active) *{cursor:url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=") 0 0,none!important;}</style><script>(function(){
-try{Object.defineProperty(navigator,'language',{get:function(){return 'zh-CN';},configurable:true});Object.defineProperty(navigator,'languages',{get:function(){return ['zh-CN','zh'];},configurable:true});}catch(_){}
-document.title='灵域 · CloudRealm 远程桌面';
-window.addEventListener('DOMContentLoaded',function(){document.querySelectorAll('.connectionBrand span').forEach(function(el){if(el.textContent==='TailRemote')el.textContent='灵域 · CloudRealm 远程桌面';});});
-
-var srSessionId='';
-var srActiveDisplayId='';
-var srStatusCache=null;
-var srModesCache={};
-var srUserPrefs={fps:0,maxBitrateMbps:undefined};
-var srLastPC=null,srPrevBytes=0,srPrevTs=0,srVideoReadySent=false,srAutoBitrateApplied=0;
-var srRemoteCursor=true;
-try{if(localStorage.getItem('sr.remoteCursor')==='0')srRemoteCursor=false;}catch(_){}
-
-function srApplyCursorMode(){
-  try{
-    var st=document.getElementById('stage');
-    if(!st)return;
-    st.classList.toggle('sr-remote-cursor',!!srRemoteCursor);
-    if(srRemoteCursor&&st.style.cursor)st.style.cursor='';
-  }catch(_){}
+func (m *MeshManager) CloseAllViewerBridges() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	bs := m.viewerBridges
+	m.viewerBridges = nil
+	m.mu.Unlock()
+	for _, vb := range bs {
+		if vb != nil {
+			if vb.srv != nil {
+				_ = vb.srv.Close()
+			}
+			if vb.ln != nil {
+				_ = vb.ln.Close()
+			}
+		}
+	}
 }
-
-function srFocusStage(){
-  try{
-    var st=document.getElementById('stage');
-    if(st&&typeof st.focus==='function')st.focus({preventScroll:true});
-  }catch(_){}
-}
-function srNotifyVideoReady(vid){
-  if(srVideoReadySent||!vid||!vid.videoWidth||!vid.videoHeight)return;
-  srVideoReadySent=true;
-  srApplyCursorMode();
-  srFocusStage();
-  srPost({type:'sr-video-ready',width:vid.videoWidth,height:vid.videoHeight});
-}
-window.addEventListener('DOMContentLoaded',function(){
-  srApplyCursorMode();
-  var st=document.getElementById('stage');
-  if(st&&typeof MutationObserver==='function'){
-    new MutationObserver(function(){
-      if(srRemoteCursor&&st.style.cursor)st.style.cursor='';
-    }).observe(st,{attributes:true,attributeFilter:['style','class']});
-  }
-  var vid=document.getElementById('screen');
-  if(vid){
-    ['playing','loadeddata','resize'].forEach(function(ev){
-      vid.addEventListener(ev,function(){srNotifyVideoReady(vid);});
-    });
-  }
-  window.addEventListener('pointerdown',srFocusStage,true);
-  window.addEventListener('focus',srFocusStage);
-});
-
-function srPost(payload){
-  if(window.parent&&window.parent!==window){
-    try{window.parent.postMessage(payload,'*');}catch(_){}
-  }
-}
-
-function srReadDisplayPrefs(dispId){
-  try{
-    var raw=localStorage.getItem('tailremote.display.'+dispId);
-    if(raw)return JSON.parse(raw)||{};
-  }catch(_){}
-  return {};
-}
-
-function srWriteDisplayPrefs(dispId,patch){
-  try{
-    var key='tailremote.display.'+dispId;
-    var cur=srReadDisplayPrefs(dispId);
-    var next=Object.assign({codec:'auto',dataSaver:false,audio:true,touch:'mouse',view:'fit',hud:false,hdr:false},cur,patch||{});
-    localStorage.setItem(key,JSON.stringify(next));
-    return next;
-  }catch(_){}
-  return null;
-}
-
-function srSendStatusSnapshot(d){
-  if(!d||!Array.isArray(d.displays))return;
-  var activeId=srActiveDisplayId;
-  var m=location.pathname.match(/\/display\/([^/?#]+)/);
-  if(m&&m[1])activeId=decodeURIComponent(m[1]);
-  if(!activeId&&d.displays.length){
-    var pri=d.displays.find(function(x){return x.primary;})||d.displays[0];
-    if(pri)activeId=pri.id;
-  }
-  srActiveDisplayId=activeId;
-  var disps=d.displays.map(function(x){
-    var copy=Object.assign({},x);
-    if((!Array.isArray(copy.modes)||!copy.modes.length)&&srModesCache[copy.id]){
-      copy.modes=srModesCache[copy.id];
-    }
-    return copy;
-  });
-  var dp=activeId?srReadDisplayPrefs(activeId):{};
-  var soundBtn=document.getElementById('sound');
-  var audioOn=soundBtn?(soundBtn.getAttribute('aria-pressed')==='true'):(dp.audio!==false);
-  srPost({
-    type:'sr-remote-status',
-    sessionId:srSessionId,
-    activeDisplayId:srActiveDisplayId,
-    platform:d.platform||'',
-    codecs:d.codecs||[],
-    displays:disps,
-    virtualDisplays:d.virtualDisplays!==false,
-    virtualDriverInstalled:!!d.virtualDisplayDriverInstalled,
-    accessibility:d.accessibility!==false,
-    screenRecording:d.screenRecording!==false,
-    remoteUnlock:!!d.remoteUnlock,
-    codec:dp.codec||'auto',
-    hdr:!!dp.hdr,
-    viewMode:dp.view||'fit',
-    audio:audioOn,
-    remoteCursor:srRemoteCursor
-  });
-}
-
-function srFetchAndSendStatus(){
-  origFetchRef('/api/status',{cache:'no-store'}).then(function(r){
-    return r.ok?r.json():null;
-  }).then(function(d){
-    if(!d||!Array.isArray(d.displays))return;
-    srStatusCache=d;
-    srSendStatusSnapshot(d);
-    // On Windows hosts, modes live at /api/displays/<id>/modes — fetch lazily if missing
-    var cur=d.displays.find(function(x){return x.id===srActiveDisplayId;})||d.displays[0];
-    if(cur&&(!Array.isArray(cur.modes)||!cur.modes.length)&&!srModesCache[cur.id]){
-      origFetchRef('/api/displays/'+encodeURIComponent(cur.id)+'/modes',{cache:'no-store'}).then(function(mr){
-        return mr.ok?mr.json():null;
-      }).then(function(modes){
-        if(Array.isArray(modes)&&modes.length){
-          srModesCache[cur.id]=modes.map(function(item){
-            if(Array.isArray(item))return item;
-            return [Number(item.width)||0,Number(item.height)||0,item.hiDPI?2:1];
-          }).filter(function(x){return x[0]>=800&&x[1]>=600;});
-          srSendStatusSnapshot(srStatusCache);
-        }
-      }).catch(function(){});
-    }
-  }).catch(function(){});
-}
-
-// 1. Intercept fetch for /api/offer (uncap 4K native resolution + honor user FPS/bitrate prefs + capture sessionID)
-var origFetchRef=window.fetch.bind(window);
-try{
-  var origFetch=window.fetch;
-  if(typeof origFetch==='function'){
-    window.fetch=function(input,init){
-      var u=(typeof input==='string')?input:(input&&input.url?input.url:'');
-      var isOffer=!!(u&&u.indexOf('/api/offer')!==-1);
-      var isAutoStream=!!(u&&u.indexOf('/api/sessions/')!==-1&&(u.indexOf('/stream')!==-1||u.indexOf('/display')!==-1));
-      if(isAutoStream&&init&&typeof init.body==='string'){
-        try{
-          var sobj=JSON.parse(init.body);
-          var changed=false;
-          if(sobj&&srUserPrefs.fps===0){
-            var smax=60;
-            if(srStatusCache&&Array.isArray(srStatusCache.displays)){
-              var sad=srStatusCache.displays.find(function(x){return x.id===srActiveDisplayId;})||srStatusCache.displays[0];
-              if(sad&&Number(sad.refreshRate)>0)smax=Math.round(Number(sad.refreshRate));
-            }
-            if(Number(sobj.fps)>smax){sobj.fps=smax;changed=true;}
-          }
-          if(sobj&&sobj.showCursor!==srRemoteCursor){
-            sobj.showCursor=srRemoteCursor;changed=true;
-          }
-          if(changed)init=Object.assign({},init,{body:JSON.stringify(sobj)});
-        }catch(_){}
-      }
-      if(isOffer&&init&&typeof init.body==='string'){
-        try{
-          var obj=JSON.parse(init.body);
-          if(obj){
-            obj.showCursor=srRemoteCursor;
-            if(obj.displayID)srActiveDisplayId=String(obj.displayID);
-            // CRITICAL FIX: Cap auto FPS to target display's native refreshRate (default 60Hz if unknown)
-            // so 120Hz MacBook viewers never send fps=120 to a 60Hz 2560x1440 Windows host (which exceeds HEVC Level 5.0 and crushes resolution to 1984x1116!)
-            var targetMaxHz=60;
-            if(srStatusCache&&Array.isArray(srStatusCache.displays)){
-              var ad=srStatusCache.displays.find(function(x){return x.id===srActiveDisplayId;})||srStatusCache.displays[0];
-              if(ad&&Number(ad.refreshRate)>0)targetMaxHz=Math.round(Number(ad.refreshRate));
-            }
-            if(srUserPrefs.fps>0){
-              obj.fps=srUserPrefs.fps;
-            }else{
-              var reqFps=Number(obj.fps)||60;
-              if(reqFps>targetMaxHz)obj.fps=targetMaxHz;
-              else if(reqFps<60&&targetMaxHz>=60)obj.fps=60;
-            }
-            if(srUserPrefs.maxBitrateMbps===null){
-              delete obj.maxBitrateMbps;
-              obj.maxWidth=Math.max(Number(obj.maxWidth)||0,3840);
-              obj.maxHeight=Math.max(Number(obj.maxHeight)||0,2160);
-            }else if(typeof srUserPrefs.maxBitrateMbps==='number'&&srUserPrefs.maxBitrateMbps>0){
-              obj.maxBitrateMbps=srUserPrefs.maxBitrateMbps;
-              obj.maxWidth=Math.max(Number(obj.maxWidth)||0,3840);
-              obj.maxHeight=Math.max(Number(obj.maxHeight)||0,2160);
-            }else if(!obj.maxBitrateMbps){
-              obj.maxWidth=Math.max(Number(obj.maxWidth)||0,3840);
-              obj.maxHeight=Math.max(Number(obj.maxHeight)||0,2160);
-            }
-            init=Object.assign({},init,{body:JSON.stringify(obj)});
-          }
-        }catch(_){}
-      }
-      var p=origFetch.call(this,input,init);
-      if(isOffer&&p&&typeof p.then==='function'){
-        p.then(function(res){
-          try{
-            res.clone().json().then(function(data){
-              if(data&&data.sessionID){
-                srSessionId=String(data.sessionID);
-                srFetchAndSendStatus();
-              }
-            }).catch(function(){});
-          }catch(_){}
-        }).catch(function(){});
-      }
-      return p;
-    };
-  }
-}catch(_){}
-
-// 2. Track active WebRTC peer connection and stream live resolution/FPS/codec/bitrate/RTT to SmartRealm parent bar
-try{
-  var OrigPC=window.RTCPeerConnection;
-  if(typeof OrigPC==='function'){
-    var WrappedPC=function(){
-      var pc=new (Function.prototype.bind.apply(OrigPC,[null].concat(Array.prototype.slice.call(arguments))))();
-      srLastPC=pc;srPrevBytes=0;srPrevTs=0;
-      return pc;
-    };
-    WrappedPC.prototype=OrigPC.prototype;
-    Object.setPrototypeOf(WrappedPC,OrigPC);
-    window.RTCPeerConnection=WrappedPC;
-  }
-}catch(_){}
-
-setInterval(function(){
-  if(window.parent===window)return;
-  var vid=document.getElementById('screen');
-  if(vid&&vid.videoWidth>0)srNotifyVideoReady(vid);
-  var out={type:'sr-remote-stats',width:(vid&&vid.videoWidth)||0,height:(vid&&vid.videoHeight)||0,fps:0,mbps:0,rtt:-1,codec:'',dropped:0,lossPct:0,frameMs:0,netType:''};
-  if(srLastPC&&srLastPC.connectionState==='connected'&&typeof srLastPC.getStats==='function'){
-    srLastPC.getStats().then(function(stats){
-      var codecs={},locals={},remotes={};
-      stats.forEach(function(r){
-        if(r.type==='codec'&&r.id)codecs[r.id]=r;
-        if(r.type==='local-candidate'&&r.id)locals[r.id]=r;
-        if(r.type==='remote-candidate'&&r.id)remotes[r.id]=r;
-      });
-      stats.forEach(function(r){
-        if(r.type==='inbound-rtp'&&r.kind==='video'){
-          if(r.frameWidth)out.width=r.frameWidth;
-          if(r.frameHeight)out.height=r.frameHeight;
-          if(r.framesPerSecond)out.fps=Math.round(r.framesPerSecond);
-          if(r.framesDropped)out.dropped=Number(r.framesDropped)||0;
-          var pkts=(Number(r.packetsReceived)||0)+(Number(r.packetsLost)||0);
-          if(pkts>0&&Number(r.packetsLost)>0)out.lossPct=Math.round((Number(r.packetsLost)/pkts)*1000)/10;
-          if(Number(r.totalDecodeTime)>0&&Number(r.framesDecoded)>0)out.frameMs=Math.round((Number(r.totalDecodeTime)/Number(r.framesDecoded))*10000)/10;
-          var bytes=Number(r.bytesReceived)||0,ts=Number(r.timestamp)||Date.now();
-          if(srPrevTs>0&&ts>srPrevTs&&bytes>=srPrevBytes){
-            out.mbps=Math.round(((bytes-srPrevBytes)*8/((ts-srPrevTs)*1000))*10)/10;
-          }
-          srPrevBytes=bytes;srPrevTs=ts;
-          if(r.codecId&&codecs[r.codecId]&&codecs[r.codecId].mimeType){
-            out.codec=String(codecs[r.codecId].mimeType).split('/').pop().toUpperCase();
-          }
-        }
-        if(r.type==='candidate-pair'&&(r.selected||r.nominated&&r.state==='succeeded')){
-          if(Number.isFinite(r.currentRoundTripTime))out.rtt=Math.round(r.currentRoundTripTime*1000);
-          var lc=locals[r.localCandidateId],rc=remotes[r.remoteCandidateId];
-          var proto=((lc&&lc.protocol)||(rc&&rc.protocol)||'udp').toUpperCase();
-          var ctype=(lc&&lc.candidateType)==='relay'||(rc&&rc.candidateType)==='relay'?'中继':((out.rtt>=0&&out.rtt<=15)?'LAN':'P2P');
-          out.netType=proto+' '+ctype;
-        }
-      });
-      // Full-Auto adaptive clarity: when user hasn't manually overridden bitrate, set crisp target based on live RTT
-      if(srUserPrefs.maxBitrateMbps===undefined&&srSessionId&&out.rtt>=0){
-        var autoCap=out.rtt<30?24:(out.rtt<80?14:6);
-        if(autoCap!==srAutoBitrateApplied){
-          srAutoBitrateApplied=autoCap;
-          var targetFps=60;
-          if(srStatusCache&&Array.isArray(srStatusCache.displays)){
-            var ad=srStatusCache.displays.find(function(x){return x.id===srActiveDisplayId;})||srStatusCache.displays[0];
-            if(ad&&Number(ad.refreshRate)>0)targetFps=Math.min(120,Math.round(Number(ad.refreshRate)));
-          }
-          origFetchRef('/api/sessions/'+encodeURIComponent(srSessionId)+'/stream',{
-            method:'POST',
-            headers:{'Content-Type':'application/json'},
-            body:JSON.stringify({fps:srUserPrefs.fps>0?srUserPrefs.fps:targetFps,updateBitrate:true,maxBitrateMbps:autoCap})
-          }).catch(function(){});
-        }
-      }
-      srPost(out);
-    }).catch(function(){srPost(out);});
-  }else if(out.width>0){
-    srPost(out);
-  }
-},1500);
-
-function srStepDisplay(delta){
-  var list=(srStatusCache&&srStatusCache.displays)||[];
-  if(list.length<2)return;
-  var idx=list.findIndex(function(d){return d.id===srActiveDisplayId;});
-  if(idx<0)idx=0;
-  var next=list[(idx+delta+list.length)%list.length];
-  if(next&&next.id){
-    srActiveDisplayId=next.id;
-    location.assign('/display/'+encodeURIComponent(next.id));
-  }
-}
-
-window.addEventListener('keydown',function(e){
-  if(e.ctrlKey&&e.altKey&&(e.key==='ArrowLeft'||e.key==='ArrowRight')){
-    e.preventDefault();e.stopPropagation();
-    srStepDisplay(e.key==='ArrowRight'?1:-1);
-  }else if(e.ctrlKey&&e.altKey&&(e.key==='g'||e.key==='G')){
-    e.preventDefault();e.stopPropagation();
-    srPost({type:'sr-toggle-hide-bar'});
-  }
-},true);
-
-// 3. Parent toolbar & UU-style Display/Quality drawer commands
-window.addEventListener('message',function(e){
-  var d=e&&e.data;
-  if(!d||typeof d.type!=='string')return;
-  if(d.type==='sr-get-status'){
-    srFetchAndSendStatus();
-  }else if(d.type==='sr-focus-stage'){
-    srFocusStage();
-  }else if(d.type==='sr-set-stream'){
-    var fps=Number(d.fps)||60;
-    var mbps=(d.maxBitrateMbps===null||d.maxBitrateMbps===undefined)?null:Number(d.maxBitrateMbps);
-    srUserPrefs.fps=fps;
-    srUserPrefs.maxBitrateMbps=mbps;
-    if(srSessionId){
-      origFetchRef('/api/sessions/'+encodeURIComponent(srSessionId)+'/stream',{
-        method:'POST',
-        headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({fps:fps,updateBitrate:true,maxBitrateMbps:mbps})
-      }).then(function(r){
-        srPost({type:'sr-stream-applied',ok:r.ok,fps:fps,maxBitrateMbps:mbps});
-      }).catch(function(){
-        srPost({type:'sr-stream-applied',ok:false,fps:fps,maxBitrateMbps:mbps});
-      });
-    }else{
-      srPost({type:'sr-stream-applied',ok:true,fps:fps,maxBitrateMbps:mbps});
-    }
-  }else if(d.type==='sr-set-codec'){
-    var c=String(d.codec||'auto');
-    if(srActiveDisplayId){
-      srWriteDisplayPrefs(srActiveDisplayId,{codec:c});
-      location.reload();
-    }
-  }else if(d.type==='sr-set-hdr'){
-    var hdrVal=!!d.hdr;
-    if(srActiveDisplayId){
-      srWriteDisplayPrefs(srActiveDisplayId,{hdr:hdrVal});
-      location.reload();
-    }
-  }else if(d.type==='sr-set-cursor-mode'){
-    srRemoteCursor=!!d.remoteCursor;
-    try{localStorage.setItem('sr.remoteCursor',srRemoteCursor?'1':'0');}catch(_){}
-    srApplyCursorMode();
-    if(srSessionId){
-      origFetchRef('/api/sessions/'+encodeURIComponent(srSessionId)+'/stream',{
-        method:'POST',
-        headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({showCursor:srRemoteCursor})
-      }).catch(function(){});
-    }
-    if(srStatusCache)srSendStatusSnapshot(srStatusCache);
-  }else if(d.type==='sr-host-op'&&d.op){
-    origFetchRef('/sr-host-op',{
-      method:'POST',
-      headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({op:String(d.op)}),
-      keepalive:true
-    }).catch(function(){});
-  }else if(d.type==='sr-remove-virtual'&&d.displayId){
-    origFetchRef('/api/displays/'+encodeURIComponent(d.displayId),{method:'DELETE'}).then(function(r){
-      if(r.ok){
-        srPost({type:'sr-mode-applied',ok:true,msg:'已退出超级屏并恢复物理显示器'});
-        origFetchRef('/api/status',{cache:'no-store'}).then(function(sr){return sr.json();}).then(function(st){
-          var pri=(st.displays||[]).find(function(x){return x.primary;})||(st.displays||[])[0];
-          if(pri&&pri.id)location.assign('/display/'+encodeURIComponent(pri.id));
-          else location.assign('/');
-        }).catch(function(){location.assign('/');});
-      }else{
-        srPost({type:'sr-mode-applied',ok:false,error:'退出超级屏失败'});
-      }
-    }).catch(function(){srPost({type:'sr-mode-applied',ok:false,error:'退出超级屏失败'});});
-  }else if(d.type==='sr-set-view'){
-    var vm=(d.viewMode==='actual')?'actual':'fit';
-    if(srActiveDisplayId){
-      srWriteDisplayPrefs(srActiveDisplayId,{view:vm});
-      location.reload();
-    }
-  }else if(d.type==='sr-toggle-sound'){
-    var sb=document.getElementById('sound');
-    if(sb){sb.click();setTimeout(srFetchAndSendStatus,200);}
-  }else if(d.type==='sr-switch-display'&&d.displayId){
-    srActiveDisplayId=String(d.displayId);
-    location.assign('/display/'+encodeURIComponent(d.displayId));
-  }else if(d.type==='sr-step-display'){
-    srStepDisplay(Number(d.delta)||1);
-  }else if(d.type==='sr-set-mode'&&d.displayId){
-    var body=d.restore?{restore:true,sessionID:srSessionId}:{width:Number(d.width),height:Number(d.height),hiDPI:!!d.hiDPI,sessionID:srSessionId};
-    origFetchRef('/api/displays/'+encodeURIComponent(d.displayId)+'/mode',{
-      method:'POST',
-      headers:{'Content-Type':'application/json'},
-      body:JSON.stringify(body)
-    }).then(function(r){
-      return r.json().catch(function(){return {};}).then(function(res){
-        srPost({type:'sr-mode-applied',ok:r.ok,error:res.error||''});
-        setTimeout(srFetchAndSendStatus,450);
-      });
-    }).catch(function(err){
-      srPost({type:'sr-mode-applied',ok:false,error:String(err&&err.message||'切换失败')});
-    });
-  }else if(d.type==='sr-add-virtual'){
-    var w=Number(d.width)||Math.round((window.innerWidth||1512)*(window.devicePixelRatio||1));
-    var h=Number(d.height)||Math.round((window.innerHeight||949)*(window.devicePixelRatio||1));
-    var hi=!!d.hiDPI;
-    var hasVirt=!!(srStatusCache&&Array.isArray(srStatusCache.displays)&&srStatusCache.displays.some(function(x){return x.isVirtual;}));
-    var ep=hasVirt?'/api/displays/virtual/mode':'/api/displays';
-    origFetchRef(ep,{
-      method:'POST',
-      headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({width:w,height:h,hiDPI:hi})
-    }).then(function(r){
-      return r.json().catch(function(){return {};}).then(function(res){
-        if(r.ok&&res&&res.id){
-          srPost({type:'sr-mode-applied',ok:true,msg:'已切换至超级屏（'+w+'×'+h+'）'});
-          location.assign('/display/'+encodeURIComponent(res.id));
-        }else{
-          var errMsg=String((res&&(res.error||res.message))||'');
-          if(errMsg.toLowerCase().indexOf('virtual display driver')!==-1||(res&&res.code==='vdd-not-installed')){
-            srPost({type:'sr-vdd-needed'});
-          }else{
-            srPost({type:'sr-mode-applied',ok:false,error:errMsg||'创建超级屏失败'});
-          }
-        }
-      });
-    }).catch(function(err){
-      srPost({type:'sr-mode-applied',ok:false,error:String(err&&err.message||'创建超级屏失败')});
-    });
-  }
-});
-window.addEventListener('load',function(){setTimeout(srFetchAndSendStatus,700);});
-})();</script>`
 
 // PrepareEmbedRemoteURL authenticates against the remote peer (via Ed25519 same-account challenge-response,
 // private Mesh passwordless auth, or temporary/permanent code on /sr-auth) and returns a local 127.0.0.1 loopback URL.
@@ -1168,7 +737,7 @@ func (m *MeshManager) PrepareEmbedRemoteURL(ctx context.Context, rawURL, code st
 	running := m.running
 	m.mu.Unlock()
 
-	useTSNet := running && srv != nil && strings.HasPrefix(parsed.Hostname(), "100.")
+	useTSNet := running && srv != nil && isMeshCGNATAddr(parsed.Hostname())
 	baseDial := (&net.Dialer{Timeout: 8 * time.Second}).DialContext
 	if useTSNet {
 		baseDial = srv.Dial
@@ -1178,12 +747,14 @@ func (m *MeshManager) PrepareEmbedRemoteURL(ctx context.Context, rawURL, code st
 		defer cancel()
 		return baseDial(tctx, network, addr)
 	}
-	tr := &http.Transport{
+	// Short-timeout transport for /sr-meta & /sr-auth handshake probes; ReverseProxy uses a separate
+	// streaming transport (ResponseHeaderTimeout: 0) so 512 MiB file uploads never abort with 502.
+	authTr := &http.Transport{
 		DialContext:           dialFn,
 		ResponseHeaderTimeout: 12 * time.Second,
 		TLSClientConfig:       &tls.Config{InsecureSkipVerify: true},
 	}
-	client := &http.Client{Timeout: 10 * time.Second, Transport: tr}
+	client := &http.Client{Timeout: 10 * time.Second, Transport: authTr}
 
 	hasTokenInURL := strings.Contains(parsed.Path, "/t/") || parsed.Query().Get("token") != ""
 	code = strings.TrimSpace(code)
@@ -1322,17 +893,13 @@ func (m *MeshManager) PrepareEmbedRemoteURL(ctx context.Context, rawURL, code st
 		if lerr != nil {
 			return "", false, fmt.Errorf("启动本地远程画面通道失败: %w", lerr)
 		}
+		proxyTr := &http.Transport{
+			DialContext:     dialFn,
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+		}
 		targetOrigin := &url.URL{Scheme: parsed.Scheme, Host: parsed.Host}
 		rp := httputil.NewSingleHostReverseProxy(targetOrigin)
-		origDirector := rp.Director
-		rp.Director = func(r *http.Request) {
-			origDirector(r)
-			// Request uncompressed HTML so ModifyResponse can cleanly inject zh-CN & SmartRealm branding
-			if strings.Contains(r.Header.Get("Accept"), "text/html") || r.URL.Path == "/" || strings.HasPrefix(r.URL.Path, "/t/") {
-				r.Header.Set("Accept-Encoding", "identity")
-			}
-		}
-		rp.Transport = tr
+		rp.Transport = proxyTr
 		rp.ErrorHandler = func(w http.ResponseWriter, r *http.Request, perr error) {
 			log.Printf("tsnet: viewer bridge %s -> %s error: %v", localHost, parsed.Host, perr)
 			msg := fmt.Sprintf("无法连接到目标设备 %s（%s）", parsed.Host, friendlyDialErr(perr))
@@ -1350,25 +917,8 @@ func (m *MeshManager) PrepareEmbedRemoteURL(ctx context.Context, rawURL, code st
 		rp.ModifyResponse = func(resp *http.Response) error {
 			resp.Header.Del("X-Frame-Options")
 			resp.Header.Del("Content-Security-Policy")
-			// Native 灵域 viewer already ships localized zh-CN UI & postMessage Control Center bridge
-			if resp.Header.Get("X-SR-Native") == "1" {
-				return nil
-			}
-			ct := strings.ToLower(resp.Header.Get("Content-Type"))
-			if strings.Contains(ct, "text/html") && resp.Header.Get("Content-Encoding") == "" {
-				body, rerr := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-				_ = resp.Body.Close()
-				if rerr != nil {
-					return rerr
-				}
-				htmlStr := string(body)
-				htmlStr = strings.Replace(htmlStr, "<head>", "<head>"+viewerZhInjectScript, 1)
-				htmlStr = strings.ReplaceAll(htmlStr, "<title>TailRemote</title>", "<title>灵域 · CloudRealm 远程桌面</title>")
-				htmlStr = strings.ReplaceAll(htmlStr, "<span>TailRemote</span>", "<span>灵域 · CloudRealm 远程桌面</span>")
-				out := []byte(htmlStr)
-				resp.Body = io.NopCloser(bytes.NewReader(out))
-				resp.ContentLength = int64(len(out))
-				resp.Header.Set("Content-Length", strconv.Itoa(len(out)))
+			if po := localPanelOrigin(); po != "" {
+				resp.Header.Set("Content-Security-Policy", "frame-ancestors "+po)
 			}
 			return nil
 		}
@@ -1384,12 +934,24 @@ func (m *MeshManager) PrepareEmbedRemoteURL(ctx context.Context, rawURL, code st
 		go func() {
 			_ = bridgeSrv.Serve(ln)
 		}()
+		var displaced *viewerBridge
 		m.mu.Lock()
 		if m.viewerBridges == nil {
 			m.viewerBridges = map[string]*viewerBridge{}
 		}
+		if old := m.viewerBridges[parsed.Host]; old != nil {
+			displaced = old
+		}
 		m.viewerBridges[parsed.Host] = &viewerBridge{localAddr: localHost, ln: ln, srv: bridgeSrv}
 		m.mu.Unlock()
+		if displaced != nil {
+			if displaced.srv != nil {
+				_ = displaced.srv.Close()
+			}
+			if displaced.ln != nil {
+				_ = displaced.ln.Close()
+			}
+		}
 		log.Printf("tsnet: started localized in-app viewer bridge http://%s -> %s", localHost, parsed.Host)
 	}
 

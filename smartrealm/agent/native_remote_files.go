@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"time"
 )
 
 const (
@@ -47,33 +48,80 @@ func isUNCPath(p string) bool {
 	return strings.HasPrefix(p, `\\`) || strings.HasPrefix(p, "//")
 }
 
-func isPathWithinRoot(root, target string) bool {
-	if isUNCPath(target) {
-		return false
+// relWithinRoot returns the relative path of target inside root, matching root prefixes
+// case-insensitively on macOS and Windows while preserving target's exact on-disk casing.
+func relWithinRoot(root, target string) (string, bool) {
+	if isUNCPath(target) || isUNCPath(root) {
+		return "", false
 	}
 	rootClean := filepath.Clean(root)
 	targetClean := filepath.Clean(target)
 	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
 		if !strings.EqualFold(filepath.VolumeName(rootClean), filepath.VolumeName(targetClean)) {
-			return false
+			return "", false
 		}
 		if strings.EqualFold(rootClean, targetClean) {
-			return true
+			return ".", true
 		}
-		rel, err := filepath.Rel(strings.ToLower(rootClean), strings.ToLower(targetClean))
-		if err != nil {
-			return false
+		sep := string(filepath.Separator)
+		prefix := rootClean
+		if !strings.HasSuffix(prefix, sep) {
+			prefix += sep
 		}
-		return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+		if len(targetClean) <= len(prefix) || !strings.EqualFold(targetClean[:len(prefix)], prefix) {
+			return "", false
+		}
+		rel := targetClean[len(prefix):]
+		if rel == "" || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+sep) || filepath.IsAbs(rel) {
+			return "", false
+		}
+		return rel, true
 	}
 	if rootClean == targetClean {
-		return true
+		return ".", true
 	}
 	rel, err := filepath.Rel(rootClean, targetClean)
 	if err != nil {
-		return false
+		return "", false
 	}
-	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", false
+	}
+	return rel, true
+}
+
+func isPathWithinRoot(root, target string) bool {
+	_, ok := relWithinRoot(root, target)
+	return ok
+}
+
+func allowedRemoteRoots(home string) (roots []string, desktop, downloads string) {
+	desktop, downloads = remoteKnownDirs(home)
+	roots = []string{filepath.Clean(home)}
+	addRoot := func(dir string) {
+		if dir == "" || isUNCPath(dir) {
+			return
+		}
+		dir = filepath.Clean(dir)
+		for _, r := range roots {
+			if isPathWithinRoot(r, dir) {
+				return
+			}
+		}
+		roots = append(roots, dir)
+	}
+	addRoot(desktop)
+	addRoot(downloads)
+	return roots, desktop, downloads
+}
+
+func findMatchingRemoteRoot(roots []string, target string) (matchedRoot string, rel string, ok bool) {
+	for _, root := range roots {
+		if r, within := relWithinRoot(root, target); within {
+			return root, r, true
+		}
+	}
+	return "", "", false
 }
 
 func hasHiddenSegment(rel string) bool {
@@ -112,18 +160,17 @@ func isSameOriginMutatingRequest(r *http.Request) bool {
 }
 
 func resolveRemoteSafeDir(home, rawDir string) (dirPath string, relPath string, dirLabel string, err error) {
-	desktop := filepath.Join(home, "Desktop")
-	downloads := filepath.Join(home, "Downloads")
+	roots, desktop, downloads := allowedRemoteRoots(home)
 
 	trimmed := strings.TrimSpace(rawDir)
 	lower := strings.ToLower(trimmed)
 	var candidate string
 	switch lower {
 	case "", "desktop":
-		if st, serr := os.Stat(desktop); serr == nil && st.IsDir() {
+		if desktop != "" {
 			candidate = desktop
 			dirLabel = "桌面"
-		} else if st, serr := os.Stat(downloads); serr == nil && st.IsDir() {
+		} else if downloads != "" {
 			candidate = downloads
 			dirLabel = "下载"
 		} else {
@@ -131,7 +178,7 @@ func resolveRemoteSafeDir(home, rawDir string) (dirPath string, relPath string, 
 			dirLabel = "主目录"
 		}
 	case "downloads":
-		if st, serr := os.Stat(downloads); serr == nil && st.IsDir() {
+		if downloads != "" {
 			candidate = downloads
 			dirLabel = "下载"
 		} else {
@@ -153,11 +200,11 @@ func resolveRemoteSafeDir(home, rawDir string) (dirPath string, relPath string, 
 	}
 
 	// Lexical boundary check BEFORE any filesystem or EvalSymlinks syscall (prevents Windows UNC/SMB leak & oracle)
-	if !isPathWithinRoot(home, candidate) {
+	_, lexRel, within := findMatchingRemoteRoot(roots, candidate)
+	if !within {
 		return "", "", "", errors.New("禁止访问用户主目录以外的路径")
 	}
-	lexRel, rerr := filepath.Rel(home, candidate)
-	if rerr != nil || hasHiddenSegment(lexRel) {
+	if hasHiddenSegment(lexRel) {
 		return "", "", "", errors.New("禁止访问隐藏目录")
 	}
 
@@ -166,11 +213,11 @@ func resolveRemoteSafeDir(home, rawDir string) (dirPath string, relPath string, 
 		return "", "", "", errors.New("目标目录不存在或无权限访问")
 	}
 	resolved = filepath.Clean(resolved)
-	if !isPathWithinRoot(home, resolved) {
+	_, rel, within := findMatchingRemoteRoot(roots, resolved)
+	if !within {
 		return "", "", "", errors.New("禁止访问用户主目录以外的路径")
 	}
-	rel, rerr := filepath.Rel(home, resolved)
-	if rerr != nil || hasHiddenSegment(rel) {
+	if hasHiddenSegment(rel) {
 		return "", "", "", errors.New("禁止访问隐藏目录")
 	}
 	st, serr := os.Stat(resolved)
@@ -178,9 +225,9 @@ func resolveRemoteSafeDir(home, rawDir string) (dirPath string, relPath string, 
 		return "", "", "", errors.New("目标路径不是有效目录")
 	}
 	if dirLabel == "" {
-		if strings.EqualFold(resolved, filepath.Clean(desktop)) {
+		if desktop != "" && strings.EqualFold(resolved, desktop) {
 			dirLabel = "桌面"
-		} else if strings.EqualFold(resolved, filepath.Clean(downloads)) {
+		} else if downloads != "" && strings.EqualFold(resolved, downloads) {
 			dirLabel = "下载"
 		} else if strings.EqualFold(resolved, home) {
 			dirLabel = "主目录"
@@ -189,6 +236,37 @@ func resolveRemoteSafeDir(home, rawDir string) (dirPath string, relPath string, 
 		}
 	}
 	return resolved, rel, dirLabel, nil
+}
+
+// cleanupStaleRemoteUploadTemps sweeps any orphaned .sr-upload-*.tmp files left behind by a hard crash/reboot.
+func cleanupStaleRemoteUploadTemps() {
+	home, err := remoteUserHomeDir()
+	if err != nil {
+		return
+	}
+	roots, desktop, downloads := allowedRemoteRoots(home)
+	dirs := map[string]struct{}{}
+	for _, d := range append(roots, desktop, downloads) {
+		if d != "" {
+			dirs[d] = struct{}{}
+		}
+	}
+	cutoff := time.Now().Add(-1 * time.Hour)
+	for dir := range dirs {
+		entries, rerr := os.ReadDir(dir)
+		if rerr != nil {
+			continue
+		}
+		for _, de := range entries {
+			name := de.Name()
+			if !strings.HasPrefix(name, ".sr-upload-") || !strings.HasSuffix(name, ".tmp") {
+				continue
+			}
+			if info, ierr := de.Info(); ierr == nil && !info.IsDir() && info.ModTime().Before(cutoff) {
+				_ = os.Remove(filepath.Join(dir, name))
+			}
+		}
+	}
 }
 
 func isWindowsReservedFilename(name string) bool {
@@ -352,6 +430,19 @@ func commitUploadedTempFile(tmpPath, destDir, safeName string) (string, string, 
 	return "", "", errors.New("目标目录存在过多同名文件")
 }
 
+func resolveUploadFallbackName(r *http.Request) string {
+	if n := strings.TrimSpace(r.URL.Query().Get("name")); n != "" {
+		return n
+	}
+	if hdr := strings.TrimSpace(r.Header.Get("X-Filename")); hdr != "" {
+		if dec, derr := url.PathUnescape(hdr); derr == nil && dec != "" {
+			return dec
+		}
+		return hdr
+	}
+	return ""
+}
+
 func (h *nativeRemoteHost) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 	if !h.isAuthed(r) {
 		w.WriteHeader(http.StatusUnauthorized)
@@ -409,6 +500,9 @@ func (h *nativeRemoteHost) handleFileUpload(w http.ResponseWriter, r *http.Reque
 			}
 			if part.FormName() == "file" || part.FileName() != "" {
 				rawName = part.FileName()
+				if strings.TrimSpace(rawName) == "" {
+					rawName = resolveUploadFallbackName(r)
+				}
 				src = part
 				closePart = func() { _ = part.Close() }
 				break
@@ -423,16 +517,7 @@ func (h *nativeRemoteHost) handleFileUpload(w http.ResponseWriter, r *http.Reque
 			return
 		}
 	} else {
-		rawName = r.URL.Query().Get("name")
-		if rawName == "" {
-			if hdr := r.Header.Get("X-Filename"); hdr != "" {
-				if dec, derr := url.QueryUnescape(hdr); derr == nil {
-					rawName = dec
-				} else {
-					rawName = hdr
-				}
-			}
-		}
+		rawName = resolveUploadFallbackName(r)
 		src = r.Body
 	}
 
@@ -443,6 +528,7 @@ func (h *nativeRemoteHost) handleFileUpload(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	tmpPath := tmpFile.Name()
+	hideRemoteTempFile(tmpPath)
 	cleanupTmp := true
 	defer func() {
 		if cleanupTmp {
@@ -497,6 +583,7 @@ func (h *nativeRemoteHost) handleFileList(w http.ResponseWriter, r *http.Request
 		writeRemoteJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
+	roots, desktop, downloads := allowedRemoteRoots(home)
 	dirPath, _, dirLabel, err := resolveRemoteSafeDir(home, r.URL.Query().Get("dir"))
 	if err != nil {
 		writeRemoteJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
@@ -519,14 +606,14 @@ func (h *nativeRemoteHost) handleFileList(w http.ResponseWriter, r *http.Request
 			continue
 		}
 		full := filepath.Join(dirPath, name)
-		// Skip symlinks pointing outside user home or into hidden dot-directories (e.g. .ssh)
+		// Skip symlinks pointing outside allowed user roots or into hidden dot-directories (e.g. .ssh)
 		if info.Mode()&os.ModeSymlink != 0 {
 			resolved, rerr := filepath.EvalSymlinks(full)
-			if rerr != nil || !isPathWithinRoot(home, resolved) {
+			if rerr != nil {
 				continue
 			}
-			rel, relErr := filepath.Rel(home, resolved)
-			if relErr != nil || hasHiddenSegment(rel) {
+			_, rel, within := findMatchingRemoteRoot(roots, resolved)
+			if !within || hasHiddenSegment(rel) {
 				continue
 			}
 			if st, serr := os.Stat(resolved); serr == nil {
@@ -556,19 +643,11 @@ func (h *nativeRemoteHost) handleFileList(w http.ResponseWriter, r *http.Request
 	}
 
 	parent := ""
-	if !strings.EqualFold(dirPath, home) {
-		p := filepath.Dir(dirPath)
-		if isPathWithinRoot(home, p) {
+	p := filepath.Dir(dirPath)
+	if p != dirPath {
+		if _, prel, within := findMatchingRemoteRoot(roots, p); within && !hasHiddenSegment(prel) {
 			parent = p
 		}
-	}
-	desktop := filepath.Join(home, "Desktop")
-	downloads := filepath.Join(home, "Downloads")
-	if st, serr := os.Stat(desktop); serr != nil || !st.IsDir() {
-		desktop = ""
-	}
-	if st, serr := os.Stat(downloads); serr != nil || !st.IsDir() {
-		downloads = ""
 	}
 
 	writeRemoteJSON(w, http.StatusOK, map[string]any{
@@ -588,7 +667,7 @@ func (h *nativeRemoteHost) handleFileDownload(w http.ResponseWriter, r *http.Req
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
-	if r.Method != http.MethodGet {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
@@ -597,6 +676,7 @@ func (h *nativeRemoteHost) handleFileDownload(w http.ResponseWriter, r *http.Req
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
+	roots, _, _ := allowedRemoteRoots(home)
 	rawPath := strings.TrimSpace(r.URL.Query().Get("path"))
 	if rawPath == "" || isUNCPath(rawPath) {
 		w.WriteHeader(http.StatusForbidden)
@@ -609,29 +689,30 @@ func (h *nativeRemoteHost) handleFileDownload(w http.ResponseWriter, r *http.Req
 	candidate = filepath.Clean(candidate)
 
 	// Lexical boundary + dotfile check BEFORE any filesystem or symlink syscall
-	if !isPathWithinRoot(home, candidate) {
-		w.WriteHeader(http.StatusForbidden)
-		return
-	}
-	lexRel, err := filepath.Rel(home, candidate)
-	if err != nil || hasHiddenSegment(lexRel) {
+	_, lexRel, within := findMatchingRemoteRoot(roots, candidate)
+	if !within || hasHiddenSegment(lexRel) {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
 
 	resolved, err := filepath.EvalSymlinks(candidate)
-	if err != nil || !isPathWithinRoot(home, resolved) {
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
-	rel, err := filepath.Rel(home, resolved)
-	if err != nil || rel == "." || hasHiddenSegment(rel) {
+	resolved = filepath.Clean(resolved)
+	matchedRoot, rel, within := findMatchingRemoteRoot(roots, resolved)
+	if !within || rel == "." || hasHiddenSegment(rel) {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
 
-	// Open via os.OpenRoot(home) so the kernel enforces root confinement atomically (no symlink TOCTOU)
-	root, err := os.OpenRoot(home)
+	// Open via os.OpenRoot(matchedRoot) so the kernel enforces root confinement atomically (no symlink TOCTOU)
+	root, err := os.OpenRoot(matchedRoot)
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		return
@@ -640,6 +721,10 @@ func (h *nativeRemoteHost) handleFileDownload(w http.ResponseWriter, r *http.Req
 
 	f, err := root.Open(rel)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}

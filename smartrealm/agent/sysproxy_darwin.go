@@ -135,7 +135,6 @@ func setSystemProxy(enable bool, host string, port int) error {
 	bypass := []string{
 		"127.0.0.1", "localhost", "*.local",
 		"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10",
-		"*.cmcm.com",
 	}
 	bypass = append(bypass, managedProxyBypassHosts()...)
 	portStr := strconv.Itoa(port)

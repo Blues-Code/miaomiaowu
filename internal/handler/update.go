@@ -20,9 +20,22 @@ import (
 )
 
 const (
-	githubRepo   = "iluobei/miaomiaowu"
 	githubAPIURL = "https://api.github.com/repos/%s/releases/latest"
 )
+
+// getUpdateGitHubRepo returns the explicitly configured GitHub owner/repo for self-updates.
+// Empty by default so forks never overwrite themselves with unsigned upstream binaries.
+func getUpdateGitHubRepo() string {
+	return strings.TrimSpace(os.Getenv("MMW_UPDATE_REPO"))
+}
+
+func getUpdateGitHubProxy() string {
+	p := strings.TrimSpace(os.Getenv("MMW_GITHUB_PROXY"))
+	if p != "" && !strings.HasSuffix(p, "/") {
+		p += "/"
+	}
+	return p
+}
 
 // UpdateInfo contains version update information
 type UpdateInfo struct {
@@ -256,9 +269,17 @@ func NewUpdateApplySSEHandler() http.Handler {
 	})
 }
 
-// checkLatestVersion fetches the latest release info from GitHub
+// checkLatestVersion fetches the latest release info from GitHub when MMW_UPDATE_REPO is configured.
 func checkLatestVersion() (*UpdateInfo, error) {
-	url := fmt.Sprintf(githubAPIURL, githubRepo)
+	repo := getUpdateGitHubRepo()
+	if repo == "" {
+		return &UpdateInfo{
+			CurrentVersion: version.Version,
+			LatestVersion:  version.Version,
+			HasUpdate:      false,
+		}, nil
+	}
+	url := fmt.Sprintf(githubAPIURL, repo)
 	logger.Debug("[系统更新] 检查更新", "url", url)
 
 	client := &http.Client{Timeout: 30 * time.Second}
@@ -293,6 +314,9 @@ func checkLatestVersion() (*UpdateInfo, error) {
 	arch := runtime.GOARCH
 	osName := runtime.GOOS
 	binaryName := fmt.Sprintf("mmw-%s-%s", osName, arch)
+	if osName == "windows" {
+		binaryName += ".exe"
+	}
 
 	var downloadURL string
 	for _, asset := range release.Assets {
@@ -353,15 +377,12 @@ func parseVersion(v string) []int {
 }
 
 // downloadBinary downloads the binary to a temp file
-// GitHub 代理地址
-const githubProxyURL = "https://1ms.cc/"
-
 func downloadBinary(url string) (string, error) {
 	return downloadBinaryWithProgress(url, nil)
 }
 
 // downloadBinaryWithProgress downloads the binary to a temp file with progress callback
-// 如果直接下载失败或超时，会尝试使用 GitHub 代理重试
+// 如果直接下载失败或超时，且配置了 MMW_GITHUB_PROXY，则会尝试使用代理重试
 func downloadBinaryWithProgress(url string, onProgress func(downloaded, total int64)) (string, error) {
 	return downloadBinaryWithProgressAndRetry(url, onProgress, nil)
 }
@@ -374,10 +395,15 @@ func downloadBinaryWithProgressAndRetry(url string, onProgress func(downloaded, 
 		return tempFile, nil
 	}
 
+	proxyPrefix := getUpdateGitHubProxy()
+	if proxyPrefix == "" {
+		return "", fmt.Errorf("直接下载失败: %w", err)
+	}
+
 	logger.Warn("[系统更新] 直接下载失败，尝试使用代理下载", "error", err)
 
-	// 使用 GitHub 代理重试
-	proxyURL := githubProxyURL + url
+	// 使用显式配置的 GitHub 代理重试
+	proxyURL := proxyPrefix + url
 	logger.Info("[系统更新] 使用代理下载", "url", proxyURL)
 
 	// 通知切换到代理

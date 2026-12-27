@@ -17,7 +17,7 @@ char *sr_mac_list_displays_json(void);
 char *sr_mac_list_modes_json(uint32_t displayID);
 int sr_mac_set_display_mode(uint32_t displayID, int width, int height, int refreshHz, int hiDPI);
 int sr_mac_capture_start(uint32_t displayID, int fps, int maxMbps, int codec, int jpegQuality, int maxW, int maxH);
-void sr_mac_capture_update(int fps, int maxMbps, int codec, int jpegQuality);
+void sr_mac_capture_update(int fps, int maxMbps, int codec, int jpegQuality, int maxW, int maxH);
 void sr_mac_capture_set_bitrate(int kbps);
 void sr_mac_capture_force_keyframe(void);
 void sr_mac_audio_set_enabled(int enabled);
@@ -26,10 +26,11 @@ void sr_mac_inject_mouse(uint32_t displayID, int kind, double nx, double ny, int
 void sr_mac_inject_wheel(uint32_t displayID, double nx, double ny, int dx, int dy);
 void sr_mac_inject_key(int keyCode, int isDown, uint64_t flags);
 void sr_mac_inject_unicode(const char *utf8);
+void sr_mac_release_all_inputs(void);
 char *sr_mac_get_clipboard(void);
 void sr_mac_set_clipboard(const char *utf8);
 int sr_mac_lock_screen(void);
-int sr_mac_set_host_muted(int muted);
+int sr_mac_set_host_muted(int muted, int restoreSaved);
 */
 import "C"
 import (
@@ -247,7 +248,7 @@ func (d *darwinRemoteDriver) UpdateCapture(cfg nativeCaptureConfig) error {
 	} else if strings.EqualFold(cfg.Codec, "h265") || strings.EqualFold(cfg.Codec, "hevc") {
 		codec = 4
 	}
-	C.sr_mac_capture_update(C.int(cfg.FPS), C.int(cfg.MaxMbps), C.int(codec), C.int(cfg.Quality))
+	C.sr_mac_capture_update(C.int(cfg.FPS), C.int(cfg.MaxMbps), C.int(codec), C.int(cfg.Quality), C.int(cfg.MaxWidth), C.int(cfg.MaxHeight))
 	return nil
 }
 
@@ -354,6 +355,10 @@ func (d *darwinRemoteDriver) InjectText(text string) {
 	C.sr_mac_inject_unicode(cStr)
 }
 
+func (d *darwinRemoteDriver) ReleaseAllInputs() {
+	C.sr_mac_release_all_inputs()
+}
+
 func (d *darwinRemoteDriver) GetClipboard() string {
 	cStr := C.sr_mac_get_clipboard()
 	if cStr == nil {
@@ -381,8 +386,15 @@ func (d *darwinRemoteDriver) SetHostMuted(muted bool) error {
 	if muted {
 		v = 1
 	}
-	if rc := C.sr_mac_set_host_muted(C.int(v)); rc != 0 {
+	if rc := C.sr_mac_set_host_muted(C.int(v), 0); rc != 0 {
 		return fmt.Errorf("macOS 外放静音控制失败 (code=%d)", int(rc))
+	}
+	return nil
+}
+
+func (d *darwinRemoteDriver) RestoreHostMute() error {
+	if rc := C.sr_mac_set_host_muted(0, 1); rc != 0 {
+		return fmt.Errorf("macOS 外放静音恢复失败 (code=%d)", int(rc))
 	}
 	return nil
 }

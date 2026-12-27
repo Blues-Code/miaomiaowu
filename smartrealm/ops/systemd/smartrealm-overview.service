@@ -17,7 +17,8 @@ PrivateTmp=yes
 NoNewPrivileges=yes
 IPAddressDeny=any
 IPAddressAllow=localhost
-InaccessiblePaths=/opt/smartrealm-miaomiaowu/data /opt/smartrealm-miaomiaowu/subscribes
+ReadOnlyPaths=/opt/smartrealm-miaomiaowu/data
+InaccessiblePaths=/opt/smartrealm-miaomiaowu/subscribes
 [Install]
 WantedBy=multi-user.target
 

@@ -207,6 +207,8 @@ export interface RemoteDisplayInfo {
   height: number;
   pixelWidth: number;
   pixelHeight: number;
+  origWidth?: number;
+  origHeight?: number;
   refreshRate: number;
   isVirtual: boolean;
   modes: Array<[number, number, number]>;
@@ -223,6 +225,7 @@ export interface RemoteStreamStats {
   codec?: string;
   netType?: string;
   audio?: boolean;
+  audioNeedsGestureUnmute?: boolean;
 }
 
 export interface RemoteFileEntry {

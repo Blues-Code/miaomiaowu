@@ -10,6 +10,7 @@ import (
 	"miaomiaowu/internal/logger"
 	"net"
 	"net/http"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -24,8 +25,10 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// GeoIP 缓存和 API 配置
-const ipInfoToken = "cddae164b36656"
+// GeoIP 缓存和 API 配置（通过环境变量 IPINFO_TOKEN 提供，未配置时跳过远端查询）
+func getIPInfoToken() string {
+	return strings.TrimSpace(os.Getenv("IPINFO_TOKEN"))
+}
 
 type geoIPResponse struct {
 	IP          string `json:"ip"`
@@ -75,9 +78,14 @@ func getGeoIPCountryCode(ipOrHost string) string {
 		return cached.(string)
 	}
 
+	token := getIPInfoToken()
+	if token == "" {
+		return ""
+	}
+
 	// 查询 API
 	client := &http.Client{Timeout: 5 * time.Second}
-	resp, err := client.Get(fmt.Sprintf("https://api.ipinfo.io/lite/%s?token=%s", ip, ipInfoToken))
+	resp, err := client.Get(fmt.Sprintf("https://api.ipinfo.io/lite/%s?token=%s", ip, token))
 	if err != nil {
 		logger.Info("[GeoIP] IP查询失败", "ip", ip, "error", err)
 		// 缓存空结果避免重复查询
@@ -85,6 +93,11 @@ func getGeoIPCountryCode(ipOrHost string) string {
 		return ""
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		logger.Info("[GeoIP] IP查询状态异常", "ip", ip, "status", resp.StatusCode)
+		geoIPCache.Store(ip, "")
+		return ""
+	}
 
 	var result geoIPResponse
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {

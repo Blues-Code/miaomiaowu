@@ -2,6 +2,29 @@
   "schema": 1,
   "releases": [
     {
+      "version": "v2.5.1",
+      "date": "2026-12-27",
+      "title": "全栈代码审查与稳定性加固：Windows 多显卡 DXGI/硬件 MFT/WebView2、macOS 编解码与全链路零硬编码",
+      "items": [
+        {
+          "type": "fix",
+          "text": "修复 Windows 硬件 H.265/H.264 异步 MFT 首次输出 MF_E_TRANSFORM_STREAM_CHANGE 导致的硬件编码假死与回退问题、新增多 GPU 适配器遍历以精准匹配副屏并安全过滤 HDR/10-bit 表面、修复 WASAPI 默认输出切换自动重连与高分屏 WebView2 OLE/DPI/全屏窗口状态管理"
+        },
+        {
+          "type": "fix",
+          "text": "修复 macOS VideoToolbox 编码内存泄漏、锁屏/休眠后自动重启 ScreenCaptureKit 采集流、物理/逻辑分辨率切换评分及多语言系统设置窗口定位，并新增 WKWebView ⌘W/⌘Q 透传、大文件 512MB 上传免超时中断与原生下载完成/失败状态回显"
+        },
+        {
+          "type": "fix",
+          "text": "修复远程桌面控制端多项边界问题：JPEG 切回 H.264/H.265 生效、被控端踢人（WS 4001）即时明确提示、⌘V/Ctrl+V 剪贴板预同步 FIFO 键序与中文 IME 候选键防穿透、多文件串行队列与取消上传、下载前 HEAD 预检与并发下载互不取消、关闭前自动归还远端静音/分辨率与输入按键"
+        },
+        {
+          "type": "security",
+          "text": "全仓库安全与硬编码清零：强化本地服务 CORS 严格回环主机名校验、iframe frame-ancestors 隔离与精确 origin postMessage、动态 TURN 凭证热推送、补全 Windows 100.64.0.0/10 完整专网绕过规则、固定出口多探测点容错，并清除全部遗留硬编码凭据与死代码"
+        }
+      ]
+    },
+    {
       "version": "v2.5.0",
       "date": "2026-12-27",
       "title": "远程桌面全能满血版：H.265 硬编优先协商 + 双向文件拖拽传输 + 自动剪贴板同步 + 中文 IME 与控制中心全实装",

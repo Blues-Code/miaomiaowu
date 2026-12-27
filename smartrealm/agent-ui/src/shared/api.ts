@@ -3,6 +3,7 @@ export const authToken = urlParams.get('t') || '';
 export const isMiniMode = urlParams.get('mode') === 'mini';
 export const isRemoteWindowMode = urlParams.get('mode') === 'remote';
 export const isWindowsOS = /win/i.test(navigator.platform || navigator.userAgent || '');
+export const isMacOS = /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || '');
 
 export async function apiGet<T>(path: string): Promise<T> {
   const sep = path.includes('?') ? '&' : '?';

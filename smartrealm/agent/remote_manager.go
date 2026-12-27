@@ -167,6 +167,12 @@ func (r *RemoteManager) SetICEServerProvider(fn func() []pubSignalICEServer) {
 	}
 }
 
+func (r *RemoteManager) BroadcastICEServers(servers []pubSignalICEServer) {
+	if r != nil && r.host != nil {
+		r.host.BroadcastICEServers(servers)
+	}
+}
+
 func (r *RemoteManager) legacyRemoteDir() string {
 	return filepath.Join(agentDataDir(), "remote")
 }

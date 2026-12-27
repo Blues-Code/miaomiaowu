@@ -1,15 +1,16 @@
 """Publish per-client counters and sync managed probe timings."""
-import json, re
+import json, os, re
 from pathlib import Path
 from contextlib import closing
 from datetime import datetime, timezone, timedelta
 import sqlite3
 import sys
 
-SOURCE = '/data/smartrealm-proxy/3x-ui/db/x-ui.db'
-DEST = '/opt/smartrealm-miaomiaowu/data/traffic.db'
+SOURCE = os.environ.get('SR_XUI_DB', '/data/smartrealm-proxy/3x-ui/db/x-ui.db')
+DEST = os.environ.get('SR_TRAFFIC_DB', '/opt/smartrealm-miaomiaowu/data/traffic.db')
 # Guard against both renames and re-use of a deleted account or file.
-BINDINGS = [(1,3,'wei'), (2,5,'wang'), (3,6,'Guo'), (4,1,'lei')]
+_DEFAULT_BINDINGS = [(1, 3, 'wei'), (2, 5, 'wang'), (3, 6, 'Guo'), (4, 1, 'lei')]
+BINDINGS = [tuple(x) for x in json.loads(os.environ['SR_BINDINGS_JSON'])] if os.environ.get('SR_BINDINGS_JSON') else _DEFAULT_BINDINGS
 PREFIX = '【个人流量】'
 SEPARATOR = ' ｜ '
 
@@ -24,9 +25,10 @@ def line(up, down, now):
             f'（{now:%m-%d %H:%M} UTC+8）')
 
 # Only the three bounded numbers in the managed heading influence the template.
-HEADING = re.compile(r'Mihomo · 固定出口 99\.85\.52\.144 · 动态全量择快 · ([0-9]{1,4}) 秒探测 / ([0-9]{1,2}) 秒超时(?: · 容差 ([0-9]{1,4}) ms)?')
+HEADING = re.compile(r'Mihomo · 固定出口 [0-9.]+ · 动态全量择快 · ([0-9]{1,4}) 秒探测 / ([0-9]{1,2}) 秒超时(?: · 容差 ([0-9]{1,4}) ms)?')
 BASE = Path(__file__).with_name('pool.js')
-OWNERS = [(1,'wei'),(2,'sr-wang'),(3,'sr-lei'),(4,'sr-guo')]
+_DEFAULT_OWNERS = [(1, 'wei'), (2, 'sr-wang'), (3, 'sr-lei'), (4, 'sr-guo')]
+OWNERS = [tuple(x) for x in json.loads(os.environ['SR_OWNERS_JSON'])] if os.environ.get('SR_OWNERS_JSON') else _DEFAULT_OWNERS
 DEFAULT = [60,5,0]
 
 def policy(note):

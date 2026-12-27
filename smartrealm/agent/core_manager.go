@@ -101,6 +101,33 @@ type CoreManager struct {
 	stopCh           chan struct{}
 }
 
+var managedExitIPProbeEndpoints = []struct {
+	host string
+	url  string
+}{
+	{host: "api.ipify.org", url: "https://api.ipify.org"},
+	{host: "ipv4.icanhazip.com", url: "https://ipv4.icanhazip.com"},
+	{host: "ifconfig.me", url: "https://ifconfig.me/ip"},
+}
+
+func isExitProbeRuleLine(trimmed string) bool {
+	for _, ep := range managedExitIPProbeEndpoints {
+		if trimmed == "- DOMAIN,"+ep.host+","+exitProbeGroupName {
+			return true
+		}
+	}
+	return false
+}
+
+func containsExitProbeHost(lowLine string) bool {
+	for _, ep := range managedExitIPProbeEndpoints {
+		if strings.Contains(lowLine, ep.host) {
+			return true
+		}
+	}
+	return false
+}
+
 func ssfpTargetGroupForOS() string {
 	if runtime.GOOS == "windows" {
 		return "SSFP · Windows"
@@ -793,7 +820,7 @@ func buildManagedMihomoYAML(raw, ctrlAddr, secret string, mixedPort int, tunEnab
 			strings.Contains(trimmed, ","+meshSocksProxyName+",no-resolve") ||
 			strings.Contains(trimmed, "name: "+exitGuardGroupName+",") ||
 			strings.Contains(trimmed, "name: "+exitProbeGroupName+",") ||
-			trimmed == "- DOMAIN,api.ipify.org,"+exitProbeGroupName ||
+			isExitProbeRuleLine(trimmed) ||
 			trimmed == "- IP-CIDR6,::1/128,DIRECT,no-resolve" ||
 			trimmed == "- IP-CIDR6,fe80::/10,DIRECT,no-resolve" ||
 			trimmed == "- IP-CIDR6,fc00::/7,DIRECT,no-resolve" ||
@@ -806,7 +833,7 @@ func buildManagedMihomoYAML(raw, ctrlAddr, secret string, mixedPort int, tunEnab
 		// probe/control domains exempt so auto-recovery can verify the expected exit IP.
 		if hasSmartRealmGroup && inRulesSection && !isTopLevel && strings.HasPrefix(trimmed, "-") {
 			lowLine := strings.ToLower(trimmed)
-			isProbeExempt := strings.Contains(lowLine, "api.ipify.org") ||
+			isProbeExempt := containsExitProbeHost(lowLine) ||
 				strings.Contains(lowLine, "www.gstatic.com") ||
 				(siteHost != "" && strings.Contains(lowLine, siteHost))
 			if !isProbeExempt && strings.Contains(outLine, ",SmartRealm") {
@@ -835,7 +862,9 @@ func buildManagedMihomoYAML(raw, ctrlAddr, secret string, mixedPort int, tunEnab
 		}
 		if isTopLevel && lowerTrim == "rules:" {
 			if hasSmartRealmGroup {
-				filtered = append(filtered, "  - DOMAIN,api.ipify.org,"+exitProbeGroupName)
+				for _, ep := range managedExitIPProbeEndpoints {
+					filtered = append(filtered, "  - DOMAIN,"+ep.host+","+exitProbeGroupName)
+				}
 			}
 			if meshRouteEnable {
 				filtered = append(filtered,
@@ -1572,35 +1601,47 @@ func (m *CoreManager) probeManagedExitIP(ctx context.Context) (string, error) {
 		return "", err
 	}
 	client := &http.Client{
-		Timeout: 7 * time.Second,
+		Timeout: 6 * time.Second,
 		Transport: &http.Transport{
 			Proxy:               http.ProxyURL(proxyURL),
 			DisableKeepAlives:   true,
-			TLSHandshakeTimeout: 5 * time.Second,
+			TLSHandshakeTimeout: 4 * time.Second,
 		},
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.ipify.org", nil)
-	if err != nil {
-		return "", err
+	var lastErr error
+	for _, ep := range managedExitIPProbeEndpoints {
+		req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, ep.url, nil)
+		if rerr != nil {
+			lastErr = rerr
+			continue
+		}
+		req.Header.Set("User-Agent", "CloudRealm-ExitGuard/"+agentVersion)
+		resp, derr := client.Do(req)
+		if derr != nil {
+			lastErr = fmt.Errorf("%s: %w", ep.host, derr)
+			continue
+		}
+		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 128))
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			lastErr = fmt.Errorf("%s HTTP %d", ep.host, resp.StatusCode)
+			continue
+		}
+		if readErr != nil {
+			lastErr = readErr
+			continue
+		}
+		ip := strings.TrimSpace(string(raw))
+		if net.ParseIP(ip) == nil {
+			lastErr = fmt.Errorf("%s invalid IP %q", ep.host, ip)
+			continue
+		}
+		return ip, nil
 	}
-	req.Header.Set("User-Agent", "CloudRealm-ExitGuard/"+agentVersion)
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", err
+	if lastErr != nil {
+		return "", lastErr
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("ipify HTTP %d", resp.StatusCode)
-	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 128))
-	if err != nil {
-		return "", err
-	}
-	ip := strings.TrimSpace(string(raw))
-	if net.ParseIP(ip) == nil {
-		return "", fmt.Errorf("invalid IP response %q", ip)
-	}
-	return ip, nil
+	return "", errors.New("exit IP probe failed")
 }
 
 func (m *CoreManager) setExitGuardBlocked(ctx context.Context, blocked bool, reason, lastIP string) {
@@ -1724,10 +1765,13 @@ func (m *CoreManager) detectSSFPAvailability(yamlText string) {
 	if firstLoad {
 		modeDesc := "标准加速模式（原生加密 :443）"
 		if ssfpOn {
-			if runtime.GOOS == "windows" {
+			switch runtime.GOOS {
+			case "windows":
 				modeDesc = "抗指纹模式（Windows 画像 :8388）"
-			} else {
+			case "darwin":
 				modeDesc = "抗指纹模式（苹果画像 :8388）"
+			default:
+				modeDesc = "抗指纹模式（抗指纹通道 :8388）"
 			}
 		}
 		ipv6Txt := "IPv6 阻断已生效"
@@ -1814,9 +1858,12 @@ func (m *CoreManager) SetSSFPMode(ctx context.Context, enable bool) error {
 		closed = m.severExitGuardConnections(ctx, secret)
 	}
 	if enable {
-		prof := "苹果画像"
-		if runtime.GOOS == "windows" {
+		prof := "抗指纹通道"
+		switch runtime.GOOS {
+		case "windows":
 			prof = "Windows 画像"
+		case "darwin":
+			prof = "苹果画像"
 		}
 		detail := fmt.Sprintf("本机已切入落地机抗指纹通道（%s · 独立端口 :8388），并已断开 %d 条旧外网连接，新流量立即生效", prof, closed)
 		m.recordSecurityEvent("ssfp", "ok", "已开启本机抗指纹伪装模式", detail)

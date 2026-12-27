@@ -48,7 +48,7 @@ export function SettingsPage({
   const meshOn = (s.meshMode || 'builtin') !== 'off';
   const autoStartOn = !!s.autoStart;
   const autoUpOn = s.autoUpgrade !== false;
-  const ver = 'v' + (s.version || '2.3.0');
+  const ver = s.version ? `v${s.version}` : '—';
 
   const acctSub = `${r.deviceCode ? `设备 ID ${r.deviceCode} · ` : ''}${m.selfIP ? `专网 ${m.selfIP} · ` : ''}账号级 ACL 严格隔离，仅可见本人设备`;
 

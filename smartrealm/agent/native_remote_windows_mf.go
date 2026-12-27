@@ -45,6 +45,8 @@ var (
 	mfMTFrameSize           = winGUID{0x1652c33d, 0xd6b2, 0x4012, [8]byte{0xb8, 0x34, 0x72, 0x03, 0x08, 0x49, 0xa3, 0x7d}}
 	mfMTFrameRate           = winGUID{0xc459a2e8, 0x3d2c, 0x4e44, [8]byte{0xb1, 0x32, 0xfe, 0xe5, 0x15, 0x6c, 0x7b, 0xb0}}
 	mfMTPixelAspectRatio    = winGUID{0xc6376a1e, 0x8d0a, 0x4027, [8]byte{0xbe, 0x45, 0x6d, 0x9a, 0x0a, 0xd3, 0x9b, 0xb6}}
+	mfMTDefaultStride       = winGUID{0x644b4e48, 0x1e02, 0x4516, [8]byte{0xb0, 0xeb, 0xc0, 0x1c, 0xa9, 0xd4, 0x9a, 0xc6}}
+	mfMTMPEGSequenceHeader  = winGUID{0x3c036de7, 0x3ad0, 0x4c9e, [8]byte{0x92, 0x16, 0xee, 0x6d, 0x6a, 0xc2, 0x1c, 0xb3}}
 	mfMTMPEG2Profile        = winGUID{0xad76a80b, 0x2d5c, 0x4e0b, [8]byte{0xb3, 0x75, 0x64, 0xe5, 0x20, 0x13, 0x70, 0x36}}
 	mfSampleExtCleanPoint   = winGUID{0x9cdf01d8, 0xa0f0, 0x43ba, [8]byte{0xb0, 0x77, 0xea, 0xa0, 0x6c, 0xbd, 0x72, 0x8a}}
 	mfTransformAsync        = winGUID{0xf81a699a, 0x649a, 0x497d, [8]byte{0x8c, 0x73, 0x29, 0xf8, 0xfe, 0xd6, 0xad, 0x7a}}
@@ -442,6 +444,7 @@ func configureWinMFTransform(mft, act uintptr, isHEVC, tryHardware bool, outSubt
 	comCall(inMT, 24, uintptr(unsafe.Pointer(&mfMTMajorType)), uintptr(unsafe.Pointer(&mfMediaTypeVideo)))
 	comCall(inMT, 24, uintptr(unsafe.Pointer(&mfMTSubtype)), uintptr(unsafe.Pointer(&mfVideoFormatNV12)))
 	comCall(inMT, 21, uintptr(unsafe.Pointer(&mfMTInterlaceMode)), mfVideoInterlaceProgressive)
+	comCall(inMT, 21, uintptr(unsafe.Pointer(&mfMTDefaultStride)), uintptr(uint32(width)))
 	comCall(inMT, 22, uintptr(unsafe.Pointer(&mfMTFrameSize)), uintptr(packUINT64Pair(uint32(width), uint32(height))))
 	comCall(inMT, 22, uintptr(unsafe.Pointer(&mfMTFrameRate)), uintptr(packUINT64Pair(uint32(fps), 1)))
 	comCall(inMT, 22, uintptr(unsafe.Pointer(&mfMTPixelAspectRatio)), uintptr(packUINT64Pair(1, 1)))
@@ -660,93 +663,166 @@ func (e *winMFH264Encoder) drainSyncOutputs() ([][]byte, []bool, error) {
 
 var errMFNeedMoreInput = fmt.Errorf("need more input")
 
-func (e *winMFH264Encoder) pullOneOutput() ([]byte, bool, error) {
-	var outData mftOutputDataBuffer
-	var allocSample, allocBuf uintptr
-	if !e.providesSample {
-		if hr, _, _ := procMFCreateSample.Call(uintptr(unsafe.Pointer(&allocSample))); !hrSucceeded(hr) || allocSample == 0 {
-			return nil, false, fmt.Errorf("MFCreateSample(out) 失败")
-		}
-		defer comRelease(&allocSample)
-		if hr, _, _ := procMFCreateMemoryBuffer.Call(uintptr(e.outBufSize), uintptr(unsafe.Pointer(&allocBuf))); !hrSucceeded(hr) || allocBuf == 0 {
-			return nil, false, fmt.Errorf("MFCreateMemoryBuffer(out) 失败")
-		}
-		defer comRelease(&allocBuf)
-		comCall(allocSample, 42, allocBuf) // AddBuffer
-		outData.Sample = allocSample
-	}
-
-	var status uint32
-	hr := comCall(e.mft, 25, 0, 1, uintptr(unsafe.Pointer(&outData)), uintptr(unsafe.Pointer(&status))) // ProcessOutput
-	if outData.Events != 0 {
-		comRelease(&outData.Events)
-	}
-	if uint32(hr) == mfErrTransformNeedMoreInput {
-		if e.providesSample && outData.Sample != 0 {
-			comRelease(&outData.Sample)
-		}
-		return nil, false, errMFNeedMoreInput
-	}
-	if uint32(hr) == mfErrTransformStreamChange || (outData.Status&mftOutputDataBufferFormatChange) != 0 {
-		if e.providesSample && outData.Sample != 0 {
-			comRelease(&outData.Sample)
-		}
-		// Negotiate new output type signaled by MFT
-		var newMT uintptr
-		if hrSucceeded(comCall(e.mft, 14, 0, 0, uintptr(unsafe.Pointer(&newMT)))) && newMT != 0 { // GetOutputAvailableType
-			comCall(e.mft, 16, 0, newMT, 0) // SetOutputType
-			comRelease(&newMT)
-			e.refreshOutputStreamInfo()
-		}
-		return nil, false, nil
-	}
-	if !hrSucceeded(hr) {
-		if e.providesSample && outData.Sample != 0 {
-			comRelease(&outData.Sample)
-		}
-		return nil, false, fmt.Errorf("MFT ProcessOutput 失败 (hr=0x%x)", uint32(hr))
-	}
-	if outData.Sample == 0 {
-		return nil, false, nil
-	}
-	if e.providesSample {
-		defer comRelease(&outData.Sample)
-	}
-
-	var cleanPoint uint32
-	_ = comCall(outData.Sample, 7, uintptr(unsafe.Pointer(&mfSampleExtCleanPoint)), uintptr(unsafe.Pointer(&cleanPoint)))
-
-	var contigBuf uintptr
-	if chr := comCall(outData.Sample, 41, uintptr(unsafe.Pointer(&contigBuf))); !hrSucceeded(chr) || contigBuf == 0 { // ConvertToContiguousBuffer
-		return nil, false, nil
-	}
-	defer comRelease(&contigBuf)
-
-	var ptr uintptr
-	var curLen uint32
-	if lhr := comCall(contigBuf, 3, uintptr(unsafe.Pointer(&ptr)), 0, uintptr(unsafe.Pointer(&curLen))); !hrSucceeded(lhr) || ptr == 0 {
-		return nil, false, nil
-	}
-	defer comCall(contigBuf, 4) // Always Unlock even when curLen == 0
-	if curLen == 0 {
-		return nil, false, nil
-	}
-	raw := make([]byte, curLen)
-	copy(raw, ptrToByteSlice(ptr, int(curLen)))
-
+func (e *winMFH264Encoder) negotiateOutputTypeOnStreamChange() {
+	wantSubtype := mfVideoFormatH264
 	if e.isHEVC {
-		out, hasIRAP, nextVPS, nextSPS, nextPPS := ensureH265AnnexBKeyHasParamSets(raw, e.cachedVPS, e.cachedSPS, e.cachedPPS)
-		e.cachedVPS = nextVPS
+		wantSubtype = mfVideoFormatHEVC
+	}
+	var chosenMT uintptr
+	var fallbackMT uintptr
+	for typeIdx := uintptr(0); typeIdx < 8; typeIdx++ {
+		var candMT uintptr
+		if !hrSucceeded(comCall(e.mft, 14, 0, typeIdx, uintptr(unsafe.Pointer(&candMT)))) || candMT == 0 { // GetOutputAvailableType
+			break
+		}
+		if fallbackMT == 0 {
+			comCall(candMT, 1) // AddRef
+			fallbackMT = candMT
+		}
+		var sub winGUID
+		if hrSucceeded(comCall(candMT, 10, uintptr(unsafe.Pointer(&mfMTSubtype)), uintptr(unsafe.Pointer(&sub)))) && sub == wantSubtype { // IMFAttributes::GetGUID
+			chosenMT = candMT
+			break
+		}
+		comRelease(&candMT)
+	}
+	if chosenMT == 0 {
+		chosenMT = fallbackMT
+		fallbackMT = 0
+	} else {
+		comRelease(&fallbackMT)
+	}
+	if chosenMT == 0 {
+		return
+	}
+	defer comRelease(&chosenMT)
+
+	comCall(e.mft, 16, 0, chosenMT, 0) // IMFTransform::SetOutputType
+	e.refreshOutputStreamInfo()
+
+	// Seed cached VPS/SPS/PPS from MF_MT_MPEG_SEQUENCE_HEADER if the hardware MFT supplies out-of-band headers
+	var blobSize uint32
+	if hrSucceeded(comCall(chosenMT, 14, uintptr(unsafe.Pointer(&mfMTMPEGSequenceHeader)), uintptr(unsafe.Pointer(&blobSize)))) && blobSize > 0 && blobSize <= 65536 { // GetBlobSize
+		hdr := make([]byte, blobSize)
+		var copied uint32
+		if hrSucceeded(comCall(chosenMT, 15, uintptr(unsafe.Pointer(&mfMTMPEGSequenceHeader)), uintptr(unsafe.Pointer(&hdr[0])), uintptr(blobSize), uintptr(unsafe.Pointer(&copied)))) && copied > 0 { // GetBlob
+			seq := hdr[:copied]
+			if e.isHEVC {
+				_, _, nextVPS, nextSPS, nextPPS := ensureH265AnnexBKeyHasParamSets(seq, e.cachedVPS, e.cachedSPS, e.cachedPPS)
+				e.cachedVPS = nextVPS
+				e.cachedSPS = nextSPS
+				e.cachedPPS = nextPPS
+			} else {
+				_, _, nextSPS, nextPPS := ensureAnnexBKeyHasParamSets(seq, e.cachedSPS, e.cachedPPS)
+				e.cachedSPS = nextSPS
+				e.cachedPPS = nextPPS
+			}
+		}
+	}
+}
+
+func (e *winMFH264Encoder) pullOneOutput() ([]byte, bool, error) {
+	// Async hardware MFTs (Intel QSV / AMD AMF / NVENC) emit METransformHaveOutput ONCE and return
+	// MF_E_TRANSFORM_STREAM_CHANGE on the initial ProcessOutput call; we MUST renegotiate the output
+	// media type and retry ProcessOutput immediately inside this call instead of returning early.
+	for attempt := 0; attempt < 3; attempt++ {
+		var outData mftOutputDataBuffer
+		var allocSample, allocBuf uintptr
+		if !e.providesSample {
+			if hr, _, _ := procMFCreateSample.Call(uintptr(unsafe.Pointer(&allocSample))); !hrSucceeded(hr) || allocSample == 0 {
+				return nil, false, fmt.Errorf("MFCreateSample(out) 失败")
+			}
+			if hr, _, _ := procMFCreateMemoryBuffer.Call(uintptr(e.outBufSize), uintptr(unsafe.Pointer(&allocBuf))); !hrSucceeded(hr) || allocBuf == 0 {
+				comRelease(&allocSample)
+				return nil, false, fmt.Errorf("MFCreateMemoryBuffer(out) 失败")
+			}
+			comCall(allocSample, 42, allocBuf) // AddBuffer
+			outData.Sample = allocSample
+		}
+
+		releaseAttemptAllocs := func() {
+			comRelease(&allocBuf)
+			comRelease(&allocSample)
+		}
+
+		var status uint32
+		hr := comCall(e.mft, 25, 0, 1, uintptr(unsafe.Pointer(&outData)), uintptr(unsafe.Pointer(&status))) // ProcessOutput
+		if outData.Events != 0 {
+			comRelease(&outData.Events)
+		}
+		if uint32(hr) == mfErrTransformNeedMoreInput {
+			if e.providesSample && outData.Sample != 0 {
+				comRelease(&outData.Sample)
+			}
+			releaseAttemptAllocs()
+			return nil, false, errMFNeedMoreInput
+		}
+		if uint32(hr) == mfErrTransformStreamChange || (outData.Status&mftOutputDataBufferFormatChange) != 0 {
+			if e.providesSample && outData.Sample != 0 {
+				comRelease(&outData.Sample)
+			}
+			releaseAttemptAllocs()
+			e.negotiateOutputTypeOnStreamChange()
+			continue
+		}
+		if !hrSucceeded(hr) {
+			if e.providesSample && outData.Sample != 0 {
+				comRelease(&outData.Sample)
+			}
+			releaseAttemptAllocs()
+			return nil, false, fmt.Errorf("MFT ProcessOutput 失败 (hr=0x%x)", uint32(hr))
+		}
+		if outData.Sample == 0 {
+			releaseAttemptAllocs()
+			return nil, false, nil
+		}
+
+		var cleanPoint uint32
+		_ = comCall(outData.Sample, 7, uintptr(unsafe.Pointer(&mfSampleExtCleanPoint)), uintptr(unsafe.Pointer(&cleanPoint)))
+
+		var contigBuf uintptr
+		chr := comCall(outData.Sample, 41, uintptr(unsafe.Pointer(&contigBuf))) // ConvertToContiguousBuffer
+		if e.providesSample {
+			comRelease(&outData.Sample)
+		}
+		releaseAttemptAllocs()
+		if !hrSucceeded(chr) || contigBuf == 0 {
+			return nil, false, nil
+		}
+
+		var ptr uintptr
+		var curLen uint32
+		lhr := comCall(contigBuf, 3, uintptr(unsafe.Pointer(&ptr)), 0, uintptr(unsafe.Pointer(&curLen)))
+		if !hrSucceeded(lhr) || ptr == 0 {
+			comRelease(&contigBuf)
+			return nil, false, nil
+		}
+		var raw []byte
+		if curLen > 0 {
+			raw = make([]byte, curLen)
+			copy(raw, ptrToByteSlice(ptr, int(curLen)))
+		}
+		comCall(contigBuf, 4) // Always Unlock even when curLen == 0
+		comRelease(&contigBuf)
+		if len(raw) == 0 {
+			return nil, false, nil
+		}
+
+		if e.isHEVC {
+			out, hasIRAP, nextVPS, nextSPS, nextPPS := ensureH265AnnexBKeyHasParamSets(raw, e.cachedVPS, e.cachedSPS, e.cachedPPS)
+			e.cachedVPS = nextVPS
+			e.cachedSPS = nextSPS
+			e.cachedPPS = nextPPS
+			isKey := hasIRAP || cleanPoint != 0
+			return out, isKey, nil
+		}
+		out, hasIDR, nextSPS, nextPPS := ensureAnnexBKeyHasParamSets(raw, e.cachedSPS, e.cachedPPS)
 		e.cachedSPS = nextSPS
 		e.cachedPPS = nextPPS
-		isKey := hasIRAP || cleanPoint != 0
+		isKey := hasIDR || cleanPoint != 0
 		return out, isKey, nil
 	}
-	out, hasIDR, nextSPS, nextPPS := ensureAnnexBKeyHasParamSets(raw, e.cachedSPS, e.cachedPPS)
-	e.cachedSPS = nextSPS
-	e.cachedPPS = nextPPS
-	isKey := hasIDR || cleanPoint != 0
-	return out, isKey, nil
+	return nil, false, nil
 }
 
 func (e *winMFH264Encoder) Close() {

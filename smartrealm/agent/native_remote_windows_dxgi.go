@@ -22,18 +22,21 @@ type winGUID struct {
 var (
 	modOle32Rem = syscall.NewLazyDLL("ole32.dll")
 	modD3D11Rem = syscall.NewLazyDLL("d3d11.dll")
+	modDXGIRem  = syscall.NewLazyDLL("dxgi.dll")
 
-	procCoInitializeEx   = modOle32Rem.NewProc("CoInitializeEx")
-	procCoUninitialize   = modOle32Rem.NewProc("CoUninitialize")
-	procCoCreateInstance = modOle32Rem.NewProc("CoCreateInstance")
-	procCoTaskMemFree    = modOle32Rem.NewProc("CoTaskMemFree")
-	procD3D11CreateDev   = modD3D11Rem.NewProc("D3D11CreateDevice")
+	procCoInitializeEx     = modOle32Rem.NewProc("CoInitializeEx")
+	procCoUninitialize     = modOle32Rem.NewProc("CoUninitialize")
+	procCoCreateInstance   = modOle32Rem.NewProc("CoCreateInstance")
+	procCoTaskMemFree      = modOle32Rem.NewProc("CoTaskMemFree")
+	procD3D11CreateDev     = modD3D11Rem.NewProc("D3D11CreateDevice")
+	procCreateDXGIFactory1 = modDXGIRem.NewProc("CreateDXGIFactory1")
 )
 
 // Verified DXGI & D3D11 Interface Identifiers
 var (
 	iidID3D11Texture2D = winGUID{0x6f15aaf2, 0xd208, 0x4e89, [8]byte{0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c}}
 	iidIDXGIDevice     = winGUID{0x54ec77fa, 0x1377, 0x44e6, [8]byte{0x8c, 0x32, 0x88, 0xfd, 0x5f, 0x44, 0xc8, 0x4c}}
+	iidIDXGIFactory1   = winGUID{0x770aae78, 0xf26f, 0x4dba, [8]byte{0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87}}
 	iidIDXGIOutput1    = winGUID{0x00cddea8, 0x939b, 0x4b83, [8]byte{0xa3, 0x40, 0xa6, 0x85, 0x22, 0x66, 0x66, 0xcc}}
 )
 
@@ -42,6 +45,7 @@ const (
 	clsctxAll           = 0x17
 	clsctxInprocServer  = 0x1
 
+	d3dDriverTypeUnknown         = 0
 	d3dDriverTypeHardware        = 1
 	d3d11CreateDeviceBGRASupport = 0x20
 	d3d11SDKVersion              = 7
@@ -49,7 +53,8 @@ const (
 	d3d11CPUAccessRead           = 0x20000
 	d3d11MapRead                 = 1
 
-	dxgiFormatB8G8R8A8Unorm = 87
+	dxgiFormatB8G8R8A8Unorm     = 87
+	dxgiFormatB8G8R8A8UnormSRGB = 91
 
 	dxgiErrWaitTimeout = 0x887A0027
 	dxgiErrAccessLost  = 0x887A0026
@@ -158,6 +163,7 @@ type winDXGICapturer struct {
 	stagingTex uintptr
 	width      int
 	height     int
+	format     uint32
 
 	// Cached hardware cursor bitmap from DXGI GetFramePointerShape
 	ptrShape    []byte
@@ -171,17 +177,87 @@ type winDXGICapturer struct {
 	cursorBuf []byte
 }
 
+// findDXGIAdapterAndOutput enumerates ALL GPU adapters via IDXGIFactory1 so hybrid/multi-GPU
+// displays (e.g. iGPU laptop panel + dGPU external monitor) match the exact requested output.
+func findDXGIAdapterAndOutput(want string) (adapter, output uintptr, err error) {
+	if err := procCreateDXGIFactory1.Find(); err != nil {
+		return 0, 0, fmt.Errorf("dxgi.dll CreateDXGIFactory1 不可用: %w", err)
+	}
+	var factory uintptr
+	hr, _, _ := procCreateDXGIFactory1.Call(uintptr(unsafe.Pointer(&iidIDXGIFactory1)), uintptr(unsafe.Pointer(&factory)))
+	if !hrSucceeded(hr) || factory == 0 {
+		return 0, 0, fmt.Errorf("CreateDXGIFactory1 失败 (hr=0x%x)", uint32(hr))
+	}
+	defer comRelease(&factory)
+
+	var firstAdapter, firstOutput uintptr
+	defer func() {
+		comRelease(&firstOutput)
+		comRelease(&firstAdapter)
+	}()
+
+	for aIdx := uintptr(0); aIdx < 16; aIdx++ {
+		var curAdapter uintptr
+		hr = comCall(factory, 12, aIdx, uintptr(unsafe.Pointer(&curAdapter))) // IDXGIFactory1::EnumAdapters1
+		if uint32(hr) == dxgiErrNotFound || !hrSucceeded(hr) || curAdapter == 0 {
+			break
+		}
+		for oIdx := uintptr(0); oIdx < 16; oIdx++ {
+			var curOut uintptr
+			hr = comCall(curAdapter, 7, oIdx, uintptr(unsafe.Pointer(&curOut))) // IDXGIAdapter::EnumOutputs
+			if uint32(hr) == dxgiErrNotFound || !hrSucceeded(hr) || curOut == 0 {
+				break
+			}
+			var desc dxgiOutputDesc
+			if hrSucceeded(comCall(curOut, 7, uintptr(unsafe.Pointer(&desc)))) && desc.AttachedToDesktop != 0 {
+				if want == "" && firstOutput == 0 {
+					comCall(curAdapter, 1) // AddRef
+					comCall(curOut, 1)     // AddRef
+					firstAdapter = curAdapter
+					firstOutput = curOut
+				}
+				name := strings.ToLower(strings.TrimSpace(syscall.UTF16ToString(desc.DeviceName[:])))
+				if want != "" && name == want {
+					// Transfer ownership of curAdapter & curOut to caller
+					return curAdapter, curOut, nil
+				}
+			}
+			comRelease(&curOut)
+		}
+		comRelease(&curAdapter)
+	}
+
+	if want != "" {
+		return 0, 0, fmt.Errorf("未找到匹配的 DXGI 桌面输出 (%s)", want)
+	}
+	if firstAdapter != 0 && firstOutput != 0 {
+		a, o := firstAdapter, firstOutput
+		firstAdapter, firstOutput = 0, 0
+		return a, o, nil
+	}
+	return 0, 0, fmt.Errorf("未找到可复制的 DXGI 桌面输出")
+}
+
 func newWinDXGICapturer(targetDevName string) (*winDXGICapturer, error) {
 	if err := procD3D11CreateDev.Find(); err != nil {
 		return nil, fmt.Errorf("d3d11.dll 不可用: %w", err)
 	}
 
+	want := strings.ToLower(strings.TrimSpace(targetDevName))
+	chosenAdapter, chosenOutput, ferr := findDXGIAdapterAndOutput(want)
+	if ferr != nil {
+		return nil, ferr
+	}
+	defer comRelease(&chosenAdapter)
+	defer comRelease(&chosenOutput)
+
 	featureLevels := [4]uint32{0xb100, 0xb000, 0xa100, 0xa000} // 11.1, 11.0, 10.1, 10.0
 	var dev, devCtx uintptr
 	var chosenLevel uint32
+	// When pAdapter is non-NULL, D3D11 requires DriverType == D3D_DRIVER_TYPE_UNKNOWN (0).
 	hr, _, _ := procD3D11CreateDev.Call(
-		0, // default adapter
-		d3dDriverTypeHardware,
+		chosenAdapter,
+		d3dDriverTypeUnknown,
 		0,
 		d3d11CreateDeviceBGRASupport,
 		uintptr(unsafe.Pointer(&featureLevels[0])),
@@ -196,56 +272,6 @@ func newWinDXGICapturer(targetDevName string) (*winDXGICapturer, error) {
 	}
 
 	c := &winDXGICapturer{device: dev, ctx: devCtx}
-
-	var dxgiDev uintptr
-	if hr = comQueryInterface(dev, &iidIDXGIDevice, &dxgiDev); !hrSucceeded(hr) || dxgiDev == 0 {
-		c.Close()
-		return nil, fmt.Errorf("QueryInterface(IDXGIDevice) 失败 (hr=0x%x)", uint32(hr))
-	}
-	defer comRelease(&dxgiDev)
-
-	var adapter uintptr
-	if hr = comCall(dxgiDev, 7, uintptr(unsafe.Pointer(&adapter))); !hrSucceeded(hr) || adapter == 0 {
-		c.Close()
-		return nil, fmt.Errorf("IDXGIDevice::GetAdapter 失败 (hr=0x%x)", uint32(hr))
-	}
-	defer comRelease(&adapter)
-
-	want := strings.ToLower(strings.TrimSpace(targetDevName))
-	var chosenOutput uintptr
-	var firstOutput uintptr
-
-	for idx := uintptr(0); idx < 16; idx++ {
-		var out uintptr
-		hr = comCall(adapter, 7, idx, uintptr(unsafe.Pointer(&out))) // IDXGIAdapter::EnumOutputs
-		if uint32(hr) == dxgiErrNotFound || !hrSucceeded(hr) || out == 0 {
-			break
-		}
-		var desc dxgiOutputDesc
-		if hrSucceeded(comCall(out, 7, uintptr(unsafe.Pointer(&desc)))) && desc.AttachedToDesktop != 0 {
-			if firstOutput == 0 {
-				firstOutput = out
-				comCall(out, 1) // AddRef fallback
-			}
-			name := strings.ToLower(strings.TrimSpace(syscall.UTF16ToString(desc.DeviceName[:])))
-			if want != "" && name == want {
-				chosenOutput = out
-				break
-			}
-		}
-		comRelease(&out)
-	}
-	if chosenOutput == 0 {
-		chosenOutput = firstOutput
-		firstOutput = 0
-	} else {
-		comRelease(&firstOutput)
-	}
-	if chosenOutput == 0 {
-		c.Close()
-		return nil, fmt.Errorf("未找到可复制的 DXGI 桌面输出")
-	}
-	defer comRelease(&chosenOutput)
 
 	var out1 uintptr
 	if hr = comQueryInterface(chosenOutput, &iidIDXGIOutput1, &out1); !hrSucceeded(hr) || out1 == 0 {
@@ -270,7 +296,16 @@ func (c *winDXGICapturer) ensureStagingTexture(srcTex uintptr) (int, int, error)
 	if w <= 0 || h <= 0 {
 		return 0, 0, fmt.Errorf("DXGI 纹理尺寸无效: %dx%d", w, h)
 	}
-	if c.stagingTex != 0 && c.width == w && c.height == h {
+	fmtID := desc.Format
+	if fmtID == 0 {
+		fmtID = dxgiFormatB8G8R8A8Unorm
+	}
+	// Our NV12/JPEG encoders expect 8-bit BGRA; reject 10-bit/HDR formats (e.g. R10G10B10A2 / R16G16B16A16F)
+	// cleanly so captureLoop falls back to GDI BitBlt instead of garbling colors.
+	if fmtID != dxgiFormatB8G8R8A8Unorm && fmtID != dxgiFormatB8G8R8A8UnormSRGB {
+		return 0, 0, fmt.Errorf("不支持的 DXGI 像素格式 (%d，可能已开启 HDR)，自动回退至 GDI 采集", fmtID)
+	}
+	if c.stagingTex != 0 && c.width == w && c.height == h && c.format == fmtID {
 		return w, h, nil
 	}
 	comRelease(&c.stagingTex)
@@ -279,15 +314,12 @@ func (c *winDXGICapturer) ensureStagingTexture(srcTex uintptr) (int, int, error)
 		Height:         desc.Height,
 		MipLevels:      1,
 		ArraySize:      1,
-		Format:         desc.Format,
+		Format:         fmtID,
 		SampleDesc:     d3d11SampleDesc{Count: 1, Quality: 0},
 		Usage:          d3d11UsageStaging,
 		BindFlags:      0,
 		CPUAccessFlags: d3d11CPUAccessRead,
 		MiscFlags:      0,
-	}
-	if stgDesc.Format == 0 {
-		stgDesc.Format = dxgiFormatB8G8R8A8Unorm
 	}
 	var tex uintptr
 	hr := comCall(c.device, 5, uintptr(unsafe.Pointer(&stgDesc)), 0, uintptr(unsafe.Pointer(&tex))) // ID3D11Device::CreateTexture2D
@@ -297,6 +329,7 @@ func (c *winDXGICapturer) ensureStagingTexture(srcTex uintptr) (int, int, error)
 	c.stagingTex = tex
 	c.width = w
 	c.height = h
+	c.format = fmtID
 	return w, h, nil
 }
 

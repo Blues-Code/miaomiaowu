@@ -1,12 +1,27 @@
 package main
 
 import (
+	"fmt"
 	"net/url"
 	"os"
 	"strings"
 )
 
-const baseWindowsProxyOverride = "localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;192.168.*;100.64.*;*.cmcm.com;<local>"
+// baseWindowsProxyOverride covers loopback, RFC1918, and the full Tailscale CGNAT 100.64.0.0/10 range.
+var baseWindowsProxyOverride = buildBaseWindowsProxyOverride()
+
+func buildBaseWindowsProxyOverride() string {
+	parts := []string{"localhost", "127.*", "10.*"}
+	for i := 16; i <= 31; i++ {
+		parts = append(parts, fmt.Sprintf("172.%d.*", i))
+	}
+	parts = append(parts, "192.168.*")
+	for i := 64; i <= 127; i++ {
+		parts = append(parts, fmt.Sprintf("100.%d.*", i))
+	}
+	parts = append(parts, "<local>")
+	return strings.Join(parts, ";")
+}
 
 // extractHostFromOrigin returns a normalized lowercase hostname from a URL or bare host[:port].
 func extractHostFromOrigin(raw string) string {

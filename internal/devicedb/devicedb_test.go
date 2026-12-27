@@ -87,7 +87,7 @@ func TestClassifyIP(t *testing.T) {
 		"100.100.1.1":       IPViaLocalProxy,
 		"::ffff:172.18.0.2": IPViaLocalProxy,
 		"fd00::1":           IPViaLocalProxy,
-		"99.85.52.144":      IPViaPublic,
+		"8.8.8.8":           IPViaPublic,
 		"2001:4860::8888":   IPViaPublic,
 		"":                  "",
 		"not-an-ip":         "",

@@ -16,7 +16,8 @@ $bios=Get-CimInstance Win32_BIOS
 $os=Get-CimInstance Win32_OperatingSystem
 $cpu=Get-CimInstance Win32_Processor | Select-Object -First 1
 $gpu=Get-CimInstance Win32_VideoController | Select-Object -First 1
-$disk=Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='C:'"
+$sysDrive = if ($env:SystemDrive) { $env:SystemDrive } else { 'C:' }
+$disk=Get-CimInstance Win32_LogicalDisk -Filter ("DeviceID='" + $sysDrive + "'")
 $bat=Get-CimInstance Win32_Battery | Select-Object -First 1
 $full=(Get-CimInstance -Namespace root\wmi -ClassName BatteryFullChargedCapacity | Select-Object -First 1).FullChargedCapacity
 $design=(Get-CimInstance -Namespace root\wmi -ClassName BatteryStaticData | Select-Object -First 1).DesignedCapacity

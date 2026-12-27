@@ -34,13 +34,15 @@ import (
 )
 
 const (
-	agentVersion           = "2.5.0"
-	localStatusListenAddr  = "127.0.0.1:28931"
-	probeEndpoint          = "https://www.gstatic.com/generate_204"
-	routeSuffix            = " → SmartRealm"
-	maxLogBytes            = 1 << 20 // 1 MiB hard cap for local log file
-	releaseVerifyPubKeyHex = "8a29616a39a96386a8339eae37fb1a408c6d15fe87cead5a2426530f3616be1d"
+	agentVersion          = "2.5.1"
+	localStatusListenAddr = "127.0.0.1:28931"
+	probeEndpoint         = "https://www.gstatic.com/generate_204"
+	routeSuffix           = " → SmartRealm"
+	maxLogBytes           = 1 << 20 // 1 MiB hard cap for local log file
 )
+
+// releaseVerifyPubKeyHex is overridable at build time via -ldflags "-X main.releaseVerifyPubKeyHex=..."
+var releaseVerifyPubKeyHex = "8a29616a39a96386a8339eae37fb1a408c6d15fe87cead5a2426530f3616be1d"
 
 func truncateRunes(s string, max int, ellipsis bool) string {
 	if max <= 0 {
@@ -2188,6 +2190,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 	defer remoteMgr.Stop()
 	pubRemoteMgr := newPublicRemoteManager("", cfg, remoteMgr)
 	remoteMgr.SetICEServerProvider(pubRemoteMgr.CurrentICEServers)
+	pubRemoteMgr.SetOnICEConfigUpdate(remoteMgr.BroadcastICEServers)
 	defer pubRemoteMgr.StopHost()
 	defer pubRemoteMgr.CloseAllViewerBridges()
 	meshMgr.SetRemoteManager(remoteMgr)
@@ -2513,12 +2516,19 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 				if resolved, err2 := filepath.EvalSymlinks(exePath); err2 == nil && resolved != "" {
 					exePath = resolved
 				}
-				if runtime.GOOS == "darwin" {
+				switch runtime.GOOS {
+				case "darwin":
 					if appDir := detectMacAppBundle(exePath); appDir != "" {
 						_ = exec.Command("/bin/sh", "-c", `sleep 0.45; /usr/bin/open -n "$1" >/dev/null 2>&1 &`, "_", appDir).Start()
 					} else {
 						_ = exec.Command("/bin/sh", "-c", `sleep 0.45; "$1" run >/dev/null 2>&1 &`, "_", exePath).Start()
 					}
+				case "windows":
+					cmd := exec.Command("cmd.exe", "/C", `ping 127.0.0.1 -n 2 >NUL && start "" "`+exePath+`"`)
+					hideSubprocessWindow(cmd)
+					_ = cmd.Start()
+				default:
+					_ = exec.Command("/bin/sh", "-c", `sleep 0.45; "$1" run >/dev/null 2>&1 &`, "_", exePath).Start()
 				}
 			}
 			os.Exit(0)
@@ -2758,11 +2768,14 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			pubRemoteMgr.CloseAllHostSessions()
 			return remoteMgr.DisconnectAllSessions(ctx)
 		},
-		OnCloseRemoteSession: func(deviceID string) {
-			if strings.TrimSpace(deviceID) == "" {
+		OnCloseRemoteSession: func(target string) {
+			key := strings.TrimSpace(target)
+			if key == "" {
 				pubRemoteMgr.CloseAllViewerBridges()
+				meshMgr.CloseAllViewerBridges()
 			} else {
-				pubRemoteMgr.CloseViewerBridge(deviceID)
+				pubRemoteMgr.CloseViewerBridge(key)
+				meshMgr.CloseViewerBridge(key)
 			}
 		},
 		GetRemoteStatus: func() remoteAssistStatus {
@@ -3972,6 +3985,15 @@ func fetchLiveConnections(ctx context.Context, apiBase, secret string) (*liveCon
 // startLocalVersionServer binds ONLY on 127.0.0.1:28931 and serves a tiny read-only
 // GET /version JSON payload, CORS-protected GET /connections snapshot, and POST /upgrade trigger
 // so the SmartRealm web panel can inspect live routing and trigger Ed25519-verified hot-updates.
+func isLoopbackHTTPOrigin(origin string) bool {
+	u, uerr := url.Parse(origin)
+	if uerr != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return false
+	}
+	h := strings.ToLower(u.Hostname())
+	return h == "localhost" || h == "127.0.0.1" || h == "::1"
+}
+
 func startLocalVersionServer(ctx context.Context, stopApp context.CancelFunc, cfg *AgentConfig, model, osUser string, proxyActive *atomic.Bool, getClashBase func() string, coreMgr *CoreManager, onUpgrade func(string)) func() {
 	allowedOrigin := strings.TrimRight(strings.TrimSpace(cfg.Server), "/")
 	cnAllowed := strings.TrimRight(strings.TrimSpace(cnEntryOrigin), "/")
@@ -3983,7 +4005,7 @@ func startLocalVersionServer(ctx context.Context, stopApp context.CancelFunc, cf
 		if origin == allowedOrigin || (cnAllowed != "" && origin == cnAllowed) || (siteAllowed != "" && origin == siteAllowed) {
 			return true
 		}
-		return strings.HasPrefix(origin, "http://localhost") || strings.HasPrefix(origin, "http://127.0.0.1")
+		return isLoopbackHTTPOrigin(origin)
 	}
 	ln, err := net.Listen("tcp", localStatusListenAddr)
 	if err != nil {
@@ -4359,8 +4381,21 @@ func cmdUpgrade(args []string) error {
 	if err := os.WriteFile(tmpPath, binBytes, 0o755); err != nil {
 		return err
 	}
-	if err := os.Rename(tmpPath, exePath); err != nil {
-		return err
+	if runtime.GOOS == "windows" {
+		oldPath := exePath + ".old"
+		_ = os.Remove(oldPath)
+		if err := os.Rename(exePath, oldPath); err != nil {
+			_ = os.Remove(tmpPath)
+			return err
+		}
+		if err := os.Rename(tmpPath, exePath); err != nil {
+			_ = os.Rename(oldPath, exePath)
+			return err
+		}
+	} else {
+		if err := os.Rename(tmpPath, exePath); err != nil {
+			return err
+		}
 	}
 	fmt.Printf("Upgraded %s successfully!\n", exePath)
 	if runtime.GOOS == "darwin" {

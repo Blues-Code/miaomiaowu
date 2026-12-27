@@ -304,7 +304,7 @@ export function PopoverApp() {
               <circle cx="34.2" cy="24.5" r="4.0" fill="#40e2bc" />
             </svg>
             <span className="brand-title">灵域 · CloudRealm</span>
-            <span className="ver">{`v${s.version || '1.0.0'}`}</span>
+            <span className="ver">{s.version ? `v${s.version}` : '—'}</span>
           </div>
           <div className="top-right">
             <span className={`status-pill ${online ? 'on' : ''}`}>
@@ -412,7 +412,7 @@ export function PopoverApp() {
             ) : c.mode === 'external' ? (
               <>
                 <div className="core-left">
-                  <span className="core-tag external">外部 v2rayN</span>
+                  <span className="core-tag external">外部代理</span>
                 </div>
                 <div className="core-left">
                   <button

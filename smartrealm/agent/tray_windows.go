@@ -30,6 +30,8 @@ var (
 
 var (
 	winUser32               = syscall.NewLazyDLL("user32.dll")
+	winOle32                = syscall.NewLazyDLL("ole32.dll")
+	winDwmapi               = syscall.NewLazyDLL("dwmapi.dll")
 	procShowWindow          = winUser32.NewProc("ShowWindow")
 	procSetForegroundWindow = winUser32.NewProc("SetForegroundWindow")
 	procSendMessageW        = winUser32.NewProc("SendMessageW")
@@ -42,24 +44,48 @@ var (
 	procGetMonitorInfoW     = winUser32.NewProc("GetMonitorInfoW")
 	procSetWindowTextW      = winUser32.NewProc("SetWindowTextW")
 	procPostMessageW        = winUser32.NewProc("PostMessageW")
+	procGetDpiForSystem     = winUser32.NewProc("GetDpiForSystem")
+	procIsIconic            = winUser32.NewProc("IsIconic")
+	procIsWindow            = winUser32.NewProc("IsWindow")
+	procGetWindowPlacement  = winUser32.NewProc("GetWindowPlacement")
+	procSetWindowPlacement  = winUser32.NewProc("SetWindowPlacement")
+	procSystemParametersW   = winUser32.NewProc("SystemParametersInfoW")
+	procOleInitialize       = winOle32.NewProc("OleInitialize")
+	procOleUninitialize     = winOle32.NewProc("OleUninitialize")
+	procDwmSetWindowAttr    = winDwmapi.NewProc("DwmSetWindowAttribute")
 	winIconOnce             sync.Once
 	winIconSmall            uintptr
 	winIconBig              uintptr
 
-	winPanelMu      sync.Mutex
-	winPanelWV      webview2.WebView
-	winPanelHWND    uintptr
-	winRemoteWV     webview2.WebView
-	winRemoteHWND   uintptr
-	winFullscreen   bool
-	winFSScopeHWND  uintptr
-	winSavedStyle   uintptr
-	winSavedRect    winRect
-	winWasMaximized bool
+	winPanelMu        sync.Mutex
+	winPanelWV        webview2.WebView
+	winPanelHWND      uintptr
+	winPanelOpening   bool
+	winRemoteWV       webview2.WebView
+	winRemoteHWND     uintptr
+	winRemoteOpening  bool
+	winViewerHWNDs    = map[uintptr]struct{}{}
+	winCurrentTheme   string
+	winFullscreen     bool
+	winFSScopeHWND    uintptr
+	winSavedStyle     uintptr
+	winSavedPlacement winWindowPlacement
+	winHasSavedPlace  bool
+	winSavedRect      winRect
+	winWasMaximized   bool
 )
 
 type winRect struct {
 	Left, Top, Right, Bottom int32
+}
+
+type winWindowPlacement struct {
+	Length           uint32
+	Flags            uint32
+	ShowCmd          uint32
+	PtMinPosition    winPOINT
+	PtMaxPosition    winPOINT
+	RcNormalPosition winRect
 }
 
 type winMonitorInfo struct {
@@ -67,6 +93,77 @@ type winMonitorInfo struct {
 	RcMonitor winRect
 	RcWork    winRect
 	DwFlags   uint32
+}
+
+func scaleWinDIPSize(logicalW, logicalH int) (int, int) {
+	dpi := 96
+	if procGetDpiForSystem.Find() == nil {
+		if v, _, _ := procGetDpiForSystem.Call(); v >= 96 && v <= 480 {
+			dpi = int(v)
+		}
+	}
+	w := logicalW * dpi / 96
+	h := logicalH * dpi / 96
+	const spiGetWorkArea = 0x0030
+	var work winRect
+	if ok, _, _ := procSystemParametersW.Call(spiGetWorkArea, 0, uintptr(unsafe.Pointer(&work)), 0); ok != 0 {
+		maxW := int(float64(work.Right-work.Left) * 0.92)
+		maxH := int(float64(work.Bottom-work.Top) * 0.92)
+		if maxW >= 640 && w > maxW {
+			w = maxW
+		}
+		if maxH >= 480 && h > maxH {
+			h = maxH
+		}
+	}
+	return w, h
+}
+
+func applyDarkTitleBarToHWND(hwnd uintptr, dark bool) {
+	if hwnd == 0 || procDwmSetWindowAttr.Find() != nil {
+		return
+	}
+	var val int32
+	if dark {
+		val = 1
+	}
+	// DWMWA_USE_IMMERSIVE_DARK_MODE: 20 on Win11 / Win10 20H1+, fallback 19 on Win10 1903-1909
+	hr, _, _ := procDwmSetWindowAttr.Call(hwnd, 20, uintptr(unsafe.Pointer(&val)), unsafe.Sizeof(val))
+	if int32(hr) < 0 {
+		procDwmSetWindowAttr.Call(hwnd, 19, uintptr(unsafe.Pointer(&val)), unsafe.Sizeof(val))
+	}
+}
+
+func setWindowDarkTheme(theme string) {
+	t := strings.ToLower(strings.TrimSpace(theme))
+	dark := t == "dark"
+	winPanelMu.Lock()
+	winCurrentTheme = t
+	pHWND := winPanelHWND
+	rHWND := winRemoteHWND
+	var extras []uintptr
+	for h := range winViewerHWNDs {
+		extras = append(extras, h)
+	}
+	winPanelMu.Unlock()
+	applyDarkTitleBarToHWND(pHWND, dark)
+	applyDarkTitleBarToHWND(rHWND, dark)
+	for _, h := range extras {
+		applyDarkTitleBarToHWND(h, dark)
+	}
+}
+
+func isWinFullscreenOrGone(h uintptr) bool {
+	if h == 0 {
+		return true
+	}
+	if ok, _, _ := procIsWindow.Call(h); ok == 0 {
+		return true
+	}
+	winPanelMu.Lock()
+	fs := winFullscreen && winFSScopeHWND == h
+	winPanelMu.Unlock()
+	return fs
 }
 
 func setMainWindowMode(mode string) {
@@ -82,15 +179,18 @@ func setMainWindowMode(mode string) {
 		return
 	}
 	const (
-		swMaximize          = 3
-		swRestore           = 9
-		gwlStyle            = ^uintptr(15) // -16
-		wsOverlappedWindow  = 0x00CF0000
-		wsMaximized         = 0x01000000
-		monitorDefaultNear  = 2
-		swpFrameChanged     = 0x0020
-		swpNoOwnerZOrder    = 0x0200
-		swpShowWindow       = 0x0040
+		swMaximize         = 3
+		swRestore          = 9
+		gwlStyle           = ^uintptr(15) // -16
+		wsOverlappedWindow = 0x00CF0000
+		wsMaximized        = 0x01000000
+		monitorDefaultNear = 2
+		swpNoSize          = 0x0001
+		swpNoMove          = 0x0002
+		swpNoZOrder        = 0x0004
+		swpFrameChanged    = 0x0020
+		swpNoOwnerZOrder   = 0x0200
+		swpShowWindow      = 0x0040
 	)
 	exitFS := func() {
 		if !winFullscreen {
@@ -104,6 +204,13 @@ func setMainWindowMode(mode string) {
 		winFSScopeHWND = 0
 		if winSavedStyle != 0 {
 			procSetWindowLongW.Call(target, gwlStyle, winSavedStyle)
+		}
+		if winHasSavedPlace {
+			winSavedPlacement.Length = uint32(unsafe.Sizeof(winSavedPlacement))
+			procSetWindowPlacement.Call(target, uintptr(unsafe.Pointer(&winSavedPlacement)))
+			procSetWindowPos.Call(target, 0, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoZOrder|swpNoOwnerZOrder|swpFrameChanged)
+			winHasSavedPlace = false
+			return
 		}
 		w := winSavedRect.Right - winSavedRect.Left
 		h := winSavedRect.Bottom - winSavedRect.Top
@@ -131,6 +238,9 @@ func setMainWindowMode(mode string) {
 				go func(h uintptr, s, d winRect) {
 					const steps = 10
 					for i := 1; i <= steps; i++ {
+						if isWinFullscreenOrGone(h) {
+							return
+						}
 						t := float64(i) / float64(steps)
 						ease := 1 - (1-t)*(1-t)*(1-t)
 						l := s.Left + int32(float64(d.Left-s.Left)*ease)
@@ -140,7 +250,9 @@ func setMainWindowMode(mode string) {
 						procSetWindowPos.Call(h, 0, uintptr(l), uintptr(tp), uintptr(r-l), uintptr(b-tp), swpNoOwnerZOrder|swpShowWindow)
 						time.Sleep(16 * time.Millisecond)
 					}
-					procShowWindow.Call(h, swMaximize)
+					if !isWinFullscreenOrGone(h) {
+						procShowWindow.Call(h, swMaximize)
+					}
 				}(hwnd, cur, dst)
 			} else {
 				procShowWindow.Call(hwnd, swMaximize)
@@ -156,6 +268,9 @@ func setMainWindowMode(mode string) {
 			style, _, _ := procGetWindowLongW.Call(hwnd, gwlStyle)
 			winSavedStyle = style
 			winWasMaximized = (style & wsMaximized) != 0
+			winSavedPlacement = winWindowPlacement{Length: uint32(unsafe.Sizeof(winWindowPlacement{}))}
+			okPlace, _, _ := procGetWindowPlacement.Call(hwnd, uintptr(unsafe.Pointer(&winSavedPlacement)))
+			winHasSavedPlace = okPlace != 0
 			procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&winSavedRect)))
 			mon, _, _ := procMonitorFromWindow.Call(hwnd, monitorDefaultNear)
 			var mi winMonitorInfo
@@ -164,7 +279,7 @@ func setMainWindowMode(mode string) {
 			if ok != 0 {
 				winFullscreen = true
 				winFSScopeHWND = hwnd
-				procSetWindowLongW.Call(hwnd, gwlStyle, style & ^uintptr(wsOverlappedWindow))
+				procSetWindowLongW.Call(hwnd, gwlStyle, style & ^uintptr(wsOverlappedWindow|wsMaximized))
 				w := mi.RcMonitor.Right - mi.RcMonitor.Left
 				h := mi.RcMonitor.Bottom - mi.RcMonitor.Top
 				procSetWindowPos.Call(hwnd, 0,
@@ -194,44 +309,66 @@ func openRemoteDeskWindow(urlStr, title string) {
 		if p, err := syscall.UTF16PtrFromString(title); err == nil {
 			procSetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(p)))
 		}
-		const swRestore = 9
-		procShowWindow.Call(hwnd, swRestore)
+		if iconic, _, _ := procIsIconic.Call(hwnd); iconic != 0 {
+			const swRestore = 9
+			procShowWindow.Call(hwnd, swRestore)
+		}
 		procSetForegroundWindow.Call(hwnd)
 		return
 	}
+	if winRemoteOpening {
+		winPanelMu.Unlock()
+		return
+	}
+	winRemoteOpening = true
+	darkTheme := winCurrentTheme == "dark"
 	winPanelMu.Unlock()
 
 	go func() {
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
+		// WebView2 & OLE Drag-and-Drop / IFileOpenDialog require STA OleInitialize on this UI thread.
+		if hr, _, _ := procOleInitialize.Call(0); int32(hr) >= 0 {
+			defer procOleUninitialize.Call()
+		}
+		initW, initH := scaleWinDIPSize(1280, 800)
+		minW, minH := scaleWinDIPSize(860, 560)
 		wv := webview2.NewWithOptions(webview2.WebViewOptions{
 			Debug:     false,
 			DataPath:  winAppProfileDir(),
 			AutoFocus: true,
 			WindowOptions: webview2.WindowOptions{
 				Title:  title,
-				Width:  1280,
-				Height: 800,
+				Width:  uint(initW),
+				Height: uint(initH),
 				IconId: 1,
 				Center: true,
 			},
 		})
 		if wv == nil {
-			openEdgeAppFallback(urlStr, 1280, 800)
+			winPanelMu.Lock()
+			winRemoteOpening = false
+			winPanelMu.Unlock()
+			openEdgeAppFallback(urlStr, initW, initH)
 			return
 		}
 		hwnd := uintptr(wv.Window())
 		applyIconToHWND(hwnd)
-		wv.SetSize(860, 560, webview2.HintMin)
+		applyDarkTitleBarToHWND(hwnd, darkTheme)
+		wv.SetSize(minW, minH, webview2.HintMin)
 
 		winPanelMu.Lock()
 		winRemoteWV = wv
 		winRemoteHWND = hwnd
+		winRemoteOpening = false
 		winPanelMu.Unlock()
 
 		// Smooth 4-corner expand toward work area
 		go func(h uintptr) {
 			time.Sleep(80 * time.Millisecond)
+			if isWinFullscreenOrGone(h) {
+				return
+			}
 			const (
 				monitorDefaultNear = 2
 				swpNoOwnerZOrder   = 0x0200
@@ -246,6 +383,9 @@ func openRemoteDeskWindow(urlStr, title string) {
 			if ok, _, _ := procGetMonitorInfoW.Call(mon, uintptr(unsafe.Pointer(&mi))); ok != 0 && cur.Right > cur.Left {
 				dst := mi.RcWork
 				for i := 1; i <= 10; i++ {
+					if isWinFullscreenOrGone(h) {
+						return
+					}
 					t := float64(i) / 10.0
 					ease := 1 - (1-t)*(1-t)*(1-t)
 					l := cur.Left + int32(float64(dst.Left-cur.Left)*ease)
@@ -255,7 +395,9 @@ func openRemoteDeskWindow(urlStr, title string) {
 					procSetWindowPos.Call(h, 0, uintptr(l), uintptr(tp), uintptr(r-l), uintptr(b-tp), swpNoOwnerZOrder|swpShowWindow)
 					time.Sleep(15 * time.Millisecond)
 				}
-				procShowWindow.Call(h, swMaximize)
+				if !isWinFullscreenOrGone(h) {
+					procShowWindow.Call(h, swMaximize)
+				}
 			}
 		}(hwnd)
 
@@ -268,8 +410,13 @@ func openRemoteDeskWindow(urlStr, title string) {
 			winRemoteWV = nil
 			winRemoteHWND = 0
 		}
+		if winFSScopeHWND == hwnd {
+			winFullscreen = false
+			winFSScopeHWND = 0
+			winHasSavedPlace = false
+		}
 		winPanelMu.Unlock()
-		clearRemoteDeskSessions()
+		clearAllRemoteDeskSessionsAndNotify()
 	}()
 }
 
@@ -347,17 +494,24 @@ func applyIconToHWND(hwnd uintptr) {
 }
 
 func findWindowsEdgeExecutable() string {
-	candidates := []string{
-		`C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`,
-		`C:\Program Files\Microsoft\Edge\Application\msedge.exe`,
-		`C:\Program Files\Google\Chrome\Application\chrome.exe`,
-		`C:\Program Files (x86)\Google\Chrome\Application\chrome.exe`,
-	}
+	var candidates []string
 	if pf := os.Getenv("ProgramFiles(x86)"); pf != "" {
-		candidates = append([]string{filepath.Join(pf, "Microsoft", "Edge", "Application", "msedge.exe")}, candidates...)
+		candidates = append(candidates,
+			filepath.Join(pf, "Microsoft", "Edge", "Application", "msedge.exe"),
+			filepath.Join(pf, "Google", "Chrome", "Application", "chrome.exe"),
+		)
 	}
 	if pf := os.Getenv("ProgramFiles"); pf != "" {
-		candidates = append([]string{filepath.Join(pf, "Microsoft", "Edge", "Application", "msedge.exe")}, candidates...)
+		candidates = append(candidates,
+			filepath.Join(pf, "Microsoft", "Edge", "Application", "msedge.exe"),
+			filepath.Join(pf, "Google", "Chrome", "Application", "chrome.exe"),
+		)
+	}
+	if la := os.Getenv("LOCALAPPDATA"); la != "" {
+		candidates = append(candidates,
+			filepath.Join(la, "Microsoft", "Edge", "Application", "msedge.exe"),
+			filepath.Join(la, "Google", "Chrome", "Application", "chrome.exe"),
+		)
 	}
 	for _, p := range candidates {
 		if st, err := os.Stat(p); err == nil && !st.IsDir() {
@@ -365,6 +519,9 @@ func findWindowsEdgeExecutable() string {
 		}
 	}
 	if p, err := exec.LookPath("msedge.exe"); err == nil && p != "" {
+		return p
+	}
+	if p, err := exec.LookPath("chrome.exe"); err == nil && p != "" {
 		return p
 	}
 	return ""
@@ -397,42 +554,60 @@ func openWindowsMiniPanel(panelURL string) {
 	if winPanelWV != nil && winPanelHWND != 0 {
 		hwnd := winPanelHWND
 		winPanelMu.Unlock()
-		const swRestore = 9
-		procShowWindow.Call(hwnd, swRestore)
+		if iconic, _, _ := procIsIconic.Call(hwnd); iconic != 0 {
+			const swRestore = 9
+			procShowWindow.Call(hwnd, swRestore)
+		}
 		procSetForegroundWindow.Call(hwnd)
 		return
 	}
+	if winPanelOpening {
+		winPanelMu.Unlock()
+		return
+	}
+	winPanelOpening = true
+	darkTheme := winCurrentTheme == "dark"
 	winPanelMu.Unlock()
 
 	go func() {
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
+		if hr, _, _ := procOleInitialize.Call(0); int32(hr) >= 0 {
+			defer procOleUninitialize.Call()
+		}
 
+		initW, initH := scaleWinDIPSize(1100, 740)
+		minW, minH := scaleWinDIPSize(960, 640)
 		wv := webview2.NewWithOptions(webview2.WebViewOptions{
 			Debug:     false,
 			DataPath:  winAppProfileDir(),
 			AutoFocus: true,
 			WindowOptions: webview2.WindowOptions{
 				Title:  "灵域 · CloudRealm",
-				Width:  1100,
-				Height: 740,
+				Width:  uint(initW),
+				Height: uint(initH),
 				IconId: 1,
 				Center: true,
 			},
 		})
 		if wv == nil {
+			winPanelMu.Lock()
+			winPanelOpening = false
+			winPanelMu.Unlock()
 			log.Printf("ui: WebView2 runtime unavailable — falling back to Edge app window")
-			openEdgeAppFallback(panelURL, 1100, 740)
+			openEdgeAppFallback(panelURL, initW, initH)
 			return
 		}
 
 		hwnd := uintptr(wv.Window())
 		applyIconToHWND(hwnd)
-		wv.SetSize(960, 640, webview2.HintMin)
+		applyDarkTitleBarToHWND(hwnd, darkTheme)
+		wv.SetSize(minW, minH, webview2.HintMin)
 
 		winPanelMu.Lock()
 		winPanelWV = wv
 		winPanelHWND = hwnd
+		winPanelOpening = false
 		winPanelMu.Unlock()
 
 		wv.Navigate(panelURL)
@@ -443,6 +618,11 @@ func openWindowsMiniPanel(panelURL string) {
 		if winPanelWV == wv {
 			winPanelWV = nil
 			winPanelHWND = 0
+		}
+		if winFSScopeHWND == hwnd {
+			winFullscreen = false
+			winFSScopeHWND = 0
+			winHasSavedPlace = false
 		}
 		winPanelMu.Unlock()
 	}()
@@ -456,29 +636,46 @@ func openRemoteViewerWindow(targetURL, title string) {
 	if strings.TrimSpace(title) == "" {
 		title = "灵域 远程桌面"
 	}
+	winPanelMu.Lock()
+	darkTheme := winCurrentTheme == "dark"
+	winPanelMu.Unlock()
 	go func() {
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
+		if hr, _, _ := procOleInitialize.Call(0); int32(hr) >= 0 {
+			defer procOleUninitialize.Call()
+		}
+		initW, initH := scaleWinDIPSize(1240, 780)
 		wv := webview2.NewWithOptions(webview2.WebViewOptions{
 			Debug:     false,
 			DataPath:  winAppProfileDir(),
 			AutoFocus: true,
 			WindowOptions: webview2.WindowOptions{
 				Title:  title,
-				Width:  1240,
-				Height: 780,
+				Width:  uint(initW),
+				Height: uint(initH),
 				IconId: 1,
 				Center: true,
 			},
 		})
 		if wv == nil {
-			openEdgeAppFallback(targetURL, 1240, 780)
+			openEdgeAppFallback(targetURL, initW, initH)
 			return
 		}
-		applyIconToHWND(uintptr(wv.Window()))
+		hwnd := uintptr(wv.Window())
+		applyIconToHWND(hwnd)
+		applyDarkTitleBarToHWND(hwnd, darkTheme)
+		winPanelMu.Lock()
+		winViewerHWNDs[hwnd] = struct{}{}
+		winPanelMu.Unlock()
+
 		wv.Navigate(targetURL)
 		wv.Run()
 		wv.Destroy()
+
+		winPanelMu.Lock()
+		delete(winViewerHWNDs, hwnd)
+		winPanelMu.Unlock()
 	}()
 }
 
@@ -552,12 +749,25 @@ func showTrayPanel() {
 }
 
 func stopTray() {
+	// Post WM_CLOSE to every open WebView2 window instead of calling wv.Terminate()
+	// (go-webview2's Terminate calls PostQuitMessage on the caller thread, which is a no-op cross-thread).
 	winPanelMu.Lock()
-	wv := winPanelWV
-	winPanelMu.Unlock()
-	if wv != nil {
-		wv.Terminate()
+	var hwnds []uintptr
+	if winPanelHWND != 0 {
+		hwnds = append(hwnds, winPanelHWND)
 	}
+	if winRemoteHWND != 0 {
+		hwnds = append(hwnds, winRemoteHWND)
+	}
+	for h := range winViewerHWNDs {
+		hwnds = append(hwnds, h)
+	}
+	winPanelMu.Unlock()
+	const wmClose = 0x0010
+	for _, h := range hwnds {
+		procPostMessageW.Call(h, wmClose, 0, 0)
+	}
+
 	trayMu.Lock()
 	active := trayActive
 	trayActive = false
@@ -572,6 +782,7 @@ func runWithTray(ctx context.Context, cancel context.CancelFunc, headless bool, 
 		worker()
 		return
 	}
+	ensureWinDPIAwareness()
 	runtime.LockOSThread()
 
 	panelURL, stopPanel := startLocalPanelServer(ctx, cancel, serverURL, cb)

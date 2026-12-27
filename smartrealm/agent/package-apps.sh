@@ -8,7 +8,8 @@ set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DIST="${DIST:-$DIR/dist}"
 APPS_OUT="${APPS_OUT:-$DIR/dist-apps}"
-VERSION="${VERSION:-2.0.1}"
+DEFAULT_VERSION="$(sed -n 's/^[[:space:]]*agentVersion[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$DIR/main.go" | head -n 1)"
+VERSION="${VERSION:-${DEFAULT_VERSION:-2.5.0}}"
 
 rm -rf "$APPS_OUT"
 mkdir -p "$APPS_OUT"

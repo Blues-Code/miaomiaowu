@@ -49,6 +49,7 @@ export interface RemoteStageSession {
   h265Supported?: boolean;
   viewMode: 'fit' | 'actual';
   audio: boolean;
+  audioNeedsGestureUnmute?: boolean;
   remoteCursor: boolean;
   hostMuted: boolean;
   autoLockOnExit: boolean;
@@ -95,9 +96,18 @@ function fmtFileBytes(bytes: number): string {
 
 function getLocalViewportNativeRes() {
   const dpr = Math.max(1, window.devicePixelRatio || 1);
-  const w = Math.round(((window.innerWidth || window.screen.width || 1512) * dpr) / 2) * 2;
-  const h = Math.round((((window.innerHeight || window.screen.height || 982) - 38) * dpr) / 2) * 2;
+  const w = Math.round(((window.innerWidth || window.screen.width || 1280) * dpr) / 2) * 2;
+  const h = Math.round((((window.innerHeight || window.screen.height || 800) - 38) * dpr) / 2) * 2;
   return { w: Math.max(1280, w), h: Math.max(720, h), dpr };
+}
+
+function getFrameTargetOrigin(sess?: RemoteStageSession | null): string {
+  if (!sess?.embedUrl) return '';
+  try {
+    return new URL(sess.embedUrl, location.href).origin;
+  } catch {
+    return '';
+  }
 }
 
 function createSessionObj(embedUrl: string, label: string, meta?: OpenStageMeta): RemoteStageSession {
@@ -163,7 +173,12 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
     const [filesDirLabel, setFilesDirLabel] = useState('桌面');
     const [filesParent, setFilesParent] = useState('');
     const [filesEntries, setFilesEntries] = useState<RemoteFileEntry[]>([]);
-    const [uploadStatus, setUploadStatus] = useState<{ name: string; pct: number } | null>(null);
+    const [uploadStatus, setUploadStatus] = useState<{
+      name: string;
+      pct: number;
+      index?: number;
+      total?: number;
+    } | null>(null);
 
     const sessionsRef = useRef<RemoteStageSession[]>([]);
     const activeIdRef = useRef<string | null>(null);
@@ -172,6 +187,9 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
     const timersRef = useRef<Map<string, { slow?: number; timeout?: number }>>(new Map());
     const lastDeskSeqRef = useRef(-1);
     const barPeekTimerRef = useRef<number | null>(null);
+    const filesLoadTimerRef = useRef<number | null>(null);
+    const uploadAckTimerRef = useRef<number | null>(null);
+    const bitrateCommitTimerRef = useRef<number | null>(null);
     const stageBodyRef = useRef<HTMLDivElement>(null);
     const subPanelRef = useRef<HTMLDivElement>(null);
     const fileInputRef = useRef<HTMLInputElement>(null);
@@ -237,24 +255,53 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
       [clearSessionTimers],
     );
 
-    const frameCmd = useCallback((type: string, extra?: Record<string, unknown>, targetSessionId?: string) => {
+    const frameCmd = useCallback((type: string, extra?: Record<string, unknown>, targetSessionId?: string): boolean => {
       const sid = targetSessionId || activeIdRef.current;
-      if (!sid) return;
+      if (!sid) return false;
       const frame = iframeRefs.current.get(sid);
-      if (frame && frame.contentWindow) {
+      const sess = sessionsRef.current.find((s) => s.id === sid);
+      const targetOrigin = getFrameTargetOrigin(sess);
+      if (frame && frame.contentWindow && targetOrigin) {
         try {
-          frame.contentWindow.postMessage({ type, ...(extra || {}) }, '*');
+          frame.contentWindow.postMessage({ type, ...(extra || {}) }, targetOrigin);
+          return true;
         } catch {
-          // ignore cross-frame race
+          return false;
         }
       }
+      return false;
     }, []);
+
+    const refocusActiveStage = useCallback(
+      (targetSessionId?: string) => {
+        const sid = targetSessionId || activeIdRef.current;
+        if (!sid) return;
+        const frame = iframeRefs.current.get(sid);
+        try {
+          frame?.focus();
+        } catch {
+          // ignore
+        }
+        frameCmd('sr-focus-stage', undefined, sid);
+      },
+      [frameCmd],
+    );
 
     const closeCtrlMenu = useCallback(() => {
       setCtrlOpen(false);
       setRcSub('');
       setRcSub2('');
-    }, []);
+      window.setTimeout(() => refocusActiveStage(), 20);
+    }, [refocusActiveStage]);
+
+    const closeFilesModal = useCallback(() => {
+      if (filesLoadTimerRef.current) {
+        window.clearTimeout(filesLoadTimerRef.current);
+        filesLoadTimerRef.current = null;
+      }
+      setFilesOpen(false);
+      window.setTimeout(() => refocusActiveStage(), 20);
+    }, [refocusActiveStage]);
 
     const switchTab = useCallback(
       (id: string, ensureOpen: boolean) => {
@@ -329,48 +376,51 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
 
     const closeTab = useCallback(
       (id: string) => {
-        if (!isRemoteWindowMode) {
-          // If session is managed in embedded mode, close locally too
-          const localMatch = sessionsRef.current.find((s) => s.id === id);
-          apiPost('/api/action', { action: 'closeRemoteSession', sessionId: id })
-            .then(() => window.setTimeout(onRefreshState, 200))
-            .catch(() => {});
-          if (!localMatch) return;
-        }
         const idx = sessionsRef.current.findIndex((s) => s.id === id);
-        if (idx >= 0) {
-          const target = sessionsRef.current[idx];
-          clearSessionTimers(id);
-          const frame = iframeRefs.current.get(id);
-          if (frame && frame.contentWindow) {
-            try {
-              if (target.hostMuted) frame.contentWindow.postMessage({ type: 'sr-host-op', op: 'unmute' }, '*');
-              if (target.autoLockOnExit) frame.contentWindow.postMessage({ type: 'sr-host-op', op: 'lock' }, '*');
-            } catch {
-              // ignore
-            }
+        if (idx < 0) {
+          if (!isRemoteWindowMode) {
+            apiPost('/api/action', { action: 'closeRemoteSession', sessionId: id })
+              .then(() => window.setTimeout(onRefreshState, 200))
+              .catch(() => {});
           }
-          if (isRemoteWindowMode) {
-            apiPost('/api/action', { action: 'closeRemoteSession', sessionId: id }).catch(() => {});
-          }
-          window.setTimeout(() => {
-            const remaining = sessionsRef.current.filter((s) => s.id !== id);
-            sessionsRef.current = remaining;
-            setSessions(remaining);
-            if (remaining.length === 0) {
-              setActiveId(null);
-              activeIdRef.current = null;
-              closeCtrlMenu();
-              if (!isRemoteWindowMode) {
-                onOpenChange(false);
-                apiPost('/api/action', { action: 'windowMode', mode: 'exitRemote' }).catch(() => {});
-              }
-            } else if (activeIdRef.current === id) {
-              const next = remaining[Math.min(Math.max(0, idx), remaining.length - 1)];
-              switchTab(next.id, false);
-            }
-          }, 120);
+          return;
         }
+        const target = sessionsRef.current[idx];
+        clearSessionTimers(id);
+        const frame = iframeRefs.current.get(id);
+        const targetOrigin = getFrameTargetOrigin(target);
+        const needsHostOpGrace = !!(target.hostMuted || target.autoLockOnExit);
+        if (frame && frame.contentWindow && targetOrigin) {
+          try {
+            if (target.hostMuted) frame.contentWindow.postMessage({ type: 'sr-host-op', op: 'unmute' }, targetOrigin);
+            if (target.autoLockOnExit) frame.contentWindow.postMessage({ type: 'sr-host-op', op: 'lock' }, targetOrigin);
+          } catch {
+            // ignore
+          }
+        }
+        // Delay closeRemoteSession until host-op unmute/lock finishes over the bridge (120ms grace)
+        window.setTimeout(() => {
+          apiPost('/api/action', { action: 'closeRemoteSession', sessionId: id })
+            .then(() => {
+              if (!isRemoteWindowMode) window.setTimeout(onRefreshState, 200);
+            })
+            .catch(() => {});
+          const remaining = sessionsRef.current.filter((s) => s.id !== id);
+          sessionsRef.current = remaining;
+          setSessions(remaining);
+          if (remaining.length === 0) {
+            setActiveId(null);
+            activeIdRef.current = null;
+            closeCtrlMenu();
+            if (!isRemoteWindowMode) {
+              onOpenChange(false);
+              apiPost('/api/action', { action: 'windowMode', mode: 'exitRemote' }).catch(() => {});
+            }
+          } else if (activeIdRef.current === id) {
+            const next = remaining[Math.min(Math.max(0, idx), remaining.length - 1)];
+            switchTab(next.id, false);
+          }
+        }, needsHostOpGrace ? 150 : 60);
       },
       [clearSessionTimers, closeCtrlMenu, onOpenChange, onRefreshState, switchTab],
     );
@@ -450,7 +500,9 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
           setSessions(next);
 
           if (data.activeId && next.some((x) => x.id === data.activeId)) {
-            switchTab(data.activeId, false);
+            if (data.activeId !== activeIdRef.current) {
+              switchTab(data.activeId, false);
+            }
           } else if (next.length && !next.some((x) => x.id === activeIdRef.current)) {
             switchTab(next[next.length - 1].id, false);
           }
@@ -494,6 +546,9 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
           if (t.timeout) window.clearTimeout(t.timeout);
         });
         map.clear();
+        if (filesLoadTimerRef.current) window.clearTimeout(filesLoadTimerRef.current);
+        if (uploadAckTimerRef.current) window.clearTimeout(uploadAckTimerRef.current);
+        if (bitrateCommitTimerRef.current) window.clearTimeout(bitrateCommitTimerRef.current);
       };
     }, []);
 
@@ -633,8 +688,10 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
         } else if (d.type === 'sr-bridge-error') {
           clearSessionTimers(sid);
           const rawErr = String(d.error || '无法连接到目标设备');
+          const isKicked = d.kicked === true;
           const isAuthExpired =
-            rawErr.includes('已失效') || rawErr.includes('未授权') || rawErr.includes('已过期');
+            !isKicked &&
+            (rawErr.includes('已失效') || rawErr.includes('未授权') || rawErr.includes('已过期'));
           // Silently re-issue a fresh ticket once (auto-heals same-account sessions & host restarts!)
           if (isAuthExpired && !matched.autoRetriedAuth && (matched.deviceId || matched.ip)) {
             updateSession(sid, (s) => ({ ...s, autoRetriedAuth: true }));
@@ -646,9 +703,11 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
             videoReady: false,
             retryBusy: false,
             needCodeOnRetry: isAuthExpired,
-            connectError: isAuthExpired
-              ? `${rawErr}。若为同账号设备请确认对方已升级并开启免密直连；跨账号请在下方输入对方最新验证码重连。`
-              : `${rawErr}。请确认对方设备在线、未休眠，且已开启「允许被远程控制」。`,
+            connectError: isKicked
+              ? `${rawErr}。如需继续控制，请点击下方「重新连接」。`
+              : isAuthExpired
+                ? `${rawErr}。若为同账号设备请确认对方已升级并开启免密直连；跨账号请在下方输入对方最新验证码重连。`
+                : `${rawErr}。请确认对方设备在线、未休眠，且已开启「允许被远程控制」。`,
           }));
         } else if (d.type === 'sr-video-ready') {
           clearSessionTimers(sid);
@@ -661,13 +720,18 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
             autoRetriedAuth: false,
           }));
         } else if (d.type === 'sr-remote-stats') {
-          const hasFrame = Number(d.width) > 0 && Number(d.height) > 0;
-          if (hasFrame && !matched.videoReady) clearSessionTimers(sid);
+          const hasLiveFrame =
+            Number(d.width) > 0 && Number(d.height) > 0 && (Number(d.fps) > 0 || Number(d.mbps) > 0);
+          if (hasLiveFrame && !matched.videoReady) clearSessionTimers(sid);
           updateSession(sid, (s) => ({
             ...s,
             stats: d as RemoteStreamStats,
-            videoReady: hasFrame ? true : s.videoReady,
-            connectError: hasFrame ? '' : s.connectError,
+            videoReady: hasLiveFrame ? true : s.videoReady,
+            connectError: hasLiveFrame ? '' : s.connectError,
+            audioNeedsGestureUnmute:
+              typeof d.audioNeedsGestureUnmute === 'boolean'
+                ? d.audioNeedsGestureUnmute
+                : s.audioNeedsGestureUnmute,
           }));
         } else if (d.type === 'sr-remote-status') {
           const nextDisplays: RemoteDisplayInfo[] | undefined = Array.isArray(d.displays)
@@ -678,6 +742,8 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
                 height: Number(x?.height) || 0,
                 pixelWidth: Number(x?.pixelWidth) || 0,
                 pixelHeight: Number(x?.pixelHeight) || 0,
+                origWidth: Number(x?.origWidth) || 0,
+                origHeight: Number(x?.origHeight) || 0,
                 refreshRate: Number(x?.refreshRate) || 0,
                 isVirtual: !!x?.isVirtual,
                 modes: Array.isArray(x?.modes)
@@ -704,6 +770,11 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
                 nextFps = hz >= 140 ? 144 : hz >= 120 ? 120 : hz >= 90 ? 90 : hz >= 60 ? 60 : 30;
               }
             }
+            const nextErr = screenRecFalse
+              ? '对方 Mac 未授予「屏幕录制」权限（热更新后原授权可能失效，请在对方「系统设置 → 隐私与安全性 → 屏幕与系统录音」中删除旧项后重新添加「灵域」并重启应用）。'
+              : d.screenRecording === true && s.connectError.includes('屏幕录制')
+                ? ''
+                : s.connectError;
             return {
               ...s,
               displays,
@@ -711,15 +782,17 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
               platform: d.platform ? String(d.platform) : s.platform,
               accessibility: typeof d.accessibility === 'boolean' ? d.accessibility : s.accessibility,
               screenRecording: typeof d.screenRecording === 'boolean' ? d.screenRecording : s.screenRecording,
-              connectError: screenRecFalse
-                ? '对方 Mac 未授予「屏幕录制」权限（热更新后原授权可能失效，请在对方「系统设置 → 隐私与安全性 → 屏幕与系统录音」中删除旧项后重新添加「灵域」并重启应用）。'
-                : s.connectError,
+              connectError: nextErr,
               codec: d.codec ? String(d.codec) : s.codec,
               activeCodec: d.activeCodec ? String(d.activeCodec) : s.activeCodec,
               h265Supported: typeof d.h265Supported === 'boolean' ? d.h265Supported : s.h265Supported,
               hostMuted: typeof d.hostMuted === 'boolean' ? d.hostMuted : s.hostMuted,
               viewMode: d.viewMode === 'actual' || d.viewMode === 'fit' ? d.viewMode : s.viewMode,
               audio: typeof d.audio === 'boolean' ? d.audio : s.audio,
+              audioNeedsGestureUnmute:
+                typeof d.audioNeedsGestureUnmute === 'boolean'
+                  ? d.audioNeedsGestureUnmute
+                  : s.audioNeedsGestureUnmute,
               remoteCursor: typeof d.remoteCursor === 'boolean' ? d.remoteCursor : s.remoteCursor,
               prefs: nextFps !== s.prefs.fps ? { ...s.prefs, fps: nextFps } : s.prefs,
             };
@@ -741,6 +814,10 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
           }
         } else if (d.type === 'sr-file-list-result') {
           if (sid !== activeIdRef.current) return;
+          if (filesLoadTimerRef.current) {
+            window.clearTimeout(filesLoadTimerRef.current);
+            filesLoadTimerRef.current = null;
+          }
           setFilesLoading(false);
           if (d.ok) {
             setFilesErr('');
@@ -751,10 +828,28 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
           } else {
             setFilesErr(String(d.error || '获取远端文件列表失败'));
           }
+        } else if (d.type === 'sr-file-upload-ack') {
+          if (uploadAckTimerRef.current) {
+            window.clearTimeout(uploadAckTimerRef.current);
+            uploadAckTimerRef.current = null;
+          }
         } else if (d.type === 'sr-file-upload-progress') {
           if (sid !== activeIdRef.current) return;
-          setUploadStatus({ name: String(d.name || '文件'), pct: Number(d.pct) || 0 });
+          if (uploadAckTimerRef.current) {
+            window.clearTimeout(uploadAckTimerRef.current);
+            uploadAckTimerRef.current = null;
+          }
+          setUploadStatus({
+            name: String(d.name || '文件'),
+            pct: Number(d.pct) || 0,
+            index: typeof d.index === 'number' ? d.index : undefined,
+            total: typeof d.total === 'number' ? d.total : undefined,
+          });
         } else if (d.type === 'sr-file-uploaded') {
+          if (uploadAckTimerRef.current) {
+            window.clearTimeout(uploadAckTimerRef.current);
+            uploadAckTimerRef.current = null;
+          }
           if (sid === activeIdRef.current) {
             setUploadStatus(null);
           }
@@ -764,7 +859,7 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
               frameCmd('sr-file-list', { dir: filesDirRef.current || 'desktop' }, sid);
             }
           } else {
-            onToast(String(d.error || '文件上传失败'), true);
+            onToast(String(d.error || '文件上传失败'), !d.aborted);
           }
         } else if (d.type === 'sr-mode-applied') {
           if (!d.ok && d.error) onToast(String(d.error), true);
@@ -791,13 +886,13 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
           return;
         }
         if (e.key === 'Escape') {
-          if (filesOpen) setFilesOpen(false);
+          if (filesOpen) closeFilesModal();
           else if (ctrlOpen) closeCtrlMenu();
         }
       };
       document.addEventListener('keydown', onKeyDown);
       return () => document.removeEventListener('keydown', onKeyDown);
-    }, [closeCtrlMenu, ctrlOpen, filesOpen, frameCmd, toggleHideBar]);
+    }, [closeCtrlMenu, closeFilesModal, ctrlOpen, filesOpen, frameCmd, toggleHideBar]);
 
     const activeSess = sessions.find((s) => s.id === activeId) || null;
 
@@ -845,18 +940,57 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
       frameCmd('sr-toggle-sound', { enabled: nextAudio });
     }
 
+    function armFilesLoadWatchdog() {
+      if (filesLoadTimerRef.current) window.clearTimeout(filesLoadTimerRef.current);
+      filesLoadTimerRef.current = window.setTimeout(() => {
+        filesLoadTimerRef.current = null;
+        setFilesLoading(false);
+        setFilesErr('读取远端目录超时，请确认对方连接正常后点击刷新重试');
+      }, 10000);
+    }
+
     function openRemoteFilesModal(targetDir = 'desktop') {
+      if (!activeSess || !activeSess.videoReady || activeSess.connectError) {
+        onToast('请等待远程桌面连接就绪后再打开文件传输', true);
+        return;
+      }
       closeCtrlMenu();
       setFilesOpen(true);
       setFilesLoading(true);
       setFilesErr('');
-      frameCmd('sr-file-list', { dir: targetDir });
+      armFilesLoadWatchdog();
+      if (!frameCmd('sr-file-list', { dir: targetDir })) {
+        setFilesLoading(false);
+        setFilesErr('远端文件通道尚未就绪，请稍后重试');
+      }
     }
 
     function loadRemoteDir(targetDir: string) {
       setFilesLoading(true);
       setFilesErr('');
-      frameCmd('sr-file-list', { dir: targetDir });
+      armFilesLoadWatchdog();
+      if (!frameCmd('sr-file-list', { dir: targetDir })) {
+        setFilesLoading(false);
+        setFilesErr('远端文件通道未连接');
+      }
+    }
+
+    function sendFilesToActiveDir(files: File[], targetDir: string) {
+      if (!files.length) return;
+      if (!activeSess || !activeSess.videoReady || activeSess.connectError) {
+        onToast('远程桌面未连接，无法上传文件', true);
+        return;
+      }
+      const ok = frameCmd('sr-file-upload-files', { dir: targetDir || 'desktop', files });
+      if (!ok) {
+        onToast('文件传输通道投递失败，请将文件直接拖入远程桌面画面尝试', true);
+        return;
+      }
+      if (uploadAckTimerRef.current) window.clearTimeout(uploadAckTimerRef.current);
+      uploadAckTimerRef.current = window.setTimeout(() => {
+        uploadAckTimerRef.current = null;
+        onToast('远端未响应文件上传，请确认连接正常或直接拖入远程画面', true);
+      }, 1800);
     }
 
     function applyDisplayMode(displayId: string, width: number, height: number, hiDPI: boolean, restore: boolean) {
@@ -966,6 +1100,8 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
 
     const permBlocked = !!(activeSess && activeSess.platform === 'macos' && activeSess.accessibility === false);
     const muted = !!(activeSess && activeSess.audio === false);
+    const audioBlockedByPolicy = !!(activeSess && activeSess.audio !== false && activeSess.audioNeedsGestureUnmute);
+    const fileTransferReady = !!(activeSess && activeSess.videoReady && !activeSess.connectError);
     const showMask = !!(activeSess && !activeSess.videoReady);
     const stats = activeSess?.stats || null;
     const rttText =
@@ -1053,8 +1189,13 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
               className="remote-icon-btn"
               type="button"
               id="btnTopFiles"
+              disabled={!fileTransferReady}
               onClick={() => openRemoteFilesModal('desktop')}
-              data-tip="双向文件传输（也支持直接拖拽本地文件到画面上传到对方桌面）"
+              data-tip={
+                fileTransferReady
+                  ? '双向文件传输（也支持直接拖拽本地文件到画面上传到对方桌面）'
+                  : '等待远程连接就绪后可用'
+              }
               aria-label="文件传输"
             >
               <svg
@@ -1075,7 +1216,7 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
               type="button"
               id="btnTopSound"
               onClick={toggleSound}
-              data-tip="远端声音开关"
+              data-tip={audioBlockedByPolicy ? '远端声音待解锁（点击画面或此按钮开启声音）' : '远端声音开关'}
               aria-label="声音"
             >
               {muted ? (
@@ -1282,7 +1423,22 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
               className="modal-backdrop open"
               id="remoteFilesModal"
               onClick={(e) => {
-                if (e.target === e.currentTarget) setFilesOpen(false);
+                if (e.target === e.currentTarget) closeFilesModal();
+              }}
+              onDragOver={(e) => {
+                if (e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes('Files')) {
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = 'copy';
+                }
+              }}
+              onDrop={(e) => {
+                if (e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes('Files')) {
+                  e.preventDefault();
+                  const files = e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
+                  if (files.length > 0) {
+                    sendFilesToActiveDir(files, filesDir || 'desktop');
+                  }
+                }
               }}
             >
               <div className="modal" style={{ maxWidth: 560, width: '92vw' }}>
@@ -1295,10 +1451,10 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
                     </div>
                     <div>
                       <div className="modal-title">{`文件传输 · ${activeSess.name}`}</div>
-                      <div className="modal-sub">支持双向传文件，也可直接将本地文件拖入远程画面上传到对方桌面</div>
+                      <div className="modal-sub">支持双向传文件，也可直接拖拽文件到此窗口或远程画面上传</div>
                     </div>
                   </div>
-                  <button className="modal-close" type="button" onClick={() => setFilesOpen(false)} aria-label="关闭">
+                  <button className="modal-close" type="button" onClick={closeFilesModal} aria-label="关闭">
                     &times;
                   </button>
                 </div>
@@ -1329,7 +1485,7 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
                     onChange={(e) => {
                       const files = e.target.files ? Array.from(e.target.files) : [];
                       if (files.length > 0) {
-                        frameCmd('sr-file-upload-files', { dir: filesDir || 'desktop', files });
+                        sendFilesToActiveDir(files, filesDir || 'desktop');
                       }
                       e.target.value = '';
                     }}
@@ -1337,6 +1493,7 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
                   <button
                     className="btn btn-sm btn-primary"
                     type="button"
+                    disabled={!fileTransferReady}
                     style={{ marginLeft: 'auto' }}
                     onClick={() => fileInputRef.current?.click()}
                   >
@@ -1360,9 +1517,33 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
 
                 {uploadStatus && (
                   <div style={{ marginBottom: 10 }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 4 }}>
-                      <span>{`正在上传：${uploadStatus.name}`}</span>
-                      <span>{`${uploadStatus.pct}%`}</span>
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: 8,
+                        fontSize: 12,
+                        marginBottom: 4,
+                      }}
+                    >
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {`正在上传${
+                          uploadStatus.total && uploadStatus.total > 1
+                            ? ` (${uploadStatus.index || 1}/${uploadStatus.total})`
+                            : ''
+                        }：${uploadStatus.name}`}
+                      </span>
+                      <span style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+                        <span>{`${uploadStatus.pct}%`}</span>
+                        <button
+                          className="btn btn-sm"
+                          type="button"
+                          onClick={() => frameCmd('sr-file-upload-cancel')}
+                        >
+                          取消
+                        </button>
+                      </span>
                     </div>
                     <div style={{ height: 5, borderRadius: 99, background: 'var(--line)', overflow: 'hidden' }}>
                       <div
@@ -1439,8 +1620,9 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
                             className="btn btn-sm"
                             type="button"
                             onClick={() => {
-                              frameCmd('sr-file-download', { path: ent.path });
-                              onToast(`开始下载：${ent.name}`);
+                              if (!frameCmd('sr-file-download', { path: ent.path, name: ent.name })) {
+                                onToast('远端下载通道未连接', true);
+                              }
                             }}
                           >
                             下载
@@ -1452,7 +1634,7 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
                 </div>
 
                 <div className="modal-foot">
-                  <button className="btn" type="button" onClick={() => setFilesOpen(false)}>
+                  <button className="btn" type="button" onClick={closeFilesModal}>
                     关闭
                   </button>
                 </div>
@@ -1727,7 +1909,9 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
                           >
                             <span className="rc-left">
                               {chk(!isMatched)}
-                              <span>{`恢复被控端原始分辨率（${Number(curDisp.width) || curW} × ${Number(curDisp.height) || curH}）`}</span>
+                              <span>{`恢复被控端原始分辨率（${
+                                Number(curDisp.origWidth) || Number(curDisp.width) || curW
+                              } × ${Number(curDisp.origHeight) || Number(curDisp.height) || curH}）`}</span>
                             </span>
                           </button>
                         )}
@@ -2108,8 +2292,17 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
                               customMbps: val,
                             };
                             updateSession(activeSess.id, (s) => ({ ...s, prefs: nextPrefs }));
+                            if (bitrateCommitTimerRef.current) window.clearTimeout(bitrateCommitTimerRef.current);
+                            bitrateCommitTimerRef.current = window.setTimeout(() => {
+                              bitrateCommitTimerRef.current = null;
+                              sendStreamPrefs(nextPrefs);
+                            }, 350);
                           }}
-                          onMouseUp={(e) => {
+                          onPointerUp={(e) => {
+                            if (bitrateCommitTimerRef.current) {
+                              window.clearTimeout(bitrateCommitTimerRef.current);
+                              bitrateCommitTimerRef.current = null;
+                            }
                             const val = Number((e.target as HTMLInputElement).value) || 20;
                             const nextPrefs: RemoteSessionPrefs = {
                               ...activeSess.prefs,
@@ -2119,7 +2312,11 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
                             sendStreamPrefs(nextPrefs);
                             onToast(`已应用自定义码率上限：${val} Mbps`);
                           }}
-                          onTouchEnd={(e) => {
+                          onKeyUp={(e) => {
+                            if (bitrateCommitTimerRef.current) {
+                              window.clearTimeout(bitrateCommitTimerRef.current);
+                              bitrateCommitTimerRef.current = null;
+                            }
                             const val = Number((e.target as HTMLInputElement).value) || 20;
                             const nextPrefs: RemoteSessionPrefs = {
                               ...activeSess.prefs,

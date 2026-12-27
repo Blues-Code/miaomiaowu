@@ -133,12 +133,35 @@ export function PanelApp() {
     [showToast],
   );
 
-  // Body mode classes once on mount
+  // Body mode classes once on mount + prevent accidental top-level file:// navigation on drag-drop
   useEffect(() => {
     if (isMiniMode) document.body.classList.add('mini-mode');
     if (isRemoteWindowMode) document.body.classList.add('remote-window-mode');
     if (isWindowsOS) document.body.classList.add('os-win');
+    const preventFileNav = (e: DragEvent) => {
+      if (e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes('Files')) {
+        e.preventDefault();
+      }
+    };
+    window.addEventListener('dragover', preventFileNav);
+    window.addEventListener('drop', preventFileNav);
+    return () => {
+      window.removeEventListener('dragover', preventFileNav);
+      window.removeEventListener('drop', preventFileNav);
+    };
   }, []);
+
+  // Surface native macOS WKDownloadDelegate completion/failure toasts in UI
+  useEffect(() => {
+    window.__srNativeDownloadEvent = (ev) => {
+      if (ev && typeof ev.msg === 'string' && ev.msg) {
+        showToast(ev.msg, !ev.ok);
+      }
+    };
+    return () => {
+      if (window.__srNativeDownloadEvent) delete window.__srNativeDownloadEvent;
+    };
+  }, [showToast]);
 
   // Theme application & system media query listener
   const applyTheme = useCallback((t: ThemePref, persist: boolean) => {

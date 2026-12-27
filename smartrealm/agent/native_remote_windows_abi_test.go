@@ -27,4 +27,7 @@ func TestWindowsCOMStructABIs(t *testing.T) {
 	if got := unsafe.Sizeof(dxgiOutduplFrameInfo{}); got != 48 {
 		t.Fatalf("dxgiOutduplFrameInfo size = %d, want 48 on amd64", got)
 	}
+	if got := unsafe.Sizeof(winWindowPlacement{}); got != 44 {
+		t.Fatalf("winWindowPlacement size = %d, want 44 on amd64", got)
+	}
 }

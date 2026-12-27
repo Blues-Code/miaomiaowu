@@ -19,7 +19,10 @@ SAMPLE_PATH = Path('/var/lib/smartrealm-monitor/sample.json')
 STATE_DIR = Path('/var/lib/smartrealm-notifier')
 STATE_FILE = STATE_DIR / 'state.json'
 TARGET_IP = os.environ.get('SR_TARGET_IP', '203.0.113.10')
-CERT_HOSTS = ('sub.example.com', 'www.example.com')
+CONSOLE_URL = os.environ.get('SR_CONSOLE_URL', 'https://sub.example.com/')
+CERT_HOSTS = tuple(
+    h.strip() for h in os.environ.get('SR_CERT_HOSTS', 'sub.example.com,www.example.com').split(',') if h.strip()
+)
 TZ_CN = timezone(timedelta(hours=8))
 GB = 2 ** 30
 
@@ -32,12 +35,12 @@ SECRET_FIELDS = (
 )
 
 DEFAULT_VPS_BILLING = {
-    'quotaGb': 500.0,
-    'resetDay': 24,
-    'tzOffsetHours': -8,
-    'annualCost': 55.82,
-    'currency': 'USD',
-    'renewalDate': '2027-10-24',
+    'quotaGb': float(os.environ.get('SR_VPS_QUOTA_GB', '500.0')),
+    'resetDay': int(os.environ.get('SR_VPS_RESET_DAY', '1')),
+    'tzOffsetHours': int(os.environ.get('SR_VPS_TZ_OFFSET', '0')),
+    'annualCost': float(os.environ.get('SR_VPS_ANNUAL_COST', '0.0')),
+    'currency': os.environ.get('SR_VPS_CURRENCY', 'USD'),
+    'renewalDate': os.environ.get('SR_VPS_RENEWAL_DATE', ''),
     'baseUsedGb': 0.0,
 }
 
@@ -545,7 +548,7 @@ def dispatch_user_alerts(username, issues):
         lines = [f'**范围：{scope_label}**', ''] + [f'- {x}' for x in to_fire] + [
             '',
             f'检测时间：{fmt_cn(ts)}',
-            '控制台：https://sub.example.com/',
+            f'控制台：{CONSOLE_URL}',
         ]
         try:
             detail = send_via_channel(cfg, title, '\n'.join(lines), shared_tok)
@@ -713,7 +716,7 @@ def build_weekly_digest(username, is_admin=False, fids=None):
 
     active_alerts = len(global_issues) if is_admin else sum(len(per_fid_issues.get(str(f), [])) for f in target_fids)
     lines.append(f"**当前系统异常**：`{active_alerts}` 条")
-    lines.append("\n控制台：https://sub.example.com/")
+    lines.append(f"\n控制台：{CONSOLE_URL}")
     return title, "\n".join(lines)
 
 def run_cycle():

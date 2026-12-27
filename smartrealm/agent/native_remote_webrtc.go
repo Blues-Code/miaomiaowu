@@ -415,6 +415,9 @@ func (h *nativeRemoteHost) startWebRTCPeerWithCodec(parentCtx context.Context, s
 		if c == nil || pctx.Err() != nil {
 			return
 		}
+		if offerSeq != 0 && sess.offerSeq.Load() != offerSeq {
+			return
+		}
 		h.sendJSON(pctx, sess.conn, map[string]any{
 			"type":      "rtc_ice",
 			"candidate": c.ToJSON(),
@@ -484,8 +487,9 @@ func (h *nativeRemoteHost) startWebRTCPeerWithCodec(parentCtx context.Context, s
 			peer.connected.Store(false)
 			if sess.clearRTCPeerIf(peer) {
 				sess.rtcVideoActive.Store(false)
-				if pctx.Err() == nil {
-					h.sendJSON(pctx, sess.conn, map[string]any{
+				// Use parentCtx (WS session context) rather than pctx so writeLoop->peer.Close() still notifies viewer!
+				if parentCtx.Err() == nil && !sess.closed.Load() {
+					h.sendJSON(parentCtx, sess.conn, map[string]any{
 						"type":  "rtc_state",
 						"state": st.String(),
 					})
@@ -527,21 +531,22 @@ func (h *nativeRemoteHost) startWebRTCPeerWithCodec(parentCtx context.Context, s
 		peer.Close()
 		return "", fmt.Errorf("create answer: %w", err)
 	}
+	// Check stale offer BEFORE SetLocalDescription so a superseded offer never sprays ICE candidates
+	if offerSeq != 0 && sess.offerSeq.Load() != offerSeq {
+		peer.Close()
+		return "", errStaleRTCOffer
+	}
 	if err := pc.SetLocalDescription(ans); err != nil {
 		peer.Close()
 		return "", fmt.Errorf("set local answer: %w", err)
 	}
 
-	// Abort if a newer rtc_offer already superseded this goroutine
-	if offerSeq != 0 && sess.offerSeq.Load() != offerSeq {
-		peer.Close()
-		return "", errStaleRTCOffer
-	}
-
-	// Attach peer to session (closing any previous peer cleanly) and start RTP writer loops.
+	// Atomically attach peer under sess.rtcMu only if this offerSeq is still current (closing any previous peer cleanly).
 	// Deliberately wait until PeerConnectionStateConnected before switching host encoder to H.265
 	// so WS H.264 fallback keeps painting smoothly during ICE negotiation or on UDP-blocked networks.
-	sess.setRTCPeer(peer)
+	if !sess.setRTCPeerIfSeq(peer, offerSeq) {
+		return "", errStaleRTCOffer
+	}
 	go peer.writeLoop()
 	if peer.audioTrack != nil {
 		go peer.audioWriteLoop()
@@ -654,6 +659,7 @@ func (p *nativeWebRTCPeer) audioWriteLoop() {
 }
 
 func (p *nativeWebRTCPeer) writeLoop() {
+	const nominalFrameDur = 16667 * time.Microsecond
 	for {
 		select {
 		case <-p.ctx.Done():
@@ -664,20 +670,33 @@ func (p *nativeWebRTCPeer) writeLoop() {
 			}
 			now := time.Now()
 			p.mu.Lock()
+			var gap time.Duration
 			var dur time.Duration
 			if p.lastFrameAt.IsZero() {
-				dur = 16667 * time.Microsecond
+				dur = nominalFrameDur
 			} else {
-				dur = now.Sub(p.lastFrameAt)
-				if dur < 4*time.Millisecond {
-					dur = 4 * time.Millisecond
-				} else if dur > 500*time.Millisecond {
-					dur = 500 * time.Millisecond
+				elapsed := now.Sub(p.lastFrameAt)
+				if elapsed > 80*time.Millisecond {
+					// Advance RTP clock across static-desktop idle gaps BEFORE the new frame so
+					// the first interactive frame renders immediately without a +500ms jitter-buffer jump.
+					gap = elapsed - nominalFrameDur
+					if gap > 10*time.Second {
+						gap = 10 * time.Second
+					}
+					dur = nominalFrameDur
+				} else {
+					dur = elapsed
+					if dur < 4*time.Millisecond {
+						dur = 4 * time.Millisecond
+					}
 				}
 			}
 			p.lastFrameAt = now
 			p.mu.Unlock()
 
+			if gap > 0 {
+				_ = p.track.WriteSample(media.Sample{Data: nil, Duration: gap})
+			}
 			if err := p.track.WriteSample(media.Sample{
 				Data:     f.Data,
 				Duration: dur,

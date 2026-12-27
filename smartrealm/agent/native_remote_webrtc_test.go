@@ -30,9 +30,11 @@ type mockRTCRemoteDriver struct {
 	allowH265    bool
 	lastCodec    string
 	clipText     string
-	lockedCount  atomic.Int32
-	mutedState   atomic.Bool
-	modes        []nativeDisplayMode
+	lockedCount      atomic.Int32
+	mutedState       atomic.Bool
+	releaseCount     atomic.Int32
+	restoreMuteCount atomic.Int32
+	modes            []nativeDisplayMode
 	lastMode     nativeDisplayMode
 }
 
@@ -112,6 +114,9 @@ func (d *mockRTCRemoteDriver) InjectMouse(_ string, ev nativeMouseEvent) {
 func (d *mockRTCRemoteDriver) InjectWheel(string, nativeWheelEvent) {}
 func (d *mockRTCRemoteDriver) InjectKey(nativeKeyEvent)             {}
 func (d *mockRTCRemoteDriver) InjectText(string)                    {}
+func (d *mockRTCRemoteDriver) ReleaseAllInputs() {
+	d.releaseCount.Add(1)
+}
 func (d *mockRTCRemoteDriver) GetClipboard() string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -131,6 +136,11 @@ func (d *mockRTCRemoteDriver) LockScreen() error {
 }
 func (d *mockRTCRemoteDriver) SetHostMuted(muted bool) error {
 	d.mutedState.Store(muted)
+	return nil
+}
+func (d *mockRTCRemoteDriver) RestoreHostMute() error {
+	d.restoreMuteCount.Add(1)
+	d.mutedState.Store(false)
 	return nil
 }
 

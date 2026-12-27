@@ -202,6 +202,14 @@ static SRPermDragHelper *gPermHelper = nil;
 }
 
 - (NSRect)findSystemSettingsFrame {
+    // Match System Settings by bundle ID PID instead of hardcoded English/Chinese owner names
+    NSMutableSet<NSNumber *> *settingsPIDs = [NSMutableSet set];
+    for (NSRunningApplication *app in [[NSWorkspace sharedWorkspace] runningApplications]) {
+        NSString *bid = app.bundleIdentifier ?: @"";
+        if ([bid isEqualToString:@"com.apple.systempreferences"] || [bid isEqualToString:@"com.apple.Settings"]) {
+            [settingsPIDs addObject:@(app.processIdentifier)];
+        }
+    }
     NSArray *wins = (__bridge_transfer NSArray *)CGWindowListCopyWindowInfo(
         kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
         kCGNullWindowID
@@ -212,21 +220,17 @@ static SRPermDragHelper *gPermHelper = nil;
         primaryH = screens[0].frame.size.height;
     }
     for (NSDictionary *w in wins) {
-        NSString *owner = w[(__bridge NSString *)kCGWindowOwnerName];
-        if (!owner) continue;
-        if ([owner isEqualToString:@"System Settings"] ||
-            [owner isEqualToString:@"系统设置"] ||
-            [owner isEqualToString:@"System Preferences"]) {
-            NSDictionary *b = w[(__bridge NSString *)kCGWindowBounds];
-            if (!b) continue;
-            CGFloat x = [b[@"X"] doubleValue];
-            CGFloat y = [b[@"Y"] doubleValue];
-            CGFloat width = [b[@"Width"] doubleValue];
-            CGFloat height = [b[@"Height"] doubleValue];
-            if (width >= 480 && height >= 360) {
-                CGFloat nsY = primaryH - y - height;
-                return NSMakeRect(x, nsY, width, height);
-            }
+        NSNumber *pid = w[(__bridge NSString *)kCGWindowOwnerPID];
+        if (!pid || ![settingsPIDs containsObject:pid]) continue;
+        NSDictionary *b = w[(__bridge NSString *)kCGWindowBounds];
+        if (!b) continue;
+        CGFloat x = [b[@"X"] doubleValue];
+        CGFloat y = [b[@"Y"] doubleValue];
+        CGFloat width = [b[@"Width"] doubleValue];
+        CGFloat height = [b[@"Height"] doubleValue];
+        if (width >= 480 && height >= 360) {
+            CGFloat nsY = primaryH - y - height;
+            return NSMakeRect(x, nsY, width, height);
         }
     }
     return NSZeroRect;
@@ -374,6 +378,27 @@ static SRPermDragHelper *gPermHelper = nil;
 
 @end
 
+// Subclass WKWebView for the Remote Desktop window so Cmd+W / Cmd+Q / Cmd+0 go straight
+// to the remote desktop JS instead of closing the local window or terminating 灵域.
+@interface SRRemoteWKWebView : WKWebView
+@end
+
+@implementation SRRemoteWKWebView
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    NSEventModifierFlags flags = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+    BOOL hasCmd = (flags & NSEventModifierFlagCommand) != 0;
+    BOOL hasCtrlOrOpt = (flags & (NSEventModifierFlagControl | NSEventModifierFlagOption)) != 0;
+    if (hasCmd && !hasCtrlOrOpt) {
+        NSString *chars = [event.charactersIgnoringModifiers lowercaseString];
+        if ([chars isEqualToString:@"w"] || [chars isEqualToString:@"q"] || [chars isEqualToString:@"0"]) {
+            [self keyDown:event];
+            return YES;
+        }
+    }
+    return [super performKeyEquivalent:event];
+}
+@end
+
 @interface SRAppDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate, NSPopoverDelegate, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate>
 @property (strong) NSStatusItem *statusItem;
 @property (strong) NSPopover *popover;
@@ -395,6 +420,7 @@ static SRPermDragHelper *gPermHelper = nil;
 @property (assign) NSRect preRemoteFrame;
 @property (assign) BOOL hasPreRemoteFrame;
 @property (strong) NSMutableDictionary<NSString *, NSWindow *> *remoteWindows;
+@property (strong) NSMutableDictionary<NSValue *, NSDictionary *> *activeDownloads;
 @end
 
 static SRAppDelegate *srDelegate = nil;
@@ -466,7 +492,7 @@ static SRAppDelegate *srDelegate = nil;
     panel.canChooseFiles = YES;
     panel.canChooseDirectories = parameters.allowsDirectories;
     panel.allowsMultipleSelection = parameters.allowsMultipleSelection;
-    NSWindow *hostWin = (webView == self.remoteDeskWebView && self.remoteDeskWindow) ? self.remoteDeskWindow : self.mainWindow;
+    NSWindow *hostWin = webView.window ?: self.mainWindow;
     if (hostWin) {
         [panel beginSheetModalForWindow:hostWin completionHandler:^(NSModalResponse resp) {
             completionHandler(resp == NSModalResponseOK ? panel.URLs : nil);
@@ -475,6 +501,19 @@ static SRAppDelegate *srDelegate = nil;
         NSModalResponse resp = [panel runModal];
         completionHandler(resp == NSModalResponseOK ? panel.URLs : nil);
     }
+}
+
+// Block accidental top-level file:// navigations (e.g. dropping a file outside the remote iframe)
+- (void)webView:(WKWebView *)webView
+    decidePolicyForNavigationAction:(WKNavigationAction *)navigationAction
+                    decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
+    (void)webView;
+    NSURL *u = navigationAction.request.URL;
+    if (u && u.isFileURL && navigationAction.targetFrame.isMainFrame) {
+        decisionHandler(WKNavigationActionPolicyCancel);
+        return;
+    }
+    decisionHandler(WKNavigationActionPolicyAllow);
 }
 
 - (void)webView:(WKWebView *)webView
@@ -501,11 +540,27 @@ static SRAppDelegate *srDelegate = nil;
     decisionHandler(WKNavigationResponsePolicyAllow);
 }
 
+- (void)notifyDownloadToast:(WKWebView *)wv ok:(BOOL)ok text:(NSString *)text {
+    WKWebView *target = wv ?: (self.remoteDeskWebView ?: self.webView);
+    if (!target || !text) return;
+    NSDictionary *payload = @{@"ok": @(ok), @"msg": text};
+    NSData *json = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+    if (!json) return;
+    NSString *jsonStr = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
+    if (!jsonStr) return;
+    NSString *js = [NSString stringWithFormat:@"window.__srNativeDownloadEvent && window.__srNativeDownloadEvent(%@);", jsonStr];
+    [target evaluateJavaScript:js completionHandler:nil];
+}
+
 - (void)webView:(WKWebView *)webView
     navigationResponse:(WKNavigationResponse *)navigationResponse
      didBecomeDownload:(WKDownload *)download API_AVAILABLE(macos(11.3)) {
-    (void)webView;
     (void)navigationResponse;
+    if (!self.activeDownloads) {
+        self.activeDownloads = [NSMutableDictionary dictionary];
+    }
+    NSValue *key = [NSValue valueWithNonretainedObject:download];
+    self.activeDownloads[key] = @{@"webView": webView ?: (id)[NSNull null]};
     download.delegate = self;
 }
 
@@ -513,7 +568,6 @@ static SRAppDelegate *srDelegate = nil;
     decideDestinationUsingResponse:(NSURLResponse *)response
                  suggestedFilename:(NSString *)suggestedFilename
                  completionHandler:(void (^)(NSURL * _Nullable destination))completionHandler API_AVAILABLE(macos(11.3)) {
-    (void)download;
     (void)response;
     NSString *downloadsDir = [NSSearchPathForDirectoriesInDomains(NSDownloadsDirectory, NSUserDomainMask, YES) firstObject];
     if (!downloadsDir || downloadsDir.length == 0) {
@@ -527,13 +581,39 @@ static SRAppDelegate *srDelegate = nil;
     NSString *ext = [cleanName pathExtension];
     NSString *stem = (ext.length > 0) ? [cleanName stringByDeletingPathExtension] : cleanName;
     NSString *destPath = [downloadsDir stringByAppendingPathComponent:cleanName];
+    NSString *finalName = cleanName;
     for (int i = 1; i <= 999 && [fm fileExistsAtPath:destPath]; i++) {
         NSString *alt = (ext.length > 0)
             ? [NSString stringWithFormat:@"%@ (%d).%@", stem, i, ext]
             : [NSString stringWithFormat:@"%@ (%d)", stem, i];
         destPath = [downloadsDir stringByAppendingPathComponent:alt];
+        finalName = alt;
     }
+    NSValue *key = [NSValue valueWithNonretainedObject:download];
+    NSDictionary *prev = self.activeDownloads[key];
+    id wvObj = prev ? prev[@"webView"] : [NSNull null];
+    self.activeDownloads[key] = @{@"webView": wvObj, @"name": finalName};
     completionHandler([NSURL fileURLWithPath:destPath]);
+}
+
+- (void)downloadDidFinish:(WKDownload *)download API_AVAILABLE(macos(11.3)) {
+    NSValue *key = [NSValue valueWithNonretainedObject:download];
+    NSDictionary *info = self.activeDownloads[key];
+    [self.activeDownloads removeObjectForKey:key];
+    WKWebView *wv = [info[@"webView"] isKindOfClass:[WKWebView class]] ? info[@"webView"] : nil;
+    NSString *name = [info[@"name"] isKindOfClass:[NSString class]] ? info[@"name"] : @"文件";
+    [self notifyDownloadToast:wv ok:YES text:[NSString stringWithFormat:@"已下载到本机「下载」目录：%@", name]];
+}
+
+- (void)download:(WKDownload *)download didFailWithError:(NSError *)error resumeData:(NSData *)resumeData API_AVAILABLE(macos(11.3)) {
+    (void)resumeData;
+    NSValue *key = [NSValue valueWithNonretainedObject:download];
+    NSDictionary *info = self.activeDownloads[key];
+    [self.activeDownloads removeObjectForKey:key];
+    WKWebView *wv = [info[@"webView"] isKindOfClass:[WKWebView class]] ? info[@"webView"] : nil;
+    NSString *name = [info[@"name"] isKindOfClass:[NSString class]] ? info[@"name"] : @"文件";
+    NSString *reason = error.localizedDescription ?: @"下载中断";
+    [self notifyDownloadToast:wv ok:NO text:[NSString stringWithFormat:@"下载 %@ 失败：%@", name, reason]];
 }
 
 - (void)dockOpenRemote:(id)sender {
@@ -825,7 +905,7 @@ static SRAppDelegate *srDelegate = nil;
     if (@available(macOS 10.12, *)) {
         cfg.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
     }
-    WKWebView *wv = [[WKWebView alloc] initWithFrame:win.contentView.bounds configuration:cfg];
+    WKWebView *wv = [[SRRemoteWKWebView alloc] initWithFrame:win.contentView.bounds configuration:cfg];
     wv.navigationDelegate = self;
     wv.UIDelegate = self;
     wv.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
@@ -1008,7 +1088,7 @@ static SRAppDelegate *srDelegate = nil;
     }
     [cfg.userContentController addScriptMessageHandler:self name:@"srNative"];
 
-    WKWebView *wv = [[WKWebView alloc] initWithFrame:win.contentView.bounds configuration:cfg];
+    WKWebView *wv = [[SRRemoteWKWebView alloc] initWithFrame:win.contentView.bounds configuration:cfg];
     wv.navigationDelegate = self;
     wv.UIDelegate = self;
     wv.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;

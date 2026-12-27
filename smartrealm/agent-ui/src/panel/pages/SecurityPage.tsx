@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { apiGet, apiPost, isWindowsOS } from '../../shared/api';
+import { apiGet, apiPost, isMacOS, isWindowsOS } from '../../shared/api';
 import { fmtAgo, fmtBytes, fmtHMS } from '../../shared/format';
 import type { AgentState, ProxyConnection, SecurityEventItem } from '../../shared/types';
 
@@ -52,7 +52,16 @@ export function SecurityPage({ state, onRefreshState, onToast }: SecurityPagePro
   const builtinOn = !!(c.coreRunning || c.mode === 'builtin');
   const ssfpOn = !!(c.ssfpEnabled && c.ssfpAvailable);
   const blocked = !!c.exitGuardBlocked;
-  const ssfpCnName = isWindowsOS ? '抗指纹 · Windows 通道' : '抗指纹 · 苹果通道';
+  const ssfpCnName = isWindowsOS
+    ? '抗指纹 · Windows 通道'
+    : isMacOS
+      ? '抗指纹 · 苹果通道'
+      : '抗指纹 · Linux 通道';
+  const ssfpProfileLabel = isWindowsOS
+    ? 'Windows 伪装画像'
+    : isMacOS
+      ? '苹果 (macOS/iOS) 伪装画像'
+      : 'Linux 伪装画像';
   const realExit = c.exitGuardLastIP || s.exitIP || c.expectedExit || '—';
   const probeIsSsfp = (c.exitGuardProbePath || '').includes('SSFP');
 
@@ -166,7 +175,7 @@ export function SecurityPage({ state, onRefreshState, onToast }: SecurityPagePro
               <div className="sec-hero-title-row">
                 <span className="sec-hero-title">抗指纹与出口安全加固</span>
                 <span className={`pill ${c.ssfpAvailable ? 'pill-blue' : 'pill-gray'}`}>
-                  {isWindowsOS ? 'Windows 伪装画像' : '苹果 (macOS/iOS) 伪装画像'}
+                  {ssfpProfileLabel}
                 </span>
                 <span
                   className={`pill ${

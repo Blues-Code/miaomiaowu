@@ -7,7 +7,6 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/tls"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -404,13 +403,11 @@ func isStrictBridgeOrigin(r *http.Request, localAddr string) bool {
 //   - Public transport ALWAYS enforces /sr-auth verification and one-time 256-bit tickets.
 //   - /sr-host-op ALWAYS requires an authenticated session cookie (both Mesh and Public).
 func newRemoteHostHTTPHandler(remoteMgr *RemoteManager, port int, isPublic bool, transportTag string) http.Handler {
-	httpsTarget, _ := url.Parse(fmt.Sprintf("https://127.0.0.1:%d", port))
-	httpsProxy := httputil.NewSingleHostReverseProxy(httpsTarget)
-	httpsProxy.Transport = &http.Transport{
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
-	}
 	httpTarget, _ := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", port))
 	httpProxy := httputil.NewSingleHostReverseProxy(httpTarget)
+	httpProxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, _ error) {
+		http.Error(w, "灵域远程桌面未开启（请在目标设备开启「允许被远程控制」）", http.StatusServiceUnavailable)
+	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Never trust client-supplied internal headers
@@ -540,69 +537,18 @@ func newRemoteHostHTTPHandler(remoteMgr *RemoteManager, port int, isPublic bool,
 			})
 			return
 		}
-		if r.URL.Path == "/sr-host-op" && r.Method == http.MethodPost {
-			// Native remote host handles /sr-host-op directly (tracks hostMuted state, auto-restores
-			// speaker mute on disconnect, and uses CoreAudio/WASAPI + SACLockScreenImmediate/LockWorkStation).
-			if remoteMgr != nil && remoteMgr.IsNativeHost() {
-				// Fall through to local native host reverse proxy below
-			} else {
-				w.Header().Set("Content-Type", "application/json")
-				if remoteMgr == nil || !remoteMgr.IsRequestAuthed(r) {
-					w.WriteHeader(http.StatusUnauthorized)
-					_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "未授权操作"})
-					return
-				}
-				if ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type"))); !strings.HasPrefix(ct, "application/json") {
-					w.WriteHeader(http.StatusUnsupportedMediaType)
-					_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "invalid content-type"})
-					return
-				}
-				var req struct {
-					Op string `json:"op"`
-				}
-				if err := json.NewDecoder(io.LimitReader(r.Body, 1024)).Decode(&req); err != nil {
-					w.WriteHeader(http.StatusBadRequest)
-					_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "invalid request"})
-					return
-				}
-				if err := runLocalHostOp(req.Op, remoteMgr); err != nil {
-					w.WriteHeader(http.StatusInternalServerError)
-					_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
-					return
-				}
-				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
-				return
-			}
-		}
-
-		// Quick check: probe if local native remote host listens on port
-		conn, derr := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 800*time.Millisecond)
-		if derr != nil {
-			http.Error(w, "灵域远程桌面未开启（请在目标设备开启「允许被远程控制」）", http.StatusServiceUnavailable)
-			return
-		}
-		_ = conn.Close()
 
 		// Only allow legacy direct /t/<6-char-code> on same-account Mesh when passwordless mode is explicitly enabled
 		if !isPublic && remoteMgr != nil && !remoteMgr.RequireCode() {
 			r.Header.Set("X-SR-Allow-Direct-Token", "1")
 		}
+		// Prevent httputil.ReverseProxy from injecting "X-Forwarded-For: yamux" on public yamux streams
+		r.Header["X-Forwarded-For"] = nil
 		if clientKey != "" {
 			r.Header.Set("X-Real-IP", clientKey)
-			r.Header.Del("X-Forwarded-For")
 		}
 
-		if remoteMgr != nil && remoteMgr.IsNativeHost() {
-			httpProxy.ServeHTTP(w, r)
-		} else {
-			tConn, terr := tls.DialWithDialer(&net.Dialer{Timeout: 800 * time.Millisecond}, "tcp", fmt.Sprintf("127.0.0.1:%d", port), &tls.Config{InsecureSkipVerify: true})
-			if terr == nil {
-				_ = tConn.Close()
-				httpsProxy.ServeHTTP(w, r)
-			} else {
-				httpProxy.ServeHTTP(w, r)
-			}
-		}
+		httpProxy.ServeHTTP(w, r)
 	})
 }
 
@@ -724,8 +670,18 @@ type PublicRemoteManager struct {
 	hostReady   bool
 	hostLastErr string
 	iceServers  []pubSignalICEServer
+	onICEUpdate func([]pubSignalICEServer)
 	hostSess    map[string]*hostActivePubSession
 	bridges     map[string]*publicViewerBridge
+}
+
+func (p *PublicRemoteManager) SetOnICEConfigUpdate(fn func([]pubSignalICEServer)) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.onICEUpdate = fn
+	p.mu.Unlock()
 }
 
 func derivePublicHostSecret(cfg *AgentConfig) string {
@@ -751,6 +707,9 @@ func newPublicRemoteManager(signalBaseURL string, cfg *AgentConfig, remoteMgr *R
 	base := strings.TrimRight(strings.TrimSpace(signalBaseURL), "/")
 	if base == "" {
 		origin := strings.TrimRight(strings.TrimSpace(cnEntryOrigin), "/")
+		if origin == "" && cfg != nil {
+			origin = strings.TrimRight(strings.TrimSpace(cfg.Server), "/")
+		}
 		if origin != "" {
 			base = origin + "/remote-signal"
 		}
@@ -1009,19 +968,30 @@ func (p *PublicRemoteManager) runHostSignalOnce(ctx context.Context) (bool, erro
 		switch m.Type {
 		case "registered":
 			wasRegistered = true
+			var iceCopy []pubSignalICEServer
 			p.mu.Lock()
 			p.hostReady = true
 			p.hostLastErr = ""
 			if len(m.ICEServers) > 0 {
 				p.iceServers = append([]pubSignalICEServer(nil), m.ICEServers...)
+				iceCopy = append([]pubSignalICEServer(nil), m.ICEServers...)
 			}
+			iceCb := p.onICEUpdate
 			p.mu.Unlock()
+			if len(iceCopy) > 0 && iceCb != nil {
+				go iceCb(iceCopy)
+			}
 			log.Printf("public-remote: host registered on public signaling (code=%s iceServers=%d)", p.deviceCode, len(m.ICEServers))
 		case "ice_config":
 			if len(m.ICEServers) > 0 {
+				iceCopy := append([]pubSignalICEServer(nil), m.ICEServers...)
 				p.mu.Lock()
-				p.iceServers = append([]pubSignalICEServer(nil), m.ICEServers...)
+				p.iceServers = iceCopy
+				iceCb := p.onICEUpdate
 				p.mu.Unlock()
+				if iceCb != nil {
+					go iceCb(append([]pubSignalICEServer(nil), iceCopy...))
+				}
 			}
 		case "incoming":
 			if m.SessionID != "" {
@@ -1598,11 +1568,12 @@ func (p *PublicRemoteManager) PreparePublicEmbedURL(ctx context.Context, targetC
 		}
 		localAddr := ln.Addr().String()
 
+		// Keep ReverseProxy ResponseHeaderTimeout disabled (0) so large 512MB file uploads
+		// finishing Windows Defender scans or exFAT copies never abort with 502 Bad Gateway.
 		tr := &http.Transport{
 			DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) {
 				return ym.Open()
 			},
-			ResponseHeaderTimeout: 15 * time.Second,
 		}
 		targetOrigin := &url.URL{Scheme: "http", Host: "sr-public-host"}
 		rp := httputil.NewSingleHostReverseProxy(targetOrigin)
@@ -1624,6 +1595,9 @@ func (p *PublicRemoteManager) PreparePublicEmbedURL(ctx context.Context, targetC
 		rp.ModifyResponse = func(resp *http.Response) error {
 			resp.Header.Del("X-Frame-Options")
 			resp.Header.Del("Content-Security-Policy")
+			if po := localPanelOrigin(); po != "" {
+				resp.Header.Set("Content-Security-Policy", "frame-ancestors "+po)
+			}
 			resp.Header.Set("X-SR-Transport", transport)
 			return nil
 		}

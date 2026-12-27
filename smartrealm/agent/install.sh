@@ -200,7 +200,7 @@ EOF
   if [ "$NO_RUN" -eq 0 ]; then
     launchctl unload "$PLIST" 2>/dev/null || true
     launchctl load -w "$PLIST"
-    echo "Background LaunchAgent started! Logs: ~/.smartrealm-agent/agent.log"
+    echo "Background LaunchAgent started! Logs: ~/.cloudrealm/agent.log"
   fi
 elif [ "$GOOS" = "linux" ] && command -v systemctl >/dev/null 2>&1 && [ -d "${HOME}/.config/systemd/user" -o -n "${XDG_RUNTIME_DIR:-}" ]; then
   UNIT_DIR="${HOME}/.config/systemd/user"
@@ -219,12 +219,14 @@ RestartSec=10
 WantedBy=default.target
 EOF
   if [ "$NO_RUN" -eq 0 ]; then
+    mkdir -p "${HOME}/.cloudrealm"
     systemctl --user daemon-reload && systemctl --user enable --now smartrealm-agent.service || {
-      nohup "$TARGET" run >> "${HOME}/.smartrealm-agent/agent.log" 2>&1 &
+      nohup "$TARGET" run >> "${HOME}/.cloudrealm/agent.log" 2>&1 &
     }
     echo "SmartRealm Agent started in background!"
   fi
 elif [ "$NO_RUN" -eq 0 ]; then
-  nohup "$TARGET" run >> "${HOME}/.smartrealm-agent/agent.log" 2>&1 &
-  echo "SmartRealm Agent started in background! Logs: ~/.smartrealm-agent/agent.log"
+  mkdir -p "${HOME}/.cloudrealm"
+  nohup "$TARGET" run >> "${HOME}/.cloudrealm/agent.log" 2>&1 &
+  echo "SmartRealm Agent started in background! Logs: ~/.cloudrealm/agent.log"
 fi

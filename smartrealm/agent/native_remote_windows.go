@@ -182,6 +182,7 @@ type winKeyInput struct {
 type winRemoteDriver struct {
 	mu                sync.Mutex
 	stopCh            chan struct{}
+	doneCh            chan struct{}
 	forceKeyCh        chan struct{}
 	cfg               nativeCaptureConfig
 	targetBitrateKbps int
@@ -195,12 +196,16 @@ type winRemoteDriver struct {
 	monitorsMu        sync.RWMutex
 	monDevNames       map[string]string // displayID -> \\.\DISPLAY1
 	cachedDisplays    []nativeDisplay
+	inputMu           sync.Mutex
+	mouseDownMask     uint32
+	heldKeys          map[string]struct{}
 }
 
 func newNativeRemoteDriver() nativeRemoteDriver {
 	ensureWinDPIAwareness()
 	return &winRemoteDriver{
 		monDevNames: map[string]string{},
+		heldKeys:    map[string]struct{}{},
 	}
 }
 
@@ -228,7 +233,11 @@ func (d *winRemoteDriver) LockScreen() error {
 }
 
 func (d *winRemoteDriver) SetHostMuted(muted bool) error {
-	return winSetSystemMute(muted)
+	return winSetSystemMute(muted, false)
+}
+
+func (d *winRemoteDriver) RestoreHostMute() error {
+	return winSetSystemMute(false, true)
 }
 
 func (d *winRemoteDriver) StartAudio(onAudio func(nativeAudioFrame)) error {
@@ -411,7 +420,6 @@ func (d *winRemoteDriver) SetDisplayMode(displayID string, width, height, refres
 		dmPelsWidth        = 0x00080000
 		dmPelsHeight       = 0x00100000
 		dmDisplayFrequency = 0x00400000
-		cdsUpdateRegistry  = 0x00000001
 	)
 	dm.DmPelsWidth = uint32(width)
 	dm.DmPelsHeight = uint32(height)
@@ -420,16 +428,32 @@ func (d *winRemoteDriver) SetDisplayMode(displayID string, width, height, refres
 		dm.DmDisplayFrequency = uint32(refreshHz)
 		dm.DmFields |= dmDisplayFrequency
 	}
+	// Use flags=0 (dynamic temporary mode change) so a crash/reboot never strands the host
+	// at a temporary remote viewer resolution.
 	rc, _, _ := procChangeDisplaySettingsExW.Call(
 		uintptr(unsafe.Pointer(devUTF16)),
 		uintptr(unsafe.Pointer(&dm)),
 		0,
-		cdsUpdateRegistry,
+		0,
 		0,
 	)
+	if rc != 0 && (dm.DmFields&dmDisplayFrequency) != 0 {
+		// Retry without exact refresh rate in case the monitor reports fractional Hz (e.g. 59 vs 60)
+		dm.DmFields &^= dmDisplayFrequency
+		dm.DmDisplayFrequency = 0
+		rc, _, _ = procChangeDisplaySettingsExW.Call(
+			uintptr(unsafe.Pointer(devUTF16)),
+			uintptr(unsafe.Pointer(&dm)),
+			0,
+			0,
+			0,
+		)
+	}
 	if rc != 0 {
 		return fmt.Errorf("切换 Windows 显示器分辨率失败 (code=%d)", int(rc))
 	}
+	// Refresh cached display bounds immediately so mouse mapping reflects the new resolution
+	d.ListDisplays()
 	return nil
 }
 
@@ -452,13 +476,15 @@ func (d *winRemoteDriver) StartCapture(cfg nativeCaptureConfig, onFrame func(nat
 	d.targetBitrateKbps = cfg.MaxMbps * 1000
 	d.onFrame = onFrame
 	stopCh := make(chan struct{})
+	doneCh := make(chan struct{})
 	forceKeyCh := make(chan struct{}, 2)
 	d.stopCh = stopCh
+	d.doneCh = doneCh
 	d.forceKeyCh = forceKeyCh
 	d.running = true
 	d.mu.Unlock()
 
-	go d.captureLoop(stopCh, forceKeyCh)
+	go d.captureLoop(stopCh, doneCh, forceKeyCh)
 	return nil
 }
 
@@ -530,11 +556,19 @@ func (d *winRemoteDriver) StopCapture() {
 	}
 	d.running = false
 	ch := d.stopCh
+	done := d.doneCh
 	d.stopCh = nil
+	d.doneCh = nil
 	d.forceKeyCh = nil
 	d.mu.Unlock()
 	if ch != nil {
 		close(ch)
+	}
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+		}
 	}
 }
 
@@ -556,7 +590,8 @@ func (d *winRemoteDriver) resolveActiveDisplay(displayID string) nativeDisplay {
 	return nativeDisplay{ID: "1", Width: 1920, Height: 1080, LogWidth: 1920, LogHeight: 1080}
 }
 
-func (d *winRemoteDriver) captureLoop(stopCh <-chan struct{}, forceKeyCh <-chan struct{}) {
+func (d *winRemoteDriver) captureLoop(stopCh <-chan struct{}, doneCh chan struct{}, forceKeyCh <-chan struct{}) {
+	defer close(doneCh)
 	// Pin capture thread to a single OS thread for COM (DXGI + Media Foundation MFT) affinity
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -581,15 +616,18 @@ func (d *winRemoteDriver) captureLoop(stopCh <-chan struct{}, forceKeyCh <-chan 
 		dxgiLoggedErr bool
 
 		// Tier 1/2: Windows Media Foundation H.265/H.264 encoder (GPU Hardware MFT -> Inbox Sync MFT)
-		mfEnc        *winMFH264Encoder
-		mfW, mfH     int
-		mfFPS        int
-		mfIsHEVC     bool
-		allowHWMFT   = true
-		allowHEVCMFT = true
-		mfFailed     bool
-		nv12Buf      []byte
-		hasLastNV12  bool
+		mfEnc           *winMFH264Encoder
+		mfW, mfH        int
+		mfFPS           int
+		mfIsHEVC        bool
+		allowHWMFT      = true
+		allowHEVCMFT    = true
+		mfFailed        bool
+		hevcErrStreak   int
+		hwH264ErrStreak int
+		swH264ErrStreak int
+		nv12Buf         []byte
+		hasLastNV12     bool
 
 		// Tier 3 Fallback: Win32 GDI BitBlt + Tile-JPEG
 		hdcScreen uintptr
@@ -646,6 +684,83 @@ func (d *winRemoteDriver) captureLoop(stopCh <-chan struct{}, forceKeyCh <-chan 
 		cleanupDXGI()
 		cleanupGDI()
 	}()
+
+	recoverMFError := func(wasHEVC, wasHW bool, rw, rh, rfps, rbps int, nv12 []byte) ([][]byte, []bool, error) {
+		cleanupMF()
+		if wasHEVC {
+			hevcErrStreak++
+			// Allow 1 transient GPU TDR/sleep recreation before blacklisting HEVC
+			if hevcErrStreak == 1 && allowHWMFT {
+				if retryEnc, rerr := newWinMFVideoEncoder(true, rw, rh, rfps, rbps, true); rerr == nil {
+					mfEnc = retryEnc
+					mfW, mfH, mfFPS, mfIsHEVC = rw, rh, rfps, true
+					if pkts, keys, eerr := mfEnc.EncodeNV12(nv12, true, stopCh); eerr == nil {
+						return pkts, keys, nil
+					}
+					cleanupMF()
+				}
+			}
+			allowHEVCMFT = false
+			d.h265Unavailable.Store(true)
+			if allowHWMFT {
+				if retryEnc, rerr := newWinMFVideoEncoder(false, rw, rh, rfps, rbps, true); rerr == nil {
+					mfEnc = retryEnc
+					mfW, mfH, mfFPS, mfIsHEVC = rw, rh, rfps, false
+					if pkts, keys, eerr := mfEnc.EncodeNV12(nv12, true, stopCh); eerr == nil {
+						return pkts, keys, nil
+					}
+					cleanupMF()
+					allowHWMFT = false
+				} else {
+					allowHWMFT = false
+				}
+			}
+			if retryEnc, rerr := newWinMFVideoEncoder(false, rw, rh, rfps, rbps, false); rerr == nil {
+				mfEnc = retryEnc
+				mfW, mfH, mfFPS, mfIsHEVC = rw, rh, rfps, false
+				if pkts, keys, eerr := mfEnc.EncodeNV12(nv12, true, stopCh); eerr == nil {
+					return pkts, keys, nil
+				}
+				cleanupMF()
+			}
+			return nil, nil, fmt.Errorf("HEVC/H.264 回退均失败")
+		}
+		if wasHW {
+			hwH264ErrStreak++
+			if hwH264ErrStreak == 1 {
+				if retryEnc, rerr := newWinMFVideoEncoder(false, rw, rh, rfps, rbps, true); rerr == nil {
+					mfEnc = retryEnc
+					mfW, mfH, mfFPS, mfIsHEVC = rw, rh, rfps, false
+					if pkts, keys, eerr := mfEnc.EncodeNV12(nv12, true, stopCh); eerr == nil {
+						return pkts, keys, nil
+					}
+					cleanupMF()
+				}
+			}
+			allowHWMFT = false
+			if retryEnc, rerr := newWinMFVideoEncoder(false, rw, rh, rfps, rbps, false); rerr == nil {
+				mfEnc = retryEnc
+				mfW, mfH, mfFPS, mfIsHEVC = rw, rh, rfps, false
+				if pkts, keys, eerr := mfEnc.EncodeNV12(nv12, true, stopCh); eerr == nil {
+					return pkts, keys, nil
+				}
+				cleanupMF()
+			}
+			return nil, nil, fmt.Errorf("HW/SW H.264 回退失败")
+		}
+		swH264ErrStreak++
+		if swH264ErrStreak == 1 {
+			if retryEnc, rerr := newWinMFVideoEncoder(false, rw, rh, rfps, rbps, false); rerr == nil {
+				mfEnc = retryEnc
+				mfW, mfH, mfFPS, mfIsHEVC = rw, rh, rfps, false
+				if pkts, keys, eerr := mfEnc.EncodeNV12(nv12, true, stopCh); eerr == nil {
+					return pkts, keys, nil
+				}
+				cleanupMF()
+			}
+		}
+		return nil, nil, fmt.Errorf("Inbox SW H.264 编码失败")
+	}
 
 	forceFull := true
 	lastDispCheck := time.Time{}
@@ -754,51 +869,14 @@ func (d *winRemoteDriver) captureLoop(stopCh <-chan struct{}, forceKeyCh <-chan 
 						wasHW := mfEnc.isHardware
 						wasHEVC := mfEnc.isHEVC
 						log.Printf("native-remote: Windows MF static-keyframe error (hevc=%v hw=%v): %v", wasHEVC, wasHW, eerr)
-						cleanupMF()
-						if wasHEVC {
-							allowHEVCMFT = false
-							d.h265Unavailable.Store(true)
-							wantHEVC = false
-							if allowHWMFT {
-								if retryEnc, rerr := newWinMFVideoEncoder(false, prevW, prevH, prevFPS, targetBitrateKbps, true); rerr == nil {
-									mfEnc = retryEnc
-									mfW, mfH, mfFPS, mfIsHEVC = prevW, prevH, prevFPS, false
-									pkts, keys, eerr = mfEnc.EncodeNV12(nv12Buf, true, stopCh)
-									if eerr != nil {
-										cleanupMF()
-										allowHWMFT = false
-									}
-								} else {
-									allowHWMFT = false
-								}
-							}
-							if eerr != nil {
-								if retryEnc, rerr := newWinMFVideoEncoder(false, prevW, prevH, prevFPS, targetBitrateKbps, false); rerr == nil {
-									mfEnc = retryEnc
-									mfW, mfH, mfFPS, mfIsHEVC = prevW, prevH, prevFPS, false
-									pkts, keys, eerr = mfEnc.EncodeNV12(nv12Buf, true, stopCh)
-									if eerr != nil {
-										cleanupMF()
-									}
-								}
-							}
-						} else if wasHW {
-							allowHWMFT = false
-							if retryEnc, rerr := newWinMFVideoEncoder(false, prevW, prevH, prevFPS, targetBitrateKbps, false); rerr == nil {
-								mfEnc = retryEnc
-								mfW, mfH, mfFPS, mfIsHEVC = prevW, prevH, prevFPS, false
-								pkts, keys, eerr = mfEnc.EncodeNV12(nv12Buf, true, stopCh)
-								if eerr != nil {
-									cleanupMF()
-								}
-							}
-						}
+						pkts, keys, eerr = recoverMFError(wasHEVC, wasHW, prevW, prevH, prevFPS, targetBitrateKbps, nv12Buf)
 						if eerr != nil {
 							mfFailed = true
 							d.h264Unavailable.Store(true)
 						}
 					}
 					if eerr == nil && len(pkts) > 0 {
+						hevcErrStreak, hwH264ErrStreak, swH264ErrStreak = 0, 0, 0
 						forceFull = false
 						ptsUs := uint64(time.Now().UnixMicro())
 						codecByte := remoteCodecH264
@@ -1014,47 +1092,7 @@ func (d *winRemoteDriver) captureLoop(stopCh <-chan struct{}, forceKeyCh <-chan 
 					wasHW := mfEnc.isHardware
 					wasHEVC := mfEnc.isHEVC
 					log.Printf("native-remote: Windows MF encode error (hevc=%v hw=%v): %v", wasHEVC, wasHW, eerr)
-					cleanupMF()
-					if wasHEVC {
-						allowHEVCMFT = false
-						d.h265Unavailable.Store(true)
-						wantHEVC = false
-						if allowHWMFT {
-							if retryEnc, rerr := newWinMFVideoEncoder(false, encW, encH, encFPS, targetBitrateKbps, true); rerr == nil {
-								mfEnc = retryEnc
-								mfW, mfH, mfFPS, mfIsHEVC = encW, encH, encFPS, false
-								pkts, keys, eerr = mfEnc.EncodeNV12(nv12Buf, true, stopCh)
-								if eerr != nil {
-									cleanupMF()
-									allowHWMFT = false
-								}
-							} else {
-								allowHWMFT = false
-							}
-						}
-						if eerr != nil {
-							// Full fallback ladder: also try Microsoft inbox software H.264 MFT before abandoning H.264
-							if retryEnc, rerr := newWinMFVideoEncoder(false, encW, encH, encFPS, targetBitrateKbps, false); rerr == nil {
-								mfEnc = retryEnc
-								mfW, mfH, mfFPS, mfIsHEVC = encW, encH, encFPS, false
-								pkts, keys, eerr = mfEnc.EncodeNV12(nv12Buf, true, stopCh)
-								if eerr != nil {
-									cleanupMF()
-								}
-							}
-						}
-					} else if wasHW {
-						// Gracefully downgrade from Hardware GPU MFT -> Inbox Microsoft H.264 MFT without dropping H.264!
-						allowHWMFT = false
-						if retryEnc, rerr := newWinMFVideoEncoder(false, encW, encH, encFPS, targetBitrateKbps, false); rerr == nil {
-							mfEnc = retryEnc
-							mfW, mfH, mfFPS, mfIsHEVC = encW, encH, encFPS, false
-							pkts, keys, eerr = mfEnc.EncodeNV12(nv12Buf, true, stopCh)
-							if eerr != nil {
-								cleanupMF()
-							}
-						}
-					}
+					pkts, keys, eerr = recoverMFError(wasHEVC, wasHW, encW, encH, encFPS, targetBitrateKbps, nv12Buf)
 					if eerr != nil {
 						mfFailed = true
 						d.h264Unavailable.Store(true)
@@ -1063,6 +1101,7 @@ func (d *winRemoteDriver) captureLoop(stopCh <-chan struct{}, forceKeyCh <-chan 
 				}
 				if wantMFVideo && eerr == nil {
 					if len(pkts) > 0 {
+						hevcErrStreak, hwH264ErrStreak, swH264ErrStreak = 0, 0, 0
 						forceFull = false
 						ptsUs := uint64(time.Now().UnixMicro())
 						codecByte := remoteCodecH264
@@ -1280,8 +1319,8 @@ func (d *winRemoteDriver) mapVirtualCoords(displayID string, nx, ny float64) (in
 	if h <= 0 {
 		h = disp.Height
 	}
-	px := float64(disp.X) + nx*float64(w)
-	py := float64(disp.Y) + ny*float64(h)
+	px := float64(disp.X) + nx*float64(max(1, w-1))
+	py := float64(disp.Y) + ny*float64(max(1, h-1))
 
 	const (
 		smXVirtualScreen  = 76
@@ -1293,15 +1332,27 @@ func (d *winRemoteDriver) mapVirtualCoords(displayID string, nx, ny float64) (in
 	vy, _, _ := procGetSystemMetrics.Call(smYVirtualScreen)
 	vw, _, _ := procGetSystemMetrics.Call(smCXVirtualScreen)
 	vh, _, _ := procGetSystemMetrics.Call(smCYVirtualScreen)
-	if int32(vw) <= 0 {
-		vw = uintptr(w)
+	vwI := int32(vw)
+	vhI := int32(vh)
+	if vwI <= 1 {
+		vwI = int32(max(2, w))
 	}
-	if int32(vh) <= 0 {
-		vh = uintptr(h)
+	if vhI <= 1 {
+		vhI = int32(max(2, h))
 	}
-	ax := int32(((px - float64(int32(vx))) * 65535.0) / float64(int32(vw)-1))
-	ay := int32(((py - float64(int32(vy))) * 65535.0) / float64(int32(vh)-1))
-	return ax, ay
+	axF := ((px - float64(int32(vx))) * 65535.0) / float64(vwI-1)
+	ayF := ((py - float64(int32(vy))) * 65535.0) / float64(vhI-1)
+	if axF < 0 {
+		axF = 0
+	} else if axF > 65535 {
+		axF = 65535
+	}
+	if ayF < 0 {
+		ayF = 0
+	} else if ayF > 65535 {
+		ayF = 65535
+	}
+	return int32(axF + 0.5), int32(ayF + 0.5)
 }
 
 func (d *winRemoteDriver) InjectMouse(displayID string, ev nativeMouseEvent) {
@@ -1321,23 +1372,33 @@ func (d *winRemoteDriver) InjectMouse(displayID string, ev nativeMouseEvent) {
 	flags := uint32(mouseeventfMove | mouseeventfAbsolute | mouseeventfVirtDesk)
 	switch ev.Kind {
 	case "down":
+		d.inputMu.Lock()
 		switch ev.Button {
 		case 2:
 			flags |= mouseeventfRightDn
+			d.mouseDownMask |= 1 << 2
 		case 1:
 			flags |= mouseeventfMidDn
+			d.mouseDownMask |= 1 << 1
 		default:
 			flags |= mouseeventfLeftDown
+			d.mouseDownMask |= 1 << 0
 		}
+		d.inputMu.Unlock()
 	case "up":
+		d.inputMu.Lock()
 		switch ev.Button {
 		case 2:
 			flags |= mouseeventfRightUp
+			d.mouseDownMask &^= 1 << 2
 		case 1:
 			flags |= mouseeventfMidUp
+			d.mouseDownMask &^= 1 << 1
 		default:
 			flags |= mouseeventfLeftUp
+			d.mouseDownMask &^= 1 << 0
 		}
+		d.inputMu.Unlock()
 	}
 	inp := winMouseInput{
 		Type:    inputMouse,
@@ -1361,7 +1422,11 @@ func (d *winRemoteDriver) InjectWheel(displayID string, ev nativeWheelEvent) {
 	if ev.DY != 0 {
 		delta := int32(-ev.DY)
 		if delta == 0 {
-			delta = 120
+			if ev.DY > 0 {
+				delta = -120
+			} else {
+				delta = 120
+			}
 		}
 		inp := winMouseInput{
 			Type:      inputMouse,
@@ -1373,11 +1438,19 @@ func (d *winRemoteDriver) InjectWheel(displayID string, ev nativeWheelEvent) {
 		procSendInput.Call(1, uintptr(unsafe.Pointer(&inp)), unsafe.Sizeof(inp))
 	}
 	if ev.DX != 0 {
+		hdelta := int32(ev.DX)
+		if hdelta == 0 {
+			if ev.DX > 0 {
+				hdelta = 120
+			} else {
+				hdelta = -120
+			}
+		}
 		inp := winMouseInput{
 			Type:      inputMouse,
 			Dx:        ax,
 			Dy:        ay,
-			MouseData: uint32(int32(ev.DX)),
+			MouseData: uint32(hdelta),
 			DwFlags:   mouseeventfMove | mouseeventfAbsolute | mouseeventfVirtDesk | mouseeventfHWheel,
 		}
 		procSendInput.Call(1, uintptr(unsafe.Pointer(&inp)), unsafe.Sizeof(inp))
@@ -1389,7 +1462,7 @@ var winVKMap = map[string]struct {
 	ext bool
 }{
 	"Backspace": {0x08, false}, "Tab": {0x09, false}, "Enter": {0x0D, false},
-	"ShiftLeft": {0xA0, false}, "ShiftRight": {0xA1, true},
+	"ShiftLeft": {0xA0, false}, "ShiftRight": {0xA1, false},
 	"ControlLeft": {0xA2, false}, "ControlRight": {0xA3, true},
 	"AltLeft": {0xA4, false}, "AltRight": {0xA5, true},
 	"MetaLeft": {0x5B, true}, "MetaRight": {0x5C, true},
@@ -1397,6 +1470,8 @@ var winVKMap = map[string]struct {
 	"PageUp": {0x21, true}, "PageDown": {0x22, true}, "End": {0x23, true}, "Home": {0x24, true},
 	"ArrowLeft": {0x25, true}, "ArrowUp": {0x26, true}, "ArrowRight": {0x27, true}, "ArrowDown": {0x28, true},
 	"Insert": {0x2D, true}, "Delete": {0x2E, true},
+	"PrintScreen": {0x2C, true}, "Pause": {0x13, false}, "NumLock": {0x90, true},
+	"ScrollLock": {0x91, false}, "ContextMenu": {0x5D, true},
 	"Digit0": {0x30, false}, "Digit1": {0x31, false}, "Digit2": {0x32, false}, "Digit3": {0x33, false},
 	"Digit4": {0x34, false}, "Digit5": {0x35, false}, "Digit6": {0x36, false}, "Digit7": {0x37, false},
 	"Digit8": {0x38, false}, "Digit9": {0x39, false},
@@ -1416,13 +1491,15 @@ var winVKMap = map[string]struct {
 	"Numpad0": {0x60, false}, "Numpad1": {0x61, false}, "Numpad2": {0x62, false}, "Numpad3": {0x63, false},
 	"Numpad4": {0x64, false}, "Numpad5": {0x65, false}, "Numpad6": {0x66, false}, "Numpad7": {0x67, false},
 	"Numpad8": {0x68, false}, "Numpad9": {0x69, false}, "NumpadEnter": {0x0D, true},
+	"NumpadDecimal": {0x6E, false}, "NumpadAdd": {0x6B, false}, "NumpadSubtract": {0x6D, false},
+	"NumpadMultiply": {0x6A, false}, "NumpadDivide": {0x6F, true},
 }
 
 func (d *winRemoteDriver) InjectKey(ev nativeKeyEvent) {
 	const (
-		inputKeyboard       = 1
-		keyeventfExtended   = 0x0001
-		keyeventfKeyUp      = 0x0002
+		inputKeyboard     = 1
+		keyeventfExtended = 0x0001
+		keyeventfKeyUp    = 0x0002
 	)
 	info, ok := winVKMap[ev.Code]
 	if !ok {
@@ -1431,6 +1508,17 @@ func (d *winRemoteDriver) InjectKey(ev nativeKeyEvent) {
 		}
 		return
 	}
+	d.inputMu.Lock()
+	if d.heldKeys == nil {
+		d.heldKeys = map[string]struct{}{}
+	}
+	if ev.Kind == "up" {
+		delete(d.heldKeys, ev.Code)
+	} else {
+		d.heldKeys[ev.Code] = struct{}{}
+	}
+	d.inputMu.Unlock()
+
 	scan, _, _ := procMapVirtualKeyW.Call(uintptr(info.vk), 0)
 	var flags uint32
 	if info.ext {
@@ -1448,6 +1536,63 @@ func (d *winRemoteDriver) InjectKey(ev nativeKeyEvent) {
 	procSendInput.Call(1, uintptr(unsafe.Pointer(&inp)), unsafe.Sizeof(inp))
 }
 
+func (d *winRemoteDriver) ReleaseAllInputs() {
+	d.inputMu.Lock()
+	mask := d.mouseDownMask
+	d.mouseDownMask = 0
+	var codes []string
+	for code := range d.heldKeys {
+		codes = append(codes, code)
+	}
+	d.heldKeys = map[string]struct{}{}
+	d.inputMu.Unlock()
+
+	const (
+		inputMouse        = 0
+		mouseeventfLeftUp = 0x0004
+		mouseeventfMidUp  = 0x0040
+		mouseeventfRightUp = 0x0010
+		inputKeyboard     = 1
+		keyeventfExtended = 0x0001
+		keyeventfKeyUp    = 0x0002
+	)
+	if mask != 0 {
+		var mFlags uint32
+		if (mask & (1 << 0)) != 0 {
+			mFlags |= mouseeventfLeftUp
+		}
+		if (mask & (1 << 1)) != 0 {
+			mFlags |= mouseeventfMidUp
+		}
+		if (mask & (1 << 2)) != 0 {
+			mFlags |= mouseeventfRightUp
+		}
+		if mFlags != 0 {
+			inp := winMouseInput{Type: inputMouse, DwFlags: mFlags}
+			procSendInput.Call(1, uintptr(unsafe.Pointer(&inp)), unsafe.Sizeof(inp))
+		}
+	}
+	// Always release any tracked held keys plus standard modifier keys so Ctrl/Shift/Alt/Win can never stick
+	seen := map[string]bool{}
+	for _, code := range append(codes, "ShiftLeft", "ShiftRight", "ControlLeft", "ControlRight", "AltLeft", "AltRight", "MetaLeft", "MetaRight") {
+		if seen[code] {
+			continue
+		}
+		seen[code] = true
+		info, ok := winVKMap[code]
+		if !ok {
+			continue
+		}
+		scan, _, _ := procMapVirtualKeyW.Call(uintptr(info.vk), 0)
+		flags := uint32(keyeventfKeyUp)
+		if info.ext {
+			flags |= keyeventfExtended
+		}
+		inp := winKeyInput{Type: inputKeyboard, WVk: info.vk, WScan: uint16(scan), DwFlags: flags}
+		procSendInput.Call(1, uintptr(unsafe.Pointer(&inp)), unsafe.Sizeof(inp))
+	}
+}
+
 func (d *winRemoteDriver) InjectText(text string) {
 	if text == "" {
 		return
@@ -1458,12 +1603,19 @@ func (d *winRemoteDriver) InjectText(text string) {
 		keyeventfKeyUp   = 0x0002
 	)
 	units := utf16.Encode([]rune(text))
-	for _, u := range units {
-		down := winKeyInput{Type: inputKeyboard, WScan: u, DwFlags: keyeventfUnicode}
-		up := winKeyInput{Type: inputKeyboard, WScan: u, DwFlags: keyeventfUnicode | keyeventfKeyUp}
-		procSendInput.Call(1, uintptr(unsafe.Pointer(&down)), unsafe.Sizeof(down))
-		procSendInput.Call(1, uintptr(unsafe.Pointer(&up)), unsafe.Sizeof(up))
+	if len(units) == 0 {
+		return
 	}
+	// Send all UTF-16 code units in a single atomic SendInput batch so surrogate pairs (emoji)
+	// are never split and cannot interleave with concurrent input events.
+	inputs := make([]winKeyInput, 0, len(units)*2)
+	for _, u := range units {
+		inputs = append(inputs,
+			winKeyInput{Type: inputKeyboard, WScan: u, DwFlags: keyeventfUnicode},
+			winKeyInput{Type: inputKeyboard, WScan: u, DwFlags: keyeventfUnicode | keyeventfKeyUp},
+		)
+	}
+	procSendInput.Call(uintptr(len(inputs)), uintptr(unsafe.Pointer(&inputs[0])), unsafe.Sizeof(inputs[0]))
 }
 
 func ptrToByteSlice(addr uintptr, n int) []byte {

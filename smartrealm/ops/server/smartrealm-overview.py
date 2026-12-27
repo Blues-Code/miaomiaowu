@@ -1,4 +1,4 @@
-import re
+import os, re
 import http.client,json,time,socket
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
@@ -161,6 +161,12 @@ def load_access_link(ident):
     except Exception:pass
     return None
 
+TRUSTED_PROXY_IPS={x.strip() for x in os.environ.get('SR_TRUSTED_PROXY_IPS','172.18.0.2').split(',') if x.strip()}
+
+def _is_trusted_source(source):
+    cand=source.split(',')[-1].strip()
+    return cand==ops.TARGET or cand in TRUSTED_PROXY_IPS
+
 def note_direct_source(ident,source):
     if not source:return
     cand=source.split(',')[-1].strip()
@@ -168,7 +174,7 @@ def note_direct_source(ident,source):
         ip=ipaddress.IPv4Address(cand)
     except ValueError:
         return
-    if not ip.is_global or ip.is_multicast or str(ip) in (ops.TARGET,'172.18.0.2'):return
+    if not ip.is_global or ip.is_multicast or _is_trusted_source(str(ip)):return
     prev=load_access_link(ident) or {}
     if prev.get('source')==str(ip) and now()-int(prev.get('seen',0))<300:return
     region,isp=geo_lookup(ip)
@@ -375,7 +381,7 @@ def path_start(ident,automatic=False):
         return 202
 
 def path_control(ident,m,source):
-    if source.split(',')[-1].strip() not in (ops.TARGET,'172.18.0.2'):raise PermissionError()
+    if not _is_trusted_source(source):raise PermissionError()
     kind=m['kind']
     with guard:
         if kind=='pathStart':return json.dumps(dict(status=path_start(ident))).encode()
@@ -478,7 +484,7 @@ def control(raw,signature,source=''):
             result.update(values=values,tested=now())
         elif old.get('routes')==names and 'values' in old:
             result.update(values=old['values'],tested=old['tested'])
-        if 'history' in m and str(ip)=='203.0.113.10':
+        if 'history' in m and str(ip)==ops.TARGET:
             try:result['scores']=ranking(ident,names,m['history'])
             except (sqlite3.Error,ValueError,TypeError):
                 result['scoreError']=True
@@ -552,7 +558,7 @@ def receipt(path,source):
     pilot,_,raw=path[len(BEACON):].partition(':')
     if pilot not in PILOT or not raw:return 404
     # Caddy is the only ingress; never retain request IP, headers or query string.
-    if source.split(',')[-1].strip() not in ('203.0.113.10','172.18.0.2'):return 403
+    if not _is_trusted_source(source):return 403
     name=unquote(raw,errors='strict')
     network=json.loads(Path('/var/lib/smartrealm-monitor/sample.json').read_text()).get('network')
     if not network:return 503
@@ -574,8 +580,14 @@ def receipt_summary(fid):
 def alias_key(user,ident):
     return 'alias:'+json.dumps([user,ident])
 
+_ALLOWED_SUB_FILES=({x.strip() for x in os.environ['SR_ALLOWED_SUB_FILES'].split(',') if x.strip()}
+    if os.environ.get('SR_ALLOWED_SUB_FILES')
+    else {'smartrealm-wei.yaml','smartrealm-guo.yaml','smartrealm-lei.yaml','smartrealm-wang.yaml'})
+
 def allowed_files(files):
-    return {str(f['id']) for f in files if f.get('filename') in ('smartrealm-wei.yaml','smartrealm-guo.yaml','smartrealm-lei.yaml','smartrealm-wang.yaml')}
+    if '*' in _ALLOWED_SUB_FILES:
+        return {str(f['id']) for f in files if str(f.get('filename') or '').startswith('smartrealm-') and str(f.get('filename') or '').endswith('.yaml')}
+    return {str(f['id']) for f in files if f.get('filename') in _ALLOWED_SUB_FILES}
 
 def save_alias(user,files,req):
     alias=req.get('alias')

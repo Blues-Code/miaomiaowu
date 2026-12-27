@@ -38,7 +38,7 @@ export function Sidebar({
   const online = !!s.online;
   const routes = s.routes || [];
   const tasks = s.tasks || [];
-  const verStr = 'v' + (s.version || '2.3.0');
+  const verStr = s.version ? `v${s.version}` : '—';
 
   const activeIncoming = s.remote?.activeSessions || 0;
   const liveDeskCount = s.remoteSessions?.length || localRemoteSessionCount;

@@ -74,6 +74,28 @@ void sr_mac_request_access_perm(void) {
 
 // ==================== Display Enumeration & Mode Switching ====================
 
+static pthread_mutex_t gMacDispNameLock = PTHREAD_MUTEX_INITIALIZER;
+static NSDictionary<NSNumber *, NSString *> *gMacDispNames = nil;
+
+static void srMacRefreshDisplayNamesOnMain(void) {
+    NSMutableDictionary<NSNumber *, NSString *> *map = [NSMutableDictionary dictionary];
+    for (NSScreen *scr in [NSScreen screens]) {
+        NSNumber *num = scr.deviceDescription[@"NSScreenNumber"];
+        if (num) {
+            NSString *lname = nil;
+            if (@available(macOS 10.15, *)) {
+                lname = scr.localizedName;
+            }
+            if (lname && lname.length > 0) {
+                map[num] = lname;
+            }
+        }
+    }
+    pthread_mutex_lock(&gMacDispNameLock);
+    gMacDispNames = [map copy];
+    pthread_mutex_unlock(&gMacDispNameLock);
+}
+
 static char *sr_copy_json(id obj) {
     if (!obj) return strdup("[]");
     NSData *data = [NSJSONSerialization dataWithJSONObject:obj options:0 error:nil];
@@ -85,6 +107,18 @@ static char *sr_copy_json(id obj) {
 
 char *sr_mac_list_displays_json(void) {
     @autoreleasepool {
+        // Never touch AppKit [NSScreen screens] from background Go threads: refresh cache asynchronously on main thread
+        if ([NSThread isMainThread]) {
+            srMacRefreshDisplayNamesOnMain();
+        } else {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                srMacRefreshDisplayNamesOnMain();
+            });
+        }
+        pthread_mutex_lock(&gMacDispNameLock);
+        NSDictionary<NSNumber *, NSString *> *cachedNames = gMacDispNames;
+        pthread_mutex_unlock(&gMacDispNameLock);
+
         CGDirectDisplayID ids[16];
         uint32_t count = 0;
         if (CGGetActiveDisplayList(16, ids, &count) != kCGErrorSuccess || count == 0) {
@@ -104,16 +138,7 @@ char *sr_mac_list_displays_json(void) {
             double scale = (bounds.size.width > 0) ? ((double)pw / (double)bounds.size.width) : 1.0;
             if (scale < 1.0) scale = 1.0;
 
-            NSString *name = nil;
-            for (NSScreen *scr in [NSScreen screens]) {
-                NSNumber *num = scr.deviceDescription[@"NSScreenNumber"];
-                if (num && num.unsignedIntValue == did) {
-                    if (@available(macOS 10.15, *)) {
-                        name = scr.localizedName;
-                    }
-                    break;
-                }
-            }
+            NSString *name = cachedNames[@(did)];
             if (!name || name.length == 0) {
                 name = (did == mainID) ? @"主显示器" : [NSString stringWithFormat:@"显示器 %u", i + 1];
             }
@@ -187,9 +212,11 @@ int sr_mac_set_display_mode(uint32_t displayID, int width, int height, int refre
             double hz = CGDisplayModeGetRefreshRate(m);
             if (hz < 1.0) hz = 60.0;
             BOOL mHiDPI = (pw > w);
-            BOOL match = (w == width && h == height) || (pw == width && ph == height);
-            if (!match) continue;
-            int score = 10;
+            BOOL logMatch = (w == width && h == height);
+            BOOL pixMatch = (pw == width && ph == height);
+            if (!logMatch && !pixMatch) continue;
+            // Strictly prefer exact logical resolution match over incidental physical pixel match
+            int score = logMatch ? 20 : 10;
             if ((hiDPI != 0) == mHiDPI) score += 5;
             if (refreshHz > 0 && abs((int)llround(hz) - refreshHz) <= 2) score += 3;
             if (score > bestScore) {
@@ -227,6 +254,8 @@ int sr_mac_set_display_mode(uint32_t displayID, int width, int height, int refre
 @property (assign) BOOL active;
 @property (assign) BOOL audioEnabled;
 @property (assign) BOOL audioCaptureActive;
+@property (assign) uint64_t restartGen;
+@property (assign) int restartAttempts;
 @property (assign) CVPixelBufferRef lastPB;
 @property (strong) CIContext *ciCtx;
 @end
@@ -234,6 +263,7 @@ int sr_mac_set_display_mode(uint32_t displayID, int width, int height, int refre
 static SRMacCapturer *gCapturer = nil;
 static volatile int gMacAudioEnabled = 0;
 static volatile int gMacHEVCUnavailable = 0;
+static volatile int gMacHEVCConsecFails = 0;
 
 int sr_mac_supports_hevc(void) {
     if (gMacHEVCUnavailable) return 0;
@@ -275,95 +305,121 @@ static void srVTOutputCallback(void *outputCallbackRefCon,
     (void)sourceFrameRefCon;
     (void)infoFlags;
     if (status != noErr || !sampleBuffer || !CMSampleBufferDataIsReady(sampleBuffer)) return;
-    SRMacCapturer *cap = (__bridge SRMacCapturer *)outputCallbackRefCon;
-    if (!cap || !cap.active) return;
+    @autoreleasepool {
+        SRMacCapturer *cap = (__bridge SRMacCapturer *)outputCallbackRefCon;
+        if (!cap || !cap.active) return;
 
-    BOOL isKey = YES;
-    CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, false);
-    if (attachments && CFArrayGetCount(attachments) > 0) {
-        CFDictionaryRef dict = (CFDictionaryRef)CFArrayGetValueAtIndex(attachments, 0);
-        if (dict && CFDictionaryContainsKey(dict, kCMSampleAttachmentKey_NotSync)) {
-            CFBooleanRef notSync = (CFBooleanRef)CFDictionaryGetValue(dict, kCMSampleAttachmentKey_NotSync);
-            if (notSync && CFBooleanGetValue(notSync)) {
-                isKey = NO;
+        BOOL isKey = YES;
+        CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, false);
+        if (attachments && CFArrayGetCount(attachments) > 0) {
+            CFDictionaryRef dict = (CFDictionaryRef)CFArrayGetValueAtIndex(attachments, 0);
+            if (dict && CFDictionaryContainsKey(dict, kCMSampleAttachmentKey_NotSync)) {
+                CFBooleanRef notSync = (CFBooleanRef)CFDictionaryGetValue(dict, kCMSampleAttachmentKey_NotSync);
+                if (notSync && CFBooleanGetValue(notSync)) {
+                    isKey = NO;
+                }
             }
         }
-    }
 
-    NSMutableData *annexB = [NSMutableData dataWithCapacity:65536];
-    static const uint8_t startCode[4] = {0x00, 0x00, 0x00, 0x01};
+        NSMutableData *annexB = [NSMutableData dataWithCapacity:65536];
+        static const uint8_t startCode[4] = {0x00, 0x00, 0x00, 0x01};
 
-    CMFormatDescriptionRef fmt = CMSampleBufferGetFormatDescription(sampleBuffer);
-    int w = cap.capW, h = cap.capH;
-    BOOL isHEVC = (cap.vtCodec == 4);
-    if (fmt) {
-        CMVideoDimensions dims = CMVideoFormatDescriptionGetDimensions(fmt);
-        if (dims.width > 0 && dims.height > 0) {
-            w = dims.width;
-            h = dims.height;
-        }
-        FourCharCode subType = CMFormatDescriptionGetMediaSubType(fmt);
-        if (subType == kCMVideoCodecType_HEVC) {
-            isHEVC = YES;
-        } else if (subType == kCMVideoCodecType_H264) {
-            isHEVC = NO;
-        }
-    }
-
-    if (isKey && fmt) {
-        size_t paramCount = 0;
-        if (isHEVC) {
-            if (@available(macOS 10.13, *)) {
-                CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(fmt, 0, NULL, NULL, &paramCount, NULL);
-                for (size_t i = 0; i < paramCount; i++) {
-                    const uint8_t *psPtr = NULL;
-                    size_t psLen = 0;
-                    if (CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(fmt, i, &psPtr, &psLen, NULL, NULL) == noErr && psPtr && psLen > 0) {
-                        [annexB appendBytes:startCode length:4];
-                        [annexB appendBytes:psPtr length:psLen];
+        CMFormatDescriptionRef fmt = CMSampleBufferGetFormatDescription(sampleBuffer);
+        int w = cap.capW, h = cap.capH;
+        BOOL isHEVC = (cap.vtCodec == 4);
+        int nalLenSize = 4;
+        if (fmt) {
+            CMVideoDimensions dims = CMVideoFormatDescriptionGetDimensions(fmt);
+            if (dims.width > 0 && dims.height > 0) {
+                w = dims.width;
+                h = dims.height;
+            }
+            FourCharCode subType = CMFormatDescriptionGetMediaSubType(fmt);
+            if (subType == kCMVideoCodecType_HEVC) {
+                isHEVC = YES;
+            } else if (subType == kCMVideoCodecType_H264) {
+                isHEVC = NO;
+            }
+            size_t paramCount = 0;
+            int headerLen = 4;
+            if (isHEVC) {
+                if (@available(macOS 10.13, *)) {
+                    if (CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(fmt, 0, NULL, NULL, &paramCount, &headerLen) == noErr &&
+                        (headerLen == 1 || headerLen == 2 || headerLen == 4)) {
+                        nalLenSize = headerLen;
+                    }
+                    if (isKey) {
+                        for (size_t i = 0; i < paramCount; i++) {
+                            const uint8_t *psPtr = NULL;
+                            size_t psLen = 0;
+                            if (CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(fmt, i, &psPtr, &psLen, NULL, NULL) == noErr && psPtr && psLen > 0) {
+                                [annexB appendBytes:startCode length:4];
+                                [annexB appendBytes:psPtr length:psLen];
+                            }
+                        }
+                    }
+                }
+            } else {
+                if (CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fmt, 0, NULL, NULL, &paramCount, &headerLen) == noErr &&
+                    (headerLen == 1 || headerLen == 2 || headerLen == 4)) {
+                    nalLenSize = headerLen;
+                }
+                if (isKey) {
+                    for (size_t i = 0; i < paramCount; i++) {
+                        const uint8_t *psPtr = NULL;
+                        size_t psLen = 0;
+                        if (CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fmt, i, &psPtr, &psLen, NULL, NULL) == noErr && psPtr && psLen > 0) {
+                            [annexB appendBytes:startCode length:4];
+                            [annexB appendBytes:psPtr length:psLen];
+                        }
                     }
                 }
             }
-        } else {
-            CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fmt, 0, NULL, NULL, &paramCount, NULL);
-            for (size_t i = 0; i < paramCount; i++) {
-                const uint8_t *psPtr = NULL;
-                size_t psLen = 0;
-                if (CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fmt, i, &psPtr, &psLen, NULL, NULL) == noErr && psPtr && psLen > 0) {
-                    [annexB appendBytes:startCode length:4];
-                    [annexB appendBytes:psPtr length:psLen];
-                }
+        }
+
+        CMBlockBufferRef block = CMSampleBufferGetDataBuffer(sampleBuffer);
+        if (!block) return;
+        size_t lenAtOffset = 0;
+        size_t totalLen = 0;
+        char *dataPtr = NULL;
+        if (CMBlockBufferGetDataPointer(block, 0, &lenAtOffset, &totalLen, &dataPtr) != kCMBlockBufferNoErr || !dataPtr || totalLen == 0) {
+            return;
+        }
+        // Handle non-contiguous CMBlockBuffers safely (common on large 4K IDR frames)
+        char *contigCopy = NULL;
+        const char *bufPtr = dataPtr;
+        if (lenAtOffset < totalLen || !CMBlockBufferIsRangeContiguous(block, 0, totalLen)) {
+            contigCopy = (char *)malloc(totalLen);
+            if (!contigCopy) return;
+            if (CMBlockBufferCopyDataBytes(block, 0, totalLen, contigCopy) != kCMBlockBufferNoErr) {
+                free(contigCopy);
+                return;
             }
+            bufPtr = contigCopy;
         }
-    }
 
-    CMBlockBufferRef block = CMSampleBufferGetDataBuffer(sampleBuffer);
-    if (!block) return;
-    size_t totalLen = 0;
-    char *dataPtr = NULL;
-    if (CMBlockBufferGetDataPointer(block, 0, NULL, &totalLen, &dataPtr) != kCMBlockBufferNoErr || !dataPtr) {
-        return;
-    }
-
-    size_t offset = 0;
-    while (offset + 4 <= totalLen) {
-        uint32_t naluLen = 0;
-        memcpy(&naluLen, dataPtr + offset, 4);
-        naluLen = CFSwapInt32BigToHost(naluLen);
-        offset += 4;
-        if (naluLen == 0 || offset + naluLen > totalLen) break;
-        [annexB appendBytes:startCode length:4];
-        [annexB appendBytes:(dataPtr + offset) length:naluLen];
-        offset += naluLen;
-    }
-
-    if (annexB.length > 0) {
-        CMTime pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer);
-        uint64_t ptsUs = 0;
-        if (CMTIME_IS_VALID(pts) && pts.timescale > 0) {
-            ptsUs = (uint64_t)((double)pts.value * 1000000.0 / (double)pts.timescale);
+        size_t offset = 0;
+        while (offset + (size_t)nalLenSize <= totalLen) {
+            uint32_t naluLen = 0;
+            for (int b = 0; b < nalLenSize; b++) {
+                naluLen = (naluLen << 8) | (uint8_t)bufPtr[offset + (size_t)b];
+            }
+            offset += (size_t)nalLenSize;
+            if (naluLen == 0 || offset + naluLen > totalLen) break;
+            [annexB appendBytes:startCode length:4];
+            [annexB appendBytes:(bufPtr + offset) length:naluLen];
+            offset += naluLen;
         }
-        srMacOnEncodedFrame(isHEVC ? 4 : 1, isKey ? 1 : 0, w, h, ptsUs, annexB.bytes, (int)annexB.length);
+        if (contigCopy) free(contigCopy);
+
+        if (annexB.length > 0) {
+            CMTime pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer);
+            uint64_t ptsUs = 0;
+            if (CMTIME_IS_VALID(pts) && pts.timescale > 0) {
+                ptsUs = (uint64_t)((double)pts.value * 1000000.0 / (double)pts.timescale);
+            }
+            srMacOnEncodedFrame(isHEVC ? 4 : 1, isKey ? 1 : 0, w, h, ptsUs, annexB.bytes, (int)annexB.length);
+        }
     }
 }
 
@@ -371,6 +427,7 @@ static void srVTOutputCallback(void *outputCallbackRefCon,
 
 - (void)teardownVT {
     if (self.vtSession) {
+        VTCompressionSessionCompleteFrames(self.vtSession, kCMTimeInvalid);
         VTCompressionSessionInvalidate(self.vtSession);
         CFRelease(self.vtSession);
         self.vtSession = NULL;
@@ -706,13 +763,32 @@ static void srVTOutputCallback(void *outputCallbackRefCon,
             CMTime dur = CMTimeMake(1, self.fps > 0 ? self.fps : 60);
             OSStatus encSt = VTCompressionSessionEncodeFrame(self.vtSession, pb, pts, dur, (__bridge CFDictionaryRef)frameProps, NULL, NULL);
             if (encSt == noErr) {
+                gMacHEVCConsecFails = 0;
                 return;
             }
-            // Recover automatically from kVTInvalidSessionErr after display sleep / GPU reset
+            // Recover automatically from transient kVTInvalidSessionErr after display sleep / GPU reset:
+            // retry recreating the SAME codec once before permanently blacklisting HEVC!
             int failedCodec = self.vtCodec;
             [self teardownVT];
-            if (failedCodec == 4) {
-                gMacHEVCUnavailable = 1;
+            if (failedCodec == 4 && [self ensureVTForWidth:w height:h wantCodec:4]) {
+                self.forceNextKey = NO;
+                NSDictionary *keyProps = @{(__bridge NSString *)kVTEncodeFrameOptionKey_ForceKeyFrame: @YES};
+                if (VTCompressionSessionEncodeFrame(self.vtSession, pb, pts, dur, (__bridge CFDictionaryRef)keyProps, NULL, NULL) == noErr) {
+                    gMacHEVCConsecFails = 0;
+                    return;
+                }
+                [self teardownVT];
+                gMacHEVCConsecFails++;
+                if (gMacHEVCConsecFails >= 2) {
+                    gMacHEVCUnavailable = 1;
+                }
+                self.codec = 1;
+                curCodec = 1;
+            } else if (failedCodec == 4) {
+                gMacHEVCConsecFails++;
+                if (gMacHEVCConsecFails >= 2) {
+                    gMacHEVCUnavailable = 1;
+                }
                 self.codec = 1;
                 curCodec = 1;
             }
@@ -738,13 +814,163 @@ static void srVTOutputCallback(void *outputCallbackRefCon,
     });
 }
 
+- (int)startStreamLocked API_AVAILABLE(macos(12.3)) {
+    __block int result = 0;
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:YES completionHandler:^(SCShareableContent * _Nullable content, NSError * _Nullable err) {
+        if (err || !content || content.displays.count == 0) {
+            result = -1;
+            dispatch_semaphore_signal(sem);
+            return;
+        }
+        SCDisplay *target = nil;
+        for (SCDisplay *d in content.displays) {
+            if (d.displayID == self.displayID) {
+                target = d;
+                break;
+            }
+        }
+        if (!target) target = content.displays.firstObject;
+        self.displayID = target.displayID;
+
+        CGDisplayModeRef mode = CGDisplayCopyDisplayMode(target.displayID);
+        int pw = mode ? (int)CGDisplayModeGetPixelWidth(mode) : (int)target.width;
+        int ph = mode ? (int)CGDisplayModeGetPixelHeight(mode) : (int)target.height;
+        if (mode) CGDisplayModeRelease(mode);
+        if (pw <= 0 || ph <= 0) { pw = (int)target.width; ph = (int)target.height; }
+
+        if (pw > self.maxW || ph > self.maxH) {
+            double rx = (double)self.maxW / (double)pw;
+            double ry = (double)self.maxH / (double)ph;
+            double r = rx < ry ? rx : ry;
+            pw = (int)(pw * r);
+            ph = (int)(ph * r);
+        }
+        pw = (pw / 2) * 2;
+        ph = (ph / 2) * 2;
+        if (pw < 320) pw = 320;
+        if (ph < 240) ph = 240;
+        self.capW = pw;
+        self.capH = ph;
+
+        SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:target excludingWindows:@[]];
+
+        BOOL (^tryStartStream)(BOOL) = ^BOOL(BOOL withAudio) {
+            SCStreamConfiguration *cfg = [[SCStreamConfiguration alloc] init];
+            cfg.width = (size_t)pw;
+            cfg.height = (size_t)ph;
+            cfg.minimumFrameInterval = CMTimeMake(1, self.fps);
+            cfg.pixelFormat = kCVPixelFormatType_32BGRA;
+            cfg.showsCursor = YES;
+            cfg.queueDepth = 4;
+            if (@available(macOS 13.0, *)) {
+                cfg.capturesAudio = withAudio;
+                cfg.excludesCurrentProcessAudio = YES;
+                if (withAudio) {
+                    cfg.sampleRate = 48000;
+                    cfg.channelCount = 2;
+                }
+            }
+
+            SCStream *stream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:self];
+            NSError *addErr = nil;
+            [stream addStreamOutput:self type:SCStreamOutputTypeScreen sampleHandlerQueue:srFrameQueue() error:&addErr];
+            if (addErr) {
+                return NO;
+            }
+            if (withAudio) {
+                if (@available(macOS 13.0, *)) {
+                    NSError *audioAddErr = nil;
+                    [stream addStreamOutput:self type:SCStreamOutputTypeAudio sampleHandlerQueue:srAudioQueue() error:&audioAddErr];
+                    if (audioAddErr) {
+                        withAudio = NO;
+                    }
+                } else {
+                    withAudio = NO;
+                }
+            }
+            self.stream = stream;
+            self.active = YES;
+            self.audioCaptureActive = withAudio;
+
+            __block BOOL started = NO;
+            dispatch_semaphore_t startSem = dispatch_semaphore_create(0);
+            [stream startCaptureWithCompletionHandler:^(NSError * _Nullable startErr) {
+                if (!startErr) {
+                    started = YES;
+                } else if (self.stream == stream) {
+                    self.active = NO;
+                    self.stream = nil;
+                    self.audioCaptureActive = NO;
+                }
+                dispatch_semaphore_signal(startSem);
+            }];
+            if (dispatch_semaphore_wait(startSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4 * NSEC_PER_SEC))) != 0) {
+                // Stop timed-out stream cleanly so it cannot leak or race with the fallback stream
+                if (self.stream == stream) {
+                    self.active = NO;
+                    self.stream = nil;
+                    self.audioCaptureActive = NO;
+                }
+                [stream stopCaptureWithCompletionHandler:nil];
+                return NO;
+            }
+            return started;
+        };
+
+        BOOL ok = NO;
+        if (@available(macOS 13.0, *)) {
+            ok = tryStartStream(YES);
+        }
+        if (!ok) {
+            ok = tryStartStream(NO);
+        }
+        if (!ok) {
+            result = -3;
+        }
+        dispatch_semaphore_signal(sem);
+    }];
+    if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(10 * NSEC_PER_SEC))) != 0) {
+        result = -4;
+    }
+    return result;
+}
+
+- (void)scheduleRestartLocked {
+    uint64_t gen = self.restartGen;
+    int attempt = self.restartAttempts + 1;
+    self.restartAttempts = attempt;
+    double delaySec = attempt <= 3 ? 1.2 : 3.0;
+    if (attempt > 20) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delaySec * NSEC_PER_SEC)), srCapQueue(), ^{
+        if (!self.active || self.restartGen != gen || self.stream != nil) return;
+        if ([self startStreamLocked] == 0) {
+            self.restartAttempts = 0;
+            self.forceNextKey = YES;
+        } else {
+            // Retry again if display is still asleep / locked
+            [self scheduleRestartLocked];
+        }
+    });
+}
+
 - (void)stream:(SCStream *)stream didStopWithError:(NSError *)error API_AVAILABLE(macos(12.3)) {
-    (void)stream;
     (void)error;
+    // Auto-recover after macOS screen lock, display sleep/wake, or display hotplug instead of freezing forever
+    dispatch_async(srCapQueue(), ^{
+        if (!self.active || self.stream != stream) return;
+        self.stream = nil;
+        dispatch_sync(srFrameQueue(), ^{
+            [self teardownVT];
+        });
+        [self scheduleRestartLocked];
+    });
 }
 
 - (void)stopLocked {
     self.active = NO;
+    self.restartGen++;
+    self.restartAttempts = 0;
     if (@available(macOS 12.3, *)) {
         if (self.stream) {
             SCStream *s = self.stream;
@@ -790,145 +1016,32 @@ int sr_mac_capture_start(uint32_t displayID, int fps, int maxMbps, int codec, in
             gCapturer.forceNextKey = YES;
             gCapturer.audioEnabled = (gMacAudioEnabled != 0);
             gCapturer.audioCaptureActive = NO;
-
-            dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-            [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:YES completionHandler:^(SCShareableContent * _Nullable content, NSError * _Nullable err) {
-                if (err || !content || content.displays.count == 0) {
-                    result = -1;
-                    dispatch_semaphore_signal(sem);
-                    return;
-                }
-                SCDisplay *target = nil;
-                for (SCDisplay *d in content.displays) {
-                    if (d.displayID == gCapturer.displayID) {
-                        target = d;
-                        break;
-                    }
-                }
-                if (!target) target = content.displays.firstObject;
-                gCapturer.displayID = target.displayID;
-
-                CGDisplayModeRef mode = CGDisplayCopyDisplayMode(target.displayID);
-                int pw = mode ? (int)CGDisplayModeGetPixelWidth(mode) : (int)target.width;
-                int ph = mode ? (int)CGDisplayModeGetPixelHeight(mode) : (int)target.height;
-                if (mode) CGDisplayModeRelease(mode);
-                if (pw <= 0 || ph <= 0) { pw = (int)target.width; ph = (int)target.height; }
-
-                // Fit inside maxW x maxH preserving aspect ratio and even dimensions for H.264
-                if (pw > gCapturer.maxW || ph > gCapturer.maxH) {
-                    double rx = (double)gCapturer.maxW / (double)pw;
-                    double ry = (double)gCapturer.maxH / (double)ph;
-                    double r = rx < ry ? rx : ry;
-                    pw = (int)(pw * r);
-                    ph = (int)(ph * r);
-                }
-                pw = (pw / 2) * 2;
-                ph = (ph / 2) * 2;
-                if (pw < 320) pw = 320;
-                if (ph < 240) ph = 240;
-                gCapturer.capW = pw;
-                gCapturer.capH = ph;
-
-                SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:target excludingWindows:@[]];
-
-                BOOL (^tryStartStream)(BOOL) = ^BOOL(BOOL withAudio) {
-                    SCStreamConfiguration *cfg = [[SCStreamConfiguration alloc] init];
-                    cfg.width = (size_t)pw;
-                    cfg.height = (size_t)ph;
-                    cfg.minimumFrameInterval = CMTimeMake(1, gCapturer.fps);
-                    cfg.pixelFormat = kCVPixelFormatType_32BGRA;
-                    cfg.showsCursor = YES;
-                    cfg.queueDepth = 4;
-                    if (@available(macOS 13.0, *)) {
-                        cfg.capturesAudio = withAudio;
-                        cfg.excludesCurrentProcessAudio = YES;
-                        if (withAudio) {
-                            cfg.sampleRate = 48000;
-                            cfg.channelCount = 2;
-                        }
-                    }
-
-                    SCStream *stream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:gCapturer];
-                    NSError *addErr = nil;
-                    [stream addStreamOutput:gCapturer type:SCStreamOutputTypeScreen sampleHandlerQueue:srFrameQueue() error:&addErr];
-                    if (addErr) {
-                        return NO;
-                    }
-                    if (withAudio) {
-                        if (@available(macOS 13.0, *)) {
-                            NSError *audioAddErr = nil;
-                            [stream addStreamOutput:gCapturer type:SCStreamOutputTypeAudio sampleHandlerQueue:srAudioQueue() error:&audioAddErr];
-                            if (audioAddErr) {
-                                withAudio = NO;
-                            }
-                        } else {
-                            withAudio = NO;
-                        }
-                    }
-                    gCapturer.stream = stream;
-                    gCapturer.active = YES;
-                    gCapturer.audioCaptureActive = withAudio;
-
-                    __block BOOL started = NO;
-                    dispatch_semaphore_t startSem = dispatch_semaphore_create(0);
-                    [stream startCaptureWithCompletionHandler:^(NSError * _Nullable startErr) {
-                        if (!startErr) {
-                            started = YES;
-                        } else {
-                            gCapturer.active = NO;
-                            gCapturer.stream = nil;
-                            gCapturer.audioCaptureActive = NO;
-                        }
-                        dispatch_semaphore_signal(startSem);
-                    }];
-                    if (dispatch_semaphore_wait(startSem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4 * NSEC_PER_SEC))) != 0) {
-                        gCapturer.active = NO;
-                        gCapturer.stream = nil;
-                        gCapturer.audioCaptureActive = NO;
-                        return NO;
-                    }
-                    return started;
-                };
-
-                // Try with ScreenCaptureKit audio first on macOS 13+; if audio fails (headless Mac / TCC audio quirk),
-                // immediately retry video-only so screen capture is NEVER killed by an audio init error!
-                BOOL ok = NO;
-                if (@available(macOS 13.0, *)) {
-                    ok = tryStartStream(YES);
-                }
-                if (!ok) {
-                    ok = tryStartStream(NO);
-                }
-                if (!ok) {
-                    result = -3;
-                }
-                dispatch_semaphore_signal(sem);
-            }];
-            if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(10 * NSEC_PER_SEC))) != 0) {
-                result = -4;
-            }
+            result = [gCapturer startStreamLocked];
         });
         return result;
     }
     return -99;
 }
 
-void sr_mac_capture_update(int fps, int maxMbps, int codec, int jpegQuality) {
+void sr_mac_capture_update(int fps, int maxMbps, int codec, int jpegQuality, int maxW, int maxH) {
     dispatch_async(srCapQueue(), ^{
         if (!gCapturer || !gCapturer.active) return;
         SRMacCapturer *cap = gCapturer;
-        __block BOOL fpsChanged = NO;
+        __block BOOL streamCfgChanged = NO;
         __block int nextFPS = 60;
         __block int curCapW = 1920;
         __block int curCapH = 1080;
         // Mutate all encoder properties strictly on srFrameQueue to eliminate cross-queue TOCTOU races
         dispatch_sync(srFrameQueue(), ^{
             if (!cap.active) return;
-            fpsChanged = (fps > 0 && fps <= 120 && fps != cap.fps);
+            int clampedFps = fps;
+            if (clampedFps > 120) clampedFps = 120;
+            BOOL fpsChanged = (clampedFps > 0 && clampedFps != cap.fps);
+            BOOL dimsChanged = (maxW > 0 && maxH > 0 && (maxW != cap.maxW || maxH != cap.maxH));
             BOOL codecOrQualityChanged = ((codec == 1 || codec == 2 || codec == 4) && codec != cap.codec) ||
                                          (maxMbps > 0 && maxMbps != cap.maxMbps) ||
                                          (jpegQuality >= 45 && jpegQuality <= 95 && jpegQuality != cap.jpegQuality);
-            if (fps > 0 && fps <= 120) cap.fps = fps;
+            if (clampedFps > 0) cap.fps = clampedFps;
             if (maxMbps > 0) {
                 cap.maxMbps = maxMbps;
                 cap.bitrateKbps = maxMbps * 1000;
@@ -940,6 +1053,33 @@ void sr_mac_capture_update(int fps, int maxMbps, int codec, int jpegQuality) {
                 }
             }
             if (jpegQuality >= 45 && jpegQuality <= 95) cap.jpegQuality = jpegQuality;
+            if (dimsChanged) {
+                cap.maxW = maxW;
+                cap.maxH = maxH;
+                CGDisplayModeRef mode = CGDisplayCopyDisplayMode(cap.displayID);
+                int pw = mode ? (int)CGDisplayModeGetPixelWidth(mode) : cap.capW;
+                int ph = mode ? (int)CGDisplayModeGetPixelHeight(mode) : cap.capH;
+                if (mode) CGDisplayModeRelease(mode);
+                if (pw > 0 && ph > 0) {
+                    if (pw > cap.maxW || ph > cap.maxH) {
+                        double rx = (double)cap.maxW / (double)pw;
+                        double ry = (double)cap.maxH / (double)ph;
+                        double r = rx < ry ? rx : ry;
+                        pw = (int)(pw * r);
+                        ph = (int)(ph * r);
+                    }
+                    pw = (pw / 2) * 2;
+                    ph = (ph / 2) * 2;
+                    if (pw < 320) pw = 320;
+                    if (ph < 240) ph = 240;
+                    if (pw != cap.capW || ph != cap.capH) {
+                        cap.capW = pw;
+                        cap.capH = ph;
+                        streamCfgChanged = YES;
+                    }
+                }
+            }
+            if (fpsChanged) streamCfgChanged = YES;
             cap.forceNextKey = YES;
             [cap applyVTRateLimits];
             nextFPS = cap.fps;
@@ -951,7 +1091,7 @@ void sr_mac_capture_update(int fps, int maxMbps, int codec, int jpegQuality) {
                 [cap encodePixelBuffer:cap.lastPB pts:pts ptsUs:nowUs];
             }
         });
-        if (fpsChanged) {
+        if (streamCfgChanged) {
             if (@available(macOS 12.3, *)) {
                 if (cap.stream) {
                     SCStreamConfiguration *cfg = [[SCStreamConfiguration alloc] init];
@@ -1017,7 +1157,13 @@ void sr_mac_capture_stop(void) {
 
 // ==================== Native Mouse, Wheel, Keyboard & Clipboard Injection ====================
 
+static pthread_mutex_t gMacInputLock = PTHREAD_MUTEX_INITIALIZER;
 static uint32_t gMouseDownMask = 0;
+static double gLastClickTime = 0;
+static CGPoint gLastClickPt = {0, 0};
+static int gLastClickBtn = -1;
+static int64_t gClickCount = 1;
+static CGPoint gLastMousePt = {0, 0};
 
 void sr_mac_inject_mouse(uint32_t displayID, int kind, double nx, double ny, int button) {
     if (displayID == 0) displayID = CGMainDisplayID();
@@ -1025,22 +1171,41 @@ void sr_mac_inject_mouse(uint32_t displayID, int kind, double nx, double ny, int
     if (bounds.size.width <= 0 || bounds.size.height <= 0) return;
     if (nx < 0.0) nx = 0.0; if (nx > 1.0) nx = 1.0;
     if (ny < 0.0) ny = 0.0; if (ny > 1.0) ny = 1.0;
+    if (button < 0 || button > 2) return;
 
-    CGPoint pt = CGPointMake(bounds.origin.x + nx * bounds.size.width,
-                             bounds.origin.y + ny * bounds.size.height);
+    double spanW = bounds.size.width > 1.0 ? (bounds.size.width - 1.0) : bounds.size.width;
+    double spanH = bounds.size.height > 1.0 ? (bounds.size.height - 1.0) : bounds.size.height;
+    CGPoint pt = CGPointMake(bounds.origin.x + nx * spanW,
+                             bounds.origin.y + ny * spanH);
 
     CGEventType evType = kCGEventMouseMoved;
     CGMouseButton cgBtn = kCGMouseButtonLeft;
     if (button == 2) cgBtn = kCGMouseButtonRight;
     else if (button == 1) cgBtn = kCGMouseButtonCenter;
 
+    int64_t clickState = 1;
+    pthread_mutex_lock(&gMacInputLock);
+    gLastMousePt = pt;
     if (kind == 1) { // down
-        gMouseDownMask |= (1u << button);
+        gMouseDownMask |= (1u << (unsigned)button);
+        double now = CACurrentMediaTime();
+        double dblInt = 0.5;
+        if (gLastClickBtn == button && (now - gLastClickTime) <= dblInt &&
+            fabs(pt.x - gLastClickPt.x) <= 5.0 && fabs(pt.y - gLastClickPt.y) <= 5.0) {
+            gClickCount = (gClickCount < 3) ? (gClickCount + 1) : 1;
+        } else {
+            gClickCount = 1;
+        }
+        gLastClickTime = now;
+        gLastClickPt = pt;
+        gLastClickBtn = button;
+        clickState = gClickCount;
         if (button == 2) evType = kCGEventRightMouseDown;
         else if (button == 1) evType = kCGEventOtherMouseDown;
         else evType = kCGEventLeftMouseDown;
     } else if (kind == 2) { // up
-        gMouseDownMask &= ~(1u << button);
+        gMouseDownMask &= ~(1u << (unsigned)button);
+        clickState = (gLastClickBtn == button && gClickCount > 0) ? gClickCount : 1;
         if (button == 2) evType = kCGEventRightMouseUp;
         else if (button == 1) evType = kCGEventOtherMouseUp;
         else evType = kCGEventLeftMouseUp;
@@ -1058,9 +1223,13 @@ void sr_mac_inject_mouse(uint32_t displayID, int kind, double nx, double ny, int
             evType = kCGEventMouseMoved;
         }
     }
+    pthread_mutex_unlock(&gMacInputLock);
 
     CGEventRef ev = CGEventCreateMouseEvent(NULL, evType, pt, cgBtn);
     if (ev) {
+        if (kind == 1 || kind == 2) {
+            CGEventSetIntegerValueField(ev, kCGMouseEventClickState, clickState);
+        }
         CGEventPost(kCGHIDEventTap, ev);
         CFRelease(ev);
     }
@@ -1068,10 +1237,14 @@ void sr_mac_inject_mouse(uint32_t displayID, int kind, double nx, double ny, int
 
 void sr_mac_inject_wheel(uint32_t displayID, double nx, double ny, int dx, int dy) {
     if (displayID == 0) displayID = CGMainDisplayID();
+    if (nx < 0.0) nx = 0.0; if (nx > 1.0) nx = 1.0;
+    if (ny < 0.0) ny = 0.0; if (ny > 1.0) ny = 1.0;
     CGRect bounds = CGDisplayBounds(displayID);
     if (bounds.size.width > 0 && bounds.size.height > 0) {
-        CGPoint pt = CGPointMake(bounds.origin.x + nx * bounds.size.width,
-                                 bounds.origin.y + ny * bounds.size.height);
+        double spanW = bounds.size.width > 1.0 ? (bounds.size.width - 1.0) : bounds.size.width;
+        double spanH = bounds.size.height > 1.0 ? (bounds.size.height - 1.0) : bounds.size.height;
+        CGPoint pt = CGPointMake(bounds.origin.x + nx * spanW,
+                                 bounds.origin.y + ny * spanH);
         CGEventRef mv = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, pt, kCGMouseButtonLeft);
         if (mv) { CGEventPost(kCGHIDEventTap, mv); CFRelease(mv); }
     }
@@ -1083,11 +1256,48 @@ void sr_mac_inject_wheel(uint32_t displayID, double nx, double ny, int dx, int d
 }
 
 void sr_mac_inject_key(int keyCode, int isDown, uint64_t flags) {
+    BOOL isModKey = (keyCode >= 0x36 && keyCode <= 0x3E);
     CGEventRef ev = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)keyCode, isDown != 0);
     if (ev) {
+        if (isModKey) {
+            CGEventSetType(ev, kCGEventFlagsChanged);
+        }
         CGEventSetFlags(ev, (CGEventFlags)flags);
         CGEventPost(kCGHIDEventTap, ev);
         CFRelease(ev);
+    }
+}
+
+void sr_mac_release_all_inputs(void) {
+    pthread_mutex_lock(&gMacInputLock);
+    uint32_t mask = gMouseDownMask;
+    CGPoint pt = gLastMousePt;
+    gMouseDownMask = 0;
+    gClickCount = 1;
+    gLastClickBtn = -1;
+    pthread_mutex_unlock(&gMacInputLock);
+
+    if (mask & (1u << 0)) {
+        CGEventRef ev = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseUp, pt, kCGMouseButtonLeft);
+        if (ev) { CGEventPost(kCGHIDEventTap, ev); CFRelease(ev); }
+    }
+    if (mask & (1u << 1)) {
+        CGEventRef ev = CGEventCreateMouseEvent(NULL, kCGEventOtherMouseUp, pt, kCGMouseButtonCenter);
+        if (ev) { CGEventPost(kCGHIDEventTap, ev); CFRelease(ev); }
+    }
+    if (mask & (1u << 2)) {
+        CGEventRef ev = CGEventCreateMouseEvent(NULL, kCGEventRightMouseUp, pt, kCGMouseButtonRight);
+        if (ev) { CGEventPost(kCGHIDEventTap, ev); CFRelease(ev); }
+    }
+    static const CGKeyCode mods[] = {0x37, 0x36, 0x38, 0x3C, 0x3A, 0x3D, 0x3B, 0x3E};
+    for (size_t i = 0; i < sizeof(mods)/sizeof(mods[0]); i++) {
+        CGEventRef ev = CGEventCreateKeyboardEvent(NULL, mods[i], false);
+        if (ev) {
+            CGEventSetType(ev, kCGEventFlagsChanged);
+            CGEventSetFlags(ev, 0);
+            CGEventPost(kCGHIDEventTap, ev);
+            CFRelease(ev);
+        }
     }
 }
 
@@ -1096,21 +1306,38 @@ void sr_mac_inject_unicode(const char *utf8) {
     @autoreleasepool {
         NSString *s = [NSString stringWithUTF8String:utf8];
         if (!s || s.length == 0) return;
-        NSUInteger len = s.length;
-        UniChar *buf = (UniChar *)malloc(sizeof(UniChar) * len);
+        NSUInteger totalLen = s.length;
+        UniChar *buf = (UniChar *)malloc(sizeof(UniChar) * totalLen);
         if (!buf) return;
-        [s getCharacters:buf range:NSMakeRange(0, len)];
-        CGEventRef down = CGEventCreateKeyboardEvent(NULL, 0, true);
-        CGEventRef up = CGEventCreateKeyboardEvent(NULL, 0, false);
-        if (down) {
-            CGEventKeyboardSetUnicodeString(down, len, buf);
-            CGEventPost(kCGHIDEventTap, down);
-            CFRelease(down);
-        }
-        if (up) {
-            CGEventKeyboardSetUnicodeString(up, len, buf);
-            CGEventPost(kCGHIDEventTap, up);
-            CFRelease(up);
+        [s getCharacters:buf range:NSMakeRange(0, totalLen)];
+        // CoreGraphics caps CGEventKeyboardSetUnicodeString at 20 UniChars per event;
+        // chunk safely at <= 16 UTF-16 units without splitting high/low surrogate pairs!
+        NSUInteger pos = 0;
+        while (pos < totalLen) {
+            NSUInteger chunk = totalLen - pos;
+            if (chunk > 16) {
+                chunk = 16;
+                UniChar last = buf[pos + chunk - 1];
+                if (last >= 0xD800 && last <= 0xDBFF && pos + chunk < totalLen) {
+                    chunk--;
+                }
+            }
+            if (chunk == 0) chunk = 1;
+            CGEventRef down = CGEventCreateKeyboardEvent(NULL, 0, true);
+            CGEventRef up = CGEventCreateKeyboardEvent(NULL, 0, false);
+            if (down) {
+                CGEventSetFlags(down, 0);
+                CGEventKeyboardSetUnicodeString(down, chunk, buf + pos);
+                CGEventPost(kCGHIDEventTap, down);
+                CFRelease(down);
+            }
+            if (up) {
+                CGEventSetFlags(up, 0);
+                CGEventKeyboardSetUnicodeString(up, chunk, buf + pos);
+                CGEventPost(kCGHIDEventTap, up);
+                CFRelease(up);
+            }
+            pos += chunk;
         }
         free(buf);
     }
@@ -1216,7 +1443,7 @@ static BOOL srMacWriteMute(AudioDeviceID dev, UInt32 muted) {
     return any;
 }
 
-int sr_mac_set_host_muted(int muted) {
+int sr_mac_set_host_muted(int muted, int restoreSaved) {
     pthread_mutex_lock(&gMacMuteLock);
     int rc = 0;
     if (muted) {
@@ -1244,9 +1471,9 @@ int sr_mac_set_host_muted(int muted) {
             pthread_mutex_unlock(&gMacMuteLock);
             return -1;
         }
-        UInt32 restore = gMacSavedMuteValid ? gMacSavedMuteVal : 0;
-        if (!srMacWriteMute(dev, restore)) {
-            // Fallback to current default device if original saved device was unplugged
+        // Explicit Unmute (restoreSaved == 0) always unmutes; disconnect auto-restore restores original saved state
+        UInt32 targetVal = (restoreSaved && gMacSavedMuteValid) ? gMacSavedMuteVal : 0;
+        if (!srMacWriteMute(dev, targetVal)) {
             AudioDeviceID fallbackDev = srMacDefaultOutputDevice();
             if (fallbackDev == kAudioObjectUnknown || fallbackDev == dev || !srMacWriteMute(fallbackDev, 0)) {
                 rc = -2;

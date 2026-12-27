@@ -261,7 +261,7 @@ export function OverviewPage({
           <div className="switch-row">
             <div className="switch-meta">
               <span className="switch-name">局域网共享代理（Allow LAN）</span>
-              <span className="switch-desc">同 Wi-Fi 手机、平板或主机通过本机 28933 端口共享加速</span>
+              <span className="switch-desc">{`同 Wi-Fi 手机、平板或主机通过本机 ${c.mixedPort || 28933} 端口共享加速`}</span>
             </div>
             <button
               type="button"

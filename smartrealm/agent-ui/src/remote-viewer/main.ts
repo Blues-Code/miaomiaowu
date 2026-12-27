@@ -64,11 +64,18 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
   let codecPref: 'auto' | 'h265' | 'h264' | 'jpeg' = 'auto';
   let rtcActiveCodec: 'h265' | 'h264' = 'h264';
   let userForcedJPEG = false;
+  let activeFps = 60;
+  let activeMaxMbps = 12;
+  let activeAutoLock = false;
+  let activeRemoteCursor = true;
+  let wsConnected = false;
+  let hostKicked = false;
   let lastSyncedClipboard = '';
   let lastClipPullTs = 0;
   let rtcRenegotiateCount = 0;
-  let pasteFlushPending = false;
-  let pasteQueuedUps: Array<Record<string, unknown>> = [];
+  let pasteGen = 0;
+  let pasteHoldActive = false;
+  let pasteEventQueue: Array<{ payload: Record<string, unknown>; trackCode?: string; isUp?: boolean }> = [];
 
   // Legacy WebCodecs / Canvas fallback state (used for Windows JPEG or UDP-blocked fallback)
   let h264Decoder: VideoDecoder | null = null;
@@ -114,9 +121,38 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
   let netTypeLabel = '组网直连';
   let wsTransportFallbackLabel = '组网直连';
 
+  function isAllowedParentOrigin(origin: string): boolean {
+    if (!origin) return false;
+    try {
+      const u = new URL(origin);
+      const h = (u.hostname || '').toLowerCase();
+      return (u.protocol === 'http:' || u.protocol === 'https:') && (h === '127.0.0.1' || h === 'localhost' || h === '[::1]');
+    } catch {
+      return false;
+    }
+  }
+
+  let verifiedParentOrigin = '';
+  try {
+    if (document.referrer) {
+      const refOrigin = new URL(document.referrer).origin;
+      if (isAllowedParentOrigin(refOrigin)) verifiedParentOrigin = refOrigin;
+    }
+  } catch {
+    // ignore malformed referrer
+  }
+
+  const SENSITIVE_POST_TYPES = new Set(['sr-remote-clipboard', 'sr-file-list-result']);
+
   function srPost(msg: Record<string, unknown>) {
     try {
-      if (window.parent && window.parent !== window) window.parent.postMessage(msg, '*');
+      if (!window.parent || window.parent === window) return;
+      if (verifiedParentOrigin) {
+        window.parent.postMessage(msg, verifiedParentOrigin);
+        return;
+      }
+      if (SENSITIVE_POST_TYPES.has(String(msg.type || ''))) return;
+      window.parent.postMessage(msg, '*');
     } catch {
       // ignore
     }
@@ -602,9 +638,11 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
       let pktsRecv = 0;
       let pktsLost = 0;
       let pairRttMs = -1;
+      let selectedPairId = '';
       let selectedLocalId = '';
       let selectedRemoteId = '';
       const candTypes = new Map<string, string>();
+      const candPairs: Array<Record<string, unknown>> = [];
 
       report.forEach((st: Record<string, unknown>) => {
         const t = st.type;
@@ -615,18 +653,27 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
           reportedFps = Number(st.framesPerSecond) || 0;
           pktsRecv = Number(st.packetsReceived) || 0;
           pktsLost = Number(st.packetsLost) || 0;
-        } else if (t === 'candidate-pair' && (st.nominated || st.selected) && st.state === 'succeeded') {
-          if (typeof st.currentRoundTripTime === 'number' && st.currentRoundTripTime >= 0) {
-            pairRttMs = Math.round(st.currentRoundTripTime * 1000);
-          }
-          selectedLocalId = String(st.localCandidateId || '');
-          selectedRemoteId = String(st.remoteCandidateId || '');
+        } else if (t === 'transport' && typeof st.selectedCandidatePairId === 'string' && st.selectedCandidatePairId) {
+          selectedPairId = st.selectedCandidatePairId;
+        } else if (t === 'candidate-pair') {
+          candPairs.push(st);
         } else if (t === 'local-candidate' || t === 'remote-candidate') {
           if (typeof st.id === 'string' && typeof st.candidateType === 'string') {
             candTypes.set(st.id, st.candidateType);
           }
         }
       });
+
+      const activePair =
+        (selectedPairId ? candPairs.find((p) => p.id === selectedPairId) : undefined) ||
+        candPairs.find((p) => (p.nominated || p.selected) && p.state === 'succeeded');
+      if (activePair) {
+        if (typeof activePair.currentRoundTripTime === 'number' && activePair.currentRoundTripTime >= 0) {
+          pairRttMs = Math.round(activePair.currentRoundTripTime * 1000);
+        }
+        selectedLocalId = String(activePair.localCandidateId || '');
+        selectedRemoteId = String(activePair.remoteCandidateId || '');
+      }
 
       if (selectedLocalId && selectedRemoteId) {
         const lt = candTypes.get(selectedLocalId) || '';
@@ -669,6 +716,7 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
         codec: rtcActiveCodec,
         netType: netTypeLabel,
         audio: audioEnabled,
+        audioNeedsGestureUnmute,
       });
       return true;
     } catch {
@@ -901,6 +949,9 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
       accessibility: hostMeta.accessibility !== false,
       screenRecording: hostMeta.screenRecording !== false,
       audio: audioEnabled,
+      audioNeedsGestureUnmute,
+      viewMode,
+      remoteCursor: activeRemoteCursor,
       codec: codecPref === 'auto' ? 'auto' : codecPref === 'h265' ? 'H265' : codecPref === 'h264' ? 'H264' : 'JPEG',
       activeCodec: rtcVideoActive ? rtcActiveCodec : curCodec,
       h265Supported: hostMeta.h265 && viewerSupportsH265(),
@@ -952,18 +1003,27 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
     ws.binaryType = 'arraybuffer';
 
     ws.onopen = () => {
+      wsConnected = true;
+      hostKicked = false;
       h264ErrCount = 0;
       h264NeedKey = true;
       rtcRenegotiateCount = 0;
       const dpr = Math.max(1, window.devicePixelRatio || 1);
+      const wantCodecs = userForcedJPEG ? ['jpeg'] : canH264 ? ['h264', 'jpeg'] : ['jpeg'];
       wsSend({
         type: 'hello',
-        codecs: canH264 ? ['h264', 'jpeg'] : ['jpeg'],
-        fps: 60,
-        maxMbps: 12,
+        codecs: wantCodecs,
+        fps: activeFps,
+        maxMbps: activeMaxMbps,
         maxWidth: Math.min(3840, Math.round((window.innerWidth || 1440) * dpr)),
         maxHeight: Math.min(2160, Math.round((window.innerHeight || 900) * dpr)),
       });
+      if (activeAutoLock) {
+        wsSend({ type: 'config', autoLockOnDisconnect: true });
+      }
+      if (hostMeta.activeDisplayId) {
+        wsSend({ type: 'config', displayId: hostMeta.activeDisplayId });
+      }
       if (pingTimer) window.clearInterval(pingTimer);
       pingTimer = window.setInterval(() => {
         sendCtrl({ type: 'ping', t: Date.now() });
@@ -1022,7 +1082,17 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
           } catch {
             stopWebRTC(true);
           }
+        } else if (m.type === 'ice_config') {
+          if (Array.isArray(m.iceServers)) {
+            hostMeta.iceServers = m.iceServers as RTCIceServer[];
+            if (hostMeta.webrtc && !userForcedJPEG && !rtcVideoActive && !rtcPC) {
+              startWebRTC(hostMeta.iceServers).catch(() => {});
+            }
+          }
         } else if (m.type === 'rtc_renegotiate') {
+          if (Array.isArray(m.iceServers)) {
+            hostMeta.iceServers = m.iceServers as RTCIceServer[];
+          }
           if (rtcRenegotiateCount >= 2) return;
           rtcRenegotiateCount++;
           if (m.codec === 'h264') {
@@ -1066,18 +1136,32 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
     };
 
     ws.onclose = (ev: CloseEvent) => {
+      wsConnected = false;
       if (pingTimer) {
         window.clearInterval(pingTimer);
         pingTimer = null;
       }
       stopWebRTC(false);
       resetH264Decoder();
-      if (ev.code === 1000) return;
+      lastFrameW = 0;
+      lastFrameH = 0;
+      statFrames = 0;
+      statBytes = 0;
+      if (ev.code === 4001 || ev.code === 1000) {
+        hostKicked = true;
+        srPost({
+          type: 'sr-bridge-error',
+          kicked: ev.code === 4001,
+          error: ev.code === 4001 ? '对方已主动断开远程控制会话' : '远程控制会话已关闭',
+        });
+        return;
+      }
       reconnectTimer = window.setTimeout(connectWS, 1500);
     };
   }
 
   window.setInterval(async () => {
+    if (!wsConnected || hostKicked) return;
     if (rtcVideoActive) {
       const ok = await pollWebRTCStats();
       if (ok) return;
@@ -1101,6 +1185,7 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
       codec: curCodec,
       netType: netTypeLabel,
       audio: audioEnabled,
+      audioNeedsGestureUnmute,
     });
   }, 1000);
 
@@ -1184,6 +1269,17 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
   let imeComposing = false;
   let lastCompEndTs = 0;
   let pendingPrintableKey: Record<string, unknown> | null = null;
+  const emittedViaInputCodes = new Set<string>();
+  const composingDownCodes = new Set<string>();
+
+  function isPostCompSuppressedCode(code: string): boolean {
+    return (
+      code === 'Enter' ||
+      code === 'Space' ||
+      code === 'Escape' ||
+      (code.length === 6 && code.startsWith('Digit') && code >= 'Digit1' && code <= 'Digit9')
+    );
+  }
 
   function flushPendingPrintableKey() {
     if (!pendingPrintableKey) return;
@@ -1193,15 +1289,19 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
     sendCtrl({ ...kp, ev: 'up' });
   }
 
-  window.addEventListener('blur', () => {
+  function clearInputTransientState() {
+    pasteGen++;
+    pasteHoldActive = false;
+    pasteEventQueue = [];
     pendingPrintableKey = null;
+    emittedViaInputCodes.clear();
+    composingDownCodes.clear();
     releaseAllKeys();
-  });
+  }
+
+  window.addEventListener('blur', clearInputTransientState);
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) {
-      pendingPrintableKey = null;
-      releaseAllKeys();
-    }
+    if (document.hidden) clearInputTransientState();
   });
 
   window.addEventListener('keydown', (e: KeyboardEvent) => {
@@ -1211,9 +1311,12 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
       srPost({ type: 'sr-toggle-hide-bar' });
       return;
     }
-    if (imeComposing || e.isComposing || e.keyCode === 229) return;
-    // Suppress Safari/WKWebView trailing Enter/Space keydown right after IME composition commit
-    if (performance.now() - lastCompEndTs < 40 && (e.code === 'Enter' || e.code === 'Space')) {
+    if (imeComposing || e.isComposing || e.keyCode === 229) {
+      if (e.code) composingDownCodes.add(e.code);
+      return;
+    }
+    // Suppress Safari/WKWebView/WebView2 trailing candidate-commit keys right after IME compositionend
+    if (performance.now() - lastCompEndTs < 55 && isPostCompSuppressedCode(e.code || '')) {
       e.preventDefault();
       return;
     }
@@ -1232,6 +1335,7 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
     // Allow macOS WKWebView & Windows WebView2 native Chinese/CJK IME to activate on imeSink:
     // NEVER call e.preventDefault() on unmodified printable keys when imeSink is focused!
     const isUnmodifiedPrintable =
+      !pasteHoldActive &&
       document.activeElement === imeSink &&
       !e.ctrlKey &&
       !e.metaKey &&
@@ -1239,7 +1343,12 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
       e.code !== 'Space' &&
       (e.key.length === 1 || e.key === 'Process' || e.key === 'Dead' || e.key === 'Unidentified');
     if (isUnmodifiedPrintable) {
-      pendingPrintableKey = keyPayload;
+      if (e.key === 'Process' || e.key === 'Dead' || e.key === 'Unidentified') {
+        // Let IME / dead-key composition produce the final character via input/compositionend
+        pendingPrintableKey = null;
+      } else {
+        pendingPrintableKey = keyPayload;
+      }
       return;
     }
 
@@ -1248,19 +1357,29 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
     const isPasteCombo =
       ((e.metaKey || e.ctrlKey) && !e.altKey && (e.code === 'KeyV' || e.key === 'v' || e.key === 'V')) ||
       (e.shiftKey && e.code === 'Insert');
-    if (e.code) pressedKeys.add(e.code);
-    if (isPasteCombo) {
-      // Sync local clipboard FIRST (120ms bounded) and queue any early keyups so KeyV never sticks down!
-      pasteFlushPending = true;
-      pasteQueuedUps = [];
+    const trackCode = e.code && e.code !== 'CapsLock' ? e.code : '';
+    if (pasteHoldActive) {
+      // Preserve strict FIFO ordering for all keys (including rapid Cmd+V or trailing Enter) while clipboard sync runs
+      pasteEventQueue.push({ payload: keyPayload, trackCode, isUp: false });
+      return;
+    }
+    if (trackCode) pressedKeys.add(trackCode);
+    if (isPasteCombo && !e.repeat) {
+      // Sync local clipboard FIRST (120ms bounded) and hold subsequent key events in FIFO queue
+      pasteHoldActive = true;
+      const myGen = ++pasteGen;
       pushLocalClipboardIfChanged(true).finally(() => {
+        if (myGen !== pasteGen) return;
         sendCtrl(keyPayload);
-        const queued = pasteQueuedUps;
-        pasteQueuedUps = [];
-        pasteFlushPending = false;
-        for (const up of queued) {
-          sendCtrl(up);
-          if (typeof up.code === 'string' && up.code) pressedKeys.delete(up.code);
+        const queued = pasteEventQueue;
+        pasteEventQueue = [];
+        pasteHoldActive = false;
+        for (const item of queued) {
+          sendCtrl(item.payload);
+          if (item.trackCode) {
+            if (item.isUp) pressedKeys.delete(item.trackCode);
+            else pressedKeys.add(item.trackCode);
+          }
         }
       });
       return;
@@ -1269,8 +1388,15 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
   });
 
   window.addEventListener('keyup', (e: KeyboardEvent) => {
+    if (e.code && composingDownCodes.delete(e.code)) {
+      return;
+    }
     if (imeComposing || e.isComposing || e.keyCode === 229) return;
-    if (performance.now() - lastCompEndTs < 40 && (e.code === 'Enter' || e.code === 'Space')) {
+    if (performance.now() - lastCompEndTs < 55 && isPostCompSuppressedCode(e.code || '')) {
+      e.preventDefault();
+      return;
+    }
+    if (e.code && emittedViaInputCodes.delete(e.code)) {
       e.preventDefault();
       return;
     }
@@ -1289,11 +1415,12 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
       alt: !!e.altKey,
       meta: !!e.metaKey,
     };
-    if (pasteFlushPending) {
-      pasteQueuedUps.push(upPayload);
+    const trackCode = e.code && e.code !== 'CapsLock' ? e.code : '';
+    if (pasteHoldActive) {
+      pasteEventQueue.push({ payload: upPayload, trackCode, isUp: true });
       return;
     }
-    if (e.code) pressedKeys.delete(e.code);
+    if (trackCode) pressedKeys.delete(trackCode);
     sendCtrl(upPayload);
   });
 
@@ -1308,8 +1435,9 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
     if (e.data) sendCtrl({ type: 'text', text: e.data });
     imeSink.value = '';
   });
-  imeSink.addEventListener('input', () => {
-    if (imeComposing) return;
+  imeSink.addEventListener('input', (ev: Event) => {
+    const ie = ev as InputEvent;
+    if (imeComposing || ie.isComposing || ie.inputType === 'insertFromComposition') return;
     const val = imeSink.value;
     imeSink.value = '';
     if (!val) return;
@@ -1317,6 +1445,7 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
     pendingPrintableKey = null;
     // Plain single ASCII printable char -> send physical keydown/keyup so terminals/editors get real keycodes
     if (kp && val.length === 1 && val.charCodeAt(0) >= 0x20 && val.charCodeAt(0) <= 0x7e) {
+      if (typeof kp.code === 'string' && kp.code) emittedViaInputCodes.add(kp.code);
       sendCtrl(kp);
       sendCtrl({ ...kp, ev: 'up' });
     } else {
@@ -1344,14 +1473,19 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
   const uploadToast = document.createElement('div');
   uploadToast.id = 'uploadToast';
   uploadToast.innerHTML =
-    '<div class="ut-row"><span class="ut-name" id="utName">正在传输…</span><span id="utPct">0%</span></div><div class="ut-bar"><div class="ut-fill" id="utFill"></div></div>';
+    '<div class="ut-row"><span class="ut-name" id="utName">正在传输…</span><span class="ut-actions"><span id="utPct">0%</span><button type="button" class="ut-cancel" id="utCancel">取消</button></span></div><div class="ut-bar"><div class="ut-fill" id="utFill"></div></div>';
   stage.appendChild(uploadToast);
   const utName = uploadToast.querySelector('#utName') as HTMLElement;
   const utPct = uploadToast.querySelector('#utPct') as HTMLElement;
   const utFill = uploadToast.querySelector('#utFill') as HTMLElement;
+  const utCancel = uploadToast.querySelector('#utCancel') as HTMLButtonElement;
   let uploadHideTimer: number | null = null;
+  let activeUploadXHR: XMLHttpRequest | null = null;
+  let uploadCanceled = false;
+  let uploadRunning = false;
+  const uploadQueue: Array<{ file: File; targetDir: string }> = [];
 
-  function showUploadProgress(label: string, pct: number, autoHideMs = 0) {
+  function showUploadProgress(label: string, pct: number, autoHideMs = 0, showCancel = true) {
     if (uploadHideTimer) {
       window.clearTimeout(uploadHideTimer);
       uploadHideTimer = null;
@@ -1359,6 +1493,7 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
     utName.textContent = label;
     utPct.textContent = `${Math.max(0, Math.min(100, Math.round(pct)))}%`;
     utFill.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+    utCancel.style.display = showCancel ? '' : 'none';
     uploadToast.classList.add('show');
     if (autoHideMs > 0) {
       uploadHideTimer = window.setTimeout(() => {
@@ -1367,22 +1502,47 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
     }
   }
 
-  function uploadSingleFile(file: File, targetDir: string): Promise<{ ok: boolean; name?: string; dirLabel?: string; error?: string }> {
+  function cancelActiveUploads() {
+    uploadCanceled = true;
+    uploadQueue.length = 0;
+    if (activeUploadXHR) {
+      try {
+        activeUploadXHR.abort();
+      } catch {
+        // ignore
+      }
+    }
+  }
+  utCancel.addEventListener('click', (e) => {
+    e.stopPropagation();
+    cancelActiveUploads();
+  });
+
+  function uploadSingleFile(
+    file: File,
+    targetDir: string,
+    index: number,
+    total: number,
+  ): Promise<{ ok: boolean; aborted?: boolean; name?: string; dirLabel?: string; error?: string }> {
+    const safeName = file.name || 'file';
+    const prefix = total > 1 ? `(${index}/${total}) ` : '';
     return new Promise((resolve) => {
       const xhr = new XMLHttpRequest();
-      const qs = new URLSearchParams({ dir: targetDir || 'desktop', name: file.name || 'file' });
+      activeUploadXHR = xhr;
+      const qs = new URLSearchParams({ dir: targetDir || 'desktop', name: safeName });
       xhr.open('POST', `/api/files/upload?${qs.toString()}`);
-      xhr.setRequestHeader('X-Filename', encodeURIComponent(file.name || 'file'));
+      xhr.setRequestHeader('X-Filename', encodeURIComponent(safeName));
       xhr.upload.onprogress = (ev) => {
         const pct = ev.lengthComputable && ev.total > 0 ? (ev.loaded / ev.total) * 100 : 50;
-        showUploadProgress(`正在发送：${file.name}`, pct);
-        srPost({ type: 'sr-file-upload-progress', name: file.name, pct: Math.round(pct) });
+        showUploadProgress(`正在发送 ${prefix}${safeName}`, pct, 0, true);
+        srPost({ type: 'sr-file-upload-progress', name: safeName, pct: Math.round(pct), index, total });
       };
       xhr.onload = () => {
+        if (activeUploadXHR === xhr) activeUploadXHR = null;
         try {
           const res = JSON.parse(xhr.responseText || '{}') as { ok?: boolean; name?: string; dirLabel?: string; error?: string };
           if (xhr.status >= 200 && xhr.status < 300 && res.ok) {
-            resolve({ ok: true, name: res.name || file.name, dirLabel: res.dirLabel || '桌面' });
+            resolve({ ok: true, name: res.name || safeName, dirLabel: res.dirLabel || '桌面' });
             return;
           }
           resolve({ ok: false, error: res.error || `上传失败 (HTTP ${xhr.status})` });
@@ -1390,35 +1550,102 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
           resolve({ ok: false, error: `上传失败 (HTTP ${xhr.status})` });
         }
       };
-      xhr.onerror = () => resolve({ ok: false, error: '网络中断，文件传输失败' });
+      xhr.onabort = () => {
+        if (activeUploadXHR === xhr) activeUploadXHR = null;
+        resolve({ ok: false, aborted: true, error: '已取消文件上传' });
+      };
+      xhr.onerror = () => {
+        if (activeUploadXHR === xhr) activeUploadXHR = null;
+        resolve({ ok: false, error: '网络中断，文件传输失败' });
+      };
       const fd = new FormData();
-      fd.append('file', file, file.name);
+      fd.append('file', file, safeName);
       xhr.send(fd);
     });
   }
 
-  async function uploadFileList(files: FileList | File[], targetDir = 'desktop') {
-    const arr = Array.from(files);
-    if (!arr.length) return;
+  async function drainUploadQueue() {
+    if (uploadRunning) return;
+    uploadRunning = true;
+    uploadCanceled = false;
+    let total = uploadQueue.length;
+    let processed = 0;
     let okCount = 0;
+    let failCount = 0;
     let lastDir = '桌面';
     let lastName = '';
+    let lastErr = '';
+    try {
+      while (uploadQueue.length > 0 && !uploadCanceled) {
+        total = Math.max(total, processed + uploadQueue.length);
+        const item = uploadQueue.shift()!;
+        processed++;
+        const safeName = item.file.name || 'file';
+        const prefix = total > 1 ? `(${processed}/${total}) ` : '';
+        showUploadProgress(`正在发送 ${prefix}${safeName}`, 2, 0, true);
+        srPost({ type: 'sr-file-upload-progress', name: safeName, pct: 2, index: processed, total });
+        const res = await uploadSingleFile(item.file, item.targetDir, processed, total);
+        if (res.aborted || uploadCanceled) {
+          showUploadProgress('已取消文件上传', 0, 2000, false);
+          srPost({ type: 'sr-file-uploaded', ok: false, aborted: true, error: '已取消文件上传' });
+          return;
+        }
+        if (res.ok) {
+          okCount++;
+          lastDir = res.dirLabel || lastDir;
+          lastName = res.name || safeName;
+        } else {
+          failCount++;
+          lastErr = `${safeName}: ${res.error || '上传失败'}`;
+        }
+      }
+      if (okCount > 0 && failCount === 0) {
+        const summary = okCount === 1 ? `已发送到对方${lastDir}：${lastName}` : `已发送 ${okCount} 个文件到对方${lastDir}`;
+        showUploadProgress(summary, 100, 2400, false);
+        srPost({ type: 'sr-file-uploaded', ok: true, count: okCount, name: lastName, dirLabel: lastDir, msg: summary });
+      } else if (okCount > 0 && failCount > 0) {
+        const summary = `已发送 ${okCount} 个文件，${failCount} 个失败（${lastErr}）`;
+        showUploadProgress(summary, 100, 3200, false);
+        srPost({ type: 'sr-file-uploaded', ok: true, count: okCount, name: lastName, dirLabel: lastDir, msg: summary });
+      } else if (failCount > 0) {
+        showUploadProgress(`传输失败：${lastErr}`, 0, 2800, false);
+        srPost({ type: 'sr-file-uploaded', ok: false, error: lastErr || '上传失败' });
+      }
+    } finally {
+      uploadRunning = false;
+      activeUploadXHR = null;
+    }
+  }
+
+  function enqueueUploadFiles(files: FileList | File[], targetDir = 'desktop') {
+    const arr = Array.from(files);
+    if (!arr.length) return;
     for (const f of arr) {
-      showUploadProgress(`正在发送：${f.name}`, 2);
-      const res = await uploadSingleFile(f, targetDir);
-      if (res.ok) {
-        okCount++;
-        lastDir = res.dirLabel || lastDir;
-        lastName = res.name || f.name;
-      } else {
-        showUploadProgress(`传输失败：${f.name}`, 0, 2600);
-        srPost({ type: 'sr-file-uploaded', ok: false, name: f.name, error: res.error || '上传失败' });
-        return;
+      uploadQueue.push({ file: f, targetDir: targetDir || 'desktop' });
+    }
+    void drainUploadQueue();
+  }
+
+  function extractDroppedRegularFiles(dt: DataTransfer | null): { files: File[]; skippedDirs: number } {
+    if (!dt) return { files: [], skippedDirs: 0 };
+    const files: File[] = [];
+    let skippedDirs = 0;
+    if (dt.items && dt.items.length > 0) {
+      for (const item of Array.from(dt.items)) {
+        if (item.kind !== 'file') continue;
+        const entry = (item as DataTransferItem & { webkitGetAsEntry?: () => { isDirectory?: boolean } | null }).webkitGetAsEntry?.();
+        if (entry && entry.isDirectory) {
+          skippedDirs++;
+          continue;
+        }
+        const f = item.getAsFile();
+        if (f) files.push(f);
+      }
+      if (files.length > 0 || skippedDirs > 0) {
+        return { files, skippedDirs };
       }
     }
-    const summary = okCount === 1 ? `已发送到对方${lastDir}：${lastName}` : `已发送 ${okCount} 个文件到对方${lastDir}`;
-    showUploadProgress(summary, 100, 2400);
-    srPost({ type: 'sr-file-uploaded', ok: true, count: okCount, name: lastName, dirLabel: lastDir, msg: summary });
+    return { files: Array.from(dt.files || []), skippedDirs: 0 };
   }
 
   let dragDepth = 0;
@@ -1471,31 +1698,63 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
     }
     e.preventDefault();
     clearDropOverlay();
-    if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
-      void uploadFileList(e.dataTransfer.files, 'desktop');
+    const { files, skippedDirs } = extractDroppedRegularFiles(e.dataTransfer);
+    if (skippedDirs > 0) {
+      srPost({
+        type: 'sr-toast',
+        msg:
+          files.length > 0
+            ? `已跳过 ${skippedDirs} 个文件夹（暂不支持直接拖拽文件夹），正在上传其余 ${files.length} 个文件`
+            : '暂不支持直接拖拽文件夹，请压缩为 ZIP 或选择文件上传',
+        isErr: files.length === 0,
+      });
+    }
+    if (files.length > 0) {
+      enqueueUploadFiles(files, 'desktop');
     }
   });
 
-  // Hidden zero-size iframe for authenticated streaming file downloads (never navigates viewer iframe on error!)
-  const dlFrame = document.createElement('iframe');
-  dlFrame.style.display = 'none';
-  dlFrame.setAttribute('aria-hidden', 'true');
-  stage.appendChild(dlFrame);
-
-  // ==================== Parent Control Center postMessage Bridge ====================
-  function isAllowedParentOrigin(origin: string): boolean {
-    if (!origin) return false;
+  async function downloadRemoteFile(filePath: string, displayName?: string) {
+    const label = displayName || filePath.split(/[\\/]/).pop() || '文件';
+    const url = `/api/files/download?path=${encodeURIComponent(filePath)}&_dl=${Date.now()}`;
     try {
-      const u = new URL(origin);
-      const h = (u.hostname || '').toLowerCase();
-      return (u.protocol === 'http:' || u.protocol === 'https:') && (h === '127.0.0.1' || h === 'localhost' || h === '[::1]');
+      const head = await fetch(url, { method: 'HEAD', cache: 'no-store' });
+      if (!head.ok) {
+        const msg =
+          head.status === 401
+            ? '远程会话已过期，请重连后再下载文件'
+            : head.status === 403
+              ? '无权访问该远端文件路径'
+              : head.status === 404
+                ? `远端文件不存在或已被移除：${label}`
+                : `下载失败 (HTTP ${head.status})`;
+        srPost({ type: 'sr-toast', msg, isErr: true });
+        return;
+      }
     } catch {
-      return false;
+      srPost({ type: 'sr-toast', msg: '无法连接对方主机，文件下载失败', isErr: true });
+      return;
     }
+    // Use a per-download temporary hidden iframe so concurrent downloads never cancel one another
+    const tmpFrame = document.createElement('iframe');
+    tmpFrame.style.display = 'none';
+    tmpFrame.setAttribute('aria-hidden', 'true');
+    stage.appendChild(tmpFrame);
+    tmpFrame.src = url;
+    srPost({ type: 'sr-toast', msg: `开始下载：${label}` });
+    window.setTimeout(() => {
+      try {
+        tmpFrame.remove();
+      } catch {
+        // ignore
+      }
+    }, 60000);
   }
 
+  // ==================== Parent Control Center postMessage Bridge ====================
   window.addEventListener('message', (e: MessageEvent) => {
     if (!e || e.source !== window.parent || !isAllowedParentOrigin(e.origin)) return;
+    verifiedParentOrigin = e.origin;
     const d = e.data as Record<string, unknown> | null;
     if (!d || typeof d.type !== 'string') return;
     if (d.type === 'sr-get-status') {
@@ -1508,20 +1767,30 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
     } else if (d.type === 'sr-focus-stage') {
       focusInputTarget();
     } else if (d.type === 'sr-set-cursor-mode') {
-      const cur = d.remoteCursor ? 'none' : 'default';
+      activeRemoteCursor = !!d.remoteCursor;
+      const cur = activeRemoteCursor ? 'none' : 'default';
       canvas.style.cursor = cur;
       rtcVideo.style.cursor = cur;
     } else if (d.type === 'sr-set-prefs' || d.type === 'sr-set-stream' || d.type === 'sr-set-codec') {
       const cfg: Record<string, unknown> = { type: 'config' };
-      if (d.fps) cfg.fps = Number(d.fps);
-      if (d.maxMbps) cfg.maxMbps = Number(d.maxMbps);
+      if (d.fps) {
+        activeFps = Number(d.fps);
+        cfg.fps = activeFps;
+      }
+      if (d.maxMbps) {
+        activeMaxMbps = Number(d.maxMbps);
+        cfg.maxMbps = activeMaxMbps;
+      }
       if ('maxBitrateMbps' in d) {
-        cfg.maxMbps = d.maxBitrateMbps ? Number(d.maxBitrateMbps) : 20;
+        activeMaxMbps = d.maxBitrateMbps ? Number(d.maxBitrateMbps) : 20;
+        cfg.maxMbps = activeMaxMbps;
       }
       let needRenegotiate = false;
       if (d.codec) {
         const c = String(d.codec).toLowerCase();
         if (c === 'h265' || c === 'hevc') {
+          h264Failed = false;
+          userForcedJPEG = false;
           if (!hostMeta.h265 || !viewerSupportsH265()) {
             srPost({
               type: 'sr-toast',
@@ -1530,19 +1799,23 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
                 : '当前控制端渲染环境暂不支持 H.265 WebRTC 解码，已自动使用 H.264',
             });
             codecPref = 'h264';
-            userForcedJPEG = false;
+            cfg.codec = 'h264';
             needRenegotiate = true;
           } else {
             codecPref = 'h265';
-            userForcedJPEG = false;
+            cfg.codec = 'h265';
             needRenegotiate = true;
           }
         } else if (c === 'h264') {
+          h264Failed = false;
           codecPref = 'h264';
+          cfg.codec = 'h264';
           userForcedJPEG = false;
           needRenegotiate = true;
         } else if (c === 'auto') {
+          h264Failed = false;
           codecPref = 'auto';
+          cfg.codec = hostMeta.h265 && viewerSupportsH265() ? 'h265' : 'h264';
           userForcedJPEG = false;
           needRenegotiate = true;
         } else if (c === 'jpeg') {
@@ -1560,6 +1833,7 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
         startWebRTC(hostMeta.iceServers).catch(() => {});
       } else if (Object.keys(cfg).length > 1) {
         sendCtrl(cfg);
+        if (needRenegotiate) sendCtrl({ type: 'keyframe' });
       }
       pushStatusToParent();
     } else if (d.type === 'sr-set-view-mode' || d.type === 'sr-set-view') {
@@ -1629,7 +1903,8 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
         }
       }, 45);
     } else if (d.type === 'sr-set-auto-lock') {
-      sendCtrl({ type: 'config', autoLockOnDisconnect: !!d.enabled });
+      activeAutoLock = !!d.enabled;
+      sendCtrl({ type: 'config', autoLockOnDisconnect: activeAutoLock });
     } else if (d.type === 'sr-host-op' && d.op) {
       fetch('/sr-host-op', {
         method: 'POST',
@@ -1660,11 +1935,14 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
         });
     } else if (d.type === 'sr-file-upload-files' && Array.isArray(d.files)) {
       const files = (d.files as unknown[]).filter((x): x is File => x instanceof File || (typeof Blob !== 'undefined' && x instanceof Blob));
+      srPost({ type: 'sr-file-upload-ack', count: files.length });
       if (files.length > 0) {
-        void uploadFileList(files, typeof d.dir === 'string' && d.dir ? d.dir : 'desktop');
+        enqueueUploadFiles(files, typeof d.dir === 'string' && d.dir ? d.dir : 'desktop');
       }
+    } else if (d.type === 'sr-file-upload-cancel') {
+      cancelActiveUploads();
     } else if (d.type === 'sr-file-download' && typeof d.path === 'string' && d.path) {
-      dlFrame.src = `/api/files/download?path=${encodeURIComponent(d.path)}&_dl=${Date.now()}`;
+      void downloadRemoteFile(d.path, typeof d.name === 'string' ? d.name : undefined);
     }
   });
 
