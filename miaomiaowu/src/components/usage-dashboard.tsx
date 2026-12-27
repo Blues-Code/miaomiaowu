@@ -1020,7 +1020,7 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                   onClick={() => setListView("subs")}
                 >
                   <LayoutGrid size={12} />
-                  成员矩阵
+                  {single ? "设备控制台" : "成员矩阵"}
                 </button>
                 <button
                   type="button"
@@ -1081,7 +1081,7 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
           {listView === "groups" && profile.data?.is_admin ? (
             <ProviderGroupMatrix />
           ) : listView === "terminals" ? (
-            profile.data?.is_admin && live ? (
+            live ? (
               <FleetSummary live={live} layout="rosterOnly" />
             ) : (
             <div className={s.allTerminalsWrap}>
@@ -1687,7 +1687,11 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
         {live && (
           <div
             className={s.analyticsBand}
-            data-single={!profile.data?.is_admin ? "true" : undefined}
+            data-single={
+              !profile.data?.is_admin && totalDesktopCount === 0
+                ? "true"
+                : undefined
+            }
           >
             <div className={s.analyticsPrimary}>
               <Trends
@@ -1725,7 +1729,7 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                 }
               />
             </div>
-            {profile.data?.is_admin && (
+            {(profile.data?.is_admin || totalDesktopCount > 0) && (
               <div className={s.analyticsSide}>
                 <FleetSummary live={live} layout="scoresOnly" />
               </div>

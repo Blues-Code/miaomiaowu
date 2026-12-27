@@ -157,7 +157,19 @@ export function RouteControls({ d }: { d: Device }) {
     }
   }, [d.state, d.action, d.cold, d.warm, d.ip, d.node, d.routes, d.values]);
 
-  if (!d.routes) return null;
+  if (!d.routes) {
+    return (
+      <section className={s.panel}>
+        <DeviceSummary d={d} stale={true} flashKey={flashKey} />
+        <div className={s.tools}>
+          <span className={s.fbChip} data-tone="warn">
+            <AlertTriangle size={12} />
+            设备当前离线或正在同步线路列表，上线后自动恢复测速、切线与远程刷新控制
+          </span>
+        </div>
+      </section>
+    );
+  }
   const stale = Date.now() / 1000 - d.received > 130;
   const busy = posting || d.state === "queued" || d.state === "working";
   const blocked = busy || stale;

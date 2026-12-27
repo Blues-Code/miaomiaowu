@@ -356,15 +356,16 @@ export function FleetSummary({
     blockedNodes?: string[];
   };
   const isAdmin = Boolean(live.host);
+  const mobileScope = isAdmin ? "admin" : "user";
   const blockedNodes = liveExt.blockedNodes ?? [];
   const nowSec = Math.max(live.time, Date.now() / 1000);
 
   const mobileQuery = useMobileDevices(
-    isAdmin,
-    "admin",
+    true,
+    mobileScope,
     reportingPhoneId !== null,
   );
-  const mobileActions = useMobileDeviceActions("admin");
+  const mobileActions = useMobileDeviceActions(mobileScope);
   const mobileList: MobileDeviceRecord[] = mobileQuery.isError
     ? []
     : (mobileQuery.data ?? []).filter((d) => d.status !== "pending");
@@ -760,7 +761,7 @@ export function FleetSummary({
         <div className={s.fleetHead}>
           <h2>
             <Network size={18} />
-            全局节点评分
+            {isAdmin ? "全局节点评分" : "可用节点评分"}
           </h2>
           <span>
             {voters < 2
