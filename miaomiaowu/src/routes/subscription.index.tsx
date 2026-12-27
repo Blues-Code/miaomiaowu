@@ -1838,11 +1838,9 @@ function SubscriptionPage() {
                         <p>每台手机一码独立登记，可按单台查看机型与吊销</p>
                       </div>
                     </div>
-                    {profile?.is_admin && (
-                      <Link to='/' className={s.phonesHeadLink}>
-                        监控中心管理 →
-                      </Link>
-                    )}
+                    <Link to='/' className={s.phonesHeadLink}>
+                      {profile?.is_admin ? '监控中心管理 →' : '前往监控中心 →'}
+                    </Link>
                   </div>
 
                   {/* Unified Mobile Client Selector Pills */}

@@ -633,6 +633,26 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
             data={live}
             busy={busy}
             probe={() => trigger("probe")}
+            terminals={{
+              onlineDesktops: onlineDesktopCount,
+              totalDesktops: totalDesktopCount,
+              onlineMobiles: onlineMobileCount,
+              totalMobiles: totalMobileCount,
+              items: [
+                ...allDesktops.map(({ device }) => ({
+                  id: device.device,
+                  name: device.displayName || device.alias || device.hostname || "未命名电脑",
+                  kind: "desktop" as const,
+                  online: live.time - device.received <= DESKTOP_FRESH_SECS,
+                })),
+                ...activeMobileList.map((m) => ({
+                  id: m.id,
+                  name: m.label || "手机",
+                  kind: "mobile" as const,
+                  online: Boolean(m.vpnOnline),
+                })),
+              ],
+            }}
             traffic={{
               title: active?.name ?? (single ? rows[0].name : "全部订阅"),
               total: fmt(current.total),
@@ -845,7 +865,7 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
               : "正在读取监控数据…"}
           </p>
         )}
-        {!live?.host && (
+        {!live && (
         <section className={s.hero}>
           <div className={s.stats}>
             <div className={s.caption}>
