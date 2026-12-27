@@ -107,6 +107,30 @@ func TestBGRAToNV12AndAnnexBHelpers(t *testing.T) {
 		t.Fatalf("expected white UV~128, got U=%d V=%d", nv12[16], nv12[17])
 	}
 
+	// Multi-core 1080p BGRA -> NV12 path (1:1 and scaled) must convert all rows cleanly
+	const fw, fh = 1920, 1080
+	fullBGRA := make([]byte, fw*fh*4)
+	for i := 0; i < len(fullBGRA); i += 4 {
+		fullBGRA[i], fullBGRA[i+1], fullBGRA[i+2], fullBGRA[i+3] = 255, 255, 255, 255
+	}
+	fullNV12 := make([]byte, fw*fh*3/2)
+	convertBGRAToNV12(fullBGRA, fw*4, fw, fh, fullNV12, fw, fh)
+	for _, idx := range []int{0, fw*fh/2 + 10, fw*fh - 1} {
+		if fullNV12[idx] < 230 || fullNV12[idx] > 240 {
+			t.Fatalf("1080p parallel Y[%d]=%d out of white range", idx, fullNV12[idx])
+		}
+	}
+	for _, idx := range []int{fw * fh, fw*fh + fw*fh/4, len(fullNV12) - 1} {
+		if fullNV12[idx] < 124 || fullNV12[idx] > 132 {
+			t.Fatalf("1080p parallel UV[%d]=%d out of neutral range", idx, fullNV12[idx])
+		}
+	}
+	scaledNV12 := make([]byte, 1280*720*3/2)
+	convertBGRAToNV12(fullBGRA, fw*4, fw, fh, scaledNV12, 1280, 720)
+	if scaledNV12[0] < 230 || scaledNV12[1280*720-1] < 230 || scaledNV12[len(scaledNV12)-1] < 124 {
+		t.Fatalf("scaled parallel NV12 mismatch: y0=%d yEnd=%d uvEnd=%d", scaledNV12[0], scaledNV12[1280*720-1], scaledNV12[len(scaledNV12)-1])
+	}
+
 	// Annex-B SPS/PPS caching & prepending onto bare IDR
 	spsPpsIdr := []byte{
 		0, 0, 0, 1, 0x67, 0x4d, 0x00, 0x1f, // SPS

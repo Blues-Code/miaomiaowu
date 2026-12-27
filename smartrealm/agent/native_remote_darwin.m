@@ -77,6 +77,217 @@ void sr_mac_request_access_perm(void) {
 static pthread_mutex_t gMacDispNameLock = PTHREAD_MUTEX_INITIALIZER;
 static NSDictionary<NSNumber *, NSString *> *gMacDispNames = nil;
 
+// ==================== Native macOS Retina 2x Virtual Display (CGVirtualDisplay) ====================
+// Exact method signatures verified against macOS CoreGraphics.framework runtime type encodings.
+
+@protocol SRCGVirtualDisplayDescriptor <NSObject>
+@property (nonatomic, copy) NSString *name;
+@property (nonatomic) unsigned int maxPixelsWide;
+@property (nonatomic) unsigned int maxPixelsHigh;
+@property (nonatomic) CGSize sizeInMillimeters;
+@property (nonatomic) unsigned int productID;
+@property (nonatomic) unsigned int vendorID;
+@property (nonatomic) unsigned int serialNum;
+@property (nonatomic, strong) dispatch_queue_t queue;
+@property (nonatomic) CGPoint redPrimary;
+@property (nonatomic) CGPoint greenPrimary;
+@property (nonatomic) CGPoint bluePrimary;
+@property (nonatomic) CGPoint whitePoint;
+@property (nonatomic, copy) void (^terminationHandler)(id, NSError *);
+@end
+
+@protocol SRCGVirtualDisplayMode <NSObject>
+- (instancetype)initWithWidth:(unsigned int)width height:(unsigned int)height refreshRate:(double)refreshRate;
+@end
+
+@protocol SRCGVirtualDisplaySettings <NSObject>
+@property (nonatomic) unsigned int hiDPI;
+@property (nonatomic, strong) NSArray *modes;
+@end
+
+@protocol SRCGVirtualDisplay <NSObject>
+- (instancetype)initWithDescriptor:(id)descriptor;
+- (BOOL)applySettings:(id)settings;
+@property (nonatomic, readonly) CGDirectDisplayID displayID;
+@end
+
+static pthread_mutex_t gMacVirtLock = PTHREAD_MUTEX_INITIALIZER;
+static id<SRCGVirtualDisplay> gMacVirtualDisplay = nil;
+static CGDirectDisplayID gMacVirtualDisplayID = 0;
+static CGDirectDisplayID gMacVirtMirroredOrigID = 0;
+
+static BOOL srMacIsDisplayActive(CGDirectDisplayID target) {
+    if (target == 0) return NO;
+    CGDirectDisplayID ids[16];
+    uint32_t count = 0;
+    if (CGGetActiveDisplayList(16, ids, &count) != kCGErrorSuccess) return NO;
+    for (uint32_t i = 0; i < count; i++) {
+        if (ids[i] == target) return YES;
+    }
+    return NO;
+}
+
+void sr_mac_destroy_virtual_display(void) {
+    @autoreleasepool {
+        pthread_mutex_lock(&gMacVirtLock);
+        CGDirectDisplayID mirroredOrig = gMacVirtMirroredOrigID;
+        id<SRCGVirtualDisplay> oldDisp = gMacVirtualDisplay;
+        gMacVirtMirroredOrigID = 0;
+        gMacVirtualDisplayID = 0;
+        gMacVirtualDisplay = nil;
+        pthread_mutex_unlock(&gMacVirtLock);
+
+        if (mirroredOrig != 0) {
+            CGDisplayConfigRef cfg = NULL;
+            if (CGBeginDisplayConfiguration(&cfg) == kCGErrorSuccess && cfg) {
+                CGConfigureDisplayMirrorOfDisplay(cfg, mirroredOrig, kCGNullDirectDisplay);
+                CGCompleteDisplayConfiguration(cfg, kCGConfigureForSession);
+            }
+        }
+        if (oldDisp) {
+            oldDisp = nil;
+            usleep(180000);
+        }
+    }
+}
+
+uint32_t sr_mac_create_virtual_display(int logW, int logH, int refreshHz, int hiDPI, int mirror, uint32_t origDispID) {
+    @autoreleasepool {
+        Class descCls = NSClassFromString(@"CGVirtualDisplayDescriptor");
+        Class modeCls = NSClassFromString(@"CGVirtualDisplayMode");
+        Class settingsCls = NSClassFromString(@"CGVirtualDisplaySettings");
+        Class dispCls = NSClassFromString(@"CGVirtualDisplay");
+        if (!descCls || !modeCls || !settingsCls || !dispCls) {
+            NSLog(@"native-remote: CGVirtualDisplay classes unavailable on this macOS version");
+            return 0;
+        }
+
+        if (logW < 1024) logW = 1440;
+        if (logH < 640) logH = 900;
+        if (hiDPI) {
+            if (logW > 1920) logW = 1920;
+            if (logH > 1200) logH = 1200;
+        } else {
+            if (logW > 3840) logW = 3840;
+            if (logH > 2160) logH = 2160;
+        }
+        logW = (logW / 2) * 2;
+        logH = (logH / 2) * 2;
+        double hz = (refreshHz >= 30 && refreshHz <= 120) ? (double)refreshHz : 60.0;
+        unsigned int scale = hiDPI ? 2u : 1u;
+        unsigned int physW = (unsigned int)logW * scale;
+        unsigned int physH = (unsigned int)logH * scale;
+
+        // Clean up any existing virtual display first
+        sr_mac_destroy_virtual_display();
+
+        id<SRCGVirtualDisplayDescriptor> desc = [[descCls alloc] init];
+        if (!desc) return 0;
+        desc.name = @"灵域 Retina 超级屏";
+        desc.maxPixelsWide = physW;
+        desc.maxPixelsHigh = physH;
+        // ~220 PPI Retina physical dimensions so macOS automatically favors crisp HiDPI scaling
+        desc.sizeInMillimeters = CGSizeMake((double)physW / 220.0 * 25.4, (double)physH / 220.0 * 25.4);
+        desc.vendorID = 0x5352;
+        desc.productID = 0x5252;
+        desc.serialNum = 0x0001;
+        desc.redPrimary = CGPointMake(0.64, 0.33);
+        desc.greenPrimary = CGPointMake(0.30, 0.60);
+        desc.bluePrimary = CGPointMake(0.15, 0.06);
+        desc.whitePoint = CGPointMake(0.3127, 0.3290);
+        desc.queue = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
+        desc.terminationHandler = ^(id disp, NSError *err) {
+            (void)disp;
+            NSLog(@"native-remote: CGVirtualDisplay terminated: %@", err ? err.localizedDescription : @"ok");
+        };
+
+        id<SRCGVirtualDisplay> vdisp = [[dispCls alloc] initWithDescriptor:desc];
+        if (!vdisp) {
+            NSLog(@"native-remote: CGVirtualDisplay initWithDescriptor returned nil");
+            return 0;
+        }
+
+        id<SRCGVirtualDisplaySettings> settings = [[settingsCls alloc] init];
+        settings.hiDPI = hiDPI ? 1u : 0u;
+        NSMutableArray *modes = [NSMutableArray array];
+        id primaryMode = [[modeCls alloc] initWithWidth:(unsigned int)logW height:(unsigned int)logH refreshRate:hz];
+        if (primaryMode) [modes addObject:primaryMode];
+        // Include a secondary standard HiDPI fallback mode if smaller than primary
+        if (logW > 1440 && logH > 900) {
+            id m2 = [[modeCls alloc] initWithWidth:1440 height:900 refreshRate:hz];
+            if (m2) [modes addObject:m2];
+        }
+        settings.modes = modes;
+
+        if (![vdisp applySettings:settings]) {
+            NSLog(@"native-remote: CGVirtualDisplay applySettings failed");
+            return 0;
+        }
+
+        CGDirectDisplayID vid = vdisp.displayID;
+        if (vid == 0) {
+            NSLog(@"native-remote: CGVirtualDisplay displayID == 0");
+            return 0;
+        }
+
+        // Wait up to 900ms for WindowServer to activate the new virtual display
+        BOOL ready = NO;
+        for (int i = 0; i < 22; i++) {
+            if (srMacIsDisplayActive(vid)) {
+                ready = YES;
+                break;
+            }
+            usleep(40000);
+        }
+        if (!ready) {
+            NSLog(@"native-remote: CGVirtualDisplay %u did not become active in time", vid);
+            return 0;
+        }
+
+        // Optionally mirror the original 1x/headless display onto this 2x virtual display so all
+        // existing windows on a headless Mac mini render immediately in crisp Retina 2x in place!
+        CGDirectDisplayID mirroredOrig = 0;
+        if (mirror) {
+            CGDirectDisplayID targetOrig = origDispID;
+            if (targetOrig == 0 || targetOrig == vid) {
+                CGDirectDisplayID ids[16];
+                uint32_t cnt = 0;
+                if (CGGetActiveDisplayList(16, ids, &cnt) == kCGErrorSuccess) {
+                    for (uint32_t i = 0; i < cnt; i++) {
+                        if (ids[i] != vid) {
+                            targetOrig = ids[i];
+                            break;
+                        }
+                    }
+                }
+            }
+            if (targetOrig != 0 && targetOrig != vid && srMacIsDisplayActive(targetOrig)) {
+                CGDisplayConfigRef cfg = NULL;
+                if (CGBeginDisplayConfiguration(&cfg) == kCGErrorSuccess && cfg) {
+                    if (CGConfigureDisplayMirrorOfDisplay(cfg, targetOrig, vid) == kCGErrorSuccess) {
+                        if (CGCompleteDisplayConfiguration(cfg, kCGConfigureForSession) == kCGErrorSuccess) {
+                            mirroredOrig = targetOrig;
+                            usleep(180000);
+                        }
+                    } else {
+                        CGCancelDisplayConfiguration(cfg);
+                    }
+                }
+            }
+        }
+
+        pthread_mutex_lock(&gMacVirtLock);
+        gMacVirtualDisplay = vdisp;
+        gMacVirtualDisplayID = vid;
+        gMacVirtMirroredOrigID = mirroredOrig;
+        pthread_mutex_unlock(&gMacVirtLock);
+
+        NSLog(@"native-remote: created Retina virtual display id=%u (%dx%d hiDPI=%d mirroredOrig=%u)",
+              vid, logW, logH, hiDPI, mirroredOrig);
+        return (uint32_t)vid;
+    }
+}
+
 static void srMacRefreshDisplayNamesOnMain(void) {
     NSMutableDictionary<NSNumber *, NSString *> *map = [NSMutableDictionary dictionary];
     for (NSScreen *scr in [NSScreen screens]) {
@@ -125,6 +336,9 @@ char *sr_mac_list_displays_json(void) {
             return strdup("[]");
         }
         CGDirectDisplayID mainID = CGMainDisplayID();
+        pthread_mutex_lock(&gMacVirtLock);
+        CGDirectDisplayID virtID = gMacVirtualDisplayID;
+        pthread_mutex_unlock(&gMacVirtLock);
         NSMutableArray *arr = [NSMutableArray arrayWithCapacity:count];
         for (uint32_t i = 0; i < count; i++) {
             CGDirectDisplayID did = ids[i];
@@ -138,7 +352,8 @@ char *sr_mac_list_displays_json(void) {
             double scale = (bounds.size.width > 0) ? ((double)pw / (double)bounds.size.width) : 1.0;
             if (scale < 1.0) scale = 1.0;
 
-            NSString *name = cachedNames[@(did)];
+            BOOL isVirt = (virtID != 0 && did == virtID);
+            NSString *name = isVirt ? @"灵域 Retina 超级屏" : cachedNames[@(did)];
             if (!name || name.length == 0) {
                 name = (did == mainID) ? @"主显示器" : [NSString stringWithFormat:@"显示器 %u", i + 1];
             }
@@ -152,7 +367,7 @@ char *sr_mac_list_displays_json(void) {
                 @"scale": @(scale),
                 @"refreshHz": @((int)llround(hz)),
                 @"isPrimary": @(did == mainID),
-                @"isVirtual": @(NO),
+                @"isVirtual": @(isVirt),
                 @"x": @((int)bounds.origin.x),
                 @"y": @((int)bounds.origin.y),
             }];
@@ -535,7 +750,7 @@ static void srVTOutputCallback(void *outputCallbackRefCon,
         VTSessionSetProperty(self.vtSession, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_Main_AutoLevel);
         VTSessionSetProperty(self.vtSession, kVTCompressionPropertyKey_H264EntropyMode, kVTH264EntropyMode_CABAC);
     }
-    VTSessionSetProperty(self.vtSession, kVTCompressionPropertyKey_Quality, (__bridge CFNumberRef)@(0.85));
+    VTSessionSetProperty(self.vtSession, kVTCompressionPropertyKey_Quality, (__bridge CFNumberRef)@(0.90));
     [self applyVTRateLimits];
     VTCompressionSessionPrepareToEncodeFrames(self.vtSession);
     self.forceNextKey = YES;

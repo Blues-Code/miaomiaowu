@@ -579,8 +579,11 @@ func (e *winMFH264Encoder) encodeAsync(inSample uintptr, stopCh <-chan struct{})
 
 	inputDeadline := time.Now().Add(250 * time.Millisecond)
 	var outDeadline time.Time
+	var spinUntil time.Time
 	if fed {
-		outDeadline = time.Now().Add(25 * time.Millisecond)
+		now := time.Now()
+		outDeadline = now.Add(25 * time.Millisecond)
+		spinUntil = now.Add(2 * time.Millisecond)
 	}
 
 	for {
@@ -597,6 +600,12 @@ func (e *winMFH264Encoder) encodeAsync(inSample uintptr, stopCh <-chan struct{})
 			if fed {
 				if len(frames) > 0 || now.After(outDeadline) {
 					return frames, keys, nil
+				}
+				// GPU hardware MFTs (NVENC/QSV/AMF) typically finish in 0.8-2ms: spin-yield briefly
+				// before sleeping 1ms so frames avoid OS timer wake-up jitter.
+				if now.Before(spinUntil) {
+					runtime.Gosched()
+					continue
 				}
 			} else if now.After(inputDeadline) {
 				return frames, keys, fmt.Errorf("Async MFT 等待 METransformNeedInput 超时")
@@ -621,7 +630,9 @@ func (e *winMFH264Encoder) encodeAsync(inSample uintptr, stopCh <-chan struct{})
 				if err := feedIfReady(); err != nil {
 					return frames, keys, err
 				}
-				outDeadline = time.Now().Add(25 * time.Millisecond)
+				now := time.Now()
+				outDeadline = now.Add(25 * time.Millisecond)
+				spinUntil = now.Add(2 * time.Millisecond)
 			}
 		case meTransformHaveOutput:
 			data, isKey, perr := e.pullOneOutput()

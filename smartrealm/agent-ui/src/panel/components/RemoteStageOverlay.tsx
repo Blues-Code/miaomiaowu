@@ -37,6 +37,7 @@ export interface RemoteStageSession {
   needCodeOnRetry?: boolean;
   retryBusy?: boolean;
   autoRetriedAuth?: boolean;
+  autoHiDPITried?: boolean;
   fpsUserChosen: boolean;
   accessibility: boolean;
   screenRecording?: boolean;
@@ -763,9 +764,32 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
             : undefined;
           const screenRecFalse = d.screenRecording === false && !matched.videoReady;
           if (screenRecFalse) clearSessionTimers(sid);
+          const nextPlatform = d.platform ? String(d.platform) : matched.platform;
+          const effDisplays = nextDisplays ?? matched.displays;
+          let shouldAutoRetina = false;
+          let autoLogW = 1512;
+          let autoLogH = 944;
+          if (
+            !matched.autoHiDPITried &&
+            nextPlatform === 'macos' &&
+            effDisplays.length === 1 &&
+            !effDisplays[0].isVirtual &&
+            d.screenRecording !== false
+          ) {
+            const ad = effDisplays[0];
+            const loc = getLocalViewportNativeRes();
+            const is1xHost = (Number(ad.pixelWidth) || Number(ad.width) || 0) <= (Number(ad.width) || 0) * 1.05;
+            const hasNativeHiDPI = Array.isArray(ad.modes) && ad.modes.some((m) => Number(m[2]) >= 2);
+            if (loc.dpr >= 1.5 && is1xHost && !hasNativeHiDPI) {
+              shouldAutoRetina = true;
+              autoLogW = Math.min(1920, Math.max(1280, Math.round(loc.w / loc.dpr / 2) * 2));
+              autoLogH = Math.min(1200, Math.max(800, Math.round(loc.h / loc.dpr / 2) * 2));
+            }
+          }
           updateSession(sid, (s) => {
             const displays = nextDisplays ?? s.displays;
             const activeDisplayId = d.activeDisplayId ? String(d.activeDisplayId) : s.activeDisplayId;
+            const platform = d.platform ? String(d.platform) : s.platform;
             let nextFps = s.prefs.fps;
             if (!s.fpsUserChosen && displays.length) {
               const ad = displays.find((x) => x.id === activeDisplayId) || displays[0];
@@ -783,7 +807,8 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
               ...s,
               displays,
               activeDisplayId,
-              platform: d.platform ? String(d.platform) : s.platform,
+              platform,
+              autoHiDPITried: s.autoHiDPITried || shouldAutoRetina,
               accessibility: typeof d.accessibility === 'boolean' ? d.accessibility : s.accessibility,
               screenRecording: typeof d.screenRecording === 'boolean' ? d.screenRecording : s.screenRecording,
               connectError: nextErr,
@@ -801,6 +826,15 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
               prefs: nextFps !== s.prefs.fps ? { ...s.prefs, fps: nextFps } : s.prefs,
             };
           });
+          if (shouldAutoRetina) {
+            window.setTimeout(() => {
+              frameCmd(
+                'sr-create-virtual-display',
+                { width: autoLogW, height: autoLogH, refreshHz: 60, hiDPI: true, mirror: true, auto: true },
+                sid,
+              );
+            }, 350);
+          }
         } else if (d.type === 'sr-toast' && d.msg) {
           onToast(String(d.msg), !!d.isErr);
         } else if (d.type === 'sr-remote-clipboard' && typeof d.text === 'string' && d.text) {
@@ -1032,6 +1066,20 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
         return;
       }
       const wantHi = activeSess.platform === 'macos' && loc.dpr >= 1.5;
+      const hasNativeHiDPI = cur.modes.some((m) => Number(m[2]) >= 2);
+      if (wantHi && !hasNativeHiDPI && !cur.isVirtual) {
+        const logW = Math.min(1920, Math.max(1280, Math.round(loc.w / loc.dpr / 2) * 2));
+        const logH = Math.min(1200, Math.max(800, Math.round(loc.h / loc.dpr / 2) * 2));
+        frameCmd('sr-create-virtual-display', {
+          width: logW,
+          height: logH,
+          refreshHz: 60,
+          hiDPI: true,
+          mirror: true,
+        });
+        onToast(`正在开启 Retina 2x 超级屏（${logW}×${logH} @ 2x）…`);
+        return;
+      }
       const targetW = activeSess.platform === 'macos' ? Math.round(loc.w / loc.dpr) : loc.w;
       const targetH = activeSess.platform === 'macos' ? Math.round(loc.h / loc.dpr) : loc.h;
       let best = cur.modes[0];
@@ -1114,6 +1162,9 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
     const locRes = getLocalViewportNativeRes();
     const curW = curDisp ? Number(curDisp.pixelWidth) || Number(curDisp.width) || 0 : 0;
     const curH = curDisp ? Number(curDisp.pixelHeight) || Number(curDisp.height) || 0 : 0;
+    const hasVirtualDisp = disps.some((d) => d.isVirtual);
+    const idealRetinaLogW = Math.min(1920, Math.max(1280, Math.round(locRes.w / Math.max(1, locRes.dpr) / 2) * 2));
+    const idealRetinaLogH = Math.min(1200, Math.max(800, Math.round(locRes.h / Math.max(1, locRes.dpr) / 2) * 2));
     const isMatched =
       curW > 0 &&
       Math.abs(curW - locRes.w) <= 64 &&
@@ -1921,6 +1972,37 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
                             <span>{`匹配本机最接近分辨率（${locRes.w} × ${locRes.h}）`}</span>
                           </span>
                         </button>
+                        {activeSess?.platform === 'macos' && (
+                          <button
+                            className="rc-item"
+                            type="button"
+                            onClick={() => {
+                              if (hasVirtualDisp) {
+                                frameCmd('sr-destroy-virtual-display');
+                                onToast('正在关闭 Retina 超级屏并恢复原始显示…');
+                              } else {
+                                frameCmd('sr-create-virtual-display', {
+                                  width: idealRetinaLogW,
+                                  height: idealRetinaLogH,
+                                  refreshHz: 60,
+                                  hiDPI: true,
+                                  mirror: true,
+                                });
+                                onToast(`正在开启 Retina 2x 超级屏（${idealRetinaLogW}×${idealRetinaLogH} @ 2x）…`);
+                              }
+                              closeCtrlMenu();
+                            }}
+                          >
+                            <span className="rc-left">
+                              {chk(hasVirtualDisp)}
+                              <span>
+                                {hasVirtualDisp
+                                  ? '关闭 Retina 2x 超级屏（恢复原始显示）'
+                                  : `开启 Retina 2x 超级屏（${idealRetinaLogW}×${idealRetinaLogH} @ 2x）`}
+                              </span>
+                            </span>
+                          </button>
+                        )}
                         {curDisp && (
                           <button
                             className="rc-item"

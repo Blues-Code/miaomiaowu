@@ -306,14 +306,14 @@ func (h *nativeRemoteHost) startWebRTCPeerWithCodec(parentCtx context.Context, s
 	maxMbps := h.capCfg.MaxMbps
 	h.mu.Unlock()
 	if maxMbps <= 0 {
-		maxMbps = 12
+		maxMbps = 28
 	}
 	if maxMbps > 50 {
 		maxMbps = 50
 	}
 	initMbps := maxMbps
-	if initMbps > 8 {
-		initMbps = 8
+	if initMbps > 12 {
+		initMbps = 12
 	}
 
 	pctx, cancel := context.WithCancel(parentCtx)

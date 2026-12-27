@@ -102,6 +102,8 @@ type nativeRemoteDriver interface {
 	ListDisplays() []nativeDisplay
 	ListDisplayModes(displayID string) []nativeDisplayMode
 	SetDisplayMode(displayID string, width, height, refreshHz int, hiDPI bool) error
+	CreateVirtualDisplay(logW, logH, refreshHz int, hiDPI, mirror bool, origDispID string) (string, error)
+	DestroyVirtualDisplay() error
 	StartCapture(cfg nativeCaptureConfig, onFrame func(nativeFrame)) error
 	UpdateCapture(cfg nativeCaptureConfig) error
 	SetBitrateKbps(kbps int)

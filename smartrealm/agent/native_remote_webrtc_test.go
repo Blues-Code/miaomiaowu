@@ -61,6 +61,13 @@ func (d *mockRTCRemoteDriver) SetDisplayMode(_ string, w, h, hz int, hi bool) er
 	d.mu.Unlock()
 	return nil
 }
+func (d *mockRTCRemoteDriver) CreateVirtualDisplay(w, h, hz int, hi, _ bool, _ string) (string, error) {
+	d.mu.Lock()
+	d.lastMode = nativeDisplayMode{Width: w, Height: h, RefreshHz: hz, HiDPI: hi}
+	d.mu.Unlock()
+	return "virt-1", nil
+}
+func (d *mockRTCRemoteDriver) DestroyVirtualDisplay() error { return nil }
 func (d *mockRTCRemoteDriver) StartCapture(cfg nativeCaptureConfig, onFrame func(nativeFrame)) error {
 	d.mu.Lock()
 	d.onFrame = onFrame

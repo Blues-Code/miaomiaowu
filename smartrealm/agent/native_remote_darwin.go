@@ -16,6 +16,8 @@ void sr_mac_request_access_perm(void);
 char *sr_mac_list_displays_json(void);
 char *sr_mac_list_modes_json(uint32_t displayID);
 int sr_mac_set_display_mode(uint32_t displayID, int width, int height, int refreshHz, int hiDPI);
+uint32_t sr_mac_create_virtual_display(int logW, int logH, int refreshHz, int hiDPI, int mirror, uint32_t origDispID);
+void sr_mac_destroy_virtual_display(void);
 int sr_mac_capture_start(uint32_t displayID, int fps, int maxMbps, int codec, int jpegQuality, int maxW, int maxH);
 void sr_mac_capture_update(int fps, int maxMbps, int codec, int jpegQuality, int maxW, int maxH);
 void sr_mac_capture_set_bitrate(int kbps);
@@ -181,6 +183,28 @@ func (d *darwinRemoteDriver) SetDisplayMode(displayID string, width, height, ref
 	return nil
 }
 
+func (d *darwinRemoteDriver) CreateVirtualDisplay(logW, logH, refreshHz int, hiDPI, mirror bool, origDispID string) (string, error) {
+	hi := 0
+	if hiDPI {
+		hi = 1
+	}
+	mir := 0
+	if mirror {
+		mir = 1
+	}
+	orig := parseMacDisplayID(origDispID)
+	vid := uint32(C.sr_mac_create_virtual_display(C.int(logW), C.int(logH), C.int(refreshHz), C.int(hi), C.int(mir), C.uint32_t(orig)))
+	if vid == 0 {
+		return "", fmt.Errorf("当前 macOS 系统未能创建原生 Retina 虚拟屏")
+	}
+	return strconv.FormatUint(uint64(vid), 10), nil
+}
+
+func (d *darwinRemoteDriver) DestroyVirtualDisplay() error {
+	C.sr_mac_destroy_virtual_display()
+	return nil
+}
+
 func (d *darwinRemoteDriver) StartCapture(cfg nativeCaptureConfig, onFrame func(nativeFrame)) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -197,7 +221,7 @@ func (d *darwinRemoteDriver) StartCapture(cfg nativeCaptureConfig, onFrame func(
 	}
 	mbps := cfg.MaxMbps
 	if mbps <= 0 {
-		mbps = 16
+		mbps = 28
 	}
 	q := cfg.Quality
 	if q <= 0 {
@@ -205,10 +229,10 @@ func (d *darwinRemoteDriver) StartCapture(cfg nativeCaptureConfig, onFrame func(
 	}
 	maxW, maxH := cfg.MaxWidth, cfg.MaxHeight
 	if maxW <= 0 {
-		maxW = 2560
+		maxW = 3840
 	}
 	if maxH <= 0 {
-		maxH = 1600
+		maxH = 2160
 	}
 
 	macCapCbMu.Lock()

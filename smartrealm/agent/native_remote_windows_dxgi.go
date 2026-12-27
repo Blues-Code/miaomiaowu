@@ -172,9 +172,14 @@ type winDXGICapturer struct {
 	ptrVisible  bool
 	hasPtrShape bool
 
-	// Contiguous BGRA working buffer + reusable scratch buffer for hardware cursor compositing
-	frameBuf  []byte
-	cursorBuf []byte
+	// Contiguous BGRA working buffer + tiny saved patch under hardware cursor (zero full-frame copy!)
+	frameBuf         []byte
+	savedPatch       []byte
+	savedPatchX      int
+	savedPatchY      int
+	savedPatchW      int
+	savedPatchH      int
+	savedPatchActive bool
 }
 
 // findDXGIAdapterAndOutput enumerates ALL GPU adapters via IDXGIFactory1 so hybrid/multi-GPU
@@ -391,6 +396,15 @@ func (c *winDXGICapturer) AcquireFrame(timeoutMs uint32) (bgra []byte, stride, w
 		return nil, 0, c.width, c.height, false, false, nil
 	}
 
+	// Restore previous tiny cursor patch before either reusing frameBuf or overwriting it
+	if c.savedPatchActive {
+		if !desktopChanged && !needInitialCopy && len(c.frameBuf) == c.width*c.height*4 {
+			c.restoreCursorPatch()
+		} else {
+			c.savedPatchActive = false
+		}
+	}
+
 	if (desktopChanged || needInitialCopy) && desktopRes != 0 {
 		var deskTex uintptr
 		if hr = comQueryInterface(desktopRes, &iidID3D11Texture2D, &deskTex); !hrSucceeded(hr) || deskTex == 0 {
@@ -430,17 +444,77 @@ func (c *winDXGICapturer) AcquireFrame(timeoutMs uint32) (bgra []byte, stride, w
 		return nil, 0, 0, 0, false, false, nil
 	}
 
-	// Composite hardware pointer shape onto a reusable scratch copy (0 per-frame heap alloc!)
-	out := c.frameBuf
+	// Composite hardware pointer shape in-place after saving only the tiny cursor bounding box (~4 KB vs 8-33 MB!)
 	if c.ptrVisible && c.hasPtrShape {
-		if len(c.cursorBuf) != len(c.frameBuf) {
-			c.cursorBuf = make([]byte, len(c.frameBuf))
-		}
-		copy(c.cursorBuf, c.frameBuf)
-		blendDXGIPointer(c.cursorBuf, c.width, c.height, c.ptrPos, c.ptrInfo, c.ptrShape)
-		out = c.cursorBuf
+		c.saveCursorPatch()
+		blendDXGIPointer(c.frameBuf, c.width, c.height, c.ptrPos, c.ptrInfo, c.ptrShape)
 	}
-	return out, c.width * 4, c.width, c.height, true, false, nil
+	return c.frameBuf, c.width * 4, c.width, c.height, true, false, nil
+}
+
+func (c *winDXGICapturer) saveCursorPatch() {
+	pw := int(c.ptrInfo.Width)
+	ph := int(c.ptrInfo.Height)
+	if c.ptrInfo.Type == dxgiPointerShapeMonochrome {
+		ph /= 2
+	}
+	if pw <= 0 || ph <= 0 {
+		c.savedPatchActive = false
+		return
+	}
+	x0 := int(c.ptrPos.X)
+	y0 := int(c.ptrPos.Y)
+	x1 := x0 + pw
+	y1 := y0 + ph
+	if x0 < 0 {
+		x0 = 0
+	}
+	if y0 < 0 {
+		y0 = 0
+	}
+	if x1 > c.width {
+		x1 = c.width
+	}
+	if y1 > c.height {
+		y1 = c.height
+	}
+	rw := x1 - x0
+	rh := y1 - y0
+	if rw <= 0 || rh <= 0 {
+		c.savedPatchActive = false
+		return
+	}
+	need := rw * rh * 4
+	if cap(c.savedPatch) < need {
+		c.savedPatch = make([]byte, need)
+	} else {
+		c.savedPatch = c.savedPatch[:need]
+	}
+	rowBytes := rw * 4
+	frameStride := c.width * 4
+	for row := 0; row < rh; row++ {
+		srcOff := (y0+row)*frameStride + x0*4
+		copy(c.savedPatch[row*rowBytes:(row+1)*rowBytes], c.frameBuf[srcOff:srcOff+rowBytes])
+	}
+	c.savedPatchX = x0
+	c.savedPatchY = y0
+	c.savedPatchW = rw
+	c.savedPatchH = rh
+	c.savedPatchActive = true
+}
+
+func (c *winDXGICapturer) restoreCursorPatch() {
+	if !c.savedPatchActive || c.savedPatchW <= 0 || c.savedPatchH <= 0 {
+		c.savedPatchActive = false
+		return
+	}
+	rowBytes := c.savedPatchW * 4
+	frameStride := c.width * 4
+	for row := 0; row < c.savedPatchH; row++ {
+		dstOff := (c.savedPatchY+row)*frameStride + c.savedPatchX*4
+		copy(c.frameBuf[dstOff:dstOff+rowBytes], c.savedPatch[row*rowBytes:(row+1)*rowBytes])
+	}
+	c.savedPatchActive = false
 }
 
 func blendDXGIPointer(bgra []byte, w, h int, pos winPOINT, info dxgiOutduplPointerShapeInfo, shape []byte) {
@@ -558,6 +632,7 @@ func (c *winDXGICapturer) Close() {
 	comRelease(&c.ctx)
 	comRelease(&c.device)
 	c.frameBuf = nil
-	c.cursorBuf = nil
+	c.savedPatch = nil
+	c.savedPatchActive = false
 	c.ptrShape = nil
 }

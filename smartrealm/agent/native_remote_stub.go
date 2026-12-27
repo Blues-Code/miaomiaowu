@@ -18,6 +18,10 @@ func (d *stubRemoteDriver) ListDisplayModes(string) []nativeDisplayMode { return
 func (d *stubRemoteDriver) SetDisplayMode(string, int, int, int, bool) error {
 	return errors.New("当前平台暂不支持原生远程被控")
 }
+func (d *stubRemoteDriver) CreateVirtualDisplay(int, int, int, bool, bool, string) (string, error) {
+	return "", errors.New("当前平台暂不支持虚拟超级屏")
+}
+func (d *stubRemoteDriver) DestroyVirtualDisplay() error { return nil }
 func (d *stubRemoteDriver) StartCapture(nativeCaptureConfig, func(nativeFrame)) error {
 	return errors.New("当前平台暂不支持原生远程被控")
 }

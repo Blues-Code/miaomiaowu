@@ -1,9 +1,14 @@
 package main
 
+import (
+	"runtime"
+	"sync"
+)
+
 // Cross-platform video utilities for the native remote desktop engine:
 //   - Even-dimension aspect-preserving scaling math
-//   - Fast fixed-point BT.601 BGRA -> NV12 conversion (with optional 2D box/nearest scaling)
-//   - Annex-B H.264 NALU parser, IDR detection, and SPS/PPS caching & prepending
+//   - Multi-core striped BT.601 BGRA -> NV12 conversion (with optional 2D scaling)
+//   - Annex-B H.264/H.265 NALU parser, IDR/IRAP detection, and parameter-set caching & prepending
 
 // fitEvenVideoDims scales (srcW, srcH) to fit within (maxW, maxH) preserving aspect ratio
 // and rounds down to even dimensions required by NV12 / H.264 4:2:0 encoders.
@@ -33,66 +38,44 @@ func fitEvenVideoDims(srcW, srcH, maxW, maxH int) (int, int) {
 	return w, h
 }
 
-// convertBGRAToNV12 converts a top-down BGRA image (srcW x srcH, srcStride bytes/row)
-// into a packed NV12 buffer of size dstW*dstH*3/2 (even dstW, dstH).
-// Uses integer BT.601 studio-range (Y: 16..235, UV: 16..240) matching Windows Media Foundation NV12 expectations.
-func convertBGRAToNV12(bgra []byte, srcStride, srcW, srcH int, dstNV12 []byte, dstW, dstH int) {
-	ySize := dstW * dstH
-	uvOff := ySize
-	if len(dstNV12) < ySize+ySize/2 || srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0 {
-		return
-	}
-	if srcStride < srcW*4 {
-		srcStride = srcW * 4
-	}
-	if len(bgra) < (srcH-1)*srcStride+srcW*4 {
-		return
-	}
+func convertBGRAToNV12Rows1to1(bgra []byte, srcStride int, dstNV12 []byte, dstW, uvOff, yStart, yEnd int) {
+	for y := yStart; y < yEnd; y += 2 {
+		r0 := y * srcStride
+		r1 := r0 + srcStride
+		y0Off := y * dstW
+		y1Off := y0Off + dstW
+		uvRow := uvOff + (y>>1)*dstW
 
-	// Fast 1:1 unscaled path (avoids per-pixel index math; 2x2 luma+chroma block per iteration)
-	if srcW == dstW && srcH == dstH {
-		for y := 0; y < dstH; y += 2 {
-			r0 := y * srcStride
-			r1 := r0 + srcStride
-			y0Off := y * dstW
-			y1Off := y0Off + dstW
-			uvRow := uvOff + (y>>1)*dstW
+		// Bounds-check hints hoist inner-loop slice checks out of the hot pixel loop
+		src0 := bgra[r0 : r0+dstW*4]
+		src1 := bgra[r1 : r1+dstW*4]
+		y0 := dstNV12[y0Off : y0Off+dstW]
+		y1 := dstNV12[y1Off : y1Off+dstW]
+		uv := dstNV12[uvRow : uvRow+dstW]
 
-			for x := 0; x < dstW; x += 2 {
-				p00 := r0 + x*4
-				b00, g00, rr00 := int(bgra[p00]), int(bgra[p00+1]), int(bgra[p00+2])
-				p01 := p00 + 4
-				b01, g01, rr01 := int(bgra[p01]), int(bgra[p01+1]), int(bgra[p01+2])
-				p10 := r1 + x*4
-				b10, g10, rr10 := int(bgra[p10]), int(bgra[p10+1]), int(bgra[p10+2])
-				p11 := p10 + 4
-				b11, g11, rr11 := int(bgra[p11]), int(bgra[p11+1]), int(bgra[p11+2])
+		for x := 0; x < dstW; x += 2 {
+			p := x * 4
+			b00, g00, rr00 := int(src0[p]), int(src0[p+1]), int(src0[p+2])
+			b01, g01, rr01 := int(src0[p+4]), int(src0[p+5]), int(src0[p+6])
+			b10, g10, rr10 := int(src1[p]), int(src1[p+1]), int(src1[p+2])
+			b11, g11, rr11 := int(src1[p+4]), int(src1[p+5]), int(src1[p+6])
 
-				dstNV12[y0Off+x] = uint8(((66*rr00 + 129*g00 + 25*b00 + 128) >> 8) + 16)
-				dstNV12[y0Off+x+1] = uint8(((66*rr01 + 129*g01 + 25*b01 + 128) >> 8) + 16)
-				dstNV12[y1Off+x] = uint8(((66*rr10 + 129*g10 + 25*b10 + 128) >> 8) + 16)
-				dstNV12[y1Off+x+1] = uint8(((66*rr11 + 129*g11 + 25*b11 + 128) >> 8) + 16)
+			y0[x] = uint8(((66*rr00 + 129*g00 + 25*b00 + 128) >> 8) + 16)
+			y0[x+1] = uint8(((66*rr01 + 129*g01 + 25*b01 + 128) >> 8) + 16)
+			y1[x] = uint8(((66*rr10 + 129*g10 + 25*b10 + 128) >> 8) + 16)
+			y1[x+1] = uint8(((66*rr11 + 129*g11 + 25*b11 + 128) >> 8) + 16)
 
-				rAvg := (rr00 + rr01 + rr10 + rr11 + 2) >> 2
-				gAvg := (g00 + g01 + g10 + g11 + 2) >> 2
-				bAvg := (b00 + b01 + b10 + b11 + 2) >> 2
-				dstNV12[uvRow+x] = uint8(((-38*rAvg - 74*gAvg + 112*bAvg + 128) >> 8) + 128)
-				dstNV12[uvRow+x+1] = uint8(((112*rAvg - 94*gAvg - 18*bAvg + 128) >> 8) + 128)
-			}
+			rAvg := (rr00 + rr01 + rr10 + rr11 + 2) >> 2
+			gAvg := (g00 + g01 + g10 + g11 + 2) >> 2
+			bAvg := (b00 + b01 + b10 + b11 + 2) >> 2
+			uv[x] = uint8(((-38*rAvg - 74*gAvg + 112*bAvg + 128) >> 8) + 128)
+			uv[x+1] = uint8(((112*rAvg - 94*gAvg - 18*bAvg + 128) >> 8) + 128)
 		}
-		return
 	}
+}
 
-	// Scaled path using precomputed x offsets
-	xMap := make([]int, dstW)
-	for x := 0; x < dstW; x++ {
-		sx := (x * srcW) / dstW
-		if sx >= srcW {
-			sx = srcW - 1
-		}
-		xMap[x] = sx * 4
-	}
-	for y := 0; y < dstH; y += 2 {
+func convertBGRAToNV12RowsScaled(bgra []byte, srcStride, srcH int, dstNV12 []byte, dstW, dstH, uvOff int, xMap []int, yStart, yEnd int) {
+	for y := yStart; y < yEnd; y += 2 {
 		sy0 := (y * srcH) / dstH
 		if sy0 >= srcH {
 			sy0 = srcH - 1
@@ -107,6 +90,10 @@ func convertBGRAToNV12(bgra []byte, srcStride, srcW, srcH int, dstNV12 []byte, d
 		y1Off := y0Off + dstW
 		uvRow := uvOff + (y>>1)*dstW
 
+		y0 := dstNV12[y0Off : y0Off+dstW]
+		y1 := dstNV12[y1Off : y1Off+dstW]
+		uv := dstNV12[uvRow : uvRow+dstW]
+
 		for x := 0; x < dstW; x += 2 {
 			sx0, sx1 := xMap[x], xMap[x+1]
 			p00 := r0 + sx0
@@ -118,18 +105,108 @@ func convertBGRAToNV12(bgra []byte, srcStride, srcW, srcH int, dstNV12 []byte, d
 			p11 := r1 + sx1
 			b11, g11, rr11 := int(bgra[p11]), int(bgra[p11+1]), int(bgra[p11+2])
 
-			dstNV12[y0Off+x] = uint8(((66*rr00 + 129*g00 + 25*b00 + 128) >> 8) + 16)
-			dstNV12[y0Off+x+1] = uint8(((66*rr01 + 129*g01 + 25*b01 + 128) >> 8) + 16)
-			dstNV12[y1Off+x] = uint8(((66*rr10 + 129*g10 + 25*b10 + 128) >> 8) + 16)
-			dstNV12[y1Off+x+1] = uint8(((66*rr11 + 129*g11 + 25*b11 + 128) >> 8) + 16)
+			y0[x] = uint8(((66*rr00 + 129*g00 + 25*b00 + 128) >> 8) + 16)
+			y0[x+1] = uint8(((66*rr01 + 129*g01 + 25*b01 + 128) >> 8) + 16)
+			y1[x] = uint8(((66*rr10 + 129*g10 + 25*b10 + 128) >> 8) + 16)
+			y1[x+1] = uint8(((66*rr11 + 129*g11 + 25*b11 + 128) >> 8) + 16)
 
 			rAvg := (rr00 + rr01 + rr10 + rr11 + 2) >> 2
 			gAvg := (g00 + g01 + g10 + g11 + 2) >> 2
 			bAvg := (b00 + b01 + b10 + b11 + 2) >> 2
-			dstNV12[uvRow+x] = uint8(((-38*rAvg - 74*gAvg + 112*bAvg + 128) >> 8) + 128)
-			dstNV12[uvRow+x+1] = uint8(((112*rAvg - 94*gAvg - 18*bAvg + 128) >> 8) + 128)
+			uv[x] = uint8(((-38*rAvg - 74*gAvg + 112*bAvg + 128) >> 8) + 128)
+			uv[x+1] = uint8(((112*rAvg - 94*gAvg - 18*bAvg + 128) >> 8) + 128)
 		}
 	}
+}
+
+// convertBGRAToNV12 converts a top-down BGRA image (srcW x srcH, srcStride bytes/row)
+// into a packed NV12 buffer of size dstW*dstH*3/2 (even dstW, dstH).
+// Uses integer BT.601 studio-range (Y: 16..235, UV: 16..240) parallelized across CPU cores.
+func convertBGRAToNV12(bgra []byte, srcStride, srcW, srcH int, dstNV12 []byte, dstW, dstH int) {
+	ySize := dstW * dstH
+	uvOff := ySize
+	if len(dstNV12) < ySize+ySize/2 || srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0 {
+		return
+	}
+	if srcStride < srcW*4 {
+		srcStride = srcW * 4
+	}
+	if len(bgra) < (srcH-1)*srcStride+srcW*4 {
+		return
+	}
+
+	workers := runtime.GOMAXPROCS(0)
+	if workers > 8 {
+		workers = 8
+	}
+	if workers < 1 || dstH < 128 {
+		workers = 1
+	}
+
+	// Fast 1:1 unscaled path
+	if srcW == dstW && srcH == dstH {
+		if workers == 1 {
+			convertBGRAToNV12Rows1to1(bgra, srcStride, dstNV12, dstW, uvOff, 0, dstH)
+			return
+		}
+		var wg sync.WaitGroup
+		chunk := ((dstH / workers) &^ 1)
+		if chunk < 2 {
+			chunk = 2
+		}
+		for i := 0; i < workers; i++ {
+			ys := i * chunk
+			if ys >= dstH {
+				break
+			}
+			ye := ys + chunk
+			if i == workers-1 || ye > dstH {
+				ye = dstH
+			}
+			wg.Add(1)
+			go func(a, b int) {
+				defer wg.Done()
+				convertBGRAToNV12Rows1to1(bgra, srcStride, dstNV12, dstW, uvOff, a, b)
+			}(ys, ye)
+		}
+		wg.Wait()
+		return
+	}
+
+	// Scaled path using precomputed x offsets
+	xMap := make([]int, dstW)
+	for x := 0; x < dstW; x++ {
+		sx := (x * srcW) / dstW
+		if sx >= srcW {
+			sx = srcW - 1
+		}
+		xMap[x] = sx * 4
+	}
+	if workers == 1 {
+		convertBGRAToNV12RowsScaled(bgra, srcStride, srcH, dstNV12, dstW, dstH, uvOff, xMap, 0, dstH)
+		return
+	}
+	var wg sync.WaitGroup
+	chunk := ((dstH / workers) &^ 1)
+	if chunk < 2 {
+		chunk = 2
+	}
+	for i := 0; i < workers; i++ {
+		ys := i * chunk
+		if ys >= dstH {
+			break
+		}
+		ye := ys + chunk
+		if i == workers-1 || ye > dstH {
+			ye = dstH
+		}
+		wg.Add(1)
+		go func(a, b int) {
+			defer wg.Done()
+			convertBGRAToNV12RowsScaled(bgra, srcStride, srcH, dstNV12, dstW, dstH, uvOff, xMap, a, b)
+		}(ys, ye)
+	}
+	wg.Wait()
 }
 
 type h264AnnexBInfo struct {

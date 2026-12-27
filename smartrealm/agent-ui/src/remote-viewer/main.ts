@@ -65,7 +65,7 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
   let rtcActiveCodec: 'h265' | 'h264' = 'h264';
   let userForcedJPEG = false;
   let activeFps = 60;
-  let activeMaxMbps = 12;
+  let activeMaxMbps = 28;
   let activeAutoLock = false;
   let activeRemoteCursor = true;
   let wsConnected = false;
@@ -1817,7 +1817,7 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
         cfg.maxMbps = activeMaxMbps;
       }
       if ('maxBitrateMbps' in d) {
-        activeMaxMbps = d.maxBitrateMbps ? Number(d.maxBitrateMbps) : 20;
+        activeMaxMbps = d.maxBitrateMbps ? Number(d.maxBitrateMbps) : 28;
         cfg.maxMbps = activeMaxMbps;
       }
       let needRenegotiate = false;
@@ -1917,6 +1917,53 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
         })
         .catch(() => {
           srPost({ type: 'sr-mode-applied', ok: false, error: '切换分辨率请求失败' });
+        });
+    } else if (d.type === 'sr-create-virtual-display') {
+      const silentErr = !!d.auto;
+      fetch('/api/displays', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          width: Number(d.width) || 1512,
+          height: Number(d.height) || 944,
+          refreshHz: Number(d.refreshHz) || 60,
+          hiDPI: d.hiDPI !== false,
+          mirror: d.mirror !== false,
+        }),
+      })
+        .then((r) => r.json().catch(() => ({})))
+        .then((res: { ok?: boolean; msg?: string; error?: string }) => {
+          if (res && res.ok) {
+            srPost({
+              type: 'sr-mode-applied',
+              ok: true,
+              msg: silentErr
+                ? `检测到对方为 1x 低分屏，${res.msg || '已自动启用 Retina 2x 超级屏'}`
+                : res.msg || '已启用 Retina 2x 超级屏',
+            });
+            window.setTimeout(fetchFreshStatus, 500);
+          } else if (!silentErr) {
+            srPost({ type: 'sr-mode-applied', ok: false, error: res?.error || '创建 Retina 超级屏失败' });
+          }
+        })
+        .catch(() => {
+          if (!silentErr) {
+            srPost({ type: 'sr-mode-applied', ok: false, error: '创建 Retina 超级屏请求失败' });
+          }
+        });
+    } else if (d.type === 'sr-destroy-virtual-display') {
+      fetch('/api/displays', { method: 'DELETE' })
+        .then((r) => r.json().catch(() => ({})))
+        .then((res: { ok?: boolean; msg?: string; error?: string }) => {
+          if (res && res.ok) {
+            srPost({ type: 'sr-mode-applied', ok: true, msg: res.msg || '已关闭超级屏并恢复原始显示' });
+            window.setTimeout(fetchFreshStatus, 500);
+          } else {
+            srPost({ type: 'sr-mode-applied', ok: false, error: res?.error || '关闭超级屏失败' });
+          }
+        })
+        .catch(() => {
+          srPost({ type: 'sr-mode-applied', ok: false, error: '关闭超级屏请求失败' });
         });
     } else if (d.type === 'sr-send-key' && Array.isArray(d.keys)) {
       const keys = d.keys.map(String);

@@ -160,9 +160,9 @@ func newNativeRemoteHost() *nativeRemoteHost {
 		modesCache:       map[string]cachedDisplayModes{},
 		capCfg: nativeCaptureConfig{
 			FPS:       60,
-			MaxMbps:   14,
+			MaxMbps:   28,
 			Codec:     "h264",
-			Quality:   78,
+			Quality:   82,
 			MaxWidth:  3840,
 			MaxHeight: 2160,
 		},
@@ -487,6 +487,7 @@ func (h *nativeRemoteHost) Stop() {
 	}
 	h.driver.ReleaseAllInputs()
 	h.restoreHostMuteIfNeeded()
+	_ = h.driver.DestroyVirtualDisplay()
 	for dispID, orig := range origModes {
 		if orig.Width > 0 && orig.Height > 0 {
 			_ = h.driver.SetDisplayMode(dispID, orig.Width, orig.Height, orig.RefreshHz, orig.HiDPI)
@@ -553,8 +554,10 @@ func (h *nativeRemoteHost) restoreHostMuteIfNeeded() {
 }
 
 func (h *nativeRemoteHost) restoreOrigDisplayModes() {
+	_ = h.driver.DestroyVirtualDisplay()
 	h.mu.Lock()
 	if len(h.origDisplayModes) == 0 {
+		h.modesCache = map[string]cachedDisplayModes{}
 		h.mu.Unlock()
 		return
 	}
@@ -865,11 +868,143 @@ func (h *nativeRemoteHost) handleDisplays(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if r.Method == http.MethodPost {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusNotImplemented)
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"ok":    false,
-			"error": "原生引擎当前聚焦物理多屏切换，虚拟扩展屏将在下个版本支持",
+		if !isSameOriginMutatingRequest(r) {
+			writeRemoteJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "跨源请求被拒绝"})
+			return
+		}
+		var req struct {
+			Width     int  `json:"width"`
+			Height    int  `json:"height"`
+			RefreshHz int  `json:"refreshHz"`
+			HiDPI     bool `json:"hiDPI"`
+			Mirror    bool `json:"mirror"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+			writeRemoteJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "参数格式错误"})
+			return
+		}
+		if req.Width <= 0 || req.Height <= 0 {
+			req.Width, req.Height = 1512, 944
+		}
+		if req.RefreshHz <= 0 {
+			req.RefreshHz = 60
+		}
+
+		h.mu.Lock()
+		origDisp := h.activeDispID
+		h.mu.Unlock()
+
+		vid, err := h.driver.CreateVirtualDisplay(req.Width, req.Height, req.RefreshHz, req.HiDPI, req.Mirror, origDisp)
+		if err != nil {
+			writeRemoteJSON(w, http.StatusNotImplemented, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+
+		h.mu.Lock()
+		h.modesCache = map[string]cachedDisplayModes{}
+		h.activeDispID = vid
+		capActive := h.capActive
+		cfg := h.capCfg
+		cfg.DisplayID = vid
+		if cfg.MaxWidth < 3840 {
+			cfg.MaxWidth = 3840
+		}
+		if cfg.MaxHeight < 2160 {
+			cfg.MaxHeight = 2160
+		}
+		h.capCfg = cfg
+		sessions := make([]*nativeViewerSession, 0, len(h.sessions))
+		for _, s := range h.sessions {
+			if !s.closed.Load() && s.conn != nil {
+				sessions = append(sessions, s)
+			}
+		}
+		h.mu.Unlock()
+
+		if capActive {
+			h.capOpMu.Lock()
+			if serr := h.driver.StartCapture(cfg, h.onEncodedFrame); serr != nil {
+				h.mu.Lock()
+				h.capActive = false
+				h.mu.Unlock()
+			} else {
+				h.mu.Lock()
+				orphan := len(h.sessions) == 0 || !h.capActive
+				h.mu.Unlock()
+				if orphan {
+					h.driver.StopCapture()
+				}
+			}
+			h.capOpMu.Unlock()
+		}
+		for _, s := range sessions {
+			go h.sendHello(context.Background(), s)
+		}
+		scaleTxt := "1x"
+		if req.HiDPI {
+			scaleTxt = "2x Retina"
+		}
+		writeRemoteJSON(w, http.StatusOK, map[string]any{
+			"ok":        true,
+			"displayId": vid,
+			"msg":       fmt.Sprintf("已启用 %s 超级屏（%d×%d），断开后自动还原", scaleTxt, req.Width, req.Height),
+		})
+		return
+	}
+	if r.Method == http.MethodDelete {
+		if !isSameOriginMutatingRequest(r) {
+			writeRemoteJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "跨源请求被拒绝"})
+			return
+		}
+		_ = h.driver.DestroyVirtualDisplay()
+		displays := h.driver.ListDisplays()
+		nextDisp := ""
+		if len(displays) > 0 {
+			nextDisp = displays[0].ID
+			for _, d := range displays {
+				if d.IsPrimary {
+					nextDisp = d.ID
+					break
+				}
+			}
+		}
+		h.mu.Lock()
+		h.modesCache = map[string]cachedDisplayModes{}
+		h.activeDispID = nextDisp
+		capActive := h.capActive
+		cfg := h.capCfg
+		cfg.DisplayID = nextDisp
+		h.capCfg = cfg
+		sessions := make([]*nativeViewerSession, 0, len(h.sessions))
+		for _, s := range h.sessions {
+			if !s.closed.Load() && s.conn != nil {
+				sessions = append(sessions, s)
+			}
+		}
+		h.mu.Unlock()
+
+		if capActive && nextDisp != "" {
+			h.capOpMu.Lock()
+			if serr := h.driver.StartCapture(cfg, h.onEncodedFrame); serr != nil {
+				h.mu.Lock()
+				h.capActive = false
+				h.mu.Unlock()
+			} else {
+				h.mu.Lock()
+				orphan := len(h.sessions) == 0 || !h.capActive
+				h.mu.Unlock()
+				if orphan {
+					h.driver.StopCapture()
+				}
+			}
+			h.capOpMu.Unlock()
+		}
+		for _, s := range sessions {
+			go h.sendHello(context.Background(), s)
+		}
+		writeRemoteJSON(w, http.StatusOK, map[string]any{
+			"ok":  true,
+			"msg": "已关闭超级屏并恢复原始显示",
 		})
 		return
 	}

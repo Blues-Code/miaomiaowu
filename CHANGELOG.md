@@ -2,6 +2,15 @@
 
 > 本文件由 [`smartrealm/agent/releases.json`](smartrealm/agent/releases.json) 自动生成，与桌面端更新弹窗、历史更新日志及 Web 控制台版本库共享同一份签名数据源。
 
+## v2.5.5 (2026-12-28) — macOS 自动检测 Retina 2x 超级屏与 Windows 远程深度加速
+
+### 新增
+- macOS 远程桌面新增内置原生 Retina 2x 虚拟超级屏（CGVirtualDisplay）：高分屏控制无显示器/1x 低分屏 Mac（如无头 Mac mini）时自动检测并拉起匹配比例的 2x Retina 镜像超级屏，原有窗口原地变高清、断开连接自动销毁还原；控制中心「显示」菜单同步支持一键开关
+- 自动画质档码率上限提升至 28 Mbps（WebRTC 初始码率 12 Mbps，macOS VideoToolbox 编码质量提升至 0.90），直连低延迟场景下 Retina 终端与彩色小字更锐利，弱网仍由 GCC 自动平滑降速
+
+### 问题修复
+- Windows 远程被控引擎 4 项深度性能优化：多核并行 BGRA→NV12 色彩转换提速 4–6 倍、采集期间启用 1ms 高精度系统时钟（消除 Windows 默认 15.6ms 定时抖动导致的 30fps 锁帧）、GPU 异步硬件编码短自旋零等待拉帧，以及 DXGI 硬件光标局部补丁合成（消除每帧 8–33MB 全屏拷贝）
+
 ## v2.5.4 (2026-12-28) — 远程桌面采集自愈与准确报错（代码审查修复）
 
 ### 问题修复

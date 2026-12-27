@@ -24,6 +24,10 @@ var (
 	modUser32Rem   = syscall.NewLazyDLL("user32.dll")
 	modGdi32Rem    = syscall.NewLazyDLL("gdi32.dll")
 	modKernel32Rem = syscall.NewLazyDLL("kernel32.dll")
+	modWinmmRem    = syscall.NewLazyDLL("winmm.dll")
+
+	procTimeBeginPeriod = modWinmmRem.NewProc("timeBeginPeriod")
+	procTimeEndPeriod   = modWinmmRem.NewProc("timeEndPeriod")
 
 	procSetProcessDpiAwarenessCtx = modUser32Rem.NewProc("SetProcessDpiAwarenessContext")
 	procEnumDisplayMonitors       = modUser32Rem.NewProc("EnumDisplayMonitors")
@@ -457,6 +461,12 @@ func (d *winRemoteDriver) SetDisplayMode(displayID string, width, height, refres
 	return nil
 }
 
+func (d *winRemoteDriver) CreateVirtualDisplay(int, int, int, bool, bool, string) (string, error) {
+	return "", fmt.Errorf("Windows 端当前优先支持物理分辨率切换，虚拟扩展屏需安装 IDD 驱动")
+}
+
+func (d *winRemoteDriver) DestroyVirtualDisplay() error { return nil }
+
 func (d *winRemoteDriver) StartCapture(cfg nativeCaptureConfig, onFrame func(nativeFrame)) error {
 	d.StopCapture()
 	d.mu.Lock()
@@ -464,7 +474,7 @@ func (d *winRemoteDriver) StartCapture(cfg nativeCaptureConfig, onFrame func(nat
 		cfg.FPS = 60
 	}
 	if cfg.MaxMbps <= 0 {
-		cfg.MaxMbps = 10
+		cfg.MaxMbps = 24
 	}
 	if cfg.Quality <= 0 {
 		cfg.Quality = 84
@@ -592,6 +602,14 @@ func (d *winRemoteDriver) resolveActiveDisplay(displayID string) nativeDisplay {
 
 func (d *winRemoteDriver) captureLoop(stopCh <-chan struct{}, doneCh chan struct{}, forceKeyCh <-chan struct{}) {
 	defer close(doneCh)
+	// Request 1ms Windows OS timer granularity during active streaming so sleepFrame and
+	// Async MFT polling do not suffer Windows's default 15.6ms timer jitter (caps FPS to ~30fps).
+	if procTimeBeginPeriod.Find() == nil {
+		procTimeBeginPeriod.Call(1)
+		if procTimeEndPeriod.Find() == nil {
+			defer procTimeEndPeriod.Call(1)
+		}
+	}
 	// Pin capture thread to a single OS thread for COM (DXGI + Media Foundation MFT) affinity
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
