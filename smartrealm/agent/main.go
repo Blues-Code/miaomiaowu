@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion          = "2.6.1"
+	agentVersion          = "2.6.2"
 	localStatusListenAddr = "127.0.0.1:28931"
 	probeEndpoint         = "https://www.gstatic.com/generate_204"
 	routeSuffix           = " → SmartRealm"
@@ -472,6 +472,7 @@ type AgentConfig struct {
 	RemotePermHash          string `json:"remotePermHash,omitempty"`
 	RemoteSameAccountNoCode *bool  `json:"remoteSameAccountNoCode,omitempty"`
 	RemoteTempRotatePolicy  string `json:"remoteTempRotatePolicy,omitempty"` // afteruse | manual | onstart | hourly
+	WebRemotePubKey         string `json:"webRemotePubKey,omitempty"`
 }
 
 func boolPtr(v bool) *bool { return &v }
@@ -2388,10 +2389,18 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			return nil
 		}
 		var resp struct {
-			Peers []serverPeerRemote `json:"peers"`
+			Peers           []serverPeerRemote `json:"peers"`
+			WebRemotePubKey string             `json:"webRemotePubKey"`
 		}
 		if json.Unmarshal(raw, &resp) != nil {
 			return nil
+		}
+		if pk := strings.TrimSpace(resp.WebRemotePubKey); pk != "" {
+			remoteMgr.SetWebRemotePubKey(pk)
+			if cfg.WebRemotePubKey != pk {
+				cfg.WebRemotePubKey = pk
+				_ = saveConfig(*cfgPath, cfg)
+			}
 		}
 		peersRemoteMu.Lock()
 		peersRemoteCache = resp.Peers
@@ -3411,12 +3420,20 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 						}
 					} else if len(respBody) > 2 {
 						var ack struct {
-							LatestVersion string `json:"latestVersion"`
-							SubRevision   string `json:"subRevision"`
-							SubSummary    string `json:"subSummary"`
-							SubURL        string `json:"subUrl"`
+							LatestVersion   string `json:"latestVersion"`
+							SubRevision     string `json:"subRevision"`
+							SubSummary      string `json:"subSummary"`
+							SubURL          string `json:"subUrl"`
+							WebRemotePubKey string `json:"webRemotePubKey"`
 						}
 						if json.Unmarshal(respBody, &ack) == nil {
+							if pk := strings.TrimSpace(ack.WebRemotePubKey); pk != "" {
+								remoteMgr.SetWebRemotePubKey(pk)
+								if cfg.WebRemotePubKey != pk {
+									cfg.WebRemotePubKey = pk
+									_ = saveConfig(*cfgPath, cfg)
+								}
+							}
 							if u := strings.TrimSpace(ack.SubURL); u != "" && u != cfg.SubURL {
 								cfg.SubURL = u
 								_ = saveConfig(*cfgPath, cfg)

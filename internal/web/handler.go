@@ -117,7 +117,7 @@ func Handler() http.Handler {
 
 		// 这两个不走静态文件:内容要按运行时设置生成 / 替换(见 pwa.go)。
 		switch cleaned {
-		case "/manifest.webmanifest":
+		case "/manifest.webmanifest", "/assets/smartrealm.webmanifest":
 			serveManifest(w, r)
 			return
 		case "/sw.js":

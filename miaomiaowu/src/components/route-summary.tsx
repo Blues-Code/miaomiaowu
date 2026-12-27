@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
 import {
   AlertTriangle,
   Ban,
@@ -10,6 +11,7 @@ import {
   Laptop,
   LayoutGrid,
   List,
+  Monitor,
   Network,
   Pencil,
   RotateCcw,
@@ -336,6 +338,7 @@ export function FleetSummary({
   layout?: "full" | "scoresOnly" | "rosterOnly";
 }) {
   const qc = useQueryClient();
+  const navigate = useNavigate();
   const [all, setAll] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [aliasInput, setAliasInput] = useState("");
@@ -1587,51 +1590,37 @@ export function FleetSummary({
                                   {dev.access.meshIp}
                                 </button>
                               )}
-                              {online && ver && compareVer(ver, "v0.9.1") >= 0 && (
-                                dev.access?.remoteRunning && dev.access?.remoteUrl ? (
-                                  <>
-                                    <a
-                                      href={dev.access.remoteUrl}
-                                      target="_blank"
-                                      rel="noreferrer"
-                                      className={s.devUpdateBtn}
-                                      style={{ textDecoration: "none" }}
-                                      title="在浏览器打开目标电脑远程桌面"
-                                    >
-                                      打开远程桌面
-                                    </a>
-                                    <button
-                                      type="button"
-                                      className={s.devQuietBtn}
-                                      title="关闭目标电脑远程协助"
-                                      onClick={() =>
-                                        void sendRemoteDeviceAction(
-                                          dev,
-                                          label,
-                                          "stopRemote",
-                                        )
-                                      }
-                                    >
-                                      <X size={11} />
-                                    </button>
-                                  </>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    className={s.devQuietBtn}
-                                    style={{ padding: "2px 6px", width: "auto", fontSize: 10.5 }}
-                                    title="远程开启目标电脑的浏览器远程协助（TailRemote）"
-                                    onClick={() =>
-                                      void sendRemoteDeviceAction(
-                                        dev,
-                                        label,
-                                        "startRemote",
-                                      )
-                                    }
-                                  >
-                                    远程协助
-                                  </button>
-                                )
+                              {online && (
+                                <button
+                                  type="button"
+                                  className={s.devUpdateBtn}
+                                  title="一键在手机/浏览器中远程控制该电脑（同账号免密直连）"
+                                  onClick={() =>
+                                    void navigate({
+                                      to: "/remote",
+                                      search: { device: dev.device, name: label },
+                                    })
+                                  }
+                                >
+                                  <Monitor size={11} style={{ marginRight: 3 }} />
+                                  远程桌面
+                                </button>
+                              )}
+                              {online && dev.access?.remoteRunning && (
+                                <button
+                                  type="button"
+                                  className={s.devQuietBtn}
+                                  title="关闭目标电脑远程被控服务"
+                                  onClick={() =>
+                                    void sendRemoteDeviceAction(
+                                      dev,
+                                      label,
+                                      "stopRemote",
+                                    )
+                                  }
+                                >
+                                  <X size={11} />
+                                </button>
                               )}
                             </div>
                             <div className={s.devRouteFoot}>

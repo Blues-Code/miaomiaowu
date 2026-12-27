@@ -32,6 +32,7 @@ type nativeViewerSession struct {
 	peer           string
 	remoteAddr     string
 	conn           *websocket.Conn
+	extSendJSON    func(any)
 	cancel         context.CancelFunc
 	sendCh         chan []byte
 	wantH264       bool
@@ -44,6 +45,10 @@ type nativeViewerSession struct {
 	rtcMu         sync.Mutex
 	rtcPeer       *nativeWebRTCPeer
 	pendingRTCICE []webrtc.ICECandidateInit
+}
+
+func (s *nativeViewerSession) hasSignalChannel() bool {
+	return s != nil && (s.conn != nil || s.extSendJSON != nil)
 }
 
 func (s *nativeViewerSession) getRTCPeer() *nativeWebRTCPeer {
@@ -205,7 +210,7 @@ func (h *nativeRemoteHost) BroadcastICEServers(servers []pubSignalICEServer) {
 	h.mu.Lock()
 	targets := make([]*nativeViewerSession, 0, len(h.sessions))
 	for _, s := range h.sessions {
-		if !s.closed.Load() && s.conn != nil {
+		if !s.closed.Load() && s.hasSignalChannel() {
 			targets = append(targets, s)
 		}
 	}
@@ -218,7 +223,7 @@ func (h *nativeRemoteHost) BroadcastICEServers(servers []pubSignalICEServer) {
 		"iceServers": servers,
 	}
 	for _, s := range targets {
-		go h.sendJSON(context.Background(), s.conn, payload)
+		go h.sendSessionJSON(context.Background(), s, payload)
 	}
 }
 
@@ -915,7 +920,7 @@ func (h *nativeRemoteHost) handleDisplays(w http.ResponseWriter, r *http.Request
 		h.capCfg = cfg
 		sessions := make([]*nativeViewerSession, 0, len(h.sessions))
 		for _, s := range h.sessions {
-			if !s.closed.Load() && s.conn != nil {
+			if !s.closed.Load() && s.hasSignalChannel() {
 				sessions = append(sessions, s)
 			}
 		}
@@ -977,7 +982,7 @@ func (h *nativeRemoteHost) handleDisplays(w http.ResponseWriter, r *http.Request
 		h.capCfg = cfg
 		sessions := make([]*nativeViewerSession, 0, len(h.sessions))
 		for _, s := range h.sessions {
-			if !s.closed.Load() && s.conn != nil {
+			if !s.closed.Load() && s.hasSignalChannel() {
 				sessions = append(sessions, s)
 			}
 		}
@@ -1295,6 +1300,106 @@ func (h *nativeRemoteHost) handleWS(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// AddExternalWebSession registers a direct browser WebRTC session signaled over sr-signal
+// (no local loopback WS required; signaling callbacks flow through extSendJSON).
+func (h *nativeRemoteHost) AddExternalWebSession(parentCtx context.Context, peer string, extSendJSON func(any)) (*nativeViewerSession, error) {
+	sctx, cancel := context.WithCancel(parentCtx)
+	sess := &nativeViewerSession{
+		id:          "web-" + randomHexToken(6),
+		peer:        peer,
+		remoteAddr:  peer,
+		extSendJSON: extSendJSON,
+		cancel:      cancel,
+		sendCh:      make(chan []byte, 4),
+		wantH264:    h.driver.SupportsH264(),
+	}
+	sess.needKeyFrame.Store(true)
+
+	h.mu.Lock()
+	h.sessions[sess.id] = sess
+	activeDisp := h.activeDispID
+	cfg := h.capCfg
+	if activeDisp != "" {
+		cfg.DisplayID = activeDisp
+	}
+	h.mu.Unlock()
+
+	if err := h.ensureCaptureStarted(cfg); err != nil {
+		h.removeSession(sess.id)
+		return nil, err
+	}
+	h.driver.ForceKeyFrame()
+	_ = sctx
+	return sess, nil
+}
+
+// ServeAuthenticatedRelayWS binds an already-authenticated 443 WSS relay connection directly
+// into the native remote host capture/input loop for mobile browsers behind strict symmetric NATs.
+func (h *nativeRemoteHost) ServeAuthenticatedRelayWS(parentCtx context.Context, conn *websocket.Conn, peer string) {
+	conn.SetReadLimit(2 << 20)
+	sctx, cancel := context.WithCancel(parentCtx)
+	sess := &nativeViewerSession{
+		id:         "rws-" + randomHexToken(6),
+		peer:       peer,
+		remoteAddr: peer,
+		conn:       conn,
+		cancel:     cancel,
+		sendCh:     make(chan []byte, 8),
+		wantH264:   false, // 443 WSS mobile fallback uses adaptive JPEG/Tile frames for instant decode on iOS/Android
+	}
+	sess.needKeyFrame.Store(true)
+
+	h.mu.Lock()
+	h.sessions[sess.id] = sess
+	activeDisp := h.activeDispID
+	cfg := h.capCfg
+	if activeDisp != "" {
+		cfg.DisplayID = activeDisp
+	}
+	h.mu.Unlock()
+
+	defer h.removeSession(sess.id)
+
+	h.sendHello(sctx, sess)
+
+	go func() {
+		for {
+			select {
+			case <-sctx.Done():
+				return
+			case pkt, ok := <-sess.sendCh:
+				if !ok {
+					return
+				}
+				wctx, wcancel := context.WithTimeout(sctx, 5*time.Second)
+				err := conn.Write(wctx, websocket.MessageBinary, pkt)
+				wcancel()
+				if err != nil {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+
+	if err := h.ensureCaptureStarted(cfg); err != nil {
+		h.sendJSON(sctx, conn, map[string]any{"type": "error", "error": err.Error()})
+		return
+	}
+	h.driver.ForceKeyFrame()
+
+	for {
+		mt, data, err := conn.Read(sctx)
+		if err != nil {
+			return
+		}
+		if mt != websocket.MessageText {
+			continue
+		}
+		h.handleViewerMessage(sctx, sess, data)
+	}
+}
+
 func (h *nativeRemoteHost) ensureCaptureStarted(cfg nativeCaptureConfig) error {
 	h.capOpMu.Lock()
 	defer h.capOpMu.Unlock()
@@ -1397,8 +1502,8 @@ func (h *nativeRemoteHost) startClipboardWatcher() {
 				if p := s.getRTCPeer(); p != nil && p.SendCtrlJSON(payload) {
 					continue
 				}
-				if s.conn != nil {
-					h.sendJSON(clipCtx, s.conn, payload)
+				if s.hasSignalChannel() {
+					h.sendSessionJSON(clipCtx, s, payload)
 				}
 			}
 		}
@@ -1477,8 +1582,8 @@ func (h *nativeRemoteHost) reconcileCaptureCodec() {
 		if wantCodec == "h264" && len(downgradeH265) > 0 {
 			iceServers := h.getICEServers()
 			for _, s := range downgradeH265 {
-				if p := s.getRTCPeer(); p != nil && p.videoCodec == remoteCodecH265 && p.renegotSent.CompareAndSwap(false, true) && s.conn != nil {
-					go h.sendJSON(context.Background(), s.conn, map[string]any{
+				if p := s.getRTCPeer(); p != nil && p.videoCodec == remoteCodecH265 && p.renegotSent.CompareAndSwap(false, true) && s.hasSignalChannel() {
+					go h.sendSessionJSON(context.Background(), s, map[string]any{
 						"type":       "rtc_renegotiate",
 						"codec":      "h264",
 						"iceServers": iceServers,
@@ -1586,6 +1691,9 @@ func (h *nativeRemoteHost) removeSessionWithClose(sid string, closeCode websocke
 }
 
 func (h *nativeRemoteHost) sendJSON(ctx context.Context, conn *websocket.Conn, v any) {
+	if conn == nil {
+		return
+	}
 	b, err := json.Marshal(v)
 	if err != nil {
 		return
@@ -1595,7 +1703,20 @@ func (h *nativeRemoteHost) sendJSON(ctx context.Context, conn *websocket.Conn, v
 	_ = conn.Write(wctx, websocket.MessageText, b)
 }
 
-func (h *nativeRemoteHost) sendHello(ctx context.Context, sess *nativeViewerSession) {
+func (h *nativeRemoteHost) sendSessionJSON(ctx context.Context, sess *nativeViewerSession, v any) {
+	if sess == nil || sess.closed.Load() {
+		return
+	}
+	if sess.extSendJSON != nil {
+		sess.extSendJSON(v)
+		return
+	}
+	if sess.conn != nil {
+		h.sendJSON(ctx, sess.conn, v)
+	}
+}
+
+func (h *nativeRemoteHost) buildHelloPayload() map[string]any {
 	perms := h.driver.CheckPermissions()
 	displays := h.enrichDisplays(h.driver.ListDisplays())
 	h.mu.Lock()
@@ -1610,7 +1731,7 @@ func (h *nativeRemoteHost) sendHello(ctx context.Context, sess *nativeViewerSess
 	}
 	hostMuted := h.hostMuted
 	h.mu.Unlock()
-	h.sendJSON(ctx, sess.conn, map[string]any{
+	return map[string]any{
 		"type":            "hello",
 		"engine":          "smartrealm-native",
 		"platform":        h.driver.Platform(),
@@ -1625,7 +1746,11 @@ func (h *nativeRemoteHost) sendHello(ctx context.Context, sess *nativeViewerSess
 		"hostMuted":       hostMuted,
 		"fileTransfer":    true,
 		"iceServers":      h.getICEServers(),
-	})
+	}
+}
+
+func (h *nativeRemoteHost) sendHello(ctx context.Context, sess *nativeViewerSession) {
+	h.sendSessionJSON(ctx, sess, h.buildHelloPayload())
 }
 
 func (h *nativeRemoteHost) onEncodedFrame(f nativeFrame) {
@@ -1671,9 +1796,9 @@ func (h *nativeRemoteHost) onEncodedFrame(f nativeFrame) {
 					// Ignore brief in-flight H.264 frames during async H.264 -> H.265 encoder switchover;
 					// only trigger H.264 renegotiation if hardware HEVC actually became unavailable or switch grace elapsed.
 					gracePassed := switchedAt.IsZero() || time.Since(switchedAt) > 900*time.Millisecond
-					if (!h.driver.SupportsH265() || capCodec == "h264" || gracePassed) && p.renegotSent.CompareAndSwap(false, true) && s.conn != nil {
+					if (!h.driver.SupportsH265() || capCodec == "h264" || gracePassed) && p.renegotSent.CompareAndSwap(false, true) && s.hasSignalChannel() {
 						iceServers := h.getICEServers()
-						go h.sendJSON(context.Background(), s.conn, map[string]any{
+						go h.sendSessionJSON(context.Background(), s, map[string]any{
 							"type":       "rtc_renegotiate",
 							"codec":      "h264",
 							"iceServers": iceServers,
@@ -1754,7 +1879,7 @@ func (h *nativeRemoteHost) onEncodedFrame(f nativeFrame) {
 
 func (h *nativeRemoteHost) handleViewerMessage(ctx context.Context, sess *nativeViewerSession, raw []byte) {
 	replyWS := func(v any) {
-		h.sendJSON(ctx, sess.conn, v)
+		h.sendSessionJSON(ctx, sess, v)
 	}
 	h.handleControlMessage(ctx, sess, raw, replyWS)
 }
@@ -1777,8 +1902,9 @@ func (h *nativeRemoteHost) handleControlMessage(ctx context.Context, sess *nativ
 		Active               bool            `json:"active"`
 		Enabled              bool            `json:"enabled"`
 		AutoLockOnDisconnect *bool           `json:"autoLockOnDisconnect"`
-		// Mouse / Wheel / Key / Text / Clipboard
+		// Mouse / Wheel / Key / Text / Clipboard / HostOp
 		Ev     string  `json:"ev"`
+		Op     string  `json:"op"`
 		NX     float64 `json:"nx"`
 		NY     float64 `json:"ny"`
 		Button int     `json:"btn"`
@@ -1808,13 +1934,13 @@ func (h *nativeRemoteHost) handleControlMessage(ctx context.Context, sess *nativ
 					return
 				}
 				log.Printf("native-remote: rtc_offer failed (sid=%s): %v", sess.id, err)
-				h.sendJSON(ctx, sess.conn, map[string]any{"type": "rtc_error", "error": err.Error()})
+				h.sendSessionJSON(ctx, sess, map[string]any{"type": "rtc_error", "error": err.Error()})
 				return
 			}
 			if sess.offerSeq.Load() != offerSeq {
 				return
 			}
-			h.sendJSON(ctx, sess.conn, map[string]any{"type": "rtc_answer", "sdp": ansSDP, "codec": negCodec})
+			h.sendSessionJSON(ctx, sess, map[string]any{"type": "rtc_answer", "sdp": ansSDP, "codec": negCodec})
 		}(msg.SDP, msg.Codec, seq)
 	case "rtc_ice":
 		if len(msg.Candidate) > 0 {
@@ -1988,6 +2114,34 @@ func (h *nativeRemoteHost) handleControlMessage(ctx context.Context, sess *nativ
 			txt := h.driver.GetClipboard()
 			h.clipMu.Unlock()
 			reply(map[string]any{"type": "clipboard", "text": txt})
+		}
+	case "host_op":
+		switch strings.ToLower(strings.TrimSpace(msg.Op)) {
+		case "lock":
+			_ = h.driver.LockScreen()
+			reply(map[string]any{"type": "host_op_ack", "op": "lock", "ok": true})
+		case "mute":
+			h.hostMuteMu.Lock()
+			err := h.driver.SetHostMuted(true)
+			if err == nil {
+				h.mu.Lock()
+				if h.running {
+					h.hostMuted = true
+				}
+				h.mu.Unlock()
+			}
+			h.hostMuteMu.Unlock()
+			reply(map[string]any{"type": "host_op_ack", "op": "mute", "ok": err == nil})
+		case "unmute":
+			h.hostMuteMu.Lock()
+			err := h.driver.SetHostMuted(false)
+			if err == nil {
+				h.mu.Lock()
+				h.hostMuted = false
+				h.mu.Unlock()
+			}
+			h.hostMuteMu.Unlock()
+			reply(map[string]any{"type": "host_op_ack", "op": "unmute", "ok": err == nil})
 		}
 	}
 }

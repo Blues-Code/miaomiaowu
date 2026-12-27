@@ -3,7 +3,8 @@ import type { ComputerInventory } from "./computer-hardware";
 import s from "./route-view.module.css";
 import { useState, useEffect, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Activity, Gauge, RefreshCw, RotateCcw, Waypoints, CheckCircle2, Loader2, AlertTriangle, Search } from "lucide-react";
+import { useNavigate } from "@tanstack/react-router";
+import { Activity, Gauge, Monitor, RefreshCw, RotateCcw, Waypoints, CheckCircle2, Loader2, AlertTriangle, Search } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { SR_TARGET_IP } from "@/lib/smartrealm-config";
@@ -125,6 +126,7 @@ export function RouteControls({ d }: { d: Device }) {
   const [flashKey, setFlashKey] = useState(0);
   const prevStateRef = useRef<string | undefined>(d.state);
   const cache = useQueryClient();
+  const navigate = useNavigate();
 
   useEffect(() => {
     const prev = prevStateRef.current;
@@ -307,6 +309,23 @@ export function RouteControls({ d }: { d: Device }) {
           >
             <RefreshCw size={13.5} />
             远程刷新订阅
+          </button>
+          <button
+            type="button"
+            disabled={stale}
+            title="手机或浏览器公网一键直连该电脑远程桌面（同账号免密，支持触控板与虚拟快捷键）"
+            onClick={() =>
+              void navigate({
+                to: "/remote",
+                search: {
+                  device: d.device,
+                  name: d.displayName || d.access?.computer || d.device.slice(0, 8),
+                },
+              })
+            }
+          >
+            <Monitor size={13.5} />
+            远程桌面
           </button>
           {d.fixed && !scored && (
             <button

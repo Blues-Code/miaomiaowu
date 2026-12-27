@@ -54,13 +54,16 @@ type pubSignalICEServer struct {
 
 type pubSignalMsg struct {
 	Type       string               `json:"type"`
+	Mode       string               `json:"mode,omitempty"`
 	SessionID  string               `json:"sessionId,omitempty"`
 	RelayToken string               `json:"relayToken,omitempty"`
 	Code       string               `json:"code,omitempty"`
+	Codec      string               `json:"codec,omitempty"`
 	SDP        string               `json:"sdp,omitempty"`
 	Candidate  string               `json:"candidate,omitempty"`
 	ViewerIP   string               `json:"viewerIp,omitempty"`
 	Error      string               `json:"error,omitempty"`
+	Payload    json.RawMessage      `json:"payload,omitempty"`
 	ICEServers []pubSignalICEServer `json:"iceServers,omitempty"`
 }
 
@@ -672,6 +675,7 @@ type PublicRemoteManager struct {
 	iceServers  []pubSignalICEServer
 	onICEUpdate func([]pubSignalICEServer)
 	hostSess    map[string]*hostActivePubSession
+	webSess     map[string]*hostWebDirectSession
 	bridges     map[string]*publicViewerBridge
 }
 
@@ -721,6 +725,7 @@ func newPublicRemoteManager(signalBaseURL string, cfg *AgentConfig, remoteMgr *R
 		hostSecret:    derivePublicHostSecret(cfg),
 		remoteMgr:     remoteMgr,
 		hostSess:      map[string]*hostActivePubSession{},
+		webSess:       map[string]*hostWebDirectSession{},
 		bridges:       map[string]*publicViewerBridge{},
 	}
 }
@@ -798,12 +803,20 @@ func (p *PublicRemoteManager) StopHost() {
 		sessions = append(sessions, s)
 	}
 	p.hostSess = map[string]*hostActivePubSession{}
+	webSessions := make([]*hostWebDirectSession, 0, len(p.webSess))
+	for _, ws := range p.webSess {
+		webSessions = append(webSessions, ws)
+	}
+	p.webSess = map[string]*hostWebDirectSession{}
 	p.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
 	for _, s := range sessions {
 		s.close()
+	}
+	for _, ws := range webSessions {
+		ws.close()
 	}
 }
 
@@ -818,9 +831,17 @@ func (p *PublicRemoteManager) CloseAllHostSessions() {
 		sessions = append(sessions, s)
 	}
 	p.hostSess = map[string]*hostActivePubSession{}
+	webSessions := make([]*hostWebDirectSession, 0, len(p.webSess))
+	for _, ws := range p.webSess {
+		webSessions = append(webSessions, ws)
+	}
+	p.webSess = map[string]*hostWebDirectSession{}
 	p.mu.Unlock()
 	for _, s := range sessions {
 		s.close()
+	}
+	for _, ws := range webSessions {
+		ws.close()
 	}
 }
 
@@ -995,21 +1016,41 @@ func (p *PublicRemoteManager) runHostSignalOnce(ctx context.Context) (bool, erro
 			}
 		case "incoming":
 			if m.SessionID != "" {
-				// Register synchronously so immediately following "offer" / "ice" messages NEVER miss p.hostSess[sid]
-				p.registerHostIncomingSession(ctx, m, sendMsg)
+				if strings.EqualFold(m.Mode, "web") {
+					p.registerHostWebDirectSession(ctx, m, sendMsg)
+				} else {
+					// Register synchronously so immediately following "offer" / "ice" messages NEVER miss p.hostSess[sid]
+					p.registerHostIncomingSession(ctx, m, sendMsg)
+				}
+			}
+		case "web_auth":
+			p.mu.Lock()
+			ws := p.webSess[m.SessionID]
+			p.mu.Unlock()
+			if ws != nil {
+				go p.handleHostWebAuth(ctx, ws, m)
 			}
 		case "offer":
 			p.mu.Lock()
 			s := p.hostSess[m.SessionID]
+			ws := p.webSess[m.SessionID]
 			p.mu.Unlock()
-			if s != nil {
+			if ws != nil {
+				go p.handleHostWebOffer(ctx, ws, m.SDP, m.Codec)
+			} else if s != nil {
 				go p.handleHostOffer(s, m.SDP)
 			}
 		case "ice":
 			p.mu.Lock()
 			s := p.hostSess[m.SessionID]
+			ws := p.webSess[m.SessionID]
 			p.mu.Unlock()
-			if s != nil && m.Candidate != "" {
+			if ws != nil && m.Candidate != "" {
+				var init webrtc.ICECandidateInit
+				if json.Unmarshal([]byte(m.Candidate), &init) == nil {
+					ws.addRemoteICE(init)
+				}
+			} else if s != nil && m.Candidate != "" {
 				var init webrtc.ICECandidateInit
 				if json.Unmarshal([]byte(m.Candidate), &init) == nil {
 					s.addRemoteICE(init)
@@ -1018,17 +1059,34 @@ func (p *PublicRemoteManager) runHostSignalOnce(ctx context.Context) (bool, erro
 		case "relay_fallback":
 			p.mu.Lock()
 			s := p.hostSess[m.SessionID]
+			ws := p.webSess[m.SessionID]
 			p.mu.Unlock()
-			if s != nil {
+			if ws != nil {
+				go p.startHostWebRelayFallback(ctx, ws)
+			} else if s != nil {
 				go p.startHostRelayFallback(ctx, s)
 			}
 		case "close":
 			p.mu.Lock()
 			s := p.hostSess[m.SessionID]
 			delete(p.hostSess, m.SessionID)
+			ws := p.webSess[m.SessionID]
+			if ws != nil {
+				ws.mu.Lock()
+				inRel := ws.inRelay
+				ws.mu.Unlock()
+				if !inRel {
+					delete(p.webSess, m.SessionID)
+				} else {
+					ws = nil
+				}
+			}
 			p.mu.Unlock()
 			if s != nil {
 				s.close()
+			}
+			if ws != nil {
+				ws.close()
 			}
 		}
 	}

@@ -24,8 +24,8 @@ const (
 	pwaEnabledPlaceholder = "__MMW_PWA_ENABLED__"
 	swVersionPlaceholder  = "__MMW_SW_VERSION__"
 
-	manifestAppName    = "妙妙屋"
-	manifestThemeColor = "#ffffff"
+	manifestAppName    = "灵域"
+	manifestThemeColor = "#090d16"
 )
 
 // currentPWAEnabled 系统设置里的 PWA 开关(默认开),受 apprMu 保护。
@@ -62,6 +62,7 @@ func buildManifest() []byte {
 		"start_url":        "/",
 		"scope":            "/",
 		"display":          "standalone",
+		"orientation":      "any",
 		"theme_color":      manifestThemeColor,
 		"background_color": manifestThemeColor,
 		"icons":            builtinManifestIcons,

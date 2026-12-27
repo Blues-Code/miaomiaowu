@@ -18,6 +18,7 @@ import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as RulesRouteImport } from './routes/rules'
 import { Route as RuleProvidersRouteImport } from './routes/rule-providers'
 import { Route as RoutingRouteImport } from './routes/routing'
+import { Route as RemoteRouteImport } from './routes/remote'
 import { Route as ProbeRouteImport } from './routes/probe'
 import { Route as NodesRouteImport } from './routes/nodes'
 import { Route as MeshRouteImport } from './routes/mesh'
@@ -80,6 +81,11 @@ const RuleProvidersRoute = RuleProvidersRouteImport.update({
 const RoutingRoute = RoutingRouteImport.update({
   id: '/routing',
   path: '/routing',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const RemoteRoute = RemoteRouteImport.update({
+  id: '/remote',
+  path: '/remote',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ProbeRoute = ProbeRouteImport.update({
@@ -185,6 +191,7 @@ export interface FileRoutesByFullPath {
   '/mesh': typeof MeshRoute
   '/nodes': typeof NodesRouteWithChildren
   '/probe': typeof ProbeRoute
+  '/remote': typeof RemoteRoute
   '/routing': typeof RoutingRoute
   '/rule-providers': typeof RuleProvidersRoute
   '/rules': typeof RulesRoute
@@ -212,6 +219,7 @@ export interface FileRoutesByTo {
   '/logs': typeof LogsRoute
   '/mesh': typeof MeshRoute
   '/probe': typeof ProbeRoute
+  '/remote': typeof RemoteRoute
   '/routing': typeof RoutingRoute
   '/rule-providers': typeof RuleProvidersRoute
   '/rules': typeof RulesRoute
@@ -239,6 +247,7 @@ export interface FileRoutesById {
   '/mesh': typeof MeshRoute
   '/nodes': typeof NodesRouteWithChildren
   '/probe': typeof ProbeRoute
+  '/remote': typeof RemoteRoute
   '/routing': typeof RoutingRoute
   '/rule-providers': typeof RuleProvidersRoute
   '/rules': typeof RulesRoute
@@ -270,6 +279,7 @@ export interface FileRouteTypes {
     | '/mesh'
     | '/nodes'
     | '/probe'
+    | '/remote'
     | '/routing'
     | '/rule-providers'
     | '/rules'
@@ -297,6 +307,7 @@ export interface FileRouteTypes {
     | '/logs'
     | '/mesh'
     | '/probe'
+    | '/remote'
     | '/routing'
     | '/rule-providers'
     | '/rules'
@@ -323,6 +334,7 @@ export interface FileRouteTypes {
     | '/mesh'
     | '/nodes'
     | '/probe'
+    | '/remote'
     | '/routing'
     | '/rule-providers'
     | '/rules'
@@ -353,6 +365,7 @@ export interface RootRouteChildren {
   MeshRoute: typeof MeshRoute
   NodesRoute: typeof NodesRouteWithChildren
   ProbeRoute: typeof ProbeRoute
+  RemoteRoute: typeof RemoteRoute
   RoutingRoute: typeof RoutingRoute
   RuleProvidersRoute: typeof RuleProvidersRoute
   RulesRoute: typeof RulesRoute
@@ -428,6 +441,13 @@ declare module '@tanstack/react-router' {
       path: '/routing'
       fullPath: '/routing'
       preLoaderRoute: typeof RoutingRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/remote': {
+      id: '/remote'
+      path: '/remote'
+      fullPath: '/remote'
+      preLoaderRoute: typeof RemoteRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/probe': {
@@ -631,6 +651,7 @@ const rootRouteChildren: RootRouteChildren = {
   MeshRoute: MeshRoute,
   NodesRoute: NodesRouteWithChildren,
   ProbeRoute: ProbeRoute,
+  RemoteRoute: RemoteRoute,
   RoutingRoute: RoutingRoute,
   RuleProvidersRoute: RuleProvidersRoute,
   RulesRoute: RulesRoute,

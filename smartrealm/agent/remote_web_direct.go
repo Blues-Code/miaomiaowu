@@ -1,0 +1,382 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/pion/webrtc/v4"
+)
+
+// hostWebDirectSession handles a mobile/web browser viewer connected directly through
+// sr-signal (?role=viewer&target=<CODE>&mode=web), with:
+//   1. Authentication via either same-account Ed25519 web ticket or 6-char temp / permanent code
+//   2. Primary path: Direct browser WebRTC (H.264/H.265 RTP + Opus Audio + sr-ctrl & sr-move DataChannels)
+//   3. Automatic fallback: 443 WSS /relay carrying nativeRemoteHost adaptive JPEG/Tile frames + control JSON
+type hostWebDirectSession struct {
+	sid       string
+	relayTok  string
+	viewerIP  string
+	host      *nativeRemoteHost
+	remoteMgr *RemoteManager
+	sigSend   func(pubSignalMsg)
+	onClose   func(sid string)
+
+	mu            sync.Mutex
+	closed        bool
+	authed        bool
+	inRelay       bool
+	sess          *nativeViewerSession
+	relayConn     *websocket.Conn
+	pendingICE    []webrtc.ICECandidateInit
+	closeOnce     sync.Once
+}
+
+func (w *hostWebDirectSession) close() {
+	w.closeOnce.Do(func() {
+		w.mu.Lock()
+		w.closed = true
+		sess := w.sess
+		w.sess = nil
+		rc := w.relayConn
+		w.relayConn = nil
+		cb := w.onClose
+		w.mu.Unlock()
+
+		if rc != nil {
+			_ = rc.Close(websocket.StatusNormalClosure, "closed")
+		}
+		if sess != nil && w.host != nil {
+			w.host.removeSession(sess.id)
+		}
+		if cb != nil {
+			cb(w.sid)
+		}
+	})
+}
+
+func (w *hostWebDirectSession) addRemoteICE(init webrtc.ICECandidateInit) {
+	w.mu.Lock()
+	if w.closed || !w.authed {
+		w.mu.Unlock()
+		return
+	}
+	sess := w.sess
+	if sess == nil {
+		if len(w.pendingICE) < 64 {
+			w.pendingICE = append(w.pendingICE, init)
+		}
+		w.mu.Unlock()
+		return
+	}
+	w.mu.Unlock()
+	sess.queueOrAddRTCICE(init)
+}
+
+func (p *PublicRemoteManager) registerHostWebDirectSession(ctx context.Context, inc pubSignalMsg, sendMsg func(pubSignalMsg)) {
+	if p.remoteMgr == nil || p.remoteMgr.host == nil || !p.remoteMgr.IsRunning() {
+		sendMsg(pubSignalMsg{Type: "error", SessionID: inc.SessionID, Error: "目标设备尚未开启远程被控"})
+		return
+	}
+	p.mu.Lock()
+	if len(p.webSess)+len(p.hostSess) >= maxHostPubSessions {
+		p.mu.Unlock()
+		sendMsg(pubSignalMsg{Type: "error", SessionID: inc.SessionID, Error: "目标设备并发远控连接数已达上限，请稍后重试"})
+		return
+	}
+	var ws *hostWebDirectSession
+	ws = &hostWebDirectSession{
+		sid:       inc.SessionID,
+		relayTok:  inc.RelayToken,
+		viewerIP:  inc.ViewerIP,
+		host:      p.remoteMgr.host,
+		remoteMgr: p.remoteMgr,
+		sigSend:   sendMsg,
+		onClose: func(sid string) {
+			p.mu.Lock()
+			if cur, ok := p.webSess[sid]; ok && cur == ws {
+				delete(p.webSess, sid)
+			}
+			p.mu.Unlock()
+		},
+	}
+	p.webSess[inc.SessionID] = ws
+	p.mu.Unlock()
+
+	// Safety cleanup if client never completes web_auth within 45s
+	go func() {
+		select {
+		case <-ctx.Done():
+			ws.close()
+		case <-time.After(45 * time.Second):
+			ws.mu.Lock()
+			unauthed := !ws.closed && !ws.authed
+			ws.mu.Unlock()
+			if unauthed {
+				ws.close()
+			}
+		}
+	}()
+}
+
+func (p *PublicRemoteManager) handleHostWebAuth(ctx context.Context, ws *hostWebDirectSession, m pubSignalMsg) {
+	ws.mu.Lock()
+	if ws.closed {
+		ws.mu.Unlock()
+		return
+	}
+	if ws.authed {
+		ws.mu.Unlock()
+		return
+	}
+	ws.mu.Unlock()
+
+	var req struct {
+		Code   string `json:"code"`
+		Ticket *struct {
+			DeviceID string `json:"deviceId"`
+			User     string `json:"user"`
+			Exp      int64  `json:"exp"`
+			Nonce    string `json:"nonce"`
+			Sig      string `json:"sig"`
+		} `json:"ticket"`
+	}
+	if len(m.Payload) > 0 {
+		_ = json.Unmarshal(m.Payload, &req)
+	}
+	if req.Code == "" && m.Code != "" {
+		req.Code = m.Code
+	}
+
+	clientKey := ws.viewerIP
+	if clientKey == "" {
+		clientKey = "web"
+	}
+
+	authed := false
+	authMode := ""
+	errMsg := "请输入 6 位临时验证码或永久访问密码"
+	remaining := 0
+	lockedSecs := 0
+	needCode := true
+
+	// 1. Try same-account Ed25519 web ticket first (zero password typing on user's own devices)
+	if req.Ticket != nil && req.Ticket.Sig != "" {
+		if ws.remoteMgr.VerifyWebRemoteTicket(
+			clientKey,
+			req.Ticket.DeviceID,
+			req.Ticket.User,
+			req.Ticket.Exp,
+			req.Ticket.Nonce,
+			req.Ticket.Sig,
+		) {
+			authed = true
+			authMode = "same-account-web"
+			needCode = false
+		} else if strings.TrimSpace(req.Code) == "" {
+			if ws.remoteMgr.RequireCode() {
+				errMsg = "目标电脑已关闭同账号免密，请输入 6 位验证码或永久密码"
+			} else {
+				errMsg = "同账号票据已过期或校验未通过，请输入 6 位验证码或重试"
+			}
+		}
+	}
+
+	// 2. Manual 6-char temporary code or permanent password
+	if !authed && strings.TrimSpace(req.Code) != "" {
+		_, _, rem, lockS, ok := ws.remoteMgr.VerifyAccessCode(clientKey, req.Code)
+		if ok {
+			authed = true
+			authMode = "code"
+			needCode = false
+		} else {
+			remaining = rem
+			lockedSecs = lockS
+			if lockS > 0 {
+				errMsg = fmt.Sprintf("验证码连续错误过多，请 %d 秒后重试", lockS)
+			} else {
+				errMsg = fmt.Sprintf("验证码错误，还可尝试 %d 次", rem)
+			}
+		}
+	}
+
+	if !authed {
+		payload, _ := json.Marshal(map[string]any{
+			"error":      errMsg,
+			"needCode":   needCode,
+			"remaining":  remaining,
+			"lockedSecs": lockedSecs,
+		})
+		ws.sigSend(pubSignalMsg{
+			Type:      "web_auth_err",
+			SessionID: ws.sid,
+			Error:     errMsg,
+			Payload:   payload,
+		})
+		return
+	}
+
+	// Create direct nativeRemoteHost external session bridging signaling JSON over sr-signal
+	extSend := func(v any) {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			return
+		}
+		var hdr struct {
+			Type      string          `json:"type"`
+			SDP       string          `json:"sdp"`
+			Codec     string          `json:"codec"`
+			Candidate json.RawMessage `json:"candidate"`
+			Error     string          `json:"error"`
+		}
+		_ = json.Unmarshal(raw, &hdr)
+		switch hdr.Type {
+		case "rtc_answer":
+			ws.sigSend(pubSignalMsg{
+				Type:      "answer",
+				SessionID: ws.sid,
+				SDP:       hdr.SDP,
+				Codec:     hdr.Codec,
+			})
+		case "rtc_ice":
+			ws.sigSend(pubSignalMsg{
+				Type:      "ice",
+				SessionID: ws.sid,
+				Candidate: string(hdr.Candidate),
+			})
+		case "rtc_renegotiate":
+			ws.sigSend(pubSignalMsg{
+				Type:      "renegotiate",
+				SessionID: ws.sid,
+				Codec:     hdr.Codec,
+				Payload:   raw,
+			})
+		case "ice_config":
+			ws.sigSend(pubSignalMsg{
+				Type:      "ice_config",
+				SessionID: ws.sid,
+				Payload:   raw,
+			})
+		case "rtc_error":
+			ws.sigSend(pubSignalMsg{
+				Type:      "error",
+				SessionID: ws.sid,
+				Error:     hdr.Error,
+			})
+		case "hello", "rtc_state":
+			ws.sigSend(pubSignalMsg{
+				Type:      "hello",
+				SessionID: ws.sid,
+				Payload:   raw,
+			})
+		}
+	}
+
+	sess, err := ws.host.AddExternalWebSession(ctx, "web:"+clientKey, extSend)
+	if err != nil {
+		ws.sigSend(pubSignalMsg{
+			Type:      "error",
+			SessionID: ws.sid,
+			Error:     "启动远程画面采集失败: " + err.Error(),
+		})
+		ws.close()
+		return
+	}
+
+	ws.mu.Lock()
+	if ws.closed {
+		ws.mu.Unlock()
+		ws.host.removeSession(sess.id)
+		return
+	}
+	ws.authed = true
+	ws.sess = sess
+	queuedICE := ws.pendingICE
+	ws.pendingICE = nil
+	ws.mu.Unlock()
+
+	for _, c := range queuedICE {
+		sess.queueOrAddRTCICE(c)
+	}
+
+	hello := ws.host.buildHelloPayload()
+	hello["authMode"] = authMode
+	helloRaw, _ := json.Marshal(hello)
+	ws.sigSend(pubSignalMsg{
+		Type:      "web_auth_ok",
+		SessionID: ws.sid,
+		Payload:   helloRaw,
+	})
+	log.Printf("public-remote: web direct session authenticated (sid=%s mode=%s viewer=%s)", ws.sid, authMode, clientKey)
+}
+
+func (p *PublicRemoteManager) handleHostWebOffer(ctx context.Context, ws *hostWebDirectSession, sdpStr, codecPref string) {
+	if sdpStr == "" {
+		return
+	}
+	ws.mu.Lock()
+	if ws.closed || !ws.authed || ws.sess == nil || ws.inRelay {
+		ws.mu.Unlock()
+		return
+	}
+	sess := ws.sess
+	ws.mu.Unlock()
+
+	raw, _ := json.Marshal(map[string]any{
+		"type":  "rtc_offer",
+		"sdp":   sdpStr,
+		"codec": codecPref,
+	})
+	ws.host.handleViewerMessage(ctx, sess, raw)
+}
+
+func (p *PublicRemoteManager) startHostWebRelayFallback(ctx context.Context, ws *hostWebDirectSession) {
+	ws.mu.Lock()
+	if ws.closed || !ws.authed || ws.inRelay {
+		ws.mu.Unlock()
+		return
+	}
+	ws.inRelay = true
+	oldSess := ws.sess
+	ws.sess = nil
+	ws.mu.Unlock()
+
+	// Release WebRTC-only external session before switching to 443 WSS relay session
+	if oldSess != nil && ws.host != nil {
+		ws.host.removeSession(oldSess.id)
+	}
+
+	relayURL := fmt.Sprintf("%s/relay?sid=%s&role=host",
+		p.wsBaseURL(),
+		url.QueryEscape(ws.sid),
+	)
+	hdr := http.Header{"X-SR-Relay-Token": []string{ws.relayTok}}
+	dctx, dcancel := context.WithTimeout(ctx, 15*time.Second)
+	conn, _, err := websocket.Dial(dctx, relayURL, &websocket.DialOptions{HTTPHeader: hdr, HTTPClient: directWSHTTPClient()})
+	dcancel()
+	if err != nil {
+		log.Printf("public-remote: web 443 relay dial failed (sid=%s): %s", ws.sid, sanitizeDialErr(err))
+		ws.close()
+		return
+	}
+
+	ws.mu.Lock()
+	if ws.closed {
+		ws.mu.Unlock()
+		_ = conn.Close(websocket.StatusNormalClosure, "closed")
+		return
+	}
+	ws.relayConn = conn
+	ws.mu.Unlock()
+
+	log.Printf("public-remote: web 443 WSS relay established (sid=%s viewer=%s)", ws.sid, ws.viewerIP)
+	ws.host.ServeAuthenticatedRelayWS(ctx, conn, "web-relay:"+ws.viewerIP)
+	ws.close()
+}

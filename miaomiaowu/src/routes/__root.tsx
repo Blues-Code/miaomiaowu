@@ -37,9 +37,10 @@ function RootComponent() {
     retry: false,
   })
 
+  const isRemoteFullScreen = pathname === '/remote'
   const mustSetup2FA = Boolean(isAuthedAppRoute && profile?.require_2fa_setup)
   const waitingSecurityGate = Boolean(isAuthedAppRoute && profileLoading && !profile)
-  const showTopbar = isAuthedAppRoute && !mustSetup2FA && !waitingSecurityGate
+  const showTopbar = isAuthedAppRoute && !mustSetup2FA && !waitingSecurityGate && !isRemoteFullScreen
 
   useEffect(() => {
     const checkMobile = () => {
@@ -55,9 +56,9 @@ function RootComponent() {
   return (
     <>
       <NavigationProgress />
-      {auth.accessToken && !mustSetup2FA && <AnimeStarfield />}
+      {auth.accessToken && !mustSetup2FA && !isRemoteFullScreen && <AnimeStarfield />}
       {showTopbar && <Topbar />}
-      {isAuthedAppRoute && !mustSetup2FA && !waitingSecurityGate && <CommandPalette />}
+      {isAuthedAppRoute && !mustSetup2FA && !waitingSecurityGate && !isRemoteFullScreen && <CommandPalette />}
       {mustSetup2FA && profile ? (
         <Mandatory2FAGate profile={profile} />
       ) : waitingSecurityGate ? (
@@ -67,7 +68,7 @@ function RootComponent() {
       ) : (
         <Outlet />
       )}
-      {!mustSetup2FA && <DebugFloatingViewer />}
+      {!mustSetup2FA && !isRemoteFullScreen && <DebugFloatingViewer />}
       <Toaster
         duration={5000}
         visibleToasts={5}

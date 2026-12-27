@@ -52,13 +52,16 @@ type iceServerConfig struct {
 
 type signalMsg struct {
 	Type       string            `json:"type"`
+	Mode       string            `json:"mode,omitempty"`
 	SessionID  string            `json:"sessionId,omitempty"`
 	RelayToken string            `json:"relayToken,omitempty"`
 	Code       string            `json:"code,omitempty"`
+	Codec      string            `json:"codec,omitempty"`
 	SDP        string            `json:"sdp,omitempty"`
 	Candidate  string            `json:"candidate,omitempty"`
 	ViewerIP   string            `json:"viewerIp,omitempty"`
 	Error      string            `json:"error,omitempty"`
+	Payload    json.RawMessage   `json:"payload,omitempty"`
 	ICEServers []iceServerConfig `json:"iceServers,omitempty"`
 }
 
@@ -541,7 +544,8 @@ func (h *signalHub) handleHostWS(w http.ResponseWriter, r *http.Request, ip stri
 			continue
 		}
 		switch m.Type {
-		case "answer", "ice", "relay_ready", "error", "close":
+		case "answer", "ice", "relay_ready", "error", "close",
+			"web_auth_ok", "web_auth_err", "hello", "renegotiate", "ice_config":
 			fwd, _ := json.Marshal(m)
 			sess.viewer.send(fwd)
 		}
@@ -553,6 +557,10 @@ func (h *signalHub) handleViewerWS(w http.ResponseWriter, r *http.Request, ip st
 	if target == "" {
 		http.Error(w, "invalid target code", http.StatusBadRequest)
 		return
+	}
+	mode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
+	if mode != "web" {
+		mode = ""
 	}
 
 	h.mu.Lock()
@@ -607,7 +615,12 @@ func (h *signalHub) handleViewerWS(w http.ResponseWriter, r *http.Request, ip st
 		viewer.close()
 		h.mu.Lock()
 		delete(h.sessions, sid)
+		_, hasRelay := h.relays[sid]
 		h.mu.Unlock()
+		if mode == "web" && !hasRelay && host != nil {
+			cls, _ := json.Marshal(signalMsg{Type: "close", SessionID: sid})
+			host.send(cls)
+		}
 	}()
 
 	go func() {
@@ -630,6 +643,7 @@ func (h *signalHub) handleViewerWS(w http.ResponseWriter, r *http.Request, ip st
 	iceCfg := h.buildICEServers(sid)
 	incMsg, _ := json.Marshal(signalMsg{
 		Type:       "incoming",
+		Mode:       mode,
 		SessionID:  sid,
 		RelayToken: relayTok,
 		ViewerIP:   ip,
@@ -662,6 +676,9 @@ func (h *signalHub) handleViewerWS(w http.ResponseWriter, r *http.Request, ip st
 		}
 		m.SessionID = sid
 		switch m.Type {
+		case "ping":
+			pong, _ := json.Marshal(signalMsg{Type: "pong", SessionID: sid})
+			viewer.send(pong)
 		case "relay_fallback":
 			// Lazily allocate a relay slot ONLY when viewer actually falls back from P2P,
 			// preventing P2P handshakes from exhausting relay capacity.
@@ -684,7 +701,7 @@ func (h *signalHub) handleViewerWS(w http.ResponseWriter, r *http.Request, ip st
 			h.mu.Unlock()
 			fwd, _ := json.Marshal(m)
 			host.send(fwd)
-		case "offer", "ice", "close":
+		case "web_auth", "offer", "ice", "close":
 			fwd, _ := json.Marshal(m)
 			host.send(fwd)
 		}

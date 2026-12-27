@@ -418,7 +418,7 @@ func (h *nativeRemoteHost) startWebRTCPeerWithCodec(parentCtx context.Context, s
 		if offerSeq != 0 && sess.offerSeq.Load() != offerSeq {
 			return
 		}
-		h.sendJSON(pctx, sess.conn, map[string]any{
+		h.sendSessionJSON(pctx, sess, map[string]any{
 			"type":      "rtc_ice",
 			"candidate": c.ToJSON(),
 		})
@@ -468,7 +468,7 @@ func (h *nativeRemoteHost) startWebRTCPeerWithCodec(parentCtx context.Context, s
 			kbps := peer.bweKbps
 			peer.mu.Unlock()
 			log.Printf("native-remote: WebRTC UDP RTP connected (sid=%s codec=%s transport=%s)", sess.id, peer.codecName(), netLabel)
-			h.sendJSON(pctx, sess.conn, map[string]any{
+			h.sendSessionJSON(pctx, sess, map[string]any{
 				"type":        "rtc_state",
 				"state":       "connected",
 				"codec":       peer.codecName(),
@@ -489,7 +489,7 @@ func (h *nativeRemoteHost) startWebRTCPeerWithCodec(parentCtx context.Context, s
 				sess.rtcVideoActive.Store(false)
 				// Use parentCtx (WS session context) rather than pctx so writeLoop->peer.Close() still notifies viewer!
 				if parentCtx.Err() == nil && !sess.closed.Load() {
-					h.sendJSON(parentCtx, sess.conn, map[string]any{
+					h.sendSessionJSON(parentCtx, sess, map[string]any{
 						"type":  "rtc_state",
 						"state": st.String(),
 					})
@@ -501,7 +501,7 @@ func (h *nativeRemoteHost) startWebRTCPeerWithCodec(parentCtx context.Context, s
 		case webrtc.PeerConnectionStateDisconnected:
 			peer.connected.Store(false)
 			if pctx.Err() == nil {
-				h.sendJSON(pctx, sess.conn, map[string]any{
+				h.sendSessionJSON(pctx, sess, map[string]any{
 					"type":  "rtc_state",
 					"state": "disconnected",
 				})

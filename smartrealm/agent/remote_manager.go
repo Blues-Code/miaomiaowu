@@ -93,18 +93,112 @@ type RemoteManager struct {
 	hourlyStopCh    chan struct{}
 	authFails       map[string]*authFailureState
 	authNonces      map[string]time.Time
+	webRemotePubKey ed25519.PublicKey
+	webRemoteNonces map[string]time.Time
 	peerPubKeyFn    func(deviceID string) (ed25519.PublicKey, bool)
 	onStateChange   func()
 }
 
 func newRemoteManager(cfgPath string, cfg *AgentConfig) *RemoteManager {
-	return &RemoteManager{
-		cfgPath:    cfgPath,
-		cfg:        cfg,
-		host:       newNativeRemoteHost(),
-		authFails:  map[string]*authFailureState{},
-		authNonces: map[string]time.Time{},
+	rm := &RemoteManager{
+		cfgPath:         cfgPath,
+		cfg:             cfg,
+		host:            newNativeRemoteHost(),
+		authFails:       map[string]*authFailureState{},
+		authNonces:      map[string]time.Time{},
+		webRemoteNonces: map[string]time.Time{},
 	}
+	if cfg != nil && strings.TrimSpace(cfg.WebRemotePubKey) != "" {
+		rm.SetWebRemotePubKey(cfg.WebRemotePubKey)
+	}
+	return rm
+}
+
+func (r *RemoteManager) SetWebRemotePubKey(b64 string) {
+	b64 = strings.TrimSpace(b64)
+	if b64 == "" {
+		return
+	}
+	raw, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil || len(raw) != ed25519.PublicKeySize {
+		return
+	}
+	r.mu.Lock()
+	r.webRemotePubKey = ed25519.PublicKey(raw)
+	r.mu.Unlock()
+}
+
+// VerifyWebRemoteTicket verifies a short-lived Ed25519-signed ticket issued by the SmartRealm Web Console
+// for an authenticated same-account user, enabling zero-password phone/browser direct WebRTC sessions.
+func (r *RemoteManager) VerifyWebRemoteTicket(clientKey, deviceID, user string, exp int64, nonce, sigB64 string) bool {
+	deviceID = strings.TrimSpace(deviceID)
+	user = strings.TrimSpace(user)
+	nonce = strings.TrimSpace(nonce)
+	sigB64 = strings.TrimSpace(sigB64)
+	if clientKey == "" {
+		clientKey = "web"
+	}
+	if deviceID == "" || user == "" || nonce == "" || sigB64 == "" || exp <= 0 {
+		return false
+	}
+
+	nowSec := time.Now().Unix()
+	if nowSec > exp || exp > nowSec+240 {
+		return false
+	}
+
+	r.mu.Lock()
+	if !r.running || !r.effectiveSameAccountNoCodeLocked() || r.cfg == nil || strings.TrimSpace(r.cfg.DeviceID) == "" {
+		r.mu.Unlock()
+		return false
+	}
+	now := time.Now()
+	if st := r.authFails[clientKey]; st != nil && now.Before(st.lockedUntil) {
+		r.mu.Unlock()
+		return false
+	}
+	pub := r.webRemotePubKey
+	hostDeviceID := strings.TrimSpace(r.cfg.DeviceID)
+	if len(pub) != ed25519.PublicKeySize || !strings.EqualFold(deviceID, hostDeviceID) {
+		r.mu.Unlock()
+		return false
+	}
+	if r.webRemoteNonces == nil {
+		r.webRemoteNonces = map[string]time.Time{}
+	}
+	for k, t := range r.webRemoteNonces {
+		if now.After(t) {
+			delete(r.webRemoteNonces, k)
+		}
+	}
+	if _, seen := r.webRemoteNonces[nonce]; seen {
+		r.mu.Unlock()
+		return false
+	}
+	r.mu.Unlock()
+
+	sig, err := base64.StdEncoding.DecodeString(sigB64)
+	if err != nil {
+		sig, err = base64.RawURLEncoding.DecodeString(sigB64)
+	}
+	if err != nil || len(sig) != ed25519.SignatureSize {
+		return false
+	}
+	msg := fmt.Sprintf("sr-web-remote-v1:%s:%s:%d:%s", hostDeviceID, user, exp, nonce)
+	if !ed25519.Verify(pub, []byte(msg), sig) {
+		return false
+	}
+
+	r.mu.Lock()
+	if _, seen := r.webRemoteNonces[nonce]; seen {
+		r.mu.Unlock()
+		return false
+	}
+	r.webRemoteNonces[nonce] = time.Unix(exp, 0).Add(30 * time.Second)
+	delete(r.authFails, clientKey)
+	r.mu.Unlock()
+	log.Printf("remote: same-account web Ed25519 ticket verified (user=%s viewer=%s)", user, clientKey)
+	return true
 }
 
 func (r *RemoteManager) SetSameAccountPeerKeyLookup(fn func(deviceID string) (ed25519.PublicKey, bool)) {

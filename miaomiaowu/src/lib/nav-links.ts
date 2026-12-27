@@ -9,6 +9,7 @@ import {
   FileStack,
   Link as LinkIcon,
   ListChecks,
+  Monitor,
   Network,
   Radar,
   Route,
@@ -34,6 +35,11 @@ export const baseNavLinks = [
     title: '异地组网',
     to: '/mesh',
     icon: Network,
+  },
+  {
+    title: '远程桌面',
+    to: '/remote',
+    icon: Monitor,
   },
   {
     title: '网络透视',
