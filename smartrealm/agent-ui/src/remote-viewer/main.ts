@@ -72,6 +72,8 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
   let hostKicked = false;
   let lastSyncedClipboard = '';
   let lastClipPullTs = 0;
+  let clipReqSeq = 0;
+  const pendingClipReqs = new Map<number, (txt: string | null) => void>();
   let rtcRenegotiateCount = 0;
   let pasteGen = 0;
   let pasteHoldActive = false;
@@ -142,7 +144,7 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
     // ignore malformed referrer
   }
 
-  const SENSITIVE_POST_TYPES = new Set(['sr-remote-clipboard', 'sr-file-list-result']);
+  const SENSITIVE_POST_TYPES = new Set(['sr-remote-clipboard', 'sr-request-local-clipboard', 'sr-file-list-result']);
 
   function srPost(msg: Record<string, unknown>) {
     try {
@@ -393,12 +395,35 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
   function applyLocalClipboardFromHost(text: string) {
     if (!text || text === lastSyncedClipboard) return;
     lastSyncedClipboard = text;
-    try {
-      navigator.clipboard?.writeText(text).catch(() => {});
-    } catch {
-      // ignore
+    if (verifiedParentOrigin) {
+      srPost({ type: 'sr-remote-clipboard', text });
+    } else {
+      try {
+        navigator.clipboard?.writeText(text).catch(() => {});
+      } catch {
+        // ignore
+      }
     }
-    srPost({ type: 'sr-remote-clipboard', text });
+  }
+
+  function requestParentLocalClipboard(timeoutMs = 110): Promise<string | null> {
+    if (!window.parent || window.parent === window || !verifiedParentOrigin) {
+      return Promise.resolve(null);
+    }
+    const reqId = ++clipReqSeq;
+    return new Promise<string | null>((resolve) => {
+      let settled = false;
+      const done = (val: string | null) => {
+        if (settled) return;
+        settled = true;
+        pendingClipReqs.delete(reqId);
+        window.clearTimeout(timer);
+        resolve(val);
+      };
+      const timer = window.setTimeout(() => done(null), timeoutMs);
+      pendingClipReqs.set(reqId, done);
+      srPost({ type: 'sr-request-local-clipboard', reqId });
+    });
   }
 
   async function pushLocalClipboardIfChanged(force = false): Promise<void> {
@@ -406,10 +431,13 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
     if (!force && now - lastClipPullTs < 350) return;
     lastClipPullTs = now;
     try {
-      if (!navigator.clipboard?.readText) return;
-      const readPromise = navigator.clipboard.readText();
-      const timeoutPromise = new Promise<string>((resolve) => window.setTimeout(() => resolve(''), 120));
-      const txt = await Promise.race([readPromise, timeoutPromise]);
+      let txt = await requestParentLocalClipboard(110);
+      if (txt === null) {
+        if (!navigator.clipboard?.readText) return;
+        const readPromise = navigator.clipboard.readText();
+        const timeoutPromise = new Promise<string>((resolve) => window.setTimeout(() => resolve(''), 120));
+        txt = await Promise.race([readPromise, timeoutPromise]);
+      }
       if (!txt || txt.length > 256 * 1024 || txt === lastSyncedClipboard) return;
       lastSyncedClipboard = txt;
       sendCtrl({ type: 'clipboard', text: txt });
@@ -1923,6 +1951,12 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
       const txt = typeof d.text === 'string' ? d.text : '';
       if (txt) lastSyncedClipboard = txt;
       sendCtrl({ type: 'clipboard', text: txt });
+    } else if (d.type === 'sr-local-clipboard-reply') {
+      const reqId = Number(d.reqId);
+      const cb = pendingClipReqs.get(reqId);
+      if (cb) {
+        cb(d.ok === false ? null : typeof d.text === 'string' ? d.text : '');
+      }
     } else if (d.type === 'sr-file-list') {
       const dir = typeof d.dir === 'string' ? d.dir : 'desktop';
       fetch(`/api/files/list?dir=${encodeURIComponent(dir)}`, { cache: 'no-store' })

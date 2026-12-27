@@ -2,6 +2,12 @@
 
 > 本文件由 [`smartrealm/agent/releases.json`](smartrealm/agent/releases.json) 自动生成，与桌面端更新弹窗、历史更新日志及 Web 控制台版本库共享同一份签名数据源。
 
+## v2.5.2 (2026-12-27) — 原生系统剪贴板桥接与 Windows 静音免打扰音频回环
+
+### 新增
+- 新增原生系统剪贴板本地桥接（macOS NSPasteboard / Windows Win32 剪贴板）：远程桌面双向剪贴板同步与手动推送不再受 Windows WebView2 剪贴板权限缺陷或 macOS WKWebView 粘贴弹窗拦截，即使本机未开启被控服务也可毫秒级静默同步
+- Windows 10（20348+）/ Windows 11 系统音频采集升级为 WASAPI Process-Loopback（静音前采集并自动排除自身进程树）：开启「被控端静音运行」关闭对方扬声器外放时，控制端仍可清晰听见 48kHz 立体声 Opus 声音，并原生跟随默认输出设备切换；旧版 Windows 10 自动无感回退经典回环
+
 ## v2.5.1 (2026-12-27) — 全栈代码审查与稳定性加固：Windows 多显卡 DXGI/硬件 MFT/WebView2、macOS 编解码与全链路零硬编码
 
 ### 安全加固

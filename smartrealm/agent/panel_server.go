@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 //go:embed ui_dist/panel.html
@@ -1849,6 +1850,7 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			Mode              string `json:"mode"`
 			SessionID         string `json:"sessionId"`
 			Title             string `json:"title"`
+			Text              string `json:"text"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "bad request", http.StatusBadRequest)
@@ -2137,6 +2139,30 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			if req.Title != "" {
 				setRemoteDeskTitle(req.Title)
 			}
+		case "getLocalClipboard":
+			// Native OS clipboard bridge bypasses WebView2 GetPermissionKind bugs and WKWebView Paste popups.
+			txt := readLocalSystemClipboard()
+			const maxClipBytes = 256 * 1024
+			if len(txt) > maxClipBytes {
+				cut := maxClipBytes
+				for cut > 0 && !utf8.RuneStart(txt[cut]) {
+					cut--
+				}
+				txt = txt[:cut]
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "no-store")
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "text": txt})
+			return
+		case "setLocalClipboard":
+			const maxClipBytes = 256 * 1024
+			if len(req.Text) > 0 && len(req.Text) <= maxClipBytes {
+				writeLocalSystemClipboard(req.Text)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "no-store")
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+			return
 		case "closeRemoteSession":
 			sid := strings.TrimSpace(req.SessionID)
 			rem, removed := removeRemoteDeskSession(sid)

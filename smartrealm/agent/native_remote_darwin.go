@@ -359,7 +359,11 @@ func (d *darwinRemoteDriver) ReleaseAllInputs() {
 	C.sr_mac_release_all_inputs()
 }
 
-func (d *darwinRemoteDriver) GetClipboard() string {
+var darwinClipMu sync.Mutex
+
+func readLocalSystemClipboard() string {
+	darwinClipMu.Lock()
+	defer darwinClipMu.Unlock()
 	cStr := C.sr_mac_get_clipboard()
 	if cStr == nil {
 		return ""
@@ -368,10 +372,20 @@ func (d *darwinRemoteDriver) GetClipboard() string {
 	return C.GoString(cStr)
 }
 
-func (d *darwinRemoteDriver) SetClipboard(text string) {
+func writeLocalSystemClipboard(text string) {
+	darwinClipMu.Lock()
+	defer darwinClipMu.Unlock()
 	cStr := C.CString(text)
 	defer C.free(unsafe.Pointer(cStr))
 	C.sr_mac_set_clipboard(cStr)
+}
+
+func (d *darwinRemoteDriver) GetClipboard() string {
+	return readLocalSystemClipboard()
+}
+
+func (d *darwinRemoteDriver) SetClipboard(text string) {
+	writeLocalSystemClipboard(text)
 }
 
 func (d *darwinRemoteDriver) LockScreen() error {

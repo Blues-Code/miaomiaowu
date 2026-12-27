@@ -5,18 +5,33 @@ package main
 import (
 	"fmt"
 	"log"
+	"os"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
 )
 
-// Pure-Go (CGO_ENABLED=0) Windows WASAPI Loopback System Audio Capture -> 48kHz Stereo Opus.
-// All COM vtable slots & IIDs are verified against mmdeviceapi.h & audioclient.h.
+// Pure-Go (CGO_ENABLED=0) Windows WASAPI System Audio Loopback -> 48kHz Stereo Opus.
+// Priority:
+//   1. Windows 10 (Build 20348+) / Windows 11 Process-Loopback (VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK
+//      with EXCLUDE_TARGET_PROCESS_TREE on our own PID): captures ALL system audio BEFORE
+//      IAudioEndpointVolume::SetMute so "被控端静音运行" silences host speakers while the remote
+//      viewer still hears full 48kHz stereo audio, and seamlessly follows output device switches!
+//   2. Classic Endpoint Loopback (IMMDevice::Activate(IAudioClient)) fallback on older Windows 10.
+// All COM vtable slots, GUIDs & struct layouts are verified against mmdeviceapi.h, audioclient.h
+// and audioclientactivationparams.h (and asserted in native_remote_windows_abi_test.go).
 
 var (
+	modMMDevAPI                     = syscall.NewLazyDLL("mmdevapi.dll")
+	procActivateAudioInterfaceAsync = modMMDevAPI.NewProc("ActivateAudioInterfaceAsync")
+
 	clsidMMDeviceEnumerator = winGUID{0xbcde0395, 0xe52f, 0x467c, [8]byte{0x8e, 0x3d, 0xc4, 0x57, 0x92, 0x91, 0x69, 0x2e}}
+	iidIUnknown             = winGUID{0x00000000, 0x0000, 0x0000, [8]byte{0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}}
+	iidIAgileObject         = winGUID{0x94ea2b94, 0xe9cc, 0x49e0, [8]byte{0xc0, 0xff, 0xee, 0x64, 0xca, 0x8f, 0x5b, 0x90}}
+	iidIActivateAudioCB     = winGUID{0x41d949ab, 0x9862, 0x444a, [8]byte{0x80, 0xf6, 0xc2, 0x61, 0x33, 0x4d, 0xa5, 0xeb}}
 	iidIMMDeviceEnumerator  = winGUID{0xa95664d2, 0x9614, 0x4f35, [8]byte{0xa7, 0x46, 0xde, 0x8d, 0xb6, 0x36, 0x17, 0xe6}}
 	iidIAudioClient         = winGUID{0x1cb9ad4c, 0xdbfa, 0x4c32, [8]byte{0xb1, 0x78, 0xc2, 0xf5, 0x68, 0xa7, 0x03, 0xb2}}
 	iidIAudioCaptureClient  = winGUID{0xc8adbd64, 0xe71e, 0x48a0, [8]byte{0xa4, 0xde, 0x18, 0x5c, 0x39, 0x5c, 0xd3, 0x17}}
@@ -27,16 +42,242 @@ var (
 )
 
 const (
-	wasapiERender                 = 0
-	wasapiEConsole                = 0
-	wasapiShareModeShared         = 0
-	wasapiStreamFlagsLoopback     = 0x00020000
-	wasapiBufferFlagsSilent       = 0x00000002
-	wasapiErrDeviceInvalidated    = 0x88890004
-	waveFormatPCM                 = 0x0001
-	waveFormatIEEEFloat           = 0x0003
-	waveFormatExtensible          = 0xFFFE
+	wasapiERender                           = 0
+	wasapiEConsole                          = 0
+	wasapiShareModeShared                   = 0
+	wasapiStreamFlagsLoopback               = 0x00020000
+	wasapiBufferFlagsSilent                 = 0x00000002
+	wasapiErrDeviceInvalidated              = 0x88890004
+	waveFormatPCM                           = 0x0001
+	waveFormatIEEEFloat                     = 0x0003
+	waveFormatExtensible                    = 0xFFFE
+	vtBlob                                  = 65
+	audioClientActivationTypeProcessLoop    = 1
+	processLoopbackModeExcludeTargetTree    = 1
+	virtualAudioDeviceProcessLoopback       = `VAD\Process_Loopback`
+	hrENoInterface                          = 0x80004002
 )
+
+type winAudioClientProcessLoopbackParams struct {
+	TargetProcessID     uint32
+	ProcessLoopbackMode uint32
+}
+
+type winAudioClientActivationParams struct {
+	ActivationType        uint32
+	ProcessLoopbackParams winAudioClientProcessLoopbackParams
+}
+
+// Win64 PROPVARIANT layout for VT_BLOB (24 bytes total: 8B header + 4B cbSize + 4B pad + 8B pBlobData).
+type winPROPVARIANTBlob struct {
+	VT        uint16
+	Res1      uint16
+	Res2      uint16
+	Res3      uint16
+	CbSize    uint32
+	_pad      uint32
+	PBlobData uintptr
+}
+
+type winActHandlerVtbl struct {
+	QueryInterface    uintptr
+	AddRef            uintptr
+	Release           uintptr
+	ActivateCompleted uintptr
+}
+
+type winActHandlerCOM struct {
+	vtbl *winActHandlerVtbl
+}
+
+// Package-level static COM completion handler (never GC-moved, uses only 4 permanent syscall callbacks total).
+var (
+	winActMu            sync.Mutex
+	winActInitOnce      sync.Once
+	winActVtbl          winActHandlerVtbl
+	winActObj           winActHandlerCOM
+	winActRefCount      atomic.Int32
+	winActDoneMu        sync.Mutex
+	winActDoneCh        chan struct{}
+	winActInFlight      bool
+	winActHR            uintptr
+	winActAudioClient   uintptr
+	winProcLoopbackSkip atomic.Bool
+)
+
+func initWinActHandler() {
+	winActInitOnce.Do(func() {
+		winActVtbl = winActHandlerVtbl{
+			QueryInterface: syscall.NewCallback(func(this, riid, ppv uintptr) uintptr {
+				if ppv == 0 || riid == 0 {
+					return 0x80004003 // E_POINTER
+				}
+				guid := *(*winGUID)(ptrFromAddr(riid))
+				if guid == iidIUnknown || guid == iidIActivateAudioCB || guid == iidIAgileObject {
+					*(*uintptr)(ptrFromAddr(ppv)) = this
+					winActRefCount.Add(1)
+					return 0 // S_OK
+				}
+				*(*uintptr)(ptrFromAddr(ppv)) = 0
+				return hrENoInterface
+			}),
+			AddRef: syscall.NewCallback(func(_ uintptr) uintptr {
+				return uintptr(winActRefCount.Add(1))
+			}),
+			Release: syscall.NewCallback(func(_ uintptr) uintptr {
+				v := winActRefCount.Add(-1)
+				if v < 0 {
+					return 0
+				}
+				return uintptr(v)
+			}),
+			ActivateCompleted: syscall.NewCallback(func(_ uintptr, asyncOp uintptr) uintptr {
+				var hrAct uintptr
+				var punk uintptr
+				if asyncOp != 0 {
+					// IActivateAudioInterfaceAsyncOperation::GetActivateResult (slot 3)
+					hrGet := comCall(asyncOp, 3, uintptr(unsafe.Pointer(&hrAct)), uintptr(unsafe.Pointer(&punk)))
+					if !hrSucceeded(hrGet) {
+						hrAct = hrGet
+					}
+				}
+				var client uintptr
+				if hrSucceeded(hrAct) && punk != 0 {
+					qhr := comQueryInterface(punk, &iidIAudioClient, &client)
+					if !hrSucceeded(qhr) {
+						hrAct = qhr
+						client = 0
+					}
+					comRelease(&punk)
+				}
+				winActDoneMu.Lock()
+				ch := winActDoneCh
+				if ch != nil {
+					winActHR = hrAct
+					winActAudioClient = client
+					winActDoneCh = nil
+					winActInFlight = false
+					winActDoneMu.Unlock()
+					close(ch)
+				} else {
+					winActInFlight = false
+					winActDoneMu.Unlock()
+					comRelease(&client)
+				}
+				return 0 // S_OK
+			}),
+		}
+		winActObj.vtbl = &winActVtbl
+	})
+}
+
+func activateWinProcessLoopbackClient(stopCh <-chan struct{}) (uintptr, error) {
+	if winProcLoopbackSkip.Load() {
+		return 0, fmt.Errorf("process loopback unavailable")
+	}
+	if err := procActivateAudioInterfaceAsync.Find(); err != nil {
+		winProcLoopbackSkip.Store(true)
+		return 0, fmt.Errorf("ActivateAudioInterfaceAsync 不可用: %w", err)
+	}
+	initWinActHandler()
+
+	devUTF16, err := syscall.UTF16PtrFromString(virtualAudioDeviceProcessLoopback)
+	if err != nil {
+		return 0, err
+	}
+
+	winActMu.Lock()
+	defer winActMu.Unlock()
+
+	doneCh := make(chan struct{})
+	winActDoneMu.Lock()
+	if winActInFlight {
+		winActDoneMu.Unlock()
+		return 0, fmt.Errorf("previous ProcessLoopback activation still in flight")
+	}
+	winActInFlight = true
+	winActDoneCh = doneCh
+	winActHR = 0x80004005 // E_FAIL default
+	winActAudioClient = 0
+	winActDoneMu.Unlock()
+	winActRefCount.Store(1)
+
+	// Exclude our own PID tree so we capture all other system apps pre-endpoint-mute without self-echo.
+	params := winAudioClientActivationParams{
+		ActivationType: audioClientActivationTypeProcessLoop,
+		ProcessLoopbackParams: winAudioClientProcessLoopbackParams{
+			TargetProcessID:     uint32(os.Getpid()),
+			ProcessLoopbackMode: processLoopbackModeExcludeTargetTree,
+		},
+	}
+	propVar := winPROPVARIANTBlob{
+		VT:        vtBlob,
+		CbSize:    uint32(unsafe.Sizeof(params)),
+		PBlobData: uintptr(unsafe.Pointer(&params)),
+	}
+
+	var asyncOp uintptr
+	hr, _, _ := procActivateAudioInterfaceAsync.Call(
+		uintptr(unsafe.Pointer(devUTF16)),
+		uintptr(unsafe.Pointer(&iidIAudioClient)),
+		uintptr(unsafe.Pointer(&propVar)),
+		uintptr(unsafe.Pointer(&winActObj)),
+		uintptr(unsafe.Pointer(&asyncOp)),
+	)
+	runtime.KeepAlive(&params)
+	runtime.KeepAlive(&propVar)
+	if !hrSucceeded(hr) {
+		winActDoneMu.Lock()
+		winActDoneCh = nil
+		winActInFlight = false
+		leaked := winActAudioClient
+		winActAudioClient = 0
+		winActDoneMu.Unlock()
+		comRelease(&leaked)
+		comRelease(&asyncOp)
+		// E_NOTIMPL / E_INVALIDARG / E_NOINTERFACE on pre-20348 Windows 10 -> remember permanently
+		if uint32(hr) == 0x80004001 || uint32(hr) == 0x80070057 || uint32(hr) == hrENoInterface {
+			winProcLoopbackSkip.Store(true)
+		}
+		return 0, fmt.Errorf("ActivateAudioInterfaceAsync 失败 (hr=0x%x)", uint32(hr))
+	}
+	defer comRelease(&asyncOp)
+
+	timer := time.NewTimer(2500 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-doneCh:
+	case <-stopCh:
+		winActDoneMu.Lock()
+		winActDoneCh = nil
+		c := winActAudioClient
+		winActAudioClient = 0
+		winActDoneMu.Unlock()
+		comRelease(&c)
+		return 0, fmt.Errorf("stopped")
+	case <-timer.C:
+		winActDoneMu.Lock()
+		winActDoneCh = nil
+		c := winActAudioClient
+		winActAudioClient = 0
+		winActDoneMu.Unlock()
+		comRelease(&c)
+		return 0, fmt.Errorf("ActivateAudioInterfaceAsync 等待超时")
+	}
+
+	winActDoneMu.Lock()
+	actHR := winActHR
+	client := winActAudioClient
+	winActAudioClient = 0
+	winActDoneMu.Unlock()
+	if !hrSucceeded(actHR) || client == 0 {
+		if uint32(actHR) == 0x80004001 || uint32(actHR) == 0x80070057 {
+			winProcLoopbackSkip.Store(true)
+		}
+		return 0, fmt.Errorf("ProcessLoopback 激活结果失败 (hr=0x%x)", uint32(actHR))
+	}
+	return client, nil
+}
 
 // Flattened 40-byte layout matching Windows mmreg.h (#pragma pack(push, 1)) WAVEFORMATEXTENSIBLE.
 // Using embedded winWAVEFORMATEX in Go would pad to 20B and shift SubFormat from offset 24 to 28!
@@ -147,75 +388,115 @@ func (w *winWASAPILoopback) loop(stopCh <-chan struct{}, doneCh chan struct{}, o
 }
 
 func runWASAPILoopbackOnce(stopCh <-chan struct{}, opusEnc *nativeOpusAudioEncoder) error {
-	var enumerator uintptr
-	hr, _, _ := procCoCreateInstance.Call(
-		uintptr(unsafe.Pointer(&clsidMMDeviceEnumerator)),
-		0,
-		clsctxAll,
-		uintptr(unsafe.Pointer(&iidIMMDeviceEnumerator)),
-		uintptr(unsafe.Pointer(&enumerator)),
-	)
-	if !hrSucceeded(hr) || enumerator == 0 {
-		return fmt.Errorf("CoCreateInstance(MMDeviceEnumerator) 失败 (hr=0x%x)", uint32(hr))
-	}
-	defer comRelease(&enumerator)
-
-	var mmDev uintptr
-	if hr = comCall(enumerator, 4, wasapiERender, wasapiEConsole, uintptr(unsafe.Pointer(&mmDev))); !hrSucceeded(hr) || mmDev == 0 {
-		return fmt.Errorf("GetDefaultAudioEndpoint 失败 (hr=0x%x)", uint32(hr))
-	}
-	defer comRelease(&mmDev)
-
-	activeDevID := winGetEndpointID(mmDev)
-
-	var audioClient uintptr
-	if hr = comCall(mmDev, 3, uintptr(unsafe.Pointer(&iidIAudioClient)), clsctxAll, 0, uintptr(unsafe.Pointer(&audioClient))); !hrSucceeded(hr) || audioClient == 0 {
-		return fmt.Errorf("IMMDevice::Activate(IAudioClient) 失败 (hr=0x%x)", uint32(hr))
-	}
-	defer comRelease(&audioClient)
-
-	var mixFmtPtr uintptr
-	if hr = comCall(audioClient, 8, uintptr(unsafe.Pointer(&mixFmtPtr))); !hrSucceeded(hr) || mixFmtPtr == 0 {
-		return fmt.Errorf("IAudioClient::GetMixFormat 失败 (hr=0x%x)", uint32(hr))
-	}
-	defer procCoTaskMemFree.Call(mixFmtPtr)
-
-	wf := (*winWAVEFORMATEX)(ptrFromAddr(mixFmtPtr))
-	sampleRate := int(wf.SamplesPerSec)
-	channels := int(wf.Channels)
-	bits := int(wf.BitsPerSample)
-	isFloat := wf.FormatTag == waveFormatIEEEFloat && bits == 32
-	isPCM16 := wf.FormatTag == waveFormatPCM && bits == 16
-	if wf.FormatTag == waveFormatExtensible && wf.Size >= 22 {
-		ext := (*winWAVEFORMATEXTENSIBLE)(ptrFromAddr(mixFmtPtr))
-		isFloat = ext.SubFormat == ksSubFormatIEEEFloat && bits == 32
-		isPCM16 = ext.SubFormat == ksSubFormatPCM && bits == 16
-	}
-	if !isFloat && !isPCM16 {
-		return fmt.Errorf("不支持的 WASAPI 音频格式 (tag=0x%x bits=%d ch=%d rate=%d)", wf.FormatTag, bits, channels, sampleRate)
-	}
-	if sampleRate <= 0 || channels <= 0 {
-		return fmt.Errorf("无效的 WASAPI 采样参数 (%dHz/%dch)", sampleRate, channels)
-	}
-
 	// Buffer duration: 40ms in 100-ns units (400,000)
 	const bufDurHns = 400_000
-	if hr = comCall(audioClient, 3, wasapiShareModeShared, wasapiStreamFlagsLoopback, bufDurHns, 0, mixFmtPtr, 0); !hrSucceeded(hr) {
-		return fmt.Errorf("IAudioClient::Initialize(LOOPBACK) 失败 (hr=0x%x)", uint32(hr))
+
+	var enumerator uintptr
+	var mmDev uintptr
+	var audioClient uintptr
+	var mixFmtPtr uintptr
+	var activeDevID string
+	var sampleRate, channels int
+	var isFloat, isPCM16 bool
+	usingProcLoopback := false
+
+	defer func() {
+		if mixFmtPtr != 0 {
+			procCoTaskMemFree.Call(mixFmtPtr)
+		}
+		comRelease(&audioClient)
+		comRelease(&mmDev)
+		comRelease(&enumerator)
+	}()
+
+	// Attempt 1 (Win10 20348+ / Win11): Process-Loopback pre-endpoint-mute capture!
+	// Keeps streaming audio to the remote viewer even when "被控端静音运行" mutes host speakers.
+	if plClient, plErr := activateWinProcessLoopbackClient(stopCh); plErr == nil && plClient != 0 {
+		// Process-Loopback does not implement GetMixFormat (E_NOTIMPL); supply 48kHz stereo 16-bit PCM directly.
+		pcmFmt := winWAVEFORMATEX{
+			FormatTag:      waveFormatPCM,
+			Channels:       2,
+			SamplesPerSec:  48000,
+			AvgBytesPerSec: 48000 * 2 * 2,
+			BlockAlign:     4,
+			BitsPerSample:  16,
+			Size:           0,
+		}
+		ihr := comCall(plClient, 3, wasapiShareModeShared, wasapiStreamFlagsLoopback, bufDurHns, 0, uintptr(unsafe.Pointer(&pcmFmt)), 0)
+		runtime.KeepAlive(&pcmFmt)
+		if hrSucceeded(ihr) {
+			audioClient = plClient
+			sampleRate = 48000
+			channels = 2
+			isPCM16 = true
+			usingProcLoopback = true
+		} else {
+			comRelease(&plClient)
+			log.Printf("native-remote: Windows Process-Loopback Initialize failed (hr=0x%x) — falling back to endpoint loopback", uint32(ihr))
+		}
+	}
+
+	// Attempt 2: Classic Endpoint Loopback fallback (older Windows 10 or if Process-Loopback unavailable)
+	if !usingProcLoopback {
+		hr, _, _ := procCoCreateInstance.Call(
+			uintptr(unsafe.Pointer(&clsidMMDeviceEnumerator)),
+			0,
+			clsctxAll,
+			uintptr(unsafe.Pointer(&iidIMMDeviceEnumerator)),
+			uintptr(unsafe.Pointer(&enumerator)),
+		)
+		if !hrSucceeded(hr) || enumerator == 0 {
+			return fmt.Errorf("CoCreateInstance(MMDeviceEnumerator) 失败 (hr=0x%x)", uint32(hr))
+		}
+
+		if hr = comCall(enumerator, 4, wasapiERender, wasapiEConsole, uintptr(unsafe.Pointer(&mmDev))); !hrSucceeded(hr) || mmDev == 0 {
+			return fmt.Errorf("GetDefaultAudioEndpoint 失败 (hr=0x%x)", uint32(hr))
+		}
+		activeDevID = winGetEndpointID(mmDev)
+
+		if hr = comCall(mmDev, 3, uintptr(unsafe.Pointer(&iidIAudioClient)), clsctxAll, 0, uintptr(unsafe.Pointer(&audioClient))); !hrSucceeded(hr) || audioClient == 0 {
+			return fmt.Errorf("IMMDevice::Activate(IAudioClient) 失败 (hr=0x%x)", uint32(hr))
+		}
+
+		if hr = comCall(audioClient, 8, uintptr(unsafe.Pointer(&mixFmtPtr))); !hrSucceeded(hr) || mixFmtPtr == 0 {
+			return fmt.Errorf("IAudioClient::GetMixFormat 失败 (hr=0x%x)", uint32(hr))
+		}
+
+		wf := (*winWAVEFORMATEX)(ptrFromAddr(mixFmtPtr))
+		sampleRate = int(wf.SamplesPerSec)
+		channels = int(wf.Channels)
+		bits := int(wf.BitsPerSample)
+		isFloat = wf.FormatTag == waveFormatIEEEFloat && bits == 32
+		isPCM16 = wf.FormatTag == waveFormatPCM && bits == 16
+		if wf.FormatTag == waveFormatExtensible && wf.Size >= 22 {
+			ext := (*winWAVEFORMATEXTENSIBLE)(ptrFromAddr(mixFmtPtr))
+			isFloat = ext.SubFormat == ksSubFormatIEEEFloat && bits == 32
+			isPCM16 = ext.SubFormat == ksSubFormatPCM && bits == 16
+		}
+		if !isFloat && !isPCM16 {
+			return fmt.Errorf("不支持的 WASAPI 音频格式 (tag=0x%x bits=%d ch=%d rate=%d)", wf.FormatTag, bits, channels, sampleRate)
+		}
+		if sampleRate <= 0 || channels <= 0 {
+			return fmt.Errorf("无效的 WASAPI 采样参数 (%dHz/%dch)", sampleRate, channels)
+		}
+
+		if hr = comCall(audioClient, 3, wasapiShareModeShared, wasapiStreamFlagsLoopback, bufDurHns, 0, mixFmtPtr, 0); !hrSucceeded(hr) {
+			return fmt.Errorf("IAudioClient::Initialize(LOOPBACK) 失败 (hr=0x%x)", uint32(hr))
+		}
 	}
 
 	var capClient uintptr
-	if hr = comCall(audioClient, 14, uintptr(unsafe.Pointer(&iidIAudioCaptureClient)), uintptr(unsafe.Pointer(&capClient))); !hrSucceeded(hr) || capClient == 0 {
+	if hr := comCall(audioClient, 14, uintptr(unsafe.Pointer(&iidIAudioCaptureClient)), uintptr(unsafe.Pointer(&capClient))); !hrSucceeded(hr) || capClient == 0 {
 		return fmt.Errorf("IAudioClient::GetService(IAudioCaptureClient) 失败 (hr=0x%x)", uint32(hr))
 	}
 	defer comRelease(&capClient)
 
-	if hr = comCall(audioClient, 10); !hrSucceeded(hr) { // IAudioClient::Start
+	if hr := comCall(audioClient, 10); !hrSucceeded(hr) { // IAudioClient::Start
 		return fmt.Errorf("IAudioClient::Start 失败 (hr=0x%x)", uint32(hr))
 	}
 	defer comCall(audioClient, 11) // IAudioClient::Stop
 
-	log.Printf("native-remote: Windows WASAPI system audio loopback started (%dHz %dch float=%v)", sampleRate, channels, isFloat)
+	log.Printf("native-remote: Windows WASAPI system audio loopback started (processLoopback=%v %dHz %dch float=%v)", usingProcLoopback, sampleRate, channels, isFloat)
 
 	ticker := time.NewTicker(10 * time.Millisecond)
 	defer ticker.Stop()
@@ -228,10 +509,10 @@ func runWASAPILoopbackOnce(stopCh <-chan struct{}, opusEnc *nativeOpusAudioEncod
 		case <-ticker.C:
 		}
 
-		// Periodically detect default output device switches (e.g. speakers -> Bluetooth headset)
-		// because WASAPI loopback on a still-present endpoint does not always emit DEVICE_INVALIDATED.
+		// Periodically detect default output device switches when using classic endpoint loopback
+		// (Process-Loopback follows default endpoint switches natively inside Windows Audio Engine).
 		ticksSinceDevCheck++
-		if ticksSinceDevCheck >= 100 && activeDevID != "" {
+		if !usingProcLoopback && ticksSinceDevCheck >= 100 && activeDevID != "" && enumerator != 0 {
 			ticksSinceDevCheck = 0
 			var defDev uintptr
 			if hrSucceeded(comCall(enumerator, 4, wasapiERender, wasapiEConsole, uintptr(unsafe.Pointer(&defDev)))) && defDev != 0 {
@@ -245,7 +526,7 @@ func runWASAPILoopbackOnce(stopCh <-chan struct{}, opusEnc *nativeOpusAudioEncod
 
 		for {
 			var nextFrames uint32
-			hr = comCall(capClient, 5, uintptr(unsafe.Pointer(&nextFrames))) // GetNextPacketSize
+			hr := comCall(capClient, 5, uintptr(unsafe.Pointer(&nextFrames))) // GetNextPacketSize
 			if uint32(hr) == wasapiErrDeviceInvalidated {
 				return fmt.Errorf("默认音频设备已切换")
 			}

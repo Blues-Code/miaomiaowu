@@ -800,11 +800,22 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
         } else if (d.type === 'sr-toast' && d.msg) {
           onToast(String(d.msg), !!d.isErr);
         } else if (d.type === 'sr-remote-clipboard' && typeof d.text === 'string' && d.text) {
-          try {
-            navigator.clipboard?.writeText(d.text).catch(() => {});
-          } catch {
-            // ignore
-          }
+          apiPost('/api/action', { action: 'setLocalClipboard', text: d.text }).catch(() => {
+            try {
+              navigator.clipboard?.writeText(d.text).catch(() => {});
+            } catch {
+              // ignore
+            }
+          });
+        } else if (d.type === 'sr-request-local-clipboard') {
+          const reqId = Number(d.reqId);
+          apiPost<{ ok?: boolean; text?: string }>('/api/action', { action: 'getLocalClipboard' })
+            .then((res) => {
+              frameCmd('sr-local-clipboard-reply', { reqId, ok: true, text: res?.text || '' }, sid);
+            })
+            .catch(() => {
+              frameCmd('sr-local-clipboard-reply', { reqId, ok: false, text: '' }, sid);
+            });
         } else if (d.type === 'sr-host-op-result') {
           if (!d.ok) {
             if (d.op === 'mute' || d.op === 'unmute') {
@@ -1045,11 +1056,19 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
 
     async function manualPushClipboard() {
       try {
-        if (!navigator.clipboard?.readText) {
-          onToast('当前环境不支持读取本机剪贴板，请直接在远端按粘贴快捷键', true);
-          return;
+        let txt = '';
+        try {
+          const res = await apiPost<{ ok?: boolean; text?: string }>('/api/action', {
+            action: 'getLocalClipboard',
+          });
+          txt = res?.text || '';
+        } catch {
+          if (!navigator.clipboard?.readText) {
+            onToast('当前环境不支持读取本机剪贴板，请直接在远端按粘贴快捷键', true);
+            return;
+          }
+          txt = await navigator.clipboard.readText();
         }
-        const txt = await navigator.clipboard.readText();
         if (!txt) {
           onToast('本机剪贴板当前为空');
           return;

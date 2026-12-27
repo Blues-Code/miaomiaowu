@@ -30,4 +30,13 @@ func TestWindowsCOMStructABIs(t *testing.T) {
 	if got := unsafe.Sizeof(winWindowPlacement{}); got != 44 {
 		t.Fatalf("winWindowPlacement size = %d, want 44 on amd64", got)
 	}
+	if got := unsafe.Sizeof(winAudioClientActivationParams{}); got != 12 {
+		t.Fatalf("winAudioClientActivationParams size = %d, want 12", got)
+	}
+	if got := unsafe.Sizeof(winPROPVARIANTBlob{}); got != 24 {
+		t.Fatalf("winPROPVARIANTBlob size = %d, want 24 on amd64", got)
+	}
+	if got := unsafe.Offsetof(winPROPVARIANTBlob{}.PBlobData); got != 16 {
+		t.Fatalf("winPROPVARIANTBlob.PBlobData offset = %d, want 16 on amd64", got)
+	}
 }

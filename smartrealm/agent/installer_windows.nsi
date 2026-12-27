@@ -2,7 +2,7 @@ Unicode true
 !include "MUI2.nsh"
 
 !ifndef VERSION
-  !define VERSION "2.5.1"
+  !define VERSION "2.5.2"
 !endif
 !ifndef SRC_EXE
   !define SRC_EXE "dist/smartrealm-agent-windows-amd64.exe"

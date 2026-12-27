@@ -32,6 +32,8 @@ func (d *stubRemoteDriver) InjectWheel(string, nativeWheelEvent)    {}
 func (d *stubRemoteDriver) InjectKey(nativeKeyEvent)                {}
 func (d *stubRemoteDriver) InjectText(string)                       {}
 func (d *stubRemoteDriver) ReleaseAllInputs()                       {}
+func readLocalSystemClipboard() string     { return "" }
+func writeLocalSystemClipboard(string)     {}
 func (d *stubRemoteDriver) GetClipboard() string                    { return "" }
 func (d *stubRemoteDriver) SetClipboard(string)                     {}
 func (d *stubRemoteDriver) LockScreen() error                       { return errors.New("当前平台暂不支持远程锁屏") }

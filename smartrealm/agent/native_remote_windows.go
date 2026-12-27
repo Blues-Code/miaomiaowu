@@ -1626,9 +1626,25 @@ func ptrToUint16Slice(addr uintptr, n int) []uint16 {
 	return unsafe.Slice((*uint16)(*(*unsafe.Pointer)(unsafe.Pointer(&addr))), n)
 }
 
-func (d *winRemoteDriver) GetClipboard() string {
+var winClipMu sync.Mutex
+
+func winOpenClipboardWithRetry() bool {
+	for i := 0; i < 4; i++ {
+		if r, _, _ := procOpenClipboard.Call(0); r != 0 {
+			return true
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return false
+}
+
+func readLocalSystemClipboard() string {
 	const cfUnicodeText = 13
-	if r, _, _ := procOpenClipboard.Call(0); r == 0 {
+	winClipMu.Lock()
+	defer winClipMu.Unlock()
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if !winOpenClipboardWithRetry() {
 		return ""
 	}
 	defer procCloseClipboard.Call()
@@ -1641,8 +1657,8 @@ func (d *winRemoteDriver) GetClipboard() string {
 	if maxUnits <= 0 {
 		return ""
 	}
-	if maxUnits > 65536 {
-		maxUnits = 65536
+	if maxUnits > 131072 {
+		maxUnits = 131072
 	}
 	ptr, _, _ := procGlobalLock.Call(h)
 	if ptr == 0 {
@@ -1657,12 +1673,16 @@ func (d *winRemoteDriver) GetClipboard() string {
 	return string(utf16.Decode(u16[:n]))
 }
 
-func (d *winRemoteDriver) SetClipboard(text string) {
+func writeLocalSystemClipboard(text string) {
 	const (
 		cfUnicodeText = 13
 		gmemMoveable  = 0x0002
 	)
-	if r, _, _ := procOpenClipboard.Call(0); r == 0 {
+	winClipMu.Lock()
+	defer winClipMu.Unlock()
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if !winOpenClipboardWithRetry() {
 		return
 	}
 	defer procCloseClipboard.Call()
@@ -1685,4 +1705,12 @@ func (d *winRemoteDriver) SetClipboard(text string) {
 	if ret, _, _ := procSetClipboardData.Call(cfUnicodeText, h); ret == 0 {
 		procGlobalFree.Call(h)
 	}
+}
+
+func (d *winRemoteDriver) GetClipboard() string {
+	return readLocalSystemClipboard()
+}
+
+func (d *winRemoteDriver) SetClipboard(text string) {
+	writeLocalSystemClipboard(text)
 }
