@@ -1,15 +1,13 @@
+/// <reference types="vite/client" />
+
 declare global {
   interface Window {
+    __srSetVisible?: (vis: boolean) => void;
     webkit?: {
       messageHandlers?: {
         srNative?: {
-          postMessage(msg: unknown): void;
+          postMessage: (msg: Record<string, unknown>) => void;
         };
-      };
-    };
-    chrome?: {
-      webview?: {
-        postMessage(msg: unknown): void;
       };
     };
   }

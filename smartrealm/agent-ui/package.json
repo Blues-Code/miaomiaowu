@@ -1,6 +1,6 @@
 {
   "name": "cloudrealm-agent-ui",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -12,9 +12,16 @@
     "build": "npm run typecheck && npm run build:panel && npm run build:popover && npm run build:remote"
   },
   "devDependencies": {
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^4.7.0",
     "typescript": "^5.7.3",
     "vite": "^6.1.0",
     "vite-plugin-singlefile": "^2.2.0",
     "vitest": "^3.0.5"
+  },
+  "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
   }
 }

@@ -1,0 +1,951 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  apiGet,
+  apiPost,
+  isMiniMode,
+  isRemoteWindowMode,
+  isWindowsOS,
+  postNativeMac,
+} from '../shared/api';
+import type {
+  AgentState,
+  LogEntryItem,
+  MeshPeer,
+  PanelTab,
+  PendingRemotePeer,
+  RemoteDeskSessionInfo,
+  ThemePref,
+} from '../shared/types';
+import { MiniPopoverView } from './components/MiniPopoverView';
+import {
+  ConnectModal,
+  EnrollOverlay,
+  MacPermModal,
+  PermPassModal,
+  UnbindModal,
+  VerifyCodeModal,
+} from './components/Modals';
+import { type RemoteStageHandle, RemoteStageOverlay } from './components/RemoteStageOverlay';
+import { Sidebar } from './components/Sidebar';
+import { Topbar } from './components/Topbar';
+import { UpdateModal } from './components/UpdateModal';
+import { type LogSubTab, LogsPage } from './pages/LogsPage';
+import { MeshPage } from './pages/MeshPage';
+import { NodesPage } from './pages/NodesPage';
+import { OverviewPage } from './pages/OverviewPage';
+import { RemotePage } from './pages/RemotePage';
+import { SecurityPage } from './pages/SecurityPage';
+import { SettingsPage } from './pages/SettingsPage';
+
+function resolveTheme(pref: ThemePref): 'glacier' | 'deeptide' | 'basalt' {
+  if (pref === 'glacier' || pref === 'deeptide' || pref === 'basalt') return pref;
+  const dark = typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches;
+  return dark ? 'deeptide' : 'glacier';
+}
+
+function readInitialTheme(): ThemePref {
+  try {
+    const saved = localStorage.getItem('sr_theme');
+    if (saved === 'system' || saved === 'glacier' || saved === 'deeptide' || saved === 'basalt') return saved;
+  } catch {
+    // ignore storage access issues
+  }
+  return 'system';
+}
+
+export function PanelApp() {
+  const [state, setState] = useState<AgentState | null>(null);
+  const [activeTab, setActiveTab] = useState<PanelTab>('overview');
+  const [logSub, setLogSub] = useState<LogSubTab>('events');
+  const [logEvents, setLogEvents] = useState<LogEntryItem[]>([]);
+  const [logLines, setLogLines] = useState<LogEntryItem[]>([]);
+  const [speedHistory, setSpeedHistory] = useState<number[]>(() => new Array<number>(24).fill(0));
+  const [themePref, setThemePref] = useState<ThemePref>(readInitialTheme);
+  const [uiVisible, setUiVisible] = useState<boolean>(() => !document.hidden);
+
+  // Pending optimistic states
+  const [proxyPowerPending, setProxyPowerPending] = useState<'starting' | 'stopping' | 'migrating' | null>(null);
+  const [hostRemotePending, setHostRemotePending] = useState<'starting' | 'stopping' | null>(null);
+  const [connectingPeers, setConnectingPeers] = useState<Record<string, boolean>>({});
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+
+  // Modals & Stage
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [connectModalOpen, setConnectModalOpen] = useState(false);
+  const [verifyPeer, setVerifyPeer] = useState<PendingRemotePeer | null>(null);
+  const [permPassModalOpen, setPermPassModalOpen] = useState(false);
+  const [macPermModalOpen, setMacPermModalOpen] = useState(false);
+  const [unbindModalOpen, setUnbindModalOpen] = useState(false);
+  const [stageOpen, setStageOpen] = useState(isRemoteWindowMode);
+  const [localRemoteSessions, setLocalRemoteSessions] = useState<RemoteDeskSessionInfo[]>([]);
+
+  // Toast
+  const [toast, setToast] = useState<{ msg: string; isErr: boolean; show: boolean }>({
+    msg: '',
+    isErr: false,
+    show: false,
+  });
+
+  const stageRef = useRef<RemoteStageHandle>(null);
+  const stateRef = useRef<AgentState | null>(null);
+  const activeTabRef = useRef<PanelTab>(activeTab);
+  const themePrefRef = useRef<ThemePref>(themePref);
+  const refreshBusyRef = useRef(false);
+  const toastTimerRef = useRef<number | null>(null);
+  const proxyPendingTimerRef = useRef<number | null>(null);
+  const hostRemoteTimerRef = useRef<number | null>(null);
+  const upgradePollRef = useRef<number | null>(null);
+  const preUpgradeVersionRef = useRef('');
+  const autoOpenedReadyVerRef = useRef('');
+  const macPermAutoShownRef = useRef(false);
+  const ovLogTickRef = useRef(0);
+
+  stateRef.current = state;
+  activeTabRef.current = activeTab;
+  themePrefRef.current = themePref;
+
+  const showToast = useCallback((msg: string, isErr = false) => {
+    setToast({ msg, isErr, show: true });
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast((prev) => ({ ...prev, show: false }));
+    }, isErr ? 3600 : 2200);
+  }, []);
+
+  const copyText = useCallback(
+    (txt: string, okMsg?: string) => {
+      if (!txt) {
+        showToast('暂无可复制内容', true);
+        return;
+      }
+      navigator.clipboard
+        .writeText(txt)
+        .then(() => showToast(okMsg || '已复制'))
+        .catch(() => showToast('复制失败', true));
+    },
+    [showToast],
+  );
+
+  // Body mode classes once on mount
+  useEffect(() => {
+    if (isMiniMode) document.body.classList.add('mini-mode');
+    if (isRemoteWindowMode) document.body.classList.add('remote-window-mode');
+    if (isWindowsOS) document.body.classList.add('os-win');
+  }, []);
+
+  // Theme application & system media query listener
+  const applyTheme = useCallback((t: ThemePref, persist: boolean) => {
+    const valid: ThemePref =
+      t === 'system' || t === 'glacier' || t === 'deeptide' || t === 'basalt' ? t : 'system';
+    setThemePref(valid);
+    themePrefRef.current = valid;
+    const resolved = resolveTheme(valid);
+    document.documentElement.setAttribute('data-theme', resolved);
+    try {
+      localStorage.setItem('sr_theme', valid);
+    } catch {
+      // ignore
+    }
+    const mode = valid === 'system' ? 'system' : resolved === 'glacier' ? 'light' : 'dark';
+    postNativeMac({ action: 'appearance', mode });
+    if (persist) {
+      apiPost('/api/action', { action: 'setTheme', theme: valid }).catch(() => {});
+    }
+  }, []);
+
+  useEffect(() => {
+    applyTheme(themePrefRef.current, false);
+    const mq = window.matchMedia?.('(prefers-color-scheme: dark)');
+    if (!mq?.addEventListener) return;
+    const onChange = () => {
+      if (themePrefRef.current === 'system') applyTheme('system', false);
+    };
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, [applyTheme]);
+
+  // Native macOS window drag & double-click zoom
+  useEffect(() => {
+    if (isMiniMode) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (e.button !== 0) return;
+      const target = e.target as HTMLElement | null;
+      if (!target || target.closest('button, a, input, select, textarea, label, [data-nodrag]')) return;
+      if (!target.closest('[data-drag]')) return;
+      postNativeMac({ action: 'drag' });
+    };
+    const onDblClick = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target || target.closest('button, a, input, select, textarea, label, [data-nodrag]')) return;
+      if (!target.closest('[data-drag]')) return;
+      postNativeMac({ action: 'zoom' });
+    };
+    document.addEventListener('mousedown', onMouseDown);
+    document.addEventListener('dblclick', onDblClick);
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown);
+      document.removeEventListener('dblclick', onDblClick);
+    };
+  }, []);
+
+  // Custom frosted dark tooltip for [data-tip]
+  useEffect(() => {
+    let tipTimer: number | null = null;
+    let tipTarget: HTMLElement | null = null;
+    const hideTip = () => {
+      if (tipTimer) window.clearTimeout(tipTimer);
+      tipTimer = null;
+      tipTarget = null;
+      const el = document.getElementById('srTip');
+      if (el) el.classList.remove('show');
+    };
+    const showTipFor = (el: HTMLElement) => {
+      const txt = (el.dataset.tip || '').trim();
+      if (!txt) {
+        hideTip();
+        return;
+      }
+      const tipEl = document.getElementById('srTip');
+      if (!tipEl) return;
+      tipEl.textContent = txt;
+      tipEl.style.left = '-999px';
+      tipEl.style.top = '-999px';
+      tipEl.classList.add('show');
+      const r = el.getBoundingClientRect();
+      const tr = tipEl.getBoundingClientRect();
+      let left = r.left + (r.width - tr.width) / 2;
+      left = Math.max(10, Math.min(window.innerWidth - tr.width - 10, left));
+      let top = r.bottom + 8;
+      if (top + tr.height > window.innerHeight - 10) top = Math.max(10, r.top - tr.height - 8);
+      tipEl.style.left = `${Math.round(left)}px`;
+      tipEl.style.top = `${Math.round(top)}px`;
+    };
+    const onOver = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      const el = target?.closest ? (target.closest('[data-tip]') as HTMLElement | null) : null;
+      if (el === tipTarget) return;
+      hideTip();
+      if (!el || !el.dataset.tip) return;
+      tipTarget = el;
+      tipTimer = window.setTimeout(() => showTipFor(el), 220);
+    };
+    const onOut = (e: MouseEvent) => {
+      if (!tipTarget) return;
+      const rel = e.relatedTarget as Node | null;
+      if (!rel || !tipTarget.contains(rel)) hideTip();
+    };
+    document.addEventListener('mouseover', onOver);
+    document.addEventListener('mouseout', onOut);
+    document.addEventListener('mousedown', hideTip);
+    document.addEventListener('scroll', hideTip, true);
+    document.addEventListener('mouseleave', hideTip);
+    window.addEventListener('blur', hideTip);
+    return () => {
+      hideTip();
+      document.removeEventListener('mouseover', onOver);
+      document.removeEventListener('mouseout', onOut);
+      document.removeEventListener('mousedown', hideTip);
+      document.removeEventListener('scroll', hideTip, true);
+      document.removeEventListener('mouseleave', hideTip);
+      window.removeEventListener('blur', hideTip);
+    };
+  }, []);
+
+  // Esc closes open modals
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (connectModalOpen) setConnectModalOpen(false);
+      else if (verifyPeer) setVerifyPeer(null);
+      else if (permPassModalOpen) setPermPassModalOpen(false);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [connectModalOpen, permPassModalOpen, verifyPeer]);
+
+  const loadLogs = useCallback(
+    async (showTip = false) => {
+      try {
+        const data = await apiGet<{ events?: LogEntryItem[]; lines?: LogEntryItem[] }>('/api/logs');
+        setLogEvents(Array.isArray(data.events) ? data.events : []);
+        setLogLines(Array.isArray(data.lines) ? data.lines : []);
+        if (showTip) showToast('已刷新运行动态');
+      } catch {
+        // ignore transient poll errors
+      }
+    },
+    [showToast],
+  );
+
+  const startUpgradeProgressPoll = useCallback((refreshFn: () => Promise<void>) => {
+    if (upgradePollRef.current) return;
+    upgradePollRef.current = window.setInterval(async () => {
+      try {
+        await refreshFn();
+        const upg = stateRef.current?.upgrade;
+        if (!upg?.active && upg?.stage !== 'restarting') {
+          if (upgradePollRef.current) {
+            window.clearInterval(upgradePollRef.current);
+            upgradePollRef.current = null;
+          }
+        }
+      } catch {
+        // Restarting — keep polling until new version responds
+      }
+    }, 350);
+  }, []);
+
+  const refreshNow = useCallback(async () => {
+    if (refreshBusyRef.current) return;
+    refreshBusyRef.current = true;
+    try {
+      const next = await apiGet<AgentState>('/api/state');
+      stateRef.current = next;
+      setState(next);
+
+      if (next.theme) {
+        const nextPref: ThemePref =
+          next.theme === 'system' || next.theme === 'glacier' || next.theme === 'deeptide' || next.theme === 'basalt'
+            ? next.theme
+            : 'system';
+        if (nextPref !== themePrefRef.current) applyTheme(nextPref, false);
+      }
+
+      setSpeedHistory((prev) => {
+        const arr = [...prev, (next.upSpeed || 0) + (next.downSpeed || 0)];
+        if (arr.length > 24) arr.shift();
+        return arr;
+      });
+
+      // Clear optimistic pending indicators once real backend state catches up
+      const c = next.core || {};
+      const builtinOn = !!(c.coreRunning || c.mode === 'builtin');
+      setProxyPowerPending((prev) => {
+        if (!prev) return null;
+        if ((prev === 'starting' || prev === 'migrating') && builtinOn) return null;
+        if (prev === 'stopping' && !builtinOn) return null;
+        return prev;
+      });
+      const r = next.remote || {};
+      setHostRemotePending((prev) => {
+        if (!prev) return null;
+        if (prev === 'starting' && r.running) return null;
+        if (prev === 'stopping' && !r.running) return null;
+        return prev;
+      });
+
+      // Auto-open MacPermModal once when user enters Remote tab and permissions are missing
+      if (r.running && r.needsPerm) {
+        if (!macPermAutoShownRef.current && activeTabRef.current === 'remote') {
+          macPermAutoShownRef.current = true;
+          setMacPermModalOpen(true);
+        }
+      } else {
+        if (!r.running) macPermAutoShownRef.current = false;
+        setMacPermModalOpen(false);
+      }
+
+      // Detect post-restart version upgrade completion
+      if (preUpgradeVersionRef.current && next.version && next.version !== preUpgradeVersionRef.current) {
+        preUpgradeVersionRef.current = '';
+        autoOpenedReadyVerRef.current = '';
+        setUpdateModalOpen(false);
+        showToast(`已成功升级至 v${next.version}`);
+      }
+
+      // Upgrade fast-poll & ready-to-install confirmation auto-open
+      const upg = next.upgrade || {};
+      const latest = upg.targetVersion || next.latestVersion || '';
+      if (upg.active || upg.stage === 'restarting') {
+        startUpgradeProgressPoll(refreshNow);
+      }
+      if (upg.readyToInstall && latest && autoOpenedReadyVerRef.current !== latest) {
+        autoOpenedReadyVerRef.current = latest;
+        setUpdateModalOpen(true);
+      }
+
+      // Periodic overview recent events refresh
+      if (!isMiniMode && !isRemoteWindowMode && activeTabRef.current === 'overview') {
+        if (ovLogTickRef.current === 0) loadLogs(false);
+        ovLogTickRef.current = (ovLogTickRef.current + 1) % 7;
+      }
+    } catch {
+      // ignore transient errors during restart
+    } finally {
+      refreshBusyRef.current = false;
+    }
+  }, [applyTheme, loadLogs, showToast, startUpgradeProgressPoll]);
+
+  // Visibility hooks (macOS native NSWindow show/hide + browser visibilitychange)
+  useEffect(() => {
+    window.__srSetVisible = (vis: boolean) => {
+      setUiVisible(!!vis);
+    };
+    const onVisChange = () => {
+      setUiVisible(!document.hidden);
+    };
+    document.addEventListener('visibilitychange', onVisChange);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisChange);
+    };
+  }, []);
+
+  // Main polling loop (disabled in ?mode=remote which polls /api/remote-sessions instead)
+  useEffect(() => {
+    if (isRemoteWindowMode || !uiVisible) return;
+    refreshNow();
+    const id = window.setInterval(() => {
+      if (!document.hidden) refreshNow();
+    }, 2000);
+    return () => window.clearInterval(id);
+  }, [refreshNow, uiVisible]);
+
+  // Cleanup timers on unmount
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      if (proxyPendingTimerRef.current) window.clearTimeout(proxyPendingTimerRef.current);
+      if (hostRemoteTimerRef.current) window.clearTimeout(hostRemoteTimerRef.current);
+      if (upgradePollRef.current) window.clearInterval(upgradePollRef.current);
+    };
+  }, []);
+
+  const doAction = useCallback(
+    async (action: string, tip?: string, extra?: Record<string, unknown>) => {
+      if (tip) showToast(tip);
+      try {
+        await apiPost('/api/action', { action, ...(extra || {}) });
+        window.setTimeout(refreshNow, 450);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '操作失败', true);
+      }
+    },
+    [refreshNow, showToast],
+  );
+
+  const selectTab = useCallback(
+    (tab: PanelTab) => {
+      setActiveTab(tab);
+      activeTabRef.current = tab;
+      if (tab === 'logs' && logSub !== 'tasks' && logSub !== 'conns') {
+        loadLogs(false);
+      }
+      const r = stateRef.current?.remote;
+      if (tab === 'remote' && r?.running && r?.needsPerm && !macPermAutoShownRef.current) {
+        macPermAutoShownRef.current = true;
+        setMacPermModalOpen(true);
+      }
+    },
+    [loadLogs, logSub],
+  );
+
+  const findRemoteSession = useCallback(
+    (deviceId?: string, ip?: string, name?: string): RemoteDeskSessionInfo | null => {
+      const pool = isRemoteWindowMode
+        ? localRemoteSessions
+        : state?.remoteSessions || localRemoteSessions;
+      return (
+        pool.find(
+          (s) =>
+            (deviceId && s.deviceId && s.deviceId === deviceId) ||
+            (ip && s.ip && s.ip === ip) ||
+            (name && s.name === name),
+        ) || null
+      );
+    },
+    [localRemoteSessions, state?.remoteSessions],
+  );
+
+  const resumeRemote = useCallback(
+    (sessionId?: string) => {
+      if (!isRemoteWindowMode) {
+        const srvList = stateRef.current?.remoteSessions || [];
+        if (srvList.length > 0) {
+          apiPost('/api/action', { action: 'focusRemoteWindow', sessionId: sessionId || '' }).catch(() => {});
+          return;
+        }
+      }
+      stageRef.current?.resumeStage(sessionId);
+    },
+    [],
+  );
+
+  const closeRemoteTab = useCallback((sessionId: string) => {
+    stageRef.current?.closeTab(sessionId);
+  }, []);
+
+  const handleRemoteConnected = useCallback(
+    (
+      res: { openedWindow?: boolean; embedUrl?: string; sessionId?: string },
+      meta: { deviceId: string; ip: string; name: string },
+    ) => {
+      if (res.openedWindow) {
+        showToast(`已在独立远程窗口打开 ${meta.name}`);
+        window.setTimeout(refreshNow, 250);
+      } else if (res.embedUrl) {
+        stageRef.current?.openStage(res.embedUrl, meta.name, {
+          id: res.sessionId || '',
+          deviceId: meta.deviceId,
+          ip: meta.ip,
+          name: meta.name,
+        });
+      } else {
+        showToast('已建立远程连接');
+      }
+    },
+    [refreshNow, showToast],
+  );
+
+  const connectPeer = useCallback(
+    async (peer: MeshPeer) => {
+      const deviceId = peer.deviceId || '';
+      const ip = peer.ip || '';
+      const url = peer.remoteUrl || '';
+      const name = peer.name || ip || deviceId;
+
+      const existing = findRemoteSession(deviceId, ip, name);
+      if (existing) {
+        resumeRemote(existing.id);
+        return;
+      }
+      const key = deviceId || ip || url;
+      if (!key || connectingPeers[key]) return;
+      setConnectingPeers((prev) => ({ ...prev, [key]: true }));
+      showToast(`正在连接 ${name}…`);
+      try {
+        const data = await apiPost<{
+          needCode?: boolean;
+          openedWindow?: boolean;
+          embedUrl?: string;
+          sessionId?: string;
+        }>('/api/action', {
+          action: 'connectRemote',
+          deviceId,
+          ip,
+          url,
+          name,
+          code: '',
+        });
+        if (data.needCode) {
+          setVerifyPeer({ deviceId, ip, url, name });
+        } else {
+          handleRemoteConnected(data, { deviceId, ip, name });
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '无法建立远程桌面连接', true);
+      } finally {
+        setConnectingPeers((prev) => {
+          const next = { ...prev };
+          delete next[key];
+          return next;
+        });
+      }
+    },
+    [connectingPeers, findRemoteSession, handleRemoteConnected, resumeRemote, showToast],
+  );
+
+  const toggleProxyPower = useCallback(() => {
+    const cur = stateRef.current;
+    if (!cur) return;
+    const c = cur.core || {};
+    const builtinOn = !!(c.coreRunning || c.mode === 'builtin');
+    if (c.downloading || proxyPowerPending) {
+      showToast('正在切换代理引擎状态，请稍候…');
+      return;
+    }
+    if (proxyPendingTimerRef.current) window.clearTimeout(proxyPendingTimerRef.current);
+    proxyPendingTimerRef.current = window.setTimeout(() => setProxyPowerPending(null), 10000);
+    if (builtinOn) {
+      setProxyPowerPending('stopping');
+      doAction('stopCore', '正在关闭内置加速引擎…');
+    } else if (cur.online) {
+      setProxyPowerPending('migrating');
+      doAction('migrateCore', '正在平滑切换至内置加速引擎…');
+    } else {
+      setProxyPowerPending('starting');
+      doAction('startCore', '正在启动内置加速引擎…');
+    }
+    window.setTimeout(refreshNow, 500);
+    window.setTimeout(refreshNow, 1300);
+  }, [doAction, proxyPowerPending, refreshNow, showToast]);
+
+  const toggleHostRemote = useCallback(() => {
+    const cur = stateRef.current;
+    if (!cur) return;
+    const r = cur.remote || {};
+    if (r.downloading || r.starting || r.stopping || hostRemotePending) {
+      showToast('正在处理远程协助状态，请稍候…');
+      return;
+    }
+    const willStart = !r.running;
+    setHostRemotePending(willStart ? 'starting' : 'stopping');
+    if (hostRemoteTimerRef.current) window.clearTimeout(hostRemoteTimerRef.current);
+    hostRemoteTimerRef.current = window.setTimeout(() => setHostRemotePending(null), 12000);
+    doAction(
+      willStart ? 'startRemote' : 'stopRemote',
+      willStart ? '正在后台静默开启远程协助…' : '正在关闭本机远程被控…',
+    );
+    window.setTimeout(refreshNow, 450);
+    window.setTimeout(refreshNow, 1100);
+    window.setTimeout(refreshNow, 1900);
+  }, [doAction, hostRemotePending, refreshNow, showToast]);
+
+  const setMeshMode = useCallback(
+    (mode: string) => {
+      const label =
+        mode === 'off'
+          ? '已关闭异地组网（Tailscale）'
+          : mode === 'builtin'
+            ? '正在切换至内置组网…'
+            : '已切换为跟随系统 Tailscale';
+      doAction('setMeshMode', label, { meshMode: mode });
+    },
+    [doAction],
+  );
+
+  const toggleBuiltinMesh = useCallback(() => {
+    const curOn = (stateRef.current?.meshMode || 'builtin') !== 'off';
+    setMeshMode(curOn ? 'off' : 'builtin');
+  }, [setMeshMode]);
+
+  const toggleAutoStart = useCallback(async () => {
+    const cur = !!stateRef.current?.autoStart;
+    const next = !cur;
+    try {
+      await apiPost('/api/action', { action: 'setAutoStart', enabled: next });
+      showToast(next ? '已开启开机自动启动' : '已关闭开机自动启动');
+      window.setTimeout(refreshNow, 200);
+    } catch (e) {
+      showToast(`设置失败：${e instanceof Error ? e.message : String(e)}`, true);
+    }
+  }, [refreshNow, showToast]);
+
+  const toggleAutoUpgrade = useCallback(() => {
+    const cur = stateRef.current;
+    if (!cur) return;
+    const next = !(cur.autoUpgrade !== false);
+    setState((prev) => (prev ? { ...prev, autoUpgrade: next } : prev));
+    doAction('setAutoUpgrade', next ? '已开启自动静默更新' : '已关闭自动静默更新', { enabled: next });
+  }, [doAction]);
+
+  const checkAppUpdate = useCallback(async () => {
+    if (checkingUpdate) return;
+    setCheckingUpdate(true);
+    try {
+      const res = await apiPost<{ updateAvailable?: boolean; latest?: string; current?: string }>(
+        '/api/action',
+        { action: 'checkUpdate' },
+      );
+      await refreshNow();
+      if (res.updateAvailable && res.latest) {
+        setUpdateModalOpen(true);
+      } else {
+        showToast(`当前已是最新版本 ${res.current || `v${stateRef.current?.version || ''}`}`);
+      }
+    } catch (e) {
+      showToast(`检查更新失败：${e instanceof Error ? e.message : String(e)}`, true);
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }, [checkingUpdate, refreshNow, showToast]);
+
+  const onBrandVerClick = useCallback(() => {
+    const upg = stateRef.current?.upgrade || {};
+    if (upg.active || upg.readyToInstall || upg.stage === 'restarting') {
+      setUpdateModalOpen(true);
+      return;
+    }
+    checkAppUpdate();
+  }, [checkAppUpdate]);
+
+  const startUpdateDownload = useCallback(async () => {
+    autoOpenedReadyVerRef.current = '';
+    setUpdateModalOpen(true);
+    try {
+      await apiPost('/api/action', { action: 'applyUpdate' });
+      startUpgradeProgressPoll(refreshNow);
+      window.setTimeout(refreshNow, 120);
+    } catch (e) {
+      showToast(`下载失败：${e instanceof Error ? e.message : String(e)}`, true);
+    }
+  }, [refreshNow, showToast, startUpgradeProgressPoll]);
+
+  const confirmInstallUpdate = useCallback(async () => {
+    preUpgradeVersionRef.current = stateRef.current?.version || '';
+    try {
+      await apiPost('/api/action', { action: 'confirmInstallUpdate' });
+      startUpgradeProgressPoll(refreshNow);
+      window.setTimeout(refreshNow, 100);
+    } catch (e) {
+      preUpgradeVersionRef.current = '';
+      showToast(`安装启动失败：${e instanceof Error ? e.message : String(e)}`, true);
+    }
+  }, [refreshNow, showToast, startUpgradeProgressPoll]);
+
+  const cancelUpdateDownload = useCallback(async () => {
+    try {
+      await apiPost('/api/action', { action: 'cancelUpdate' });
+      if (upgradePollRef.current) {
+        window.clearInterval(upgradePollRef.current);
+        upgradePollRef.current = null;
+      }
+      await refreshNow();
+      showToast('已取消下载更新');
+      setUpdateModalOpen(false);
+    } catch (e) {
+      showToast(`取消失败：${e instanceof Error ? e.message : String(e)}`, true);
+    }
+  }, [refreshNow, showToast]);
+
+  const clearLogs = useCallback(async () => {
+    try {
+      await apiPost('/api/action', { action: 'clearLogs' });
+      setLogEvents([]);
+      setLogLines([]);
+      showToast('已清空本机历史日志');
+    } catch (e) {
+      showToast(`清空日志失败：${e instanceof Error ? e.message : String(e)}`, true);
+    }
+  }, [showToast]);
+
+  const copyExitIP = useCallback(() => {
+    const ip = stateRef.current?.exitIP;
+    if (ip) copyText(ip, `已复制固定出口 IP：${ip}`);
+  }, [copyText]);
+
+  const copyMeshIP = useCallback(() => {
+    const ip = stateRef.current?.mesh?.selfIP;
+    if (ip) copyText(ip, `已复制本机互联 IP：${ip}`);
+  }, [copyText]);
+
+  // Mini tray mode renders only compact popover view + toast
+  if (isMiniMode) {
+    return (
+      <>
+        <MiniPopoverView state={state} speedHistory={speedHistory} onAction={doAction} />
+        <div className={`toast ${toast.show ? 'show' : ''} ${toast.isErr ? 'err' : ''}`} id="toast">
+          {toast.msg}
+        </div>
+      </>
+    );
+  }
+
+  // Independent remote desktop window renders only RemoteStageOverlay + toast + tooltip
+  if (isRemoteWindowMode) {
+    return (
+      <>
+        <RemoteStageOverlay
+          ref={stageRef}
+          open={true}
+          uiVisible={uiVisible}
+          onOpenChange={setStageOpen}
+          onSessionsChange={setLocalRemoteSessions}
+          onSelectTab={selectTab}
+          onRefreshState={refreshNow}
+          onToast={showToast}
+        />
+        <div className={`toast ${toast.show ? 'show' : ''} ${toast.isErr ? 'err' : ''}`} id="toast">
+          {toast.msg}
+        </div>
+        <div className="sr-tip" id="srTip" />
+      </>
+    );
+  }
+
+  return (
+    <>
+      <div className="app">
+        <Sidebar
+          state={state}
+          activeTab={activeTab}
+          speedHistory={speedHistory}
+          logEvents={logEvents}
+          localRemoteSessionCount={localRemoteSessions.length}
+          checkingUpdate={checkingUpdate}
+          onSelectTab={selectTab}
+          onBrandVerClick={onBrandVerClick}
+          onCopyExitIP={copyExitIP}
+          onCopyMeshIP={copyMeshIP}
+          onOpenWebConsole={() => doAction('open', '正在浏览器打开 Web 控制台…', { path: '/' })}
+          onQuit={() => doAction('quit')}
+        />
+
+        <main className="main">
+          <Topbar
+            state={state}
+            activeTab={activeTab}
+            stageOpen={stageOpen}
+            localRemoteSessionCount={localRemoteSessions.length}
+            onSelectTab={selectTab}
+            onResumeRemote={() => resumeRemote()}
+            onProbeExitGuard={() => doAction('probeExitGuard', '正在立即实测固定出口…')}
+          />
+
+          {activeTab === 'overview' && (
+              <OverviewPage
+                state={state}
+                logEvents={logEvents}
+                proxyPowerPending={proxyPowerPending}
+                connectingPeers={connectingPeers}
+                findRemoteSession={findRemoteSession}
+                onToggleProxyPower={toggleProxyPower}
+                onAction={doAction}
+                onSelectTab={selectTab}
+                onOpenLogsTasks={() => {
+                  setLogSub('tasks');
+                  selectTab('logs');
+                }}
+                onCopyExitIP={copyExitIP}
+                onConnectPeer={connectPeer}
+                onResumeRemote={resumeRemote}
+                onOpenConnectModal={() => setConnectModalOpen(true)}
+                onSetMeshMode={setMeshMode}
+              />
+            )}
+
+            {activeTab === 'nodes' && <NodesPage routes={state?.routes || []} onAction={doAction} />}
+
+            {activeTab === 'security' && (
+              <SecurityPage state={state} onRefreshState={refreshNow} onToast={showToast} />
+            )}
+
+            {activeTab === 'remote' && (
+              <RemotePage
+                state={state}
+                hostRemotePending={hostRemotePending}
+                connectingPeers={connectingPeers}
+                findRemoteSession={findRemoteSession}
+                onToggleHostRemote={toggleHostRemote}
+                onConnectPeer={connectPeer}
+                onResumeRemote={resumeRemote}
+                onCloseRemoteTab={closeRemoteTab}
+                onOpenConnectModal={() => setConnectModalOpen(true)}
+                onOpenPermPassModal={() => setPermPassModalOpen(true)}
+                onOpenMacPermModal={() => setMacPermModalOpen(true)}
+                onSetMeshMode={setMeshMode}
+                onSelectTab={selectTab}
+                onRefresh={refreshNow}
+                onCopyText={copyText}
+                onToast={showToast}
+              />
+            )}
+
+            {activeTab === 'mesh' && (
+              <MeshPage
+                state={state}
+                onToggleMesh={toggleBuiltinMesh}
+                onSetMeshMode={setMeshMode}
+                onCopyMeshIP={copyMeshIP}
+                onCopyText={copyText}
+                onConnectPeer={connectPeer}
+                onRefresh={refreshNow}
+              />
+            )}
+
+            {activeTab === 'logs' && (
+              <LogsPage
+                sub={logSub}
+                onChangeSub={setLogSub}
+                logEvents={logEvents}
+                logLines={logLines}
+                tasks={state?.tasks || []}
+                onReloadLogs={loadLogs}
+                onClearLogs={clearLogs}
+                onAction={doAction}
+                onCopyText={copyText}
+                onToast={showToast}
+              />
+            )}
+
+            {activeTab === 'settings' && (
+              <SettingsPage
+                state={state}
+                themePref={themePref}
+                checkingUpdate={checkingUpdate}
+                onApplyTheme={(t) => applyTheme(t, true)}
+                onAction={doAction}
+                onToggleMesh={toggleBuiltinMesh}
+                onToggleAutoStart={toggleAutoStart}
+                onToggleAutoUpgrade={toggleAutoUpgrade}
+                onCheckUpdate={checkAppUpdate}
+                onOpenUpdateModal={() => setUpdateModalOpen(true)}
+              onStartUpdateDownload={startUpdateDownload}
+              onOpenUnbindModal={() => setUnbindModalOpen(true)}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* Modals & Overlays */}
+      <UpdateModal
+        open={updateModalOpen}
+        state={state}
+        onClose={() => setUpdateModalOpen(false)}
+        onStartDownload={startUpdateDownload}
+        onConfirmInstall={confirmInstallUpdate}
+        onCancelDownload={cancelUpdateDownload}
+      />
+
+      <ConnectModal
+        open={connectModalOpen}
+        onClose={() => setConnectModalOpen(false)}
+        onConnected={handleRemoteConnected}
+        onToast={showToast}
+      />
+
+      <VerifyCodeModal
+        peer={verifyPeer}
+        onClose={() => setVerifyPeer(null)}
+        onConnected={handleRemoteConnected}
+        onToast={showToast}
+      />
+
+      <PermPassModal
+        open={permPassModalOpen}
+        onClose={() => setPermPassModalOpen(false)}
+        onSaved={() => window.setTimeout(refreshNow, 250)}
+        onToast={showToast}
+      />
+
+      <MacPermModal
+        open={macPermModalOpen}
+        remote={state?.remote || {}}
+        onClose={() => setMacPermModalOpen(false)}
+        onRefresh={refreshNow}
+        onOpenPane={(pane) =>
+          doAction('grantRemote', pane === 'reveal' ? '已在访达中定位组件' : '已打开 macOS 系统设置', { pane })
+        }
+        onCheckPerm={() => doAction('checkRemotePerm', '正在重新检测系统权限…')}
+        onRelaunch={async () => {
+          showToast('正在重启灵域以使 macOS 权限立即生效…');
+          setMacPermModalOpen(false);
+          try {
+            await apiPost('/api/action', { action: 'relaunchApp' });
+          } catch {
+            // ignore during relaunch
+          }
+        }}
+      />
+
+      <UnbindModal open={unbindModalOpen} onClose={() => setUnbindModalOpen(false)} onToast={showToast} />
+
+      <EnrollOverlay open={!!state?.needsEnroll} onEnrolled={refreshNow} onToast={showToast} />
+
+      <RemoteStageOverlay
+        ref={stageRef}
+        open={stageOpen}
+        uiVisible={uiVisible}
+        onOpenChange={setStageOpen}
+        onSessionsChange={setLocalRemoteSessions}
+        onSelectTab={selectTab}
+        onRefreshState={refreshNow}
+        onToast={showToast}
+      />
+
+      <div className={`toast ${toast.show ? 'show' : ''} ${toast.isErr ? 'err' : ''}`} id="toast">
+        {toast.msg}
+      </div>
+      <div className="sr-tip" id="srTip" />
+    </>
+  );
+}

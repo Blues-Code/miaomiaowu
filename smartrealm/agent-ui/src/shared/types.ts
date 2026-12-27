@@ -1,0 +1,232 @@
+export type ThemePref = 'system' | 'glacier' | 'deeptide' | 'basalt';
+export type ResolvedTheme = 'glacier' | 'deeptide' | 'basalt';
+
+export type PanelTab =
+  | 'overview'
+  | 'nodes'
+  | 'security'
+  | 'remote'
+  | 'mesh'
+  | 'logs'
+  | 'settings';
+
+export interface RouteItem {
+  name: string;
+  provider?: string;
+  delayMs: number;
+  active: boolean;
+}
+
+export interface MeshPeer {
+  name: string;
+  ip: string;
+  os: string;
+  online: boolean;
+  self: boolean;
+  linkType?: string;
+  deviceId?: string;
+  remoteRunning?: boolean;
+  remoteUrl?: string;
+}
+
+export interface MeshState {
+  mode?: string;
+  installed?: boolean;
+  running?: boolean;
+  connecting?: boolean;
+  state?: string;
+  account?: string;
+  selfName?: string;
+  selfIP?: string;
+  onlineCount?: number;
+  totalCount?: number;
+  peers?: MeshPeer[];
+  lastError?: string;
+}
+
+export interface CoreEngineStatus {
+  mode?: 'builtin' | 'external' | 'stopped' | string;
+  coreInstalled?: boolean;
+  coreRunning?: boolean;
+  downloading?: boolean;
+  systemProxy?: boolean;
+  tunEnabled?: boolean;
+  allowLan?: boolean;
+  mixedPort?: number;
+  lastError?: string;
+  exitGuardBlocked?: boolean;
+  exitGuardReason?: string;
+  exitGuardLastIP?: string;
+  exitGuardLastAt?: number;
+  exitGuardProbeMs?: number;
+  exitGuardProbePath?: string;
+  exitGuardTarget?: string;
+  expectedExit?: string;
+  ssfpAvailable?: boolean;
+  ssfpEnabled?: boolean;
+  ssfpGroup?: string;
+  activeExitNode?: string;
+  ipv6Rejected?: boolean;
+  meshBypassGuard?: boolean;
+}
+
+export interface RemoteAssistStatus {
+  supported?: boolean;
+  installed?: boolean;
+  running?: boolean;
+  starting?: boolean;
+  stopping?: boolean;
+  downloading?: boolean;
+  url?: string;
+  deviceCode?: string;
+  tempCode?: string;
+  tempRotatePolicy?: 'manual' | 'onstart' | 'hourly' | string;
+  hasPermPassword?: boolean;
+  permEnabled?: boolean;
+  sameAccountNoCode?: boolean;
+  activeSessions?: number;
+  sessionPeers?: string[];
+  needsPerm?: boolean;
+  needsScreenPerm?: boolean;
+  needsAccessPerm?: boolean;
+  permHint?: string;
+  publicReady?: boolean;
+  publicLastError?: string;
+  lastError?: string;
+}
+
+export interface UpgradeState {
+  active?: boolean;
+  targetVersion?: string;
+  stage?: '' | 'manifest' | 'downloading' | 'verifying' | 'testing' | 'ready' | 'restarting' | 'error' | string;
+  message?: string;
+  bytesDone?: number;
+  bytesTotal?: number;
+  speedBytesPerS?: number;
+  percent?: number;
+  error?: string;
+  canCancel?: boolean;
+  readyToInstall?: boolean;
+  sourceOrigin?: string;
+}
+
+export interface TaskItem {
+  id: string;
+  action: string;
+  label?: string;
+  detail?: string;
+  source?: string;
+  status: 'running' | 'done' | 'error' | string;
+  startedAt?: number;
+  finishedAt?: number;
+  durationMs?: number;
+}
+
+export interface RemoteDeskSessionInfo {
+  id: string;
+  deviceId: string;
+  ip: string;
+  name: string;
+  embedUrl: string;
+  startedAt: number;
+}
+
+export interface AgentState {
+  needsEnroll?: boolean;
+  theme?: ThemePref | string;
+  meshMode?: string;
+  autoUpgrade?: boolean;
+  autoStart?: boolean;
+  online?: boolean;
+  version?: string;
+  latestVersion?: string;
+  updateAvailable?: boolean;
+  upgrade?: UpgradeState;
+  node?: string;
+  fixed?: string;
+  delayMs?: number;
+  lossPct?: number;
+  jitterMs?: number;
+  downMbps?: number;
+  exitIP?: string;
+  serverURL?: string;
+  upSpeed?: number;
+  downSpeed?: number;
+  trafficUp?: number;
+  trafficDown?: number;
+  routes?: RouteItem[];
+  mesh?: MeshState;
+  tasks?: TaskItem[];
+  core?: CoreEngineStatus;
+  remote?: RemoteAssistStatus;
+  remoteSessions?: RemoteDeskSessionInfo[];
+}
+
+export interface LogEntryItem {
+  date?: string;
+  time?: string;
+  level?: string;
+  module?: string;
+  tag?: string;
+  title?: string;
+  detail?: string;
+  raw?: string;
+  msg?: string;
+  steps?: string[];
+}
+
+export interface SecurityEventItem {
+  time: number;
+  kind: 'ssfp' | 'guard' | 'rule' | 'conn' | string;
+  level: 'ok' | 'info' | 'warn' | 'err' | string;
+  title: string;
+  detail?: string;
+}
+
+export interface ProxyConnection {
+  id?: string;
+  upload?: number;
+  download?: number;
+  chains?: string[];
+  rule?: string;
+  rulePayload?: string;
+  metadata?: {
+    host?: string;
+    destinationIP?: string;
+    destinationPort?: string | number;
+    process?: string;
+    type?: string;
+    network?: string;
+  };
+}
+
+export interface RemoteDisplayInfo {
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+  pixelWidth: number;
+  pixelHeight: number;
+  refreshRate: number;
+  isVirtual: boolean;
+  modes: Array<[number, number, number]>;
+}
+
+export interface RemoteStreamStats {
+  fps: number;
+  mbps: number;
+  rtt: number;
+  frameMs: number;
+  lossPct: number;
+  width: number;
+  height: number;
+  codec?: string;
+  netType?: string;
+}
+
+export interface PendingRemotePeer {
+  deviceId?: string;
+  ip?: string;
+  url?: string;
+  name?: string;
+}
