@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -689,7 +690,7 @@ func matchLockedNetworkConn(
 	track string,
 	rules []AppRouteRule,
 	descendants []DescendantProcessInfo,
-	pidResolver func(network, srcPort string) int,
+	socketOwners map[string]int,
 ) (locked bool, reason string) {
 	if track == "guard_ssfp" || track == "guard" || track == "reject" {
 		return false, ""
@@ -738,9 +739,13 @@ func matchLockedNetworkConn(
 			return true, d.ParentAppName + " 派生进程网络锁"
 		}
 	}
-	// For shared runtimes (node/python/curl), verify exact socket-owning PID so unrelated system runtimes are untouched
-	if pidResolver != nil && strings.TrimSpace(c.Metadata.SourcePort) != "" {
-		ownerPID := pidResolver(c.Metadata.Network, c.Metadata.SourcePort)
+	// For shared runtimes (node/python/curl), verify exact socket-owning PID from the batched PID-scoped map
+	if len(socketOwners) > 0 && strings.TrimSpace(c.Metadata.SourcePort) != "" {
+		proto := strings.ToLower(strings.TrimSpace(c.Metadata.Network))
+		if proto == "" {
+			proto = "tcp"
+		}
+		ownerPID := socketOwners[proto+":"+strings.TrimSpace(c.Metadata.SourcePort)]
 		if ownerPID > 0 {
 			for _, d := range candidateDescs {
 				if d.ChildPID == ownerPID {
@@ -757,17 +762,60 @@ func (m *CoreManager) enforceNetworkLockOnConns(
 	conns []mihomoConnItem,
 	rules []AppRouteRule,
 	descendants []DescendantProcessInfo,
-	pidResolver func(network, srcPort string) int,
+	socketResolver func(ctx context.Context, pids []int) map[string]int,
 ) int {
 	if m == nil || len(conns) == 0 {
 		return 0
 	}
+	// Collect candidate shared-runtime descendant PIDs ONLY if a live non-guard connection actually matches one
+	var sharedDescPIDs []int
+	if socketResolver != nil && len(descendants) > 0 {
+		sharedByName := make(map[string][]int)
+		for _, d := range descendants {
+			if !d.NetworkLock || d.ChildPID <= 0 {
+				continue
+			}
+			entry := osProcEntry{PID: d.ChildPID, Comm: d.ChildPath, BaseName: strings.ToLower(d.ChildName)}
+			if !isDedicatedDescendantBinary(entry) {
+				key := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(d.ChildName), ".exe"))
+				if key != "" {
+					sharedByName[key] = append(sharedByName[key], d.ChildPID)
+				}
+			}
+		}
+		if len(sharedByName) > 0 {
+			for _, c := range conns {
+				if c.ID == "" || strings.TrimSpace(c.Metadata.SourcePort) == "" {
+					continue
+				}
+				track, ok := classifyMihomoConnection(c)
+				if !ok || track == "guard_ssfp" || track == "guard" || track == "reject" {
+					continue
+				}
+				if track == "direct" && isLocalOrPrivateDest(c.Metadata.Host, c.Metadata.DestinationIP) {
+					continue
+				}
+				pKey := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(c.Metadata.Process), ".exe"))
+				if pids := sharedByName[pKey]; len(pids) > 0 {
+					sharedDescPIDs = append(sharedDescPIDs, pids...)
+				}
+			}
+		}
+	}
+	var socketOwners map[string]int
+	if len(sharedDescPIDs) > 0 && ctx.Err() == nil {
+		socketOwners = socketResolver(ctx, sharedDescPIDs)
+	}
+
 	ctrlBase := m.controllerBaseURL()
 	secret := m.secret
 	var severedHosts []string
 	severedSet := make(map[string]struct{})
 	closed := 0
 	for _, c := range conns {
+		if ctx.Err() != nil {
+			break
+		}
 		if c.ID == "" {
 			continue
 		}
@@ -775,12 +823,12 @@ func (m *CoreManager) enforceNetworkLockOnConns(
 		if !ok {
 			continue
 		}
-		locked, why := matchLockedNetworkConn(c, track, rules, descendants, pidResolver)
+		locked, why := matchLockedNetworkConn(c, track, rules, descendants, socketOwners)
 		if !locked {
 			continue
 		}
 		sCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-		_, sc, err := clashRequest(sCtx, ctrlBase, secret, http.MethodDelete, "/connections/"+c.ID, nil, 1500*time.Millisecond)
+		_, sc, err := clashRequest(sCtx, ctrlBase, secret, http.MethodDelete, "/connections/"+url.PathEscape(c.ID), nil, 1500*time.Millisecond)
 		cancel()
 		if err == nil && sc >= 200 && sc < 400 {
 			closed++
@@ -810,6 +858,11 @@ func (m *CoreManager) SampleTrafficMonitorOnce(ctx context.Context) {
 	if m == nil || !m.IsRunning() {
 		return
 	}
+	m.sampleMu.Lock()
+	defer m.sampleMu.Unlock()
+	if !m.IsRunning() {
+		return
+	}
 	raw, code, err := clashRequest(ctx, m.controllerBaseURL(), m.secret, http.MethodGet, "/connections", nil, 2*time.Second)
 	if err != nil || code != http.StatusOK || len(raw) == 0 {
 		return
@@ -830,7 +883,8 @@ func (m *CoreManager) SampleTrafficMonitorOnce(ctx context.Context) {
 			m.monitor.IngestConnections(payload.Connections, time.Now().Unix())
 		}
 	}
-	m.enforceNetworkLockOnConns(ctx, payload.Connections, rulesSnap, descendants, resolveSocketOwnerPID)
+	m.enforceNetworkLockOnConns(ctx, payload.Connections, rulesSnap, descendants, resolveDescendantSockets)
+	m.lastSampleAt = time.Now()
 }
 
 func (m *CoreManager) StartTrafficMonitorLoop(ctx context.Context) {
@@ -864,9 +918,14 @@ func (m *CoreManager) TrafficMonitorSnapshot(ctx context.Context) TrafficMonitor
 		}
 	}
 	if m.monitor.IsEnabled() && m.IsRunning() {
-		sCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		m.SampleTrafficMonitorOnce(sCtx)
-		cancel()
+		m.sampleMu.Lock()
+		fresh := time.Since(m.lastSampleAt) < 800*time.Millisecond
+		m.sampleMu.Unlock()
+		if !fresh {
+			sCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			m.SampleTrafficMonitorOnce(sCtx)
+			cancel()
+		}
 	}
 	return m.monitor.Snapshot()
 }

@@ -50,34 +50,39 @@ func scanOSProcessTree() map[int]osProcEntry {
 	return res
 }
 
-// resolveSocketOwnerPID uses lsof on-demand (ONLY when a live non-guard connection matches a guarded
-// descendant's executable name) to identify the exact owning PID for a local TCP/UDP source port.
-func resolveSocketOwnerPID(network, srcPort string) int {
-	p := strings.TrimSpace(srcPort)
-	if p == "" {
-		return 0
+// resolveDescendantSockets performs ONE batched, PID-scoped `lsof` query restricted strictly to
+// live candidate descendant PIDs so it never collides with mihomo's own loopback sockets and never
+// runs per-connection system-wide scans.
+func resolveDescendantSockets(ctx context.Context, pids []int) map[string]int {
+	if len(pids) == 0 {
+		return nil
 	}
-	portNum, err := strconv.Atoi(p)
-	if err != nil || portNum <= 0 || portNum > 65535 {
-		return 0
-	}
-	proto := "TCP"
-	if strings.EqualFold(strings.TrimSpace(network), "udp") {
-		proto = "UDP"
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
-	defer cancel()
-	args := []string{"-nP", "-i" + proto + ":" + p, "-F", "p"}
-	out, err := exec.CommandContext(ctx, "lsof", args...).Output()
-	if err != nil {
-		return 0
-	}
-	for _, line := range strings.Split(string(out), "\n") {
-		if strings.HasPrefix(line, "p") {
-			if pid, perr := strconv.Atoi(strings.TrimSpace(line[1:])); perr == nil && pid > 0 {
-				return pid
-			}
+	seen := make(map[int]struct{}, len(pids))
+	parts := make([]string, 0, len(pids))
+	for _, pid := range pids {
+		if pid <= 0 {
+			continue
+		}
+		if _, dup := seen[pid]; dup {
+			continue
+		}
+		seen[pid] = struct{}{}
+		parts = append(parts, strconv.Itoa(pid))
+		if len(parts) >= 48 {
+			break
 		}
 	}
-	return 0
+	if len(parts) == 0 {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	lCtx, cancel := context.WithTimeout(ctx, 900*time.Millisecond)
+	defer cancel()
+	out, err := exec.CommandContext(lCtx, "lsof", "-nP", "-a", "-p", strings.Join(parts, ","), "-i", "-F", "pnP").Output()
+	if err != nil && len(out) == 0 {
+		return nil
+	}
+	return parseLsofDescendantSockets(string(out))
 }

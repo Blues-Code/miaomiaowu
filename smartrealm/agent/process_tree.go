@@ -77,18 +77,40 @@ func matchOSProcToAppRule(p osProcEntry, r AppRouteRule) bool {
 		if commLow != "" && (commLow == mLow || strings.HasPrefix(commLow, mLow+"/") || strings.HasPrefix(commLow, mLow+`\`)) {
 			return true
 		}
-		// Match macOS bundle executable name (e.g. /Applications/Claude.app -> "claude")
-		appBase := strings.TrimSuffix(filepath.Base(mLow), ".app")
-		if appBase != "" && baseLow != "" {
-			if baseLow == appBase || strings.HasPrefix(baseLow, appBase+" ") || strings.HasPrefix(baseLow, appBase+"helper") {
-				return true
+		// Only fall back to basename matching when we don't have a full executable path from another bundle/CLI
+		if !strings.ContainsAny(commLow, `/\`) {
+			appBase := strings.TrimSuffix(filepath.Base(mLow), ".app")
+			if appBase != "" && baseLow != "" {
+				if baseLow == appBase || strings.HasPrefix(baseLow, appBase+" helper") || strings.HasPrefix(baseLow, appBase+"helper") {
+					return true
+				}
 			}
 		}
+		return false
+	}
+	// If a full path belongs to a macOS .app bundle, do not confuse its executable with a standalone CLI rule
+	// unless the rule name itself explicitly targets that process inside a bundle.
+	if strings.Contains(commLow, ".app/") && strings.EqualFold(strings.TrimSuffix(mLow, ".exe"), "claude") {
 		return false
 	}
 	targetNoExt := strings.TrimSuffix(mLow, ".exe")
 	baseNoExt := strings.TrimSuffix(baseLow, ".exe")
 	return baseLow == mLow || (targetNoExt != "" && baseNoExt == targetNoExt)
+}
+
+func extractMacAppBundlePath(comm string) (bundlePath, appName string, ok bool) {
+	low := strings.ToLower(comm)
+	idx := strings.Index(low, ".app/")
+	if idx < 0 {
+		if strings.HasSuffix(low, ".app") {
+			idx = len(low) - 4
+		} else {
+			return "", "", false
+		}
+	}
+	bp := comm[:idx+4]
+	name := strings.TrimSuffix(filepath.Base(bp), ".app")
+	return bp, name, name != ""
 }
 
 type guardedParentMatch struct {
@@ -111,13 +133,17 @@ func matchGuardedRootProc(p osProcEntry, rules []AppRouteRule) (guardedParentMat
 				}, true
 			}
 		}
-		label := "Claude"
-		if strings.Contains(strings.ToLower(p.Comm), "claude-code") || strings.EqualFold(strings.TrimSuffix(p.BaseName, ".exe"), "claude") {
-			label = "Claude Code CLI"
+		if bp, appName, ok := extractMacAppBundlePath(p.Comm); ok {
+			return guardedParentMatch{
+				appID:       "path|" + strings.ToLower(bp),
+				appName:     appName,
+				isClaude:    true,
+				networkLock: true,
+			}, true
 		}
 		return guardedParentMatch{
-			appID:       "claude-hardlock",
-			appName:     label,
+			appID:       "name|claude",
+			appName:     "Claude Code CLI",
 			isClaude:    true,
 			networkLock: true,
 		}, true
@@ -211,3 +237,58 @@ func resolveGuardedDescendants(procs map[int]osProcEntry, rules []AppRouteRule) 
 	})
 	return out
 }
+
+// parseLsofDescendantSockets parses `lsof -nP -a -p <pids> -i -F pnP` output into a map of
+// "<proto>:<localPort>" -> owning PID, reading ONLY the local endpoint (before "->") so loopback
+// proxy peers like mihomo can never hijack PID attribution.
+func parseLsofDescendantSockets(raw string) map[string]int {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	out := make(map[string]int)
+	curPID := 0
+	curProto := ""
+	for _, line := range strings.Split(raw, "\n") {
+		if len(line) < 2 {
+			continue
+		}
+		switch line[0] {
+		case 'p':
+			curPID = 0
+			curProto = ""
+			for _, ch := range line[1:] {
+				if ch < '0' || ch > '9' {
+					curPID = 0
+					break
+				}
+				curPID = curPID*10 + int(ch-'0')
+			}
+		case 'P':
+			curProto = strings.ToLower(strings.TrimSpace(line[1:]))
+		case 'n':
+			if curPID <= 0 {
+				continue
+			}
+			endpoint := strings.TrimSpace(line[1:])
+			if idx := strings.Index(endpoint, "->"); idx >= 0 {
+				endpoint = endpoint[:idx]
+			}
+			// Extract local port after the last ':' (handles IPv4 "127.0.0.1:54321" and IPv6 "[::1]:54321")
+			colon := strings.LastIndex(endpoint, ":")
+			if colon < 0 || colon+1 >= len(endpoint) {
+				continue
+			}
+			port := strings.TrimSpace(endpoint[colon+1:])
+			if port == "" || port == "*" {
+				continue
+			}
+			proto := curProto
+			if proto == "" {
+				proto = "tcp"
+			}
+			out[proto+":"+port] = curPID
+		}
+	}
+	return out
+}
+

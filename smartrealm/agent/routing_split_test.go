@@ -264,7 +264,9 @@ func TestSeverNonLocalConnectionsClosesGuardAndFastPreservesMesh(t *testing.T) {
 	defer srv.Close()
 
 	mgr := &CoreManager{ctrlURL: srv.URL, secret: "s", running: true}
-	closed := mgr.severNonLocalConnections(context.Background(), "s", true, nil, []string{"codex"})
+	closed := mgr.severNonLocalConnections(context.Background(), "s", true, nil, []AppRouteRule{
+		{ID: "name|codex", Name: "Codex CLI", Match: "codex", MatchBy: "name", Policy: "guard"},
+	})
 	if closed != 3 {
 		t.Fatalf("expected 3 connections closed (guard, fast, direct-ai), got %d (%v)", closed, deleted)
 	}
@@ -374,14 +376,23 @@ func TestClaudeHardLockDescendantAndNetworkLockWatchdog(t *testing.T) {
 		makeConn("c-other-py-fast", []string{"Hop · HK01", "SR-FAST"}, "Match", "", "pypi.org", "", "Python", "/opt/homebrew/bin/Python", "50006"),
 	}
 
-	fakePIDResolver := func(_, port string) int {
-		if port == "50005" {
-			return 4300 // Claude-spawned Python
+	fakeSocketResolver := func(_ context.Context, pids []int) map[string]int {
+		// Verify batched PID-scoped call only asks about Claude-spawned Python (4300), never unrelated 9999
+		found4300 := false
+		for _, pid := range pids {
+			if pid == 4300 {
+				found4300 = true
+			}
+			if pid == 9999 {
+				t.Fatalf("unrelated PID 9999 must not be passed to resolveDescendantSockets")
+			}
 		}
-		if port == "50006" {
-			return 9999 // Unrelated system Python
+		if !found4300 {
+			t.Fatalf("expected Claude-spawned Python PID 4300 in batched query, got %v", pids)
 		}
-		return 0
+		return map[string]int{
+			"tcp:50005": 4300,
+		}
 	}
 
 	tm := newTrafficMonitor()
@@ -399,7 +410,7 @@ func TestClaudeHardLockDescendantAndNetworkLockWatchdog(t *testing.T) {
 	}
 
 	mgr := &CoreManager{ctrlURL: srv.URL, secret: "s", running: true}
-	closed := mgr.enforceNetworkLockOnConns(context.Background(), conns, cleaned, descs, fakePIDResolver)
+	closed := mgr.enforceNetworkLockOnConns(context.Background(), conns, cleaned, descs, fakeSocketResolver)
 	if closed != 3 || !deleted["c-claude-leak-fast"] || !deleted["c-desc-mcp-leak"] || !deleted["c-desc-py-leak"] {
 		t.Fatalf("expected 3 leaked conns severed (claude+mcp+claudePy), closed=%d deleted=%v", closed, deleted)
 	}
@@ -465,5 +476,51 @@ rules:
 	out2 := buildManagedMihomoYAML(out, "127.0.0.1:28932", "sec", 28933, true, false, true, RoutingSplitConfig{Mode: "smart"})
 	if strings.Count(out2, ipv6DomainRejectRegex) != 1 {
 		t.Fatalf("expected exactly 1 IPv6 domain reject rule after idempotent rewrite, got %d", strings.Count(out2, ipv6DomainRejectRegex))
+	}
+
+	// Verify 4-space indented CRLF upstream dns: preserves 4-space indent & does NOT duplicate dns:
+	crlf4 := "dns:\r\n    enable: true\r\n    ipv6: true\r\n    enhanced-mode: fake-ip\r\nproxies:\r\n  - {name: \"Hop · HK01\", type: ss, server: hk01.invalid, port: 443}\r\nproxy-groups:\r\n  - {name: SmartRealm, type: select, proxies: [\"Hop · HK01\"]}\r\nrules:\r\n  - MATCH,SmartRealm\r\n"
+	outCRLF := buildManagedMihomoYAML(crlf4, "127.0.0.1:28932", "sec", 28933, true, false, true, RoutingSplitConfig{Mode: "smart"})
+	if !strings.Contains(outCRLF, "dns:\n    ipv6: false\n") {
+		t.Fatalf("expected 4-space indented dns.ipv6: false, got:\n%s", outCRLF)
+	}
+	if strings.Count(outCRLF, "\ndns:\n")+(func() int {
+		if strings.HasPrefix(outCRLF, "dns:\n") {
+			return 1
+		}
+		return 0
+	}()) != 1 {
+		t.Fatalf("expected single dns: section on CRLF upstream YAML, got:\n%s", outCRLF)
+	}
+
+	// Verify parseLsofDescendantSockets reads ONLY local port (never mihomo peer) & handles IPv4/IPv6/UDP
+	lsofSample := "p4300\nPTCP\nn127.0.0.1:50005->127.0.0.1:28933\nPUDP\nn[::1]:53001->[::1]:53\n"
+	sockMap := parseLsofDescendantSockets(lsofSample)
+	if sockMap["tcp:50005"] != 4300 || sockMap["udp:53001"] != 4300 || sockMap["tcp:28933"] != 0 {
+		t.Fatalf("unexpected lsof socket map: %v", sockMap)
+	}
+
+	// Verify Claude.app vs Claude Duet.app vs Claude Code CLI isolation in process_tree
+	clTree := map[int]osProcEntry{
+		100: {PID: 100, PPID: 1, Comm: "/Applications/Claude.app/Contents/MacOS/Claude", BaseName: "claude"},
+		101: {PID: 101, PPID: 100, Comm: "/opt/homebrew/bin/Python", BaseName: "python"},
+		200: {PID: 200, PPID: 1, Comm: "/Applications/Claude Duet.app/Contents/MacOS/Claude Duet", BaseName: "claude duet"},
+		201: {PID: 201, PPID: 200, Comm: "/Users/wei/.local/bin/duet-mcp", BaseName: "duet-mcp"},
+		300: {PID: 300, PPID: 1, Comm: "/Users/wei/.npm-global/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe", BaseName: "claude.exe"},
+		301: {PID: 301, PPID: 300, Comm: "/Users/wei/.local/bin/cli-mcp", BaseName: "cli-mcp"},
+	}
+	clDescs := resolveGuardedDescendants(clTree, nil)
+	byPID := map[int]DescendantProcessInfo{}
+	for _, d := range clDescs {
+		byPID[d.ChildPID] = d
+	}
+	if byPID[101].ParentAppName != "Claude" || byPID[101].ParentAppID != "path|/applications/claude.app" {
+		t.Fatalf("Claude.app descendant misattributed: %+v", byPID[101])
+	}
+	if byPID[201].ParentAppName != "Claude Duet" || byPID[201].ParentAppID != "path|/applications/claude duet.app" {
+		t.Fatalf("Claude Duet.app descendant misattributed: %+v", byPID[201])
+	}
+	if byPID[301].ParentAppName != "Claude Code CLI" || byPID[301].ParentAppID != "name|claude" {
+		t.Fatalf("Claude Code CLI descendant misattributed: %+v", byPID[301])
 	}
 }

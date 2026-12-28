@@ -205,6 +205,16 @@ function summarizeDomainHits(
   return { domain: ruleDomain, hits, lastSeen, apps };
 }
 
+function sameAppRuleTarget(a: { matchBy: string; match: string }, b: { matchBy: string; match: string }): boolean {
+  if (a.matchBy !== b.matchBy) return false;
+  const ma = a.match.toLowerCase().trim();
+  const mb = b.match.toLowerCase().trim();
+  if (a.matchBy === 'name') {
+    return ma.replace(/\.exe$/, '') === mb.replace(/\.exe$/, '');
+  }
+  return ma === mb;
+}
+
 function matchProcessStatForApp(cand: AppCandidate, procs: MonitorProcessStat[]): AggregatedAppTraffic | null {
   if (!procs.length) return null;
   const mLow = cand.match.toLowerCase().replace(/[/\\]+$/, '');
@@ -227,14 +237,19 @@ function matchProcessStatForApp(cand: AppCandidate, procs: MonitorProcessStat[])
     if (cand.matchBy === 'path') {
       if (pathLow && (pathLow === mLow || pathLow.startsWith(`${mLow}/`) || pathLow.startsWith(`${mLow}\\`))) {
         matched = true;
-      } else if (baseName && pLow && (pLow === baseName || pLow.startsWith(`${baseName} `) || pLow.startsWith(`${baseName}helper`))) {
+      } else if (!pathLow && baseName && pLow && (pLow === baseName || pLow.startsWith(`${baseName} helper`) || pLow.startsWith(`${baseName}helper`))) {
         matched = true;
       }
     } else {
+      // Do not let standalone CLI name rule (e.g. "claude") absorb a macOS .app bundle executable
       const targetName = mLow.replace(/\.exe$/, '');
-      const procNoExt = pLow.replace(/\.exe$/, '');
-      if (pLow === mLow || procNoExt === targetName) {
-        matched = true;
+      if (targetName === 'claude' && pathLow.includes('.app/')) {
+        matched = false;
+      } else {
+        const procNoExt = pLow.replace(/\.exe$/, '');
+        if (pLow === mLow || procNoExt === targetName) {
+          matched = true;
+        }
       }
     }
     if (!matched) continue;
@@ -554,9 +569,7 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
     (cand: AppCandidate): PolicyKey => {
       // Claude / Anthropic apps are unconditionally hard-locked to residential guard
       if (isClaudeCandidate(cand)) return 'guard';
-      const found = splitCfg.appRules.find(
-        (r) => r.matchBy === cand.matchBy && r.match.toLowerCase() === cand.match.toLowerCase(),
-      );
+      const found = splitCfg.appRules.find((r) => sameAppRuleTarget(r, cand));
       if (!found) return 'default';
       if (found.policy === 'guard' || found.policy === 'fast' || found.policy === 'direct') {
         return found.policy;
@@ -571,9 +584,7 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
       if (isClaudeCandidate(cand)) {
         return { includeChildren: true, networkLock: true, locked: true };
       }
-      const found = splitCfg.appRules.find(
-        (r) => r.matchBy === cand.matchBy && r.match.toLowerCase() === cand.match.toLowerCase(),
-      );
+      const found = splitCfg.appRules.find((r) => sameAppRuleTarget(r, cand));
       if (!found || found.policy !== 'guard') {
         return { includeChildren: false, networkLock: false, locked: false };
       }
@@ -611,7 +622,7 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
         const dpId = d.parentAppId.toLowerCase();
         const dpName = d.parentAppName.toLowerCase();
         if (dpId === cId || dpName === cName) return true;
-        if (isClaudeCLI && d.isClaude && (dpName.includes('code') || dpName.replace(/\.exe$/, '') === 'claude')) {
+        if (isClaudeCLI && d.isClaude && (dpId === 'name|claude' || dpName.includes('code'))) {
           return true;
         }
         return false;
@@ -882,7 +893,15 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
     if (!saved) return;
     const added = saved.customDomains.length - prevCount;
     if (added <= 0) {
-      onToast(directDomain ? `${directDomain} 已在必走家宽名单中` : '未添加有效新域名（请检查格式如 example.com）', !directDomain);
+      if (directDomain) {
+        const alreadySaved = saved.customDomains.some((d) => hostMatchesRuleDomain(directDomain, d));
+        onToast(
+          alreadySaved ? `${directDomain} 已在必走家宽名单中` : `${directDomain} 格式不受支持，无法加入自定义域名名单`,
+          !alreadySaved,
+        );
+      } else {
+        onToast('未添加有效新域名（请检查格式如 example.com）', true);
+      }
       return;
     }
     if (!directDomain) setDomainInput('');
@@ -903,12 +922,8 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
       onToast('当前订阅未包含单跳极速节点，请先同步订阅后再配置极速规则', true);
       return;
     }
-    const existing = splitCfg.appRules.find(
-      (r) => r.matchBy === cand.matchBy && r.match.toLowerCase() === cand.match.toLowerCase(),
-    );
-    const rest = splitCfg.appRules.filter(
-      (r) => !(r.matchBy === cand.matchBy && r.match.toLowerCase() === cand.match.toLowerCase()),
-    );
+    const existing = splitCfg.appRules.find((r) => sameAppRuleTarget(r, cand));
+    const rest = splitCfg.appRules.filter((r) => !sameAppRuleTarget(r, cand));
     const nextRules: AppRouteRule[] =
       policy === 'default'
         ? rest
@@ -945,9 +960,7 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
     const flags = currentRuleFlagsForApp(cand);
     const nextInclude = field === 'includeChildren' ? !flags.includeChildren : flags.includeChildren;
     const nextLock = field === 'networkLock' ? !flags.networkLock : flags.networkLock;
-    const rest = splitCfg.appRules.filter(
-      (r) => !(r.matchBy === cand.matchBy && r.match.toLowerCase() === cand.match.toLowerCase()),
-    );
+    const rest = splitCfg.appRules.filter((r) => !sameAppRuleTarget(r, cand));
     const nextRule: AppRouteRule = {
       id: cand.id,
       name: cand.name,
@@ -983,9 +996,7 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
       matchBy: isPath ? 'path' : 'name',
       policy: customAppPolicy,
     };
-    const rest = splitCfg.appRules.filter(
-      (r) => !(r.matchBy === rule.matchBy && r.match.toLowerCase() === rule.match.toLowerCase()),
-    );
+    const rest = splitCfg.appRules.filter((r) => !sameAppRuleTarget(r, rule));
     const saved = await saveRoutingConfig({ ...splitCfg, appRules: [...rest, rule] }, '');
     if (!saved) return;
     const exists = saved.appRules.some(
@@ -1734,7 +1745,7 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
                                         ) : null}
                                       </div>
                                       <div className="rt-app-match" title={cand.match}>
-                                        <span>{cand.match}</span>
+                                        <span className="rt-app-match-path">{cand.match}</span>
                                         {cur === 'guard' && (flags.includeChildren || flags.networkLock) ? (
                                           <span className="rt-app-match-flags">
                                             {' · '}
@@ -1872,8 +1883,11 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
                                                 <div className="rt-drawer-left">
                                                   <div className="rt-drawer-top">
                                                     <span className={`ev-badge ${meta.cls}`}>{meta.label}</span>
-                                                    <span className="mon-host" title="点击复制域名" onClick={() => copyDomainText(h.host)}>
-                                                      {h.host}
+                                                    <span className="mon-host-group">
+                                                      <span className="mon-host" title={`${h.host}（点击复制）`} onClick={() => copyDomainText(h.host)}>
+                                                        {h.host}
+                                                      </span>
+                                                      {h.activeCount > 0 ? <span className="sec-dot green" title="活跃连接" /> : null}
                                                     </span>
                                                     {isLeakedClaude ? (
                                                       <span
@@ -1895,7 +1909,6 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
                                                         第三方强锁
                                                       </span>
                                                     ) : null}
-                                                    {h.activeCount > 0 ? <span className="sec-dot green" title="活跃连接" /> : null}
                                                   </div>
                                                   {h.lastRule ? <div className="rt-drawer-sub">命中：{h.lastRule}</div> : null}
                                                 </div>
@@ -2027,8 +2040,11 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
                             <div className="mon-main">
                               <div className="mon-top">
                                 <span className={`ev-badge ${meta.cls}`}>{meta.label}</span>
-                                <span className="mon-host" title="点击复制域名" onClick={() => copyDomainText(d.host)}>
-                                  {d.host}
+                                <span className="mon-host-group">
+                                  <span className="mon-host" title={`${d.host}（点击复制）`} onClick={() => copyDomainText(d.host)}>
+                                    {d.host}
+                                  </span>
+                                  {d.activeCount > 0 ? <span className="sec-dot green" title={`当前 ${d.activeCount} 条活跃`} /> : null}
                                 </span>
                                 {isClaudeLeaked ? (
                                   <span className="rt-claude-warn-badge">
@@ -2048,7 +2064,6 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
                                   </span>
                                 ) : null}
                                 {d.lastRule ? <span className="mon-rule-pill">{d.lastRule}</span> : null}
-                                {d.activeCount > 0 ? <span className="sec-dot green" title={`当前 ${d.activeCount} 条活跃`} /> : null}
                               </div>
                               <div className="mon-sub">
                                 {d.processes.length > 0 ? (

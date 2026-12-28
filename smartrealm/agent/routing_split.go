@@ -310,7 +310,11 @@ func sanitizeAppRules(list []AppRouteRule) []AppRouteRule {
 		if name == "" || hasControlOrComma(name) {
 			name = filepath.Base(match)
 		}
-		key := matchBy + "|" + strings.ToLower(match)
+		keyMatch := strings.ToLower(match)
+		if matchBy == "name" {
+			keyMatch = strings.TrimSuffix(keyMatch, ".exe")
+		}
+		key := matchBy + "|" + keyMatch
 		if _, ok := seen[key]; ok {
 			continue
 		}

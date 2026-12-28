@@ -77,6 +77,8 @@ type CoreManager struct {
 	mu               sync.Mutex
 	yamlMu           sync.Mutex
 	probeMu          sync.Mutex
+	sampleMu         sync.Mutex
+	lastSampleAt     time.Time
 	cfgPath          string
 	cfg              *AgentConfig
 	cmd              *exec.Cmd
@@ -573,13 +575,13 @@ func (m *CoreManager) SetRoutingSplitConfig(ctx context.Context, next RoutingSpl
 		}
 		// Sever BOTH SR-EXIT-GUARD and SR-FAST connections (plus DIRECT connections matching newly guarded rules)
 		// so smart<->global switches and newly added guard domains/apps take effect immediately with zero stale leaks.
-		var guardProcs []string
+		var guardRules []AppRouteRule
 		for _, r := range clean.AppRules {
 			if r.Policy == "guard" {
-				guardProcs = append(guardProcs, strings.ToLower(strings.TrimSuffix(filepath.Base(r.Match), ".app")))
+				guardRules = append(guardRules, r)
 			}
 		}
-		closed := m.severNonLocalConnections(ctx, secret, true, clean.CustomDomains, guardProcs)
+		closed := m.severNonLocalConnections(ctx, secret, true, clean.CustomDomains, guardRules)
 		m.refreshActiveExitNode(ctx)
 		modeLabel := "全局家宽模式"
 		if clean.Mode == "smart" {
@@ -1071,10 +1073,11 @@ func buildManagedMihomoYAMLFull(raw, ctrlAddr, secret string, mixedPort int, tun
 
 	directHosts := managedProxyBypassHosts(managedWebRTCStunHosts()...)
 	fakeIPExtras := append(append([]string(nil), directHosts...), dnsblFakeIPFilterHosts...)
-	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+	normalizedRaw := strings.ReplaceAll(raw, "\r\n", "\n")
+	lines := strings.Split(normalizedRaw, "\n")
 	filtered := make([]string, 0, len(lines)+len(directHosts)*2+16)
 	skipIndented := false
-	lowerRaw := strings.ToLower(raw)
+	lowerRaw := strings.ToLower(normalizedRaw)
 
 	// Pre-scan fake-ip-filter section only (avoid whole-file false positives if host appears elsewhere)
 	inFakeIP := false
@@ -1112,8 +1115,9 @@ func buildManagedMihomoYAMLFull(raw, ctrlAddr, secret string, mixedPort int, tun
 	siteHost := extractHostFromOrigin(siteOrigin)
 	inRulesSection := false
 	inDnsSection := false
+	hasDnsSection := false
 
-	for _, line := range lines {
+	for idx, line := range lines {
 		trimmed := strings.TrimSpace(line)
 		isTopLevel := len(line) > 0 && line[0] != ' ' && line[0] != '\t' && !strings.HasPrefix(trimmed, "#")
 		if isTopLevel {
@@ -1121,6 +1125,9 @@ func buildManagedMihomoYAMLFull(raw, ctrlAddr, secret string, mixedPort int, tun
 			lower := strings.ToLower(trimmed)
 			inRulesSection = (lower == "rules:")
 			inDnsSection = (lower == "dns:")
+			if inDnsSection {
+				hasDnsSection = true
+			}
 			if strings.HasPrefix(lower, "mixed-port:") ||
 				strings.HasPrefix(lower, "port:") ||
 				strings.HasPrefix(lower, "socks-port:") ||
@@ -1203,7 +1210,20 @@ func buildManagedMihomoYAMLFull(raw, ctrlAddr, secret string, mixedPort int, tun
 
 		lowerTrim := strings.ToLower(trimmed)
 		if isTopLevel && lowerTrim == "dns:" {
-			filtered = append(filtered, "  ipv6: false")
+			dnsIndent := "  "
+			for j := idx + 1; j < len(lines); j++ {
+				nxt := lines[j]
+				nt := strings.TrimSpace(nxt)
+				if nt == "" || strings.HasPrefix(nt, "#") {
+					continue
+				}
+				if nxt[0] != ' ' && nxt[0] != '\t' {
+					break
+				}
+				dnsIndent = nxt[:len(nxt)-len(strings.TrimLeft(nxt, " \t"))]
+				break
+			}
+			filtered = append(filtered, dnsIndent+"ipv6: false")
 		}
 		if isTopLevel && lowerTrim == "proxies:" && meshRouteEnable {
 			filtered = append(filtered, fmt.Sprintf("  - {name: %s, type: socks5, server: 127.0.0.1, port: %d, udp: false}", meshSocksProxyName, meshSocksPort))
@@ -1315,7 +1335,7 @@ func buildManagedMihomoYAMLFull(raw, ctrlAddr, secret string, mixedPort int, tun
 		// If the upstream subscription YAML omits a top-level dns: section (e.g. minimal templates),
 		// inject a safe fake-ip DNS block with explicit fake-ip-filter bypasses so domestic control/STUN hosts
 		// never get hijacked into 198.18.0.x Fake-IPs.
-		if !strings.Contains(lowerRaw, "\ndns:\n") && !strings.HasPrefix(lowerRaw, "dns:\n") && len(fakeIPExtras) > 0 {
+		if !hasDnsSection && len(fakeIPExtras) > 0 {
 			b.WriteString("dns:\n")
 			b.WriteString("  enable: true\n")
 			b.WriteString("  ipv6: false\n")
@@ -2134,7 +2154,7 @@ func (m *CoreManager) severExitGuardConnections(ctx context.Context, secret stri
 // severNonLocalConnections closes active connections on SR-EXIT-GUARD (and optionally SR-FAST
 // plus DIRECT connections matching newly guarded domains/processes), while strictly preserving
 // SR-MESH (SSH/remote desktop), SR-EXIT-PROBE, and loopback connections.
-func (m *CoreManager) severNonLocalConnections(ctx context.Context, secret string, severFast bool, extraGuardHosts []string, extraGuardProcs []string) int {
+func (m *CoreManager) severNonLocalConnections(ctx context.Context, secret string, severFast bool, extraGuardHosts []string, extraGuardRules []AppRouteRule) int {
 	ctrlBase := m.controllerBaseURL()
 	raw, status, err := clashRequest(ctx, ctrlBase, secret, http.MethodGet, "/connections", nil, 3*time.Second)
 	if err != nil || status != http.StatusOK || len(raw) == 0 {
@@ -2145,19 +2165,14 @@ func (m *CoreManager) severNonLocalConnections(ctx context.Context, secret strin
 			ID       string   `json:"id"`
 			Chains   []string `json:"chains"`
 			Metadata struct {
-				Host    string `json:"host"`
-				Process string `json:"process"`
+				Host        string `json:"host"`
+				Process     string `json:"process"`
+				ProcessPath string `json:"processPath"`
 			} `json:"metadata"`
 		} `json:"connections"`
 	}
 	if json.Unmarshal(raw, &payload) != nil {
 		return 0
-	}
-	procSet := make(map[string]struct{}, len(extraGuardProcs))
-	for _, p := range extraGuardProcs {
-		if lp := strings.ToLower(strings.TrimSpace(p)); lp != "" {
-			procSet[lp] = struct{}{}
-		}
 	}
 	var toClose []string
 	for _, c := range payload.Connections {
@@ -2187,12 +2202,21 @@ func (m *CoreManager) severNonLocalConnections(ctx context.Context, secret strin
 		}
 		if !shouldClose && isDirect && severFast {
 			host := strings.ToLower(strings.TrimSpace(c.Metadata.Host))
-			proc := strings.ToLower(strings.TrimSpace(c.Metadata.Process))
+			proc := strings.TrimSpace(c.Metadata.Process)
+			procPath := strings.TrimSpace(c.Metadata.ProcessPath)
 			if host != "" && isDomainProtectedBySmartSplit(host, extraGuardHosts) {
 				shouldClose = true
-			} else if proc != "" {
-				if _, ok := procSet[proc]; ok {
+			} else if (proc != "" || procPath != "") && !isLocalOrPrivateDest(host, "") {
+				if isClaudeProcess(proc, procPath) {
 					shouldClose = true
+				} else {
+					entry := osProcEntry{Comm: procPath, BaseName: strings.ToLower(proc)}
+					for _, r := range extraGuardRules {
+						if matchOSProcToAppRule(entry, r) {
+							shouldClose = true
+							break
+						}
+					}
 				}
 			}
 		}

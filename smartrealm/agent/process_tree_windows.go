@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -67,6 +68,6 @@ func scanOSProcessTree() map[int]osProcEntry {
 	return res
 }
 
-func resolveSocketOwnerPID(network, srcPort string) int {
-	return 0
+func resolveDescendantSockets(_ context.Context, _ []int) map[string]int {
+	return nil
 }
