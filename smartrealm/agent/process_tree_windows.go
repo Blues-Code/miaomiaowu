@@ -10,8 +10,9 @@ import (
 )
 
 const (
-	th32csSnapProcess = 0x00000002
-	maxPathWin        = 260
+	th32csSnapProcess              = 0x00000002
+	maxPathWin                     = 260
+	processQueryLimitedInformation = 0x1000
 )
 
 type winProcessEntry32W struct {
@@ -27,11 +28,28 @@ type winProcessEntry32W struct {
 	ExeFile           [maxPathWin]uint16
 }
 
+func queryWinProcessImagePath(pOpen, pQuery *syscall.LazyProc, pid uint32) string {
+	h, _, _ := pOpen.Call(processQueryLimitedInformation, 0, uintptr(pid))
+	if h == 0 {
+		return ""
+	}
+	defer syscall.CloseHandle(syscall.Handle(h))
+	var buf [1024]uint16
+	size := uint32(len(buf))
+	r, _, _ := pQuery.Call(h, 0, uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size)))
+	if r == 0 || size == 0 {
+		return ""
+	}
+	return syscall.UTF16ToString(buf[:size])
+}
+
 func scanOSProcessTree() map[int]osProcEntry {
 	k32 := syscall.NewLazyDLL("kernel32.dll")
 	pSnap := k32.NewProc("CreateToolhelp32Snapshot")
 	pFirst := k32.NewProc("Process32FirstW")
 	pNext := k32.NewProc("Process32NextW")
+	pOpen := k32.NewProc("OpenProcess")
+	pQuery := k32.NewProc("QueryFullProcessImageNameW")
 
 	h, _, _ := pSnap.Call(th32csSnapProcess, 0)
 	if h == 0 || h == ^uintptr(0) {
@@ -52,10 +70,14 @@ func scanOSProcessTree() map[int]osProcEntry {
 		pid := int(entry.ProcessID)
 		ppid := int(entry.ParentProcessID)
 		if pid > 0 && name != "" {
+			comm := queryWinProcessImagePath(pOpen, pQuery, entry.ProcessID)
+			if comm == "" {
+				comm = name
+			}
 			res[pid] = osProcEntry{
 				PID:      pid,
 				PPID:     ppid,
-				Comm:     name,
+				Comm:     comm,
 				BaseName: strings.ToLower(name),
 			}
 		}

@@ -96,9 +96,7 @@ type trayState struct {
 	FastNode     string             `json:"fastNode,omitempty"`
 	FastFixed    string             `json:"fastFixed,omitempty"`
 	FastRoutes   []trayRouteItem    `json:"fastRoutes,omitempty"`
-	TestingTrack string             `json:"testingTrack,omitempty"`
-	TestingDone  int                `json:"testingDone,omitempty"`
-	TestingTotal int                `json:"testingTotal,omitempty"`
+	SpeedTests   map[string]traySpeedProgress `json:"speedTests,omitempty"`
 	Mesh         trayMeshState      `json:"mesh"`
 	Core        coreEngineStatus   `json:"core"`
 	Remote      remoteAssistStatus `json:"remote"`
@@ -207,11 +205,16 @@ func updateTrayFastNodeDelays(_ map[string]int) {}
 
 func updateTrayFastState(_, _ string, _ []trayRouteItem) {}
 
-func startTraySpeedtest(_ string, _ []string) {}
+type traySpeedProgress struct {
+	Done  int `json:"done"`
+	Total int `json:"total"`
+}
 
-func markTrayNodeTested(_, _ string, _ int) {}
+func beginTraySpeedtest(_ string, _ []string) (uint64, bool) { return 1, true }
 
-func finishTraySpeedtest(_ string) {}
+func markTrayNodeTested(_ string, _ uint64, _ string, _ int) {}
+
+func endTraySpeedtest(_ string, _ uint64) {}
 
 func trayTaskStart(_, _, _, _ string) {}
 

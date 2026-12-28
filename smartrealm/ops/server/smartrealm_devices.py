@@ -14,6 +14,9 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 STATIC_DEVICES_FILE = Path("/etc/smartrealm-devices.json")
 STATE_FILE = Path("/var/lib/smartrealm-notifier/devices.json")
 RUNTIME_REGISTRY = Path("/var/lib/smartrealm-monitor/devices.json")
+FOLLOW_REGISTRY = Path("/run/smartrealm-follow/devices.json")
+DEVICE_SUB_SECRET_FILE = Path("/etc/smartrealm-device-sub.secret")
+MMW_DB_PATH = Path("/opt/smartrealm-miaomiaowu/data/traffic.db")
 
 TOKEN_TTL = 600
 MAX_DEVICES_PER_FID = 12
@@ -103,6 +106,25 @@ def sync_runtime_registry(state=None):
             pass
         os.chmod(tmp, 0o640)
         tmp.replace(RUNTIME_REGISTRY)
+        try:
+            if FOLLOW_REGISTRY.parent.exists():
+                public_view = {
+                    k: {
+                        "fid": str(v.get("fid") or ""),
+                        "label": str(v.get("label") or ""),
+                        "os": str(v.get("os") or ""),
+                        "hostname": str(v.get("hostname") or ""),
+                        "owner": str(v.get("owner") or ""),
+                        "source": str(v.get("source") or "enrolled"),
+                    }
+                    for k, v in merged.items()
+                }
+                ftmp = FOLLOW_REGISTRY.with_suffix(".tmp")
+                ftmp.write_text(json.dumps(public_view, ensure_ascii=False, indent=2), encoding="utf-8")
+                os.chmod(ftmp, 0o644)
+                ftmp.replace(FOLLOW_REGISTRY)
+        except Exception:
+            pass
         return merged
 
 
@@ -327,3 +349,81 @@ def sync_device_meta(ident, computer='', model='', os_user='', agent_version='',
             _save_state(state)
             sync_runtime_registry(state)
         return changed
+
+
+def sign_device_sub_url(dev_id, fid, username, filename, ttl=7 * 86400):
+    import hashlib
+    import urllib.parse
+    if not dev_id or not fid or not username or not filename:
+        return ""
+    try:
+        secret = DEVICE_SUB_SECRET_FILE.read_text(encoding="utf-8").strip()
+    except Exception:
+        return ""
+    if not secret:
+        return ""
+    exp = int(time.time()) + int(ttl)
+    fid_s = str(fid).strip()
+    dev_s = str(dev_id).strip()
+    user_s = str(username).strip()
+    payload = f"v1|{dev_s}|{fid_s}|{user_s}|{exp}".encode("utf-8")
+    sig = hmac.new(secret.encode("utf-8"), payload, hashlib.sha256).hexdigest()
+    return (
+        os.environ.get('SR_CN_ENTRY_ORIGIN','https://mesh.example.com').rstrip('/') + '/api/clash/subscribe?t=clash'
+        + "&filename=" + urllib.parse.quote(str(filename))
+        + "&dev=" + urllib.parse.quote(dev_s)
+        + "&fid=" + urllib.parse.quote(fid_s)
+        + "&user=" + urllib.parse.quote(user_s)
+        + "&exp=" + str(exp)
+        + "&sig=" + sig
+    )
+
+
+def _check_user_device_quota(fid_s, fallback_owner, merged):
+    import sqlite3
+    from contextlib import closing
+    if not MMW_DB_PATH.exists():
+        return
+    try:
+        with closing(sqlite3.connect(f"file:{MMW_DB_PATH}?mode=ro", uri=True, timeout=2)) as db:
+            # Resolve subscription owner (prefer non-admin assigned member)
+            row = db.execute(
+                "SELECT u.username FROM user_subscriptions us JOIN users u ON u.username=us.username "
+                "WHERE us.subscription_id=? ORDER BY (u.role = 'admin') ASC LIMIT 1",
+                (int(fid_s),),
+            ).fetchone()
+            owner = (row[0] if row and row[0] else str(fallback_owner or "").strip())
+            if not owner:
+                return
+            prow = db.execute(
+                "SELECT COALESCE(max_devices, 5) FROM users WHERE username=?",
+                (owner,),
+            ).fetchone()
+            if not prow:
+                return
+            max_dev = int(prow[0] or 0)
+            if max_dev <= 0:
+                return
+            now_ts = int(time.time())
+            mob_cnt = db.execute(
+                "SELECT COUNT(*) FROM mobile_devices WHERE owner=? AND revoked=0 AND id NOT LIKE 'auto-%' "
+                "AND (status != 'pending' OR expires_at = 0 OR expires_at > ?)",
+                (owner, now_ts),
+            ).fetchone()[0]
+            # Count desktop devices belonging to this owner (matching owner or any fid assigned to owner)
+            fids_owned = {
+                str(r[0]) for r in db.execute("SELECT subscription_id FROM user_subscriptions WHERE username=?", (owner,)).fetchall()
+            }
+            desk_cnt = 0
+            for e in merged.values():
+                efid = str(e.get("fid") or "")
+                eown = str(e.get("owner") or "")
+                if (fids_owned and efid in fids_owned) or (not fids_owned and eown == owner):
+                    desk_cnt += 1
+            total = int(mob_cnt) + int(desk_cnt)
+            if total >= max_dev:
+                raise ValueError(f"已达到该账号授权设备上限（{total} / {max_dev} 台），请先吊销闲置设备或联系管理员扩容")
+    except ValueError:
+        raise
+    except Exception:
+        return

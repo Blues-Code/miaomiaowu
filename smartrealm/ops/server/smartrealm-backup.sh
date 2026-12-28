@@ -32,6 +32,7 @@ dbs = [
     ("agent-releases.sqlite", "/var/lib/smartrealm-scores/agent-releases.sqlite"),
     ("scores-history.sqlite", "/var/lib/smartrealm-scores/history.sqlite"),
     ("scores-receipts.sqlite", "/var/lib/smartrealm-scores/receipts.sqlite"),
+    ("security-telemetry.db", "/var/lib/smartrealm-scores/security_telemetry.db"),
     ("monitor-series.db", "/var/lib/smartrealm-monitor/series.db"),
     ("monitor-quality.db", "/var/lib/smartrealm-monitor/quality.db"),
 ]

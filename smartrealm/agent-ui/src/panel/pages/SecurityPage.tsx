@@ -1664,16 +1664,22 @@ export function SecurityPage({
                     </span>
                   </div>
                   <div className="chk-leak-grid">
-                    {(checkup.leaks || []).map((lk) => (
-                      <div key={lk.id} className={`chk-leak-item${lk.ok ? '' : ' bad'}`}>
-                        <div className="chk-leak-top">
-                          <span className={`sec-dot ${lk.ok ? 'green' : 'red'}`} />
-                          <span>{lk.label}</span>
-                          <span className="chk-leak-state">{lk.ok ? '通过' : '异常'}</span>
+                    {(checkup.leaks || []).map((lk) => {
+                      const isUnknown = lk.status === 'unknown';
+                      const cls = lk.ok ? '' : isUnknown ? ' warn' : ' bad';
+                      const dot = lk.ok ? 'green' : isUnknown ? 'amber' : 'red';
+                      const stateText = lk.ok ? '通过' : isUnknown ? '未知' : '异常';
+                      return (
+                        <div key={lk.id} className={`chk-leak-item${cls}`}>
+                          <div className="chk-leak-top">
+                            <span className={`sec-dot ${dot}`} />
+                            <span>{lk.label}</span>
+                            <span className="chk-leak-state">{stateText}</span>
+                          </div>
+                          <div className="chk-leak-detail">{lk.detail}</div>
                         </div>
-                        <div className="chk-leak-detail">{lk.detail}</div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
 
                   <div className="chk-section-head">

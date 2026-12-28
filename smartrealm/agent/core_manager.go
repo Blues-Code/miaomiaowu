@@ -533,6 +533,14 @@ func (m *CoreManager) Status(externalActive bool) coreEngineStatus {
 	}
 }
 
+// SetFastTrackState records whether the SR-FAST single-hop group is usable and which hop it is on.
+func (m *CoreManager) SetFastTrackState(available bool, activeNode string) {
+	m.mu.Lock()
+	m.fastAvailable = available
+	m.fastActiveNode = activeNode
+	m.mu.Unlock()
+}
+
 func (m *CoreManager) GetRoutingSplitConfig() RoutingSplitConfig {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -1800,6 +1808,7 @@ func (m *CoreManager) SetSystemProxy(enable bool) error {
 		m.mu.Unlock()
 	}
 	_ = saveConfig(m.cfgPath, m.cfg)
+	m.invalidateConflictCache()
 	return nil
 }
 
@@ -1897,6 +1906,7 @@ func (m *CoreManager) SetTUN(ctx context.Context, enable bool) error {
 	m.cfg.ManagedTUN = enable
 	wasRunning := m.running
 	m.mu.Unlock()
+	m.invalidateConflictCache()
 	_ = saveConfig(m.cfgPath, m.cfg)
 
 	if !enable {

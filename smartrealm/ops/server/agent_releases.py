@@ -1,7 +1,7 @@
 """Only pre-staged, read-only bundles may become the public agent download."""
 from pathlib import Path
 from contextlib import closing
-import base64, hashlib, os, re, sqlite3, threading, time, uuid
+import base64, hashlib, json, os, re, sqlite3, threading, time, uuid
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 RELEASE_PUB_HEX = "8a29616a39a96386a8339eae37fb1a408c6d15fe87cead5a2426530f3616be1d"
 RELEASE_PUB = Ed25519PublicKey.from_public_bytes(bytes.fromhex(RELEASE_PUB_HEX))
@@ -12,6 +12,7 @@ VERSION = re.compile(r'v[0-9]+\.[0-9]+\.[0-9]+')
 BINARIES = ['smartrealm-agent-' + p for p in (
     'darwin-arm64','darwin-amd64','linux-amd64','linux-arm64','windows-amd64.exe')]
 FILES = BINARIES + ['install.sh','install.ps1','upgrade.sh','upgrade.ps1']
+OPTIONAL_FILES = ['smartrealm-app-darwin-arm64.tar.gz', 'smartrealm-app-darwin-amd64.tar.gz', 'release-notes.json']
 DEFAULT = dict(interval=60, controller=0, proxy=0)
 
 
@@ -54,9 +55,9 @@ def inspect(folder, verify=False):
     if not VERSION.fullmatch(folder.name) or folder.is_symlink() or not folder.is_dir():
         raise ValueError('无效版本')
     names = {f.name for f in folder.iterdir()}
-    base_set = set(FILES + ['SHA256SUMS.txt'])
-    signed_set = set(FILES + ['SHA256SUMS.txt', 'SHA256SUMS.txt.sig'])
-    if names not in (base_set, signed_set):
+    req_set = set(FILES + ['SHA256SUMS.txt'])
+    allowed_set = set(FILES + OPTIONAL_FILES + ['SHA256SUMS.txt', 'SHA256SUMS.txt.sig'])
+    if not req_set.issubset(names) or not names.issubset(allowed_set):
         raise ValueError("发布包不完整")
     if any(f.is_symlink() or not f.is_file() or not f.stat().st_size for f in folder.iterdir()):
         raise ValueError('发布包文件异常')
@@ -67,7 +68,8 @@ def inspect(folder, verify=False):
         if len(pair)!=2 or not re.fullmatch('[a-f0-9]{64}',pair[0]):
             raise ValueError('清单格式错误')
         sums[pair[1]]=pair[0]
-    if len(lines)!=len(FILES) or set(sums)!=set(FILES):
+    expected_artifacts = names - {'SHA256SUMS.txt', 'SHA256SUMS.txt.sig'}
+    if len(lines)!=len(expected_artifacts) or set(sums)!=expected_artifacts:
         raise ValueError('校验清单不完整')
     sig_path = folder / 'SHA256SUMS.txt.sig'
     if sig_path.exists():
@@ -77,7 +79,7 @@ def inspect(folder, verify=False):
         except Exception:
             raise ValueError("离线 Ed25519 签名校验失败")
     if verify:
-        for name in FILES:
+        for name in sorted(expected_artifacts):
             with (folder/name).open('rb') as fp:
                 h=hashlib.sha256()
                 for block in iter(lambda:fp.read(131072),b''):
@@ -87,12 +89,42 @@ def inspect(folder, verify=False):
     return sum((folder/n).stat().st_size for n in BINARIES)
 
 
+def _load_release_notes_map():
+    notes = {}
+    folders = [f for f in STORE.glob('v*') if VERSION.fullmatch(f.name) and not f.is_symlink() and f.is_dir()]
+    folders.sort(key=lambda f: tuple(map(int, f.name[1:].split('.'))), reverse=True)
+    for folder in folders:
+        nf = folder / 'release-notes.json'
+        if not nf.is_file() or nf.is_symlink():
+            continue
+        try:
+            data = json.loads(nf.read_text(encoding='utf-8'))
+            for entry in data.get('releases') or []:
+                ver = str(entry.get('version') or '').strip()
+                if ver and ver not in notes:
+                    notes[ver] = dict(
+                        date=str(entry.get('date') or ''),
+                        title=str(entry.get('title') or ''),
+                        items=[
+                            dict(type=str(it.get('type') or 'feat'), text=str(it.get('text') or ''))
+                            for it in (entry.get('items') or [])
+                            if isinstance(it, dict) and str(it.get('text') or '').strip()
+                        ],
+                    )
+        except Exception:
+            continue
+    return notes
+
+
 def overview():
     result=state()
+    notes_map=_load_release_notes_map()
     rows=[]
     for folder in STORE.glob('v*'):
         if not VERSION.fullmatch(folder.name) or folder.is_symlink():continue
         row=dict(version=folder.name,created=int(folder.stat().st_mtime),signed=(folder/'SHA256SUMS.txt.sig').is_file())
+        if folder.name in notes_map:
+            row['note']=notes_map[folder.name]
         try:row['bytes']=inspect(folder)
         except (ValueError,OSError):row['error']='文件或清单不完整'
         rows.append(row)

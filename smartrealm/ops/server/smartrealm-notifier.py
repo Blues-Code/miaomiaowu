@@ -19,10 +19,9 @@ SAMPLE_PATH = Path('/var/lib/smartrealm-monitor/sample.json')
 STATE_DIR = Path('/var/lib/smartrealm-notifier')
 STATE_FILE = STATE_DIR / 'state.json'
 TARGET_IP = os.environ.get('SR_TARGET_IP', '203.0.113.10')
-CONSOLE_URL = os.environ.get('SR_CONSOLE_URL', 'https://sub.example.com/')
-CERT_HOSTS = tuple(
-    h.strip() for h in os.environ.get('SR_CERT_HOSTS', 'sub.example.com,www.example.com').split(',') if h.strip()
-)
+SITE_ORIGIN = os.environ.get('SR_SITE_ORIGIN', 'https://sub.example.com').rstrip('/')
+CN_ENTRY_ORIGIN = os.environ.get('SR_CN_ENTRY_ORIGIN', 'https://mesh.example.com').rstrip('/')
+CERT_HOSTS = tuple(x.strip() for x in os.environ.get('SR_CERT_HOSTS', 'sub.example.com,www.example.com').split(',') if x.strip())
 TZ_CN = timezone(timedelta(hours=8))
 GB = 2 ** 30
 
@@ -35,12 +34,12 @@ SECRET_FIELDS = (
 )
 
 DEFAULT_VPS_BILLING = {
-    'quotaGb': float(os.environ.get('SR_VPS_QUOTA_GB', '500.0')),
-    'resetDay': int(os.environ.get('SR_VPS_RESET_DAY', '1')),
-    'tzOffsetHours': int(os.environ.get('SR_VPS_TZ_OFFSET', '0')),
-    'annualCost': float(os.environ.get('SR_VPS_ANNUAL_COST', '0.0')),
-    'currency': os.environ.get('SR_VPS_CURRENCY', 'USD'),
-    'renewalDate': os.environ.get('SR_VPS_RENEWAL_DATE', ''),
+    'quotaGb': 500.0,
+    'resetDay': 24,
+    'tzOffsetHours': -8,
+    'annualCost': 55.82,
+    'currency': 'USD',
+    'renewalDate': '2027-10-24',
     'baseUsedGb': 0.0,
 }
 
@@ -548,7 +547,7 @@ def dispatch_user_alerts(username, issues):
         lines = [f'**范围：{scope_label}**', ''] + [f'- {x}' for x in to_fire] + [
             '',
             f'检测时间：{fmt_cn(ts)}',
-            f'控制台：{CONSOLE_URL}',
+            f'控制台：{SITE_ORIGIN}/',
         ]
         try:
             detail = send_via_channel(cfg, title, '\n'.join(lines), shared_tok)
@@ -716,7 +715,7 @@ def build_weekly_digest(username, is_admin=False, fids=None):
 
     active_alerts = len(global_issues) if is_admin else sum(len(per_fid_issues.get(str(f), [])) for f in target_fids)
     lines.append(f"**当前系统异常**：`{active_alerts}` 条")
-    lines.append(f"\n控制台：{CONSOLE_URL}")
+    lines.append(f"\n控制台：{SITE_ORIGIN}/")
     return title, "\n".join(lines)
 
 def run_cycle():
@@ -1233,15 +1232,154 @@ def handle_rpc(req):
 
     if op == 'device_sync':
         try:
+            dev_id = req.get('device') or ''
             changed = smartrealm_devices.sync_device_meta(
-                req.get('device') or '',
+                dev_id,
                 computer=req.get('computer') or '',
                 model=req.get('model') or '',
                 os_user=req.get('osUser') or '',
                 agent_version=req.get('agentVersion') or '',
                 machine_id=req.get('machineId') or '',
             )
-            return {'ok': True, 'changed': changed}
+            res = {'ok': True, 'changed': changed}
+            try:
+                import sqlite3 as _sq, hashlib as _hl, urllib.parse as _up, json as _js
+                devs_p = pathlib.Path('/var/lib/smartrealm-monitor/devices.json') if 'pathlib' in globals() else Path('/var/lib/smartrealm-monitor/devices.json')
+                dev_rec = (_js.loads(devs_p.read_text()) if devs_p.exists() else {}).get(dev_id) or {}
+                dev_fid = dev_rec.get('fid')
+                if dev_fid:
+                    tdb = _sq.connect('file:/opt/smartrealm-miaomiaowu/data/traffic.db?mode=ro', uri=True, timeout=2)
+                    try:
+                        frow = tdb.execute('SELECT selected_tags, updated_at, filename FROM subscribe_files WHERE id=?', (int(dev_fid),)).fetchone()
+                        ov_ts = tdb.execute('SELECT COALESCE(MAX(updated_at), "") FROM override_scripts WHERE enabled=1').fetchone()[0]
+                        if frow:
+                            stags_raw, f_upd, f_name = frow[0] or '[]', str(frow[1] or ''), str(frow[2] or '')
+                            if f_name:
+                                tok_row = None
+                                dev_owner = str(dev_rec.get('owner') or '').strip()
+                                if dev_owner:
+                                    tok_row = tdb.execute('SELECT token FROM user_tokens WHERE username=?', (dev_owner,)).fetchone()
+                                else:
+                                    rows = tdb.execute('SELECT ut.token FROM user_subscriptions us JOIN user_tokens ut ON us.username=ut.username WHERE us.subscription_id=? LIMIT 2', (int(dev_fid),)).fetchall()
+                                    if len(rows) == 1:
+                                        tok_row = rows[0]
+                                sub_owner_row = tdb.execute(
+                                    'SELECT u.username FROM user_subscriptions us JOIN users u ON u.username=us.username WHERE us.subscription_id=? ORDER BY (u.role = "admin") ASC LIMIT 1',
+                                    (int(dev_fid),),
+                                ).fetchone()
+                                sub_owner = (sub_owner_row[0] if sub_owner_row and sub_owner_row[0] else dev_owner)
+                                signed_url = smartrealm_devices.sign_device_sub_url(ident, dev_fid, sub_owner, f_name) if sub_owner else ''
+                                if signed_url:
+                                    res['subUrl'] = signed_url
+                                elif tok_row and tok_row[0]:
+                                    res['subUrl'] = CN_ENTRY_ORIGIN + '/api/clash/subscribe?t=clash&filename=' + _up.quote(f_name) + '&token=' + _up.quote(str(tok_row[0]))
+                            try:
+                                stags = _js.loads(stags_raw)
+                            except Exception:
+                                stags = []
+                            if not isinstance(stags, list):
+                                stags = []
+                            ext_tags = [t for t in stags if isinstance(t, str) and t and not t.lower().startswith('smartrealm')]
+                            ncnt = 0
+                            if ext_tags:
+                                ph = ','.join('?' * len(ext_tags))
+                                ncnt = tdb.execute(f'SELECT COUNT(*) FROM nodes WHERE enabled=1 AND tag IN ({ph})', ext_tags).fetchone()[0]
+                            res['subRevision'] = _hl.sha256(f'{dev_fid}|{stags_raw}|{f_upd}|{ncnt}|{ov_ts}'.encode()).hexdigest()[:12]
+                            res['subSummary'] = f'订阅已更新（{len(ext_tags)} 个外部机场 · {ncnt} 节点），请在客户端点击「更新订阅」生效'
+                    finally:
+                        tdb.close()
+            except Exception:
+                pass
+            return res
+        except Exception as e:
+            return {'ok': False, 'detail': str(e)}
+
+    if op == 'mesh_authkey':
+        try:
+            import json as _js, re as _re, hashlib as _hl, urllib.request as _ur, datetime as _dt
+            dev_id = req.get('device') or ''
+            devs_p = Path('/var/lib/smartrealm-monitor/devices.json')
+            dev_rec = (_js.loads(devs_p.read_text()) if devs_p.exists() else {}).get(dev_id) or {}
+            raw_owner = str(dev_rec.get('owner') or '').strip()
+            if not raw_owner:
+                return {'ok': False, 'detail': '设备缺少所属账号信息，已拒绝加入组网'}
+            if _re.fullmatch(r'[a-z0-9][a-z0-9-]{0,30}', raw_owner):
+                owner = raw_owner
+            else:
+                slug = _re.sub(r'[^a-z0-9-]+', '-', raw_owner.lower()).strip('-')[:18]
+                digest = _hl.sha256(raw_owner.encode('utf-8')).hexdigest()[:8]
+                owner = f'u-{slug}-{digest}' if slug else f'u-{digest}'
+
+            ov_text = Path('/opt/smartrealm-miaomiaowu/compose.override.yaml').read_text(encoding='utf-8')
+            m_url = _re.search(r'SMARTREALM_MESH_URL:\s*"?([^"\s]+)"?', ov_text)
+            m_key = _re.search(r'SMARTREALM_MESH_API_KEY:\s*"?([^"\s]+)"?', ov_text)
+            if not m_url or not m_key:
+                return {'ok': False, 'detail': 'headscale config missing'}
+            base_url = m_url.group(1).rstrip('/')
+            api_key = m_key.group(1).strip()
+
+            def _hs(method, path, body=None):
+                data = _js.dumps(body).encode('utf-8') if body is not None else None
+                headers = {'Authorization': 'Bearer ' + api_key}
+                if data is not None:
+                    headers['Content-Type'] = 'application/json'
+                r = _ur.Request(base_url + path, data=data, headers=headers, method=method)
+                with _ur.urlopen(r, timeout=10) as resp:
+                    return _js.loads(resp.read().decode('utf-8'))
+
+            users_resp = _hs('GET', '/api/v1/user')
+            users = users_resp.get('users') or []
+            existing_names = sorted({str(u.get('name') or '').strip() for u in users if str(u.get('name') or '').strip()})
+            created_new = False
+            if owner not in existing_names:
+                _hs('POST', '/api/v1/user', {'name': owner})
+                existing_names = sorted(set(existing_names) | {owner})
+                created_new = True
+            # Enforce strict per-user Layer-3 isolation in Headscale ACL policy:
+            # each user's devices can ONLY see and reach devices owned by the SAME user.
+            desired_policy = _js.dumps({
+                'acls': [
+                    {'action': 'accept', 'src': [u], 'dst': [u + ':*']}
+                    for u in existing_names
+                ]
+            }, indent=2)
+            try:
+                cur_pol = str((_hs('GET', '/api/v1/policy') or {}).get('policy') or '')
+            except Exception:
+                cur_pol = ''
+            if created_new or ('"*"' in cur_pol) or (f'"{owner}"' not in cur_pol):
+                _hs('PUT', '/api/v1/policy', {'policy': desired_policy})
+
+            # Auto-prune stale offline duplicate Headscale nodes for this same device/hostname under the same owner
+            try:
+                _norm = lambda s: _re.sub(r'[^a-z0-9]+', '', str(s or '').lower())
+                want_keys = set()
+                for cand in (dev_rec.get('label'), dev_rec.get('computer')):
+                    nk = _norm(cand)
+                    if nk:
+                        want_keys.add(nk)
+                if want_keys:
+                    nodes_resp = _hs('GET', '/api/v1/node?user=' + owner) or {}
+                    for nd in (nodes_resp.get('nodes') or []):
+                        if nd.get('online'):
+                            continue
+                        n_id = str(nd.get('id') or '').strip()
+                        n_keys = {_norm(nd.get('name')), _norm(nd.get('givenName'))}
+                        if n_id and (want_keys & n_keys):
+                            try:
+                                _hs('DELETE', '/api/v1/node/' + n_id)
+                            except Exception:
+                                pass
+            except Exception:
+                pass
+
+            exp = (_dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(hours=24)).strftime('%Y-%m-%dT%H:%M:%SZ')
+            payload = {'user': owner, 'reusable': False, 'ephemeral': False, 'expiration': exp}
+            pk = _hs('POST', '/api/v1/preauthkey', payload)
+            key_str = (pk.get('preAuthKey') or {}).get('key') or pk.get('key') or ''
+            if not key_str:
+                return {'ok': False, 'detail': 'empty preauthkey from headscale'}
+            return {'ok': True, 'serverUrl': base_url, 'authKey': key_str, 'user': owner}
         except Exception as e:
             return {'ok': False, 'detail': str(e)}
 

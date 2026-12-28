@@ -1,11 +1,11 @@
 """Per-device policy, event journal and reachability checks. No proxy credentials."""
-import json,sqlite3,time
+import json,os,sqlite3,time
 from contextlib import contextmanager
 
-TARGET='203.0.113.10'
+TARGET=os.environ.get('SR_TARGET_IP','203.0.113.10')
 BASE_SITES=('GitHub','Google','ChatGPT','Claude','Gemini','SmartRealm')
 SITES=BASE_SITES+('DeepSeek', 'Grok', 'Copilot', 'Perplexity', 'Mistral', 'Qwen', 'Kimi', '豆包', '文心一言', '智谱清言')
-DEFAULTS={'profile':'default','avoid':[],'prefer':'','quiet':False}
+DEFAULTS={'profile':'default','avoid':[],'prefer':'','quiet':False,'smartAuto':False}
 @contextmanager
 def session(path):
     db=sqlite3.connect(path,timeout=3)
@@ -32,13 +32,61 @@ def event(db,dev,t,kind,**detail):
     db.execute('INSERT OR IGNORE INTO journal(device,stamp,kind,detail) VALUES(?,?,?,?)',(dev,t,kind,json.dumps(detail,sort_keys=True)))
 
 def update_policy(db,ident,p,names,t):
-    if not isinstance(p,dict) or set(p)!=set(DEFAULTS):raise ValueError()
-    if p['profile'] not in ('default','home','office','mobile') or p['prefer'] not in ('','JMS','WgetCloud') or type(p['quiet'])!=bool:raise ValueError()
+    if not isinstance(p,dict):raise ValueError()
+    p=dict(DEFAULTS,**{k:v for k,v in p.items() if k in DEFAULTS})
+    if p['profile'] not in ('default','home','office','mobile') or not isinstance(p['prefer'],str) or len(p['prefer'])>64 or type(p['quiet'])!=bool or type(p['smartAuto'])!=bool:raise ValueError()
     if not isinstance(p['avoid'],list) or not set(p['avoid'])<set(names):raise ValueError()
     if settings(db,ident,DEFAULTS)['profile']!=p['profile']:
         write(db,'boundary:'+ident,dict(start=t))
     write(db,ident,p)
-    event(db,ident,t,'policy',profile=p['profile'],excluded=len(p['avoid']),prefer=p['prefer'])
+    event(db,ident,t,'policy',profile=p['profile'],excluded=len(p['avoid']),prefer=p['prefer'],smartAuto=p['smartAuto'])
+
+def maybe_smart_pick(db,ident,scores,current,fixed,t,telemetry=None):
+    prefs=settings(db,ident,DEFAULTS)
+    if not prefs.get('smartAuto') or fixed or not scores:
+        return None
+    cur_s=scores.get(current) or {}
+    cur_bad=bool(cur_s.get('until') or cur_s.get('reason')=='已排除' or cur_s.get('combined') is None)
+    tel=telemetry or {}
+    loss=int(tel.get('lossPct') or 0)
+    jitter=int(tel.get('jitterMs') or 0)
+    mbps=float(tel.get('downMbps') or 0.0)
+    urgent_reason=''
+    urgent_cooldown=30
+    if loss>=20:
+        urgent_reason=f"突发丢包 {loss}% · 秒切止损"
+    elif jitter>=280 and loss>0:
+        urgent_reason=f"严重抖动 {jitter}ms + 丢包 · 秒切止损"
+    elif 0<mbps<1.0:
+        urgent_reason=f"链路限速 {mbps:.1f}Mbps · 切换高速线"
+        urgent_cooldown=180
+    is_urgent=cur_bad or bool(urgent_reason)
+    if prefs.get('quiet') and slot(t)=='凌晨' and not is_urgent:
+        return None
+    last_sw=settings(db,'smart_last:'+ident,{}).get('t',0)
+    if urgent_reason:
+        if t-int(last_sw)<urgent_cooldown:
+            return None
+    elif not cur_bad and t-int(last_sw)<600:
+        return None
+    cands=[(n,sc) for n,sc in scores.items() if n!=current and not sc.get('reason') and sc.get('combined') is not None]
+    if not cands:
+        return None
+    best_n,best_s=max(cands,key=lambda kv:kv[1]['combined'])
+    if not is_urgent:
+        score_gap=float(best_s['combined'])-float(cur_s.get('combined',0))
+        eff_gap=float(cur_s.get('effective',0))-float(best_s.get('effective',0))
+        if score_gap<6.0 or eff_gap<150.0:
+            return None
+    write(db,'smart_last:'+ident,dict(t=t,node=best_n,prev=current))
+    extra=dict(before=current,node=best_n,score=best_s['combined'],was=cur_s.get('combined'))
+    if urgent_reason:
+        extra['reason']=urgent_reason
+    if loss>0: extra['lossPct']=loss
+    if jitter>0: extra['jitterMs']=jitter
+    if mbps>0: extra['downMbps']=mbps
+    event(db,ident,t,'smart_switch',**extra)
+    return best_n
 
 def slot(t):
     h=(t//3600+8)%24
@@ -123,7 +171,7 @@ def certificate(hour):
     import socket,ssl
     ctx=ssl.create_default_context()
     result={}
-    for name in ('sub.example.com','www.example.com'):
+    for name in tuple(x.strip() for x in os.environ.get('SR_CERT_HOSTS','sub.example.com,www.example.com').split(',') if x.strip()):
         try:
             with socket.create_connection(('127.0.0.1',443),timeout=2) as raw,ctx.wrap_socket(raw,server_hostname=name) as stream:
                 result[name]=int(ssl.cert_time_to_seconds(stream.getpeercert()['notAfter']))
@@ -135,7 +183,7 @@ def vendors(db,items):
     output=[]
     for raw in items:
         name=raw.get('name')
-        if name not in ('JMS','WgetCloud'):continue
+        if not name or name.lower().startswith('smartrealm'):continue
         item={k:raw.get(k) for k in ('name','upload','download','total','expire','last_sync_at','auto_update','traffic_mode')}
         mode=item['traffic_mode']
         used=None if not item['total'] or mode=='none' else sum(item[k] or 0 for k in ('upload','download') if mode in (k,'both',None,''))

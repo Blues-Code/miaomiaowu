@@ -29,7 +29,7 @@ DEFAULT_SITES = [
     {'id': 'chatglm', 'name': '智谱清言', 'url': 'https://chatglm.cn/', 'cat': 'cn_ai', 'enabled': True},
     {'id': 'github', 'name': 'GitHub', 'url': 'https://github.com/', 'cat': 'core', 'enabled': True},
     {'id': 'google', 'name': 'Google', 'url': 'https://www.google.com/generate_204', 'cat': 'core', 'enabled': True},
-    {'id': 'smartrealm', 'name': 'SmartRealm', 'url': 'https://sub.example.com/', 'cat': 'core', 'enabled': True},
+    {'id': 'smartrealm', 'name': 'SmartRealm', 'url': os.environ.get('SR_SITE_ORIGIN','https://sub.example.com').rstrip('/') + '/', 'cat': 'core', 'enabled': True},
 ]
 
 ALLOWED_CATS = {'global_ai', 'cn_ai', 'core', 'custom'}

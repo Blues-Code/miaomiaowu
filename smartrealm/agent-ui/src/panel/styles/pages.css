@@ -1242,9 +1242,11 @@
     padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--card-2); min-width: 0;
   }
   .chk-leak-item.bad { border-color: rgba(220, 38, 38, 0.35); background: var(--red-soft); }
+  .chk-leak-item.warn { border-color: rgba(217, 119, 6, 0.35); background: var(--amber-soft); }
   .chk-leak-top { display: flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 600; color: var(--text); }
   .chk-leak-state { margin-left: auto; font-size: 11px; font-weight: 600; color: var(--green); }
   .chk-leak-item.bad .chk-leak-state { color: var(--red); }
+  .chk-leak-item.warn .chk-leak-state { color: var(--amber); }
   .chk-leak-detail { margin-top: 4px; font-size: 11px; color: var(--muted); line-height: 1.45; }
 
   .chk-svc-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }

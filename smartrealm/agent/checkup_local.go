@@ -60,6 +60,7 @@ type CheckupLeakItem struct {
 	ID     string `json:"id"`
 	Label  string `json:"label"`
 	OK     bool   `json:"ok"`
+	Status string `json:"status,omitempty"` // "ok" | "unknown" | "fail"
 	Detail string `json:"detail"`
 }
 
@@ -439,21 +440,21 @@ func isDomesticCNDNSResolver(geo, ip string) bool {
 	return false
 }
 
-func probeDNSLeak(ctx context.Context, proxyURL string) (ok bool, detail string) {
+func probeDNSLeak(ctx context.Context, proxyURL string) (status string, detail string) {
 	c := localProxyHTTPClient(proxyURL, 6*time.Second)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://edns.ip-api.com/json", nil)
 	if err != nil {
-		return false, "DNS 探测请求初始化失败"
+		return "unknown", "代理端 DNS 探测初始化失败（状态未知）"
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 	req.Header.Set("Accept", "application/json")
 	resp, err := c.Do(req)
 	if err != nil {
-		return false, "DNS 出口探测超时，可稍后重新体检"
+		return "unknown", "代理端 DNS 解析器探测超时（状态未知），可稍后重新体检"
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return false, fmt.Sprintf("DNS 出口探测返回 HTTP %d", resp.StatusCode)
+		return "unknown", fmt.Sprintf("代理端 DNS 探测返回 HTTP %d（状态未知）", resp.StatusCode)
 	}
 	var payload struct {
 		DNS struct {
@@ -462,20 +463,20 @@ func probeDNSLeak(ctx context.Context, proxyURL string) (ok bool, detail string)
 		} `json:"dns"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<10)).Decode(&payload); err != nil {
-		return false, "DNS 出口探测响应解析失败"
+		return "unknown", "代理端 DNS 探测响应解析失败（状态未知）"
 	}
 	dnsIP := strings.TrimSpace(payload.DNS.IP)
 	dnsGeo := strings.TrimSpace(payload.DNS.Geo)
 	if dnsIP == "" && dnsGeo == "" {
-		return false, "未获取到有效 DNS 解析器出口信息"
+		return "unknown", "未获取到有效 DNS 解析器信息（状态未知）"
 	}
 	if isDomesticCNDNSResolver(dnsGeo, dnsIP) {
-		return false, fmt.Sprintf("检测到海外域名 DNS 泄漏至国内解析器：%s（%s），建议开启 TUN 模式", dnsIP, dnsGeo)
+		return "fail", fmt.Sprintf("检测到代理海外域名 DNS 回落至国内解析器：%s（%s），建议开启 TUN 模式", dnsIP, dnsGeo)
 	}
 	if dnsGeo != "" {
-		return true, fmt.Sprintf("海外 DNS 经远端安全解析（%s · %s），无国内运营商泄漏", dnsIP, dnsGeo)
+		return "ok", fmt.Sprintf("代理远端 DNS 解析器为 %s（%s），未回落至国内运营商解析器", dnsIP, dnsGeo)
 	}
-	return true, fmt.Sprintf("海外 DNS 经远端安全解析（%s），无国内运营商泄漏", dnsIP)
+	return "ok", fmt.Sprintf("代理远端 DNS 解析器为 %s，未回落至国内运营商解析器", dnsIP)
 }
 
 // RunLocalCheckup runs the full in-app verification suite with singleflight coalescing.
@@ -654,13 +655,13 @@ func (m *CoreManager) runLocalCheckupOnce(ctx context.Context) LocalCheckupRepor
 	var domesticOK bool
 	var domesticMs int
 	var ipv6BlockedOK bool
-	var dnsLeakOK bool
+	var dnsLeakStatus string
 	var dnsLeakDetail string
 	var conflictRep ProxyConflictReport
 	wg.Add(4)
 	go func() {
 		defer wg.Done()
-		dnsLeakOK, dnsLeakDetail = probeDNSLeak(ctx, proxyURL)
+		dnsLeakStatus, dnsLeakDetail = probeDNSLeak(ctx, proxyURL)
 	}()
 	go func() {
 		defer wg.Done()
@@ -732,8 +733,9 @@ func (m *CoreManager) runLocalCheckupOnce(ctx context.Context) LocalCheckupRepor
 		},
 		{
 			ID:     "dns-leak",
-			Label:  "DNS 出口防泄漏",
-			OK:     dnsLeakOK,
+			Label:  "代理 DNS 出口核验",
+			OK:     dnsLeakStatus == "ok",
+			Status: dnsLeakStatus,
 			Detail: dnsLeakDetail,
 		},
 		{

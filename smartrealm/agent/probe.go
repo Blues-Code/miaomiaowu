@@ -186,7 +186,7 @@ func (c *AgentConfig) measurePath(ctx context.Context, base, id, target string) 
 	if err := verify(); err != nil {
 		return err
 	}
-	_, code, err := c.signedPost(ctx, map[string]any{"kind": "pathFinish", "id": id, "times": times, "ip": target, "node": strings.TrimSuffix(initial.nowRaw, routeSuffix)}, 10*time.Second)
+	_, code, err := c.signedPost(ctx, map[string]any{"kind": "pathFinish", "id": id, "times": times, "ip": target, "node": stripRouteSuffix(initial.nowRaw)}, 10*time.Second)
 	if err != nil || code != 200 {
 		return fmt.Errorf("path finish failed (HTTP %d): %v", code, err)
 	}

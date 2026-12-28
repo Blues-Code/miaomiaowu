@@ -182,6 +182,7 @@ export interface LocalCheckupReport {
     id: string;
     label: string;
     ok: boolean;
+    status?: 'ok' | 'unknown' | 'fail' | string;
     detail: string;
   }>;
   splitMode: string;
@@ -373,9 +374,7 @@ export interface AgentState {
   fastNode?: string;
   fastFixed?: string;
   fastRoutes?: RouteItem[];
-  testingTrack?: 'guard' | 'fast' | string;
-  testingDone?: number;
-  testingTotal?: number;
+  speedTests?: Record<string, { done: number; total: number }>;
   mesh?: MeshState;
   tasks?: TaskItem[];
   core?: CoreEngineStatus;

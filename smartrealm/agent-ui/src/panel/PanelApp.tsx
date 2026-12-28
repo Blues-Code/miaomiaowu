@@ -866,14 +866,15 @@ export function PanelApp() {
     [refreshNow, showToast],
   );
 
-  // Faster 400ms state polling while a full node speedtest is streaming per-node results
+  // Faster 400ms state polling while any track speedtest is streaming per-node results
+  const hasActiveSpeedTest = !!state?.speedTests && Object.keys(state.speedTests).length > 0;
   useEffect(() => {
-    if (!state?.testingTrack) return;
+    if (!hasActiveSpeedTest) return;
     const t = window.setInterval(() => {
       void refreshNow();
     }, 400);
     return () => window.clearInterval(t);
-  }, [state?.testingTrack, refreshNow]);
+  }, [hasActiveSpeedTest, refreshNow]);
 
   // Mini tray mode renders only compact popover view + toast
   if (isMiniMode) {
@@ -978,9 +979,7 @@ export function PanelApp() {
                 guardNode={state?.node || ''}
                 guardFixed={state?.fixed || ''}
                 splitMode={state?.core?.splitMode || 'smart'}
-                testingTrack={state?.testingTrack || ''}
-                testingDone={state?.testingDone || 0}
-                testingTotal={state?.testingTotal || 0}
+                speedTests={state?.speedTests}
                 profiles={state?.profiles}
                 switchingProfile={switchingProfile}
                 onAction={doAction}

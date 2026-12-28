@@ -12,9 +12,7 @@ interface NodesPageProps {
   guardNode?: string;
   guardFixed?: string;
   splitMode?: string;
-  testingTrack?: string;
-  testingDone?: number;
-  testingTotal?: number;
+  speedTests?: Record<string, { done: number; total: number }>;
   profiles?: ProfilesSnapshot;
   switchingProfile?: boolean;
   onAction: (action: string, tip?: string, extra?: Record<string, unknown>) => void;
@@ -34,9 +32,7 @@ export function NodesPage({
   guardNode = '',
   guardFixed = '',
   splitMode = 'smart',
-  testingTrack = '',
-  testingDone = 0,
-  testingTotal = 0,
+  speedTests,
   profiles,
   switchingProfile,
   onAction,
@@ -52,18 +48,6 @@ export function NodesPage({
   const [track, setTrack] = useState<'guard' | 'fast'>('guard');
   const [optimisticTrack, setOptimisticTrack] = useState<'' | 'guard' | 'fast'>('');
 
-  useEffect(() => {
-    if (testingTrack) {
-      setOptimisticTrack('');
-    }
-  }, [testingTrack]);
-
-  useEffect(() => {
-    if (!optimisticTrack) return;
-    const t = window.setTimeout(() => setOptimisticTrack(''), 3500);
-    return () => window.clearTimeout(t);
-  }, [optimisticTrack]);
-
   const activeKind = profiles?.activeKind || 'smartrealm';
   const isCustom = activeKind === 'custom';
   const activeId = profiles?.activeId || 'smartrealm';
@@ -75,7 +59,23 @@ export function NodesPage({
   const dualTrackReady = !isCustom && splitMode === 'smart' && fastRoutes.length > 0;
   const effectiveTrack: 'guard' | 'fast' = dualTrackReady ? track : 'guard';
   const activeRoutes = effectiveTrack === 'fast' ? fastRoutes : routes;
-  const backendTestingThisTrack = testingTrack === effectiveTrack && testingTotal > 0;
+  const trackProg = speedTests?.[effectiveTrack];
+  const testingDone = trackProg?.done || 0;
+  const testingTotal = trackProg?.total || 0;
+  const backendTestingThisTrack = testingTotal > 0;
+
+  useEffect(() => {
+    if (optimisticTrack && (speedTests?.[optimisticTrack]?.total || 0) > 0) {
+      setOptimisticTrack('');
+    }
+  }, [speedTests, optimisticTrack]);
+
+  useEffect(() => {
+    if (!optimisticTrack) return;
+    const t = window.setTimeout(() => setOptimisticTrack(''), 3500);
+    return () => window.clearTimeout(t);
+  }, [optimisticTrack]);
+
   const optimisticTestingThisTrack = !backendTestingThisTrack && optimisticTrack === effectiveTrack;
   const isTestingThisTrack = backendTestingThisTrack || optimisticTestingThisTrack;
 

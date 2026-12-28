@@ -231,8 +231,7 @@ func readSystemProxyState() (enabled bool, host string, port int) {
 			if !en || h == "" || p <= 0 {
 				continue
 			}
-			isOwn := (h == "127.0.0.1" || strings.EqualFold(h, "localhost")) && p == managedMixedPort
-			if !isOwn {
+			if !isOwnLoopbackProxy(h, p) {
 				return true, h, p
 			}
 			ownFound = true

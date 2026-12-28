@@ -85,8 +85,7 @@ func parseWinProxyServerString(raw string) (string, int) {
 		if err != nil || p <= 0 {
 			continue
 		}
-		isOwn := (h == "127.0.0.1" || strings.EqualFold(h, "localhost")) && p == managedMixedPort
-		if !isOwn {
+		if !isOwnLoopbackProxy(h, p) {
 			return h, p
 		}
 		if firstHost == "" {
@@ -272,7 +271,7 @@ func analyzeProxyConflicts(in proxyConflictInputs) ProxyConflictReport {
 			}
 		} else if in.SysProxyWanted {
 			rep.SysProxyHijacked = true
-			rep.SysProxyCurrent = "系统代理已关闭（未指向灵域 127.0.0.1:28933）"
+			rep.SysProxyCurrent = fmt.Sprintf("系统代理已关闭（未指向灵域 127.0.0.1:%d）", managedMixedPort)
 		}
 	}
 
@@ -326,7 +325,9 @@ func analyzeProxyConflicts(in proxyConflictInputs) ProxyConflictReport {
 		}
 		reasons = append(reasons, "检测到外部代理进程："+strings.Join(names, "、"))
 	}
-	if len(rep.CompetingPorts) > 0 {
+	// Only attach open third-party proxy ports when corroborated by a proxy process,
+	// hijacked OS proxy, or proxy env var so unrelated local dev servers on 7890/etc. never false-alarm.
+	if len(rep.CompetingPorts) > 0 && (rep.SysProxyHijacked || len(rep.CompetingProcs) > 0 || len(rep.EnvVars) > 0) {
 		ps := make([]string, 0, len(rep.CompetingPorts))
 		for _, p := range rep.CompetingPorts {
 			ps = append(ps, strconv.Itoa(p))
@@ -468,9 +469,19 @@ func (m *CoreManager) snapshotProxyConflicts() *ProxyConflictReport {
 	return cached
 }
 
+func (m *CoreManager) invalidateConflictCache() {
+	if m == nil {
+		return
+	}
+	m.conflictMu.Lock()
+	m.conflictCached = nil
+	m.conflictCheckedAt = time.Time{}
+	m.conflictMu.Unlock()
+}
+
 // RepairSystemProxy restores OS system proxy state back to SmartRealm's expected setting
-// (either 127.0.0.1:28933 when System Proxy is enabled, or clearing a hijacked third-party
-// OS system proxy when pure TUN mode is active) and refreshes the conflict snapshot.
+// (127.0.0.1:managedMixedPort when System Proxy is enabled; otherwise clears any hijacked
+// third-party OS proxy without overriding the user's deliberate System Proxy OFF choice).
 func (m *CoreManager) RepairSystemProxy() (ProxyConflictReport, error) {
 	if m == nil || !m.IsRunning() {
 		return ProxyConflictReport{}, fmt.Errorf("请先启动内置加速内核后再修复系统代理")
@@ -481,18 +492,19 @@ func (m *CoreManager) RepairSystemProxy() (ProxyConflictReport, error) {
 	m.mu.Unlock()
 
 	var err error
-	if !wantSys && tunOn {
-		// Pure TUN mode: clear third-party hijacked system proxy so traffic goes straight into TUN without 套娃.
+	if !wantSys {
+		// System proxy is intentionally off (pure TUN or manual mode): clear third-party hijack without enabling ours.
 		err = setSystemProxy(false, "", 0)
 		if err == nil {
-			m.recordSecurityEvent("guard", "ok", "已清除被第三方占用的系统代理", "当前为 TUN 全局接管模式，已消除双重代理套娃风险")
+			detail := "已清除第三方占用的系统代理，保持你当前的接管模式设置不变"
+			if tunOn {
+				detail = "当前为 TUN 全局接管模式，已消除双重代理套娃风险"
+			}
+			m.recordSecurityEvent("guard", "ok", "已清除被第三方占用的系统代理", detail)
 		}
 	} else {
 		err = setSystemProxy(true, "127.0.0.1", managedMixedPort)
 		if err == nil {
-			m.mu.Lock()
-			m.sysProxyOn = true
-			m.mu.Unlock()
 			m.recordSecurityEvent("guard", "ok", "已修复系统代理指向", fmt.Sprintf("系统代理已恢复至 127.0.0.1:%d", managedMixedPort))
 		}
 	}

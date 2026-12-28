@@ -119,3 +119,51 @@ func TestStripRouteSuffixIncludesSSFP(t *testing.T) {
 		t.Fatalf("unexpected SmartRealm strip: %q", got)
 	}
 }
+
+func TestAnalyzeProxyConflictsNoFalsePositiveOnLonePort(t *testing.T) {
+	rep := analyzeProxyConflicts(proxyConflictInputs{
+		CoreRunning:     true,
+		SysProxyWanted:  true,
+		ManagedCoreDir:  "/Users/test/.cloudrealm/core",
+		ManagedMihomoID: 200,
+		SelfPID:         100,
+		SysProxyEnabled: true,
+		SysProxyHost:    "127.0.0.1",
+		SysProxyPort:    managedMixedPort,
+		OpenPorts:       []int{7890},
+		NowUnix:         1700000002,
+	})
+	if rep.HasConflict {
+		t.Fatalf("expected lone port with no proxy proc/hijack to not raise conflict, got %+v", rep)
+	}
+}
+
+func TestSpeedtestGenerationIsolationAndDualTrack(t *testing.T) {
+	genG, ok := beginTraySpeedtest(speedTrackGuard, []string{"n1", "n2"})
+	if !ok {
+		t.Fatalf("expected guard speedtest to begin")
+	}
+	// Second concurrent guard start must be rejected
+	if _, ok2 := beginTraySpeedtest(speedTrackGuard, []string{"n1"}); ok2 {
+		t.Fatalf("expected duplicate guard speedtest to be rejected")
+	}
+	// Fast track can run concurrently with guard track
+	genF, okF := beginTraySpeedtest(speedTrackFast, []string{"f1"})
+	if !okF {
+		t.Fatalf("expected fast speedtest to run concurrently with guard")
+	}
+	markTrayNodeTested(speedTrackGuard, genG, "n1", 120)
+	markTrayNodeTested(speedTrackFast, genF, "f1", 80)
+	endTraySpeedtest(speedTrackFast, genF)
+	// Ending with stale generation must not wipe a newer run
+	endTraySpeedtest(speedTrackGuard, genG)
+	genG2, ok3 := beginTraySpeedtest(speedTrackGuard, []string{"n1"})
+	if !ok3 {
+		t.Fatalf("expected new guard run after previous ended")
+	}
+	endTraySpeedtest(speedTrackGuard, genG) // stale gen — must be ignored
+	if _, okDup := beginTraySpeedtest(speedTrackGuard, []string{"n1"}); okDup {
+		t.Fatalf("stale endTraySpeedtest wiped newer speedtest run")
+	}
+	endTraySpeedtest(speedTrackGuard, genG2)
+}

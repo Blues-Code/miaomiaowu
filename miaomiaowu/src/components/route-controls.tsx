@@ -280,7 +280,7 @@ export function RouteControls({ d }: { d: Device }) {
             type="button"
             className={s.btnPrimary}
             disabled={blocked}
-            title="通知本机 Mac 立即实测当前链路的首次/复用延迟与出口 IP"
+            title={`通知 ${targetLabel} 立即实测当前链路的首次/复用延迟与出口 IP`}
             onClick={() => run("measure")}
           >
             <Activity size={13.5} />
@@ -364,7 +364,7 @@ export function RouteControls({ d }: { d: Device }) {
       >
         <DialogContent className="sm:max-w-xl">
           <DialogHeader>
-            <DialogTitle>选择中转节点 · {d.displayName || d.label || "Mac"}</DialogTitle>
+            <DialogTitle>选择中转节点 · {targetLabel}</DialogTitle>
             <DialogDescription>
               出口固定 {SR_TARGET_IP} · 手动切换后会锁定该节点，可随时一键恢复自动择优。
             </DialogDescription>
