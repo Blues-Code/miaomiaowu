@@ -1075,15 +1075,21 @@
   }
   .chk-hero-left { display: flex; align-items: center; gap: 14px; min-width: 0; flex: 1 1 280px; overflow: hidden; }
   .chk-gauge {
-    position: relative; width: 58px; height: 58px; flex-shrink: 0;
+    position: relative; width: 66px; height: 66px; flex-shrink: 0;
     display: flex; align-items: center; justify-content: center;
+    cursor: help;
   }
   .chk-gauge svg { transform: rotate(-90deg); display: block; }
   .chk-gauge-center {
     position: absolute; inset: 0; display: flex; flex-direction: column;
     align-items: center; justify-content: center; pointer-events: none;
   }
-  .chk-gauge-num { font-size: 17px; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; }
+  .chk-gauge-val {
+    display: inline-flex; align-items: baseline; gap: 1px; line-height: 1;
+    font-variant-numeric: tabular-nums;
+  }
+  .chk-gauge-num { font-size: 16.5px; font-weight: 800; line-height: 1; }
+  .chk-gauge-den { font-size: 9px; font-weight: 600; color: var(--muted); line-height: 1; }
   .chk-gauge-lbl { font-size: 8.5px; color: var(--muted); margin-top: 2px; font-weight: 600; }
   .chk-hero-info { min-width: 0; flex: 1; }
   .chk-hero-iprow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -1104,6 +1110,23 @@
     display: flex; flex-wrap: wrap; align-items: center; gap: 3px 10px; min-width: 0;
   }
   .chk-meta-item { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chk-hero-scale {
+    margin-top: 6px;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px;
+    font-size: 10.5px; color: var(--muted); line-height: 1.4;
+    font-variant-numeric: tabular-nums;
+  }
+  .chk-scale-prefix { font-weight: 600; color: var(--text-2); }
+  .chk-scale-item {
+    padding: 1px 5px; border-radius: 4px;
+    background: transparent; color: var(--muted);
+    white-space: nowrap;
+  }
+  .chk-scale-item.active { font-weight: 700; }
+  .chk-scale-item.active.tone-green { background: var(--green-soft); color: var(--green); }
+  .chk-scale-item.active.tone-blue { background: var(--accent-soft); color: var(--accent); }
+  .chk-scale-item.active.tone-amber { background: var(--amber-soft); color: var(--amber); }
+  .chk-scale-item.active.tone-red { background: var(--red-soft); color: var(--red); }
   .chk-hero-actions { display: flex; align-items: center; gap: 7px; flex-shrink: 0; flex-wrap: wrap; }
   .chk-snap-bar {
     display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;

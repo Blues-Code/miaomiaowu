@@ -461,7 +461,7 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
         setIppure(res);
         if (refresh) {
           if (res.ok) {
-            onToast(`IPPure 检测完成：${res.ip} · 风险分 ${res.fraudScore}（${res.grade}）`);
+            onToast(`IPPure 检测完成：${res.ip} · 风险分 ${res.fraudScore}/100（${res.grade}，越低越纯净）`);
           } else {
             onToast(res.error || 'IPPure 检测失败', true);
           }
@@ -1216,30 +1216,49 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
     effectiveIPPure?.ok && typeof effectiveIPPure.fraudScore === 'number'
       ? effectiveIPPure.fraudScore
       : null;
+  const fraudTierIdx =
+    fraudScore == null
+      ? -1
+      : fraudScore <= 15
+        ? 0
+        : fraudScore <= 25
+          ? 1
+          : fraudScore <= 50
+            ? 2
+            : fraudScore <= 75
+              ? 3
+              : 4;
   const fraudStrokeColor =
     fraudScore == null
       ? 'var(--border-strong)'
-      : fraudScore <= 15
+      : fraudScore <= 25
         ? 'var(--green)'
-        : fraudScore <= 40
+        : fraudScore <= 50
           ? 'var(--accent)'
-          : fraudScore <= 70
+          : fraudScore <= 75
             ? 'var(--amber)'
             : 'var(--red)';
   const fraudToneClass =
     fraudScore == null
       ? 'tone-gray'
-      : fraudScore <= 15
+      : fraudScore <= 25
         ? ''
-        : fraudScore <= 40
+        : fraudScore <= 50
           ? 'tone-blue'
-          : fraudScore <= 70
+          : fraudScore <= 75
             ? 'tone-amber'
             : 'tone-red';
-  const gaugeRadius = 24;
+  const gaugeRadius = 27;
   const gaugeCircumference = 2 * Math.PI * gaugeRadius;
-  const purityRatio = fraudScore == null ? 0 : Math.max(0.08, Math.min(1, (100 - fraudScore) / 100));
-  const gaugeOffset = gaugeCircumference * (1 - purityRatio);
+  const riskRatio = fraudScore == null ? 0 : Math.max(0.03, Math.min(1, fraudScore / 100));
+  const gaugeOffset = gaugeCircumference * (1 - riskRatio);
+  const fraudTiers = [
+    { label: '0–15 极纯净', tone: 'green' },
+    { label: '16–25 优秀', tone: 'green' },
+    { label: '26–50 良好', tone: 'blue' },
+    { label: '51–75 一般', tone: 'amber' },
+    { label: '76–100 高风险', tone: 'red' },
+  ] as const;
 
   const activeOverseasCount = cntSSFP + cntVless + cntFast + cntReject;
   const totalBuiltinDomains = useMemo(
@@ -1449,12 +1468,15 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
             <>
               <div className="chk-hero">
                 <div className="chk-hero-left">
-                  <div className="chk-gauge" title="IPPure 风险分（0-100，越低越纯净，≤15 为极纯净）">
-                    <svg width={58} height={58} viewBox="0 0 58 58">
-                      <circle cx="29" cy="29" r={gaugeRadius} fill="none" stroke="var(--border)" strokeWidth="4.5" />
+                  <div
+                    className="chk-gauge"
+                    data-tip="IPPure 风险分（满分 100，越低越纯净）：0–15 极纯净 · 16–25 优秀 · 26–50 良好 · 51–75 一般 · 76–100 高风险"
+                  >
+                    <svg width={66} height={66} viewBox="0 0 66 66">
+                      <circle cx="33" cy="33" r={gaugeRadius} fill="none" stroke="var(--border)" strokeWidth="4.5" />
                       <circle
-                        cx="29"
-                        cy="29"
+                        cx="33"
+                        cy="33"
                         r={gaugeRadius}
                         fill="none"
                         stroke={fraudStrokeColor}
@@ -1466,8 +1488,11 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
                       />
                     </svg>
                     <div className="chk-gauge-center">
-                      <span className="chk-gauge-num" style={{ color: fraudScore == null ? 'var(--muted)' : fraudStrokeColor }}>
-                        {fraudScore != null ? fraudScore : '—'}
+                      <span className="chk-gauge-val">
+                        <span className="chk-gauge-num" style={{ color: fraudScore == null ? 'var(--muted)' : fraudStrokeColor }}>
+                          {fraudScore != null ? fraudScore : '—'}
+                        </span>
+                        {fraudScore != null ? <span className="chk-gauge-den">/100</span> : null}
                       </span>
                       <span className="chk-gauge-lbl">风险分</span>
                     </div>
@@ -1478,7 +1503,7 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
                       <span className="chk-hero-ip">{effectiveIPPure?.ok ? effectiveIPPure.ip : realExit}</span>
                       {effectiveIPPure?.ok ? (
                         <span className={`chk-verdict ${fraudToneClass}`}>
-                          <span className={`sec-dot ${fraudScore != null && fraudScore <= 15 ? 'green' : fraudScore != null && fraudScore <= 40 ? 'blue' : fraudScore != null && fraudScore <= 70 ? 'amber' : 'red'}`} />
+                          <span className={`sec-dot ${fraudScore != null && fraudScore <= 25 ? 'green' : fraudScore != null && fraudScore <= 50 ? 'blue' : fraudScore != null && fraudScore <= 75 ? 'amber' : 'red'}`} />
                           {effectiveIPPure.grade} · {effectiveIPPure.isResidential ? '原生住宅' : '非住宅'} · {effectiveIPPure.isBroadcast ? '广播 IP' : '非广播'}
                         </span>
                       ) : (
@@ -1501,8 +1526,19 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
                             <span key={idx} className="chk-meta-item">{seg}</span>
                           ))
                       ) : (
-                        <span>经本机代理实时查询 IPPure 纯净度（风险分越低越纯净，≤15 为极纯净）</span>
+                        <span>经本机代理实时查询 IPPure 纯净度（满分 100，风险分越低越纯净）</span>
                       )}
+                    </div>
+                    <div className="chk-hero-scale">
+                      <span className="chk-scale-prefix">风险分 0–100（越低越纯净）：</span>
+                      {fraudTiers.map((t, idx) => (
+                        <span
+                          key={t.label}
+                          className={`chk-scale-item${fraudTierIdx === idx ? ` active tone-${t.tone}` : ''}`}
+                        >
+                          {t.label}
+                        </span>
+                      ))}
                     </div>
                   </div>
                 </div>

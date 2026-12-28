@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion          = "2.6.20"
+	agentVersion          = "2.6.21"
 	localStatusListenAddr = "127.0.0.1:28931"
 	probeEndpoint         = "https://www.gstatic.com/generate_204"
 	routeSuffix           = " → SmartRealm"

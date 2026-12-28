@@ -167,11 +167,11 @@ export function OverviewPage({
               {builtinOn && c.ippure?.ok ? (
                 <button
                   type="button"
-                  className={`pill pill-click ${(c.ippure.fraudScore ?? 99) <= 20 ? 'pill-green' : (c.ippure.fraudScore ?? 99) <= 70 ? 'pill-amber' : 'pill-red'}`}
+                  className={`pill pill-click ${(c.ippure.fraudScore ?? 99) <= 25 ? 'pill-green' : (c.ippure.fraudScore ?? 99) <= 50 ? 'pill-blue' : (c.ippure.fraudScore ?? 99) <= 75 ? 'pill-amber' : 'pill-red'}`}
                   onClick={() => onSelectTab('security')}
-                  data-tip={`IPPure 实测风险分 ${c.ippure.fraudScore}（${c.ippure.grade}）· ${c.ippure.isResidential ? '原生住宅' : '非住宅'} · 点击进入出口体检`}
+                  data-tip={`IPPure 实测风险分 ${c.ippure.fraudScore}/100（${c.ippure.grade}，越低越纯净，≤15 极纯净）· ${c.ippure.isResidential ? '原生住宅' : '非住宅'} · 点击进入出口体检`}
                 >
-                  IPPure {c.ippure.fraudScore} · {c.ippure.isResidential ? '原生住宅' : c.ippure.grade}
+                  IPPure 风险 {c.ippure.fraudScore}/100 · {c.ippure.isResidential ? '原生住宅' : c.ippure.grade}
                 </button>
               ) : null}
               {showSecurityBadge ? (
