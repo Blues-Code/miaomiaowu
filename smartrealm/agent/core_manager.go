@@ -62,9 +62,15 @@ type coreEngineStatus struct {
 	SSFPAvailable      bool   `json:"ssfpAvailable,omitempty"`
 	SSFPEnabled        bool   `json:"ssfpEnabled,omitempty"`
 	SSFPGroup          string `json:"ssfpGroup,omitempty"`
-	ActiveExitNode     string `json:"activeExitNode,omitempty"`
-	IPv6Rejected       bool   `json:"ipv6Rejected,omitempty"`
-	MeshBypassGuard    bool   `json:"meshBypassGuard,omitempty"`
+	ActiveExitNode     string        `json:"activeExitNode,omitempty"`
+	IPv6Rejected       bool          `json:"ipv6Rejected,omitempty"`
+	MeshBypassGuard    bool          `json:"meshBypassGuard,omitempty"`
+	SplitMode          string        `json:"splitMode,omitempty"` // "smart" | "global"
+	FastAvailable      bool          `json:"fastAvailable,omitempty"`
+	FastActiveNode     string        `json:"fastActiveNode,omitempty"`
+	CustomDomainCount  int           `json:"customDomainCount,omitempty"`
+	AppRuleCount       int           `json:"appRuleCount,omitempty"`
+	IPPure             *IPPureResult `json:"ippure,omitempty"`
 }
 
 type CoreManager struct {
@@ -82,8 +88,11 @@ type CoreManager struct {
 	meshRouteOn      bool
 	ssfpAvailable    bool
 	ssfpEnabled      bool
+	fastAvailable    bool
+	fastActiveNode   string
 	ipv6Rejected     bool
 	meshBypassGuard  bool
+	splitCfg         RoutingSplitConfig
 	activeExitNode   string
 	exitGuardBlocked bool
 	exitGuardReason  string
@@ -154,6 +163,11 @@ func newCoreManager(cfgPath string, cfg *AgentConfig) *CoreManager {
 		allowLanOn:  cfg.ManagedAllowLAN,
 		meshRouteOn: cfg.effectiveMeshMode() == "builtin",
 		ssfpEnabled: cfg.SSFPMode,
+		splitCfg: RoutingSplitConfig{
+			Mode:          normalizeSplitMode(cfg.SplitMode),
+			CustomDomains: sanitizeCustomDomains(cfg.CustomExitDomains),
+			AppRules:      sanitizeAppRules(cfg.AppRules),
+		},
 	}
 }
 
@@ -447,7 +461,96 @@ func (m *CoreManager) Status(externalActive bool) coreEngineStatus {
 		ActiveExitNode:     m.activeExitNode,
 		IPv6Rejected:       m.ipv6Rejected,
 		MeshBypassGuard:    m.meshBypassGuard,
+		SplitMode:          normalizeSplitMode(m.splitCfg.Mode),
+		FastAvailable:      m.fastAvailable,
+		FastActiveNode:     m.fastActiveNode,
+		CustomDomainCount:  len(m.splitCfg.CustomDomains),
+		AppRuleCount:       len(m.splitCfg.AppRules),
+		IPPure:             snapshotCachedIPPure(),
 	}
+}
+
+func (m *CoreManager) GetRoutingSplitConfig() RoutingSplitConfig {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return RoutingSplitConfig{
+		Mode:          normalizeSplitMode(m.splitCfg.Mode),
+		CustomDomains: append([]string(nil), m.splitCfg.CustomDomains...),
+		AppRules:      append([]AppRouteRule(nil), m.splitCfg.AppRules...),
+	}
+}
+
+// SetRoutingSplitConfig updates per-device smart split / custom high-trust domains / Antify-style app rules,
+// rewrites config.yaml atomically, hot-reloads Mihomo, and severs stale overseas connections for instant switch.
+func (m *CoreManager) SetRoutingSplitConfig(ctx context.Context, next RoutingSplitConfig) error {
+	clean := RoutingSplitConfig{
+		Mode:          normalizeSplitMode(next.Mode),
+		CustomDomains: sanitizeCustomDomains(next.CustomDomains),
+		AppRules:      sanitizeAppRules(next.AppRules),
+	}
+	m.mu.Lock()
+	m.splitCfg = clean
+	m.cfg.SplitMode = clean.Mode
+	m.cfg.CustomExitDomains = append([]string(nil), clean.CustomDomains...)
+	m.cfg.AppRules = append([]AppRouteRule(nil), clean.AppRules...)
+	tunOn := m.tunOn
+	running := m.running
+	m.mu.Unlock()
+
+	if err := saveConfig(m.cfgPath, m.cfg); err != nil {
+		return err
+	}
+	if err := m.rewriteTUNInYAML(tunOn); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if running {
+		if updated, err := os.ReadFile(m.configYAMLPath()); err == nil {
+			m.detectSSFPAvailability(string(updated))
+			if _, code, rerr := clashRequest(ctx, m.controllerBaseURL(), m.secret, http.MethodPut, "/configs?force=true", map[string]string{
+				"payload": string(updated),
+			}, 8*time.Second); rerr != nil || code >= 400 {
+				return fmt.Errorf("重载分流配置失败 (HTTP %d, %v)", code, rerr)
+			}
+			_ = m.reapplyExitGroups(ctx)
+			closed := m.SeverGuardConnections(ctx)
+			if fastNow, ok := m.queryProxyGroupNow(ctx, fastTrackGroupName); ok {
+				m.mu.Lock()
+				m.fastActiveNode = fastNow
+				m.mu.Unlock()
+			}
+			modeLabel := "全局家宽模式"
+			if clean.Mode == "smart" {
+				modeLabel = "双轨智能分流（AI/风控必走固定出口 · 其余极速单跳）"
+			}
+			m.recordSecurityEvent("rule", "ok", "分流规则已热更新", fmt.Sprintf("%s · %d 条应用规则 · %d 个自定义域名 · 已切流 %d 条旧连接", modeLabel, len(clean.AppRules), len(clean.CustomDomains), closed))
+			log.Printf("security: routing split updated mode=%s apps=%d domains=%d severed=%d", clean.Mode, len(clean.AppRules), len(clean.CustomDomains), closed)
+		}
+	}
+	return nil
+}
+
+// ListAppCandidates discovers installed desktop apps and active Mihomo connection processes.
+func (m *CoreManager) ListAppCandidates(ctx context.Context) []AppCandidate {
+	var activeProcs []string
+	if m != nil && m.IsRunning() {
+		if raw, code, err := clashRequest(ctx, m.controllerBaseURL(), m.secret, http.MethodGet, "/connections", nil, 3*time.Second); err == nil && code == http.StatusOK && len(raw) > 0 {
+			var payload struct {
+				Connections []struct {
+					Metadata struct {
+						Process string `json:"process"`
+					} `json:"metadata"`
+				} `json:"connections"`
+			}
+			if json.Unmarshal(raw, &payload) == nil {
+				for _, c := range payload.Connections {
+					if p := strings.TrimSpace(c.Metadata.Process); p != "" {
+						activeProcs = append(activeProcs, p)
+					}
+				}
+			}
+		}
+	}
+	return scanInstalledAppCandidates(activeProcs)
 }
 
 func (m *CoreManager) recordSecurityEvent(kind, level, title, detail string) {
@@ -825,9 +928,10 @@ func (m *CoreManager) SyncSubscription(ctx context.Context, overrideURL string) 
 	tunEnabled := m.tunOn
 	allowLan := m.allowLanOn
 	meshRoute := m.meshRouteOn
+	splitCfg := m.splitCfg
 	m.mu.Unlock()
 
-	merged := buildManagedMihomoYAML(text, managedControllerAddr, m.secret, managedMixedPort, tunEnabled, allowLan, meshRoute)
+	merged := buildManagedMihomoYAML(text, managedControllerAddr, m.secret, managedMixedPort, tunEnabled, allowLan, meshRoute, splitCfg)
 	m.yamlMu.Lock()
 	err := func() error {
 		if err := os.MkdirAll(m.coreDir(), 0o700); err != nil {
@@ -863,7 +967,15 @@ func managedWebRTCStunHosts() []string {
 // injects DIRECT + fake-ip-filter bypasses for domestic SmartRealm mesh/control hosts and WebRTC STUN hosts,
 // optionally injects transparent SR-MESH routing (100.64.0.0/10 -> 127.0.0.1:28935 tsnet SOCKS5),
 // and prepends SmartRealm's deterministic ports, controller, secret, ipv6: false anti-blackhole, allow-lan, and TUN block.
-func buildManagedMihomoYAML(raw, ctrlAddr, secret string, mixedPort int, tunEnable bool, allowLan bool, meshRouteEnable bool) string {
+func buildManagedMihomoYAML(raw, ctrlAddr, secret string, mixedPort int, tunEnable bool, allowLan bool, meshRouteEnable bool, splitOpt ...RoutingSplitConfig) string {
+	var splitCfg RoutingSplitConfig
+	if len(splitOpt) > 0 {
+		splitCfg = splitOpt[0]
+	}
+	splitCfg.Mode = normalizeSplitMode(splitCfg.Mode)
+	hopNames := extractHopProxyNames(raw)
+	smartActive := splitCfg.Mode == "smart" && len(hopNames) > 0
+
 	directHosts := managedProxyBypassHosts(managedWebRTCStunHosts()...)
 	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
 	filtered := make([]string, 0, len(lines)+len(directHosts)*2+6)
@@ -930,11 +1042,12 @@ func buildManagedMihomoYAML(raw, ctrlAddr, secret string, mixedPort int, tunEnab
 			}
 			skipIndented = false
 		}
-		// Strip previously injected SR-MESH / SR-EXIT-GUARD / SR-EXIT-PROBE / IPv6 lines so rewrites are 100% idempotent.
+		// Strip previously injected SR-MESH / SR-EXIT-GUARD / SR-EXIT-PROBE / SR-FAST / smart-split / IPv6 lines so rewrites are 100% idempotent.
 		if strings.Contains(trimmed, "name: "+meshSocksProxyName+",") ||
 			strings.Contains(trimmed, ","+meshSocksProxyName+",no-resolve") ||
 			strings.Contains(trimmed, "name: "+exitGuardGroupName+",") ||
 			strings.Contains(trimmed, "name: "+exitProbeGroupName+",") ||
+			isSmartSplitManagedLine(trimmed) ||
 			isExitProbeRuleLine(trimmed) ||
 			trimmed == "- IP-CIDR6,::1/128,DIRECT,no-resolve" ||
 			trimmed == "- IP-CIDR6,fe80::/10,DIRECT,no-resolve" ||
@@ -944,15 +1057,42 @@ func buildManagedMihomoYAML(raw, ctrlAddr, secret string, mixedPort int, tunEnab
 		}
 
 		outLine := line
+		// Restore or pause blanket UDP/443 QUIC block reversibly when toggling smart <-> global mode.
+		const pausedQuicPrefix = "# sr-split-paused-quic: "
+		if inRulesSection && !isTopLevel {
+			if strings.HasPrefix(trimmed, pausedQuicPrefix) {
+				if !smartActive {
+					outLine = "  " + strings.TrimPrefix(trimmed, pausedQuicPrefix)
+				} else {
+					filtered = append(filtered, outLine)
+					continue
+				}
+			} else if smartActive && strings.Contains(strings.ToUpper(trimmed), "AND,((NETWORK,UDP),(DST-PORT,443)),REJECT") {
+				filtered = append(filtered, "  "+pausedQuicPrefix+trimmed)
+				continue
+			}
+		}
+
 		// Route user traffic through SR-EXIT-GUARD (Fail-Closed Kill-Switch), while keeping
 		// probe/control domains exempt so auto-recovery can verify the expected exit IP.
+		// In smart split mode, MATCH routes to SR-FAST (single-hop airport) while high-trust AI/risk
+		// domains & pinned apps above route strictly to SR-EXIT-GUARD.
 		if hasSmartRealmGroup && inRulesSection && !isTopLevel && strings.HasPrefix(trimmed, "-") {
 			lowLine := strings.ToLower(trimmed)
-			isProbeExempt := containsExitProbeHost(lowLine) ||
-				strings.Contains(lowLine, "www.gstatic.com") ||
-				(siteHost != "" && strings.Contains(lowLine, siteHost))
-			if !isProbeExempt && strings.Contains(outLine, ",SmartRealm") {
-				outLine = strings.Replace(outLine, ",SmartRealm", ","+exitGuardGroupName, 1)
+			isMatchRule := strings.HasPrefix(lowLine, "- match,") || strings.HasPrefix(lowLine, "- 'match,") || strings.HasPrefix(lowLine, `- "match,`)
+			if isMatchRule {
+				if smartActive {
+					outLine = "  - MATCH," + fastTrackGroupName
+				} else {
+					outLine = "  - MATCH," + exitGuardGroupName
+				}
+			} else {
+				isProbeExempt := containsExitProbeHost(lowLine) ||
+					strings.Contains(lowLine, "www.gstatic.com") ||
+					(siteHost != "" && strings.Contains(lowLine, siteHost))
+				if !isProbeExempt && strings.Contains(outLine, ",SmartRealm") {
+					outLine = strings.Replace(outLine, ",SmartRealm", ","+exitGuardGroupName, 1)
+				}
 			}
 		}
 		filtered = append(filtered, outLine)
@@ -974,6 +1114,11 @@ func buildManagedMihomoYAML(raw, ctrlAddr, secret string, mixedPort int, tunEnab
 				fmt.Sprintf("  - {name: %s, type: select, proxies: [%s]}", exitProbeGroupName, strings.Join(probeProxies, ", ")),
 				fmt.Sprintf("  - {name: %s, type: select, proxies: [%s]}", exitGuardGroupName, strings.Join(egProxies, ", ")),
 			)
+			if len(hopNames) > 0 {
+				filtered = append(filtered,
+					fmt.Sprintf("  - {name: %s, type: url-test, url: \"http://www.gstatic.com/generate_204\", interval: 180, tolerance: 50, lazy: true, proxies: [%s]}", fastTrackGroupName, quoteYAMLStrings(hopNames)),
+				)
+			}
 		}
 		if isTopLevel && lowerTrim == "rules:" {
 			if hasSmartRealmGroup {
@@ -997,6 +1142,20 @@ func buildManagedMihomoYAML(raw, ctrlAddr, secret string, mixedPort int, tunEnab
 				rule := "DOMAIN," + h + ",DIRECT"
 				if !strings.Contains(lowerRaw, strings.ToLower(rule)) {
 					filtered = append(filtered, "  - "+rule)
+				}
+			}
+			// Inject smart-split per-app & high-trust domain rules BEFORE China/upstream rules so
+			// pinned apps (Claude/Cursor/etc.) and AI/risk domains are 100% locked to SR-EXIT-GUARD.
+			if smartActive && hasSmartRealmGroup {
+				filtered = append(filtered, buildSmartSplitRuleLines(splitCfg)...)
+			} else if len(splitCfg.AppRules) > 0 && hasSmartRealmGroup {
+				// Even in global mode, honor explicit user direct/fast app rules (e.g. WeChat DIRECT)
+				for _, r := range sanitizeAppRules(splitCfg.AppRules) {
+					if r.Policy == "direct" || (r.Policy == "fast" && len(hopNames) > 0) || r.Policy == "guard" {
+						if rl := buildMihomoAppRuleLine(r); rl != "" {
+							filtered = append(filtered, rl)
+						}
+					}
 				}
 			}
 		} else if len(directHosts) > 0 && lowerTrim == "fake-ip-filter:" {
@@ -1399,8 +1558,9 @@ func (m *CoreManager) rewriteTUNInYAML(enable bool) error {
 	m.mu.Lock()
 	allowLAN := m.allowLanOn
 	meshRoute := m.meshRouteOn
+	splitCfg := m.splitCfg
 	m.mu.Unlock()
-	merged := buildManagedMihomoYAML(string(raw), managedControllerAddr, m.secret, managedMixedPort, enable, allowLAN, meshRoute)
+	merged := buildManagedMihomoYAML(string(raw), managedControllerAddr, m.secret, managedMixedPort, enable, allowLAN, meshRoute, splitCfg)
 	tmp := m.configYAMLPath() + ".tmp"
 	if err := os.WriteFile(tmp, []byte(merged), 0o600); err != nil {
 		return err
@@ -1888,10 +2048,12 @@ func (m *CoreManager) refreshActiveExitNode(ctx context.Context) {
 
 func (m *CoreManager) detectSSFPAvailability(yamlText string) {
 	avail := strings.Contains(yamlText, ssfpTargetGroupForOS())
+	fastAvail := len(extractHopProxyNames(yamlText)) > 0
 	ipv6Rej := strings.Contains(yamlText, "IP-CIDR6,::/0,REJECT,no-resolve")
 	meshGuard := strings.Contains(yamlText, ","+meshSocksProxyName+",no-resolve")
 	m.mu.Lock()
 	m.ssfpAvailable = avail
+	m.fastAvailable = fastAvail
 	m.ipv6Rejected = ipv6Rej
 	m.meshBypassGuard = meshGuard
 	firstLoad := !m.rulesLoggedOnce

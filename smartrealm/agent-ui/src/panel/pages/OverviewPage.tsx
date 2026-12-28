@@ -154,6 +154,26 @@ export function OverviewPage({
               <span className="ip-chip" data-tip="点击复制固定出口 IP" onClick={onCopyExitIP}>
                 {s.exitIP ? `出口 ${s.exitIP}` : '出口 —'}
               </span>
+              {builtinOn && c.splitMode === 'smart' ? (
+                <button
+                  type="button"
+                  className="pill pill-blue pill-click"
+                  onClick={() => onSelectTab('security')}
+                  data-tip="双轨智能分流中：AI/风控必走固定家宽，其余外网走极速单跳，点击管理分流规则"
+                >
+                  智能分流
+                </button>
+              ) : null}
+              {builtinOn && c.ippure?.ok ? (
+                <button
+                  type="button"
+                  className={`pill pill-click ${(c.ippure.fraudScore ?? 99) <= 20 ? 'pill-green' : 'pill-amber'}`}
+                  onClick={() => onSelectTab('security')}
+                  data-tip={`IPPure 实测风险分 ${c.ippure.fraudScore}（${c.ippure.grade}）· ${c.ippure.isResidential ? '原生住宅' : '非住宅'} · 点击进入出口体检`}
+                >
+                  IPPure {c.ippure.fraudScore} · {c.ippure.isResidential ? '原生住宅' : c.ippure.grade}
+                </button>
+              ) : null}
               {showSecurityBadge ? (
                 <button
                   type="button"

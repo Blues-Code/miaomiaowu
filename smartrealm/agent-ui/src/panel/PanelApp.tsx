@@ -913,7 +913,7 @@ export function PanelApp() {
             {activeTab === 'nodes' && <NodesPage routes={state?.routes || []} onAction={doAction} />}
 
             {activeTab === 'security' && (
-              <SecurityPage state={state} onRefreshState={refreshNow} onToast={showToast} />
+              <SecurityPage state={state} onRefreshState={refreshNow} onAction={doAction} onToast={showToast} />
             )}
 
             {activeTab === 'remote' && (

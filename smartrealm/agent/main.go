@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion          = "2.6.7"
+	agentVersion          = "2.6.8"
 	localStatusListenAddr = "127.0.0.1:28931"
 	probeEndpoint         = "https://www.gstatic.com/generate_204"
 	routeSuffix           = " → SmartRealm"
@@ -458,8 +458,11 @@ type AgentConfig struct {
 	ManagedSecret          string `json:"managedSecret,omitempty"`
 	ManagedTUN             bool   `json:"managedTun,omitempty"`
 	ManagedAllowLAN        bool   `json:"managedAllowLan,omitempty"`
-	SSFPMode               bool   `json:"ssfpMode,omitempty"`
-	DisableManagedSysProxy bool   `json:"disableManagedSysProxy,omitempty"`
+	SSFPMode               bool           `json:"ssfpMode,omitempty"`
+	SplitMode              string         `json:"splitMode,omitempty"` // "smart" | "global"
+	CustomExitDomains      []string       `json:"customExitDomains,omitempty"`
+	AppRules               []AppRouteRule `json:"appRules,omitempty"`
+	DisableManagedSysProxy bool           `json:"disableManagedSysProxy,omitempty"`
 	MeshEnabled             bool             `json:"meshEnabled,omitempty"`
 	MeshMode                string           `json:"meshMode,omitempty"` // off | builtin | external
 	MeshSharedPorts         []meshSharedPort `json:"meshSharedPorts,omitempty"`
@@ -2573,6 +2576,26 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		},
 		OnClearSecurityEvents: func() {
 			coreMgr.ClearSecurityEvents()
+		},
+		GetRoutingSplit: func() (RoutingSplitConfig, []AppCandidate, bool, string) {
+			cfg := coreMgr.GetRoutingSplitConfig()
+			apps := coreMgr.ListAppCandidates(ctx)
+			st := coreMgr.Status(false)
+			return cfg, apps, st.FastAvailable, st.FastActiveNode
+		},
+		OnSetRoutingSplit: func(next RoutingSplitConfig) error {
+			return coreMgr.SetRoutingSplitConfig(ctx, next)
+		},
+		OnFetchIPPure: func(refresh bool) IPPureResult {
+			if !refresh {
+				if cached := snapshotCachedIPPure(); cached != nil && cached.OK && time.Now().Unix()-cached.CheckedAt < 300 {
+					return *cached
+				}
+			}
+			return coreMgr.FetchLocalIPPure(ctx)
+		},
+		OnRunCheckup: func() LocalCheckupReport {
+			return coreMgr.RunLocalCheckup(ctx)
 		},
 		OnStartCore: func() {
 			tid := "local-startcore-" + time.Now().Format("150405.000")

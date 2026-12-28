@@ -93,6 +93,88 @@ export interface MeshState {
   lastError?: string;
 }
 
+export interface IPPureResult {
+  ok: boolean;
+  ip?: string;
+  asn?: number;
+  org?: string;
+  country?: string;
+  countryCode?: string;
+  region?: string;
+  city?: string;
+  timezone?: string;
+  fraudScore?: number;
+  grade?: string;
+  verdict?: string;
+  isResidential?: boolean;
+  isBroadcast?: boolean;
+  latencyMs?: number;
+  checkedAt?: number;
+  fastNode?: string;
+  fastDelayMs?: number;
+  guardNode?: string;
+  guardDelayMs?: number;
+  error?: string;
+}
+
+export interface AppRouteRule {
+  id: string;
+  name: string;
+  match: string;
+  matchBy: 'path' | 'name' | string;
+  policy: 'guard' | 'fast' | 'direct' | string;
+  builtIn?: boolean;
+}
+
+export interface AppCandidate {
+  id: string;
+  name: string;
+  match: string;
+  matchBy: 'path' | 'name' | string;
+  category: string;
+  installed: boolean;
+  running: boolean;
+  suggestedPolicy: string;
+}
+
+export interface RoutingSplitConfig {
+  mode: 'smart' | 'global' | string;
+  customDomains: string[];
+  appRules: AppRouteRule[];
+}
+
+export interface BuiltinDomainGroup {
+  id: string;
+  label: string;
+  desc: string;
+  domains: string[];
+}
+
+export interface LocalCheckupReport {
+  ippure: IPPureResult;
+  blacklists?: Array<{ provider: string; listed: boolean }>;
+  listedCount: number;
+  services: Array<{
+    id: string;
+    name: string;
+    group: string;
+    host: string;
+    track: 'guard' | 'fast' | 'direct' | string;
+    status: 'ok' | 'blocked' | 'timeout' | string;
+    httpCode: number;
+    latencyMs: number;
+    note: string;
+  }>;
+  leaks: Array<{
+    id: string;
+    label: string;
+    ok: boolean;
+    detail: string;
+  }>;
+  splitMode: string;
+  checkedAt: number;
+}
+
 export interface CoreEngineStatus {
   mode?: 'builtin' | 'external' | 'stopped' | string;
   coreInstalled?: boolean;
@@ -117,6 +199,12 @@ export interface CoreEngineStatus {
   activeExitNode?: string;
   ipv6Rejected?: boolean;
   meshBypassGuard?: boolean;
+  splitMode?: 'smart' | 'global' | string;
+  fastAvailable?: boolean;
+  fastActiveNode?: string;
+  customDomainCount?: number;
+  appRuleCount?: number;
+  ippure?: IPPureResult;
 }
 
 export interface RemoteAssistStatus {

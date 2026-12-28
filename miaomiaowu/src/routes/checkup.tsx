@@ -59,6 +59,14 @@ interface IPInfo {
 
 interface IPQualityResp {
   info: IPInfo
+  ippure?: {
+    ip: string
+    asn: number
+    asOrganization: string
+    fraudScore: number
+    isResidential: boolean
+    isBroadcast: boolean
+  }
   score: number
   grade: string
   verdict: string
@@ -969,8 +977,14 @@ function CheckupPage() {
                     <strong>{ipQuality ? `${ipQuality.listedCount} / ${ipQuality.blacklists.length}` : '—'}</strong>
                   </div>
                   <div className={s.metricTile}>
-                    <span>纯净度评分</span>
-                    <strong>{ipQuality ? `${ipQuality.score} / 100` : '—'}</strong>
+                    <span>{ipQuality?.ippure ? 'IPPure 风险分' : '纯净度评分'}</span>
+                    <strong>
+                      {ipQuality?.ippure
+                        ? `${ipQuality.ippure.fraudScore} · ${ipQuality.ippure.isResidential ? '原生住宅' : '机房'}`
+                        : ipQuality
+                          ? `${ipQuality.score} / 100`
+                          : '—'}
+                    </strong>
                   </div>
                 </div>
               </div>

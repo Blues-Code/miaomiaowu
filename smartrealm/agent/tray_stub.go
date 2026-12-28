@@ -113,6 +113,10 @@ type trayCallbacks struct {
 	OnSeverGuardConns      func() int
 	GetSecurityEvents      func() []securityEventItem
 	OnClearSecurityEvents  func()
+	GetRoutingSplit        func() (RoutingSplitConfig, []AppCandidate, bool, string)
+	OnSetRoutingSplit      func(next RoutingSplitConfig) error
+	OnFetchIPPure          func(refresh bool) IPPureResult
+	OnRunCheckup           func() LocalCheckupReport
 	OnStopCore          func()
 	OnMigrateCore       func()
 	OnToggleSysProxy    func()

@@ -39,16 +39,26 @@ type dnsblResult struct {
 	Listed   bool   `json:"listed"`
 }
 
+type checkupIPPureInfo struct {
+	IP             string `json:"ip"`
+	ASN            int    `json:"asn"`
+	ASOrganization string `json:"asOrganization"`
+	FraudScore     int    `json:"fraudScore"`
+	IsResidential  bool   `json:"isResidential"`
+	IsBroadcast    bool   `json:"isBroadcast"`
+}
+
 type ipQualityResp struct {
-	Info        checkupIPInfo `json:"info"`
-	Score       int           `json:"score"`
-	Grade       string        `json:"grade"`
-	Verdict     string        `json:"verdict"`
-	NetworkType string        `json:"networkType"`
-	Blacklists  []dnsblResult `json:"blacklists"`
-	ListedCount int           `json:"listedCount"`
-	Signals     []string      `json:"signals"`
-	CheckedAt   int64         `json:"checkedAt"`
+	Info        checkupIPInfo      `json:"info"`
+	IPPure      *checkupIPPureInfo `json:"ippure,omitempty"`
+	Score       int                `json:"score"`
+	Grade       string             `json:"grade"`
+	Verdict     string             `json:"verdict"`
+	NetworkType string             `json:"networkType"`
+	Blacklists  []dnsblResult      `json:"blacklists"`
+	ListedCount int                `json:"listedCount"`
+	Signals     []string           `json:"signals"`
+	CheckedAt   int64              `json:"checkedAt"`
 }
 
 var (
@@ -232,8 +242,9 @@ func computeIPQuality(ctx context.Context, ip string) ipQualityResp {
 
 	var info checkupIPInfo
 	var bls []dnsblResult
+	var ippure *checkupIPPureInfo
 	var wg sync.WaitGroup
-	wg.Add(2)
+	wg.Add(3)
 	go func() {
 		defer wg.Done()
 		info = fetchIPIntel(ctx, ip)
@@ -241,6 +252,27 @@ func computeIPQuality(ctx context.Context, ip string) ipQualityResp {
 	go func() {
 		defer wg.Done()
 		bls = checkDNSBLs(ctx, ip)
+	}()
+	go func() {
+		defer wg.Done()
+		c := &http.Client{Timeout: 4 * time.Second}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://my.ippure.com/v1/info", nil)
+		if err != nil {
+			return
+		}
+		req.Header.Set("Accept", "application/json")
+		resp, err := c.Do(req)
+		if err != nil {
+			return
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return
+		}
+		var d checkupIPPureInfo
+		if json.NewDecoder(io.LimitReader(resp.Body, 32<<10)).Decode(&d) == nil && strings.TrimSpace(d.IP) == ip {
+			ippure = &d
+		}
 	}()
 	wg.Wait()
 
@@ -271,6 +303,23 @@ func computeIPQuality(ctx context.Context, ip string) ipQualityResp {
 	} else {
 		signals = append(signals, fmt.Sprintf("全部 %d 个权威 DNSBL 黑名单均未命中", len(bls)))
 	}
+	if ippure != nil {
+		if ippure.IsResidential {
+			netType = "原生住宅家宽 (IPPure 认证)"
+		}
+		resTag := "非住宅"
+		if ippure.IsResidential {
+			resTag = "原生住宅"
+		}
+		bcTag := "原生非广播"
+		if ippure.IsBroadcast {
+			bcTag = "广播 IP"
+		}
+		signals = append(signals, fmt.Sprintf("IPPure 实测风险分 %d（越低越纯净）· %s · %s", ippure.FraudScore, resTag, bcTag))
+		if ippure.FraudScore > 30 {
+			score -= (ippure.FraudScore - 20) / 3
+		}
+	}
 	if score < 0 {
 		score = 0
 	}
@@ -291,6 +340,7 @@ func computeIPQuality(ctx context.Context, ip string) ipQualityResp {
 
 	resp := ipQualityResp{
 		Info:        info,
+		IPPure:      ippure,
 		Score:       score,
 		Grade:       grade,
 		Verdict:     verdict,

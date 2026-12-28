@@ -179,6 +179,10 @@ type trayCallbacks struct {
 	OnSeverGuardConns      func() int
 	GetSecurityEvents      func() []securityEventItem
 	OnClearSecurityEvents  func()
+	GetRoutingSplit        func() (RoutingSplitConfig, []AppCandidate, bool, string)
+	OnSetRoutingSplit      func(next RoutingSplitConfig) error
+	OnFetchIPPure          func(refresh bool) IPPureResult
+	OnRunCheckup           func() LocalCheckupReport
 	OnStopCore          func()
 	OnMigrateCore       func()
 	OnToggleSysProxy    func()
@@ -1935,6 +1939,99 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
+
+	mux.HandleFunc("/api/security/routing", func(w http.ResponseWriter, r *http.Request) {
+		if !checkTok(r) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		if r.Method == http.MethodGet {
+			var splitCfg RoutingSplitConfig
+			var apps []AppCandidate
+			var fastAvail bool
+			var fastNode string
+			if cb.GetRoutingSplit != nil {
+				splitCfg, apps, fastAvail, fastNode = cb.GetRoutingSplit()
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"config":        splitCfg,
+				"builtinGroups": builtinHighTrustDomainGroups,
+				"apps":          apps,
+				"fastAvailable": fastAvail,
+				"fastNode":      fastNode,
+			})
+			return
+		}
+		if r.Method == http.MethodPost {
+			var req RoutingSplitConfig
+			if err := json.NewDecoder(io.LimitReader(r.Body, 128<<10)).Decode(&req); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "参数格式错误"})
+				return
+			}
+			if cb.OnSetRoutingSplit == nil {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "分流配置暂不可用"})
+				return
+			}
+			if err := cb.OnSetRoutingSplit(req); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			var updated RoutingSplitConfig
+			var apps []AppCandidate
+			var fastAvail bool
+			var fastNode string
+			if cb.GetRoutingSplit != nil {
+				updated, apps, fastAvail, fastNode = cb.GetRoutingSplit()
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":            true,
+				"config":        updated,
+				"apps":          apps,
+				"fastAvailable": fastAvail,
+				"fastNode":      fastNode,
+			})
+			return
+		}
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	})
+
+	mux.HandleFunc("/api/security/ippure", func(w http.ResponseWriter, r *http.Request) {
+		if !checkTok(r) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		refresh := r.URL.Query().Get("refresh") == "1" || r.Method == http.MethodPost
+		if cb.OnFetchIPPure == nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "IPPure 检测暂不可用"})
+			return
+		}
+		res := cb.OnFetchIPPure(refresh)
+		_ = json.NewEncoder(w).Encode(res)
+	})
+
+	mux.HandleFunc("/api/security/checkup", func(w http.ResponseWriter, r *http.Request) {
+		if !checkTok(r) || (r.Method != http.MethodPost && r.Method != http.MethodGet) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		if cb.OnRunCheckup == nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "安全体检暂不可用"})
+			return
+		}
+		rep := cb.OnRunCheckup()
+		_ = json.NewEncoder(w).Encode(rep)
 	})
 
 	mux.HandleFunc("/api/logs", func(w http.ResponseWriter, r *http.Request) {

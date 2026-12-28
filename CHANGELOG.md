@@ -2,6 +2,13 @@
 
 > 本文件由 [`smartrealm/agent/releases.json`](smartrealm/agent/releases.json) 自动生成，与桌面端更新弹窗、历史更新日志及 Web 控制台版本库共享同一份签名数据源。
 
+## v2.6.8 (2026-12-28) — 双轨智能分流（仿 Antify 按应用分流 + AI/风控锁死家宽出口）与内置 IPPure / Checkup 全套安全体检
+
+### 新增
+- 新增双轨智能分流模式：一键切换「智能分流 / 全局家宽」，智能分流下 Claude、ChatGPT、Codex、Gemini、Cursor、支付风控与 IPPure 等高敏站点 100% 锁死固定家宽并受 Fail-Closed 熔断保护，GitHub / 包管理 / YouTube / 日常下载直出单跳极速机场（SR-FAST）并放行 QUIC，延迟直降 70%+
+- 新增仿 Antify 按应用分流与自定义必走域名：自动扫描本机桌面应用与活跃进程（macOS 按 .app 路径正则覆盖主程序及所有 Helper 子进程，Windows 按进程名匹配），支持为任意应用单独指定「必走固定出口 / 极速单跳 / 直连」，保存即热重载并切流
+- 「安全加固」页内置 IPPure 实时纯净度（风险分 / 原生住宅 / 非广播标签）与全套本地 Checkup 体检：本机真实代理实测 10 项 AI/流媒体解锁及实际命中轨道、5 家 DNSBL 黑名单与四重防泄漏核验，总览页同步展示 IPPure 与智能分流徽章
+
 ## v2.6.7 (2026-12-28) — 桌面端接入平台公告与原生系统通知（macOS 应用图标通知 / Windows 原生托盘弹窗）
 
 ### 新增
