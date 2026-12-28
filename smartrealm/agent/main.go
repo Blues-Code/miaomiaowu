@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion          = "2.6.3"
+	agentVersion          = "2.6.4"
 	localStatusListenAddr = "127.0.0.1:28931"
 	probeEndpoint         = "https://www.gstatic.com/generate_204"
 	routeSuffix           = " → SmartRealm"
@@ -2302,7 +2302,10 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			cleanDone := make(chan struct{})
 			go func() {
 				coreMgr.DetachForHotUpgrade()
-				meshMgr.Stop()
+				meshMgr.StopForHotUpgrade()
+				pubRemoteMgr.StopHost()
+				pubRemoteMgr.CloseAllViewerBridges()
+				remoteMgr.Stop()
 				flushTrafficTotals()
 				closeLocalServer()
 				if cfg.transport != nil {
@@ -2521,7 +2524,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			pubRemoteMgr.StopHost()
 			pubRemoteMgr.CloseAllViewerBridges()
 			remoteMgr.Stop()
-			meshMgr.Stop()
+			meshMgr.StopForHotUpgrade()
 			exePath, err := os.Executable()
 			if err == nil && exePath != "" {
 				if resolved, err2 := filepath.EvalSymlinks(exePath); err2 == nil && resolved != "" {
@@ -2968,7 +2971,17 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 				// Let the HTTP 200 response flush to the UI cleanly before swapping & exiting.
 				time.Sleep(180 * time.Millisecond)
 				if err := commitStagedUpgrade(st, buildUpgradeBeforeExec(cs), true); err != nil {
-					log.Printf("hot-upgrade commit %s failed: %v", st.Version, err)
+					log.Printf("hot-upgrade commit %s failed: %v — self-healing live proxy handover", st.Version, err)
+					// Closed-loop self-healing: re-adopt the untouched Mihomo process & restore mesh so
+					// a failed binary swap NEVER leaves the agent detached or breaks exit IP protection!
+					rCtx, rCancel := context.WithTimeout(context.Background(), 8*time.Second)
+					coreMgr.AdoptIfRunning(rCtx)
+					rCancel()
+					if cfg.effectiveMeshMode() == "builtin" {
+						go func() {
+							_ = meshMgr.Start(ctx)
+						}()
+					}
 				}
 			}()
 			return nil

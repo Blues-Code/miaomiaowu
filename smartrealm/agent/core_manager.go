@@ -98,6 +98,8 @@ type CoreManager struct {
 	lastStartAt      time.Time
 	lastErr          string
 	secret           string
+	ctrlURL          string
+	detached         bool
 	stopCh           chan struct{}
 }
 
@@ -179,22 +181,107 @@ func (m *CoreManager) pidFilePath() string {
 	return filepath.Join(m.coreDir(), "mihomo.pid")
 }
 
+func (m *CoreManager) controllerBaseURL() string {
+	if m != nil && strings.TrimSpace(m.ctrlURL) != "" {
+		return strings.TrimRight(strings.TrimSpace(m.ctrlURL), "/")
+	}
+	return managedControllerURL
+}
+
+func (m *CoreManager) queryProxyGroupNow(ctx context.Context, groupName string) (string, bool) {
+	raw, code, err := clashRequest(ctx, m.controllerBaseURL(), m.secret, http.MethodGet, "/proxies/"+url.PathEscape(groupName), nil, 3*time.Second)
+	if err != nil || code != http.StatusOK {
+		return "", false
+	}
+	var resp struct {
+		Now string `json:"now"`
+	}
+	if json.Unmarshal(raw, &resp) != nil {
+		return "", false
+	}
+	return strings.TrimSpace(resp.Now), true
+}
+
+// startAdoptedWatchdog monitors an adopted (cross-upgrade) Mihomo process whose cmd is nil,
+// automatically restarting it Fail-Closed if it ever crashes unexpectedly later.
+func (m *CoreManager) startAdoptedWatchdog(stopCh chan struct{}) {
+	go func() {
+		tk := time.NewTicker(5 * time.Second)
+		defer tk.Stop()
+		miss := 0
+		for {
+			select {
+			case <-stopCh:
+				return
+			case <-tk.C:
+			}
+			m.mu.Lock()
+			stillAdopted := m.running && m.cmd == nil && !m.detached && m.cfg != nil && m.cfg.ManagedEnabled
+			wasTun := m.tunOn
+			m.mu.Unlock()
+			if !stillAdopted {
+				return
+			}
+			pCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			alive := clashControllerAlive(pCtx, m.controllerBaseURL(), m.secret)
+			cancel()
+			if alive {
+				miss = 0
+				continue
+			}
+			miss++
+			if miss < 2 {
+				continue
+			}
+			m.mu.Lock()
+			if m.detached || m.cmd != nil || !m.cfg.ManagedEnabled {
+				m.mu.Unlock()
+				return
+			}
+			m.running = false
+			m.mu.Unlock()
+			log.Printf("core: adopted mihomo exited unexpectedly — auto-restarting to protect exit IP ...")
+			rCtx, rCancel := context.WithTimeout(context.Background(), 20*time.Second)
+			if rerr := m.Start(rCtx); rerr != nil {
+				log.Printf("core: adopted mihomo auto-restart failed: %v", rerr)
+				if wasTun {
+					setSystemTUNDNS(false)
+				}
+			}
+			rCancel()
+			return
+		}
+	}()
+}
+
 // AdoptIfRunning seamlessly takes over an already-running managed Mihomo instance
 // (e.g. preserved across a SmartRealm hot-upgrade) with zero network interruption.
 func (m *CoreManager) AdoptIfRunning(ctx context.Context) bool {
 	if !m.cfg.ManagedEnabled || !m.IsInstalled() {
 		return false
 	}
-	if !clashControllerAlive(ctx, managedControllerURL, m.secret) {
+	ctrlBase := m.controllerBaseURL()
+	if !clashControllerAlive(ctx, ctrlBase, m.secret) {
 		return false
 	}
 	m.mu.Lock()
+	if m.stopCh != nil {
+		select {
+		case <-m.stopCh:
+		default:
+			close(m.stopCh)
+		}
+	}
+	stopCh := make(chan struct{})
+	m.stopCh = stopCh
+	m.detached = false
 	m.running = true
 	m.sysProxyOn = !m.cfg.DisableManagedSysProxy
 	tunOn := m.tunOn
 	meshOn := m.meshRouteOn
 	m.lastErr = ""
 	m.mu.Unlock()
+
 	if !m.cfg.DisableManagedSysProxy {
 		_ = ensureSystemProxyBypassHosts(managedProxyBypassHosts()...)
 	}
@@ -216,25 +303,53 @@ func (m *CoreManager) AdoptIfRunning(ctx context.Context) bool {
 			(strings.Contains(rawStr, ssfpTargetGroupForOS()) && !strings.Contains(rawStr, `"`+ssfpTargetGroupForOS()+`"`))
 		if needsReload && m.rewriteTUNInYAML(tunOn) == nil {
 			if updated, uerr := os.ReadFile(m.configYAMLPath()); uerr == nil {
-				_, _, _ = clashRequest(ctx, managedControllerURL, m.secret, http.MethodPut, "/configs?force=true", map[string]string{
+				_, _, _ = clashRequest(ctx, ctrlBase, m.secret, http.MethodPut, "/configs?force=true", map[string]string{
 					"payload": string(updated),
 				}, 8*time.Second)
 			}
 		}
 	}
-	_ = m.reapplyExitGroups(ctx)
+
+	// Preserve a tripped Exit Guard kill-switch (SR-EXIT-GUARD == REJECT) across hot-upgrade!
+	// And avoid redundant PUT /proxies calls when live Mihomo groups already match desired state.
+	liveGuard, hasGuard := m.queryProxyGroupNow(ctx, exitGuardGroupName)
+	liveProbe, hasProbe := m.queryProxyGroupNow(ctx, exitProbeGroupName)
+	if hasGuard && strings.EqualFold(liveGuard, "REJECT") {
+		m.mu.Lock()
+		m.exitGuardBlocked = true
+		if m.exitGuardReason == "" {
+			m.exitGuardReason = "熔断拒网保护持续生效中（等待出口恢复验证）"
+		}
+		m.mu.Unlock()
+		log.Printf("core: preserved active Exit Guard REJECT kill-switch across hot-upgrade")
+	}
+	wantActive := m.desiredActiveExitGroup()
+	m.mu.Lock()
+	wantGuard := wantActive
+	if m.exitGuardBlocked {
+		wantGuard = "REJECT"
+	}
+	m.mu.Unlock()
+	if !hasGuard || !hasProbe || liveGuard != wantGuard || liveProbe != wantActive {
+		_ = m.reapplyExitGroups(ctx)
+	} else {
+		m.refreshActiveExitNode(ctx)
+	}
 	if tunOn {
 		setSystemTUNDNS(true)
 	}
-	log.Printf("core: adopted live built-in mihomo after hot-upgrade (zero network drop)")
+	m.startAdoptedWatchdog(stopCh)
+	log.Printf("core: adopted live built-in mihomo after hot-upgrade (zero network drop, guard=%s)", wantGuard)
 	return true
 }
 
-// DetachForHotUpgrade leaves the running managed Mihomo process, system proxy, and TUN
-// completely untouched during a binary hot-upgrade so active network connections stay alive.
+// DetachForHotUpgrade leaves the running managed Mihomo process, system proxy, TUN, and
+// Exit Guard kill-switch completely untouched during a binary hot-upgrade so active network
+// connections stay alive with zero real-IP exposure.
 func (m *CoreManager) DetachForHotUpgrade() {
 	m.mu.Lock()
 	stopCh := m.stopCh
+	m.detached = true
 	m.cmd = nil
 	m.stopCh = nil
 	m.running = false
@@ -1072,15 +1187,27 @@ func (m *CoreManager) spawnProcess() error {
 	cmd := exec.Command(m.binaryPath(), "-d", m.coreDir(), "-f", m.configYAMLPath())
 	cmd.Stdout = logF
 	cmd.Stderr = logF
-	hideSubprocessWindow(cmd)
+	detachSubprocess(cmd, true)
 
 	if err := cmd.Start(); err != nil {
-		logF.Close()
-		return fmt.Errorf("启动内置内核进程失败: %w", err)
+		// On Windows, a restricted parent Job Object may reject CREATE_BREAKAWAY_FROM_JOB;
+		// retry with CREATE_NEW_PROCESS_GROUP + CREATE_NO_WINDOW so launch never fails.
+		if runtime.GOOS == "windows" {
+			cmd = exec.Command(m.binaryPath(), "-d", m.coreDir(), "-f", m.configYAMLPath())
+			cmd.Stdout = logF
+			cmd.Stderr = logF
+			detachSubprocess(cmd, false)
+			err = cmd.Start()
+		}
+		if err != nil {
+			logF.Close()
+			return fmt.Errorf("启动内置内核进程失败: %w", err)
+		}
 	}
 	_ = os.WriteFile(m.pidFilePath(), []byte(fmt.Sprintf("%d", cmd.Process.Pid)), 0o600)
 
 	stopCh := make(chan struct{})
+	m.detached = false
 	m.cmd = cmd
 	m.running = true
 	m.lastStartAt = time.Now()
@@ -1152,6 +1279,10 @@ func (m *CoreManager) spawnProcess() error {
 // stopProcessOnly terminates only the managed mihomo subprocess without touching OS system proxy settings.
 func (m *CoreManager) stopProcessOnly() {
 	m.mu.Lock()
+	if m.detached {
+		m.mu.Unlock()
+		return
+	}
 	cmd := m.cmd
 	stopCh := m.stopCh
 	m.cmd = nil
@@ -1180,8 +1311,15 @@ func (m *CoreManager) stopProcessOnly() {
 }
 
 // Stop terminates the managed mihomo process and cleanly restores OS system proxy settings.
+// When detached for zero-drop hot-upgrade handover, Stop is strictly a no-op so defer hooks
+// can never kill the live proxy engine or revert system proxy to direct.
 func (m *CoreManager) Stop() {
 	m.mu.Lock()
+	if m.detached {
+		m.mu.Unlock()
+		log.Printf("core: skipping Stop() — built-in mihomo is detached for zero-drop hot-upgrade")
+		return
+	}
 	cmd := m.cmd
 	stopCh := m.stopCh
 	wasSysProxy := m.sysProxyOn
@@ -1734,7 +1872,7 @@ func (m *CoreManager) refreshActiveExitNode(ctx context.Context) {
 		return
 	}
 	group := m.desiredActiveExitGroup()
-	raw, status, err := clashRequest(ctx, managedControllerURL, secret, http.MethodGet, "/proxies/"+url.PathEscape(group), nil, 2500*time.Millisecond)
+	raw, status, err := clashRequest(ctx, m.controllerBaseURL(), secret, http.MethodGet, "/proxies/"+url.PathEscape(group), nil, 2500*time.Millisecond)
 	if err != nil || status != http.StatusOK || len(raw) == 0 {
 		return
 	}
@@ -1810,7 +1948,8 @@ func (m *CoreManager) reapplyExitGroups(ctx context.Context) error {
 		return nil
 	}
 	active := m.desiredActiveExitGroup()
-	_, _, probeErr := clashRequest(ctx, managedControllerURL, secret, http.MethodPut, "/proxies/"+exitProbeGroupName, map[string]any{
+	ctrlBase := m.controllerBaseURL()
+	_, _, probeErr := clashRequest(ctx, ctrlBase, secret, http.MethodPut, "/proxies/"+exitProbeGroupName, map[string]any{
 		"name": active,
 	}, 4*time.Second)
 	if probeErr != nil {
@@ -1820,7 +1959,7 @@ func (m *CoreManager) reapplyExitGroups(ctx context.Context) error {
 	if blocked {
 		guardTarget = "REJECT"
 	}
-	_, _, guardErr := clashRequest(ctx, managedControllerURL, secret, http.MethodPut, "/proxies/"+exitGuardGroupName, map[string]any{
+	_, _, guardErr := clashRequest(ctx, ctrlBase, secret, http.MethodPut, "/proxies/"+exitGuardGroupName, map[string]any{
 		"name": guardTarget,
 	}, 4*time.Second)
 	if guardErr == nil {

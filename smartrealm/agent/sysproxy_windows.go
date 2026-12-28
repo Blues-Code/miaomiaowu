@@ -20,6 +20,23 @@ func hideSubprocessWindow(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 }
 
+// detachSubprocess isolates managed mihomo into its own Windows process group (and breaks away
+// from parent Job Objects when permitted) so hot-upgrade parent exit never terminates mihomo.exe.
+func detachSubprocess(cmd *exec.Cmd, breakaway bool) {
+	const (
+		createNoWindow         = 0x08000000
+		createBreakawayFromJob = 0x01000000
+	)
+	flags := uint32(syscall.CREATE_NEW_PROCESS_GROUP | createNoWindow)
+	if breakaway {
+		flags |= createBreakawayFromJob
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: flags,
+	}
+}
+
 func notifyWinINetProxyChange() {
 	wininet := syscall.NewLazyDLL("wininet.dll")
 	proc := wininet.NewProc("InternetSetOptionW")

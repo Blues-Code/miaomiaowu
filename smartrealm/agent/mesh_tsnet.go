@@ -420,6 +420,17 @@ func (m *MeshManager) setErr(err error) {
 }
 
 func (m *MeshManager) Stop() {
+	m.stopInternal(true)
+}
+
+// StopForHotUpgrade tears down the in-process tsnet stack cleanly before binary swap WITHOUT
+// firing onStateChange(false) -> coreMgr.SetMeshRouting(false), preserving Mihomo's live YAML
+// so the new SmartRealm process adopts Mihomo with zero config reload.
+func (m *MeshManager) StopForHotUpgrade() {
+	m.stopInternal(false)
+}
+
+func (m *MeshManager) stopInternal(notifyChange bool) {
 	m.mu.Lock()
 	srv := m.srv
 	ln := m.proxyLn
@@ -466,9 +477,9 @@ func (m *MeshManager) Stop() {
 	}
 	if srv != nil {
 		_ = srv.Close()
-		log.Printf("tsnet: embedded mesh stopped")
+		log.Printf("tsnet: embedded mesh stopped (hotUpgrade=%v)", !notifyChange)
 	}
-	if wasRunning && onChange != nil {
+	if notifyChange && wasRunning && onChange != nil {
 		go onChange(false)
 	}
 }

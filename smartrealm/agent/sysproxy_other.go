@@ -6,10 +6,16 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"syscall"
 )
 
 func hideSubprocessWindow(cmd *exec.Cmd) {
 	// no-op on linux
+}
+
+// detachSubprocess puts managed mihomo in its own OS session so hot-upgrade exec/exit never kills it.
+func detachSubprocess(cmd *exec.Cmd, _ bool) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 }
 
 func ensureSystemProxyBypassHosts(hosts ...string) bool {

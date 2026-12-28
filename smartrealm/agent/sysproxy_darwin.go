@@ -17,6 +17,12 @@ func hideSubprocessWindow(cmd *exec.Cmd) {
 	// no-op on macOS
 }
 
+// detachSubprocess puts a long-lived child (managed mihomo) into its own OS session
+// so hot-upgrade restarts or parent exit signals can never terminate the proxy engine.
+func detachSubprocess(cmd *exec.Cmd, _ bool) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+}
+
 func listActiveMacNetworkServices() []string {
 	out, err := exec.Command("networksetup", "-listallnetworkservices").Output()
 	if err != nil {
