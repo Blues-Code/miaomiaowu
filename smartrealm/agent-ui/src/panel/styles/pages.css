@@ -993,6 +993,29 @@
     font-size: 11.5px; color: var(--text-2);
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
+  .btn-spin-inline {
+    display: inline-flex; align-items: center; gap: 6px;
+  }
+  .btn-spin-inline .spin-dot {
+    width: 11px; height: 11px; border-width: 1.8px;
+  }
+  .node-group-testing {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 11.5px; font-weight: 600; color: var(--accent);
+  }
+  .node-group-testing .spin-dot {
+    width: 11px; height: 11px; border-width: 1.8px;
+  }
+  .node-card.testing {
+    border-color: rgba(14, 116, 144, 0.28);
+  }
+  .node-delay.testing {
+    display: inline-flex; align-items: center; justify-content: flex-end;
+    min-width: 44px;
+  }
+  .node-delay.testing .spin-dot {
+    width: 12px; height: 12px; border-width: 1.8px;
+  }
 
   /* ==================== Dual-Track Split, App Rules & IPPure Checkup (Refined) ==================== */
   .sec-hero-card { gap: 0 !important; padding: 0 !important; overflow: hidden; flex-shrink: 0; }

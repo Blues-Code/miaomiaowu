@@ -214,6 +214,7 @@ export function RouteControls({ d }: { d: Device }) {
         n.toLowerCase().includes(nodeSearch.trim().toLowerCase()),
       )
     : nodes;
+  const targetLabel = d.displayName || d.label || d.access?.computer || d.hostname || "客户端";
   const feedback = (
     <div aria-live="polite" className={s.feedbackWrap}>
       {stale ? (
@@ -224,17 +225,17 @@ export function RouteControls({ d }: { d: Device }) {
       ) : posting ? (
         <span className={s.fbChip} data-tone="busy">
           <Loader2 size={12} className="animate-spin" />
-          正在下发至 Mac…
+          正在下发至 {targetLabel}…
         </span>
       ) : d.state === "queued" ? (
         <span className={s.fbChip} data-tone="busy">
           <Loader2 size={12} className="animate-spin" />
-          等待 Mac 接收…
+          等待 {targetLabel} 接收…
         </span>
       ) : d.state === "working" ? (
         <span className={s.fbChip} data-tone="busy">
           <Loader2 size={12} className="animate-spin" />
-          Mac 正在执行{label}…
+          {targetLabel} 正在执行{label}…
         </span>
       ) : d.state === "expired" ? (
         <span className={s.fbChip} data-tone="warn">

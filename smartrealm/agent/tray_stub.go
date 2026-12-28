@@ -12,6 +12,7 @@ type trayRouteItem struct {
 	Provider string `json:"provider"`
 	DelayMs  int    `json:"delayMs"`
 	Active   bool   `json:"active"`
+	Testing  bool   `json:"testing,omitempty"`
 }
 
 type trayMeshPeer struct {
@@ -91,11 +92,14 @@ type trayState struct {
 	DownSpeed   int64              `json:"downSpeed"`
 	TrafficUp   int64              `json:"trafficUp"`
 	TrafficDown int64              `json:"trafficDown"`
-	Routes      []trayRouteItem    `json:"routes"`
-	FastNode    string             `json:"fastNode,omitempty"`
-	FastFixed   string             `json:"fastFixed,omitempty"`
-	FastRoutes  []trayRouteItem    `json:"fastRoutes,omitempty"`
-	Mesh        trayMeshState      `json:"mesh"`
+	Routes       []trayRouteItem    `json:"routes"`
+	FastNode     string             `json:"fastNode,omitempty"`
+	FastFixed    string             `json:"fastFixed,omitempty"`
+	FastRoutes   []trayRouteItem    `json:"fastRoutes,omitempty"`
+	TestingTrack string             `json:"testingTrack,omitempty"`
+	TestingDone  int                `json:"testingDone,omitempty"`
+	TestingTotal int                `json:"testingTotal,omitempty"`
+	Mesh         trayMeshState      `json:"mesh"`
 	Core        coreEngineStatus   `json:"core"`
 	Remote      remoteAssistStatus `json:"remote"`
 	Profiles    ProfilesSnapshot   `json:"profiles"`
@@ -202,6 +206,12 @@ func updateTrayNodeDelays(_ map[string]int) {}
 func updateTrayFastNodeDelays(_ map[string]int) {}
 
 func updateTrayFastState(_, _ string, _ []trayRouteItem) {}
+
+func startTraySpeedtest(_ string, _ []string) {}
+
+func markTrayNodeTested(_, _ string, _ int) {}
+
+func finishTraySpeedtest(_ string) {}
 
 func trayTaskStart(_, _, _, _ string) {}
 

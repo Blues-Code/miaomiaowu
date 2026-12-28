@@ -107,3 +107,15 @@ func TestStripFastHopPrefix(t *testing.T) {
 		t.Fatalf("unexpected stripFastHopPrefix: %q", got)
 	}
 }
+
+func TestStripRouteSuffixIncludesSSFP(t *testing.T) {
+	if got := stripRouteSuffix("WgetCloud-🇭🇰 香港 01 → SSFP·Apple"); got != "WgetCloud-🇭🇰 香港 01" {
+		t.Fatalf("unexpected SSFP·Apple strip: %q", got)
+	}
+	if got := stripRouteSuffix("WgetCloud-🇭🇰 香港 01 → SSFP·Windows"); got != "WgetCloud-🇭🇰 香港 01" {
+		t.Fatalf("unexpected SSFP·Windows strip: %q", got)
+	}
+	if got := stripRouteSuffix("WgetCloud-🇭🇰 香港 01 → SmartRealm"); got != "WgetCloud-🇭🇰 香港 01" {
+		t.Fatalf("unexpected SmartRealm strip: %q", got)
+	}
+}

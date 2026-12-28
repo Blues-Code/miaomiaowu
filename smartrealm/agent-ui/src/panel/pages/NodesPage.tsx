@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { apiPost } from '../../shared/api';
 import type { ProfilesSnapshot, RouteItem } from '../../shared/types';
 import { NodeName } from '../components/Icons';
@@ -12,6 +12,9 @@ interface NodesPageProps {
   guardNode?: string;
   guardFixed?: string;
   splitMode?: string;
+  testingTrack?: string;
+  testingDone?: number;
+  testingTotal?: number;
   profiles?: ProfilesSnapshot;
   switchingProfile?: boolean;
   onAction: (action: string, tip?: string, extra?: Record<string, unknown>) => void;
@@ -31,6 +34,9 @@ export function NodesPage({
   guardNode = '',
   guardFixed = '',
   splitMode = 'smart',
+  testingTrack = '',
+  testingDone = 0,
+  testingTotal = 0,
   profiles,
   switchingProfile,
   onAction,
@@ -44,6 +50,19 @@ export function NodesPage({
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [busyProfileId, setBusyProfileId] = useState<string>('');
   const [track, setTrack] = useState<'guard' | 'fast'>('guard');
+  const [optimisticTrack, setOptimisticTrack] = useState<'' | 'guard' | 'fast'>('');
+
+  useEffect(() => {
+    if (testingTrack) {
+      setOptimisticTrack('');
+    }
+  }, [testingTrack]);
+
+  useEffect(() => {
+    if (!optimisticTrack) return;
+    const t = window.setTimeout(() => setOptimisticTrack(''), 3500);
+    return () => window.clearTimeout(t);
+  }, [optimisticTrack]);
 
   const activeKind = profiles?.activeKind || 'smartrealm';
   const isCustom = activeKind === 'custom';
@@ -56,6 +75,9 @@ export function NodesPage({
   const dualTrackReady = !isCustom && splitMode === 'smart' && fastRoutes.length > 0;
   const effectiveTrack: 'guard' | 'fast' = dualTrackReady ? track : 'guard';
   const activeRoutes = effectiveTrack === 'fast' ? fastRoutes : routes;
+  const backendTestingThisTrack = testingTrack === effectiveTrack && testingTotal > 0;
+  const optimisticTestingThisTrack = !backendTestingThisTrack && optimisticTrack === effectiveTrack;
+  const isTestingThisTrack = backendTestingThisTrack || optimisticTestingThisTrack;
 
   const allGroups = useMemo(() => groupRoutesByProvider(activeRoutes), [activeRoutes]);
 
@@ -331,13 +353,24 @@ export function NodesPage({
           <button
             type="button"
             className="btn btn-sm"
-            onClick={() =>
-              effectiveTrack === 'fast'
-                ? onAction('allFast', '正在测速全部极速单跳节点…')
-                : onAction('all', '正在全量测速所有节点…')
-            }
+            disabled={isTestingThisTrack}
+            onClick={() => {
+              setOptimisticTrack(effectiveTrack);
+              if (effectiveTrack === 'fast') {
+                onAction('allFast', '正在测速全部极速单跳节点…');
+              } else {
+                onAction('all', '正在全量测速所有节点…');
+              }
+            }}
           >
-            全量测速
+            {isTestingThisTrack ? (
+              <span className="btn-spin-inline">
+                <span className="spin-dot" />
+                {backendTestingThisTrack ? `测速中 ${testingDone}/${testingTotal}` : '测速中…'}
+              </span>
+            ) : (
+              '全量测速'
+            )}
           </button>
           <button
             type="button"
@@ -393,6 +426,8 @@ export function NodesPage({
             const isCollapsed = effectiveSelected === ALL_TAB && !search.trim() && !!collapsed[g.provider];
             const bestCls =
               g.bestDelayMs > 0 ? (g.bestDelayMs < 260 ? 'fast' : g.bestDelayMs < 500 ? 'mid' : 'slow') : '';
+            const groupTesting =
+              optimisticTestingThisTrack || g.nodes.some((n) => !!n.testing);
             return (
               <div key={g.provider} className={`node-group${g.hasActive ? ' active-group' : ''}`}>
                 <button
@@ -428,7 +463,12 @@ export function NodesPage({
                     )}
                   </span>
                   <span className="node-group-meta">
-                    {g.bestDelayMs > 0 ? (
+                    {groupTesting ? (
+                      <span className="node-group-testing">
+                        <span className="spin-dot" />
+                        {g.bestDelayMs > 0 ? `测速中 · 最低 ${g.bestDelayMs} ms` : '测速中…'}
+                      </span>
+                    ) : g.bestDelayMs > 0 ? (
                       <span className={`node-delay ${bestCls}`}>最低 {g.bestDelayMs} ms</span>
                     ) : (
                       <span className="node-group-muted">未测速</span>
@@ -440,12 +480,13 @@ export function NodesPage({
                   <div className="node-grid">
                     {g.nodes.map((r) => {
                       const d = r.delayMs || 0;
-                      const dCls = d > 0 ? (d < 260 ? 'fast' : d < 500 ? 'mid' : 'slow') : '';
+                      const nodeTesting = !!r.testing || optimisticTestingThisTrack;
+                      const dCls = d > 0 ? (d < 260 ? 'fast' : d < 500 ? 'mid' : 'slow') : d < 0 ? 'slow' : '';
                       return (
                         <button
                           type="button"
                           key={r.name}
-                          className={`node-card${r.active ? ' active' : ''}`}
+                          className={`node-card${r.active ? ' active' : ''}${nodeTesting ? ' testing' : ''}`}
                           onClick={() =>
                             effectiveTrack === 'fast'
                               ? onAction('selectFast', `极速单跳已切换至 ${r.name}…`, { node: r.name })
@@ -455,7 +496,15 @@ export function NodesPage({
                           <span className="node-name">
                             <NodeName name={r.name} />
                           </span>
-                          <span className={`node-delay ${dCls}`}>{d > 0 ? `${d} ms` : '—'}</span>
+                          {nodeTesting ? (
+                            <span className="node-delay testing" aria-label="测速中">
+                              <span className="spin-dot" />
+                            </span>
+                          ) : (
+                            <span className={`node-delay ${dCls}`}>
+                              {d > 0 ? `${d} ms` : d < 0 ? '超时' : '—'}
+                            </span>
+                          )}
                         </button>
                       );
                     })}

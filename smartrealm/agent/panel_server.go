@@ -54,6 +54,7 @@ type trayRouteItem struct {
 	Provider string `json:"provider"`
 	DelayMs  int    `json:"delayMs"`
 	Active   bool   `json:"active"`
+	Testing  bool   `json:"testing,omitempty"`
 }
 
 type trayMeshPeer struct {
@@ -146,11 +147,14 @@ type trayState struct {
 	DownSpeed   int64              `json:"downSpeed"`
 	TrafficUp   int64              `json:"trafficUp"`
 	TrafficDown int64              `json:"trafficDown"`
-	Routes      []trayRouteItem    `json:"routes"`
-	FastNode    string             `json:"fastNode,omitempty"`
-	FastFixed   string             `json:"fastFixed,omitempty"`
-	FastRoutes  []trayRouteItem    `json:"fastRoutes,omitempty"`
-	Mesh        trayMeshState      `json:"mesh"`
+	Routes       []trayRouteItem    `json:"routes"`
+	FastNode     string             `json:"fastNode,omitempty"`
+	FastFixed    string             `json:"fastFixed,omitempty"`
+	FastRoutes   []trayRouteItem    `json:"fastRoutes,omitempty"`
+	TestingTrack string             `json:"testingTrack,omitempty"`
+	TestingDone  int                `json:"testingDone,omitempty"`
+	TestingTotal int                `json:"testingTotal,omitempty"`
+	Mesh         trayMeshState      `json:"mesh"`
 	Tasks       []trayTaskItem     `json:"tasks"`
 	Core           coreEngineStatus    `json:"core"`
 	Remote         remoteAssistStatus  `json:"remote"`
@@ -265,6 +269,10 @@ var (
 	trayLastState      trayState
 	trayNodeDelays     = map[string]int{}
 	trayFastNodeDelays = map[string]int{}
+	trayTestingTrack   string
+	trayTestingNodes   = map[string]bool{}
+	trayTestingDone    int
+	trayTestingTotal   int
 	trayTasks          []trayTaskItem
 	trayUpSpeed      int64
 	trayDownSpeed    int64
@@ -697,14 +705,67 @@ func updateTrayNodeDelays(vals map[string]int) {
 func updateTrayFastNodeDelays(vals map[string]int) {
 	trayMu.Lock()
 	for k, v := range vals {
-		if v > 0 {
+		if v > 0 || v == -1 {
 			trayFastNodeDelays[k] = v
 		}
 	}
 	for i := range trayLastState.FastRoutes {
-		if d, ok := trayFastNodeDelays[trayLastState.FastRoutes[i].Name]; ok && d > 0 {
+		if d, ok := trayFastNodeDelays[trayLastState.FastRoutes[i].Name]; ok && (d > 0 || d == -1) {
 			trayLastState.FastRoutes[i].DelayMs = d
 		}
+	}
+	trayMu.Unlock()
+}
+
+func startTraySpeedtest(track string, nodes []string) {
+	trayMu.Lock()
+	trayTestingTrack = track
+	trayTestingNodes = make(map[string]bool, len(nodes))
+	for _, n := range nodes {
+		if n != "" {
+			trayTestingNodes[n] = true
+		}
+	}
+	trayTestingDone = 0
+	trayTestingTotal = len(trayTestingNodes)
+	trayMu.Unlock()
+}
+
+func markTrayNodeTested(track, node string, delayMs int) {
+	trayMu.Lock()
+	if trayTestingTrack == track && trayTestingNodes[node] {
+		delete(trayTestingNodes, node)
+		trayTestingDone++
+	}
+	val := delayMs
+	if val <= 0 {
+		val = -1
+	}
+	if track == "fast" {
+		trayFastNodeDelays[node] = val
+		for i := range trayLastState.FastRoutes {
+			if trayLastState.FastRoutes[i].Name == node {
+				trayLastState.FastRoutes[i].DelayMs = val
+			}
+		}
+	} else {
+		trayNodeDelays[node] = val
+		for i := range trayLastState.Routes {
+			if trayLastState.Routes[i].Name == node {
+				trayLastState.Routes[i].DelayMs = val
+			}
+		}
+	}
+	trayMu.Unlock()
+}
+
+func finishTraySpeedtest(track string) {
+	trayMu.Lock()
+	if trayTestingTrack == track {
+		trayTestingTrack = ""
+		trayTestingNodes = map[string]bool{}
+		trayTestingDone = 0
+		trayTestingTotal = 0
 	}
 	trayMu.Unlock()
 }
@@ -1090,12 +1151,31 @@ func snapshotTrayState() trayState {
 		cp := make([]trayRouteItem, len(st.Routes))
 		copy(cp, st.Routes)
 		for i := range cp {
-			if d, ok := trayNodeDelays[cp[i].Name]; ok && d > 0 {
+			if d, ok := trayNodeDelays[cp[i].Name]; ok && (d > 0 || d == -1) {
 				cp[i].DelayMs = d
+			}
+			if trayTestingTrack == "guard" && trayTestingNodes[cp[i].Name] {
+				cp[i].Testing = true
 			}
 		}
 		st.Routes = cp
 	}
+	if len(st.FastRoutes) > 0 {
+		fcp := make([]trayRouteItem, len(st.FastRoutes))
+		copy(fcp, st.FastRoutes)
+		for i := range fcp {
+			if d, ok := trayFastNodeDelays[fcp[i].Name]; ok && (d > 0 || d == -1) {
+				fcp[i].DelayMs = d
+			}
+			if trayTestingTrack == "fast" && trayTestingNodes[fcp[i].Name] {
+				fcp[i].Testing = true
+			}
+		}
+		st.FastRoutes = fcp
+	}
+	st.TestingTrack = trayTestingTrack
+	st.TestingDone = trayTestingDone
+	st.TestingTotal = trayTestingTotal
 	if len(trayTasks) > 0 {
 		cp := make([]trayTaskItem, len(trayTasks))
 		copy(cp, trayTasks)

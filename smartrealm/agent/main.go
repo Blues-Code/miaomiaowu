@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion          = "2.6.27"
+	agentVersion          = "2.6.28"
 	localStatusListenAddr = "127.0.0.1:28931"
 	probeEndpoint         = "https://www.gstatic.com/generate_204"
 	routeSuffix           = " → SmartRealm"
@@ -781,6 +781,7 @@ type clashProxy struct {
 }
 
 type groupState struct {
+	groupName  string
 	nowClean   string
 	nowRaw     string
 	fixedClean string
@@ -790,7 +791,13 @@ type groupState struct {
 }
 
 func stripRouteSuffix(name string) string {
-	return strings.TrimSuffix(strings.TrimSpace(name), routeSuffix)
+	s := strings.TrimSpace(name)
+	for _, suf := range []string{routeSuffix, " → SSFP·Apple", " → SSFP·Windows", " → SSFP"} {
+		if strings.HasSuffix(s, suf) {
+			return strings.TrimSpace(strings.TrimSuffix(s, suf))
+		}
+	}
+	return s
 }
 
 func proxyHistoryItems(p clashProxy) []clashHistoryItem {
@@ -907,10 +914,26 @@ func readGroupState(ctx context.Context, apiBase, secret, groupName string) (*gr
 		return nil, err
 	}
 	g, ok := parsed.Proxies[groupName]
+	effectiveGroup := groupName
+	// When Anti-Fingerprint SSFP is active (SR-EXIT-GUARD -> SSFP · Apple / SSFP · Windows),
+	// read the live SSFP group so Overview, Nodes, speedtests, and Web telemetry reflect the exact active hop.
+	if groupName == "SmartRealm" {
+		if eg, hasEG := parsed.Proxies[exitGuardGroupName]; hasEG {
+			egNow := strings.TrimSpace(eg.Now)
+			if strings.HasPrefix(egNow, "SSFP") {
+				if sg, hasSG := parsed.Proxies[egNow]; hasSG && len(sg.All) > 0 {
+					g = sg
+					ok = true
+					effectiveGroup = egNow
+				}
+			}
+		}
+	}
 	if !ok {
 		return nil, fmt.Errorf("proxy group %q not found in Clash controller", groupName)
 	}
 	st := &groupState{
+		groupName:  effectiveGroup,
 		rawByClean: make(map[string]string, len(g.All)),
 		history:    make(map[string][][2]int64, len(g.All)),
 	}
@@ -918,7 +941,7 @@ func readGroupState(ctx context.Context, apiBase, secret, groupName string) (*gr
 		if rawName == "DIRECT" || rawName == "REJECT" || rawName == "COMPATIBLE" || rawName == "PASS" {
 			continue
 		}
-		if !strings.HasSuffix(rawName, routeSuffix) && !strings.HasPrefix(rawName, "JMS-") && !strings.HasPrefix(rawName, "WgetCloud-") {
+		if !strings.HasSuffix(rawName, routeSuffix) && !strings.Contains(rawName, " → SSFP") && !strings.HasPrefix(rawName, "JMS-") && !strings.HasPrefix(rawName, "WgetCloud-") {
 			continue
 		}
 		clean := stripRouteSuffix(rawName)
@@ -1033,6 +1056,95 @@ func readFastAndUpdateTray(ctx context.Context, apiBase, secret string) error {
 		return err
 	}
 	updateTrayFastState(fst.nowClean, fst.fixedClean, items)
+	return nil
+}
+
+// applyGuardSelection switches the active exit group (SSFP · Apple / SSFP · Windows when SSFP is on,
+// or SmartRealm when off) AND mirrors the same node into the companion group so toggling SSFP never drifts.
+func applyGuardSelection(ctx context.Context, apiBase, secret, defaultGroup, cleanNode string) error {
+	raw, code, err := clashRequest(ctx, apiBase, secret, http.MethodGet, "/proxies", nil, 4*time.Second)
+	if err != nil || code != 200 {
+		return fmt.Errorf("clash /proxies failed (code=%d err=%v)", code, err)
+	}
+	var parsed struct {
+		Proxies map[string]clashProxy `json:"proxies"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return err
+	}
+	targetGroups := []string{}
+	seenG := map[string]bool{}
+	addG := func(gn string) {
+		gn = strings.TrimSpace(gn)
+		if gn != "" && !seenG[gn] {
+			if _, ok := parsed.Proxies[gn]; ok {
+				seenG[gn] = true
+				targetGroups = append(targetGroups, gn)
+			}
+		}
+	}
+	if eg, ok := parsed.Proxies[exitGuardGroupName]; ok && strings.HasPrefix(strings.TrimSpace(eg.Now), "SSFP") {
+		addG(eg.Now)
+	}
+	addG(defaultGroup)
+	addG(ssfpTargetGroupForOS())
+
+	applied := 0
+	var lastErr error
+	for _, gn := range targetGroups {
+		g := parsed.Proxies[gn]
+		matchedRaw := ""
+		for _, candidate := range g.All {
+			if stripRouteSuffix(candidate) == cleanNode || candidate == cleanNode {
+				matchedRaw = candidate
+				break
+			}
+		}
+		if matchedRaw == "" {
+			continue
+		}
+		_, sc, err := clashRequest(ctx, apiBase, secret, http.MethodPut, "/proxies/"+url.PathEscape(gn), map[string]string{"name": matchedRaw}, 5*time.Second)
+		if err != nil || sc < 200 || sc >= 300 {
+			if err == nil {
+				err = fmt.Errorf("HTTP %d", sc)
+			}
+			lastErr = err
+			continue
+		}
+		applied++
+	}
+	if applied == 0 {
+		if lastErr != nil {
+			return lastErr
+		}
+		return errors.New("unknown route")
+	}
+	return nil
+}
+
+// applyGuardAuto resets URLTest fixed pins on both the active SSFP group (if present) and SmartRealm.
+func applyGuardAuto(ctx context.Context, apiBase, secret, defaultGroup string) error {
+	groups := []string{defaultGroup}
+	ssfpG := ssfpTargetGroupForOS()
+	if ssfpG != "" && ssfpG != defaultGroup {
+		groups = append([]string{ssfpG}, groups...)
+	}
+	applied := 0
+	var lastErr error
+	for _, gn := range groups {
+		_, sc, err := clashRequest(ctx, apiBase, secret, http.MethodDelete, "/proxies/"+url.PathEscape(gn), nil, 5*time.Second)
+		if err == nil && sc >= 200 && sc < 300 {
+			applied++
+		} else if gn == defaultGroup {
+			if err == nil {
+				err = fmt.Errorf("HTTP %d", sc)
+			}
+			lastErr = err
+		}
+	}
+	if applied == 0 && lastErr != nil {
+		return lastErr
+	}
 	return nil
 }
 
@@ -1408,6 +1520,30 @@ func pushStatus(ctx context.Context, cfg *AgentConfig, apiBase, jobID, action st
 	if err := readFastAndUpdateTray(ctx, apiBase, secret); err != nil {
 		// SR-FAST is absent in global-only or single-hop-less subscriptions; ignore quietly
 	}
+	var allVals map[string]int
+	if action == "all" {
+		startTraySpeedtest("guard", st.routes)
+		defer finishTraySpeedtest("guard")
+		allVals = make(map[string]int, len(st.routes))
+		var vmu sync.Mutex
+		var wg sync.WaitGroup
+		sem := make(chan struct{}, 8)
+		for _, cleanName := range st.routes {
+			wg.Add(1)
+			go func(cn string) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				d := probeNodeDelay(ctx, apiBase, secret, st.rawByClean[cn])
+				vmu.Lock()
+				allVals[cn] = d
+				vmu.Unlock()
+				markTrayNodeTested("guard", cn, d)
+			}(cleanName)
+		}
+		wg.Wait()
+		finishTraySpeedtest("guard")
+	}
 	exitIP, err := cfg.exitIP(ctx)
 	if err != nil {
 		return err
@@ -1507,26 +1643,9 @@ func pushStatus(ctx context.Context, cfg *AgentConfig, apiBase, jobID, action st
 	if jobID != "" {
 		payload["id"] = jobID
 	}
-	if action == "all" {
-		vals := make(map[string]int, len(st.routes))
-		var mu sync.Mutex
-		var wg sync.WaitGroup
-		sem := make(chan struct{}, 8)
-		for _, cleanName := range st.routes {
-			wg.Add(1)
-			go func(cn string) {
-				defer wg.Done()
-				sem <- struct{}{}
-				defer func() { <-sem }()
-				d := probeNodeDelay(ctx, apiBase, secret, st.rawByClean[cn])
-				mu.Lock()
-				vals[cn] = d
-				mu.Unlock()
-			}(cleanName)
-		}
-		wg.Wait()
-		payload["values"] = vals
-		updateTrayNodeDelays(vals)
+	if action == "all" && len(allVals) > 0 {
+		payload["values"] = allVals
+		updateTrayNodeDelays(allVals)
 	}
 	_, code, err := cfg.signedPost(ctx, payload, 15*time.Second)
 	if err != nil {
@@ -3829,6 +3948,8 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 					coreMgr.UpdateCustomGroupMeta(chosenGroup, availGroups)
 					delays := make(map[string]int, len(st.routes))
 					if runSpeedTest {
+						startTraySpeedtest("guard", st.routes)
+						defer finishTraySpeedtest("guard")
 						var wg sync.WaitGroup
 						var dMu sync.Mutex
 						sem := make(chan struct{}, 6)
@@ -3842,9 +3963,11 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 								dMu.Lock()
 								delays[nodeName] = d
 								dMu.Unlock()
+								markTrayNodeTested("guard", nodeName, d)
 							}(rn)
 						}
 						wg.Wait()
+						finishTraySpeedtest("guard")
 						if st2, _, _, err2 := readCustomGroupState(sessionCtx, apiBase, cfg.effectiveClashSecret(), chosenGroup); err2 == nil && st2 != nil {
 							st = st2
 						}
@@ -4237,26 +4360,12 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			trayTaskStart(tid, "本机", "select", node)
 			mu.Lock()
 			defer mu.Unlock()
-			st, err := readGroupState(sessionCtx, apiBase, cfg.effectiveClashSecret(), cfg.ProxyGroup)
-			if err != nil {
-				log.Printf("tray select read state failed: %v", err)
+			if err := applyGuardSelection(sessionCtx, apiBase, cfg.effectiveClashSecret(), cfg.ProxyGroup, node); err != nil {
+				log.Printf("tray select %q failed: %v", node, err)
 				trayTaskFinish(tid, node, err)
 				return
 			}
-			rawName := st.rawByClean[node]
-			if rawName == "" {
-				rawName = node
-			}
-			_, sc, err := clashRequest(sessionCtx, apiBase, cfg.effectiveClashSecret(), http.MethodPut, "/proxies/"+url.PathEscape(cfg.ProxyGroup), map[string]string{"name": rawName}, 5*time.Second)
-			if err != nil || sc < 200 || sc >= 300 {
-				log.Printf("tray select %q failed (HTTP %d): %v", node, sc, err)
-				if err == nil {
-					err = fmt.Errorf("HTTP %d", sc)
-				}
-				trayTaskFinish(tid, node, err)
-				return
-			}
-			err = pushStatus(sessionCtx, cfg, apiBase, "", "select")
+			err := pushStatus(sessionCtx, cfg, apiBase, "", "select")
 			trayTaskFinish(tid, node, err)
 		}
 		trayAutoFn = func() {
@@ -4264,16 +4373,12 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			trayTaskStart(tid, "本机", "auto", "")
 			mu.Lock()
 			defer mu.Unlock()
-			_, sc, err := clashRequest(sessionCtx, apiBase, cfg.effectiveClashSecret(), http.MethodDelete, "/proxies/"+url.PathEscape(cfg.ProxyGroup), nil, 5*time.Second)
-			if err != nil || sc < 200 || sc >= 300 {
-				log.Printf("tray auto reset failed (HTTP %d): %v", sc, err)
-				if err == nil {
-					err = fmt.Errorf("HTTP %d", sc)
-				}
+			if err := applyGuardAuto(sessionCtx, apiBase, cfg.effectiveClashSecret(), cfg.ProxyGroup); err != nil {
+				log.Printf("tray auto reset failed: %v", err)
 				trayTaskFinish(tid, "", err)
 				return
 			}
-			err = pushStatus(sessionCtx, cfg, apiBase, "", "auto")
+			err := pushStatus(sessionCtx, cfg, apiBase, "", "auto")
 			trayTaskFinish(tid, "", err)
 		}
 		refreshFastTrack := func() error {
@@ -4296,9 +4401,11 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 				trayTaskFinish(tid, "", ferr)
 				return
 			}
+			startTraySpeedtest("fast", fst.routes)
+			defer finishTraySpeedtest("fast")
 			delays := make(map[string]int, len(fst.routes))
 			var dmu sync.Mutex
-			sem := make(chan struct{}, 6)
+			sem := make(chan struct{}, 8)
 			var wg sync.WaitGroup
 			for _, clean := range fst.routes {
 				rawName := fst.rawByClean[clean]
@@ -4311,14 +4418,14 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 					sem <- struct{}{}
 					defer func() { <-sem }()
 					d := probeNodeDelay(sessionCtx, apiBase, cfg.effectiveClashSecret(), rName)
-					if d > 0 {
-						dmu.Lock()
-						delays[cName] = d
-						dmu.Unlock()
-					}
+					dmu.Lock()
+					delays[cName] = d
+					dmu.Unlock()
+					markTrayNodeTested("fast", cName, d)
 				}(clean, rawName)
 			}
 			wg.Wait()
+			finishTraySpeedtest("fast")
 			updateTrayFastNodeDelays(delays)
 			err := refreshFastTrack()
 			trayTaskFinish(tid, "", err)
@@ -4446,28 +4553,13 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 					switch job.Action {
 					case "fullPath":
 						return cfg.measurePath(sessionCtx, apiBase, job.ID, job.Target)
-					case "select", "auto":
-						method := "DELETE"
-						var reqBody any
-						if job.Action == "select" {
-							state, err := readGroupState(sessionCtx, apiBase, cfg.effectiveClashSecret(), cfg.ProxyGroup)
-							if err != nil {
-								return err
-							}
-							for _, route := range state.rawByClean {
-								if strings.TrimSuffix(route, routeSuffix) == job.Node {
-									reqBody = map[string]string{"name": route}
-									break
-								}
-							}
-							if reqBody == nil {
-								return errors.New("unknown route")
-							}
-							method = "PUT"
+					case "select":
+						if err := applyGuardSelection(sessionCtx, apiBase, cfg.effectiveClashSecret(), cfg.ProxyGroup, job.Node); err != nil {
+							return err
 						}
-						_, sc, err := clashRequest(sessionCtx, apiBase, cfg.effectiveClashSecret(), method, "/proxies/"+url.PathEscape(cfg.ProxyGroup), reqBody, 5*time.Second)
-						if err != nil || sc < 200 || sc >= 300 {
-							return fmt.Errorf("controller returned %d: %v", sc, err)
+					case "auto":
+						if err := applyGuardAuto(sessionCtx, apiBase, cfg.effectiveClashSecret(), cfg.ProxyGroup); err != nil {
+							return err
 						}
 				case "upgrade":
 					targetVer := strings.TrimSpace(job.Target)

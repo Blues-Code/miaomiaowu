@@ -15,6 +15,7 @@ export interface RouteItem {
   provider?: string;
   delayMs: number;
   active: boolean;
+  testing?: boolean;
 }
 
 export interface MeshSharedPort {
@@ -372,6 +373,9 @@ export interface AgentState {
   fastNode?: string;
   fastFixed?: string;
   fastRoutes?: RouteItem[];
+  testingTrack?: 'guard' | 'fast' | string;
+  testingDone?: number;
+  testingTotal?: number;
   mesh?: MeshState;
   tasks?: TaskItem[];
   core?: CoreEngineStatus;
