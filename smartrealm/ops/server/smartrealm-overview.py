@@ -1100,8 +1100,19 @@ class Handler(BaseHTTPRequestHandler):
                             acc=drow.get('access') or {}
                             dev_rc=acc.get('ruleCount')
                             sw1h=sw1h_map.get(drow.get('device',''),0)
-                            if isinstance(dev_rc,int) and isinstance(exp_rc,int) and exp_rc>0 and dev_rc not in (exp_rc, exp_rc+3):
-                                reasons.append(f'本机生效规则 {dev_rc} 条与服务端 {exp_rc} 条不一致，请在客户端刷新订阅')
+                            _ver_s = str(acc.get('agentVersion') or '').lstrip('vV')
+                            _smart_capable = False
+                            try:
+                                _vp = tuple(int(x) for x in _ver_s.split('.')[:3])
+                                _smart_capable = len(_vp) >= 3 and _vp >= (2, 6, 11)
+                            except Exception:
+                                _smart_capable = False
+                            if isinstance(dev_rc,int) and isinstance(exp_rc,int) and exp_rc>0:
+                                if _smart_capable:
+                                    if dev_rc < exp_rc:
+                                        reasons.append(f'本机生效规则 {dev_rc} 条少于服务端 {exp_rc} 条，请在客户端刷新订阅')
+                                elif not (exp_rc <= dev_rc <= exp_rc + 22):
+                                    reasons.append(f'本机生效规则 {dev_rc} 条与服务端 {exp_rc} 条不一致，请在客户端刷新订阅')
                             if blocked_set and any(r in blocked_set for r in (drow.get('routes') or [])):
                                 reasons.append('包含已全局屏蔽节点，请在客户端刷新订阅摘除')
                             drow['subDrift']={'stale':bool(reasons),'reasons':reasons,'ruleCount':dev_rc,'expectedRuleCount':exp_rc,'switches1h':sw1h}

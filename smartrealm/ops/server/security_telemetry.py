@@ -21,7 +21,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 DEFAULT_DB_PATH = os.environ.get(
     "SR_SECURITY_TELEMETRY_DB",
-    "/var/lib/smartrealm-monitor/security_telemetry.db",
+    "/var/lib/smartrealm-scores/security_telemetry.db",
 )
 
 RETENTION_DAYS = 90
