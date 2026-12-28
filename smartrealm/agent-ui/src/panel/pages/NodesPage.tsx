@@ -6,6 +6,12 @@ import { groupRoutesByProvider } from './nodeGroups';
 
 interface NodesPageProps {
   routes: RouteItem[];
+  fastRoutes?: RouteItem[];
+  fastNode?: string;
+  fastFixed?: string;
+  guardNode?: string;
+  guardFixed?: string;
+  splitMode?: string;
   profiles?: ProfilesSnapshot;
   switchingProfile?: boolean;
   onAction: (action: string, tip?: string, extra?: Record<string, unknown>) => void;
@@ -19,6 +25,12 @@ const ALL_TAB = '__ALL__';
 
 export function NodesPage({
   routes,
+  fastRoutes = [],
+  fastNode = '',
+  fastFixed = '',
+  guardNode = '',
+  guardFixed = '',
+  splitMode = 'smart',
   profiles,
   switchingProfile,
   onAction,
@@ -31,6 +43,7 @@ export function NodesPage({
   const [selectedProvider, setSelectedProvider] = useState<string>(ALL_TAB);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [busyProfileId, setBusyProfileId] = useState<string>('');
+  const [track, setTrack] = useState<'guard' | 'fast'>('guard');
 
   const activeKind = profiles?.activeKind || 'smartrealm';
   const isCustom = activeKind === 'custom';
@@ -40,18 +53,21 @@ export function NodesPage({
   ];
   const availGroups = profiles?.availableGroups || [];
   const activeCustomGroup = profiles?.activeGroup || '';
+  const dualTrackReady = !isCustom && splitMode === 'smart' && fastRoutes.length > 0;
+  const effectiveTrack: 'guard' | 'fast' = dualTrackReady ? track : 'guard';
+  const activeRoutes = effectiveTrack === 'fast' ? fastRoutes : routes;
 
-  const allGroups = useMemo(() => groupRoutesByProvider(routes), [routes]);
+  const allGroups = useMemo(() => groupRoutesByProvider(activeRoutes), [activeRoutes]);
 
   const visibleGroups = useMemo(() => {
-    const base = groupRoutesByProvider(routes, search);
+    const base = groupRoutesByProvider(activeRoutes, search);
     const validSelected =
       selectedProvider === ALL_TAB || allGroups.some((g) => g.provider === selectedProvider)
         ? selectedProvider
         : ALL_TAB;
     if (validSelected === ALL_TAB) return base;
     return base.filter((g) => g.provider === validSelected);
-  }, [routes, search, selectedProvider, allGroups]);
+  }, [activeRoutes, search, selectedProvider, allGroups]);
 
   const effectiveSelected =
     selectedProvider === ALL_TAB || allGroups.some((g) => g.provider === selectedProvider)
@@ -248,6 +264,47 @@ export function NodesPage({
     <section className="content">
       {profileSwitcher}
 
+      {dualTrackReady ? (
+        <div className="node-track-bar">
+          <button
+            type="button"
+            className={`node-track-card${effectiveTrack === 'guard' ? ' active guard' : ''}`}
+            onClick={() => {
+              setTrack('guard');
+              setSelectedProvider(ALL_TAB);
+            }}
+          >
+            <div className="node-track-top">
+              <span className="node-track-label">轨道 A · 固定家宽中转</span>
+              <span className={`pill ${guardFixed ? 'pill-amber' : 'pill-green'}`} style={{ fontSize: 10, padding: '1px 6px' }}>
+                {guardFixed ? '手动锁定' : '自动择优'}
+              </span>
+            </div>
+            <div className="node-track-sub">
+              {guardNode ? <NodeName name={guardNode} /> : 'SmartRealm'} · AI / 风控专道（{routes.length}）
+            </div>
+          </button>
+          <button
+            type="button"
+            className={`node-track-card${effectiveTrack === 'fast' ? ' active fast' : ''}`}
+            onClick={() => {
+              setTrack('fast');
+              setSelectedProvider(ALL_TAB);
+            }}
+          >
+            <div className="node-track-top">
+              <span className="node-track-label">轨道 B · 极速单跳 (SR-FAST)</span>
+              <span className={`pill ${fastFixed ? 'pill-amber' : 'pill-blue'}`} style={{ fontSize: 10, padding: '1px 6px' }}>
+                {fastFixed ? '手动锁定' : '自动择优'}
+              </span>
+            </div>
+            <div className="node-track-sub">
+              {fastNode ? <NodeName name={fastNode} /> : '自动单跳'} · 普通海外与测速直出（{fastRoutes.length}）
+            </div>
+          </button>
+        </div>
+      ) : null}
+
       <div className="nodes-toolbar">
         <div className="search-wrap">
           <svg className="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -261,13 +318,25 @@ export function NodesPage({
             autoCorrect="off"
             autoCapitalize="off"
             spellCheck={false}
-            placeholder="搜索节点或分组名称（点击任意节点立即切换）…"
+            placeholder={
+              effectiveTrack === 'fast'
+                ? '搜索极速单跳节点（点击可手动锁定普通海外出口，如切换至 JMS / 日本等）…'
+                : '搜索节点或分组名称（点击任意节点立即切换）…'
+            }
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
         </div>
         <div style={{ display: 'flex', gap: 8 }}>
-          <button type="button" className="btn btn-sm" onClick={() => onAction('all', '正在全量测速所有节点…')}>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() =>
+              effectiveTrack === 'fast'
+                ? onAction('allFast', '正在测速全部极速单跳节点…')
+                : onAction('all', '正在全量测速所有节点…')
+            }
+          >
             全量测速
           </button>
           <button
@@ -277,7 +346,15 @@ export function NodesPage({
           >
             {isCustom ? '更新外部订阅' : '同步订阅'}
           </button>
-          <button type="button" className="btn btn-sm btn-primary" onClick={() => onAction('auto', '已切换至自动择优')}>
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            onClick={() =>
+              effectiveTrack === 'fast'
+                ? onAction('autoFast', '极速单跳已恢复自动择优')
+                : onAction('auto', '已切换至自动择优')
+            }
+          >
             自动择优
           </button>
         </div>
@@ -290,7 +367,7 @@ export function NodesPage({
           className={`chip${effectiveSelected === ALL_TAB ? ' active' : ''}`}
           onClick={() => setSelectedProvider(ALL_TAB)}
         >
-          全部分组 {routes.length}
+          全部分组 {activeRoutes.length}
         </button>
         {allGroups.map((g) => {
           const isSelected = effectiveSelected === g.provider;
@@ -369,7 +446,11 @@ export function NodesPage({
                           type="button"
                           key={r.name}
                           className={`node-card${r.active ? ' active' : ''}`}
-                          onClick={() => onAction('select', `正在切换至 ${r.name}…`, { node: r.name })}
+                          onClick={() =>
+                            effectiveTrack === 'fast'
+                              ? onAction('selectFast', `极速单跳已切换至 ${r.name}…`, { node: r.name })
+                              : onAction('select', `正在切换至 ${r.name}…`, { node: r.name })
+                          }
                         >
                           <span className="node-name">
                             <NodeName name={r.name} />

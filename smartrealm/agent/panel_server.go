@@ -147,6 +147,9 @@ type trayState struct {
 	TrafficUp   int64              `json:"trafficUp"`
 	TrafficDown int64              `json:"trafficDown"`
 	Routes      []trayRouteItem    `json:"routes"`
+	FastNode    string             `json:"fastNode,omitempty"`
+	FastFixed   string             `json:"fastFixed,omitempty"`
+	FastRoutes  []trayRouteItem    `json:"fastRoutes,omitempty"`
 	Mesh        trayMeshState      `json:"mesh"`
 	Tasks       []trayTaskItem     `json:"tasks"`
 	Core           coreEngineStatus    `json:"core"`
@@ -172,6 +175,11 @@ type trayCallbacks struct {
 	OnAll               func()
 	OnSelect            func(node string)
 	OnAuto              func()
+	OnAllFast           func()
+	OnSelectFast        func(node string)
+	OnAutoFast          func()
+	OnRepairSysProxy    func() (ProxyConflictReport, error)
+	OnCheckConflicts    func() ProxyConflictReport
 	OnQuit              func()
 	OnRelaunch          func()
 	OnStartCore         func()
@@ -254,9 +262,10 @@ type trayCallbacks struct {
 var (
 	trayMu           sync.Mutex
 	trayActive       bool
-	trayLastState    trayState
-	trayNodeDelays   = map[string]int{}
-	trayTasks        []trayTaskItem
+	trayLastState      trayState
+	trayNodeDelays     = map[string]int{}
+	trayFastNodeDelays = map[string]int{}
+	trayTasks          []trayTaskItem
 	trayUpSpeed      int64
 	trayDownSpeed    int64
 	trayPanelURL     string
@@ -685,6 +694,39 @@ func updateTrayNodeDelays(vals map[string]int) {
 	trayMu.Unlock()
 }
 
+func updateTrayFastNodeDelays(vals map[string]int) {
+	trayMu.Lock()
+	for k, v := range vals {
+		if v > 0 {
+			trayFastNodeDelays[k] = v
+		}
+	}
+	for i := range trayLastState.FastRoutes {
+		if d, ok := trayFastNodeDelays[trayLastState.FastRoutes[i].Name]; ok && d > 0 {
+			trayLastState.FastRoutes[i].DelayMs = d
+		}
+	}
+	trayMu.Unlock()
+}
+
+func updateTrayFastState(fastNode, fastFixed string, routes []trayRouteItem) {
+	trayMu.Lock()
+	for i := range routes {
+		if routes[i].DelayMs > 0 {
+			trayFastNodeDelays[routes[i].Name] = routes[i].DelayMs
+		} else if d, ok := trayFastNodeDelays[routes[i].Name]; ok && d > 0 {
+			routes[i].DelayMs = d
+		}
+		if routes[i].Provider == "" {
+			routes[i].Provider = inferRouteProvider(routes[i].Name)
+		}
+	}
+	trayLastState.FastNode = fastNode
+	trayLastState.FastFixed = fastFixed
+	trayLastState.FastRoutes = routes
+	trayMu.Unlock()
+}
+
 func computeTrayStatusMode(st trayState) int {
 	// 3 = Red (currently being remotely controlled)
 	// 2 = Emerald Green (proxy/acceleration online)
@@ -785,9 +827,27 @@ func updateTrayState(st trayState) {
 				st.Routes[i].Provider = inferRouteProvider(st.Routes[i].Name)
 			}
 		}
+		if len(st.FastRoutes) == 0 && len(trayLastState.FastRoutes) > 0 {
+			st.FastNode = trayLastState.FastNode
+			st.FastFixed = trayLastState.FastFixed
+			st.FastRoutes = trayLastState.FastRoutes
+		}
+		for i := range st.FastRoutes {
+			if st.FastRoutes[i].DelayMs > 0 {
+				trayFastNodeDelays[st.FastRoutes[i].Name] = st.FastRoutes[i].DelayMs
+			} else if d, ok := trayFastNodeDelays[st.FastRoutes[i].Name]; ok && d > 0 {
+				st.FastRoutes[i].DelayMs = d
+			}
+			if st.FastRoutes[i].Provider == "" {
+				st.FastRoutes[i].Provider = inferRouteProvider(st.FastRoutes[i].Name)
+			}
+		}
 	} else {
 		trayUpSpeed = 0
 		trayDownSpeed = 0
+		st.FastNode = ""
+		st.FastFixed = ""
+		st.FastRoutes = nil
 	}
 	st.UpSpeed = trayUpSpeed
 	st.DownSpeed = trayDownSpeed
@@ -825,9 +885,15 @@ func taskActionLabel(action string) string {
 	case "toggleTun":
 		return "切换 TUN 全局"
 	case "select":
-		return "切换线路"
+		return "切换家宽线路"
 	case "auto":
-		return "恢复自动择优"
+		return "家宽恢复自动择优"
+	case "selectFast":
+		return "切换极速单跳节点"
+	case "autoFast":
+		return "极速单跳自动择优"
+	case "allFast":
+		return "极速单跳全量测速"
 	case "measure":
 		return "探测当前线路"
 	case "all":
@@ -2745,6 +2811,45 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			if node != "" && cb.OnSelect != nil {
 				go cb.OnSelect(node)
 			}
+		case "allFast":
+			if cb.OnAllFast != nil {
+				go cb.OnAllFast()
+			}
+		case "autoFast":
+			if cb.OnAutoFast != nil {
+				go cb.OnAutoFast()
+			}
+		case "selectFast":
+			node := strings.TrimSpace(req.Node)
+			if node != "" && cb.OnSelectFast != nil {
+				go cb.OnSelectFast(node)
+			}
+		case "checkConflicts":
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "no-store")
+			if cb.OnCheckConflicts == nil {
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+				return
+			}
+			rep := cb.OnCheckConflicts()
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "conflicts": rep})
+			return
+		case "repairSysProxy":
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "no-store")
+			if cb.OnRepairSysProxy == nil {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "系统代理修复暂不可用"})
+				return
+			}
+			rep, err := cb.OnRepairSysProxy()
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error(), "conflicts": rep})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "conflicts": rep})
+			return
 		case "open":
 			base := strings.TrimRight(strings.TrimSpace(serverURL), "/")
 			p := strings.TrimSpace(req.Path)

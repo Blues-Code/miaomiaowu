@@ -187,6 +187,24 @@ export interface LocalCheckupReport {
   checkedAt: number;
 }
 
+export interface CompetingProxyProc {
+  name: string;
+  pid?: number;
+  path?: string;
+}
+
+export interface ProxyConflictReport {
+  hasConflict: boolean;
+  severity: 'ok' | 'warn' | 'err' | string;
+  summary: string;
+  sysProxyHijacked?: boolean;
+  sysProxyCurrent?: string;
+  competingProcs?: CompetingProxyProc[];
+  competingPorts?: number[];
+  envVars?: string[];
+  checkedAt?: number;
+}
+
 export interface CoreEngineStatus {
   mode?: 'builtin' | 'external' | 'stopped' | string;
   coreInstalled?: boolean;
@@ -217,6 +235,7 @@ export interface CoreEngineStatus {
   customDomainCount?: number;
   appRuleCount?: number;
   ippure?: IPPureResult;
+  conflicts?: ProxyConflictReport;
 }
 
 export interface RemoteAssistStatus {
@@ -350,6 +369,9 @@ export interface AgentState {
   trafficUp?: number;
   trafficDown?: number;
   routes?: RouteItem[];
+  fastNode?: string;
+  fastFixed?: string;
+  fastRoutes?: RouteItem[];
   mesh?: MeshState;
   tasks?: TaskItem[];
   core?: CoreEngineStatus;

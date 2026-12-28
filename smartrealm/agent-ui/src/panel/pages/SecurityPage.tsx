@@ -1651,8 +1651,8 @@ export function SecurityPage({
                     <div className="chk-preview-desc">经 DoH 核查 Spamhaus / Barracuda / SpamCop / DroneBL 等 5 家黑名单</div>
                   </div>
                   <div className="chk-preview-tile">
-                    <div className="chk-preview-title">四重防泄漏</div>
-                    <div className="chk-preview-desc">核验固定出口一致性、IPv6 阻断、国内直连与熔断守卫状态</div>
+                    <div className="chk-preview-title">六重防泄漏与防套娃</div>
+                    <div className="chk-preview-desc">核验固定出口、DNS 防泄漏、IPv6 阻断、国内直连、熔断守卫与代理环境冲突</div>
                   </div>
                 </div>
               ) : (

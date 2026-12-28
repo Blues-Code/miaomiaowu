@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion          = "2.6.26"
+	agentVersion          = "2.6.27"
 	localStatusListenAddr = "127.0.0.1:28931"
 	probeEndpoint         = "https://www.gstatic.com/generate_204"
 	routeSuffix           = " → SmartRealm"
@@ -959,6 +959,83 @@ func readGroupState(ctx context.Context, apiBase, secret, groupName string) (*gr
 	return st, nil
 }
 
+func stripFastHopPrefix(raw string) string {
+	s := strings.TrimSpace(raw)
+	for _, pref := range []string{"Hop · ", "Hop·", "HOP · "} {
+		if strings.HasPrefix(s, pref) {
+			return strings.TrimSpace(strings.TrimPrefix(s, pref))
+		}
+	}
+	return s
+}
+
+func readFastGroupState(ctx context.Context, apiBase, secret string) (*groupState, []trayRouteItem, error) {
+	raw, code, err := clashRequest(ctx, apiBase, secret, http.MethodGet, "/proxies", nil, 4*time.Second)
+	if err != nil || code != 200 {
+		return nil, nil, fmt.Errorf("clash /proxies failed (code=%d err=%v)", code, err)
+	}
+	var parsed struct {
+		Proxies map[string]clashProxy `json:"proxies"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil, nil, err
+	}
+	g, ok := parsed.Proxies[fastTrackGroupName]
+	if !ok {
+		return nil, nil, fmt.Errorf("proxy group %q not found", fastTrackGroupName)
+	}
+	st := &groupState{
+		rawByClean: make(map[string]string, len(g.All)),
+		history:    make(map[string][][2]int64, len(g.All)),
+	}
+	nowClean := stripFastHopPrefix(g.Now)
+	items := make([]trayRouteItem, 0, len(g.All))
+	for _, rawName := range g.All {
+		if rawName == "DIRECT" || rawName == "REJECT" || rawName == "COMPATIBLE" || rawName == "PASS" {
+			continue
+		}
+		clean := stripFastHopPrefix(rawName)
+		if clean == "" {
+			continue
+		}
+		if _, dup := st.rawByClean[clean]; dup {
+			continue
+		}
+		st.routes = append(st.routes, clean)
+		st.rawByClean[clean] = rawName
+		delayMs := 0
+		if h := proxyHistoryItems(parsed.Proxies[rawName]); len(h) > 0 {
+			last := h[len(h)-1]
+			if last.Delay > 0 && last.Delay < 60000 {
+				delayMs = last.Delay
+			}
+		}
+		items = append(items, trayRouteItem{
+			Name:    clean,
+			DelayMs: delayMs,
+			Active:  clean == nowClean,
+		})
+	}
+	if len(st.routes) == 0 {
+		return nil, nil, errors.New("no single-hop routes found in SR-FAST")
+	}
+	st.nowRaw = g.Now
+	st.nowClean = nowClean
+	if g.Fixed != "" {
+		st.fixedClean = stripFastHopPrefix(g.Fixed)
+	}
+	return st, items, nil
+}
+
+func readFastAndUpdateTray(ctx context.Context, apiBase, secret string) error {
+	fst, items, err := readFastGroupState(ctx, apiBase, secret)
+	if err != nil {
+		return err
+	}
+	updateTrayFastState(fst.nowClean, fst.fixedClean, items)
+	return nil
+}
+
 func probeNodeDelay(ctx context.Context, apiBase, secret, node string) int {
 	p := "/proxies/" + url.PathEscape(node) + "/delay?url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204&timeout=5000"
 	raw, code, err := clashRequest(ctx, apiBase, secret, http.MethodGet, p, nil, 6*time.Second)
@@ -1328,6 +1405,9 @@ func pushStatus(ctx context.Context, cfg *AgentConfig, apiBase, jobID, action st
 		ServerURL: cfg.Server,
 		Routes:    trayRoutesInit,
 	})
+	if err := readFastAndUpdateTray(ctx, apiBase, secret); err != nil {
+		// SR-FAST is absent in global-only or single-hop-less subscriptions; ignore quietly
+	}
 	exitIP, err := cfg.exitIP(ctx)
 	if err != nil {
 		return err
@@ -2419,6 +2499,9 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 	var trayAllFn func()
 	var traySelectFn func(node string)
 	var trayAutoFn func()
+	var trayAllFastFn func()
+	var traySelectFastFn func(node string)
+	var trayAutoFastFn func()
 	var sessionCancelMu sync.Mutex
 	var activeSessionCancel context.CancelFunc
 	cancelCurrentSession := func() {
@@ -2605,6 +2688,36 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 				fn()
 			}
 		},
+		OnAllFast: func() {
+			trayActionMu.RLock()
+			fn := trayAllFastFn
+			trayActionMu.RUnlock()
+			if fn != nil {
+				fn()
+			}
+		},
+		OnSelectFast: func(node string) {
+			trayActionMu.RLock()
+			fn := traySelectFastFn
+			trayActionMu.RUnlock()
+			if fn != nil {
+				fn(node)
+			}
+		},
+		OnAutoFast: func() {
+			trayActionMu.RLock()
+			fn := trayAutoFastFn
+			trayActionMu.RUnlock()
+			if fn != nil {
+				fn()
+			}
+		},
+		OnCheckConflicts: func() ProxyConflictReport {
+			return coreMgr.DetectProxyConflicts(true)
+		},
+		OnRepairSysProxy: func() (ProxyConflictReport, error) {
+			return coreMgr.RepairSystemProxy()
+		},
 		OnQuit: func() {
 			flushTrafficTotals()
 			coreMgr.Stop()
@@ -2686,7 +2799,15 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		OnSetRoutingSplit: func(reqCtx context.Context, next RoutingSplitConfig) error {
 			rCtx, cancel := context.WithTimeout(reqCtx, 15*time.Second)
 			defer cancel()
-			return coreMgr.SetRoutingSplitConfig(rCtx, next)
+			err := coreMgr.SetRoutingSplitConfig(rCtx, next)
+			if err == nil && coreMgr.IsRunning() {
+				if fst, items, ferr := readFastGroupState(rCtx, managedControllerURL, cfg.effectiveClashSecret()); ferr == nil && fst != nil {
+					updateTrayFastState(fst.nowClean, fst.fixedClean, items)
+				} else {
+					updateTrayFastState("", "", nil)
+				}
+			}
+			return err
 		},
 		OnFetchIPPure: func(reqCtx context.Context, refresh bool) IPPureResult {
 			if allowed, why := coreMgr.SmartRealmServicesAllowed(); !allowed {
@@ -3760,6 +3881,10 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 				_ = refreshCustomLocal(false)
 
 				trayActionMu.Lock()
+				trayAllFastFn = nil
+				traySelectFastFn = nil
+				trayAutoFastFn = nil
+				updateTrayFastState("", "", nil)
 				trayMeasureFn = func() {
 					tid := "local-custom-measure-" + time.Now().Format("150405.000")
 					trayTaskStart(tid, "本机", "measure", "外部订阅本地测速")
@@ -3907,6 +4032,11 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 				ServerURL: cfg.Server,
 				Routes:    initRoutes,
 			})
+		}
+		if fst, fitems, ferr := readFastGroupState(ctx, apiBase, cfg.effectiveClashSecret()); ferr == nil && fst != nil {
+			updateTrayFastState(fst.nowClean, fst.fixedClean, fitems)
+		} else {
+			updateTrayFastState("", "", nil)
 		}
 		modeLabel := "external v2rayN/Mihomo"
 		if isBuiltin {
@@ -4144,6 +4274,92 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 				return
 			}
 			err = pushStatus(sessionCtx, cfg, apiBase, "", "auto")
+			trayTaskFinish(tid, "", err)
+		}
+		refreshFastTrack := func() error {
+			fst, fitems, ferr := readFastGroupState(sessionCtx, apiBase, cfg.effectiveClashSecret())
+			if ferr != nil {
+				return ferr
+			}
+			updateTrayFastState(fst.nowClean, fst.fixedClean, fitems)
+			coreMgr.mu.Lock()
+			coreMgr.fastAvailable = len(fitems) > 0
+			coreMgr.fastActiveNode = fst.nowClean
+			coreMgr.mu.Unlock()
+			return nil
+		}
+		trayAllFastFn = func() {
+			tid := "local-fast-all-" + time.Now().Format("150405.000")
+			trayTaskStart(tid, "本机", "allFast", "极速单跳全量测速")
+			fst, _, ferr := readFastGroupState(sessionCtx, apiBase, cfg.effectiveClashSecret())
+			if ferr != nil {
+				trayTaskFinish(tid, "", ferr)
+				return
+			}
+			delays := make(map[string]int, len(fst.routes))
+			var dmu sync.Mutex
+			sem := make(chan struct{}, 6)
+			var wg sync.WaitGroup
+			for _, clean := range fst.routes {
+				rawName := fst.rawByClean[clean]
+				if rawName == "" {
+					continue
+				}
+				wg.Add(1)
+				go func(cName, rName string) {
+					defer wg.Done()
+					sem <- struct{}{}
+					defer func() { <-sem }()
+					d := probeNodeDelay(sessionCtx, apiBase, cfg.effectiveClashSecret(), rName)
+					if d > 0 {
+						dmu.Lock()
+						delays[cName] = d
+						dmu.Unlock()
+					}
+				}(clean, rawName)
+			}
+			wg.Wait()
+			updateTrayFastNodeDelays(delays)
+			err := refreshFastTrack()
+			trayTaskFinish(tid, "", err)
+		}
+		traySelectFastFn = func(node string) {
+			tid := "local-fast-select-" + time.Now().Format("150405.000")
+			trayTaskStart(tid, "本机", "selectFast", node)
+			fst, _, ferr := readFastGroupState(sessionCtx, apiBase, cfg.effectiveClashSecret())
+			if ferr != nil {
+				trayTaskFinish(tid, node, ferr)
+				return
+			}
+			rawName := fst.rawByClean[node]
+			if rawName == "" {
+				rawName = "Hop · " + node
+			}
+			_, sc, err := clashRequest(sessionCtx, apiBase, cfg.effectiveClashSecret(), http.MethodPut, "/proxies/"+url.PathEscape(fastTrackGroupName), map[string]string{"name": rawName}, 5*time.Second)
+			if err != nil || sc < 200 || sc >= 300 {
+				if err == nil {
+					err = fmt.Errorf("HTTP %d", sc)
+				}
+				trayTaskFinish(tid, node, err)
+				return
+			}
+			err = refreshFastTrack()
+			trayTaskFinish(tid, node, err)
+		}
+		trayAutoFastFn = func() {
+			tid := "local-fast-auto-" + time.Now().Format("150405.000")
+			trayTaskStart(tid, "本机", "autoFast", "")
+			_, sc, err := clashRequest(sessionCtx, apiBase, cfg.effectiveClashSecret(), http.MethodDelete, "/proxies/"+url.PathEscape(fastTrackGroupName), nil, 5*time.Second)
+			if err != nil || sc < 200 || sc >= 300 {
+				if err == nil {
+					err = fmt.Errorf("HTTP %d", sc)
+				}
+				trayTaskFinish(tid, "", err)
+				return
+			}
+			// Trigger fresh URLTest evaluation on SR-FAST so auto-selected best hop reflects immediately
+			_, _, _ = clashRequest(sessionCtx, apiBase, cfg.effectiveClashSecret(), http.MethodGet, "/proxies/"+url.PathEscape(fastTrackGroupName)+"/delay?url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204&timeout=4000", nil, 5*time.Second)
+			err = refreshFastTrack()
 			trayTaskFinish(tid, "", err)
 		}
 		trayActionMu.Unlock()
@@ -4395,6 +4611,9 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		trayAllFn = nil
 		traySelectFn = nil
 		trayAutoFn = nil
+		trayAllFastFn = nil
+		traySelectFastFn = nil
+		trayAutoFastFn = nil
 		trayActionMu.Unlock()
 		cancelSession()
 		sessionWG.Wait()

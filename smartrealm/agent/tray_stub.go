@@ -92,6 +92,9 @@ type trayState struct {
 	TrafficUp   int64              `json:"trafficUp"`
 	TrafficDown int64              `json:"trafficDown"`
 	Routes      []trayRouteItem    `json:"routes"`
+	FastNode    string             `json:"fastNode,omitempty"`
+	FastFixed   string             `json:"fastFixed,omitempty"`
+	FastRoutes  []trayRouteItem    `json:"fastRoutes,omitempty"`
 	Mesh        trayMeshState      `json:"mesh"`
 	Core        coreEngineStatus   `json:"core"`
 	Remote      remoteAssistStatus `json:"remote"`
@@ -106,6 +109,11 @@ type trayCallbacks struct {
 	OnAll               func()
 	OnSelect            func(node string)
 	OnAuto              func()
+	OnAllFast           func()
+	OnSelectFast        func(node string)
+	OnAutoFast          func()
+	OnRepairSysProxy    func() (ProxyConflictReport, error)
+	OnCheckConflicts    func() ProxyConflictReport
 	OnQuit              func()
 	OnRelaunch          func()
 	OnStartCore         func()
@@ -190,6 +198,10 @@ func readLocalMeshState() trayMeshState { return trayMeshState{} }
 func updateTraySpeed(_, _ int64) {}
 
 func updateTrayNodeDelays(_ map[string]int) {}
+
+func updateTrayFastNodeDelays(_ map[string]int) {}
+
+func updateTrayFastState(_, _ string, _ []trayRouteItem) {}
 
 func trayTaskStart(_, _, _, _ string) {}
 

@@ -414,6 +414,70 @@ func isCloudflareManagedChallenge(resp *http.Response, bodyLow string) bool {
 		strings.Contains(bodyLow, "cf_chl_opt")
 }
 
+func isDomesticCNDNSResolver(geo, ip string) bool {
+	ipClean := strings.TrimSpace(ip)
+	switch ipClean {
+	case "114.114.114.114", "114.114.115.115", "223.5.5.5", "223.6.6.6", "119.29.29.29", "180.76.76.76", "182.254.116.116":
+		return true
+	}
+	low := strings.ToLower(strings.TrimSpace(geo))
+	if low == "" {
+		return false
+	}
+	// Hong Kong / Taiwan / Macau resolvers are overseas egress, not mainland CN ISP leaks.
+	if strings.Contains(low, "hong kong") || strings.Contains(low, "taiwan") || strings.Contains(low, "macau") || strings.Contains(low, "macao") {
+		return false
+	}
+	for _, kw := range []string{
+		"china", "chinanet", "chinatelecom", "china169", "unicom", "cmcc",
+		"cnnic", "dnspod", "alidns", "alibaba", "tencent", "114dns", "cernet",
+	} {
+		if strings.Contains(low, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func probeDNSLeak(ctx context.Context, proxyURL string) (ok bool, detail string) {
+	c := localProxyHTTPClient(proxyURL, 6*time.Second)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://edns.ip-api.com/json", nil)
+	if err != nil {
+		return false, "DNS 探测请求初始化失败"
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+	req.Header.Set("Accept", "application/json")
+	resp, err := c.Do(req)
+	if err != nil {
+		return false, "DNS 出口探测超时，可稍后重新体检"
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false, fmt.Sprintf("DNS 出口探测返回 HTTP %d", resp.StatusCode)
+	}
+	var payload struct {
+		DNS struct {
+			IP  string `json:"ip"`
+			Geo string `json:"geo"`
+		} `json:"dns"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 16<<10)).Decode(&payload); err != nil {
+		return false, "DNS 出口探测响应解析失败"
+	}
+	dnsIP := strings.TrimSpace(payload.DNS.IP)
+	dnsGeo := strings.TrimSpace(payload.DNS.Geo)
+	if dnsIP == "" && dnsGeo == "" {
+		return false, "未获取到有效 DNS 解析器出口信息"
+	}
+	if isDomesticCNDNSResolver(dnsGeo, dnsIP) {
+		return false, fmt.Sprintf("检测到海外域名 DNS 泄漏至国内解析器：%s（%s），建议开启 TUN 模式", dnsIP, dnsGeo)
+	}
+	if dnsGeo != "" {
+		return true, fmt.Sprintf("海外 DNS 经远端安全解析（%s · %s），无国内运营商泄漏", dnsIP, dnsGeo)
+	}
+	return true, fmt.Sprintf("海外 DNS 经远端安全解析（%s），无国内运营商泄漏", dnsIP)
+}
+
 // RunLocalCheckup runs the full in-app verification suite with singleflight coalescing.
 func (m *CoreManager) RunLocalCheckup(ctx context.Context) LocalCheckupReport {
 	checkupInflightMu.Lock()
@@ -474,11 +538,14 @@ func (m *CoreManager) runLocalCheckupOnce(ctx context.Context) LocalCheckupRepor
 			CheckedAt: rep.CheckedAt,
 			Error:     "内置加速内核未运行，请先启动后再进行全面体检",
 		}
+		conf := m.DetectProxyConflicts(true)
 		rep.Leaks = []CheckupLeakItem{
 			{ID: "exit-lock", Label: "固定家宽出口核验", OK: false, Detail: "内置加速内核未运行"},
+			{ID: "dns-leak", Label: "DNS 出口防泄漏", OK: false, Detail: "内置加速内核未运行"},
 			{ID: "ipv6-block", Label: "IPv6 泄漏阻断", OK: false, Detail: "内置加速内核未运行，未接管流量"},
 			{ID: "domestic-direct", Label: "国内直连分流", OK: false, Detail: "内置加速内核未运行"},
 			{ID: "kill-switch", Label: "AI/风控熔断守卫", OK: false, Detail: "内置加速内核未运行"},
+			{ID: "proxy-conflict", Label: "代理环境与防套娃", OK: !conf.HasConflict, Detail: conf.Summary},
 		}
 		return rep
 	}
@@ -587,7 +654,18 @@ func (m *CoreManager) runLocalCheckupOnce(ctx context.Context) LocalCheckupRepor
 	var domesticOK bool
 	var domesticMs int
 	var ipv6BlockedOK bool
-	wg.Add(2)
+	var dnsLeakOK bool
+	var dnsLeakDetail string
+	var conflictRep ProxyConflictReport
+	wg.Add(4)
+	go func() {
+		defer wg.Done()
+		dnsLeakOK, dnsLeakDetail = probeDNSLeak(ctx, proxyURL)
+	}()
+	go func() {
+		defer wg.Done()
+		conflictRep = m.DetectProxyConflicts(true)
+	}()
 	go func() {
 		defer wg.Done()
 		// Probe domestic endpoint THROUGH local Mihomo proxy to verify China DIRECT rule works cleanly.
@@ -653,6 +731,12 @@ func (m *CoreManager) runLocalCheckupOnce(ctx context.Context) LocalCheckupRepor
 			}(),
 		},
 		{
+			ID:     "dns-leak",
+			Label:  "DNS 出口防泄漏",
+			OK:     dnsLeakOK,
+			Detail: dnsLeakDetail,
+		},
+		{
 			ID:     "ipv6-block",
 			Label:  "IPv6 泄漏阻断",
 			OK:     ipv6BlockedOK,
@@ -693,6 +777,12 @@ func (m *CoreManager) runLocalCheckupOnce(ctx context.Context) LocalCheckupRepor
 				}
 				return fmt.Sprintf("全局家宽模式：所有外网受 %s 熔断保护", exitLabel)
 			}(),
+		},
+		{
+			ID:     "proxy-conflict",
+			Label:  "代理环境与防套娃",
+			OK:     !conflictRep.HasConflict,
+			Detail: conflictRep.Summary,
 		},
 	}
 

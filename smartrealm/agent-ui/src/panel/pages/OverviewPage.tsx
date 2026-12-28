@@ -1,5 +1,7 @@
+import { useState } from 'react';
+import { apiPost } from '../../shared/api';
 import { friendlyLink, isDesktopPeer } from '../../shared/format';
-import type { AgentState, LogEntryItem, MeshPeer, PanelTab, RemoteDeskSessionInfo } from '../../shared/types';
+import type { AgentState, LogEntryItem, MeshPeer, PanelTab, ProxyConflictReport, RemoteDeskSessionInfo } from '../../shared/types';
 import { NodeName, OsIcon } from '../components/Icons';
 import { SubscriptionCapabilityMatrix, isMeshAllowed, isRemoteAllowed, isServicesAllowed } from '../components/ProfileGate';
 
@@ -24,6 +26,8 @@ interface OverviewPageProps {
   onOpenImportProfile: () => void;
   onOpenSelfHostedRemote: () => void;
   onOpenSelfHostedMesh: () => void;
+  onRefreshState: () => Promise<void>;
+  onToast: (msg: string, isErr?: boolean) => void;
 }
 
 export function OverviewPage({
@@ -47,9 +51,53 @@ export function OverviewPage({
   onOpenImportProfile,
   onOpenSelfHostedRemote,
   onOpenSelfHostedMesh,
+  onRefreshState,
+  onToast,
 }: OverviewPageProps) {
+  const [conflictBusy, setConflictBusy] = useState(false);
   const s = state || {};
   const c = s.core || {};
+  const conflicts = c.conflicts;
+
+  async function handleRepairSysProxy() {
+    if (conflictBusy) return;
+    setConflictBusy(true);
+    try {
+      const res = await apiPost<{ ok: boolean; error?: string; conflicts?: ProxyConflictReport }>('/api/action', {
+        action: 'repairSysProxy',
+      });
+      if (!res.ok) {
+        onToast(res.error || '修复系统代理失败', true);
+      } else {
+        onToast('系统代理指向已修复并重新核验');
+      }
+      await onRefreshState();
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : '修复系统代理失败', true);
+    } finally {
+      setConflictBusy(false);
+    }
+  }
+
+  async function handleRecheckConflicts() {
+    if (conflictBusy) return;
+    setConflictBusy(true);
+    try {
+      const res = await apiPost<{ ok: boolean; conflicts?: ProxyConflictReport }>('/api/action', {
+        action: 'checkConflicts',
+      });
+      if (res.conflicts && !res.conflicts.hasConflict) {
+        onToast('检测通过：已无第三方代理冲突');
+      } else {
+        onToast('已刷新代理冲突状态');
+      }
+      await onRefreshState();
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : '重新检测失败', true);
+    } finally {
+      setConflictBusy(false);
+    }
+  }
   const m = s.mesh || {};
   const r = s.remote || {};
   const prof = s.profiles;
@@ -110,6 +158,42 @@ export function OverviewPage({
           onConfigSelfHostedRemote={onOpenSelfHostedRemote}
           onConfigSelfHostedMesh={onOpenSelfHostedMesh}
         />
+      ) : null}
+
+      {conflicts?.hasConflict ? (
+        <div className={`conflict-banner${conflicts.severity === 'err' ? ' err' : ''}`}>
+          <div className="conflict-banner-main">
+            <span className={`pill ${conflicts.severity === 'err' ? 'pill-red' : 'pill-amber'}`} style={{ fontSize: 10.5, padding: '1px 7px' }}>
+              {conflicts.sysProxyHijacked ? '代理被篡改' : '防套娃提醒'}
+            </span>
+            <div className="conflict-banner-copy">
+              <strong className="conflict-banner-title">
+                {conflicts.sysProxyHijacked ? '系统代理指向异常，可能导致流量绕道或双重代理' : '检测到其他代理软件正在运行，可能引发双重代理套娃'}
+              </strong>
+              <span className="conflict-banner-desc">{conflicts.summary}</span>
+            </div>
+          </div>
+          <div className="conflict-banner-actions">
+            {conflicts.sysProxyHijacked && builtinOn ? (
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                disabled={conflictBusy}
+                onClick={() => void handleRepairSysProxy()}
+              >
+                {conflictBusy ? '修复中…' : '一键修复系统代理'}
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={conflictBusy}
+              onClick={() => void handleRecheckConflicts()}
+            >
+              重新检测
+            </button>
+          </div>
+        </div>
       ) : null}
 
       {topUnreadNotice ? (

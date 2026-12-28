@@ -955,12 +955,20 @@ export function PanelApp() {
                 onOpenImportProfile={() => setImportProfileModalOpen(true)}
                 onOpenSelfHostedRemote={() => setSelfHostedRemoteOpen(true)}
                 onOpenSelfHostedMesh={() => setSelfHostedMeshOpen(true)}
+                onRefreshState={refreshNow}
+                onToast={showToast}
               />
             )}
 
             {activeTab === 'nodes' && (
               <NodesPage
                 routes={state?.routes || []}
+                fastRoutes={state?.fastRoutes || []}
+                fastNode={state?.fastNode || state?.core?.fastActiveNode || ''}
+                fastFixed={state?.fastFixed || ''}
+                guardNode={state?.node || ''}
+                guardFixed={state?.fixed || ''}
+                splitMode={state?.core?.splitMode || 'smart'}
                 profiles={state?.profiles}
                 switchingProfile={switchingProfile}
                 onAction={doAction}

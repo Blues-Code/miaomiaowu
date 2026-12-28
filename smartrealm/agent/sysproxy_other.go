@@ -40,3 +40,7 @@ func ensureTUNPrivilege(binPath string) error {
 func stopExternalV2rayN() {
 	_ = exec.Command("pkill", "-x", "v2rayN").Run()
 }
+
+func readSystemProxyState() (enabled bool, host string, port int) {
+	return false, "", 0
+}

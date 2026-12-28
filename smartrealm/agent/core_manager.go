@@ -68,9 +68,10 @@ type coreEngineStatus struct {
 	SplitMode          string        `json:"splitMode,omitempty"` // "smart" | "global"
 	FastAvailable      bool          `json:"fastAvailable,omitempty"`
 	FastActiveNode     string        `json:"fastActiveNode,omitempty"`
-	CustomDomainCount  int           `json:"customDomainCount,omitempty"`
-	AppRuleCount       int           `json:"appRuleCount,omitempty"`
-	IPPure             *IPPureResult `json:"ippure,omitempty"`
+	CustomDomainCount  int                  `json:"customDomainCount,omitempty"`
+	AppRuleCount       int                  `json:"appRuleCount,omitempty"`
+	IPPure             *IPPureResult        `json:"ippure,omitempty"`
+	Conflicts          *ProxyConflictReport `json:"conflicts,omitempty"`
 }
 
 type CoreManager struct {
@@ -78,9 +79,13 @@ type CoreManager struct {
 	yamlMu           sync.Mutex
 	probeMu          sync.Mutex
 	sampleMu         sync.Mutex
-	secStoreMu       sync.Mutex
-	secSyncMu        sync.Mutex
-	lastSampleAt     time.Time
+	secStoreMu         sync.Mutex
+	secSyncMu          sync.Mutex
+	conflictMu         sync.Mutex
+	conflictCached     *ProxyConflictReport
+	conflictCheckedAt  time.Time
+	conflictRefreshing bool
+	lastSampleAt       time.Time
 	latestCheckup    *LocalCheckupReport
 	checkupHistory   []LocalCheckupReport
 	domainWatermarks map[string]domainSyncWatermark
@@ -524,6 +529,7 @@ func (m *CoreManager) Status(externalActive bool) coreEngineStatus {
 		CustomDomainCount:  len(m.splitCfg.CustomDomains),
 		AppRuleCount:       len(m.splitCfg.AppRules),
 		IPPure:             snapshotCachedIPPure(),
+		Conflicts:          m.snapshotProxyConflicts(),
 	}
 }
 

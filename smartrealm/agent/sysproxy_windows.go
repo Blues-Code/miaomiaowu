@@ -158,3 +158,17 @@ func stopExternalV2rayN() {
 		_ = cmd2.Run()
 	}
 }
+
+func readSystemProxyState() (enabled bool, host string, port int) {
+	enableVal, ok := queryHiddenRegValue("ProxyEnable")
+	if !ok {
+		return false, "", 0
+	}
+	ev := strings.ToLower(strings.TrimSpace(enableVal))
+	if ev != "0x1" && ev != "1" {
+		return false, "", 0
+	}
+	rawServer, _ := queryHiddenRegValue("ProxyServer")
+	h, p := parseWinProxyServerString(rawServer)
+	return true, h, p
+}

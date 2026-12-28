@@ -191,3 +191,57 @@ func ensureTUNPrivilege(binPath string) error {
 func stopExternalV2rayN() {
 	_ = exec.Command("osascript", "-e", `tell application "v2rayN" to quit`).Run()
 }
+
+func parseMacNetworksetupProxy(out []byte) (enabled bool, host string, port int) {
+	for _, raw := range strings.Split(string(out), "\n") {
+		line := strings.TrimSpace(raw)
+		if idx := strings.IndexByte(line, ':'); idx > 0 {
+			k := strings.ToLower(strings.TrimSpace(line[:idx]))
+			v := strings.TrimSpace(line[idx+1:])
+			switch k {
+			case "enabled":
+				enabled = strings.EqualFold(v, "yes")
+			case "server":
+				host = v
+			case "port":
+				if p, err := strconv.Atoi(v); err == nil && p > 0 {
+					port = p
+				}
+			}
+		}
+	}
+	return enabled, host, port
+}
+
+// readSystemProxyState inspects active macOS network services for any enabled HTTP/HTTPS/SOCKS system proxy.
+// If any active service points to a non-SmartRealm proxy (hijack/conflict), that entry is returned preferentially.
+func readSystemProxyState() (enabled bool, host string, port int) {
+	services := listActiveMacNetworkServices()
+	var ownFound bool
+	var ownHost string
+	var ownPort int
+	flags := []string{"-getwebproxy", "-getsecurewebproxy", "-getsocksfirewallproxy"}
+	for _, svc := range services {
+		for _, fl := range flags {
+			out, err := exec.Command("networksetup", fl, svc).Output()
+			if err != nil {
+				continue
+			}
+			en, h, p := parseMacNetworksetupProxy(out)
+			if !en || h == "" || p <= 0 {
+				continue
+			}
+			isOwn := (h == "127.0.0.1" || strings.EqualFold(h, "localhost")) && p == managedMixedPort
+			if !isOwn {
+				return true, h, p
+			}
+			ownFound = true
+			ownHost = h
+			ownPort = p
+		}
+	}
+	if ownFound {
+		return true, ownHost, ownPort
+	}
+	return false, "", 0
+}
