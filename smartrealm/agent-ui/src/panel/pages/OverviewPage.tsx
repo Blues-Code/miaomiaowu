@@ -17,6 +17,7 @@ interface OverviewPageProps {
   onResumeRemote: (sessionId?: string) => void;
   onOpenConnectModal: () => void;
   onSetMeshMode: (mode: string) => void;
+  onReadNotice: (id: number) => void;
 }
 
 export function OverviewPage({
@@ -34,6 +35,7 @@ export function OverviewPage({
   onResumeRemote,
   onOpenConnectModal,
   onSetMeshMode,
+  onReadNotice,
 }: OverviewPageProps) {
   const s = state || {};
   const c = s.core || {};
@@ -44,6 +46,7 @@ export function OverviewPage({
   const pBusy = !!(c.downloading || proxyPowerPending);
   const pOn = proxyPowerPending === 'stopping' ? false : proxyPowerPending ? true : online;
   const runningTask = (s.tasks || []).find((t) => t.status === 'running');
+  const topUnreadNotice = (s.notices || []).find((n) => !n.read);
 
   const showSecurityBadge = builtinOn || !!c.ssfpAvailable;
   const allPeers = (m.peers || []).filter((p) => !p.self);
@@ -82,6 +85,27 @@ export function OverviewPage({
 
   return (
     <section className="content" id="tabOverview">
+      {topUnreadNotice ? (
+        <div className={`notice-banner${topUnreadNotice.level === 'warn' || topUnreadNotice.level === 'critical' ? ' warn' : ''}`}>
+          <div className="notice-banner-main">
+            <span className={`pill ${topUnreadNotice.category === 'security' ? 'pill-amber' : 'pill-blue'}`} style={{ fontSize: 10.5, padding: '1px 7px' }}>
+              {topUnreadNotice.category === 'security' ? '安全提醒' : '公告'}
+            </span>
+            <strong className="notice-banner-title">{topUnreadNotice.title}</strong>
+            {topUnreadNotice.body ? (
+              <span className="notice-banner-body">{topUnreadNotice.body}</span>
+            ) : null}
+          </div>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => onReadNotice(topUnreadNotice.id)}
+          >
+            知道了
+          </button>
+        </div>
+      ) : null}
+
       {runningTask ? (
         <div className="live-banner" onClick={onOpenLogsTasks}>
           <span>

@@ -9,6 +9,7 @@ interface SettingsPageProps {
   onToggleMesh: () => void;
   onToggleAutoStart: () => void;
   onToggleAutoUpgrade: () => void;
+  onToggleDesktopNotify: () => void;
   onCheckUpdate: () => void;
   onOpenUpdateModal: () => void;
   onOpenChangelog: () => void;
@@ -32,6 +33,7 @@ export function SettingsPage({
   onToggleMesh,
   onToggleAutoStart,
   onToggleAutoUpgrade,
+  onToggleDesktopNotify,
   onCheckUpdate,
   onOpenUpdateModal,
   onOpenChangelog,
@@ -48,6 +50,7 @@ export function SettingsPage({
   const meshOn = (s.meshMode || 'builtin') !== 'off';
   const autoStartOn = !!s.autoStart;
   const autoUpOn = s.autoUpgrade !== false;
+  const desktopNotifyOn = s.desktopNotify !== false;
   const ver = s.version ? `v${s.version}` : '—';
 
   const acctSub = `${r.deviceCode ? `设备 ID ${r.deviceCode} · ` : ''}${m.selfIP ? `专网 ${m.selfIP} · ` : ''}账号级 ACL 严格隔离，仅可见本人设备`;
@@ -162,6 +165,23 @@ export function SettingsPage({
               className={`switch${autoStartOn ? ' on' : ''}`}
               onClick={onToggleAutoStart}
               data-tip="开启或关闭登录系统时自动启动灵域"
+            />
+          </div>
+
+          <div className="set-row">
+            <div>
+              <div className="set-row-title">桌面系统通知</div>
+              <div className="set-row-sub">
+                {desktopNotifyOn
+                  ? '已开启 · 收到平台公告、跨设备文件或安全提醒时弹出系统原生通知'
+                  : '已静音 · 仅保留应用内右上角铃铛提醒，不弹出系统通知横幅'}
+              </div>
+            </div>
+            <button
+              type="button"
+              className={`switch${desktopNotifyOn ? ' on' : ''}`}
+              onClick={onToggleDesktopNotify}
+              data-tip="开启或关闭 macOS / Windows 系统级通知弹窗"
             />
           </div>
 

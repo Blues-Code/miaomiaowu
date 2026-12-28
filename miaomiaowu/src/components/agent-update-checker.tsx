@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { probeLocalLoopbackAgent, type LocalAgentProbe } from '@/lib/local-agent'
 import { SR_CN_ENTRY_ORIGIN } from '@/lib/smartrealm-config'
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
@@ -28,19 +29,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-
-interface LocalAgentProbe {
-  version: string
-  deviceId?: string
-  computer?: string
-  model?: string
-  osUser?: string
-  os?: string
-  arch?: string
-  proxyActive?: boolean
-  autoUpgrade?: boolean
-  canTrigger?: boolean
-}
 
 interface OverviewDevice {
   device: string
@@ -118,27 +106,6 @@ interface SubEntry {
   filename?: string
 }
 
-async function probeLocalLoopbackAgent(): Promise<LocalAgentProbe | null> {
-  if (typeof window === 'undefined') return null
-  const ctrl = new AbortController()
-  const timer = window.setTimeout(() => ctrl.abort(), 1500)
-  try {
-    const res = await fetch(`http://127.0.0.1:28931/version?t=${Date.now()}`, {
-      method: 'GET',
-      mode: 'cors',
-      signal: ctrl.signal,
-    })
-    if (!res.ok) return null
-    const data = (await res.json()) as LocalAgentProbe
-    if (!data || typeof data.version !== 'string') return null
-    return data
-  } catch {
-    return null
-  } finally {
-    window.clearTimeout(timer)
-  }
-}
-
 export function AgentUpdateChecker() {
   const { auth } = useAuthStore()
   const navigate = useNavigate()
@@ -181,10 +148,16 @@ export function AgentUpdateChecker() {
     retry: false,
   })
 
-  const runLocalProbe = useCallback(async () => {
+  const lastProbeAtRef = useRef(0)
+  const prevStatusRef = useRef<'latest' | 'outdated' | 'legacy' | 'none'>('none')
+
+  const runLocalProbe = useCallback(async (force = false) => {
+    const now = Date.now()
+    if (!force && now - lastProbeAtRef.current < 3000) return
+    lastProbeAtRef.current = now
     setProbingLocal(true)
     try {
-      const hit = await probeLocalLoopbackAgent()
+      const hit = await probeLocalLoopbackAgent(force)
       setLocalProbe(hit)
     } finally {
       setProbingLocal(false)
@@ -192,10 +165,20 @@ export function AgentUpdateChecker() {
   }, [])
 
   useEffect(() => {
-    if (auth.accessToken) {
-      void runLocalProbe()
+    if (!auth.accessToken) return
+    void runLocalProbe(true)
+    const onResume = () => {
+      if (document.hidden) return
+      void runLocalProbe(true)
+      void refetch()
     }
-  }, [auth.accessToken, runLocalProbe])
+    window.addEventListener('focus', onResume)
+    document.addEventListener('visibilitychange', onResume)
+    return () => {
+      window.removeEventListener('focus', onResume)
+      document.removeEventListener('visibilitychange', onResume)
+    }
+  }, [auth.accessToken, runLocalProbe, refetch])
 
   const latestVersion = normalizeVersion(data?.latestAgentVersion)
 
@@ -272,11 +255,16 @@ export function AgentUpdateChecker() {
       ? 'matched'
       : 'none'
 
-  const currentVersion = normalizeVersion(
-    localProbe?.version ||
-      matchedOwnDevice?.access?.agentVersion ||
-      matchedOwnDevice?.agentVersion
+  const probeVer = normalizeVersion(localProbe?.version)
+  const overviewVer = normalizeVersion(
+    matchedOwnDevice?.access?.agentVersion || matchedOwnDevice?.agentVersion
   )
+  const currentVersion =
+    probeVer && overviewVer && localProbe?.deviceId && matchedOwnDevice?.device === localProbe.deviceId
+      ? compareSemver(overviewVer, probeVer) > 0
+        ? overviewVer
+        : probeVer
+      : probeVer || overviewVer
   const isLegacyStatic =
     !localProbe && matchedOwnDevice?.source === 'static'
 
@@ -291,6 +279,25 @@ export function AgentUpdateChecker() {
     }
     return 'latest'
   })()
+
+  // While an update is pending, periodically re-probe the local agent so upgrading
+  // directly in the desktop app auto-clears the "本机可更新" badge without manual refresh.
+  useEffect(() => {
+    if (!auth.accessToken || status !== 'outdated') return
+    const id = window.setInterval(() => {
+      if (!document.hidden) {
+        void runLocalProbe(true)
+      }
+    }, 12_000)
+    return () => window.clearInterval(id)
+  }, [auth.accessToken, status, runLocalProbe])
+
+  useEffect(() => {
+    if (prevStatusRef.current === 'outdated' && status === 'latest' && currentVersion) {
+      toast.success(`本机灵域客户端已更新至 ${currentVersion}`)
+    }
+    prevStatusRef.current = status
+  }, [status, currentVersion])
 
   const origin =
     SR_CN_ENTRY_ORIGIN ||
@@ -314,7 +321,7 @@ export function AgentUpdateChecker() {
   }
 
   const recheckAll = async () => {
-    await Promise.all([runLocalProbe(), refetch()])
+    await Promise.all([runLocalProbe(true), refetch()])
   }
 
   const supportsAutoHotUpgrade = Boolean(

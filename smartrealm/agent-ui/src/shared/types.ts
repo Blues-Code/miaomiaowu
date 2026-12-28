@@ -180,12 +180,25 @@ export interface RemoteDeskSessionInfo {
   startedAt: number;
 }
 
+export interface NoticeItem {
+  id: number;
+  category: 'announcement' | 'security' | 'device' | 'update' | 'system' | string;
+  level: 'info' | 'warn' | 'critical' | string;
+  title: string;
+  body: string;
+  createdAt: number;
+  read: boolean;
+}
+
 export interface AgentState {
   needsEnroll?: boolean;
   theme?: ThemePref | string;
   meshMode?: string;
   autoUpgrade?: boolean;
   autoStart?: boolean;
+  desktopNotify?: boolean;
+  notices?: NoticeItem[];
+  unreadNoticeCount?: number;
   online?: boolean;
   version?: string;
   latestVersion?: string;

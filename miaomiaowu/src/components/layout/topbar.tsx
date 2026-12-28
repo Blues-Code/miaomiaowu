@@ -23,6 +23,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { NavIcon } from '@/components/layout/nav-icon'
 import { AgentUpdateChecker } from '@/components/agent-update-checker'
+import { NotificationBell } from '@/components/notification-bell'
 import { ThemeSwitch } from '@/components/theme-switch'
 import { UserMenu } from './user-menu'
 
@@ -266,6 +267,7 @@ export function Topbar() {
           className='flex shrink-0 items-center gap-1.5 pl-1 sm:gap-2.5 sm:pl-0'
         >
           <AgentUpdateChecker />
+          <NotificationBell />
           <button
             type='button'
             onClick={openCommandPalette}

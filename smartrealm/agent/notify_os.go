@@ -6,17 +6,41 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 )
 
-// notifyOS shows a native, non-intrusive desktop notification when the user's
-// SmartRealm subscription changes on the server so they can refresh their VPN client.
+var (
+	nativeNotifyMu   sync.RWMutex
+	nativeNotifyHook func(title, body string) bool
+)
+
+func setNativeNotifyHook(fn func(title, body string) bool) {
+	nativeNotifyMu.Lock()
+	nativeNotifyHook = fn
+	nativeNotifyMu.Unlock()
+}
+
+// notifyOS shows a native, non-intrusive desktop notification using the platform's
+// native notification API (macOS NSUserNotificationCenter with app icon, Windows Shell_NotifyIconW,
+// Linux notify-send) while honoring the user's desktop notification toggle.
 func notifyOS(title, body string) {
+	if !isDesktopNotifyEnabled() {
+		return
+	}
 	title = sanitizeNotifyText(title, 64)
 	body = sanitizeNotifyText(body, 180)
 	if title == "" || body == "" {
 		return
 	}
+
+	nativeNotifyMu.RLock()
+	hook := nativeNotifyHook
+	nativeNotifyMu.RUnlock()
+	if hook != nil && hook(title, body) {
+		return
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -30,9 +54,6 @@ func notifyOS(title, body string) {
 			return
 		}
 		cmd = exec.CommandContext(ctx, "notify-send", title, body)
-	case "windows":
-		ps := `Add-Type -AssemblyName System.Windows.Forms; $n = New-Object System.Windows.Forms.NotifyIcon; $n.Icon = [System.Drawing.SystemIcons]::Information; $n.Visible = $true; $n.ShowBalloonTip(6000, '` + escapePS(title) + `', '` + escapePS(body) + `', [System.Windows.Forms.ToolTipIcon]::Info); Start-Sleep -Seconds 6; $n.Dispose()`
-		cmd = exec.CommandContext(ctx, "powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps)
 	default:
 		return
 	}
@@ -56,8 +77,4 @@ func escapeAppleScript(s string) string {
 	s = strings.ReplaceAll(s, `\`, `\\`)
 	s = strings.ReplaceAll(s, `"`, `\"`)
 	return s
-}
-
-func escapePS(s string) string {
-	return strings.ReplaceAll(s, `'`, `''`)
 }

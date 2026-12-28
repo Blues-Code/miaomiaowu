@@ -1,4 +1,5 @@
-import type { AgentState, PanelTab } from '../../shared/types';
+import { useEffect, useRef, useState } from 'react';
+import type { AgentState, NoticeItem, PanelTab } from '../../shared/types';
 
 export const TAB_TITLES: Record<PanelTab, string> = {
   overview: '总览',
@@ -18,6 +19,23 @@ interface TopbarProps {
   onSelectTab: (tab: PanelTab) => void;
   onResumeRemote: () => void;
   onProbeExitGuard: () => void;
+  onReadNotice: (id: number) => void;
+}
+
+function fmtNoticeAgo(unixSec: number): string {
+  if (!unixSec) return '';
+  const diff = Math.max(0, Math.floor(Date.now() / 1000) - unixSec);
+  if (diff < 60) return '刚刚';
+  if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`;
+  return `${Math.floor(diff / 86400)} 天前`;
+}
+
+function noticeTag(n: NoticeItem): { text: string; cls: string } {
+  if (n.category === 'security') return { text: '安全', cls: 'pill-amber' };
+  if (n.category === 'update') return { text: '更新', cls: 'pill-green' };
+  if (n.category === 'device') return { text: '设备', cls: 'pill-blue' };
+  return { text: '公告', cls: 'pill-blue' };
 }
 
 export function Topbar({
@@ -28,6 +46,7 @@ export function Topbar({
   onSelectTab,
   onResumeRemote,
   onProbeExitGuard,
+  onReadNotice,
 }: TopbarProps) {
   const s = state || {};
   const m = s.mesh || {};
@@ -35,6 +54,22 @@ export function Topbar({
   const online = !!s.online;
   const activeIncoming = s.remote?.activeSessions || 0;
   const liveDeskCnt = s.remoteSessions?.length || localRemoteSessionCount;
+  const notices = s.notices || [];
+  const unreadCnt = s.unreadNoticeCount || 0;
+
+  const [bellOpen, setBellOpen] = useState(false);
+  const bellRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!bellOpen) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (bellRef.current && !bellRef.current.contains(e.target as Node)) {
+        setBellOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocDown);
+    return () => document.removeEventListener('mousedown', onDocDown);
+  }, [bellOpen]);
 
   return (
     <>
@@ -81,6 +116,67 @@ export function Topbar({
               <span>组网 {m.selfIP}</span>
             </button>
           ) : null}
+
+          <div className="topbar-bell-wrap" ref={bellRef}>
+            <button
+              type="button"
+              className={`topbar-bell${unreadCnt > 0 ? ' has-unread' : ''}`}
+              onClick={() => setBellOpen((v) => !v)}
+              data-tip={unreadCnt > 0 ? `有 ${unreadCnt} 条未读公告与通知` : '平台公告与通知'}
+              aria-label="平台公告与通知"
+            >
+              <svg viewBox="0 0 24 24" width={15} height={15} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
+                <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+              </svg>
+              {unreadCnt > 0 ? <span className="topbar-bell-badge">{unreadCnt > 9 ? '9+' : unreadCnt}</span> : null}
+            </button>
+
+            {bellOpen ? (
+              <div className="notice-popover">
+                <div className="notice-pop-head">
+                  <span>公告与通知</span>
+                  {unreadCnt > 0 ? (
+                    <button
+                      type="button"
+                      className="link-btn"
+                      onClick={() => onReadNotice(0)}
+                    >
+                      全部已读
+                    </button>
+                  ) : null}
+                </div>
+                <div className="notice-pop-list">
+                  {notices.length === 0 ? (
+                    <div className="notice-pop-empty">暂无平台公告或安全提醒</div>
+                  ) : (
+                    notices.map((n) => {
+                      const tg = noticeTag(n);
+                      return (
+                        <button
+                          key={n.id}
+                          type="button"
+                          className={`notice-pop-item${!n.read ? ' unread' : ''}`}
+                          onClick={() => {
+                            if (!n.read) onReadNotice(n.id);
+                          }}
+                        >
+                          <div className="notice-pop-row">
+                            <span className={`pill ${tg.cls}`} style={{ fontSize: 10, padding: '1px 6px' }}>
+                              {tg.text}
+                            </span>
+                            <span className="notice-pop-title">{n.title}</span>
+                            <span className="notice-pop-time">{fmtNoticeAgo(n.createdAt)}</span>
+                          </div>
+                          {n.body ? <div className="notice-pop-body">{n.body}</div> : null}
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            ) : null}
+          </div>
         </div>
       </header>
 

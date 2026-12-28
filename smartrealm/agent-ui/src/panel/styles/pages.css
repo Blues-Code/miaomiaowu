@@ -876,6 +876,68 @@
   }
   .sr-tip.show { opacity: 1; transform: translateY(0); }
 
+  /* ==================== Topbar Bell & Lightweight Announcement Banner ==================== */
+  .topbar-bell-wrap { position: relative; display: inline-flex; align-items: center; }
+  .topbar-bell {
+    position: relative; width: 28px; height: 28px; border-radius: 9px;
+    border: 1px solid var(--border); background: var(--card);
+    color: var(--text-2); display: inline-flex; align-items: center; justify-content: center;
+    cursor: pointer; transition: all 0.14s ease;
+  }
+  .topbar-bell:hover { border-color: var(--border-strong); color: var(--text); }
+  .topbar-bell.has-unread { border-color: rgba(239, 68, 68, 0.35); color: var(--text); }
+  .topbar-bell-badge {
+    position: absolute; top: -5px; right: -5px; min-width: 15px; height: 15px; padding: 0 4px;
+    border-radius: 99px; background: #ef4444; color: #fff;
+    font-size: 9.5px; font-weight: 700; line-height: 15px; text-align: center;
+    box-shadow: 0 2px 6px rgba(239, 68, 68, 0.35);
+  }
+  .notice-popover {
+    position: absolute; top: calc(100% + 8px); right: 0; width: 320px; z-index: 150;
+    border-radius: 13px; border: 1px solid var(--border); background: var(--card);
+    box-shadow: var(--shadow-md); overflow: hidden;
+  }
+  .notice-pop-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 9px 12px; border-bottom: 1px solid var(--border);
+    font-size: 12.5px; font-weight: 700; color: var(--text);
+  }
+  .notice-pop-list { max-height: 300px; overflow-y: auto; }
+  .notice-pop-empty { padding: 24px 12px; text-align: center; font-size: 12px; color: var(--text-3); }
+  .notice-pop-item {
+    display: block; width: 100%; text-align: left; border: none; border-bottom: 1px solid var(--border);
+    background: transparent; padding: 9px 12px; cursor: pointer; transition: background 0.14s;
+  }
+  .notice-pop-item:last-child { border-bottom: none; }
+  .notice-pop-item:hover { background: var(--card-2); }
+  .notice-pop-item.unread { background: rgba(14, 116, 144, 0.06); }
+  .notice-pop-row { display: flex; align-items: center; gap: 6px; }
+  .notice-pop-title {
+    flex: 1; min-width: 0; font-size: 12px; font-weight: 600; color: var(--text);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .notice-pop-time { font-size: 10.5px; color: var(--text-3); flex-shrink: 0; }
+  .notice-pop-body {
+    margin-top: 4px; font-size: 11.5px; line-height: 1.45; color: var(--text-2);
+    white-space: pre-line; word-break: break-word;
+  }
+  .notice-banner {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 9px 13px; margin-bottom: 12px; border-radius: 11px;
+    border: 1px solid rgba(14, 116, 144, 0.25); background: rgba(14, 116, 144, 0.08);
+  }
+  .notice-banner.warn {
+    border-color: rgba(217, 119, 6, 0.30); background: rgba(217, 119, 6, 0.09);
+  }
+  .notice-banner-main {
+    display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0;
+  }
+  .notice-banner-title { font-size: 12.5px; color: var(--text); flex-shrink: 0; }
+  .notice-banner-body {
+    font-size: 12px; color: var(--text-2); min-width: 0;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+
   /* ==================== Mini Popover Mode (?mode=mini) ==================== */
   .mini-shell {
     display: none; flex-direction: column; height: 100vh; width: 100vw;

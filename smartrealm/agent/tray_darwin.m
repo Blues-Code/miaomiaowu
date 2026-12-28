@@ -399,7 +399,7 @@ static SRPermDragHelper *gPermHelper = nil;
 }
 @end
 
-@interface SRAppDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate, NSPopoverDelegate, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate>
+@interface SRAppDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate, NSPopoverDelegate, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, NSUserNotificationCenterDelegate>
 @property (strong) NSStatusItem *statusItem;
 @property (strong) NSPopover *popover;
 @property (strong) WKWebView *popoverWebView;
@@ -682,6 +682,10 @@ static SRAppDelegate *srDelegate = nil;
         }
     }
     [self setupMainMenu];
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    [NSUserNotificationCenter defaultUserNotificationCenter].delegate = self;
+#pragma clang diagnostic pop
 
     // 1. Always-visible macOS Menu Bar Cloud-C icon with 4-state live status color dot -> opens compact NSPopover
     self.statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSSquareStatusItemLength];
@@ -1178,6 +1182,21 @@ static SRAppDelegate *srDelegate = nil;
     }
 }
 
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+- (BOOL)userNotificationCenter:(NSUserNotificationCenter *)center shouldPresentNotification:(NSUserNotification *)notification {
+    (void)center;
+    (void)notification;
+    return YES;
+}
+
+- (void)userNotificationCenter:(NSUserNotificationCenter *)center didActivateNotification:(NSUserNotification *)notification {
+    (void)center;
+    (void)notification;
+    [self showMainWindow:nil];
+}
+#pragma clang diagnostic pop
+
 @end
 
 void sr_mac_start(const char *panelURL, const void *iconBytes, int iconLen, const void *appIconBytes, int appIconLen, int autoShow) {
@@ -1334,6 +1353,24 @@ void sr_mac_hide_perm_drag_helper(void) {
             if (gPermHelper) {
                 [gPermHelper dismiss:nil];
             }
+        });
+    }
+}
+
+void sr_mac_notify(const char *title, const char *body) {
+    if (!title || !body) return;
+    @autoreleasepool {
+        NSString *t = [NSString stringWithUTF8String:title] ?: @"灵域 · CloudRealm";
+        NSString *b = [NSString stringWithUTF8String:body] ?: @"";
+        dispatch_async(dispatch_get_main_queue(), ^{
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+            NSUserNotification *n = [[NSUserNotification alloc] init];
+            n.title = t;
+            n.informativeText = b;
+            n.soundName = NSUserNotificationDefaultSoundName;
+            [[NSUserNotificationCenter defaultUserNotificationCenter] deliverNotification:n];
+#pragma clang diagnostic pop
         });
     }
 }

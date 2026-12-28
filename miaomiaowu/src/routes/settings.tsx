@@ -542,6 +542,7 @@ function SettingsPage() {
             </Card>
 
             <TwoFactorCard />
+            <OnlineSessionsCard />
             <PasskeyCard />
           </div>
         </div>
@@ -1001,6 +1002,125 @@ function PasskeyCard() {
             {register.isPending ? '添加中...' : '添加 passkey'}
           </Button>
         </div>
+      </CardContent>
+    </Card>
+  )
+}
+
+interface ActiveWebSession {
+  id: string
+  username: string
+  ip: string
+  device_label: string
+  created_at: string
+  last_seen: string
+  expires_at: string
+  current: boolean
+}
+
+function OnlineSessionsCard() {
+  const queryClient = useQueryClient()
+  const { data, isLoading } = useQuery({
+    queryKey: ['user-web-sessions'],
+    queryFn: async () => {
+      const res = await api.get<{
+        max_sessions: number
+        sessions: ActiveWebSession[]
+      }>('/api/user/sessions')
+      return res.data
+    },
+    staleTime: 15_000,
+  })
+
+  const revokeMutation = useMutation({
+    mutationFn: async (payload: { session_id?: string; all_others?: boolean }) => {
+      const res = await api.post<{ ok: boolean; revoked: number }>(
+        '/api/user/sessions/revoke',
+        payload
+      )
+      return res.data
+    },
+    onSuccess: (res, vars) => {
+      toast.success(
+        vars.all_others
+          ? `已下线其他 ${res.revoked || 0} 台在线设备`
+          : '已下线该登录会话'
+      )
+      void queryClient.invalidateQueries({ queryKey: ['user-web-sessions'] })
+    },
+    onError: (err) => {
+      handleServerError(err)
+      toast.error('下线会话失败')
+    },
+  })
+
+  const sessions = data?.sessions ?? []
+  const maxSessions = data?.max_sessions ?? 0
+  const otherCount = sessions.filter((s) => !s.current).length
+
+  return (
+    <Card>
+      <CardHeader className='flex flex-row items-start justify-between gap-2 space-y-0'>
+        <div className='space-y-1'>
+          <CardTitle>在线登录会话</CardTitle>
+          <CardDescription>
+            {maxSessions > 0
+              ? `当前账号最多允许 ${maxSessions} 个浏览器同时在线，超出时将自动下线最早会话。`
+              : '查看并随时下线本账号在其他浏览器或手机上的登录状态。'}
+          </CardDescription>
+        </div>
+        {otherCount > 0 && (
+          <Button
+            variant='outline'
+            size='sm'
+            disabled={revokeMutation.isPending}
+            onClick={() => revokeMutation.mutate({ all_others: true })}
+          >
+            下线其他 ({otherCount})
+          </Button>
+        )}
+      </CardHeader>
+      <CardContent className='space-y-2'>
+        {isLoading ? (
+          <p className='text-muted-foreground text-xs'>加载在线会话中…</p>
+        ) : sessions.length === 0 ? (
+          <p className='text-muted-foreground text-xs'>暂无在线会话记录。</p>
+        ) : (
+          sessions.map((sess) => (
+            <div
+              key={sess.id}
+              className='flex items-center justify-between gap-2 rounded-lg border p-2.5'
+            >
+              <div className='min-w-0'>
+                <div className='flex items-center gap-1.5 text-sm font-medium'>
+                  <span className='truncate'>
+                    {sess.device_label || '浏览器会话'}
+                  </span>
+                  {sess.current && (
+                    <span className='rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 shrink-0'>
+                      当前会话
+                    </span>
+                  )}
+                </div>
+                <div className='text-muted-foreground text-xs mt-0.5'>
+                  {sess.ip ? `IP ${sess.ip} · ` : ''}
+                  活跃于 {new Date(sess.last_seen).toLocaleString()}
+                </div>
+              </div>
+              {!sess.current && (
+                <Button
+                  variant='ghost'
+                  size='sm'
+                  className='text-destructive hover:text-destructive shrink-0'
+                  disabled={revokeMutation.isPending}
+                  onClick={() => revokeMutation.mutate({ session_id: sess.id })}
+                >
+                  下线
+                </Button>
+              )}
+            </div>
+          ))
+        )}
       </CardContent>
     </Card>
   )

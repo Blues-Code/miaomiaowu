@@ -3,19 +3,56 @@ package auth
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 )
 
+// SessionMeta carries optional client metadata attached to an authenticated session.
+type SessionMeta struct {
+	SessionID   string
+	IP          string
+	UserAgent   string
+	DeviceLabel string
+	CreatedAt   time.Time
+	LastSeen    time.Time
+}
+
+// SessionInfo is the safe public view of an active session (never exposes the raw bearer token).
+type SessionInfo struct {
+	ID          string    `json:"id"`
+	Username    string    `json:"username"`
+	IP          string    `json:"ip"`
+	DeviceLabel string    `json:"device_label"`
+	UserAgent   string    `json:"user_agent,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
+	LastSeen    time.Time `json:"last_seen"`
+	ExpiresAt   time.Time `json:"expires_at"`
+	Current     bool      `json:"current"`
+}
+
 type session struct {
-	username string
-	expiry   time.Time
+	id          string
+	username    string
+	ip          string
+	userAgent   string
+	deviceLabel string
+	createdAt   time.Time
+	lastSeen    time.Time
+	expiry      time.Time
+}
+
+func deriveSessionID(token string) string {
+	sum := sha256.Sum256([]byte("sr-sess-id:" + token))
+	return hex.EncodeToString(sum[:8])
 }
 
 type contextKey string
@@ -48,9 +85,15 @@ func (s *TokenStore) Issue(username string) (string, time.Time, error) {
 
 // IssueWithTTL creates a new token for the specified username with a custom TTL.
 func (s *TokenStore) IssueWithTTL(username string, ttl time.Duration) (string, time.Time, error) {
+	token, _, expiry, err := s.IssueSession(username, ttl, SessionMeta{})
+	return token, expiry, err
+}
+
+// IssueSession creates a new session token with attached client metadata and returns (token, sessionID, expiry, err).
+func (s *TokenStore) IssueSession(username string, ttl time.Duration, meta SessionMeta) (string, string, time.Time, error) {
 	username = strings.TrimSpace(username)
 	if username == "" {
-		return "", time.Time{}, errors.New("username is required")
+		return "", "", time.Time{}, errors.New("username is required")
 	}
 
 	if ttl <= 0 {
@@ -59,16 +102,38 @@ func (s *TokenStore) IssueWithTTL(username string, ttl time.Duration) (string, t
 
 	token, err := randomToken(32)
 	if err != nil {
-		return "", time.Time{}, err
+		return "", "", time.Time{}, err
 	}
 
-	expiry := time.Now().Add(ttl)
+	now := time.Now()
+	expiry := now.Add(ttl)
+	sid := strings.TrimSpace(meta.SessionID)
+	if sid == "" {
+		sid = deriveSessionID(token)
+	}
+	createdAt := meta.CreatedAt
+	if createdAt.IsZero() {
+		createdAt = now
+	}
+	lastSeen := meta.LastSeen
+	if lastSeen.IsZero() {
+		lastSeen = now
+	}
 
 	s.mu.Lock()
-	s.tokens[token] = session{username: username, expiry: expiry}
+	s.tokens[token] = session{
+		id:          sid,
+		username:    username,
+		ip:          strings.TrimSpace(meta.IP),
+		userAgent:   strings.TrimSpace(meta.UserAgent),
+		deviceLabel: strings.TrimSpace(meta.DeviceLabel),
+		createdAt:   createdAt,
+		lastSeen:    lastSeen,
+		expiry:      expiry,
+	}
 	s.mu.Unlock()
 
-	return token, expiry, nil
+	return token, sid, expiry, nil
 }
 
 func (s *TokenStore) Validate(token string) bool {
@@ -95,6 +160,11 @@ func (s *TokenStore) RevokeAll() {
 
 // LoadSession adds a session to the in-memory store. Used to restore sessions from database on startup.
 func (s *TokenStore) LoadSession(token, username string, expiry time.Time) {
+	s.LoadSessionWithMeta(token, username, expiry, SessionMeta{})
+}
+
+// LoadSessionWithMeta restores a persisted session along with its IP/device metadata.
+func (s *TokenStore) LoadSessionWithMeta(token, username string, expiry time.Time, meta SessionMeta) {
 	token = strings.TrimSpace(token)
 	username = strings.TrimSpace(username)
 	if token == "" || username == "" {
@@ -102,13 +172,179 @@ func (s *TokenStore) LoadSession(token, username string, expiry time.Time) {
 	}
 
 	// Skip expired sessions
-	if time.Now().After(expiry) {
+	now := time.Now()
+	if now.After(expiry) {
 		return
 	}
 
+	sid := strings.TrimSpace(meta.SessionID)
+	if sid == "" {
+		sid = deriveSessionID(token)
+	}
+	createdAt := meta.CreatedAt
+	if createdAt.IsZero() {
+		createdAt = now
+	}
+	lastSeen := meta.LastSeen
+	if lastSeen.IsZero() {
+		lastSeen = createdAt
+	}
+
 	s.mu.Lock()
-	s.tokens[token] = session{username: username, expiry: expiry}
+	s.tokens[token] = session{
+		id:          sid,
+		username:    username,
+		ip:          strings.TrimSpace(meta.IP),
+		userAgent:   strings.TrimSpace(meta.UserAgent),
+		deviceLabel: strings.TrimSpace(meta.DeviceLabel),
+		createdAt:   createdAt,
+		lastSeen:    lastSeen,
+		expiry:      expiry,
+	}
 	s.mu.Unlock()
+}
+
+// EnforceMaxSessions evicts the oldest active sessions for username when count exceeds maxSessions.
+// Returns the evicted raw tokens so the caller can also delete them from persistent storage.
+func (s *TokenStore) EnforceMaxSessions(username string, maxSessions int) []string {
+	username = strings.TrimSpace(username)
+	if username == "" || maxSessions <= 0 {
+		return nil
+	}
+	now := time.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	type entry struct {
+		token string
+		sess  session
+	}
+	var active []entry
+	for tok, sess := range s.tokens {
+		if sess.username != username {
+			continue
+		}
+		if now.After(sess.expiry) {
+			delete(s.tokens, tok)
+			continue
+		}
+		active = append(active, entry{token: tok, sess: sess})
+	}
+	if len(active) <= maxSessions {
+		return nil
+	}
+	// Evict least-recently-used / oldest sessions first.
+	sort.Slice(active, func(i, j int) bool {
+		if !active[i].sess.lastSeen.Equal(active[j].sess.lastSeen) {
+			return active[i].sess.lastSeen.Before(active[j].sess.lastSeen)
+		}
+		return active[i].sess.createdAt.Before(active[j].sess.createdAt)
+	})
+	excess := len(active) - maxSessions
+	evicted := make([]string, 0, excess)
+	for i := 0; i < excess; i++ {
+		delete(s.tokens, active[i].token)
+		evicted = append(evicted, active[i].token)
+	}
+	return evicted
+}
+
+// ListUserSessions returns all non-expired active sessions for username (newest active first).
+func (s *TokenStore) ListUserSessions(username, currentToken string) []SessionInfo {
+	username = strings.TrimSpace(username)
+	currentToken = strings.TrimSpace(currentToken)
+	now := time.Now()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	out := make([]SessionInfo, 0)
+	for tok, sess := range s.tokens {
+		if username != "" && sess.username != username {
+			continue
+		}
+		if now.After(sess.expiry) {
+			delete(s.tokens, tok)
+			continue
+		}
+		sid := sess.id
+		if sid == "" {
+			sid = deriveSessionID(tok)
+		}
+		out = append(out, SessionInfo{
+			ID:          sid,
+			Username:    sess.username,
+			IP:          sess.ip,
+			DeviceLabel: sess.deviceLabel,
+			UserAgent:   sess.userAgent,
+			CreatedAt:   sess.createdAt,
+			LastSeen:    sess.lastSeen,
+			ExpiresAt:   sess.expiry,
+			Current:     currentToken != "" && tok == currentToken,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Current != out[j].Current {
+			return out[i].Current
+		}
+		return out[i].LastSeen.After(out[j].LastSeen)
+	})
+	return out
+}
+
+// RevokeSessionByID revokes one session matching username (if non-empty) and opaque sessionID.
+func (s *TokenStore) RevokeSessionByID(username, sessionID string) (string, bool) {
+	username = strings.TrimSpace(username)
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return "", false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for tok, sess := range s.tokens {
+		if username != "" && sess.username != username {
+			continue
+		}
+		sid := sess.id
+		if sid == "" {
+			sid = deriveSessionID(tok)
+		}
+		if sid == sessionID {
+			delete(s.tokens, tok)
+			return tok, true
+		}
+	}
+	return "", false
+}
+
+// RevokeOtherSessions revokes every session belonging to username except keepToken.
+func (s *TokenStore) RevokeOtherSessions(username, keepToken string) []string {
+	username = strings.TrimSpace(username)
+	keepToken = strings.TrimSpace(keepToken)
+	if username == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var evicted []string
+	for tok, sess := range s.tokens {
+		if sess.username == username && tok != keepToken {
+			delete(s.tokens, tok)
+			evicted = append(evicted, tok)
+		}
+	}
+	return evicted
+}
+
+// SessionTokenFromRequest extracts the caller's bearer token from header or query param.
+func SessionTokenFromRequest(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if tok := strings.TrimSpace(r.Header.Get(AuthHeader)); tok != "" {
+		return tok
+	}
+	return strings.TrimSpace(r.URL.Query().Get("token"))
 }
 
 // UpdateUsername rewrites in-memory sessions from oldUsername to newUsername.
@@ -122,7 +358,8 @@ func (s *TokenStore) UpdateUsername(oldUsername, newUsername string) {
 	s.mu.Lock()
 	for token, sess := range s.tokens {
 		if sess.username == oldUsername {
-			s.tokens[token] = session{username: newUsername, expiry: sess.expiry}
+			sess.username = newUsername
+			s.tokens[token] = sess
 		}
 	}
 	s.mu.Unlock()
@@ -159,9 +396,15 @@ func (s *TokenStore) Lookup(token string) (string, bool) {
 		return "", false
 	}
 
-	if time.Now().After(session.expiry) {
+	now := time.Now()
+	if now.After(session.expiry) {
 		delete(s.tokens, token)
 		return "", false
+	}
+
+	if now.Sub(session.lastSeen) > 30*time.Second {
+		session.lastSeen = now
+		s.tokens[token] = session
 	}
 
 	return session.username, true

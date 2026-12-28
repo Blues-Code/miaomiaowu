@@ -124,9 +124,12 @@ type trayState struct {
 	NeedsEnroll     bool               `json:"needsEnroll,omitempty"`
 	Theme           string             `json:"theme,omitempty"`
 	MeshMode        string             `json:"meshMode,omitempty"` // off | builtin
-	AutoUpgrade     bool               `json:"autoUpgrade"`
-	AutoStart       bool               `json:"autoStart"`
-	Online          bool               `json:"online"`
+	AutoUpgrade       bool               `json:"autoUpgrade"`
+	AutoStart         bool               `json:"autoStart"`
+	DesktopNotify     bool               `json:"desktopNotify"`
+	Notices           []trayNoticeItem   `json:"notices,omitempty"`
+	UnreadNoticeCount int                `json:"unreadNoticeCount,omitempty"`
+	Online            bool               `json:"online"`
 	Version         string             `json:"version"`
 	LatestVersion   string             `json:"latestVersion,omitempty"`
 	UpdateAvailable bool               `json:"updateAvailable,omitempty"`
@@ -218,6 +221,8 @@ type trayCallbacks struct {
 	GetMeshMode           func() string
 	OnSetAutoUpgrade      func(enabled bool)
 	GetAutoUpgrade        func() bool
+	OnSetDesktopNotify    func(enabled bool)
+	GetDesktopNotify      func() bool
 	OnSetAutoStart        func(enabled bool) error
 	GetAutoStart          func() bool
 	GetLatestVersion       func() string
@@ -1810,6 +1815,12 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		if cb.GetAutoStart != nil {
 			st.AutoStart = cb.GetAutoStart()
 		}
+		if cb.GetDesktopNotify != nil {
+			st.DesktopNotify = cb.GetDesktopNotify()
+		} else {
+			st.DesktopNotify = isDesktopNotifyEnabled()
+		}
+		st.Notices, st.UnreadNoticeCount = snapshotPlatformNotices()
 		if cb.GetLatestVersion != nil {
 			if lv := strings.TrimSpace(cb.GetLatestVersion()); lv != "" {
 				st.LatestVersion = lv
@@ -2283,6 +2294,7 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			Title             string `json:"title"`
 			Text              string `json:"text"`
 			Group             string `json:"group"`
+			NoticeID          int64  `json:"noticeId"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "bad request", http.StatusBadRequest)
@@ -2456,6 +2468,12 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			if cb.OnSetAutoUpgrade != nil && req.Enabled != nil {
 				cb.OnSetAutoUpgrade(*req.Enabled)
 			}
+		case "setDesktopNotify":
+			if cb.OnSetDesktopNotify != nil && req.Enabled != nil {
+				cb.OnSetDesktopNotify(*req.Enabled)
+			}
+		case "readNotice":
+			markPlatformNoticeRead(req.NoticeID)
 		case "setAutoStart":
 			if cb.OnSetAutoStart != nil && req.Enabled != nil {
 				if err := cb.OnSetAutoStart(*req.Enabled); err != nil {

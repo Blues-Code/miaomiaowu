@@ -200,7 +200,7 @@ var (
 	subAlertLast = make(map[string]int64)
 )
 
-func notifySubscriptionSecurityAlert(username, title, msg, dedupKey string) {
+func notifySubscriptionSecurityAlert(repo *storage.TrafficRepository, username, title, msg, dedupKey string) {
 	now := time.Now().Unix()
 	subAlertMu.Lock()
 	if last, ok := subAlertLast[dedupKey]; ok && now-last < 900 {
@@ -211,6 +211,7 @@ func notifySubscriptionSecurityAlert(username, title, msg, dedupKey string) {
 	subAlertMu.Unlock()
 
 	logger.Warn("[SubSecurity] "+title, "user", username, "detail", msg)
+	go EmitSystemNotification(repo, username, "security", "warn", title, msg, "/subscribe-files")
 	if n := GetNotifier(); n != nil {
 		go n.Send(context.Background(), notify.Event{
 			Type:    notify.EventSubscribeFetch,
@@ -285,6 +286,7 @@ func (h *SubscriptionHandler) enforceSubscriptionSecurityPolicy(
 			h.recordVisitWithInfo(r, fid, username, info)
 		}
 		notifySubscriptionSecurityAlert(
+			h.repo,
 			username,
 			"订阅拦截：未授权裸链拉取",
 			fmt.Sprintf("用户 `%s` 的订阅 `%s` 处于严格设备授权模式，已拦截未授权拉取\n来源 IP: %s\n客户端: %s", username, displayName, ip, client),
@@ -315,6 +317,7 @@ func (h *SubscriptionHandler) enforceSubscriptionSecurityPolicy(
 						h.recordVisitWithInfo(r, fid, username, info)
 					}
 					notifySubscriptionSecurityAlert(
+						h.repo,
 						username,
 						"订阅拦截：疑似多人共享（24h IP 超限）",
 						fmt.Sprintf("用户 `%s` 的订阅 `%s` 24小时内已从 %d 个不同公网 IP 拉取（上限 %d），已自动拦截新 IP `%s`（%s）", username, displayName, nextCount, policy.MaxIPs24h, ip, client),
@@ -327,6 +330,7 @@ func (h *SubscriptionHandler) enforceSubscriptionSecurityPolicy(
 				info.VisitStatus = "alert_multi_ip"
 				info.VisitReason = fmt.Sprintf("24h 来源 IP 超出警戒值 (%d/%d)", nextCount, policy.MaxIPs24h)
 				notifySubscriptionSecurityAlert(
+					h.repo,
 					username,
 					"订阅异常预警：24h 多 IP 拉取",
 					fmt.Sprintf("用户 `%s` 的订阅 `%s` 24小时内出现第 %d 个不同公网 IP `%s`（警戒值 %d，客户端 %s），请核实是否存在链接外泄", username, displayName, nextCount, ip, policy.MaxIPs24h, client),

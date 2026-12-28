@@ -19,6 +19,7 @@ void sr_mac_window_mode(const char *mode);
 void sr_mac_show_popover(void);
 void sr_mac_show_perm_drag_helper(const char *kind, const char *appPath);
 void sr_mac_hide_perm_drag_helper(void);
+void sr_mac_notify(const char *title, const char *body);
 void sr_mac_stop(void);
 */
 import "C"
@@ -432,6 +433,21 @@ func runWithTray(ctx context.Context, cancel context.CancelFunc, headless bool, 
 	onTrayStatusMode = setMacStatusMode
 	onTrayMenuUpdate = setMacTooltip
 	trayMu.Unlock()
+
+	setNativeNotifyHook(func(title, body string) bool {
+		trayMu.Lock()
+		active := trayActive
+		trayMu.Unlock()
+		if !active {
+			return false
+		}
+		ct := C.CString(title)
+		cb := C.CString(body)
+		defer C.free(unsafe.Pointer(ct))
+		defer C.free(unsafe.Pointer(cb))
+		C.sr_mac_notify(ct, cb)
+		return true
+	})
 
 	go func() {
 		worker()

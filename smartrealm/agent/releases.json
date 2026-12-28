@@ -2,6 +2,21 @@
   "schema": 1,
   "releases": [
     {
+      "version": "v2.6.7",
+      "date": "2026-12-28",
+      "title": "桌面端接入平台公告与原生系统通知（macOS 应用图标通知 / Windows 原生托盘弹窗）",
+      "items": [
+        {
+          "type": "feat",
+          "text": "新增轻量化站内公告联动：总览页顶部仅在有未读平台公告/安全提醒时展示单行可关闭公告条，右上角新增克制的消息铃铛与未读角标，点击可随时回看公告并标记已读"
+        },
+        {
+          "type": "perf",
+          "text": "全面升级跨平台系统原生通知：macOS 改用 Cocoa NSUserNotificationCenter（显示灵域自身图标与名称，点击直达主窗）；Windows 改用原生 Win32 Shell_NotifyIconW 进程内直发，告别慢速 PowerShell 子进程；系统设置新增「桌面系统通知」静音开关"
+        }
+      ]
+    },
+    {
       "version": "v2.6.6",
       "date": "2026-12-28",
       "title": "异地组网「P2P 直连 / 国内中继」链路状态新增悬浮提示说明",

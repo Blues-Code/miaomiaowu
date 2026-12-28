@@ -287,22 +287,65 @@ func issueLoginSession(w http.ResponseWriter, r *http.Request, tokens *auth.Toke
 		ttl = 24 * time.Hour
 	}
 
-	token, expiry, err := tokens.IssueWithTTL(user.Username, ttl)
+	clientIP := GetClientIP(r)
+	ua := strings.TrimSpace(r.UserAgent())
+	devLabel := ParseDeviceLabelFromUA(ua)
+	now := time.Now()
+
+	token, sessionID, expiry, err := tokens.IssueSession(user.Username, ttl, auth.SessionMeta{
+		IP:          clientIP,
+		UserAgent:   ua,
+		DeviceLabel: devLabel,
+		CreatedAt:   now,
+		LastSeen:    now,
+	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
 
 	if repo != nil {
-		if err := repo.CreateSession(r.Context(), token, user.Username, expiry); err != nil {
+		if err := repo.CreateSessionWithMeta(r.Context(), token, user.Username, expiry, storage.SessionMeta{
+			SessionID:   sessionID,
+			IP:          clientIP,
+			UserAgent:   ua,
+			DeviceLabel: devLabel,
+			LastSeen:    now,
+		}); err != nil {
 			logger.Warn("[认证] 会话持久化失败", "username", user.Username, "error", err)
 		}
 	}
 
-	clientIP := GetClientIP(r)
+	// Enforce per-user concurrent web session limit (auto-evict oldest idle sessions).
+	maxSess := resolveUserMaxSessions(r.Context(), repo, user.Username)
+	if maxSess > 0 {
+		if evicted := tokens.EnforceMaxSessions(user.Username, maxSess); len(evicted) > 0 {
+			for _, oldTok := range evicted {
+				if repo != nil {
+					_ = repo.DeleteSession(r.Context(), oldTok)
+				}
+			}
+			logger.Info("[会话管理] 超过单账号并发会话上限，已自动下线最早会话",
+				"username", user.Username,
+				"max_sessions", maxSess,
+				"evicted", len(evicted),
+			)
+			go EmitSystemNotification(
+				repo,
+				user.Username,
+				"security",
+				"warn",
+				"新设备登录，已自动下线较早会话",
+				fmt.Sprintf("设备「%s」（IP: %s）刚刚登录。因账号同时在线上限为 %d 台，系统已自动下线 %d 个较早会话；如非本人操作请立即修改密码。", devLabel, clientIP, maxSess, len(evicted)),
+				"/settings",
+			)
+		}
+	}
+
 	logger.Info("🔐 [LOGIN_OK] 登录成功",
 		"username", user.Username,
 		"client_ip", clientIP,
+		"device", devLabel,
 		"remember_me", rememberMe,
 		"expires_at", expiry.Format("2006-01-02 15:04:05"))
 
@@ -310,7 +353,7 @@ func issueLoginSession(w http.ResponseWriter, r *http.Request, tokens *auth.Toke
 		go n.Send(r.Context(), notify.Event{
 			Type:    notify.EventLogin,
 			Title:   "登录通知",
-			Message: fmt.Sprintf("用户 `%s` 登录成功\nIP: `%s`", user.Username, clientIP),
+			Message: fmt.Sprintf("用户 `%s` 登录成功\n设备: %s\nIP: `%s`", user.Username, devLabel, clientIP),
 		})
 	}
 

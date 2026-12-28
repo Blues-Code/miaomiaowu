@@ -679,6 +679,33 @@ export function PanelApp() {
     doAction('setAutoUpgrade', next ? '已开启自动静默更新' : '已关闭自动静默更新', { enabled: next });
   }, [doAction]);
 
+  const toggleDesktopNotify = useCallback(() => {
+    const cur = stateRef.current;
+    if (!cur) return;
+    const next = !(cur.desktopNotify !== false);
+    setState((prev) => (prev ? { ...prev, desktopNotify: next } : prev));
+    doAction('setDesktopNotify', next ? '已开启桌面系统通知' : '已关闭桌面系统通知', { enabled: next });
+  }, [doAction]);
+
+  const readNotice = useCallback(
+    async (id: number) => {
+      setState((prev) => {
+        if (!prev) return prev;
+        const nextNotices = (prev.notices || []).map((n) =>
+          id === 0 || n.id === id ? { ...n, read: true } : n,
+        );
+        const unread = nextNotices.filter((n) => !n.read).length;
+        return { ...prev, notices: nextNotices, unreadNoticeCount: unread };
+      });
+      try {
+        await apiPost('/api/action', { action: 'readNotice', noticeId: id });
+      } catch {
+        // ignore transient error
+      }
+    },
+    [],
+  );
+
   const checkAppUpdate = useCallback(async () => {
     if (checkingUpdate) return;
     setCheckingUpdate(true);
@@ -857,6 +884,7 @@ export function PanelApp() {
             onSelectTab={selectTab}
             onResumeRemote={() => resumeRemote()}
             onProbeExitGuard={() => doAction('probeExitGuard', '正在立即实测固定出口…')}
+            onReadNotice={(id) => void readNotice(id)}
           />
 
           {activeTab === 'overview' && (
@@ -878,6 +906,7 @@ export function PanelApp() {
                 onResumeRemote={resumeRemote}
                 onOpenConnectModal={() => setConnectModalOpen(true)}
                 onSetMeshMode={setMeshMode}
+                onReadNotice={(id) => void readNotice(id)}
               />
             )}
 
@@ -945,6 +974,7 @@ export function PanelApp() {
                 onToggleMesh={toggleBuiltinMesh}
                 onToggleAutoStart={toggleAutoStart}
                 onToggleAutoUpgrade={toggleAutoUpgrade}
+                onToggleDesktopNotify={toggleDesktopNotify}
                 onCheckUpdate={checkAppUpdate}
                 onOpenUpdateModal={() => {
                   loadReleaseNotes(false);

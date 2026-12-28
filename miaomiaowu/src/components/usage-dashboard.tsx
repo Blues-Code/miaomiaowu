@@ -37,6 +37,7 @@ import {
 } from "./mobile-devices-panel";
 import { profileQueryFn } from "@/lib/profile";
 import { api } from "@/lib/api";
+import { useLocalAgentDeviceId } from "@/lib/local-agent";
 import { SR_TARGET_IP } from "@/lib/smartrealm-config";
 import { personalUsage } from "./personal-usage";
 import { Chain, Overview, Trends, type Status } from "./monitor";
@@ -293,6 +294,7 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
   }
   const snapshot = monitor.isError ? undefined : monitor.data;
   const [selected, select] = useState<number | null>(null);
+  const localAgentDeviceId = useLocalAgentDeviceId(true);
   const [trendDeviceId, setTrendDeviceId] = useState<string | null>(null);
   const [expandedRow, setExpandedRow] = useState<number | null>(null);
   const [drawerFocus, setDrawerFocus] = useState<Record<number, string>>({});
@@ -1272,6 +1274,9 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
             const client = live?.clients[focusedRow.id];
             const rawDevices = client?.devices ?? [];
             const devices = [...rawDevices].sort((a, b) => {
+              const aSelf = Boolean(localAgentDeviceId && a.device === localAgentDeviceId);
+              const bSelf = Boolean(localAgentDeviceId && b.device === localAgentDeviceId);
+              if (aSelf !== bSelf) return aSelf ? -1 : 1;
               const aFresh = live ? live.time - a.received <= DESKTOP_FRESH_SECS : false;
               const bFresh = live ? live.time - b.received <= DESKTOP_FRESH_SECS : false;
               if (aFresh !== bFresh) return aFresh ? -1 : 1;
@@ -1566,6 +1571,22 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                               <span className="truncate">
                                 {d.displayName || "Mac"}
                               </span>
+                              {localAgentDeviceId && d.device === localAgentDeviceId && (
+                                <span
+                                  style={{
+                                    fontSize: 10,
+                                    lineHeight: 1,
+                                    padding: "2px 5px",
+                                    borderRadius: 999,
+                                    background: "color-mix(in srgb, var(--primary) 16%, transparent)",
+                                    color: "var(--primary)",
+                                    fontWeight: 700,
+                                    flexShrink: 0,
+                                  }}
+                                >
+                                  本机
+                                </span>
+                              )}
                               {fresh && score != null ? (
                                 <em>{score.toFixed(1)}</em>
                               ) : fresh && lat > 0 ? (

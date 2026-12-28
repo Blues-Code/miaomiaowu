@@ -64,7 +64,14 @@ func main() {
 		logger.Warn("从数据库加载会话失败", "error", err)
 	} else {
 		for _, session := range sessions {
-			tokenStore.LoadSession(session.Token, session.Username, session.ExpiresAt)
+			tokenStore.LoadSessionWithMeta(session.Token, session.Username, session.ExpiresAt, auth.SessionMeta{
+				SessionID:   session.SessionID,
+				IP:          session.IP,
+				UserAgent:   session.UserAgent,
+				DeviceLabel: session.DeviceLabel,
+				CreatedAt:   session.CreatedAt,
+				LastSeen:    session.LastSeen,
+			})
 		}
 		logger.Info("会话加载完成", "count", len(sessions))
 	}
@@ -188,6 +195,14 @@ func main() {
 	// 订阅安全策略:严格设备授权模式、设备配额上限、24h 多 IP 监控/自动拦截与临时裸链放行(见 handler/subscription_security.go)
 	mux.Handle("/api/admin/users/subscription-policy", auth.RequireAdmin(tokenStore, userRepo, handler.NewUserSubscriptionPolicyHandler(repo)))
 	mux.Handle("/api/admin/users/reset-token", auth.RequireAdmin(tokenStore, userRepo, handler.NewAdminResetUserTokenHandler(repo)))
+	mux.Handle("/api/admin/users/sessions", auth.RequireAdmin(tokenStore, userRepo, handler.NewAdminSessionsHandler(tokenStore, repo)))
+	mux.Handle("/api/admin/users/sessions/revoke", auth.RequireAdmin(tokenStore, userRepo, handler.NewAdminSessionRevokeHandler(tokenStore, repo)))
+	mux.Handle("/api/admin/notifications/broadcast", auth.RequireAdmin(tokenStore, userRepo, handler.NewAdminNotificationBroadcastHandler(repo)))
+	mux.Handle("/api/admin/notifications", auth.RequireAdmin(tokenStore, userRepo, handler.NewAdminNotificationDeleteHandler(repo)))
+	mux.Handle("/api/user/sessions", auth.RequireToken(tokenStore, handler.NewUserSessionsHandler(tokenStore, repo)))
+	mux.Handle("/api/user/sessions/revoke", auth.RequireToken(tokenStore, handler.NewUserSessionRevokeHandler(tokenStore, repo)))
+	mux.Handle("/api/notifications", auth.RequireToken(tokenStore, handler.NewNotificationsListHandler(repo)))
+	mux.Handle("/api/notifications/read", auth.RequireToken(tokenStore, handler.NewNotificationsReadHandler(repo)))
 	mux.Handle("/api/admin/users/", auth.RequireAdmin(tokenStore, userRepo, handler.NewUserSubscriptionsHandler(repo)))
 	securityLogHandler := handler.NewSecurityLogHandler(repo)
 	mux.Handle("/api/admin/security/", auth.RequireAdmin(tokenStore, userRepo, securityLogHandler))

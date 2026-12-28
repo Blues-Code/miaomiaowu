@@ -894,6 +894,12 @@ END;
 	if err := r.ensureSubscriptionSecuritySchema(); err != nil {
 		return fmt.Errorf("migrate subscription_security: %w", err)
 	}
+	if err := r.ensureSessionsMetaSchema(); err != nil {
+		return fmt.Errorf("migrate sessions_meta: %w", err)
+	}
+	if err := r.ensureNotificationsSchema(); err != nil {
+		return fmt.Errorf("migrate notifications: %w", err)
+	}
 
 	// 用户-订阅关联表（多对多关系）
 	// 关联到 subscribe_files 表
@@ -3627,10 +3633,15 @@ func (r *TrafficRepository) RenameUser(ctx context.Context, oldUsername, newUser
 
 // Session represents an authenticated session stored in the database.
 type Session struct {
-	Token     string
-	Username  string
-	ExpiresAt time.Time
-	CreatedAt time.Time
+	Token       string
+	SessionID   string
+	Username    string
+	IP          string
+	UserAgent   string
+	DeviceLabel string
+	ExpiresAt   time.Time
+	CreatedAt   time.Time
+	LastSeen    time.Time
 }
 
 // CreateSession persists a new session to the database.
@@ -3700,7 +3711,7 @@ func (r *TrafficRepository) LoadSessions(ctx context.Context) ([]Session, error)
 		return nil, errors.New("traffic repository not initialized")
 	}
 
-	const stmt = `SELECT token, username, expires_at, created_at FROM sessions WHERE expires_at > datetime('now') ORDER BY created_at ASC`
+	const stmt = `SELECT token, COALESCE(session_id,''), username, COALESCE(ip,''), COALESCE(user_agent,''), COALESCE(device_label,''), expires_at, created_at, COALESCE(last_seen, created_at) FROM sessions WHERE expires_at > datetime('now') ORDER BY created_at ASC`
 	rows, err := r.db.QueryContext(ctx, stmt)
 	if err != nil {
 		return nil, fmt.Errorf("load sessions: %w", err)
@@ -3710,7 +3721,7 @@ func (r *TrafficRepository) LoadSessions(ctx context.Context) ([]Session, error)
 	var sessions []Session
 	for rows.Next() {
 		var session Session
-		if err := rows.Scan(&session.Token, &session.Username, &session.ExpiresAt, &session.CreatedAt); err != nil {
+		if err := rows.Scan(&session.Token, &session.SessionID, &session.Username, &session.IP, &session.UserAgent, &session.DeviceLabel, &session.ExpiresAt, &session.CreatedAt, &session.LastSeen); err != nil {
 			return nil, fmt.Errorf("scan session: %w", err)
 		}
 		sessions = append(sessions, session)

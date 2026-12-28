@@ -266,9 +266,19 @@ export function NotifyPanel({
         { timeout: 30000 }
       )
       if (res.data?.ok) {
-        toast.success(res.data.detail || '已群发给全部绑定个人微信成员')
+        await api
+          .post('/api/admin/notifications/broadcast', {
+            title: broadcastTitle.trim() || '灵域系统公告',
+            body: broadcastMsg.trim(),
+            category: 'announcement',
+            level: 'info',
+            username: '',
+          })
+          .catch(() => {})
+        toast.success(res.data.detail || '已群发并同步至站内与桌面公告')
         setBroadcastMsg('')
         await qc.invalidateQueries({ queryKey: ['sr-overview'] })
+        await qc.invalidateQueries({ queryKey: ['in-app-notifications'] })
       } else {
         toast.error(res.data?.detail || '群发失败')
       }

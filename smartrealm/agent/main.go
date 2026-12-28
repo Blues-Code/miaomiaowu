@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion          = "2.6.6"
+	agentVersion          = "2.6.7"
 	localStatusListenAddr = "127.0.0.1:28931"
 	probeEndpoint         = "https://www.gstatic.com/generate_204"
 	routeSuffix           = " → SmartRealm"
@@ -465,6 +465,7 @@ type AgentConfig struct {
 	MeshSharedPorts         []meshSharedPort `json:"meshSharedPorts,omitempty"`
 	MeshDropDir             string           `json:"meshDropDir,omitempty"`
 	DisableAutoUpgrade      bool   `json:"disableAutoUpgrade,omitempty"`
+	DisableDesktopNotify    bool   `json:"disableDesktopNotify,omitempty"`
 	Theme                   string `json:"theme,omitempty"`
 	RemoteEnabled           bool   `json:"remoteEnabled,omitempty"`
 	RemotePermEnabled       bool   `json:"remotePermEnabled,omitempty"`
@@ -2231,6 +2232,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 
 	log.Printf("smartrealm-agent v%s started (device=%s os=%s/%s autoUpgrade=%v) — following v2rayN/Mihomo state",
 		agentVersion, cfg.DeviceID[:8], runtime.GOOS, runtime.GOARCH, !cfg.DisableAutoUpgrade)
+	setDesktopNotifyEnabled(!cfg.DisableDesktopNotify)
 	if runtime.GOOS == "darwin" {
 		disableDarwinLaunchKeepAlive()
 	}
@@ -2876,6 +2878,20 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			cfgMu.RUnlock()
 			return v
 		},
+		OnSetDesktopNotify: func(enabled bool) {
+			cfgMu.Lock()
+			cfg.DisableDesktopNotify = !enabled
+			_ = saveConfig(*cfgPath, cfg)
+			cfgMu.Unlock()
+			setDesktopNotifyEnabled(enabled)
+			log.Printf("settings: desktopNotify=%v", enabled)
+		},
+		GetDesktopNotify: func() bool {
+			cfgMu.RLock()
+			v := !cfg.DisableDesktopNotify
+			cfgMu.RUnlock()
+			return v
+		},
 		GetAutoStart: func() bool {
 			return isLoginAutostartEnabled()
 		},
@@ -3437,13 +3453,17 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 						}
 					} else if len(respBody) > 2 {
 						var ack struct {
-							LatestVersion   string `json:"latestVersion"`
-							SubRevision     string `json:"subRevision"`
-							SubSummary      string `json:"subSummary"`
-							SubURL          string `json:"subUrl"`
-							WebRemotePubKey string `json:"webRemotePubKey"`
+							LatestVersion   string           `json:"latestVersion"`
+							SubRevision     string           `json:"subRevision"`
+							SubSummary      string           `json:"subSummary"`
+							SubURL          string           `json:"subUrl"`
+							WebRemotePubKey string           `json:"webRemotePubKey"`
+							Notices         []trayNoticeItem `json:"notices"`
 						}
 						if json.Unmarshal(respBody, &ack) == nil {
+							if ack.Notices != nil {
+								updatePlatformNotices(ack.Notices)
+							}
 							if pk := strings.TrimSpace(ack.WebRemotePubKey); pk != "" {
 								remoteMgr.SetWebRemotePubKey(pk)
 								if cfg.WebRemotePubKey != pk {
