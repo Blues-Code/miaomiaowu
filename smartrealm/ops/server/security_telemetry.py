@@ -649,6 +649,7 @@ def query_security_analytics(
             claude_tp_hits += int(r["claude_tp_hits"] or 0)
             claude_intercepted += int(r["claude_intercepted"] or 0)
 
+        order_sql = "(SUM(upload) + SUM(download)) DESC, hits DESC" if _clean_str(req.get("sortBy"), 16) == "bytes" else "hits DESC, last_seen DESC"
         top_domains_rows = db.execute(
             f"""
             SELECT host, track,
@@ -662,15 +663,38 @@ def query_security_analytics(
                    SUM(claude_intercepted) AS claude_intercepted,
                    MAX(last_rule) AS last_rule,
                    MAX(descendant_of) AS descendant_of,
+                   GROUP_CONCAT(processes_json, '|||') AS procs_blob,
                    COUNT(DISTINCT device_id) AS device_count
             FROM domain_daily_stats
             WHERE {dom_where}
             GROUP BY host, track
-            ORDER BY hits DESC, last_seen DESC
-            LIMIT 100
+            ORDER BY {order_sql}
+            LIMIT 120
             """,
             dom_params,
         ).fetchall()
+
+        def _unpack_procs(blob: Any, limit: int = 8) -> List[str]:
+            out: List[str] = []
+            seen: set = set()
+            for part in str(blob or "").split("|||"):
+                part = part.strip()
+                if not part:
+                    continue
+                try:
+                    arr = json.loads(part)
+                except Exception:
+                    continue
+                if isinstance(arr, list):
+                    for item in arr:
+                        s = str(item or "").strip()
+                        if s and s not in seen:
+                            seen.add(s)
+                            out.append(s)
+                            if len(out) >= limit:
+                                return out
+            return out
+
         top_domains = [
             {
                 "host": r["host"],
@@ -685,10 +709,144 @@ def query_security_analytics(
                 "claudeIntercepted": int(r["claude_intercepted"] or 0),
                 "lastRule": r["last_rule"] or "",
                 "descendantOf": r["descendant_of"] or "",
+                "processes": _unpack_procs(r["procs_blob"]),
                 "deviceCount": int(r["device_count"] or 0),
             }
             for r in top_domains_rows
         ]
+
+        # 1b. Heavy bandwidth domains (top 20 by bytes) for Guard Vampire & Fast Offload Radar
+        heavy_rows = db.execute(
+            f"""
+            SELECT host, track,
+                   SUM(hit_count) AS hits,
+                   SUM(upload) AS up,
+                   SUM(download) AS down,
+                   MAX(claude_protected) AS claude_protected,
+                   MAX(claude_third_party) AS claude_third_party,
+                   SUM(claude_intercepted) AS claude_intercepted,
+                   MAX(last_rule) AS last_rule,
+                   GROUP_CONCAT(processes_json, '|||') AS procs_blob
+            FROM domain_daily_stats
+            WHERE {where_sql}
+            GROUP BY host, track
+            ORDER BY (SUM(upload) + SUM(download)) DESC
+            LIMIT 24
+            """,
+            params,
+        ).fetchall()
+        top_heavy_domains = [
+            {
+                "host": r["host"],
+                "track": r["track"],
+                "hitCount": int(r["hits"] or 0),
+                "upload": int(r["up"] or 0),
+                "download": int(r["down"] or 0),
+                "bytes": int(r["up"] or 0) + int(r["down"] or 0),
+                "claudeProtected": bool(r["claude_protected"]),
+                "claudeThirdParty": bool(r["claude_third_party"]),
+                "claudeIntercepted": int(r["claude_intercepted"] or 0),
+                "lastRule": r["last_rule"] or "",
+                "processes": _unpack_procs(r["procs_blob"], 6),
+            }
+            for r in heavy_rows
+        ]
+
+        # 1c. AI Ecosystem Guard Coverage (Claude / OpenAI & ChatGPT / Gemini / Cursor / Copilot / Perplexity & Others)
+        ai_rows = db.execute(
+            f"""
+            SELECT host, track,
+                   SUM(hit_count) AS hits,
+                   SUM(upload) AS up,
+                   SUM(download) AS down,
+                   MAX(claude_protected) AS claude_protected,
+                   MAX(claude_third_party) AS claude_third_party,
+                   SUM(claude_intercepted) AS claude_intercepted
+            FROM domain_daily_stats
+            WHERE {where_sql}
+            GROUP BY host, track
+            """,
+            params,
+        ).fetchall()
+
+        ai_defs = [
+            ("claude", "Claude / Anthropic", ("anthropic.com", "claude.ai", "claude.com")),
+            ("openai", "ChatGPT / OpenAI", ("openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com", "sora.com")),
+            ("gemini", "Google Gemini / AI", ("gemini.google.com", "generativelanguage.googleapis.com", "aistudio.google.com", "cloudcode-pa.googleapis.com", "deepmind.com")),
+            ("cursor", "Cursor AI", ("cursor.sh", "cursor.com", "cursor-cdn.com")),
+            ("copilot", "GitHub Copilot", ("githubcopilot.com", "copilot-proxy.githubusercontent.com")),
+            ("other_ai", "其他 AI 平台", ("perplexity.ai", "x.ai", "grok.com", "mistral.ai", "poe.com", "cohere.ai", "huggingface.co", "midjourney.com")),
+        ]
+        ai_buckets: Dict[str, Dict[str, Any]] = {
+            aid: {
+                "id": aid,
+                "name": aname,
+                "hits": 0,
+                "guardHits": 0,
+                "fastHits": 0,
+                "directHits": 0,
+                "intercepted": 0,
+                "upload": 0,
+                "download": 0,
+                "hosts": set(),
+                "thirdPartyHosts": set(),
+            }
+            for aid, aname, _ in ai_defs
+        }
+
+        def _match_ai_bucket(host: str, cl_prot: int) -> Optional[str]:
+            hl = host.lower()
+            if cl_prot:
+                return "claude"
+            for aid, _, suffixes in ai_defs:
+                for suf in suffixes:
+                    if hl == suf or hl.endswith("." + suf) or suf in hl:
+                        return aid
+            return None
+
+        for r in ai_rows:
+            bid = _match_ai_bucket(r["host"] or "", int(r["claude_protected"] or 0))
+            if not bid:
+                continue
+            b = ai_buckets[bid]
+            h = int(r["hits"] or 0)
+            tk = r["track"] or ""
+            b["hits"] += h
+            if tk in ("guard_ssfp", "guard"):
+                b["guardHits"] += h
+            elif tk == "fast":
+                b["fastHits"] += h
+            elif tk == "direct":
+                b["directHits"] += h
+            b["intercepted"] += int(r["claude_intercepted"] or 0)
+            b["upload"] += int(r["up"] or 0)
+            b["download"] += int(r["down"] or 0)
+            b["hosts"].add(r["host"])
+            if int(r["claude_third_party"] or 0):
+                b["thirdPartyHosts"].add(r["host"])
+
+        ai_ecosystem = []
+        for aid, _, _ in ai_defs:
+            b = ai_buckets[aid]
+            tot = b["hits"]
+            cov = round((b["guardHits"] / tot) * 100, 1) if tot > 0 else 100.0
+            ai_ecosystem.append(
+                {
+                    "id": b["id"],
+                    "name": b["name"],
+                    "hits": tot,
+                    "guardHits": b["guardHits"],
+                    "fastHits": b["fastHits"],
+                    "directHits": b["directHits"],
+                    "intercepted": b["intercepted"],
+                    "upload": b["upload"],
+                    "download": b["download"],
+                    "bytes": b["upload"] + b["download"],
+                    "hostCount": len(b["hosts"]),
+                    "thirdPartyCount": len(b["thirdPartyHosts"]),
+                    "guardCoveragePct": cov,
+                }
+            )
 
         # 2. Top apps
         top_apps_rows = db.execute(
@@ -966,7 +1124,7 @@ def query_security_analytics(
             for r in ev_rows
         ]
 
-        # 5. Daily trend for charts
+        # 5. Daily trend for charts (both hits and bytes by track)
         trend_rows = db.execute(
             f"""
             SELECT day,
@@ -974,6 +1132,10 @@ def query_security_analytics(
                    SUM(CASE WHEN track='fast' THEN hit_count ELSE 0 END) AS fast_hits,
                    SUM(CASE WHEN track='direct' THEN hit_count ELSE 0 END) AS direct_hits,
                    SUM(CASE WHEN track='reject' THEN hit_count ELSE 0 END) AS reject_hits,
+                   SUM(CASE WHEN track IN ('guard_ssfp','guard') THEN upload + download ELSE 0 END) AS guard_bytes,
+                   SUM(CASE WHEN track='fast' THEN upload + download ELSE 0 END) AS fast_bytes,
+                   SUM(CASE WHEN track='direct' THEN upload + download ELSE 0 END) AS direct_bytes,
+                   SUM(CASE WHEN track='reject' THEN upload + download ELSE 0 END) AS reject_bytes,
                    SUM(CASE WHEN claude_protected=1 THEN hit_count ELSE 0 END) AS claude_hits,
                    SUM(claude_intercepted) AS claude_intercepted,
                    SUM(upload) AS up,
@@ -992,6 +1154,10 @@ def query_security_analytics(
                 "fastHits": int(r["fast_hits"] or 0),
                 "directHits": int(r["direct_hits"] or 0),
                 "rejectHits": int(r["reject_hits"] or 0),
+                "guardBytes": int(r["guard_bytes"] or 0),
+                "fastBytes": int(r["fast_bytes"] or 0),
+                "directBytes": int(r["direct_bytes"] or 0),
+                "rejectBytes": int(r["reject_bytes"] or 0),
                 "claudeHits": int(r["claude_hits"] or 0),
                 "claudeIntercepted": int(r["claude_intercepted"] or 0),
                 "upload": int(r["up"] or 0),
@@ -999,6 +1165,46 @@ def query_security_analytics(
             }
             for r in trend_rows
         ]
+
+        # 6. Proactive intelligence alerts derived from live telemetry
+        alerts: List[Dict[str, Any]] = []
+        if claude_intercepted > 0:
+            alerts.append(
+                {
+                    "id": "claude-intercept",
+                    "level": "warn",
+                    "title": f"捕获 {claude_intercepted} 次 Claude 进程偏离尝试",
+                    "detail": "Claude 或其派生进程曾尝试经极速单跳/直连发出请求，已记录偏离域名，建议在客户端核查并锁进固定家宽。",
+                }
+            )
+        for chk in list(latest_checkups.values()):
+            if chk.get("dnsblListed", 0) > 0:
+                alerts.append(
+                    {
+                        "id": f"dnsbl-{chk['deviceId'][:8]}",
+                        "level": "critical",
+                        "title": f"{chk['deviceLabel']} 出口 IP 命中 DNSBL 黑名单 ({chk['dnsblListed']}/{chk['dnsblTotal']})",
+                        "detail": f"出口 {chk['exitIP']} 出现黑名单记录，建议核查住宅出口状态。",
+                    }
+                )
+            elif chk.get("ippureOK") and chk.get("fraudScore", 0) > 35:
+                alerts.append(
+                    {
+                        "id": f"fraud-{chk['deviceId'][:8]}",
+                        "level": "warn",
+                        "title": f"{chk['deviceLabel']} IPPure 风险分偏高 ({chk['fraudScore']}/100)",
+                        "detail": f"当前评级：{chk.get('grade', '')}，建议密切观察严风控 AI 站点状态。",
+                    }
+                )
+            if chk.get("leaksTotal", 0) > 0 and chk.get("leaksOK", 0) < chk.get("leaksTotal", 0):
+                alerts.append(
+                    {
+                        "id": f"leak-{chk['deviceId'][:8]}",
+                        "level": "warn",
+                        "title": f"{chk['deviceLabel']} 出口防泄漏核验存在未通过项 ({chk['leaksOK']}/{chk['leaksTotal']})",
+                        "detail": "请查看下方多设备体检矩阵，排查 DNS 泄漏或第三方代理套娃冲突。",
+                    }
+                )
 
     return {
         "ok": True,
@@ -1017,8 +1223,10 @@ def query_security_analytics(
         "bySubscription": by_sub,
         "byDevice": by_device,
         "topDomains": top_domains,
-        "topApps": top_apps,
+        "topHeavyDomains": top_heavy_domains,
+        "aiEcosystem": ai_ecosystem,
         "checkupHistory": checkup_history,
         "recentEvents": recent_events,
         "dailyTrend": daily_trend,
+        "alerts": alerts,
     }

@@ -15,6 +15,7 @@ import {
   Route,
   ScrollText,
   Settings,
+  ShieldCheck,
   Users,
   Zap,
 } from 'lucide-react'
@@ -45,6 +46,11 @@ export const baseNavLinks = [
     title: '网络透视',
     to: '/checkup',
     icon: Radar,
+  },
+  {
+    title: '安全洞察',
+    to: '/security',
+    icon: ShieldCheck,
   },
   {
     title: '路由策略',

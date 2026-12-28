@@ -1,0 +1,1120 @@
+/* ==================== Security & Traffic Intelligence Cockpit ==================== */
+
+.page {
+  min-height: 100svh;
+  padding: 76px 20px 56px;
+  max-width: 1460px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  position: relative;
+}
+
+@media (max-width: 768px) {
+  .page {
+    padding: 68px 12px 44px;
+    gap: 14px;
+  }
+}
+
+/* ---------- Hero Command Stage ---------- */
+.heroStage {
+  position: relative;
+  overflow: hidden;
+  border-radius: 22px;
+  border: 1px solid color-mix(in oklab, var(--border) 75%, #06b6d4 25%);
+  background:
+    radial-gradient(640px 260px at 8% 0%, rgba(16, 185, 129, 0.14), transparent 70%),
+    radial-gradient(560px 240px at 92% 10%, rgba(14, 165, 233, 0.15), transparent 72%),
+    radial-gradient(480px 220px at 52% 100%, rgba(139, 92, 246, 0.10), transparent 72%),
+    color-mix(in oklab, var(--card) 92%, transparent);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  padding: 20px 24px;
+  box-shadow:
+    0 12px 36px -14px rgba(15, 23, 42, 0.16),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+.heroGrid {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.28;
+  background-image:
+    linear-gradient(to right, color-mix(in oklab, var(--border) 55%, transparent) 1px, transparent 1px),
+    linear-gradient(to bottom, color-mix(in oklab, var(--border) 55%, transparent) 1px, transparent 1px);
+  background-size: 32px 32px;
+  mask-image: radial-gradient(ellipse 80% 80% at 50% 20%, #000 20%, transparent 80%);
+}
+
+.heroTop {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.heroBrand {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 260px;
+}
+
+.liveBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  width: fit-content;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: #10b981;
+  background: rgba(16, 185, 129, 0.12);
+  border: 1px solid rgba(16, 185, 129, 0.28);
+}
+
+.pulseDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #10b981;
+  box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.65);
+  animation: radarPulse 2s infinite;
+}
+
+@keyframes radarPulse {
+  0% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.65); }
+  70% { box-shadow: 0 0 0 8px rgba(16, 185, 129, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); }
+}
+
+.heroTitle {
+  font-size: 24px;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  line-height: 1.2;
+  background: linear-gradient(110deg, var(--foreground) 15%, #0ea5e9 65%, #10b981 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.heroSub {
+  font-size: 12.5px;
+  color: var(--muted-foreground);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* ---------- Filter Capsule ---------- */
+.filterBar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.segGroup {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  border-radius: 11px;
+  background: color-mix(in oklab, var(--muted) 75%, transparent);
+  border: 1px solid var(--border);
+}
+
+.segBtn {
+  border: none;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 11px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: all 0.16s ease;
+  white-space: nowrap;
+}
+
+.segBtn:hover {
+  color: var(--foreground);
+}
+
+.segBtn[data-active='true'] {
+  background: var(--card);
+  color: var(--foreground);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.10);
+}
+
+.selectPill {
+  height: 33px;
+  padding: 0 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: color-mix(in oklab, var(--card) 85%, transparent);
+  color: var(--foreground);
+  font-size: 12px;
+  font-weight: 600;
+  outline: none;
+  cursor: pointer;
+  transition: border-color 0.15s;
+}
+
+.selectPill:hover,
+.selectPill:focus {
+  border-color: #0ea5e9;
+}
+
+.dateInput {
+  height: 33px;
+  padding: 0 8px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: color-mix(in oklab, var(--card) 85%, transparent);
+  color: var(--foreground);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- Proactive Alert Ribbon ---------- */
+.alertStack {
+  position: relative;
+  z-index: 1;
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.alertRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 9px 14px;
+  border-radius: 12px;
+  font-size: 12px;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  background: linear-gradient(90deg, rgba(245, 158, 11, 0.13), rgba(245, 158, 11, 0.04));
+}
+
+.alertRow[data-level='critical'] {
+  border-color: rgba(239, 68, 68, 0.42);
+  background: linear-gradient(90deg, rgba(239, 68, 68, 0.15), rgba(239, 68, 68, 0.04));
+}
+
+.alertMain {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex: 1;
+}
+
+.alertTitle {
+  font-weight: 700;
+  color: var(--foreground);
+}
+
+.alertDetail {
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+}
+
+/* ---------- Main Cockpit Grid: Animated SVG Flow + 4 KPI Orbs ---------- */
+.cockpitRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1.38fr) minmax(0, 1fr);
+  gap: 16px;
+}
+
+@media (max-width: 1080px) {
+  .cockpitRow {
+    grid-template-columns: 1fr;
+  }
+}
+
+.glassCard {
+  position: relative;
+  border-radius: 18px;
+  border: 1px solid var(--border);
+  background: color-mix(in oklab, var(--card) 88%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  padding: 18px 20px;
+  box-shadow: 0 8px 28px -16px rgba(15, 23, 42, 0.14);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.cardHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.cardTitleWrap {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.cardIcon {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(14, 165, 233, 0.12);
+  color: #0ea5e9;
+  flex-shrink: 0;
+}
+
+.cardIcon[data-tone='emerald'] {
+  background: rgba(16, 185, 129, 0.13);
+  color: #10b981;
+}
+
+.cardIcon[data-tone='violet'] {
+  background: rgba(139, 92, 246, 0.13);
+  color: #8b5cf6;
+}
+
+.cardIcon[data-tone='amber'] {
+  background: rgba(245, 158, 11, 0.14);
+  color: #f59e0b;
+}
+
+.cardTitle {
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--foreground);
+  letter-spacing: -0.01em;
+}
+
+.cardSub {
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+
+/* ---------- Animated SVG Dual-Track Flow Canvas ---------- */
+.flowStage {
+  position: relative;
+  border-radius: 14px;
+  border: 1px solid color-mix(in oklab, var(--border) 70%, transparent);
+  background:
+    radial-gradient(360px 180px at 50% 50%, rgba(14, 165, 233, 0.08), transparent 72%),
+    color-mix(in oklab, var(--muted) 36%, transparent);
+  padding: 14px 12px 10px;
+  overflow: hidden;
+}
+
+.flowSvg {
+  width: 100%;
+  height: 236px;
+  display: block;
+}
+
+.flowStream {
+  fill: none;
+  stroke-linecap: round;
+  transition: opacity 0.2s, stroke-width 0.2s;
+}
+
+.flowParticle {
+  fill: none;
+  stroke-linecap: round;
+  stroke-dasharray: 8 18;
+  animation: flowDash 1.9s linear infinite;
+}
+
+.flowParticleFast {
+  fill: none;
+  stroke-linecap: round;
+  stroke-dasharray: 10 14;
+  animation: flowDash 1.25s linear infinite;
+}
+
+.flowParticleSlow {
+  fill: none;
+  stroke-linecap: round;
+  stroke-dasharray: 6 20;
+  animation: flowDash 2.6s linear infinite;
+}
+
+@keyframes flowDash {
+  from { stroke-dashoffset: 52; }
+  to { stroke-dashoffset: 0; }
+}
+
+.flowLegend {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+
+@media (max-width: 640px) {
+  .flowLegend {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.flowPill {
+  border: 1px solid var(--border);
+  background: color-mix(in oklab, var(--card) 86%, transparent);
+  border-radius: 11px;
+  padding: 8px 10px;
+  text-align: left;
+  cursor: pointer;
+  transition: transform 0.14s, border-color 0.14s, box-shadow 0.14s;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.flowPill:hover {
+  transform: translateY(-1px);
+  border-color: #0ea5e9;
+  box-shadow: 0 4px 14px rgba(14, 165, 233, 0.12);
+}
+
+.flowPillTop {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+}
+
+.flowDot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.flowVal {
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+.flowMeta {
+  font-size: 10.5px;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- 4 KPI Orbs Grid ---------- */
+.kpiGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 560px) {
+  .kpiGrid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.kpiOrbCard {
+  position: relative;
+  overflow: hidden;
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background: color-mix(in oklab, var(--card) 92%, transparent);
+  padding: 15px 16px;
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  transition: transform 0.16s, border-color 0.16s;
+}
+
+.kpiOrbCard:hover {
+  transform: translateY(-2px);
+  border-color: color-mix(in oklab, var(--border) 40%, #0ea5e9 60%);
+}
+
+.kpiOrbCard[data-glow='emerald'] {
+  background:
+    radial-gradient(180px 120px at 100% 0%, rgba(16, 185, 129, 0.13), transparent 70%),
+    color-mix(in oklab, var(--card) 94%, transparent);
+}
+
+.kpiOrbCard[data-glow='cyan'] {
+  background:
+    radial-gradient(180px 120px at 100% 0%, rgba(14, 165, 233, 0.13), transparent 70%),
+    color-mix(in oklab, var(--card) 94%, transparent);
+}
+
+.kpiOrbCard[data-glow='violet'] {
+  background:
+    radial-gradient(180px 120px at 100% 0%, rgba(139, 92, 246, 0.13), transparent 70%),
+    color-mix(in oklab, var(--card) 94%, transparent);
+}
+
+.kpiOrbCard[data-glow='amber'] {
+  background:
+    radial-gradient(180px 120px at 100% 0%, rgba(245, 158, 11, 0.15), transparent 70%),
+    color-mix(in oklab, var(--card) 94%, transparent);
+}
+
+.ringWrap {
+  position: relative;
+  width: 62px;
+  height: 62px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ringSvg {
+  width: 62px;
+  height: 62px;
+  transform: rotate(-90deg);
+}
+
+.ringTrack {
+  fill: none;
+  stroke: color-mix(in oklab, var(--muted) 90%, transparent);
+  stroke-width: 6;
+}
+
+.ringFill {
+  fill: none;
+  stroke-width: 6;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 0.7s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ringCenter {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  font-size: 13.5px;
+  font-weight: 800;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.ringUnit {
+  font-size: 9px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+  margin-top: 2px;
+}
+
+.kpiInfo {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.kpiLabel {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+}
+
+.kpiValue {
+  font-size: 18px;
+  font-weight: 800;
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+}
+
+.kpiSub {
+  font-size: 11px;
+  color: var(--muted-foreground);
+  line-height: 1.35;
+}
+
+/* ---------- AI Ecosystem Shield Grid ---------- */
+.aiGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 1024px) {
+  .aiGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 620px) {
+  .aiGrid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.aiCard {
+  position: relative;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: color-mix(in oklab, var(--muted) 28%, var(--card));
+  padding: 13px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  cursor: pointer;
+  text-align: left;
+  transition: transform 0.15s, border-color 0.15s, box-shadow 0.15s;
+}
+
+.aiCard:hover {
+  transform: translateY(-2px);
+  border-color: #10b981;
+  box-shadow: 0 8px 20px -12px rgba(16, 185, 129, 0.32);
+}
+
+.aiCard[data-idle='true'] {
+  opacity: 0.62;
+}
+
+.aiHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.aiName {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--foreground);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.aiBadge {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.aiBadge[data-tone='ok'] {
+  background: rgba(16, 185, 129, 0.14);
+  color: #10b981;
+}
+
+.aiBadge[data-tone='warn'] {
+  background: rgba(245, 158, 11, 0.16);
+  color: #f59e0b;
+}
+
+.aiBadge[data-tone='idle'] {
+  background: color-mix(in oklab, var(--muted) 80%, transparent);
+  color: var(--muted-foreground);
+}
+
+.aiStats {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.aiHits {
+  font-size: 17px;
+  font-weight: 800;
+  color: var(--foreground);
+}
+
+.aiBytes {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+}
+
+.barTrack {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--muted) 85%, transparent);
+  overflow: hidden;
+  display: flex;
+}
+
+.barSegGuard { background: linear-gradient(90deg, #10b981, #14b8a6); height: 100%; }
+.barSegFast { background: linear-gradient(90deg, #0ea5e9, #38bdf8); height: 100%; }
+.barSegDirect { background: #94a3b8; height: 100%; }
+.barSegReject { background: #ef4444; height: 100%; }
+
+.aiFoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+
+/* ---------- 2-Col Analytics Row: Trend Chart + Heavy Bandwidth Radar ---------- */
+.twoCol {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 16px;
+}
+
+@media (max-width: 1024px) {
+  .twoCol {
+    grid-template-columns: 1fr;
+  }
+}
+
+.chartBox {
+  width: 100%;
+  height: 270px;
+}
+
+.heavyList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 280px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.heavyRow {
+  border-radius: 11px;
+  border: 1px solid color-mix(in oklab, var(--border) 75%, transparent);
+  background: color-mix(in oklab, var(--muted) 25%, var(--card));
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.heavyTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.heavyHost {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--foreground);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.heavyBytes {
+  font-size: 12.5px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.heavyBarOuter {
+  height: 5px;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--muted) 80%, transparent);
+  overflow: hidden;
+}
+
+.heavyBarInner {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.5s ease;
+}
+
+.heavyMeta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+
+.procChips {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.procChip {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: color-mix(in oklab, var(--muted) 80%, transparent);
+  color: var(--foreground);
+  font-weight: 500;
+}
+
+/* ---------- Fleet Checkup Matrix ---------- */
+.fleetGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  gap: 12px;
+}
+
+.fleetCard {
+  border-radius: 15px;
+  border: 1px solid var(--border);
+  background: color-mix(in oklab, var(--muted) 22%, var(--card));
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.fleetHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.fleetDev {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.fleetName {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--foreground);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.fleetMeta {
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+
+.leakChipRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.leakChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(16, 185, 129, 0.12);
+  color: #10b981;
+}
+
+.leakChip[data-state='bad'] {
+  background: rgba(239, 68, 68, 0.14);
+  color: #ef4444;
+}
+
+.leakChip[data-state='warn'] {
+  background: rgba(245, 158, 11, 0.15);
+  color: #f59e0b;
+}
+
+.svcStrip {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+}
+
+.svcMini {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  background: color-mix(in oklab, var(--card) 75%, transparent);
+}
+
+/* ---------- Explorer Tabs & Table ---------- */
+.explorerToolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.filterRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.chipBtn {
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: all 0.14s;
+}
+
+.chipBtn:hover {
+  color: var(--foreground);
+  border-color: color-mix(in oklab, var(--border) 40%, #0ea5e9 60%);
+}
+
+.chipBtn[data-active='true'] {
+  background: rgba(14, 165, 233, 0.14);
+  border-color: rgba(14, 165, 233, 0.45);
+  color: #0ea5e9;
+}
+
+.tableWrap {
+  overflow-x: auto;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.table th {
+  text-align: left;
+  padding: 9px 12px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--muted-foreground);
+  background: color-mix(in oklab, var(--muted) 55%, transparent);
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.table td {
+  padding: 9px 12px;
+  border-bottom: 1px solid color-mix(in oklab, var(--border) 60%, transparent);
+  vertical-align: middle;
+}
+
+.table tr:last-child td {
+  border-bottom: none;
+}
+
+.table tr:hover td {
+  background: color-mix(in oklab, var(--muted) 32%, transparent);
+}
+
+.trackTag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+
+.trackTag[data-track='guard_ssfp'],
+.trackTag[data-track='guard'] {
+  background: rgba(16, 185, 129, 0.14);
+  color: #10b981;
+}
+
+.trackTag[data-track='fast'] {
+  background: rgba(14, 165, 233, 0.14);
+  color: #0ea5e9;
+}
+
+.trackTag[data-track='direct'] {
+  background: rgba(148, 163, 184, 0.18);
+  color: var(--muted-foreground);
+}
+
+.trackTag[data-track='reject'] {
+  background: rgba(239, 68, 68, 0.15);
+  color: #ef4444;
+}
+
+.claudeTag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: rgba(139, 92, 246, 0.15);
+  color: #8b5cf6;
+  margin-left: 6px;
+}
+
+.tpTag {
+  display: inline-flex;
+  align-items: center;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: rgba(245, 158, 11, 0.16);
+  color: #f59e0b;
+  margin-left: 5px;
+}
+
+.interceptTag {
+  display: inline-flex;
+  align-items: center;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: rgba(239, 68, 68, 0.15);
+  color: #ef4444;
+  margin-left: 5px;
+}
+
+/* ---------- Timeline ---------- */
+.timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 440px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.evItem {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  padding: 10px 13px;
+  border-radius: 11px;
+  border: 1px solid color-mix(in oklab, var(--border) 75%, transparent);
+  background: color-mix(in oklab, var(--muted) 22%, var(--card));
+}
+
+.evDot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  margin-top: 5px;
+  flex-shrink: 0;
+  background: #0ea5e9;
+}
+
+.evDot[data-level='ok'] { background: #10b981; }
+.evDot[data-level='warn'] { background: #f59e0b; }
+.evDot[data-level='err'] { background: #ef4444; }
+
+.evBody {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.evHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.evTitle {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--foreground);
+}
+
+.evTime {
+  font-size: 11px;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+.evDetail {
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  line-height: 1.45;
+}
+
+.userCardsGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 12px;
+}
+
+.userCard {
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: color-mix(in oklab, var(--muted) 24%, var(--card));
+  padding: 14px 16px;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: transform 0.14s, border-color 0.14s;
+}
+
+.userCard:hover {
+  transform: translateY(-2px);
+  border-color: #0ea5e9;
+}
+
+.userCard[data-active='true'] {
+  border-color: #10b981;
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.16);
+}
+
+.emptyState {
+  padding: 40px 20px;
+  text-align: center;
+  color: var(--muted-foreground);
+  font-size: 13px;
+}

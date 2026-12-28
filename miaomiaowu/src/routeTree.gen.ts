@@ -15,6 +15,7 @@ import { Route as SystemSettingsRouteImport } from './routes/system-settings'
 import { Route as SubscriptionRouteImport } from './routes/subscription'
 import { Route as SubscribeFilesRouteImport } from './routes/subscribe-files'
 import { Route as SettingsRouteImport } from './routes/settings'
+import { Route as SecurityRouteImport } from './routes/security'
 import { Route as RulesRouteImport } from './routes/rules'
 import { Route as RuleProvidersRouteImport } from './routes/rule-providers'
 import { Route as RoutingRouteImport } from './routes/routing'
@@ -66,6 +67,11 @@ const SubscribeFilesRoute = SubscribeFilesRouteImport.update({
 const SettingsRoute = SettingsRouteImport.update({
   id: '/settings',
   path: '/settings',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SecurityRoute = SecurityRouteImport.update({
+  id: '/security',
+  path: '/security',
   getParentRoute: () => rootRouteImport,
 } as any)
 const RulesRoute = RulesRouteImport.update({
@@ -195,6 +201,7 @@ export interface FileRoutesByFullPath {
   '/routing': typeof RoutingRoute
   '/rule-providers': typeof RuleProvidersRoute
   '/rules': typeof RulesRoute
+  '/security': typeof SecurityRoute
   '/settings': typeof SettingsRoute
   '/subscribe-files': typeof SubscribeFilesRouteWithChildren
   '/subscription': typeof SubscriptionRouteWithChildren
@@ -223,6 +230,7 @@ export interface FileRoutesByTo {
   '/routing': typeof RoutingRoute
   '/rule-providers': typeof RuleProvidersRoute
   '/rules': typeof RulesRoute
+  '/security': typeof SecurityRoute
   '/settings': typeof SettingsRoute
   '/system-settings': typeof SystemSettingsRoute
   '/users': typeof UsersRoute
@@ -251,6 +259,7 @@ export interface FileRoutesById {
   '/routing': typeof RoutingRoute
   '/rule-providers': typeof RuleProvidersRoute
   '/rules': typeof RulesRoute
+  '/security': typeof SecurityRoute
   '/settings': typeof SettingsRoute
   '/subscribe-files': typeof SubscribeFilesRouteWithChildren
   '/subscription': typeof SubscriptionRouteWithChildren
@@ -283,6 +292,7 @@ export interface FileRouteTypes {
     | '/routing'
     | '/rule-providers'
     | '/rules'
+    | '/security'
     | '/settings'
     | '/subscribe-files'
     | '/subscription'
@@ -311,6 +321,7 @@ export interface FileRouteTypes {
     | '/routing'
     | '/rule-providers'
     | '/rules'
+    | '/security'
     | '/settings'
     | '/system-settings'
     | '/users'
@@ -338,6 +349,7 @@ export interface FileRouteTypes {
     | '/routing'
     | '/rule-providers'
     | '/rules'
+    | '/security'
     | '/settings'
     | '/subscribe-files'
     | '/subscription'
@@ -369,6 +381,7 @@ export interface RootRouteChildren {
   RoutingRoute: typeof RoutingRoute
   RuleProvidersRoute: typeof RuleProvidersRoute
   RulesRoute: typeof RulesRoute
+  SecurityRoute: typeof SecurityRoute
   SettingsRoute: typeof SettingsRoute
   SubscribeFilesRoute: typeof SubscribeFilesRouteWithChildren
   SubscriptionRoute: typeof SubscriptionRouteWithChildren
@@ -420,6 +433,13 @@ declare module '@tanstack/react-router' {
       path: '/settings'
       fullPath: '/settings'
       preLoaderRoute: typeof SettingsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/security': {
+      id: '/security'
+      path: '/security'
+      fullPath: '/security'
+      preLoaderRoute: typeof SecurityRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/rules': {
@@ -655,6 +675,7 @@ const rootRouteChildren: RootRouteChildren = {
   RoutingRoute: RoutingRoute,
   RuleProvidersRoute: RuleProvidersRoute,
   RulesRoute: RulesRoute,
+  SecurityRoute: SecurityRoute,
   SettingsRoute: SettingsRoute,
   SubscribeFilesRoute: SubscribeFilesRouteWithChildren,
   SubscriptionRoute: SubscriptionRouteWithChildren,
