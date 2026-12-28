@@ -6,6 +6,7 @@ import type {
   AppCandidate,
   AppRouteRule,
   BuiltinDomainGroup,
+  DescendantProcessInfo,
   IPPureResult,
   LocalCheckupReport,
   MonitorProcessHost,
@@ -54,13 +55,19 @@ function formatConnRuleLabel(rule?: string, payload?: string): string {
   const p = (payload || '').trim();
   const rl = r.toLowerCase();
   if (rl === 'processpathregex' || rl === 'processpath') {
+    if (p.toLowerCase().includes('(claude|anthropic)')) return 'Claude 全系铁锁拦截';
     const clean = p.replace(/\\\./g, '.');
     const m = clean.match(/([^/\\]+)\.app/i);
     if (m) return `应用规则 · ${m[1]}`;
     return '应用规则';
   }
   if (rl === 'processname' || rl === 'processnameregex') {
-    const clean = p.replace(/^\(\?i\)\^/, '').replace(/\$$/, '').replace(/\\\./g, '.');
+    if (p.toLowerCase().includes('(claude|anthropic)')) return 'Claude 全系铁锁拦截';
+    const clean = p
+      .replace(/^\(\?i\)\^/, '')
+      .replace(/\$$/, '')
+      .replace(/\(\\\.exe\)\?$/, '')
+      .replace(/\\\./g, '.');
     return clean ? `进程规则 · ${clean}` : '进程规则';
   }
   if (rl === 'domainsuffix' || rl === 'domain' || rl === 'domainkeyword') {
@@ -107,6 +114,32 @@ interface BuiltinGroupHitSummary {
   lastSeen: number;
   apps: RuleAppHit[];
   byDomain: Map<string, RuleDomainHitSummary>;
+}
+
+function isClaudeText(text: string): boolean {
+  const s = text.toLowerCase();
+  return s.includes('claude') || s.includes('anthropic');
+}
+
+function isClaudeCandidate(cand: AppCandidate): boolean {
+  return isClaudeText(`${cand.name} ${cand.match}`);
+}
+
+const ANTHROPIC_OFFICIAL_DOMAINS = ['anthropic.com', 'claude.ai', 'claude.com', 'claudeusercontent.com'];
+
+function isAnthropicOfficialHost(host: string): boolean {
+  const h = host.toLowerCase().trim();
+  return ANTHROPIC_OFFICIAL_DOMAINS.some((d) => h === d || h.endsWith(`.${d}`));
+}
+
+function isLocalHostOrIP(host: string): boolean {
+  const h = host.toLowerCase().trim();
+  if (!h) return false;
+  if (h === 'localhost' || h.endsWith('.local') || h.endsWith('.localhost')) return true;
+  if (/^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(h)) {
+    return true;
+  }
+  return h === '::1';
 }
 
 function hostMatchesRuleDomain(host: string, ruleDomain: string): boolean {
@@ -327,6 +360,7 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
     summary: { guard: 0, fast: 0, direct: 0, reject: 0, total: 0 },
     domains: [],
     processes: [],
+    descendants: [],
   });
   const [monTrackFilter, setMonTrackFilter] = useState<'guard' | 'fast' | 'direct' | 'reject' | 'all'>('guard');
   const [monBusy, setMonBusy] = useState(false);
@@ -361,6 +395,7 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
             summary: monData.summary || { guard: 0, fast: 0, direct: 0, reject: 0, total: 0 },
             domains: Array.isArray(monData.domains) ? monData.domains : [],
             processes: Array.isArray(monData.processes) ? monData.processes : [],
+            descendants: Array.isArray(monData.descendants) ? monData.descendants : [],
           });
         }
         if (showTip) onToast('已刷新安全状态与监控数据');
@@ -516,6 +551,8 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
 
   const currentPolicyForApp = useCallback(
     (cand: AppCandidate): PolicyKey => {
+      // Claude / Anthropic apps are unconditionally hard-locked to residential guard
+      if (isClaudeCandidate(cand)) return 'guard';
       const found = splitCfg.appRules.find(
         (r) => r.matchBy === cand.matchBy && r.match.toLowerCase() === cand.match.toLowerCase(),
       );
@@ -528,7 +565,44 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
     [splitCfg.appRules],
   );
 
-  // Merge: persisted custom appRules + installed presets + ALL recently observed processes from TrafficMonitor!
+  const currentRuleFlagsForApp = useCallback(
+    (cand: AppCandidate): { includeChildren: boolean; networkLock: boolean; locked: boolean } => {
+      if (isClaudeCandidate(cand)) {
+        return { includeChildren: true, networkLock: true, locked: true };
+      }
+      const found = splitCfg.appRules.find(
+        (r) => r.matchBy === cand.matchBy && r.match.toLowerCase() === cand.match.toLowerCase(),
+      );
+      if (!found || found.policy !== 'guard') {
+        return { includeChildren: false, networkLock: false, locked: false };
+      }
+      return {
+        includeChildren: found.includeChildren !== false,
+        networkLock: found.networkLock !== false,
+        locked: false,
+      };
+    },
+    [splitCfg.appRules],
+  );
+
+  const descendantsForApp = useCallback(
+    (cand: AppCandidate): DescendantProcessInfo[] => {
+      const list = monitor.descendants || [];
+      if (!list.length) return [];
+      const cId = cand.id.toLowerCase();
+      const cName = cand.name.toLowerCase();
+      const isClaude = isClaudeCandidate(cand);
+      return list.filter((d) => {
+        if (d.parentAppId.toLowerCase() === cId) return true;
+        if (d.parentAppName.toLowerCase() === cName) return true;
+        if (isClaude && d.isClaude && (cName.includes('code') ? d.parentAppName.toLowerCase().includes('code') : !d.parentAppName.toLowerCase().includes('code'))) {
+          return true;
+        }
+        return false;
+      });
+    },
+    [monitor.descendants],
+  );
   // This guarantees every app that made requests (e.g. agy, claude.exe, Codex) appears and can be expanded to see its domains.
   const mergedAppCandidates = useMemo(() => {
     const result: AppCandidate[] = [];
@@ -593,7 +667,16 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
     return map;
   }, [mergedAppCandidates, monitor.processes]);
 
-  // Group apps by policy (guard -> fast -> direct -> default), sorting apps WITH live traffic first inside each group
+  // Priority tier: Claude/Anthropic first (0), GPT/OpenAI/Codex second (1), everything else (2)
+  function priorityTierForText(text: string): number {
+    const s = text.toLowerCase();
+    if (s.includes('claude') || s.includes('anthropic')) return 0;
+    if (s.includes('gpt') || s.includes('openai') || s.includes('codex')) return 1;
+    return 2;
+  }
+
+  // Group apps by policy (guard -> fast -> direct -> default)
+  // Inside each policy bucket: Claude-related first -> GPT/OpenAI/Codex second -> others sorted by total domain count descending
   const { appGroupCounts, groupedAppSections } = useMemo(() => {
     const buckets: Record<PolicyKey, AppCandidate[]> = {
       guard: [],
@@ -608,11 +691,17 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
     }
     for (const k of ['guard', 'fast', 'direct', 'default'] as PolicyKey[]) {
       buckets[k].sort((a, b) => {
+        const pa = priorityTierForText(`${a.name} ${a.match}`);
+        const pb = priorityTierForText(`${b.name} ${b.match}`);
+        if (pa !== pb) return pa - pb;
         const sa = appStatsMap.get(a.id);
         const sb = appStatsMap.get(b.id);
         const ha = sa ? sa.hosts.length : 0;
         const hb = sb ? sb.hosts.length : 0;
         if (hb !== ha) return hb - ha;
+        const hitsA = sa ? sa.guardHits + sa.fastHits + sa.directHits + sa.rejectHits : 0;
+        const hitsB = sb ? sb.guardHits + sb.fastHits + sb.directHits + sb.rejectHits : 0;
+        if (hitsB !== hitsA) return hitsB - hitsA;
         if (b.running !== a.running) return b.running ? 1 : -1;
         return a.name.localeCompare(b.name);
       });
@@ -789,10 +878,17 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
   }
 
   async function handleSetAppPolicy(cand: AppCandidate, policy: PolicyKey) {
+    if (isClaudeCandidate(cand) && policy !== 'guard') {
+      onToast('Claude 全系应用已开启强锁家宽拦截，严禁切至极速单跳或直连', true);
+      return;
+    }
     if (policy === 'fast' && !hasFast) {
       onToast('当前订阅未包含单跳极速节点，请先同步订阅后再配置极速规则', true);
       return;
     }
+    const existing = splitCfg.appRules.find(
+      (r) => r.matchBy === cand.matchBy && r.match.toLowerCase() === cand.match.toLowerCase(),
+    );
     const rest = splitCfg.appRules.filter(
       (r) => !(r.matchBy === cand.matchBy && r.match.toLowerCase() === cand.match.toLowerCase()),
     );
@@ -807,6 +903,8 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
               match: cand.match,
               matchBy: cand.matchBy,
               policy,
+              includeChildren: policy === 'guard' ? (existing?.includeChildren ?? true) : false,
+              networkLock: policy === 'guard' ? (existing?.networkLock ?? true) : false,
             },
           ];
     const polLabel =
@@ -818,6 +916,36 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
             ? '直连'
             : '默认分流';
     await saveRoutingConfig({ ...splitCfg, appRules: nextRules }, `${cand.name} 已切至「${polLabel}」并已热更新切流`);
+  }
+
+  async function handleToggleAppGuardFlag(cand: AppCandidate, field: 'includeChildren' | 'networkLock') {
+    if (isClaudeCandidate(cand)) {
+      onToast('Claude 全系应用已强锁「派生进程」与「网络锁」，不可关闭', true);
+      return;
+    }
+    const curPol = currentPolicyForApp(cand);
+    if (curPol !== 'guard') return;
+    const flags = currentRuleFlagsForApp(cand);
+    const nextInclude = field === 'includeChildren' ? !flags.includeChildren : flags.includeChildren;
+    const nextLock = field === 'networkLock' ? !flags.networkLock : flags.networkLock;
+    const rest = splitCfg.appRules.filter(
+      (r) => !(r.matchBy === cand.matchBy && r.match.toLowerCase() === cand.match.toLowerCase()),
+    );
+    const nextRule: AppRouteRule = {
+      id: cand.id,
+      name: cand.name,
+      match: cand.match,
+      matchBy: cand.matchBy,
+      policy: 'guard',
+      includeChildren: nextInclude,
+      networkLock: nextLock,
+    };
+    const label = field === 'includeChildren' ? '同时应用于派生进程' : '网络锁';
+    const nextVal = field === 'includeChildren' ? nextInclude : nextLock;
+    await saveRoutingConfig(
+      { ...splitCfg, appRules: [...rest, nextRule] },
+      `${cand.name} 已${nextVal ? '开启' : '关闭'}「${label}」并热更新生效`,
+    );
   }
 
   async function handleAddCustomAppRule() {
@@ -868,6 +996,7 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
         summary: snap.summary || { guard: 0, fast: 0, direct: 0, reject: 0, total: 0 },
         domains: Array.isArray(snap.domains) ? snap.domains : [],
         processes: Array.isArray(snap.processes) ? snap.processes : [],
+        descendants: Array.isArray(snap.descendants) ? snap.descendants : [],
       });
       onToast(action === 'start' ? '已开启分流域名监控' : action === 'stop' ? '已暂停分流域名监控' : '已清空监控记录');
     } catch (e) {
@@ -1533,13 +1662,20 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
                         <div className="rt-app-list">
                           {sec.items.map((cand) => {
                             const cur = currentPolicyForApp(cand);
+                            const isClaude = isClaudeCandidate(cand);
+                            const flags = currentRuleFlagsForApp(cand);
+                            const appDescs = cur === 'guard' ? descendantsForApp(cand) : [];
+                            const uniqueDescNames = Array.from(new Set(appDescs.map((d) => d.childName)));
                             const stat = appStatsMap.get(cand.id) || null;
                             const status = renderAppStatusSummary(stat, cur);
                             const isOpen = !!expandedApps[cand.id];
                             const hostCount = stat ? stat.hosts.length : 0;
+                            const thirdPartyCount = isClaude && stat
+                              ? stat.hosts.filter((h) => h.claudeThirdParty || (!isAnthropicOfficialHost(h.host) && !isLocalHostOrIP(h.host))).length
+                              : 0;
 
                             return (
-                              <div key={cand.id} className={`rt-app-item${isOpen ? ' expanded' : ''}`}>
+                              <div key={cand.id} className={`rt-app-item${isOpen ? ' expanded' : ''}${isClaude ? ' claude-locked' : ''}`}>
                                 <div className="rt-app-row" onClick={() => toggleAppExpanded(cand.id)}>
                                   <div className="rt-app-left">
                                     <span className="rt-chevron" aria-hidden="true">
@@ -1550,12 +1686,48 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
                                     <div className="rt-app-info">
                                       <div className="rt-app-name">
                                         <span>{cand.name}</span>
+                                        {isClaude ? (
+                                          <span
+                                            className="rt-claude-badge"
+                                            title="Claude 全系进程已强制锁死固定家宽并阻断 QUIC，所有外网请求（含第三方遥测/CDN）均禁止走极速单跳或直连"
+                                          >
+                                            Claude 强锁家宽
+                                          </span>
+                                        ) : null}
                                         {cand.running || (stat && stat.activeCount > 0) ? (
                                           <span className="sec-dot green" title="运行中" />
                                         ) : null}
                                         {status ? (
                                           <span className={`rt-app-status${status.tone ? ` ${status.tone}` : ''}`}>
                                             {status.text}
+                                          </span>
+                                        ) : null}
+                                        {thirdPartyCount > 0 ? (
+                                          <span
+                                            className="rt-claude-tp-badge"
+                                            title={`已拦截 ${thirdPartyCount} 个 Claude 发起的第三方外部域名全部走固定家宽`}
+                                          >
+                                            含 {thirdPartyCount} 个第三方强锁
+                                          </span>
+                                        ) : null}
+                                        {cur === 'guard' && flags.includeChildren ? (
+                                          <span
+                                            className="rt-lock-pill"
+                                            title={
+                                              uniqueDescNames.length > 0
+                                                ? `已启用派生进程继承，当前活跃派生进程：${uniqueDescNames.join('、')}`
+                                                : '已启用「同时应用于派生进程」：该应用启动的子进程同步走固定家宽'
+                                            }
+                                          >
+                                            含派生进程{uniqueDescNames.length > 0 ? ` (${uniqueDescNames.length})` : ''}
+                                          </span>
+                                        ) : null}
+                                        {cur === 'guard' && flags.networkLock ? (
+                                          <span
+                                            className="rt-lock-pill lock"
+                                            title="已挂载网络锁：强制阻断 QUIC，出口异常或连接偏离家宽时立即断网拦截"
+                                          >
+                                            网络锁
                                           </span>
                                         ) : null}
                                         {hostCount > 0 ? (
@@ -1579,26 +1751,88 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
                                     {(
                                       [
                                         ['default', '默认'],
-                                        ['guard', '必走家宽'],
+                                        ['guard', isClaude ? '强锁家宽' : '必走家宽'],
                                         ['fast', '极速'],
                                         ['direct', '直连'],
                                       ] as const
-                                    ).map(([pk, pl]) => (
-                                      <button
-                                        key={pk}
-                                        type="button"
-                                        disabled={savingRouting || (pk === 'fast' && !hasFast && cur !== 'fast')}
-                                        className={`seg-btn${cur === pk ? ' active' : ''}${pk === 'guard' && cur === pk ? ' guard-on' : ''}`}
-                                        onClick={() => void handleSetAppPolicy(cand, pk)}
-                                      >
-                                        {pl}
-                                      </button>
-                                    ))}
+                                    ).map(([pk, pl]) => {
+                                      const lockedOff = isClaude && pk !== 'guard';
+                                      return (
+                                        <button
+                                          key={pk}
+                                          type="button"
+                                          disabled={savingRouting || lockedOff || (pk === 'fast' && !hasFast && cur !== 'fast')}
+                                          title={lockedOff ? 'Claude 全系应用已开启强锁家宽拦截，禁止切换至极速或直连' : undefined}
+                                          className={`seg-btn${cur === pk ? ' active' : ''}${pk === 'guard' && cur === pk ? ' guard-on' : ''}`}
+                                          onClick={() => void handleSetAppPolicy(cand, pk)}
+                                        >
+                                          {pl}
+                                        </button>
+                                      );
+                                    })}
                                   </div>
                                 </div>
 
                                 {isOpen ? (
                                   <div className="rt-drawer">
+                                    {cur === 'guard' ? (
+                                      <div className="rt-guard-bar">
+                                        <label
+                                          className={`rt-guard-toggle${flags.locked ? ' locked' : ''}`}
+                                          title="该应用启动的派生子进程（如 MCP Server / Node / Python / Helper）同步继承固定家宽与拦截保护"
+                                        >
+                                          <div className="rt-guard-toggle-text">
+                                            <strong>同时应用于派生进程</strong>
+                                            <span>{flags.locked ? 'Claude 全系强制开启' : '子进程 / MCP / Helper 同步走家宽'}</span>
+                                          </div>
+                                          <button
+                                            type="button"
+                                            role="switch"
+                                            aria-checked={flags.includeChildren}
+                                            disabled={savingRouting || flags.locked}
+                                            className={`rt-mini-switch${flags.includeChildren ? ' on' : ''}`}
+                                            onClick={() => void handleToggleAppGuardFlag(cand, 'includeChildren')}
+                                          >
+                                            <span className="rt-mini-thumb" />
+                                          </button>
+                                        </label>
+
+                                        <label
+                                          className={`rt-guard-toggle${flags.locked ? ' locked' : ''}`}
+                                          title="开启后强制阻断 UDP/443 QUIC，出口异常触发熔断拒网，后台守卫自动切断任何偏离家宽的外网连接"
+                                        >
+                                          <div className="rt-guard-toggle-text">
+                                            <strong>网络锁</strong>
+                                            <span>{flags.locked ? 'Claude 全系强制挂载' : '防偏离自动切断 · 异常即断网'}</span>
+                                          </div>
+                                          <button
+                                            type="button"
+                                            role="switch"
+                                            aria-checked={flags.networkLock}
+                                            disabled={savingRouting || flags.locked}
+                                            className={`rt-mini-switch${flags.networkLock ? ' on' : ''}`}
+                                            onClick={() => void handleToggleAppGuardFlag(cand, 'networkLock')}
+                                          >
+                                            <span className="rt-mini-thumb" />
+                                          </button>
+                                        </label>
+
+                                        {uniqueDescNames.length > 0 ? (
+                                          <div className="rt-desc-strip">
+                                            <span className="rt-desc-label">活跃派生进程 ({appDescs.length})</span>
+                                            {uniqueDescNames.slice(0, 8).map((dn) => (
+                                              <span key={dn} className="rt-desc-pill">
+                                                {dn}
+                                              </span>
+                                            ))}
+                                            {uniqueDescNames.length > 8 ? (
+                                              <span className="rt-desc-more">+{uniqueDescNames.length - 8}</span>
+                                            ) : null}
+                                          </div>
+                                        ) : null}
+                                      </div>
+                                    ) : null}
+
                                     {stat && stat.hosts.length > 0 ? (
                                       <>
                                         <div className="rt-drawer-head">
@@ -1613,15 +1847,37 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
                                           {stat.hosts.map((h) => {
                                             const meta = trackBadgeMeta(h.track);
                                             const isGuard = h.track === 'guard_ssfp' || h.track === 'guard';
+                                            const isThirdPartyClaude = isClaude && (h.claudeThirdParty || (!isAnthropicOfficialHost(h.host) && !isLocalHostOrIP(h.host)));
+                                            const isLeakedClaude = isClaude && (h.track === 'fast' || (h.track === 'direct' && !isLocalHostOrIP(h.host)));
                                             const canPin = !isGuard && h.track !== 'reject' && h.host.includes('.') && !/^\d+\.\d+\.\d+\.\d+$/.test(h.host);
                                             return (
-                                              <div key={`${h.track}|${h.host}`} className="rt-drawer-row">
+                                              <div
+                                                key={`${h.track}|${h.host}`}
+                                                className={`rt-drawer-row${isLeakedClaude ? ' claude-leak-warn' : isThirdPartyClaude ? ' claude-thirdparty' : ''}`}
+                                              >
                                                 <div className="rt-drawer-left">
                                                   <div className="rt-drawer-top">
                                                     <span className={`ev-badge ${meta.cls}`}>{meta.label}</span>
                                                     <span className="mon-host" title="点击复制域名" onClick={() => copyDomainText(h.host)}>
                                                       {h.host}
                                                     </span>
+                                                    {isLeakedClaude ? (
+                                                      <span
+                                                        className="rt-claude-warn-badge"
+                                                        title="检测到偏离家宽的历史/异常连接，后台铁锁守卫已自动切断并强制回拉至固定家宽"
+                                                      >
+                                                        偏离已强锁拦截{h.claudeIntercepted ? ` · ${h.claudeIntercepted}次` : ''}
+                                                      </span>
+                                                    ) : isThirdPartyClaude ? (
+                                                      <span
+                                                        className="rt-claude-tp-badge"
+                                                        title="由 Claude 进程发起的外部第三方域名，已通过进程级铁锁强制拦截走固定家宽，禁止走极速或直连"
+                                                      >
+                                                        Claude 进程强锁 · 第三方域名
+                                                      </span>
+                                                    ) : isClaude && isGuard ? (
+                                                      <span className="rt-claude-badge">Claude 强锁</span>
+                                                    ) : null}
                                                     {h.activeCount > 0 ? <span className="sec-dot green" title="活跃连接" /> : null}
                                                   </div>
                                                   {h.lastRule ? <div className="rt-drawer-sub">命中：{h.lastRule}</div> : null}
@@ -1734,15 +1990,37 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
                       {filteredMonitorDomains.slice(0, 120).map((d) => {
                         const meta = trackBadgeMeta(d.track);
                         const isGuard = d.track === 'guard_ssfp' || d.track === 'guard';
+                        const isClaudeDom = !!(d.claudeProtected || (d.processes || []).some((p) => isClaudeText(p)));
+                        const isClaudeTP = !!(d.claudeThirdParty || (isClaudeDom && !isAnthropicOfficialHost(d.host) && !isLocalHostOrIP(d.host)));
+                        const isClaudeLeaked = isClaudeDom && (d.track === 'fast' || (d.track === 'direct' && !isLocalHostOrIP(d.host)));
                         const canPinToGuard = !isGuard && d.track !== 'reject' && d.host.includes('.') && !/^\d+\.\d+\.\d+\.\d+$/.test(d.host);
                         return (
-                          <div key={`${d.track}|${d.host}`} className="mon-row">
+                          <div
+                            key={`${d.track}|${d.host}`}
+                            className={`mon-row${isClaudeLeaked ? ' claude-leak-warn' : isClaudeTP ? ' claude-thirdparty' : ''}`}
+                          >
                             <div className="mon-main">
                               <div className="mon-top">
                                 <span className={`ev-badge ${meta.cls}`}>{meta.label}</span>
                                 <span className="mon-host" title="点击复制域名" onClick={() => copyDomainText(d.host)}>
                                   {d.host}
                                 </span>
+                                {isClaudeLeaked ? (
+                                  <span className="rt-claude-warn-badge">
+                                    Claude 偏离已强锁拦截{d.claudeIntercepted ? ` · ${d.claudeIntercepted}次` : ''}
+                                  </span>
+                                ) : isClaudeTP ? (
+                                  <span className="rt-claude-tp-badge" title="由 Claude 进程发起的第三方外部域名，已通过进程级铁锁强制走固定家宽">
+                                    Claude 进程强锁 · 第三方
+                                  </span>
+                                ) : isClaudeDom ? (
+                                  <span className="rt-claude-badge">Claude 强锁</span>
+                                ) : null}
+                                {d.descendantOf ? (
+                                  <span className="rt-lock-pill" title={`由 ${d.descendantOf} 派生的子进程发起`}>
+                                    派生自 {d.descendantOf}
+                                  </span>
+                                ) : null}
                                 {d.lastRule ? <span className="mon-rule-pill">{d.lastRule}</span> : null}
                                 {d.activeCount > 0 ? <span className="sec-dot green" title={`当前 ${d.activeCount} 条活跃`} /> : null}
                               </div>
@@ -1856,8 +2134,23 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
                     </div>
                   ) : null}
 
+                  <div className="rt-claude-banner">
+                    <span className="rt-claude-badge">Claude 全系强锁已启用</span>
+                    <span>
+                      所有 Claude / Claude Code（含 macOS <code>claude.exe</code>）/ Claude Duet / <code>@anthropic-ai/*</code> 进程发起的外网请求（包括 Datadog 等第三方遥测与 CDN 域名），均在进程层强制锁死固定家宽并阻断 QUIC；后台每 1.8s 巡检自动切断任何偏离连接。
+                    </span>
+                  </div>
+
                   <div className="rt-builtin-grid">
-                    {builtinGroups.map((g) => {
+                    {[...builtinGroups]
+                      .sort((a, b) => {
+                        const pa = priorityTierForText(`${a.id} ${a.label}`);
+                        const pb = priorityTierForText(`${b.id} ${b.label}`);
+                        if (pa !== pb) return pa - pb;
+                        if (b.domains.length !== a.domains.length) return b.domains.length - a.domains.length;
+                        return a.label.localeCompare(b.label);
+                      })
+                      .map((g) => {
                       const open = !!expandedBuiltinGroups[g.id];
                       const gStat = builtinGroupHitMap.get(g.id);
                       const triggered = !!(gStat && gStat.totalHits > 0);

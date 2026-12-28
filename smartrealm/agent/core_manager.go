@@ -317,7 +317,7 @@ func (m *CoreManager) AdoptIfRunning(ctx context.Context) bool {
 		needsReload := missingBypass ||
 			(tunOn && strings.Contains(rawStr, "- 192.168.0.0/16") && !strings.Contains(rawStr, splitRuleMarker)) ||
 			(meshOn && !strings.Contains(rawStr, "SR-MESH")) ||
-			(strings.Contains(rawStr, "SmartRealm") && (!strings.Contains(rawStr, exitGuardGroupName) || !strings.Contains(rawStr, exitProbeGroupName) || !strings.Contains(rawStr, "DOMAIN,api.ipify.org,"+exitProbeGroupName))) ||
+			(strings.Contains(rawStr, "SmartRealm") && (!strings.Contains(rawStr, exitGuardGroupName) || !strings.Contains(rawStr, exitProbeGroupName) || !strings.Contains(rawStr, "DOMAIN,api.ipify.org,"+exitProbeGroupName) || !strings.Contains(rawStr, claudeHardLockNameRegex))) ||
 			!strings.Contains(rawStr, "IP-CIDR6,::1/128,DIRECT,no-resolve") ||
 			(hasAppRules && !strings.Contains(rawStr, "find-process-mode: strict")) ||
 			(strings.Contains(rawStr, ssfpTargetGroupForOS()) && !strings.Contains(rawStr, `"`+ssfpTargetGroupForOS()+`"`))
@@ -1250,11 +1250,11 @@ func buildManagedMihomoYAMLFull(raw, ctrlAddr, secret string, mixedPort int, tun
 			}
 			// Inject smart-split per-app & high-trust domain rules BEFORE China/upstream rules so
 			// pinned apps (Claude/Cursor/etc.) and AI/risk domains are 100% locked to SR-EXIT-GUARD.
-			// LAN private CIDRs are prepended inside buildSmartSplitRuleLines / buildGlobalAppRuleLines.
+			// LAN private CIDRs + unconditional Claude hard-lock are prepended inside both builders.
 			if smartActive && hasSmartRealmGroup {
 				filtered = append(filtered, buildSmartSplitRuleLines(splitCfg)...)
-			} else if len(splitCfg.AppRules) > 0 && hasSmartRealmGroup {
-				// Global mode honors explicit guard/direct per-app rules only (never "fast" rules).
+			} else if hasSmartRealmGroup {
+				// Global mode always enforces Claude hard-lock + honors explicit guard/direct per-app rules (never "fast").
 				filtered = append(filtered, buildGlobalAppRuleLines(splitCfg)...)
 			}
 		} else if len(fakeIPExtras) > 0 && lowerTrim == "fake-ip-filter:" {

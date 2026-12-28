@@ -123,7 +123,19 @@ export interface AppRouteRule {
   match: string;
   matchBy: 'path' | 'name' | string;
   policy: 'guard' | 'fast' | 'direct' | string;
+  includeChildren?: boolean;
+  networkLock?: boolean;
   builtIn?: boolean;
+}
+
+export interface DescendantProcessInfo {
+  parentAppId: string;
+  parentAppName: string;
+  childPid: number;
+  childName: string;
+  childPath?: string;
+  isClaude?: boolean;
+  networkLock?: boolean;
 }
 
 export interface AppCandidate {
@@ -346,6 +358,10 @@ export interface MonitorDomainRecord {
   lastRule: string;
   rawRule?: string;
   lastChain?: string;
+  claudeProtected?: boolean;
+  claudeThirdParty?: boolean;
+  claudeIntercepted?: number;
+  descendantOf?: string;
 }
 
 export interface MonitorProcessHost {
@@ -357,6 +373,10 @@ export interface MonitorProcessHost {
   download: number;
   lastRule: string;
   lastSeen: number;
+  claudeProtected?: boolean;
+  claudeThirdParty?: boolean;
+  claudeIntercepted?: number;
+  descendantOf?: string;
 }
 
 export interface MonitorProcessStat {
@@ -372,6 +392,9 @@ export interface MonitorProcessStat {
   recentHosts: string[];
   hosts?: MonitorProcessHost[];
   lastSeen: number;
+  claudeProtected?: boolean;
+  claudeIntercepted?: number;
+  descendantOf?: string;
 }
 
 export interface TrafficMonitorSnapshot {
@@ -386,6 +409,7 @@ export interface TrafficMonitorSnapshot {
   };
   domains: MonitorDomainRecord[];
   processes: MonitorProcessStat[];
+  descendants?: DescendantProcessInfo[];
 }
 
 export interface ProxyConnection {

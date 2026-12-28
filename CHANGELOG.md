@@ -2,6 +2,15 @@
 
 > 本文件由 [`smartrealm/agent/releases.json`](smartrealm/agent/releases.json) 自动生成，与桌面端更新弹窗、历史更新日志及 Web 控制台版本库共享同一份签名数据源。
 
+## v2.6.15 (2026-12-28) — Claude 全系进程铁锁家宽拦截与特殊标注 + 应用/家宽置顶排序
+
+### 新增
+- 「按应用」各策略分组与「家宽域名」统一采用固定置顶排序：Claude 相关排第一、GPT / Codex 相关排第二，其余按总域名数倒序排列，并自动发现本机全部 Claude 系 .app（含 Claude Duet.app）
+
+### 安全加固
+- 修复 macOS 下 Claude Code CLI 实际进程名为 claude.exe 导致漏过进程规则的问题：所有进程名规则统一升级为大小写无关 + 可选 .exe 正则，并新增无条件「Claude 全系铁锁拦截」规则（PROCESS-NAME-REGEX + PROCESS-PATH-REGEX + UDP/443 QUIC REJECT），强制锁死 Claude / Claude Code / Claude Duet / @anthropic-ai/* 发出的全部外网请求（含 Datadog 等第三方域名）100% 走固定家宽，同时禁止降级为极速或直连
+- 全系必走家宽应用新增「同时应用于派生进程」与「网络锁」双开关（Claude 全系强制挂载且不可关闭）：实时扫描 OS 进程树自动追踪 MCP / Node / Python / Helper 派生子进程，结合端口级 PID 核验与每 1.8 秒防偏离守卫，精准切断任何偏离家宽的主进程或派生进程外网连接并记录安全日志；在「按应用 / 按域名 / 家宽域名」全面展示「Claude 强锁家宽」「Claude 进程强锁 · 第三方域名」「含派生进程」「网络锁」特殊标注
+
 ## v2.6.14 (2026-12-28) — 「家宽域名」分组与自定义域名实时标注触发应用、命中次数与精确触发时间
 
 ### 新增

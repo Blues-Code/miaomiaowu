@@ -78,14 +78,18 @@ rules:
 		t.Fatal("expected both Hop proxies inside SR-FAST")
 	}
 
-	// 3. Per-app rules, targeted QUIC REJECT, case-insensitive matchers & high-trust domains
+	// 3. Per-app rules, unconditional Claude hard-lock, targeted QUIC REJECT, case-insensitive matchers & high-trust domains
 	for _, want := range []string{
 		`IP-CIDR,127.0.0.0/8,DIRECT,no-resolve`,
 		`IP-CIDR,192.168.0.0/16,DIRECT,no-resolve`,
+		`'AND,((NETWORK,UDP),(DST-PORT,443),(PROCESS-NAME-REGEX,(?i)(claude|anthropic))),REJECT'`,
+		`'PROCESS-NAME-REGEX,(?i)(claude|anthropic),SR-EXIT-GUARD'`,
+		`'AND,((NETWORK,UDP),(DST-PORT,443),(PROCESS-PATH-REGEX,(?i)(^|[/\\])[^/\\]*(claude|anthropic)[^/\\]*([/\\]|$))),REJECT'`,
+		`'PROCESS-PATH-REGEX,(?i)(^|[/\\])[^/\\]*(claude|anthropic)[^/\\]*([/\\]|$),SR-EXIT-GUARD'`,
 		`'AND,((NETWORK,UDP),(DST-PORT,443),(PROCESS-PATH-REGEX,(?i)^/Applications/Claude\.app/.*)),REJECT'`,
 		`'PROCESS-PATH-REGEX,(?i)^/Applications/Claude\.app/.*,SR-EXIT-GUARD'`,
-		`'PROCESS-NAME,codex,SR-EXIT-GUARD'`,
-		`'PROCESS-NAME-REGEX,(?i)^Claude\.exe$,SR-EXIT-GUARD'`,
+		`'PROCESS-NAME-REGEX,(?i)^codex(\.exe)?$,SR-EXIT-GUARD'`,
+		`'PROCESS-NAME-REGEX,(?i)^Claude(\.exe)?$,SR-EXIT-GUARD'`,
 		`'PROCESS-PATH-REGEX,(?i)^/Applications/Google Chrome\.app/.*,SR-FAST'`,
 		`'PROCESS-PATH-REGEX,(?i)^/Applications/WeChat\.app/.*,DIRECT'`,
 		`'PROCESS-PATH-REGEX,(?i)^/Applications/Bad # comment\.app/.*,SR-EXIT-GUARD'`,
@@ -142,6 +146,9 @@ rules:
 	}
 	if !strings.Contains(globalYAML, `'PROCESS-PATH-REGEX,(?i)^/Applications/WeChat\.app/.*,DIRECT'`) {
 		t.Fatal("direct app rules should remain honored in global mode")
+	}
+	if !strings.Contains(globalYAML, `'PROCESS-NAME-REGEX,(?i)(claude|anthropic),SR-EXIT-GUARD'`) {
+		t.Fatal("expected unconditional Claude hard-lock rule even in global mode")
 	}
 	if !strings.Contains(globalYAML, "  - AND,((NETWORK,UDP),(DST-PORT,443)),REJECT") {
 		t.Fatal("expected blanket UDP/443 REJECT to be restored when toggling back to global mode")
@@ -269,5 +276,133 @@ func TestSeverNonLocalConnectionsClosesGuardAndFastPreservesMesh(t *testing.T) {
 		if deleted[shouldKeep] {
 			t.Fatalf("expected %s to be preserved", shouldKeep)
 		}
+	}
+}
+
+func TestClaudeHardLockDescendantAndNetworkLockWatchdog(t *testing.T) {
+	// 1. sanitizeAppRules MUST force any Claude/Anthropic rule to guard + includeChildren=true + networkLock=true
+	cleaned := sanitizeAppRules([]AppRouteRule{
+		{ID: "c1", Name: "Claude Code CLI", Match: "claude", MatchBy: "name", Policy: "fast", IncludeChildren: boolPtr(false), NetworkLock: boolPtr(false)},
+		{ID: "c2", Name: "Claude Duet", Match: "/Applications/Claude Duet.app", MatchBy: "path", Policy: "direct"},
+		{ID: "g1", Name: "Cursor", Match: "/Applications/Cursor.app", MatchBy: "path", Policy: "guard"},
+		{ID: "f1", Name: "Google Chrome", Match: "/Applications/Google Chrome.app", MatchBy: "path", Policy: "fast"},
+	})
+	if len(cleaned) != 4 {
+		t.Fatalf("expected 4 sanitized rules, got %d", len(cleaned))
+	}
+	if cleaned[0].Policy != "guard" || !ruleIncludeChildren(cleaned[0]) || !ruleNetworkLock(cleaned[0]) {
+		t.Fatalf("Claude CLI must be hard-locked to guard+includeChildren+networkLock, got %+v", cleaned[0])
+	}
+	if cleaned[1].Policy != "guard" || !ruleIncludeChildren(cleaned[1]) || !ruleNetworkLock(cleaned[1]) {
+		t.Fatalf("Claude Duet must be hard-locked to guard+includeChildren+networkLock, got %+v", cleaned[1])
+	}
+	if !ruleIncludeChildren(cleaned[2]) || !ruleNetworkLock(cleaned[2]) {
+		t.Fatalf("guard app should default includeChildren+networkLock to true, got %+v", cleaned[2])
+	}
+	if cleaned[3].Policy != "fast" || ruleNetworkLock(cleaned[3]) {
+		t.Fatalf("fast app should remain fast with networkLock=false, got %+v", cleaned[3])
+	}
+
+	// 2. Process tree descendant resolution (multi-hop claude.exe -> npm -> chrome-devtools-mcp & Python)
+	tree := map[int]osProcEntry{
+		1:    {PID: 1, PPID: 0, Comm: "/sbin/launchd", BaseName: "launchd"},
+		3042: {PID: 3042, PPID: 1, Comm: "/Users/wei/.npm-global/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe", BaseName: "claude.exe"},
+		3124: {PID: 3124, PPID: 3042, Comm: "/opt/homebrew/bin/npm", BaseName: "npm"},
+		4209: {PID: 4209, PPID: 3124, Comm: "/Users/wei/.npm/_npx/123/chrome-devtools-mcp", BaseName: "chrome-devtools-mcp"},
+		4300: {PID: 4300, PPID: 3042, Comm: "/opt/homebrew/bin/Python", BaseName: "python"},
+		4301: {PID: 4301, PPID: 3042, Comm: "/bin/sleep", BaseName: "sleep"},
+		9999: {PID: 9999, PPID: 1, Comm: "/opt/homebrew/bin/Python", BaseName: "python"},
+	}
+	descs := resolveGuardedDescendants(tree, cleaned)
+	foundMCP, foundClaudePy, foundUnrelatedPy, foundSleep := false, false, false, false
+	for _, d := range descs {
+		if d.ChildPID == 4209 && d.IsClaude && d.NetworkLock {
+			foundMCP = true
+		}
+		if d.ChildPID == 4300 && d.IsClaude && d.NetworkLock {
+			foundClaudePy = true
+		}
+		if d.ChildPID == 9999 {
+			foundUnrelatedPy = true
+		}
+		if d.ChildPID == 4301 {
+			foundSleep = true
+		}
+	}
+	if !foundMCP || !foundClaudePy || foundUnrelatedPy || foundSleep {
+		t.Fatalf("unexpected descendants: mcp=%v claudePy=%v unrelatedPy=%v sleep=%v all=%+v",
+			foundMCP, foundClaudePy, foundUnrelatedPy, foundSleep, descs)
+	}
+
+	// 3. Watchdog severs leaked Claude + Claude-spawned descendant sockets ONLY, preserving local MCP & unrelated Python!
+	var mu sync.Mutex
+	deleted := map[string]bool{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/connections/") {
+			mu.Lock()
+			deleted[strings.TrimPrefix(r.URL.Path, "/connections/")] = true
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	makeConn := func(id string, chains []string, rule, payload, host, dstIP, proc, procPath, srcPort string) mihomoConnItem {
+		var c mihomoConnItem
+		c.ID = id
+		c.Chains = chains
+		c.Rule = rule
+		c.RulePayload = payload
+		c.Metadata.Host = host
+		c.Metadata.DestinationIP = dstIP
+		c.Metadata.Process = proc
+		c.Metadata.ProcessPath = procPath
+		c.Metadata.SourcePort = srcPort
+		c.Metadata.Network = "tcp"
+		return c
+	}
+
+	conns := []mihomoConnItem{
+		makeConn("c-claude-guard-dd", []string{"SSFP · Apple", "SR-EXIT-GUARD"}, "ProcessNameRegex", claudeHardLockNameRegex, "http-intake.logs.us5.datadoghq.com", "", "claude.exe", "/Users/wei/.npm-global/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe", "50001"),
+		makeConn("c-claude-leak-fast", []string{"Hop · HK01", "SR-FAST"}, "Match", "", "http-intake.logs.us5.datadoghq.com", "", "claude.exe", "", "50002"),
+		makeConn("c-claude-local-mcp", []string{"DIRECT"}, "IPCIDR", "127.0.0.0/8", "127.0.0.1", "127.0.0.1", "claude.exe", "", "50003"),
+		makeConn("c-desc-mcp-leak", []string{"Hop · HK01", "SR-FAST"}, "Match", "", "example.org", "", "chrome-devtools-mcp", "/Users/wei/.npm/_npx/123/chrome-devtools-mcp", "50004"),
+		makeConn("c-desc-py-leak", []string{"Hop · HK01", "SR-FAST"}, "Match", "", "pypi.org", "", "Python", "/opt/homebrew/bin/Python", "50005"),
+		makeConn("c-other-py-fast", []string{"Hop · HK01", "SR-FAST"}, "Match", "", "pypi.org", "", "Python", "/opt/homebrew/bin/Python", "50006"),
+	}
+
+	fakePIDResolver := func(_, port string) int {
+		if port == "50005" {
+			return 4300 // Claude-spawned Python
+		}
+		if port == "50006" {
+			return 9999 // Unrelated system Python
+		}
+		return 0
+	}
+
+	tm := newTrafficMonitor()
+	tm.SetDescendants(descs)
+	tm.IngestConnections(conns, 1700000000)
+	snap := tm.Snapshot()
+	var ddGuard *MonitorDomainRecord
+	for i := range snap.Domains {
+		if snap.Domains[i].Host == "http-intake.logs.us5.datadoghq.com" && snap.Domains[i].Track == "guard_ssfp" {
+			ddGuard = &snap.Domains[i]
+		}
+	}
+	if ddGuard == nil || !ddGuard.ClaudeProtected || !ddGuard.ClaudeThirdParty || ddGuard.LastRule != "Claude 全系铁锁拦截" {
+		t.Fatalf("expected datadog guard record flagged ClaudeProtected+ClaudeThirdParty, got %+v", ddGuard)
+	}
+
+	mgr := &CoreManager{ctrlURL: srv.URL, secret: "s", running: true}
+	closed := mgr.enforceNetworkLockOnConns(context.Background(), conns, cleaned, descs, fakePIDResolver)
+	if closed != 3 || !deleted["c-claude-leak-fast"] || !deleted["c-desc-mcp-leak"] || !deleted["c-desc-py-leak"] {
+		t.Fatalf("expected 3 leaked conns severed (claude+mcp+claudePy), closed=%d deleted=%v", closed, deleted)
+	}
+	if deleted["c-claude-guard-dd"] || deleted["c-claude-local-mcp"] || deleted["c-other-py-fast"] {
+		t.Fatalf("valid/unrelated conns must NOT be severed: %v", deleted)
 	}
 }

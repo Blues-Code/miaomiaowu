@@ -11,18 +11,74 @@ import (
 )
 
 const (
-	fastTrackGroupName = "SR-FAST"
-	splitRuleMarker    = "# sr-split-managed"
+	fastTrackGroupName      = "SR-FAST"
+	splitRuleMarker         = "# sr-split-managed"
+	claudeHardLockNameRegex = `(?i)(claude|anthropic)`
+	claudeHardLockPathRegex = `(?i)(^|[/\\])[^/\\]*(claude|anthropic)[^/\\]*([/\\]|$)`
 )
+
+// isClaudeIdentifier returns true if a process name, executable path, or app label belongs to Claude / Anthropic.
+func isClaudeIdentifier(s string) bool {
+	low := strings.ToLower(strings.TrimSpace(s))
+	return strings.Contains(low, "claude") || strings.Contains(low, "anthropic")
+}
+
+func isClaudeProcess(process, processPath string) bool {
+	return isClaudeIdentifier(process) || isClaudeIdentifier(processPath)
+}
+
+func isClaudeAppRule(r AppRouteRule) bool {
+	return isClaudeIdentifier(r.Name) || isClaudeIdentifier(r.Match)
+}
+
+func isAnthropicFirstPartyDomain(host string) bool {
+	h := sanitizeDomainEntry(host)
+	if h == "" {
+		return false
+	}
+	for _, grp := range builtinHighTrustDomainGroups {
+		if grp.ID != "anthropic" {
+			continue
+		}
+		for _, d := range grp.Domains {
+			if h == d || strings.HasSuffix(h, "."+d) {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // AppRouteRule binds a desktop app or process name to a specific routing track (Antify-style per-app routing).
 type AppRouteRule struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Match   string `json:"match"`             // .app path (macOS) or process name (e.g. "Cursor.exe" / "codex")
-	MatchBy string `json:"matchBy"`           // "path" | "name"
-	Policy  string `json:"policy"`            // "guard" (必走固定出口) | "fast" (极速单跳) | "direct" (直连)
-	BuiltIn bool   `json:"builtIn,omitempty"` // true for preset recommendations
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Match           string `json:"match"`                     // .app path (macOS) or process name (e.g. "Cursor.exe" / "codex")
+	MatchBy         string `json:"matchBy"`                   // "path" | "name"
+	Policy          string `json:"policy"`                    // "guard" (必走固定出口) | "fast" (极速单跳) | "direct" (直连)
+	IncludeChildren *bool  `json:"includeChildren,omitempty"` // 同时应用于派生进程 (descendant processes)
+	NetworkLock     *bool  `json:"networkLock,omitempty"`     // 网络锁 (fail-closed kill-switch + active non-guard leak sever)
+	BuiltIn         bool   `json:"builtIn,omitempty"`         // true for preset recommendations
+}
+
+func ruleIncludeChildren(r AppRouteRule) bool {
+	if isClaudeAppRule(r) {
+		return true
+	}
+	if r.IncludeChildren != nil {
+		return *r.IncludeChildren
+	}
+	return r.Policy == "guard"
+}
+
+func ruleNetworkLock(r AppRouteRule) bool {
+	if isClaudeAppRule(r) {
+		return true
+	}
+	if r.NetworkLock != nil {
+		return *r.NetworkLock
+	}
+	return r.Policy == "guard"
 }
 
 // AppCandidate is returned to the UI for one-click Antify-style per-app routing selection.
@@ -55,6 +111,17 @@ type BuiltinDomainGroup struct {
 // when smart split mode is active, protected by the Fail-Closed Kill-Switch.
 var builtinHighTrustDomainGroups = []BuiltinDomainGroup{
 	{
+		ID:    "anthropic",
+		Label: "Anthropic / Claude",
+		Desc:  "Claude 网页、桌面端与 Claude Code API",
+		Domains: []string{
+			"anthropic.com",
+			"claude.ai",
+			"claude.com",
+			"claudeusercontent.com",
+		},
+	},
+	{
 		ID:    "openai",
 		Label: "OpenAI / ChatGPT / Codex",
 		Desc:  "ChatGPT 网页、API、Codex 与身份认证",
@@ -68,17 +135,6 @@ var builtinHighTrustDomainGroups = []BuiltinDomainGroup{
 			"auth0.com",
 			"statsigapi.net",
 			"featuregates.org",
-		},
-	},
-	{
-		ID:    "anthropic",
-		Label: "Anthropic / Claude",
-		Desc:  "Claude 网页、桌面端与 Claude Code API",
-		Domains: []string{
-			"anthropic.com",
-			"claude.ai",
-			"claude.com",
-			"claudeusercontent.com",
 		},
 	},
 	{
@@ -242,6 +298,10 @@ func sanitizeAppRules(list []AppRouteRule) []AppRouteRule {
 		if pol != "guard" && pol != "fast" && pol != "direct" {
 			continue
 		}
+		// Hard-lock policy: Claude / Anthropic apps are NEVER allowed to downgrade to fast or direct.
+		if isClaudeIdentifier(r.Name) || isClaudeIdentifier(match) {
+			pol = "guard"
+		}
 		name := strings.TrimSpace(r.Name)
 		if name == "" || hasControlOrComma(name) {
 			name = filepath.Base(match)
@@ -255,13 +315,27 @@ func sanitizeAppRules(list []AppRouteRule) []AppRouteRule {
 		if id == "" {
 			id = key
 		}
+		incChildren := false
+		netLock := false
+		if isClaudeIdentifier(name) || isClaudeIdentifier(match) {
+			incChildren = true
+			netLock = true
+		} else if pol == "guard" {
+			incChildren = r.IncludeChildren == nil || *r.IncludeChildren
+			netLock = r.NetworkLock == nil || *r.NetworkLock
+		} else {
+			incChildren = r.IncludeChildren != nil && *r.IncludeChildren
+			netLock = false
+		}
 		out = append(out, AppRouteRule{
-			ID:      id,
-			Name:    name,
-			Match:   match,
-			MatchBy: matchBy,
-			Policy:  pol,
-			BuiltIn: r.BuiltIn,
+			ID:              id,
+			Name:            name,
+			Match:           match,
+			MatchBy:         matchBy,
+			Policy:          pol,
+			IncludeChildren: boolPtr(incChildren),
+			NetworkLock:     boolPtr(netLock),
+			BuiltIn:         r.BuiltIn,
 		})
 		if len(out) >= 100 {
 			break
@@ -301,11 +375,14 @@ func buildMihomoAppMatcher(r AppRouteRule) string {
 		}
 		return fmt.Sprintf("PROCESS-PATH,%s", m)
 	}
-	// Windows executable names vary in case (e.g. Claude.exe vs claude.exe); use case-insensitive regex.
-	if runtime.GOOS == "windows" || strings.HasSuffix(strings.ToLower(m), ".exe") {
-		return fmt.Sprintf("PROCESS-NAME-REGEX,(?i)^%s$", regexp.QuoteMeta(m))
+	// Process names vary in case and extension across platforms — notably npm @anthropic-ai/claude-code
+	// ships a macOS arm64 Mach-O binary literally named "claude.exe". Match both bare name and optional .exe
+	// case-insensitively on all platforms so CLI tools can never leak past per-app rules.
+	base := m
+	if len(base) > 4 && strings.EqualFold(base[len(base)-4:], ".exe") {
+		base = base[:len(base)-4]
 	}
-	return fmt.Sprintf("PROCESS-NAME,%s", m)
+	return fmt.Sprintf(`PROCESS-NAME-REGEX,(?i)^%s(\.exe)?$`, regexp.QuoteMeta(base))
 }
 
 func buildMihomoAppRuleLine(r AppRouteRule) string {
@@ -413,24 +490,54 @@ func buildLanDirectRuleLines() []string {
 	return out
 }
 
+// buildClaudeHardLockRuleLines emits unconditional, non-overridable process-level interception rules
+// that lock EVERY outbound request from ANY Claude/Anthropic app, CLI binary (including claude.exe on macOS),
+// Electron helper, or versioned install path (~/.local/share/claude/versions/*) to SR-EXIT-GUARD and
+// reject UDP/443 QUIC so traffic (including third-party telemetry/CDN hosts) can NEVER leak to SR-FAST or DIRECT.
+func buildClaudeHardLockRuleLines() []string {
+	return []string{
+		fmt.Sprintf("  - %s %s", yamlSingleQuote(fmt.Sprintf("AND,((NETWORK,UDP),(DST-PORT,443),(PROCESS-NAME-REGEX,%s)),REJECT", claudeHardLockNameRegex)), splitRuleMarker),
+		fmt.Sprintf("  - %s %s", yamlSingleQuote(fmt.Sprintf("PROCESS-NAME-REGEX,%s,%s", claudeHardLockNameRegex, exitGuardGroupName)), splitRuleMarker),
+		fmt.Sprintf("  - %s %s", yamlSingleQuote(fmt.Sprintf("AND,((NETWORK,UDP),(DST-PORT,443),(PROCESS-PATH-REGEX,%s)),REJECT", claudeHardLockPathRegex)), splitRuleMarker),
+		fmt.Sprintf("  - %s %s", yamlSingleQuote(fmt.Sprintf("PROCESS-PATH-REGEX,%s,%s", claudeHardLockPathRegex, exitGuardGroupName)), splitRuleMarker),
+	}
+}
+
 func buildSmartSplitRuleLines(splitCfg RoutingSplitConfig) []string {
 	cleanApps := sanitizeAppRules(splitCfg.AppRules)
-	out := make([]string, 0, 160)
+	out := make([]string, 0, 168)
 
 	// 0. Always exempt loopback & private RFC1918 LAN traffic before any per-app rules so
-	// pinning Cursor / VS Code / Chrome never hijacks localhost or LAN dev servers in TUN mode.
+	// pinning Claude / Cursor / VS Code / Chrome never hijacks localhost or LAN MCP/dev servers in TUN mode.
 	out = append(out, buildLanDirectRuleLines()...)
 
-	// 1. Pinned "guard" apps FIRST: block QUIC UDP/443 (prevents SSFP/Kill-Switch bypass) then force SR-EXIT-GUARD.
+	// 0.5. Unconditional Claude / Anthropic Hard-Lock: EVERY outbound request from any Claude process
+	// MUST exit via SR-EXIT-GUARD (never SR-FAST / DIRECT), regardless of destination domain.
+	out = append(out, buildClaudeHardLockRuleLines()...)
+
+	// 1. Pinned "guard" apps FIRST: block QUIC UDP/443 (when NetworkLock is on) then force SR-EXIT-GUARD.
+	codexChildrenAdded := false
 	for _, r := range cleanApps {
 		if r.Policy != "guard" {
 			continue
 		}
-		if q := buildMihomoAppQuicRejectLine(r); q != "" {
-			out = append(out, q)
+		if ruleNetworkLock(r) {
+			if q := buildMihomoAppQuicRejectLine(r); q != "" {
+				out = append(out, q)
+			}
 		}
 		if line := buildMihomoAppRuleLine(r); line != "" {
 			out = append(out, line)
+		}
+		// When ChatGPT/Codex has IncludeChildren enabled, also cover ~/.codex & Codex runtime descendants on packet #1
+		lowApp := strings.ToLower(r.Name + " " + r.Match)
+		if !codexChildrenAdded && ruleIncludeChildren(r) && (strings.Contains(lowApp, "chatgpt") || strings.Contains(lowApp, "codex")) {
+			codexChildrenAdded = true
+			codexPathRe := `(?i)(^|[/\\])[^/\\]*codex[^/\\]*([/\\]|$)`
+			if ruleNetworkLock(r) {
+				out = append(out, fmt.Sprintf("  - %s %s", yamlSingleQuote(fmt.Sprintf("AND,((NETWORK,UDP),(DST-PORT,443),(PROCESS-PATH-REGEX,%s)),REJECT", codexPathRe)), splitRuleMarker))
+			}
+			out = append(out, fmt.Sprintf("  - %s %s", yamlSingleQuote(fmt.Sprintf("PROCESS-PATH-REGEX,%s,%s", codexPathRe, exitGuardGroupName)), splitRuleMarker))
 		}
 	}
 
@@ -472,10 +579,11 @@ func buildSmartSplitRuleLines(splitCfg RoutingSplitConfig) []string {
 	return out
 }
 
-// buildGlobalAppRuleLines emits only guard/direct per-app overrides in global residential mode.
-// It NEVER emits "fast" rules so switching to Global Mode truly protects 100% of overseas traffic via SR-EXIT-GUARD.
+// buildGlobalAppRuleLines emits unconditional Claude hard-lock + guard/direct per-app overrides
+// in global residential mode. It NEVER emits "fast" rules so Global Mode protects 100% of overseas traffic.
 func buildGlobalAppRuleLines(splitCfg RoutingSplitConfig) []string {
 	cleanApps := sanitizeAppRules(splitCfg.AppRules)
+	claudeRules := buildClaudeHardLockRuleLines()
 	var rules []string
 	for _, r := range cleanApps {
 		if r.Policy != "direct" && r.Policy != "guard" {
@@ -485,11 +593,9 @@ func buildGlobalAppRuleLines(splitCfg RoutingSplitConfig) []string {
 			rules = append(rules, rl)
 		}
 	}
-	if len(rules) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(managedLanDirectCIDRs)+len(rules))
+	out := make([]string, 0, len(managedLanDirectCIDRs)+len(claudeRules)+len(rules))
 	out = append(out, buildLanDirectRuleLines()...)
+	out = append(out, claudeRules...)
 	out = append(out, rules...)
 	return out
 }
@@ -638,6 +744,48 @@ func scanInstalledAppCandidates(activeProcs []string) []AppCandidate {
 			Running:         running,
 			SuggestedPolicy: ps.suggested,
 		})
+	}
+
+	// Auto-discover any extra installed Claude/Anthropic macOS .app bundles (e.g. Claude Duet.app)
+	if runtime.GOOS == "darwin" {
+		for _, dir := range []string{"/Applications", filepath.Join(homeDir, "Applications")} {
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				continue
+			}
+			for _, ent := range entries {
+				name := ent.Name()
+				if !strings.HasSuffix(strings.ToLower(name), ".app") || !isClaudeIdentifier(name) {
+					continue
+				}
+				full := filepath.Join(dir, name)
+				key := "path|" + strings.ToLower(full)
+				if seenMatch[key] {
+					continue
+				}
+				seenMatch[key] = true
+				base := strings.TrimSuffix(name, ".app")
+				baseLow := strings.ToLower(base)
+				presetProcNames[baseLow] = true
+				running := false
+				for rp := range runningSet {
+					if rp == baseLow || strings.HasPrefix(rp, baseLow+" ") || strings.HasPrefix(rp, baseLow+"helper") {
+						running = true
+						break
+					}
+				}
+				out = append(out, AppCandidate{
+					ID:              key,
+					Name:            base,
+					Match:           full,
+					MatchBy:         "path",
+					Category:        "ai",
+					Installed:       true,
+					Running:         running,
+					SuggestedPolicy: "guard",
+				})
+			}
+		}
 	}
 
 	// Also append any other currently active processes seen in Mihomo /connections (excluding our own binaries)

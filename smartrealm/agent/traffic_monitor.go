@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"net"
 	"net/http"
 	"path/filepath"
 	"regexp"
@@ -19,46 +21,57 @@ const (
 )
 
 type MonitorDomainRecord struct {
-	Host        string   `json:"host"`
-	Track       string   `json:"track"` // guard_ssfp | guard | fast | direct | reject
-	HitCount    int      `json:"hitCount"`
-	ActiveCount int      `json:"activeCount"`
-	Upload      int64    `json:"upload"`
-	Download    int64    `json:"download"`
-	FirstSeen   int64    `json:"firstSeen"`
-	LastSeen    int64    `json:"lastSeen"`
-	Processes   []string `json:"processes"`
-	LastRule    string   `json:"lastRule"`
-	RawRule     string   `json:"rawRule,omitempty"`
-	LastChain   string   `json:"lastChain,omitempty"`
+	Host              string   `json:"host"`
+	Track             string   `json:"track"` // guard_ssfp | guard | fast | direct | reject
+	HitCount          int      `json:"hitCount"`
+	ActiveCount       int      `json:"activeCount"`
+	Upload            int64    `json:"upload"`
+	Download          int64    `json:"download"`
+	FirstSeen         int64    `json:"firstSeen"`
+	LastSeen          int64    `json:"lastSeen"`
+	Processes         []string `json:"processes"`
+	LastRule          string   `json:"lastRule"`
+	RawRule           string   `json:"rawRule,omitempty"`
+	LastChain         string   `json:"lastChain,omitempty"`
+	ClaudeProtected   bool     `json:"claudeProtected,omitempty"`
+	ClaudeThirdParty  bool     `json:"claudeThirdParty,omitempty"`
+	ClaudeIntercepted int      `json:"claudeIntercepted,omitempty"`
+	DescendantOf      string   `json:"descendantOf,omitempty"`
 }
 
 // MonitorProcessHost records per-domain telemetry under a specific process/app so the UI
 // can expand any app row and inspect every domain that app has requested.
 type MonitorProcessHost struct {
-	Host        string `json:"host"`
-	Track       string `json:"track"` // guard_ssfp | guard | fast | direct | reject
-	HitCount    int    `json:"hitCount"`
-	ActiveCount int    `json:"activeCount"`
-	Upload      int64  `json:"upload"`
-	Download    int64  `json:"download"`
-	LastRule    string `json:"lastRule"`
-	LastSeen    int64  `json:"lastSeen"`
+	Host              string `json:"host"`
+	Track             string `json:"track"` // guard_ssfp | guard | fast | direct | reject
+	HitCount          int    `json:"hitCount"`
+	ActiveCount       int    `json:"activeCount"`
+	Upload            int64  `json:"upload"`
+	Download          int64  `json:"download"`
+	LastRule          string `json:"lastRule"`
+	LastSeen          int64  `json:"lastSeen"`
+	ClaudeProtected   bool   `json:"claudeProtected,omitempty"`
+	ClaudeThirdParty  bool   `json:"claudeThirdParty,omitempty"`
+	ClaudeIntercepted int    `json:"claudeIntercepted,omitempty"`
+	DescendantOf      string `json:"descendantOf,omitempty"`
 }
 
 type MonitorProcessStat struct {
-	Process     string               `json:"process"`
-	ProcessPath string               `json:"processPath,omitempty"`
-	GuardHits   int                  `json:"guardHits"`
-	FastHits    int                  `json:"fastHits"`
-	DirectHits  int                  `json:"directHits"`
-	RejectHits  int                  `json:"rejectHits"`
-	ActiveCount int                  `json:"activeCount"`
-	LastTrack   string               `json:"lastTrack"`
-	LastRule    string               `json:"lastRule"`
-	RecentHosts []string             `json:"recentHosts"`
-	Hosts       []MonitorProcessHost `json:"hosts"`
-	LastSeen    int64                `json:"lastSeen"`
+	Process           string               `json:"process"`
+	ProcessPath       string               `json:"processPath,omitempty"`
+	GuardHits         int                  `json:"guardHits"`
+	FastHits          int                  `json:"fastHits"`
+	DirectHits        int                  `json:"directHits"`
+	RejectHits        int                  `json:"rejectHits"`
+	ActiveCount       int                  `json:"activeCount"`
+	LastTrack         string               `json:"lastTrack"`
+	LastRule          string               `json:"lastRule"`
+	RecentHosts       []string             `json:"recentHosts"`
+	Hosts             []MonitorProcessHost `json:"hosts"`
+	LastSeen          int64                `json:"lastSeen"`
+	ClaudeProtected   bool                 `json:"claudeProtected,omitempty"`
+	ClaudeIntercepted int                  `json:"claudeIntercepted,omitempty"`
+	DescendantOf      string               `json:"descendantOf,omitempty"`
 
 	hostMap map[string]*MonitorProcessHost
 }
@@ -72,11 +85,12 @@ type TrafficMonitorSummary struct {
 }
 
 type TrafficMonitorSnapshot struct {
-	Enabled   bool                  `json:"enabled"`
-	StartedAt int64                 `json:"startedAt"`
-	Summary   TrafficMonitorSummary `json:"summary"`
-	Domains   []MonitorDomainRecord `json:"domains"`
-	Processes []MonitorProcessStat  `json:"processes"`
+	Enabled     bool                    `json:"enabled"`
+	StartedAt   int64                   `json:"startedAt"`
+	Summary     TrafficMonitorSummary   `json:"summary"`
+	Domains     []MonitorDomainRecord   `json:"domains"`
+	Processes   []MonitorProcessStat    `json:"processes"`
+	Descendants []DescendantProcessInfo `json:"descendants"`
 }
 
 type mihomoConnItem struct {
@@ -88,6 +102,8 @@ type mihomoConnItem struct {
 	RulePayload string   `json:"rulePayload"`
 	Metadata    struct {
 		Host            string `json:"host"`
+		SourceIP        string `json:"sourceIP"`
+		SourcePort      string `json:"sourcePort"`
 		DestinationIP   string `json:"destinationIP"`
 		DestinationPort string `json:"destinationPort"`
 		Process         string `json:"process"`
@@ -103,12 +119,13 @@ type connSeenState struct {
 }
 
 type TrafficMonitor struct {
-	mu        sync.Mutex
-	enabled   bool
-	startedAt int64
-	seenConns map[string]connSeenState
-	domains   map[string]*MonitorDomainRecord
-	processes map[string]*MonitorProcessStat
+	mu          sync.Mutex
+	enabled     bool
+	startedAt   int64
+	seenConns   map[string]connSeenState
+	domains     map[string]*MonitorDomainRecord
+	processes   map[string]*MonitorProcessStat
+	descendants []DescendantProcessInfo
 }
 
 func newTrafficMonitor() *TrafficMonitor {
@@ -198,6 +215,9 @@ func formatMihomoRuleLabel(rule, payload string) string {
 	rl := strings.ToLower(r)
 	switch {
 	case rl == "processpathregex" || rl == "processpath":
+		if strings.Contains(strings.ToLower(p), "(claude|anthropic)") {
+			return "Claude 全系铁锁拦截"
+		}
 		if m := reAppFromRule.FindStringSubmatch(strings.ReplaceAll(p, `\.`, ".")); len(m) == 2 {
 			return "应用规则 · " + m[1]
 		}
@@ -208,8 +228,12 @@ func formatMihomoRuleLabel(rule, payload string) string {
 		}
 		return "应用规则"
 	case rl == "processname" || rl == "processnameregex":
+		if strings.Contains(strings.ToLower(p), "(claude|anthropic)") {
+			return "Claude 全系铁锁拦截"
+		}
 		clean := strings.TrimPrefix(p, "(?i)^")
 		clean = strings.TrimSuffix(clean, "$")
+		clean = strings.TrimSuffix(clean, `(\.exe)?`)
 		clean = strings.ReplaceAll(clean, `\.`, ".")
 		if clean != "" {
 			return "进程规则 · " + clean
@@ -257,6 +281,89 @@ func appendUniqueFront(list []string, val string, maxLen int) []string {
 	return out
 }
 
+// isLocalOrPrivateDest returns true for loopback, RFC1918 LAN, link-local, ULA, or CGNAT/Mesh
+// destinations so runtime Claude leak-watchdog never severs local MCP or LAN calls.
+func isLocalOrPrivateDest(host, dstIP string) bool {
+	checkHost := func(h string) bool {
+		lh := strings.ToLower(strings.TrimSpace(h))
+		if lh == "" {
+			return false
+		}
+		if lh == "localhost" || strings.HasSuffix(lh, ".local") || strings.HasSuffix(lh, ".localhost") {
+			return true
+		}
+		ip := net.ParseIP(strings.Trim(lh, "[]"))
+		if ip == nil {
+			return false
+		}
+		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
+			return true
+		}
+		if ip4 := ip.To4(); ip4 != nil && ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 {
+			return true
+		}
+		return false
+	}
+	if checkHost(host) {
+		return true
+	}
+	if host == "" && checkHost(dstIP) {
+		return true
+	}
+	return false
+}
+
+// isLeakedClaudeConn returns true if a live Mihomo connection originates from a Claude/Anthropic process
+// and is escaping onto a non-guard track (SR-FAST or public DIRECT) instead of SR-EXIT-GUARD.
+func isLeakedClaudeConn(c mihomoConnItem, track string) bool {
+	if !isClaudeProcess(c.Metadata.Process, c.Metadata.ProcessPath) {
+		return false
+	}
+	if track == "guard_ssfp" || track == "guard" || track == "reject" {
+		return false
+	}
+	if track == "fast" {
+		return true
+	}
+	if track == "direct" {
+		return !isLocalOrPrivateDest(c.Metadata.Host, c.Metadata.DestinationIP)
+	}
+	return false
+}
+
+func (tm *TrafficMonitor) SetDescendants(list []DescendantProcessInfo) {
+	tm.mu.Lock()
+	defer tm.mu.Unlock()
+	if len(list) == 0 {
+		tm.descendants = nil
+		return
+	}
+	cp := make([]DescendantProcessInfo, len(list))
+	copy(cp, list)
+	tm.descendants = cp
+}
+
+func matchDedicatedDescendant(proc, procPath string, descendants []DescendantProcessInfo) (DescendantProcessInfo, bool) {
+	if len(descendants) == 0 {
+		return DescendantProcessInfo{}, false
+	}
+	pLow := strings.ToLower(strings.TrimSpace(proc))
+	pathLow := strings.ToLower(strings.TrimSpace(procPath))
+	for _, d := range descendants {
+		entry := osProcEntry{PID: d.ChildPID, Comm: d.ChildPath, BaseName: strings.ToLower(d.ChildName)}
+		if !isDedicatedDescendantBinary(entry) {
+			continue
+		}
+		if pathLow != "" && d.ChildPath != "" && strings.EqualFold(pathLow, d.ChildPath) {
+			return d, true
+		}
+		if pLow != "" && strings.EqualFold(strings.TrimSuffix(pLow, ".exe"), strings.TrimSuffix(strings.ToLower(d.ChildName), ".exe")) {
+			return d, true
+		}
+	}
+	return DescendantProcessInfo{}, false
+}
+
 func (tm *TrafficMonitor) IngestConnections(conns []mihomoConnItem, now int64) {
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
@@ -293,6 +400,14 @@ func (tm *TrafficMonitor) IngestConnections(conns []mihomoConnItem, now int64) {
 		}
 		proc := strings.TrimSpace(c.Metadata.Process)
 		procPath := strings.TrimSpace(c.Metadata.ProcessPath)
+		descMatch, isDesc := matchDedicatedDescendant(proc, procPath, tm.descendants)
+		claudeProc := isClaudeProcess(proc, procPath) || (isDesc && descMatch.IsClaude)
+		descendantOf := ""
+		if isDesc {
+			descendantOf = descMatch.ParentAppName
+		}
+		claudeThirdParty := claudeProc && !isAnthropicFirstPartyDomain(host) && !isLocalOrPrivateDest(host, c.Metadata.DestinationIP)
+		claudeLeaked := isLeakedClaudeConn(c, track) || (isDesc && descMatch.NetworkLock && (track == "fast" || (track == "direct" && !isLocalOrPrivateDest(host, c.Metadata.DestinationIP))))
 		ruleLabel := formatMihomoRuleLabel(c.Rule, c.RulePayload)
 		rawRule := strings.TrimSpace(c.Rule)
 		if rp := strings.TrimSpace(c.RulePayload); rp != "" {
@@ -361,6 +476,18 @@ func (tm *TrafficMonitor) IngestConnections(conns []mihomoConnItem, now int64) {
 		if chainStr != "" {
 			rec.LastChain = chainStr
 		}
+		if claudeProc {
+			rec.ClaudeProtected = true
+		}
+		if claudeThirdParty {
+			rec.ClaudeThirdParty = true
+		}
+		if claudeLeaked && isNew {
+			rec.ClaudeIntercepted++
+		}
+		if descendantOf != "" && rec.DescendantOf == "" {
+			rec.DescendantOf = descendantOf
+		}
 
 		// 2. Update Process/Path live stats + per-process full host details
 		if proc != "" || procPath != "" {
@@ -383,6 +510,15 @@ func (tm *TrafficMonitor) IngestConnections(conns []mihomoConnItem, now int64) {
 			}
 			if ps.ProcessPath == "" && procPath != "" {
 				ps.ProcessPath = procPath
+			}
+			if claudeProc {
+				ps.ClaudeProtected = true
+			}
+			if claudeLeaked && isNew {
+				ps.ClaudeIntercepted++
+			}
+			if descendantOf != "" {
+				ps.DescendantOf = descendantOf
 			}
 			ps.ActiveCount++
 			ps.LastSeen = now
@@ -425,6 +561,18 @@ func (tm *TrafficMonitor) IngestConnections(conns []mihomoConnItem, now int64) {
 			ph.Download += dDown
 			if ruleLabel != "" {
 				ph.LastRule = ruleLabel
+			}
+			if claudeProc {
+				ph.ClaudeProtected = true
+			}
+			if claudeThirdParty {
+				ph.ClaudeThirdParty = true
+			}
+			if claudeLeaked && isNew {
+				ph.ClaudeIntercepted++
+			}
+			if descendantOf != "" {
+				ph.DescendantOf = descendantOf
 			}
 			if len(ps.hostMap) > maxMonitorProcessHosts {
 				var oldestKey string
@@ -480,10 +628,14 @@ func (tm *TrafficMonitor) Snapshot() TrafficMonitorSnapshot {
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
 	snap := TrafficMonitorSnapshot{
-		Enabled:   tm.enabled,
-		StartedAt: tm.startedAt,
-		Domains:   make([]MonitorDomainRecord, 0, len(tm.domains)),
-		Processes: make([]MonitorProcessStat, 0, len(tm.processes)),
+		Enabled:     tm.enabled,
+		StartedAt:   tm.startedAt,
+		Domains:     make([]MonitorDomainRecord, 0, len(tm.domains)),
+		Processes:   make([]MonitorProcessStat, 0, len(tm.processes)),
+		Descendants: make([]DescendantProcessInfo, 0, len(tm.descendants)),
+	}
+	if len(tm.descendants) > 0 {
+		snap.Descendants = append(snap.Descendants, tm.descendants...)
 	}
 	for _, d := range tm.domains {
 		cp := *d
@@ -529,8 +681,130 @@ func (tm *TrafficMonitor) Snapshot() TrafficMonitorSnapshot {
 	return snap
 }
 
+func matchLockedNetworkConn(
+	c mihomoConnItem,
+	track string,
+	rules []AppRouteRule,
+	descendants []DescendantProcessInfo,
+	pidResolver func(network, srcPort string) int,
+) (locked bool, reason string) {
+	if track == "guard_ssfp" || track == "guard" || track == "reject" {
+		return false, ""
+	}
+	if track == "direct" && isLocalOrPrivateDest(c.Metadata.Host, c.Metadata.DestinationIP) {
+		return false, ""
+	}
+	// 1. Unconditional Claude / Anthropic direct process lock
+	if isClaudeProcess(c.Metadata.Process, c.Metadata.ProcessPath) {
+		return true, "Claude 强锁"
+	}
+	// 2. Any explicit guard rule with NetworkLock enabled
+	procEntry := osProcEntry{
+		Comm:     c.Metadata.ProcessPath,
+		BaseName: strings.ToLower(strings.TrimSpace(c.Metadata.Process)),
+	}
+	for _, r := range rules {
+		if r.Policy == "guard" && ruleNetworkLock(r) && matchOSProcToAppRule(procEntry, r) {
+			return true, r.Name + " 网络锁"
+		}
+	}
+	// 3. Descendant process match for any guard rule with IncludeChildren + NetworkLock enabled
+	if len(descendants) == 0 {
+		return false, ""
+	}
+	pLow := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(c.Metadata.Process), ".exe"))
+	pathLow := strings.ToLower(strings.TrimSpace(c.Metadata.ProcessPath))
+	var candidateDescs []DescendantProcessInfo
+	for _, d := range descendants {
+		if !d.NetworkLock {
+			continue
+		}
+		dBase := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(d.ChildName), ".exe"))
+		if (pathLow != "" && d.ChildPath != "" && strings.EqualFold(pathLow, d.ChildPath)) ||
+			(pLow != "" && dBase != "" && pLow == dBase) {
+			candidateDescs = append(candidateDescs, d)
+		}
+	}
+	if len(candidateDescs) == 0 {
+		return false, ""
+	}
+	// If it's a dedicated descendant binary (not shared node/python/curl), match directly by binary path
+	for _, d := range candidateDescs {
+		entry := osProcEntry{PID: d.ChildPID, Comm: d.ChildPath, BaseName: strings.ToLower(d.ChildName)}
+		if isDedicatedDescendantBinary(entry) {
+			return true, d.ParentAppName + " 派生进程网络锁"
+		}
+	}
+	// For shared runtimes (node/python/curl), verify exact socket-owning PID so unrelated system runtimes are untouched
+	if pidResolver != nil && strings.TrimSpace(c.Metadata.SourcePort) != "" {
+		ownerPID := pidResolver(c.Metadata.Network, c.Metadata.SourcePort)
+		if ownerPID > 0 {
+			for _, d := range candidateDescs {
+				if d.ChildPID == ownerPID {
+					return true, d.ParentAppName + " 派生进程网络锁"
+				}
+			}
+		}
+	}
+	return false, ""
+}
+
+func (m *CoreManager) enforceNetworkLockOnConns(
+	ctx context.Context,
+	conns []mihomoConnItem,
+	rules []AppRouteRule,
+	descendants []DescendantProcessInfo,
+	pidResolver func(network, srcPort string) int,
+) int {
+	if m == nil || len(conns) == 0 {
+		return 0
+	}
+	ctrlBase := m.controllerBaseURL()
+	secret := m.secret
+	var severedHosts []string
+	severedSet := make(map[string]struct{})
+	closed := 0
+	for _, c := range conns {
+		if c.ID == "" {
+			continue
+		}
+		track, ok := classifyMihomoConnection(c)
+		if !ok {
+			continue
+		}
+		locked, why := matchLockedNetworkConn(c, track, rules, descendants, pidResolver)
+		if !locked {
+			continue
+		}
+		sCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+		_, sc, err := clashRequest(sCtx, ctrlBase, secret, http.MethodDelete, "/connections/"+c.ID, nil, 1500*time.Millisecond)
+		cancel()
+		if err == nil && sc >= 200 && sc < 400 {
+			closed++
+			h := strings.TrimSpace(c.Metadata.Host)
+			if h == "" {
+				h = strings.TrimSpace(c.Metadata.DestinationIP)
+			}
+			label := fmt.Sprintf("[%s] %s → %s (%s)", why, strings.TrimSpace(c.Metadata.Process), h, track)
+			if _, dup := severedSet[label]; !dup && len(severedHosts) < 6 {
+				severedSet[label] = struct{}{}
+				severedHosts = append(severedHosts, label)
+			}
+		}
+	}
+	if closed > 0 {
+		m.recordSecurityEvent(
+			"rule",
+			"warn",
+			"网络锁已拦截偏离家宽连接",
+			fmt.Sprintf("主动切断 %d 条偏离家宽的外网连接并强制回拉至固定家宽：%s", closed, strings.Join(severedHosts, "；")),
+		)
+	}
+	return closed
+}
+
 func (m *CoreManager) SampleTrafficMonitorOnce(ctx context.Context) {
-	if m == nil || m.monitor == nil || !m.monitor.IsEnabled() || !m.IsRunning() {
+	if m == nil || !m.IsRunning() {
 		return
 	}
 	raw, code, err := clashRequest(ctx, m.controllerBaseURL(), m.secret, http.MethodGet, "/connections", nil, 2*time.Second)
@@ -543,11 +817,21 @@ func (m *CoreManager) SampleTrafficMonitorOnce(ctx context.Context) {
 	if json.Unmarshal(raw, &payload) != nil {
 		return
 	}
-	m.monitor.IngestConnections(payload.Connections, time.Now().Unix())
+	m.mu.Lock()
+	rulesSnap := sanitizeAppRules(m.splitCfg.AppRules)
+	m.mu.Unlock()
+	descendants := resolveGuardedDescendants(scanOSProcessTree(), rulesSnap)
+	if m.monitor != nil {
+		m.monitor.SetDescendants(descendants)
+		if m.monitor.IsEnabled() {
+			m.monitor.IngestConnections(payload.Connections, time.Now().Unix())
+		}
+	}
+	m.enforceNetworkLockOnConns(ctx, payload.Connections, rulesSnap, descendants, resolveSocketOwnerPID)
 }
 
 func (m *CoreManager) StartTrafficMonitorLoop(ctx context.Context) {
-	if m == nil || m.monitor == nil {
+	if m == nil {
 		return
 	}
 	go func() {
@@ -558,7 +842,7 @@ func (m *CoreManager) StartTrafficMonitorLoop(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-tk.C:
-				if m.monitor.IsEnabled() && m.IsRunning() {
+				if m.IsRunning() {
 					sCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
 					m.SampleTrafficMonitorOnce(sCtx)
 					cancel()
@@ -571,8 +855,9 @@ func (m *CoreManager) StartTrafficMonitorLoop(ctx context.Context) {
 func (m *CoreManager) TrafficMonitorSnapshot(ctx context.Context) TrafficMonitorSnapshot {
 	if m == nil || m.monitor == nil {
 		return TrafficMonitorSnapshot{
-			Domains:   []MonitorDomainRecord{},
-			Processes: []MonitorProcessStat{},
+			Domains:     []MonitorDomainRecord{},
+			Processes:   []MonitorProcessStat{},
+			Descendants: []DescendantProcessInfo{},
 		}
 	}
 	if m.monitor.IsEnabled() && m.IsRunning() {
@@ -586,8 +871,9 @@ func (m *CoreManager) TrafficMonitorSnapshot(ctx context.Context) TrafficMonitor
 func (m *CoreManager) ControlTrafficMonitor(ctx context.Context, action string) TrafficMonitorSnapshot {
 	if m == nil || m.monitor == nil {
 		return TrafficMonitorSnapshot{
-			Domains:   []MonitorDomainRecord{},
-			Processes: []MonitorProcessStat{},
+			Domains:     []MonitorDomainRecord{},
+			Processes:   []MonitorProcessStat{},
+			Descendants: []DescendantProcessInfo{},
 		}
 	}
 	switch strings.ToLower(strings.TrimSpace(action)) {
