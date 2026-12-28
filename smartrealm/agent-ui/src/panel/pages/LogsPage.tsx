@@ -4,6 +4,17 @@ import { fmtBytes, fmtDateLabel } from '../../shared/format';
 import type { LogEntryItem, ProxyConnection, TaskItem } from '../../shared/types';
 
 export type LogSubTab = 'events' | 'conns' | 'tasks' | 'raw';
+export type LogFilterGroup = 'all' | 'proxy' | 'remote' | 'mesh' | 'security' | 'upgrade' | 'err';
+
+const LOG_GROUP_LABELS: Record<LogFilterGroup, string> = {
+  all: '全部',
+  proxy: '代理',
+  remote: '远程',
+  mesh: '组网',
+  security: '安全',
+  upgrade: '升级',
+  err: '异常',
+};
 
 interface LogsPageProps {
   sub: LogSubTab;
@@ -12,7 +23,7 @@ interface LogsPageProps {
   logLines: LogEntryItem[];
   tasks: TaskItem[];
   onReloadLogs: (showTip?: boolean) => Promise<void>;
-  onClearLogs: () => Promise<void>;
+  onClearLogs: (group: LogFilterGroup) => Promise<void>;
   onAction: (action: string, tip?: string, extra?: Record<string, unknown>) => void;
   onCopyText: (txt: string, okMsg: string) => void;
   onToast: (msg: string, isErr?: boolean) => void;
@@ -30,9 +41,10 @@ export function LogsPage({
   onCopyText,
   onToast,
 }: LogsPageProps) {
-  const [filter, setFilter] = useState('all');
+  const [filter, setFilter] = useState<LogFilterGroup>('all');
   const [search, setSearch] = useState('');
   const [autoRefresh, setAutoRefresh] = useState(true);
+  const [clearing, setClearing] = useState(false);
   const [conns, setConns] = useState<ProxyConnection[]>([]);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
 
@@ -123,8 +135,24 @@ export function LogsPage({
     onCopyText(src, `已复制最近 ${Math.min(50, logLines.length)} 条排障日志`);
   }
 
+  async function handleClearClick() {
+    if (clearing) return;
+    setClearing(true);
+    try {
+      await onClearLogs(filter);
+    } finally {
+      setClearing(false);
+    }
+  }
+
   const isTask = sub === 'tasks';
   const isConn = sub === 'conns';
+  const activeGroupLabel = LOG_GROUP_LABELS[filter] || '全部';
+  const clearBtnLabel = filter === 'all' ? '清空日志' : `清空「${activeGroupLabel}」`;
+  const clearBtnTip =
+    filter === 'all'
+      ? '清空本机全部历史日志'
+      : `仅清空当前「${activeGroupLabel}」分组日志，保留其他分组`;
 
   return (
     <section className="content">
@@ -175,8 +203,14 @@ export function LogsPage({
                 <button type="button" className="btn btn-sm" onClick={() => onAction('log', '正在打开日志文件…')}>
                   打开原文件
                 </button>
-                <button type="button" className="btn btn-sm" onClick={onClearLogs}>
-                  清空日志
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={clearing}
+                  onClick={handleClearClick}
+                  data-tip={clearBtnTip}
+                >
+                  {clearing ? '清空中…' : clearBtnLabel}
                 </button>
               </>
             ) : null}

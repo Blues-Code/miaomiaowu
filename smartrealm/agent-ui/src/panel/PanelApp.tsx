@@ -32,7 +32,7 @@ import { type RemoteStageHandle, RemoteStageOverlay } from './components/RemoteS
 import { Sidebar } from './components/Sidebar';
 import { Topbar } from './components/Topbar';
 import { UpdateModal } from './components/UpdateModal';
-import { type LogSubTab, LogsPage } from './pages/LogsPage';
+import { type LogFilterGroup, type LogSubTab, LogsPage } from './pages/LogsPage';
 import { MeshPage } from './pages/MeshPage';
 import { NodesPage } from './pages/NodesPage';
 import { OverviewPage } from './pages/OverviewPage';
@@ -749,16 +749,42 @@ export function PanelApp() {
     }
   }, [refreshNow, showToast]);
 
-  const clearLogs = useCallback(async () => {
-    try {
-      await apiPost('/api/action', { action: 'clearLogs' });
-      setLogEvents([]);
-      setLogLines([]);
-      showToast('已清空本机历史日志');
-    } catch (e) {
-      showToast(`清空日志失败：${e instanceof Error ? e.message : String(e)}`, true);
-    }
-  }, [showToast]);
+  const clearLogs = useCallback(
+    async (group: LogFilterGroup = 'all') => {
+      const groupLabels: Record<LogFilterGroup, string> = {
+        all: '全部',
+        proxy: '代理',
+        remote: '远程',
+        mesh: '组网',
+        security: '安全',
+        upgrade: '升级',
+        err: '异常',
+      };
+      try {
+        const res = await apiPost<{ ok?: boolean; group?: string; removed?: number; remaining?: number }>(
+          '/api/logs/clear',
+          { group },
+        );
+        if (group === 'all') {
+          setLogEvents([]);
+          setLogLines([]);
+          showToast('已清空本机全部历史日志');
+        } else {
+          const label = groupLabels[group] || group;
+          const removed = typeof res.removed === 'number' ? res.removed : 0;
+          if (removed > 0) {
+            showToast(`已清空「${label}」分组日志（共 ${removed} 条）`);
+          } else {
+            showToast(`「${label}」分组当前没有可清空的日志`);
+          }
+        }
+        await loadLogs(false);
+      } catch (e) {
+        showToast(`清空日志失败：${e instanceof Error ? e.message : String(e)}`, true);
+      }
+    },
+    [loadLogs, showToast],
+  );
 
   const copyExitIP = useCallback(() => {
     const ip = stateRef.current?.exitIP;

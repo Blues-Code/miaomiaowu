@@ -8,6 +8,8 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -1082,7 +1084,9 @@ func parseOneAgentLogLine(line string) logEntryItem {
 		strings.Contains(lower, "tsnet starting with hostname") ||
 		strings.Contains(lower, "authloop: state is running") ||
 		strings.Contains(lower, "health(warnable=warming-up)") ||
-		strings.Contains(lower, "checkcaptiveportalendpoint failed") {
+		strings.Contains(lower, "checkcaptiveportalendpoint failed") ||
+		strings.Contains(lower, "magicsock: disco: failed to send") ||
+		strings.Contains(lower, "magicsock: disco: no route") {
 		item.Noise = true
 		item.Module = "system"
 		item.Level = "info"
@@ -1576,6 +1580,137 @@ func openAgentLogFile() {
 	}
 }
 
+func normalizeLogClearGroup(group string) (string, bool) {
+	g := strings.ToLower(strings.TrimSpace(group))
+	if g == "" || g == "all" {
+		return "all", true
+	}
+	switch g {
+	case "proxy", "remote", "mesh", "security", "upgrade", "err":
+		return g, true
+	default:
+		return "", false
+	}
+}
+
+func logLineMatchesGroup(line, group string) bool {
+	if group == "all" {
+		return true
+	}
+	item := parseOneAgentLogLine(line)
+	if group == "err" {
+		return item.Level == "err" || item.Level == "warn"
+	}
+	return item.Module == group
+}
+
+func syncStderrOffsetIfSameFile(logPath string) {
+	stErr, e1 := os.Stderr.Stat()
+	if e1 != nil {
+		return
+	}
+	stLog, e2 := os.Stat(logPath)
+	if e2 != nil {
+		return
+	}
+	if os.SameFile(stErr, stLog) {
+		_, _ = os.Stderr.Seek(0, io.SeekEnd)
+	}
+}
+
+func clearAgentLogGroup(group string) (removed int, remaining int, err error) {
+	g, ok := normalizeLogClearGroup(group)
+	if !ok {
+		return 0, 0, fmt.Errorf("不支持的日志分组: %s", group)
+	}
+	agentLogMu.Lock()
+	defer agentLogMu.Unlock()
+	p := agentLogPath
+	if p == "" {
+		p = resolveAgentLogPath()
+	}
+	if p == "" {
+		return 0, 0, nil
+	}
+	raw, readErr := os.ReadFile(p)
+	if readErr != nil {
+		if os.IsNotExist(readErr) {
+			return 0, 0, nil
+		}
+		return 0, 0, readErr
+	}
+	lines := strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
+	if g == "all" {
+		for _, ln := range lines {
+			if strings.TrimSpace(ln) != "" {
+				removed++
+			}
+		}
+		if agentLogFile != nil {
+			if err := agentLogFile.Truncate(0); err == nil {
+				_, _ = agentLogFile.Seek(0, 0)
+				syncStderrOffsetIfSameFile(p)
+				return removed, 0, nil
+			}
+		}
+		if err := os.Truncate(p, 0); err != nil && !os.IsNotExist(err) {
+			return 0, 0, err
+		}
+		syncStderrOffsetIfSameFile(p)
+		return removed, 0, nil
+	}
+
+	kept := make([]string, 0, len(lines))
+	for _, rawLine := range lines {
+		trimmed := strings.TrimSpace(rawLine)
+		if trimmed == "" {
+			continue
+		}
+		if logLineMatchesGroup(trimmed, g) {
+			removed++
+			continue
+		}
+		kept = append(kept, rawLine)
+	}
+	if removed == 0 {
+		return 0, len(kept), nil
+	}
+
+	var out string
+	if len(kept) > 0 {
+		out = strings.Join(kept, "\n") + "\n"
+	}
+	// Rewrite in place to preserve the exact inode (critical when LaunchAgent redirects stderr to agent.log).
+	if agentLogFile != nil {
+		if err := agentLogFile.Truncate(0); err != nil {
+			return 0, 0, err
+		}
+		_, _ = agentLogFile.Seek(0, 0)
+		if out != "" {
+			if _, err := agentLogFile.WriteString(out); err != nil {
+				return 0, 0, err
+			}
+		}
+		syncStderrOffsetIfSameFile(p)
+		return removed, len(kept), nil
+	}
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return 0, 0, err
+	}
+	if out != "" {
+		if _, err := f.WriteString(out); err != nil {
+			_ = f.Close()
+			return 0, 0, err
+		}
+	}
+	if err := f.Close(); err != nil {
+		return 0, 0, err
+	}
+	syncStderrOffsetIfSameFile(p)
+	return removed, len(kept), nil
+}
+
 func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serverURL string, cb trayCallbacks) (string, func()) {
 	var raw [16]byte
 	_, _ = rand.Read(raw[:])
@@ -1811,13 +1946,38 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
-		if err := clearAgentLogFile(); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+		var req struct {
+			Group string `json:"group"`
+		}
+		if r.Body != nil {
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "请求参数格式错误"})
+				return
+			}
+		}
+		normGroup, ok := normalizeLogClearGroup(req.Group)
+		if !ok {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "不支持的日志分组"})
 			return
 		}
+		removed, remaining, err := clearAgentLogGroup(normGroup)
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
-		_, _ = w.Write([]byte(`{"ok":true}`))
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":        true,
+			"group":     normGroup,
+			"removed":   removed,
+			"remaining": remaining,
+		})
 	})
 
 	mux.HandleFunc("/api/mesh/ping", func(w http.ResponseWriter, r *http.Request) {
@@ -2122,6 +2282,7 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			SessionID         string `json:"sessionId"`
 			Title             string `json:"title"`
 			Text              string `json:"text"`
+			Group             string `json:"group"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "bad request", http.StatusBadRequest)
@@ -2155,6 +2316,29 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			}
 		case "log":
 			go openAgentLogFile()
+		case "clearLogs":
+			normGroup, ok := normalizeLogClearGroup(req.Group)
+			if !ok {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "不支持的日志分组"})
+				return
+			}
+			removed, remaining, err := clearAgentLogGroup(normGroup)
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "no-store")
+			if err != nil {
+				w.WriteHeader(http.StatusInternalServerError)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":        true,
+				"group":     normGroup,
+				"removed":   removed,
+				"remaining": remaining,
+			})
+			return
 		case "clearTasks":
 			clearTrayTasks()
 		case "startCore":
