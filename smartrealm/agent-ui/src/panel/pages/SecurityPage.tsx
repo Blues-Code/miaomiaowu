@@ -89,6 +89,88 @@ interface AggregatedAppTraffic {
   hosts: MonitorProcessHost[];
 }
 
+interface RuleAppHit {
+  app: string;
+  hits: number;
+  lastSeen: number;
+}
+
+interface RuleDomainHitSummary {
+  domain: string;
+  hits: number;
+  lastSeen: number;
+  apps: RuleAppHit[];
+}
+
+interface BuiltinGroupHitSummary {
+  totalHits: number;
+  lastSeen: number;
+  apps: RuleAppHit[];
+  byDomain: Map<string, RuleDomainHitSummary>;
+}
+
+function hostMatchesRuleDomain(host: string, ruleDomain: string): boolean {
+  const h = host.toLowerCase().trim();
+  const d = ruleDomain.toLowerCase().trim();
+  if (!h || !d) return false;
+  return h === d || h.endsWith(`.${d}`);
+}
+
+function summarizeDomainHits(
+  ruleDomain: string,
+  procs: MonitorProcessStat[],
+  domains: TrafficMonitorSnapshot['domains'],
+): RuleDomainHitSummary {
+  let hits = 0;
+  let lastSeen = 0;
+  const appMap = new Map<string, RuleAppHit>();
+
+  for (const ps of procs) {
+    const appName = (ps.process || '').trim() || '系统/浏览器';
+    const hostList = Array.isArray(ps.hosts) ? ps.hosts : [];
+    for (const h of hostList) {
+      if (!hostMatchesRuleDomain(h.host, ruleDomain)) continue;
+      const cnt = h.hitCount || 0;
+      const ts = h.lastSeen || 0;
+      if (cnt <= 0 && ts <= 0) continue;
+      hits += cnt;
+      if (ts > lastSeen) lastSeen = ts;
+      const prev = appMap.get(appName);
+      if (!prev) {
+        appMap.set(appName, { app: appName, hits: cnt, lastSeen: ts });
+      } else {
+        prev.hits += cnt;
+        if (ts > prev.lastSeen) prev.lastSeen = ts;
+      }
+    }
+  }
+
+  // Fallback to domain-level records if no process-level record matched (e.g. unattributed socket)
+  if (hits === 0) {
+    for (const d of domains) {
+      if (!hostMatchesRuleDomain(d.host, ruleDomain)) continue;
+      hits += d.hitCount || 0;
+      if ((d.lastSeen || 0) > lastSeen) lastSeen = d.lastSeen || 0;
+      const fallbackApps = d.processes && d.processes.length > 0 ? d.processes : ['系统/浏览器'];
+      for (const appName of fallbackApps) {
+        const prev = appMap.get(appName);
+        if (!prev) {
+          appMap.set(appName, { app: appName, hits: d.hitCount || 0, lastSeen: d.lastSeen || 0 });
+        } else {
+          prev.hits += d.hitCount || 0;
+          if ((d.lastSeen || 0) > prev.lastSeen) prev.lastSeen = d.lastSeen || 0;
+        }
+      }
+    }
+  }
+
+  const apps = Array.from(appMap.values()).sort((a, b) => {
+    if (b.lastSeen !== a.lastSeen) return b.lastSeen - a.lastSeen;
+    return b.hits - a.hits;
+  });
+  return { domain: ruleDomain, hits, lastSeen, apps };
+}
+
 function matchProcessStatForApp(cand: AppCandidate, procs: MonitorProcessStat[]): AggregatedAppTraffic | null {
   if (!procs.length) return null;
   const mLow = cand.match.toLowerCase().replace(/[/\\]+$/, '');
@@ -979,6 +1061,48 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
     [builtinGroups],
   );
 
+  // Per-domain & per-group live trigger stats (which apps triggered, how many times, and exact timestamp)
+  const customDomainHitMap = useMemo(() => {
+    const map = new Map<string, RuleDomainHitSummary>();
+    for (const d of splitCfg.customDomains) {
+      map.set(d, summarizeDomainHits(d, monitor.processes, monitor.domains));
+    }
+    return map;
+  }, [splitCfg.customDomains, monitor.processes, monitor.domains]);
+
+  const builtinGroupHitMap = useMemo(() => {
+    const map = new Map<string, BuiltinGroupHitSummary>();
+    for (const g of builtinGroups) {
+      let totalHits = 0;
+      let lastSeen = 0;
+      const appAgg = new Map<string, RuleAppHit>();
+      const byDomain = new Map<string, RuleDomainHitSummary>();
+      for (const dom of g.domains) {
+        const sDom = summarizeDomainHits(dom, monitor.processes, monitor.domains);
+        byDomain.set(dom, sDom);
+        if (sDom.hits > 0) {
+          totalHits += sDom.hits;
+          if (sDom.lastSeen > lastSeen) lastSeen = sDom.lastSeen;
+          for (const a of sDom.apps) {
+            const prev = appAgg.get(a.app);
+            if (!prev) {
+              appAgg.set(a.app, { ...a });
+            } else {
+              prev.hits += a.hits;
+              if (a.lastSeen > prev.lastSeen) prev.lastSeen = a.lastSeen;
+            }
+          }
+        }
+      }
+      const apps = Array.from(appAgg.values()).sort((a, b) => {
+        if (b.lastSeen !== a.lastSeen) return b.lastSeen - a.lastSeen;
+        return b.hits - a.hits;
+      });
+      map.set(g.id, { totalHits, lastSeen, apps, byDomain });
+    }
+    return map;
+  }, [builtinGroups, monitor.processes, monitor.domains]);
+
   return (
     <section className="content">
       {/* Top Hero Card: Clean Control Bar + Seamless Attached Dual-Track Strip */}
@@ -1704,50 +1828,139 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
 
                   {splitCfg.customDomains.length > 0 ? (
                     <div className="rt-dom-tags">
-                      {splitCfg.customDomains.map((d) => (
-                        <span key={d} className="rt-dom-chip">
-                          <span>{d}</span>
-                          <button
-                            type="button"
-                            disabled={savingRouting}
-                            onClick={() => void handleRemoveCustomDomain(d)}
-                            title="移除"
-                          >
-                            ×
-                          </button>
-                        </span>
-                      ))}
+                      {splitCfg.customDomains.map((d) => {
+                        const hit = customDomainHitMap.get(d);
+                        const tip =
+                          hit && hit.hits > 0
+                            ? `触发 ${hit.hits} 次（最近 ${fmtHMS(hit.lastSeen)}）· ${hit.apps.map((a) => `${a.app} ${a.hits}次 ${fmtHMS(a.lastSeen)}`).join(' / ')}`
+                            : '暂未捕获到触发记录';
+                        return (
+                          <span key={d} className="rt-dom-chip" data-tip={tip}>
+                            <span>{d}</span>
+                            {hit && hit.hits > 0 ? (
+                              <span className="rt-dom-chip-meta">
+                                {hit.hits}次 · {fmtHMS(hit.lastSeen)}
+                              </span>
+                            ) : null}
+                            <button
+                              type="button"
+                              disabled={savingRouting}
+                              onClick={() => void handleRemoveCustomDomain(d)}
+                              title="移除"
+                            >
+                              ×
+                            </button>
+                          </span>
+                        );
+                      })}
                     </div>
                   ) : null}
 
                   <div className="rt-builtin-grid">
                     {builtinGroups.map((g) => {
                       const open = !!expandedBuiltinGroups[g.id];
+                      const gStat = builtinGroupHitMap.get(g.id);
+                      const triggered = !!(gStat && gStat.totalHits > 0);
+                      const triggeredDoms = g.domains
+                        .map((dom) => gStat?.byDomain.get(dom))
+                        .filter((x): x is RuleDomainHitSummary => !!x && x.hits > 0)
+                        .sort((a, b) => b.lastSeen - a.lastSeen || b.hits - a.hits);
+                      const idleDoms = g.domains.filter((dom) => !(gStat?.byDomain.get(dom)?.hits));
+
                       return (
-                        <div key={g.id} className="rt-builtin-card">
+                        <div key={g.id} className={`rt-builtin-card${triggered ? ' triggered' : ''}`}>
                           <div className="rt-builtin-head">
-                            <strong>{g.label}</strong>
-                            <span className="rt-builtin-cnt">{g.domains.length} 域名</span>
+                            <div className="rt-builtin-head-left">
+                              <span className={`sec-dot ${triggered ? 'green' : ''}`} />
+                              <strong>{g.label}</strong>
+                            </div>
+                            <div className="rt-builtin-head-right">
+                              {triggered && gStat ? (
+                                <span className="rt-builtin-hit" title={`最近触发于 ${fmtHMS(gStat.lastSeen)}（${fmtAgo(gStat.lastSeen)}）`}>
+                                  命中 {gStat.totalHits} 次 · {fmtHMS(gStat.lastSeen)}
+                                </span>
+                              ) : null}
+                              <span className="rt-builtin-cnt">{g.domains.length} 域名</span>
+                            </div>
                           </div>
+
                           <div className="rt-builtin-desc">{g.desc}</div>
-                          {open ? (
-                            <div className="rt-builtin-chips">
-                              {g.domains.map((dom) => (
-                                <span key={dom} className="rt-builtin-chip">{dom}</span>
+
+                          {triggered && gStat && gStat.apps.length > 0 ? (
+                            <div className="rt-builtin-triggers">
+                              {gStat.apps.map((a) => (
+                                <span key={a.app} className="rt-builtin-trig-tag">
+                                  <button
+                                    type="button"
+                                    className="rt-proc-link"
+                                    title={`查看 ${a.app} 的全部请求域名`}
+                                    onClick={() => jumpToAppByProcessName(a.app)}
+                                  >
+                                    {a.app}
+                                  </button>
+                                  <span>{a.hits}次</span>
+                                  <span className="rt-builtin-trig-time">{fmtHMS(a.lastSeen)}</span>
+                                </span>
                               ))}
                             </div>
+                          ) : (
+                            <div className="rt-builtin-idle">暂未捕获到应用触发记录</div>
+                          )}
+
+                          {open ? (
+                            <>
+                              {triggeredDoms.length > 0 ? (
+                                <div className="rt-builtin-dom-hits">
+                                  {triggeredDoms.map((ds) => (
+                                    <div key={ds.domain} className="rt-builtin-dom-row">
+                                      <span className="rt-builtin-dom-name" title="点击复制" style={{ cursor: 'pointer' }} onClick={() => copyDomainText(ds.domain)}>
+                                        {ds.domain}
+                                      </span>
+                                      <div className="rt-builtin-dom-meta">
+                                        {ds.apps.map((a) => (
+                                          <button
+                                            key={a.app}
+                                            type="button"
+                                            className="rt-proc-link"
+                                            onClick={() => jumpToAppByProcessName(a.app)}
+                                          >
+                                            {a.app}({a.hits})
+                                          </button>
+                                        ))}
+                                        <span>·</span>
+                                        <span>共 {ds.hits} 次</span>
+                                        <span>·</span>
+                                        <span>{fmtHMS(ds.lastSeen)}</span>
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+                              ) : null}
+                              {idleDoms.length > 0 ? (
+                                <div className="rt-builtin-chips">
+                                  {idleDoms.map((dom) => (
+                                    <span key={dom} className="rt-builtin-chip">{dom}</span>
+                                  ))}
+                                </div>
+                              ) : null}
+                            </>
                           ) : (
                             <div className="rt-builtin-list">
                               {g.domains.slice(0, 5).join(' · ')}{g.domains.length > 5 ? ' …' : ''}
                             </div>
                           )}
-                          {g.domains.length > 5 ? (
+
+                          {g.domains.length > 5 || triggeredDoms.length > 0 ? (
                             <button
                               type="button"
                               className="rt-builtin-more"
                               onClick={() => setExpandedBuiltinGroups((prev) => ({ ...prev, [g.id]: !prev[g.id] }))}
                             >
-                              {open ? '收起全部' : `展开全部 ${g.domains.length} 个域名`}
+                              {open
+                                ? '收起明细'
+                                : triggeredDoms.length > 0
+                                  ? `展开 ${triggeredDoms.length} 条命中明细与全部 ${g.domains.length} 个域名`
+                                  : `展开全部 ${g.domains.length} 个域名`}
                             </button>
                           ) : null}
                         </div>
