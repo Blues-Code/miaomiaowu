@@ -684,7 +684,7 @@ export function UnbindModal({ open, onClose, onToast }: UnbindModalProps) {
           <button className="modal-close" type="button" onClick={onClose} aria-label="关闭">&times;</button>
         </div>
         <div style={{ fontSize: 12.5, lineHeight: 1.65, color: 'var(--text-2)', padding: '2px 2px 6px' }}>
-          此操作会停止当前内置代理、异地组网与远程协助，清除本机保存的旧账号订阅与组网身份，并重新打开激活窗口。确认继续吗？
+          此操作会停止当前内置代理、异地组网与远程协助，并彻底清除本机保存的旧账号配置、全部订阅文件（含官方与外部自定义订阅）、安全监控快照与组网密钥（仅保留公共内核组件），随后重新打开激活窗口。确认继续吗？
         </div>
         <div className="modal-foot">
           <button className="btn" type="button" onClick={onClose}>取消</button>

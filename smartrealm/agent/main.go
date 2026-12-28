@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion          = "2.6.23"
+	agentVersion          = "2.6.24"
 	localStatusListenAddr = "127.0.0.1:28931"
 	probeEndpoint         = "https://www.gstatic.com/generate_204"
 	routeSuffix           = " → SmartRealm"
@@ -3352,16 +3352,17 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		},
 		OnUnbindAccount: func() error {
 			log.Printf("account: unbinding device %s and switching to activation mode ...", cfg.DeviceID[:8])
+			// Best-effort final sync of pending telemetry before wiping local account state.
+			sCtx, sCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = coreMgr.SyncSecurityToCloud(sCtx)
+			sCancel()
 			flushTrafficTotals()
 			pubRemoteMgr.StopHost()
 			pubRemoteMgr.CloseAllViewerBridges()
 			remoteMgr.Stop()
 			meshMgr.Stop()
 			coreMgr.Stop()
-			baseDir := filepath.Dir(*cfgPath)
-			_ = os.Remove(*cfgPath)
-			_ = os.RemoveAll(filepath.Join(baseDir, "tsnet"))
-			_ = os.Remove(filepath.Join(baseDir, "core", "config.yaml"))
+			cleanupAccountDataOnUnbind(*cfgPath)
 			if runtime.GOOS == "darwin" {
 				disableDarwinLaunchKeepAlive()
 			}

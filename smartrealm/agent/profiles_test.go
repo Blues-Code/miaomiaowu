@@ -226,3 +226,52 @@ func TestCustomProfileBlocksSmartRealmServicesAndTelemetry(t *testing.T) {
 	}
 	_ = os.RemoveAll(tmp)
 }
+
+func TestCleanupAccountDataOnUnbindWipesAllSubscriptionsAndPreservesCoreBinary(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	baseDir := filepath.Join(tmp, ".cloudrealm")
+	cfgPath := filepath.Join(baseDir, "config.json")
+
+	mustWrite := func(rel, content string) string {
+		p := filepath.Join(baseDir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	// Sensitive account & subscription files that MUST be removed
+	mustDelete := []string{
+		mustWrite("config.json", `{"deviceId":"dev-1"}`),
+		mustWrite("security_state.json", `{"domains":[]}`),
+		mustWrite("traffic.json", `{"up":123}`),
+		mustWrite(filepath.Join("tsnet", "tailscaled.state"), "official-key"),
+		mustWrite(filepath.Join("tsnet-custom", "tailscaled.state"), "custom-key"),
+		mustWrite(filepath.Join("core", "config.yaml"), "active-yaml"),
+		mustWrite(filepath.Join("core", "profiles", "smartrealm.raw.yaml"), "sr-sub"),
+		mustWrite(filepath.Join("core", "profiles", "custom-abc.raw.yaml"), "custom-sub"),
+	}
+	// Public stateless engine assets that MUST be preserved
+	mustKeep := []string{
+		mustWrite(filepath.Join("core", "mihomo"), "binary"),
+		mustWrite(filepath.Join("core", "GeoSite.dat"), "geosite"),
+		mustWrite(filepath.Join("core", "Country.mmdb"), "mmdb"),
+	}
+
+	cleanupAccountDataOnUnbind(cfgPath)
+
+	for _, p := range mustDelete {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("expected sensitive file %s to be deleted on unbind", p)
+		}
+	}
+	for _, p := range mustKeep {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("expected public engine asset %s to be preserved on unbind: %v", p, err)
+		}
+	}
+}

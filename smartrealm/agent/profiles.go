@@ -977,3 +977,23 @@ func (m *CoreManager) SwitchProfile(ctx context.Context, id string) error {
 	}
 	return nil
 }
+
+// cleanupAccountDataOnUnbind wipes ALL account-specific & subscription credentials/state on disk
+// (config.json, active config.yaml, all official & custom subscription YAMLs under core/profiles/,
+// security_state.json, traffic totals, tsnet/, and tsnet-custom/) to guarantee zero cross-account
+// leakage or orphaned secrets, while preserving stateless public engine binaries (mihomo, GeoSite.dat, Country.mmdb).
+func cleanupAccountDataOnUnbind(cfgPath string) {
+	baseDir := filepath.Dir(cfgPath)
+	_ = os.Remove(cfgPath)
+	_ = os.Remove(filepath.Join(baseDir, "security_state.json"))
+	_ = os.Remove(filepath.Join(baseDir, "security_state.json.tmp"))
+	if tf := trafficFilePath(); tf != "" {
+		_ = os.Remove(tf)
+	}
+	_ = os.Remove(filepath.Join(baseDir, "traffic.json"))
+	_ = os.RemoveAll(filepath.Join(baseDir, "tsnet"))
+	_ = os.RemoveAll(filepath.Join(baseDir, "tsnet-custom"))
+	_ = os.Remove(filepath.Join(baseDir, "core", "config.yaml"))
+	_ = os.Remove(filepath.Join(baseDir, "core", "config.yaml.tmp"))
+	_ = os.RemoveAll(filepath.Join(baseDir, "core", "profiles"))
+}

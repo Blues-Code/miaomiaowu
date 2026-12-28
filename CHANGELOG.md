@@ -2,6 +2,11 @@
 
 > 本文件由 [`smartrealm/agent/releases.json`](smartrealm/agent/releases.json) 自动生成，与桌面端更新弹窗、历史更新日志及 Web 控制台版本库共享同一份签名数据源。
 
+## v2.6.24 (2026-12-28) — 退出/解绑账号时彻底清理全部本地订阅缓存、安全快照与组网密钥，杜绝换号串数据与凭证残留
+
+### 安全加固
+- 退出/解绑账号前先冲刷未上报遥测，随后彻底删除 config.json、core/config.yaml、core/profiles/（官方与外部订阅原件）、security_state.json、tsnet/、tsnet-custom/ 与流量累计缓存，仅保留公共无状态 mihomo 内核与 GeoIP 数据
+
 ## v2.6.23 (2026-12-28) — 支持自建远程中转（cloudrealm-relay）与自建异地组网（Headscale），外部订阅下可独立解锁使用
 
 ### 新增
