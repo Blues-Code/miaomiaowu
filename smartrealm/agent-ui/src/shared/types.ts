@@ -333,6 +333,49 @@ export interface SecurityEventItem {
   detail?: string;
 }
 
+export interface MonitorDomainRecord {
+  host: string;
+  track: 'guard_ssfp' | 'guard' | 'fast' | 'direct' | 'reject' | string;
+  hitCount: number;
+  activeCount: number;
+  upload: number;
+  download: number;
+  firstSeen: number;
+  lastSeen: number;
+  processes: string[];
+  lastRule: string;
+  rawRule?: string;
+  lastChain?: string;
+}
+
+export interface MonitorProcessStat {
+  process: string;
+  processPath?: string;
+  guardHits: number;
+  fastHits: number;
+  directHits: number;
+  rejectHits: number;
+  activeCount: number;
+  lastTrack: string;
+  lastRule: string;
+  recentHosts: string[];
+  lastSeen: number;
+}
+
+export interface TrafficMonitorSnapshot {
+  enabled: boolean;
+  startedAt: number;
+  summary: {
+    guard: number;
+    fast: number;
+    direct: number;
+    reject: number;
+    total: number;
+  };
+  domains: MonitorDomainRecord[];
+  processes: MonitorProcessStat[];
+}
+
 export interface ProxyConnection {
   id?: string;
   upload?: number;
@@ -345,6 +388,7 @@ export interface ProxyConnection {
     destinationIP?: string;
     destinationPort?: string | number;
     process?: string;
+    processPath?: string;
     type?: string;
     network?: string;
   };

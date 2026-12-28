@@ -183,6 +183,8 @@ type trayCallbacks struct {
 	OnSetRoutingSplit      func(ctx context.Context, next RoutingSplitConfig) error
 	OnFetchIPPure          func(ctx context.Context, refresh bool) IPPureResult
 	OnRunCheckup           func(ctx context.Context) LocalCheckupReport
+	GetTrafficMonitor      func(ctx context.Context) TrafficMonitorSnapshot
+	OnControlMonitor       func(ctx context.Context, action string) TrafficMonitorSnapshot
 	OnStopCore          func()
 	OnMigrateCore       func()
 	OnToggleSysProxy    func()
@@ -2050,6 +2052,45 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		}
 		rep := cb.OnRunCheckup(r.Context())
 		_ = json.NewEncoder(w).Encode(rep)
+	})
+
+	mux.HandleFunc("/api/security/monitor", func(w http.ResponseWriter, r *http.Request) {
+		if !checkTok(r) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		if r.Method == http.MethodGet {
+			if cb.GetTrafficMonitor == nil {
+				_ = json.NewEncoder(w).Encode(TrafficMonitorSnapshot{
+					Domains:   []MonitorDomainRecord{},
+					Processes: []MonitorProcessStat{},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(cb.GetTrafficMonitor(r.Context()))
+			return
+		}
+		if r.Method == http.MethodPost {
+			var req struct {
+				Action string `json:"action"`
+			}
+			if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "参数格式错误"})
+				return
+			}
+			if cb.OnControlMonitor == nil {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "域名监控暂不可用"})
+				return
+			}
+			snap := cb.OnControlMonitor(r.Context(), req.Action)
+			_ = json.NewEncoder(w).Encode(snap)
+			return
+		}
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	})
 
 	mux.HandleFunc("/api/logs", func(w http.ResponseWriter, r *http.Request) {

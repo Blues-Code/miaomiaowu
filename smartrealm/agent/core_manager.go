@@ -110,6 +110,7 @@ type CoreManager struct {
 	ctrlURL          string
 	detached         bool
 	stopCh           chan struct{}
+	monitor          *TrafficMonitor
 }
 
 var managedExitIPProbeEndpoints = []struct {
@@ -168,6 +169,7 @@ func newCoreManager(cfgPath string, cfg *AgentConfig) *CoreManager {
 			CustomDomains: sanitizeCustomDomains(cfg.CustomExitDomains),
 			AppRules:      sanitizeAppRules(cfg.AppRules),
 		},
+		monitor: newTrafficMonitor(),
 	}
 }
 

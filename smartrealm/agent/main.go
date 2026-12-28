@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion          = "2.6.9"
+	agentVersion          = "2.6.10"
 	localStatusListenAddr = "127.0.0.1:28931"
 	probeEndpoint         = "https://www.gstatic.com/generate_204"
 	routeSuffix           = " → SmartRealm"
@@ -2203,6 +2203,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 	coreMgr := newCoreManager(*cfgPath, cfg)
 	coreMgr.AdoptIfRunning(ctx)
 	coreMgr.StartExitGuardLoop(ctx)
+	coreMgr.StartTrafficMonitorLoop(ctx)
 	healStaleSystemTUNDNS(coreMgr.IsRunning() && cfg.ManagedTUN)
 	defer coreMgr.Stop()
 
@@ -2634,6 +2635,16 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			rCtx, cancel := context.WithTimeout(reqCtx, 28*time.Second)
 			defer cancel()
 			return coreMgr.RunLocalCheckup(rCtx)
+		},
+		GetTrafficMonitor: func(reqCtx context.Context) TrafficMonitorSnapshot {
+			rCtx, cancel := context.WithTimeout(reqCtx, 4*time.Second)
+			defer cancel()
+			return coreMgr.TrafficMonitorSnapshot(rCtx)
+		},
+		OnControlMonitor: func(reqCtx context.Context, action string) TrafficMonitorSnapshot {
+			rCtx, cancel := context.WithTimeout(reqCtx, 4*time.Second)
+			defer cancel()
+			return coreMgr.ControlTrafficMonitor(rCtx, action)
 		},
 		OnStartCore: func() {
 			tid := "local-startcore-" + time.Now().Format("150405.000")
