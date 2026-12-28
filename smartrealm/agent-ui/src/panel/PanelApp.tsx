@@ -28,7 +28,7 @@ import {
   UnbindModal,
   VerifyCodeModal,
 } from './components/Modals';
-import { ImportProfileModal } from './components/ProfileGate';
+import { ImportProfileModal, SelfHostedMeshModal, SelfHostedRemoteModal } from './components/ProfileGate';
 import { type RemoteStageHandle, RemoteStageOverlay } from './components/RemoteStageOverlay';
 import { Sidebar } from './components/Sidebar';
 import { Topbar } from './components/Topbar';
@@ -85,6 +85,8 @@ export function PanelApp() {
   const [macPermModalOpen, setMacPermModalOpen] = useState(false);
   const [unbindModalOpen, setUnbindModalOpen] = useState(false);
   const [importProfileModalOpen, setImportProfileModalOpen] = useState(false);
+  const [selfHostedRemoteOpen, setSelfHostedRemoteOpen] = useState(false);
+  const [selfHostedMeshOpen, setSelfHostedMeshOpen] = useState(false);
   const [switchingProfile, setSwitchingProfile] = useState(false);
   const [stageOpen, setStageOpen] = useState(isRemoteWindowMode);
   const [localRemoteSessions, setLocalRemoteSessions] = useState<RemoteDeskSessionInfo[]>([]);
@@ -951,6 +953,8 @@ export function PanelApp() {
                 onReadNotice={(id) => void readNotice(id)}
                 onSwitchSmartRealm={() => void switchProfile('smartrealm')}
                 onOpenImportProfile={() => setImportProfileModalOpen(true)}
+                onOpenSelfHostedRemote={() => setSelfHostedRemoteOpen(true)}
+                onOpenSelfHostedMesh={() => setSelfHostedMeshOpen(true)}
               />
             )}
 
@@ -993,6 +997,7 @@ export function PanelApp() {
                 onOpenConnectModal={() => setConnectModalOpen(true)}
                 onOpenPermPassModal={() => setPermPassModalOpen(true)}
                 onOpenMacPermModal={() => setMacPermModalOpen(true)}
+                onOpenSelfHostedRemote={() => setSelfHostedRemoteOpen(true)}
                 onSetMeshMode={setMeshMode}
                 onSelectTab={selectTab}
                 onSwitchSmartRealm={() => void switchProfile('smartrealm')}
@@ -1011,6 +1016,7 @@ export function PanelApp() {
                 onCopyMeshIP={copyMeshIP}
                 onCopyText={copyText}
                 onRefresh={refreshNow}
+                onOpenSelfHostedMesh={() => setSelfHostedMeshOpen(true)}
                 onSwitchSmartRealm={() => void switchProfile('smartrealm')}
                 onSelectTab={selectTab}
                 onToast={showToast}
@@ -1132,6 +1138,24 @@ export function PanelApp() {
         open={importProfileModalOpen}
         onClose={() => setImportProfileModalOpen(false)}
         onImported={() => void refreshNow()}
+        onToast={showToast}
+      />
+
+      <SelfHostedRemoteModal
+        open={selfHostedRemoteOpen}
+        profiles={state?.profiles}
+        onClose={() => setSelfHostedRemoteOpen(false)}
+        onSaved={() => void refreshNow()}
+        onCopyText={copyText}
+        onToast={showToast}
+      />
+
+      <SelfHostedMeshModal
+        open={selfHostedMeshOpen}
+        profiles={state?.profiles}
+        onClose={() => setSelfHostedMeshOpen(false)}
+        onSaved={() => void refreshNow()}
+        onCopyText={copyText}
         onToast={showToast}
       />
 

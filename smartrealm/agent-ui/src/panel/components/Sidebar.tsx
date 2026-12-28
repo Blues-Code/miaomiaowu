@@ -37,6 +37,8 @@ export function Sidebar({
   const prof = s.profiles;
   const isCustomProfile = prof?.activeKind === 'custom';
   const servicesAllowed = prof ? prof.servicesAllowed !== false : true;
+  const remoteAllowed = prof ? (typeof prof.remoteAllowed === 'boolean' ? prof.remoteAllowed : servicesAllowed) : true;
+  const meshAllowed = prof ? (typeof prof.meshAllowed === 'boolean' ? prof.meshAllowed : servicesAllowed) : true;
   const upg = s.upgrade || {};
   const online = !!s.online;
   const routes = s.routes || [];
@@ -48,7 +50,7 @@ export function Sidebar({
 
   let remBadgeText = '未开';
   let remBadgeCls = 'nav-badge';
-  if (!servicesAllowed) {
+  if (!remoteAllowed) {
     remBadgeText = '仅灵域';
   } else if (activeIncoming > 0) {
     remBadgeText = '受控中';
@@ -57,19 +59,23 @@ export function Sidebar({
     remBadgeText = '远控中';
     remBadgeCls = 'nav-badge ok';
   } else if (s.remote?.running) {
-    remBadgeText = '就绪';
+    remBadgeText = prof?.remoteUsingCustom ? '自建' : '就绪';
     remBadgeCls = 'nav-badge ok';
+  } else if (prof?.remoteUsingCustom) {
+    remBadgeText = '自建';
   }
 
   let meshBadgeText = '未开';
   let meshBadgeCls = 'nav-badge';
-  if (!servicesAllowed) {
+  if (!meshAllowed) {
     meshBadgeText = '仅灵域';
   } else if (m.running) {
     meshBadgeText = `${m.onlineCount || 0}/${m.totalCount || 0}`;
     meshBadgeCls = 'nav-badge ok';
   } else if (m.connecting) {
     meshBadgeText = '连接中';
+  } else if (prof?.meshUsingCustom) {
+    meshBadgeText = '自建';
   }
 
   let secBadgeText = '待机';
@@ -356,11 +362,11 @@ export function Sidebar({
               <span className="side-meta-k">设备互联</span>
               <span
                 className="side-meta-v"
-                style={{ cursor: servicesAllowed ? 'pointer' : 'default' }}
-                data-tip={servicesAllowed ? '点击复制本机互联 IP' : '非灵域订阅下异地组网已停用'}
-                onClick={() => { if (servicesAllowed) onCopyMeshIP(); }}
+                style={{ cursor: meshAllowed ? 'pointer' : 'default' }}
+                data-tip={meshAllowed ? '点击复制本机互联 IP' : '非灵域订阅下官方组网已停用（可配置自建 Headscale 解锁）'}
+                onClick={() => { if (meshAllowed) onCopyMeshIP(); }}
               >
-                {!servicesAllowed ? '已停用' : m.running && m.selfIP ? m.selfIP : m.connecting ? '连接中…' : '未开启'}
+                {!meshAllowed ? '已停用' : m.running && m.selfIP ? m.selfIP : m.connecting ? '连接中…' : '未开启'}
               </span>
             </div>
           </div>

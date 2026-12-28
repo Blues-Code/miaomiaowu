@@ -39,17 +39,34 @@ type SubscriptionProfile struct {
 // ProfilesSnapshot describes all available subscriptions, active profile state,
 // and whether SmartRealm server-backed services are currently allowed.
 type ProfilesSnapshot struct {
-	ActiveID         string                `json:"activeId"`
-	ActiveKind       string                `json:"activeKind"` // "smartrealm" | "custom"
-	ActiveName       string                `json:"activeName"`
-	ActiveGroup      string                `json:"activeGroup,omitempty"`
-	AvailableGroups  []string              `json:"availableGroups,omitempty"`
-	SmartRealmReady  bool                  `json:"smartRealmReady"`
-	SmartRealmState  string                `json:"smartRealmState"` // "ready" | "syncing" | "missing" | "error"
-	SmartRealmError  string                `json:"smartRealmError,omitempty"`
-	ServicesAllowed  bool                  `json:"servicesAllowed"`
-	ServicesBlockWhy string                `json:"servicesBlockWhy,omitempty"`
-	Profiles         []SubscriptionProfile `json:"profiles"`
+	ActiveID             string                `json:"activeId"`
+	ActiveKind           string                `json:"activeKind"` // "smartrealm" | "custom"
+	ActiveName           string                `json:"activeName"`
+	ActiveGroup          string                `json:"activeGroup,omitempty"`
+	AvailableGroups      []string              `json:"availableGroups,omitempty"`
+	SmartRealmReady      bool                  `json:"smartRealmReady"`
+	SmartRealmState      string                `json:"smartRealmState"` // "ready" | "syncing" | "missing" | "error"
+	SmartRealmError      string                `json:"smartRealmError,omitempty"`
+	ServicesAllowed      bool                  `json:"servicesAllowed"`
+	ServicesBlockWhy     string                `json:"servicesBlockWhy,omitempty"`
+	RemoteAllowed        bool                  `json:"remoteAllowed"`
+	RemoteUsingCustom    bool                  `json:"remoteUsingCustom,omitempty"`
+	CustomRemoteRelayURL string                `json:"customRemoteRelayUrl,omitempty"`
+	CustomRemoteHasKey   bool                  `json:"customRemoteHasKey,omitempty"`
+	CustomRemoteSTUN     string                `json:"customRemoteStun,omitempty"`
+	MeshAllowed          bool                  `json:"meshAllowed"`
+	MeshUsingCustom      bool                  `json:"meshUsingCustom,omitempty"`
+	CustomMeshControlURL string                `json:"customMeshControlUrl,omitempty"`
+	CustomMeshHasAuthKey bool                  `json:"customMeshHasAuthKey,omitempty"`
+	Profiles             []SubscriptionProfile `json:"profiles"`
+}
+
+func (c *AgentConfig) HasCustomRemoteRelay() bool {
+	return c != nil && strings.TrimSpace(c.CustomRemoteRelayURL) != ""
+}
+
+func (c *AgentConfig) HasCustomMesh() bool {
+	return c != nil && strings.TrimSpace(c.CustomMeshControlURL) != ""
 }
 
 func (c *AgentConfig) EffectiveProfileID() string {
@@ -165,6 +182,44 @@ func (m *CoreManager) SmartRealmServicesAllowed() (bool, string) {
 		return false, "当前账号尚未分配有效灵域订阅：依托灵域服务器资源的功能暂不可用，待分配订阅后将自动拉取并解锁。"
 	}
 	return true, ""
+}
+
+// RemoteServiceAllowed allows Remote Control either via SmartRealm official relay (for active SmartRealm subscribers)
+// OR via the user's own self-hosted cloudrealm-relay server (even under external/unsubscribed profiles, zero SmartRealm server cost!).
+func (m *CoreManager) RemoteServiceAllowed() (allowed bool, usingCustom bool, reason string) {
+	if m == nil || m.cfg == nil {
+		return false, false, "客户端尚未初始化完成"
+	}
+	m.mu.Lock()
+	hasCustom := m.cfg.HasCustomRemoteRelay()
+	m.mu.Unlock()
+	if hasCustom {
+		return true, true, ""
+	}
+	ok, why := m.SmartRealmServicesAllowed()
+	if ok {
+		return true, false, ""
+	}
+	return false, false, why + "（你也可以配置自己的自建远程中转服务器来解锁使用）"
+}
+
+// MeshServiceAllowed allows Mesh either via SmartRealm official Headscale (for active SmartRealm subscribers)
+// OR via the user's own self-hosted Headscale control server (even under external/unsubscribed profiles, zero SmartRealm server cost!).
+func (m *CoreManager) MeshServiceAllowed() (allowed bool, usingCustom bool, reason string) {
+	if m == nil || m.cfg == nil {
+		return false, false, "客户端尚未初始化完成"
+	}
+	m.mu.Lock()
+	hasCustom := m.cfg.HasCustomMesh()
+	m.mu.Unlock()
+	if hasCustom {
+		return true, true, ""
+	}
+	ok, why := m.SmartRealmServicesAllowed()
+	if ok {
+		return true, false, ""
+	}
+	return false, false, why + "（你也可以配置自己的自建 Headscale 控制服务器来解锁使用）"
 }
 
 func isSmartRealmYAML(raw string) bool {
@@ -517,6 +572,16 @@ func (m *CoreManager) ProfilesSnapshot() ProfilesSnapshot {
 		}
 	}
 	allowed, blockWhy := m.SmartRealmServicesAllowed()
+	remoteAllowed, remoteCustom, _ := m.RemoteServiceAllowed()
+	meshAllowed, meshCustom, _ := m.MeshServiceAllowed()
+
+	m.mu.Lock()
+	cRemURL := strings.TrimSpace(m.cfg.CustomRemoteRelayURL)
+	cRemHasKey := strings.TrimSpace(m.cfg.CustomRemoteRelayKey) != ""
+	cRemSTUN := strings.TrimSpace(m.cfg.CustomRemoteSTUN)
+	cMeshURL := strings.TrimSpace(m.cfg.CustomMeshControlURL)
+	cMeshHasKey := strings.TrimSpace(m.cfg.CustomMeshAuthKey) != ""
+	m.mu.Unlock()
 
 	profiles := make([]SubscriptionProfile, 0, 1+len(customCopy))
 	profiles = append(profiles, SubscriptionProfile{
@@ -536,17 +601,26 @@ func (m *CoreManager) ProfilesSnapshot() ProfilesSnapshot {
 	}
 
 	return ProfilesSnapshot{
-		ActiveID:         activeID,
-		ActiveKind:       activeKind,
-		ActiveName:       activeName,
-		ActiveGroup:      customGroup,
-		AvailableGroups:  customAvail,
-		SmartRealmReady:  srReady,
-		SmartRealmState:  srState,
-		SmartRealmError:  srErr,
-		ServicesAllowed:  allowed,
-		ServicesBlockWhy: blockWhy,
-		Profiles:         profiles,
+		ActiveID:             activeID,
+		ActiveKind:           activeKind,
+		ActiveName:           activeName,
+		ActiveGroup:          customGroup,
+		AvailableGroups:      customAvail,
+		SmartRealmReady:      srReady,
+		SmartRealmState:      srState,
+		SmartRealmError:      srErr,
+		ServicesAllowed:      allowed,
+		ServicesBlockWhy:     blockWhy,
+		RemoteAllowed:        remoteAllowed,
+		RemoteUsingCustom:    remoteCustom,
+		CustomRemoteRelayURL: cRemURL,
+		CustomRemoteHasKey:   cRemHasKey,
+		CustomRemoteSTUN:     cRemSTUN,
+		MeshAllowed:          meshAllowed,
+		MeshUsingCustom:      meshCustom,
+		CustomMeshControlURL: cMeshURL,
+		CustomMeshHasAuthKey: cMeshHasKey,
+		Profiles:             profiles,
 	}
 }
 

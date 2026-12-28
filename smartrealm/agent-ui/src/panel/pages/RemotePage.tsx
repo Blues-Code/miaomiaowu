@@ -3,7 +3,7 @@ import { apiPost } from '../../shared/api';
 import { friendlyLink, friendlyOS, isDesktopPeer } from '../../shared/format';
 import type { AgentState, MeshPeer, PanelTab, RemoteDeskSessionInfo } from '../../shared/types';
 import { OsIcon } from '../components/Icons';
-import { SmartRealmFeatureLockCard, isServicesAllowed } from '../components/ProfileGate';
+import { SmartRealmFeatureLockCard, isRemoteAllowed, shortHostOfURL } from '../components/ProfileGate';
 
 interface RemotePageProps {
   state: AgentState | null;
@@ -18,6 +18,7 @@ interface RemotePageProps {
   onOpenConnectModal: () => void;
   onOpenPermPassModal: () => void;
   onOpenMacPermModal: () => void;
+  onOpenSelfHostedRemote: () => void;
   onSetMeshMode: (mode: string) => void;
   onSelectTab: (tab: PanelTab) => void;
   onSwitchSmartRealm: () => void;
@@ -39,6 +40,7 @@ export function RemotePage({
   onOpenConnectModal,
   onOpenPermPassModal,
   onOpenMacPermModal,
+  onOpenSelfHostedRemote,
   onSetMeshMode,
   onSelectTab,
   onSwitchSmartRealm,
@@ -180,13 +182,18 @@ export function RemotePage({
     (a, b) => (b.online ? 2 : 0) + (b.deviceId ? 1 : 0) - ((a.online ? 2 : 0) + (a.deviceId ? 1 : 0)),
   );
 
-  if (!isServicesAllowed(s.profiles)) {
+  const usingCustomRelay = !!s.profiles?.remoteUsingCustom;
+  const customRelayHost = shortHostOfURL(s.profiles?.customRemoteRelayUrl);
+
+  if (!isRemoteAllowed(s.profiles)) {
     return (
       <SmartRealmFeatureLockCard
         featureName="远程控制"
-        resourceNote="远程控制依托灵域公网信令与国内 443 加密视频中继服务器。非灵域订阅下已自动停止本机被控端并禁用远程发起，做到零占用灵域服务器资源。"
+        resourceNote="灵域官方远程控制依托公网信令与国内 443 加密中继服务器，非灵域订阅下已自动停用。你也可以部署并填写自己的 cloudrealm-relay 私有中转服务器，零占用灵域资源直接解锁远程控制。"
         profiles={s.profiles}
         switching={switchingProfile}
+        selfHostedActionLabel="配置自建远程中转解锁"
+        onSelfHostedAction={onOpenSelfHostedRemote}
         onSwitchSmartRealm={onSwitchSmartRealm}
         onGoNodes={() => onSelectTab('nodes')}
       />
@@ -209,16 +216,28 @@ export function RemotePage({
               <div className="host-name">
                 <span>{m.selfName && m.selfName !== '本机' ? `本机 · ${m.selfName}` : '本机'}</span>
                 <span className={statusPillCls}>{statusPillText}</span>
+                {usingCustomRelay ? (
+                  <button
+                    type="button"
+                    className="pill pill-blue pill-click"
+                    onClick={onOpenSelfHostedRemote}
+                    data-tip={`当前使用你的自建远程中转（${s.profiles?.customRemoteRelayUrl || ''}），点击修改或清除`}
+                  >
+                    自建中转 · {customRelayHost}
+                  </button>
+                ) : null}
                 {r.running ? (
                   <span
                     className={`pill ${r.publicReady ? 'pill-green' : 'pill-blue'}`}
                     data-tip={
                       r.publicReady
-                        ? '已注册至灵域公网信令，关闭异地组网或跨账号也可通过设备 ID + 验证码远程连接'
-                        : r.publicLastError || '正在连接灵域公网远控信令…'
+                        ? usingCustomRelay
+                          ? `已注册至自建中转 ${customRelayHost}，支持 P2P 直连与私有 E2EE 中继`
+                          : '已注册至灵域公网信令，关闭异地组网或跨账号也可通过设备 ID + 验证码远程连接'
+                        : r.publicLastError || '正在连接远控信令服务器…'
                     }
                   >
-                    {r.publicReady ? '公网 P2P 就绪' : '公网通道连接中'}
+                    {r.publicReady ? (usingCustomRelay ? '自建通道就绪' : '公网 P2P 就绪') : '信令连接中'}
                   </span>
                 ) : null}
               </div>
@@ -226,6 +245,9 @@ export function RemotePage({
             </div>
           </div>
           <div className="host-right">
+            <button type="button" className="btn btn-sm" onClick={onOpenSelfHostedRemote}>
+              {usingCustomRelay ? '自建中转设置' : '自建中转'}
+            </button>
             <span className="host-toggle-label">允许被远程控制</span>
             <button
               type="button"

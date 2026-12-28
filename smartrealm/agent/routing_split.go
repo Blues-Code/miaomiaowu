@@ -15,7 +15,7 @@ const (
 	splitRuleMarker         = "# sr-split-managed"
 	claudeHardLockNameRegex = `(?i)(claude|anthropic)`
 	claudeHardLockPathRegex = `(?i)(^|[/\\])[^/\\]*(claude|anthropic)[^/\\]*([/\\]|$)`
-	ipv6DomainRejectRegex   = `(?i)^([a-z0-9-]+\.)?(ipv6|ip6|api6)\.|(?i)^(v6|api-ipv6|ipv6-[a-z0-9-]+)\.|(?i)^6\.ipw\.cn$`
+	ipv6DomainRejectRegex   = `(?i)^([a-z0-9-]+\.)?(ipv6|ip6|api6)\.|(?i)^(v6|api-ipv6|ipv6-test|ipv6-only)\.|(?i)^6\.ipw\.cn$`
 )
 
 // isClaudeIdentifier returns true if a process name, executable path, or app label belongs to Claude / Anthropic.
@@ -63,9 +63,6 @@ type AppRouteRule struct {
 }
 
 func ruleIncludeChildren(r AppRouteRule) bool {
-	if isClaudeAppRule(r) {
-		return true
-	}
 	if r.IncludeChildren != nil {
 		return *r.IncludeChildren
 	}
@@ -73,9 +70,6 @@ func ruleIncludeChildren(r AppRouteRule) bool {
 }
 
 func ruleNetworkLock(r AppRouteRule) bool {
-	if isClaudeAppRule(r) {
-		return true
-	}
 	if r.NetworkLock != nil {
 		return *r.NetworkLock
 	}
@@ -299,12 +293,9 @@ func sanitizeAppRules(list []AppRouteRule) []AppRouteRule {
 			}
 		}
 		pol := strings.ToLower(strings.TrimSpace(r.Policy))
-		if pol != "guard" && pol != "fast" && pol != "direct" {
+		isClaude := isClaudeIdentifier(r.Name) || isClaudeIdentifier(match)
+		if pol != "guard" && pol != "fast" && pol != "direct" && !(isClaude && pol == "default") {
 			continue
-		}
-		// Hard-lock policy: Claude / Anthropic apps are NEVER allowed to downgrade to fast or direct.
-		if isClaudeIdentifier(r.Name) || isClaudeIdentifier(match) {
-			pol = "guard"
 		}
 		name := strings.TrimSpace(r.Name)
 		if name == "" || hasControlOrComma(name) {
@@ -325,10 +316,7 @@ func sanitizeAppRules(list []AppRouteRule) []AppRouteRule {
 		}
 		incChildren := false
 		netLock := false
-		if isClaudeIdentifier(name) || isClaudeIdentifier(match) {
-			incChildren = true
-			netLock = true
-		} else if pol == "guard" {
+		if pol == "guard" {
 			incChildren = r.IncludeChildren == nil || *r.IncludeChildren
 			netLock = r.NetworkLock == nil || *r.NetworkLock
 		} else {
@@ -519,9 +507,18 @@ func buildSmartSplitRuleLines(splitCfg RoutingSplitConfig) []string {
 	// pinning Claude / Cursor / VS Code / Chrome never hijacks localhost or LAN MCP/dev servers in TUN mode.
 	out = append(out, buildLanDirectRuleLines()...)
 
-	// 0.5. Unconditional Claude / Anthropic Hard-Lock: EVERY outbound request from any Claude process
-	// MUST exit via SR-EXIT-GUARD (never SR-FAST / DIRECT), regardless of destination domain.
-	out = append(out, buildClaudeHardLockRuleLines()...)
+	// 0.5. Default Claude / Anthropic guard protection: active out of the box unless user has
+	// explicitly overridden a Claude app to fast/direct/default or disabled its network lock.
+	claudeUserOverridden := false
+	for _, r := range cleanApps {
+		if isClaudeAppRule(r) && (r.Policy != "guard" || !ruleNetworkLock(r)) {
+			claudeUserOverridden = true
+			break
+		}
+	}
+	if !claudeUserOverridden {
+		out = append(out, buildClaudeHardLockRuleLines()...)
+	}
 
 	// 1. Pinned "guard" apps FIRST: block QUIC UDP/443 (when NetworkLock is on) then force SR-EXIT-GUARD.
 	codexChildrenAdded := false

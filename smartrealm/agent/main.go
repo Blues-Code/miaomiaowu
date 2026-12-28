@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion          = "2.6.22"
+	agentVersion          = "2.6.23"
 	localStatusListenAddr = "127.0.0.1:28931"
 	probeEndpoint         = "https://www.gstatic.com/generate_204"
 	routeSuffix           = " → SmartRealm"
@@ -479,6 +479,11 @@ type AgentConfig struct {
 	RemoteSameAccountNoCode *bool  `json:"remoteSameAccountNoCode,omitempty"`
 	RemoteTempRotatePolicy  string `json:"remoteTempRotatePolicy,omitempty"` // afteruse | manual | onstart | hourly
 	WebRemotePubKey         string `json:"webRemotePubKey,omitempty"`
+	CustomRemoteRelayURL    string `json:"customRemoteRelayUrl,omitempty"`
+	CustomRemoteRelayKey    string `json:"customRemoteRelayKey,omitempty"`
+	CustomRemoteSTUN        string `json:"customRemoteStun,omitempty"`
+	CustomMeshControlURL    string `json:"customMeshControlUrl,omitempty"`
+	CustomMeshAuthKey       string `json:"customMeshAuthKey,omitempty"`
 }
 
 func boolPtr(v bool) *bool { return &v }
@@ -2235,7 +2240,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 	defer pubRemoteMgr.StopHost()
 	defer pubRemoteMgr.CloseAllViewerBridges()
 	meshMgr.SetRemoteManager(remoteMgr)
-	if allowed, _ := coreMgr.SmartRealmServicesAllowed(); allowed {
+	if remOK, remCustom, _ := coreMgr.RemoteServiceAllowed(); remOK {
 		if cfg.RemoteEnabled {
 			go func() {
 				if err := remoteMgr.Start(ctx, meshMgr.SelfIP()); err != nil {
@@ -2247,7 +2252,14 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		} else {
 			go remoteMgr.AdoptIfRunning(ctx, "")
 		}
+		if remCustom {
+			log.Printf("profiles: remote control enabled via user self-hosted relay (%s)", cfg.CustomRemoteRelayURL)
+		}
+	} else {
+		log.Printf("profiles: Remote Control held offline (external/unsubscribed profile without self-hosted relay)")
+	}
 
+	if meshOK, meshCustom, _ := coreMgr.MeshServiceAllowed(); meshOK {
 		if cfg.effectiveMeshMode() == "builtin" {
 			go func() {
 				if err := meshMgr.Start(ctx); err != nil {
@@ -2255,8 +2267,11 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 				}
 			}()
 		}
+		if meshCustom {
+			log.Printf("profiles: mesh enabled via user self-hosted Headscale (%s)", cfg.CustomMeshControlURL)
+		}
 	} else {
-		log.Printf("profiles: SmartRealm server-backed services (Mesh / Remote) held offline for non-SmartRealm or unsubscribed profile")
+		log.Printf("profiles: Mesh held offline (external/unsubscribed profile without self-hosted Headscale)")
 	}
 
 	var triggerUpgradeMu sync.Mutex
@@ -2421,34 +2436,36 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 	coreMgr.SetOnProfileChange(func(activeID string) {
 		cancelCurrentSession()
 		if coreMgr.IsCustomProfileActive() {
-			pubRemoteMgr.StopHost()
-			pubRemoteMgr.CloseAllViewerBridges()
-			remoteMgr.Stop()
-			meshMgr.Stop()
-			log.Printf("profiles: stopped Mesh & Remote Control upon entering unmanaged custom profile %s", activeID)
+			if !cfg.HasCustomRemoteRelay() {
+				pubRemoteMgr.StopHost()
+				pubRemoteMgr.CloseAllViewerBridges()
+				remoteMgr.Stop()
+			}
+			if !cfg.HasCustomMesh() {
+				meshMgr.Stop()
+			}
+			log.Printf("profiles: enforced resource isolation on custom profile %s (customRelay=%v customMesh=%v)", activeID, cfg.HasCustomRemoteRelay(), cfg.HasCustomMesh())
 			return
 		}
-		if allowed, _ := coreMgr.SmartRealmServicesAllowed(); allowed {
-			cfgMu.RLock()
-			wantMesh := cfg.effectiveMeshMode() == "builtin"
-			wantRemote := cfg.RemoteEnabled
-			cfgMu.RUnlock()
-			if wantMesh && !meshMgr.IsRunning() && !meshMgr.IsConnecting() {
-				go func() {
-					if err := meshMgr.Start(ctx); err != nil {
-						log.Printf("profiles: resume mesh on SmartRealm switch failed: %v", err)
-					}
-				}()
-			}
-			if wantRemote {
-				go func() {
-					if err := remoteMgr.Start(ctx, meshMgr.SelfIP()); err != nil {
-						log.Printf("profiles: resume remote on SmartRealm switch failed: %v", err)
-					} else {
-						pubRemoteMgr.StartHost(ctx)
-					}
-				}()
-			}
+		cfgMu.RLock()
+		wantMesh := cfg.effectiveMeshMode() == "builtin"
+		wantRemote := cfg.RemoteEnabled
+		cfgMu.RUnlock()
+		if meshOK, _, _ := coreMgr.MeshServiceAllowed(); meshOK && wantMesh && !meshMgr.IsRunning() && !meshMgr.IsConnecting() {
+			go func() {
+				if err := meshMgr.Start(ctx); err != nil {
+					log.Printf("profiles: resume mesh on SmartRealm switch failed: %v", err)
+				}
+			}()
+		}
+		if remOK, _, _ := coreMgr.RemoteServiceAllowed(); remOK && wantRemote {
+			go func() {
+				if err := remoteMgr.Start(ctx, meshMgr.SelfIP()); err != nil {
+					log.Printf("profiles: resume remote on SmartRealm switch failed: %v", err)
+				} else {
+					pubRemoteMgr.StartHost(ctx)
+				}
+			}()
 		}
 	})
 
@@ -2748,6 +2765,119 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 				go fn()
 			}
 		},
+		OnConfigSelfHostedRem: func(reqCtx context.Context, relayURL, relayKey, stun string, keepKey, testOnly bool) (int, int, error) {
+			cleanURL := strings.TrimRight(strings.TrimSpace(relayURL), "/")
+			cleanSTUN := strings.TrimSpace(stun)
+			cfgMu.RLock()
+			existingKey := cfg.CustomRemoteRelayKey
+			cfgMu.RUnlock()
+			effKey := strings.TrimSpace(relayKey)
+			if keepKey && effKey == "" {
+				effKey = existingKey
+			}
+			if cleanURL != "" {
+				tCtx, cancel := context.WithTimeout(reqCtx, 10*time.Second)
+				ms, hosts, err := TestCustomRelay(tCtx, cleanURL, effKey)
+				cancel()
+				if err != nil {
+					return ms, hosts, err
+				}
+				if testOnly {
+					return ms, hosts, nil
+				}
+				cfgMu.Lock()
+				cfg.CustomRemoteRelayURL = cleanURL
+				cfg.CustomRemoteRelayKey = effKey
+				cfg.CustomRemoteSTUN = cleanSTUN
+				_ = saveConfig(*cfgPath, cfg)
+				wantRemote := cfg.RemoteEnabled
+				cfgMu.Unlock()
+				pubRemoteMgr.ApplyRelayConfig(cleanURL, effKey, cleanSTUN)
+				if wantRemote && !remoteMgr.IsRunning() {
+					go func() {
+						if err := remoteMgr.Start(ctx, meshMgr.SelfIP()); err == nil {
+							pubRemoteMgr.StartHost(ctx)
+						}
+					}()
+				}
+				return ms, hosts, nil
+			}
+			if testOnly {
+				return 0, 0, errors.New("请先填写自建远程中转服务器地址")
+			}
+			// Clearing custom relay: revert to official SmartRealm relay (or stop if not allowed)
+			cfgMu.Lock()
+			cfg.CustomRemoteRelayURL = ""
+			cfg.CustomRemoteRelayKey = ""
+			cfg.CustomRemoteSTUN = ""
+			_ = saveConfig(*cfgPath, cfg)
+			cfgMu.Unlock()
+			pubRemoteMgr.ApplyRelayConfig("", "", "")
+			if remOK, _, _ := coreMgr.RemoteServiceAllowed(); !remOK {
+				pubRemoteMgr.StopHost()
+				pubRemoteMgr.CloseAllViewerBridges()
+				remoteMgr.Stop()
+			}
+			return 0, 0, nil
+		},
+		OnConfigSelfHostedMesh: func(reqCtx context.Context, controlURL, authKey string, keepKey, testOnly, resetState bool) (int, error) {
+			cleanURL := strings.TrimRight(strings.TrimSpace(controlURL), "/")
+			cfgMu.RLock()
+			prevURL := strings.TrimRight(strings.TrimSpace(cfg.CustomMeshControlURL), "/")
+			existingKey := cfg.CustomMeshAuthKey
+			cfgMu.RUnlock()
+			effKey := strings.TrimSpace(authKey)
+			if keepKey && effKey == "" {
+				effKey = existingKey
+			}
+			if cleanURL != "" {
+				tCtx, cancel := context.WithTimeout(reqCtx, 10*time.Second)
+				ms, err := TestCustomMeshControl(tCtx, cleanURL)
+				cancel()
+				if err != nil {
+					return ms, err
+				}
+				if testOnly {
+					return ms, nil
+				}
+				urlChanged := prevURL != "" && !strings.EqualFold(prevURL, cleanURL)
+				if resetState || urlChanged {
+					meshMgr.ResetCustomMeshState()
+				} else {
+					meshMgr.Stop()
+				}
+				cfgMu.Lock()
+				cfg.CustomMeshControlURL = cleanURL
+				cfg.CustomMeshAuthKey = effKey
+				cfg.MeshMode = "builtin"
+				cfg.MeshEnabled = true
+				_ = saveConfig(*cfgPath, cfg)
+				cfgMu.Unlock()
+				go func() {
+					if err := meshMgr.Start(ctx); err != nil {
+						log.Printf("selfhosted-mesh: start failed: %v", err)
+					}
+				}()
+				return ms, nil
+			}
+			if testOnly {
+				return 0, errors.New("请先填写自建 Headscale 控制服务器地址")
+			}
+			// Clearing custom Headscale: stop custom tsnet; if SmartRealm official mesh is allowed & enabled, resume official tsnet.
+			meshMgr.Stop()
+			cfgMu.Lock()
+			cfg.CustomMeshControlURL = ""
+			cfg.CustomMeshAuthKey = ""
+			wantMesh := cfg.effectiveMeshMode() == "builtin"
+			_ = saveConfig(*cfgPath, cfg)
+			cfgMu.Unlock()
+			if meshOK, _, _ := coreMgr.MeshServiceAllowed(); meshOK && wantMesh {
+				go func() {
+					_ = meshMgr.Start(ctx)
+				}()
+			}
+			return 0, nil
+		},
 		OnStartCore: func() {
 			tid := "local-startcore-" + time.Now().Format("150405.000")
 			trayTaskStart(tid, "本机", "startCore", "内置内核")
@@ -2897,7 +3027,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		OnStartMesh: func() {
 			tid := "local-startmesh-" + time.Now().Format("150405.000")
 			trayTaskStart(tid, "本机", "startMesh", "内置 tsnet")
-			if allowed, why := coreMgr.SmartRealmServicesAllowed(); !allowed {
+			if allowed, _, why := coreMgr.MeshServiceAllowed(); !allowed {
 				trayTaskFinish(tid, "", errors.New(why))
 				return
 			}
@@ -2920,7 +3050,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			return meshMgr.QuickStatus()
 		},
 		OnMeshPing: func(peerIP string) (any, error) {
-			if allowed, why := coreMgr.SmartRealmServicesAllowed(); !allowed {
+			if allowed, _, why := coreMgr.MeshServiceAllowed(); !allowed {
 				return nil, errors.New(why)
 			}
 			if strings.TrimSpace(peerIP) == "" {
@@ -2935,7 +3065,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			return meshMgr.SetSharedPorts(ports)
 		},
 		OnMeshStartForward: func(peerIP, peerName string, remotePort int, label, proto string, openBrowser bool) (meshPortForwardInfo, error) {
-			if allowed, why := coreMgr.SmartRealmServicesAllowed(); !allowed {
+			if allowed, _, why := coreMgr.MeshServiceAllowed(); !allowed {
 				return meshPortForwardInfo{}, errors.New(why)
 			}
 			return meshMgr.StartPortForward(peerIP, peerName, remotePort, label, proto, openBrowser)
@@ -2944,13 +3074,13 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			return meshMgr.StopPortForward(id)
 		},
 		OnMeshOpenTerminal: func(peerIP, peerName, peerOS string) (string, int, bool, error) {
-			if allowed, why := coreMgr.SmartRealmServicesAllowed(); !allowed {
+			if allowed, _, why := coreMgr.MeshServiceAllowed(); !allowed {
 				return "", 0, false, errors.New(why)
 			}
 			return meshMgr.OpenPeerTerminal(ctx, peerIP, peerName, peerOS)
 		},
 		OnMeshSendFile: func(reqCtx context.Context, peerIP, peerName, fileName, dest string, totalSize int64, body io.Reader) (meshFileTransferInfo, error) {
-			if allowed, why := coreMgr.SmartRealmServicesAllowed(); !allowed {
+			if allowed, _, why := coreMgr.MeshServiceAllowed(); !allowed {
 				return meshFileTransferInfo{}, errors.New(why)
 			}
 			return meshMgr.SendFileStream(reqCtx, peerIP, peerName, fileName, dest, totalSize, body)
@@ -2974,7 +3104,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		OnStartRemote: func() {
 			tid := "local-startremote-" + time.Now().Format("150405.000")
 			trayTaskStart(tid, "本机", "startRemote", "灵域原生远程")
-			if allowed, why := coreMgr.SmartRealmServicesAllowed(); !allowed {
+			if allowed, _, why := coreMgr.RemoteServiceAllowed(); !allowed {
 				trayTaskFinish(tid, "", errors.New(why))
 				return
 			}
@@ -3050,7 +3180,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			_ = saveConfig(*cfgPath, cfg)
 			cfgMu.Unlock()
 			if m == "builtin" {
-				if allowed, why := coreMgr.SmartRealmServicesAllowed(); !allowed {
+				if allowed, _, why := coreMgr.MeshServiceAllowed(); !allowed {
 					log.Printf("setMeshMode(builtin) blocked: %s", why)
 					return
 				}
@@ -3304,7 +3434,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			return out
 		},
 		OnConnectRemote: func(deviceID, meshIP, rawURL, deviceName, code string) (string, bool, error) {
-			if allowed, why := coreMgr.SmartRealmServicesAllowed(); !allowed {
+			if allowed, _, why := coreMgr.RemoteServiceAllowed(); !allowed {
 				return "", false, errors.New(why)
 			}
 			did := strings.TrimSpace(deviceID)
@@ -3467,7 +3597,11 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			if perr == nil {
 				label := "公网 P2P"
 				if transport == "relay" {
-					label = "国内 443 中继"
+					if cfg.HasCustomRemoteRelay() {
+						label = "自建中转"
+					} else {
+						label = "国内 443 中继"
+					}
 				}
 				trayTaskFinish(tid, detail+"（"+label+"）", nil)
 				return embedURL, false, nil
@@ -3505,10 +3639,14 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 						if err := coreMgr.Start(ctx); err != nil {
 							log.Printf("core: auto-pull/start built-in mihomo deferred: %v", err)
 							if !coreMgr.HasSmartRealmSubscription() {
-								pubRemoteMgr.StopHost()
-								pubRemoteMgr.CloseAllViewerBridges()
-								remoteMgr.Stop()
-								meshMgr.Stop()
+								if !cfg.HasCustomRemoteRelay() {
+									pubRemoteMgr.StopHost()
+									pubRemoteMgr.CloseAllViewerBridges()
+									remoteMgr.Stop()
+								}
+								if !cfg.HasCustomMesh() {
+									meshMgr.Stop()
+								}
 							}
 						} else {
 							apiBase = coreMgr.ControllerURL()

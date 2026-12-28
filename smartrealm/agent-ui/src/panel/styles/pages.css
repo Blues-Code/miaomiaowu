@@ -1838,5 +1838,24 @@
     font-size: 11.5px; color: var(--text-2); line-height: 1.5;
   }
   .prof-import-notice strong, .prof-import-notice b { color: var(--text); }
+  .prof-test-res {
+    padding: 8px 10px; border-radius: 8px; font-size: 11.5px; font-weight: 600;
+    border: 1px solid var(--border);
+  }
+  .prof-test-res.ok { background: var(--green-soft); color: var(--green); border-color: rgba(13, 148, 136, 0.32); }
+  .prof-test-res.err { background: var(--red-soft); color: var(--red); border-color: rgba(220, 38, 38, 0.32); }
+  .prof-deploy-box {
+    padding: 9px 11px; border-radius: 9px; background: var(--card-2); border: 1px solid var(--border);
+    display: flex; flex-direction: column; gap: 5px;
+  }
+  .prof-deploy-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    font-size: 11px; font-weight: 600; color: var(--text-2);
+  }
+  .prof-deploy-box code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 10.5px; line-height: 1.45; color: var(--text);
+    word-break: break-all; user-select: all;
+  }
 
   .hidden { display: none !important; }

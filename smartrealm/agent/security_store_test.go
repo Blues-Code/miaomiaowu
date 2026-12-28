@@ -45,6 +45,7 @@ func TestSecurityStatePersistHydrateAndIncrementalCloudSync(t *testing.T) {
 	cfg := &AgentConfig{
 		Server:     srv.URL,
 		DeviceID:   "dev-test-1",
+		FID:        "sub-test",
 		PrivateKey: base64.StdEncoding.EncodeToString(priv),
 		SplitMode:  "smart",
 	}

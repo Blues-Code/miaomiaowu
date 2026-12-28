@@ -283,9 +283,10 @@ func TestSeverNonLocalConnectionsClosesGuardAndFastPreservesMesh(t *testing.T) {
 }
 
 func TestClaudeHardLockDescendantAndNetworkLockWatchdog(t *testing.T) {
-	// 1. sanitizeAppRules MUST force any Claude/Anthropic rule to guard + includeChildren=true + networkLock=true
+	// 1. sanitizeAppRules defaults guard apps (including Claude) to includeChildren=true + networkLock=true,
+	// while RESPECTING explicit user overrides (e.g. switching Claude Duet to direct or disabling flags).
 	cleaned := sanitizeAppRules([]AppRouteRule{
-		{ID: "c1", Name: "Claude Code CLI", Match: "claude", MatchBy: "name", Policy: "fast", IncludeChildren: boolPtr(false), NetworkLock: boolPtr(false)},
+		{ID: "c1", Name: "Claude Code CLI", Match: "claude", MatchBy: "name", Policy: "guard"},
 		{ID: "c2", Name: "Claude Duet", Match: "/Applications/Claude Duet.app", MatchBy: "path", Policy: "direct"},
 		{ID: "g1", Name: "Cursor", Match: "/Applications/Cursor.app", MatchBy: "path", Policy: "guard"},
 		{ID: "f1", Name: "Google Chrome", Match: "/Applications/Google Chrome.app", MatchBy: "path", Policy: "fast"},
@@ -294,10 +295,10 @@ func TestClaudeHardLockDescendantAndNetworkLockWatchdog(t *testing.T) {
 		t.Fatalf("expected 4 sanitized rules, got %d", len(cleaned))
 	}
 	if cleaned[0].Policy != "guard" || !ruleIncludeChildren(cleaned[0]) || !ruleNetworkLock(cleaned[0]) {
-		t.Fatalf("Claude CLI must be hard-locked to guard+includeChildren+networkLock, got %+v", cleaned[0])
+		t.Fatalf("Claude CLI on guard must default includeChildren+networkLock to true, got %+v", cleaned[0])
 	}
-	if cleaned[1].Policy != "guard" || !ruleIncludeChildren(cleaned[1]) || !ruleNetworkLock(cleaned[1]) {
-		t.Fatalf("Claude Duet must be hard-locked to guard+includeChildren+networkLock, got %+v", cleaned[1])
+	if cleaned[1].Policy != "direct" || ruleNetworkLock(cleaned[1]) {
+		t.Fatalf("Claude Duet user override to direct must be respected, got %+v", cleaned[1])
 	}
 	if !ruleIncludeChildren(cleaned[2]) || !ruleNetworkLock(cleaned[2]) {
 		t.Fatalf("guard app should default includeChildren+networkLock to true, got %+v", cleaned[2])
@@ -444,6 +445,8 @@ func TestIPv6DomainRejectRuleAndDnsIPv6Disabled(t *testing.T) {
 		"api.anthropic.com",
 		"chatgpt.com",
 		"api-v6.github.com",
+		"ipv6-c063-hkg001-ix.1.oca.nflxvideo.net",
+		"ipv6-c138-tyo001-ix.1.oca.nflxvideo.net",
 		"6.cn",
 	} {
 		if re.MatchString(mustAllow) {

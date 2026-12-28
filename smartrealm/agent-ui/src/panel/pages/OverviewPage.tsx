@@ -1,7 +1,7 @@
 import { friendlyLink, isDesktopPeer } from '../../shared/format';
 import type { AgentState, LogEntryItem, MeshPeer, PanelTab, RemoteDeskSessionInfo } from '../../shared/types';
 import { NodeName, OsIcon } from '../components/Icons';
-import { SubscriptionCapabilityMatrix, isServicesAllowed } from '../components/ProfileGate';
+import { SubscriptionCapabilityMatrix, isMeshAllowed, isRemoteAllowed, isServicesAllowed } from '../components/ProfileGate';
 
 interface OverviewPageProps {
   state: AgentState | null;
@@ -22,6 +22,8 @@ interface OverviewPageProps {
   onReadNotice: (id: number) => void;
   onSwitchSmartRealm: () => void;
   onOpenImportProfile: () => void;
+  onOpenSelfHostedRemote: () => void;
+  onOpenSelfHostedMesh: () => void;
 }
 
 export function OverviewPage({
@@ -43,6 +45,8 @@ export function OverviewPage({
   onReadNotice,
   onSwitchSmartRealm,
   onOpenImportProfile,
+  onOpenSelfHostedRemote,
+  onOpenSelfHostedMesh,
 }: OverviewPageProps) {
   const s = state || {};
   const c = s.core || {};
@@ -51,6 +55,8 @@ export function OverviewPage({
   const prof = s.profiles;
   const isCustomProfile = prof?.activeKind === 'custom';
   const servicesAllowed = isServicesAllowed(prof);
+  const remoteAllowed = isRemoteAllowed(prof);
+  const meshAllowed = isMeshAllowed(prof);
   const online = !!s.online;
   const builtinOn = !!(c.coreRunning || c.mode === 'builtin');
   const pBusy = !!(c.downloading || proxyPowerPending);
@@ -101,6 +107,8 @@ export function OverviewPage({
           switching={switchingProfile}
           onSwitchSmartRealm={onSwitchSmartRealm}
           onManageProfiles={() => onSelectTab('nodes')}
+          onConfigSelfHostedRemote={onOpenSelfHostedRemote}
+          onConfigSelfHostedMesh={onOpenSelfHostedMesh}
         />
       ) : null}
 
@@ -366,21 +374,25 @@ export function OverviewPage({
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
               <span className="ctrl-title">快速远程 · 我的设备</span>
               <span
-                className={`pill ${!servicesAllowed ? 'pill-amber' : r.running && (r.activeSessions || 0) > 0 ? 'pill-red' : r.running ? 'pill-green' : 'pill-gray'}`}
+                className={`pill ${!remoteAllowed ? 'pill-amber' : r.running && (r.activeSessions || 0) > 0 ? 'pill-red' : r.running ? 'pill-green' : 'pill-gray'}`}
               >
-                {!servicesAllowed ? '仅灵域订阅可用' : r.running && (r.activeSessions || 0) > 0 ? '正在被控' : r.running ? '被控已就绪' : '本机被控未开'}
+                {!remoteAllowed ? '需灵域或自建中转' : r.running && (r.activeSessions || 0) > 0 ? '正在被控' : r.running ? '被控已就绪' : '本机被控未开'}
               </span>
             </div>
             <button className="link-btn" type="button" onClick={() => onSelectTab('remote')}>
-              {servicesAllowed ? '全部设备 →' : '查看说明 →'}
+              {remoteAllowed ? '全部设备 →' : '查看说明 →'}
             </button>
           </div>
           <div className="home-list">
-            {!servicesAllowed ? (
+            {!remoteAllowed && !meshAllowed ? (
               <div className="home-empty-hint">
-                非灵域订阅下已自动停用异地组网与远程控制（零占用灵域中继服务器） ·{' '}
+                非灵域订阅下官方组网与远控已停用 ·{' '}
+                <button type="button" className="link-btn" onClick={onOpenSelfHostedRemote}>
+                  配置自建中转
+                </button>
+                {' / '}
                 <button type="button" className="link-btn" onClick={onSwitchSmartRealm}>
-                  切回灵域订阅恢复
+                  切回灵域订阅
                 </button>
               </div>
             ) : !m.running ? (

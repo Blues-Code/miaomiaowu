@@ -2,6 +2,18 @@
 
 > 本文件由 [`smartrealm/agent/releases.json`](smartrealm/agent/releases.json) 自动生成，与桌面端更新弹窗、历史更新日志及 Web 控制台版本库共享同一份签名数据源。
 
+## v2.6.23 (2026-12-28) — 支持自建远程中转（cloudrealm-relay）与自建异地组网（Headscale），外部订阅下可独立解锁使用
+
+### 新增
+- 新增独立轻量自建远程中转服务端 smartrealm/relay（单端口信令 + E2EE 密文中继 + 共享 Key 防白嫖 + Dockerfile 一键部署），客户端「远程控制」支持填写自建中转地址、接入 Key、自定义 STUN 及一键连通性测试
+- 客户端「异地组网」支持填写自建 Headscale 控制服务器与 Pre-Auth Key（采用独立 tsnet-custom 状态目录，与灵域官方组网完全隔离，支持一键测通与重置重新注册）
+
+### 安全加固
+- 非灵域订阅模式下仍严格零占用灵域官方服务器资源；一旦用户配置了自己的自建远程中转或自建 Headscale，对应远程控制/异地组网即刻独立解锁（全部流量走用户自建服务器），总览/侧边栏/顶栏实时清晰标注自建状态
+
+### 问题修复
+- 修复防 IPv6 泄漏正则误杀 fast.com/Netflix 测速 CDN（ipv6-*.oca.nflxvideo.net）的问题；过滤 tsnet 正常的 CreateEndpoint operation aborted 瞬断噪声日志不再误报红点；Claude 全系应用改为默认必走家宽且支持用户按需切换四档策略及自由开关派生进程/网络锁
+
 ## v2.6.22 (2026-12-28) — 账号登录后无节点自动拉取订阅 + 支持多外部订阅原样独立运行与功能边界全链路标注
 
 ### 新增

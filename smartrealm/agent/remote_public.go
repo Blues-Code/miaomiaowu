@@ -663,12 +663,17 @@ func (s *hostActivePubSession) addRemoteICE(init webrtc.ICECandidateInit) {
 // PublicRemoteManager manages standalone public WebRTC P2P + 443 E2EE Relay remote desktop transport,
 // completely decoupled from Headscale/tsnet mesh networking.
 type PublicRemoteManager struct {
-	signalBaseURL string
-	deviceCode    string // normalized 8-char code e.g. E940A61B
-	hostSecret    string
-	remoteMgr     *RemoteManager
+	defaultSignalBaseURL string
+	signalBaseURL        string
+	relayKey             string
+	customSTUN           string
+	usingCustom          bool
+	deviceCode           string // normalized 8-char code e.g. E940A61B
+	hostSecret           string
+	remoteMgr            *RemoteManager
 
 	mu          sync.Mutex
+	hostParent  context.Context
 	hostCancel  context.CancelFunc
 	hostReady   bool
 	hostLastErr string
@@ -708,30 +713,125 @@ func normalizePublicDeviceCode(raw string) string {
 }
 
 func newPublicRemoteManager(signalBaseURL string, cfg *AgentConfig, remoteMgr *RemoteManager) *PublicRemoteManager {
-	base := strings.TrimRight(strings.TrimSpace(signalBaseURL), "/")
-	if base == "" {
+	defaultBase := strings.TrimRight(strings.TrimSpace(signalBaseURL), "/")
+	if defaultBase == "" {
 		origin := strings.TrimRight(strings.TrimSpace(cnEntryOrigin), "/")
 		if origin == "" && cfg != nil {
 			origin = strings.TrimRight(strings.TrimSpace(cfg.Server), "/")
 		}
 		if origin != "" {
-			base = origin + "/remote-signal"
+			defaultBase = origin + "/remote-signal"
 		}
+	}
+	activeBase := defaultBase
+	relayKey := ""
+	customSTUN := ""
+	usingCustom := false
+	if cfg != nil && strings.TrimSpace(cfg.CustomRemoteRelayURL) != "" {
+		activeBase = strings.TrimRight(strings.TrimSpace(cfg.CustomRemoteRelayURL), "/")
+		relayKey = strings.TrimSpace(cfg.CustomRemoteRelayKey)
+		customSTUN = strings.TrimSpace(cfg.CustomRemoteSTUN)
+		usingCustom = true
 	}
 	code := normalizePublicDeviceCode(formatDeviceCode(cfg.DeviceID))
 	return &PublicRemoteManager{
-		signalBaseURL: base,
-		deviceCode:    code,
-		hostSecret:    derivePublicHostSecret(cfg),
-		remoteMgr:     remoteMgr,
-		hostSess:      map[string]*hostActivePubSession{},
-		webSess:       map[string]*hostWebDirectSession{},
-		bridges:       map[string]*publicViewerBridge{},
+		defaultSignalBaseURL: defaultBase,
+		signalBaseURL:        activeBase,
+		relayKey:             relayKey,
+		customSTUN:           customSTUN,
+		usingCustom:          usingCustom,
+		deviceCode:           code,
+		hostSecret:           derivePublicHostSecret(cfg),
+		remoteMgr:            remoteMgr,
+		hostSess:             map[string]*hostActivePubSession{},
+		webSess:              map[string]*hostWebDirectSession{},
+		bridges:              map[string]*publicViewerBridge{},
 	}
 }
 
+// ApplyRelayConfig switches PublicRemoteManager at runtime between user's self-hosted relay
+// and the default official relay, cleanly reconnecting the host signaling socket if active.
+func (p *PublicRemoteManager) ApplyRelayConfig(customURL, customKey, customSTUN string) {
+	if p == nil {
+		return
+	}
+	cleanURL := strings.TrimRight(strings.TrimSpace(customURL), "/")
+	p.mu.Lock()
+	wasRunning := p.hostCancel != nil
+	parent := p.hostParent
+	if cleanURL != "" {
+		p.signalBaseURL = cleanURL
+		p.relayKey = strings.TrimSpace(customKey)
+		p.customSTUN = strings.TrimSpace(customSTUN)
+		p.usingCustom = true
+	} else {
+		p.signalBaseURL = p.defaultSignalBaseURL
+		p.relayKey = ""
+		p.customSTUN = ""
+		p.usingCustom = false
+	}
+	p.iceServers = nil
+	p.hostReady = false
+	p.hostLastErr = ""
+	p.mu.Unlock()
+
+	p.CloseAllViewerBridges()
+	if wasRunning {
+		p.StopHost()
+		if parent != nil && parent.Err() == nil {
+			p.StartHost(parent)
+		}
+	}
+}
+
+// TestCustomRelay validates reachability and optional X-CR-Relay-Key auth against a user-supplied relay server.
+func TestCustomRelay(ctx context.Context, rawURL, key string) (latencyMs int, hosts int, err error) {
+	base := strings.TrimRight(strings.TrimSpace(rawURL), "/")
+	u, perr := url.Parse(base)
+	if perr != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return 0, 0, errors.New("请输入有效的 http:// 或 https:// 中转服务器地址")
+	}
+	t0 := time.Now()
+	req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, base+"/health", nil)
+	if rerr != nil {
+		return 0, 0, rerr
+	}
+	if strings.TrimSpace(key) != "" {
+		req.Header.Set("X-CR-Relay-Key", strings.TrimSpace(key))
+	}
+	cli := directWSHTTPClient()
+	cli.Timeout = 8 * time.Second
+	resp, derr := cli.Do(req)
+	if derr != nil {
+		return 0, 0, fmt.Errorf("无法连接自建中转服务器: %s", sanitizeDialErr(derr))
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+	latencyMs = int(time.Since(t0).Milliseconds())
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return latencyMs, 0, errors.New("中转服务器拒绝连接：请检查连接密钥（Key）是否正确")
+	}
+	if resp.StatusCode != http.StatusOK {
+		return latencyMs, 0, fmt.Errorf("中转服务器健康检查返回 HTTP %d", resp.StatusCode)
+	}
+	var out struct {
+		OK          bool   `json:"ok"`
+		OnlineHosts int    `json:"onlineHosts"`
+		Error       string `json:"error"`
+	}
+	if json.Unmarshal(body, &out) == nil {
+		if !out.OK && out.Error != "" {
+			return latencyMs, 0, errors.New(out.Error)
+		}
+		hosts = out.OnlineHosts
+	}
+	return latencyMs, hosts, nil
+}
+
 func (p *PublicRemoteManager) wsBaseURL() string {
+	p.mu.Lock()
 	base := strings.TrimRight(strings.TrimSpace(p.signalBaseURL), "/")
+	p.mu.Unlock()
 	if strings.HasPrefix(base, "https://") {
 		return "wss://" + strings.TrimPrefix(base, "https://")
 	}
@@ -739,6 +839,20 @@ func (p *PublicRemoteManager) wsBaseURL() string {
 		return "ws://" + strings.TrimPrefix(base, "http://")
 	}
 	return base
+}
+
+func (p *PublicRemoteManager) relayAuthHeaders(extra http.Header) http.Header {
+	hdr := http.Header{}
+	for k, vals := range extra {
+		hdr[k] = append([]string(nil), vals...)
+	}
+	p.mu.Lock()
+	rk := p.relayKey
+	p.mu.Unlock()
+	if rk != "" {
+		hdr.Set("X-CR-Relay-Key", rk)
+	}
+	return hdr
 }
 
 func (p *PublicRemoteManager) PublicReady() (bool, string) {
@@ -753,9 +867,13 @@ func (p *PublicRemoteManager) PublicReady() (bool, string) {
 // CurrentICEServers returns the latest authenticated STUN/TURN ICE server list from sr-signal
 // (falling back to domestic STUN servers if signaling has not registered yet).
 func (p *PublicRemoteManager) CurrentICEServers() []pubSignalICEServer {
+	var usingCustom bool
+	var customSTUN string
 	if p != nil {
 		p.mu.Lock()
 		cached := p.iceServers
+		usingCustom = p.usingCustom
+		customSTUN = p.customSTUN
 		p.mu.Unlock()
 		if len(cached) > 0 {
 			out := make([]pubSignalICEServer, len(cached))
@@ -764,7 +882,13 @@ func (p *PublicRemoteManager) CurrentICEServers() []pubSignalICEServer {
 		}
 	}
 	var urls []string
-	if h := extractHostFromOrigin(cnEntryOrigin); h != "" {
+	if usingCustom {
+		for _, part := range strings.Split(customSTUN, ",") {
+			if s := strings.TrimSpace(part); s != "" {
+				urls = append(urls, s)
+			}
+		}
+	} else if h := extractHostFromOrigin(cnEntryOrigin); h != "" {
 		urls = append(urls, "stun:"+h+":3478")
 	}
 	for _, s := range fallbackPublicSTUN {
@@ -774,14 +898,19 @@ func (p *PublicRemoteManager) CurrentICEServers() []pubSignalICEServer {
 }
 
 func (p *PublicRemoteManager) StartHost(parentCtx context.Context) {
-	if p == nil || p.signalBaseURL == "" || p.deviceCode == "" {
+	if p == nil || p.deviceCode == "" {
 		return
 	}
 	p.mu.Lock()
+	if strings.TrimSpace(p.signalBaseURL) == "" {
+		p.mu.Unlock()
+		return
+	}
 	if p.hostCancel != nil {
 		p.mu.Unlock()
 		return
 	}
+	p.hostParent = parentCtx
 	hctx, cancel := context.WithCancel(parentCtx)
 	p.hostCancel = cancel
 	p.mu.Unlock()
@@ -914,7 +1043,7 @@ func (p *PublicRemoteManager) runHostSignalOnce(ctx context.Context) (bool, erro
 		p.wsBaseURL(),
 		url.QueryEscape(p.deviceCode),
 	)
-	hdr := http.Header{"X-SR-Secret": []string{p.hostSecret}}
+	hdr := p.relayAuthHeaders(http.Header{"X-SR-Secret": []string{p.hostSecret}})
 	dctx, dcancel := context.WithTimeout(ctx, 12*time.Second)
 	conn, _, err := websocket.Dial(dctx, wsURL, &websocket.DialOptions{HTTPHeader: hdr, HTTPClient: directWSHTTPClient()})
 	dcancel()
@@ -1266,7 +1395,7 @@ func (p *PublicRemoteManager) startHostRelayFallback(ctx context.Context, s *hos
 		p.wsBaseURL(),
 		url.QueryEscape(s.sid),
 	)
-	hdr := http.Header{"X-SR-Relay-Token": []string{s.relayTok}}
+	hdr := p.relayAuthHeaders(http.Header{"X-SR-Relay-Token": []string{s.relayTok}})
 	dctx, dcancel := context.WithTimeout(ctx, 15*time.Second)
 	conn, _, err := websocket.Dial(dctx, relayURL, &websocket.DialOptions{HTTPHeader: hdr, HTTPClient: directWSHTTPClient()})
 	dcancel()
@@ -1342,7 +1471,7 @@ func (p *PublicRemoteManager) dialPublicSession(ctx context.Context, targetCode 
 
 	wsURL := fmt.Sprintf("%s/ws?role=viewer&target=%s", p.wsBaseURL(), url.QueryEscape(code))
 	dctx, dcancel := context.WithTimeout(ctx, 10*time.Second)
-	sigConn, _, err := websocket.Dial(dctx, wsURL, &websocket.DialOptions{HTTPClient: directWSHTTPClient()})
+	sigConn, _, err := websocket.Dial(dctx, wsURL, &websocket.DialOptions{HTTPHeader: p.relayAuthHeaders(nil), HTTPClient: directWSHTTPClient()})
 	dcancel()
 	if err != nil {
 		return nil, nil, "", fmt.Errorf("无法连接公网远控信令服务: %s", sanitizeDialErr(err))
@@ -1563,7 +1692,7 @@ func (p *PublicRemoteManager) dialPublicSession(ctx context.Context, targetCode 
 		p.wsBaseURL(),
 		url.QueryEscape(ready.SessionID),
 	)
-	hdr := http.Header{"X-SR-Relay-Token": []string{ready.RelayToken}}
+	hdr := p.relayAuthHeaders(http.Header{"X-SR-Relay-Token": []string{ready.RelayToken}})
 	rdCtx, rdCancel := context.WithTimeout(ctx, 15*time.Second)
 	rConn, _, rerr := websocket.Dial(rdCtx, relayURL, &websocket.DialOptions{HTTPHeader: hdr, HTTPClient: directWSHTTPClient()})
 	rdCancel()

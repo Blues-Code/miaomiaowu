@@ -89,7 +89,51 @@ func (m *MeshManager) SetOnStateChange(fn func(bool)) {
 }
 
 func (m *MeshManager) stateDir() string {
+	if m != nil && m.cfg != nil && m.cfg.HasCustomMesh() {
+		return filepath.Join(agentDataDir(), "tsnet-custom")
+	}
 	return filepath.Join(agentDataDir(), "tsnet")
+}
+
+// ResetCustomMeshState stops any active tsnet instance and removes the isolated tsnet-custom state directory
+// (used when switching between different self-hosted Headscale servers or rotating auth keys).
+func (m *MeshManager) ResetCustomMeshState() {
+	m.Stop()
+	_ = os.RemoveAll(filepath.Join(agentDataDir(), "tsnet-custom"))
+}
+
+// TestCustomMeshControl probes a user-supplied Headscale/Tailscale control server URL for reachability.
+func TestCustomMeshControl(ctx context.Context, rawURL string) (int, error) {
+	base := strings.TrimRight(strings.TrimSpace(rawURL), "/")
+	u, perr := url.Parse(base)
+	if perr != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return 0, errors.New("请输入有效的 http:// 或 https:// 自建 Headscale 控制服务器地址")
+	}
+	cli := directCoreHTTPClient(8 * time.Second)
+	t0 := time.Now()
+	var lastErr error
+	for _, path := range []string{"/key?v=100", "/health"} {
+		req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
+		if rerr != nil {
+			lastErr = rerr
+			continue
+		}
+		resp, derr := cli.Do(req)
+		if derr != nil {
+			lastErr = fmt.Errorf("无法连接自建 Headscale 服务器: %v", derr)
+			continue
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		resp.Body.Close()
+		if resp.StatusCode >= 200 && resp.StatusCode < 500 {
+			return int(time.Since(t0).Milliseconds()), nil
+		}
+		lastErr = fmt.Errorf("自建 Headscale 返回 HTTP %d", resp.StatusCode)
+	}
+	if lastErr != nil {
+		return 0, lastErr
+	}
+	return 0, errors.New("自建 Headscale 连通性测试失败")
 }
 
 func (m *MeshManager) hasExistingState() bool {
@@ -184,21 +228,35 @@ func (m *MeshManager) Start(ctx context.Context) error {
 		return err
 	}
 
-	controlURL := strings.TrimRight(strings.TrimSpace(cnEntryOrigin), "/")
-	if controlURL == "" {
-		controlURL = strings.TrimRight(strings.TrimSpace(m.cfg.Server), "/")
-	}
+	isCustomMesh := m.cfg != nil && m.cfg.HasCustomMesh()
+	controlURL := ""
 	authKey := ""
-	if !m.hasExistingState() {
-		su, key, err := m.requestAuthKey(ctx)
-		if err != nil {
-			m.setErr(err)
-			return err
+	if isCustomMesh {
+		controlURL = strings.TrimRight(strings.TrimSpace(m.cfg.CustomMeshControlURL), "/")
+		if !m.hasExistingState() {
+			authKey = strings.TrimSpace(m.cfg.CustomMeshAuthKey)
+			if authKey == "" {
+				err := errors.New("首次接入自建 Headscale 请填写预授权密钥（Pre-Auth Key）")
+				m.setErr(err)
+				return err
+			}
 		}
-		if su != "" {
-			controlURL = su
+	} else {
+		controlURL = strings.TrimRight(strings.TrimSpace(cnEntryOrigin), "/")
+		if controlURL == "" {
+			controlURL = strings.TrimRight(strings.TrimSpace(m.cfg.Server), "/")
 		}
-		authKey = key
+		if !m.hasExistingState() {
+			su, key, err := m.requestAuthKey(ctx)
+			if err != nil {
+				m.setErr(err)
+				return err
+			}
+			if su != "" {
+				controlURL = su
+			}
+			authKey = key
+		}
 	}
 
 	// Ensure domestic mesh control plane & DERP bypass any OS System Proxy (critical on Windows
@@ -236,7 +294,8 @@ func (m *MeshManager) Start(ctx context.Context) error {
 			if strings.Contains(low, "log.tailscale.io") ||
 				strings.Contains(low, "magicsock: disco: failed to send") ||
 				strings.Contains(low, "magicsock: disco: no route") ||
-				strings.Contains(low, "magicsock: [v1]") {
+				strings.Contains(low, "magicsock: [v1]") ||
+				(strings.Contains(low, "createendpoint error") && strings.Contains(low, "operation aborted")) {
 				return
 			}
 			interesting := strings.Contains(low, "error") ||
@@ -325,21 +384,33 @@ func (m *MeshManager) Start(ctx context.Context) error {
 		// ONLY wipe stored state and re-register when Headscale explicitly rejected/expired auth;
 		// NEVER delete valid tailscaled.state on transient offline/timeout errors!
 		if authKey == "" && m.hasExistingState() && isAuthRejection(err) {
-			log.Printf("tsnet: stored state rejected by control plane (%v), requesting fresh preauth key ...", err)
+			log.Printf("tsnet: stored state rejected by control plane (%v), attempting re-registration ...", err)
 			_ = os.RemoveAll(dir)
 			_ = os.MkdirAll(dir, 0o700)
-			su, key, kerr := m.requestAuthKey(ctx)
-			if kerr != nil {
-				m.setErr(kerr)
-				return kerr
-			}
-			if su != "" {
-				controlURL = su
-				if ch := extractHostFromOrigin(controlURL); ch != "" {
-					bh := managedProxyBypassHosts(ch)
-					appendNoProxyEnv(bh...)
-					ensureSystemProxyBypassHosts(bh...)
-					tshttpproxy.InvalidateCache()
+			var key string
+			if isCustomMesh {
+				key = strings.TrimSpace(m.cfg.CustomMeshAuthKey)
+				if key == "" {
+					kerr := errors.New("自建 Headscale 节点授权已失效，请重新填写有效的预授权密钥（Pre-Auth Key）")
+					m.setErr(kerr)
+					return kerr
+				}
+			} else {
+				var su string
+				var kerr error
+				su, key, kerr = m.requestAuthKey(ctx)
+				if kerr != nil {
+					m.setErr(kerr)
+					return kerr
+				}
+				if su != "" {
+					controlURL = su
+					if ch := extractHostFromOrigin(controlURL); ch != "" {
+						bh := managedProxyBypassHosts(ch)
+						appendNoProxyEnv(bh...)
+						ensureSystemProxyBypassHosts(bh...)
+						tshttpproxy.InvalidateCache()
+					}
 				}
 			}
 			srv = &tsnet.Server{

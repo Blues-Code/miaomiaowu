@@ -197,5 +197,32 @@ func TestCustomProfileBlocksSmartRealmServicesAndTelemetry(t *testing.T) {
 	if ok, why := cm.SmartRealmServicesAllowed(); ok || why == "" {
 		t.Fatalf("expected unsubscribed account to block server-backed services, got ok=%v why=%q", ok, why)
 	}
+
+	// 6. Self-hosted Custom Remote Relay & Custom Headscale unlock ONLY their respective services
+	// while keeping SmartRealm official services (ExitGuard / Cloud Telemetry) strictly blocked!
+	cm.mu.Lock()
+	cm.cfg.ActiveProfileID = prof.ID
+	cm.cfg.CustomRemoteRelayURL = "https://relay.selfhosted.example"
+	cm.cfg.CustomRemoteRelayKey = "priv-key"
+	cm.cfg.CustomMeshControlURL = "https://hs.selfhosted.example"
+	cm.cfg.CustomMeshAuthKey = "hs-auth-key"
+	cm.mu.Unlock()
+
+	if ok, _ := cm.SmartRealmServicesAllowed(); ok {
+		t.Fatal("SmartRealmServicesAllowed must remain false under custom external profile")
+	}
+	if ok, custom, _ := cm.RemoteServiceAllowed(); !ok || !custom {
+		t.Fatalf("expected RemoteServiceAllowed=(true, true) with self-hosted relay, got (%v, %v)", ok, custom)
+	}
+	if ok, custom, _ := cm.MeshServiceAllowed(); !ok || !custom {
+		t.Fatalf("expected MeshServiceAllowed=(true, true) with self-hosted Headscale, got (%v, %v)", ok, custom)
+	}
+	snap2 := cm.ProfilesSnapshot()
+	if !snap2.RemoteAllowed || !snap2.RemoteUsingCustom || !snap2.CustomRemoteHasKey {
+		t.Fatalf("unexpected remote self-hosted snapshot: %+v", snap2)
+	}
+	if !snap2.MeshAllowed || !snap2.MeshUsingCustom || !snap2.CustomMeshHasAuthKey {
+		t.Fatalf("unexpected mesh self-hosted snapshot: %+v", snap2)
+	}
 	_ = os.RemoveAll(tmp)
 }

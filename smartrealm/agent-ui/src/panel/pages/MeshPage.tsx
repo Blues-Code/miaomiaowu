@@ -9,7 +9,7 @@ import type {
   MeshSharedPort,
 } from '../../shared/types';
 import { OsIcon } from '../components/Icons';
-import { SmartRealmFeatureLockCard, isServicesAllowed } from '../components/ProfileGate';
+import { SmartRealmFeatureLockCard, isMeshAllowed, shortHostOfURL } from '../components/ProfileGate';
 
 interface MeshPageProps {
   state: AgentState | null;
@@ -19,6 +19,7 @@ interface MeshPageProps {
   onCopyMeshIP: () => void;
   onCopyText: (txt: string, okMsg: string) => void;
   onRefresh: () => void;
+  onOpenSelfHostedMesh: () => void;
   onSwitchSmartRealm: () => void;
   onSelectTab: (tab: 'nodes') => void;
   onToast: (msg: string, isErr?: boolean) => void;
@@ -32,6 +33,7 @@ export function MeshPage({
   onCopyMeshIP,
   onCopyText,
   onRefresh,
+  onOpenSelfHostedMesh,
   onSwitchSmartRealm,
   onSelectTab,
   onToast,
@@ -385,14 +387,18 @@ export function MeshPage({
 
   const hasActivity = transfers.length > 0 || forwards.length > 0;
   const hasFinishedTransfers = transfers.some((t) => t.status !== 'transferring');
+  const usingCustomMesh = !!s.profiles?.meshUsingCustom;
+  const customMeshHost = shortHostOfURL(s.profiles?.customMeshControlUrl);
 
-  if (!isServicesAllowed(s.profiles)) {
+  if (!isMeshAllowed(s.profiles)) {
     return (
       <SmartRealmFeatureLockCard
         featureName="异地组网（100.64 专网）"
-        resourceNote="异地组网依托灵域自建 Headscale 控制服务器与国内 DERP 中继带宽（打洞失败时经服务器中继传文件/终端/端口映射）。为避免非灵域订阅占用灵域服务器资源，本机已自动断开并禁用异地组网。"
+        resourceNote="灵域官方异地组网依托自建 Headscale 与国内 DERP 中继带宽，非灵域订阅下已自动断开并禁用。你可以填入自己搭建的 Headscale 控制服务器地址与 Pre-Auth Key，独立组建私有专网、零占用灵域资源。"
         profiles={s.profiles}
         switching={switchingProfile}
+        selfHostedActionLabel="配置自建 Headscale 解锁"
+        onSelfHostedAction={onOpenSelfHostedMesh}
         onSwitchSmartRealm={onSwitchSmartRealm}
         onGoNodes={() => onSelectTab('nodes')}
       />
@@ -432,12 +438,26 @@ export function MeshPage({
               <div className="host-name">
                 <span>{m.selfName && m.selfName !== '本机' ? `本机专网 · ${m.selfName}` : '本机专网'}</span>
                 <span className={statusCls}>{statusNode}</span>
-                {m.account ? <span className="pill pill-blue">@{m.account}</span> : null}
+                {usingCustomMesh ? (
+                  <button
+                    type="button"
+                    className="pill pill-blue pill-click"
+                    onClick={onOpenSelfHostedMesh}
+                    data-tip={`当前已接入你的自建 Headscale 服务器（${s.profiles?.customMeshControlUrl || ''}），点击修改或清除`}
+                  >
+                    自建 Headscale · {customMeshHost}
+                  </button>
+                ) : m.account ? (
+                  <span className="pill pill-blue">@{m.account}</span>
+                ) : null}
               </div>
               <div className="host-sub">{sub}</div>
             </div>
           </div>
           <div className="host-right">
+            <button type="button" className="btn btn-sm" onClick={onOpenSelfHostedMesh}>
+              {usingCustomMesh ? '自建组网设置' : '自建 Headscale'}
+            </button>
             <span className="host-toggle-label">开启异地组网</span>
             <button
               type="button"

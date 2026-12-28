@@ -127,6 +127,8 @@ type trayCallbacks struct {
 	OnRefreshProfile       func(ctx context.Context, id string) (SubscriptionProfile, error)
 	OnDeleteProfile        func(ctx context.Context, id string) error
 	OnSelectProfileGroup   func(group string)
+	OnConfigSelfHostedRem  func(ctx context.Context, relayURL, relayKey, stun string, keepKey, testOnly bool) (latencyMs int, hosts int, err error)
+	OnConfigSelfHostedMesh func(ctx context.Context, controlURL, authKey string, keepKey, testOnly, resetState bool) (latencyMs int, err error)
 	OnStopCore          func()
 	OnMigrateCore       func()
 	OnToggleSysProxy    func()

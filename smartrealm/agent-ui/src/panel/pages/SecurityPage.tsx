@@ -613,13 +613,14 @@ export function SecurityPage({
 
   const currentPolicyForApp = useCallback(
     (cand: AppCandidate): PolicyKey => {
-      // Claude / Anthropic apps are unconditionally hard-locked to residential guard
-      if (isClaudeCandidate(cand)) return 'guard';
       const found = splitCfg.appRules.find((r) => sameAppRuleTarget(r, cand));
-      if (!found) return 'default';
-      if (found.policy === 'guard' || found.policy === 'fast' || found.policy === 'direct') {
-        return found.policy;
+      if (found) {
+        if (found.policy === 'guard' || found.policy === 'fast' || found.policy === 'direct' || found.policy === 'default') {
+          return found.policy;
+        }
       }
+      // Claude / Anthropic apps default to residential guard out of the box, but remain freely configurable by the user.
+      if (isClaudeCandidate(cand)) return 'guard';
       return 'default';
     },
     [splitCfg.appRules],
@@ -627,12 +628,13 @@ export function SecurityPage({
 
   const currentRuleFlagsForApp = useCallback(
     (cand: AppCandidate): { includeChildren: boolean; networkLock: boolean; locked: boolean } => {
-      if (isClaudeCandidate(cand)) {
-        return { includeChildren: true, networkLock: true, locked: true };
+      const pol = currentPolicyForApp(cand);
+      if (pol !== 'guard') {
+        return { includeChildren: false, networkLock: false, locked: false };
       }
       const found = splitCfg.appRules.find((r) => sameAppRuleTarget(r, cand));
-      if (!found || found.policy !== 'guard') {
-        return { includeChildren: false, networkLock: false, locked: false };
+      if (!found) {
+        return { includeChildren: true, networkLock: true, locked: false };
       }
       return {
         includeChildren: found.includeChildren !== false,
@@ -640,7 +642,7 @@ export function SecurityPage({
         locked: false,
       };
     },
-    [splitCfg.appRules],
+    [splitCfg.appRules, currentPolicyForApp],
   );
 
   const isHostPinnedToGuard = useCallback(
@@ -960,18 +962,15 @@ export function SecurityPage({
   }
 
   async function handleSetAppPolicy(cand: AppCandidate, policy: PolicyKey) {
-    if (isClaudeCandidate(cand) && policy !== 'guard') {
-      onToast('Claude 全系应用已开启强锁家宽拦截，严禁切至极速单跳或直连', true);
-      return;
-    }
     if (policy === 'fast' && !hasFast) {
       onToast('当前订阅未包含单跳极速节点，请先同步订阅后再配置极速规则', true);
       return;
     }
     const existing = splitCfg.appRules.find((r) => sameAppRuleTarget(r, cand));
     const rest = splitCfg.appRules.filter((r) => !sameAppRuleTarget(r, cand));
+    const isClaude = isClaudeCandidate(cand);
     const nextRules: AppRouteRule[] =
-      policy === 'default'
+      policy === 'default' && !isClaude
         ? rest
         : [
             ...rest,
@@ -997,10 +996,6 @@ export function SecurityPage({
   }
 
   async function handleToggleAppGuardFlag(cand: AppCandidate, field: 'includeChildren' | 'networkLock') {
-    if (isClaudeCandidate(cand)) {
-      onToast('Claude 全系应用已强锁「派生进程」与「网络锁」，不可关闭', true);
-      return;
-    }
     const curPol = currentPolicyForApp(cand);
     if (curPol !== 'guard') return;
     const flags = currentRuleFlagsForApp(cand);
@@ -1849,12 +1844,12 @@ export function SecurityPage({
                                     <div className="rt-app-info">
                                       <div className="rt-app-name">
                                         <span>{cand.name}</span>
-                                        {isClaude ? (
+                                        {isClaude && cur === 'guard' ? (
                                           <span
                                             className="rt-claude-badge"
-                                            title="Claude 全系进程已强制锁死固定家宽、派生进程与网络锁，所有外网请求（含第三方遥测/CDN）均禁止走极速单跳或直连"
+                                            title="Claude 系列默认必走固定家宽，右侧可随时按需切换策略或调整派生进程/网络锁"
                                           >
-                                            强锁
+                                            默认家宽
                                           </span>
                                         ) : null}
                                         {cand.running || (stat && stat.activeCount > 0) ? (
@@ -1896,40 +1891,26 @@ export function SecurityPage({
                                     </div>
                                   </div>
 
-                                  {isClaude ? (
-                                    <div
-                                      className="rt-claude-locked-chip"
-                                      onClick={(e) => e.stopPropagation()}
-                                      title="Claude 全系应用已强制锁死固定家宽、派生进程与网络锁，禁止切至极速单跳或直连"
-                                    >
-                                      <svg viewBox="0 0 16 16" width={11} height={11} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                        <rect x="3.5" y="7" width="9" height="6.5" rx="1.5" />
-                                        <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" />
-                                      </svg>
-                                      <span>强制家宽</span>
-                                    </div>
-                                  ) : (
-                                    <div className="seg-tabs rt-app-seg" onClick={(e) => e.stopPropagation()}>
-                                      {(
-                                        [
-                                          ['default', '默认'],
-                                          ['guard', '必走家宽'],
-                                          ['fast', '极速'],
-                                          ['direct', '直连'],
-                                        ] as const
-                                      ).map(([pk, pl]) => (
-                                        <button
-                                          key={pk}
-                                          type="button"
-                                          disabled={savingRouting || (pk === 'fast' && !hasFast && cur !== 'fast')}
-                                          className={`seg-btn${cur === pk ? ' active' : ''}${pk === 'guard' && cur === pk ? ' guard-on' : ''}`}
-                                          onClick={() => void handleSetAppPolicy(cand, pk)}
-                                        >
-                                          {pl}
-                                        </button>
-                                      ))}
-                                    </div>
-                                  )}
+                                  <div className="seg-tabs rt-app-seg" onClick={(e) => e.stopPropagation()}>
+                                    {(
+                                      [
+                                        ['default', '默认'],
+                                        ['guard', '必走家宽'],
+                                        ['fast', '极速'],
+                                        ['direct', '直连'],
+                                      ] as const
+                                    ).map(([pk, pl]) => (
+                                      <button
+                                        key={pk}
+                                        type="button"
+                                        disabled={savingRouting || (pk === 'fast' && !hasFast && cur !== 'fast')}
+                                        className={`seg-btn${cur === pk ? ' active' : ''}${pk === 'guard' && cur === pk ? ' guard-on' : ''}`}
+                                        onClick={() => void handleSetAppPolicy(cand, pk)}
+                                      >
+                                        {pl}
+                                      </button>
+                                    ))}
+                                  </div>
                                 </div>
 
                                 {isOpen ? (
@@ -2320,7 +2301,7 @@ export function SecurityPage({
                   <div className="rt-claude-banner">
                     <span className="rt-claude-badge">Claude 全系强锁已启用</span>
                     <span>
-                      所有 Claude / Claude Code（含 macOS <code>claude.exe</code>）/ Claude Duet / <code>@anthropic-ai/*</code> 进程发起的外网请求（包括 Datadog 等第三方遥测与 CDN 域名），均在进程层强制锁死固定家宽并阻断 QUIC；后台每 1.8s 巡检自动切断任何偏离连接。
+                      所有 Claude / Claude Code（含 macOS <code>claude.exe</code>）/ Claude Duet / <code>@anthropic-ai/*</code> 进程发起的外网请求（包括 Datadog 等第三方遥测与 CDN 域名），默认在进程层锁入固定家宽并阻断 QUIC；你也可以在「按应用」中按需随时切换策略或调整派生进程/网络锁。
                     </span>
                   </div>
 

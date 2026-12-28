@@ -193,6 +193,8 @@ type trayCallbacks struct {
 	OnRefreshProfile       func(ctx context.Context, id string) (SubscriptionProfile, error)
 	OnDeleteProfile        func(ctx context.Context, id string) error
 	OnSelectProfileGroup   func(group string)
+	OnConfigSelfHostedRem  func(ctx context.Context, relayURL, relayKey, stun string, keepKey, testOnly bool) (latencyMs int, hosts int, err error)
+	OnConfigSelfHostedMesh func(ctx context.Context, controlURL, authKey string, keepKey, testOnly, resetState bool) (latencyMs int, err error)
 	OnStopCore          func()
 	OnMigrateCore       func()
 	OnToggleSysProxy    func()
@@ -2590,6 +2592,80 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			snap = cb.GetProfiles()
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "profiles": snap})
+	})
+
+	mux.HandleFunc("/api/selfhosted/remote", func(w http.ResponseWriter, r *http.Request) {
+		if !checkTok(r) || r.Method != http.MethodPost {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		if cb.OnConfigSelfHostedRem == nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "自建远程中转配置暂不可用"})
+			return
+		}
+		var req struct {
+			URL      string `json:"url"`
+			Key      string `json:"key"`
+			STUN     string `json:"stun"`
+			KeepKey  bool   `json:"keepKey"`
+			TestOnly bool   `json:"testOnly"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "请求参数格式无效"})
+			return
+		}
+		ms, hosts, err := cb.OnConfigSelfHostedRem(r.Context(), req.URL, req.Key, req.STUN, req.KeepKey, req.TestOnly)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "latencyMs": ms, "error": err.Error()})
+			return
+		}
+		var snap ProfilesSnapshot
+		if cb.GetProfiles != nil {
+			snap = cb.GetProfiles()
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "latencyMs": ms, "onlineHosts": hosts, "profiles": snap})
+	})
+
+	mux.HandleFunc("/api/selfhosted/mesh", func(w http.ResponseWriter, r *http.Request) {
+		if !checkTok(r) || r.Method != http.MethodPost {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		if cb.OnConfigSelfHostedMesh == nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "自建异地组网配置暂不可用"})
+			return
+		}
+		var req struct {
+			ControlURL string `json:"controlUrl"`
+			AuthKey    string `json:"authKey"`
+			KeepKey    bool   `json:"keepKey"`
+			TestOnly   bool   `json:"testOnly"`
+			ResetState bool   `json:"resetState"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "请求参数格式无效"})
+			return
+		}
+		ms, err := cb.OnConfigSelfHostedMesh(r.Context(), req.ControlURL, req.AuthKey, req.KeepKey, req.TestOnly, req.ResetState)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "latencyMs": ms, "error": err.Error()})
+			return
+		}
+		var snap ProfilesSnapshot
+		if cb.GetProfiles != nil {
+			snap = cb.GetProfiles()
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "latencyMs": ms, "profiles": snap})
 	})
 
 	mux.HandleFunc("/api/enroll", func(w http.ResponseWriter, r *http.Request) {

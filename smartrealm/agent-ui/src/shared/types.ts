@@ -311,6 +311,15 @@ export interface ProfilesSnapshot {
   smartRealmError?: string;
   servicesAllowed: boolean;
   servicesBlockWhy?: string;
+  remoteAllowed?: boolean;
+  remoteUsingCustom?: boolean;
+  customRemoteRelayUrl?: string;
+  customRemoteHasKey?: boolean;
+  customRemoteStun?: string;
+  meshAllowed?: boolean;
+  meshUsingCustom?: boolean;
+  customMeshControlUrl?: string;
+  customMeshHasAuthKey?: boolean;
   profiles: SubscriptionProfile[];
 }
 

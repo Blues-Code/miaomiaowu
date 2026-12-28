@@ -121,18 +121,24 @@ type guardedParentMatch struct {
 }
 
 func matchGuardedRootProc(p osProcEntry, rules []AppRouteRule) (guardedParentMatch, bool) {
-	// 1. Unconditional Claude / Anthropic root match (always includeChildren=true & networkLock=true)
-	if isClaudeProcess(p.BaseName, p.Comm) {
-		for _, r := range rules {
-			if isClaudeAppRule(r) && matchOSProcToAppRule(p, r) {
-				return guardedParentMatch{
-					appID:       r.ID,
-					appName:     r.Name,
-					isClaude:    true,
-					networkLock: true,
-				}, true
-			}
+	// 1. Check explicit user/preset rules FIRST so user overrides on Claude (fast/direct/default or toggling off children) always win.
+	for _, r := range rules {
+		if !matchOSProcToAppRule(p, r) {
+			continue
 		}
+		if r.Policy != "guard" || !ruleIncludeChildren(r) {
+			return guardedParentMatch{}, false
+		}
+		return guardedParentMatch{
+			appID:       r.ID,
+			appName:     r.Name,
+			isClaude:    isClaudeAppRule(r) || isClaudeProcess(p.BaseName, p.Comm),
+			networkLock: ruleNetworkLock(r),
+		}, true
+	}
+
+	// 2. Default Claude / Anthropic guard when user has NOT explicitly overridden this Claude app
+	if isClaudeProcess(p.BaseName, p.Comm) {
 		if bp, appName, ok := extractMacAppBundlePath(p.Comm); ok {
 			return guardedParentMatch{
 				appID:       "path|" + strings.ToLower(bp),
@@ -147,21 +153,6 @@ func matchGuardedRootProc(p osProcEntry, rules []AppRouteRule) (guardedParentMat
 			isClaude:    true,
 			networkLock: true,
 		}, true
-	}
-
-	// 2. Explicit user/preset guard rules with IncludeChildren enabled
-	for _, r := range rules {
-		if r.Policy != "guard" || !ruleIncludeChildren(r) {
-			continue
-		}
-		if matchOSProcToAppRule(p, r) {
-			return guardedParentMatch{
-				appID:       r.ID,
-				appName:     r.Name,
-				isClaude:    false,
-				networkLock: ruleNetworkLock(r),
-			}, true
-		}
 	}
 	return guardedParentMatch{}, false
 }

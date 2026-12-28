@@ -54,6 +54,7 @@ export function Topbar({
   const prof = s.profiles;
   const isCustomProfile = prof?.activeKind === 'custom';
   const servicesAllowed = prof ? prof.servicesAllowed !== false : true;
+  const meshAllowed = prof ? (typeof prof.meshAllowed === 'boolean' ? prof.meshAllowed : servicesAllowed) : true;
   const online = !!s.online;
   const activeIncoming = s.remote?.activeSessions || 0;
   const liveDeskCnt = s.remoteSessions?.length || localRemoteSessionCount;
@@ -130,15 +131,15 @@ export function Topbar({
             <span>{online ? '代理已连接' : '代理待机'}</span>
           </span>
 
-          {servicesAllowed && m.running && m.selfIP ? (
+          {meshAllowed && m.running && m.selfIP ? (
             <button
               type="button"
               className="pill pill-green pill-click"
               onClick={() => onSelectTab('mesh')}
-              data-tip="查看异地组网"
+              data-tip={prof?.meshUsingCustom ? '查看自建 Headscale 异地组网' : '查看异地组网'}
             >
               <span className="pill-dot" />
-              <span>组网 {m.selfIP}</span>
+              <span>{prof?.meshUsingCustom ? '自建组网' : '组网'} {m.selfIP}</span>
             </button>
           ) : null}
 

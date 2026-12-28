@@ -699,19 +699,22 @@ func matchLockedNetworkConn(
 	if track == "direct" && isLocalOrPrivateDest(c.Metadata.Host, c.Metadata.DestinationIP) {
 		return false, ""
 	}
-	// 1. Unconditional Claude / Anthropic direct process lock
-	if isClaudeProcess(c.Metadata.Process, c.Metadata.ProcessPath) {
-		return true, "Claude 强锁"
-	}
-	// 2. Any explicit guard rule with NetworkLock enabled
+	// 1. Check explicit per-app rules FIRST (respects user overrides on Claude or any other app)
 	procEntry := osProcEntry{
 		Comm:     c.Metadata.ProcessPath,
 		BaseName: strings.ToLower(strings.TrimSpace(c.Metadata.Process)),
 	}
 	for _, r := range rules {
-		if r.Policy == "guard" && ruleNetworkLock(r) && matchOSProcToAppRule(procEntry, r) {
-			return true, r.Name + " 网络锁"
+		if matchOSProcToAppRule(procEntry, r) {
+			if r.Policy == "guard" && ruleNetworkLock(r) {
+				return true, r.Name + " 网络锁"
+			}
+			return false, ""
 		}
+	}
+	// 2. Default Claude / Anthropic network lock when user has NOT explicitly overridden this app
+	if isClaudeProcess(c.Metadata.Process, c.Metadata.ProcessPath) {
+		return true, "Claude 默认家宽锁"
 	}
 	// 3. Descendant process match for any guard rule with IncludeChildren + NetworkLock enabled
 	if len(descendants) == 0 {
