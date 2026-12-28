@@ -591,9 +591,23 @@ func (m *CoreManager) SetRoutingSplitConfig(ctx context.Context, next RoutingSpl
 	return nil
 }
 
-// ListAppCandidates discovers installed desktop apps and active Mihomo connection processes.
+// ListAppCandidates discovers installed desktop apps, active Mihomo processes, and recently
+// monitored processes so apps that made recent requests are always visible and inspectable.
 func (m *CoreManager) ListAppCandidates(ctx context.Context) []AppCandidate {
 	var activeProcs []string
+	seen := make(map[string]struct{})
+	addProc := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		lp := strings.ToLower(p)
+		if _, ok := seen[lp]; ok {
+			return
+		}
+		seen[lp] = struct{}{}
+		activeProcs = append(activeProcs, p)
+	}
 	if m != nil && m.IsRunning() {
 		if raw, code, err := clashRequest(ctx, m.controllerBaseURL(), m.secret, http.MethodGet, "/connections", nil, 3*time.Second); err == nil && code == http.StatusOK && len(raw) > 0 {
 			var payload struct {
@@ -605,11 +619,15 @@ func (m *CoreManager) ListAppCandidates(ctx context.Context) []AppCandidate {
 			}
 			if json.Unmarshal(raw, &payload) == nil {
 				for _, c := range payload.Connections {
-					if p := strings.TrimSpace(c.Metadata.Process); p != "" {
-						activeProcs = append(activeProcs, p)
-					}
+					addProc(c.Metadata.Process)
 				}
 			}
+		}
+	}
+	if m != nil && m.monitor != nil {
+		snap := m.monitor.Snapshot()
+		for _, ps := range snap.Processes {
+			addProc(ps.Process)
 		}
 	}
 	return scanInstalledAppCandidates(activeProcs)

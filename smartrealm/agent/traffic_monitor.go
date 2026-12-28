@@ -13,8 +13,9 @@ import (
 )
 
 const (
-	maxMonitorDomains   = 500
-	maxMonitorProcesses = 200
+	maxMonitorDomains      = 500
+	maxMonitorProcesses    = 200
+	maxMonitorProcessHosts = 60
 )
 
 type MonitorDomainRecord struct {
@@ -32,18 +33,34 @@ type MonitorDomainRecord struct {
 	LastChain   string   `json:"lastChain,omitempty"`
 }
 
+// MonitorProcessHost records per-domain telemetry under a specific process/app so the UI
+// can expand any app row and inspect every domain that app has requested.
+type MonitorProcessHost struct {
+	Host        string `json:"host"`
+	Track       string `json:"track"` // guard_ssfp | guard | fast | direct | reject
+	HitCount    int    `json:"hitCount"`
+	ActiveCount int    `json:"activeCount"`
+	Upload      int64  `json:"upload"`
+	Download    int64  `json:"download"`
+	LastRule    string `json:"lastRule"`
+	LastSeen    int64  `json:"lastSeen"`
+}
+
 type MonitorProcessStat struct {
-	Process     string   `json:"process"`
-	ProcessPath string   `json:"processPath,omitempty"`
-	GuardHits   int      `json:"guardHits"`
-	FastHits    int      `json:"fastHits"`
-	DirectHits  int      `json:"directHits"`
-	RejectHits  int      `json:"rejectHits"`
-	ActiveCount int      `json:"activeCount"`
-	LastTrack   string   `json:"lastTrack"`
-	LastRule    string   `json:"lastRule"`
-	RecentHosts []string `json:"recentHosts"`
-	LastSeen    int64    `json:"lastSeen"`
+	Process     string               `json:"process"`
+	ProcessPath string               `json:"processPath,omitempty"`
+	GuardHits   int                  `json:"guardHits"`
+	FastHits    int                  `json:"fastHits"`
+	DirectHits  int                  `json:"directHits"`
+	RejectHits  int                  `json:"rejectHits"`
+	ActiveCount int                  `json:"activeCount"`
+	LastTrack   string               `json:"lastTrack"`
+	LastRule    string               `json:"lastRule"`
+	RecentHosts []string             `json:"recentHosts"`
+	Hosts       []MonitorProcessHost `json:"hosts"`
+	LastSeen    int64                `json:"lastSeen"`
+
+	hostMap map[string]*MonitorProcessHost
 }
 
 type TrafficMonitorSummary struct {
@@ -155,8 +172,6 @@ func classifyMihomoConnection(c mihomoConnItem) (track string, include bool) {
 			hasFast = true
 		}
 	}
-	// Mihomo creates internal dialer-proxy outer-hop connections (metadata.type == "Inner")
-	// to dial the 2nd hop (e.g. 99.85.52.144:8388 via "Hop · ..."). Those are NOT user connections.
 	if strings.EqualFold(strings.TrimSpace(c.Metadata.Type), "Inner") && !hasGuard && !hasFast {
 		return "", false
 	}
@@ -252,12 +267,14 @@ func (tm *TrafficMonitor) IngestConnections(conns []mihomoConnItem, now int64) {
 		now = time.Now().Unix()
 	}
 
-	// Reset live active counts before recomputing from current snapshot.
 	for _, d := range tm.domains {
 		d.ActiveCount = 0
 	}
 	for _, p := range tm.processes {
 		p.ActiveCount = 0
+		for _, ph := range p.hostMap {
+			ph.ActiveCount = 0
+		}
 	}
 
 	activeSeen := make(map[string]connSeenState, len(conns))
@@ -282,7 +299,6 @@ func (tm *TrafficMonitor) IngestConnections(conns []mihomoConnItem, now int64) {
 			rawRule += ":" + rp
 		}
 
-		// Compute incremental traffic delta without double-counting across polls.
 		var isNew bool
 		var dUp, dDown int64
 		if c.ID != "" {
@@ -305,7 +321,6 @@ func (tm *TrafficMonitor) IngestConnections(conns []mihomoConnItem, now int64) {
 			dDown = c.Download
 		}
 
-		// Format reverse chain for readable entry -> exit summary.
 		chainParts := make([]string, 0, len(c.Chains))
 		for i := len(c.Chains) - 1; i >= 0; i-- {
 			ch := c.Chains[i]
@@ -347,7 +362,7 @@ func (tm *TrafficMonitor) IngestConnections(conns []mihomoConnItem, now int64) {
 			rec.LastChain = chainStr
 		}
 
-		// 2. Update Process/Path live stats (powers per-app "生效中" proof badges!)
+		// 2. Update Process/Path live stats + per-process full host details
 		if proc != "" || procPath != "" {
 			pKey := strings.ToLower(procPath)
 			if pKey == "" {
@@ -359,6 +374,7 @@ func (tm *TrafficMonitor) IngestConnections(conns []mihomoConnItem, now int64) {
 					Process:     proc,
 					ProcessPath: procPath,
 					RecentHosts: []string{},
+					hostMap:     make(map[string]*MonitorProcessHost),
 				}
 				tm.processes[pKey] = ps
 			}
@@ -374,7 +390,7 @@ func (tm *TrafficMonitor) IngestConnections(conns []mihomoConnItem, now int64) {
 			if ruleLabel != "" {
 				ps.LastRule = ruleLabel
 			}
-			ps.RecentHosts = appendUniqueFront(ps.RecentHosts, host, 6)
+			ps.RecentHosts = appendUniqueFront(ps.RecentHosts, host, 8)
 			if isNew {
 				switch track {
 				case "guard_ssfp", "guard":
@@ -387,13 +403,47 @@ func (tm *TrafficMonitor) IngestConnections(conns []mihomoConnItem, now int64) {
 					ps.RejectHits++
 				}
 			}
+
+			// Record full per-host detail under this process
+			if ps.hostMap == nil {
+				ps.hostMap = make(map[string]*MonitorProcessHost)
+			}
+			ph, phExists := ps.hostMap[domKey]
+			if !phExists {
+				ph = &MonitorProcessHost{
+					Host:  host,
+					Track: track,
+				}
+				ps.hostMap[domKey] = ph
+			}
+			ph.ActiveCount++
+			ph.LastSeen = now
+			if isNew {
+				ph.HitCount++
+			}
+			ph.Upload += dUp
+			ph.Download += dDown
+			if ruleLabel != "" {
+				ph.LastRule = ruleLabel
+			}
+			if len(ps.hostMap) > maxMonitorProcessHosts {
+				var oldestKey string
+				var oldestTs int64 = 1<<62 - 1
+				for hk, hv := range ps.hostMap {
+					if hv.LastSeen < oldestTs {
+						oldestTs = hv.LastSeen
+						oldestKey = hk
+					}
+				}
+				if oldestKey != "" {
+					delete(ps.hostMap, oldestKey)
+				}
+			}
 		}
 	}
 
-	// Prune closed connections from seenConns so memory stays strictly bounded.
 	tm.seenConns = activeSeen
 
-	// Evict oldest domain entries if exceeding cap.
 	if len(tm.domains) > maxMonitorDomains {
 		type kv struct {
 			k  string
@@ -459,7 +509,18 @@ func (tm *TrafficMonitor) Snapshot() TrafficMonitorSnapshot {
 	})
 	for _, p := range tm.processes {
 		cp := *p
+		cp.hostMap = nil
 		cp.RecentHosts = append([]string{}, p.RecentHosts...)
+		cp.Hosts = make([]MonitorProcessHost, 0, len(p.hostMap))
+		for _, ph := range p.hostMap {
+			cp.Hosts = append(cp.Hosts, *ph)
+		}
+		sort.Slice(cp.Hosts, func(i, j int) bool {
+			if cp.Hosts[i].LastSeen != cp.Hosts[j].LastSeen {
+				return cp.Hosts[i].LastSeen > cp.Hosts[j].LastSeen
+			}
+			return cp.Hosts[i].HitCount > cp.Hosts[j].HitCount
+		})
 		snap.Processes = append(snap.Processes, cp)
 	}
 	sort.Slice(snap.Processes, func(i, j int) bool {
@@ -468,7 +529,6 @@ func (tm *TrafficMonitor) Snapshot() TrafficMonitorSnapshot {
 	return snap
 }
 
-// SampleTrafficMonitorOnce fetches current Mihomo /connections and feeds TrafficMonitor.
 func (m *CoreManager) SampleTrafficMonitorOnce(ctx context.Context) {
 	if m == nil || m.monitor == nil || !m.monitor.IsEnabled() || !m.IsRunning() {
 		return
@@ -486,7 +546,6 @@ func (m *CoreManager) SampleTrafficMonitorOnce(ctx context.Context) {
 	m.monitor.IngestConnections(payload.Connections, time.Now().Unix())
 }
 
-// StartTrafficMonitorLoop continuously samples local Mihomo connections while monitoring is enabled.
 func (m *CoreManager) StartTrafficMonitorLoop(ctx context.Context) {
 	if m == nil || m.monitor == nil {
 		return

@@ -348,6 +348,17 @@ export interface MonitorDomainRecord {
   lastChain?: string;
 }
 
+export interface MonitorProcessHost {
+  host: string;
+  track: 'guard_ssfp' | 'guard' | 'fast' | 'direct' | 'reject' | string;
+  hitCount: number;
+  activeCount: number;
+  upload: number;
+  download: number;
+  lastRule: string;
+  lastSeen: number;
+}
+
 export interface MonitorProcessStat {
   process: string;
   processPath?: string;
@@ -359,6 +370,7 @@ export interface MonitorProcessStat {
   lastTrack: string;
   lastRule: string;
   recentHosts: string[];
+  hosts?: MonitorProcessHost[];
   lastSeen: number;
 }
 

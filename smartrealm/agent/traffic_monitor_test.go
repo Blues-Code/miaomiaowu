@@ -79,4 +79,16 @@ func TestTrafficMonitorClassifiesAndIgnoresInnerDialerHops(t *testing.T) {
 	if len(snap.Processes) != 2 {
 		t.Fatalf("expected 2 process stats, got %d", len(snap.Processes))
 	}
+	foundClaudeProc := false
+	for _, ps := range snap.Processes {
+		if ps.Process == "Claude Helper" {
+			foundClaudeProc = true
+			if len(ps.Hosts) != 1 || ps.Hosts[0].Host != "claude.ai" || ps.Hosts[0].Download != 2000 || ps.Hosts[0].LastRule != "应用规则 · Claude" {
+				t.Fatalf("expected detailed per-process host record for Claude Helper, got %+v", ps.Hosts)
+			}
+		}
+	}
+	if !foundClaudeProc {
+		t.Fatal("missing Claude Helper process stat")
+	}
 }

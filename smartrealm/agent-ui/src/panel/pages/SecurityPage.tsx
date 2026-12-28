@@ -8,6 +8,7 @@ import type {
   BuiltinDomainGroup,
   IPPureResult,
   LocalCheckupReport,
+  MonitorProcessHost,
   MonitorProcessStat,
   ProxyConnection,
   RoutingSplitConfig,
@@ -30,6 +31,23 @@ const KIND_LABELS: Record<string, string> = {
 };
 
 type PolicyKey = 'guard' | 'fast' | 'direct' | 'default';
+
+function trackBadgeMeta(track: string): { cls: string; label: string } {
+  switch (track) {
+    case 'reject':
+      return { cls: 'm-err', label: '已拦截' };
+    case 'guard_ssfp':
+    case 'ssfp':
+      return { cls: 'm-upgrade', label: '家宽 · 抗指纹' };
+    case 'guard':
+    case 'vless':
+      return { cls: 'm-proxy', label: '家宽 · 标准' };
+    case 'fast':
+      return { cls: 'm-remote', label: '极速单跳' };
+    default:
+      return { cls: 'm-system', label: '直连' };
+  }
+}
 
 function formatConnRuleLabel(rule?: string, payload?: string): string {
   const r = (rule || '').trim();
@@ -58,16 +76,20 @@ function formatConnRuleLabel(rule?: string, payload?: string): string {
   return r || '';
 }
 
-function matchProcessStatForApp(cand: AppCandidate, procs: MonitorProcessStat[]): {
+interface AggregatedAppTraffic {
   guardHits: number;
   fastHits: number;
   directHits: number;
   rejectHits: number;
   activeCount: number;
+  totalUpload: number;
+  totalDownload: number;
   lastTrack: string;
   lastRule: string;
-  recentHosts: string[];
-} | null {
+  hosts: MonitorProcessHost[];
+}
+
+function matchProcessStatForApp(cand: AppCandidate, procs: MonitorProcessStat[]): AggregatedAppTraffic | null {
   if (!procs.length) return null;
   const mLow = cand.match.toLowerCase().replace(/[/\\]+$/, '');
   const baseName = (mLow.split(/[\\/]/).pop() || mLow).replace(/\.app$/, '');
@@ -80,7 +102,7 @@ function matchProcessStatForApp(cand: AppCandidate, procs: MonitorProcessStat[])
   let lastSeen = 0;
   let lastTrack = '';
   let lastRule = '';
-  const hosts: string[] = [];
+  const hostMap = new Map<string, MonitorProcessHost>();
 
   for (const ps of procs) {
     const pLow = (ps.process || '').toLowerCase();
@@ -110,17 +132,71 @@ function matchProcessStatForApp(cand: AppCandidate, procs: MonitorProcessStat[])
       lastTrack = ps.lastTrack || lastTrack;
       lastRule = ps.lastRule || lastRule;
     }
-    for (const h of ps.recentHosts || []) {
-      if (!hosts.includes(h) && hosts.length < 4) hosts.push(h);
+
+    // Aggregate detailed per-host telemetry across main app + helper subprocesses
+    const hostList = Array.isArray(ps.hosts) && ps.hosts.length > 0
+      ? ps.hosts
+      : (ps.recentHosts || []).map((h) => ({
+          host: h,
+          track: ps.lastTrack || 'guard',
+          hitCount: 1,
+          activeCount: 0,
+          upload: 0,
+          download: 0,
+          lastRule: ps.lastRule || '',
+          lastSeen: ps.lastSeen || 0,
+        }));
+    for (const h of hostList) {
+      const key = `${h.track}|${h.host}`;
+      const prev = hostMap.get(key);
+      if (!prev) {
+        hostMap.set(key, { ...h });
+      } else {
+        prev.hitCount += h.hitCount;
+        prev.activeCount += h.activeCount;
+        prev.upload += h.upload;
+        prev.download += h.download;
+        if (h.lastSeen >= prev.lastSeen) {
+          prev.lastSeen = h.lastSeen;
+          if (h.lastRule) prev.lastRule = h.lastRule;
+        }
+      }
     }
   }
 
-  if (guardHits + fastHits + directHits + rejectHits + activeCount === 0) return null;
-  return { guardHits, fastHits, directHits, rejectHits, activeCount, lastTrack, lastRule, recentHosts: hosts };
+  if (guardHits + fastHits + directHits + rejectHits + activeCount === 0 && hostMap.size === 0) {
+    return null;
+  }
+  const hosts = Array.from(hostMap.values()).sort((a, b) => {
+    if (b.lastSeen !== a.lastSeen) return b.lastSeen - a.lastSeen;
+    return b.hitCount - a.hitCount;
+  });
+  let totalUpload = 0;
+  let totalDownload = 0;
+  for (const h of hosts) {
+    totalUpload += h.upload || 0;
+    totalDownload += h.download || 0;
+  }
+  return {
+    guardHits,
+    fastHits,
+    directHits,
+    rejectHits,
+    activeCount,
+    totalUpload,
+    totalDownload,
+    lastTrack,
+    lastRule,
+    hosts,
+  };
 }
 
 export function SecurityPage({ state, onRefreshState, onAction, onToast }: SecurityPageProps) {
-  const [sub, setSub] = useState<'checkup' | 'routing' | 'monitor' | 'conns' | 'logs'>('checkup');
+  // 3 clean, cohesive top-level tabs: Checkup | Apps & Domains (unified!) | Live Conns & Logs
+  const [tab, setTab] = useState<'checkup' | 'traffic' | 'activity'>('checkup');
+  const [trafficView, setTrafficView] = useState<'apps' | 'domains' | 'rules'>('apps');
+  const [activityView, setActivityView] = useState<'conns' | 'logs'>('conns');
+
   const [filter, setFilter] = useState<'all' | 'ssfp' | 'guard' | 'rule'>('all');
   const [events, setEvents] = useState<SecurityEventItem[]>([]);
   const [conns, setConns] = useState<ProxyConnection[]>([]);
@@ -158,7 +234,9 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
   const [customAppName, setCustomAppName] = useState('');
   const [customAppPolicy, setCustomAppPolicy] = useState<'guard' | 'fast' | 'direct'>('guard');
   const [appPolicyFilter, setAppPolicyFilter] = useState<'all' | PolicyKey>('all');
-  const [appSearch, setAppSearch] = useState('');
+  const [trafficSearch, setTrafficSearch] = useState('');
+  const [expandedApps, setExpandedApps] = useState<Record<string, boolean>>({});
+  const [expandedBuiltinGroups, setExpandedBuiltinGroups] = useState<Record<string, boolean>>({});
 
   // Domain monitor state
   const [monitor, setMonitor] = useState<TrafficMonitorSnapshot>({
@@ -169,11 +247,11 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
     processes: [],
   });
   const [monTrackFilter, setMonTrackFilter] = useState<'guard' | 'fast' | 'direct' | 'reject' | 'all'>('guard');
-  const [monSearch, setMonSearch] = useState('');
   const [monBusy, setMonBusy] = useState(false);
 
-  // Live connections filter
+  // Live connections filter + search
   const [connFilter, setConnFilter] = useState<'all' | 'ssfp' | 'vless' | 'fast' | 'direct' | 'reject'>('all');
+  const [connSearch, setConnSearch] = useState('');
 
   // IPPure + Checkup state
   const [ippure, setIppure] = useState<IPPureResult | null>(null);
@@ -203,7 +281,7 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
             processes: Array.isArray(monData.processes) ? monData.processes : [],
           });
         }
-        if (showTip) onToast('已刷新安全加固状态与实时监控');
+        if (showTip) onToast('已刷新安全状态与监控数据');
       } catch {
         // ignore transient poll error
       } finally {
@@ -300,8 +378,7 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
       : 'Linux 画像';
   const realExit = c.exitGuardLastIP || (effectiveIPPure?.ok ? effectiveIPPure.ip : '') || s.exitIP || c.expectedExit || '—';
 
-  // Classify live connections accurately, excluding Mihomo's internal dialer-proxy outer hops (type === 'Inner')
-  // and SR-EXIT-PROBE / SR-MESH tunnels.
+  // Live connections classified accurately (Internal Mihomo Inner dialer hops excluded)
   const { cntSSFP, cntVless, cntFast, cntDirect, cntReject, classifiedConns } = useMemo(() => {
     let cs = 0;
     let cv = 0;
@@ -316,7 +393,6 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
       const hasSSFP = chains.some((ch) => ch.includes('SSFP'));
       const hasGuard = chains.includes('SR-EXIT-GUARD') || chains.includes('SmartRealm') || hasSSFP;
       const hasFast = chains.includes('SR-FAST');
-      // Skip Mihomo internal dialer-proxy outer-hop sockets (e.g. Inner -> 99.85.52.144:8388 via Hop · ...)
       if ((cn.metadata?.type || '').toLowerCase() === 'inner' && !hasGuard && !hasFast) {
         continue;
       }
@@ -340,14 +416,21 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
     return { cntSSFP: cs, cntVless: cv, cntFast: cf, cntDirect: cd, cntReject: cr, classifiedConns: rows };
   }, [conns]);
 
-  const visibleConns = useMemo(
-    () =>
-      classifiedConns.filter((row) => {
-        if (connFilter === 'all') return row.kind !== 'direct';
-        return row.kind === connFilter;
-      }),
-    [classifiedConns, connFilter],
-  );
+  const visibleConns = useMemo(() => {
+    const q = connSearch.trim().toLowerCase();
+    return classifiedConns.filter((row) => {
+      if (connFilter === 'all' && row.kind === 'direct') return false;
+      if (connFilter !== 'all' && row.kind !== connFilter) return false;
+      if (!q) return true;
+      const m = row.cn.metadata || {};
+      return (
+        (m.host || '').toLowerCase().includes(q) ||
+        (m.destinationIP || '').toLowerCase().includes(q) ||
+        (m.process || '').toLowerCase().includes(q) ||
+        (row.cn.rulePayload || '').toLowerCase().includes(q)
+      );
+    });
+  }, [classifiedConns, connFilter, connSearch]);
 
   const currentPolicyForApp = useCallback(
     (cand: AppCandidate): PolicyKey => {
@@ -363,17 +446,24 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
     [splitCfg.appRules],
   );
 
-  // Merge manually-added persisted appRules into appCandidates so custom app rules are always visible & editable.
+  // Merge: persisted custom appRules + installed presets + ALL recently observed processes from TrafficMonitor!
+  // This guarantees every app that made requests (e.g. agy, claude.exe, Codex) appears and can be expanded to see its domains.
   const mergedAppCandidates = useMemo(() => {
-    const map = new Map<string, AppCandidate>();
-    for (const cand of appCandidates) {
-      map.set(`${cand.matchBy}|${cand.match.toLowerCase()}`, cand);
-    }
-    const extras: AppCandidate[] = [];
+    const result: AppCandidate[] = [];
+    const seenKeys = new Set<string>();
+    const add = (cand: AppCandidate) => {
+      const key = `${cand.matchBy}|${cand.match.toLowerCase()}`;
+      if (seenKeys.has(key)) return;
+      seenKeys.add(key);
+      result.push(cand);
+    };
+
+    // 1. Persisted custom appRules not in presets
+    const presetKeys = new Set(appCandidates.map((c) => `${c.matchBy}|${c.match.toLowerCase()}`));
     for (const rule of splitCfg.appRules) {
       const key = `${rule.matchBy}|${rule.match.toLowerCase()}`;
-      if (!map.has(key)) {
-        extras.push({
+      if (!presetKeys.has(key)) {
+        add({
           id: rule.id || key,
           name: rule.name || rule.match,
           match: rule.match,
@@ -385,10 +475,43 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
         });
       }
     }
-    return [...extras, ...appCandidates];
-  }, [appCandidates, splitCfg.appRules]);
+    // 2. Discovered presets & active processes from backend
+    for (const cand of appCandidates) {
+      add(cand);
+    }
+    // 3. Any additional observed process in TrafficMonitor not already covered by an existing candidate
+    const skipProcs = new Set(['mihomo', 'mihomo.exe', 'smartrealm', 'smartrealm.exe', 'smartrealm-agent']);
+    for (const ps of monitor.processes) {
+      const procName = (ps.process || '').trim();
+      if (!procName || skipProcs.has(procName.toLowerCase())) continue;
+      // Check if an existing candidate already matches this process (e.g. Claude Helper -> /Applications/Claude.app)
+      const covered = result.some((cand) => matchProcessStatForApp(cand, [ps]) !== null);
+      if (!covered) {
+        add({
+          id: `name|${procName.toLowerCase()}`,
+          name: procName,
+          match: procName,
+          matchBy: 'name',
+          category: 'other',
+          installed: true,
+          running: ps.activeCount > 0,
+          suggestedPolicy: 'guard',
+        });
+      }
+    }
+    return result;
+  }, [appCandidates, splitCfg.appRules, monitor.processes]);
 
-  // Group apps by their assigned policy (guard -> fast -> direct -> default) + search filter
+  // Precompute live traffic stats for every app so sorting & badges are instant
+  const appStatsMap = useMemo(() => {
+    const map = new Map<string, AggregatedAppTraffic | null>();
+    for (const cand of mergedAppCandidates) {
+      map.set(cand.id, matchProcessStatForApp(cand, monitor.processes));
+    }
+    return map;
+  }, [mergedAppCandidates, monitor.processes]);
+
+  // Group apps by policy (guard -> fast -> direct -> default), sorting apps WITH live traffic first inside each group
   const { appGroupCounts, groupedAppSections } = useMemo(() => {
     const buckets: Record<PolicyKey, AppCandidate[]> = {
       guard: [],
@@ -396,10 +519,21 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
       direct: [],
       default: [],
     };
-    const q = appSearch.trim().toLowerCase();
+    const q = trafficSearch.trim().toLowerCase();
     for (const cand of mergedAppCandidates) {
       const pol = currentPolicyForApp(cand);
       buckets[pol].push(cand);
+    }
+    for (const k of ['guard', 'fast', 'direct', 'default'] as PolicyKey[]) {
+      buckets[k].sort((a, b) => {
+        const sa = appStatsMap.get(a.id);
+        const sb = appStatsMap.get(b.id);
+        const ha = sa ? sa.hosts.length : 0;
+        const hb = sb ? sb.hosts.length : 0;
+        if (hb !== ha) return hb - ha;
+        if (b.running !== a.running) return b.running ? 1 : -1;
+        return a.name.localeCompare(b.name);
+      });
     }
     const counts = {
       all: mergedAppCandidates.length,
@@ -413,13 +547,13 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
       {
         key: 'fast',
         title: '极速单跳',
-        hint: smartMode ? '直出单跳低延迟机场（高敏 AI 域名仍走家宽）' : '当前为全局家宽模式，切至「智能分流」后生效',
+        hint: smartMode ? '直出单跳低延迟机场（高敏 AI 域名仍走家宽）' : '全局模式下暂停，切至「智能分流」生效',
       },
       { key: 'direct', title: '直连（不走代理）', hint: '跳过代理直接走本地网络' },
       {
         key: 'default',
         title: '默认分流',
-        hint: smartMode ? '按域名自动分流（AI/风控走家宽，其余走极速单跳）' : '跟随全局家宽规则',
+        hint: smartMode ? 'AI / 风控走家宽，其余外网走极速单跳' : '跟随全局家宽规则',
       },
     ];
     const sections = defs
@@ -428,16 +562,18 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
         ...d,
         items: buckets[d.key].filter((cand) => {
           if (!q) return true;
-          return cand.name.toLowerCase().includes(q) || cand.match.toLowerCase().includes(q);
+          if (cand.name.toLowerCase().includes(q) || cand.match.toLowerCase().includes(q)) return true;
+          const st = appStatsMap.get(cand.id);
+          return !!st?.hosts.some((h) => h.host.toLowerCase().includes(q));
         }),
       }))
       .filter((sec) => sec.items.length > 0);
     return { appGroupCounts: counts, groupedAppSections: sections };
-  }, [mergedAppCandidates, currentPolicyForApp, appPolicyFilter, appSearch, smartMode]);
+  }, [mergedAppCandidates, currentPolicyForApp, appStatsMap, appPolicyFilter, trafficSearch, smartMode]);
 
   // Filtered monitored domains
   const filteredMonitorDomains = useMemo(() => {
-    const q = monSearch.trim().toLowerCase();
+    const q = trafficSearch.trim().toLowerCase();
     return monitor.domains.filter((d) => {
       if (monTrackFilter === 'guard' && d.track !== 'guard_ssfp' && d.track !== 'guard') return false;
       if (monTrackFilter === 'fast' && d.track !== 'fast') return false;
@@ -450,7 +586,7 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
         (d.processes || []).some((p) => p.toLowerCase().includes(q))
       );
     });
-  }, [monitor.domains, monTrackFilter, monSearch]);
+  }, [monitor.domains, monTrackFilter, trafficSearch]);
 
   const counts = useMemo(() => {
     let ssfp = 0;
@@ -473,6 +609,29 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
       }),
     [events, filter],
   );
+
+  function toggleAppExpanded(appId: string) {
+    setExpandedApps((prev) => ({ ...prev, [appId]: !prev[appId] }));
+  }
+
+  function jumpToAppByProcessName(procName: string) {
+    const target = mergedAppCandidates.find((cand) => {
+      if (cand.name.toLowerCase() === procName.toLowerCase()) return true;
+      if (cand.match.toLowerCase().includes(procName.toLowerCase())) return true;
+      const st = appStatsMap.get(cand.id);
+      return !!st && monitor.processes.some(
+        (ps) => ps.process.toLowerCase() === procName.toLowerCase() && matchProcessStatForApp(cand, [ps]) !== null,
+      );
+    });
+    setTrafficView('apps');
+    setAppPolicyFilter('all');
+    if (target) {
+      setTrafficSearch(target.name);
+      setExpandedApps((prev) => ({ ...prev, [target.id]: true }));
+    } else {
+      setTrafficSearch(procName);
+    }
+  }
 
   async function saveRoutingConfig(next: RoutingSplitConfig, okMsg: string): Promise<RoutingSplitConfig | null> {
     if (savingRouting) return null;
@@ -535,7 +694,7 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
     if (!saved) return;
     const added = saved.customDomains.length - prevCount;
     if (added <= 0) {
-      onToast(directDomain ? `${directDomain} 已在必走家宽名单中` : '未添加有效新域名（请检查域名格式，如 example.com）', !directDomain);
+      onToast(directDomain ? `${directDomain} 已在必走家宽名单中` : '未添加有效新域名（请检查格式如 example.com）', !directDomain);
       return;
     }
     if (!directDomain) setDomainInput('');
@@ -742,47 +901,31 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
       .catch(() => {});
   }
 
-  function renderAppVerification(cand: AppCandidate, policy: PolicyKey) {
-    const stat = matchProcessStatForApp(cand, monitor.processes);
+  function renderAppStatusSummary(stat: AggregatedAppTraffic | null, policy: PolicyKey) {
     if (policy === 'fast' && !smartMode) {
-      return {
-        tone: 'amber',
-        badgeText: '全局模式暂停',
-        proof: '当前为全局家宽模式，切换至「智能分流」后该应用将自动走极速单跳',
-      };
+      return { tone: 'amber', text: '全局模式暂停' };
     }
     if (stat) {
-      const hitParts: string[] = [];
-      if (stat.guardHits > 0) hitParts.push(`家宽 ${stat.guardHits} 次`);
-      if (stat.fastHits > 0) hitParts.push(`极速 ${stat.fastHits} 次`);
-      if (stat.directHits > 0) hitParts.push(`直连 ${stat.directHits} 次`);
-      const hostsTxt = stat.recentHosts.length > 0 ? ` · ${stat.recentHosts.slice(0, 3).join('、')}` : '';
-
       if (policy === 'guard') {
-        const verified = stat.guardHits > 0;
         return {
-          tone: verified ? '' : 'amber',
-          badgeText: verified ? `✓ 已生效 · 家宽 ${stat.guardHits} 次` : '待命中家宽',
-          proof: `${stat.lastRule || '应用规则'}${hostsTxt}`,
+          tone: stat.guardHits > 0 ? '' : 'amber',
+          text: stat.guardHits > 0 ? `✓ 家宽生效 · ${stat.guardHits} 次` : '待命中家宽',
         };
       }
       if (policy === 'fast') {
-        const verified = stat.fastHits > 0;
         return {
-          tone: verified ? 'blue' : '',
-          badgeText: verified ? `✓ 已生效 · 极速 ${stat.fastHits} 次` : `家宽优先 ${stat.guardHits} 次`,
-          proof: `${stat.lastRule || '应用规则'}${hostsTxt}`,
+          tone: stat.fastHits > 0 ? 'blue' : '',
+          text: stat.fastHits > 0 ? `✓ 极速生效 · ${stat.fastHits} 次` : `家宽优先 · ${stat.guardHits} 次`,
         };
       }
       if (policy === 'direct') {
-        const verified = stat.directHits > 0;
         return {
-          tone: verified ? '' : 'amber',
-          badgeText: verified ? `✓ 已生效 · 直连 ${stat.directHits} 次` : '待命中直连',
-          proof: `${stat.lastRule || '应用规则'}${hostsTxt}`,
+          tone: stat.directHits > 0 ? '' : 'amber',
+          text: stat.directHits > 0 ? `✓ 直连生效 · ${stat.directHits} 次` : '待命中直连',
         };
       }
-      const trackLabel =
+      const total = stat.guardHits + stat.fastHits + stat.directHits;
+      const trackName =
         stat.lastTrack === 'guard_ssfp' || stat.lastTrack === 'guard'
           ? '家宽'
           : stat.lastTrack === 'fast'
@@ -791,18 +934,12 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
               ? '直连'
               : '拦截';
       return {
-        tone: trackLabel === '家宽' ? '' : trackLabel === '极速' ? 'blue' : 'muted',
-        badgeText: `实测走${trackLabel} · ${hitParts.join(' / ') || `${stat.activeCount} 活跃`}`,
-        proof: `${stat.lastRule || '默认分流'}${hostsTxt}`,
+        tone: trackName === '家宽' ? '' : trackName === '极速' ? 'blue' : 'muted',
+        text: `实测走${trackName} · ${total || stat.activeCount} 次`,
       };
     }
-
     if (policy !== 'default') {
-      return {
-        tone: 'muted',
-        badgeText: '已写入规则 · 待发起连接',
-        proof: c.tunEnabled ? '' : '建议开启 TUN 以捕获全部非系统代理进程',
-      };
+      return { tone: 'muted', text: '规则已生效 · 待请求' };
     }
     return null;
   }
@@ -837,6 +974,10 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
   const gaugeOffset = gaugeCircumference * (1 - purityRatio);
 
   const activeOverseasCount = cntSSFP + cntVless + cntFast + cntReject;
+  const totalBuiltinDomains = useMemo(
+    () => builtinGroups.reduce((acc, g) => acc + g.domains.length, 0),
+    [builtinGroups],
+  );
 
   return (
     <section className="content">
@@ -863,10 +1004,10 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
               </div>
               <div className="sec-hero-desc">
                 {smartMode
-                  ? 'AI / 风控与必走应用锁死固定家宽并阻断 QUIC，普通外网走单跳极速机场'
+                  ? 'AI / 风控锁死固定家宽并阻断 QUIC，普通外网单跳极速直出'
                   : smartDegraded
-                    ? '当前订阅未检测到单跳节点，已自动维持全局家宽保护；请同步最新订阅'
-                    : '全部海外流量走固定住宅出口并受熔断保护 · 切换「智能分流」可加速日常浏览与下载'}
+                    ? '当前订阅缺少单跳节点，已维持全局家宽保护；请同步最新订阅'
+                    : '全部海外流量走固定住宅出口 · 切换「智能分流」可加速日常浏览与下载'}
               </div>
             </div>
           </div>
@@ -913,7 +1054,6 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
           </div>
         </div>
 
-        {/* Seamless Attached Dual-Track Strip */}
         <div className="sec-track-strip">
           <div className={`sec-track-cell${blocked ? ' blocked' : ''}`}>
             <div className="sec-track-top">
@@ -933,7 +1073,7 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
             </div>
             <div className="sec-track-foot">
               {smartMode
-                ? `护航 AI / 风控 + ${splitCfg.appRules.filter((r) => r.policy === 'guard').length} 个应用 · 已监控 ${monitor.summary.guard} 个域名`
+                ? `护航 AI / 风控 + ${splitCfg.appRules.filter((r) => r.policy === 'guard').length} 个应用 · 已监控 ${monitor.summary.guard} 个家宽域名`
                 : `全局护航中 · 已监控 ${monitor.summary.guard} 个家宽域名 · 核验 ${c.exitGuardLastAt ? fmtAgo(c.exitGuardLastAt) : '待探测'}`}
             </div>
           </div>
@@ -944,9 +1084,7 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
                 <span className={`sec-dot ${smartMode ? 'blue' : ''}`} />
                 轨道 B · 极速单跳外网
               </span>
-              <span className="sec-track-meta">
-                {smartMode ? '运行中 (SR-FAST)' : '待机'}
-              </span>
+              <span className="sec-track-meta">{smartMode ? '运行中 (SR-FAST)' : '待机'}</span>
             </div>
             <div className="sec-track-main">
               {smartMode ? (
@@ -971,42 +1109,33 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
             </div>
             <div className="sec-track-foot">
               {smartMode
-                ? `GitHub / 下载 / 常规外网单跳直出，放行 QUIC · 当前 ${cntFast} 条活跃`
-                : '跳过二跳与整形，GitHub、包管理与日常浏览延迟直降 70%+'}
+                ? `GitHub / 下载单跳直出，放行 QUIC · 活跃 ${cntFast} 条`
+                : '跳过二跳与整形，日常浏览与下载延迟大幅降低'}
             </div>
           </div>
         </div>
       </div>
 
-      {/* Main Workbench Card with Hairline Underline Tabs */}
+      {/* Cohesive 3-Tab Workbench */}
       <div className="card sec-wb-card">
         <div className="sec-tabbar" role="tablist">
-          <button type="button" role="tab" aria-selected={sub === 'checkup'} className={`sec-tab${sub === 'checkup' ? ' active' : ''}`} onClick={() => setSub('checkup')}>
+          <button type="button" role="tab" aria-selected={tab === 'checkup'} className={`sec-tab${tab === 'checkup' ? ' active' : ''}`} onClick={() => setTab('checkup')}>
             出口体检
           </button>
-          <button type="button" role="tab" aria-selected={sub === 'routing'} className={`sec-tab${sub === 'routing' ? ' active' : ''}`} onClick={() => setSub('routing')}>
-            应用分流
-            {splitCfg.appRules.length + splitCfg.customDomains.length > 0 ? (
-              <span className="sec-tab-num">{splitCfg.appRules.length + splitCfg.customDomains.length}</span>
-            ) : null}
-          </button>
-          <button type="button" role="tab" aria-selected={sub === 'monitor'} className={`sec-tab${sub === 'monitor' ? ' active' : ''}`} onClick={() => setSub('monitor')}>
-            域名监控
+          <button type="button" role="tab" aria-selected={tab === 'traffic'} className={`sec-tab${tab === 'traffic' ? ' active' : ''}`} onClick={() => setTab('traffic')}>
+            应用与域名
             {monitor.enabled ? <span className="sec-live-dot" title="实时监控中" /> : null}
             {monitor.summary.guard > 0 ? <span className="sec-tab-num">{monitor.summary.guard}</span> : null}
           </button>
-          <button type="button" role="tab" aria-selected={sub === 'conns'} className={`sec-tab${sub === 'conns' ? ' active' : ''}`} onClick={() => setSub('conns')}>
-            实时连接
+          <button type="button" role="tab" aria-selected={tab === 'activity'} className={`sec-tab${tab === 'activity' ? ' active' : ''}`} onClick={() => setTab('activity')}>
+            连接与日志
             <span className="sec-tab-num">{activeOverseasCount}</span>
-          </button>
-          <button type="button" role="tab" aria-selected={sub === 'logs'} className={`sec-tab${sub === 'logs' ? ' active' : ''}`} onClick={() => setSub('logs')}>
-            加固日志
           </button>
         </div>
 
         <div className="sec-wb-body">
-          {/* TAB 1: IPPure Purity Gauge + Integrated Actions + Clean Checkup Matrix */}
-          {sub === 'checkup' ? (
+          {/* ==================== TAB 1: IPPure Purity & Local Checkup ==================== */}
+          {tab === 'checkup' ? (
             <>
               <div className="chk-hero">
                 <div className="chk-hero-left">
@@ -1049,17 +1178,21 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
                       )}
                     </div>
                     <div className="chk-hero-meta">
-                      {effectiveIPPure?.ok
-                        ? [
-                            effectiveIPPure.org || '',
-                            effectiveIPPure.asn ? `AS${effectiveIPPure.asn}` : '',
-                            `${effectiveIPPure.city || ''}${effectiveIPPure.region ? `, ${effectiveIPPure.region}` : ''}${effectiveIPPure.countryCode ? ` (${effectiveIPPure.countryCode})` : ''}`.trim(),
-                            typeof effectiveIPPure.latencyMs === 'number' && effectiveIPPure.latencyMs > 0 ? `${effectiveIPPure.latencyMs} ms` : '',
-                            effectiveIPPure.checkedAt ? fmtAgo(effectiveIPPure.checkedAt) : '',
-                          ]
-                            .filter(Boolean)
-                            .join(' · ')
-                        : '经本机代理实时查询 IPPure 纯净度（风险分越低越纯净，≤15 为极纯净）'}
+                      {effectiveIPPure?.ok ? (
+                        [
+                          effectiveIPPure.org || '',
+                          effectiveIPPure.asn ? `AS${effectiveIPPure.asn}` : '',
+                          `${effectiveIPPure.city || ''}${effectiveIPPure.region ? `, ${effectiveIPPure.region}` : ''}${effectiveIPPure.countryCode ? ` (${effectiveIPPure.countryCode})` : ''}`.trim(),
+                          typeof effectiveIPPure.latencyMs === 'number' && effectiveIPPure.latencyMs > 0 ? `${effectiveIPPure.latencyMs} ms` : '',
+                          effectiveIPPure.checkedAt ? fmtAgo(effectiveIPPure.checkedAt) : '',
+                        ]
+                          .filter(Boolean)
+                          .map((seg, idx) => (
+                            <span key={idx} className="chk-meta-item">{seg}</span>
+                          ))
+                      ) : (
+                        <span>经本机代理实时查询 IPPure 纯净度（风险分越低越纯净，≤15 为极纯净）</span>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -1166,509 +1299,649 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
             </>
           ) : null}
 
-          {/* TAB 2: Grouped Per-App Routing with Live Verification + High-Trust Domains */}
-          {sub === 'routing' ? (
+          {/* ==================== TAB 2: Unified Apps + Per-App Domains + Domain Monitor + Rules ==================== */}
+          {tab === 'traffic' ? (
             <>
-              <div className="rt-section">
-                <div className="rt-head">
-                  <div>
-                    <div className="rt-title">按应用分流</div>
-                    <div className="rt-sub">按策略自动分组，保存即热更新并切流；应用下方实时展示命中次数与最近访问域名。</div>
-                  </div>
-                  <button type="button" className="btn btn-sm" onClick={() => void loadRouting()}>
-                    重新扫描
+              {/* Unified Sub-View Bar + Live Monitor Controls */}
+              <div className="sec-submode-bar">
+                <div className="seg-tabs">
+                  <button
+                    type="button"
+                    className={`seg-btn${trafficView === 'apps' ? ' active' : ''}`}
+                    onClick={() => setTrafficView('apps')}
+                  >
+                    按应用 ({appGroupCounts.all})
+                  </button>
+                  <button
+                    type="button"
+                    className={`seg-btn${trafficView === 'domains' ? ' active' : ''}`}
+                    onClick={() => setTrafficView('domains')}
+                  >
+                    按域名 ({monitor.summary.total})
+                  </button>
+                  <button
+                    type="button"
+                    className={`seg-btn${trafficView === 'rules' ? ' active' : ''}`}
+                    onClick={() => setTrafficView('rules')}
+                  >
+                    家宽域名 ({splitCfg.customDomains.length + totalBuiltinDomains})
                   </button>
                 </div>
 
-                <div className="sec-bar">
-                  <div className="sec-bar-left">
-                    {(
-                      [
-                        ['all', `全部 (${appGroupCounts.all})`, ''],
-                        ['guard', `必走家宽 (${appGroupCounts.guard})`, 'guard'],
-                        ['fast', `极速单跳 (${appGroupCounts.fast})`, ''],
-                        ['direct', `直连 (${appGroupCounts.direct})`, ''],
-                        ['default', `默认分流 (${appGroupCounts.default})`, ''],
-                      ] as const
-                    ).map(([k, lbl, tone]) => (
+                <div className="sec-bar-right">
+                  {trafficView !== 'rules' ? (
+                    <input
+                      type="text"
+                      className="search-input rt-search"
+                      placeholder={trafficView === 'apps' ? '搜索应用或请求的域名…' : '搜索域名、应用或规则…'}
+                      value={trafficSearch}
+                      onChange={(e) => setTrafficSearch(e.target.value)}
+                    />
+                  ) : null}
+                  {trafficView !== 'rules' ? (
+                    <>
                       <button
-                        key={k}
                         type="button"
-                        className={`sec-filter-chip${appPolicyFilter === k ? ' active' : ''}${tone ? ` ${tone}` : ''}`}
-                        onClick={() => setAppPolicyFilter(k)}
+                        className={`btn btn-sm${monitor.enabled ? '' : ' btn-primary'}`}
+                        disabled={monBusy}
+                        onClick={() => void handleControlMonitor(monitor.enabled ? 'stop' : 'start')}
                       >
-                        {lbl}
+                        {monitor.enabled ? '暂停监控' : '开启监控'}
                       </button>
-                    ))}
-                  </div>
-                  <input
-                    type="text"
-                    className="search-input rt-search"
-                    placeholder="搜索应用或进程…"
-                    value={appSearch}
-                    onChange={(e) => setAppSearch(e.target.value)}
-                  />
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={monBusy || (monitor.domains.length === 0 && monitor.processes.length === 0)}
+                        onClick={() => void handleControlMonitor('clear')}
+                      >
+                        清空统计
+                      </button>
+                    </>
+                  ) : null}
                 </div>
+              </div>
 
-                {groupedAppSections.length === 0 ? (
-                  <div className="empty-card">
-                    <div className="empty-title">当前筛选下暂无匹配应用</div>
-                    <div className="empty-sub">可在下方手动输入进程名或应用路径添加分流规则。</div>
+              {/* VIEW A: Per-App Grouped List with Click-to-Expand Requested Domains Drawer */}
+              {trafficView === 'apps' ? (
+                <>
+                  <div className="sec-bar">
+                    <div className="sec-bar-left">
+                      {(
+                        [
+                          ['all', `全部 (${appGroupCounts.all})`, ''],
+                          ['guard', `必走家宽 (${appGroupCounts.guard})`, 'guard'],
+                          ['fast', `极速单跳 (${appGroupCounts.fast})`, ''],
+                          ['direct', `直连 (${appGroupCounts.direct})`, ''],
+                          ['default', `默认分流 (${appGroupCounts.default})`, ''],
+                        ] as const
+                      ).map(([k, lbl, tone]) => (
+                        <button
+                          key={k}
+                          type="button"
+                          className={`sec-filter-chip${appPolicyFilter === k ? ' active' : ''}${tone ? ` ${tone}` : ''}`}
+                          onClick={() => setAppPolicyFilter(k)}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                    <button type="button" className="btn btn-sm" onClick={() => void loadRouting()}>
+                      扫描应用
+                    </button>
                   </div>
-                ) : (
-                  groupedAppSections.map((sec) => (
-                    <div key={sec.key} className="rt-group-section">
-                      <div className="rt-group-head">
-                        <div className="rt-group-head-left">
-                          <span className={`sec-dot ${sec.key === 'guard' ? 'green' : sec.key === 'fast' ? 'blue' : ''}`} />
-                          <span>{sec.title}</span>
-                          <span className="rt-group-cnt">{sec.items.length}</span>
+
+                  {groupedAppSections.length === 0 ? (
+                    <div className="empty-card">
+                      <div className="empty-title">当前筛选下暂无匹配应用</div>
+                      <div className="empty-sub">可在下方手动输入进程名或应用路径添加分流规则。</div>
+                    </div>
+                  ) : (
+                    groupedAppSections.map((sec) => (
+                      <div key={sec.key} className="rt-group-section">
+                        <div className="rt-group-head">
+                          <div className="rt-group-head-left">
+                            <span className={`sec-dot ${sec.key === 'guard' ? 'green' : sec.key === 'fast' ? 'blue' : ''}`} />
+                            <span>{sec.title}</span>
+                            <span className="rt-group-cnt">{sec.items.length}</span>
+                          </div>
+                          <span style={{ fontSize: 11, fontWeight: 400, color: 'var(--muted)' }}>{sec.hint}</span>
                         </div>
-                        <span style={{ fontSize: 11, fontWeight: 400, color: 'var(--muted)' }}>{sec.hint}</span>
-                      </div>
-                      <div className="rt-app-list">
-                        {sec.items.map((cand) => {
-                          const cur = currentPolicyForApp(cand);
-                          const verify = renderAppVerification(cand, cur);
-                          return (
-                            <div key={cand.id} className="rt-app-row">
-                              <div className="rt-app-info">
-                                <div className="rt-app-name">
-                                  <span>{cand.name}</span>
-                                  {cand.running ? <span className="sec-dot green" title="运行中" /> : null}
-                                  {verify ? (
-                                    <span className={`rt-app-status${verify.tone ? ` ${verify.tone}` : ''}`}>
-                                      {verify.badgeText}
+                        <div className="rt-app-list">
+                          {sec.items.map((cand) => {
+                            const cur = currentPolicyForApp(cand);
+                            const stat = appStatsMap.get(cand.id) || null;
+                            const status = renderAppStatusSummary(stat, cur);
+                            const isOpen = !!expandedApps[cand.id];
+                            const hostCount = stat ? stat.hosts.length : 0;
+
+                            return (
+                              <div key={cand.id} className={`rt-app-item${isOpen ? ' expanded' : ''}`}>
+                                <div className="rt-app-row" onClick={() => toggleAppExpanded(cand.id)}>
+                                  <div className="rt-app-left">
+                                    <span className="rt-chevron" aria-hidden="true">
+                                      <svg viewBox="0 0 16 16" width={12} height={12} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                        <polyline points="6 4 10 8 6 12" />
+                                      </svg>
                                     </span>
-                                  ) : null}
+                                    <div className="rt-app-info">
+                                      <div className="rt-app-name">
+                                        <span>{cand.name}</span>
+                                        {cand.running || (stat && stat.activeCount > 0) ? (
+                                          <span className="sec-dot green" title="运行中" />
+                                        ) : null}
+                                        {status ? (
+                                          <span className={`rt-app-status${status.tone ? ` ${status.tone}` : ''}`}>
+                                            {status.text}
+                                          </span>
+                                        ) : null}
+                                        {hostCount > 0 ? (
+                                          <button
+                                            type="button"
+                                            className="rt-app-dom-btn"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              toggleAppExpanded(cand.id);
+                                            }}
+                                          >
+                                            {isOpen ? '收起域名' : `查看 ${hostCount} 个域名`}
+                                          </button>
+                                        ) : null}
+                                      </div>
+                                      <div className="rt-app-match" title={cand.match}>{cand.match}</div>
+                                    </div>
+                                  </div>
+
+                                  <div className="seg-tabs rt-app-seg" onClick={(e) => e.stopPropagation()}>
+                                    {(
+                                      [
+                                        ['default', '默认'],
+                                        ['guard', '必走家宽'],
+                                        ['fast', '极速'],
+                                        ['direct', '直连'],
+                                      ] as const
+                                    ).map(([pk, pl]) => (
+                                      <button
+                                        key={pk}
+                                        type="button"
+                                        disabled={savingRouting || (pk === 'fast' && !hasFast && cur !== 'fast')}
+                                        className={`seg-btn${cur === pk ? ' active' : ''}${pk === 'guard' && cur === pk ? ' guard-on' : ''}`}
+                                        onClick={() => void handleSetAppPolicy(cand, pk)}
+                                      >
+                                        {pl}
+                                      </button>
+                                    ))}
+                                  </div>
                                 </div>
-                                <div className="rt-app-match" title={cand.match}>{cand.match}</div>
-                                {verify?.proof ? (
-                                  <div className="rt-app-proof" title={verify.proof}>{verify.proof}</div>
+
+                                {isOpen ? (
+                                  <div className="rt-drawer">
+                                    {stat && stat.hosts.length > 0 ? (
+                                      <>
+                                        <div className="rt-drawer-head">
+                                          <span>
+                                            共捕获 {stat.hosts.length} 个请求域名 · 家宽 {stat.guardHits} 次 / 极速 {stat.fastHits} 次 / 直连 {stat.directHits} 次
+                                          </span>
+                                          <span>
+                                            ↓ {fmtBytes(stat.totalDownload)} · ↑ {fmtBytes(stat.totalUpload)}
+                                          </span>
+                                        </div>
+                                        <div className="rt-drawer-list">
+                                          {stat.hosts.map((h) => {
+                                            const meta = trackBadgeMeta(h.track);
+                                            const isGuard = h.track === 'guard_ssfp' || h.track === 'guard';
+                                            const canPin = !isGuard && h.track !== 'reject' && h.host.includes('.') && !/^\d+\.\d+\.\d+\.\d+$/.test(h.host);
+                                            return (
+                                              <div key={`${h.track}|${h.host}`} className="rt-drawer-row">
+                                                <div className="rt-drawer-left">
+                                                  <div className="rt-drawer-top">
+                                                    <span className={`ev-badge ${meta.cls}`}>{meta.label}</span>
+                                                    <span className="mon-host" title="点击复制域名" onClick={() => copyDomainText(h.host)}>
+                                                      {h.host}
+                                                    </span>
+                                                    {h.activeCount > 0 ? <span className="sec-dot green" title="活跃连接" /> : null}
+                                                  </div>
+                                                  {h.lastRule ? <div className="rt-drawer-sub">命中：{h.lastRule}</div> : null}
+                                                </div>
+                                                <div className="rt-drawer-right">
+                                                  <span>{h.hitCount} 次</span>
+                                                  <span>↓ {fmtBytes(h.download)}</span>
+                                                  <span>{fmtAgo(h.lastSeen)}</span>
+                                                  {canPin ? (
+                                                    <button
+                                                      type="button"
+                                                      className="btn btn-sm"
+                                                      disabled={savingRouting}
+                                                      onClick={() => void handleAddCustomDomain(h.host)}
+                                                    >
+                                                      + 锁进家宽
+                                                    </button>
+                                                  ) : null}
+                                                </div>
+                                              </div>
+                                            );
+                                          })}
+                                        </div>
+                                      </>
+                                    ) : (
+                                      <div className="rt-drawer-empty">
+                                        暂未捕获到 {cand.name} 的网络请求；保持监控开启并在该应用发起访问后，所有请求域名、命中轨道与流量会自动列在这里。
+                                      </div>
+                                    )}
+                                  </div>
                                 ) : null}
                               </div>
-                              <div className="seg-tabs rt-app-seg">
-                                {(
-                                  [
-                                    ['default', '默认'],
-                                    ['guard', '必走家宽'],
-                                    ['fast', '极速'],
-                                    ['direct', '直连'],
-                                  ] as const
-                                ).map(([pk, pl]) => (
-                                  <button
-                                    key={pk}
-                                    type="button"
-                                    disabled={savingRouting || (pk === 'fast' && !hasFast && cur !== 'fast')}
-                                    className={`seg-btn${cur === pk ? ' active' : ''}${pk === 'guard' && cur === pk ? ' guard-on' : ''}`}
-                                    onClick={() => void handleSetAppPolicy(cand, pk)}
-                                  >
-                                    {pl}
-                                  </button>
-                                ))}
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))
+                  )}
+
+                  <div className="rt-add-row">
+                    <input
+                      type="text"
+                      className="search-input"
+                      style={{ paddingLeft: 10 }}
+                      placeholder={isMacOS ? '输入进程名或 .app 路径（如 codex 或 MyApp.app）' : '输入进程名（如 codex.exe 或 MyApp.exe）'}
+                      value={customAppName}
+                      onChange={(e) => setCustomAppName(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') void handleAddCustomAppRule();
+                      }}
+                    />
+                    <select
+                      className="rt-select"
+                      value={customAppPolicy}
+                      onChange={(e) => setCustomAppPolicy(e.target.value as 'guard' | 'fast' | 'direct')}
+                    >
+                      <option value="guard">必走固定家宽</option>
+                      {hasFast ? <option value="fast">极速单跳</option> : null}
+                      <option value="direct">直连</option>
+                    </select>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      disabled={!customAppName.trim() || savingRouting}
+                      onClick={() => void handleAddCustomAppRule()}
+                    >
+                      添加规则
+                    </button>
+                  </div>
+                </>
+              ) : null}
+
+              {/* VIEW B: Global Monitored Domains (click any process to jump right to that app!) */}
+              {trafficView === 'domains' ? (
+                <>
+                  <div className="sec-bar">
+                    <div className="sec-bar-left">
+                      {(
+                        [
+                          ['guard', `仅看家宽 (${monitor.summary.guard})`, 'guard'],
+                          ['fast', `极速单跳 (${monitor.summary.fast})`, ''],
+                          ['direct', `直连 (${monitor.summary.direct})`, ''],
+                          ['reject', `已拦截 (${monitor.summary.reject})`, 'reject'],
+                          ['all', `全部 (${monitor.summary.total})`, ''],
+                        ] as const
+                      ).map(([k, lbl, tone]) => (
+                        <button
+                          key={k}
+                          type="button"
+                          className={`sec-filter-chip${monTrackFilter === k ? ' active' : ''}${tone ? ` ${tone}` : ''}`}
+                          onClick={() => setMonTrackFilter(k)}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {filteredMonitorDomains.length === 0 ? (
+                    <div className="empty-card">
+                      <div className="empty-title">{monitor.enabled ? '暂未捕获到该轨道的域名请求' : '域名监控已暂停'}</div>
+                      <div className="empty-sub">
+                        {monitor.enabled
+                          ? '发起任意浏览或 AI 请求后，这里会自动记录所有命中家宽 / 极速 / 直连的域名、触发规则与发起应用。'
+                          : '点击右上角「开启监控」即可实时追踪所有走家宽与分流的域名请求。'}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="mon-list">
+                      {filteredMonitorDomains.slice(0, 120).map((d) => {
+                        const meta = trackBadgeMeta(d.track);
+                        const isGuard = d.track === 'guard_ssfp' || d.track === 'guard';
+                        const canPinToGuard = !isGuard && d.track !== 'reject' && d.host.includes('.') && !/^\d+\.\d+\.\d+\.\d+$/.test(d.host);
+                        return (
+                          <div key={`${d.track}|${d.host}`} className="mon-row">
+                            <div className="mon-main">
+                              <div className="mon-top">
+                                <span className={`ev-badge ${meta.cls}`}>{meta.label}</span>
+                                <span className="mon-host" title="点击复制域名" onClick={() => copyDomainText(d.host)}>
+                                  {d.host}
+                                </span>
+                                {d.lastRule ? <span className="mon-rule-pill">{d.lastRule}</span> : null}
+                                {d.activeCount > 0 ? <span className="sec-dot green" title={`当前 ${d.activeCount} 条活跃`} /> : null}
+                              </div>
+                              <div className="mon-sub">
+                                {d.processes.length > 0 ? (
+                                  d.processes.map((proc, idx) => (
+                                    <span key={proc} style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                                      {idx > 0 ? '·' : null}
+                                      <button
+                                        type="button"
+                                        className="rt-proc-link"
+                                        title={`在「按应用」中展开查看 ${proc} 的全部请求域名`}
+                                        onClick={() => jumpToAppByProcessName(proc)}
+                                      >
+                                        {proc}
+                                      </button>
+                                    </span>
+                                  ))
+                                ) : (
+                                  <span>系统/浏览器</span>
+                                )}
+                                <span>·</span>
+                                <span>命中 {d.hitCount} 次</span>
+                                <span>·</span>
+                                <span>{fmtAgo(d.lastSeen)}</span>
                               </div>
                             </div>
-                          );
-                        })}
-                      </div>
+                            <div className="mon-right">
+                              <div className="mon-bytes">
+                                <div>↓ {fmtBytes(d.download)}</div>
+                                <div>↑ {fmtBytes(d.upload)}</div>
+                              </div>
+                              {canPinToGuard ? (
+                                <button
+                                  type="button"
+                                  className="btn btn-sm"
+                                  disabled={savingRouting}
+                                  onClick={() => void handleAddCustomDomain(d.host)}
+                                >
+                                  + 锁进家宽
+                                </button>
+                              ) : null}
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
-                  ))
-                )}
+                  )}
+                </>
+              ) : null}
 
-                <div className="rt-add-row">
-                  <input
-                    type="text"
-                    className="search-input"
-                    style={{ paddingLeft: 10 }}
-                    placeholder={isMacOS ? '手动添加进程名或 .app 路径（如 /Applications/MyApp.app 或 codex）' : '手动添加进程名（如 MyApp.exe 或 codex.exe）'}
-                    value={customAppName}
-                    onChange={(e) => setCustomAppName(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') void handleAddCustomAppRule();
-                    }}
-                  />
-                  <select
-                    className="rt-select"
-                    value={customAppPolicy}
-                    onChange={(e) => setCustomAppPolicy(e.target.value as 'guard' | 'fast' | 'direct')}
-                  >
-                    <option value="guard">必走固定家宽</option>
-                    {hasFast ? <option value="fast">极速单跳</option> : null}
-                    <option value="direct">直连</option>
-                  </select>
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-primary"
-                    disabled={!customAppName.trim() || savingRouting}
-                    onClick={() => void handleAddCustomAppRule()}
-                  >
-                    添加规则
-                  </button>
-                </div>
-              </div>
-
-              <div className="rt-section">
-                <div className="rt-head">
-                  <div>
-                    <div className="rt-title">必走固定出口域名（{realExit}）</div>
-                    <div className="rt-sub">智能分流模式下，内置高风控/AI 分组及自定义域名 100% 强制走家宽出口并阻断 QUIC。</div>
-                  </div>
-                </div>
-
-                <div className="rt-add-row">
-                  <input
-                    type="text"
-                    className="search-input"
-                    style={{ paddingLeft: 10 }}
-                    placeholder="追加自定义必走域名（如 x.com, reddit.com, aws.amazon.com，支持逗号批量输入）"
-                    value={domainInput}
-                    onChange={(e) => setDomainInput(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') void handleAddCustomDomain();
-                    }}
-                  />
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-primary"
-                    disabled={!domainInput.trim() || savingRouting}
-                    onClick={() => void handleAddCustomDomain()}
-                  >
-                    加入名单
-                  </button>
-                </div>
-
-                {splitCfg.customDomains.length > 0 ? (
-                  <div className="rt-dom-tags">
-                    {splitCfg.customDomains.map((d) => (
-                      <span key={d} className="rt-dom-chip">
-                        <span>{d}</span>
-                        <button
-                          type="button"
-                          disabled={savingRouting}
-                          onClick={() => void handleRemoveCustomDomain(d)}
-                          title="移除"
-                        >
-                          ×
-                        </button>
-                      </span>
-                    ))}
-                  </div>
-                ) : null}
-
-                <div className="rt-builtin-grid">
-                  {builtinGroups.map((g) => (
-                    <div key={g.id} className="rt-builtin-card">
-                      <div className="rt-builtin-head">
-                        <strong>{g.label}</strong>
-                        <span className="rt-builtin-cnt">{g.domains.length} 域名</span>
-                      </div>
-                      <div className="rt-builtin-desc">{g.desc}</div>
-                      <div className="rt-builtin-list">{g.domains.slice(0, 6).join(' · ')}{g.domains.length > 6 ? ' …' : ''}</div>
+              {/* VIEW C: Custom + Expandable Built-in High-Trust Residential Domains */}
+              {trafficView === 'rules' ? (
+                <div className="rt-section">
+                  <div className="rt-head">
+                    <div>
+                      <div className="rt-title">必走固定出口域名（{realExit}）</div>
+                      <div className="rt-sub">智能分流模式下，以下自定义域名与内置高风控/AI 分组 100% 强制走家宽出口并阻断 QUIC。</div>
                     </div>
-                  ))}
-                </div>
-              </div>
-            </>
-          ) : null}
+                  </div>
 
-          {/* TAB 3: Live Domain Monitor */}
-          {sub === 'monitor' ? (
-            <>
-              <div className="sec-bar">
-                <div className="sec-bar-left">
-                  {(
-                    [
-                      ['guard', `仅看家宽 (${monitor.summary.guard})`, 'guard'],
-                      ['fast', `极速单跳 (${monitor.summary.fast})`, ''],
-                      ['direct', `直连 (${monitor.summary.direct})`, ''],
-                      ['reject', `已拦截 (${monitor.summary.reject})`, 'reject'],
-                      ['all', `全部 (${monitor.summary.total})`, ''],
-                    ] as const
-                  ).map(([k, lbl, tone]) => (
+                  <div className="rt-add-row">
+                    <input
+                      type="text"
+                      className="search-input"
+                      style={{ paddingLeft: 10 }}
+                      placeholder="追加自定义必走域名（如 x.com, reddit.com, aws.amazon.com，支持逗号批量输入）"
+                      value={domainInput}
+                      onChange={(e) => setDomainInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') void handleAddCustomDomain();
+                      }}
+                    />
                     <button
-                      key={k}
                       type="button"
-                      className={`sec-filter-chip${monTrackFilter === k ? ' active' : ''}${tone ? ` ${tone}` : ''}`}
-                      onClick={() => setMonTrackFilter(k)}
+                      className="btn btn-sm btn-primary"
+                      disabled={!domainInput.trim() || savingRouting}
+                      onClick={() => void handleAddCustomDomain()}
                     >
-                      {lbl}
+                      加入名单
                     </button>
-                  ))}
-                </div>
-                <div className="sec-bar-right">
-                  <input
-                    type="text"
-                    className="search-input rt-search"
-                    placeholder="搜索域名、应用或规则…"
-                    value={monSearch}
-                    onChange={(e) => setMonSearch(e.target.value)}
-                  />
-                  <button
-                    type="button"
-                    className={`btn btn-sm${monitor.enabled ? '' : ' btn-primary'}`}
-                    disabled={monBusy}
-                    onClick={() => void handleControlMonitor(monitor.enabled ? 'stop' : 'start')}
-                  >
-                    {monitor.enabled ? '暂停监控' : '开启监控'}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    disabled={monBusy || monitor.domains.length === 0}
-                    onClick={() => void handleControlMonitor('clear')}
-                  >
-                    清空
-                  </button>
-                </div>
-              </div>
+                  </div>
 
-              {filteredMonitorDomains.length === 0 ? (
-                <div className="empty-card">
-                  <div className="empty-title">
-                    {monitor.enabled ? '暂未捕获到该轨道的域名请求' : '域名监控已暂停'}
-                  </div>
-                  <div className="empty-sub">
-                    {monitor.enabled
-                      ? '发起任意浏览或 AI 请求后，这里会自动记录所有命中家宽 / 极速 / 直连的域名、触发规则与发起应用。'
-                      : '点击右上角「开启监控」即可实时追踪所有走家宽与分流的域名请求。'}
-                  </div>
-                </div>
-              ) : (
-                <div className="mon-list">
-                  {filteredMonitorDomains.slice(0, 120).map((d) => {
-                    const isGuard = d.track === 'guard_ssfp' || d.track === 'guard';
-                    const badgeCls =
-                      d.track === 'reject'
-                        ? 'm-err'
-                        : d.track === 'guard_ssfp'
-                          ? 'm-upgrade'
-                          : d.track === 'guard'
-                            ? 'm-proxy'
-                            : d.track === 'fast'
-                              ? 'm-remote'
-                              : 'm-system';
-                    const badgeTxt =
-                      d.track === 'reject'
-                        ? '已拦截'
-                        : d.track === 'guard_ssfp'
-                          ? '家宽 · 抗指纹'
-                          : d.track === 'guard'
-                            ? '家宽 · 标准'
-                            : d.track === 'fast'
-                              ? '极速单跳'
-                              : '直连';
-                    const canPinToGuard = !isGuard && d.track !== 'reject' && d.host.includes('.') && !/^\d+\.\d+\.\d+\.\d+$/.test(d.host);
-                    return (
-                      <div key={`${d.track}|${d.host}`} className="mon-row">
-                        <div className="mon-main">
-                          <div className="mon-top">
-                            <span className={`ev-badge ${badgeCls}`}>{badgeTxt}</span>
-                            <span className="mon-host" title="点击复制域名" onClick={() => copyDomainText(d.host)}>
-                              {d.host}
-                            </span>
-                            {d.lastRule ? <span className="mon-rule-pill">{d.lastRule}</span> : null}
-                            {d.activeCount > 0 ? <span className="sec-dot green" title={`当前 ${d.activeCount} 条活跃`} /> : null}
+                  {splitCfg.customDomains.length > 0 ? (
+                    <div className="rt-dom-tags">
+                      {splitCfg.customDomains.map((d) => (
+                        <span key={d} className="rt-dom-chip">
+                          <span>{d}</span>
+                          <button
+                            type="button"
+                            disabled={savingRouting}
+                            onClick={() => void handleRemoveCustomDomain(d)}
+                            title="移除"
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
+
+                  <div className="rt-builtin-grid">
+                    {builtinGroups.map((g) => {
+                      const open = !!expandedBuiltinGroups[g.id];
+                      return (
+                        <div key={g.id} className="rt-builtin-card">
+                          <div className="rt-builtin-head">
+                            <strong>{g.label}</strong>
+                            <span className="rt-builtin-cnt">{g.domains.length} 域名</span>
                           </div>
-                          <div className="mon-sub">
-                            <span>{d.processes.length > 0 ? d.processes.join(' · ') : '系统/浏览器'}</span>
-                            <span>·</span>
-                            <span>命中 {d.hitCount} 次</span>
-                            <span>·</span>
-                            <span>{fmtAgo(d.lastSeen)}</span>
-                          </div>
-                        </div>
-                        <div className="mon-right">
-                          <div className="mon-bytes">
-                            <div>↓ {fmtBytes(d.download)}</div>
-                            <div>↑ {fmtBytes(d.upload)}</div>
-                          </div>
-                          {canPinToGuard ? (
+                          <div className="rt-builtin-desc">{g.desc}</div>
+                          {open ? (
+                            <div className="rt-builtin-chips">
+                              {g.domains.map((dom) => (
+                                <span key={dom} className="rt-builtin-chip">{dom}</span>
+                              ))}
+                            </div>
+                          ) : (
+                            <div className="rt-builtin-list">
+                              {g.domains.slice(0, 5).join(' · ')}{g.domains.length > 5 ? ' …' : ''}
+                            </div>
+                          )}
+                          {g.domains.length > 5 ? (
                             <button
                               type="button"
-                              className="btn btn-sm"
-                              disabled={savingRouting}
-                              onClick={() => void handleAddCustomDomain(d.host)}
-                              data-tip={`将 ${d.host} 加入必走固定家宽域名名单`}
+                              className="rt-builtin-more"
+                              onClick={() => setExpandedBuiltinGroups((prev) => ({ ...prev, [g.id]: !prev[g.id] }))}
                             >
-                              + 锁进家宽
+                              {open ? '收起全部' : `展开全部 ${g.domains.length} 个域名`}
                             </button>
                           ) : null}
                         </div>
-                      </div>
-                    );
-                  })}
+                      );
+                    })}
+                  </div>
                 </div>
-              )}
+              ) : null}
             </>
           ) : null}
 
-          {/* TAB 4: Live Connections */}
-          {sub === 'conns' ? (
+          {/* ==================== TAB 3: Live Connections & Security Audit Logs ==================== */}
+          {tab === 'activity' ? (
             <>
-              <div className="sec-bar">
-                <div className="sec-bar-left">
-                  {(
-                    [
-                      ['all', `海外活跃 (${activeOverseasCount})`, ''],
-                      ['ssfp', `家宽抗指纹 (${cntSSFP})`, 'guard'],
-                      ['vless', `家宽标准 (${cntVless})`, 'guard'],
-                      ['fast', `极速单跳 (${cntFast})`, ''],
-                      ['direct', `本地直连 (${cntDirect})`, ''],
-                      ...(cntReject > 0 ? ([['reject', `已拦截 (${cntReject})`, 'reject']] as const) : []),
-                    ] as const
-                  ).map(([k, lbl, tone]) => (
-                    <button
-                      key={k}
-                      type="button"
-                      className={`sec-filter-chip${connFilter === k ? ' active' : ''}${tone ? ` ${tone}` : ''}`}
-                      onClick={() => setConnFilter(k)}
-                    >
-                      {lbl}
-                    </button>
-                  ))}
-                </div>
-                <div className="sec-bar-right">
-                  <button type="button" className="btn btn-sm" onClick={() => void loadData(true)}>刷新</button>
-                  <button type="button" className="btn btn-sm" disabled={severing} onClick={handleSeverConns}>
-                    {severing ? '切流中…' : '旧连接切流'}
+              <div className="sec-submode-bar">
+                <div className="seg-tabs">
+                  <button
+                    type="button"
+                    className={`seg-btn${activityView === 'conns' ? ' active' : ''}`}
+                    onClick={() => setActivityView('conns')}
+                  >
+                    实时连接 ({activeOverseasCount})
                   </button>
+                  <button
+                    type="button"
+                    className={`seg-btn${activityView === 'logs' ? ' active' : ''}`}
+                    onClick={() => setActivityView('logs')}
+                  >
+                    安全日志 ({counts.all})
+                  </button>
+                </div>
+
+                <div className="sec-bar-right">
+                  {activityView === 'conns' ? (
+                    <>
+                      <input
+                        type="text"
+                        className="search-input rt-search"
+                        placeholder="过滤域名或进程…"
+                        value={connSearch}
+                        onChange={(e) => setConnSearch(e.target.value)}
+                      />
+                      <button type="button" className="btn btn-sm" onClick={() => void loadData(true)}>刷新</button>
+                      <button type="button" className="btn btn-sm" disabled={severing} onClick={handleSeverConns}>
+                        {severing ? '切流中…' : '旧连接切流'}
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button type="button" className="btn btn-sm" disabled={probing} onClick={handleProbeNow}>
+                        {probing ? '复检中…' : '复检出口'}
+                      </button>
+                      <button type="button" className="btn btn-sm" disabled={clearingLogs} onClick={handleClearLogs}>
+                        {clearingLogs ? '清空中…' : '清空日志'}
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
 
-              {visibleConns.length === 0 ? (
-                <div className="empty-card">
-                  <div className="empty-title">当前筛选下暂无活跃连接</div>
-                  <div className="empty-sub">发起请求后实时显示每条连接命中的轨道与触发规则（已过滤内核内部隧道）。</div>
-                </div>
-              ) : (
-                <div className="mon-list">
-                  {visibleConns.slice(0, 80).map(({ cn, kind }, idx) => {
-                    const m = cn.metadata || {};
-                    const host = `${m.host || m.destinationIP || '—'}${m.destinationPort ? `:${m.destinationPort}` : ''}`;
-                    const proc = m.process || m.type || '应用';
-                    const ruleTag = formatConnRuleLabel(cn.rule, cn.rulePayload);
-                    const badgeCls =
-                      kind === 'reject'
-                        ? 'm-err'
-                        : kind === 'ssfp'
-                          ? 'm-upgrade'
-                          : kind === 'vless'
-                            ? 'm-proxy'
-                            : kind === 'fast'
-                              ? 'm-remote'
-                              : 'm-system';
-                    const badgeTxt =
-                      kind === 'reject'
-                        ? '已拦截'
-                        : kind === 'ssfp'
-                          ? '家宽 · 抗指纹'
-                          : kind === 'vless'
-                            ? '家宽 · 标准'
-                            : kind === 'fast'
-                              ? '极速单跳'
-                              : '直连';
-                    const hops = [...(cn.chains || [])]
-                      .reverse()
-                      .filter((x) => x !== 'SR-EXIT-GUARD' && x !== 'SR-FAST')
-                      .join(' → ');
-                    return (
-                      <div className="mon-row" key={cn.id || idx}>
-                        <div className="mon-main">
-                          <div className="mon-top">
-                            <span className={`ev-badge ${badgeCls}`}>{badgeTxt}</span>
-                            <span className="mon-host">{host}</span>
-                            {ruleTag ? <span className="mon-rule-pill">{ruleTag}</span> : null}
-                          </div>
-                          <div className="mon-sub">
-                            <span>{proc}</span>
-                            <span>·</span>
-                            <span>{(m.network || 'tcp').toUpperCase()}</span>
-                            {hops ? (
-                              <>
+              {activityView === 'conns' ? (
+                <>
+                  <div className="sec-bar">
+                    <div className="sec-bar-left">
+                      {(
+                        [
+                          ['all', `海外活跃 (${activeOverseasCount})`, ''],
+                          ['ssfp', `家宽抗指纹 (${cntSSFP})`, 'guard'],
+                          ['vless', `家宽标准 (${cntVless})`, 'guard'],
+                          ['fast', `极速单跳 (${cntFast})`, ''],
+                          ['direct', `本地直连 (${cntDirect})`, ''],
+                          ...(cntReject > 0 ? ([['reject', `已拦截 (${cntReject})`, 'reject']] as const) : []),
+                        ] as const
+                      ).map(([k, lbl, tone]) => (
+                        <button
+                          key={k}
+                          type="button"
+                          className={`sec-filter-chip${connFilter === k ? ' active' : ''}${tone ? ` ${tone}` : ''}`}
+                          onClick={() => setConnFilter(k)}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {visibleConns.length === 0 ? (
+                    <div className="empty-card">
+                      <div className="empty-title">当前筛选下暂无活跃连接</div>
+                      <div className="empty-sub">发起请求后实时显示每条连接命中的轨道与触发规则（已过滤内核内部隧道）。</div>
+                    </div>
+                  ) : (
+                    <div className="mon-list">
+                      {visibleConns.slice(0, 80).map(({ cn, kind }, idx) => {
+                        const m = cn.metadata || {};
+                        const host = `${m.host || m.destinationIP || '—'}${m.destinationPort ? `:${m.destinationPort}` : ''}`;
+                        const proc = m.process || m.type || '应用';
+                        const ruleTag = formatConnRuleLabel(cn.rule, cn.rulePayload);
+                        const meta = trackBadgeMeta(kind);
+                        const hops = [...(cn.chains || [])]
+                          .reverse()
+                          .filter((x) => x !== 'SR-EXIT-GUARD' && x !== 'SR-FAST')
+                          .join(' → ');
+                        return (
+                          <div className="mon-row" key={cn.id || idx}>
+                            <div className="mon-main">
+                              <div className="mon-top">
+                                <span className={`ev-badge ${meta.cls}`}>{meta.label}</span>
+                                <span className="mon-host" title="点击复制" onClick={() => copyDomainText(m.host || m.destinationIP || '')}>
+                                  {host}
+                                </span>
+                                {ruleTag ? <span className="mon-rule-pill">{ruleTag}</span> : null}
+                              </div>
+                              <div className="mon-sub">
+                                <span>{proc}</span>
                                 <span>·</span>
-                                <span>{hops}</span>
-                              </>
-                            ) : null}
+                                <span>{(m.network || 'tcp').toUpperCase()}</span>
+                                {hops ? (
+                                  <>
+                                    <span>·</span>
+                                    <span>{hops}</span>
+                                  </>
+                                ) : null}
+                              </div>
+                            </div>
+                            <div className="mon-right">
+                              <div className="mon-bytes">
+                                <div>↓ {fmtBytes(cn.download)}</div>
+                                <div>↑ {fmtBytes(cn.upload)}</div>
+                              </div>
+                            </div>
                           </div>
-                        </div>
-                        <div className="mon-right">
-                          <div className="mon-bytes">
-                            <div>↓ {fmtBytes(cn.download)}</div>
-                            <div>↑ {fmtBytes(cn.upload)}</div>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </>
-          ) : null}
-
-          {/* TAB 5: Security Audit Logs */}
-          {sub === 'logs' ? (
-            <>
-              <div className="sec-bar">
-                <div className="sec-bar-left">
-                  {(
-                    [
-                      ['all', `全部 (${counts.all})`],
-                      ['ssfp', `抗指纹 (${counts.ssfp})`],
-                      ['guard', `出口核验 (${counts.guard})`],
-                      ['rule', `分流规则 (${counts.rule})`],
-                    ] as const
-                  ).map(([key, label]) => (
-                    <button
-                      type="button"
-                      key={key}
-                      className={`sec-filter-chip${filter === key ? ' active' : ''}`}
-                      onClick={() => setFilter(key)}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-                <div className="sec-bar-right">
-                  <button type="button" className="btn btn-sm" disabled={probing} onClick={handleProbeNow}>
-                    {probing ? '复检中…' : '复检出口'}
-                  </button>
-                  <button type="button" className="btn btn-sm" disabled={clearingLogs} onClick={handleClearLogs}>
-                    {clearingLogs ? '清空中…' : '清空日志'}
-                  </button>
-                </div>
-              </div>
-
-              {filteredEvents.length === 0 ? (
-                <div className="empty-card">
-                  <div className="empty-title">暂无安全加固记录</div>
-                  <div className="empty-sub">启动内置加速内核、切换分流模式、切换抗指纹或触发出口核验后，详细记录会显示在此。</div>
-                </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
               ) : (
-                <div className="sec-ev-list">
-                  {filteredEvents.map((ev, idx) => {
-                    const isErr = ev.level === 'err';
-                    const isWarn = ev.level === 'warn';
-                    const badgeCls = isErr
-                      ? 'm-err'
-                      : isWarn
-                        ? 'm-warn'
-                        : ev.kind === 'ssfp'
-                          ? 'm-upgrade'
-                          : ev.kind === 'guard'
-                            ? 'm-remote'
-                            : 'm-proxy';
-                    return (
-                      <div key={`${ev.time}-${idx}`} className={`sec-ev-row${isErr ? ' err' : isWarn ? ' warn' : ''}`}>
-                        <span className={`ev-badge ${badgeCls}`}>{KIND_LABELS[ev.kind] || '安全'}</span>
-                        <div className="sec-ev-body">
-                          <div className="sec-ev-title">{ev.title}</div>
-                          {ev.detail ? <div className="sec-ev-detail">{ev.detail}</div> : null}
-                        </div>
-                        <span className="sec-ev-time">{fmtHMS(ev.time)}</span>
-                      </div>
-                    );
-                  })}
-                </div>
+                <>
+                  <div className="sec-bar">
+                    <div className="sec-bar-left">
+                      {(
+                        [
+                          ['all', `全部 (${counts.all})`],
+                          ['ssfp', `抗指纹 (${counts.ssfp})`],
+                          ['guard', `出口核验 (${counts.guard})`],
+                          ['rule', `分流规则 (${counts.rule})`],
+                        ] as const
+                      ).map(([key, label]) => (
+                        <button
+                          type="button"
+                          key={key}
+                          className={`sec-filter-chip${filter === key ? ' active' : ''}`}
+                          onClick={() => setFilter(key)}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {filteredEvents.length === 0 ? (
+                    <div className="empty-card">
+                      <div className="empty-title">暂无安全加固记录</div>
+                      <div className="empty-sub">启动内置加速内核、切换分流模式、切换抗指纹或触发出口核验后，详细记录会显示在此。</div>
+                    </div>
+                  ) : (
+                    <div className="sec-ev-list">
+                      {filteredEvents.map((ev, idx) => {
+                        const isErr = ev.level === 'err';
+                        const isWarn = ev.level === 'warn';
+                        const badgeCls = isErr
+                          ? 'm-err'
+                          : isWarn
+                            ? 'm-warn'
+                            : ev.kind === 'ssfp'
+                              ? 'm-upgrade'
+                              : ev.kind === 'guard'
+                                ? 'm-remote'
+                                : 'm-proxy';
+                        return (
+                          <div key={`${ev.time}-${idx}`} className={`sec-ev-row${isErr ? ' err' : isWarn ? ' warn' : ''}`}>
+                            <span className={`ev-badge ${badgeCls}`}>{KIND_LABELS[ev.kind] || '安全'}</span>
+                            <div className="sec-ev-body">
+                              <div className="sec-ev-title">{ev.title}</div>
+                              {ev.detail ? <div className="sec-ev-detail">{ev.detail}</div> : null}
+                            </div>
+                            <span className="sec-ev-time">{fmtHMS(ev.time)}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
               )}
             </>
           ) : null}
