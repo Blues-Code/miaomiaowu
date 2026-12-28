@@ -154,7 +154,7 @@ export function OverviewPage({
               <span className="ip-chip" data-tip="点击复制固定出口 IP" onClick={onCopyExitIP}>
                 {s.exitIP ? `出口 ${s.exitIP}` : '出口 —'}
               </span>
-              {builtinOn && c.splitMode === 'smart' ? (
+              {builtinOn && c.splitMode === 'smart' && c.fastAvailable ? (
                 <button
                   type="button"
                   className="pill pill-blue pill-click"
@@ -167,7 +167,7 @@ export function OverviewPage({
               {builtinOn && c.ippure?.ok ? (
                 <button
                   type="button"
-                  className={`pill pill-click ${(c.ippure.fraudScore ?? 99) <= 20 ? 'pill-green' : 'pill-amber'}`}
+                  className={`pill pill-click ${(c.ippure.fraudScore ?? 99) <= 20 ? 'pill-green' : (c.ippure.fraudScore ?? 99) <= 70 ? 'pill-amber' : 'pill-red'}`}
                   onClick={() => onSelectTab('security')}
                   data-tip={`IPPure 实测风险分 ${c.ippure.fraudScore}（${c.ippure.grade}）· ${c.ippure.isResidential ? '原生住宅' : '非住宅'} · 点击进入出口体检`}
                 >
@@ -244,7 +244,7 @@ export function OverviewPage({
                 <button type="button" className="btn btn-primary" onClick={() => onSelectTab('nodes')}>
                   切换代理节点
                 </button>
-                <button type="button" className="btn btn-danger-soft" onClick={() => onAction('stopCore', '正在停止内置内核…')}>
+                <button type="button" className="btn btn-danger-soft" disabled={pBusy} onClick={onToggleProxyPower}>
                   停止内置内核
                 </button>
               </div>
@@ -253,7 +253,7 @@ export function OverviewPage({
             <>
               <div className="ctrl-desc">检测到外部代理正在运行。点击下方按钮可无感迁移至灵域内置内核，之后无需再打开外部客户端。</div>
               <div className="ctrl-actions">
-                <button type="button" className="btn btn-primary" onClick={() => onAction('migrateCore', '正在平滑切换至内置内核…')}>
+                <button type="button" className="btn btn-primary" disabled={pBusy} onClick={onToggleProxyPower}>
                   一键迁移至内置内核
                 </button>
                 <button type="button" className="btn" onClick={() => onSelectTab('nodes')}>
@@ -265,7 +265,7 @@ export function OverviewPage({
             <>
               <div className="ctrl-desc">当前处于待机状态。点击下方按钮一键启动灵域内置 Mihomo 引擎，自动拉取订阅并保持固定出口。</div>
               <div className="ctrl-actions">
-                <button type="button" className="btn btn-primary" onClick={() => onAction('startCore', '正在启动内置加速引擎…')}>
+                <button type="button" className="btn btn-primary" disabled={pBusy} onClick={onToggleProxyPower}>
                   一键启动内置内核
                 </button>
               </div>

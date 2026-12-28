@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiGet, apiPost, isMacOS, isWindowsOS } from '../../shared/api';
 import { fmtAgo, fmtBytes, fmtHMS } from '../../shared/format';
 import type {
@@ -35,6 +35,19 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
   const [toggling, setToggling] = useState(false);
   const [savingRouting, setSavingRouting] = useState(false);
   const [probing, setProbing] = useState(false);
+  const [severing, setSevering] = useState(false);
+  const [clearingLogs, setClearingLogs] = useState(false);
+
+  const mountedRef = useRef(true);
+  const pollInFlightRef = useRef(false);
+  const ssfpTimerRef = useRef<number | null>(null);
+  const probeTimerRef = useRef<number | null>(null);
+
+  const normalizeRoutingConfig = useCallback((cfg?: RoutingSplitConfig): RoutingSplitConfig => ({
+    mode: cfg?.mode === 'smart' ? 'smart' : 'global',
+    customDomains: Array.isArray(cfg?.customDomains) ? cfg.customDomains : [],
+    appRules: Array.isArray(cfg?.appRules) ? cfg.appRules : [],
+  }), []);
 
   // Dual-track routing & Antify-style per-app rules state
   const [splitCfg, setSplitCfg] = useState<RoutingSplitConfig>({
@@ -58,16 +71,21 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
 
   const loadData = useCallback(
     async (showTip: boolean) => {
+      if (pollInFlightRef.current) return;
+      pollInFlightRef.current = true;
       try {
         const [evData, cnData] = await Promise.all([
           apiGet<{ events?: SecurityEventItem[] }>('/api/security/events'),
           apiGet<{ connections?: ProxyConnection[] }>('/api/connections'),
         ]);
+        if (!mountedRef.current) return;
         setEvents(Array.isArray(evData.events) ? evData.events : []);
         setConns(Array.isArray(cnData.connections) ? cnData.connections : []);
         if (showTip) onToast('已刷新安全加固状态与实时连接');
       } catch {
         // ignore transient poll error
+      } finally {
+        pollInFlightRef.current = false;
       }
     },
     [onToast],
@@ -82,12 +100,9 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
         fastAvailable?: boolean;
         fastNode?: string;
       }>('/api/security/routing');
+      if (!mountedRef.current) return;
       if (res.config) {
-        setSplitCfg({
-          mode: res.config.mode === 'smart' ? 'smart' : 'global',
-          customDomains: Array.isArray(res.config.customDomains) ? res.config.customDomains : [],
-          appRules: Array.isArray(res.config.appRules) ? res.config.appRules : [],
-        });
+        setSplitCfg(normalizeRoutingConfig(res.config));
       }
       if (Array.isArray(res.builtinGroups)) setBuiltinGroups(res.builtinGroups);
       if (Array.isArray(res.apps)) setAppCandidates(res.apps);
@@ -96,13 +111,14 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
     } catch {
       // ignore
     }
-  }, []);
+  }, [normalizeRoutingConfig]);
 
   const fetchIPPure = useCallback(
     async (refresh = false) => {
       setLoadingIPPure(true);
       try {
         const res = await apiGet<IPPureResult>(`/api/security/ippure${refresh ? '?refresh=1' : ''}`);
+        if (!mountedRef.current) return;
         setIppure(res);
         if (refresh) {
           if (res.ok) {
@@ -113,22 +129,30 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
           await onRefreshState();
         }
       } catch (e) {
-        if (refresh) onToast(e instanceof Error ? e.message : 'IPPure 检测失败', true);
+        if (mountedRef.current && refresh) {
+          onToast(e instanceof Error ? e.message : 'IPPure 检测失败', true);
+        }
       } finally {
-        setLoadingIPPure(false);
+        if (mountedRef.current) setLoadingIPPure(false);
       }
     },
     [onRefreshState, onToast],
   );
 
   useEffect(() => {
+    mountedRef.current = true;
     void loadData(false);
     void loadRouting();
     void fetchIPPure(false);
     const id = window.setInterval(() => {
-      void loadData(false);
+      if (!document.hidden) void loadData(false);
     }, 3500);
-    return () => window.clearInterval(id);
+    return () => {
+      mountedRef.current = false;
+      window.clearInterval(id);
+      if (ssfpTimerRef.current) window.clearTimeout(ssfpTimerRef.current);
+      if (probeTimerRef.current) window.clearTimeout(probeTimerRef.current);
+    };
   }, [loadData, loadRouting, fetchIPPure]);
 
   const s = state || {};
@@ -136,7 +160,10 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
   const builtinOn = !!(c.coreRunning || c.mode === 'builtin');
   const ssfpOn = !!(c.ssfpEnabled && c.ssfpAvailable);
   const blocked = !!c.exitGuardBlocked;
-  const smartMode = (c.splitMode || splitCfg.mode) === 'smart';
+  const hasFast = fastAvailable || !!c.fastAvailable;
+  const rawSplitMode = (c.splitMode || splitCfg.mode) === 'smart' ? 'smart' : 'global';
+  const smartMode = rawSplitMode === 'smart' && hasFast;
+  const smartDegraded = rawSplitMode === 'smart' && !hasFast;
   const effectiveIPPure = ippure || c.ippure || null;
 
   const ssfpCnName = isWindowsOS
@@ -149,16 +176,24 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
     : isMacOS
       ? '苹果 (macOS/iOS) 画像'
       : 'Linux 画像';
-  const realExit = c.exitGuardLastIP || effectiveIPPure?.ip || s.exitIP || c.expectedExit || '—';
+  const realExit = c.exitGuardLastIP || (effectiveIPPure?.ok ? effectiveIPPure.ip : '') || s.exitIP || c.expectedExit || '—';
 
-  const { cntSSFP, cntVless, cntFast, cntDirect, activeConns } = useMemo(() => {
+  const { cntSSFP, cntVless, cntFast, cntDirect, cntReject, activeConns } = useMemo(() => {
     let cs = 0;
     let cv = 0;
     let cf = 0;
     let cd = 0;
-    const rows: Array<{ cn: ProxyConnection; kind: 'ssfp' | 'vless' | 'fast' | 'direct' }> = [];
+    let cr = 0;
+    const rows: Array<{ cn: ProxyConnection; kind: 'ssfp' | 'vless' | 'fast' | 'reject' }> = [];
     for (const cn of conns) {
       const chains = cn.chains || [];
+      if (chains.includes('SR-EXIT-PROBE')) continue;
+      const isReject = chains.includes('REJECT') || chains.includes('REJECT-DROP');
+      if (isReject) {
+        cr++;
+        rows.push({ cn, kind: 'reject' });
+        continue;
+      }
       const hasSSFP = chains.some((ch) => ch.includes('SSFP'));
       const hasFast = chains.includes('SR-FAST') || chains.some((ch) => ch.startsWith('Hop · '));
       const hasGuard = chains.includes('SR-EXIT-GUARD') || chains.includes('SmartRealm') || hasSSFP;
@@ -175,8 +210,33 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
         cd++;
       }
     }
-    return { cntSSFP: cs, cntVless: cv, cntFast: cf, cntDirect: cd, activeConns: rows };
+    return { cntSSFP: cs, cntVless: cv, cntFast: cf, cntDirect: cd, cntReject: cr, activeConns: rows };
   }, [conns]);
+
+  // Merge manually-added persisted appRules into appCandidates so custom app rules are always visible & editable.
+  const mergedAppCandidates = useMemo(() => {
+    const map = new Map<string, AppCandidate>();
+    for (const cand of appCandidates) {
+      map.set(`${cand.matchBy}|${cand.match.toLowerCase()}`, cand);
+    }
+    const extras: AppCandidate[] = [];
+    for (const rule of splitCfg.appRules) {
+      const key = `${rule.matchBy}|${rule.match.toLowerCase()}`;
+      if (!map.has(key)) {
+        extras.push({
+          id: rule.id || key,
+          name: rule.name || rule.match,
+          match: rule.match,
+          matchBy: rule.matchBy,
+          category: 'other',
+          installed: true,
+          running: false,
+          suggestedPolicy: rule.policy,
+        });
+      }
+    }
+    return [...extras, ...appCandidates];
+  }, [appCandidates, splitCfg.appRules]);
 
   const counts = useMemo(() => {
     let ssfp = 0;
@@ -200,8 +260,8 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
     [events, filter],
   );
 
-  async function saveRoutingConfig(next: RoutingSplitConfig, okMsg: string) {
-    if (savingRouting) return;
+  async function saveRoutingConfig(next: RoutingSplitConfig, okMsg: string): Promise<RoutingSplitConfig | null> {
+    if (savingRouting) return null;
     setSavingRouting(true);
     try {
       const res = await apiPost<{
@@ -215,32 +275,39 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
         customDomains: next.customDomains,
         appRules: next.appRules,
       });
-      if (res.config) setSplitCfg(res.config);
+      if (!mountedRef.current) return null;
+      const savedCfg = res.config ? normalizeRoutingConfig(res.config) : next;
+      setSplitCfg(savedCfg);
       if (Array.isArray(res.apps)) setAppCandidates(res.apps);
       if (typeof res.fastAvailable === 'boolean') setFastAvailable(res.fastAvailable);
       if (typeof res.fastNode === 'string') setFastNode(res.fastNode);
-      onToast(okMsg);
+      if (okMsg) onToast(okMsg);
       await onRefreshState();
       await loadData(false);
+      return savedCfg;
     } catch (e) {
-      onToast(e instanceof Error ? e.message : '保存分流规则失败', true);
+      if (mountedRef.current) {
+        onToast(e instanceof Error ? e.message : '保存分流规则失败', true);
+      }
+      return null;
     } finally {
-      setSavingRouting(false);
+      if (mountedRef.current) setSavingRouting(false);
     }
   }
 
   async function handleSwitchSplitMode(mode: 'smart' | 'global') {
-    if (mode === splitCfg.mode || savingRouting) return;
+    if (mode === rawSplitMode || savingRouting) return;
     const next: RoutingSplitConfig = { ...splitCfg, mode };
     await saveRoutingConfig(
       next,
       mode === 'smart'
-        ? '已切换至双轨智能分流：AI/风控锁死 144，其余外网走极速单跳'
+        ? '已切换至双轨智能分流：AI/风控锁死固定家宽，其余外网走极速单跳'
         : '已切换至全局家宽模式：全部外网均走固定出口',
     );
   }
 
   async function handleAddCustomDomain() {
+    if (savingRouting) return;
     const raw = domainInput.trim();
     if (!raw) return;
     const parts = raw
@@ -248,12 +315,17 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
       .map((x) => x.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '').replace(/^\*\./, ''))
       .filter(Boolean);
     if (parts.length === 0) return;
+    const prevCount = splitCfg.customDomains.length;
     const merged = Array.from(new Set([...splitCfg.customDomains, ...parts]));
+    const saved = await saveRoutingConfig({ ...splitCfg, customDomains: merged }, '');
+    if (!saved) return;
+    const added = saved.customDomains.length - prevCount;
+    if (added <= 0) {
+      onToast('未添加有效新域名（请检查域名格式，如 example.com）', true);
+      return;
+    }
     setDomainInput('');
-    await saveRoutingConfig(
-      { ...splitCfg, customDomains: merged },
-      `已加入必走固定出口名单（共 ${merged.length} 个自定义域名）`,
-    );
+    onToast(`已新增 ${added} 个必走固定出口域名（共 ${saved.customDomains.length} 个）`);
   }
 
   async function handleRemoveCustomDomain(dom: string) {
@@ -276,6 +348,10 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
   }
 
   async function handleSetAppPolicy(cand: AppCandidate, policy: 'default' | 'guard' | 'fast' | 'direct') {
+    if (policy === 'fast' && !hasFast) {
+      onToast('当前订阅未包含单跳极速节点，请先同步订阅后再配置极速规则', true);
+      return;
+    }
     const rest = splitCfg.appRules.filter(
       (r) => !(r.matchBy === cand.matchBy && r.match.toLowerCase() === cand.match.toLowerCase()),
     );
@@ -307,22 +383,37 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
   }
 
   async function handleAddCustomAppRule() {
+    if (savingRouting) return;
     const m = customAppName.trim();
     if (!m) return;
+    if (customAppPolicy === 'fast' && !hasFast) {
+      onToast('当前订阅未包含单跳极速节点，请先同步订阅', true);
+      return;
+    }
     const isPath = m.includes('/') || m.includes('\\');
+    const cleanedMatch = isPath ? m.replace(/[/\\]+$/, '') : m;
+    if (!cleanedMatch) return;
     const rule: AppRouteRule = {
-      id: `${isPath ? 'path' : 'name'}|${m.toLowerCase()}`,
-      name: isPath ? m.split(/[\\/]/).pop() || m : m,
-      match: m,
+      id: `${isPath ? 'path' : 'name'}|${cleanedMatch.toLowerCase()}`,
+      name: isPath ? cleanedMatch.split(/[\\/]/).pop() || cleanedMatch : cleanedMatch,
+      match: cleanedMatch,
       matchBy: isPath ? 'path' : 'name',
       policy: customAppPolicy,
     };
-    const rest = splitCfg.appRules.filter((r) => r.id !== rule.id);
-    setCustomAppName('');
-    await saveRoutingConfig(
-      { ...splitCfg, appRules: [...rest, rule] },
-      `已添加应用规则：${rule.name}`,
+    const rest = splitCfg.appRules.filter(
+      (r) => !(r.matchBy === rule.matchBy && r.match.toLowerCase() === rule.match.toLowerCase()),
     );
+    const saved = await saveRoutingConfig({ ...splitCfg, appRules: [...rest, rule] }, '');
+    if (!saved) return;
+    const exists = saved.appRules.some(
+      (r) => r.matchBy === rule.matchBy && r.match.toLowerCase() === rule.match.toLowerCase(),
+    );
+    if (!exists) {
+      onToast('应用规则格式无效（不能包含逗号或控制字符）', true);
+      return;
+    }
+    setCustomAppName('');
+    onToast(`已添加应用规则：${rule.name}`);
   }
 
   async function handleRunFullCheckup() {
@@ -334,15 +425,17 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
     setRunningCheckup(true);
     try {
       const rep = (await apiPost<Record<string, unknown>>('/api/security/checkup', {})) as unknown as LocalCheckupReport;
+      if (!mountedRef.current) return;
       setCheckup(rep);
       if (rep.ippure) setIppure(rep.ippure);
-      const okCnt = (rep.services || []).filter((x) => x.status === 'ok').length;
-      onToast(`全面体检完成：AI/流媒体 ${okCnt}/${(rep.services || []).length} 可用`);
+      const services = Array.isArray(rep.services) ? rep.services : [];
+      const okCnt = services.filter((x) => x.status === 'ok').length;
+      onToast(`全面体检完成：AI/流媒体 ${okCnt}/${services.length} 可用`);
       await onRefreshState();
     } catch (e) {
-      onToast(e instanceof Error ? e.message : '体检失败', true);
+      if (mountedRef.current) onToast(e instanceof Error ? e.message : '体检失败', true);
     } finally {
-      setRunningCheckup(false);
+      if (mountedRef.current) setRunningCheckup(false);
     }
   }
 
@@ -355,54 +448,76 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
       await apiPost('/api/action', { action: 'setSSFPMode', enabled: next });
       await onRefreshState();
       await loadData(false);
-      setTimeout(() => {
+      if (ssfpTimerRef.current) window.clearTimeout(ssfpTimerRef.current);
+      ssfpTimerRef.current = window.setTimeout(() => {
+        if (!mountedRef.current) return;
         void onRefreshState();
         void loadData(false);
       }, 1500);
     } catch (e) {
-      onToast(e instanceof Error ? e.message : '切换失败', true);
+      if (mountedRef.current) onToast(e instanceof Error ? e.message : '切换失败', true);
     } finally {
-      setToggling(false);
+      if (mountedRef.current) setToggling(false);
     }
   }
 
   async function handleProbeNow() {
+    if (probing) return;
     setProbing(true);
     try {
       await apiPost('/api/action', { action: 'probeExitGuard' });
       onToast('已发起固定出口实测，结果即将写入日志');
-      setTimeout(async () => {
-        await onRefreshState();
-        await loadData(false);
-        setProbing(false);
+      if (probeTimerRef.current) window.clearTimeout(probeTimerRef.current);
+      probeTimerRef.current = window.setTimeout(() => {
+        void (async () => {
+          try {
+            await onRefreshState();
+            await loadData(false);
+          } finally {
+            if (mountedRef.current) setProbing(false);
+          }
+        })();
       }, 1400);
     } catch (e) {
-      onToast(`探测失败：${e instanceof Error ? e.message : String(e)}`, true);
-      setProbing(false);
+      if (mountedRef.current) {
+        onToast(`探测失败：${e instanceof Error ? e.message : String(e)}`, true);
+        setProbing(false);
+      }
     }
   }
 
   async function handleSeverConns() {
+    if (severing) return;
+    setSevering(true);
     try {
       const res = await apiPost<{ closed?: number }>('/api/action', { action: 'severGuardConns' });
       onToast(`已断开 ${res.closed || 0} 条旧外网连接，新连接立即切流`);
       await loadData(false);
     } catch (e) {
       onToast(`切流失败：${e instanceof Error ? e.message : String(e)}`, true);
+    } finally {
+      if (mountedRef.current) setSevering(false);
     }
   }
 
   async function handleClearLogs() {
+    if (clearingLogs) return;
+    setClearingLogs(true);
     try {
       await apiPost('/api/security/events/clear', {});
-      setEvents([]);
+      if (mountedRef.current) setEvents([]);
       onToast('已清空安全加固日志');
     } catch (e) {
       onToast(`清空失败：${e instanceof Error ? e.message : String(e)}`, true);
+    } finally {
+      if (mountedRef.current) setClearingLogs(false);
     }
   }
 
-  const fraudScore = effectiveIPPure?.fraudScore ?? null;
+  const fraudScore =
+    effectiveIPPure?.ok && typeof effectiveIPPure.fraudScore === 'number'
+      ? effectiveIPPure.fraudScore
+      : null;
   const fraudTone =
     fraudScore == null
       ? 'pill-gray'
@@ -429,8 +544,8 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
             <div style={{ minWidth: 0 }}>
               <div className="sec-hero-title-row">
                 <span className="sec-hero-title">安全加固与双轨分流</span>
-                <span className={`pill ${smartMode ? 'pill-blue' : 'pill-gray'}`}>
-                  {smartMode ? '双轨智能分流' : '全局家宽'}
+                <span className={`pill ${smartMode ? 'pill-blue' : smartDegraded ? 'pill-amber' : 'pill-gray'}`}>
+                  {smartMode ? '双轨智能分流' : smartDegraded ? '已降级为全局家宽' : '全局家宽'}
                 </span>
                 <span
                   className={`pill ${
@@ -454,8 +569,10 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
               </div>
               <div className="sec-hero-sub">
                 {smartMode
-                  ? '智能分流已开启：Claude / ChatGPT / Gemini / 风控与指定应用 100% 锁死固定家宽并受熔断保护，GitHub / 下载 / 普通外网走单跳极速机场。'
-                  : '全局家宽模式：全部海外流量强制走固定住宅出口并受熔断保护；可切换「智能分流」大幅提升日常网页与下载速度。'}
+                  ? '智能分流已开启：Claude / ChatGPT / Gemini / 风控与指定应用 100% 锁死固定家宽并阻断 QUIC 绕过，GitHub / 下载 / 普通外网走单跳极速机场。'
+                  : smartDegraded
+                    ? '当前订阅未检测到单跳 Hop 节点，已自动降级为全局家宽保护；请先同步最新订阅后再启用双轨极速。'
+                    : '全局家宽模式：全部海外流量强制走固定住宅出口并受熔断保护；可切换「智能分流」大幅提升日常网页与下载速度。'}
               </div>
             </div>
           </div>
@@ -464,7 +581,7 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
             <div
               className="seg-tabs"
               data-tip={
-                fastAvailable || c.fastAvailable
+                hasFast
                   ? '智能分流：AI/风控必走固定家宽，其余走单跳极速；全局家宽：全部外网必走固定家宽'
                   : '当前订阅未检测到单跳 Hop 节点，需同步最新订阅以开启智能分流'
               }
@@ -472,7 +589,7 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
               <button
                 type="button"
                 className={`seg-btn${smartMode ? ' active' : ''}`}
-                disabled={savingRouting || (!fastAvailable && !c.fastAvailable && !smartMode)}
+                disabled={savingRouting || (!hasFast && rawSplitMode !== 'smart')}
                 onClick={() => void handleSwitchSplitMode('smart')}
               >
                 智能分流
@@ -490,6 +607,9 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
               <span className="host-toggle-label">抗指纹</span>
               <button
                 type="button"
+                role="switch"
+                aria-checked={ssfpOn}
+                aria-label="切换抗指纹伪装模式"
                 className={`switch${ssfpOn ? ' on' : ''}${toggling ? ' busy' : ''}`}
                 disabled={!builtinOn || !c.ssfpAvailable || toggling}
                 onClick={handleToggleSSFP}
@@ -560,7 +680,7 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
               ) : null}
             </button>
             <button type="button" className={`seg-btn${sub === 'conns' ? ' active' : ''}`} onClick={() => setSub('conns')}>
-              实时连接 ({cntSSFP + cntVless + cntFast})
+              实时连接 ({cntSSFP + cntVless + cntFast + cntReject})
             </button>
             <button type="button" className={`seg-btn${sub === 'logs' ? ' active' : ''}`} onClick={() => setSub('logs')}>
               加固日志
@@ -598,7 +718,9 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
             {sub === 'conns' ? (
               <>
                 <button type="button" className="btn btn-sm" onClick={() => void loadData(true)}>刷新</button>
-                <button type="button" className="btn btn-sm" onClick={handleSeverConns}>旧连接立即切流</button>
+                <button type="button" className="btn btn-sm" disabled={severing} onClick={handleSeverConns}>
+                  {severing ? '切流中…' : '旧连接立即切流'}
+                </button>
               </>
             ) : null}
             {sub === 'logs' ? (
@@ -606,7 +728,9 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
                 <button type="button" className="btn btn-sm" disabled={probing} onClick={handleProbeNow}>
                   {probing ? '复检中…' : '复检出口'}
                 </button>
-                <button type="button" className="btn btn-sm" onClick={handleClearLogs}>清空日志</button>
+                <button type="button" className="btn btn-sm" disabled={clearingLogs} onClick={handleClearLogs}>
+                  {clearingLogs ? '清空中…' : '清空日志'}
+                </button>
               </>
             ) : null}
           </div>
@@ -643,14 +767,21 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
                   </div>
                   <div className="chk-ippure-meta">
                     {effectiveIPPure?.ok
-                      ? `AS${effectiveIPPure.asn} · ${effectiveIPPure.org || 'ISP'} · ${effectiveIPPure.city || ''}${effectiveIPPure.region ? `, ${effectiveIPPure.region}` : ''} (${effectiveIPPure.countryCode || ''}) · ${effectiveIPPure.timezone || ''}`
+                      ? [
+                          effectiveIPPure.asn ? `AS${effectiveIPPure.asn}` : '',
+                          effectiveIPPure.org || '',
+                          `${effectiveIPPure.city || ''}${effectiveIPPure.region ? `, ${effectiveIPPure.region}` : ''}${effectiveIPPure.countryCode ? ` (${effectiveIPPure.countryCode})` : ''}`.trim(),
+                          effectiveIPPure.timezone || '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')
                       : '基于 my.ippure.com/v1/info 经本机真实代理链路实时核验（越低越纯净，≤15 为极纯净）'}
                   </div>
                 </div>
               </div>
               {effectiveIPPure?.ok && effectiveIPPure.checkedAt ? (
                 <div className="chk-ippure-right">
-                  <span>{effectiveIPPure.latencyMs} ms</span>
+                  <span>{typeof effectiveIPPure.latencyMs === 'number' && effectiveIPPure.latencyMs > 0 ? `${effectiveIPPure.latencyMs} ms` : '—'}</span>
                   <small>更新于 {fmtAgo(effectiveIPPure.checkedAt)}</small>
                 </div>
               ) : null}
@@ -671,7 +802,7 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
                   </span>
                 </div>
                 <div className="chk-leak-grid">
-                  {checkup.leaks.map((lk) => (
+                  {(checkup.leaks || []).map((lk) => (
                     <div key={lk.id} className={`chk-leak-item${lk.ok ? ' ok' : ' bad'}`}>
                       <div className="chk-leak-top">
                         <span className={`sec-rule-dot ${lk.ok ? 'ok' : 'bad'}`} />
@@ -689,11 +820,11 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
                 <div className="chk-section-head">
                   <span>AI 与主流服务本机真实解锁（含实际命中轨道）</span>
                   <span className="chk-section-sub">
-                    可用 {checkup.services.filter((x) => x.status === 'ok').length} / {checkup.services.length}
+                    可用 {(checkup.services || []).filter((x) => x.status === 'ok').length} / {(checkup.services || []).length}
                   </span>
                 </div>
                 <div className="chk-svc-grid">
-                  {checkup.services.map((sv) => {
+                  {(checkup.services || []).map((sv) => {
                     const stCls = sv.status === 'ok' ? 'pill-green' : sv.status === 'blocked' ? 'pill-red' : 'pill-amber';
                     const stTxt = sv.status === 'ok' ? '可用' : sv.status === 'blocked' ? '受限' : '超时';
                     const isGuard = sv.track === 'guard';
@@ -736,7 +867,7 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
               </div>
 
               <div className="rt-app-grid">
-                {appCandidates.map((cand) => {
+                {mergedAppCandidates.map((cand) => {
                   const cur = currentPolicyForApp(cand);
                   return (
                     <div key={cand.id} className="rt-app-row">
@@ -751,7 +882,7 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
                         {(
                           [
                             ['default', '默认'],
-                            ['guard', '必走 144'],
+                            ['guard', '必走家宽'],
                             ['fast', '极速'],
                             ['direct', '直连'],
                           ] as const
@@ -759,7 +890,7 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
                           <button
                             key={pk}
                             type="button"
-                            disabled={savingRouting}
+                            disabled={savingRouting || (pk === 'fast' && !hasFast && cur !== 'fast')}
                             className={`seg-btn${cur === pk ? ' active' : ''}${pk === 'guard' && cur === pk ? ' guard-on' : ''}`}
                             onClick={() => void handleSetAppPolicy(cand, pk)}
                           >
@@ -789,8 +920,8 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
                   value={customAppPolicy}
                   onChange={(e) => setCustomAppPolicy(e.target.value as 'guard' | 'fast' | 'direct')}
                 >
-                  <option value="guard">必走 144 家宽</option>
-                  <option value="fast">极速单跳</option>
+                  <option value="guard">必走固定家宽</option>
+                  {hasFast ? <option value="fast">极速单跳</option> : null}
                   <option value="direct">直连</option>
                 </select>
                 <button
@@ -877,21 +1008,40 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
               <span className="pill pill-green">家宽抗指纹 {cntSSFP} 条</span>
               <span className="pill pill-blue">家宽标准 {cntVless} 条</span>
               <span className="pill pill-blue">极速单跳 {cntFast} 条</span>
+              {cntReject > 0 ? <span className="pill pill-red">已拦截 {cntReject} 条</span> : null}
               <span className="pill pill-gray">本地与直连 {cntDirect} 条</span>
             </div>
             {activeConns.length === 0 ? (
               <div className="empty-card">
                 <div className="empty-title">暂无活跃海外连接</div>
-                <div className="empty-sub">打开网页或 AI 应用后，这里会实时显示每个连接命中的具体轨道（家宽 144 vs 极速单跳）。</div>
+                <div className="empty-sub">打开网页或 AI 应用后，这里会实时显示每个连接命中的具体轨道（固定家宽 vs 极速单跳）。</div>
               </div>
             ) : (
               activeConns.slice(0, 80).map(({ cn, kind }, idx) => {
                 const m = cn.metadata || {};
                 const host = `${m.host || m.destinationIP || '—'}${m.destinationPort ? `:${m.destinationPort}` : ''}`;
                 const proc = m.process || m.type || '应用';
-                const badgeCls = kind === 'ssfp' ? 'm-upgrade' : kind === 'vless' ? 'm-proxy' : 'm-remote';
-                const badgeTxt = kind === 'ssfp' ? '家宽 · 抗指纹' : kind === 'vless' ? '家宽 · 标准' : '极速单跳';
-                const hops = (cn.chains || []).filter((x) => x !== 'SR-EXIT-GUARD' && x !== 'SR-FAST').join(' → ');
+                const badgeCls =
+                  kind === 'reject'
+                    ? 'm-err'
+                    : kind === 'ssfp'
+                      ? 'm-upgrade'
+                      : kind === 'vless'
+                        ? 'm-proxy'
+                        : 'm-remote';
+                const badgeTxt =
+                  kind === 'reject'
+                    ? '已拦截'
+                    : kind === 'ssfp'
+                      ? '家宽 · 抗指纹'
+                      : kind === 'vless'
+                        ? '家宽 · 标准'
+                        : '极速单跳';
+                // Mihomo chains are ordered [leafProxy, ..., entryGroup]; reverse for logical entry -> exit display.
+                const hops = [...(cn.chains || [])]
+                  .reverse()
+                  .filter((x) => x !== 'SR-EXIT-GUARD' && x !== 'SR-FAST')
+                  .join(' → ');
                 return (
                   <div className="conn-row" key={cn.id || idx}>
                     <div className="conn-main">

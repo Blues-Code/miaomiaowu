@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion          = "2.6.8"
+	agentVersion          = "2.6.9"
 	localStatusListenAddr = "127.0.0.1:28931"
 	probeEndpoint         = "https://www.gstatic.com/generate_204"
 	routeSuffix           = " → SmartRealm"
@@ -646,7 +646,37 @@ func saveConfig(path string, cfg *AgentConfig) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0o600)
+	tmp := path + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		// On Windows, os.Rename may fail if destination exists and is temporarily locked; retry once after remove.
+		if runtime.GOOS == "windows" {
+			_ = os.Remove(path)
+			if err2 := os.Rename(tmp, path); err2 == nil {
+				return nil
+			}
+		}
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 func (c *AgentConfig) privKey() (ed25519.PrivateKey, error) {
@@ -2577,25 +2607,33 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		OnClearSecurityEvents: func() {
 			coreMgr.ClearSecurityEvents()
 		},
-		GetRoutingSplit: func() (RoutingSplitConfig, []AppCandidate, bool, string) {
+		GetRoutingSplit: func(reqCtx context.Context) (RoutingSplitConfig, []AppCandidate, bool, string) {
+			rCtx, cancel := context.WithTimeout(reqCtx, 6*time.Second)
+			defer cancel()
 			cfg := coreMgr.GetRoutingSplitConfig()
-			apps := coreMgr.ListAppCandidates(ctx)
+			apps := coreMgr.ListAppCandidates(rCtx)
 			st := coreMgr.Status(false)
 			return cfg, apps, st.FastAvailable, st.FastActiveNode
 		},
-		OnSetRoutingSplit: func(next RoutingSplitConfig) error {
-			return coreMgr.SetRoutingSplitConfig(ctx, next)
+		OnSetRoutingSplit: func(reqCtx context.Context, next RoutingSplitConfig) error {
+			rCtx, cancel := context.WithTimeout(reqCtx, 15*time.Second)
+			defer cancel()
+			return coreMgr.SetRoutingSplitConfig(rCtx, next)
 		},
-		OnFetchIPPure: func(refresh bool) IPPureResult {
+		OnFetchIPPure: func(reqCtx context.Context, refresh bool) IPPureResult {
 			if !refresh {
 				if cached := snapshotCachedIPPure(); cached != nil && cached.OK && time.Now().Unix()-cached.CheckedAt < 300 {
 					return *cached
 				}
 			}
-			return coreMgr.FetchLocalIPPure(ctx)
+			rCtx, cancel := context.WithTimeout(reqCtx, 15*time.Second)
+			defer cancel()
+			return coreMgr.FetchLocalIPPure(rCtx)
 		},
-		OnRunCheckup: func() LocalCheckupReport {
-			return coreMgr.RunLocalCheckup(ctx)
+		OnRunCheckup: func(reqCtx context.Context) LocalCheckupReport {
+			rCtx, cancel := context.WithTimeout(reqCtx, 28*time.Second)
+			defer cancel()
+			return coreMgr.RunLocalCheckup(rCtx)
 		},
 		OnStartCore: func() {
 			tid := "local-startcore-" + time.Now().Format("150405.000")

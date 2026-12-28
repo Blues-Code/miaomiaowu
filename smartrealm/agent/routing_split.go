@@ -66,6 +66,8 @@ var builtinHighTrustDomainGroups = []BuiltinDomainGroup{
 			"sora.com",
 			"chat.com",
 			"auth0.com",
+			"statsigapi.net",
+			"featuregates.org",
 		},
 	},
 	{
@@ -95,9 +97,13 @@ var builtinHighTrustDomainGroups = []BuiltinDomainGroup{
 			"notebooklm.google.com",
 			"antigravity.google",
 			"accounts.google.com",
+			"myaccount.google.com",
 			"oauth2.googleapis.com",
 			"cloudcode-pa.googleapis.com",
 			"daily-cloudcode-pa.sandbox.googleapis.com",
+			"aisandbox-pa.googleapis.com",
+			"proactivebackend-pa.googleapis.com",
+			"robinfrontend-pa.googleapis.com",
 		},
 	},
 	{
@@ -127,11 +133,15 @@ var builtinHighTrustDomainGroups = []BuiltinDomainGroup{
 	},
 	{
 		ID:    "risk-purity",
-		Label: "支付风控与 IP 纯净度检测",
-		Desc:  "Stripe、PayPal 及 IPPure / Whoer / BrowserLeaks 等出口验证站点",
+		Label: "支付风控、人机验证与 IP 检测",
+		Desc:  "Stripe、PayPal、Cloudflare Turnstile / Arkose 人机验证及 IPPure 等出口核验站点",
 		Domains: []string{
 			"stripe.com",
 			"paypal.com",
+			"challenges.cloudflare.com",
+			"arkoselabs.com",
+			"hcaptcha.com",
+			"recaptcha.net",
 			"ippure.com",
 			"whoer.net",
 			"ipinfo.io",
@@ -192,12 +202,25 @@ func sanitizeCustomDomains(list []string) []string {
 	return out
 }
 
+func hasControlOrComma(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || r == ',' {
+			return true
+		}
+	}
+	return false
+}
+
+func yamlSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+}
+
 func sanitizeAppRules(list []AppRouteRule) []AppRouteRule {
 	seen := make(map[string]struct{}, len(list))
 	out := make([]AppRouteRule, 0, len(list))
 	for _, r := range list {
 		match := strings.TrimSpace(r.Match)
-		if match == "" || strings.ContainsAny(match, "\r\n,") {
+		if match == "" || len(match) > 512 || hasControlOrComma(match) {
 			continue
 		}
 		matchBy := strings.ToLower(strings.TrimSpace(r.MatchBy))
@@ -208,12 +231,18 @@ func sanitizeAppRules(list []AppRouteRule) []AppRouteRule {
 				matchBy = "name"
 			}
 		}
+		if matchBy == "path" {
+			match = strings.TrimRight(match, `/\`)
+			if match == "" {
+				continue
+			}
+		}
 		pol := strings.ToLower(strings.TrimSpace(r.Policy))
 		if pol != "guard" && pol != "fast" && pol != "direct" {
 			continue
 		}
 		name := strings.TrimSpace(r.Name)
-		if name == "" {
+		if name == "" || hasControlOrComma(name) {
 			name = filepath.Base(match)
 		}
 		key := matchBy + "|" + strings.ToLower(match)
@@ -253,34 +282,56 @@ func appPolicyTarget(policy string) string {
 	}
 }
 
-func buildMihomoAppRuleLine(r AppRouteRule) string {
-	target := appPolicyTarget(r.Policy)
-	if target == "" {
-		return ""
-	}
+func buildMihomoAppMatcher(r AppRouteRule) string {
 	m := strings.TrimSpace(r.Match)
-	if m == "" || strings.ContainsAny(m, "\r\n,") {
+	if m == "" || hasControlOrComma(m) {
 		return ""
 	}
 	if r.MatchBy == "path" {
-		// On macOS, matching the .app bundle prefix via PROCESS-PATH-REGEX captures the main app
-		// AND all Electron/WebKit Helper subprocesses inside the bundle (e.g. Cursor Helper, Claude Helper).
-		if strings.HasSuffix(strings.ToLower(m), ".app") {
-			esc := regexp.QuoteMeta(strings.TrimRight(m, "/"))
-			return fmt.Sprintf("  - PROCESS-PATH-REGEX,^%s/.*,%s %s", esc, target, splitRuleMarker)
+		m = strings.TrimRight(m, `/\`)
+		if m == "" {
+			return ""
 		}
-		return fmt.Sprintf("  - PROCESS-PATH,%s,%s %s", m, target, splitRuleMarker)
+		// On macOS, matching the .app bundle prefix via case-insensitive PROCESS-PATH-REGEX captures
+		// the main app AND all Electron/WebKit Helper subprocesses inside the bundle.
+		if strings.HasSuffix(strings.ToLower(m), ".app") {
+			esc := regexp.QuoteMeta(m)
+			return fmt.Sprintf("PROCESS-PATH-REGEX,(?i)^%s/.*", esc)
+		}
+		return fmt.Sprintf("PROCESS-PATH,%s", m)
 	}
-	return fmt.Sprintf("  - PROCESS-NAME,%s,%s %s", m, target, splitRuleMarker)
+	// Windows executable names vary in case (e.g. Claude.exe vs claude.exe); use case-insensitive regex.
+	if runtime.GOOS == "windows" || strings.HasSuffix(strings.ToLower(m), ".exe") {
+		return fmt.Sprintf("PROCESS-NAME-REGEX,(?i)^%s$", regexp.QuoteMeta(m))
+	}
+	return fmt.Sprintf("PROCESS-NAME,%s", m)
+}
+
+func buildMihomoAppRuleLine(r AppRouteRule) string {
+	target := appPolicyTarget(r.Policy)
+	matcher := buildMihomoAppMatcher(r)
+	if target == "" || matcher == "" {
+		return ""
+	}
+	return fmt.Sprintf("  - %s %s", yamlSingleQuote(matcher+","+target), splitRuleMarker)
+}
+
+func buildMihomoAppQuicRejectLine(r AppRouteRule) string {
+	matcher := buildMihomoAppMatcher(r)
+	if matcher == "" {
+		return ""
+	}
+	payload := fmt.Sprintf("AND,((NETWORK,UDP),(DST-PORT,443),(%s)),REJECT", matcher)
+	return fmt.Sprintf("  - %s %s", yamlSingleQuote(payload), splitRuleMarker)
 }
 
 var (
-	reBlockProxyName = regexp.MustCompile(`^\s*-\s*name:\s*["']?([^"'\r\n]+?)["']?\s*$`)
+	reBlockProxyName = regexp.MustCompile(`^\s*(?:-\s*)?name:\s*(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^#\r\n]+?))\s*(?:#.*)?$`)
 	reFlowProxyName  = regexp.MustCompile(`^\s*-\s*\{[^}]*\bname:\s*(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^,}\r\n]+))`)
 )
 
-// extractHopProxyNames scans the proxies: section of a Mihomo YAML and returns all single-hop
-// airport proxies ("Hop · ...") that can power the SR-FAST direct-hop track.
+// extractHopProxyNames scans the proxies: section of a Mihomo YAML (both block and flow styles,
+// regardless of key order) and returns all single-hop airport proxies ("Hop · ...") for SR-FAST.
 func extractHopProxyNames(raw string) []string {
 	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
 	inProxies := false
@@ -297,12 +348,19 @@ func extractHopProxyNames(raw string) []string {
 			continue
 		}
 		var name string
-		if m := reBlockProxyName.FindStringSubmatch(line); len(m) == 2 {
-			name = strings.TrimSpace(m[1])
-		} else if m := reFlowProxyName.FindStringSubmatch(line); len(m) == 4 {
+		if strings.HasPrefix(trimmed, "- {") || strings.HasPrefix(trimmed, "-{") {
+			if m := reFlowProxyName.FindStringSubmatch(line); len(m) == 4 {
+				for _, grp := range m[1:] {
+					if s := strings.TrimSpace(grp); s != "" {
+						name = s
+						break
+					}
+				}
+			}
+		} else if m := reBlockProxyName.FindStringSubmatch(line); len(m) == 4 {
 			for _, grp := range m[1:] {
-				if strings.TrimSpace(grp) != "" {
-					name = strings.TrimSpace(grp)
+				if s := strings.TrimSpace(grp); s != "" {
+					name = s
 					break
 				}
 			}
@@ -338,34 +396,100 @@ func isSmartSplitManagedLine(trimmed string) bool {
 	return false
 }
 
+var managedLanDirectCIDRs = []string{
+	"127.0.0.0/8",
+	"10.0.0.0/8",
+	"172.16.0.0/12",
+	"192.168.0.0/16",
+	"169.254.0.0/16",
+}
+
+func buildLanDirectRuleLines() []string {
+	out := make([]string, 0, len(managedLanDirectCIDRs))
+	for _, cidr := range managedLanDirectCIDRs {
+		out = append(out, fmt.Sprintf("  - IP-CIDR,%s,DIRECT,no-resolve %s", cidr, splitRuleMarker))
+	}
+	return out
+}
+
 func buildSmartSplitRuleLines(splitCfg RoutingSplitConfig) []string {
-	out := make([]string, 0, 96)
-	// 1. Per-app rules first (Antify-style explicit app overrides)
-	for _, r := range sanitizeAppRules(splitCfg.AppRules) {
+	cleanApps := sanitizeAppRules(splitCfg.AppRules)
+	out := make([]string, 0, 160)
+
+	// 0. Always exempt loopback & private RFC1918 LAN traffic before any per-app rules so
+	// pinning Cursor / VS Code / Chrome never hijacks localhost or LAN dev servers in TUN mode.
+	out = append(out, buildLanDirectRuleLines()...)
+
+	// 1. Pinned "guard" apps FIRST: block QUIC UDP/443 (prevents SSFP/Kill-Switch bypass) then force SR-EXIT-GUARD.
+	for _, r := range cleanApps {
+		if r.Policy != "guard" {
+			continue
+		}
+		if q := buildMihomoAppQuicRejectLine(r); q != "" {
+			out = append(out, q)
+		}
 		if line := buildMihomoAppRuleLine(r); line != "" {
 			out = append(out, line)
 		}
 	}
-	// 2. User custom high-trust domains -> SR-EXIT-GUARD
+
+	// 2. High-trust custom & built-in domains BEFORE any "fast"/"direct" app rules:
+	// even if a browser/IDE (Chrome, Arc, VS Code) is set to "fast", Claude/ChatGPT/Gemini/Stripe/IPPure
+	// ALWAYS stay locked to SR-EXIT-GUARD with QUIC UDP/443 rejected back to TCP/SSFP.
 	seenDom := make(map[string]struct{}, 96)
-	for _, d := range sanitizeCustomDomains(splitCfg.CustomDomains) {
+	appendGuardedDomain := func(d string) {
+		if d == "" {
+			return
+		}
+		if _, dup := seenDom[d]; dup {
+			return
+		}
 		seenDom[d] = struct{}{}
-		out = append(out, fmt.Sprintf("  - DOMAIN-SUFFIX,%s,%s %s", d, exitGuardGroupName, splitRuleMarker))
+		out = append(out,
+			fmt.Sprintf("  - 'AND,((NETWORK,UDP),(DST-PORT,443),(DOMAIN-SUFFIX,%s)),REJECT' %s", d, splitRuleMarker),
+			fmt.Sprintf("  - DOMAIN-SUFFIX,%s,%s %s", d, exitGuardGroupName, splitRuleMarker),
+		)
 	}
-	// 3. Built-in high-trust AI, payment & purity check domains -> SR-EXIT-GUARD
+	for _, d := range sanitizeCustomDomains(splitCfg.CustomDomains) {
+		appendGuardedDomain(d)
+	}
 	for _, grp := range builtinHighTrustDomainGroups {
 		for _, d := range grp.Domains {
-			d = sanitizeDomainEntry(d)
-			if d == "" {
-				continue
-			}
-			if _, dup := seenDom[d]; dup {
-				continue
-			}
-			seenDom[d] = struct{}{}
-			out = append(out, fmt.Sprintf("  - DOMAIN-SUFFIX,%s,%s %s", d, exitGuardGroupName, splitRuleMarker))
+			appendGuardedDomain(sanitizeDomainEntry(d))
 		}
 	}
+
+	// 3. Explicit "fast" and "direct" app rules (strictly below high-trust domains).
+	for _, r := range cleanApps {
+		if r.Policy != "fast" && r.Policy != "direct" {
+			continue
+		}
+		if line := buildMihomoAppRuleLine(r); line != "" {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+// buildGlobalAppRuleLines emits only guard/direct per-app overrides in global residential mode.
+// It NEVER emits "fast" rules so switching to Global Mode truly protects 100% of overseas traffic via SR-EXIT-GUARD.
+func buildGlobalAppRuleLines(splitCfg RoutingSplitConfig) []string {
+	cleanApps := sanitizeAppRules(splitCfg.AppRules)
+	var rules []string
+	for _, r := range cleanApps {
+		if r.Policy != "direct" && r.Policy != "guard" {
+			continue
+		}
+		if rl := buildMihomoAppRuleLine(r); rl != "" {
+			rules = append(rules, rl)
+		}
+	}
+	if len(rules) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(managedLanDirectCIDRs)+len(rules))
+	out = append(out, buildLanDirectRuleLines()...)
+	out = append(out, rules...)
 	return out
 }
 
@@ -413,14 +537,14 @@ func scanInstalledAppCandidates(activeProcs []string) []AppCandidate {
 		{name: "Codex CLI", cliProc: "codex", winProcs: []string{"codex.exe"}, category: "ai", suggested: "guard"},
 		{name: "Claude Code CLI", cliProc: "claude", winProcs: []string{"claude.exe"}, category: "ai", suggested: "guard"},
 		{name: "VS Code", macApps: []string{"Visual Studio Code.app"}, winProcs: []string{"Code.exe"}, category: "dev", suggested: "fast"},
-		{name: "Docker Desktop", macApps: []string{"Docker.app"}, winProcs: []string{"Docker Desktop.exe"}, category: "dev", suggested: "fast"},
+		{name: "Docker Desktop", macApps: []string{"Docker.app"}, winProcs: []string{"Docker Desktop.exe", "com.docker.backend.exe"}, category: "dev", suggested: "fast"},
 		{name: "Google Chrome", macApps: []string{"Google Chrome.app"}, winProcs: []string{"chrome.exe"}, category: "browser", suggested: "fast"},
 		{name: "Arc", macApps: []string{"Arc.app"}, winProcs: []string{"Arc.exe"}, category: "browser", suggested: "fast"},
 		{name: "Telegram", macApps: []string{"Telegram.app"}, winProcs: []string{"Telegram.exe"}, category: "chat", suggested: "fast"},
 		{name: "Discord", macApps: []string{"Discord.app"}, winProcs: []string{"Discord.exe"}, category: "chat", suggested: "fast"},
 		{name: "Spotify", macApps: []string{"Spotify.app"}, winProcs: []string{"Spotify.exe"}, category: "media", suggested: "fast"},
 		{name: "Steam", macApps: []string{"Steam.app"}, winProcs: []string{"steam.exe"}, category: "media", suggested: "fast"},
-		{name: "微信 (WeChat)", macApps: []string{"WeChat.app"}, winProcs: []string{"WeChat.exe"}, category: "chat", suggested: "direct"},
+		{name: "微信 (WeChat)", macApps: []string{"WeChat.app"}, winProcs: []string{"Weixin.exe", "WeChat.exe"}, category: "chat", suggested: "direct"},
 		{name: "飞书 (Lark)", macApps: []string{"Lark.app", "Feishu.app"}, winProcs: []string{"Feishu.exe", "Lark.exe"}, category: "chat", suggested: "direct"},
 	}
 
@@ -435,6 +559,7 @@ func scanInstalledAppCandidates(activeProcs []string) []AppCandidate {
 	homeDir, _ := os.UserHomeDir()
 	out := make([]AppCandidate, 0, len(presets)+10)
 	seenMatch := make(map[string]bool)
+	presetProcNames := make(map[string]bool)
 
 	for _, ps := range presets {
 		var match, matchBy string
@@ -462,8 +587,9 @@ func scanInstalledAppCandidates(activeProcs []string) []AppCandidate {
 					matchBy = "path"
 				}
 				base := strings.ToLower(strings.TrimSuffix(filepath.Base(match), ".app"))
+				presetProcNames[base] = true
 				for rp := range runningSet {
-					if strings.Contains(rp, base) {
+					if rp == base || strings.HasPrefix(rp, base+" ") || strings.HasPrefix(rp, base+"helper") {
 						running = true
 						break
 					}
@@ -471,6 +597,7 @@ func scanInstalledAppCandidates(activeProcs []string) []AppCandidate {
 			} else if ps.cliProc != "" {
 				match = ps.cliProc
 				matchBy = "name"
+				presetProcNames[strings.ToLower(ps.cliProc)] = true
 				running = runningSet[strings.ToLower(ps.cliProc)]
 				installed = running // CLI tools are always selectable by process name
 			}
@@ -479,7 +606,9 @@ func scanInstalledAppCandidates(activeProcs []string) []AppCandidate {
 				match = ps.winProcs[0]
 				matchBy = "name"
 				for _, wp := range ps.winProcs {
-					if runningSet[strings.ToLower(wp)] {
+					lwp := strings.ToLower(wp)
+					presetProcNames[lwp] = true
+					if runningSet[lwp] {
 						match = wp
 						running = true
 						installed = true
@@ -519,20 +648,20 @@ func scanInstalledAppCandidates(activeProcs []string) []AppCandidate {
 	for _, p := range activeProcs {
 		p = strings.TrimSpace(p)
 		lp := strings.ToLower(p)
-		if p == "" || skipProcs[lp] || strings.ContainsAny(p, "\r\n,") {
+		if p == "" || skipProcs[lp] || hasControlOrComma(p) {
 			continue
 		}
-		if seenMatch["name|"+lp] {
+		if seenMatch["name|"+lp] || presetProcNames[lp] {
 			continue
 		}
-		matchedPreset := false
-		for k := range seenMatch {
-			if strings.Contains(k, lp) {
-				matchedPreset = true
+		matchedPresetHelper := false
+		for base := range presetProcNames {
+			if strings.HasPrefix(lp, base+" ") || strings.HasPrefix(lp, base+"helper") {
+				matchedPresetHelper = true
 				break
 			}
 		}
-		if matchedPreset {
+		if matchedPresetHelper {
 			continue
 		}
 		seenMatch["name|"+lp] = true

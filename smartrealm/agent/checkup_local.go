@@ -73,9 +73,19 @@ type LocalCheckupReport struct {
 	CheckedAt   int64                `json:"checkedAt"`
 }
 
+const ipPureCacheTTLSeconds = 900 // 15 minutes
+
 var (
 	ipPureCacheMu sync.RWMutex
 	ipPureCached  *IPPureResult
+
+	ipPureInflightMu  sync.Mutex
+	ipPureInflightCh  chan struct{}
+	ipPureInflightRes IPPureResult
+
+	checkupInflightMu  sync.Mutex
+	checkupInflightCh  chan struct{}
+	checkupInflightRes LocalCheckupReport
 )
 
 func snapshotCachedIPPure() *IPPureResult {
@@ -84,8 +94,17 @@ func snapshotCachedIPPure() *IPPureResult {
 	if ipPureCached == nil {
 		return nil
 	}
+	if time.Now().Unix()-ipPureCached.CheckedAt > ipPureCacheTTLSeconds {
+		return nil
+	}
 	cp := *ipPureCached
 	return &cp
+}
+
+func invalidateCachedIPPure() {
+	ipPureCacheMu.Lock()
+	ipPureCached = nil
+	ipPureCacheMu.Unlock()
 }
 
 func gradeFromFraudScore(score int, isRes bool) (grade, verdict string) {
@@ -153,8 +172,38 @@ func (m *CoreManager) probeGroupDelay(ctx context.Context, groupName string) (ac
 }
 
 // FetchLocalIPPure queries https://my.ippure.com/v1/info directly through the local Mihomo proxy
-// and enriches it with live dual-track node latencies (SR-EXIT-GUARD vs SR-FAST).
+// with singleflight coalescing, and enriches it with live dual-track node latencies.
 func (m *CoreManager) FetchLocalIPPure(ctx context.Context) IPPureResult {
+	ipPureInflightMu.Lock()
+	if ch := ipPureInflightCh; ch != nil {
+		ipPureInflightMu.Unlock()
+		select {
+		case <-ch:
+			ipPureInflightMu.Lock()
+			res := ipPureInflightRes
+			ipPureInflightMu.Unlock()
+			return res
+		case <-ctx.Done():
+			return IPPureResult{CheckedAt: time.Now().Unix(), Error: "检测已取消"}
+		}
+	}
+	ch := make(chan struct{})
+	ipPureInflightCh = ch
+	ipPureInflightMu.Unlock()
+
+	runCtx, cancel := context.WithTimeout(ctx, 14*time.Second)
+	res := m.fetchLocalIPPureOnce(runCtx)
+	cancel()
+
+	ipPureInflightMu.Lock()
+	ipPureInflightRes = res
+	ipPureInflightCh = nil
+	close(ch)
+	ipPureInflightMu.Unlock()
+	return res
+}
+
+func (m *CoreManager) fetchLocalIPPureOnce(ctx context.Context) IPPureResult {
 	res := IPPureResult{CheckedAt: time.Now().Unix()}
 	if m == nil || !m.IsRunning() {
 		res.Error = "请先启动内置加速内核后再检测 IPPure 纯净度"
@@ -248,37 +297,88 @@ func (m *CoreManager) FetchLocalIPPure(ctx context.Context) IPPureResult {
 	return res
 }
 
-func checkDNSBLForIP(ctx context.Context, ipStr string) ([]CheckupDNSBLItem, int) {
-	ip := net.ParseIP(strings.TrimSpace(ipStr)).To4()
-	if ip == nil {
-		return nil, 0
+// lookupDNSBLViaDoH resolves A records for a DNSBL query over HTTPS (DoH JSON) so TUN Fake-IP
+// (198.18.x.x) can never hijack or bypass blacklist lookups.
+func lookupDNSBLViaDoH(ctx context.Context, client *http.Client, qname string) ([]string, bool) {
+	endpoints := []string{
+		"https://cloudflare-dns.com/dns-query?type=A&name=" + url.QueryEscape(qname),
+		"https://dns.quad9.net:5053/dns-query?type=A&name=" + url.QueryEscape(qname),
 	}
-	rev := fmt.Sprintf("%d.%d.%d.%d", ip[3], ip[2], ip[1], ip[0])
+	for _, ep := range endpoints {
+		qctx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+		req, err := http.NewRequestWithContext(qctx, http.MethodGet, ep, nil)
+		if err != nil {
+			cancel()
+			continue
+		}
+		req.Header.Set("Accept", "application/dns-json")
+		resp, err := client.Do(req)
+		if err != nil {
+			cancel()
+			continue
+		}
+		var ans struct {
+			Status int `json:"Status"`
+			Answer []struct {
+				Type int    `json:"type"`
+				Data string `json:"data"`
+			} `json:"Answer"`
+		}
+		decErr := json.NewDecoder(io.LimitReader(resp.Body, 16<<10)).Decode(&ans)
+		_ = resp.Body.Close()
+		cancel()
+		if resp.StatusCode != http.StatusOK || decErr != nil {
+			continue
+		}
+		var addrs []string
+		for _, a := range ans.Answer {
+			if a.Type == 1 && strings.TrimSpace(a.Data) != "" {
+				addrs = append(addrs, strings.TrimSpace(a.Data))
+			}
+		}
+		return addrs, true
+	}
+	return nil, false
+}
+
+func checkDNSBLForIP(ctx context.Context, proxyURL, ipStr string) ([]CheckupDNSBLItem, int) {
 	zones := []struct{ name, zone string }{
 		{"Spamhaus ZEN", "zen.spamhaus.org"},
 		{"Barracuda", "b.barracudacentral.org"},
 		{"SpamCop", "bl.spamcop.net"},
-		{"SORBS", "dnsbl.sorbs.net"},
+		{"DroneBL", "dnsbl.dronebl.org"},
 		{"UCEPROTECT L1", "dnsbl-1.uceprotect.net"},
 	}
 	results := make([]CheckupDNSBLItem, len(zones))
+	ip := net.ParseIP(strings.TrimSpace(ipStr)).To4()
+	if ip == nil {
+		for i, z := range zones {
+			results[i] = CheckupDNSBLItem{Provider: z.name, Listed: false}
+		}
+		return results, 0
+	}
+	rev := fmt.Sprintf("%d.%d.%d.%d", ip[3], ip[2], ip[1], ip[0])
+	dohClient := localProxyHTTPClient(proxyURL, 3*time.Second)
 	var wg sync.WaitGroup
 	r := &net.Resolver{}
 	for i, z := range zones {
 		wg.Add(1)
 		go func(idx int, name, zone string) {
 			defer wg.Done()
-			qctx, cancel := context.WithTimeout(ctx, 2200*time.Millisecond)
-			defer cancel()
-			addrs, err := r.LookupHost(qctx, rev+"."+zone)
+			qname := rev + "." + zone
+			addrs, ok := lookupDNSBLViaDoH(ctx, dohClient, qname)
+			if !ok {
+				// Fallback to system resolver only when DoH fails (DNSBL zones are in fake-ip-filter).
+				qctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+				addrs, _ = r.LookupHost(qctx, qname)
+				cancel()
+			}
 			listed := false
-			if err == nil && len(addrs) > 0 {
-				// Ignore Spamhaus query-refused sentinel 127.255.255.x
-				for _, a := range addrs {
-					if strings.HasPrefix(a, "127.") && !strings.HasPrefix(a, "127.255.255.") {
-						listed = true
-						break
-					}
+			for _, a := range addrs {
+				// Ignore Fake-IPs (198.18.x.x) and Spamhaus query-refused sentinel 127.255.255.x
+				if strings.HasPrefix(a, "127.") && !strings.HasPrefix(a, "127.255.255.") {
+					listed = true
+					break
 				}
 			}
 			results[idx] = CheckupDNSBLItem{Provider: name, Listed: listed}
@@ -294,12 +394,82 @@ func checkDNSBLForIP(ctx context.Context, ipStr string) ([]CheckupDNSBLItem, int
 	return results, listedCnt
 }
 
-// RunLocalCheckup runs the full in-app verification suite (IPPure + DNSBL + real local-proxy AI/streaming unlock + leak checks).
+func isCloudflareManagedChallenge(resp *http.Response, bodyLow string) bool {
+	if strings.EqualFold(strings.TrimSpace(resp.Header.Get("cf-mitigated")), "challenge") {
+		return true
+	}
+	if strings.Contains(bodyLow, "sorry, you have been blocked") ||
+		strings.Contains(bodyLow, "error 1020") ||
+		strings.Contains(bodyLow, "error 1009") ||
+		strings.Contains(bodyLow, "access denied") {
+		return false
+	}
+	return strings.Contains(bodyLow, "just a moment") ||
+		strings.Contains(bodyLow, "checking your browser") ||
+		strings.Contains(bodyLow, "cf_chl_opt")
+}
+
+// RunLocalCheckup runs the full in-app verification suite with singleflight coalescing.
 func (m *CoreManager) RunLocalCheckup(ctx context.Context) LocalCheckupReport {
+	checkupInflightMu.Lock()
+	if ch := checkupInflightCh; ch != nil {
+		checkupInflightMu.Unlock()
+		select {
+		case <-ch:
+			checkupInflightMu.Lock()
+			res := checkupInflightRes
+			checkupInflightMu.Unlock()
+			return res
+		case <-ctx.Done():
+			return LocalCheckupReport{
+				Blacklists: []CheckupDNSBLItem{},
+				Services:   []CheckupServiceItem{},
+				Leaks:      []CheckupLeakItem{},
+				CheckedAt:  time.Now().Unix(),
+			}
+		}
+	}
+	ch := make(chan struct{})
+	checkupInflightCh = ch
+	checkupInflightMu.Unlock()
+
+	runCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	rep := m.runLocalCheckupOnce(runCtx)
+	cancel()
+
+	checkupInflightMu.Lock()
+	checkupInflightRes = rep
+	checkupInflightCh = nil
+	close(ch)
+	checkupInflightMu.Unlock()
+	return rep
+}
+
+func (m *CoreManager) runLocalCheckupOnce(ctx context.Context) LocalCheckupReport {
 	splitCfg := m.GetRoutingSplitConfig()
+	st := m.Status(false)
+	smartActive := splitCfg.Mode == "smart" && st.FastAvailable
+
 	rep := LocalCheckupReport{
-		SplitMode: splitCfg.Mode,
-		CheckedAt: time.Now().Unix(),
+		Blacklists: []CheckupDNSBLItem{},
+		Services:   []CheckupServiceItem{},
+		Leaks:      []CheckupLeakItem{},
+		SplitMode:  splitCfg.Mode,
+		CheckedAt:  time.Now().Unix(),
+	}
+
+	if m == nil || !m.IsRunning() {
+		rep.IPPure = IPPureResult{
+			CheckedAt: rep.CheckedAt,
+			Error:     "内置加速内核未运行，请先启动后再进行全面体检",
+		}
+		rep.Leaks = []CheckupLeakItem{
+			{ID: "exit-lock", Label: "固定家宽出口核验", OK: false, Detail: "内置加速内核未运行"},
+			{ID: "ipv6-block", Label: "IPv6 泄漏阻断", OK: false, Detail: "内置加速内核未运行，未接管流量"},
+			{ID: "domestic-direct", Label: "国内直连分流", OK: false, Detail: "内置加速内核未运行"},
+			{ID: "kill-switch", Label: "AI/风控熔断守卫", OK: false, Detail: "内置加速内核未运行"},
+		}
+		return rep
 	}
 
 	// 1. Run IPPure purity check first (also yields exit IP for DNSBL & leak checks)
@@ -328,24 +498,24 @@ func (m *CoreManager) RunLocalCheckup(ctx context.Context) LocalCheckupReport {
 
 	rep.Services = make([]CheckupServiceItem, len(probes))
 	var wg sync.WaitGroup
+	proxyURL := m.localMixedProxyURL()
 
-	// Concurrent DNSBL check
+	// Concurrent DNSBL check (via DoH over proxy so Fake-IP never hijacks it)
 	if ippure.OK && ippure.IP != "" {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			rep.Blacklists, rep.ListedCount = checkDNSBLForIP(ctx, ippure.IP)
+			rep.Blacklists, rep.ListedCount = checkDNSBLForIP(ctx, proxyURL, ippure.IP)
 		}()
 	}
 
 	// Concurrent local-proxy service unlock probes
-	proxyURL := m.localMixedProxyURL()
 	for i, pr := range probes {
 		wg.Add(1)
 		go func(idx int, p probeDef) {
 			defer wg.Done()
 			track := "guard"
-			if splitCfg.Mode == "smart" && !isDomainProtectedBySmartSplit(p.host, splitCfg.CustomDomains) {
+			if smartActive && !isDomainProtectedBySmartSplit(p.host, splitCfg.CustomDomains) {
 				track = "fast"
 			}
 			item := CheckupServiceItem{
@@ -385,18 +555,18 @@ func (m *CoreManager) RunLocalCheckup(ctx context.Context) LocalCheckupReport {
 			case p.id == "openai" && (resp.StatusCode == 401 || resp.StatusCode == 200):
 				item.Status = "ok"
 				item.Note = "API 正常可达"
-			case p.id == "cursor" && resp.StatusCode > 0 && resp.StatusCode < 500 && resp.StatusCode != 451:
+			case p.id == "cursor" && resp.StatusCode > 0 && resp.StatusCode < 500 && resp.StatusCode != 451 && resp.StatusCode != 403:
 				item.Status = "ok"
 				item.Note = "服务可达 (HTTP " + strconv.Itoa(resp.StatusCode) + ")"
 			case resp.StatusCode >= 200 && resp.StatusCode < 400:
 				item.Status = "ok"
 				item.Note = "正常解锁 (HTTP " + strconv.Itoa(resp.StatusCode) + ")"
-			case resp.StatusCode == 403 && (strings.Contains(bodyLow, "cloudflare") || strings.Contains(bodyLow, "just a moment")):
+			case resp.StatusCode == 403 && isCloudflareManagedChallenge(resp, bodyLow):
 				item.Status = "ok"
-				item.Note = "链路可达（浏览器鉴权页）"
+				item.Note = "链路可达（CF 浏览器鉴权）"
 			default:
 				item.Status = "blocked"
-				item.Note = fmt.Sprintf("返回 HTTP %d", resp.StatusCode)
+				item.Note = fmt.Sprintf("拦截或受限 (HTTP %d)", resp.StatusCode)
 			}
 			rep.Services[idx] = item
 		}(i, pr)
@@ -409,24 +579,38 @@ func (m *CoreManager) RunLocalCheckup(ctx context.Context) LocalCheckupReport {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		// Direct domestic connectivity test (bypass proxy)
-		dc := &http.Client{Timeout: 4 * time.Second, Transport: &http.Transport{Proxy: nil}}
+		// Probe domestic endpoint THROUGH local Mihomo proxy to verify China DIRECT rule works cleanly.
+		c := localProxyHTTPClient(proxyURL, 4*time.Second)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://connect.rom.miui.com/generate_204", nil)
+		if err != nil {
+			return
+		}
 		t0 := time.Now()
-		resp, err := dc.Get("https://connect.rom.miui.com/generate_204")
+		resp, err := c.Do(req)
 		domesticMs = int(time.Since(t0).Milliseconds())
 		if err == nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
 			_ = resp.Body.Close()
 			domesticOK = resp.StatusCode == 204 || resp.StatusCode == 200
 		}
 	}()
 	go func() {
 		defer wg.Done()
-		// Verify public IPv6 cannot leak via proxy (should fail/reject)
+		// Verify public IPv6 cannot leak via proxy (requires active core + IPv6 REJECT rule + probe blocked).
+		if !st.IPv6Rejected {
+			ipv6BlockedOK = false
+			return
+		}
 		c := localProxyHTTPClient(proxyURL, 3*time.Second)
-		resp, err := c.Get("https://api6.ipify.org")
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api6.ipify.org", nil)
 		if err != nil {
-			ipv6BlockedOK = true
+			return
+		}
+		resp, err := c.Do(req)
+		if err != nil {
+			ipv6BlockedOK = m.IsRunning()
 		} else {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 512))
 			_ = resp.Body.Close()
 			ipv6BlockedOK = resp.StatusCode >= 400
 		}
@@ -436,6 +620,12 @@ func (m *CoreManager) RunLocalCheckup(ctx context.Context) LocalCheckupReport {
 
 	expExit := strings.TrimSpace(expectedExit)
 	exitMatch := ippure.OK && (expExit == "" || ippure.IP == expExit)
+	killSwitchOK := m.IsRunning() && !st.ExitGuardBlocked && (expExit == "" || exitMatch)
+	exitLabel := "固定家宽"
+	if expExit != "" {
+		exitLabel = "固定出口 " + expExit
+	}
+
 	rep.Leaks = []CheckupLeakItem{
 		{
 			ID:     "exit-lock",
@@ -443,7 +633,7 @@ func (m *CoreManager) RunLocalCheckup(ctx context.Context) LocalCheckupReport {
 			OK:     exitMatch,
 			Detail: func() string {
 				if !ippure.OK {
-					return "出口检测未完成"
+					return "出口检测未完成：" + ippure.Error
 				}
 				if expExit != "" && ippure.IP != expExit {
 					return fmt.Sprintf("当前出口 %s，与预期 %s 不一致", ippure.IP, expExit)
@@ -459,6 +649,9 @@ func (m *CoreManager) RunLocalCheckup(ctx context.Context) LocalCheckupReport {
 				if ipv6BlockedOK {
 					return "公网 IPv6 已强制拦截（仅放行本机与专网）"
 				}
+				if !st.IPv6Rejected {
+					return "未检测到 IPv6 阻断规则，请同步订阅或重启内核"
+				}
 				return "检测到公网 IPv6 可达，建议检查防泄漏规则"
 			}(),
 		},
@@ -468,7 +661,7 @@ func (m *CoreManager) RunLocalCheckup(ctx context.Context) LocalCheckupReport {
 			OK:     domesticOK,
 			Detail: func() string {
 				if domesticOK {
-					return fmt.Sprintf("国内直连正常（%d ms），未绕道海外", domesticMs)
+					return fmt.Sprintf("经代理规则命中直连（%d ms），国内站点未绕道海外", domesticMs)
 				}
 				return "国内直连探测超时"
 			}(),
@@ -476,12 +669,18 @@ func (m *CoreManager) RunLocalCheckup(ctx context.Context) LocalCheckupReport {
 		{
 			ID:     "kill-switch",
 			Label:  "AI/风控熔断守卫",
-			OK:     true,
+			OK:     killSwitchOK,
 			Detail: func() string {
-				if splitCfg.Mode == "smart" {
-					return "双轨智能分流中：AI/风控锁死家宽 144 并受熔断保护，普通外网走极速单跳"
+				if st.ExitGuardBlocked {
+					return "出口熔断已触发（SR-EXIT-GUARD = REJECT），正在阻断非预期外网流量"
 				}
-				return "全局家宽模式：所有外网受 SR-EXIT-GUARD 熔断保护"
+				if smartActive {
+					return fmt.Sprintf("双轨智能分流生效中：AI/风控锁死 %s 并阻断 QUIC，其余外网走极速单跳", exitLabel)
+				}
+				if splitCfg.Mode == "smart" && !st.FastAvailable {
+					return fmt.Sprintf("订阅缺少单跳节点，已自动降级为全局模式（全部外网受 %s 保护）", exitLabel)
+				}
+				return fmt.Sprintf("全局家宽模式：所有外网受 %s 熔断保护", exitLabel)
 			}(),
 		},
 	}

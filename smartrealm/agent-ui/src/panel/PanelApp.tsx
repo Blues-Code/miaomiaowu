@@ -461,13 +461,15 @@ export function PanelApp() {
   }, []);
 
   const doAction = useCallback(
-    async (action: string, tip?: string, extra?: Record<string, unknown>) => {
+    async (action: string, tip?: string, extra?: Record<string, unknown>): Promise<boolean> => {
       if (tip) showToast(tip);
       try {
         await apiPost('/api/action', { action, ...(extra || {}) });
         window.setTimeout(refreshNow, 450);
+        return true;
       } catch (err) {
         showToast(err instanceof Error ? err.message : '操作失败', true);
+        return false;
       }
     },
     [refreshNow, showToast],
@@ -606,16 +608,23 @@ export function PanelApp() {
     }
     if (proxyPendingTimerRef.current) window.clearTimeout(proxyPendingTimerRef.current);
     proxyPendingTimerRef.current = window.setTimeout(() => setProxyPowerPending(null), 10000);
+    let req: Promise<boolean>;
     if (builtinOn) {
       setProxyPowerPending('stopping');
-      doAction('stopCore', '正在关闭内置加速引擎…');
+      req = doAction('stopCore', '正在关闭内置加速引擎…');
     } else if (cur.online) {
       setProxyPowerPending('migrating');
-      doAction('migrateCore', '正在平滑切换至内置加速引擎…');
+      req = doAction('migrateCore', '正在平滑切换至内置加速引擎…');
     } else {
       setProxyPowerPending('starting');
-      doAction('startCore', '正在启动内置加速引擎…');
+      req = doAction('startCore', '正在启动内置加速引擎…');
     }
+    void req.then((ok) => {
+      if (!ok) {
+        setProxyPowerPending(null);
+        if (proxyPendingTimerRef.current) window.clearTimeout(proxyPendingTimerRef.current);
+      }
+    });
     window.setTimeout(refreshNow, 500);
     window.setTimeout(refreshNow, 1300);
   }, [doAction, proxyPowerPending, refreshNow, showToast]);
@@ -632,10 +641,15 @@ export function PanelApp() {
     setHostRemotePending(willStart ? 'starting' : 'stopping');
     if (hostRemoteTimerRef.current) window.clearTimeout(hostRemoteTimerRef.current);
     hostRemoteTimerRef.current = window.setTimeout(() => setHostRemotePending(null), 12000);
-    doAction(
+    void doAction(
       willStart ? 'startRemote' : 'stopRemote',
       willStart ? '正在后台静默开启远程协助…' : '正在关闭本机远程被控…',
-    );
+    ).then((ok) => {
+      if (!ok) {
+        setHostRemotePending(null);
+        if (hostRemoteTimerRef.current) window.clearTimeout(hostRemoteTimerRef.current);
+      }
+    });
     window.setTimeout(refreshNow, 450);
     window.setTimeout(refreshNow, 1100);
     window.setTimeout(refreshNow, 1900);

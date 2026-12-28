@@ -179,10 +179,10 @@ type trayCallbacks struct {
 	OnSeverGuardConns      func() int
 	GetSecurityEvents      func() []securityEventItem
 	OnClearSecurityEvents  func()
-	GetRoutingSplit        func() (RoutingSplitConfig, []AppCandidate, bool, string)
-	OnSetRoutingSplit      func(next RoutingSplitConfig) error
-	OnFetchIPPure          func(refresh bool) IPPureResult
-	OnRunCheckup           func() LocalCheckupReport
+	GetRoutingSplit        func(ctx context.Context) (RoutingSplitConfig, []AppCandidate, bool, string)
+	OnSetRoutingSplit      func(ctx context.Context, next RoutingSplitConfig) error
+	OnFetchIPPure          func(ctx context.Context, refresh bool) IPPureResult
+	OnRunCheckup           func(ctx context.Context) LocalCheckupReport
 	OnStopCore          func()
 	OnMigrateCore       func()
 	OnToggleSysProxy    func()
@@ -1949,12 +1949,21 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Method == http.MethodGet {
-			var splitCfg RoutingSplitConfig
-			var apps []AppCandidate
+			splitCfg := RoutingSplitConfig{Mode: "global", CustomDomains: []string{}, AppRules: []AppRouteRule{}}
+			apps := []AppCandidate{}
 			var fastAvail bool
 			var fastNode string
 			if cb.GetRoutingSplit != nil {
-				splitCfg, apps, fastAvail, fastNode = cb.GetRoutingSplit()
+				splitCfg, apps, fastAvail, fastNode = cb.GetRoutingSplit(r.Context())
+				if splitCfg.CustomDomains == nil {
+					splitCfg.CustomDomains = []string{}
+				}
+				if splitCfg.AppRules == nil {
+					splitCfg.AppRules = []AppRouteRule{}
+				}
+				if apps == nil {
+					apps = []AppCandidate{}
+				}
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"config":        splitCfg,
@@ -1977,17 +1986,26 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "分流配置暂不可用"})
 				return
 			}
-			if err := cb.OnSetRoutingSplit(req); err != nil {
+			if err := cb.OnSetRoutingSplit(r.Context(), req); err != nil {
 				w.WriteHeader(http.StatusBadRequest)
 				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
 				return
 			}
-			var updated RoutingSplitConfig
-			var apps []AppCandidate
+			updated := RoutingSplitConfig{Mode: "global", CustomDomains: []string{}, AppRules: []AppRouteRule{}}
+			apps := []AppCandidate{}
 			var fastAvail bool
 			var fastNode string
 			if cb.GetRoutingSplit != nil {
-				updated, apps, fastAvail, fastNode = cb.GetRoutingSplit()
+				updated, apps, fastAvail, fastNode = cb.GetRoutingSplit(r.Context())
+				if updated.CustomDomains == nil {
+					updated.CustomDomains = []string{}
+				}
+				if updated.AppRules == nil {
+					updated.AppRules = []AppRouteRule{}
+				}
+				if apps == nil {
+					apps = []AppCandidate{}
+				}
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"ok":            true,
@@ -2014,7 +2032,7 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "IPPure 检测暂不可用"})
 			return
 		}
-		res := cb.OnFetchIPPure(refresh)
+		res := cb.OnFetchIPPure(r.Context(), refresh)
 		_ = json.NewEncoder(w).Encode(res)
 	})
 
@@ -2030,7 +2048,7 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "安全体检暂不可用"})
 			return
 		}
-		rep := cb.OnRunCheckup()
+		rep := cb.OnRunCheckup(r.Context())
 		_ = json.NewEncoder(w).Encode(rep)
 	})
 
@@ -2460,11 +2478,15 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			}
 		case "setSSFPMode":
 			if cb.OnSetSSFPMode == nil || req.Enabled == nil {
-				http.Error(w, "ssfp toggle unavailable", http.StatusBadRequest)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "抗指纹切换暂不可用"})
 				return
 			}
 			if err := cb.OnSetSSFPMode(*req.Enabled); err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
 				return
 			}
 		case "severGuardConns":

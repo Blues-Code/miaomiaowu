@@ -27,13 +27,22 @@ export async function apiPost<T extends Record<string, unknown> = Record<string,
     body: JSON.stringify(body || {}),
   });
   let data: Record<string, unknown> = {};
+  let rawText = '';
   try {
-    data = (await res.json()) as Record<string, unknown>;
+    rawText = await res.text();
+    if (rawText) {
+      data = JSON.parse(rawText) as Record<string, unknown>;
+    }
   } catch {
     // non-JSON body on error or empty 200
   }
   if (!res.ok || data.ok === false) {
-    const errMsg = typeof data.error === 'string' && data.error ? data.error : `请求失败 (${res.status})`;
+    const errMsg =
+      typeof data.error === 'string' && data.error
+        ? data.error
+        : rawText.trim() && rawText.trim().length < 200
+          ? rawText.trim()
+          : `请求失败 (${res.status})`;
     throw new Error(errMsg);
   }
   return data as T;

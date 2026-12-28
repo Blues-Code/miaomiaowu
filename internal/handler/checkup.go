@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -61,25 +62,84 @@ type ipQualityResp struct {
 	CheckedAt   int64              `json:"checkedAt"`
 }
 
+const maxIPQualityCacheEntries = 512
+
+type ipQualityInflightCall struct {
+	done chan struct{}
+	resp ipQualityResp
+}
+
 var (
 	ipQualityCacheMu sync.RWMutex
 	ipQualityCache   = map[string]struct {
 		resp      ipQualityResp
 		expiresAt time.Time
 	}{}
+	ipQualityInflightMu sync.Mutex
+	ipQualityInflight   = map[string]*ipQualityInflightCall{}
+
+	serverIPPureMu      sync.Mutex
+	serverIPPureCached  *checkupIPPureInfo
+	serverIPPureExpires time.Time
+
+	unlockCacheMu      sync.Mutex
+	unlockCachedItems  []unlockItem
+	unlockCachedAt     int64
+	unlockCacheExpires time.Time
+	unlockInflightCh   chan struct{}
+
+	checkupDomainRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
 )
 
+func resolveServerExitTarget() string {
+	if v := strings.TrimSpace(os.Getenv("SMARTREALM_EXIT_IP")); v != "" {
+		return v
+	}
+	return strings.TrimSpace(os.Getenv("SMARTREALM_TARGET_IP"))
+}
+
+func isCGNATIP(ip net.IP) bool {
+	if ip4 := ip.To4(); ip4 != nil {
+		return ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127
+	}
+	return false
+}
+
+func isPublicRoutableIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() || isCGNATIP(ip) {
+		return false
+	}
+	return true
+}
+
+func isTrustedProxyAddr(remoteAddr string) bool {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(remoteAddr))
+	if err != nil {
+		host = strings.TrimSpace(remoteAddr)
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return false
+	}
+	return ip.IsLoopback() || ip.IsPrivate()
+}
+
 func clientRemoteIP(r *http.Request) string {
-	for _, h := range []string{"CF-Connecting-IP", "X-Real-IP", "X-Forwarded-For"} {
-		v := strings.TrimSpace(r.Header.Get(h))
-		if v == "" {
-			continue
-		}
-		if idx := strings.Index(v, ","); idx >= 0 {
-			v = strings.TrimSpace(v[:idx])
-		}
-		if ip := net.ParseIP(v); ip != nil && !ip.IsLoopback() && !ip.IsPrivate() {
-			return ip.String()
+	if isTrustedProxyAddr(r.RemoteAddr) {
+		for _, h := range []string{"CF-Connecting-IP", "X-Real-IP", "X-Forwarded-For"} {
+			v := strings.TrimSpace(r.Header.Get(h))
+			if v == "" {
+				continue
+			}
+			if idx := strings.Index(v, ","); idx >= 0 {
+				v = strings.TrimSpace(v[:idx])
+			}
+			if ip := net.ParseIP(v); isPublicRoutableIP(ip) {
+				return ip.String()
+			}
 		}
 	}
 	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
@@ -89,6 +149,51 @@ func clientRemoteIP(r *http.Request) string {
 		}
 	}
 	return strings.TrimSpace(r.RemoteAddr)
+}
+
+func fetchServerIPPure(ctx context.Context, wantIP string) *checkupIPPureInfo {
+	target := resolveServerExitTarget()
+	if target != "" && wantIP != target {
+		return nil
+	}
+	serverIPPureMu.Lock()
+	if serverIPPureCached != nil && time.Now().Before(serverIPPureExpires) {
+		cp := *serverIPPureCached
+		serverIPPureMu.Unlock()
+		if strings.TrimSpace(cp.IP) == wantIP {
+			return &cp
+		}
+		return nil
+	}
+	serverIPPureMu.Unlock()
+
+	c := &http.Client{Timeout: 4 * time.Second}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://my.ippure.com/v1/info", nil)
+	if err != nil {
+		return nil
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := c.Do(req)
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil
+	}
+	var d checkupIPPureInfo
+	if json.NewDecoder(io.LimitReader(resp.Body, 32<<10)).Decode(&d) != nil || strings.TrimSpace(d.IP) == "" {
+		return nil
+	}
+	serverIPPureMu.Lock()
+	cp := d
+	serverIPPureCached = &cp
+	serverIPPureExpires = time.Now().Add(5 * time.Minute)
+	serverIPPureMu.Unlock()
+	if strings.TrimSpace(d.IP) == wantIP {
+		return &d
+	}
+	return nil
 }
 
 func fetchIPIntel(ctx context.Context, ip string) checkupIPInfo {
@@ -240,6 +345,20 @@ func computeIPQuality(ctx context.Context, ip string) ipQualityResp {
 	}
 	ipQualityCacheMu.RUnlock()
 
+	ipQualityInflightMu.Lock()
+	if call, ok := ipQualityInflight[ip]; ok {
+		ipQualityInflightMu.Unlock()
+		select {
+		case <-call.done:
+			return call.resp
+		case <-ctx.Done():
+			return ipQualityResp{Info: checkupIPInfo{IP: ip}, CheckedAt: time.Now().Unix()}
+		}
+	}
+	call := &ipQualityInflightCall{done: make(chan struct{})}
+	ipQualityInflight[ip] = call
+	ipQualityInflightMu.Unlock()
+
 	var info checkupIPInfo
 	var bls []dnsblResult
 	var ippure *checkupIPPureInfo
@@ -255,24 +374,7 @@ func computeIPQuality(ctx context.Context, ip string) ipQualityResp {
 	}()
 	go func() {
 		defer wg.Done()
-		c := &http.Client{Timeout: 4 * time.Second}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://my.ippure.com/v1/info", nil)
-		if err != nil {
-			return
-		}
-		req.Header.Set("Accept", "application/json")
-		resp, err := c.Do(req)
-		if err != nil {
-			return
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			return
-		}
-		var d checkupIPPureInfo
-		if json.NewDecoder(io.LimitReader(resp.Body, 32<<10)).Decode(&d) == nil && strings.TrimSpace(d.IP) == ip {
-			ippure = &d
-		}
+		ippure = fetchServerIPPure(ctx, ip)
 	}()
 	wg.Wait()
 
@@ -351,12 +453,32 @@ func computeIPQuality(ctx context.Context, ip string) ipQualityResp {
 		CheckedAt:   time.Now().Unix(),
 	}
 
+	now := time.Now()
 	ipQualityCacheMu.Lock()
+	if len(ipQualityCache) >= maxIPQualityCacheEntries {
+		for k, v := range ipQualityCache {
+			if now.After(v.expiresAt) {
+				delete(ipQualityCache, k)
+			}
+		}
+		for len(ipQualityCache) >= maxIPQualityCacheEntries {
+			for k := range ipQualityCache {
+				delete(ipQualityCache, k)
+				break
+			}
+		}
+	}
 	ipQualityCache[ip] = struct {
 		resp      ipQualityResp
 		expiresAt time.Time
-	}{resp: resp, expiresAt: time.Now().Add(5 * time.Minute)}
+	}{resp: resp, expiresAt: now.Add(5 * time.Minute)}
 	ipQualityCacheMu.Unlock()
+
+	call.resp = resp
+	ipQualityInflightMu.Lock()
+	delete(ipQualityInflight, ip)
+	close(call.done)
+	ipQualityInflightMu.Unlock()
 	return resp
 }
 
@@ -368,6 +490,44 @@ type unlockItem struct {
 	HTTPCode  int    `json:"httpCode"`
 	LatencyMs int    `json:"latencyMs"`
 	Note      string `json:"note"`
+}
+
+func runUnlockChecksCached(ctx context.Context) ([]unlockItem, int64) {
+	unlockCacheMu.Lock()
+	if len(unlockCachedItems) > 0 && time.Now().Before(unlockCacheExpires) {
+		items := append([]unlockItem(nil), unlockCachedItems...)
+		checkedAt := unlockCachedAt
+		unlockCacheMu.Unlock()
+		return items, checkedAt
+	}
+	if ch := unlockInflightCh; ch != nil {
+		unlockCacheMu.Unlock()
+		select {
+		case <-ch:
+			unlockCacheMu.Lock()
+			items := append([]unlockItem(nil), unlockCachedItems...)
+			checkedAt := unlockCachedAt
+			unlockCacheMu.Unlock()
+			return items, checkedAt
+		case <-ctx.Done():
+			return []unlockItem{}, time.Now().Unix()
+		}
+	}
+	ch := make(chan struct{})
+	unlockInflightCh = ch
+	unlockCacheMu.Unlock()
+
+	items := runUnlockChecks(ctx)
+	checkedAt := time.Now().Unix()
+
+	unlockCacheMu.Lock()
+	unlockCachedItems = append([]unlockItem(nil), items...)
+	unlockCachedAt = checkedAt
+	unlockCacheExpires = time.Now().Add(45 * time.Second)
+	unlockInflightCh = nil
+	close(ch)
+	unlockCacheMu.Unlock()
+	return items, checkedAt
 }
 
 func runUnlockChecks(ctx context.Context) []unlockItem {
@@ -427,14 +587,29 @@ func runUnlockChecks(ctx context.Context) []unlockItem {
 				out[idx] = unlockItem{ID: item.id, Name: item.name, Group: item.group, Status: "timeout", LatencyMs: ms, Note: "连接超时或不可达"}
 				return
 			}
-			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
 			resp.Body.Close()
+			bodyLow := strings.ToLower(string(bodyBytes))
 
 			ok := false
 			for _, c := range item.okCodes {
 				if resp.StatusCode == c {
 					ok = true
 					break
+				}
+			}
+			// Do not blindly treat hard Cloudflare WAF/geo bans as OK on 403.
+			if ok && resp.StatusCode == http.StatusForbidden {
+				isCFChallenge := strings.EqualFold(strings.TrimSpace(resp.Header.Get("cf-mitigated")), "challenge") ||
+					strings.Contains(bodyLow, "just a moment") ||
+					strings.Contains(bodyLow, "checking your browser") ||
+					strings.Contains(bodyLow, "cf_chl_opt")
+				isHardBan := strings.Contains(bodyLow, "sorry, you have been blocked") ||
+					strings.Contains(bodyLow, "unsupported_country") ||
+					strings.Contains(bodyLow, "error 1020") ||
+					strings.Contains(bodyLow, "error 1009")
+				if isHardBan || (!isCFChallenge && len(bodyLow) > 0 && strings.Contains(bodyLow, "access denied")) {
+					ok = false
 				}
 			}
 			status := "blocked"
@@ -591,7 +766,7 @@ func NewCheckupHandler() http.Handler {
 				"userAgent":  r.UserAgent(),
 				"protocol":   r.Proto,
 				"serverTime": time.Now().UTC().Format(time.RFC3339),
-				"exitTarget": strings.TrimSpace(os.Getenv("SMARTREALM_TARGET_IP")),
+				"exitTarget": resolveServerExitTarget(),
 			})
 			return
 
@@ -601,9 +776,9 @@ func NewCheckupHandler() http.Handler {
 			if ip == "" {
 				ip = clientRemoteIP(r)
 			}
-			if parsed := net.ParseIP(ip); parsed == nil || parsed.IsLoopback() || parsed.IsPrivate() {
+			if parsed := net.ParseIP(ip); !isPublicRoutableIP(parsed) {
 				// Fallback to exit server public IP if client came via loopback/docker
-				if target := strings.TrimSpace(os.Getenv("SMARTREALM_TARGET_IP")); target != "" {
+				if target := resolveServerExitTarget(); target != "" && r.URL.Query().Get("ip") == "" {
 					ip = target
 				} else {
 					writeError(w, http.StatusBadRequest, errors.New("请输入有效的公网 IP 地址"))
@@ -615,7 +790,7 @@ func NewCheckupHandler() http.Handler {
 
 		case r.Method == http.MethodGet && sub == "unlock":
 			w.Header().Set("Content-Type", "application/json")
-			items := runUnlockChecks(r.Context())
+			items, checkedAt := runUnlockChecksCached(r.Context())
 			okCount, blockedCount, timeoutCount := 0, 0, 0
 			for _, it := range items {
 				switch it.Status {
@@ -633,18 +808,24 @@ func NewCheckupHandler() http.Handler {
 				"blocked":   blockedCount,
 				"timeout":   timeoutCount,
 				"total":     len(items),
-				"checkedAt": time.Now().Unix(),
+				"checkedAt": checkedAt,
 			})
 			return
 
 		case r.Method == http.MethodGet && sub == "dns":
 			w.Header().Set("Content-Type", "application/json")
-			domain := strings.TrimSpace(r.URL.Query().Get("domain"))
+			domain := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("domain")))
 			if domain == "" {
 				domain = "cloudflare.com"
 			}
-			if len(domain) > 128 || strings.ContainsAny(domain, " /\\:@?") {
-				writeError(w, http.StatusBadRequest, errors.New("域名格式无效"))
+			domain = strings.TrimSuffix(domain, ".")
+			if len(domain) > 128 ||
+				!checkupDomainRe.MatchString(domain) ||
+				strings.HasSuffix(domain, ".local") ||
+				strings.HasSuffix(domain, ".internal") ||
+				strings.HasSuffix(domain, ".localhost") ||
+				strings.HasSuffix(domain, ".lan") {
+				writeError(w, http.StatusBadRequest, errors.New("请输入有效的公网域名"))
 				return
 			}
 			records, benches := runDNSBench(r.Context(), domain)

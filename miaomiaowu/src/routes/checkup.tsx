@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { createFileRoute, redirect } from '@tanstack/react-router'
 import {
   Activity,
@@ -320,9 +320,32 @@ function CheckupPage() {
 
   const [latencies, setLatencies] = useState<ServiceLatencyItem[]>([])
   const [speed, setSpeed] = useState<SpeedResult | null>(null)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   function setStep(key: string, st: StepState) {
+    if (!mountedRef.current) return
     setStepStates((prev) => ({ ...prev, [key]: st }))
+  }
+
+  function isPrivateOrMeshIPv4(ip: string): boolean {
+    const parts = ip.split('.').map((p) => Number(p))
+    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+      return false
+    }
+    const [a, b] = parts
+    if (a === 10 || a === 127 || a === 0) return true
+    if (a === 192 && b === 168) return true
+    if (a === 172 && b >= 16 && b <= 31) return true
+    if (a === 100 && b >= 64 && b <= 127) return true // RFC6598 CGNAT & SmartRealm/Tailscale Mesh
+    if (a === 169 && b === 254) return true // Link-local
+    return false
   }
 
   async function runWhoamiAndIP(): Promise<{ w: WhoamiInfo; iq: IPQualityResp | null }> {
@@ -346,13 +369,7 @@ function CheckupPage() {
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Unknown'
     const lang = navigator.language || 'zh-CN'
     const ipv6Supported = Boolean(ipv6Res && ipv6Res.includes(':'))
-    const publicWebrtc = webrtcIPs.filter(
-      (ip) =>
-        !ip.startsWith('10.') &&
-        !ip.startsWith('192.168.') &&
-        !ip.startsWith('172.') &&
-        !ip.startsWith('100.64.'),
-    )
+    const publicWebrtc = webrtcIPs.filter((ip) => !isPrivateOrMeshIPv4(ip))
     const webrtcLeak = Boolean(
       overseasIP && publicWebrtc.some((ip) => ip !== overseasIP),
     )
@@ -400,9 +417,11 @@ function CheckupPage() {
         detail: `${window.location.protocol.toUpperCase().replace(':', '')} · TLS 加密传输`,
       },
       {
-        label: 'IPv6 协议栈',
-        ok: ipv6Supported,
-        detail: ipv6Supported ? `已获取 IPv6：${ipv6Res}` : '当前为纯 IPv4 出口（常规代理推荐防 IPv6 泄露）',
+        label: 'IPv6 协议栈（防泄漏）',
+        ok: true,
+        detail: ipv6Supported
+          ? `已获取 IPv6：${ipv6Res}（请确认该 IPv6 归属代理出口而非本机宽带）`
+          : '当前为纯 IPv4 出口（已阻断公网 IPv6 防泄漏，符合安全推荐）',
       },
     ]
 
@@ -489,10 +508,12 @@ function CheckupPage() {
       const jitterMs = idleRtts.length > 1 ? Math.round(jSum / (idleRtts.length - 1)) : 0
 
       // 2. Download test (4MB) + concurrent loaded ping for Bufferbloat
+      const apiBase = (api.defaults.baseURL || '').replace(/\/+$/, '')
+      const authToken = useAuthStore.getState().auth.accessToken || ''
       const loadedRtts: number[] = []
       let downloading = true
       const bloatLoop = (async () => {
-        while (downloading) {
+        while (downloading && mountedRef.current) {
           const t0 = performance.now()
           try {
             await api.get('/api/checkup/ping')
@@ -506,32 +527,39 @@ function CheckupPage() {
 
       const downSamples: number[] = []
       const dlStart = performance.now()
-      const dlResp = await fetch('/api/checkup/speed/down?bytes=4194304', {
-        headers: { Authorization: useAuthStore.getState().auth.accessToken || '' },
-        cache: 'no-store',
-      })
-      const reader = dlResp.body?.getReader()
       let totalDown = 0
-      let sliceBytes = 0
-      let sliceAt = performance.now()
-      if (reader) {
-        while (true) {
-          const { done, value } = await reader.read()
-          if (done) break
-          totalDown += value.byteLength
-          sliceBytes += value.byteLength
-          const now = performance.now()
-          if (now - sliceAt >= 180) {
-            downSamples.push(
-              Math.round(((sliceBytes * 8) / ((now - sliceAt) / 1000) / 1_000_000) * 10) / 10,
-            )
-            sliceBytes = 0
-            sliceAt = now
+      try {
+        const dlResp = await fetch(`${apiBase}/api/checkup/speed/down?bytes=4194304`, {
+          headers: authToken ? { 'MM-Authorization': authToken } : {},
+          cache: 'no-store',
+        })
+        if (!dlResp.ok) {
+          throw new Error(`下载测速返回 HTTP ${dlResp.status}`)
+        }
+        const reader = dlResp.body?.getReader()
+        let sliceBytes = 0
+        let sliceAt = performance.now()
+        if (reader) {
+          while (mountedRef.current) {
+            const { done, value } = await reader.read()
+            if (done) break
+            totalDown += value.byteLength
+            sliceBytes += value.byteLength
+            const now = performance.now()
+            if (now - sliceAt >= 180) {
+              downSamples.push(
+                Math.round(((sliceBytes * 8) / ((now - sliceAt) / 1000) / 1_000_000) * 10) / 10,
+              )
+              sliceBytes = 0
+              sliceAt = now
+            }
           }
         }
+      } finally {
+        downloading = false
+        await bloatLoop
       }
-      downloading = false
-      await bloatLoop
+      if (!mountedRef.current) return
       const dlSec = Math.max(0.05, (performance.now() - dlStart) / 1000)
       const downMbps = Math.round(((totalDown * 8) / dlSec / 1_000_000) * 10) / 10
       if (downSamples.length < 2) downSamples.push(downMbps, downMbps)
@@ -542,12 +570,16 @@ function CheckupPage() {
       let totalUp = 0
       const upStart = performance.now()
       for (let i = 0; i < 4; i++) {
+        if (!mountedRef.current) return
         const c0 = performance.now()
-        await fetch('/api/checkup/speed/up', {
+        const upResp = await fetch(`${apiBase}/api/checkup/speed/up`, {
           method: 'POST',
-          headers: { Authorization: useAuthStore.getState().auth.accessToken || '' },
+          headers: authToken ? { 'MM-Authorization': authToken } : {},
           body: chunkBuf,
         })
+        if (!upResp.ok) {
+          throw new Error(`上传测速返回 HTTP ${upResp.status}`)
+        }
         const cSec = Math.max(0.02, (performance.now() - c0) / 1000)
         upSamples.push(Math.round(((chunkBuf.byteLength * 8) / cSec / 1_000_000) * 10) / 10)
         totalUp += chunkBuf.byteLength
@@ -604,28 +636,33 @@ function CheckupPage() {
     try {
       // Step 1: Identity, IP quality, DNS
       await Promise.all([runWhoamiAndIP(), runDNS()])
+      if (!mountedRef.current) return
       // Step 2: Unlock + Service latencies
       await Promise.all([runUnlock(), runLatencies()])
+      if (!mountedRef.current) return
       // Step 3: Speed & Bufferbloat (isolated at end so bandwidth saturation never skews latency/DNS)
       await runSpeedAndBloat()
+      if (!mountedRef.current) return
       setElapsedSec(Math.max(1, Math.round((performance.now() - t0) / 1000)))
       toast.success('网络透视全面体检已完成')
     } finally {
-      setRunningAll(false)
+      if (mountedRef.current) setRunningAll(false)
     }
   }
 
   async function handleCustomIPQuery() {
+    if (queryingIP) return
     const ip = customIP.trim()
     setQueryingIP(true)
     try {
       const res = await api.get(`/api/checkup/ip-quality${ip ? `?ip=${encodeURIComponent(ip)}` : ''}`)
+      if (!mountedRef.current) return
       setIpQuality(res.data as IPQualityResp)
       toast.success(`已完成 ${res.data?.info?.ip || ip} 的质量与黑名单探测`)
     } catch (err: any) {
-      toast.error(err?.response?.data?.error || '查询 IP 质量失败')
+      if (mountedRef.current) toast.error(err?.response?.data?.error || '查询 IP 质量失败')
     } finally {
-      setQueryingIP(false)
+      if (mountedRef.current) setQueryingIP(false)
     }
   }
 
@@ -717,7 +754,10 @@ function CheckupPage() {
 
   function copyVal(text: string, label: string) {
     if (!text) return
-    navigator.clipboard.writeText(text).then(() => toast.success(`已复制${label}`))
+    navigator.clipboard
+      .writeText(text)
+      .then(() => toast.success(`已复制${label}`))
+      .catch(() => toast.error('复制失败，请手动复制'))
   }
 
   return (
@@ -1057,9 +1097,13 @@ function CheckupPage() {
                   <div className={s.metricTile}>
                     <span>最快 DoH</span>
                     <strong>
-                      {dnsData?.resolvers?.length
-                        ? `${Math.min(...dnsData.resolvers.filter((r) => r.status === 'ok').map((r) => r.latencyMs))} ms`
-                        : '—'}
+                      {(() => {
+                        const okMs = (dnsData?.resolvers || [])
+                          .filter((r) => r.status === 'ok' && r.latencyMs > 0)
+                          .map((r) => r.latencyMs)
+                        if (!dnsData?.resolvers?.length) return '—'
+                        return okMs.length > 0 ? `${Math.min(...okMs)} ms` : '全部超时'
+                      })()}
                     </strong>
                   </div>
                   <div className={s.metricTile}>
@@ -1085,7 +1129,7 @@ function CheckupPage() {
                     重测网速 →
                   </Button>
                 </div>
-                <div className={s.metricGrid4} style={{ gridTemplateColumns: 'repeat(4, minmax(0, 1fr))' }}>
+                <div className={s.metricGrid4} style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))' }}>
                   <div className={s.metricTile}>
                     <span>下载速率</span>
                     <strong>{speed ? `${speed.downMbps} Mbps` : '—'}</strong>
@@ -1272,6 +1316,7 @@ function CheckupPage() {
                 size='sm'
                 variant='outline'
                 className='h-8 text-xs gap-1.5'
+                disabled={runningAll || stepStates.whoami === 'running'}
                 onClick={() => void runWhoamiAndIP()}
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${stepStates.whoami === 'running' ? 'animate-spin' : ''}`} />
@@ -1660,7 +1705,12 @@ function CheckupPage() {
                 <div className='space-y-4'>
                   <div className='grid gap-2 md:grid-cols-2'>
                     {[...dnsData.resolvers]
-                      .sort((a, b) => a.latencyMs - b.latencyMs)
+                      .sort((a, b) => {
+                        const aOk = a.status === 'ok' ? 0 : 1
+                        const bOk = b.status === 'ok' ? 0 : 1
+                        if (aOk !== bOk) return aOk - bOk
+                        return a.latencyMs - b.latencyMs
+                      })
                       .map((r) => (
                         <div key={r.name} className={s.checkRow}>
                           <div className='min-w-0'>
