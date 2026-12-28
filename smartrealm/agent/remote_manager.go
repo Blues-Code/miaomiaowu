@@ -186,6 +186,19 @@ func (r *RemoteManager) VerifyWebRemoteTicket(clientKey, deviceID, user string, 
 	}
 	msg := fmt.Sprintf("sr-web-remote-v1:%s:%s:%d:%s", hostDeviceID, user, exp, nonce)
 	if !ed25519.Verify(pub, []byte(msg), sig) {
+		r.mu.Lock()
+		st := r.authFails[clientKey]
+		if st == nil {
+			st = &authFailureState{}
+			r.authFails[clientKey] = st
+		}
+		st.count++
+		st.lastSeen = time.Now()
+		if st.count >= 5 {
+			st.lockedUntil = st.lastSeen.Add(60 * time.Second)
+			st.count = 0
+		}
+		r.mu.Unlock()
 		return false
 	}
 
@@ -193,6 +206,18 @@ func (r *RemoteManager) VerifyWebRemoteTicket(clientKey, deviceID, user string, 
 	if _, seen := r.webRemoteNonces[nonce]; seen {
 		r.mu.Unlock()
 		return false
+	}
+	if len(r.webRemoteNonces) >= 512 {
+		nowCheck := time.Now()
+		for k, t := range r.webRemoteNonces {
+			if nowCheck.After(t) {
+				delete(r.webRemoteNonces, k)
+			}
+		}
+		if len(r.webRemoteNonces) >= 512 {
+			r.mu.Unlock()
+			return false
+		}
 	}
 	r.webRemoteNonces[nonce] = time.Unix(exp, 0).Add(30 * time.Second)
 	delete(r.authFails, clientKey)

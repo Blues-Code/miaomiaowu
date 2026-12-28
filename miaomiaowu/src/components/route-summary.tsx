@@ -1967,17 +1967,35 @@ export function FleetSummary({
                             </span>
                           </td>
                           <td>
-                            <button
-                              type="button"
-                              className={s.stackEditBtn}
-                              onClick={() => {
-                                setEditingId(dev.device);
-                                setAliasInput(dev.alias ?? label);
-                              }}
-                            >
-                              <Pencil size={11} />
-                              备注
-                            </button>
+                            <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                              {online && (
+                                <button
+                                  type="button"
+                                  className={s.stackEditBtn}
+                                  title="手机/浏览器一键免密远程控制该电脑"
+                                  onClick={() =>
+                                    void navigate({
+                                      to: "/remote",
+                                      search: { device: dev.device, name: label },
+                                    })
+                                  }
+                                >
+                                  <Monitor size={11} />
+                                  远程
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className={s.stackEditBtn}
+                                onClick={() => {
+                                  setEditingId(dev.device);
+                                  setAliasInput(dev.alias ?? label);
+                                }}
+                              >
+                                <Pencil size={11} />
+                                备注
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       );

@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"unsafe"
 
@@ -24,8 +26,10 @@ type meshPTY interface {
 }
 
 type unixMeshPTY struct {
-	ptmx *os.File
-	cmd  *exec.Cmd
+	ptmx      *os.File
+	cmd       *exec.Cmd
+	exited    atomic.Bool
+	closeOnce sync.Once
 }
 
 func openUnixPTY() (ptmx *os.File, pts *os.File, err error) {
@@ -53,47 +57,71 @@ func openUnixPTY() (ptmx *os.File, pts *os.File, err error) {
 	return ptmx, pts, nil
 }
 
+// runPTYIoctl executes an ioctl via SyscallConn().Control so Go keeps ptmx in
+// non-blocking netpoller mode (avoiding ptmx.Fd() permanently forcing blocking I/O).
+func runPTYIoctl(ptmx *os.File, fn func(fd uintptr) error) error {
+	raw, err := ptmx.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var opErr error
+	if cerr := raw.Control(func(fd uintptr) {
+		opErr = fn(fd)
+	}); cerr != nil {
+		return cerr
+	}
+	return opErr
+}
+
 func ptsName(ptmx *os.File) (string, error) {
-	if runtime.GOOS == "darwin" {
-		// TIOCPTYGNAME = 0x40807453
-		var buf [128]byte
-		_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, ptmx.Fd(), uintptr(0x40807453), uintptr(unsafe.Pointer(&buf[0])))
-		if errno != 0 {
-			return "", errno
-		}
-		for i, b := range buf {
-			if b == 0 {
-				return string(buf[:i]), nil
+	var name string
+	err := runPTYIoctl(ptmx, func(fd uintptr) error {
+		if runtime.GOOS == "darwin" {
+			// macOS TIOCPTYGNAME = 0x40807453
+			var buf [128]byte
+			_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, fd, uintptr(0x40807453), uintptr(unsafe.Pointer(&buf[0])))
+			if errno != 0 {
+				return errno
 			}
+			for i, b := range buf {
+				if b == 0 {
+					name = string(buf[:i])
+					return nil
+				}
+			}
+			return errors.New("pty name unterminated")
 		}
-		return "", errors.New("pty name unterminated")
-	}
-	// Linux TIOCGPTN = 0x80045430
-	var n uint32
-	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, ptmx.Fd(), uintptr(0x80045430), uintptr(unsafe.Pointer(&n)))
-	if errno != 0 {
-		return "", errno
-	}
-	return fmt.Sprintf("/dev/pts/%d", n), nil
+		// Linux TIOCGPTN = 0x80045430
+		var n uint32
+		_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, fd, uintptr(0x80045430), uintptr(unsafe.Pointer(&n)))
+		if errno != 0 {
+			return errno
+		}
+		name = fmt.Sprintf("/dev/pts/%d", n)
+		return nil
+	})
+	return name, err
 }
 
 func unlockPTY(ptmx *os.File) error {
-	if runtime.GOOS == "darwin" {
-		// TIOCPTYGRANT = 0x20007454, TIOCPTYUNLK = 0x20007452
-		if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, ptmx.Fd(), uintptr(0x20007454), 0); errno != 0 {
-			return errno
+	return runPTYIoctl(ptmx, func(fd uintptr) error {
+		if runtime.GOOS == "darwin" {
+			// macOS TIOCPTYGRANT = 0x20007454, TIOCPTYUNLK = 0x20007452
+			if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, fd, uintptr(0x20007454), 0); errno != 0 {
+				return errno
+			}
+			if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, fd, uintptr(0x20007452), 0); errno != 0 {
+				return errno
+			}
+			return nil
 		}
-		if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, ptmx.Fd(), uintptr(0x20007452), 0); errno != 0 {
+		// Linux TIOCSPTLCK = 0x40045431
+		var zero int32
+		if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, fd, uintptr(0x40045431), uintptr(unsafe.Pointer(&zero))); errno != 0 {
 			return errno
 		}
 		return nil
-	}
-	// Linux TIOCSPTLCK = 0x40045431
-	var zero int32
-	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, ptmx.Fd(), uintptr(0x40045431), uintptr(unsafe.Pointer(&zero))); errno != 0 {
-		return errno
-	}
-	return nil
+	})
 }
 
 func defaultUnixShell() string {
@@ -122,9 +150,11 @@ func startMeshPTY(cols, rows uint16, execCmd string) (meshPTY, error) {
 	if rows == 0 {
 		rows = 30
 	}
-	_ = unix.IoctlSetWinsize(int(ptmx.Fd()), unix.TIOCSWINSZ, &unix.Winsize{
-		Row: rows,
-		Col: cols,
+	_ = runPTYIoctl(ptmx, func(fd uintptr) error {
+		return unix.IoctlSetWinsize(int(fd), unix.TIOCSWINSZ, &unix.Winsize{
+			Row: rows,
+			Col: cols,
+		})
 	})
 
 	shell := defaultUnixShell()
@@ -138,7 +168,11 @@ func startMeshPTY(cols, rows uint16, execCmd string) (meshPTY, error) {
 		cmd.Dir = home
 	}
 	env := append([]string{}, os.Environ()...)
-	env = append(env, "TERM=xterm-256color", "COLORTERM=truecolor", "LANG=en_US.UTF-8")
+	env = append(env, "TERM=xterm-256color", "COLORTERM=truecolor")
+	curLang := strings.TrimSpace(os.Getenv("LANG"))
+	if curLang == "" || curLang == "C" || curLang == "POSIX" {
+		env = append(env, "LANG=en_US.UTF-8")
+	}
 	cmd.Env = env
 	cmd.Stdin = pts
 	cmd.Stdout = pts
@@ -170,30 +204,44 @@ func (u *unixMeshPTY) Resize(cols, rows uint16) error {
 	if cols == 0 || rows == 0 {
 		return nil
 	}
-	return unix.IoctlSetWinsize(int(u.ptmx.Fd()), unix.TIOCSWINSZ, &unix.Winsize{
-		Row: rows,
-		Col: cols,
+	return runPTYIoctl(u.ptmx, func(fd uintptr) error {
+		return unix.IoctlSetWinsize(int(fd), unix.TIOCSWINSZ, &unix.Winsize{
+			Row: rows,
+			Col: cols,
+		})
 	})
 }
 
 func (u *unixMeshPTY) Wait() int {
 	err := u.cmd.Wait()
+	u.exited.Store(true)
 	if err == nil {
 		return 0
 	}
 	var ee *exec.ExitError
 	if errors.As(err, &ee) {
-		return ee.ExitCode()
+		if code := ee.ExitCode(); code >= 0 {
+			return code
+		}
+		if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+			return 128 + int(ws.Signal())
+		}
 	}
 	return 1
 }
 
 func (u *unixMeshPTY) Close() error {
-	if u.cmd != nil && u.cmd.Process != nil {
-		_ = u.cmd.Process.Kill()
-	}
-	if u.ptmx != nil {
-		return u.ptmx.Close()
-	}
-	return nil
+	var cerr error
+	u.closeOnce.Do(func() {
+		if !u.exited.Load() && u.cmd != nil && u.cmd.Process != nil && u.cmd.Process.Pid > 0 {
+			pid := u.cmd.Process.Pid
+			// Kill the entire session process group (-pid) so child processes never orphan & pin pts open
+			_ = syscall.Kill(-pid, syscall.SIGHUP)
+			_ = syscall.Kill(-pid, syscall.SIGKILL)
+		}
+		if u.ptmx != nil {
+			cerr = u.ptmx.Close()
+		}
+	})
+	return cerr
 }

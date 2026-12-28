@@ -33,6 +33,8 @@ type nativeViewerSession struct {
 	remoteAddr     string
 	conn           *websocket.Conn
 	extSendJSON    func(any)
+	onClose        func()
+	ctx            context.Context
 	cancel         context.CancelFunc
 	sendCh         chan []byte
 	wantH264       bool
@@ -1302,15 +1304,17 @@ func (h *nativeRemoteHost) handleWS(w http.ResponseWriter, r *http.Request) {
 
 // AddExternalWebSession registers a direct browser WebRTC session signaled over sr-signal
 // (no local loopback WS required; signaling callbacks flow through extSendJSON).
-func (h *nativeRemoteHost) AddExternalWebSession(parentCtx context.Context, peer string, extSendJSON func(any)) (*nativeViewerSession, error) {
+func (h *nativeRemoteHost) AddExternalWebSession(parentCtx context.Context, peer string, extSendJSON func(any), onClose func()) (*nativeViewerSession, error) {
 	sctx, cancel := context.WithCancel(parentCtx)
 	sess := &nativeViewerSession{
 		id:          "web-" + randomHexToken(6),
 		peer:        peer,
 		remoteAddr:  peer,
 		extSendJSON: extSendJSON,
+		onClose:     onClose,
+		ctx:         sctx,
 		cancel:      cancel,
-		sendCh:      make(chan []byte, 4),
+		sendCh:      nil, // WebRTC-only external session; never queue WS binary frames
 		wantH264:    h.driver.SupportsH264(),
 	}
 	sess.needKeyFrame.Store(true)
@@ -1329,7 +1333,6 @@ func (h *nativeRemoteHost) AddExternalWebSession(parentCtx context.Context, peer
 		return nil, err
 	}
 	h.driver.ForceKeyFrame()
-	_ = sctx
 	return sess, nil
 }
 
@@ -1343,6 +1346,7 @@ func (h *nativeRemoteHost) ServeAuthenticatedRelayWS(parentCtx context.Context, 
 		peer:       peer,
 		remoteAddr: peer,
 		conn:       conn,
+		ctx:        sctx,
 		cancel:     cancel,
 		sendCh:     make(chan []byte, 8),
 		wantH264:   false, // 443 WSS mobile fallback uses adaptive JPEG/Tile frames for instant decode on iOS/Android
@@ -1352,6 +1356,24 @@ func (h *nativeRemoteHost) ServeAuthenticatedRelayWS(parentCtx context.Context, 
 	h.mu.Lock()
 	h.sessions[sess.id] = sess
 	activeDisp := h.activeDispID
+	// If no other WebRTC H.264/H.265 viewer is connected, start directly in JPEG 30fps for low-overhead 443 relay
+	hasOtherRTC := false
+	for id, other := range h.sessions {
+		if id == sess.id || other.closed.Load() {
+			continue
+		}
+		if p := other.getRTCPeer(); p != nil && p.connected.Load() {
+			hasOtherRTC = true
+			break
+		}
+	}
+	if !hasOtherRTC {
+		h.capCfg.Codec = "jpeg"
+		if h.capCfg.FPS > 30 || h.capCfg.FPS <= 0 {
+			h.capCfg.FPS = 30
+		}
+		h.lastKeyFrame = nil
+	}
 	cfg := h.capCfg
 	if activeDisp != "" {
 		cfg.DisplayID = activeDisp
@@ -1656,6 +1678,9 @@ func (h *nativeRemoteHost) removeSessionWithClose(sid string, closeCode websocke
 		autoLock = sess.autoLockOnDisconnect.Load()
 		sess.closed.Store(true)
 		sess.closeRTCPeer()
+		if sess.onClose != nil {
+			go sess.onClose()
+		}
 		// Flush RFC 6455 close frame BEFORE canceling sctx (otherwise coder/websocket aborts TCP
 		// before writing 4001), and do it asynchronously so a blackholed peer cannot block DisconnectAllSessions.
 		go func(c *websocket.Conn, cancel context.CancelFunc) {
@@ -1806,8 +1831,13 @@ func (h *nativeRemoteHost) onEncodedFrame(f nativeFrame) {
 					}
 				}
 			}
-			// Legacy WebCodecs WS fallback only accepts H.264 (H.265 rides strictly over WebRTC RTP)
-			if f.Codec == remoteCodecH265 {
+			// External WebRTC-only sessions (conn == nil, sendCh == nil) never consume WS binary frames;
+			// skip sendCh so we never trigger an artificial keyframe storm!
+			if s.conn == nil || s.sendCh == nil {
+				continue
+			}
+			// Legacy WebCodecs WS fallback only accepts H.264 when the session wants H.264
+			if f.Codec == remoteCodecH265 || !s.wantH264 {
 				continue
 			}
 			if f.IsKey {
@@ -1839,6 +1869,9 @@ func (h *nativeRemoteHost) onEncodedFrame(f nativeFrame) {
 			continue
 		}
 		// JPEG / Tile mode: keep at most 1 frame in flight to prevent TCP bufferbloat.
+		if s.conn == nil || s.sendCh == nil {
+			continue
+		}
 		// If a Tile delta batch (codec=3) is dropped, require a clean full JPEG keyframe so dirty rects never stick.
 		if len(s.sendCh) > 0 && !f.IsKey {
 			if f.Codec == remoteCodecTileJPEG {
@@ -1887,7 +1920,7 @@ func (h *nativeRemoteHost) handleViewerMessage(ctx context.Context, sess *native
 func (h *nativeRemoteHost) handleControlMessage(ctx context.Context, sess *nativeViewerSession, raw []byte, reply func(any)) {
 	var msg struct {
 		Type      string   `json:"type"`
-		T         int64    `json:"t"`
+		T         float64  `json:"t"`
 		Codecs    []string `json:"codecs"`
 		DisplayID string   `json:"displayId"`
 		FPS       int      `json:"fps"`
@@ -1927,8 +1960,14 @@ func (h *nativeRemoteHost) handleControlMessage(ctx context.Context, sess *nativ
 		reply(map[string]any{"type": "pong", "t": msg.T})
 	case "rtc_offer":
 		seq := sess.offerSeq.Add(1)
+		// Immediately close any previous RTCPeer so incoming trickle ICE for the new offer buffers in pendingRTCICE
+		sess.closeRTCPeer()
+		sessCtx := ctx
+		if sess.ctx != nil {
+			sessCtx = sess.ctx
+		}
 		go func(sdp string, codecPref string, offerSeq uint64) {
-			ansSDP, negCodec, err := h.startWebRTCPeer(ctx, sess, sdp, codecPref, offerSeq)
+			ansSDP, negCodec, err := h.startWebRTCPeer(sessCtx, sess, sdp, codecPref, offerSeq)
 			if err != nil {
 				if errors.Is(err, errStaleRTCOffer) {
 					return

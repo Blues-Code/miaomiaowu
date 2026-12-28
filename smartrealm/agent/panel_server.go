@@ -192,7 +192,7 @@ type trayCallbacks struct {
 	OnMeshSetSharedPorts  func(ports []meshSharedPort) []meshSharedPort
 	OnMeshStartForward    func(peerIP, peerName string, remotePort int, label, proto string, openBrowser bool) (meshPortForwardInfo, error)
 	OnMeshStopForward     func(id string) bool
-	OnMeshOpenTerminal    func(peerIP, peerName, peerOS string) (string, int, error)
+	OnMeshOpenTerminal    func(peerIP, peerName, peerOS string) (string, int, bool, error)
 	OnMeshSendFile        func(ctx context.Context, peerIP, peerName, fileName, dest string, totalSize int64, body io.Reader) (meshFileTransferInfo, error)
 	OnMeshSetDropDir      func(dir string) (string, error)
 	OnMeshCancelTransfer  func(id string) bool
@@ -1960,13 +1960,13 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "终端通道暂不可用"})
 			return
 		}
-		sshCmd, lp, err := cb.OnMeshOpenTerminal(req.PeerIP, req.PeerName, req.PeerOS)
+		sshCmd, lp, launched, err := cb.OnMeshOpenTerminal(req.PeerIP, req.PeerName, req.PeerOS)
 		if err != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "sshCmd": sshCmd, "localPort": lp})
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "sshCmd": sshCmd, "localPort": lp, "launched": launched})
 	})
 
 	mux.HandleFunc("/api/mesh/send-file", func(w http.ResponseWriter, r *http.Request) {

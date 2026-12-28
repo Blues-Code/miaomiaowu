@@ -18,6 +18,7 @@ import (
 	"os/signal"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -34,6 +35,7 @@ const (
 	relayIdleTimeout   = 5 * time.Minute
 	relayPairTimeout   = 20 * time.Second
 	sessionTTL         = 2 * time.Minute
+	webSessionMaxTTL   = 12 * time.Hour
 	viewerReadTimeout  = 90 * time.Second
 )
 
@@ -120,11 +122,13 @@ func (v *viewerEntry) close() {
 
 type pendingSession struct {
 	id         string
+	mode       string
 	hostCode   string
 	host       *hostEntry
 	viewer     *viewerEntry
 	relayToken string
 	createdAt  time.Time
+	lastActive atomic.Int64
 }
 
 type relaySlot struct {
@@ -324,7 +328,16 @@ func (h *signalHub) startJanitor(ctx context.Context) {
 				var staleViewers []*viewerEntry
 				h.mu.Lock()
 				for sid, s := range h.sessions {
-					if now.Sub(s.createdAt) > sessionTTL {
+					expired := false
+					if s.mode == "web" {
+						last := time.Unix(0, s.lastActive.Load())
+						if now.Sub(last) > viewerReadTimeout+30*time.Second || now.Sub(s.createdAt) > webSessionMaxTTL {
+							expired = true
+						}
+					} else if now.Sub(s.createdAt) > sessionTTL {
+						expired = true
+					}
+					if expired {
 						delete(h.sessions, sid)
 						if s.viewer != nil {
 							staleViewers = append(staleViewers, s.viewer)
@@ -468,11 +481,28 @@ func (h *signalHub) handleHostWS(w http.ResponseWriter, r *http.Request, ip stri
 
 	defer func() {
 		entry.close()
+		var droppedViewers []*viewerEntry
 		h.mu.Lock()
 		if h.hosts[code] == entry {
 			delete(h.hosts, code)
 		}
+		for sid, s := range h.sessions {
+			if s.host == entry {
+				delete(h.sessions, sid)
+				if s.viewer != nil {
+					droppedViewers = append(droppedViewers, s.viewer)
+				}
+			}
+		}
 		h.mu.Unlock()
+		for _, v := range droppedViewers {
+			cls, _ := json.Marshal(signalMsg{Type: "close", SessionID: v.sessionID, Error: "目标电脑已断开远程服务"})
+			v.send(cls)
+			go func(ve *viewerEntry) {
+				time.Sleep(120 * time.Millisecond)
+				ve.close()
+			}(v)
+		}
 		log.Printf("signal: host disconnected code=%s", code)
 	}()
 
@@ -600,12 +630,14 @@ func (h *signalHub) handleViewerWS(w http.ResponseWriter, r *http.Request, ip st
 	}
 	sess := &pendingSession{
 		id:         sid,
+		mode:       mode,
 		hostCode:   target,
 		host:       host,
 		viewer:     viewer,
 		relayToken: relayTok,
 		createdAt:  time.Now(),
 	}
+	sess.lastActive.Store(time.Now().UnixNano())
 
 	h.mu.Lock()
 	h.sessions[sid] = sess
@@ -670,6 +702,7 @@ func (h *signalHub) handleViewerWS(w http.ResponseWriter, r *http.Request, ip st
 		if err != nil {
 			return
 		}
+		sess.lastActive.Store(time.Now().UnixNano())
 		var m signalMsg
 		if json.Unmarshal(data, &m) != nil {
 			continue
@@ -701,6 +734,8 @@ func (h *signalHub) handleViewerWS(w http.ResponseWriter, r *http.Request, ip st
 			h.mu.Unlock()
 			fwd, _ := json.Marshal(m)
 			host.send(fwd)
+			rdy, _ := json.Marshal(signalMsg{Type: "relay_ready", SessionID: sid})
+			viewer.send(rdy)
 		case "web_auth", "offer", "ice", "close":
 			fwd, _ := json.Marshal(m)
 			host.send(fwd)

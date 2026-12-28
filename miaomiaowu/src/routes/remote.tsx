@@ -80,7 +80,10 @@ interface RemoteDisplay {
 
 interface OverviewDevice {
   device: string
+  alias?: string
   displayName?: string
+  label?: string
+  os?: string
   received: number
   access?: {
     os?: string
@@ -92,6 +95,7 @@ interface OverviewDevice {
 
 interface OverviewResp {
   time: number
+  clients?: Record<string, { devices?: OverviewDevice[] }>
   devices?: OverviewDevice[]
 }
 
@@ -104,10 +108,11 @@ interface StickyMods {
 
 const DEFAULT_SIGNAL_WS = `${SR_CN_ENTRY_ORIGIN.replace(/^http/i, 'ws')}/remote-signal/ws`
 const DESKTOP_FRESH_SECS = 150
+const IME_SENTINEL = '\u200B'
 
 function isTouchPrimary(): boolean {
   if (typeof window === 'undefined') return false
-  return window.matchMedia?.('(pointer: coarse)').matches || 'ontouchstart' in window
+  return Boolean(window.matchMedia?.('(pointer: coarse)').matches)
 }
 
 function isStandalonePWA(): boolean {
@@ -129,7 +134,6 @@ function MobileWebRemotePage() {
   const search = Route.useSearch()
   const { auth } = useAuthStore()
 
-  // Lobby & manual code input
   const [manualCode, setManualCode] = useState('')
   const [activeTarget, setActiveTarget] = useState<{
     device?: string
@@ -158,14 +162,30 @@ function MobileWebRemotePage() {
   })
 
   const lobbyDevices = useMemo(() => {
-    const list = overview?.devices ?? []
+    const rawList: OverviewDevice[] = []
+    if (overview?.clients) {
+      for (const client of Object.values(overview.clients)) {
+        if (Array.isArray(client?.devices)) {
+          rawList.push(...client.devices)
+        }
+      }
+    }
+    if (Array.isArray(overview?.devices)) {
+      rawList.push(...overview.devices)
+    }
+    const dedup = new Map<string, OverviewDevice>()
+    for (const d of rawList) {
+      if (d?.device && !dedup.has(d.device)) {
+        dedup.set(d.device, d)
+      }
+    }
     const nowSec = overview?.time ?? Math.floor(Date.now() / 1000)
-    return [...list]
+    return Array.from(dedup.values())
       .map((d) => ({
         ...d,
         online: nowSec - d.received <= DESKTOP_FRESH_SECS,
-        label: d.displayName || d.access?.computer || d.device.slice(0, 8),
-        os: d.access?.os || '',
+        label: d.alias || d.displayName || d.label || d.access?.computer || d.device.slice(0, 8),
+        os: d.os || d.access?.os || '',
       }))
       .sort((a, b) => (b.online ? 1 : 0) - (a.online ? 1 : 0) || a.label.localeCompare(b.label))
   }, [overview])
@@ -313,7 +333,6 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const imeRef = useRef<HTMLTextAreaElement | null>(null)
 
-  // Session UI state
   const [targetName, setTargetName] = useState(initialName || code || device || '远程电脑')
   const [phase, setPhase] = useState<'connecting' | 'auth' | 'streaming' | 'error'>('connecting')
   const [statusText, setStatusText] = useState('正在申请安全加密连接…')
@@ -322,8 +341,7 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
   const [authCodeInput, setAuthCodeInput] = useState('')
   const [authSubmitting, setAuthSubmitting] = useState(false)
 
-  // Host metadata & live stats
-  const [hostPlatform, setHostPlatform] = useState<'darwin' | 'windows' | string>('darwin')
+  const [hostPlatform, setHostPlatform] = useState<string>('macos')
   const [displays, setDisplays] = useState<RemoteDisplay[]>([])
   const [activeDisplayId, setActiveDisplayId] = useState('')
   const [transportMode, setTransportMode] = useState<'webrtc' | 'relay'>('webrtc')
@@ -334,7 +352,6 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
   const [hostMuted, setHostMuted] = useState(false)
   const [qualityPreset, setQualityPreset] = useState<'smooth' | 'balanced' | 'ultra'>('balanced')
 
-  // Touch & UI chrome state
   const [touchMode, setTouchMode] = useState<'trackpad' | 'direct'>(() =>
     isTouchPrimary() ? 'trackpad' : 'direct',
   )
@@ -344,6 +361,7 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const [isFullscreen, setIsFullscreen] = useState(false)
+  const [keyboardInset, setKeyboardInset] = useState(0)
   const [stickyMods, setStickyMods] = useState<StickyMods>({
     meta: false,
     ctrl: false,
@@ -354,7 +372,6 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
     isTouchPrimary() ? '触控板模式：单指移动/轻点左键 · 长按右键 · 双指滚动/缩放' : '',
   )
 
-  // Zoom & Pan (for reading small desktop fonts on phone screens)
   const [zoom, setZoom] = useState(1)
   const [pan, setPan] = useState({ x: 0, y: 0 })
   const zoomRef = useRef(1)
@@ -362,7 +379,6 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
   zoomRef.current = zoom
   panRef.current = pan
 
-  // Virtual cursor normalized position (0..1) & tap ripple visual
   const cursorRef = useRef({ nx: 0.5, ny: 0.5 })
   const [cursorScreen, setCursorScreen] = useState<{ x: number; y: number; visible: boolean }>({
     x: 0,
@@ -371,7 +387,18 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
   })
   const [ripple, setRipple] = useState<{ x: number; y: number; right: boolean; id: number } | null>(null)
 
-  // Live transport refs
+  // Stable refs so state updates never trigger accidental WebRTC reconnects
+  const phaseRef = useRef(phase)
+  phaseRef.current = phase
+  const audioMutedRef = useRef(audioMuted)
+  audioMutedRef.current = audioMuted
+  const transportModeRef = useRef<'webrtc' | 'relay'>(transportMode)
+  transportModeRef.current = transportMode
+  const dragLockedRef = useRef(dragLocked)
+  dragLockedRef.current = dragLocked
+  const stickyModsRef = useRef<StickyMods>(stickyMods)
+  stickyModsRef.current = stickyMods
+
   const sigWsRef = useRef<WebSocket | null>(null)
   const relayWsRef = useRef<WebSocket | null>(null)
   const pcRef = useRef<RTCPeerConnection | null>(null)
@@ -381,36 +408,49 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
   const relayTokRef = useRef('')
   const signalBaseRef = useRef(DEFAULT_SIGNAL_WS)
   const iceServersRef = useRef<RTCIceServer[]>([])
-  const transportModeRef = useRef<'webrtc' | 'relay'>('webrtc')
   const frameCountRef = useRef(0)
   const lastMoveSentRef = useRef(0)
-  const dragLockedRef = useRef(false)
-  const stickyModsRef = useRef<StickyMods>(stickyMods)
+  const lastTouchEndTsRef = useRef(0)
   const imeComposingRef = useRef(false)
+  const lastCompositionEndTsRef = useRef(0)
   const sessionDeadRef = useRef(false)
+  const connectGenRef = useRef(0)
+  const manualAuthAttemptedRef = useRef(false)
   const fallbackTimerRef = useRef<number | null>(null)
+  const relayReadyTimerRef = useRef<number | null>(null)
+  const retryTimerRef = useRef<number | null>(null)
+  const pendingRelayDialRef = useRef(false)
   const decodingTileRef = useRef(false)
   const pendingTileRef = useRef<{ codec: number; payload: Uint8Array; w: number; h: number; tileCount: number } | null>(null)
 
-  dragLockedRef.current = dragLocked
-  stickyModsRef.current = stickyMods
-  transportModeRef.current = transportMode
-
-  // Auto-fade gesture hint after 4.5s
   useEffect(() => {
     if (!gestureHint) return
     const t = window.setTimeout(() => setGestureHint(''), 4500)
     return () => window.clearTimeout(t)
   }, [gestureHint])
 
-  // Track Fullscreen API state
   useEffect(() => {
     const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement))
     document.addEventListener('fullscreenchange', onFs)
     return () => document.removeEventListener('fullscreenchange', onFs)
   }, [])
 
-  // Send JSON control message over fastest available channel (DataChannel -> Relay WS)
+  // Lift bottom dock cleanly above iOS/Android soft keyboard when IME opens
+  useEffect(() => {
+    const vv = window.visualViewport
+    if (!vv) return
+    const update = () => {
+      const hidden = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop))
+      setKeyboardInset(hidden > 60 ? hidden : 0)
+    }
+    vv.addEventListener('resize', update)
+    vv.addEventListener('scroll', update)
+    return () => {
+      vv.removeEventListener('resize', update)
+      vv.removeEventListener('scroll', update)
+    }
+  }, [])
+
   const sendCtrl = useCallback((obj: Record<string, unknown>, isMove = false) => {
     const raw = JSON.stringify(obj)
     if (isMove) {
@@ -443,7 +483,27 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
     }
   }, [])
 
-  // Compute rendered content rectangle (letterbox-aware) for mapping screen <-> normalized (0..1)
+  // Shared JSON handler for both WebRTC ctrlDC and 443 WSS Relay
+  const handleCtrlJSON = useCallback((msg: Record<string, unknown>) => {
+    if (msg.type === 'hello') {
+      if (typeof msg.platform === 'string') setHostPlatform(msg.platform)
+      if (Array.isArray(msg.displays)) setDisplays(msg.displays as RemoteDisplay[])
+      if (typeof msg.activeDisplayId === 'string') setActiveDisplayId(msg.activeDisplayId)
+      if (typeof msg.hostMuted === 'boolean') setHostMuted(msg.hostMuted)
+    } else if (msg.type === 'pong' && typeof msg.t === 'number') {
+      setRttMs(Math.max(1, Math.round(performance.now() - msg.t)))
+    } else if (msg.type === 'clipboard' && typeof msg.text === 'string' && msg.text) {
+      void navigator.clipboard?.writeText(msg.text).catch(() => {})
+    } else if (msg.type === 'host_op_ack') {
+      if (msg.op === 'lock' && msg.ok) toast.success('目标电脑已锁屏')
+      if (msg.op === 'mute' && msg.ok) setHostMuted(true)
+      if (msg.op === 'unmute' && msg.ok) setHostMuted(false)
+    } else if (msg.type === 'error' && typeof msg.error === 'string') {
+      setErrMsg(msg.error)
+      setPhase('error')
+    }
+  }, [])
+
   const getContentRect = useCallback(() => {
     const el = transportModeRef.current === 'webrtc' ? videoRef.current : canvasRef.current
     if (!el) return null
@@ -479,6 +539,20 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
     })
   }, [getContentRect])
 
+  // Keep virtual cursor aligned whenever zoom, pan, viewport size, or orientation changes
+  useEffect(() => {
+    if (phase !== 'streaming') return
+    const raf = window.requestAnimationFrame(() => syncVirtualCursorScreen())
+    const onResize = () => window.requestAnimationFrame(() => syncVirtualCursorScreen())
+    window.addEventListener('resize', onResize)
+    window.addEventListener('orientationchange', onResize)
+    return () => {
+      window.cancelAnimationFrame(raf)
+      window.removeEventListener('resize', onResize)
+      window.removeEventListener('orientationchange', onResize)
+    }
+  }, [phase, zoom, pan, transportMode, syncVirtualCursorScreen])
+
   const triggerRipple = useCallback((x: number, y: number, right = false) => {
     setRipple({ x, y, right, id: Date.now() + Math.random() })
     window.setTimeout(() => {
@@ -486,67 +560,82 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
     }, 380)
   }, [])
 
-  // Render incoming binary JPEG / Tile-JPEG frames on 443 WSS Relay fallback
-  const decodeAndDrawTile = useCallback((pkt: { codec: number; payload: Uint8Array; w: number; h: number; tileCount: number }) => {
-    if (decodingTileRef.current) {
-      pendingTileRef.current = pkt
-      return
-    }
-    const cvs = canvasRef.current
-    if (!cvs) return
-    const ctx = cvs.getContext('2d', { alpha: false })
-    if (!ctx) return
-    decodingTileRef.current = true
-    const run = async () => {
-      try {
-        if (cvs.width !== pkt.w || cvs.height !== pkt.h) {
-          cvs.width = pkt.w
-          cvs.height = pkt.h
+  const decodeAndDrawTile = useCallback(
+    (pkt: { codec: number; payload: Uint8Array; w: number; h: number; tileCount: number }) => {
+      if (decodingTileRef.current) {
+        // If overwriting an unprocessed Windows Tile-JPEG delta, request a clean full keyframe so rects never corrupt
+        if (pendingTileRef.current && pendingTileRef.current.codec === 3 && pkt.codec === 3) {
+          sendCtrl({ type: 'keyframe' })
         }
-        if (pkt.codec === 2) {
-          const blob = new Blob([pkt.payload as BlobPart], { type: 'image/jpeg' })
-          const bmp = await createImageBitmap(blob)
-          ctx.drawImage(bmp, 0, 0, pkt.w, pkt.h)
-          bmp.close()
-        } else if (pkt.codec === 3) {
-          const dv = new DataView(pkt.payload.buffer, pkt.payload.byteOffset, pkt.payload.byteLength)
-          let off = 0
-          for (let i = 0; i < pkt.tileCount; i++) {
-            if (off + 12 > pkt.payload.byteLength) break
-            const x = dv.getUint16(off, false)
-            const y = dv.getUint16(off + 2, false)
-            const tw = dv.getUint16(off + 4, false)
-            const th = dv.getUint16(off + 6, false)
-            const len = dv.getUint32(off + 8, false)
-            off += 12
-            if (off + len > pkt.payload.byteLength) break
-            const slice = pkt.payload.subarray(off, off + len)
-            off += len
-            const blob = new Blob([slice as BlobPart], { type: 'image/jpeg' })
-            const bmp = await createImageBitmap(blob)
-            ctx.drawImage(bmp, x, y, tw, th)
-            bmp.close()
-          }
-        }
-        frameCountRef.current += 1
-      } catch {
-        // ignore decode glitch
-      } finally {
-        decodingTileRef.current = false
-        const next = pendingTileRef.current
-        pendingTileRef.current = null
-        if (next) decodeAndDrawTile(next)
+        pendingTileRef.current = pkt
+        return
       }
-    }
-    void run()
-  }, [])
+      const cvs = canvasRef.current
+      if (!cvs) return
+      const ctx = cvs.getContext('2d', { alpha: false })
+      if (!ctx) return
+      decodingTileRef.current = true
+      const run = async () => {
+        try {
+          if (cvs.width !== pkt.w || cvs.height !== pkt.h) {
+            cvs.width = pkt.w
+            cvs.height = pkt.h
+            window.requestAnimationFrame(() => syncVirtualCursorScreen())
+          }
+          if (pkt.codec === 2) {
+            const blob = new Blob([pkt.payload as BlobPart], { type: 'image/jpeg' })
+            const bmp = await createImageBitmap(blob)
+            ctx.drawImage(bmp, 0, 0, pkt.w, pkt.h)
+            bmp.close()
+          } else if (pkt.codec === 3) {
+            const dv = new DataView(pkt.payload.buffer, pkt.payload.byteOffset, pkt.payload.byteLength)
+            let off = 0
+            for (let i = 0; i < pkt.tileCount; i++) {
+              if (off + 12 > pkt.payload.byteLength) break
+              const x = dv.getUint16(off, false)
+              const y = dv.getUint16(off + 2, false)
+              const tw = dv.getUint16(off + 4, false)
+              const th = dv.getUint16(off + 6, false)
+              const len = dv.getUint32(off + 8, false)
+              off += 12
+              if (off + len > pkt.payload.byteLength) break
+              const slice = pkt.payload.subarray(off, off + len)
+              off += len
+              const blob = new Blob([slice as BlobPart], { type: 'image/jpeg' })
+              const bmp = await createImageBitmap(blob)
+              ctx.drawImage(bmp, x, y, tw, th)
+              bmp.close()
+            }
+          }
+          frameCountRef.current += 1
+        } catch {
+          // ignore decode glitch
+        } finally {
+          decodingTileRef.current = false
+          const next = pendingTileRef.current
+          pendingTileRef.current = null
+          if (next) decodeAndDrawTile(next)
+        }
+      }
+      void run()
+    },
+    [sendCtrl, syncVirtualCursorScreen],
+  )
 
-  // Cleanup all active connections cleanly
   const cleanupConnections = useCallback(() => {
     if (fallbackTimerRef.current) {
       window.clearTimeout(fallbackTimerRef.current)
       fallbackTimerRef.current = null
     }
+    if (relayReadyTimerRef.current) {
+      window.clearTimeout(relayReadyTimerRef.current)
+      relayReadyTimerRef.current = null
+    }
+    if (retryTimerRef.current) {
+      window.clearTimeout(retryTimerRef.current)
+      retryTimerRef.current = null
+    }
+    pendingRelayDialRef.current = false
     try {
       ctrlDCRef.current?.close()
     } catch {
@@ -582,26 +671,13 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
     relayWsRef.current = null
   }, [])
 
-  // Start 443 WSS Relay fallback (strict symmetric 4G/5G NATs where UDP P2P is blocked)
-  const startRelayFallback = useCallback(() => {
-    if (sessionDeadRef.current || relayWsRef.current) return
-    if (fallbackTimerRef.current) {
-      window.clearTimeout(fallbackTimerRef.current)
-      fallbackTimerRef.current = null
-    }
-    setStatusText('直连穿透受限，正在切换 443 加密中继…')
-    try {
-      pcRef.current?.close()
-    } catch {
-      // ignore
-    }
-    pcRef.current = null
-    ctrlDCRef.current = null
-    moveDCRef.current = null
-
-    const sigWs = sigWsRef.current
-    if (sigWs && sigWs.readyState === WebSocket.OPEN) {
-      sigWs.send(JSON.stringify({ type: 'relay_fallback', sessionId: sidRef.current }))
+  // Open the 443 WSS /relay socket once sr-signal confirms relay_ready (prevents 403 race!)
+  const openRelaySocket = useCallback(() => {
+    if (sessionDeadRef.current || relayWsRef.current || !pendingRelayDialRef.current) return
+    pendingRelayDialRef.current = false
+    if (relayReadyTimerRef.current) {
+      window.clearTimeout(relayReadyTimerRef.current)
+      relayReadyTimerRef.current = null
     }
 
     const relayBase = signalBaseRef.current.replace(/\/ws(\?.*)?$/, '/relay')
@@ -611,32 +687,23 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
     relayWsRef.current = rws
 
     rws.onopen = () => {
-      if (sessionDeadRef.current) {
+      if (sessionDeadRef.current || relayWsRef.current !== rws) {
         rws.close()
         return
       }
+      transportModeRef.current = 'relay'
       setTransportMode('relay')
       setTransportLabel('443 中继')
       setPhase('streaming')
-      rws.send(JSON.stringify({ type: 'hello', codecs: ['jpeg'], fps: 30, maxMbps: 6 }))
+      rws.send(JSON.stringify({ type: 'hello', codecs: ['jpeg'], fps: 30, maxMbps: 6, maxWidth: 1920, maxHeight: 1080 }))
       window.setTimeout(() => syncVirtualCursorScreen(), 250)
     }
 
     rws.onmessage = (ev) => {
+      if (relayWsRef.current !== rws) return
       if (typeof ev.data === 'string') {
         try {
-          const msg = JSON.parse(ev.data) as Record<string, unknown>
-          if (msg.type === 'hello') {
-            if (typeof msg.platform === 'string') setHostPlatform(msg.platform)
-            if (Array.isArray(msg.displays)) setDisplays(msg.displays as RemoteDisplay[])
-            if (typeof msg.activeDisplayId === 'string') setActiveDisplayId(msg.activeDisplayId)
-            if (typeof msg.hostMuted === 'boolean') setHostMuted(msg.hostMuted)
-          } else if (msg.type === 'pong' && typeof msg.t === 'number') {
-            setRttMs(Math.max(1, Math.round(performance.now() - msg.t)))
-          } else if (msg.type === 'error' && typeof msg.error === 'string') {
-            setErrMsg(msg.error)
-            setPhase('error')
-          }
+          handleCtrlJSON(JSON.parse(ev.data) as Record<string, unknown>)
         } catch {
           // ignore
         }
@@ -656,20 +723,49 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
     }
 
     rws.onerror = () => {
-      if (!sessionDeadRef.current) {
+      if (!sessionDeadRef.current && relayWsRef.current === rws) {
         setErrMsg('443 加密中继连接异常，请稍后重试')
         setPhase('error')
       }
     }
     rws.onclose = () => {
-      if (!sessionDeadRef.current && transportModeRef.current === 'relay') {
+      if (!sessionDeadRef.current && relayWsRef.current === rws) {
         setErrMsg('与目标电脑的连接已断开')
         setPhase('error')
       }
     }
-  }, [decodeAndDrawTile, syncVirtualCursorScreen])
+  }, [decodeAndDrawTile, handleCtrlJSON, syncVirtualCursorScreen])
 
-  // Start direct browser WebRTC peer (Primary low-latency path)
+  const startRelayFallback = useCallback(() => {
+    if (sessionDeadRef.current || relayWsRef.current || pendingRelayDialRef.current) return
+    if (fallbackTimerRef.current) {
+      window.clearTimeout(fallbackTimerRef.current)
+      fallbackTimerRef.current = null
+    }
+    const sigWs = sigWsRef.current
+    if (!sigWs || sigWs.readyState !== WebSocket.OPEN) {
+      setErrMsg('与目标电脑的连接已断开，请重新连接')
+      setPhase('error')
+      return
+    }
+    setStatusText('直连穿透受限，正在切换 443 加密中继…')
+    try {
+      pcRef.current?.close()
+    } catch {
+      // ignore
+    }
+    pcRef.current = null
+    ctrlDCRef.current = null
+    moveDCRef.current = null
+
+    pendingRelayDialRef.current = true
+    sigWs.send(JSON.stringify({ type: 'relay_fallback', sessionId: sidRef.current }))
+    // Wait for sr-signal's relay_ready ack (with 1200ms safety dial fallback)
+    relayReadyTimerRef.current = window.setTimeout(() => {
+      openRelaySocket()
+    }, 1200)
+  }, [openRelaySocket])
+
   const startWebRTC = useCallback(
     async (codecPref: 'auto' | 'h264' = 'auto') => {
       if (sessionDeadRef.current) return
@@ -689,7 +785,6 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
       })
       pcRef.current = pc
 
-      // Arm 6s fallback timer to 443 WSS Relay in case strict cellular NAT blocks UDP
       if (fallbackTimerRef.current) window.clearTimeout(fallbackTimerRef.current)
       fallbackTimerRef.current = window.setTimeout(() => {
         if (
@@ -710,25 +805,16 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
       moveDCRef.current = moveDC
 
       ctrlDC.onopen = () => {
-        if (sessionDeadRef.current) return
-        // Start with balanced mobile-friendly bitrate (10 Mbps / 60 fps)
+        if (sessionDeadRef.current || pcRef.current !== pc) return
+        ctrlDC.send(JSON.stringify({ type: 'rtc_active', active: true }))
         ctrlDC.send(JSON.stringify({ type: 'config', fps: 60, maxMbps: 10 }))
-        ctrlDC.send(JSON.stringify({ type: 'audio', enabled: !audioMuted }))
+        ctrlDC.send(JSON.stringify({ type: 'audio', enabled: !audioMutedRef.current }))
         ctrlDC.send(JSON.stringify({ type: 'keyframe' }))
       }
       ctrlDC.onmessage = (ev) => {
-        if (typeof ev.data !== 'string') return
+        if (typeof ev.data !== 'string' || pcRef.current !== pc) return
         try {
-          const msg = JSON.parse(ev.data) as Record<string, unknown>
-          if (msg.type === 'pong' && typeof msg.t === 'number') {
-            setRttMs(Math.max(1, Math.round(performance.now() - msg.t)))
-          } else if (msg.type === 'clipboard' && typeof msg.text === 'string' && msg.text) {
-            void navigator.clipboard?.writeText(msg.text).catch(() => {})
-          } else if (msg.type === 'host_op_ack') {
-            if (msg.op === 'lock' && msg.ok) toast.success('目标电脑已锁屏')
-            if (msg.op === 'mute' && msg.ok) setHostMuted(true)
-            if (msg.op === 'unmute' && msg.ok) setHostMuted(false)
-          }
+          handleCtrlJSON(JSON.parse(ev.data) as Record<string, unknown>)
         } catch {
           // ignore
         }
@@ -736,14 +822,15 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
 
       const stream = new MediaStream()
       pc.ontrack = (ev) => {
+        if (pcRef.current !== pc) return
         stream.addTrack(ev.track)
         const v = videoRef.current
         if (v) {
           if (v.srcObject !== stream) v.srcObject = stream
-          v.muted = audioMuted
+          v.muted = audioMutedRef.current
           void v.play().catch(() => {
-            // Autoplay fallback: force muted play so video never stalls on iOS Safari
             v.muted = true
+            audioMutedRef.current = true
             setAudioMuted(true)
             void v.play().catch(() => {})
           })
@@ -751,6 +838,7 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
       }
 
       pc.onicecandidate = (ev) => {
+        if (pcRef.current !== pc) return
         if (ev.candidate && sigWsRef.current?.readyState === WebSocket.OPEN) {
           sigWsRef.current.send(
             JSON.stringify({
@@ -769,17 +857,28 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
             window.clearTimeout(fallbackTimerRef.current)
             fallbackTimerRef.current = null
           }
+          transportModeRef.current = 'webrtc'
           setTransportMode('webrtc')
           setTransportLabel('P2P 直连')
           setPhase('streaming')
+          sendCtrl({ type: 'rtc_active', active: true })
           window.setTimeout(() => syncVirtualCursorScreen(), 250)
         } else if (pc.connectionState === 'failed') {
-          startRelayFallback()
+          if (phaseRef.current !== 'streaming') {
+            startRelayFallback()
+          } else {
+            setErrMsg('P2P 网络连接中断，请点击重新连接')
+            setPhase('error')
+          }
+        } else if (pc.connectionState === 'closed' && phaseRef.current === 'streaming' && transportModeRef.current === 'webrtc') {
+          setErrMsg('与目标电脑的连接已断开')
+          setPhase('error')
         }
       }
 
       const offer = await pc.createOffer()
-      await pc.setLocalDescription(offer)
+      if (sessionDeadRef.current || pcRef.current !== pc) return
+      // Send offer before setLocalDescription so host starts preparing peer before trickle ICE burst
       sigWs.send(
         JSON.stringify({
           type: 'offer',
@@ -788,15 +887,17 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
           codec: codecPref,
         }),
       )
+      await pc.setLocalDescription(offer)
     },
-    [audioMuted, startRelayFallback, syncVirtualCursorScreen],
+    [handleCtrlJSON, sendCtrl, startRelayFallback, syncVirtualCursorScreen],
   )
 
-  // Connect lifecycle
   const connectToHost = useCallback(
     async (manualAuthCode = '') => {
       cleanupConnections()
+      const gen = ++connectGenRef.current
       sessionDeadRef.current = false
+      manualAuthAttemptedRef.current = Boolean(manualAuthCode)
       setErrMsg('')
       setAuthPromptErr('')
       setPhase('connecting')
@@ -814,16 +915,18 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
               device,
             })
           ).data
+          if (sessionDeadRef.current || connectGenRef.current !== gen) return
           if (!resp.ok) throw new Error('签发远程票据失败')
           targetCode = normalizeCode(resp.code)
           if (resp.name) setTargetName(resp.name)
-          if (resp.os) setHostPlatform(resp.os.toLowerCase().includes('win') ? 'windows' : 'darwin')
+          if (resp.os) setHostPlatform(resp.os.toLowerCase().includes('win') ? 'windows' : 'macos')
           if (resp.signalUrl) signalUrl = resp.signalUrl
           ticket = resp.ticket
           if (resp.autoStarted) {
             setStatusText('目标电脑正在自动唤醒远程服务，请稍候…')
           }
         } catch (e: unknown) {
+          if (sessionDeadRef.current || connectGenRef.current !== gen) return
           const msg = e instanceof Error ? e.message : '无法获取目标电脑远程授权'
           setErrMsg(msg)
           setPhase('error')
@@ -839,7 +942,7 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
       signalBaseRef.current = signalUrl
 
       const attemptWS = (attempt: number) => {
-        if (sessionDeadRef.current) return
+        if (sessionDeadRef.current || connectGenRef.current !== gen) return
         setStatusText(
           attempt > 1
             ? `等待目标电脑远程服务上线（第 ${attempt} 次尝试）…`
@@ -855,7 +958,7 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
         let remoteDescSet = false
 
         ws.onmessage = async (ev) => {
-          if (sessionDeadRef.current || typeof ev.data !== 'string') return
+          if (sessionDeadRef.current || connectGenRef.current !== gen || sigWsRef.current !== ws || typeof ev.data !== 'string') return
           let msg: Record<string, unknown>
           try {
             msg = JSON.parse(ev.data) as Record<string, unknown>
@@ -905,8 +1008,15 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
             setAuthSubmitting(false)
             const payload = (msg.payload || {}) as Record<string, unknown>
             const em = String(payload.error || msg.error || '请输入 6 位临时验证码或永久密码')
-            setAuthPromptErr(manualAuthCode ? em : '')
+            // Show error clearly when user submitted a code OR when host explicitly disabled same-account no-code
+            const showErr = manualAuthAttemptedRef.current || em.includes('已关闭同账号免密') || em.includes('票据')
+            setAuthPromptErr(showErr ? em : '')
             setPhase('auth')
+            return
+          }
+
+          if (typ === 'relay_ready') {
+            openRelaySocket()
             return
           }
 
@@ -916,12 +1026,19 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
               try {
                 await pc.setRemoteDescription({ type: 'answer', sdp: msg.sdp })
                 remoteDescSet = true
-                while (pendingRemoteICE.length > 0) {
-                  const cand = pendingRemoteICE.shift()
-                  if (cand) await pc.addIceCandidate(cand)
-                }
               } catch {
                 startRelayFallback()
+                return
+              }
+              while (pendingRemoteICE.length > 0) {
+                const cand = pendingRemoteICE.shift()
+                if (cand) {
+                  try {
+                    await pc.addIceCandidate(cand)
+                  } catch {
+                    // Single invalid/incompatible candidate must NEVER abort a healthy WebRTC handshake
+                  }
+                }
               }
             }
             return
@@ -937,14 +1054,23 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
                 pendingRemoteICE.push(cand)
               }
             } catch {
-              // ignore
+              // ignore individual candidate failure
             }
             return
           }
 
           if (typ === 'renegotiate') {
             remoteDescSet = false
+            pendingRemoteICE.length = 0
             void startWebRTC('h264')
+            return
+          }
+
+          if (typ === 'ice_config') {
+            const payload = (msg.payload || {}) as Record<string, unknown>
+            if (Array.isArray(payload.iceServers) && payload.iceServers.length > 0) {
+              iceServersRef.current = payload.iceServers as RTCIceServer[]
+            }
             return
           }
 
@@ -959,24 +1085,52 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
             return
           }
 
-          if (typ === 'error') {
-            const em = String(msg.error || '连接失败')
-            // Auto-retry up to 8 times if host was just woken up via startRemote
-            if (!gotSession && device && attempt < 8 && em.includes('离线')) {
-              ws.close()
-              window.setTimeout(() => attemptWS(attempt + 1), 1500)
+          if (typ === 'close') {
+            if (transportModeRef.current === 'relay' && relayWsRef.current?.readyState === WebSocket.OPEN) {
               return
             }
+            cleanupConnections()
+            setErrMsg(String(msg.error || '目标电脑已断开远程连接'))
+            setPhase('error')
+            return
+          }
+
+          if (typ === 'error') {
+            const em = String(msg.error || '连接失败')
+            if (!gotSession && device && attempt < 8 && em.includes('离线')) {
+              ws.close()
+              retryTimerRef.current = window.setTimeout(() => attemptWS(attempt + 1), 1500)
+              return
+            }
+            setAuthSubmitting(false)
             setErrMsg(em)
             setPhase('error')
           }
         }
 
         ws.onerror = () => {
+          if (sessionDeadRef.current || connectGenRef.current !== gen || sigWsRef.current !== ws) return
           if (!gotSession && device && attempt < 6) {
-            window.setTimeout(() => attemptWS(attempt + 1), 1500)
-          } else if (!authSucceeded && !sessionDeadRef.current) {
+            retryTimerRef.current = window.setTimeout(() => attemptWS(attempt + 1), 1500)
+          } else if (!authSucceeded) {
+            setAuthSubmitting(false)
             setErrMsg('无法连接国内远程信令服务，请检查网络后重试')
+            setPhase('error')
+          }
+        }
+
+        ws.onclose = () => {
+          if (sessionDeadRef.current || connectGenRef.current !== gen || sigWsRef.current !== ws) return
+          if (transportModeRef.current === 'relay' && relayWsRef.current?.readyState === WebSocket.OPEN) {
+            return
+          }
+          if (phaseRef.current === 'connecting' || phaseRef.current === 'auth') {
+            if (!gotSession && device && attempt < 6) {
+              retryTimerRef.current = window.setTimeout(() => attemptWS(attempt + 1), 1500)
+              return
+            }
+            setAuthSubmitting(false)
+            setErrMsg('信令连接已断开，请点击重新连接')
             setPhase('error')
           }
         }
@@ -984,7 +1138,7 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
 
       attemptWS(1)
     },
-    [cleanupConnections, code, device, startRelayFallback, startWebRTC],
+    [cleanupConnections, code, device, openRelaySocket, startRelayFallback, startWebRTC],
   )
 
   useEffect(() => {
@@ -998,20 +1152,19 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
   // Periodic keepalive ping + FPS telemetry
   useEffect(() => {
     if (phase !== 'streaming') return
-    let prevFrames = 0
+    let prevFrames = -1
     const timer = window.setInterval(async () => {
-      // Keep sr-signal WS alive during long WebRTC sessions
       if (sigWsRef.current?.readyState === WebSocket.OPEN) {
         sigWsRef.current.send(JSON.stringify({ type: 'ping', sessionId: sidRef.current }))
       }
-      sendCtrl({ type: 'ping', t: performance.now() })
+      sendCtrl({ type: 'ping', t: Math.round(performance.now()) })
       if (transportModeRef.current === 'webrtc' && pcRef.current) {
         try {
           const stats = await pcRef.current.getStats()
           stats.forEach((rep) => {
             if (rep.type === 'inbound-rtp' && rep.kind === 'video') {
               const fd = Number(rep.framesDecoded || 0)
-              if (prevFrames > 0 && fd >= prevFrames) {
+              if (prevFrames >= 0 && fd >= prevFrames) {
                 setFps(Math.min(120, Math.round((fd - prevFrames) / 2)))
               }
               prevFrames = fd
@@ -1028,10 +1181,10 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
     return () => window.clearInterval(timer)
   }, [phase, sendCtrl])
 
-  // Submit manual 6-char temp code / permanent password over open signaling WS
   function submitManualAuthCode() {
     const trimmed = authCodeInput.trim()
     if (!trimmed) return
+    manualAuthAttemptedRef.current = true
     setAuthSubmitting(true)
     setAuthPromptErr('')
     const ws = sigWsRef.current
@@ -1048,7 +1201,7 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
     }
   }
 
-  // Keyboard helpers (auto-combine sticky modifiers)
+  // Emit explicit modifier down/up around primary key so shortcuts work on BOTH macOS and Windows!
   const sendKeyTap = useCallback(
     (codeStr: string, keyStr: string, overrideMods?: Partial<StickyMods>) => {
       const m: StickyMods = {
@@ -1057,11 +1210,23 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
         alt: overrideMods?.alt ?? stickyModsRef.current.alt,
         shift: overrideMods?.shift ?? stickyModsRef.current.shift,
       }
+      const modKeys: Array<[string, string]> = []
+      if (m.ctrl) modKeys.push(['ControlLeft', 'Control'])
+      if (m.alt) modKeys.push(['AltLeft', 'Alt'])
+      if (m.shift) modKeys.push(['ShiftLeft', 'Shift'])
+      if (m.meta) modKeys.push(['MetaLeft', 'Meta'])
+
+      for (const [mc, mk] of modKeys) {
+        sendCtrl({ type: 'key', ev: 'down', code: mc, key: mk, ...m })
+      }
       sendCtrl({ type: 'key', ev: 'down', code: codeStr, key: keyStr, ...m })
       window.setTimeout(() => {
         sendCtrl({ type: 'key', ev: 'up', code: codeStr, key: keyStr, ...m })
-      }, 28)
-      // Release sticky modifiers automatically after consuming a combo key
+        for (let i = modKeys.length - 1; i >= 0; i--) {
+          const [mc, mk] = modKeys[i]
+          sendCtrl({ type: 'key', ev: 'up', code: mc, key: mk, meta: false, ctrl: false, alt: false, shift: false })
+        }
+      }, 32)
       if (!overrideMods && (m.meta || m.ctrl || m.alt || m.shift)) {
         setStickyMods({ meta: false, ctrl: false, alt: false, shift: false })
       }
@@ -1076,8 +1241,13 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
   const openMobileKeyboard = () => {
     const el = imeRef.current
     if (!el) return
-    el.value = ''
+    el.value = IME_SENTINEL
     el.focus()
+    try {
+      el.setSelectionRange(1, 1)
+    } catch {
+      // ignore
+    }
   }
 
   const toggleFullscreenLandscape = async () => {
@@ -1103,19 +1273,21 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
 
   const applyQuality = (preset: 'smooth' | 'balanced' | 'ultra') => {
     setQualityPreset(preset)
+    const isRelay = transportModeRef.current === 'relay'
     const cfg =
       preset === 'smooth'
-        ? { fps: 30, maxMbps: 4, quality: 68 }
+        ? { fps: isRelay ? 20 : 30, maxMbps: 4, quality: 65 }
         : preset === 'balanced'
-          ? { fps: 60, maxMbps: 10, quality: 80 }
-          : { fps: 60, maxMbps: 24, quality: 90 }
+          ? { fps: isRelay ? 30 : 60, maxMbps: isRelay ? 6 : 10, quality: 78 }
+          : { fps: isRelay ? 30 : 60, maxMbps: isRelay ? 10 : 24, quality: 90 }
     sendCtrl({ type: 'config', ...cfg })
     toast.success(`已切换画质：${preset === 'smooth' ? '流畅省流' : preset === 'balanced' ? '均衡高清' : '极清原画'}`)
     setMenuOpen(false)
   }
 
   const toggleAudio = () => {
-    const nextMuted = !audioMuted
+    const nextMuted = !audioMutedRef.current
+    audioMutedRef.current = nextMuted
     setAudioMuted(nextMuted)
     const v = videoRef.current
     if (v) {
@@ -1140,6 +1312,7 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
     longPressFired: boolean
     pinchStartDist: number
     pinchStartZoom: number
+    twoFingerMode: 'none' | 'pinch' | 'scroll'
     twoFingerLastMidX: number
     twoFingerLastMidY: number
     twoFingerMoved: boolean
@@ -1157,6 +1330,7 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
     longPressFired: false,
     pinchStartDist: 0,
     pinchStartZoom: 1,
+    twoFingerMode: 'none',
     twoFingerLastMidX: 0,
     twoFingerLastMidY: 0,
     twoFingerMoved: false,
@@ -1181,13 +1355,32 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
     [getContentRect],
   )
 
+  const clampPan = useCallback((x: number, y: number, z: number) => {
+    if (z <= 1.02) return { x: 0, y: 0 }
+    const stage = stageRef.current
+    const maxX = Math.max(120, ((stage?.clientWidth || 390) * (z - 1)) / 2)
+    const maxY = Math.max(100, ((stage?.clientHeight || 640) * (z - 1)) / 2)
+    return {
+      x: Math.max(-maxX, Math.min(maxX, x)),
+      y: Math.max(-maxY, Math.min(maxY, y)),
+    }
+  }, [])
+
   const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
     if (phase !== 'streaming') return
     if (menuOpen) setMenuOpen(false)
     const ts = touchStateRef.current
     const touches = e.touches
-    ts.count = touches.length
     clearLongPress()
+
+    // Release active tap-drag cleanly before transitioning to a 2-finger gesture so left button never sticks
+    if (touches.length >= 2 && ts.tapDragActive) {
+      ts.tapDragActive = false
+      const { nx, ny } = cursorRef.current
+      sendCtrl({ type: 'mouse', ev: 'up', btn: 0, nx, ny })
+    }
+
+    ts.count = touches.length
 
     if (touches.length === 1) {
       const t = touches[0]
@@ -1209,26 +1402,26 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
           sendCtrl({ type: 'mouse', ev: 'move', nx: pt.nx, ny: pt.ny }, true)
         }
       } else {
-        // Trackpad tap-and-drag: second touch down within 240ms of a tap holds left button
-        if (now - ts.lastTapTs < 240) {
+        if (!dragLockedRef.current && now - ts.lastTapTs < 240 && now - ts.lastTapTs > 45) {
           ts.tapDragActive = true
           sendCtrl({ type: 'mouse', ev: 'down', btn: 0, nx: cursorRef.current.nx, ny: cursorRef.current.ny })
         }
         syncVirtualCursorScreen()
       }
 
-      // Long press (360ms stationary) -> right-click with haptic feedback
-      ts.longPressTimer = window.setTimeout(() => {
-        if (!ts.moved && ts.count === 1 && !ts.tapDragActive) {
-          ts.longPressFired = true
-          const { nx, ny } = cursorRef.current
-          sendCtrl({ type: 'mouse', ev: 'down', btn: 2, nx, ny })
-          window.setTimeout(() => sendCtrl({ type: 'mouse', ev: 'up', btn: 2, nx, ny }), 35)
-          const r = getContentRect()
-          if (r) triggerRipple(r.left + nx * r.width, r.top + ny * r.height, true)
-          navigator.vibrate?.(15)
-        }
-      }, 360)
+      if (!dragLockedRef.current) {
+        ts.longPressTimer = window.setTimeout(() => {
+          if (!ts.moved && ts.count === 1 && !ts.tapDragActive) {
+            ts.longPressFired = true
+            const { nx, ny } = cursorRef.current
+            sendCtrl({ type: 'mouse', ev: 'down', btn: 2, nx, ny })
+            window.setTimeout(() => sendCtrl({ type: 'mouse', ev: 'up', btn: 2, nx, ny }), 35)
+            const r = getContentRect()
+            if (r) triggerRipple(r.left + nx * r.width, r.top + ny * r.height, true)
+            navigator.vibrate?.(15)
+          }
+        }, 360)
+      }
     } else if (touches.length === 2) {
       const t0 = touches[0]
       const t1 = touches[1]
@@ -1236,6 +1429,7 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
       const dy = t1.clientY - t0.clientY
       ts.pinchStartDist = Math.hypot(dx, dy)
       ts.pinchStartZoom = zoomRef.current
+      ts.twoFingerMode = 'none'
       ts.twoFingerLastMidX = (t0.clientX + t1.clientX) / 2
       ts.twoFingerLastMidY = (t0.clientY + t1.clientY) / 2
       ts.twoFingerMoved = false
@@ -1264,7 +1458,6 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
       if (touchMode === 'trackpad') {
         const r = getContentRect()
         if (!r) return
-        // Acceleration curve: micro-adjust slowly, cross 4K desktop quickly
         const speed = Math.hypot(dx, dy)
         const gain = speed > 16 ? 1.9 : speed > 7 ? 1.38 : 0.96
         const nx = clamp01(cursorRef.current.nx + (dx * gain) / Math.max(r.width, 320))
@@ -1276,7 +1469,7 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
           sendCtrl({ type: 'mouse', ev: 'move', nx, ny }, true)
         }
       } else {
-        // Direct touch mode: drag directly translates to mouse move (+ left down when dragging)
+        if (ts.longPressFired) return
         const pt = clientToNormalized(t.clientX, t.clientY)
         if (!pt) return
         if (ts.moved && !ts.tapDragActive && !dragLockedRef.current) {
@@ -1297,33 +1490,41 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
       const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY)
       const moveDX = midX - ts.twoFingerLastMidX
       const moveDY = midY - ts.twoFingerLastMidY
-      if (Math.hypot(moveDX, moveDY) > 4 || Math.abs(dist - ts.pinchStartDist) > 14) {
+      const distDelta = Math.abs(dist - ts.pinchStartDist)
+      if (Math.hypot(moveDX, moveDY) > 4 || distDelta > 14) {
         ts.twoFingerMoved = true
       }
 
-      // Pinch zoom if finger spread changed meaningfully
-      if (ts.pinchStartDist > 20 && Math.abs(dist - ts.pinchStartDist) > 18) {
+      // Lock gesture mode cleanly to pinch vs scroll/pan so fingers never jitter between modes
+      if (ts.twoFingerMode === 'none') {
+        if (ts.pinchStartDist > 20 && distDelta > 20) {
+          ts.twoFingerMode = 'pinch'
+        } else if (Math.hypot(moveDX, moveDY) > 10) {
+          ts.twoFingerMode = 'scroll'
+        }
+      }
+
+      if (ts.twoFingerMode === 'pinch' && ts.pinchStartDist > 20) {
         const nextZoom = Math.min(3.2, Math.max(1, ts.pinchStartZoom * (dist / ts.pinchStartDist)))
-        setZoom(nextZoom)
-        if (nextZoom <= 1.02) {
+        if (nextZoom <= 1.03) {
           setZoom(1)
           setPan({ x: 0, y: 0 })
+        } else {
+          setZoom(nextZoom)
+          setPan((prev) => clampPan(prev.x + moveDX, prev.y + moveDY, nextZoom))
         }
-      } else if (zoomRef.current > 1.05) {
-        // Pan zoomed viewport when zoomed in
-        setPan((prev) => ({
-          x: Math.max(-420, Math.min(420, prev.x + moveDX)),
-          y: Math.max(-320, Math.min(320, prev.y + moveDY)),
-        }))
-      } else if (Math.abs(moveDX) > 1 || Math.abs(moveDY) > 1) {
-        // Two-finger smooth scroll when at 1x zoom
-        sendCtrl({
-          type: 'wheel',
-          nx: cursorRef.current.nx,
-          ny: cursorRef.current.ny,
-          dx: moveDX * 2.2,
-          dy: moveDY * 2.4,
-        })
+      } else if (ts.twoFingerMode === 'scroll') {
+        if (zoomRef.current > 1.05) {
+          setPan((prev) => clampPan(prev.x + moveDX, prev.y + moveDY, zoomRef.current))
+        } else if (Math.abs(moveDX) > 1 || Math.abs(moveDY) > 1) {
+          sendCtrl({
+            type: 'wheel',
+            nx: cursorRef.current.nx,
+            ny: cursorRef.current.ny,
+            dx: moveDX * 2.2,
+            dy: moveDY * 2.4,
+          })
+        }
       }
 
       ts.twoFingerLastMidX = midX
@@ -1334,11 +1535,11 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
   const handleTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
     if (phase !== 'streaming') return
     clearLongPress()
+    lastTouchEndTsRef.current = performance.now()
     const ts = touchStateRef.current
     const now = performance.now()
 
     if (ts.count === 2 && !ts.twoFingerMoved && now - ts.startTs < 280 && e.touches.length === 0) {
-      // Two-finger tap -> right-click
       const { nx, ny } = cursorRef.current
       sendCtrl({ type: 'mouse', ev: 'down', btn: 2, nx, ny })
       window.setTimeout(() => sendCtrl({ type: 'mouse', ev: 'up', btn: 2, nx, ny }), 35)
@@ -1357,7 +1558,7 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
       return
     }
 
-    if (ts.count === 1 && !ts.moved && !ts.longPressFired && e.touches.length === 0) {
+    if (ts.count === 1 && !ts.moved && !ts.longPressFired && !dragLockedRef.current && e.touches.length === 0) {
       const { nx, ny } = cursorRef.current
       sendCtrl({ type: 'mouse', ev: 'down', btn: 0, nx, ny })
       window.setTimeout(() => sendCtrl({ type: 'mouse', ev: 'up', btn: 0, nx, ny }), 30)
@@ -1368,12 +1569,28 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
 
     if (e.touches.length === 0) {
       ts.count = 0
+      ts.twoFingerMode = 'none'
     }
   }
 
-  // Desktop mouse/wheel passthrough (if opened from desktop browser or iPad with mouse)
+  // Dedicated cancel handler: release drag cleanly without firing spurious clicks
+  const handleTouchCancel = () => {
+    clearLongPress()
+    const ts = touchStateRef.current
+    if (ts.tapDragActive) {
+      ts.tapDragActive = false
+      const { nx, ny } = cursorRef.current
+      sendCtrl({ type: 'mouse', ev: 'up', btn: 0, nx, ny })
+    }
+    ts.count = 0
+    ts.twoFingerMode = 'none'
+  }
+
+  // Hardware mouse/wheel passthrough (works on desktop browsers, touchscreen Windows laptops & iPad mouse!)
   const handleDesktopMouse = (evKind: 'move' | 'down' | 'up', e: React.MouseEvent<HTMLDivElement>) => {
-    if (phase !== 'streaming' || isTouchPrimary()) return
+    if (phase !== 'streaming') return
+    // Suppress browser-synthesized compatibility mouse events immediately following a touch
+    if (performance.now() - lastTouchEndTsRef.current < 500) return
     const pt = clientToNormalized(e.clientX, e.clientY)
     if (!pt) return
     cursorRef.current = pt
@@ -1389,16 +1606,18 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
   }
 
   const handleDesktopWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    if (phase !== 'streaming' || isTouchPrimary()) return
+    if (phase !== 'streaming') return
+    if (performance.now() - lastTouchEndTsRef.current < 500) return
     const pt = clientToNormalized(e.clientX, e.clientY)
     if (!pt) return
     sendCtrl({ type: 'wheel', nx: pt.nx, ny: pt.ny, dx: -e.deltaX, dy: -e.deltaY })
   }
 
-  // Physical keyboard support (for desktop browser or iPad hardware keyboard)
+  // Physical keyboard support (respects CJK IME composition on desktop)
   useEffect(() => {
     if (phase !== 'streaming') return
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return
       if (document.activeElement === imeRef.current) return
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return
       e.preventDefault()
@@ -1414,6 +1633,7 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
       })
     }
     const onKeyUp = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return
       if (document.activeElement === imeRef.current) return
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return
       e.preventDefault()
@@ -1436,14 +1656,24 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
     }
   }, [phase, sendCtrl])
 
-  const isMacHost = hostPlatform === 'darwin'
+  const isMacHost = hostPlatform === 'darwin' || hostPlatform === 'macos'
+
+  const resetIMESentinel = (el: HTMLTextAreaElement) => {
+    el.value = IME_SENTINEL
+    try {
+      el.setSelectionRange(1, 1)
+    } catch {
+      // ignore
+    }
+  }
 
   return (
     <div className={s.page}>
-      {/* Hidden textarea for native iOS/Android Chinese & English IME input */}
+      {/* Hidden textarea with zero-width sentinel for reliable iOS/Android CJK IME & Android Backspace */}
       <textarea
         ref={imeRef}
         className={s.imeSink}
+        defaultValue={IME_SENTINEL}
         autoComplete='off'
         autoCorrect='off'
         autoCapitalize='off'
@@ -1453,26 +1683,47 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
         }}
         onCompositionEnd={(e) => {
           imeComposingRef.current = false
-          const txt = e.data || e.currentTarget.value
-          if (txt) sendCtrl({ type: 'text', text: txt })
-          e.currentTarget.value = ''
+          lastCompositionEndTsRef.current = performance.now()
+          const committed = (e.data || e.currentTarget.value).replaceAll(IME_SENTINEL, '')
+          if (committed) {
+            sendCtrl({ type: 'text', text: committed })
+          }
+          resetIMESentinel(e.currentTarget)
         }}
         onInput={(e) => {
           if (imeComposingRef.current) return
-          const txt = e.currentTarget.value
-          if (txt) {
-            sendCtrl({ type: 'text', text: txt })
-            e.currentTarget.value = ''
+          const raw = e.currentTarget.value
+          // Guard trailing input event fired right after compositionend in WebKit/Chrome
+          if (performance.now() - lastCompositionEndTsRef.current < 40) {
+            resetIMESentinel(e.currentTarget)
+            return
           }
+          // Android soft keyboards delete the sentinel instead of emitting key='Backspace'
+          if (raw.length === 0) {
+            sendKeyTap('Backspace', 'Backspace')
+            resetIMESentinel(e.currentTarget)
+            return
+          }
+          const clean = raw.replaceAll(IME_SENTINEL, '')
+          if (clean) {
+            if (clean === '\n') {
+              sendKeyTap('Enter', 'Enter')
+            } else {
+              sendCtrl({ type: 'text', text: clean })
+            }
+          }
+          resetIMESentinel(e.currentTarget)
         }}
         onKeyDown={(e) => {
           if (imeComposingRef.current) return
           if (e.key === 'Backspace') {
             e.preventDefault()
             sendKeyTap('Backspace', 'Backspace')
+            resetIMESentinel(e.currentTarget)
           } else if (e.key === 'Enter') {
             e.preventDefault()
             sendKeyTap('Enter', 'Enter')
+            resetIMESentinel(e.currentTarget)
           }
         }}
       />
@@ -1484,7 +1735,7 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
-        onTouchCancel={handleTouchEnd}
+        onTouchCancel={handleTouchCancel}
         onMouseMove={(e) => handleDesktopMouse('move', e)}
         onMouseDown={(e) => handleDesktopMouse('down', e)}
         onMouseUp={(e) => handleDesktopMouse('up', e)}
@@ -1502,6 +1753,8 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
             autoPlay
             playsInline
             muted={audioMuted}
+            onLoadedMetadata={() => syncVirtualCursorScreen()}
+            onResize={() => syncVirtualCursorScreen()}
             className={transportMode === 'webrtc' ? s.mediaEl : s.mediaHidden}
           />
           <canvas
@@ -1612,7 +1865,7 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
         )}
       </div>
 
-      {/* More Options Sheet (Quality / Display / Lock / Mute Host) */}
+      {/* More Options Sheet */}
       {menuOpen && (
         <div className={s.menuSheet}>
           <div className={s.menuLabel}>画质档位</div>
@@ -1700,6 +1953,7 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
         <button
           type='button'
           className={s.dockFab}
+          style={keyboardInset > 0 ? { bottom: keyboardInset + 14 } : undefined}
           title='展开操控栏'
           onClick={() => setDockVisible(true)}
         >
@@ -1708,9 +1962,11 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
       )}
 
       {phase === 'streaming' && dockVisible && (
-        <div className={s.dockWrap}>
+        <div
+          className={s.dockWrap}
+          style={keyboardInset > 0 ? { bottom: keyboardInset + 8 } : undefined}
+        >
           <div className={s.dockPanel}>
-            {/* Expanded Virtual Shortcut Bar */}
             {shortcutsOpen && (
               <>
                 <div className={s.dockRow}>
@@ -1840,7 +2096,6 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
               </>
             )}
 
-            {/* Primary Compact Control Strip */}
             <div className={s.dockRow}>
               <button type='button' className={s.keyBtn} onClick={openMobileKeyboard}>
                 <Keyboard size={14} />
@@ -1884,7 +2139,8 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
                 type='button'
                 className={`${s.keyBtn}${dragLocked ? ` ${s.keyBtnSticky}` : ''}`}
                 onClick={() => {
-                  const next = !dragLocked
+                  const next = !dragLockedRef.current
+                  dragLockedRef.current = next
                   setDragLocked(next)
                   const { nx, ny } = cursorRef.current
                   sendCtrl({ type: 'mouse', ev: next ? 'down' : 'up', btn: 0, nx, ny })
@@ -1997,7 +2253,7 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
             <div className={s.modalTitle}>连接中断</div>
             <div className={s.modalErr}>{errMsg || '无法连接到目标电脑'}</div>
             <div className={s.modalSub}>
-              请确认目标电脑已升级至 灵域 v2.6.2+ 并保持在线。
+              请确认目标电脑已升级至 灵域 v2.6.3+ 并保持在线。
             </div>
             <div className={s.modalBtns}>
               <button type='button' className={s.secBtn} onClick={onExit}>

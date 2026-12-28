@@ -99,28 +99,31 @@ export function MeshPage({
     } catch (e) {
       onToast(e instanceof Error ? e.message : '测通失败', true);
     } finally {
-      setPingingKey('');
+      setPingingKey((cur) => (cur === key ? '' : cur));
     }
   }
 
   async function handleOpenTerminal(peer: MeshPeer) {
     if (!peer.ip) return;
-    setTermBusyIP(peer.ip);
+    const ip = peer.ip;
+    setTermBusyIP(ip);
     try {
-      const res = await apiPost<{ sshCmd?: string; localPort?: number }>('/api/mesh/terminal', {
-        peerIP: peer.ip,
-        peerName: peer.name || peer.ip,
+      const res = await apiPost<{ sshCmd?: string; localPort?: number; launched?: boolean }>('/api/mesh/terminal', {
+        peerIP: ip,
+        peerName: peer.name || ip,
         peerOS: peer.os || '',
       });
-      if (res.sshCmd) {
-        onToast(`已免密直连「${peer.name || peer.ip}」内置终端（加密隧道 :${res.localPort || ''}）`);
+      if (res.launched === false && res.sshCmd) {
+        onCopyText(res.sshCmd, '未能自动拉起终端窗口，已复制 60 秒免密命令，请直接粘贴运行');
+      } else if (res.sshCmd) {
+        onToast(`已免密直连「${peer.name || ip}」内置终端（加密隧道 :${res.localPort || ''}）`);
       } else {
-        onToast(`已打开「${peer.name || peer.ip}」免密终端`);
+        onToast(`已打开「${peer.name || ip}」免密终端`);
       }
     } catch (e) {
       onToast(e instanceof Error ? e.message : '无法打开终端', true);
     } finally {
-      setTermBusyIP('');
+      setTermBusyIP((cur) => (cur === ip ? '' : cur));
     }
   }
 
@@ -213,9 +216,13 @@ export function MeshPage({
     }
   }
 
-  function formatShortDir(p?: string) {
-    const raw = (p || '').trim();
+  function formatShortDir(p?: string, stripFile = false) {
+    let raw = (p || '').trim();
     if (!raw) return '~/Downloads/SmartRealm';
+    if (stripFile) {
+      const slash = Math.max(raw.lastIndexOf('/'), raw.lastIndexOf('\\'));
+      if (slash > 0) raw = raw.slice(0, slash);
+    }
     const norm = raw.replace(/^\/Users\/[^/]+/, '~').replace(/^\/home\/[^/]+/, '~').replace(/^[A-Za-z]:\\Users\\[^\\]+/i, '~');
     return norm.length > 32 ? `…${norm.slice(-30)}` : norm;
   }
@@ -236,6 +243,16 @@ export function MeshPage({
     e.preventDefault();
     setDragOverIP('');
     if (!peer.online || !peer.ip) return;
+    const items = e.dataTransfer.items;
+    if (items && items.length > 0) {
+      for (let i = 0; i < items.length; i++) {
+        const entry = (items[i] as DataTransferItem & { webkitGetAsEntry?: () => { isDirectory?: boolean } | null }).webkitGetAsEntry?.();
+        if (entry?.isDirectory) {
+          onToast('暂不支持直接拖入文件夹，请压缩打包或选择单个/多个文件发送', true);
+          return;
+        }
+      }
+    }
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
       void sendFilesToPeer(peer, e.dataTransfer.files);
     }
@@ -458,7 +475,7 @@ export function MeshPage({
                     <button type="button" className="link-btn" onClick={openDropDirModal}>
                       修改目录
                     </button>
-                    <button type="button" className="link-btn" onClick={() => void handleReveal('')}>
+                    <button type="button" className="link-btn" onClick={() => void handleReveal(m.dropDir || '')}>
                       打开
                     </button>
                   </div>
@@ -779,7 +796,7 @@ export function MeshPage({
                   <span className="mesh-activity-sub" title={tr.savedPath || ''}>
                     {dirLabel} · {fmtBytes(tr.bytesDone)}
                     {tr.status === 'transferring' && tr.speedBps > 0 ? ` · ${fmtRate(tr.speedBps)}` : ''}
-                    {tr.status === 'done' && tr.savedPath ? ` · ${formatShortDir(tr.savedPath)}` : ''}
+                    {tr.status === 'done' && tr.savedPath ? ` · ${formatShortDir(tr.savedPath, true)}` : ''}
                     {tr.error ? ` · ${tr.error}` : ''}
                   </span>
                 </div>
@@ -1006,13 +1023,13 @@ export function MeshPage({
       <div
         className={`modal-backdrop${dropDirModalOpen ? ' open' : ''}`}
         onClick={(e) => {
-          if (e.target === e.currentTarget) setDropDirModalOpen(false);
+          if (e.target === e.currentTarget && !savingDropDir) setDropDirModalOpen(false);
         }}
       >
         <div className="modal" style={{ maxWidth: 440 }}>
           <div className="modal-head">
             <h3>设置本机隔空直传默认收件箱</h3>
-            <button type="button" className="modal-close" onClick={() => setDropDirModalOpen(false)}>
+            <button type="button" className="modal-close" disabled={savingDropDir} onClick={() => setDropDirModalOpen(false)}>
               ×
             </button>
           </div>
@@ -1021,27 +1038,22 @@ export function MeshPage({
               其他设备未单独指定路径（或直接拖入卡片）时，文件将默认保存到此目录：
             </div>
             <div className="mesh-detect-list">
-              <button
-                type="button"
-                className="mesh-detect-chip"
-                onClick={() => setDropDirDraft('~/Downloads/SmartRealm')}
-              >
-                <span>默认 ~/Downloads/SmartRealm</span>
-              </button>
-              <button
-                type="button"
-                className="mesh-detect-chip"
-                onClick={() => setDropDirDraft('~/Desktop')}
-              >
-                <span>桌面 ~/Desktop</span>
-              </button>
-              <button
-                type="button"
-                className="mesh-detect-chip"
-                onClick={() => setDropDirDraft('~/Downloads')}
-              >
-                <span>下载 ~/Downloads</span>
-              </button>
+              {(
+                [
+                  { val: '~/Downloads/SmartRealm', label: '默认 ~/Downloads/SmartRealm' },
+                  { val: '~/Desktop', label: '桌面 ~/Desktop' },
+                  { val: '~/Downloads', label: '下载 ~/Downloads' },
+                ] as const
+              ).map((p) => (
+                <button
+                  key={p.val}
+                  type="button"
+                  className={`mesh-detect-chip${formatShortDir(dropDirDraft) === p.val ? ' on' : ''}`}
+                  onClick={() => setDropDirDraft(p.val)}
+                >
+                  <span>{p.label}</span>
+                </button>
+              ))}
             </div>
             <input
               type="text"
@@ -1050,13 +1062,17 @@ export function MeshPage({
               placeholder="输入绝对路径或 ~/路径（留空恢复默认）"
               value={dropDirDraft}
               onChange={(e) => setDropDirDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !savingDropDir) void saveDropDir();
+                if (e.key === 'Escape' && !savingDropDir) setDropDirModalOpen(false);
+              }}
             />
           </div>
           <div className="modal-foot">
             <button type="button" className="btn" disabled={savingDropDir} onClick={() => void saveDropDir('')}>
               恢复默认
             </button>
-            <button type="button" className="btn" onClick={() => setDropDirModalOpen(false)}>
+            <button type="button" className="btn" disabled={savingDropDir} onClick={() => setDropDirModalOpen(false)}>
               取消
             </button>
             <button type="button" className="btn btn-primary" disabled={savingDropDir} onClick={() => void saveDropDir()}>

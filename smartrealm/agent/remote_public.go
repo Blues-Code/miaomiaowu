@@ -816,7 +816,7 @@ func (p *PublicRemoteManager) StopHost() {
 		s.close()
 	}
 	for _, ws := range webSessions {
-		ws.close()
+		ws.closeWithNotify(true, "目标电脑已关闭远程协助")
 	}
 }
 
@@ -841,7 +841,7 @@ func (p *PublicRemoteManager) CloseAllHostSessions() {
 		s.close()
 	}
 	for _, ws := range webSessions {
-		ws.close()
+		ws.closeWithNotify(true, "目标电脑已关闭远程协助")
 	}
 }
 
@@ -1029,6 +1029,8 @@ func (p *PublicRemoteManager) runHostSignalOnce(ctx context.Context) (bool, erro
 			p.mu.Unlock()
 			if ws != nil {
 				go p.handleHostWebAuth(ctx, ws, m)
+			} else if m.SessionID != "" {
+				sendMsg(pubSignalMsg{Type: "error", SessionID: m.SessionID, Error: "会话已超时，请重新连接"})
 			}
 		case "offer":
 			p.mu.Lock()
@@ -1094,7 +1096,7 @@ func (p *PublicRemoteManager) runHostSignalOnce(ctx context.Context) (bool, erro
 
 func (p *PublicRemoteManager) registerHostIncomingSession(ctx context.Context, inc pubSignalMsg, sendMsg func(pubSignalMsg)) {
 	p.mu.Lock()
-	if len(p.hostSess) >= maxHostPubSessions {
+	if len(p.hostSess)+len(p.webSess) >= maxHostPubSessions {
 		p.mu.Unlock()
 		sendMsg(pubSignalMsg{Type: "error", SessionID: inc.SessionID, Error: "目标设备并发远控连接数已达上限，请稍后重试"})
 		return

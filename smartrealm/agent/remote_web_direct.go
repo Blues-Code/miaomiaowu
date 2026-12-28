@@ -29,17 +29,22 @@ type hostWebDirectSession struct {
 	sigSend   func(pubSignalMsg)
 	onClose   func(sid string)
 
-	mu            sync.Mutex
-	closed        bool
-	authed        bool
-	inRelay       bool
-	sess          *nativeViewerSession
-	relayConn     *websocket.Conn
-	pendingICE    []webrtc.ICECandidateInit
-	closeOnce     sync.Once
+	mu         sync.Mutex
+	closed     bool
+	authing    bool
+	authed     bool
+	inRelay    bool
+	sess       *nativeViewerSession
+	relayConn  *websocket.Conn
+	pendingICE []webrtc.ICECandidateInit
+	closeOnce  sync.Once
 }
 
 func (w *hostWebDirectSession) close() {
+	w.closeWithNotify(false, "")
+}
+
+func (w *hostWebDirectSession) closeWithNotify(notifyViewer bool, errMsg string) {
 	w.closeOnce.Do(func() {
 		w.mu.Lock()
 		w.closed = true
@@ -50,6 +55,9 @@ func (w *hostWebDirectSession) close() {
 		cb := w.onClose
 		w.mu.Unlock()
 
+		if notifyViewer && w.sigSend != nil {
+			w.sigSend(pubSignalMsg{Type: "close", SessionID: w.sid, Error: errMsg})
+		}
 		if rc != nil {
 			_ = rc.Close(websocket.StatusNormalClosure, "closed")
 		}
@@ -86,9 +94,30 @@ func (p *PublicRemoteManager) registerHostWebDirectSession(ctx context.Context, 
 		return
 	}
 	p.mu.Lock()
-	if len(p.webSess)+len(p.hostSess) >= maxHostPubSessions {
+	authedCount := len(p.hostSess)
+	unauthedTotal := 0
+	unauthedForIP := 0
+	for _, existing := range p.webSess {
+		existing.mu.Lock()
+		isAuthed := existing.authed
+		existing.mu.Unlock()
+		if isAuthed {
+			authedCount++
+		} else {
+			unauthedTotal++
+			if existing.viewerIP == inc.ViewerIP {
+				unauthedForIP++
+			}
+		}
+	}
+	if authedCount >= maxHostPubSessions {
 		p.mu.Unlock()
 		sendMsg(pubSignalMsg{Type: "error", SessionID: inc.SessionID, Error: "目标设备并发远控连接数已达上限，请稍后重试"})
+		return
+	}
+	if unauthedForIP >= 2 || unauthedTotal >= 6 {
+		p.mu.Unlock()
+		sendMsg(pubSignalMsg{Type: "error", SessionID: inc.SessionID, Error: "当前等待验证的连接过多，请稍后重试"})
 		return
 	}
 	var ws *hostWebDirectSession
@@ -110,16 +139,17 @@ func (p *PublicRemoteManager) registerHostWebDirectSession(ctx context.Context, 
 	p.webSess[inc.SessionID] = ws
 	p.mu.Unlock()
 
-	// Safety cleanup if client never completes web_auth within 45s
+	// Safety cleanup if client never completes web_auth within 45s (notify viewer before closing!)
 	go func() {
 		select {
 		case <-ctx.Done():
-			ws.close()
+			ws.closeWithNotify(true, "目标电脑远程服务已关闭")
 		case <-time.After(45 * time.Second):
 			ws.mu.Lock()
 			unauthed := !ws.closed && !ws.authed
 			ws.mu.Unlock()
 			if unauthed {
+				sendMsg(pubSignalMsg{Type: "error", SessionID: ws.sid, Error: "验证超时，请重新连接"})
 				ws.close()
 			}
 		}
@@ -128,15 +158,17 @@ func (p *PublicRemoteManager) registerHostWebDirectSession(ctx context.Context, 
 
 func (p *PublicRemoteManager) handleHostWebAuth(ctx context.Context, ws *hostWebDirectSession, m pubSignalMsg) {
 	ws.mu.Lock()
-	if ws.closed {
+	if ws.closed || ws.authed || ws.authing {
 		ws.mu.Unlock()
 		return
 	}
-	if ws.authed {
-		ws.mu.Unlock()
-		return
-	}
+	ws.authing = true
 	ws.mu.Unlock()
+	defer func() {
+		ws.mu.Lock()
+		ws.authing = false
+		ws.mu.Unlock()
+	}()
 
 	var req struct {
 		Code   string `json:"code"`
@@ -279,7 +311,15 @@ func (p *PublicRemoteManager) handleHostWebAuth(ctx context.Context, ws *hostWeb
 		}
 	}
 
-	sess, err := ws.host.AddExternalWebSession(ctx, "web:"+clientKey, extSend)
+	sess, err := ws.host.AddExternalWebSession(ctx, "web:"+clientKey, extSend, func() {
+		ws.mu.Lock()
+		inRel := ws.inRelay
+		closed := ws.closed
+		ws.mu.Unlock()
+		if !inRel && !closed {
+			ws.closeWithNotify(true, "目标电脑已断开远程连接")
+		}
+	})
 	if err != nil {
 		ws.sigSend(pubSignalMsg{
 			Type:      "error",
@@ -291,7 +331,7 @@ func (p *PublicRemoteManager) handleHostWebAuth(ctx context.Context, ws *hostWeb
 	}
 
 	ws.mu.Lock()
-	if ws.closed {
+	if ws.closed || ws.authed {
 		ws.mu.Unlock()
 		ws.host.removeSession(sess.id)
 		return
@@ -334,7 +374,11 @@ func (p *PublicRemoteManager) handleHostWebOffer(ctx context.Context, ws *hostWe
 		"sdp":   sdpStr,
 		"codec": codecPref,
 	})
-	ws.host.handleViewerMessage(ctx, sess, raw)
+	offerCtx := ctx
+	if sess.ctx != nil {
+		offerCtx = sess.ctx
+	}
+	ws.host.handleViewerMessage(offerCtx, sess, raw)
 }
 
 func (p *PublicRemoteManager) startHostWebRelayFallback(ctx context.Context, ws *hostWebDirectSession) {

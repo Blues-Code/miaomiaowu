@@ -128,7 +128,7 @@ type trayCallbacks struct {
 	OnMeshSetSharedPorts  func(ports []meshSharedPort) []meshSharedPort
 	OnMeshStartForward    func(peerIP, peerName string, remotePort int, label, proto string, openBrowser bool) (meshPortForwardInfo, error)
 	OnMeshStopForward     func(id string) bool
-	OnMeshOpenTerminal    func(peerIP, peerName, peerOS string) (string, int, error)
+	OnMeshOpenTerminal    func(peerIP, peerName, peerOS string) (string, int, bool, error)
 	OnMeshSendFile        func(ctx context.Context, peerIP, peerName, fileName, dest string, totalSize int64, body io.Reader) (meshFileTransferInfo, error)
 	OnMeshSetDropDir      func(dir string) (string, error)
 	OnMeshCancelTransfer  func(id string) bool

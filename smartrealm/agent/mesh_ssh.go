@@ -11,6 +11,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -70,6 +71,15 @@ func (m *MeshManager) issueTermTicket(peerIP string) string {
 			delete(ss.termTickets, k)
 		}
 	}
+	// Cap total active tickets to prevent unbounded memory growth
+	if len(ss.termTickets) >= 64 {
+		for k := range ss.termTickets {
+			delete(ss.termTickets, k)
+			if len(ss.termTickets) < 48 {
+				break
+			}
+		}
+	}
 	ss.termTickets[token] = meshTermTicket{
 		peerIP:    strings.TrimSpace(peerIP),
 		expiresAt: now.Add(meshTermTicketTTL),
@@ -101,7 +111,13 @@ func (m *MeshManager) consumeTermTicket(peerIP, sshUser string) bool {
 	if now.After(t.expiresAt) {
 		return false
 	}
-	if t.peerIP != "" && peerIP != "" && t.peerIP != peerIP {
+	// Fail-closed IP comparison (with ::1 / 127.0.0.1 loopback equivalence for local tests)
+	a, errA := netip.ParseAddr(strings.TrimSpace(t.peerIP))
+	b, errB := netip.ParseAddr(strings.TrimSpace(peerIP))
+	if errA != nil || errB != nil {
+		return false
+	}
+	if a != b && !(a.IsLoopback() && b.IsLoopback()) {
 		return false
 	}
 	return true
@@ -162,10 +178,12 @@ func (m *MeshManager) handleMeshSSHConn(rawConn net.Conn, signer ssh.Signer) {
 	}
 	cfg.AddHostKey(signer)
 
+	_ = rawConn.SetDeadline(time.Now().Add(15 * time.Second))
 	sConn, chans, reqs, err := ssh.NewServerConn(rawConn, cfg)
 	if err != nil {
 		return
 	}
+	_ = rawConn.SetDeadline(time.Time{})
 	defer sConn.Close()
 	go ssh.DiscardRequests(reqs)
 
@@ -201,42 +219,51 @@ func parsePtyReqSize(payload []byte) (cols, rows uint16) {
 	if len(payload) < 4 {
 		return 100, 30
 	}
-	termLen := int(binary.BigEndian.Uint32(payload[0:4]))
+	termLen := uint64(binary.BigEndian.Uint32(payload[0:4]))
 	off := 4 + termLen
-	if off+8 > len(payload) {
+	if off+8 > uint64(len(payload)) {
 		return 100, 30
 	}
-	return parseWinSizePayload(payload[off : off+8])
+	return parseWinSizePayload(payload[int(off) : int(off+8)])
 }
 
 func parseExecPayload(payload []byte) string {
 	if len(payload) < 4 {
 		return ""
 	}
-	n := int(binary.BigEndian.Uint32(payload[0:4]))
-	if 4+n > len(payload) {
+	n := uint64(binary.BigEndian.Uint32(payload[0:4]))
+	if 4+n > uint64(len(payload)) {
 		return ""
 	}
-	return string(payload[4 : 4+n])
+	return string(payload[4 : 4+int(n)])
 }
 
 func handleMeshSSHSession(ch ssh.Channel, requests <-chan *ssh.Request) {
 	defer ch.Close()
 
 	var (
-		mu   sync.Mutex
-		pty  meshPTY
-		cols uint16 = 100
-		rows uint16 = 30
+		mu      sync.Mutex
+		pty     meshPTY
+		started bool
+		cols    uint16 = 100
+		rows    uint16 = 30
 	)
 
 	startSession := func(execCmd string) error {
 		mu.Lock()
+		if started {
+			mu.Unlock()
+			return errors.New("session already started")
+		}
+		started = true
 		c, r := cols, rows
 		mu.Unlock()
 
 		p, err := startMeshPTY(c, r, execCmd)
 		if err != nil {
+			mu.Lock()
+			started = false
+			mu.Unlock()
 			return err
 		}
 		mu.Lock()
@@ -254,8 +281,22 @@ func handleMeshSSHSession(ch ssh.Channel, requests <-chan *ssh.Request) {
 		}()
 		go func() {
 			code := p.Wait()
+			if code < 0 {
+				code = 1
+			}
+			// Allow buffered output to finish draining to the SSH channel before closing PTY (max 500ms)
+			drainDone := make(chan struct{})
+			go func() {
+				wg.Wait()
+				close(drainDone)
+			}()
+			select {
+			case <-drainDone:
+			case <-time.After(500 * time.Millisecond):
+				_ = p.Close()
+				<-drainDone
+			}
 			_ = p.Close()
-			wg.Wait()
 			var status [4]byte
 			binary.BigEndian.PutUint32(status[:], uint32(code))
 			_, _ = ch.SendRequest("exit-status", false, status[:])

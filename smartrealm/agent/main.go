@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion          = "2.6.2"
+	agentVersion          = "2.6.3"
 	localStatusListenAddr = "127.0.0.1:28931"
 	probeEndpoint         = "https://www.gstatic.com/generate_204"
 	routeSuffix           = " → SmartRealm"
@@ -2748,7 +2748,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		OnMeshStopForward: func(id string) bool {
 			return meshMgr.StopPortForward(id)
 		},
-		OnMeshOpenTerminal: func(peerIP, peerName, peerOS string) (string, int, error) {
+		OnMeshOpenTerminal: func(peerIP, peerName, peerOS string) (string, int, bool, error) {
 			return meshMgr.OpenPeerTerminal(ctx, peerIP, peerName, peerOS)
 		},
 		OnMeshSendFile: func(reqCtx context.Context, peerIP, peerName, fileName, dest string, totalSize int64, body io.Reader) (meshFileTransferInfo, error) {
@@ -2764,6 +2764,10 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			meshMgr.ClearFinishedTransfers()
 		},
 		OnMeshRevealPath: func(p string) error {
+			if strings.TrimSpace(p) == "" {
+				p = meshMgr.EffectiveDropDir()
+				_ = os.MkdirAll(p, 0o755)
+			}
 			return revealLocalPath(p)
 		},
 		OnStartRemote: func() {

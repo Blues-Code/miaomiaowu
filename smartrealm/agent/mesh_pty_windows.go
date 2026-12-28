@@ -3,13 +3,16 @@
 package main
 
 import (
-	"errors"
+	"encoding/base64"
+	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"strings"
 	"sync"
 	"syscall"
+	"unicode/utf16"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -26,28 +29,25 @@ type meshPTY interface {
 const procThreadAttributePseudoconsole = 0x00020016
 
 var (
-	k32DLL                    = windows.NewLazySystemDLL("kernel32.dll")
-	procCreatePseudoConsole   = k32DLL.NewProc("CreatePseudoConsole")
-	procResizePseudoConsole   = k32DLL.NewProc("ResizePseudoConsole")
-	procClosePseudoConsole    = k32DLL.NewProc("ClosePseudoConsole")
-	procInitAttrList          = k32DLL.NewProc("InitializeProcThreadAttributeList")
-	procUpdateAttrList        = k32DLL.NewProc("UpdateProcThreadAttribute")
-	procDeleteAttrList        = k32DLL.NewProc("DeleteProcThreadAttributeList")
+	k32DLL                  = windows.NewLazySystemDLL("kernel32.dll")
+	procCreatePseudoConsole = k32DLL.NewProc("CreatePseudoConsole")
+	procResizePseudoConsole = k32DLL.NewProc("ResizePseudoConsole")
+	procClosePseudoConsole  = k32DLL.NewProc("ClosePseudoConsole")
+	procInitAttrList        = k32DLL.NewProc("InitializeProcThreadAttributeList")
+	procUpdateAttrList      = k32DLL.NewProc("UpdateProcThreadAttribute")
+	procDeleteAttrList      = k32DLL.NewProc("DeleteProcThreadAttributeList")
 )
 
 type winConPTY struct {
-	mu      sync.Mutex
-	hpc     windows.Handle
-	inPipe  *os.File
-	outPipe *os.File
-	proc    windows.Handle
-	thread  windows.Handle
-	closed  bool
-}
-
-type winCoord struct {
-	X int16
-	Y int16
+	mu       sync.Mutex
+	hpc      windows.Handle
+	inPipe   *os.File
+	outPipe  *os.File
+	proc     windows.Handle
+	thread   windows.Handle
+	waitDone chan struct{}
+	exited   bool
+	closed   bool
 }
 
 func packCoord(cols, rows uint16) uintptr {
@@ -57,7 +57,23 @@ func packCoord(cols, rows uint16) uintptr {
 	if rows == 0 {
 		rows = 30
 	}
+	if cols > 32767 {
+		cols = 32767
+	}
+	if rows > 32767 {
+		rows = 32767
+	}
 	return uintptr(uint32(rows)<<16 | uint32(cols))
+}
+
+func encodePowerShellCommand(script string) string {
+	u16 := utf16.Encode([]rune(script))
+	raw := make([]byte, len(u16)*2)
+	for i, v := range u16 {
+		raw[i*2] = byte(v)
+		raw[i*2+1] = byte(v >> 8)
+	}
+	return base64.StdEncoding.EncodeToString(raw)
 }
 
 func startMeshPTY(cols, rows uint16, execCmd string) (meshPTY, error) {
@@ -66,6 +82,7 @@ func startMeshPTY(cols, rows uint16, execCmd string) (meshPTY, error) {
 	}
 	p, err := startWindowsConPTY(cols, rows, execCmd)
 	if err != nil {
+		log.Printf("mesh-ssh: ConPTY unavailable (%v), falling back to hidden pipe shell", err)
 		return startFallbackWinPipeShell(execCmd)
 	}
 	return p, nil
@@ -89,7 +106,8 @@ func buildWinShellCommandLine(execCmd string) string {
 	if strings.HasSuffix(strings.ToLower(shell), "cmd.exe") {
 		return shell + ` /C ` + execCmd
 	}
-	return `"` + shell + `" -NoLogo -NoProfile -Command ` + syscall.EscapeArg(execCmd)
+	// Use UTF-16LE Base64 -EncodedCommand to avoid all PowerShell/MSVC quoting edge cases
+	return `"` + shell + `" -NoLogo -NoProfile -EncodedCommand ` + encodePowerShellCommand(execCmd)
 }
 
 func startWindowsConPTY(cols, rows uint16, execCmd string) (meshPTY, error) {
@@ -105,7 +123,7 @@ func startWindowsConPTY(cols, rows uint16, execCmd string) (meshPTY, error) {
 	}
 
 	var hpc windows.Handle
-	r1, _, callErr := procCreatePseudoConsole.Call(
+	r1, _, _ := procCreatePseudoConsole.Call(
 		packCoord(cols, rows),
 		uintptr(inRead),
 		uintptr(outWrite),
@@ -114,13 +132,10 @@ func startWindowsConPTY(cols, rows uint16, execCmd string) (meshPTY, error) {
 	)
 	_ = windows.CloseHandle(inRead)
 	_ = windows.CloseHandle(outWrite)
-	if r1 != 0 {
+	if int32(r1) < 0 {
 		_ = windows.CloseHandle(inWrite)
 		_ = windows.CloseHandle(outRead)
-		if callErr != nil && callErr != windows.ERROR_SUCCESS {
-			return nil, callErr
-		}
-		return nil, errors.New("CreatePseudoConsole failed")
+		return nil, fmt.Errorf("CreatePseudoConsole HRESULT=0x%08x", uint32(r1))
 	}
 
 	var attrSize uintptr
@@ -128,19 +143,27 @@ func startWindowsConPTY(cols, rows uint16, execCmd string) (meshPTY, error) {
 	if attrSize == 0 {
 		attrSize = 64
 	}
-	attrBuf := make([]byte, attrSize)
-	attrPtr := unsafe.Pointer(&attrBuf[0])
-	r2, _, err2 := procInitAttrList.Call(uintptr(attrPtr), 1, 0, uintptr(unsafe.Pointer(&attrSize)))
+	// Allocate PROC_THREAD_ATTRIBUTE_LIST off-heap via LocalAlloc to prevent any Go GC UAF
+	attrAlloc, err := windows.LocalAlloc(windows.LMEM_FIXED, uint32(attrSize))
+	if err != nil || attrAlloc == 0 {
+		_, _, _ = procClosePseudoConsole.Call(uintptr(hpc))
+		_ = windows.CloseHandle(inWrite)
+		_ = windows.CloseHandle(outRead)
+		return nil, fmt.Errorf("LocalAlloc attrList failed: %w", err)
+	}
+	defer func() { _, _ = windows.LocalFree(windows.Handle(attrAlloc)) }()
+
+	r2, _, err2 := procInitAttrList.Call(attrAlloc, 1, 0, uintptr(unsafe.Pointer(&attrSize)))
 	if r2 == 0 {
 		_, _, _ = procClosePseudoConsole.Call(uintptr(hpc))
 		_ = windows.CloseHandle(inWrite)
 		_ = windows.CloseHandle(outRead)
 		return nil, err2
 	}
-	defer procDeleteAttrList.Call(uintptr(attrPtr))
+	defer procDeleteAttrList.Call(attrAlloc)
 
 	r3, _, err3 := procUpdateAttrList.Call(
-		uintptr(attrPtr),
+		attrAlloc,
 		0,
 		uintptr(procThreadAttributePseudoconsole),
 		uintptr(hpc),
@@ -157,11 +180,11 @@ func startWindowsConPTY(cols, rows uint16, execCmd string) (meshPTY, error) {
 
 	type startupInfoEx struct {
 		StartupInfo   windows.StartupInfo
-		AttributeList unsafe.Pointer
+		AttributeList uintptr
 	}
 	var siEx startupInfoEx
 	siEx.StartupInfo.Cb = uint32(unsafe.Sizeof(siEx))
-	siEx.AttributeList = attrPtr
+	siEx.AttributeList = attrAlloc
 
 	cmdLine := buildWinShellCommandLine(execCmd)
 	cmdUTF16, err := windows.UTF16PtrFromString(cmdLine)
@@ -198,11 +221,12 @@ func startWindowsConPTY(cols, rows uint16, execCmd string) (meshPTY, error) {
 	}
 
 	return &winConPTY{
-		hpc:     hpc,
-		inPipe:  os.NewFile(uintptr(inWrite), "conpty-in"),
-		outPipe: os.NewFile(uintptr(outRead), "conpty-out"),
-		proc:    pi.Process,
-		thread:  pi.Thread,
+		hpc:      hpc,
+		inPipe:   os.NewFile(uintptr(inWrite), "conpty-in"),
+		outPipe:  os.NewFile(uintptr(outRead), "conpty-out"),
+		proc:     pi.Process,
+		thread:   pi.Thread,
+		waitDone: make(chan struct{}),
 	}, nil
 }
 
@@ -220,20 +244,47 @@ func (w *winConPTY) Resize(cols, rows uint16) error {
 	if w.closed || w.hpc == 0 {
 		return nil
 	}
-	_, _, _ = procResizePseudoConsole.Call(uintptr(w.hpc), packCoord(cols, rows))
+	r1, _, _ := procResizePseudoConsole.Call(uintptr(w.hpc), packCoord(cols, rows))
+	if int32(r1) < 0 {
+		return fmt.Errorf("ResizePseudoConsole HRESULT=0x%08x", uint32(r1))
+	}
 	return nil
 }
 
+// Wait owns closing the Win32 process & thread handles after WaitForSingleObject completes,
+// avoiding any data race or WaitForSingleObject-on-closed-handle UB with Close().
 func (w *winConPTY) Wait() int {
-	if w.proc == 0 {
+	defer close(w.waitDone)
+	w.mu.Lock()
+	proc := w.proc
+	thread := w.thread
+	w.mu.Unlock()
+	if proc == 0 {
 		return 0
 	}
-	_, _ = windows.WaitForSingleObject(w.proc, windows.INFINITE)
+	_, _ = windows.WaitForSingleObject(proc, windows.INFINITE)
 	var code uint32
-	if err := windows.GetExitCodeProcess(w.proc, &code); err == nil {
-		return int(code)
+	exitCode := 0
+	if err := windows.GetExitCodeProcess(proc, &code); err == nil {
+		exitCode = int(code)
 	}
-	return 0
+	w.mu.Lock()
+	w.exited = true
+	w.proc = 0
+	w.thread = 0
+	hpc := w.hpc
+	w.hpc = 0
+	w.mu.Unlock()
+
+	// Closing hpc signals EOF on outPipe so io.Copy drains all remaining buffered output cleanly!
+	if hpc != 0 {
+		_, _, _ = procClosePseudoConsole.Call(uintptr(hpc))
+	}
+	_ = windows.CloseHandle(proc)
+	if thread != 0 {
+		_ = windows.CloseHandle(thread)
+	}
+	return exitCode
 }
 
 func (w *winConPTY) Close() error {
@@ -246,26 +297,28 @@ func (w *winConPTY) Close() error {
 	hpc := w.hpc
 	w.hpc = 0
 	proc := w.proc
-	w.proc = 0
-	thread := w.thread
-	w.thread = 0
+	exited := w.exited
+	inPipe := w.inPipe
+	outPipe := w.outPipe
 	w.mu.Unlock()
 
+	if inPipe != nil {
+		_ = inPipe.Close()
+	}
+	if !exited && proc != 0 {
+		_ = windows.TerminateProcess(proc, 0)
+	}
 	if hpc != 0 {
+		// Drain outPipe asynchronously while ClosePseudoConsole flushes conhost.exe so it can never deadlock
+		if outPipe != nil {
+			go func(r *os.File) {
+				_, _ = io.Copy(io.Discard, r)
+			}(outPipe)
+		}
 		_, _, _ = procClosePseudoConsole.Call(uintptr(hpc))
 	}
-	if w.inPipe != nil {
-		_ = w.inPipe.Close()
-	}
-	if w.outPipe != nil {
-		_ = w.outPipe.Close()
-	}
-	if proc != 0 {
-		_ = windows.TerminateProcess(proc, 0)
-		_ = windows.CloseHandle(proc)
-	}
-	if thread != 0 {
-		_ = windows.CloseHandle(thread)
+	if outPipe != nil {
+		_ = outPipe.Close()
 	}
 	return nil
 }
@@ -284,6 +337,7 @@ func startFallbackWinPipeShell(execCmd string) (meshPTY, error) {
 	} else {
 		cmd = exec.Command("cmd.exe")
 	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		cmd.Dir = home
 	}
@@ -293,10 +347,13 @@ func startFallbackWinPipeShell(execCmd string) (meshPTY, error) {
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		_ = stdin.Close()
 		return nil, err
 	}
 	cmd.Stderr = cmd.Stdout
 	if err := cmd.Start(); err != nil {
+		_ = stdin.Close()
+		_ = stdout.Close()
 		return nil, err
 	}
 	return &winPipeShell{cmd: cmd, stdin: stdin, stdout: stdout}, nil

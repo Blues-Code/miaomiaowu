@@ -142,7 +142,7 @@ func isReservedAgentPort(port int) bool {
 		return true
 	}
 	switch port {
-	case managedMixedPort, meshSocksPort, meshServicePort, remoteDirectPort:
+	case managedMixedPort, meshSocksPort, meshServicePort, meshSSHPort, remoteDirectPort:
 		return true
 	}
 	return false
@@ -317,7 +317,29 @@ func (m *MeshManager) isDynamicSharedPort(port uint16) bool {
 	return false
 }
 
-// sanitizeDropFileName strips any path components, control characters, and OS-illegal filename characters.
+var winReservedNames = map[string]bool{
+	"CON": true, "PRN": true, "AUX": true, "NUL": true,
+	"COM1": true, "COM2": true, "COM3": true, "COM4": true, "COM5": true, "COM6": true, "COM7": true, "COM8": true, "COM9": true,
+	"LPT1": true, "LPT2": true, "LPT3": true, "LPT4": true, "LPT5": true, "LPT6": true, "LPT7": true, "LPT8": true, "LPT9": true,
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	out := make([]byte, 0, maxBytes)
+	for _, r := range s {
+		rb := string(r)
+		if len(out)+len(rb) > maxBytes {
+			break
+		}
+		out = append(out, rb...)
+	}
+	return string(out)
+}
+
+// sanitizeDropFileName strips any path components, control characters, OS-illegal characters,
+// Windows reserved device names, and caps UTF-8 byte length <= 180 bytes.
 func sanitizeDropFileName(raw string) string {
 	s := strings.TrimSpace(raw)
 	s = strings.ReplaceAll(s, "\\", "/")
@@ -338,13 +360,20 @@ func sanitizeDropFileName(raw string) string {
 	if s == "" || s == "." || s == ".." {
 		return "file-" + time.Now().Format("150405")
 	}
-	if len(s) > 160 {
+	stemBeforeDot := s
+	if dot := strings.IndexByte(s, '.'); dot >= 0 {
+		stemBeforeDot = s[:dot]
+	}
+	if winReservedNames[strings.ToUpper(strings.TrimSpace(stemBeforeDot))] {
+		s = "_" + s
+	}
+	if len(s) > 180 {
 		ext := filepath.Ext(s)
-		if len(ext) > 16 {
+		if len(ext) > 24 {
 			ext = ""
 		}
 		base := strings.TrimSuffix(s, ext)
-		s = truncateRunes(base, 140, false) + ext
+		s = truncateUTF8Bytes(base, 180-len(ext)) + ext
 	}
 	return s
 }
@@ -357,10 +386,40 @@ func meshDropDir() string {
 	return filepath.Join(home, "Downloads", "SmartRealm")
 }
 
-func expandHomePath(p string) string {
+func isUnsafeRawPath(p string) bool {
 	p = strings.TrimSpace(p)
 	if p == "" {
+		return false
+	}
+	// Reject UNC paths (\\host\share, //host/share) and Win32 device namespace (\\?\, \\.\)
+	if strings.HasPrefix(p, `\\`) || strings.HasPrefix(p, `//`) {
+		return true
+	}
+	// Reject Windows drive-relative paths like "C:foo" or bare "C:" (missing slash after colon)
+	if len(p) >= 2 && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':' {
+		if len(p) == 2 || (p[2] != '\\' && p[2] != '/') {
+			return true
+		}
+		// Reject bare drive root like C:\ or D:/
+		rest := strings.Trim(p[2:], `\/`)
+		if rest == "" {
+			return true
+		}
+	}
+	return false
+}
+
+func expandHomePath(p string) string {
+	p = strings.TrimSpace(p)
+	// Strip surrounding quotes (e.g., Windows Explorer "Copy as path")
+	if len(p) >= 2 && ((p[0] == '"' && p[len(p)-1] == '"') || (p[0] == '\'' && p[len(p)-1] == '\'')) {
+		p = strings.TrimSpace(p[1 : len(p)-1])
+	}
+	if p == "" {
 		return ""
+	}
+	if runtime.GOOS != "windows" {
+		p = strings.ReplaceAll(p, `\`, "/")
 	}
 	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
 		if home, err := os.UserHomeDir(); err == nil && home != "" {
@@ -371,6 +430,71 @@ func expandHomePath(p string) string {
 		}
 	}
 	return filepath.Clean(p)
+}
+
+func resolveDeepestExistingSymlink(p string) string {
+	cur := filepath.Clean(p)
+	var tail []string
+	for {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			for i := len(tail) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, tail[i])
+			}
+			return filepath.Clean(resolved)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return filepath.Clean(p)
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
+}
+
+func isBlockedDropSystemPath(resolved string) bool {
+	realPath := resolveDeepestExistingSymlink(resolved)
+	for _, cand := range []string{resolved, realPath} {
+		low := strings.ToLower(filepath.ToSlash(filepath.Clean(cand)))
+		if low == "/" || low == "" || low == "." {
+			return true
+		}
+		// Bare Windows drive root (e.g. "c:/")
+		if len(low) == 3 && low[0] >= 'a' && low[0] <= 'z' && low[1] == ':' && low[2] == '/' {
+			return true
+		}
+		blockedPrefixes := []string{
+			"/etc", "/private/etc", "/usr", "/bin", "/sbin", "/system", "/library",
+			"/var", "/private/var", "/dev", "/proc", "/sys", "/boot", "/lib", "/lib64", "/root",
+			"/applications", "/volumes",
+			"c:/windows", "c:/program files", "c:/program files (x86)", "c:/programdata",
+		}
+		for _, envKey := range []string{"SystemRoot", "WINDIR", "ProgramFiles", "ProgramFiles(x86)", "ProgramData"} {
+			if ev := strings.TrimSpace(os.Getenv(envKey)); ev != "" {
+				blockedPrefixes = append(blockedPrefixes, strings.ToLower(filepath.ToSlash(filepath.Clean(ev))))
+			}
+		}
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			h := strings.ToLower(filepath.ToSlash(filepath.Clean(home)))
+			blockedPrefixes = append(blockedPrefixes,
+				h+"/.ssh",
+				h+"/library/launchagents",
+				h+"/appdata/roaming/microsoft/windows/start menu/programs/startup",
+			)
+		}
+		for _, bp := range blockedPrefixes {
+			if bp == "" {
+				continue
+			}
+			if low == bp || strings.HasPrefix(low, bp+"/") {
+				// Allow OS temp dirs (/var/folders, /private/var/folders, /tmp) for unit tests
+				if strings.HasPrefix(low, "/var/folders/") || strings.HasPrefix(low, "/private/var/folders/") {
+					continue
+				}
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (m *MeshManager) EffectiveDropDir() string {
@@ -386,26 +510,57 @@ func (m *MeshManager) EffectiveDropDir() string {
 }
 
 func (m *MeshManager) SetDropDir(raw string) (string, error) {
-	cleaned := expandHomePath(raw)
-	if cleaned == "" {
+	if m == nil || m.cfg == nil {
+		return "", errors.New("组网配置未初始化")
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
 		m.mu.Lock()
 		m.cfg.MeshDropDir = ""
+		err := saveConfig(m.cfgPath, m.cfg)
 		m.mu.Unlock()
-		_ = saveConfig(m.cfgPath, m.cfg)
-		return meshDropDir(), nil
+		return meshDropDir(), err
+	}
+	if isUnsafeRawPath(trimmed) {
+		return "", errors.New("不支持网络共享路径、设备路径或磁盘根目录")
+	}
+	cleaned := expandHomePath(trimmed)
+	if cleaned == "" {
+		return "", errors.New("目录路径无效")
 	}
 	if !filepath.IsAbs(cleaned) {
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
-			cleaned = filepath.Join(home, cleaned)
+		home, err := os.UserHomeDir()
+		if err != nil || strings.TrimSpace(home) == "" {
+			return "", errors.New("请输入完整的绝对路径")
 		}
+		cleaned = filepath.Join(home, cleaned)
+	}
+	if isBlockedDropSystemPath(cleaned) {
+		return "", errors.New("禁止将系统目录或敏感目录设为收件箱")
 	}
 	if err := os.MkdirAll(cleaned, 0o755); err != nil {
-		return "", fmt.Errorf("目录不可写或无法创建：%w", err)
+		return "", fmt.Errorf("目录无法创建：%w", err)
 	}
+	st, err := os.Stat(cleaned)
+	if err != nil || !st.IsDir() {
+		return "", errors.New("目标路径不是有效目录")
+	}
+	// Verify real write permission with an atomic temp probe file
+	probe, err := os.CreateTemp(cleaned, ".sr-write-check-*")
+	if err != nil {
+		return "", fmt.Errorf("目录不可写：%w", err)
+	}
+	probeName := probe.Name()
+	_ = probe.Close()
+	_ = os.Remove(probeName)
+
 	m.mu.Lock()
 	m.cfg.MeshDropDir = cleaned
+	saveErr := saveConfig(m.cfgPath, m.cfg)
 	m.mu.Unlock()
-	_ = saveConfig(m.cfgPath, m.cfg)
+	if saveErr != nil {
+		return "", fmt.Errorf("保存配置失败：%w", saveErr)
+	}
 	return cleaned, nil
 }
 
@@ -428,29 +583,23 @@ func (m *MeshManager) resolveDropTargetDir(dest string) string {
 		}
 		return m.EffectiveDropDir()
 	default:
-		if strings.HasPrefix(dest, "custom:") {
-			dest = strings.TrimSpace(strings.TrimPrefix(dest, "custom:"))
+		if len(dest) >= 7 && strings.EqualFold(dest[:7], "custom:") {
+			dest = strings.TrimSpace(dest[7:])
 		}
-		if dest == "" {
+		if dest == "" || isUnsafeRawPath(dest) {
 			return m.EffectiveDropDir()
 		}
 		resolved := expandHomePath(dest)
-		if !filepath.IsAbs(resolved) && home != "" {
+		if resolved == "" || isUnsafeRawPath(resolved) {
+			return m.EffectiveDropDir()
+		}
+		if !filepath.IsAbs(resolved) {
+			if home == "" {
+				return m.EffectiveDropDir()
+			}
 			resolved = filepath.Join(home, resolved)
 		}
-		// Reject root/system paths (including subdirectories) to prevent accidental writes outside user directories
-		low := strings.ToLower(filepath.ToSlash(filepath.Clean(resolved)))
-		isBlockedSysPath := low == "/" || low == "" ||
-			low == "/etc" || strings.HasPrefix(low, "/etc/") ||
-			low == "/usr" || strings.HasPrefix(low, "/usr/") ||
-			low == "/bin" || strings.HasPrefix(low, "/bin/") ||
-			low == "/sbin" || strings.HasPrefix(low, "/sbin/") ||
-			low == "/system" || strings.HasPrefix(low, "/system/") ||
-			low == "/library" || strings.HasPrefix(low, "/library/") ||
-			low == "c:/windows" || strings.HasPrefix(low, "c:/windows/") ||
-			low == "c:/program files" || strings.HasPrefix(low, "c:/program files/") ||
-			low == "c:/program files (x86)" || strings.HasPrefix(low, "c:/program files (x86)/")
-		if isBlockedSysPath {
+		if isBlockedDropSystemPath(resolved) {
 			return m.EffectiveDropDir()
 		}
 		return resolved
@@ -606,11 +755,15 @@ func (m *MeshManager) newMeshServiceHTTPHandler() http.Handler {
 		if selfName == "" {
 			selfName = detectComputerName()
 		}
+		ss := m.ensureServiceState()
+		ss.mu.Lock()
+		sshReady := ss.sshLn != nil
+		ss.mu.Unlock()
 		payload := meshPeerInfoPayload{
 			Name:        selfName,
 			OS:          runtime.GOOS,
 			OSUser:      detectOSUser(),
-			SSHReady:    true,
+			SSHReady:    sshReady,
 			SSHPort:     meshSSHPort,
 			BuiltinSSH:  true,
 			DropReady:   true,
@@ -630,6 +783,17 @@ func (m *MeshManager) newMeshServiceHTTPHandler() http.Handler {
 		peerIP, ok := checkMeshPeer(r)
 		if !ok {
 			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		ss := m.ensureServiceState()
+		ss.mu.Lock()
+		hasSSH := ss.sshLn != nil
+		ss.mu.Unlock()
+		m.mu.Lock()
+		meshRunning := m.running
+		m.mu.Unlock()
+		if meshRunning && !hasSSH {
+			http.Error(w, "built-in SSH server not ready", http.StatusServiceUnavailable)
 			return
 		}
 		ticket := m.issueTermTicket(peerIP)
@@ -675,13 +839,13 @@ func (m *MeshManager) newMeshServiceHTTPHandler() http.Handler {
 			http.Error(w, "cannot create destination directory: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
-		finalPath := uniqueDropFilePath(dropDir, fileName)
-		partPath := finalPath + ".part"
-		f, err := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+		// Use a unique temp file per upload to prevent concurrent same-name .part collisions
+		f, err := os.CreateTemp(dropDir, ".sr-drop-*.part")
 		if err != nil {
 			http.Error(w, "cannot open file for write", http.StatusInternalServerError)
 			return
 		}
+		partPath := f.Name()
 
 		trCtx, cancel := context.WithCancel(r.Context())
 		defer cancel()
@@ -690,7 +854,7 @@ func (m *MeshManager) newMeshServiceHTTPHandler() http.Handler {
 			Direction:  "in",
 			PeerIP:     peerIP,
 			PeerName:   peerName,
-			FileName:   filepath.Base(finalPath),
+			FileName:   fileName,
 			BytesTotal: totalBytes,
 			Status:     "transferring",
 			UpdatedAt:  time.Now().Unix(),
@@ -748,13 +912,19 @@ func (m *MeshManager) newMeshServiceHTTPHandler() http.Handler {
 			if errors.Is(copyErr, context.Canceled) {
 				status = "canceled"
 			}
-			m.finishTransfer(trID, written, written, status, "", copyErr.Error())
+			m.finishTransfer(trID, written, totalBytes, status, "", copyErr.Error())
 			http.Error(w, copyErr.Error(), http.StatusBadRequest)
 			return
 		}
-		if err := os.Rename(partPath, finalPath); err != nil {
+		// Atomically pick a non-colliding final filename under service lock before renaming
+		ssDrop := m.ensureServiceState()
+		ssDrop.mu.Lock()
+		finalPath := uniqueDropFilePath(dropDir, fileName)
+		renameErr := os.Rename(partPath, finalPath)
+		ssDrop.mu.Unlock()
+		if renameErr != nil {
 			_ = os.Remove(partPath)
-			m.finishTransfer(trID, written, written, "error", "", err.Error())
+			m.finishTransfer(trID, written, totalBytes, "error", "", renameErr.Error())
 			http.Error(w, "finalize file failed", http.StatusInternalServerError)
 			return
 		}
@@ -1254,20 +1424,46 @@ func (m *MeshManager) StopPortForward(id string) bool {
 	return false
 }
 
+func isValidHexTicket(s string) bool {
+	if len(s) < 16 || len(s) > 128 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+func sanitizeTerminalTitle(raw string) string {
+	s := strings.Map(func(r rune) rune {
+		if r < 32 || r == 127 || r == ';' || r == '"' || r == '\'' || r == '`' || r == '$' || r == '\\' || r == '&' || r == '|' {
+			return -1
+		}
+		return r
+	}, strings.TrimSpace(raw))
+	if s == "" {
+		return "Peer"
+	}
+	return truncateRunes(s, 36, false)
+}
+
 // OpenPeerTerminal connects to the peer's built-in passwordless SmartRealm SSH server (:19851,
 // works identically on macOS, Windows ConPTY & Linux with zero OS password or sshd setup)
 // via a reusable loopback bridge over tsnet and launches the local OS terminal.
-func (m *MeshManager) OpenPeerTerminal(ctx context.Context, peerIP, peerName, peerOS string) (sshCmd string, localPort int, err error) {
+func (m *MeshManager) OpenPeerTerminal(ctx context.Context, peerIP, peerName, peerOS string) (sshCmd string, localPort int, launched bool, err error) {
 	peerIP = strings.TrimSpace(peerIP)
 	if !isMeshCGNATAddr(peerIP) {
-		return "", 0, errors.New("目标专网 IP 无效")
+		return "", 0, false, errors.New("目标专网 IP 无效")
 	}
 	m.mu.Lock()
 	srv := m.srv
 	running := m.running
 	m.mu.Unlock()
 	if !running || srv == nil {
-		return "", 0, errors.New("请先开启异地组网")
+		return "", 0, false, errors.New("请先开启异地组网")
 	}
 
 	// 1. Request a one-time 60s passwordless terminal ticket from peer's :19850/mesh/term-ticket over tsnet
@@ -1281,7 +1477,7 @@ func (m *MeshManager) OpenPeerTerminal(ctx context.Context, peerIP, peerName, pe
 	treq, _ := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("http://%s:%d/mesh/term-ticket", peerIP, meshServicePort), nil)
 	tresp, terr := cli.Do(treq)
 	if terr != nil {
-		return "", 0, fmt.Errorf("无法连接对端灵域终端服务（%s）：请确认对方在线且已升级至 v2.6.1", friendlyDialErr(terr))
+		return "", 0, false, fmt.Errorf("无法连接对端灵域终端服务（%s）：请确认对方在线且已升级至 v2.6.1+", friendlyDialErr(terr))
 	}
 	var ticketResp struct {
 		OK      bool   `json:"ok"`
@@ -1293,17 +1489,18 @@ func (m *MeshManager) OpenPeerTerminal(ctx context.Context, peerIP, peerName, pe
 	_ = json.NewDecoder(io.LimitReader(tresp.Body, 4096)).Decode(&ticketResp)
 	_ = tresp.Body.Close()
 	if tresp.StatusCode == http.StatusNotFound {
-		return "", 0, errors.New("对方客户端尚未升级到 v2.6.1，请先在对方灵域里更新版本以启用免密终端（支持 Windows/macOS 免配 SSH）")
+		return "", 0, false, errors.New("对方客户端尚未升级到 v2.6.1+，请先在对方灵域里更新版本以启用免密终端")
 	}
-	if tresp.StatusCode != http.StatusOK || !ticketResp.OK || strings.TrimSpace(ticketResp.Ticket) == "" {
-		return "", 0, fmt.Errorf("申请对端免密终端票据失败 (HTTP %d)", tresp.StatusCode)
+	ticket := strings.TrimSpace(ticketResp.Ticket)
+	if tresp.StatusCode != http.StatusOK || !ticketResp.OK || !isValidHexTicket(ticket) {
+		return "", 0, false, fmt.Errorf("申请对端免密终端票据失败或格式异常 (HTTP %d)", tresp.StatusCode)
 	}
 	targetPort := ticketResp.SSHPort
-	if targetPort <= 0 {
+	if targetPort <= 0 || targetPort > 65535 {
 		targetPort = meshSSHPort
 	}
 
-	// 2. Reuse or create loopback TCP bridge -> tsnet -> peerIP:19851
+	// 2. Reuse or create loopback TCP bridge -> tsnet -> peerIP:19851 (TOCTOU-safe & checks srv liveness)
 	ss := m.ensureServiceState()
 	bridgeKey := fmt.Sprintf("%s:%d", peerIP, targetPort)
 	ss.mu.Lock()
@@ -1312,10 +1509,10 @@ func (m *MeshManager) OpenPeerTerminal(ctx context.Context, peerIP, peerName, pe
 	if bridge == nil {
 		ln, lerr := net.Listen("tcp", "127.0.0.1:0")
 		if lerr != nil {
-			return "", 0, fmt.Errorf("无法创建本地终端隧道端口: %w", lerr)
+			return "", 0, false, fmt.Errorf("无法创建本地终端隧道端口: %w", lerr)
 		}
 		lp := ln.Addr().(*net.TCPAddr).Port
-		bridge = &activePortForward{
+		cand := &activePortForward{
 			info: meshPortForwardInfo{
 				ID:         "ssh-" + bridgeKey,
 				PeerIP:     peerIP,
@@ -1328,28 +1525,43 @@ func (m *MeshManager) OpenPeerTerminal(ctx context.Context, peerIP, peerName, pe
 			},
 			ln: ln,
 		}
+		m.mu.Lock()
+		stillSameSrv := m.running && m.srv == srv
+		m.mu.Unlock()
 		ss.mu.Lock()
-		ss.sshBridges[bridgeKey] = bridge
-		ss.mu.Unlock()
-		target := net.JoinHostPort(peerIP, strconv.Itoa(targetPort))
-		go func() {
-			for {
-				c, aerr := ln.Accept()
-				if aerr != nil {
-					return
-				}
-				go func(conn net.Conn) {
-					dctx, dcancel := context.WithTimeout(context.Background(), 10*time.Second)
-					up, uerr := srv.Dial(dctx, "tcp", target)
-					dcancel()
-					if uerr != nil {
-						_ = conn.Close()
+		if !stillSameSrv {
+			ss.mu.Unlock()
+			_ = ln.Close()
+			return "", 0, false, errors.New("异地组网已断开，请重新开启后重试")
+		}
+		if existing := ss.sshBridges[bridgeKey]; existing != nil {
+			bridge = existing
+			ss.mu.Unlock()
+			_ = ln.Close()
+		} else {
+			ss.sshBridges[bridgeKey] = cand
+			bridge = cand
+			ss.mu.Unlock()
+			target := net.JoinHostPort(peerIP, strconv.Itoa(targetPort))
+			go func() {
+				for {
+					c, aerr := ln.Accept()
+					if aerr != nil {
 						return
 					}
-					pipeBidirectional(conn, up)
-				}(c)
-			}
-		}()
+					go func(conn net.Conn) {
+						dctx, dcancel := context.WithTimeout(context.Background(), 10*time.Second)
+						up, uerr := srv.Dial(dctx, "tcp", target)
+						dcancel()
+						if uerr != nil {
+							_ = conn.Close()
+							return
+						}
+						pipeBidirectional(conn, up)
+					}(c)
+				}
+			}()
+		}
 	}
 
 	localPort = bridge.info.LocalPort
@@ -1357,19 +1569,30 @@ func (m *MeshManager) OpenPeerTerminal(ctx context.Context, peerIP, peerName, pe
 	if runtime.GOOS == "windows" {
 		nullHosts = "NUL"
 	}
-	sshCmd = fmt.Sprintf(
-		"ssh -t -o StrictHostKeyChecking=no -o UserKnownHostsFile=%s -o LogLevel=ERROR -p %d %s%s@127.0.0.1",
-		nullHosts, localPort, meshTermTicketPrefix, ticketResp.Ticket,
-	)
-	if lerr := launchNativeTerminalSSH(sshCmd, peerName); lerr != nil {
-		log.Printf("mesh-terminal: launch terminal warning (%v)", lerr)
+	userHost := fmt.Sprintf("%s%s@127.0.0.1", meshTermTicketPrefix, ticket)
+	sshArgs := []string{
+		"-F", "none",
+		"-t",
+		"-o", "StrictHostKeyChecking=no",
+		"-o", "UserKnownHostsFile=" + nullHosts,
+		"-o", "LogLevel=ERROR",
+		"-p", strconv.Itoa(localPort),
+		userHost,
 	}
-	return sshCmd, localPort, nil
+	sshCmd = "ssh " + strings.Join(sshArgs, " ")
+	if lerr := launchNativeTerminalSSH(sshCmd, sshArgs, sanitizeTerminalTitle(peerName)); lerr != nil {
+		log.Printf("mesh-terminal: launch terminal warning (%v)", lerr)
+		return sshCmd, localPort, false, nil
+	}
+	return sshCmd, localPort, true, nil
 }
 
-func launchNativeTerminalSSH(sshCmd, title string) error {
+func launchNativeTerminalSSH(sshCmd string, sshArgs []string, safeTitle string) error {
 	switch runtime.GOOS {
 	case "darwin":
+		if strings.ContainsAny(sshCmd, "\r\n") {
+			return errors.New("invalid ssh command characters")
+		}
 		escaped := strings.ReplaceAll(sshCmd, `\`, `\\`)
 		escaped = strings.ReplaceAll(escaped, `"`, `\"`)
 		script := fmt.Sprintf(`tell application "Terminal"
@@ -1378,13 +1601,30 @@ func launchNativeTerminalSSH(sshCmd, title string) error {
 end tell`, escaped)
 		return exec.Command("osascript", "-e", script).Start()
 	case "windows":
-		// Prefer Windows Terminal (wt.exe), fall back to PowerShell
+		// Invoke ssh.exe directly as separate argv elements (no shell interpolation, zero injection risk)
 		if wtPath, err := exec.LookPath("wt.exe"); err == nil && wtPath != "" {
-			return exec.Command(wtPath, "new-tab", "--title", "灵域终端 · "+title, "cmd", "/k", sshCmd).Start()
+			args := append([]string{"new-tab", "--title", "灵域终端 · " + safeTitle, "--", "ssh"}, sshArgs...)
+			return exec.Command(wtPath, args...).Start()
 		}
-		return exec.Command("cmd.exe", "/c", "start", "灵域终端", "cmd.exe", "/k", sshCmd).Start()
+		args := append([]string{"/c", "start", "灵域终端 · " + safeTitle, "ssh"}, sshArgs...)
+		return exec.Command("cmd.exe", args...).Start()
 	default:
-		return errors.New("unsupported desktop terminal launcher on " + runtime.GOOS)
+		// Try common Linux terminal emulators
+		for _, term := range [][]string{
+			{"x-terminal-emulator", "-e"},
+			{"gnome-terminal", "--"},
+			{"konsole", "-e"},
+			{"xfce4-terminal", "-x"},
+			{"kitty"},
+			{"alacritty", "-e"},
+		} {
+			if p, err := exec.LookPath(term[0]); err == nil && p != "" {
+				args := append(append([]string{}, term[1:]...), "ssh")
+				args = append(args, sshArgs...)
+				return exec.Command(p, args...).Start()
+			}
+		}
+		return errors.New("未检测到可用桌面终端程序")
 	}
 }
 

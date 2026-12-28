@@ -37,7 +37,7 @@ function RootComponent() {
     retry: false,
   })
 
-  const isRemoteFullScreen = pathname === '/remote'
+  const isRemoteFullScreen = pathname === '/remote' || pathname.startsWith('/remote/')
   const mustSetup2FA = Boolean(isAuthedAppRoute && profile?.require_2fa_setup)
   const waitingSecurityGate = Boolean(isAuthedAppRoute && profileLoading && !profile)
   const showTopbar = isAuthedAppRoute && !mustSetup2FA && !waitingSecurityGate && !isRemoteFullScreen
