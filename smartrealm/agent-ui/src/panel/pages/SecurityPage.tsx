@@ -586,17 +586,32 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
     [splitCfg.appRules],
   );
 
+  const isHostPinnedToGuard = useCallback(
+    (host: string): boolean => {
+      const h = host.toLowerCase().trim();
+      if (!h) return false;
+      if (splitCfg.customDomains.some((d) => hostMatchesRuleDomain(h, d))) return true;
+      for (const g of builtinGroups) {
+        if (g.domains.some((d) => hostMatchesRuleDomain(h, d))) return true;
+      }
+      return false;
+    },
+    [splitCfg.customDomains, builtinGroups],
+  );
+
   const descendantsForApp = useCallback(
     (cand: AppCandidate): DescendantProcessInfo[] => {
       const list = monitor.descendants || [];
       if (!list.length) return [];
       const cId = cand.id.toLowerCase();
       const cName = cand.name.toLowerCase();
-      const isClaude = isClaudeCandidate(cand);
+      const cMatch = cand.match.toLowerCase();
+      const isClaudeCLI = cand.matchBy === 'name' && cMatch.replace(/\.exe$/, '') === 'claude';
       return list.filter((d) => {
-        if (d.parentAppId.toLowerCase() === cId) return true;
-        if (d.parentAppName.toLowerCase() === cName) return true;
-        if (isClaude && d.isClaude && (cName.includes('code') ? d.parentAppName.toLowerCase().includes('code') : !d.parentAppName.toLowerCase().includes('code'))) {
+        const dpId = d.parentAppId.toLowerCase();
+        const dpName = d.parentAppName.toLowerCase();
+        if (dpId === cId || dpName === cName) return true;
+        if (isClaudeCLI && d.isClaude && (dpName.includes('code') || dpName.replace(/\.exe$/, '') === 'claude')) {
           return true;
         }
         return false;
@@ -604,44 +619,45 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
     },
     [monitor.descendants],
   );
-  // This guarantees every app that made requests (e.g. agy, claude.exe, Codex) appears and can be expanded to see its domains.
+
   const mergedAppCandidates = useMemo(() => {
     const result: AppCandidate[] = [];
     const seenKeys = new Set<string>();
+    const canonKey = (matchBy: string, match: string) => {
+      const m = match.toLowerCase().trim();
+      if (matchBy === 'name') return `name|${m.replace(/\.exe$/, '')}`;
+      return `${matchBy}|${m}`;
+    };
     const add = (cand: AppCandidate) => {
-      const key = `${cand.matchBy}|${cand.match.toLowerCase()}`;
+      const key = canonKey(cand.matchBy, cand.match);
       if (seenKeys.has(key)) return;
       seenKeys.add(key);
       result.push(cand);
     };
 
-    // 1. Persisted custom appRules not in presets
-    const presetKeys = new Set(appCandidates.map((c) => `${c.matchBy}|${c.match.toLowerCase()}`));
-    for (const rule of splitCfg.appRules) {
-      const key = `${rule.matchBy}|${rule.match.toLowerCase()}`;
-      if (!presetKeys.has(key)) {
-        add({
-          id: rule.id || key,
-          name: rule.name || rule.match,
-          match: rule.match,
-          matchBy: rule.matchBy,
-          category: 'other',
-          installed: true,
-          running: false,
-          suggestedPolicy: rule.policy,
-        });
-      }
-    }
-    // 2. Discovered presets & active processes from backend
+    // 1. Discovered presets & active processes from backend first (keeps clean display names like "Claude Code CLI")
     for (const cand of appCandidates) {
       add(cand);
+    }
+    // 2. Persisted custom appRules not covered by presets
+    for (const rule of splitCfg.appRules) {
+      add({
+        id: rule.id || `${rule.matchBy}|${rule.match.toLowerCase()}`,
+        name: rule.name || rule.match,
+        match: rule.match,
+        matchBy: rule.matchBy,
+        category: 'other',
+        installed: true,
+        running: false,
+        suggestedPolicy: rule.policy,
+      });
     }
     // 3. Any additional observed process in TrafficMonitor not already covered by an existing candidate
     const skipProcs = new Set(['mihomo', 'mihomo.exe', 'smartrealm', 'smartrealm.exe', 'smartrealm-agent']);
     for (const ps of monitor.processes) {
       const procName = (ps.process || '').trim();
       if (!procName || skipProcs.has(procName.toLowerCase())) continue;
-      // Check if an existing candidate already matches this process (e.g. Claude Helper -> /Applications/Claude.app)
+      // Check if an existing candidate already matches this process (e.g. claude.exe -> Claude Code CLI, Claude Helper -> Claude.app)
       const covered = result.some((cand) => matchProcessStatForApp(cand, [ps]) !== null);
       if (!covered) {
         add({
@@ -1690,9 +1706,9 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
                                         {isClaude ? (
                                           <span
                                             className="rt-claude-badge"
-                                            title="Claude 全系进程已强制锁死固定家宽并阻断 QUIC，所有外网请求（含第三方遥测/CDN）均禁止走极速单跳或直连"
+                                            title="Claude 全系进程已强制锁死固定家宽、派生进程与网络锁，所有外网请求（含第三方遥测/CDN）均禁止走极速单跳或直连"
                                           >
-                                            Claude 强锁家宽
+                                            强锁
                                           </span>
                                         ) : null}
                                         {cand.running || (stat && stat.activeCount > 0) ? (
@@ -1703,75 +1719,71 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
                                             {status.text}
                                           </span>
                                         ) : null}
+                                        {hostCount > 0 ? (
+                                          <span className="rt-app-meta-inline">
+                                            · {hostCount} 域名
+                                          </span>
+                                        ) : null}
                                         {thirdPartyCount > 0 ? (
                                           <span
-                                            className="rt-claude-tp-badge"
-                                            title={`已拦截 ${thirdPartyCount} 个 Claude 发起的第三方外部域名全部走固定家宽`}
+                                            className="rt-app-tp-inline"
+                                            title={`已通过进程级铁锁将 ${thirdPartyCount} 个 Claude 第三方外部域名全部锁进固定家宽`}
                                           >
-                                            含 {thirdPartyCount} 个第三方强锁
+                                            · {thirdPartyCount} 第三方强锁
                                           </span>
-                                        ) : null}
-                                        {cur === 'guard' && flags.includeChildren ? (
-                                          <span
-                                            className="rt-lock-pill"
-                                            title={
-                                              uniqueDescNames.length > 0
-                                                ? `已启用派生进程继承，当前活跃派生进程：${uniqueDescNames.join('、')}`
-                                                : '已启用「同时应用于派生进程」：该应用启动的子进程同步走固定家宽'
-                                            }
-                                          >
-                                            含派生进程{uniqueDescNames.length > 0 ? ` (${uniqueDescNames.length})` : ''}
-                                          </span>
-                                        ) : null}
-                                        {cur === 'guard' && flags.networkLock ? (
-                                          <span
-                                            className="rt-lock-pill lock"
-                                            title="已挂载网络锁：强制阻断 QUIC，出口异常或连接偏离家宽时立即断网拦截"
-                                          >
-                                            网络锁
-                                          </span>
-                                        ) : null}
-                                        {hostCount > 0 ? (
-                                          <button
-                                            type="button"
-                                            className="rt-app-dom-btn"
-                                            onClick={(e) => {
-                                              e.stopPropagation();
-                                              toggleAppExpanded(cand.id);
-                                            }}
-                                          >
-                                            {isOpen ? '收起域名' : `查看 ${hostCount} 个域名`}
-                                          </button>
                                         ) : null}
                                       </div>
-                                      <div className="rt-app-match" title={cand.match}>{cand.match}</div>
+                                      <div className="rt-app-match" title={cand.match}>
+                                        <span>{cand.match}</span>
+                                        {cur === 'guard' && (flags.includeChildren || flags.networkLock) ? (
+                                          <span className="rt-app-match-flags">
+                                            {' · '}
+                                            {[
+                                              flags.includeChildren ? `派生进程${uniqueDescNames.length > 0 ? `(${uniqueDescNames.length})` : ''}` : '',
+                                              flags.networkLock ? '网络锁' : '',
+                                            ]
+                                              .filter(Boolean)
+                                              .join(' · ')}
+                                          </span>
+                                        ) : null}
+                                      </div>
                                     </div>
                                   </div>
 
-                                  <div className="seg-tabs rt-app-seg" onClick={(e) => e.stopPropagation()}>
-                                    {(
-                                      [
-                                        ['default', '默认'],
-                                        ['guard', isClaude ? '强锁家宽' : '必走家宽'],
-                                        ['fast', '极速'],
-                                        ['direct', '直连'],
-                                      ] as const
-                                    ).map(([pk, pl]) => {
-                                      const lockedOff = isClaude && pk !== 'guard';
-                                      return (
+                                  {isClaude ? (
+                                    <div
+                                      className="rt-claude-locked-chip"
+                                      onClick={(e) => e.stopPropagation()}
+                                      title="Claude 全系应用已强制锁死固定家宽、派生进程与网络锁，禁止切至极速单跳或直连"
+                                    >
+                                      <svg viewBox="0 0 16 16" width={11} height={11} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                                        <rect x="3.5" y="7" width="9" height="6.5" rx="1.5" />
+                                        <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" />
+                                      </svg>
+                                      <span>强制家宽</span>
+                                    </div>
+                                  ) : (
+                                    <div className="seg-tabs rt-app-seg" onClick={(e) => e.stopPropagation()}>
+                                      {(
+                                        [
+                                          ['default', '默认'],
+                                          ['guard', '必走家宽'],
+                                          ['fast', '极速'],
+                                          ['direct', '直连'],
+                                        ] as const
+                                      ).map(([pk, pl]) => (
                                         <button
                                           key={pk}
                                           type="button"
-                                          disabled={savingRouting || lockedOff || (pk === 'fast' && !hasFast && cur !== 'fast')}
-                                          title={lockedOff ? 'Claude 全系应用已开启强锁家宽拦截，禁止切换至极速或直连' : undefined}
+                                          disabled={savingRouting || (pk === 'fast' && !hasFast && cur !== 'fast')}
                                           className={`seg-btn${cur === pk ? ' active' : ''}${pk === 'guard' && cur === pk ? ' guard-on' : ''}`}
                                           onClick={() => void handleSetAppPolicy(cand, pk)}
                                         >
                                           {pl}
                                         </button>
-                                      );
-                                    })}
-                                  </div>
+                                      ))}
+                                    </div>
+                                  )}
                                 </div>
 
                                 {isOpen ? (
@@ -1782,10 +1794,7 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
                                           className={`rt-guard-toggle${flags.locked ? ' locked' : ''}`}
                                           title="该应用启动的派生子进程（如 MCP Server / Node / Python / Helper）同步继承固定家宽与拦截保护"
                                         >
-                                          <div className="rt-guard-toggle-text">
-                                            <strong>同时应用于派生进程</strong>
-                                            <span>{flags.locked ? 'Claude 全系强制开启' : '子进程 / MCP / Helper 同步走家宽'}</span>
-                                          </div>
+                                          <span className="rt-guard-toggle-label">同时应用于派生进程</span>
                                           <button
                                             type="button"
                                             role="switch"
@@ -1798,14 +1807,13 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
                                           </button>
                                         </label>
 
+                                        <span className="rt-guard-sep" aria-hidden="true" />
+
                                         <label
                                           className={`rt-guard-toggle${flags.locked ? ' locked' : ''}`}
                                           title="开启后强制阻断 UDP/443 QUIC，出口异常触发熔断拒网，后台守卫自动切断任何偏离家宽的外网连接"
                                         >
-                                          <div className="rt-guard-toggle-text">
-                                            <strong>网络锁</strong>
-                                            <span>{flags.locked ? 'Claude 全系强制挂载' : '防偏离自动切断 · 异常即断网'}</span>
-                                          </div>
+                                          <span className="rt-guard-toggle-label">网络锁</span>
                                           <button
                                             type="button"
                                             role="switch"
@@ -1818,18 +1826,22 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
                                           </button>
                                         </label>
 
-                                        {uniqueDescNames.length > 0 ? (
-                                          <div className="rt-desc-strip">
-                                            <span className="rt-desc-label">活跃派生进程 ({appDescs.length})</span>
-                                            {uniqueDescNames.slice(0, 8).map((dn) => (
-                                              <span key={dn} className="rt-desc-pill">
-                                                {dn}
-                                              </span>
-                                            ))}
-                                            {uniqueDescNames.length > 8 ? (
-                                              <span className="rt-desc-more">+{uniqueDescNames.length - 8}</span>
-                                            ) : null}
-                                          </div>
+                                        {flags.locked ? (
+                                          <span className="rt-guard-lock-hint">Claude 全系强锁</span>
+                                        ) : null}
+                                      </div>
+                                    ) : null}
+
+                                    {cur === 'guard' && uniqueDescNames.length > 0 ? (
+                                      <div className="rt-desc-strip">
+                                        <span className="rt-desc-label">活跃派生进程 ({appDescs.length})</span>
+                                        {uniqueDescNames.slice(0, 6).map((dn) => (
+                                          <span key={dn} className="rt-desc-pill">
+                                            {dn}
+                                          </span>
+                                        ))}
+                                        {uniqueDescNames.length > 6 ? (
+                                          <span className="rt-desc-more">+{uniqueDescNames.length - 6}</span>
                                         ) : null}
                                       </div>
                                     ) : null}
@@ -1838,7 +1850,7 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
                                       <>
                                         <div className="rt-drawer-head">
                                           <span>
-                                            共捕获 {stat.hosts.length} 个请求域名 · 家宽 {stat.guardHits} 次 / 极速 {stat.fastHits} 次 / 直连 {stat.directHits} 次
+                                            {stat.hosts.length} 个域名 · 家宽 {stat.guardHits} / 极速 {stat.fastHits} / 直连 {stat.directHits}
                                           </span>
                                           <span>
                                             ↓ {fmtBytes(stat.totalDownload)} · ↑ {fmtBytes(stat.totalUpload)}
@@ -1848,9 +1860,10 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
                                           {stat.hosts.map((h) => {
                                             const meta = trackBadgeMeta(h.track);
                                             const isGuard = h.track === 'guard_ssfp' || h.track === 'guard';
+                                            const isPinned = isHostPinnedToGuard(h.host);
                                             const isThirdPartyClaude = isClaude && (h.claudeThirdParty || (!isAnthropicOfficialHost(h.host) && !isLocalHostOrIP(h.host)));
                                             const isLeakedClaude = isClaude && (h.track === 'fast' || (h.track === 'direct' && !isLocalHostOrIP(h.host)));
-                                            const canPin = !isGuard && h.track !== 'reject' && h.host.includes('.') && !/^\d+\.\d+\.\d+\.\d+$/.test(h.host);
+                                            const canPin = !isGuard && !isPinned && h.track !== 'reject' && h.host.includes('.') && !/^\d+\.\d+\.\d+\.\d+$/.test(h.host);
                                             return (
                                               <div
                                                 key={`${h.track}|${h.host}`}
@@ -1865,19 +1878,22 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
                                                     {isLeakedClaude ? (
                                                       <span
                                                         className="rt-claude-warn-badge"
-                                                        title="检测到偏离家宽的历史/异常连接，后台铁锁守卫已自动切断并强制回拉至固定家宽"
+                                                        title={
+                                                          h.activeCount === 0
+                                                            ? '历史偏离记录（旧连接已被强制切断）；新请求现已通过强锁规则全部走固定家宽'
+                                                            : '检测到偏离家宽的连接，后台网络锁守卫正在强制切断并回拉至固定家宽'
+                                                        }
                                                       >
-                                                        偏离已强锁拦截{h.claudeIntercepted ? ` · ${h.claudeIntercepted}次` : ''}
+                                                        {h.activeCount === 0 ? '历史偏离 · 已拦截' : '偏离已拦截'}
+                                                        {h.claudeIntercepted ? ` ${h.claudeIntercepted}次` : ''}
                                                       </span>
                                                     ) : isThirdPartyClaude ? (
                                                       <span
                                                         className="rt-claude-tp-badge"
                                                         title="由 Claude 进程发起的外部第三方域名，已通过进程级铁锁强制拦截走固定家宽，禁止走极速或直连"
                                                       >
-                                                        Claude 进程强锁 · 第三方域名
+                                                        第三方强锁
                                                       </span>
-                                                    ) : isClaude && isGuard ? (
-                                                      <span className="rt-claude-badge">Claude 强锁</span>
                                                     ) : null}
                                                     {h.activeCount > 0 ? <span className="sec-dot green" title="活跃连接" /> : null}
                                                   </div>
@@ -1887,7 +1903,14 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
                                                   <span>{h.hitCount} 次</span>
                                                   <span>↓ {fmtBytes(h.download)}</span>
                                                   <span>{fmtAgo(h.lastSeen)}</span>
-                                                  {canPin ? (
+                                                  {!isGuard && isPinned ? (
+                                                    <span
+                                                      className="rt-pinned-badge"
+                                                      title="该域名已锁定至固定家宽名单，此处展示的是锁定前的历史监控记录；清空统计后不再显示"
+                                                    >
+                                                      ✓ 已锁入家宽
+                                                    </span>
+                                                  ) : canPin ? (
                                                     <button
                                                       type="button"
                                                       className="btn btn-sm"
@@ -1991,10 +2014,11 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
                       {filteredMonitorDomains.slice(0, 120).map((d) => {
                         const meta = trackBadgeMeta(d.track);
                         const isGuard = d.track === 'guard_ssfp' || d.track === 'guard';
+                        const isPinned = isHostPinnedToGuard(d.host);
                         const isClaudeDom = !!(d.claudeProtected || (d.processes || []).some((p) => isClaudeText(p)));
                         const isClaudeTP = !!(d.claudeThirdParty || (isClaudeDom && !isAnthropicOfficialHost(d.host) && !isLocalHostOrIP(d.host)));
                         const isClaudeLeaked = isClaudeDom && (d.track === 'fast' || (d.track === 'direct' && !isLocalHostOrIP(d.host)));
-                        const canPinToGuard = !isGuard && d.track !== 'reject' && d.host.includes('.') && !/^\d+\.\d+\.\d+\.\d+$/.test(d.host);
+                        const canPinToGuard = !isGuard && !isPinned && d.track !== 'reject' && d.host.includes('.') && !/^\d+\.\d+\.\d+\.\d+$/.test(d.host);
                         return (
                           <div
                             key={`${d.track}|${d.host}`}
@@ -2008,7 +2032,8 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
                                 </span>
                                 {isClaudeLeaked ? (
                                   <span className="rt-claude-warn-badge">
-                                    Claude 偏离已强锁拦截{d.claudeIntercepted ? ` · ${d.claudeIntercepted}次` : ''}
+                                    {d.activeCount === 0 ? '历史偏离 · 已强锁拦截' : 'Claude 偏离已强锁拦截'}
+                                    {d.claudeIntercepted ? ` · ${d.claudeIntercepted}次` : ''}
                                   </span>
                                 ) : isClaudeTP ? (
                                   <span className="rt-claude-tp-badge" title="由 Claude 进程发起的第三方外部域名，已通过进程级铁锁强制走固定家宽">
@@ -2054,7 +2079,14 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
                                 <div>↓ {fmtBytes(d.download)}</div>
                                 <div>↑ {fmtBytes(d.upload)}</div>
                               </div>
-                              {canPinToGuard ? (
+                              {!isGuard && isPinned ? (
+                                <span
+                                  className="rt-pinned-badge"
+                                  title="该域名已锁定至固定家宽名单，此处展示的是锁定前的历史记录"
+                                >
+                                  ✓ 已锁入家宽（历史）
+                                </span>
+                              ) : canPinToGuard ? (
                                 <button
                                   type="button"
                                   className="btn btn-sm"

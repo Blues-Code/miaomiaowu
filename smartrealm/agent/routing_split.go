@@ -708,8 +708,10 @@ func scanInstalledAppCandidates(activeProcs []string) []AppCandidate {
 			} else if ps.cliProc != "" {
 				match = ps.cliProc
 				matchBy = "name"
-				presetProcNames[strings.ToLower(ps.cliProc)] = true
-				running = runningSet[strings.ToLower(ps.cliProc)]
+				cliLow := strings.ToLower(ps.cliProc)
+				presetProcNames[cliLow] = true
+				presetProcNames[cliLow+".exe"] = true
+				running = runningSet[cliLow] || runningSet[cliLow+".exe"]
 				installed = running // CLI tools are always selectable by process name
 			}
 		} else {
@@ -801,10 +803,11 @@ func scanInstalledAppCandidates(activeProcs []string) []AppCandidate {
 	for _, p := range activeProcs {
 		p = strings.TrimSpace(p)
 		lp := strings.ToLower(p)
+		lpNoExt := strings.TrimSuffix(lp, ".exe")
 		if p == "" || skipProcs[lp] || hasControlOrComma(p) {
 			continue
 		}
-		if seenMatch["name|"+lp] || presetProcNames[lp] {
+		if seenMatch["name|"+lp] || seenMatch["name|"+lpNoExt] || presetProcNames[lp] || presetProcNames[lpNoExt] {
 			continue
 		}
 		matchedPresetHelper := false
@@ -818,6 +821,7 @@ func scanInstalledAppCandidates(activeProcs []string) []AppCandidate {
 			continue
 		}
 		seenMatch["name|"+lp] = true
+		seenMatch["name|"+lpNoExt] = true
 		extraRunning = append(extraRunning, p)
 	}
 	sort.Strings(extraRunning)

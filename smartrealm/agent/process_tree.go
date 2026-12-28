@@ -38,7 +38,8 @@ var genericShellOrUtilBasenames = map[string]bool{
 }
 
 func isGenericShellOrUtil(base string) bool {
-	b := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(base), ".exe"))
+	b := strings.ToLower(strings.Trim(strings.TrimSpace(base), "()"))
+	b = strings.TrimSuffix(b, ".exe")
 	return b == "" || genericShellOrUtilBasenames[b]
 }
 
