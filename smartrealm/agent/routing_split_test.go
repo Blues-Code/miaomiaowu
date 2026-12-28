@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -404,5 +405,65 @@ func TestClaudeHardLockDescendantAndNetworkLockWatchdog(t *testing.T) {
 	}
 	if deleted["c-claude-guard-dd"] || deleted["c-claude-local-mcp"] || deleted["c-other-py-fast"] {
 		t.Fatalf("valid/unrelated conns must NOT be severed: %v", deleted)
+	}
+}
+
+func TestIPv6DomainRejectRuleAndDnsIPv6Disabled(t *testing.T) {
+	re := regexp.MustCompile(ipv6DomainRejectRegex)
+	for _, mustBlock := range []string{
+		"api6.ipify.org",
+		"ipv6.icanhazip.com",
+		"v6.ident.me",
+		"v6.ipinfo.io",
+		"api-ipv6.ip.sb",
+		"ipv6.ip.sb",
+		"ipv6.ipleak.net",
+		"foo.ipv6.browserleaks.com",
+		"ds.ipv6.test-ipv6.com",
+		"ipv6-only.example.com",
+		"6.ipw.cn",
+	} {
+		if !re.MatchString(mustBlock) {
+			t.Fatalf("expected IPv6 leak domain %q to match reject regex", mustBlock)
+		}
+	}
+	for _, mustAllow := range []string{
+		"test-ipv6.com",
+		"api.ipify.org",
+		"api.anthropic.com",
+		"chatgpt.com",
+		"api-v6.github.com",
+		"6.cn",
+	} {
+		if re.MatchString(mustAllow) {
+			t.Fatalf("unexpected false-positive IPv6 block on %q", mustAllow)
+		}
+	}
+
+	upstream := `dns:
+  enable: true
+  ipv6: true
+  enhanced-mode: fake-ip
+proxies:
+  - {name: "Hop · HK01", type: ss, server: hk01.invalid, port: 443}
+proxy-groups:
+  - {name: SmartRealm, type: select, proxies: ["Hop · HK01"]}
+rules:
+  - MATCH,SmartRealm
+`
+	out := buildManagedMihomoYAML(upstream, "127.0.0.1:28932", "sec", 28933, true, false, true, RoutingSplitConfig{Mode: "smart"})
+	if !strings.Contains(out, "dns:\n  ipv6: false\n") {
+		t.Fatalf("expected dns.ipv6: false enforced in output YAML:\n%s", out)
+	}
+	if strings.Contains(out, "ipv6: true") {
+		t.Fatalf("upstream dns.ipv6: true must be stripped:\n%s", out)
+	}
+	if !strings.Contains(out, "DOMAIN-REGEX,"+ipv6DomainRejectRegex+",REJECT") {
+		t.Fatalf("expected IPv6 domain reject rule injected:\n%s", out)
+	}
+	// Verify idempotency
+	out2 := buildManagedMihomoYAML(out, "127.0.0.1:28932", "sec", 28933, true, false, true, RoutingSplitConfig{Mode: "smart"})
+	if strings.Count(out2, ipv6DomainRejectRegex) != 1 {
+		t.Fatalf("expected exactly 1 IPv6 domain reject rule after idempotent rewrite, got %d", strings.Count(out2, ipv6DomainRejectRegex))
 	}
 }

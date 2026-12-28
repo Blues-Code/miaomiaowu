@@ -239,7 +239,10 @@ func formatMihomoRuleLabel(rule, payload string) string {
 			return "进程规则 · " + clean
 		}
 		return "进程规则"
-	case rl == "domainsuffix" || rl == "domain" || rl == "domainkeyword":
+	case rl == "domainsuffix" || rl == "domain" || rl == "domainkeyword" || rl == "domainregex":
+		if rl == "domainregex" && strings.Contains(strings.ToLower(p), "ipv6") {
+			return "IPv6 防泄漏阻断"
+		}
 		if p != "" {
 			return "域名规则 · " + p
 		}

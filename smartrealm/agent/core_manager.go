@@ -317,7 +317,7 @@ func (m *CoreManager) AdoptIfRunning(ctx context.Context) bool {
 		needsReload := missingBypass ||
 			(tunOn && strings.Contains(rawStr, "- 192.168.0.0/16") && !strings.Contains(rawStr, splitRuleMarker)) ||
 			(meshOn && !strings.Contains(rawStr, "SR-MESH")) ||
-			(strings.Contains(rawStr, "SmartRealm") && (!strings.Contains(rawStr, exitGuardGroupName) || !strings.Contains(rawStr, exitProbeGroupName) || !strings.Contains(rawStr, "DOMAIN,api.ipify.org,"+exitProbeGroupName) || !strings.Contains(rawStr, claudeHardLockNameRegex))) ||
+			(strings.Contains(rawStr, "SmartRealm") && (!strings.Contains(rawStr, exitGuardGroupName) || !strings.Contains(rawStr, exitProbeGroupName) || !strings.Contains(rawStr, "DOMAIN,api.ipify.org,"+exitProbeGroupName) || !strings.Contains(rawStr, claudeHardLockNameRegex) || !strings.Contains(rawStr, ipv6DomainRejectRegex))) ||
 			!strings.Contains(rawStr, "IP-CIDR6,::1/128,DIRECT,no-resolve") ||
 			(hasAppRules && !strings.Contains(rawStr, "find-process-mode: strict")) ||
 			(strings.Contains(rawStr, ssfpTargetGroupForOS()) && !strings.Contains(rawStr, `"`+ssfpTargetGroupForOS()+`"`))
@@ -1111,6 +1111,7 @@ func buildManagedMihomoYAMLFull(raw, ctrlAddr, secret string, mixedPort int, tun
 		strings.Contains(raw, "name: "+exitGuardGroupName)
 	siteHost := extractHostFromOrigin(siteOrigin)
 	inRulesSection := false
+	inDnsSection := false
 
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
@@ -1119,6 +1120,7 @@ func buildManagedMihomoYAMLFull(raw, ctrlAddr, secret string, mixedPort int, tun
 			skipIndented = false
 			lower := strings.ToLower(trimmed)
 			inRulesSection = (lower == "rules:")
+			inDnsSection = (lower == "dns:")
 			if strings.HasPrefix(lower, "mixed-port:") ||
 				strings.HasPrefix(lower, "port:") ||
 				strings.HasPrefix(lower, "socks-port:") ||
@@ -1139,6 +1141,10 @@ func buildManagedMihomoYAMLFull(raw, ctrlAddr, secret string, mixedPort int, tun
 			}
 			skipIndented = false
 		}
+		// Strip any upstream dns.ipv6 setting so we always enforce dns.ipv6: false below dns:
+		if inDnsSection && !isTopLevel && strings.HasPrefix(strings.ToLower(trimmed), "ipv6:") {
+			continue
+		}
 		// Strip previously injected SR-MESH / SR-EXIT-GUARD / SR-EXIT-PROBE / SR-FAST / smart-split / IPv6 lines so rewrites are 100% idempotent.
 		if strings.Contains(trimmed, "name: "+meshSocksProxyName+",") ||
 			strings.Contains(trimmed, ","+meshSocksProxyName+",no-resolve") ||
@@ -1146,6 +1152,7 @@ func buildManagedMihomoYAMLFull(raw, ctrlAddr, secret string, mixedPort int, tun
 			strings.Contains(trimmed, "name: "+exitProbeGroupName+",") ||
 			isSmartSplitManagedLine(trimmed) ||
 			isExitProbeRuleLine(trimmed) ||
+			strings.Contains(trimmed, ipv6DomainRejectRegex) ||
 			trimmed == "- IP-CIDR6,::1/128,DIRECT,no-resolve" ||
 			trimmed == "- IP-CIDR6,fe80::/10,DIRECT,no-resolve" ||
 			trimmed == "- IP-CIDR6,fc00::/7,DIRECT,no-resolve" ||
@@ -1195,6 +1202,9 @@ func buildManagedMihomoYAMLFull(raw, ctrlAddr, secret string, mixedPort int, tun
 		filtered = append(filtered, outLine)
 
 		lowerTrim := strings.ToLower(trimmed)
+		if isTopLevel && lowerTrim == "dns:" {
+			filtered = append(filtered, "  ipv6: false")
+		}
 		if isTopLevel && lowerTrim == "proxies:" && meshRouteEnable {
 			filtered = append(filtered, fmt.Sprintf("  - {name: %s, type: socks5, server: 127.0.0.1, port: %d, udp: false}", meshSocksProxyName, meshSocksPort))
 		}
@@ -1241,6 +1251,7 @@ func buildManagedMihomoYAMLFull(raw, ctrlAddr, secret string, mixedPort int, tun
 				"  - IP-CIDR6,fe80::/10,DIRECT,no-resolve",
 				"  - IP-CIDR6,fc00::/7,DIRECT,no-resolve",
 				"  - IP-CIDR6,::/0,REJECT,no-resolve",
+				"  - "+yamlSingleQuote("DOMAIN-REGEX,"+ipv6DomainRejectRegex+",REJECT"),
 			)
 			for _, h := range directHosts {
 				rule := "DOMAIN," + h + ",DIRECT"

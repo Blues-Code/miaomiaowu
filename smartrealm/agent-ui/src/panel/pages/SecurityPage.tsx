@@ -70,7 +70,8 @@ function formatConnRuleLabel(rule?: string, payload?: string): string {
       .replace(/\\\./g, '.');
     return clean ? `进程规则 · ${clean}` : '进程规则';
   }
-  if (rl === 'domainsuffix' || rl === 'domain' || rl === 'domainkeyword') {
+  if (rl === 'domainsuffix' || rl === 'domain' || rl === 'domainkeyword' || rl === 'domainregex') {
+    if (rl === 'domainregex' && p.toLowerCase().includes('ipv6')) return 'IPv6 防泄漏阻断';
     return p ? `域名规则 · ${p}` : '域名规则';
   }
   if (rl === 'and' && p.toUpperCase().includes('UDP') && p.includes('443')) {

@@ -15,6 +15,7 @@ const (
 	splitRuleMarker         = "# sr-split-managed"
 	claudeHardLockNameRegex = `(?i)(claude|anthropic)`
 	claudeHardLockPathRegex = `(?i)(^|[/\\])[^/\\]*(claude|anthropic)[^/\\]*([/\\]|$)`
+	ipv6DomainRejectRegex   = `(?i)^([a-z0-9-]+\.)?(ipv6|ip6|api6)\.|(?i)^(v6|api-ipv6|ipv6-[a-z0-9-]+)\.|(?i)^6\.ipw\.cn$`
 )
 
 // isClaudeIdentifier returns true if a process name, executable path, or app label belongs to Claude / Anthropic.
@@ -200,6 +201,9 @@ var builtinHighTrustDomainGroups = []BuiltinDomainGroup{
 			"hcaptcha.com",
 			"recaptcha.net",
 			"ippure.com",
+			"ipify.org",
+			"icanhazip.com",
+			"ident.me",
 			"whoer.net",
 			"ipinfo.io",
 			"ipapi.co",

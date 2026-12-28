@@ -2,6 +2,12 @@
 
 > 本文件由 [`smartrealm/agent/releases.json`](smartrealm/agent/releases.json) 自动生成，与桌面端更新弹窗、历史更新日志及 Web 控制台版本库共享同一份签名数据源。
 
+## v2.6.16 (2026-12-28) — 根治智能分流模式下 Fake-IP / 代理层 IPv6 穿透泄漏，体检「IPv6 泄漏阻断」全绿通过
+
+### 安全加固
+- 修复智能分流模式下 IPv6-only 域名（如 api6.ipify.org / ipv6.icanhazip.com / v6.ident.me）因 Fake-IP 分配伪 IPv4 并绕过 IP-CIDR6 no-resolve、进而经单跳机场节点公网 IPv6 穿透响应的问题：内核规则顶层新增精准 IPv6 域名阻断正则（REJECT），并强制写入 dns.ipv6: false 禁止本地 AAAA 解析
+- 将 ipify.org / icanhazip.com / ident.me 纳入内置风控与 IP 核验高信誉家宽分组，确保 IP 探测站点与浏览器指纹检测页 100% 经固定 IPv4 家宽出站
+
 ## v2.6.15 (2026-12-28) — Claude 全系进程铁锁家宽拦截与特殊标注 + 应用/家宽置顶排序
 
 ### 新增
