@@ -442,7 +442,12 @@ export function MeshPage({
                   {m.selfIP || '分配中…'}
                 </div>
                 <div className="code-box-foot">
-                  <span>
+                  <span
+                    style={{ cursor: 'help', borderBottom: '1px dotted var(--border-strong)' }}
+                    data-tip={
+                      '链路说明：\n• P2P 直连：设备间点对点直通（同局域网或公网 UDP 打洞成功），延迟最低、不限中继带宽。\n• 国内中继：双方处于严格 NAT/防火墙暂未直通时，由国内中继节点转发密文兜底，同样端到端加密。'
+                    }
+                  >
                     {m.onlineCount || 0}/{m.totalCount || 0} 台在线
                     {p2pCnt > 0 ? ` · ${p2pCnt} 台 P2P 直连` : ' · 自动中继兜底'}
                   </span>
@@ -573,6 +578,9 @@ export function MeshPage({
             const linkLabel = p.online
               ? `${p.linkType || '在线'}${p.latencyMs && p.latencyMs > 0 ? ` · ${p.latencyMs} ms` : ''}`
               : '离线';
+            const linkTip = isP2P
+              ? 'P2P 点对点直连（最优通道）\n两台设备已打通局域网或公网 UDP 直连，流量不经中转服务器，延迟最低、传大文件可跑满双方带宽，全程 WireGuard 端到端加密。\n点击可重新测通延迟并刷新共享端口。'
+              : '国内中继兜底（DERP 加密转发）\n当前双方尚未建立 UDP 直连（常见于跨宽带/企业严格对称 NAT、防火墙拦截 UDP，或刚上线尚未触发打洞），流量经国内中继服务器转发，全程 WireGuard 端到端加密（中继不可见内容）。\n延迟与传文件速率受中继节点影响；点击测通或传文件时会自动尝试升级为 P2P 直连。';
 
             return (
               <div
@@ -602,7 +610,7 @@ export function MeshPage({
                           <button
                             type="button"
                             className="mesh-ip-copy"
-                            title="点击复制专网 IP"
+                            data-tip="点击复制该设备的 100.64 专网 IP"
                             onClick={() => onCopyText(ipStr, `已复制专网 IP：${ipStr}`)}
                           >
                             {ipStr}
@@ -616,7 +624,7 @@ export function MeshPage({
                       type="button"
                       className={`mesh-ping-pill${isP2P ? ' p2p' : ''}`}
                       disabled={isPinging}
-                      title="点击单台测通延迟并刷新共享端口"
+                      data-tip={linkTip}
                       onClick={() => void handlePing(ipStr)}
                     >
                       <span className="dot-sm on" />
