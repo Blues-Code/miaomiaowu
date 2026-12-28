@@ -397,6 +397,20 @@ export interface MonitorProcessStat {
   descendantOf?: string;
 }
 
+export interface SecuritySyncStatus {
+  persisted: boolean;
+  lastSavedAt: number;
+  lastSyncedAt: number;
+  lastSyncError?: string;
+  cloudConfigured: boolean;
+}
+
+export interface CheckupStoreResponse {
+  latest: LocalCheckupReport | null;
+  history: LocalCheckupReport[];
+  sync?: SecuritySyncStatus;
+}
+
 export interface TrafficMonitorSnapshot {
   enabled: boolean;
   startedAt: number;
@@ -410,6 +424,7 @@ export interface TrafficMonitorSnapshot {
   domains: MonitorDomainRecord[];
   processes: MonitorProcessStat[];
   descendants?: DescendantProcessInfo[];
+  sync?: SecuritySyncStatus;
 }
 
 export interface ProxyConnection {

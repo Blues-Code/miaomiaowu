@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion          = "2.6.19"
+	agentVersion          = "2.6.20"
 	localStatusListenAddr = "127.0.0.1:28931"
 	probeEndpoint         = "https://www.gstatic.com/generate_204"
 	routeSuffix           = " → SmartRealm"
@@ -729,7 +729,7 @@ func (c *AgentConfig) signedPost(ctx context.Context, payload map[string]any, ti
 		return body, resp.StatusCode, nil
 	}
 
-	if payload["kind"] == "access" || payload["kind"] == "networkBest" || payload["kind"] == "meshKey" || payload["kind"] == "peersRemote" || payload["kind"] == "peerStartRemote" {
+	if payload["kind"] == "access" || payload["kind"] == "networkBest" || payload["kind"] == "meshKey" || payload["kind"] == "peersRemote" || payload["kind"] == "peerStartRemote" || payload["kind"] == "securitySync" {
 		// Observe the direct connection, not the configured HTTP proxy.
 		directTr := &http.Transport{Proxy: nil, DisableKeepAlives: true}
 		body, code, err := doPost(c.overviewURL(), directTr)
@@ -2204,6 +2204,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 	coreMgr.AdoptIfRunning(ctx)
 	coreMgr.StartExitGuardLoop(ctx)
 	coreMgr.StartTrafficMonitorLoop(ctx)
+	coreMgr.StartSecuritySyncLoop(ctx)
 	healStaleSystemTUNDNS(coreMgr.IsRunning() && cfg.ManagedTUN)
 	defer coreMgr.Stop()
 
@@ -2630,6 +2631,9 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			rCtx, cancel := context.WithTimeout(reqCtx, 15*time.Second)
 			defer cancel()
 			return coreMgr.FetchLocalIPPure(rCtx)
+		},
+		GetCheckupStore: func() CheckupStoreResponse {
+			return coreMgr.CheckupStoreSnapshot()
 		},
 		OnRunCheckup: func(reqCtx context.Context) LocalCheckupReport {
 			rCtx, cancel := context.WithTimeout(reqCtx, 28*time.Second)

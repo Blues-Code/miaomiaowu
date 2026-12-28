@@ -116,6 +116,7 @@ type trayCallbacks struct {
 	GetRoutingSplit        func(ctx context.Context) (RoutingSplitConfig, []AppCandidate, bool, string)
 	OnSetRoutingSplit      func(ctx context.Context, next RoutingSplitConfig) error
 	OnFetchIPPure          func(ctx context.Context, refresh bool) IPPureResult
+	GetCheckupStore        func() CheckupStoreResponse
 	OnRunCheckup           func(ctx context.Context) LocalCheckupReport
 	GetTrafficMonitor      func(ctx context.Context) TrafficMonitorSnapshot
 	OnControlMonitor       func(ctx context.Context, action string) TrafficMonitorSnapshot

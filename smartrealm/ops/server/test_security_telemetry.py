@@ -1,0 +1,136 @@
+import os
+import tempfile
+import time
+import unittest
+
+import security_telemetry as st
+
+
+class TestSecurityTelemetry(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = os.path.join(self.tmp.name, "sec.db")
+        st.init_db(self.db)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_ingest_delta_dedup_and_multitenant_isolation(self):
+        now = int(time.time())
+        wei_dev = {"owner": "wei", "fid": "1", "device_id": "dev-wei-mac", "device_label": "Wei MacBook", "os": "darwin"}
+        lei_dev = {"owner": "lei", "fid": "2", "device_id": "dev-lei-win", "device_label": "Lei PC", "os": "windows"}
+
+        res1 = st.ingest_security_sync(
+            wei_dev,
+            {
+                "agentVersion": "2.6.20",
+                "splitMode": "smart",
+                "ssfpEnabled": True,
+                "expectedExit": "198.51.100.1",
+                "checkup": {
+                    "checkedAt": now - 60,
+                    "splitMode": "smart",
+                    "listedCount": 0,
+                    "blacklists": [{"provider": "Spamhaus", "listed": False}],
+                    "ippure": {
+                        "ok": True, "ip": "198.51.100.1", "fraudScore": 11, "grade": "极纯净",
+                        "isResidential": True, "isBroadcast": False, "asn": 7018, "org": "AT&T",
+                        "countryCode": "US", "city": "Irvine", "latencyMs": 720,
+                    },
+                    "leaks": [
+                        {"id": "exit-lock", "ok": True},
+                        {"id": "ipv6-block", "ok": True},
+                        {"id": "domestic-direct", "ok": True},
+                        {"id": "kill-switch", "ok": True},
+                    ],
+                    "services": [
+                        {"id": "claude", "group": "ai", "status": "ok", "latencyMs": 650},
+                        {"id": "github", "group": "dev", "status": "ok", "latencyMs": 180},
+                    ],
+                },
+                "domainDeltas": [
+                    {
+                        "host": "api.anthropic.com", "track": "guard_ssfp", "hitDelta": 10,
+                        "uploadDelta": 1000, "downloadDelta": 5000, "firstSeen": now - 120, "lastSeen": now - 10,
+                        "processes": ["claude.exe"], "lastRule": "Claude 全系铁锁拦截", "claudeProtected": True,
+                    },
+                    {
+                        "host": "http-intake.logs.us5.datadoghq.com", "track": "guard_ssfp", "hitDelta": 3,
+                        "uploadDelta": 300, "downloadDelta": 900, "firstSeen": now - 100, "lastSeen": now - 5,
+                        "processes": ["claude.exe"], "lastRule": "Claude 全系铁锁拦截",
+                        "claudeProtected": True, "claudeThirdParty": True, "interceptedDelta": 1,
+                    },
+                ],
+                "appDeltas": [
+                    {
+                        "processKey": "name|claude", "processName": "Claude Code CLI", "policy": "guard",
+                        "includeChildren": True, "networkLock": True, "claudeProtected": True,
+                        "guardDelta": 13, "interceptedDelta": 1, "uploadDelta": 1300, "downloadDelta": 5900,
+                        "domainCount": 2, "topHosts": ["api.anthropic.com"], "descendants": ["chrome-devtools-mcp"],
+                        "lastSeen": now - 5,
+                    }
+                ],
+                "events": [
+                    {"time": now - 30, "kind": "rule", "level": "warn", "title": "网络锁已拦截偏离家宽连接", "detail": "claude -> datadog"}
+                ],
+            },
+            db_path=self.db,
+        )
+        self.assertEqual(res1["stored"], {"checkup": 1, "domains": 2, "apps": 1, "events": 1})
+
+        # Second incremental delta + duplicate checkup/event must accumulate deltas without duplicating checkup/event
+        res2 = st.ingest_security_sync(
+            wei_dev,
+            {
+                "agentVersion": "2.6.20",
+                "checkup": {"checkedAt": now - 60, "ippure": {"ok": True}},
+                "domainDeltas": [
+                    {"host": "api.anthropic.com", "track": "guard_ssfp", "hitDelta": 5, "uploadDelta": 500, "downloadDelta": 2500, "lastSeen": now, "claudeProtected": True}
+                ],
+                "events": [
+                    {"time": now - 30, "kind": "rule", "level": "warn", "title": "网络锁已拦截偏离家宽连接", "detail": "claude -> datadog"}
+                ],
+            },
+            db_path=self.db,
+        )
+        self.assertEqual(res2["stored"], {"checkup": 0, "domains": 1, "apps": 0, "events": 0})
+
+        # Second tenant (lei)
+        st.ingest_security_sync(
+            lei_dev,
+            {
+                "agentVersion": "2.6.20",
+                "domainDeltas": [
+                    {"host": "chatgpt.com", "track": "guard_ssfp", "hitDelta": 7, "uploadDelta": 700, "downloadDelta": 1400, "lastSeen": now}
+                ],
+            },
+            db_path=self.db,
+        )
+
+        # Admin sees both users, subscriptions, devices
+        admin_view = st.query_security_analytics(True, "wei", ["1", "2"], {"days": 7}, db_path=self.db)
+        self.assertEqual(admin_view["summary"]["totalHits"], 25)
+        self.assertEqual(admin_view["summary"]["claudeHits"], 18)
+        self.assertEqual(admin_view["summary"]["claudeThirdPartyHits"], 3)
+        self.assertEqual(admin_view["summary"]["claudeIntercepted"], 1)
+        self.assertEqual(len(admin_view["byUser"]), 2)
+        self.assertEqual(len(admin_view["bySubscription"]), 2)
+        self.assertEqual(len(admin_view["byDevice"]), 2)
+        self.assertEqual(len(admin_view["checkupHistory"]), 1)
+        self.assertTrue(admin_view["checkupHistory"][0]["ipv6Blocked"])
+        self.assertEqual(admin_view["checkupHistory"][0]["aiOK"], 1)
+
+        # Normal user (lei) strictly sees ONLY lei / fid=2 even if requesting owner=wei or fid=1
+        lei_view = st.query_security_analytics(False, "lei", ["2"], {"owner": "wei", "days": 7}, db_path=self.db)
+        self.assertEqual(lei_view["summary"]["totalHits"], 7)
+        self.assertEqual(len(lei_view["byDevice"]), 1)
+        self.assertEqual(lei_view["byDevice"][0]["owner"], "lei")
+        self.assertEqual(len(lei_view["checkupHistory"]), 0)
+
+        # Normal user requesting unauthorized fid gets empty
+        lei_unauth = st.query_security_analytics(False, "lei", ["2"], {"fid": "1", "days": 7}, db_path=self.db)
+        self.assertEqual(lei_unauth["summary"]["totalHits"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

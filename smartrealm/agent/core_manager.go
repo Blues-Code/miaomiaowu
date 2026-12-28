@@ -78,7 +78,19 @@ type CoreManager struct {
 	yamlMu           sync.Mutex
 	probeMu          sync.Mutex
 	sampleMu         sync.Mutex
+	secStoreMu       sync.Mutex
+	secSyncMu        sync.Mutex
 	lastSampleAt     time.Time
+	latestCheckup    *LocalCheckupReport
+	checkupHistory   []LocalCheckupReport
+	domainWatermarks map[string]domainSyncWatermark
+	appWatermarks    map[string]appSyncWatermark
+	lastCheckupSync   int64
+	lastEventSyncTs   int64
+	lastEventSyncSigs map[string]struct{}
+	lastCloudSyncAt   int64
+	lastCloudSyncErr string
+	lastStateSavedAt int64
 	cfgPath          string
 	cfg              *AgentConfig
 	cmd              *exec.Cmd
@@ -158,7 +170,7 @@ func newCoreManager(cfgPath string, cfg *AgentConfig) *CoreManager {
 		cfg.ManagedSecret = secret
 		_ = saveConfig(cfgPath, cfg)
 	}
-	return &CoreManager{
+	cm := &CoreManager{
 		cfgPath:     cfgPath,
 		cfg:         cfg,
 		secret:      secret,
@@ -171,8 +183,12 @@ func newCoreManager(cfgPath string, cfg *AgentConfig) *CoreManager {
 			CustomDomains: sanitizeCustomDomains(cfg.CustomExitDomains),
 			AppRules:      sanitizeAppRules(cfg.AppRules),
 		},
-		monitor: newTrafficMonitor(),
+		monitor:          newTrafficMonitor(),
+		domainWatermarks: make(map[string]domainSyncWatermark),
+		appWatermarks:    make(map[string]appSyncWatermark),
 	}
+	cm.LoadSecurityState()
+	return cm
 }
 
 func (m *CoreManager) coreDir() string {
@@ -373,6 +389,12 @@ func (m *CoreManager) AdoptIfRunning(ctx context.Context) bool {
 // Exit Guard kill-switch completely untouched during a binary hot-upgrade so active network
 // connections stay alive with zero real-IP exposure.
 func (m *CoreManager) DetachForHotUpgrade() {
+	// Persist security telemetry + checkup snapshots to disk before hot-upgrade process handover
+	_ = m.SaveSecurityStateNow()
+	sCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	_ = m.SyncSecurityToCloud(sCtx)
+	cancel()
+
 	m.mu.Lock()
 	stopCh := m.stopCh
 	m.detached = true
@@ -666,6 +688,7 @@ func (m *CoreManager) ClearSecurityEvents() {
 	m.mu.Lock()
 	m.secEvents = nil
 	m.mu.Unlock()
+	_ = m.SaveSecurityStateNow()
 }
 
 func (m *CoreManager) setError(err error) {
@@ -1612,6 +1635,7 @@ func (m *CoreManager) stopProcessOnly() {
 // When detached for zero-drop hot-upgrade handover, Stop is strictly a no-op so defer hooks
 // can never kill the live proxy engine or revert system proxy to direct.
 func (m *CoreManager) Stop() {
+	_ = m.SaveSecurityStateNow()
 	m.mu.Lock()
 	if m.detached {
 		m.mu.Unlock()

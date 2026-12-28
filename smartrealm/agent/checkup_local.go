@@ -101,6 +101,13 @@ func snapshotCachedIPPure() *IPPureResult {
 	return &cp
 }
 
+func setCachedIPPure(res IPPureResult) {
+	ipPureCacheMu.Lock()
+	cp := res
+	ipPureCached = &cp
+	ipPureCacheMu.Unlock()
+}
+
 func invalidateCachedIPPure() {
 	ipPureCacheMu.Lock()
 	ipPureCached = nil
@@ -290,10 +297,8 @@ func (m *CoreManager) fetchLocalIPPureOnce(ctx context.Context) IPPureResult {
 	}()
 	wg.Wait()
 
-	ipPureCacheMu.Lock()
-	cp := res
-	ipPureCached = &cp
-	ipPureCacheMu.Unlock()
+	setCachedIPPure(res)
+	go func() { _ = m.SaveSecurityStateNow() }()
 	return res
 }
 
@@ -442,6 +447,12 @@ func (m *CoreManager) RunLocalCheckup(ctx context.Context) LocalCheckupReport {
 	checkupInflightCh = nil
 	close(ch)
 	checkupInflightMu.Unlock()
+	m.recordCheckupSnapshot(rep)
+	go func() {
+		sCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = m.SyncSecurityToCloud(sCtx)
+	}()
 	return rep
 }
 

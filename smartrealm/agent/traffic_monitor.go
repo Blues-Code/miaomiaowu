@@ -92,6 +92,7 @@ type TrafficMonitorSnapshot struct {
 	Domains     []MonitorDomainRecord   `json:"domains"`
 	Processes   []MonitorProcessStat    `json:"processes"`
 	Descendants []DescendantProcessInfo `json:"descendants"`
+	Sync        *SecuritySyncStatus     `json:"sync,omitempty"`
 }
 
 type mihomoConnItem struct {
@@ -927,7 +928,10 @@ func (m *CoreManager) TrafficMonitorSnapshot(ctx context.Context) TrafficMonitor
 			cancel()
 		}
 	}
-	return m.monitor.Snapshot()
+	snap := m.monitor.Snapshot()
+	st := m.SecuritySyncStatus()
+	snap.Sync = &st
+	return snap
 }
 
 func (m *CoreManager) ControlTrafficMonitor(ctx context.Context, action string) TrafficMonitorSnapshot {
@@ -942,13 +946,24 @@ func (m *CoreManager) ControlTrafficMonitor(ctx context.Context, action string) 
 	case "start", "enable", "on":
 		m.monitor.SetEnabled(true)
 		m.SampleTrafficMonitorOnce(ctx)
+		_ = m.SaveSecurityStateNow()
 	case "stop", "disable", "off":
 		m.monitor.SetEnabled(false)
+		_ = m.SaveSecurityStateNow()
 	case "clear", "reset":
+		// Flush unsent deltas to Web server BEFORE clearing local display so server analytics lose zero data
+		sCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		_ = m.SyncSecurityToCloud(sCtx)
+		cancel()
 		m.monitor.Clear()
+		m.resetMonitorSyncWatermarks()
 		if m.monitor.IsEnabled() {
 			m.SampleTrafficMonitorOnce(ctx)
 		}
+		_ = m.SaveSecurityStateNow()
 	}
-	return m.monitor.Snapshot()
+	snap := m.monitor.Snapshot()
+	st := m.SecuritySyncStatus()
+	snap.Sync = &st
+	return snap
 }

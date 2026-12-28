@@ -1,0 +1,1024 @@
+#!/usr/bin/env python3
+"""Multi-tenant security telemetry & checkup snapshot store for SmartRealm.
+
+Strictly partitioned by (owner, fid, device_id, day) using SQLite WAL mode.
+Stores:
+  - checkup_snapshots: full IPPure purity, 4 leak checks, 5 DNSBL, 10 AI/service probes
+  - domain_daily_stats: daily incremental domain/track telemetry (hits, bytes, Claude flags)
+  - app_daily_stats: daily incremental per-app telemetry (guard/fast/direct/reject, descendants)
+  - security_events_log: deduplicated security audit events (network lock, kill-switch, rules)
+"""
+
+from __future__ import annotations
+
+import datetime
+import json
+import os
+import sqlite3
+import time
+from contextlib import closing
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+
+DEFAULT_DB_PATH = os.environ.get(
+    "SR_SECURITY_TELEMETRY_DB",
+    "/var/lib/smartrealm-monitor/security_telemetry.db",
+)
+
+RETENTION_DAYS = 90
+MAX_DOMAINS_PER_SYNC = 400
+MAX_APPS_PER_SYNC = 200
+MAX_EVENTS_PER_SYNC = 150
+
+
+def _day_str(ts: int) -> str:
+    # Use UTC+8 (Asia/Shanghai) consistently with SmartRealm web analytics
+    dt = datetime.datetime.fromtimestamp(ts, tz=datetime.timezone(datetime.timedelta(hours=8)))
+    return dt.strftime("%Y-%m-%d")
+
+
+def _clean_str(val: Any, max_len: int = 256) -> str:
+    s = str(val or "").strip()
+    if len(s) > max_len:
+        s = s[:max_len]
+    return s
+
+
+def _nonneg_int(val: Any, cap: int = 10**15) -> int:
+    try:
+        n = int(val or 0)
+    except (TypeError, ValueError):
+        return 0
+    if n < 0:
+        return 0
+    if n > cap:
+        return cap
+    return n
+
+
+def _connect(db_path: str = DEFAULT_DB_PATH) -> sqlite3.Connection:
+    parent = os.path.dirname(db_path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    conn = sqlite3.connect(db_path, timeout=5.0)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute("PRAGMA busy_timeout=5000")
+    return conn
+
+
+def init_db(db_path: str = DEFAULT_DB_PATH) -> None:
+    with closing(_connect(db_path)) as db, db:
+        db.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS checkup_snapshots (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts INTEGER NOT NULL,
+                day TEXT NOT NULL,
+                owner TEXT NOT NULL,
+                fid TEXT NOT NULL,
+                device_id TEXT NOT NULL,
+                device_label TEXT NOT NULL DEFAULT '',
+                os TEXT NOT NULL DEFAULT '',
+                agent_version TEXT NOT NULL DEFAULT '',
+                split_mode TEXT NOT NULL DEFAULT '',
+                ssfp_enabled INTEGER NOT NULL DEFAULT 0,
+                exit_ip TEXT NOT NULL DEFAULT '',
+                expected_exit TEXT NOT NULL DEFAULT '',
+                exit_match INTEGER NOT NULL DEFAULT 0,
+                ippure_ok INTEGER NOT NULL DEFAULT 0,
+                fraud_score INTEGER NOT NULL DEFAULT -1,
+                grade TEXT NOT NULL DEFAULT '',
+                is_residential INTEGER NOT NULL DEFAULT 0,
+                is_broadcast INTEGER NOT NULL DEFAULT 0,
+                asn INTEGER NOT NULL DEFAULT 0,
+                org TEXT NOT NULL DEFAULT '',
+                country_code TEXT NOT NULL DEFAULT '',
+                city TEXT NOT NULL DEFAULT '',
+                ippure_ms INTEGER NOT NULL DEFAULT 0,
+                dnsbl_listed INTEGER NOT NULL DEFAULT 0,
+                dnsbl_total INTEGER NOT NULL DEFAULT 0,
+                leaks_ok INTEGER NOT NULL DEFAULT 0,
+                leaks_total INTEGER NOT NULL DEFAULT 0,
+                ipv6_blocked INTEGER NOT NULL DEFAULT 0,
+                kill_switch_ok INTEGER NOT NULL DEFAULT 0,
+                domestic_direct_ok INTEGER NOT NULL DEFAULT 0,
+                services_ok INTEGER NOT NULL DEFAULT 0,
+                services_total INTEGER NOT NULL DEFAULT 0,
+                ai_ok INTEGER NOT NULL DEFAULT 0,
+                ai_total INTEGER NOT NULL DEFAULT 0,
+                report_json TEXT NOT NULL DEFAULT '{}'
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_checkup_dedup
+                ON checkup_snapshots(device_id, ts);
+            CREATE INDEX IF NOT EXISTS idx_checkup_tenant_ts
+                ON checkup_snapshots(owner, fid, device_id, ts DESC);
+            CREATE INDEX IF NOT EXISTS idx_checkup_day
+                ON checkup_snapshots(day, owner, fid);
+
+            CREATE TABLE IF NOT EXISTS domain_daily_stats (
+                day TEXT NOT NULL,
+                owner TEXT NOT NULL,
+                fid TEXT NOT NULL,
+                device_id TEXT NOT NULL,
+                device_label TEXT NOT NULL DEFAULT '',
+                track TEXT NOT NULL,
+                host TEXT NOT NULL,
+                hit_count INTEGER NOT NULL DEFAULT 0,
+                upload INTEGER NOT NULL DEFAULT 0,
+                download INTEGER NOT NULL DEFAULT 0,
+                first_seen INTEGER NOT NULL DEFAULT 0,
+                last_seen INTEGER NOT NULL DEFAULT 0,
+                processes_json TEXT NOT NULL DEFAULT '[]',
+                last_rule TEXT NOT NULL DEFAULT '',
+                claude_protected INTEGER NOT NULL DEFAULT 0,
+                claude_third_party INTEGER NOT NULL DEFAULT 0,
+                claude_intercepted INTEGER NOT NULL DEFAULT 0,
+                descendant_of TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (day, owner, fid, device_id, track, host)
+            );
+            CREATE INDEX IF NOT EXISTS idx_domain_daily_owner_day
+                ON domain_daily_stats(owner, fid, day);
+            CREATE INDEX IF NOT EXISTS idx_domain_daily_host
+                ON domain_daily_stats(host, day);
+
+            CREATE TABLE IF NOT EXISTS app_daily_stats (
+                day TEXT NOT NULL,
+                owner TEXT NOT NULL,
+                fid TEXT NOT NULL,
+                device_id TEXT NOT NULL,
+                device_label TEXT NOT NULL DEFAULT '',
+                process_key TEXT NOT NULL,
+                process_name TEXT NOT NULL DEFAULT '',
+                process_path TEXT NOT NULL DEFAULT '',
+                policy TEXT NOT NULL DEFAULT '',
+                include_children INTEGER NOT NULL DEFAULT 0,
+                network_lock INTEGER NOT NULL DEFAULT 0,
+                claude_protected INTEGER NOT NULL DEFAULT 0,
+                guard_hits INTEGER NOT NULL DEFAULT 0,
+                fast_hits INTEGER NOT NULL DEFAULT 0,
+                direct_hits INTEGER NOT NULL DEFAULT 0,
+                reject_hits INTEGER NOT NULL DEFAULT 0,
+                claude_intercepted INTEGER NOT NULL DEFAULT 0,
+                upload INTEGER NOT NULL DEFAULT 0,
+                download INTEGER NOT NULL DEFAULT 0,
+                domain_count INTEGER NOT NULL DEFAULT 0,
+                top_hosts_json TEXT NOT NULL DEFAULT '[]',
+                descendants_json TEXT NOT NULL DEFAULT '[]',
+                last_seen INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (day, owner, fid, device_id, process_key)
+            );
+            CREATE INDEX IF NOT EXISTS idx_app_daily_owner_day
+                ON app_daily_stats(owner, fid, day);
+
+            CREATE TABLE IF NOT EXISTS security_events_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts INTEGER NOT NULL,
+                day TEXT NOT NULL,
+                owner TEXT NOT NULL,
+                fid TEXT NOT NULL,
+                device_id TEXT NOT NULL,
+                device_label TEXT NOT NULL DEFAULT '',
+                kind TEXT NOT NULL DEFAULT '',
+                level TEXT NOT NULL DEFAULT '',
+                title TEXT NOT NULL DEFAULT '',
+                detail TEXT NOT NULL DEFAULT ''
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_sec_events_dedup
+                ON security_events_log(device_id, ts, kind, title, detail);
+            CREATE INDEX IF NOT EXISTS idx_sec_events_tenant_ts
+                ON security_events_log(owner, fid, device_id, ts DESC);
+            """
+        )
+
+
+def _merge_str_lists(existing_json: str, incoming: Iterable[str], limit: int = 12) -> str:
+    try:
+        cur = json.loads(existing_json) if existing_json else []
+        if not isinstance(cur, list):
+            cur = []
+    except Exception:
+        cur = []
+    seen = set()
+    out: List[str] = []
+    for item in list(incoming) + cur:
+        s = _clean_str(item, 128)
+        if not s:
+            continue
+        k = s.lower()
+        if k in seen:
+            continue
+        seen.add(k)
+        out.append(s)
+        if len(out) >= limit:
+            break
+    return json.dumps(out, ensure_ascii=False)
+
+
+def _prune_old(db: sqlite3.Connection, now_ts: int) -> None:
+    cutoff_ts = now_ts - RETENTION_DAYS * 86400
+    cutoff_day = _day_str(cutoff_ts)
+    db.execute("DELETE FROM checkup_snapshots WHERE ts < ?", (cutoff_ts,))
+    db.execute("DELETE FROM domain_daily_stats WHERE day < ?", (cutoff_day,))
+    db.execute("DELETE FROM app_daily_stats WHERE day < ?", (cutoff_day,))
+    db.execute("DELETE FROM security_events_log WHERE ts < ?", (cutoff_ts,))
+
+
+def ingest_security_sync(
+    identity: Dict[str, Any],
+    payload: Dict[str, Any],
+    db_path: str = DEFAULT_DB_PATH,
+) -> Dict[str, Any]:
+    """Ingest an Ed25519-authenticated securitySync payload from an agent.
+
+    `identity` MUST come from the server-verified device registry entry:
+      { "owner": str, "fid": str, "device_id": str, "device_label": str, "os": str }
+    """
+    init_db(db_path)
+    now_ts = int(time.time())
+    owner = _clean_str(identity.get("owner"), 64).lower()
+    fid = _clean_str(identity.get("fid"), 32)
+    device_id = _clean_str(identity.get("device_id"), 96)
+    device_label = _clean_str(identity.get("device_label") or device_id[:8], 96)
+    os_name = _clean_str(identity.get("os"), 32)
+    agent_version = _clean_str(payload.get("agentVersion"), 32)
+    split_mode = _clean_str(payload.get("splitMode"), 16)
+    ssfp_enabled = 1 if payload.get("ssfpEnabled") else 0
+    expected_exit = _clean_str(payload.get("expectedExit"), 64)
+
+    if not device_id or not fid:
+        raise ValueError("missing verified device_id or fid")
+
+    stored = {"checkup": 0, "domains": 0, "apps": 0, "events": 0}
+
+    with closing(_connect(db_path)) as db, db:
+        # 1. Full checkup snapshot OR standalone IPPure snapshot
+        checkup = payload.get("checkup")
+        if isinstance(checkup, dict) and _nonneg_int(checkup.get("checkedAt")) > 0:
+            ts = _nonneg_int(checkup.get("checkedAt"))
+            day = _day_str(ts)
+            ip = checkup.get("ippure") if isinstance(checkup.get("ippure"), dict) else {}
+            leaks = checkup.get("leaks") if isinstance(checkup.get("leaks"), list) else []
+            services = checkup.get("services") if isinstance(checkup.get("services"), list) else []
+            blacklists = checkup.get("blacklists") if isinstance(checkup.get("blacklists"), list) else []
+
+            leaks_ok = sum(1 for x in leaks if isinstance(x, dict) and x.get("ok"))
+            ipv6_ok = 1 if any(isinstance(x, dict) and x.get("id") == "ipv6-block" and x.get("ok") for x in leaks) else 0
+            ks_ok = 1 if any(isinstance(x, dict) and x.get("id") == "kill-switch" and x.get("ok") for x in leaks) else 0
+            dom_ok = 1 if any(isinstance(x, dict) and x.get("id") == "domestic-direct" and x.get("ok") for x in leaks) else 0
+            exit_match = 1 if any(isinstance(x, dict) and x.get("id") == "exit-lock" and x.get("ok") for x in leaks) else 0
+
+            svc_ok = sum(1 for x in services if isinstance(x, dict) and x.get("status") == "ok")
+            ai_svcs = [x for x in services if isinstance(x, dict) and x.get("group") == "ai"]
+            ai_ok = sum(1 for x in ai_svcs if x.get("status") == "ok")
+
+            report_json = json.dumps(checkup, ensure_ascii=False)[:65536]
+            cur = db.execute(
+                """
+                INSERT OR IGNORE INTO checkup_snapshots (
+                    ts, day, owner, fid, device_id, device_label, os, agent_version,
+                    split_mode, ssfp_enabled, exit_ip, expected_exit, exit_match,
+                    ippure_ok, fraud_score, grade, is_residential, is_broadcast,
+                    asn, org, country_code, city, ippure_ms,
+                    dnsbl_listed, dnsbl_total,
+                    leaks_ok, leaks_total, ipv6_blocked, kill_switch_ok, domestic_direct_ok,
+                    services_ok, services_total, ai_ok, ai_total, report_json
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    ts, day, owner, fid, device_id, device_label, os_name, agent_version,
+                    _clean_str(checkup.get("splitMode") or split_mode, 16), ssfp_enabled,
+                    _clean_str(ip.get("ip"), 64), expected_exit, exit_match,
+                    1 if ip.get("ok") else 0,
+                    int(ip.get("fraudScore")) if isinstance(ip.get("fraudScore"), (int, float)) else -1,
+                    _clean_str(ip.get("grade"), 32),
+                    1 if ip.get("isResidential") else 0,
+                    1 if ip.get("isBroadcast") else 0,
+                    _nonneg_int(ip.get("asn"), 10**9),
+                    _clean_str(ip.get("org"), 160),
+                    _clean_str(ip.get("countryCode"), 12),
+                    _clean_str(ip.get("city"), 80),
+                    _nonneg_int(ip.get("latencyMs"), 120000),
+                    _nonneg_int(checkup.get("listedCount"), 100),
+                    len(blacklists),
+                    leaks_ok, len(leaks), ipv6_ok, ks_ok, dom_ok,
+                    svc_ok, len(services), ai_ok, len(ai_svcs),
+                    report_json,
+                ),
+            )
+            if cur.rowcount > 0:
+                stored["checkup"] = 1
+
+        # 2. Incremental domain deltas
+        dom_deltas = payload.get("domainDeltas")
+        if isinstance(dom_deltas, list):
+            for item in dom_deltas[:MAX_DOMAINS_PER_SYNC]:
+                if not isinstance(item, dict):
+                    continue
+                host = _clean_str(item.get("host"), 190).lower()
+                track = _clean_str(item.get("track"), 24).lower()
+                if not host or track not in ("guard_ssfp", "guard", "fast", "direct", "reject"):
+                    continue
+                hits = _nonneg_int(item.get("hitDelta"), 10**9)
+                up = _nonneg_int(item.get("uploadDelta"))
+                down = _nonneg_int(item.get("downloadDelta"))
+                intercepted = _nonneg_int(item.get("interceptedDelta"), 10**9)
+                if hits == 0 and up == 0 and down == 0 and intercepted == 0:
+                    continue
+                last_seen = _nonneg_int(item.get("lastSeen")) or now_ts
+                first_seen = _nonneg_int(item.get("firstSeen")) or last_seen
+                day = _day_str(last_seen)
+                procs = item.get("processes") if isinstance(item.get("processes"), list) else []
+                last_rule = _clean_str(item.get("lastRule"), 128)
+                claude_prot = 1 if item.get("claudeProtected") else 0
+                claude_tp = 1 if item.get("claudeThirdParty") else 0
+                desc_of = _clean_str(item.get("descendantOf"), 96)
+
+                row = db.execute(
+                    """
+                    SELECT first_seen, processes_json, last_rule, claude_protected, claude_third_party, descendant_of
+                    FROM domain_daily_stats
+                    WHERE day=? AND owner=? AND fid=? AND device_id=? AND track=? AND host=?
+                    """,
+                    (day, owner, fid, device_id, track, host),
+                ).fetchone()
+                if row is None:
+                    db.execute(
+                        """
+                        INSERT INTO domain_daily_stats (
+                            day, owner, fid, device_id, device_label, track, host,
+                            hit_count, upload, download, first_seen, last_seen,
+                            processes_json, last_rule, claude_protected, claude_third_party,
+                            claude_intercepted, descendant_of
+                        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                        """,
+                        (
+                            day, owner, fid, device_id, device_label, track, host,
+                            hits, up, down, first_seen, last_seen,
+                            _merge_str_lists("[]", procs, 10), last_rule,
+                            claude_prot, claude_tp, intercepted, desc_of,
+                        ),
+                    )
+                else:
+                    merged_procs = _merge_str_lists(row["processes_json"], procs, 10)
+                    new_first = min(row["first_seen"] or first_seen, first_seen)
+                    db.execute(
+                        """
+                        UPDATE domain_daily_stats
+                        SET device_label=?,
+                            hit_count = hit_count + ?,
+                            upload = upload + ?,
+                            download = download + ?,
+                            first_seen = ?,
+                            last_seen = MAX(last_seen, ?),
+                            processes_json = ?,
+                            last_rule = CASE WHEN ? != '' THEN ? ELSE last_rule END,
+                            claude_protected = MAX(claude_protected, ?),
+                            claude_third_party = MAX(claude_third_party, ?),
+                            claude_intercepted = claude_intercepted + ?,
+                            descendant_of = CASE WHEN ? != '' THEN ? ELSE descendant_of END
+                        WHERE day=? AND owner=? AND fid=? AND device_id=? AND track=? AND host=?
+                        """,
+                        (
+                            device_label, hits, up, down, new_first, last_seen,
+                            merged_procs, last_rule, last_rule,
+                            claude_prot, claude_tp, intercepted,
+                            desc_of, desc_of,
+                            day, owner, fid, device_id, track, host,
+                        ),
+                    )
+                stored["domains"] += 1
+
+        # 3. Incremental app/process deltas
+        app_deltas = payload.get("appDeltas")
+        if isinstance(app_deltas, list):
+            for item in app_deltas[:MAX_APPS_PER_SYNC]:
+                if not isinstance(item, dict):
+                    continue
+                pkey = _clean_str(item.get("processKey"), 220).lower()
+                pname = _clean_str(item.get("processName"), 128)
+                ppath = _clean_str(item.get("processPath"), 260)
+                if not pkey:
+                    pkey = (ppath or pname).lower()
+                if not pkey:
+                    continue
+                g_h = _nonneg_int(item.get("guardDelta"), 10**9)
+                f_h = _nonneg_int(item.get("fastDelta"), 10**9)
+                d_h = _nonneg_int(item.get("directDelta"), 10**9)
+                r_h = _nonneg_int(item.get("rejectDelta"), 10**9)
+                c_i = _nonneg_int(item.get("interceptedDelta"), 10**9)
+                up = _nonneg_int(item.get("uploadDelta"))
+                down = _nonneg_int(item.get("downloadDelta"))
+                if g_h + f_h + d_h + r_h + c_i + up + down == 0:
+                    continue
+                last_seen = _nonneg_int(item.get("lastSeen")) or now_ts
+                day = _day_str(last_seen)
+                policy = _clean_str(item.get("policy"), 16)
+                inc_ch = 1 if item.get("includeChildren") else 0
+                net_lk = 1 if item.get("networkLock") else 0
+                cl_pr = 1 if item.get("claudeProtected") else 0
+                dom_cnt = _nonneg_int(item.get("domainCount"), 10000)
+                top_hosts = item.get("topHosts") if isinstance(item.get("topHosts"), list) else []
+                descs = item.get("descendants") if isinstance(item.get("descendants"), list) else []
+
+                row = db.execute(
+                    """
+                    SELECT top_hosts_json, descendants_json, domain_count
+                    FROM app_daily_stats
+                    WHERE day=? AND owner=? AND fid=? AND device_id=? AND process_key=?
+                    """,
+                    (day, owner, fid, device_id, pkey),
+                ).fetchone()
+                if row is None:
+                    db.execute(
+                        """
+                        INSERT INTO app_daily_stats (
+                            day, owner, fid, device_id, device_label,
+                            process_key, process_name, process_path, policy,
+                            include_children, network_lock, claude_protected,
+                            guard_hits, fast_hits, direct_hits, reject_hits, claude_intercepted,
+                            upload, download, domain_count, top_hosts_json, descendants_json, last_seen
+                        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                        """,
+                        (
+                            day, owner, fid, device_id, device_label,
+                            pkey, pname, ppath, policy,
+                            inc_ch, net_lk, cl_pr,
+                            g_h, f_h, d_h, r_h, c_i,
+                            up, down, dom_cnt,
+                            _merge_str_lists("[]", top_hosts, 16),
+                            _merge_str_lists("[]", descs, 12),
+                            last_seen,
+                        ),
+                    )
+                else:
+                    merged_hosts = _merge_str_lists(row["top_hosts_json"], top_hosts, 16)
+                    merged_descs = _merge_str_lists(row["descendants_json"], descs, 12)
+                    db.execute(
+                        """
+                        UPDATE app_daily_stats
+                        SET device_label=?,
+                            process_name = CASE WHEN ? != '' THEN ? ELSE process_name END,
+                            process_path = CASE WHEN ? != '' THEN ? ELSE process_path END,
+                            policy = CASE WHEN ? != '' THEN ? ELSE policy END,
+                            include_children = ?,
+                            network_lock = ?,
+                            claude_protected = MAX(claude_protected, ?),
+                            guard_hits = guard_hits + ?,
+                            fast_hits = fast_hits + ?,
+                            direct_hits = direct_hits + ?,
+                            reject_hits = reject_hits + ?,
+                            claude_intercepted = claude_intercepted + ?,
+                            upload = upload + ?,
+                            download = download + ?,
+                            domain_count = MAX(domain_count, ?),
+                            top_hosts_json = ?,
+                            descendants_json = ?,
+                            last_seen = MAX(last_seen, ?)
+                        WHERE day=? AND owner=? AND fid=? AND device_id=? AND process_key=?
+                        """,
+                        (
+                            device_label,
+                            pname, pname, ppath, ppath, policy, policy,
+                            inc_ch, net_lk, cl_pr,
+                            g_h, f_h, d_h, r_h, c_i,
+                            up, down, dom_cnt, merged_hosts, merged_descs, last_seen,
+                            day, owner, fid, device_id, pkey,
+                        ),
+                    )
+                stored["apps"] += 1
+
+        # 4. Security audit events (deduplicated)
+        events = payload.get("events")
+        if isinstance(events, list):
+            for ev in events[:MAX_EVENTS_PER_SYNC]:
+                if not isinstance(ev, dict):
+                    continue
+                ts = _nonneg_int(ev.get("time")) or now_ts
+                day = _day_str(ts)
+                kind = _clean_str(ev.get("kind"), 24)
+                level = _clean_str(ev.get("level"), 16)
+                title = _clean_str(ev.get("title"), 160)
+                detail = _clean_str(ev.get("detail"), 512)
+                if not title:
+                    continue
+                cur = db.execute(
+                    """
+                    INSERT OR IGNORE INTO security_events_log (
+                        ts, day, owner, fid, device_id, device_label, kind, level, title, detail
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?)
+                    """,
+                    (ts, day, owner, fid, device_id, device_label, kind, level, title, detail),
+                )
+                if cur.rowcount > 0:
+                    stored["events"] += 1
+
+        # Periodically prune records older than 90 days (cheap on indexed columns)
+        if now_ts % 20 == 0 or stored["checkup"] > 0:
+            _prune_old(db, now_ts)
+
+    return {"ok": True, "serverTime": now_ts, "stored": stored}
+
+
+def _scope_clause(
+    is_admin: bool,
+    username: str,
+    allowed_fids: Sequence[str],
+    req: Dict[str, Any],
+    day_col: str = "day",
+) -> Tuple[str, List[Any]]:
+    clauses: List[str] = []
+    params: List[Any] = []
+
+    # Date window
+    start_day = _clean_str(req.get("startDate"), 16)
+    end_day = _clean_str(req.get("endDate"), 16)
+    if start_day and end_day:
+        clauses.append(f"{day_col} >= ? AND {day_col} <= ?")
+        params.extend([start_day, end_day])
+    else:
+        days = _nonneg_int(req.get("days"), 90) or 7
+        cutoff = _day_str(int(time.time()) - (days - 1) * 86400)
+        clauses.append(f"{day_col} >= ?")
+        params.append(cutoff)
+
+    # Multi-tenant isolation
+    if is_admin:
+        req_owner = _clean_str(req.get("owner"), 64).lower()
+        if req_owner:
+            clauses.append("owner = ?")
+            params.append(req_owner)
+        req_fid = _clean_str(req.get("fid"), 32)
+        if req_fid:
+            clauses.append("fid = ?")
+            params.append(req_fid)
+    else:
+        clauses.append("owner = ?")
+        params.append(_clean_str(username, 64).lower())
+        fids = [str(f) for f in allowed_fids if str(f).strip()]
+        if not fids:
+            clauses.append("1 = 0")
+        else:
+            req_fid = _clean_str(req.get("fid"), 32)
+            if req_fid:
+                if req_fid not in fids:
+                    clauses.append("1 = 0")
+                else:
+                    clauses.append("fid = ?")
+                    params.append(req_fid)
+            else:
+                placeholders = ",".join("?" for _ in fids)
+                clauses.append(f"fid IN ({placeholders})")
+                params.extend(fids)
+
+    req_dev = _clean_str(req.get("deviceId"), 96)
+    if req_dev:
+        clauses.append("device_id = ?")
+        params.append(req_dev)
+
+    return " AND ".join(clauses), params
+
+
+def query_security_analytics(
+    is_admin: bool,
+    username: str,
+    allowed_fids: Sequence[str],
+    req: Dict[str, Any],
+    db_path: str = DEFAULT_DB_PATH,
+) -> Dict[str, Any]:
+    """Return multi-tenant security & routing analytics grouped by user, subscription, and device."""
+    init_db(db_path)
+    where_sql, params = _scope_clause(is_admin, username, allowed_fids, req, day_col="day")
+    track_filter = _clean_str(req.get("track"), 24).lower()
+    claude_only = bool(req.get("claudeOnly"))
+    third_party_only = bool(req.get("thirdPartyOnly"))
+
+    with closing(_connect(db_path)) as db:
+        # 1. Domain summary & top domains
+        dom_where = where_sql
+        dom_params = list(params)
+        if track_filter in ("guard_ssfp", "guard", "fast", "direct", "reject"):
+            dom_where += " AND track = ?"
+            dom_params.append(track_filter)
+        elif track_filter == "guard_all":
+            dom_where += " AND track IN ('guard_ssfp', 'guard')"
+        if claude_only:
+            dom_where += " AND claude_protected = 1"
+        if third_party_only:
+            dom_where += " AND claude_third_party = 1"
+
+        track_rows = db.execute(
+            f"""
+            SELECT track,
+                   SUM(hit_count) AS hits,
+                   SUM(upload) AS up,
+                   SUM(download) AS down,
+                   COUNT(DISTINCT host) AS unique_hosts,
+                   SUM(CASE WHEN claude_protected=1 THEN hit_count ELSE 0 END) AS claude_hits,
+                   SUM(CASE WHEN claude_third_party=1 THEN hit_count ELSE 0 END) AS claude_tp_hits,
+                   SUM(claude_intercepted) AS claude_intercepted
+            FROM domain_daily_stats
+            WHERE {where_sql}
+            GROUP BY track
+            """,
+            params,
+        ).fetchall()
+
+        track_summary: Dict[str, Dict[str, int]] = {}
+        total_hits = 0
+        total_up = 0
+        total_down = 0
+        claude_hits = 0
+        claude_tp_hits = 0
+        claude_intercepted = 0
+        for r in track_rows:
+            tk = r["track"]
+            h = int(r["hits"] or 0)
+            u = int(r["up"] or 0)
+            d = int(r["down"] or 0)
+            track_summary[tk] = {
+                "hits": h,
+                "upload": u,
+                "download": d,
+                "uniqueHosts": int(r["unique_hosts"] or 0),
+            }
+            total_hits += h
+            total_up += u
+            total_down += d
+            claude_hits += int(r["claude_hits"] or 0)
+            claude_tp_hits += int(r["claude_tp_hits"] or 0)
+            claude_intercepted += int(r["claude_intercepted"] or 0)
+
+        top_domains_rows = db.execute(
+            f"""
+            SELECT host, track,
+                   SUM(hit_count) AS hits,
+                   SUM(upload) AS up,
+                   SUM(download) AS down,
+                   MIN(first_seen) AS first_seen,
+                   MAX(last_seen) AS last_seen,
+                   MAX(claude_protected) AS claude_protected,
+                   MAX(claude_third_party) AS claude_third_party,
+                   SUM(claude_intercepted) AS claude_intercepted,
+                   MAX(last_rule) AS last_rule,
+                   MAX(descendant_of) AS descendant_of,
+                   COUNT(DISTINCT device_id) AS device_count
+            FROM domain_daily_stats
+            WHERE {dom_where}
+            GROUP BY host, track
+            ORDER BY hits DESC, last_seen DESC
+            LIMIT 100
+            """,
+            dom_params,
+        ).fetchall()
+        top_domains = [
+            {
+                "host": r["host"],
+                "track": r["track"],
+                "hitCount": int(r["hits"] or 0),
+                "upload": int(r["up"] or 0),
+                "download": int(r["down"] or 0),
+                "firstSeen": int(r["first_seen"] or 0),
+                "lastSeen": int(r["last_seen"] or 0),
+                "claudeProtected": bool(r["claude_protected"]),
+                "claudeThirdParty": bool(r["claude_third_party"]),
+                "claudeIntercepted": int(r["claude_intercepted"] or 0),
+                "lastRule": r["last_rule"] or "",
+                "descendantOf": r["descendant_of"] or "",
+                "deviceCount": int(r["device_count"] or 0),
+            }
+            for r in top_domains_rows
+        ]
+
+        # 2. Top apps
+        top_apps_rows = db.execute(
+            f"""
+            SELECT process_key,
+                   MAX(process_name) AS process_name,
+                   MAX(process_path) AS process_path,
+                   MAX(policy) AS policy,
+                   MAX(claude_protected) AS claude_protected,
+                   SUM(guard_hits) AS guard_hits,
+                   SUM(fast_hits) AS fast_hits,
+                   SUM(direct_hits) AS direct_hits,
+                   SUM(reject_hits) AS reject_hits,
+                   SUM(claude_intercepted) AS claude_intercepted,
+                   SUM(upload) AS up,
+                   SUM(download) AS down,
+                   MAX(domain_count) AS domain_count,
+                   MAX(last_seen) AS last_seen,
+                   COUNT(DISTINCT device_id) AS device_count
+            FROM app_daily_stats
+            WHERE {where_sql}
+            GROUP BY process_key
+            ORDER BY claude_protected DESC, (SUM(guard_hits)+SUM(fast_hits)+SUM(direct_hits)) DESC
+            LIMIT 60
+            """,
+            params,
+        ).fetchall()
+        top_apps = [
+            {
+                "processKey": r["process_key"],
+                "processName": r["process_name"] or r["process_key"],
+                "processPath": r["process_path"] or "",
+                "policy": r["policy"] or "",
+                "claudeProtected": bool(r["claude_protected"]),
+                "guardHits": int(r["guard_hits"] or 0),
+                "fastHits": int(r["fast_hits"] or 0),
+                "directHits": int(r["direct_hits"] or 0),
+                "rejectHits": int(r["reject_hits"] or 0),
+                "claudeIntercepted": int(r["claude_intercepted"] or 0),
+                "upload": int(r["up"] or 0),
+                "download": int(r["down"] or 0),
+                "domainCount": int(r["domain_count"] or 0),
+                "lastSeen": int(r["last_seen"] or 0),
+                "deviceCount": int(r["device_count"] or 0),
+            }
+            for r in top_apps_rows
+        ]
+
+        # 3. Breakdown by user / subscription / device
+        by_device_rows = db.execute(
+            f"""
+            SELECT owner, fid, device_id,
+                   MAX(device_label) AS device_label,
+                   SUM(hit_count) AS total_hits,
+                   SUM(CASE WHEN track IN ('guard_ssfp','guard') THEN hit_count ELSE 0 END) AS guard_hits,
+                   SUM(CASE WHEN track='fast' THEN hit_count ELSE 0 END) AS fast_hits,
+                   SUM(CASE WHEN track='direct' THEN hit_count ELSE 0 END) AS direct_hits,
+                   SUM(CASE WHEN track='reject' THEN hit_count ELSE 0 END) AS reject_hits,
+                   SUM(CASE WHEN claude_protected=1 THEN hit_count ELSE 0 END) AS claude_hits,
+                   SUM(claude_intercepted) AS claude_intercepted,
+                   COUNT(DISTINCT host) AS unique_hosts,
+                   SUM(upload) AS up,
+                   SUM(download) AS down,
+                   MAX(last_seen) AS last_seen
+            FROM domain_daily_stats
+            WHERE {where_sql}
+            GROUP BY owner, fid, device_id
+            ORDER BY total_hits DESC
+            """,
+            params,
+        ).fetchall()
+
+        # Attach latest checkup snapshot per device
+        latest_checkups: Dict[str, Dict[str, Any]] = {}
+        chk_rows = db.execute(
+            f"""
+            SELECT id, ts, day, owner, fid, device_id, device_label, os, agent_version,
+                   split_mode, ssfp_enabled, exit_ip, expected_exit, exit_match,
+                   ippure_ok, fraud_score, grade, is_residential, is_broadcast,
+                   asn, org, country_code, city, ippure_ms,
+                   dnsbl_listed, dnsbl_total,
+                   leaks_ok, leaks_total, ipv6_blocked, kill_switch_ok, domestic_direct_ok,
+                   services_ok, services_total, ai_ok, ai_total, report_json
+            FROM checkup_snapshots
+            WHERE {where_sql}
+            ORDER BY ts DESC
+            LIMIT 100
+            """,
+            params,
+        ).fetchall()
+        checkup_history: List[Dict[str, Any]] = []
+        for r in chk_rows:
+            item = {
+                "id": r["id"],
+                "ts": int(r["ts"]),
+                "day": r["day"],
+                "owner": r["owner"],
+                "fid": r["fid"],
+                "deviceId": r["device_id"],
+                "deviceLabel": r["device_label"],
+                "os": r["os"],
+                "agentVersion": r["agent_version"],
+                "splitMode": r["split_mode"],
+                "ssfpEnabled": bool(r["ssfp_enabled"]),
+                "exitIP": r["exit_ip"],
+                "expectedExit": r["expected_exit"],
+                "exitMatch": bool(r["exit_match"]),
+                "ippureOK": bool(r["ippure_ok"]),
+                "fraudScore": int(r["fraud_score"]),
+                "grade": r["grade"],
+                "isResidential": bool(r["is_residential"]),
+                "isBroadcast": bool(r["is_broadcast"]),
+                "asn": int(r["asn"]),
+                "org": r["org"],
+                "countryCode": r["country_code"],
+                "city": r["city"],
+                "ippureMs": int(r["ippure_ms"]),
+                "dnsblListed": int(r["dnsbl_listed"]),
+                "dnsblTotal": int(r["dnsbl_total"]),
+                "leaksOK": int(r["leaks_ok"]),
+                "leaksTotal": int(r["leaks_total"]),
+                "ipv6Blocked": bool(r["ipv6_blocked"]),
+                "killSwitchOK": bool(r["kill_switch_ok"]),
+                "domesticDirectOK": bool(r["domestic_direct_ok"]),
+                "servicesOK": int(r["services_ok"]),
+                "servicesTotal": int(r["services_total"]),
+                "aiOK": int(r["ai_ok"]),
+                "aiTotal": int(r["ai_total"]),
+            }
+            if len(checkup_history) < 50:
+                try:
+                    item["report"] = json.loads(r["report_json"] or "{}")
+                except Exception:
+                    item["report"] = {}
+                checkup_history.append(item)
+            if r["device_id"] not in latest_checkups:
+                latest_checkups[r["device_id"]] = {k: v for k, v in item.items() if k != "report"}
+
+        by_device: List[Dict[str, Any]] = []
+        by_sub_map: Dict[Tuple[str, str], Dict[str, Any]] = {}
+        by_user_map: Dict[str, Dict[str, Any]] = {}
+        seen_devs = set()
+
+        for r in by_device_rows:
+            did = r["device_id"]
+            seen_devs.add(did)
+            dev_obj = {
+                "owner": r["owner"],
+                "fid": r["fid"],
+                "deviceId": did,
+                "deviceLabel": r["device_label"] or did[:8],
+                "totalHits": int(r["total_hits"] or 0),
+                "guardHits": int(r["guard_hits"] or 0),
+                "fastHits": int(r["fast_hits"] or 0),
+                "directHits": int(r["direct_hits"] or 0),
+                "rejectHits": int(r["reject_hits"] or 0),
+                "claudeHits": int(r["claude_hits"] or 0),
+                "claudeIntercepted": int(r["claude_intercepted"] or 0),
+                "uniqueHosts": int(r["unique_hosts"] or 0),
+                "upload": int(r["up"] or 0),
+                "download": int(r["down"] or 0),
+                "lastSeen": int(r["last_seen"] or 0),
+                "latestCheckup": latest_checkups.get(did),
+            }
+            by_device.append(dev_obj)
+
+            sk = (r["owner"], r["fid"])
+            so = by_sub_map.setdefault(
+                sk,
+                {
+                    "owner": r["owner"],
+                    "fid": r["fid"],
+                    "deviceCount": 0,
+                    "totalHits": 0,
+                    "guardHits": 0,
+                    "fastHits": 0,
+                    "claudeHits": 0,
+                    "claudeIntercepted": 0,
+                    "upload": 0,
+                    "download": 0,
+                },
+            )
+            so["deviceCount"] += 1
+            so["totalHits"] += dev_obj["totalHits"]
+            so["guardHits"] += dev_obj["guardHits"]
+            so["fastHits"] += dev_obj["fastHits"]
+            so["claudeHits"] += dev_obj["claudeHits"]
+            so["claudeIntercepted"] += dev_obj["claudeIntercepted"]
+            so["upload"] += dev_obj["upload"]
+            so["download"] += dev_obj["download"]
+
+            uo = by_user_map.setdefault(
+                r["owner"],
+                {
+                    "owner": r["owner"],
+                    "subCount": 0,
+                    "deviceCount": 0,
+                    "totalHits": 0,
+                    "guardHits": 0,
+                    "fastHits": 0,
+                    "claudeHits": 0,
+                    "claudeIntercepted": 0,
+                    "upload": 0,
+                    "download": 0,
+                    "_fids": set(),
+                },
+            )
+            uo["_fids"].add(r["fid"])
+            uo["subCount"] = len(uo["_fids"])
+            uo["deviceCount"] += 1
+            uo["totalHits"] += dev_obj["totalHits"]
+            uo["guardHits"] += dev_obj["guardHits"]
+            uo["fastHits"] += dev_obj["fastHits"]
+            uo["claudeHits"] += dev_obj["claudeHits"]
+            uo["claudeIntercepted"] += dev_obj["claudeIntercepted"]
+            uo["upload"] += dev_obj["upload"]
+            uo["download"] += dev_obj["download"]
+
+        # Include devices that only reported checkups (no domain deltas yet)
+        for did, chk in latest_checkups.items():
+            if did in seen_devs:
+                continue
+            by_device.append(
+                {
+                    "owner": chk["owner"],
+                    "fid": chk["fid"],
+                    "deviceId": did,
+                    "deviceLabel": chk["deviceLabel"] or did[:8],
+                    "totalHits": 0,
+                    "guardHits": 0,
+                    "fastHits": 0,
+                    "directHits": 0,
+                    "rejectHits": 0,
+                    "claudeHits": 0,
+                    "claudeIntercepted": 0,
+                    "uniqueHosts": 0,
+                    "upload": 0,
+                    "download": 0,
+                    "lastSeen": chk["ts"],
+                    "latestCheckup": chk,
+                }
+            )
+
+        by_user = []
+        for uo in by_user_map.values():
+            uo.pop("_fids", None)
+            by_user.append(uo)
+        by_user.sort(key=lambda x: x["totalHits"], reverse=True)
+        by_sub = sorted(by_sub_map.values(), key=lambda x: x["totalHits"], reverse=True)
+
+        # 4. Recent security events
+        ev_rows = db.execute(
+            f"""
+            SELECT ts, day, owner, fid, device_id, device_label, kind, level, title, detail
+            FROM security_events_log
+            WHERE {where_sql}
+            ORDER BY ts DESC
+            LIMIT 100
+            """,
+            params,
+        ).fetchall()
+        recent_events = [
+            {
+                "time": int(r["ts"]),
+                "day": r["day"],
+                "owner": r["owner"],
+                "fid": r["fid"],
+                "deviceId": r["device_id"],
+                "deviceLabel": r["device_label"],
+                "kind": r["kind"],
+                "level": r["level"],
+                "title": r["title"],
+                "detail": r["detail"],
+            }
+            for r in ev_rows
+        ]
+
+        # 5. Daily trend for charts
+        trend_rows = db.execute(
+            f"""
+            SELECT day,
+                   SUM(CASE WHEN track IN ('guard_ssfp','guard') THEN hit_count ELSE 0 END) AS guard_hits,
+                   SUM(CASE WHEN track='fast' THEN hit_count ELSE 0 END) AS fast_hits,
+                   SUM(CASE WHEN track='direct' THEN hit_count ELSE 0 END) AS direct_hits,
+                   SUM(CASE WHEN track='reject' THEN hit_count ELSE 0 END) AS reject_hits,
+                   SUM(CASE WHEN claude_protected=1 THEN hit_count ELSE 0 END) AS claude_hits,
+                   SUM(claude_intercepted) AS claude_intercepted,
+                   SUM(upload) AS up,
+                   SUM(download) AS down
+            FROM domain_daily_stats
+            WHERE {where_sql}
+            GROUP BY day
+            ORDER BY day ASC
+            """,
+            params,
+        ).fetchall()
+        daily_trend = [
+            {
+                "day": r["day"],
+                "guardHits": int(r["guard_hits"] or 0),
+                "fastHits": int(r["fast_hits"] or 0),
+                "directHits": int(r["direct_hits"] or 0),
+                "rejectHits": int(r["reject_hits"] or 0),
+                "claudeHits": int(r["claude_hits"] or 0),
+                "claudeIntercepted": int(r["claude_intercepted"] or 0),
+                "upload": int(r["up"] or 0),
+                "download": int(r["down"] or 0),
+            }
+            for r in trend_rows
+        ]
+
+    return {
+        "ok": True,
+        "summary": {
+            "totalHits": total_hits,
+            "totalUpload": total_up,
+            "totalDownload": total_down,
+            "claudeHits": claude_hits,
+            "claudeThirdPartyHits": claude_tp_hits,
+            "claudeIntercepted": claude_intercepted,
+            "deviceCount": len(by_device),
+            "checkupCount": len(checkup_history),
+            "tracks": track_summary,
+        },
+        "byUser": by_user,
+        "bySubscription": by_sub,
+        "byDevice": by_device,
+        "topDomains": top_domains,
+        "topApps": top_apps,
+        "checkupHistory": checkup_history,
+        "recentEvents": recent_events,
+        "dailyTrend": daily_trend,
+    }

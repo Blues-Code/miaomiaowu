@@ -6,6 +6,7 @@ import type {
   AppCandidate,
   AppRouteRule,
   BuiltinDomainGroup,
+  CheckupStoreResponse,
   DescendantProcessInfo,
   IPPureResult,
   LocalCheckupReport,
@@ -14,6 +15,7 @@ import type {
   ProxyConnection,
   RoutingSplitConfig,
   SecurityEventItem,
+  SecuritySyncStatus,
   TrafficMonitorSnapshot,
 } from '../../shared/types';
 
@@ -385,10 +387,12 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
   const [connFilter, setConnFilter] = useState<'all' | 'ssfp' | 'vless' | 'fast' | 'direct' | 'reject'>('all');
   const [connSearch, setConnSearch] = useState('');
 
-  // IPPure + Checkup state
+  // IPPure + Checkup state (hydrated from persisted local snapshots)
   const [ippure, setIppure] = useState<IPPureResult | null>(null);
   const [loadingIPPure, setLoadingIPPure] = useState(false);
   const [checkup, setCheckup] = useState<LocalCheckupReport | null>(null);
+  const [checkupHistory, setCheckupHistory] = useState<LocalCheckupReport[]>([]);
+  const [syncStatus, setSyncStatus] = useState<SecuritySyncStatus | null>(null);
   const [runningCheckup, setRunningCheckup] = useState(false);
 
   const loadData = useCallback(
@@ -412,7 +416,9 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
             domains: Array.isArray(monData.domains) ? monData.domains : [],
             processes: Array.isArray(monData.processes) ? monData.processes : [],
             descendants: Array.isArray(monData.descendants) ? monData.descendants : [],
+            sync: monData.sync,
           });
+          if (monData.sync) setSyncStatus(monData.sync);
         }
         if (showTip) onToast('已刷新安全状态与监控数据');
       } catch {
@@ -472,10 +478,31 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
     [onRefreshState, onToast],
   );
 
+  const loadCheckupStore = useCallback(async () => {
+    try {
+      const store = await apiGet<CheckupStoreResponse>('/api/security/checkup');
+      if (!mountedRef.current) return;
+      const hist = Array.isArray(store.history) ? store.history : [];
+      setCheckupHistory(hist);
+      if (store.latest && store.latest.checkedAt) {
+        setCheckup((prev) => prev || store.latest);
+        if (store.latest.ippure?.ok) {
+          setIppure((prev) => prev || store.latest!.ippure);
+        }
+      } else if (hist.length > 0) {
+        setCheckup((prev) => prev || hist[0]);
+      }
+      if (store.sync) setSyncStatus(store.sync);
+    } catch {
+      // ignore
+    }
+  }, []);
+
   useEffect(() => {
     mountedRef.current = true;
     void loadData(false);
     void loadRouting();
+    void loadCheckupStore();
     void fetchIPPure(false);
     const id = window.setInterval(() => {
       if (!document.hidden) void loadData(false);
@@ -486,7 +513,7 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
       if (ssfpTimerRef.current) window.clearTimeout(ssfpTimerRef.current);
       if (probeTimerRef.current) window.clearTimeout(probeTimerRef.current);
     };
-  }, [loadData, loadRouting, fetchIPPure]);
+  }, [loadData, loadRouting, loadCheckupStore, fetchIPPure]);
 
   const s = state || {};
   const c = s.core || {};
@@ -1045,11 +1072,13 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
       const rep = (await apiPost<Record<string, unknown>>('/api/security/checkup', {})) as unknown as LocalCheckupReport;
       if (!mountedRef.current) return;
       setCheckup(rep);
+      setCheckupHistory((prev) => [rep, ...prev.filter((x) => x.checkedAt !== rep.checkedAt)].slice(0, 30));
       if (rep.ippure) setIppure(rep.ippure);
       const services = Array.isArray(rep.services) ? rep.services : [];
       const okCnt = services.filter((x) => x.status === 'ok').length;
-      onToast(`全面体检完成：AI/流媒体 ${okCnt}/${services.length} 可用`);
+      onToast(`全面体检完成：AI/流媒体 ${okCnt}/${services.length} 可用（已留存快照并上报云端）`);
       await onRefreshState();
+      window.setTimeout(() => void loadCheckupStore(), 1200);
     } catch (e) {
       if (mountedRef.current) onToast(e instanceof Error ? e.message : '体检失败', true);
     } finally {
@@ -1505,6 +1534,44 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
                   </button>
                 </div>
               </div>
+
+              {checkup || syncStatus?.persisted ? (
+                <div className="chk-snap-bar">
+                  <div className="chk-snap-pills">
+                    <span className="chk-snap-lbl">体检快照 ({checkupHistory.length})</span>
+                    {checkupHistory.slice(0, 5).map((snap, idx) => {
+                      const active = checkup?.checkedAt === snap.checkedAt;
+                      return (
+                        <button
+                          key={snap.checkedAt}
+                          type="button"
+                          className={`chk-snap-pill${active ? ' active' : ''}`}
+                          onClick={() => setCheckup(snap)}
+                          title={`查看 ${fmtHMS(snap.checkedAt)} 体检快照（${snap.splitMode === 'smart' ? '智能分流' : '全局家宽'}）`}
+                        >
+                          {idx === 0 ? `最新 · ${fmtHMS(snap.checkedAt)}` : fmtHMS(snap.checkedAt)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <span
+                    className={`chk-sync-status${syncStatus?.lastSyncedAt ? ' ok' : ''}`}
+                    title={
+                      syncStatus?.lastSyncError
+                        ? `云端同步重试中：${syncStatus.lastSyncError}`
+                        : syncStatus?.lastSyncedAt
+                          ? `本地快照与域名/应用遥测已持久化，并已上报至 Web 控制台（最近同步 ${fmtHMS(syncStatus.lastSyncedAt)}）`
+                          : '本地已持久化留存，升级或重启不会丢失'
+                    }
+                  >
+                    {syncStatus?.lastSyncedAt
+                      ? `已留存 · 云端同步 ${fmtHMS(syncStatus.lastSyncedAt)}`
+                      : syncStatus?.persisted
+                        ? '已留存本地 · 自动上报云端中'
+                        : '自动持久化留存'}
+                  </span>
+                </div>
+              ) : null}
 
               {!checkup ? (
                 <div className="chk-preview-grid">

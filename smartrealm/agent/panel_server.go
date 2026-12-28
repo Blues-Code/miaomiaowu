@@ -182,6 +182,7 @@ type trayCallbacks struct {
 	GetRoutingSplit        func(ctx context.Context) (RoutingSplitConfig, []AppCandidate, bool, string)
 	OnSetRoutingSplit      func(ctx context.Context, next RoutingSplitConfig) error
 	OnFetchIPPure          func(ctx context.Context, refresh bool) IPPureResult
+	GetCheckupStore        func() CheckupStoreResponse
 	OnRunCheckup           func(ctx context.Context) LocalCheckupReport
 	GetTrafficMonitor      func(ctx context.Context) TrafficMonitorSnapshot
 	OnControlMonitor       func(ctx context.Context, action string) TrafficMonitorSnapshot
@@ -2045,6 +2046,14 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
+		if r.Method == http.MethodGet {
+			if cb.GetCheckupStore == nil {
+				_ = json.NewEncoder(w).Encode(CheckupStoreResponse{History: []LocalCheckupReport{}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(cb.GetCheckupStore())
+			return
+		}
 		if cb.OnRunCheckup == nil {
 			w.WriteHeader(http.StatusBadRequest)
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "安全体检暂不可用"})
