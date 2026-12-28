@@ -939,10 +939,10 @@
   }
 
   /* ==================== Dual-Track Split, App Rules & IPPure Checkup (Refined) ==================== */
-  .sec-hero-card { gap: 0 !important; padding: 0 !important; overflow: hidden; }
+  .sec-hero-card { gap: 0 !important; padding: 0 !important; overflow: hidden; flex-shrink: 0; }
   .sec-hero-bar {
     display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
-    padding: 14px 18px;
+    padding: 14px 18px; flex-shrink: 0;
   }
   .sec-hero-brand { display: flex; align-items: center; gap: 11px; min-width: 220px; flex: 1; }
   .sec-hero-icon {
@@ -961,7 +961,7 @@
   /* Seamless dual-track strip attached to bottom of hero card (no box-in-box clutter) */
   .sec-track-strip {
     display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
-    border-top: 1px solid var(--border); background: var(--card-2);
+    border-top: 1px solid var(--border); background: var(--card-2); flex-shrink: 0;
   }
   @media (max-width: 660px) { .sec-track-strip { grid-template-columns: 1fr; } }
   .sec-track-cell {
@@ -1004,9 +1004,9 @@
   .sec-inline-link:disabled { opacity: 0.45; cursor: not-allowed; text-decoration: none; }
 
   /* Workbench card with crisp hairline underline navigation (never wraps or collides with buttons) */
-  .sec-wb-card { padding: 0 !important; display: flex; flex-direction: column; overflow: hidden; }
+  .sec-wb-card { padding: 0 !important; display: flex; flex-direction: column; flex-shrink: 0; overflow: hidden; }
   .sec-tabbar {
-    display: flex; align-items: center; gap: 4px;
+    display: flex; align-items: center; gap: 4px; flex-shrink: 0;
     padding: 0 16px; border-bottom: 1px solid var(--border);
     overflow-x: auto; scrollbar-width: none;
   }
@@ -1032,7 +1032,7 @@
     width: 6px; height: 6px; border-radius: 50%; background: var(--green);
     box-shadow: 0 0 0 2px var(--green-soft); flex-shrink: 0;
   }
-  .sec-wb-body { padding: 16px 18px; display: flex; flex-direction: column; gap: 14px; }
+  .sec-wb-body { padding: 16px 18px; display: flex; flex-direction: column; gap: 14px; flex-shrink: 0; }
 
   /* Subtle filter pills & inline search */
   .sec-bar {
@@ -1150,7 +1150,7 @@
   .rt-group-head-left { display: flex; align-items: center; gap: 6px; }
   .rt-group-cnt { font-size: 11px; font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; }
   .rt-app-list {
-    border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--card);
+    border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--card); flex-shrink: 0;
   }
   .rt-app-row {
     display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
@@ -1205,7 +1205,7 @@
 
   /* TAB 3 & 4: Clean Table-like Rows for Domain Monitor & Live Connections */
   .mon-list {
-    border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--card);
+    border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--card); flex-shrink: 0;
   }
   .mon-row {
     display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;

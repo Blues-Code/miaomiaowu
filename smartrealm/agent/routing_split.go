@@ -101,6 +101,7 @@ var builtinHighTrustDomainGroups = []BuiltinDomainGroup{
 			"oauth2.googleapis.com",
 			"cloudcode-pa.googleapis.com",
 			"daily-cloudcode-pa.sandbox.googleapis.com",
+			"aicode.googleapis.com",
 			"aisandbox-pa.googleapis.com",
 			"proactivebackend-pa.googleapis.com",
 			"robinfrontend-pa.googleapis.com",
