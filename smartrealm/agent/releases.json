@@ -2,6 +2,21 @@
   "schema": 1,
   "releases": [
     {
+      "version": "v2.6.26",
+      "date": "2026-12-28",
+      "title": "彻底消除搜索过滤与切页时 macOS 滚动条显隐导致的窗口横向挤压抖动",
+      "items": [
+        {
+          "type": "fix",
+          "text": "将主滚动区与日志/任务/连接列表由 overflow-y: auto 改为 overflow-y: scroll + 透明滚动轨并对齐右侧边距，彻底解决 macOS WKWebView 在搜索过滤导致内容高度变化时 6px 滚动条忽隐忽现挤压整个页面的问题"
+        },
+        {
+          "type": "perf",
+          "text": "域名/应用/节点搜索框关闭系统自动拼写纠错（autoCorrect/spellCheck），同时自动清理升级残留的旧版 IPv6 拦截正则"
+        }
+      ]
+    },
+    {
       "version": "v2.6.25",
       "date": "2026-12-28",
       "title": "修复代理节点页 3 列网格塌陷与订阅弹窗输入框样式，收紧顶部订阅切换条布局",

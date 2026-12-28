@@ -1744,6 +1744,10 @@ export function SecurityPage({
                     <input
                       type="text"
                       className="search-input rt-search"
+                      autoComplete="off"
+                      autoCorrect="off"
+                      autoCapitalize="off"
+                      spellCheck={false}
                       placeholder={trafficView === 'apps' ? '搜索应用或请求的域名…' : '搜索域名、应用或规则…'}
                       value={trafficSearch}
                       onChange={(e) => setTrafficSearch(e.target.value)}

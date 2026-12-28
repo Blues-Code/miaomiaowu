@@ -257,6 +257,10 @@ export function NodesPage({
           <input
             className="search-input"
             type="text"
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="off"
+            spellCheck={false}
             placeholder="搜索节点或分组名称（点击任意节点立即切换）…"
             value={search}
             onChange={(e) => setSearch(e.target.value)}

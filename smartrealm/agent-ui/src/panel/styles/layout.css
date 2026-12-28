@@ -157,11 +157,12 @@
   .topbar-right { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 
   .content {
-    flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable;
-    padding: 18px 24px 22px;
+    flex: 1; min-height: 0; overflow-y: scroll;
+    padding: 18px 18px 22px 24px;
     display: flex; flex-direction: column; gap: 14px;
   }
   .content::-webkit-scrollbar { width: 6px; }
+  .content::-webkit-scrollbar-track { background: transparent; }
   .content::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 99px; }
 
   /* Pills, Cards & Buttons */
