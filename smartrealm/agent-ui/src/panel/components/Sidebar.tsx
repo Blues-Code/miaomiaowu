@@ -34,6 +34,9 @@ export function Sidebar({
   const s = state || {};
   const m = s.mesh || {};
   const c = s.core || {};
+  const prof = s.profiles;
+  const isCustomProfile = prof?.activeKind === 'custom';
+  const servicesAllowed = prof ? prof.servicesAllowed !== false : true;
   const upg = s.upgrade || {};
   const online = !!s.online;
   const routes = s.routes || [];
@@ -45,7 +48,9 @@ export function Sidebar({
 
   let remBadgeText = '未开';
   let remBadgeCls = 'nav-badge';
-  if (activeIncoming > 0) {
+  if (!servicesAllowed) {
+    remBadgeText = '仅灵域';
+  } else if (activeIncoming > 0) {
     remBadgeText = '受控中';
     remBadgeCls = 'nav-badge warn';
   } else if (liveDeskCount > 0) {
@@ -58,7 +63,9 @@ export function Sidebar({
 
   let meshBadgeText = '未开';
   let meshBadgeCls = 'nav-badge';
-  if (m.running) {
+  if (!servicesAllowed) {
+    meshBadgeText = '仅灵域';
+  } else if (m.running) {
     meshBadgeText = `${m.onlineCount || 0}/${m.totalCount || 0}`;
     meshBadgeCls = 'nav-badge ok';
   } else if (m.connecting) {
@@ -67,7 +74,9 @@ export function Sidebar({
 
   let secBadgeText = '待机';
   let secBadgeCls = 'nav-badge';
-  if (c.exitGuardBlocked) {
+  if (!servicesAllowed) {
+    secBadgeText = '仅灵域';
+  } else if (c.exitGuardBlocked) {
     secBadgeText = '熔断';
     secBadgeCls = 'nav-badge warn';
   } else if (c.ssfpEnabled && c.coreRunning) {
@@ -318,15 +327,26 @@ export function Sidebar({
         <div className="side-card">
           <div className="side-meta-list">
             <div className="side-meta-row">
-              <span className="side-meta-k">固定出口</span>
-              <span
-                className="side-meta-v"
-                style={{ cursor: 'pointer' }}
-                data-tip="点击复制固定出口 IP"
-                onClick={onCopyExitIP}
-              >
-                {s.exitIP || '—'}
-              </span>
+              <span className="side-meta-k">{isCustomProfile ? '当前订阅' : '固定出口'}</span>
+              {isCustomProfile ? (
+                <span
+                  className="side-meta-v"
+                  style={{ cursor: 'pointer', color: 'var(--amber)' }}
+                  data-tip="外部自定义订阅 · 非灵域管控（点击管理订阅源）"
+                  onClick={() => onSelectTab('nodes')}
+                >
+                  外部 · 非管控
+                </span>
+              ) : (
+                <span
+                  className="side-meta-v"
+                  style={{ cursor: 'pointer' }}
+                  data-tip="点击复制固定出口 IP"
+                  onClick={onCopyExitIP}
+                >
+                  {s.exitIP || '—'}
+                </span>
+              )}
             </div>
             <div className="side-meta-row">
               <span className="side-meta-k">实测吞吐</span>
@@ -336,11 +356,11 @@ export function Sidebar({
               <span className="side-meta-k">设备互联</span>
               <span
                 className="side-meta-v"
-                style={{ cursor: 'pointer' }}
-                data-tip="点击复制本机互联 IP"
-                onClick={onCopyMeshIP}
+                style={{ cursor: servicesAllowed ? 'pointer' : 'default' }}
+                data-tip={servicesAllowed ? '点击复制本机互联 IP' : '非灵域订阅下异地组网已停用'}
+                onClick={() => { if (servicesAllowed) onCopyMeshIP(); }}
               >
-                {m.running && m.selfIP ? m.selfIP : m.connecting ? '连接中…' : '未开启'}
+                {!servicesAllowed ? '已停用' : m.running && m.selfIP ? m.selfIP : m.connecting ? '连接中…' : '未开启'}
               </span>
             </div>
           </div>

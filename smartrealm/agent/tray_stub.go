@@ -95,6 +95,7 @@ type trayState struct {
 	Mesh        trayMeshState      `json:"mesh"`
 	Core        coreEngineStatus   `json:"core"`
 	Remote      remoteAssistStatus `json:"remote"`
+	Profiles    ProfilesSnapshot   `json:"profiles"`
 }
 
 type trayCallbacks struct {
@@ -120,6 +121,12 @@ type trayCallbacks struct {
 	OnRunCheckup           func(ctx context.Context) LocalCheckupReport
 	GetTrafficMonitor      func(ctx context.Context) TrafficMonitorSnapshot
 	OnControlMonitor       func(ctx context.Context, action string) TrafficMonitorSnapshot
+	GetProfiles            func() ProfilesSnapshot
+	OnImportProfile        func(ctx context.Context, name, subURL, rawYAML string, activate bool) (SubscriptionProfile, error)
+	OnSwitchProfile        func(ctx context.Context, id string) error
+	OnRefreshProfile       func(ctx context.Context, id string) (SubscriptionProfile, error)
+	OnDeleteProfile        func(ctx context.Context, id string) error
+	OnSelectProfileGroup   func(group string)
 	OnStopCore          func()
 	OnMigrateCore       func()
 	OnToggleSysProxy    func()

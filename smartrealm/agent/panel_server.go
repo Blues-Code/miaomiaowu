@@ -152,6 +152,7 @@ type trayState struct {
 	Core           coreEngineStatus    `json:"core"`
 	Remote         remoteAssistStatus  `json:"remote"`
 	RemoteSessions []remoteDeskSession `json:"remoteSessions,omitempty"`
+	Profiles       ProfilesSnapshot    `json:"profiles"`
 }
 
 type remoteDeskSession struct {
@@ -186,6 +187,12 @@ type trayCallbacks struct {
 	OnRunCheckup           func(ctx context.Context) LocalCheckupReport
 	GetTrafficMonitor      func(ctx context.Context) TrafficMonitorSnapshot
 	OnControlMonitor       func(ctx context.Context, action string) TrafficMonitorSnapshot
+	GetProfiles            func() ProfilesSnapshot
+	OnImportProfile        func(ctx context.Context, name, subURL, rawYAML string, activate bool) (SubscriptionProfile, error)
+	OnSwitchProfile        func(ctx context.Context, id string) error
+	OnRefreshProfile       func(ctx context.Context, id string) (SubscriptionProfile, error)
+	OnDeleteProfile        func(ctx context.Context, id string) error
+	OnSelectProfileGroup   func(group string)
 	OnStopCore          func()
 	OnMigrateCore       func()
 	OnToggleSysProxy    func()
@@ -1811,6 +1818,9 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		if cb.GetRemoteStatus != nil {
 			st.Remote = cb.GetRemoteStatus()
 		}
+		if cb.GetProfiles != nil {
+			st.Profiles = cb.GetProfiles()
+		}
 		if cb.GetTheme != nil {
 			st.Theme = cb.GetTheme()
 		}
@@ -2404,6 +2414,182 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			}
 		}
 		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
+
+	mux.HandleFunc("/api/profiles", func(w http.ResponseWriter, r *http.Request) {
+		if !checkTok(r) || r.Method != http.MethodGet {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		if cb.GetProfiles == nil {
+			_ = json.NewEncoder(w).Encode(ProfilesSnapshot{ActiveID: smartRealmProfileID, ActiveKind: "smartrealm", ActiveName: smartRealmProfileName, Profiles: []SubscriptionProfile{}})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(cb.GetProfiles())
+	})
+
+	mux.HandleFunc("/api/profiles/import", func(w http.ResponseWriter, r *http.Request) {
+		if !checkTok(r) || r.Method != http.MethodPost {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		if cb.OnImportProfile == nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "外部订阅导入暂不可用"})
+			return
+		}
+		var req struct {
+			Name     string `json:"name"`
+			URL      string `json:"url"`
+			YAML     string `json:"yaml"`
+			Activate *bool  `json:"activate"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 8<<20)).Decode(&req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "请求参数格式无效"})
+			return
+		}
+		activate := true
+		if req.Activate != nil {
+			activate = *req.Activate
+		}
+		prof, err := cb.OnImportProfile(r.Context(), req.Name, req.URL, req.YAML, activate)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		var snap ProfilesSnapshot
+		if cb.GetProfiles != nil {
+			snap = cb.GetProfiles()
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "profile": prof, "profiles": snap})
+	})
+
+	mux.HandleFunc("/api/profiles/switch", func(w http.ResponseWriter, r *http.Request) {
+		if !checkTok(r) || r.Method != http.MethodPost {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		if cb.OnSwitchProfile == nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "订阅切换暂不可用"})
+			return
+		}
+		var req struct {
+			ID string `json:"id"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "请求参数格式无效"})
+			return
+		}
+		if err := cb.OnSwitchProfile(r.Context(), req.ID); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		var snap ProfilesSnapshot
+		if cb.GetProfiles != nil {
+			snap = cb.GetProfiles()
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "profiles": snap})
+	})
+
+	mux.HandleFunc("/api/profiles/refresh", func(w http.ResponseWriter, r *http.Request) {
+		if !checkTok(r) || r.Method != http.MethodPost {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		if cb.OnRefreshProfile == nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "订阅刷新暂不可用"})
+			return
+		}
+		var req struct {
+			ID string `json:"id"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "请求参数格式无效"})
+			return
+		}
+		prof, err := cb.OnRefreshProfile(r.Context(), req.ID)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		var snap ProfilesSnapshot
+		if cb.GetProfiles != nil {
+			snap = cb.GetProfiles()
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "profile": prof, "profiles": snap})
+	})
+
+	mux.HandleFunc("/api/profiles/delete", func(w http.ResponseWriter, r *http.Request) {
+		if !checkTok(r) || r.Method != http.MethodPost {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		if cb.OnDeleteProfile == nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "删除订阅暂不可用"})
+			return
+		}
+		var req struct {
+			ID string `json:"id"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "请求参数格式无效"})
+			return
+		}
+		if err := cb.OnDeleteProfile(r.Context(), req.ID); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		var snap ProfilesSnapshot
+		if cb.GetProfiles != nil {
+			snap = cb.GetProfiles()
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "profiles": snap})
+	})
+
+	mux.HandleFunc("/api/profiles/group", func(w http.ResponseWriter, r *http.Request) {
+		if !checkTok(r) || r.Method != http.MethodPost {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		var req struct {
+			Group string `json:"group"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "请求参数格式无效"})
+			return
+		}
+		if cb.OnSelectProfileGroup != nil {
+			cb.OnSelectProfileGroup(req.Group)
+		}
+		var snap ProfilesSnapshot
+		if cb.GetProfiles != nil {
+			snap = cb.GetProfiles()
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "profiles": snap})
 	})
 
 	mux.HandleFunc("/api/enroll", func(w http.ResponseWriter, r *http.Request) {

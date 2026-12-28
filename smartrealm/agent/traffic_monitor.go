@@ -900,7 +900,7 @@ func (m *CoreManager) StartTrafficMonitorLoop(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-tk.C:
-				if m.IsRunning() {
+				if m.IsRunning() && !m.IsCustomProfileActive() {
 					sCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
 					m.SampleTrafficMonitorOnce(sCtx)
 					cancel()
@@ -918,7 +918,7 @@ func (m *CoreManager) TrafficMonitorSnapshot(ctx context.Context) TrafficMonitor
 			Descendants: []DescendantProcessInfo{},
 		}
 	}
-	if m.monitor.IsEnabled() && m.IsRunning() {
+	if m.monitor.IsEnabled() && m.IsRunning() && !m.IsCustomProfileActive() {
 		m.sampleMu.Lock()
 		fresh := time.Since(m.lastSampleAt) < 800*time.Millisecond
 		m.sampleMu.Unlock()

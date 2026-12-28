@@ -3,11 +3,13 @@ import { apiPost } from '../../shared/api';
 import { friendlyLink, friendlyOS, isDesktopPeer } from '../../shared/format';
 import type { AgentState, MeshPeer, PanelTab, RemoteDeskSessionInfo } from '../../shared/types';
 import { OsIcon } from '../components/Icons';
+import { SmartRealmFeatureLockCard, isServicesAllowed } from '../components/ProfileGate';
 
 interface RemotePageProps {
   state: AgentState | null;
   hostRemotePending: 'starting' | 'stopping' | null;
   connectingPeers: Record<string, boolean>;
+  switchingProfile?: boolean;
   findRemoteSession: (deviceId?: string, ip?: string, name?: string) => RemoteDeskSessionInfo | null;
   onToggleHostRemote: () => void;
   onConnectPeer: (peer: MeshPeer) => void;
@@ -18,6 +20,7 @@ interface RemotePageProps {
   onOpenMacPermModal: () => void;
   onSetMeshMode: (mode: string) => void;
   onSelectTab: (tab: PanelTab) => void;
+  onSwitchSmartRealm: () => void;
   onRefresh: () => void;
   onCopyText: (txt: string, okMsg: string) => void;
   onToast: (msg: string, isErr?: boolean) => void;
@@ -27,6 +30,7 @@ export function RemotePage({
   state,
   hostRemotePending,
   connectingPeers,
+  switchingProfile,
   findRemoteSession,
   onToggleHostRemote,
   onConnectPeer,
@@ -37,6 +41,7 @@ export function RemotePage({
   onOpenMacPermModal,
   onSetMeshMode,
   onSelectTab,
+  onSwitchSmartRealm,
   onRefresh,
   onCopyText,
   onToast,
@@ -174,6 +179,19 @@ export function RemotePage({
   const sortedPeers = [...peers].sort(
     (a, b) => (b.online ? 2 : 0) + (b.deviceId ? 1 : 0) - ((a.online ? 2 : 0) + (a.deviceId ? 1 : 0)),
   );
+
+  if (!isServicesAllowed(s.profiles)) {
+    return (
+      <SmartRealmFeatureLockCard
+        featureName="远程控制"
+        resourceNote="远程控制依托灵域公网信令与国内 443 加密视频中继服务器。非灵域订阅下已自动停止本机被控端并禁用远程发起，做到零占用灵域服务器资源。"
+        profiles={s.profiles}
+        switching={switchingProfile}
+        onSwitchSmartRealm={onSwitchSmartRealm}
+        onGoNodes={() => onSelectTab('nodes')}
+      />
+    );
+  }
 
   return (
     <section className="content">

@@ -51,6 +51,9 @@ export function Topbar({
   const s = state || {};
   const m = s.mesh || {};
   const c = s.core || {};
+  const prof = s.profiles;
+  const isCustomProfile = prof?.activeKind === 'custom';
+  const servicesAllowed = prof ? prof.servicesAllowed !== false : true;
   const online = !!s.online;
   const activeIncoming = s.remote?.activeSessions || 0;
   const liveDeskCnt = s.remoteSessions?.length || localRemoteSessionCount;
@@ -100,12 +103,34 @@ export function Topbar({
             </button>
           ) : null}
 
+          {isCustomProfile ? (
+            <button
+              type="button"
+              className="pill pill-amber pill-click"
+              onClick={() => onSelectTab('nodes')}
+              data-tip="当前运行外部自定义订阅：纯本地代理，零规则改写，组网/远程/安全加固已自动停用（点击切换或管理订阅）"
+            >
+              <span className="pill-dot" />
+              <span>外部订阅 · 非管控</span>
+            </button>
+          ) : !servicesAllowed ? (
+            <button
+              type="button"
+              className="pill pill-gray pill-click"
+              onClick={() => onSelectTab('nodes')}
+              data-tip="当前账号暂未分配灵域订阅，后台自动重试拉取中（也可导入外部订阅）"
+            >
+              <span className="pill-dot" />
+              <span>待分配灵域订阅</span>
+            </button>
+          ) : null}
+
           <span className={`pill ${online ? 'pill-green' : 'pill-gray'}`}>
             <span className="pill-dot" />
             <span>{online ? '代理已连接' : '代理待机'}</span>
           </span>
 
-          {m.running && m.selfIP ? (
+          {servicesAllowed && m.running && m.selfIP ? (
             <button
               type="button"
               className="pill pill-green pill-click"

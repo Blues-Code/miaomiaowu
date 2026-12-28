@@ -361,6 +361,10 @@ func (m *CoreManager) SyncSecurityToCloud(ctx context.Context) error {
 	if m == nil {
 		return nil
 	}
+	// Never upload telemetry or checkups when running an unmanaged external subscription or without SmartRealm subscription.
+	if allowed, _ := m.SmartRealmServicesAllowed(); !allowed {
+		return nil
+	}
 	m.secSyncMu.Lock()
 	defer m.secSyncMu.Unlock()
 

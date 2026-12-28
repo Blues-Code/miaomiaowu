@@ -290,6 +290,30 @@ export interface NoticeItem {
   read: boolean;
 }
 
+export interface SubscriptionProfile {
+  id: string;
+  name: string;
+  kind: 'smartrealm' | 'custom' | string;
+  url?: string;
+  nodeCount?: number;
+  updatedAt?: number;
+  lastError?: string;
+}
+
+export interface ProfilesSnapshot {
+  activeId: string;
+  activeKind: 'smartrealm' | 'custom' | string;
+  activeName: string;
+  activeGroup?: string;
+  availableGroups?: string[];
+  smartRealmReady: boolean;
+  smartRealmState: 'ready' | 'syncing' | 'missing' | 'error' | string;
+  smartRealmError?: string;
+  servicesAllowed: boolean;
+  servicesBlockWhy?: string;
+  profiles: SubscriptionProfile[];
+}
+
 export interface AgentState {
   needsEnroll?: boolean;
   theme?: ThemePref | string;
@@ -322,6 +346,7 @@ export interface AgentState {
   core?: CoreEngineStatus;
   remote?: RemoteAssistStatus;
   remoteSessions?: RemoteDeskSessionInfo[];
+  profiles?: ProfilesSnapshot;
 }
 
 export interface LogEntryItem {

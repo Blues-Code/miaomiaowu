@@ -19,10 +19,15 @@ import type {
   TrafficMonitorSnapshot,
 } from '../../shared/types';
 
+import { SmartRealmFeatureLockCard, isServicesAllowed } from '../components/ProfileGate';
+
 interface SecurityPageProps {
   state: AgentState | null;
+  switchingProfile?: boolean;
   onRefreshState: () => Promise<void>;
   onAction: (action: string, tip?: string, extra?: Record<string, unknown>) => void;
+  onSwitchSmartRealm: () => void;
+  onSelectTab: (tab: 'nodes') => void;
   onToast: (msg: string, isErr?: boolean) => void;
 }
 
@@ -324,7 +329,16 @@ function matchProcessStatForApp(cand: AppCandidate, procs: MonitorProcessStat[])
   };
 }
 
-export function SecurityPage({ state, onRefreshState, onAction, onToast }: SecurityPageProps) {
+export function SecurityPage({
+  state,
+  switchingProfile,
+  onRefreshState,
+  onAction,
+  onSwitchSmartRealm,
+  onSelectTab,
+  onToast,
+}: SecurityPageProps) {
+  const servicesAllowed = isServicesAllowed(state?.profiles);
   // 3 clean, cohesive top-level tabs: Checkup | Apps & Domains (unified!) | Live Conns & Logs
   const [tab, setTab] = useState<'checkup' | 'traffic' | 'activity'>('checkup');
   const [trafficView, setTrafficView] = useState<'apps' | 'domains' | 'rules'>('apps');
@@ -500,6 +514,11 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
 
   useEffect(() => {
     mountedRef.current = true;
+    if (!servicesAllowed) {
+      return () => {
+        mountedRef.current = false;
+      };
+    }
     void loadData(false);
     void loadRouting();
     void loadCheckupStore();
@@ -513,7 +532,7 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
       if (ssfpTimerRef.current) window.clearTimeout(ssfpTimerRef.current);
       if (probeTimerRef.current) window.clearTimeout(probeTimerRef.current);
     };
-  }, [loadData, loadRouting, loadCheckupStore, fetchIPPure]);
+  }, [servicesAllowed, loadData, loadRouting, loadCheckupStore, fetchIPPure]);
 
   const s = state || {};
   const c = s.core || {};
@@ -1307,6 +1326,19 @@ export function SecurityPage({ state, onRefreshState, onAction, onToast }: Secur
     }
     return map;
   }, [builtinGroups, monitor.processes, monitor.domains]);
+
+  if (!servicesAllowed) {
+    return (
+      <SmartRealmFeatureLockCard
+        featureName="安全加固与固定家宽体检"
+        resourceNote="该模块依托灵域固定住宅出口、抗指纹 SSFP 通道与云端多租户安全分析库。非灵域订阅下已自动停用（不会对你的外部订阅注入任何规则，也不会因出口不同而误触发熔断）。"
+        profiles={state?.profiles}
+        switching={switchingProfile}
+        onSwitchSmartRealm={onSwitchSmartRealm}
+        onGoNodes={() => onSelectTab('nodes')}
+      />
+    );
+  }
 
   return (
     <section className="content">

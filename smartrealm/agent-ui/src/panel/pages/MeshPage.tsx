@@ -9,24 +9,31 @@ import type {
   MeshSharedPort,
 } from '../../shared/types';
 import { OsIcon } from '../components/Icons';
+import { SmartRealmFeatureLockCard, isServicesAllowed } from '../components/ProfileGate';
 
 interface MeshPageProps {
   state: AgentState | null;
+  switchingProfile?: boolean;
   onToggleMesh: () => void;
   onSetMeshMode: (mode: string) => void;
   onCopyMeshIP: () => void;
   onCopyText: (txt: string, okMsg: string) => void;
   onRefresh: () => void;
+  onSwitchSmartRealm: () => void;
+  onSelectTab: (tab: 'nodes') => void;
   onToast: (msg: string, isErr?: boolean) => void;
 }
 
 export function MeshPage({
   state,
+  switchingProfile,
   onToggleMesh,
   onSetMeshMode,
   onCopyMeshIP,
   onCopyText,
   onRefresh,
+  onSwitchSmartRealm,
+  onSelectTab,
   onToast,
 }: MeshPageProps) {
   const s = state || {};
@@ -378,6 +385,19 @@ export function MeshPage({
 
   const hasActivity = transfers.length > 0 || forwards.length > 0;
   const hasFinishedTransfers = transfers.some((t) => t.status !== 'transferring');
+
+  if (!isServicesAllowed(s.profiles)) {
+    return (
+      <SmartRealmFeatureLockCard
+        featureName="异地组网（100.64 专网）"
+        resourceNote="异地组网依托灵域自建 Headscale 控制服务器与国内 DERP 中继带宽（打洞失败时经服务器中继传文件/终端/端口映射）。为避免非灵域订阅占用灵域服务器资源，本机已自动断开并禁用异地组网。"
+        profiles={s.profiles}
+        switching={switchingProfile}
+        onSwitchSmartRealm={onSwitchSmartRealm}
+        onGoNodes={() => onSelectTab('nodes')}
+      />
+    );
+  }
 
   return (
     <section className="content">

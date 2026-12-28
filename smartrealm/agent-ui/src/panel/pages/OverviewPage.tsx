@@ -1,12 +1,14 @@
 import { friendlyLink, isDesktopPeer } from '../../shared/format';
 import type { AgentState, LogEntryItem, MeshPeer, PanelTab, RemoteDeskSessionInfo } from '../../shared/types';
 import { NodeName, OsIcon } from '../components/Icons';
+import { SubscriptionCapabilityMatrix, isServicesAllowed } from '../components/ProfileGate';
 
 interface OverviewPageProps {
   state: AgentState | null;
   logEvents: LogEntryItem[];
   proxyPowerPending: 'starting' | 'stopping' | 'migrating' | null;
   connectingPeers: Record<string, boolean>;
+  switchingProfile?: boolean;
   findRemoteSession: (deviceId?: string, ip?: string, name?: string) => RemoteDeskSessionInfo | null;
   onToggleProxyPower: () => void;
   onAction: (action: string, tip?: string, extra?: Record<string, unknown>) => void;
@@ -18,6 +20,8 @@ interface OverviewPageProps {
   onOpenConnectModal: () => void;
   onSetMeshMode: (mode: string) => void;
   onReadNotice: (id: number) => void;
+  onSwitchSmartRealm: () => void;
+  onOpenImportProfile: () => void;
 }
 
 export function OverviewPage({
@@ -25,6 +29,7 @@ export function OverviewPage({
   logEvents,
   proxyPowerPending,
   connectingPeers,
+  switchingProfile,
   findRemoteSession,
   onToggleProxyPower,
   onAction,
@@ -36,11 +41,16 @@ export function OverviewPage({
   onOpenConnectModal,
   onSetMeshMode,
   onReadNotice,
+  onSwitchSmartRealm,
+  onOpenImportProfile,
 }: OverviewPageProps) {
   const s = state || {};
   const c = s.core || {};
   const m = s.mesh || {};
   const r = s.remote || {};
+  const prof = s.profiles;
+  const isCustomProfile = prof?.activeKind === 'custom';
+  const servicesAllowed = isServicesAllowed(prof);
   const online = !!s.online;
   const builtinOn = !!(c.coreRunning || c.mode === 'builtin');
   const pBusy = !!(c.downloading || proxyPowerPending);
@@ -48,7 +58,7 @@ export function OverviewPage({
   const runningTask = (s.tasks || []).find((t) => t.status === 'running');
   const topUnreadNotice = (s.notices || []).find((n) => !n.read);
 
-  const showSecurityBadge = builtinOn || !!c.ssfpAvailable;
+  const showSecurityBadge = servicesAllowed && (builtinOn || !!c.ssfpAvailable);
   const allPeers = (m.peers || []).filter((p) => !p.self);
   const deskPeers = allPeers.filter(isDesktopPeer);
   const quickPeers = [...(deskPeers.length ? deskPeers : allPeers)]
@@ -85,6 +95,15 @@ export function OverviewPage({
 
   return (
     <section className="content" id="tabOverview">
+      {!servicesAllowed ? (
+        <SubscriptionCapabilityMatrix
+          profiles={prof}
+          switching={switchingProfile}
+          onSwitchSmartRealm={onSwitchSmartRealm}
+          onManageProfiles={() => onSelectTab('nodes')}
+        />
+      ) : null}
+
       {topUnreadNotice ? (
         <div className={`notice-banner${topUnreadNotice.level === 'warn' || topUnreadNotice.level === 'critical' ? ' warn' : ''}`}>
           <div className="notice-banner-main">
@@ -151,10 +170,21 @@ export function OverviewPage({
               <span className={`pill ${builtinOn ? 'pill-green' : online ? 'pill-amber' : 'pill-gray'}`}>
                 {builtinOn ? '内置 Mihomo' : online ? '外部代理' : '未运行'}
               </span>
-              <span className="ip-chip" data-tip="点击复制固定出口 IP" onClick={onCopyExitIP}>
-                {s.exitIP ? `出口 ${s.exitIP}` : '出口 —'}
-              </span>
-              {builtinOn && c.splitMode === 'smart' && c.fastAvailable ? (
+              {isCustomProfile ? (
+                <button
+                  type="button"
+                  className="pill pill-amber pill-click"
+                  onClick={() => onSelectTab('nodes')}
+                  data-tip="当前使用外部自定义订阅（原样运行、不受灵域管控），点击切换订阅源"
+                >
+                  外部订阅 · {prof?.activeName || '自定义'}
+                </button>
+              ) : (
+                <span className="ip-chip" data-tip="点击复制固定出口 IP" onClick={onCopyExitIP}>
+                  {s.exitIP ? `出口 ${s.exitIP}` : '出口 —'}
+                </span>
+              )}
+              {servicesAllowed && builtinOn && c.splitMode === 'smart' && c.fastAvailable ? (
                 <button
                   type="button"
                   className="pill pill-blue pill-click"
@@ -164,7 +194,7 @@ export function OverviewPage({
                   智能分流
                 </button>
               ) : null}
-              {builtinOn && c.ippure?.ok ? (
+              {servicesAllowed && builtinOn && c.ippure?.ok ? (
                 <button
                   type="button"
                   className={`pill pill-click ${(c.ippure.fraudScore ?? 99) <= 25 ? 'pill-green' : (c.ippure.fraudScore ?? 99) <= 50 ? 'pill-blue' : (c.ippure.fraudScore ?? 99) <= 75 ? 'pill-amber' : 'pill-red'}`}
@@ -231,15 +261,28 @@ export function OverviewPage({
         <div className="card">
           <div className="ctrl-head">
             <span className="ctrl-title">代理引擎与订阅</span>
-            <button type="button" className="btn btn-sm" onClick={() => onAction('refreshSub', '正在同步最新订阅…')}>
-              同步订阅
-            </button>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button type="button" className="btn btn-sm" onClick={onOpenImportProfile}>
+                导入外部订阅
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => onAction('refreshSub', isCustomProfile ? '正在更新外部订阅…' : '正在同步最新订阅…')}
+              >
+                {isCustomProfile ? '更新外部订阅' : '同步订阅'}
+              </button>
+            </div>
           </div>
           {c.downloading ? (
             <div className="ctrl-desc">正在安全下载并校验内置 Mihomo 内核，请稍候几秒…</div>
           ) : builtinOn ? (
             <>
-              <div className="ctrl-desc">灵域 · CloudRealm 内置 Mihomo 内核正在接管本机代理，支持开机自启与无感订阅更新。</div>
+              <div className="ctrl-desc">
+                {isCustomProfile
+                  ? `当前正在原样运行外部订阅「${prof?.activeName || '自定义'}」，零灵域规则注入与云端上报，可随时切回灵域官方订阅。`
+                  : '灵域 · CloudRealm 内置 Mihomo 内核正在接管本机代理，支持开机自启与无感订阅更新。'}
+              </div>
               <div className="ctrl-actions">
                 <button type="button" className="btn btn-primary" onClick={() => onSelectTab('nodes')}>
                   切换代理节点
@@ -323,17 +366,24 @@ export function OverviewPage({
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
               <span className="ctrl-title">快速远程 · 我的设备</span>
               <span
-                className={`pill ${r.running && (r.activeSessions || 0) > 0 ? 'pill-red' : r.running ? 'pill-green' : 'pill-gray'}`}
+                className={`pill ${!servicesAllowed ? 'pill-amber' : r.running && (r.activeSessions || 0) > 0 ? 'pill-red' : r.running ? 'pill-green' : 'pill-gray'}`}
               >
-                {r.running && (r.activeSessions || 0) > 0 ? '正在被控' : r.running ? '被控已就绪' : '本机被控未开'}
+                {!servicesAllowed ? '仅灵域订阅可用' : r.running && (r.activeSessions || 0) > 0 ? '正在被控' : r.running ? '被控已就绪' : '本机被控未开'}
               </span>
             </div>
             <button className="link-btn" type="button" onClick={() => onSelectTab('remote')}>
-              全部设备 →
+              {servicesAllowed ? '全部设备 →' : '查看说明 →'}
             </button>
           </div>
           <div className="home-list">
-            {!m.running ? (
+            {!servicesAllowed ? (
+              <div className="home-empty-hint">
+                非灵域订阅下已自动停用异地组网与远程控制（零占用灵域中继服务器） ·{' '}
+                <button type="button" className="link-btn" onClick={onSwitchSmartRealm}>
+                  切回灵域订阅恢复
+                </button>
+              </div>
+            ) : !m.running ? (
               <div className="home-empty-hint">
                 {m.connecting ? (
                   '正在连接内置异地组网…'

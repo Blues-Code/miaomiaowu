@@ -28,6 +28,7 @@ import {
   UnbindModal,
   VerifyCodeModal,
 } from './components/Modals';
+import { ImportProfileModal } from './components/ProfileGate';
 import { type RemoteStageHandle, RemoteStageOverlay } from './components/RemoteStageOverlay';
 import { Sidebar } from './components/Sidebar';
 import { Topbar } from './components/Topbar';
@@ -83,6 +84,8 @@ export function PanelApp() {
   const [permPassModalOpen, setPermPassModalOpen] = useState(false);
   const [macPermModalOpen, setMacPermModalOpen] = useState(false);
   const [unbindModalOpen, setUnbindModalOpen] = useState(false);
+  const [importProfileModalOpen, setImportProfileModalOpen] = useState(false);
+  const [switchingProfile, setSwitchingProfile] = useState(false);
   const [stageOpen, setStageOpen] = useState(isRemoteWindowMode);
   const [localRemoteSessions, setLocalRemoteSessions] = useState<RemoteDeskSessionInfo[]>([]);
 
@@ -837,6 +840,30 @@ export function PanelApp() {
     if (ip) copyText(ip, `已复制本机互联 IP：${ip}`);
   }, [copyText]);
 
+  const switchProfile = useCallback(
+    async (id: string) => {
+      setSwitchingProfile(true);
+      try {
+        const res = await apiPost<{ ok: boolean; error?: string }>('/api/profiles/switch', { id });
+        if (!res.ok) {
+          showToast(res.error || '切换订阅失败', true);
+          return;
+        }
+        showToast(
+          id === 'smartrealm'
+            ? '已切回「灵域官方订阅」，安全加固与组网/远程服务已恢复'
+            : '已切换至外部自定义订阅（纯本地非管控模式，组网/远程/安全加固已停用）',
+        );
+        await refreshNow();
+      } catch (e) {
+        showToast(e instanceof Error ? e.message : '切换订阅失败', true);
+      } finally {
+        setSwitchingProfile(false);
+      }
+    },
+    [refreshNow, showToast],
+  );
+
   // Mini tray mode renders only compact popover view + toast
   if (isMiniMode) {
     return (
@@ -907,6 +934,7 @@ export function PanelApp() {
                 logEvents={logEvents}
                 proxyPowerPending={proxyPowerPending}
                 connectingPeers={connectingPeers}
+                switchingProfile={switchingProfile}
                 findRemoteSession={findRemoteSession}
                 onToggleProxyPower={toggleProxyPower}
                 onAction={doAction}
@@ -921,13 +949,34 @@ export function PanelApp() {
                 onOpenConnectModal={() => setConnectModalOpen(true)}
                 onSetMeshMode={setMeshMode}
                 onReadNotice={(id) => void readNotice(id)}
+                onSwitchSmartRealm={() => void switchProfile('smartrealm')}
+                onOpenImportProfile={() => setImportProfileModalOpen(true)}
               />
             )}
 
-            {activeTab === 'nodes' && <NodesPage routes={state?.routes || []} onAction={doAction} />}
+            {activeTab === 'nodes' && (
+              <NodesPage
+                routes={state?.routes || []}
+                profiles={state?.profiles}
+                switchingProfile={switchingProfile}
+                onAction={doAction}
+                onSwitchProfile={(id) => void switchProfile(id)}
+                onOpenImportProfile={() => setImportProfileModalOpen(true)}
+                onRefreshState={refreshNow}
+                onToast={showToast}
+              />
+            )}
 
             {activeTab === 'security' && (
-              <SecurityPage state={state} onRefreshState={refreshNow} onAction={doAction} onToast={showToast} />
+              <SecurityPage
+                state={state}
+                switchingProfile={switchingProfile}
+                onRefreshState={refreshNow}
+                onAction={doAction}
+                onSwitchSmartRealm={() => void switchProfile('smartrealm')}
+                onSelectTab={selectTab}
+                onToast={showToast}
+              />
             )}
 
             {activeTab === 'remote' && (
@@ -935,6 +984,7 @@ export function PanelApp() {
                 state={state}
                 hostRemotePending={hostRemotePending}
                 connectingPeers={connectingPeers}
+                switchingProfile={switchingProfile}
                 findRemoteSession={findRemoteSession}
                 onToggleHostRemote={toggleHostRemote}
                 onConnectPeer={connectPeer}
@@ -945,6 +995,7 @@ export function PanelApp() {
                 onOpenMacPermModal={() => setMacPermModalOpen(true)}
                 onSetMeshMode={setMeshMode}
                 onSelectTab={selectTab}
+                onSwitchSmartRealm={() => void switchProfile('smartrealm')}
                 onRefresh={refreshNow}
                 onCopyText={copyText}
                 onToast={showToast}
@@ -954,11 +1005,14 @@ export function PanelApp() {
             {activeTab === 'mesh' && (
               <MeshPage
                 state={state}
+                switchingProfile={switchingProfile}
                 onToggleMesh={toggleBuiltinMesh}
                 onSetMeshMode={setMeshMode}
                 onCopyMeshIP={copyMeshIP}
                 onCopyText={copyText}
                 onRefresh={refreshNow}
+                onSwitchSmartRealm={() => void switchProfile('smartrealm')}
+                onSelectTab={selectTab}
                 onToast={showToast}
               />
             )}
@@ -1073,6 +1127,13 @@ export function PanelApp() {
       />
 
       <UnbindModal open={unbindModalOpen} onClose={() => setUnbindModalOpen(false)} onToast={showToast} />
+
+      <ImportProfileModal
+        open={importProfileModalOpen}
+        onClose={() => setImportProfileModalOpen(false)}
+        onImported={() => void refreshNow()}
+        onToast={showToast}
+      />
 
       <EnrollOverlay open={!!state?.needsEnroll} onEnrolled={refreshNow} onToast={showToast} />
 

@@ -1,24 +1,48 @@
 import { useMemo, useState } from 'react';
-import type { RouteItem } from '../../shared/types';
+import { apiPost } from '../../shared/api';
+import type { ProfilesSnapshot, RouteItem } from '../../shared/types';
 import { NodeName } from '../components/Icons';
 import { groupRoutesByProvider } from './nodeGroups';
 
 interface NodesPageProps {
   routes: RouteItem[];
+  profiles?: ProfilesSnapshot;
+  switchingProfile?: boolean;
   onAction: (action: string, tip?: string, extra?: Record<string, unknown>) => void;
+  onSwitchProfile: (id: string) => void;
+  onOpenImportProfile: () => void;
+  onRefreshState: () => Promise<void>;
+  onToast: (msg: string, isErr?: boolean) => void;
 }
 
 const ALL_TAB = '__ALL__';
 
-export function NodesPage({ routes, onAction }: NodesPageProps) {
+export function NodesPage({
+  routes,
+  profiles,
+  switchingProfile,
+  onAction,
+  onSwitchProfile,
+  onOpenImportProfile,
+  onRefreshState,
+  onToast,
+}: NodesPageProps) {
   const [search, setSearch] = useState('');
   const [selectedProvider, setSelectedProvider] = useState<string>(ALL_TAB);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [busyProfileId, setBusyProfileId] = useState<string>('');
 
-  // Full ordered groups (active provider pinned first) for the filter pill bar
+  const activeKind = profiles?.activeKind || 'smartrealm';
+  const isCustom = activeKind === 'custom';
+  const activeId = profiles?.activeId || 'smartrealm';
+  const profileList = profiles?.profiles || [
+    { id: 'smartrealm', name: '灵域官方订阅', kind: 'smartrealm' },
+  ];
+  const availGroups = profiles?.availableGroups || [];
+  const activeCustomGroup = profiles?.activeGroup || '';
+
   const allGroups = useMemo(() => groupRoutesByProvider(routes), [routes]);
 
-  // Filtered groups matching current search query & provider pill
   const visibleGroups = useMemo(() => {
     const base = groupRoutesByProvider(routes, search);
     const validSelected =
@@ -38,20 +62,189 @@ export function NodesPage({ routes, onAction }: NodesPageProps) {
     setCollapsed((prev) => ({ ...prev, [provider]: !prev[provider] }));
   };
 
+  async function handleRefreshProfile(id: string, name: string) {
+    setBusyProfileId(id);
+    try {
+      const res = await apiPost<{ ok: boolean; error?: string }>('/api/profiles/refresh', { id });
+      if (!res.ok) {
+        onToast(res.error || `刷新「${name}」失败`, true);
+      } else {
+        onToast(`已更新订阅「${name}」`);
+        await onRefreshState();
+      }
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : `刷新「${name}」失败`, true);
+    } finally {
+      setBusyProfileId('');
+    }
+  }
+
+  async function handleDeleteProfile(id: string, name: string) {
+    setBusyProfileId(id);
+    try {
+      const res = await apiPost<{ ok: boolean; error?: string }>('/api/profiles/delete', { id });
+      if (!res.ok) {
+        onToast(res.error || `删除「${name}」失败`, true);
+      } else {
+        onToast(`已删除外部订阅「${name}」`);
+        await onRefreshState();
+      }
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : `删除「${name}」失败`, true);
+    } finally {
+      setBusyProfileId('');
+    }
+  }
+
+  async function handleSelectCustomGroup(group: string) {
+    try {
+      await apiPost('/api/profiles/group', { group });
+      setSelectedProvider(ALL_TAB);
+      await onRefreshState();
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : '切换代理分组失败', true);
+    }
+  }
+
+  const profileSwitcher = (
+    <div className="card prof-bar-card">
+      <div className="prof-bar-top">
+        <div className="prof-bar-head">
+          <span className="prof-bar-title">订阅源切换</span>
+          <span className={`pill ${isCustom ? 'pill-amber' : 'pill-green'}`} style={{ fontSize: 10.5, padding: '1px 8px' }}>
+            {isCustom ? '外部非管控 · 仅本地代理可用' : '灵域托管 · 全功能开放'}
+          </span>
+        </div>
+        <button type="button" className="btn btn-sm" onClick={onOpenImportProfile}>
+          + 导入外部订阅
+        </button>
+      </div>
+
+      <div className="prof-pill-list">
+        {profileList.map((p) => {
+          const active = p.id === activeId;
+          const isSR = p.kind === 'smartrealm' || p.id === 'smartrealm';
+          const busy = switchingProfile || busyProfileId === p.id;
+          return (
+            <div key={p.id} className={`prof-pill${active ? ' active' : ''}${isSR ? ' sr' : ' custom'}`}>
+              <button
+                type="button"
+                className="prof-pill-main"
+                disabled={busy}
+                onClick={() => {
+                  if (!active) onSwitchProfile(p.id);
+                }}
+                title={
+                  isSR
+                    ? '灵域官方订阅：包含固定家宽、安全加固、异地组网与远程控制全套能力'
+                    : `外部自定义订阅（${p.url || '本地 YAML'}）：纯本地原样运行，不占灵域服务器资源`
+                }
+              >
+                <span className={`prof-pill-dot${active ? ' on' : ''}`} />
+                <span className="prof-pill-name">{p.name}</span>
+                {isSR ? (
+                  <span className="prof-pill-tag sr">
+                    {profiles?.smartRealmState === 'syncing'
+                      ? '自动拉取中'
+                      : profiles?.smartRealmReady
+                        ? '官方'
+                        : '未分配'}
+                  </span>
+                ) : (
+                  <span className="prof-pill-tag custom">外部</span>
+                )}
+                {typeof p.nodeCount === 'number' && p.nodeCount > 0 ? (
+                  <span className="prof-pill-cnt">{p.nodeCount}</span>
+                ) : null}
+              </button>
+              {!isSR && p.url ? (
+                <button
+                  type="button"
+                  className="prof-pill-act"
+                  disabled={busy}
+                  title="手动刷新此外部订阅链接"
+                  onClick={() => void handleRefreshProfile(p.id, p.name)}
+                >
+                  ↻
+                </button>
+              ) : null}
+              {!isSR ? (
+                <button
+                  type="button"
+                  className="prof-pill-act danger"
+                  disabled={busy}
+                  title="删除此外部订阅"
+                  onClick={() => void handleDeleteProfile(p.id, p.name)}
+                >
+                  ×
+                </button>
+              ) : null}
+            </div>
+          );
+        })}
+      </div>
+
+      {isCustom ? (
+        <div className="prof-bar-note">
+          <span>
+            当前运行外部订阅（原样配置，零规则注入、零云端上报）；<b>本地代理接管、节点切换与本机测速</b>正常可用，
+            <b>安全加固 / 异地组网 / 远程控制</b>已自动停用。
+          </span>
+          {availGroups.length > 1 ? (
+            <div className="prof-group-sel">
+              <span>代理分组：</span>
+              <select
+                className="input prof-group-select"
+                value={activeCustomGroup || availGroups[0]}
+                onChange={(e) => void handleSelectCustomGroup(e.target.value)}
+              >
+                {availGroups.map((g) => (
+                  <option key={g} value={g}>
+                    {g}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+
   if (!routes.length) {
+    const srSyncing = !isCustom && profiles?.smartRealmState === 'syncing';
+    const srMissing = !isCustom && !profiles?.smartRealmReady;
     return (
       <section className="content">
+        {profileSwitcher}
         <div className="empty-card">
           <div className="empty-icon">
             <svg viewBox="0 0 24 24" width={24} height={24} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
             </svg>
           </div>
-          <div className="empty-title">代理服务未开启</div>
-          <div className="empty-sub">开启内置加速引擎后，自动加载全部专属线路并支持一键测速与秒切。</div>
-          <button type="button" className="btn btn-primary" onClick={() => onAction('startCore', '正在启动内置加速引擎…')}>
-            一键开启加速
-          </button>
+          <div className="empty-title">
+            {srSyncing
+              ? '正在自动拉取账号订阅…'
+              : srMissing
+                ? '当前账号暂未分配灵域订阅'
+                : '代理服务未开启'}
+          </div>
+          <div className="empty-sub">
+            {srSyncing
+              ? '检测到本机暂无可用节点，客户端正在后台自动拉取您账号绑定的灵域订阅配置…'
+              : srMissing
+                ? '后台会持续自动检测并在分配订阅后自动拉取。你也可以直接点击上方「导入外部订阅」作为纯本地代理使用（不受灵域管控）。'
+                : '开启内置加速引擎后，自动加载当前订阅全部节点并支持一键测速与秒切。'}
+          </div>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
+            <button type="button" className="btn btn-primary" onClick={() => onAction('startCore', '正在拉取订阅并启动内置引擎…')}>
+              {srMissing ? '重新检测并拉取灵域订阅' : '一键开启加速'}
+            </button>
+            <button type="button" className="btn" onClick={onOpenImportProfile}>
+              导入外部订阅
+            </button>
+          </div>
         </div>
       </section>
     );
@@ -59,6 +252,8 @@ export function NodesPage({ routes, onAction }: NodesPageProps) {
 
   return (
     <section className="content">
+      {profileSwitcher}
+
       <div className="nodes-toolbar">
         <div className="search-wrap">
           <svg className="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -77,8 +272,12 @@ export function NodesPage({ routes, onAction }: NodesPageProps) {
           <button type="button" className="btn btn-sm" onClick={() => onAction('all', '正在全量测速所有节点…')}>
             全量测速
           </button>
-          <button type="button" className="btn btn-sm" onClick={() => onAction('refreshSub', '正在同步最新订阅…')}>
-            同步订阅
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => onAction('refreshSub', isCustom ? '正在更新外部订阅…' : '正在同步最新订阅…')}
+          >
+            {isCustom ? '更新外部订阅' : '同步订阅'}
           </button>
           <button type="button" className="btn btn-sm btn-primary" onClick={() => onAction('auto', '已切换至自动择优')}>
             自动择优
@@ -163,10 +362,10 @@ export function NodesPage({ routes, onAction }: NodesPageProps) {
                 </button>
 
                 {!isCollapsed && (
-                  <div className="node-grid">
+                  <div className="nodes-grid">
                     {g.nodes.map((r) => {
-                      const dCls =
-                        r.delayMs > 0 ? (r.delayMs < 260 ? 'fast' : r.delayMs < 500 ? 'mid' : 'slow') : '';
+                      const d = r.delayMs || 0;
+                      const dCls = d > 0 ? (d < 260 ? 'fast' : d < 500 ? 'mid' : 'slow') : '';
                       return (
                         <button
                           type="button"
@@ -174,10 +373,13 @@ export function NodesPage({ routes, onAction }: NodesPageProps) {
                           className={`node-card${r.active ? ' active' : ''}`}
                           onClick={() => onAction('select', `正在切换至 ${r.name}…`, { node: r.name })}
                         >
-                          <span className="node-name">
-                            <NodeName name={r.name} />
-                          </span>
-                          <span className={`node-delay ${dCls}`}>{r.delayMs > 0 ? `${r.delayMs} ms` : '—'}</span>
+                          <div className="node-left">
+                            <span className="node-dot" />
+                            <span className="node-name">
+                              <NodeName name={r.name} />
+                            </span>
+                          </div>
+                          <span className={`node-delay ${dCls}`}>{d > 0 ? `${d} ms` : '—'}</span>
                         </button>
                       );
                     })}

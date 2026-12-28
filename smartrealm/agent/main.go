@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion          = "2.6.21"
+	agentVersion          = "2.6.22"
 	localStatusListenAddr = "127.0.0.1:28931"
 	probeEndpoint         = "https://www.gstatic.com/generate_204"
 	routeSuffix           = " → SmartRealm"
@@ -452,9 +452,11 @@ type AgentConfig struct {
 	ClashAPI               string `json:"clashApi"`
 	ClashSecret            string `json:"clashSecret,omitempty"`
 	ProxyGroup             string `json:"proxyGroup,omitempty"`
-	ProxyURL               string `json:"proxyUrl,omitempty"`
-	SubURL                 string `json:"subUrl,omitempty"`
-	ManagedEnabled         bool   `json:"managedEnabled,omitempty"`
+	ProxyURL               string                `json:"proxyUrl,omitempty"`
+	SubURL                 string                `json:"subUrl,omitempty"`
+	ActiveProfileID        string                `json:"activeProfileId,omitempty"`
+	CustomProfiles         []SubscriptionProfile `json:"customProfiles,omitempty"`
+	ManagedEnabled         bool                  `json:"managedEnabled,omitempty"`
 	ManagedSecret          string `json:"managedSecret,omitempty"`
 	ManagedTUN             bool   `json:"managedTun,omitempty"`
 	ManagedAllowLAN        bool   `json:"managedAllowLan,omitempty"`
@@ -2233,24 +2235,28 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 	defer pubRemoteMgr.StopHost()
 	defer pubRemoteMgr.CloseAllViewerBridges()
 	meshMgr.SetRemoteManager(remoteMgr)
-	if cfg.RemoteEnabled {
-		go func() {
-			if err := remoteMgr.Start(ctx, meshMgr.SelfIP()); err != nil {
-				log.Printf("remote: auto-start failed: %v", err)
-			} else {
-				pubRemoteMgr.StartHost(ctx)
-			}
-		}()
-	} else {
-		go remoteMgr.AdoptIfRunning(ctx, "")
-	}
+	if allowed, _ := coreMgr.SmartRealmServicesAllowed(); allowed {
+		if cfg.RemoteEnabled {
+			go func() {
+				if err := remoteMgr.Start(ctx, meshMgr.SelfIP()); err != nil {
+					log.Printf("remote: auto-start failed: %v", err)
+				} else {
+					pubRemoteMgr.StartHost(ctx)
+				}
+			}()
+		} else {
+			go remoteMgr.AdoptIfRunning(ctx, "")
+		}
 
-	if cfg.effectiveMeshMode() == "builtin" {
-		go func() {
-			if err := meshMgr.Start(ctx); err != nil {
-				log.Printf("tsnet: auto-start failed: %v", err)
-			}
-		}()
+		if cfg.effectiveMeshMode() == "builtin" {
+			go func() {
+				if err := meshMgr.Start(ctx); err != nil {
+					log.Printf("tsnet: auto-start failed: %v", err)
+				}
+			}()
+		}
+	} else {
+		log.Printf("profiles: SmartRealm server-backed services (Mesh / Remote) held offline for non-SmartRealm or unsubscribed profile")
 	}
 
 	var triggerUpgradeMu sync.Mutex
@@ -2409,6 +2415,43 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		}
 	}
 
+	// Immediately enforce resource isolation on every profile switch (custom <-> SmartRealm):
+	// switching to a custom external subscription tears down Mesh/Remote so zero SmartRealm
+	// server resources are consumed; switching back resumes them if previously enabled.
+	coreMgr.SetOnProfileChange(func(activeID string) {
+		cancelCurrentSession()
+		if coreMgr.IsCustomProfileActive() {
+			pubRemoteMgr.StopHost()
+			pubRemoteMgr.CloseAllViewerBridges()
+			remoteMgr.Stop()
+			meshMgr.Stop()
+			log.Printf("profiles: stopped Mesh & Remote Control upon entering unmanaged custom profile %s", activeID)
+			return
+		}
+		if allowed, _ := coreMgr.SmartRealmServicesAllowed(); allowed {
+			cfgMu.RLock()
+			wantMesh := cfg.effectiveMeshMode() == "builtin"
+			wantRemote := cfg.RemoteEnabled
+			cfgMu.RUnlock()
+			if wantMesh && !meshMgr.IsRunning() && !meshMgr.IsConnecting() {
+				go func() {
+					if err := meshMgr.Start(ctx); err != nil {
+						log.Printf("profiles: resume mesh on SmartRealm switch failed: %v", err)
+					}
+				}()
+			}
+			if wantRemote {
+				go func() {
+					if err := remoteMgr.Start(ctx, meshMgr.SelfIP()); err != nil {
+						log.Printf("profiles: resume remote on SmartRealm switch failed: %v", err)
+					} else {
+						pubRemoteMgr.StartHost(ctx)
+					}
+				}()
+			}
+		}
+	})
+
 	type serverPeerRemote struct {
 		DeviceID      string `json:"deviceId"`
 		Computer      string `json:"computer"`
@@ -2424,6 +2467,9 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 	var peersRemoteInFlight bool
 	var peersKeyForceAt time.Time
 	doPeersRemoteQuery := func() []serverPeerRemote {
+		if allowed, _ := coreMgr.SmartRealmServicesAllowed(); !allowed {
+			return nil
+		}
 		raw, code, err := cfg.signedPost(ctx, map[string]any{"kind": "peersRemote"}, 8*time.Second)
 		if err != nil || code != http.StatusOK {
 			return nil
@@ -2585,6 +2631,9 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			os.Exit(0)
 		},
 		OnProbeExitGuard: func() {
+			if allowed, _ := coreMgr.SmartRealmServicesAllowed(); !allowed {
+				return
+			}
 			pCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
 			coreMgr.TriggerExitGuardProbeManual(pCtx)
@@ -2623,6 +2672,9 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			return coreMgr.SetRoutingSplitConfig(rCtx, next)
 		},
 		OnFetchIPPure: func(reqCtx context.Context, refresh bool) IPPureResult {
+			if allowed, why := coreMgr.SmartRealmServicesAllowed(); !allowed {
+				return IPPureResult{OK: false, Error: why}
+			}
 			if !refresh {
 				if cached := snapshotCachedIPPure(); cached != nil && cached.OK && time.Now().Unix()-cached.CheckedAt < 300 {
 					return *cached
@@ -2636,6 +2688,12 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			return coreMgr.CheckupStoreSnapshot()
 		},
 		OnRunCheckup: func(reqCtx context.Context) LocalCheckupReport {
+			if allowed, why := coreMgr.SmartRealmServicesAllowed(); !allowed {
+				return LocalCheckupReport{
+					IPPure:    IPPureResult{OK: false, Error: why},
+					CheckedAt: time.Now().Unix(),
+				}
+			}
 			rCtx, cancel := context.WithTimeout(reqCtx, 28*time.Second)
 			defer cancel()
 			return coreMgr.RunLocalCheckup(rCtx)
@@ -2649,6 +2707,46 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			rCtx, cancel := context.WithTimeout(reqCtx, 4*time.Second)
 			defer cancel()
 			return coreMgr.ControlTrafficMonitor(rCtx, action)
+		},
+		GetProfiles: func() ProfilesSnapshot {
+			return coreMgr.ProfilesSnapshot()
+		},
+		OnImportProfile: func(reqCtx context.Context, name, subURL, rawYAML string, activate bool) (SubscriptionProfile, error) {
+			iCtx, cancel := context.WithTimeout(reqCtx, 25*time.Second)
+			defer cancel()
+			return coreMgr.ImportCustomProfile(iCtx, name, subURL, rawYAML, activate)
+		},
+		OnSwitchProfile: func(reqCtx context.Context, id string) error {
+			sCtx, cancel := context.WithTimeout(reqCtx, 25*time.Second)
+			defer cancel()
+			return coreMgr.SwitchProfile(sCtx, id)
+		},
+		OnRefreshProfile: func(reqCtx context.Context, id string) (SubscriptionProfile, error) {
+			rCtx, cancel := context.WithTimeout(reqCtx, 25*time.Second)
+			defer cancel()
+			if strings.TrimSpace(id) == "" || strings.TrimSpace(id) == smartRealmProfileID {
+				err := coreMgr.ReloadSubscription(rCtx, "")
+				snap := coreMgr.ProfilesSnapshot()
+				if len(snap.Profiles) > 0 {
+					return snap.Profiles[0], err
+				}
+				return SubscriptionProfile{ID: smartRealmProfileID, Name: smartRealmProfileName, Kind: "smartrealm"}, err
+			}
+			return coreMgr.RefreshCustomProfile(rCtx, id)
+		},
+		OnDeleteProfile: func(reqCtx context.Context, id string) error {
+			dCtx, cancel := context.WithTimeout(reqCtx, 15*time.Second)
+			defer cancel()
+			return coreMgr.DeleteCustomProfile(dCtx, id)
+		},
+		OnSelectProfileGroup: func(group string) {
+			coreMgr.SetCustomGroupSelection(group)
+			trayActionMu.RLock()
+			fn := trayMeasureFn
+			trayActionMu.RUnlock()
+			if fn != nil {
+				go fn()
+			}
 		},
 		OnStartCore: func() {
 			tid := "local-startcore-" + time.Now().Format("150405.000")
@@ -2771,7 +2869,13 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			tid := "local-refreshsub-" + time.Now().Format("150405.000")
 			trayTaskStart(tid, "本机", "refreshSub", "")
 			var err error
-			if coreMgr.IsRunning() {
+			if coreMgr.IsCustomProfileActive() {
+				if cp := cfg.ActiveCustomProfile(); cp != nil {
+					_, err = coreMgr.RefreshCustomProfile(ctx, cp.ID)
+				} else {
+					err = errors.New("当前外部订阅不存在")
+				}
+			} else if coreMgr.IsRunning() {
 				err = coreMgr.ReloadSubscription(ctx, "")
 			} else if base := getActiveClashBase(); base != "" {
 				var subURL string
@@ -2793,6 +2897,10 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		OnStartMesh: func() {
 			tid := "local-startmesh-" + time.Now().Format("150405.000")
 			trayTaskStart(tid, "本机", "startMesh", "内置 tsnet")
+			if allowed, why := coreMgr.SmartRealmServicesAllowed(); !allowed {
+				trayTaskFinish(tid, "", errors.New(why))
+				return
+			}
 			err := meshMgr.Start(ctx)
 			if err != nil {
 				log.Printf("tray startMesh failed: %v", err)
@@ -2812,6 +2920,9 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			return meshMgr.QuickStatus()
 		},
 		OnMeshPing: func(peerIP string) (any, error) {
+			if allowed, why := coreMgr.SmartRealmServicesAllowed(); !allowed {
+				return nil, errors.New(why)
+			}
 			if strings.TrimSpace(peerIP) == "" {
 				return meshMgr.PingAllPeers(ctx), nil
 			}
@@ -2824,15 +2935,24 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			return meshMgr.SetSharedPorts(ports)
 		},
 		OnMeshStartForward: func(peerIP, peerName string, remotePort int, label, proto string, openBrowser bool) (meshPortForwardInfo, error) {
+			if allowed, why := coreMgr.SmartRealmServicesAllowed(); !allowed {
+				return meshPortForwardInfo{}, errors.New(why)
+			}
 			return meshMgr.StartPortForward(peerIP, peerName, remotePort, label, proto, openBrowser)
 		},
 		OnMeshStopForward: func(id string) bool {
 			return meshMgr.StopPortForward(id)
 		},
 		OnMeshOpenTerminal: func(peerIP, peerName, peerOS string) (string, int, bool, error) {
+			if allowed, why := coreMgr.SmartRealmServicesAllowed(); !allowed {
+				return "", 0, false, errors.New(why)
+			}
 			return meshMgr.OpenPeerTerminal(ctx, peerIP, peerName, peerOS)
 		},
 		OnMeshSendFile: func(reqCtx context.Context, peerIP, peerName, fileName, dest string, totalSize int64, body io.Reader) (meshFileTransferInfo, error) {
+			if allowed, why := coreMgr.SmartRealmServicesAllowed(); !allowed {
+				return meshFileTransferInfo{}, errors.New(why)
+			}
 			return meshMgr.SendFileStream(reqCtx, peerIP, peerName, fileName, dest, totalSize, body)
 		},
 		OnMeshSetDropDir: func(dir string) (string, error) {
@@ -2854,6 +2974,10 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		OnStartRemote: func() {
 			tid := "local-startremote-" + time.Now().Format("150405.000")
 			trayTaskStart(tid, "本机", "startRemote", "灵域原生远程")
+			if allowed, why := coreMgr.SmartRealmServicesAllowed(); !allowed {
+				trayTaskFinish(tid, "", errors.New(why))
+				return
+			}
 			meshIP := meshMgr.SelfIP()
 			if meshIP == "" && cfg.effectiveMeshMode() == "external" {
 				if ext := readLocalMeshState(); ext.Running && ext.SelfIP != "" {
@@ -2926,6 +3050,10 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			_ = saveConfig(*cfgPath, cfg)
 			cfgMu.Unlock()
 			if m == "builtin" {
+				if allowed, why := coreMgr.SmartRealmServicesAllowed(); !allowed {
+					log.Printf("setMeshMode(builtin) blocked: %s", why)
+					return
+				}
 				if !meshMgr.IsRunning() && !meshMgr.IsConnecting() {
 					if err := meshMgr.Start(ctx); err != nil {
 						log.Printf("setMeshMode(builtin) failed: %v", err)
@@ -3176,6 +3304,9 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			return out
 		},
 		OnConnectRemote: func(deviceID, meshIP, rawURL, deviceName, code string) (string, bool, error) {
+			if allowed, why := coreMgr.SmartRealmServicesAllowed(); !allowed {
+				return "", false, errors.New(why)
+			}
 			did := strings.TrimSpace(deviceID)
 			origCode := normalizePublicDeviceCode(did)
 			ip := strings.TrimSpace(meshIP)
@@ -3346,23 +3477,43 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		},
 	}, func() {
 		loggedStandby := false
-		autoBootTried := false
+		var lastAutoPullAt time.Time
 		for ctx.Err() == nil {
 			var apiBase string
 			var isBuiltin bool
+			isCustomMode := coreMgr.IsCustomProfileActive()
 			if coreMgr.IsRunning() && clashControllerAlive(ctx, coreMgr.ControllerURL(), coreMgr.ControllerSecret()) {
 				apiBase = coreMgr.ControllerURL()
 				isBuiltin = true
-			} else {
-				apiBase = findActiveClashAPI(ctx, cfg.ClashAPI, cfg.ClashSecret)
-				if apiBase == "" && cfg.ManagedEnabled && !autoBootTried {
-					autoBootTried = true
-					log.Println("core: ManagedEnabled=true and no external proxy detected — auto-starting built-in mihomo ...")
-					if err := coreMgr.Start(ctx); err != nil {
-						log.Printf("core: auto-start built-in mihomo failed: %v", err)
-					} else {
-						apiBase = coreMgr.ControllerURL()
-						isBuiltin = true
+			} else if !isCustomMode {
+				// Only adopt an external Clash/v2rayN controller if it actually serves a SmartRealm group;
+				// never interfere with third-party proxy apps running unrelated external subscriptions!
+				if extAPI := findActiveClashAPI(ctx, cfg.ClashAPI, cfg.ClashSecret); extAPI != "" {
+					if _, gerr := readGroupState(ctx, extAPI, cfg.ClashSecret, cfg.ProxyGroup); gerr == nil {
+						apiBase = extAPI
+					}
+				}
+				if apiBase == "" {
+					// Auto-pull SmartRealm subscription when bound/logged-in with no local nodes yet
+					// (or when ManagedEnabled=true), retrying every 30s until a subscription is assigned.
+					_, hasDiskYAML := os.Stat(coreMgr.configYAMLPath())
+					wantAutoPull := cfg.ManagedEnabled || hasDiskYAML != nil
+					if wantAutoPull && (lastAutoPullAt.IsZero() || time.Since(lastAutoPullAt) >= 30*time.Second) {
+						lastAutoPullAt = time.Now()
+						coreMgr.SetSmartRealmSubState("syncing", "", false)
+						log.Println("core: no local SmartRealm proxy active — auto-pulling account subscription and starting built-in mihomo ...")
+						if err := coreMgr.Start(ctx); err != nil {
+							log.Printf("core: auto-pull/start built-in mihomo deferred: %v", err)
+							if !coreMgr.HasSmartRealmSubscription() {
+								pubRemoteMgr.StopHost()
+								pubRemoteMgr.CloseAllViewerBridges()
+								remoteMgr.Stop()
+								meshMgr.Stop()
+							}
+						} else {
+							apiBase = coreMgr.ControllerURL()
+							isBuiltin = true
+						}
 					}
 				}
 			}
@@ -3372,7 +3523,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 				cfg.runtimeSecret = ""
 				updateTrayState(trayState{Online: false, ServerURL: cfg.Server})
 				if !loggedStandby {
-					log.Println("no active proxy controller — standby (click Start Built-in Proxy in tray or start v2rayN)")
+					log.Println("no active proxy controller — standby (waiting for subscription auto-pull or manual start)")
 					loggedStandby = true
 				}
 				select {
@@ -3389,6 +3540,196 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 				cfg.runtimeSecret = coreMgr.ControllerSecret()
 			} else {
 				cfg.runtimeSecret = ""
+			}
+
+			// UNMANAGED CUSTOM EXTERNAL PROFILE SESSION:
+			// Runs 100% locally against built-in Mihomo — ZERO SmartRealm rules, ZERO ExitGuard,
+			// ZERO Mesh/Remote server usage, ZERO cloud telemetry/heartbeat/SSE commands!
+			if isBuiltin && coreMgr.IsCustomProfileActive() {
+				loggedStandby = false
+				setActiveClashBase(apiBase)
+				proxyActive.Store(true)
+				log.Printf("custom unmanaged external profile active at %s — local proxy only (zero SmartRealm telemetry/services)", apiBase)
+
+				sessionCtx, cancelSession := context.WithCancel(ctx)
+				sessionCancelMu.Lock()
+				activeSessionCancel = cancelSession
+				sessionCancelMu.Unlock()
+
+				var customWG sync.WaitGroup
+				var customMu sync.Mutex
+				refreshCustomLocal := func(runSpeedTest bool) error {
+					customMu.Lock()
+					defer customMu.Unlock()
+					prefGroup, _ := coreMgr.CustomGroupStateMeta()
+					st, chosenGroup, availGroups, err := readCustomGroupState(sessionCtx, apiBase, cfg.effectiveClashSecret(), prefGroup)
+					if err != nil {
+						return err
+					}
+					coreMgr.UpdateCustomGroupMeta(chosenGroup, availGroups)
+					delays := make(map[string]int, len(st.routes))
+					if runSpeedTest {
+						var wg sync.WaitGroup
+						var dMu sync.Mutex
+						sem := make(chan struct{}, 6)
+						for _, rn := range st.routes {
+							wg.Add(1)
+							go func(nodeName string) {
+								defer wg.Done()
+								sem <- struct{}{}
+								defer func() { <-sem }()
+								d := probeNodeDelay(sessionCtx, apiBase, cfg.effectiveClashSecret(), nodeName)
+								dMu.Lock()
+								delays[nodeName] = d
+								dMu.Unlock()
+							}(rn)
+						}
+						wg.Wait()
+						if st2, _, _, err2 := readCustomGroupState(sessionCtx, apiBase, cfg.effectiveClashSecret(), chosenGroup); err2 == nil && st2 != nil {
+							st = st2
+						}
+					}
+					routes := make([]trayRouteItem, 0, len(st.routes))
+					activeDelay := 0
+					for _, rn := range st.routes {
+						d := delays[rn]
+						if d <= 0 {
+							if rows := st.history[rn]; len(rows) > 0 {
+								d = int(rows[len(rows)-1][1])
+							}
+						}
+						if rn == st.nowClean {
+							activeDelay = d
+						}
+						routes = append(routes, trayRouteItem{
+							Name:    rn,
+							Active:  rn == st.nowClean,
+							DelayMs: d,
+						})
+					}
+					updateTrayState(trayState{
+						Online:    true,
+						Node:      st.nowClean,
+						Fixed:     st.fixedClean,
+						DelayMs:   activeDelay,
+						ServerURL: cfg.Server,
+						Routes:    routes,
+					})
+					return nil
+				}
+
+				_ = refreshCustomLocal(false)
+
+				trayActionMu.Lock()
+				trayMeasureFn = func() {
+					tid := "local-custom-measure-" + time.Now().Format("150405.000")
+					trayTaskStart(tid, "本机", "measure", "外部订阅本地测速")
+					err := refreshCustomLocal(true)
+					trayTaskFinish(tid, "", err)
+				}
+				trayAllFn = func() {
+					tid := "local-custom-all-" + time.Now().Format("150405.000")
+					trayTaskStart(tid, "本机", "all", "外部订阅全量测速")
+					err := refreshCustomLocal(true)
+					trayTaskFinish(tid, "", err)
+				}
+				traySelectFn = func(node string) {
+					tid := "local-custom-select-" + time.Now().Format("150405.000")
+					trayTaskStart(tid, "本机", "select", node)
+					chosenGroup, _ := coreMgr.CustomGroupStateMeta()
+					if chosenGroup == "" {
+						if _, cg, _, gerr := readCustomGroupState(sessionCtx, apiBase, cfg.effectiveClashSecret(), ""); gerr == nil {
+							chosenGroup = cg
+						}
+					}
+					if chosenGroup == "" {
+						trayTaskFinish(tid, node, errors.New("未找到外部订阅代理分组"))
+						return
+					}
+					_, sc, err := clashRequest(sessionCtx, apiBase, cfg.effectiveClashSecret(), http.MethodPut, "/proxies/"+url.PathEscape(chosenGroup), map[string]string{"name": node}, 5*time.Second)
+					if err != nil || sc < 200 || sc >= 300 {
+						if err == nil {
+							err = fmt.Errorf("HTTP %d", sc)
+						}
+						trayTaskFinish(tid, node, err)
+						return
+					}
+					err = refreshCustomLocal(false)
+					trayTaskFinish(tid, node, err)
+				}
+				trayAutoFn = func() {
+					tid := "local-custom-auto-" + time.Now().Format("150405.000")
+					trayTaskStart(tid, "本机", "auto", "")
+					chosenGroup, _ := coreMgr.CustomGroupStateMeta()
+					if chosenGroup != "" {
+						_, _, _ = clashRequest(sessionCtx, apiBase, cfg.effectiveClashSecret(), http.MethodDelete, "/proxies/"+url.PathEscape(chosenGroup), nil, 5*time.Second)
+					}
+					err := refreshCustomLocal(true)
+					trayTaskFinish(tid, "", err)
+				}
+				trayActionMu.Unlock()
+
+				// Local-only /traffic speed stream for custom profile UI
+				customWG.Add(1)
+				go func() {
+					defer customWG.Done()
+					defer updateTraySpeed(0, 0)
+					client := &http.Client{}
+					for sessionCtx.Err() == nil {
+						req, err := http.NewRequestWithContext(sessionCtx, http.MethodGet, strings.TrimRight(apiBase, "/")+"/traffic", nil)
+						if err != nil {
+							return
+						}
+						if sec := cfg.effectiveClashSecret(); sec != "" {
+							req.Header.Set("Authorization", "Bearer "+sec)
+						}
+						resp, err := client.Do(req)
+						if err != nil {
+							select {
+							case <-sessionCtx.Done():
+								return
+							case <-time.After(3 * time.Second):
+								continue
+							}
+						}
+						dec := json.NewDecoder(resp.Body)
+						for sessionCtx.Err() == nil {
+							var pkt struct {
+								Up   int64 `json:"up"`
+								Down int64 `json:"down"`
+							}
+							if err := dec.Decode(&pkt); err != nil {
+								break
+							}
+							updateTraySpeed(pkt.Up, pkt.Down)
+						}
+						resp.Body.Close()
+					}
+				}()
+
+				// Periodic local node list refresh & liveness monitor (no remote requests!)
+				customWG.Add(1)
+				go func() {
+					defer customWG.Done()
+					tk := time.NewTicker(3 * time.Second)
+					defer tk.Stop()
+					for {
+						select {
+						case <-sessionCtx.Done():
+							return
+						case <-tk.C:
+							if !coreMgr.IsCustomProfileActive() || !clashControllerAlive(sessionCtx, apiBase, cfg.effectiveClashSecret()) {
+								cancelSession()
+								return
+							}
+							_ = refreshCustomLocal(false)
+						}
+					}
+				}()
+
+				<-sessionCtx.Done()
+				customWG.Wait()
+				continue
 			}
 
 			// Controller is running — resolve local proxy and enter Active session

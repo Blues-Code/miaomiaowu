@@ -121,7 +121,14 @@ func enrollInProcess(ctx context.Context, server, token, label, cfgPath string) 
 	}
 
 	detectedAPI := discoverClashAPI("", "")
-	hasExternal := findActiveClashAPI(ctx, "", "") != ""
+	// Only treat an external Clash/v2rayN controller as active if it actually runs a SmartRealm group;
+	// third-party proxy apps running unrelated airport subscriptions must NOT block SmartRealm auto-pull.
+	hasExternalSR := false
+	if extAPI := findActiveClashAPI(ctx, "", ""); extAPI != "" {
+		if _, gerr := readGroupState(ctx, extAPI, "", "SmartRealm"); gerr == nil {
+			hasExternalSR = true
+		}
+	}
 	cfg := &AgentConfig{
 		ReportInterval: out.Data.Install.Interval,
 		Server:         usedServer,
@@ -131,7 +138,7 @@ func enrollInProcess(ctx context.Context, server, token, label, cfgPath string) 
 		PrivateKey:     base64.StdEncoding.EncodeToString(priv),
 		ClashAPI:       detectedAPI,
 		ProxyGroup:     "SmartRealm",
-		ManagedEnabled: !hasExternal,
+		ManagedEnabled: !hasExternalSR,
 	}
 	if err := saveConfig(cfgPath, cfg); err != nil {
 		return nil, fmt.Errorf("保存本地配置失败: %w", err)

@@ -114,10 +114,18 @@ type CoreManager struct {
 	exitGuardLastAt  int64
 	exitGuardProbeMs int
 	exitGuardFails   int
-	lastProbeLogAt   time.Time
-	rulesLoggedOnce  bool
-	secEvents        []securityEventItem
-	crashCount       int
+	lastProbeLogAt       time.Time
+	rulesLoggedOnce      bool
+	secEvents            []securityEventItem
+	crashCount           int
+	smartRealmSubState   string
+	smartRealmSubErr     string
+	smartRealmSubMissing bool
+	smartRealmNodeCount  int
+	smartRealmUpdatedAt  int64
+	customActiveGroup    string
+	customAvailGroups    []string
+	onProfileChange      func(activeID string)
 	lastStartAt      time.Time
 	lastErr          string
 	secret           string
@@ -189,6 +197,12 @@ func newCoreManager(cfgPath string, cfg *AgentConfig) *CoreManager {
 	}
 	cm.LoadSecurityState()
 	return cm
+}
+
+func (m *CoreManager) SetOnProfileChange(fn func(activeID string)) {
+	m.mu.Lock()
+	m.onProfileChange = fn
+	m.mu.Unlock()
 }
 
 func (m *CoreManager) coreDir() string {
@@ -319,6 +333,15 @@ func (m *CoreManager) AdoptIfRunning(ctx context.Context) bool {
 	if !m.cfg.DisableManagedSysProxy {
 		_ = ensureSystemProxyBypassHosts(managedProxyBypassHosts()...)
 	}
+	if m.IsCustomProfileActive() {
+		if tunOn {
+			setSystemTUNDNS(true)
+		}
+		m.startAdoptedWatchdog(stopCh)
+		log.Printf("core: adopted live built-in mihomo in unmanaged custom profile mode (zero SmartRealm rules)")
+		return true
+	}
+
 	if raw, rerr := os.ReadFile(m.configYAMLPath()); rerr == nil {
 		rawStr := string(raw)
 		m.detectSSFPAvailability(rawStr)
@@ -522,6 +545,9 @@ func (m *CoreManager) GetRoutingSplitConfig() RoutingSplitConfig {
 // validates the candidate YAML against live Mihomo BEFORE committing config.yaml/config.json (atomic rollback on error),
 // preserves any tripped Exit Guard REJECT state with zero fail-open window, and severs stale overseas connections.
 func (m *CoreManager) SetRoutingSplitConfig(ctx context.Context, next RoutingSplitConfig) error {
+	if allowed, why := m.SmartRealmServicesAllowed(); !allowed {
+		return errors.New(why)
+	}
 	clean := RoutingSplitConfig{
 		Mode:          normalizeSplitMode(next.Mode),
 		CustomDomains: sanitizeCustomDomains(next.CustomDomains),
@@ -887,9 +913,11 @@ func (m *CoreManager) FetchSubscriptionURL(ctx context.Context) (string, error) 
 		SubURL string `json:"subUrl"`
 	}
 	if err := jsonUnmarshalHelper(body, &ack); err != nil || strings.TrimSpace(ack.SubURL) == "" {
+		m.SetSmartRealmSubState("missing", "服务端未返回设备订阅地址，当前账号可能尚未分配灵域订阅", true)
 		return "", errors.New("服务端未返回设备订阅地址，请在管理后台确认设备已绑定订阅")
 	}
 	m.cfg.SubURL = strings.TrimSpace(ack.SubURL)
+	m.SetSmartRealmSubState("ready", "", false)
 	_ = saveConfig(m.cfgPath, m.cfg)
 	return m.cfg.SubURL, nil
 }
@@ -1029,13 +1057,28 @@ func (m *CoreManager) SyncSubscription(ctx context.Context, overrideURL string) 
 	}
 	text := string(raw)
 
+	// Always cache raw SmartRealm YAML for fast switching back from custom profiles
+	_ = os.MkdirAll(m.profilesDir(), 0o700)
+	_ = os.WriteFile(m.smartRealmRawYAMLPath(), []byte(text), 0o600)
 	m.mu.Lock()
+	m.smartRealmNodeCount = countYAMLProxies(text)
+	m.smartRealmUpdatedAt = time.Now().Unix()
+	m.smartRealmSubState = "ready"
+	m.smartRealmSubErr = ""
+	m.smartRealmSubMissing = false
+	customActive := m.cfg.IsCustomProfileActive()
 	tunEnabled := m.tunOn
 	allowLan := m.allowLanOn
 	meshRoute := m.meshRouteOn
 	splitCfg := m.splitCfg
 	blocked := m.exitGuardBlocked
 	m.mu.Unlock()
+
+	// Never overwrite the active custom third-party config.yaml when user is using an external subscription!
+	if customActive {
+		log.Printf("core: cached SmartRealm subscription update in background without touching active custom profile")
+		return nil
+	}
 
 	merged := buildManagedMihomoYAMLFull(text, managedControllerAddr, m.secret, managedMixedPort, tunEnabled, allowLan, meshRoute, splitCfg, blocked)
 	m.yamlMu.Lock()
@@ -1392,17 +1435,56 @@ func (m *CoreManager) Start(ctx context.Context) error {
 		m.setError(err)
 		return err
 	}
-	if _, err := os.Stat(m.configYAMLPath()); err != nil {
-		if err := m.SyncSubscription(ctx, ""); err != nil {
+	isCustom := m.IsCustomProfileActive()
+	if isCustom {
+		cp := m.cfg.ActiveCustomProfile()
+		if cp == nil {
+			err := errors.New("当前选中的外部订阅不存在")
 			m.setError(err)
 			return err
 		}
+		rawBytes, rerr := os.ReadFile(m.customRawYAMLPath(cp.ID))
+		if rerr != nil {
+			if cp.URL != "" {
+				var fetched string
+				fetched, rerr = fetchExternalSubscriptionYAML(ctx, cp.URL, false)
+				if rerr == nil {
+					rawBytes = []byte(fetched)
+					_ = os.MkdirAll(m.profilesDir(), 0o700)
+					_ = os.WriteFile(m.customRawYAMLPath(cp.ID), rawBytes, 0o600)
+				}
+			}
+		}
+		if rerr != nil {
+			m.setError(rerr)
+			return fmt.Errorf("读取外部订阅配置失败: %w", rerr)
+		}
+		if _, werr := m.writeActiveProfileConfig(string(rawBytes), true); werr != nil {
+			m.setError(werr)
+			return werr
+		}
 	} else {
-		// Upgrade existing on-disk config.yaml with latest SmartRealm managed rules (e.g. DIRECT mesh bypass).
-		m.mu.Lock()
-		tunCur := m.tunOn
-		m.mu.Unlock()
-		_ = m.rewriteTUNInYAML(tunCur)
+		needSync := false
+		if rawExisting, err := os.ReadFile(m.configYAMLPath()); err != nil || len(rawExisting) < 128 || !isSmartRealmYAML(string(rawExisting)) {
+			needSync = true
+		}
+		if needSync {
+			if rawCached, err := os.ReadFile(m.smartRealmRawYAMLPath()); err == nil && len(rawCached) > 128 {
+				if _, werr := m.writeActiveProfileConfig(string(rawCached), false); werr != nil {
+					m.setError(werr)
+					return werr
+				}
+			} else if err := m.SyncSubscription(ctx, ""); err != nil {
+				m.setError(err)
+				return err
+			}
+		} else {
+			// Upgrade existing on-disk config.yaml with latest SmartRealm managed rules (e.g. DIRECT mesh bypass).
+			m.mu.Lock()
+			tunCur := m.tunOn
+			m.mu.Unlock()
+			_ = m.rewriteTUNInYAML(tunCur)
+		}
 	}
 
 	m.mu.Lock()
@@ -1473,10 +1555,12 @@ func (m *CoreManager) Start(ctx context.Context) error {
 	if tunEnabled {
 		setSystemTUNDNS(true)
 	}
-	if raw, rerr := os.ReadFile(m.configYAMLPath()); rerr == nil {
-		m.detectSSFPAvailability(string(raw))
+	if !isCustom {
+		if raw, rerr := os.ReadFile(m.configYAMLPath()); rerr == nil {
+			m.detectSSFPAvailability(string(raw))
+		}
+		_ = m.reapplyExitGroups(ctx)
 	}
-	_ = m.reapplyExitGroups(ctx)
 	m.mu.Lock()
 	m.cfg.ManagedEnabled = true
 	m.mu.Unlock()
@@ -1713,17 +1797,37 @@ func (m *CoreManager) SetSystemProxy(enable bool) error {
 }
 
 func (m *CoreManager) rewriteTUNInYAMLLocked(enable bool) error {
-	raw, err := os.ReadFile(m.configYAMLPath())
-	if err != nil {
-		return err
-	}
 	m.mu.Lock()
 	allowLAN := m.allowLanOn
 	meshRoute := m.meshRouteOn
 	splitCfg := m.splitCfg
 	blocked := m.exitGuardBlocked
+	isCustom := m.cfg.IsCustomProfileActive()
+	var customPath string
+	if isCustom {
+		if cp := m.cfg.ActiveCustomProfile(); cp != nil {
+			customPath = m.customRawYAMLPath(cp.ID)
+		}
+	}
 	m.mu.Unlock()
-	merged := buildManagedMihomoYAMLFull(string(raw), managedControllerAddr, m.secret, managedMixedPort, enable, allowLAN, meshRoute, splitCfg, blocked)
+
+	var raw []byte
+	var err error
+	if isCustom && customPath != "" {
+		raw, err = os.ReadFile(customPath)
+	}
+	if len(raw) == 0 {
+		raw, err = os.ReadFile(m.configYAMLPath())
+	}
+	if err != nil {
+		return err
+	}
+	var merged string
+	if isCustom {
+		merged = buildUnmanagedCustomMihomoYAML(string(raw), managedControllerAddr, m.secret, managedMixedPort, enable, allowLAN)
+	} else {
+		merged = buildManagedMihomoYAMLFull(string(raw), managedControllerAddr, m.secret, managedMixedPort, enable, allowLAN, meshRoute, splitCfg, blocked)
+	}
 	tmp := m.configYAMLPath() + ".tmp"
 	if err := os.WriteFile(tmp, []byte(merged), 0o600); err != nil {
 		return err
@@ -1739,6 +1843,9 @@ func (m *CoreManager) rewriteTUNInYAML(enable bool) error {
 
 // SetMeshRouting toggles transparent 100.64.0.0/10 -> SR-MESH (tsnet SOCKS5) routing in Mihomo.
 func (m *CoreManager) SetMeshRouting(ctx context.Context, enable bool) {
+	if m.IsCustomProfileActive() {
+		return
+	}
 	m.mu.Lock()
 	changed := m.meshRouteOn != enable
 	m.meshRouteOn = enable
@@ -2003,6 +2110,14 @@ func (m *CoreManager) TriggerExitGuardProbeManual(ctx context.Context) (string, 
 func (m *CoreManager) triggerExitGuardProbe(ctx context.Context, manual bool) (string, bool) {
 	m.probeMu.Lock()
 	defer m.probeMu.Unlock()
+	if m.IsCustomProfileActive() || !m.HasSmartRealmSubscription() {
+		m.mu.Lock()
+		m.exitGuardBlocked = false
+		m.exitGuardReason = ""
+		m.exitGuardFails = 0
+		m.mu.Unlock()
+		return "", false
+	}
 	exp := strings.TrimSpace(expectedExit)
 	if exp == "" || !m.IsRunning() {
 		return "", false
@@ -2397,6 +2512,9 @@ func (m *CoreManager) reapplyExitGroups(ctx context.Context) error {
 
 // SetSSFPMode toggles per-device SSFP anti-fingerprint + RTT-shaping exit group on this client only.
 func (m *CoreManager) SetSSFPMode(ctx context.Context, enable bool) error {
+	if allowed, why := m.SmartRealmServicesAllowed(); !allowed {
+		return errors.New(why)
+	}
 	if raw, err := os.ReadFile(m.configYAMLPath()); err == nil {
 		m.detectSSFPAvailability(string(raw))
 	}
