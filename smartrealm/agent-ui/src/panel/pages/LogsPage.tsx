@@ -205,7 +205,7 @@ export function LogsPage({
                 </button>
                 <button
                   type="button"
-                  className="btn btn-sm"
+                  className="btn btn-sm btn-clear-log"
                   disabled={clearing}
                   onClick={handleClearClick}
                   data-tip={clearBtnTip}
@@ -246,8 +246,8 @@ export function LogsPage({
                     className={`chip${filter === key ? ' active' : ''}${key === 'err' && cnt > 0 ? ' has-err' : ''}`}
                     onClick={() => setFilter(key)}
                   >
-                    {label}
-                    {cnt > 0 ? <span className="chip-cnt">{cnt}</span> : null}
+                    <span>{label}</span>
+                    <span className={`chip-cnt${cnt === 0 ? ' is-zero' : ''}`}>{cnt}</span>
                   </button>
                 ))}
               </div>
