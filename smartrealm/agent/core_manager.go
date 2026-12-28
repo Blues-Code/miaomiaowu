@@ -1226,6 +1226,7 @@ func buildManagedMihomoYAMLFull(raw, ctrlAddr, secret string, mixedPort int, tun
 			isSmartSplitManagedLine(trimmed) ||
 			isExitProbeRuleLine(trimmed) ||
 			strings.Contains(trimmed, ipv6DomainRejectRegex) ||
+			(strings.Contains(trimmed, "DOMAIN-REGEX") && strings.Contains(trimmed, `6\.ipw\.cn`) && strings.Contains(trimmed, ",REJECT")) ||
 			trimmed == "- IP-CIDR6,::1/128,DIRECT,no-resolve" ||
 			trimmed == "- IP-CIDR6,fe80::/10,DIRECT,no-resolve" ||
 			trimmed == "- IP-CIDR6,fc00::/7,DIRECT,no-resolve" ||

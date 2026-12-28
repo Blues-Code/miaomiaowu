@@ -480,6 +480,15 @@ rules:
 	if strings.Count(out2, ipv6DomainRejectRegex) != 1 {
 		t.Fatalf("expected exactly 1 IPv6 domain reject rule after idempotent rewrite, got %d", strings.Count(out2, ipv6DomainRejectRegex))
 	}
+	// Legacy v2.6.22 regex must also be stripped on upgrade rewrite so it never duplicates or blocks fast.com CDNs.
+	legacyYAML := strings.Replace(out, ipv6DomainRejectRegex, `(?i)^([a-z0-9-]+\.)?(ipv6|ip6|api6)\.|(?i)^(v6|api-ipv6|ipv6-[a-z0-9-]+)\.|(?i)^6\.ipw\.cn$`, 1)
+	upgraded := buildManagedMihomoYAMLFull(legacyYAML, "127.0.0.1:28932", "sec", 28933, false, false, false, RoutingSplitConfig{Mode: "smart"}, false)
+	if strings.Contains(upgraded, "ipv6-[a-z0-9-]+") {
+		t.Fatalf("legacy ipv6-[a-z0-9-]+ rule must be stripped on upgrade rewrite")
+	}
+	if strings.Count(upgraded, ipv6DomainRejectRegex) != 1 {
+		t.Fatalf("expected exactly 1 current IPv6 domain reject rule after upgrade rewrite")
+	}
 
 	// Verify 4-space indented CRLF upstream dns: preserves 4-space indent & does NOT duplicate dns:
 	crlf4 := "dns:\r\n    enable: true\r\n    ipv6: true\r\n    enhanced-mode: fake-ip\r\nproxies:\r\n  - {name: \"Hop · HK01\", type: ss, server: hk01.invalid, port: 443}\r\nproxy-groups:\r\n  - {name: SmartRealm, type: select, proxies: [\"Hop · HK01\"]}\r\nrules:\r\n  - MATCH,SmartRealm\r\n"
