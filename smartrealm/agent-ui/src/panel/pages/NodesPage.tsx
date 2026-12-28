@@ -108,80 +108,74 @@ export function NodesPage({
 
   const profileSwitcher = (
     <div className="card prof-bar-card">
-      <div className="prof-bar-top">
-        <div className="prof-bar-head">
-          <span className="prof-bar-title">订阅源切换</span>
-          <span className={`pill ${isCustom ? 'pill-amber' : 'pill-green'}`} style={{ fontSize: 10.5, padding: '1px 8px' }}>
-            {isCustom ? '外部非管控 · 仅本地代理可用' : '灵域托管 · 全功能开放'}
-          </span>
+      <div className="prof-bar-row">
+        <span className="prof-bar-title">订阅源</span>
+        <div className="prof-pill-list">
+          {profileList.map((p) => {
+            const active = p.id === activeId;
+            const isSR = p.kind === 'smartrealm' || p.id === 'smartrealm';
+            const busy = switchingProfile || busyProfileId === p.id;
+            return (
+              <div key={p.id} className={`prof-pill${active ? ' active' : ''}${isSR ? ' sr' : ' custom'}`}>
+                <button
+                  type="button"
+                  className="prof-pill-main"
+                  disabled={busy}
+                  onClick={() => {
+                    if (!active) onSwitchProfile(p.id);
+                  }}
+                  title={
+                    isSR
+                      ? '灵域官方订阅：包含固定家宽、安全加固、异地组网与远程控制全套能力'
+                      : `外部自定义订阅（${p.url || '本地 YAML'}）：纯本地原样运行，不占灵域服务器资源`
+                  }
+                >
+                  <span className={`prof-pill-dot${active ? ' on' : ''}`} />
+                  <span className="prof-pill-name">{p.name}</span>
+                  {isSR ? (
+                    <span className="prof-pill-tag sr">
+                      {profiles?.smartRealmState === 'syncing'
+                        ? '拉取中'
+                        : profiles?.smartRealmReady
+                          ? '官方'
+                          : '未分配'}
+                    </span>
+                  ) : (
+                    <span className="prof-pill-tag custom">外部</span>
+                  )}
+                  {typeof p.nodeCount === 'number' && p.nodeCount > 0 ? (
+                    <span className="prof-pill-cnt">{p.nodeCount}</span>
+                  ) : null}
+                </button>
+                {!isSR && p.url ? (
+                  <button
+                    type="button"
+                    className="prof-pill-act"
+                    disabled={busy}
+                    title="手动刷新此外部订阅链接"
+                    onClick={() => void handleRefreshProfile(p.id, p.name)}
+                  >
+                    ↻
+                  </button>
+                ) : null}
+                {!isSR ? (
+                  <button
+                    type="button"
+                    className="prof-pill-act danger"
+                    disabled={busy}
+                    title="删除此外部订阅"
+                    onClick={() => void handleDeleteProfile(p.id, p.name)}
+                  >
+                    ×
+                  </button>
+                ) : null}
+              </div>
+            );
+          })}
         </div>
-        <button type="button" className="btn btn-sm" onClick={onOpenImportProfile}>
+        <button type="button" className="btn btn-sm prof-import-btn" onClick={onOpenImportProfile}>
           + 导入外部订阅
         </button>
-      </div>
-
-      <div className="prof-pill-list">
-        {profileList.map((p) => {
-          const active = p.id === activeId;
-          const isSR = p.kind === 'smartrealm' || p.id === 'smartrealm';
-          const busy = switchingProfile || busyProfileId === p.id;
-          return (
-            <div key={p.id} className={`prof-pill${active ? ' active' : ''}${isSR ? ' sr' : ' custom'}`}>
-              <button
-                type="button"
-                className="prof-pill-main"
-                disabled={busy}
-                onClick={() => {
-                  if (!active) onSwitchProfile(p.id);
-                }}
-                title={
-                  isSR
-                    ? '灵域官方订阅：包含固定家宽、安全加固、异地组网与远程控制全套能力'
-                    : `外部自定义订阅（${p.url || '本地 YAML'}）：纯本地原样运行，不占灵域服务器资源`
-                }
-              >
-                <span className={`prof-pill-dot${active ? ' on' : ''}`} />
-                <span className="prof-pill-name">{p.name}</span>
-                {isSR ? (
-                  <span className="prof-pill-tag sr">
-                    {profiles?.smartRealmState === 'syncing'
-                      ? '自动拉取中'
-                      : profiles?.smartRealmReady
-                        ? '官方'
-                        : '未分配'}
-                  </span>
-                ) : (
-                  <span className="prof-pill-tag custom">外部</span>
-                )}
-                {typeof p.nodeCount === 'number' && p.nodeCount > 0 ? (
-                  <span className="prof-pill-cnt">{p.nodeCount}</span>
-                ) : null}
-              </button>
-              {!isSR && p.url ? (
-                <button
-                  type="button"
-                  className="prof-pill-act"
-                  disabled={busy}
-                  title="手动刷新此外部订阅链接"
-                  onClick={() => void handleRefreshProfile(p.id, p.name)}
-                >
-                  ↻
-                </button>
-              ) : null}
-              {!isSR ? (
-                <button
-                  type="button"
-                  className="prof-pill-act danger"
-                  disabled={busy}
-                  title="删除此外部订阅"
-                  onClick={() => void handleDeleteProfile(p.id, p.name)}
-                >
-                  ×
-                </button>
-              ) : null}
-            </div>
-          );
-        })}
       </div>
 
       {isCustom ? (
@@ -194,7 +188,7 @@ export function NodesPage({
             <div className="prof-group-sel">
               <span>代理分组：</span>
               <select
-                className="input prof-group-select"
+                className="field-input prof-group-select"
                 value={activeCustomGroup || availGroups[0]}
                 onChange={(e) => void handleSelectCustomGroup(e.target.value)}
               >
@@ -362,7 +356,7 @@ export function NodesPage({
                 </button>
 
                 {!isCollapsed && (
-                  <div className="nodes-grid">
+                  <div className="node-grid">
                     {g.nodes.map((r) => {
                       const d = r.delayMs || 0;
                       const dCls = d > 0 ? (d < 260 ? 'fast' : d < 500 ? 'mid' : 'slow') : '';
@@ -373,12 +367,9 @@ export function NodesPage({
                           className={`node-card${r.active ? ' active' : ''}`}
                           onClick={() => onAction('select', `正在切换至 ${r.name}…`, { node: r.name })}
                         >
-                          <div className="node-left">
-                            <span className="node-dot" />
-                            <span className="node-name">
-                              <NodeName name={r.name} />
-                            </span>
-                          </div>
+                          <span className="node-name">
+                            <NodeName name={r.name} />
+                          </span>
                           <span className={`node-delay ${dCls}`}>{d > 0 ? `${d} ms` : '—'}</span>
                         </button>
                       );

@@ -336,7 +336,7 @@ export function ImportProfileModal({ open, onClose, onImported, onToast }: Impor
             <span>订阅名称（可选）</span>
             <input
               type="text"
-              className="input"
+              className="field-input"
               placeholder="例如：自建机场 / 备用线路（留空自动取域名）"
               value={name}
               onChange={(e) => setName(e.target.value)}
@@ -349,7 +349,7 @@ export function ImportProfileModal({ open, onClose, onImported, onToast }: Impor
               <span>Clash / Mihomo 订阅链接</span>
               <input
                 type="url"
-                className="input"
+                className="field-input"
                 placeholder="https://example.com/clash/subscription.yaml"
                 value={subUrl}
                 onChange={(e) => setSubUrl(e.target.value)}
@@ -372,7 +372,7 @@ export function ImportProfileModal({ open, onClose, onImported, onToast }: Impor
                 />
               </div>
               <textarea
-                className="input prof-yaml-area"
+                className="field-input prof-yaml-area"
                 rows={7}
                 placeholder="粘贴完整的 Clash / Mihomo YAML（需包含 proxies: 或 proxy-providers:）…"
                 value={rawYaml}
@@ -517,7 +517,7 @@ export function SelfHostedRemoteModal({
             <span>中转服务器地址（http:// 或 https://）</span>
             <input
               type="url"
-              className="input"
+              className="field-input"
               placeholder="例如：https://relay.yourdomain.com 或 http://1.2.3.4:8090"
               value={urlVal}
               onChange={(e) => setUrlVal(e.target.value)}
@@ -529,7 +529,7 @@ export function SelfHostedRemoteModal({
             <span>接入密钥 Key（可选，与服务端 RELAY_KEY 一致）</span>
             <input
               type="password"
-              className="input"
+              className="field-input"
               placeholder={hasExistingKey ? '已保存密钥（留空保持不变，输入新值可覆盖）' : '服务端未设 RELAY_KEY 时可留空'}
               value={keyVal}
               onChange={(e) => setKeyVal(e.target.value)}
@@ -541,7 +541,7 @@ export function SelfHostedRemoteModal({
             <span>自定义 STUN 地址（可选，逗号分隔）</span>
             <input
               type="text"
-              className="input"
+              className="field-input"
               placeholder="留空默认使用公共 STUN 做 P2P 打洞（如 stun:stun.yourdomain.com:3478）"
               value={stunVal}
               onChange={(e) => setStunVal(e.target.value)}
@@ -694,7 +694,7 @@ export function SelfHostedMeshModal({
             <span>自建 Headscale 控制服务器地址</span>
             <input
               type="url"
-              className="input"
+              className="field-input"
               placeholder="例如：https://hs.yourdomain.com"
               value={urlVal}
               onChange={(e) => setUrlVal(e.target.value)}
@@ -706,7 +706,7 @@ export function SelfHostedMeshModal({
             <span>预授权密钥（Pre-Auth Key）</span>
             <input
               type="password"
-              className="input"
+              className="field-input"
               placeholder={hasExistingKey ? '已保存密钥（留空保持不变，换新服务器或重新注册时填入新 Key）' : '首次接入必填，在你的 Headscale 服务器生成'}
               value={keyVal}
               onChange={(e) => setKeyVal(e.target.value)}

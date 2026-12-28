@@ -1709,15 +1709,15 @@
 
   /* ==================== Multi-Subscription & Custom Profile Isolation ==================== */
   .prof-bar-card {
-    padding: 12px 14px;
-    display: flex; flex-direction: column; gap: 10px;
+    padding: 9px 12px;
+    display: flex; flex-direction: column; gap: 8px;
   }
-  .prof-bar-top {
-    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  .prof-bar-row {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
   }
-  .prof-bar-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .prof-bar-title { font-size: 13px; font-weight: 700; color: var(--text); }
-  .prof-pill-list { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  .prof-bar-title { font-size: 12px; font-weight: 700; color: var(--text-2); flex-shrink: 0; }
+  .prof-pill-list { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; flex: 1; min-width: 0; }
+  .prof-import-btn { margin-left: auto; flex-shrink: 0; }
   .prof-pill {
     display: inline-flex; align-items: center;
     border-radius: 9px; border: 1px solid var(--border); background: var(--card-2);
