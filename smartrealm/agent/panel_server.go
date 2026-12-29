@@ -181,8 +181,9 @@ type trayCallbacks struct {
 	OnAllFast           func()
 	OnSelectFast        func(node string)
 	OnAutoFast          func()
-	OnRepairSysProxy    func() (ProxyConflictReport, error)
-	OnCheckConflicts    func() ProxyConflictReport
+	OnRepairSysProxy     func() (ProxyConflictReport, error)
+	OnCheckConflicts     func() ProxyConflictReport
+	OnKillCompetingProcs func(pid int) (KillCompetingResult, error)
 	OnQuit              func()
 	OnRelaunch          func()
 	OnStartCore         func()
@@ -2979,6 +2980,7 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			Text              string `json:"text"`
 			Group             string `json:"group"`
 			NoticeID          int64  `json:"noticeId"`
+			PID               int    `json:"pid"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "bad request", http.StatusBadRequest)
@@ -3040,6 +3042,22 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "conflicts": rep})
+			return
+		case "killCompetingProcs":
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "no-store")
+			if cb.OnKillCompetingProcs == nil {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "清理外部代理暂不可用"})
+				return
+			}
+			res, err := cb.OnKillCompetingProcs(req.PID)
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error(), "killed": res.Killed, "failed": res.Failed, "conflicts": res.Conflicts})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "killed": res.Killed, "failed": res.Failed, "conflicts": res.Conflicts})
 			return
 		case "open":
 			base := strings.TrimRight(strings.TrimSpace(serverURL), "/")

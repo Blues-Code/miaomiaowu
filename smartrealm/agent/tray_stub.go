@@ -115,8 +115,9 @@ type trayCallbacks struct {
 	OnAllFast           func()
 	OnSelectFast        func(node string)
 	OnAutoFast          func()
-	OnRepairSysProxy    func() (ProxyConflictReport, error)
-	OnCheckConflicts    func() ProxyConflictReport
+	OnRepairSysProxy     func() (ProxyConflictReport, error)
+	OnCheckConflicts     func() ProxyConflictReport
+	OnKillCompetingProcs func(pid int) (KillCompetingResult, error)
 	OnQuit              func()
 	OnRelaunch          func()
 	OnStartCore         func()

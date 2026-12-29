@@ -21,6 +21,7 @@ import { Route as RuleProvidersRouteImport } from './routes/rule-providers'
 import { Route as RoutingRouteImport } from './routes/routing'
 import { Route as RemoteRouteImport } from './routes/remote'
 import { Route as ProbeRouteImport } from './routes/probe'
+import { Route as NotificationsRouteImport } from './routes/notifications'
 import { Route as NodesRouteImport } from './routes/nodes'
 import { Route as MeshRouteImport } from './routes/mesh'
 import { Route as LogsRouteImport } from './routes/logs'
@@ -97,6 +98,11 @@ const RemoteRoute = RemoteRouteImport.update({
 const ProbeRoute = ProbeRouteImport.update({
   id: '/probe',
   path: '/probe',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const NotificationsRoute = NotificationsRouteImport.update({
+  id: '/notifications',
+  path: '/notifications',
   getParentRoute: () => rootRouteImport,
 } as any)
 const NodesRoute = NodesRouteImport.update({
@@ -196,6 +202,7 @@ export interface FileRoutesByFullPath {
   '/logs': typeof LogsRoute
   '/mesh': typeof MeshRoute
   '/nodes': typeof NodesRouteWithChildren
+  '/notifications': typeof NotificationsRoute
   '/probe': typeof ProbeRoute
   '/remote': typeof RemoteRoute
   '/routing': typeof RoutingRoute
@@ -225,6 +232,7 @@ export interface FileRoutesByTo {
   '/login': typeof LoginRoute
   '/logs': typeof LogsRoute
   '/mesh': typeof MeshRoute
+  '/notifications': typeof NotificationsRoute
   '/probe': typeof ProbeRoute
   '/remote': typeof RemoteRoute
   '/routing': typeof RoutingRoute
@@ -254,6 +262,7 @@ export interface FileRoutesById {
   '/logs': typeof LogsRoute
   '/mesh': typeof MeshRoute
   '/nodes': typeof NodesRouteWithChildren
+  '/notifications': typeof NotificationsRoute
   '/probe': typeof ProbeRoute
   '/remote': typeof RemoteRoute
   '/routing': typeof RoutingRoute
@@ -287,6 +296,7 @@ export interface FileRouteTypes {
     | '/logs'
     | '/mesh'
     | '/nodes'
+    | '/notifications'
     | '/probe'
     | '/remote'
     | '/routing'
@@ -316,6 +326,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/logs'
     | '/mesh'
+    | '/notifications'
     | '/probe'
     | '/remote'
     | '/routing'
@@ -344,6 +355,7 @@ export interface FileRouteTypes {
     | '/logs'
     | '/mesh'
     | '/nodes'
+    | '/notifications'
     | '/probe'
     | '/remote'
     | '/routing'
@@ -376,6 +388,7 @@ export interface RootRouteChildren {
   LogsRoute: typeof LogsRoute
   MeshRoute: typeof MeshRoute
   NodesRoute: typeof NodesRouteWithChildren
+  NotificationsRoute: typeof NotificationsRoute
   ProbeRoute: typeof ProbeRoute
   RemoteRoute: typeof RemoteRoute
   RoutingRoute: typeof RoutingRoute
@@ -475,6 +488,13 @@ declare module '@tanstack/react-router' {
       path: '/probe'
       fullPath: '/probe'
       preLoaderRoute: typeof ProbeRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/notifications': {
+      id: '/notifications'
+      path: '/notifications'
+      fullPath: '/notifications'
+      preLoaderRoute: typeof NotificationsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/nodes': {
@@ -670,6 +690,7 @@ const rootRouteChildren: RootRouteChildren = {
   LogsRoute: LogsRoute,
   MeshRoute: MeshRoute,
   NodesRoute: NodesRouteWithChildren,
+  NotificationsRoute: NotificationsRoute,
   ProbeRoute: ProbeRoute,
   RemoteRoute: RemoteRoute,
   RoutingRoute: RoutingRoute,

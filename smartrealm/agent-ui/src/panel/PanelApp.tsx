@@ -1056,7 +1056,6 @@ export function PanelApp() {
                 onSetMeshMode={setMeshMode}
                 onReadNotice={(id) => void readNotice(id)}
                 onSwitchSmartRealm={() => void switchProfile('smartrealm')}
-                onOpenImportProfile={() => setImportProfileModalOpen(true)}
                 onOpenSelfHostedRemote={() => setSelfHostedRemoteOpen(true)}
                 onOpenSelfHostedMesh={() => setSelfHostedMeshOpen(true)}
                 onRefreshState={refreshNow}

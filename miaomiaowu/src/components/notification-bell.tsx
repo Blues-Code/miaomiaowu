@@ -391,6 +391,22 @@ export function NotificationBell() {
             })
           )}
         </div>
+
+        <div className='border-t bg-muted/20 px-3 py-2 flex items-center justify-between'>
+          <span className='text-[11px] text-muted-foreground'>
+            {items.length >= 40 ? '弹窗仅展示最新 40 条' : `共 ${items.length} 条`}
+          </span>
+          <button
+            type='button'
+            onClick={() => {
+              setOpen(false)
+              void navigate({ to: '/notifications' as never })
+            }}
+            className='text-xs font-semibold text-primary hover:underline cursor-pointer'
+          >
+            查看全部通知与告警 →
+          </button>
+        </div>
       </PopoverContent>
     </Popover>
   )

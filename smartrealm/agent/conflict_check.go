@@ -511,3 +511,123 @@ func (m *CoreManager) RepairSystemProxy() (ProxyConflictReport, error) {
 	rep := m.DetectProxyConflicts(true)
 	return rep, err
 }
+
+// KillCompetingResult summarizes the outcome of terminating third-party VPN/proxy processes.
+type KillCompetingResult struct {
+	Killed    []string            `json:"killed,omitempty"`
+	Failed    []string            `json:"failed,omitempty"`
+	Conflicts ProxyConflictReport `json:"conflicts"`
+}
+
+// KillCompetingProxyProcs terminates detected competing third-party proxy processes safely.
+// When targetPID > 0, it strictly verifies that the PID matches a classified competing proxy
+// (and kills all processes sharing that same competing proxy name, e.g., GUI + core child)
+// so this endpoint can never be abused to terminate arbitrary user processes.
+// When targetPID <= 0, it terminates all detected competing proxy processes.
+func (m *CoreManager) KillCompetingProxyProcs(targetPID int) (KillCompetingResult, error) {
+	if m == nil {
+		return KillCompetingResult{}, fmt.Errorf("内核管理器尚未初始化")
+	}
+	m.mu.Lock()
+	coreDir := m.coreDir()
+	coreRunning := m.running
+	wantSys := m.sysProxyOn
+	m.mu.Unlock()
+
+	selfPID := os.Getpid()
+	managedPID := m.managedMihomoPID()
+	procs := scanOSProcessTree()
+
+	// Build candidate list strictly from classifyCompetingProxyProc matches.
+	type candidate struct {
+		pid  int
+		name string
+	}
+	var allCandidates []candidate
+	targetName := ""
+	for pid, p := range procs {
+		if pid <= 0 || pid == selfPID || (managedPID > 0 && pid == managedPID) {
+			continue
+		}
+		name, ok := classifyCompetingProxyProc(p, coreDir)
+		if !ok {
+			continue
+		}
+		allCandidates = append(allCandidates, candidate{pid: pid, name: name})
+		if targetPID > 0 && pid == targetPID {
+			targetName = name
+		}
+	}
+
+	var targets []candidate
+	if targetPID > 0 {
+		if targetName == "" {
+			rep := m.DetectProxyConflicts(true)
+			return KillCompetingResult{Conflicts: rep}, fmt.Errorf("未找到对应的外部代理进程 (PID %d)，可能已退出", targetPID)
+		}
+		for _, c := range allCandidates {
+			if c.pid == targetPID || c.name == targetName {
+				targets = append(targets, c)
+			}
+		}
+	} else {
+		targets = allCandidates
+	}
+
+	if len(targets) == 0 {
+		rep := m.DetectProxyConflicts(true)
+		return KillCompetingResult{Conflicts: rep}, nil
+	}
+
+	sort.Slice(targets, func(i, j int) bool {
+		if targets[i].name != targets[j].name {
+			return targets[i].name < targets[j].name
+		}
+		return targets[i].pid < targets[j].pid
+	})
+
+	var res KillCompetingResult
+	killedNamesSeen := make(map[string]bool)
+	for _, t := range targets {
+		proc, err := os.FindProcess(t.pid)
+		if err != nil {
+			res.Failed = append(res.Failed, fmt.Sprintf("%s (PID %d)", t.name, t.pid))
+			continue
+		}
+		if err := proc.Kill(); err != nil {
+			// Ignore already-exited errors gracefully
+			if !strings.Contains(strings.ToLower(err.Error()), "finished") && !strings.Contains(strings.ToLower(err.Error()), "no such process") {
+				res.Failed = append(res.Failed, fmt.Sprintf("%s (PID %d)", t.name, t.pid))
+				continue
+			}
+		}
+		if !killedNamesSeen[t.name] {
+			killedNamesSeen[t.name] = true
+			res.Killed = append(res.Killed, t.name)
+		}
+	}
+
+	// Give OS a brief moment to reap killed processes & release proxy ports/settings.
+	time.Sleep(350 * time.Millisecond)
+
+	// If built-in core is running and system proxy was hijacked, auto-restore it cleanly.
+	if coreRunning {
+		sysEn, sysHost, sysPort := readSystemProxyState()
+		if sysEn && !isOwnLoopbackProxy(sysHost, sysPort) {
+			if wantSys {
+				_ = setSystemProxy(true, "127.0.0.1", managedMixedPort)
+			} else {
+				_ = setSystemProxy(false, "", 0)
+			}
+		}
+	}
+
+	if len(res.Killed) > 0 {
+		m.recordSecurityEvent("guard", "ok", "已结束外部代理进程", "已终止："+strings.Join(res.Killed, "、"))
+	}
+	res.Conflicts = m.DetectProxyConflicts(true)
+	if len(res.Killed) == 0 && len(res.Failed) > 0 {
+		return res, fmt.Errorf("结束外部代理失败（可能需要管理员权限）：%s", strings.Join(res.Failed, "、"))
+	}
+	return res, nil
+}
