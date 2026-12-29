@@ -41,15 +41,28 @@ type signalMsg struct {
 	ICEServers []iceServerSpec `json:"iceServers,omitempty"`
 }
 
+const (
+	defaultMaxPerIP      = 64 // 单 IP 同时在线主机数上限;会话取 1/2
+	ratePerMinute        = 120
+	viewerSessionTTL     = 2 * time.Minute // 信令只用于建立连接,之后走 P2P 或 /relay
+	relayIdleTimeout     = 5 * time.Minute
+	bindingTouchInterval = 10 * time.Minute
+)
+
 type relayConfig struct {
-	AccessKey   string
-	ICEServers  []iceServerSpec
-	MaxSessions int
+	AccessKey      string
+	ICEServers     []iceServerSpec // STUN,可直接下发给观看端
+	TURNServers    []iceServerSpec // TURN 凭据,仅下发给已通过密钥校验的主机
+	MaxSessions    int
+	MaxPerIP       int
+	TrustedProxies []*net.IPNet
+	PublicHosts    map[string]bool
+	Bindings       *bindingStore
 }
 
 type registeredHost struct {
 	code    string
-	secret  string
+	turnOK  bool // 设备密钥已验证,可下发 TURN 凭据
 	conn    *websocket.Conn
 	writeMu sync.Mutex
 	closed  chan struct{}
@@ -97,7 +110,11 @@ func (s *activeSession) sendViewer(ctx context.Context, msg signalMsg) error {
 }
 
 type relayServer struct {
-	cfg      relayConfig
+	cfg       relayConfig
+	rates     ipRateLimiter
+	hostSlots ipConcurrency
+	sessSlots ipConcurrency
+
 	mu       sync.Mutex
 	hosts    map[string]*registeredHost
 	sessions map[string]*activeSession
@@ -106,6 +123,15 @@ type relayServer struct {
 func newRelayServer(cfg relayConfig) *relayServer {
 	if cfg.MaxSessions <= 0 {
 		cfg.MaxSessions = 128
+	}
+	if cfg.MaxPerIP <= 0 {
+		cfg.MaxPerIP = defaultMaxPerIP
+	}
+	if cfg.TrustedProxies == nil {
+		cfg.TrustedProxies = parseTrustedProxies("")
+	}
+	if cfg.Bindings == nil {
+		cfg.Bindings, _ = newBindingStore("", "")
 	}
 	return &relayServer{
 		cfg:      cfg,
@@ -118,6 +144,11 @@ func normalizeCode(raw string) string {
 	s := strings.ToUpper(strings.TrimSpace(raw))
 	s = strings.ReplaceAll(s, " ", "")
 	s = strings.ReplaceAll(s, "-", "")
+	for _, r := range s {
+		if !((r >= '0' && r <= '9') || (r >= 'A' && r <= 'Z')) {
+			return ""
+		}
+	}
 	if len(s) > 12 {
 		s = s[:12]
 	}
@@ -130,21 +161,49 @@ func randomHex(nBytes int) string {
 	return hex.EncodeToString(b)
 }
 
-func clientIPFromReq(r *http.Request) string {
-	if xf := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xf != "" {
-		parts := strings.Split(xf, ",")
-		if len(parts) > 0 && strings.TrimSpace(parts[0]) != "" {
-			return strings.TrimSpace(parts[0])
+func (s *relayServer) clientIP(r *http.Request) string {
+	return clientIPFrom(r, s.cfg.TrustedProxies)
+}
+
+// iceServersFor 仅对已通过密钥校验的主机附带 TURN 凭据。
+func (s *relayServer) iceServersFor(h *registeredHost) []iceServerSpec {
+	out := append([]iceServerSpec(nil), s.cfg.ICEServers...)
+	if h != nil && h.turnOK {
+		out = append(out, s.cfg.TURNServers...)
+	}
+	return out
+}
+
+// limited 按来源 IP 限速,避免接入 Key 与设备码被高速枚举。
+func (s *relayServer) limited(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.rates.allow(s.clientIP(r), ratePerMinute, time.Minute) {
+			http.Error(w, "rate limited", http.StatusTooManyRequests)
+			return
+		}
+		next(w, r)
+	}
+}
+
+// runMaintenance 清理过期限速记录,并刷新在线主机的绑定活跃时间。
+func (s *relayServer) runMaintenance(ctx context.Context) {
+	tk := time.NewTicker(bindingTouchInterval)
+	defer tk.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tk.C:
+			s.mu.Lock()
+			codes := make([]string, 0, len(s.hosts))
+			for code := range s.hosts {
+				codes = append(codes, code)
+			}
+			s.mu.Unlock()
+			s.cfg.Bindings.touch(codes...)
+			s.rates.prune()
 		}
 	}
-	if xr := strings.TrimSpace(r.Header.Get("X-Real-IP")); xr != "" {
-		return xr
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err == nil && host != "" {
-		return host
-	}
-	return r.RemoteAddr
 }
 
 func (s *relayServer) checkAccessKey(r *http.Request) bool {
@@ -158,13 +217,13 @@ func (s *relayServer) checkAccessKey(r *http.Request) bool {
 
 func (s *relayServer) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/health", s.handleHealth)
-	mux.HandleFunc("/ws", s.handleWS)
-	mux.HandleFunc("/relay", s.handleRelay)
+	mux.HandleFunc("/health", s.limited(s.handleHealth))
+	mux.HandleFunc("/ws", s.limited(s.handleWS))
+	mux.HandleFunc("/relay", s.limited(s.handleRelay))
 	// Also accept prefixed paths (e.g. /remote-signal/ws) if user mounts under a subpath or directly.
-	mux.HandleFunc("/remote-signal/health", s.handleHealth)
-	mux.HandleFunc("/remote-signal/ws", s.handleWS)
-	mux.HandleFunc("/remote-signal/relay", s.handleRelay)
+	mux.HandleFunc("/remote-signal/health", s.limited(s.handleHealth))
+	mux.HandleFunc("/remote-signal/ws", s.limited(s.handleWS))
+	mux.HandleFunc("/remote-signal/relay", s.limited(s.handleRelay))
 	return mux
 }
 
@@ -222,13 +281,23 @@ func (s *relayServer) serveHostWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.mu.Lock()
-	if existing, ok := s.hosts[code]; ok && existing.secret != secret {
-		s.mu.Unlock()
-		http.Error(w, "device code already registered by another host", http.StatusForbidden)
+	pub, ok := hostKeyFromRequest(r)
+	if !ok {
+		http.Error(w, "invalid host key", http.StatusBadRequest)
 		return
 	}
-	s.mu.Unlock()
+	ip := s.clientIP(r)
+	if _, err := s.cfg.Bindings.claim(code, pub, secret, ipBucket(ip), false); err != nil {
+		log.Printf("relay: host rejected code=%s ip=%s signed=%v: %v", code, ip, pub != nil, err)
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
+	}
+	release := s.hostSlots.acquire(ip, s.cfg.MaxPerIP)
+	if release == nil {
+		http.Error(w, "too many hosts from this address", http.StatusTooManyRequests)
+		return
+	}
+	defer release()
 
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
@@ -237,22 +306,38 @@ func (s *relayServer) serveHostWS(w http.ResponseWriter, r *http.Request) {
 	conn.SetReadLimit(512 * 1024)
 	defer conn.Close(websocket.StatusNormalClosure, "")
 
+	if pub != nil {
+		if err := challengeHost(r.Context(), conn, code, pub, s.cfg.PublicHosts); err != nil {
+			log.Printf("relay: host proof failed code=%s ip=%s: %v", code, ip, err)
+			rejectHostWS(conn, errHostProofInvalid)
+			return
+		}
+	}
+	turnOK, err := s.cfg.Bindings.claim(code, pub, secret, ipBucket(ip), true)
+	if err != nil {
+		rejectHostWS(conn, err)
+		return
+	}
+
 	h := &registeredHost{
 		code:   code,
-		secret: secret,
+		turnOK: turnOK,
 		conn:   conn,
 		closed: make(chan struct{}),
 	}
 
 	s.mu.Lock()
-	if prev, ok := s.hosts[code]; ok {
-		_ = prev.conn.Close(websocket.StatusNormalClosure, "replaced")
-	}
+	prev := s.hosts[code]
 	s.hosts[code] = h
 	s.mu.Unlock()
+	if prev != nil {
+		// 关闭握手最长会等待数秒,绝不能在持有 s.mu 时执行
+		go prev.conn.Close(websocket.StatusNormalClosure, "replaced")
+	}
 
 	defer func() {
 		close(h.closed)
+		s.cfg.Bindings.touch(code)
 		s.mu.Lock()
 		if s.hosts[code] == h {
 			delete(s.hosts, code)
@@ -278,7 +363,7 @@ func (s *relayServer) serveHostWS(w http.ResponseWriter, r *http.Request) {
 	if err := h.sendJSON(r.Context(), signalMsg{
 		Type:       "registered",
 		Code:       code,
-		ICEServers: s.cfg.ICEServers,
+		ICEServers: s.iceServersFor(h),
 	}); err != nil {
 		return
 	}
@@ -294,6 +379,10 @@ func (s *relayServer) serveHostWS(w http.ResponseWriter, r *http.Request) {
 		}
 		if msg.Type == "ping" {
 			_ = h.sendJSON(r.Context(), signalMsg{Type: "pong"})
+			continue
+		}
+		if msg.Type == "refresh_ice" {
+			_ = h.sendJSON(r.Context(), signalMsg{Type: "ice_config", Code: code, ICEServers: s.iceServersFor(h)})
 			continue
 		}
 		sid := strings.TrimSpace(msg.SessionID)
@@ -326,7 +415,6 @@ func (s *relayServer) serveViewerWS(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.Lock()
 	host := s.hosts[target]
-	tooMany := len(s.sessions) >= s.cfg.MaxSessions
 	s.mu.Unlock()
 
 	if host == nil {
@@ -334,11 +422,14 @@ func (s *relayServer) serveViewerWS(w http.ResponseWriter, r *http.Request) {
 		_ = conn.Write(r.Context(), websocket.MessageText, raw)
 		return
 	}
-	if tooMany {
-		raw, _ := json.Marshal(signalMsg{Type: "error", Error: "中转服务器并发会话已满，请稍后再试"})
+	ip := s.clientIP(r)
+	release := s.sessSlots.acquire(ip, max(1, s.cfg.MaxPerIP/2))
+	if release == nil {
+		raw, _ := json.Marshal(signalMsg{Type: "error", Error: "当前网络发起的远程连接过多，请稍后重试"})
 		_ = conn.Write(r.Context(), websocket.MessageText, raw)
 		return
 	}
+	defer release()
 
 	sid := "cr-" + randomHex(12)
 	tok := randomHex(32)
@@ -353,11 +444,20 @@ func (s *relayServer) serveViewerWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.mu.Lock()
-	s.sessions[sid] = sess
+	tooMany := len(s.sessions) >= s.cfg.MaxSessions
+	if !tooMany {
+		s.sessions[sid] = sess
+	}
 	s.mu.Unlock()
+	if tooMany {
+		raw, _ := json.Marshal(signalMsg{Type: "error", Error: "中转服务器并发会话已满，请稍后再试"})
+		_ = conn.Write(r.Context(), websocket.MessageText, raw)
+		return
+	}
 
 	defer func() {
-		_ = host.sendJSON(context.Background(), signalMsg{Type: "close", SessionID: sid})
+		// 观看端建立 P2P / 中继后会主动断开信令,这里不能通知主机 close,否则会误杀刚建立的会话;
+		// 未建立成功的会话由主机侧超时回收。
 		s.mu.Lock()
 		if cur, ok := s.sessions[sid]; ok && cur == sess {
 			// Keep session entry briefly (10s) ONLY if relay is still active; otherwise clean up immediately.
@@ -375,8 +475,8 @@ func (s *relayServer) serveViewerWS(w http.ResponseWriter, r *http.Request) {
 		Type:       "incoming",
 		SessionID:  sid,
 		RelayToken: tok,
-		ViewerIP:   clientIPFromReq(r),
-		ICEServers: s.cfg.ICEServers,
+		ViewerIP:   ip,
+		ICEServers: s.iceServersFor(host),
 	}); err != nil {
 		raw, _ := json.Marshal(signalMsg{Type: "error", Error: "通知目标设备失败，目标可能刚刚离线"})
 		_ = conn.Write(r.Context(), websocket.MessageText, raw)
@@ -387,13 +487,15 @@ func (s *relayServer) serveViewerWS(w http.ResponseWriter, r *http.Request) {
 		Type:       "session_ready",
 		SessionID:  sid,
 		RelayToken: tok,
-		ICEServers: s.cfg.ICEServers,
+		ICEServers: s.iceServersFor(nil), // 观看端此时尚未通过主机鉴权
 	}); err != nil {
 		return
 	}
 
+	vctx, vcancel := context.WithTimeout(r.Context(), viewerSessionTTL)
+	defer vcancel()
 	for {
-		_, data, err := conn.Read(r.Context())
+		_, data, err := conn.Read(vctx)
 		if err != nil {
 			return
 		}
@@ -503,7 +605,9 @@ func (s *relayServer) handleRelay(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	for {
-		mt, data, err := conn.Read(r.Context())
+		rctx, rcancel := context.WithTimeout(r.Context(), relayIdleTimeout)
+		mt, data, err := conn.Read(rctx)
+		rcancel()
 		if err != nil {
 			return
 		}
@@ -522,7 +626,7 @@ func (s *relayServer) cleanupSession(sid string) {
 	s.mu.Unlock()
 }
 
-func parseICEServers(stunCSV, turnURL, turnUser, turnPass string) []iceServerSpec {
+func parseSTUNServers(stunCSV string) []iceServerSpec {
 	var out []iceServerSpec
 	var stunURLs []string
 	for _, part := range strings.Split(stunCSV, ",") {
@@ -534,14 +638,18 @@ func parseICEServers(stunCSV, turnURL, turnUser, turnPass string) []iceServerSpe
 	if len(stunURLs) > 0 {
 		out = append(out, iceServerSpec{URLs: stunURLs})
 	}
-	if strings.TrimSpace(turnURL) != "" {
-		out = append(out, iceServerSpec{
-			URLs:       []string{strings.TrimSpace(turnURL)},
-			Username:   strings.TrimSpace(turnUser),
-			Credential: strings.TrimSpace(turnPass),
-		})
-	}
 	return out
+}
+
+func parseTURNServers(turnURL, turnUser, turnPass string) []iceServerSpec {
+	if strings.TrimSpace(turnURL) == "" {
+		return nil
+	}
+	return []iceServerSpec{{
+		URLs:       []string{strings.TrimSpace(turnURL)},
+		Username:   strings.TrimSpace(turnUser),
+		Credential: strings.TrimSpace(turnPass),
+	}}
 }
 
 func envOr(key, def string) string {
@@ -559,13 +667,46 @@ func main() {
 	turnUser := flag.String("turn-user", envOr("RELAY_TURN_USER", ""), "Optional TURN username")
 	turnPass := flag.String("turn-pass", envOr("RELAY_TURN_PASS", ""), "Optional TURN credential")
 	maxSess := flag.Int("max-sessions", 128, "Maximum concurrent relay sessions")
+	maxPerIP := flag.Int("max-per-ip", defaultMaxPerIP, "Maximum concurrent hosts per client IP (sessions: half of this)")
+	statePath := flag.String("state", envOr("RELAY_STATE", "relay-host-bindings.json"), "File persisting device code -> device key bindings")
+	proxies := flag.String("trusted-proxies", envOr("RELAY_TRUSTED_PROXIES", ""), "Comma-separated reverse proxy IPs/CIDRs whose X-Forwarded-For is trusted (default: loopback)")
+	publicHost := flag.String("public-host", envOr("RELAY_PUBLIC_HOST", ""), "Comma-separated host[:port] clients use to reach this relay; host proofs for other addresses are rejected")
+	requireSigned := flag.Bool("require-signed-hosts", envOr("RELAY_REQUIRE_SIGNED_HOSTS", "") == "1", "Reject legacy clients that cannot prove their device key")
+	unbind := flag.String("unbind", "", "Remove the key binding of a device code and exit (stop the relay first)")
 	flag.Parse()
+
+	bindings, err := newBindingStore(*statePath, "")
+	if err != nil {
+		log.Fatalf("cloudrealm-relay: %v", err)
+	}
+	if *unbind != "" {
+		found, err := bindings.unbind(normalizeCode(*unbind))
+		if err != nil {
+			log.Fatalf("unbind failed: %v", err)
+		}
+		log.Printf("unbind code=%s found=%v", normalizeCode(*unbind), found)
+		return
+	}
+	bindings.requireSigned = *requireSigned
 
 	rs := newRelayServer(relayConfig{
 		AccessKey:   strings.TrimSpace(*accessKey),
-		ICEServers:  parseICEServers(*stunCSV, *turnURL, *turnUser, *turnPass),
+		ICEServers:  parseSTUNServers(*stunCSV),
+		TURNServers: parseTURNServers(*turnURL, *turnUser, *turnPass),
 		MaxSessions: *maxSess,
+		MaxPerIP:    *maxPerIP,
+
+		TrustedProxies: parseTrustedProxies(*proxies),
+		PublicHosts:    parsePublicHosts(*publicHost),
+		Bindings:       bindings,
 	})
+	if strings.TrimSpace(*publicHost) == "" {
+		log.Printf("cloudrealm-relay: RELAY_PUBLIC_HOST not set, host proofs are not pinned to this server")
+	}
+	bgCtx, bgCancel := context.WithCancel(context.Background())
+	defer bgCancel()
+	bindingsSaved := bindings.run(bgCtx)
+	go rs.runMaintenance(bgCtx)
 
 	srv := &http.Server{
 		Addr:              *listen,
@@ -586,5 +727,7 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(ctx)
+	bgCancel()
+	<-bindingsSaved
 	log.Println("cloudrealm-relay stopped cleanly")
 }

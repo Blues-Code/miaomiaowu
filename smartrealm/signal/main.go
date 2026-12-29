@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -31,12 +32,15 @@ const (
 	maxRegisteredHosts = 4096
 	maxPendingSessions = 2048
 	maxActiveRelays    = 256
-	maxIPRateEntries   = 10000
 	relayIdleTimeout   = 5 * time.Minute
 	relayPairTimeout   = 20 * time.Second
 	sessionTTL         = 2 * time.Minute
 	webSessionMaxTTL   = 12 * time.Hour
 	viewerReadTimeout  = 90 * time.Second
+
+	defaultMaxPerIP      = 64 // 单 IP 同时在线主机数上限;会话取 1/2,中继取 1/4
+	defaultBindingsPath  = "/var/lib/sr-signal/host-bindings.json"
+	bindingTouchInterval = 10 * time.Minute
 )
 
 var defaultSTUNServers = []string{
@@ -69,7 +73,7 @@ type signalMsg struct {
 
 type hostEntry struct {
 	code   string
-	secret string
+	turnOK bool // 设备密钥已验证,可下发 TURN 凭据
 	conn   *websocket.Conn
 	sendCh chan []byte
 	closed chan struct{}
@@ -134,6 +138,7 @@ type pendingSession struct {
 type relaySlot struct {
 	sid       string
 	token     string
+	release   func() // 归还创建者的单 IP 中继名额
 	createdAt time.Time
 	mu        sync.Mutex
 	host      *websocket.Conn
@@ -144,55 +149,32 @@ type relaySlot struct {
 	closed    bool
 }
 
-type rateWindow struct {
-	count int
-	reset time.Time
-}
-
 type signalHub struct {
 	stunServers    []string
 	turnURL        string
 	turnSecret     string
 	trustedProxies []*net.IPNet
+	bindings       *bindingStore
+	publicHosts    map[string]bool
+	maxPerIP       int
+
+	rates      ipRateLimiter
+	hostSlots  ipConcurrency
+	sessSlots  ipConcurrency
+	relaySlots ipConcurrency
 
 	mu           sync.Mutex
 	hosts        map[string]*hostEntry
 	sessions     map[string]*pendingSession
 	relays       map[string]*relaySlot
 	activeRelays int
-	ipRates      map[string]*rateWindow
-}
-
-func parseTrustedProxies(raw string) []*net.IPNet {
-	if strings.TrimSpace(raw) == "" {
-		raw = "127.0.0.1/32,::1/128"
-	}
-	var out []*net.IPNet
-	for _, tok := range strings.Split(raw, ",") {
-		tok = strings.TrimSpace(tok)
-		if tok == "" {
-			continue
-		}
-		if !strings.Contains(tok, "/") {
-			if ip := net.ParseIP(tok); ip != nil {
-				if ip.To4() != nil {
-					tok += "/32"
-				} else {
-					tok += "/128"
-				}
-			}
-		}
-		if _, cidr, err := net.ParseCIDR(tok); err == nil {
-			out = append(out, cidr)
-		}
-	}
-	return out
 }
 
 func newSignalHub(stun []string, turnURL, turnSecret string) *signalHub {
 	if len(stun) == 0 {
 		stun = append([]string(nil), defaultSTUNServers...)
 	}
+	bindings, _ := newBindingStore("", "")
 	return &signalHub{
 		stunServers:    stun,
 		turnURL:        strings.TrimSpace(turnURL),
@@ -201,7 +183,8 @@ func newSignalHub(stun []string, turnURL, turnSecret string) *signalHub {
 		hosts:          map[string]*hostEntry{},
 		sessions:       map[string]*pendingSession{},
 		relays:         map[string]*relaySlot{},
-		ipRates:        map[string]*rateWindow{},
+		bindings:       bindings,
+		maxPerIP:       defaultMaxPerIP,
 	}
 }
 
@@ -226,81 +209,25 @@ func randomHex(n int) string {
 	return hex.EncodeToString(b)
 }
 
-func (h *signalHub) isTrustedProxy(remoteHost string) bool {
-	ip := net.ParseIP(strings.TrimSpace(remoteHost))
-	if ip == nil {
-		return false
-	}
-	for _, cidr := range h.trustedProxies {
-		if cidr.Contains(ip) {
-			return true
-		}
-	}
-	return false
-}
-
-// clientIP only trusts X-Real-IP / X-Forwarded-For when RemoteAddr is a configured
-// trusted local reverse proxy (Caddy on loopback by default), preventing IP spoofing.
 func (h *signalHub) clientIP(r *http.Request) string {
-	peerHost := r.RemoteAddr
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil && host != "" {
-		peerHost = host
-	}
-	if !h.isTrustedProxy(peerHost) {
-		return peerHost
-	}
-	if x := strings.TrimSpace(r.Header.Get("X-Real-IP")); x != "" {
-		if ip := net.ParseIP(x); ip != nil {
-			return ip.String()
-		}
-	}
-	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-		parts := strings.Split(xff, ",")
-		// Walk right-to-left to pick the rightmost untrusted client hop
-		for i := len(parts) - 1; i >= 0; i-- {
-			cand := strings.TrimSpace(parts[i])
-			if ip := net.ParseIP(cand); ip != nil && !h.isTrustedProxy(ip.String()) {
-				return ip.String()
-			}
-		}
-	}
-	return peerHost
+	return clientIPFrom(r, h.trustedProxies)
 }
 
-func (h *signalHub) allowRate(ip string, limit int, window time.Duration) bool {
-	now := time.Now()
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	rw := h.ipRates[ip]
-	if rw == nil || now.After(rw.reset) {
-		if len(h.ipRates) >= maxIPRateEntries {
-			// Sweep expired entries first; if still full, evict a small batch
-			for k, v := range h.ipRates {
-				if now.After(v.reset) {
-					delete(h.ipRates, k)
-				}
-			}
-			if len(h.ipRates) >= maxIPRateEntries {
-				dropped := 0
-				for k := range h.ipRates {
-					delete(h.ipRates, k)
-					dropped++
-					if dropped >= 512 {
-						break
-					}
-				}
-			}
+// dropRelayLocked 移除中继槽并归还单 IP 名额,调用方需持有 h.mu。
+func (h *signalHub) dropRelayLocked(sid string) {
+	if slot := h.relays[sid]; slot != nil {
+		delete(h.relays, sid)
+		if slot.release != nil {
+			slot.release()
 		}
-		h.ipRates[ip] = &rateWindow{count: 1, reset: now.Add(window)}
-		return true
 	}
-	rw.count++
-	return rw.count <= limit
 }
 
-func (h *signalHub) buildICEServers(tag string) []iceServerConfig {
+// buildICEServers 仅在 withTURN=true(主机已通过密钥校验)时附带 TURN 凭据,
+// 避免任何人匿名连接即可领取并盗用 TURN 流量。
+func (h *signalHub) buildICEServers(tag string, withTURN bool) []iceServerConfig {
 	out := []iceServerConfig{{URLs: append([]string(nil), h.stunServers...)}}
-	if h.turnURL != "" && h.turnSecret != "" {
+	if withTURN && h.turnURL != "" && h.turnSecret != "" {
 		expiry := time.Now().Add(2 * time.Hour).Unix()
 		user := fmt.Sprintf("%d:%s", expiry, tag)
 		mac := hmac.New(sha1.New, []byte(h.turnSecret))
@@ -319,6 +246,7 @@ func (h *signalHub) startJanitor(ctx context.Context) {
 	go func() {
 		tk := time.NewTicker(20 * time.Second)
 		defer tk.Stop()
+		var touchedAt time.Time
 		for {
 			select {
 			case <-ctx.Done():
@@ -352,15 +280,19 @@ func (h *signalHub) startJanitor(ctx context.Context) {
 					}
 					rs.mu.Unlock()
 					if stale {
-						delete(h.relays, sid)
+						h.dropRelayLocked(sid)
 					}
 				}
-				for ip, rw := range h.ipRates {
-					if now.After(rw.reset) {
-						delete(h.ipRates, ip)
+				var online []string
+				if now.Sub(touchedAt) >= bindingTouchInterval {
+					touchedAt = now
+					for code := range h.hosts {
+						online = append(online, code)
 					}
 				}
 				h.mu.Unlock()
+				h.rates.prune()
+				h.bindings.touch(online...)
 				for _, v := range staleViewers {
 					v.close()
 				}
@@ -397,7 +329,7 @@ func (h *signalHub) handleHealth(w http.ResponseWriter, r *http.Request) {
 
 func (h *signalHub) handleWS(w http.ResponseWriter, r *http.Request) {
 	ip := h.clientIP(r)
-	if !h.allowRate(ip, 60, time.Minute) {
+	if !h.rates.allow(ip, 60, time.Minute) {
 		http.Error(w, "rate limited", http.StatusTooManyRequests)
 		return
 	}
@@ -432,15 +364,25 @@ func (h *signalHub) handleHostWS(w http.ResponseWriter, r *http.Request, ip stri
 		http.Error(w, "invalid code or secret", http.StatusBadRequest)
 		return
 	}
+	pub, ok := hostKeyFromRequest(r)
+	if !ok {
+		http.Error(w, "invalid host key", http.StatusBadRequest)
+		return
+	}
+	if _, err := h.bindings.claim(code, pub, secret, ipBucket(ip), false); err != nil {
+		log.Printf("signal: host rejected code=%s ip=%s signed=%v: %v", code, ip, pub != nil, err)
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	release := h.hostSlots.acquire(ip, h.maxPerIP)
+	if release == nil {
+		http.Error(w, "too many hosts from this address", http.StatusTooManyRequests)
+		return
+	}
+	defer release()
 
 	h.mu.Lock()
-	if existing, ok := h.hosts[code]; ok {
-		if subtle.ConstantTimeCompare([]byte(existing.secret), []byte(secret)) != 1 {
-			h.mu.Unlock()
-			http.Error(w, "device code conflict", http.StatusConflict)
-			return
-		}
-	} else if len(h.hosts) >= maxRegisteredHosts {
+	if _, exists := h.hosts[code]; !exists && len(h.hosts) >= maxRegisteredHosts {
 		h.mu.Unlock()
 		http.Error(w, "host capacity reached", http.StatusServiceUnavailable)
 		return
@@ -453,34 +395,45 @@ func (h *signalHub) handleHostWS(w http.ResponseWriter, r *http.Request, ip stri
 	}
 	conn.SetReadLimit(maxSignalMsgBytes)
 
+	if pub != nil {
+		if err := challengeHost(r.Context(), conn, code, pub, h.publicHosts); err != nil {
+			log.Printf("signal: host proof failed code=%s ip=%s: %v", code, ip, err)
+			rejectHostWS(conn, errHostProofInvalid)
+			return
+		}
+	}
+	turnOK, err := h.bindings.claim(code, pub, secret, ipBucket(ip), true)
+	if err != nil {
+		rejectHostWS(conn, err)
+		return
+	}
+
 	entry := &hostEntry{
 		code:   code,
-		secret: secret,
+		turnOK: turnOK,
 		conn:   conn,
 		sendCh: make(chan []byte, 64),
 		closed: make(chan struct{}),
 	}
 
-	// Re-verify secret under lock after Accept to close TOCTOU overwrite race
 	h.mu.Lock()
-	if prev, ok := h.hosts[code]; ok {
-		if subtle.ConstantTimeCompare([]byte(prev.secret), []byte(secret)) != 1 {
-			h.mu.Unlock()
-			_ = conn.Close(websocket.StatusPolicyViolation, "device code conflict")
-			return
-		}
-		prev.close()
-	} else if len(h.hosts) >= maxRegisteredHosts {
+	prev := h.hosts[code]
+	if prev == nil && len(h.hosts) >= maxRegisteredHosts {
 		h.mu.Unlock()
 		_ = conn.Close(websocket.StatusTryAgainLater, "host capacity reached")
 		return
 	}
 	h.hosts[code] = entry
 	h.mu.Unlock()
-	log.Printf("signal: host registered code=%s ip=%s", code, ip)
+	if prev != nil {
+		// 关闭握手最长会等待数秒,绝不能在持有 h.mu 时执行
+		go prev.close()
+	}
+	log.Printf("signal: host registered code=%s ip=%s signed=%v", code, ip, pub != nil)
 
 	defer func() {
 		entry.close()
+		h.bindings.touch(code)
 		var droppedViewers []*viewerEntry
 		h.mu.Lock()
 		if h.hosts[code] == entry {
@@ -537,7 +490,7 @@ func (h *signalHub) handleHostWS(w http.ResponseWriter, r *http.Request, ip stri
 	ack, _ := json.Marshal(signalMsg{
 		Type:       "registered",
 		Code:       code,
-		ICEServers: h.buildICEServers(code),
+		ICEServers: h.buildICEServers(code, entry.turnOK),
 	})
 	entry.send(ack)
 
@@ -559,7 +512,7 @@ func (h *signalHub) handleHostWS(w http.ResponseWriter, r *http.Request, ip stri
 			cfgMsg, _ := json.Marshal(signalMsg{
 				Type:       "ice_config",
 				Code:       code,
-				ICEServers: h.buildICEServers(code),
+				ICEServers: h.buildICEServers(code, entry.turnOK),
 			})
 			entry.send(cfgMsg)
 			continue
@@ -620,6 +573,17 @@ func (h *signalHub) handleViewerWS(w http.ResponseWriter, r *http.Request, ip st
 		return
 	}
 
+	release := h.sessSlots.acquire(ip, max(1, h.maxPerIP/2))
+	if release == nil {
+		wctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+		errMsg, _ := json.Marshal(signalMsg{Type: "error", Error: "当前网络发起的远程连接过多，请稍后重试"})
+		_ = conn.Write(wctx, websocket.MessageText, errMsg)
+		cancel()
+		_ = conn.Close(websocket.StatusTryAgainLater, "too many sessions")
+		return
+	}
+	defer release()
+
 	sid := randomHex(12)
 	relayTok := randomHex(18)
 	viewer := &viewerEntry{
@@ -640,6 +604,11 @@ func (h *signalHub) handleViewerWS(w http.ResponseWriter, r *http.Request, ip st
 	sess.lastActive.Store(time.Now().UnixNano())
 
 	h.mu.Lock()
+	if len(h.sessions) >= maxPendingSessions {
+		h.mu.Unlock()
+		_ = conn.Close(websocket.StatusTryAgainLater, "signaling busy")
+		return
+	}
 	h.sessions[sid] = sess
 	h.mu.Unlock()
 
@@ -672,14 +641,13 @@ func (h *signalHub) handleViewerWS(w http.ResponseWriter, r *http.Request, ip st
 		}
 	}()
 
-	iceCfg := h.buildICEServers(sid)
 	incMsg, _ := json.Marshal(signalMsg{
 		Type:       "incoming",
 		Mode:       mode,
 		SessionID:  sid,
 		RelayToken: relayTok,
 		ViewerIP:   ip,
-		ICEServers: iceCfg,
+		ICEServers: h.buildICEServers(sid, host.turnOK),
 	})
 	if !host.send(incMsg) {
 		errMsg, _ := json.Marshal(signalMsg{Type: "error", Error: "目标设备信令通道繁忙，请重试"})
@@ -691,7 +659,7 @@ func (h *signalHub) handleViewerWS(w http.ResponseWriter, r *http.Request, ip st
 		Type:       "session_ready",
 		SessionID:  sid,
 		RelayToken: relayTok,
-		ICEServers: iceCfg,
+		ICEServers: h.buildICEServers(sid, false), // 观看端此时尚未通过主机鉴权
 	})
 	viewer.send(readyMsg)
 
@@ -716,16 +684,22 @@ func (h *signalHub) handleViewerWS(w http.ResponseWriter, r *http.Request, ip st
 			// Lazily allocate a relay slot ONLY when viewer actually falls back from P2P,
 			// preventing P2P handshakes from exhausting relay capacity.
 			h.mu.Lock()
-			if h.activeRelays >= maxActiveRelays {
+			_, exists := h.relays[sid]
+			var relRelease func()
+			if !exists && len(h.relays) < maxActiveRelays {
+				relRelease = h.relaySlots.acquire(ip, max(1, h.maxPerIP/4))
+			}
+			if !exists && relRelease == nil {
 				h.mu.Unlock()
 				errMsg, _ := json.Marshal(signalMsg{Type: "error", SessionID: sid, Error: "国内中继通道当前繁忙，请稍后重试"})
 				viewer.send(errMsg)
 				continue
 			}
-			if _, exists := h.relays[sid]; !exists {
+			if !exists {
 				h.relays[sid] = &relaySlot{
 					sid:       sid,
 					token:     relayTok,
+					release:   relRelease,
 					createdAt: time.Now(),
 					ready:     make(chan struct{}),
 					done:      make(chan struct{}),
@@ -745,7 +719,7 @@ func (h *signalHub) handleViewerWS(w http.ResponseWriter, r *http.Request, ip st
 
 func (h *signalHub) handleRelay(w http.ResponseWriter, r *http.Request) {
 	ip := h.clientIP(r)
-	if !h.allowRate(ip, 60, time.Minute) {
+	if !h.rates.allow(ip, 60, time.Minute) {
 		http.Error(w, "rate limited", http.StatusTooManyRequests)
 		return
 	}
@@ -815,7 +789,7 @@ func (h *signalHub) handleRelay(w http.ResponseWriter, r *http.Request) {
 			slot.mu.Unlock()
 			_ = conn.Close(websocket.StatusNormalClosure, "pair timeout")
 			h.mu.Lock()
-			delete(h.relays, sid)
+			h.dropRelayLocked(sid)
 			h.mu.Unlock()
 			return
 		case <-r.Context().Done():
@@ -823,7 +797,7 @@ func (h *signalHub) handleRelay(w http.ResponseWriter, r *http.Request) {
 			slot.closed = true
 			slot.mu.Unlock()
 			h.mu.Lock()
-			delete(h.relays, sid)
+			h.dropRelayLocked(sid)
 			h.mu.Unlock()
 			return
 		}
@@ -848,7 +822,7 @@ func (h *signalHub) handleRelay(w http.ResponseWriter, r *http.Request) {
 		}
 		close(slot.done)
 		h.mu.Lock()
-		delete(h.relays, sid)
+		h.dropRelayLocked(sid)
 		if h.activeRelays > 0 {
 			h.activeRelays--
 		}
@@ -886,6 +860,7 @@ func (h *signalHub) handleRelay(w http.ResponseWriter, r *http.Request) {
 
 func main() {
 	listenAddr := flag.String("listen", "127.0.0.1:18985", "HTTP listen address")
+	unbind := flag.String("unbind", "", "解除指定设备码的密钥绑定后退出(需先停止服务)")
 	flag.Parse()
 
 	if v := strings.TrimSpace(os.Getenv("SR_SIGNAL_LISTEN")); v != "" {
@@ -899,10 +874,37 @@ func main() {
 			}
 		}
 	}
+	statePath := strings.TrimSpace(os.Getenv("SR_SIGNAL_STATE"))
+	if statePath == "" {
+		statePath = defaultBindingsPath
+	}
+	bindings, err := newBindingStore(statePath, os.Getenv("SR_DEVICE_REGISTRY"))
+	if err != nil {
+		log.Fatalf("sr-signal: %v", err)
+	}
+	if *unbind != "" {
+		found, err := bindings.unbind(normalizeCode(*unbind))
+		if err != nil {
+			log.Fatalf("sr-signal: unbind failed: %v", err)
+		}
+		log.Printf("sr-signal: unbind code=%s found=%v", normalizeCode(*unbind), found)
+		return
+	}
+	bindings.requireSigned = os.Getenv("SR_REQUIRE_SIGNED_HOSTS") == "1"
+
 	hub := newSignalHub(stunList, os.Getenv("SR_TURN_URL"), os.Getenv("SR_TURN_SECRET"))
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	hub.bindings = bindings
+	hub.publicHosts = parsePublicHosts(os.Getenv("SR_SIGNAL_PUBLIC_HOST"))
+	if len(hub.publicHosts) == 0 {
+		log.Printf("sr-signal: SR_SIGNAL_PUBLIC_HOST not set, host proofs are not pinned to this server")
+	}
+	if n, err := strconv.Atoi(strings.TrimSpace(os.Getenv("SR_MAX_PER_IP"))); err == nil && n > 0 {
+		hub.maxPerIP = n
+	}
+	bindingsSaved := bindings.run(ctx)
 	hub.startJanitor(ctx)
 
 	srv := &http.Server{
@@ -921,4 +923,6 @@ func main() {
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("sr-signal fatal: %v", err)
 	}
+	stop()
+	<-bindingsSaved
 }

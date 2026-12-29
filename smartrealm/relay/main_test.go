@@ -15,7 +15,7 @@ import (
 func TestRelayAuthHealthSignalingAndBinaryForwarding(t *testing.T) {
 	rs := newRelayServer(relayConfig{
 		AccessKey:  "my-secret-key-123",
-		ICEServers: parseICEServers("stun:stun.example.com:3478", "", "", ""),
+		ICEServers: parseSTUNServers("stun:stun.example.com:3478"),
 	})
 	ts := httptest.NewServer(rs.Handler())
 	defer ts.Close()
