@@ -537,6 +537,7 @@ function SecurityIntelligencePage() {
   const [hoveredSankeySource, setHoveredSankeySource] = useState<string>('')
   const [hoveredHeatCell, setHoveredHeatCell] = useState<HeatmapCell | null>(null)
   const [dispatchingKey, setDispatchingKey] = useState<string>('')
+  const [dispatchedMap, setDispatchedMap] = useState<Record<string, 'guard' | 'exempt'>>({})
   const [tvMode, setTvMode] = useState(false)
   const [hoveredTrack, setHoveredTrack] = useState<string>('')
   const [expandedDev, setExpandedDev] = useState<string>('')
@@ -833,6 +834,10 @@ function SecurityIntelligencePage() {
         { action, device: item.deviceId.slice(0, 8), target: item.host },
         { timeout: 12000 },
       )
+      setDispatchedMap((prev) => ({
+        ...prev,
+        [`${item.deviceId}:${item.host}`]: action === 'addGuardDomain' ? 'guard' : 'exempt',
+      }))
       toast.success(
         action === 'addGuardDomain'
           ? `已向 ${item.deviceLabel} 下发「锁入固定家宽」：${item.host}`
@@ -1674,13 +1679,21 @@ function SecurityIntelligencePage() {
                   const canExempt = it.category !== 'risk_telemetry' && it.category !== 'ai_core'
                   const guardBusy = dispatchingKey === `${it.deviceId}:${it.host}:addGuardDomain`
                   const exemptBusy = dispatchingKey === `${it.deviceId}:${it.host}:addExemptDomain`
+                  const dispatchedState = dispatchedMap[`${it.deviceId}:${it.host}`]
                   return (
                     <tr key={`${it.deviceId}-${it.track}-${it.host}`}>
                       <td>
                         <div className='flex flex-wrap items-center gap-1.5'>
                           <span className='font-mono text-xs font-bold text-foreground'>{it.host}</span>
                           <span className={s.devCatTag} data-cat={it.category}>{catLabel}</span>
-                          {it.autoHealed && <span className={s.healedTag}>已自动回拉家宽</span>}
+                          {(it.autoHealed || dispatchedState === 'guard') && (
+                            <span className={s.healedTag}>
+                              {dispatchedState === 'guard' ? '已下发锁入家宽' : '已自动回拉家宽'}
+                            </span>
+                          )}
+                          {dispatchedState === 'exempt' && (
+                            <span className={s.devCatTag} data-cat='dev_infra'>已下发放行极速</span>
+                          )}
                         </div>
                       </td>
                       <td>

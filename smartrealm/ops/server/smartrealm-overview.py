@@ -38,6 +38,7 @@ def devices():
 
 # In-memory, short-lived, single delivery. No URLs, shell commands or credentials.
 jobs={}
+fast_jobs={}
 def now():return int(time.time())
 
 _WEB_REMOTE_KEY_PATH = Path("/var/lib/smartrealm-scores/web_remote_sign.key")
@@ -159,10 +160,20 @@ def enqueue(req,files,auth_token=''):
     ident=match[0]
     with guard:
         row=reports.get(ident,{})
-        if now()-row.get('received',0)>130 or 'routes' not in row:return 409
+        if now()-row.get('received',0)>150 or 'routes' not in row:return 409
+        action=req['action']
+        if action in ('addGuardDomain','addExemptDomain'):
+            import re as _re
+            dom=str(req.get('target') or '').strip().lower().lstrip('.').rstrip('.')
+            if not dom or len(dom)>128 or not _re.fullmatch(r'[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?', dom) or '.' not in dom:
+                return 400
+            q=fast_jobs.setdefault(ident,[])
+            if len(q)>=20:return 429
+            q.append(dict(id=secrets.token_hex(12),action=action,target=dom,node='',state='queued',start=now(),until=now()+30))
+            guard.notify_all()
+            return 202
         old=jobs.get(ident,{})
         if old.get('until',0)>now() and old.get('state') in ('queued','working'):return 409
-        action=req['action']
         if action=='fullPath':return path_start(ident)
         if action=='upgrade':
             target_ver=agent_releases.state().get('active','') or ''
@@ -192,14 +203,6 @@ def enqueue(req,files,auth_token=''):
             return 202
         if action in ('migrateCore','startRemote','stopRemote'):
             jobs[ident]=dict(id=secrets.token_hex(12),action=action,target='',node='',state='queued',start=now(),until=now()+45)
-            guard.notify_all()
-            return 202
-        if action in ('addGuardDomain','addExemptDomain'):
-            import re as _re
-            dom=str(req.get('target') or '').strip().lower().lstrip('.').rstrip('.')
-            if not dom or len(dom)>128 or not _re.fullmatch(r'[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?', dom) or '.' not in dom:
-                return 400
-            jobs[ident]=dict(id=secrets.token_hex(12),action=action,target=dom,node='',state='queued',start=now(),until=now()+30)
             guard.notify_all()
             return 202
         if action=='business':return 400
@@ -745,11 +748,25 @@ def control(raw,signature,source=''):
             if m.get('pathVersion')==1 and path_ready(ident):
                 if path_start(ident,automatic=True)==202:path_due[ident]=now()+PATH_INTERVAL
             def ready():
+                fq=fast_jobs.get(ident)
+                while fq and fq[0]['until']<=now():
+                    fq.pop(0)
+                if fq:return True
                 j=jobs.get(ident,{})
                 return j.get('state')=='queued' and j['until']>now()
             if guard.wait_for(ready,timeout=20):
+                fq=fast_jobs.get(ident)
+                while fq and fq[0]['until']<=now():
+                    fq.pop(0)
+                if fq:
+                    fj=fq.pop(0)
+                    fj.update(state='done')
+                    return json.dumps(fj).encode()
                 j=jobs[ident]
-                j.update(state='working',until=now()+95)
+                if j['action'] in ('startRemote','stopRemote','upgrade'):
+                    j.update(state='done',until=now()+5)
+                else:
+                    j.update(state='working',until=now()+95)
                 if j['action']=='fullPath':
                     with closing(sqlite3.connect(SCORES,timeout=3)) as db,db:
                         db.execute('UPDATE probes SET deadline=? WHERE id=?',(j['until'],j['id']))
