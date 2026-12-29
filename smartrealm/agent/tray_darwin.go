@@ -21,6 +21,8 @@ void sr_mac_show_perm_drag_helper(const char *kind, const char *appPath);
 void sr_mac_hide_perm_drag_helper(void);
 void sr_mac_notify(const char *title, const char *body);
 void sr_mac_stop(void);
+void sr_mac_terminate_ready(void);
+int sr_mac_quit_app(int pid);
 */
 import "C"
 import (
@@ -241,6 +243,24 @@ var (
 //export srMacOnRemoteDeskClosed
 func srMacOnRemoteDeskClosed() {
 	go clearAllRemoteDeskSessionsAndNotify()
+}
+
+// srMacShouldTerminate is called on the main thread by applicationShouldTerminate and must not block it.
+//
+//export srMacShouldTerminate
+func srMacShouldTerminate() {
+	go func() {
+		trayMu.Lock()
+		trayActive = false
+		trayMu.Unlock()
+		runAppTerminateHook(appTerminateMaxWait)
+		C.sr_mac_terminate_ready()
+	}()
+}
+
+// quitGUIApp asks a running Mac app to quit normally; false when the PID is not a GUI app.
+func quitGUIApp(pid int) bool {
+	return C.sr_mac_quit_app(C.int(pid)) != 0
 }
 
 func setMacStatusMode(mode int) {

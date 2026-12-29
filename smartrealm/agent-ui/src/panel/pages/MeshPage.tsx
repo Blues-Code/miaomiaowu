@@ -10,6 +10,7 @@ import type {
 } from '../../shared/types';
 import { OsIcon } from '../components/Icons';
 import { CustomSelect } from '../components/CustomSelect';
+import { isShareablePort } from './meshPorts';
 import { SmartRealmFeatureLockCard, isMeshAllowed, shortHostOfURL } from '../components/ProfileGate';
 
 interface MeshPageProps {
@@ -60,6 +61,7 @@ export function MeshPage({
   const [manualLabel, setManualLabel] = useState('');
   const [manualProto, setManualProto] = useState<'http' | 'tcp'>('http');
   const [savingPorts, setSavingPorts] = useState(false);
+  const [savingSettings, setSavingSettings] = useState(false);
 
   // Local inbox directory modal
   const [dropDirModalOpen, setDropDirModalOpen] = useState(false);
@@ -193,7 +195,7 @@ export function MeshPage({
     else if (sendDestPreset === 'custom') {
       const c = sendDestCustom.trim();
       if (!c) {
-        onToast('请输入目标电脑上的保存路径，或选择快捷目录', true);
+        onToast('请输入目标电脑上的子文件夹，或选择快捷目录', true);
         return;
       }
       dest = `custom:${c}`;
@@ -298,8 +300,8 @@ export function MeshPage({
 
   function addManualPort() {
     const portNum = parseInt(manualPort.trim(), 10);
-    if (!Number.isFinite(portNum) || portNum < 1024 || portNum > 65535) {
-      onToast('请输入 1024～65535 之间的端口号', true);
+    if (!isShareablePort(portNum)) {
+      onToast('请输入 1024～65535 之间的端口号，或 22 / 80 / 443', true);
       return;
     }
     if (draftPorts.some((p) => p.port === portNum)) {
@@ -323,6 +325,19 @@ export function MeshPage({
       onToast(e instanceof Error ? e.message : '保存失败', true);
     } finally {
       setSavingPorts(false);
+    }
+  }
+
+  async function saveMeshSettings(patch: { terminal?: boolean; trustSelfHostedUser?: boolean }, okMsg: string) {
+    setSavingSettings(true);
+    try {
+      await apiPost('/api/mesh/settings', patch);
+      onToast(okMsg);
+      onRefresh();
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : '保存失败', true);
+    } finally {
+      setSavingSettings(false);
     }
   }
 
@@ -534,6 +549,50 @@ export function MeshPage({
                 </div>
               </div>
             </div>
+            <div className="switch-row">
+              <div className="switch-meta">
+                <span className="switch-name">允许同账号设备免密打开本机终端</span>
+                <span className="switch-desc">对方须通过设备签名证明属于同一账号；关闭后立即断开正在使用的终端</span>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={!m.terminalDisabled}
+                aria-label="允许同账号设备免密打开本机终端"
+                className={`switch${m.terminalDisabled ? '' : ' on'}`}
+                disabled={savingSettings}
+                onClick={() =>
+                  void saveMeshSettings(
+                    { terminal: !!m.terminalDisabled },
+                    m.terminalDisabled ? '已允许同账号设备打开本机终端' : '已关闭本机免密终端',
+                  )
+                }
+              />
+            </div>
+            {usingCustomMesh ? (
+              <div className="switch-row">
+                <div className="switch-meta">
+                  <span className="switch-name">信任自建组网同一用户</span>
+                  <span className="switch-desc">
+                    自建组网无法核对灵域账号。开启后，自建 Headscale 中与本机同一用户的设备可打开终端并发送文件，请确认该用户下都是你的设备
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={!!m.trustSelfHostedUser}
+                  aria-label="信任自建组网同一用户"
+                  className={`switch${m.trustSelfHostedUser ? ' on' : ''}`}
+                  disabled={savingSettings}
+                  onClick={() =>
+                    void saveMeshSettings(
+                      { trustSelfHostedUser: !m.trustSelfHostedUser },
+                      m.trustSelfHostedUser ? '已停止信任自建组网同一用户' : '已信任自建组网同一用户',
+                    )
+                  }
+                />
+              </div>
+            ) : null}
           </div>
         ) : null}
 
@@ -929,7 +988,7 @@ export function MeshPage({
               <div className="mesh-manual-row">
                 <input
                   type="number"
-                  min={1024}
+                  min={22}
                   max={65535}
                   placeholder="端口 (如 3000)"
                   value={manualPort}
@@ -1025,7 +1084,7 @@ export function MeshPage({
                   { id: 'default', label: '对方默认收件箱' },
                   { id: 'desktop', label: '桌面 (Desktop)' },
                   { id: 'downloads', label: '下载 (Downloads)' },
-                  { id: 'custom', label: '自定义路径' },
+                  { id: 'custom', label: '指定子文件夹' },
                 ] as const
               ).map((opt) => (
                 <button
@@ -1047,14 +1106,14 @@ export function MeshPage({
                   style={{ width: '100%' }}
                   placeholder={
                     (sendModalPeer?.os || '').toLowerCase().includes('win')
-                      ? '例如：D:\\Inbox 或 ~\\Desktop\\work'
-                      : '例如：~/Desktop/work 或 /Users/mac/Projects'
+                      ? '例如：~\\Desktop\\work 或 ~\\Downloads\\资料'
+                      : '例如：~/Desktop/work 或 ~/Downloads/资料'
                   }
                   value={sendDestCustom}
                   onChange={(e) => setSendDestCustom(e.target.value)}
                 />
                 <div style={{ fontSize: 11.5, color: 'var(--text-3)', marginTop: 6 }}>
-                  支持 <code>~</code> 代表对方用户主目录；若目录不存在将自动创建（系统目录受保护不会写入）。
+                  <code>~</code> 代表对方用户主目录。只能选对方的收件箱、桌面、下载及其子文件夹，不存在会自动创建。
                 </div>
               </div>
             ) : null}

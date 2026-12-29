@@ -49,6 +49,9 @@ type trayMeshState struct {
 	Transfers   []meshFileTransferInfo `json:"transfers,omitempty"`
 	DropDir     string                 `json:"dropDir,omitempty"`
 	LastError   string                 `json:"lastError,omitempty"`
+
+	TerminalDisabled    bool `json:"terminalDisabled,omitempty"`
+	TrustSelfHostedUser bool `json:"trustSelfHostedUser,omitempty"`
 }
 
 type trayUpgradeState struct {
@@ -162,6 +165,7 @@ type trayCallbacks struct {
 	OnMeshOpenTerminal    func(peerIP, peerName, peerOS string) (string, int, bool, error)
 	OnMeshSendFile        func(ctx context.Context, peerIP, peerName, fileName, dest string, totalSize int64, body io.Reader) (meshFileTransferInfo, error)
 	OnMeshSetDropDir      func(dir string) (string, error)
+	OnMeshSettings        func(terminal, trustSelfHosted *bool) error
 	OnMeshCancelTransfer  func(id string) bool
 	OnMeshClearTransfers  func()
 	OnMeshRevealPath      func(path string) error

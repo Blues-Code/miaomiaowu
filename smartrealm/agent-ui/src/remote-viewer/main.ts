@@ -999,6 +999,16 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
   async function fetchFreshStatus() {
     try {
       const r = await fetch('/api/status', { cache: 'no-store' });
+      if (r.status === 401 && !wsConnected && !hostKicked) {
+        // 访问令牌已过期或被作废（断线过久、对方修改了访问密码），继续重连不会成功
+        hostKicked = true;
+        if (reconnectTimer) {
+          window.clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
+        srPost({ type: 'sr-bridge-error', error: '远程会话已过期，请重新连接' });
+        return;
+      }
       if (!r.ok) return;
       const tr = r.headers.get('X-SR-Transport') || '';
       if (tr) {
@@ -1192,6 +1202,7 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
         return;
       }
       reconnectTimer = window.setTimeout(connectWS, 1500);
+      fetchFreshStatus();
     };
   }
 

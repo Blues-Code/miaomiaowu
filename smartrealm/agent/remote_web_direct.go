@@ -17,9 +17,9 @@ import (
 
 // hostWebDirectSession handles a mobile/web browser viewer connected directly through
 // sr-signal (?role=viewer&target=<CODE>&mode=web), with:
-//   1. Authentication via either same-account Ed25519 web ticket or 6-char temp / permanent code
-//   2. Primary path: Direct browser WebRTC (H.264/H.265 RTP + Opus Audio + sr-ctrl & sr-move DataChannels)
-//   3. Automatic fallback: 443 WSS /relay carrying nativeRemoteHost adaptive JPEG/Tile frames + control JSON
+//  1. Authentication via either same-account Ed25519 web ticket or 6-char temp / permanent code
+//  2. Primary path: Direct browser WebRTC (H.264/H.265 RTP + Opus Audio + sr-ctrl & sr-move DataChannels)
+//  3. Automatic fallback: 443 WSS /relay carrying nativeRemoteHost adaptive JPEG/Tile frames + control JSON
 type hostWebDirectSession struct {
 	sid       string
 	relayTok  string
@@ -28,6 +28,7 @@ type hostWebDirectSession struct {
 	remoteMgr *RemoteManager
 	sigSend   func(pubSignalMsg)
 	onClose   func(sid string)
+	createdAt time.Time
 
 	mu         sync.Mutex
 	closed     bool
@@ -94,30 +95,10 @@ func (p *PublicRemoteManager) registerHostWebDirectSession(ctx context.Context, 
 		return
 	}
 	p.mu.Lock()
-	authedCount := len(p.hostSess)
-	unauthedTotal := 0
-	unauthedForIP := 0
-	for _, existing := range p.webSess {
-		existing.mu.Lock()
-		isAuthed := existing.authed
-		existing.mu.Unlock()
-		if isAuthed {
-			authedCount++
-		} else {
-			unauthedTotal++
-			if existing.viewerIP == inc.ViewerIP {
-				unauthedForIP++
-			}
-		}
-	}
-	if authedCount >= maxHostPubSessions {
+	evict, errMsg := p.admitHostSessionLocked(inc.ViewerIP)
+	if errMsg != "" {
 		p.mu.Unlock()
-		sendMsg(pubSignalMsg{Type: "error", SessionID: inc.SessionID, Error: "目标设备并发远控连接数已达上限，请稍后重试"})
-		return
-	}
-	if unauthedForIP >= 2 || unauthedTotal >= 6 {
-		p.mu.Unlock()
-		sendMsg(pubSignalMsg{Type: "error", SessionID: inc.SessionID, Error: "当前等待验证的连接过多，请稍后重试"})
+		sendMsg(pubSignalMsg{Type: "error", SessionID: inc.SessionID, Error: errMsg})
 		return
 	}
 	var ws *hostWebDirectSession
@@ -135,9 +116,13 @@ func (p *PublicRemoteManager) registerHostWebDirectSession(ctx context.Context, 
 			}
 			p.mu.Unlock()
 		},
+		createdAt: time.Now(),
 	}
 	p.webSess[inc.SessionID] = ws
 	p.mu.Unlock()
+	if evict != nil {
+		evict()
+	}
 
 	// Safety cleanup if client never completes web_auth within 45s (notify viewer before closing!)
 	go func() {
@@ -187,7 +172,7 @@ func (p *PublicRemoteManager) handleHostWebAuth(ctx context.Context, ws *hostWeb
 		req.Code = m.Code
 	}
 
-	clientKey := ws.viewerIP
+	clientKey := publicClientKey(ws.viewerIP)
 	if clientKey == "" {
 		clientKey = "web"
 	}
@@ -223,7 +208,7 @@ func (p *PublicRemoteManager) handleHostWebAuth(ctx context.Context, ws *hostWeb
 
 	// 2. Manual 6-char temporary code or permanent password
 	if !authed && strings.TrimSpace(req.Code) != "" {
-		_, _, rem, lockS, ok := ws.remoteMgr.VerifyAccessCode(clientKey, req.Code)
+		_, rem, lockS, busy, ok := ws.remoteMgr.VerifyPublicAccessCode(ctx, clientKey, req.Code)
 		if ok {
 			authed = true
 			authMode = "code"
@@ -231,7 +216,9 @@ func (p *PublicRemoteManager) handleHostWebAuth(ctx context.Context, ws *hostWeb
 		} else {
 			remaining = rem
 			lockedSecs = lockS
-			if lockS > 0 {
+			if busy {
+				errMsg = "上一次验证尚未完成，请稍候再试"
+			} else if lockS > 0 {
 				errMsg = fmt.Sprintf("验证码连续错误过多，请 %d 秒后重试", lockS)
 			} else {
 				errMsg = fmt.Sprintf("验证码错误，还可尝试 %d 次", rem)
@@ -355,6 +342,45 @@ func (p *PublicRemoteManager) handleHostWebAuth(ctx context.Context, ws *hostWeb
 		Payload:   helloRaw,
 	})
 	log.Printf("public-remote: web direct session authenticated (sid=%s mode=%s viewer=%s)", ws.sid, authMode, clientKey)
+	go ws.reapWhenPeerGone(sess)
+}
+
+// webPeerGoneTimeout 是浏览器会话没有任何可用 WebRTC 连接时的最长保留时间;测试中会缩短。
+var webPeerGoneTimeout = 60 * time.Second
+
+// reapWhenPeerGone 回收浏览器端已离开的会话。正常情况下由信令服务器转发 close,
+// 但信令重启或主机断网重连后,服务器已不认识旧会话,必须由主机自行发现并清理,
+// 否则屏幕采集、静音、分辨率与自动锁屏都不会恢复。
+func (w *hostWebDirectSession) reapWhenPeerGone(sess *nativeViewerSession) {
+	tk := time.NewTicker(max(webPeerGoneTimeout/12, 20*time.Millisecond))
+	defer tk.Stop()
+	lastAlive := time.Now()
+	for {
+		select {
+		case <-sess.ctx.Done():
+			w.mu.Lock()
+			current := !w.closed && w.sess == sess
+			w.mu.Unlock()
+			if current {
+				w.closeWithNotify(true, "远程会话已结束")
+			}
+			return
+		case <-tk.C:
+		}
+		w.mu.Lock()
+		done := w.closed || w.inRelay || w.sess != sess
+		w.mu.Unlock()
+		if done {
+			return
+		}
+		if p := sess.getRTCPeer(); p != nil && p.connected.Load() {
+			lastAlive = time.Now()
+		} else if time.Since(lastAlive) >= webPeerGoneTimeout {
+			log.Printf("public-remote: web session reaped, viewer gone (sid=%s)", w.sid)
+			w.closeWithNotify(true, "连接已中断，请重新连接")
+			return
+		}
+	}
 }
 
 func (p *PublicRemoteManager) handleHostWebOffer(ctx context.Context, ws *hostWebDirectSession, sdpStr, codecPref string) {
@@ -401,7 +427,7 @@ func (p *PublicRemoteManager) startHostWebRelayFallback(ctx context.Context, ws 
 		p.wsBaseURL(),
 		url.QueryEscape(ws.sid),
 	)
-	hdr := http.Header{"X-SR-Relay-Token": []string{ws.relayTok}}
+	hdr := p.relayAuthHeaders(http.Header{"X-SR-Relay-Token": []string{ws.relayTok}})
 	dctx, dcancel := context.WithTimeout(ctx, 15*time.Second)
 	conn, _, err := websocket.Dial(dctx, relayURL, &websocket.DialOptions{HTTPHeader: hdr, HTTPClient: directWSHTTPClient()})
 	dcancel()

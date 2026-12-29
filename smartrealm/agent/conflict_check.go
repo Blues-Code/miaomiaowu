@@ -361,11 +361,10 @@ func (m *CoreManager) managedMihomoPID() int {
 		return pid
 	}
 	m.mu.Unlock()
-	raw, err := os.ReadFile(m.pidFilePath())
-	if err != nil {
+	pid := m.readCorePIDFile()
+	if pid <= 0 || !m.isManagedCorePath(processExePath(pid, scanOSProcessTree())) {
 		return 0
 	}
-	pid, _ := strconv.Atoi(strings.TrimSpace(string(raw)))
 	return pid
 }
 
@@ -519,6 +518,18 @@ type KillCompetingResult struct {
 	Conflicts ProxyConflictReport `json:"conflicts"`
 }
 
+// repairSystemProxyAfterKill points the OS proxy back to the built-in core when it is in use; otherwise it only
+// removes a leftover setting whose loopback port died with the third-party client.
+func (m *CoreManager) repairSystemProxyAfterKill(useOwn, managedEnabled bool) {
+	if !useOwn {
+		clearDeadLoopbackSystemProxy(!managedEnabled)
+		return
+	}
+	if enabled, host, port := readSystemProxyStateFn(); enabled && !isOwnLoopbackProxy(host, port) {
+		_ = setSystemProxyFn(true, "127.0.0.1", managedMixedPort)
+	}
+}
+
 // KillCompetingProxyProcs terminates detected competing third-party proxy processes safely.
 // When targetPID > 0, it strictly verifies that the PID matches a classified competing proxy
 // (and kills all processes sharing that same competing proxy name, e.g., GUI + core child)
@@ -532,6 +543,7 @@ func (m *CoreManager) KillCompetingProxyProcs(targetPID int) (KillCompetingResul
 	coreDir := m.coreDir()
 	coreRunning := m.running
 	wantSys := m.sysProxyOn
+	managedEnabled := m.cfg != nil && m.cfg.ManagedEnabled
 	m.mu.Unlock()
 
 	selfPID := os.Getpid()
@@ -539,11 +551,7 @@ func (m *CoreManager) KillCompetingProxyProcs(targetPID int) (KillCompetingResul
 	procs := scanOSProcessTree()
 
 	// Build candidate list strictly from classifyCompetingProxyProc matches.
-	type candidate struct {
-		pid  int
-		name string
-	}
-	var allCandidates []candidate
+	var allCandidates []competingTarget
 	targetName := ""
 	for pid, p := range procs {
 		if pid <= 0 || pid == selfPID || (managedPID > 0 && pid == managedPID) {
@@ -553,13 +561,13 @@ func (m *CoreManager) KillCompetingProxyProcs(targetPID int) (KillCompetingResul
 		if !ok {
 			continue
 		}
-		allCandidates = append(allCandidates, candidate{pid: pid, name: name})
+		allCandidates = append(allCandidates, competingTarget{pid: pid, name: name})
 		if targetPID > 0 && pid == targetPID {
 			targetName = name
 		}
 	}
 
-	var targets []candidate
+	var targets []competingTarget
 	if targetPID > 0 {
 		if targetName == "" {
 			rep := m.DetectProxyConflicts(true)
@@ -586,41 +594,36 @@ func (m *CoreManager) KillCompetingProxyProcs(targetPID int) (KillCompetingResul
 		return targets[i].pid < targets[j].pid
 	})
 
+	// Quit first so the client can restore the system proxy / TUN routes it changed; kill only what is left.
+	left := stopCompetingProcs(targets, competingProcOps{
+		alive: func(t competingTarget) bool {
+			p, ok := scanOSProcessTree()[t.pid]
+			if !ok {
+				return false
+			}
+			name, ok := classifyCompetingProxyProc(p, coreDir)
+			return ok && name == t.name
+		},
+		quitApp: quitGUIApp,
+		term:    terminatePID,
+		kill:    killPID,
+		sleep:   time.Sleep,
+	})
 	var res KillCompetingResult
+	stillAlive := make(map[int]bool, len(left))
+	for _, t := range left {
+		stillAlive[t.pid] = true
+		res.Failed = append(res.Failed, fmt.Sprintf("%s (PID %d)", t.name, t.pid))
+	}
 	killedNamesSeen := make(map[string]bool)
 	for _, t := range targets {
-		proc, err := os.FindProcess(t.pid)
-		if err != nil {
-			res.Failed = append(res.Failed, fmt.Sprintf("%s (PID %d)", t.name, t.pid))
-			continue
-		}
-		if err := proc.Kill(); err != nil {
-			// Ignore already-exited errors gracefully
-			if !strings.Contains(strings.ToLower(err.Error()), "finished") && !strings.Contains(strings.ToLower(err.Error()), "no such process") {
-				res.Failed = append(res.Failed, fmt.Sprintf("%s (PID %d)", t.name, t.pid))
-				continue
-			}
-		}
-		if !killedNamesSeen[t.name] {
+		if !stillAlive[t.pid] && !killedNamesSeen[t.name] {
 			killedNamesSeen[t.name] = true
 			res.Killed = append(res.Killed, t.name)
 		}
 	}
 
-	// Give OS a brief moment to reap killed processes & release proxy ports/settings.
-	time.Sleep(350 * time.Millisecond)
-
-	// If built-in core is running and system proxy was hijacked, auto-restore it cleanly.
-	if coreRunning {
-		sysEn, sysHost, sysPort := readSystemProxyState()
-		if sysEn && !isOwnLoopbackProxy(sysHost, sysPort) {
-			if wantSys {
-				_ = setSystemProxy(true, "127.0.0.1", managedMixedPort)
-			} else {
-				_ = setSystemProxy(false, "", 0)
-			}
-		}
-	}
+	m.repairSystemProxyAfterKill(coreRunning && wantSys, managedEnabled)
 
 	if len(res.Killed) > 0 {
 		m.recordSecurityEvent("guard", "ok", "已结束外部代理进程", "已终止："+strings.Join(res.Killed, "、"))

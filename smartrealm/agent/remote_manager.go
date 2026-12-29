@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -23,25 +24,8 @@ import (
 
 const remoteDirectPort = 7444
 
-type sameAccountAuthSpec struct {
-	DeviceID   string
-	PrivateKey ed25519.PrivateKey
-}
-
 func sameAccountAuthMessage(targetDeviceID, viewerDeviceID, nonce string) string {
 	return "sr-same-acct-v1:" + strings.TrimSpace(targetDeviceID) + ":" + strings.TrimSpace(viewerDeviceID) + ":" + strings.TrimSpace(nonce)
-}
-
-func (s *sameAccountAuthSpec) Sign(targetDeviceID, nonce string) (string, bool) {
-	if s == nil || strings.TrimSpace(s.DeviceID) == "" || len(s.PrivateKey) != ed25519.PrivateKeySize {
-		return "", false
-	}
-	if strings.TrimSpace(targetDeviceID) == "" || strings.TrimSpace(nonce) == "" {
-		return "", false
-	}
-	msg := sameAccountAuthMessage(targetDeviceID, s.DeviceID, nonce)
-	sig := ed25519.Sign(s.PrivateKey, []byte(msg))
-	return base64.StdEncoding.EncodeToString(sig), true
 }
 
 type remoteAssistStatus struct {
@@ -95,6 +79,7 @@ type RemoteManager struct {
 	authNonces      map[string]time.Time
 	webRemotePubKey ed25519.PublicKey
 	webRemoteNonces map[string]time.Time
+	codeGuard       publicCodeGuard
 	peerPubKeyFn    func(deviceID string) (ed25519.PublicKey, bool)
 	onStateChange   func()
 }
@@ -483,6 +468,22 @@ func (r *RemoteManager) IssueSameAccountMeshTicket() (string, bool) {
 // belonging to the same SmartRealm account (works over both Mesh AND Public WebRTC P2P/443 Relay)
 // without touching or burning the 6-char temporary verification code.
 func (r *RemoteManager) VerifySameAccountProof(clientKey, viewerDeviceID, nonce, sigB64 string) (string, bool) {
+	return r.verifySameAccountProof(clientKey, viewerDeviceID, nonce, sigB64, func(hostDeviceID string) []byte {
+		return []byte(sameAccountAuthMessage(hostDeviceID, strings.TrimSpace(viewerDeviceID), strings.TrimSpace(nonce)))
+	})
+}
+
+// VerifySameAccountProofV2 与 v1 相同,但签名必须绑定到当前加密通道(公网通道只接受此版本)。
+func (r *RemoteManager) VerifySameAccountProofV2(clientKey, viewerDeviceID, nonce, sigB64 string, binding []byte) (string, bool) {
+	if len(binding) == 0 {
+		return "", false
+	}
+	return r.verifySameAccountProof(clientKey, viewerDeviceID, nonce, sigB64, func(hostDeviceID string) []byte {
+		return sameAccountAuthMessageV2(hostDeviceID, viewerDeviceID, nonce, binding)
+	})
+}
+
+func (r *RemoteManager) verifySameAccountProof(clientKey, viewerDeviceID, nonce, sigB64 string, message func(hostDeviceID string) []byte) (string, bool) {
 	viewerDeviceID = strings.TrimSpace(viewerDeviceID)
 	nonce = strings.TrimSpace(nonce)
 	sigB64 = strings.TrimSpace(sigB64)
@@ -529,8 +530,7 @@ func (r *RemoteManager) VerifySameAccountProof(clientKey, viewerDeviceID, nonce,
 	if err != nil || len(sig) != ed25519.SignatureSize {
 		return "", false
 	}
-	msg := sameAccountAuthMessage(hostDeviceID, viewerDeviceID, nonce)
-	if !ed25519.Verify(pub, []byte(msg), sig) {
+	if !ed25519.Verify(pub, message(hostDeviceID), sig) {
 		r.mu.Lock()
 		st := r.authFails[clientKey]
 		if st == nil {
@@ -607,14 +607,20 @@ func (r *RemoteManager) SetPermanentPassword(enabled bool, plain string) error {
 		}
 		r.cfg.RemotePermEnabled = enabled
 	}
-	return saveConfig(r.cfgPath, r.cfg)
+	err := saveConfig(r.cfgPath, r.cfg)
+	if r.host != nil {
+		r.host.RevokeViewerAccess()
+	}
+	return err
 }
 
 // SetSecurityPolicy saves same-account passwordless toggle and temporary code rotation policy.
 func (r *RemoteManager) SetSecurityPolicy(sameAccountNoCode *bool, rotatePolicy string) error {
 	r.mu.Lock()
+	accessChanged := false
 	if sameAccountNoCode != nil {
 		v := *sameAccountNoCode
+		accessChanged = v != r.effectiveSameAccountNoCodeLocked()
 		r.cfg.RemoteSameAccountNoCode = &v
 	}
 	if p := strings.ToLower(strings.TrimSpace(rotatePolicy)); p == "afteruse" || p == "manual" || p == "onstart" || p == "hourly" {
@@ -622,6 +628,9 @@ func (r *RemoteManager) SetSecurityPolicy(sameAccountNoCode *bool, rotatePolicy 
 	}
 	err := saveConfig(r.cfgPath, r.cfg)
 	running := r.running
+	if accessChanged && r.host != nil {
+		r.host.RevokeViewerAccess()
+	}
 	r.mu.Unlock()
 	if err == nil {
 		if running {
@@ -745,6 +754,101 @@ func (r *RemoteManager) VerifyAccessCode(clientKey, code string) (redeemTicket s
 		return "", false, 0, 60, false
 	}
 	return "", false, 5 - st.count, 0, false
+}
+
+const (
+	publicCodeFreeFails  = 10               // 低于此累计失败数不减速
+	publicCodeFailDecay  = 30 * time.Second // 每 30 秒消退一次失败计数
+	publicCodeMaxTracked = 80
+)
+
+// publicCodeMaxDelay 必须小于观看端 /sr-auth 的 10 秒请求超时;测试中会缩短。
+var publicCodeMaxDelay = 6 * time.Second
+
+// publicCodeGuard 对来自公网的验证码尝试做全局减速。攻击者更换 IP 可以绕过单 IP 锁定,
+// 因此按全局失败次数逐步增加每次校验的等待时间,并限制同一来源同时只能有一次校验。
+// 只减速、从不拒绝:机主输入正确验证码最多多等几秒,不会被他人锁在门外;同账号免密不受影响。
+type publicCodeGuard struct {
+	mu       sync.Mutex
+	fails    int
+	decayAt  time.Time
+	inFlight map[string]bool
+}
+
+func (g *publicCodeGuard) decayLocked(now time.Time) {
+	if n := int(now.Sub(g.decayAt) / publicCodeFailDecay); n > 0 {
+		g.fails = max(0, g.fails-n)
+		g.decayAt = g.decayAt.Add(time.Duration(n) * publicCodeFailDecay)
+	}
+}
+
+func (g *publicCodeGuard) delayLocked() time.Duration {
+	over := g.fails - publicCodeFreeFails
+	if over <= 0 {
+		return 0
+	}
+	return min(publicCodeMaxDelay, publicCodeMaxDelay*time.Duration(over)/20)
+}
+
+func (g *publicCodeGuard) recordFailure() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := time.Now()
+	if g.fails == 0 {
+		g.decayAt = now
+	}
+	g.decayLocked(now)
+	g.fails = min(g.fails+1, publicCodeMaxTracked)
+}
+
+// publicClientKey 归一化公网来源,IPv6 按 /64 归并,避免用户自行更换后缀绕过锁定。
+func publicClientKey(viewerIP string) string {
+	viewerIP = strings.TrimSpace(viewerIP)
+	ip := net.ParseIP(viewerIP)
+	if ip == nil || ip.To4() != nil {
+		return viewerIP
+	}
+	return ip.Mask(net.CIDRMask(64, 128)).String() + "/64"
+}
+
+// VerifyPublicAccessCode 是公网通道(P2P / 中继 / 浏览器)的验证码入口,在 VerifyAccessCode 之上增加全局减速。
+// busy=true 表示同一来源已有一次校验正在进行。
+func (r *RemoteManager) VerifyPublicAccessCode(ctx context.Context, viewerIP, code string) (ticket string, remaining, lockedSecs int, busy, ok bool) {
+	key := publicClientKey(viewerIP)
+	g := &r.codeGuard
+	g.mu.Lock()
+	if g.inFlight[key] {
+		g.mu.Unlock()
+		return "", 0, 0, true, false
+	}
+	if g.inFlight == nil {
+		g.inFlight = map[string]bool{}
+	}
+	g.inFlight[key] = true
+	g.decayLocked(time.Now())
+	delay := g.delayLocked()
+	g.mu.Unlock()
+	defer func() {
+		g.mu.Lock()
+		delete(g.inFlight, key)
+		g.mu.Unlock()
+	}()
+
+	if delay > 0 {
+		t := time.NewTimer(delay)
+		defer t.Stop()
+		select {
+		case <-t.C:
+		case <-ctx.Done():
+			return "", 0, 0, true, false
+		}
+	}
+	ticket, _, remaining, lockedSecs, ok = r.VerifyAccessCode(key, code)
+	// 已处于锁定期的重试没有真正比对验证码,不计入全局失败
+	if !ok && strings.TrimSpace(code) != "" && (lockedSecs == 0 || lockedSecs == 60) {
+		g.recordFailure()
+	}
+	return ticket, remaining, lockedSecs, false, ok
 }
 
 func (r *RemoteManager) setErr(err error) {

@@ -22,29 +22,28 @@ import (
 )
 
 func TestAuditLocalVersionServerCORSRejectsSpoofedLocalhost(t *testing.T) {
-	allowed := []string{
-		"http://localhost:3000",
-		"http://127.0.0.1:28931",
-		"https://localhost",
-		"http://[::1]:8080",
+	var upgrades int
+	h := newLocalVersionHandler("tok", nil, &AgentConfig{Server: "https://site.example/"}, "m", "u", nil, nil, nil, func(string) { upgrades++ })
+	post := func(origin string) int {
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:28931/upgrade", strings.NewReader(`{"target":"v99.0.0"}`))
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
 	}
-	for _, o := range allowed {
-		if !isLoopbackHTTPOrigin(o) {
-			t.Fatalf("expected loopback origin %q to be allowed", o)
+	// Loopback origins are blocked too: any local dev server or forwarded mesh port is such an origin.
+	for _, o := range []string{
+		"", "null", "http://localhost:3000", "http://127.0.0.1:28931", "https://localhost", "http://[::1]:8080",
+		"http://localhost.evil.com", "http://127.0.0.1.attacker.io:28931", "https://site.example.evil.com", "http://site.example",
+	} {
+		if code := post(o); code != http.StatusForbidden {
+			t.Fatalf("origin %q got HTTP %d, want 403", o, code)
 		}
 	}
-	blocked := []string{
-		"",
-		"http://localhost.evil.com",
-		"http://127.0.0.1.attacker.io:28931",
-		"https://evil-localhost.example",
-		"file:///etc/passwd",
-		"javascript:alert(1)",
-	}
-	for _, o := range blocked {
-		if isLoopbackHTTPOrigin(o) {
-			t.Fatalf("expected spoofed/non-loopback origin %q to be rejected", o)
-		}
+	if code := post("https://site.example"); code != http.StatusAccepted || upgrades != 1 {
+		t.Fatalf("the SmartRealm site itself must keep working: HTTP %d, upgrades=%d", code, upgrades)
 	}
 }
 

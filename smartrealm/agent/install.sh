@@ -18,6 +18,7 @@ CLASH_API=""
 CLASH_SECRET=""
 PROXY_URL=""
 NO_RUN=0
+ALLOW_DOWNGRADE="${SR_ALLOW_DOWNGRADE:-0}"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -28,6 +29,7 @@ while [ $# -gt 0 ]; do
     --clash-secret) CLASH_SECRET="${2:-}"; shift 2 ;;
     --proxy) PROXY_URL="${2:-}"; shift 2 ;;
     --no-run) NO_RUN=1; shift ;;
+    --allow-downgrade) ALLOW_DOWNGRADE=1; shift ;;
     *) shift ;;
   esac
 done
@@ -135,6 +137,37 @@ PYEOF
   return 1
 }
 
+# Refuse replayed older releases: they are validly signed but may bring back fixed vulnerabilities.
+agent_version() {
+  "$1" version 2>/dev/null | sed -n 's/^smartrealm-agent v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -n 1
+}
+version_older() { # version_older A B -> true if A < B
+  awk -v a="$1" -v b="$2" 'BEGIN { split(a, x, "."); split(b, y, "."); for (i = 1; i <= 3; i++) { if (x[i]+0 < y[i]+0) exit 0; if (x[i]+0 > y[i]+0) exit 1 } exit 1 }'
+}
+check_downgrade() { # check_downgrade <verified new binary> <config file>
+  local new cur
+  new="$(agent_version "$1" || true)"
+  if [ -z "$new" ]; then
+    echo "ERROR: verified binary does not report a version; refusing to install." >&2
+    return 1
+  fi
+  [ -x "$TARGET" ] || return 0
+  cur="$(agent_version "$TARGET" || true)"
+  [ -n "$cur" ] || return 0
+  version_older "$new" "$cur" || return 0
+  if [ "$ALLOW_DOWNGRADE" = "1" ]; then
+    echo "      Downgrade v${cur} -> v${new} explicitly allowed."
+    return 0
+  fi
+  # A deliberate admin rollback: the server confirms (device-signed request) that it publishes this version.
+  if "$TARGET" release-allowed --config "$2" --version "v${new}" >/dev/null 2>&1; then
+    echo "      Server confirmed rollback v${cur} -> v${new}."
+    return 0
+  fi
+  echo "ERROR: Refusing downgrade v${cur} -> v${new}. Pass --allow-downgrade or set SR_ALLOW_DOWNGRADE=1 to override." >&2
+  return 1
+}
+
 echo "[1/4] Downloading signed manifest & offline Ed25519 signature ..."
 curl -fsSL "$SUM_URL" -o "$SUMS_FILE"
 curl -fsSL "$SIG_URL" -o "$SIG_FILE"
@@ -167,8 +200,12 @@ if [ "$ACTUAL" != "$EXPECTED" ]; then
 fi
 echo "      SHA256 verified OK."
 
-chmod 755 "$TMP"
-mv -f "$TMP" "$TARGET"
+STAGED="${TARGET}.new"
+trap 'rm -rf "$WORK_DIR"; rm -f "$STAGED"' EXIT
+mv -f "$TMP" "$STAGED"
+chmod 755 "$STAGED"
+check_downgrade "$STAGED" "${HOME}/.cloudrealm/config.json" || exit 1
+mv -f "$STAGED" "$TARGET"
 echo "      Installed to ${TARGET}"
 
 echo "[4/4] Enrolling device with SmartRealm ..."

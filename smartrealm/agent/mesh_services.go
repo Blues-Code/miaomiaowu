@@ -117,6 +117,8 @@ type meshServiceState struct {
 	forwards      map[string]*activePortForward
 	sshBridges    map[string]*activePortForward
 	termTickets   map[string]meshTermTicket
+	challenges    map[string]meshChallenge
+	sshConns      map[net.Conn]struct{}
 	transfers     []*activeTransferEntry
 	transfersByID map[string]*activeTransferEntry
 }
@@ -127,6 +129,8 @@ func newMeshServiceState() *meshServiceState {
 		forwards:      map[string]*activePortForward{},
 		sshBridges:    map[string]*activePortForward{},
 		termTickets:   map[string]meshTermTicket{},
+		challenges:    map[string]meshChallenge{},
+		sshConns:      map[net.Conn]struct{}{},
 		transfersByID: map[string]*activeTransferEntry{},
 	}
 }
@@ -138,11 +142,11 @@ func randomMeshID(prefix string) string {
 }
 
 func isReservedAgentPort(port int) bool {
-	if port < 1024 || port > 65535 {
+	if port > 65535 || (port < 1024 && port != 22 && port != 80 && port != 443) {
 		return true
 	}
 	switch port {
-	case managedMixedPort, meshSocksPort, meshServicePort, meshSSHPort, remoteDirectPort:
+	case localStatusPort, managedCtrlPort, managedMixedPort, meshSocksPort, meshServicePort, meshSSHPort, remoteDirectPort:
 		return true
 	}
 	return false
@@ -180,6 +184,16 @@ func sanitizeSharedPorts(in []meshSharedPort) []meshSharedPort {
 
 func defaultPortLabel(port int) string {
 	switch port {
+	case 22:
+		return "SSH 登录"
+	case 80:
+		return "HTTP 网站"
+	case 443:
+		return "HTTPS 网站"
+	case 3389:
+		return "Windows 远程桌面"
+	case 5900:
+		return "屏幕共享"
 	case 3000:
 		return "Web 应用"
 	case 3001:
@@ -217,7 +231,7 @@ func defaultPortLabel(port int) string {
 
 func defaultPortProto(port int) string {
 	switch port {
-	case 3306, 5432, 6379:
+	case 22, 3306, 3389, 5432, 5900, 6379:
 		return "tcp"
 	default:
 		return "http"
@@ -237,7 +251,7 @@ func isLocalPortListening(port int) bool {
 
 // DiscoverLocalPorts probes common local development & AI service ports in parallel (<150ms).
 func (m *MeshManager) DiscoverLocalPorts() []meshLocalPortCandidate {
-	common := []int{3000, 3001, 4000, 5000, 5173, 5174, 7860, 8000, 8080, 8081, 8443, 8888, 9000, 11434, 18789, 5432, 3306, 6379}
+	common := []int{3000, 3001, 4000, 5000, 5173, 5174, 7860, 8000, 8080, 8081, 8443, 8888, 9000, 11434, 18789, 5432, 3306, 6379, 22, 80, 443, 3389, 5900}
 	sharedMap := map[int]meshSharedPort{}
 	for _, sp := range m.GetSharedPorts() {
 		sharedMap[sp.Port] = sp
@@ -307,6 +321,9 @@ func (m *MeshManager) isDynamicSharedPort(port uint16) bool {
 		return false
 	}
 	p := int(port)
+	if isReservedAgentPort(p) { // config.json may predate a newly reserved port
+		return false
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, sp := range m.cfg.MeshSharedPorts {
@@ -565,45 +582,76 @@ func (m *MeshManager) SetDropDir(raw string) (string, error) {
 }
 
 // resolveDropTargetDir maps a sender-specified destination ("default", "desktop", "downloads", or custom path)
-// to a concrete local directory on the receiver.
-func (m *MeshManager) resolveDropTargetDir(dest string) string {
+// to a concrete local directory on the receiver. The sender may only pick folders inside the inbox, Desktop
+// or Downloads: anything else could plant files that run automatically (shell profiles, autostart, repos).
+func (m *MeshManager) resolveDropTargetDir(dest string) (string, error) {
 	dest = strings.TrimSpace(dest)
 	home, _ := os.UserHomeDir()
 	switch strings.ToLower(dest) {
 	case "", "default":
-		return m.EffectiveDropDir()
-	case "desktop":
-		if home != "" {
-			return filepath.Join(home, "Desktop")
+		return m.EffectiveDropDir(), nil
+	case "desktop", "downloads":
+		if home == "" {
+			return m.EffectiveDropDir(), nil
 		}
-		return m.EffectiveDropDir()
-	case "downloads":
-		if home != "" {
-			return filepath.Join(home, "Downloads")
+		if strings.EqualFold(dest, "desktop") {
+			return filepath.Join(home, "Desktop"), nil
 		}
-		return m.EffectiveDropDir()
-	default:
-		if len(dest) >= 7 && strings.EqualFold(dest[:7], "custom:") {
-			dest = strings.TrimSpace(dest[7:])
-		}
-		if dest == "" || isUnsafeRawPath(dest) {
-			return m.EffectiveDropDir()
-		}
-		resolved := expandHomePath(dest)
-		if resolved == "" || isUnsafeRawPath(resolved) {
-			return m.EffectiveDropDir()
-		}
-		if !filepath.IsAbs(resolved) {
-			if home == "" {
-				return m.EffectiveDropDir()
-			}
-			resolved = filepath.Join(home, resolved)
-		}
-		if isBlockedDropSystemPath(resolved) {
-			return m.EffectiveDropDir()
-		}
-		return resolved
+		return filepath.Join(home, "Downloads"), nil
 	}
+	if len(dest) >= 7 && strings.EqualFold(dest[:7], "custom:") {
+		dest = strings.TrimSpace(dest[7:])
+	}
+	if dest == "" {
+		return m.EffectiveDropDir(), nil
+	}
+	errOutside := errors.New("对方只接受保存到收件箱、桌面或下载文件夹（含其子文件夹），请更换保存位置")
+	if isUnsafeRawPath(dest) {
+		return "", errOutside
+	}
+	resolved := expandHomePath(dest)
+	if resolved == "" || isUnsafeRawPath(resolved) {
+		return "", errOutside
+	}
+	if !filepath.IsAbs(resolved) {
+		if home == "" {
+			return "", errOutside
+		}
+		resolved = filepath.Join(home, resolved)
+	}
+	if isBlockedDropSystemPath(resolved) {
+		return "", errOutside
+	}
+	real := resolveDeepestExistingSymlink(resolved)
+	inbox := m.EffectiveDropDir()
+	roots := []string{inbox}
+	if home != "" {
+		roots = append(roots, filepath.Join(home, "Desktop"), filepath.Join(home, "Downloads"))
+	}
+	for _, root := range roots {
+		realRoot := resolveDeepestExistingSymlink(root)
+		rel, ok := relWithinRoot(realRoot, real)
+		if !ok {
+			continue
+		}
+		if rel == "." {
+			return resolved, nil
+		}
+		// An inbox set to the home folder (or above it) must not open the whole home to senders.
+		if home != "" {
+			if _, wide := relWithinRoot(realRoot, resolveDeepestExistingSymlink(home)); wide {
+				continue
+			}
+		}
+		hidden := false
+		for _, part := range strings.Split(filepath.ToSlash(rel), "/") {
+			hidden = hidden || strings.HasPrefix(part, ".")
+		}
+		if !hidden {
+			return real, nil
+		}
+	}
+	return "", errOutside
 }
 
 func uniqueDropFilePath(dir, name string) string {
@@ -759,6 +807,7 @@ func (m *MeshManager) newMeshServiceHTTPHandler() http.Handler {
 		ss.mu.Lock()
 		sshReady := ss.sshLn != nil
 		ss.mu.Unlock()
+		sshReady = sshReady && m.TerminalEnabled()
 		payload := meshPeerInfoPayload{
 			Name:        selfName,
 			OS:          runtime.GOOS,
@@ -775,6 +824,28 @@ func (m *MeshManager) newMeshServiceHTTPHandler() http.Handler {
 		_ = json.NewEncoder(w).Encode(payload)
 	})
 
+	mux.HandleFunc("/mesh/challenge", func(w http.ResponseWriter, r *http.Request) {
+		peerIP, ok := checkMeshPeer(r)
+		if !ok || r.Method != http.MethodGet || r.Header.Get(meshAuthHeaderClient) == "" || isBrowserOriginatedRequest(r) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		nonce, ok := m.issueMeshChallenge(peerIP)
+		if !ok {
+			http.Error(w, "请求过于频繁，请稍后重试", http.StatusTooManyRequests)
+			return
+		}
+		m.mu.Lock()
+		deviceID := ""
+		if m.cfg != nil {
+			deviceID = strings.TrimSpace(m.cfg.DeviceID)
+		}
+		m.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(meshChallengePayload{DeviceID: deviceID, Nonce: nonce})
+	})
+
 	mux.HandleFunc("/mesh/term-ticket", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -783,6 +854,20 @@ func (m *MeshManager) newMeshServiceHTTPHandler() http.Handler {
 		peerIP, ok := checkMeshPeer(r)
 		if !ok {
 			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		refuse := func(msg string) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": msg})
+		}
+		if !m.TerminalEnabled() {
+			refuse("对方已在「异地组网」设置中关闭免密终端")
+			return
+		}
+		if err := m.authorizeMeshPeer(r, peerIP, meshActionTerminal); err != nil {
+			log.Printf("mesh-ssh: refused terminal ticket for %s: %v", peerIP, err)
+			refuse(err.Error())
 			return
 		}
 		ss := m.ensureServiceState()
@@ -818,6 +903,11 @@ func (m *MeshManager) newMeshServiceHTTPHandler() http.Handler {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
+		if err := m.authorizeMeshPeer(r, peerIP, meshActionDrop); err != nil {
+			log.Printf("mesh-drop: refused file from %s: %v", peerIP, err)
+			refuseUpload(w, r, err.Error())
+			return
+		}
 		rawName := r.URL.Query().Get("name")
 		if rawName == "" {
 			rawName = r.Header.Get("X-SR-File-Name")
@@ -834,7 +924,11 @@ func (m *MeshManager) newMeshServiceHTTPHandler() http.Handler {
 			return
 		}
 
-		dropDir := m.resolveDropTargetDir(destSpec)
+		dropDir, err := m.resolveDropTargetDir(destSpec)
+		if err != nil {
+			refuseUpload(w, r, err.Error())
+			return
+		}
 		if err := os.MkdirAll(dropDir, 0o755); err != nil {
 			http.Error(w, "cannot create destination directory: "+err.Error(), http.StatusInternalServerError)
 			return
@@ -942,6 +1036,18 @@ func (m *MeshManager) newMeshServiceHTTPHandler() http.Handler {
 	})
 
 	return mux
+}
+
+// refuseUpload answers 403 before reading the body, then briefly drains it so the sender (older versions
+// stream without waiting) sees the reason instead of a connection reset.
+func refuseUpload(w http.ResponseWriter, r *http.Request, msg string) {
+	rc := http.NewResponseController(w)
+	_ = rc.EnableFullDuplex()
+	w.Header().Set("Connection", "close")
+	http.Error(w, msg, http.StatusForbidden)
+	_ = rc.Flush()
+	_ = rc.SetReadDeadline(time.Now().Add(1500 * time.Millisecond))
+	_, _ = io.Copy(io.Discard, r.Body)
 }
 
 func (m *MeshManager) registerTransfer(info meshFileTransferInfo, cancel context.CancelFunc) string {
@@ -1214,9 +1320,36 @@ func (m *MeshManager) SendFileStream(ctx context.Context, peerIP, peerName, file
 		UpdatedAt:  time.Now().Unix(),
 	}, cancel)
 
+	var sent atomic.Int64
+	failDial := func(err error) (meshFileTransferInfo, error) {
+		status := "error"
+		msg := friendlyDialErr(err)
+		if errors.Is(err, context.Canceled) {
+			status = "canceled"
+			msg = "已取消传输"
+		} else if strings.Contains(strings.ToLower(err.Error()), "refused") {
+			msg = "对方客户端尚未升级到 v2.6.0（不支持跨设备隔空直传）"
+		}
+		m.finishTransfer(trID, sent.Load(), totalSize, status, "", msg)
+		return meshFileTransferInfo{}, errors.New(msg)
+	}
+	cli := &http.Client{
+		Transport: &http.Transport{
+			DialContext:       srv.Dial,
+			DisableKeepAlives: true,
+			// Wait for the receiver to accept our identity before streaming the file.
+			ExpectContinueTimeout: 15 * time.Second,
+		},
+	}
+	proofCtx, proofCancel := context.WithTimeout(trCtx, 12*time.Second)
+	proof, err := m.meshProofHeaders(proofCtx, cli, peerIP, meshActionDrop)
+	proofCancel()
+	if err != nil {
+		return failDial(err)
+	}
+
 	pr, pw := io.Pipe()
 	started := time.Now()
-	var sent atomic.Int64
 	go func() {
 		buf := make([]byte, 128*1024)
 		lastTick := started
@@ -1266,25 +1399,14 @@ func (m *MeshManager) SendFileStream(ctx context.Context, peerIP, peerName, file
 	if totalSize >= 0 {
 		req.ContentLength = totalSize
 	}
-	req.Header.Set("Content-Type", "application/octet-stream")
-	cli := &http.Client{
-		Transport: &http.Transport{
-			DialContext:       srv.Dial,
-			DisableKeepAlives: true,
-		},
+	for k, v := range proof {
+		req.Header[k] = v
 	}
+	req.Header.Set("Content-Type", "application/octet-stream")
+	req.Header.Set("Expect", "100-continue")
 	resp, err := cli.Do(req)
 	if err != nil {
-		status := "error"
-		msg := friendlyDialErr(err)
-		if errors.Is(err, context.Canceled) {
-			status = "canceled"
-			msg = "已取消传输"
-		} else if strings.Contains(strings.ToLower(err.Error()), "refused") {
-			msg = "对方客户端尚未升级到 v2.6.0（不支持跨设备隔空直传）"
-		}
-		m.finishTransfer(trID, sent.Load(), totalSize, status, "", msg)
-		return meshFileTransferInfo{}, errors.New(msg)
+		return failDial(err)
 	}
 	rawResp, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	_ = resp.Body.Close()
@@ -1467,14 +1589,22 @@ func (m *MeshManager) OpenPeerTerminal(ctx context.Context, peerIP, peerName, pe
 	}
 
 	// 1. Request a one-time 60s passwordless terminal ticket from peer's :19850/mesh/term-ticket over tsnet
+	// (the peer may need to refresh its account device list from the server first, hence the longer timeout)
 	cli := &http.Client{
-		Timeout: 4 * time.Second,
+		Timeout: 12 * time.Second,
 		Transport: &http.Transport{
 			DialContext:       srv.Dial,
 			DisableKeepAlives: true,
 		},
 	}
+	proof, perr := m.meshProofHeaders(ctx, cli, peerIP, meshActionTerminal)
+	if perr != nil {
+		return "", 0, false, fmt.Errorf("无法完成与对端的身份校验（%s）：请确认对方在线", friendlyDialErr(perr))
+	}
 	treq, _ := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("http://%s:%d/mesh/term-ticket", peerIP, meshServicePort), nil)
+	for k, v := range proof {
+		treq.Header[k] = v
+	}
 	tresp, terr := cli.Do(treq)
 	if terr != nil {
 		return "", 0, false, fmt.Errorf("无法连接对端灵域终端服务（%s）：请确认对方在线且已升级至 v2.6.1+", friendlyDialErr(terr))
@@ -1485,11 +1615,15 @@ func (m *MeshManager) OpenPeerTerminal(ctx context.Context, peerIP, peerName, pe
 		SSHPort int    `json:"sshPort"`
 		OS      string `json:"os"`
 		OSUser  string `json:"osUser"`
+		Error   string `json:"error"`
 	}
 	_ = json.NewDecoder(io.LimitReader(tresp.Body, 4096)).Decode(&ticketResp)
 	_ = tresp.Body.Close()
 	if tresp.StatusCode == http.StatusNotFound {
 		return "", 0, false, errors.New("对方客户端尚未升级到 v2.6.1+，请先在对方灵域里更新版本以启用免密终端")
+	}
+	if msg := strings.TrimSpace(ticketResp.Error); msg != "" {
+		return "", 0, false, errors.New(truncateRunes(msg, 200, false))
 	}
 	ticket := strings.TrimSpace(ticketResp.Ticket)
 	if tresp.StatusCode != http.StatusOK || !ticketResp.OK || !isValidHexTicket(ticket) {

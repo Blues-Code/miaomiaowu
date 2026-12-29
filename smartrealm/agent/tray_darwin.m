@@ -421,9 +421,13 @@ static SRPermDragHelper *gPermHelper = nil;
 @property (assign) BOOL hasPreRemoteFrame;
 @property (strong) NSMutableDictionary<NSString *, NSWindow *> *remoteWindows;
 @property (strong) NSMutableDictionary<NSValue *, NSDictionary *> *activeDownloads;
+@property (assign) BOOL cleanupStarted;
+@property (assign) BOOL cleanupDone;
 @end
 
 static SRAppDelegate *srDelegate = nil;
+
+extern void srMacShouldTerminate(void);
 
 @implementation SRAppDelegate
 
@@ -451,6 +455,25 @@ static SRAppDelegate *srDelegate = nil;
     [editItem setSubmenu:editMenu];
 
     [NSApp setMainMenu:mainMenu];
+}
+
+// Every way to quit (Cmd-Q, Dock, logout, shutdown, SIGTERM) ends here. NSApp terminate calls exit() and never
+// returns to Go, so wait for Go to restore proxy/TUN/DNS first (Go bounds the wait).
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
+    (void)sender;
+    if (self.cleanupDone) return NSTerminateNow;
+    if (!self.cleanupStarted) {
+        self.cleanupStarted = YES;
+        if (self.mainWindow) [self.mainWindow orderOut:nil];
+        srMacShouldTerminate();
+    }
+    return NSTerminateLater;
+}
+
+- (void)finishTerminate {
+    if (self.cleanupDone) return;
+    self.cleanupDone = YES;
+    [NSApp replyToApplicationShouldTerminate:YES];
 }
 
 - (NSMenu *)applicationDockMenu:(NSApplication *)sender {
@@ -1372,6 +1395,24 @@ void sr_mac_notify(const char *title, const char *body) {
             [[NSUserNotificationCenter defaultUserNotificationCenter] deliverNotification:n];
 #pragma clang diagnostic pop
         });
+    }
+}
+
+void sr_mac_terminate_ready(void) {
+    @autoreleasepool {
+        // AppKit spins a modal run loop while waiting for the reply.
+        [srDelegate performSelectorOnMainThread:@selector(finishTerminate)
+                                     withObject:nil
+                                  waitUntilDone:NO
+                                          modes:@[NSDefaultRunLoopMode, NSModalPanelRunLoopMode, NSEventTrackingRunLoopMode]];
+    }
+}
+
+// Sends the normal "quit" request to a GUI app; returns 0 when the pid is not a running app.
+int sr_mac_quit_app(int pid) {
+    @autoreleasepool {
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:(pid_t)pid];
+        return (app && [app terminate]) ? 1 : 0;
     }
 }
 

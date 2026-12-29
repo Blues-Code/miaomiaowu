@@ -421,6 +421,15 @@ func TestNativeRemoteFileTransferHostOpsAndDisplayRestore(t *testing.T) {
 	if rLock.StatusCode != http.StatusOK || drv.lockedCount.Load() != 1 {
 		t.Fatalf("expected lock op 200 and lockedCount=1, got status=%d cnt=%d", rLock.StatusCode, drv.lockedCount.Load())
 	}
+	// 静音与分辨率切换仅在有观看端在线时允许(断开后会自动还原)
+	rNoViewer := postJSON("/sr-host-op", map[string]string{"op": "mute"})
+	rNoViewer.Body.Close()
+	if rNoViewer.StatusCode != http.StatusConflict || drv.mutedState.Load() {
+		t.Fatalf("expected mute without live viewer to be refused, got %d", rNoViewer.StatusCode)
+	}
+	if _, err := h.AddExternalWebSession(context.Background(), "test", func(any) {}, nil); err != nil {
+		t.Fatalf("attach viewer: %v", err)
+	}
 	rMute := postJSON("/sr-host-op", map[string]string{"op": "mute"})
 	rMute.Body.Close()
 	if rMute.StatusCode != http.StatusOK || !drv.mutedState.Load() {

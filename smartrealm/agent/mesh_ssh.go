@@ -155,6 +155,9 @@ func (m *MeshManager) serveMeshSSH(ln net.Listener, signer ssh.Signer) {
 
 func (m *MeshManager) handleMeshSSHConn(rawConn net.Conn, signer ssh.Signer) {
 	defer rawConn.Close()
+	if !m.TerminalEnabled() {
+		return
+	}
 	host, _, err := net.SplitHostPort(rawConn.RemoteAddr().String())
 	if err != nil {
 		host = rawConn.RemoteAddr().String()
@@ -185,6 +188,19 @@ func (m *MeshManager) handleMeshSSHConn(rawConn net.Conn, signer ssh.Signer) {
 	}
 	_ = rawConn.SetDeadline(time.Time{})
 	defer sConn.Close()
+	// Track the session so switching the terminal off also ends it.
+	ss := m.ensureServiceState()
+	ss.mu.Lock()
+	ss.sshConns[rawConn] = struct{}{}
+	ss.mu.Unlock()
+	defer func() {
+		ss.mu.Lock()
+		delete(ss.sshConns, rawConn)
+		ss.mu.Unlock()
+	}()
+	if !m.TerminalEnabled() {
+		return
+	}
 	go ssh.DiscardRequests(reqs)
 
 	for newCh := range chans {

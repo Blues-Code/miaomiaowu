@@ -92,6 +92,8 @@ export interface MeshState {
   transfers?: MeshFileTransferInfo[];
   dropDir?: string;
   lastError?: string;
+  terminalDisabled?: boolean;
+  trustSelfHostedUser?: boolean;
 }
 
 export interface IPPureResult {

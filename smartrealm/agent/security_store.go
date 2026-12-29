@@ -205,6 +205,9 @@ func (m *CoreManager) SaveSecurityStateNow() error {
 	}
 	m.secStoreMu.Lock()
 	defer m.secStoreMu.Unlock()
+	if accountWiped.Load() {
+		return errAccountWiped
+	}
 
 	var monSnap TrafficMonitorSnapshot
 	if m.monitor != nil {
@@ -360,6 +363,9 @@ func (m *CoreManager) resetMonitorSyncWatermarks() {
 func (m *CoreManager) SyncSecurityToCloud(ctx context.Context) error {
 	if m == nil {
 		return nil
+	}
+	if accountWiped.Load() {
+		return errAccountWiped
 	}
 	// Never upload telemetry or checkups when running an unmanaged external subscription or without SmartRealm subscription.
 	if allowed, _ := m.SmartRealmServicesAllowed(); !allowed {

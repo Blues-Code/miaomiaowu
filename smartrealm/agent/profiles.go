@@ -16,6 +16,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -245,6 +247,9 @@ func validateCustomClashYAML(raw string) error {
 	if !hasProxies {
 		return errors.New("当前内容不是 Clash/Mihomo YAML 格式（缺少 proxies 或 proxy-providers；如为 Base64/节点链接请先转换或使用 Clash 订阅地址）")
 	}
+	if _, err := sanitizeCustomProfileYAML(raw); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -275,38 +280,12 @@ func countYAMLProxies(raw string) int {
 // buildUnmanagedCustomMihomoYAML prepares a user-imported third-party Clash/Mihomo YAML
 // to run cleanly inside the local built-in Mihomo engine WITHOUT ANY SmartRealm rules,
 // proxy groups, exit guard, SSFP, Claude lock, IPv6/QUIC rewrite, or mesh injection.
-// It ONLY normalizes local listen ports, controller, secret, allow-lan, and optional TUN block.
-func buildUnmanagedCustomMihomoYAML(raw, ctrlAddr, secret string, mixedPort int, tunEnable bool, allowLan bool) string {
-	normalizedRaw := strings.ReplaceAll(raw, "\r\n", "\n")
-	lines := strings.Split(normalizedRaw, "\n")
-	filtered := make([]string, 0, len(lines))
-	skipIndented := false
-
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		isTopLevel := len(line) > 0 && line[0] != ' ' && line[0] != '\t' && !strings.HasPrefix(trimmed, "#")
-		if isTopLevel {
-			skipIndented = false
-			lower := strings.ToLower(trimmed)
-			if strings.HasPrefix(lower, "mixed-port:") ||
-				strings.HasPrefix(lower, "port:") ||
-				strings.HasPrefix(lower, "socks-port:") ||
-				strings.HasPrefix(lower, "external-controller:") ||
-				strings.HasPrefix(lower, "secret:") ||
-				strings.HasPrefix(lower, "allow-lan:") {
-				continue
-			}
-			if strings.HasPrefix(lower, "tun:") {
-				skipIndented = true
-				continue
-			}
-		} else if skipIndented {
-			if trimmed == "" || line[0] == ' ' || line[0] == '\t' {
-				continue
-			}
-			skipIndented = false
-		}
-		filtered = append(filtered, line)
+// It normalizes local listen ports, controller, secret, allow-lan and the optional TUN block, and drops
+// top-level settings a subscription has no business changing (see sanitizeCustomProfileYAML).
+func buildUnmanagedCustomMihomoYAML(raw, ctrlAddr, secret string, mixedPort int, tunEnable bool, allowLan bool) (string, error) {
+	profile, err := sanitizeCustomProfileYAML(raw)
+	if err != nil {
+		return "", err
 	}
 
 	var b strings.Builder
@@ -329,11 +308,11 @@ func buildUnmanagedCustomMihomoYAML(raw, ctrlAddr, secret string, mixedPort int,
 		b.WriteString("tun:\n")
 		b.WriteString("  enable: false\n")
 	}
-	b.WriteString(strings.Join(filtered, "\n"))
-	if !strings.HasSuffix(b.String(), "\n") {
-		b.WriteByte('\n')
+	b.WriteString(profile)
+	if allowLan {
+		return injectLANGuard(b.String()), nil
 	}
-	return b.String()
+	return b.String(), nil
 }
 
 func fetchExternalSubscriptionYAML(ctx context.Context, rawURL string, useLocalProxy bool) (string, error) {
@@ -640,7 +619,10 @@ func (m *CoreManager) writeActiveProfileConfig(raw string, isCustom bool) (strin
 
 	var merged string
 	if isCustom {
-		merged = buildUnmanagedCustomMihomoYAML(raw, managedControllerAddr, m.secret, managedMixedPort, tunEnabled, allowLan)
+		var berr error
+		if merged, berr = buildUnmanagedCustomMihomoYAML(raw, managedControllerAddr, m.secret, managedMixedPort, tunEnabled, allowLan); berr != nil {
+			return "", berr
+		}
 	} else {
 		merged = buildManagedMihomoYAMLFull(raw, managedControllerAddr, m.secret, managedMixedPort, tunEnabled, allowLan, meshRoute, splitCfg, blocked)
 	}
@@ -662,8 +644,9 @@ func (m *CoreManager) writeActiveProfileConfig(raw string, isCustom bool) (strin
 	}
 	if isCustom {
 		m.mu.Lock()
+		// ssfpEnabled is the user's saved preference: every use is gated by ssfpAvailable, so leave it alone
+		// and it is still there after switching back to the official profile.
 		m.ssfpAvailable = false
-		m.ssfpEnabled = false
 		m.fastAvailable = false
 		m.ipv6Rejected = false
 		m.meshBypassGuard = false
@@ -979,6 +962,24 @@ func (m *CoreManager) SwitchProfile(ctx context.Context, id string) error {
 		go cb(id)
 	}
 	return nil
+}
+
+var (
+	// accountWiped blocks every later write of account data (config, telemetry, traffic) in this process.
+	accountWiped    atomic.Bool
+	errAccountWiped = errors.New("账号已解绑，不再写入本机账号数据")
+)
+
+// BlockAccountPersistence stops all account writers before their files are deleted: background loops still run
+// for a moment during unbind and would otherwise recreate the old account's state. Taking each writer's lock
+// once waits for a write already in progress.
+func (m *CoreManager) BlockAccountPersistence() {
+	accountWiped.Store(true)
+	for _, mu := range []*sync.Mutex{&m.secStoreMu, &configSaveMu, &trafficMu} {
+		mu.Lock()
+		//lint:ignore SA2001 empty critical section is the barrier
+		mu.Unlock()
+	}
 }
 
 // cleanupAccountDataOnUnbind wipes ALL account-specific & subscription credentials/state on disk

@@ -28,21 +28,27 @@ import (
 var nativeRemoteViewerHTML []byte
 
 type nativeViewerSession struct {
-	id             string
-	peer           string
-	remoteAddr     string
-	conn           *websocket.Conn
-	extSendJSON    func(any)
-	onClose        func()
-	ctx            context.Context
-	cancel         context.CancelFunc
-	sendCh         chan []byte
-	wantH264       bool
+	id                   string
+	peer                 string
+	remoteAddr           string
+	conn                 *websocket.Conn
+	extSendJSON          func(any)
+	onClose              func()
+	ctx                  context.Context
+	cancel               context.CancelFunc
+	sendCh               chan []byte
+	wantH264             bool
 	needKeyFrame         atomic.Bool
 	rtcVideoActive       atomic.Bool
 	autoLockOnDisconnect atomic.Bool
 	closed               atomic.Bool
 	offerSeq             atomic.Uint64
+
+	viewerToken string // 所属的访问令牌(仅经 /api/ws 接入的会话)
+
+	// 本会话当前按住的键与鼠标按钮,由 nativeRemoteHost.inputMu 保护
+	heldKeys    map[string]nativeKeyEvent
+	heldButtons map[int]nativeMouseEvent
 
 	rtcMu         sync.Mutex
 	rtcPeer       *nativeWebRTCPeer
@@ -133,16 +139,19 @@ type nativeRemoteHost struct {
 	running          bool
 	ln               net.Listener
 	srv              *http.Server
-	accessToken      string               // current 6-char temporary code
-	sessionCookie    string               // per-host unique cookie name (avoids multi-tab 127.0.0.1 collision)
-	sessionKey       string               // random HttpOnly cookie value issued upon ticket redemption
-	tickets          map[string]time.Time // single-use 256-bit redemption tickets issued after /sr-auth
+	accessToken      string                        // current 6-char temporary code
+	sessionCookie    string                        // per-host unique cookie name (avoids multi-tab 127.0.0.1 collision)
+	viewerTokens     map[string]*remoteViewerToken // per-viewer HttpOnly cookie value -> server-side state
+	tickets          map[string]time.Time          // single-use 256-bit redemption tickets issued after /sr-auth
+	viewerTokenGrace time.Duration
 	sessions         map[string]*nativeViewerSession
 	capActive        bool
 	capOpMu          sync.Mutex // serializes StartCapture / StopCapture / display switch lifecycle
 	audioActive      bool
 	hostMuteMu       sync.Mutex // serializes speaker mute/unmute with disconnect auto-restore
 	hostMuted        bool
+	displayOpMu      sync.Mutex // serializes resolution / virtual display changes with disconnect auto-restore
+	inputMu          sync.Mutex // serializes input injection with per-session key release
 	clipMu           sync.Mutex // serializes OS clipboard IPC & lastClipText without ever holding h.mu
 	clipStopCh       chan struct{}
 	clipCancel       context.CancelFunc
@@ -162,6 +171,8 @@ func newNativeRemoteHost() *nativeRemoteHost {
 	return &nativeRemoteHost{
 		driver:           newNativeRemoteDriver(),
 		tickets:          map[string]time.Time{},
+		viewerTokens:     map[string]*remoteViewerToken{},
+		viewerTokenGrace: remoteViewerTokenGrace,
 		sessions:         map[string]*nativeViewerSession{},
 		origDisplayModes: map[string]nativeDisplayMode{},
 		modesCache:       map[string]cachedDisplayModes{},
@@ -405,7 +416,7 @@ func (h *nativeRemoteHost) Start(port int) (string, error) {
 	code := randomTempCode6()
 	h.accessToken = code
 	h.sessionCookie = "sr_rem_sess_" + randomHexToken(4)
-	h.sessionKey = randomHexToken(24)
+	h.viewerTokens = map[string]*remoteViewerToken{}
 	h.tickets = map[string]time.Time{}
 	h.origDisplayModes = map[string]nativeDisplayMode{}
 	h.modesCache = map[string]cachedDisplayModes{}
@@ -480,9 +491,8 @@ func (h *nativeRemoteHost) Stop() {
 	h.audioActive = false
 	h.clipStopCh = nil
 	h.clipCancel = nil
-	origModes := h.origDisplayModes
-	h.origDisplayModes = map[string]nativeDisplayMode{}
-	h.modesCache = map[string]cachedDisplayModes{}
+	h.viewerTokens = map[string]*remoteViewerToken{}
+	h.tickets = map[string]time.Time{}
 	h.lastKeyFrame = nil
 	h.mu.Unlock()
 
@@ -492,17 +502,15 @@ func (h *nativeRemoteHost) Stop() {
 	if clipStop != nil {
 		close(clipStop)
 	}
-	h.driver.ReleaseAllInputs()
-	h.restoreHostMuteIfNeeded()
-	_ = h.driver.DestroyVirtualDisplay()
-	for dispID, orig := range origModes {
-		if orig.Width > 0 && orig.Height > 0 {
-			_ = h.driver.SetDisplayMode(dispID, orig.Width, orig.Height, orig.RefreshHz, orig.HiDPI)
-		}
-	}
-
 	for _, s := range sessions {
 		s.closed.Store(true)
+		h.releaseSessionInputs(s)
+	}
+	h.driver.ReleaseAllInputs()
+	h.restoreHostMuteIfNeeded()
+	h.restoreOrigDisplayModes()
+
+	for _, s := range sessions {
 		s.closeRTCPeer()
 		if s.cancel != nil {
 			s.cancel()
@@ -546,43 +554,160 @@ func (h *nativeRemoteHost) ActiveSessions() (int, []string) {
 	return len(h.sessions), peers
 }
 
+var errNoLiveViewer = errors.New("远程会话已断开，操作未执行")
+
+func (h *nativeRemoteHost) hasLiveViewer() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.running && len(h.sessions) > 0
+}
+
+// setHostMuted 静音必须在仍有观看端在线时进行,否则断开时的自动恢复已经执行过,本机会一直静音。
+func (h *nativeRemoteHost) setHostMuted(muted bool) error {
+	h.hostMuteMu.Lock()
+	defer h.hostMuteMu.Unlock()
+	if muted && !h.hasLiveViewer() {
+		return errNoLiveViewer
+	}
+	if err := h.driver.SetHostMuted(muted); err != nil {
+		return err
+	}
+	h.mu.Lock()
+	h.hostMuted = muted
+	h.mu.Unlock()
+	return nil
+}
+
+// restoreHostMuteIfNeeded 在没有观看端时恢复外放;恢复失败会保留标记,下次断开或停止时重试。
 func (h *nativeRemoteHost) restoreHostMuteIfNeeded() {
 	h.hostMuteMu.Lock()
 	defer h.hostMuteMu.Unlock()
 	h.mu.Lock()
-	muted := h.hostMuted
-	if muted {
-		h.hostMuted = false
-	}
+	muted := h.hostMuted && !(h.running && len(h.sessions) > 0)
 	h.mu.Unlock()
-	if muted {
-		_ = h.driver.RestoreHostMute()
-	}
-}
-
-func (h *nativeRemoteHost) restoreOrigDisplayModes() {
-	_ = h.driver.DestroyVirtualDisplay()
-	h.mu.Lock()
-	if len(h.origDisplayModes) == 0 {
-		h.modesCache = map[string]cachedDisplayModes{}
-		h.mu.Unlock()
+	if !muted {
 		return
 	}
+	if err := h.driver.RestoreHostMute(); err != nil {
+		log.Printf("native-remote: restore host mute failed: %v", err)
+		return
+	}
+	h.mu.Lock()
+	h.hostMuted = false
+	h.mu.Unlock()
+}
+
+// restoreOrigDisplayModes 在没有观看端时还原分辨率并移除超级屏。与分辨率 / 超级屏操作共用
+// displayOpMu:进行中的切换先完成再还原,之后到达的切换会因没有观看端而被拒绝。
+func (h *nativeRemoteHost) restoreOrigDisplayModes() {
+	h.displayOpMu.Lock()
+	defer h.displayOpMu.Unlock()
+	if h.hasLiveViewer() {
+		return // 期间已有新的观看端接入,由其断开时还原
+	}
+	_ = h.driver.DestroyVirtualDisplay()
+	h.mu.Lock()
 	origModes := h.origDisplayModes
 	h.origDisplayModes = map[string]nativeDisplayMode{}
 	h.modesCache = map[string]cachedDisplayModes{}
 	h.mu.Unlock()
 	for dispID, orig := range origModes {
-		if orig.Width > 0 && orig.Height > 0 {
-			_ = h.driver.SetDisplayMode(dispID, orig.Width, orig.Height, orig.RefreshHz, orig.HiDPI)
+		if orig.Width <= 0 || orig.Height <= 0 {
+			continue
+		}
+		if err := h.driver.SetDisplayMode(dispID, orig.Width, orig.Height, orig.RefreshHz, orig.HiDPI); err != nil {
+			log.Printf("native-remote: restore display mode failed (display=%s): %v", dispID, err)
+			h.mu.Lock()
+			h.origDisplayModes[dispID] = orig // 保留原始分辨率,下次断开时重试
+			h.mu.Unlock()
 		}
 	}
+	h.resetMissingActiveDisplay()
+}
+
+// resetMissingActiveDisplay 当前显示器已不存在(超级屏被移除)时切回主显示器,避免下次连接采集不到画面。
+func (h *nativeRemoteHost) resetMissingActiveDisplay() {
+	displays := h.driver.ListDisplays()
+	if len(displays) == 0 {
+		return
+	}
+	next := displays[0].ID
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, d := range displays {
+		if d.ID == h.activeDispID {
+			return
+		}
+		if d.IsPrimary {
+			next = d.ID
+		}
+	}
+	h.activeDispID = next
+	h.capCfg.DisplayID = next
+}
+
+// injectMouse / injectKey 记录每个会话按住的键,会话结束后逐一释放并拒绝迟到的输入。
+func (h *nativeRemoteHost) injectMouse(sess *nativeViewerSession, dispID string, ev nativeMouseEvent) {
+	h.inputMu.Lock()
+	defer h.inputMu.Unlock()
+	if sess.closed.Load() {
+		return
+	}
+	switch ev.Kind {
+	case "down":
+		if sess.heldButtons == nil {
+			sess.heldButtons = map[int]nativeMouseEvent{}
+		}
+		sess.heldButtons[ev.Button] = ev
+	case "up":
+		delete(sess.heldButtons, ev.Button)
+	default:
+		for b, held := range sess.heldButtons {
+			held.NX, held.NY = ev.NX, ev.NY
+			sess.heldButtons[b] = held
+		}
+	}
+	h.driver.InjectMouse(dispID, ev)
+}
+
+func (h *nativeRemoteHost) injectKey(sess *nativeViewerSession, ev nativeKeyEvent) {
+	h.inputMu.Lock()
+	defer h.inputMu.Unlock()
+	if sess.closed.Load() {
+		return
+	}
+	if ev.Kind == "up" {
+		delete(sess.heldKeys, ev.Code)
+	} else if ev.Code != "" && len(sess.heldKeys) < 256 {
+		if sess.heldKeys == nil {
+			sess.heldKeys = map[string]nativeKeyEvent{}
+		}
+		sess.heldKeys[ev.Code] = ev
+	}
+	h.driver.InjectKey(ev)
+}
+
+// releaseSessionInputs 需在 sess.closed 置位后调用。
+func (h *nativeRemoteHost) releaseSessionInputs(sess *nativeViewerSession) {
+	h.mu.Lock()
+	dispID := h.activeDispID
+	h.mu.Unlock()
+	h.inputMu.Lock()
+	defer h.inputMu.Unlock()
+	for _, ev := range sess.heldButtons {
+		ev.Kind = "up"
+		h.driver.InjectMouse(dispID, ev)
+	}
+	for code, ev := range sess.heldKeys {
+		h.driver.InjectKey(nativeKeyEvent{Kind: "up", Code: code, Key: ev.Key})
+	}
+	sess.heldButtons, sess.heldKeys = nil, nil
 }
 
 func (h *nativeRemoteHost) DisconnectAllSessions() {
 	h.mu.Lock()
-	// Rotate sessionKey and clear pending tickets so kicked sessions cannot reconnect with old cookies
-	h.sessionKey = randomHexToken(24)
+	// Revoke every viewer token and pending ticket so kicked sessions cannot reconnect with old cookies
+	h.viewerTokens = map[string]*remoteViewerToken{}
 	h.tickets = map[string]time.Time{}
 	sessions := make([]*nativeViewerSession, 0, len(h.sessions))
 	for _, s := range h.sessions {
@@ -595,48 +720,121 @@ func (h *nativeRemoteHost) DisconnectAllSessions() {
 	h.restoreHostMuteIfNeeded()
 }
 
-func (h *nativeRemoteHost) isAuthed(r *http.Request) bool {
-	h.mu.Lock()
-	cookieName := h.sessionCookie
-	sessKey := h.sessionKey
-	h.mu.Unlock()
-	if sessKey == "" {
-		return false
-	}
-	if cookieName != "" {
-		if c, err := r.Cookie(cookieName); err == nil && subtle.ConstantTimeCompare([]byte(c.Value), []byte(sessKey)) == 1 {
-			return true
-		}
-	}
-	if c, err := r.Cookie("sr_rem_sess"); err == nil && subtle.ConstantTimeCompare([]byte(c.Value), []byte(sessKey)) == 1 {
-		return true
-	}
-	return false
+const (
+	remoteViewerTokenMaxAge = 24 * time.Hour  // 令牌可用于新连接的最长时间
+	remoteViewerTokenGrace  = 3 * time.Minute // 签发后等待首次连接、以及断线后允许重连的时间
+	maxRemoteViewerTokens   = 64
+)
+
+// remoteViewerToken 是单个观看端的访问令牌状态,由 nativeRemoteHost.mu 保护。
+type remoteViewerToken struct {
+	issuedAt time.Time
+	idleFrom time.Time // 签发时间或最近一次断开的时间
+	live     int       // 使用该令牌的在线会话数
+	revoked  bool      // 访问策略已变更:仅在现有会话在线期间有效,不可再建立新会话
 }
 
-func (h *nativeRemoteHost) setSessionCookie(w http.ResponseWriter) {
+func (h *nativeRemoteHost) tokenExpired(t *remoteViewerToken, now time.Time) bool {
+	return t.live == 0 && (t.revoked || now.Sub(t.idleFrom) > h.viewerTokenGrace)
+}
+
+func (h *nativeRemoteHost) tokenCanConnect(t *remoteViewerToken, now time.Time) bool {
+	return !t.revoked && !h.tokenExpired(t, now) && now.Sub(t.issuedAt) < remoteViewerTokenMaxAge
+}
+
+func (h *nativeRemoteHost) issueViewerToken() string {
+	tok := randomHexToken(24)
+	now := time.Now()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.viewerTokens == nil {
+		h.viewerTokens = map[string]*remoteViewerToken{}
+	}
+	oldest := ""
+	for k, t := range h.viewerTokens {
+		if h.tokenExpired(t, now) {
+			delete(h.viewerTokens, k)
+		} else if t.live == 0 && (oldest == "" || t.idleFrom.Before(h.viewerTokens[oldest].idleFrom)) {
+			oldest = k
+		}
+	}
+	if len(h.viewerTokens) >= maxRemoteViewerTokens && oldest != "" {
+		delete(h.viewerTokens, oldest)
+	}
+	h.viewerTokens[tok] = &remoteViewerToken{issuedAt: now, idleFrom: now}
+	return tok
+}
+
+// requestViewerToken 返回请求携带的有效令牌;forConnect 要求该令牌仍可用于建立新会话。
+func (h *nativeRemoteHost) requestViewerToken(r *http.Request, forConnect bool) string {
+	now := time.Now()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, name := range []string{h.sessionCookie, "sr_rem_sess"} {
+		if name == "" {
+			continue
+		}
+		c, err := r.Cookie(name)
+		if err != nil || c.Value == "" {
+			continue
+		}
+		t, ok := h.viewerTokens[c.Value]
+		if !ok {
+			continue
+		}
+		if h.tokenExpired(t, now) {
+			delete(h.viewerTokens, c.Value)
+			continue
+		}
+		if forConnect && !h.tokenCanConnect(t, now) {
+			continue
+		}
+		return c.Value
+	}
+	return ""
+}
+
+func (h *nativeRemoteHost) isAuthed(r *http.Request) bool {
+	return h.requestViewerToken(r, false) != ""
+}
+
+// RevokeViewerAccess 在访问密码或免密策略变更后调用:作废未使用的票据与全部令牌。
+// 正在进行的会话不会中断,但断开后必须重新验证。
+func (h *nativeRemoteHost) RevokeViewerAccess() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.tickets = map[string]time.Time{}
+	for k, t := range h.viewerTokens {
+		if t.live == 0 {
+			delete(h.viewerTokens, k)
+		} else {
+			t.revoked = true
+		}
+	}
+}
+
+func (h *nativeRemoteHost) setSessionCookie(w http.ResponseWriter, tok string) {
 	h.mu.Lock()
 	cookieName := h.sessionCookie
-	sessKey := h.sessionKey
 	h.mu.Unlock()
 	if cookieName == "" {
 		cookieName = "sr_rem_sess"
 	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     cookieName,
-		Value:    sessKey,
+		Value:    tok,
 		Path:     "/",
 		HttpOnly: true,
 		SameSite: http.SameSiteStrictMode,
-		MaxAge:   86400,
+		MaxAge:   int(remoteViewerTokenMaxAge / time.Second),
 	})
 }
 
 func (h *nativeRemoteHost) handleTokenRedeem(w http.ResponseWriter, r *http.Request) {
 	// If this viewer iframe ALREADY holds a valid active session cookie (and was not kicked),
 	// redirect straight to "/" instead of failing reloads/retries of a consumed one-time ticket.
-	if h.isAuthed(r) {
-		h.setSessionCookie(w)
+	if tok := h.requestViewerToken(r, true); tok != "" {
+		h.setSessionCookie(w, tok)
 		http.Redirect(w, r, "/", http.StatusFound)
 		return
 	}
@@ -659,18 +857,19 @@ func (h *nativeRemoteHost) handleTokenRedeem(w http.ResponseWriter, r *http.Requ
 		_, _ = io.WriteString(w, `<!DOCTYPE html><html><body style="margin:0;background:#0B1622;color:#E2EDF4;font-family:sans-serif;"><script>try{window.parent&&window.parent.postMessage({type:'sr-bridge-error',error:'验证码已失效或已使用，请重新获取验证码'},'*');}catch(_){}</script></body></html>`)
 		return
 	}
-	h.setSessionCookie(w)
+	h.setSessionCookie(w, h.issueViewerToken())
 	http.Redirect(w, r, "/", http.StatusFound)
 }
 
 func (h *nativeRemoteHost) handleViewerPage(w http.ResponseWriter, r *http.Request) {
-	if !h.isAuthed(r) {
+	tok := h.requestViewerToken(r, true)
+	if tok == "" {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusUnauthorized)
 		_, _ = io.WriteString(w, `<!DOCTYPE html><html><body style="margin:0;background:#0B1622;color:#E2EDF4;font-family:sans-serif;"><script>try{window.parent&&window.parent.postMessage({type:'sr-bridge-error',error:'远程会话未授权或已过期，请重新连接'},'*');}catch(_){}</script></body></html>`)
 		return
 	}
-	h.setSessionCookie(w)
+	h.setSessionCookie(w, tok)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-SR-Native", "1")
@@ -833,36 +1032,20 @@ func (h *nativeRemoteHost) handleHostOp(w http.ResponseWriter, r *http.Request) 
 		}
 		writeRemoteJSON(w, http.StatusOK, map[string]any{"ok": true, "op": "lock"})
 	case "mute":
-		h.hostMuteMu.Lock()
-		err := h.driver.SetHostMuted(true)
-		if err != nil {
-			h.hostMuteMu.Unlock()
-			writeRemoteJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		if err := h.setHostMuted(true); err != nil {
+			status := http.StatusInternalServerError
+			if errors.Is(err, errNoLiveViewer) {
+				status = http.StatusConflict
+			}
+			writeRemoteJSON(w, status, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
-		h.mu.Lock()
-		running := h.running
-		if running {
-			h.hostMuted = true
-		}
-		h.mu.Unlock()
-		if !running {
-			_ = h.driver.SetHostMuted(false)
-		}
-		h.hostMuteMu.Unlock()
 		writeRemoteJSON(w, http.StatusOK, map[string]any{"ok": true, "op": "mute"})
 	case "unmute":
-		h.hostMuteMu.Lock()
-		err := h.driver.SetHostMuted(false)
-		if err != nil {
-			h.hostMuteMu.Unlock()
+		if err := h.setHostMuted(false); err != nil {
 			writeRemoteJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
-		h.mu.Lock()
-		h.hostMuted = false
-		h.mu.Unlock()
-		h.hostMuteMu.Unlock()
 		writeRemoteJSON(w, http.StatusOK, map[string]any{"ok": true, "op": "unmute"})
 	default:
 		writeRemoteJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "不支持的主机指令"})
@@ -897,6 +1080,12 @@ func (h *nativeRemoteHost) handleDisplays(w http.ResponseWriter, r *http.Request
 			req.RefreshHz = 60
 		}
 
+		h.displayOpMu.Lock()
+		defer h.displayOpMu.Unlock()
+		if !h.hasLiveViewer() {
+			writeRemoteJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": errNoLiveViewer.Error()})
+			return
+		}
 		h.mu.Lock()
 		origDisp := h.activeDispID
 		h.mu.Unlock()
@@ -961,6 +1150,12 @@ func (h *nativeRemoteHost) handleDisplays(w http.ResponseWriter, r *http.Request
 	if r.Method == http.MethodDelete {
 		if !isSameOriginMutatingRequest(r) {
 			writeRemoteJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "跨源请求被拒绝"})
+			return
+		}
+		h.displayOpMu.Lock()
+		defer h.displayOpMu.Unlock()
+		if !h.hasLiveViewer() {
+			writeRemoteJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": errNoLiveViewer.Error()})
 			return
 		}
 		_ = h.driver.DestroyVirtualDisplay()
@@ -1063,6 +1258,12 @@ func (h *nativeRemoteHost) handleDisplaySub(w http.ResponseWriter, r *http.Reque
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
 			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		h.displayOpMu.Lock()
+		defer h.displayOpMu.Unlock()
+		if !h.hasLiveViewer() {
+			writeRemoteJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": errNoLiveViewer.Error()})
 			return
 		}
 		var pendingOrig *nativeDisplayMode
@@ -1171,9 +1372,45 @@ func (h *nativeRemoteHost) handleSessionDelete(w http.ResponseWriter, r *http.Re
 		return
 	}
 	sid := strings.TrimSpace(strings.TrimPrefix(r.URL.Path, "/api/sessions/"))
-	h.removeSession(sid)
+	h.kickSession(sid)
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+}
+
+// kickSession 断开指定会话,并作废其令牌,同一令牌的其他会话一并断开。
+func (h *nativeRemoteHost) kickSession(sid string) {
+	ids := []string{sid}
+	h.mu.Lock()
+	if target := h.sessions[sid]; target != nil && target.viewerToken != "" {
+		delete(h.viewerTokens, target.viewerToken)
+		for id, s := range h.sessions {
+			if id != sid && s.viewerToken == target.viewerToken {
+				ids = append(ids, id)
+			}
+		}
+	}
+	h.mu.Unlock()
+	for _, id := range ids {
+		h.removeSessionWithClose(id, websocket.StatusCode(4001), "session kicked")
+	}
+}
+
+// attachSession 登记会话。令牌在升级 WebSocket 期间可能已被作废,需在同一把锁内复核。
+func (h *nativeRemoteHost) attachSession(sess *nativeViewerSession) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.running {
+		return false
+	}
+	if sess.viewerToken != "" {
+		t := h.viewerTokens[sess.viewerToken]
+		if t == nil || !h.tokenCanConnect(t, time.Now()) {
+			return false
+		}
+		t.live++
+	}
+	h.sessions[sess.id] = sess
+	return true
 }
 
 func isAllowedLocalWSOrigin(r *http.Request) bool {
@@ -1189,7 +1426,8 @@ func isAllowedLocalWSOrigin(r *http.Request) bool {
 }
 
 func (h *nativeRemoteHost) handleWS(w http.ResponseWriter, r *http.Request) {
-	if !h.isAuthed(r) {
+	tok := h.requestViewerToken(r, true)
+	if tok == "" {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
@@ -1227,11 +1465,17 @@ func (h *nativeRemoteHost) handleWS(w http.ResponseWriter, r *http.Request) {
 		cancel:     cancel,
 		sendCh:     make(chan []byte, 8),
 		wantH264:   h.driver.SupportsH264(),
+
+		viewerToken: tok,
 	}
 	sess.needKeyFrame.Store(true)
 
+	if !h.attachSession(sess) {
+		cancel()
+		_ = conn.Close(websocket.StatusCode(4001), "session revoked")
+		return
+	}
 	h.mu.Lock()
-	h.sessions[sess.id] = sess
 	firstViewer := !h.capActive
 	activeDisp := h.activeDispID
 	cfg := h.capCfg
@@ -1319,8 +1563,11 @@ func (h *nativeRemoteHost) AddExternalWebSession(parentCtx context.Context, peer
 	}
 	sess.needKeyFrame.Store(true)
 
+	if !h.attachSession(sess) {
+		cancel()
+		return nil, errors.New("远程服务未开启")
+	}
 	h.mu.Lock()
-	h.sessions[sess.id] = sess
 	activeDisp := h.activeDispID
 	cfg := h.capCfg
 	if activeDisp != "" {
@@ -1353,8 +1600,12 @@ func (h *nativeRemoteHost) ServeAuthenticatedRelayWS(parentCtx context.Context, 
 	}
 	sess.needKeyFrame.Store(true)
 
+	if !h.attachSession(sess) {
+		cancel()
+		_ = conn.Close(websocket.StatusGoingAway, "host stopped")
+		return
+	}
 	h.mu.Lock()
-	h.sessions[sess.id] = sess
 	activeDisp := h.activeDispID
 	// If no other WebRTC H.264/H.265 viewer is connected, start directly in JPEG 30fps for low-overhead 443 relay
 	hasOtherRTC := false
@@ -1644,6 +1895,13 @@ func (h *nativeRemoteHost) removeSessionWithClose(sid string, closeCode websocke
 	sess, ok := h.sessions[sid]
 	if ok {
 		delete(h.sessions, sid)
+		if t := h.viewerTokens[sess.viewerToken]; t != nil {
+			t.live--
+			t.idleFrom = time.Now()
+			if h.tokenExpired(t, t.idleFrom) {
+				delete(h.viewerTokens, sess.viewerToken)
+			}
+		}
 	}
 	stopCap := len(h.sessions) == 0 && h.capActive
 	stopAudio := len(h.sessions) == 0 && h.audioActive
@@ -1677,6 +1935,7 @@ func (h *nativeRemoteHost) removeSessionWithClose(sid string, closeCode websocke
 	if ok && sess != nil {
 		autoLock = sess.autoLockOnDisconnect.Load()
 		sess.closed.Store(true)
+		h.releaseSessionInputs(sess)
 		sess.closeRTCPeer()
 		if sess.onClose != nil {
 			go sess.onClose()
@@ -1918,6 +2177,9 @@ func (h *nativeRemoteHost) handleViewerMessage(ctx context.Context, sess *native
 }
 
 func (h *nativeRemoteHost) handleControlMessage(ctx context.Context, sess *nativeViewerSession, raw []byte, reply func(any)) {
+	if sess.closed.Load() {
+		return
+	}
 	var msg struct {
 		Type      string   `json:"type"`
 		T         float64  `json:"t"`
@@ -2107,7 +2369,7 @@ func (h *nativeRemoteHost) handleControlMessage(ctx context.Context, sess *nativ
 		h.mu.Lock()
 		dispID := h.activeDispID
 		h.mu.Unlock()
-		h.driver.InjectMouse(dispID, nativeMouseEvent{
+		h.injectMouse(sess, dispID, nativeMouseEvent{
 			Kind:   msg.Ev,
 			NX:     msg.NX,
 			NY:     msg.NY,
@@ -2124,7 +2386,7 @@ func (h *nativeRemoteHost) handleControlMessage(ctx context.Context, sess *nativ
 			DY: msg.DY,
 		})
 	case "key":
-		h.driver.InjectKey(nativeKeyEvent{
+		h.injectKey(sess, nativeKeyEvent{
 			Kind:  msg.Ev,
 			Code:  msg.Code,
 			Key:   msg.Key,
@@ -2160,26 +2422,10 @@ func (h *nativeRemoteHost) handleControlMessage(ctx context.Context, sess *nativ
 			_ = h.driver.LockScreen()
 			reply(map[string]any{"type": "host_op_ack", "op": "lock", "ok": true})
 		case "mute":
-			h.hostMuteMu.Lock()
-			err := h.driver.SetHostMuted(true)
-			if err == nil {
-				h.mu.Lock()
-				if h.running {
-					h.hostMuted = true
-				}
-				h.mu.Unlock()
-			}
-			h.hostMuteMu.Unlock()
+			err := h.setHostMuted(true)
 			reply(map[string]any{"type": "host_op_ack", "op": "mute", "ok": err == nil})
 		case "unmute":
-			h.hostMuteMu.Lock()
-			err := h.driver.SetHostMuted(false)
-			if err == nil {
-				h.mu.Lock()
-				h.hostMuted = false
-				h.mu.Unlock()
-			}
-			h.hostMuteMu.Unlock()
+			err := h.setHostMuted(false)
 			reply(map[string]any{"type": "host_op_ack", "op": "unmute", "ok": err == nil})
 		}
 	}

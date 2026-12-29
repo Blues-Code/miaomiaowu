@@ -504,7 +504,7 @@ export function SelfHostedRemoteModal({
           <div>
             <div className="modal-title">配置自建远程中转服务器</div>
             <div className="modal-sub">
-              填入你自己的 cloudrealm-relay 服务地址后，外部订阅也可自由使用远程控制（全程端到端加密，零占灵域服务器）
+              填入你自己的 cloudrealm-relay 服务地址后，外部订阅也可自由使用远程控制（客户端之间传输加密，不占用灵域服务器；请只填写你信任的服务器）
             </div>
           </div>
           <button type="button" className="modal-close" onClick={onClose} disabled={busy} aria-label="关闭">

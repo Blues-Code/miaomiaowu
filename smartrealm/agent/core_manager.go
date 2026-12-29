@@ -1,11 +1,8 @@
 package main
 
 import (
-	"bytes"
-	"compress/gzip"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -387,6 +384,18 @@ func (m *CoreManager) AdoptIfRunning(ctx context.Context) bool {
 		_ = ensureSystemProxyBypassHosts(managedProxyBypassHosts()...)
 	}
 	if m.IsCustomProfileActive() {
+		// Older versions passed third-party settings through unfiltered: re-sanitize and reload only if that
+		// actually changes the live config.
+		m.yamlMu.Lock()
+		before, _ := os.ReadFile(m.configYAMLPath())
+		if err := m.rewriteTUNInYAMLLocked(tunOn); err != nil {
+			log.Printf("core: re-sanitize custom profile failed: %v", err)
+		} else if after, _ := os.ReadFile(m.configYAMLPath()); string(after) != string(before) {
+			if err := m.pushConfigYAMLLocked(ctx); err != nil {
+				log.Printf("core: reload sanitized custom profile failed: %v", err)
+			}
+		}
+		m.yamlMu.Unlock()
 		if tunOn {
 			setSystemTUNDNS(true)
 		}
@@ -414,6 +423,7 @@ func (m *CoreManager) AdoptIfRunning(ctx context.Context) bool {
 			needsLocalDNSRewrite ||
 			(tunOn && strings.Contains(rawStr, "- 192.168.0.0/16") && !strings.Contains(rawStr, splitRuleMarker)) ||
 			(meshOn && !strings.Contains(rawStr, "SR-MESH")) ||
+			(strings.Contains(rawStr, "allow-lan: true") && !strings.Contains(rawStr, lanGuardSourceCond)) ||
 			(strings.Contains(rawStr, "SmartRealm") && (!strings.Contains(rawStr, exitGuardGroupName) || !strings.Contains(rawStr, exitProbeGroupName) || !strings.Contains(rawStr, "DOMAIN,api.ipify.org,"+exitProbeGroupName) || !strings.Contains(rawStr, claudeHardLockNameRegex) || !strings.Contains(rawStr, ipv6DomainRejectRegex))) ||
 			!strings.Contains(rawStr, "IP-CIDR6,::1/128,DIRECT,no-resolve") ||
 			(hasAppRules && !strings.Contains(rawStr, "find-process-mode: strict")) ||
@@ -931,7 +941,8 @@ func directCoreHTTPClient(timeout time.Duration) *http.Client {
 	}
 }
 
-// EnsureBinary downloads and SHA256-verifies the managed mihomo binary if not already present.
+// EnsureBinary downloads the managed mihomo binary if not already present, verified against the offline
+// Ed25519-signed core manifest. Already installed cores are left alone.
 func (m *CoreManager) EnsureBinary(ctx context.Context) error {
 	if m.IsInstalled() {
 		return nil
@@ -954,125 +965,35 @@ func (m *CoreManager) EnsureBinary(ctx context.Context) error {
 		return err
 	}
 
-	bases := make([]string, 0, 2)
-	if cn := strings.TrimRight(strings.TrimSpace(cnEntryOrigin), "/"); cn != "" {
-		bases = append(bases, cn+"/agent/core/")
-	}
-	if sv := strings.TrimRight(strings.TrimSpace(m.cfg.Server), "/"); sv != "" {
-		cand := sv + "/agent/core/"
-		if len(bases) == 0 || bases[0] != cand {
-			bases = append(bases, cand)
-		}
-	}
-	assetName := m.coreAssetName()
 	client := directCoreHTTPClient(120 * time.Second)
-
-	var base string
-	var sumBytes []byte
-	var lastSumErr error
-	for _, b := range bases {
-		log.Printf("core: downloading %sSHA256SUMS.txt ...", b)
-		sumReq, err := http.NewRequestWithContext(ctx, http.MethodGet, b+"SHA256SUMS.txt", nil)
-		if err != nil {
-			lastSumErr = err
-			continue
-		}
-		sumResp, err := client.Do(sumReq)
-		if err != nil {
-			lastSumErr = fmt.Errorf("下载内核校验清单失败: %w", err)
-			continue
-		}
-		rawSum, _ := io.ReadAll(io.LimitReader(sumResp.Body, 64*1024))
-		sumResp.Body.Close()
-		if sumResp.StatusCode == http.StatusOK && len(rawSum) > 0 {
-			base = b
-			sumBytes = rawSum
-			lastSumErr = nil
-			break
-		}
-		lastSumErr = fmt.Errorf("内核校验清单返回 HTTP %d (%s)", sumResp.StatusCode, b)
+	manifest, err := fetchSignedCoreManifest(ctx, client, m.coreDownloadBases())
+	if err != nil {
+		return err
 	}
-	if lastSumErr != nil || base == "" {
-		return lastSumErr
-	}
-
-	downloadVerifiedGz := func(asset, destPath string, perm os.FileMode) error {
-		expectedHash := ""
-		for _, line := range strings.Split(string(sumBytes), "\n") {
-			fields := strings.Fields(line)
-			if len(fields) >= 2 && (fields[1] == asset || filepath.Base(fields[1]) == asset) {
-				expectedHash = strings.ToLower(fields[0])
-				break
-			}
-		}
-		if expectedHash == "" {
-			return fmt.Errorf("校验清单中缺少 %s", asset)
-		}
-		log.Printf("core: downloading %s%s ...", base, asset)
-		binReq, err := http.NewRequestWithContext(ctx, http.MethodGet, base+asset, nil)
+	install := func(asset, destPath string, perm os.FileMode) error {
+		raw, err := manifest.fetchAsset(ctx, client, asset)
 		if err != nil {
 			return err
 		}
-		binResp, err := client.Do(binReq)
-		if err != nil {
-			return fmt.Errorf("下载 %s 失败: %w", asset, err)
-		}
-		defer binResp.Body.Close()
-		if binResp.StatusCode != http.StatusOK {
-			return fmt.Errorf("下载 %s 返回 HTTP %d", asset, binResp.StatusCode)
-		}
-		gzBytes, err := io.ReadAll(io.LimitReader(binResp.Body, 64<<20))
-		if err != nil {
-			return fmt.Errorf("读取 %s 数据失败: %w", asset, err)
-		}
-		h := sha256.Sum256(gzBytes)
-		actualHash := hex.EncodeToString(h[:])
-		if actualHash != expectedHash {
-			return fmt.Errorf("%s SHA256 校验失败 (expected %s, got %s)", asset, expectedHash[:12], actualHash[:12])
-		}
-		gzr, err := gzip.NewReader(bytes.NewReader(gzBytes))
-		if err != nil {
-			return fmt.Errorf("解压 %s 失败: %w", asset, err)
-		}
-		defer gzr.Close()
-		tmp := destPath + ".tmp"
-		f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
-		if err != nil {
-			return err
-		}
-		if _, err := io.Copy(f, io.LimitReader(gzr, 96<<20)); err != nil {
-			f.Close()
-			_ = os.Remove(tmp)
+		if err := writeCoreFileAtomic(destPath, raw, perm); err != nil {
 			return fmt.Errorf("写入 %s 失败: %w", asset, err)
 		}
-		if err := f.Close(); err != nil {
-			_ = os.Remove(tmp)
-			return err
-		}
-		if err := os.Chmod(tmp, perm); err != nil {
-			_ = os.Remove(tmp)
-			return err
-		}
-		if err := os.Rename(tmp, destPath); err != nil {
-			_ = os.Remove(tmp)
-			return err
-		}
-		log.Printf("core: installed verified %s (%s)", filepath.Base(destPath), actualHash[:12])
+		log.Printf("core: installed signature-verified %s", filepath.Base(destPath))
 		return nil
 	}
 
 	if st, err := os.Stat(m.binaryPath()); err != nil || st.IsDir() || st.Size() <= 1<<20 {
-		if err := downloadVerifiedGz(assetName, m.binaryPath(), 0o755); err != nil {
+		if err := install(m.coreAssetName(), m.binaryPath(), 0o755); err != nil {
 			return err
 		}
 	}
 	if _, err := os.Stat(m.geoSitePath()); err != nil {
-		if err := downloadVerifiedGz("GeoSite.dat.gz", m.geoSitePath(), 0o644); err != nil {
+		if err := install("GeoSite.dat.gz", m.geoSitePath(), 0o644); err != nil {
 			return err
 		}
 	}
 	if _, err := os.Stat(m.countryMMDBPath()); err != nil {
-		if err := downloadVerifiedGz("Country.mmdb.gz", m.countryMMDBPath(), 0o644); err != nil {
+		if err := install("Country.mmdb.gz", m.countryMMDBPath(), 0o644); err != nil {
 			return err
 		}
 	}
@@ -1660,6 +1581,7 @@ func buildManagedMihomoYAMLFull(raw, ctrlAddr, secret string, mixedPort int, tun
 			strings.Contains(trimmed, "name: "+exitGuardGroupName+",") ||
 			strings.Contains(trimmed, "name: "+exitProbeGroupName+",") ||
 			isSmartSplitManagedLine(trimmed) ||
+			isLANGuardRuleLine(trimmed) ||
 			isExitProbeRuleLine(trimmed) ||
 			strings.Contains(trimmed, ipv6DomainRejectRegex) ||
 			(strings.Contains(trimmed, "DOMAIN-REGEX") && strings.Contains(trimmed, `6\.ipw\.cn`) && strings.Contains(trimmed, ",REJECT")) ||
@@ -1729,7 +1651,8 @@ func buildManagedMihomoYAMLFull(raw, ctrlAddr, secret string, mixedPort int, tun
 			filtered = append(filtered, dnsIndent+"ipv6: false")
 		}
 		if isTopLevel && lowerTrim == "proxies:" && meshRouteEnable {
-			filtered = append(filtered, fmt.Sprintf("  - {name: %s, type: socks5, server: 127.0.0.1, port: %d, udp: false}", meshSocksProxyName, meshSocksPort))
+			meshUser, meshPass := meshSocksCredential()
+			filtered = append(filtered, fmt.Sprintf("  - {name: %s, type: socks5, server: 127.0.0.1, port: %d, username: %s, password: %s, udp: false}", meshSocksProxyName, meshSocksPort, meshUser, meshPass))
 		}
 		if isTopLevel && lowerTrim == "proxy-groups:" && hasSmartRealmGroup {
 			probeProxies := []string{"SmartRealm"}
@@ -1877,6 +1800,9 @@ func buildManagedMihomoYAMLFull(raw, ctrlAddr, secret string, mixedPort int, tun
 		b.WriteString("  enable: false\n")
 	}
 	b.WriteString(strings.Join(filtered, "\n"))
+	if allowLan {
+		return injectLANGuard(b.String())
+	}
 	return b.String()
 }
 
@@ -1948,7 +1874,7 @@ func (m *CoreManager) Start(ctx context.Context) error {
 	m.mu.Unlock()
 
 	if tunEnabled {
-		if err := ensureTUNPrivilege(m.binaryPath()); err != nil {
+		if err := m.ensureCoreTUNPrivilege(ctx); err != nil {
 			log.Printf("core: TUN privilege unavailable (%v) — falling back to System Proxy mode", err)
 			m.mu.Lock()
 			m.tunOn = false
@@ -2031,9 +1957,7 @@ func (m *CoreManager) spawnProcess() error {
 	}
 	// Clean up any orphaned managed mihomo from a previous crashed/upgraded/migrated instance
 	// so ports 28932/28933 are never stolen by a stale process.
-	if runtime.GOOS != "windows" {
-		_ = exec.Command("pkill", "-f", m.binaryPath()).Run()
-		_ = exec.Command("pkill", "-f", ".smartrealm-agent/core/mihomo").Run()
+	if m.killOrphanCores() > 0 {
 		time.Sleep(150 * time.Millisecond)
 	}
 	logF, err := os.OpenFile(m.logFilePath(), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
@@ -2041,7 +1965,8 @@ func (m *CoreManager) spawnProcess() error {
 		return err
 	}
 
-	cmd := exec.Command(m.binaryPath(), "-d", m.coreDir(), "-f", m.configYAMLPath())
+	binPath := m.coreLaunchPath(m.tunOn)
+	cmd := exec.Command(binPath, "-d", m.coreDir(), "-f", m.configYAMLPath())
 	cmd.Stdout = logF
 	cmd.Stderr = logF
 	detachSubprocess(cmd, true)
@@ -2050,7 +1975,7 @@ func (m *CoreManager) spawnProcess() error {
 		// On Windows, a restricted parent Job Object may reject CREATE_BREAKAWAY_FROM_JOB;
 		// retry with CREATE_NEW_PROCESS_GROUP + CREATE_NO_WINDOW so launch never fails.
 		if runtime.GOOS == "windows" {
-			cmd = exec.Command(m.binaryPath(), "-d", m.coreDir(), "-f", m.configYAMLPath())
+			cmd = exec.Command(binPath, "-d", m.coreDir(), "-f", m.configYAMLPath())
 			cmd.Stdout = logF
 			cmd.Stderr = logF
 			detachSubprocess(cmd, false)
@@ -2073,6 +1998,7 @@ func (m *CoreManager) spawnProcess() error {
 	go func() {
 		err := cmd.Wait()
 		logF.Close()
+		m.forgetCorePID(cmd.Process.Pid)
 		m.mu.Lock()
 		wasExpected := false
 		select {
@@ -2156,13 +2082,8 @@ func (m *CoreManager) stopProcessOnly() {
 	}
 	if cmd != nil && cmd.Process != nil {
 		_ = cmd.Process.Kill()
-	} else if rawPid, err := os.ReadFile(m.pidFilePath()); err == nil {
-		var pid int
-		if _, serr := fmt.Sscanf(strings.TrimSpace(string(rawPid)), "%d", &pid); serr == nil && pid > 0 {
-			if proc, perr := os.FindProcess(pid); perr == nil && proc != nil {
-				_ = proc.Kill()
-			}
-		}
+	} else {
+		m.killRecordedCore()
 	}
 	_ = os.Remove(m.pidFilePath())
 }
@@ -2197,13 +2118,8 @@ func (m *CoreManager) Stop() {
 	}
 	if cmd != nil && cmd.Process != nil {
 		_ = cmd.Process.Kill()
-	} else if rawPid, err := os.ReadFile(m.pidFilePath()); err == nil {
-		var pid int
-		if _, serr := fmt.Sscanf(strings.TrimSpace(string(rawPid)), "%d", &pid); serr == nil && pid > 0 {
-			if proc, perr := os.FindProcess(pid); perr == nil && proc != nil {
-				_ = proc.Kill()
-			}
-		}
+	} else {
+		m.killRecordedCore()
 	}
 	_ = os.Remove(m.pidFilePath())
 	if wasTun {
@@ -2283,7 +2199,9 @@ func (m *CoreManager) rewriteTUNInYAMLLocked(enable bool) error {
 	}
 	var merged string
 	if isCustom {
-		merged = buildUnmanagedCustomMihomoYAML(string(raw), managedControllerAddr, m.secret, managedMixedPort, enable, allowLAN)
+		if merged, err = buildUnmanagedCustomMihomoYAML(string(raw), managedControllerAddr, m.secret, managedMixedPort, enable, allowLAN); err != nil {
+			return err
+		}
 	} else {
 		merged = buildManagedMihomoYAMLFull(string(raw), managedControllerAddr, m.secret, managedMixedPort, enable, allowLAN, meshRoute, splitCfg, blocked)
 		if enable {
@@ -2322,7 +2240,8 @@ func (m *CoreManager) SetMeshRouting(ctx context.Context, enable bool) {
 	if !changed && running {
 		if raw, err := os.ReadFile(m.configYAMLPath()); err == nil {
 			hasMesh := strings.Contains(string(raw), "name: "+meshSocksProxyName+",")
-			if hasMesh == enable {
+			_, meshPass := meshSocksCredential()
+			if hasMesh == enable && (!enable || strings.Contains(string(raw), meshPass)) {
 				return
 			}
 		}
@@ -2442,7 +2361,7 @@ func (m *CoreManager) SetTUN(ctx context.Context, enable bool) error {
 		if err := m.EnsureBinary(ctx); err != nil {
 			return err
 		}
-		if err := ensureTUNPrivilege(m.binaryPath()); err != nil {
+		if err := m.ensureCoreTUNPrivilege(ctx); err != nil {
 			return fmt.Errorf("TUN 授权未完成: %w", err)
 		}
 	}
@@ -2477,14 +2396,50 @@ func (m *CoreManager) SetAllowLAN(ctx context.Context, enable bool) error {
 	if err := saveConfig(m.cfgPath, &cfgSnap); err != nil {
 		return err
 	}
-	_ = m.rewriteTUNInYAML(tunOn)
+	m.yamlMu.Lock()
+	defer m.yamlMu.Unlock()
+	rewriteErr := m.rewriteTUNInYAMLLocked(tunOn)
 	if !wasRunning {
-		return nil
+		return rewriteErr
 	}
-	if _, sc, err := clashRequest(ctx, m.controllerBaseURL(), m.secret, http.MethodPatch, "/configs", map[string]any{
-		"allow-lan": enable,
-	}, 4*time.Second); err != nil || sc >= 400 {
-		return fmt.Errorf("切换局域网共享代理失败 (HTTP %d, %v)", sc, err)
+	// A full reload (not just PATCH allow-lan) is required: the LAN guard rules must be live before the
+	// mixed port starts accepting other machines.
+	err := rewriteErr
+	if err == nil {
+		err = m.pushConfigYAMLLocked(ctx)
+	}
+	if err != nil && !enable {
+		// Closing the port matters more than the rules: fall back to the minimal switch.
+		_, sc, perr := clashRequest(ctx, m.controllerBaseURL(), m.secret, http.MethodPatch, "/configs", map[string]any{
+			"allow-lan": false,
+		}, 4*time.Second)
+		if perr == nil && sc < 400 {
+			return nil
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("切换局域网共享代理失败: %w", err)
+	}
+	if !m.IsCustomProfileActive() {
+		_ = m.reapplyExitGroups(ctx)
+	}
+	return nil
+}
+
+// pushConfigYAMLLocked hot-reloads the on-disk config into the running core (caller holds yamlMu).
+func (m *CoreManager) pushConfigYAMLLocked(ctx context.Context) error {
+	updated, err := os.ReadFile(m.configYAMLPath())
+	if err != nil {
+		return err
+	}
+	body, sc, err := clashRequest(ctx, m.controllerBaseURL(), m.secret, http.MethodPut, "/configs?force=true", map[string]string{
+		"payload": string(updated),
+	}, 8*time.Second)
+	if err != nil {
+		return err
+	}
+	if sc < 200 || sc >= 300 {
+		return fmt.Errorf("HTTP %d: %s", sc, strings.TrimSpace(string(body)))
 	}
 	return nil
 }

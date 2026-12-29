@@ -37,7 +37,8 @@ func TestSanitizeSharedPorts(t *testing.T) {
 	in := []meshSharedPort{
 		{Port: 3000, Label: "Frontend", Proto: "http"},
 		{Port: 3000, Label: "Dup", Proto: "http"},
-		{Port: 22, Label: "TooLow", Proto: "tcp"},
+		{Port: 445, Label: "TooLow", Proto: "tcp"},
+		{Port: managedCtrlPort, Label: "ReservedCtrl", Proto: "tcp"},
 		{Port: managedMixedPort, Label: "ReservedProxy", Proto: "tcp"},
 		{Port: meshServicePort, Label: "ReservedSvc", Proto: "http"},
 		{Port: 11434, Label: "", Proto: "invalid"},
@@ -63,9 +64,9 @@ func TestMeshServiceInfoAndDrop(t *testing.T) {
 			{Port: 11434, Label: "Ollama", Proto: "http"},
 		},
 	}
-	mm := newMeshManager(filepath.Join(tmpHome, "config.json"), cfg)
+	fx := newMeshPeerFixture(t, tmpHome, cfg)
+	mm, h := fx.mm, fx.h
 	mm.selfName = "TestMac"
-	h := mm.newMeshServiceHTTPHandler()
 
 	// 1. /mesh/info
 	req := httptest.NewRequest(http.MethodGet, "/mesh/info", nil)
@@ -96,6 +97,7 @@ func TestMeshServiceInfoAndDrop(t *testing.T) {
 	payload := []byte("hello smartrealm mesh drop!")
 	drop1 := httptest.NewRequest(http.MethodPost, "/mesh/drop?name=notes.txt&from=MacBook", bytes.NewReader(payload))
 	drop1.RemoteAddr = "100.64.0.9:54322"
+	fx.authorize(t, drop1, meshActionDrop)
 	rec1 := httptest.NewRecorder()
 	h.ServeHTTP(rec1, drop1)
 	if rec1.Code != http.StatusOK {
@@ -110,6 +112,7 @@ func TestMeshServiceInfoAndDrop(t *testing.T) {
 	// Second drop with same filename should dedup to "notes (1).txt"
 	drop2 := httptest.NewRequest(http.MethodPost, "/mesh/drop?name=notes.txt&from=MacBook", bytes.NewReader([]byte("v2")))
 	drop2.RemoteAddr = "100.64.0.9:54323"
+	fx.authorize(t, drop2, meshActionDrop)
 	rec2 := httptest.NewRecorder()
 	h.ServeHTTP(rec2, drop2)
 	if rec2.Code != http.StatusOK {
@@ -128,6 +131,7 @@ func TestMeshServiceInfoAndDrop(t *testing.T) {
 	}
 	dropDefault := httptest.NewRequest(http.MethodPost, "/mesh/drop?name=inbox.txt&from=WinPC&dest=default", bytes.NewReader([]byte("in-custom")))
 	dropDefault.RemoteAddr = "100.64.0.9:54324"
+	fx.authorize(t, dropDefault, meshActionDrop)
 	recDef := httptest.NewRecorder()
 	h.ServeHTTP(recDef, dropDefault)
 	if recDef.Code != http.StatusOK {
@@ -139,6 +143,7 @@ func TestMeshServiceInfoAndDrop(t *testing.T) {
 
 	dropDesktop := httptest.NewRequest(http.MethodPost, "/mesh/drop?name=desk.txt&from=WinPC&dest=desktop", bytes.NewReader([]byte("on-desk")))
 	dropDesktop.RemoteAddr = "100.64.0.9:54325"
+	fx.authorize(t, dropDesktop, meshActionDrop)
 	recDesk := httptest.NewRecorder()
 	h.ServeHTTP(recDesk, dropDesktop)
 	if recDesk.Code != http.StatusOK {
@@ -148,20 +153,21 @@ func TestMeshServiceInfoAndDrop(t *testing.T) {
 		t.Fatalf("desktop drop mismatch: err=%v got=%q", err, string(b))
 	}
 
-	dropCustom := httptest.NewRequest(http.MethodPost, "/mesh/drop?name=sub.txt&from=WinPC&dest=custom:~/WorkDrop", bytes.NewReader([]byte("in-work")))
+	dropCustom := httptest.NewRequest(http.MethodPost, "/mesh/drop?name=sub.txt&from=WinPC&dest=custom:~/Desktop/WorkDrop", bytes.NewReader([]byte("in-work")))
 	dropCustom.RemoteAddr = "100.64.0.9:54326"
+	fx.authorize(t, dropCustom, meshActionDrop)
 	recCust := httptest.NewRecorder()
 	h.ServeHTTP(recCust, dropCustom)
 	if recCust.Code != http.StatusOK {
 		t.Fatalf("expected 200 for custom dest drop, got %d: %s", recCust.Code, recCust.Body.String())
 	}
-	if b, err := os.ReadFile(filepath.Join(tmpHome, "WorkDrop", "sub.txt")); err != nil || string(b) != "in-work" {
+	if b, err := os.ReadFile(filepath.Join(tmpHome, "Desktop", "WorkDrop", "sub.txt")); err != nil || string(b) != "in-work" {
 		t.Fatalf("custom dest drop mismatch: err=%v got=%q", err, string(b))
 	}
 
-	// System path must fall back safely to EffectiveDropDir
-	if got := mm.resolveDropTargetDir("custom:/etc/evil"); got != customInbox {
-		t.Fatalf("expected blocked system path to fall back to %q, got %q", customInbox, got)
+	// System path must be refused with a clear reason, never silently redirected
+	if got, err := mm.resolveDropTargetDir("custom:/etc/evil"); err == nil {
+		t.Fatalf("expected blocked system path to be refused, got %q", got)
 	}
 }
 
@@ -170,12 +176,13 @@ func TestMeshBuiltinPasswordlessSSHAndSingleUseTicket(t *testing.T) {
 	t.Setenv("HOME", tmpHome)
 
 	cfg := &AgentConfig{}
-	mm := newMeshManager(filepath.Join(tmpHome, "config.json"), cfg)
-	h := mm.newMeshServiceHTTPHandler()
+	fx := newMeshPeerFixture(t, tmpHome, cfg)
+	mm, h := fx.mm, fx.h
 
 	// Issue a one-time ticket via HTTP endpoint (loopback allowed in tests)
 	req := httptest.NewRequest(http.MethodPost, "/mesh/term-ticket", nil)
 	req.RemoteAddr = "127.0.0.1:54321"
+	fx.authorize(t, req, meshActionTerminal)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {

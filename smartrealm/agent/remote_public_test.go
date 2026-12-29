@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -227,9 +228,10 @@ func TestPublicRemoteHostAndViewerWebRTCEndToEnd(t *testing.T) {
 	}))
 	defer sigSrv.Close()
 
+	hostPub, hostPriv, _ := ed25519.GenerateKey(rand.Reader)
 	cfg := &AgentConfig{
 		DeviceID:                "e940a61b99999999",
-		PrivateKey:              "test-device-key-0123456789abcdef",
+		PrivateKey:              base64.StdEncoding.EncodeToString(hostPriv),
 		RemoteSameAccountNoCode: boolPtr(true), // Cross-account public path MUST still require verification code!
 	}
 	rm := newRemoteManager(t.TempDir()+"/config.json", cfg)
@@ -328,7 +330,7 @@ func TestPublicRemoteHostAndViewerWebRTCEndToEnd(t *testing.T) {
 
 	// 6. Same-account Ed25519 viewer MUST authenticate passwordlessly over Public WebRTC P2P without burning tempCode
 	tempBeforeSA := rm.CurrentTempCode()
-	sa := &sameAccountAuthSpec{DeviceID: "same-acct-viewer-0001", PrivateKey: sameAcctPriv}
+	sa := &sameAccountAuthSpec{DeviceID: "same-acct-viewer-0001", PrivateKey: sameAcctPriv, PeerDeviceID: "e940a61b99999999", PeerPublicKey: hostPub}
 	saURL, saNeedCode, saTransport, saErr := viewerMgr.PreparePublicEmbedURL(ctx, "E940 A61B", "", sa)
 	if saErr != nil || saNeedCode || saTransport != "p2p" || !strings.Contains(saURL, "/t/") {
 		t.Fatalf("expected same-account passwordless P2P URL, got url=%q needCode=%v tr=%q err=%v", saURL, saNeedCode, saTransport, saErr)

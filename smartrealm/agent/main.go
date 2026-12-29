@@ -470,6 +470,8 @@ type AgentConfig struct {
 	MeshMode                string           `json:"meshMode,omitempty"` // off | builtin | external
 	MeshSharedPorts         []meshSharedPort `json:"meshSharedPorts,omitempty"`
 	MeshDropDir             string           `json:"meshDropDir,omitempty"`
+	MeshTerminalDisabled    bool             `json:"meshTerminalDisabled,omitempty"`    // passwordless mesh terminal off
+	MeshTrustSelfHostedUser bool             `json:"meshTrustSelfHostedUser,omitempty"` // self-hosted Headscale: trust same-user peers
 	DisableAutoUpgrade      bool   `json:"disableAutoUpgrade,omitempty"`
 	DisableDesktopNotify    bool   `json:"disableDesktopNotify,omitempty"`
 	Theme                   string `json:"theme,omitempty"`
@@ -647,6 +649,9 @@ var configSaveMu sync.Mutex
 func saveConfig(path string, cfg *AgentConfig) error {
 	configSaveMu.Lock()
 	defer configSaveMu.Unlock()
+	if accountWiped.Load() {
+		return errAccountWiped
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
@@ -1490,7 +1495,7 @@ func loadTrafficTotals() {
 
 func saveTrafficTotalsLocked() {
 	p := trafficFilePath()
-	if p == "" {
+	if p == "" || accountWiped.Load() {
 		return
 	}
 	_ = os.MkdirAll(filepath.Dir(p), 0o700)
@@ -1531,19 +1536,11 @@ func recordTrafficSample(up, down int64) {
 	shouldSave := time.Since(trafficSaveAt) >= 30*time.Second
 	if shouldSave {
 		trafficSaveAt = time.Now()
-		go func(u, d int64) {
-			p := trafficFilePath()
-			if p == "" {
-				return
-			}
-			_ = os.MkdirAll(filepath.Dir(p), 0o700)
-			if raw, err := json.Marshal(map[string]int64{"up": u, "down": d}); err == nil {
-				tmp := p + ".tmp"
-				if os.WriteFile(tmp, raw, 0o600) == nil {
-					_ = os.Rename(tmp, p)
-				}
-			}
-		}(trafficUpTotal, trafficDnTotal)
+		go func() {
+			trafficMu.Lock()
+			saveTrafficTotalsLocked()
+			trafficMu.Unlock()
+		}()
 	}
 	trafficMu.Unlock()
 }
@@ -2288,9 +2285,10 @@ func tryFocusOrTakeoverRunningInstance(interactiveLaunch bool) bool {
 	if strings.Contains(myExe, ".app/") && info.Exe != "" && !strings.Contains(info.Exe, ".app/") {
 		log.Printf("single-instance: SmartRealm.app taking over from legacy CLI agent (%s) ...", info.Exe)
 		registerLoginAutostart()
-		req, _ := http.NewRequest(http.MethodPost, "http://"+localStatusListenAddr+"/shutdown", nil)
-		if r2, e2 := client.Do(req); e2 == nil && r2 != nil {
-			r2.Body.Close()
+		if req, e1 := newLocalControlRequest("/shutdown"); e1 == nil {
+			if r2, e2 := client.Do(req); e2 == nil && r2 != nil {
+				r2.Body.Close()
+			}
 		}
 		if runtime.GOOS == "darwin" {
 			home, _ := os.UserHomeDir()
@@ -2307,9 +2305,10 @@ func tryFocusOrTakeoverRunningInstance(interactiveLaunch bool) bool {
 	// (interactiveLaunch == true). Background `run` spawns (e.g. launchd/schtasks) must exit silently
 	// without ever un-minimizing or stealing focus from the user!
 	if interactiveLaunch {
-		req, _ := http.NewRequest(http.MethodPost, "http://"+localStatusListenAddr+"/show", nil)
-		if r2, e2 := client.Do(req); e2 == nil && r2 != nil {
-			r2.Body.Close()
+		if req, e1 := newLocalControlRequest("/show"); e1 == nil {
+			if r2, e2 := client.Do(req); e2 == nil && r2 != nil {
+				r2.Body.Close()
+			}
 		}
 	}
 	return true
@@ -2354,13 +2353,17 @@ func cmdRunWithMode(args []string, interactiveLaunch bool) error {
 	if *waitPID > 0 {
 		waitForPIDExit(*waitPID, 15*time.Second)
 	}
-	cleanupUpgradeResidue()
 
 	effectiveShow := interactiveLaunch || *showPanel
 
 	// Single-instance guard: never spawn duplicate tray icons or competing mihomo processes!
 	if !*headless && tryFocusOrTakeoverRunningInstance(effectiveShow) {
 		return nil
+	}
+	// Only the surviving instance may clean up: another running instance could be mid-upgrade and still need
+	// its staged download or the .old rollback copy.
+	if !*headless || !isLocalInstanceAnswering() {
+		cleanupUpgradeResidue()
 	}
 
 	cfg, err := loadConfig(*cfgPath)
@@ -2474,6 +2477,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 	coreMgr.StartTrafficMonitorLoop(ctx)
 	coreMgr.StartSecuritySyncLoop(ctx)
 	healStaleSystemTUNDNS(coreMgr.IsRunning() && cfg.ManagedTUN)
+	healStaleLoopbackSystemProxy(cfg.ManagedEnabled)
 	defer coreMgr.Stop()
 
 	heartbeatPokeCh := make(chan struct{}, 1)
@@ -2620,6 +2624,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			// during hot-upgrade; the new process adopts it immediately on boot.
 			cleanDone := make(chan struct{})
 			go func() {
+				processHandover.Store(true)
 				coreMgr.DetachForHotUpgrade()
 				meshMgr.StopForHotUpgrade()
 				pubRemoteMgr.StopHost()
@@ -2804,7 +2809,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 
 	// Wire cryptographic same-account peer public key lookup for Ed25519 passwordless auth
 	// (works across both Mesh and Public WebRTC P2P / 443 Relay, rate-limited against miss storms).
-	remoteMgr.SetSameAccountPeerKeyLookup(func(viewerDeviceID string) (ed25519.PublicKey, bool) {
+	samePeerKey := func(viewerDeviceID string) (ed25519.PublicKey, bool) {
 		target := strings.ToLower(strings.TrimSpace(viewerDeviceID))
 		if target == "" {
 			return nil, false
@@ -2833,7 +2838,21 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			return nil, false
 		}
 		return findIn(fetchPeersRemote(true))
+	}
+	remoteMgr.SetSameAccountPeerKeyLookup(samePeerKey)
+	meshMgr.SetPeerKeyLookup(samePeerKey)
+
+	// Cmd-Q, Dock quit, logout and SIGTERM end the macOS app through NSApp terminate, which never returns to Go:
+	// the same cleanup is registered as terminate hook so proxy/TUN/DNS never outlive the app.
+	quitCleanup := sync.OnceFunc(func() {
+		flushTrafficTotals()
+		coreMgr.Stop()
+		pubRemoteMgr.StopHost()
+		pubRemoteMgr.CloseAllViewerBridges()
+		remoteMgr.Stop()
+		meshMgr.Stop()
 	})
+	setAppTerminateHook(quitCleanup)
 
 	runWithTray(ctx, stop, *headless, cfg.Server, trayCallbacks{
 		AutoOpenPanel: interactiveLaunch,
@@ -2931,12 +2950,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			return coreMgr.KillCompetingProxyProcs(pid)
 		},
 		OnQuit: func() {
-			flushTrafficTotals()
-			coreMgr.Stop()
-			pubRemoteMgr.StopHost()
-			pubRemoteMgr.CloseAllViewerBridges()
-			remoteMgr.Stop()
-			meshMgr.Stop()
+			quitCleanup()
 			// On macOS, ensure an older KeepAlive=true LaunchAgent registration never resurrects the app after user quits.
 			if runtime.GOOS == "darwin" {
 				disableDarwinLaunchKeepAlive()
@@ -2944,6 +2958,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			}
 		},
 		OnRelaunch: func() {
+			processHandover.Store(true)
 			flushTrafficTotals()
 			coreMgr.DetachForHotUpgrade()
 			pubRemoteMgr.StopHost()
@@ -3440,6 +3455,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		OnMeshSetDropDir: func(dir string) (string, error) {
 			return meshMgr.SetDropDir(dir)
 		},
+		OnMeshSettings: meshMgr.ApplySettings,
 		OnMeshCancelTransfer: func(id string) bool {
 			return meshMgr.CancelTransfer(id)
 		},
@@ -3714,7 +3730,9 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			remoteMgr.Stop()
 			meshMgr.Stop()
 			coreMgr.Stop()
+			coreMgr.BlockAccountPersistence()
 			cleanupAccountDataOnUnbind(*cfgPath)
+			processHandover.Store(true)
 			if runtime.GOOS == "darwin" {
 				disableDarwinLaunchKeepAlive()
 			}
@@ -3832,6 +3850,9 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 					sameAcctAuth = &sameAccountAuthSpec{
 						DeviceID:   cfg.DeviceID,
 						PrivateKey: priv,
+
+						PeerDeviceID:  did,
+						PeerPublicKey: remoteMgr.peerPublicKey(did),
 					}
 				}
 			}
@@ -5095,19 +5116,39 @@ func fetchLiveConnections(ctx context.Context, apiBase, secret string) (*liveCon
 	}, nil
 }
 
-// startLocalVersionServer binds ONLY on 127.0.0.1:28931 and serves a tiny read-only
-// GET /version JSON payload, CORS-protected GET /connections snapshot, and POST /upgrade trigger
-// so the SmartRealm web panel can inspect live routing and trigger Ed25519-verified hot-updates.
-func isLoopbackHTTPOrigin(origin string) bool {
-	u, uerr := url.Parse(origin)
-	if uerr != nil || (u.Scheme != "http" && u.Scheme != "https") {
-		return false
+// startLocalVersionServer binds ONLY on 127.0.0.1:28931. The SmartRealm web panel (exact site origins only) may
+// read /version, /connections, /apps and call /import-app, /upgrade; /show and /shutdown need the per-run
+// secret from the data dir, which only this OS user can read.
+func startLocalVersionServer(ctx context.Context, stopApp context.CancelFunc, cfg *AgentConfig, model, osUser string, proxyActive *atomic.Bool, getClashBase func() string, coreMgr *CoreManager, onUpgrade func(string)) func() {
+	ln, err := net.Listen("tcp", localStatusListenAddr)
+	if err != nil {
+		return func() {}
 	}
-	h := strings.ToLower(u.Hostname())
-	return h == "localhost" || h == "127.0.0.1" || h == "::1"
+	token := newLocalControlToken(localControlTokenPath())
+	srv := &http.Server{
+		Handler:           newLocalVersionHandler(token, stopApp, cfg, model, osUser, proxyActive, getClashBase, coreMgr, onUpgrade),
+		ReadHeaderTimeout: 3 * time.Second,
+	}
+	var closeOnce sync.Once
+	closeFn := func() {
+		closeOnce.Do(func() {
+			shutCtx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+			defer cancel()
+			_ = srv.Shutdown(shutCtx)
+			_ = ln.Close()
+		})
+	}
+	go func() {
+		<-ctx.Done()
+		closeFn()
+	}()
+	go func() {
+		_ = srv.Serve(ln)
+	}()
+	return closeFn
 }
 
-func startLocalVersionServer(ctx context.Context, stopApp context.CancelFunc, cfg *AgentConfig, model, osUser string, proxyActive *atomic.Bool, getClashBase func() string, coreMgr *CoreManager, onUpgrade func(string)) func() {
+func newLocalVersionHandler(token string, stopApp context.CancelFunc, cfg *AgentConfig, model, osUser string, proxyActive *atomic.Bool, getClashBase func() string, coreMgr *CoreManager, onUpgrade func(string)) http.Handler {
 	allowedOrigin := strings.TrimRight(strings.TrimSpace(cfg.Server), "/")
 	cnAllowed := strings.TrimRight(strings.TrimSpace(cnEntryOrigin), "/")
 	siteAllowed := strings.TrimRight(strings.TrimSpace(siteOrigin), "/")
@@ -5115,14 +5156,7 @@ func startLocalVersionServer(ctx context.Context, stopApp context.CancelFunc, cf
 		if origin == "" {
 			return false
 		}
-		if origin == allowedOrigin || (cnAllowed != "" && origin == cnAllowed) || (siteAllowed != "" && origin == siteAllowed) {
-			return true
-		}
-		return isLoopbackHTTPOrigin(origin)
-	}
-	ln, err := net.Listen("tcp", localStatusListenAddr)
-	if err != nil {
-		return func() {}
+		return origin == allowedOrigin || (cnAllowed != "" && origin == cnAllowed) || (siteAllowed != "" && origin == siteAllowed)
 	}
 	mux := http.NewServeMux()
 	setCORS := func(w http.ResponseWriter, r *http.Request) bool {
@@ -5174,12 +5208,20 @@ func startLocalVersionServer(ctx context.Context, stopApp context.CancelFunc, cf
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
+		if !isLocalControlAuthorized(r, token) {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
 		showTrayPanel()
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("/shutdown", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if !isLocalControlAuthorized(r, token) {
+			w.WriteHeader(http.StatusForbidden)
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -5316,27 +5358,7 @@ func startLocalVersionServer(ctx context.Context, stopApp context.CancelFunc, cf
 		w.WriteHeader(http.StatusAccepted)
 		_ = json.NewEncoder(w).Encode(map[string]any{"status": "upgrading", "target": target})
 	})
-	srv := &http.Server{
-		Handler:           mux,
-		ReadHeaderTimeout: 3 * time.Second,
-	}
-	var closeOnce sync.Once
-	closeFn := func() {
-		closeOnce.Do(func() {
-			shutCtx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-			defer cancel()
-			_ = srv.Shutdown(shutCtx)
-			_ = ln.Close()
-		})
-	}
-	go func() {
-		<-ctx.Done()
-		closeFn()
-	}()
-	go func() {
-		_ = srv.Serve(ln)
-	}()
-	return closeFn
+	return requireLoopbackHost(mux)
 }
 
 func cmdStatus(args []string) error {
@@ -5433,6 +5455,7 @@ func cmdVerifyRelease(args []string) error {
 func cmdUpgrade(args []string) error {
 	fs := flag.NewFlagSet("upgrade", flag.ExitOnError)
 	cfgPath := fs.String("config", defaultConfigPath(), "Config file path")
+	allowDowngrade := fs.Bool("allow-downgrade", envAllowsDowngrade(), "Allow installing an older signed release")
 	_ = fs.Parse(args)
 	cfg, err := loadConfig(*cfgPath)
 	if err != nil {
@@ -5494,6 +5517,16 @@ func cmdUpgrade(args []string) error {
 	if err := os.WriteFile(tmpPath, binBytes, 0o755); err != nil {
 		return err
 	}
+	newVer, err := probeAgentBinaryVersion(context.Background(), tmpPath)
+	if err == nil {
+		err = checkReleaseDowngrade("v"+agentVersion, newVer, *allowDowngrade, func() (string, error) {
+			return queryServerActiveRelease(context.Background(), cfg)
+		})
+	}
+	if err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
 	if runtime.GOOS == "windows" {
 		oldPath := exePath + ".old"
 		_ = os.Remove(oldPath)
@@ -5543,6 +5576,8 @@ func main() {
 		err = cmdUpgrade(os.Args[2:])
 	case "verify-release":
 		err = cmdVerifyRelease(os.Args[2:])
+	case "release-allowed":
+		err = cmdReleaseAllowed(os.Args[2:])
 	case "status":
 		err = cmdStatus(os.Args[2:])
 	case "version":

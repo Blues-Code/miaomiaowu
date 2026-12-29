@@ -91,6 +91,9 @@ type trayMeshState struct {
 	Transfers   []meshFileTransferInfo `json:"transfers,omitempty"`
 	DropDir     string                 `json:"dropDir,omitempty"`
 	LastError   string                 `json:"lastError,omitempty"`
+
+	TerminalDisabled    bool `json:"terminalDisabled,omitempty"`
+	TrustSelfHostedUser bool `json:"trustSelfHostedUser,omitempty"`
 }
 
 type trayTaskItem struct {
@@ -228,6 +231,7 @@ type trayCallbacks struct {
 	OnMeshOpenTerminal    func(peerIP, peerName, peerOS string) (string, int, bool, error)
 	OnMeshSendFile        func(ctx context.Context, peerIP, peerName, fileName, dest string, totalSize int64, body io.Reader) (meshFileTransferInfo, error)
 	OnMeshSetDropDir      func(dir string) (string, error)
+	OnMeshSettings        func(terminal, trustSelfHosted *bool) error
 	OnMeshCancelTransfer  func(id string) bool
 	OnMeshClearTransfers  func()
 	OnMeshRevealPath      func(path string) error
@@ -2626,6 +2630,31 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "dropDir": saved})
+	})
+
+	mux.HandleFunc("/api/mesh/settings", func(w http.ResponseWriter, r *http.Request) {
+		if !checkTok(r) || r.Method != http.MethodPost {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		var req struct {
+			Terminal            *bool `json:"terminal"`
+			TrustSelfHostedUser *bool `json:"trustSelfHostedUser"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		if cb.OnMeshSettings != nil {
+			if err := cb.OnMeshSettings(req.Terminal, req.TrustSelfHostedUser); err != nil {
+				w.WriteHeader(http.StatusInternalServerError)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "保存失败：" + err.Error()})
+				return
+			}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 	})
 
 	mux.HandleFunc("/api/mesh/transfer/cancel", func(w http.ResponseWriter, r *http.Request) {

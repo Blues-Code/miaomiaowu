@@ -75,7 +75,7 @@ func TestRemoteManagerAuthAndRateLimit(t *testing.T) {
 	if nonce == "" {
 		t.Fatalf("expected non-empty auth nonce")
 	}
-	sa := &sameAccountAuthSpec{DeviceID: "peer-same-acct", PrivateKey: priv}
+	sa := &sameAccountAuthSpec{DeviceID: "peer-same-acct", PrivateKey: priv, PeerDeviceID: "abcdef123456"}
 	sig, okSig := sa.Sign("abcdef123456", nonce)
 	if !okSig {
 		t.Fatalf("failed to sign same-account proof")

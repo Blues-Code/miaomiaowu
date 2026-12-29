@@ -37,7 +37,10 @@ rules:
 `
 
 func TestBuildUnmanagedCustomMihomoYAMLZeroSmartRealmInjection(t *testing.T) {
-	out := buildUnmanagedCustomMihomoYAML(sampleThirdPartyYAML, "127.0.0.1:28932", "sec123", 28933, false, true)
+	out, err := buildUnmanagedCustomMihomoYAML(sampleThirdPartyYAML, "127.0.0.1:28932", "sec123", 28933, false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	// Must normalize local runtime ports/controller
 	for _, want := range []string{

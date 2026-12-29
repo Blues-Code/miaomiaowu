@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdh"
+	"crypto/ed25519"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -32,10 +34,19 @@ import (
 const (
 	publicP2PBudget     = 5500 * time.Millisecond
 	publicChunkMaxBytes = 16384 // safe SCTP DataChannel chunk size
-	maxHostPubSessions  = 8
+	maxHostPubSessions  = 8     // 已通过验证的公网会话上限
+
+	maxHostUnauthSessions      = 8 // 尚未验证的公网连接总数上限
+	maxHostUnauthSessionsPerIP = 3
+	hostUnauthEvictAge         = 10 * time.Second // 名额用尽时,可被新连接挤掉的最短等待时间
+	hostUnauthTimeout          = 45 * time.Second // 公网连接从建立到通过验证的最长时间
+	hostSignalCloseGrace       = 10 * time.Second // 信令先断开时,留给数据通道完成建立的时间
 )
 
 type srViewerIPCtxKey struct{}
+
+// srPubSessionCtxKey 携带请求所属的公网隧道(*hostActivePubSession)。
+type srPubSessionCtxKey struct{}
 
 var fallbackPublicSTUN = []webrtc.ICEServer{
 	{URLs: []string{
@@ -65,6 +76,10 @@ type pubSignalMsg struct {
 	Error      string               `json:"error,omitempty"`
 	Payload    json.RawMessage      `json:"payload,omitempty"`
 	ICEServers []pubSignalICEServer `json:"iceServers,omitempty"`
+	// 主机登记挑战(challenge / host_proof)
+	Nonce     string `json:"nonce,omitempty"`
+	Audience  string `json:"audience,omitempty"`
+	Signature string `json:"signature,omitempty"`
 }
 
 func convertICEServers(in []pubSignalICEServer) []webrtc.ICEServer {
@@ -149,6 +164,21 @@ func hkdfSHA256Derive32(secret, salt, info []byte) []byte {
 	return exp.Sum(nil)
 }
 
+// closeTunnel 关闭一条公网隧道。必须先关 PeerConnection:对端突然消失(断网、进程被杀)时,
+// DataChannel 的读取只有在 PeerConnection 关闭后才会返回,而 yamux 的 Close(包括 http.Server
+// 关闭其监听的 yamux 会话时)会一直等待读取结束。
+func closeTunnel(pc *webrtc.PeerConnection, hs *http.Server, ym *yamux.Session) {
+	if pc != nil {
+		_ = pc.Close()
+	}
+	if hs != nil {
+		_ = hs.Close()
+	}
+	if ym != nil {
+		_ = ym.Close()
+	}
+}
+
 // chunkedStreamConn adapts message-oriented pion/datachannel ReadWriteCloser to a byte stream
 // suitable for yamux: buffers leftover bytes on Read (preventing io.ErrShortBuffer) and
 // splits large Writes into <=16 KiB SCTP frames.
@@ -212,10 +242,10 @@ func (c *chunkedStreamConn) Close() error {
 // e2eeRelayConn wraps a paired 443 WSS relay connection with ephemeral X25519 + HKDF-SHA256
 // transcript-bound ChaCha20-Poly1305 AEAD encryption (with explicit AAD and nonce-overflow guard).
 type e2eeRelayConn struct {
-	conn    *websocket.Conn
-	ctx     context.Context
-	cancel  context.CancelFunc
-	txAEAD  interface {
+	conn   *websocket.Conn
+	ctx    context.Context
+	cancel context.CancelFunc
+	txAEAD interface {
 		Seal(dst, nonce, plaintext, additionalData []byte) []byte
 	}
 	rxAEAD interface {
@@ -223,6 +253,7 @@ type e2eeRelayConn struct {
 	}
 	txAAD   []byte
 	rxAAD   []byte
+	binding []byte // 由握手 transcript 得出的通道绑定值,供两端身份签名使用
 	txSeq   uint64
 	rxSeq   uint64
 	readMu  sync.Mutex
@@ -312,6 +343,8 @@ func newE2EERelayConn(parentCtx context.Context, conn *websocket.Conn, sid strin
 		rxAEAD: rxAEAD,
 		txAAD:  txAAD,
 		rxAAD:  rxAAD,
+
+		binding: relayChannelBinding(salt),
 	}, nil
 }
 
@@ -433,6 +466,8 @@ func newRemoteHostHTTPHandler(remoteMgr *RemoteManager, port int, isPublic bool,
 			}
 		}
 
+		pubSess, _ := r.Context().Value(srPubSessionCtxKey{}).(*hostActivePubSession)
+
 		if r.URL.Path == "/sr-meta" {
 			w.Header().Set("Content-Type", "application/json")
 			running := remoteMgr != nil && remoteMgr.IsRunning()
@@ -444,12 +479,21 @@ func newRemoteHostHTTPHandler(remoteMgr *RemoteManager, port int, isPublic bool,
 				"sameAccountNoCode": sameAcctNoCode,
 				"transport":         transportTag,
 			}
-			if running && sameAcctNoCode && remoteMgr != nil {
+			// 公网通道只接受绑定通道的 v2 证明;旧版观看端不校验设备 ID,其签名可能被转发滥用,
+			// 因此不向其返回随机数,旧版会自动改为提示输入验证码。
+			wantV2 := r.Header.Get(remoteProofHeader) == "2"
+			if running && remoteMgr != nil && (wantV2 || (!isPublic && sameAcctNoCode)) {
 				if did := remoteMgr.DeviceID(); did != "" {
 					meta["deviceId"] = did
 					if nonce := remoteMgr.IssueAuthNonce(); nonce != "" {
 						meta["nonce"] = nonce
 					}
+				}
+			}
+			if running && wantV2 && pubSess != nil {
+				if proof := remoteMgr.signHostChannelProof(r.Header.Get(remoteViewerNonceHdr), pubSess.channelBinding()); proof != "" {
+					meta["proofVersion"] = remoteProofVersion
+					meta["hostProof"] = proof
 				}
 			}
 			_ = json.NewEncoder(w).Encode(meta)
@@ -467,6 +511,7 @@ func newRemoteHostHTTPHandler(remoteMgr *RemoteManager, port int, isPublic bool,
 				SameAccountDeviceID string `json:"sameAccountDeviceId"`
 				Nonce               string `json:"nonce"`
 				Signature           string `json:"signature"`
+				ProofVersion        int    `json:"proofVersion"`
 			}
 			if err := json.NewDecoder(io.LimitReader(r.Body, 2048)).Decode(&req); err != nil {
 				w.WriteHeader(http.StatusBadRequest)
@@ -475,7 +520,20 @@ func newRemoteHostHTTPHandler(remoteMgr *RemoteManager, port int, isPublic bool,
 			}
 			// Path A: Cryptographic Ed25519 same-account challenge-response (works on Mesh AND Public P2P/443 Relay)
 			if strings.TrimSpace(req.SameAccountDeviceID) != "" && strings.TrimSpace(req.Nonce) != "" && strings.TrimSpace(req.Signature) != "" {
-				if ticket, ok := remoteMgr.VerifySameAccountProof(clientKey, req.SameAccountDeviceID, req.Nonce, req.Signature); ok {
+				var ticket string
+				ok := false
+				if isPublic {
+					if req.ProofVersion < remoteProofVersion {
+						w.WriteHeader(http.StatusForbidden)
+						_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "当前客户端版本过旧，无法在公网免密连接，请升级客户端或输入验证码"})
+						return
+					}
+					ticket, ok = remoteMgr.VerifySameAccountProofV2(publicClientKey(clientKey), req.SameAccountDeviceID, req.Nonce, req.Signature, pubSess.channelBinding())
+				} else {
+					ticket, ok = remoteMgr.VerifySameAccountProof(clientKey, req.SameAccountDeviceID, req.Nonce, req.Signature)
+				}
+				if ok {
+					pubSess.markAuthed()
 					_ = json.NewEncoder(w).Encode(map[string]any{
 						"ok":        true,
 						"path":      "/t/" + ticket,
@@ -516,8 +574,20 @@ func newRemoteHostHTTPHandler(remoteMgr *RemoteManager, port int, isPublic bool,
 				}
 			}
 			// Path C: Temporary verification code or permanent password
-			ticket, _, remaining, lockedSecs, ok := remoteMgr.VerifyAccessCode(clientKey, req.Code)
+			var ticket string
+			var remaining, lockedSecs int
+			var busy, ok bool
+			if isPublic {
+				ticket, remaining, lockedSecs, busy, ok = remoteMgr.VerifyPublicAccessCode(r.Context(), clientKey, req.Code)
+			} else {
+				ticket, _, remaining, lockedSecs, ok = remoteMgr.VerifyAccessCode(clientKey, req.Code)
+			}
 			if !ok {
+				if busy {
+					w.WriteHeader(http.StatusTooManyRequests)
+					_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "上一次验证尚未完成，请稍候再试"})
+					return
+				}
 				if lockedSecs > 0 {
 					w.WriteHeader(http.StatusTooManyRequests)
 					_ = json.NewEncoder(w).Encode(map[string]any{
@@ -533,6 +603,7 @@ func newRemoteHostHTTPHandler(remoteMgr *RemoteManager, port int, isPublic bool,
 				})
 				return
 			}
+			pubSess.markAuthed()
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"ok":        true,
 				"path":      "/t/" + ticket,
@@ -551,6 +622,11 @@ func newRemoteHostHTTPHandler(remoteMgr *RemoteManager, port int, isPublic bool,
 			r.Header.Set("X-Real-IP", clientKey)
 		}
 
+		// 携带有效会话重新建立隧道的观看端(断线重连)同样视为已验证
+		if pubSess != nil && remoteMgr.IsRequestAuthed(r) {
+			pubSess.markAuthed()
+		}
+
 		httpProxy.ServeHTTP(w, r)
 	})
 }
@@ -559,6 +635,7 @@ type publicViewerBridge struct {
 	targetCode string
 	localAddr  string
 	transport  string // "p2p" or "relay"
+	binding    []byte // 加密通道绑定值,用于校验主机身份签名
 	session    *yamux.Session
 	pc         *webrtc.PeerConnection
 	ln         net.Listener
@@ -574,12 +651,7 @@ func (b *publicViewerBridge) Close() {
 		if b.ln != nil {
 			_ = b.ln.Close()
 		}
-		if b.session != nil {
-			_ = b.session.Close()
-		}
-		if b.pc != nil {
-			_ = b.pc.Close()
-		}
+		closeTunnel(b.pc, nil, b.session)
 	})
 }
 
@@ -610,6 +682,41 @@ type hostActivePubSession struct {
 	pendingICE    []webrtc.ICECandidateInit
 	ymux          *yamux.Session
 	httpSrv       *http.Server
+	binding       []byte
+	authed        bool
+	createdAt     time.Time
+}
+
+// markAuthed / channelBinding 允许在 nil 上调用(组网通道没有公网隧道对象)。
+func (s *hostActivePubSession) markAuthed() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.authed = true
+	s.mu.Unlock()
+}
+
+func (s *hostActivePubSession) channelBinding() []byte {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.binding
+}
+
+// signalClosed 处理信令侧的 close。观看端建立 P2P / 中继后会主动断开信令,
+// 已建立(或正在建立)的数据通道不受影响;确实没有建立成功的才回收。
+func (s *hostActivePubSession) signalClosed(grace time.Duration) {
+	time.AfterFunc(grace, func() {
+		s.mu.Lock()
+		unattached := !s.closed && s.mode == pubModeNone
+		s.mu.Unlock()
+		if unattached {
+			s.close()
+		}
+	})
 }
 
 func (s *hostActivePubSession) close() {
@@ -628,15 +735,7 @@ func (s *hostActivePubSession) close() {
 	cb := s.onClose
 	s.mu.Unlock()
 
-	if hs != nil {
-		_ = hs.Close()
-	}
-	if ym != nil {
-		_ = ym.Close()
-	}
-	if pc != nil {
-		_ = pc.Close()
-	}
+	closeTunnel(pc, hs, ym)
 	if cb != nil {
 		cb(s.sid)
 	}
@@ -670,7 +769,11 @@ type PublicRemoteManager struct {
 	usingCustom          bool
 	deviceCode           string // normalized 8-char code e.g. E940A61B
 	hostSecret           string
+	hostKey              ed25519.PrivateKey // 向信令服务器证明设备身份;配置无有效私钥时为空
 	remoteMgr            *RemoteManager
+	pins                 *remotePeerPins
+	unauthTimeout        time.Duration
+	signalCloseGrace     time.Duration
 
 	mu          sync.Mutex
 	hostParent  context.Context
@@ -734,7 +837,12 @@ func newPublicRemoteManager(signalBaseURL string, cfg *AgentConfig, remoteMgr *R
 		usingCustom = true
 	}
 	code := normalizePublicDeviceCode(formatDeviceCode(cfg.DeviceID))
+	hostKey, _ := cfg.privKey()
 	return &PublicRemoteManager{
+		hostKey:              hostKey,
+		unauthTimeout:        hostUnauthTimeout,
+		signalCloseGrace:     hostSignalCloseGrace,
+		pins:                 newRemotePeerPins(remotePeerPinsPath(remoteMgr)),
 		defaultSignalBaseURL: defaultBase,
 		signalBaseURL:        activeBase,
 		relayKey:             relayKey,
@@ -1039,15 +1147,25 @@ func (p *PublicRemoteManager) hostSignalLoop(ctx context.Context) {
 }
 
 func (p *PublicRemoteManager) runHostSignalOnce(ctx context.Context) (bool, error) {
+	base := p.wsBaseURL()
 	wsURL := fmt.Sprintf("%s/ws?role=host&code=%s",
-		p.wsBaseURL(),
+		base,
 		url.QueryEscape(p.deviceCode),
 	)
 	hdr := p.relayAuthHeaders(http.Header{"X-SR-Secret": []string{p.hostSecret}})
+	if p.hostKey != nil {
+		hdr.Set("X-SR-Host-Key", base64.StdEncoding.EncodeToString(p.hostKey.Public().(ed25519.PublicKey)))
+	}
 	dctx, dcancel := context.WithTimeout(ctx, 12*time.Second)
-	conn, _, err := websocket.Dial(dctx, wsURL, &websocket.DialOptions{HTTPHeader: hdr, HTTPClient: directWSHTTPClient()})
+	conn, resp, err := websocket.Dial(dctx, wsURL, &websocket.DialOptions{HTTPHeader: hdr, HTTPClient: directWSHTTPClient()})
 	dcancel()
 	if err != nil {
+		if resp != nil && (resp.StatusCode == http.StatusConflict || resp.StatusCode == http.StatusForbidden) {
+			return false, errors.New("设备 ID 已被另一台设备登记，暂时无法公网远程；如本机刚重装或重新配对，请联系管理员解除绑定")
+		}
+		if resp != nil && resp.StatusCode == http.StatusTooManyRequests {
+			return false, errors.New("当前网络在线设备过多或连接过于频繁，稍后自动重试")
+		}
 		return false, fmt.Errorf("连接公网信令失败: %s", sanitizeDialErr(err))
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "host stop")
@@ -1116,6 +1234,19 @@ func (p *PublicRemoteManager) runHostSignalOnce(ctx context.Context) (bool, erro
 			continue
 		}
 		switch m.Type {
+		case "challenge":
+			if wasRegistered || p.hostKey == nil {
+				continue
+			}
+			proof, perr := signHostChallenge(p.hostKey, signalAudience(base), p.deviceCode, m.Nonce)
+			if perr != nil {
+				return false, perr
+			}
+			sendMsg(proof)
+		case "error":
+			if !wasRegistered && m.SessionID == "" && m.Error != "" {
+				return false, errors.New(m.Error)
+			}
 		case "registered":
 			wasRegistered = true
 			var iceCopy []pubSignalICEServer
@@ -1200,7 +1331,6 @@ func (p *PublicRemoteManager) runHostSignalOnce(ctx context.Context) (bool, erro
 		case "close":
 			p.mu.Lock()
 			s := p.hostSess[m.SessionID]
-			delete(p.hostSess, m.SessionID)
 			ws := p.webSess[m.SessionID]
 			if ws != nil {
 				ws.mu.Lock()
@@ -1214,7 +1344,7 @@ func (p *PublicRemoteManager) runHostSignalOnce(ctx context.Context) (bool, erro
 			}
 			p.mu.Unlock()
 			if s != nil {
-				s.close()
+				s.signalClosed(p.signalCloseGrace)
 			}
 			if ws != nil {
 				ws.close()
@@ -1223,14 +1353,71 @@ func (p *PublicRemoteManager) runHostSignalOnce(ctx context.Context) (bool, erro
 	}
 }
 
+// admitHostSessionLocked 判断能否接纳新的公网连接,调用方需持有 p.mu。
+// 已验证会话与未验证连接分开计数:匿名连接只能占用未验证名额,无法把机主挡在门外;
+// 未验证名额用尽时,等待最久的连接会被新连接挤掉(返回其 close 函数,需在释放 p.mu 后调用)。
+func (p *PublicRemoteManager) admitHostSessionLocked(viewerIP string) (evict func(), errMsg string) {
+	key := publicClientKey(viewerIP)
+	authed, unauthed, unauthedForIP := 0, 0, 0
+	var oldest, oldestForIP time.Time
+	var evictAny, evictForIP func()
+	count := func(isAuthed bool, ip string, createdAt time.Time, closeFn func()) {
+		if isAuthed {
+			authed++
+			return
+		}
+		unauthed++
+		if evictAny == nil || createdAt.Before(oldest) {
+			oldest, evictAny = createdAt, closeFn
+		}
+		if publicClientKey(ip) == key {
+			unauthedForIP++
+			if evictForIP == nil || createdAt.Before(oldestForIP) {
+				oldestForIP, evictForIP = createdAt, closeFn
+			}
+		}
+	}
+	for _, s := range p.hostSess {
+		s.mu.Lock()
+		isAuthed := s.authed
+		s.mu.Unlock()
+		count(isAuthed, s.viewerIP, s.createdAt, s.close)
+	}
+	for _, ws := range p.webSess {
+		ws.mu.Lock()
+		isAuthed := ws.authed
+		ws.mu.Unlock()
+		count(isAuthed, ws.viewerIP, ws.createdAt, func() { ws.closeWithNotify(true, "等待验证超时，请重新连接") })
+	}
+	if authed >= maxHostPubSessions {
+		return nil, "目标设备并发远控连接数已达上限，请稍后重试"
+	}
+	if unauthedForIP >= maxHostUnauthSessionsPerIP {
+		if time.Since(oldestForIP) < hostUnauthEvictAge {
+			return nil, "当前等待验证的连接过多，请稍后重试"
+		}
+		return evictForIP, ""
+	}
+	if unauthed >= maxHostUnauthSessions {
+		if time.Since(oldest) < hostUnauthEvictAge {
+			return nil, "当前等待验证的连接过多，请稍后重试"
+		}
+		return evictAny, ""
+	}
+	return nil, ""
+}
+
 func (p *PublicRemoteManager) registerHostIncomingSession(ctx context.Context, inc pubSignalMsg, sendMsg func(pubSignalMsg)) {
 	p.mu.Lock()
-	if len(p.hostSess)+len(p.webSess) >= maxHostPubSessions {
-		p.mu.Unlock()
-		sendMsg(pubSignalMsg{Type: "error", SessionID: inc.SessionID, Error: "目标设备并发远控连接数已达上限，请稍后重试"})
+	evict, errMsg := p.admitHostSessionLocked(inc.ViewerIP)
+	p.mu.Unlock()
+	if errMsg != "" {
+		sendMsg(pubSignalMsg{Type: "error", SessionID: inc.SessionID, Error: errMsg})
 		return
 	}
-	p.mu.Unlock()
+	if evict != nil {
+		evict()
+	}
 
 	api := newPublicWebRTCAPI()
 	pc, err := api.NewPeerConnection(webrtc.Configuration{
@@ -1248,6 +1435,8 @@ func (p *PublicRemoteManager) registerHostIncomingSession(ctx context.Context, i
 		viewerIP: inc.ViewerIP,
 		sigSend:  sendMsg,
 		pc:       pc,
+
+		createdAt: time.Now(),
 		onClose: func(sid string) {
 			p.mu.Lock()
 			if cur, ok := p.hostSess[sid]; ok && cur == s {
@@ -1290,6 +1479,13 @@ func (p *PublicRemoteManager) registerHostIncomingSession(ctx context.Context, i
 				s.close()
 				return
 			}
+			binding, berr := p2pChannelBinding(pc, s.sid, false)
+			if berr != nil {
+				log.Printf("public-remote: host channel binding unavailable (sid=%s): %v", s.sid, berr)
+			}
+			s.mu.Lock()
+			s.binding = binding
+			s.mu.Unlock()
 			log.Printf("public-remote: host P2P WebRTC DataChannel opened (sid=%s viewer=%s)", s.sid, s.viewerIP)
 			p.serveHostYamux(s, newChunkedStreamConn(rwc), pubModeP2P, "p2p")
 		})
@@ -1306,17 +1502,33 @@ func (p *PublicRemoteManager) registerHostIncomingSession(ctx context.Context, i
 		}
 	})
 
-	// Safety cleanup if neither P2P nor relay attaches within 35s
+	// Safety cleanup: neither P2P nor relay attached within 35s, or never authenticated within hostUnauthTimeout
 	go func() {
-		select {
-		case <-ctx.Done():
-			s.close()
-		case <-time.After(35 * time.Second):
-			s.mu.Lock()
-			unattached := !s.closed && s.mode == pubModeNone
-			s.mu.Unlock()
-			if unattached {
+		attach := time.NewTimer(35 * time.Second)
+		auth := time.NewTimer(p.unauthTimeout)
+		defer attach.Stop()
+		defer auth.Stop()
+		for {
+			var stale bool
+			select {
+			case <-ctx.Done():
 				s.close()
+				return
+			case <-attach.C:
+				s.mu.Lock()
+				stale = s.mode == pubModeNone
+				s.mu.Unlock()
+			case <-auth.C:
+				s.mu.Lock()
+				stale = !s.authed
+				s.mu.Unlock()
+				if !stale {
+					return
+				}
+			}
+			if stale {
+				s.close()
+				return
 			}
 		}
 	}()
@@ -1378,18 +1590,11 @@ func (p *PublicRemoteManager) startHostRelayFallback(ctx context.Context, s *hos
 	s.pc = nil
 	s.ymux = nil
 	s.httpSrv = nil
+	s.binding = nil
 	s.mode = pubModeRelay
 	s.mu.Unlock()
 
-	if oldHS != nil {
-		_ = oldHS.Close()
-	}
-	if oldYM != nil {
-		_ = oldYM.Close()
-	}
-	if oldPC != nil {
-		_ = oldPC.Close()
-	}
+	closeTunnel(oldPC, oldHS, oldYM)
 
 	relayURL := fmt.Sprintf("%s/relay?sid=%s&role=host",
 		p.wsBaseURL(),
@@ -1411,6 +1616,9 @@ func (p *PublicRemoteManager) startHostRelayFallback(ctx context.Context, s *hos
 		s.close()
 		return
 	}
+	s.mu.Lock()
+	s.binding = e2ee.binding
+	s.mu.Unlock()
 	log.Printf("public-remote: host 443 E2EE relay established (sid=%s viewer=%s)", s.sid, s.viewerIP)
 	p.serveHostYamux(s, e2ee, pubModeRelay, "relay")
 }
@@ -1424,9 +1632,11 @@ func (p *PublicRemoteManager) serveHostYamux(s *hostActivePubSession, stream io.
 	}
 	baseHandler := newRemoteHostHTTPHandler(p.remoteMgr, remoteDirectPort, true, transportTag)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rctx := context.WithValue(r.Context(), srPubSessionCtxKey{}, s)
 		if s.viewerIP != "" {
-			r = r.WithContext(context.WithValue(r.Context(), srViewerIPCtxKey{}, s.viewerIP))
+			rctx = context.WithValue(rctx, srViewerIPCtxKey{}, s.viewerIP)
 		}
+		r = r.WithContext(rctx)
 		baseHandler.ServeHTTP(w, r)
 	})
 	httpSrv := &http.Server{
@@ -1458,15 +1668,22 @@ func (p *PublicRemoteManager) serveHostYamux(s *hostActivePubSession, stream io.
 	}()
 }
 
+type publicDialResult struct {
+	session   *yamux.Session
+	pc        *webrtc.PeerConnection // nil when transport == "relay"
+	transport string                 // "p2p" or "relay"
+	binding   []byte
+}
+
 // dialPublicSession establishes a WebRTC P2P DataChannel to targetCode, automatically falling back
 // to an end-to-end encrypted 443 WSS relay if P2P fails or exceeds publicP2PBudget.
-func (p *PublicRemoteManager) dialPublicSession(ctx context.Context, targetCode string) (*yamux.Session, *webrtc.PeerConnection, string, error) {
+func (p *PublicRemoteManager) dialPublicSession(ctx context.Context, targetCode string) (*publicDialResult, error) {
 	if p == nil || p.signalBaseURL == "" {
-		return nil, nil, "", errors.New("未配置公网远控信令入口")
+		return nil, errors.New("未配置公网远控信令入口")
 	}
 	code := normalizePublicDeviceCode(targetCode)
 	if len(code) < 6 {
-		return nil, nil, "", errors.New("设备 ID 格式无效（请输入 8 位设备 ID）")
+		return nil, errors.New("设备 ID 格式无效（请输入 8 位设备 ID）")
 	}
 
 	wsURL := fmt.Sprintf("%s/ws?role=viewer&target=%s", p.wsBaseURL(), url.QueryEscape(code))
@@ -1474,7 +1691,7 @@ func (p *PublicRemoteManager) dialPublicSession(ctx context.Context, targetCode 
 	sigConn, _, err := websocket.Dial(dctx, wsURL, &websocket.DialOptions{HTTPHeader: p.relayAuthHeaders(nil), HTTPClient: directWSHTTPClient()})
 	dcancel()
 	if err != nil {
-		return nil, nil, "", fmt.Errorf("无法连接公网远控信令服务: %s", sanitizeDialErr(err))
+		return nil, fmt.Errorf("无法连接公网远控信令服务: %s", sanitizeDialErr(err))
 	}
 	defer sigConn.Close(websocket.StatusNormalClosure, "done")
 	sigConn.SetReadLimit(128 << 10)
@@ -1484,20 +1701,20 @@ func (p *PublicRemoteManager) dialPublicSession(ctx context.Context, targetCode 
 	_, rawReady, err := sigConn.Read(rctx)
 	rcancel()
 	if err != nil {
-		return nil, nil, "", fmt.Errorf("信令握手超时: %w", err)
+		return nil, fmt.Errorf("信令握手超时: %w", err)
 	}
 	var ready pubSignalMsg
 	if err := json.Unmarshal(rawReady, &ready); err != nil {
-		return nil, nil, "", errors.New("信令响应格式异常")
+		return nil, errors.New("信令响应格式异常")
 	}
 	if ready.Type == "error" {
 		if ready.Error != "" {
-			return nil, nil, "", errors.New(ready.Error)
+			return nil, errors.New(ready.Error)
 		}
-		return nil, nil, "", errors.New("目标设备当前离线或未开启公网远程被控")
+		return nil, errors.New("目标设备当前离线或未开启公网远程被控")
 	}
 	if ready.Type != "session_ready" || ready.SessionID == "" {
-		return nil, nil, "", errors.New("信令初始化失败")
+		return nil, errors.New("信令初始化失败")
 	}
 
 	var sigWriteMu sync.Mutex
@@ -1520,7 +1737,7 @@ func (p *PublicRemoteManager) dialPublicSession(ctx context.Context, targetCode 
 		ICEServers: convertICEServers(ready.ICEServers),
 	})
 	if err != nil {
-		return nil, nil, "", fmt.Errorf("初始化 WebRTC 失败: %w", err)
+		return nil, fmt.Errorf("初始化 WebRTC 失败: %w", err)
 	}
 
 	dcOpenCh := make(chan io.ReadWriteCloser, 1)
@@ -1529,7 +1746,7 @@ func (p *PublicRemoteManager) dialPublicSession(ctx context.Context, targetCode 
 	dc, err := pc.CreateDataChannel("sr-mux", nil)
 	if err != nil {
 		_ = pc.Close()
-		return nil, nil, "", fmt.Errorf("创建数据通道失败: %w", err)
+		return nil, fmt.Errorf("创建数据通道失败: %w", err)
 	}
 	dc.OnOpen(func() {
 		rwc, derr := dc.Detach()
@@ -1631,30 +1848,34 @@ func (p *PublicRemoteManager) dialPublicSession(ctx context.Context, targetCode 
 	offer, err := pc.CreateOffer(nil)
 	if err != nil {
 		_ = pc.Close()
-		return nil, nil, "", fmt.Errorf("创建 SDP Offer 失败: %w", err)
+		return nil, fmt.Errorf("创建 SDP Offer 失败: %w", err)
 	}
 	if err := sendSig(pubSignalMsg{Type: "offer", SDP: offer.SDP}); err != nil {
 		_ = pc.Close()
-		return nil, nil, "", fmt.Errorf("发送 SDP Offer 失败: %w", err)
+		return nil, fmt.Errorf("发送 SDP Offer 失败: %w", err)
 	}
 	if err := pc.SetLocalDescription(offer); err != nil {
 		_ = pc.Close()
-		return nil, nil, "", fmt.Errorf("设置本地 SDP 失败: %w", err)
+		return nil, fmt.Errorf("设置本地 SDP 失败: %w", err)
 	}
 
 	// Step 3: Race P2P WebRTC DataChannel against publicP2PBudget -> auto fallback to 443 E2EE Relay
 	p2pTimer := time.NewTimer(publicP2PBudget)
 	defer p2pTimer.Stop()
 
-	finishP2P := func(rwc io.ReadWriteCloser) (*yamux.Session, *webrtc.PeerConnection, string, error) {
+	finishP2P := func(rwc io.ReadWriteCloser) (*publicDialResult, error) {
 		ym, yerr := yamux.Client(newChunkedStreamConn(rwc), newPublicYamuxConfig())
 		if yerr != nil {
 			_ = rwc.Close()
 			_ = pc.Close()
-			return nil, nil, "", fmt.Errorf("建立 P2P 多路复用失败: %w", yerr)
+			return nil, fmt.Errorf("建立 P2P 多路复用失败: %w", yerr)
+		}
+		binding, berr := p2pChannelBinding(pc, ready.SessionID, true)
+		if berr != nil {
+			log.Printf("public-remote: viewer channel binding unavailable: %v", berr)
 		}
 		log.Printf("public-remote: viewer connected to %s via WebRTC P2P Direct!", code)
-		return ym, pc, "p2p", nil
+		return &publicDialResult{session: ym, pc: pc, transport: "p2p", binding: binding}, nil
 	}
 
 	select {
@@ -1662,10 +1883,10 @@ func (p *PublicRemoteManager) dialPublicSession(ctx context.Context, targetCode 
 		return finishP2P(rwc)
 	case serr := <-sigErrCh:
 		_ = pc.Close()
-		return nil, nil, "", serr
+		return nil, serr
 	case <-ctx.Done():
 		_ = pc.Close()
-		return nil, nil, "", ctx.Err()
+		return nil, ctx.Err()
 	case <-p2pFailCh:
 		log.Printf("public-remote: P2P ICE failed for %s — falling back to 443 E2EE relay", code)
 	case <-p2pTimer.C:
@@ -1686,7 +1907,7 @@ func (p *PublicRemoteManager) dialPublicSession(ctx context.Context, targetCode 
 	default:
 	}
 	if err := sendSig(pubSignalMsg{Type: "relay_fallback"}); err != nil {
-		return nil, nil, "", fmt.Errorf("切换 443 中继通道失败: %w", err)
+		return nil, fmt.Errorf("切换 443 中继通道失败: %w", err)
 	}
 	relayURL := fmt.Sprintf("%s/relay?sid=%s&role=viewer",
 		p.wsBaseURL(),
@@ -1697,20 +1918,20 @@ func (p *PublicRemoteManager) dialPublicSession(ctx context.Context, targetCode 
 	rConn, _, rerr := websocket.Dial(rdCtx, relayURL, &websocket.DialOptions{HTTPHeader: hdr, HTTPClient: directWSHTTPClient()})
 	rdCancel()
 	if rerr != nil {
-		return nil, nil, "", fmt.Errorf("连接国内 443 中继失败: %s", sanitizeDialErr(rerr))
+		return nil, fmt.Errorf("连接国内 443 中继失败: %s", sanitizeDialErr(rerr))
 	}
 	e2ee, err := newE2EERelayConn(ctx, rConn, ready.SessionID, true)
 	if err != nil {
 		_ = rConn.Close(websocket.StatusInternalError, "e2ee failed")
-		return nil, nil, "", err
+		return nil, err
 	}
 	ym, yerr := yamux.Client(e2ee, newPublicYamuxConfig())
 	if yerr != nil {
 		_ = e2ee.Close()
-		return nil, nil, "", fmt.Errorf("建立中继多路复用失败: %w", yerr)
+		return nil, fmt.Errorf("建立中继多路复用失败: %w", yerr)
 	}
 	log.Printf("public-remote: viewer connected to %s via 443 E2EE Relay", code)
-	return ym, nil, "relay", nil
+	return &publicDialResult{session: ym, transport: "relay", binding: e2ee.binding}, nil
 }
 
 // PreparePublicEmbedURL connects to targetCode via standalone WebRTC P2P (with 443 E2EE relay fallback),
@@ -1743,16 +1964,14 @@ func (p *PublicRemoteManager) PreparePublicEmbedURL(ctx context.Context, targetC
 	p.mu.Unlock()
 
 	if bridge == nil {
-		ym, pc, transport, err := p.dialPublicSession(ctx, norm)
+		dialed, err := p.dialPublicSession(ctx, norm)
 		if err != nil {
 			return "", false, "", err
 		}
+		ym, pc, transport := dialed.session, dialed.pc, dialed.transport
 		ln, lerr := net.Listen("tcp", "127.0.0.1:0")
 		if lerr != nil {
-			_ = ym.Close()
-			if pc != nil {
-				_ = pc.Close()
-			}
+			closeTunnel(pc, nil, ym)
 			return "", false, "", fmt.Errorf("启动本地远程通道失败: %w", lerr)
 		}
 		localAddr := ln.Addr().String()
@@ -1807,6 +2026,7 @@ func (p *PublicRemoteManager) PreparePublicEmbedURL(ctx context.Context, targetC
 			targetCode: norm,
 			localAddr:  localAddr,
 			transport:  transport,
+			binding:    dialed.binding,
 			session:    ym,
 			pc:         pc,
 			ln:         ln,
@@ -1832,38 +2052,33 @@ func (p *PublicRemoteManager) PreparePublicEmbedURL(ctx context.Context, targetC
 
 	cli := &http.Client{Timeout: 10 * time.Second}
 
+	// 同账号设备:发送签名或验证码之前必须先确认对方身份(设备 ID + 绑定当前通道的主机签名)
+	var peer *sameAccountAuthSpec
+	var meta remoteHostMeta
+	if sa != nil {
+		var verr error
+		peer, meta, verr = p.verifyBridgeHost(ctx, cli, bridge, norm, sa)
+		if verr != nil {
+			evictBridge()
+			return "", false, bridge.transport, verr
+		}
+	}
+
 	// Same-account passwordless challenge-response over Public WebRTC P2P / 443 Relay
 	if code == "" && sa != nil {
-		metaReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+bridge.localAddr+"/sr-meta", nil)
-		metaResp, merr := cli.Do(metaReq)
-		if merr != nil {
-			evictBridge()
-			return "", false, bridge.transport, fmt.Errorf("公网远控状态探测失败: %w", merr)
-		}
-		var meta struct {
-			Running           bool   `json:"running"`
-			SameAccountNoCode bool   `json:"sameAccountNoCode"`
-			DeviceID          string `json:"deviceId"`
-			Nonce             string `json:"nonce"`
-		}
-		_ = json.NewDecoder(io.LimitReader(metaResp.Body, 4096)).Decode(&meta)
-		metaResp.Body.Close()
-
-		if metaResp.StatusCode >= 500 {
-			evictBridge()
-			return "", false, bridge.transport, errors.New("远端主机通道已断开，请重试连接")
-		}
-		if !meta.Running {
-			evictBridge()
-			return "", false, bridge.transport, errors.New("目标设备尚未开启远程被控")
-		}
-		if meta.SameAccountNoCode && meta.DeviceID != "" && meta.Nonce != "" {
-			if sig, ok := sa.Sign(meta.DeviceID, meta.Nonce); ok {
-				proofBody, _ := json.Marshal(map[string]string{
-					"sameAccountDeviceId": sa.DeviceID,
-					"nonce":               meta.Nonce,
-					"signature":           sig,
-				})
+		if peer != nil && meta.SameAccountNoCode && meta.Nonce != "" {
+			proof := map[string]any{"sameAccountDeviceId": peer.DeviceID, "nonce": meta.Nonce}
+			var sig string
+			var ok bool
+			if meta.ProofVersion >= remoteProofVersion {
+				proof["proofVersion"] = remoteProofVersion
+				sig, ok = peer.SignV2(meta.DeviceID, meta.Nonce, bridge.binding)
+			} else {
+				sig, ok = peer.Sign(meta.DeviceID, meta.Nonce) // 旧版主机仅支持 v1;设备 ID 已在上面校验
+			}
+			if ok {
+				proof["signature"] = sig
+				proofBody, _ := json.Marshal(proof)
 				authReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+bridge.localAddr+"/sr-auth", bytes.NewReader(proofBody))
 				authReq.Header.Set("Content-Type", "application/json")
 				resp, aerr := cli.Do(authReq)

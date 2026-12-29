@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/tls"
 	"encoding/binary"
 	"encoding/json"
@@ -59,6 +60,8 @@ type MeshManager struct {
 	deregFallback func()
 	onStateChange func(bool)
 	viewerBridges map[string]*viewerBridge
+	peerKeyFn     func(deviceID string) (ed25519.PublicKey, bool)
+	whoIsFn       func(remoteAddr string) (same, known bool) // test hook
 	svcState      *meshServiceState
 	running       bool
 	connecting    bool
@@ -452,10 +455,10 @@ func (m *MeshManager) Start(ctx context.Context) error {
 	m.mu.Unlock()
 	// Start embedded reverse proxy on tsnet :remoteDirectPort -> local native remote listener
 	ln, pSrv := startTSNetRemoteProxy(srv, remoteDirectPort, rm)
-	// Start local loopback SOCKS5 bridge (127.0.0.1:28935 -> tsnet.Dial) so Mihomo TUN & CLI tools (ssh/scp/curl)
-	// can reach 100.64.0.0/10 peers transparently without installing system Tailscale.
+	// Start local loopback SOCKS5 bridge (127.0.0.1:28935 -> tsnet.Dial) so Mihomo can reach
+	// 100.64.0.0/10 peers transparently without installing system Tailscale.
 	socksLn := startTSNetSocksProxy(srv, meshSocksPort)
-	// Forward incoming mesh TCP flows (e.g. SSH :22, user-shared ports, standard dev servers) to local loopback services.
+	// Forward incoming mesh TCP flows for user-shared ports to local loopback services.
 	deregFallback := registerTSNetLocalForwarder(srv, m.isDynamicSharedPort)
 	// Start embedded peer service API on tsnet :19850 (MeshDrop file transfer + /mesh/info discovery).
 	m.startMeshServices(srv)
@@ -647,6 +650,9 @@ func (m *MeshManager) QueryMeshState() (trayMeshState, bool) {
 		Forwards:    m.SnapshotPortForwards(),
 		Transfers:   m.SnapshotTransfers(),
 		DropDir:     m.EffectiveDropDir(),
+
+		TerminalDisabled:    !m.TerminalEnabled(),
+		TrustSelfHostedUser: m.TrustSelfHostedUser(),
 	}
 	ss := m.ensureServiceState()
 	ss.mu.Lock()
@@ -916,6 +922,11 @@ func (m *MeshManager) PrepareEmbedRemoteURL(ctx context.Context, rawURL, code st
 		authedViaTicket := false
 		if metaOK && (meta.SameAccountNoCode || !meta.RequireCode) {
 			authPayload := map[string]string{}
+			if sa != nil && meta.DeviceID != "" {
+				if _, perr := sa.forPeer("", meta.DeviceID); perr != nil {
+					return "", false, perr
+				}
+			}
 			if sa != nil && meta.DeviceID != "" && meta.Nonce != "" {
 				if sig, ok := sa.Sign(meta.DeviceID, meta.Nonce); ok {
 					authPayload["sameAccountDeviceId"] = sa.DeviceID
@@ -1112,8 +1123,9 @@ func pipeBidirectional(a, b net.Conn) {
 }
 
 // startTSNetSocksProxy exposes a loopback-only RFC 1928 SOCKS5 TCP proxy backed by srv.Dial,
-// allowing built-in Mihomo TUN (100.64.0.0/10 -> SR-MESH) and CLI tools (ssh/scp/curl) to reach
-// mesh peers transparently without installing the system Tailscale client.
+// allowing built-in Mihomo (100.64.0.0/10 -> SR-MESH) to reach mesh peers transparently without installing
+// the system Tailscale client. It requires the per-run credential embedded in the generated Mihomo config;
+// CLI tools must go through the mixed port (28933) instead of dialing this bridge directly.
 func startTSNetSocksProxy(srv *tsnet.Server, port int) net.Listener {
 	addr := fmt.Sprintf("127.0.0.1:%d", port)
 	ln, err := net.Listen("tcp", addr)
@@ -1141,15 +1153,12 @@ func handleTSNetSocksConn(srv *tsnet.Server, conn net.Conn) {
 	if _, err := io.ReadFull(conn, hdr[:]); err != nil || hdr[0] != 0x05 {
 		return
 	}
-	nMethods := int(hdr[1])
-	if nMethods > 0 {
-		methods := make([]byte, nMethods)
-		if _, err := io.ReadFull(conn, methods); err != nil {
-			return
-		}
+	methods := make([]byte, int(hdr[1]))
+	if _, err := io.ReadFull(conn, methods); err != nil {
+		return
 	}
-	// Reply: SOCKS5, NO AUTHENTICATION REQUIRED
-	if _, err := conn.Write([]byte{0x05, 0x00}); err != nil {
+	wantUser, wantPass := meshSocksCredential()
+	if !negotiateSocksUserPass(conn, methods, wantUser, wantPass) {
 		return
 	}
 
@@ -1215,28 +1224,13 @@ func handleTSNetSocksConn(srv *tsnet.Server, conn net.Conn) {
 	pipeBidirectional(conn, upstream)
 }
 
-// isAllowedMeshForwardPort restricts incoming mesh TCP forwarding to an explicit allowlist
-// of standard remote-access and local development ports so private agent/proxy control ports
-// and arbitrary unauthenticated loopback services are never exposed to mesh peers.
-func isAllowedMeshForwardPort(port uint16) bool {
-	switch port {
-	case 22, // SSH
-		80, 443, // HTTP / HTTPS
-		3000, 3001, 5173, 8000, 8080, 8443, 8888, 9000, // Local web/dev servers
-		3306, 5432, 6379, // MySQL / Postgres / Redis
-		3389, 5900: // RDP / VNC
-		return true
-	default:
-		return false
-	}
-}
-
-// registerTSNetLocalForwarder forwards allowlisted incoming mesh TCP flows (e.g. SSH :22,
-// user-shared localhost ports, standard dev servers) arriving on this tsnet node to host OS loopback services.
-func registerTSNetLocalForwarder(srv *tsnet.Server, extraAllow func(uint16) bool) func() {
+// registerTSNetLocalForwarder forwards incoming mesh TCP flows arriving on this tsnet node to host OS
+// loopback services, ONLY for ports the user explicitly shared, so unauthenticated local services (databases,
+// dev servers, agent/proxy control ports) are never exposed to mesh peers by default.
+func registerTSNetLocalForwarder(srv *tsnet.Server, isShared func(uint16) bool) func() {
 	return srv.RegisterFallbackTCPHandler(func(src, dst netip.AddrPort) (func(net.Conn), bool) {
 		p := dst.Port()
-		if !isAllowedMeshForwardPort(p) && (extraAllow == nil || !extraAllow(p)) {
+		if isShared == nil || !isShared(p) {
 			return nil, false
 		}
 		return func(c net.Conn) {

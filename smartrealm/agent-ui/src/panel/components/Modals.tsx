@@ -165,7 +165,7 @@ export function ConnectModal({ open, onClose, onConnected, onToast }: ConnectMod
             </div>
             <div>
               <div className="modal-title">连接远程设备</div>
-              <div className="modal-sub">支持跨账号公网 P2P / 443 加密中继（无需组网），支持整段粘贴邀请信息</div>
+              <div className="modal-sub">支持跨账号公网 P2P / 443 加密中继（无需组网），支持整段粘贴邀请信息。跨账号连接无法自动核验对方设备身份，请只使用可信的中转服务器</div>
             </div>
           </div>
           <button className="modal-close" type="button" onClick={onClose} aria-label="关闭">

@@ -4,7 +4,6 @@ package main
 
 import (
 	"encoding/json"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -253,27 +252,6 @@ func setSystemProxy(enable bool, host string, port int) error {
 		}
 	}
 	return firstErr
-}
-
-// ensureTUNPrivilege checks whether mihomo already has root+setuid so it can create utun
-// without prompting again; otherwise triggers a single native macOS admin authorization prompt.
-func ensureTUNPrivilege(binPath string) error {
-	st, err := os.Stat(binPath)
-	if err != nil {
-		return err
-	}
-	if st.Mode()&os.ModeSetuid != 0 {
-		if stat, ok := st.Sys().(*syscall.Stat_t); ok && stat.Uid == 0 {
-			return nil
-		}
-	}
-	escaped := strings.ReplaceAll(binPath, `'`, `'\''`)
-	script := fmt.Sprintf(`do shell script "chown root:wheel '%s' && chmod u+s '%s'" with administrator privileges`, escaped, escaped)
-	out, err := exec.Command("osascript", "-e", script).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("macOS 管理员授权失败: %s (%v)", strings.TrimSpace(string(out)), err)
-	}
-	return nil
 }
 
 // stopExternalV2rayN gracefully asks v2rayN.app to quit so it releases TUN and system proxy cleanly.
