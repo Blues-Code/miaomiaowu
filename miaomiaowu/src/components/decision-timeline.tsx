@@ -20,6 +20,7 @@ import {
   ZapOff,
 } from "lucide-react";
 import { SR_TARGET_IP } from "@/lib/smartrealm-config";
+import { useNowSec } from "@/hooks/use-now-sec";
 import s from "./decision-timeline.module.css";
 
 export type TimelineEventRow = {
@@ -328,7 +329,8 @@ export function DecisionTimeline({
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
 
   const contextEvents = allEvents ?? events;
-  const refNow = nowSec ?? Math.floor(Date.now() / 1000);
+  const clockNow = useNowSec();
+  const refNow = nowSec ?? Math.floor(clockNow);
 
   // Severity buckets
   const { p0, p1, p2, p3, important } = useMemo(() => {

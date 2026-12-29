@@ -379,7 +379,6 @@ export function Overview({
       kind: "desktop" as const,
       online: time - d.received <= 150,
     }));
-  let donutOffset = 0;
 
   return (
     <div className={s.overview}>
@@ -727,9 +726,10 @@ export function Overview({
                     stroke="var(--muted)"
                     strokeWidth="11"
                   />
-                  {traffic.slices.map((r) => {
-                    const start = donutOffset;
-                    donutOffset += r.fraction * 100;
+                  {traffic.slices.map((r, i) => {
+                    const start = traffic.slices
+                      .slice(0, i)
+                      .reduce((sum, x) => sum + x.fraction * 100, 0);
                     const len = r.fraction * 100;
                     if (!len) return null;
                     return (

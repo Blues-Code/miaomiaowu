@@ -31,6 +31,7 @@ import { useAuthStore } from '@/stores/auth-store'
 import { Pencil, RefreshCw, ShieldAlert, ShieldCheck } from 'lucide-react'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { useNowSec } from '@/hooks/use-now-sec'
 
 // @ts-ignore - retained simple route definition
 export const Route = createFileRoute('/users')({
@@ -144,6 +145,7 @@ function SubscriptionSecurityControl({
   const [maxIPs, setMaxIPs] = useState(String(user.max_ips_24h ?? 3))
   const [autoBlock, setAutoBlock] = useState(Boolean(user.auto_block_excess))
   const [confirmReset, setConfirmReset] = useState(false)
+  const nowSec = useNowSec()
 
   useEffect(() => {
     if (!open) return
@@ -163,7 +165,7 @@ function SubscriptionSecurityControl({
   const blocked24h = user.blocked_pulls_24h ?? 0
   const risk = user.risk_level ?? 'ok'
   const nakedUntil = user.naked_allow_until ?? 0
-  const nakedTempOpen = isStrict && nakedUntil > Math.floor(Date.now() / 1000)
+  const nakedTempOpen = isStrict && nakedUntil > nowSec
 
   const saveDraft = () => {
     const md = Math.max(0, Math.min(100, parseInt(maxDevices, 10) || 0))

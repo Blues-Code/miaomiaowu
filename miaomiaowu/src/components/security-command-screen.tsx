@@ -31,6 +31,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { useNowSec } from '@/hooks/use-now-sec'
 import s from './security-command-screen.module.css'
 
 export interface CommandScreenProps {
@@ -236,6 +237,7 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
 
   // Extract full fleet entries: ALL desktop devices (using their OWN real per-device traffic/rate!)
   // + active subscription-only / mobile members so zero members vanish!
+  const nowSec = useNowSec()
   const fleet = useMemo(() => {
     const clients = overview?.clients || {}
     const entries: FleetEntry[] = []
@@ -256,7 +258,7 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
       windowFleetBytes += cliHistBytes
       const devList = cli.devices || []
       const hasOnlineDev = devList.some((d) => !d.offline)
-      const recentSub = cli.last > 0 && Date.now() / 1000 - cli.last < 3600
+      const recentSub = cli.last > 0 && nowSec - cli.last < 3600
       if (rUp + rDown > 0 || hasOnlineDev || recentSub) {
         activeClients++
       }
@@ -343,7 +345,7 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
       subRateUp,
       subRateDown,
     }
-  }, [overview, subNames])
+  }, [overview, subNames, nowSec])
 
   const activeLiveDevId = useMemo(() => {
     if (selectedLiveDevId && fleet.desktopDevices.some((d) => d.id === selectedLiveDevId && d.online)) {

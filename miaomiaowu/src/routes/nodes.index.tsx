@@ -3039,6 +3039,8 @@ function NodesPage() {
       } catch {
         // 解析失败，保持 null
       }
+      // 缺少 type 的配置按解析失败处理，避免一条坏数据让整个页面崩溃
+      if (typeof parsed?.type !== 'string') parsed = null
       const displayName =
         (n.node_name && n.node_name.trim()) || parsed?.name || '未知'
       const parsedWithName = cloneProxyWithName(parsed, displayName)

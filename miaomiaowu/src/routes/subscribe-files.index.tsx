@@ -1554,7 +1554,8 @@ function SubscribeFilesPage() {
     setPreviewDialogOpen(true)
 
     try {
-      const response = await api.get(`/api/proxy-provider/${config.id}?token=${userToken}`, {
+      // 面板会话即可预览自己的代理集合,不必带订阅 token
+      const response = await api.get(`/api/proxy-provider/${config.id}`, {
         responseType: 'text',
       })
       setPreviewContent(response.data)
@@ -2686,11 +2687,11 @@ const handleUpload = () => {
       if (nonMmwProviders.length > 0) {
         const providers: Record<string, any> = {}
         nonMmwProviders.forEach(config => {
-          const baseUrl = window.location.origin
           const providerConfig: Record<string, any> = {
             type: config.type || 'http',
             path: `./proxy_providers/${config.name}.yaml`,
-            url: `${baseUrl}/api/proxy-provider/${config.id}?token=${userToken}`,
+            // 不写 token:文件会下发给多台设备,访问凭证由服务端下发时按设备签发
+            url: `/api/proxy-provider/${config.id}`,
             interval: config.interval || 3600,
           }
           if (config.health_check_enabled) {

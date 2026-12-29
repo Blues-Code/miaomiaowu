@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '@/lib/api'
+import { useNowSec } from '@/hooks/use-now-sec'
 import s from './operations.module.css'
 
 type Visit = {
@@ -70,6 +71,7 @@ export function SubscriptionGroups<T extends { fid: string }>({
   children: (device: T) => ReactNode
 }) {
   const [onlyRisk, setOnlyRisk] = useState(false)
+  const nowSec = useNowSec()
   const query = useQuery({
     queryKey: ['admin', 'subscription-visits'],
     queryFn: async ({ signal }) =>
@@ -136,7 +138,7 @@ export function SubscriptionGroups<T extends { fid: string }>({
       {Array.from(groups, ([fid, g]) => {
         const shownVisits = onlyRisk ? g.visits.filter(isRiskVisit) : g.visits
         const riskCnt = g.visits.filter(isRiskVisit).length
-        const cutoff = Math.floor(Date.now() / 1000) - 86400
+        const cutoff = nowSec - 86400
         const ipSet24h = new Set(
           g.visits
             .filter(

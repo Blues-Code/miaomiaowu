@@ -99,7 +99,7 @@ export const Route = createRootRouteWithContext<{
     <div className='flex min-h-svh flex-col items-center justify-center gap-4 px-4 text-center'>
       <h1 className='text-3xl font-semibold tracking-tight'>发生错误</h1>
       <p className='text-muted-foreground'>
-        {error?.message ?? '请稍后重试。'}
+        {error instanceof Error && error.message ? error.message : '请稍后重试。'}
       </p>
     </div>
   ),

@@ -5,6 +5,12 @@
 
 const DEFAULT_MAX_AGE = 60 * 60 * 24 * 7 // 7 days
 
+// 自建部署可能走纯 http,Secure 只在 https 下加,否则浏览器会直接丢弃 cookie
+function cookieAttrs(): string {
+  const secure = typeof window !== 'undefined' && window.location.protocol === 'https:'
+  return `; samesite=lax${secure ? '; secure' : ''}`
+}
+
 /**
  * Get a cookie value by name
  */
@@ -30,7 +36,7 @@ export function setCookie(
 ): void {
   if (typeof document === 'undefined') return
 
-  document.cookie = `${name}=${value}; path=/; max-age=${maxAge}`
+  document.cookie = `${name}=${value}; path=/; max-age=${maxAge}${cookieAttrs()}`
 }
 
 /**
@@ -39,5 +45,5 @@ export function setCookie(
 export function removeCookie(name: string): void {
   if (typeof document === 'undefined') return
 
-  document.cookie = `${name}=; path=/; max-age=0`
+  document.cookie = `${name}=; path=/; max-age=0${cookieAttrs()}`
 }

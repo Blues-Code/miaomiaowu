@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { QRCodeCanvas } from "qrcode.react";
 import { Check, ChevronDown, Copy, Download, Pencil, Plus, ScanLine, Smartphone, Trash2, X } from "lucide-react";
@@ -297,6 +297,15 @@ export function useMobileDeviceActions(scope: MobileDeviceScope) {
       ?.error || fallback;
 
   return {
+    /** 作废没人扫的配对码。是否仍待扫码由后端判断:手机刚好扫完时不会被误吊销 */
+    async cancelPending(id: string): Promise<void> {
+      try {
+        await api.post(`${base}/${encodeURIComponent(id)}/cancel-pending`);
+        await refresh();
+      } catch {
+        // 清理失败不影响使用,未认领的配对码 24 小时后自动过期
+      }
+    },
     async createPair(fid: number): Promise<MobileDeviceRecord | null> {
       try {
         const res = await api.post<{ device: MobileDeviceRecord }>(base, {
@@ -418,7 +427,7 @@ export function MobilePairQR({
   if (expired || !url) {
     return (
       <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed border-border p-4 text-center text-xs text-muted-foreground">
-        二维码已过期（10 分钟内未扫码）
+        二维码已过期（24 小时内未扫码）
         {onRegenerate && (
           <Button size="sm" variant="outline" onClick={onRegenerate}>
             重新生成
@@ -953,11 +962,12 @@ export function AddPhoneDialog({
   defaultMode?: "pair" | "manual";
   scope?: MobileDeviceScope;
 }) {
-  const qc = useQueryClient();
   const actions = useMobileDeviceActions(scope);
   const [fid, setFid] = useState<number>(defaultFid ?? 0);
   const [mode, setMode] = useState<"pair" | "manual">(defaultMode);
   const [pairId, setPairId] = useState<string | null>(null);
+  // 本次打开期间生成过的配对码(含重新生成的),关闭或切换时统一清理
+  const createdIds = useRef(new Set<string>());
   const [label, setLabel] = useState("");
   const [platform, setPlatform] = useState<"android" | "ios" | "harmonyos">("android");
 
@@ -979,30 +989,19 @@ export function AddPhoneDialog({
     }
     if (mode !== "pair" || !effectiveFid) return;
     let cancelled = false;
-    let createdId: string | null = null;
     void actions.createPair(effectiveFid).then((d) => {
       if (!d) return;
       if (cancelled) {
-        void api
-          .delete(`${MOBILE_API[scope]}/${encodeURIComponent(d.id)}`)
-          .then(() => qc.invalidateQueries({ queryKey: MOBILE_DEVICES_KEY }))
-          .catch(() => {});
+        void actions.cancelPending(d.id);
         return;
       }
-      createdId = d.id;
+      createdIds.current.add(d.id);
       setPairId(d.id);
     });
     return () => {
       cancelled = true;
-      if (createdId) {
-        const cur = devices.find((x) => x.id === createdId);
-        if (!cur || cur.status === "pending") {
-          void api
-            .delete(`${MOBILE_API[scope]}/${encodeURIComponent(createdId)}`)
-            .then(() => qc.invalidateQueries({ queryKey: MOBILE_DEVICES_KEY }))
-            .catch(() => {});
-        }
-      }
+      createdIds.current.forEach((id) => void actions.cancelPending(id));
+      createdIds.current.clear();
     };
     // actions 每次渲染都是新对象,只在这些输入变化时重新生成
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1060,7 +1059,13 @@ export function AddPhoneDialog({
               <MobilePairQR
                 device={pairDevice}
                 subName={subName}
-                onRegenerate={() => void actions.createPair(effectiveFid).then((d) => d && setPairId(d.id))}
+                onRegenerate={() =>
+                  void actions.createPair(effectiveFid).then((d) => {
+                    if (!d) return;
+                    createdIds.current.add(d.id);
+                    setPairId(d.id);
+                  })
+                }
               />
             ) : (
               <p className="text-center text-xs text-muted-foreground">正在生成二维码…</p>

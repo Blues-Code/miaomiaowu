@@ -24,6 +24,7 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
+import { useNowSec } from '@/hooks/use-now-sec'
 import { SR_CN_ENTRY_ORIGIN } from '@/lib/smartrealm-config'
 import { useAuthStore } from '@/stores/auth-store'
 import s from './remote.module.css'
@@ -161,6 +162,7 @@ function MobileWebRemotePage() {
     refetchInterval: 10000,
   })
 
+  const localNowSec = useNowSec()
   const lobbyDevices = useMemo(() => {
     const rawList: OverviewDevice[] = []
     if (overview?.clients) {
@@ -179,7 +181,7 @@ function MobileWebRemotePage() {
         dedup.set(d.device, d)
       }
     }
-    const nowSec = overview?.time ?? Math.floor(Date.now() / 1000)
+    const nowSec = overview?.time ?? localNowSec
     return Array.from(dedup.values())
       .map((d) => ({
         ...d,
@@ -188,7 +190,7 @@ function MobileWebRemotePage() {
         os: d.os || d.access?.os || '',
       }))
       .sort((a, b) => (b.online ? 1 : 0) - (a.online ? 1 : 0) || a.label.localeCompare(b.label))
-  }, [overview])
+  }, [overview, localNowSec])
 
   if (!activeTarget) {
     const standalone = isStandalonePWA()
@@ -335,7 +337,7 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
 
   const [targetName, setTargetName] = useState(initialName || code || device || '远程电脑')
   const [phase, setPhase] = useState<'connecting' | 'auth' | 'streaming' | 'error'>('connecting')
-  const [statusText, setStatusText] = useState('正在申请安全加密连接…')
+  const [statusText, setStatusText] = useState('正在申请连接…')
   const [errMsg, setErrMsg] = useState('')
   const [authPromptErr, setAuthPromptErr] = useState('')
   const [authCodeInput, setAuthCodeInput] = useState('')
@@ -724,7 +726,7 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
 
     rws.onerror = () => {
       if (!sessionDeadRef.current && relayWsRef.current === rws) {
-        setErrMsg('443 加密中继连接异常，请稍后重试')
+        setErrMsg('443 中继连接异常，请稍后重试')
         setPhase('error')
       }
     }
@@ -748,7 +750,7 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
       setPhase('error')
       return
     }
-    setStatusText('直连穿透受限，正在切换 443 加密中继…')
+    setStatusText('直连穿透受限，正在切换 443 中继（非端到端加密，画面与操作经服务器转发）…')
     try {
       pcRef.current?.close()
     } catch {
@@ -907,7 +909,7 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
       let ticket: WebRemoteTicket | undefined
 
       if (device && !manualAuthCode) {
-        setStatusText('正在验证同账号权限并签发加密票据…')
+        setStatusText('正在验证同账号权限并签发一次性票据…')
         try {
           const resp = (
             await api.post<WebRemoteTicketResp>('/api/smartrealm/overview', {
@@ -974,7 +976,7 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
             if (Array.isArray(msg.iceServers)) {
               iceServersRef.current = msg.iceServers as RTCIceServer[]
             }
-            setStatusText('正在与目标电脑完成端到端鉴权…')
+            setStatusText('正在等待目标电脑验证…')
             ws.send(
               JSON.stringify({
                 type: 'web_auth',
@@ -999,7 +1001,7 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
             if (Array.isArray(payload.iceServers) && payload.iceServers.length > 0) {
               iceServersRef.current = payload.iceServers as RTCIceServer[]
             }
-            setStatusText('鉴权通过，正在建立加密画面通道…')
+            setStatusText('鉴权通过，正在建立画面通道…')
             void startWebRTC('auto')
             return
           }
@@ -1822,7 +1824,14 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
         </button>
         <span className={s.topTitle}>{targetName}</span>
         {phase === 'streaming' && (
-          <span className={s.statChip}>
+          <span
+            className={s.statChip}
+            title={
+              transportMode === 'relay'
+                ? '浏览器中继仅有 TLS 传输加密，并非端到端加密：中转服务器可以看到画面与键鼠输入。输入敏感信息请改用灵域客户端或 P2P 直连。'
+                : undefined
+            }
+          >
             {transportLabel} · {fps}fps{rttMs > 0 ? ` · ${rttMs}ms` : ''}
           </span>
         )}
