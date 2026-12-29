@@ -38,6 +38,8 @@ interface AutoBackupConfig {
   // 每天固定备份整点(0-23);null/缺省 = 按间隔。设了就每天该点跑一次,忽略间隔。
   preferred_hour?: number | null
   keep: number
+  encrypt: boolean
+  passphrase: string
   webdav: { URL: string; Username: string; Password: string }
   s3: {
     Endpoint: string
@@ -62,6 +64,8 @@ const empty: AutoBackupConfig = {
   interval_hours: 24,
   preferred_hour: null,
   keep: 7,
+  encrypt: false,
+  passphrase: '',
   webdav: { URL: '', Username: '', Password: '' },
   s3: {
     Endpoint: '',
@@ -234,6 +238,36 @@ export function AutoBackupCard() {
             />
             <p className='text-muted-foreground text-xs'>0 = 不自动清理</p>
           </div>
+        </div>
+
+        <div className='space-y-1.5'>
+          <div className='flex items-center justify-between'>
+            <Label htmlFor='auto-backup-encrypt'>上传前加密</Label>
+            <Switch
+              id='auto-backup-encrypt'
+              checked={cfg.encrypt}
+              onCheckedChange={(v) => set({ encrypt: v })}
+            />
+          </div>
+          {cfg.encrypt ? (
+            <>
+              <Input
+                type='password'
+                autoComplete='new-password'
+                aria-label='备份口令'
+                placeholder='备份口令（至少 12 个字符）'
+                value={cfg.passphrase}
+                onChange={(e) => set({ passphrase: e.target.value })}
+              />
+              <p className='text-muted-foreground text-xs'>
+                请把口令另存一份:服务器丢失后只能靠它恢复。更换口令只影响之后的备份。
+              </p>
+            </>
+          ) : (
+            <p className='text-destructive text-xs'>
+              未加密:能打开网盘的人就能拿到全部节点密码和机场订阅地址。
+            </p>
+          )}
         </div>
 
         {cfg.kind === 'webdav' && (

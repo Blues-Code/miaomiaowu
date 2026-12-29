@@ -455,6 +455,7 @@ function TwoFactorStep({
 function InitialSetupView() {
   const queryClient = useQueryClient()
   const [backupFile, setBackupFile] = useState<File | null>(null)
+  const [backupPassphrase, setBackupPassphrase] = useState('')
   const form = useForm<SetupFormValues>({
     defaultValues: {
       username: '',
@@ -489,6 +490,7 @@ function InitialSetupView() {
     mutationFn: async (file: File) => {
       const formData = new FormData()
       formData.append('backup', file)
+      formData.append('passphrase', backupPassphrase)
       return api.post('/api/setup/restore-backup', formData, {
         headers: { 'Content-Type': 'multipart/form-data' },
       })
@@ -502,10 +504,7 @@ function InitialSetupView() {
         window.location.reload()
       }, 1500)
     },
-    onError: (error) => {
-      handleServerError(error)
-      toast.error('备份恢复失败')
-    },
+    onError: (error) => handleServerError(error),
   })
 
   const onSubmit = form.handleSubmit((values) => {
@@ -599,10 +598,20 @@ function InitialSetupView() {
             <Label>从备份恢复</Label>
             <Input
               type='file'
-              accept='.zip'
+              accept='.zip,.age'
               onChange={(e) => setBackupFile(e.target.files?.[0] || null)}
               className='cursor-pointer'
             />
+            {backupFile?.name.endsWith('.age') && (
+              <Input
+                type='password'
+                autoComplete='off'
+                aria-label='备份口令'
+                placeholder='备份口令'
+                value={backupPassphrase}
+                onChange={(e) => setBackupPassphrase(e.target.value)}
+              />
+            )}
             <Button
               type='button'
               onClick={() => backupFile && restoreBackup.mutate(backupFile)}

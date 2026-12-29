@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"miaomiaowu/internal/backupstore"
 	"miaomiaowu/internal/storage"
 )
 
@@ -24,8 +25,24 @@ func NewBackupDownloadHandler(repo *storage.TrafficRepository) http.Handler {
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			writeBackupError(w, http.StatusMethodNotAllowed, errors.New("only GET is supported"))
+		// POST 带口令，返回加密备份；GET 返回未加密的 zip
+		var passphrase string
+		switch r.Method {
+		case http.MethodGet:
+		case http.MethodPost:
+			var body struct {
+				Passphrase string `json:"passphrase"`
+			}
+			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&body); err != nil {
+				writeBackupError(w, http.StatusBadRequest, errors.New("请求格式错误"))
+				return
+			}
+			if passphrase = body.Passphrase; len([]rune(passphrase)) < backupstore.MinPassphraseLength {
+				writeBackupError(w, http.StatusBadRequest, backupstore.ErrPassphraseTooShort)
+				return
+			}
+		default:
+			writeBackupError(w, http.StatusMethodNotAllowed, errors.New("only GET and POST are supported"))
 			return
 		}
 
@@ -34,9 +51,18 @@ func NewBackupDownloadHandler(repo *storage.TrafficRepository) http.Handler {
 			writeBackupError(w, http.StatusInternalServerError, err)
 			return
 		}
-		defer archive.Close()
+		defer func() { archive.Close() }()
+		if passphrase != "" {
+			encrypted, err := archive.Encrypt(passphrase)
+			if err != nil {
+				writeBackupError(w, http.StatusInternalServerError, fmt.Errorf("加密备份失败: %w", err))
+				return
+			}
+			archive.Close()
+			archive = encrypted
+		}
 
-		w.Header().Set("Content-Type", "application/zip")
+		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%s", archive.Filename))
 		w.Header().Set("Content-Length", fmt.Sprint(archive.Size))
 		_, _ = io.Copy(w, archive.File)
@@ -59,6 +85,27 @@ func (a *BackupArchive) Close() error {
 	err := a.File.Close()
 	_ = os.Remove(name)
 	return err
+}
+
+// Encrypt 返回加密后的新备份，读位置在开头；原备份仍由调用方关闭。
+func (a *BackupArchive) Encrypt(passphrase string) (*BackupArchive, error) {
+	tmp, err := os.CreateTemp("", "miaomiaowu-backup-*.age")
+	if err != nil {
+		return nil, err
+	}
+	out := &BackupArchive{File: tmp, Filename: a.Filename + backupstore.EncryptedSuffix}
+	if err := backupstore.Encrypt(tmp, a.File, passphrase); err != nil {
+		out.Close()
+		return nil, err
+	}
+	if out.Size, err = tmp.Seek(0, io.SeekCurrent); err == nil {
+		_, err = tmp.Seek(0, io.SeekStart)
+	}
+	if err != nil {
+		out.Close()
+		return nil, err
+	}
+	return out, nil
 }
 
 // BuildBackupArchive 打一份完整备份(data/ + subscribes/),写进临时文件并把读位置倒回开头。
@@ -150,6 +197,11 @@ func NewBackupRestoreHandler(repo *storage.TrafficRepository) http.Handler {
 		}
 		tempFile.Close()
 
+		if err := backupstore.DecryptFile(tempPath, r.FormValue("passphrase")); err != nil {
+			writeBackupError(w, http.StatusBadRequest, err)
+			return
+		}
+
 		// Extract backup
 		if err := repo.ReplaceFiles(r.Context(), func() error { return extractBackup(tempPath) }); err != nil {
 			writeBackupError(w, http.StatusInternalServerError, fmt.Errorf("failed to extract backup: %w", err))
@@ -214,6 +266,11 @@ func NewSetupRestoreBackupHandler(repo *storage.TrafficRepository) http.Handler 
 			return
 		}
 		tempFile.Close()
+
+		if err := backupstore.DecryptFile(tempPath, r.FormValue("passphrase")); err != nil {
+			writeBackupError(w, http.StatusBadRequest, err)
+			return
+		}
 
 		// Extract backup
 		if err := repo.ReplaceFiles(r.Context(), func() error { return extractBackup(tempPath) }); err != nil {

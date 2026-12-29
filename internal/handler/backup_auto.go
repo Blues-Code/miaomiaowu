@@ -83,6 +83,10 @@ func (h *AutoBackupHandler) handleSave(w http.ResponseWriter, r *http.Request) {
 	// 前端把没改动的凭据原样回传占位符,这里换回真实值。
 	merged := backupstore.MergeSecrets(incoming, current)
 	merged.Normalize()
+	if err := merged.ValidateEncryption(); err != nil {
+		writeBadRequest(w, err.Error())
+		return
+	}
 	// 启用时必须能构造出目标,否则等于存了个永远失败的定时任务。
 	if merged.Enabled {
 		if _, derr := merged.Destination(); derr != nil {
@@ -136,6 +140,10 @@ func (h *AutoBackupHandler) handleRunNow(w http.ResponseWriter, r *http.Request)
 		writeBadRequest(w, derr.Error())
 		return
 	}
+	if err := cfg.ValidateEncryption(); err != nil {
+		writeBadRequest(w, err.Error())
+		return
+	}
 	// 后台跑:备份可能很大、上传要几十分钟,不能挂在 HTTP 请求上。
 	go func() {
 		if err := h.RunOnce(context.Background(), cfg); err != nil {
@@ -151,11 +159,22 @@ func (h *AutoBackupHandler) RunOnce(ctx context.Context, cfg backupstore.Config)
 	if err != nil {
 		return err
 	}
+	if err := cfg.ValidateEncryption(); err != nil {
+		return err
+	}
 	archive, err := BuildBackupArchive(ctx, h.repo)
 	if err != nil {
 		return fmt.Errorf("打包备份失败: %w", err)
 	}
-	defer archive.Close()
+	defer func() { archive.Close() }()
+	if cfg.Encrypt {
+		encrypted, err := archive.Encrypt(cfg.Passphrase)
+		if err != nil {
+			return fmt.Errorf("加密备份失败: %w", err)
+		}
+		archive.Close()
+		archive = encrypted
+	}
 
 	if err := dest.Put(ctx, archive.Filename, archive.File, archive.Size); err != nil {
 		return err

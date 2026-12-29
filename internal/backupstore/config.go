@@ -28,6 +28,10 @@ type Config struct {
 	PreferredHour *int `json:"preferred_hour,omitempty"`
 	// Keep 远端保留份数,<=0 表示不清理。
 	Keep int `json:"keep"`
+	// Encrypt 上传前用 Passphrase 加密。两者分开存：口令因密钥更换而读不出来时必须报错，
+	// 不能退回去上传明文。
+	Encrypt    bool   `json:"encrypt"`
+	Passphrase string `json:"passphrase"`
 
 	WebDAV WebDAVConfig `json:"webdav"`
 	S3     S3Config     `json:"s3"`
@@ -48,6 +52,14 @@ func (c Config) Destination() (Destination, error) {
 	default:
 		return nil, fmt.Errorf("%w: 未知备份目标 %q", ErrNotConfigured, c.Kind)
 	}
+}
+
+// ValidateEncryption 检查加密设置是否可用。
+func (c Config) ValidateEncryption() error {
+	if c.Encrypt && len([]rune(c.Passphrase)) < MinPassphraseLength {
+		return ErrPassphraseTooShort
+	}
+	return nil
 }
 
 // Normalize 把不合法的取值收进有效范围。
@@ -71,6 +83,7 @@ func (c *Config) Normalize() {
 // 否则那个凭据会明文落库。
 func (c *Config) secretFields() []*string {
 	return []*string{
+		&c.Passphrase,
 		&c.WebDAV.Password,
 		&c.S3.SecretKey,
 		&c.GDrive.ClientSecret,

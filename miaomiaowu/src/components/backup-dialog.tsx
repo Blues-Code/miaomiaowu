@@ -22,19 +22,27 @@ interface BackupDialogProps {
 export function BackupDialog({ open, onOpenChange }: BackupDialogProps) {
   const [backupFile, setBackupFile] = useState<File | null>(null)
   const [isDownloading, setIsDownloading] = useState(false)
+  const [downloadPassphrase, setDownloadPassphrase] = useState('')
+  const [restorePassphrase, setRestorePassphrase] = useState('')
+  const passphraseTooShort =
+    downloadPassphrase !== '' && [...downloadPassphrase].length < 12
 
   // Download backup
   const handleDownload = async () => {
     setIsDownloading(true)
     try {
-      const response = await api.get('/api/admin/backup/download', {
-        responseType: 'blob',
-      })
+      const response = downloadPassphrase
+        ? await api.post(
+            '/api/admin/backup/download',
+            { passphrase: downloadPassphrase },
+            { responseType: 'blob' }
+          )
+        : await api.get('/api/admin/backup/download', { responseType: 'blob' })
       const url = window.URL.createObjectURL(new Blob([response.data]))
       const link = document.createElement('a')
       link.href = url
       const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
-      link.setAttribute('download', `miaomiaowu-backup-${timestamp}.zip`)
+      link.setAttribute('download', `miaomiaowu-backup-${timestamp}.zip${downloadPassphrase ? '.age' : ''}`)
       document.body.appendChild(link)
       link.click()
       link.remove()
@@ -52,6 +60,7 @@ export function BackupDialog({ open, onOpenChange }: BackupDialogProps) {
     mutationFn: async (file: File) => {
       const formData = new FormData()
       formData.append('backup', file)
+      formData.append('passphrase', restorePassphrase)
       return api.post('/api/admin/backup/restore', formData, {
         headers: { 'Content-Type': 'multipart/form-data' },
       })
@@ -59,15 +68,15 @@ export function BackupDialog({ open, onOpenChange }: BackupDialogProps) {
     onSuccess: () => {
       toast.success('备份恢复成功，请刷新页面')
       setBackupFile(null)
+      setRestorePassphrase('')
       onOpenChange(false)
       // Reload page after a short delay
       setTimeout(() => {
         window.location.reload()
       }, 1500)
     },
-    onError: () => {
-      toast.error('备份恢复失败')
-    },
+    onError: (e: any) =>
+      toast.error(e?.response?.data?.error || '备份恢复失败'),
   })
 
   return (
@@ -85,10 +94,21 @@ export function BackupDialog({ open, onOpenChange }: BackupDialogProps) {
         <div className='space-y-6'>
           {/* Download backup */}
           <div className='space-y-2'>
-            <Label>下载备份</Label>
+            <Label htmlFor='backup-download-passphrase'>下载备份</Label>
+            <Input
+              id='backup-download-passphrase'
+              type='password'
+              autoComplete='new-password'
+              placeholder='备份口令（至少 12 个字符，留空则不加密）'
+              value={downloadPassphrase}
+              onChange={(e) => setDownloadPassphrase(e.target.value)}
+            />
+            <p className='text-xs text-muted-foreground'>
+              备份里有节点密码和订阅地址，建议设置口令。口令丢失后无法恢复这份备份。
+            </p>
             <Button
               onClick={handleDownload}
-              disabled={isDownloading}
+              disabled={isDownloading || passphraseTooShort}
               className='w-full'
             >
               <Download className='size-4 mr-2' />
@@ -101,10 +121,20 @@ export function BackupDialog({ open, onOpenChange }: BackupDialogProps) {
             <Label>恢复备份</Label>
             <Input
               type='file'
-              accept='.zip'
+              accept='.zip,.age'
               onChange={(e) => setBackupFile(e.target.files?.[0] || null)}
               className='cursor-pointer'
             />
+            {backupFile?.name.endsWith('.age') && (
+              <Input
+                type='password'
+                autoComplete='off'
+                aria-label='备份口令'
+                placeholder='备份口令'
+                value={restorePassphrase}
+                onChange={(e) => setRestorePassphrase(e.target.value)}
+              />
+            )}
             <Button
               onClick={() => backupFile && restoreMutation.mutate(backupFile)}
               disabled={!backupFile || restoreMutation.isPending}

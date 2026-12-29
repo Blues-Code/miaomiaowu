@@ -60,7 +60,7 @@ func IsManagedBackup(name string) bool {
 	if i := strings.LastIndex(base, "/"); i >= 0 {
 		base = base[i+1:]
 	}
-	return strings.HasPrefix(base, backupNamePrefix) && strings.HasSuffix(base, ".zip")
+	return strings.HasPrefix(base, backupNamePrefix) && strings.HasSuffix(strings.TrimSuffix(base, EncryptedSuffix), ".zip")
 }
 
 // ApplyRetention 删除超出保留份数的旧备份,返回被删掉的文件名。

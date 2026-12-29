@@ -5,6 +5,7 @@ go 1.26.0
 toolchain go1.26.10
 
 require (
+	filippo.io/age v1.4.0
 	github.com/MMWOrg/mmwX-plugins/proxyparser v0.4.6
 	github.com/dop251/goja v0.0.0-20260311135729-065cd970411c
 	github.com/go-webauthn/webauthn v0.18.1
@@ -19,6 +20,7 @@ require (
 )
 
 require (
+	filippo.io/hpke v0.4.0 // indirect
 	github.com/boombuler/barcode v1.0.1-0.20190219062509-6c824513bacc // indirect
 	github.com/dlclark/regexp2 v1.11.4 // indirect
 	github.com/dustin/go-humanize v1.0.1 // indirect
