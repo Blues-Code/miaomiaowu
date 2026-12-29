@@ -49,6 +49,7 @@ func TestSessionConcurrencyLimitAndRevoke(t *testing.T) {
 	login := func(ua, ip string) string {
 		req := httptest.NewRequest(http.MethodPost, "/api/login", nil)
 		req.Header.Set("User-Agent", ua)
+		req.RemoteAddr = "127.0.0.1:1234"
 		req.Header.Set("X-Real-IP", ip)
 		rec := httptest.NewRecorder()
 		issueLoginSession(rec, req, tokens, repo, alice, false)

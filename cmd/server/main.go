@@ -471,8 +471,9 @@ func main() {
 
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           handlerWithCORS,
+		Handler:           withHardening(handlerWithCORS),
 		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       2 * time.Minute, // 不设则空闲连接永不关闭
 	}
 
 	collectorCtx, stopCollector := context.WithCancel(context.Background())

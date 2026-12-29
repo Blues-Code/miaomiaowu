@@ -282,7 +282,7 @@ func (h *SubscriptionHandler) enforceSubscriptionSecurityPolicy(
 		return info, true
 	}
 	now := time.Now().Unix()
-	ip := visitIP(r)
+	ip := GetClientIP(r)
 	client := detectClientTypeFromUA(r.UserAgent())
 	if client == "" {
 		client = "未知客户端"

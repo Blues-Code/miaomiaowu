@@ -3,6 +3,7 @@ package main
 import (
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 )
 
@@ -14,19 +15,15 @@ func getAllowedOrigins() []string {
 	return parseAllowedOrigins(raw)
 }
 
+// parseAllowedOrigins 默认不允许任何跨域来源：面板与接口同源，不需要跨域；
+// 全部放开会让用户打开的任意网页都能借其浏览器访问只在内网可达的面板。
 func parseAllowedOrigins(raw string) []string {
-	if raw == "" {
-		return []string{"*"}
-	}
 	parts := strings.Split(raw, ",")
 	var origins []string
 	for _, part := range parts {
 		if trimmed := strings.TrimSpace(part); trimmed != "" {
 			origins = append(origins, trimmed)
 		}
-	}
-	if len(origins) == 0 {
-		return []string{"*"}
 	}
 	return origins
 }
@@ -35,12 +32,12 @@ func withCORS(next http.Handler, allowedOrigins []string) http.Handler {
 	if next == nil {
 		return http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
 	}
-	allowAll := len(allowedOrigins) == 0 || (len(allowedOrigins) == 1 && allowedOrigins[0] == "*")
+	allowAll := slices.Contains(allowedOrigins, "*")
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
 		if origin != "" {
-			if allowAll || originAllowed(origin, allowedOrigins) {
+			if allowAll || slices.Contains(allowedOrigins, origin) {
 				setCORSHeaders(w, origin, allowAll)
 			}
 		}
@@ -52,15 +49,6 @@ func withCORS(next http.Handler, allowedOrigins []string) http.Handler {
 
 		next.ServeHTTP(w, r)
 	})
-}
-
-func originAllowed(origin string, allowed []string) bool {
-	for _, o := range allowed {
-		if o == origin {
-			return true
-		}
-	}
-	return false
 }
 
 func setCORSHeaders(w http.ResponseWriter, origin string, allowAll bool) {

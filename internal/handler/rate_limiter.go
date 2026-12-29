@@ -24,9 +24,10 @@ type attemptInfo struct {
 }
 
 type LoginRateLimiter struct {
-	mu              sync.RWMutex
-	ipAttempts      sync.Map // IP -> *attemptInfo
-	accountAttempts sync.Map // username -> *attemptInfo
+	mu              sync.RWMutex            // 保护下面的配置项
+	attemptsMu      sync.Mutex              // 保护两张计数表，检查与记账必须在同一次加锁内完成
+	ipAttempts      map[string]*attemptInfo // limitKey(IP)
+	accountAttempts map[string]*attemptInfo // username
 	maxAttempts     int
 	windowDuration  time.Duration
 	lockDuration    time.Duration
@@ -35,10 +36,12 @@ type LoginRateLimiter struct {
 
 func NewLoginRateLimiter() *LoginRateLimiter {
 	l := &LoginRateLimiter{
-		maxAttempts:    5,
-		windowDuration: time.Hour,
-		lockDuration:   time.Hour,
-		skipLocalIP:    true,
+		ipAttempts:      map[string]*attemptInfo{},
+		accountAttempts: map[string]*attemptInfo{},
+		maxAttempts:     5,
+		windowDuration:  time.Hour,
+		lockDuration:    time.Hour,
+		skipLocalIP:     true,
 	}
 	globalLoginRateLimiter = l
 	return l
@@ -46,10 +49,12 @@ func NewLoginRateLimiter() *LoginRateLimiter {
 
 func NewLoginRateLimiterWithConfig(maxAttempts, windowMinutes, lockMinutes int) *LoginRateLimiter {
 	l := &LoginRateLimiter{
-		maxAttempts:    maxAttempts,
-		windowDuration: time.Duration(windowMinutes) * time.Minute,
-		lockDuration:   time.Duration(lockMinutes) * time.Minute,
-		skipLocalIP:    true,
+		ipAttempts:      map[string]*attemptInfo{},
+		accountAttempts: map[string]*attemptInfo{},
+		maxAttempts:     maxAttempts,
+		windowDuration:  time.Duration(windowMinutes) * time.Minute,
+		lockDuration:    time.Duration(lockMinutes) * time.Minute,
+		skipLocalIP:     true,
 	}
 	globalLoginRateLimiter = l
 	return l
@@ -82,103 +87,105 @@ func (l *LoginRateLimiter) shouldSkipIP(ip string) bool {
 	return skip && IsLocalOrPrivateIP(ip)
 }
 
+// Check 只检查是否已被限制，不计数。
 func (l *LoginRateLimiter) Check(ip, username string) error {
-	now := time.Now()
-
-	if !l.shouldSkipIP(ip) {
-		if err := l.checkAttempts(&l.ipAttempts, ip, now); err != nil {
-			logger.Warn("🚫🚫🚫 [RATE_LIMIT] 登录被限制（IP）",
-				"ip", ip,
-				"username", username,
-			)
-			return err
-		}
-	}
-
-	if username != "" {
-		if err := l.checkAttempts(&l.accountAttempts, username, now); err != nil {
-			logger.Warn("🚫🚫🚫 [RATE_LIMIT] 登录被限制（账户）",
-				"ip", ip,
-				"username", username,
-			)
-			return err
-		}
-	}
-
-	return nil
+	l.attemptsMu.Lock()
+	defer l.attemptsMu.Unlock()
+	return l.checkLocked(ip, username, time.Now())
 }
 
-func (l *LoginRateLimiter) checkAttempts(store *sync.Map, key string, now time.Time) error {
-	maxAttempts, windowDuration, lockDuration := l.getConfig()
-
-	val, _ := store.Load(key)
-	if val == nil {
-		return nil
+// Attempt 检查并立即计一次尝试；验证通过后调用 RecordSuccess 清零。
+func (l *LoginRateLimiter) Attempt(ip, username string) error {
+	l.attemptsMu.Lock()
+	defer l.attemptsMu.Unlock()
+	now := time.Now()
+	if err := l.checkLocked(ip, username, now); err != nil {
+		return err
 	}
-
-	info := val.(*attemptInfo)
-
-	if !info.lockUntil.IsZero() && now.Before(info.lockUntil) {
-		return ErrRateLimited
-	}
-
-	if !info.lockUntil.IsZero() && now.After(info.lockUntil) {
-		store.Delete(key)
-		return nil
-	}
-
-	if now.Sub(info.firstTime) > windowDuration {
-		store.Delete(key)
-		return nil
-	}
-
-	if info.count >= maxAttempts {
-		info.lockUntil = now.Add(lockDuration)
-		return ErrRateLimited
-	}
-
+	l.recordLocked(ip, username, now)
 	return nil
 }
 
 func (l *LoginRateLimiter) RecordFailure(ip, username string) {
-	now := time.Now()
-
-	if !l.shouldSkipIP(ip) {
-		l.recordAttempt(&l.ipAttempts, ip, now)
-	}
-	if username != "" {
-		l.recordAttempt(&l.accountAttempts, username, now)
-	}
-}
-
-func (l *LoginRateLimiter) recordAttempt(store *sync.Map, key string, now time.Time) {
-	_, windowDuration, _ := l.getConfig()
-
-	val, loaded := store.Load(key)
-	if !loaded {
-		store.Store(key, &attemptInfo{
-			count:     1,
-			firstTime: now,
-		})
-		return
-	}
-
-	info := val.(*attemptInfo)
-
-	if now.Sub(info.firstTime) > windowDuration {
-		store.Store(key, &attemptInfo{
-			count:     1,
-			firstTime: now,
-		})
-		return
-	}
-
-	info.count++
+	l.attemptsMu.Lock()
+	defer l.attemptsMu.Unlock()
+	l.recordLocked(ip, username, time.Now())
 }
 
 func (l *LoginRateLimiter) RecordSuccess(ip, username string) {
-	l.ipAttempts.Delete(ip)
-	if username != "" {
-		l.accountAttempts.Delete(username)
+	l.attemptsMu.Lock()
+	defer l.attemptsMu.Unlock()
+	delete(l.ipAttempts, limitKey(ip))
+	delete(l.accountAttempts, username)
+}
+
+func (l *LoginRateLimiter) checkLocked(ip, username string, now time.Time) error {
+	if !l.shouldSkipIP(ip) {
+		if err := l.checkAttempts(l.ipAttempts, limitKey(ip), now); err != nil {
+			logger.Warn("🚫🚫🚫 [RATE_LIMIT] 登录被限制（IP）", "ip", ip, "username", username)
+			return err
+		}
 	}
+	if username != "" {
+		if err := l.checkAttempts(l.accountAttempts, username, now); err != nil {
+			logger.Warn("🚫🚫🚫 [RATE_LIMIT] 登录被限制（账户）", "ip", ip, "username", username)
+			return err
+		}
+	}
+	return nil
+}
+
+func (l *LoginRateLimiter) recordLocked(ip, username string, now time.Time) {
+	if !l.shouldSkipIP(ip) {
+		l.recordAttempt(l.ipAttempts, limitKey(ip), now)
+	}
+	if username != "" {
+		l.recordAttempt(l.accountAttempts, username, now)
+	}
+}
+
+func (l *LoginRateLimiter) checkAttempts(store map[string]*attemptInfo, key string, now time.Time) error {
+	maxAttempts, windowDuration, lockDuration := l.getConfig()
+	info := store[key]
+	if info == nil {
+		return nil
+	}
+	if info.expired(now, windowDuration) {
+		delete(store, key)
+		return nil
+	}
+	if !info.lockUntil.IsZero() {
+		return ErrRateLimited
+	}
+	if info.count >= maxAttempts {
+		info.lockUntil = now.Add(lockDuration)
+		return ErrRateLimited
+	}
+	return nil
+}
+
+func (i *attemptInfo) expired(now time.Time, window time.Duration) bool {
+	if !i.lockUntil.IsZero() {
+		return !now.Before(i.lockUntil)
+	}
+	return now.Sub(i.firstTime) > window
+}
+
+// loginAttemptSweepSize 超过这个条数时，新增记录前先清掉过期的，免得随机用户名把内存撑大。
+const loginAttemptSweepSize = 4096
+
+func (l *LoginRateLimiter) recordAttempt(store map[string]*attemptInfo, key string, now time.Time) {
+	_, windowDuration, _ := l.getConfig()
+	if info := store[key]; info != nil && !info.expired(now, windowDuration) {
+		info.count++
+		return
+	}
+	if len(store) >= loginAttemptSweepSize {
+		for k, info := range store {
+			if info.expired(now, windowDuration) {
+				delete(store, k)
+			}
+		}
+	}
+	store[key] = &attemptInfo{count: 1, firstTime: now}
 }

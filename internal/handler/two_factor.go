@@ -30,21 +30,20 @@ func NewTwoFactorLoginHandler(tokens *auth.TokenStore, repo *storage.TrafficRepo
 			return
 		}
 
-		username, rememberMe, ok := tfStore.Validate(payload.TwoFactorToken)
-		if !ok {
-			writeError(w, http.StatusUnauthorized, errors.New("invalid or expired 2FA token"))
+		attempt, err := tfStore.Attempt(payload.TwoFactorToken)
+		if err != nil {
+			writeTwoFactorAttemptError(w, err)
 			return
 		}
 
-		user, err := repo.GetUser(r.Context(), username)
+		user, err := repo.GetUser(r.Context(), attempt.Username)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
 
 		if !auth.ValidateTOTPCode(user.TOTPSecret, strings.TrimSpace(payload.Code)) {
-			// [安全] 限制爆破:达到上限即作废该 2FA 令牌,迫使重新走(有限流的)密码登录。
-			if tfStore.RecordFailure(payload.TwoFactorToken) {
+			if attempt.Last {
 				writeError(w, http.StatusUnauthorized, errors.New("尝试次数过多,请重新登录"))
 				return
 			}
@@ -52,9 +51,20 @@ func NewTwoFactorLoginHandler(tokens *auth.TokenStore, repo *storage.TrafficRepo
 			return
 		}
 
-		tfStore.Consume(payload.TwoFactorToken)
-		issueLoginSession(w, r, tokens, repo, user, rememberMe)
+		if !tfStore.Consume(payload.TwoFactorToken) {
+			writeTwoFactorAttemptError(w, auth.ErrTwoFactorTokenInvalid)
+			return
+		}
+		issueLoginSession(w, r, tokens, repo, user, attempt.RememberMe)
 	})
+}
+
+func writeTwoFactorAttemptError(w http.ResponseWriter, err error) {
+	status := http.StatusUnauthorized
+	if errors.Is(err, auth.ErrTwoFactorLocked) {
+		status = http.StatusTooManyRequests
+	}
+	writeError(w, status, err)
 }
 
 func NewRecoveryLoginHandler(tokens *auth.TokenStore, repo *storage.TrafficRepository, tfStore *auth.TwoFactorPendingStore) http.Handler {
@@ -73,13 +83,13 @@ func NewRecoveryLoginHandler(tokens *auth.TokenStore, repo *storage.TrafficRepos
 			return
 		}
 
-		username, rememberMe, ok := tfStore.Validate(payload.TwoFactorToken)
-		if !ok {
-			writeError(w, http.StatusUnauthorized, errors.New("invalid or expired 2FA token"))
+		attempt, err := tfStore.Attempt(payload.TwoFactorToken)
+		if err != nil {
+			writeTwoFactorAttemptError(w, err)
 			return
 		}
 
-		user, err := repo.GetUser(r.Context(), username)
+		user, err := repo.GetUser(r.Context(), attempt.Username)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err)
 			return
@@ -93,8 +103,7 @@ func NewRecoveryLoginHandler(tokens *auth.TokenStore, repo *storage.TrafficRepos
 
 		valid, _ := auth.ValidateRecoveryCode(payload.RecoveryCode, hashedCodes)
 		if !valid {
-			// [安全] 同 2FA:限制爆破,达到上限作废令牌。
-			if tfStore.RecordFailure(payload.TwoFactorToken) {
+			if attempt.Last {
 				writeError(w, http.StatusUnauthorized, errors.New("尝试次数过多,请重新登录"))
 				return
 			}
@@ -102,13 +111,16 @@ func NewRecoveryLoginHandler(tokens *auth.TokenStore, repo *storage.TrafficRepos
 			return
 		}
 
-		tfStore.Consume(payload.TwoFactorToken)
-
-		if err := repo.DisableUserTOTP(r.Context(), username); err != nil {
-			logger.Warn("[2FA] 恢复码重设失败", "username", username, "error", err)
+		if !tfStore.Consume(payload.TwoFactorToken) {
+			writeTwoFactorAttemptError(w, auth.ErrTwoFactorTokenInvalid)
+			return
 		}
 
-		issueLoginSession(w, r, tokens, repo, user, rememberMe)
+		if err := repo.DisableUserTOTP(r.Context(), attempt.Username); err != nil {
+			logger.Warn("[2FA] 恢复码重设失败", "username", attempt.Username, "error", err)
+		}
+
+		issueLoginSession(w, r, tokens, repo, user, attempt.RememberMe)
 	})
 }
 

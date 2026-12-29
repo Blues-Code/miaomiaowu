@@ -36,33 +36,6 @@ type credentialsRequest struct {
 	Password string `json:"password"`
 }
 
-// GetClientIP extracts the client IP address from the request.
-// 优先级: CF-Connecting-IP > X-Forwarded-For[0] > X-Real-IP > RemoteAddr
-func GetClientIP(r *http.Request) string {
-	if cf := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cf != "" {
-		return cf
-	}
-
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		ips := strings.Split(xff, ",")
-		if len(ips) > 0 {
-			return strings.TrimSpace(ips[0])
-		}
-	}
-
-	// Check X-Real-IP header
-	if xri := r.Header.Get("X-Real-IP"); xri != "" {
-		return strings.TrimSpace(xri)
-	}
-
-	// Fall back to RemoteAddr
-	ip := r.RemoteAddr
-	if idx := strings.LastIndex(ip, ":"); idx != -1 {
-		ip = ip[:idx]
-	}
-	return ip
-}
-
 func NewLoginHandler(manager *auth.Manager, tokens *auth.TokenStore, repo *storage.TrafficRepository, rateLimiter *LoginRateLimiter, twoFactorStore *auth.TwoFactorPendingStore, turnstile ...*captcha.Turnstile) http.Handler {
 	if manager == nil || tokens == nil {
 		panic("login handler requires manager and token store")
@@ -92,9 +65,9 @@ func NewLoginHandler(manager *auth.Manager, tokens *auth.TokenStore, repo *stora
 			return
 		}
 
-		// 检查速率限制
+		// 先占用一次尝试再验证密码：并发请求不能都在第一次失败记账前通过检查
 		if rateLimiter != nil {
-			if err := rateLimiter.Check(clientIP, username); err != nil {
+			if err := rateLimiter.Attempt(clientIP, username); err != nil {
 				writeError(w, http.StatusTooManyRequests, errors.New("too many login attempts, please try again later"))
 				return
 			}
@@ -107,10 +80,6 @@ func NewLoginHandler(manager *auth.Manager, tokens *auth.TokenStore, repo *stora
 		}
 
 		if !ok {
-			// 记录登录失败
-			if rateLimiter != nil {
-				rateLimiter.RecordFailure(clientIP, username)
-			}
 			logger.Warn("🔐 [LOGIN_FAIL] 登录失败",
 				"username", username,
 				"client_ip", clientIP,

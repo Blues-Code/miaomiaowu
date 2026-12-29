@@ -5,31 +5,9 @@ import (
 	"miaomiaowu/internal/logger"
 	"miaomiaowu/internal/storage"
 	"net/http"
-	"net/netip"
 	"strings"
 	"time"
 )
-
-// Local Caddy (or Docker host gateway bridge 172.16.0.0/12) overwrites X-Real-IP / X-Forwarded-For with the client IP.
-func visitIP(r *http.Request) string {
-	peer, err := netip.ParseAddrPort(r.RemoteAddr)
-	if err != nil {
-		return GetClientIP(r)
-	}
-	ip := peer.Addr().Unmap()
-	if ip.IsLoopback() || ip.IsPrivate() {
-		if origin, err := netip.ParseAddr(strings.TrimSpace(r.Header.Get("X-Real-IP"))); err == nil {
-			return origin.Unmap().String()
-		}
-		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-			first := strings.TrimSpace(strings.Split(xff, ",")[0])
-			if origin, err := netip.ParseAddr(first); err == nil {
-				return origin.Unmap().String()
-			}
-		}
-	}
-	return ip.String()
-}
 
 func (h *SubscriptionHandler) recordVisit(r *http.Request, fid int64, user string) {
 	info := subAuthInfoFromContext(r.Context())
@@ -52,7 +30,7 @@ func (h *SubscriptionHandler) recordVisitWithInfo(r *http.Request, fid int64, us
 	v := storage.SubscriptionVisit{
 		FID:         fid,
 		Username:    user,
-		IP:          visitIP(r),
+		IP:          GetClientIP(r),
 		Client:      client,
 		Visited:     time.Now().Unix(),
 		AuthKind:    info.AuthKind,

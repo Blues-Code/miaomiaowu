@@ -24,7 +24,8 @@ type bruteForceRecord struct {
 
 type BruteForceProtector struct {
 	mu            sync.RWMutex
-	attempts      sync.Map // IP -> *bruteForceRecord
+	recordMu      sync.Mutex // 失败计数是读改写，须串行
+	attempts      sync.Map // limitKey(IP) 或管理员手动封禁的 IP -> *bruteForceRecord
 	enabled       bool
 	maxFailures   int
 	window        time.Duration
@@ -124,11 +125,18 @@ func (p *BruteForceProtector) IsBlocked(ip, path string) bool {
 		return false
 	}
 
+	// 单个地址的记录来自管理员手动封禁或旧版本，自动封禁按 limitKey 记
+	return p.isKeyBlocked(ip, path) || (limitKey(ip) != ip && p.isKeyBlocked(limitKey(ip), path))
+}
+
+func (p *BruteForceProtector) isKeyBlocked(ip, path string) bool {
 	val, ok := p.attempts.Load(ip)
 	if !ok {
 		return false
 	}
-	rec := val.(*bruteForceRecord)
+	p.recordMu.Lock()
+	rec := *val.(*bruteForceRecord)
+	p.recordMu.Unlock()
 
 	now := time.Now()
 	// 永久封禁：不看 blockUntil，始终拦截。
@@ -165,6 +173,9 @@ func (p *BruteForceProtector) RecordFailure(ip, path string) {
 	}
 
 	now := time.Now()
+	ip = limitKey(ip)
+	p.recordMu.Lock()
+	defer p.recordMu.Unlock()
 
 	val, loaded := p.attempts.Load(ip)
 	if !loaded {
@@ -231,7 +242,7 @@ func (p *BruteForceProtector) RecordFailure(ip, path string) {
 }
 
 func (p *BruteForceProtector) RecordSuccess(ip string) {
-	p.attempts.Delete(ip)
+	p.attempts.Delete(limitKey(ip))
 }
 
 // recordEvent 把一条安全事件写进 DB（best-effort，失败静默——日志记录不该影响主流程）。
@@ -336,7 +347,9 @@ func (p *BruteForceProtector) StartCleanup(ctx context.Context) {
 			return
 		case now := <-ticker.C:
 			p.attempts.Range(func(k, v any) bool {
-				rec := v.(*bruteForceRecord)
+				p.recordMu.Lock()
+				rec := *v.(*bruteForceRecord)
+				p.recordMu.Unlock()
 				if rec.permanent {
 					return true
 				}

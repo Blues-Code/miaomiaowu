@@ -98,7 +98,7 @@ func (h *SecurityLogHandler) handleCreateBan(w http.ResponseWriter, r *http.Requ
 
 func (h *SecurityLogHandler) handleUnban(w http.ResponseWriter, r *http.Request, ip string) {
 	ip = strings.TrimSpace(ip)
-	if net.ParseIP(ip) == nil {
+	if _, _, err := net.ParseCIDR(ip); err != nil && net.ParseIP(ip) == nil { // 自动封禁的 IPv6 记的是 /64 网段
 		writeBadRequest(w, "invalid ip address")
 		return
 	}

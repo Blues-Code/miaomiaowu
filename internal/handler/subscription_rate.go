@@ -80,9 +80,10 @@ func (l *SubscriptionRateLimiter) Allow(ip string) bool {
 		return true
 	}
 
-	rec, ok := l.ips[ip]
+	key := limitKey(ip)
+	rec, ok := l.ips[key]
 	if !ok || now.Sub(rec.windowStart) > l.window {
-		l.ips[ip] = &subRateRecord{count: 1, windowStart: now}
+		l.ips[key] = &subRateRecord{count: 1, windowStart: now}
 		return true
 	}
 	rec.count++

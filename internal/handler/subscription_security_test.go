@@ -79,14 +79,14 @@ func TestVisitIPResolvesBehindDockerBridge(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/clash/subscribe", nil)
 	req.RemoteAddr = "172.19.0.1:54321"
 	req.Header.Set("X-Real-IP", "203.0.113.45")
-	if got := visitIP(req); got != "203.0.113.45" {
+	if got := GetClientIP(req); got != "203.0.113.45" {
 		t.Fatalf("expected 203.0.113.45 behind docker bridge, got %q", got)
 	}
 
 	req2 := httptest.NewRequest(http.MethodGet, "/api/clash/subscribe", nil)
 	req2.RemoteAddr = "198.51.100.7:12345"
 	req2.Header.Set("X-Real-IP", "1.2.3.4") // untrusted public peer must NOT spoof X-Real-IP
-	if got := visitIP(req2); got != "198.51.100.7" {
+	if got := GetClientIP(req2); got != "198.51.100.7" {
 		t.Fatalf("expected direct public peer IP, got %q", got)
 	}
 }

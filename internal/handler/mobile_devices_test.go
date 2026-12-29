@@ -564,9 +564,10 @@ func TestMobileReportCollectsDetails(t *testing.T) {
 		t.Fatalf("合并规则不对: %+v", x)
 	}
 
-	// httptest 的来源地址是 192.0.2.1(公网测试段);带上容器地址的转发头后应识别为经本机节点
+	// 经本机反代、转发头是容器地址,应识别为经本机节点
 	req := httptest.NewRequest(http.MethodPost, MobileSubscriptionPrefix+d.Token+"/report", strings.NewReader(`{}`))
 	req.Header.Set("User-Agent", uaAndroidChrome)
+	req.RemoteAddr = "127.0.0.1:1234"
 	req.Header.Set("X-Forwarded-For", "172.18.0.2")
 	rec := httptest.NewRecorder()
 	f.public.ServeHTTP(rec, req)

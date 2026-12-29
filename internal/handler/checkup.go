@@ -139,42 +139,6 @@ func isPublicRoutableIP(ip net.IP) bool {
 	return true
 }
 
-func isTrustedProxyAddr(remoteAddr string) bool {
-	host, _, err := net.SplitHostPort(strings.TrimSpace(remoteAddr))
-	if err != nil {
-		host = strings.TrimSpace(remoteAddr)
-	}
-	ip := net.ParseIP(host)
-	if ip == nil {
-		return false
-	}
-	return ip.IsLoopback() || ip.IsPrivate()
-}
-
-func clientRemoteIP(r *http.Request) string {
-	if isTrustedProxyAddr(r.RemoteAddr) {
-		for _, h := range []string{"CF-Connecting-IP", "X-Real-IP", "X-Forwarded-For"} {
-			v := strings.TrimSpace(r.Header.Get(h))
-			if v == "" {
-				continue
-			}
-			if idx := strings.Index(v, ","); idx >= 0 {
-				v = strings.TrimSpace(v[:idx])
-			}
-			if ip := net.ParseIP(v); isPublicRoutableIP(ip) {
-				return ip.String()
-			}
-		}
-	}
-	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
-	if err == nil {
-		if ip := net.ParseIP(host); ip != nil {
-			return ip.String()
-		}
-	}
-	return strings.TrimSpace(r.RemoteAddr)
-}
-
 func fetchServerIPPure(ctx context.Context, wantIP string) *checkupIPPureInfo {
 	target := resolveServerExitTarget()
 	if target != "" && wantIP != target {
@@ -822,7 +786,7 @@ func NewCheckupHandler() http.Handler {
 
 		case r.Method == http.MethodGet && sub == "whoami":
 			w.Header().Set("Content-Type", "application/json")
-			ip := clientRemoteIP(r)
+			ip := GetClientIP(r)
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"ip":         ip,
 				"userAgent":  r.UserAgent(),
@@ -836,7 +800,7 @@ func NewCheckupHandler() http.Handler {
 			w.Header().Set("Content-Type", "application/json")
 			ip := strings.TrimSpace(r.URL.Query().Get("ip"))
 			if ip == "" {
-				ip = clientRemoteIP(r)
+				ip = GetClientIP(r)
 			}
 			if parsed := net.ParseIP(ip); !isPublicRoutableIP(parsed) {
 				// Fallback to exit server public IP if client came via loopback/docker

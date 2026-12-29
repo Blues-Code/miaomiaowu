@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -62,20 +63,38 @@ type twoFactorPending struct {
 	attempts   int
 }
 
-// maxTwoFactorAttempts 单个 2FA 待验证令牌允许的错误次数上限。超过即作废该令牌,
-// 迫使攻击者重新走密码登录(而登录接口是有限流的)—— 防止在 5 分钟窗口内无限爆破 6 位 TOTP。
-const maxTwoFactorAttempts = 5
+const (
+	// maxTwoFactorAttempts 单个待验证令牌允许的尝试次数，用完须重新输入密码。
+	maxTwoFactorAttempts = 5
+	// 令牌可以靠重新登录无限领取，所以还要按账号限制：窗口内累计这么多次未通过就锁到窗口结束。
+	maxTwoFactorUserAttempts = 10
+	twoFactorUserWindow      = time.Hour
+)
+
+var (
+	ErrTwoFactorTokenInvalid = errors.New("invalid or expired 2FA token")
+	ErrTwoFactorLocked       = errors.New("两步验证尝试次数过多，请一小时后再试")
+)
+
+type twoFactorUserAttempts struct {
+	count int
+	first time.Time
+}
 
 type TwoFactorPendingStore struct {
-	mu      sync.RWMutex
+	mu      sync.Mutex
 	pending map[string]twoFactorPending
+	users   map[string]twoFactorUserAttempts
 	ttl     time.Duration
+	now     func() time.Time
 }
 
 func NewTwoFactorPendingStore(ttl time.Duration) *TwoFactorPendingStore {
 	return &TwoFactorPendingStore{
 		pending: make(map[string]twoFactorPending),
+		users:   make(map[string]twoFactorUserAttempts),
 		ttl:     ttl,
+		now:     time.Now,
 	}
 }
 
@@ -87,45 +106,68 @@ func (s *TwoFactorPendingStore) Issue(username string, rememberMe bool) (string,
 	token := base64.RawURLEncoding.EncodeToString(buf)
 
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	for t, p := range s.pending {
+		if now.After(p.expiry) {
+			delete(s.pending, t)
+		}
+	}
+	for u, a := range s.users {
+		if now.Sub(a.first) > twoFactorUserWindow {
+			delete(s.users, u)
+		}
+	}
 	s.pending[token] = twoFactorPending{
 		username:   username,
 		rememberMe: rememberMe,
-		expiry:     time.Now().Add(s.ttl),
+		expiry:     now.Add(s.ttl),
 	}
-	s.mu.Unlock()
 	return token, nil
 }
 
-func (s *TwoFactorPendingStore) Validate(token string) (username string, rememberMe bool, ok bool) {
-	s.mu.RLock()
-	p, exists := s.pending[token]
-	s.mu.RUnlock()
-	if !exists || time.Now().After(p.expiry) {
-		return "", false, false
-	}
-	return p.username, p.rememberMe, true
+// TwoFactorAttempt 是一次已计数的验证机会。
+type TwoFactorAttempt struct {
+	Username   string
+	RememberMe bool
+	// Last 表示该令牌的机会已用完，这次再失败须重新登录。
+	Last bool
 }
 
-func (s *TwoFactorPendingStore) Consume(token string) {
+// Attempt 在核对验证码之前调用，先计数再验证，并发请求也不会超过上限。
+// 验证通过后调用 Consume 清零。
+func (s *TwoFactorPendingStore) Attempt(token string) (TwoFactorAttempt, error) {
 	s.mu.Lock()
-	delete(s.pending, token)
-	s.mu.Unlock()
+	defer s.mu.Unlock()
+	now := s.now()
+	p, exists := s.pending[token]
+	if !exists || now.After(p.expiry) || p.attempts >= maxTwoFactorAttempts {
+		delete(s.pending, token)
+		return TwoFactorAttempt{}, ErrTwoFactorTokenInvalid
+	}
+	user := s.users[p.username]
+	if user.count == 0 || now.Sub(user.first) > twoFactorUserWindow {
+		user = twoFactorUserAttempts{first: now}
+	}
+	if user.count >= maxTwoFactorUserAttempts {
+		return TwoFactorAttempt{}, ErrTwoFactorLocked
+	}
+	p.attempts++
+	user.count++
+	s.pending[token] = p
+	s.users[p.username] = user
+	return TwoFactorAttempt{Username: p.username, RememberMe: p.rememberMe, Last: p.attempts >= maxTwoFactorAttempts}, nil
 }
 
-// RecordFailure 记一次该令牌的验证失败。达到上限即作废该令牌并返回 true(表示已锁定,
-// 调用方应让用户重新登录)。
-func (s *TwoFactorPendingStore) RecordFailure(token string) (locked bool) {
+// Consume 在验证通过后作废令牌并清零该账号的计数。令牌已被另一请求用掉时返回 false。
+func (s *TwoFactorPendingStore) Consume(token string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p, exists := s.pending[token]
 	if !exists {
-		return true
+		return false
 	}
-	p.attempts++
-	if p.attempts >= maxTwoFactorAttempts {
-		delete(s.pending, token)
-		return true
-	}
-	s.pending[token] = p
-	return false
+	delete(s.pending, token)
+	delete(s.users, p.username)
+	return true
 }

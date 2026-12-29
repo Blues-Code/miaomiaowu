@@ -25,15 +25,15 @@ func TestCheckupPublicIPAndProxyValidation(t *testing.T) {
 	reqUntrusted := httptest.NewRequest(http.MethodGet, "/api/checkup/whoami", nil)
 	reqUntrusted.RemoteAddr = "203.0.113.55:12345"
 	reqUntrusted.Header.Set("CF-Connecting-IP", "1.1.1.1")
-	if got := clientRemoteIP(reqUntrusted); got != "203.0.113.55" {
+	if got := GetClientIP(reqUntrusted); got != "203.0.113.55" {
 		t.Fatalf("expected untrusted proxy header ignored, got %s", got)
 	}
 
 	// Forwarded header from loopback/Docker reverse proxy is trusted
 	reqTrusted := httptest.NewRequest(http.MethodGet, "/api/checkup/whoami", nil)
 	reqTrusted.RemoteAddr = "172.18.0.1:45678"
-	reqTrusted.Header.Set("CF-Connecting-IP", "198.51.100.22")
-	if got := clientRemoteIP(reqTrusted); got != "198.51.100.22" {
+	reqTrusted.Header.Set("X-Forwarded-For", "198.51.100.22")
+	if got := GetClientIP(reqTrusted); got != "198.51.100.22" {
 		t.Fatalf("expected trusted proxy header honored, got %s", got)
 	}
 }

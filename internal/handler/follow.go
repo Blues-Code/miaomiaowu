@@ -195,7 +195,7 @@ func (h *SubscriptionHandler) writeSubscription(w http.ResponseWriter, r *http.R
 		return false
 	}
 	d.Seen = time.Now().Unix()
-	d.IP = visitIP(r)
+	d.IP = GetClientIP(r)
 	d.Client = detectClientTypeFromUA(r.UserAgent())
 	if d.Client == "" {
 		d.Client = "未知客户端"
