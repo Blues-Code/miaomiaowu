@@ -3,16 +3,12 @@
 package main
 
 import (
-	"archive/tar"
-	"bytes"
-	"io"
 	"os"
 	"os/exec"
 	"os/user"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 func init() { macPrivilegedCoreRoot = "/nonexistent/CloudRealm" }
@@ -28,67 +24,46 @@ func TestPrivilegedInstallScriptVerifiesTheRootOwnedCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	core, err := stageFile(tmp, "mihomo", []byte("engine"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	root := filepath.Join(tmp, "Cloud Realm")
 	dir := filepath.Join(root, "core", "501")
-	bin := filepath.Join(dir, "bin")
-	t.Cleanup(func() { _ = exec.Command("chflags", "-R", "nouchg", dir).Run() })
-	run := func(launcher, core stagedFile) ([]byte, error) {
-		script := privilegedInstallScript(launcher, core, root, dir, u.Username)
-		if strings.Count(script, "chown root:wheel") != 3 {
-			t.Fatal("directories and both binaries must become root-owned")
+	run := func(launcher stagedFile) ([]byte, error) {
+		script := privilegedInstallScript(launcher, root, dir, u.Username)
+		if strings.Count(script, "chown root:wheel") != 2 {
+			t.Fatal("directories and launcher must become root-owned")
 		}
 		return exec.Command("/bin/sh", "-c", strings.ReplaceAll(script, "chown root:wheel", "true")).CombinedOutput()
 	}
-	bad := func(f stagedFile) stagedFile { f.sha256Hex = strings.Repeat("0", 64); return f }
-
-	if out, err := run(launcher, bad(core)); err == nil {
-		t.Fatalf("mismatching engine accepted: %s", out)
+	bad := launcher
+	bad.sha256Hex = strings.Repeat("0", 64)
+	if out, err := run(bad); err == nil {
+		t.Fatalf("mismatching launcher accepted: %s", out)
 	}
-	if _, err := os.Stat(bin); err == nil {
-		t.Fatal("mismatching engine was installed")
+	if _, err := os.Stat(filepath.Join(dir, "bin")); err == nil {
+		t.Fatal("mismatching launcher was installed")
 	}
 	legacy := filepath.Join(dir, "mihomo")
 	if err := os.WriteFile(legacy, nil, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 2; i++ { // the second round replaces an immutable installation
-		if out, err := run(launcher, core); err != nil {
+	for i := 0; i < 2; i++ {
+		if out, err := run(launcher); err != nil {
 			t.Fatalf("install failed: %v %s", err, out)
 		}
-	}
-	if out, err := run(bad(launcher), core); err == nil {
-		t.Fatalf("mismatching launcher accepted: %s", out)
 	}
 	for name, want := range map[string]os.FileMode{
 		"":                          0o700 | os.ModeDir,
 		"bin":                       0o755 | os.ModeDir,
-		"bin/mihomo":                0o700,
 		"bin/" + macTUNLauncherName: 0o755 | os.ModeSetuid,
-		"run":                       0o755 | os.ModeDir,
-		"run/ctl":                   0o700 | os.ModeDir,
 	} {
 		st, err := os.Lstat(filepath.Join(dir, name))
 		if err != nil || st.Mode() != want {
 			t.Fatalf("%q: mode %v, want %v (err=%v)", name, st, want, err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(bin, "mihomo"), []byte("x"), 0o700); err == nil {
-		t.Fatal("the installed engine can be overwritten")
+	if left, _ := os.ReadDir(dir); len(left) != 1 {
+		t.Fatalf("only bin/ may remain: %v", left)
 	}
-	if err := os.Mkdir(filepath.Join(bin, "meta-update"), 0o755); err == nil {
-		t.Fatal("files can be added next to the engine")
-	}
-	if _, err := os.Stat(legacy); err == nil {
-		t.Fatal("setuid engine of an older version survived")
-	}
-	if left, _ := filepath.Glob(filepath.Join(dir, ".new.*")); len(left) != 0 {
-		t.Fatalf("temp files left: %v", left)
-	}
-	if isRootOwnedAndSealed(filepath.Join(bin, "mihomo"), false) {
+	if isRootOwnedAndSealed(filepath.Join(dir, "bin", macTUNLauncherName), false) {
 		t.Fatal("a user-owned file must never count as privileged")
 	}
 	if isRootOwnedAndSealed("/tmp", true) || !isRootOwnedAndSealed("/usr/bin", true) {
@@ -96,64 +71,75 @@ func TestPrivilegedInstallScriptVerifiesTheRootOwnedCopy(t *testing.T) {
 	}
 }
 
-func TestTUNLauncherInput(t *testing.T) {
-	macPrivilegedCoreRoot = t.TempDir()
-	defer func() { macPrivilegedCoreRoot = "/nonexistent/CloudRealm" }()
+func TestCoreCommandNeverMixesTUNStyles(t *testing.T) {
+	ready := false
+	tunUsesDescriptor = func() bool { return ready }
+	defer func() { tunUsesDescriptor = isTUNLauncherReady }()
 	cm := newCoreManager(filepath.Join(useTempDataDir(t), "config.json"), &AgentConfig{})
-	put := func(p, body string, age time.Duration) {
+	if err := os.MkdirAll(cm.coreDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(tun, descriptor bool) {
 		t.Helper()
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			t.Fatal(err)
+		var b strings.Builder
+		if tun {
+			writeTUNSection(&b, "gVisor", []string{"10.0.0.0/8", "fc00::/7"}, descriptor)
 		}
-		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		at := time.Now().Add(-age)
-		if err := os.Chtimes(p, at, at); err != nil {
+		if err := os.WriteFile(cm.configYAMLPath(), []byte("mode: rule\n"+b.String()), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	tunCache := filepath.Join(privilegedEngineHome(), "cache.db")
-	put(cm.geoSitePath(), "geo", 0)
-	put(cm.countryMMDBPath(), "mmdb", 0)
-	put(cm.configYAMLPath(), "cfg", 0)
-	put(cm.cacheDBPath(), "own", time.Minute)
-	put(filepath.Join(cm.coreDir(), "providers", "files", "a.yaml"), "p", 0)
+	engine := " -d " + cm.coreDir() + " -f " + cm.configYAMLPath()
+	expect := func(tun bool, want string) {
+		t.Helper()
+		cmd, err := cm.coreCommand(tun)
+		if want == "" {
+			if err == nil {
+				t.Fatalf("started %v", cmd.Args)
+			}
+			return
+		}
+		if err != nil || strings.Join(cmd.Args, " ") != want {
+			t.Fatalf("got %v (%v), want %s", cmd, err, want)
+		}
+	}
 
-	entries := func() string {
-		raw, err := cm.tunLauncherInput()
-		if err != nil {
-			t.Fatal(err)
-		}
-		var out []string
-		tr := tar.NewReader(bytes.NewReader(raw))
-		for {
-			h, err := tr.Next()
-			if err == io.EOF {
-				return strings.Join(out, " ")
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			body, _ := io.ReadAll(tr)
-			out = append(out, h.Name+"="+string(body))
-		}
+	write(false, false)
+	expect(false, cm.binaryPath()+engine)
+	write(true, false)
+	expect(true, cm.binaryPath()+engine)
+	write(true, true)
+	expect(true, "") // descriptor 3 would be an arbitrary file of the engine
+	expect(false, "")
+	ready = true
+	expect(true, privilegedLauncherPath()+" 10.0.0.0/8,fc00::/7 "+cm.binaryPath()+engine)
+	if key, _ := os.ReadFile(cm.tunKeyPath()); string(key) != "10.0.0.0/8,fc00::/7" {
+		t.Fatalf("routes not recorded: %q", key)
 	}
-	const fixed = "GeoSite.dat=geo Country.mmdb=mmdb "
-	if got := entries(); got != fixed+"cache.db=own providers/files/a.yaml=p config.yaml=cfg" {
-		t.Fatalf("got %q", got)
+	write(true, false)
+	expect(true, "")
+}
+
+func TestCopyRegularFiles(t *testing.T) {
+	src, dst := filepath.Join(t.TempDir(), "p"), filepath.Join(t.TempDir(), "q")
+	if err := os.MkdirAll(filepath.Join(src, "files"), 0o755); err != nil {
+		t.Fatal(err)
 	}
-	// The TUN engine ran last: its selections stay, and the normal engine takes them over.
-	put(tunCache, "tun", 0)
-	if got := entries(); got != fixed+"providers/files/a.yaml=p config.yaml=cfg" {
-		t.Fatalf("got %q", got)
+	if err := os.WriteFile(filepath.Join(src, "files", "a"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	cmd, err := cm.coreCommand(false)
-	if err != nil || cmd.Path != cm.binaryPath() {
-		t.Fatalf("cmd=%v err=%v", cmd, err)
+	if err := os.Symlink("/etc/passwd", filepath.Join(src, "link")); err != nil {
+		t.Fatal(err)
 	}
-	if raw, _ := os.ReadFile(cm.cacheDBPath()); string(raw) != "tun" {
-		t.Fatalf("selections not taken over: %q", raw)
+	if err := copyRegularFiles(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(filepath.Join(dst, "files", "a"))
+	if _, err := os.Lstat(filepath.Join(dst, "link")); string(raw) != "x" || err == nil {
+		t.Fatal("must copy files and skip links")
+	}
+	if hasForeignOwner(dst) || !hasForeignOwner("/usr/bin/true") {
+		t.Fatal("owner check is wrong")
 	}
 }
 

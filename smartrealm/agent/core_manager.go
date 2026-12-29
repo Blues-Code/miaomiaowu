@@ -438,6 +438,7 @@ func (m *CoreManager) AdoptIfRunning(ctx context.Context) bool {
 				}
 			}
 			m.yamlMu.Unlock()
+			m.syncTUNInterface(ctx)
 		} else if tunOn {
 			m.mu.Lock()
 			m.lastLocalDNSKey = strings.Join(localDNSNow, ",")
@@ -698,6 +699,7 @@ func (m *CoreManager) SetRoutingSplitConfig(ctx context.Context, next RoutingSpl
 			return fmt.Errorf("更新代理配置失败: %w", err)
 		}
 		m.detectSSFPAvailability(merged)
+		m.syncTUNInterface(ctx)
 	}
 
 	m.mu.Lock()
@@ -1746,33 +1748,20 @@ func buildManagedMihomoYAMLFull(raw, ctrlAddr, secret string, mixedPort int, tun
 		fmt.Fprintf(&b, "secret: %s\n", secret)
 	}
 	if tunEnable {
-		b.WriteString("tun:\n")
-		b.WriteString("  enable: true\n")
-		b.WriteString("  stack: gVisor\n")
-		b.WriteString("  auto-route: true\n")
-		b.WriteString("  auto-detect-interface: true\n")
-		b.WriteString("  dns-hijack:\n")
-		b.WriteString("    - any:53\n")
-		b.WriteString("  route-exclude-address:\n")
-		b.WriteString("    - 10.0.0.0/8\n")
-		b.WriteString("    - 172.16.0.0/12\n")
-		b.WriteString("    - 192.168.0.0/16\n")
-		b.WriteString("    - 169.254.0.0/16\n")
-		b.WriteString("    - fc00::/7\n")
-		b.WriteString("    - fe80::/10\n")
+		excludes := []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fc00::/7", "fe80::/10"}
 		if !meshRouteEnable {
-			b.WriteString("    - 100.64.0.0/10\n")
-			b.WriteString("    - fd7a:115c:a1e0::/48\n")
+			excludes = append(excludes, "100.64.0.0/10", "fd7a:115c:a1e0::/48")
 		}
 		// Ensure discovered upstream local DNS servers outside RFC1918 also bypass TUN directly
 		// so Mihomo DNS queries to corporate/ISP local resolvers never loop back into utun.
 		for _, srv := range localDNS {
 			if !isRFC1918IPv4(srv) && isValidUpstreamDNSIP(srv) {
 				if ip := net.ParseIP(srv); ip != nil && ip.To4() != nil {
-					b.WriteString("    - " + ip.To4().String() + "/32\n")
+					excludes = append(excludes, ip.To4().String()+"/32")
 				}
 			}
 		}
+		writeTUNSection(&b, "gVisor", excludes, tunUsesDescriptor())
 		// If the upstream subscription YAML omits a top-level dns: section (e.g. minimal templates),
 		// inject a safe fake-ip DNS block with explicit fake-ip-filter bypasses so domestic control/STUN hosts
 		// never get hijacked into 198.18.0.x Fake-IPs.
@@ -1810,6 +1799,10 @@ func buildManagedMihomoYAMLFull(raw, ctrlAddr, secret string, mixedPort int, tun
 func (m *CoreManager) Start(ctx context.Context) error {
 	m.setError(nil)
 	if err := m.EnsureBinary(ctx); err != nil {
+		m.setError(err)
+		return err
+	}
+	if err := m.ensureProtectedEngine(ctx); err != nil {
 		m.setError(err)
 		return err
 	}
@@ -1883,6 +1876,8 @@ func (m *CoreManager) Start(ctx context.Context) error {
 			_ = saveConfig(m.cfgPath, m.cfg)
 			_ = m.rewriteTUNInYAML(false)
 			tunEnabled = false
+		} else {
+			_ = m.rewriteTUNInYAML(true) // how the interface is opened depends on the authorization
 		}
 	}
 
@@ -1977,7 +1972,9 @@ func (m *CoreManager) spawnProcess() error {
 		// On Windows, a restricted parent Job Object may reject CREATE_BREAKAWAY_FROM_JOB;
 		// retry with CREATE_NEW_PROCESS_GROUP + CREATE_NO_WINDOW so launch never fails.
 		if runtime.GOOS == "windows" {
-			cmd = exec.Command(cmd.Path, cmd.Args[1:]...)
+			first := cmd
+			cmd = exec.Command(first.Path, first.Args[1:]...)
+			cmd.Env, cmd.Dir = first.Env, first.Dir
 			cmd.Stdout = logF
 			cmd.Stderr = logF
 			detachSubprocess(cmd, false)
@@ -2256,6 +2253,7 @@ func (m *CoreManager) SetMeshRouting(ctx context.Context, enable bool) {
 			_, _, _ = clashRequest(ctx, m.controllerBaseURL(), m.secret, http.MethodPut, "/configs?force=true", map[string]string{
 				"payload": string(updated),
 			}, 8*time.Second)
+			m.syncTUNInterface(ctx)
 			_ = m.reapplyExitGroups(ctx)
 			log.Printf("core: reloaded mihomo transparent mesh routing (enabled=%v, socks=127.0.0.1:%d)", enable, meshSocksPort)
 		}
@@ -2297,6 +2295,9 @@ func (m *CoreManager) StartLocalDNSWatchLoop(ctx context.Context) {
 					_, _, _ = clashRequest(rCtx, m.controllerBaseURL(), m.secret, http.MethodPut, "/configs?force=true", map[string]string{
 						"payload": string(updated),
 					}, 8*time.Second)
+					cancel()
+					m.syncTUNInterface(ctx)
+					rCtx, cancel = context.WithTimeout(ctx, 8*time.Second)
 					_ = m.reapplyExitGroups(rCtx)
 					cancel()
 				}
@@ -2443,6 +2444,7 @@ func (m *CoreManager) pushConfigYAMLLocked(ctx context.Context) error {
 	if sc < 200 || sc >= 300 {
 		return fmt.Errorf("HTTP %d: %s", sc, strings.TrimSpace(string(body)))
 	}
+	m.syncTUNInterface(ctx)
 	return nil
 }
 
@@ -2466,6 +2468,7 @@ func (m *CoreManager) ReloadSubscription(ctx context.Context, overrideURL string
 		m.yamlMu.Unlock()
 		return fmt.Errorf("热重载内置内核配置失败 (HTTP %d): %s %v", sc, strings.TrimSpace(string(respBody)), err)
 	}
+	m.syncTUNInterface(ctx)
 	_ = m.reapplyExitGroups(ctx)
 	m.yamlMu.Unlock()
 	invalidateCachedIPPure()

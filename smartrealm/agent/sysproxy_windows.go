@@ -141,10 +141,7 @@ func discoverLocalSystemDNSServers() []string { return nil }
 func discoverLocalDNSSearchDomains() []string { return nil }
 
 func ensureTUNPrivilege(binPath string) error {
-	// Check whether current process has Administrator privileges (required by Wintun)
-	cmd := exec.Command("net", "session")
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	if err := cmd.Run(); err != nil {
+	if !processElevated() { // required by Wintun
 		return errors.New("Windows TUN 模式需要以管理员身份运行 SmartRealm Agent（系统代理模式无需管理员权限）")
 	}
 	return nil

@@ -1,214 +1,142 @@
 //go:build darwin
 
-// Command tunlauncher is the only setuid-root program CloudRealm installs. It starts the TUN engine as root
-// without letting the calling user choose anything but the engine's configuration text and data files:
+// Command tunlauncher is the only setuid-root program CloudRealm installs. It does the few things that need
+// root for TUN mode and nothing else:
 //
-//   - no arguments and no environment are accepted; the engine gets a fixed argv and a fixed environment
-//     (mihomo runs shell commands from -post-up / CLASH_POST_UP and leaves its home directory with SAFE_PATHS);
-//   - input arrives as a tar stream on stdin, already opened and read with the caller's own rights;
-//   - the engine's home directory is root-owned, so the user cannot plant symlinks in it, and it does not
-//     contain the engine or this program, because the configuration can make mihomo write files in there.
+//  1. create a utun interface with a fixed address and MTU,
+//  2. route the internet into it, except for the prefixes given on the command line,
+//  3. give up root for good and exec the engine as the calling user, with the interface on descriptor 3.
 //
-// The real uid stays the user's, so the agent can still stop the engine with a signal.
-// An empty archive wipes the home directory and starts nothing.
+// The engine therefore never runs as root, so neither its configuration, its API nor a bug in it can. The
+// interface and its routes disappear by themselves when the engine exits. Which program is started does not
+// matter for security: it only gets the rights the caller already has.
+//
+// Usage: cloudrealm-tun-v2 <excluded prefixes, comma separated, may be empty> <engine> [arguments]
 package main
 
 import (
-	"archive/tar"
 	"errors"
 	"fmt"
-	"io"
+	"net/netip"
 	"os"
-	"path"
 	"path/filepath"
-	"regexp"
-	"strconv"
+	"strings"
 	"syscall"
+	"time"
+
+	"go4.org/netipx"
 )
 
 const (
-	installRoot = "/Library/Application Support/CloudRealm/core"
-	configName  = "config.yaml"
-	filesPrefix = "providers/files/"
-
-	maxConfigBytes = 32 << 20
-	maxAssetBytes  = 128 << 20
-	maxTotalBytes  = 384 << 20
-	maxFiles       = 256
+	engineFD    = 3 // "file-descriptor" in the agent's tun section
+	tunMTU      = 9000
+	maxExcludes = 256
 )
 
-var errBadInput = errors.New("invalid input")
+var (
+	tunAddr4 = netip.MustParsePrefix("198.18.0.1/30")
+	tunAddr6 = netip.MustParsePrefix("fdfe:dcba:9876::1/126")
+)
 
 func main() {
-	if err := run(); err != nil {
+	if err := run(os.Args); err != nil {
 		fmt.Fprintln(os.Stderr, "cloudrealm-tun:", err)
 		os.Exit(1)
 	}
 }
 
-func run() error {
-	if len(os.Args) > 1 {
-		return errors.New("no arguments are accepted")
+func run(args []string) error {
+	if len(args) < 3 || !filepath.IsAbs(args[2]) {
+		return errors.New("usage: cloudrealm-tun <excluded prefixes> </path/to/engine> [arguments]")
+	}
+	excludes, err := parseExcludes(args[1])
+	if err != nil {
+		return err
+	}
+	routes, err := internetRoutes(excludes)
+	if err != nil {
+		return err
 	}
 	if os.Geteuid() != 0 {
 		return errors.New("not installed as setuid root")
 	}
-	syscall.Umask(0o022) // with the caller's umask the engine could create world-writable directories
-	_ = syscall.Setrlimit(syscall.RLIMIT_CORE, &syscall.Rlimit{})
-	if err := os.Chdir("/"); err != nil {
+	fd, err := openTUN(routes)
+	if err != nil {
 		return err
 	}
-
-	// Never derived from our own path: the user may have hard-linked this program somewhere else.
-	base := filepath.Join(installRoot, strconv.Itoa(os.Getuid()))
-	for _, p := range []string{base, filepath.Join(base, "bin"), engineHome(base), filepath.Join(base, "bin", "mihomo")} {
-		if err := requireRootOwned(p); err != nil {
+	if err := dropRoot(); err != nil {
+		return err
+	}
+	if fd != engineFD {
+		if err := syscall.Dup2(fd, engineFD); err != nil {
 			return err
 		}
+	} else if _, _, errno := syscall.Syscall(syscall.SYS_FCNTL, uintptr(fd), syscall.F_SETFD, 0); errno != 0 {
+		return errno
 	}
-	started, err := prepare(engineHome(base), os.Stdin)
-	if err != nil || !started {
-		return err
-	}
-	null, err := os.Open(os.DevNull)
-	if err != nil {
-		return err
-	}
-	if err := syscall.Dup2(int(null.Fd()), 0); err != nil {
-		return err
-	}
-	argv, env := engineCommand(base)
-	return syscall.Exec(argv[0], argv, env)
+	return syscall.Exec(args[2], args[2:], os.Environ())
 }
 
-func engineHome(base string) string { return filepath.Join(base, "run") }
-
-// engineCommand only uses flags every mihomo since v1.19.0 knows. -ext-ctl-unix overrides the configuration's
-// external-controller-unix, for which mihomo would unlink any path and serve its API without the secret; the
-// socket ends up in a directory only root can enter.
-func engineCommand(base string) (argv, env []string) {
-	home := engineHome(base)
-	argv = []string{
-		filepath.Join(base, "bin", "mihomo"),
-		"-d", home,
-		"-f", filepath.Join(home, configName),
-		"-ext-ctl-unix", filepath.Join(home, "ctl", "c.sock"),
-	}
-	env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "HOME=" + home, "TMPDIR=" + home}
-	return argv, env
-}
-
-func requireRootOwned(p string) error {
-	st, err := os.Lstat(p)
-	if err != nil {
+// dropRoot sets the real, effective and saved ids to the caller's and proves that there is no way back.
+func dropRoot() error {
+	uid, gid := os.Getuid(), os.Getgid()
+	if err := syscall.Setgid(gid); err != nil {
 		return err
 	}
-	sys, ok := st.Sys().(*syscall.Stat_t)
-	if !ok || sys.Uid != 0 || st.Mode().Perm()&0o022 != 0 || !(st.IsDir() || st.Mode().IsRegular()) {
-		return fmt.Errorf("%s is not sealed", p)
+	if err := syscall.Setuid(uid); err != nil {
+		return err
+	}
+	if os.Geteuid() != uid || os.Getegid() != gid || (uid != 0 && syscall.Seteuid(0) == nil) {
+		return errors.New("could not give up root")
 	}
 	return nil
 }
 
-var providerFileName = regexp.MustCompile(`^[^/\x00-\x1f]{1,200}$`)
-
-func entryLimit(name string) (int64, bool) {
-	switch name {
-	case configName:
-		return maxConfigBytes, true
-	case "GeoSite.dat", "Country.mmdb", "cache.db":
-		return maxAssetBytes, true
+func parseExcludes(list string) ([]netip.Prefix, error) {
+	if list == "" {
+		return nil, nil
 	}
-	dir, file := path.Split(name)
-	return maxConfigBytes, dir == filesPrefix && file != "." && file != ".." && providerFileName.MatchString(file)
-}
-
-// prepare unpacks the archive into the engine's home. It reports false when there was nothing to start.
-func prepare(home string, in io.Reader) (bool, error) {
-	root, err := os.OpenRoot(home) // every access below is confined to home, symlinks included
-	if err != nil {
-		return false, err
+	parts := strings.Split(list, ",")
+	if len(parts) > maxExcludes {
+		return nil, errors.New("too many excluded prefixes")
 	}
-	defer root.Close()
-
-	// Provider files the user removed must not linger; downloaded caches may stay.
-	if err := root.RemoveAll("providers/files"); err != nil {
-		return false, err
-	}
-	tr := tar.NewReader(in)
-	total, count, haveConfig := int64(0), 0, false
-	for {
-		h, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			break
-		}
+	out := make([]netip.Prefix, 0, len(parts))
+	for _, p := range parts {
+		prefix, err := netip.ParsePrefix(p)
 		if err != nil {
-			return false, fmt.Errorf("%w: %v", errBadInput, err)
+			return nil, err
 		}
-		limit, ok := entryLimit(h.Name)
-		count++
-		total += h.Size
-		if !ok || h.Typeflag != tar.TypeReg || h.Size > limit || total > maxTotalBytes || count > maxFiles {
-			return false, fmt.Errorf("%w: entry %q", errBadInput, h.Name)
-		}
-		if err := writeEntry(root, h.Name, tr); err != nil {
-			return false, err
-		}
-		haveConfig = haveConfig || h.Name == configName
+		out = append(out, prefix.Masked())
 	}
-	if haveConfig {
-		return true, os.MkdirAll(filepath.Join(home, "ctl"), 0o700)
-	}
-	if count > 0 {
-		return false, fmt.Errorf("%w: no %s", errBadInput, configName)
-	}
-	return false, wipe(root)
+	return out, nil
 }
 
-func writeEntry(root *os.Root, name string, src io.Reader) error {
-	if err := root.MkdirAll(path.Dir(name), 0o755); err != nil {
-		return err
+// internetRoutes covers all of IPv4 and IPv6 without ever using a /0: the system's own default route has to stay
+// in place because the engine reads the physical interface from it. 0.0.0.0/8 and ::/8 are left out.
+func internetRoutes(excludes []netip.Prefix) ([]netip.Prefix, error) {
+	var b netipx.IPSetBuilder
+	b.AddPrefix(netip.MustParsePrefix("0.0.0.0/0"))
+	b.AddPrefix(netip.MustParsePrefix("::/0"))
+	b.RemovePrefix(netip.MustParsePrefix("0.0.0.0/8"))
+	b.RemovePrefix(netip.MustParsePrefix("::/8"))
+	for _, p := range excludes {
+		b.RemovePrefix(p)
 	}
-	perm := os.FileMode(0o644)
-	if name == configName {
-		perm = 0o600
-	}
-	const tmp = ".incoming"
-	if err := root.RemoveAll(tmp); err != nil {
-		return err
-	}
-	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	set, err := b.IPSet()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	_, err = io.Copy(f, src)
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		_ = root.Remove(tmp)
-		return err
-	}
-	return root.Rename(tmp, name)
+	return set.Prefixes(), nil
 }
 
-func wipe(root *os.Root) error {
-	d, err := root.Open(".")
-	if err != nil {
-		return err
-	}
-	names, err := d.Readdirnames(-1)
-	d.Close()
-	if err != nil {
-		return err
-	}
-	for _, n := range names {
-		if n == "ctl" { // created by the installer with permissions of its own
-			continue
-		}
-		if err := root.RemoveAll(n); err != nil {
+// retryBusy waits for the routes of an engine that was stopped a moment ago to disappear.
+func retryBusy(limit time.Duration, f func() error) error {
+	deadline := time.Now().Add(limit)
+	for {
+		err := f()
+		if !errors.Is(err, syscall.EEXIST) || time.Now().After(deadline) {
 			return err
 		}
+		time.Sleep(50 * time.Millisecond)
 	}
-	return nil
 }

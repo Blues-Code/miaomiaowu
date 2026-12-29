@@ -1,4 +1,4 @@
-//go:build !darwin
+//go:build !darwin && !windows
 
 package main
 
@@ -10,6 +10,8 @@ import (
 func privilegedCorePaths() []string { return nil }
 
 func wipePrivilegedEngineHome() {}
+
+func (m *CoreManager) ensureProtectedEngine(context.Context) error { return nil }
 
 func (m *CoreManager) coreCommand(bool) (*exec.Cmd, error) {
 	return exec.Command(m.binaryPath(), "-d", m.coreDir(), "-f", m.configYAMLPath()), nil

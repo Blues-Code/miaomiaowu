@@ -297,13 +297,7 @@ func buildUnmanagedCustomMihomoYAML(raw, ctrlAddr, secret string, mixedPort int,
 		b.WriteString(fmt.Sprintf("secret: '%s'\n", strings.ReplaceAll(secret, "'", "''")))
 	}
 	if tunEnable {
-		b.WriteString("tun:\n")
-		b.WriteString("  enable: true\n")
-		b.WriteString("  stack: system\n")
-		b.WriteString("  auto-route: true\n")
-		b.WriteString("  auto-detect-interface: true\n")
-		b.WriteString("  dns-hijack:\n")
-		b.WriteString("    - any:53\n")
+		writeTUNSection(&b, "system", nil, tunUsesDescriptor())
 	} else {
 		b.WriteString("tun:\n")
 		b.WriteString("  enable: false\n")
@@ -797,6 +791,7 @@ func (m *CoreManager) RefreshCustomProfile(ctx context.Context, id string) (Subs
 			if rerr != nil || sc < 200 || sc >= 300 {
 				return target, fmt.Errorf("热重载外部订阅失败 (HTTP %d): %v", sc, rerr)
 			}
+			m.syncTUNInterface(ctx)
 		}
 	}
 	return target, nil
@@ -898,6 +893,8 @@ func (m *CoreManager) SwitchProfile(ctx context.Context, id string) error {
 				}, 12*time.Second)
 				if rerr != nil || sc < 200 || sc >= 300 {
 					applyErr = fmt.Errorf("切换外部订阅热重载失败 (HTTP %d): %v", sc, rerr)
+				} else {
+					m.syncTUNInterface(ctx)
 				}
 			} else {
 				applyErr = m.Start(ctx)
@@ -925,6 +922,7 @@ func (m *CoreManager) SwitchProfile(ctx context.Context, id string) error {
 					if rerr != nil || sc < 200 || sc >= 300 {
 						applyErr = fmt.Errorf("切回灵域订阅热重载失败 (HTTP %d): %v", sc, rerr)
 					} else {
+						m.syncTUNInterface(ctx)
 						_ = m.reapplyExitGroups(ctx)
 					}
 				} else {
