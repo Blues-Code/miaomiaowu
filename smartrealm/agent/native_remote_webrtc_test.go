@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"strings"
@@ -606,7 +608,8 @@ func TestNativeRemoteWebRTCOpusAudioLoopbackAndMute(t *testing.T) {
 	h.driver = drv
 	h.SetICEServerProvider(func() []pubSignalICEServer { return nil })
 
-	if _, err := h.Start(28983); err != nil {
+	port := freeLoopbackPort(t)
+	if _, err := h.Start(port); err != nil {
 		t.Fatalf("host start: %v", err)
 	}
 	defer h.Stop()
@@ -614,7 +617,7 @@ func TestNativeRemoteWebRTCOpusAudioLoopbackAndMute(t *testing.T) {
 	ticket := h.IssueRedeemTicket()
 	jar, _ := cookiejar.New(nil)
 	cli := &http.Client{Jar: jar, Timeout: 5 * time.Second}
-	resp, err := cli.Get("http://127.0.0.1:28983/t/" + ticket)
+	resp, err := cli.Get(fmt.Sprintf("http://127.0.0.1:%d/t/%s", port, ticket))
 	if err != nil {
 		t.Fatalf("redeem ticket: %v", err)
 	}
@@ -628,7 +631,7 @@ func TestNativeRemoteWebRTCOpusAudioLoopbackAndMute(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
 
-	wsConn, _, err := websocket.Dial(ctx, "ws://127.0.0.1:28983/api/ws", &websocket.DialOptions{
+	wsConn, _, err := websocket.Dial(ctx, fmt.Sprintf("ws://127.0.0.1:%d/api/ws", port), &websocket.DialOptions{
 		HTTPHeader: http.Header{"Cookie": {cookieHdr}},
 	})
 	if err != nil {
@@ -653,6 +656,8 @@ func TestNativeRemoteWebRTCOpusAudioLoopbackAndMute(t *testing.T) {
 		t.Fatalf("add audio transceiver: %v", err)
 	}
 	ctrlDC, _ := vpc.CreateDataChannel("sr-ctrl", nil)
+	ctrlOpen := make(chan struct{})
+	ctrlDC.OnOpen(func() { close(ctrlOpen) })
 
 	audioRTPCh := make(chan int, 8)
 	vpc.OnTrack(func(remote *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
@@ -674,22 +679,17 @@ func TestNativeRemoteWebRTCOpusAudioLoopbackAndMute(t *testing.T) {
 		}
 	})
 
-	vpc.OnICECandidate(func(c *webrtc.ICECandidate) {
-		if c == nil {
-			return
-		}
-		b, _ := json.Marshal(map[string]any{"type": "rtc_ice", "candidate": c.ToJSON()})
-		_ = wsConn.Write(ctx, websocket.MessageText, b)
-	})
-
 	offer, err := vpc.CreateOffer(nil)
 	if err != nil {
 		t.Fatalf("create offer: %v", err)
 	}
+	// Send the offer with all candidates in it: a trickled candidate could overtake the offer and be dropped.
+	gathered := webrtc.GatheringCompletePromise(vpc)
 	if err := vpc.SetLocalDescription(offer); err != nil {
 		t.Fatalf("set local offer: %v", err)
 	}
-	offerPayload, _ := json.Marshal(map[string]any{"type": "rtc_offer", "sdp": offer.SDP})
+	<-gathered
+	offerPayload, _ := json.Marshal(map[string]any{"type": "rtc_offer", "sdp": vpc.LocalDescription().SDP})
 	_ = wsConn.Write(ctx, websocket.MessageText, offerPayload)
 
 	rtcConnected := make(chan struct{}, 1)
@@ -749,18 +749,27 @@ func TestNativeRemoteWebRTCOpusAudioLoopbackAndMute(t *testing.T) {
 		tone[i*2] = s
 		tone[i*2+1] = s
 	}
-	opusEnc.PushFloat32(48000, 2, false, tone)
-
-	select {
-	case pktLen := <-audioRTPCh:
-		if pktLen <= 12 {
-			t.Fatalf("expected valid Opus RTP packet (>12B), got %dB", pktLen)
+	// "connected" is the host's view; RTP sent before the viewer finished its DTLS side is lost, so keep playing.
+	for got := false; !got; {
+		opusEnc.PushFloat32(48000, 2, false, tone)
+		select {
+		case pktLen := <-audioRTPCh:
+			if pktLen <= 12 {
+				t.Fatalf("expected valid Opus RTP packet (>12B), got %dB", pktLen)
+			}
+			got = true
+		case <-time.After(100 * time.Millisecond):
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for live Opus RTP packet over WebRTC")
 		}
-	case <-ctx.Done():
-		t.Fatalf("timed out waiting for live Opus RTP packet over WebRTC")
 	}
 
 	// Verify muting via ctrl DataChannel suppresses further Opus RTP transmission
+	select {
+	case <-ctrlOpen:
+	case <-ctx.Done():
+		t.Fatalf("control channel never opened")
+	}
 	_ = ctrlDC.SendText(`{"type":"audio","enabled":false}`)
 	time.Sleep(120 * time.Millisecond)
 	for len(audioRTPCh) > 0 {
@@ -772,4 +781,14 @@ func TestNativeRemoteWebRTCOpusAudioLoopbackAndMute(t *testing.T) {
 		t.Fatalf("expected 0 Opus RTP packets while viewer audio is muted")
 	case <-time.After(180 * time.Millisecond):
 	}
+}
+
+func freeLoopbackPort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	return ln.Addr().(*net.TCPAddr).Port
 }
