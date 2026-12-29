@@ -219,7 +219,11 @@ func wipePrivilegedEngineHome() {
 // replaces an authorization that still works.
 func (m *CoreManager) ensureCoreTUNPrivilege(ctx context.Context, explicit bool) error {
 	legacy := m.legacySetuidCore()
-	if isTUNLauncherReady() || (legacy != "" && !explicit) {
+	if isTUNLauncherReady() {
+		return nil
+	}
+	if legacy != "" && !explicit {
+		m.recordSecurityEvent("guard", "warn", "TUN 授权需要更新", "本机仍在使用旧版授权，本机其他程序可能借此取得管理员权限。请关闭 TUN 再重新打开，并输入一次管理员密码。")
 		return nil
 	}
 	launcher, err := tunLauncherBinary()
