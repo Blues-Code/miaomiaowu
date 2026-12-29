@@ -38,6 +38,33 @@ class Reload(Sandbox):
         self.assertEqual(run.call_count, 1)
 
 
+class NodeEndpoints(Sandbox):
+    """节点配置在库里是密文；密文取自 url_cipher_test.go，两边格式不一致时这里会失败。"""
+    SEALED = 'enc:v1:5dEjKhvNMFNJ6shlCj8WQmmQz3jo5KDj9zRdnUlMA2wNW2OMM6ha_DcAKFFhxuD4ZMcAxogfCJiBon2-mLEGhg'
+
+    def setUp(self):
+        super().setUp()
+        self.sampler = self.service('sampler')
+        self.sql("""ALTER TABLE external_subscriptions ADD COLUMN url TEXT;
+            CREATE TABLE nodes(id INTEGER PRIMARY KEY, username TEXT, node_name TEXT, raw_url TEXT, tag TEXT, enabled INTEGER, clash_config TEXT);
+            INSERT INTO external_subscriptions(username,name,url) VALUES('wei','Air','enc:v1:u');""")
+        for name, config in (('sealed', self.SEALED), ('plain', '{"server":"198.51.100.7","port":8443}')):
+            self.sql(f"INSERT INTO nodes(username,node_name,raw_url,tag,enabled,clash_config) VALUES('wei','{name}','enc:v1:u','Air',1,'{config}')")
+
+    def probed(self):
+        with patch.object(self.sampler, 'probe', side_effect=lambda item: item), \
+                patch.object(self.sampler.urllib.request, 'urlopen', side_effect=OSError):
+            return self.sampler.network()['lines']
+
+    def test_reads_sealed_and_plain_configs(self):
+        self.traffic.with_name('subscription_url.key').write_text('07' * 32 + '\n')
+        self.assertEqual(self.probed(), [('Air', 'sealed', '203.0.113.10', 443), ('Air', 'plain', '198.51.100.7', 8443)])
+
+    def test_missing_key_is_an_error(self):
+        with self.assertRaises(sqlite3.OperationalError):
+            self.probed()
+
+
 class HotAdd(Sandbox):
     """新增手机不重启；吊销、在线添加失败或已有待重启的改动时仍走重启。"""
 

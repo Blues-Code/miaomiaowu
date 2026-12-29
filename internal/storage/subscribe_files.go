@@ -61,7 +61,7 @@ func (r *TrafficRepository) ListSubscribeFiles(ctx context.Context) ([]Subscribe
 		var expireAt sql.NullTime
 		var selectedTagsJSON, selectedNodeIDsJSON, selectedRuleIDsJSON, selectedScriptIDsJSON string
 		var trafficLimit sql.NullFloat64
-		if err := rows.Scan(&file.ID, &file.Name, &file.Description, r.openURL(&file.URL), &file.Type, &file.Filename, &file.FileShortCode, &file.CustomShortCode, &autoSync, &file.TemplateFilename, &selectedTagsJSON, &selectedNodeIDsJSON, &selectedRuleIDsJSON, &selectedScriptIDsJSON, &expireAt, &rawOutput, &file.SortOrder, &file.CreatedAt, &file.UpdatedAt, &trafficLimit, &file.StatsServerIDs); err != nil {
+		if err := rows.Scan(&file.ID, &file.Name, &file.Description, r.open(&file.URL), &file.Type, &file.Filename, &file.FileShortCode, &file.CustomShortCode, &autoSync, &file.TemplateFilename, &selectedTagsJSON, &selectedNodeIDsJSON, &selectedRuleIDsJSON, &selectedScriptIDsJSON, &expireAt, &rawOutput, &file.SortOrder, &file.CreatedAt, &file.UpdatedAt, &trafficLimit, &file.StatsServerIDs); err != nil {
 			return nil, fmt.Errorf("scan subscribe file: %w", err)
 		}
 		file.AutoSyncCustomRules = autoSync != 0
@@ -101,7 +101,7 @@ func (r *TrafficRepository) GetSubscribeFileByID(ctx context.Context, id int64) 
 	var expireAt sql.NullTime
 	var selectedTagsJSON, selectedNodeIDsJSON, selectedRuleIDsJSON, selectedScriptIDsJSON string
 	var trafficLimit sql.NullFloat64
-	if err := row.Scan(&file.ID, &file.Name, &file.Description, r.openURL(&file.URL), &file.Type, &file.Filename, &file.FileShortCode, &file.CustomShortCode, &autoSync, &file.TemplateFilename, &selectedTagsJSON, &selectedNodeIDsJSON, &selectedRuleIDsJSON, &selectedScriptIDsJSON, &expireAt, &rawOutput, &file.SortOrder, &file.CreatedAt, &file.UpdatedAt, &trafficLimit, &file.StatsServerIDs); err != nil {
+	if err := row.Scan(&file.ID, &file.Name, &file.Description, r.open(&file.URL), &file.Type, &file.Filename, &file.FileShortCode, &file.CustomShortCode, &autoSync, &file.TemplateFilename, &selectedTagsJSON, &selectedNodeIDsJSON, &selectedRuleIDsJSON, &selectedScriptIDsJSON, &expireAt, &rawOutput, &file.SortOrder, &file.CreatedAt, &file.UpdatedAt, &trafficLimit, &file.StatsServerIDs); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return file, ErrSubscribeFileNotFound
 		}
@@ -139,7 +139,7 @@ func (r *TrafficRepository) GetSubscribeFileByName(ctx context.Context, name str
 	var expireAt sql.NullTime
 	var selectedTagsJSON, selectedNodeIDsJSON, selectedRuleIDsJSON, selectedScriptIDsJSON string
 	var trafficLimit sql.NullFloat64
-	if err := row.Scan(&file.ID, &file.Name, &file.Description, r.openURL(&file.URL), &file.Type, &file.Filename, &file.FileShortCode, &file.CustomShortCode, &autoSync, &file.TemplateFilename, &selectedTagsJSON, &selectedNodeIDsJSON, &selectedRuleIDsJSON, &selectedScriptIDsJSON, &expireAt, &rawOutput, &file.SortOrder, &file.CreatedAt, &file.UpdatedAt, &trafficLimit, &file.StatsServerIDs); err != nil {
+	if err := row.Scan(&file.ID, &file.Name, &file.Description, r.open(&file.URL), &file.Type, &file.Filename, &file.FileShortCode, &file.CustomShortCode, &autoSync, &file.TemplateFilename, &selectedTagsJSON, &selectedNodeIDsJSON, &selectedRuleIDsJSON, &selectedScriptIDsJSON, &expireAt, &rawOutput, &file.SortOrder, &file.CreatedAt, &file.UpdatedAt, &trafficLimit, &file.StatsServerIDs); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return file, ErrSubscribeFileNotFound
 		}
@@ -177,7 +177,7 @@ func (r *TrafficRepository) GetSubscribeFileByFilename(ctx context.Context, file
 	var expireAt sql.NullTime
 	var selectedTagsJSON, selectedNodeIDsJSON, selectedRuleIDsJSON, selectedScriptIDsJSON string
 	var trafficLimit sql.NullFloat64
-	if err := row.Scan(&file.ID, &file.Name, &file.Description, r.openURL(&file.URL), &file.Type, &file.Filename, &file.FileShortCode, &file.CustomShortCode, &autoSync, &file.TemplateFilename, &selectedTagsJSON, &selectedNodeIDsJSON, &selectedRuleIDsJSON, &selectedScriptIDsJSON, &expireAt, &rawOutput, &file.SortOrder, &file.CreatedAt, &file.UpdatedAt, &trafficLimit, &file.StatsServerIDs); err != nil {
+	if err := row.Scan(&file.ID, &file.Name, &file.Description, r.open(&file.URL), &file.Type, &file.Filename, &file.FileShortCode, &file.CustomShortCode, &autoSync, &file.TemplateFilename, &selectedTagsJSON, &selectedNodeIDsJSON, &selectedRuleIDsJSON, &selectedScriptIDsJSON, &expireAt, &rawOutput, &file.SortOrder, &file.CreatedAt, &file.UpdatedAt, &trafficLimit, &file.StatsServerIDs); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return file, ErrSubscribeFileNotFound
 		}
@@ -252,7 +252,7 @@ func (r *TrafficRepository) CreateSubscribeFile(ctx context.Context, file Subscr
 			rawOutputInt = 1
 		}
 		res, err := r.db.ExecContext(ctx, `INSERT INTO subscribe_files (name, description, url, type, filename, file_short_code, auto_sync_custom_rules, template_filename, selected_tags, selected_node_ids, selected_custom_rule_ids, selected_override_script_ids, expire_at, raw_output, traffic_limit, stats_server_ids) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			file.Name, file.Description, r.sealURL(file.URL), file.Type, file.Filename, newFileShortCode, file.TemplateFilename, selectedTagsJSON, selectedNodeIDsJSON, selectedRuleIDsJSON, selectedScriptIDsJSON, expireAt, rawOutputInt, file.TrafficLimit, file.StatsServerIDs)
+			file.Name, file.Description, r.seal(file.URL), file.Type, file.Filename, newFileShortCode, file.TemplateFilename, selectedTagsJSON, selectedNodeIDsJSON, selectedRuleIDsJSON, selectedScriptIDsJSON, expireAt, rawOutputInt, file.TrafficLimit, file.StatsServerIDs)
 		if err != nil {
 			if strings.Contains(strings.ToLower(err.Error()), "unique") && strings.Contains(strings.ToLower(err.Error()), "file_short_code") {
 				// File short code collision, retry
@@ -328,7 +328,7 @@ func (r *TrafficRepository) UpdateSubscribeFile(ctx context.Context, file Subscr
 		rawOutputInt = 1
 	}
 	res, err := r.db.ExecContext(ctx, `UPDATE subscribe_files SET name = ?, description = ?, url = ?, type = ?, filename = ?, auto_sync_custom_rules = ?, template_filename = ?, selected_tags = ?, selected_node_ids = ?, selected_custom_rule_ids = ?, selected_override_script_ids = ?, custom_short_code = ?, expire_at = ?, raw_output = ?, traffic_limit = ?, stats_server_ids = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
-		file.Name, file.Description, r.sealURL(file.URL), file.Type, file.Filename, autoSyncInt, file.TemplateFilename, selectedTagsJSON, selectedNodeIDsJSON, selectedRuleIDsJSON, selectedScriptIDsJSON, file.CustomShortCode, expireAt, rawOutputInt, file.TrafficLimit, file.StatsServerIDs, file.ID)
+		file.Name, file.Description, r.seal(file.URL), file.Type, file.Filename, autoSyncInt, file.TemplateFilename, selectedTagsJSON, selectedNodeIDsJSON, selectedRuleIDsJSON, selectedScriptIDsJSON, file.CustomShortCode, expireAt, rawOutputInt, file.TrafficLimit, file.StatsServerIDs, file.ID)
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "unique") {
 			return SubscribeFile{}, ErrSubscribeFileExists
@@ -448,7 +448,7 @@ func (r *TrafficRepository) GetSubscribeFilesByTemplate(ctx context.Context, tem
 		var expireAt sql.NullTime
 		var selectedTagsJSON, selectedNodeIDsJSON, selectedRuleIDsJSON, selectedScriptIDsJSON string
 		var trafficLimit sql.NullFloat64
-		if err := rows.Scan(&file.ID, &file.Name, &file.Description, r.openURL(&file.URL), &file.Type, &file.Filename, &file.FileShortCode, &file.CustomShortCode, &autoSync, &file.TemplateFilename, &selectedTagsJSON, &selectedNodeIDsJSON, &selectedRuleIDsJSON, &selectedScriptIDsJSON, &expireAt, &rawOutput, &file.SortOrder, &file.CreatedAt, &file.UpdatedAt, &trafficLimit, &file.StatsServerIDs); err != nil {
+		if err := rows.Scan(&file.ID, &file.Name, &file.Description, r.open(&file.URL), &file.Type, &file.Filename, &file.FileShortCode, &file.CustomShortCode, &autoSync, &file.TemplateFilename, &selectedTagsJSON, &selectedNodeIDsJSON, &selectedRuleIDsJSON, &selectedScriptIDsJSON, &expireAt, &rawOutput, &file.SortOrder, &file.CreatedAt, &file.UpdatedAt, &trafficLimit, &file.StatsServerIDs); err != nil {
 			return nil, fmt.Errorf("scan subscribe file: %w", err)
 		}
 		file.AutoSyncCustomRules = autoSync != 0
@@ -496,7 +496,7 @@ func (r *TrafficRepository) GetSubscribeFilesWithTemplate(ctx context.Context) (
 		var expireAt sql.NullTime
 		var selectedTagsJSON, selectedNodeIDsJSON, selectedRuleIDsJSON, selectedScriptIDsJSON string
 		var trafficLimit sql.NullFloat64
-		if err := rows.Scan(&file.ID, &file.Name, &file.Description, r.openURL(&file.URL), &file.Type, &file.Filename, &file.FileShortCode, &file.CustomShortCode, &autoSync, &file.TemplateFilename, &selectedTagsJSON, &selectedNodeIDsJSON, &selectedRuleIDsJSON, &selectedScriptIDsJSON, &expireAt, &rawOutput, &file.SortOrder, &file.CreatedAt, &file.UpdatedAt, &trafficLimit, &file.StatsServerIDs); err != nil {
+		if err := rows.Scan(&file.ID, &file.Name, &file.Description, r.open(&file.URL), &file.Type, &file.Filename, &file.FileShortCode, &file.CustomShortCode, &autoSync, &file.TemplateFilename, &selectedTagsJSON, &selectedNodeIDsJSON, &selectedRuleIDsJSON, &selectedScriptIDsJSON, &expireAt, &rawOutput, &file.SortOrder, &file.CreatedAt, &file.UpdatedAt, &trafficLimit, &file.StatsServerIDs); err != nil {
 			return nil, fmt.Errorf("scan subscribe file: %w", err)
 		}
 		file.AutoSyncCustomRules = autoSync != 0

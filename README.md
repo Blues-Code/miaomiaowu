@@ -132,13 +132,13 @@ docker-compose down
 
 容器使用三个数据卷进行数据持久化：
 
-- `/app/data` - SQLite 数据库 `traffic.db`、系统日志 `logs/`、自动备份的凭据密钥 `backup_secret.key`、订阅地址密钥 `subscription_url.key`、应用内更新下载的新版本
+- `/app/data` - SQLite 数据库 `traffic.db`、系统日志 `logs/`、自动备份的凭据密钥 `backup_secret.key`、订阅地址和节点配置的密钥 `subscription_url.key`、应用内更新下载的新版本
 - `/app/subscribes` - 订阅配置文件
 - `/app/rule_templates` - 规则模板文件
 
 **重要提示**：请定期备份这三个目录。系统设置 → 高级里可以开启自动备份到 WebDAV / S3 / Google Drive；迁移时 `data/` 要整个带走，否则自动备份里已保存的凭据无法解密，需要重新填写；缺少 `subscription_url.key` 时服务会拒绝启动。面板生成的备份包含这把密钥，建议在下载或自动备份时设置口令加密（标准 [age](https://age-encryption.org) 格式，也可用 `age -d` 解开）；口令丢失后无法恢复。
 
-回退到不支持地址加密的旧版本前，先停止服务并执行 `server subscription-urls decrypt`；密钥确实丢失时执行 `server subscription-urls forget`，再到面板重填订阅地址。Docker 中的写法：`docker compose run --rm --entrypoint /app/server <服务名> subscription-urls decrypt`（应用内更新过的用 `/app/data/server`）。
+回退到不支持加密订阅地址或节点配置的旧版本前，先停止服务并执行 `server subscription-urls decrypt`；密钥确实丢失时执行 `server subscription-urls forget`，再到面板重填订阅地址、重新同步或导入节点。Docker 中的写法：`docker compose run --rm --entrypoint /app/server <服务名> subscription-urls decrypt`（应用内更新过的用 `/app/data/server`）。
 
 #### 环境变量
 
@@ -149,7 +149,7 @@ docker-compose down
 | `FORCE_PUBLIC_ACCESS` | 空 | 设为 `1` 时强制恢复公网监听，用于开启「仅本机访问」后把自己锁在外面的情况；Docker 内忽略 |
 | `ALLOWED_ORIGINS`（或 `FRONTEND_ORIGIN`） | 空（不允许跨域） | CORS 允许的来源，逗号分隔；`*` 表示全部 |
 | `TRUSTED_PROXIES` | 空 | 额外信任的反向代理 IP 或 CIDR，逗号分隔。本机、内网和 Cloudflare 默认可信；反代在另一台公网机器上时必须设置，否则所有访客会被当成同一个 IP |
-| `SUBSCRIPTION_KEY_FILE` | `data/subscription_url.key` | 订阅地址密钥的位置。放到 `data/` 以外时面板备份不含密钥，需自行另存；已有密钥要先移过去再改 |
+| `SUBSCRIPTION_KEY_FILE` | `data/subscription_url.key` | 订阅地址和节点配置密钥的位置。放到 `data/` 以外时面板备份不含密钥，需自行另存；已有密钥要先移过去再改；采集端 `sampler.py` 也要设置同样的值 |
 | `MIHOMO_BIN` | 空 | 节点测速 / 探测使用的 mihomo 可执行文件路径，不设则自动下载到 `data/` |
 | `PROXY_GROUPS_SOURCE_URL` | 内置地址 | 启动时拉取代理组预设的来源地址 |
 

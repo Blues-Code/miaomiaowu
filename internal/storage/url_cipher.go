@@ -19,11 +19,12 @@ import (
 	"strings"
 )
 
-// 订阅地址在库里只存密文：机场订阅地址等同于账号凭据，数据库文件单独外泄时不应能直接使用。
+// 订阅地址和节点配置在库里只存密文：它们等同于账号凭据，数据库文件单独外泄时不应能直接使用。
 //
-// 加密是确定性的（nonce 由明文算出），同一地址总得到同一密文，所以唯一约束、
+// 加密是确定性的（nonce 由明文算出），同一内容总得到同一密文，所以唯一约束、
 // 按地址查找，以及 Python 采集端 nodes.raw_url = external_subscriptions.url 的联表都照常工作。
-// 加解密只发生在本包内，对外的 URL / RawURL 字段始终是明文。
+// 加解密只发生在本包内，对外的字段始终是明文。例外是 Python 采集端 sampler.py：
+// 它要连节点测延迟，自己读密钥解开 clash_config，改动密文格式时两边要一起改。
 
 const (
 	sealedURLPrefix = "enc:v1:"
@@ -34,11 +35,15 @@ const (
 	urlScrubSetting = "subscription_url_scrub_pending"
 )
 
-// sealedURLColumns 列出全部加密列，顺序无关。
-var sealedURLColumns = []struct{ table, column string }{
-	{"external_subscriptions", "url"},
-	{"nodes", "raw_url"},
-	{"subscribe_files", "url"},
+// sealedColumns 列出全部加密列，顺序无关。lost 是密钥丢失后 ForgetStoredURLs 填入的内容，
+// 空表示换成占位地址。
+var sealedColumns = []struct{ table, column, lost string }{
+	{"external_subscriptions", "url", ""},
+	{"nodes", "raw_url", ""},
+	{"nodes", "parsed_config", "{}"},
+	{"nodes", "clash_config", "{}"},
+	{"nodes", "original_server", "address-lost.invalid"},
+	{"subscribe_files", "url", ""},
 }
 
 type urlCipher struct {
@@ -83,18 +88,18 @@ func (c *urlCipher) open(stored string) (string, error) {
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(encoded)
 	if err != nil || len(raw) < c.aead.NonceSize() {
-		return "", errors.New("订阅地址密文已损坏")
+		return "", errors.New("密文已损坏")
 	}
 	size := c.aead.NonceSize()
 	plain, err := c.aead.Open(nil, raw[:size], raw[size:], nil)
 	if err != nil {
-		return "", errors.New("订阅地址无法解密：密钥不匹配或密文已损坏")
+		return "", errors.New("无法解密：密钥不匹配或密文已损坏")
 	}
 	return string(plain), nil
 }
 
-// sealURL 返回写库和按地址查找时使用的形式。
-func (r *TrafficRepository) sealURL(plain string) string {
+// seal 返回写库和按地址查找时使用的形式。
+func (r *TrafficRepository) seal(plain string) string {
 	return r.urls.Load().seal(plain)
 }
 
@@ -116,8 +121,8 @@ func (s urlScanner) Scan(src any) error {
 	return nil
 }
 
-// openURL 用作 Scan 的目标，把库里的地址还原成明文。
-func (r *TrafficRepository) openURL(dest *string) sql.Scanner {
+// open 用作 Scan 的目标，把库里的密文还原成明文。
+func (r *TrafficRepository) open(dest *string) sql.Scanner {
 	return urlScanner{cipher: r.urls.Load(), dest: dest}
 }
 
@@ -185,6 +190,7 @@ func createURLKey(path string) ([]byte, error) {
 type storedURL struct {
 	id    int64
 	value string
+	lost  string // 见 sealedColumns
 }
 
 func listStoredURLs(ctx context.Context, tx *sql.Tx, table, column string) ([]storedURL, error) {
@@ -207,12 +213,13 @@ func listStoredURLs(ctx context.Context, tx *sql.Tx, table, column string) ([]st
 // rewriteStoredURLs 把 convert 的结果写回各加密列，返回改动的行数。
 func rewriteStoredURLs(ctx context.Context, tx *sql.Tx, convert func(table string, u storedURL) (string, error)) (int, error) {
 	changed := 0
-	for _, c := range sealedURLColumns {
+	for _, c := range sealedColumns {
 		stored, err := listStoredURLs(ctx, tx, c.table, c.column)
 		if err != nil {
 			return 0, err
 		}
 		for _, u := range stored {
+			u.lost = c.lost
 			next, err := convert(c.table, u)
 			if err != nil {
 				return 0, fmt.Errorf("%s id=%d: %w", c.table, u.id, err)
@@ -284,7 +291,7 @@ func (r *TrafficRepository) setupURLCipher(ctx context.Context) error {
 		return err
 	})
 	if err != nil {
-		return fmt.Errorf("加密库内订阅地址: %w", err)
+		return fmt.Errorf("加密库内订阅地址和节点配置: %w", err)
 	}
 	r.urls.Store(c)
 	r.scrubPlainURLs(ctx)
@@ -297,13 +304,13 @@ func (r *TrafficRepository) loadURLKey(ctx context.Context) ([]byte, error) {
 			return seed, err
 		}
 	}
-	for _, c := range sealedURLColumns {
+	for _, c := range sealedColumns {
 		var n int
 		if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+c.table+` WHERE substr(`+c.column+`, 1, ?) = ?`, len(sealedURLPrefix), sealedURLPrefix).Scan(&n); err != nil {
 			return nil, fmt.Errorf("check %s: %w", c.table, err)
 		}
 		if n > 0 {
-			return nil, fmt.Errorf("库内订阅地址已加密，但找不到密钥文件 %s：请从备份放回；确实丢失时运行 `server subscription-urls forget`，再在面板里重填订阅地址", r.urlKeyPath)
+			return nil, fmt.Errorf("库内订阅地址和节点配置已加密，但找不到密钥文件 %s：请从备份放回；确实丢失时运行 `server subscription-urls forget`，再在面板里重填订阅地址、重新同步或导入节点", r.urlKeyPath)
 		}
 	}
 	return createURLKey(r.urlKeyPath)
@@ -348,7 +355,7 @@ func (r *TrafficRepository) ReplaceFiles(ctx context.Context, replace func() err
 	return r.migrate()
 }
 
-// DecryptStoredURLs 把库内地址还原成明文，供回退到不支持加密的旧版本前使用。运行前须停止服务。
+// DecryptStoredURLs 把库内密文还原成明文，供回退到不支持加密的旧版本前使用。运行前须停止服务。
 func DecryptStoredURLs(path string) (int, error) {
 	return rewriteOffline(path, func(keyPath string) (func(string, storedURL) (string, error), error) {
 		seed, err := readURLKey(keyPath)
@@ -366,8 +373,9 @@ func DecryptStoredURLs(path string) (int, error) {
 	})
 }
 
-// ForgetStoredURLs 在密钥丢失后把解不开的地址换成占位地址。
-// 同一密文换成同一占位地址，订阅与其节点的对应关系保留，重填地址后可继续同步。
+// ForgetStoredURLs 在密钥丢失后把解不开的地址换成占位地址，解不开的节点配置清空。
+// 同一密文换成同一占位地址，订阅与其节点的对应关系保留，重填地址后可继续同步；
+// 配置为空的节点不会进入订阅输出，直到重新同步或导入。
 func ForgetStoredURLs(path string) (int, error) {
 	return rewriteOffline(path, func(keyPath string) (func(string, storedURL) (string, error), error) {
 		var c *urlCipher
@@ -384,6 +392,9 @@ func ForgetStoredURLs(path string) (int, error) {
 				if _, err := c.open(u.value); err == nil {
 					return u.value, nil
 				}
+			}
+			if u.lost != "" {
+				return u.lost, nil
 			}
 			sum := sha256.Sum256([]byte(u.value))
 			return "https://address-lost.invalid/" + hex.EncodeToString(sum[:8]), nil

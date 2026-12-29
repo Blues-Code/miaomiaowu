@@ -53,7 +53,7 @@ func (r *TrafficRepository) ListProbeEnabledNodes(ctx context.Context) ([]ProbeT
 	var out []ProbeTargetNode
 	for rows.Next() {
 		var n ProbeTargetNode
-		if err := rows.Scan(&n.ID, &n.NodeName, &n.Protocol, &n.Username, &n.ClashConfig); err != nil {
+		if err := rows.Scan(&n.ID, &n.NodeName, &n.Protocol, &n.Username, r.open(&n.ClashConfig)); err != nil {
 			return nil, fmt.Errorf("scan probe target: %w", err)
 		}
 		out = append(out, n)
@@ -80,7 +80,7 @@ func (r *TrafficRepository) ListAllEnabledProbeTargets(ctx context.Context) ([]P
 	var out []ProbeTargetNode
 	for rows.Next() {
 		var n ProbeTargetNode
-		if err := rows.Scan(&n.ID, &n.NodeName, &n.Protocol, &n.Username, &n.ClashConfig); err != nil {
+		if err := rows.Scan(&n.ID, &n.NodeName, &n.Protocol, &n.Username, r.open(&n.ClashConfig)); err != nil {
 			return nil, fmt.Errorf("scan probe target: %w", err)
 		}
 		out = append(out, n)

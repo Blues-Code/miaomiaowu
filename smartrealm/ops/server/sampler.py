@@ -1,8 +1,11 @@
-import select,os,sys,time,sqlite3,json,socket,ipaddress,subprocess,shutil,urllib.request,uuid,secrets
+import select,os,sys,time,sqlite3,json,socket,ipaddress,subprocess,shutil,urllib.request,uuid,secrets,base64
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from collections import deque
 from contextlib import closing
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from usage import BINDINGS,SOURCE,DEST
 
 ROOT=Path('/var/lib/smartrealm-monitor')
@@ -47,6 +50,27 @@ def _load_ingress_countries():
 
 def rows(file,query):
     with closing(sqlite3.connect('file:'+file+'?mode=ro',uri=True,timeout=2)) as db:
+        return db.execute(query).fetchall()
+
+# 面板把节点配置加密后存库，格式见 internal/storage/url_cipher.go。
+SEALED='enc:v1:'
+def unsealer():
+    """返回 SQL 函数 plain()：解开密文，未加密的原样返回。密钥每轮重读，恢复备份后不必重启。"""
+    aead=None
+    def plain(stored):
+        nonlocal aead
+        if not isinstance(stored,str) or not stored.startswith(SEALED):return stored
+        if aead is None:
+            key=Path(os.environ.get('SUBSCRIPTION_KEY_FILE') or Path(DEST).with_name('subscription_url.key'))
+            aead=AESGCM(HKDF(hashes.SHA256(),32,None,b'miaomiaowu subscription url enc').derive(bytes.fromhex(key.read_text().strip())))
+        body=stored[len(SEALED):]
+        raw=base64.urlsafe_b64decode(body+'='*(-len(body)%4))
+        return aead.decrypt(raw[:12],raw[12:],None).decode()
+    return plain
+
+def panel_rows(query):
+    with closing(sqlite3.connect('file:'+DEST+'?mode=ro',uri=True,timeout=2)) as db:
+        db.create_function('plain',1,unsealer())
         return db.execute(query).fetchall()
 
 def ticks():
@@ -98,7 +122,7 @@ def probe(item):
     return dict(provider=tag,name=label[:60],country=country,ms=ms)
 
 def network():
-    targets=rows(DEST,"""select e.name,n.node_name,json_extract(n.clash_config,'$.server'),json_extract(n.clash_config,'$.port')
+    targets=panel_rows("""select e.name,n.node_name,json_extract(plain(n.clash_config),'$.server'),json_extract(plain(n.clash_config),'$.port')
         from nodes n join external_subscriptions e on n.raw_url=e.url and n.username=e.username
         where lower(e.name) not like 'smartrealm%' and e.username='wei' and n.enabled=1 and n.tag=e.name order by n.id""")
     with ThreadPoolExecutor(4) as pool:lines=list(pool.map(probe,targets))
@@ -108,7 +132,7 @@ def network():
     return dict(ip=ip,lines=lines,time=int(time.time()))
 
 def configured():
-    sources=rows(DEST,"""select f.id,f.filename,n.tag,json_extract(n.clash_config,'$.server'),json_extract(n.clash_config,'$.port')
+    sources=panel_rows("""select f.id,f.filename,n.tag,json_extract(plain(n.clash_config),'$.server'),json_extract(plain(n.clash_config),'$.port')
        from subscribe_files f join json_each(f.selected_tags) tag join nodes n on n.tag=tag.value
        where n.username='wei' and n.enabled=1 and n.tag like 'SmartRealm%' and f.auto_sync_custom_rules=1""")
     routes={}

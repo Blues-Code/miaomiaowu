@@ -9,8 +9,8 @@ import (
 )
 
 const subscriptionURLsUsage = `用法（先停止服务，在程序的工作目录执行）：
-  server subscription-urls decrypt   把库内订阅地址还原成明文，供回退到旧版本前使用
-  server subscription-urls forget    密钥丢失时，把解不开的地址换成占位地址，之后在面板里重填`
+  server subscription-urls decrypt   把库内订阅地址和节点配置还原成明文，供回退到旧版本前使用
+  server subscription-urls forget    密钥丢失时，清掉解不开的订阅地址和节点配置，之后在面板里重填地址、重新同步或导入节点`
 
 func runSubscriptionURLs(args []string) int {
 	path := filepath.Join("data", "traffic.db")
