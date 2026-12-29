@@ -1000,4 +1000,5 @@ func cleanupAccountDataOnUnbind(cfgPath string) {
 	_ = os.Remove(filepath.Join(baseDir, "core", "config.yaml"))
 	_ = os.Remove(filepath.Join(baseDir, "core", "config.yaml.tmp"))
 	_ = os.RemoveAll(filepath.Join(baseDir, "core", "profiles"))
+	wipePrivilegedEngineHome()
 }

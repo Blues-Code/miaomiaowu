@@ -1874,7 +1874,7 @@ func (m *CoreManager) Start(ctx context.Context) error {
 	m.mu.Unlock()
 
 	if tunEnabled {
-		if err := m.ensureCoreTUNPrivilege(ctx); err != nil {
+		if err := m.ensureCoreTUNPrivilege(ctx, false); err != nil {
 			log.Printf("core: TUN privilege unavailable (%v) — falling back to System Proxy mode", err)
 			m.mu.Lock()
 			m.tunOn = false
@@ -1960,13 +1960,15 @@ func (m *CoreManager) spawnProcess() error {
 	if m.killOrphanCores() > 0 {
 		time.Sleep(150 * time.Millisecond)
 	}
+	cmd, err := m.coreCommand(m.tunOn)
+	if err != nil {
+		return fmt.Errorf("准备内置内核启动参数失败: %w", err)
+	}
 	logF, err := os.OpenFile(m.logFilePath(), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
 
-	binPath := m.coreLaunchPath(m.tunOn)
-	cmd := exec.Command(binPath, "-d", m.coreDir(), "-f", m.configYAMLPath())
 	cmd.Stdout = logF
 	cmd.Stderr = logF
 	detachSubprocess(cmd, true)
@@ -1975,7 +1977,7 @@ func (m *CoreManager) spawnProcess() error {
 		// On Windows, a restricted parent Job Object may reject CREATE_BREAKAWAY_FROM_JOB;
 		// retry with CREATE_NEW_PROCESS_GROUP + CREATE_NO_WINDOW so launch never fails.
 		if runtime.GOOS == "windows" {
-			cmd = exec.Command(binPath, "-d", m.coreDir(), "-f", m.configYAMLPath())
+			cmd = exec.Command(cmd.Path, cmd.Args[1:]...)
 			cmd.Stdout = logF
 			cmd.Stderr = logF
 			detachSubprocess(cmd, false)
@@ -2361,7 +2363,7 @@ func (m *CoreManager) SetTUN(ctx context.Context, enable bool) error {
 		if err := m.EnsureBinary(ctx); err != nil {
 			return err
 		}
-		if err := m.ensureCoreTUNPrivilege(ctx); err != nil {
+		if err := m.ensureCoreTUNPrivilege(ctx, true); err != nil {
 			return fmt.Errorf("TUN 授权未完成: %w", err)
 		}
 	}

@@ -49,4 +49,5 @@ bin/*
 /smartrealm/agent/smartrealm-agent
 /smartrealm/agent/dist/
 /smartrealm/agent/dist-apps/
+/smartrealm/agent/tunlauncher_dist/*/tunlauncher
 **/__pycache__/

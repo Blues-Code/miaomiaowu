@@ -2,12 +2,19 @@
 
 package main
 
-import "context"
+import (
+	"context"
+	"os/exec"
+)
 
-func privilegedCorePath() string { return "" }
+func privilegedCorePaths() []string { return nil }
 
-func (m *CoreManager) coreLaunchPath(bool) string { return m.binaryPath() }
+func wipePrivilegedEngineHome() {}
 
-func (m *CoreManager) ensureCoreTUNPrivilege(context.Context) error {
+func (m *CoreManager) coreCommand(bool) (*exec.Cmd, error) {
+	return exec.Command(m.binaryPath(), "-d", m.coreDir(), "-f", m.configYAMLPath()), nil
+}
+
+func (m *CoreManager) ensureCoreTUNPrivilege(context.Context, bool) error {
 	return ensureTUNPrivilege(m.binaryPath())
 }
