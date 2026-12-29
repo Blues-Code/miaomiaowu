@@ -1341,6 +1341,16 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(body)
                 return
+            if cmd=='setDomainVerdict':
+                data=security_telemetry.set_domain_verdict(profile.get('is_admin') is True, profile['username'], req)
+                body=json.dumps(data,ensure_ascii=False).encode('utf-8')
+                self.send_response(200 if data.get('ok') else 400)
+                self.send_header('Content-Type','application/json')
+                self.send_header('Cache-Control','private, no-store')
+                self.send_header('Content-Length',str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if cmd=='business':
                 files=authorized('subscriptions',token)['subscriptions']
                 if not allowed_files(files):raise PermissionError()

@@ -168,6 +168,22 @@ class TestSecurityTelemetry(unittest.TestCase):
         self.assertEqual(len(admin_view["sankeyFlow"]["sources"]), 2)
         self.assertEqual(len(admin_view["sankeyFlow"]["tracks"]), 5)
 
+        # Verify Gemini hyphenated cloudcode-pa auto-detection + persistent human-in-the-loop domain verdicts
+        self.assertEqual(st._match_ai_bucket("daily-cloudcode-pa.googleapis.com", 0), "gemini")
+        self.assertEqual(st._match_ai_bucket("autopush-cloudcode-pa.googleapis.com", 0), "gemini")
+        v_res = st.set_domain_verdict(True, "wei", {"host": "http-intake.logs.us5.datadoghq.com", "verdict": "ignored"}, db_path=self.db)
+        self.assertTrue(v_res["ok"])
+        after_v = st.query_security_analytics(True, "wei", ["1", "2"], {"days": 7}, db_path=self.db)
+        self.assertEqual(after_v["deviationBreakdown"]["highRisk"], 0)
+        self.assertEqual(after_v["deviationBreakdown"]["manualResolved"], 1)
+        self.assertEqual(after_v["deviationDetails"][0]["manualVerdict"], "ignored")
+        self.assertEqual(len(after_v["domainVerdicts"]), 1)
+        # Revert back to automatic judgment
+        st.set_domain_verdict(True, "wei", {"host": "http-intake.logs.us5.datadoghq.com", "verdict": "auto"}, db_path=self.db)
+        reverted = st.query_security_analytics(True, "wei", ["1", "2"], {"days": 7}, db_path=self.db)
+        self.assertEqual(reverted["deviationBreakdown"]["highRisk"], 1)
+        self.assertEqual(len(reverted["domainVerdicts"]), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

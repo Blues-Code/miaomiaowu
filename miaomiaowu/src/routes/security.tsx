@@ -100,6 +100,9 @@ interface HeavyDomainItem {
   claudeIntercepted: number
   lastRule: string
   processes?: string[]
+  autoCategory?: string
+  manualVerdict?: string
+  verdictBy?: string
 }
 
 interface AIEcosystemItem {
@@ -272,8 +275,18 @@ interface DailyTrendItem {
 interface AnalyticsAlert {
   id: string
   level: 'warn' | 'critical' | 'info' | string
+  host?: string
   title: string
   detail: string
+}
+
+interface DomainVerdictItem {
+  scopeOwner: string
+  host: string
+  verdict: 'ai_guard' | 'risk_guard' | 'fast_ok' | 'ignored' | string
+  note: string
+  updatedBy: string
+  updatedAt: number
 }
 
 interface DeviationDetailItem {
@@ -287,6 +300,8 @@ interface DeviationDetailItem {
   sourceKind: 'claude_direct' | 'descendant' | 'guard_app' | string
   category: 'risk_telemetry' | 'ai_core' | 'dev_infra' | 'other' | string
   autoHealed: boolean
+  manualVerdict?: string
+  verdictBy?: string
   processes: string[]
   intercepted: number
   hits: number
@@ -301,6 +316,7 @@ interface DeviationBreakdown {
   total: number
   highRisk: number
   devInfraNoise: number
+  manualResolved?: number
   autoHealedHosts: number
   uniqueHosts: number
 }
@@ -376,6 +392,7 @@ interface SecurityAnalyticsResp {
   dailyTrend: DailyTrendItem[]
   deviationDetails?: DeviationDetailItem[]
   deviationBreakdown?: DeviationBreakdown
+  domainVerdicts?: DomainVerdictItem[]
   heatmapMatrix?: HeatmapMatrix
   sankeyFlow?: SankeyFlow
   alerts?: AnalyticsAlert[]
@@ -824,6 +841,36 @@ function SecurityIntelligencePage() {
     }
   }
 
+  const handleSetVerdict = async (
+    host: string,
+    verdict: 'ai_guard' | 'risk_guard' | 'fast_ok' | 'ignored' | 'auto',
+    silent = false,
+  ) => {
+    const k = `verdict:${host}:${verdict}`
+    if (!silent && dispatchingKey) return
+    if (!silent) setDispatchingKey(k)
+    try {
+      await api.post('/api/smartrealm/overview', { action: 'setDomainVerdict', host, verdict }, { timeout: 10000 })
+      if (!silent) {
+        const msgMap: Record<string, string> = {
+          ai_guard: `已人工标定为「AI / 固定家宽」：${host}`,
+          risk_guard: `已人工标定为「高危风控 / 必走家宽」：${host}`,
+          fast_ok: `已人工标定为「普通外网 / 放行极速」：${host}`,
+          ignored: `已人工确认并忽略告警：${host}`,
+          auto: `已恢复「系统自动判断」：${host}`,
+        }
+        toast.success(msgMap[verdict] || `已更新裁决：${host}`)
+      }
+      void refetch()
+    } catch (e) {
+      if (!silent) {
+        toast.error(`保存人工裁决失败：${e instanceof Error ? e.message : '网络异常'}`)
+      }
+    } finally {
+      if (!silent) setDispatchingKey('')
+    }
+  }
+
   const handleRemoteDisposition = async (item: DeviationDetailItem, action: 'addGuardDomain' | 'addExemptDomain') => {
     const k = `${item.deviceId}:${item.host}:${action}`
     if (dispatchingKey) return
@@ -834,25 +881,41 @@ function SecurityIntelligencePage() {
         { action, device: item.deviceId.slice(0, 8), target: item.host },
         { timeout: 12000 },
       )
+      await handleSetVerdict(item.host, action === 'addGuardDomain' ? 'risk_guard' : 'fast_ok', true)
       setDispatchedMap((prev) => ({
         ...prev,
         [`${item.deviceId}:${item.host}`]: action === 'addGuardDomain' ? 'guard' : 'exempt',
       }))
       toast.success(
         action === 'addGuardDomain'
-          ? `已向 ${item.deviceLabel} 下发「锁入固定家宽」：${item.host}`
-          : `已向 ${item.deviceLabel} 下发「放行派生极速白名单」：${item.host}`,
+          ? `已下发 ${item.deviceLabel} 锁入家宽并同步人工标定：${item.host}`
+          : `已下发 ${item.deviceLabel} 放行极速并同步人工标定：${item.host}`,
       )
-      window.setTimeout(() => void refetch(), 2500)
+      window.setTimeout(() => void refetch(), 2000)
     } catch (e: unknown) {
       const status = (e as { response?: { status?: number } })?.response?.status
       if (status === 409) {
-        toast.warning(`${item.deviceLabel} 当前离线或正忙，请等设备在线后重试`)
+        toast.warning(`${item.deviceLabel} 当前离线，请等设备在线后重试`)
       } else {
         toast.error(`远程下发失败：${e instanceof Error ? e.message : '请检查设备版本是否 >= v2.6.30'}`)
       }
     } finally {
       setDispatchingKey('')
+    }
+  }
+
+  const verdictLabel = (v?: string): string => {
+    switch (v) {
+      case 'ai_guard':
+        return '人工 · AI/家宽'
+      case 'risk_guard':
+        return '人工 · 必走家宽'
+      case 'fast_ok':
+        return '人工 · 放行极速'
+      case 'ignored':
+        return '人工 · 已忽略'
+      default:
+        return ''
     }
   }
 
@@ -1392,18 +1455,44 @@ function SecurityIntelligencePage() {
                   </Button>
                 )}
                 {al.id === 'guard-vampire' && (
-                  <Button
-                    type='button'
-                    size='sm'
-                    variant='outline'
-                    className='h-7 text-xs'
-                    onClick={() => {
-                      setHeavyMode('guard')
-                      document.getElementById('heavyRadar')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-                    }}
-                  >
-                    查看大流量榜
-                  </Button>
+                  <div className='flex flex-wrap items-center gap-1.5'>
+                    {al.host && (
+                      <>
+                        <Button
+                          type='button'
+                          size='sm'
+                          variant='outline'
+                          className='h-7 text-xs'
+                          disabled={Boolean(dispatchingKey)}
+                          onClick={() => void handleSetVerdict(al.host!, 'ai_guard')}
+                        >
+                          人工标为 AI/家宽
+                        </Button>
+                        <Button
+                          type='button'
+                          size='sm'
+                          variant='ghost'
+                          className='h-7 text-xs'
+                          disabled={Boolean(dispatchingKey)}
+                          onClick={() => void handleSetVerdict(al.host!, 'ignored')}
+                        >
+                          忽略提醒
+                        </Button>
+                      </>
+                    )}
+                    <Button
+                      type='button'
+                      size='sm'
+                      variant='outline'
+                      className='h-7 text-xs'
+                      onClick={() => {
+                        setHeavyMode('guard')
+                        document.getElementById('heavyRadar')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                      }}
+                    >
+                      查看大流量榜
+                    </Button>
+                  </div>
                 )}
               </div>
             ))}
@@ -1652,8 +1741,31 @@ function SecurityIntelligencePage() {
           </div>
 
           <div className={s.devExplainBanner}>
-            <b>判定依据与闭环动作：</b>客户端每 1.8s 扫描 Mihomo 活跃连接与 OS 进程树，凡受锁应用（Claude / ChatGPT / Codex）或其派生子进程命中「极速单跳」或「公网直连」即判定偏离并立即发 <code className='font-mono'>DELETE /connections</code> 切断；<b>v2.6.30 起</b>，高危遥测偏离会自动热写入固定家宽规则（下次 0ms 直入家宽不再打地鼠），而派生开发仓库（npm/GitHub/Docker）自动豁免不再误杀。
+            <b>自动判断 + 人工裁决双引擎：</b>系统自动按 AI 生态 / 高危遥测 / 开发派生归类，v2.6.30+ 自动切断并热回拉高危偏离至固定家宽；若出现误判或需覆写，可直接点每行的 <b>锁入家宽 / 放行极速 / 人工忽略</b> 持久化人工裁决，随时可 <b>恢复自动</b>。
           </div>
+
+          {(data?.domainVerdicts?.length || 0) > 0 && (
+            <div className='flex flex-wrap items-center gap-1.5 rounded-xl border border-border/80 bg-muted/35 px-3 py-2 text-xs'>
+              <span className='font-bold text-foreground'>已生效人工裁决 ({data?.domainVerdicts?.length})：</span>
+              {(data?.domainVerdicts || []).map((v) => (
+                <span
+                  key={`${v.scopeOwner}-${v.host}`}
+                  className='inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-0.5 font-mono text-[11px]'
+                >
+                  <span className='font-semibold text-foreground'>{v.host}</span>
+                  <span className='text-primary'>{verdictLabel(v.verdict)}</span>
+                  <button
+                    type='button'
+                    className='ml-0.5 text-muted-foreground hover:text-destructive cursor-pointer'
+                    title='撤销人工裁决，恢复系统自动判断'
+                    onClick={() => void handleSetVerdict(v.host, 'auto')}
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
 
           <div className={s.tableWrap}>
             <table className={s.table}>
@@ -1685,7 +1797,10 @@ function SecurityIntelligencePage() {
                       <td>
                         <div className='flex flex-wrap items-center gap-1.5'>
                           <span className='font-mono text-xs font-bold text-foreground'>{it.host}</span>
-                          <span className={s.devCatTag} data-cat={it.category}>{catLabel}</span>
+                          <span className={s.devCatTag} data-cat={it.category}>自动 · {catLabel}</span>
+                          {it.manualVerdict && (
+                            <span className={s.healedTag}>{verdictLabel(it.manualVerdict)}</span>
+                          )}
                           {(it.autoHealed || dispatchedState === 'guard') && (
                             <span className={s.healedTag}>
                               {dispatchedState === 'guard' ? '已下发锁入家宽' : '已自动回拉家宽'}
@@ -1740,6 +1855,27 @@ function SecurityIntelligencePage() {
                             >
                               <Zap className='size-3' />
                               {exemptBusy ? '下发中…' : '放行极速'}
+                            </button>
+                          )}
+                          {it.manualVerdict ? (
+                            <button
+                              type='button'
+                              className={s.actionMiniBtn}
+                              disabled={Boolean(dispatchingKey)}
+                              title='撤销人工裁决，恢复系统自动判断'
+                              onClick={() => void handleSetVerdict(it.host, 'auto')}
+                            >
+                              恢复自动
+                            </button>
+                          ) : (
+                            <button
+                              type='button'
+                              className={s.actionMiniBtn}
+                              disabled={Boolean(dispatchingKey)}
+                              title='人工确认无风控风险，静默此域名偏离告警'
+                              onClick={() => void handleSetVerdict(it.host, 'ignored')}
+                            >
+                              忽略
                             </button>
                           )}
                         </div>
@@ -2115,12 +2251,65 @@ function SecurityIntelligencePage() {
                     <div className={s.heavyTop}>
                       <span className={s.heavyHost} title={it.host}>
                         {it.host}
+                        {it.manualVerdict ? (
+                          <span className={s.healedTag}>{verdictLabel(it.manualVerdict)}</span>
+                        ) : it.autoCategory === 'ai' ? (
+                          <span className={s.healedTag}>自动 · AI</span>
+                        ) : it.autoCategory === 'risk_telemetry' ? (
+                          <span className={s.devCatTag} data-cat='risk_telemetry'>自动 · 遥测</span>
+                        ) : (
+                          <span className={s.devCatTag} data-cat='dev_infra'>自动 · 非 AI</span>
+                        )}
                         {it.claudeThirdParty ? <span className={s.tpTag}>第三方</span> : null}
                       </span>
-                      <div className='flex items-center gap-2 shrink-0'>
+                      <div className='flex items-center gap-1.5 shrink-0'>
+                        {it.manualVerdict ? (
+                          <button
+                            type='button'
+                            className={s.actionMiniBtn}
+                            disabled={Boolean(dispatchingKey)}
+                            onClick={() => void handleSetVerdict(it.host, 'auto')}
+                          >
+                            恢复自动
+                          </button>
+                        ) : (
+                          <>
+                            {it.autoCategory !== 'ai' && (
+                              <button
+                                type='button'
+                                className={s.actionMiniBtn}
+                                data-kind='guard'
+                                disabled={Boolean(dispatchingKey)}
+                                title='人工标定为 AI / 核心家宽业务，不再报非 AI 大流量提醒'
+                                onClick={() => void handleSetVerdict(it.host, 'ai_guard')}
+                              >
+                                标 AI
+                              </button>
+                            )}
+                            <button
+                              type='button'
+                              className={s.actionMiniBtn}
+                              data-kind='exempt'
+                              disabled={Boolean(dispatchingKey)}
+                              title='人工标定为普通外网 / 可放行极速单跳'
+                              onClick={() => void handleSetVerdict(it.host, 'fast_ok')}
+                            >
+                              放极速
+                            </button>
+                            <button
+                              type='button'
+                              className={s.actionMiniBtn}
+                              disabled={Boolean(dispatchingKey)}
+                              title='人工确认忽略该域名大流量提醒'
+                              onClick={() => void handleSetVerdict(it.host, 'ignored')}
+                            >
+                              忽略
+                            </button>
+                          </>
+                        )}
                         <span
                           className={s.heavyBytes}
-                          style={{ color: heavyMode === 'guard' ? '#10b981' : '#0ea5e9' }}
+                          style={{ color: heavyMode === 'guard' ? 'var(--sr-teal, #0d9488)' : 'var(--primary)' }}
                         >
                           {fmtBytes(it.bytes)}
                         </span>

@@ -212,6 +212,18 @@ def init_db(db_path: str = DEFAULT_DB_PATH) -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_hourly_activity_owner_day
                 ON hourly_activity_stats(owner, fid, day);
+
+            CREATE TABLE IF NOT EXISTS domain_verdicts (
+                scope_owner TEXT NOT NULL,
+                host TEXT NOT NULL,
+                verdict TEXT NOT NULL,
+                note TEXT NOT NULL DEFAULT '',
+                updated_by TEXT NOT NULL DEFAULT '',
+                updated_at INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (scope_owner, host)
+            );
+            CREATE INDEX IF NOT EXISTS idx_domain_verdicts_scope
+                ON domain_verdicts(scope_owner, updated_at DESC);
             """
         )
 
@@ -646,13 +658,123 @@ def _scope_clause(
 
 
 AI_ECOSYSTEM_DEFS: Tuple[Tuple[str, str, Tuple[str, ...]], ...] = (
-    ("claude", "Claude / Anthropic", ("anthropic.com", "claude.ai", "claude.com")),
+    ("claude", "Claude / Anthropic", ("anthropic.com", "claude.ai", "claude.com", "claudeusercontent.com")),
     ("openai", "ChatGPT / OpenAI", ("openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com", "sora.com")),
-    ("gemini", "Google Gemini / AI", ("gemini.google.com", "generativelanguage.googleapis.com", "aistudio.google.com", "cloudcode-pa.googleapis.com", "deepmind.com")),
+    ("gemini", "Google Gemini / AI", (
+        "gemini.google.com",
+        "generativelanguage.googleapis.com",
+        "aistudio.google.com",
+        "cloudcode-pa.googleapis.com",
+        "daily-cloudcode-pa.googleapis.com",
+        "autopush-cloudcode-pa.googleapis.com",
+        "staging-cloudcode-pa.googleapis.com",
+        "cloudaicompanion.googleapis.com",
+        "aisandbox-pa.googleapis.com",
+        "antigravity-pa.googleapis.com",
+        "deepmind.com",
+    )),
     ("cursor", "Cursor AI", ("cursor.sh", "cursor.com", "cursor-cdn.com")),
     ("copilot", "GitHub Copilot", ("githubcopilot.com", "copilot-proxy.githubusercontent.com")),
     ("other_ai", "其他 AI 平台", ("perplexity.ai", "x.ai", "grok.com", "mistral.ai", "poe.com", "cohere.ai", "huggingface.co", "midjourney.com")),
 )
+
+VALID_VERDICTS = {"ai_guard", "risk_guard", "fast_ok", "ignored", "auto"}
+
+
+def set_domain_verdict(
+    is_admin: bool,
+    username: str,
+    req: Dict[str, Any],
+    db_path: str = DEFAULT_DB_PATH,
+) -> Dict[str, Any]:
+    """Persist or remove a human-in-the-loop domain classification verdict.
+    Admins default to global scope ('*') unless scopeOwner is explicitly set; regular users
+    are strictly isolated to their own username scope.
+    """
+    init_db(db_path)
+    host = _clean_str(req.get("host"), 190).lower().lstrip(".").rstrip(".")
+    verdict = _clean_str(req.get("verdict"), 24).lower()
+    note = _clean_str(req.get("note"), 200)
+    if not host or "." not in host or " " in host or verdict not in VALID_VERDICTS:
+        return {"ok": False, "error": "域名或裁决类型无效"}
+    uname = _clean_str(username, 64).lower()
+    if not uname:
+        return {"ok": False, "error": "未登录"}
+    if is_admin:
+        scope_owner = _clean_str(req.get("scopeOwner"), 64).lower() or "*"
+    else:
+        scope_owner = uname
+    now_ts = int(time.time())
+    with closing(_connect(db_path)) as db, db:
+        if verdict == "auto":
+            db.execute(
+                "DELETE FROM domain_verdicts WHERE scope_owner = ? AND host = ?",
+                (scope_owner, host),
+            )
+            if is_admin and scope_owner == "*":
+                db.execute(
+                    "DELETE FROM domain_verdicts WHERE scope_owner = ? AND host = ?",
+                    (uname, host),
+                )
+        else:
+            db.execute(
+                """
+                INSERT INTO domain_verdicts (scope_owner, host, verdict, note, updated_by, updated_at)
+                VALUES (?,?,?,?,?,?)
+                ON CONFLICT(scope_owner, host) DO UPDATE SET
+                    verdict = excluded.verdict,
+                    note = excluded.note,
+                    updated_by = excluded.updated_by,
+                    updated_at = excluded.updated_at
+                """,
+                (scope_owner, host, verdict, note, uname, now_ts),
+            )
+    return {"ok": True, "host": host, "verdict": verdict, "scopeOwner": scope_owner, "updatedAt": now_ts}
+
+
+def _load_verdicts(
+    db: sqlite3.Connection,
+    is_admin: bool,
+    username: str,
+) -> Tuple[Dict[str, Dict[str, Any]], List[Dict[str, Any]]]:
+    uname = _clean_str(username, 64).lower()
+    if is_admin:
+        rows = db.execute(
+            "SELECT scope_owner, host, verdict, note, updated_by, updated_at FROM domain_verdicts ORDER BY CASE WHEN scope_owner='*' THEN 0 ELSE 1 END, updated_at DESC"
+        ).fetchall()
+    else:
+        rows = db.execute(
+            "SELECT scope_owner, host, verdict, note, updated_by, updated_at FROM domain_verdicts WHERE scope_owner IN ('*', ?) ORDER BY CASE WHEN scope_owner='*' THEN 0 ELSE 1 END, updated_at DESC",
+            (uname,),
+        ).fetchall()
+    vmap: Dict[str, Dict[str, Any]] = {}
+    items: List[Dict[str, Any]] = []
+    for r in rows:
+        obj = {
+            "scopeOwner": r["scope_owner"],
+            "host": r["host"],
+            "verdict": r["verdict"],
+            "note": r["note"],
+            "updatedBy": r["updated_by"],
+            "updatedAt": int(r["updated_at"] or 0),
+        }
+        vmap[r["host"]] = obj
+        items.append(obj)
+    return vmap, items
+
+
+def _resolve_verdict(vmap: Dict[str, Dict[str, Any]], host: str) -> Optional[Dict[str, Any]]:
+    hl = (host or "").strip().lower()
+    if not hl or not vmap:
+        return None
+    if hl in vmap:
+        return vmap[hl]
+    parts = hl.split(".")
+    for i in range(1, len(parts) - 1):
+        suf = ".".join(parts[i:])
+        if suf in vmap:
+            return vmap[suf]
+    return None
 
 RISK_TELEMETRY_SUFFIXES: Tuple[str, ...] = (
     "posthog.com", "datadoghq.com", "sentry.io", "statsig.com", "statsigapi.net",
@@ -699,6 +821,8 @@ def _match_ai_bucket(host: str, cl_prot: int = 0) -> Optional[str]:
         return "claude"
     if not hl:
         return None
+    if hl.endswith("-cloudcode-pa.googleapis.com"):
+        return "gemini"
     for aid, _, suffixes in AI_ECOSYSTEM_DEFS:
         for suf in suffixes:
             if hl == suf or hl.endswith("." + suf):
@@ -775,6 +899,9 @@ def query_security_analytics(
             "subscriptions": sorted(opt_subs.values(), key=lambda x: (x["owner"], x["fid"])),
             "devices": opt_devices,
         }
+
+        # 0b. Load human-in-the-loop manual verdicts
+        verdict_map, domain_verdicts = _load_verdicts(db, is_admin, username)
 
         # 1. Domain summary & top domains
         dom_where = where_sql
@@ -937,22 +1064,32 @@ def query_security_analytics(
                 """,
                 list(params) + [limit],
             ).fetchall()
-            return [
-                {
-                    "host": r["host"],
-                    "track": r["track"],
-                    "hitCount": int(r["hits"] or 0),
-                    "upload": int(r["up"] or 0),
-                    "download": int(r["down"] or 0),
-                    "bytes": int(r["up"] or 0) + int(r["down"] or 0),
-                    "claudeProtected": bool(r["claude_protected"]),
-                    "claudeThirdParty": bool(r["claude_third_party"]),
-                    "claudeIntercepted": int(r["claude_intercepted"] or 0),
-                    "lastRule": r["last_rule"] or "",
-                    "processes": _unpack_procs(r["procs_blob"], 6),
-                }
-                for r in rows
-            ]
+            out_heavy: List[Dict[str, Any]] = []
+            for r in rows:
+                h_str = r["host"]
+                cl_p = bool(r["claude_protected"])
+                auto_ai = _match_ai_bucket(h_str, 1 if cl_p else 0)
+                auto_cat = "ai" if auto_ai else _classify_deviation_host(h_str, 1 if cl_p else 0)
+                mv = _resolve_verdict(verdict_map, h_str)
+                out_heavy.append(
+                    {
+                        "host": h_str,
+                        "track": r["track"],
+                        "hitCount": int(r["hits"] or 0),
+                        "upload": int(r["up"] or 0),
+                        "download": int(r["down"] or 0),
+                        "bytes": int(r["up"] or 0) + int(r["down"] or 0),
+                        "claudeProtected": cl_p,
+                        "claudeThirdParty": bool(r["claude_third_party"]),
+                        "claudeIntercepted": int(r["claude_intercepted"] or 0),
+                        "lastRule": r["last_rule"] or "",
+                        "processes": _unpack_procs(r["procs_blob"], 6),
+                        "autoCategory": auto_cat,
+                        "manualVerdict": mv["verdict"] if mv else "",
+                        "verdictBy": mv["updatedBy"] if mv else "",
+                    }
+                )
+            return out_heavy
 
         heavy_guard_domains = _query_heavy("track IN ('guard_ssfp', 'guard')", 12)
         heavy_fast_domains = _query_heavy("track = 'fast'", 12)
@@ -1420,6 +1557,7 @@ def query_security_analytics(
         dev_high_risk = 0
         dev_infra_noise = 0
         dev_auto_healed = 0
+        dev_manual_resolved = 0
         dev_unique_hosts: set = set()
         for r in dev_rows:
             procs_seen: List[str] = []
@@ -1446,8 +1584,12 @@ def query_security_analytics(
             is_claude_direct = any("claude" in p.lower() or "anthropic" in p.lower() for p in procs_seen) and not desc_of
             source_kind = "claude_direct" if is_claude_direct else ("descendant" if desc_of else "guard_app")
             healed = any(host_s.lower() in blob for blob in auto_healed_hosts)
+            mv = _resolve_verdict(verdict_map, host_s)
+            mv_code = mv["verdict"] if mv else ""
             dev_unique_hosts.add(host_s)
-            if category == "dev_infra" and source_kind == "descendant":
+            if mv_code in ("fast_ok", "ignored"):
+                dev_manual_resolved += icount
+            elif category == "dev_infra" and source_kind == "descendant" and mv_code not in ("ai_guard", "risk_guard"):
                 dev_infra_noise += icount
             else:
                 dev_high_risk += icount
@@ -1465,6 +1607,8 @@ def query_security_analytics(
                     "sourceKind": source_kind,
                     "category": category,
                     "autoHealed": healed,
+                    "manualVerdict": mv_code,
+                    "verdictBy": mv["updatedBy"] if mv else "",
                     "processes": procs_seen[:6],
                     "intercepted": icount,
                     "hits": int(r["hits"] or 0),
@@ -1479,6 +1623,7 @@ def query_security_analytics(
             "total": claude_intercepted,
             "highRisk": dev_high_risk,
             "devInfraNoise": dev_infra_noise,
+            "manualResolved": dev_manual_resolved,
             "autoHealedHosts": dev_auto_healed,
             "uniqueHosts": len(dev_unique_hosts),
         }
@@ -1697,9 +1842,12 @@ def query_security_analytics(
                     }
                 )
         # Heavy non-AI domain burning > 200 MB of residential guard bandwidth
+        # Automatically excludes recognized AI ecosystems AND any human-verified ai_guard/risk_guard/ignored domains
         heavy_non_ai = [
             it for it in heavy_guard_domains
-            if it["bytes"] >= 200 * 1024 * 1024 and not _match_ai_bucket(it["host"], 1 if it["claudeProtected"] else 0)
+            if it["bytes"] >= 200 * 1024 * 1024
+            and not _match_ai_bucket(it["host"], 1 if it["claudeProtected"] else 0)
+            and it.get("manualVerdict") not in ("ai_guard", "risk_guard", "ignored")
         ]
         if heavy_non_ai:
             top_v = heavy_non_ai[0]
@@ -1708,8 +1856,9 @@ def query_security_analytics(
                 {
                     "id": "guard-vampire",
                     "level": "warn",
+                    "host": top_v["host"],
                     "title": f"家宽大流量非 AI 域名提醒：{top_v['host']} ({mb} MB)",
-                    "detail": f"共有 {len(heavy_non_ai)} 个非 AI 域名占用超过 200 MB 固定家宽带宽，可在下方「家宽大流量雷达」核查是否放行至极速单跳。",
+                    "detail": f"系统自动判定有 {len(heavy_non_ai)} 个非 AI 域名占用超 200 MB 家宽；若确属 AI/核心业务可直接点右侧「人工标为 AI」消除误报。",
                 }
             )
 
@@ -1743,6 +1892,7 @@ def query_security_analytics(
         "dailyTrend": daily_trend,
         "deviationDetails": deviation_details,
         "deviationBreakdown": deviation_breakdown,
+        "domainVerdicts": domain_verdicts,
         "heatmapMatrix": heatmap_matrix,
         "sankeyFlow": sankey_flow,
         "alerts": alerts,
