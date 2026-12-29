@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { apiPost } from '../../shared/api';
 import { friendlyLink, isDesktopPeer } from '../../shared/format';
 import type { AgentState, LogEntryItem, MeshPeer, PanelTab, ProxyConflictReport, RemoteDeskSessionInfo } from '../../shared/types';
@@ -55,9 +55,36 @@ export function OverviewPage({
   onToast,
 }: OverviewPageProps) {
   const [conflictBusy, setConflictBusy] = useState(false);
+  const [optimisticAct, setOptimisticAct] = useState<'' | 'measure' | 'all' | 'auto' | 'refreshSub'>('');
   const s = state || {};
   const c = s.core || {};
   const conflicts = c.conflicts;
+  const tasks = s.tasks || [];
+  const guardSpeedProg = s.speedTests?.guard;
+  const backendTestingAll = (guardSpeedProg?.total || 0) > 0 || tasks.some((t) => t.action === 'all' && t.status === 'running');
+  const backendMeasuring = tasks.some((t) => t.action === 'measure' && t.status === 'running');
+  const backendAutoing = tasks.some((t) => t.action === 'auto' && t.status === 'running');
+  const backendRefreshingSub = tasks.some((t) => t.action === 'refreshSub' && t.status === 'running');
+
+  useEffect(() => {
+    if (!optimisticAct) return;
+    const isRunningNow =
+      (optimisticAct === 'all' && backendTestingAll) ||
+      (optimisticAct === 'measure' && backendMeasuring) ||
+      (optimisticAct === 'auto' && backendAutoing) ||
+      (optimisticAct === 'refreshSub' && backendRefreshingSub);
+    if (isRunningNow) {
+      setOptimisticAct('');
+      return;
+    }
+    const timer = window.setTimeout(() => setOptimisticAct(''), 2200);
+    return () => window.clearTimeout(timer);
+  }, [optimisticAct, backendTestingAll, backendMeasuring, backendAutoing, backendRefreshingSub]);
+
+  const isMeasuring = backendMeasuring || optimisticAct === 'measure';
+  const isTestingAll = backendTestingAll || optimisticAct === 'all';
+  const isAutoing = backendAutoing || optimisticAct === 'auto';
+  const isRefreshingSub = backendRefreshingSub || optimisticAct === 'refreshSub';
 
   async function handleRepairSysProxy() {
     if (conflictBusy) return;
@@ -314,14 +341,61 @@ export function OverviewPage({
           </div>
         </div>
         <div className="hero-actions">
-          <button type="button" className="btn" disabled={!online} onClick={() => onAction('measure', '正在实测当前线路…')}>
-            测当前线
+          <button
+            type="button"
+            className="btn"
+            disabled={!online || isMeasuring}
+            onClick={() => {
+              setOptimisticAct('measure');
+              onAction('measure', '正在实测当前线路…');
+            }}
+          >
+            {isMeasuring ? (
+              <span className="btn-spin-inline">
+                <span className="spin-dot" />
+                实测中…
+              </span>
+            ) : (
+              '测当前线'
+            )}
           </button>
-          <button type="button" className="btn" disabled={!online} onClick={() => onAction('all', '正在全量测速所有节点…')}>
-            全量测速
+          <button
+            type="button"
+            className="btn"
+            disabled={!online || isTestingAll}
+            onClick={() => {
+              setOptimisticAct('all');
+              onAction('all', '正在全量测速所有节点…');
+            }}
+          >
+            {isTestingAll ? (
+              <span className="btn-spin-inline">
+                <span className="spin-dot" />
+                {(guardSpeedProg?.total || 0) > 0
+                  ? `测速中 ${guardSpeedProg?.done || 0}/${guardSpeedProg?.total || 0}`
+                  : '测速中…'}
+              </span>
+            ) : (
+              '全量测速'
+            )}
           </button>
-          <button type="button" className="btn btn-primary" disabled={!online} onClick={() => onAction('auto', '已切换至自动择优')}>
-            自动择优
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={!online || isAutoing}
+            onClick={() => {
+              setOptimisticAct('auto');
+              onAction('auto', '正在恢复自动择优…');
+            }}
+          >
+            {isAutoing ? (
+              <span className="btn-spin-inline">
+                <span className="spin-dot" />
+                择优中…
+              </span>
+            ) : (
+              '自动择优'
+            )}
           </button>
         </div>
       </div>
@@ -360,9 +434,22 @@ export function OverviewPage({
               <button
                 type="button"
                 className="btn btn-sm"
-                onClick={() => onAction('refreshSub', isCustomProfile ? '正在更新外部订阅…' : '正在同步最新订阅…')}
+                disabled={isRefreshingSub}
+                onClick={() => {
+                  setOptimisticAct('refreshSub');
+                  onAction('refreshSub', isCustomProfile ? '正在更新外部订阅…' : '正在同步最新订阅…');
+                }}
               >
-                {isCustomProfile ? '更新外部订阅' : '同步订阅'}
+                {isRefreshingSub ? (
+                  <span className="btn-spin-inline">
+                    <span className="spin-dot" />
+                    {isCustomProfile ? '更新中…' : '同步中…'}
+                  </span>
+                ) : isCustomProfile ? (
+                  '更新外部订阅'
+                ) : (
+                  '同步订阅'
+                )}
               </button>
             </div>
           </div>

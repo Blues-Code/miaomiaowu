@@ -1120,7 +1120,7 @@ func trayTaskFinish(id, detail string, err error) {
 			if err != nil {
 				trayTasks[i].Status = "error"
 				if d := strings.TrimSpace(err.Error()); d != "" {
-					trayTasks[i].Detail = truncateRunes(d, 64, true)
+					trayTasks[i].Detail = truncateRunes(d, 96, true)
 				}
 			} else {
 				trayTasks[i].Status = "done"
@@ -1149,6 +1149,103 @@ func trayTaskFinish(id, detail string, err error) {
 	if notifyTitle != "" && notifyBody != "" {
 		go notifyOS(notifyTitle, notifyBody)
 	}
+}
+
+func summarizeTrayRoutesResult(fast bool) string {
+	trayMu.Lock()
+	defer trayMu.Unlock()
+	var routes []trayRouteItem
+	var cache map[string]int
+	if fast {
+		routes = trayLastState.FastRoutes
+		cache = trayFastNodeDelays
+	} else {
+		routes = trayLastState.Routes
+		cache = trayNodeDelays
+	}
+	total := len(routes)
+	if total == 0 {
+		return ""
+	}
+	okCnt := 0
+	bestName := ""
+	bestMs := 0
+	for _, r := range routes {
+		d := r.DelayMs
+		if cd, ok := cache[r.Name]; ok && isKnownDelay(cd) {
+			d = cd
+		}
+		if d > 0 {
+			okCnt++
+			if bestMs == 0 || d < bestMs {
+				bestMs = d
+				bestName = r.Name
+			}
+		}
+	}
+	if okCnt == 0 {
+		return fmt.Sprintf("0/%d 节点可用（全部超时）", total)
+	}
+	if bestName != "" {
+		return fmt.Sprintf("可用 %d/%d · 最优 %s (%dms)", okCnt, total, bestName, bestMs)
+	}
+	return fmt.Sprintf("可用 %d/%d 节点", okCnt, total)
+}
+
+func summarizeTrayCurrentResult(fast bool) string {
+	trayMu.Lock()
+	defer trayMu.Unlock()
+	if fast {
+		name := strings.TrimSpace(trayLastState.FastNode)
+		if name == "" {
+			return ""
+		}
+		ms := 0
+		if cd, ok := trayFastNodeDelays[name]; ok && cd > 0 {
+			ms = cd
+		} else {
+			for _, r := range trayLastState.FastRoutes {
+				if r.Name == name && r.DelayMs > 0 {
+					ms = r.DelayMs
+					break
+				}
+			}
+		}
+		if ms > 0 {
+			return fmt.Sprintf("当前 %s (%dms)", name, ms)
+		}
+		return fmt.Sprintf("当前 %s", name)
+	}
+	name := strings.TrimSpace(trayLastState.Node)
+	if name == "" {
+		return ""
+	}
+	ms := trayLastState.DelayMs
+	if ms <= 0 {
+		if cd, ok := trayNodeDelays[name]; ok && cd > 0 {
+			ms = cd
+		}
+	}
+	if ms > 0 {
+		return fmt.Sprintf("当前 %s (%dms)", name, ms)
+	}
+	return fmt.Sprintf("当前 %s", name)
+}
+
+func summarizeTraySubResult(customName string, customNodes int) string {
+	trayMu.Lock()
+	n := len(trayLastState.Routes)
+	trayMu.Unlock()
+	if customName != "" {
+		if customNodes > 0 {
+			return fmt.Sprintf("「%s」已更新 · %d 条节点", customName, customNodes)
+		}
+		return fmt.Sprintf("「%s」已更新", customName)
+	}
+	if n > 0 {
+		return fmt.Sprintf("共 %d 条节点已热重载生效", n)
+	}
+	return "最新订阅配置已生效"
 }
 
 func clearTrayTasks() {

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { apiPost } from '../../shared/api';
-import type { ProfilesSnapshot, RouteItem } from '../../shared/types';
+import type { ProfilesSnapshot, RouteItem, TaskItem } from '../../shared/types';
 import { NodeName } from '../components/Icons';
 import { groupRoutesByProvider } from './nodeGroups';
 
@@ -13,6 +13,7 @@ interface NodesPageProps {
   guardFixed?: string;
   splitMode?: string;
   speedTests?: Record<string, { done: number; total: number }>;
+  tasks?: TaskItem[];
   profiles?: ProfilesSnapshot;
   switchingProfile?: boolean;
   onAction: (action: string, tip?: string, extra?: Record<string, unknown>) => void;
@@ -33,6 +34,7 @@ export function NodesPage({
   guardFixed = '',
   splitMode = 'smart',
   speedTests,
+  tasks = [],
   profiles,
   switchingProfile,
   onAction,
@@ -47,6 +49,7 @@ export function NodesPage({
   const [busyProfileId, setBusyProfileId] = useState<string>('');
   const [track, setTrack] = useState<'guard' | 'fast'>('guard');
   const [optimisticTrack, setOptimisticTrack] = useState<'' | 'guard' | 'fast'>('');
+  const [optimisticAction, setOptimisticAction] = useState<'' | 'refreshSub' | 'auto' | 'autoFast'>('');
 
   const activeKind = profiles?.activeKind || 'smartrealm';
   const isCustom = activeKind === 'custom';
@@ -75,6 +78,23 @@ export function NodesPage({
     const t = window.setTimeout(() => setOptimisticTrack(''), 3500);
     return () => window.clearTimeout(t);
   }, [optimisticTrack]);
+
+  const backendSubRunning = tasks.some((t) => t.action === 'refreshSub' && t.status === 'running');
+  const autoActionName = effectiveTrack === 'fast' ? 'autoFast' : 'auto';
+  const backendAutoRunning = tasks.some((t) => t.action === autoActionName && t.status === 'running');
+
+  useEffect(() => {
+    if (!optimisticAction) return;
+    if (tasks.some((t) => t.action === optimisticAction && t.status === 'running')) {
+      setOptimisticAction('');
+      return;
+    }
+    const timer = window.setTimeout(() => setOptimisticAction(''), 2200);
+    return () => window.clearTimeout(timer);
+  }, [optimisticAction, tasks]);
+
+  const isSubRunning = backendSubRunning || optimisticAction === 'refreshSub';
+  const isAutoRunning = backendAutoRunning || optimisticAction === autoActionName;
 
   const optimisticTestingThisTrack = !backendTestingThisTrack && optimisticTrack === effectiveTrack;
   const isTestingThisTrack = backendTestingThisTrack || optimisticTestingThisTrack;
@@ -375,20 +395,44 @@ export function NodesPage({
           <button
             type="button"
             className="btn btn-sm"
-            onClick={() => onAction('refreshSub', isCustom ? '正在更新外部订阅…' : '正在同步最新订阅…')}
+            disabled={isSubRunning}
+            onClick={() => {
+              setOptimisticAction('refreshSub');
+              onAction('refreshSub', isCustom ? '正在更新外部订阅…' : '正在同步最新订阅…');
+            }}
           >
-            {isCustom ? '更新外部订阅' : '同步订阅'}
+            {isSubRunning ? (
+              <span className="btn-spin-inline">
+                <span className="spin-dot" />
+                {isCustom ? '更新中…' : '同步中…'}
+              </span>
+            ) : isCustom ? (
+              '更新外部订阅'
+            ) : (
+              '同步订阅'
+            )}
           </button>
           <button
             type="button"
             className="btn btn-sm btn-primary"
-            onClick={() =>
-              effectiveTrack === 'fast'
-                ? onAction('autoFast', '极速单跳已恢复自动择优')
-                : onAction('auto', '已切换至自动择优')
-            }
+            disabled={isAutoRunning}
+            onClick={() => {
+              setOptimisticAction(autoActionName);
+              if (effectiveTrack === 'fast') {
+                onAction('autoFast', '极速单跳正在恢复自动择优…');
+              } else {
+                onAction('auto', '正在恢复自动择优…');
+              }
+            }}
           >
-            自动择优
+            {isAutoRunning ? (
+              <span className="btn-spin-inline">
+                <span className="spin-dot" />
+                择优中…
+              </span>
+            ) : (
+              '自动择优'
+            )}
           </button>
         </div>
       </div>
@@ -489,7 +533,7 @@ export function NodesPage({
                           className={`node-card${r.active ? ' active' : ''}${nodeTesting ? ' testing' : ''}`}
                           onClick={() =>
                             effectiveTrack === 'fast'
-                              ? onAction('selectFast', `极速单跳已切换至 ${r.name}…`, { node: r.name })
+                              ? onAction('selectFast', `正在将极速单跳切换至 ${r.name}…`, { node: r.name })
                               : onAction('select', `正在切换至 ${r.name}…`, { node: r.name })
                           }
                         >

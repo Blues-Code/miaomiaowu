@@ -864,14 +864,22 @@
 
   .toast {
     position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%) translateY(14px);
-    padding: 8px 16px; border-radius: 99px;
+    display: inline-flex; align-items: center; gap: 7px;
+    max-width: min(520px, calc(100vw - 32px));
+    padding: 9px 16px; border-radius: 99px;
     background: var(--text); color: var(--bg);
-    font-size: 12.5px; font-weight: 600;
+    font-size: 12.5px; font-weight: 600; line-height: 1.35;
     opacity: 0; pointer-events: none; transition: opacity 0.2s, transform 0.2s; z-index: 140;
     box-shadow: var(--shadow-md);
   }
   .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  .toast.ok { background: #0f766e; color: #ffffff; }
   .toast.err { background: var(--red); color: #ffffff; }
+  .toast-icon {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 16px; height: 16px; border-radius: 99px; flex-shrink: 0;
+    background: rgba(255, 255, 255, 0.22); font-size: 11px; font-weight: 800;
+  }
 
   .sr-tip {
     position: fixed; left: 0; top: 0; z-index: 160; pointer-events: none;

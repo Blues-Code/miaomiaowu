@@ -220,6 +220,12 @@ func trayTaskStart(_, _, _, _ string) {}
 
 func trayTaskFinish(_, _ string, _ error) {}
 
+func summarizeTrayRoutesResult(_ bool) string { return "" }
+
+func summarizeTrayCurrentResult(_ bool) string { return "" }
+
+func summarizeTraySubResult(_ string, _ int) string { return "" }
+
 func updateTrayState(_ trayState) {}
 
 func snapshotTrayState() trayState { return trayState{} }

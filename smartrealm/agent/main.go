@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion          = "2.6.31"
+	agentVersion          = "2.6.32"
 	localStatusListenAddr = "127.0.0.1:28931"
 	probeEndpoint         = "https://www.gstatic.com/generate_204"
 	routeSuffix           = " → SmartRealm"
@@ -2771,6 +2771,10 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			trayActionMu.RUnlock()
 			if fn != nil {
 				fn()
+			} else {
+				tid := "local-measure-" + time.Now().Format("150405.000")
+				trayTaskStart(tid, "本机", "measure", "")
+				trayTaskFinish(tid, "", errors.New("代理内核尚未就绪，请先启动内置内核"))
 			}
 		},
 		OnAll: func() {
@@ -2779,6 +2783,10 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			trayActionMu.RUnlock()
 			if fn != nil {
 				fn()
+			} else {
+				tid := "local-all-" + time.Now().Format("150405.000")
+				trayTaskStart(tid, "本机", "all", "")
+				trayTaskFinish(tid, "", errors.New("代理内核尚未就绪，请先启动内置内核"))
 			}
 		},
 		OnSelect: func(node string) {
@@ -2787,6 +2795,10 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			trayActionMu.RUnlock()
 			if fn != nil {
 				fn(node)
+			} else {
+				tid := "local-select-" + time.Now().Format("150405.000")
+				trayTaskStart(tid, "本机", "select", node)
+				trayTaskFinish(tid, node, errors.New("代理内核尚未就绪，请先启动内置内核"))
 			}
 		},
 		OnAuto: func() {
@@ -2795,6 +2807,10 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			trayActionMu.RUnlock()
 			if fn != nil {
 				fn()
+			} else {
+				tid := "local-auto-" + time.Now().Format("150405.000")
+				trayTaskStart(tid, "本机", "auto", "")
+				trayTaskFinish(tid, "", errors.New("代理内核尚未就绪，请先启动内置内核"))
 			}
 		},
 		OnAllFast: func() {
@@ -2803,6 +2819,10 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			trayActionMu.RUnlock()
 			if fn != nil {
 				fn()
+			} else {
+				tid := "local-fast-all-" + time.Now().Format("150405.000")
+				trayTaskStart(tid, "本机", "allFast", "")
+				trayTaskFinish(tid, "", errors.New("当前订阅或内核状态不支持极速单跳测速"))
 			}
 		},
 		OnSelectFast: func(node string) {
@@ -2811,6 +2831,10 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			trayActionMu.RUnlock()
 			if fn != nil {
 				fn(node)
+			} else {
+				tid := "local-fast-select-" + time.Now().Format("150405.000")
+				trayTaskStart(tid, "本机", "selectFast", node)
+				trayTaskFinish(tid, node, errors.New("当前订阅或内核状态不支持极速单跳切换"))
 			}
 		},
 		OnAutoFast: func() {
@@ -2819,6 +2843,10 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			trayActionMu.RUnlock()
 			if fn != nil {
 				fn()
+			} else {
+				tid := "local-fast-auto-" + time.Now().Format("150405.000")
+				trayTaskStart(tid, "本机", "autoFast", "")
+				trayTaskFinish(tid, "", errors.New("当前订阅或内核状态不支持极速单跳择优"))
 			}
 		},
 		OnCheckConflicts: func() ProxyConflictReport {
@@ -3229,9 +3257,17 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			tid := "local-refreshsub-" + time.Now().Format("150405.000")
 			trayTaskStart(tid, "本机", "refreshSub", "")
 			var err error
+			var customName string
+			var customNodes int
 			if coreMgr.IsCustomProfileActive() {
 				if cp := cfg.ActiveCustomProfile(); cp != nil {
-					_, err = coreMgr.RefreshCustomProfile(ctx, cp.ID)
+					customName = cp.Name
+					updated, rerr := coreMgr.RefreshCustomProfile(ctx, cp.ID)
+					err = rerr
+					if rerr == nil {
+						customName = updated.Name
+						customNodes = updated.NodeCount
+					}
 				} else {
 					err = errors.New("当前外部订阅不存在")
 				}
@@ -3249,7 +3285,11 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			if err != nil {
 				log.Printf("tray refreshSub failed: %v", err)
 			}
-			trayTaskFinish(tid, "", err)
+			detail := ""
+			if err == nil {
+				detail = summarizeTraySubResult(customName, customNodes)
+			}
+			trayTaskFinish(tid, detail, err)
 		},
 		GetCoreStatus: func() coreEngineStatus {
 			return coreMgr.Status(!usingBuiltin.Load() && proxyActive.Load())
@@ -3988,13 +4028,21 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 					tid := "local-custom-measure-" + time.Now().Format("150405.000")
 					trayTaskStart(tid, "本机", "measure", "外部订阅本地测速")
 					err := refreshCustomLocal(true)
-					trayTaskFinish(tid, "", err)
+					detail := ""
+					if err == nil {
+						detail = summarizeTrayCurrentResult(false)
+					}
+					trayTaskFinish(tid, detail, err)
 				}
 				trayAllFn = func() {
 					tid := "local-custom-all-" + time.Now().Format("150405.000")
 					trayTaskStart(tid, "本机", "all", "外部订阅全量测速")
 					err := refreshCustomLocal(true)
-					trayTaskFinish(tid, "", err)
+					detail := ""
+					if err == nil {
+						detail = summarizeTrayRoutesResult(false)
+					}
+					trayTaskFinish(tid, detail, err)
 				}
 				traySelectFn = func(node string) {
 					tid := "local-custom-select-" + time.Now().Format("150405.000")
@@ -4028,7 +4076,11 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 						_, _, _ = clashRequest(sessionCtx, apiBase, cfg.effectiveClashSecret(), http.MethodDelete, "/proxies/"+url.PathEscape(chosenGroup), nil, 5*time.Second)
 					}
 					err := refreshCustomLocal(true)
-					trayTaskFinish(tid, "", err)
+					detail := ""
+					if err == nil {
+						detail = summarizeTrayCurrentResult(false)
+					}
+					trayTaskFinish(tid, detail, err)
 				}
 				trayActionMu.Unlock()
 
@@ -4323,7 +4375,11 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			if err != nil {
 				log.Printf("tray measure warning: %v", err)
 			}
-			trayTaskFinish(tid, "", err)
+			detail := ""
+			if err == nil {
+				detail = summarizeTrayCurrentResult(false)
+			}
+			trayTaskFinish(tid, detail, err)
 		}
 		trayAllFn = func() {
 			tid := "local-all-" + time.Now().Format("150405.000")
@@ -4334,7 +4390,11 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			if err != nil {
 				log.Printf("tray full speedtest warning: %v", err)
 			}
-			trayTaskFinish(tid, "", err)
+			detail := ""
+			if err == nil {
+				detail = summarizeTrayRoutesResult(false)
+			}
+			trayTaskFinish(tid, detail, err)
 		}
 		traySelectFn = func(node string) {
 			tid := "local-select-" + time.Now().Format("150405.000")
@@ -4360,7 +4420,11 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 				return
 			}
 			err := pushStatus(sessionCtx, cfg, apiBase, "", "auto")
-			trayTaskFinish(tid, "", err)
+			detail := ""
+			if err == nil {
+				detail = summarizeTrayCurrentResult(false)
+			}
+			trayTaskFinish(tid, detail, err)
 		}
 		refreshFastTrack := func() error {
 			fst, fitems, ferr := readFastGroupState(sessionCtx, apiBase, cfg.effectiveClashSecret())
@@ -4388,7 +4452,11 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			}
 			updateTrayFastNodeDelays(delays)
 			err := refreshFastTrack()
-			trayTaskFinish(tid, "", err)
+			detail := ""
+			if err == nil {
+				detail = summarizeTrayRoutesResult(true)
+			}
+			trayTaskFinish(tid, detail, err)
 		}
 		traySelectFastFn = func(node string) {
 			tid := "local-fast-select-" + time.Now().Format("150405.000")
@@ -4428,7 +4496,11 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			// Trigger fresh URLTest evaluation on SR-FAST so auto-selected best hop reflects immediately
 			_, _, _ = clashRequest(sessionCtx, apiBase, cfg.effectiveClashSecret(), http.MethodGet, "/proxies/"+url.PathEscape(fastTrackGroupName)+"/delay?url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204&timeout=4000", nil, 5*time.Second)
 			err = refreshFastTrack()
-			trayTaskFinish(tid, "", err)
+			detail := ""
+			if err == nil {
+				detail = summarizeTrayCurrentResult(true)
+			}
+			trayTaskFinish(tid, detail, err)
 		}
 		trayActionMu.Unlock()
 

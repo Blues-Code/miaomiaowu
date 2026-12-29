@@ -99,7 +99,7 @@ export function MiniPopoverView({ state, speedHistory, onAction }: MiniPopoverVi
         <button className="mini-act-btn" type="button" onClick={() => onAction('all', '正在全量测速…')}>
           全量测速
         </button>
-        <button className="mini-act-btn" type="button" onClick={() => onAction('auto', '已恢复自动择优')}>
+        <button className="mini-act-btn" type="button" onClick={() => onAction('auto', '正在恢复自动择优…')}>
           自动择优
         </button>
         <button className="mini-act-btn" type="button" onClick={() => onAction('showMain')}>
@@ -133,7 +133,7 @@ export function MiniPopoverView({ state, speedHistory, onAction }: MiniPopoverVi
                 type="button"
                 className={`node-card ${r.active ? 'active' : ''}`}
                 style={{ padding: '8px 11px', borderRadius: 10 }}
-                onClick={() => onAction('select', `已切换至 ${r.name}`, { node: r.name })}
+                onClick={() => onAction('select', `正在切换至 ${r.name}…`, { node: r.name })}
               >
                 <span className="node-name" style={{ fontSize: 12 }}>
                   <NodeName name={r.name} />

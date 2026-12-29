@@ -92,9 +92,9 @@ export function PanelApp() {
   const [localRemoteSessions, setLocalRemoteSessions] = useState<RemoteDeskSessionInfo[]>([]);
 
   // Toast
-  const [toast, setToast] = useState<{ msg: string; isErr: boolean; show: boolean }>({
+  const [toast, setToast] = useState<{ msg: string; tone: 'info' | 'ok' | 'err'; show: boolean }>({
     msg: '',
-    isErr: false,
+    tone: 'info',
     show: false,
   });
 
@@ -104,6 +104,9 @@ export function PanelApp() {
   const themePrefRef = useRef<ThemePref>(themePref);
   const refreshBusyRef = useRef(false);
   const toastTimerRef = useRef<number | null>(null);
+  const fastPollTimerRef = useRef<number | null>(null);
+  const seenTaskStatusRef = useRef<Map<string, string>>(new Map());
+  const taskBaselineInitRef = useRef(false);
   const proxyPendingTimerRef = useRef<number | null>(null);
   const hostRemoteTimerRef = useRef<number | null>(null);
   const upgradePollRef = useRef<number | null>(null);
@@ -116,12 +119,15 @@ export function PanelApp() {
   activeTabRef.current = activeTab;
   themePrefRef.current = themePref;
 
-  const showToast = useCallback((msg: string, isErr = false) => {
-    setToast({ msg, isErr, show: true });
+  const showToast = useCallback((msg: string, isErrOrTone: boolean | 'info' | 'ok' | 'err' = false) => {
+    const tone: 'info' | 'ok' | 'err' =
+      typeof isErrOrTone === 'string' ? isErrOrTone : isErrOrTone ? 'err' : 'info';
+    setToast({ msg, tone, show: true });
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    const ms = tone === 'err' ? 4800 : tone === 'ok' ? 3600 : 2200;
     toastTimerRef.current = window.setTimeout(() => {
       setToast((prev) => ({ ...prev, show: false }));
-    }, isErr ? 3600 : 2200);
+    }, ms);
   }, []);
 
   const copyText = useCallback(
@@ -405,7 +411,77 @@ export function PanelApp() {
         preUpgradeVersionRef.current = '';
         autoOpenedReadyVerRef.current = '';
         setUpdateModalOpen(false);
-        showToast(`已成功升级至 v${next.version}`);
+        showToast(`已成功升级至 v${next.version}`, 'ok');
+      }
+
+      // Surface async backend task completion / failure toasts (refreshSub, all, allFast, auto, autoFast, measure, select, etc.)
+      const taskList = Array.isArray(next.tasks) ? next.tasks : [];
+      if (!taskBaselineInitRef.current) {
+        for (const t of taskList) {
+          if (t?.id) seenTaskStatusRef.current.set(t.id, t.status || '');
+        }
+        taskBaselineInitRef.current = true;
+      } else {
+        const silentActions = new Set(['connections', 'connectRemote', 'clearTasks', 'open', 'log']);
+        let notifyTask: { status: 'done' | 'error'; label: string; detail: string; action: string } | null = null;
+        for (const t of taskList) {
+          if (!t?.id) continue;
+          const prevStatus = seenTaskStatusRef.current.get(t.id);
+          const curStatus = t.status || '';
+          seenTaskStatusRef.current.set(t.id, curStatus);
+          if (silentActions.has(t.action || '')) continue;
+          const justFinished =
+            (curStatus === 'done' || curStatus === 'error') &&
+            (prevStatus === undefined || prevStatus === 'running');
+          if (!justFinished) continue;
+          const cand = {
+            status: curStatus as 'done' | 'error',
+            label: (t.label || t.action || '操作').trim(),
+            detail: (t.detail || '').trim(),
+            action: t.action || '',
+          };
+          if (!notifyTask || (notifyTask.status !== 'error' && cand.status === 'error')) {
+            notifyTask = cand;
+          }
+        }
+        if (seenTaskStatusRef.current.size > 120) {
+          const liveIds = new Set(taskList.map((t) => t.id));
+          for (const k of Array.from(seenTaskStatusRef.current.keys())) {
+            if (!liveIds.has(k)) seenTaskStatusRef.current.delete(k);
+          }
+        }
+        if (notifyTask) {
+          if (notifyTask.status === 'error') {
+            showToast(
+              notifyTask.detail
+                ? `${notifyTask.label}失败：${notifyTask.detail}`
+                : `${notifyTask.label}失败`,
+              'err',
+            );
+          } else {
+            const doneVerb =
+              notifyTask.action === 'all' || notifyTask.action === 'allFast' || notifyTask.action === 'measure'
+                ? '完成'
+                : '成功';
+            showToast(
+              notifyTask.detail
+                ? `${notifyTask.label}${doneVerb} · ${notifyTask.detail}`
+                : `${notifyTask.label}${doneVerb}`,
+              'ok',
+            );
+          }
+        }
+      }
+
+      // Fast-poll while any task or speedtest is running so completion toast arrives promptly
+      const hasRunningTask =
+        taskList.some((t) => t.status === 'running') ||
+        Object.values(next.speedTests || {}).some((p) => (p?.total || 0) > 0);
+      if (hasRunningTask && !fastPollTimerRef.current && !document.hidden) {
+        fastPollTimerRef.current = window.setTimeout(() => {
+          fastPollTimerRef.current = null;
+          void refreshNow();
+        }, 700);
       }
 
       // Upgrade fast-poll & ready-to-install confirmation auto-open
@@ -459,6 +535,7 @@ export function PanelApp() {
   useEffect(() => {
     return () => {
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      if (fastPollTimerRef.current) window.clearTimeout(fastPollTimerRef.current);
       if (proxyPendingTimerRef.current) window.clearTimeout(proxyPendingTimerRef.current);
       if (hostRemoteTimerRef.current) window.clearTimeout(hostRemoteTimerRef.current);
       if (upgradePollRef.current) window.clearInterval(upgradePollRef.current);
@@ -881,8 +958,15 @@ export function PanelApp() {
     return (
       <>
         <MiniPopoverView state={state} speedHistory={speedHistory} onAction={doAction} />
-        <div className={`toast ${toast.show ? 'show' : ''} ${toast.isErr ? 'err' : ''}`} id="toast">
-          {toast.msg}
+        <div
+          className={`toast ${toast.show ? 'show' : ''} ${toast.tone === 'err' ? 'err' : toast.tone === 'ok' ? 'ok' : ''}`}
+          id="toast"
+          role="status"
+          aria-live="polite"
+        >
+          {toast.tone === 'ok' && <span className="toast-icon" aria-hidden="true">✓</span>}
+          {toast.tone === 'err' && <span className="toast-icon" aria-hidden="true">✕</span>}
+          <span>{toast.msg}</span>
         </div>
       </>
     );
@@ -902,8 +986,15 @@ export function PanelApp() {
           onRefreshState={refreshNow}
           onToast={showToast}
         />
-        <div className={`toast ${toast.show ? 'show' : ''} ${toast.isErr ? 'err' : ''}`} id="toast">
-          {toast.msg}
+        <div
+          className={`toast ${toast.show ? 'show' : ''} ${toast.tone === 'err' ? 'err' : toast.tone === 'ok' ? 'ok' : ''}`}
+          id="toast"
+          role="status"
+          aria-live="polite"
+        >
+          {toast.tone === 'ok' && <span className="toast-icon" aria-hidden="true">✓</span>}
+          {toast.tone === 'err' && <span className="toast-icon" aria-hidden="true">✕</span>}
+          <span>{toast.msg}</span>
         </div>
         <div className="sr-tip" id="srTip" />
       </>
@@ -980,6 +1071,7 @@ export function PanelApp() {
                 guardFixed={state?.fixed || ''}
                 splitMode={state?.core?.splitMode || 'smart'}
                 speedTests={state?.speedTests}
+                tasks={state?.tasks}
                 profiles={state?.profiles}
                 switchingProfile={switchingProfile}
                 onAction={doAction}
@@ -1191,8 +1283,15 @@ export function PanelApp() {
         onToast={showToast}
       />
 
-      <div className={`toast ${toast.show ? 'show' : ''} ${toast.isErr ? 'err' : ''}`} id="toast">
-        {toast.msg}
+      <div
+        className={`toast ${toast.show ? 'show' : ''} ${toast.tone === 'err' ? 'err' : toast.tone === 'ok' ? 'ok' : ''}`}
+        id="toast"
+        role="status"
+        aria-live="polite"
+      >
+        {toast.tone === 'ok' && <span className="toast-icon" aria-hidden="true">✓</span>}
+        {toast.tone === 'err' && <span className="toast-icon" aria-hidden="true">✕</span>}
+        <span>{toast.msg}</span>
       </div>
       <div className="sr-tip" id="srTip" />
     </>
