@@ -20,7 +20,6 @@ import {
   Lock,
   Maximize2,
   Minimize2,
-  Moon,
   Radar,
   RefreshCw,
   RotateCcw,
@@ -29,7 +28,6 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
-  Sun,
   Trophy,
   Users,
   Zap,
@@ -535,14 +533,6 @@ function SecurityIntelligencePage() {
   const [domainPage, setDomainPage] = useState(1)
   const [exportingCsv, setExportingCsv] = useState(false)
   const [memberSort, setMemberSort] = useState<'guardBytes' | 'offloadPct' | 'totalHits' | 'intercepted'>('guardBytes')
-  const [visualTheme, setVisualTheme] = useState<'tactical' | 'light'>(() => {
-    try {
-      const saved = localStorage.getItem('sr_sec_theme')
-      return saved === 'light' ? 'light' : 'tactical'
-    } catch {
-      return 'tactical'
-    }
-  })
   const [devCatFilter, setDevCatFilter] = useState<'all' | 'high_risk' | 'dev_infra' | 'healed'>('all')
   const [hoveredSankeySource, setHoveredSankeySource] = useState<string>('')
   const [hoveredHeatCell, setHoveredHeatCell] = useState<HeatmapCell | null>(null)
@@ -851,16 +841,6 @@ function SecurityIntelligencePage() {
     }
   }
 
-  const toggleVisualTheme = () => {
-    const next = visualTheme === 'tactical' ? 'light' : 'tactical'
-    setVisualTheme(next)
-    try {
-      localStorage.setItem('sr_sec_theme', next)
-    } catch {
-      // ignore
-    }
-  }
-
   const handleRemoteDisposition = async (item: DeviationDetailItem, action: 'addGuardDomain' | 'addExemptDomain') => {
     const k = `${item.deviceId}:${item.host}:${action}`
     if (dispatchingKey) return
@@ -969,6 +949,8 @@ function SecurityIntelligencePage() {
     const cardFill = darkSurface ? '#0d1629' : 'var(--card)'
     const fgFill = darkSurface ? '#f8fafc' : 'var(--foreground)'
     const mutedFill = darkSurface ? '#94a3b8' : 'var(--muted-foreground)'
+    const accentStroke = darkSurface ? '#38bdf8' : 'var(--primary)'
+    const tealFill = darkSurface ? '#34d399' : 'var(--sr-teal, #0d9488)'
     const borderStroke = darkSurface ? 'rgba(56,189,248,0.28)' : 'var(--border)'
     const srcCount = Math.max(1, sankeySources.length)
     const srcGap = 256 / (srcCount + 1)
@@ -1111,7 +1093,7 @@ function SecurityIntelligencePage() {
             cy='136'
             r='68'
             fill='none'
-            stroke='#38bdf8'
+            stroke={accentStroke}
             strokeOpacity='0.22'
             strokeWidth='1.2'
             strokeDasharray='6 6'
@@ -1122,20 +1104,20 @@ function SecurityIntelligencePage() {
             cy='136'
             r='56'
             fill='none'
-            stroke='#10b981'
+            stroke={tealFill}
             strokeOpacity='0.28'
             strokeWidth='1.2'
             strokeDasharray='3 8'
             className={s.radarSpinRev}
           />
-          <rect x='304' y='88' width='152' height='96' rx='18' fill={cardFill} stroke='#38bdf8' strokeOpacity='0.65' strokeWidth='1.6' />
-          <text x='380' y='113' textAnchor='middle' fill='#38bdf8' fontSize='10.5' fontWeight='800' letterSpacing='0.06em'>
+          <rect x='304' y='88' width='152' height='96' rx='18' fill={cardFill} stroke={accentStroke} strokeOpacity='0.58' strokeWidth='1.6' />
+          <text x='380' y='113' textAnchor='middle' fill={accentStroke} fontSize='10.5' fontWeight='800' letterSpacing='0.06em'>
             CLOUDREALM CORE
           </text>
           <text x='380' y='135' textAnchor='middle' fill={fgFill} fontSize='14.5' fontWeight='800'>
             双轨自愈分流
           </text>
-          <text x='380' y='154' textAnchor='middle' fill='#34d399' fontSize='10.5' fontWeight='700'>
+          <text x='380' y='154' textAnchor='middle' fill={tealFill} fontSize='10.5' fontWeight='700'>
             SSFP 抗指纹 · 网络锁
           </text>
           <text x='380' y='171' textAnchor='middle' fill={mutedFill} fontSize='9.8' fontWeight='600'>
@@ -1184,17 +1166,16 @@ function SecurityIntelligencePage() {
 
   const heatColor = (cell: HeatmapCell, maxInt: number) => {
     if (cell.intensity <= 0) {
-      return visualTheme === 'tactical' ? 'rgba(30, 41, 59, 0.48)' : 'rgba(148, 163, 184, 0.14)'
+      return 'color-mix(in oklab, var(--muted) 72%, transparent)'
     }
     const ratio = Math.min(1, Math.log1p(cell.intensity) / Math.max(1, Math.log1p(maxInt)))
-    if (ratio < 0.25) return 'rgba(14, 165, 233, 0.28)'
-    if (ratio < 0.50) return 'rgba(14, 165, 233, 0.56)'
-    if (ratio < 0.78) return 'rgba(16, 185, 129, 0.72)'
-    return 'rgba(52, 211, 153, 0.95)'
+    if (ratio < 0.25) return 'color-mix(in oklab, var(--primary) 24%, transparent)'
+    if (ratio < 0.50) return 'color-mix(in oklab, var(--primary) 48%, transparent)'
+    if (ratio < 0.78) return 'color-mix(in oklab, var(--sr-teal, #0d9488) 68%, transparent)'
+    return 'var(--sr-teal, #0d9488)'
   }
 
   return (
-    <div className={s.tacticalShell} data-theme={visualTheme}>
     <div className={s.page}>
       {/* ==================== 1. Command Hero Stage ==================== */}
       <section className={s.heroStage}>
@@ -1365,16 +1346,6 @@ function SecurityIntelligencePage() {
               刷新
             </Button>
 
-            <button
-              type='button'
-              className={s.themeBtn}
-              onClick={toggleVisualTheme}
-              title='切换战术深色指挥舱 / 浅色办公风格'
-            >
-              {visualTheme === 'tactical' ? <Sun className='size-3.5 text-amber-400' /> : <Moon className='size-3.5 text-sky-500' />}
-              {visualTheme === 'tactical' ? '浅色办公' : '战术深色'}
-            </button>
-
             <Button
               type='button'
               variant='outline'
@@ -1486,7 +1457,7 @@ function SecurityIntelligencePage() {
           </div>
 
           <div className={s.flowStage}>
-            {renderEnergySankey(visualTheme === 'tactical')}
+            {renderEnergySankey(false)}
 
             <div className={s.flowLegend}>
               <button
@@ -1671,19 +1642,19 @@ function SecurityIntelligencePage() {
           <div className={s.devGovGrid}>
             <div className={s.devMetricBox} data-tone={deviationBreakdown.highRisk > 0 ? 'danger' : 'ok'}>
               <span className={s.devMetricLabel}>真实高危 / 遥测偏离</span>
-              <span className={s.devMetricVal} style={{ color: deviationBreakdown.highRisk > 0 ? '#fbbf24' : '#34d399' }}>
+              <span className={s.devMetricVal} style={{ color: deviationBreakdown.highRisk > 0 ? 'var(--sr-amber, #b45309)' : 'var(--sr-teal, #0d9488)' }}>
                 {fmtNum(deviationBreakdown.highRisk)} 次
               </span>
             </div>
             <div className={s.devMetricBox}>
               <span className={s.devMetricLabel}>开发派生噪声（npm / GitHub / Docker）</span>
-              <span className={s.devMetricVal} style={{ color: '#38bdf8' }}>
+              <span className={s.devMetricVal} style={{ color: 'var(--primary)' }}>
                 {fmtNum(deviationBreakdown.devInfraNoise)} 次
               </span>
             </div>
             <div className={s.devMetricBox} data-tone='ok'>
               <span className={s.devMetricLabel}>已自动热回拉家宽域名</span>
-              <span className={s.devMetricVal} style={{ color: '#34d399' }}>
+              <span className={s.devMetricVal} style={{ color: 'var(--sr-teal, #0d9488)' }}>
                 {fmtNum(deviationBreakdown.autoHealedHosts)} 个
               </span>
             </div>
@@ -1749,7 +1720,7 @@ function SecurityIntelligencePage() {
                         <span className='ml-1.5'>{it.deviceLabel} (@{it.owner})</span>
                       </td>
                       <td className='text-right font-mono text-xs'>
-                        <span className='font-bold text-amber-400'>{fmtNum(it.intercepted)} 次</span>
+                        <span className='font-bold text-amber-600 dark:text-amber-400'>{fmtNum(it.intercepted)} 次</span>
                         <span className='ml-1.5 text-muted-foreground'>{fmtBytes(it.bytes)}</span>
                       </td>
                       <td className='text-right'>
@@ -2216,7 +2187,7 @@ function SecurityIntelligencePage() {
                 </div>
               </div>
             </div>
-            <span className='rounded-full bg-emerald-500/15 px-2.5 py-1 font-mono text-xs font-bold text-emerald-400'>
+            <span className='rounded-full bg-primary/10 px-2.5 py-1 font-mono text-xs font-bold text-primary'>
               峰值时段 {data.heatmapMatrix.peakDay.slice(5)} {String(data.heatmapMatrix.peakHour).padStart(2, '0')}:00
             </span>
           </div>
@@ -2260,7 +2231,7 @@ function SecurityIntelligencePage() {
                   </b>
                   {' · '}请求 {fmtNum(hoveredHeatCell.hits)} 次 · 流量 {fmtBytes(hoveredHeatCell.bytes)} · 安全事件 {hoveredHeatCell.events} 条
                   {hoveredHeatCell.intercepted > 0 ? (
-                    <span className='ml-1.5 font-bold text-amber-400'>· 偏离拦截 {hoveredHeatCell.intercepted} 次</span>
+                    <span className='ml-1.5 font-bold text-amber-600 dark:text-amber-400'>· 偏离拦截 {hoveredHeatCell.intercepted} 次</span>
                   ) : null}
                 </>
               ) : (
@@ -2269,11 +2240,11 @@ function SecurityIntelligencePage() {
             </span>
             <div className={s.heatmapLegend}>
               <span>低</span>
-              <span className={s.heatmapSwatch} style={{ background: 'rgba(30, 41, 59, 0.55)' }} />
-              <span className={s.heatmapSwatch} style={{ background: 'rgba(14, 165, 233, 0.35)' }} />
-              <span className={s.heatmapSwatch} style={{ background: 'rgba(14, 165, 233, 0.65)' }} />
-              <span className={s.heatmapSwatch} style={{ background: 'rgba(16, 185, 129, 0.78)' }} />
-              <span className={s.heatmapSwatch} style={{ background: 'rgba(52, 211, 153, 0.95)' }} />
+              <span className={s.heatmapSwatch} style={{ background: 'color-mix(in oklab, var(--muted) 72%, transparent)' }} />
+              <span className={s.heatmapSwatch} style={{ background: 'color-mix(in oklab, var(--primary) 24%, transparent)' }} />
+              <span className={s.heatmapSwatch} style={{ background: 'color-mix(in oklab, var(--primary) 48%, transparent)' }} />
+              <span className={s.heatmapSwatch} style={{ background: 'color-mix(in oklab, var(--sr-teal, #0d9488) 68%, transparent)' }} />
+              <span className={s.heatmapSwatch} style={{ background: 'var(--sr-teal, #0d9488)' }} />
               <span>高</span>
             </div>
           </div>
@@ -2997,7 +2968,6 @@ function SecurityIntelligencePage() {
           </div>
         </div>
       )}
-    </div>
     </div>
   )
 }

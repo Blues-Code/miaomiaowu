@@ -22,19 +22,14 @@
 .heroStage {
   position: relative;
   overflow: hidden;
-  border-radius: 22px;
-  border: 1px solid color-mix(in oklab, var(--border) 75%, #06b6d4 25%);
+  border-radius: 20px;
+  border: 1px solid color-mix(in oklab, var(--border) 65%, var(--primary) 35%);
   background:
-    radial-gradient(640px 260px at 8% 0%, rgba(16, 185, 129, 0.14), transparent 70%),
-    radial-gradient(560px 240px at 92% 10%, rgba(14, 165, 233, 0.15), transparent 72%),
-    radial-gradient(480px 220px at 52% 100%, rgba(139, 92, 246, 0.10), transparent 72%),
-    color-mix(in oklab, var(--card) 92%, transparent);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
+    radial-gradient(640px 260px at 6% 0%, color-mix(in oklab, var(--sr-teal, #0d9488) 14%, transparent), transparent 70%),
+    radial-gradient(560px 240px at 94% 8%, color-mix(in oklab, var(--primary) 16%, transparent), transparent 72%),
+    var(--sr-surface, var(--card));
   padding: 20px 24px;
-  box-shadow:
-    0 12px 36px -14px rgba(15, 23, 42, 0.16),
-    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  box-shadow: var(--sr-shadow-md, 0 12px 32px -12px rgba(20, 42, 54, 0.14));
 }
 
 .heroGrid {
@@ -101,7 +96,7 @@
   font-weight: 800;
   letter-spacing: -0.025em;
   line-height: 1.2;
-  background: linear-gradient(110deg, var(--foreground) 15%, #0ea5e9 65%, #10b981 100%);
+  background: linear-gradient(110deg, var(--foreground) 15%, var(--primary) 68%, var(--sr-teal, #0d9488) 100%);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
@@ -1378,125 +1373,7 @@
   font-size: 12px;
 }
 
-/* ==================== P2 Tactical Obsidian Command Theme ==================== */
-.tacticalShell {
-  min-height: 100svh;
-  width: 100%;
-  transition: background 0.25s ease, color 0.25s ease;
-}
-
-.tacticalShell[data-theme='tactical'] {
-  --background: #050a14;
-  --foreground: #f1f5f9;
-  --card: #0c1424;
-  --card-foreground: #f1f5f9;
-  --muted: #111c32;
-  --muted-foreground: #94a3b8;
-  --border: rgba(56, 189, 248, 0.20);
-  color: #f1f5f9;
-  background:
-    radial-gradient(960px 420px at 8% -4%, rgba(16, 185, 129, 0.14), transparent 68%),
-    radial-gradient(880px 400px at 92% 0%, rgba(14, 165, 233, 0.17), transparent 70%),
-    radial-gradient(720px 380px at 50% 62%, rgba(139, 92, 246, 0.10), transparent 72%),
-    #050a14;
-}
-
-.tacticalShell[data-theme='tactical'] .heroStage {
-  border-color: rgba(56, 189, 248, 0.34);
-  background:
-    radial-gradient(680px 260px at 6% 0%, rgba(16, 185, 129, 0.22), transparent 66%),
-    radial-gradient(620px 240px at 94% 8%, rgba(14, 165, 233, 0.24), transparent 68%),
-    radial-gradient(500px 220px at 52% 100%, rgba(139, 92, 246, 0.16), transparent 72%),
-    rgba(10, 18, 34, 0.88);
-  box-shadow:
-    0 20px 54px -18px rgba(0, 0, 0, 0.72),
-    0 0 0 1px rgba(56, 189, 248, 0.12),
-    inset 0 1px 0 rgba(148, 163, 184, 0.16);
-}
-
-.tacticalShell[data-theme='tactical'] .heroTitle {
-  background: linear-gradient(100deg, #f8fafc 10%, #38bdf8 55%, #34d399 100%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-}
-
-.tacticalShell[data-theme='tactical'] .glassCard,
-.tacticalShell[data-theme='tactical'] .kpiOrbCard {
-  background: linear-gradient(165deg, rgba(15, 23, 42, 0.84), rgba(9, 15, 28, 0.90));
-  border-color: rgba(56, 189, 248, 0.20);
-  box-shadow:
-    0 14px 36px -14px rgba(0, 0, 0, 0.65),
-    inset 0 1px 0 rgba(148, 163, 184, 0.10);
-}
-
-.tacticalShell[data-theme='tactical'] .glassCard:hover,
-.tacticalShell[data-theme='tactical'] .kpiOrbCard:hover {
-  border-color: rgba(56, 189, 248, 0.42);
-}
-
-.tacticalShell[data-theme='tactical'] .segGroup {
-  background: rgba(15, 23, 42, 0.85);
-  border-color: rgba(56, 189, 248, 0.22);
-}
-
-.tacticalShell[data-theme='tactical'] .segBtn[data-active='true'] {
-  background: linear-gradient(135deg, rgba(14, 165, 233, 0.28), rgba(16, 185, 129, 0.22));
-  color: #f8fafc;
-  box-shadow: 0 0 12px rgba(14, 165, 233, 0.24);
-}
-
-.tacticalShell[data-theme='tactical'] .selectPill,
-.tacticalShell[data-theme='tactical'] .dateInput {
-  background: rgba(15, 23, 42, 0.9);
-  border-color: rgba(56, 189, 248, 0.24);
-  color: #f1f5f9;
-}
-
-.tacticalShell[data-theme='tactical'] .flowPill,
-.tacticalShell[data-theme='tactical'] .aiCard,
-.tacticalShell[data-theme='tactical'] .devCard,
-.tacticalShell[data-theme='tactical'] .heavyRow {
-  background: rgba(15, 23, 42, 0.64);
-  border-color: rgba(148, 163, 184, 0.16);
-}
-
-.tacticalShell[data-theme='tactical'] .table thead th {
-  background: rgba(15, 23, 42, 0.92);
-  color: #94a3b8;
-  border-bottom-color: rgba(56, 189, 248, 0.20);
-}
-
-.tacticalShell[data-theme='tactical'] .table tbody td {
-  border-bottom-color: rgba(148, 163, 184, 0.11);
-}
-
-.tacticalShell[data-theme='tactical'] .table tbody tr:hover td {
-  background: rgba(56, 189, 248, 0.07);
-}
-
-.themeBtn {
-  height: 33px;
-  padding: 0 11px;
-  border-radius: 10px;
-  border: 1px solid rgba(56, 189, 248, 0.34);
-  background: linear-gradient(135deg, rgba(14, 165, 233, 0.14), rgba(139, 92, 246, 0.14));
-  color: var(--foreground);
-  font-size: 12px;
-  font-weight: 700;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  cursor: pointer;
-  transition: all 0.18s ease;
-}
-
-.themeBtn:hover {
-  border-color: #38bdf8;
-  box-shadow: 0 0 14px rgba(56, 189, 248, 0.22);
-}
-
-/* ---------- Live Threat & Guard Ticker ---------- */
+/* ---------- Live Threat & Guard Ticker (follows native site theme) ---------- */
 .tickerBar {
   position: relative;
   z-index: 1;
@@ -1506,15 +1383,10 @@
   gap: 10px;
   padding: 6px 12px;
   border-radius: 11px;
-  border: 1px solid rgba(56, 189, 248, 0.22);
-  background: rgba(15, 23, 42, 0.42);
+  border: 1px solid color-mix(in oklab, var(--border) 60%, var(--primary) 40%);
+  background: color-mix(in oklab, var(--sr-surface-subtle, var(--muted)) 72%, var(--card));
   overflow: hidden;
   font-size: 11.5px;
-}
-
-.tacticalShell[data-theme='light'] .tickerBar {
-  background: rgba(14, 165, 233, 0.06);
-  border-color: rgba(14, 165, 233, 0.22);
 }
 
 .tickerTag {
@@ -1526,10 +1398,10 @@
   border-radius: 6px;
   font-size: 10.5px;
   font-weight: 800;
-  letter-spacing: 0.05em;
-  color: #34d399;
-  background: rgba(16, 185, 129, 0.16);
-  border: 1px solid rgba(16, 185, 129, 0.32);
+  letter-spacing: 0.04em;
+  color: var(--primary);
+  background: color-mix(in oklab, var(--primary) 12%, transparent);
+  border: 1px solid color-mix(in oklab, var(--primary) 28%, transparent);
 }
 
 .tickerViewport {
@@ -1640,8 +1512,8 @@
 .devExplainBanner {
   padding: 9px 13px;
   border-radius: 11px;
-  border: 1px dashed rgba(56, 189, 248, 0.30);
-  background: rgba(14, 165, 233, 0.06);
+  border: 1px dashed color-mix(in oklab, var(--primary) 34%, transparent);
+  background: color-mix(in oklab, var(--primary) 7%, transparent);
   font-size: 11.5px;
   color: var(--muted-foreground);
   line-height: 1.55;
@@ -1659,27 +1531,27 @@
 }
 
 .devCatTag[data-cat='risk_telemetry'] {
-  background: rgba(239, 68, 68, 0.16);
-  color: #f87171;
-  border: 1px solid rgba(239, 68, 68, 0.35);
+  background: var(--sr-danger-soft, rgba(200, 51, 51, 0.11));
+  color: var(--sr-danger, #c83333);
+  border: 1px solid color-mix(in oklab, var(--sr-danger, #c83333) 32%, transparent);
 }
 
 .devCatTag[data-cat='ai_core'] {
-  background: rgba(245, 158, 11, 0.18);
-  color: #fbbf24;
-  border: 1px solid rgba(245, 158, 11, 0.38);
+  background: var(--sr-amber-soft, rgba(217, 119, 6, 0.12));
+  color: var(--sr-amber, #b45309);
+  border: 1px solid color-mix(in oklab, var(--sr-amber, #b45309) 34%, transparent);
 }
 
 .devCatTag[data-cat='dev_infra'] {
-  background: rgba(14, 165, 233, 0.14);
-  color: #38bdf8;
-  border: 1px solid rgba(56, 189, 248, 0.30);
+  background: var(--sr-accent-soft, rgba(31, 111, 139, 0.11));
+  color: var(--primary);
+  border: 1px solid color-mix(in oklab, var(--primary) 30%, transparent);
 }
 
 .devCatTag[data-cat='other'] {
-  background: rgba(139, 92, 246, 0.16);
-  color: #a78bfa;
-  border: 1px solid rgba(167, 139, 250, 0.32);
+  background: rgba(109, 79, 194, 0.12);
+  color: #6d4fc2;
+  border: 1px solid rgba(109, 79, 194, 0.28);
 }
 
 .healedTag {
@@ -1690,9 +1562,9 @@
   border-radius: 999px;
   font-size: 10.5px;
   font-weight: 700;
-  background: rgba(16, 185, 129, 0.16);
-  color: #34d399;
-  border: 1px solid rgba(16, 185, 129, 0.36);
+  background: var(--sr-teal-soft, rgba(13, 148, 136, 0.12));
+  color: var(--sr-teal, #0d9488);
+  border: 1px solid color-mix(in oklab, var(--sr-teal, #0d9488) 32%, transparent);
 }
 
 .actionMiniBtn {
