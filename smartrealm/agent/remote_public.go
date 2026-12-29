@@ -499,6 +499,10 @@ func newRemoteHostHTTPHandler(remoteMgr *RemoteManager, port int, isPublic bool,
 			_ = json.NewEncoder(w).Encode(meta)
 			return
 		}
+		if r.URL.Path == "/sr-pake" && isPublic && pubSess != nil {
+			servePublicPAKE(w, r, remoteMgr, pubSess, clientKey, transportTag)
+			return
+		}
 		if r.URL.Path == "/sr-auth" && r.Method == http.MethodPost {
 			w.Header().Set("Content-Type", "application/json")
 			if remoteMgr == nil || !remoteMgr.IsRunning() {
@@ -574,35 +578,23 @@ func newRemoteHostHTTPHandler(remoteMgr *RemoteManager, port int, isPublic bool,
 				}
 			}
 			// Path C: Temporary verification code or permanent password
-			var ticket string
-			var remaining, lockedSecs int
-			var busy, ok bool
+			// 公网通道上只有旧版观看端走这里;新版使用 /sr-pake,不发送验证码原文。
+			var att accessAttempt
 			if isPublic {
-				ticket, remaining, lockedSecs, busy, ok = remoteMgr.VerifyPublicAccessCode(r.Context(), clientKey, req.Code)
+				att = remoteMgr.verifyPublicAccess(r.Context(), clientKey, strings.TrimSpace(req.Code) != "", remoteMgr.plainCodeCheck(req.Code))
 			} else {
-				ticket, _, remaining, lockedSecs, ok = remoteMgr.VerifyAccessCode(clientKey, req.Code)
+				att.ticket, _, att.remaining, att.lockedSecs, att.ok = remoteMgr.VerifyAccessCode(clientKey, req.Code)
 			}
-			if !ok {
-				if busy {
-					w.WriteHeader(http.StatusTooManyRequests)
-					_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "上一次验证尚未完成，请稍候再试"})
-					return
+			if !att.ok {
+				status := http.StatusForbidden
+				if att.busy || att.lockedSecs > 0 {
+					status = http.StatusTooManyRequests
 				}
-				if lockedSecs > 0 {
-					w.WriteHeader(http.StatusTooManyRequests)
-					_ = json.NewEncoder(w).Encode(map[string]any{
-						"ok":    false,
-						"error": fmt.Sprintf("验证码连续错误过多，请 %d 秒后重试", lockedSecs),
-					})
-					return
-				}
-				w.WriteHeader(http.StatusForbidden)
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"ok":    false,
-					"error": fmt.Sprintf("验证码错误，还可尝试 %d 次", remaining),
-				})
+				w.WriteHeader(status)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": att.message()})
 				return
 			}
+			ticket := att.ticket
 			pubSess.markAuthed()
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"ok":        true,
@@ -628,6 +620,54 @@ func newRemoteHostHTTPHandler(remoteMgr *RemoteManager, port int, isPublic bool,
 		}
 
 		httpProxy.ServeHTTP(w, r)
+	})
+}
+
+// servePublicPAKE 处理口令互相校验:hello 返回 offer,reply 返回登录票据与主机标签。
+func servePublicPAKE(w http.ResponseWriter, r *http.Request, remoteMgr *RemoteManager, sess *hostActivePubSession, clientKey, transportTag string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	fail := func(status int, msg string) {
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(map[string]any{"v": remotePAKEVersion, "ok": false, "error": msg})
+	}
+	binding := sess.channelBinding()
+	switch {
+	case r.Method != http.MethodPost:
+		fail(http.StatusMethodNotAllowed, "请求格式无效")
+		return
+	case remoteMgr == nil || !remoteMgr.IsRunning() || len(binding) == 0:
+		fail(http.StatusServiceUnavailable, "目标设备尚未开启远程被控")
+		return
+	}
+	var req pakeMessage
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil || req.Version != remotePAKEVersion {
+		fail(http.StatusBadRequest, errPAKEInvalid.Error())
+		return
+	}
+	if req.Nonce != "" {
+		run, offer, err := remoteMgr.beginAccessPAKE(req.pakeHello, pakeChannelTunnel, binding)
+		if err != nil {
+			fail(http.StatusBadRequest, err.Error())
+			return
+		}
+		sess.setPAKERun(run)
+		_ = json.NewEncoder(w).Encode(offer)
+		return
+	}
+	att, result, _ := remoteMgr.finishAccessPAKE(r.Context(), clientKey, sess.takePAKERun(), pakeReply{Version: req.Version, Temp: req.Temp, Perm: req.Perm})
+	if !att.ok {
+		status := http.StatusForbidden
+		if att.busy || att.lockedSecs > 0 {
+			status = http.StatusTooManyRequests
+		}
+		fail(status, att.message())
+		return
+	}
+	sess.markAuthed()
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"v": remotePAKEVersion, "ok": true, "path": "/t/" + att.ticket, "transport": transportTag,
+		"kind": result.Kind, "tag": result.Tag,
 	})
 }
 
@@ -684,7 +724,23 @@ type hostActivePubSession struct {
 	httpSrv       *http.Server
 	binding       []byte
 	authed        bool
+	pake          *pakeHostRun // 尚未使用的一次口令校验
 	createdAt     time.Time
+}
+
+func (s *hostActivePubSession) setPAKERun(run *pakeHostRun) {
+	s.mu.Lock()
+	s.pake = run
+	s.mu.Unlock()
+}
+
+// takePAKERun 取出后即失效,同一次 offer 不能重复尝试。
+func (s *hostActivePubSession) takePAKERun() *pakeHostRun {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	run := s.pake
+	s.pake = nil
+	return run
 }
 
 // markAuthed / channelBinding 允许在 nil 上调用(组网通道没有公网隧道对象)。
@@ -1298,7 +1354,7 @@ func (p *PublicRemoteManager) runHostSignalOnce(ctx context.Context) (bool, erro
 			ws := p.webSess[m.SessionID]
 			p.mu.Unlock()
 			if ws != nil {
-				go p.handleHostWebOffer(ctx, ws, m.SDP, m.Codec)
+				go p.handleHostWebOffer(ctx, ws, m.SDP, m.Codec, m.Payload)
 			} else if s != nil {
 				go p.handleHostOffer(s, m.SDP)
 			}
@@ -1938,14 +1994,25 @@ func (p *PublicRemoteManager) dialPublicSession(ctx context.Context, targetCode 
 // authenticates via either Ed25519 same-account challenge-response (when target is a same-account peer with
 // SameAccountNoCode enabled) or temporary/permanent code against /sr-auth, and returns a local loopback URL.
 func (p *PublicRemoteManager) PreparePublicEmbedURL(ctx context.Context, targetCode, code string, sameAccount ...*sameAccountAuthSpec) (string, bool, string, error) {
+	var opts publicAuthOptions
+	if len(sameAccount) > 0 {
+		opts.SameAccount = sameAccount[0]
+	}
+	return p.preparePublicEmbed(ctx, targetCode, code, opts)
+}
+
+type publicAuthOptions struct {
+	SameAccount *sameAccountAuthSpec
+	// AllowLegacyHost 表示用户已看过提示,同意把验证码原文发给无法核实身份的旧版主机。
+	AllowLegacyHost bool
+}
+
+func (p *PublicRemoteManager) preparePublicEmbed(ctx context.Context, targetCode, code string, opts publicAuthOptions) (string, bool, string, error) {
 	norm := normalizePublicDeviceCode(targetCode)
 	if len(norm) < 6 {
 		return "", false, "", errors.New("请输入有效的 8 位设备 ID")
 	}
-	var sa *sameAccountAuthSpec
-	if len(sameAccount) > 0 {
-		sa = sameAccount[0]
-	}
+	sa := opts.SameAccount
 
 	// Cross-account / unknown targets ALWAYS require a verification code — prompt BEFORE dialing P2P/Relay
 	// so cancelling the modal never leaks an idle relay or WebRTC PeerConnection!
@@ -2101,46 +2168,124 @@ func (p *PublicRemoteManager) PreparePublicEmbedURL(ctx context.Context, targetC
 		return "", true, bridge.transport, nil
 	}
 
-	bodyBytes, _ := json.Marshal(map[string]string{"code": code})
-	authReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+bridge.localAddr+"/sr-auth", bytes.NewReader(bodyBytes))
-	authReq.Header.Set("Content-Type", "application/json")
-	resp, err := cli.Do(authReq)
+	// 主机身份已由设备密钥证明时,即使对方不支持 PAKE,发送验证码也是安全的
+	hostVerified := sa != nil && len(sa.PeerPublicKey) == ed25519.PublicKeySize && meta.ProofVersion >= remoteProofVersion
+	path, needCode, err := p.authenticateWithCode(ctx, cli, bridge, norm, code, hostVerified || opts.AllowLegacyHost)
 	if err != nil {
-		evictBridge()
-		return "", false, bridge.transport, fmt.Errorf("验证码校验通信失败: %w", err)
+		if !needCode {
+			evictBridge()
+		}
+		return "", needCode, bridge.transport, err
 	}
-	rawResp, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	resp.Body.Close()
+	return "http://" + bridge.localAddr + path, false, bridge.transport, nil
+}
 
-	if resp.StatusCode == http.StatusOK {
-		var authRes struct {
-			OK   bool   `json:"ok"`
-			Path string `json:"path"`
-		}
-		if json.Unmarshal(rawResp, &authRes) == nil && authRes.OK && authRes.Path != "" {
-			return "http://" + bridge.localAddr + authRes.Path, false, bridge.transport, nil
-		}
+// postBridgeJSON 向隧道对端发送 JSON 请求。
+func postBridgeJSON(ctx context.Context, cli *http.Client, bridge *publicViewerBridge, path string, body any) (int, []byte, error) {
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return 0, nil, err
 	}
-	if resp.StatusCode >= 500 {
-		// Upstream tunnel/host failed (502/503/504) — evict broken bridge instead of keeping stale cache
-		evictBridge()
-		var authErr struct {
-			Error string `json:"error"`
-		}
-		_ = json.Unmarshal(rawResp, &authErr)
-		msg := strings.TrimSpace(authErr.Error)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+bridge.localAddr+path, bytes.NewReader(raw))
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := cli.Do(req)
+	if err != nil {
+		return 0, nil, fmt.Errorf("验证码校验通信失败: %w", err)
+	}
+	defer resp.Body.Close()
+	out, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	return resp.StatusCode, out, nil
+}
+
+// bridgeAuthError 解析登录失败响应。返回的 needCode 为 false 时说明隧道已不可用。
+func bridgeAuthError(status int, raw []byte) (needCode bool, err error) {
+	var body struct {
+		Error string `json:"error"`
+	}
+	_ = json.Unmarshal(raw, &body)
+	msg := strings.TrimSpace(body.Error)
+	if status >= 500 {
 		if msg == "" {
 			msg = "远端主机通道已断开，请重试连接"
 		}
-		return "", false, bridge.transport, errors.New(msg)
+		return false, errors.New(msg)
 	}
-	var authErr struct {
-		Error string `json:"error"`
-	}
-	_ = json.Unmarshal(rawResp, &authErr)
-	msg := strings.TrimSpace(authErr.Error)
 	if msg == "" {
 		msg = "验证码校验未通过"
 	}
-	return "", true, bridge.transport, errors.New(msg)
+	return true, errors.New(msg)
+}
+
+// authenticateWithCode 用验证码或永久密码登录,返回登录路径。新版主机使用 PAKE;
+// 对方不支持时,只有 allowPlain 才发送原文,否则返回 errRemoteLegacyHost。
+func (p *PublicRemoteManager) authenticateWithCode(ctx context.Context, cli *http.Client, bridge *publicViewerBridge, deviceCode, code string, allowPlain bool) (path string, needCode bool, err error) {
+	hello := newPAKEHello()
+	status, raw, err := postBridgeJSON(ctx, cli, bridge, "/sr-pake", hello)
+	if err != nil {
+		return "", false, err
+	}
+	pinKey := remotePAKEPinKey(deviceCode)
+	var offer pakeOffer
+	if status >= 500 {
+		needCode, err = bridgeAuthError(status, raw)
+		return "", needCode, err
+	}
+	if json.Unmarshal(raw, &offer) != nil || offer.Version != remotePAKEVersion {
+		if p.pins.pinned(pinKey) {
+			return "", false, errRemotePeerDowngrade
+		}
+		if !allowPlain {
+			return "", true, errRemoteLegacyHost
+		}
+		return p.authenticatePlainCode(ctx, cli, bridge, code)
+	}
+	if status != http.StatusOK {
+		needCode, err = bridgeAuthError(status, raw)
+		return "", needCode, err
+	}
+
+	run, reply, err := answerPAKEOffer(hello, offer, code, deviceCode, pakeChannelTunnel, bridge.binding)
+	if err != nil {
+		return "", false, err
+	}
+	status, raw, err = postBridgeJSON(ctx, cli, bridge, "/sr-pake", reply)
+	if err != nil {
+		return "", false, err
+	}
+	if status != http.StatusOK {
+		needCode, err = bridgeAuthError(status, raw)
+		return "", needCode, err
+	}
+	var res struct {
+		pakeResult
+		OK   bool   `json:"ok"`
+		Path string `json:"path"`
+	}
+	if json.Unmarshal(raw, &res) != nil || !res.OK || !strings.HasPrefix(res.Path, "/t/") {
+		return "", false, errRemotePeerUnproven
+	}
+	if _, ok := run.confirm(res.pakeResult); !ok {
+		return "", false, errRemotePeerUnproven
+	}
+	p.pins.pin(pinKey)
+	return res.Path, false, nil
+}
+
+func (p *PublicRemoteManager) authenticatePlainCode(ctx context.Context, cli *http.Client, bridge *publicViewerBridge, code string) (string, bool, error) {
+	status, raw, err := postBridgeJSON(ctx, cli, bridge, "/sr-auth", map[string]string{"code": code})
+	if err != nil {
+		return "", false, err
+	}
+	var res struct {
+		OK   bool   `json:"ok"`
+		Path string `json:"path"`
+	}
+	if status == http.StatusOK && json.Unmarshal(raw, &res) == nil && res.OK && res.Path != "" {
+		return res.Path, false, nil
+	}
+	needCode, err := bridgeAuthError(status, raw)
+	return "", needCode, err
 }

@@ -16,6 +16,9 @@ export async function apiGet<T>(path: string): Promise<T> {
   return (await res.json()) as T;
 }
 
+/** 对方客户端版本旧,需用户确认后才会把验证码原文发给它(以 allowLegacyHost 重试)。 */
+export class LegacyHostError extends Error {}
+
 export async function apiPost<T extends Record<string, unknown> = Record<string, unknown>>(
   path: string,
   body?: Record<string, unknown>,
@@ -43,7 +46,7 @@ export async function apiPost<T extends Record<string, unknown> = Record<string,
         : rawText.trim() && rawText.trim().length < 200
           ? rawText.trim()
           : `请求失败 (${res.status})`;
-    throw new Error(errMsg);
+    throw data.legacyHost === true ? new LegacyHostError(errMsg) : new Error(errMsg);
   }
   return data as T;
 }

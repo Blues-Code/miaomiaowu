@@ -31,7 +31,7 @@ type nativeViewerSession struct {
 	id                   string
 	peer                 string
 	remoteAddr           string
-	conn                 *websocket.Conn
+	conn                 viewerWSConn
 	extSendJSON          func(any)
 	onClose              func()
 	ctx                  context.Context
@@ -1585,7 +1585,7 @@ func (h *nativeRemoteHost) AddExternalWebSession(parentCtx context.Context, peer
 
 // ServeAuthenticatedRelayWS binds an already-authenticated 443 WSS relay connection directly
 // into the native remote host capture/input loop for mobile browsers behind strict symmetric NATs.
-func (h *nativeRemoteHost) ServeAuthenticatedRelayWS(parentCtx context.Context, conn *websocket.Conn, peer string) {
+func (h *nativeRemoteHost) ServeAuthenticatedRelayWS(parentCtx context.Context, conn viewerWSConn, peer string) {
 	conn.SetReadLimit(2 << 20)
 	sctx, cancel := context.WithCancel(parentCtx)
 	sess := &nativeViewerSession{
@@ -1942,7 +1942,7 @@ func (h *nativeRemoteHost) removeSessionWithClose(sid string, closeCode websocke
 		}
 		// Flush RFC 6455 close frame BEFORE canceling sctx (otherwise coder/websocket aborts TCP
 		// before writing 4001), and do it asynchronously so a blackholed peer cannot block DisconnectAllSessions.
-		go func(c *websocket.Conn, cancel context.CancelFunc) {
+		go func(c viewerWSConn, cancel context.CancelFunc) {
 			if c != nil {
 				_ = c.Close(closeCode, closeReason)
 			}
@@ -1974,7 +1974,7 @@ func (h *nativeRemoteHost) removeSessionWithClose(sid string, closeCode websocke
 	}
 }
 
-func (h *nativeRemoteHost) sendJSON(ctx context.Context, conn *websocket.Conn, v any) {
+func (h *nativeRemoteHost) sendJSON(ctx context.Context, conn viewerWSConn, v any) {
 	if conn == nil {
 		return
 	}

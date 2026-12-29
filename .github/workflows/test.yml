@@ -71,6 +71,10 @@ jobs:
         working-directory: miaomiaowu
         run: npx tsc -b
 
+      - name: Remote access code exchange test
+        working-directory: miaomiaowu
+        run: npm run test:pake
+
   agent-ui:
     name: Agent UI typecheck and test
     runs-on: ubuntu-latest
