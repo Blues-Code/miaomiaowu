@@ -24,8 +24,8 @@ function keepDistPlaceholder(): Plugin {
 }
 
 // 内容安全策略写进 index.html 而不是响应头:面板有 Go 内嵌和 Caddy 静态两种托管方式,
-// 放在页面里两边自动一致,内联脚本的哈希也由构建时算出。登录令牌存在 JS 可读的 cookie 里,
-// 一旦页面能执行注入的脚本就等于账号被盗,所以脚本只允许本站文件和 Turnstile。
+// 放在页面里两边自动一致,内联脚本的哈希也由构建时算出。登录令牌脚本读不到,
+// 但注入的脚本仍能以登录者身份操作面板,所以脚本只允许本站文件和 Turnstile。
 function contentSecurityPolicy(): Plugin {
   return {
     name: 'mmw-content-security-policy',

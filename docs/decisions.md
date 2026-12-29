@@ -38,3 +38,7 @@
 - IP 归属地由服务端查询（`/api/admin/geoip`），令牌来自环境变量 `IPINFO_TOKEN` | 写在网页里的令牌谁都能拿走 | 2026-12-30
 - Windows 客户端固定装在 `Program Files\CloudRealm\app`，不再提供自选目录；安装需管理员确认一次，日常仍以普通用户身份运行。静默更新由计划任务 `CloudRealmUpdate`（SYSTEM）完成：客户端把发布包放进 `ProgramData\CloudRealm\update`，任务验签且版本更新才安装；任务不可用时才弹管理员确认 | 装在用户目录时，同一用户的任何程序都能替换它，等它下次开 TUN 就得到管理员权限；更新目录人人可写，所以里面的内容一律不信 | 2026-12-30
 - 旧版 Windows 客户端在用户手动更新、运行 `upgrade.ps1` 或新安装包时迁到上述目录，后台自动更新仍在原地；旧位置的程序启动时发现已装好同版或更新的程序就转交给它，旧文件由新程序删除。`install.ps1` 是唯一含验签代码的 PowerShell 脚本，`upgrade.ps1` 只调用它 | 后台突然弹管理员确认会让人不敢点；验签代码只留一份 | 2026-12-30
+- 服务器端脚本只留 `smartrealm/ops/server` 一份（含 `pool.js`），旧目录 `smartrealm/server` 删除；部署前用 `ops/check-deployed.sh` 只读核对线上版本 | 两份内容不一致，容易部署错；后端依赖的 `/run/smartrealm-follow` 只有这一份提供 | 2026-12-30
+- 节点页和订阅文件页拆到 `components/nodes`、`components/subscribe-files`：每类操作一个 `use-*` 钩子，由 `use-*-page` 汇总后传给各组件；不依赖界面的逻辑放 `model.ts`、`nodes-config.ts` | 单文件近万行，改一处容易影响别处 | 2026-12-30
+- 前端用 vitest 测试：页面测试经 `src/test/page.tsx` 打开整个页面，接口和时钟都是模拟的，断言发出的请求；CI 用 Node 24 | 核心页面原来没有测试；真实计时器会让结果不稳定；Node 20 已停止维护，vitest 5 也不支持 | 2026-12-30
+- `docker-compose.yml` 默认从本仓库构建，`MMW_IMAGE` 可换成自己发布的镜像 | 上游镜像不含本仓库的改动 | 2026-12-30

@@ -119,7 +119,7 @@ export interface ProxyGroupFormState {
 export function keywordsToRegex(keywords: string): string {
   if (!keywords.trim()) return ''
   return keywords
-    .split(/[,，]/)
+    .split(/[,，](?!\d*\})/) // 不拆正则次数范围 {2,} 里的逗号
     .map(k => k.trim())
     .filter(k => k.length > 0)
     .join('|')

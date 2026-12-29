@@ -52,14 +52,14 @@ jobs:
         run: go test ./...
 
   web:
-    name: Web panel typecheck
+    name: Web panel typecheck and test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '24'
           cache: 'npm'
           cache-dependency-path: miaomiaowu/package-lock.json
 
@@ -70,6 +70,10 @@ jobs:
       - name: Typecheck
         working-directory: miaomiaowu
         run: npx tsc -b
+
+      - name: Test
+        working-directory: miaomiaowu
+        run: npm test
 
       - name: Remote access code exchange test
         working-directory: miaomiaowu
@@ -83,7 +87,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '24'
           cache: 'npm'
           cache-dependency-path: smartrealm/agent-ui/package-lock.json
 
@@ -109,10 +113,10 @@ jobs:
         with:
           python-version: '3.12'
 
-      # test_usage.py 与 smartrealm/server 的用例要用 node 执行 pool.js
+      # test_usage.py 与 test_pool.cjs 要用 node 执行 pool.js
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '24'
 
       - name: Install dependencies
         run: pip install cryptography pyflakes
@@ -128,8 +132,6 @@ jobs:
         working-directory: smartrealm/ops/server
         run: python -m unittest discover -p 'test_*.py'
 
-      - name: Test pool template and legacy services
-        working-directory: smartrealm/server
-        run: |
-          for f in *.cjs; do node "$f"; done
-          for f in test_*.py; do python "$f"; done
+      - name: Test subscription script template
+        working-directory: smartrealm/ops/server
+        run: node test_pool.cjs

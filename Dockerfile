@@ -1,6 +1,6 @@
 # Build stage for frontend
 # 前端产物与目标架构无关,固定在构建机原生架构上跑,避免 arm64 下走 QEMU 模拟
-FROM --platform=$BUILDPLATFORM node:20-slim AS frontend-builder
+FROM --platform=$BUILDPLATFORM node:24-slim AS frontend-builder
 
 WORKDIR /app
 
