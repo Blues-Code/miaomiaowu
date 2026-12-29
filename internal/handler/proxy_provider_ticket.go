@@ -231,6 +231,28 @@ func (h *SubscriptionHandler) signProxyProviderURLs(r *http.Request, data []byte
 	return data
 }
 
+// removeProviderTokens 在保存订阅文件前,把引用本站代理集合的地址改成相对路径并去掉用户 token。
+// 下发时 signProxyProviderURLs 会补全域名并签发票据;指向其他站点的地址原样保留。
+func removeProviderTokens(r *http.Request, repo *storage.TrafficRepository, data []byte) []byte {
+	if !bytes.Contains(data, []byte(proxyProviderPath)) {
+		return data
+	}
+	return proxyProviderURLPattern.ReplaceAllFunc(data, func(match []byte) []byte {
+		m := proxyProviderURLPattern.FindSubmatch(match)
+		q, err := url.ParseQuery(strings.TrimPrefix(string(m[3]), "?"))
+		if err != nil || !q.Has("token") {
+			return match
+		}
+		if u, err := url.Parse(string(m[1])); err != nil || (u.Host != "" && !strings.EqualFold(u.Host, requestHost(r))) {
+			// 域名不同也可能是本站的另一个入口:带着本站有效 token 就按本站处理。
+			if _, err := repo.ValidateUserToken(r.Context(), q.Get("token")); err != nil {
+				return match
+			}
+		}
+		return []byte(proxyProviderPath + string(m[2]))
+	})
+}
+
 func requestHost(r *http.Request) string {
 	if host := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); host != "" {
 		return host

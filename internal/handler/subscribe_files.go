@@ -307,7 +307,7 @@ func (h *subscribeFilesHandler) handleImport(w http.ResponseWriter, r *http.Requ
 	}
 
 	filePath := filepath.Join(subscribesDir, filename)
-	if err := os.WriteFile(filePath, body, 0644); err != nil {
+	if err := os.WriteFile(filePath, removeProviderTokens(r, h.repo, body), 0644); err != nil {
 		writeError(w, http.StatusInternalServerError, errors.New("保存订阅文件失败"))
 		return
 	}
@@ -402,7 +402,7 @@ func (h *subscribeFilesHandler) handleUpload(w http.ResponseWriter, r *http.Requ
 
 		// 覆写物理文件
 		filePath := filepath.Join(subscribesDir, existing.Filename)
-		if err := os.WriteFile(filePath, content, 0644); err != nil {
+		if err := os.WriteFile(filePath, removeProviderTokens(r, h.repo, content), 0644); err != nil {
 			writeError(w, http.StatusInternalServerError, errors.New("保存订阅文件失败"))
 			return
 		}
@@ -450,7 +450,7 @@ func (h *subscribeFilesHandler) handleUpload(w http.ResponseWriter, r *http.Requ
 	}
 
 	filePath := filepath.Join(subscribesDir, filename)
-	if err := os.WriteFile(filePath, content, 0644); err != nil {
+	if err := os.WriteFile(filePath, removeProviderTokens(r, h.repo, content), 0644); err != nil {
 		writeError(w, http.StatusInternalServerError, errors.New("保存订阅文件失败"))
 		return
 	}
@@ -991,7 +991,7 @@ func (h *subscribeFilesHandler) handleCreateFromConfig(w http.ResponseWriter, r 
 	}
 
 	filePath := filepath.Join(subscribesDir, filename)
-	if err := os.WriteFile(filePath, []byte(fixedContent), 0644); err != nil {
+	if err := os.WriteFile(filePath, removeProviderTokens(r, h.repo, []byte(fixedContent)), 0644); err != nil {
 		writeError(w, http.StatusInternalServerError, errors.New("保存订阅文件失败"))
 		return
 	}
@@ -1146,7 +1146,7 @@ func (h *subscribeFilesHandler) handleUpdateContent(w http.ResponseWriter, r *ht
 	}
 
 	// 直接保存前端发送的内容（已经过前端修复，保持字段顺序）
-	contentToSave := RemoveUnicodeEscapeQuotes(req.Content)
+	contentToSave := string(removeProviderTokens(r, h.repo, []byte(RemoveUnicodeEscapeQuotes(req.Content))))
 
 	// 记录警告信息（如果有）
 	for _, issue := range validationResult.Issues {

@@ -229,6 +229,7 @@ func (h *RuleEditorHandler) handleUpdate(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
+	payload.Content = string(removeProviderTokens(r, h.repo, []byte(payload.Content)))
 	if err := os.WriteFile(resolved, []byte(payload.Content), 0o644); err != nil {
 		http.Error(w, "写入规则文件失败", http.StatusInternalServerError)
 		return

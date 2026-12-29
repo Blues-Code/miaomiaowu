@@ -294,3 +294,40 @@ func TestProviderPreviewWithPanelSession(t *testing.T) {
 		}
 	}
 }
+
+func TestSavedFileKeepsNoProviderToken(t *testing.T) {
+	f := newProviderFixture(t)
+	r := httptest.NewRequest(http.MethodPut, "https://panel.example/x", nil)
+	save := func(s string) string { return string(removeProviderTokens(r, f.repo, []byte(s))) }
+	bare := fmt.Sprintf("url: /api/proxy-provider/%d", f.configID)
+	for _, in := range []string{
+		fmt.Sprintf("url: https://panel.example/api/proxy-provider/%d?token=%s", f.configID, f.bossToken),
+		fmt.Sprintf("url: https://mirror.example/api/proxy-provider/%d?token=%s", f.configID, f.bossToken),
+		fmt.Sprintf("url: https://panel.example/api/proxy-provider/%d?token=", f.configID),
+		bare,
+	} {
+		if got := save(in); got != bare {
+			t.Errorf("%s 保存为 %s", in, got)
+		}
+	}
+	other := "url: https://other.example/api/proxy-provider/9?token=abc"
+	if got := save(other); got != other {
+		t.Errorf("其他站点的地址应保持原样: %s", got)
+	}
+
+	// 改成相对路径后,订阅仍能拿到可用的代理集合地址。
+	writeProviderFile(t, f.subDir, strings.TrimPrefix(bare, "url: "))
+	h := NewSubscriptionHandlerConcrete(f.repo, f.subDir)
+	phone := newPhone(t, f.repo, f.subDir, f.fid, "")
+	req := httptest.NewRequest(http.MethodGet, "https://panel.example/x", nil)
+	req = req.WithContext(withSubAuthInfo(req.Context(), subAuthInfo{AuthKind: "mobile_device", DeviceID: phone.ID, AllowedFID: f.fid}))
+	path := filepath.Join(f.subDir, "alice.yaml")
+	raw, _ := os.ReadFile(path)
+	m := providerURLLine.FindSubmatch(h.signProxyProviderURLs(req, raw, path, "alice", f.fid))
+	if m == nil {
+		t.Fatal("没有代理集合地址")
+	}
+	if w := f.get(string(m[1])); w.Code != http.StatusOK {
+		t.Fatalf("票据不可用: %d %s", w.Code, w.Body.String())
+	}
+}
