@@ -7,8 +7,12 @@ on:
   workflow_dispatch:
 
 jobs:
-  lint-and-test:
-    name: Lint and Test
+  test:
+    name: Test
+    uses: ./.github/workflows/test.yml
+
+  lint:
+    name: Lint
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -58,7 +62,7 @@ jobs:
 
   build:
     name: Build Binaries
-    needs: lint-and-test
+    needs: [test, lint]
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -116,7 +120,7 @@ jobs:
 
   docker:
     name: Build and Push Docker Image
-    needs: lint-and-test
+    needs: [test, lint]
     runs-on: ubuntu-latest
     permissions:
       contents: read

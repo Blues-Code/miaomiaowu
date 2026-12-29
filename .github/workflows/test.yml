@@ -1,0 +1,110 @@
+name: Test
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+  # 供 build.yml 在发版前复用
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    name: Go (${{ matrix.module }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - module: .
+            os: ubuntu-latest
+          # 托盘与原生被控端只有 macOS / Windows 实现,Linux 是空壳,相关用例必须在 macOS 上跑
+          - module: smartrealm/agent
+            os: macos-latest
+          - module: smartrealm/relay
+            os: ubuntu-latest
+          - module: smartrealm/signal
+            os: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+          cache: true
+          cache-dependency-path: ${{ matrix.module }}/go.sum
+
+      # 前端产物不入库,而 internal/web 的测试需要 index.html,放一个占位文件
+      - name: Stub embedded frontend
+        if: matrix.module == '.'
+        run: echo '<!doctype html><title>ci</title>' > internal/web/dist/index.html
+
+      - name: Vet
+        working-directory: ${{ matrix.module }}
+        run: go vet ./...
+
+      - name: Test
+        working-directory: ${{ matrix.module }}
+        run: go test ./...
+
+  web:
+    name: Web panel typecheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: miaomiaowu/package-lock.json
+
+      - name: Install dependencies
+        working-directory: miaomiaowu
+        run: npm ci
+
+      - name: Typecheck
+        working-directory: miaomiaowu
+        run: npx tsc -b
+
+  agent-ui:
+    name: Agent UI typecheck and test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: smartrealm/agent-ui/package-lock.json
+
+      - name: Install dependencies
+        working-directory: smartrealm/agent-ui
+        run: npm ci
+
+      - name: Typecheck
+        working-directory: smartrealm/agent-ui
+        run: npm run typecheck
+
+      - name: Test
+        working-directory: smartrealm/agent-ui
+        run: npm test
+
+  ops:
+    name: Ops server (Python)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Test
+        working-directory: smartrealm/ops/server
+        run: python -m unittest discover -p 'test_*.py'
