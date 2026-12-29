@@ -74,6 +74,8 @@ interface FleetEntry {
   version: string
   engineMode: string
   meshIp: string
+  exitIP: string
+  localIP: string
   hasOwnRate: boolean
   rateUp: number
   rateDown: number
@@ -276,6 +278,8 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
             version: '订阅直连',
             engineMode: 'sub',
             meshIp: '',
+            exitIP: '',
+            localIP: '',
             hasOwnRate: true,
             rateUp: rUp,
             rateDown: rDown,
@@ -309,6 +313,8 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
           version: d.agentVersion || acc?.agentVersion || '',
           engineMode: acc?.engineMode || '',
           meshIp: acc?.meshIp || '',
+          exitIP: (d.ip || '').trim(),
+          localIP: (acc?.ip || '').trim(),
           hasOwnRate: hasOwnRate || devList.length === 1,
           rateUp: online ? ownUp : 0,
           rateDown: online ? ownDown : 0,
@@ -1089,6 +1095,14 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
             </div>
           </div>
 
+          <div className={s.streamColHead}>
+            <span>轨道</span>
+            <span>目标域名 / 进程与规则</span>
+            <span>转发链路</span>
+            <span>最终出口 IP</span>
+            <span className='text-right'>流量</span>
+          </div>
+
           <div className={s.streamList}>
             {streamMode === 'live' ? (
               displayLiveConns.length === 0 ? (
@@ -1098,7 +1112,37 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
               ) : (
                 displayLiveConns.map((c) => {
                   const tk = classifyConnTrack(c)
-                  const chainPath = [...(c.chains || [])].reverse().slice(0, 2).join(' → ')
+                  const chains = c.chains || []
+                  const leafRaw = chains[0] || ''
+                  const leafClean = formatRelayCompact(
+                    leafRaw.replace(/\s*→\s*SSFP.*$/i, ''),
+                    22,
+                  )
+                  const chainDisplay =
+                    tk === 'direct'
+                      ? 'DIRECT · 零绕路'
+                      : tk === 'reject'
+                        ? 'REJECT · 网络锁拦截'
+                        : tk === 'guard'
+                          ? `${chains.some((x) => x.toUpperCase().includes('SSFP')) ? 'SSFP · ' : ''}${leafClean || formatRelayCompact(activeLiveDev?.node || '固定家宽', 22)}`
+                          : `SR-FAST → ${leafClean || '单跳节点'}`
+                  const egressLabel =
+                    tk === 'guard'
+                      ? activeLiveDev?.exitIP || exitIP || '固定家宽'
+                      : tk === 'direct'
+                        ? activeLiveDev?.localIP || activeLiveDev?.isp || '本机宽带直出'
+                        : tk === 'fast'
+                          ? `单跳 · ${formatRelayCompact(leafRaw, 14) || '机场出口'}`
+                          : '已阻断'
+                  const egressTitle =
+                    tk === 'guard'
+                      ? `固定家宽最终出口 IP：${egressLabel}（经 ${leafRaw || activeLiveDev?.node || '中转'} 落地）`
+                      : tk === 'direct'
+                        ? `本机宽带直出出口：${egressLabel}${activeLiveDev?.region ? ` (${activeLiveDev.region} ${activeLiveDev.isp})` : ''}`
+                        : tk === 'fast'
+                          ? `极速单跳出口节点：${cleanRelayName(leafRaw)}${c.dstIp ? ` → 目标 ${c.dstIp}` : ''}`
+                          : '网络锁已拦截偏离流量'
+                  const showDstIp = Boolean(c.dstIp && c.host && c.dstIp !== c.host)
                   return (
                     <div key={c.id} className={s.streamRow}>
                       <span className={s.trackChip} data-track={tk}>
@@ -1108,14 +1152,22 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
                         <div className='truncate font-mono font-bold text-foreground'>
                           {c.host || c.dstIp}
                           {c.dstPort ? <span className='text-muted-foreground'>:{c.dstPort}</span> : null}
+                          {showDstIp ? (
+                            <span className='ml-1.5 text-[10px] font-normal text-muted-foreground'>
+                              ({c.dstIp})
+                            </span>
+                          ) : null}
                         </div>
                         <div className='truncate text-[10.5px] text-muted-foreground'>
                           {c.process || '系统进程'} · {c.rule || '智能分流'}
                           {c.rulePayload ? `(${c.rulePayload})` : ''}
                         </div>
                       </div>
-                      <div className='truncate font-mono text-[10.5px] text-primary' title={chainPath}>
-                        {chainPath || '—'}
+                      <div className='truncate font-mono text-[10.5px] text-primary' title={chains.slice().reverse().join(' → ')}>
+                        {chainDisplay}
+                      </div>
+                      <div className={s.egressChip} data-track={tk} title={egressTitle}>
+                        {egressLabel}
                       </div>
                       <div className='text-right font-mono text-[11px] font-bold text-emerald-600 dark:text-emerald-400'>
                         {fmtBytes(c.upload + c.download)}
@@ -1136,8 +1188,11 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
                       {(d.processes || []).slice(0, 3).join(', ') || '多进程'} · {d.lastRule || '智能分流'}
                     </div>
                   </div>
-                  <div className='text-right font-mono text-[10.5px] text-muted-foreground'>
-                    {fmtNum(d.hitCount)} 次
+                  <div className='truncate font-mono text-[10.5px] text-muted-foreground'>
+                    {fmtNum(d.hitCount)} 次采样
+                  </div>
+                  <div className={s.egressChip} data-track={d.track}>
+                    {d.track === 'guard' ? exitIP : '单跳直出'}
                   </div>
                   <div
                     className='text-right font-mono text-[11px] font-bold'
@@ -1308,7 +1363,7 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
                 <span className='truncate font-semibold text-amber-700 dark:text-amber-300'>{al.title}</span>
               </div>
             ))}
-            {props.recentEvents.slice(0, 6).map((ev, i) => (
+            {props.recentEvents.slice(0, 18).map((ev, i) => (
               <div key={`${ev.time}-${i}`} className={s.eventRow}>
                 <span className='truncate text-foreground'>
                   {ev.title}{' '}

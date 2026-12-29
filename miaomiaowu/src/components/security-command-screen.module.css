@@ -220,8 +220,9 @@
   padding: 13px 16px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
+  min-height: 0;
   box-shadow: var(--sr-shadow-sm, 0 4px 16px -8px rgba(20, 42, 54, 0.09));
 }
 
@@ -338,9 +339,11 @@
   position: relative;
   z-index: 2;
   display: grid;
-  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr) minmax(0, 1.05fr);
+  grid-template-columns: minmax(0, 1.65fr) minmax(0, 0.98fr) minmax(0, 1.02fr);
   gap: 12px;
-  flex: 1;
+  flex: 1 1 auto;
+  min-height: 360px;
+  align-items: stretch;
 }
 
 @media (max-width: 1280px) {
@@ -388,27 +391,80 @@
   box-shadow: 0 1px 4px rgba(20, 42, 54, 0.10);
 }
 
+.streamColHead {
+  display: grid;
+  grid-template-columns: 68px minmax(0, 1.45fr) minmax(0, 0.95fr) 128px 66px;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 10px 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--muted-foreground);
+  border-bottom: 1px solid color-mix(in oklab, var(--border) 65%, transparent);
+}
+
 .streamList {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  max-height: 320px;
+  gap: 5px;
+  flex: 1 1 0;
+  min-height: 260px;
+  max-height: 520px;
   overflow-y: auto;
-  padding: 2px 3px 12px 0;
+  padding: 2px 3px 8px 0;
 }
 
 .streamRow {
   display: grid;
-  grid-template-columns: 74px minmax(0, 1.25fr) minmax(0, 0.95fr) 86px;
+  grid-template-columns: 68px minmax(0, 1.45fr) minmax(0, 0.95fr) 128px 66px;
   align-items: center;
   gap: 8px;
-  padding: 8px 10px;
+  padding: 6px 10px;
   flex-shrink: 0;
   border-radius: 9px;
   background: color-mix(in oklab, var(--sr-surface-subtle, var(--muted)) 62%, var(--card));
   border: 1px solid var(--border);
   font-size: 11.5px;
   transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.egressChip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 128px;
+}
+
+.egressChip[data-track='guard'] {
+  background: var(--sr-teal-soft, rgba(13, 148, 136, 0.12));
+  color: var(--sr-teal, #0d9488);
+  border: 1px solid color-mix(in oklab, var(--sr-teal, #0d9488) 32%, transparent);
+}
+
+.egressChip[data-track='fast'] {
+  background: var(--sr-accent-soft, rgba(31, 111, 139, 0.10));
+  color: var(--primary);
+  border: 1px solid color-mix(in oklab, var(--primary) 28%, transparent);
+}
+
+.egressChip[data-track='direct'] {
+  background: color-mix(in oklab, var(--chart-4, #6d4fc2) 10%, transparent);
+  color: var(--chart-4, #6d4fc2);
+  border: 1px solid color-mix(in oklab, var(--chart-4, #6d4fc2) 26%, transparent);
+}
+
+.egressChip[data-track='reject'] {
+  background: var(--sr-danger-soft, rgba(200, 51, 51, 0.12));
+  color: var(--sr-danger, #c83333);
+  border: 1px solid color-mix(in oklab, var(--sr-danger, #c83333) 30%, transparent);
 }
 
 .streamRow:hover {
@@ -454,10 +510,12 @@
 .fleetList {
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  max-height: 320px;
+  gap: 6px;
+  flex: 1 1 0;
+  min-height: 260px;
+  max-height: 520px;
   overflow-y: auto;
-  padding: 2px 3px 12px 0;
+  padding: 2px 3px 8px 0;
 }
 
 .fleetRow {
@@ -486,15 +544,19 @@
 
 .waveBox {
   width: 100%;
-  height: 126px;
+  height: 132px;
+  flex-shrink: 0;
 }
 
 .eventMiniList {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  max-height: 170px;
+  gap: 5px;
+  flex: 1 1 0;
+  min-height: 160px;
+  max-height: 360px;
   overflow-y: auto;
+  padding-bottom: 6px;
 }
 
 .eventRow {
@@ -503,6 +565,7 @@
   justify-content: space-between;
   gap: 8px;
   padding: 6px 9px;
+  flex-shrink: 0;
   border-radius: 8px;
   background: color-mix(in oklab, var(--sr-surface-subtle, var(--muted)) 62%, var(--card));
   border: 1px solid var(--border);
