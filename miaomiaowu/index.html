@@ -43,6 +43,8 @@
     <meta name="apple-mobile-web-app-title" content="灵域" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="mmw-pwa" content="__MMW_PWA_ENABLED__" />
+    <meta name="mmw-glass-tone" content="__MMW_GLASS_TONE__" />
+    <meta name="mmw-glass-reduce" content="__MMW_REDUCE_TRANSPARENCY__" />
 
     <!--
       面板壁纸/玻璃色调注入点:服务端把下面这个占位符换成一段 CSS 变量声明
@@ -65,13 +67,16 @@
           document.documentElement.classList.add('theme-glass')
         }
         // 玻璃主题的色调与「降低透明度」是 data 属性(与明暗/主题正交),首屏就要就位,
-        // 否则会先按默认色调渲染一帧再跳变。值由服务端注入(见 internal/web/handler.go);
+        // 否则会先按默认色调渲染一帧再跳变。值由服务端注入到 meta(见 internal/web/handler.go),
+        // 不能注入到这段脚本里:内容安全策略按构建时的哈希放行它,改一个字节就不执行了。
         // dev 模式占位符不被替换,indexOf 守卫会跳过。
-        var tone = '__MMW_GLASS_TONE__'
+        var meta = function (name) {
+          return document.querySelector('meta[name="' + name + '"]').content
+        }
+        var tone = meta('mmw-glass-tone')
         if (tone && tone.indexOf('__MMW_') !== 0)
           document.documentElement.setAttribute('data-glass-tone', tone)
-        var rt = '__MMW_REDUCE_TRANSPARENCY__'
-        if (rt === 'true')
+        if (meta('mmw-glass-reduce') === 'true')
           document.documentElement.setAttribute('data-glass-reduce', 'true')
       })()
     </script>

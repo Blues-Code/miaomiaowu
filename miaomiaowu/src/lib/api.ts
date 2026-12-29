@@ -13,13 +13,9 @@ export const api = axios.create({
   withCredentials: false,
 })
 
+// 面板与接口同源(开发模式由 vite 代理 /api),换端口或经 SSH 隧道访问时也一样
 if (!api.defaults.baseURL && typeof window !== 'undefined' && window.location) {
-  const { protocol, host, hostname } = window.location
-  if (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1') {
-    api.defaults.baseURL = `${protocol}//${hostname}:8080`
-  } else {
-    api.defaults.baseURL = `${protocol}//${host}`
-  }
+  api.defaults.baseURL = window.location.origin
 }
 
 api.interceptors.request.use((config) => {

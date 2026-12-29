@@ -1,3 +1,4 @@
+import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
 import { defineConfig, type Plugin } from 'vite'
@@ -22,11 +23,52 @@ function keepDistPlaceholder(): Plugin {
   }
 }
 
+// 内容安全策略写进 index.html 而不是响应头:面板有 Go 内嵌和 Caddy 静态两种托管方式,
+// 放在页面里两边自动一致,内联脚本的哈希也由构建时算出。登录令牌存在 JS 可读的 cookie 里,
+// 一旦页面能执行注入的脚本就等于账号被盗,所以脚本只允许本站文件和 Turnstile。
+function contentSecurityPolicy(): Plugin {
+  return {
+    name: 'mmw-content-security-policy',
+    apply: 'build',
+    transformIndexHtml: {
+      order: 'post',
+      handler(html) {
+        const hashes = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(
+          ([, code]) =>
+            `'sha256-${crypto.createHash('sha256').update(code).digest('base64')}'`
+        )
+        const turnstile = 'https://challenges.cloudflare.com'
+        const policy = [
+          "default-src 'self'",
+          `script-src 'self' ${hashes.join(' ')} ${turnstile}`,
+          "style-src 'self' 'unsafe-inline'",
+          "font-src 'self' data:",
+          // 壁纸、节点图标、站点图标可以是任意外部地址
+          'img-src * data: blob:',
+          "media-src 'self' blob:",
+          // 连通性检测要访问任意站点;28931 是本机的桌面客户端
+          "connect-src 'self' https: wss: http://127.0.0.1:28931",
+          `frame-src ${turnstile}`,
+          "worker-src 'self'",
+          "object-src 'none'",
+          "base-uri 'none'",
+          "form-action 'self'",
+        ].join('; ')
+        return html.replace(
+          '<head>',
+          `<head>\n    <meta http-equiv="Content-Security-Policy" content="${policy}" />`
+        )
+      },
+    },
+  }
+}
+
 // https://vite.dev/config/
 export default defineConfig({
   base: './',
   plugins: [
     keepDistPlaceholder(),
+    contentSecurityPolicy(),
     tanstackRouter({
       target: 'react',
       autoCodeSplitting: true,

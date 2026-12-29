@@ -21,6 +21,34 @@ EnvironmentFile=-/etc/smartrealm.env
 # Code -> key bindings live in /var/lib/sr-signal; the service refuses to start if they are corrupt.
 StateDirectory=sr-signal
 StateDirectoryMode=0700
+# Reachable from the internet through Caddy, so it gets no privileges: a throwaway user that can only write its own
+# state directory. The group lets it read the device registry (0640 root:smartrealm-monitor) and must exist, also on a
+# separate signaling server: groupadd --system smartrealm-monitor
+DynamicUser=yes
+SupplementaryGroups=smartrealm-monitor
+UMask=0077
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
 
 [Install]
 WantedBy=multi-user.target

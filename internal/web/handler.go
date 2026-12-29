@@ -38,8 +38,8 @@ var (
 	currentReduce       bool
 )
 
-// safeGlassTone 白名单化:__MMW_GLASS_TONE__ 进的是 JS 字符串字面量,只放行那几个词,
-// 别的一律清空 —— 留一个能带引号的值进去就是脚本注入。
+// safeGlassTone 白名单化:__MMW_GLASS_TONE__ 进的是 HTML 属性,只放行那几个词,
+// 别的一律清空 —— 留一个能带引号的值进去就是注入。
 var validGlassTones = map[string]bool{"sea": true, "amber": true, "ice": true, "graphite": true, "custom": true}
 
 func safeGlassTone(t string) string {

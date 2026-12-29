@@ -14,6 +14,9 @@
 # read_body does not affect WebSockets (/remote-signal) or long polls, whose bodies are sent right away.
 sub.example.com {
 	header {
+		# deferred so these replace the same headers set by the backends instead of being sent twice
+		defer
+		Strict-Transport-Security "max-age=31536000"
 		Referrer-Policy "no-referrer"
 		X-Content-Type-Options "nosniff"
 		X-Frame-Options "DENY"
