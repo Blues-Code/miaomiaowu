@@ -646,7 +646,33 @@ func (r *RemoteManager) SetSecurityPolicy(sameAccountNoCode *bool, rotatePolicy 
 // When the temporary code matches, it is atomically rotated immediately (strict burn-after-use),
 // and a single-use 256-bit redemption ticket is returned for /t/<ticket>.
 func (r *RemoteManager) VerifyAccessCode(clientKey, code string) (redeemTicket string, usedTempCode bool, remaining int, lockedSecs int, ok bool) {
+	return r.verifyAccess(clientKey, r.plainCodeCheck(code))
+}
+
+// accessCheck 判断观看端是否知道临时码或永久密码,调用时已持有 r.mu。
+type accessCheck func() (tempOK, permOK bool)
+
+func (r *RemoteManager) plainCodeCheck(code string) accessCheck {
 	code = strings.TrimSpace(code)
+	return func() (tempOK, permOK bool) {
+		if code == "" {
+			return false, false
+		}
+		// 1. Check 6-char temporary code (case-insensitive)
+		if subtle.ConstantTimeCompare([]byte(strings.ToUpper(code)), []byte(strings.ToUpper(r.tempCode))) == 1 {
+			return true, false
+		}
+		// 2. Check permanent password (case-sensitive salted SHA-256)
+		if r.cfg.RemotePermEnabled && r.cfg.RemotePermHash != "" {
+			cand := hashPermPassword(r.cfg.RemotePermSalt, code)
+			permOK = subtle.ConstantTimeCompare([]byte(cand), []byte(r.cfg.RemotePermHash)) == 1
+		}
+		return false, permOK
+	}
+}
+
+// verifyAccess 对一次口令校验执行限流、锁定、验证码轮换与发放票据,明文验证码与 PAKE 共用。
+func (r *RemoteManager) verifyAccess(clientKey string, check accessCheck) (redeemTicket string, usedTempCode bool, remaining int, lockedSecs int, ok bool) {
 	if clientKey == "" {
 		clientKey = "default"
 	}
@@ -686,20 +712,8 @@ func (r *RemoteManager) VerifyAccessCode(clientKey, code string) (redeemTicket s
 		return "", false, 0, secs, false
 	}
 
-	matched := false
-	matchedTemp := false
-	// 1. Check 6-char temporary code (case-insensitive)
-	if len(code) > 0 && subtle.ConstantTimeCompare([]byte(strings.ToUpper(code)), []byte(strings.ToUpper(r.tempCode))) == 1 {
-		matched = true
-		matchedTemp = true
-	}
-	// 2. Check permanent password (case-sensitive salted SHA-256)
-	if !matched && r.cfg.RemotePermEnabled && r.cfg.RemotePermHash != "" && len(code) > 0 {
-		cand := hashPermPassword(r.cfg.RemotePermSalt, code)
-		if subtle.ConstantTimeCompare([]byte(cand), []byte(r.cfg.RemotePermHash)) == 1 {
-			matched = true
-		}
-	}
+	matchedTemp, matchedPerm := check()
+	matched := matchedTemp || matchedPerm
 
 	if matched {
 		delete(r.authFails, clientKey)
@@ -814,12 +828,39 @@ func publicClientKey(viewerIP string) string {
 // VerifyPublicAccessCode 是公网通道(P2P / 中继 / 浏览器)的验证码入口,在 VerifyAccessCode 之上增加全局减速。
 // busy=true 表示同一来源已有一次校验正在进行。
 func (r *RemoteManager) VerifyPublicAccessCode(ctx context.Context, viewerIP, code string) (ticket string, remaining, lockedSecs int, busy, ok bool) {
+	att := r.verifyPublicAccess(ctx, viewerIP, strings.TrimSpace(code) != "", r.plainCodeCheck(code))
+	return att.ticket, att.remaining, att.lockedSecs, att.busy, att.ok
+}
+
+// accessAttempt 是一次公网口令校验的结果。
+type accessAttempt struct {
+	ticket     string
+	remaining  int
+	lockedSecs int
+	busy       bool // 同一来源已有一次校验正在进行,本次未比对
+	expired    bool // PAKE 会话不存在或已过期,本次未比对
+	ok         bool
+}
+
+func (a accessAttempt) message() string {
+	switch {
+	case a.expired:
+		return "验证已超时，请重试"
+	case a.busy:
+		return "上一次验证尚未完成，请稍候再试"
+	case a.lockedSecs > 0:
+		return fmt.Sprintf("验证码连续错误过多，请 %d 秒后重试", a.lockedSecs)
+	}
+	return fmt.Sprintf("验证码错误，还可尝试 %d 次", a.remaining)
+}
+
+func (r *RemoteManager) verifyPublicAccess(ctx context.Context, viewerIP string, hasInput bool, check accessCheck) accessAttempt {
 	key := publicClientKey(viewerIP)
 	g := &r.codeGuard
 	g.mu.Lock()
 	if g.inFlight[key] {
 		g.mu.Unlock()
-		return "", 0, 0, true, false
+		return accessAttempt{busy: true}
 	}
 	if g.inFlight == nil {
 		g.inFlight = map[string]bool{}
@@ -840,15 +881,15 @@ func (r *RemoteManager) VerifyPublicAccessCode(ctx context.Context, viewerIP, co
 		select {
 		case <-t.C:
 		case <-ctx.Done():
-			return "", 0, 0, true, false
+			return accessAttempt{busy: true}
 		}
 	}
-	ticket, _, remaining, lockedSecs, ok = r.VerifyAccessCode(key, code)
+	ticket, _, remaining, lockedSecs, ok := r.verifyAccess(key, check)
 	// 已处于锁定期的重试没有真正比对验证码,不计入全局失败
-	if !ok && strings.TrimSpace(code) != "" && (lockedSecs == 0 || lockedSecs == 60) {
+	if !ok && hasInput && (lockedSecs == 0 || lockedSecs == 60) {
 		g.recordFailure()
 	}
-	return ticket, remaining, lockedSecs, false, ok
+	return accessAttempt{ticket: ticket, remaining: remaining, lockedSecs: lockedSecs, ok: ok}
 }
 
 func (r *RemoteManager) setErr(err error) {

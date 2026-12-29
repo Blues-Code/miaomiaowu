@@ -3804,7 +3804,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			}
 			return out
 		},
-		OnConnectRemote: func(deviceID, meshIP, rawURL, deviceName, code string) (string, bool, error) {
+		OnConnectRemote: func(deviceID, meshIP, rawURL, deviceName, code string, allowLegacyHost bool) (string, bool, error) {
 			if allowed, _, why := coreMgr.RemoteServiceAllowed(); !allowed {
 				return "", false, errors.New(why)
 			}
@@ -3952,13 +3952,14 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 				}
 			}
 
-			embedURL, needCode, transport, perr := pubRemoteMgr.PreparePublicEmbedURL(ctx, pubTarget, cleanCode, sameAcctAuth)
+			publicOpts := publicAuthOptions{SameAccount: sameAcctAuth, AllowLegacyHost: allowLegacyHost}
+			embedURL, needCode, transport, perr := pubRemoteMgr.preparePublicEmbed(ctx, pubTarget, cleanCode, publicOpts)
 			if perr != nil && !needCode && wokePeer && strings.Contains(perr.Error(), "离线") {
 				// Peer was just woken by peerStartRemote — retry for up to 7s until it registers on sr-signal
 				deadline := time.Now().Add(7 * time.Second)
 				for time.Now().Before(deadline) && ctx.Err() == nil {
 					time.Sleep(1100 * time.Millisecond)
-					embedURL, needCode, transport, perr = pubRemoteMgr.PreparePublicEmbedURL(ctx, pubTarget, cleanCode, sameAcctAuth)
+					embedURL, needCode, transport, perr = pubRemoteMgr.preparePublicEmbed(ctx, pubTarget, cleanCode, publicOpts)
 					if perr == nil || needCode || !strings.Contains(perr.Error(), "离线") {
 						break
 					}

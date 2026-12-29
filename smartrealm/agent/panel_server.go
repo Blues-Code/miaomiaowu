@@ -245,7 +245,7 @@ type trayCallbacks struct {
 	OnKickRemoteSessions  func() error
 	GetRemoteStatus       func() remoteAssistStatus
 	EnrichMeshPeers       func(peers []trayMeshPeer) []trayMeshPeer
-	OnConnectRemote       func(deviceID, meshIP, rawURL, deviceName, code string) (embedURL string, needCode bool, err error)
+	OnConnectRemote       func(deviceID, meshIP, rawURL, deviceName, code string, allowLegacyHost bool) (embedURL string, needCode bool, err error)
 	OnCloseRemoteSession  func(deviceID string)
 	OnSetTheme            func(theme string)
 	GetTheme              func() string
@@ -2996,6 +2996,7 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			URL               string `json:"url"`
 			Name              string `json:"name"`
 			Code              string `json:"code"`
+			AllowLegacyHost   bool   `json:"allowLegacyHost"`
 			Pane              string `json:"pane"`
 			Theme             string `json:"theme"`
 			MeshMode          string `json:"meshMode"`
@@ -3432,11 +3433,11 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			}
 		case "connectRemote":
 			if cb.OnConnectRemote != nil {
-				embedURL, needCode, err := cb.OnConnectRemote(req.DeviceID, req.IP, req.URL, req.Name, req.Code)
+				embedURL, needCode, err := cb.OnConnectRemote(req.DeviceID, req.IP, req.URL, req.Name, req.Code, req.AllowLegacyHost)
 				w.Header().Set("Content-Type", "application/json")
 				if err != nil {
 					w.WriteHeader(http.StatusBadRequest)
-					_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "needCode": needCode, "error": err.Error()})
+					_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "needCode": needCode, "legacyHost": errors.Is(err, errRemoteLegacyHost), "error": err.Error()})
 					return
 				}
 				if needCode {

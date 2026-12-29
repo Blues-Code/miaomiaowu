@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { apiPost } from '../../shared/api';
+import { apiPost, LegacyHostError } from '../../shared/api';
 import type { PendingRemotePeer, RemoteAssistStatus } from '../../shared/types';
 import { formatDeviceCode, parseRemoteInvite } from '../invite';
 import { BrandLogoSvg, EyeIcon } from './Icons';
@@ -20,6 +20,8 @@ export function ConnectModal({ open, onClose, onConnected, onToast }: ConnectMod
   const [pasteHint, setPasteHint] = useState<{ parsed: boolean; msg: string }>({ parsed: false, msg: '' });
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
+  // 对方版本旧的设备;看过提示后再次提交才会把验证码原文发给它
+  const [legacyHost, setLegacyHost] = useState('');
   const devRef = useRef<HTMLInputElement>(null);
   const codeRef = useRef<HTMLInputElement>(null);
 
@@ -29,6 +31,7 @@ export function ConnectModal({ open, onClose, onConnected, onToast }: ConnectMod
     setCode('');
     setShowCode(false);
     setErr('');
+    setLegacyHost('');
     setPasteHint({ parsed: false, msg: '' });
     if (navigator.clipboard?.readText) {
       navigator.clipboard
@@ -135,6 +138,7 @@ export function ConnectModal({ open, onClose, onConnected, onToast }: ConnectMod
           url: isURL ? dev : '',
           name: dev,
           code: cd,
+          allowLegacyHost: legacyHost === dev,
         },
       );
       if (data.needCode) {
@@ -145,6 +149,7 @@ export function ConnectModal({ open, onClose, onConnected, onToast }: ConnectMod
       onClose();
       onConnected(data, { deviceId: isURL || isIP ? '' : dev, ip: isIP ? dev : '', name: dev });
     } catch (e) {
+      setLegacyHost(e instanceof LegacyHostError ? dev : '');
       setErr(e instanceof Error ? e.message : '连接失败，请检查设备 ID 与验证码是否正确');
     } finally {
       setBusy(false);
@@ -165,7 +170,7 @@ export function ConnectModal({ open, onClose, onConnected, onToast }: ConnectMod
             </div>
             <div>
               <div className="modal-title">连接远程设备</div>
-              <div className="modal-sub">支持跨账号公网 P2P / 443 加密中继（无需组网），支持整段粘贴邀请信息。跨账号连接无法自动核验对方设备身份，请只使用可信的中转服务器</div>
+              <div className="modal-sub">支持跨账号公网 P2P / 443 加密中继（无需组网），支持整段粘贴邀请信息。验证码用于双方互相核验，不会发给中转服务器</div>
             </div>
           </div>
           <button className="modal-close" type="button" onClick={onClose} aria-label="关闭">
@@ -252,7 +257,7 @@ export function ConnectModal({ open, onClose, onConnected, onToast }: ConnectMod
         <div className="modal-foot">
           <button className="btn" type="button" onClick={onClose}>取消</button>
           <button className="btn btn-primary" type="button" disabled={busy} onClick={handleSubmit}>
-            {busy ? '正在连接…' : '验证并进入桌面'}
+            {busy ? '正在连接…' : legacyHost && legacyHost === device.trim() ? '仍要发送验证码并连接' : '验证并进入桌面'}
           </button>
         </div>
       </div>
@@ -274,6 +279,8 @@ export function VerifyCodeModal({ peer, onClose, onConnected, onToast }: VerifyC
   const [showCode, setShowCode] = useState(false);
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
+  // 对方版本旧的设备;看过提示后再次提交才会把验证码原文发给它
+  const [legacyHost, setLegacyHost] = useState('');
   const inpRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -281,6 +288,7 @@ export function VerifyCodeModal({ peer, onClose, onConnected, onToast }: VerifyC
     setCode('');
     setShowCode(false);
     setErr('');
+    setLegacyHost('');
     if (navigator.clipboard?.readText) {
       navigator.clipboard
         .readText()
@@ -320,11 +328,13 @@ export function VerifyCodeModal({ peer, onClose, onConnected, onToast }: VerifyC
         url: peer.url || '',
         name: peer.name || '',
         code: cd,
+        allowLegacyHost: legacyHost !== '' && legacyHost === (peer.deviceId || peer.ip),
       });
       const peerName = peer.name || peer.ip || peer.deviceId || '远程设备';
       onClose();
       onConnected(data, { deviceId: peer.deviceId || '', ip: peer.ip || '', name: peerName });
     } catch (e) {
+      setLegacyHost(e instanceof LegacyHostError ? peer.deviceId || peer.ip || '' : '');
       setErr(e instanceof Error ? e.message : '验证码校验失败');
     } finally {
       setBusy(false);
@@ -394,7 +404,7 @@ export function VerifyCodeModal({ peer, onClose, onConnected, onToast }: VerifyC
         <div className="modal-foot">
           <button className="btn" type="button" onClick={onClose}>取消</button>
           <button className="btn btn-primary" type="button" disabled={busy} onClick={handleSubmit}>
-            {busy ? '正在校验…' : '验证并进入桌面'}
+            {busy ? '正在校验…' : legacyHost && legacyHost === (peer.deviceId || peer.ip) ? '仍要发送验证码并连接' : '验证并进入桌面'}
           </button>
         </div>
       </div>

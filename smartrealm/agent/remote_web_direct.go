@@ -38,6 +38,9 @@ type hostWebDirectSession struct {
 	sess       *nativeViewerSession
 	relayConn  *websocket.Conn
 	pendingICE []webrtc.ICECandidateInit
+	pake       *pakeHostRun   // 尚未使用的一次口令校验
+	secure     *pakeWebSecure // 用口令登录后的会话密钥;票据登录与旧版网页为 nil
+	offerSDP   string
 	closeOnce  sync.Once
 }
 
@@ -164,6 +167,7 @@ func (p *PublicRemoteManager) handleHostWebAuth(ctx context.Context, ws *hostWeb
 			Nonce    string `json:"nonce"`
 			Sig      string `json:"sig"`
 		} `json:"ticket"`
+		PAKE *pakeMessage `json:"pake"`
 	}
 	if len(m.Payload) > 0 {
 		_ = json.Unmarshal(m.Payload, &req)
@@ -183,6 +187,28 @@ func (p *PublicRemoteManager) handleHostWebAuth(ctx context.Context, ws *hostWeb
 	remaining := 0
 	lockedSecs := 0
 	needCode := true
+	var secure *pakeWebSecure
+	var pakeRes *pakeResult
+
+	// 新版网页:先请求 offer,验证码不经过信令服务器
+	if req.PAKE != nil && req.PAKE.Nonce != "" {
+		run, offer, err := ws.remoteMgr.beginAccessPAKE(req.PAKE.pakeHello, pakeChannelWeb, []byte(ws.sid))
+		reply := map[string]any{"needCode": true}
+		if err != nil {
+			errMsg = err.Error()
+			reply["error"] = errMsg
+		} else {
+			errMsg = ""
+			reply["pake"] = offer
+			ws.mu.Lock()
+			ws.pake = run
+			ws.authing = false // 回复一发出,网页就可能提交 reply
+			ws.mu.Unlock()
+		}
+		payload, _ := json.Marshal(reply)
+		ws.sigSend(pubSignalMsg{Type: "web_auth_err", SessionID: ws.sid, Error: errMsg, Payload: payload})
+		return
+	}
 
 	// 1. Try same-account Ed25519 web ticket first (zero password typing on user's own devices)
 	if req.Ticket != nil && req.Ticket.Sig != "" {
@@ -206,23 +232,36 @@ func (p *PublicRemoteManager) handleHostWebAuth(ctx context.Context, ws *hostWeb
 		}
 	}
 
-	// 2. Manual 6-char temporary code or permanent password
-	if !authed && strings.TrimSpace(req.Code) != "" {
-		_, rem, lockS, busy, ok := ws.remoteMgr.VerifyPublicAccessCode(ctx, clientKey, req.Code)
-		if ok {
+	// 2. Manual 6-char temporary code or permanent password (PAKE; plain code only from older web pages)
+	if !authed && (req.PAKE != nil || strings.TrimSpace(req.Code) != "") {
+		var att accessAttempt
+		if req.PAKE != nil {
+			ws.mu.Lock()
+			run := ws.pake
+			ws.pake = nil
+			ws.mu.Unlock()
+			var res pakeResult
+			var isk []byte
+			att, res, isk = ws.remoteMgr.finishAccessPAKE(ctx, clientKey, run, pakeReply{Version: req.PAKE.Version, Temp: req.PAKE.Temp, Perm: req.PAKE.Perm})
+			if att.ok {
+				var err error
+				if secure, err = newPAKEWebSecure(isk); err != nil {
+					ws.closeWithNotify(true, "建立加密会话失败，请重试")
+					return
+				}
+				pakeRes = &res
+			}
+		} else {
+			att = ws.remoteMgr.verifyPublicAccess(ctx, clientKey, true, ws.remoteMgr.plainCodeCheck(req.Code))
+		}
+		if att.ok {
 			authed = true
 			authMode = "code"
 			needCode = false
 		} else {
-			remaining = rem
-			lockedSecs = lockS
-			if busy {
-				errMsg = "上一次验证尚未完成，请稍候再试"
-			} else if lockS > 0 {
-				errMsg = fmt.Sprintf("验证码连续错误过多，请 %d 秒后重试", lockS)
-			} else {
-				errMsg = fmt.Sprintf("验证码错误，还可尝试 %d 次", rem)
-			}
+			remaining = att.remaining
+			lockedSecs = att.lockedSecs
+			errMsg = att.message()
 		}
 	}
 
@@ -258,12 +297,19 @@ func (p *PublicRemoteManager) handleHostWebAuth(ctx context.Context, ws *hostWeb
 		_ = json.Unmarshal(raw, &hdr)
 		switch hdr.Type {
 		case "rtc_answer":
-			ws.sigSend(pubSignalMsg{
+			msg := pubSignalMsg{
 				Type:      "answer",
 				SessionID: ws.sid,
 				SDP:       hdr.SDP,
 				Codec:     hdr.Codec,
-			})
+			}
+			if secure != nil {
+				ws.mu.Lock()
+				offerSDP := ws.offerSDP
+				ws.mu.Unlock()
+				msg.Payload, _ = json.Marshal(map[string]string{"mac": secure.answerMAC(offerSDP, hdr.SDP, hdr.Codec)})
+			}
+			ws.sigSend(msg)
 		case "rtc_ice":
 			ws.sigSend(pubSignalMsg{
 				Type:      "ice",
@@ -324,6 +370,7 @@ func (p *PublicRemoteManager) handleHostWebAuth(ctx context.Context, ws *hostWeb
 		return
 	}
 	ws.authed = true
+	ws.secure = secure
 	ws.sess = sess
 	queuedICE := ws.pendingICE
 	ws.pendingICE = nil
@@ -335,6 +382,9 @@ func (p *PublicRemoteManager) handleHostWebAuth(ctx context.Context, ws *hostWeb
 
 	hello := ws.host.buildHelloPayload()
 	hello["authMode"] = authMode
+	if pakeRes != nil {
+		hello["pake"] = pakeRes
+	}
 	helloRaw, _ := json.Marshal(hello)
 	ws.sigSend(pubSignalMsg{
 		Type:      "web_auth_ok",
@@ -383,7 +433,7 @@ func (w *hostWebDirectSession) reapWhenPeerGone(sess *nativeViewerSession) {
 	}
 }
 
-func (p *PublicRemoteManager) handleHostWebOffer(ctx context.Context, ws *hostWebDirectSession, sdpStr, codecPref string) {
+func (p *PublicRemoteManager) handleHostWebOffer(ctx context.Context, ws *hostWebDirectSession, sdpStr, codecPref string, payload json.RawMessage) {
 	if sdpStr == "" {
 		return
 	}
@@ -392,6 +442,19 @@ func (p *PublicRemoteManager) handleHostWebOffer(ctx context.Context, ws *hostWe
 		ws.mu.Unlock()
 		return
 	}
+	if ws.secure != nil {
+		var auth struct {
+			MAC string `json:"mac"`
+		}
+		_ = json.Unmarshal(payload, &auth)
+		if !ws.secure.verifyOffer(sdpStr, codecPref, auth.MAC) {
+			ws.mu.Unlock()
+			log.Printf("public-remote: web offer rejected, SDP was altered in transit (sid=%s)", ws.sid)
+			ws.closeWithNotify(true, "连接数据在传输途中被改动，已中止连接")
+			return
+		}
+	}
+	ws.offerSDP = sdpStr
 	sess := ws.sess
 	ws.mu.Unlock()
 
@@ -444,9 +507,14 @@ func (p *PublicRemoteManager) startHostWebRelayFallback(ctx context.Context, ws 
 		return
 	}
 	ws.relayConn = conn
+	secure := ws.secure
 	ws.mu.Unlock()
 
 	log.Printf("public-remote: web 443 WSS relay established (sid=%s viewer=%s)", ws.sid, ws.viewerIP)
-	ws.host.ServeAuthenticatedRelayWS(ctx, conn, "web-relay:"+ws.viewerIP)
+	var relay viewerWSConn = conn
+	if secure != nil {
+		relay = &sealedRelayWS{Conn: conn, s: secure.sealer}
+	}
+	ws.host.ServeAuthenticatedRelayWS(ctx, relay, "web-relay:"+ws.viewerIP)
 	ws.close()
 }

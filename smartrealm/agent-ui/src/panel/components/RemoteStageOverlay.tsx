@@ -6,7 +6,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { apiGet, apiPost, authToken, isRemoteWindowMode } from '../../shared/api';
+import { apiGet, apiPost, authToken, isRemoteWindowMode, LegacyHostError } from '../../shared/api';
 import { estimateMBPerMin, fmtElapsed } from '../../shared/format';
 import type {
   PanelTab,
@@ -35,6 +35,7 @@ export interface RemoteStageSession {
   connectError: string;
   connectSlow: boolean;
   needCodeOnRetry?: boolean;
+  legacyHost?: boolean; // 对方版本旧,再次提交即同意发送验证码原文
   retryBusy?: boolean;
   autoRetriedAuth?: boolean;
   autoHiDPITried?: boolean;
@@ -610,6 +611,7 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
             url: '',
             name: sess.name || '',
             code: cleanCode,
+            allowLegacyHost: Boolean(sess.legacyHost && cleanCode),
           });
           if (data.needCode) {
             clearSessionTimers(sid);
@@ -655,6 +657,7 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
             videoReady: false,
             retryBusy: false,
             needCodeOnRetry: likelyAuthErr || s.needCodeOnRetry,
+            legacyHost: e instanceof LegacyHostError,
             connectError: msg,
           }));
         }
@@ -1476,7 +1479,7 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
                     {activeSess.retryBusy
                       ? '正在重连…'
                       : activeSess.needCodeOnRetry
-                        ? '验证并重连'
+                        ? activeSess.legacyHost ? '仍要发送验证码并重连' : '验证并重连'
                         : '重新连接'}
                   </button>
                   <button

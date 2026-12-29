@@ -25,6 +25,7 @@ import {
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
 import { useNowSec } from '@/hooks/use-now-sec'
+import { answerPakeOffer, isPakeOffer, newPakeHello, type PakeHello, type PakeSession } from '@/lib/remote-pake'
 import { SR_CN_ENTRY_ORIGIN } from '@/lib/smartrealm-config'
 import { useAuthStore } from '@/stores/auth-store'
 import s from './remote.module.css'
@@ -342,6 +343,8 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
   const [authPromptErr, setAuthPromptErr] = useState('')
   const [authCodeInput, setAuthCodeInput] = useState('')
   const [authSubmitting, setAuthSubmitting] = useState(false)
+  const [legacyHost, setLegacyHost] = useState(false) // 对方版本旧,只能把验证码原文发给它
+  const [relayEncrypted, setRelayEncrypted] = useState(false)
 
   const [hostPlatform, setHostPlatform] = useState<string>('macos')
   const [displays, setDisplays] = useState<RemoteDisplay[]>([])
@@ -418,6 +421,11 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
   const sessionDeadRef = useRef(false)
   const connectGenRef = useRef(0)
   const manualAuthAttemptedRef = useRef(false)
+  // 正在进行的验证码互相校验;run 在应答目标电脑的 offer 之后才有
+  const pakePendingRef = useRef<{ code: string; hello: PakeHello; run?: ReturnType<typeof answerPakeOffer> } | null>(null)
+  const pakeSessionRef = useRef<PakeSession | null>(null)
+  const allowLegacyRef = useRef(false)
+  const offerSdpRef = useRef('')
   const fallbackTimerRef = useRef<number | null>(null)
   const relayReadyTimerRef = useRef<number | null>(null)
   const retryTimerRef = useRef<number | null>(null)
@@ -478,7 +486,7 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
     const rws = relayWsRef.current
     if (rws && rws.readyState === WebSocket.OPEN) {
       try {
-        rws.send(raw)
+        rws.send(pakeSessionRef.current?.sealText(raw) ?? raw)
       } catch {
         // ignore
       }
@@ -671,6 +679,9 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
     pcRef.current = null
     sigWsRef.current = null
     relayWsRef.current = null
+    pakePendingRef.current = null
+    pakeSessionRef.current = null
+    offerSdpRef.current = ''
   }, [])
 
   // Open the 443 WSS /relay socket once sr-signal confirms relay_ready (prevents 403 race!)
@@ -695,25 +706,39 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
       }
       transportModeRef.current = 'relay'
       setTransportMode('relay')
+      setRelayEncrypted(Boolean(pakeSessionRef.current))
       setTransportLabel('443 中继')
       setPhase('streaming')
-      rws.send(JSON.stringify({ type: 'hello', codecs: ['jpeg'], fps: 30, maxMbps: 6, maxWidth: 1920, maxHeight: 1080 }))
+      const hello = JSON.stringify({ type: 'hello', codecs: ['jpeg'], fps: 30, maxMbps: 6, maxWidth: 1920, maxHeight: 1080 })
+      rws.send(pakeSessionRef.current?.sealText(hello) ?? hello)
       window.setTimeout(() => syncVirtualCursorScreen(), 250)
     }
 
     rws.onmessage = (ev) => {
       if (relayWsRef.current !== rws) return
-      if (typeof ev.data === 'string') {
+      let data: unknown = ev.data
+      if (pakeSessionRef.current) {
         try {
-          handleCtrlJSON(JSON.parse(ev.data) as Record<string, unknown>)
+          const opened = pakeSessionRef.current.open(ev.data)
+          data = typeof opened === 'string' ? opened : opened.buffer
+        } catch {
+          cleanupConnections()
+          setErrMsg('中继数据校验失败，可能在传输途中被改动，已中止连接')
+          setPhase('error')
+          return
+        }
+      }
+      if (typeof data === 'string') {
+        try {
+          handleCtrlJSON(JSON.parse(data) as Record<string, unknown>)
         } catch {
           // ignore
         }
         return
       }
-      if (ev.data instanceof ArrayBuffer && ev.data.byteLength > 16) {
-        const buf = new Uint8Array(ev.data)
-        const dv = new DataView(ev.data)
+      if (data instanceof ArrayBuffer && data.byteLength > 16) {
+        const buf = new Uint8Array(data)
+        const dv = new DataView(data)
         const codec = buf[0]
         const w = dv.getUint16(2, false)
         const h = dv.getUint16(4, false)
@@ -736,7 +761,7 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
         setPhase('error')
       }
     }
-  }, [decodeAndDrawTile, handleCtrlJSON, syncVirtualCursorScreen])
+  }, [cleanupConnections, decodeAndDrawTile, handleCtrlJSON, syncVirtualCursorScreen])
 
   const startRelayFallback = useCallback(() => {
     if (sessionDeadRef.current || relayWsRef.current || pendingRelayDialRef.current) return
@@ -750,7 +775,11 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
       setPhase('error')
       return
     }
-    setStatusText('直连穿透受限，正在切换 443 中继（非端到端加密，画面与操作经服务器转发）…')
+    setStatusText(
+      pakeSessionRef.current
+        ? '直连穿透受限，正在切换 443 端到端加密中继…'
+        : '直连穿透受限，正在切换 443 中继（非端到端加密，画面与操作经服务器转发）…',
+    )
     try {
       pcRef.current?.close()
     } catch {
@@ -881,18 +910,29 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
       const offer = await pc.createOffer()
       if (sessionDeadRef.current || pcRef.current !== pc) return
       // Send offer before setLocalDescription so host starts preparing peer before trickle ICE burst
+      const offerSdp = offer.sdp || ''
+      offerSdpRef.current = offerSdp
+      const pake = pakeSessionRef.current
       sigWs.send(
         JSON.stringify({
           type: 'offer',
           sessionId: sidRef.current,
-          sdp: offer.sdp || '',
+          sdp: offerSdp,
           codec: codecPref,
+          payload: pake ? { mac: pake.offerMac(offerSdp, codecPref) } : undefined,
         }),
       )
       await pc.setLocalDescription(offer)
     },
     [handleCtrlJSON, sendCtrl, startRelayFallback, syncVirtualCursorScreen],
   )
+
+  // 先请求互相校验,验证码原文只在用户同意后才发给旧版主机
+  const sendCodeAuth = useCallback((ws: WebSocket, plain: string) => {
+    const hello = newPakeHello()
+    pakePendingRef.current = { code: plain, hello }
+    ws.send(JSON.stringify({ type: 'web_auth', sessionId: sidRef.current, payload: { pake: hello } }))
+  }, [])
 
   const connectToHost = useCallback(
     async (manualAuthCode = '') => {
@@ -977,23 +1017,31 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
               iceServersRef.current = msg.iceServers as RTCIceServer[]
             }
             setStatusText('正在等待目标电脑验证…')
-            ws.send(
-              JSON.stringify({
-                type: 'web_auth',
-                sessionId: sidRef.current,
-                payload: {
-                  ticket,
-                  code: manualAuthCode || undefined,
-                },
-              }),
-            )
+            if (manualAuthCode) {
+              sendCodeAuth(ws, manualAuthCode)
+            } else {
+              ws.send(JSON.stringify({ type: 'web_auth', sessionId: sidRef.current, payload: { ticket } }))
+            }
             return
           }
 
           if (typ === 'web_auth_ok') {
+            if (authSucceeded) return
+            const payload = (msg.payload || {}) as Record<string, unknown>
+            const pending = pakePendingRef.current
+            pakePendingRef.current = null
+            if (pending) {
+              pakeSessionRef.current = pending.run?.confirm(payload.pake) ?? null
+              if (!pakeSessionRef.current) {
+                cleanupConnections()
+                setAuthSubmitting(false)
+                setErrMsg('无法确认对方身份：应答方不知道验证码，连接可能被中间人劫持，已中止')
+                setPhase('error')
+                return
+              }
+            }
             authSucceeded = true
             setAuthSubmitting(false)
-            const payload = (msg.payload || {}) as Record<string, unknown>
             if (typeof payload.platform === 'string') setHostPlatform(payload.platform)
             if (Array.isArray(payload.displays)) setDisplays(payload.displays as RemoteDisplay[])
             if (typeof payload.activeDisplayId === 'string') setActiveDisplayId(payload.activeDisplayId)
@@ -1007,8 +1055,36 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
           }
 
           if (typ === 'web_auth_err') {
-            setAuthSubmitting(false)
             const payload = (msg.payload || {}) as Record<string, unknown>
+            const pending = pakePendingRef.current
+            if (pending && !pending.run && isPakeOffer(payload.pake)) {
+              try {
+                pending.run = answerPakeOffer(pending.hello, payload.pake, pending.code, targetCode, sidRef.current)
+              } catch {
+                pakePendingRef.current = null
+                setAuthSubmitting(false)
+                setAuthPromptErr('验证码校验数据无效，请重试')
+                setPhase('auth')
+                return
+              }
+              ws.send(JSON.stringify({ type: 'web_auth', sessionId: sidRef.current, payload: { pake: pending.run.reply } }))
+              return
+            }
+            pakePendingRef.current = null
+            // 旧版主机不认识 pake,按「未填验证码」应答(总带 remaining 字段)
+            if (pending && !pending.run && 'remaining' in payload) {
+              if (allowLegacyRef.current) {
+                allowLegacyRef.current = false
+                ws.send(JSON.stringify({ type: 'web_auth', sessionId: sidRef.current, payload: { code: pending.code } }))
+                return
+              }
+              setAuthSubmitting(false)
+              setAuthPromptErr('')
+              setLegacyHost(true)
+              setPhase('auth')
+              return
+            }
+            setAuthSubmitting(false)
             const em = String(payload.error || msg.error || '请输入 6 位临时验证码或永久密码')
             // Show error clearly when user submitted a code OR when host explicitly disabled same-account no-code
             const showErr = manualAuthAttemptedRef.current || em.includes('已关闭同账号免密') || em.includes('票据')
@@ -1023,6 +1099,10 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
           }
 
           if (typ === 'answer' && typeof msg.sdp === 'string') {
+            const pake = pakeSessionRef.current
+            const mac = ((msg.payload || {}) as Record<string, unknown>).mac
+            // 过期或被改动的应答一律忽略;直连建立不了时会转到加密中继
+            if (pake && !pake.verifyAnswer(offerSdpRef.current, msg.sdp, String(msg.codec || ''), mac)) return
             const pc = pcRef.current
             if (pc) {
               try {
@@ -1140,7 +1220,7 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
 
       attemptWS(1)
     },
-    [cleanupConnections, code, device, openRelaySocket, startRelayFallback, startWebRTC],
+    [cleanupConnections, code, device, openRelaySocket, sendCodeAuth, startRelayFallback, startWebRTC],
   )
 
   useEffect(() => {
@@ -1185,19 +1265,15 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
 
   function submitManualAuthCode() {
     const trimmed = authCodeInput.trim()
-    if (!trimmed) return
+    if (!trimmed || authSubmitting) return
+    allowLegacyRef.current = legacyHost
+    setLegacyHost(false)
     manualAuthAttemptedRef.current = true
     setAuthSubmitting(true)
     setAuthPromptErr('')
     const ws = sigWsRef.current
     if (ws && ws.readyState === WebSocket.OPEN && sidRef.current) {
-      ws.send(
-        JSON.stringify({
-          type: 'web_auth',
-          sessionId: sidRef.current,
-          payload: { code: trimmed },
-        }),
-      )
+      sendCodeAuth(ws, trimmed)
     } else {
       void connectToHost(trimmed)
     }
@@ -1827,9 +1903,11 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
           <span
             className={s.statChip}
             title={
-              transportMode === 'relay'
-                ? '浏览器中继仅有 TLS 传输加密，并非端到端加密：中转服务器可以看到画面与键鼠输入。输入敏感信息请改用灵域客户端或 P2P 直连。'
-                : undefined
+              transportMode === 'relay' && relayEncrypted
+                ? '画面与键鼠输入经中转服务器转发，内容端到端加密，服务器无法查看。'
+                : transportMode === 'relay'
+                  ? '浏览器中继仅有 TLS 传输加密，并非端到端加密：中转服务器可以看到画面与键鼠输入。输入敏感信息请改用灵域客户端或 P2P 直连。'
+                  : undefined
             }
           >
             {transportLabel} · {fps}fps{rttMs > 0 ? ` · ${rttMs}ms` : ''}
@@ -2218,6 +2296,11 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
               请输入「{targetName}」灵域客户端上显示的 6 位临时验证码或永久访问密码：
             </div>
             {authPromptErr && <div className={s.modalErr}>{authPromptErr}</div>}
+            {legacyHost && (
+              <div className={s.modalErr}>
+                目标电脑的灵域客户端版本较旧，无法确认验证码只会交给它本人（中转服务器可能截获）。建议先升级目标电脑；确认服务器可信时可以继续。
+              </div>
+            )}
             <input
               type='text'
               className={s.codeInput}
@@ -2248,7 +2331,7 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
                 disabled={authSubmitting || !authCodeInput.trim()}
                 onClick={submitManualAuthCode}
               >
-                {authSubmitting ? '验证中…' : '立即连接'}
+                {authSubmitting ? '验证中…' : legacyHost ? '仍要发送验证码' : '立即连接'}
               </button>
             </div>
           </div>

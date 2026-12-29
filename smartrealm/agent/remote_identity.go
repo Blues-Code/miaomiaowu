@@ -233,6 +233,12 @@ func remotePeerPinKey(deviceID string, pub ed25519.PublicKey) string {
 	return hex.EncodeToString(sum[:16])
 }
 
+// remotePAKEPinKey 记录曾完成口令互相校验的设备码,之后不再接受降级为明文验证码。
+func remotePAKEPinKey(deviceCode string) string {
+	sum := sha256.Sum256([]byte("pake\n" + normalizePublicDeviceCode(deviceCode)))
+	return hex.EncodeToString(sum[:16])
+}
+
 func (p *remotePeerPins) pinned(key string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
