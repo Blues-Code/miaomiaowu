@@ -36,6 +36,11 @@ def _day_str(ts: int) -> str:
     return dt.strftime("%Y-%m-%d")
 
 
+def _hour_int(ts: int) -> int:
+    dt = datetime.datetime.fromtimestamp(ts, tz=datetime.timezone(datetime.timedelta(hours=8)))
+    return dt.hour
+
+
 def _clean_str(val: Any, max_len: int = 256) -> str:
     s = str(val or "").strip()
     if len(s) > max_len:
@@ -188,6 +193,25 @@ def init_db(db_path: str = DEFAULT_DB_PATH) -> None:
                 ON security_events_log(device_id, ts, kind, title, detail);
             CREATE INDEX IF NOT EXISTS idx_sec_events_tenant_ts
                 ON security_events_log(owner, fid, device_id, ts DESC);
+
+            CREATE TABLE IF NOT EXISTS hourly_activity_stats (
+                day TEXT NOT NULL,
+                hour INTEGER NOT NULL,
+                owner TEXT NOT NULL,
+                fid TEXT NOT NULL,
+                device_id TEXT NOT NULL,
+                guard_hits INTEGER NOT NULL DEFAULT 0,
+                fast_hits INTEGER NOT NULL DEFAULT 0,
+                direct_hits INTEGER NOT NULL DEFAULT 0,
+                reject_hits INTEGER NOT NULL DEFAULT 0,
+                intercepted_hits INTEGER NOT NULL DEFAULT 0,
+                guard_bytes INTEGER NOT NULL DEFAULT 0,
+                fast_bytes INTEGER NOT NULL DEFAULT 0,
+                direct_bytes INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (day, hour, owner, fid, device_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_hourly_activity_owner_day
+                ON hourly_activity_stats(owner, fid, day);
             """
         )
 
@@ -222,6 +246,7 @@ def _prune_old(db: sqlite3.Connection, now_ts: int) -> None:
     db.execute("DELETE FROM domain_daily_stats WHERE day < ?", (cutoff_day,))
     db.execute("DELETE FROM app_daily_stats WHERE day < ?", (cutoff_day,))
     db.execute("DELETE FROM security_events_log WHERE ts < ?", (cutoff_ts,))
+    db.execute("DELETE FROM hourly_activity_stats WHERE day < ?", (cutoff_day,))
 
 
 def ingest_security_sync(
@@ -388,6 +413,39 @@ def ingest_security_sync(
                         ),
                     )
                 stored["domains"] += 1
+
+                # Record real-time hourly bucket for 24h x 7d tactical heatmap
+                ev_hour = _hour_int(last_seen)
+                g_h_inc = hits if track in ("guard_ssfp", "guard") else 0
+                f_h_inc = hits if track == "fast" else 0
+                d_h_inc = hits if track == "direct" else 0
+                r_h_inc = hits if track == "reject" else 0
+                g_b_inc = (up + down) if track in ("guard_ssfp", "guard") else 0
+                f_b_inc = (up + down) if track == "fast" else 0
+                d_b_inc = (up + down) if track == "direct" else 0
+                db.execute(
+                    """
+                    INSERT INTO hourly_activity_stats (
+                        day, hour, owner, fid, device_id,
+                        guard_hits, fast_hits, direct_hits, reject_hits, intercepted_hits,
+                        guard_bytes, fast_bytes, direct_bytes
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    ON CONFLICT(day, hour, owner, fid, device_id) DO UPDATE SET
+                        guard_hits = guard_hits + excluded.guard_hits,
+                        fast_hits = fast_hits + excluded.fast_hits,
+                        direct_hits = direct_hits + excluded.direct_hits,
+                        reject_hits = reject_hits + excluded.reject_hits,
+                        intercepted_hits = intercepted_hits + excluded.intercepted_hits,
+                        guard_bytes = guard_bytes + excluded.guard_bytes,
+                        fast_bytes = fast_bytes + excluded.fast_bytes,
+                        direct_bytes = direct_bytes + excluded.direct_bytes
+                    """,
+                    (
+                        day, ev_hour, owner, fid, device_id,
+                        g_h_inc, f_h_inc, d_h_inc, r_h_inc, intercepted,
+                        g_b_inc, f_b_inc, d_b_inc,
+                    ),
+                )
 
         # 3. Incremental app/process deltas
         app_deltas = payload.get("appDeltas")
@@ -595,6 +653,44 @@ AI_ECOSYSTEM_DEFS: Tuple[Tuple[str, str, Tuple[str, ...]], ...] = (
     ("copilot", "GitHub Copilot", ("githubcopilot.com", "copilot-proxy.githubusercontent.com")),
     ("other_ai", "其他 AI 平台", ("perplexity.ai", "x.ai", "grok.com", "mistral.ai", "poe.com", "cohere.ai", "huggingface.co", "midjourney.com")),
 )
+
+RISK_TELEMETRY_SUFFIXES: Tuple[str, ...] = (
+    "posthog.com", "datadoghq.com", "sentry.io", "statsig.com", "statsigapi.net",
+    "segment.io", "segment.com", "mixpanel.com", "amplitude.com", "launchdarkly.com",
+    "intercom.io", "intercomcdn.com", "cloudflareinsights.com", "arkoselabs.com",
+    "funcaptcha.com", "hcaptcha.com", "stripe.com", "stripe.network", "auth0.com",
+    "okta.com", "workos.com", "clerk.com", "clerk.accounts.dev",
+)
+
+DEV_INFRA_SUFFIXES: Tuple[str, ...] = (
+    "npmjs.org", "npmjs.com", "yarnpkg.com", "pnpm.io", "jsr.io",
+    "github.com", "githubusercontent.com", "githubassets.com", "gitlab.com", "bitbucket.org",
+    "docker.io", "docker.com", "ghcr.io", "gcr.io", "quay.io", "registry.k8s.io",
+    "pypi.org", "pythonhosted.org", "proxy.golang.org", "sum.golang.org", "pkg.go.dev",
+    "crates.io", "rubygems.org", "maven.org", "gradle.org", "nuget.org", "brew.sh",
+    "debian.org", "ubuntu.com", "alpinelinux.org", "fedoraproject.org", "archlinux.org",
+    "apple.com", "icloud.com", "microsoft.com", "windowsupdate.com",
+)
+
+
+def _host_matches_suffixes(host: str, suffixes: Sequence[str]) -> bool:
+    hl = (host or "").strip().lower()
+    if not hl:
+        return False
+    for suf in suffixes:
+        if hl == suf or hl.endswith("." + suf):
+            return True
+    return False
+
+
+def _classify_deviation_host(host: str, cl_prot: int = 0) -> str:
+    if _host_matches_suffixes(host, RISK_TELEMETRY_SUFFIXES):
+        return "risk_telemetry"
+    if _match_ai_bucket(host, 0) is not None:
+        return "ai_core"
+    if _host_matches_suffixes(host, DEV_INFRA_SUFFIXES):
+        return "dev_infra"
+    return "other"
 
 
 def _match_ai_bucket(host: str, cl_prot: int = 0) -> Optional[str]:
@@ -1290,15 +1386,286 @@ def query_security_analytics(
             for r in trend_rows
         ]
 
-        # 6. Proactive intelligence alerts derived from live telemetry
+        # 6. Deviation drill-down details (accurate attribution + auto-heal detection)
+        auto_healed_hosts: set = set()
+        for ev in recent_events:
+            title_s = ev.get("title") or ""
+            detail_s = ev.get("detail") or ""
+            if "自动回拉" in title_s or "锁入固定家宽" in title_s:
+                auto_healed_hosts.add(detail_s.lower())
+
+        dev_rows = db.execute(
+            f"""
+            SELECT owner, fid, device_id,
+                   MAX(device_label) AS device_label,
+                   host, track,
+                   MAX(descendant_of) AS descendant_of,
+                   SUM(claude_intercepted) AS intercepted,
+                   SUM(hit_count) AS hits,
+                   SUM(upload + download) AS total_bytes,
+                   MAX(last_seen) AS last_seen,
+                   MAX(last_rule) AS last_rule,
+                   MAX(claude_protected) AS claude_protected,
+                   MAX(claude_third_party) AS claude_third_party,
+                   GROUP_CONCAT(processes_json, '|||') AS procs_blob
+            FROM domain_daily_stats
+            WHERE {where_sql} AND claude_intercepted > 0
+            GROUP BY owner, fid, device_id, host, track
+            ORDER BY intercepted DESC, last_seen DESC
+            LIMIT 60
+            """,
+            params,
+        ).fetchall()
+        deviation_details: List[Dict[str, Any]] = []
+        dev_high_risk = 0
+        dev_infra_noise = 0
+        dev_auto_healed = 0
+        dev_unique_hosts: set = set()
+        for r in dev_rows:
+            procs_seen: List[str] = []
+            seen_p = set()
+            for chunk in (r["procs_blob"] or "").split("|||"):
+                if not chunk:
+                    continue
+                try:
+                    arr = json.loads(chunk)
+                    if isinstance(arr, list):
+                        for p in arr:
+                            ps = str(p).strip()
+                            if ps and ps.lower() not in seen_p:
+                                seen_p.add(ps.lower())
+                                procs_seen.append(ps)
+                except Exception:
+                    pass
+            host_s = r["host"]
+            desc_of = (r["descendant_of"] or "").strip()
+            cl_prot = int(r["claude_protected"] or 0)
+            icount = int(r["intercepted"] or 0)
+            category = _classify_deviation_host(host_s, cl_prot)
+            # Determine accurate attribution: direct Claude vs named parent descendant
+            is_claude_direct = any("claude" in p.lower() or "anthropic" in p.lower() for p in procs_seen) and not desc_of
+            source_kind = "claude_direct" if is_claude_direct else ("descendant" if desc_of else "guard_app")
+            healed = any(host_s.lower() in blob for blob in auto_healed_hosts)
+            dev_unique_hosts.add(host_s)
+            if category == "dev_infra" and source_kind == "descendant":
+                dev_infra_noise += icount
+            else:
+                dev_high_risk += icount
+            if healed:
+                dev_auto_healed += 1
+            deviation_details.append(
+                {
+                    "owner": r["owner"],
+                    "fid": r["fid"],
+                    "deviceId": r["device_id"],
+                    "deviceLabel": r["device_label"] or r["device_id"][:8],
+                    "host": host_s,
+                    "track": r["track"],
+                    "descendantOf": desc_of,
+                    "sourceKind": source_kind,
+                    "category": category,
+                    "autoHealed": healed,
+                    "processes": procs_seen[:6],
+                    "intercepted": icount,
+                    "hits": int(r["hits"] or 0),
+                    "bytes": int(r["total_bytes"] or 0),
+                    "lastSeen": int(r["last_seen"] or 0),
+                    "lastRule": r["last_rule"] or "",
+                    "claudeProtected": bool(cl_prot),
+                    "claudeThirdParty": bool(r["claude_third_party"]),
+                }
+            )
+        deviation_breakdown = {
+            "total": claude_intercepted,
+            "highRisk": dev_high_risk,
+            "devInfraNoise": dev_infra_noise,
+            "autoHealedHosts": dev_auto_healed,
+            "uniqueHosts": len(dev_unique_hosts),
+        }
+
+        # 7. 24h x 7d Tactical Activity Heatmap Matrix (live hourly_activity_stats + historical fallback)
+        hm_map: Dict[Tuple[str, int], Dict[str, int]] = {}
+        hm_rows = db.execute(
+            f"""
+            SELECT day, hour,
+                   SUM(guard_hits + fast_hits + direct_hits + reject_hits) AS hits,
+                   SUM(guard_bytes + fast_bytes + direct_bytes) AS total_bytes,
+                   SUM(intercepted_hits) AS intercepted
+            FROM hourly_activity_stats
+            WHERE {where_sql}
+            GROUP BY day, hour
+            """,
+            params,
+        ).fetchall()
+        for r in hm_rows:
+            k = (r["day"], int(r["hour"]))
+            hm_map[k] = {
+                "hits": int(r["hits"] or 0),
+                "bytes": int(r["total_bytes"] or 0),
+                "intercepted": int(r["intercepted"] or 0),
+                "events": 0,
+            }
+        # Merge security events into heatmap cells (provides real hourly signal even before hourly_activity_stats existed)
+        ev_hm_rows = db.execute(
+            f"""
+            SELECT ts, day, level, kind
+            FROM security_events_log
+            WHERE {where_sql}
+            ORDER BY ts DESC
+            LIMIT 800
+            """,
+            params,
+        ).fetchall()
+        for r in ev_hm_rows:
+            h_i = _hour_int(int(r["ts"]))
+            k = (r["day"], h_i)
+            cell = hm_map.setdefault(k, {"hits": 0, "bytes": 0, "intercepted": 0, "events": 0})
+            cell["events"] += 1
+            if r["level"] in ("warn", "error", "critical") and r["kind"] == "rule":
+                cell["intercepted"] = max(cell["intercepted"], 1)
+        # If hourly_activity_stats has no rows for a day that exists in domain_daily_stats, seed last_seen hour buckets
+        seeded_days = {d for (d, _) in hm_map.keys() if hm_map[(d, _)]["hits"] > 0}
+        dom_hm_rows = db.execute(
+            f"""
+            SELECT day, last_seen, hit_count, upload + download AS total_bytes, claude_intercepted
+            FROM domain_daily_stats
+            WHERE {where_sql} AND last_seen > 0
+            LIMIT 1200
+            """,
+            params,
+        ).fetchall()
+        for r in dom_hm_rows:
+            if r["day"] in seeded_days:
+                continue
+            h_i = _hour_int(int(r["last_seen"]))
+            k = (r["day"], h_i)
+            cell = hm_map.setdefault(k, {"hits": 0, "bytes": 0, "intercepted": 0, "events": 0})
+            cell["hits"] += int(r["hit_count"] or 0)
+            cell["bytes"] += int(r["total_bytes"] or 0)
+            cell["intercepted"] += int(r["claude_intercepted"] or 0)
+
+        hm_days = sorted({d for (d, _) in hm_map.keys()} | {t["day"] for t in daily_trend})[-7:]
+        if not hm_days:
+            hm_days = [_day_str(int(time.time()))]
+        hm_cells: List[Dict[str, Any]] = []
+        max_intensity = 0
+        peak_hour = 0
+        peak_day = hm_days[-1]
+        for d in hm_days:
+            for h_i in range(24):
+                c = hm_map.get((d, h_i), {"hits": 0, "bytes": 0, "intercepted": 0, "events": 0})
+                intensity = c["hits"] + c["events"] * 4
+                if intensity > max_intensity:
+                    max_intensity = intensity
+                    peak_hour = h_i
+                    peak_day = d
+                hm_cells.append(
+                    {
+                        "day": d,
+                        "hour": h_i,
+                        "hits": c["hits"],
+                        "bytes": c["bytes"],
+                        "intercepted": c["intercepted"],
+                        "events": c["events"],
+                        "intensity": intensity,
+                    }
+                )
+        heatmap_matrix = {
+            "days": hm_days,
+            "cells": hm_cells,
+            "maxIntensity": max_intensity,
+            "peakHour": peak_hour,
+            "peakDay": peak_day,
+        }
+
+        # 8. Data-driven Dual-Track Energy Sankey Flow (Sources -> Engines -> Exit Tracks)
+        sankey_sources: List[Dict[str, Any]] = []
+        if is_admin and len(by_user) > 1:
+            for uo in by_user[:5]:
+                sankey_sources.append(
+                    {
+                        "id": f"user:{uo['owner']}",
+                        "label": uo["owner"],
+                        "sub": f"{uo['deviceCount']} 设备 · 卸压 {uo['offloadPct']}%",
+                        "guardBytes": uo["guardBytes"],
+                        "fastBytes": uo["fastBytes"],
+                        "directBytes": uo["directBytes"],
+                        "intercepted": uo["claudeIntercepted"],
+                        "hits": uo["totalHits"],
+                    }
+                )
+        else:
+            for app in top_apps[:5]:
+                total_h = max(1, app["guardHits"] + app["fastHits"] + app["directHits"])
+                b_total = app["upload"] + app["download"]
+                sankey_sources.append(
+                    {
+                        "id": f"app:{app['processName']}",
+                        "label": app["processName"],
+                        "sub": f"{app['domainCount']} 域名 · {'强锁' if app['claudeProtected'] else (app['policy'] or '智能')}",
+                        "guardBytes": int(b_total * (app["guardHits"] / total_h)),
+                        "fastBytes": int(b_total * (app["fastHits"] / total_h)),
+                        "directBytes": int(b_total * (app["directHits"] / total_h)),
+                        "intercepted": app["claudeIntercepted"],
+                        "hits": total_h,
+                    }
+                )
+        if not sankey_sources:
+            for ae in ai_ecosystem[:4]:
+                if ae["hits"] > 0:
+                    sankey_sources.append(
+                        {
+                            "id": f"ai:{ae['id']}",
+                            "label": ae["name"],
+                            "sub": f"{ae['hostCount']} 域名",
+                            "guardBytes": ae["bytes"],
+                            "fastBytes": 0,
+                            "directBytes": 0,
+                            "intercepted": ae["intercepted"],
+                            "hits": ae["hits"],
+                        }
+                    )
+        def _trk(name: str) -> Dict[str, int]:
+            return track_summary.get(name) or {"hits": 0, "upload": 0, "download": 0}
+
+        g_ssfp_t = _trk("guard_ssfp")
+        g_std_t = _trk("guard")
+        fast_t = _trk("fast")
+        direct_t = _trk("direct")
+        g_ssfp_b = g_ssfp_t["upload"] + g_ssfp_t["download"]
+        g_std_b = g_std_t["upload"] + g_std_t["download"]
+        fast_b = fast_t["upload"] + fast_t["download"]
+        direct_b = direct_t["upload"] + direct_t["download"]
+        sankey_flow = {
+            "mode": "members" if (is_admin and len(by_user) > 1) else "apps",
+            "sources": sankey_sources,
+            "tracks": [
+                {"id": "guard_ssfp", "label": "家宽抗指纹专线", "bytes": g_ssfp_b, "hits": g_ssfp_t["hits"]},
+                {"id": "guard", "label": "固定家宽标准", "bytes": g_std_b, "hits": g_std_t["hits"]},
+                {"id": "fast", "label": "极速单跳外网", "bytes": fast_b, "hits": fast_t["hits"]},
+                {"id": "direct", "label": "国内/局域网直连", "bytes": direct_b, "hits": direct_t["hits"]},
+                {"id": "intercepted", "label": "网络锁偏离拦截", "bytes": 0, "hits": claude_intercepted},
+            ],
+        }
+
+        # 9. Proactive intelligence alerts derived from live telemetry
         alerts: List[Dict[str, Any]] = []
-        if claude_intercepted > 0:
+        if dev_high_risk > 0:
             alerts.append(
                 {
                     "id": "claude-intercept",
                     "level": "warn",
-                    "title": f"捕获 {claude_intercepted} 次 Claude 进程偏离尝试",
-                    "detail": "Claude 或其派生进程曾尝试经极速单跳/直连发出请求，已记录偏离域名，建议在客户端核查并锁进固定家宽。",
+                    "title": f"捕获 {dev_high_risk} 次高危风控/AI 偏离拦截" + (f"（另有 {dev_infra_noise} 次旧版开发派生噪声）" if dev_infra_noise > 0 else ""),
+                    "detail": f"共涉及 {len(dev_unique_hosts)} 个域名；v2.6.30+ 客户端已自动将高危偏离热写入固定家宽规则，你也可在下方「偏离治理与下钻」一键远程处置。",
+                }
+            )
+        elif claude_intercepted > 0:
+            alerts.append(
+                {
+                    "id": "claude-intercept",
+                    "level": "info",
+                    "title": f"历史记录含 {claude_intercepted} 次开发工具派生偏离（均已归类为非风控噪声）",
+                    "detail": "涉及 npm/GitHub/Docker 等开发仓库，升级客户端至 v2.6.30 后已自动免于误杀。",
                 }
             )
         for chk in list(latest_checkups.values()):
@@ -1374,6 +1741,10 @@ def query_security_analytics(
         "checkupHistory": checkup_history,
         "recentEvents": recent_events,
         "dailyTrend": daily_trend,
+        "deviationDetails": deviation_details,
+        "deviationBreakdown": deviation_breakdown,
+        "heatmapMatrix": heatmap_matrix,
+        "sankeyFlow": sankey_flow,
         "alerts": alerts,
     }
 

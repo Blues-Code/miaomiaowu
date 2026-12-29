@@ -1378,4 +1378,436 @@
   font-size: 12px;
 }
 
+/* ==================== P2 Tactical Obsidian Command Theme ==================== */
+.tacticalShell {
+  min-height: 100svh;
+  width: 100%;
+  transition: background 0.25s ease, color 0.25s ease;
+}
+
+.tacticalShell[data-theme='tactical'] {
+  --background: #050a14;
+  --foreground: #f1f5f9;
+  --card: #0c1424;
+  --card-foreground: #f1f5f9;
+  --muted: #111c32;
+  --muted-foreground: #94a3b8;
+  --border: rgba(56, 189, 248, 0.20);
+  color: #f1f5f9;
+  background:
+    radial-gradient(960px 420px at 8% -4%, rgba(16, 185, 129, 0.14), transparent 68%),
+    radial-gradient(880px 400px at 92% 0%, rgba(14, 165, 233, 0.17), transparent 70%),
+    radial-gradient(720px 380px at 50% 62%, rgba(139, 92, 246, 0.10), transparent 72%),
+    #050a14;
+}
+
+.tacticalShell[data-theme='tactical'] .heroStage {
+  border-color: rgba(56, 189, 248, 0.34);
+  background:
+    radial-gradient(680px 260px at 6% 0%, rgba(16, 185, 129, 0.22), transparent 66%),
+    radial-gradient(620px 240px at 94% 8%, rgba(14, 165, 233, 0.24), transparent 68%),
+    radial-gradient(500px 220px at 52% 100%, rgba(139, 92, 246, 0.16), transparent 72%),
+    rgba(10, 18, 34, 0.88);
+  box-shadow:
+    0 20px 54px -18px rgba(0, 0, 0, 0.72),
+    0 0 0 1px rgba(56, 189, 248, 0.12),
+    inset 0 1px 0 rgba(148, 163, 184, 0.16);
+}
+
+.tacticalShell[data-theme='tactical'] .heroTitle {
+  background: linear-gradient(100deg, #f8fafc 10%, #38bdf8 55%, #34d399 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.tacticalShell[data-theme='tactical'] .glassCard,
+.tacticalShell[data-theme='tactical'] .kpiOrbCard {
+  background: linear-gradient(165deg, rgba(15, 23, 42, 0.84), rgba(9, 15, 28, 0.90));
+  border-color: rgba(56, 189, 248, 0.20);
+  box-shadow:
+    0 14px 36px -14px rgba(0, 0, 0, 0.65),
+    inset 0 1px 0 rgba(148, 163, 184, 0.10);
+}
+
+.tacticalShell[data-theme='tactical'] .glassCard:hover,
+.tacticalShell[data-theme='tactical'] .kpiOrbCard:hover {
+  border-color: rgba(56, 189, 248, 0.42);
+}
+
+.tacticalShell[data-theme='tactical'] .segGroup {
+  background: rgba(15, 23, 42, 0.85);
+  border-color: rgba(56, 189, 248, 0.22);
+}
+
+.tacticalShell[data-theme='tactical'] .segBtn[data-active='true'] {
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.28), rgba(16, 185, 129, 0.22));
+  color: #f8fafc;
+  box-shadow: 0 0 12px rgba(14, 165, 233, 0.24);
+}
+
+.tacticalShell[data-theme='tactical'] .selectPill,
+.tacticalShell[data-theme='tactical'] .dateInput {
+  background: rgba(15, 23, 42, 0.9);
+  border-color: rgba(56, 189, 248, 0.24);
+  color: #f1f5f9;
+}
+
+.tacticalShell[data-theme='tactical'] .flowPill,
+.tacticalShell[data-theme='tactical'] .aiCard,
+.tacticalShell[data-theme='tactical'] .devCard,
+.tacticalShell[data-theme='tactical'] .heavyRow {
+  background: rgba(15, 23, 42, 0.64);
+  border-color: rgba(148, 163, 184, 0.16);
+}
+
+.tacticalShell[data-theme='tactical'] .table thead th {
+  background: rgba(15, 23, 42, 0.92);
+  color: #94a3b8;
+  border-bottom-color: rgba(56, 189, 248, 0.20);
+}
+
+.tacticalShell[data-theme='tactical'] .table tbody td {
+  border-bottom-color: rgba(148, 163, 184, 0.11);
+}
+
+.tacticalShell[data-theme='tactical'] .table tbody tr:hover td {
+  background: rgba(56, 189, 248, 0.07);
+}
+
+.themeBtn {
+  height: 33px;
+  padding: 0 11px;
+  border-radius: 10px;
+  border: 1px solid rgba(56, 189, 248, 0.34);
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.14), rgba(139, 92, 246, 0.14));
+  color: var(--foreground);
+  font-size: 12px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  transition: all 0.18s ease;
+}
+
+.themeBtn:hover {
+  border-color: #38bdf8;
+  box-shadow: 0 0 14px rgba(56, 189, 248, 0.22);
+}
+
+/* ---------- Live Threat & Guard Ticker ---------- */
+.tickerBar {
+  position: relative;
+  z-index: 1;
+  margin-top: 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+  border-radius: 11px;
+  border: 1px solid rgba(56, 189, 248, 0.22);
+  background: rgba(15, 23, 42, 0.42);
+  overflow: hidden;
+  font-size: 11.5px;
+}
+
+.tacticalShell[data-theme='light'] .tickerBar {
+  background: rgba(14, 165, 233, 0.06);
+  border-color: rgba(14, 165, 233, 0.22);
+}
+
+.tickerTag {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  color: #34d399;
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(16, 185, 129, 0.32);
+}
+
+.tickerViewport {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  mask-image: linear-gradient(90deg, transparent, #000 4%, #000 96%, transparent);
+}
+
+.tickerTrack {
+  display: inline-flex;
+  align-items: center;
+  gap: 24px;
+  white-space: nowrap;
+  animation: tickerScroll 38s linear infinite;
+}
+
+.tickerBar:hover .tickerTrack {
+  animation-play-state: paused;
+}
+
+@keyframes tickerScroll {
+  0% { transform: translateX(0); }
+  100% { transform: translateX(-50%); }
+}
+
+.tickerItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted-foreground);
+}
+
+.tickerItem b {
+  color: var(--foreground);
+  font-weight: 700;
+}
+
+.tickerDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+/* ---------- Tactical Rotating Radar Reticle ---------- */
+@keyframes radarSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.radarSpinSlow {
+  transform-origin: 380px 136px;
+  animation: radarSpin 18s linear infinite;
+}
+
+.radarSpinRev {
+  transform-origin: 380px 136px;
+  animation: radarSpin 28s linear infinite reverse;
+}
+
+/* ---------- Deviation Governance Panel ---------- */
+.devGovGrid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 900px) {
+  .devGovGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.devMetricBox {
+  padding: 11px 14px;
+  border-radius: 13px;
+  border: 1px solid var(--border);
+  background: color-mix(in oklab, var(--muted) 42%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.devMetricBox[data-tone='danger'] {
+  border-color: rgba(245, 158, 11, 0.36);
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.12), rgba(239, 68, 68, 0.04));
+}
+
+.devMetricBox[data-tone='ok'] {
+  border-color: rgba(16, 185, 129, 0.34);
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.12), rgba(14, 165, 233, 0.04));
+}
+
+.devMetricLabel {
+  font-size: 11px;
+  color: var(--muted-foreground);
+  font-weight: 600;
+}
+
+.devMetricVal {
+  font-size: 20px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+}
+
+.devExplainBanner {
+  padding: 9px 13px;
+  border-radius: 11px;
+  border: 1px dashed rgba(56, 189, 248, 0.30);
+  background: rgba(14, 165, 233, 0.06);
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+  line-height: 1.55;
+}
+
+.devCatTag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.devCatTag[data-cat='risk_telemetry'] {
+  background: rgba(239, 68, 68, 0.16);
+  color: #f87171;
+  border: 1px solid rgba(239, 68, 68, 0.35);
+}
+
+.devCatTag[data-cat='ai_core'] {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.38);
+}
+
+.devCatTag[data-cat='dev_infra'] {
+  background: rgba(14, 165, 233, 0.14);
+  color: #38bdf8;
+  border: 1px solid rgba(56, 189, 248, 0.30);
+}
+
+.devCatTag[data-cat='other'] {
+  background: rgba(139, 92, 246, 0.16);
+  color: #a78bfa;
+  border: 1px solid rgba(167, 139, 250, 0.32);
+}
+
+.healedTag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  background: rgba(16, 185, 129, 0.16);
+  color: #34d399;
+  border: 1px solid rgba(16, 185, 129, 0.36);
+}
+
+.actionMiniBtn {
+  height: 25px;
+  padding: 0 8px;
+  border-radius: 7px;
+  font-size: 11px;
+  font-weight: 700;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--foreground);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: all 0.14s ease;
+  white-space: nowrap;
+}
+
+.actionMiniBtn[data-kind='guard'] {
+  border-color: rgba(16, 185, 129, 0.42);
+  color: #10b981;
+  background: rgba(16, 185, 129, 0.09);
+}
+
+.actionMiniBtn[data-kind='guard']:hover {
+  background: rgba(16, 185, 129, 0.20);
+}
+
+.actionMiniBtn[data-kind='exempt'] {
+  border-color: rgba(14, 165, 233, 0.40);
+  color: #0ea5e9;
+  background: rgba(14, 165, 233, 0.08);
+}
+
+.actionMiniBtn[data-kind='exempt']:hover {
+  background: rgba(14, 165, 233, 0.18);
+}
+
+.actionMiniBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* ---------- 24h x 7d Tactical Activity Heatmap ---------- */
+.heatmapWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-x: auto;
+}
+
+.heatmapHourRow {
+  display: grid;
+  grid-template-columns: 58px repeat(24, minmax(14px, 1fr));
+  gap: 3px;
+  align-items: center;
+}
+
+.heatmapHourLbl {
+  font-size: 9.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--muted-foreground);
+  text-align: center;
+}
+
+.heatmapDayLbl {
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-weight: 600;
+  color: var(--muted-foreground);
+  padding-right: 4px;
+}
+
+.heatmapCell {
+  height: 22px;
+  border-radius: 5px;
+  border: 1px solid rgba(148, 163, 184, 0.10);
+  cursor: pointer;
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+  position: relative;
+}
+
+.heatmapCell:hover {
+  transform: scale(1.18);
+  z-index: 3;
+  box-shadow: 0 0 12px rgba(56, 189, 248, 0.55);
+}
+
+.heatmapCell[data-alert='true'] {
+  border-color: rgba(245, 158, 11, 0.85);
+  box-shadow: inset 0 0 0 1px rgba(245, 158, 11, 0.55);
+}
+
+.heatmapFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 6px;
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+
+.heatmapLegend {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.heatmapSwatch {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+}
+
 

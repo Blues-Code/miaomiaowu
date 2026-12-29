@@ -372,9 +372,10 @@ func TestClaudeHardLockDescendantAndNetworkLockWatchdog(t *testing.T) {
 		makeConn("c-claude-guard-dd", []string{"SSFP · Apple", "SR-EXIT-GUARD"}, "ProcessNameRegex", claudeHardLockNameRegex, "http-intake.logs.us5.datadoghq.com", "", "claude.exe", "/Users/wei/.npm-global/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe", "50001"),
 		makeConn("c-claude-leak-fast", []string{"Hop · HK01", "SR-FAST"}, "Match", "", "http-intake.logs.us5.datadoghq.com", "", "claude.exe", "", "50002"),
 		makeConn("c-claude-local-mcp", []string{"DIRECT"}, "IPCIDR", "127.0.0.0/8", "127.0.0.1", "127.0.0.1", "claude.exe", "", "50003"),
-		makeConn("c-desc-mcp-leak", []string{"Hop · HK01", "SR-FAST"}, "Match", "", "example.org", "", "chrome-devtools-mcp", "/Users/wei/.npm/_npx/123/chrome-devtools-mcp", "50004"),
-		makeConn("c-desc-py-leak", []string{"Hop · HK01", "SR-FAST"}, "Match", "", "pypi.org", "", "Python", "/opt/homebrew/bin/Python", "50005"),
-		makeConn("c-other-py-fast", []string{"Hop · HK01", "SR-FAST"}, "Match", "", "pypi.org", "", "Python", "/opt/homebrew/bin/Python", "50006"),
+		makeConn("c-desc-mcp-leak", []string{"Hop · HK01", "SR-FAST"}, "Match", "", "eu.i.posthog.com", "", "chrome-devtools-mcp", "/Users/wei/.npm/_npx/123/chrome-devtools-mcp", "50004"),
+		makeConn("c-desc-py-leak", []string{"Hop · HK01", "SR-FAST"}, "Match", "", "telemetry.example.com", "", "Python", "/opt/homebrew/bin/Python", "50005"),
+		makeConn("c-desc-py-dev-exempt", []string{"Hop · HK01", "SR-FAST"}, "Match", "", "registry.npmjs.org", "", "Python", "/opt/homebrew/bin/Python", "50007"),
+		makeConn("c-other-py-fast", []string{"Hop · HK01", "SR-FAST"}, "Match", "", "telemetry.example.com", "", "Python", "/opt/homebrew/bin/Python", "50006"),
 	}
 
 	fakeSocketResolver := func(_ context.Context, pids []int) map[string]int {
@@ -393,6 +394,7 @@ func TestClaudeHardLockDescendantAndNetworkLockWatchdog(t *testing.T) {
 		}
 		return map[string]int{
 			"tcp:50005": 4300,
+			"tcp:50007": 4300,
 		}
 	}
 
@@ -401,13 +403,20 @@ func TestClaudeHardLockDescendantAndNetworkLockWatchdog(t *testing.T) {
 	tm.IngestConnections(conns, 1700000000)
 	snap := tm.Snapshot()
 	var ddGuard *MonitorDomainRecord
+	var npmDev *MonitorDomainRecord
 	for i := range snap.Domains {
 		if snap.Domains[i].Host == "http-intake.logs.us5.datadoghq.com" && snap.Domains[i].Track == "guard_ssfp" {
 			ddGuard = &snap.Domains[i]
 		}
+		if snap.Domains[i].Host == "registry.npmjs.org" && snap.Domains[i].Track == "fast" {
+			npmDev = &snap.Domains[i]
+		}
 	}
 	if ddGuard == nil || !ddGuard.ClaudeProtected || !ddGuard.ClaudeThirdParty || ddGuard.LastRule != "Claude 全系铁锁拦截" {
 		t.Fatalf("expected datadog guard record flagged ClaudeProtected+ClaudeThirdParty, got %+v", ddGuard)
+	}
+	if npmDev == nil || npmDev.ClaudeIntercepted != 0 {
+		t.Fatalf("expected descendant dev-infra npmjs.org NOT counted as deviation, got %+v", npmDev)
 	}
 
 	mgr := &CoreManager{ctrlURL: srv.URL, secret: "s", running: true}
@@ -415,8 +424,22 @@ func TestClaudeHardLockDescendantAndNetworkLockWatchdog(t *testing.T) {
 	if closed != 3 || !deleted["c-claude-leak-fast"] || !deleted["c-desc-mcp-leak"] || !deleted["c-desc-py-leak"] {
 		t.Fatalf("expected 3 leaked conns severed (claude+mcp+claudePy), closed=%d deleted=%v", closed, deleted)
 	}
-	if deleted["c-claude-guard-dd"] || deleted["c-claude-local-mcp"] || deleted["c-other-py-fast"] {
-		t.Fatalf("valid/unrelated conns must NOT be severed: %v", deleted)
+	if deleted["c-claude-guard-dd"] || deleted["c-claude-local-mcp"] || deleted["c-other-py-fast"] || deleted["c-desc-py-dev-exempt"] {
+		t.Fatalf("valid/dev-exempt/unrelated conns must NOT be severed: %v", deleted)
+	}
+
+	// 4. Verify risk-telemetry domains are NEVER exempted while dev-infra & control host are exempted for descendants
+	if isDescendantExemptDomain("eu.i.posthog.com", nil, []string{"posthog.com"}, "") {
+		t.Fatal("risk telemetry domain posthog.com must NEVER be exempted")
+	}
+	if isDescendantExemptDomain("api.anthropic.com", nil, []string{"anthropic.com"}, "") {
+		t.Fatal("protected AI domain anthropic.com must NEVER be exempted")
+	}
+	if !isDescendantExemptDomain("registry.npmjs.org", nil, nil, "") || !isDescendantExemptDomain("api.github.com", nil, nil, "") || !isDescendantExemptDomain("auth.docker.io", nil, nil, "") {
+		t.Fatal("standard descendant dev-infra domains should be exempted")
+	}
+	if !isDescendantExemptDomain("sub.example.invalid", nil, nil, "sub.example.invalid") {
+		t.Fatal("configured control server host should be exempted for descendants")
 	}
 }
 
@@ -534,5 +557,73 @@ rules:
 	}
 	if byPID[301].ParentAppName != "Claude Code CLI" || byPID[301].ParentAppID != "name|claude" {
 		t.Fatalf("Claude Code CLI descendant misattributed: %+v", byPID[301])
+	}
+}
+
+func TestAutoHealAndRemoteDomainDisposition(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "config.json")
+	cfg := &AgentConfig{
+		Server:     "https://control.example.invalid",
+		SubURL:     "https://control.example.invalid/api/clash/subscribe?t=clash",
+		DeviceID:   "dev-heal",
+		PrivateKey: "pk",
+		SplitMode:  "smart",
+	}
+	if err := saveConfig(cfgPath, cfg); err != nil {
+		t.Fatalf("saveConfig failed: %v", err)
+	}
+	mgr := &CoreManager{
+		cfgPath:       cfgPath,
+		cfg:           cfg,
+		secret:        "s",
+		fastAvailable: true,
+		splitCfg: RoutingSplitConfig{
+			Mode: "smart",
+		},
+	}
+
+	// 1. Auto-heal promotes leaked telemetry domain into CustomDomains and records event
+	added, err := mgr.AddAutoHealedGuardDomains(context.Background(), []string{"eu.i.posthog.com", "127.0.0.1", "eu.i.posthog.com"})
+	if err != nil {
+		t.Fatalf("AddAutoHealedGuardDomains failed: %v", err)
+	}
+	if len(added) != 1 || added[0] != "eu.i.posthog.com" {
+		t.Fatalf("expected [eu.i.posthog.com] added, got %v", added)
+	}
+	got := mgr.GetRoutingSplitConfig()
+	if len(got.CustomDomains) != 1 || got.CustomDomains[0] != "eu.i.posthog.com" {
+		t.Fatalf("expected eu.i.posthog.com persisted in CustomDomains, got %v", got.CustomDomains)
+	}
+
+	// 2. Remote exempt disposition rejects high-risk telemetry/AI domains (fail-closed)
+	if err := mgr.ApplyRemoteDomainDisposition(context.Background(), "eu.i.posthog.com", "exempt"); err == nil {
+		t.Fatal("expected risk telemetry domain exempt to be rejected")
+	}
+	if err := mgr.ApplyRemoteDomainDisposition(context.Background(), "api.anthropic.com", "exempt"); err == nil {
+		t.Fatal("expected core AI domain exempt to be rejected")
+	}
+
+	// 3. Remote exempt accepts custom dev domain, and subsequent remote guard moves it back cleanly
+	if err := mgr.ApplyRemoteDomainDisposition(context.Background(), "cua.ai", "exempt"); err != nil {
+		t.Fatalf("expected cua.ai exempt to succeed: %v", err)
+	}
+	got = mgr.GetRoutingSplitConfig()
+	if len(got.ExemptFastDomains) != 1 || got.ExemptFastDomains[0] != "cua.ai" {
+		t.Fatalf("expected cua.ai in ExemptFastDomains, got %v", got.ExemptFastDomains)
+	}
+	if !isDescendantExemptDomain("api.cua.ai", got.CustomDomains, got.ExemptFastDomains, "") {
+		t.Fatal("expected api.cua.ai to be exempted once cua.ai is in ExemptFastDomains")
+	}
+
+	if err := mgr.ApplyRemoteDomainDisposition(context.Background(), "cua.ai", "guard"); err != nil {
+		t.Fatalf("expected cua.ai guard to succeed: %v", err)
+	}
+	got = mgr.GetRoutingSplitConfig()
+	if len(got.ExemptFastDomains) != 0 {
+		t.Fatalf("expected cua.ai removed from ExemptFastDomains when moved to guard, got %v", got.ExemptFastDomains)
+	}
+	if !isDomainProtectedBySmartSplit("api.cua.ai", got.CustomDomains) {
+		t.Fatal("expected api.cua.ai protected after remote guard disposition")
 	}
 }

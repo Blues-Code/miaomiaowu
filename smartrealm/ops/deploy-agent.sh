@@ -43,7 +43,7 @@ if [ ! -f "$SIGNING_KEY" ]; then
   echo "       go run smartrealm/ops/sign-release.go -gen -key $SIGNING_KEY -pub ${SIGNING_KEY%.key}.pub" >&2
   exit 1
 fi
-EMBEDDED_PUB="$(awk '/releaseVerifyPubKeyHex[[:space:]]*=/{gsub(/"/,"",$3); print $3; exit}' "$AGENT_DIR/main.go")"
+EMBEDDED_PUB="$(awk '/^[[:space:]]*(var[[:space:]]+)?releaseVerifyPubKeyHex[[:space:]]*=/{match($0,/"[^"]+"/); print substr($0,RSTART+1,RLENGTH-2); exit}' "$AGENT_DIR/main.go")"
 go run "$SCRIPT_DIR/sign-release.go" -sign -key "$SIGNING_KEY" -in "$OUT_DIR/SHA256SUMS.txt" -out "$OUT_DIR/SHA256SUMS.txt.sig"
 go run "$SCRIPT_DIR/sign-release.go" -verify -pubhex "$EMBEDDED_PUB" -in "$OUT_DIR/SHA256SUMS.txt" -sig "$OUT_DIR/SHA256SUMS.txt.sig"
 chmod 644 "$OUT_DIR/SHA256SUMS.txt" "$OUT_DIR/SHA256SUMS.txt.sig"

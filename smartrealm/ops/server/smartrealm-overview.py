@@ -194,6 +194,14 @@ def enqueue(req,files,auth_token=''):
             jobs[ident]=dict(id=secrets.token_hex(12),action=action,target='',node='',state='queued',start=now(),until=now()+45)
             guard.notify_all()
             return 202
+        if action in ('addGuardDomain','addExemptDomain'):
+            import re as _re
+            dom=str(req.get('target') or '').strip().lower().lstrip('.').rstrip('.')
+            if not dom or len(dom)>128 or not _re.fullmatch(r'[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?', dom) or '.' not in dom:
+                return 400
+            jobs[ident]=dict(id=secrets.token_hex(12),action=action,target=dom,node='',state='queued',start=now(),until=now()+30)
+            guard.notify_all()
+            return 202
         if action=='business':return 400
         name=req.get('node','')
         if action=='select' and name not in row['routes']:return 400
@@ -1502,7 +1510,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(body)
                 return
-            if cmd in ('measure','all','select','auto','preferences','fullPath','upgrade','refreshSub','migrateCore','startRemote','stopRemote'):
+            if cmd in ('measure','all','select','auto','preferences','fullPath','upgrade','refreshSub','migrateCore','startRemote','stopRemote','addGuardDomain','addExemptDomain'):
                 status=enqueue(req,authorized('subscriptions',token)['subscriptions'],token)
                 self.send_response(status)
                 self.send_header('Cache-Control','no-store')

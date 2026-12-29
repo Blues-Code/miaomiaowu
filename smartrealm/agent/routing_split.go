@@ -90,9 +90,10 @@ type AppCandidate struct {
 
 // RoutingSplitConfig holds per-device dual-track routing preferences persisted in AgentConfig.
 type RoutingSplitConfig struct {
-	Mode          string         `json:"mode"` // "smart" | "global"
-	CustomDomains []string       `json:"customDomains"`
-	AppRules      []AppRouteRule `json:"appRules"`
+	Mode              string         `json:"mode"` // "smart" | "global"
+	CustomDomains     []string       `json:"customDomains"`
+	ExemptFastDomains []string       `json:"exemptFastDomains,omitempty"` // Descendant dev-infra domains explicitly exempted from Network Lock severing
+	AppRules          []AppRouteRule `json:"appRules"`
 }
 
 type BuiltinDomainGroup struct {
@@ -627,6 +628,131 @@ func isDomainProtectedBySmartSplit(host string, customDomains []string) bool {
 		}
 	}
 	return false
+}
+
+// builtinRiskTelemetrySuffixes are third-party telemetry, analytics, auth, and anti-fraud
+// domains that MUST NEVER be exempted from descendant Network Lock (and should be auto-healed
+// into SR-EXIT-GUARD if an AI app or its descendant ever leaks them onto SR-FAST/DIRECT).
+var builtinRiskTelemetrySuffixes = []string{
+	"posthog.com",
+	"datadoghq.com",
+	"sentry.io",
+	"statsig.com",
+	"statsigapi.net",
+	"segment.io",
+	"segment.com",
+	"mixpanel.com",
+	"amplitude.com",
+	"launchdarkly.com",
+	"intercom.io",
+	"intercomcdn.com",
+	"cloudflareinsights.com",
+	"arkoselabs.com",
+	"funcaptcha.com",
+	"hcaptcha.com",
+	"stripe.com",
+	"stripe.network",
+	"auth0.com",
+	"okta.com",
+	"workos.com",
+	"clerk.com",
+	"clerk.accounts.dev",
+}
+
+// builtinDescendantDevInfraSuffixes are standard developer package registries, VCS, container
+// registries, and OS update hosts. When a coding agent (Claude Code / Codex / ChatGPT) spawns
+// child dev tools (npm / gh / git / docker / pip / cargo / go) to work on user code, hitting
+// these hosts on SR-FAST does NOT trigger AI account risk control and should NOT be severed.
+// Direct parent AI processes (claude / Claude.app) are NEVER exempted by this list.
+var builtinDescendantDevInfraSuffixes = []string{
+	"npmjs.org",
+	"npmjs.com",
+	"yarnpkg.com",
+	"pnpm.io",
+	"jsr.io",
+	"github.com",
+	"githubusercontent.com",
+	"githubassets.com",
+	"gitlab.com",
+	"bitbucket.org",
+	"docker.io",
+	"docker.com",
+	"ghcr.io",
+	"gcr.io",
+	"quay.io",
+	"registry.k8s.io",
+	"pypi.org",
+	"pythonhosted.org",
+	"proxy.golang.org",
+	"sum.golang.org",
+	"pkg.go.dev",
+	"crates.io",
+	"rubygems.org",
+	"maven.org",
+	"gradle.org",
+	"nuget.org",
+	"brew.sh",
+	"debian.org",
+	"ubuntu.com",
+	"alpinelinux.org",
+	"fedoraproject.org",
+	"archlinux.org",
+	"apple.com",
+	"icloud.com",
+	"microsoft.com",
+	"windowsupdate.com",
+}
+
+func matchDomainSuffixList(host string, suffixes []string) bool {
+	h := sanitizeDomainEntry(host)
+	if h == "" {
+		return false
+	}
+	for _, s := range suffixes {
+		d := sanitizeDomainEntry(s)
+		if d != "" && (h == d || strings.HasSuffix(h, "."+d)) {
+			return true
+		}
+	}
+	return false
+}
+
+func isRiskTelemetryDomain(host string) bool {
+	return matchDomainSuffixList(host, builtinRiskTelemetrySuffixes)
+}
+
+// isDescendantExemptDomain returns true when a descendant process hitting host on SR-FAST/DIRECT
+// is benign developer infrastructure or the user's own control-plane server, NOT an AI/risk leak.
+func isDescendantExemptDomain(host string, customGuardDomains, exemptFastDomains []string, controlHost string) bool {
+	h := sanitizeDomainEntry(host)
+	if h == "" {
+		return false
+	}
+	// Never exempt high-trust AI/protected domains or third-party risk telemetry domains.
+	if isDomainProtectedBySmartSplit(h, customGuardDomains) || isRiskTelemetryDomain(h) {
+		return false
+	}
+	// Exempt user's own configured subscription/control server host (dynamically derived from config).
+	if ch := sanitizeDomainEntry(controlHost); ch != "" && (h == ch || strings.HasSuffix(h, "."+ch)) {
+		return true
+	}
+	if matchDomainSuffixList(h, exemptFastDomains) {
+		return true
+	}
+	return matchDomainSuffixList(h, builtinDescendantDevInfraSuffixes)
+}
+
+// normalizeAutoHealDomain returns a safe, bounded domain entry suitable for automatic promotion
+// into CustomDomains (e.g. "eu.i.posthog.com" -> "eu.i.posthog.com", raw IPs/local hosts -> "").
+func normalizeAutoHealDomain(host string) string {
+	h := sanitizeDomainEntry(host)
+	if h == "" || !strings.Contains(h, ".") {
+		return ""
+	}
+	if isLocalOrPrivateDest(h, "") {
+		return ""
+	}
+	return h
 }
 
 // scanInstalledAppCandidates discovers popular desktop apps & currently active Mihomo processes

@@ -157,6 +157,17 @@ class TestSecurityTelemetry(unittest.TestCase):
         lei_dom = st.query_security_domains(False, "lei", ["2"], {"days": 7, "search": "anthropic"}, db_path=self.db)
         self.assertEqual(lei_dom["total"], 0)
 
+        # Verify P1 additions: deviationDetails classification, heatmapMatrix, and sankeyFlow
+        self.assertGreaterEqual(len(admin_view["deviationDetails"]), 1)
+        self.assertEqual(admin_view["deviationDetails"][0]["category"], "risk_telemetry")
+        self.assertEqual(admin_view["deviationBreakdown"]["highRisk"], 1)
+        self.assertEqual(admin_view["deviationBreakdown"]["devInfraNoise"], 0)
+        self.assertGreaterEqual(len(admin_view["heatmapMatrix"]["cells"]), 24)
+        self.assertGreater(admin_view["heatmapMatrix"]["maxIntensity"], 0)
+        self.assertEqual(admin_view["sankeyFlow"]["mode"], "members")
+        self.assertEqual(len(admin_view["sankeyFlow"]["sources"]), 2)
+        self.assertEqual(len(admin_view["sankeyFlow"]["tracks"]), 5)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -138,6 +138,9 @@ type CoreManager struct {
 	detached         bool
 	stopCh           chan struct{}
 	monitor          *TrafficMonitor
+	autoHealMu       sync.Mutex
+	autoHealLastAt   time.Time
+	autoHealedCount  int
 }
 
 var managedExitIPProbeEndpoints = []struct {
@@ -192,9 +195,10 @@ func newCoreManager(cfgPath string, cfg *AgentConfig) *CoreManager {
 		meshRouteOn: cfg.effectiveMeshMode() == "builtin",
 		ssfpEnabled: cfg.SSFPMode,
 		splitCfg: RoutingSplitConfig{
-			Mode:          normalizeSplitMode(cfg.SplitMode),
-			CustomDomains: sanitizeCustomDomains(cfg.CustomExitDomains),
-			AppRules:      sanitizeAppRules(cfg.AppRules),
+			Mode:              normalizeSplitMode(cfg.SplitMode),
+			CustomDomains:     sanitizeCustomDomains(cfg.CustomExitDomains),
+			ExemptFastDomains: sanitizeCustomDomains(cfg.ExemptFastDomains),
+			AppRules:          sanitizeAppRules(cfg.AppRules),
 		},
 		monitor:          newTrafficMonitor(),
 		domainWatermarks: make(map[string]domainSyncWatermark),
@@ -546,12 +550,15 @@ func (m *CoreManager) GetRoutingSplitConfig() RoutingSplitConfig {
 	defer m.mu.Unlock()
 	domains := make([]string, len(m.splitCfg.CustomDomains))
 	copy(domains, m.splitCfg.CustomDomains)
+	exempt := make([]string, len(m.splitCfg.ExemptFastDomains))
+	copy(exempt, m.splitCfg.ExemptFastDomains)
 	apps := make([]AppRouteRule, len(m.splitCfg.AppRules))
 	copy(apps, m.splitCfg.AppRules)
 	return RoutingSplitConfig{
-		Mode:          normalizeSplitMode(m.splitCfg.Mode),
-		CustomDomains: domains,
-		AppRules:      apps,
+		Mode:              normalizeSplitMode(m.splitCfg.Mode),
+		CustomDomains:     domains,
+		ExemptFastDomains: exempt,
+		AppRules:          apps,
 	}
 }
 
@@ -562,10 +569,18 @@ func (m *CoreManager) SetRoutingSplitConfig(ctx context.Context, next RoutingSpl
 	if allowed, why := m.SmartRealmServicesAllowed(); !allowed {
 		return errors.New(why)
 	}
+	m.mu.Lock()
+	existingExempt := append([]string(nil), m.splitCfg.ExemptFastDomains...)
+	m.mu.Unlock()
+	nextExempt := existingExempt
+	if next.ExemptFastDomains != nil {
+		nextExempt = sanitizeCustomDomains(next.ExemptFastDomains)
+	}
 	clean := RoutingSplitConfig{
-		Mode:          normalizeSplitMode(next.Mode),
-		CustomDomains: sanitizeCustomDomains(next.CustomDomains),
-		AppRules:      sanitizeAppRules(next.AppRules),
+		Mode:              normalizeSplitMode(next.Mode),
+		CustomDomains:     sanitizeCustomDomains(next.CustomDomains),
+		ExemptFastDomains: nextExempt,
+		AppRules:          sanitizeAppRules(next.AppRules),
 	}
 
 	m.yamlMu.Lock()
@@ -621,6 +636,7 @@ func (m *CoreManager) SetRoutingSplitConfig(ctx context.Context, next RoutingSpl
 	m.splitCfg = clean
 	m.cfg.SplitMode = clean.Mode
 	m.cfg.CustomExitDomains = append([]string(nil), clean.CustomDomains...)
+	m.cfg.ExemptFastDomains = append([]string(nil), clean.ExemptFastDomains...)
 	m.cfg.AppRules = append([]AppRouteRule(nil), clean.AppRules...)
 	cfgSnap := *m.cfg
 	m.mu.Unlock()
@@ -653,6 +669,107 @@ func (m *CoreManager) SetRoutingSplitConfig(ctx context.Context, next RoutingSpl
 		log.Printf("security: routing split updated mode=%s apps=%d domains=%d severed=%d", clean.Mode, len(clean.AppRules), len(clean.CustomDomains), closed)
 	}
 	return nil
+}
+
+// AddAutoHealedGuardDomains promotes leaked non-dev domains into CustomDomains and hot-reloads Mihomo
+// so subsequent retries enter SR-EXIT-GUARD on packet #1 (0ms) instead of triggering repeated kills.
+func (m *CoreManager) AddAutoHealedGuardDomains(ctx context.Context, hosts []string) ([]string, error) {
+	if m == nil || len(hosts) == 0 {
+		return nil, nil
+	}
+	if allowed, _ := m.SmartRealmServicesAllowed(); !allowed {
+		return nil, nil
+	}
+	m.autoHealMu.Lock()
+	defer m.autoHealMu.Unlock()
+	if m.autoHealedCount >= 24 {
+		return nil, nil
+	}
+	if !m.autoHealLastAt.IsZero() && time.Since(m.autoHealLastAt) < 12*time.Second {
+		return nil, nil
+	}
+
+	cur := m.GetRoutingSplitConfig()
+	if normalizeSplitMode(cur.Mode) != "smart" {
+		return nil, nil
+	}
+	existing := make(map[string]struct{}, len(cur.CustomDomains))
+	for _, d := range cur.CustomDomains {
+		existing[d] = struct{}{}
+	}
+	var added []string
+	for _, raw := range hosts {
+		dom := normalizeAutoHealDomain(raw)
+		if dom == "" {
+			continue
+		}
+		if _, dup := existing[dom]; dup || isDomainProtectedBySmartSplit(dom, cur.CustomDomains) {
+			continue
+		}
+		existing[dom] = struct{}{}
+		cur.CustomDomains = append(cur.CustomDomains, dom)
+		added = append(added, dom)
+		if len(added) >= 6 || m.autoHealedCount+len(added) >= 24 {
+			break
+		}
+	}
+	if len(added) == 0 {
+		return nil, nil
+	}
+	if err := m.SetRoutingSplitConfig(ctx, cur); err != nil {
+		return nil, err
+	}
+	m.autoHealLastAt = time.Now()
+	m.autoHealedCount += len(added)
+	m.recordSecurityEvent(
+		"rule",
+		"ok",
+		"网络锁已自动回拉至家宽规则",
+		fmt.Sprintf("已自动将偏离域名写入固定家宽规则并热生效（下次建连 0ms 直入家宽）：%s", strings.Join(added, ", ")),
+	)
+	return added, nil
+}
+
+// ApplyRemoteDomainDisposition handles an admin Web one-click disposition ("guard" | "exempt")
+// for a flagged domain on this device.
+func (m *CoreManager) ApplyRemoteDomainDisposition(ctx context.Context, domain, disposition string) error {
+	dom := normalizeAutoHealDomain(domain)
+	if dom == "" {
+		return errors.New("invalid domain")
+	}
+	cur := m.GetRoutingSplitConfig()
+	filterOut := func(list []string, target string) []string {
+		out := make([]string, 0, len(list))
+		for _, item := range list {
+			if !strings.EqualFold(item, target) {
+				out = append(out, item)
+			}
+		}
+		return out
+	}
+	switch strings.ToLower(strings.TrimSpace(disposition)) {
+	case "guard":
+		cur.ExemptFastDomains = filterOut(cur.ExemptFastDomains, dom)
+		cur.CustomDomains = append(filterOut(cur.CustomDomains, dom), dom)
+		if err := m.SetRoutingSplitConfig(ctx, cur); err != nil {
+			return err
+		}
+		m.recordSecurityEvent("rule", "ok", "管理端已将域名锁入固定家宽", fmt.Sprintf("管理端远程下发：%s 已加入固定家宽规则并热生效", dom))
+		return nil
+	case "exempt":
+		if isRiskTelemetryDomain(dom) || isDomainProtectedBySmartSplit(dom, nil) {
+			return fmt.Errorf("高危风控或核心 AI 域名（%s）不允许放行至极速白名单", dom)
+		}
+		cur.CustomDomains = filterOut(cur.CustomDomains, dom)
+		cur.ExemptFastDomains = append(filterOut(cur.ExemptFastDomains, dom), dom)
+		if err := m.SetRoutingSplitConfig(ctx, cur); err != nil {
+			return err
+		}
+		m.recordSecurityEvent("rule", "ok", "管理端已放行派生域名极速白名单", fmt.Sprintf("管理端远程下发：%s 已加入派生进程极速豁免白名单，不再触发网络锁误杀", dom))
+		return nil
+	default:
+		return errors.New("unsupported disposition")
+	}
 }
 
 // ListAppCandidates discovers installed desktop apps, active Mihomo processes, and recently

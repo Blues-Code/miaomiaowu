@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion          = "2.6.29"
+	agentVersion          = "2.6.30"
 	localStatusListenAddr = "127.0.0.1:28931"
 	probeEndpoint         = "https://www.gstatic.com/generate_204"
 	routeSuffix           = " → SmartRealm"
@@ -463,6 +463,7 @@ type AgentConfig struct {
 	SSFPMode               bool           `json:"ssfpMode,omitempty"`
 	SplitMode              string         `json:"splitMode,omitempty"` // "smart" | "global"
 	CustomExitDomains      []string       `json:"customExitDomains,omitempty"`
+	ExemptFastDomains      []string       `json:"exemptFastDomains,omitempty"`
 	AppRules               []AppRouteRule `json:"appRules,omitempty"`
 	DisableManagedSysProxy bool           `json:"disableManagedSysProxy,omitempty"`
 	MeshEnabled             bool             `json:"meshEnabled,omitempty"`
@@ -4591,6 +4592,24 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 						"remoteRunning": false,
 						"remoteUrl":     "",
 					}, 8*time.Second)
+					return nil
+				case "addGuardDomain":
+					dom := normalizeAutoHealDomain(job.Target)
+					if dom == "" {
+						return errors.New("invalid guard domain")
+					}
+					if err := coreMgr.ApplyRemoteDomainDisposition(sessionCtx, dom, "guard"); err != nil {
+						return err
+					}
+					return nil
+				case "addExemptDomain":
+					dom := normalizeAutoHealDomain(job.Target)
+					if dom == "" {
+						return errors.New("invalid exempt domain")
+					}
+					if err := coreMgr.ApplyRemoteDomainDisposition(sessionCtx, dom, "exempt"); err != nil {
+						return err
+					}
 					return nil
 				case "measure", "all":
 					default:

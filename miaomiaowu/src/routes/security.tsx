@@ -20,6 +20,8 @@ import {
   Lock,
   Maximize2,
   Minimize2,
+  Moon,
+  Radar,
   RefreshCw,
   RotateCcw,
   Search,
@@ -27,6 +29,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Sun,
   Trophy,
   Users,
   Zap,
@@ -270,9 +273,80 @@ interface DailyTrendItem {
 
 interface AnalyticsAlert {
   id: string
-  level: 'warn' | 'critical' | string
+  level: 'warn' | 'critical' | 'info' | string
   title: string
   detail: string
+}
+
+interface DeviationDetailItem {
+  owner: string
+  fid: string
+  deviceId: string
+  deviceLabel: string
+  host: string
+  track: string
+  descendantOf: string
+  sourceKind: 'claude_direct' | 'descendant' | 'guard_app' | string
+  category: 'risk_telemetry' | 'ai_core' | 'dev_infra' | 'other' | string
+  autoHealed: boolean
+  processes: string[]
+  intercepted: number
+  hits: number
+  bytes: number
+  lastSeen: number
+  lastRule: string
+  claudeProtected: boolean
+  claudeThirdParty: boolean
+}
+
+interface DeviationBreakdown {
+  total: number
+  highRisk: number
+  devInfraNoise: number
+  autoHealedHosts: number
+  uniqueHosts: number
+}
+
+interface HeatmapCell {
+  day: string
+  hour: number
+  hits: number
+  bytes: number
+  intercepted: number
+  events: number
+  intensity: number
+}
+
+interface HeatmapMatrix {
+  days: string[]
+  cells: HeatmapCell[]
+  maxIntensity: number
+  peakHour: number
+  peakDay: string
+}
+
+interface SankeySource {
+  id: string
+  label: string
+  sub: string
+  guardBytes: number
+  fastBytes: number
+  directBytes: number
+  intercepted: number
+  hits: number
+}
+
+interface SankeyTrack {
+  id: string
+  label: string
+  bytes: number
+  hits: number
+}
+
+interface SankeyFlow {
+  mode: 'members' | 'apps' | string
+  sources: SankeySource[]
+  tracks: SankeyTrack[]
 }
 
 interface SecurityAnalyticsResp {
@@ -302,6 +376,10 @@ interface SecurityAnalyticsResp {
   checkupHistory: CheckupSnap[]
   recentEvents: SecurityEvent[]
   dailyTrend: DailyTrendItem[]
+  deviationDetails?: DeviationDetailItem[]
+  deviationBreakdown?: DeviationBreakdown
+  heatmapMatrix?: HeatmapMatrix
+  sankeyFlow?: SankeyFlow
   alerts?: AnalyticsAlert[]
 }
 
@@ -457,6 +535,18 @@ function SecurityIntelligencePage() {
   const [domainPage, setDomainPage] = useState(1)
   const [exportingCsv, setExportingCsv] = useState(false)
   const [memberSort, setMemberSort] = useState<'guardBytes' | 'offloadPct' | 'totalHits' | 'intercepted'>('guardBytes')
+  const [visualTheme, setVisualTheme] = useState<'tactical' | 'light'>(() => {
+    try {
+      const saved = localStorage.getItem('sr_sec_theme')
+      return saved === 'light' ? 'light' : 'tactical'
+    } catch {
+      return 'tactical'
+    }
+  })
+  const [devCatFilter, setDevCatFilter] = useState<'all' | 'high_risk' | 'dev_infra' | 'healed'>('all')
+  const [hoveredSankeySource, setHoveredSankeySource] = useState<string>('')
+  const [hoveredHeatCell, setHoveredHeatCell] = useState<HeatmapCell | null>(null)
+  const [dispatchingKey, setDispatchingKey] = useState<string>('')
   const [tvMode, setTvMode] = useState(false)
   const [clockText, setClockText] = useState(() =>
     new Date().toLocaleTimeString('zh-CN', { hour12: false }),
@@ -761,13 +851,350 @@ function SecurityIntelligencePage() {
     }
   }
 
+  const toggleVisualTheme = () => {
+    const next = visualTheme === 'tactical' ? 'light' : 'tactical'
+    setVisualTheme(next)
+    try {
+      localStorage.setItem('sr_sec_theme', next)
+    } catch {
+      // ignore
+    }
+  }
+
+  const handleRemoteDisposition = async (item: DeviationDetailItem, action: 'addGuardDomain' | 'addExemptDomain') => {
+    const k = `${item.deviceId}:${item.host}:${action}`
+    if (dispatchingKey) return
+    setDispatchingKey(k)
+    try {
+      await api.post(
+        '/api/smartrealm/overview',
+        { action, device: item.deviceId.slice(0, 8), target: item.host },
+        { timeout: 12000 },
+      )
+      toast.success(
+        action === 'addGuardDomain'
+          ? `已向 ${item.deviceLabel} 下发「锁入固定家宽」：${item.host}`
+          : `已向 ${item.deviceLabel} 下发「放行派生极速白名单」：${item.host}`,
+      )
+      window.setTimeout(() => void refetch(), 2500)
+    } catch (e: unknown) {
+      const status = (e as { response?: { status?: number } })?.response?.status
+      if (status === 409) {
+        toast.warning(`${item.deviceLabel} 当前离线或正忙，请等设备在线后重试`)
+      } else {
+        toast.error(`远程下发失败：${e instanceof Error ? e.message : '请检查设备版本是否 >= v2.6.30'}`)
+      }
+    } finally {
+      setDispatchingKey('')
+    }
+  }
+
   const handleCopyHost = async (host: string) => {
     const ok = await copyToClipboard(host)
     if (ok) toast.success(`已复制 ${host}`)
     else toast.error('复制失败，请手动选中复制')
   }
 
+  const deviationBreakdown = data?.deviationBreakdown || {
+    total: summary?.claudeIntercepted || 0,
+    highRisk: summary?.claudeIntercepted || 0,
+    devInfraNoise: 0,
+    autoHealedHosts: 0,
+    uniqueHosts: 0,
+  }
+
+  const filteredDeviations = useMemo(() => {
+    const list = data?.deviationDetails || []
+    if (devCatFilter === 'high_risk') {
+      return list.filter((d) => !(d.category === 'dev_infra' && d.sourceKind === 'descendant'))
+    }
+    if (devCatFilter === 'dev_infra') {
+      return list.filter((d) => d.category === 'dev_infra')
+    }
+    if (devCatFilter === 'healed') {
+      return list.filter((d) => d.autoHealed)
+    }
+    return list
+  }, [data?.deviationDetails, devCatFilter])
+
+  const tickerEntries = useMemo(() => {
+    const items: Array<{ color: string; title: string; meta: string }> = []
+    if (latestValidIPPure && latestChk) {
+      items.push({
+        color: fraudColor,
+        title: `住宅出口 ${latestChk.exitIP}`,
+        meta: `IPPure ${fraudScore}/100 · ${latestChk.grade || '纯净'} · DNSBL ${latestChk.dnsblListed}/${latestChk.dnsblTotal}`,
+      })
+    }
+    items.push({
+      color: '#38bdf8',
+      title: `极速单跳已卸载 ${offloadPct}% 海外流量`,
+      meta: `${fmtBytes(fastBytes)} 零占用固定家宽`,
+    })
+    if (data?.heatmapMatrix && data.heatmapMatrix.maxIntensity > 0) {
+      items.push({
+        color: '#a78bfa',
+        title: `高峰活跃时段 ${String(data.heatmapMatrix.peakHour).padStart(2, '0')}:00`,
+        meta: `${data.heatmapMatrix.peakDay} · 强度 ${fmtNum(data.heatmapMatrix.maxIntensity)}`,
+      })
+    }
+    for (const ev of (data?.recentEvents || []).slice(0, 6)) {
+      items.push({
+        color: ev.level === 'warn' || ev.level === 'error' ? '#f59e0b' : '#10b981',
+        title: ev.title,
+        meta: `${ev.deviceLabel} · ${fmtTime(ev.time)}`,
+      })
+    }
+    return items
+  }, [latestValidIPPure, latestChk, fraudColor, fraudScore, offloadPct, fastBytes, data?.heatmapMatrix, data?.recentEvents])
+
+  const sankeySources = useMemo(() => {
+    const srcs = data?.sankeyFlow?.sources || []
+    if (srcs.length > 0) return srcs.slice(0, 5)
+    return [
+      {
+        id: 'fleet',
+        label: `${summary?.deviceCount || 0} 台在线终端`,
+        sub: `${fmtNum(summary?.totalHits)} 次采样`,
+        guardBytes,
+        fastBytes,
+        directBytes,
+        intercepted: summary?.claudeIntercepted || 0,
+        hits: summary?.totalHits || 0,
+      },
+    ]
+  }, [data?.sankeyFlow?.sources, summary?.deviceCount, summary?.totalHits, summary?.claudeIntercepted, guardBytes, fastBytes, directBytes])
+
+  const renderEnergySankey = (darkSurface: boolean) => {
+    const cardFill = darkSurface ? '#0d1629' : 'var(--card)'
+    const fgFill = darkSurface ? '#f8fafc' : 'var(--foreground)'
+    const mutedFill = darkSurface ? '#94a3b8' : 'var(--muted-foreground)'
+    const borderStroke = darkSurface ? 'rgba(56,189,248,0.28)' : 'var(--border)'
+    const srcCount = Math.max(1, sankeySources.length)
+    const srcGap = 256 / (srcCount + 1)
+    const exits = [
+      { key: 'guard_ssfp', y: 24, color: '#10b981', title: '家宽 · 抗指纹', val: `${fmtBytes(guardSsfp.upload + guardSsfp.download)} · ${fmtNum(guardSsfp.hits)}次`, bytes: guardSsfp.upload + guardSsfp.download, filter: 'guard_all' as DomainFilterKey },
+      { key: 'guard', y: 74, color: '#14b8a6', title: '固定家宽标准', val: `${fmtBytes(guardStd.upload + guardStd.download)} · ${fmtNum(guardStd.hits)}次`, bytes: guardStd.upload + guardStd.download, filter: 'guard_all' as DomainFilterKey },
+      { key: 'fast', y: 124, color: '#0ea5e9', title: '极速单跳 SR-FAST', val: `${fmtBytes(fastBytes)} · ${fmtNum(fastTk.hits)}次`, bytes: fastBytes, filter: 'fast' as DomainFilterKey },
+      { key: 'direct', y: 174, color: '#8b5cf6', title: '国内直连 DIRECT', val: `${fmtBytes(directBytes)} · ${fmtNum(directTk.hits)}次`, bytes: directBytes, filter: 'direct' as DomainFilterKey },
+      { key: 'intercepted', y: 224, color: '#f59e0b', title: '网络锁偏离拦截', val: `高危 ${deviationBreakdown.highRisk} · 总 ${deviationBreakdown.total}`, bytes: deviationBreakdown.total > 0 ? totalBytesAll * 0.08 : 0, filter: 'intercepted' as DomainFilterKey },
+    ]
+    const maxSrcBytes = Math.max(1, ...sankeySources.map((x) => x.guardBytes + x.fastBytes + x.directBytes))
+    return (
+      <svg className={s.flowSvg} viewBox='0 0 780 272' preserveAspectRatio='xMidYMid meet'>
+        <defs>
+          <linearGradient id='sgGuard' x1='0' y1='0' x2='1' y2='0'>
+            <stop offset='0%' stopColor='#10b981' stopOpacity='0.88' />
+            <stop offset='100%' stopColor='#34d399' stopOpacity='0.96' />
+          </linearGradient>
+          <linearGradient id='sgFast' x1='0' y1='0' x2='1' y2='0'>
+            <stop offset='0%' stopColor='#0ea5e9' stopOpacity='0.88' />
+            <stop offset='100%' stopColor='#38bdf8' stopOpacity='0.96' />
+          </linearGradient>
+          <linearGradient id='sgDirect' x1='0' y1='0' x2='1' y2='0'>
+            <stop offset='0%' stopColor='#8b5cf6' stopOpacity='0.72' />
+            <stop offset='100%' stopColor='#a78bfa' stopOpacity='0.88' />
+          </linearGradient>
+          <linearGradient id='sgWarn' x1='0' y1='0' x2='1' y2='0'>
+            <stop offset='0%' stopColor='#f59e0b' stopOpacity='0.82' />
+            <stop offset='100%' stopColor='#ef4444' stopOpacity='0.92' />
+          </linearGradient>
+        </defs>
+
+        {/* Left Sources -> Center Reactor Energy Beams */}
+        {sankeySources.map((src, i) => {
+          const sy = Math.round(srcGap * (i + 1)) + 8
+          const sb = src.guardBytes + src.fastBytes + src.directBytes
+          const w = Math.max(2.2, Math.min(11, 2.2 + (sb / maxSrcBytes) * 9.5))
+          const active = !hoveredSankeySource || hoveredSankeySource === src.id
+          const dPath = `M 188 ${sy} C 246 ${sy}, 256 136, 304 136`
+          return (
+            <g key={`in-${src.id}`}>
+              <path
+                d={dPath}
+                className={s.flowStream}
+                stroke={src.guardBytes >= src.fastBytes ? 'url(#sgGuard)' : 'url(#sgFast)'}
+                strokeOpacity={active ? 0.36 : 0.10}
+                strokeWidth={w}
+              />
+              <path
+                d={dPath}
+                className={i % 2 === 0 ? s.flowParticleFast : s.flowParticle}
+                stroke={src.guardBytes >= src.fastBytes ? '#34d399' : '#38bdf8'}
+                strokeOpacity={active ? 0.95 : 0.16}
+                strokeWidth='2.2'
+              />
+            </g>
+          )
+        })}
+
+        {/* Center Reactor -> 5 Exit Tracks */}
+        {exits.map((ex, idx) => {
+          const ey = ex.y + 19
+          const active = !hoveredTrack || hoveredTrack === ex.key
+          const dPath = `M 456 ${116 + idx * 10} C 512 ${116 + idx * 10}, 524 ${ey}, 580 ${ey}`
+          const grad =
+            ex.key === 'guard_ssfp' || ex.key === 'guard'
+              ? 'url(#sgGuard)'
+              : ex.key === 'fast'
+                ? 'url(#sgFast)'
+                : ex.key === 'direct'
+                  ? 'url(#sgDirect)'
+                  : 'url(#sgWarn)'
+          return (
+            <g key={`out-${ex.key}`}>
+              <path
+                d={dPath}
+                className={s.flowStream}
+                stroke={grad}
+                strokeOpacity={ex.bytes > 0 || ex.key === 'intercepted' ? (active ? 0.38 : 0.10) : 0.10}
+                strokeWidth={ex.bytes > 0 ? sw(ex.bytes) : 2}
+              />
+              {(ex.bytes > 0 || (ex.key === 'intercepted' && deviationBreakdown.total > 0)) && (
+                <path
+                  d={dPath}
+                  className={ex.key === 'fast' ? s.flowParticleFast : ex.key === 'direct' ? s.flowParticleSlow : s.flowParticle}
+                  stroke={ex.color}
+                  strokeOpacity={active ? 1 : 0.18}
+                  strokeWidth='2.5'
+                />
+              )}
+            </g>
+          )
+        })}
+
+        {/* Left Source Cards */}
+        {sankeySources.map((src, i) => {
+          const sy = Math.round(srcGap * (i + 1)) + 8
+          const isHot = hoveredSankeySource === src.id
+          return (
+            <g
+              key={src.id}
+              style={{ cursor: 'pointer' }}
+              onMouseEnter={() => setHoveredSankeySource(src.id)}
+              onMouseLeave={() => setHoveredSankeySource('')}
+              onClick={() => {
+                if (src.id.startsWith('user:')) {
+                  const u = src.id.slice(5)
+                  setSelectedOwner(selectedOwner === u ? '' : u)
+                } else {
+                  setExplorerTab('apps')
+                  document.getElementById('secExplorer')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                }
+              }}
+            >
+              <rect
+                x='10'
+                y={sy - 19}
+                width='178'
+                height='38'
+                rx='10'
+                fill={cardFill}
+                stroke={isHot ? '#38bdf8' : borderStroke}
+                strokeWidth={isHot ? 1.6 : 1.1}
+              />
+              <circle cx='24' cy={sy - 5} r='3.5' fill={src.intercepted > 0 ? '#f59e0b' : '#34d399'} />
+              <text x='33' y={sy - 1} fill={fgFill} fontSize='11' fontWeight='700'>
+                {src.label.length > 16 ? src.label.slice(0, 15) + '…' : src.label}
+              </text>
+              <text x='22' y={sy + 13} fill={mutedFill} fontSize='9.8' fontWeight='600'>
+                {fmtBytes(src.guardBytes + src.fastBytes + src.directBytes)} · {src.sub}
+              </text>
+            </g>
+          )
+        })}
+
+        {/* Center CloudRealm Dual-Track Reactor */}
+        <g>
+          <circle
+            cx='380'
+            cy='136'
+            r='68'
+            fill='none'
+            stroke='#38bdf8'
+            strokeOpacity='0.22'
+            strokeWidth='1.2'
+            strokeDasharray='6 6'
+            className={s.radarSpinSlow}
+          />
+          <circle
+            cx='380'
+            cy='136'
+            r='56'
+            fill='none'
+            stroke='#10b981'
+            strokeOpacity='0.28'
+            strokeWidth='1.2'
+            strokeDasharray='3 8'
+            className={s.radarSpinRev}
+          />
+          <rect x='304' y='88' width='152' height='96' rx='18' fill={cardFill} stroke='#38bdf8' strokeOpacity='0.65' strokeWidth='1.6' />
+          <text x='380' y='113' textAnchor='middle' fill='#38bdf8' fontSize='10.5' fontWeight='800' letterSpacing='0.06em'>
+            CLOUDREALM CORE
+          </text>
+          <text x='380' y='135' textAnchor='middle' fill={fgFill} fontSize='14.5' fontWeight='800'>
+            双轨自愈分流
+          </text>
+          <text x='380' y='154' textAnchor='middle' fill='#34d399' fontSize='10.5' fontWeight='700'>
+            SSFP 抗指纹 · 网络锁
+          </text>
+          <text x='380' y='171' textAnchor='middle' fill={mutedFill} fontSize='9.8' fontWeight='600'>
+            {summary?.deviceCount || 0} 设备 · {fmtNum(summary?.totalHits)} 次
+          </text>
+        </g>
+
+        {/* Right Exit Track Cards */}
+        {exits.map((ex) => (
+          <g
+            key={ex.key}
+            style={{ cursor: 'pointer' }}
+            onMouseEnter={() => setHoveredTrack(ex.key)}
+            onMouseLeave={() => setHoveredTrack('')}
+            onClick={() => {
+              if (ex.key === 'intercepted') {
+                document.getElementById('deviationPanel')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+              } else {
+                jumpToDomainFilter(ex.filter)
+              }
+            }}
+          >
+            <rect
+              x='580'
+              y={ex.y}
+              width='190'
+              height='38'
+              rx='10'
+              fill={cardFill}
+              stroke={ex.color}
+              strokeOpacity={hoveredTrack === ex.key ? 0.95 : 0.42}
+              strokeWidth={hoveredTrack === ex.key ? 1.8 : 1.1}
+            />
+            <circle cx='595' cy={ex.y + 13} r='3.8' fill={ex.color} />
+            <text x='605' y={ex.y + 17} fill={fgFill} fontSize='11' fontWeight='700'>
+              {ex.title}
+            </text>
+            <text x='593' y={ex.y + 31} fill={mutedFill} fontSize='9.8' fontWeight='600'>
+              {ex.val}
+            </text>
+          </g>
+        ))}
+      </svg>
+    )
+  }
+
+  const heatColor = (cell: HeatmapCell, maxInt: number) => {
+    if (cell.intensity <= 0) {
+      return visualTheme === 'tactical' ? 'rgba(30, 41, 59, 0.48)' : 'rgba(148, 163, 184, 0.14)'
+    }
+    const ratio = Math.min(1, Math.log1p(cell.intensity) / Math.max(1, Math.log1p(maxInt)))
+    if (ratio < 0.25) return 'rgba(14, 165, 233, 0.28)'
+    if (ratio < 0.50) return 'rgba(14, 165, 233, 0.56)'
+    if (ratio < 0.78) return 'rgba(16, 185, 129, 0.72)'
+    return 'rgba(52, 211, 153, 0.95)'
+  }
+
   return (
+    <div className={s.tacticalShell} data-theme={visualTheme}>
     <div className={s.page}>
       {/* ==================== 1. Command Hero Stage ==================== */}
       <section className={s.heroStage}>
@@ -938,6 +1365,16 @@ function SecurityIntelligencePage() {
               刷新
             </Button>
 
+            <button
+              type='button'
+              className={s.themeBtn}
+              onClick={toggleVisualTheme}
+              title='切换战术深色指挥舱 / 浅色办公风格'
+            >
+              {visualTheme === 'tactical' ? <Sun className='size-3.5 text-amber-400' /> : <Moon className='size-3.5 text-sky-500' />}
+              {visualTheme === 'tactical' ? '浅色办公' : '战术深色'}
+            </button>
+
             <Button
               type='button'
               variant='outline'
@@ -951,6 +1388,27 @@ function SecurityIntelligencePage() {
             </Button>
           </div>
         </div>
+
+        {/* Live Telemetry Marquee Ticker */}
+        {tickerEntries.length > 0 && (
+          <div className={s.tickerBar}>
+            <span className={s.tickerTag}>
+              <Radar className='size-3' />
+              LIVE TELEMETRY
+            </span>
+            <div className={s.tickerViewport}>
+              <div className={s.tickerTrack}>
+                {[...tickerEntries, ...tickerEntries].map((tk, idx) => (
+                  <span key={`${tk.title}-${idx}`} className={s.tickerItem}>
+                    <span className={s.tickerDot} style={{ background: tk.color }} />
+                    <b>{tk.title}</b>
+                    <span>{tk.meta}</span>
+                  </span>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Proactive Anomaly Alerts */}
         {(data?.alerts?.length || 0) > 0 && (
@@ -970,9 +1428,9 @@ function SecurityIntelligencePage() {
                     size='sm'
                     variant='outline'
                     className='h-7 text-xs'
-                    onClick={() => jumpToDomainFilter('intercepted')}
+                    onClick={() => document.getElementById('deviationPanel')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
                   >
-                    定位偏离域名
+                    偏离下钻与处置
                   </Button>
                 )}
                 {al.id === 'guard-vampire' && (
@@ -1028,157 +1486,7 @@ function SecurityIntelligencePage() {
           </div>
 
           <div className={s.flowStage}>
-            <svg className={s.flowSvg} viewBox='0 0 760 236' preserveAspectRatio='xMidYMid meet'>
-              <defs>
-                <linearGradient id='gGuard' x1='0' y1='0' x2='1' y2='0'>
-                  <stop offset='0%' stopColor='#10b981' stopOpacity='0.85' />
-                  <stop offset='100%' stopColor='#14b8a6' stopOpacity='0.95' />
-                </linearGradient>
-                <linearGradient id='gFast' x1='0' y1='0' x2='1' y2='0'>
-                  <stop offset='0%' stopColor='#0ea5e9' stopOpacity='0.85' />
-                  <stop offset='100%' stopColor='#38bdf8' stopOpacity='0.95' />
-                </linearGradient>
-                <linearGradient id='gDirect' x1='0' y1='0' x2='1' y2='0'>
-                  <stop offset='0%' stopColor='#8b5cf6' stopOpacity='0.65' />
-                  <stop offset='100%' stopColor='#94a3b8' stopOpacity='0.75' />
-                </linearGradient>
-                <linearGradient id='gReject' x1='0' y1='0' x2='1' y2='0'>
-                  <stop offset='0%' stopColor='#ef4444' stopOpacity='0.75' />
-                  <stop offset='100%' stopColor='#f97316' stopOpacity='0.85' />
-                </linearGradient>
-              </defs>
-
-              <path
-                d='M 152 118 C 210 118, 224 118, 276 118'
-                className={s.flowStream}
-                stroke='url(#gFast)'
-                strokeOpacity='0.28'
-                strokeWidth='10'
-              />
-              <path
-                d='M 152 118 C 210 118, 224 118, 276 118'
-                className={s.flowParticleFast}
-                stroke='#38bdf8'
-                strokeWidth='3'
-              />
-
-              <path
-                d='M 426 108 C 488 108, 492 38, 560 38'
-                className={s.flowStream}
-                stroke='url(#gGuard)'
-                strokeOpacity={hoveredTrack && hoveredTrack !== 'guard' ? 0.16 : 0.34}
-                strokeWidth={sw(guardBytes)}
-              />
-              <path
-                d='M 426 108 C 488 108, 492 38, 560 38'
-                className={s.flowParticle}
-                stroke='#10b981'
-                strokeOpacity={hoveredTrack && hoveredTrack !== 'guard' ? 0.25 : 1}
-                strokeWidth='2.8'
-              />
-
-              <path
-                d='M 426 116 C 488 116, 498 92, 560 92'
-                className={s.flowStream}
-                stroke='url(#gFast)'
-                strokeOpacity={hoveredTrack && hoveredTrack !== 'fast' ? 0.16 : 0.34}
-                strokeWidth={sw(fastBytes)}
-              />
-              <path
-                d='M 426 116 C 488 116, 498 92, 560 92'
-                className={s.flowParticleFast}
-                stroke='#0ea5e9'
-                strokeOpacity={hoveredTrack && hoveredTrack !== 'fast' ? 0.25 : 1}
-                strokeWidth='2.8'
-              />
-
-              <path
-                d='M 426 124 C 488 124, 498 148, 560 148'
-                className={s.flowStream}
-                stroke='url(#gDirect)'
-                strokeOpacity={hoveredTrack && hoveredTrack !== 'direct' ? 0.16 : 0.32}
-                strokeWidth={sw(directBytes)}
-              />
-              <path
-                d='M 426 124 C 488 124, 498 148, 560 148'
-                className={s.flowParticleSlow}
-                stroke='#8b5cf6'
-                strokeOpacity={hoveredTrack && hoveredTrack !== 'direct' ? 0.25 : 0.9}
-                strokeWidth='2.4'
-              />
-
-              <path
-                d='M 426 130 C 488 130, 492 200, 560 200'
-                className={s.flowStream}
-                stroke='url(#gReject)'
-                strokeOpacity={rejectTk.hits > 0 ? 0.38 : 0.14}
-                strokeWidth={rejectTk.hits > 0 ? 4.5 : 2}
-              />
-
-              <g>
-                <rect x='12' y='76' width='140' height='84' rx='14' fill='var(--card)' stroke='var(--border)' strokeWidth='1.2' />
-                <text x='82' y='105' textAnchor='middle' fill='var(--muted-foreground)' fontSize='11' fontWeight='600'>
-                  在线遥测终端
-                </text>
-                <text x='82' y='128' textAnchor='middle' fill='var(--foreground)' fontSize='17' fontWeight='800'>
-                  {summary?.deviceCount || 0} 台设备
-                </text>
-                <text x='82' y='146' textAnchor='middle' fill='#0ea5e9' fontSize='11' fontWeight='700'>
-                  {fmtNum(summary?.totalHits)} 次请求
-                </text>
-              </g>
-
-              <g>
-                <rect x='276' y='74' width='150' height='88' rx='16' fill='var(--card)' stroke='#0ea5e9' strokeOpacity='0.55' strokeWidth='1.6' />
-                <text x='351' y='103' textAnchor='middle' fill='#0ea5e9' fontSize='11' fontWeight='700'>
-                  CLOUDREALM CORE
-                </text>
-                <text x='351' y='125' textAnchor='middle' fill='var(--foreground)' fontSize='15' fontWeight='800'>
-                  双轨智能分流
-                </text>
-                <text x='351' y='145' textAnchor='middle' fill='var(--muted-foreground)' fontSize='10.5' fontWeight='600'>
-                  SSFP 抗指纹 · 进程锁
-                </text>
-              </g>
-
-              {[
-                { y: 16, color: '#10b981', title: '固定家宽 · 抗指纹', val: `${fmtBytes(guardBytes)} · ${fmtNum(guardHits)}次`, key: 'guard' },
-                { y: 70, color: '#0ea5e9', title: '极速单跳 SR-FAST', val: `${fmtBytes(fastBytes)} · ${fmtNum(fastTk.hits)}次`, key: 'fast' },
-                { y: 126, color: '#8b5cf6', title: '国内直连 DIRECT', val: `${fmtBytes(directBytes)} · ${fmtNum(directTk.hits)}次`, key: 'direct' },
-                { y: 178, color: '#ef4444', title: '安全阻断 REJECT', val: `${fmtNum(rejectTk.hits)}次拦截`, key: 'reject' },
-              ].map((nd) => (
-                <g
-                  key={nd.key}
-                  style={{ cursor: 'pointer' }}
-                  onMouseEnter={() => setHoveredTrack(nd.key)}
-                  onMouseLeave={() => setHoveredTrack('')}
-                  onClick={() =>
-                    jumpToDomainFilter(
-                      nd.key === 'guard' ? 'guard_all' : nd.key === 'fast' ? 'fast' : nd.key === 'direct' ? 'direct' : 'all',
-                    )
-                  }
-                >
-                  <rect
-                    x='560'
-                    y={nd.y}
-                    width='188'
-                    height='44'
-                    rx='11'
-                    fill='var(--card)'
-                    stroke={nd.color}
-                    strokeOpacity={hoveredTrack === nd.key ? 0.9 : 0.35}
-                    strokeWidth={hoveredTrack === nd.key ? 1.8 : 1.1}
-                  />
-                  <circle cx='576' cy={nd.y + 15} r='4' fill={nd.color} />
-                  <text x='586' y={nd.y + 19} fill='var(--foreground)' fontSize='11.5' fontWeight='700'>
-                    {nd.title}
-                  </text>
-                  <text x='574' y={nd.y + 35} fill='var(--muted-foreground)' fontSize='10.5' fontWeight='600'>
-                    {nd.val}
-                  </text>
-                </g>
-              ))}
-            </svg>
+            {renderEnergySankey(visualTheme === 'tactical')}
 
             <div className={s.flowLegend}>
               <button
@@ -1322,6 +1630,162 @@ function SecurityIntelligencePage() {
           </div>
         </div>
       </div>
+
+      {/* ==================== 2a. Deviation Governance & Auto-Heal Drill-Down ==================== */}
+      {(data?.deviationDetails?.length || 0) > 0 && (
+        <section id='deviationPanel' className={s.glassCard}>
+          <div className={s.cardHead}>
+            <div className={s.cardTitleWrap}>
+              <span className={s.cardIcon} data-tone={deviationBreakdown.highRisk > 0 ? 'amber' : 'emerald'}>
+                <ShieldAlert className='size-4' />
+              </span>
+              <div>
+                <div className={s.cardTitle}>偏离治理与网络锁闭环下钻</div>
+                <div className={s.cardSub}>
+                  自动区分「高危 AI / 遥测偏离」与「开发派生工具噪声」，支持远程一键锁入固定家宽或放行派生极速白名单
+                </div>
+              </div>
+            </div>
+            <div className={s.segGroup}>
+              {(
+                [
+                  ['all', `全部 (${data?.deviationDetails?.length || 0})`],
+                  ['high_risk', `高危/遥测 (${deviationBreakdown.highRisk})`],
+                  ['dev_infra', `开发派生噪声 (${deviationBreakdown.devInfraNoise})`],
+                  ['healed', `已自愈 (${deviationBreakdown.autoHealedHosts})`],
+                ] as const
+              ).map(([k, lbl]) => (
+                <button
+                  key={k}
+                  type='button'
+                  className={s.segBtn}
+                  data-active={devCatFilter === k}
+                  onClick={() => setDevCatFilter(k)}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className={s.devGovGrid}>
+            <div className={s.devMetricBox} data-tone={deviationBreakdown.highRisk > 0 ? 'danger' : 'ok'}>
+              <span className={s.devMetricLabel}>真实高危 / 遥测偏离</span>
+              <span className={s.devMetricVal} style={{ color: deviationBreakdown.highRisk > 0 ? '#fbbf24' : '#34d399' }}>
+                {fmtNum(deviationBreakdown.highRisk)} 次
+              </span>
+            </div>
+            <div className={s.devMetricBox}>
+              <span className={s.devMetricLabel}>开发派生噪声（npm / GitHub / Docker）</span>
+              <span className={s.devMetricVal} style={{ color: '#38bdf8' }}>
+                {fmtNum(deviationBreakdown.devInfraNoise)} 次
+              </span>
+            </div>
+            <div className={s.devMetricBox} data-tone='ok'>
+              <span className={s.devMetricLabel}>已自动热回拉家宽域名</span>
+              <span className={s.devMetricVal} style={{ color: '#34d399' }}>
+                {fmtNum(deviationBreakdown.autoHealedHosts)} 个
+              </span>
+            </div>
+            <div className={s.devMetricBox}>
+              <span className={s.devMetricLabel}>涉及偏离独立域名</span>
+              <span className={s.devMetricVal}>{fmtNum(deviationBreakdown.uniqueHosts)} 个</span>
+            </div>
+          </div>
+
+          <div className={s.devExplainBanner}>
+            <b>判定依据与闭环动作：</b>客户端每 1.8s 扫描 Mihomo 活跃连接与 OS 进程树，凡受锁应用（Claude / ChatGPT / Codex）或其派生子进程命中「极速单跳」或「公网直连」即判定偏离并立即发 <code className='font-mono'>DELETE /connections</code> 切断；<b>v2.6.30 起</b>，高危遥测偏离会自动热写入固定家宽规则（下次 0ms 直入家宽不再打地鼠），而派生开发仓库（npm/GitHub/Docker）自动豁免不再误杀。
+          </div>
+
+          <div className={s.tableWrap}>
+            <table className={s.table}>
+              <thead>
+                <tr>
+                  <th>偏离域名与归类</th>
+                  <th>真实归因（父进程 → 子进程）</th>
+                  <th>命中轨道 / 设备</th>
+                  <th className='text-right'>拦截 / 流量</th>
+                  <th className='text-right'>远程处置 (v2.6.30+)</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredDeviations.slice(0, 20).map((it) => {
+                  const catLabel =
+                    it.category === 'risk_telemetry'
+                      ? '高危风控遥测'
+                      : it.category === 'ai_core'
+                        ? '核心 AI 域名'
+                        : it.category === 'dev_infra'
+                          ? '开发派生 · 免误杀'
+                          : '第三方派生'
+                  const canExempt = it.category !== 'risk_telemetry' && it.category !== 'ai_core'
+                  const guardBusy = dispatchingKey === `${it.deviceId}:${it.host}:addGuardDomain`
+                  const exemptBusy = dispatchingKey === `${it.deviceId}:${it.host}:addExemptDomain`
+                  return (
+                    <tr key={`${it.deviceId}-${it.track}-${it.host}`}>
+                      <td>
+                        <div className='flex flex-wrap items-center gap-1.5'>
+                          <span className='font-mono text-xs font-bold text-foreground'>{it.host}</span>
+                          <span className={s.devCatTag} data-cat={it.category}>{catLabel}</span>
+                          {it.autoHealed && <span className={s.healedTag}>已自动回拉家宽</span>}
+                        </div>
+                      </td>
+                      <td>
+                        <div className='flex flex-wrap items-center gap-1 text-xs'>
+                          <span className='font-semibold text-foreground'>
+                            {it.sourceKind === 'claude_direct'
+                              ? 'Claude 主进程'
+                              : it.descendantOf
+                                ? `${it.descendantOf} 派生`
+                                : '受锁应用'}
+                          </span>
+                          {it.processes.slice(0, 3).map((p) => (
+                            <span key={p} className={s.procChip}>{p}</span>
+                          ))}
+                        </div>
+                      </td>
+                      <td className='text-xs text-muted-foreground'>
+                        <span className={s.trackTag} data-track={it.track}>{trackLabel(it.track)}</span>
+                        <span className='ml-1.5'>{it.deviceLabel} (@{it.owner})</span>
+                      </td>
+                      <td className='text-right font-mono text-xs'>
+                        <span className='font-bold text-amber-400'>{fmtNum(it.intercepted)} 次</span>
+                        <span className='ml-1.5 text-muted-foreground'>{fmtBytes(it.bytes)}</span>
+                      </td>
+                      <td className='text-right'>
+                        <div className='inline-flex items-center justify-end gap-1.5'>
+                          <button
+                            type='button'
+                            className={s.actionMiniBtn}
+                            data-kind='guard'
+                            disabled={Boolean(dispatchingKey)}
+                            onClick={() => void handleRemoteDisposition(it, 'addGuardDomain')}
+                          >
+                            <Lock className='size-3' />
+                            {guardBusy ? '下发中…' : '锁入家宽'}
+                          </button>
+                          {canExempt && (
+                            <button
+                              type='button'
+                              className={s.actionMiniBtn}
+                              data-kind='exempt'
+                              disabled={Boolean(dispatchingKey)}
+                              onClick={() => void handleRemoteDisposition(it, 'addExemptDomain')}
+                            >
+                              <Zap className='size-3' />
+                              {exemptBusy ? '下发中…' : '放行极速'}
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
 
       {/* ==================== 2b. Admin Member Comparison Leaderboard ==================== */}
       {isAdmin && sortedMembers.length > 0 && (
@@ -1736,6 +2200,85 @@ function SecurityIntelligencePage() {
           )}
         </section>
       </div>
+
+      {/* ==================== 4b. 24h x 7d Tactical Activity & Risk Heatmap ==================== */}
+      {data?.heatmapMatrix && data.heatmapMatrix.days.length > 0 && (
+        <section className={s.glassCard}>
+          <div className={s.cardHead}>
+            <div className={s.cardTitleWrap}>
+              <span className={s.cardIcon} data-tone='emerald'>
+                <Radar className='size-4' />
+              </span>
+              <div>
+                <div className={s.cardTitle}>24 小时 × 7 天态势热力矩阵</div>
+                <div className={s.cardSub}>
+                  按小时透视全车队流量密度与偏离告警热点（琥珀描边格子代表该时段触发过网络锁偏离拦截）
+                </div>
+              </div>
+            </div>
+            <span className='rounded-full bg-emerald-500/15 px-2.5 py-1 font-mono text-xs font-bold text-emerald-400'>
+              峰值时段 {data.heatmapMatrix.peakDay.slice(5)} {String(data.heatmapMatrix.peakHour).padStart(2, '0')}:00
+            </span>
+          </div>
+
+          <div className={s.heatmapWrap}>
+            <div className={s.heatmapHourRow}>
+              <span className={s.heatmapDayLbl}>日期\时</span>
+              {Array.from({ length: 24 }, (_, h) => (
+                <span key={h} className={s.heatmapHourLbl}>
+                  {h % 2 === 0 ? String(h).padStart(2, '0') : ''}
+                </span>
+              ))}
+            </div>
+            {data.heatmapMatrix.days.map((dayStr) => {
+              const rowCells = data.heatmapMatrix!.cells.filter((c) => c.day === dayStr)
+              return (
+                <div key={dayStr} className={s.heatmapHourRow}>
+                  <span className={s.heatmapDayLbl}>{dayStr.slice(5)}</span>
+                  {rowCells.map((cell) => (
+                    <div
+                      key={`${cell.day}-${cell.hour}`}
+                      className={s.heatmapCell}
+                      data-alert={cell.intercepted > 0}
+                      style={{ background: heatColor(cell, data.heatmapMatrix!.maxIntensity) }}
+                      onMouseEnter={() => setHoveredHeatCell(cell)}
+                      onMouseLeave={() => setHoveredHeatCell(null)}
+                      title={`${cell.day} ${String(cell.hour).padStart(2, '0')}:00 · 请求 ${fmtNum(cell.hits)} · 流量 ${fmtBytes(cell.bytes)} · 偏离 ${cell.intercepted}`}
+                    />
+                  ))}
+                </div>
+              )
+            })}
+          </div>
+
+          <div className={s.heatmapFooter}>
+            <span>
+              {hoveredHeatCell ? (
+                <>
+                  <b className='text-foreground'>
+                    {hoveredHeatCell.day} {String(hoveredHeatCell.hour).padStart(2, '0')}:00–{String(hoveredHeatCell.hour).padStart(2, '0')}:59
+                  </b>
+                  {' · '}请求 {fmtNum(hoveredHeatCell.hits)} 次 · 流量 {fmtBytes(hoveredHeatCell.bytes)} · 安全事件 {hoveredHeatCell.events} 条
+                  {hoveredHeatCell.intercepted > 0 ? (
+                    <span className='ml-1.5 font-bold text-amber-400'>· 偏离拦截 {hoveredHeatCell.intercepted} 次</span>
+                  ) : null}
+                </>
+              ) : (
+                '悬停任意时段方块查看该小时请求量、吞吐流量与网络锁拦截明细'
+              )}
+            </span>
+            <div className={s.heatmapLegend}>
+              <span>低</span>
+              <span className={s.heatmapSwatch} style={{ background: 'rgba(30, 41, 59, 0.55)' }} />
+              <span className={s.heatmapSwatch} style={{ background: 'rgba(14, 165, 233, 0.35)' }} />
+              <span className={s.heatmapSwatch} style={{ background: 'rgba(14, 165, 233, 0.65)' }} />
+              <span className={s.heatmapSwatch} style={{ background: 'rgba(16, 185, 129, 0.78)' }} />
+              <span className={s.heatmapSwatch} style={{ background: 'rgba(52, 211, 153, 0.95)' }} />
+              <span>高</span>
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* ==================== 5. Multi-Device Checkup Matrix + IPPure Purity Timeline ==================== */}
       <section className={s.glassCard}>
@@ -2378,43 +2921,12 @@ function SecurityIntelligencePage() {
           <div className={s.tvMainGrid}>
             <div className={s.tvCard}>
               <div className={s.tvCardHead}>
-                <span>双轨实时流量拓扑</span>
+                <span>多源双轨实时能量流向拓扑</span>
                 <span className='text-xs font-semibold text-sky-400'>
                   固定家宽 {fmtBytes(guardBytes)} · 极速单跳 {fmtBytes(fastBytes)} · 直连 {fmtBytes(directBytes)}
                 </span>
               </div>
-              <svg className={s.flowSvg} viewBox='0 0 760 236' preserveAspectRatio='xMidYMid meet'>
-                <path d='M 152 118 C 210 118, 224 118, 276 118' className={s.flowStream} stroke='#38bdf8' strokeOpacity='0.28' strokeWidth='10' />
-                <path d='M 152 118 C 210 118, 224 118, 276 118' className={s.flowParticleFast} stroke='#38bdf8' strokeWidth='3' />
-                <path d='M 426 108 C 488 108, 492 38, 560 38' className={s.flowStream} stroke='#10b981' strokeOpacity='0.38' strokeWidth={sw(guardBytes)} />
-                <path d='M 426 108 C 488 108, 492 38, 560 38' className={s.flowParticle} stroke='#34d399' strokeWidth='3' />
-                <path d='M 426 116 C 488 116, 498 92, 560 92' className={s.flowStream} stroke='#0ea5e9' strokeOpacity='0.38' strokeWidth={sw(fastBytes)} />
-                <path d='M 426 116 C 488 116, 498 92, 560 92' className={s.flowParticleFast} stroke='#38bdf8' strokeWidth='3' />
-                <path d='M 426 124 C 488 124, 498 148, 560 148' className={s.flowStream} stroke='#8b5cf6' strokeOpacity='0.34' strokeWidth={sw(directBytes)} />
-                <path d='M 426 124 C 488 124, 498 148, 560 148' className={s.flowParticleSlow} stroke='#a78bfa' strokeWidth='2.4' />
-                <path d='M 426 130 C 488 130, 492 200, 560 200' className={s.flowStream} stroke='#ef4444' strokeOpacity={rejectTk.hits > 0 ? 0.45 : 0.16} strokeWidth={rejectTk.hits > 0 ? 4.5 : 2} />
-                <rect x='12' y='76' width='140' height='84' rx='14' fill='#0f172a' stroke='#334155' strokeWidth='1.3' />
-                <text x='82' y='105' textAnchor='middle' fill='#94a3b8' fontSize='11' fontWeight='600'>在线终端集群</text>
-                <text x='82' y='128' textAnchor='middle' fill='#f8fafc' fontSize='17' fontWeight='800'>{summary?.deviceCount || 0} 台</text>
-                <text x='82' y='146' textAnchor='middle' fill='#38bdf8' fontSize='11' fontWeight='700'>{fmtNum(summary?.totalHits)} 次</text>
-                <rect x='276' y='74' width='150' height='88' rx='16' fill='#0f172a' stroke='#38bdf8' strokeOpacity='0.65' strokeWidth='1.6' />
-                <text x='351' y='103' textAnchor='middle' fill='#38bdf8' fontSize='11' fontWeight='700'>CLOUDREALM CORE</text>
-                <text x='351' y='125' textAnchor='middle' fill='#f8fafc' fontSize='15' fontWeight='800'>双轨智能分流</text>
-                <text x='351' y='145' textAnchor='middle' fill='#94a3b8' fontSize='10.5' fontWeight='600'>SSFP · 进程铁锁</text>
-                {[
-                  { y: 16, color: '#34d399', title: '固定家宽 · 抗指纹', val: `${fmtBytes(guardBytes)} · ${fmtNum(guardHits)}次` },
-                  { y: 70, color: '#38bdf8', title: '极速单跳 SR-FAST', val: `${fmtBytes(fastBytes)} · ${fmtNum(fastTk.hits)}次` },
-                  { y: 126, color: '#a78bfa', title: '国内直连 DIRECT', val: `${fmtBytes(directBytes)} · ${fmtNum(directTk.hits)}次` },
-                  { y: 178, color: '#f87171', title: '安全阻断 REJECT', val: `${fmtNum(rejectTk.hits)}次拦截` },
-                ].map((nd) => (
-                  <g key={nd.title}>
-                    <rect x='560' y={nd.y} width='188' height='44' rx='11' fill='#0f172a' stroke={nd.color} strokeOpacity='0.5' strokeWidth='1.3' />
-                    <circle cx='576' cy={nd.y + 15} r='4' fill={nd.color} />
-                    <text x='586' y={nd.y + 19} fill='#f8fafc' fontSize='11.5' fontWeight='700'>{nd.title}</text>
-                    <text x='574' y={nd.y + 35} fill='#94a3b8' fontSize='10.5' fontWeight='600'>{nd.val}</text>
-                  </g>
-                ))}
-              </svg>
+              {renderEnergySankey(true)}
             </div>
 
             <div className={s.tvCard}>
@@ -2485,6 +2997,7 @@ function SecurityIntelligencePage() {
           </div>
         </div>
       )}
+    </div>
     </div>
   )
 }
