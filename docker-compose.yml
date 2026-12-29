@@ -1,8 +1,10 @@
-version: '3.8'
-
 services:
   miaomiaowu:
-    image: ghcr.io/iluobei/miaomiaowu:latest
+    # 默认从当前代码构建,装上的就是这份仓库;上游镜像 ghcr.io/iluobei/miaomiaowu 不含本仓库的改动。
+    # 已经把镜像发布到自己的 GHCR(见 .github/workflows/docker-ghcr.yml)时,
+    # 在 .env 里写 MMW_IMAGE=ghcr.io/<账号>/miaomiaowu:latest,再用 docker compose pull && docker compose up -d --no-build。
+    build: .
+    image: ${MMW_IMAGE:-miaomiaowu:local}
     container_name: miaomiaowu
     restart: unless-stopped
     user: root

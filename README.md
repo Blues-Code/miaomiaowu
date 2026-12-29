@@ -36,97 +36,35 @@
 
 ### 方式 1：Docker 部署（推荐）
 
-使用 Docker 是最简单快捷的部署方式，无需配置任何依赖环境。镜像同时提供 `linux/amd64` 与 `linux/arm64` 架构，拉取时会自动匹配。
-
-#### 基础部署
+本仓库在上游 [iluobei/miaomiaowu](https://github.com/iluobei/miaomiaowu) 的基础上有大量改动。上游镜像 `ghcr.io/iluobei/miaomiaowu` 和「方式 2」的安装脚本装的都是原版，不含这些改动，请从本仓库构建：
 
 ```bash
-docker run -d \
-  --user root \
-  --name miaomiaowu \
-  -p 8080:8080 \
-  -v $(pwd)/mmw-data:/app/data \
-  -v $(pwd)/subscribes:/app/subscribes \
-  -v $(pwd)/rule_templates:/app/rule_templates \
-  ghcr.io/iluobei/miaomiaowu:latest
+git clone <本仓库地址> && cd miaomiaowu
+docker compose up -d --build
 ```
 
-参数说明：
-- `-p 8080:8080` 将容器端口映射到宿主机，按需调整。
-- `-v ./mmw-data:/app/data` 持久化数据库文件，防止容器重建时数据丢失。
-- `-v ./subscribes:/app/subscribes` 订阅文件存放目录
-- `-v ./rule_templates:/app/rule_templates` 规则模板存放目录
-- 其他可用环境变量见下文「环境变量」一节，可通过 `-e` 继续添加。
-
-更新镜像后可执行：
-```bash
-docker pull ghcr.io/iluobei/miaomiaowu:latest
-docker stop miaomiaowu && docker rm miaomiaowu
-```
-然后按照上方命令重新启动服务。
-
-#### Docker Compose 部署
-
-创建 `docker-compose.yml` 文件：
-
-```yaml
-version: '3.8'
-
-services:
-  miaomiaowu:
-    image: ghcr.io/iluobei/miaomiaowu:latest
-    container_name: miaomiaowu
-    restart: unless-stopped
-    user: root
-    environment:
-      - PORT=8080
-
-    ports:
-      - "8080:8080"
-
-    volumes:
-      - ./data:/app/data
-      - ./subscribes:/app/subscribes
-      - ./rule_templates:/app/rule_templates
-
-    healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8080/"]
-      interval: 30s
-      timeout: 3s
-      start_period: 5s
-      retries: 3
-
-```
-
-参数说明：
-- `-p 8080:8080` 将容器端口映射到宿主机，按需调整。
-- 其他可用环境变量见下文「环境变量」一节，可通过 `-e` 继续添加。
-
-映射目录说明:
-```
-volumes:     #这是挂载下面这三个目录到宿主机的，如果你不知道这三个目录是干嘛的，不需要添加
-  - ./mmw-data:/app/data #持久化数据库文件，防止容器重建时数据丢失。
-  - ./subscribes:/app/subscribes #订阅文件存放目录
-  - ./rule_templates:/app/rule_templates #规则模板存放目录
-```
-
-启动服务：
+更新到最新代码：
 
 ```bash
-docker-compose up -d
+git pull && docker compose up -d --build
 ```
 
-查看日志：
+已经把镜像发布到自己的 GHCR 时（推送 `main` 后由 `.github/workflows/docker-ghcr.yml` 自动构建 `linux/amd64` 与 `linux/arm64`，新包默认是私有的），可以不在服务器上构建：在 `docker-compose.yml` 旁的 `.env` 里写 `MMW_IMAGE=ghcr.io/<账号>/miaomiaowu:latest`，然后执行
 
 ```bash
-docker-compose logs -f
+docker compose pull && docker compose up -d --no-build
 ```
 
-停止服务：
+从上游镜像换过来时，数据目录不用动，但首次启动会升级数据库并加密订阅地址，请先备份 `data/`。
+
+其他命令：
 
 ```bash
-docker-compose down
+docker compose logs -f   # 查看日志
+docker compose down      # 停止服务
 ```
+
+端口、挂载目录在 `docker-compose.yml` 里改；其他可用环境变量见下文「环境变量」一节，加到 `environment` 下即可。
 
 #### 数据持久化说明
 
@@ -157,6 +95,8 @@ docker-compose down
 数据库固定在工作目录下的 `data/traffic.db`，日志级别固定为 info，均不通过环境变量配置。
 
 ### 方式 2：一键安装（Linux）
+> 以下脚本和下载地址都来自上游，装的是原版，不含本仓库的改动。
+
 #### ⚠⚠⚠ 注意：0.1.1版本修改了服务名称，无法通过脚本更新，只能重新安装
 #### 先执行以下命令卸载及转移数据
 旧服务卸载及备份转移
