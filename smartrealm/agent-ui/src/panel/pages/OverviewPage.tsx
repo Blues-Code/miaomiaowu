@@ -382,7 +382,9 @@ export function OverviewPage({
                   data-tip={
                     c.exitGuardBlocked
                       ? '固定出口核验异常已触发熔断，点击进入「安全加固」排查'
-                      : `${c.splitMode === 'smart' && c.fastAvailable ? '双轨智能分流中（AI 必走家宽，普通外网走极速单跳）' : '全局固定家宽模式'}${c.ssfpEnabled && c.ssfpAvailable ? ` · 已开启 ${c.ssfpGroup || 'SSFP'} 抗指纹` : ''} · 点击进入安全加固`
+                      : c.splitMode === 'smart' && c.fastAvailable
+                        ? `智能分流中（两条独立轨道）：\n· 轨道 A 家宽中转：${s.node || 'SmartRealm'}（即本页显示线路）\n· 轨道 B 极速单跳：${s.fastNode || c.fastActiveNode || '自动择优'}（普通海外/测速直出）\n点击进入安全加固切换模式`
+                        : `全局固定家宽模式${c.ssfpEnabled && c.ssfpAvailable ? ` · 已开启 ${c.ssfpGroup || 'SSFP'} 抗指纹` : ''} · 点击进入安全加固`
                   }
                 >
                   {c.exitGuardBlocked

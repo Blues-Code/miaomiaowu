@@ -311,56 +311,80 @@ export function NodesPage({
       {profileSwitcher}
 
       {dualTrackReady ? (
-        <div className="node-track-bar">
-          <button
-            type="button"
-            className={`node-track-card${effectiveTrack === 'guard' ? ' active guard' : ''}`}
-            onClick={() => {
-              setTrack('guard');
-              setSelectedProvider(ALL_TAB);
-            }}
-          >
-            <div className="node-track-top">
-              <span className="node-track-label">轨道 A · 固定家宽中转</span>
-              <span
-                className={`pill ${
-                  guardFixed
+        <div className="node-track-panel">
+          <div className="node-track-head">
+            <span className="node-track-head-title">双轨独立选线（智能分流模式）</span>
+            <span className="node-track-head-note">
+              复用同一份 {routes.length} 个订阅节点 · 总览主卡片显示的是「轨道 A · 固定家宽」
+            </span>
+          </div>
+          <div className="node-track-bar">
+            <button
+              type="button"
+              className={`node-track-card${effectiveTrack === 'guard' ? ' active guard' : ''}`}
+              onClick={() => {
+                setTrack('guard');
+                setSelectedProvider(ALL_TAB);
+              }}
+            >
+              <div className="node-track-top">
+                <div className="node-track-title-wrap">
+                  <span className="node-track-label">轨道 A · 固定家宽中转</span>
+                  <span className="node-track-origin">与总览同步</span>
+                </div>
+                <span
+                  className={`pill ${
+                    guardFixed
+                      ? guardFixedSource === 'smart'
+                        ? 'pill-blue'
+                        : 'pill-amber'
+                      : 'pill-green'
+                  }`}
+                  style={{ fontSize: 10, padding: '1px 6px' }}
+                >
+                  {guardFixed
                     ? guardFixedSource === 'smart'
-                      ? 'pill-blue'
-                      : 'pill-amber'
-                    : 'pill-green'
-                }`}
-                style={{ fontSize: 10, padding: '1px 6px' }}
-              >
-                {guardFixed
-                  ? guardFixedSource === 'smart'
-                    ? '云端智能择优'
-                    : '手动锁定'
-                  : '自动择优'}
-              </span>
-            </div>
-            <div className="node-track-sub">
-              {guardNode ? <NodeName name={guardNode} /> : 'SmartRealm'} · AI / 风控专道（{routes.length}）
-            </div>
-          </button>
-          <button
-            type="button"
-            className={`node-track-card${effectiveTrack === 'fast' ? ' active fast' : ''}`}
-            onClick={() => {
-              setTrack('fast');
-              setSelectedProvider(ALL_TAB);
-            }}
-          >
-            <div className="node-track-top">
-              <span className="node-track-label">轨道 B · 极速单跳 (SR-FAST)</span>
-              <span className={`pill ${fastFixed ? 'pill-amber' : 'pill-blue'}`} style={{ fontSize: 10, padding: '1px 6px' }}>
-                {fastFixed ? '手动锁定' : '自动择优'}
-              </span>
-            </div>
-            <div className="node-track-sub">
-              {fastNode ? <NodeName name={fastNode} /> : '自动单跳'} · 普通海外与测速直出（{fastRoutes.length}）
-            </div>
-          </button>
+                      ? '云端智能择优'
+                      : '手动锁定'
+                    : '自动择优'}
+                </span>
+              </div>
+              <div className="node-track-route">
+                {guardNode ? <NodeName name={guardNode} /> : 'SmartRealm'}
+                <span className="node-track-arrow">→</span>
+                <span>固定家宽出口</span>
+              </div>
+              <div className="node-track-desc">
+                用于 Claude / ChatGPT / 风控流量 · 切节点只影响中转速度，出口 IP 固定不变
+              </div>
+            </button>
+            <button
+              type="button"
+              className={`node-track-card${effectiveTrack === 'fast' ? ' active fast' : ''}`}
+              onClick={() => {
+                setTrack('fast');
+                setSelectedProvider(ALL_TAB);
+              }}
+            >
+              <div className="node-track-top">
+                <div className="node-track-title-wrap">
+                  <span className="node-track-label">轨道 B · 极速单跳</span>
+                  <span className="node-track-code">SR-FAST</span>
+                </div>
+                <span className={`pill ${fastFixed ? 'pill-amber' : 'pill-blue'}`} style={{ fontSize: 10, padding: '1px 6px' }}>
+                  {fastFixed ? '手动锁定' : '自动择优'}
+                </span>
+              </div>
+              <div className="node-track-route">
+                {fastNode ? <NodeName name={fastNode} /> : '自动单跳'}
+                <span className="node-track-arrow">→</span>
+                <span>直接出海</span>
+              </div>
+              <div className="node-track-desc">
+                用于普通海外网页 / GitHub / 测速 · 不绕道家宽，更快更省流
+              </div>
+            </button>
+          </div>
         </div>
       ) : null}
 
