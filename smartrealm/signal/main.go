@@ -891,6 +891,7 @@ func main() {
 		return
 	}
 	bindings.requireSigned = os.Getenv("SR_REQUIRE_SIGNED_HOSTS") == "1"
+	bindings.allowUnsigned = os.Getenv("SR_REQUIRE_SIGNED_HOSTS") == "0"
 
 	hub := newSignalHub(stunList, os.Getenv("SR_TURN_URL"), os.Getenv("SR_TURN_SECRET"))
 

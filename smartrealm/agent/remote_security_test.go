@@ -188,6 +188,14 @@ func TestPublicSameAccountProofIsChannelBound(t *testing.T) {
 		_ = json.NewDecoder(resp.Body).Decode(&out)
 		return resp.StatusCode, out.Error
 	}
+	// 验证码原文不再接受,即使是对的;也不会因此消耗验证码
+	temp := f.rm.CurrentTempCode()
+	if code, msg := post(map[string]any{"code": temp}); code != http.StatusForbidden || msg != errPlainCodeRefused || sess.authed {
+		t.Fatalf("plain code over the public channel: %d %q", code, msg)
+	}
+	if f.rm.CurrentTempCode() != temp {
+		t.Fatal("a refused plain code must not use up the real one")
+	}
 	nonce := f.rm.IssueAuthNonce()
 	v1, _ := sa.Sign(testHostID, nonce)
 	if code, msg := post(map[string]any{"sameAccountDeviceId": testViewerID, "nonce": nonce, "signature": v1}); code != http.StatusForbidden || !strings.Contains(msg, "升级") {
@@ -506,17 +514,19 @@ func TestPublicCodeGuardSlowsButNeverLocksOut(t *testing.T) {
 		f.rm.codeGuard.recordFailure()
 	}
 	start := time.Now()
-	ticket, _, locked, busy, ok := f.rm.VerifyPublicAccessCode(ctx, "203.0.113.1", "ABC234")
-	if !ok || ticket == "" || locked != 0 || busy {
-		t.Fatalf("correct code must still succeed during an attack (locked=%d busy=%v)", locked, busy)
+	verify := func(ip, code string) accessAttempt {
+		return f.rm.verifyPublicAccess(ctx, ip, true, f.rm.plainCodeCheck(code))
+	}
+	if att := verify("203.0.113.1", "ABC234"); !att.ok || att.ticket == "" || att.lockedSecs != 0 || att.busy {
+		t.Fatalf("correct code must still succeed during an attack: %+v", att)
 	}
 	if el := time.Since(start); el < 250*time.Millisecond {
 		t.Fatalf("expected global slowdown, took %s", el)
 	}
 	done := make(chan struct{})
-	go func() { defer close(done); f.rm.VerifyPublicAccessCode(ctx, "203.0.113.7", "WRONG1") }()
+	go func() { defer close(done); verify("203.0.113.7", "WRONG1") }()
 	time.Sleep(50 * time.Millisecond)
-	if _, _, _, busy, _ := f.rm.VerifyPublicAccessCode(ctx, "203.0.113.7", "WRONG2"); !busy {
+	if !verify("203.0.113.7", "WRONG2").busy {
 		t.Fatal("parallel guesses from one source must be refused")
 	}
 	<-done

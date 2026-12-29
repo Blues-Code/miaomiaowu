@@ -671,7 +671,7 @@ func main() {
 	statePath := flag.String("state", envOr("RELAY_STATE", "relay-host-bindings.json"), "File persisting device code -> device key bindings")
 	proxies := flag.String("trusted-proxies", envOr("RELAY_TRUSTED_PROXIES", ""), "Comma-separated reverse proxy IPs/CIDRs whose X-Forwarded-For is trusted (default: loopback)")
 	publicHost := flag.String("public-host", envOr("RELAY_PUBLIC_HOST", ""), "Comma-separated host[:port] clients use to reach this relay; host proofs for other addresses are rejected")
-	requireSigned := flag.Bool("require-signed-hosts", envOr("RELAY_REQUIRE_SIGNED_HOSTS", "") == "1", "Reject legacy clients that cannot prove their device key")
+	requireSigned := flag.Bool("require-signed-hosts", envOr("RELAY_REQUIRE_SIGNED_HOSTS", "") == "1", "Reject legacy clients that cannot prove their device key right away; otherwise this happens once none was online for 14 days (RELAY_REQUIRE_SIGNED_HOSTS=0: never)")
 	unbind := flag.String("unbind", "", "Remove the key binding of a device code and exit (stop the relay first)")
 	flag.Parse()
 
@@ -688,6 +688,7 @@ func main() {
 		return
 	}
 	bindings.requireSigned = *requireSigned
+	bindings.allowUnsigned = os.Getenv("RELAY_REQUIRE_SIGNED_HOSTS") == "0"
 
 	rs := newRelayServer(relayConfig{
 		AccessKey:   strings.TrimSpace(*accessKey),

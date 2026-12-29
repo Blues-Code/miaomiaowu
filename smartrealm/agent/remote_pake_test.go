@@ -450,15 +450,6 @@ func TestLegacyHostNeedsExplicitConsent(t *testing.T) {
 	}
 }
 
-func TestOldViewerCanStillUsePlainCode(t *testing.T) {
-	f := newRemoteSecFixture(t)
-	srv, sess := f.serveBridge(t, []byte("b"))
-	status, raw, err := postBridgeJSON(context.Background(), srv.Client(), testBridge(srv, nil), "/sr-auth", map[string]string{"code": "abc234"})
-	if err != nil || status != http.StatusOK || !sess.authed || !strings.Contains(string(raw), "/t/") {
-		t.Fatalf("old viewer rejected: %d %s %v", status, raw, err)
-	}
-}
-
 func TestWebPAKEProtectsSDPAndRelay(t *testing.T) {
 	h := newSecHost(t, &mockRTCRemoteDriver{})
 	f := newRemoteSecFixture(t)
@@ -500,6 +491,11 @@ func TestWebPAKEProtectsSDPAndRelay(t *testing.T) {
 		}
 		auth(reply)
 		return run
+	}
+	plain, _ := json.Marshal(map[string]string{"code": "ABC234"})
+	p.handleHostWebAuth(ctx, ws, pubSignalMsg{Payload: plain})
+	if m := next("web_auth_err"); m.Error != errPlainCodeRefused {
+		t.Fatalf("plain code from an old page: %q", m.Error)
 	}
 	attempt("WRONG1")
 	if m := next("web_auth_err"); !strings.Contains(m.Error, "4 次") {

@@ -35,6 +35,11 @@ const (
 	secretBindIdleExpiry  = 7 * 24 * time.Hour
 	bindingFlushInterval  = 2 * time.Second
 	registryCheckInterval = 5 * time.Second
+
+	// 连续这么久没有旧客户端(无签名)在线,就不再接受它们:说明客户端已全部升级
+	unsignedHostGrace = 14 * 24 * time.Hour
+	// 绑定文件中的保留条目:BoundAt 为开始计时的时间,LastSeen 为旧客户端最近一次在线。真实设备码不含 "_"
+	unsignedHostMark = "_unsigned"
 )
 
 var (
@@ -63,7 +68,8 @@ type hostBinding struct {
 type bindingStore struct {
 	path          string
 	registryPath  string
-	requireSigned bool
+	requireSigned bool // 立即拒绝旧客户端
+	allowUnsigned bool // 不自动停用旧客户端
 	now           func() time.Time
 
 	mu            sync.Mutex
@@ -103,6 +109,9 @@ func newBindingStore(path, registryPath string) (*bindingStore, error) {
 				delete(s.bindings, code)
 			}
 		}
+	}
+	if s.bindings[unsignedHostMark] == nil {
+		s.bindings[unsignedHostMark] = &hostBinding{BoundAt: s.now().Unix()}
 	}
 	// 启动时即验证可写,避免运行中才发现绑定无法落盘
 	s.dirty = true
@@ -255,7 +264,7 @@ func (s *bindingStore) claim(code string, pub ed25519.PublicKey, secret, ip stri
 		switch {
 		case b != nil && b.PublicKey != "":
 			return false, errHostNeedsProof // 与离线时长无关:绑定过密钥的设备码不再接受旧方式
-		case s.requireSigned:
+		case s.unsignedClosedLocked(now):
 			return false, errHostUnsignedOff
 		case b == nil, now.Sub(time.Unix(b.LastSeen, 0)) > secretBindIdleExpiry && !secretOK:
 			fresh = true
@@ -322,8 +331,23 @@ func (s *bindingStore) claim(code string, pub ed25519.PublicKey, secret, ip stri
 		next.BoundAt = b.BoundAt
 	}
 	s.bindings[code] = &next
+	if pub == nil {
+		s.markUnsignedLocked(next.LastSeen)
+	}
 	s.dirty = true
 	return trusted, nil
+}
+
+// unsignedClosedLocked 判断是否已停止接受旧客户端。停用后 LastSeen 不会再变,因此不会自行恢复。
+func (s *bindingStore) unsignedClosedLocked(now time.Time) bool {
+	m := s.bindings[unsignedHostMark]
+	return s.requireSigned || (!s.allowUnsigned && m != nil && now.Sub(time.Unix(max(m.BoundAt, m.LastSeen), 0)) > unsignedHostGrace)
+}
+
+func (s *bindingStore) markUnsignedLocked(at int64) {
+	if m := s.bindings[unsignedHostMark]; m != nil {
+		m.LastSeen = at
+	}
 }
 
 // touch 刷新在线设备的活跃时间,避免长期在线的设备被误判为闲置。
@@ -334,6 +358,9 @@ func (s *bindingStore) touch(codes ...string) {
 	for _, code := range codes {
 		if b := s.bindings[code]; b != nil && now-b.LastSeen >= 600 {
 			b.LastSeen = now
+			if b.PublicKey == "" {
+				s.markUnsignedLocked(now)
+			}
 			s.dirty = true
 		}
 	}

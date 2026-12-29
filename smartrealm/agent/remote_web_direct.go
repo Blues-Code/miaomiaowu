@@ -39,7 +39,7 @@ type hostWebDirectSession struct {
 	relayConn  *websocket.Conn
 	pendingICE []webrtc.ICECandidateInit
 	pake       *pakeHostRun   // 尚未使用的一次口令校验
-	secure     *pakeWebSecure // 登录后的会话密钥;只有用验证码原文登录的旧版网页为 nil
+	secure     *pakeWebSecure // 登录后的会话密钥,登录前为 nil
 	offerSDP   string
 	closeOnce  sync.Once
 }
@@ -226,29 +226,24 @@ func (p *PublicRemoteManager) handleHostWebAuth(ctx context.Context, ws *hostWeb
 		}
 	}
 
-	// 2. Manual 6-char temporary code or permanent password (PAKE; plain code only from older web pages)
-	if !authed && (req.PAKE != nil || strings.TrimSpace(req.Code) != "") {
-		var att accessAttempt
-		if req.PAKE != nil {
-			ws.mu.Lock()
-			run := ws.pake
-			ws.pake = nil
-			ws.mu.Unlock()
-			var res pakeResult
-			var isk []byte
-			att, res, isk = ws.remoteMgr.finishAccessPAKE(ctx, clientKey, run, pakeReply{Version: req.PAKE.Version, Temp: req.PAKE.Temp, Perm: req.PAKE.Perm})
-			if att.ok {
-				var err error
-				if secure, err = newPAKEWebSecure(isk); err != nil {
-					ws.closeWithNotify(true, "建立加密会话失败，请重试")
-					return
-				}
-				pakeRes = &res
-			}
-		} else {
-			att = ws.remoteMgr.verifyPublicAccess(ctx, clientKey, true, ws.remoteMgr.plainCodeCheck(req.Code))
-		}
+	// 2. Manual 6-char temporary code or permanent password. Only through PAKE: a plain code (older web pages) has
+	// already been seen by the signaling server.
+	if !authed && req.PAKE == nil && strings.TrimSpace(req.Code) != "" {
+		errMsg = errPlainCodeRefused
+	}
+	if !authed && req.PAKE != nil {
+		ws.mu.Lock()
+		run := ws.pake
+		ws.pake = nil
+		ws.mu.Unlock()
+		att, res, isk := ws.remoteMgr.finishAccessPAKE(ctx, clientKey, run, pakeReply{Version: req.PAKE.Version, Temp: req.PAKE.Temp, Perm: req.PAKE.Perm})
 		if att.ok {
+			var err error
+			if secure, err = newPAKEWebSecure(isk); err != nil {
+				ws.closeWithNotify(true, "建立加密会话失败，请重试")
+				return
+			}
+			pakeRes = &res
 			authed = true
 			authMode = "code"
 			needCode = false

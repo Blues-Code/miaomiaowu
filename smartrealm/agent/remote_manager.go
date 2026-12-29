@@ -833,12 +833,7 @@ func publicClientKey(viewerIP string) string {
 	return ip.Mask(net.CIDRMask(64, 128)).String() + "/64"
 }
 
-// VerifyPublicAccessCode 是公网通道(P2P / 中继 / 浏览器)的验证码入口,在 VerifyAccessCode 之上增加全局减速。
-// busy=true 表示同一来源已有一次校验正在进行。
-func (r *RemoteManager) VerifyPublicAccessCode(ctx context.Context, viewerIP, code string) (ticket string, remaining, lockedSecs int, busy, ok bool) {
-	att := r.verifyPublicAccess(ctx, viewerIP, strings.TrimSpace(code) != "", r.plainCodeCheck(code))
-	return att.ticket, att.remaining, att.lockedSecs, att.busy, att.ok
-}
+const errPlainCodeRefused = "您使用的灵域版本过旧，已不支持验证码登录，请更新客户端或刷新网页后重试"
 
 // accessAttempt 是一次公网口令校验的结果。
 type accessAttempt struct {

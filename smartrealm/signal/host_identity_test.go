@@ -338,3 +338,59 @@ func TestClientIPPrefersForwardedForOverSpoofableRealIP(t *testing.T) {
 		t.Fatalf("same /64 must share a bucket: %q %q", a, b)
 	}
 }
+
+// 旧客户端连续 14 天没有在线后自动停用,不需要管理员记得改配置。
+func TestUnsignedHostsAreRefusedOnceUnused(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "bindings.json")
+	open := func() *bindingStore {
+		t.Helper()
+		s, err := newBindingStore(path, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	now := time.Now()
+	s := open()
+	clock := func() time.Time { return now }
+	s.now = clock
+	claim := func(code string, pub ed25519.PublicKey) error {
+		_, err := s.claim(code, pub, "secret-"+code, "ip", true)
+		return err
+	}
+	key, _ := newTestKey(t)
+	const day = 24 * time.Hour
+
+	now = now.Add(13 * day)
+	if err := claim("AAAA0001", nil); err != nil {
+		t.Fatalf("legacy host within the grace period: %v", err)
+	}
+	now = now.Add(13 * day)
+	s.touch("AAAA0001") // 一直在线也算
+	now = now.Add(13 * day)
+	if err := claim("AAAA0002", nil); err != nil {
+		t.Fatalf("legacy hosts are still in use: %v", err)
+	}
+	if err := claim("BBBB0001", key); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.flush(); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(15 * day)
+	s = open() // 重启不重新计时
+	s.now = clock
+	s.touch("BBBB0001") // 新客户端在线不影响
+	for _, code := range []string{"AAAA0002", "CCCC0001"} {
+		if err := claim(code, nil); !errors.Is(err, errHostUnsignedOff) {
+			t.Fatalf("%s: legacy host must be refused, got %v", code, err)
+		}
+	}
+	if err := claim("BBBB0001", key); err != nil {
+		t.Fatalf("signed host: %v", err)
+	}
+	s.allowUnsigned = true
+	if err := claim("CCCC0001", nil); err != nil {
+		t.Fatalf("explicit opt-out: %v", err)
+	}
+}

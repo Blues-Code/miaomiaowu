@@ -529,7 +529,7 @@ func newRemoteHostHTTPHandler(remoteMgr *RemoteManager, port int, isPublic bool,
 				if isPublic {
 					if req.ProofVersion < remoteProofVersion {
 						w.WriteHeader(http.StatusForbidden)
-						_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "当前客户端版本过旧，无法在公网免密连接，请升级客户端或输入验证码"})
+						_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "当前客户端版本过旧，无法在公网连接，请升级客户端"})
 						return
 					}
 					ticket, ok = remoteMgr.VerifySameAccountProofV2(publicClientKey(clientKey), req.SameAccountDeviceID, req.Nonce, req.Signature, pubSess.channelBinding())
@@ -578,10 +578,15 @@ func newRemoteHostHTTPHandler(remoteMgr *RemoteManager, port int, isPublic bool,
 				}
 			}
 			// Path C: Temporary verification code or permanent password
-			// 公网通道上只有旧版观看端走这里;新版使用 /sr-pake,不发送验证码原文。
+			// 公网通道不接受验证码原文(只有旧版观看端会发,中转服务器看得到);新版使用 /sr-pake。
 			var att accessAttempt
+			if isPublic && strings.TrimSpace(req.Code) != "" {
+				w.WriteHeader(http.StatusForbidden)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": errPlainCodeRefused})
+				return
+			}
 			if isPublic {
-				att = remoteMgr.verifyPublicAccess(r.Context(), clientKey, strings.TrimSpace(req.Code) != "", remoteMgr.plainCodeCheck(req.Code))
+				att = remoteMgr.verifyPublicAccess(r.Context(), clientKey, false, remoteMgr.plainCodeCheck(""))
 			} else {
 				att.ticket, _, att.remaining, att.lockedSecs, att.ok = remoteMgr.VerifyAccessCode(clientKey, req.Code)
 			}
