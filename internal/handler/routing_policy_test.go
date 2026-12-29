@@ -36,7 +36,7 @@ func TestRoutePolicyDelivery(t *testing.T) {
 	short := NewShortLinkHandler(repo, NewSubscriptionHandlerConcrete(repo, dir))
 	f, e := repo.CreateSubscribeFile(ctx, storage.SubscribeFile{Name: "demo", Filename: "smartrealm-lab.yaml", Type: storage.SubscribeTypeUpload})
 	must(e)
-	script, e := os.ReadFile("../../smartrealm/server/pool.js")
+	script, e := os.ReadFile("../../smartrealm/ops/server/pool.js")
 	must(e)
 	fixture := []byte(`proxies:
 - {name: JMS-test, type: socks5, server: 192.0.2.1, port: 1080}

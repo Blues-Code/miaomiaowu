@@ -24,7 +24,7 @@ class Notifier(Sandbox):
     def setUp(self):
         super().setUp()
         self.pool = self.root / 'opt/smartrealm-miaomiaowu/pool.js'
-        self.pool.write_text((HERE.parent.parent / 'server/pool.js').read_text(encoding='utf-8'), encoding='utf-8')
+        self.pool.write_text((HERE / 'pool.js').read_text(encoding='utf-8'), encoding='utf-8')
         self.nt = self.service('notifier')
         self.nt._cert_cache['ts'] = time.time()
 

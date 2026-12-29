@@ -135,7 +135,7 @@ func TestFollowRouteSafety(t *testing.T) {
 func TestPhoneChain(t *testing.T) {
 	f := newSubFetchFixture(t)
 	h := f.subEndpoint.(*subscriptionEndpoint).inner
-	script, e := os.ReadFile("../../smartrealm/server/pool.js")
+	script, e := os.ReadFile("../../smartrealm/ops/server/pool.js")
 	if e != nil {
 		t.Fatal(e)
 	}

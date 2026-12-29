@@ -10,7 +10,7 @@ from unittest.mock import patch
 import usage
 from testkit import HERE, Sandbox
 
-POOL = HERE.parent.parent / 'server/pool.js'
+POOL = HERE / 'pool.js'
 CHECK = """
 const out = main({proxies: [
   {name: 'SmartRealm-x-' + USER, type: 'vless', network: 'ws', port: 443, server: '192.0.2.10', tls: true, uuid: 'sample', 'ws-opts': {}},
@@ -47,6 +47,8 @@ class Render(TestCase):
 
     def test_default_policy(self):
         self.assertEqual(usage.policy('Mihomo · 固定出口 192.0.2.10 · 动态全量择快 · 60 秒探测 / 5 秒超时'), usage.DEFAULT)
+        self.assertEqual(usage.policy('Mihomo · 固定出口 192.0.2.10 · 动态全量择快 · 90 秒探测 / 6 秒超时 · 容差 50 ms\nnote'), [90, 6, 50])
+        self.assertFalse(usage.policy('Mihomo · 固定出口 192.0.2.10 · 动态全量择快 · 1 秒探测 / 6 秒超时'))
 
     def test_edited_script_is_left_alone(self):
         text = POOL.read_text(encoding='utf-8') + '\n// edited'
