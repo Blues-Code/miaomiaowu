@@ -72,6 +72,8 @@ def inspect(folder, verify=False):
     if len(lines)!=len(expected_artifacts) or set(sums)!=expected_artifacts:
         raise ValueError('校验清单不完整')
     sig_path = folder / 'SHA256SUMS.txt.sig'
+    if verify and not sig_path.exists():
+        raise ValueError('发布包没有离线签名')
     if sig_path.exists():
         try:
             sig = base64.b64decode(sig_path.read_text().strip())

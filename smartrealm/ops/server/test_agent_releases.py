@@ -5,6 +5,7 @@ from unittest.mock import patch
 import tempfile
 import hashlib
 import agent_releases as releases
+from testkit import RELEASE_PUB, sign_release
 
 
 class ChannelTest(TestCase):
@@ -13,7 +14,7 @@ class ChannelTest(TestCase):
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
         paths = patch.multiple(releases, CHANNEL=root/'channel', STORE=root/'packages',
-                               DATABASE=root/'state.sqlite')
+                               DATABASE=root/'state.sqlite', RELEASE_PUB=RELEASE_PUB)
         paths.start()
         self.addCleanup(paths.stop)
         releases.CHANNEL.mkdir()
@@ -26,6 +27,7 @@ class ChannelTest(TestCase):
                 (folder/name).write_bytes(content)
                 sums.append(hashlib.sha256(content).hexdigest()+'  '+name)
             (folder/'SHA256SUMS.txt').write_text('\n'.join(sums))
+            (folder/'SHA256SUMS.txt.sig').write_bytes(sign_release('\n'.join(sums).encode()))
         self.admin = dict(username='test', is_admin=True)
 
     def apply(self, action, **kw):
@@ -56,6 +58,10 @@ class ChannelTest(TestCase):
         with self.assertRaises(ValueError):
             self.apply('publish',version='../v0.3.0')
         (releases.STORE/'v0.3.0/install.sh').write_text('broken')
+        with self.assertRaises(ValueError):
+            self.apply('publish',version='v0.3.0')
+        (releases.STORE/'v0.3.0/install.sh').write_text('install.shv0.3.0')
+        (releases.STORE/'v0.3.0/SHA256SUMS.txt.sig').unlink()
         with self.assertRaises(ValueError):
             self.apply('publish',version='v0.3.0')
         with patch.object(Path, 'replace', side_effect=OSError('interrupted')):

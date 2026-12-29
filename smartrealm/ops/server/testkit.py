@@ -1,4 +1,5 @@
 """测试沙箱：把真实的服务源码里的系统路径改到临时目录后导入，不碰本机也不需要 root。"""
+import base64
 import importlib.util
 import re
 import shutil
@@ -8,11 +9,15 @@ import tempfile
 from pathlib import Path
 from unittest import TestCase
 
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
 HERE = Path(__file__).resolve().parent
 PATHS = re.compile(r'''(?<=['":])/(?=(?:var/lib|var/backups|etc|opt|srv|run|usr/local|data)/)''')
 MODULES = ('smartrealm_access', 'smartrealm_devices', 'smartrealm_sites', 'alert_store', 'agent_releases',
-           'security_telemetry', 'operations', 'computer_hw', 'release_publish')
-SERVICES = {'overview': 'smartrealm-overview.py', 'notifier': 'smartrealm-notifier.py', 'sampler': 'sampler.py'}
+           'security_telemetry', 'operations', 'computer_hw', 'release_publish', 'usage')
+SERVICES = {'overview': 'smartrealm-overview.py', 'notifier': 'smartrealm-notifier.py', 'sampler': 'sampler.py',
+            'quality': 'quality.py'}
 
 SCHEMA = '''
 CREATE TABLE users(username TEXT PRIMARY KEY, role TEXT NOT NULL, max_devices INTEGER);
@@ -29,6 +34,15 @@ INSERT INTO subscribe_files VALUES(1,'shared'),(2,'solo');
 '''
 
 
+RELEASE_KEY = Ed25519PrivateKey.generate()
+RELEASE_PUB = RELEASE_KEY.public_key()
+
+
+def sign_release(sums):
+    """测试用离线签名；Sandbox 与各测试把内置公钥换成 RELEASE_PUB。"""
+    return base64.b64encode(RELEASE_KEY.sign(sums))
+
+
 class Sandbox(TestCase):
     def setUp(self):
         # unix 套接字路径有约 100 字符的上限，不能用 macOS 默认的长临时目录。
@@ -42,6 +56,10 @@ class Sandbox(TestCase):
         self.lib.mkdir()
         for name in MODULES:
             self._copy(name + '.py')
+        module = self.lib / 'agent_releases.py'
+        pub = RELEASE_PUB.public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
+        module.write_text(re.sub(r'(?m)^RELEASE_PUB_HEX = .*$', f'RELEASE_PUB_HEX = "{pub}"', module.read_text(encoding='utf-8')),
+                          encoding='utf-8')
         self.traffic = self.root / 'opt/smartrealm-miaomiaowu/data/traffic.db'
         self.sql(SCHEMA)
         saved = {name: sys.modules.pop(name, None) for name in MODULES}

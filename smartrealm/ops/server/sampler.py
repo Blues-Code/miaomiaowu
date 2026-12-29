@@ -149,6 +149,7 @@ def availability(db,net):
         for line in net['lines']:
             line['ok'],line['tests']=stats[line['provider'],line['name']]
 
+CONTAINER='smartrealm-3xui'
 # 3X-UI 只在重启时重读客户端名单。“需要重启”写成文件：重启失败、超时或本进程中途退出后仍会继续重试，
 # 否则已吊销的手机凭证会一直有效。
 RELOAD_PENDING=ROOT/'xui-reload.pending'
@@ -162,11 +163,36 @@ def reload_xui():
     if _last_reload is not None and time.monotonic()-_last_reload<RELOAD_EVERY:return
     _last_reload=time.monotonic()
     try:
-        subprocess.run(['docker','restart','smartrealm-3xui'],timeout=40,check=True,stdout=subprocess.DEVNULL)
+        subprocess.run(['docker','restart',CONTAINER],timeout=40,check=True,stdout=subprocess.DEVNULL)
     except (OSError,subprocess.SubprocessError) as e:
         print(f'3X-UI 重启失败，{RELOAD_EVERY} 秒后重试: {e}',file=sys.stderr,flush=True)
         return
     RELOAD_PENDING.unlink(missing_ok=True)
+
+def hot_add(clients):
+    """把新客户端直接加进运行中的 xray，不必重启、不断开别人。没有确认全部成功就返回 False，由重启兜底。
+
+    只用于新增：吊销仍要重启，因为移除客户端不会断开它已建立的连接。
+    """
+    def run(*args,**kw):
+        return subprocess.run(['docker','exec',*args],timeout=10,check=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,**kw).stdout
+    try:
+        with closing(sqlite3.connect(SOURCE,timeout=3)) as db:
+            tag,protocol=db.execute('SELECT tag,protocol FROM inbounds WHERE id=1').fetchone()
+        config=json.loads(run(CONTAINER,'cat','/app/bin/config.json'))
+        api=config['api']['tag']
+        port=next(int(x['port']) for x in config['inbounds'] if x.get('tag')==api)
+        users=dict(inbounds=[dict(tag=tag,port=443,protocol=protocol,settings=dict(
+            decryption='none',clients=[dict(id=c['id'],email=c['email']) for c in clients]))])
+        out=run('-i',CONTAINER,'sh','-c','exec /app/bin/xray-linux-* api adu --server=127.0.0.1:$0 stdin:',str(port),
+                input=json.dumps(users).encode()).decode(errors='replace')
+    except (OSError,subprocess.SubprocessError,sqlite3.Error,ValueError,TypeError,KeyError,AttributeError,StopIteration) as e:
+        print(f'3X-UI 在线添加客户端失败，改为重启: {e!r}',file=sys.stderr,flush=True)
+        return False
+    # xray 添加失败时退出码也是 0，只能看它报告的数量。
+    if f'Added {len(clients)} user(s) in total.' in out:return True
+    print(f'3X-UI 在线添加客户端失败，改为重启: {out.strip()[-300:]}',file=sys.stderr,flush=True)
+    return False
 
 def sync_mobile_xui(now):
     """Provision dedicated 3X-UI VLESS UUIDs for active mobile devices and sync real-time online/traffic."""
@@ -180,7 +206,8 @@ def sync_mobile_xui(now):
             ).fetchall()
         if not mrows:
             return
-        need_reload = False
+        need_reload = revoked_any = False
+        added = []
         with closing(sqlite3.connect(SOURCE, timeout=3)) as xdb:
             inb = xdb.execute("SELECT settings FROM inbounds WHERE id=1").fetchone()
             if not inb:
@@ -201,7 +228,7 @@ def sync_mobile_xui(now):
                         clients = [c for c in clients if c.get('email') != xui_email]
                         by_email.pop(xui_email, None)
                         xdb.execute("UPDATE client_traffics SET enable=0 WHERE inbound_id=1 AND email=?", (xui_email,))
-                        need_reload = True
+                        need_reload = revoked_any = True
                         continue
                     if revoked or status != 'active':
                         continue
@@ -238,6 +265,7 @@ def sync_mobile_xui(now):
                             "updated_at": now_ms,
                         }
                         clients.append(client_obj)
+                        added.append(client_obj)
                         by_email[xui_email] = client_obj
                         exists_ct = xdb.execute(
                             "SELECT 1 FROM client_traffics WHERE inbound_id=1 AND email=?", (xui_email,)
@@ -249,10 +277,13 @@ def sync_mobile_xui(now):
                             )
                         need_reload = True
                 if need_reload:
+                    restart_due = revoked_any or RELOAD_PENDING.exists()
                     RELOAD_PENDING.touch()  # 必须先于提交落盘
                     settings['clients'] = clients
                     xdb.execute("UPDATE inbounds SET settings=? WHERE id=1", (json.dumps(settings, ensure_ascii=False),))
                     xdb.commit()
+                    if not restart_due and hot_add(added):
+                        RELOAD_PENDING.unlink(missing_ok=True)
 
                 # Sync real-time online timestamp & traffic counters from 3X-UI back into mobile_devices
                 for email, up, down, last_online in xdb.execute(

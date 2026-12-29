@@ -7,7 +7,7 @@ import tarfile
 from unittest import main
 from unittest.mock import patch
 
-from testkit import HERE, Sandbox
+from testkit import HERE, Sandbox, sign_release
 
 
 class Publish(Sandbox):
@@ -20,14 +20,17 @@ class Publish(Sandbox):
         self.link = self.root / 'srv/smartrealm-agent'
         self.current = self.root / 'srv/smartrealm-channel/current/files'
 
-    def bundle(self, mark, corrupt=False):
+    def bundle(self, mark, corrupt=False, signed=True):
         files = {name: (name + mark).encode() for name in self.releases.FILES}
         sums = ''.join(f'{hashlib.sha256(d).hexdigest()}  {n}\n' for n, d in files.items())
         if corrupt:
             files['install.sh'] = b'truncated'
         out = io.BytesIO()
         with tarfile.open(fileobj=out, mode='w:gz') as tar:
-            for name, data in dict(files, **{'SHA256SUMS.txt': sums.encode()}).items():
+            files['SHA256SUMS.txt'] = sums.encode()
+            if signed:
+                files['SHA256SUMS.txt.sig'] = sign_release(files['SHA256SUMS.txt'])
+            for name, data in files.items():
                 info = tarfile.TarInfo(name)
                 info.size = len(data)
                 tar.addfile(info, io.BytesIO(data))
@@ -35,8 +38,8 @@ class Publish(Sandbox):
         path.write_bytes(out.getvalue())
         return path
 
-    def publish(self, version, mark, *args, corrupt=False):
-        with self.bundle(mark, corrupt).open('rb') as fp, patch.object(sys, 'stdin') as stdin:
+    def publish(self, version, mark, *args, corrupt=False, signed=True):
+        with self.bundle(mark, corrupt, signed).open('rb') as fp, patch.object(sys, 'stdin') as stdin:
             stdin.buffer = fp
             self.pub.main([version, *args])
 
@@ -65,6 +68,17 @@ class Publish(Sandbox):
             self.pub.unpack('v1.0.0', fp)
         self.assertEqual(self.live(), 'install.sha')
         self.assertEqual(self.leftovers(), [])
+
+    def test_unsigned_bundle_never_goes_live(self):
+        self.publish('v1.0.0', 'a')
+        for version in ('v1.0.0', 'v1.1.0'):
+            with self.assertRaisesRegex(ValueError, '签名'):
+                self.publish(version, 'b', signed=False)
+        self.assertEqual(self.live(), 'install.sha')
+        self.publish('v1.1.0', 'b', '--stage-only', signed=False)
+        with self.assertRaisesRegex(ValueError, '签名'):
+            self.releases.manage(dict(username='boss', is_admin=True), dict(
+                action='agent_publish', version='v1.1.0', revision=self.releases.state()['revision']))
 
     def test_failed_activation_restores_old_files(self):
         self.publish('v1.0.0', 'a')
