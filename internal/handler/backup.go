@@ -151,7 +151,7 @@ func NewBackupRestoreHandler(repo *storage.TrafficRepository) http.Handler {
 		tempFile.Close()
 
 		// Extract backup
-		if err := extractBackup(tempPath); err != nil {
+		if err := repo.ReplaceFiles(r.Context(), func() error { return extractBackup(tempPath) }); err != nil {
 			writeBackupError(w, http.StatusInternalServerError, fmt.Errorf("failed to extract backup: %w", err))
 			return
 		}
@@ -216,7 +216,7 @@ func NewSetupRestoreBackupHandler(repo *storage.TrafficRepository) http.Handler 
 		tempFile.Close()
 
 		// Extract backup
-		if err := extractBackup(tempPath); err != nil {
+		if err := repo.ReplaceFiles(r.Context(), func() error { return extractBackup(tempPath) }); err != nil {
 			writeBackupError(w, http.StatusInternalServerError, fmt.Errorf("failed to extract backup: %w", err))
 			return
 		}
@@ -242,7 +242,7 @@ func addDirToZip(zipWriter *zip.Writer, srcDir, baseInZip string) error {
 		}
 
 		// Skip hidden files and special files
-		if strings.HasPrefix(info.Name(), ".") {
+		if strings.HasPrefix(info.Name(), ".") || isSQLiteSidecar(info.Name()) {
 			return nil
 		}
 
@@ -312,6 +312,11 @@ func extractBackup(zipPath string) error {
 			continue
 		}
 
+		// 库文件是完整快照，这些是打包那一刻的运行时文件，写回来反而会破坏新库
+		if isSQLiteSidecar(f.Name) {
+			continue
+		}
+
 		destPath := f.Name
 
 		if f.FileInfo().IsDir() {
@@ -348,6 +353,10 @@ func extractBackup(zipPath string) error {
 	}
 
 	return nil
+}
+
+func isSQLiteSidecar(name string) bool {
+	return strings.HasSuffix(name, ".db-wal") || strings.HasSuffix(name, ".db-shm") || strings.HasSuffix(name, ".db-journal")
 }
 
 func writeBackupError(w http.ResponseWriter, status int, err error) {

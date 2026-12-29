@@ -106,7 +106,7 @@ func TestExternalSubscriptionNamePrefixRoundTrip(t *testing.T) {
 	}
 
 	// 未写入 name_prefix 的旧行应读出空字符串，同步行为与升级前一致。
-	if _, err := repo.db.ExecContext(ctx, `INSERT INTO external_subscriptions (username, name, url) VALUES (?, ?, ?)`, "alice", "旧订阅", "https://example.com/old"); err != nil {
+	if _, err := repo.db.ExecContext(ctx, `INSERT INTO external_subscriptions (username, name, url) VALUES (?, ?, ?)`, "alice", "旧订阅", repo.sealURL("https://example.com/old")); err != nil {
 		t.Fatalf("insert legacy row: %v", err)
 	}
 	legacy, err := repo.GetExternalSubscriptionByURL(ctx, "alice", "https://example.com/old")

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -41,7 +42,9 @@ type TrafficRecord struct {
 
 // TrafficRepository manages persistence of traffic usage snapshots.
 type TrafficRepository struct {
-	db *sql.DB
+	db         *sql.DB
+	urls       atomic.Pointer[urlCipher]
+	urlKeyPath string
 }
 
 // SubscriptionLink represents a configurable subscription entry exposed to clients.
@@ -418,6 +421,19 @@ var (
 
 // NewTrafficRepository initializes a new SQLite-backed repository stored at the given path or DSN.
 func NewTrafficRepository(path string) (*TrafficRepository, error) {
+	db, err := openDB(path)
+	if err != nil {
+		return nil, err
+	}
+	repo := &TrafficRepository{db: db, urlKeyPath: urlKeyPath(path)}
+	if err := repo.migrate(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return repo, nil
+}
+
+func openDB(path string) (*sql.DB, error) {
 	if path == "" {
 		return nil, errors.New("traffic repository path is empty")
 	}
@@ -461,13 +477,7 @@ func NewTrafficRepository(path string) (*TrafficRepository, error) {
 		return nil, fmt.Errorf("set sqlite journal size limit: %w", err)
 	}
 
-	repo := &TrafficRepository{db: db}
-	if err := repo.migrate(); err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-
-	return repo, nil
+	return db, nil
 }
 
 // Close releases the underlying database resources.
@@ -1498,7 +1508,10 @@ CREATE TABLE IF NOT EXISTS rule_providers (
 		return err
 	}
 
-	return r.migrateUserIdentity(context.Background())
+	if err := r.migrateUserIdentity(context.Background()); err != nil {
+		return err
+	}
+	return r.setupURLCipher(context.Background())
 }
 
 func (r *TrafficRepository) GetSystemSetting(ctx context.Context, key string) (string, error) {
@@ -3912,7 +3925,7 @@ func (r *TrafficRepository) GetUserSubscriptions(ctx context.Context, username s
 		var sub SubscribeFile
 		var autoSync int
 		var expireAt sql.NullTime
-		if err := rows.Scan(&sub.ID, &sub.Name, &sub.Description, &sub.URL, &sub.Type, &sub.Filename, &sub.FileShortCode, &sub.CustomShortCode, &autoSync, &sub.TemplateFilename, &sub.SortOrder, &expireAt, &sub.CreatedAt, &sub.UpdatedAt); err != nil {
+		if err := rows.Scan(&sub.ID, &sub.Name, &sub.Description, r.openURL(&sub.URL), &sub.Type, &sub.Filename, &sub.FileShortCode, &sub.CustomShortCode, &autoSync, &sub.TemplateFilename, &sub.SortOrder, &expireAt, &sub.CreatedAt, &sub.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("scan subscription: %w", err)
 		}
 		sub.AutoSyncCustomRules = autoSync != 0
@@ -4125,7 +4138,7 @@ func (r *TrafficRepository) ListExternalSubscriptions(ctx context.Context, usern
 		var sub ExternalSubscription
 		var lastSyncAt, expire sql.NullTime
 		var autoUpdate, skipCertVerify int
-		if err := rows.Scan(&sub.ID, &sub.Username, &sub.Name, &sub.NamePrefix, &sub.AppliedNamePrefix, &sub.URL, &sub.UserAgent, &sub.NodeCount, &lastSyncAt, &sub.Upload, &sub.Download, &sub.Total, &expire, &sub.TrafficMode, &autoUpdate, &sub.UpdateIntervalMinutes, &skipCertVerify, &sub.CreatedAt, &sub.UpdatedAt); err != nil {
+		if err := rows.Scan(&sub.ID, &sub.Username, &sub.Name, &sub.NamePrefix, &sub.AppliedNamePrefix, r.openURL(&sub.URL), &sub.UserAgent, &sub.NodeCount, &lastSyncAt, &sub.Upload, &sub.Download, &sub.Total, &expire, &sub.TrafficMode, &autoUpdate, &sub.UpdateIntervalMinutes, &skipCertVerify, &sub.CreatedAt, &sub.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("scan external subscription: %w", err)
 		}
 		sub.AutoUpdate = autoUpdate != 0
@@ -4165,7 +4178,7 @@ func (r *TrafficRepository) GetExternalSubscription(ctx context.Context, id int6
 	const stmt = `SELECT id, username, name, COALESCE(name_prefix, ''), COALESCE(applied_name_prefix, ''), url, COALESCE(user_agent, 'clash-meta/2.4.0'), node_count, last_sync_at, COALESCE(upload, 0), COALESCE(download, 0), COALESCE(total, 0), expire, COALESCE(traffic_mode, 'both'), COALESCE(auto_update, 0), COALESCE(update_interval_minutes, 0), COALESCE(skip_cert_verify, 0), created_at, updated_at FROM external_subscriptions WHERE id = ? AND username = ? LIMIT 1`
 	var lastSyncAt, expire sql.NullTime
 	var autoUpdate, skipCertVerify int
-	err := r.db.QueryRowContext(ctx, stmt, id, username).Scan(&sub.ID, &sub.Username, &sub.Name, &sub.NamePrefix, &sub.AppliedNamePrefix, &sub.URL, &sub.UserAgent, &sub.NodeCount, &lastSyncAt, &sub.Upload, &sub.Download, &sub.Total, &expire, &sub.TrafficMode, &autoUpdate, &sub.UpdateIntervalMinutes, &skipCertVerify, &sub.CreatedAt, &sub.UpdatedAt)
+	err := r.db.QueryRowContext(ctx, stmt, id, username).Scan(&sub.ID, &sub.Username, &sub.Name, &sub.NamePrefix, &sub.AppliedNamePrefix, r.openURL(&sub.URL), &sub.UserAgent, &sub.NodeCount, &lastSyncAt, &sub.Upload, &sub.Download, &sub.Total, &expire, &sub.TrafficMode, &autoUpdate, &sub.UpdateIntervalMinutes, &skipCertVerify, &sub.CreatedAt, &sub.UpdatedAt)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return sub, ErrExternalSubscriptionNotFound
@@ -4204,7 +4217,7 @@ func (r *TrafficRepository) GetExternalSubscriptionByURL(ctx context.Context, us
 	const stmt = `SELECT id, username, name, COALESCE(name_prefix, ''), COALESCE(applied_name_prefix, ''), url, COALESCE(user_agent, 'clash-meta/2.4.0'), node_count, last_sync_at, COALESCE(upload, 0), COALESCE(download, 0), COALESCE(total, 0), expire, COALESCE(traffic_mode, 'both'), COALESCE(auto_update, 0), COALESCE(update_interval_minutes, 0), COALESCE(skip_cert_verify, 0), created_at, updated_at FROM external_subscriptions WHERE username = ? AND url = ? LIMIT 1`
 	var lastSyncAt, expire sql.NullTime
 	var autoUpdate, skipCertVerify int
-	err := r.db.QueryRowContext(ctx, stmt, username, url).Scan(&sub.ID, &sub.Username, &sub.Name, &sub.NamePrefix, &sub.AppliedNamePrefix, &sub.URL, &sub.UserAgent, &sub.NodeCount, &lastSyncAt, &sub.Upload, &sub.Download, &sub.Total, &expire, &sub.TrafficMode, &autoUpdate, &sub.UpdateIntervalMinutes, &skipCertVerify, &sub.CreatedAt, &sub.UpdatedAt)
+	err := r.db.QueryRowContext(ctx, stmt, username, r.sealURL(url)).Scan(&sub.ID, &sub.Username, &sub.Name, &sub.NamePrefix, &sub.AppliedNamePrefix, r.openURL(&sub.URL), &sub.UserAgent, &sub.NodeCount, &lastSyncAt, &sub.Upload, &sub.Download, &sub.Total, &expire, &sub.TrafficMode, &autoUpdate, &sub.UpdateIntervalMinutes, &skipCertVerify, &sub.CreatedAt, &sub.UpdatedAt)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return sub, ErrExternalSubscriptionNotFound
@@ -4267,7 +4280,7 @@ func (r *TrafficRepository) CreateExternalSubscription(ctx context.Context, sub 
 	}
 
 	const stmt = `INSERT INTO external_subscriptions (username, name, name_prefix, applied_name_prefix, url, user_agent, node_count, last_sync_at, upload, download, total, expire, traffic_mode, auto_update, update_interval_minutes, skip_cert_verify) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-	result, err := r.db.ExecContext(ctx, stmt, username, name, sub.NamePrefix, sub.AppliedNamePrefix, url, userAgent, sub.NodeCount, sub.LastSyncAt, sub.Upload, sub.Download, sub.Total, sub.Expire, trafficMode, autoUpdate, updateInterval, skipCertVerify)
+	result, err := r.db.ExecContext(ctx, stmt, username, name, sub.NamePrefix, sub.AppliedNamePrefix, r.sealURL(url), userAgent, sub.NodeCount, sub.LastSyncAt, sub.Upload, sub.Download, sub.Total, sub.Expire, trafficMode, autoUpdate, updateInterval, skipCertVerify)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
 			return 0, ErrExternalSubscriptionExists
@@ -4348,7 +4361,7 @@ func (r *TrafficRepository) UpdateExternalSubscription(ctx context.Context, sub 
 		prevName = strings.TrimSpace(prevName)
 
 		const stmt = `UPDATE external_subscriptions SET name = ?, name_prefix = ?, applied_name_prefix = ?, url = ?, user_agent = ?, node_count = ?, last_sync_at = ?, upload = ?, download = ?, total = ?, expire = ?, traffic_mode = ?, auto_update = ?, update_interval_minutes = ?, skip_cert_verify = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND username = ?`
-		if _, err := tx.ExecContext(ctx, stmt, name, sub.NamePrefix, sub.AppliedNamePrefix, url, userAgent, sub.NodeCount, sub.LastSyncAt, sub.Upload, sub.Download, sub.Total, sub.Expire, trafficMode, autoUpdate, updateInterval, skipCertVerify, sub.ID, username); err != nil {
+		if _, err := tx.ExecContext(ctx, stmt, name, sub.NamePrefix, sub.AppliedNamePrefix, r.sealURL(url), userAgent, sub.NodeCount, sub.LastSyncAt, sub.Upload, sub.Download, sub.Total, sub.Expire, trafficMode, autoUpdate, updateInterval, skipCertVerify, sub.ID, username); err != nil {
 			return fmt.Errorf("update external subscription: %w", err)
 		}
 
@@ -4783,7 +4796,7 @@ func (r *TrafficRepository) ListAllExternalSubscriptions(ctx context.Context) ([
 		var lastSyncAt sql.NullTime
 		var expire sql.NullTime
 		var autoUpdate, skipCertVerify int
-		if err := rows.Scan(&sub.ID, &sub.Username, &sub.Name, &sub.NamePrefix, &sub.AppliedNamePrefix, &sub.URL, &sub.UserAgent, &sub.NodeCount, &lastSyncAt, &sub.Upload, &sub.Download, &sub.Total, &expire, &sub.TrafficMode, &autoUpdate, &sub.UpdateIntervalMinutes, &skipCertVerify, &sub.CreatedAt, &sub.UpdatedAt); err != nil {
+		if err := rows.Scan(&sub.ID, &sub.Username, &sub.Name, &sub.NamePrefix, &sub.AppliedNamePrefix, r.openURL(&sub.URL), &sub.UserAgent, &sub.NodeCount, &lastSyncAt, &sub.Upload, &sub.Download, &sub.Total, &expire, &sub.TrafficMode, &autoUpdate, &sub.UpdateIntervalMinutes, &skipCertVerify, &sub.CreatedAt, &sub.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("scan external subscription: %w", err)
 		}
 		sub.AutoUpdate = autoUpdate != 0
@@ -4826,7 +4839,7 @@ func (r *TrafficRepository) GetSubscribeFilesWithAutoSync(ctx context.Context) (
 		var file SubscribeFile
 		var autoSync int
 		var expireAt sql.NullTime
-		if err := rows.Scan(&file.ID, &file.Name, &file.Description, &file.URL, &file.Type, &file.Filename, &file.FileShortCode, &autoSync, &file.TemplateFilename, &file.SortOrder, &expireAt, &file.CreatedAt, &file.UpdatedAt); err != nil {
+		if err := rows.Scan(&file.ID, &file.Name, &file.Description, r.openURL(&file.URL), &file.Type, &file.Filename, &file.FileShortCode, &autoSync, &file.TemplateFilename, &file.SortOrder, &expireAt, &file.CreatedAt, &file.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("scan subscribe file: %w", err)
 		}
 		file.AutoSyncCustomRules = autoSync != 0

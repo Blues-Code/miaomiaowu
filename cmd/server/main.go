@@ -29,6 +29,10 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "subscription-urls" {
+		os.Exit(runSubscriptionURLs(os.Args[2:]))
+	}
+
 	// 初始化logger
 	logger.Init()
 	logger.Info("妙妙屋服务器启动中", "version", version.Version)
