@@ -350,6 +350,7 @@ export function SecurityPage({
   const [events, setEvents] = useState<SecurityEventItem[]>([]);
   const [conns, setConns] = useState<ProxyConnection[]>([]);
   const [toggling, setToggling] = useState(false);
+  const [ssfpPending, setSsfpPending] = useState<boolean | null>(null);
   const [savingRouting, setSavingRouting] = useState(false);
   const [probing, setProbing] = useState(false);
   const [severing, setSevering] = useState(false);
@@ -539,7 +540,7 @@ export function SecurityPage({
   const s = state || {};
   const c = s.core || {};
   const builtinOn = !!(c.coreRunning || c.mode === 'builtin');
-  const ssfpOn = !!(c.ssfpEnabled && c.ssfpAvailable);
+  const ssfpOn = ssfpPending !== null ? ssfpPending : !!(c.ssfpEnabled && c.ssfpAvailable);
   const blocked = !!c.exitGuardBlocked;
   const hasFast = fastAvailable || !!c.fastAvailable;
   const rawSplitMode = (c.splitMode || splitCfg.mode) === 'smart' ? 'smart' : 'global';
@@ -1105,6 +1106,7 @@ export function SecurityPage({
   async function handleToggleSSFP() {
     if (toggling) return;
     const next = !c.ssfpEnabled;
+    setSsfpPending(next);
     setToggling(true);
     try {
       onToast(next ? '正在切换至抗指纹伪装模式…' : '正在切回标准加速链路…');
@@ -1120,7 +1122,10 @@ export function SecurityPage({
     } catch (e) {
       if (mountedRef.current) onToast(e instanceof Error ? e.message : '切换失败', true);
     } finally {
-      if (mountedRef.current) setToggling(false);
+      if (mountedRef.current) {
+        setSsfpPending(null);
+        setToggling(false);
+      }
     }
   }
 

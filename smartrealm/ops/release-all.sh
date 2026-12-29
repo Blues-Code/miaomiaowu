@@ -124,10 +124,22 @@ PY
 
 if [ -n "$CN_SSH_HOST" ]; then
   echo "=== [6/7] Sync $VERSION + installers to CN mirror ($CN_SSH_HOST) ==="
-  (
-    cd "$DIST_DIR"
-    COPYFILE_DISABLE=1 tar -czf - smartrealm-agent-* smartrealm-app-darwin-*.tar.gz install.sh install.ps1 upgrade.sh upgrade.ps1 release-notes.json SHA256SUMS.txt SHA256SUMS.txt.sig
-  ) | ssh -T "$CN_SSH_HOST" "set -eu
+  ssh_tar_retry() {
+    local src_dir="$1"
+    local remote_cmd="$2"
+    shift 2
+    local attempt=1
+    while [ "$attempt" -le 3 ]; do
+      if (cd "$src_dir" && COPYFILE_DISABLE=1 tar -czf - "$@") | ssh -T -o ConnectTimeout=15 -o ServerAliveInterval=15 "$CN_SSH_HOST" "$remote_cmd"; then
+        return 0
+      fi
+      echo "  [retry $attempt/3] CN mirror transfer interrupted; retrying in 3s..." >&2
+      attempt=$((attempt + 1))
+      sleep 3
+    done
+    return 1
+  }
+  ssh_tar_retry "$DIST_DIR" "set -eu
     rm -rf /srv/smartrealm-agent.next
     mkdir -p /srv/smartrealm-agent.next
     tar --no-same-owner -xzf - -C /srv/smartrealm-agent.next
@@ -138,17 +150,20 @@ if [ -n "$CN_SSH_HOST" ]; then
     if [ -d /srv/smartrealm-agent ]; then mv /srv/smartrealm-agent /srv/smartrealm-agent.prev; fi
     mv /srv/smartrealm-agent.next /srv/smartrealm-agent
     chown -R caddy:caddy /srv/smartrealm-agent 2>/dev/null || true
-  "
-  (
-    cd "$APPS_DIR"
-    COPYFILE_DISABLE=1 tar -czf - CloudRealm-macOS-arm64.dmg CloudRealm-macOS-amd64.dmg CloudRealm-Windows-x64-Setup.exe CloudRealm-Windows-x64.exe
-  ) | ssh -T "$CN_SSH_HOST" "set -eu
+  " \
+    smartrealm-agent-darwin-arm64 smartrealm-agent-darwin-amd64 \
+    smartrealm-agent-linux-amd64 smartrealm-agent-linux-arm64 \
+    smartrealm-agent-windows-amd64.exe \
+    smartrealm-app-darwin-arm64.tar.gz smartrealm-app-darwin-amd64.tar.gz \
+    install.sh install.ps1 upgrade.sh upgrade.ps1 release-notes.json SHA256SUMS.txt SHA256SUMS.txt.sig
+  sleep 2
+  ssh_tar_retry "$APPS_DIR" "set -eu
     install -d -m 755 /srv/smartrealm-core
     tar --no-same-owner -xzf - -C /srv/smartrealm-core
     chmod 644 /srv/smartrealm-core/CloudRealm-macOS-*.dmg /srv/smartrealm-core/CloudRealm-Windows-x64-Setup.exe
     chmod 755 /srv/smartrealm-core/CloudRealm-Windows-x64.exe
     chown -R caddy:caddy /srv/smartrealm-core 2>/dev/null || true
-  "
+  " CloudRealm-macOS-arm64.dmg CloudRealm-macOS-amd64.dmg CloudRealm-Windows-x64-Setup.exe CloudRealm-Windows-x64.exe
 else
   echo "=== [6/7] Skipping CN mirror (SR_CN_SSH_HOST not set) ==="
 fi

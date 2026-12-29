@@ -100,11 +100,13 @@ type CoreManager struct {
 	cfg              *AgentConfig
 	cmd              *exec.Cmd
 	running          bool
+	reloadingTUN     bool
 	downloading      bool
 	sysProxyOn       bool
 	tunOn            bool
 	allowLanOn       bool
 	meshRouteOn      bool
+	lastLocalDNSKey  string
 	ssfpAvailable    bool
 	ssfpEnabled      bool
 	fastAvailable    bool
@@ -406,7 +408,10 @@ func (m *CoreManager) AdoptIfRunning(ctx context.Context) bool {
 		m.mu.Lock()
 		hasAppRules := len(m.splitCfg.AppRules) > 0
 		m.mu.Unlock()
+		localDNSNow := localSystemDNSFunc()
+		needsLocalDNSRewrite := tunOn && len(localDNSNow) > 0 && (strings.Contains(rawStr, "- system\n") || strings.Contains(rawStr, "- system\r\n") || strings.Contains(rawStr, "[system"))
 		needsReload := missingBypass ||
+			needsLocalDNSRewrite ||
 			(tunOn && strings.Contains(rawStr, "- 192.168.0.0/16") && !strings.Contains(rawStr, splitRuleMarker)) ||
 			(meshOn && !strings.Contains(rawStr, "SR-MESH")) ||
 			(strings.Contains(rawStr, "SmartRealm") && (!strings.Contains(rawStr, exitGuardGroupName) || !strings.Contains(rawStr, exitProbeGroupName) || !strings.Contains(rawStr, "DOMAIN,api.ipify.org,"+exitProbeGroupName) || !strings.Contains(rawStr, claudeHardLockNameRegex) || !strings.Contains(rawStr, ipv6DomainRejectRegex))) ||
@@ -423,6 +428,10 @@ func (m *CoreManager) AdoptIfRunning(ctx context.Context) bool {
 				}
 			}
 			m.yamlMu.Unlock()
+		} else if tunOn {
+			m.mu.Lock()
+			m.lastLocalDNSKey = strings.Join(localDNSNow, ",")
+			m.mu.Unlock()
 		}
 	}
 
@@ -524,14 +533,21 @@ func (m *CoreManager) IsInstalled() bool {
 func (m *CoreManager) IsRunning() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.running
+	return m.running || m.reloadingTUN
+}
+
+func (m *CoreManager) IsReloadingTUN() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.reloadingTUN
 }
 
 func (m *CoreManager) Status(externalActive bool) coreEngineStatus {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	effectiveRunning := m.running || m.reloadingTUN
 	mode := "stopped"
-	if m.running {
+	if effectiveRunning {
 		mode = "builtin"
 	} else if externalActive {
 		mode = "external"
@@ -548,7 +564,7 @@ func (m *CoreManager) Status(externalActive bool) coreEngineStatus {
 	return coreEngineStatus{
 		Mode:               mode,
 		CoreInstalled:      m.IsInstalled(),
-		CoreRunning:        m.running,
+		CoreRunning:        effectiveRunning,
 		Downloading:        m.downloading,
 		SystemProxy:        m.sysProxyOn,
 		TunEnabled:         m.tunOn,
@@ -1305,15 +1321,262 @@ var dnsblFakeIPFilterHosts = []string{
 	"*.uceprotect.net",
 }
 
+// rewriteNameserverPolicySection resolves Mihomo `system` DNS entries in `dns.nameserver-policy`
+// to the real underlying physical NIC / DHCP DNS servers when TUN mode is active on macOS
+// (because setSystemTUNDNS points OS DNS to 198.18.0.2, which would otherwise blind `system`
+// and cause corporate split-horizon domains to fall back to public DoH and get unreachable WAN IPs).
+// When a policy key lists `system` FIRST and private LAN DNS servers exist (e.g. 10.x/172.16.x/192.168.x),
+// it replaces that key's server list exclusively with the private local DNS so public DoH cannot race
+// and poison internal DNS answers. Extra direct/search domains are also bound to local private DNS.
+func rewriteNameserverPolicySection(lines []string, localDNS []string, extraLocalDomains []string) []string {
+	if len(localDNS) == 0 {
+		return lines
+	}
+	privLocal := hasPrivateLocalDNS(localDNS)
+	out := make([]string, 0, len(lines)+len(extraLocalDomains)*3+8)
+
+	inDns := false
+	inPolicy := false
+	policyIndent := -1
+	policyKeyIndent := -1
+	existingPolicyKeys := make(map[string]struct{})
+
+	emitExtraDomains := func() {
+		if !privLocal || len(extraLocalDomains) == 0 || policyIndent < 0 {
+			return
+		}
+		kIndent := policyKeyIndent
+		if kIndent < 0 {
+			kIndent = policyIndent + 2
+		}
+		keyPrefix := strings.Repeat(" ", kIndent)
+		itemPrefix := strings.Repeat(" ", kIndent+2)
+		for _, dom := range extraLocalDomains {
+			d := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(dom), "+."))
+			d = strings.TrimPrefix(d, "*.")
+			if d == "" {
+				continue
+			}
+			key := "+." + d
+			if _, ok := existingPolicyKeys[key]; ok {
+				continue
+			}
+			if _, ok := existingPolicyKeys[d]; ok {
+				continue
+			}
+			existingPolicyKeys[key] = struct{}{}
+			out = append(out, keyPrefix+key+":")
+			for _, srv := range localDNS {
+				out = append(out, itemPrefix+"- "+srv)
+			}
+		}
+	}
+
+	i := 0
+	for i < len(lines) {
+		line := lines[i]
+		trimmed := strings.TrimSpace(line)
+		isTop := len(line) > 0 && line[0] != ' ' && line[0] != '\t' && !strings.HasPrefix(trimmed, "#")
+		indent := len(line) - len(strings.TrimLeft(line, " \t"))
+
+		if isTop {
+			if inPolicy {
+				emitExtraDomains()
+				inPolicy = false
+			}
+			inDns = strings.ToLower(trimmed) == "dns:"
+			out = append(out, line)
+			i++
+			continue
+		}
+
+		if inDns && !inPolicy && strings.ToLower(trimmed) == "nameserver-policy:" {
+			inPolicy = true
+			policyIndent = indent
+			policyKeyIndent = -1
+			out = append(out, line)
+			i++
+			continue
+		}
+
+		if inPolicy {
+			if trimmed != "" && !strings.HasPrefix(trimmed, "#") && indent <= policyIndent {
+				emitExtraDomains()
+				inPolicy = false
+				out = append(out, line)
+				i++
+				continue
+			}
+			if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+				out = append(out, line)
+				i++
+				continue
+			}
+			// A key inside nameserver-policy (e.g. `    +.example.com:` or `    '+.example.com': [system, ...]`)
+			if policyKeyIndent < 0 {
+				policyKeyIndent = indent
+			}
+			if indent == policyKeyIndent {
+				colonIdx := strings.IndexByte(trimmed, ':')
+				if colonIdx <= 0 {
+					out = append(out, line)
+					i++
+					continue
+				}
+				rawKey := strings.TrimSpace(trimmed[:colonIdx])
+				normKey := strings.ToLower(strings.Trim(rawKey, `"'`))
+				existingPolicyKeys[normKey] = struct{}{}
+				inlineVal := strings.TrimSpace(trimmed[colonIdx+1:])
+
+				// Collect inline or block-list servers for this key
+				var items []string
+				itemIndent := indent + 2
+				nextIdx := i + 1
+				if inlineVal != "" {
+					if strings.HasPrefix(inlineVal, "[") && strings.HasSuffix(inlineVal, "]") {
+						inner := strings.TrimSpace(inlineVal[1 : len(inlineVal)-1])
+						for _, tok := range strings.Split(inner, ",") {
+							t := strings.TrimSpace(strings.Trim(tok, `"'`))
+							if t != "" {
+								items = append(items, t)
+							}
+						}
+					} else {
+						t := strings.TrimSpace(strings.Trim(inlineVal, `"'`))
+						if t != "" {
+							items = append(items, t)
+						}
+					}
+				} else {
+					for nextIdx < len(lines) {
+						nl := lines[nextIdx]
+						nt := strings.TrimSpace(nl)
+						if nt == "" || strings.HasPrefix(nt, "#") {
+							nextIdx++
+							continue
+						}
+						ni := len(nl) - len(strings.TrimLeft(nl, " \t"))
+						if ni <= indent {
+							break
+						}
+						if strings.HasPrefix(nt, "-") {
+							if len(items) == 0 {
+								itemIndent = ni
+							}
+							val := strings.TrimSpace(strings.TrimPrefix(nt, "-"))
+							if cIdx := strings.Index(val, " #"); cIdx >= 0 {
+								val = strings.TrimSpace(val[:cIdx])
+							}
+							val = strings.Trim(val, `"'`)
+							if val != "" {
+								items = append(items, val)
+							}
+						}
+						nextIdx++
+					}
+				}
+
+				// Check whether this key uses `system`
+				hasSystem := false
+				firstIsSystem := false
+				for idxItem, it := range items {
+					if strings.EqualFold(it, "system") {
+						hasSystem = true
+						if idxItem == 0 {
+							firstIsSystem = true
+						}
+					}
+				}
+
+				if !hasSystem {
+					// Emit untouched lines
+					for k := i; k < nextIdx; k++ {
+						out = append(out, lines[k])
+					}
+					i = nextIdx
+					continue
+				}
+
+				var replaced []string
+				if firstIsSystem && privLocal {
+					// Exclusive local corporate/LAN DNS so public DoH cannot race & poison split-horizon answers
+					replaced = append(replaced, localDNS...)
+				} else {
+					seenSrv := make(map[string]struct{})
+					for _, it := range items {
+						if strings.EqualFold(it, "system") {
+							for _, srv := range localDNS {
+								if _, ok := seenSrv[srv]; !ok {
+									seenSrv[srv] = struct{}{}
+									replaced = append(replaced, srv)
+								}
+							}
+						} else {
+							if _, ok := seenSrv[it]; !ok {
+								seenSrv[it] = struct{}{}
+								replaced = append(replaced, it)
+							}
+						}
+					}
+				}
+
+				out = append(out, strings.Repeat(" ", indent)+rawKey+":")
+				itemPrefix := strings.Repeat(" ", itemIndent)
+				for _, srv := range replaced {
+					out = append(out, itemPrefix+"- "+srv)
+				}
+				i = nextIdx
+				continue
+			}
+		}
+
+		out = append(out, line)
+		i++
+	}
+	if inPolicy {
+		emitExtraDomains()
+	}
+	return out
+}
+
 func buildManagedMihomoYAMLFull(raw, ctrlAddr, secret string, mixedPort int, tunEnable bool, allowLan bool, meshRouteEnable bool, splitCfg RoutingSplitConfig, exitGuardBlocked bool) string {
 	splitCfg.Mode = normalizeSplitMode(splitCfg.Mode)
 	hopNames := extractHopProxyNames(raw)
 	smartActive := splitCfg.Mode == "smart" && len(hopNames) > 0
 
+	var localDNS []string
+	var localDirectDomains []string
+	if tunEnable {
+		localDNS = localSystemDNSFunc()
+		seenDom := make(map[string]struct{})
+		addLocalDom := func(rawDom string) {
+			d := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(rawDom), "+."))
+			d = strings.TrimPrefix(d, "*.")
+			d = strings.Trim(d, ".")
+			if d == "" || !strings.Contains(d, ".") {
+				return
+			}
+			if _, ok := seenDom[d]; ok {
+				return
+			}
+			seenDom[d] = struct{}{}
+			localDirectDomains = append(localDirectDomains, d)
+		}
+		for _, sd := range localDNSSearchFunc() {
+			addLocalDom(sd)
+		}
+	}
+
 	directHosts := managedProxyBypassHosts(managedWebRTCStunHosts()...)
 	fakeIPExtras := append(append([]string(nil), directHosts...), dnsblFakeIPFilterHosts...)
+	for _, ld := range localDirectDomains {
+		fakeIPExtras = append(fakeIPExtras, "+."+ld)
+	}
 	normalizedRaw := strings.ReplaceAll(raw, "\r\n", "\n")
 	lines := strings.Split(normalizedRaw, "\n")
+	if tunEnable && len(localDNS) > 0 {
+		lines = rewriteNameserverPolicySection(lines, localDNS, localDirectDomains)
+	}
 	filtered := make([]string, 0, len(lines)+len(directHosts)*2+16)
 	skipIndented := false
 	lowerRaw := strings.ToLower(normalizedRaw)
@@ -1577,6 +1840,15 @@ func buildManagedMihomoYAMLFull(raw, ctrlAddr, secret string, mixedPort int, tun
 		if !meshRouteEnable {
 			b.WriteString("    - 100.64.0.0/10\n")
 			b.WriteString("    - fd7a:115c:a1e0::/48\n")
+		}
+		// Ensure discovered upstream local DNS servers outside RFC1918 also bypass TUN directly
+		// so Mihomo DNS queries to corporate/ISP local resolvers never loop back into utun.
+		for _, srv := range localDNS {
+			if !isRFC1918IPv4(srv) && isValidUpstreamDNSIP(srv) {
+				if ip := net.ParseIP(srv); ip != nil && ip.To4() != nil {
+					b.WriteString("    - " + ip.To4().String() + "/32\n")
+				}
+			}
 		}
 		// If the upstream subscription YAML omits a top-level dns: section (e.g. minimal templates),
 		// inject a safe fake-ip DNS block with explicit fake-ip-filter bypasses so domestic control/STUN hosts
@@ -1996,6 +2268,12 @@ func (m *CoreManager) rewriteTUNInYAMLLocked(enable bool) error {
 	var err error
 	if isCustom && customPath != "" {
 		raw, err = os.ReadFile(customPath)
+	} else if !isCustom {
+		// Prefer pristine cached upstream SmartRealm YAML so repeated rewrites (TUN/DNS/split toggles)
+		// remain 100% lossless and always preserve original nameserver-policy fallback entries.
+		if srRaw, rerr := os.ReadFile(m.smartRealmRawYAMLPath()); rerr == nil && len(srRaw) > 128 && isSmartRealmYAML(string(srRaw)) {
+			raw = srRaw
+		}
 	}
 	if len(raw) == 0 {
 		raw, err = os.ReadFile(m.configYAMLPath())
@@ -2008,6 +2286,12 @@ func (m *CoreManager) rewriteTUNInYAMLLocked(enable bool) error {
 		merged = buildUnmanagedCustomMihomoYAML(string(raw), managedControllerAddr, m.secret, managedMixedPort, enable, allowLAN)
 	} else {
 		merged = buildManagedMihomoYAMLFull(string(raw), managedControllerAddr, m.secret, managedMixedPort, enable, allowLAN, meshRoute, splitCfg, blocked)
+		if enable {
+			key := strings.Join(localSystemDNSFunc(), ",")
+			m.mu.Lock()
+			m.lastLocalDNSKey = key
+			m.mu.Unlock()
+		}
 	}
 	tmp := m.configYAMLPath() + ".tmp"
 	if err := os.WriteFile(tmp, []byte(merged), 0o600); err != nil {
@@ -2057,6 +2341,102 @@ func (m *CoreManager) SetMeshRouting(ctx context.Context, enable bool) {
 	}
 }
 
+// StartLocalDNSWatchLoop monitors changes in the host's physical DHCP/system DNS servers
+// while TUN mode is active (e.g., moving between office Ethernet and home Wi-Fi) and
+// hot-reloads Mihomo's nameserver-policy without dropping connections.
+func (m *CoreManager) StartLocalDNSWatchLoop(ctx context.Context) {
+	if runtime.GOOS != "darwin" {
+		return
+	}
+	go func() {
+		tk := time.NewTicker(15 * time.Second)
+		defer tk.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tk.C:
+			}
+			m.mu.Lock()
+			active := m.running && m.tunOn && !m.reloadingTUN && !m.cfg.IsCustomProfileActive()
+			prevKey := m.lastLocalDNSKey
+			m.mu.Unlock()
+			if !active {
+				continue
+			}
+			curKey := strings.Join(localSystemDNSFunc(), ",")
+			if curKey == prevKey {
+				continue
+			}
+			log.Printf("core: local physical DNS changed (%q -> %q) — hot-reloading Mihomo split-horizon DNS", prevKey, curKey)
+			m.yamlMu.Lock()
+			if err := m.rewriteTUNInYAMLLocked(true); err == nil {
+				if updated, rerr := os.ReadFile(m.configYAMLPath()); rerr == nil {
+					rCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+					_, _, _ = clashRequest(rCtx, m.controllerBaseURL(), m.secret, http.MethodPut, "/configs?force=true", map[string]string{
+						"payload": string(updated),
+					}, 8*time.Second)
+					_ = m.reapplyExitGroups(rCtx)
+					cancel()
+				}
+			}
+			m.yamlMu.Unlock()
+		}
+	}()
+}
+
+// reloadProcessForTUN restarts only the Mihomo subprocess in-place for a TUN toggle
+// while preserving coreRunning=true, OS System Proxy, and IPPure cache so the UI never flickers offline.
+func (m *CoreManager) reloadProcessForTUN(ctx context.Context, enable bool) error {
+	m.mu.Lock()
+	m.reloadingTUN = true
+	isCustom := m.cfg.IsCustomProfileActive()
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		m.reloadingTUN = false
+		m.mu.Unlock()
+	}()
+
+	m.stopProcessOnly()
+	if err := m.spawnProcess(); err != nil {
+		m.setError(err)
+		return err
+	}
+
+	deadline := time.Now().Add(15 * time.Second)
+	ready := false
+	for time.Now().Before(deadline) {
+		if clashControllerAlive(ctx, managedControllerURL, m.secret) {
+			ready = true
+			break
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	if !ready {
+		m.stopProcessOnly()
+		if enable {
+			setSystemTUNDNS(false)
+		}
+		err := errors.New("切换 TUN 后内核重启超时，请查看运行日志")
+		m.setError(err)
+		return err
+	}
+
+	if enable {
+		setSystemTUNDNS(true)
+	}
+	if !isCustom {
+		if raw, rerr := os.ReadFile(m.configYAMLPath()); rerr == nil {
+			m.detectSSFPAvailability(string(raw))
+		}
+		_ = m.reapplyExitGroups(ctx)
+	}
+	m.setError(nil)
+	log.Printf("core: seamlessly reloaded built-in mihomo for TUN toggle (tun=%v, sysProxy=%v)", enable, m.sysProxyOn)
+	return nil
+}
+
 func (m *CoreManager) SetTUN(ctx context.Context, enable bool) error {
 	if enable {
 		if err := m.EnsureBinary(ctx); err != nil {
@@ -2081,9 +2461,7 @@ func (m *CoreManager) SetTUN(ctx context.Context, enable bool) error {
 		return err
 	}
 	if wasRunning {
-		// Restart mihomo cleanly so TUN interface is created/destroyed properly
-		m.Stop()
-		return m.Start(ctx)
+		return m.reloadProcessForTUN(ctx, enable)
 	}
 	return nil
 }

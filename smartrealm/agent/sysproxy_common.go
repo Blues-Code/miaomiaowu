@@ -2,10 +2,143 @@ package main
 
 import (
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"strings"
 )
+
+// localSystemDNSFunc and localDNSSearchFunc are overridable hooks for unit tests.
+var (
+	localSystemDNSFunc = discoverLocalSystemDNSServers
+	localDNSSearchFunc = discoverLocalDNSSearchDomains
+)
+
+// isValidUpstreamDNSIP returns true if raw is a usable upstream DNS server IP
+// (rejects loopback, unspecified, multicast, and Mihomo's 198.18.0.0/15 Fake-IP range).
+func isValidUpstreamDNSIP(raw string) bool {
+	ip := net.ParseIP(strings.TrimSpace(raw))
+	if ip == nil {
+		return false
+	}
+	if ip.IsLoopback() || ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalMulticast() || ip.IsLinkLocalUnicast() {
+		return false
+	}
+	if v4 := ip.To4(); v4 != nil {
+		// Exclude 198.18.0.0/15 (RFC 2544 / Mihomo Fake-IP & TUN DNS 198.18.0.2)
+		if v4[0] == 198 && (v4[1] == 18 || v4[1] == 19) {
+			return false
+		}
+	}
+	return true
+}
+
+// isPrivateLocalDNSIP returns true for RFC1918 or CGNAT private IPv4 DNS resolvers
+// (typically corporate split-horizon DNS or LAN routers).
+func isPrivateLocalDNSIP(raw string) bool {
+	ip := net.ParseIP(strings.TrimSpace(raw))
+	if ip == nil {
+		return false
+	}
+	v4 := ip.To4()
+	if v4 == nil {
+		return false
+	}
+	switch {
+	case v4[0] == 10:
+		return true
+	case v4[0] == 172 && v4[1] >= 16 && v4[1] <= 31:
+		return true
+	case v4[0] == 192 && v4[1] == 168:
+		return true
+	case v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127:
+		return true
+	default:
+		return false
+	}
+}
+
+func hasPrivateLocalDNS(servers []string) bool {
+	for _, s := range servers {
+		if isPrivateLocalDNSIP(s) {
+			return true
+		}
+	}
+	return false
+}
+
+// isRFC1918IPv4 returns true if raw is inside 10/8, 172.16/12, 192.168/16, or 169.254/16
+// (already excluded unconditionally from tun.route-exclude-address).
+func isRFC1918IPv4(raw string) bool {
+	ip := net.ParseIP(strings.TrimSpace(raw))
+	if ip == nil {
+		return false
+	}
+	v4 := ip.To4()
+	if v4 == nil {
+		return false
+	}
+	return v4[0] == 10 ||
+		(v4[0] == 172 && v4[1] >= 16 && v4[1] <= 31) ||
+		(v4[0] == 192 && v4[1] == 168) ||
+		(v4[0] == 169 && v4[1] == 254)
+}
+
+func sanitizeLocalSearchDomain(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	s = strings.Trim(s, `"' .`)
+	if s == "" || !strings.Contains(s, ".") || strings.ContainsAny(s, " \t\r\n/,;:") {
+		return ""
+	}
+	if s == "local" || s == "localdomain" || strings.HasSuffix(s, ".local") || strings.HasSuffix(s, ".localdomain") {
+		return ""
+	}
+	return s
+}
+
+// parseMacIPConfigPacketDNS extracts DHCP DNS server IPs and optional search domain
+// from `ipconfig getpacket <iface>` output on macOS.
+func parseMacIPConfigPacketDNS(out string) (servers []string, searchDomains []string) {
+	seenIP := make(map[string]struct{})
+	seenDom := make(map[string]struct{})
+	addIP := func(tok string) {
+		tok = strings.TrimSpace(strings.Trim(tok, "{}[],;\"'"))
+		if !isValidUpstreamDNSIP(tok) {
+			return
+		}
+		if _, ok := seenIP[tok]; ok {
+			return
+		}
+		seenIP[tok] = struct{}{}
+		servers = append(servers, tok)
+	}
+	for _, rawLine := range strings.Split(out, "\n") {
+		line := strings.TrimSpace(rawLine)
+		low := strings.ToLower(line)
+		if strings.HasPrefix(low, "domain_name_server") {
+			if idx := strings.IndexByte(line, ':'); idx >= 0 {
+				val := strings.TrimSpace(line[idx+1:])
+				val = strings.Trim(val, "{}")
+				for _, tok := range strings.FieldsFunc(val, func(r rune) bool {
+					return r == ',' || r == ' ' || r == '\t'
+				}) {
+					addIP(tok)
+				}
+			}
+		} else if strings.HasPrefix(low, "domain_name ") || strings.HasPrefix(low, "domain_name(") || strings.HasPrefix(low, "domain_name:") {
+			if idx := strings.IndexByte(line, ':'); idx >= 0 {
+				dom := sanitizeLocalSearchDomain(line[idx+1:])
+				if dom != "" {
+					if _, ok := seenDom[dom]; !ok {
+						seenDom[dom] = struct{}{}
+						searchDomains = append(searchDomains, dom)
+					}
+				}
+			}
+		}
+	}
+	return servers, searchDomains
+}
 
 // baseWindowsProxyOverride covers loopback, RFC1918, and the full Tailscale CGNAT 100.64.0.0/10 range.
 var baseWindowsProxyOverride = buildBaseWindowsProxyOverride()

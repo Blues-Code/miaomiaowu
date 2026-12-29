@@ -17,10 +17,24 @@ interface TopbarProps {
   stageOpen: boolean;
   localRemoteSessionCount: number;
   onSelectTab: (tab: PanelTab) => void;
+  onOpenLogsTasks: () => void;
   onResumeRemote: () => void;
   onProbeExitGuard: () => void;
   onReadNotice: (id: number) => void;
 }
+
+const INSTANT_SWITCH_ACTIONS = new Set([
+  'toggleSysProxy',
+  'toggleTun',
+  'toggleAllowLan',
+  'setTheme',
+  'setAutoStart',
+  'setAutoUpgrade',
+  'setDesktopNotify',
+  'setSSFPMode',
+  'connections',
+  'connectRemote',
+]);
 
 function fmtNoticeAgo(unixSec: number): string {
   if (!unixSec) return '';
@@ -44,6 +58,7 @@ export function Topbar({
   stageOpen,
   localRemoteSessionCount,
   onSelectTab,
+  onOpenLogsTasks,
   onResumeRemote,
   onProbeExitGuard,
   onReadNotice,
@@ -60,6 +75,9 @@ export function Topbar({
   const liveDeskCnt = s.remoteSessions?.length || localRemoteSessionCount;
   const notices = s.notices || [];
   const unreadCnt = s.unreadNoticeCount || 0;
+  const runningLongTask = (s.tasks || []).find(
+    (t) => t.status === 'running' && !INSTANT_SWITCH_ACTIONS.has(t.action || ''),
+  );
 
   const [bellOpen, setBellOpen] = useState(false);
   const bellRef = useRef<HTMLDivElement>(null);
@@ -123,6 +141,18 @@ export function Topbar({
             >
               <span className="pill-dot" />
               <span>待分配灵域订阅</span>
+            </button>
+          ) : null}
+
+          {runningLongTask ? (
+            <button
+              type="button"
+              className="pill pill-blue pill-click"
+              onClick={onOpenLogsTasks}
+              data-tip={`正在执行：${runningLongTask.label || runningLongTask.action}${runningLongTask.detail ? ` · ${runningLongTask.detail}` : ''}（点击查看日志）`}
+            >
+              <span className="spin-dot" style={{ width: 9, height: 9, borderWidth: 1.6 }} />
+              <span>{runningLongTask.label || runningLongTask.action}中</span>
             </button>
           ) : null}
 

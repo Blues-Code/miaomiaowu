@@ -15,7 +15,6 @@ interface OverviewPageProps {
   onToggleProxyPower: () => void;
   onAction: (action: string, tip?: string, extra?: Record<string, unknown>) => void;
   onSelectTab: (tab: PanelTab) => void;
-  onOpenLogsTasks: () => void;
   onCopyExitIP: () => void;
   onConnectPeer: (peer: MeshPeer) => void;
   onResumeRemote: (sessionId?: string) => void;
@@ -40,7 +39,6 @@ export function OverviewPage({
   onToggleProxyPower,
   onAction,
   onSelectTab,
-  onOpenLogsTasks,
   onCopyExitIP,
   onConnectPeer,
   onResumeRemote,
@@ -56,6 +54,11 @@ export function OverviewPage({
 }: OverviewPageProps) {
   const [conflictBusy, setConflictBusy] = useState(false);
   const [optimisticAct, setOptimisticAct] = useState<'' | 'measure' | 'all' | 'auto' | 'refreshSub'>('');
+  const [pendingSwitch, setPendingSwitch] = useState<{
+    sysProxy?: boolean;
+    tun?: boolean;
+    allowLan?: boolean;
+  }>({});
   const s = state || {};
   const c = s.core || {};
   const conflicts = c.conflicts;
@@ -65,6 +68,41 @@ export function OverviewPage({
   const backendMeasuring = tasks.some((t) => t.action === 'measure' && t.status === 'running');
   const backendAutoing = tasks.some((t) => t.action === 'auto' && t.status === 'running');
   const backendRefreshingSub = tasks.some((t) => t.action === 'refreshSub' && t.status === 'running');
+
+  useEffect(() => {
+    setPendingSwitch((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      if (prev.sysProxy !== undefined && !!c.systemProxy === prev.sysProxy) {
+        delete next.sysProxy;
+        changed = true;
+      }
+      if (prev.tun !== undefined && !!c.tunEnabled === prev.tun) {
+        delete next.tun;
+        changed = true;
+      }
+      if (prev.allowLan !== undefined && !!c.allowLan === prev.allowLan) {
+        delete next.allowLan;
+        changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [c.systemProxy, c.tunEnabled, c.allowLan]);
+
+  function handleToggleTakeover(key: 'sysProxy' | 'tun' | 'allowLan', curVal: boolean, action: string, tip: string) {
+    if (pendingSwitch[key] !== undefined) return;
+    const targetVal = !curVal;
+    setPendingSwitch((prev) => ({ ...prev, [key]: targetVal }));
+    onAction(action, tip);
+    window.setTimeout(() => {
+      setPendingSwitch((prev) => {
+        if (prev[key] === undefined) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+    }, key === 'tun' ? 9000 : 3500);
+  }
 
   useEffect(() => {
     if (!optimisticAct) return;
@@ -136,8 +174,10 @@ export function OverviewPage({
   const builtinOn = !!(c.coreRunning || c.mode === 'builtin');
   const pBusy = !!(c.downloading || proxyPowerPending);
   const pOn = proxyPowerPending === 'stopping' ? false : proxyPowerPending ? true : online;
-  const runningTask = (s.tasks || []).find((t) => t.status === 'running');
   const topUnreadNotice = (s.notices || []).find((n) => !n.read);
+  const effectiveSysProxy = pendingSwitch.sysProxy !== undefined ? pendingSwitch.sysProxy : !!c.systemProxy;
+  const effectiveTun = pendingSwitch.tun !== undefined ? pendingSwitch.tun : !!c.tunEnabled;
+  const effectiveAllowLan = pendingSwitch.allowLan !== undefined ? pendingSwitch.allowLan : !!c.allowLan;
 
   const showSecurityBadge = servicesAllowed && (builtinOn || !!c.ssfpAvailable);
   const allPeers = (m.peers || []).filter((p) => !p.self);
@@ -241,16 +281,6 @@ export function OverviewPage({
           >
             知道了
           </button>
-        </div>
-      ) : null}
-
-      {runningTask ? (
-        <div className="live-banner" onClick={onOpenLogsTasks}>
-          <span>
-            正在执行：{runningTask.label || runningTask.action}
-            {runningTask.detail ? ` · ${runningTask.detail}` : ''}
-          </span>
-          <span>查看详情 ›</span>
         </div>
       ) : null}
 
@@ -530,21 +560,39 @@ export function OverviewPage({
             </div>
             <button
               type="button"
-              className={`switch${builtinOn && c.systemProxy ? ' on' : ''}`}
-              disabled={!builtinOn}
-              onClick={() => onAction('toggleSysProxy', '正在切换系统代理…')}
+              role="switch"
+              aria-checked={builtinOn && effectiveSysProxy}
+              className={`switch${builtinOn && effectiveSysProxy ? ' on' : ''}${pendingSwitch.sysProxy !== undefined ? ' busy' : ''}`}
+              disabled={!builtinOn || pendingSwitch.sysProxy !== undefined}
+              onClick={() =>
+                handleToggleTakeover(
+                  'sysProxy',
+                  !!c.systemProxy,
+                  'toggleSysProxy',
+                  c.systemProxy ? '正在关闭系统代理…' : '正在开启系统代理…',
+                )
+              }
             />
           </div>
           <div className="switch-row">
             <div className="switch-meta">
               <span className="switch-name">TUN 全局虚拟网卡</span>
-              <span className="switch-desc">全局接管终端与游戏（自动放行专网 · 已禁用 IPv6 黑洞）</span>
+              <span className="switch-desc">全局接管终端与游戏（自动放行内网与企业分流 DNS）</span>
             </div>
             <button
               type="button"
-              className={`switch${builtinOn && c.tunEnabled ? ' on' : ''}`}
-              disabled={!builtinOn}
-              onClick={() => onAction('toggleTun', '正在切换 TUN 模式…')}
+              role="switch"
+              aria-checked={builtinOn && effectiveTun}
+              className={`switch${builtinOn && effectiveTun ? ' on' : ''}${pendingSwitch.tun !== undefined ? ' busy' : ''}`}
+              disabled={!builtinOn || pendingSwitch.tun !== undefined}
+              onClick={() =>
+                handleToggleTakeover(
+                  'tun',
+                  !!c.tunEnabled,
+                  'toggleTun',
+                  c.tunEnabled ? '正在关闭 TUN 全局…' : '正在开启 TUN 全局…',
+                )
+              }
             />
           </div>
           <div className="switch-row">
@@ -554,9 +602,18 @@ export function OverviewPage({
             </div>
             <button
               type="button"
-              className={`switch${builtinOn && c.allowLan ? ' on' : ''}`}
-              disabled={!builtinOn}
-              onClick={() => onAction('toggleAllowLan', '正在切换局域网共享代理…')}
+              role="switch"
+              aria-checked={builtinOn && effectiveAllowLan}
+              className={`switch${builtinOn && effectiveAllowLan ? ' on' : ''}${pendingSwitch.allowLan !== undefined ? ' busy' : ''}`}
+              disabled={!builtinOn || pendingSwitch.allowLan !== undefined}
+              onClick={() =>
+                handleToggleTakeover(
+                  'allowLan',
+                  !!c.allowLan,
+                  'toggleAllowLan',
+                  c.allowLan ? '正在关闭局域网共享代理…' : '正在开启局域网共享代理…',
+                )
+              }
             />
           </div>
         </div>

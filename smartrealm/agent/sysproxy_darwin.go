@@ -136,6 +136,95 @@ func healStaleSystemTUNDNS(tunActive bool) {
 	}
 }
 
+func discoverPrimaryMacInterface() string {
+	cmd := exec.Command("scutil")
+	cmd.Stdin = strings.NewReader("show State:/Network/Global/IPv4\n")
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "PrimaryInterface") {
+			if idx := strings.IndexByte(line, ':'); idx >= 0 {
+				return strings.TrimSpace(line[idx+1:])
+			}
+		}
+	}
+	return ""
+}
+
+// discoverLocalSystemDNSServers returns the underlying physical NIC / DHCP / user-configured DNS servers
+// on macOS even while setSystemTUNDNS(true) has pointed system DNS at 198.18.0.2.
+// This keeps corporate split-horizon DNS (`nameserver-policy: system`) working seamlessly under TUN mode.
+func discoverLocalSystemDNSServers() []string {
+	seen := make(map[string]struct{})
+	var out []string
+	add := func(raw string) {
+		s := strings.TrimSpace(raw)
+		if !isValidUpstreamDNSIP(s) {
+			return
+		}
+		if _, ok := seen[s]; ok {
+			return
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+
+	// 1. Primary interface DHCP packet DNS (works even when networksetup overrode DNS to 198.18.0.2)
+	if iface := discoverPrimaryMacInterface(); iface != "" {
+		if pkt, err := exec.Command("ipconfig", "getpacket", iface).Output(); err == nil {
+			servers, _ := parseMacIPConfigPacketDNS(string(pkt))
+			for _, s := range servers {
+				add(s)
+			}
+		}
+		if len(out) == 0 {
+			if opt, err := exec.Command("ipconfig", "getoption", iface, "domain_name_server").Output(); err == nil {
+				for _, tok := range strings.Fields(strings.ReplaceAll(string(opt), ",", " ")) {
+					add(tok)
+				}
+			}
+		}
+	}
+
+	// 2. Backed-up static custom DNS servers saved before setSystemTUNDNS(true)
+	if raw, err := os.ReadFile(macDNSBackupPath()); err == nil {
+		var backup map[string][]string
+		if json.Unmarshal(raw, &backup) == nil {
+			for _, servers := range backup {
+				for _, s := range servers {
+					add(s)
+				}
+			}
+		}
+	}
+
+	// 3. Fallback: non-TUN DNS directly configured on active services
+	if len(out) == 0 {
+		for _, svc := range listActiveMacNetworkServices() {
+			for _, s := range getMacServiceDNS(svc) {
+				add(s)
+			}
+		}
+	}
+	return out
+}
+
+func discoverLocalDNSSearchDomains() []string {
+	iface := discoverPrimaryMacInterface()
+	if iface == "" {
+		return nil
+	}
+	pkt, err := exec.Command("ipconfig", "getpacket", iface).Output()
+	if err != nil {
+		return nil
+	}
+	_, doms := parseMacIPConfigPacketDNS(string(pkt))
+	return doms
+}
+
 func setSystemProxy(enable bool, host string, port int) error {
 	services := listActiveMacNetworkServices()
 	bypass := []string{

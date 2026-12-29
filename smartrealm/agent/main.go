@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion          = "2.6.36"
+	agentVersion          = "2.6.37"
 	localStatusListenAddr = "127.0.0.1:28931"
 	probeEndpoint         = "https://www.gstatic.com/generate_204"
 	routeSuffix           = " → SmartRealm"
@@ -2470,6 +2470,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 	coreMgr := newCoreManager(*cfgPath, cfg)
 	coreMgr.AdoptIfRunning(ctx)
 	coreMgr.StartExitGuardLoop(ctx)
+	coreMgr.StartLocalDNSWatchLoop(ctx)
 	coreMgr.StartTrafficMonitorLoop(ctx)
 	coreMgr.StartSecuritySyncLoop(ctx)
 	healStaleSystemTUNDNS(coreMgr.IsRunning() && cfg.ManagedTUN)
@@ -3264,16 +3265,23 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			err := coreMgr.SetTUN(ctx, next)
 			if err != nil {
 				log.Printf("tray toggleTun(%v) failed: %v", next, err)
-			} else {
-				cancelCurrentSession()
 			}
 			trayTaskFinish(tid, lbl, err)
 		},
 		OnToggleAllowLAN: func() {
 			st := coreMgr.Status(!usingBuiltin.Load() && proxyActive.Load())
-			if err := coreMgr.SetAllowLAN(ctx, !st.AllowLAN); err != nil {
+			next := !st.AllowLAN
+			tid := "local-allowlan-" + time.Now().Format("150405.000")
+			lbl := "关闭"
+			if next {
+				lbl = "开启"
+			}
+			trayTaskStart(tid, "本机", "toggleAllowLan", lbl)
+			err := coreMgr.SetAllowLAN(ctx, next)
+			if err != nil {
 				log.Printf("tray toggleAllowLan failed: %v", err)
 			}
+			trayTaskFinish(tid, lbl, err)
 		},
 		GetConnections: func() ([]byte, error) {
 			apiBase := ""
@@ -4805,6 +4813,10 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 				case <-sessionCtx.Done():
 					return
 				case <-ticker.C:
+					if isBuiltin && coreMgr.IsReloadingTUN() {
+						misses = 0
+						continue
+					}
 					if clashControllerAlive(sessionCtx, apiBase, cfg.effectiveClashSecret()) {
 						misses = 0
 					} else {

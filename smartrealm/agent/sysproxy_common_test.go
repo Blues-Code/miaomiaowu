@@ -183,3 +183,110 @@ func TestMigrateLegacyDataDir(t *testing.T) {
 		t.Fatalf("migrated tsnet state mismatch: %q err=%v", string(st), err)
 	}
 }
+
+func TestParseMacIPConfigPacketDNS(t *testing.T) {
+	sample := `op = BOOTREPLY
+htype = 1
+yiaddr = 10.61.8.105
+server_identifier (ip): 10.61.8.1
+domain_name_server (ip_mult): {10.60.6.66, 10.60.6.77, 198.18.0.2, 127.0.0.1}
+domain_name (string): corp.internal.example
+`
+	servers, doms := parseMacIPConfigPacketDNS(sample)
+	if len(servers) != 2 || servers[0] != "10.60.6.66" || servers[1] != "10.60.6.77" {
+		t.Fatalf("unexpected DHCP DNS servers: %#v", servers)
+	}
+	if len(doms) != 1 || doms[0] != "corp.internal.example" {
+		t.Fatalf("unexpected DHCP search domains: %#v", doms)
+	}
+}
+
+func TestTUNSplitHorizonDNSRewrite(t *testing.T) {
+	prevDNS := localSystemDNSFunc
+	prevSearch := localDNSSearchFunc
+	defer func() {
+		localSystemDNSFunc = prevDNS
+		localDNSSearchFunc = prevSearch
+	}()
+
+	localSystemDNSFunc = func() []string { return []string{"10.60.6.66", "10.60.6.77"} }
+	localDNSSearchFunc = func() []string { return []string{"corp.example.net"} }
+
+	raw := strings.Join([]string{
+		"dns:",
+		"  enable: true",
+		"  enhanced-mode: fake-ip",
+		"  fake-ip-filter:",
+		"    - '*.lan'",
+		"    - +.corp-split.example",
+		"  nameserver-policy:",
+		"    +.corp-split.example:",
+		"      - system",
+		"      - https://223.5.5.5/dns-query",
+		"      - https://doh.pub/dns-query",
+		"    +.ts.net:",
+		"      - 100.100.100.100",
+		"      - system",
+		"    geosite:cn,private:",
+		"      - https://223.5.5.5/dns-query",
+		"proxies:",
+		"  - name: p1",
+		"rules:",
+		"  - MATCH,DIRECT",
+	}, "\n")
+
+	splitCfg := RoutingSplitConfig{Mode: "smart"}
+
+	out := buildManagedMihomoYAMLFull(raw, "127.0.0.1:28932", "sec", 28933, true, false, true, splitCfg, false)
+
+	// 1. Key starting with `- system` + private local DNS must resolve exclusively via local DHCP DNS (no DoH race)
+	wantCorpBlock := "    +.corp-split.example:\n      - 10.60.6.66\n      - 10.60.6.77\n"
+	if !strings.Contains(out, wantCorpBlock) {
+		t.Fatalf("expected split-horizon system policy to use local DHCP DNS exclusively:\n%s", out)
+	}
+	// Ensure public DoH did not remain under +.corp-split.example
+	idxCorp := strings.Index(out, "    +.corp-split.example:")
+	idxTS := strings.Index(out, "    +.ts.net:")
+	if idxCorp < 0 || idxTS < 0 || strings.Contains(out[idxCorp:idxTS], "223.5.5.5") {
+		t.Fatalf("public DoH should not race against private local DHCP DNS for split-horizon policy:\n%s", out)
+	}
+
+	// 2. Key with `- system` NOT first (e.g. +.ts.net) preserves primary entry and substitutes system in-place
+	wantTSBlock := "    +.ts.net:\n      - 100.100.100.100\n      - 10.60.6.66\n      - 10.60.6.77\n"
+	if !strings.Contains(out, wantTSBlock) {
+		t.Fatalf("expected +.ts.net to keep 100.100.100.100 and expand system:\n%s", out)
+	}
+
+	// 3. DHCP search domain added to fake-ip-filter & nameserver-policy
+	if !strings.Contains(out, "+.corp.example.net") {
+		t.Fatalf("expected DHCP search domain in fake-ip-filter and nameserver-policy:\n%s", out)
+	}
+
+	// 4. Non-RFC1918 local DNS gets /32 route-exclude-address so it never loops into utun
+	localSystemDNSFunc = func() []string { return []string{"114.114.114.114"} }
+	localDNSSearchFunc = func() []string { return nil }
+	outPub := buildManagedMihomoYAMLFull(raw, "127.0.0.1:28932", "sec", 28933, true, false, true, RoutingSplitConfig{Mode: "smart"}, false)
+	if !strings.Contains(outPub, "    - 114.114.114.114/32\n") {
+		t.Fatalf("non-RFC1918 local DNS should be added to tun.route-exclude-address:\n%s", outPub)
+	}
+	if !strings.Contains(outPub, "      - 114.114.114.114\n      - https://223.5.5.5/dns-query\n") {
+		t.Fatalf("public DHCP DNS should keep DoH fallback entries:\n%s", outPub)
+	}
+}
+
+func TestCoreManagerReloadingTUNStatusContinuity(t *testing.T) {
+	m := &CoreManager{
+		cfg:          &AgentConfig{},
+		running:      false,
+		reloadingTUN: true,
+		sysProxyOn:   true,
+		tunOn:        true,
+	}
+	if !m.IsRunning() {
+		t.Fatalf("IsRunning must stay true during in-place TUN reload")
+	}
+	st := m.Status(false)
+	if !st.CoreRunning || st.Mode != "builtin" || !st.SystemProxy {
+		t.Fatalf("Status must stay builtin/running without flashing offline during TUN reload: %+v", st)
+	}
+}

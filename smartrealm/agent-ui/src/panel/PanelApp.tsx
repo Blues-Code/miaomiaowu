@@ -739,6 +739,7 @@ export function PanelApp() {
 
   const setMeshMode = useCallback(
     (mode: string) => {
+      setState((prev) => (prev ? { ...prev, meshMode: mode } : prev));
       const label =
         mode === 'off'
           ? '已关闭异地组网（Tailscale）'
@@ -758,11 +759,13 @@ export function PanelApp() {
   const toggleAutoStart = useCallback(async () => {
     const cur = !!stateRef.current?.autoStart;
     const next = !cur;
+    setState((prev) => (prev ? { ...prev, autoStart: next } : prev));
     try {
       await apiPost('/api/action', { action: 'setAutoStart', enabled: next });
-      showToast(next ? '已开启开机自动启动' : '已关闭开机自动启动');
+      showToast(next ? '已开启开机自动启动' : '已关闭开机自动启动', 'ok');
       window.setTimeout(refreshNow, 200);
     } catch (e) {
+      setState((prev) => (prev ? { ...prev, autoStart: cur } : prev));
       showToast(`设置失败：${e instanceof Error ? e.message : String(e)}`, true);
     }
   }, [refreshNow, showToast]);
@@ -1026,6 +1029,10 @@ export function PanelApp() {
             stageOpen={stageOpen}
             localRemoteSessionCount={localRemoteSessions.length}
             onSelectTab={selectTab}
+            onOpenLogsTasks={() => {
+              setLogSub('tasks');
+              selectTab('logs');
+            }}
             onResumeRemote={() => resumeRemote()}
             onProbeExitGuard={() => doAction('probeExitGuard', '正在立即实测固定出口…')}
             onReadNotice={(id) => void readNotice(id)}
@@ -1042,10 +1049,6 @@ export function PanelApp() {
                 onToggleProxyPower={toggleProxyPower}
                 onAction={doAction}
                 onSelectTab={selectTab}
-                onOpenLogsTasks={() => {
-                  setLogSub('tasks');
-                  selectTab('logs');
-                }}
                 onCopyExitIP={copyExitIP}
                 onConnectPeer={connectPeer}
                 onResumeRemote={resumeRemote}

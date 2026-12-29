@@ -976,6 +976,8 @@ func taskActionLabel(action string) string {
 		return "切换系统代理"
 	case "toggleTun":
 		return "切换 TUN 全局"
+	case "toggleAllowLan":
+		return "切换局域网共享"
 	case "select":
 		return "切换家宽线路"
 	case "smartSelect":

@@ -135,8 +135,10 @@ func setSystemProxy(enable bool, host string, port int) error {
 	return nil
 }
 
-func setSystemTUNDNS(_ bool)       {}
-func healStaleSystemTUNDNS(_ bool) {}
+func setSystemTUNDNS(_ bool)              {}
+func healStaleSystemTUNDNS(_ bool)        {}
+func discoverLocalSystemDNSServers() []string { return nil }
+func discoverLocalDNSSearchDomains() []string { return nil }
 
 func ensureTUNPrivilege(binPath string) error {
 	// Check whether current process has Administrator privileges (required by Wintun)
