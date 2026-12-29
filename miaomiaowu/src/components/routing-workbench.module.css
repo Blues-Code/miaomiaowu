@@ -4,6 +4,7 @@
   margin: 0 auto;
   padding: 84px var(--sr-gutter) 104px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
 }
 

@@ -122,6 +122,9 @@
 .segGroup {
   display: inline-flex;
   align-items: center;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
   padding: 3px;
   border-radius: 11px;
   background: color-mix(in oklab, var(--muted) 75%, transparent);

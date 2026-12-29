@@ -29,17 +29,20 @@ function RootComponent() {
   const isAuthedAppRoute =
     Boolean(auth.accessToken) && pathname !== '/login' && pathname !== '/404'
 
-  const { data: profile, isLoading: profileLoading } = useQuery({
+  const { data: profile, isFetched: profileFetched } = useQuery({
     queryKey: ['profile'],
     queryFn: profileQueryFn,
     enabled: isAuthedAppRoute,
     staleTime: 60 * 1000,
     retry: false,
+    // 失败后每 10 秒再试,后端恢复时页面能自己恢复
+    refetchInterval: (query) => (query.state.status === 'error' ? 10_000 : false),
   })
 
   const isRemoteFullScreen = pathname === '/remote' || pathname.startsWith('/remote/')
   const mustSetup2FA = Boolean(isAuthedAppRoute && profile?.require_2fa_setup)
-  const waitingSecurityGate = Boolean(isAuthedAppRoute && profileLoading && !profile)
+  // 只等第一次结果。失败后再按「加载中」处理会卸载页面,页面重新挂载又触发请求,后端不可用时就成了无间隔的死循环。
+  const waitingSecurityGate = isAuthedAppRoute && !profileFetched && !profile
   const showTopbar = isAuthedAppRoute && !mustSetup2FA && !waitingSecurityGate && !isRemoteFullScreen
 
   useEffect(() => {
