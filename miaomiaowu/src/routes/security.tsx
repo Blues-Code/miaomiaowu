@@ -51,6 +51,13 @@ import { profileQueryFn } from '@/lib/profile'
 import { useAuthStore } from '@/stores/auth-store'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { SecurityCommandScreen } from '@/components/security-command-screen'
 import s from './security.module.css'
 
@@ -676,13 +683,16 @@ function SecurityIntelligencePage() {
   const offloadPct = overseasBytes > 0 ? Math.round((fastBytes / overseasBytes) * 100) : 0
 
   // Unfiltered dropdown options from backend so selecting one user/sub/device never locks out switching
-  const ownerOpts = data?.filterOptions?.owners || []
+  const ownerOpts = useMemo(
+    () => (data?.filterOptions?.owners || []).filter((x) => Boolean(x.owner)),
+    [data?.filterOptions?.owners],
+  )
   const subOpts = useMemo(() => {
-    const all = data?.filterOptions?.subscriptions || []
+    const all = (data?.filterOptions?.subscriptions || []).filter((x) => Boolean(x.fid))
     return selectedOwner ? all.filter((x) => x.owner === selectedOwner) : all
   }, [data?.filterOptions?.subscriptions, selectedOwner])
   const deviceOpts = useMemo(() => {
-    const all = data?.filterOptions?.devices || []
+    const all = (data?.filterOptions?.devices || []).filter((x) => Boolean(x.deviceId))
     return all.filter(
       (x) => (!selectedOwner || x.owner === selectedOwner) && (!selectedFid || x.fid === selectedFid),
     )
@@ -1313,55 +1323,94 @@ function SecurityIntelligencePage() {
             )}
 
             {isAdmin && (ownerOpts.length > 0 || selectedOwner) && (
-              <select
-                className={s.selectPill}
-                value={selectedOwner}
-                onChange={(e) => {
-                  setSelectedOwner(e.target.value)
+              <Select
+                value={selectedOwner || '__all__'}
+                onValueChange={(val) => {
+                  setSelectedOwner(val === '__all__' ? '' : val)
                   setSelectedFid('')
                   setSelectedDevice('')
                 }}
               >
-                <option value=''>全部成员 ({ownerOpts.length})</option>
-                {ownerOpts.map((u) => (
-                  <option key={u.owner} value={u.owner}>
-                    @{u.owner} ({u.deviceCount} 台)
-                  </option>
-                ))}
-              </select>
+                <SelectTrigger
+                  size='sm'
+                  aria-label='按成员筛选'
+                  className='h-[33px] w-auto min-w-[130px] rounded-[10px] border-border bg-card/90 px-3 text-xs font-semibold text-foreground shadow-xs hover:border-primary/60'
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent
+                  align='start'
+                  className='z-[120] rounded-[11px] border-border/80 bg-popover/95 shadow-lg backdrop-blur-md'
+                >
+                  <SelectItem value='__all__' className='text-xs font-medium'>
+                    全部成员 ({ownerOpts.length})
+                  </SelectItem>
+                  {ownerOpts.map((u) => (
+                    <SelectItem key={u.owner} value={u.owner} className='text-xs font-medium'>
+                      @{u.owner} ({u.deviceCount} 台)
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             )}
 
             {(subOpts.length > 1 || selectedFid) && (
-              <select
-                className={s.selectPill}
-                value={selectedFid}
-                onChange={(e) => {
-                  setSelectedFid(e.target.value)
+              <Select
+                value={selectedFid || '__all__'}
+                onValueChange={(val) => {
+                  setSelectedFid(val === '__all__' ? '' : val)
                   setSelectedDevice('')
                 }}
               >
-                <option value=''>全部订阅 ({subOpts.length})</option>
-                {subOpts.map((sub) => (
-                  <option key={`${sub.owner}-${sub.fid}`} value={sub.fid}>
-                    订阅 #{sub.fid} (@{sub.owner})
-                  </option>
-                ))}
-              </select>
+                <SelectTrigger
+                  size='sm'
+                  aria-label='按订阅筛选'
+                  className='h-[33px] w-auto min-w-[134px] rounded-[10px] border-border bg-card/90 px-3 text-xs font-semibold text-foreground shadow-xs hover:border-primary/60'
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent
+                  align='start'
+                  className='z-[120] rounded-[11px] border-border/80 bg-popover/95 shadow-lg backdrop-blur-md'
+                >
+                  <SelectItem value='__all__' className='text-xs font-medium'>
+                    全部订阅 ({subOpts.length})
+                  </SelectItem>
+                  {subOpts.map((sub) => (
+                    <SelectItem key={`${sub.owner}-${sub.fid}`} value={sub.fid} className='text-xs font-medium'>
+                      订阅 #{sub.fid} (@{sub.owner})
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             )}
 
             {(deviceOpts.length > 0 || selectedDevice) && (
-              <select
-                className={s.selectPill}
-                value={selectedDevice}
-                onChange={(e) => setSelectedDevice(e.target.value)}
+              <Select
+                value={selectedDevice || '__all__'}
+                onValueChange={(val) => setSelectedDevice(val === '__all__' ? '' : val)}
               >
-                <option value=''>全部设备 ({deviceOpts.length})</option>
-                {deviceOpts.map((d) => (
-                  <option key={d.deviceId} value={d.deviceId}>
-                    {d.deviceLabel} (@{d.owner})
-                  </option>
-                ))}
-              </select>
+                <SelectTrigger
+                  size='sm'
+                  aria-label='按设备筛选'
+                  className='h-[33px] w-auto min-w-[140px] rounded-[10px] border-border bg-card/90 px-3 text-xs font-semibold text-foreground shadow-xs hover:border-primary/60'
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent
+                  align='start'
+                  className='z-[120] rounded-[11px] border-border/80 bg-popover/95 shadow-lg backdrop-blur-md'
+                >
+                  <SelectItem value='__all__' className='text-xs font-medium'>
+                    全部设备 ({deviceOpts.length})
+                  </SelectItem>
+                  {deviceOpts.map((d) => (
+                    <SelectItem key={d.deviceId} value={d.deviceId} className='text-xs font-medium'>
+                      {d.deviceLabel} (@{d.owner})
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             )}
 
             {hasScopeFilter && (

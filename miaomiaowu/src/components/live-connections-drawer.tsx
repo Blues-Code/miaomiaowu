@@ -31,6 +31,13 @@ import {
   DialogDescription,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import s from "./live-connections-drawer.module.css";
 
 export interface LiveConnItem {
@@ -1370,16 +1377,32 @@ export function LiveConnectionsDrawer({
               )}
             </div>
 
-            <select
+            <Select
               value={sortMode}
-              onChange={(e) => setSortMode(e.target.value as SortMode)}
-              className={s.sortSelect}
-              aria-label="排序方式"
+              onValueChange={(val) => setSortMode(val as SortMode)}
             >
-              <option value="bytes">按流量降序</option>
-              <option value="count">按连接数降序</option>
-              <option value="recent">按最新建立</option>
-            </select>
+              <SelectTrigger
+                size="sm"
+                aria-label="排序方式"
+                className="h-8 w-auto min-w-[118px] rounded-[9px] border-border bg-card/90 px-2.5 text-xs font-semibold text-foreground shadow-xs hover:border-primary/60"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent
+                align="end"
+                className="z-[120] rounded-[11px] border-border/80 bg-popover/95 shadow-lg backdrop-blur-md"
+              >
+                <SelectItem value="bytes" className="text-xs font-medium">
+                  按流量降序
+                </SelectItem>
+                <SelectItem value="count" className="text-xs font-medium">
+                  按连接数降序
+                </SelectItem>
+                <SelectItem value="recent" className="text-xs font-medium">
+                  按最新建立
+                </SelectItem>
+              </SelectContent>
+            </Select>
 
             {internalCount > 0 && (
               <button

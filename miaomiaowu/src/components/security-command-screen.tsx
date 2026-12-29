@@ -24,6 +24,13 @@ import { SR_TARGET_IP } from '@/lib/smartrealm-config'
 import type { Status as OverviewStatus } from '@/components/monitor'
 import type { LiveConnItem, LiveConnSnapshot } from '@/components/live-connections-drawer'
 import { Button } from '@/components/ui/button'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import s from './security-command-screen.module.css'
 
 export interface CommandScreenProps {
@@ -179,7 +186,9 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
       setClockText(new Date().toLocaleTimeString('zh-CN', { hour12: false }))
     }, 1000)
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') props.onClose()
+      if (e.key === 'Escape' && !e.defaultPrevented && !document.querySelector('[data-slot="select-content"]')) {
+        props.onClose()
+      }
     }
     window.addEventListener('keydown', onKey)
     return () => {
@@ -561,19 +570,33 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
 
         <div className={s.headerRight}>
           {fleet.desktopDevices.length > 0 && (
-            <select
-              className={s.deviceSelect}
-              value={activeLiveDevId}
-              onChange={(e) => setSelectedLiveDevId(e.target.value)}
-              title='切换当前实时连接抓流终端'
-            >
-              {fleet.desktopDevices.map((d) => (
-                <option key={d.id} value={d.id}>
-                  {d.online ? '● ' : '○ '}
-                  聚焦抓流：{d.label} ({d.version || '旧版'})
-                </option>
-              ))}
-            </select>
+            <Select value={activeLiveDevId} onValueChange={setSelectedLiveDevId}>
+              <SelectTrigger
+                size='sm'
+                aria-label='切换当前实时连接抓流终端'
+                className='h-8 w-auto min-w-[205px] max-w-[290px] rounded-[9px] border-border bg-card/90 px-2.5 text-xs font-semibold text-foreground shadow-xs hover:border-primary/60'
+              >
+                <SelectValue placeholder='选择实时抓流终端' />
+              </SelectTrigger>
+              <SelectContent
+                align='end'
+                className='z-[120] min-w-[240px] rounded-[11px] border-border/80 bg-popover/95 shadow-xl backdrop-blur-md'
+              >
+                {fleet.desktopDevices.map((d) => (
+                  <SelectItem key={d.id} value={d.id} className='text-xs font-medium'>
+                    <span className='inline-flex items-center gap-1.5'>
+                      <span
+                        className={`inline-block size-2 shrink-0 rounded-full ${
+                          d.online ? 'bg-emerald-500' : 'bg-muted-foreground/45'
+                        }`}
+                      />
+                      <span className='truncate'>聚焦抓流：{d.label}</span>
+                      <span className='text-[11px] text-muted-foreground'>({d.version || '旧版'})</span>
+                    </span>
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           )}
           <span className={s.clock}>{clockText}</span>
           <Button
