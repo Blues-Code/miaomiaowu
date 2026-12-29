@@ -131,6 +131,22 @@ class TestSecurityTelemetry(unittest.TestCase):
         lei_unauth = st.query_security_analytics(False, "lei", ["2"], {"fid": "1", "days": 7}, db_path=self.db)
         self.assertEqual(lei_unauth["summary"]["totalHits"], 0)
 
+        # Verify topApps is returned, filterOptions stays full when filtering one owner, and AI matching avoids substring false positives
+        self.assertGreaterEqual(len(admin_view["topApps"]), 1)
+        filtered = st.query_security_analytics(True, "wei", ["1", "2"], {"days": 7, "owner": "wei"}, db_path=self.db)
+        self.assertEqual(len(filtered["byUser"]), 1)
+        self.assertEqual(len(filtered["filterOptions"]["owners"]), 2)
+        self.assertEqual(len(filtered["filterOptions"]["devices"]), 2)
+        self.assertIsNone(st._match_ai_bucket("box.airbnb.com", 0))
+        self.assertEqual(st._match_ai_bucket("api.x.ai", 0), "other_ai")
+        self.assertEqual(st._match_ai_bucket("chatgpt.com", 0), "openai")
+
+        # Inverted custom dates auto-swap instead of returning empty
+        day_today = st._day_str(now)
+        day_prev = st._day_str(now - 86400)
+        swapped = st.query_security_analytics(True, "wei", ["1", "2"], {"startDate": day_today, "endDate": day_prev}, db_path=self.db)
+        self.assertEqual(swapped["summary"]["totalHits"], 25)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,19 +1,22 @@
 import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { createFileRoute, redirect } from '@tanstack/react-router'
+import { createFileRoute, Link, redirect } from '@tanstack/react-router'
 import {
   Activity,
   AlertTriangle,
   AppWindow,
+  ArrowUpRight,
   CheckCircle2,
   Copy,
   Cpu,
   Flame,
   Globe,
+  History,
   Layers,
   Laptop,
   Lock,
   RefreshCw,
+  RotateCcw,
   Search,
   Shield,
   ShieldAlert,
@@ -25,7 +28,12 @@ import {
 import {
   Area,
   AreaChart,
+  Bar,
+  BarChart,
   CartesianGrid,
+  Cell,
+  Line,
+  LineChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -100,7 +108,7 @@ interface AIEcosystemItem {
   bytes: number
   hostCount: number
   thirdPartyCount: number
-  guardCoveragePct: number
+  guardCoveragePct: number | null
 }
 
 interface AppItem {
@@ -203,6 +211,12 @@ interface UserRow {
   download: number
 }
 
+interface FilterOptions {
+  owners: Array<{ owner: string; deviceCount: number }>
+  subscriptions: Array<{ owner: string; fid: string; deviceCount: number }>
+  devices: Array<{ owner: string; fid: string; deviceId: string; deviceLabel: string }>
+}
+
 interface SecurityEvent {
   time: number
   day: string
@@ -250,12 +264,17 @@ interface SecurityAnalyticsResp {
     claudeIntercepted: number
     deviceCount: number
     checkupCount: number
+    guardUniqueHosts?: number
+    allUniqueHosts?: number
     tracks: Record<string, TrackStats>
   }
+  filterOptions?: FilterOptions
   byUser: UserRow[]
   byDevice: DeviceRow[]
   topDomains: DomainItem[]
   topHeavyDomains?: HeavyDomainItem[]
+  heavyGuardDomains?: HeavyDomainItem[]
+  heavyFastDomains?: HeavyDomainItem[]
   aiEcosystem?: AIEcosystemItem[]
   topApps: AppItem[]
   checkupHistory: CheckupSnap[]
@@ -289,6 +308,47 @@ function fmtTime(ts?: number): string {
   const hh = String(d.getHours()).padStart(2, '0')
   const mi = String(d.getMinutes()).padStart(2, '0')
   return `${mm}-${dd} ${hh}:${mi}`
+}
+
+function localDayISO(offsetDays = 0): string {
+  const d = new Date(Date.now() + offsetDays * 86400_000)
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+
+function fraudScoreColor(score: number, ok: boolean): string {
+  if (!ok || score < 0) return '#94a3b8'
+  if (score <= 15) return '#10b981'
+  if (score <= 25) return '#14b8a6'
+  if (score <= 50) return '#0ea5e9'
+  if (score <= 75) return '#f59e0b'
+  return '#ef4444'
+}
+
+async function copyToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(text)
+      return true
+    }
+  } catch {
+    // fall through to execCommand fallback
+  }
+  try {
+    const ta = document.createElement('textarea')
+    ta.value = text
+    ta.style.position = 'fixed'
+    ta.style.opacity = '0'
+    document.body.appendChild(ta)
+    ta.select()
+    const ok = document.execCommand('copy')
+    document.body.removeChild(ta)
+    return ok
+  } catch {
+    return false
+  }
 }
 
 function trackLabel(t: string): string {
@@ -345,22 +405,36 @@ function RadialRing({
   )
 }
 
+type DomainFilterKey = 'all' | 'guard_all' | 'fast' | 'direct' | 'claude' | 'tp' | 'intercepted'
+
+const AI_LABELS: Record<string, string> = {
+  claude: 'Claude / Anthropic',
+  openai: 'ChatGPT / OpenAI',
+  gemini: 'Google Gemini / AI',
+  cursor: 'Cursor AI',
+  copilot: 'GitHub Copilot',
+  other_ai: '其他 AI 平台',
+}
+
 function SecurityIntelligencePage() {
   const { auth } = useAuthStore()
   const [dateMode, setDateMode] = useState<'1' | '7' | '30' | 'custom'>('7')
-  const [startDate, setStartDate] = useState('')
-  const [endDate, setEndDate] = useState('')
+  const [startDate, setStartDate] = useState(() => localDayISO(-6))
+  const [endDate, setEndDate] = useState(() => localDayISO(0))
   const [selectedOwner, setSelectedOwner] = useState('')
+  const [selectedFid, setSelectedFid] = useState('')
   const [selectedDevice, setSelectedDevice] = useState('')
 
   const [trendMetric, setTrendMetric] = useState<'bytes' | 'hits'>('bytes')
   const [heavyMode, setHeavyMode] = useState<'guard' | 'fast'>('guard')
   const [explorerTab, setExplorerTab] = useState<'domains' | 'apps' | 'events' | 'users'>('domains')
   const [domainSearch, setDomainSearch] = useState('')
-  const [domainTrack, setDomainTrack] = useState<'all' | 'guard_all' | 'fast' | 'direct' | 'claude' | 'tp'>('all')
+  const [domainTrack, setDomainTrack] = useState<DomainFilterKey>('all')
+  const [selectedAiGroup, setSelectedAiGroup] = useState<string>('')
   const [domainSort, setDomainSort] = useState<'bytes' | 'hits'>('bytes')
   const [hoveredTrack, setHoveredTrack] = useState<string>('')
   const [expandedDev, setExpandedDev] = useState<string>('')
+  const [selectedSnapByDev, setSelectedSnapByDev] = useState<Record<string, number>>({})
 
   const { data: profile } = useQuery({
     queryKey: ['profile'],
@@ -375,18 +449,46 @@ function SecurityIntelligencePage() {
       action: 'securityAnalytics',
       sortBy: domainSort,
     }
-    if (dateMode === 'custom' && startDate && endDate) {
-      req.startDate = startDate
-      req.endDate = endDate
+    if (dateMode === 'custom') {
+      const sDay = startDate || localDayISO(-6)
+      const eDay = endDate || localDayISO(0)
+      req.startDate = sDay <= eDay ? sDay : eDay
+      req.endDate = sDay <= eDay ? eDay : sDay
     } else {
-      req.days = dateMode === 'custom' ? 7 : Number(dateMode)
+      req.days = Number(dateMode)
     }
     if (isAdmin && selectedOwner) req.owner = selectedOwner
+    if (selectedFid) req.fid = selectedFid
     if (selectedDevice) req.deviceId = selectedDevice
-    return req
-  }, [dateMode, startDate, endDate, isAdmin, selectedOwner, selectedDevice, domainSort])
 
-  const { data, isLoading, isFetching, refetch } = useQuery<SecurityAnalyticsResp>({
+    // Pass domain explorer filters directly to backend so LIMIT 120 never misses low-frequency hits
+    if (domainTrack === 'guard_all' || domainTrack === 'fast' || domainTrack === 'direct') {
+      req.track = domainTrack
+    } else if (domainTrack === 'claude') {
+      req.claudeOnly = true
+    } else if (domainTrack === 'tp') {
+      req.thirdPartyOnly = true
+    } else if (domainTrack === 'intercepted') {
+      req.interceptedOnly = true
+    }
+    if (selectedAiGroup) {
+      req.aiGroup = selectedAiGroup
+    }
+    return req
+  }, [
+    dateMode,
+    startDate,
+    endDate,
+    isAdmin,
+    selectedOwner,
+    selectedFid,
+    selectedDevice,
+    domainSort,
+    domainTrack,
+    selectedAiGroup,
+  ])
+
+  const { data, isLoading, isFetching, isError, error, refetch } = useQuery<SecurityAnalyticsResp>({
     queryKey: ['sr-security-analytics', queryPayload],
     queryFn: async () => {
       const resp = await api.post('/api/smartrealm/overview', queryPayload, { timeout: 15000 })
@@ -406,38 +508,76 @@ function SecurityIntelligencePage() {
 
   const guardHits = guardSsfp.hits + guardStd.hits
   const guardBytes = guardSsfp.upload + guardSsfp.download + guardStd.upload + guardStd.download
+  const guardUniqueHosts =
+    summary?.guardUniqueHosts ?? Math.max(guardSsfp.uniqueHosts, guardStd.uniqueHosts)
   const fastBytes = fastTk.upload + fastTk.download
   const directBytes = directTk.upload + directTk.download
   const rejectBytes = rejectTk.upload + rejectTk.download
   const overseasBytes = guardBytes + fastBytes
   const offloadPct = overseasBytes > 0 ? Math.round((fastBytes / overseasBytes) * 100) : 0
 
-  // Latest checkup across active scope for IPPure hero gauge
+  // Unfiltered dropdown options from backend so selecting one user/sub/device never locks out switching
+  const ownerOpts = data?.filterOptions?.owners || []
+  const subOpts = useMemo(() => {
+    const all = data?.filterOptions?.subscriptions || []
+    return selectedOwner ? all.filter((x) => x.owner === selectedOwner) : all
+  }, [data?.filterOptions?.subscriptions, selectedOwner])
+  const deviceOpts = useMemo(() => {
+    const all = data?.filterOptions?.devices || []
+    return all.filter(
+      (x) => (!selectedOwner || x.owner === selectedOwner) && (!selectedFid || x.fid === selectedFid),
+    )
+  }, [data?.filterOptions?.devices, selectedOwner, selectedFid])
+
+  const hasScopeFilter = Boolean(selectedOwner || selectedFid || selectedDevice)
+
+  // Latest checkup across active scope (checkupHistory is sorted ts DESC -> index 0 is newest)
   const latestChk = data?.checkupHistory?.[0] || data?.byDevice?.find((d) => d.latestCheckup)?.latestCheckup || null
-  const fraudScore = latestChk?.fraudScore ?? 0
-  const fraudColor =
-    fraudScore <= 15 ? '#10b981' : fraudScore <= 25 ? '#14b8a6' : fraudScore <= 50 ? '#0ea5e9' : fraudScore <= 75 ? '#f59e0b' : '#ef4444'
+  const latestValidIPPure = Boolean(latestChk && latestChk.ippureOK && latestChk.fraudScore >= 0)
+  const fraudScore = latestValidIPPure ? latestChk!.fraudScore : -1
+  const fraudColor = fraudScoreColor(fraudScore, latestValidIPPure)
+
+  // Group checkup history per device preserving newest-first order (ts DESC)
+  const deviceCheckupGroups = useMemo(() => {
+    const map = new Map<string, CheckupSnap[]>()
+    for (const c of data?.checkupHistory || []) {
+      const list = map.get(c.deviceId)
+      if (list) list.push(c)
+      else map.set(c.deviceId, [c])
+    }
+    return Array.from(map.values())
+  }, [data?.checkupHistory])
+
+  // Chronological IPPure score timeline (oldest -> newest)
+  const purityTimeline = useMemo(() => {
+    return [...(data?.checkupHistory || [])]
+      .filter((c) => c.ippureOK && c.fraudScore >= 0)
+      .reverse()
+      .map((c) => ({
+        label: fmtTime(c.ts),
+        score: c.fraudScore,
+        device: c.deviceLabel,
+        ip: c.exitIP,
+        grade: c.grade,
+      }))
+  }, [data?.checkupHistory])
 
   // AI ecosystem totals
   const aiList = data?.aiEcosystem || []
   const aiTotalHits = aiList.reduce((acc, x) => acc + x.hits, 0)
   const aiGuardHits = aiList.reduce((acc, x) => acc + x.guardHits, 0)
-  const aiGuardPct = aiTotalHits > 0 ? Math.round((aiGuardHits / aiTotalHits) * 1000) / 10 : 100
+  const aiGuardPct = aiTotalHits > 0 ? Math.round((aiGuardHits / aiTotalHits) * 1000) / 10 : null
 
-  // Heavy bandwidth leaderboard (Guard Vampires vs Fast Offload Heroes)
+  // Heavy bandwidth leaderboard (per-track queries from backend so direct traffic never starves guard/fast)
   const heavyItems = useMemo(() => {
-    const raw = data?.topHeavyDomains || []
-    return raw
-      .filter((x) =>
-        heavyMode === 'guard'
-          ? x.track === 'guard_ssfp' || x.track === 'guard'
-          : x.track === 'fast',
-      )
-      .slice(0, 10)
-  }, [data?.topHeavyDomains, heavyMode])
+    if (heavyMode === 'guard') {
+      return (data?.heavyGuardDomains || []).slice(0, 10)
+    }
+    return (data?.heavyFastDomains || []).slice(0, 10)
+  }, [data?.heavyGuardDomains, data?.heavyFastDomains, heavyMode])
   const maxHeavyBytes = heavyItems[0]?.bytes || 1
 
-  // Chart data
+  // Trend chart data
   const chartData = useMemo(() => {
     const rows = data?.dailyTrend || []
     return rows.map((r) => ({
@@ -449,34 +589,46 @@ function SecurityIntelligencePage() {
     }))
   }, [data?.dailyTrend, trendMetric])
 
-  // Filtered domain explorer
+  const singleDayBars = useMemo(() => {
+    if (chartData.length !== 1) return []
+    const row = chartData[0]
+    return [
+      { name: '固定家宽', value: row.guard, color: '#10b981' },
+      { name: '极速单跳', value: row.fast, color: '#0ea5e9' },
+      { name: '国内直连', value: row.direct, color: '#8b5cf6' },
+    ]
+  }, [chartData])
+
+  // Client-side search on top of backend-filtered topDomains
   const filteredDomains = useMemo(() => {
     const q = domainSearch.trim().toLowerCase()
-    return (data?.topDomains || []).filter((d) => {
-      if (domainTrack === 'guard_all' && d.track !== 'guard_ssfp' && d.track !== 'guard') return false
-      if (domainTrack === 'fast' && d.track !== 'fast') return false
-      if (domainTrack === 'direct' && d.track !== 'direct') return false
-      if (domainTrack === 'claude' && !d.claudeProtected) return false
-      if (domainTrack === 'tp' && !d.claudeThirdParty) return false
-      if (q) {
-        const procs = (d.processes || []).join(' ').toLowerCase()
-        if (!d.host.toLowerCase().includes(q) && !procs.includes(q) && !d.lastRule.toLowerCase().includes(q)) {
-          return false
-        }
-      }
-      return true
+    const rows = data?.topDomains || []
+    if (!q) return rows
+    return rows.filter((d) => {
+      const procs = (d.processes || []).join(' ').toLowerCase()
+      return (
+        d.host.toLowerCase().includes(q) ||
+        procs.includes(q) ||
+        d.lastRule.toLowerCase().includes(q)
+      )
     })
-  }, [data?.topDomains, domainSearch, domainTrack])
+  }, [data?.topDomains, domainSearch])
 
-  // Proportional SVG stream widths (between 2.5 and 14)
   const totalBytesAll = Math.max(1, guardBytes + fastBytes + directBytes + rejectBytes)
   const sw = (b: number) => Math.max(2.5, Math.min(14, 2.5 + (b / totalBytesAll) * 14))
 
-  const jumpToDomainFilter = (tk: typeof domainTrack, search = '') => {
+  const jumpToDomainFilter = (tk: DomainFilterKey, aiGroup = '') => {
     setExplorerTab('domains')
     setDomainTrack(tk)
-    if (search) setDomainSearch(search)
+    setSelectedAiGroup(aiGroup)
+    setDomainSearch('')
     document.getElementById('secExplorer')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+
+  const handleCopyHost = async (host: string) => {
+    const ok = await copyToClipboard(host)
+    if (ok) toast.success(`已复制 ${host}`)
+    else toast.error('复制失败，请手动选中复制')
   }
 
   return (
@@ -497,10 +649,16 @@ function SecurityIntelligencePage() {
                 <b>
                   {selectedOwner ? `@${selectedOwner}` : isAdmin ? '全部成员' : `@${profile?.username || '当前账号'}`}
                 </b>
+                {selectedFid ? (
+                  <>
+                    {' · '}
+                    <b>订阅 #{selectedFid}</b>
+                  </>
+                ) : null}
                 {' · '}
                 <b>
                   {selectedDevice
-                    ? data?.byDevice?.find((d) => d.deviceId === selectedDevice)?.deviceLabel || selectedDevice.slice(0, 8)
+                    ? deviceOpts.find((d) => d.deviceId === selectedDevice)?.deviceLabel || selectedDevice.slice(0, 8)
                     : `全部设备 (${summary?.deviceCount || 0})`}
                 </b>
               </span>
@@ -527,7 +685,13 @@ function SecurityIntelligencePage() {
                   type='button'
                   className={s.segBtn}
                   data-active={dateMode === val}
-                  onClick={() => setDateMode(val)}
+                  onClick={() => {
+                    if (val === 'custom' && (!startDate || !endDate)) {
+                      setStartDate(localDayISO(-6))
+                      setEndDate(localDayISO(0))
+                    }
+                    setDateMode(val)
+                  }}
                 >
                   {label}
                 </button>
@@ -539,6 +703,7 @@ function SecurityIntelligencePage() {
                 <input
                   type='date'
                   className={s.dateInput}
+                  max={endDate || undefined}
                   value={startDate}
                   onChange={(e) => setStartDate(e.target.value)}
                 />
@@ -546,23 +711,25 @@ function SecurityIntelligencePage() {
                 <input
                   type='date'
                   className={s.dateInput}
+                  min={startDate || undefined}
                   value={endDate}
                   onChange={(e) => setEndDate(e.target.value)}
                 />
               </>
             )}
 
-            {isAdmin && (data?.byUser?.length || 0) > 0 && (
+            {isAdmin && (ownerOpts.length > 0 || selectedOwner) && (
               <select
                 className={s.selectPill}
                 value={selectedOwner}
                 onChange={(e) => {
                   setSelectedOwner(e.target.value)
+                  setSelectedFid('')
                   setSelectedDevice('')
                 }}
               >
-                <option value=''>全部成员 ({data?.byUser?.length})</option>
-                {(data?.byUser || []).map((u) => (
+                <option value=''>全部成员 ({ownerOpts.length})</option>
+                {ownerOpts.map((u) => (
                   <option key={u.owner} value={u.owner}>
                     @{u.owner} ({u.deviceCount} 台)
                   </option>
@@ -570,19 +737,54 @@ function SecurityIntelligencePage() {
               </select>
             )}
 
-            {(data?.byDevice?.length || 0) > 0 && (
+            {(subOpts.length > 1 || selectedFid) && (
+              <select
+                className={s.selectPill}
+                value={selectedFid}
+                onChange={(e) => {
+                  setSelectedFid(e.target.value)
+                  setSelectedDevice('')
+                }}
+              >
+                <option value=''>全部订阅 ({subOpts.length})</option>
+                {subOpts.map((sub) => (
+                  <option key={`${sub.owner}-${sub.fid}`} value={sub.fid}>
+                    订阅 #{sub.fid} (@{sub.owner})
+                  </option>
+                ))}
+              </select>
+            )}
+
+            {(deviceOpts.length > 0 || selectedDevice) && (
               <select
                 className={s.selectPill}
                 value={selectedDevice}
                 onChange={(e) => setSelectedDevice(e.target.value)}
               >
-                <option value=''>全部设备 ({data?.byDevice?.length})</option>
-                {(data?.byDevice || []).map((d) => (
+                <option value=''>全部设备 ({deviceOpts.length})</option>
+                {deviceOpts.map((d) => (
                   <option key={d.deviceId} value={d.deviceId}>
                     {d.deviceLabel} (@{d.owner})
                   </option>
                 ))}
               </select>
+            )}
+
+            {hasScopeFilter && (
+              <Button
+                type='button'
+                variant='ghost'
+                size='sm'
+                className='h-[33px] rounded-[10px] text-xs'
+                onClick={() => {
+                  setSelectedOwner('')
+                  setSelectedFid('')
+                  setSelectedDevice('')
+                }}
+              >
+                <RotateCcw className='size-3.5' />
+                重置筛选
+              </Button>
             )}
 
             <Button
@@ -617,9 +819,23 @@ function SecurityIntelligencePage() {
                     size='sm'
                     variant='outline'
                     className='h-7 text-xs'
-                    onClick={() => jumpToDomainFilter('claude')}
+                    onClick={() => jumpToDomainFilter('intercepted')}
                   >
                     定位偏离域名
+                  </Button>
+                )}
+                {al.id === 'guard-vampire' && (
+                  <Button
+                    type='button'
+                    size='sm'
+                    variant='outline'
+                    className='h-7 text-xs'
+                    onClick={() => {
+                      setHeavyMode('guard')
+                      document.getElementById('heavyRadar')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                    }}
+                  >
+                    查看大流量榜
                   </Button>
                 )}
               </div>
@@ -628,9 +844,20 @@ function SecurityIntelligencePage() {
         )}
       </section>
 
+      {isError && (
+        <div className={s.errBanner}>
+          <span className='flex items-center gap-2 font-semibold'>
+            <AlertTriangle className='size-4 text-red-500' />
+            拉取安全遥测数据失败：{error instanceof Error ? error.message : '请检查网络或重新登录'}
+          </span>
+          <Button type='button' size='sm' variant='outline' onClick={() => void refetch()}>
+            重试
+          </Button>
+        </div>
+      )}
+
       {/* ==================== 2. Animated Dual-Track Flow + 4 KPI Orbs ==================== */}
       <div className={s.cockpitRow}>
-        {/* Animated SVG Flow Canvas */}
         <section className={s.glassCard}>
           <div className={s.cardHead}>
             <div className={s.cardTitleWrap}>
@@ -670,7 +897,6 @@ function SecurityIntelligencePage() {
                 </linearGradient>
               </defs>
 
-              {/* Input trunk: Devices -> Smart Split Core */}
               <path
                 d='M 152 118 C 210 118, 224 118, 276 118'
                 className={s.flowStream}
@@ -685,7 +911,6 @@ function SecurityIntelligencePage() {
                 strokeWidth='3'
               />
 
-              {/* Stream 1: Guard SSFP (Top) */}
               <path
                 d='M 426 108 C 488 108, 492 38, 560 38'
                 className={s.flowStream}
@@ -701,7 +926,6 @@ function SecurityIntelligencePage() {
                 strokeWidth='2.8'
               />
 
-              {/* Stream 2: Fast Single-Hop */}
               <path
                 d='M 426 116 C 488 116, 498 92, 560 92'
                 className={s.flowStream}
@@ -717,7 +941,6 @@ function SecurityIntelligencePage() {
                 strokeWidth='2.8'
               />
 
-              {/* Stream 3: Domestic Direct */}
               <path
                 d='M 426 124 C 488 124, 498 148, 560 148'
                 className={s.flowStream}
@@ -733,7 +956,6 @@ function SecurityIntelligencePage() {
                 strokeWidth='2.4'
               />
 
-              {/* Stream 4: Reject / Block */}
               <path
                 d='M 426 130 C 488 130, 492 200, 560 200'
                 className={s.flowStream}
@@ -742,18 +964,8 @@ function SecurityIntelligencePage() {
                 strokeWidth={rejectTk.hits > 0 ? 4.5 : 2}
               />
 
-              {/* Left Node: Fleet Devices */}
               <g>
-                <rect
-                  x='12'
-                  y='76'
-                  width='140'
-                  height='84'
-                  rx='14'
-                  fill='var(--card)'
-                  stroke='var(--border)'
-                  strokeWidth='1.2'
-                />
+                <rect x='12' y='76' width='140' height='84' rx='14' fill='var(--card)' stroke='var(--border)' strokeWidth='1.2' />
                 <text x='82' y='105' textAnchor='middle' fill='var(--muted-foreground)' fontSize='11' fontWeight='600'>
                   在线遥测终端
                 </text>
@@ -765,19 +977,8 @@ function SecurityIntelligencePage() {
                 </text>
               </g>
 
-              {/* Center Node: Smart Split Core */}
               <g>
-                <rect
-                  x='276'
-                  y='74'
-                  width='150'
-                  height='88'
-                  rx='16'
-                  fill='var(--card)'
-                  stroke='#0ea5e9'
-                  strokeOpacity='0.55'
-                  strokeWidth='1.6'
-                />
+                <rect x='276' y='74' width='150' height='88' rx='16' fill='var(--card)' stroke='#0ea5e9' strokeOpacity='0.55' strokeWidth='1.6' />
                 <text x='351' y='103' textAnchor='middle' fill='#0ea5e9' fontSize='11' fontWeight='700'>
                   CLOUDREALM CORE
                 </text>
@@ -789,36 +990,11 @@ function SecurityIntelligencePage() {
                 </text>
               </g>
 
-              {/* Right Nodes */}
               {[
-                {
-                  y: 16,
-                  color: '#10b981',
-                  title: '固定家宽 · 抗指纹',
-                  val: `${fmtBytes(guardBytes)} · ${fmtNum(guardHits)}次`,
-                  key: 'guard',
-                },
-                {
-                  y: 70,
-                  color: '#0ea5e9',
-                  title: '极速单跳 SR-FAST',
-                  val: `${fmtBytes(fastBytes)} · ${fmtNum(fastTk.hits)}次`,
-                  key: 'fast',
-                },
-                {
-                  y: 126,
-                  color: '#8b5cf6',
-                  title: '国内直连 DIRECT',
-                  val: `${fmtBytes(directBytes)} · ${fmtNum(directTk.hits)}次`,
-                  key: 'direct',
-                },
-                {
-                  y: 178,
-                  color: '#ef4444',
-                  title: '安全阻断 REJECT',
-                  val: `${fmtNum(rejectTk.hits)}次拦截`,
-                  key: 'reject',
-                },
+                { y: 16, color: '#10b981', title: '固定家宽 · 抗指纹', val: `${fmtBytes(guardBytes)} · ${fmtNum(guardHits)}次`, key: 'guard' },
+                { y: 70, color: '#0ea5e9', title: '极速单跳 SR-FAST', val: `${fmtBytes(fastBytes)} · ${fmtNum(fastTk.hits)}次`, key: 'fast' },
+                { y: 126, color: '#8b5cf6', title: '国内直连 DIRECT', val: `${fmtBytes(directBytes)} · ${fmtNum(directTk.hits)}次`, key: 'direct' },
+                { y: 178, color: '#ef4444', title: '安全阻断 REJECT', val: `${fmtNum(rejectTk.hits)}次拦截`, key: 'reject' },
               ].map((nd) => (
                 <g
                   key={nd.key}
@@ -827,13 +1003,7 @@ function SecurityIntelligencePage() {
                   onMouseLeave={() => setHoveredTrack('')}
                   onClick={() =>
                     jumpToDomainFilter(
-                      nd.key === 'guard'
-                        ? 'guard_all'
-                        : nd.key === 'fast'
-                          ? 'fast'
-                          : nd.key === 'direct'
-                            ? 'direct'
-                            : 'all',
+                      nd.key === 'guard' ? 'guard_all' : nd.key === 'fast' ? 'fast' : nd.key === 'direct' ? 'direct' : 'all',
                     )
                   }
                 >
@@ -873,7 +1043,7 @@ function SecurityIntelligencePage() {
                 </span>
                 <span className={s.flowVal}>{fmtBytes(guardBytes)}</span>
                 <span className={s.flowMeta}>
-                  {guardSsfp.uniqueHosts + guardStd.uniqueHosts} 域名 · {fmtNum(guardHits)} 次
+                  {guardUniqueHosts} 域名 · {fmtNum(guardHits)} 次
                 </span>
               </button>
 
@@ -944,31 +1114,38 @@ function SecurityIntelligencePage() {
 
           <div className={s.kpiOrbCard} data-glow='emerald'>
             <RadialRing
-              pct={latestChk ? Math.max(8, 100 - fraudScore) : 0}
+              pct={latestValidIPPure ? Math.max(8, 100 - fraudScore) : 0}
               color={fraudColor}
-              label={latestChk ? `${fraudScore}` : '—'}
-              unit='/100分'
+              label={latestValidIPPure ? `${fraudScore}` : '—'}
+              unit={latestValidIPPure ? '/100分' : '待检测'}
             />
             <div className={s.kpiInfo}>
               <span className={s.kpiLabel}>出口 IPPure 纯净度</span>
               <span className={s.kpiValue}>
-                {latestChk ? `${latestChk.grade || '已检测'}` : '待体检'}
+                {latestValidIPPure ? latestChk!.grade || '已检测' : latestChk ? '待重测' : '待体检'}
               </span>
               <span className={s.kpiSub}>
-                {latestChk
-                  ? `${latestChk.exitIP} · ${latestChk.isResidential ? '原生住宅' : '非住宅'} · DNSBL ${latestChk.dnsblListed}/${latestChk.dnsblTotal}`
+                {latestValidIPPure
+                  ? `${latestChk!.exitIP} · ${latestChk!.isResidential ? '原生住宅' : '非住宅'} · DNSBL ${latestChk!.dnsblListed}/${latestChk!.dnsblTotal}`
                   : '在桌面端运行一次出口体检即自动归档'}
               </span>
             </div>
           </div>
 
           <div className={s.kpiOrbCard} data-glow='emerald'>
-            <RadialRing pct={aiGuardPct} color='#10b981' label={`${Math.round(aiGuardPct)}%`} unit='家宽率' />
+            <RadialRing
+              pct={aiGuardPct ?? 0}
+              color={aiGuardPct === null ? '#94a3b8' : '#10b981'}
+              label={aiGuardPct === null ? '—' : `${Math.round(aiGuardPct)}%`}
+              unit={aiGuardPct === null ? '无样本' : '家宽率'}
+            />
             <div className={s.kpiInfo}>
               <span className={s.kpiLabel}>AI 全生态家宽锁死率</span>
               <span className={s.kpiValue}>{fmtNum(aiTotalHits)} 次</span>
               <span className={s.kpiSub}>
-                覆盖 Claude / ChatGPT / Gemini / Cursor / Copilot，家宽命中 {fmtNum(aiGuardHits)} 次
+                {aiTotalHits > 0
+                  ? `覆盖 Claude / ChatGPT / Gemini / Cursor / Copilot，家宽命中 ${fmtNum(aiGuardHits)} 次`
+                  : '当前筛选范围内暂无 AI 域名请求'}
               </span>
             </div>
           </div>
@@ -1005,7 +1182,7 @@ function SecurityIntelligencePage() {
             <div>
               <div className={s.cardTitle}>AI 生态护航矩阵</div>
               <div className={s.cardSub}>
-                逐平台核验主流 AI 服务的原生住宅出口锁死率、流量规模与第三方隐蔽请求（点击卡片直达对应域名明细）
+                精确域名后缀归类 6 大主流 AI 生态，实时核验原生住宅锁死率（点击卡片直达服务端精准过滤的域名明细）
               </div>
             </div>
           </div>
@@ -1017,45 +1194,23 @@ function SecurityIntelligencePage() {
             const gPct = ai.hits > 0 ? (ai.guardHits / ai.hits) * 100 : 0
             const fPct = ai.hits > 0 ? (ai.fastHits / ai.hits) * 100 : 0
             const dPct = ai.hits > 0 ? (ai.directHits / ai.hits) * 100 : 0
-            const perfect = !idle && ai.guardCoveragePct >= 99.5 && ai.intercepted === 0
-            const searchKey =
-              ai.id === 'claude'
-                ? 'anthropic'
-                : ai.id === 'openai'
-                  ? 'chatgpt'
-                  : ai.id === 'gemini'
-                    ? 'google'
-                    : ai.id === 'cursor'
-                      ? 'cursor'
-                      : ai.id === 'copilot'
-                        ? 'copilot'
-                        : ''
+            const cov = ai.guardCoveragePct ?? 0
+            const perfect = !idle && cov >= 99.5 && ai.intercepted === 0
             return (
               <button
                 key={ai.id}
                 type='button'
                 className={s.aiCard}
                 data-idle={idle}
-                onClick={() =>
-                  ai.id === 'claude'
-                    ? jumpToDomainFilter('claude')
-                    : jumpToDomainFilter('all', searchKey)
-                }
+                onClick={() => jumpToDomainFilter('all', ai.id)}
               >
                 <div className={s.aiHead}>
                   <span className={s.aiName}>
                     <Cpu className='size-3.5 text-emerald-500' />
                     {ai.name}
                   </span>
-                  <span
-                    className={s.aiBadge}
-                    data-tone={idle ? 'idle' : perfect ? 'ok' : 'warn'}
-                  >
-                    {idle
-                      ? '暂无请求'
-                      : perfect
-                        ? '100% 家宽锁死'
-                        : `家宽 ${ai.guardCoveragePct}%`}
+                  <span className={s.aiBadge} data-tone={idle ? 'idle' : perfect ? 'ok' : 'warn'}>
+                    {idle ? '暂无请求' : perfect ? '100% 家宽锁死' : `家宽 ${cov}%`}
                   </span>
                 </div>
                 <div className={s.aiStats}>
@@ -1084,9 +1239,8 @@ function SecurityIntelligencePage() {
         </div>
       </section>
 
-      {/* ==================== 4. Trend Chart + Bandwidth Vampire Radar ==================== */}
+      {/* ==================== 4. Trend Chart + Heavy Bandwidth Radar ==================== */}
       <div className={s.twoCol}>
-        {/* Recharts Stacked Area Chart */}
         <section className={s.glassCard}>
           <div className={s.cardHead}>
             <div className={s.cardTitleWrap}>
@@ -1095,7 +1249,11 @@ function SecurityIntelligencePage() {
               </span>
               <div>
                 <div className={s.cardTitle}>双轨流量与请求趋势</div>
-                <div className={s.cardSub}>按日对比固定家宽、极速单跳与国内直连变化</div>
+                <div className={s.cardSub}>
+                  {chartData.length <= 1
+                    ? '单日三轨对比柱状图（多日范围自动切换堆叠面积趋势）'
+                    : '按日对比固定家宽、极速单跳与国内直连变化'}
+                </div>
               </div>
             </div>
             <div className={s.segGroup}>
@@ -1120,6 +1278,33 @@ function SecurityIntelligencePage() {
 
           {chartData.length === 0 ? (
             <div className={s.emptyState}>当前日期范围内暂无趋势样本</div>
+          ) : chartData.length === 1 ? (
+            <div className={s.chartBox}>
+              <ResponsiveContainer width='100%' height='100%'>
+                <BarChart data={singleDayBars} margin={{ top: 14, right: 16, left: 0, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray='3 3' stroke='var(--border)' opacity={0.45} />
+                  <XAxis dataKey='name' tick={{ fontSize: 12, fill: 'var(--muted-foreground)' }} />
+                  <YAxis tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }} width={56} />
+                  <Tooltip
+                    contentStyle={{
+                      background: 'var(--card)',
+                      border: '1px solid var(--border)',
+                      borderRadius: 12,
+                      fontSize: 12,
+                    }}
+                    formatter={(value: unknown) => [
+                      trendMetric === 'bytes' ? `${value} MB` : `${fmtNum(Number(value))} 次`,
+                      chartData[0].fullDay,
+                    ]}
+                  />
+                  <Bar dataKey='value' radius={[8, 8, 0, 0]} maxBarSize={68}>
+                    {singleDayBars.map((entry) => (
+                      <Cell key={entry.name} fill={entry.color} />
+                    ))}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
           ) : (
             <div className={s.chartBox}>
               <ResponsiveContainer width='100%' height='100%'>
@@ -1153,30 +1338,9 @@ function SecurityIntelligencePage() {
                       name === 'guard' ? '固定家宽' : name === 'fast' ? '极速单跳' : '国内直连',
                     ]}
                   />
-                  <Area
-                    type='monotone'
-                    dataKey='guard'
-                    stackId='1'
-                    stroke='#10b981'
-                    strokeWidth={2}
-                    fill='url(#areaGuard)'
-                  />
-                  <Area
-                    type='monotone'
-                    dataKey='fast'
-                    stackId='1'
-                    stroke='#0ea5e9'
-                    strokeWidth={2}
-                    fill='url(#areaFast)'
-                  />
-                  <Area
-                    type='monotone'
-                    dataKey='direct'
-                    stackId='1'
-                    stroke='#8b5cf6'
-                    strokeWidth={1.8}
-                    fill='url(#areaDirect)'
-                  />
+                  <Area type='monotone' dataKey='guard' stackId='1' stroke='#10b981' strokeWidth={2} dot={{ r: 3 }} fill='url(#areaGuard)' />
+                  <Area type='monotone' dataKey='fast' stackId='1' stroke='#0ea5e9' strokeWidth={2} dot={{ r: 3 }} fill='url(#areaFast)' />
+                  <Area type='monotone' dataKey='direct' stackId='1' stroke='#8b5cf6' strokeWidth={1.8} dot={{ r: 2.5 }} fill='url(#areaDirect)' />
                 </AreaChart>
               </ResponsiveContainer>
             </div>
@@ -1184,7 +1348,7 @@ function SecurityIntelligencePage() {
         </section>
 
         {/* Guard Bandwidth Vampire & Fast Offload Radar */}
-        <section className={s.glassCard}>
+        <section id='heavyRadar' className={s.glassCard}>
           <div className={s.cardHead}>
             <div className={s.cardTitleWrap}>
               <span className={s.cardIcon} data-tone={heavyMode === 'guard' ? 'amber' : 'emerald'}>
@@ -1196,28 +1360,38 @@ function SecurityIntelligencePage() {
                 </div>
                 <div className={s.cardSub}>
                   {heavyMode === 'guard'
-                    ? '精准定位占用固定家宽带宽的域名与进程，便于甄别是否需放行至极速单跳'
+                    ? '独立统计家宽轨道大流量 Top 域名，精准识别高占用进程'
                     : '以下大流量海外域名已由极速单跳承载，零占用固定住宅带宽'}
                 </div>
               </div>
             </div>
-            <div className={s.segGroup}>
-              <button
-                type='button'
-                className={s.segBtn}
-                data-active={heavyMode === 'guard'}
-                onClick={() => setHeavyMode('guard')}
+            <div className='flex items-center gap-2'>
+              <div className={s.segGroup}>
+                <button
+                  type='button'
+                  className={s.segBtn}
+                  data-active={heavyMode === 'guard'}
+                  onClick={() => setHeavyMode('guard')}
+                >
+                  家宽大户
+                </button>
+                <button
+                  type='button'
+                  className={s.segBtn}
+                  data-active={heavyMode === 'fast'}
+                  onClick={() => setHeavyMode('fast')}
+                >
+                  极速省流
+                </button>
+              </div>
+              <Link
+                to='/routing'
+                className='inline-flex items-center gap-0.5 text-xs font-semibold text-sky-500 hover:underline'
+                title='前往路由策略配置分流规则'
               >
-                家宽大户
-              </button>
-              <button
-                type='button'
-                className={s.segBtn}
-                data-active={heavyMode === 'fast'}
-                onClick={() => setHeavyMode('fast')}
-              >
-                极速省流
-              </button>
+                路由规则
+                <ArrowUpRight className='size-3.5' />
+              </Link>
             </div>
           </div>
 
@@ -1245,10 +1419,7 @@ function SecurityIntelligencePage() {
                           type='button'
                           className='text-muted-foreground hover:text-foreground cursor-pointer'
                           title='复制域名'
-                          onClick={() => {
-                            void navigator.clipboard.writeText(it.host)
-                            toast.success(`已复制 ${it.host}`)
-                          }}
+                          onClick={() => void handleCopyHost(it.host)}
                         >
                           <Copy className='size-3.5' />
                         </button>
@@ -1287,7 +1458,7 @@ function SecurityIntelligencePage() {
         </section>
       </div>
 
-      {/* ==================== 5. Multi-Device Checkup & Purity Matrix ==================== */}
+      {/* ==================== 5. Multi-Device Checkup Matrix + IPPure Purity Timeline ==================== */}
       <section className={s.glassCard}>
         <div className={s.cardHead}>
           <div className={s.cardTitleWrap}>
@@ -1295,41 +1466,67 @@ function SecurityIntelligencePage() {
               <ShieldCheck className='size-4' />
             </span>
             <div>
-              <div className={s.cardTitle}>全车队出口体检矩阵与 IP 纯净度档案</div>
+              <div className={s.cardTitle}>全车队出口体检矩阵与 IP 纯净度时间轴</div>
               <div className={s.cardSub}>
-                横向对比每台设备的固定出口、IPPure 风险分、DNSBL 黑名单、六重防泄漏及 10 大 AI/流媒体实测解锁延迟
+                追踪 IPPure 风险分历史走势（越低越纯净），支持每台设备回溯切换历史体检快照与 10 大服务延迟
               </div>
             </div>
           </div>
-          <span className='text-xs font-semibold text-muted-foreground'>
+          <span className='inline-flex items-center gap-1 text-xs font-semibold text-muted-foreground'>
+            <History className='size-3.5' />
             已归档 {data?.checkupHistory?.length || 0} 份体检快照
           </span>
         </div>
 
-        {(data?.checkupHistory?.length || 0) === 0 ? (
+        {purityTimeline.length > 0 && (
+          <div className={s.purityTrendBox}>
+            <ResponsiveContainer width='100%' height='100%'>
+              <LineChart data={purityTimeline} margin={{ top: 8, right: 16, left: 0, bottom: 0 }}>
+                <CartesianGrid strokeDasharray='3 3' stroke='var(--border)' opacity={0.4} />
+                <XAxis dataKey='label' tick={{ fontSize: 10.5, fill: 'var(--muted-foreground)' }} />
+                <YAxis domain={[0, 100]} tick={{ fontSize: 10.5, fill: 'var(--muted-foreground)' }} width={36} />
+                <Tooltip
+                  contentStyle={{
+                    background: 'var(--card)',
+                    border: '1px solid var(--border)',
+                    borderRadius: 10,
+                    fontSize: 12,
+                  }}
+                  formatter={(val: unknown, _name: string, item: { payload?: { device?: string; ip?: string; grade?: string } }) => [
+                    `${val}/100 (${item?.payload?.grade || ''}) · ${item?.payload?.device || ''} · ${item?.payload?.ip || ''}`,
+                    'IPPure 风险分',
+                  ]}
+                />
+                <Line
+                  type='monotone'
+                  dataKey='score'
+                  stroke='#10b981'
+                  strokeWidth={2.2}
+                  dot={{ r: 4.5, fill: '#10b981', strokeWidth: 2, stroke: 'var(--card)' }}
+                  activeDot={{ r: 6 }}
+                />
+              </LineChart>
+            </ResponsiveContainer>
+          </div>
+        )}
+
+        {deviceCheckupGroups.length === 0 ? (
           <div className={s.emptyState}>
             暂无云端体检快照——在灵域桌面端「安全加固 → 出口体检」点一次「全面体检」，结果将自动持久化并上报至此。
           </div>
         ) : (
           <div className={s.fleetGrid}>
-            {Array.from(
-              new Map((data?.checkupHistory || []).map((c) => [c.deviceId, c])).values(),
-            ).map((chk) => {
-              const scoreClr =
-                chk.fraudScore <= 15
-                  ? '#10b981'
-                  : chk.fraudScore <= 25
-                    ? '#14b8a6'
-                    : chk.fraudScore <= 50
-                      ? '#0ea5e9'
-                      : chk.fraudScore <= 75
-                        ? '#f59e0b'
-                        : '#ef4444'
-              const isExp = expandedDev === chk.deviceId
+            {deviceCheckupGroups.map((snaps) => {
+              const devId = snaps[0].deviceId
+              const chosenId = selectedSnapByDev[devId]
+              const chk = snaps.find((x) => x.id === chosenId) || snaps[0]
+              const validScore = chk.ippureOK && chk.fraudScore >= 0
+              const scoreClr = fraudScoreColor(chk.fraudScore, validScore)
+              const isExp = expandedDev === devId
               const leaks = chk.report?.leaks || []
               const svcs = chk.report?.services || []
               return (
-                <div key={chk.deviceId} className={s.fleetCard}>
+                <div key={devId} className={s.fleetCard}>
                   <div className={s.fleetHead}>
                     <div className={s.fleetDev}>
                       <div className={s.fleetName}>
@@ -1345,17 +1542,38 @@ function SecurityIntelligencePage() {
                       </div>
                     </div>
                     <RadialRing
-                      pct={Math.max(8, 100 - chk.fraudScore)}
+                      pct={validScore ? Math.max(8, 100 - chk.fraudScore) : 0}
                       color={scoreClr}
-                      label={`${chk.fraudScore}`}
-                      unit='/100'
+                      label={validScore ? `${chk.fraudScore}` : '—'}
+                      unit={validScore ? '/100' : '未知'}
                     />
                   </div>
+
+                  {snaps.length > 1 && (
+                    <div className={s.snapRow}>
+                      <span className='text-[10.5px] font-semibold text-muted-foreground'>历史快照：</span>
+                      {snaps.slice(0, 5).map((sp, idx) => (
+                        <button
+                          key={sp.id}
+                          type='button'
+                          className={s.snapBtn}
+                          data-active={sp.id === chk.id}
+                          onClick={() =>
+                            setSelectedSnapByDev((prev) => ({ ...prev, [devId]: sp.id }))
+                          }
+                        >
+                          {idx === 0 ? '最新 ' : ''}
+                          {fmtTime(sp.ts)}
+                        </button>
+                      ))}
+                    </div>
+                  )}
 
                   <div className='flex flex-wrap items-center justify-between gap-2 rounded-lg bg-muted/40 px-3 py-2 text-xs'>
                     <span className='font-mono font-bold text-foreground'>{chk.exitIP || '—'}</span>
                     <span className='text-muted-foreground'>
-                      {chk.grade} · {chk.isResidential ? '原生住宅' : '非住宅'} · DNSBL {chk.dnsblListed}/{chk.dnsblTotal}
+                      {validScore ? chk.grade : 'IPPure 待重测'} · {chk.isResidential ? '原生住宅' : '非住宅'} · DNSBL{' '}
+                      {chk.dnsblListed}/{chk.dnsblTotal}
                     </span>
                   </div>
 
@@ -1386,7 +1604,7 @@ function SecurityIntelligencePage() {
                       <button
                         type='button'
                         className='font-semibold text-sky-500 hover:underline cursor-pointer'
-                        onClick={() => setExpandedDev(isExp ? '' : chk.deviceId)}
+                        onClick={() => setExpandedDev(isExp ? '' : devId)}
                       >
                         {isExp ? '收起服务实测' : `展开 ${svcs.length} 项服务延迟`}
                       </button>
@@ -1513,6 +1731,7 @@ function SecurityIntelligencePage() {
                   ['direct', '仅国内直连'],
                   ['claude', 'Claude 强锁'],
                   ['tp', '隐蔽第三方域名'],
+                  ['intercepted', '仅偏离拦截'],
                 ] as const
               ).map(([k, lbl]) => (
                 <button
@@ -1520,11 +1739,24 @@ function SecurityIntelligencePage() {
                   type='button'
                   className={s.chipBtn}
                   data-active={domainTrack === k}
-                  onClick={() => setDomainTrack(k)}
+                  onClick={() => {
+                    setDomainTrack(k)
+                    if (k !== 'all') setSelectedAiGroup('')
+                  }}
                 >
                   {lbl}
                 </button>
               ))}
+              {selectedAiGroup && (
+                <button
+                  type='button'
+                  className={s.chipBtn}
+                  data-active='true'
+                  onClick={() => setSelectedAiGroup('')}
+                >
+                  AI 生态：{AI_LABELS[selectedAiGroup] || selectedAiGroup} ×
+                </button>
+              )}
             </div>
 
             {isLoading ? (
@@ -1600,70 +1832,74 @@ function SecurityIntelligencePage() {
 
         {explorerTab === 'apps' && (
           <div className={s.tableWrap}>
-            <table className={s.table}>
-              <thead>
-                <tr>
-                  <th>应用 / 进程</th>
-                  <th>策略</th>
-                  <th style={{ minWidth: 180 }}>四轨命中分布</th>
-                  <th className='text-right'>域名数</th>
-                  <th className='text-right'>总流量</th>
-                  <th className='text-right'>最近活跃</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(data?.topApps || []).map((a) => {
-                  const tot = Math.max(1, a.guardHits + a.fastHits + a.directHits + a.rejectHits)
-                  return (
-                    <tr key={a.processKey}>
-                      <td>
-                        <div className='font-semibold text-foreground'>
-                          {a.processName}
-                          {a.claudeProtected && <span className={s.claudeTag}>Claude</span>}
-                          {a.claudeIntercepted > 0 && (
-                            <span className={s.interceptTag}>偏离 {a.claudeIntercepted}</span>
-                          )}
-                        </div>
-                        {a.processPath && (
-                          <div className='max-w-[320px] truncate font-mono text-[10.5px] text-muted-foreground'>
-                            {a.processPath}
+            {(data?.topApps?.length || 0) === 0 ? (
+              <div className={s.emptyState}>当前范围内暂无应用画像记录</div>
+            ) : (
+              <table className={s.table}>
+                <thead>
+                  <tr>
+                    <th>应用 / 进程</th>
+                    <th>策略</th>
+                    <th style={{ minWidth: 180 }}>四轨命中分布</th>
+                    <th className='text-right'>域名数</th>
+                    <th className='text-right'>总流量</th>
+                    <th className='text-right'>最近活跃</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(data?.topApps || []).map((a) => {
+                    const tot = Math.max(1, a.guardHits + a.fastHits + a.directHits + a.rejectHits)
+                    return (
+                      <tr key={a.processKey}>
+                        <td>
+                          <div className='font-semibold text-foreground'>
+                            {a.processName}
+                            {a.claudeProtected && <span className={s.claudeTag}>Claude</span>}
+                            {a.claudeIntercepted > 0 && (
+                              <span className={s.interceptTag}>偏离 {a.claudeIntercepted}</span>
+                            )}
                           </div>
-                        )}
-                      </td>
-                      <td>
-                        <span className={s.trackTag} data-track={a.policy === 'guard' ? 'guard' : a.policy || 'direct'}>
-                          {a.policy === 'guard'
-                            ? '必走家宽'
-                            : a.policy === 'fast'
-                              ? '极速单跳'
-                              : a.policy === 'direct'
-                                ? '直连'
-                                : '默认分流'}
-                        </span>
-                      </td>
-                      <td>
-                        <div className={s.barTrack}>
-                          <div className={s.barSegGuard} style={{ width: `${(a.guardHits / tot) * 100}%` }} />
-                          <div className={s.barSegFast} style={{ width: `${(a.fastHits / tot) * 100}%` }} />
-                          <div className={s.barSegDirect} style={{ width: `${(a.directHits / tot) * 100}%` }} />
-                          <div className={s.barSegReject} style={{ width: `${(a.rejectHits / tot) * 100}%` }} />
-                        </div>
-                        <div className='mt-1 font-mono text-[10.5px] text-muted-foreground'>
-                          家宽 {a.guardHits} · 极速 {a.fastHits} · 直连 {a.directHits}
-                        </div>
-                      </td>
-                      <td className='text-right font-mono'>{a.domainCount}</td>
-                      <td className='text-right font-mono font-semibold'>
-                        {fmtBytes(a.upload + a.download)}
-                      </td>
-                      <td className='text-right font-mono text-[11px] text-muted-foreground'>
-                        {fmtTime(a.lastSeen)}
-                      </td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
+                          {a.processPath && (
+                            <div className='max-w-[320px] truncate font-mono text-[10.5px] text-muted-foreground'>
+                              {a.processPath}
+                            </div>
+                          )}
+                        </td>
+                        <td>
+                          <span className={s.trackTag} data-track={a.policy === 'guard' ? 'guard' : a.policy || 'direct'}>
+                            {a.policy === 'guard'
+                              ? '必走家宽'
+                              : a.policy === 'fast'
+                                ? '极速单跳'
+                                : a.policy === 'direct'
+                                  ? '直连'
+                                  : '默认分流'}
+                          </span>
+                        </td>
+                        <td>
+                          <div className={s.barTrack}>
+                            <div className={s.barSegGuard} style={{ width: `${(a.guardHits / tot) * 100}%` }} />
+                            <div className={s.barSegFast} style={{ width: `${(a.fastHits / tot) * 100}%` }} />
+                            <div className={s.barSegDirect} style={{ width: `${(a.directHits / tot) * 100}%` }} />
+                            <div className={s.barSegReject} style={{ width: `${(a.rejectHits / tot) * 100}%` }} />
+                          </div>
+                          <div className='mt-1 font-mono text-[10.5px] text-muted-foreground'>
+                            家宽 {a.guardHits} · 极速 {a.fastHits} · 直连 {a.directHits}
+                          </div>
+                        </td>
+                        <td className='text-right font-mono'>{a.domainCount}</td>
+                        <td className='text-right font-mono font-semibold'>
+                          {fmtBytes(a.upload + a.download)}
+                        </td>
+                        <td className='text-right font-mono text-[11px] text-muted-foreground'>
+                          {fmtTime(a.lastSeen)}
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            )}
           </div>
         )}
 
@@ -1705,6 +1941,7 @@ function SecurityIntelligencePage() {
                   data-active={selectedOwner === u.owner}
                   onClick={() => {
                     setSelectedOwner(selectedOwner === u.owner ? '' : u.owner)
+                    setSelectedFid('')
                     setSelectedDevice('')
                   }}
                 >

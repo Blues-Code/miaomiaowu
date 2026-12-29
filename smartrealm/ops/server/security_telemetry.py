@@ -534,8 +534,16 @@ def _scope_clause(
     start_day = _clean_str(req.get("startDate"), 16)
     end_day = _clean_str(req.get("endDate"), 16)
     if start_day and end_day:
+        if start_day > end_day:
+            start_day, end_day = end_day, start_day
         clauses.append(f"{day_col} >= ? AND {day_col} <= ?")
         params.extend([start_day, end_day])
+    elif start_day:
+        clauses.append(f"{day_col} >= ?")
+        params.append(start_day)
+    elif end_day:
+        clauses.append(f"{day_col} <= ?")
+        params.append(end_day)
     else:
         days = _nonneg_int(req.get("days"), 90) or 7
         cutoff = _day_str(int(time.time()) - (days - 1) * 86400)
@@ -579,6 +587,48 @@ def _scope_clause(
     return " AND ".join(clauses), params
 
 
+AI_ECOSYSTEM_DEFS: Tuple[Tuple[str, str, Tuple[str, ...]], ...] = (
+    ("claude", "Claude / Anthropic", ("anthropic.com", "claude.ai", "claude.com")),
+    ("openai", "ChatGPT / OpenAI", ("openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com", "sora.com")),
+    ("gemini", "Google Gemini / AI", ("gemini.google.com", "generativelanguage.googleapis.com", "aistudio.google.com", "cloudcode-pa.googleapis.com", "deepmind.com")),
+    ("cursor", "Cursor AI", ("cursor.sh", "cursor.com", "cursor-cdn.com")),
+    ("copilot", "GitHub Copilot", ("githubcopilot.com", "copilot-proxy.githubusercontent.com")),
+    ("other_ai", "其他 AI 平台", ("perplexity.ai", "x.ai", "grok.com", "mistral.ai", "poe.com", "cohere.ai", "huggingface.co", "midjourney.com")),
+)
+
+
+def _match_ai_bucket(host: str, cl_prot: int = 0) -> Optional[str]:
+    hl = (host or "").strip().lower()
+    if cl_prot:
+        return "claude"
+    if not hl:
+        return None
+    for aid, _, suffixes in AI_ECOSYSTEM_DEFS:
+        for suf in suffixes:
+            if hl == suf or hl.endswith("." + suf):
+                return aid
+    return None
+
+
+def _ai_group_sql_clause(ai_group: str) -> Tuple[str, List[Any]]:
+    if ai_group == "claude":
+        parts = ["claude_protected = 1"]
+        params: List[Any] = []
+        for suf in AI_ECOSYSTEM_DEFS[0][2]:
+            parts.append("LOWER(host) = ? OR LOWER(host) LIKE ?")
+            params.extend([suf, "%." + suf])
+        return "(" + " OR ".join(parts) + ")", params
+    for aid, _, suffixes in AI_ECOSYSTEM_DEFS:
+        if aid == ai_group:
+            parts = []
+            params = []
+            for suf in suffixes:
+                parts.append("LOWER(host) = ? OR LOWER(host) LIKE ?")
+                params.extend([suf, "%." + suf])
+            return "(" + " OR ".join(parts) + ")", params
+    return "", []
+
+
 def query_security_analytics(
     is_admin: bool,
     username: str,
@@ -589,11 +639,47 @@ def query_security_analytics(
     """Return multi-tenant security & routing analytics grouped by user, subscription, and device."""
     init_db(db_path)
     where_sql, params = _scope_clause(is_admin, username, allowed_fids, req, day_col="day")
+    # Unfiltered tenant+date scope for dropdown options so selecting one user/device never locks out switching.
+    base_req = {k: v for k, v in req.items() if k not in ("owner", "fid", "deviceId")}
+    opt_where_sql, opt_params = _scope_clause(is_admin, username, allowed_fids, base_req, day_col="day")
     track_filter = _clean_str(req.get("track"), 24).lower()
     claude_only = bool(req.get("claudeOnly"))
     third_party_only = bool(req.get("thirdPartyOnly"))
+    intercepted_only = bool(req.get("interceptedOnly"))
+    ai_group = _clean_str(req.get("aiGroup"), 24).lower()
 
     with closing(_connect(db_path)) as db:
+        # 0. Tenant-scoped dropdown filter options (independent of currently selected owner/fid/device)
+        opt_dev_rows = db.execute(
+            f"""
+            SELECT owner, fid, device_id, MAX(device_label) AS device_label
+            FROM (
+                SELECT owner, fid, device_id, device_label FROM domain_daily_stats WHERE {opt_where_sql}
+                UNION ALL
+                SELECT owner, fid, device_id, device_label FROM checkup_snapshots WHERE {opt_where_sql}
+            )
+            GROUP BY owner, fid, device_id
+            ORDER BY owner ASC, device_label ASC
+            """,
+            list(opt_params) + list(opt_params),
+        ).fetchall()
+        opt_owners: Dict[str, Dict[str, Any]] = {}
+        opt_subs: Dict[Tuple[str, str], Dict[str, Any]] = {}
+        opt_devices: List[Dict[str, str]] = []
+        for r in opt_dev_rows:
+            ow, fid_v, did = r["owner"], r["fid"], r["device_id"]
+            dl = r["device_label"] or did[:8]
+            opt_devices.append({"owner": ow, "fid": fid_v, "deviceId": did, "deviceLabel": dl})
+            entry = opt_owners.setdefault(ow, {"owner": ow, "deviceCount": 0})
+            entry["deviceCount"] += 1
+            sub_e = opt_subs.setdefault((ow, fid_v), {"owner": ow, "fid": fid_v, "deviceCount": 0})
+            sub_e["deviceCount"] += 1
+        filter_options = {
+            "owners": sorted(opt_owners.values(), key=lambda x: x["owner"]),
+            "subscriptions": sorted(opt_subs.values(), key=lambda x: (x["owner"], x["fid"])),
+            "devices": opt_devices,
+        }
+
         # 1. Domain summary & top domains
         dom_where = where_sql
         dom_params = list(params)
@@ -606,6 +692,25 @@ def query_security_analytics(
             dom_where += " AND claude_protected = 1"
         if third_party_only:
             dom_where += " AND claude_third_party = 1"
+        if intercepted_only:
+            dom_where += " AND claude_intercepted > 0"
+        if ai_group:
+            ai_clause, ai_c_params = _ai_group_sql_clause(ai_group)
+            if ai_clause:
+                dom_where += " AND " + ai_clause
+                dom_params.extend(ai_c_params)
+
+        guard_uniq_row = db.execute(
+            f"""
+            SELECT COUNT(DISTINCT CASE WHEN track IN ('guard_ssfp','guard') THEN host END) AS guard_hosts,
+                   COUNT(DISTINCT host) AS all_hosts
+            FROM domain_daily_stats
+            WHERE {where_sql}
+            """,
+            params,
+        ).fetchone()
+        guard_unique_hosts = int((guard_uniq_row["guard_hosts"] if guard_uniq_row else 0) or 0)
+        all_unique_hosts = int((guard_uniq_row["all_hosts"] if guard_uniq_row else 0) or 0)
 
         track_rows = db.execute(
             f"""
@@ -663,7 +768,7 @@ def query_security_analytics(
                    SUM(claude_intercepted) AS claude_intercepted,
                    MAX(last_rule) AS last_rule,
                    MAX(descendant_of) AS descendant_of,
-                   GROUP_CONCAT(processes_json, '|||') AS procs_blob,
+                   GROUP_CONCAT(processes_json, char(10)) AS procs_blob,
                    COUNT(DISTINCT device_id) AS device_count
             FROM domain_daily_stats
             WHERE {dom_where}
@@ -677,7 +782,7 @@ def query_security_analytics(
         def _unpack_procs(blob: Any, limit: int = 8) -> List[str]:
             out: List[str] = []
             seen: set = set()
-            for part in str(blob or "").split("|||"):
+            for part in str(blob or "").split("\n"):
                 part = part.strip()
                 if not part:
                     continue
@@ -715,44 +820,53 @@ def query_security_analytics(
             for r in top_domains_rows
         ]
 
-        # 1b. Heavy bandwidth domains (top 20 by bytes) for Guard Vampire & Fast Offload Radar
-        heavy_rows = db.execute(
-            f"""
-            SELECT host, track,
-                   SUM(hit_count) AS hits,
-                   SUM(upload) AS up,
-                   SUM(download) AS down,
-                   MAX(claude_protected) AS claude_protected,
-                   MAX(claude_third_party) AS claude_third_party,
-                   SUM(claude_intercepted) AS claude_intercepted,
-                   MAX(last_rule) AS last_rule,
-                   GROUP_CONCAT(processes_json, '|||') AS procs_blob
-            FROM domain_daily_stats
-            WHERE {where_sql}
-            GROUP BY host, track
-            ORDER BY (SUM(upload) + SUM(download)) DESC
-            LIMIT 24
-            """,
-            params,
-        ).fetchall()
-        top_heavy_domains = [
-            {
-                "host": r["host"],
-                "track": r["track"],
-                "hitCount": int(r["hits"] or 0),
-                "upload": int(r["up"] or 0),
-                "download": int(r["down"] or 0),
-                "bytes": int(r["up"] or 0) + int(r["down"] or 0),
-                "claudeProtected": bool(r["claude_protected"]),
-                "claudeThirdParty": bool(r["claude_third_party"]),
-                "claudeIntercepted": int(r["claude_intercepted"] or 0),
-                "lastRule": r["last_rule"] or "",
-                "processes": _unpack_procs(r["procs_blob"], 6),
-            }
-            for r in heavy_rows
-        ]
+        # 1b. Heavy bandwidth domains queried per track (Guard vs Fast) so direct traffic never starves them.
+        def _query_heavy(track_sql: str, limit: int = 12) -> List[Dict[str, Any]]:
+            rows = db.execute(
+                f"""
+                SELECT host, MAX(track) AS track,
+                       SUM(hit_count) AS hits,
+                       SUM(upload) AS up,
+                       SUM(download) AS down,
+                       MAX(claude_protected) AS claude_protected,
+                       MAX(claude_third_party) AS claude_third_party,
+                       SUM(claude_intercepted) AS claude_intercepted,
+                       MAX(last_rule) AS last_rule,
+                       GROUP_CONCAT(processes_json, char(10)) AS procs_blob
+                FROM domain_daily_stats
+                WHERE {where_sql} AND {track_sql}
+                GROUP BY host
+                ORDER BY (SUM(upload) + SUM(download)) DESC
+                LIMIT ?
+                """,
+                list(params) + [limit],
+            ).fetchall()
+            return [
+                {
+                    "host": r["host"],
+                    "track": r["track"],
+                    "hitCount": int(r["hits"] or 0),
+                    "upload": int(r["up"] or 0),
+                    "download": int(r["down"] or 0),
+                    "bytes": int(r["up"] or 0) + int(r["down"] or 0),
+                    "claudeProtected": bool(r["claude_protected"]),
+                    "claudeThirdParty": bool(r["claude_third_party"]),
+                    "claudeIntercepted": int(r["claude_intercepted"] or 0),
+                    "lastRule": r["last_rule"] or "",
+                    "processes": _unpack_procs(r["procs_blob"], 6),
+                }
+                for r in rows
+            ]
 
-        # 1c. AI Ecosystem Guard Coverage (Claude / OpenAI & ChatGPT / Gemini / Cursor / Copilot / Perplexity & Others)
+        heavy_guard_domains = _query_heavy("track IN ('guard_ssfp', 'guard')", 12)
+        heavy_fast_domains = _query_heavy("track = 'fast'", 12)
+        top_heavy_domains = sorted(
+            heavy_guard_domains + heavy_fast_domains,
+            key=lambda x: x["bytes"],
+            reverse=True,
+        )[:24]
+
+        # 1c. AI Ecosystem Guard Coverage (exact suffix matching, zero substring false positives)
         ai_rows = db.execute(
             f"""
             SELECT host, track,
@@ -769,14 +883,6 @@ def query_security_analytics(
             params,
         ).fetchall()
 
-        ai_defs = [
-            ("claude", "Claude / Anthropic", ("anthropic.com", "claude.ai", "claude.com")),
-            ("openai", "ChatGPT / OpenAI", ("openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com", "sora.com")),
-            ("gemini", "Google Gemini / AI", ("gemini.google.com", "generativelanguage.googleapis.com", "aistudio.google.com", "cloudcode-pa.googleapis.com", "deepmind.com")),
-            ("cursor", "Cursor AI", ("cursor.sh", "cursor.com", "cursor-cdn.com")),
-            ("copilot", "GitHub Copilot", ("githubcopilot.com", "copilot-proxy.githubusercontent.com")),
-            ("other_ai", "其他 AI 平台", ("perplexity.ai", "x.ai", "grok.com", "mistral.ai", "poe.com", "cohere.ai", "huggingface.co", "midjourney.com")),
-        ]
         ai_buckets: Dict[str, Dict[str, Any]] = {
             aid: {
                 "id": aid,
@@ -791,18 +897,8 @@ def query_security_analytics(
                 "hosts": set(),
                 "thirdPartyHosts": set(),
             }
-            for aid, aname, _ in ai_defs
+            for aid, aname, _ in AI_ECOSYSTEM_DEFS
         }
-
-        def _match_ai_bucket(host: str, cl_prot: int) -> Optional[str]:
-            hl = host.lower()
-            if cl_prot:
-                return "claude"
-            for aid, _, suffixes in ai_defs:
-                for suf in suffixes:
-                    if hl == suf or hl.endswith("." + suf) or suf in hl:
-                        return aid
-            return None
 
         for r in ai_rows:
             bid = _match_ai_bucket(r["host"] or "", int(r["claude_protected"] or 0))
@@ -826,10 +922,10 @@ def query_security_analytics(
                 b["thirdPartyHosts"].add(r["host"])
 
         ai_ecosystem = []
-        for aid, _, _ in ai_defs:
+        for aid, _, _ in AI_ECOSYSTEM_DEFS:
             b = ai_buckets[aid]
             tot = b["hits"]
-            cov = round((b["guardHits"] / tot) * 100, 1) if tot > 0 else 100.0
+            cov = round((b["guardHits"] / tot) * 100, 1) if tot > 0 else None
             ai_ecosystem.append(
                 {
                     "id": b["id"],
@@ -1187,7 +1283,7 @@ def query_security_analytics(
                         "detail": f"出口 {chk['exitIP']} 出现黑名单记录，建议核查住宅出口状态。",
                     }
                 )
-            elif chk.get("ippureOK") and chk.get("fraudScore", 0) > 35:
+            if chk.get("ippureOK") and chk.get("fraudScore", -1) > 35:
                 alerts.append(
                     {
                         "id": f"fraud-{chk['deviceId'][:8]}",
@@ -1205,6 +1301,22 @@ def query_security_analytics(
                         "detail": "请查看下方多设备体检矩阵，排查 DNS 泄漏或第三方代理套娃冲突。",
                     }
                 )
+        # Heavy non-AI domain burning > 200 MB of residential guard bandwidth
+        heavy_non_ai = [
+            it for it in heavy_guard_domains
+            if it["bytes"] >= 200 * 1024 * 1024 and not _match_ai_bucket(it["host"], 1 if it["claudeProtected"] else 0)
+        ]
+        if heavy_non_ai:
+            top_v = heavy_non_ai[0]
+            mb = round(top_v["bytes"] / (1024 * 1024))
+            alerts.append(
+                {
+                    "id": "guard-vampire",
+                    "level": "warn",
+                    "title": f"家宽大流量非 AI 域名提醒：{top_v['host']} ({mb} MB)",
+                    "detail": f"共有 {len(heavy_non_ai)} 个非 AI 域名占用超过 200 MB 固定家宽带宽，可在下方「家宽大流量雷达」核查是否放行至极速单跳。",
+                }
+            )
 
     return {
         "ok": True,
@@ -1217,13 +1329,19 @@ def query_security_analytics(
             "claudeIntercepted": claude_intercepted,
             "deviceCount": len(by_device),
             "checkupCount": len(checkup_history),
+            "guardUniqueHosts": guard_unique_hosts,
+            "allUniqueHosts": all_unique_hosts,
             "tracks": track_summary,
         },
+        "filterOptions": filter_options,
         "byUser": by_user,
         "bySubscription": by_sub,
         "byDevice": by_device,
         "topDomains": top_domains,
+        "topApps": top_apps,
         "topHeavyDomains": top_heavy_domains,
+        "heavyGuardDomains": heavy_guard_domains,
+        "heavyFastDomains": heavy_fast_domains,
         "aiEcosystem": ai_ecosystem,
         "checkupHistory": checkup_history,
         "recentEvents": recent_events,
