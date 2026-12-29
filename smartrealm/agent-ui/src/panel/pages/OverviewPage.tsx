@@ -389,7 +389,7 @@ export function OverviewPage({
         <div className="hero-actions">
           <button
             type="button"
-            className="btn"
+            className="btn hero-btn-measure"
             disabled={!online || isMeasuring}
             onClick={() => {
               setOptimisticAct('measure');
@@ -407,7 +407,7 @@ export function OverviewPage({
           </button>
           <button
             type="button"
-            className="btn"
+            className="btn hero-btn-all"
             disabled={!online || isTestingAll}
             onClick={() => {
               setOptimisticAct('all');
@@ -418,7 +418,7 @@ export function OverviewPage({
               <span className="btn-spin-inline">
                 <span className="spin-dot" />
                 {(guardSpeedProg?.total || 0) > 0
-                  ? `测速中 ${guardSpeedProg?.done || 0}/${guardSpeedProg?.total || 0}`
+                  ? `测速 ${guardSpeedProg?.done || 0}/${guardSpeedProg?.total || 0}`
                   : '测速中…'}
               </span>
             ) : (
@@ -427,7 +427,7 @@ export function OverviewPage({
           </button>
           <button
             type="button"
-            className="btn btn-primary"
+            className="btn btn-primary hero-btn-auto"
             disabled={!online || isAutoing}
             onClick={() => {
               setOptimisticAct('auto');
