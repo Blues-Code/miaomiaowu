@@ -159,19 +159,8 @@ func (m *SilentModeManager) extractUsername(r *http.Request) string {
 		return ""
 	}
 
-	if token := strings.TrimSpace(r.Header.Get(auth.AuthHeader)); token != "" {
-		if username, ok := m.tokens.Lookup(token); ok {
-			return username
-		}
-	}
-
-	if token := strings.TrimSpace(r.URL.Query().Get("token")); token != "" {
-		if username, ok := m.tokens.Lookup(token); ok {
-			return username
-		}
-	}
-
-	return ""
+	username, _ := m.tokens.Lookup(auth.SessionTokenFromRequest(r))
+	return username
 }
 
 func (m *SilentModeManager) isAllowedPath(path string) bool {

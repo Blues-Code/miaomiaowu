@@ -154,8 +154,7 @@ import {
 
 export const Route = createFileRoute('/templates-v3/')({
   beforeLoad: () => {
-    const token = useAuthStore.getState().auth.accessToken
-    if (!token) {
+    if (!useAuthStore.getState().auth.signedIn) {
       throw redirect({ to: '/' })
     }
   },

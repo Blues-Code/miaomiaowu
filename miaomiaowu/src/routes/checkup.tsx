@@ -31,8 +31,7 @@ import s from './checkup.module.css'
 
 export const Route = createFileRoute('/checkup')({
   beforeLoad: () => {
-    const token = useAuthStore.getState().auth.accessToken
-    if (!token) {
+    if (!useAuthStore.getState().auth.signedIn) {
       throw redirect({ to: '/' })
     }
   },
@@ -509,7 +508,6 @@ function CheckupPage() {
 
       // 2. Download test (4MB) + concurrent loaded ping for Bufferbloat
       const apiBase = (api.defaults.baseURL || '').replace(/\/+$/, '')
-      const authToken = useAuthStore.getState().auth.accessToken || ''
       const loadedRtts: number[] = []
       let downloading = true
       const bloatLoop = (async () => {
@@ -530,7 +528,6 @@ function CheckupPage() {
       let totalDown = 0
       try {
         const dlResp = await fetch(`${apiBase}/api/checkup/speed/down?bytes=4194304`, {
-          headers: authToken ? { 'MM-Authorization': authToken } : {},
           cache: 'no-store',
         })
         if (!dlResp.ok) {
@@ -574,7 +571,6 @@ function CheckupPage() {
         const c0 = performance.now()
         const upResp = await fetch(`${apiBase}/api/checkup/speed/up`, {
           method: 'POST',
-          headers: authToken ? { 'MM-Authorization': authToken } : {},
           body: chunkBuf,
         })
         if (!upResp.ok) {

@@ -54,7 +54,7 @@ export function CommandPalette() {
   const { data: profile } = useQuery({
     queryKey: ['profile'],
     queryFn: profileQueryFn,
-    enabled: Boolean(auth.accessToken),
+    enabled: auth.signedIn,
     staleTime: 5 * 60 * 1000,
   })
   const isAdmin = Boolean(profile?.is_admin)
@@ -62,14 +62,14 @@ export function CommandPalette() {
   const { data: tplData } = useQuery<{ templates: string[] }>({
     queryKey: ['rule-templates'],
     queryFn: async () => (await api.get('/api/admin/rule-templates')).data,
-    enabled: open && isAdmin && Boolean(auth.accessToken),
+    enabled: open && isAdmin && auth.signedIn,
     staleTime: 60 * 1000,
   })
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-        if (!auth.accessToken) return
+        if (!auth.signedIn) return
         e.preventDefault()
         setOpen((v) => !v)
       } else if (e.key === 'Escape' && open) {
@@ -77,7 +77,7 @@ export function CommandPalette() {
       }
     }
     const onCustomOpen = () => {
-      if (auth.accessToken) setOpen(true)
+      if (auth.signedIn) setOpen(true)
     }
     window.addEventListener('keydown', onKeyDown)
     window.addEventListener(CMD_PALETTE_EVENT, onCustomOpen)
@@ -85,7 +85,7 @@ export function CommandPalette() {
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener(CMD_PALETTE_EVENT, onCustomOpen)
     }
-  }, [auth.accessToken, open])
+  }, [auth.signedIn, open])
 
   useEffect(() => {
     if (open) {
@@ -322,7 +322,7 @@ export function CommandPalette() {
     return Array.from(map.entries())
   }, [filtered])
 
-  if (!open || !auth.accessToken) return null
+  if (!open || !auth.signedIn) return null
 
   return (
     <div

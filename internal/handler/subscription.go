@@ -214,9 +214,12 @@ func (s *subscriptionEndpoint) authorizeRequest(w http.ResponseWriter, r *http.R
 		}
 	}
 
-	// 3. Check for header token (session-based access)
-	headerToken := strings.TrimSpace(r.Header.Get(auth.AuthHeader))
-	username, ok := s.tokens.Lookup(headerToken)
+	// 3. 面板登录态。链接里带了失效 token 时不看 Cookie，否则在浏览器里打开会误以为链接还能用
+	sessionToken := r.Header.Get(auth.AuthHeader)
+	if queryToken == "" {
+		sessionToken = auth.SessionTokenFromRequest(r)
+	}
+	username, ok := s.tokens.Lookup(sessionToken)
 	if ok {
 		ctx := auth.ContextWithUsername(r.Context(), username)
 		ctx = withSubAuthInfo(ctx, subAuthInfo{AuthKind: "session", VisitStatus: "ok"})

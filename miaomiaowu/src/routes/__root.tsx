@@ -14,6 +14,7 @@ import { GlobalConfirmDialog } from '@/lib/confirm-dialog'
 import { AnimeStarfield } from '@/components/anime-starfield'
 import { DebugFloatingViewer } from '@/components/debug-floating-viewer'
 import { Mandatory2FAGate } from '@/components/mandatory-2fa-gate'
+import { GlobalReauthDialog } from '@/components/reauth-dialog'
 import { NavigationProgress } from '@/components/navigation-progress'
 import { Topbar } from '@/components/layout/topbar'
 import { CommandPalette } from '@/components/command-palette'
@@ -27,7 +28,7 @@ function RootComponent() {
   // 重新测量溢出/重新拉 profile,也让液态玻璃的「流动滑块」能真正滑动而不是跳变
   // (滑块靠对同一个持久 DOM 容器做布局动画,topbar 每页重建就没有「上一个位置」可动)。
   const isAuthedAppRoute =
-    Boolean(auth.accessToken) && pathname !== '/login' && pathname !== '/404'
+    auth.signedIn && pathname !== '/login' && pathname !== '/404'
 
   const { data: profile, isFetched: profileFetched } = useQuery({
     queryKey: ['profile'],
@@ -59,7 +60,7 @@ function RootComponent() {
   return (
     <>
       <NavigationProgress />
-      {auth.accessToken && !mustSetup2FA && !isRemoteFullScreen && <AnimeStarfield />}
+      {auth.signedIn && !mustSetup2FA && !isRemoteFullScreen && <AnimeStarfield />}
       {showTopbar && <Topbar />}
       {isAuthedAppRoute && !mustSetup2FA && !waitingSecurityGate && !isRemoteFullScreen && <CommandPalette />}
       {mustSetup2FA && profile ? (
@@ -78,6 +79,7 @@ function RootComponent() {
         position={isMobile ? 'top-center' : 'bottom-right'}
       />
       <GlobalConfirmDialog />
+      <GlobalReauthDialog />
       {import.meta.env.MODE === 'development' && (
         <>
           <ReactQueryDevtools buttonPosition='bottom-left' />

@@ -148,8 +148,9 @@ docker-compose down
 | `HOST`（或 `BIND_HOST`） | 空 | 监听地址，设了就按它监听，不再看「仅本机访问」开关 |
 | `FORCE_PUBLIC_ACCESS` | 空 | 设为 `1` 时强制恢复公网监听，用于开启「仅本机访问」后把自己锁在外面的情况；Docker 内忽略 |
 | `ALLOWED_ORIGINS`（或 `FRONTEND_ORIGIN`） | 空（不允许跨域） | CORS 允许的来源，逗号分隔；`*` 表示全部 |
-| `TRUSTED_PROXIES` | 空 | 额外信任的反向代理 IP 或 CIDR，逗号分隔。本机、内网和 Cloudflare 默认可信；反代在另一台公网机器上时必须设置，否则所有访客会被当成同一个 IP |
+| `TRUSTED_PROXIES` | 空 | 额外信任的反向代理 IP 或 CIDR，逗号分隔。本机、内网和 Cloudflare 默认可信；反代在另一台公网机器上时必须设置，否则所有访客会被当成同一个 IP。反向代理还要转发原始 `Host`（nginx：`proxy_set_header Host $host;`），否则用 http 访问时无法登录 |
 | `SUBSCRIPTION_KEY_FILE` | `data/subscription_url.key` | 订阅地址和节点配置密钥的位置。放到 `data/` 以外时面板备份不含密钥，需自行另存；已有密钥要先移过去再改；采集端 `sampler.py` 也要设置同样的值 |
+| `IPINFO_TOKEN` | 空 | [ipinfo.io](https://ipinfo.io) 令牌，用于给节点添加地区标记。只在服务端使用；不设置时该功能不可用 |
 | `MIHOMO_BIN` | 空 | 节点测速 / 探测使用的 mihomo 可执行文件路径，不设则自动下载到 `data/` |
 | `PROXY_GROUPS_SOURCE_URL` | 内置地址 | 启动时拉取代理组预设的来源地址 |
 

@@ -36,8 +36,7 @@ import { useNowSec } from '@/hooks/use-now-sec'
 // @ts-ignore - retained simple route definition
 export const Route = createFileRoute('/users')({
   beforeLoad: () => {
-    const token = useAuthStore.getState().auth.accessToken
-    if (!token) {
+    if (!useAuthStore.getState().auth.signedIn) {
       throw redirect({ to: '/' })
     }
   },
@@ -469,7 +468,7 @@ function UsersPage() {
   const { data: profile, isLoading: profileLoading, isError: profileError } = useQuery({
     queryKey: ['profile'],
     queryFn: profileQueryFn,
-    enabled: Boolean(auth.accessToken),
+    enabled: auth.signedIn,
     staleTime: 5 * 60 * 1000,
   })
 
@@ -481,7 +480,7 @@ function UsersPage() {
       const response = await api.get('/api/admin/users')
       return response.data as { users: UserRow[] }
     },
-    enabled: Boolean(isAdmin && auth.accessToken),
+    enabled: Boolean(isAdmin && auth.signedIn),
     staleTime: 30 * 1000,
   })
 
@@ -491,7 +490,7 @@ function UsersPage() {
       const response = await api.get('/api/subscriptions')
       return (response.data?.subscriptions ?? []) as SubscriptionOption[]
     },
-    enabled: Boolean(isAdmin && auth.accessToken),
+    enabled: Boolean(isAdmin && auth.signedIn),
     staleTime: 60 * 1000,
   })
 
@@ -502,7 +501,7 @@ function UsersPage() {
       const response = await api.get(`/api/admin/users/${subscriptionManageState.username}/subscriptions`)
       return response.data as { subscription_ids: number[] }
     },
-    enabled: Boolean(subscriptionManageState?.username && isAdmin && auth.accessToken),
+    enabled: Boolean(subscriptionManageState?.username && isAdmin && auth.signedIn),
     staleTime: 30 * 1000,
   })
 

@@ -292,6 +292,10 @@ func NewTwoFactorDisableHandler(manager *auth.Manager, repo *storage.TrafficRepo
 }
 
 func issueLoginSession(w http.ResponseWriter, r *http.Request, tokens *auth.TokenStore, repo *storage.TrafficRepository, user storage.User, rememberMe bool) {
+	if !auth.SameOrigin(r) {
+		writeError(w, http.StatusForbidden, errors.New("登录请求不是来自本站页面。如果面板在反向代理后面，请让它转发原始的 Host"))
+		return
+	}
 	var ttl time.Duration
 	if rememberMe {
 		ttl = 30 * 24 * time.Hour
@@ -369,10 +373,10 @@ func issueLoginSession(w http.ResponseWriter, r *http.Request, tokens *auth.Toke
 		})
 	}
 
+	auth.SetSessionCookie(w, r, token, expiry)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(loginResponse{
-		Token:     token,
 		ExpiresAt: expiry,
 		Username:  user.Username,
 		Email:     user.Email,

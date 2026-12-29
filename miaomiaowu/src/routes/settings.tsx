@@ -6,7 +6,7 @@ import { Download, KeyRound } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
 import { toast } from 'sonner'
 import { useAuthStore } from '@/stores/auth-store'
-import { api } from '@/lib/api'
+import { api, signOut } from '@/lib/api'
 import { getCookie, setCookie } from '@/lib/cookies'
 import { handleServerError } from '@/lib/handle-server-error'
 import {
@@ -55,8 +55,7 @@ type PasswordFormValues = {
 
 export const Route = createFileRoute('/settings')({
   beforeLoad: () => {
-    const token = useAuthStore.getState().auth.accessToken
-    if (!token) {
+    if (!useAuthStore.getState().auth.signedIn) {
       throw redirect({ to: '/' })
     }
   },
@@ -71,7 +70,7 @@ function SettingsPage() {
   const { data: profile, isLoading: loadingProfile } = useQuery({
     queryKey: ['profile'],
     queryFn: profileQueryFn,
-    enabled: Boolean(auth.accessToken),
+    enabled: auth.signedIn,
     staleTime: 5 * 60 * 1000,
   })
 
@@ -81,7 +80,7 @@ function SettingsPage() {
       const response = await api.get('/api/user/token')
       return response.data as { token: string }
     },
-    enabled: Boolean(auth.accessToken),
+    enabled: auth.signedIn,
     staleTime: 5 * 60 * 1000,
   })
 
@@ -163,7 +162,7 @@ function SettingsPage() {
       const response = await api.get('/api/user/custom-short-code')
       return response.data as { custom_short_code: string }
     },
-    enabled: Boolean(auth.accessToken),
+    enabled: auth.signedIn,
     staleTime: 5 * 60 * 1000,
   })
 
@@ -206,10 +205,10 @@ function SettingsPage() {
       })
       return response.data
     },
-    onSuccess: () => {
+    onSuccess: async () => {
       toast.success('密码已更新，请重新登录')
       passwordForm.reset()
-      auth.reset()
+      await signOut().catch(() => auth.reset())
       navigate({ to: '/', replace: true })
     },
     onError: (error) => {

@@ -6,8 +6,7 @@ import { RoutingWorkbench } from '@/components/routing-workbench'
 
 export const Route = createFileRoute('/routing')({
   beforeLoad: () => {
-    const token = useAuthStore.getState().auth.accessToken
-    if (!token) {
+    if (!useAuthStore.getState().auth.signedIn) {
       throw redirect({ to: '/login' })
     }
   },
@@ -19,7 +18,7 @@ function RoutingPage() {
   const { data: profile } = useQuery({
     queryKey: ['profile'],
     queryFn: profileQueryFn,
-    enabled: Boolean(auth.accessToken),
+    enabled: auth.signedIn,
     staleTime: 5 * 60 * 1000,
   })
 

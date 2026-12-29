@@ -3,8 +3,7 @@ import { useAuthStore } from '@/stores/auth-store'
 
 export const Route = createFileRoute('/subscribe-files')({
   beforeLoad: async () => {
-    const token = useAuthStore.getState().auth.accessToken
-    if (!token) {
+    if (!useAuthStore.getState().auth.signedIn) {
       throw redirect({ to: '/' })
     }
   },

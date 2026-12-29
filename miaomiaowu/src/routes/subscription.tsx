@@ -4,8 +4,7 @@ import { useAuthStore } from '@/stores/auth-store'
 // @ts-ignore - simple route definition retained
 export const Route = createFileRoute('/subscription')({
   beforeLoad: () => {
-    const token = useAuthStore.getState().auth.accessToken
-    if (!token) {
+    if (!useAuthStore.getState().auth.signedIn) {
       throw redirect({ to: '/' })
     }
   },

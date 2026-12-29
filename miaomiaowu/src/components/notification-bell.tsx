@@ -78,7 +78,7 @@ export function NotificationBell() {
   const { data: profile } = useQuery({
     queryKey: ['profile'],
     queryFn: profileQueryFn,
-    enabled: Boolean(auth.accessToken),
+    enabled: auth.signedIn,
     staleTime: 5 * 60 * 1000,
   })
 
@@ -91,7 +91,7 @@ export function NotificationBell() {
       }>('/api/notifications?limit=40')
       return res.data
     },
-    enabled: Boolean(auth.accessToken),
+    enabled: auth.signedIn,
     refetchInterval: 30_000,
     staleTime: 10_000,
   })

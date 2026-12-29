@@ -39,7 +39,7 @@ export function DebugFloatingViewer() {
         duration_seconds?: number
       }
     },
-    enabled: Boolean(auth.accessToken),
+    enabled: auth.signedIn,
     refetchInterval: (query) => query.state.data?.enabled ? 5000 : false,
   })
 
@@ -49,7 +49,7 @@ export function DebugFloatingViewer() {
       const response = await api.get('/api/user/debug/tail?lines=200')
       return response.data as { lines: string; total_size: number }
     },
-    enabled: Boolean(auth.accessToken) && debugStatus?.enabled === true && sheetOpen,
+    enabled: auth.signedIn && debugStatus?.enabled === true && sheetOpen,
     refetchInterval: 2000,
   })
 

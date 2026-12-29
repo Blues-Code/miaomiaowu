@@ -89,7 +89,7 @@ export function Topbar() {
   const { data: profile } = useQuery({
     queryKey: ['profile'],
     queryFn: profileQueryFn,
-    enabled: Boolean(auth.accessToken),
+    enabled: auth.signedIn,
     staleTime: 5 * 60 * 1000,
   })
 
@@ -98,7 +98,7 @@ export function Topbar() {
   const { data: navMenu } = useQuery({
     queryKey: ['nav-menu'],
     queryFn: navMenuQueryFn,
-    enabled: Boolean(auth.accessToken),
+    enabled: auth.signedIn,
     staleTime: 5 * 60 * 1000,
   })
 

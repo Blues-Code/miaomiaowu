@@ -25,8 +25,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 // @ts-ignore - retained simple route definition
 export const Route = createFileRoute('/rules')({
   beforeLoad: () => {
-    const token = useAuthStore.getState().auth.accessToken
-    if (!token) {
+    if (!useAuthStore.getState().auth.signedIn) {
       throw redirect({ to: '/' })
     }
   },
@@ -50,7 +49,7 @@ function RulesPage() {
   const { data: profile, isLoading: profileLoading, isError: profileError } = useQuery({
     queryKey: ['profile'],
     queryFn: profileQueryFn,
-    enabled: Boolean(auth.accessToken),
+    enabled: auth.signedIn,
     staleTime: 5 * 60 * 1000,
   })
 
@@ -79,7 +78,7 @@ function RulesPage() {
         }>
       }
     },
-    enabled: Boolean(auth.accessToken && isAdmin),
+    enabled: Boolean(auth.signedIn && isAdmin),
     staleTime: 60 * 1000,
   })
 
@@ -104,7 +103,7 @@ function RulesPage() {
         latest_version: number
       }
     },
-    enabled: Boolean(selectedFile && auth.accessToken && isAdmin),
+    enabled: Boolean(selectedFile && auth.signedIn && isAdmin),
     refetchOnWindowFocus: false,
   })
 
@@ -129,7 +128,7 @@ function RulesPage() {
         }>
       }
     },
-    enabled: Boolean(selectedFile && auth.accessToken && isAdmin),
+    enabled: Boolean(selectedFile && auth.signedIn && isAdmin),
   })
 
 

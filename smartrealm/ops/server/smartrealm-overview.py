@@ -1108,6 +1108,19 @@ def record(raw,signature):
         reports[ident]=dict(msg,received=now,ip=str(ip),device=ident[:8])
     return str(ip)
 
+def panel_token(headers):
+    """取面板登录令牌：请求头，或浏览器自动带上的 Cookie。规则与 internal/auth/session_cookie.go 一致。"""
+    token=(headers.get('MM-Authorization') or '').strip()
+    if token:return token
+    site=headers.get('Sec-Fetch-Site')
+    if site:
+        if site not in ('same-origin','none'):return ''
+    elif headers.get('Origin'):
+        host=urlsplit(headers['Origin']).netloc.lower()
+        if not host or host not in ((headers.get('Host') or '').lower(),(headers.get('X-Forwarded-Host') or '').lower()):return ''
+    cookies=dict(part.strip().partition('=')[::2] for part in (headers.get('Cookie') or '').split(';'))
+    return cookies.get('__Host-mmw_session') or cookies.get('mmw_session') or ''
+
 def authorized(path,token):
     conn=http.client.HTTPConnection('127.0.0.1',18881,timeout=4)
     try:
@@ -1121,7 +1134,7 @@ def authorized(path,token):
     finally:conn.close()
 
 # Receipt-only probe. The label is not a credential and never grants access to the panel.
-from urllib.parse import unquote
+from urllib.parse import unquote,urlsplit
 PILOT={'a7d2': '1', 'e302': '2', 'ce03': '3', 'da04': '4'}
 BEACON='/api/smartrealm/overview?sr='
 BEACON_DB='/var/lib/smartrealm-scores/receipts.sqlite'
@@ -1460,7 +1473,7 @@ class Handler(BaseHTTPRequestHandler):
             except Reject:raise
             except Exception:
                 return self.send_error(400)
-        token=self.headers.get('MM-Authorization')
+        token=panel_token(self.headers)
         if not token:return self.send_error(401)
         try:
             profile=authorized('user/profile',token)
@@ -1800,7 +1813,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
             return
         if self.path!='/api/smartrealm/overview':return self.send_error(404)
-        token=self.headers.get('MM-Authorization')
+        token=panel_token(self.headers)
         if not token:return self.send_error(401)
         try:
             profile=authorized('user/profile',token)

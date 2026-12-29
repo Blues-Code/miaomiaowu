@@ -1,6 +1,7 @@
 import { useNavigate } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
-import { useAuthStore } from '@/stores/auth-store'
+import { toast } from 'sonner'
+import { signOut } from '@/lib/api'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 
 interface SignOutDialogProps {
@@ -10,11 +11,15 @@ interface SignOutDialogProps {
 
 export function SignOutDialog({ open, onOpenChange }: SignOutDialogProps) {
   const navigate = useNavigate()
-  const { auth } = useAuthStore()
   const queryClient = useQueryClient()
 
-  const handleSignOut = () => {
-    auth.reset()
+  const handleSignOut = async () => {
+    try {
+      await signOut()
+    } catch {
+      toast.error('退出失败，请检查网络后重试')
+      return
+    }
     queryClient.removeQueries({ queryKey: ['user-subscriptions'] })
     queryClient.removeQueries({ queryKey: ['traffic-summary'] })
     queryClient.removeQueries({ queryKey: ['user-token'] })

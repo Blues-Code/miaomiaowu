@@ -67,6 +67,29 @@ func resolveUserMaxSessions(ctx context.Context, repo *storage.TrafficRepository
 	return pol.MaxDevices
 }
 
+// NewLogoutHandler POST /api/logout。不要求已登录：会话过期后也要能清掉浏览器里的 Cookie。
+func NewLogoutHandler(tokens *auth.TokenStore, repo *storage.TrafficRepository) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeError(w, http.StatusMethodNotAllowed, errors.New("only POST is supported"))
+			return
+		}
+		if !auth.SameOrigin(r) {
+			writeError(w, http.StatusForbidden, errors.New("退出请求不是来自本站页面"))
+			return
+		}
+		if token := auth.SessionTokenFromRequest(r); token != "" {
+			tokens.Revoke(token)
+			if err := repo.DeleteSession(r.Context(), token); err != nil {
+				writeError(w, http.StatusInternalServerError, err)
+				return
+			}
+		}
+		auth.ClearSessionCookie(w)
+		respondJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+}
+
 // NewUserSessionsHandler GET /api/user/sessions
 func NewUserSessionsHandler(tokens *auth.TokenStore, repo *storage.TrafficRepository) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

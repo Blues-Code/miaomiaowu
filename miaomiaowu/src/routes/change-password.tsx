@@ -4,8 +4,7 @@ import { useAuthStore } from '@/stores/auth-store'
 
 export const Route = createFileRoute('/change-password')({
   beforeLoad: () => {
-    const token = useAuthStore.getState().auth.accessToken
-    if (!token) {
+    if (!useAuthStore.getState().auth.signedIn) {
       throw redirect({ to: '/' })
     }
   },
@@ -17,12 +16,12 @@ function ChangePasswordRedirect() {
   const { auth } = useAuthStore()
 
   useEffect(() => {
-    if (!auth.accessToken) {
+    if (!auth.signedIn) {
       navigate({ to: '/', replace: true })
       return
     }
     navigate({ to: '/settings', replace: true })
-  }, [auth.accessToken, navigate])
+  }, [auth.signedIn, navigate])
 
   return null
 }

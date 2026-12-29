@@ -48,6 +48,23 @@ class Overview(Sandbox):
     def who(self, name, admin=False):
         return dict(username=name, is_admin=admin)
 
+    def test_panel_token_only_from_own_pages(self):
+        cookie = {'Cookie': 'a=1; __Host-mmw_session=tok; mmw_session=other'}
+        same = dict(cookie, Host='sub.example.com')
+        for headers, want in (
+            ({'MM-Authorization': 'hdr', 'Sec-Fetch-Site': 'cross-site'}, 'hdr'),
+            (dict(cookie, **{'Sec-Fetch-Site': 'same-origin'}), 'tok'),
+            (dict(cookie, **{'Sec-Fetch-Site': 'same-site'}), ''),
+            (dict(cookie, **{'Sec-Fetch-Site': 'cross-site'}), ''),
+            (dict(same, Origin='https://sub.example.com'), 'tok'),
+            (dict(same, Origin='https://evil.example.com'), ''),
+            (dict(same, Origin='null'), ''),
+            ({'Cookie': 'mmw_session=plain'}, 'plain'),
+            ({}, ''),
+        ):
+            with self.subTest(headers=headers):
+                self.assertEqual(self.ov.panel_token(headers), want)
+
     # ---- 归属 ----
     def test_member_only_reaches_own_devices(self):
         for n in (1, 2, 3, 4):

@@ -43,8 +43,7 @@ export const Route = createFileRoute('/remote')({
     name: typeof search.name === 'string' ? search.name : undefined,
   }),
   beforeLoad: () => {
-    const token = useAuthStore.getState().auth.accessToken
-    if (!token) {
+    if (!useAuthStore.getState().auth.signedIn) {
       throw redirect({ to: '/login' })
     }
   },
@@ -161,7 +160,7 @@ function MobileWebRemotePage() {
   const { data: overview, refetch: refetchOverview } = useQuery<OverviewResp>({
     queryKey: ['sr-overview'],
     queryFn: async () => (await api.get('/api/smartrealm/overview')).data,
-    enabled: Boolean(auth.accessToken) && !activeTarget,
+    enabled: auth.signedIn && !activeTarget,
     refetchInterval: 10000,
   })
 

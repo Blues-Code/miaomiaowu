@@ -42,11 +42,13 @@ func isMandatory2FAExemptAPIPath(path string) bool {
 		"/api/login/recovery",
 		"/api/login/passkey/begin",
 		"/api/login/passkey/finish",
+		"/api/logout",
 		"/api/captcha/config",
 		"/api/public/panel-wallpaper",
 		"/api/clash/subscribe",
 		"/api/speedtest/tester/ws",
 		"/api/user/profile",
+		"/api/user/reauth",
 		"/api/user/2fa/status",
 		"/api/user/2fa/setup",
 		"/api/user/2fa/verify-setup",
@@ -82,10 +84,7 @@ func Mandatory2FAMiddleware(next http.Handler, tokens *auth.TokenStore, repo *st
 			return
 		}
 
-		token := strings.TrimSpace(r.Header.Get(auth.AuthHeader))
-		if token == "" {
-			token = strings.TrimSpace(r.URL.Query().Get("token"))
-		}
+		token := auth.SessionTokenFromRequest(r)
 		if token == "" {
 			next.ServeHTTP(w, r)
 			return

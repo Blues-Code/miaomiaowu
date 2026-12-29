@@ -9,7 +9,8 @@ import {
   Circle,
 } from 'lucide-react'
 import { toast } from 'sonner'
-import { api } from '@/lib/api'
+import { api, REAUTH_HEADER } from '@/lib/api'
+import { requestReauth } from '@/lib/reauth-prompt'
 
 // 轻量 markdown 渲染：处理 GitHub release notes 常见格式
 function processInline(text: string): ReactNode[] {
@@ -69,7 +70,6 @@ import {
 } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
-import { useAuthStore } from '@/stores/auth-store'
 
 interface UpdateDialogProps {
   open: boolean
@@ -103,7 +103,6 @@ export function UpdateDialog({ open, onOpenChange }: UpdateDialogProps) {
   const [isUpdating, setIsUpdating] = useState(false)
   const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(null)
   const updateCompleteRef = useRef(false)
-  const { auth } = useAuthStore()
 
   // Check for updates
   const {
@@ -129,11 +128,13 @@ export function UpdateDialog({ open, onOpenChange }: UpdateDialogProps) {
     updateCompleteRef.current = false
 
     try {
+      const ticket = await requestReauth()
+      if (!ticket) {
+        setIsUpdating(false)
+        return
+      }
       const response = await fetch('/api/admin/update/apply-sse', {
-        method: 'GET',
-        headers: {
-          'MM-Authorization': auth.accessToken || '',
-        },
+        headers: { [REAUTH_HEADER]: ticket },
       })
 
       if (!response.ok) {
@@ -193,7 +194,7 @@ export function UpdateDialog({ open, onOpenChange }: UpdateDialogProps) {
         toast.error(`更新失败: ${error instanceof Error ? error.message : '未知错误'}`)
       }
     }
-  }, [auth.accessToken])
+  }, [])
 
   // Cleanup on close
   const handleOpenChange = (newOpen: boolean) => {

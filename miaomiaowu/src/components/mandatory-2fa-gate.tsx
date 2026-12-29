@@ -11,11 +11,10 @@ import {
 } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
 import { toast } from 'sonner'
-import { api } from '@/lib/api'
+import { api, signOut } from '@/lib/api'
 import { handleServerError } from '@/lib/handle-server-error'
 import { passkeySupported, registerPasskey } from '@/lib/passkey'
 import type { ProfileResponse } from '@/lib/profile'
-import { useAuthStore } from '@/stores/auth-store'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
@@ -31,7 +30,6 @@ interface Mandatory2FAGateProps {
 
 export function Mandatory2FAGate({ profile }: Mandatory2FAGateProps) {
   const queryClient = useQueryClient()
-  const { auth } = useAuthStore()
   const supportsPasskey = passkeySupported()
 
   const [mode, setMode] = useState<'totp' | 'passkey'>('totp')
@@ -98,8 +96,13 @@ export function Mandatory2FAGate({ profile }: Mandatory2FAGateProps) {
     },
   })
 
-  const handleLogout = () => {
-    auth.reset()
+  const handleLogout = async () => {
+    try {
+      await signOut()
+    } catch {
+      toast.error('退出失败，请检查网络后重试')
+      return
+    }
     queryClient.clear()
     if (typeof window !== 'undefined') {
       window.location.href = '/login'

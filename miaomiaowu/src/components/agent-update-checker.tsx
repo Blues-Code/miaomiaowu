@@ -118,7 +118,7 @@ export function AgentUpdateChecker() {
   const { data: profile } = useQuery({
     queryKey: ['profile'],
     queryFn: profileQueryFn,
-    enabled: Boolean(auth.accessToken),
+    enabled: auth.signedIn,
     staleTime: 5 * 60 * 1000,
   })
 
@@ -130,7 +130,7 @@ export function AgentUpdateChecker() {
       )
       return res.data?.subscriptions ?? []
     },
-    enabled: Boolean(auth.accessToken),
+    enabled: auth.signedIn,
     staleTime: 5 * 60 * 1000,
     retry: false,
   })
@@ -141,7 +141,7 @@ export function AgentUpdateChecker() {
       const res = await api.get<OverviewPayload>('/api/smartrealm/overview')
       return res.data
     },
-    enabled: Boolean(auth.accessToken),
+    enabled: auth.signedIn,
     staleTime: 60 * 1000,
     refetchInterval: 2 * 60 * 1000,
     retry: false,
@@ -164,7 +164,7 @@ export function AgentUpdateChecker() {
   }, [])
 
   useEffect(() => {
-    if (!auth.accessToken) return
+    if (!auth.signedIn) return
     void runLocalProbe(true)
     const onResume = () => {
       if (document.hidden) return
@@ -177,7 +177,7 @@ export function AgentUpdateChecker() {
       window.removeEventListener('focus', onResume)
       document.removeEventListener('visibilitychange', onResume)
     }
-  }, [auth.accessToken, runLocalProbe, refetch])
+  }, [auth.signedIn, runLocalProbe, refetch])
 
   const latestVersion = normalizeVersion(data?.latestAgentVersion)
 
@@ -282,14 +282,14 @@ export function AgentUpdateChecker() {
   // While an update is pending, periodically re-probe the local agent so upgrading
   // directly in the desktop app auto-clears the "本机可更新" badge without manual refresh.
   useEffect(() => {
-    if (!auth.accessToken || status !== 'outdated') return
+    if (!auth.signedIn || status !== 'outdated') return
     const id = window.setInterval(() => {
       if (!document.hidden) {
         void runLocalProbe(true)
       }
     }, 12_000)
     return () => window.clearInterval(id)
-  }, [auth.accessToken, status, runLocalProbe])
+  }, [auth.signedIn, status, runLocalProbe])
 
   useEffect(() => {
     if (prevStatusRef.current === 'outdated' && status === 'latest' && currentVersion) {

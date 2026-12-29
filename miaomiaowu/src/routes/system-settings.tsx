@@ -112,8 +112,7 @@ interface UserConfig {
 
 export const Route = createFileRoute('/system-settings')({
   beforeLoad: () => {
-    const token = useAuthStore.getState().auth.accessToken
-    if (!token) {
+    if (!useAuthStore.getState().auth.signedIn) {
       throw redirect({ to: '/' })
     }
   },
@@ -194,7 +193,7 @@ function SystemSettingsPage() {
       const response = await api.get('/api/admin/notify-config')
       return response.data as NotifyConfig
     },
-    enabled: Boolean(auth.accessToken),
+    enabled: auth.signedIn,
     staleTime: 5 * 60 * 1000,
   })
 
@@ -244,7 +243,7 @@ function SystemSettingsPage() {
       const response = await api.get('/api/user/config')
       return response.data as UserConfig
     },
-    enabled: Boolean(auth.accessToken),
+    enabled: auth.signedIn,
     staleTime: 5 * 60 * 1000,
   })
 

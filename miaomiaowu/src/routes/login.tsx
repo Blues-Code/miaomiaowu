@@ -28,8 +28,7 @@ import { loginWithPasskey, passkeySupported } from '@/lib/passkey'
 
 export const Route = createFileRoute('/login')({
   beforeLoad: () => {
-    const token = useAuthStore.getState().auth.accessToken
-    if (token) {
+    if (useAuthStore.getState().auth.signedIn) {
       throw redirect({ to: '/' })
     }
   },
@@ -82,7 +81,6 @@ function LoginPage() {
 }
 
 type LoginResponse = {
-  token: string
   expires_at: string
   username: string
   email: string
@@ -97,7 +95,7 @@ function handleLoginSuccess(
   queryClient: ReturnType<typeof useQueryClient>,
   navigate: ReturnType<typeof useNavigate>,
 ) {
-  auth.setAccessToken(payload.token)
+  auth.setSignedIn()
   queryClient.invalidateQueries({ queryKey: ['traffic-summary'] })
   queryClient.setQueryData(['profile'], {
     username: payload.username,

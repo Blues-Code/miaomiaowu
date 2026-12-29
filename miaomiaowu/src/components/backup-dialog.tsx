@@ -2,7 +2,8 @@ import { useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { Download, Upload, HardDrive, AlertTriangle } from 'lucide-react'
 import { toast } from 'sonner'
-import { api } from '@/lib/api'
+import { api, REAUTH_HEADER } from '@/lib/api'
+import { requestReauth } from '@/lib/reauth-prompt'
 import {
   Dialog,
   DialogContent,
@@ -58,11 +59,14 @@ export function BackupDialog({ open, onOpenChange }: BackupDialogProps) {
   // Restore backup
   const restoreMutation = useMutation({
     mutationFn: async (file: File) => {
+      // 先确认身份再上传,否则整个文件传完才被拒绝
+      const ticket = await requestReauth()
+      if (!ticket) throw new Error('已取消')
       const formData = new FormData()
       formData.append('backup', file)
       formData.append('passphrase', restorePassphrase)
       return api.post('/api/admin/backup/restore', formData, {
-        headers: { 'Content-Type': 'multipart/form-data' },
+        headers: { 'Content-Type': 'multipart/form-data', [REAUTH_HEADER]: ticket },
       })
     },
     onSuccess: () => {
@@ -76,7 +80,7 @@ export function BackupDialog({ open, onOpenChange }: BackupDialogProps) {
       }, 1500)
     },
     onError: (e: any) =>
-      toast.error(e?.response?.data?.error || '备份恢复失败'),
+      toast.error(e?.response?.data?.error || e?.message || '备份恢复失败'),
   })
 
   return (

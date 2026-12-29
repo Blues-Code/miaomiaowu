@@ -336,17 +336,6 @@ func (s *TokenStore) RevokeOtherSessions(username, keepToken string) []string {
 	return evicted
 }
 
-// SessionTokenFromRequest extracts the caller's bearer token from header or query param.
-func SessionTokenFromRequest(r *http.Request) string {
-	if r == nil {
-		return ""
-	}
-	if tok := strings.TrimSpace(r.Header.Get(AuthHeader)); tok != "" {
-		return tok
-	}
-	return strings.TrimSpace(r.URL.Query().Get("token"))
-}
-
 // UpdateUsername rewrites in-memory sessions from oldUsername to newUsername.
 func (s *TokenStore) UpdateUsername(oldUsername, newUsername string) {
 	oldUsername = strings.TrimSpace(oldUsername)
@@ -441,12 +430,7 @@ func randomToken(length int) (string, error) {
 
 func RequireToken(store *TokenStore, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Try header first
-		token := strings.TrimSpace(r.Header.Get(AuthHeader))
-		// Fallback to query parameter (for SSE which doesn't support custom headers)
-		if token == "" {
-			token = strings.TrimSpace(r.URL.Query().Get("token"))
-		}
+		token := SessionTokenFromRequest(r)
 		if username, ok := store.Lookup(token); ok {
 			ctx := ContextWithUsername(r.Context(), username)
 			next.ServeHTTP(w, r.WithContext(ctx))

@@ -217,8 +217,7 @@ type TemplateFormData = Omit<Template, 'id' | 'created_at' | 'updated_at'>
 
 export const Route = createFileRoute('/generator')({
   beforeLoad: () => {
-    const token = useAuthStore.getState().auth.accessToken
-    if (!token) {
+    if (!useAuthStore.getState().auth.signedIn) {
       throw redirect({ to: '/login' })
     }
   },
@@ -316,7 +315,7 @@ function SubscriptionGeneratorPage() {
         template_version?: 'v1' | 'v2' | 'v3'
       }
     },
-    enabled: Boolean(auth.accessToken),
+    enabled: auth.signedIn,
     staleTime: 5 * 60 * 1000,
   })
 
@@ -334,7 +333,7 @@ function SubscriptionGeneratorPage() {
       const response = await api.get('/api/admin/nodes')
       return response.data as { nodes: SavedNode[] }
     },
-    enabled: Boolean(auth.accessToken),
+    enabled: auth.signedIn,
   })
 
   // 获取数据库模板列表（新模板系统）
@@ -346,7 +345,7 @@ function SubscriptionGeneratorPage() {
       const response = await api.get('/api/admin/templates')
       return response.data?.templates || []
     },
-    enabled: Boolean(auth.accessToken) && useNewTemplateSystem,
+    enabled: auth.signedIn && useNewTemplateSystem,
   })
   const dbTemplates: Template[] = Array.isArray(dbTemplatesRaw)
     ? dbTemplatesRaw
@@ -362,7 +361,7 @@ function SubscriptionGeneratorPage() {
       const response = await api.get('/api/admin/rule-templates')
       return response.data?.templates || []
     },
-    enabled: Boolean(auth.accessToken) && !useNewTemplateSystem,
+    enabled: auth.signedIn && !useNewTemplateSystem,
   })
   const oldTemplates: string[] = Array.isArray(oldTemplatesRaw)
     ? oldTemplatesRaw
@@ -377,7 +376,7 @@ function SubscriptionGeneratorPage() {
       const response = await api.get('/api/admin/template-v3')
       return response.data as { templates: Array<{ name: string; filename: string }> }
     },
-    enabled: Boolean(auth.accessToken) && isV3Mode,
+    enabled: auth.signedIn && isV3Mode,
   })
   const v3Templates = v3TemplatesData?.templates ?? []
 
@@ -392,7 +391,7 @@ function SubscriptionGeneratorPage() {
       const response = await api.get('/api/user/proxy-provider-configs')
       return response.data as ProxyProviderConfig[]
     },
-    enabled: Boolean(auth.accessToken) && enableProxyProvider,
+    enabled: auth.signedIn && enableProxyProvider,
   })
   const proxyProviderConfigs = proxyProviderConfigsData ?? []
 
@@ -403,7 +402,7 @@ function SubscriptionGeneratorPage() {
       const response = await api.get('/api/admin/probe-config')
       return response.data as { config: { servers: Array<{ id: number; name: string; server_id: string }> } }
     },
-    enabled: Boolean(auth.accessToken),
+    enabled: auth.signedIn,
   })
   const probeServers = probeConfigData?.config?.servers ?? []
 
@@ -414,7 +413,7 @@ function SubscriptionGeneratorPage() {
       const response = await api.get('/api/user/token')
       return response.data as { token: string }
     },
-    enabled: Boolean(auth.accessToken),
+    enabled: auth.signedIn,
   })
   const userToken = userTokenData?.token ?? ''
 

@@ -28,7 +28,7 @@ func OperationAuditMiddleware(next http.Handler, repo *storage.TrafficRepository
 		}
 		recorder := &auditResponseWriter{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(recorder, r)
-		actor, _ := tokens.Lookup(strings.TrimSpace(r.Header.Get(auth.AuthHeader)))
+		actor, _ := tokens.Lookup(auth.SessionTokenFromRequest(r))
 		_ = repo.InsertOperationLog(context.Background(), storage.OperationLog{Actor: actor, Method: r.Method, Path: r.URL.Path, Status: recorder.status, IP: GetClientIP(r)})
 	})
 }

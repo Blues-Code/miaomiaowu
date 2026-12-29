@@ -70,8 +70,7 @@ import s from './mesh.module.css'
 
 export const Route = createFileRoute('/mesh')({
   beforeLoad: () => {
-    const token = useAuthStore.getState().auth.accessToken
-    if (!token) {
+    if (!useAuthStore.getState().auth.signedIn) {
       throw redirect({ to: '/' })
     }
   },
@@ -284,7 +283,7 @@ function MeshPage() {
       const res = await api.get('/api/user/profile')
       return res.data as { username?: string; is_admin?: boolean }
     },
-    enabled: Boolean(auth.accessToken),
+    enabled: auth.signedIn,
     staleTime: 5 * 60 * 1000,
   })
   const isAdmin = Boolean(profileQuery.data?.is_admin)

@@ -9,9 +9,7 @@ import (
 	"io"
 	"miaomiaowu/internal/auth"
 	"miaomiaowu/internal/logger"
-	"net"
 	"net/http"
-	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -25,18 +23,6 @@ import (
 	"github.com/MMWOrg/mmwX-plugins/proxyparser"
 	"gopkg.in/yaml.v3"
 )
-
-// GeoIP 缓存和 API 配置（通过环境变量 IPINFO_TOKEN 提供，未配置时跳过远端查询）
-func getIPInfoToken() string {
-	return strings.TrimSpace(os.Getenv("IPINFO_TOKEN"))
-}
-
-type geoIPResponse struct {
-	IP          string `json:"ip"`
-	CountryCode string `json:"country_code"`
-}
-
-var geoIPCache = sync.Map{} // map[string]string (ip -> countryCode)
 
 // 订阅内容缓存（5分钟过期）
 const subscriptionCacheTTL = 5 * time.Minute
@@ -54,64 +40,6 @@ var overrideScriptRepo *storage.TrafficRepository
 // InvalidateSubscriptionContentCache 失效指定URL的订阅内容缓存
 func InvalidateSubscriptionContentCache(url string) {
 	subscriptionCache.Delete(url)
-}
-
-// getGeoIPCountryCode 查询 IP 的国家代码
-func getGeoIPCountryCode(ipOrHost string) string {
-	if ipOrHost == "" {
-		return ""
-	}
-
-	// 如果是域名，先解析为 IP
-	ip := ipOrHost
-	if net.ParseIP(ipOrHost) == nil {
-		// 是域名，需要解析
-		ips, err := net.LookupIP(ipOrHost)
-		if err != nil || len(ips) == 0 {
-			logger.Info("[GeoIP] 域名解析失败", "domain", ipOrHost, "error", err)
-			return ""
-		}
-		ip = ips[0].String()
-	}
-
-	// 检查缓存
-	if cached, ok := geoIPCache.Load(ip); ok {
-		return cached.(string)
-	}
-
-	token := getIPInfoToken()
-	if token == "" {
-		return ""
-	}
-
-	// 查询 API
-	client := &http.Client{Timeout: 5 * time.Second}
-	resp, err := client.Get(fmt.Sprintf("https://api.ipinfo.io/lite/%s?token=%s", ip, token))
-	if err != nil {
-		logger.Info("[GeoIP] IP查询失败", "ip", ip, "error", err)
-		// 缓存空结果避免重复查询
-		geoIPCache.Store(ip, "")
-		return ""
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		logger.Info("[GeoIP] IP查询状态异常", "ip", ip, "status", resp.StatusCode)
-		geoIPCache.Store(ip, "")
-		return ""
-	}
-
-	var result geoIPResponse
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		logger.Info("[GeoIP] 响应解析失败", "ip", ip, "error", err)
-		geoIPCache.Store(ip, "")
-		return ""
-	}
-
-	// 缓存结果
-	countryCode := strings.ToUpper(result.CountryCode)
-	geoIPCache.Store(ip, countryCode)
-	logger.Info("[GeoIP] IP地理位置查询成功", "ip", ip, "country", countryCode)
-	return countryCode
 }
 
 // NewProxyProviderServeHandler handles serving filtered proxies for "妙妙屋处理" mode
@@ -263,7 +191,7 @@ func authorizeProxyProvider(r *http.Request, repo *storage.TrafficRepository, to
 	token := r.URL.Query().Get("token")
 	if token == "" {
 		if tokens != nil {
-			if username, ok := tokens.Lookup(strings.TrimSpace(r.Header.Get(auth.AuthHeader))); ok {
+			if username, ok := tokens.Lookup(auth.SessionTokenFromRequest(r)); ok {
 				return username, subAuthInfo{AuthKind: "session", VisitStatus: "ok"}, 0, nil
 			}
 		}

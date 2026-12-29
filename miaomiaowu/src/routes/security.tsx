@@ -63,8 +63,7 @@ import s from './security.module.css'
 
 export const Route = createFileRoute('/security')({
   beforeLoad: () => {
-    const token = useAuthStore.getState().auth.accessToken
-    if (!token) {
+    if (!useAuthStore.getState().auth.signedIn) {
       throw redirect({ to: '/' })
     }
   },
@@ -590,7 +589,7 @@ function SecurityIntelligencePage() {
   const { data: profile } = useQuery({
     queryKey: ['profile'],
     queryFn: profileQueryFn,
-    enabled: Boolean(auth.accessToken),
+    enabled: auth.signedIn,
     staleTime: 60_000,
   })
   const isAdmin = Boolean(profile?.is_admin)
@@ -645,7 +644,7 @@ function SecurityIntelligencePage() {
       const resp = await api.post('/api/smartrealm/overview', queryPayload, { timeout: 15000 })
       return resp.data as SecurityAnalyticsResp
     },
-    enabled: Boolean(auth.accessToken),
+    enabled: auth.signedIn,
     refetchInterval: tvMode ? 30_000 : 60_000,
   })
 
@@ -660,7 +659,7 @@ function SecurityIntelligencePage() {
       const resp = await api.post('/api/smartrealm/overview', domainQueryPayload, { timeout: 12000 })
       return resp.data as SecurityDomainsResp
     },
-    enabled: Boolean(auth.accessToken),
+    enabled: auth.signedIn,
     placeholderData: keepPreviousData,
   })
 

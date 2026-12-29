@@ -58,7 +58,7 @@ function register() {
 // 浏览器只在导航时(以及至多 24 小时一次)检查 SW 更新;面板常常开着一整天不刷新,
 // 升级后很久都发现不了。每小时主动查一次,切回标签页时也查一次。
 function checkForUpdate() {
-  if (!useAuthStore.getState().auth.accessToken) return
+  if (!useAuthStore.getState().auth.signedIn) return
   navigator.serviceWorker
     .getRegistration('/')
     .then((reg) => reg?.update())
@@ -101,10 +101,10 @@ export function setupPWA() {
   }
   // 等页面加载完再注册,别和首屏资源抢带宽。
   const start = () => {
-    sync(Boolean(useAuthStore.getState().auth.accessToken))
+    sync(useAuthStore.getState().auth.signedIn)
     useAuthStore.subscribe((state, prevState) => {
-      const now = Boolean(state.auth.accessToken)
-      if (now !== Boolean(prevState.auth.accessToken)) sync(now)
+      const now = state.auth.signedIn
+      if (now !== prevState.auth.signedIn) sync(now)
     })
   }
   if (document.readyState === 'complete') start()

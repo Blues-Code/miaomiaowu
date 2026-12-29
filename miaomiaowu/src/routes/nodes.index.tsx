@@ -65,7 +65,7 @@ import { api } from '@/lib/api'
 import {
   countryCodeToFlag,
   hasRegionEmoji,
-  getGeoIPInfo,
+  getIPCountryCode,
   stripFlagEmoji,
 } from '@/lib/country-flag'
 import { type ProxyNode, type ClashProxy } from '@/lib/proxy-types'
@@ -153,8 +153,7 @@ export const Route = createFileRoute('/nodes/')({
     action: search.action as string | undefined,
   }),
   beforeLoad: () => {
-    const token = useAuthStore.getState().auth.accessToken
-    if (!token) {
+    if (!useAuthStore.getState().auth.signedIn) {
       throw redirect({ to: '/' })
     }
   },
@@ -977,7 +976,7 @@ function NodesPage() {
         node_order: number[]
       }
     },
-    enabled: Boolean(auth.accessToken),
+    enabled: auth.signedIn,
   })
 
   // 同步 nodeOrder 状态
@@ -1144,7 +1143,7 @@ function NodesPage() {
       const response = await api.get('/api/admin/nodes')
       return response.data as { nodes: ParsedNode[] }
     },
-    enabled: Boolean(auth.accessToken),
+    enabled: auth.signedIn,
   })
 
   const savedNodes = useMemo(() => nodesData?.nodes ?? [], [nodesData?.nodes])
@@ -2158,14 +2157,14 @@ function NodesPage() {
           }
 
           // 获取 IP 地理位置
-          const geoInfo = await getGeoIPInfo(ip)
-          if (!geoInfo.country_code) {
+          const countryCode = await getIPCountryCode(ip)
+          if (!countryCode) {
             failCount++
             continue
           }
 
           // 转换为旗帜 emoji
-          const flag = countryCodeToFlag(geoInfo.country_code)
+          const flag = countryCodeToFlag(countryCode)
           if (!flag) {
             failCount++
             continue
@@ -2263,14 +2262,14 @@ function NodesPage() {
         }
 
         // 获取 IP 地理位置
-        const geoInfo = await getGeoIPInfo(ip)
-        if (!geoInfo.country_code) {
+        const countryCode = await getIPCountryCode(ip)
+        if (!countryCode) {
           toast.error('获取地理位置失败')
           return
         }
 
         // 转换为旗帜 emoji
-        const flag = countryCodeToFlag(geoInfo.country_code)
+        const flag = countryCodeToFlag(countryCode)
         if (!flag) {
           toast.error('无法生成旗帜 emoji')
           return
@@ -2300,7 +2299,8 @@ function NodesPage() {
         toast.success('已添加地区 emoji')
       } catch (error) {
         console.error('Failed to add emoji:', error)
-        toast.error('添加 emoji 失败')
+        const reason = (error as { response?: { data?: { error?: string } } }).response?.data?.error
+        toast.error(reason || '添加 emoji 失败')
       } finally {
         setAddingEmojiForNode(null)
       }

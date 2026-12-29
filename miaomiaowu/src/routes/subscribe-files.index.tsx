@@ -50,8 +50,7 @@ import {
 
 export const Route = createFileRoute('/subscribe-files/')({
   beforeLoad: () => {
-    const token = useAuthStore.getState().auth.accessToken
-    if (!token) {
+    if (!useAuthStore.getState().auth.signedIn) {
       throw redirect({ to: '/' })
     }
   },
@@ -305,7 +304,7 @@ function SubscribeFilesPage() {
       const response = await api.get('/api/user/config')
       return response.data as { template_version: string }
     },
-    enabled: Boolean(auth.accessToken),
+    enabled: auth.signedIn,
     staleTime: 5 * 60 * 1000,
   })
   const templateVersion = userConfig?.template_version || 'v2'
@@ -317,7 +316,7 @@ function SubscribeFilesPage() {
       const response = await api.get('/api/admin/provider-groups')
       return (response.data?.groups ?? []) as Array<{ id: string; name: string; providers: string[] }>
     },
-    enabled: Boolean(auth.accessToken),
+    enabled: auth.signedIn,
     staleTime: 30_000,
     retry: false,
   })
@@ -478,7 +477,7 @@ function SubscribeFilesPage() {
       const response = await api.get('/api/admin/subscribe-files')
       return response.data as { files: SubscribeFile[] }
     },
-    enabled: Boolean(auth.accessToken),
+    enabled: auth.signedIn,
   })
 
   const files = filesData?.files ?? []
@@ -493,7 +492,7 @@ function SubscribeFilesPage() {
         probe_total?: { limit_gb: number; used_gb: number }
       }
     },
-    enabled: Boolean(auth.accessToken),
+    enabled: auth.signedIn,
     refetchInterval: 5 * 60 * 1000,
   })
   const subscribeTrafficMap = useMemo(() => {
@@ -514,7 +513,7 @@ function SubscribeFilesPage() {
       const response = await api.get('/api/admin/template-v3')
       return response.data as { templates: Array<{ name: string; filename: string }> }
     },
-    enabled: Boolean(auth.accessToken),
+    enabled: auth.signedIn,
   })
 
   const v3Templates = templatesData?.templates ?? []
@@ -526,7 +525,7 @@ function SubscribeFilesPage() {
       const response = await api.get('/api/admin/templates')
       return response.data as { templates: V2UserTemplate[] }
     },
-    enabled: Boolean(auth.accessToken) && aggregateDialogOpen,
+    enabled: auth.signedIn && aggregateDialogOpen,
   })
   const v2UserTemplates = v2TemplatesData?.templates ?? []
 
@@ -537,7 +536,7 @@ function SubscribeFilesPage() {
       const response = await api.get('/api/user/external-subscriptions')
       return response.data as ExternalSubscription[]
     },
-    enabled: Boolean(auth.accessToken),
+    enabled: auth.signedIn,
   })
 
   const externalSubs = externalSubsData ?? []
@@ -549,7 +548,7 @@ function SubscribeFilesPage() {
       const response = await api.get('/api/admin/external-subscriptions/vault-status')
       return response.data as { configured: boolean }
     },
-    enabled: Boolean(auth.accessToken),
+    enabled: auth.signedIn,
     retry: false,
   })
   const vaultConfigured = Boolean(vaultStatusData?.configured)
@@ -808,7 +807,7 @@ function SubscribeFilesPage() {
       const response = await api.get('/api/user/token')
       return response.data as { token: string }
     },
-    enabled: Boolean(auth.accessToken),
+    enabled: auth.signedIn,
   })
   const userToken = userTokenData?.token ?? ''
 
@@ -819,7 +818,7 @@ function SubscribeFilesPage() {
       const response = await api.get('/api/user/config')
       return response.data as { enable_proxy_provider: boolean }
     },
-    enabled: Boolean(auth.accessToken),
+    enabled: auth.signedIn,
   })
   const enableProxyProvider = userConfigData?.enable_proxy_provider ?? false
 
@@ -830,7 +829,7 @@ function SubscribeFilesPage() {
       const response = await api.get('/api/user/proxy-provider-configs')
       return response.data as ProxyProviderConfig[]
     },
-    enabled: Boolean(auth.accessToken && enableProxyProvider),
+    enabled: Boolean(auth.signedIn && enableProxyProvider),
   })
   const proxyProviderConfigs = proxyProviderConfigsData ?? []
 
@@ -845,7 +844,7 @@ function SubscribeFilesPage() {
         }
       }
     },
-    enabled: Boolean(auth.accessToken),
+    enabled: auth.signedIn,
   })
   const probeServers = probeConfigData?.config?.servers ?? []
 
@@ -856,7 +855,7 @@ function SubscribeFilesPage() {
       const response = await api.get('/api/admin/nodes')
       return response.data as { nodes: Array<{ id: number; node_name: string; tag: string; tags: string[] }> }
     },
-    enabled: Boolean(auth.accessToken),
+    enabled: auth.signedIn,
   })
 
   const { data: customRulesData } = useQuery({
@@ -1666,7 +1665,7 @@ function SubscribeFilesPage() {
         latest_version: number
       }
     },
-    enabled: Boolean(editingFile && auth.accessToken),
+    enabled: Boolean(editingFile && auth.signedIn),
     refetchOnWindowFocus: false,
   })
 
@@ -1678,7 +1677,7 @@ function SubscribeFilesPage() {
       const response = await api.get(`/api/admin/subscribe-files/${encodeURIComponent(editingConfigFile.filename)}/content`)
       return response.data as { content: string }
     },
-    enabled: Boolean(editingConfigFile && auth.accessToken),
+    enabled: Boolean(editingConfigFile && auth.signedIn),
     refetchOnWindowFocus: false,
   })
 
@@ -1689,7 +1688,7 @@ function SubscribeFilesPage() {
       const response = await api.get('/api/admin/nodes')
       return response.data as { nodes: Array<{ id: number; node_name: string; tag?: string }> }
     },
-    enabled: Boolean(editNodesDialogOpen && auth.accessToken),
+    enabled: Boolean(editNodesDialogOpen && auth.signedIn),
     refetchOnWindowFocus: false,
   })
 
@@ -1707,7 +1706,7 @@ function SubscribeFilesPage() {
         node_order: number[]
       }
     },
-    enabled: Boolean(auth.accessToken),
+    enabled: auth.signedIn,
   })
 
   // 查询配置文件内容（编辑节点用）
@@ -1718,7 +1717,7 @@ function SubscribeFilesPage() {
       const response = await api.get(`/api/admin/subscribe-files/${encodeURIComponent(editingNodesFile.filename)}/content`)
       return response.data as { content: string }
     },
-    enabled: Boolean(editingNodesFile && auth.accessToken),
+    enabled: Boolean(editingNodesFile && auth.signedIn),
     refetchOnWindowFocus: false,
   })
 

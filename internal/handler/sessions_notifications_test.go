@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -56,11 +57,11 @@ func TestSessionConcurrencyLimitAndRevoke(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("login failed: %d %s", rec.Code, rec.Body.String())
 		}
-		var out loginResponse
-		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
-			t.Fatalf("decode login: %v", err)
+		cookies := rec.Result().Cookies()
+		if len(cookies) != 1 || !cookies[0].HttpOnly || strings.Contains(rec.Body.String(), cookies[0].Value) {
+			t.Fatalf("令牌只能出现在 HttpOnly Cookie 里: %v %s", cookies, rec.Body.String())
 		}
-		return out.Token
+		return cookies[0].Value
 	}
 
 	t1 := login("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/131.0", "1.1.1.1")

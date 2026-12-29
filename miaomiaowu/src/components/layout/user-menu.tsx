@@ -45,7 +45,7 @@ export function UserMenu() {
   const { data: profile } = useQuery({
     queryKey: ['profile'],
     queryFn: profileQueryFn,
-    enabled: Boolean(auth.accessToken),
+    enabled: auth.signedIn,
     staleTime: 5 * 60 * 1000,
   })
 
@@ -62,7 +62,7 @@ export function UserMenu() {
         duration?: string
       }
     },
-    enabled: Boolean(auth.accessToken),
+    enabled: auth.signedIn,
     refetchInterval: (query) => {
       return query.state.data?.enabled ? 5000 : false
     },

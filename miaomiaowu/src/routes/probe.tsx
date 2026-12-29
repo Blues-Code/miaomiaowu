@@ -87,8 +87,7 @@ const TRAFFIC_METHODS = [
 // @ts-ignore - simple route definition retained
 export const Route = createFileRoute('/probe')({
   beforeLoad: () => {
-    const token = useAuthStore.getState().auth.accessToken
-    if (!token) {
+    if (!useAuthStore.getState().auth.signedIn) {
       throw redirect({ to: '/' })
     }
   },
@@ -115,7 +114,7 @@ function ProbeManagePage() {
   const { data: profile, isLoading: profileLoading } = useQuery({
     queryKey: ['profile'],
     queryFn: profileQueryFn,
-    enabled: Boolean(auth.accessToken),
+    enabled: auth.signedIn,
     staleTime: 5 * 60 * 1000,
   })
 
@@ -127,7 +126,7 @@ function ProbeManagePage() {
       const response = await api.get('/api/admin/probe-config')
       return response.data as { config: ProbeConfigResponse }
     },
-    enabled: Boolean(auth.accessToken && isAdmin && source),
+    enabled: Boolean(auth.signedIn && isAdmin && source),
     staleTime: 5 * 60 * 1000,
   })
 

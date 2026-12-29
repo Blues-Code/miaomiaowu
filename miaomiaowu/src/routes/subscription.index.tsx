@@ -86,8 +86,7 @@ import uriIcon from '@/assets/icons/uri-color.svg'
 
 export const Route = createFileRoute('/subscription/')({
   beforeLoad: () => {
-    const token = useAuthStore.getState().auth.accessToken
-    if (!token) {
+    if (!useAuthStore.getState().auth.signedIn) {
       throw redirect({ to: '/' })
     }
   },
@@ -607,7 +606,7 @@ function SubscriptionPage() {
         user_short_code: string
       }
     },
-    enabled: Boolean(auth.accessToken && profile?.username),
+    enabled: Boolean(auth.signedIn && profile?.username),
     staleTime: 60 * 1000,
   })
 
@@ -633,7 +632,7 @@ function SubscriptionPage() {
       const response = await api.get('/api/user/token')
       return response.data as { token: string }
     },
-    enabled: Boolean(auth.accessToken),
+    enabled: auth.signedIn,
     staleTime: 5 * 60 * 1000,
   })
   const userToken = tokenData?.token ?? ''
@@ -657,7 +656,7 @@ function SubscriptionPage() {
   })
 
   const { data: mobileDevicesData } = useMobileDevices(
-    Boolean(auth.accessToken && profile),
+    Boolean(auth.signedIn && profile),
     mobileScope
   )
   const rawMobileDevices = mobileDevicesData ?? []
@@ -684,7 +683,7 @@ function SubscriptionPage() {
         bans: (banRes.data?.bans ?? []) as Array<{ ip: string }>,
       }
     },
-    enabled: Boolean(auth.accessToken && profile?.is_admin),
+    enabled: Boolean(auth.signedIn && profile?.is_admin),
     staleTime: 60 * 1000,
   })
 

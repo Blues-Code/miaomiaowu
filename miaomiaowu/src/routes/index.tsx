@@ -26,8 +26,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 // @ts-ignore - retained simple route definition
 export const Route = createFileRoute('/')({
   beforeLoad: () => {
-    const token = useAuthStore.getState().auth.accessToken
-    if (!token) {
+    if (!useAuthStore.getState().auth.signedIn) {
       throw redirect({ to: '/login' })
     }
   },
@@ -58,7 +57,7 @@ function ProbeDashboard() {
     },
     staleTime: 5 * 60 * 1000,
     refetchInterval: 5 * 60 * 1000,
-    enabled: Boolean(auth.accessToken),
+    enabled: auth.signedIn,
   })
 
   const metrics = useMemo(() => data?.metrics ?? {}, [data?.metrics])
