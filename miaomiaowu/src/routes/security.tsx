@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { createFileRoute, Link, redirect } from '@tanstack/react-router'
 import {
@@ -19,7 +19,6 @@ import {
   Laptop,
   Lock,
   Maximize2,
-  Minimize2,
   Radar,
   RefreshCw,
   RotateCcw,
@@ -52,6 +51,7 @@ import { profileQueryFn } from '@/lib/profile'
 import { useAuthStore } from '@/stores/auth-store'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { SecurityCommandScreen } from '@/components/security-command-screen'
 import s from './security.module.css'
 
 export const Route = createFileRoute('/security')({
@@ -538,27 +538,9 @@ function SecurityIntelligencePage() {
   const [hoveredHeatCell, setHoveredHeatCell] = useState<HeatmapCell | null>(null)
   const [dispatchingKey, setDispatchingKey] = useState<string>('')
   const [tvMode, setTvMode] = useState(false)
-  const [clockText, setClockText] = useState(() =>
-    new Date().toLocaleTimeString('zh-CN', { hour12: false }),
-  )
   const [hoveredTrack, setHoveredTrack] = useState<string>('')
   const [expandedDev, setExpandedDev] = useState<string>('')
   const [selectedSnapByDev, setSelectedSnapByDev] = useState<Record<string, number>>({})
-
-  useEffect(() => {
-    if (!tvMode) return
-    const tick = window.setInterval(() => {
-      setClockText(new Date().toLocaleTimeString('zh-CN', { hour12: false }))
-    }, 1000)
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setTvMode(false)
-    }
-    window.addEventListener('keydown', onKey)
-    return () => {
-      window.clearInterval(tick)
-      window.removeEventListener('keydown', onKey)
-    }
-  }, [tvMode])
 
   const enterTvMode = () => {
     setTvMode(true)
@@ -2822,151 +2804,38 @@ function SecurityIntelligencePage() {
         )}
       </section>
 
-      {/* ==================== 7. Full-Screen Command Cockpit (TV Mode) ==================== */}
+      {/* ==================== 7. Full-Network Live NOC Command Screen (TV Mode) ==================== */}
       {tvMode && (
-        <div className={s.tvOverlay} role='dialog' aria-label='安全与流量全局指挥大屏'>
-          <div className={s.tvHeader}>
-            <div className={s.tvTitleWrap}>
-              <span className={s.liveBadge}>
-                <span className={s.pulseDot} />
-                LIVE · 30s 自动刷新
-              </span>
-              <span className={s.tvTitle}>灵域 CLOUDREALM · 全局安全与双轨流量指挥大屏</span>
-              <span className='text-xs text-slate-400'>
-                {selectedOwner ? `@${selectedOwner}` : isAdmin ? '全部成员' : `@${profile?.username || ''}`} ·{' '}
-                {summary?.deviceCount || 0} 台遥测设备
-              </span>
-            </div>
-            <div className='flex items-center gap-2.5'>
-              <span className={s.tvClock}>{clockText}</span>
-              <Button
-                type='button'
-                variant='outline'
-                size='sm'
-                className='h-8 border-slate-700 bg-slate-900/70 text-slate-200 hover:bg-slate-800'
-                onClick={exitTvMode}
-              >
-                <Minimize2 className='size-3.5' />
-                退出大屏 (Esc)
-              </Button>
-            </div>
-          </div>
-
-          <div className={s.tvKpiStrip}>
-            <div className={s.tvCard}>
-              <span className='text-xs font-semibold text-slate-400'>采样请求与双轨总流量</span>
-              <span className={s.tvKpiNum}>{fmtNum(summary?.totalHits)}</span>
-              <span className={s.tvKpiMeta}>
-                总计 {fmtBytes((summary?.totalUpload || 0) + (summary?.totalDownload || 0))} · 家宽 {fmtBytes(guardBytes)}
-              </span>
-            </div>
-            <div className={s.tvCard}>
-              <span className='text-xs font-semibold text-slate-400'>极速单跳省流卸载率</span>
-              <span className={s.tvKpiNum} style={{ color: '#38bdf8' }}>{offloadPct}%</span>
-              <span className={s.tvKpiMeta}>
-                极速承载 {fmtBytes(fastBytes)} · 替家宽分担大流量
-              </span>
-            </div>
-            <div className={s.tvCard}>
-              <span className='text-xs font-semibold text-slate-400'>住宅出口 IPPure 纯净度</span>
-              <span className={s.tvKpiNum} style={{ color: fraudColor }}>
-                {latestValidIPPure ? `${fraudScore}/100` : '—'}
-              </span>
-              <span className={s.tvKpiMeta}>
-                {latestValidIPPure
-                  ? `${latestChk!.exitIP} · ${latestChk!.grade} · DNSBL ${latestChk!.dnsblListed}/${latestChk!.dnsblTotal}`
-                  : '等待设备上报体检快照'}
-              </span>
-            </div>
-            <div className={s.tvCard}>
-              <span className='text-xs font-semibold text-slate-400'>AI 全生态家宽锁死率</span>
-              <span className={s.tvKpiNum} style={{ color: '#34d399' }}>
-                {aiGuardPct === null ? '—' : `${aiGuardPct}%`}
-              </span>
-              <span className={s.tvKpiMeta}>
-                AI 请求 {fmtNum(aiTotalHits)} 次 · Claude 偏离拦截 {fmtNum(summary?.claudeIntercepted)} 次
-              </span>
-            </div>
-          </div>
-
-          <div className={s.tvMainGrid}>
-            <div className={s.tvCard}>
-              <div className={s.tvCardHead}>
-                <span>多源双轨实时能量流向拓扑</span>
-                <span className='text-xs font-semibold text-sky-400'>
-                  固定家宽 {fmtBytes(guardBytes)} · 极速单跳 {fmtBytes(fastBytes)} · 直连 {fmtBytes(directBytes)}
-                </span>
-              </div>
-              {renderEnergySankey(true)}
-            </div>
-
-            <div className={s.tvCard}>
-              <div className={s.tvCardHead}>
-                <span>{isAdmin ? '成员家宽消耗与省流排行' : 'AI 生态护航实时状态'}</span>
-                <span className='text-xs text-slate-400'>按家宽流量倒序</span>
-              </div>
-              <div className='flex flex-col gap-2'>
-                {(isAdmin ? sortedMembers.slice(0, 6) : []).map((u, idx) => (
-                  <div key={u.owner} className={s.tvRow}>
-                    <span className='flex items-center gap-2 font-bold text-slate-100'>
-                      <span className={s.rankBadge} data-rank={idx + 1}>{idx + 1}</span>
-                      @{u.owner}
-                      <span className='text-[11px] font-normal text-slate-400'>{u.deviceCount}台</span>
-                    </span>
-                    <span className='font-mono text-xs text-emerald-400'>家宽 {fmtBytes(u.guardBytes)}</span>
-                    <span className='font-mono text-xs text-sky-400'>省流 {u.offloadPct ?? 0}%</span>
-                  </div>
-                ))}
-                {aiList.filter((a) => a.hits > 0).slice(0, 5).map((ai) => (
-                  <div key={ai.id} className={s.tvRow}>
-                    <span className='font-semibold text-slate-200'>{ai.name}</span>
-                    <span className='font-mono text-xs text-slate-300'>{fmtNum(ai.hits)} 次 · {fmtBytes(ai.bytes)}</span>
-                    <span className='font-mono text-xs font-bold' style={{ color: (ai.guardCoveragePct ?? 0) >= 99.5 ? '#34d399' : '#fbbf24' }}>
-                      家宽 {ai.guardCoveragePct ?? 0}%
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          <div className={s.tvBottomGrid}>
-            <div className={s.tvCard}>
-              <div className={s.tvCardHead}>
-                <span>家宽大流量 Top 5 监控</span>
-                <span className='text-xs text-amber-400'>实时带宽热点</span>
-              </div>
-              <div className='flex flex-col gap-2'>
-                {(data?.heavyGuardDomains || []).slice(0, 5).map((h) => (
-                  <div key={h.host} className={s.tvRow}>
-                    <span className='truncate font-mono text-xs text-slate-100'>{h.host}</span>
-                    <span className='shrink-0 font-mono text-xs font-bold text-emerald-400'>{fmtBytes(h.bytes)}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            <div className={s.tvCard}>
-              <div className={s.tvCardHead}>
-                <span>主动预警 & 最新安全审计</span>
-                <span className='text-xs text-slate-400'>{data?.alerts?.length || 0} 条活跃预警</span>
-              </div>
-              <div className='flex flex-col gap-2'>
-                {(data?.alerts || []).map((al) => (
-                  <div key={al.id} className={s.tvRow} style={{ borderColor: al.level === 'critical' ? 'rgba(239,68,68,0.45)' : 'rgba(245,158,11,0.4)' }}>
-                    <span className='font-semibold text-amber-300'>{al.title}</span>
-                  </div>
-                ))}
-                {(data?.recentEvents || []).slice(0, 4).map((ev, i) => (
-                  <div key={`${ev.time}-${i}`} className={s.tvRow}>
-                    <span className='truncate text-slate-200'>{ev.title} <span className='text-slate-400'>({ev.deviceLabel})</span></span>
-                    <span className='shrink-0 font-mono text-[11px] text-slate-400'>{fmtTime(ev.time)}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        </div>
+        <SecurityCommandScreen
+          onClose={exitTvMode}
+          isAdmin={isAdmin}
+          username={profile?.username || ''}
+          guardBytes={guardBytes}
+          fastBytes={fastBytes}
+          directBytes={directBytes}
+          guardHits={guardHits}
+          fastHits={fastTk.hits}
+          directHits={directTk.hits}
+          offloadPct={offloadPct}
+          fraudScore={fraudScore}
+          fraudColor={fraudColor}
+          latestExitIP={latestChk?.exitIP || ''}
+          latestGrade={latestChk?.grade || ''}
+          latestDnsblText={
+            latestValidIPPure && latestChk
+              ? `DNSBL ${latestChk.dnsblListed}/${latestChk.dnsblTotal}`
+              : '待核验'
+          }
+          aiGuardPct={aiGuardPct}
+          aiTotalHits={aiTotalHits}
+          deviationHighRisk={deviationBreakdown.highRisk}
+          deviationTotal={deviationBreakdown.total}
+          aiList={aiList}
+          heavyGuardDomains={data?.heavyGuardDomains || []}
+          heavyFastDomains={data?.heavyFastDomains || []}
+          alerts={data?.alerts || []}
+          recentEvents={data?.recentEvents || []}
+        />
       )}
     </div>
   )
