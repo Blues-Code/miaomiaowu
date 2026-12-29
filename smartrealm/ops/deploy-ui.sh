@@ -60,7 +60,11 @@ PY
 echo "=== 4. Atomic deploy to $SSH_HOST:$REMOTE_ROOT ==="
 TAR="/tmp/smartrealm-ui-release-$$.tgz"
 trap 'rm -f "$TAR"' EXIT
-COPYFILE_DISABLE=1 tar -C "$STAGE_DIR" -czf "$TAR" .
+TAR_CREATE_FLAGS=(--no-xattrs)
+if tar --help 2>&1 | grep -q -- '--no-mac-metadata'; then
+  TAR_CREATE_FLAGS+=(--no-mac-metadata)
+fi
+COPYFILE_DISABLE=1 tar "${TAR_CREATE_FLAGS[@]}" -C "$STAGE_DIR" -czf "$TAR" .
 scp -o ConnectTimeout=10 "$TAR" "$SSH_HOST:/tmp/smartrealm-ui-release.tgz"
 ssh -o ConnectTimeout=10 "$SSH_HOST" "
   set -e

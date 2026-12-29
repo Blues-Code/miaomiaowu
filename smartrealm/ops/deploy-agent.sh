@@ -51,7 +51,11 @@ echo "Package: $version ($OUT_DIR)"
 if [ "$mode" = --package ]; then exit 0; fi
 if [ "$mode" = --stage ]; then
   cd "$OUT_DIR"
-  COPYFILE_DISABLE=1 tar -czf - smartrealm-agent-* install.sh install.ps1 upgrade.sh upgrade.ps1 SHA256SUMS.txt SHA256SUMS.txt.sig |
+TAR_CREATE_FLAGS=(--no-xattrs)
+if tar --help 2>&1 | grep -q -- '--no-mac-metadata'; then
+  TAR_CREATE_FLAGS+=(--no-mac-metadata)
+fi
+  COPYFILE_DISABLE=1 tar "${TAR_CREATE_FLAGS[@]}" -czf - smartrealm-agent-* install.sh install.ps1 upgrade.sh upgrade.ps1 SHA256SUMS.txt SHA256SUMS.txt.sig |
     ssh -T "$SSH_HOST" "set -eu
       install -d -m 755 /srv/smartrealm-releases
       install -d -m 2775 -g smartrealm-monitor /srv/smartrealm-channel
@@ -75,7 +79,11 @@ fi
 echo "=== 3. Atomic publish to $SSH_HOST:$REMOTE_DIR ==="
 TAR="/tmp/smartrealm-agent-release-$$.tgz"
 trap 'rm -f "$TAR"' EXIT
-COPYFILE_DISABLE=1 tar -C "$OUT_DIR" -czf "$TAR" .
+TAR_CREATE_FLAGS=(--no-xattrs)
+if tar --help 2>&1 | grep -q -- '--no-mac-metadata'; then
+  TAR_CREATE_FLAGS+=(--no-mac-metadata)
+fi
+COPYFILE_DISABLE=1 tar "${TAR_CREATE_FLAGS[@]}" -C "$OUT_DIR" -czf "$TAR" .
 scp -o ConnectTimeout=10 "$TAR" "$SSH_HOST:/tmp/smartrealm-agent-release.tgz"
 ssh -o ConnectTimeout=10 "$SSH_HOST" "
   set -e

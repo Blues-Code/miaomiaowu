@@ -105,7 +105,7 @@ PLIST
   # Also archive the pre-signed 灵域.app bundle for macOS hot-upgrades so target Macs
   # swap the signed bundle atomically without ever re-signing ad-hoc (preserving TCC forever).
   APP_TAR="$DIST/smartrealm-app-darwin-${arch}.tar.gz"
-  COPYFILE_DISABLE=1 tar -C "$STAGE" -czf "$APP_TAR" "灵域.app"
+  COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -C "$STAGE" -czf "$APP_TAR" "灵域.app"
 
   # Add /Applications drag-and-drop shortcut inside the DMG
   ln -s /Applications "$STAGE/Applications"

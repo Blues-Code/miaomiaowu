@@ -64,10 +64,15 @@ go run "$SCRIPT_DIR/sign-release.go" -sign -key "$SIGNING_KEY" -in "$DIST_DIR/SH
 go run "$SCRIPT_DIR/sign-release.go" -verify -pubhex "$EMBEDDED_PUB" -in "$DIST_DIR/SHA256SUMS.txt" -sig "$DIST_DIR/SHA256SUMS.txt.sig"
 chmod 644 "$DIST_DIR/SHA256SUMS.txt" "$DIST_DIR/SHA256SUMS.txt.sig"
 
+TAR_CREATE_FLAGS=(--no-xattrs)
+if tar --help 2>&1 | grep -q -- '--no-mac-metadata'; then
+  TAR_CREATE_FLAGS+=(--no-mac-metadata)
+fi
+
 echo "=== [5/7] Publish $VERSION + installers to primary ($SSH_HOST) & prune old releases (keep $KEEP_RELEASES) ==="
 (
   cd "$DIST_DIR"
-  COPYFILE_DISABLE=1 tar -czf - smartrealm-agent-* smartrealm-app-darwin-*.tar.gz install.sh install.ps1 upgrade.sh upgrade.ps1 release-notes.json SHA256SUMS.txt SHA256SUMS.txt.sig
+  COPYFILE_DISABLE=1 tar "${TAR_CREATE_FLAGS[@]}" -czf - smartrealm-agent-* smartrealm-app-darwin-*.tar.gz install.sh install.ps1 upgrade.sh upgrade.ps1 release-notes.json SHA256SUMS.txt SHA256SUMS.txt.sig
 ) | ssh -T "$SSH_HOST" "set -eu
   install -d -m 755 /srv/smartrealm-releases
   cd /srv/smartrealm-releases
@@ -113,7 +118,7 @@ PY
 # Sync desktop DMG & Windows Setup installers to primary /srv/smartrealm-core
 (
   cd "$APPS_DIR"
-  COPYFILE_DISABLE=1 tar -czf - CloudRealm-macOS-arm64.dmg CloudRealm-macOS-amd64.dmg CloudRealm-Windows-x64-Setup.exe CloudRealm-Windows-x64.exe
+  COPYFILE_DISABLE=1 tar "${TAR_CREATE_FLAGS[@]}" -czf - CloudRealm-macOS-arm64.dmg CloudRealm-macOS-amd64.dmg CloudRealm-Windows-x64-Setup.exe CloudRealm-Windows-x64.exe
 ) | ssh -T "$SSH_HOST" "set -eu
   install -d -m 755 /srv/smartrealm-core
   tar --no-same-owner -xzf - -C /srv/smartrealm-core
@@ -130,7 +135,7 @@ if [ -n "$CN_SSH_HOST" ]; then
     shift 2
     local attempt=1
     while [ "$attempt" -le 3 ]; do
-      if (cd "$src_dir" && COPYFILE_DISABLE=1 tar -czf - "$@") | ssh -T -o ConnectTimeout=15 -o ServerAliveInterval=15 "$CN_SSH_HOST" "$remote_cmd"; then
+      if (cd "$src_dir" && COPYFILE_DISABLE=1 tar "${TAR_CREATE_FLAGS[@]}" -czf - "$@") | ssh -T -o ConnectTimeout=15 -o ServerAliveInterval=15 "$CN_SSH_HOST" "$remote_cmd"; then
         return 0
       fi
       echo "  [retry $attempt/3] CN mirror transfer interrupted; retrying in 3s..." >&2
