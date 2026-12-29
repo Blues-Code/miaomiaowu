@@ -1334,7 +1334,7 @@ function SecurityIntelligencePage() {
               size='sm'
               className={`h-[33px] rounded-[10px] ${s.tvBtn}`}
               onClick={enterTvMode}
-              title='进入全屏深色指挥大屏（适合副屏/投屏常驻，按 Esc 退出）'
+              title='进入全屏实时指挥大屏（跟随当前站点主题，按 Esc 退出）'
             >
               <Maximize2 className='size-3.5' />
               大屏模式

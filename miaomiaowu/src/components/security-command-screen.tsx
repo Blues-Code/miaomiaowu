@@ -322,7 +322,7 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
     {
       key: 'guard',
       y: 34,
-      color: '#34d399',
+      color: 'var(--sr-teal, #0d9488)',
       title: `固定家宽 · ${props.latestExitIP || SR_TARGET_IP}`,
       sub: `${fmtBytes(props.guardBytes)} · 实时 ${liveTrackStats.guard} 条 · IPPure ${props.fraudScore >= 0 ? props.fraudScore : '—'}`,
       active: props.guardBytes > 0 || liveTrackStats.guard > 0,
@@ -330,7 +330,7 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
     {
       key: 'fast',
       y: 122,
-      color: '#38bdf8',
+      color: 'var(--primary)',
       title: `极速单跳直出 SR-FAST`,
       sub: `${fmtBytes(props.fastBytes)} · 实时 ${liveTrackStats.fast} 条 · 省流 ${props.offloadPct}%`,
       active: props.fastBytes > 0 || liveTrackStats.fast > 0,
@@ -338,7 +338,7 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
     {
       key: 'direct',
       y: 210,
-      color: '#a78bfa',
+      color: 'var(--chart-4, #6d4fc2)',
       title: `国内 / 局域网直连 DIRECT`,
       sub: `${fmtBytes(props.directBytes)} · 实时 ${liveTrackStats.direct} 条 · 零绕路`,
       active: props.directBytes > 0 || liveTrackStats.direct > 0,
@@ -346,7 +346,7 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
     {
       key: 'reject',
       y: 298,
-      color: '#fbbf24',
+      color: 'var(--sr-amber, #d97706)',
       title: `网络锁拦截 & 自愈回拉`,
       sub: `高危 ${props.deviationHighRisk} · 累计 ${props.deviationTotal} · 实时阻断 ${liveTrackStats.reject}`,
       active: props.deviationTotal > 0 || liveTrackStats.reject > 0,
@@ -362,7 +362,7 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
         key: 'dst-claude',
         fromExit: 'guard',
         y: 28,
-        color: '#34d399',
+        color: 'var(--sr-teal, #0d9488)',
         title: 'Claude / Anthropic',
         sub: `${fmtNum(claude?.hits)} 次 · ${fmtBytes(claude?.bytes)} · 家宽 ${claude?.guardCoveragePct ?? 100}%`,
       },
@@ -370,7 +370,7 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
         key: 'dst-openai',
         fromExit: 'guard',
         y: 100,
-        color: '#2dd4bf',
+        color: '#0d9488',
         title: 'ChatGPT / OpenAI',
         sub: `${fmtNum(openai?.hits)} 次 · ${fmtBytes(openai?.bytes)} · 家宽 ${openai?.guardCoveragePct ?? 100}%`,
       },
@@ -378,7 +378,7 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
         key: 'dst-global',
         fromExit: 'fast',
         y: 172,
-        color: '#38bdf8',
+        color: 'var(--primary)',
         title: '海外极速 · Google / GitHub / CDN',
         sub: `极速承载 ${fmtBytes(props.fastBytes)} · Gemini ${fmtNum(gemini?.hits)} 次`,
       },
@@ -386,7 +386,7 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
         key: 'dst-cn',
         fromExit: 'direct',
         y: 244,
-        color: '#a78bfa',
+        color: 'var(--chart-4, #6d4fc2)',
         title: '国内直连 & Mesh 内网',
         sub: `直连 ${fmtBytes(props.directBytes)} · ${fmtNum(props.directHits)} 次`,
       },
@@ -394,7 +394,7 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
         key: 'dst-audit',
         fromExit: 'reject',
         y: 316,
-        color: '#fbbf24',
+        color: 'var(--sr-amber, #d97706)',
         title: '第三方遥测审计 & 自动回拉',
         sub: `已纳管风控遥测 · 高危偏离 ${props.deviationHighRisk} 次`,
       },
@@ -440,7 +440,7 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
             type='button'
             variant='outline'
             size='sm'
-            className='h-8 border-slate-700 bg-slate-900/80 text-slate-200 hover:bg-slate-800'
+            className='h-8 rounded-[9px]'
             onClick={props.onClose}
           >
             <Minimize2 className='size-3.5' />
@@ -454,9 +454,9 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
         <div className={s.kpiCard}>
           <span className={s.kpiLabel}>
             <span>全网实时吞吐速率</span>
-            <Activity className='size-3.5 text-sky-400' />
+            <Activity className='size-3.5 text-primary' />
           </span>
-          <span className={s.kpiValue} style={{ color: '#38bdf8' }}>
+          <span className={s.kpiValue} style={{ color: 'var(--primary)' }}>
             ↓ {fmtRate(liveTotalRateDown)}
           </span>
           <span className={s.kpiSub}>
@@ -467,10 +467,10 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
         <div className={s.kpiCard}>
           <span className={s.kpiLabel}>
             <span>全车队终端与总流量</span>
-            <Laptop className='size-3.5 text-emerald-400' />
+            <Laptop className='size-3.5 text-emerald-600 dark:text-emerald-400' />
           </span>
           <span className={s.kpiValue}>
-            {fleet.onlineCount} <span className='text-sm font-semibold text-slate-400'>/ {fleet.totalCount} 在线</span>
+            {fleet.onlineCount} <span className='text-sm font-semibold text-muted-foreground'>/ {fleet.totalCount} 在线</span>
           </span>
           <span className={s.kpiSub}>
             全网历史累计 {fmtBytes(fleet.fleetTotalBytes)} · 域名采样 {fmtBytes(props.guardBytes + props.fastBytes + props.directBytes)}
@@ -480,9 +480,9 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
         <div className={s.kpiCard}>
           <span className={s.kpiLabel}>
             <span>全网三轨分流占比</span>
-            <Waypoints className='size-3.5 text-sky-400' />
+            <Waypoints className='size-3.5 text-primary' />
           </span>
-          <span className={s.kpiValue} style={{ color: '#34d399' }}>
+          <span className={s.kpiValue} style={{ color: 'var(--sr-teal, #0d9488)' }}>
             极速省流 {props.offloadPct}%
           </span>
           <span className={s.kpiSub}>
@@ -493,7 +493,7 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
         <div className={s.kpiCard}>
           <span className={s.kpiLabel}>
             <span>固定住宅出口纯净度</span>
-            <Globe className='size-3.5 text-emerald-400' />
+            <Globe className='size-3.5 text-emerald-600 dark:text-emerald-400' />
           </span>
           <span className={s.kpiValue} style={{ color: props.fraudColor }}>
             {props.fraudScore >= 0 ? `${props.fraudScore}/100` : '—'}
@@ -506,9 +506,9 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
         <div className={s.kpiCard}>
           <span className={s.kpiLabel}>
             <span>AI 护航 & 实时连接数</span>
-            <Cpu className='size-3.5 text-amber-400' />
+            <Cpu className='size-3.5 text-amber-600 dark:text-amber-400' />
           </span>
-          <span className={s.kpiValue} style={{ color: '#34d399' }}>
+          <span className={s.kpiValue} style={{ color: 'var(--sr-teal, #0d9488)' }}>
             {props.aiGuardPct === null ? '—' : `${props.aiGuardPct}%`}
           </span>
           <span className={s.kpiSub}>
@@ -521,24 +521,24 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
       <section className={s.panel}>
         <div className={s.panelHead}>
           <span className={s.panelTitle}>
-            <Radar className='size-4 text-sky-400' />
+            <Radar className='size-4 text-primary' />
             全网入→出五级实时拓扑（终端入口 → 机场第一跳 → 双轨内核 → 四轨出口 → 目标服务生态）
           </span>
           <div className={s.stageLegend}>
             <span className={s.legendDot}>
-              <span className={s.legendSwatch} style={{ background: '#34d399' }} />
+              <span className={s.legendSwatch} style={{ background: 'var(--sr-teal, #0d9488)' }} />
               固定家宽 · 抗指纹
             </span>
             <span className={s.legendDot}>
-              <span className={s.legendSwatch} style={{ background: '#38bdf8' }} />
+              <span className={s.legendSwatch} style={{ background: 'var(--primary)' }} />
               极速单跳 SR-FAST
             </span>
             <span className={s.legendDot}>
-              <span className={s.legendSwatch} style={{ background: '#a78bfa' }} />
+              <span className={s.legendSwatch} style={{ background: 'var(--chart-4, #6d4fc2)' }} />
               国内直连 DIRECT
             </span>
             <span className={s.legendDot}>
-              <span className={s.legendSwatch} style={{ background: '#fbbf24' }} />
+              <span className={s.legendSwatch} style={{ background: 'var(--sr-amber, #d97706)' }} />
               网络锁拦截/自愈
             </span>
           </div>
@@ -578,7 +578,7 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
                 x={hd.x}
                 y='15'
                 textAnchor='middle'
-                fill='#64748b'
+                fill='var(--muted-foreground)'
                 fontSize='11'
                 fontWeight='800'
                 letterSpacing='0.06em'
@@ -724,15 +724,16 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
                     width='208'
                     height='52'
                     rx='11'
-                    fill='#0b1426'
-                    stroke={selected ? '#38bdf8' : dev.online ? 'rgba(52,211,153,0.45)' : 'rgba(148,163,184,0.22)'}
+                    fill='var(--sr-surface, var(--card))'
+                    stroke={selected ? 'var(--primary)' : dev.online ? 'var(--sr-teal, #0d9488)' : 'var(--border)'}
+                    strokeOpacity={selected ? 1 : dev.online ? 0.55 : 0.85}
                     strokeWidth={selected ? 1.8 : 1.1}
                   />
-                  <circle cx='25' cy={cy - 9} r='4' fill={dev.online ? '#34d399' : '#64748b'} />
-                  <text x='35' y={cy - 5} fill='#f8fafc' fontSize='12' fontWeight='700'>
+                  <circle cx='25' cy={cy - 9} r='4' fill={dev.online ? 'var(--sr-teal, #0d9488)' : 'var(--muted-foreground)'} />
+                  <text x='35' y={cy - 5} fill='var(--foreground)' fontSize='12' fontWeight='700'>
                     {dev.label.length > 17 ? dev.label.slice(0, 16) + '…' : dev.label}
                   </text>
-                  <text x='22' y={cy + 14} fill='#94a3b8' fontSize='10.2' fontWeight='600'>
+                  <text x='22' y={cy + 14} fill='var(--muted-foreground)' fontSize='10.2' fontWeight='600'>
                     {dev.online
                       ? `${dev.region || '在线'} · ↓${fmtRate(dev.rateDown)}`
                       : `离线 · 累计 ${fmtBytes(dev.totalBytes)}`}
@@ -756,15 +757,16 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
                     width='198'
                     height='50'
                     rx='11'
-                    fill='#0b1426'
-                    stroke={rn.online ? 'rgba(56,189,248,0.48)' : 'rgba(148,163,184,0.2)'}
+                    fill='var(--sr-surface, var(--card))'
+                    stroke={rn.online ? 'var(--primary)' : 'var(--border)'}
+                    strokeOpacity={rn.online ? 0.52 : 0.85}
                     strokeWidth='1.2'
                   />
-                  <circle cx='322' cy={cy - 8} r='3.8' fill={rn.online ? '#38bdf8' : '#64748b'} />
-                  <text x='332' y={cy - 4} fill='#f8fafc' fontSize='11.5' fontWeight='700'>
+                  <circle cx='322' cy={cy - 8} r='3.8' fill={rn.online ? 'var(--primary)' : 'var(--muted-foreground)'} />
+                  <text x='332' y={cy - 4} fill='var(--foreground)' fontSize='11.5' fontWeight='700'>
                     {rn.name.length > 18 ? rn.name.slice(0, 17) + '…' : rn.name}
                   </text>
-                  <text x='320' y={cy + 14} fill='#94a3b8' fontSize='10.2' fontWeight='600'>
+                  <text x='320' y={cy + 14} fill='var(--muted-foreground)' fontSize='10.2' fontWeight='600'>
                     承接 {rn.count} 台{rn.minDelay > 0 ? ` · ${rn.minDelay} ms` : ''}
                   </text>
                 </g>
@@ -778,8 +780,8 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
                 cy='190'
                 r='104'
                 fill='none'
-                stroke='#38bdf8'
-                strokeOpacity='0.20'
+                stroke='var(--primary)'
+                strokeOpacity='0.24'
                 strokeWidth='1.3'
                 strokeDasharray='8 8'
                 className={s.radarRingOuter}
@@ -789,8 +791,8 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
                 cy='190'
                 r='88'
                 fill='none'
-                stroke='#34d399'
-                strokeOpacity='0.26'
+                stroke='var(--sr-teal, #0d9488)'
+                strokeOpacity='0.30'
                 strokeWidth='1.3'
                 strokeDasharray='4 10'
                 className={s.radarRingInner}
@@ -801,24 +803,24 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
                 width='184'
                 height='136'
                 rx='20'
-                fill='#0b152a'
-                stroke='#38bdf8'
-                strokeOpacity='0.72'
+                fill='var(--sr-surface, var(--card))'
+                stroke='var(--primary)'
+                strokeOpacity='0.65'
                 strokeWidth='1.8'
               />
-              <text x='720' y='150' textAnchor='middle' fill='#38bdf8' fontSize='11' fontWeight='800' letterSpacing='0.08em'>
+              <text x='720' y='150' textAnchor='middle' fill='var(--primary)' fontSize='11' fontWeight='800' letterSpacing='0.08em'>
                 CLOUDREALM CORE
               </text>
-              <text x='720' y='176' textAnchor='middle' fill='#f8fafc' fontSize='16' fontWeight='800'>
+              <text x='720' y='176' textAnchor='middle' fill='var(--foreground)' fontSize='16' fontWeight='800'>
                 双轨自愈调度引擎
               </text>
-              <text x='720' y='198' textAnchor='middle' fill='#34d399' fontSize='11.5' fontWeight='700'>
+              <text x='720' y='198' textAnchor='middle' fill='var(--sr-teal, #0d9488)' fontSize='11.5' fontWeight='700'>
                 ↓ {fmtRate(liveTotalRateDown)} · ↑ {fmtRate(liveTotalRateUp)}
               </text>
-              <text x='720' y='219' textAnchor='middle' fill='#cbd5e1' fontSize='10.5' fontWeight='600'>
+              <text x='720' y='219' textAnchor='middle' fill='var(--foreground)' fontSize='10.5' fontWeight='600'>
                 活跃 {hostConns} TCP · 实时抓流 {liveTrackStats.total} 条
               </text>
-              <text x='720' y='240' textAnchor='middle' fill='#94a3b8' fontSize='10' fontWeight='600'>
+              <text x='720' y='240' textAnchor='middle' fill='var(--muted-foreground)' fontSize='10' fontWeight='600'>
                 SSFP 抗指纹 · Fail-Closed · 网络锁
               </text>
             </g>
@@ -838,16 +840,16 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
                   width='224'
                   height='54'
                   rx='11'
-                  fill='#0b1426'
+                  fill='var(--sr-surface, var(--card))'
                   stroke={ex.color}
-                  strokeOpacity={trackFilter === ex.key ? 0.95 : 0.45}
+                  strokeOpacity={trackFilter === ex.key ? 1 : 0.48}
                   strokeWidth={trackFilter === ex.key ? 1.8 : 1.2}
                 />
                 <circle cx='925' cy={ex.y + 18} r='4' fill={ex.color} />
-                <text x='935' y={ex.y + 22} fill='#f8fafc' fontSize='12' fontWeight='700'>
+                <text x='935' y={ex.y + 22} fill='var(--foreground)' fontSize='12' fontWeight='700'>
                   {ex.title}
                 </text>
-                <text x='923' y={ex.y + 41} fill='#94a3b8' fontSize='10.2' fontWeight='600'>
+                <text x='923' y={ex.y + 41} fill='var(--muted-foreground)' fontSize='10.2' fontWeight='600'>
                   {ex.sub}
                 </text>
               </g>
@@ -866,16 +868,16 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
                   width='224'
                   height='50'
                   rx='11'
-                  fill='#0b1426'
+                  fill='var(--sr-surface, var(--card))'
                   stroke={dst.color}
-                  strokeOpacity='0.38'
+                  strokeOpacity='0.44'
                   strokeWidth='1.1'
                 />
                 <circle cx='1220' cy={dst.y + 17} r='3.8' fill={dst.color} />
-                <text x='1230' y={dst.y + 21} fill='#f8fafc' fontSize='11.5' fontWeight='700'>
+                <text x='1230' y={dst.y + 21} fill='var(--foreground)' fontSize='11.5' fontWeight='700'>
                   {dst.title}
                 </text>
-                <text x='1218' y={dst.y + 39} fill='#94a3b8' fontSize='10' fontWeight='600'>
+                <text x='1218' y={dst.y + 39} fill='var(--muted-foreground)' fontSize='10' fontWeight='600'>
                   {dst.sub}
                 </text>
               </g>
@@ -953,19 +955,19 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
                         {tk === 'guard' ? '固定家宽' : tk === 'fast' ? '极速单跳' : tk === 'direct' ? '国内直连' : '已拦截'}
                       </span>
                       <div className='min-w-0'>
-                        <div className='truncate font-mono font-bold text-slate-100'>
+                        <div className='truncate font-mono font-bold text-foreground'>
                           {c.host || c.dstIp}
-                          {c.dstPort ? <span className='text-slate-500'>:{c.dstPort}</span> : null}
+                          {c.dstPort ? <span className='text-muted-foreground'>:{c.dstPort}</span> : null}
                         </div>
-                        <div className='truncate text-[10.5px] text-slate-400'>
+                        <div className='truncate text-[10.5px] text-muted-foreground'>
                           {c.process || '系统进程'} · {c.rule}
                           {c.rulePayload ? `(${c.rulePayload})` : ''}
                         </div>
                       </div>
-                      <div className='truncate font-mono text-[10.5px] text-sky-300/90' title={chainPath}>
+                      <div className='truncate font-mono text-[10.5px] text-primary' title={chainPath}>
                         {chainPath || '—'}
                       </div>
-                      <div className='text-right font-mono text-[11px] font-bold text-emerald-400'>
+                      <div className='text-right font-mono text-[11px] font-bold text-emerald-600 dark:text-emerald-400'>
                         {fmtBytes(c.upload + c.download)}
                       </div>
                     </div>
@@ -979,17 +981,17 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
                     {d.track === 'guard' ? '固定家宽' : '极速单跳'}
                   </span>
                   <div className='min-w-0'>
-                    <div className='truncate font-mono font-bold text-slate-100'>{d.host}</div>
-                    <div className='truncate text-[10.5px] text-slate-400'>
+                    <div className='truncate font-mono font-bold text-foreground'>{d.host}</div>
+                    <div className='truncate text-[10.5px] text-muted-foreground'>
                       {(d.processes || []).slice(0, 3).join(', ') || '多进程'} · {d.lastRule || '智能分流'}
                     </div>
                   </div>
-                  <div className='text-right font-mono text-[10.5px] text-slate-400'>
+                  <div className='text-right font-mono text-[10.5px] text-muted-foreground'>
                     {fmtNum(d.hitCount)} 次
                   </div>
                   <div
                     className='text-right font-mono text-[11px] font-bold'
-                    style={{ color: d.track === 'guard' ? '#34d399' : '#38bdf8' }}
+                    style={{ color: d.track === 'guard' ? 'var(--sr-teal, #0d9488)' : 'var(--primary)' }}
                   >
                     {fmtBytes(d.bytes)}
                   </div>
@@ -1003,10 +1005,10 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
         <div className={s.panel}>
           <div className={s.panelHead}>
             <span className={s.panelTitle}>
-              <Laptop className='size-4 text-sky-400' />
+              <Laptop className='size-4 text-primary' />
               全车队实时终端与选线 ({fleet.onlineCount}/{fleet.totalCount})
             </span>
-            <span className='text-[11px] text-slate-400'>点击切换实时抓流</span>
+            <span className='text-[11px] text-muted-foreground'>点击切换实时抓流</span>
           </div>
           <div className={s.fleetList}>
             {fleet.devices.length === 0 ? (
@@ -1021,18 +1023,18 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
                   onClick={() => setSelectedLiveDevId(d.id)}
                 >
                   <div className='flex items-center justify-between gap-2'>
-                    <span className='flex items-center gap-1.5 truncate text-xs font-bold text-slate-100'>
+                    <span className='flex items-center gap-1.5 truncate text-xs font-bold text-foreground'>
                       <span
                         className='size-2 shrink-0 rounded-full'
-                        style={{ background: d.online ? '#34d399' : '#64748b' }}
+                        style={{ background: d.online ? 'var(--sr-teal, #0d9488)' : 'var(--muted-foreground)' }}
                       />
                       {d.label}
                     </span>
-                    <span className='shrink-0 font-mono text-[10.5px] text-sky-400'>
+                    <span className='shrink-0 font-mono text-[10.5px] font-semibold text-primary'>
                       {d.online ? `↓${fmtRate(d.rateDown)}` : '离线'}
                     </span>
                   </div>
-                  <div className='flex items-center justify-between gap-2 text-[10.5px] text-slate-400'>
+                  <div className='flex items-center justify-between gap-2 text-[10.5px] text-muted-foreground'>
                     <span className='truncate'>
                       第一跳：{d.node}
                       {d.delay > 0 ? ` (${d.delay}ms)` : ''}
@@ -1042,11 +1044,11 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
                     </span>
                   </div>
                   {(d.region || d.meshIp) && (
-                    <div className='flex items-center justify-between gap-2 text-[10px] text-slate-500'>
+                    <div className='flex items-center justify-between gap-2 text-[10px] text-muted-foreground'>
                       <span className='truncate'>
                         {d.region} {d.isp}
                       </span>
-                      {d.meshIp && <span className='font-mono text-emerald-400/80'>Mesh {d.meshIp}</span>}
+                      {d.meshIp && <span className='font-mono text-emerald-600 dark:text-emerald-400'>Mesh {d.meshIp}</span>}
                     </div>
                   )}
                 </button>
@@ -1059,10 +1061,10 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
         <div className={s.panel}>
           <div className={s.panelHead}>
             <span className={s.panelTitle}>
-              <Activity className='size-4 text-emerald-400' />
+              <Activity className='size-4 text-emerald-600 dark:text-emerald-400' />
               落地出口实时网速脉冲 (KB/s)
             </span>
-            <span className='font-mono text-[11px] text-sky-400'>
+            <span className='font-mono text-[11px] font-semibold text-primary'>
               ↑{fmtRate(hostTx)} · ↓{fmtRate(hostRx)}
             </span>
           </div>
@@ -1073,31 +1075,31 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
                 <AreaChart data={waveData} margin={{ top: 4, right: 4, left: -18, bottom: 0 }}>
                   <defs>
                     <linearGradient id='nocWaveRx' x1='0' y1='0' x2='0' y2='1'>
-                      <stop offset='5%' stopColor='#38bdf8' stopOpacity={0.5} />
-                      <stop offset='95%' stopColor='#38bdf8' stopOpacity={0.02} />
+                      <stop offset='5%' stopColor='#1f6f8b' stopOpacity={0.42} />
+                      <stop offset='95%' stopColor='#1f6f8b' stopOpacity={0.02} />
                     </linearGradient>
                     <linearGradient id='nocWaveTx' x1='0' y1='0' x2='0' y2='1'>
-                      <stop offset='5%' stopColor='#34d399' stopOpacity={0.42} />
-                      <stop offset='95%' stopColor='#34d399' stopOpacity={0.02} />
+                      <stop offset='5%' stopColor='#0d9488' stopOpacity={0.36} />
+                      <stop offset='95%' stopColor='#0d9488' stopOpacity={0.02} />
                     </linearGradient>
                   </defs>
                   <XAxis dataKey='t' hide />
-                  <YAxis tick={{ fontSize: 10, fill: '#64748b' }} width={48} />
+                  <YAxis tick={{ fontSize: 10, fill: 'var(--muted-foreground)' }} width={48} />
                   <Tooltip
                     contentStyle={{
-                      background: '#0f172a',
-                      border: '1px solid rgba(56,189,248,0.35)',
+                      background: 'var(--card)',
+                      border: '1px solid var(--border)',
                       borderRadius: 10,
                       fontSize: 11,
-                      color: '#f1f5f9',
+                      color: 'var(--foreground)',
                     }}
                     formatter={(v: unknown, name: string) => [
                       `${v} KB/s`,
                       name === 'rxKB' ? '出口下行 RX' : '出口上行 TX',
                     ]}
                   />
-                  <Area type='monotone' dataKey='rxKB' stroke='#38bdf8' strokeWidth={2} fill='url(#nocWaveRx)' isAnimationActive={false} />
-                  <Area type='monotone' dataKey='txKB' stroke='#34d399' strokeWidth={1.6} fill='url(#nocWaveTx)' isAnimationActive={false} />
+                  <Area type='monotone' dataKey='rxKB' stroke='var(--primary)' strokeWidth={2} fill='url(#nocWaveRx)' isAnimationActive={false} />
+                  <Area type='monotone' dataKey='txKB' stroke='var(--sr-teal, #0d9488)' strokeWidth={1.6} fill='url(#nocWaveTx)' isAnimationActive={false} />
                 </AreaChart>
               </ResponsiveContainer>
             ) : (
@@ -1105,12 +1107,12 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
             )}
           </div>
 
-          <div className='mt-1 flex items-center justify-between text-xs font-bold text-slate-200'>
+          <div className='mt-1 flex items-center justify-between text-xs font-bold text-foreground'>
             <span className='inline-flex items-center gap-1.5'>
-              <ShieldAlert className='size-3.5 text-amber-400' />
+              <ShieldAlert className='size-3.5 text-amber-600 dark:text-amber-400' />
               主动预警与最新审计
             </span>
-            <span className='text-[11px] font-normal text-slate-400'>{props.alerts.length} 条活跃</span>
+            <span className='text-[11px] font-normal text-muted-foreground'>{props.alerts.length} 条活跃</span>
           </div>
 
           <div className={s.eventMiniList}>
@@ -1120,19 +1122,19 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
                 className={s.eventRow}
                 style={{
                   borderColor:
-                    al.level === 'critical' ? 'rgba(239,68,68,0.48)' : 'rgba(245,158,11,0.42)',
+                    al.level === 'critical' ? 'var(--sr-danger, #c83333)' : 'var(--sr-amber, #d97706)',
                 }}
               >
-                <span className='truncate font-semibold text-amber-300'>{al.title}</span>
+                <span className='truncate font-semibold text-amber-700 dark:text-amber-300'>{al.title}</span>
               </div>
             ))}
             {props.recentEvents.slice(0, 6).map((ev, i) => (
               <div key={`${ev.time}-${i}`} className={s.eventRow}>
-                <span className='truncate text-slate-200'>
+                <span className='truncate text-foreground'>
                   {ev.title}{' '}
-                  <span className='text-slate-500'>({ev.deviceLabel})</span>
+                  <span className='text-muted-foreground'>({ev.deviceLabel})</span>
                 </span>
-                <span className='shrink-0 font-mono text-[10px] text-slate-500'>
+                <span className='shrink-0 font-mono text-[10px] text-muted-foreground'>
                   {fmtClock(ev.time)}
                 </span>
               </div>
