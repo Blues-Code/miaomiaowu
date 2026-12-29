@@ -638,6 +638,40 @@
   .controlled-sep { width: 1px; height: 13px; background: var(--border-strong); flex-shrink: 0; }
   .controlled-sub { font-size: 12.5px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .controlled-dot { width: 7px; height: 7px; border-radius: 50%; background: #3B82F6; flex-shrink: 0; animation: srPulse 1.4s ease-in-out infinite; }
+  .mac-perm-banner {
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    padding: 12px 15px; border-radius: 12px; margin-top: 12px;
+    background: var(--amber-soft); border: 1px solid rgba(178, 104, 11, 0.28);
+  }
+  [data-theme="deeptide"] .mac-perm-banner,
+  [data-theme="basalt"] .mac-perm-banner {
+    border-color: rgba(240, 180, 76, 0.34);
+  }
+  .mac-perm-banner-body {
+    display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1;
+  }
+  .mac-perm-banner-head {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  }
+  .mac-perm-banner-title {
+    font-size: 13px; font-weight: 700; color: var(--amber); white-space: nowrap;
+  }
+  .mac-perm-banner-chips {
+    display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  }
+  .mac-perm-chip {
+    font-size: 11px; font-weight: 600; line-height: 1.4; padding: 1px 8px; border-radius: 99px;
+    background: var(--card); color: var(--amber); border: 1px solid rgba(178, 104, 11, 0.24);
+    white-space: nowrap;
+  }
+  [data-theme="deeptide"] .mac-perm-chip,
+  [data-theme="basalt"] .mac-perm-chip {
+    border-color: rgba(240, 180, 76, 0.30);
+  }
+  .mac-perm-banner-desc {
+    font-size: 12px; color: var(--text-2); line-height: 1.45;
+  }
+  .mac-perm-banner-btn { flex-shrink: 0; white-space: nowrap; }
 
   .remote-stage-overlay {
     position: fixed; inset: 0; z-index: 120;

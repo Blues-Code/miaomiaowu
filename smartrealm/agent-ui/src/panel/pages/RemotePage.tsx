@@ -397,15 +397,23 @@ export function RemotePage({
         ) : null}
 
         {r.running && r.needsPerm ? (
-          <div className="controlled-banner" style={{ background: 'var(--amber-soft)', borderColor: 'rgba(240,180,76,0.38)' }}>
-            <div className="controlled-banner-left">
-              <span className="controlled-tag" style={{ color: 'var(--amber)' }}>需 macOS 系统授权</span>
-              <span className="controlled-sep" />
-              <span className="controlled-sub">
-                尚未授权「{missingPerms.join('」「')}」，点击右侧打开系统设置并直接拖拽「灵域」完成授权
-              </span>
+          <div className="mac-perm-banner">
+            <div className="mac-perm-banner-body">
+              <div className="mac-perm-banner-head">
+                <span className="mac-perm-banner-title">需 macOS 系统授权</span>
+                <div className="mac-perm-banner-chips">
+                  {missingPerms.map((p) => (
+                    <span key={p} className="mac-perm-chip">
+                      {p}
+                    </span>
+                  ))}
+                </div>
+              </div>
+              <div className="mac-perm-banner-desc">
+                点击右侧按钮打开系统设置并拖入「灵域」即可启用远控（当前为自签名构建，macOS 在跨版本更新后可能会重置授权）
+              </div>
             </div>
-            <button className="btn btn-sm btn-primary" type="button" onClick={onOpenMacPermModal}>
+            <button className="btn btn-sm btn-primary mac-perm-banner-btn" type="button" onClick={onOpenMacPermModal}>
               一键去授权
             </button>
           </div>

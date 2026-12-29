@@ -59,26 +59,35 @@ func atomicSwapAndRestart(exePath, tmpPath string, beforeExec func(), reopenWind
 }
 
 // spawnUpgradedDarwin launches a detached helper shell that waits for the old PID to fully exit
-// (releasing single-instance locks and local ports) before exec'ing the upgraded binary.
-// When reopenWindow is true (user confirmed install from UI), passes --show so the upgraded
-// main window opens automatically.
+// (releasing single-instance locks and local ports) before starting the upgraded app.
+// When targetExe lives inside a .app bundle, it launches via macOS LaunchServices (`open -n -a`)
+// so TCC responsible-process attribution (Screen Recording / Accessibility) belongs cleanly to
+// 灵域.app rather than /bin/sh. When reopenWindow is true, passes --show so the main window opens.
 func spawnUpgradedDarwin(oldPID int, targetExe string, reopenWindow bool) error {
 	showFlag := ""
 	if reopenWindow {
 		showFlag = "--show"
 	}
-	script := `old_pid="$1"; exe="$2"; show_flag="$3"; i=0
+	appDir := detectMacAppBundle(targetExe)
+	script := `old_pid="$1"; exe="$2"; app_dir="$3"; show_flag="$4"; i=0
 while kill -0 "$old_pid" 2>/dev/null && [ "$i" -lt 150 ]; do
   sleep 0.1
   i=$((i + 1))
 done
 /bin/launchctl remove ai.smartrealm.agent >/dev/null 2>&1 || true
+if [ -n "$app_dir" ] && [ -d "$app_dir" ]; then
+  if [ -n "$show_flag" ]; then
+    exec /usr/bin/open -n -a "$app_dir" --args run "$show_flag" >/dev/null 2>&1
+  else
+    exec /usr/bin/open -n -a "$app_dir" --args run >/dev/null 2>&1
+  fi
+fi
 if [ -n "$show_flag" ]; then
   exec "$exe" run "$show_flag" >/dev/null 2>&1
 else
   exec "$exe" run >/dev/null 2>&1
 fi`
-	cmd := exec.Command("/bin/sh", "-c", script, "_", fmt.Sprintf("%d", oldPID), targetExe, showFlag)
+	cmd := exec.Command("/bin/sh", "-c", script, "_", fmt.Sprintf("%d", oldPID), targetExe, appDir, showFlag)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	return cmd.Start()
 }

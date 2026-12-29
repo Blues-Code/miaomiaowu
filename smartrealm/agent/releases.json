@@ -2,6 +2,21 @@
   "schema": 1,
   "releases": [
     {
+      "version": "v2.6.39",
+      "date": "2026-12-29",
+      "title": "优化 macOS 热更新启动归属（LaunchServices）并重构系统授权提示横幅排版",
+      "items": [
+        {
+          "type": "fix",
+          "text": "macOS 热更新后改为通过 LaunchServices（open -n -a）拉起新版灵域.app，修正进程归属避免因 /bin/sh 直接 exec 导致的 TCC 权限归属异常"
+        },
+        {
+          "type": "feat",
+          "text": "重构远程控制页「需 macOS 系统授权」提示横幅：将缺失权限拆为独立标签展示、修复文案被截断的问题并清晰说明自签名构建在跨版本更新后可能需要重新确认授权"
+        }
+      ]
+    },
+    {
       "version": "v2.6.38",
       "date": "2026-12-29",
       "title": "优化代理节点双轨面板与总览一致性说明：直观展示跳数链路与复用关系",
