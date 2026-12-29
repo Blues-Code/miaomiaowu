@@ -53,9 +53,10 @@ export interface CommandScreenProps {
   recentEvents: Array<{ time: number; title: string; deviceLabel: string; level: string }>
 }
 
-interface FleetDeviceNode {
+interface FleetEntry {
   id: string
   fid: string
+  kind: 'device' | 'sub_only'
   label: string
   region: string
   isp: string
@@ -66,8 +67,10 @@ interface FleetDeviceNode {
   version: string
   engineMode: string
   meshIp: string
+  hasOwnRate: boolean
   rateUp: number
   rateDown: number
+  todayBytes: number
   totalBytes: number
 }
 
@@ -105,20 +108,58 @@ function fmtClock(ts?: number): string {
   })
 }
 
-function classifyConnTrack(c: LiveConnItem): 'guard' | 'fast' | 'direct' | 'reject' {
-  const ch = (c.chains || []).join(' ').toUpperCase()
-  if (ch.includes('REJECT') || ch.includes('DROP')) return 'reject'
-  if (ch.includes('DIRECT')) return 'direct'
-  if (ch.includes('SR-FAST') || ch.includes('HOP ·')) return 'fast'
-  return 'guard'
-}
-
 function cleanRelayName(raw?: string): string {
   if (!raw) return '直连 / 待测'
   return raw
     .replace(/\s*→\s*SmartRealm$/i, '')
     .replace(/^Hop\s*·\s*/i, '')
     .trim()
+}
+
+// Preserves trailing region + node number (e.g. "WgetCloud-🇭🇰 香港 01" -> "WgetCloud · 香港 01")
+function formatRelayCompact(raw: string, maxLen = 20): string {
+  const cleaned = cleanRelayName(raw)
+    .replace(/[\u{1F1E6}-\u{1F1FF}]{2}\s*/gu, '')
+    .replace(/[-_]+/g, ' · ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (cleaned.length <= maxLen) return cleaned
+  // Keep head + tail so trailing number ("01", "03") is NEVER lost!
+  const tail = cleaned.slice(-7)
+  const head = cleaned.slice(0, Math.max(6, maxLen - 8)).trimEnd()
+  return `${head}…${tail}`
+}
+
+// Filters out Mihomo internal dialer-proxy outer tunnels (e.g. exit-server:8388 via Hop · ...),
+// SR-EXIT-PROBE probes, and SR-MESH internal sockets so they never pollute user track metrics.
+function isInternalTunnelConn(c: LiveConnItem, exitIP: string): boolean {
+  const chains = c.chains || []
+  const upper = chains.join(' ').toUpperCase()
+  if (upper.includes('SR-EXIT-PROBE') || upper.includes('SR-MESH')) return true
+  const host = (c.host || '').trim()
+  const dstIp = (c.dstIp || '').trim()
+  const proc = (c.process || '').trim()
+  const rule = (c.rule || '').trim()
+  const hasUserGroup =
+    upper.includes('SR-EXIT-GUARD') ||
+    upper.includes('SR-FAST') ||
+    upper.includes('SSFP') ||
+    upper.includes('SMARTREALM') ||
+    upper.includes('DIRECT') ||
+    upper.includes('REJECT')
+  // Outer dialer-proxy tunnel carrying SSFP/SmartRealm to the residential server
+  if (exitIP && (host === exitIP || dstIp === exitIP) && !hasUserGroup) return true
+  if (!proc && !rule && !hasUserGroup) return true
+  return false
+}
+
+function classifyConnTrack(c: LiveConnItem): 'guard' | 'fast' | 'direct' | 'reject' {
+  const ch = (c.chains || []).join(' ').toUpperCase()
+  if (ch.includes('REJECT') || ch.includes('DROP')) return 'reject'
+  if (ch.includes('DIRECT')) return 'direct'
+  if (ch.includes('SR-EXIT-GUARD') || ch.includes('SSFP') || ch.includes('SMARTREALM')) return 'guard'
+  if (ch.includes('SR-FAST') || ch.includes('HOP ·')) return 'fast'
+  return 'direct'
 }
 
 export function SecurityCommandScreen(props: CommandScreenProps) {
@@ -128,7 +169,10 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
   const [selectedLiveDevId, setSelectedLiveDevId] = useState<string>('')
   const [streamMode, setStreamMode] = useState<'live' | 'cumulative'>('live')
   const [trackFilter, setTrackFilter] = useState<'all' | 'guard' | 'fast' | 'direct' | 'reject'>('all')
+  const [waveWindow, setWaveWindow] = useState<'recent' | 'all'>('recent')
   const [hoverStageKey, setHoverStageKey] = useState<string>('')
+
+  const exitIP = props.latestExitIP || SR_TARGET_IP
 
   useEffect(() => {
     const tk = window.setInterval(() => {
@@ -144,7 +188,7 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
     }
   }, [props.onClose])
 
-  // 1. Live 5-second full-fleet overview (ALL members, ALL devices, ALL relay nodes, VPS throughput & 180-pt wave!)
+  // 1. Live 5-second full-fleet overview
   const { data: overview } = useQuery<OverviewStatus>({
     queryKey: ['sr-noc-live-overview'],
     queryFn: async () => {
@@ -155,37 +199,97 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
     staleTime: 3000,
   })
 
-  // Extract full fleet devices across all visible subscriptions
+  // 2. Fetch subscription names so sub-only / mobile members are displayed with real labels
+  const { data: subNames } = useQuery<Record<string, string>>({
+    queryKey: ['sr-noc-sub-names'],
+    queryFn: async () => {
+      try {
+        const res = await api.get<{ subscriptions?: Array<{ id: number; name?: string; filename?: string }> }>(
+          '/api/subscriptions',
+          { timeout: 8000 },
+        )
+        const map: Record<string, string> = {}
+        for (const it of res.data?.subscriptions || []) {
+          const clean = (it.name || it.filename || `订阅 #${it.id}`)
+            .replace(/^sr-/i, '')
+            .replace(/\.(yaml|yml)$/i, '')
+          map[String(it.id)] = clean
+        }
+        return map
+      } catch {
+        return {}
+      }
+    },
+    staleTime: 300_000,
+  })
+
+  // Extract full fleet entries: ALL desktop devices (using their OWN real per-device traffic/rate!)
+  // + active subscription-only / mobile members so zero members vanish!
   const fleet = useMemo(() => {
     const clients = overview?.clients || {}
-    const devices: FleetDeviceNode[] = []
-    let fleetTotalBytes = 0
-    let fleetRateUp = 0
-    let fleetRateDown = 0
+    const entries: FleetEntry[] = []
+    let windowFleetBytes = 0
+    let subRateUp = 0
+    let subRateDown = 0
     let activeClients = 0
 
     for (const [fid, cli] of Object.entries(clients)) {
       const rUp = Number(cli.rate?.[0] || 0)
       const rDown = Number(cli.rate?.[1] || 0)
-      fleetRateUp += rUp
-      fleetRateDown += rDown
+      subRateUp += rUp
+      subRateDown += rDown
       let cliHistBytes = 0
       for (const h of cli.history || []) {
         cliHistBytes += Number(h?.[1] || 0) + Number(h?.[2] || 0)
       }
-      fleetTotalBytes += cliHistBytes
-      if (rUp + rDown > 0 || (cli.devices || []).some((d) => !d.offline)) {
+      windowFleetBytes += cliHistBytes
+      const devList = cli.devices || []
+      const hasOnlineDev = devList.some((d) => !d.offline)
+      const recentSub = cli.last > 0 && Date.now() / 1000 - cli.last < 3600
+      if (rUp + rDown > 0 || hasOnlineDev || recentSub) {
         activeClients++
       }
 
-      const devList = cli.devices || []
-      const onlineInCli = Math.max(1, devList.filter((d) => !d.offline).length)
+      if (devList.length === 0) {
+        if (cliHistBytes > 0 || rUp + rDown > 0 || recentSub) {
+          const subLabel = subNames?.[fid] ? `${subNames[fid]} (移动端/订阅)` : `订阅 #${fid} (移动端)`
+          entries.push({
+            id: `sub:${fid}`,
+            fid,
+            kind: 'sub_only',
+            label: subLabel,
+            region: recentSub ? '订阅活跃' : '待连接',
+            isp: '无桌面探针',
+            node: '订阅分流',
+            delay: 0,
+            online: rUp + rDown > 0 || recentSub,
+            os: 'mobile',
+            version: '订阅直连',
+            engineMode: 'sub',
+            meshIp: '',
+            hasOwnRate: true,
+            rateUp: rUp,
+            rateDown: rDown,
+            todayBytes: 0,
+            totalBytes: cliHistBytes,
+          })
+        }
+        continue
+      }
+
       for (const d of devList) {
         const online = !d.offline
         const acc = d.access
-        devices.push({
+        const tr = d.traffic
+        const hasOwnRate = Boolean(tr && (typeof tr.downRate === 'number' || typeof tr.upRate === 'number'))
+        const ownUp = hasOwnRate ? Number(tr?.upRate || 0) : devList.length === 1 ? rUp : 0
+        const ownDown = hasOwnRate ? Number(tr?.downRate || 0) : devList.length === 1 ? rDown : 0
+        const todayB = Number(tr?.todayUp || 0) + Number(tr?.todayDown || 0)
+        const totalB = Number(tr?.totalUp || 0) + Number(tr?.totalDown || 0) || (devList.length === 1 ? cliHistBytes : 0)
+        entries.push({
           id: d.device,
           fid,
+          kind: 'device',
           label: d.alias || d.displayName || d.label || acc?.computer || d.hostname || d.device,
           region: (acc?.region || '').replace(/^中国\s*·\s*/, ''),
           isp: (acc?.isp || '').split('/')[0].trim(),
@@ -196,41 +300,47 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
           version: d.agentVersion || acc?.agentVersion || '',
           engineMode: acc?.engineMode || '',
           meshIp: acc?.meshIp || '',
-          rateUp: online ? Math.round(rUp / onlineInCli) : 0,
-          rateDown: online ? Math.round(rDown / onlineInCli) : 0,
-          totalBytes: Math.round(cliHistBytes / Math.max(1, devList.length)),
+          hasOwnRate: hasOwnRate || devList.length === 1,
+          rateUp: online ? ownUp : 0,
+          rateDown: online ? ownDown : 0,
+          todayBytes: todayB,
+          totalBytes: totalB,
         })
       }
     }
 
-    devices.sort((a, b) => {
+    entries.sort((a, b) => {
       if (a.online !== b.online) return a.online ? -1 : 1
-      if (a.engineMode !== b.engineMode) return a.engineMode === 'builtin' ? -1 : 1
-      return b.rateUp + b.rateDown - (a.rateUp + a.rateDown)
+      if (a.kind !== b.kind) return a.kind === 'device' ? -1 : 1
+      if (a.node !== b.node) return a.node.localeCompare(b.node)
+      return b.todayBytes - a.todayBytes
     })
 
+    const desktopDevices = entries.filter((e) => e.kind === 'device')
     return {
-      devices,
-      onlineCount: devices.filter((d) => d.online).length,
-      totalCount: devices.length,
+      entries,
+      desktopDevices,
+      onlineDevices: desktopDevices.filter((d) => d.online).length,
+      totalDevices: desktopDevices.length,
       activeClients,
       totalClients: Object.keys(clients).length,
-      fleetTotalBytes,
-      fleetRateUp,
-      fleetRateDown,
+      windowFleetBytes,
+      subRateUp,
+      subRateDown,
     }
-  }, [overview])
+  }, [overview, subNames])
 
   const activeLiveDevId = useMemo(() => {
-    if (selectedLiveDevId && fleet.devices.some((d) => d.id === selectedLiveDevId && d.online)) {
+    if (selectedLiveDevId && fleet.desktopDevices.some((d) => d.id === selectedLiveDevId && d.online)) {
       return selectedLiveDevId
     }
-    return fleet.devices.find((d) => d.online)?.id || ''
-  }, [selectedLiveDevId, fleet.devices])
+    const builtinFirst = fleet.desktopDevices.find((d) => d.online && d.engineMode === 'builtin')
+    return builtinFirst?.id || fleet.desktopDevices.find((d) => d.online)?.id || ''
+  }, [selectedLiveDevId, fleet.desktopDevices])
 
-  const activeLiveDev = fleet.devices.find((d) => d.id === activeLiveDevId) || null
+  const activeLiveDev = fleet.desktopDevices.find((d) => d.id === activeLiveDevId) || null
 
-  // 2. Live 6-second real-time Mihomo active connections from the chosen online device (ALL tracks: guard/fast/direct/reject!)
+  // 3. Live 6-second real-time Mihomo active connections from the focused online device
   const { data: liveConns, isFetching: connsFetching } = useQuery<LiveConnSnapshot | null>({
     queryKey: ['sr-noc-live-conns', activeLiveDevId],
     queryFn: async () => {
@@ -251,60 +361,77 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
     staleTime: 3000,
   })
 
-  // Breakdown of LIVE active connections by track (so fast & direct & guard ALL light up dynamically!)
+  // Filter out internal dialer-proxy / probe / mesh tunnels BEFORE counting & displaying!
+  const cleanLiveConns = useMemo(() => {
+    return (liveConns?.connections || []).filter((c) => !isInternalTunnelConn(c, exitIP))
+  }, [liveConns, exitIP])
+
   const liveTrackStats = useMemo(() => {
     const out = { guard: 0, fast: 0, direct: 0, reject: 0, total: 0 }
-    for (const c of liveConns?.connections || []) {
+    for (const c of cleanLiveConns) {
       const t = classifyConnTrack(c)
       out[t]++
       out.total++
     }
     return out
-  }, [liveConns])
+  }, [cleanLiveConns])
 
-  // Aggregate real-time first-hop relay nodes currently carrying fleet traffic
-  const relayNodes = useMemo(() => {
-    const map = new Map<string, { name: string; count: number; minDelay: number; bps: number; online: boolean }>()
-    for (const d of fleet.devices) {
-      const key = d.node || '待分配线路'
-      const cur = map.get(key) || { name: key, count: 0, minDelay: d.delay || 0, bps: 0, online: false }
+  // Active first-hop relay summary (with full region + number preserved!)
+  const relaySummary = useMemo(() => {
+    const map = new Map<string, { full: string; short: string; count: number; minDelay: number }>()
+    for (const d of fleet.desktopDevices) {
+      if (!d.online || !d.node || d.node === '直连 / 待测') continue
+      const cur = map.get(d.node) || {
+        full: d.node,
+        short: formatRelayCompact(d.node, 18),
+        count: 0,
+        minDelay: d.delay || 0,
+      }
       cur.count++
-      if (d.online) cur.online = true
       if (d.delay > 0 && (cur.minDelay === 0 || d.delay < cur.minDelay)) cur.minDelay = d.delay
-      cur.bps += d.rateUp + d.rateDown
-      map.set(key, cur)
+      map.set(d.node, cur)
     }
-    const list = Array.from(map.values()).sort((a, b) => Number(b.online) - Number(a.online) || b.count - a.count)
-    if (list.length === 0) {
-      return [{ name: '智能第一跳集群', count: 1, minDelay: 0, bps: 0, online: true }]
-    }
-    return list.slice(0, 5)
-  }, [fleet.devices])
+    return Array.from(map.values()).sort((a, b) => b.count - a.count)
+  }, [fleet.desktopDevices])
 
-  // Real-time VPS wave samples (last 45 points for crisp live scrolling wave)
-  const waveData = useMemo(() => {
+  const relaySummaryText = useMemo(() => {
+    if (relaySummary.length === 0) return '智能第一跳中转'
+    return relaySummary
+      .slice(0, 2)
+      .map((r) => `${r.short.replace(/^WgetCloud\s*·\s*/i, '')}(${r.count}台)`)
+      .join(' · ')
+  }, [relaySummary])
+
+  // Real-time VPS pulse waveform with smart outlier handling (recent 30 pts by default so daily waves fill the chart!)
+  const { waveData, wavePeakKB, waveYMax } = useMemo(() => {
     const raw = overview?.samples || []
-    return raw.slice(-45).map((pt) => ({
+    const slice = waveWindow === 'recent' ? raw.slice(-30) : raw.slice(-90)
+    const pts = slice.map((pt) => ({
       t: fmtClock(pt[0]),
       txKB: Math.round((Number(pt[1] || 0) / 1024) * 10) / 10,
       rxKB: Math.round((Number(pt[2] || 0) / 1024) * 10) / 10,
     }))
-  }, [overview?.samples])
+    const vals = pts.flatMap((p) => [p.txKB, p.rxKB]).sort((a, b) => a - b)
+    const peak = vals[vals.length - 1] || 0
+    // Use p95 * 1.35 soft ceiling in recent mode if a single historical spike is > 4x p95
+    const p95 = vals[Math.floor(vals.length * 0.92)] || peak
+    const yMax =
+      waveWindow === 'recent' && peak > 0 && p95 > 0 && peak > p95 * 4
+        ? Math.ceil(p95 * 1.4)
+        : Math.max(10, Math.ceil(peak * 1.15))
+    return { waveData: pts, wavePeakKB: peak, waveYMax: yMax }
+  }, [overview?.samples, waveWindow])
 
   const hostTx = Number(overview?.host?.tx || 0)
   const hostRx = Number(overview?.host?.rx || 0)
   const hostConns = Number(overview?.host?.connections || 0)
   const hostCpu = Number(overview?.host?.cpu || 0)
-  const liveTotalRateUp = Math.max(fleet.fleetRateUp, hostTx)
-  const liveTotalRateDown = Math.max(fleet.fleetRateDown, hostRx)
 
-  // Filtered live connections OR combined cumulative all-track leaderboard
   const displayLiveConns = useMemo(() => {
-    const list = [...(liveConns?.connections || [])]
-    const filtered = trackFilter === 'all' ? list : list.filter((c) => classifyConnTrack(c) === trackFilter)
-    filtered.sort((a, b) => b.upload + b.download - (a.upload + a.download))
-    return filtered.slice(0, 40)
-  }, [liveConns, trackFilter])
+    const filtered =
+      trackFilter === 'all' ? cleanLiveConns : cleanLiveConns.filter((c) => classifyConnTrack(c) === trackFilter)
+    return [...filtered].sort((a, b) => b.upload + b.download - (a.upload + a.download)).slice(0, 40)
+  }, [cleanLiveConns, trackFilter])
 
   const cumulativeAllTracks = useMemo(() => {
     const combined = [
@@ -316,90 +443,103 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
     return filtered.slice(0, 24)
   }, [props.heavyGuardDomains, props.heavyFastDomains, trackFilter])
 
-  // Stage 1: Ingress devices (up to 5 visible in SVG)
-  const topoDevices = fleet.devices.slice(0, 5)
-  const topoExits = [
+  // Stage 1: Up to 5 ingress entries (prioritize online desktop + active mobile/sub)
+  const topoIngress = fleet.entries.slice(0, 5)
+
+  // Stage 3 (Physical Transport Path AFTER Core Decision!) & Stage 4 (Egress Node) — 100% aligned row-by-row (ZERO crossing lines!)
+  const topoPaths = [
     {
       key: 'guard',
       y: 34,
       color: 'var(--sr-teal, #0d9488)',
-      title: `固定家宽 · ${props.latestExitIP || SR_TARGET_IP}`,
-      sub: `${fmtBytes(props.guardBytes)} · 实时 ${liveTrackStats.guard} 条 · IPPure ${props.fraudScore >= 0 ? props.fraudScore : '—'}`,
+      pathTitle: `家宽链式中转跳`,
+      pathSub: relaySummaryText,
+      exitTitle: `固定住宅 · ${exitIP}`,
+      exitSub: `${fmtBytes(props.guardBytes)} · 聚焦 ${liveTrackStats.guard} 条 · IPPure ${props.fraudScore >= 0 ? props.fraudScore : '—'}`,
       active: props.guardBytes > 0 || liveTrackStats.guard > 0,
     },
     {
       key: 'fast',
       y: 122,
       color: 'var(--primary)',
-      title: `极速单跳直出 SR-FAST`,
-      sub: `${fmtBytes(props.fastBytes)} · 实时 ${liveTrackStats.fast} 条 · 省流 ${props.offloadPct}%`,
+      pathTitle: `极速单跳直出 (SR-FAST)`,
+      pathSub: `绕过住宅落地 · 省流 ${props.offloadPct}%`,
+      exitTitle: `机场单跳海外出口`,
+      exitSub: `${fmtBytes(props.fastBytes)} · 聚焦 ${liveTrackStats.fast} 条 · 低延迟直出`,
       active: props.fastBytes > 0 || liveTrackStats.fast > 0,
     },
     {
       key: 'direct',
       y: 210,
       color: 'var(--chart-4, #6d4fc2)',
-      title: `国内 / 局域网直连 DIRECT`,
-      sub: `${fmtBytes(props.directBytes)} · 实时 ${liveTrackStats.direct} 条 · 零绕路`,
+      pathTitle: `国内 / 局域网直连 (不经中转)`,
+      pathSub: `GeoIP(CN) · 私有网段 · Mesh`,
+      exitTitle: `本地运营商宽带直出`,
+      exitSub: `${fmtBytes(props.directBytes)} · 聚焦 ${liveTrackStats.direct} 条 · 零绕路`,
       active: props.directBytes > 0 || liveTrackStats.direct > 0,
     },
     {
       key: 'reject',
       y: 298,
       color: 'var(--sr-amber, #d97706)',
-      title: `网络锁拦截 & 自愈回拉`,
-      sub: `高危 ${props.deviationHighRisk} · 累计 ${props.deviationTotal} · 实时阻断 ${liveTrackStats.reject}`,
+      pathTitle: `网络锁拦截 & 自动回拉`,
+      pathSub: `高危 ${props.deviationHighRisk} · 历史噪声 ${Math.max(0, props.deviationTotal - props.deviationHighRisk)}`,
+      exitTitle: `熔断阻断 / 规则热自愈`,
+      exitSub: `聚焦实时阻断 ${liveTrackStats.reject} 条 · Fail-Closed`,
       active: props.deviationTotal > 0 || liveTrackStats.reject > 0,
     },
   ]
 
+  // Stage 5: Destination Ecosystems — Gemini properly wired to Fixed Residential Guard (NEVER 海外极速!)
   const topoDestinations = useMemo(() => {
     const claude = props.aiList.find((x) => x.id === 'claude')
     const openai = props.aiList.find((x) => x.id === 'openai')
     const gemini = props.aiList.find((x) => x.id === 'gemini')
+    const ogHits = (openai?.hits || 0) + (gemini?.hits || 0)
+    const ogBytes = (openai?.bytes || 0) + (gemini?.bytes || 0)
     return [
       {
         key: 'dst-claude',
         fromExit: 'guard',
-        y: 28,
+        y: 26,
         color: 'var(--sr-teal, #0d9488)',
         title: 'Claude / Anthropic',
         sub: `${fmtNum(claude?.hits)} 次 · ${fmtBytes(claude?.bytes)} · 家宽 ${claude?.guardCoveragePct ?? 100}%`,
       },
       {
-        key: 'dst-openai',
+        key: 'dst-ai-other',
         fromExit: 'guard',
-        y: 100,
+        y: 96,
         color: '#0d9488',
-        title: 'ChatGPT / OpenAI',
-        sub: `${fmtNum(openai?.hits)} 次 · ${fmtBytes(openai?.bytes)} · 家宽 ${openai?.guardCoveragePct ?? 100}%`,
+        title: 'ChatGPT · Google Gemini AI',
+        sub: `${fmtNum(ogHits)} 次 · ${fmtBytes(ogBytes)} · 100% 锁死家宽`,
       },
       {
-        key: 'dst-global',
+        key: 'dst-fast',
         fromExit: 'fast',
-        y: 172,
+        y: 168,
         color: 'var(--primary)',
-        title: '海外极速 · Google / GitHub / CDN',
-        sub: `极速承载 ${fmtBytes(props.fastBytes)} · Gemini ${fmtNum(gemini?.hits)} 次`,
+        title: '海外极速 · GitHub / Google / CDN',
+        sub: `极速承载 ${fmtBytes(props.fastBytes)} · ${fmtNum(props.fastHits)} 次`,
       },
       {
         key: 'dst-cn',
         fromExit: 'direct',
-        y: 244,
+        y: 240,
         color: 'var(--chart-4, #6d4fc2)',
-        title: '国内直连 & Mesh 内网',
+        title: '国内直连 · 飞书 / 微信 / 内网',
         sub: `直连 ${fmtBytes(props.directBytes)} · ${fmtNum(props.directHits)} 次`,
       },
       {
         key: 'dst-audit',
         fromExit: 'reject',
-        y: 316,
+        y: 312,
         color: 'var(--sr-amber, #d97706)',
-        title: '第三方遥测审计 & 自动回拉',
-        sub: `已纳管风控遥测 · 高危偏离 ${props.deviationHighRisk} 次`,
+        title: '风控遥测审计 & 自动回拉',
+        sub: `高危偏离 ${props.deviationHighRisk} 次 · 规则闭环守护`,
       },
     ]
-  }, [props.aiList, props.fastBytes, props.directBytes, props.directHits, props.deviationHighRisk])
+  }, [props.aiList, props.fastBytes, props.fastHits, props.directBytes, props.directHits, props.deviationHighRisk])
 
   return (
     <div className={s.overlay} role='dialog' aria-label='灵域全网入到出实时指挥大屏'>
@@ -414,23 +554,23 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
           </span>
           <span className={s.title}>灵域 CLOUDREALM · 全网入→出实时流量与安全指挥大屏</span>
           <span className={s.subMeta}>
-            在线 {fleet.onlineCount}/{fleet.totalCount} 台终端 · {fleet.activeClients}/{fleet.totalClients} 订阅活跃 ·{' '}
+            在线 {fleet.onlineDevices}/{fleet.totalDevices} 台桌面终端 · {fleet.activeClients}/{fleet.totalClients} 订阅活跃 ·{' '}
             {props.isAdmin ? '管理员全局视角' : `@${props.username}`}
           </span>
         </div>
 
         <div className={s.headerRight}>
-          {fleet.devices.length > 0 && (
+          {fleet.desktopDevices.length > 0 && (
             <select
               className={s.deviceSelect}
               value={activeLiveDevId}
               onChange={(e) => setSelectedLiveDevId(e.target.value)}
-              title='切换实时活跃连接抓取终端'
+              title='切换当前实时连接抓流终端'
             >
-              {fleet.devices.map((d) => (
+              {fleet.desktopDevices.map((d) => (
                 <option key={d.id} value={d.id}>
                   {d.online ? '● ' : '○ '}
-                  {d.label} ({d.version || '旧版'})
+                  聚焦抓流：{d.label} ({d.version || '旧版'})
                 </option>
               ))}
             </select>
@@ -453,33 +593,33 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
       <section className={s.kpiStrip}>
         <div className={s.kpiCard}>
           <span className={s.kpiLabel}>
-            <span>全网实时吞吐速率</span>
+            <span>落地出口实时吞吐 (VPS)</span>
             <Activity className='size-3.5 text-primary' />
           </span>
           <span className={s.kpiValue} style={{ color: 'var(--primary)' }}>
-            ↓ {fmtRate(liveTotalRateDown)}
+            ↓ {fmtRate(hostRx)}
           </span>
           <span className={s.kpiSub}>
-            ↑ {fmtRate(liveTotalRateUp)} · 落地机活跃 {hostConns} TCP · CPU {hostCpu.toFixed(1)}%
+            ↑ {fmtRate(hostTx)} · 订阅汇总 ↓{fmtRate(fleet.subRateDown)} · 活跃 {hostConns} TCP · CPU {hostCpu.toFixed(1)}%
           </span>
         </div>
 
         <div className={s.kpiCard}>
           <span className={s.kpiLabel}>
-            <span>全车队终端与总流量</span>
+            <span>全车队终端与近窗流量</span>
             <Laptop className='size-3.5 text-emerald-600 dark:text-emerald-400' />
           </span>
           <span className={s.kpiValue}>
-            {fleet.onlineCount} <span className='text-sm font-semibold text-muted-foreground'>/ {fleet.totalCount} 在线</span>
+            {fleet.onlineDevices} <span className='text-sm font-semibold text-muted-foreground'>/ {fleet.totalDevices} 桌面在线</span>
           </span>
           <span className={s.kpiSub}>
-            全网历史累计 {fmtBytes(fleet.fleetTotalBytes)} · 域名采样 {fmtBytes(props.guardBytes + props.fastBytes + props.directBytes)}
+            近窗全网累计 {fmtBytes(fleet.windowFleetBytes)} · 域名采样 {fmtBytes(props.guardBytes + props.fastBytes + props.directBytes)}
           </span>
         </div>
 
         <div className={s.kpiCard}>
           <span className={s.kpiLabel}>
-            <span>全网三轨分流占比</span>
+            <span>三轨分流占比（域名遥测）</span>
             <Waypoints className='size-3.5 text-primary' />
           </span>
           <span className={s.kpiValue} style={{ color: 'var(--sr-teal, #0d9488)' }}>
@@ -499,30 +639,30 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
             {props.fraudScore >= 0 ? `${props.fraudScore}/100` : '—'}
           </span>
           <span className={s.kpiSub}>
-            {props.latestExitIP || SR_TARGET_IP} · {props.latestGrade || '原生住宅'} · {props.latestDnsblText}
+            {exitIP} · {props.latestGrade || '原生住宅'} · {props.latestDnsblText}
           </span>
         </div>
 
         <div className={s.kpiCard}>
           <span className={s.kpiLabel}>
-            <span>AI 护航 & 实时连接数</span>
+            <span>AI 护航 · 聚焦终端实时流</span>
             <Cpu className='size-3.5 text-amber-600 dark:text-amber-400' />
           </span>
           <span className={s.kpiValue} style={{ color: 'var(--sr-teal, #0d9488)' }}>
             {props.aiGuardPct === null ? '—' : `${props.aiGuardPct}%`}
           </span>
           <span className={s.kpiSub}>
-            实时连接 {liveTrackStats.total} 条 (家宽 {liveTrackStats.guard} / 极速 {liveTrackStats.fast} / 直连 {liveTrackStats.direct})
+            {activeLiveDev?.label || '终端'} 活跃 {liveTrackStats.total} 条 (家宽 {liveTrackStats.guard} / 极速 {liveTrackStats.fast} / 直连 {liveTrackStats.direct})
           </span>
         </div>
       </section>
 
-      {/* ==================== 3. Centerpiece Full-Width 5-Stage End-to-End Flow Canvas ==================== */}
+      {/* ==================== 3. Centerpiece Full-Width 5-Stage End-to-End Physical Topology ==================== */}
       <section className={s.panel}>
         <div className={s.panelHead}>
           <span className={s.panelTitle}>
             <Radar className='size-4 text-primary' />
-            全网入→出五级实时拓扑（终端入口 → 机场第一跳 → 双轨内核 → 四轨出口 → 目标服务生态）
+            全网入→出五级真实转发拓扑（终端入口 → 双轨调度内核 → 四轨物理路径 → 出口落地 → 目标服务生态）
           </span>
           <div className={s.stageLegend}>
             <span className={s.legendDot}>
@@ -535,7 +675,7 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
             </span>
             <span className={s.legendDot}>
               <span className={s.legendSwatch} style={{ background: 'var(--chart-4, #6d4fc2)' }} />
-              国内直连 DIRECT
+              国内直连（跳过中转）
             </span>
             <span className={s.legendDot}>
               <span className={s.legendSwatch} style={{ background: 'var(--sr-amber, #d97706)' }} />
@@ -545,33 +685,33 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
         </div>
 
         <div className={s.topoStage}>
-          <svg className={s.topoSvg} viewBox='0 0 1440 380' preserveAspectRatio='xMidYMid meet'>
+          <svg className={s.topoSvg} viewBox='0 0 1440 378' preserveAspectRatio='xMidYMid meet'>
             <defs>
               <linearGradient id='nocG' x1='0' y1='0' x2='1' y2='0'>
-                <stop offset='0%' stopColor='#10b981' stopOpacity='0.85' />
-                <stop offset='100%' stopColor='#34d399' stopOpacity='0.95' />
+                <stop offset='0%' stopColor='#0d9488' stopOpacity='0.85' />
+                <stop offset='100%' stopColor='#10b981' stopOpacity='0.95' />
               </linearGradient>
               <linearGradient id='nocF' x1='0' y1='0' x2='1' y2='0'>
-                <stop offset='0%' stopColor='#0284c7' stopOpacity='0.85' />
-                <stop offset='100%' stopColor='#38bdf8' stopOpacity='0.95' />
+                <stop offset='0%' stopColor='#1f6f8b' stopOpacity='0.85' />
+                <stop offset='100%' stopColor='#0284c7' stopOpacity='0.95' />
               </linearGradient>
               <linearGradient id='nocD' x1='0' y1='0' x2='1' y2='0'>
-                <stop offset='0%' stopColor='#7c3aed' stopOpacity='0.78' />
-                <stop offset='100%' stopColor='#a78bfa' stopOpacity='0.92' />
+                <stop offset='0%' stopColor='#6d4fc2' stopOpacity='0.78' />
+                <stop offset='100%' stopColor='#8b5cf6' stopOpacity='0.92' />
               </linearGradient>
               <linearGradient id='nocW' x1='0' y1='0' x2='1' y2='0'>
-                <stop offset='0%' stopColor='#f59e0b' stopOpacity='0.82' />
+                <stop offset='0%' stopColor='#d97706' stopOpacity='0.82' />
                 <stop offset='100%' stopColor='#ef4444' stopOpacity='0.92' />
               </linearGradient>
             </defs>
 
             {/* Stage Column Headers */}
             {[
-              { x: 112, t: '① 全网终端入口' },
-              { x: 405, t: '② 第一跳中转节点' },
-              { x: 720, t: '③ 双轨自愈调度核' },
-              { x: 1020, t: '④ 全网四轨出口落地' },
-              { x: 1318, t: '⑤ 目标服务终点' },
+              { x: 114, t: '① 全网终端与订阅入口' },
+              { x: 386, t: '② 双轨自愈调度引擎' },
+              { x: 674, t: '③ 四轨物理传输路径' },
+              { x: 988, t: '④ 出口落地节点' },
+              { x: 1309, t: '⑤ 目标服务终点' },
             ].map((hd) => (
               <text
                 key={hd.t}
@@ -587,28 +727,26 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
               </text>
             ))}
 
-            {/* Beams: Stage 1 (Devices) -> Stage 2 (Relays) */}
-            {topoDevices.map((dev, di) => {
+            {/* Beams: Stage 1 (Ingress) -> Stage 2 (Core Reactor) — Zero crossing! */}
+            {topoIngress.map((dev, di) => {
               const dy = 52 + di * 68
-              const rIdx = Math.max(0, relayNodes.findIndex((r) => r.name === dev.node))
-              const ry = 56 + rIdx * Math.min(72, Math.floor(290 / Math.max(1, relayNodes.length)))
-              const dPath = `M 218 ${dy} C 266 ${dy}, 268 ${ry}, 308 ${ry}`
-              const hot = !hoverStageKey || hoverStageKey === dev.id || hoverStageKey === `relay:${dev.node}`
+              const dPath = `M 218 ${dy} C 258 ${dy}, 264 190, 296 190`
+              const hot = !hoverStageKey || hoverStageKey === dev.id
               return (
                 <g key={`b1-${dev.id}`}>
                   <path
                     d={dPath}
                     className={s.streamBase}
-                    stroke={dev.online ? 'url(#nocF)' : '#334155'}
-                    strokeOpacity={dev.online ? (hot ? 0.42 : 0.12) : 0.22}
-                    strokeWidth={dev.online ? 4.5 : 1.6}
+                    stroke={dev.online ? 'url(#nocF)' : 'var(--border)'}
+                    strokeOpacity={dev.online ? (hot ? 0.44 : 0.12) : 0.45}
+                    strokeWidth={dev.online ? 4.4 : 1.5}
                   />
                   {dev.online && (
                     <path
                       d={dPath}
-                      className={dev.rateUp + dev.rateDown > 1024 ? s.particleFast : s.particleMid}
-                      stroke='#38bdf8'
-                      strokeOpacity={hot ? 0.95 : 0.18}
+                      className={dev.rateUp + dev.rateDown > 2048 ? s.particleFast : s.particleMid}
+                      stroke='var(--primary)'
+                      strokeOpacity={hot ? 0.95 : 0.16}
                       strokeWidth='2.3'
                     />
                   )}
@@ -616,64 +754,54 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
               )
             })}
 
-            {/* Beams: Stage 2 (Relays) -> Stage 3 (Core Reactor) */}
-            {relayNodes.map((rn, ri) => {
-              const ry = 56 + ri * Math.min(72, Math.floor(290 / Math.max(1, relayNodes.length)))
-              const dPath = `M 506 ${ry} C 562 ${ry}, 574 190, 628 190`
-              const hot = !hoverStageKey || hoverStageKey === `relay:${rn.name}`
-              return (
-                <g key={`b2-${rn.name}`}>
-                  <path
-                    d={dPath}
-                    className={s.streamBase}
-                    stroke={rn.online ? 'url(#nocG)' : '#334155'}
-                    strokeOpacity={rn.online ? (hot ? 0.46 : 0.14) : 0.2}
-                    strokeWidth={rn.online ? Math.min(10, 3.5 + rn.count * 2) : 1.6}
-                  />
-                  {rn.online && (
-                    <path
-                      d={dPath}
-                      className={s.particleFast}
-                      stroke='#34d399'
-                      strokeOpacity={hot ? 0.95 : 0.18}
-                      strokeWidth='2.5'
-                    />
-                  )}
-                </g>
-              )
-            })}
-
-            {/* Beams: Stage 3 (Core) -> Stage 4 (4-Track Egress) */}
-            {topoExits.map((ex, idx) => {
-              const ey = ex.y + 27
+            {/* Beams: Stage 2 (Core) -> Stage 3 (Physical Paths) -> Stage 4 (Egress Nodes) — Parallel aligned! */}
+            {topoPaths.map((pt, idx) => {
+              const cy = pt.y + 27
               const sy = 158 + idx * 21
-              const dPath = `M 812 ${sy} C 858 ${sy}, 868 ${ey}, 910 ${ey}`
+              const dCoreToPath = `M 476 ${sy} C 516 ${sy}, 524 ${cy}, 562 ${cy}`
+              const dPathToExit = `M 786 ${cy} L 876 ${cy}`
               const grad =
-                ex.key === 'guard'
+                pt.key === 'guard'
                   ? 'url(#nocG)'
-                  : ex.key === 'fast'
+                  : pt.key === 'fast'
                     ? 'url(#nocF)'
-                    : ex.key === 'direct'
+                    : pt.key === 'direct'
                       ? 'url(#nocD)'
                       : 'url(#nocW)'
-              const hot = !hoverStageKey || hoverStageKey === `exit:${ex.key}`
+              const hot = !hoverStageKey || hoverStageKey === `track:${pt.key}`
               return (
-                <g key={`b3-${ex.key}`}>
+                <g key={`b23-${pt.key}`}>
                   <path
-                    d={dPath}
+                    d={dCoreToPath}
                     className={s.streamBase}
                     stroke={grad}
-                    strokeOpacity={ex.active ? (hot ? 0.46 : 0.14) : 0.12}
-                    strokeWidth={ex.active ? (ex.key === 'reject' ? 3.5 : 7) : 2}
+                    strokeOpacity={pt.active ? (hot ? 0.46 : 0.13) : 0.14}
+                    strokeWidth={pt.active ? (pt.key === 'reject' ? 3.5 : 6.8) : 2}
                   />
-                  {ex.active && (
-                    <path
-                      d={dPath}
-                      className={ex.key === 'fast' ? s.particleFast : ex.key === 'direct' ? s.particleSlow : s.particleMid}
-                      stroke={ex.color}
-                      strokeOpacity={hot ? 1 : 0.2}
-                      strokeWidth='2.6'
-                    />
+                  <path
+                    d={dPathToExit}
+                    className={s.streamBase}
+                    stroke={grad}
+                    strokeOpacity={pt.active ? (hot ? 0.46 : 0.13) : 0.14}
+                    strokeWidth={pt.active ? (pt.key === 'reject' ? 3.5 : 6.8) : 2}
+                  />
+                  {pt.active && (
+                    <>
+                      <path
+                        d={dCoreToPath}
+                        className={pt.key === 'fast' ? s.particleFast : pt.key === 'direct' ? s.particleSlow : s.particleMid}
+                        stroke={pt.color}
+                        strokeOpacity={hot ? 1 : 0.18}
+                        strokeWidth='2.5'
+                      />
+                      <path
+                        d={dPathToExit}
+                        className={pt.key === 'fast' ? s.particleFast : pt.key === 'direct' ? s.particleSlow : s.particleMid}
+                        stroke={pt.color}
+                        strokeOpacity={hot ? 1 : 0.18}
+                        strokeWidth='2.5'
+                      />
+                    </>
                   )}
                 </g>
               )
@@ -681,18 +809,18 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
 
             {/* Beams: Stage 4 (Egress) -> Stage 5 (Destinations) */}
             {topoDestinations.map((dst) => {
-              const ex = topoExits.find((x) => x.key === dst.fromExit) || topoExits[0]
+              const ex = topoPaths.find((x) => x.key === dst.fromExit) || topoPaths[0]
               const sy = ex.y + 27
               const dy = dst.y + 25
-              const dPath = `M 1134 ${sy} C 1172 ${sy}, 1174 ${dy}, 1206 ${dy}`
-              const hot = !hoverStageKey || hoverStageKey === `exit:${ex.key}` || hoverStageKey === dst.key
+              const dPath = `M 1100 ${sy} C 1142 ${sy}, 1148 ${dy}, 1188 ${dy}`
+              const hot = !hoverStageKey || hoverStageKey === `track:${ex.key}` || hoverStageKey === dst.key
               return (
                 <g key={`b4-${dst.key}`}>
                   <path
                     d={dPath}
                     className={s.streamBase}
                     stroke={dst.color}
-                    strokeOpacity={hot ? 0.38 : 0.1}
+                    strokeOpacity={hot ? 0.40 : 0.10}
                     strokeWidth='3.8'
                   />
                   <path
@@ -706,17 +834,26 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
               )
             })}
 
-            {/* Stage 1 Cards: Ingress Devices */}
-            {topoDevices.map((dev, di) => {
+            {/* Stage 1 Cards: Ingress Devices & Active Subscriptions */}
+            {topoIngress.map((dev, di) => {
               const cy = 52 + di * 68
               const selected = dev.id === activeLiveDevId
+              const subLine = dev.online
+                ? dev.hasOwnRate && dev.rateDown + dev.rateUp > 0
+                  ? `${dev.region || '在线'} · ↓${fmtRate(dev.rateDown)}`
+                  : dev.todayBytes > 0
+                    ? `${dev.region || '在线'} · 今日 ${fmtBytes(dev.todayBytes)}`
+                    : `${dev.region || '在线'} · ${dev.delay > 0 ? `${dev.delay}ms` : '在线'}`
+                : `离线 · 累计 ${fmtBytes(dev.totalBytes)}`
               return (
                 <g
                   key={dev.id}
-                  style={{ cursor: 'pointer' }}
+                  style={{ cursor: dev.kind === 'device' ? 'pointer' : 'default' }}
                   onMouseEnter={() => setHoverStageKey(dev.id)}
                   onMouseLeave={() => setHoverStageKey('')}
-                  onClick={() => setSelectedLiveDevId(dev.id)}
+                  onClick={() => {
+                    if (dev.kind === 'device') setSelectedLiveDevId(dev.id)
+                  }}
                 >
                   <rect
                     x='10'
@@ -734,128 +871,118 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
                     {dev.label.length > 17 ? dev.label.slice(0, 16) + '…' : dev.label}
                   </text>
                   <text x='22' y={cy + 14} fill='var(--muted-foreground)' fontSize='10.2' fontWeight='600'>
-                    {dev.online
-                      ? `${dev.region || '在线'} · ↓${fmtRate(dev.rateDown)}`
-                      : `离线 · 累计 ${fmtBytes(dev.totalBytes)}`}
+                    {subLine}
                   </text>
                 </g>
               )
             })}
 
-            {/* Stage 2 Cards: First-Hop Relays */}
-            {relayNodes.map((rn, ri) => {
-              const cy = 56 + ri * Math.min(72, Math.floor(290 / Math.max(1, relayNodes.length)))
-              return (
-                <g
-                  key={rn.name}
-                  onMouseEnter={() => setHoverStageKey(`relay:${rn.name}`)}
-                  onMouseLeave={() => setHoverStageKey('')}
-                >
-                  <rect
-                    x='308'
-                    y={cy - 25}
-                    width='198'
-                    height='50'
-                    rx='11'
-                    fill='var(--sr-surface, var(--card))'
-                    stroke={rn.online ? 'var(--primary)' : 'var(--border)'}
-                    strokeOpacity={rn.online ? 0.52 : 0.85}
-                    strokeWidth='1.2'
-                  />
-                  <circle cx='322' cy={cy - 8} r='3.8' fill={rn.online ? 'var(--primary)' : 'var(--muted-foreground)'} />
-                  <text x='332' y={cy - 4} fill='var(--foreground)' fontSize='11.5' fontWeight='700'>
-                    {rn.name.length > 18 ? rn.name.slice(0, 17) + '…' : rn.name}
-                  </text>
-                  <text x='320' y={cy + 14} fill='var(--muted-foreground)' fontSize='10.2' fontWeight='600'>
-                    承接 {rn.count} 台{rn.minDelay > 0 ? ` · ${rn.minDelay} ms` : ''}
-                  </text>
-                </g>
-              )
-            })}
-
-            {/* Stage 3: Center CloudRealm Core Reactor */}
+            {/* Stage 2: CloudRealm Dual-Track Core Reactor */}
             <g>
               <circle
-                cx='720'
+                cx='386'
                 cy='190'
-                r='104'
+                r='102'
                 fill='none'
                 stroke='var(--primary)'
-                strokeOpacity='0.24'
+                strokeOpacity='0.22'
                 strokeWidth='1.3'
                 strokeDasharray='8 8'
                 className={s.radarRingOuter}
               />
               <circle
-                cx='720'
+                cx='386'
                 cy='190'
-                r='88'
+                r='86'
                 fill='none'
                 stroke='var(--sr-teal, #0d9488)'
-                strokeOpacity='0.30'
+                strokeOpacity='0.28'
                 strokeWidth='1.3'
                 strokeDasharray='4 10'
                 className={s.radarRingInner}
               />
               <rect
-                x='628'
+                x='296'
                 y='122'
-                width='184'
+                width='180'
                 height='136'
                 rx='20'
                 fill='var(--sr-surface, var(--card))'
                 stroke='var(--primary)'
-                strokeOpacity='0.65'
+                strokeOpacity='0.68'
                 strokeWidth='1.8'
               />
-              <text x='720' y='150' textAnchor='middle' fill='var(--primary)' fontSize='11' fontWeight='800' letterSpacing='0.08em'>
+              <text x='386' y='149' textAnchor='middle' fill='var(--primary)' fontSize='10.5' fontWeight='800' letterSpacing='0.08em'>
                 CLOUDREALM CORE
               </text>
-              <text x='720' y='176' textAnchor='middle' fill='var(--foreground)' fontSize='16' fontWeight='800'>
+              <text x='386' y='174' textAnchor='middle' fill='var(--foreground)' fontSize='15.5' fontWeight='800'>
                 双轨自愈调度引擎
               </text>
-              <text x='720' y='198' textAnchor='middle' fill='var(--sr-teal, #0d9488)' fontSize='11.5' fontWeight='700'>
-                ↓ {fmtRate(liveTotalRateDown)} · ↑ {fmtRate(liveTotalRateUp)}
+              <text x='386' y='196' textAnchor='middle' fill='var(--sr-teal, #0d9488)' fontSize='11' fontWeight='700'>
+                落地 ↓{fmtRate(hostRx)} · ↑{fmtRate(hostTx)}
               </text>
-              <text x='720' y='219' textAnchor='middle' fill='var(--foreground)' fontSize='10.5' fontWeight='600'>
-                活跃 {hostConns} TCP · 实时抓流 {liveTrackStats.total} 条
+              <text x='386' y='217' textAnchor='middle' fill='var(--foreground)' fontSize='10.2' fontWeight='600'>
+                聚焦 {activeLiveDev?.label ? activeLiveDev.label.slice(0, 11) : '终端'} · {liveTrackStats.total} 条
               </text>
-              <text x='720' y='240' textAnchor='middle' fill='var(--muted-foreground)' fontSize='10' fontWeight='600'>
+              <text x='386' y='238' textAnchor='middle' fill='var(--muted-foreground)' fontSize='9.8' fontWeight='600'>
                 SSFP 抗指纹 · Fail-Closed · 网络锁
               </text>
             </g>
 
-            {/* Stage 4 Cards: 4-Track Egress Layer */}
-            {topoExits.map((ex) => (
+            {/* Stage 3 (Transport Paths) + Stage 4 (Egress Nodes) */}
+            {topoPaths.map((pt) => (
               <g
-                key={ex.key}
+                key={pt.key}
                 style={{ cursor: 'pointer' }}
-                onMouseEnter={() => setHoverStageKey(`exit:${ex.key}`)}
+                onMouseEnter={() => setHoverStageKey(`track:${pt.key}`)}
                 onMouseLeave={() => setHoverStageKey('')}
-                onClick={() => setTrackFilter(trackFilter === ex.key ? 'all' : (ex.key as 'guard' | 'fast' | 'direct' | 'reject'))}
+                onClick={() =>
+                  setTrackFilter(trackFilter === pt.key ? 'all' : (pt.key as 'guard' | 'fast' | 'direct' | 'reject'))
+                }
               >
+                {/* Stage 3 Card: Physical Path */}
                 <rect
-                  x='910'
-                  y={ex.y}
+                  x='562'
+                  y={pt.y}
                   width='224'
                   height='54'
                   rx='11'
                   fill='var(--sr-surface, var(--card))'
-                  stroke={ex.color}
-                  strokeOpacity={trackFilter === ex.key ? 1 : 0.48}
-                  strokeWidth={trackFilter === ex.key ? 1.8 : 1.2}
+                  stroke={pt.color}
+                  strokeOpacity={trackFilter === pt.key ? 1 : 0.45}
+                  strokeWidth={trackFilter === pt.key ? 1.8 : 1.15}
                 />
-                <circle cx='925' cy={ex.y + 18} r='4' fill={ex.color} />
-                <text x='935' y={ex.y + 22} fill='var(--foreground)' fontSize='12' fontWeight='700'>
-                  {ex.title}
+                <circle cx='577' cy={pt.y + 18} r='3.8' fill={pt.color} />
+                <text x='587' y={pt.y + 22} fill='var(--foreground)' fontSize='11.8' fontWeight='700'>
+                  {pt.pathTitle}
                 </text>
-                <text x='923' y={ex.y + 41} fill='var(--muted-foreground)' fontSize='10.2' fontWeight='600'>
-                  {ex.sub}
+                <text x='575' y={pt.y + 41} fill='var(--muted-foreground)' fontSize='10.1' fontWeight='600'>
+                  {pt.pathSub.length > 28 ? pt.pathSub.slice(0, 27) + '…' : pt.pathSub}
+                </text>
+
+                {/* Stage 4 Card: Egress Node */}
+                <rect
+                  x='876'
+                  y={pt.y}
+                  width='224'
+                  height='54'
+                  rx='11'
+                  fill='var(--sr-surface, var(--card))'
+                  stroke={pt.color}
+                  strokeOpacity={trackFilter === pt.key ? 1 : 0.48}
+                  strokeWidth={trackFilter === pt.key ? 1.8 : 1.2}
+                />
+                <circle cx='891' cy={pt.y + 18} r='4' fill={pt.color} />
+                <text x='901' y={pt.y + 22} fill='var(--foreground)' fontSize='11.8' fontWeight='700'>
+                  {pt.exitTitle}
+                </text>
+                <text x='889' y={pt.y + 41} fill='var(--muted-foreground)' fontSize='10.1' fontWeight='600'>
+                  {pt.exitSub}
                 </text>
               </g>
             ))}
 
-            {/* Stage 5 Cards: Destinations */}
+            {/* Stage 5 Cards: Destination Services */}
             {topoDestinations.map((dst) => (
               <g
                 key={dst.key}
@@ -863,9 +990,9 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
                 onMouseLeave={() => setHoverStageKey('')}
               >
                 <rect
-                  x='1206'
+                  x='1188'
                   y={dst.y}
-                  width='224'
+                  width='242'
                   height='50'
                   rx='11'
                   fill='var(--sr-surface, var(--card))'
@@ -873,11 +1000,11 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
                   strokeOpacity='0.44'
                   strokeWidth='1.1'
                 />
-                <circle cx='1220' cy={dst.y + 17} r='3.8' fill={dst.color} />
-                <text x='1230' y={dst.y + 21} fill='var(--foreground)' fontSize='11.5' fontWeight='700'>
+                <circle cx='1202' cy={dst.y + 17} r='3.8' fill={dst.color} />
+                <text x='1212' y={dst.y + 21} fill='var(--foreground)' fontSize='11.5' fontWeight='700'>
                   {dst.title}
                 </text>
-                <text x='1218' y={dst.y + 39} fill='var(--muted-foreground)' fontSize='10' fontWeight='600'>
+                <text x='1200' y={dst.y + 39} fill='var(--muted-foreground)' fontSize='10' fontWeight='600'>
                   {dst.sub}
                 </text>
               </g>
@@ -888,13 +1015,13 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
 
       {/* ==================== 4. Bottom 3-Column Live Operational Deck ==================== */}
       <section className={s.bottomGrid}>
-        {/* Col 1: Live End-to-End Request Stream (ALL tracks: Guard + Fast + Direct + Reject!) */}
+        {/* Col 1: Live End-to-End Request Stream (internal tunnels filtered out!) */}
         <div className={s.panel}>
           <div className={s.panelHead}>
             <span className={s.panelTitle}>
-              <Radio className={`size-4 text-emerald-400 ${connsFetching ? 'animate-pulse' : ''}`} />
+              <Radio className={`size-4 text-emerald-600 dark:text-emerald-400 ${connsFetching ? 'animate-pulse' : ''}`} />
               {streamMode === 'live'
-                ? `实时活跃连接流 · ${activeLiveDev?.label || '在线终端'} (${displayLiveConns.length})`
+                ? `聚焦实时连接流 · ${activeLiveDev?.label || '在线终端'} (${displayLiveConns.length})`
                 : `全网大流量域名榜 · 家宽 + 极速 (${cumulativeAllTracks.length})`}
             </span>
             <div className='flex flex-wrap items-center gap-1.5'>
@@ -943,7 +1070,7 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
             {streamMode === 'live' ? (
               displayLiveConns.length === 0 ? (
                 <div className={s.emptyHint}>
-                  正在从 {activeLiveDev?.label || '在线设备'} 拉取实时活跃连接（若设备运行旧版或暂无外网活跃会话，可切至「累计流量榜」）
+                  正在从 {activeLiveDev?.label || '在线设备'} 拉取实时活跃连接（已自动过滤内部外层隧道连接）
                 </div>
               ) : (
                 displayLiveConns.map((c) => {
@@ -954,13 +1081,13 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
                       <span className={s.trackChip} data-track={tk}>
                         {tk === 'guard' ? '固定家宽' : tk === 'fast' ? '极速单跳' : tk === 'direct' ? '国内直连' : '已拦截'}
                       </span>
-                      <div className='min-w-0'>
+                      <div className='min-w-0 leading-snug'>
                         <div className='truncate font-mono font-bold text-foreground'>
                           {c.host || c.dstIp}
                           {c.dstPort ? <span className='text-muted-foreground'>:{c.dstPort}</span> : null}
                         </div>
                         <div className='truncate text-[10.5px] text-muted-foreground'>
-                          {c.process || '系统进程'} · {c.rule}
+                          {c.process || '系统进程'} · {c.rule || '智能分流'}
                           {c.rulePayload ? `(${c.rulePayload})` : ''}
                         </div>
                       </div>
@@ -980,7 +1107,7 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
                   <span className={s.trackChip} data-track={d.track}>
                     {d.track === 'guard' ? '固定家宽' : '极速单跳'}
                   </span>
-                  <div className='min-w-0'>
+                  <div className='min-w-0 leading-snug'>
                     <div className='truncate font-mono font-bold text-foreground'>{d.host}</div>
                     <div className='truncate text-[10.5px] text-muted-foreground'>
                       {(d.processes || []).slice(0, 3).join(', ') || '多进程'} · {d.lastRule || '智能分流'}
@@ -1001,26 +1128,28 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
           </div>
         </div>
 
-        {/* Col 2: Full Fleet Devices Live Matrix */}
+        {/* Col 2: Full Fleet Devices + Subscription-Only Members Live Matrix */}
         <div className={s.panel}>
           <div className={s.panelHead}>
             <span className={s.panelTitle}>
               <Laptop className='size-4 text-primary' />
-              全车队实时终端与选线 ({fleet.onlineCount}/{fleet.totalCount})
+              全车队终端与订阅 ({fleet.onlineDevices}/{fleet.totalDevices} 桌面 · {fleet.entries.length} 总项)
             </span>
-            <span className='text-[11px] text-muted-foreground'>点击切换实时抓流</span>
+            <span className='text-[11px] text-muted-foreground'>点击桌面端切换抓流</span>
           </div>
           <div className={s.fleetList}>
-            {fleet.devices.length === 0 ? (
+            {fleet.entries.length === 0 ? (
               <div className={s.emptyHint}>正在同步全车队终端列表…</div>
             ) : (
-              fleet.devices.map((d) => (
+              fleet.entries.map((d) => (
                 <button
                   key={d.id}
                   type='button'
                   className={s.fleetRow}
                   data-active={d.id === activeLiveDevId}
-                  onClick={() => setSelectedLiveDevId(d.id)}
+                  onClick={() => {
+                    if (d.kind === 'device') setSelectedLiveDevId(d.id)
+                  }}
                 >
                   <div className='flex items-center justify-between gap-2'>
                     <span className='flex items-center gap-1.5 truncate text-xs font-bold text-foreground'>
@@ -1031,22 +1160,30 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
                       {d.label}
                     </span>
                     <span className='shrink-0 font-mono text-[10.5px] font-semibold text-primary'>
-                      {d.online ? `↓${fmtRate(d.rateDown)}` : '离线'}
+                      {d.online
+                        ? d.hasOwnRate && d.rateDown + d.rateUp > 0
+                          ? `↓${fmtRate(d.rateDown)}`
+                          : d.todayBytes > 0
+                            ? `今日 ${fmtBytes(d.todayBytes)}`
+                            : '在线'
+                        : '离线'}
                     </span>
                   </div>
                   <div className='flex items-center justify-between gap-2 text-[10.5px] text-muted-foreground'>
-                    <span className='truncate'>
-                      第一跳：{d.node}
-                      {d.delay > 0 ? ` (${d.delay}ms)` : ''}
+                    <span className='truncate' title={d.node}>
+                      {d.kind === 'sub_only'
+                        ? `近窗流量 ${fmtBytes(d.totalBytes)}`
+                        : `中转：${formatRelayCompact(d.node, 22)}${d.delay > 0 ? ` (${d.delay}ms)` : ''}`}
                     </span>
                     <span className='shrink-0 font-mono'>
-                      {d.version || '旧版'} · {d.engineMode === 'builtin' ? '内置内核' : d.engineMode === 'external' ? '外部内核' : '订阅'}
+                      {d.version || '旧版'} · {d.engineMode === 'builtin' ? '内置' : d.engineMode === 'external' ? '外部' : '订阅'}
                     </span>
                   </div>
-                  {(d.region || d.meshIp) && (
+                  {(d.region || d.meshIp || d.todayBytes > 0) && (
                     <div className='flex items-center justify-between gap-2 text-[10px] text-muted-foreground'>
                       <span className='truncate'>
                         {d.region} {d.isp}
+                        {d.todayBytes > 0 && d.hasOwnRate && d.rateDown + d.rateUp > 0 ? ` · 今日 ${fmtBytes(d.todayBytes)}` : ''}
                       </span>
                       {d.meshIp && <span className='font-mono text-emerald-600 dark:text-emerald-400'>Mesh {d.meshIp}</span>}
                     </div>
@@ -1057,22 +1194,42 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
           </div>
         </div>
 
-        {/* Col 3: Live Throughput Pulse Waveform + Active Alerts & Audit Feed */}
+        {/* Col 3: Smart Auto-Scaled Live Throughput Pulse Waveform + Active Alerts & Audit Feed */}
         <div className={s.panel}>
           <div className={s.panelHead}>
             <span className={s.panelTitle}>
               <Activity className='size-4 text-emerald-600 dark:text-emerald-400' />
-              落地出口实时网速脉冲 (KB/s)
+              落地出口实时脉冲
             </span>
-            <span className='font-mono text-[11px] font-semibold text-primary'>
-              ↑{fmtRate(hostTx)} · ↓{fmtRate(hostRx)}
-            </span>
+            <div className='flex items-center gap-1.5'>
+              <span className='font-mono text-[10.5px] font-semibold text-primary'>
+                峰值 {wavePeakKB.toFixed(0)} KB/s
+              </span>
+              <div className={s.segRow}>
+                <button
+                  type='button'
+                  className={s.segBtn}
+                  data-active={waveWindow === 'recent'}
+                  onClick={() => setWaveWindow('recent')}
+                >
+                  近30点
+                </button>
+                <button
+                  type='button'
+                  className={s.segBtn}
+                  data-active={waveWindow === 'all'}
+                  onClick={() => setWaveWindow('all')}
+                >
+                  全量
+                </button>
+              </div>
+            </div>
           </div>
 
           <div className={s.waveBox}>
             {waveData.length > 1 ? (
               <ResponsiveContainer width='100%' height='100%'>
-                <AreaChart data={waveData} margin={{ top: 4, right: 4, left: -18, bottom: 0 }}>
+                <AreaChart data={waveData} margin={{ top: 6, right: 4, left: -14, bottom: 0 }}>
                   <defs>
                     <linearGradient id='nocWaveRx' x1='0' y1='0' x2='0' y2='1'>
                       <stop offset='5%' stopColor='#1f6f8b' stopOpacity={0.42} />
@@ -1084,7 +1241,7 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
                     </linearGradient>
                   </defs>
                   <XAxis dataKey='t' hide />
-                  <YAxis tick={{ fontSize: 10, fill: 'var(--muted-foreground)' }} width={48} />
+                  <YAxis domain={[0, waveYMax]} tick={{ fontSize: 10, fill: 'var(--muted-foreground)' }} width={46} />
                   <Tooltip
                     contentStyle={{
                       background: 'var(--card)',
