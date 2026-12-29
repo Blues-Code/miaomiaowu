@@ -1,4 +1,4 @@
-import { MobileFollow, FollowHistory } from "./mobile-follow";
+import { FollowHistory } from "./mobile-follow";
 import { SubscriptionGroups } from "./subscription-groups";
 import {
   Select,
@@ -29,13 +29,9 @@ import {
   ShieldAlert,
   Route,
   Bell,
-  CircleCheck,
   CircleAlert,
-  ArrowRightLeft,
   ArrowRight,
-  ZapOff,
   Clock3,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Pause,
@@ -46,7 +42,6 @@ import {
   Gauge,
   Plus,
   X,
-  Download,
   Pencil,
   Trash2,
   Waypoints,
@@ -63,7 +58,7 @@ import {
   ChartNoAxesColumn,
 } from "lucide-react";
 import { api } from "@/lib/api";
-import { SR_TARGET_IP, SR_SITE_HOST, SR_CN_ENTRY_ORIGIN } from "@/lib/smartrealm-config";
+import { SR_TARGET_IP } from "@/lib/smartrealm-config";
 import { Trends, type Status } from "./monitor";
 import { RouteControls, type Device } from "./route-controls";
 import { NotifyPanel, type NotifyState } from "./notify-panel";
@@ -323,12 +318,6 @@ const clockShort = (t: number) =>
     hour: "2-digit",
     minute: "2-digit",
     second: "2-digit",
-    hour12: false,
-  });
-const hmShort = (t: number) =>
-  new Date(t * 1000).toLocaleTimeString("zh-CN", {
-    hour: "2-digit",
-    minute: "2-digit",
     hour12: false,
   });
 const dayKey = (t: number) => {
@@ -3224,25 +3213,12 @@ function DeviceFleetBar({
   const { save, pending } = useSave();
   const [open, setOpen] = useState(false);
   const [topoOpen, setTopoOpen] = useState(false);
-  const [fid, setFid] = useState(() => (rows[0] ? String(rows[0].id) : ""));
-  const [label, setLabel] = useState("");
-  const [creating, setCreating] = useState(false);
   const [revokingId, setRevokingId] = useState("");
   const [confirmDeleteDevice, setConfirmDeleteDevice] = useState<{
     device: string;
     name: string;
   } | null>(null);
   const [refreshingSubId, setRefreshingSubId] = useState<string | null>(null);
-  const [pairPlat, setPairPlat] = useState<"unix" | "win" | "manual">("unix");
-  const [uninstallPlat, setUninstallPlat] = useState<"macos" | "linux" | "win" | "legacy">("macos");
-  const [copiedCmd, setCopiedCmd] = useState(false);
-  const [copiedUninstall, setCopiedUninstall] = useState(false);
-  const [pairInfo, setPairInfo] = useState<{
-    token: string;
-    fid: string;
-    label: string;
-    expiresAt: number;
-  } | null>(null);
   const [editingAliasId, setEditingAliasId] = useState<string | null>(null);
   const [aliasDraft, setAliasDraft] = useState("");
   const [savingAlias, setSavingAlias] = useState(false);
@@ -3332,41 +3308,10 @@ function DeviceFleetBar({
     }
   };
 
-  useEffect(() => {
-    if (!fid && rows[0]) setFid(String(rows[0].id));
-  }, [fid, rows]);
-
   const enrolled = live.enrolledDevices?.devices ?? [];
   const onlineCount = enrolled.filter((x) => x.online).length || pilots.length;
   const subName = (f: string) =>
     rows.find((r) => String(r.id) === String(f))?.name ?? `订阅 #${f}`;
-
-  const handleGeneratePair = async () => {
-    const targetFid = fid || (rows[0] ? String(rows[0].id) : "");
-    if (!targetFid) {
-      toast.error("暂无可用订阅");
-      return;
-    }
-    setCreating(true);
-    try {
-      const res = await api.post("/api/smartrealm/overview", {
-        action: "device_pair",
-        fid: targetFid,
-        label: label.trim(),
-      });
-      if (!res.data?.ok) {
-        toast.error(res.data?.detail || "生成配对码失败");
-      } else {
-        setPairInfo(res.data.data);
-        toast.success("已生成 10 分钟一次性配对码");
-        await qc.invalidateQueries({ queryKey: ["sr-overview"] });
-      }
-    } catch (e: any) {
-      toast.error(e?.response?.data?.detail || e?.message || "生成配对码失败");
-    } finally {
-      setCreating(false);
-    }
-  };
 
   const handleRefreshSub = async (deviceId: string, deviceName: string) => {
     setRefreshingSubId(deviceId);
@@ -3468,27 +3413,6 @@ function DeviceFleetBar({
     }
   };
 
-  const agentOrigin = SR_CN_ENTRY_ORIGIN || `https://${SR_SITE_HOST}`;
-  const enrollCmd = pairInfo
-    ? pairPlat === "unix"
-      ? `curl -fsSL ${agentOrigin}/agent/install.sh | bash -s -- --server ${agentOrigin} --token ${pairInfo.token}${pairInfo.label ? ` --name "${pairInfo.label}"` : ""}`
-      : pairPlat === "win"
-        ? `[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $env:SR_SERVER="${agentOrigin}"; $env:SR_TOKEN="${pairInfo.token}";${pairInfo.label ? ` $env:SR_NAME="${pairInfo.label}";` : ""} irm ${agentOrigin}/agent/install.ps1 | iex`
-        : `smartrealm-agent enroll --server ${agentOrigin} --token ${pairInfo.token}${pairInfo.label ? ` --name "${pairInfo.label}"` : ""} && smartrealm-agent run`
-    : "";
-
-  const copyCommand = async () => {
-    if (!enrollCmd) return;
-    try {
-      await navigator.clipboard.writeText(enrollCmd);
-      setCopiedCmd(true);
-      toast.success("已复制设备接入命令");
-      setTimeout(() => setCopiedCmd(false), 1800);
-    } catch {
-      toast.error("复制失败");
-    }
-  };
-
   const cleanNodeName = (n?: string) =>
     prettyNode((n ?? "").replace(/\s*→\s*SmartRealm$/i, "").trim());
   const formatOsBadge = (os?: string, arch?: string) => {
@@ -3548,7 +3472,7 @@ function DeviceFleetBar({
       (f) => String(f.id) === String(activeEnrolled.fid),
     );
     if (!matchedFile) return null;
-    const tags = Array.isArray(matchedFile.selected_tags)
+    const tags: string[] = Array.isArray(matchedFile.selected_tags)
       ? matchedFile.selected_tags
       : [];
     const providers = tags.filter((t) => t && !/^smartrealm/i.test(t));

@@ -62,6 +62,8 @@ export type Device = {
   };
   displayName?: string;
   received: number;
+  /** 概览接口按最近上报时间(>130s)判定的离线标记 */
+  offline?: boolean;
   node: string;
   delay: number;
   ip: string;

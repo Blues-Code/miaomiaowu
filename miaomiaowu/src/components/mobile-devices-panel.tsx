@@ -700,7 +700,7 @@ export function MobileDeviceCard({
 }
 
 /** 监控中心里的手机设备总览 */
-export function MobileDevicesPanel({ nowSec }: { nowSec: number }) {
+export function MobileDevicesPanel() {
   // 监控中心是管理员视图,看全部用户的手机
   // 展开详情的设备 id(同一时间只展开一台,卡片网格里不会参差太大)
   const [expandedId, setExpandedId] = useState<string | null>(null);

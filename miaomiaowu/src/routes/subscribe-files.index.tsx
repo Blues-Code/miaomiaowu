@@ -15,10 +15,8 @@ import { DataTable, type DataTableColumn } from '@/components/data-table'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Badge } from '@/components/ui/badge'
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger, DialogFooter } from '@/components/ui/dialog'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from '@/components/ui/alert-dialog'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { Label } from '@/components/ui/label'
@@ -413,9 +411,6 @@ function SubscribeFilesPage() {
   // 节点筛选模式:新订阅默认 node;编辑老订阅有 selected_tags 但无 selected_node_ids 时进 tag(向后兼容)
   const [pickerMode, setPickerMode] = useState<'tag' | 'node'>('node')
 
-  // 外部订阅卡片折叠状态 - 默认折叠
-  const [isExternalSubsExpanded, setIsExternalSubsExpanded] = useState(false)
-
   // 编辑外部订阅对话框状态
   const [editExternalSubDialogOpen, setEditExternalSubDialogOpen] = useState(false)
   const [editingExternalSub, setEditingExternalSub] = useState<ExternalSubscription | null>(null)
@@ -454,7 +449,6 @@ function SubscribeFilesPage() {
     process_mode: 'client' as 'client' | 'mmw',
   })
   const [editingProxyProvider, setEditingProxyProvider] = useState<ProxyProviderConfig | null>(null)
-  const [isProxyProvidersExpanded, setIsProxyProvidersExpanded] = useState(false)
 
   // 代理集合Pro对话框状态
   const [proxyProviderProDialogOpen, setProxyProviderProDialogOpen] = useState(false)
@@ -854,9 +848,6 @@ function SubscribeFilesPage() {
     enabled: Boolean(auth.accessToken),
   })
   const probeServers = probeConfigData?.config?.servers ?? []
-
-  // 绑定v3模板
-  const hasTemplateBindings = files.some(f => f.template_filename)
 
   // 获取所有节点（用于在外部订阅卡片中显示节点名称, v3模板订阅标签）
   const { data: allNodesData } = useQuery({
@@ -3013,7 +3004,7 @@ const handleUpload = () => {
           <button
             type='button'
             className={s.actBtn}
-            onClick={() => navigate({ to: '/nodes' })}
+            onClick={() => navigate({ to: '/nodes', search: { action: undefined } })}
             title='前往节点管理进行管理端批量测速与节点探测'
           >
             <Gauge className='h-3.5 w-3.5' />
@@ -3440,133 +3431,6 @@ const handleUpload = () => {
           ) : files.length === 0 ? (
             <div className='text-center py-12 text-muted-foreground'>
               暂无订阅，点击右上角按钮添加
-            </div>
-          ) : memberViewMode === 'cards' ? (
-            <div className={s.memberGrid}>
-              {files.map((file, idx) => {
-                const tags = Array.isArray(file.selected_tags) ? file.selected_tags : []
-                const airportTags = tags.filter((t) => !/^smartrealm/i.test(t))
-                const exitTags = tags.filter((t) => /^smartrealm/i.test(t))
-                return (
-                  <article key={file.id} className={s.memberCard}>
-                    <div className={s.memberTop}>
-                      <div className={s.memberTitleCol}>
-                        <div className={s.memberTitleRow}>
-                          <strong title={file.name}>{file.name}</strong>
-                          <Badge variant='secondary' className={cn('text-[10.5px] px-1.5 py-0 h-5', TYPE_COLORS[file.type])}>
-                            {TYPE_LABELS[file.type] || file.type}
-                          </Badge>
-                        </div>
-                        <span className={s.filePill} title={file.filename}>{file.filename}</span>
-                      </div>
-                      <div className={s.cardOrderBtns}>
-                        <button
-                          type='button'
-                          className={s.iconQuiet}
-                          title='上移'
-                          disabled={idx === 0 || reorderMutation.isPending}
-                          onClick={() => handleMoveUp(idx)}
-                        >
-                          <ChevronUp className='h-3.5 w-3.5' />
-                        </button>
-                        <button
-                          type='button'
-                          className={s.iconQuiet}
-                          title='下移'
-                          disabled={idx === files.length - 1 || reorderMutation.isPending}
-                          onClick={() => handleMoveDown(idx)}
-                        >
-                          <ChevronDown className='h-3.5 w-3.5' />
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className={s.poolBox}>
-                      <div className={s.poolRowHead}>
-                        <span>可用机场与出口池</span>
-                        <button
-                          type='button'
-                          className={s.poolJumpBtn}
-                          onClick={() => setStudioTab('groups')}
-                        >
-                          调整分组 →
-                        </button>
-                      </div>
-                      <div className={s.poolChips}>
-                        {airportTags.length > 0 ? (
-                          airportTags.map((tag) => (
-                            <span key={tag} className={s.provChip}>{tag}</span>
-                          ))
-                        ) : (
-                          <span className={s.emptyChip}>
-                            {file.selected_node_ids && file.selected_node_ids.length > 0
-                              ? `已按节点手选 (${file.selected_node_ids.length})`
-                              : '未限定外部机场（按配置/全量）'}
-                          </span>
-                        )}
-                        {exitTags.map((tag) => (
-                          <span key={tag} className={s.exitChip}>
-                            <ShieldCheck className='h-3 w-3' />
-                            {tag}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className={s.memberFoot}>
-                      <span className={s.memberMeta}>
-                        {file.latest_version ? `v${file.latest_version} · ` : ''}
-                        {file.updated_at ? dateFormatter.format(new Date(file.updated_at)) : '-'}
-                      </span>
-                      <div className={s.memberActions}>
-                        <button
-                          type='button'
-                          className={s.miniActBtn}
-                          onClick={() => handleEditMetadata(file)}
-                        >
-                          <Settings className='h-3 w-3' />
-                          <span>设置</span>
-                        </button>
-                        <button
-                          type='button'
-                          className={s.miniActBtn}
-                          onClick={() => handleEditConfig(file)}
-                        >
-                          <Edit className='h-3 w-3' />
-                          <span>YAML</span>
-                        </button>
-                        <AlertDialog>
-                          <AlertDialogTrigger asChild>
-                            <button
-                              type='button'
-                              className={s.miniActBtn}
-                              data-danger='true'
-                              disabled={deleteMutation.isPending}
-                            >
-                              <Trash2 className='h-3 w-3' />
-                              <span>删除</span>
-                            </button>
-                          </AlertDialogTrigger>
-                          <AlertDialogContent>
-                            <AlertDialogHeader>
-                              <AlertDialogTitle>确认删除</AlertDialogTitle>
-                              <AlertDialogDescription>
-                                确定要删除订阅 "{file.name}" ({file.filename}) 吗？此操作无法撤销。
-                              </AlertDialogDescription>
-                            </AlertDialogHeader>
-                            <AlertDialogFooter>
-                              <AlertDialogCancel>取消</AlertDialogCancel>
-                              <AlertDialogAction onClick={() => handleDelete(file.id)}>
-                                删除
-                              </AlertDialogAction>
-                            </AlertDialogFooter>
-                          </AlertDialogContent>
-                        </AlertDialog>
-                      </div>
-                    </div>
-                  </article>
-                )
-              })}
             </div>
           ) : (
             <div className={s.classicWrap}>
@@ -5097,6 +4961,7 @@ const handleUpload = () => {
                                   traffic_mode: sub.traffic_mode || 'both',
                                   auto_update: Boolean(sub.auto_update),
                                   update_interval_minutes: sub.update_interval_minutes > 0 ? sub.update_interval_minutes : 60,
+                                  skip_cert_verify: Boolean(sub.skip_cert_verify),
                                   name_prefix: sub.name_prefix || '',
                                 })
                                 setEditExternalSubDialogOpen(true)

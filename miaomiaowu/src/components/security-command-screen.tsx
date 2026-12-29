@@ -314,7 +314,7 @@ export function SecurityCommandScreen(props: CommandScreenProps) {
           engineMode: acc?.engineMode || '',
           meshIp: acc?.meshIp || '',
           exitIP: (d.ip || '').trim(),
-          localIP: (acc?.ip || '').trim(),
+          localIP: (acc?.source || '').trim(),
           hasOwnRate: hasOwnRate || devList.length === 1,
           rateUp: online ? ownUp : 0,
           rateDown: online ? ownDown : 0,

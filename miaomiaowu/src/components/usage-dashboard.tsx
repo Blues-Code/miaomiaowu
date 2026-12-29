@@ -15,9 +15,7 @@ import {
   ArrowDown,
   ArrowUp,
   ChevronDown,
-  ShieldAlert,
   Radio,
-  Waypoints,
   Laptop,
   Smartphone,
   Plus,
@@ -25,13 +23,11 @@ import {
   Layers,
   FolderKanban,
   Activity,
-  ScanLine,
 } from "lucide-react";
 import {
   AddPhoneDialog,
   MobileDeviceCard,
   ReportModelDialog,
-  needsModelReport,
   useMobileDevices,
   type MobileDeviceRecord,
 } from "./mobile-devices-panel";
@@ -137,9 +133,6 @@ function formatVisitAgo(visitedSec?: number, nowSec?: number) {
   if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`;
   if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`;
   return `${Math.floor(diff / 86400)} 天前`;
-}
-function shortNode(name: string) {
-  return prettyNode(name).replace(/^(WgetCloud|JMS)\s*·\s*/i, "");
 }
 function MemberSparkline({
   history,
@@ -299,14 +292,6 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
   const [expandedRow, setExpandedRow] = useState<number | null>(null);
   const [drawerFocus, setDrawerFocus] = useState<Record<number, string>>({});
   const inspectorRef = useRef<HTMLDivElement | null>(null);
-  const focusInspector = () => {
-    requestAnimationFrame(() => {
-      inspectorRef.current?.scrollIntoView({
-        behavior: "smooth",
-        block: "nearest",
-      });
-    });
-  };
   const [listView, setListView] = useState<"subs" | "terminals" | "groups">("subs");
   const [termFilter, setTermFilter] = useState<"all" | "desktop" | "mobile">("all");
   const [expandedPhoneId, setExpandedPhoneId] = useState<string | null>(null);
@@ -520,7 +505,7 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
     const sameSet = (a: string[], b: string[]) =>
       a.length === b.length && a.every((x) => b.includes(x));
     for (const f of fileList) {
-      const tags = Array.isArray(f.selected_tags) ? f.selected_tags : [];
+      const tags: string[] = Array.isArray(f.selected_tags) ? f.selected_tags : [];
       const providers = tags.filter((t) => t && !/^smartrealm/i.test(t));
       const exitTag = tags.find((t) => /^smartrealm/i.test(t));
       let groupName = "未分配";
@@ -555,6 +540,8 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
       if (aFresh !== bFresh) return aFresh ? -1 : 1;
       return (b.device.received || 0) - (a.device.received || 0);
     });
+  const isDesktopFresh = (received: number) =>
+    live ? live.time - received <= DESKTOP_FRESH_SECS : false;
   const totalDesktopCount = allDesktops.length;
   const totalMobileCount = activeMobileList.length;
   const onlineDesktopCount = live
@@ -1151,9 +1138,7 @@ export function UsageDashboard({ fallback }: { fallback: ReactNode }) {
                   ) : (
                     <div className={s.desktopMiniGrid}>
                       {allDesktops.map(({ subId, subName, device }) => {
-                        const fresh = live
-                          ? live.time - device.received <= DESKTOP_FRESH_SECS
-                          : false;
+                        const fresh = isDesktopFresh(device.received);
                         const lat = device.warm || device.delay || 0;
                         return (
                           <button
