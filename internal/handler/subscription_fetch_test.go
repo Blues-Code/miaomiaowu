@@ -73,7 +73,7 @@ func newSubFetchFixture(t *testing.T) *subFetchFixture {
 		subEndpoint: NewSubscriptionEndpoint(store, repo, baseDir),
 		shortLink:   NewShortLinkHandler(repo, NewSubscriptionHandlerConcrete(repo, baseDir)),
 		tempAccess:  NewTempSubscriptionAccessHandler(repo),
-		provider:    NewProxyProviderServeHandler(repo),
+		provider:    NewProxyProviderServeHandler(repo, store),
 		admin:       NewUserSubscriptionFetchHandler(repo),
 		token:       token,
 		shortCode:   sf.FileShortCode + userCode,

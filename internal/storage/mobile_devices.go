@@ -88,7 +88,17 @@ var (
 	// ErrMobileDeviceClaimed 表示链接已被另一种平台的手机认领,防止同一个二维码被多台手机复用登记。
 	ErrMobileDeviceClaimed = errors.New("该二维码已被其他手机使用")
 	ErrMobileDeviceInvalid = errors.New("手机设备参数无效")
+	ErrMobileDeviceQuota   = errors.New("已达到该账号授权设备上限")
 )
+
+// MobileQuotaError 携带当前占用数,errors.Is(err, ErrMobileDeviceQuota) 为真。
+type MobileQuotaError struct{ Used, Max int }
+
+func (e *MobileQuotaError) Error() string {
+	return fmt.Sprintf("已达到该账号授权设备上限（%d / %d 台），请先吊销闲置设备或联系管理员扩容", e.Used, e.Max)
+}
+
+func (e *MobileQuotaError) Unwrap() error { return ErrMobileDeviceQuota }
 
 // MobileDevice 是对外(管理 API、登记页)暴露的设备视图,JSON 字段名与前端 MobileDeviceRecord 对齐。
 type MobileDevice struct {
@@ -176,6 +186,10 @@ type MobileDeviceCreate struct {
 	Platform   string
 	ClientHint string
 	Pair       bool
+	// MaxDevices 账号授权设备上限,0 表示不限;OtherDevices 是手机以外(桌面端)已占用的名额。
+	// 放在入参里由存储层在同一事务内核对,避免并发创建越过上限。
+	MaxDevices   int
+	OtherDevices int
 }
 
 // MobileDeviceSighting 是一次"手机出现"的观测数据:登记页上报或客户端拉订阅时采集。
@@ -222,7 +236,7 @@ func (r *TrafficRepository) migrateMobileDevices() error {
 	if _, err := r.db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_mobile_devices_token ON mobile_devices(token) WHERE token != ''`); err != nil {
 		return fmt.Errorf("index mobile_devices.token: %w", err)
 	}
-	return nil
+	return r.migrateLegacyAutoDevices()
 }
 
 // tableColumns 返回表的现有列名集合(小写),用于幂等地补列。
@@ -345,13 +359,6 @@ func (r *TrafficRepository) CreateMobileDevice(ctx context.Context, in MobileDev
 	if !in.Pair && (label == "" || platform == "") {
 		return MobileDevice{}, ErrMobileDeviceInvalid
 	}
-	// 扫码配对复用:订阅页默认就展示一个待扫码的二维码,每次打开/刷新页面都会请求配对,
-	// 同一用户同一订阅已有足够有效期的待扫码记录时直接复用,避免堆出一串没人扫的记录。
-	if in.Pair {
-		if d, err := r.reusablePair(ctx, in.FID, strings.TrimSpace(in.Owner)); err == nil {
-			return d, nil
-		}
-	}
 	idRaw := make([]byte, 8)
 	if _, err := rand.Read(idRaw); err != nil {
 		return MobileDevice{}, err
@@ -361,9 +368,7 @@ func (r *TrafficRepository) CreateMobileDevice(ctx context.Context, in MobileDev
 		return MobileDevice{}, err
 	}
 	now := time.Now().Unix()
-	// 创建新配对前顺手清理过期未认领记录（仅在写路径做 best-effort 清理，避免 GET 列表触发写锁）
-	_, _ = r.db.ExecContext(ctx, `DELETE FROM mobile_devices WHERE status = ? AND expires_at > 0 AND expires_at < ?`,
-		MobileStatusPending, now)
+	owner := strings.TrimSpace(in.Owner)
 	status, expires := MobileStatusActive, int64(0)
 	if in.Pair {
 		status, expires = MobileStatusPending, now+int64(MobilePairTTL/time.Second)
@@ -372,15 +377,47 @@ func (r *TrafficRepository) CreateMobileDevice(ctx context.Context, in MobileDev
 	if hint == "" {
 		hint = "auto"
 	}
-	id := "m-" + hex.EncodeToString(idRaw)
-	_, err = r.db.ExecContext(ctx, `INSERT INTO mobile_devices
-		(id, fid, owner, label, platform, client_hint, client, created_at, token, status, expires_at)
-		VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?)`,
-		id, in.FID, strings.TrimSpace(in.Owner), label, platform, hint, now, token, status, expires)
-	if err != nil {
-		return MobileDevice{}, fmt.Errorf("create mobile device: %w", err)
-	}
-	return r.GetMobileDevice(ctx, id)
+	var device MobileDevice
+	err = r.inTx(ctx, "create mobile device", func(tx *sql.Tx) error {
+		// 扫码配对复用:订阅页默认就展示一个待扫码的二维码,每次打开/刷新页面都会请求配对,
+		// 同一用户同一订阅已有足够有效期的待扫码记录时直接复用,避免堆出一串没人扫的记录。
+		// 必须先于上限检查:待扫码记录本身占名额,否则名额刚好用满时连自己的二维码都打不开。
+		if in.Pair {
+			d, err := reusablePair(ctx, tx, in.FID, owner)
+			if err == nil {
+				device = d
+				return nil
+			}
+			if !errors.Is(err, ErrMobileDeviceNotFound) {
+				return err
+			}
+		}
+		// 创建新配对前顺手清理过期未认领记录（仅在写路径清理，避免 GET 列表触发写锁）
+		if _, err := tx.ExecContext(ctx, `DELETE FROM mobile_devices WHERE status = ? AND expires_at > 0 AND expires_at < ?`,
+			MobileStatusPending, now); err != nil {
+			return fmt.Errorf("prune expired pairs: %w", err)
+		}
+		if in.MaxDevices > 0 {
+			mobile, err := countActiveMobileDevices(ctx, tx, owner)
+			if err != nil {
+				return fmt.Errorf("count mobile devices: %w", err)
+			}
+			if used := mobile + in.OtherDevices; used >= in.MaxDevices {
+				return &MobileQuotaError{Used: used, Max: in.MaxDevices}
+			}
+		}
+		id := "m-" + hex.EncodeToString(idRaw)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO mobile_devices
+			(id, fid, owner, label, platform, client_hint, client, created_at, token, status, expires_at)
+			VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?)`,
+			id, in.FID, owner, label, platform, hint, now, token, status, expires); err != nil {
+			return fmt.Errorf("create mobile device: %w", err)
+		}
+		var err error
+		device, err = scanMobileDevice(tx.QueryRowContext(ctx, mobileDeviceSelect+` WHERE id = ?`, id))
+		return err
+	})
+	return device, err
 }
 
 // mobilePairReuseMinLeft 复用待扫码记录时要求的最短剩余有效期:快过期的码展示出来
@@ -388,9 +425,9 @@ func (r *TrafficRepository) CreateMobileDevice(ctx context.Context, in MobileDev
 const mobilePairReuseMinLeft = 10 * time.Minute
 
 // reusablePair 查找可复用的待扫码记录(同一用户、同一订阅、未吊销、剩余有效期足够)。
-func (r *TrafficRepository) reusablePair(ctx context.Context, fid int64, owner string) (MobileDevice, error) {
+func reusablePair(ctx context.Context, tx *sql.Tx, fid int64, owner string) (MobileDevice, error) {
 	minExpiry := time.Now().Add(mobilePairReuseMinLeft).Unix()
-	d, err := scanMobileDevice(r.db.QueryRowContext(ctx, mobileDeviceSelect+`
+	d, err := scanMobileDevice(tx.QueryRowContext(ctx, mobileDeviceSelect+`
 		WHERE fid = ? AND owner = ? AND status = ? AND revoked = 0 AND expires_at > ?
 		ORDER BY created_at DESC LIMIT 1`, fid, owner, MobileStatusPending, minExpiry))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -511,6 +548,18 @@ func (r *TrafficRepository) RevokeMobileDevice(ctx context.Context, id string) e
 		return ErrMobileDeviceNotFound
 	}
 	return nil
+}
+
+// CancelPendingMobileDevice 作废一个还没被扫的配对码,返回是否真的作废了。
+// 判断和修改是同一条语句:手机抢先完成认领时这里不命中,已登记的手机不受影响。
+func (r *TrafficRepository) CancelPendingMobileDevice(ctx context.Context, id string) (bool, error) {
+	res, err := r.db.ExecContext(ctx, `UPDATE mobile_devices SET revoked = 1 WHERE id = ? AND status = ? AND revoked = 0`,
+		strings.TrimSpace(id), MobileStatusPending)
+	if err != nil {
+		return false, fmt.Errorf("cancel pending mobile device: %w", err)
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // GetMobileDeviceByToken 按设备 token 查找并校验可用性(存在、未吊销、未过期)。
@@ -653,31 +702,55 @@ func osVersionLabel(platform, v string) string {
 }
 
 // TouchAutoMobileDevice 在用户用普通订阅链接拉取时,按 UA 自动登记/刷新一条"未验证"的手机记录。
-// 同一订阅下同平台同客户端合并为一条(UA 无法区分两台同款手机),已被删除的记录下次拉取会重新出现。
+// 同一用户在同一订阅下同平台同客户端合并为一条(UA 无法区分两台同款手机),已被删除的记录下次拉取会重新出现。
+// 按 owner 区分:多人共用一个订阅时,各自的 IP 和 UA 不能记到别人名下。
 func (r *TrafficRepository) TouchAutoMobileDevice(ctx context.Context, fid int64, owner, platform, client, defaultLabel, ip, ua string) {
-	if r == nil || r.db == nil || fid <= 0 || client == "" {
+	owner = strings.TrimSpace(owner)
+	if r == nil || r.db == nil || fid <= 0 || client == "" || owner == "" {
 		return
 	}
 	if platform != "ios" && platform != "harmonyos" {
 		platform = "android"
 	}
-	autoID := mobileAutoIDPrefix + strconv.FormatInt(fid, 10) + "-" + platform + "-" + strings.ToLower(strings.TrimSpace(client))
 	ua = truncateRunes(ua, mobileUAMaxLen)
+	ip = strings.TrimSpace(ip)
 	now := time.Now().Unix()
-	res, err := r.db.ExecContext(ctx,
-		`UPDATE mobile_devices SET last_seen=?, last_ip=?, user_agent=?, pull_count=pull_count+1 WHERE id=? AND revoked=0`,
-		now, strings.TrimSpace(ip), ua, autoID,
-	)
-	if err == nil {
-		if n, _ := res.RowsAffected(); n > 0 {
-			return
+	// 只是展示用的旁路记录,写失败不影响下发订阅。
+	_ = r.inTx(ctx, "touch auto mobile device", func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE mobile_devices SET last_seen=?, last_ip=?, user_agent=?, pull_count=pull_count+1
+			WHERE id LIKE 'auto-%' AND fid=? AND owner=? AND platform=? AND client=? COLLATE NOCASE AND revoked=0`,
+			now, ip, ua, fid, owner, platform, strings.TrimSpace(client))
+		if err != nil {
+			return err
 		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			return nil
+		}
+		_, err = tx.ExecContext(ctx,
+			`INSERT INTO mobile_devices(id, fid, owner, label, platform, client_hint, client, user_agent, last_ip, created_at, last_seen, pull_count, revoked, status)
+			 VALUES('`+mobileAutoIDPrefix+`' || lower(hex(randomblob(8))), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?)`,
+			fid, owner, strings.TrimSpace(defaultLabel), platform, client, strings.TrimSpace(client), ua, ip, now, now, MobileStatusActive)
+		return err
+	})
+}
+
+// migrateLegacyAutoDevices 处理旧格式的自动发现记录(id 为 auto-<fid>-<平台>-<客户端>,不含归属人)。
+// 多人共用的订阅,这种记录混着不同人的 IP 和 UA,无法拆分,删掉后各人下次拉取会各自重建;
+// 只有一个人在用的订阅保留记录(含手动改过的名称),换成新格式 id。换过之后不再命中,可重复执行。
+func (r *TrafficRepository) migrateLegacyAutoDevices() error {
+	const legacy = `id GLOB 'auto-[0-9]*-*-*'`
+	if _, err := r.db.Exec(`DELETE FROM mobile_devices WHERE ` + legacy + ` AND 1 < (
+		SELECT COUNT(DISTINCT u.name) FROM (
+			SELECT username AS name, subscription_id AS fid FROM user_subscriptions
+			UNION SELECT username, fid FROM subscription_visits WHERE username != ''
+			UNION SELECT owner, fid FROM mobile_devices
+		) u WHERE u.fid = mobile_devices.fid)`); err != nil {
+		return fmt.Errorf("drop shared auto mobile devices: %w", err)
 	}
-	_, _ = r.db.ExecContext(ctx,
-		`INSERT OR IGNORE INTO mobile_devices(id, fid, owner, label, platform, client_hint, client, user_agent, last_ip, created_at, last_seen, pull_count, revoked, status)
-		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?)`,
-		autoID, fid, strings.TrimSpace(owner), strings.TrimSpace(defaultLabel), platform, client, client, ua, strings.TrimSpace(ip), now, now, MobileStatusActive,
-	)
+	if _, err := r.db.Exec(`UPDATE mobile_devices SET id = '` + mobileAutoIDPrefix + `' || lower(hex(randomblob(8))) WHERE ` + legacy); err != nil {
+		return fmt.Errorf("migrate auto mobile devices: %w", err)
+	}
+	return nil
 }
 
 func firstNonEmpty(values ...string) string {

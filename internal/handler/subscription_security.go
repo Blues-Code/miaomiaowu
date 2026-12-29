@@ -1,9 +1,11 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -158,33 +160,32 @@ func verifyDesktopDeviceSubAuth(r *http.Request) (username string, info subAuthI
 	}, nil
 }
 
-// desktopDevicesByUser attributes active desktop agents to users via user_subscriptions(fid) or entry.Owner.
+// desktopDevicesByUser 按归属人列出桌面设备。规则与灵域后端的 smartrealm_access.py 一致,两边统计的名额才对得上:
+// 有归属记录的归登记人(改过名的换算成现用名);没有归属记录的,仅当订阅恰好只分配给一个普通用户时归该用户。
 func desktopDevicesByUser(ctx context.Context, repo *storage.TrafficRepository) map[string][]string {
 	out := make(map[string][]string)
 	reg, ok := loadDesktopDevicesRegistry()
 	if !ok || len(reg) == 0 {
 		return out
 	}
-	// Map fid -> non-admin subscribed username if unique (since admin "wei" may enroll devices for member FIDs)
-	fidOwner := make(map[string]string)
+	renames := map[string]string{}
 	if repo != nil {
-		if users, err := repo.ListUsers(ctx, 1000); err == nil {
-			for _, u := range users {
-				if subs, serr := repo.GetUserSubscriptions(ctx, u.Username); serr == nil {
-					for _, sf := range subs {
-						k := strconv.FormatInt(sf.ID, 10)
-						if u.Role != storage.RoleAdmin || fidOwner[k] == "" {
-							fidOwner[k] = u.Username
-						}
-					}
-				}
-			}
+		m, err := repo.UsernameRenames(ctx)
+		if err != nil {
+			logger.Warn("[SubSecurity] 读取改名记录失败,桌面设备归属可能不准", "error", err)
+		} else {
+			renames = m
 		}
 	}
 	for devID, entry := range reg {
-		owner := strings.TrimSpace(fidOwner[strings.TrimSpace(entry.FID)])
-		if owner == "" {
-			owner = strings.TrimSpace(entry.Owner)
+		owner := strings.TrimSpace(entry.Owner)
+		if current, ok := renames[owner]; ok {
+			owner = current
+		}
+		if owner == "" && repo != nil {
+			if fid, err := strconv.ParseInt(strings.TrimSpace(entry.FID), 10, 64); err == nil {
+				owner, _ = repo.SoleSubscriptionUser(ctx, fid)
+			}
 		}
 		if owner == "" {
 			continue
@@ -193,6 +194,20 @@ func desktopDevicesByUser(ctx context.Context, repo *storage.TrafficRepository) 
 	}
 	return out
 }
+
+// usernameOwnsDesktopDevices 判断登记表里是否还有挂在这个名字下的桌面设备。
+// 删除账号不会清理登记表(由灵域后端维护),这样的名字分配给别人,新账号会连同设备一起接手。
+func usernameOwnsDesktopDevices(username string) bool {
+	reg, _ := loadDesktopDevicesRegistry()
+	for _, entry := range reg {
+		if strings.TrimSpace(entry.Owner) == username {
+			return true
+		}
+	}
+	return false
+}
+
+var errUsernameOwnsDesktopDevices = errors.New("该用户名下仍有已登记的电脑，请先由管理员吊销这些电脑，或换一个用户名")
 
 // subAlertDedup rate-limits security anomaly notifications per (username, reasonKey) to once per 15 minutes.
 var (
@@ -282,9 +297,7 @@ func (h *SubscriptionHandler) enforceSubscriptionSecurityPolicy(
 		}
 		info.VisitStatus = "blocked_strict"
 		info.VisitReason = "严格模式已禁止裸订阅链接，请使用已授权的灵域客户端或手机专属链接"
-		if fid > 0 {
-			h.recordVisitWithInfo(r, fid, username, info)
-		}
+		h.recordVisitWithInfo(r, fid, username, info)
 		notifySubscriptionSecurityAlert(
 			h.repo,
 			username,
@@ -313,9 +326,7 @@ func (h *SubscriptionHandler) enforceSubscriptionSecurityPolicy(
 				if policy.AutoBlockExcess {
 					info.VisitStatus = "blocked_quota"
 					info.VisitReason = fmt.Sprintf("24h 来源 IP 超限自动拦截 (%d/%d)", nextCount, policy.MaxIPs24h)
-					if fid > 0 {
-						h.recordVisitWithInfo(r, fid, username, info)
-					}
+					h.recordVisitWithInfo(r, fid, username, info)
 					notifySubscriptionSecurityAlert(
 						h.repo,
 						username,
@@ -343,6 +354,90 @@ func (h *SubscriptionHandler) enforceSubscriptionSecurityPolicy(
 	return info, true
 }
 
+// isLandingProxy 判断是否为 SmartRealm 落地节点:只有它们使用 3X-UI 凭证。
+func isLandingProxy(name, typ, server string) bool {
+	if !strings.EqualFold(strings.TrimSpace(typ), "vless") {
+		return false
+	}
+	exitIP := strings.TrimSpace(os.Getenv("SMARTREALM_EXIT_IP"))
+	return (exitIP != "" && strings.TrimSpace(server) == exitIP) || strings.Contains(strings.ToLower(name), "smartrealm")
+}
+
+// overrideDeviceCredential 对单个节点做同样的替换,供模板直出(Surge / Loon / QX / sing-box)在渲染前使用。
+func overrideDeviceCredential(proxy map[string]any, xuiUUID string) {
+	uid := strings.TrimSpace(xuiUUID)
+	if uid == "" {
+		return
+	}
+	name, _ := proxy["name"].(string)
+	typ, _ := proxy["type"].(string)
+	server, _ := proxy["server"].(string)
+	if _, ok := proxy["uuid"]; ok && isLandingProxy(name, typ, server) {
+		proxy["uuid"] = uid
+	}
+}
+
+// landingUUIDs 从节点表收集落地节点的共享 UUID。同一个 UUID 也用在其他服务器上时不收录,换掉会让那些节点失效。
+func (h *SubscriptionHandler) landingUUIDs(ctx context.Context) ([]string, error) {
+	admin, err := h.repo.GetAdminUsername(ctx)
+	if err != nil {
+		return nil, err
+	}
+	nodes, err := h.repo.ListNodes(ctx, admin)
+	if err != nil {
+		return nil, err
+	}
+	landing := map[string]bool{}
+	for _, node := range nodes {
+		var p struct{ Type, Server, UUID string }
+		if json.Unmarshal([]byte(node.ClashConfig), &p) != nil || p.UUID == "" {
+			continue
+		}
+		if isLandingProxy(node.NodeName, p.Type, p.Server) {
+			if _, shared := landing[p.UUID]; !shared {
+				landing[p.UUID] = true
+			}
+		} else {
+			landing[p.UUID] = false
+		}
+	}
+	out := []string{}
+	for id, ok := range landing {
+		if ok {
+			out = append(out, id)
+		}
+	}
+	return out, nil
+}
+
+// overrideRawCredential 处理"原始输出"的订阅文件。内容可以是任意客户端格式:
+// Clash YAML 按节点替换;其他格式(含整体 base64 的链接列表)按节点表里已知的落地 UUID 做文本替换。
+func (h *SubscriptionHandler) overrideRawCredential(ctx context.Context, data []byte, xuiUUID string) []byte {
+	uid := strings.TrimSpace(xuiUUID)
+	if uid == "" {
+		return data
+	}
+	data = applyDeviceCredentialOverride(data, uid)
+	shared, err := h.landingUUIDs(ctx)
+	if err != nil {
+		logger.Warn("[SubSecurity] 读取落地节点失败,原始输出未替换设备凭证", "error", err)
+		return data
+	}
+	replace := func(b []byte) []byte {
+		for _, id := range shared {
+			b = bytes.ReplaceAll(b, []byte(id), []byte(uid))
+		}
+		return b
+	}
+	if decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(data))); err == nil && len(decoded) > 0 {
+		if replaced := replace(decoded); !bytes.Equal(replaced, decoded) {
+			return []byte(base64.StdEncoding.EncodeToString(replaced))
+		}
+		return data
+	}
+	return replace(data)
+}
+
 // applyDeviceCredentialOverride replaces the VLESS UUID ONLY on the SmartRealm landing proxy
 // when serving a subscription to an authorized device that has a dedicated 3X-UI credential.
 func applyDeviceCredentialOverride(data []byte, xuiUUID string) []byte {
@@ -355,7 +450,6 @@ func applyDeviceCredentialOverride(data []byte, xuiUUID string) []byte {
 		return data
 	}
 	root := doc.Content[0]
-	exitIP := strings.TrimSpace(os.Getenv("SMARTREALM_EXIT_IP"))
 	changed := false
 
 	for i := 0; i < len(root.Content)-1; i += 2 {
@@ -375,18 +469,14 @@ func applyDeviceCredentialOverride(data []byte, xuiUUID string) []byte {
 				case "name":
 					pName = v.Value
 				case "type":
-					pType = strings.ToLower(strings.TrimSpace(v.Value))
+					pType = v.Value
 				case "server":
-					pServer = strings.TrimSpace(v.Value)
+					pServer = v.Value
 				case "uuid":
 					uuidValNode = v
 				}
 			}
-			if pType != "vless" || uuidValNode == nil {
-				continue
-			}
-			isLanding := (exitIP != "" && pServer == exitIP) || strings.Contains(strings.ToLower(pName), "smartrealm")
-			if !isLanding {
+			if uuidValNode == nil || !isLandingProxy(pName, pType, pServer) {
 				continue
 			}
 			if uuidValNode.Value != uid {

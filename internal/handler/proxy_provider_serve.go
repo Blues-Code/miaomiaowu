@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"miaomiaowu/internal/auth"
 	"miaomiaowu/internal/logger"
 	"net"
 	"net/http"
@@ -114,13 +115,17 @@ func getGeoIPCountryCode(ipOrHost string) string {
 }
 
 // NewProxyProviderServeHandler handles serving filtered proxies for "妙妙屋处理" mode
-// URL: /api/proxy-provider/{config_id}?token={user_token}
-func NewProxyProviderServeHandler(repo *storage.TrafficRepository) http.Handler {
+// URL: /api/proxy-provider/{config_id}
+//
+// 三种身份:订阅下发时签发的票据(见 proxy_provider_ticket.go)、面板会话(所有者预览)、
+// 以及旧配置里仍在用的 ?token={user_token}。除面板预览外都执行与订阅相同的安全策略。
+func NewProxyProviderServeHandler(repo *storage.TrafficRepository, tokens *auth.TokenStore) http.Handler {
 	if repo == nil {
 		panic("proxy provider serve handler requires repository")
 	}
 
 	overrideScriptRepo = repo
+	policy := &SubscriptionHandler{repo: repo}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		clientIP := GetClientIP(r)
@@ -148,22 +153,18 @@ func NewProxyProviderServeHandler(repo *storage.TrafficRepository) http.Handler 
 			return
 		}
 
-		// Get token from query params or authorization header
-		token := r.URL.Query().Get("token")
-		if token == "" {
-			token = r.Header.Get("Authorization")
-			if after, ok := strings.CutPrefix(token, "Bearer "); ok {
-				token = after
-			}
-		}
-
-		// Validate user token and get username
-		username, err := repo.ValidateUserToken(r.Context(), token)
-		if err != nil || username == "" {
-			if bfp := GetBruteForceProtector(); bfp != nil {
+		username, info, fid, err := authorizeProxyProvider(r, repo, tokens, configID)
+		if err != nil {
+			// 票据是 HMAC,猜不出来;验不过多半是设备被吊销或票据过期后客户端仍在定时刷新,不计入暴力探测,
+			// 否则会连同一出口 IP 下的其他设备一起封掉。
+			if bfp := GetBruteForceProtector(); bfp != nil && !r.URL.Query().Has("ticket") {
 				bfp.RecordFailure(clientIP, r.URL.Path)
 			}
 			writeError(w, http.StatusUnauthorized, errors.New("invalid token"))
+			return
+		}
+		isPreview := info.AuthKind == "session"
+		if !isPreview && rejectBlockedSubscriptionUA(w, r) {
 			return
 		}
 		// 代理集合是订阅的一部分,订阅获取关了也一起拒(见 subscription_fetch.go)。
@@ -177,12 +178,31 @@ func NewProxyProviderServeHandler(repo *storage.TrafficRepository) http.Handler 
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
-		if config == nil || config.Username != username {
+		// 票据只会签发给有权访问的请求者,且绑定了 config_id;其余身份只能取自己的代理集合。
+		if config == nil || (fid == 0 && config.Username != username) {
 			if bfp := GetBruteForceProtector(); bfp != nil {
 				bfp.RecordFailure(clientIP, r.URL.Path)
 			}
 			writeError(w, http.StatusNotFound, errors.New("proxy provider config not found"))
 			return
+		}
+		if fid > 0 {
+			file, err := repo.GetSubscribeFileByID(r.Context(), fid)
+			hasAccess := false
+			if err == nil && (file.ExpireAt == nil || file.ExpireAt.After(time.Now())) {
+				hasAccess, err = repo.UserHasAccessToSubscribeFile(r.Context(), username, fid)
+			}
+			if err != nil || !hasAccess {
+				writeError(w, http.StatusForbidden, errors.New("订阅已过期或无权访问"))
+				return
+			}
+		}
+		if !isPreview {
+			var allowed bool
+			r = r.WithContext(withSubAuthInfo(r.Context(), info))
+			if info, allowed = policy.enforceSubscriptionSecurityPolicy(w, r, username, fid, config.Name); !allowed {
+				return
+			}
 		}
 
 		// Only process if mode is "mmw"
@@ -192,7 +212,7 @@ func NewProxyProviderServeHandler(repo *storage.TrafficRepository) http.Handler 
 		}
 
 		// Get external subscription
-		sub, err := repo.GetExternalSubscription(r.Context(), config.ExternalSubscriptionID, username)
+		sub, err := repo.GetExternalSubscription(r.Context(), config.ExternalSubscriptionID, config.Username)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err)
 			return
@@ -202,16 +222,24 @@ func NewProxyProviderServeHandler(repo *storage.TrafficRepository) http.Handler 
 			return
 		}
 
+		// Output directly without download
+		serve := func(entry *CacheEntry) {
+			w.Header().Set("Content-Type", "text/yaml; charset=utf-8")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(applyDeviceCredentialOverride(entry.YAMLData, info.XuiUUID))
+			if !isPreview {
+				policy.recordVisitWithInfo(r, fid, username, info)
+			}
+			if bfp := GetBruteForceProtector(); bfp != nil {
+				bfp.RecordSuccess(clientIP)
+			}
+		}
+
 		// 检查缓存
 		cache := GetProxyProviderCache()
 		if entry, ok := cache.Get(configID); ok && !cache.IsExpired(entry) {
 			logger.Info("[ProxyProviderServe] 使用缓存", "id", configID, "node_count", entry.NodeCount)
-			w.Header().Set("Content-Type", "text/yaml; charset=utf-8")
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write(entry.YAMLData)
-			if bfp := GetBruteForceProtector(); bfp != nil {
-				bfp.RecordSuccess(clientIP)
-			}
+			serve(entry)
 			return
 		}
 
@@ -223,14 +251,29 @@ func NewProxyProviderServeHandler(repo *storage.TrafficRepository) http.Handler 
 			return
 		}
 
-		// Output directly without download
-		w.Header().Set("Content-Type", "text/yaml; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(entry.YAMLData)
-		if bfp := GetBruteForceProtector(); bfp != nil {
-			bfp.RecordSuccess(clientIP)
-		}
+		serve(entry)
 	})
+}
+
+// authorizeProxyProvider 识别请求者。fid 仅在使用票据时非 0。
+func authorizeProxyProvider(r *http.Request, repo *storage.TrafficRepository, tokens *auth.TokenStore, configID int64) (string, subAuthInfo, int64, error) {
+	if r.URL.Query().Has("ticket") {
+		return verifyProviderTicket(r, repo, configID)
+	}
+	token := r.URL.Query().Get("token")
+	if token == "" {
+		if tokens != nil {
+			if username, ok := tokens.Lookup(strings.TrimSpace(r.Header.Get(auth.AuthHeader))); ok {
+				return username, subAuthInfo{AuthKind: "session", VisitStatus: "ok"}, 0, nil
+			}
+		}
+		token = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	}
+	username, err := repo.ValidateUserToken(r.Context(), token)
+	if err != nil {
+		return "", subAuthInfo{}, 0, err
+	}
+	return username, subAuthInfo{AuthKind: "user_token", VisitStatus: "ok", VisitReason: "代理集合"}, 0, nil
 }
 
 // fetchSubscriptionContent fetches subscription content with caching (5 min TTL)
@@ -241,14 +284,14 @@ func fetchSubscriptionContent(sub *storage.ExternalSubscription) ([]byte, error)
 	if cached, ok := subscriptionCache.Load(cacheKey); ok {
 		entry := cached.(*subscriptionCacheEntry)
 		if time.Since(entry.fetchedAt) < subscriptionCacheTTL {
-			logger.Info("[SubscriptionCache] 缓存命中", "url", sub.URL)
+			logger.Info("[SubscriptionCache] 缓存命中", "url", MaskExternalSubscriptionURL(sub.URL))
 			return entry.content, nil
 		}
 		// 缓存过期，删除
 		subscriptionCache.Delete(cacheKey)
 	}
 
-	logger.Info("[SubscriptionCache] 缓存未命中，正在拉取", "url", sub.URL)
+	logger.Info("[SubscriptionCache] 缓存未命中，正在拉取", "url", MaskExternalSubscriptionURL(sub.URL))
 
 	// 拉取订阅内容
 	// [安全] URL 来自用户创建的外部订阅,且响应体会被回写给客户端 —— 必须走 SSRF 安全客户端,
@@ -256,7 +299,7 @@ func fetchSubscriptionContent(sub *storage.ExternalSubscription) ([]byte, error)
 	client := newSSRFSafeHTTPClient(30 * time.Second)
 	req, err := http.NewRequest(http.MethodGet, sub.URL, nil)
 	if err != nil {
-		return nil, fmt.Errorf("create request: %w", err)
+		return nil, fmt.Errorf("create request: %w", redactURLError(err))
 	}
 
 	userAgent := sub.UserAgent
@@ -267,7 +310,7 @@ func fetchSubscriptionContent(sub *storage.ExternalSubscription) ([]byte, error)
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("fetch subscription: %w", err)
+		return nil, fmt.Errorf("fetch subscription: %w", redactURLError(err))
 	}
 	defer resp.Body.Close()
 

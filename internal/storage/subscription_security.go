@@ -114,6 +114,8 @@ func (r *TrafficRepository) ensureSubscriptionSecuritySchema() error {
 	}
 
 	_, _ = r.db.Exec(`CREATE INDEX IF NOT EXISTS idx_subscription_visits_user_time ON subscription_visits(username, visited DESC);`)
+	// 清理访问记录时按"同一用户同一 IP 是否有更新记录"判断,见 pruneSubscriptionVisits。
+	_, _ = r.db.Exec(`CREATE INDEX IF NOT EXISTS idx_subscription_visits_ip ON subscription_visits(fid, username, source_ip, id);`)
 	return nil
 }
 
@@ -225,13 +227,19 @@ func (r *TrafficRepository) CountActiveMobileDevicesForUser(ctx context.Context,
 	if r == nil || strings.TrimSpace(username) == "" {
 		return 0, nil
 	}
-	now := time.Now().Unix()
+	return countActiveMobileDevices(ctx, r.db, username)
+}
+
+// countActiveMobileDevices 接受 *sql.DB 或 *sql.Tx,供创建设备的事务内复用。
+func countActiveMobileDevices(ctx context.Context, q interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}, username string) (int, error) {
 	var cnt int
-	err := r.db.QueryRowContext(ctx,
+	err := q.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM mobile_devices
 		 WHERE owner = ? AND revoked = 0 AND id NOT LIKE 'auto-%'
 		   AND (status != 'pending' OR expires_at = 0 OR expires_at > ?)`,
-		username, now,
+		username, time.Now().Unix(),
 	).Scan(&cnt)
 	return cnt, err
 }
@@ -275,7 +283,7 @@ func isPublicTrackableIP(raw string) bool {
 	return !addr.IsLoopback() && !addr.IsPrivate() && !addr.IsLinkLocalUnicast() && !addr.IsUnspecified()
 }
 
-// GetUserVisitStats24h computes distinct public IPs (from non-blocked naked fetches) and security counters since sinceUnix.
+// GetUserVisitStats24h computes distinct public IPs (from non-blocked, non-device naked fetches) and security counters since sinceUnix.
 func (r *TrafficRepository) GetUserVisitStats24h(ctx context.Context, username string, sinceUnix int64) (UserVisitStats24h, error) {
 	stats := UserVisitStats24h{UniqueIPs: []string{}}
 	if r == nil || strings.TrimSpace(username) == "" {
@@ -303,7 +311,7 @@ func (r *TrafficRepository) GetUserVisitStats24h(ctx context.Context, username s
 		if visited > stats.LastPull {
 			stats.LastPull = visited
 		}
-		isAuthDev := authKind == "desktop_device" || authKind == "mobile_device"
+		isAuthDev := isDeviceAuthKind(authKind)
 		if !isAuthDev {
 			stats.UnverifiedPulls++
 		}
@@ -314,8 +322,8 @@ func (r *TrafficRepository) GetUserVisitStats24h(ctx context.Context, username s
 		if status == "alert_multi_ip" {
 			stats.AlertPulls++
 		}
-		// Track distinct public IPs across successful pulls (especially naked links) for sharing detection.
-		if isPublicTrackableIP(ip) {
+		// Track distinct public IPs across successful naked pulls for sharing detection; authorized devices roam freely.
+		if !isAuthDev && isPublicTrackableIP(ip) {
 			if _, ok := seenIPs[ip]; !ok {
 				seenIPs[ip] = struct{}{}
 				stats.UniqueIPs = append(stats.UniqueIPs, ip)
@@ -355,7 +363,7 @@ func (r *TrafficRepository) ListUserVisitStats24h(ctx context.Context, sinceUnix
 		if visited > st.LastPull {
 			st.LastPull = visited
 		}
-		isAuthDev := authKind == "desktop_device" || authKind == "mobile_device"
+		isAuthDev := isDeviceAuthKind(authKind)
 		if !isAuthDev {
 			st.UnverifiedPulls++
 		}
@@ -367,7 +375,7 @@ func (r *TrafficRepository) ListUserVisitStats24h(ctx context.Context, sinceUnix
 		if status == "alert_multi_ip" {
 			st.AlertPulls++
 		}
-		if isPublicTrackableIP(ip) {
+		if !isAuthDev && isPublicTrackableIP(ip) {
 			m := seenPerUser[username]
 			if m == nil {
 				m = make(map[string]struct{})

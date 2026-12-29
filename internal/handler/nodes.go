@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -292,7 +293,7 @@ func (h *nodesHandler) handleCreate(w http.ResponseWriter, r *http.Request) {
 
 	node := storage.Node{
 		Username:          username,
-		RawURL:            req.RawURL,
+		RawURL:            h.resolveNodeRawURL(r.Context(), username, req.RawURL),
 		NodeName:          req.NodeName,
 		Protocol:          req.Protocol,
 		ParsedConfig:      req.ParsedConfig,
@@ -351,7 +352,7 @@ func (h *nodesHandler) handleBatchCreate(w http.ResponseWriter, r *http.Request)
 		}
 		nodes = append(nodes, storage.Node{
 			Username:     username,
-			RawURL:       n.RawURL, // 可以为空（Clash 订阅节点）
+			RawURL:       h.resolveNodeRawURL(r.Context(), username, n.RawURL), // 可以为空（Clash 订阅节点）
 			NodeName:     n.NodeName,
 			Protocol:     n.Protocol,
 			ParsedConfig: n.ParsedConfig,
@@ -463,7 +464,8 @@ func (h *nodesHandler) handleUpdate(w http.ResponseWriter, r *http.Request, idSe
 	logger.Info("[节点更新] 校验通过 - 节点ID, 旧名称, 新名称", "value", id, "param", oldNodeName, "node_name", req.NodeName)
 
 	// Update fields
-	if req.RawURL != "" {
+	// 前端改名、改标签时会把列表里拿到的脱敏地址原样带回来,视为未修改。
+	if req.RawURL != "" && !strings.Contains(req.RawURL, maskedURLToken) {
 		existing.RawURL = req.RawURL
 	}
 	if req.NodeName != "" {
@@ -1256,6 +1258,42 @@ type nodeDTO struct {
 	UpdatedAt         time.Time `json:"updated_at"`
 }
 
+const maskedNodeRef = "#node-"
+
+// maskNodeRawURL 脱敏节点的来源地址(多为机场订阅链接,带 token),末尾附上节点 ID。
+// 脱敏后同一机场的不同订阅看起来一样,复制节点时要靠这个 ID 找回真实来源。
+func maskNodeRawURL(node storage.Node) string {
+	if strings.TrimSpace(node.RawURL) == "" {
+		return ""
+	}
+	masked := maskedURLToken
+	if scheme, _, ok := strings.Cut(node.RawURL, "://"); ok {
+		masked = scheme + "://" + maskedURLToken
+		// 分享链接(vmess:// 等)的主机位置可能就是凭证本体,只有 http(s) 保留主机名。
+		if scheme == "http" || scheme == "https" {
+			masked = MaskExternalSubscriptionURL(node.RawURL)
+		}
+	}
+	return masked + maskedNodeRef + strconv.FormatInt(node.ID, 10)
+}
+
+// resolveNodeRawURL 还原新建节点时带来的脱敏地址(复制已有节点)。找不到来源时返回空串。
+func (h *nodesHandler) resolveNodeRawURL(ctx context.Context, username, raw string) string {
+	if !strings.Contains(raw, maskedURLToken) {
+		return raw
+	}
+	_, ref, _ := strings.Cut(raw, maskedNodeRef)
+	id, err := strconv.ParseInt(ref, 10, 64)
+	if err != nil {
+		return ""
+	}
+	source, err := h.repo.GetNode(ctx, id, username)
+	if err != nil {
+		return ""
+	}
+	return source.RawURL
+}
+
 func convertNode(node storage.Node) nodeDTO {
 	tags := node.Tags
 	if tags == nil {
@@ -1267,7 +1305,7 @@ func convertNode(node storage.Node) nodeDTO {
 	}
 	return nodeDTO{
 		ID:                node.ID,
-		RawURL:            node.RawURL,
+		RawURL:            maskNodeRawURL(node),
 		NodeName:          node.NodeName,
 		Protocol:          node.Protocol,
 		ParsedConfig:      node.ParsedConfig,
@@ -1369,18 +1407,19 @@ func (h *nodesHandler) handleFetchSubscription(w http.ResponseWriter, r *http.Re
 	// 添加User-Agent头
 	httpReq.Header.Set("User-Agent", userAgent)
 
-	logger.Info("[订阅获取] 开始请求外部订阅", "url", req.URL, "user_agent", userAgent, "fetch_skip_cert_verify", fetchSkip)
+	logger.Info("[订阅获取] 开始请求外部订阅", "url", MaskExternalSubscriptionURL(req.URL), "user_agent", userAgent, "fetch_skip_cert_verify", fetchSkip)
 
 	resp, err := client.Do(httpReq)
 	if err != nil {
-		logger.Info("[订阅获取] 请求失败", "url", req.URL, "error", err)
+		err = redactURLError(err)
+		logger.Info("[订阅获取] 请求失败", "url", MaskExternalSubscriptionURL(req.URL), "error", err)
 		writeError(w, http.StatusBadRequest, errors.New("无法获取订阅内容: "+err.Error()))
 		return
 	}
 	defer resp.Body.Close()
 
 	logger.Info("[订阅获取] 收到响应",
-		"url", req.URL,
+		"url", MaskExternalSubscriptionURL(req.URL),
 		"status_code", resp.StatusCode,
 		"status", resp.Status,
 		"content_type", resp.Header.Get("Content-Type"),
@@ -1389,12 +1428,12 @@ func (h *nodesHandler) handleFetchSubscription(w http.ResponseWriter, r *http.Re
 	// 读取响应内容（无论成功还是失败都需要读取以便记录日志）
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		logger.Info("[订阅获取] 读取响应体失败", "url", req.URL, "error", err)
+		logger.Info("[订阅获取] 读取响应体失败", "url", MaskExternalSubscriptionURL(req.URL), "error", err)
 		writeError(w, http.StatusInternalServerError, errors.New("读取订阅内容失败"))
 		return
 	}
 
-	logger.Info("[订阅获取] 响应体大小", "url", req.URL, "size", len(body))
+	logger.Info("[订阅获取] 响应体大小", "url", MaskExternalSubscriptionURL(req.URL), "size", len(body))
 
 	if resp.StatusCode != http.StatusOK {
 		// 记录详细的错误响应内容
@@ -1403,7 +1442,7 @@ func (h *nodesHandler) handleFetchSubscription(w http.ResponseWriter, r *http.Re
 			bodyPreview = bodyPreview[:500] + "...(截断)"
 		}
 		logger.Info("[订阅获取] 服务器返回错误状态",
-			"url", req.URL,
+			"url", MaskExternalSubscriptionURL(req.URL),
 			"status_code", resp.StatusCode,
 			"status", resp.Status,
 			"response_preview", bodyPreview)
@@ -1454,7 +1493,7 @@ func (h *nodesHandler) handleFetchSubscription(w http.ResponseWriter, r *http.Re
 						}
 					}
 				} else {
-					logger.Info("[订阅获取] clash-meta UA 请求失败", "error", err)
+					logger.Info("[订阅获取] clash-meta UA 请求失败", "error", redactURLError(err))
 				}
 			}
 		}
@@ -1466,12 +1505,12 @@ func (h *nodesHandler) handleFetchSubscription(w http.ResponseWriter, r *http.Re
 		if len(bodyPreview) > 500 {
 			bodyPreview = bodyPreview[:500] + "...(截断)"
 		}
-		logger.Info("[订阅获取] 订阅内容解析失败", "url", req.URL, "error", err, "content_preview", bodyPreview)
+		logger.Info("[订阅获取] 订阅内容解析失败", "url", MaskExternalSubscriptionURL(req.URL), "error", err, "content_preview", bodyPreview)
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
 
-	logger.Info("[订阅获取] 成功解析订阅", "url", req.URL, "format", contentFormat, "node_count", len(proxies))
+	logger.Info("[订阅获取] 成功解析订阅", "url", MaskExternalSubscriptionURL(req.URL), "format", contentFormat, "node_count", len(proxies))
 
 	// Convert nil values to empty strings and decode URL-encoded fields in all proxies
 	for _, proxy := range proxies {

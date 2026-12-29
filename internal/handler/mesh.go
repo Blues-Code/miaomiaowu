@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"miaomiaowu/internal/auth"
+	"miaomiaowu/internal/logger"
+	"miaomiaowu/internal/storage"
 )
 
 type meshClient struct {
@@ -526,23 +528,6 @@ func NewMeshAdminHandler() http.Handler {
 	})
 }
 
-func sanitizeMeshUsername(username string) string {
-	raw := strings.ToLower(strings.TrimSpace(username))
-	var b strings.Builder
-	for _, r := range raw {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' {
-			b.WriteRune(r)
-		} else if r == '_' || r == '.' || r == ' ' {
-			b.WriteByte('-')
-		}
-		if b.Len() >= 48 {
-			break
-		}
-	}
-	out := strings.Trim(b.String(), "-")
-	return out
-}
-
 func (c *meshClient) ensureUser(ctx context.Context, name string) (json.RawMessage, error) {
 	usersRaw, uCode, uErr := c.do(ctx, http.MethodGet, "/api/v1/user", nil)
 	if uErr != nil || uCode >= 400 {
@@ -600,7 +585,13 @@ func (c *meshClient) verifyNodeOwner(ctx context.Context, nodeID, owner string) 
 
 // NewMeshUserHandler exposes a strictly user-scoped subset of Headscale controls
 // so non-admin users can view and manage only their own mesh devices and pre-auth keys.
-func NewMeshUserHandler() http.Handler {
+//
+// 成员名取自 mesh_identities 的固定映射,不由当前用户名推导:用户名可以自助修改,
+// 按用户名推导等于谁改成那个名字谁就拿到对应成员的设备和授权码。
+func NewMeshUserHandler(repo *storage.TrafficRepository) http.Handler {
+	if repo == nil {
+		panic("mesh user handler requires repository")
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, no-store")
 		w.Header().Set("Content-Type", "application/json")
@@ -610,7 +601,12 @@ func NewMeshUserHandler() http.Handler {
 			writeError(w, http.StatusUnauthorized, errors.New("未登录"))
 			return
 		}
-		meshUser := sanitizeMeshUsername(username)
+		meshUser, err := repo.MeshNamespace(r.Context(), username)
+		if err != nil {
+			logger.Error("[Mesh] 读取组网成员映射失败", "username", username, "error", err)
+			writeError(w, http.StatusInternalServerError, errors.New("读取组网成员映射失败"))
+			return
+		}
 		if meshUser == "" {
 			writeError(w, http.StatusBadRequest, errors.New("当前账号名称无法映射为组网成员"))
 			return

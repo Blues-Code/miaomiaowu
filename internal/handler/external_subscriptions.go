@@ -195,13 +195,13 @@ func handleCreateExternalSubscription(w http.ResponseWriter, r *http.Request, re
 	client := newSSRFSafeHTTPClientTLS(30*time.Second, skipCertVerify)
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, url, nil)
 	if err != nil {
-		logger.Info("[外部订阅] 创建请求失败", "name", name, "error", err)
+		logger.Info("[外部订阅] 创建请求失败", "name", name, "error", redactURLError(err))
 	} else {
 		req.Header.Set("User-Agent", userAgent)
 		logger.Info("[外部订阅] 获取流量信息", "name", name, "user_agent", userAgent)
 		resp, err := client.Do(req)
 		if err != nil {
-			logger.Info("[外部订阅] 请求失败", "error", err)
+			logger.Info("[外部订阅] 请求失败", "error", redactURLError(err))
 		} else {
 			defer resp.Body.Close()
 			logger.Info("[外部订阅] 响应状态", "name", name, "status_code", resp.StatusCode)
@@ -236,7 +236,7 @@ func handleCreateExternalSubscription(w http.ResponseWriter, r *http.Request, re
 					}
 				}
 			} else {
-				logger.Info("[外部订阅] clash-meta UA 请求失败", "error", err)
+				logger.Info("[外部订阅] clash-meta UA 请求失败", "error", redactURLError(err))
 			}
 		}
 	}

@@ -326,12 +326,15 @@ func NewUserCreateHandler(repo *storage.TrafficRepository) http.Handler {
 		// New users are created as regular users, not admins
 		role := storage.RoleUser
 
+		// 账号已存在时交给 CreateUser 报“用户已存在”,那才是真正的原因。
+		if _, err := repo.GetUser(r.Context(), username); errors.Is(err, storage.ErrUserNotFound) && usernameOwnsDesktopDevices(username) {
+			writeError(w, http.StatusConflict, errUsernameOwnsDesktopDevices)
+			return
+		}
 		if err := repo.CreateUser(r.Context(), username, email, nickname, string(hash), role, remark); err != nil {
-			if errors.Is(err, storage.ErrUserExists) {
-				writeError(w, http.StatusConflict, errors.New("用户已存在"))
-				return
+			if !writeUsernameConflict(w, err, "用户已存在") {
+				writeError(w, http.StatusInternalServerError, err)
 			}
-			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
 

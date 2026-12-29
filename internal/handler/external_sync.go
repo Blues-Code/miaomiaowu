@@ -353,7 +353,7 @@ func getUsedExternalSubscriptionURLs(ctx context.Context, repo *storage.TrafficR
 				if providerMap, ok := provider.(map[string]any); ok {
 					if url, ok := providerMap["url"].(string); ok && url != "" {
 						usedURLs[url] = true
-						logger.Info("[External Sync] Found used subscription URL in file", "name", file.Name, "param", url)
+						logger.Info("[External Sync] Found used subscription URL in file", "name", file.Name, "param", MaskExternalSubscriptionURL(url))
 					}
 				}
 			}
@@ -391,7 +391,7 @@ func syncSingleExternalSubscriptionWithSelection(ctx context.Context, client *ht
 	syncScope := settings.SyncScope
 	keepNodeName := settings.KeepNodeName
 
-	logger.Info("[外部订阅同步] 开始获取订阅内容", "name", sub.Name, "url", sub.URL)
+	logger.Info("[外部订阅同步] 开始获取订阅内容", "name", sub.Name, "url", MaskExternalSubscriptionURL(sub.URL))
 
 	if err := validateFetchURL(sub.URL); err != nil {
 		return externalSyncStats{}, sub, nil, err
@@ -402,6 +402,7 @@ func syncSingleExternalSubscriptionWithSelection(ctx context.Context, client *ht
 	// Fetch subscription content
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, sub.URL, nil)
 	if err != nil {
+		err = redactURLError(err)
 		logger.Info("[外部订阅同步] 创建HTTP请求失败", "error", err)
 		return externalSyncStats{}, sub, nil, fmt.Errorf("create request: %w", err)
 	}
@@ -416,6 +417,7 @@ func syncSingleExternalSubscriptionWithSelection(ctx context.Context, client *ht
 
 	resp, err := client.Do(req)
 	if err != nil {
+		err = redactURLError(err)
 		logger.Info("[外部订阅同步] 请求订阅URL失败", "error", err)
 		return externalSyncStats{}, sub, nil, fmt.Errorf("fetch subscription: %w", err)
 	}
@@ -452,7 +454,7 @@ func syncSingleExternalSubscriptionWithSelection(ctx context.Context, client *ht
 						}
 					}
 				} else {
-					logger.Info("[外部订阅同步] clash-meta UA 请求失败", "error", err)
+					logger.Info("[外部订阅同步] clash-meta UA 请求失败", "error", redactURLError(err))
 				}
 			}
 		}
@@ -830,7 +832,7 @@ func syncSingleExternalSubscriptionWithSelection(ctx context.Context, client *ht
 			touchedNodeIDs[existing.ID] = true
 			removedOrphans++
 			stats.Deleted++
-			logger.Info("[外部订阅同步] 删除失效节点", "node_name", existing.NodeName, "id", existing.ID, "raw_url", existing.RawURL)
+			logger.Info("[外部订阅同步] 删除失效节点", "node_name", existing.NodeName, "id", existing.ID, "raw_url", MaskExternalSubscriptionURL(existing.RawURL))
 			if subscribeDir != "" {
 				if err := deleteNodeFromYAMLFiles(subscribeDir, existing.NodeName); err != nil {
 					logger.Info("[外部订阅同步] 从YAML删除失效节点失败", "node_name", existing.NodeName, "error", err)
@@ -904,7 +906,7 @@ func ParseTrafficInfoHeader(userInfo string) (upload, download, total int64, exp
 // parseAndUpdateTrafficInfo parses subscription-userinfo header and updates traffic info
 // Format: upload=0; download=685404160; total=1073741824; expire=1705276800
 func parseAndUpdateTrafficInfo(ctx context.Context, repo *storage.TrafficRepository, sub *storage.ExternalSubscription, userInfo string) {
-	logger.Info("[External Sync] Parsing traffic info for subscription ()", "name", sub.Name, "url", sub.URL)
+	logger.Info("[External Sync] Parsing traffic info for subscription ()", "name", sub.Name, "url", MaskExternalSubscriptionURL(sub.URL))
 	logger.Info("[External Sync] Raw subscription-userinfo", "value", userInfo)
 
 	// Parse subscription-userinfo

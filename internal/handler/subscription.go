@@ -186,6 +186,10 @@ func (s *subscriptionEndpoint) authorizeRequest(w http.ResponseWriter, r *http.R
 
 	// 1. Check Ed25519-backed device-signed desktop subscription URL (dev + fid + user + exp + sig)
 	if devUser, devInfo, derr := verifyDesktopDeviceSubAuth(r); derr == nil {
+		// 签名里的用户名可能是改名前的(签名有效期 7 天),换成当前用户名后再查权限。
+		if current, rerr := s.repo.ResolveUsername(r.Context(), devUser); rerr == nil {
+			devUser = current
+		}
 		ctx := auth.ContextWithUsername(r.Context(), devUser)
 		ctx = withSubAuthInfo(ctx, devInfo)
 		return r.WithContext(ctx), true
@@ -373,6 +377,8 @@ func (h *SubscriptionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 			}
 			return
 		}
+		rawData = h.overrideRawCredential(r.Context(), rawData, secInfo.XuiUUID)
+		rawData = h.signProxyProviderURLs(r, rawData, resolvedPath, username, subscribeFile.ID)
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Header().Set("profile-update-interval", "24")
 		if !h.writeSubscription(w, r, rawData, subscribeFile.ID, username, false) {
@@ -527,7 +533,7 @@ func (h *SubscriptionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 						for _, sub := range subsToSync {
 							if sub.LastSyncAt == nil {
 								// Never synced before
-								logger.Info("[Subscription] 订阅从未同步过，将进行同步", "name", sub.Name, "url", sub.URL)
+								logger.Info("[Subscription] 订阅从未同步过，将进行同步", "name", sub.Name, "url", MaskExternalSubscriptionURL(sub.URL))
 								shouldSync = true
 								break
 							}
@@ -536,7 +542,7 @@ func (h *SubscriptionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 							elapsed := time.Since(*sub.LastSyncAt).Minutes()
 							if elapsed >= float64(settings.CacheExpireMinutes) {
 								// Cache expired
-								logger.Info("[Subscription] 订阅缓存已过期，将进行同步", "name", sub.Name, "url", sub.URL, "elapsed_minutes", elapsed, "expire_minutes", settings.CacheExpireMinutes)
+								logger.Info("[Subscription] 订阅缓存已过期，将进行同步", "name", sub.Name, "url", MaskExternalSubscriptionURL(sub.URL), "elapsed_minutes", elapsed, "expire_minutes", settings.CacheExpireMinutes)
 								shouldSync = true
 								break
 							}
@@ -799,6 +805,12 @@ func (h *SubscriptionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	logger.Info("[⏱️ 耗时监测] 自定义规则应用完成", "step", "apply_custom_rules", "duration_ms", time.Since(stepStart).Milliseconds())
+
+	// 手机专属落地凭证:必须在格式转换之前替换,转换后的 Surge / Loon / sing-box / base64 都不再是 Clash YAML。
+	// 非 Clash 的模板直出已在 generateFromTemplate 里按节点替换过。
+	if !fromSingboxTemplate && !fromSurgeTemplate && !fromLoonTemplate && !fromQXTemplate {
+		data = applyDeviceCredentialOverride(data, secInfo.XuiUUID)
+	}
 
 	// 格式转换
 	stepStart = time.Now()
@@ -1129,7 +1141,8 @@ func (h *SubscriptionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		w.Header().Set("subscription-userinfo", headerValue)
 		logger.Info("[Subscription] 设置订阅用户信息头", "header", headerValue)
 	}
-	if secInfo.XuiUUID != "" {
+	// Clash 输出在转换后还会补入中转组的底层节点,再过一遍;已替换过的节点不受影响。
+	if strings.HasPrefix(contentType, "text/yaml") {
 		data = applyDeviceCredentialOverride(data, secInfo.XuiUUID)
 	}
 	isSmartRealmChained := strings.HasPrefix(filename, "smartrealm-") || bytes.Contains(data, []byte(" → SmartRealm"))
@@ -1143,7 +1156,7 @@ func (h *SubscriptionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		if useV2rayNGXray {
-			bestSample, _ := lookupBest(r.Context(), storage.FollowDevice{FID: subscribeFile.ID})
+			bestSample, _ := lookupBest(r.Context(), storage.FollowDevice{FID: subscribeFile.ID, IP: visitIP(r)})
 			if xrayData, xErr := buildSmartRealmXrayJSON(data, displayName, bestSample.Node); xErr == nil && len(xrayData) > 0 {
 				data = xrayData
 				contentType = "application/json; charset=utf-8"
@@ -1194,6 +1207,7 @@ func (h *SubscriptionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Header().Set("Content-Disposition", "attachment;filename=SmartRealm.conf")
 	}
+	data = h.signProxyProviderURLs(r, data, resolvedPath, username, subscribeFile.ID)
 	if !h.writeSubscription(w, r, data, subscribeFile.ID, username, phoneSurge) {
 		return
 	}
@@ -1306,7 +1320,7 @@ func GetExternalSubscriptionsFromFile(ctx context.Context, data []byte, username
 				if proxyNames[node.NodeName] {
 					if node.RawURL != "" {
 						usedURLs[node.RawURL] = true
-						logger.Info("[Subscription] 从节点找到外部订阅URL", "node_name", node.NodeName, "url", node.RawURL)
+						logger.Info("[Subscription] 从节点找到外部订阅URL", "node_name", node.NodeName, "url", MaskExternalSubscriptionURL(node.RawURL))
 					}
 				}
 			}
@@ -1374,7 +1388,7 @@ func GetExternalSubscriptionsFromFile(ctx context.Context, data []byte, username
 						if allNames[config.Name] {
 							if url, ok := subIDToURL[config.ExternalSubscriptionID]; ok {
 								usedURLs[url] = true
-								logger.Info("[Subscription] 从代理集合配置找到外部订阅URL", "config_name", config.Name, "mode", config.ProcessMode, "url", url)
+								logger.Info("[Subscription] 从代理集合配置找到外部订阅URL", "config_name", config.Name, "mode", config.ProcessMode, "url", MaskExternalSubscriptionURL(url))
 							} else {
 								logger.Info("[Subscription] 配置的外部订阅ID未找到对应URL", "config_name", config.Name, "external_sub_id", config.ExternalSubscriptionID)
 							}
@@ -1424,7 +1438,7 @@ func GetExternalSubscriptionsFromFile(ctx context.Context, data []byte, username
 							if url, ok := configIDToURL[configID]; ok {
 								usedURLs[url] = true
 								logger.Info("[Subscription] 从 proxy-providers 找到外部订阅URL",
-									"provider_name", providerName, "config_id", configID, "url", url)
+									"provider_name", providerName, "config_id", configID, "url", MaskExternalSubscriptionURL(url))
 							}
 						}
 					}
@@ -1465,7 +1479,7 @@ func syncReferencedExternalSubscriptions(ctx context.Context, repo *storage.Traf
 		subSyncStart := time.Now()
 		nodeCount, updatedSub, err := syncSingleExternalSubscription(ctx, client, repo, subscribeDir, username, sub, userSettings)
 		if err != nil {
-			logger.Info("[⏱️ 耗时监测] 同步订阅失败", "name", sub.Name, "url", sub.URL, "error", err, "duration_ms", time.Since(subSyncStart).Milliseconds())
+			logger.Info("[⏱️ 耗时监测] 同步订阅失败", "name", sub.Name, "url", MaskExternalSubscriptionURL(sub.URL), "error", err, "duration_ms", time.Since(subSyncStart).Milliseconds())
 			continue
 		}
 
@@ -1498,7 +1512,7 @@ func syncReferencedExternalSubscriptions(ctx context.Context, repo *storage.Traf
 	// 失效外部订阅内容缓存
 	for url := range syncedSubURLs {
 		InvalidateSubscriptionContentCache(url)
-		logger.Info("[Subscription] 失效外部订阅内容缓存", "url", url)
+		logger.Info("[Subscription] 失效外部订阅内容缓存", "url", MaskExternalSubscriptionURL(url))
 	}
 
 	// 获取所有代理集合配置，失效引用了这些外部订阅的代理集合缓存
@@ -2601,6 +2615,7 @@ func (h *SubscriptionHandler) generateFromTemplate(ctx context.Context, username
 		normalizeProxyFields(proxyConfig)
 		// 确保节点名称正确（使用数据库中的名称）
 		proxyConfig["name"] = node.NodeName
+		overrideDeviceCredential(proxyConfig, subAuthInfoFromContext(ctx).XuiUUID)
 		// 残缺节点(缺 type/server/port)不发:一个就能让 mihomo 整份订阅加载失败
 		if missing := clashProxyMissingFields(proxyConfig); len(missing) > 0 {
 			logger.Warn("[模板生成] 节点 clash 配置残缺,本次不下发", "node_id", node.ID, "node", node.NodeName, "missing", missing)

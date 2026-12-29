@@ -95,6 +95,7 @@ var mobileErrorStatus = map[error]int{
 	storage.ErrMobileDeviceExpired:  http.StatusGone,
 	storage.ErrMobileDeviceClaimed:  http.StatusConflict,
 	storage.ErrMobileDeviceInvalid:  http.StatusBadRequest,
+	storage.ErrMobileDeviceQuota:    http.StatusForbidden,
 }
 
 func mobileStatusOf(err error) int {
@@ -398,9 +399,9 @@ var (
 	androidUARe = regexp.MustCompile(`Android ([0-9.]+)(?:; ([^;)]+?))?(?: Build/[^;)]*)?[;)]`)
 	// iOS Safari UA 形如 "iPhone; CPU iPhone OS 17_5 like Mac OS X"; iOS 26+ 起 Apple 冻结为 OS 18_6/18_7,
 	// 真实版本需要从同 UA 中的 Version/26.x / Version/27.x 获取。
-	iosUARe           = regexp.MustCompile(`OS (\d+(?:_\d+)*) like Mac OS X`)
-	safariVersionRe   = regexp.MustCompile(`Version/(\d+(?:\.\d+)*)`)
-	nativeIOSAppUARe  = regexp.MustCompile(`(?i)\biOS[ /](\d+(?:\.\d+)*)`)
+	iosUARe          = regexp.MustCompile(`OS (\d+(?:_\d+)*) like Mac OS X`)
+	safariVersionRe  = regexp.MustCompile(`Version/(\d+(?:\.\d+)*)`)
+	nativeIOSAppUARe = regexp.MustCompile(`(?i)\biOS[ /](\d+(?:\.\d+)*)`)
 	// HarmonyOS NEXT / OpenHarmony UA 形如 "Phone; OpenHarmony 7.0" 或 "HarmonyOS 5.0"。
 	harmonyUARe = regexp.MustCompile(`(?:OpenHarmony|HarmonyOS)[ /]([0-9.]+)`)
 )

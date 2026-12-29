@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -43,21 +44,35 @@ func MaskExternalSubscriptionURL(raw string) string {
 	return base + "/" + maskedURLToken
 }
 
+// redactURLError 去掉 HTTP 客户端错误里的完整地址。这类错误会写日志、返回给前端,
+// 而 *url.Error 的文本带着含 token 的订阅地址。
+func redactURLError(err error) error {
+	var ue *url.Error
+	if !errors.As(err, &ue) {
+		return err
+	}
+	return &url.Error{Op: ue.Op, URL: MaskExternalSubscriptionURL(ue.URL), Err: ue.Err}
+}
+
 func isMaskedSubscriptionURL(raw string) bool {
 	trimmed := strings.TrimSpace(raw)
 	return trimmed == "" || strings.Contains(trimmed, "••••")
 }
 
-type vaultAttemptTracker struct {
+// VaultAttemptTracker 限制密保相关口令的尝试次数。查看明文与修改密保两个接口必须共用同一个实例:
+// 后者同样接受密保密码和登录密码,分开计数等于多给一倍的猜测机会。
+type VaultAttemptTracker struct {
 	mu       sync.Mutex
 	attempts map[string][]time.Time
 }
 
-func newVaultAttemptTracker() *vaultAttemptTracker {
-	return &vaultAttemptTracker{attempts: make(map[string][]time.Time)}
+func NewVaultAttemptTracker() *VaultAttemptTracker {
+	return &VaultAttemptTracker{attempts: make(map[string][]time.Time)}
 }
 
-func (t *vaultAttemptTracker) checkBlocked(username string, now time.Time) (bool, int) {
+// begin 登记一次尝试,已达上限时返回需要等待的秒数。
+// 先登记、成功后再清零:校验口令要几十毫秒,若失败后才计数,并发请求可以一次绕过上限。
+func (t *VaultAttemptTracker) begin(username string, now time.Time) (int, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	cutoff := now.Add(-vaultFailWindowDuration)
@@ -67,28 +82,25 @@ func (t *vaultAttemptTracker) checkBlocked(username string, now time.Time) (bool
 			kept = append(kept, ts)
 		}
 	}
-	if len(kept) == 0 {
-		delete(t.attempts, username)
-		return false, 0
-	}
-	t.attempts[username] = kept
 	if len(kept) >= vaultMaxFailedAttempts {
-		wait := int(kept[0].Add(vaultFailWindowDuration).Sub(now).Seconds()) + 1
-		if wait < 1 {
-			wait = 1
-		}
-		return true, wait
+		t.attempts[username] = kept
+		return int(kept[0].Add(vaultFailWindowDuration).Sub(now).Seconds()) + 1, false
 	}
-	return false, 0
+	t.attempts[username] = append(kept, now)
+	return 0, true
 }
 
-func (t *vaultAttemptTracker) recordFailure(username string, now time.Time) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.attempts[username] = append(t.attempts[username], now)
+// allow 是 begin 的 HTTP 包装,超限时写出 429。
+func (t *VaultAttemptTracker) allow(w http.ResponseWriter, username string) bool {
+	wait, ok := t.begin(username, time.Now())
+	if !ok {
+		w.Header().Set("Retry-After", strconv.Itoa(wait))
+		writeError(w, http.StatusTooManyRequests, fmt.Errorf("密码错误次数过多，请 %d 秒后重试", wait))
+	}
+	return ok
 }
 
-func (t *vaultAttemptTracker) clear(username string) {
+func (t *VaultAttemptTracker) clear(username string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	delete(t.attempts, username)
@@ -117,9 +129,9 @@ func NewExternalSubVaultStatusHandler(repo *storage.TrafficRepository) http.Hand
 	})
 }
 
-func NewExternalSubVaultPasswordHandler(repo *storage.TrafficRepository) http.Handler {
-	if repo == nil {
-		panic("external sub vault password handler requires repository")
+func NewExternalSubVaultPasswordHandler(repo *storage.TrafficRepository, tracker *VaultAttemptTracker) http.Handler {
+	if repo == nil || tracker == nil {
+		panic("external sub vault password handler requires repository and attempt tracker")
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -165,6 +177,9 @@ func NewExternalSubVaultPasswordHandler(repo *storage.TrafficRepository) http.Ha
 			return bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(loginPwd)) == nil
 		}
 
+		if !tracker.allow(w, username) {
+			return
+		}
 		if existingHash == "" {
 			// First-time setup requires verifying the admin's login password.
 			if !verifyLogin(payload.LoginPassword) {
@@ -180,6 +195,8 @@ func NewExternalSubVaultPasswordHandler(repo *storage.TrafficRepository) http.Ha
 				return
 			}
 		}
+
+		tracker.clear(username)
 
 		hash, err := bcrypt.GenerateFromPassword([]byte(newPwd), bcrypt.DefaultCost)
 		if err != nil {
@@ -201,11 +218,10 @@ func NewExternalSubVaultPasswordHandler(repo *storage.TrafficRepository) http.Ha
 	})
 }
 
-func NewExternalSubRevealHandler(repo *storage.TrafficRepository) http.Handler {
-	if repo == nil {
-		panic("external sub reveal handler requires repository")
+func NewExternalSubRevealHandler(repo *storage.TrafficRepository, tracker *VaultAttemptTracker) http.Handler {
+	if repo == nil || tracker == nil {
+		panic("external sub reveal handler requires repository and attempt tracker")
 	}
-	tracker := newVaultAttemptTracker()
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -215,12 +231,6 @@ func NewExternalSubRevealHandler(repo *storage.TrafficRepository) http.Handler {
 		username := auth.UsernameFromContext(r.Context())
 		if strings.TrimSpace(username) == "" {
 			writeError(w, http.StatusUnauthorized, errors.New("unauthorized"))
-			return
-		}
-
-		now := time.Now()
-		if blocked, waitSec := tracker.checkBlocked(username, now); blocked {
-			writeError(w, http.StatusTooManyRequests, fmt.Errorf("密保密码错误次数过多，请 %d 秒后重试", waitSec))
 			return
 		}
 
@@ -252,9 +262,11 @@ func NewExternalSubRevealHandler(repo *storage.TrafficRepository) http.Handler {
 			return
 		}
 
+		if !tracker.allow(w, username) {
+			return
+		}
 		if strings.TrimSpace(payload.VaultPassword) == "" ||
 			bcrypt.CompareHashAndPassword([]byte(existingHash), []byte(payload.VaultPassword)) != nil {
-			tracker.recordFailure(username, now)
 			writeError(w, http.StatusForbidden, errors.New("密保密码错误"))
 			return
 		}

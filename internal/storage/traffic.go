@@ -880,12 +880,8 @@ CREATE TABLE IF NOT EXISTS subscription_visits (
     visited INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_subscription_visits ON subscription_visits(fid,id DESC);
-CREATE TRIGGER IF NOT EXISTS limit_subscription_visits AFTER INSERT ON subscription_visits
-BEGIN
-    DELETE FROM subscription_visits WHERE fid=NEW.fid AND id <= (
-        SELECT id FROM subscription_visits WHERE fid=NEW.fid ORDER BY id DESC LIMIT 1 OFFSET 30
-    );
-END;
+-- 旧版触发器每个订阅只留 30 条且不分类别,被拦截的请求能把正常记录挤掉;清理改在 AddSubscriptionVisit。
+DROP TRIGGER IF EXISTS limit_subscription_visits;
 `
 
 	if _, err := r.db.Exec(subscribeFilesSchema); err != nil {
@@ -1502,7 +1498,7 @@ CREATE TABLE IF NOT EXISTS rule_providers (
 		return err
 	}
 
-	return nil
+	return r.migrateUserIdentity(context.Background())
 }
 
 func (r *TrafficRepository) GetSystemSetting(ctx context.Context, key string) (string, error) {
@@ -1525,6 +1521,22 @@ func (r *TrafficRepository) SetSystemSetting(ctx context.Context, key, value str
 		VALUES (?, ?, CURRENT_TIMESTAMP)
 		ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`, key, value)
 	return err
+}
+
+// SystemSecret 返回 key 对应的服务端随机密钥,首次使用时生成并落库。
+func (r *TrafficRepository) SystemSecret(ctx context.Context, key string) (string, error) {
+	if r == nil || r.db == nil {
+		return "", errors.New("traffic repository not initialized")
+	}
+	fresh, err := randomToken(32)
+	if err != nil {
+		return "", err
+	}
+	if _, err := r.db.ExecContext(ctx, `INSERT INTO system_settings (key, value, updated_at)
+		VALUES (?, ?, CURRENT_TIMESTAMP) ON CONFLICT(key) DO NOTHING`, key, fresh); err != nil {
+		return "", fmt.Errorf("create system secret: %w", err)
+	}
+	return r.GetSystemSetting(ctx, key)
 }
 
 // ListSubscriptionLinks returns all configured subscription links ordered by creation.
@@ -2586,6 +2598,40 @@ ON CONFLICT(username) DO UPDATE SET
 	return "", errors.New("failed to generate unique user short code after retries")
 }
 
+// UserToken 查询用户现有的订阅 token,没有时返回 ErrTokenNotFound,不会创建。
+func (r *TrafficRepository) UserToken(ctx context.Context, username string) (string, error) {
+	if r == nil || r.db == nil {
+		return "", errors.New("traffic repository not initialized")
+	}
+	var token string
+	err := r.db.QueryRowContext(ctx, `SELECT token FROM user_tokens WHERE username = ? AND token != ''`, username).Scan(&token)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrTokenNotFound
+	}
+	return token, err
+}
+
+// ListUserTokens 返回全部用户订阅 token,用于检查下发内容里是否夹带了 token。
+func (r *TrafficRepository) ListUserTokens(ctx context.Context) ([]string, error) {
+	if r == nil || r.db == nil {
+		return nil, errors.New("traffic repository not initialized")
+	}
+	rows, err := r.db.QueryContext(ctx, `SELECT token FROM user_tokens WHERE token != ''`)
+	if err != nil {
+		return nil, fmt.Errorf("list user tokens: %w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var token string
+		if err := rows.Scan(&token); err != nil {
+			return nil, err
+		}
+		out = append(out, token)
+	}
+	return out, rows.Err()
+}
+
 // ValidateUserToken returns the username associated with the provided token if it exists.
 func (r *TrafficRepository) ValidateUserToken(ctx context.Context, token string) (string, error) {
 	if r == nil || r.db == nil {
@@ -3177,7 +3223,8 @@ func (r *TrafficRepository) EnsureUser(ctx context.Context, username, passwordHa
 	return nil
 }
 
-// CreateUser inserts a brand new user with the provided credentials. Returns ErrUserExists if username already present.
+// CreateUser inserts a brand new user with the provided credentials. Returns ErrUserExists if username already present
+// (case-insensitively), ErrUsernameReserved / ErrUsernameHasData if the name still belongs to another account.
 func (r *TrafficRepository) CreateUser(ctx context.Context, username, email, nickname, passwordHash, role, remark string) error {
 	if r == nil || r.db == nil {
 		return errors.New("traffic repository not initialized")
@@ -3206,15 +3253,33 @@ func (r *TrafficRepository) CreateUser(ctx context.Context, username, email, nic
 		role = RoleUser
 	}
 
-	_, err := r.db.ExecContext(ctx, `INSERT INTO users (username, password_hash, email, nickname, role, is_active, remark) VALUES (?, ?, ?, ?, ?, 1, ?)`, username, passwordHash, email, nickname, role, remark)
-	if err != nil {
-		if strings.Contains(strings.ToLower(err.Error()), "unique") {
-			return ErrUserExists
+	return r.inTx(ctx, "create user", func(tx *sql.Tx) error {
+		var users int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM users`).Scan(&users); err != nil {
+			return fmt.Errorf("create user: %w", err)
 		}
-		return fmt.Errorf("create user: %w", err)
-	}
-
-	return nil
+		// 库里一个用户都没有时是初始化(或清空账号后重建管理员),原有数据要留给这个账号,不做占用检查和清理。
+		if users > 0 {
+			if err := checkUsernameAvailable(ctx, tx, username, ""); err != nil {
+				return err
+			}
+			if err := purgeUserData(ctx, tx, username); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO users (username, password_hash, email, nickname, role, is_active, remark) VALUES (?, ?, ?, ?, ?, 1, ?)`, username, passwordHash, email, nickname, role, remark); err != nil {
+			if strings.Contains(strings.ToLower(err.Error()), "unique") {
+				return ErrUserExists
+			}
+			return fmt.Errorf("create user: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM retired_usernames WHERE username = ?`, username); err != nil {
+			return fmt.Errorf("create user: %w", err)
+		}
+		// 名字此刻由管理员选定,立即固定组网成员名。
+		_, err := ensureMeshIdentity(ctx, tx, username, false)
+		return err
+	})
 }
 
 // GetUser retrieves a user by username.
@@ -3418,87 +3483,6 @@ func (r *TrafficRepository) UpdateUserStatus(ctx context.Context, username strin
 	return nil
 }
 
-// DeleteUser removes a user and all related data (subscriptions, sessions, nodes, etc.)
-func (r *TrafficRepository) DeleteUser(ctx context.Context, username string) error {
-	if r == nil || r.db == nil {
-		return errors.New("traffic repository not initialized")
-	}
-
-	username = strings.TrimSpace(username)
-	if username == "" {
-		return errors.New("username is required")
-	}
-
-	// Start a transaction to ensure all deletions succeed or fail together
-	tx, err := r.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin transaction: %w", err)
-	}
-	defer tx.Rollback()
-
-	// Delete user's subscriptions bindings
-	_, err = tx.ExecContext(ctx, `DELETE FROM user_subscriptions WHERE username = ?`, username)
-	if err != nil {
-		return fmt.Errorf("delete user subscriptions: %w", err)
-	}
-
-	// Delete user's sessions
-	_, err = tx.ExecContext(ctx, `DELETE FROM sessions WHERE username = ?`, username)
-	if err != nil {
-		return fmt.Errorf("delete user sessions: %w", err)
-	}
-
-	// 删号时清掉他的 passkey
-	_, err = tx.ExecContext(ctx, `DELETE FROM webauthn_credentials WHERE username = ?`, username)
-	if err != nil {
-		return fmt.Errorf("delete user webauthn credentials: %w", err)
-	}
-
-	// Delete user's nodes
-	_, err = tx.ExecContext(ctx, `DELETE FROM nodes WHERE username = ?`, username)
-	if err != nil {
-		return fmt.Errorf("delete user nodes: %w", err)
-	}
-
-	// Delete user's external subscriptions
-	_, err = tx.ExecContext(ctx, `DELETE FROM external_subscriptions WHERE username = ?`, username)
-	if err != nil {
-		return fmt.Errorf("delete user external subscriptions: %w", err)
-	}
-
-	// Delete user's settings
-	_, err = tx.ExecContext(ctx, `DELETE FROM user_settings WHERE username = ?`, username)
-	if err != nil {
-		return fmt.Errorf("delete user settings: %w", err)
-	}
-
-	// Delete user's token
-	_, err = tx.ExecContext(ctx, `DELETE FROM user_tokens WHERE username = ?`, username)
-	if err != nil {
-		return fmt.Errorf("delete user token: %w", err)
-	}
-
-	// Finally, delete the user
-	res, err := tx.ExecContext(ctx, `DELETE FROM users WHERE username = ?`, username)
-	if err != nil {
-		return fmt.Errorf("delete user: %w", err)
-	}
-
-	affected, err := res.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("delete user rows affected: %w", err)
-	}
-	if affected == 0 {
-		return ErrUserNotFound
-	}
-
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit transaction: %w", err)
-	}
-
-	return nil
-}
-
 // UpdateUserNickname updates the nickname associated with a user account.
 func (r *TrafficRepository) UpdateUserNickname(ctx context.Context, username, nickname string) error {
 	if r == nil || r.db == nil {
@@ -3584,51 +3568,6 @@ func (r *TrafficRepository) DisableUserTOTP(ctx context.Context, username string
 func (r *TrafficRepository) UpdateUserRecoveryCodes(ctx context.Context, username, codes string) error {
 	_, err := r.db.ExecContext(ctx, `UPDATE users SET recovery_codes = ?, updated_at = CURRENT_TIMESTAMP WHERE username = ?`, codes, username)
 	return err
-}
-
-// RenameUser changes a username and updates dependent tables.
-func (r *TrafficRepository) RenameUser(ctx context.Context, oldUsername, newUsername string) error {
-	if r == nil || r.db == nil {
-		return errors.New("traffic repository not initialized")
-	}
-
-	oldUsername = strings.TrimSpace(oldUsername)
-	newUsername = strings.TrimSpace(newUsername)
-	if oldUsername == "" || newUsername == "" {
-		return errors.New("usernames are required")
-	}
-
-	tx, err := r.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("rename user begin tx: %w", err)
-	}
-
-	defer func() {
-		if err != nil {
-			_ = tx.Rollback()
-		} else {
-			_ = tx.Commit()
-		}
-	}()
-
-	res, err := tx.ExecContext(ctx, `UPDATE users SET username = ?, updated_at = CURRENT_TIMESTAMP WHERE username = ?`, newUsername, oldUsername)
-	if err != nil {
-		return fmt.Errorf("rename user: %w", err)
-	}
-
-	affected, err := res.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("rename user rows affected: %w", err)
-	}
-	if affected == 0 {
-		return ErrUserNotFound
-	}
-
-	if _, err = tx.ExecContext(ctx, `UPDATE user_tokens SET username = ?, updated_at = CURRENT_TIMESTAMP WHERE username = ?`, newUsername, oldUsername); err != nil {
-		return fmt.Errorf("rename user tokens: %w", err)
-	}
-
-	return nil
 }
 
 // Session represents an authenticated session stored in the database.
@@ -4392,160 +4331,113 @@ func (r *TrafficRepository) UpdateExternalSubscription(ctx context.Context, sub 
 		updateInterval = 0
 	}
 
-	var prevName string
-	_ = r.db.QueryRowContext(ctx, `SELECT name FROM external_subscriptions WHERE id = ? AND username = ?`, sub.ID, username).Scan(&prevName)
-	prevName = strings.TrimSpace(prevName)
-
-	const stmt = `UPDATE external_subscriptions SET name = ?, name_prefix = ?, applied_name_prefix = ?, url = ?, user_agent = ?, node_count = ?, last_sync_at = ?, upload = ?, download = ?, total = ?, expire = ?, traffic_mode = ?, auto_update = ?, update_interval_minutes = ?, skip_cert_verify = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND username = ?`
-	result, err := r.db.ExecContext(ctx, stmt, name, sub.NamePrefix, sub.AppliedNamePrefix, url, userAgent, sub.NodeCount, sub.LastSyncAt, sub.Upload, sub.Download, sub.Total, sub.Expire, trafficMode, autoUpdate, updateInterval, skipCertVerify, sub.ID, username)
-	if err != nil {
-		return fmt.Errorf("update external subscription: %w", err)
+	// 此表首次使用时才创建,改名联动要在事务里读它,先确保存在。
+	if err := r.ensureProviderGroupsTable(ctx); err != nil {
+		return fmt.Errorf("ensure provider groups: %w", err)
 	}
 
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("get rows affected: %w", err)
+	return r.inTx(ctx, "update external subscription", func(tx *sql.Tx) error {
+		var prevName string
+		err := tx.QueryRowContext(ctx, `SELECT name FROM external_subscriptions WHERE id = ? AND username = ?`, sub.ID, username).Scan(&prevName)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrExternalSubscriptionNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("read external subscription: %w", err)
+		}
+		prevName = strings.TrimSpace(prevName)
+
+		const stmt = `UPDATE external_subscriptions SET name = ?, name_prefix = ?, applied_name_prefix = ?, url = ?, user_agent = ?, node_count = ?, last_sync_at = ?, upload = ?, download = ?, total = ?, expire = ?, traffic_mode = ?, auto_update = ?, update_interval_minutes = ?, skip_cert_verify = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND username = ?`
+		if _, err := tx.ExecContext(ctx, stmt, name, sub.NamePrefix, sub.AppliedNamePrefix, url, userAgent, sub.NodeCount, sub.LastSyncAt, sub.Upload, sub.Download, sub.Total, sub.Expire, trafficMode, autoUpdate, updateInterval, skipCertVerify, sub.ID, username); err != nil {
+			return fmt.Errorf("update external subscription: %w", err)
+		}
+
+		if prevName != "" && prevName != name {
+			return cascadeExternalSubRename(ctx, tx, username, prevName, name)
+		}
+		return nil
+	})
+}
+
+// cascadeExternalSubRename 外部订阅改名后,同步更新以订阅名作标签的引用。
+//
+// 节点按归属用户更新。订阅文件的 selected_tags 和代理集合分组是全局配置,没有归属人,
+// 其中的标签指的是管理员的节点,所以只有管理员改名才联动;普通用户的订阅与管理员的重名时不能改到它们。
+func cascadeExternalSubRename(ctx context.Context, tx *sql.Tx, username, oldName, newName string) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE nodes SET tag = ? WHERE username = ? AND tag = ?`, newName, username, oldName); err != nil {
+		return fmt.Errorf("rename node tag: %w", err)
+	}
+	if err := renameInJSONLists(ctx, tx, oldName, newName, `SELECT id, COALESCE(tags, '') FROM nodes WHERE username = ?`, `UPDATE nodes SET tags = ? WHERE id = ?`, username); err != nil {
+		return fmt.Errorf("rename node tags: %w", err)
 	}
 
-	if rows == 0 {
-		return ErrExternalSubscriptionNotFound
+	var isAdmin int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE username = ? AND role = ?`, username, RoleAdmin).Scan(&isAdmin); err != nil {
+		return fmt.Errorf("check rename owner role: %w", err)
 	}
-
-	if prevName != "" && prevName != name {
-		r.cascadeExternalSubRename(ctx, username, prevName, name)
+	if isAdmin == 0 {
+		return nil
 	}
-
+	if err := renameInJSONLists(ctx, tx, oldName, newName, `SELECT id, COALESCE(selected_tags, '') FROM subscribe_files`, `UPDATE subscribe_files SET selected_tags = ? WHERE id = ?`); err != nil {
+		return fmt.Errorf("rename subscribe file tags: %w", err)
+	}
+	if err := renameInJSONLists(ctx, tx, oldName, newName, `SELECT id, providers_json FROM provider_preset_groups`, `UPDATE provider_preset_groups SET providers_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`); err != nil {
+		return fmt.Errorf("rename provider groups: %w", err)
+	}
 	return nil
 }
 
-func (r *TrafficRepository) cascadeExternalSubRename(ctx context.Context, username, oldName, newName string) {
-	// 1. Update nodes.tag & nodes.tags
-	if nr, err := r.db.QueryContext(ctx, `SELECT id, tag, tags FROM nodes WHERE username = ?`, username); err == nil {
-		type upd struct {
-			id   int64
-			tag  string
-			tags string
+// renameInJSONLists 把 query 返回的 (id, JSON 字符串数组) 里的 oldName 换成 newName 并去重。
+// 不是合法数组的行原样保留。
+func renameInJSONLists(ctx context.Context, tx *sql.Tx, oldName, newName, query, update string, args ...any) error {
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	type change struct{ id, list any }
+	var todo []change
+	for rows.Next() {
+		var id any
+		var raw string
+		if err := rows.Scan(&id, &raw); err != nil {
+			return err
 		}
-		var todo []upd
-		for nr.Next() {
-			var id int64
-			var tag, tagsRaw string
-			if err := nr.Scan(&id, &tag, &tagsRaw); err != nil {
-				continue
-			}
-			changed := false
-			newTag := tag
-			if tag == oldName {
-				newTag = newName
+		var list []string
+		if json.Unmarshal([]byte(raw), &list) != nil {
+			continue
+		}
+		changed := false
+		seen := map[string]bool{}
+		out := make([]string, 0, len(list))
+		for _, item := range list {
+			if item == oldName {
+				item = newName
 				changed = true
 			}
-			newTagsRaw := tagsRaw
-			if tagsRaw != "" {
-				var arr []string
-				if json.Unmarshal([]byte(tagsRaw), &arr) == nil {
-					for i, t := range arr {
-						if t == oldName {
-							arr[i] = newName
-							changed = true
-						}
-					}
-					if changed {
-						if b, err := json.Marshal(arr); err == nil {
-							newTagsRaw = string(b)
-						}
-					}
-				}
-			}
-			if changed {
-				todo = append(todo, upd{id: id, tag: newTag, tags: newTagsRaw})
+			if !seen[item] {
+				seen[item] = true
+				out = append(out, item)
 			}
 		}
-		_ = nr.Close()
-		for _, u := range todo {
-			_, _ = r.db.ExecContext(ctx, `UPDATE nodes SET tag = ?, tags = ? WHERE id = ?`, u.tag, u.tags, u.id)
+		if changed {
+			b, err := json.Marshal(out)
+			if err != nil {
+				return err
+			}
+			todo = append(todo, change{id, string(b)})
 		}
 	}
-
-	// 2. Update subscribe_files.selected_tags
-	if sr, err := r.db.QueryContext(ctx, `SELECT id, selected_tags FROM subscribe_files`); err == nil {
-		type upd struct {
-			id   int64
-			tags string
-		}
-		var todo []upd
-		for sr.Next() {
-			var id int64
-			var raw string
-			if err := sr.Scan(&id, &raw); err != nil || raw == "" {
-				continue
-			}
-			var arr []string
-			if json.Unmarshal([]byte(raw), &arr) == nil {
-				changed := false
-				seen := map[string]bool{}
-				out := make([]string, 0, len(arr))
-				for _, t := range arr {
-					if t == oldName {
-						t = newName
-						changed = true
-					}
-					if !seen[t] {
-						seen[t] = true
-						out = append(out, t)
-					}
-				}
-				if changed {
-					if b, err := json.Marshal(out); err == nil {
-						todo = append(todo, upd{id: id, tags: string(b)})
-					}
-				}
-			}
-		}
-		_ = sr.Close()
-		for _, u := range todo {
-			_, _ = r.db.ExecContext(ctx, `UPDATE subscribe_files SET selected_tags = ? WHERE id = ?`, u.tags, u.id)
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows.Close()
+	for _, c := range todo {
+		if _, err := tx.ExecContext(ctx, update, c.list, c.id); err != nil {
+			return err
 		}
 	}
-
-	// 3. Update provider_preset_groups.providers_json
-	if gr, err := r.db.QueryContext(ctx, `SELECT id, providers_json FROM provider_preset_groups`); err == nil {
-		type upd struct {
-			id   string
-			json string
-		}
-		var todo []upd
-		for gr.Next() {
-			var id, raw string
-			if err := gr.Scan(&id, &raw); err != nil || raw == "" {
-				continue
-			}
-			var arr []string
-			if json.Unmarshal([]byte(raw), &arr) == nil {
-				changed := false
-				seen := map[string]bool{}
-				out := make([]string, 0, len(arr))
-				for _, t := range arr {
-					if t == oldName {
-						t = newName
-						changed = true
-					}
-					if !seen[t] {
-						seen[t] = true
-						out = append(out, t)
-					}
-				}
-				if changed {
-					if b, err := json.Marshal(out); err == nil {
-						todo = append(todo, upd{id: id, json: string(b)})
-					}
-				}
-			}
-		}
-		_ = gr.Close()
-		for _, u := range todo {
-			_, _ = r.db.ExecContext(ctx, `UPDATE provider_preset_groups SET providers_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, u.json, u.id)
-		}
-	}
+	return nil
 }
 
 // DeleteExternalSubscription deletes an external subscription.

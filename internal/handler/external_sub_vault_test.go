@@ -80,7 +80,8 @@ func TestExternalSubMaskingAndVaultReveal(t *testing.T) {
 	}
 
 	// 3. Reveal before setting vault password returns 409 VAULT_NOT_CONFIGURED.
-	revealHandler := NewExternalSubRevealHandler(repo)
+	attempts := NewVaultAttemptTracker()
+	revealHandler := NewExternalSubRevealHandler(repo, attempts)
 	revReq := httptest.NewRequest(http.MethodPost, "/api/admin/external-subscriptions/reveal", strings.NewReader(`{"id":1,"vault_password":"abc"}`))
 	revReq = revReq.WithContext(auth.ContextWithUsername(revReq.Context(), "admin"))
 	revRec := httptest.NewRecorder()
@@ -90,7 +91,7 @@ func TestExternalSubMaskingAndVaultReveal(t *testing.T) {
 	}
 
 	// 4. Set vault password with valid admin login password.
-	pwdHandler := NewExternalSubVaultPasswordHandler(repo)
+	pwdHandler := NewExternalSubVaultPasswordHandler(repo, attempts)
 	setReq := httptest.NewRequest(
 		http.MethodPost,
 		"/api/admin/external-subscriptions/vault-password",

@@ -67,7 +67,31 @@ const maxIPQualityCacheEntries = 512
 type ipQualityInflightCall struct {
 	done chan struct{}
 	resp ipQualityResp
+	err  error
 }
+
+type unlockInflightCall struct {
+	done      chan struct{}
+	items     []unlockItem
+	checkedAt int64
+}
+
+// 检测结果由所有访问者共享缓存,不能跟着第一个请求的连接一起取消。
+const checkupTimeout = 12 * time.Second
+
+func detachedCheckupContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), checkupTimeout)
+}
+
+var errIPQualityIncomplete = errors.New("IP 质量检测未完成（情报或黑名单查询失败），请稍后重试")
+
+// 外部数据源,测试中替换。
+var (
+	ipIntelSource  = fetchIPIntel
+	ipPureSource   = fetchServerIPPure
+	dnsblLookup    = (&net.Resolver{}).LookupHost
+	unlockChecksFn = runUnlockChecks
+)
 
 var (
 	ipQualityCacheMu sync.RWMutex
@@ -86,7 +110,7 @@ var (
 	unlockCachedItems  []unlockItem
 	unlockCachedAt     int64
 	unlockCacheExpires time.Time
-	unlockInflightCh   chan struct{}
+	unlockInflight     *unlockInflightCall
 
 	checkupDomainRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
 )
@@ -291,7 +315,9 @@ func fetchIPIntel(ctx context.Context, ip string) checkupIPInfo {
 	return info
 }
 
-func checkDNSBLs(ctx context.Context, ipStr string) []dnsblResult {
+// checkDNSBLs 查询各黑名单,返回有明确结论的结果和查询失败的名单。
+// 只有 NXDOMAIN 表示"未收录";超时、解析器拒绝等说明不了任何问题,不能算作干净。
+func checkDNSBLs(ctx context.Context, ipStr string) (results []dnsblResult, failed []string) {
 	providers := []struct {
 		name string
 		zone string
@@ -302,46 +328,52 @@ func checkDNSBLs(ctx context.Context, ipStr string) []dnsblResult {
 		{"DroneBL", "dnsbl.dronebl.org"},
 		{"UCEPROTECT-L1", "dnsbl-1.uceprotect.net"},
 	}
+	results = []dnsblResult{}
 	ip := net.ParseIP(ipStr).To4()
-	results := make([]dnsblResult, len(providers))
 	if ip == nil {
-		for i, p := range providers {
-			results[i] = dnsblResult{Provider: p.name, Listed: false}
-		}
-		return results
+		return results, nil
 	}
 	rev := fmt.Sprintf("%d.%d.%d.%d", ip[3], ip[2], ip[1], ip[0])
+	listed := make([]bool, len(providers))
+	known := make([]bool, len(providers))
 	var wg sync.WaitGroup
-	r := &net.Resolver{}
 	for i, p := range providers {
 		wg.Add(1)
-		go func(idx int, name, zone string) {
+		go func(idx int, zone string) {
 			defer wg.Done()
 			c, cancel := context.WithTimeout(ctx, 2*time.Second)
 			defer cancel()
-			addrs, err := r.LookupHost(c, rev+"."+zone)
-			listed := false
-			if err == nil && len(addrs) > 0 {
-				// Ignore Spamhaus query-refused error codes (127.255.255.x)
-				for _, a := range addrs {
-					if strings.HasPrefix(a, "127.0.0.") {
-						listed = true
-						break
-					}
+			addrs, err := dnsblLookup(c, rev+"."+zone)
+			if err != nil {
+				var dnsErr *net.DNSError
+				known[idx] = errors.As(err, &dnsErr) && dnsErr.IsNotFound
+				return
+			}
+			// 127.0.0.x 为收录;其他地址(如 Spamhaus 的 127.255.255.x)表示查询被拒绝。
+			for _, a := range addrs {
+				if strings.HasPrefix(a, "127.0.0.") {
+					listed[idx], known[idx] = true, true
+					return
 				}
 			}
-			results[idx] = dnsblResult{Provider: name, Listed: listed}
-		}(i, p.name, p.zone)
+		}(i, p.zone)
 	}
 	wg.Wait()
-	return results
+	for i, p := range providers {
+		if known[i] {
+			results = append(results, dnsblResult{Provider: p.name, Listed: listed[i]})
+		} else {
+			failed = append(failed, p.name)
+		}
+	}
+	return results, failed
 }
 
-func computeIPQuality(ctx context.Context, ip string) ipQualityResp {
+func computeIPQuality(ctx context.Context, ip string) (ipQualityResp, error) {
 	ipQualityCacheMu.RLock()
 	if cached, ok := ipQualityCache[ip]; ok && time.Now().Before(cached.expiresAt) {
 		ipQualityCacheMu.RUnlock()
-		return cached.resp
+		return cached.resp, nil
 	}
 	ipQualityCacheMu.RUnlock()
 
@@ -350,33 +382,48 @@ func computeIPQuality(ctx context.Context, ip string) ipQualityResp {
 		ipQualityInflightMu.Unlock()
 		select {
 		case <-call.done:
-			return call.resp
+			return call.resp, call.err
 		case <-ctx.Done():
-			return ipQualityResp{Info: checkupIPInfo{IP: ip}, CheckedAt: time.Now().Unix()}
+			return ipQualityResp{}, ctx.Err()
 		}
 	}
 	call := &ipQualityInflightCall{done: make(chan struct{})}
 	ipQualityInflight[ip] = call
 	ipQualityInflightMu.Unlock()
+	defer func() {
+		ipQualityInflightMu.Lock()
+		delete(ipQualityInflight, ip)
+		close(call.done)
+		ipQualityInflightMu.Unlock()
+	}()
 
+	ctx, cancel := detachedCheckupContext(ctx)
+	defer cancel()
 	var info checkupIPInfo
 	var bls []dnsblResult
+	var blFailed []string
 	var ippure *checkupIPPureInfo
 	var wg sync.WaitGroup
 	wg.Add(3)
 	go func() {
 		defer wg.Done()
-		info = fetchIPIntel(ctx, ip)
+		info = ipIntelSource(ctx, ip)
 	}()
 	go func() {
 		defer wg.Done()
-		bls = checkDNSBLs(ctx, ip)
+		bls, blFailed = checkDNSBLs(ctx, ip)
 	}()
 	go func() {
 		defer wg.Done()
-		ippure = fetchServerIPPure(ctx, ip)
+		ippure = ipPureSource(ctx, ip)
 	}()
 	wg.Wait()
+
+	// 没有情报来源,或多数黑名单没查到结论时,给不出评分;不返回也不缓存"干净"的假结果。
+	if info.Source == "" || len(blFailed) > len(bls) {
+		call.err = errIPQualityIncomplete
+		return ipQualityResp{}, call.err
+	}
 
 	listed := 0
 	for _, b := range bls {
@@ -402,8 +449,15 @@ func computeIPQuality(ctx context.Context, ip string) ipQualityResp {
 	if listed > 0 {
 		score -= listed * 18
 		signals = append(signals, fmt.Sprintf("命中 %d / %d 个邮件与反垃圾黑名单", listed, len(bls)))
+	} else if len(bls) == 0 {
+		signals = append(signals, "DNSBL 黑名单仅支持 IPv4，未检查")
+	} else if len(blFailed) > 0 {
+		signals = append(signals, fmt.Sprintf("已查到的 %d 个 DNSBL 黑名单均未命中", len(bls)))
 	} else {
 		signals = append(signals, fmt.Sprintf("全部 %d 个权威 DNSBL 黑名单均未命中", len(bls)))
+	}
+	if len(blFailed) > 0 {
+		signals = append(signals, fmt.Sprintf("%d 个黑名单查询失败，未计入评分：%s", len(blFailed), strings.Join(blFailed, "、")))
 	}
 	if ippure != nil {
 		if ippure.IsResidential {
@@ -453,6 +507,10 @@ func computeIPQuality(ctx context.Context, ip string) ipQualityResp {
 		CheckedAt:   time.Now().Unix(),
 	}
 
+	ttl := 5 * time.Minute
+	if len(blFailed) > 0 {
+		ttl = time.Minute
+	}
 	now := time.Now()
 	ipQualityCacheMu.Lock()
 	if len(ipQualityCache) >= maxIPQualityCacheEntries {
@@ -471,15 +529,11 @@ func computeIPQuality(ctx context.Context, ip string) ipQualityResp {
 	ipQualityCache[ip] = struct {
 		resp      ipQualityResp
 		expiresAt time.Time
-	}{resp: resp, expiresAt: now.Add(5 * time.Minute)}
+	}{resp: resp, expiresAt: now.Add(ttl)}
 	ipQualityCacheMu.Unlock()
 
 	call.resp = resp
-	ipQualityInflightMu.Lock()
-	delete(ipQualityInflight, ip)
-	close(call.done)
-	ipQualityInflightMu.Unlock()
-	return resp
+	return resp, nil
 }
 
 type unlockItem struct {
@@ -500,34 +554,42 @@ func runUnlockChecksCached(ctx context.Context) ([]unlockItem, int64) {
 		unlockCacheMu.Unlock()
 		return items, checkedAt
 	}
-	if ch := unlockInflightCh; ch != nil {
+	if call := unlockInflight; call != nil {
 		unlockCacheMu.Unlock()
 		select {
-		case <-ch:
-			unlockCacheMu.Lock()
-			items := append([]unlockItem(nil), unlockCachedItems...)
-			checkedAt := unlockCachedAt
-			unlockCacheMu.Unlock()
-			return items, checkedAt
+		case <-call.done:
+			return append([]unlockItem(nil), call.items...), call.checkedAt
 		case <-ctx.Done():
 			return []unlockItem{}, time.Now().Unix()
 		}
 	}
-	ch := make(chan struct{})
-	unlockInflightCh = ch
+	call := &unlockInflightCall{done: make(chan struct{})}
+	unlockInflight = call
 	unlockCacheMu.Unlock()
 
-	items := runUnlockChecks(ctx)
-	checkedAt := time.Now().Unix()
+	ctx, cancel := detachedCheckupContext(ctx)
+	defer cancel()
+	items := unlockChecksFn(ctx)
+	call.items, call.checkedAt = items, time.Now().Unix()
+	reachable := false
+	for _, it := range items {
+		if it.Status != "timeout" {
+			reachable = true
+			break
+		}
+	}
 
 	unlockCacheMu.Lock()
-	unlockCachedItems = append([]unlockItem(nil), items...)
-	unlockCachedAt = checkedAt
-	unlockCacheExpires = time.Now().Add(45 * time.Second)
-	unlockInflightCh = nil
-	close(ch)
+	// 全部超时多半是服务器自身瞬时断网,不缓存,下次重新检测。
+	if reachable {
+		unlockCachedItems = append([]unlockItem(nil), items...)
+		unlockCachedAt = call.checkedAt
+		unlockCacheExpires = time.Now().Add(45 * time.Second)
+	}
+	unlockInflight = nil
+	close(call.done)
 	unlockCacheMu.Unlock()
-	return items, checkedAt
+	return items, call.checkedAt
 }
 
 func runUnlockChecks(ctx context.Context) []unlockItem {
@@ -785,7 +847,12 @@ func NewCheckupHandler() http.Handler {
 					return
 				}
 			}
-			_ = json.NewEncoder(w).Encode(computeIPQuality(r.Context(), ip))
+			quality, err := computeIPQuality(r.Context(), ip)
+			if err != nil {
+				writeError(w, http.StatusServiceUnavailable, errIPQualityIncomplete)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(quality)
 			return
 
 		case r.Method == http.MethodGet && sub == "unlock":

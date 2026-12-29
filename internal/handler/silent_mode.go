@@ -181,6 +181,7 @@ func (m *SilentModeManager) isAllowedPath(path string) bool {
 		"/api/proxy-provider/",
 		"/t/",                    // 临时订阅
 		MobileSubscriptionPrefix, // 手机专属订阅(设备 token 自带鉴权)
+		MobilePingPrefix,         // 手机客户端的 204 心跳,被拦会显示离线且测速失败
 	}
 
 	for _, prefix := range allowedPrefixes {

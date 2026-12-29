@@ -283,3 +283,103 @@ func TestMobileDeviceCreationEnforcesMaxDevicesQuota(t *testing.T) {
 		t.Fatalf("expected 2nd mobile (total 3/2) to be rejected by quota, got %d", code)
 	}
 }
+
+func writeDesktopRegistry(t *testing.T, raw string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "devices.json")
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatalf("write registry: %v", err)
+	}
+	t.Setenv("SMARTREALM_DEVICES_FILE", path)
+}
+
+func TestDesktopDevicesFollowRegisteredOwner(t *testing.T) {
+	repo, _, _, _, fid := setupSubSecurityFixture(t)
+	ctx := context.Background()
+	if err := repo.CreateUser(ctx, "boss", "", "", "x", storage.RoleAdmin, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.RenameUser(ctx, "alice", "alice2"); err != nil {
+		t.Fatal(err)
+	}
+	writeDesktopRegistry(t, fmt.Sprintf(`{
+		"by-owner":{"fid":"%[1]d","owner":"alice"},
+		"by-admin":{"fid":"%[1]d","owner":"boss"},
+		"no-owner":{"fid":"%[1]d"},
+		"unknown":{"fid":"999999"}}`, fid))
+
+	got := desktopDevicesByUser(ctx, repo)
+	if len(got["alice2"]) != 2 || len(got["boss"]) != 1 || len(got) != 2 {
+		t.Fatalf("unexpected attribution: %v", got)
+	}
+
+	// 订阅再分给第二个普通用户后,没有归属记录的设备不再算到任何人头上。
+	if err := repo.CreateUser(ctx, "bob", "", "", "x", storage.RoleUser, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.AssignSubscriptionToUser(ctx, "bob", fid); err != nil {
+		t.Fatal(err)
+	}
+	if got = desktopDevicesByUser(ctx, repo); len(got["alice2"]) != 1 || len(got["bob"]) != 0 {
+		t.Fatalf("shared subscription must not attribute ownerless device: %v", got)
+	}
+}
+
+func TestAdminIsExemptFromDeviceQuota(t *testing.T) {
+	repo, _, _, _, fid := setupSubSecurityFixture(t)
+	ctx := context.Background()
+	if err := repo.CreateUser(ctx, "boss", "", "", "x", storage.RoleAdmin, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.SetUserSubscriptionPolicy(ctx, storage.UserSubscriptionPolicy{Username: "boss", MaxDevices: 1, MaxIPs24h: 3}); err != nil {
+		t.Fatal(err)
+	}
+	writeDesktopRegistry(t, fmt.Sprintf(`{"d1":{"fid":"%[1]d","owner":"boss"},"d2":{"fid":"%[1]d","owner":"boss"}}`, fid))
+	body := fmt.Sprintf(`{"fid":%d,"mode":"manual","label":"iPhone","platform":"ios","owner":"boss"}`, fid)
+	req := httptest.NewRequest(http.MethodPost, MobileDevicesAdminPrefix, strings.NewReader(body))
+	req = req.WithContext(auth.ContextWithUsername(req.Context(), "boss"))
+	rec := httptest.NewRecorder()
+	NewMobileDevicesAdminHandler(repo).ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("admin must not hit the device quota, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// 删除账号不清理桌面登记表,名下还有电脑的名字不能再分配,否则新账号会接手这些电脑。
+func TestUsernameWithDesktopDevicesCannotBeReassigned(t *testing.T) {
+	repo, tokens, _, _, _ := setupSubSecurityFixture(t)
+	ctx := context.Background()
+	create := func(name string) int {
+		rec := httptest.NewRecorder()
+		NewUserCreateHandler(repo).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(fmt.Sprintf(`{"username":%q}`, name))))
+		return rec.Code
+	}
+	rename := func(from, to string) int {
+		req := httptest.NewRequest(http.MethodPut, "/", strings.NewReader(fmt.Sprintf(`{"username":%q}`, to)))
+		rec := httptest.NewRecorder()
+		NewUserSettingsHandler(repo, tokens).ServeHTTP(rec, req.WithContext(auth.ContextWithUsername(req.Context(), from)))
+		return rec.Code
+	}
+	writeDesktopRegistry(t, `{"d1":{"fid":"1","owner":"ghost"},"d2":{"fid":"1","owner":"alice"}}`)
+
+	if code := create("ghost"); code != http.StatusConflict {
+		t.Fatalf("create: expected 409, got %d", code)
+	}
+	if code := rename("alice", "ghost"); code != http.StatusConflict {
+		t.Fatalf("rename: expected 409, got %d", code)
+	}
+	// 自己的旧名仍可改回。
+	if code := rename("alice", "alice2"); code != http.StatusOK {
+		t.Fatalf("rename away: got %d", code)
+	}
+	if code := rename("alice2", "alice"); code != http.StatusOK {
+		t.Fatalf("rename back: got %d", code)
+	}
+	writeDesktopRegistry(t, `{}`)
+	if code := create("ghost"); code != http.StatusOK && code != http.StatusCreated {
+		t.Fatalf("create after revoke: got %d", code)
+	}
+	if _, err := repo.GetUser(ctx, "ghost"); err != nil {
+		t.Fatal(err)
+	}
+}

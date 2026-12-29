@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"miaomiaowu/internal/auth"
+	"miaomiaowu/internal/storage"
 )
 
 func TestMeshUserHandler_PermissionIsolation(t *testing.T) {
@@ -49,7 +51,7 @@ func TestMeshUserHandler_PermissionIsolation(t *testing.T) {
 	t.Setenv("SMARTREALM_MESH_URL", hs.URL)
 	t.Setenv("SMARTREALM_MESH_API_KEY", "test-key")
 
-	h := NewMeshUserHandler()
+	h := NewMeshUserHandler(newMeshRepo(t, "wei", "lei"))
 	withUser := func(req *http.Request, user string) *http.Request {
 		return req.WithContext(auth.ContextWithUsername(context.Background(), user))
 	}
@@ -124,4 +126,19 @@ func TestMeshUserHandler_PermissionIsolation(t *testing.T) {
 			t.Fatalf("expected 403 for %s %s, got %d", tc.method, tc.path, rec.Code)
 		}
 	}
+}
+
+func newMeshRepo(t *testing.T, users ...string) *storage.TrafficRepository {
+	t.Helper()
+	repo, err := storage.NewTrafficRepository(filepath.Join(t.TempDir(), "mesh.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = repo.Close() })
+	for _, u := range users {
+		if err := repo.CreateUser(context.Background(), u, "", "", "hash", storage.RoleUser, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return repo
 }

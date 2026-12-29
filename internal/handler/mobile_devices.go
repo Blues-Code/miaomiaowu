@@ -3,7 +3,6 @@ package handler
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -26,6 +25,7 @@ import (
 //	POST   <prefix>          创建:{fid, mode:"pair"|"manual", label, platform, clientHint}
 //	PATCH  <prefix>/<id>     改名:{label}
 //	DELETE <prefix>/<id>     吊销(自动发现的记录为删除)
+//	POST   <prefix>/<id>/cancel-pending  作废还没被扫的配对码;已被手机认领时什么都不做
 const (
 	MobileDevicesAdminPrefix = "/api/admin/mobile-devices"
 	MobileDevicesUserPrefix  = "/api/mobile-devices"
@@ -98,6 +98,10 @@ func (h *MobileDevicesHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	id := strings.Trim(strings.TrimPrefix(r.URL.Path, h.scope.prefix), "/")
+	if pendingID, isCancel := strings.CutSuffix(id, "/cancel-pending"); isCancel && r.Method == http.MethodPost {
+		h.cancelPending(w, r, pendingID)
+		return
+	}
 	fn, ok := h.routes()[mobileDeviceRoute{id != "", r.Method}]
 	if !ok {
 		writeError(w, http.StatusMethodNotAllowed, errors.New("不支持的操作"))
@@ -176,23 +180,22 @@ func (h *MobileDevicesHandler) create(w http.ResponseWriter, r *http.Request, _ 
 			owner = sole
 		}
 	}
-	// Enforce per-user authorized device quota (active mobile + desktop devices).
-	if policy, perr := h.repo.GetUserSubscriptionPolicy(r.Context(), owner); perr == nil && policy.MaxDevices > 0 {
-		mobCnt, _ := h.repo.CountActiveMobileDevicesForUser(r.Context(), owner)
-		deskCnt := len(desktopDevicesByUser(r.Context(), h.repo)[owner])
-		if mobCnt+deskCnt >= policy.MaxDevices {
-			writeError(w, http.StatusForbidden, fmt.Errorf("已达到该账号授权设备上限（%d / %d 台），请先吊销闲置设备或联系管理员扩容", mobCnt+deskCnt, policy.MaxDevices))
-			return
-		}
-	}
-	device, err := h.repo.CreateMobileDevice(r.Context(), storage.MobileDeviceCreate{
+	in := storage.MobileDeviceCreate{
 		FID:        body.FID,
 		Owner:      owner,
 		Label:      body.Label,
 		Platform:   body.Platform,
 		ClientHint: body.ClientHint,
 		Pair:       body.Mode != "manual",
-	})
+	}
+	// 按归属人核对手机 + 电脑总数。管理员不受限,与灵域后端登记电脑时的规则一致。
+	ownerUser, uerr := h.repo.GetUser(r.Context(), owner)
+	ownerIsAdmin := uerr == nil && ownerUser.Role == storage.RoleAdmin
+	if policy, perr := h.repo.GetUserSubscriptionPolicy(r.Context(), owner); perr == nil && policy.MaxDevices > 0 && !ownerIsAdmin {
+		in.MaxDevices = policy.MaxDevices
+		in.OtherDevices = len(desktopDevicesByUser(r.Context(), h.repo)[owner])
+	}
+	device, err := h.repo.CreateMobileDevice(r.Context(), in)
 	if err != nil {
 		writeMobileError(w, err)
 		return
@@ -242,4 +245,19 @@ func (h *MobileDevicesHandler) revoke(w http.ResponseWriter, r *http.Request, id
 	}
 	InvalidateMobilePing(id)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// cancelPending 供配对对话框关闭时清理没人扫的二维码。前端看到的设备状态可能已过时,
+// 因此是否仍待扫码只由数据库在更新时判断,不能用 DELETE(会吊销刚扫码成功的手机)。
+func (h *MobileDevicesHandler) cancelPending(w http.ResponseWriter, r *http.Request, id string) {
+	if err := h.touchable(r, id); err != nil {
+		writeMobileError(w, err)
+		return
+	}
+	cancelled, err := h.repo.CancelPendingMobileDevice(r.Context(), id)
+	if err != nil {
+		writeMobileError(w, err)
+		return
+	}
+	respondJSON(w, http.StatusOK, map[string]any{"cancelled": cancelled})
 }

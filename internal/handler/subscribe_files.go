@@ -249,7 +249,7 @@ func (h *subscribeFilesHandler) handleImport(w http.ResponseWriter, r *http.Requ
 
 	resp, err := client.Do(httpReq)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, errors.New("无法获取订阅内容: "+err.Error()))
+		writeError(w, http.StatusBadRequest, errors.New("无法获取订阅内容: "+redactURLError(err).Error()))
 		return
 	}
 	defer resp.Body.Close()

@@ -65,13 +65,23 @@ func NewUserSettingsHandler(repo *storage.TrafficRepository, tokens *auth.TokenS
 				return
 			}
 
-			if err := repo.RenameUser(r.Context(), username, desiredUsername); err != nil {
-				lower := strings.ToLower(err.Error())
-				if strings.Contains(lower, "unique") {
-					writeError(w, http.StatusConflict, errors.New("用户名已存在"))
+			// 改回自己用过的旧名时,旧名下的电脑本来就是自己的。
+			if usernameOwnsDesktopDevices(desiredUsername) {
+				current, err := repo.ResolveUsername(r.Context(), desiredUsername)
+				if err != nil {
+					writeError(w, http.StatusInternalServerError, err)
 					return
 				}
-				writeError(w, http.StatusInternalServerError, err)
+				if current != username {
+					writeError(w, http.StatusConflict, storage.ErrUsernameReserved)
+					return
+				}
+			}
+
+			if err := repo.RenameUser(r.Context(), username, desiredUsername); err != nil {
+				if !writeUsernameConflict(w, err, "用户名已存在") {
+					writeError(w, http.StatusInternalServerError, err)
+				}
 				return
 			}
 
@@ -113,4 +123,17 @@ func NewUserSettingsHandler(repo *storage.TrafficRepository, tokens *auth.TokenS
 		w.WriteHeader(http.StatusOK)
 		_ = json.NewEncoder(w).Encode(userSettingsResponse{Profile: resp})
 	})
+}
+
+// writeUsernameConflict 把用户名不可用的错误写成 409。err 不属于这一类时返回 false,由调用方处理。
+func writeUsernameConflict(w http.ResponseWriter, err error, existsMsg string) bool {
+	switch {
+	case errors.Is(err, storage.ErrUserExists):
+		writeError(w, http.StatusConflict, errors.New(existsMsg))
+	case errors.Is(err, storage.ErrUsernameReserved), errors.Is(err, storage.ErrUsernameHasData):
+		writeError(w, http.StatusConflict, err)
+	default:
+		return false
+	}
+	return true
 }
