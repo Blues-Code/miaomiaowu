@@ -1288,7 +1288,7 @@ AGENT_ASSET_ALLOW = {
     "smartrealm-agent-windows-amd64.exe",
 }
 CORE_ASSET_ALLOW = {
-    "SHA256SUMS.txt", "SHA256SUMS.txt.sig",
+    "SHA256SUMS.txt", "core-release.txt", "core-release.txt.sig",
     "mihomo-darwin-arm64.gz", "mihomo-darwin-amd64.gz",
     "mihomo-linux-amd64.gz", "mihomo-linux-arm64.gz",
     "mihomo-windows-amd64.gz",

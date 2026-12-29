@@ -238,10 +238,10 @@ class Connections(Sandbox):
 
     def test_core_signature_is_served(self):
         core = self.root / 'srv/smartrealm-core'
-        (core / 'SHA256SUMS.txt.sig').write_text('sig\n')
+        (core / 'core-release.txt.sig').write_text('sig\n')
         (core / 'secret').write_text('no')
         address = self.serve()
-        self.assertIn(b' 200 ', self.open(address, b'GET /agent/core/SHA256SUMS.txt.sig HTTP/1.1\r\n\r\n').recv(100))
+        self.assertIn(b' 200 ', self.open(address, b'GET /agent/core/core-release.txt.sig HTTP/1.1\r\n\r\n').recv(100))
         self.assertIn(b' 404 ', self.open(address, b'GET /agent/core/secret HTTP/1.1\r\n\r\n').recv(100))
 
 

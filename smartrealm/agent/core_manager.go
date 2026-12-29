@@ -966,7 +966,7 @@ func (m *CoreManager) EnsureBinary(ctx context.Context) error {
 	}
 
 	client := directCoreHTTPClient(120 * time.Second)
-	manifest, err := fetchSignedCoreManifest(ctx, client, m.coreDownloadBases())
+	manifest, err := m.fetchCoreManifest(ctx, client)
 	if err != nil {
 		return err
 	}

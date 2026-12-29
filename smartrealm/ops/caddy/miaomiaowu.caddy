@@ -32,7 +32,7 @@ sub.example.com {
 		path /assets/*
 		file {path}
 	}
-	# Core assets (mihomo, geo data, desktop installers) with SHA256SUMS.txt + .sig, see ops/sign-core.sh.
+	# Core assets (mihomo, geo data, desktop installers) with SHA256SUMS.txt + signed core-release.txt, see ops/sign-core.sh.
 	# Not part of the managed release channel below.
 	handle_path /agent/core/* {
 		root * /srv/smartrealm-core

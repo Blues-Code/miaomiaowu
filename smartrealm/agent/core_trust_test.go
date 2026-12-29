@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -33,53 +34,76 @@ func gzBytes(t *testing.T, raw []byte) []byte {
 
 func TestCoreDownloadRequiresSignedManifest(t *testing.T) {
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
-	oldKey := coreReleasePubKeyHex
-	coreReleasePubKeyHex = hex.EncodeToString(pub)
-	defer func() { coreReleasePubKeyHex = oldKey }()
+	oldKey, oldCN := coreReleasePubKeyHex, cnEntryOrigin
+	coreReleasePubKeyHex, cnEntryOrigin = hex.EncodeToString(pub), ""
+	defer func() { coreReleasePubKeyHex, cnEntryOrigin = oldKey, oldCN }()
 
+	sum := func(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
+	sign := func(s string) string { return base64.StdEncoding.EncodeToString(ed25519.Sign(priv, []byte(s))) }
+	release := func(serial int, sums string) string {
+		return fmt.Sprintf("cloudrealm-core-v1 serial=%d manifest=%s\n", serial, sum([]byte(sums)))
+	}
 	asset := (&CoreManager{}).coreAssetName()
 	raw := bytes.Repeat([]byte("engine"), 1000)
-	gz := gzBytes(t, raw)
-	sum := sha256.Sum256(gz)
-	hash := hex.EncodeToString(sum[:])
-	good := hash + "  " + asset + "\n"
-	sign := func(s string) string { return base64.StdEncoding.EncodeToString(ed25519.Sign(priv, []byte(s))) }
-	evilGz := gzBytes(t, []byte("evil"))
-	evilSum := sha256.Sum256(evilGz)
+	gz, evilGz := gzBytes(t, raw), gzBytes(t, []byte("evil"))
+	good := sum(gz) + "  " + asset + "\n"
+	evil := sum(evilGz) + "  " + asset + "\n"
+	other := sum(gz) + "  old/" + asset + "\n"
+	const seen = 100 // serial this installation already knows
 
 	for name, tc := range map[string]struct {
-		sums, sig string
-		body      []byte
-		ok        bool
+		release, sig, sums string
+		body               []byte
+		ok                 bool
 	}{
-		"signed":                       {good, sign(good), gz, true},
-		"signature not published":      {good, "", gz, false},
-		"manifest swapped by server":   {hex.EncodeToString(evilSum[:]) + "  " + asset + "\n", sign(good), evilGz, false},
-		"asset swapped by server":      {good, sign(good), evilGz, false},
-		"only a similarly named asset": {hash + "  old/" + asset + "\n", sign(hash + "  old/" + asset + "\n"), gz, false},
+		"signed":                       {release(seen, good), sign(release(seen, good)), good, gz, true},
+		"newer":                        {release(seen+1, good), sign(release(seen+1, good)), good, gz, true},
+		"replayed older release":       {release(seen-1, good), sign(release(seen-1, good)), good, gz, false},
+		"serial raised by server":      {release(seen, good), sign(release(seen-1, good)), good, gz, false},
+		"signature not published":      {release(seen, good), "", good, gz, false},
+		"manifest swapped by server":   {release(seen, good), sign(release(seen, good)), evil, evilGz, false},
+		"asset swapped by server":      {release(seen, good), sign(release(seen, good)), good, evilGz, false},
+		"signed manifest, no release":  {good, sign(good), good, gz, false},
+		"only a similarly named asset": {release(seen, other), sign(release(seen, other)), other, gz, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				switch {
-				case strings.HasSuffix(r.URL.Path, "/SHA256SUMS.txt"):
+				switch r.URL.Path {
+				case "/agent/core/SHA256SUMS.txt":
 					_, _ = w.Write([]byte(tc.sums))
-				case strings.HasSuffix(r.URL.Path, ".sig") && tc.sig != "":
+				case "/agent/core/core-release.txt":
+					_, _ = w.Write([]byte(tc.release))
+				case "/agent/core/core-release.txt.sig":
+					if tc.sig == "" {
+						http.NotFound(w, r)
+						return
+					}
 					_, _ = w.Write([]byte(tc.sig))
-				case strings.HasSuffix(r.URL.Path, "/"+asset):
+				case "/agent/core/" + asset:
 					_, _ = w.Write(tc.body)
 				default:
 					http.NotFound(w, r)
 				}
 			}))
 			defer srv.Close()
-			cli := &http.Client{Timeout: 5 * time.Second}
-			var got []byte
-			sm, err := fetchSignedCoreManifest(context.Background(), cli, []string{srv.URL + "/agent/core/"})
-			if err == nil {
-				got, err = sm.fetchAsset(context.Background(), cli, asset)
+			cm := newCoreManager(filepath.Join(useTempDataDir(t), "config.json"), &AgentConfig{Server: srv.URL})
+			serialFile := filepath.Join(cm.coreDir(), coreSerialName)
+			if err := os.MkdirAll(cm.coreDir(), 0o700); err != nil {
+				t.Fatal(err)
 			}
+			if err := os.WriteFile(serialFile, []byte(strconv.Itoa(seen)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			got, err := cm.fetchVerifiedCoreBinary(context.Background())
 			if (err == nil) != tc.ok || (tc.ok && !bytes.Equal(got, raw)) {
 				t.Fatalf("err=%v len=%d, want ok=%v", err, len(got), tc.ok)
+			}
+			want := seen
+			if name == "newer" {
+				want++
+			}
+			if b, _ := os.ReadFile(serialFile); strings.TrimSpace(string(b)) != strconv.Itoa(want) {
+				t.Fatalf("remembered serial %q, want %d", b, want)
 			}
 		})
 	}

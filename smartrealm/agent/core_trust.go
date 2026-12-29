@@ -12,24 +12,31 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
 
 const (
-	coreManifestName    = "SHA256SUMS.txt"
-	coreManifestSigName = "SHA256SUMS.txt.sig"
-	coreMaxGzBytes      = 64 << 20
-	coreMaxRawBytes     = 96 << 20
+	coreManifestName = "SHA256SUMS.txt"
+	coreReleaseName  = "core-release.txt" // written by smartrealm/ops/sign-core.sh
+	coreSerialName   = "core-serial"
+	coreMaxGzBytes   = 64 << 20
+	coreMaxRawBytes  = 96 << 20
 )
 
 // coreReleasePubKeyHex is the offline release key; a variable only so tests can sign their own manifests.
 var coreReleasePubKeyHex = releaseVerifyPubKeyHex
 
-// signedCoreManifest is a core SHA256SUMS.txt whose offline Ed25519 signature was verified.
+var coreReleasePattern = regexp.MustCompile(`^cloudrealm-core-v1 serial=([0-9]{1,15}) manifest=([0-9a-f]{64})\n?$`)
+
+// signedCoreManifest is a core SHA256SUMS.txt named by an offline-signed core-release.txt.
 type signedCoreManifest struct {
-	base string
-	sums []byte
+	base   string
+	sums   []byte
+	serial int64
 }
 
 func (m *CoreManager) coreDownloadBases() []string {
@@ -69,30 +76,75 @@ func fetchCoreFile(ctx context.Context, client *http.Client, url string, maxByte
 	return body, nil
 }
 
-// fetchSignedCoreManifest returns the first mirror whose manifest carries a valid release signature.
-// A server or CDN alone can therefore never choose which engine binary gets installed.
-func fetchSignedCoreManifest(ctx context.Context, client *http.Client, bases []string) (*signedCoreManifest, error) {
+// fetchSignedCoreManifest returns the first mirror whose manifest is covered by a valid release signature.
+// A server or CDN alone can therefore never choose which engine binary gets installed, and a release older than
+// minSerial is refused although its signature is still valid.
+func fetchSignedCoreManifest(ctx context.Context, client *http.Client, bases []string, minSerial int64) (*signedCoreManifest, error) {
 	lastErr := errors.New("未配置内核下载地址")
 	for _, b := range bases {
-		log.Printf("core: downloading %s%s ...", b, coreManifestName)
-		sums, err := fetchCoreFile(ctx, client, b+coreManifestName, 64*1024)
-		if err != nil {
-			lastErr = fmt.Errorf("下载内核校验清单失败 (%s): %w", b, err)
-			continue
+		sm, err := fetchCoreManifestFrom(ctx, client, b, minSerial)
+		if err == nil {
+			return sm, nil
 		}
-		sig, err := fetchCoreFile(ctx, client, b+coreManifestSigName, 4096)
-		if err != nil {
-			lastErr = fmt.Errorf("下载内核清单签名失败 (%s): %w", b, err)
-			continue
-		}
-		if err := verifyReleaseSignatureWithPubKey(coreReleasePubKeyHex, sums, string(sig)); err != nil {
-			lastErr = fmt.Errorf("内核清单签名校验失败，已拒绝安装 (%s)", b)
-			log.Printf("core: %v: %v", lastErr, err)
-			continue
-		}
-		return &signedCoreManifest{base: b, sums: sums}, nil
+		lastErr = fmt.Errorf("%w (%s)", err, b)
+		log.Printf("core: %v", lastErr)
 	}
 	return nil, lastErr
+}
+
+func fetchCoreManifestFrom(ctx context.Context, client *http.Client, base string, minSerial int64) (*signedCoreManifest, error) {
+	release, err := fetchCoreFile(ctx, client, base+coreReleaseName, 4096)
+	if err != nil {
+		return nil, fmt.Errorf("下载内核发布信息失败: %w", err)
+	}
+	sig, err := fetchCoreFile(ctx, client, base+coreReleaseName+".sig", 4096)
+	if err != nil {
+		return nil, fmt.Errorf("下载内核发布签名失败: %w", err)
+	}
+	if err := verifyReleaseSignatureWithPubKey(coreReleasePubKeyHex, release, string(sig)); err != nil {
+		return nil, fmt.Errorf("内核发布签名校验失败，已拒绝安装: %w", err)
+	}
+	m := coreReleasePattern.FindSubmatch(release)
+	if m == nil {
+		return nil, errors.New("内核发布信息格式错误")
+	}
+	serial, err := strconv.ParseInt(string(m[1]), 10, 64)
+	if err != nil {
+		return nil, fmt.Errorf("内核发布信息格式错误: %w", err)
+	}
+	if serial < minSerial {
+		return nil, errors.New("服务器提供的内核比本机见过的版本旧，已拒绝安装")
+	}
+	sums, err := fetchCoreFile(ctx, client, base+coreManifestName, 64*1024)
+	if err != nil {
+		return nil, fmt.Errorf("下载内核校验清单失败: %w", err)
+	}
+	if h := sha256.Sum256(sums); hex.EncodeToString(h[:]) != string(m[2]) {
+		return nil, errors.New("内核校验清单与发布信息不一致，已拒绝安装")
+	}
+	return &signedCoreManifest{base: base, sums: sums, serial: serial}, nil
+}
+
+// fetchCoreManifest is fetchSignedCoreManifest for this installation: it remembers the highest serial seen.
+func (m *CoreManager) fetchCoreManifest(ctx context.Context, client *http.Client) (*signedCoreManifest, error) {
+	path := filepath.Join(m.coreDir(), coreSerialName)
+	var seen int64
+	if raw, err := os.ReadFile(path); err == nil {
+		seen, _ = strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64)
+	}
+	sm, err := fetchSignedCoreManifest(ctx, client, m.coreDownloadBases(), seen)
+	if err != nil {
+		return nil, err
+	}
+	if sm.serial > seen {
+		if err := os.MkdirAll(m.coreDir(), 0o700); err != nil {
+			return nil, err
+		}
+		if err := writeCoreFileAtomic(path, []byte(strconv.FormatInt(sm.serial, 10)+"\n"), 0o600); err != nil {
+			return nil, fmt.Errorf("记录内核版本序号失败: %w", err)
+		}
+	}
+	return sm, nil
 }
 
 // fetchAsset downloads one .gz asset, checks it against the signed manifest and returns the raw content.
@@ -154,7 +206,7 @@ func writeCoreFileAtomic(destPath string, raw []byte, perm os.FileMode) error {
 // right before granting root, because the copy in the user-writable core dir may have been replaced since.
 func (m *CoreManager) fetchVerifiedCoreBinary(ctx context.Context) ([]byte, error) {
 	client := directCoreHTTPClient(120 * time.Second)
-	sm, err := fetchSignedCoreManifest(ctx, client, m.coreDownloadBases())
+	sm, err := m.fetchCoreManifest(ctx, client)
 	if err != nil {
 		return nil, err
 	}

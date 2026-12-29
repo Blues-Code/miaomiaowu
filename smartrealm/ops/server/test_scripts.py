@@ -1,4 +1,5 @@
 """备份/恢复与内核清单签名脚本，全部在临时目录里跑。"""
+import hashlib
 import os
 import shutil
 import sqlite3
@@ -176,7 +177,7 @@ class SignCore(Script):
         return self.sign(3).split('SR_CORE_APPROVE=')[1].split()[0]
 
     def test_unknown_manifest_needs_approval_once(self):
-        sig = self.root / 'main/srv/smartrealm-core/SHA256SUMS.txt.sig'
+        sig = self.root / 'main/srv/smartrealm-core/core-release.txt.sig'
         value = self.approval()
         self.assertFalse(sig.exists())
         self.sign(SR_CORE_APPROVE=value)
@@ -185,11 +186,29 @@ class SignCore(Script):
         self.assets('main', b'v2')
         self.assertIn('mihomo.gz', self.sign(3, SR_CORE_APPROVE=value))
 
+    def serial(self):
+        text = (self.root / 'main/srv/smartrealm-core/core-release.txt').read_text()
+        sums = hashlib.sha256((self.root / 'main/srv/smartrealm-core/SHA256SUMS.txt').read_bytes()).hexdigest()
+        prefix, _, value = text.strip().partition(' serial=')
+        number, _, manifest = value.partition(' manifest=')
+        self.assertEqual((prefix, manifest), ('cloudrealm-core-v1', sums))
+        return int(number)
+
+    def test_serial_grows_with_every_change_even_back_to_old_assets(self):
+        seen = []
+        for data in (b'v1', b'v2', b'v1'):
+            self.assets('main', data)
+            self.sign(SR_CORE_APPROVE=self.approval())
+            seen.append(self.serial())
+            self.sign()
+            self.assertEqual(self.serial(), seen[-1])
+        self.assertEqual(seen, sorted(set(seen)))
+
     def test_asset_not_matching_its_manifest(self):
         value = self.approval()
         (self.root / 'main/srv/smartrealm-core/mihomo.gz').write_bytes(b'tampered')
         self.sign(1, SR_CORE_APPROVE=value)
-        self.assertFalse((self.root / 'main/srv/smartrealm-core/SHA256SUMS.txt.sig').exists())
+        self.assertFalse((self.root / 'main/srv/smartrealm-core/core-release.txt').exists())
 
     def test_mirror_must_carry_the_same_assets(self):
         value = self.approval()
@@ -198,7 +217,31 @@ class SignCore(Script):
         self.assertEqual({p.name for p in core.iterdir()}, {'mihomo.gz', 'SHA256SUMS.txt'})
         self.assets('cn', b'v1')
         self.sign(SR_CORE_APPROVE=value, SR_CN_SSH_HOST='cn')
-        self.assertTrue((core / 'SHA256SUMS.txt.sig').exists())
+        self.assertTrue((core / 'core-release.txt.sig').exists())
+
+    def release(self, version, data):
+        folder = self.root / 'main/srv/smartrealm-releases' / version
+        folder.mkdir(parents=True)
+        (folder / 'agent').write_bytes(data)
+        subprocess.run('sha256sum agent > SHA256SUMS.txt; echo sig > SHA256SUMS.txt.sig', shell=True, cwd=folder, check=True)
+        return folder
+
+    def test_mirror_follows_a_rollback_on_the_primary(self):
+        script = HERE.parent / 'sync-mirror.sh'
+        old, new = self.release('v1.0.0', b'old'), self.release('v1.1.0', b'new')
+        files = self.root / 'main/srv/smartrealm-channel/current/files'
+        files.parent.mkdir(parents=True)
+        live = self.root / 'cn/srv/smartrealm-agent'
+        live.parent.mkdir(parents=True)
+        for folder, data in ((new, b'new'), (old, b'old')):
+            files.unlink(missing_ok=True)
+            files.symlink_to(folder)
+            self.run_script(script, SR_CN_SSH_HOST='cn')
+            self.assertEqual((live / 'agent').read_bytes(), data)
+        self.assertEqual((live.parent / 'smartrealm-agent.prev/agent').read_bytes(), b'new')
+        (old / 'agent').write_bytes(b'tampered')
+        self.run_script(script, code=1, SR_CN_SSH_HOST='cn')
+        self.assertEqual((live / 'agent').read_bytes(), b'old')
 
 
 if __name__ == '__main__':
