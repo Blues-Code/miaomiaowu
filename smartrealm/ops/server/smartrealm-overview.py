@@ -216,6 +216,8 @@ def enqueue(req,files,auth_token=''):
             return 204
         if action=='business' and old.get('action')=='business' and now()-old.get('start',0)<60:return 429
         if action=='all' and now()-row.get('tested',0)<20:return 429
+        if action in ('select','auto'):
+            with ops.session(SCORES) as db:ops.clear_smart_pin(db,ident)
         jobs[ident]=dict(id=secrets.token_hex(12),action=action,node=name,state='queued',start=now(),until=now()+30)
         guard.notify_all()
         return 202
@@ -834,14 +836,31 @@ def control(raw,signature,source=''):
                 result['scoreError']=True
         if m.get('strategy') in ('scored','native','manual'):
             result['strategy']=m['strategy']
+        fixed_source=m.get('fixedSource') if m.get('fixedSource') in ('manual','smart','') else ''
         smart_target=None
         with ops.session(SCORES) as db:
-            ops.record(db,ident,result,m,m['time'],job['action'] if m.get('id') else '')
-            if not m.get('id') and result.get('scores') and not result.get('fixed'):
-                smart_target=ops.maybe_smart_pick(db,ident,result['scores'],result['node'],result['fixed'],now(),result)
+            smart_pinned=ops.is_smart_pinned(db,ident,result['fixed'],fixed_source)
+            if smart_pinned:
+                result['strategy']='scored'
+                result['fixedSource']='smart'
+            elif result['fixed']:
+                result['fixedSource']='manual'
+                if fixed_source=='manual':
+                    ops.clear_smart_pin(db,ident)
+            else:
+                result['fixedSource']=''
+                cur_j=jobs.get(ident,{})
+                if not (cur_j.get('smart') and cur_j.get('state') in ('queued','working') and cur_j.get('until',0)>now()):
+                    ops.clear_smart_pin(db,ident)
+            rec_action=''
+            if m.get('id'):
+                rec_action='smart_select' if (job['action']=='select' and job.get('smart')) else job['action']
+            ops.record(db,ident,result,m,m['time'],rec_action)
+            if not m.get('id') and result.get('scores') and (not result.get('fixed') or smart_pinned):
+                smart_target=ops.maybe_smart_pick(db,ident,result['scores'],result['node'],result['fixed'],now(),result,smart_pinned=smart_pinned)
         reports[ident]=result
         if smart_target and (jobs.get(ident,{}).get('until',0)<=now() or jobs.get(ident,{}).get('state') not in ('queued','working')):
-            jobs[ident]=dict(id=secrets.token_hex(12),action='select',node=smart_target,state='queued',start=now(),until=now()+25)
+            jobs[ident]=dict(id=secrets.token_hex(12),action='select',node=smart_target,smart=True,state='queued',start=now(),until=now()+25)
             guard.notify_all()
         if m.get('id'):job.update(state='done')
         elif 'strategy' in result and 'scores' in result:

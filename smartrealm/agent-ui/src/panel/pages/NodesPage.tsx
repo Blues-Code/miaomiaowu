@@ -11,6 +11,7 @@ interface NodesPageProps {
   fastFixed?: string;
   guardNode?: string;
   guardFixed?: string;
+  guardFixedSource?: '' | 'manual' | 'smart';
   splitMode?: string;
   speedTests?: Record<string, { done: number; total: number }>;
   tasks?: TaskItem[];
@@ -32,6 +33,7 @@ export function NodesPage({
   fastFixed = '',
   guardNode = '',
   guardFixed = '',
+  guardFixedSource = '',
   splitMode = 'smart',
   speedTests,
   tasks = [],
@@ -318,8 +320,21 @@ export function NodesPage({
           >
             <div className="node-track-top">
               <span className="node-track-label">轨道 A · 固定家宽中转</span>
-              <span className={`pill ${guardFixed ? 'pill-amber' : 'pill-green'}`} style={{ fontSize: 10, padding: '1px 6px' }}>
-                {guardFixed ? '手动锁定' : '自动择优'}
+              <span
+                className={`pill ${
+                  guardFixed
+                    ? guardFixedSource === 'smart'
+                      ? 'pill-blue'
+                      : 'pill-amber'
+                    : 'pill-green'
+                }`}
+                style={{ fontSize: 10, padding: '1px 6px' }}
+              >
+                {guardFixed
+                  ? guardFixedSource === 'smart'
+                    ? '云端智能择优'
+                    : '手动锁定'
+                  : '自动择优'}
               </span>
             </div>
             <div className="node-track-sub">

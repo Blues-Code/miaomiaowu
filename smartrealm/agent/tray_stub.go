@@ -82,6 +82,7 @@ type trayState struct {
 	Upgrade         trayUpgradeState   `json:"upgrade"`
 	Node            string             `json:"node"`
 	Fixed       string             `json:"fixed"`
+	FixedSource string             `json:"fixedSource,omitempty"`
 	DelayMs     int                `json:"delayMs"`
 	LossPct     int                `json:"lossPct"`
 	JitterMs    int                `json:"jitterMs"`

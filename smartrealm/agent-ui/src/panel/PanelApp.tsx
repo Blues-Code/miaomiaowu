@@ -1069,6 +1069,7 @@ export function PanelApp() {
                 fastFixed={state?.fastFixed || ''}
                 guardNode={state?.node || ''}
                 guardFixed={state?.fixed || ''}
+                guardFixedSource={state?.fixedSource || ''}
                 splitMode={state?.core?.splitMode || 'smart'}
                 speedTests={state?.speedTests}
                 tasks={state?.tasks}

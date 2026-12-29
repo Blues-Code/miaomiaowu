@@ -39,11 +39,29 @@ def update_policy(db,ident,p,names,t):
     if settings(db,ident,DEFAULTS)['profile']!=p['profile']:
         write(db,'boundary:'+ident,dict(start=t))
     write(db,ident,p)
+    if not p.get('smartAuto'):
+        clear_smart_pin(db,ident)
     event(db,ident,t,'policy',profile=p['profile'],excluded=len(p['avoid']),prefer=p['prefer'],smartAuto=p['smartAuto'])
 
-def maybe_smart_pick(db,ident,scores,current,fixed,t,telemetry=None):
+def clear_smart_pin(db,ident):
+    cur=settings(db,'smart_last:'+ident,{})
+    if cur and cur.get('active'):
+        cur=dict(cur,active=False)
+        write(db,'smart_last:'+ident,cur)
+
+def is_smart_pinned(db,ident,fixed,fixed_source=''):
+    if not fixed:
+        return False
+    if fixed_source=='smart':
+        return True
+    if fixed_source=='manual':
+        return False
+    cur=settings(db,'smart_last:'+ident,{})
+    return bool(cur.get('active') and cur.get('node')==fixed)
+
+def maybe_smart_pick(db,ident,scores,current,fixed,t,telemetry=None,smart_pinned=False):
     prefs=settings(db,ident,DEFAULTS)
-    if not prefs.get('smartAuto') or fixed or not scores:
+    if not prefs.get('smartAuto') or (fixed and not smart_pinned) or not scores:
         return None
     cur_s=scores.get(current) or {}
     cur_bad=bool(cur_s.get('until') or cur_s.get('reason')=='已排除' or cur_s.get('combined') is None)
@@ -78,7 +96,7 @@ def maybe_smart_pick(db,ident,scores,current,fixed,t,telemetry=None):
         eff_gap=float(cur_s.get('effective',0))-float(best_s.get('effective',0))
         if score_gap<6.0 or eff_gap<150.0:
             return None
-    write(db,'smart_last:'+ident,dict(t=t,node=best_n,prev=current))
+    write(db,'smart_last:'+ident,dict(t=t,node=best_n,prev=current,active=True))
     extra=dict(before=current,node=best_n,score=best_s['combined'],was=cur_s.get('combined'))
     if urgent_reason:
         extra['reason']=urgent_reason

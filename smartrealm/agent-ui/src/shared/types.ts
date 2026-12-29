@@ -360,6 +360,7 @@ export interface AgentState {
   upgrade?: UpgradeState;
   node?: string;
   fixed?: string;
+  fixedSource?: '' | 'manual' | 'smart';
   delayMs?: number;
   lossPct?: number;
   jitterMs?: number;

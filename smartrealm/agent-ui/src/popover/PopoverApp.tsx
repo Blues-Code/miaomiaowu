@@ -337,8 +337,14 @@ export function PopoverApp() {
             </span>
           </div>
           <div className="meta-row">
-            <span className={`mode-chip ${online && s.fixed ? 'fixed' : ''}`}>
-              {!online ? '低功耗待机' : s.fixed ? '手动锁定' : '自动择优'}
+            <span className={`mode-chip ${online && s.fixed && s.fixedSource !== 'smart' ? 'fixed' : ''}`}>
+              {!online
+                ? '低功耗待机'
+                : s.fixed
+                  ? s.fixedSource === 'smart'
+                    ? '云端智能择优'
+                    : '手动锁定'
+                  : '自动择优'}
             </span>
             <span
               className="ip-chip"

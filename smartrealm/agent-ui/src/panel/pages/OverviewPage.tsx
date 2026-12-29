@@ -283,9 +283,33 @@ export function OverviewPage({
               {c.downloading ? '正在准备内置加速内核…' : online ? <NodeName name={s.node || '已连接'} /> : '代理未开启'}
             </div>
             <div className="hero-tags">
-              <span className={`pill ${online ? (s.fixed ? 'pill-amber' : 'pill-blue') : 'pill-gray'}`}>
-                {online ? (s.fixed ? '手动锁定' : '自动择优') : '待机中'}
-              </span>
+              {!online ? (
+                <span className="pill pill-gray">待机中</span>
+              ) : s.fixed && s.fixedSource === 'smart' ? (
+                <span
+                  className="pill pill-blue"
+                  data-tip="云端智能调度已按综合评分优选当前线路（并非手动锁定）；点击右侧「自动择优」可切回本机原生测速"
+                >
+                  云端智能择优
+                </span>
+              ) : s.fixed ? (
+                <button
+                  type="button"
+                  className="pill pill-amber pill-click"
+                  disabled={isAutoing}
+                  onClick={() => {
+                    setOptimisticAct('auto');
+                    onAction('auto', '正在解除手动锁定并恢复自动择优…');
+                  }}
+                  data-tip="当前节点已被手动锁定（点击立即解除锁定并恢复自动择优）"
+                >
+                  手动锁定 · 点击解锁
+                </button>
+              ) : (
+                <span className="pill pill-blue" data-tip="代理内核正在按实时延迟自动择优选择线路">
+                  自动择优
+                </span>
+              )}
               <span className={`pill ${builtinOn ? 'pill-green' : online ? 'pill-amber' : 'pill-gray'}`}>
                 {builtinOn ? '内置 Mihomo' : online ? '外部代理' : '未运行'}
               </span>

@@ -137,6 +137,7 @@ type trayState struct {
 	Upgrade         trayUpgradeState   `json:"upgrade"`
 	Node            string             `json:"node"`
 	Fixed       string             `json:"fixed"`
+	FixedSource string             `json:"fixedSource,omitempty"` // "" | "manual" | "smart"
 	DelayMs     int                `json:"delayMs"`
 	LossPct     int                `json:"lossPct"`
 	JitterMs    int                `json:"jitterMs"`
@@ -977,6 +978,8 @@ func taskActionLabel(action string) string {
 		return "切换 TUN 全局"
 	case "select":
 		return "切换家宽线路"
+	case "smartSelect":
+		return "云端智能择优"
 	case "auto":
 		return "家宽恢复自动择优"
 	case "selectFast":

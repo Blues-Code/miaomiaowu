@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion          = "2.6.32"
+	agentVersion          = "2.6.33"
 	localStatusListenAddr = "127.0.0.1:28931"
 	probeEndpoint         = "https://www.gstatic.com/generate_204"
 	routeSuffix           = " → SmartRealm"
@@ -1072,6 +1072,33 @@ func fetchClashProxies(ctx context.Context, apiBase, secret string) (map[string]
 	return parsed.Proxies, nil
 }
 
+var (
+	guardPinMu     sync.RWMutex
+	guardPinSource string // "" | "smart" | "manual"
+	guardPinNode   string
+)
+
+func setGuardPinSource(source, node string) {
+	guardPinMu.Lock()
+	guardPinSource = strings.TrimSpace(source)
+	guardPinNode = strings.TrimSpace(node)
+	guardPinMu.Unlock()
+}
+
+func resolveGuardFixedSource(fixed string) string {
+	fixed = strings.TrimSpace(fixed)
+	if fixed == "" {
+		return ""
+	}
+	guardPinMu.RLock()
+	src, node := guardPinSource, guardPinNode
+	guardPinMu.RUnlock()
+	if src == "smart" && node == fixed {
+		return "smart"
+	}
+	return "manual"
+}
+
 // guardSyncGroups returns the group currently carrying guarded traffic (the live SSFP group when
 // anti-fingerprint is on, otherwise defaultGroup) followed by companion groups that must mirror it
 // so toggling SSFP never lands on a different node.
@@ -1513,16 +1540,17 @@ func pushStatus(ctx context.Context, cfg *AgentConfig, apiBase, jobID, action st
 	}
 	curSnap := snapshotTrayState()
 	updateTrayState(trayState{
-		Online:    true,
-		Node:      st.nowClean,
-		Fixed:     st.fixedClean,
-		DelayMs:   func() int { if initDelay > 0 { return initDelay }; return curSnap.DelayMs }(),
-		LossPct:   curSnap.LossPct,
-		JitterMs:  curSnap.JitterMs,
-		DownMbps:  curSnap.DownMbps,
-		ExitIP:    curSnap.ExitIP,
-		ServerURL: cfg.Server,
-		Routes:    trayRoutesInit,
+		Online:      true,
+		Node:        st.nowClean,
+		Fixed:       st.fixedClean,
+		FixedSource: resolveGuardFixedSource(st.fixedClean),
+		DelayMs:     func() int { if initDelay > 0 { return initDelay }; return curSnap.DelayMs }(),
+		LossPct:     curSnap.LossPct,
+		JitterMs:    curSnap.JitterMs,
+		DownMbps:    curSnap.DownMbps,
+		ExitIP:      curSnap.ExitIP,
+		ServerURL:   cfg.Server,
+		Routes:      trayRoutesInit,
 	})
 	if err := readFastAndUpdateTray(ctx, apiBase, secret); err != nil {
 		// SR-FAST only exists in smart-split SmartRealm subscriptions; clear stale fast-track state otherwise.
@@ -1562,21 +1590,23 @@ func pushStatus(ctx context.Context, cfg *AgentConfig, apiBase, jobID, action st
 				nextRoutes = append(nextRoutes, trayRouteItem{Name: cn, Active: cn == after.nowClean})
 			}
 			updateTrayState(trayState{
-				Online:    true,
-				Node:      after.nowClean,
-				Fixed:     after.fixedClean,
-				DelayMs:   warm,
-				LossPct:   lossPct,
-				JitterMs:  jitterMs,
-				DownMbps:  downMbps,
-				ExitIP:    exitIP,
-				ServerURL: cfg.Server,
-				Routes:    nextRoutes,
+				Online:      true,
+				Node:        after.nowClean,
+				Fixed:       after.fixedClean,
+				FixedSource: resolveGuardFixedSource(after.fixedClean),
+				DelayMs:     warm,
+				LossPct:     lossPct,
+				JitterMs:    jitterMs,
+				DownMbps:    downMbps,
+				ExitIP:      exitIP,
+				ServerURL:   cfg.Server,
+				Routes:      nextRoutes,
 			})
 		}
 		return errors.New("route changed during measurement")
 	}
 	effectiveFixed := st.fixedClean
+	fixedSrc := resolveGuardFixedSource(effectiveFixed)
 	delay := cold
 	if rows := st.history[st.nowClean]; len(rows) > 0 {
 		delay = int(rows[len(rows)-1][1])
@@ -1587,6 +1617,7 @@ func pushStatus(ctx context.Context, cfg *AgentConfig, apiBase, jobID, action st
 		"routes":      st.routes,
 		"node":        st.nowClean,
 		"fixed":       effectiveFixed,
+		"fixedSource": fixedSrc,
 		"delay":       delay,
 		"cold":        cold,
 		"warm":        warm,
@@ -1605,7 +1636,11 @@ func pushStatus(ctx context.Context, cfg *AgentConfig, apiBase, jobID, action st
 		payload["history"] = st.history
 	}
 	if effectiveFixed != "" {
-		payload["strategy"] = "manual"
+		if fixedSrc == "smart" {
+			payload["strategy"] = "scored"
+		} else {
+			payload["strategy"] = "manual"
+		}
 	}
 	trayDelay := warm
 	if trayDelay <= 0 {
@@ -1619,16 +1654,17 @@ func pushStatus(ctx context.Context, cfg *AgentConfig, apiBase, jobID, action st
 		})
 	}
 	updateTrayState(trayState{
-		Online:    true,
-		Node:      st.nowClean,
-		Fixed:     effectiveFixed,
-		DelayMs:   trayDelay,
-		LossPct:   lossPct,
-		JitterMs:  jitterMs,
-		DownMbps:  downMbps,
-		ExitIP:    exitIP,
-		ServerURL: cfg.Server,
-		Routes:    trayRoutes,
+		Online:      true,
+		Node:        st.nowClean,
+		Fixed:       effectiveFixed,
+		FixedSource: fixedSrc,
+		DelayMs:     trayDelay,
+		LossPct:     lossPct,
+		JitterMs:    jitterMs,
+		DownMbps:    downMbps,
+		ExitIP:      exitIP,
+		ServerURL:   cfg.Server,
+		Routes:      trayRoutes,
 	})
 	if jobID != "" {
 		payload["id"] = jobID
@@ -4181,12 +4217,13 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 				initDelay = int(rows[len(rows)-1][1])
 			}
 			updateTrayState(trayState{
-				Online:    true,
-				Node:      initSt.nowClean,
-				Fixed:     initSt.fixedClean,
-				DelayMs:   initDelay,
-				ServerURL: cfg.Server,
-				Routes:    initRoutes,
+				Online:      true,
+				Node:        initSt.nowClean,
+				Fixed:       initSt.fixedClean,
+				FixedSource: resolveGuardFixedSource(initSt.fixedClean),
+				DelayMs:     initDelay,
+				ServerURL:   cfg.Server,
+				Routes:      initRoutes,
 			})
 		}
 		if fst, fitems, ferr := readFastGroupState(ctx, apiBase, cfg.effectiveClashSecret()); ferr == nil && fst != nil {
@@ -4406,6 +4443,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 				trayTaskFinish(tid, node, err)
 				return
 			}
+			setGuardPinSource("manual", node)
 			err := pushStatus(sessionCtx, cfg, apiBase, "", "select")
 			trayTaskFinish(tid, node, err)
 		}
@@ -4419,6 +4457,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 				trayTaskFinish(tid, "", err)
 				return
 			}
+			setGuardPinSource("", "")
 			err := pushStatus(sessionCtx, cfg, apiBase, "", "auto")
 			detail := ""
 			if err == nil {
@@ -4570,16 +4609,23 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 					Action string `json:"action"`
 					Target string `json:"target"`
 					Node   string `json:"node"`
+					Smart  bool   `json:"smart"`
 				}
 				if err := json.Unmarshal(body, &job); err != nil || job.ID == "" {
 					continue
 				}
-				log.Printf("received control job id=%s action=%s node=%s", job.ID, job.Action, job.Node)
+				log.Printf("received control job id=%s action=%s node=%s smart=%v", job.ID, job.Action, job.Node, job.Smart)
 				taskDetail := strings.TrimSpace(job.Node)
 				if taskDetail == "" && job.Action == "upgrade" {
 					taskDetail = strings.TrimSpace(job.Target)
 				}
-				trayTaskStart(job.ID, "管理端", job.Action, taskDetail)
+				taskSource := "管理端"
+				taskAct := job.Action
+				if job.Action == "select" && job.Smart {
+					taskSource = "云端调度"
+					taskAct = "smartSelect"
+				}
+				trayTaskStart(job.ID, taskSource, taskAct, taskDetail)
 				execute := func() error {
 					mu.Lock()
 					defer mu.Unlock()
@@ -4590,10 +4636,16 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 						if err := applyGuardSelection(sessionCtx, apiBase, cfg.effectiveClashSecret(), cfg.ProxyGroup, job.Node); err != nil {
 							return err
 						}
+						if job.Smart {
+							setGuardPinSource("smart", job.Node)
+						} else {
+							setGuardPinSource("manual", job.Node)
+						}
 					case "auto":
 						if err := applyGuardAuto(sessionCtx, apiBase, cfg.effectiveClashSecret(), cfg.ProxyGroup); err != nil {
 							return err
 						}
+						setGuardPinSource("", "")
 				case "upgrade":
 					targetVer := strings.TrimSpace(job.Target)
 					if targetVer == "" {
