@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { apiPost } from '../../shared/api';
 import type { ProfilesSnapshot, RouteItem, TaskItem } from '../../shared/types';
 import { NodeName } from '../components/Icons';
+import { CustomSelect } from '../components/CustomSelect';
 import { groupRoutesByProvider } from './nodeGroups';
 
 interface NodesPageProps {
@@ -247,17 +248,15 @@ export function NodesPage({
           {availGroups.length > 1 ? (
             <div className="prof-group-sel">
               <span>代理分组：</span>
-              <select
-                className="field-input prof-group-select"
+              <CustomSelect
+                className="prof-group-select"
+                style={{ minWidth: 148 }}
+                align="right"
+                ariaLabel="选择外部订阅代理分组"
                 value={activeCustomGroup || availGroups[0]}
-                onChange={(e) => void handleSelectCustomGroup(e.target.value)}
-              >
-                {availGroups.map((g) => (
-                  <option key={g} value={g}>
-                    {g}
-                  </option>
-                ))}
-              </select>
+                options={availGroups.map((g) => ({ value: g, label: g }))}
+                onChange={(val) => void handleSelectCustomGroup(val)}
+              />
             </div>
           ) : null}
         </div>

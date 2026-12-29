@@ -678,3 +678,23 @@ func TestExternalClashReadOnlyTelemetrySampling(t *testing.T) {
 		t.Fatal("expected HasActiveMonitorEndpoint=false after clearing external endpoint")
 	}
 }
+
+func TestDomesticRemoteAppsDirectByDefault(t *testing.T) {
+	smartLines := strings.Join(buildSmartSplitRuleLines(RoutingSplitConfig{Mode: "smart"}), "\n")
+	if !strings.Contains(smartLines, "uuremote") || !strings.Contains(smartLines, ",DIRECT'") {
+		t.Fatalf("expected smart split rules to direct UURemote by default, got:\n%s", smartLines)
+	}
+	globalLines := strings.Join(buildGlobalAppRuleLines(RoutingSplitConfig{Mode: "global"}), "\n")
+	if !strings.Contains(globalLines, "uuremote") || !strings.Contains(globalLines, ",DIRECT'") {
+		t.Fatalf("expected global rules to direct UURemote by default, got:\n%s", globalLines)
+	}
+	// Explicit user override to guard must disable the default domestic remote DIRECT rule
+	overridden := RoutingSplitConfig{
+		Mode:     "smart",
+		AppRules: []AppRouteRule{{Name: "UU 远程", Match: "UURemote", MatchBy: "name", Policy: "guard"}},
+	}
+	ovLines := strings.Join(buildSmartSplitRuleLines(overridden), "\n")
+	if strings.Contains(ovLines, domesticRemoteProcNameRegex) {
+		t.Fatalf("expected explicit user guard override to suppress default domestic remote DIRECT rule")
+	}
+}

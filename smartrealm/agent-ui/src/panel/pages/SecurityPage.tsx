@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiGet, apiPost, isMacOS, isWindowsOS } from '../../shared/api';
+import { CustomSelect } from '../components/CustomSelect';
 import { fmtAgo, fmtBytes, fmtHMS } from '../../shared/format';
 import type {
   AgentState,
@@ -2092,15 +2093,18 @@ export function SecurityPage({
                         if (e.key === 'Enter') void handleAddCustomAppRule();
                       }}
                     />
-                    <select
-                      className="rt-select"
+                    <CustomSelect
                       value={customAppPolicy}
-                      onChange={(e) => setCustomAppPolicy(e.target.value as 'guard' | 'fast' | 'direct')}
-                    >
-                      <option value="guard">必走固定家宽</option>
-                      {hasFast ? <option value="fast">极速单跳</option> : null}
-                      <option value="direct">直连</option>
-                    </select>
+                      onChange={(val) => setCustomAppPolicy(val as 'guard' | 'fast' | 'direct')}
+                      ariaLabel="选择自定义应用分流策略"
+                      style={{ minWidth: 124 }}
+                      align="right"
+                      options={[
+                        { value: 'guard', label: '必走固定家宽' },
+                        ...(hasFast ? [{ value: 'fast', label: '极速单跳' }] : []),
+                        { value: 'direct', label: '直连' },
+                      ]}
+                    />
                     <button
                       type="button"
                       className="btn btn-sm btn-primary"

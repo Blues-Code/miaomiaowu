@@ -9,6 +9,7 @@ import type {
   MeshSharedPort,
 } from '../../shared/types';
 import { OsIcon } from '../components/Icons';
+import { CustomSelect } from '../components/CustomSelect';
 import { SmartRealmFeatureLockCard, isMeshAllowed, shortHostOfURL } from '../components/ProfileGate';
 
 interface MeshPageProps {
@@ -944,15 +945,17 @@ export function MeshPage({
                   className="mesh-input"
                   style={{ flex: 1 }}
                 />
-                <select
+                <CustomSelect
                   value={manualProto}
-                  onChange={(e) => setManualProto(e.target.value === 'tcp' ? 'tcp' : 'http')}
-                  className="mesh-input"
-                  style={{ width: 78 }}
-                >
-                  <option value="http">HTTP</option>
-                  <option value="tcp">TCP</option>
-                </select>
+                  onChange={(val) => setManualProto(val === 'tcp' ? 'tcp' : 'http')}
+                  ariaLabel="选择共享端口协议"
+                  style={{ width: 82 }}
+                  align="right"
+                  options={[
+                    { value: 'http', label: 'HTTP' },
+                    { value: 'tcp', label: 'TCP' },
+                  ]}
+                />
                 <button type="button" className="btn btn-sm" onClick={addManualPort}>
                   添加
                 </button>

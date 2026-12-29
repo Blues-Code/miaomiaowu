@@ -500,13 +500,45 @@ func buildClaudeHardLockRuleLines() []string {
 	}
 }
 
+// domesticRemoteDirectRegexes matches Chinese remote desktop apps (NetEase UU Remote, ToDesk, Sunlogin/Oray)
+// so their signaling, STUN/TURN, and relay traffic ALWAYS go DIRECT instead of leaking onto overseas proxy IPs
+// (which causes UU Remote to misclassify domestic sessions as cross-border "全球远控 SVIP").
+const domesticRemoteProcNameRegex = `(?i)^(uuremote(server|daemon|service)?(\\.exe)?|todesk(_service|_session|_desktop)?(\\.exe)?|sunlogin(client|service)(\\.exe)?|orayremote(\\.exe)?)$`
+const domesticRemoteProcPathRegex = `(?i)(^|[/\\\\])(UURemote\\.app|ToDesk\\.app|SunloginClient\\.app|Netease[/\\\\]UURemote|ToDesk|Oray[/\\\\]SunLogin)([/\\\\]|$)`
+
+func isDomesticRemoteAppRule(r AppRouteRule) bool {
+	hay := strings.ToLower(strings.TrimSpace(r.Name + " " + r.Match))
+	return strings.Contains(hay, "uuremote") ||
+		strings.Contains(hay, "uu远程") ||
+		strings.Contains(hay, "uu 远程") ||
+		strings.Contains(hay, "todesk") ||
+		strings.Contains(hay, "sunlogin") ||
+		strings.Contains(hay, "向日葵")
+}
+
+func buildDomesticRemoteDirectRuleLines(cleanApps []AppRouteRule) []string {
+	for _, r := range cleanApps {
+		if isDomesticRemoteAppRule(r) && (r.Policy == "guard" || r.Policy == "fast") {
+			// User explicitly asked to proxy a domestic remote app; honor their override.
+			return nil
+		}
+	}
+	return []string{
+		fmt.Sprintf("  - %s %s", yamlSingleQuote(fmt.Sprintf("PROCESS-NAME-REGEX,%s,DIRECT", domesticRemoteProcNameRegex)), splitRuleMarker),
+		fmt.Sprintf("  - %s %s", yamlSingleQuote(fmt.Sprintf("PROCESS-PATH-REGEX,%s,DIRECT", domesticRemoteProcPathRegex)), splitRuleMarker),
+	}
+}
+
 func buildSmartSplitRuleLines(splitCfg RoutingSplitConfig) []string {
 	cleanApps := sanitizeAppRules(splitCfg.AppRules)
-	out := make([]string, 0, 168)
+	out := make([]string, 0, 172)
 
 	// 0. Always exempt loopback & private RFC1918 LAN traffic before any per-app rules so
 	// pinning Claude / Cursor / VS Code / Chrome never hijacks localhost or LAN MCP/dev servers in TUN mode.
 	out = append(out, buildLanDirectRuleLines()...)
+	// 0.2. Always exempt domestic remote desktop tools (UU Remote / ToDesk / Sunlogin) so they never
+	// hit overseas proxy IPs and trigger cross-border SVIP gates.
+	out = append(out, buildDomesticRemoteDirectRuleLines(cleanApps)...)
 
 	// 0.5. Default Claude / Anthropic guard protection: active out of the box unless user has
 	// explicitly overridden a Claude app to fast/direct/default or disabled its network lock.
@@ -599,8 +631,10 @@ func buildGlobalAppRuleLines(splitCfg RoutingSplitConfig) []string {
 			rules = append(rules, rl)
 		}
 	}
-	out := make([]string, 0, len(managedLanDirectCIDRs)+len(claudeRules)+len(rules))
+	remoteDirectRules := buildDomesticRemoteDirectRuleLines(cleanApps)
+	out := make([]string, 0, len(managedLanDirectCIDRs)+len(remoteDirectRules)+len(claudeRules)+len(rules))
 	out = append(out, buildLanDirectRuleLines()...)
+	out = append(out, remoteDirectRules...)
 	out = append(out, claudeRules...)
 	out = append(out, rules...)
 	return out
@@ -784,6 +818,9 @@ func scanInstalledAppCandidates(activeProcs []string) []AppCandidate {
 		{name: "Steam", macApps: []string{"Steam.app"}, winProcs: []string{"steam.exe"}, category: "media", suggested: "fast"},
 		{name: "微信 (WeChat)", macApps: []string{"WeChat.app"}, winProcs: []string{"Weixin.exe", "WeChat.exe"}, category: "chat", suggested: "direct"},
 		{name: "飞书 (Lark)", macApps: []string{"Lark.app", "Feishu.app"}, winProcs: []string{"Feishu.exe", "Lark.exe"}, category: "chat", suggested: "direct"},
+		{name: "UU 远程 (UURemote)", macApps: []string{"UURemote.app"}, winProcs: []string{"UURemote.exe", "UURemoteServer.exe", "UURemoteService.exe"}, category: "remote", suggested: "direct"},
+		{name: "ToDesk", macApps: []string{"ToDesk.app"}, winProcs: []string{"ToDesk.exe", "ToDesk_Service.exe"}, category: "remote", suggested: "direct"},
+		{name: "向日葵 (Sunlogin)", macApps: []string{"SunloginClient.app"}, winProcs: []string{"SunloginClient.exe", "SunloginService.exe"}, category: "remote", suggested: "direct"},
 	}
 
 	runningSet := make(map[string]bool, len(activeProcs))

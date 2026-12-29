@@ -15,6 +15,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 
 /**
  * 手机专属订阅(后端见 internal/handler/mobile_enroll.go、mobile_devices.go)。
@@ -1011,20 +1018,24 @@ export function AddPhoneDialog({
           <DialogDescription>每台手机一个专属链接，吊销时互不影响。</DialogDescription>
         </DialogHeader>
         <div className="space-y-4 text-sm">
-          <label className="grid gap-1.5">
-            订阅
-            <select
-              value={effectiveFid}
-              onChange={(e) => setFid(Number(e.target.value))}
-              className="h-9 rounded-md border border-border bg-background px-2"
+          <div className="grid gap-1.5">
+            <span className="text-sm font-medium">订阅</span>
+            <Select
+              value={effectiveFid ? String(effectiveFid) : undefined}
+              onValueChange={(val) => setFid(Number(val))}
             >
-              {subs.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                </option>
-              ))}
-            </select>
-          </label>
+              <SelectTrigger className="h-9 w-full rounded-md border-border bg-background px-3 text-sm">
+                <SelectValue placeholder="选择订阅" />
+              </SelectTrigger>
+              <SelectContent className="z-[120]">
+                {subs.map((s) => (
+                  <SelectItem key={s.id} value={String(s.id)}>
+                    {s.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
           <div className="flex gap-1.5">
             {(
               [
