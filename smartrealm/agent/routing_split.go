@@ -503,8 +503,8 @@ func buildClaudeHardLockRuleLines() []string {
 // domesticRemoteDirectRegexes matches Chinese remote desktop apps (NetEase UU Remote, ToDesk, Sunlogin/Oray)
 // so their signaling, STUN/TURN, and relay traffic ALWAYS go DIRECT instead of leaking onto overseas proxy IPs
 // (which causes UU Remote to misclassify domestic sessions as cross-border "全球远控 SVIP").
-const domesticRemoteProcNameRegex = `(?i)^(uuremote(server|daemon|service)?(\\.exe)?|todesk(_service|_session|_desktop)?(\\.exe)?|sunlogin(client|service)(\\.exe)?|orayremote(\\.exe)?)$`
-const domesticRemoteProcPathRegex = `(?i)(^|[/\\\\])(UURemote\\.app|ToDesk\\.app|SunloginClient\\.app|Netease[/\\\\]UURemote|ToDesk|Oray[/\\\\]SunLogin)([/\\\\]|$)`
+const domesticRemoteProcNameRegex = `(?i)^(uuremote(server|daemon|service)?(\.exe)?|todesk(_service|_session|_desktop)?(\.exe)?|sunlogin(client|service)(\.exe)?|orayremote(\.exe)?)$`
+const domesticRemoteProcPathRegex = `(?i)(^|[/\\])(UURemote\.app|ToDesk\.app|SunloginClient\.app|Netease[/\\]UURemote|ToDesk|Oray[/\\]SunLogin)([/\\]|$)`
 
 func isDomesticRemoteAppRule(r AppRouteRule) bool {
 	hay := strings.ToLower(strings.TrimSpace(r.Name + " " + r.Match))

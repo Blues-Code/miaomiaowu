@@ -85,16 +85,19 @@ func TestBuildManagedMihomoYAMLInjectsDirectAndFakeIPFilter(t *testing.T) {
 	if !strings.Contains(meshOn, "  - IP-CIDR,100.64.0.0/10,SR-MESH,no-resolve\n") {
 		t.Fatalf("missing 100.64.0.0/10 SR-MESH rule:\n%s", meshOn)
 	}
-	if strings.Contains(meshOn, "route-exclude-address:") {
-		t.Fatalf("route-exclude-address should be omitted when built-in SR-MESH is active:\n%s", meshOn)
+	if !strings.Contains(meshOn, "route-exclude-address:") || !strings.Contains(meshOn, "    - 10.0.0.0/8\n") {
+		t.Fatalf("RFC1918 LAN route-exclude-address should remain active even when SR-MESH is on:\n%s", meshOn)
+	}
+	if strings.Contains(meshOn, "    - 100.64.0.0/10\n") {
+		t.Fatalf("100.64.0.0/10 should not be excluded from TUN when built-in SR-MESH is active:\n%s", meshOn)
 	}
 	meshOn2 := buildManagedMihomoYAML(meshOn, "127.0.0.1:28932", "sec", 28933, true, false, true)
 	if strings.Count(meshOn2, "name: SR-MESH,") != 1 || strings.Count(meshOn2, "IP-CIDR,100.64.0.0/10,SR-MESH,no-resolve") != 1 {
 		t.Fatalf("duplicate SR-MESH entries after rewrite:\n%s", meshOn2)
 	}
 	meshOff := buildManagedMihomoYAML(meshOn2, "127.0.0.1:28932", "sec", 28933, true, false, false)
-	if strings.Contains(meshOff, "SR-MESH") || !strings.Contains(meshOff, "route-exclude-address:") {
-		t.Fatalf("SR-MESH should be stripped and route-exclude-address restored when disabled:\n%s", meshOff)
+	if strings.Contains(meshOff, "SR-MESH") || !strings.Contains(meshOff, "    - 100.64.0.0/10\n") {
+		t.Fatalf("SR-MESH should be stripped and 100.64.0.0/10 route-exclude-address restored when disabled:\n%s", meshOff)
 	}
 
 	// Verify SR-EXIT-GUARD + SR-EXIT-PROBE Fail-Closed Kill-Switch injection, SSFP options,

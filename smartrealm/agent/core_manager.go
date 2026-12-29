@@ -1567,8 +1567,14 @@ func buildManagedMihomoYAMLFull(raw, ctrlAddr, secret string, mixedPort int, tun
 		b.WriteString("  auto-detect-interface: true\n")
 		b.WriteString("  dns-hijack:\n")
 		b.WriteString("    - any:53\n")
+		b.WriteString("  route-exclude-address:\n")
+		b.WriteString("    - 10.0.0.0/8\n")
+		b.WriteString("    - 172.16.0.0/12\n")
+		b.WriteString("    - 192.168.0.0/16\n")
+		b.WriteString("    - 169.254.0.0/16\n")
+		b.WriteString("    - fc00::/7\n")
+		b.WriteString("    - fe80::/10\n")
 		if !meshRouteEnable {
-			b.WriteString("  route-exclude-address:\n")
 			b.WriteString("    - 100.64.0.0/10\n")
 			b.WriteString("    - fd7a:115c:a1e0::/48\n")
 		}
