@@ -1,5 +1,5 @@
 """Per-device policy, event journal and reachability checks. No proxy credentials."""
-import json,os,sqlite3,time
+import json,os,sqlite3
 from contextlib import contextmanager
 
 TARGET=os.environ.get('SR_TARGET_IP','203.0.113.10')

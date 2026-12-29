@@ -596,7 +596,10 @@ def _scope_clause(
     allowed_fids: Sequence[str],
     req: Dict[str, Any],
     day_col: str = "day",
+    aliases: Sequence[str] = (),
+    exclude: Sequence[str] = (),
 ) -> Tuple[str, List[Any]]:
+    """`aliases` 是本人改名前的用户名；`exclude` 是确认归属他人的设备。两者只对普通成员生效。"""
     clauses: List[str] = []
     params: List[Any] = []
 
@@ -631,8 +634,12 @@ def _scope_clause(
             clauses.append("fid = ?")
             params.append(req_fid)
     else:
-        clauses.append("owner = ?")
-        params.append(_clean_str(username, 64).lower())
+        names = [_clean_str(n, 64).lower() for n in (username, *aliases)]
+        clauses.append(f"owner IN ({','.join('?' for _ in names)})")
+        params.extend(names)
+        if exclude:
+            clauses.append(f"device_id NOT IN ({','.join('?' for _ in exclude)})")
+            params.extend(exclude)
         fids = [str(f) for f in allowed_fids if str(f).strip()]
         if not fids:
             clauses.append("1 = 0")
@@ -855,13 +862,15 @@ def query_security_analytics(
     allowed_fids: Sequence[str],
     req: Dict[str, Any],
     db_path: str = DEFAULT_DB_PATH,
+    aliases: Sequence[str] = (),
+    exclude: Sequence[str] = (),
 ) -> Dict[str, Any]:
     """Return multi-tenant security & routing analytics grouped by user, subscription, and device."""
     init_db(db_path)
-    where_sql, params = _scope_clause(is_admin, username, allowed_fids, req, day_col="day")
+    where_sql, params = _scope_clause(is_admin, username, allowed_fids, req, "day", aliases, exclude)
     # Unfiltered tenant+date scope for dropdown options so selecting one user/device never locks out switching.
     base_req = {k: v for k, v in req.items() if k not in ("owner", "fid", "deviceId")}
-    opt_where_sql, opt_params = _scope_clause(is_admin, username, allowed_fids, base_req, day_col="day")
+    opt_where_sql, opt_params = _scope_clause(is_admin, username, allowed_fids, base_req, "day", aliases, exclude)
     track_filter = _clean_str(req.get("track"), 24).lower()
     claude_only = bool(req.get("claudeOnly"))
     third_party_only = bool(req.get("thirdPartyOnly"))
@@ -1905,12 +1914,14 @@ def query_security_domains(
     allowed_fids: Sequence[str],
     req: Dict[str, Any],
     db_path: str = DEFAULT_DB_PATH,
+    aliases: Sequence[str] = (),
+    exclude: Sequence[str] = (),
 ) -> Dict[str, Any]:
     """Lightweight paginated & searchable domain drill-down / CSV export endpoint.
     Avoids recomputing overview charts, checkup snapshots, and AI rollups on every table filter/page click.
     """
     init_db(db_path)
-    where_sql, params = _scope_clause(is_admin, username, allowed_fids, req, day_col="day")
+    where_sql, params = _scope_clause(is_admin, username, allowed_fids, req, "day", aliases, exclude)
     dom_where = where_sql
     dom_params = list(params)
 

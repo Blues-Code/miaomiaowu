@@ -1,16 +1,21 @@
 import sys
 sys.path.insert(0, "/usr/local/lib")
+import smartrealm_access
 import smartrealm_sites
 import smartrealm_devices
 import json
 import os
+import re
 import socket
+import sqlite3
 import ssl
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import namedtuple
+from contextlib import closing
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
@@ -18,6 +23,8 @@ SOCK_PATH = Path('/var/lib/smartrealm-monitor/notify.sock')
 SAMPLE_PATH = Path('/var/lib/smartrealm-monitor/sample.json')
 STATE_DIR = Path('/var/lib/smartrealm-notifier')
 STATE_FILE = STATE_DIR / 'state.json'
+TRAFFIC_DB = Path('/opt/smartrealm-miaomiaowu/data/traffic.db')
+POOL_FILE = Path('/opt/smartrealm-miaomiaowu/pool.js')
 TARGET_IP = os.environ.get('SR_TARGET_IP', '203.0.113.10')
 SITE_ORIGIN = os.environ.get('SR_SITE_ORIGIN', 'https://sub.example.com').rstrip('/')
 CN_ENTRY_ORIGIN = os.environ.get('SR_CN_ENTRY_ORIGIN', 'https://mesh.example.com').rstrip('/')
@@ -122,7 +129,15 @@ def _transform_state_secrets(state, fn):
 
 lock = threading.RLock()
 _cert_cache = {'ts': 0, 'certs': {}}
-_synced_snapshot = {'ts': 0, 'deviceAlerts': {}, 'vendorAlerts': [], 'fidNames': {}}
+STARTED = time.time()
+# 各告警来源独立计时：某个来源停止上报时，只冻结它自己的告警，不会误报“已恢复”。
+SOURCE_STALE = 300
+_monitor = {'ts': 0, 'devices': [], 'digest': {}}
+_synced_snapshot = {'fidNames': {}}
+
+
+def log(message):
+    print(message, file=sys.stderr, flush=True)
 
 
 def now_ts():
@@ -183,6 +198,20 @@ def save_state(state, event=None, adopted=None):
 
 
 STATE = load_state()
+
+
+def blocked_from_pool():
+    """旧版本不落库屏蔽名单，只写进 pool.js；升级后首次启动从中找回。"""
+    try:
+        found = re.search(r'blocked=\{(.*?)/\*SR_BLOCKED\*/', POOL_FILE.read_text(encoding='utf-8'))
+        return list(json.loads('{' + found[1] + '}')) if found else []
+    except (OSError, ValueError) as exc:
+        log(f'读取 pool.js 屏蔽名单失败: {exc}')
+        return []
+
+
+if 'blockedNodes' not in STATE:
+    STATE['blockedNodes'] = blocked_from_pool()
 smartrealm_devices.sync_runtime_registry()
 
 
@@ -367,8 +396,7 @@ def send_via_channel(cfg, title, body_md, shared_wxpusher_token=''):
 
     if ch == 'webhook':
         url = (cfg.get('webhookUrl') or '').strip()
-        if not url or not url.startswith(('https://', 'http://')):
-            raise ValueError('请输入有效的 Webhook URL（https://...）')
+        smartrealm_sites.validate_public_https(url)
         lower = url.lower()
         if 'open.feishu.cn' in lower or 'open.larksuite.com' in lower:
             payload = {'msg_type': 'text', 'content': {'text': f'{title}\n\n{body_md}'}}
@@ -378,8 +406,12 @@ def send_via_channel(cfg, title, body_md, shared_wxpusher_token=''):
             payload = {'title': title, 'body': body_md, 'group': 'SmartRealm'}
         else:
             payload = {'title': title, 'content': body_md, 'source': 'SmartRealm', 'timestamp': now_ts()}
-        status, raw = http_json(url, payload)
-        if status >= 400:
+        status, raw = smartrealm_sites.post_public_https(
+            url,
+            json.dumps(payload, ensure_ascii=False).encode('utf-8'),
+            {'User-Agent': 'SmartRealm-Notifier/2.0', 'Content-Type': 'application/json; charset=utf-8'},
+        )
+        if status >= 300:
             raise RuntimeError(f'HTTP {status}: {raw[:140]}')
         return f'Webhook 推送成功（HTTP {status}）'
 
@@ -456,29 +488,59 @@ def calc_client_totals(client, ts):
     return out
 
 
+# 告警统一为 {稳定键: (来源, 展示文本)}：文本里的数值会变，冷却与恢复判断必须依赖稳定键。
+Alerts = namedtuple('Alerts', 'everyone by_fid by_owner clients stale')
+
+
+def vendor_alerts(net, ts):
+    """机场用量与连通性告警，直接读库和采样结果，不依赖任何人打开面板。"""
+    out = {}
+    with closing(sqlite3.connect(f'file:{TRAFFIC_DB}?mode=ro', uri=True, timeout=2)) as db:
+        names = {str(i): str(n) for i, n in db.execute('SELECT id,name FROM subscribe_files')}
+        vendors = db.execute("""SELECT e.name,e.upload,e.download,e.total,e.traffic_mode FROM external_subscriptions e
+            JOIN users u ON u.username=e.username WHERE u.role='admin'""").fetchall()
+    with lock:
+        _synced_snapshot['fidNames'].update(names)
+    fresh = ts - int(net.get('time') or 0) <= 420
+    for name, up, down, total, mode in vendors:
+        if not name or name.lower().startswith('smartrealm'):
+            continue
+        lines = [x for x in net.get('lines') or [] if x.get('provider') == name]
+        if fresh and lines and all(x.get('ms') is None for x in lines):
+            out['vendor-probe:' + name] = ('vendor', f'{name} · 服务器探测全部失败')
+        used = sum(v or 0 for k, v in (('upload', up), ('download', down)) if mode in (k, 'both', None, ''))
+        if total and mode != 'none' and used >= 0.9 * total:
+            out['vendor-quota:' + name] = ('vendor', f'{name} · 套餐用量已达到 90%')
+    return out, fresh
+
+
 def eval_all_alerts():
-    global_issues = []
-    per_fid_issues = {}
+    everyone, by_fid, by_owner = {}, {}, {}
+    stale = set()
     ts = now_ts()
+    settled = time.time() - STARTED > SOURCE_STALE
     sample_clients = {}
+    net = {}
     try:
         data = json.loads(SAMPLE_PATH.read_text(encoding='utf-8'))
         sample_clients = data.get('clients') or {}
+        net = data.get('network') or {}
+        if ts - int(data.get('time') or 0) > SOURCE_STALE:
+            raise ValueError('采样数据已过期')
         host = data.get('host') or {}
         disk = host.get('disk')
         if isinstance(disk, list) and len(disk) >= 2 and disk[1] > 0 and disk[0] > 0.9 * disk[1]:
-            global_issues.append(f'服务器磁盘占用超过 90%（{disk[0]*100/disk[1]:.1f}%）')
+            everyone['disk'] = ('sample', f'服务器磁盘占用超过 90%（{disk[0]*100/disk[1]:.1f}%）')
         for svc, ok in (host.get('services') or {}).items():
             if not ok:
                 label = 'SR' if svc == '妙妙屋' else svc
-                global_issues.append(f'{label} · 核心服务状态异常')
-        net = data.get('network') or {}
+                everyone['service:' + svc] = ('sample', f'{label} · 核心服务状态异常')
         if not net or ts - int(net.get('time') or 0) > 600:
-            global_issues.append('线路与出口探测超过 10 分钟未更新')
+            everyone['network-stale'] = ('sample', '线路与出口探测超过 10 分钟未更新')
         elif not net.get('ip'):
-            global_issues.append('服务器固定出口检测失败')
+            everyone['exit-unknown'] = ('sample', '服务器固定出口检测失败')
         elif net.get('ip') != TARGET_IP:
-            global_issues.append(f"服务器出口异常漂移 · {net.get('ip')}")
+            everyone['exit-drift'] = ('sample', f"服务器出口异常漂移 · {net.get('ip')}")
 
         # Per-subscription traffic spike check for ALL connected subscriptions
         for fid, cdata in sample_clients.items():
@@ -487,11 +549,14 @@ def eval_all_alerts():
             today, week, _month = calc_client_totals(cdata, ts)
             started = int(cdata.get('started') or 0)
             if started and ts - started > 7 * 86400 and today > ((week - today) / 6.0) * 3.0 and today > 1.0:
-                per_fid_issues.setdefault(fid_s, []).append(
-                    f'{fname} · 今日用量 {today:.2f} GiB，超过前六日均值 3 倍'
+                by_fid.setdefault(fid_s, {})['spike:' + fid_s] = (
+                    'sample', f'{fname} · 今日用量 {today:.2f} GiB，超过前六日均值 3 倍'
                 )
-    except Exception:
-        pass
+    except Exception as exc:
+        log(f'采样数据不可用: {exc}')
+        stale.add('sample')
+        if settled:
+            everyone['source:sample'] = ('watchdog', '服务器采样数据已停止更新')
 
     if ts - _cert_cache['ts'] > 3600:
         certs = {}
@@ -504,21 +569,39 @@ def eval_all_alerts():
         _cert_cache['certs'] = certs
     for h, exp in _cert_cache['certs'].items():
         if not exp:
-            global_issues.append(f'{h} · TLS 证书校验失败')
+            everyone['cert-invalid:' + h] = ('cert', f'{h} · TLS 证书校验失败')
         elif exp - ts < 14 * 86400:
             days = max(0, (exp - ts) // 86400)
-            global_issues.append(f'{h} · TLS 证书剩余不足 14 天（剩 {days} 天）')
+            everyone['cert-expiring:' + h] = ('cert', f'{h} · TLS 证书剩余不足 14 天（剩 {days} 天）')
 
-    # Merge fresh device & vendor alerts synced from smartrealm-overview.py
-    if ts - _synced_snapshot['ts'] <= 900:
-        for fid_s, items in (_synced_snapshot.get('deviceAlerts') or {}).items():
-            per_fid_issues.setdefault(str(fid_s), []).extend(items)
-        global_issues.extend(_synced_snapshot.get('vendorAlerts') or [])
+    try:
+        found, fresh = vendor_alerts(net, ts)
+        everyone.update(found)
+        if not fresh:
+            stale.add('vendor')
+    except (sqlite3.Error, OSError, ValueError, TypeError) as exc:
+        log(f'机场告警计算失败: {exc}')
+        stale.add('vendor')
 
-    return list(dict.fromkeys(global_issues)), per_fid_issues, sample_clients
+    # 设备告警由 smartrealm-overview 的后台线程定时上报（op=monitor_report）。
+    with lock:
+        reported, devices = _monitor['ts'], list(_monitor['devices'])
+    if ts - reported <= SOURCE_STALE:
+        for item in devices:
+            fid_s = str(item['fid'])
+            fname = _synced_snapshot['fidNames'].get(fid_s) or f'订阅 #{fid_s}'
+            by_owner.setdefault(str(item.get('owner') or ''), {})[str(item['key'])] = (
+                'device', f"{fname} · {item['text']}"
+            )
+    else:
+        stale.add('device')
+        if settled:
+            everyone['source:device'] = ('watchdog', '设备状态上报已中断（总览服务异常）')
+
+    return Alerts(everyone, by_fid, by_owner, sample_clients, stale)
 
 
-def dispatch_user_alerts(username, issues):
+def dispatch_user_alerts(username, issues, stale=()):
     ts = now_ts()
     with lock:
         entry = STATE['users'].get(username)
@@ -526,11 +609,15 @@ def dispatch_user_alerts(username, issues):
             return
         cfg = dict(entry['config'])
         shared_tok = STATE.get('sharedWxPusherToken', '')
-        prev_active = set(entry.get('active') or [])
-        cur_active = set(issues)
+        # 旧版本把 active 存成文本列表，没有来源信息，升级后从空集合重新开始。
+        prev_active = entry['active'] if isinstance(entry.get('active'), dict) else {}
+        # 来源停更期间无法判断是否恢复：沿用原状态，既不重复推送，也不报恢复。
+        held = {k: v for k, v in prev_active.items() if k not in issues and v[0] in stale}
+        cur_active = {**held, **{k: list(v) for k, v in issues.items()}}
         cooldown = int(cfg.get('cooldownMinutes', 60)) * 60
         sent = dict(entry.get('sent') or {})
-        entry['active'] = sorted(cur_active)
+        entry['active'] = cur_active
+        entry['sent'] = {k: v for k, v in sent.items() if k in cur_active or ts - int(v) < 7 * 86400}
         if not cfg.get('enabled') or not has_credentials(cfg, shared_tok):
             save_state(STATE)
             return
@@ -538,13 +625,13 @@ def dispatch_user_alerts(username, issues):
     if in_quiet_hours(cfg):
         return
 
-    to_fire = [x for x in sorted(cur_active) if ts - int(sent.get(x, 0)) >= cooldown]
-    recovered = sorted(prev_active - cur_active)
+    to_fire = [x for x in sorted(issues) if ts - int(sent.get(x, 0)) >= cooldown]
+    recovered = sorted(prev_active.keys() - cur_active.keys())
     scope_label = '管理员全局' if entry.get('isAdmin') else f'个人订阅 ({username})'
 
     if to_fire:
         title = f'SmartRealm 告警 ({len(to_fire)} 项)'
-        lines = [f'**范围：{scope_label}**', ''] + [f'- {x}' for x in to_fire] + [
+        lines = [f'**范围：{scope_label}**', ''] + [f'- {issues[x][1]}' for x in to_fire] + [
             '',
             f'检测时间：{fmt_cn(ts)}',
             f'控制台：{SITE_ORIGIN}/',
@@ -561,7 +648,7 @@ def dispatch_user_alerts(username, issues):
 
     if recovered and cfg.get('notifyRecovery', True):
         title = f'SmartRealm 告警已恢复 ({len(recovered)} 项)'
-        lines = [f'**范围：{scope_label}**', ''] + [f'- ✅ {x}' for x in recovered] + [
+        lines = [f'**范围：{scope_label}**', ''] + [f'- ✅ {prev_active[x][1]}' for x in recovered] + [
             '',
             f'恢复时间：{fmt_cn(ts)}',
         ]
@@ -669,7 +756,8 @@ def compute_vps_cycle(billing, sample_clients, ts=None):
 def build_weekly_digest(username, is_admin=False, fids=None):
     ts = now_ts()
     dt_cn = datetime.fromtimestamp(ts, TZ_CN)
-    global_issues, per_fid_issues, sample_clients = eval_all_alerts()
+    alerts = eval_all_alerts()
+    sample_clients = alerts.clients
     allowed = set(str(x) for x in (fids or []))
     target_fids = list(sample_clients.keys()) if is_admin else [k for k in sample_clients.keys() if str(k) in allowed]
     week_total = 0.0
@@ -700,7 +788,8 @@ def build_weekly_digest(username, is_admin=False, fids=None):
             f"- 日均 `{cycle['dailyAvgGb']:.2f} GB/天`，预计本周期总消耗 `{cycle['projectedGb']:.1f} GB`（{risk_txt}）",
         ])
 
-    meta = _synced_snapshot.get('digestMeta') or {}
+    with lock:
+        meta = dict(_monitor['digest'])
     top_routes = meta.get('topRoutes') or []
     if top_routes:
         lines.append("")
@@ -713,14 +802,27 @@ def build_weekly_digest(username, is_admin=False, fids=None):
     if switches is not None or breakers is not None:
         lines.append(f"\n**智能调度健康**：近 24h 自动优化切线 `{switches or 0}` 次 · 当前熔断观察 `{breakers or 0}` 条")
 
-    active_alerts = len(global_issues) if is_admin else sum(len(per_fid_issues.get(str(f), [])) for f in target_fids)
+    active_alerts = len(alerts.everyone) if is_admin else len(user_alerts(username, False, target_fids, alerts))
     lines.append(f"**当前系统异常**：`{active_alerts}` 条")
     lines.append(f"\n控制台：{SITE_ORIGIN}/")
     return title, "\n".join(lines)
 
+def user_alerts(username, is_admin, fids, alerts):
+    """该用户可见的告警（不含全局项）：订阅级按订阅，设备级只给设备归属人和管理员。"""
+    out = {}
+    for fid_s, items in alerts.by_fid.items():
+        if is_admin or fid_s in {str(x) for x in fids}:
+            out.update(items)
+    for owner, items in alerts.by_owner.items():
+        if is_admin or (owner and owner == username):
+            out.update(items)
+    return out
+
+
 def run_cycle():
     ts = now_ts()
-    global_issues, per_fid_issues, sample_clients = eval_all_alerts()
+    alerts = eval_all_alerts()
+    sample_clients = alerts.clients
     with lock:
         usernames = [u for u in STATE['users'].keys() if u != '__legacy_admin__']
 
@@ -733,16 +835,9 @@ def run_cycle():
             fids = list(entry.get('fids') or [])
             cfg = dict(entry.get('config') or {})
 
-        my_issues = []
-        if is_admin:
-            my_issues.extend(global_issues)
-            for items in per_fid_issues.values():
-                my_issues.extend(items)
-        else:
-            for fid_s in fids:
-                my_issues.extend(per_fid_issues.get(fid_s, []))
-            if cfg.get('receiveGlobalAlerts', True):
-                my_issues.extend(global_issues)
+        my_issues = user_alerts(uname, is_admin, fids, alerts)
+        if is_admin or cfg.get('receiveGlobalAlerts', True):
+            my_issues.update(alerts.everyone)
 
         # User-level 30-day budget check (server-side persisted)
         budget = float(cfg.get('budgetGb') or 0)
@@ -755,9 +850,11 @@ def run_cycle():
                 _, _, month_gb = calc_client_totals(cdata, ts)
                 if month_gb >= budget:
                     fname = _synced_snapshot['fidNames'].get(str(fid_s)) or f'订阅 #{fid_s}'
-                    my_issues.append(f'{fname} · 近 30 天用量 {month_gb:.2f} GiB 已超过 {budget:g} GiB 预算')
+                    my_issues[f'budget:{fid_s}'] = (
+                        'sample', f'{fname} · 近 30 天用量 {month_gb:.2f} GiB 已超过 {budget:g} GiB 预算'
+                    )
 
-        dispatch_user_alerts(uname, list(dict.fromkeys(my_issues)))
+        dispatch_user_alerts(uname, my_issues, alerts.stale)
         dt_cn = datetime.fromtimestamp(ts, TZ_CN)
         iso_week = dt_cn.strftime('%G-W%V')
         if (
@@ -784,8 +881,8 @@ def watchdog_loop():
     while True:
         try:
             run_cycle()
-        except Exception:
-            pass
+        except Exception as exc:
+            log(f'告警巡检失败: {exc!r}')
         time.sleep(60)
 
 
@@ -800,29 +897,29 @@ def _sync_blocked_to_pool(blocked_list):
         if ns and len(ns) <= 96 and ns.isprintable() and ns not in clean:
             clean.append(ns)
     clean = clean[:50]
-    js_inner = ','.join(json.dumps(x, ensure_ascii=False) + ':1' for x in clean)
+    # 花括号转义成 \\u007d：下面的正则以 } 作为名单结尾。
+    js_inner = ','.join(json.dumps(x, ensure_ascii=False).replace('}', '\\u007d') + ':1' for x in clean)
     def _patch_js(src):
         if '/*SR_BLOCKED*/' in src:
-            return _re.sub(r'blocked=\{[^}]*/\*SR_BLOCKED\*/[^}]*\}', f'blocked={{{js_inner}/*SR_BLOCKED*/}}', src, count=1)
+            return _re.sub(r'blocked=\{[^}]*/\*SR_BLOCKED\*/[^}]*\}', lambda _: f'blocked={{{js_inner}/*SR_BLOCKED*/}}', src, count=1)
         if 'var paths=[],seen={};' in src:
             src = src.replace('var paths=[],seen={};', f'var paths=[],seen={{}},blocked={{{js_inner}/*SR_BLOCKED*/}};', 1)
             target = "var name=n.name.replace(/^JMS-[^@]*@([^.:]+).*/,'JMS-$1').replace(/[\\r\\n\\t]/g,' ').trim();"
             if target in src and 'if(blocked[name])return;' not in src:
                 src = src.replace(target, target + '\n    if(blocked[name])return;', 1)
         return src
-    pool_path = '/opt/smartrealm-miaomiaowu/pool.js'
-    try:
-        if os.path.exists(pool_path):
-            cur_js = open(pool_path, encoding='utf-8').read()
-            new_js = _patch_js(cur_js)
-            if new_js != cur_js:
-                open(pool_path, 'w', encoding='utf-8').write(new_js)
-    except Exception:
-        pass
+    # 写失败直接抛给调用方：否则界面显示“已屏蔽”，实际没有生效。
+    if POOL_FILE.exists():
+        cur_js = POOL_FILE.read_text(encoding='utf-8')
+        new_js = _patch_js(cur_js)
+        if new_js != cur_js:
+            POOL_FILE.write_text(new_js, encoding='utf-8')
     db_path = '/opt/smartrealm-miaomiaowu/data/traffic.db'
     if os.path.exists(db_path):
         con = sqlite3.connect(db_path, timeout=5)
         try:
+            # 先取写锁再读：usage.py 每分钟也会改写同一批脚本（探测参数），否则后写者会覆盖对方的结果。
+            con.execute('BEGIN IMMEDIATE')
             for rid, content in con.execute('SELECT id, content FROM override_scripts').fetchall():
                 new_c = _patch_js(content)
                 if new_c != content:
@@ -999,7 +1096,13 @@ def _mobile_db():
     con.executescript(MOBILE_SCHEMA)
     return con
 
-def _mobile_list(fids):
+def _mobile_visible(row, username, is_admin):
+    """手机记录同样按归属人隔离；row = (fid, owner, created_at)。"""
+    fid, owner, created = row
+    return smartrealm_access.directory().allows(username, is_admin, {'fid': fid, 'owner': owner, 'createdAt': created})
+
+
+def _mobile_list(fids, username, is_admin):
     allowed = {int(x) for x in (fids or []) if str(x).isdigit()}
     con = _mobile_db()
     try:
@@ -1009,6 +1112,8 @@ def _mobile_list(fids):
         out = []
         for r in rows:
             if fids is not None and int(r[1]) not in allowed:
+                continue
+            if not _mobile_visible((r[1], r[2], r[9]), username, is_admin):
                 continue
             region, isp = _mobile_geo(r[8])
             out.append({
@@ -1070,17 +1175,17 @@ def _mobile_create(username, fid, label, platform, client_hint, fids):
         'pullCount': 0,
     }
 
-def _mobile_rename(dev_id, label, fids):
+def _mobile_rename(dev_id, label, fids, username, is_admin):
     allowed = {int(x) for x in (fids or []) if str(x).isdigit()}
     label = str(label or '').strip()[:36]
     if not label:
         raise ValueError('设备名称不能为空')
     con = _mobile_db()
     try:
-        row = con.execute('SELECT fid FROM mobile_devices WHERE id=? AND revoked=0', (str(dev_id),)).fetchone()
+        row = con.execute('SELECT fid,owner,created_at FROM mobile_devices WHERE id=? AND revoked=0', (str(dev_id),)).fetchone()
         if not row:
             raise ValueError('手机设备不存在')
-        if fids is not None and int(row[0]) not in allowed:
+        if (fids is not None and int(row[0]) not in allowed) or not _mobile_visible(row, username, is_admin):
             raise PermissionError('无权修改该手机设备')
         con.execute('UPDATE mobile_devices SET label=? WHERE id=?', (label, str(dev_id)))
         con.commit()
@@ -1088,14 +1193,14 @@ def _mobile_rename(dev_id, label, fids):
         con.close()
     return True
 
-def _mobile_revoke(dev_id, fids):
+def _mobile_revoke(dev_id, fids, username, is_admin):
     allowed = {int(x) for x in (fids or []) if str(x).isdigit()}
     con = _mobile_db()
     try:
-        row = con.execute('SELECT fid FROM mobile_devices WHERE id=? AND revoked=0', (str(dev_id),)).fetchone()
+        row = con.execute('SELECT fid,owner,created_at FROM mobile_devices WHERE id=? AND revoked=0', (str(dev_id),)).fetchone()
         if not row:
             raise ValueError('手机设备不存在或已吊销')
-        if fids is not None and int(row[0]) not in allowed:
+        if (fids is not None and int(row[0]) not in allowed) or not _mobile_visible(row, username, is_admin):
             raise PermissionError('无权吊销该手机设备')
         if str(dev_id).startswith('auto-'):
             con.execute('DELETE FROM mobile_devices WHERE id=?', (str(dev_id),))
@@ -1183,16 +1288,11 @@ def _mobile_pair_claim(code, label, platform, client_hint, ua, ip):
 def handle_rpc(req):
     op = req.get('op')
     username = str(req.get('username') or '').strip()
-    is_admin = bool(req.get('isAdmin'))
+    is_admin = req.get('isAdmin') is True
     fids = req.get('fids')
 
     if op == 'sync_context':
         with lock:
-            _synced_snapshot['ts'] = now_ts()
-            if isinstance(req.get('deviceAlerts'), dict):
-                _synced_snapshot['deviceAlerts'] = req['deviceAlerts']
-            if isinstance(req.get('vendorAlerts'), list):
-                _synced_snapshot['vendorAlerts'] = req['vendorAlerts']
             if isinstance(req.get('fidNames'), dict):
                 _synced_snapshot['fidNames'].update({str(k): str(v) for k, v in req['fidNames'].items()})
             if username:
@@ -1200,12 +1300,19 @@ def handle_rpc(req):
                 save_state(STATE)
         return {'ok': True}
 
+    if op == 'monitor_report':
+        with lock:
+            _monitor.update(ts=now_ts(), devices=req.get('devices') or [], digest=req.get('digest') or {})
+        return {'ok': True}
+
     if op == 'device_list':
-        return {'ok': True, 'data': smartrealm_devices.list_devices(fids)}
+        return {'ok': True, 'data': smartrealm_devices.list_devices(fids, username, is_admin)}
 
     if op == 'device_pair':
         try:
-            data = smartrealm_devices.create_pair_token(username, req.get('fid'), req.get('label'), fids)
+            data = smartrealm_devices.create_pair_token(
+                username, req.get('fid'), req.get('label'), fids, is_admin=is_admin, owner=req.get('owner') or '',
+            )
             return {'ok': True, 'data': data}
         except Exception as e:
             return {'ok': False, 'detail': str(e)}
@@ -1244,7 +1351,7 @@ def handle_rpc(req):
             res = {'ok': True, 'changed': changed}
             try:
                 import sqlite3 as _sq, hashlib as _hl, urllib.parse as _up, json as _js
-                devs_p = pathlib.Path('/var/lib/smartrealm-monitor/devices.json') if 'pathlib' in globals() else Path('/var/lib/smartrealm-monitor/devices.json')
+                devs_p = Path('/var/lib/smartrealm-monitor/devices.json')
                 dev_rec = (_js.loads(devs_p.read_text()) if devs_p.exists() else {}).get(dev_id) or {}
                 dev_fid = dev_rec.get('fid')
                 if dev_fid:
@@ -1256,7 +1363,7 @@ def handle_rpc(req):
                             stags_raw, f_upd, f_name = frow[0] or '[]', str(frow[1] or ''), str(frow[2] or '')
                             if f_name:
                                 tok_row = None
-                                dev_owner = str(dev_rec.get('owner') or '').strip()
+                                dev_owner = smartrealm_access.directory().owner(dev_rec)
                                 if dev_owner:
                                     tok_row = tdb.execute('SELECT token FROM user_tokens WHERE username=?', (dev_owner,)).fetchone()
                                 else:
@@ -1268,7 +1375,7 @@ def handle_rpc(req):
                                     (int(dev_fid),),
                                 ).fetchone()
                                 sub_owner = (sub_owner_row[0] if sub_owner_row and sub_owner_row[0] else dev_owner)
-                                signed_url = smartrealm_devices.sign_device_sub_url(ident, dev_fid, sub_owner, f_name) if sub_owner else ''
+                                signed_url = smartrealm_devices.sign_device_sub_url(dev_id, dev_fid, sub_owner, f_name) if sub_owner else ''
                                 if signed_url:
                                     res['subUrl'] = signed_url
                                 elif tok_row and tok_row[0]:
@@ -1288,8 +1395,8 @@ def handle_rpc(req):
                             res['subSummary'] = f'订阅已更新（{len(ext_tags)} 个外部机场 · {ncnt} 节点），请在客户端点击「更新订阅」生效'
                     finally:
                         tdb.close()
-            except Exception:
-                pass
+            except Exception as exc:
+                log(f'device_sync 订阅信息生成失败: {exc!r}')
             return res
         except Exception as e:
             return {'ok': False, 'detail': str(e)}
@@ -1300,15 +1407,17 @@ def handle_rpc(req):
             dev_id = req.get('device') or ''
             devs_p = Path('/var/lib/smartrealm-monitor/devices.json')
             dev_rec = (_js.loads(devs_p.read_text()) if devs_p.exists() else {}).get(dev_id) or {}
-            raw_owner = str(dev_rec.get('owner') or '').strip()
-            if not raw_owner:
+            access = smartrealm_access.directory()
+            username = access.owner(dev_rec)
+            if not username:
                 return {'ok': False, 'detail': '设备缺少所属账号信息，已拒绝加入组网'}
-            if _re.fullmatch(r'[a-z0-9][a-z0-9-]{0,30}', raw_owner):
-                owner = raw_owner
-            else:
-                slug = _re.sub(r'[^a-z0-9-]+', '-', raw_owner.lower()).strip('-')[:18]
-                digest = _hl.sha256(raw_owner.encode('utf-8')).hexdigest()[:8]
-                owner = f'u-{slug}-{digest}' if slug else f'u-{digest}'
+
+            def _derived(name):
+                if _re.fullmatch(r'[a-z0-9][a-z0-9-]{0,30}', name):
+                    return name
+                slug = _re.sub(r'[^a-z0-9-]+', '-', name.lower()).strip('-')[:18]
+                digest = _hl.sha256(name.encode('utf-8')).hexdigest()[:8]
+                return f'u-{slug}-{digest}' if slug else f'u-{digest}'
 
             ov_text = Path('/opt/smartrealm-miaomiaowu/compose.override.yaml').read_text(encoding='utf-8')
             m_url = _re.search(r'SMARTREALM_MESH_URL:\s*"?([^"\s]+)"?', ov_text)
@@ -1330,6 +1439,13 @@ def handle_rpc(req):
             users_resp = _hs('GET', '/api/v1/user')
             users = users_resp.get('users') or []
             existing_names = sorted({str(u.get('name') or '').strip() for u in users if str(u.get('name') or '').strip()})
+            # 成员名以 Go 主服务固定下来的 mesh_identities 为准，不随改名变化。早先本服务给含大写/中文等的用户名
+            # 生成过 u- 开头的成员名，已经在用的继续沿用，避免同一个人的设备分到两个互不可见的成员下。
+            legacy = [n for n in map(_derived, [username, *access.former_names(username)]) if n.startswith('u-')]
+            owner = next((n for n in legacy if n in existing_names), '') or next(
+                (n for n, user in access.mesh.items() if user == username), '') or _derived(username)
+            if access.mesh.get(owner, username) != username:
+                return {'ok': False, 'detail': '组网成员名已属于其他账号，已拒绝加入组网'}
             created_new = False
             if owner not in existing_names:
                 _hs('POST', '/api/v1/user', {'name': owner})
@@ -1385,7 +1501,7 @@ def handle_rpc(req):
 
     if op == 'device_revoke':
         try:
-            data = smartrealm_devices.revoke_device(req.get('device'), fids)
+            data = smartrealm_devices.revoke_device(req.get('device'), fids, username, is_admin)
             return {'ok': True, 'data': data}
         except Exception as e:
             return {'ok': False, 'detail': str(e)}
@@ -1415,7 +1531,7 @@ def handle_rpc(req):
 
     if op == 'mobile_list':
         try:
-            return {'ok': True, 'data': _mobile_list(fids)}
+            return {'ok': True, 'data': _mobile_list(fids, username, is_admin)}
         except Exception as e:
             return {'ok': False, 'detail': str(e)}
 
@@ -1430,7 +1546,7 @@ def handle_rpc(req):
 
     if op == 'mobile_rename':
         try:
-            _mobile_rename(req.get('id'), req.get('label'), fids)
+            _mobile_rename(req.get('id'), req.get('label'), fids, username, is_admin)
             return {'ok': True}
         except PermissionError as e:
             return {'ok': False, 'status': 403, 'detail': str(e)}
@@ -1457,7 +1573,7 @@ def handle_rpc(req):
 
     if op == 'mobile_revoke':
         try:
-            _mobile_revoke(req.get('id'), fids)
+            _mobile_revoke(req.get('id'), fids, username, is_admin)
             return {'ok': True}
         except PermissionError as e:
             return {'ok': False, 'status': 403, 'detail': str(e)}
@@ -1472,11 +1588,14 @@ def handle_rpc(req):
             return {'ok': False, 'detail': '仅管理员可手动触发备份'}
         import subprocess
         try:
-            proc = subprocess.run(['/usr/local/sbin/smartrealm-backup.sh'], capture_output=True, text=True, timeout=30)
+            # 交给独立的备份单元执行：notifier 自身的沙箱读不全也写不了备份所需目录。
+            proc = subprocess.run(['systemctl', 'start', 'smartrealm-backup.service'], capture_output=True, text=True, timeout=30)
             if proc.returncode != 0:
-                return {'ok': False, 'detail': (proc.stderr or proc.stdout or f'exit {proc.returncode}')[:200]}
+                return {'ok': False, 'detail': '备份失败，请查看 journalctl -u smartrealm-backup'}
             meta = _collect_ops_meta(force=True)
             return {'ok': True, 'data': meta['backups']}
+        except subprocess.TimeoutExpired:
+            return {'ok': False, 'detail': '备份仍在后台运行，请稍后刷新查看'}
         except Exception as e:
             return {'ok': False, 'detail': str(e)}
 
@@ -1497,7 +1616,7 @@ def handle_rpc(req):
             return {'ok': False, 'detail': str(e)}
 
     if op == 'vps_billing_get':
-        _, _, sample_clients = eval_all_alerts()
+        sample_clients = eval_all_alerts().clients
         with lock:
             b = get_vps_billing()
         return {'ok': True, 'data': {'config': b, 'cycle': compute_vps_cycle(b, sample_clients)}}
@@ -1524,7 +1643,7 @@ def handle_rpc(req):
                 b['renewalDate'] = patch['renewalDate'].strip()[:16]
             STATE['vpsBilling'] = b
             save_state(STATE)
-        _, _, sample_clients = eval_all_alerts()
+        sample_clients = eval_all_alerts().clients
         return {'ok': True, 'data': {'config': b, 'cycle': compute_vps_cycle(b, sample_clients)}}
 
     if op == 'digest_preview':
@@ -1558,6 +1677,12 @@ def handle_rpc(req):
         if not username:
             return {'ok': False, 'detail': 'missing username'}
         patch = req.get('config') or {}
+        webhook = patch.get('webhookUrl')
+        if isinstance(webhook, str) and webhook.strip() and webhook.strip() != '__CLEAR__':
+            try:
+                smartrealm_sites.validate_public_https(webhook)
+            except ValueError as e:
+                return {'ok': False, 'detail': f'Webhook 地址无效: {e}'}
         with lock:
             entry = ensure_user(username, is_admin=is_admin, fids=fids)
             entry['config'] = merge_config(entry['config'], patch)

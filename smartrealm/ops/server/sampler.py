@@ -1,4 +1,4 @@
-import select,os,time,sqlite3,json,socket,ipaddress,subprocess,shutil,urllib.request,uuid,secrets
+import select,os,sys,time,sqlite3,json,socket,ipaddress,subprocess,shutil,urllib.request,uuid,secrets
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from collections import deque
@@ -149,6 +149,25 @@ def availability(db,net):
         for line in net['lines']:
             line['ok'],line['tests']=stats[line['provider'],line['name']]
 
+# 3X-UI 只在重启时重读客户端名单。“需要重启”写成文件：重启失败、超时或本进程中途退出后仍会继续重试，
+# 否则已吊销的手机凭证会一直有效。
+RELOAD_PENDING=ROOT/'xui-reload.pending'
+RELOAD_EVERY=60
+_last_reload=None
+
+def reload_xui():
+    """有待生效的改动时重启 3X-UI。重启会断开所有人的连接，两次尝试至少间隔 RELOAD_EVERY 秒。"""
+    global _last_reload
+    if not RELOAD_PENDING.exists():return
+    if _last_reload is not None and time.monotonic()-_last_reload<RELOAD_EVERY:return
+    _last_reload=time.monotonic()
+    try:
+        subprocess.run(['docker','restart','smartrealm-3xui'],timeout=40,check=True,stdout=subprocess.DEVNULL)
+    except (OSError,subprocess.SubprocessError) as e:
+        print(f'3X-UI 重启失败，{RELOAD_EVERY} 秒后重试: {e}',file=sys.stderr,flush=True)
+        return
+    RELOAD_PENDING.unlink(missing_ok=True)
+
 def sync_mobile_xui(now):
     """Provision dedicated 3X-UI VLESS UUIDs for active mobile devices and sync real-time online/traffic."""
     try:
@@ -230,6 +249,7 @@ def sync_mobile_xui(now):
                             )
                         need_reload = True
                 if need_reload:
+                    RELOAD_PENDING.touch()  # 必须先于提交落盘
                     settings['clients'] = clients
                     xdb.execute("UPDATE inbounds SET settings=? WHERE id=1", (json.dumps(settings, ensure_ascii=False),))
                     xdb.commit()
@@ -245,10 +265,8 @@ def sync_mobile_xui(now):
                     )
                 mdb.commit()
 
-        if need_reload:
-            subprocess.run(['docker', 'restart', 'smartrealm-3xui'], timeout=20, check=False)
-    except Exception:
-        pass
+    except (sqlite3.Error, OSError, ValueError, TypeError, AttributeError) as e:
+        print(f'手机凭证同步失败: {e!r}', file=sys.stderr, flush=True)
 
 
 def main():
@@ -295,6 +313,7 @@ def main():
         samples.append([now,host['tx'],host['rx']])
         client=account(db,now)
         sync_mobile_xui(now)
+        reload_xui()
         prev=cur
         tmp=ROOT/'sample.tmp'
         tmp.write_text(json.dumps(dict(time=now,host=host,samples=list(samples),clients=client,network=net)))

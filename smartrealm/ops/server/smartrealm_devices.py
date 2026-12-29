@@ -5,11 +5,14 @@ import hmac
 import json
 import os
 import secrets
+import sys
 import threading
 import time
 import uuid
 from pathlib import Path
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+import smartrealm_access
 
 STATIC_DEVICES_FILE = Path("/etc/smartrealm-devices.json")
 STATE_FILE = Path("/var/lib/smartrealm-notifier/devices.json")
@@ -34,6 +37,11 @@ def _clean_text(val, max_len=48):
         return ""
     s = "".join(ch for ch in val.strip() if ch.isprintable())
     return s[:max_len]
+
+
+def _username(val):
+    # 归属比较是逐字比较，用户名不能像展示文本那样截断或清洗。
+    return str(val or "").strip()
 
 
 def _load_static():
@@ -90,7 +98,7 @@ def sync_runtime_registry(state=None):
                     "model": _clean_text(entry.get("model") or "", 48),
                     "source": "static",
                     "createdAt": int(entry.get("createdAt") or 0),
-                    "owner": _clean_text(entry.get("owner") or "", 32),
+                    "owner": _username(entry.get("owner")),
                 }
         for ident, entry in (state.get("devices") or {}).items():
             if isinstance(entry, dict) and entry.get("public") and entry.get("fid"):
@@ -123,8 +131,8 @@ def sync_runtime_registry(state=None):
                 ftmp.write_text(json.dumps(public_view, ensure_ascii=False, indent=2), encoding="utf-8")
                 os.chmod(ftmp, 0o644)
                 ftmp.replace(FOLLOW_REGISTRY)
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"无法更新 {FOLLOW_REGISTRY}: {exc}", file=sys.stderr, flush=True)
         return merged
 
 
@@ -133,15 +141,16 @@ def _prune_tokens(state):
     state["tokens"] = [x for x in (state.get("tokens") or []) if int(x.get("expiresAt") or 0) > t]
 
 
-def list_devices(fids):
+def list_devices(fids, username="", is_admin=False):
     allowed = {str(x) for x in (fids or [])}
+    access = smartrealm_access.directory()
     with _lock:
         state = _load_state()
         _prune_tokens(state)
         merged = sync_runtime_registry(state)
         items = []
         for ident, entry in merged.items():
-            if str(entry.get("fid")) not in allowed:
+            if str(entry.get("fid")) not in allowed or not access.allows(username, is_admin, entry):
                 continue
             items.append({
                 "device": ident[:8],
@@ -153,7 +162,7 @@ def list_devices(fids):
                 "model": entry.get("model") or "",
                 "source": entry.get("source") or "enrolled",
                 "createdAt": int(entry.get("createdAt") or 0),
-                "owner": entry.get("owner") or "",
+                "owner": access.owner(entry) or entry.get("owner") or "",
             })
         items.sort(key=lambda x: (0 if x["source"] == "static" else 1, -x["createdAt"], x["device"]))
         pending = [
@@ -163,16 +172,23 @@ def list_devices(fids):
                 "expiresAt": int(tk.get("expiresAt") or 0),
             }
             for tk in state["tokens"]
-            if str(tk.get("fid")) in allowed
+            if str(tk.get("fid")) in allowed and (is_admin is True or tk.get("username") == username)
         ]
         return {"devices": items, "pendingTokens": pending}
 
 
-def create_pair_token(username, fid, label, fids):
+def create_pair_token(username, fid, label, fids, is_admin=False, owner=""):
+    """签发配对码。设备归属签发人；管理员替成员接入电脑时可用 owner 指定归属人（必须已分配该订阅）。"""
     allowed = {str(x) for x in (fids or [])}
     fid_s = str(fid or "").strip()
     if not fid_s or fid_s not in allowed:
         raise PermissionError("无权为该订阅生成配对码")
+    owner_s = _username(owner) or _username(username)
+    if owner_s != _username(username):
+        if is_admin is not True:
+            raise PermissionError("仅管理员可为其他成员生成配对码")
+        if owner_s not in smartrealm_access.directory().members.get(fid_s, ()):
+            raise ValueError("该成员未分配此订阅，无法作为设备归属人")
     label_s = _clean_text(label or "", 32)
     with _lock:
         state = _load_state()
@@ -181,7 +197,8 @@ def create_pair_token(username, fid, label, fids):
         fid_count = sum(1 for e in merged.values() if str(e.get("fid")) == fid_s)
         if fid_count >= MAX_DEVICES_PER_FID:
             raise ValueError(f"单订阅最多接入 {MAX_DEVICES_PER_FID} 台设备")
-        user_tokens = [x for x in state["tokens"] if x.get("username") == username]
+        _check_user_device_quota(owner_s, merged)
+        user_tokens = [x for x in state["tokens"] if x.get("username") == owner_s]
         if len(user_tokens) >= MAX_TOKENS_PER_USER:
             # Drop oldest token for this user
             oldest = min(user_tokens, key=lambda x: x.get("expiresAt", 0))
@@ -192,7 +209,7 @@ def create_pair_token(username, fid, label, fids):
             "token": token,
             "fid": fid_s,
             "label": label_s,
-            "username": _clean_text(username or "", 32),
+            "username": owner_s,
             "createdAt": _now(),
             "expiresAt": exp,
         })
@@ -232,21 +249,22 @@ def enroll_device(token, public_b64, hostname="", os_name="", arch="", label="",
 
         fid_s = str(matched["fid"])
         merged = sync_runtime_registry(state)
-        fid_count = sum(1 for e in merged.values() if str(e.get("fid")) == fid_s)
-        if fid_count >= MAX_DEVICES_PER_FID:
-            raise ValueError(f"该订阅已达最大设备上限 ({MAX_DEVICES_PER_FID})")
-
-        # Consume single-use token
-        state["tokens"].remove(matched)
+        access = smartrealm_access.directory()
+        # 签发配对码后可能刚好改过名，按现用名登记。
+        owner = access.owner({"owner": _username(matched.get("username"))})
+        if not owner:
+            raise ValueError("暂时无法核对归属账号，请稍后重试")
         mid_clean = _clean_text(machine_id or "", 32)
         host_clean = _clean_text(hostname or "", 48)
         os_clean = _clean_text(os_name or "linux", 24)
         user_clean = _clean_text(os_user or "", 64)
         # Deduplicate: if the exact same physical machine (same machineId, or same host+os+osUser)
         # re-enrolls under the same subscription, reuse its UUID slot in-place (zero zombie duplicates!).
+        # machineId/hostname are self-reported and visible to others, so a slot is only reused for its own owner;
+        # otherwise a co-member of the subscription could replace someone else's device key.
         ident = None
         for existing_id, existing in (state.get("devices") or {}).items():
-            if str(existing.get("fid")) != fid_s:
+            if str(existing.get("fid")) != fid_s or access.owner(existing) != owner:
                 continue
             if mid_clean and existing.get("machineId") == mid_clean:
                 ident = existing_id
@@ -255,7 +273,12 @@ def enroll_device(token, public_b64, hostname="", os_name="", arch="", label="",
                 ident = existing_id
                 break
         if ident is None:
+            if sum(1 for e in merged.values() if str(e.get("fid")) == fid_s) >= MAX_DEVICES_PER_FID:
+                raise ValueError(f"该订阅已达最大设备上限 ({MAX_DEVICES_PER_FID})")
+            _check_user_device_quota(owner, merged)
             ident = str(uuid.uuid4())
+        # Consume single-use token
+        state["tokens"].remove(matched)
         prev_entry = (state.get("devices") or {}).get(ident) or {}
         final_label = _clean_text(label or matched.get("label") or prev_entry.get("label") or host_clean or f"设备 {ident[:6]}", 32)
         state["devices"][ident] = {
@@ -270,7 +293,7 @@ def enroll_device(token, public_b64, hostname="", os_name="", arch="", label="",
             "machineId": mid_clean or prev_entry.get("machineId", ""),
             "agentVersion": _clean_text(agent_version or "", 24),
             "createdAt": prev_entry.get("createdAt") or _now(),
-            "owner": _clean_text(matched.get("username") or prev_entry.get("owner") or "", 32),
+            "owner": owner,
         }
         _save_state(state)
         sync_runtime_registry(state)
@@ -282,8 +305,13 @@ def enroll_device(token, public_b64, hostname="", os_name="", arch="", label="",
         }
 
 
-def revoke_device(short_id, fids):
+def revoke_device(short_id, fids, username="", is_admin=False):
     allowed = {str(x) for x in (fids or [])}
+    access = smartrealm_access.directory()
+
+    def permitted(entry):
+        return str(entry.get("fid")) in allowed and access.allows(username, is_admin, entry)
+
     sid = _clean_text(short_id or "", 40)
     if not sid:
         raise ValueError("缺少设备 ID")
@@ -291,13 +319,13 @@ def revoke_device(short_id, fids):
         state = _load_state()
         target_id = None
         for ident, entry in (state.get("devices") or {}).items():
-            if (ident == sid or ident[:8] == sid) and str(entry.get("fid")) in allowed:
+            if (ident == sid or ident[:8] == sid) and permitted(entry):
                 target_id = ident
                 break
         if not target_id:
             # Allow removing offline/legacy static devices via revokedStatic tombstone
             for ident, entry in _load_static().items():
-                if (ident == sid or ident[:8] == sid) and str(entry.get("fid")) in allowed:
+                if (ident == sid or ident[:8] == sid) and permitted(entry):
                     rev_list = state.setdefault("revokedStatic", [])
                     if ident not in rev_list:
                         rev_list.append(ident)
@@ -379,51 +407,68 @@ def sign_device_sub_url(dev_id, fid, username, filename, ttl=7 * 86400):
     )
 
 
-def _check_user_device_quota(fid_s, fallback_owner, merged):
+def _check_user_device_quota(owner, merged):
+    """按归属人核对 users.max_devices（0 = 不限；管理员不受限）。数据库读不到时不拦截配对，只记录日志。"""
     import sqlite3
     from contextlib import closing
-    if not MMW_DB_PATH.exists():
+    if not owner or not MMW_DB_PATH.exists():
         return
     try:
         with closing(sqlite3.connect(f"file:{MMW_DB_PATH}?mode=ro", uri=True, timeout=2)) as db:
-            # Resolve subscription owner (prefer non-admin assigned member)
-            row = db.execute(
-                "SELECT u.username FROM user_subscriptions us JOIN users u ON u.username=us.username "
-                "WHERE us.subscription_id=? ORDER BY (u.role = 'admin') ASC LIMIT 1",
-                (int(fid_s),),
-            ).fetchone()
-            owner = (row[0] if row and row[0] else str(fallback_owner or "").strip())
-            if not owner:
+            row = db.execute("SELECT COALESCE(max_devices, 5), role FROM users WHERE username=?", (owner,)).fetchone()
+            if not row or row[1] == "admin" or int(row[0] or 0) <= 0:
                 return
-            prow = db.execute(
-                "SELECT COALESCE(max_devices, 5) FROM users WHERE username=?",
-                (owner,),
-            ).fetchone()
-            if not prow:
-                return
-            max_dev = int(prow[0] or 0)
-            if max_dev <= 0:
-                return
-            now_ts = int(time.time())
-            mob_cnt = db.execute(
+            max_dev = int(row[0])
+            mobile = db.execute(
                 "SELECT COUNT(*) FROM mobile_devices WHERE owner=? AND revoked=0 AND id NOT LIKE 'auto-%' "
                 "AND (status != 'pending' OR expires_at = 0 OR expires_at > ?)",
-                (owner, now_ts),
+                (owner, _now()),
             ).fetchone()[0]
-            # Count desktop devices belonging to this owner (matching owner or any fid assigned to owner)
-            fids_owned = {
-                str(r[0]) for r in db.execute("SELECT subscription_id FROM user_subscriptions WHERE username=?", (owner,)).fetchall()
-            }
-            desk_cnt = 0
-            for e in merged.values():
-                efid = str(e.get("fid") or "")
-                eown = str(e.get("owner") or "")
-                if (fids_owned and efid in fids_owned) or (not fids_owned and eown == owner):
-                    desk_cnt += 1
-            total = int(mob_cnt) + int(desk_cnt)
-            if total >= max_dev:
-                raise ValueError(f"已达到该账号授权设备上限（{total} / {max_dev} 台），请先吊销闲置设备或联系管理员扩容")
-    except ValueError:
-        raise
-    except Exception:
+    except (sqlite3.Error, ValueError) as exc:
+        print(f"设备配额核对失败，已跳过: {exc}", file=sys.stderr, flush=True)
         return
+    access = smartrealm_access.directory()
+    total = int(mobile) + sum(1 for e in merged.values() if access.owner(e) == owner)
+    if total >= max_dev:
+        raise ValueError(f"已达到该账号授权设备上限（{total} / {max_dev} 台），请先吊销闲置设备或联系管理员扩容")
+
+
+def set_owner(ident, username):
+    """把已登记设备改归某个成员（运维命令使用）。"""
+    username = _username(username)
+    with _lock:
+        state = _load_state()
+        entry = state["devices"].get(ident)
+        if entry is None:
+            raise ValueError("未找到已登记设备（静态设备请直接修改 /etc/smartrealm-devices.json 的 owner）")
+        if username not in smartrealm_access.directory().members.get(str(entry.get("fid")), ()):
+            raise ValueError("该成员未分配此设备所在的订阅")
+        entry["owner"] = username
+        _save_state(state)
+        sync_runtime_registry(state)
+
+
+def main(argv):
+    """运维命令：owners 列出归属；set-owner <完整设备ID> <用户名> 改归属。
+
+    set-owner 会改写 notifier 的状态文件，请先停止 smartrealm-notifier。
+    """
+    if argv[1:] == ["owners"]:
+        access = smartrealm_access.directory()
+        merged = {**{i: e for i, e in _load_static().items() if isinstance(e, dict)}, **_load_state()["devices"]}
+        for ident, entry in sorted(merged.items(), key=lambda kv: (str(kv[1].get("fid")), kv[0])):
+            members = access.members.get(str(entry.get("fid")), [])
+            owner = access.owner(entry)
+            note = "" if owner in members else "  <- 归属人未分配该订阅，订阅成员看不到此设备"
+            print(f"{ident}  订阅={entry.get('fid')}  归属={owner or '(无)'}  成员={','.join(members) or '(无)'}  {entry.get('label') or ''}{note}")
+        return 0
+    if len(argv) == 4 and argv[1] == "set-owner":
+        set_owner(argv[2], argv[3])
+        print("OK")
+        return 0
+    print(main.__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

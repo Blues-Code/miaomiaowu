@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Unified one-command SmartRealm Agent release pipeline:
+# 0. Check & offline-sign the core asset manifest (sign-core.sh; stops for approval when core assets changed)
 # 1. Sync & validate CHANGELOG.md / releases.json
 # 2. Run Go unit tests & agent-ui TypeScript/Vite build
 # 3. Cross-compile 5 platform binaries & package signed macOS DMGs + Windows Setup.exe
 # 4. Generate SHA256SUMS.txt + offline Ed25519 signature & verify against embedded pubkey
-# 5. Atomic publish to primary VPS (/srv/smartrealm-releases + agent_publish + /srv/smartrealm-agent symlink + /srv/smartrealm-core installers)
+# 5. Atomic publish to primary VPS (/srv/smartrealm-releases + agent_publish + /srv/smartrealm-agent symlink + /srv/smartrealm-core installers);
+#    the replaced copy of the same version is kept as /srv/smartrealm-releases/.prev-<version>
 # 6. Auto-prune old releases on primary VPS (keeps KEEP_RELEASES newest + active/previous) to prevent disk exhaustion
 # 7. Atomic sync hot-update bundle + installers to CN mirror (when SR_CN_SSH_HOST is set)
 # 8. End-to-end live HTTPS verification on both mirrors
@@ -33,6 +35,9 @@ PUBLISH_ACTOR="${SR_PUBLISH_ACTOR:-admin}"
 VERSION="v$(awk '/^[[:space:]]*agentVersion[[:space:]]*=/{gsub(/"/,"",$3); print $3; exit}' "$AGENT_DIR/main.go")"
 [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid agentVersion: $VERSION" >&2; exit 2; }
 [ -f "$SIGNING_KEY" ] || { echo "Offline Ed25519 signing key missing: $SIGNING_KEY" >&2; exit 1; }
+
+echo "=== [0/7] Check & sign core asset manifest ==="
+bash "$SCRIPT_DIR/sign-core.sh"
 
 echo "=== [1/7] Sync changelog & run Go unit tests ($VERSION) ==="
 node "$AGENT_DIR/scripts/sync-changelog.mjs"
@@ -70,60 +75,29 @@ if tar --help 2>&1 | grep -q -- '--no-mac-metadata'; then
 fi
 
 echo "=== [5/7] Publish $VERSION + installers to primary ($SSH_HOST) & prune old releases (keep $KEEP_RELEASES) ==="
+# release_publish.py verifies the upload before touching the live version and restores it if anything fails.
+PUBLISHER="$(base64 < "$SCRIPT_DIR/server/release_publish.py" | tr -d '\n')"
 (
   cd "$DIST_DIR"
   COPYFILE_DISABLE=1 tar "${TAR_CREATE_FLAGS[@]}" -czf - smartrealm-agent-* smartrealm-app-darwin-*.tar.gz install.sh install.ps1 upgrade.sh upgrade.ps1 release-notes.json SHA256SUMS.txt SHA256SUMS.txt.sig
-) | ssh -T "$SSH_HOST" "set -eu
-  install -d -m 755 /srv/smartrealm-releases
-  cd /srv/smartrealm-releases
-  rm -rf '$VERSION' .cand-'$VERSION'-*
-  tmp=\$(mktemp -d .cand-'$VERSION'-XXXXXXXX)
-  tar --no-same-owner -xzf - -C \"\$tmp\"
-  (cd \"\$tmp\"; sha256sum --check --strict SHA256SUMS.txt)
-  chmod 755 \"\$tmp\"
-  chmod 644 \"\$tmp\"/*
-  mv -Tn \"\$tmp\" '$VERSION'
-  python3 - <<'PY'
-import pathlib, shutil, sys
-sys.path.insert(0, '/usr/local/lib')
-import agent_releases
-st = agent_releases.state()
-if st.get('active') != '$VERSION':
-    res = agent_releases.manage({'username': '$PUBLISH_ACTOR', 'is_admin': True}, {'action': 'agent_publish', 'version': '$VERSION', 'revision': st['revision']})
-    print('PRIMARY_ACTIVATE:', res.get('active'), 'prev:', res.get('previous'))
-else:
-    print('PRIMARY_ALREADY_ACTIVE:', '$VERSION')
-st2 = agent_releases.state()
-protected = {st2.get('active'), st2.get('previous')}
-root = pathlib.Path('/srv/smartrealm-releases')
-def ver_key(p):
-    out = []
-    for x in p.name.lstrip('v').split('.'):
-        try: out.append(int(x))
-        except: out.append(0)
-    return tuple(out)
-dirs = sorted([p for p in root.iterdir() if p.is_dir() and p.name.startswith('v')], key=ver_key, reverse=True)
-keep = set(p.name for p in dirs[:int('$KEEP_RELEASES')]) | {x for x in protected if x}
-pruned = []
-for p in dirs:
-    if p.name not in keep:
-        shutil.rmtree(p)
-        pruned.append(p.name)
-if pruned:
-    print('PRUNED_OLD_RELEASES:', pruned)
-PY
-  ln -sfn '/srv/smartrealm-releases/$VERSION' /srv/smartrealm-agent
-"
+) | ssh -T "$SSH_HOST" "python3 -c \"import base64;exec(base64.b64decode('$PUBLISHER'))\" '$VERSION' --actor '$PUBLISH_ACTOR' --keep '$KEEP_RELEASES'"
+
+# Unpack next to the live files and rename into place, so an interrupted upload never leaves a truncated installer.
+INSTALL_CORE_APPS='install -d -m 755 /srv/smartrealm-core
+  rm -rf /srv/smartrealm-core/.upload
+  mkdir /srv/smartrealm-core/.upload
+  tar --no-same-owner -xzf - -C /srv/smartrealm-core/.upload
+  chmod 644 /srv/smartrealm-core/.upload/*
+  chmod 755 /srv/smartrealm-core/.upload/CloudRealm-Windows-x64.exe
+  mv -f /srv/smartrealm-core/.upload/* /srv/smartrealm-core/
+  rmdir /srv/smartrealm-core/.upload'
 
 # Sync desktop DMG & Windows Setup installers to primary /srv/smartrealm-core
 (
   cd "$APPS_DIR"
   COPYFILE_DISABLE=1 tar "${TAR_CREATE_FLAGS[@]}" -czf - CloudRealm-macOS-arm64.dmg CloudRealm-macOS-amd64.dmg CloudRealm-Windows-x64-Setup.exe CloudRealm-Windows-x64.exe
 ) | ssh -T "$SSH_HOST" "set -eu
-  install -d -m 755 /srv/smartrealm-core
-  tar --no-same-owner -xzf - -C /srv/smartrealm-core
-  chmod 644 /srv/smartrealm-core/CloudRealm-macOS-*.dmg /srv/smartrealm-core/CloudRealm-Windows-x64-Setup.exe
-  chmod 755 /srv/smartrealm-core/CloudRealm-Windows-x64.exe
+  $INSTALL_CORE_APPS
   chown -R caddy:caddy /srv/smartrealm-core 2>/dev/null || true
 "
 
@@ -153,7 +127,7 @@ if [ -n "$CN_SSH_HOST" ]; then
     chmod 644 /srv/smartrealm-agent.next/*
     rm -rf /srv/smartrealm-agent.prev
     if [ -d /srv/smartrealm-agent ]; then mv /srv/smartrealm-agent /srv/smartrealm-agent.prev; fi
-    mv /srv/smartrealm-agent.next /srv/smartrealm-agent
+    mv /srv/smartrealm-agent.next /srv/smartrealm-agent || { mv /srv/smartrealm-agent.prev /srv/smartrealm-agent; exit 1; }
     chown -R caddy:caddy /srv/smartrealm-agent 2>/dev/null || true
   " \
     smartrealm-agent-darwin-arm64 smartrealm-agent-darwin-amd64 \
@@ -163,10 +137,7 @@ if [ -n "$CN_SSH_HOST" ]; then
     install.sh install.ps1 upgrade.sh upgrade.ps1 release-notes.json SHA256SUMS.txt SHA256SUMS.txt.sig
   sleep 2
   ssh_tar_retry "$APPS_DIR" "set -eu
-    install -d -m 755 /srv/smartrealm-core
-    tar --no-same-owner -xzf - -C /srv/smartrealm-core
-    chmod 644 /srv/smartrealm-core/CloudRealm-macOS-*.dmg /srv/smartrealm-core/CloudRealm-Windows-x64-Setup.exe
-    chmod 755 /srv/smartrealm-core/CloudRealm-Windows-x64.exe
+    $INSTALL_CORE_APPS
     chown -R caddy:caddy /srv/smartrealm-core 2>/dev/null || true
   " CloudRealm-macOS-arm64.dmg CloudRealm-macOS-amd64.dmg CloudRealm-Windows-x64-Setup.exe CloudRealm-Windows-x64.exe
 else

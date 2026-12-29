@@ -1,0 +1,249 @@
+"""总览服务：设备归属隔离、networkBest、组网密钥限流、实时连接请求、入站连接上限。"""
+import base64
+import json
+import socket
+import threading
+import time
+from unittest import main
+from unittest.mock import patch
+
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from testkit import Sandbox
+
+FILES = [{'id': 1, 'filename': 'shared'}]
+
+
+def ident(n):
+    return f'{n:08d}-0000-4000-8000-000000000000'
+
+
+class Overview(Sandbox):
+    def setUp(self):
+        super().setUp()
+        self.ov = self.service('overview')
+        self.keys = {}
+        self.registry = {}
+        self.add(1, 'alice')
+        self.add(2, 'Bob')
+        self.add(3, 'bob')
+        self.add(4, '')
+
+    def add(self, n, owner, fid='1'):
+        key = Ed25519PrivateKey.generate()
+        pub = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        self.keys[ident(n)] = key
+        self.registry[ident(n)] = dict(fid=fid, owner=owner, public=base64.b64encode(pub).decode(), label=f'pc{n}')
+        (self.root / 'var/lib/smartrealm-monitor/devices.json').write_text(json.dumps(self.registry))
+
+    def online(self, n, **kw):
+        self.ov.reports[ident(n)] = dict(dict(device=ident(n)[:8], time=int(time.time()), received=int(time.time()),
+                                              ip='198.51.100.1', node='A', routes=['A', 'B'], delay=50), **kw)
+
+    def send(self, n, source='', **msg):
+        raw = json.dumps(dict(msg, device=ident(n), time=int(time.time()))).encode()
+        return json.loads(self.ov.control(raw, base64.b64encode(self.keys[ident(n)].sign(raw)), source))
+
+    def who(self, name, admin=False):
+        return dict(username=name, is_admin=admin)
+
+    # ---- 归属 ----
+    def test_member_only_reaches_own_devices(self):
+        for n in (1, 2, 3, 4):
+            self.online(n)
+        self.assertEqual(self.ov.enqueue(dict(action='startRemote', device=ident(1)), FILES, self.who('alice')), 202)
+        for n in (2, 3, 4):
+            for action in ('startRemote', 'select', 'upgrade', 'refreshSub', 'addGuardDomain'):
+                with self.assertRaises(PermissionError):
+                    self.ov.enqueue(dict(action=action, device=ident(n), node='A'), FILES, self.who('alice'))
+            with self.assertRaises(PermissionError):
+                self.ov.save_alias(self.who('alice'), FILES, dict(device=ident(n), alias='x'))
+            with self.assertRaises(PermissionError):
+                self.ov.issue_web_remote_ticket(self.who('alice'), FILES, dict(device=ident(n)))
+        self.assertEqual(self.ov.enqueue(dict(action='startRemote', device=ident(2)), FILES, self.who('boss', True)), 202)
+
+    def test_usernames_differing_in_case_are_different_people(self):
+        self.assertEqual(set(self.ov.owned_devices(self.who('Bob'), FILES)), {ident(2)})
+        self.assertEqual(set(self.ov.owned_devices(self.who('bob'), FILES)), {ident(3)})
+
+    def test_rename_keeps_access(self):
+        self.sql("""UPDATE users SET username='carol' WHERE username='alice';
+                    UPDATE user_subscriptions SET username='carol' WHERE username='alice';
+                    INSERT INTO username_renames VALUES('alice','carol',5)""")
+        self.assertEqual(set(self.ov.owned_devices(self.who('carol'), FILES)), {ident(1)})
+        self.assertEqual(self.ov.owned_devices(self.who('alice'), FILES), {})
+
+    def test_ownerless_device(self):
+        # 订阅 1 有多人：没有归属记录的设备只有管理员能碰；订阅 2 只有 alice 一人，沿用旧行为。
+        self.add(5, '', fid='2')
+        files = FILES + [{'id': 2, 'filename': 'solo'}]
+        self.assertEqual(set(self.ov.owned_devices(self.who('alice'), files)), {ident(1), ident(5)})
+        self.assertEqual(len(self.ov.owned_devices(self.who('boss', True), files)), 5)
+
+    def test_admin_does_not_count_as_another_member(self):
+        self.add(5, '', fid='2')
+        self.sql("INSERT INTO user_subscriptions VALUES('boss',2)")
+        files = FILES + [{'id': 2, 'filename': 'solo'}]
+        self.assertEqual(set(self.ov.owned_devices(self.who('alice'), files)), {ident(1), ident(5)})
+
+    def test_unreadable_database_denies_members(self):
+        self.traffic.write_bytes(b'not a database' * 100)
+        self.assertEqual(self.ov.owned_devices(self.who('alice'), FILES), {})
+        self.assertEqual(len(self.ov.owned_devices(self.who('boss', True), FILES)), 4)
+
+    def test_panel_hides_other_members_devices(self):
+        data = dict(clients={'1': dict(devices=[])}, time=1, network={}, host=dict(services={}), samples=[])
+        with patch.object(self.ov, 'cert_info', return_value={}):
+            seen = self.ov.visible(data, self.who('alice'), FILES)
+        self.assertEqual([d['device'] for d in seen['clients']['1']['devices']], [ident(1)[:8]])
+
+    def test_peers_need_the_exact_same_owner(self):
+        self.add(6, 'Bob')
+        peers = lambda n: {p['deviceId'] for p in self.send(n, kind='peersRemote')['peers']}
+        self.assertEqual(peers(2), {ident(2), ident(6)})
+        self.assertEqual(peers(3), {ident(3)})
+        self.assertEqual(peers(4), set())
+        self.assertEqual(self.send(2, kind='peerStartRemote', targetDevice=ident(6)), {'ok': True})
+        with self.assertRaises(PermissionError):
+            self.send(3, kind='peerStartRemote', targetDevice=ident(2))
+        self.assertNotIn(ident(2), self.ov.jobs)
+
+    # ---- networkBest ----
+    def test_network_best_round_trip(self):
+        self.online(1, strategy='native')
+        self.assertEqual(self.send(1, source='10.0.0.1, 198.51.100.7', kind='networkBest', node='A', ms=42.5), {})
+        best = self.ov.network_best('1', '198.51.100.7', self.registry)
+        self.assertEqual((best['node'], best['ms']), ('A', 42))
+        self.assertEqual(self.ov.network_best('1', '198.51.100.8', self.registry), {})
+
+    def test_network_best_falls_back_to_reported_entry(self):
+        self.online(1, strategy='scored')
+        with patch.object(self.ov, 'load_access_link', return_value={'source': '198.51.100.7'}):
+            self.assertEqual(self.ov.network_best('1', '198.51.100.7', self.registry)['node'], 'A')
+
+    def test_trusted_source(self):
+        self.assertTrue(self.ov._is_trusted_source(self.ov.ops.TARGET))
+        self.assertFalse(self.ov._is_trusted_source(self.ov.ops.TARGET + ', 198.51.100.7'))
+
+    # ---- 组网密钥 ----
+    def test_slow_mesh_key_does_not_block_others(self):
+        entered, release = threading.Event(), threading.Event()
+
+        def slow(payload, timeout=0):
+            entered.set()
+            release.wait(5)
+            return dict(ok=True, serverUrl='https://mesh', authKey='k')
+        with patch.object(self.ov, 'notify_rpc', slow):
+            t = threading.Thread(target=self.send, args=(1,), kwargs=dict(kind='meshKey'))
+            t.start()
+            self.assertTrue(entered.wait(2))
+            began = time.monotonic()
+            self.send(2, kind='peersRemote')
+            self.assertLess(time.monotonic() - began, 1)
+            with self.assertRaises(self.ov.Reject) as second:
+                self.send(1, kind='meshKey')
+            self.assertEqual(second.exception.code, 429)
+            release.set()
+            t.join()
+
+    def test_mesh_key_rate_limit(self):
+        with patch.object(self.ov, 'notify_rpc', return_value=dict(ok=True, serverUrl='u', authKey='k')) as rpc:
+            for _ in range(self.ov.MESH_KEY_LIMIT):
+                self.send(1, kind='meshKey')
+            with self.assertRaises(self.ov.Reject):
+                self.send(1, kind='meshKey')
+            self.send(2, kind='meshKey')
+        self.assertEqual(rpc.call_count, self.ov.MESH_KEY_LIMIT + 1)
+
+    # ---- 实时连接 ----
+    def test_unrequested_connection_reports_are_dropped(self):
+        for i in range(5):
+            self.send(1, kind='connections', id=f'fake{i}', data={'x': 'y'})
+        self.assertEqual(self.ov.conn_waits, {})
+        self.online(1)
+        got = []
+        t = threading.Thread(target=lambda: got.append(self.ov.live_connections(ident(1))))
+        t.start()
+        job = self.send(1, kind='wait')
+        self.assertEqual(job['action'], 'connections')
+        self.send(2, kind='connections', id=job['id'], data={'from': 'someone else'})
+        self.send(1, kind='connections', id=job['id'], data={'from': 'me'})
+        t.join(5)
+        self.assertEqual(got, [{'from': 'me'}])
+        self.assertEqual(self.ov.conn_waits, {})
+
+    # ---- 定时上报 ----
+    def test_monitor_snapshot_names_the_owner(self):
+        self.online(1, ip='198.51.100.99')
+        report = self.ov.monitor_snapshot()
+        self.assertEqual([(a['owner'], a['key']) for a in report['devices']], [('alice', 'device-exit:' + ident(1))])
+
+
+class Connections(Sandbox):
+    def setUp(self):
+        super().setUp()
+        self.ov = self.service('overview')
+
+    def serve(self):
+        srv = self.ov.OverviewServer(('127.0.0.1', 0), self.ov.Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        return srv.server_address
+
+    def open(self, address, sent=b''):
+        s = socket.create_connection(address, timeout=5)
+        self.addCleanup(s.close)
+        s.sendall(sent)
+        return s
+
+    BODY = b'POST /api/smartrealm/overview HTTP/1.1\r\nHost: x\r\nX-SR-Signature: x\r\nContent-Length: 100\r\n%b\r\nabc'
+
+    def test_stalled_and_dripping_bodies_are_cut_off(self):
+        self.ov.BODY_SECONDS = 1
+        address = self.serve()
+        s = self.open(address, self.BODY % b'')
+        began = time.monotonic()
+        for _ in range(3):  # 每次都有新数据，单次读取不会超时，只能靠总时限
+            time.sleep(0.3)
+            s.sendall(b'x')
+        self.assertIn(b' 408 ', s.recv(200))
+        self.assertLess(time.monotonic() - began, 3)
+        self.assertEqual(self.ov.bodies, {})
+
+    def test_idle_connection_times_out(self):
+        self.ov.Handler.timeout = 0.5
+        self.assertEqual(self.open(self.serve(), b'POST /api').recv(100), b'')
+
+    def test_one_client_cannot_take_every_slot(self):
+        self.ov.BODY_PER_CLIENT = 2
+        address = self.serve()
+        held = [self.open(address, self.BODY % b'X-Forwarded-For: 198.51.100.7\r\n') for _ in range(2)]
+        time.sleep(0.3)
+        self.assertIn(b' 429 ', self.open(address, self.BODY % b'X-Forwarded-For: 198.51.100.7\r\n').recv(100))
+        other = self.open(address, b'POST /nope HTTP/1.1\r\nX-Forwarded-For: 198.51.100.8\r\n\r\n')
+        self.assertIn(b' 404 ', other.recv(100))
+        self.assertEqual(len(held), 2)
+
+    def test_connection_cap(self):
+        self.ov.MAX_CONNECTIONS = 3
+        address = self.serve()
+        held = [self.open(address) for _ in range(3)]
+        time.sleep(0.3)
+        self.assertIn(b' 503 ', self.open(address).recv(100))
+        held[0].close()
+        time.sleep(0.3)
+        self.assertIn(b' 404 ', self.open(address, b'POST /nope HTTP/1.1\r\n\r\n').recv(100))
+
+    def test_core_signature_is_served(self):
+        core = self.root / 'srv/smartrealm-core'
+        (core / 'SHA256SUMS.txt.sig').write_text('sig\n')
+        (core / 'secret').write_text('no')
+        address = self.serve()
+        self.assertIn(b' 200 ', self.open(address, b'GET /agent/core/SHA256SUMS.txt.sig HTTP/1.1\r\n\r\n').recv(100))
+        self.assertIn(b' 404 ', self.open(address, b'GET /agent/core/secret HTTP/1.1\r\n\r\n').recv(100))
+
+
+if __name__ == '__main__':
+    main()

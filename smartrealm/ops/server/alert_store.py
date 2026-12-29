@@ -5,6 +5,12 @@ import sqlite3
 from contextlib import closing
 
 
+# 除 users / sharedWxPusherToken 外的顶层状态（vpsBilling、blockedNodes 等）逐键存这里。
+# 用“附加表”而不提升 user_version：回滚到旧版程序时旧代码仍能打开同一个库。
+_EXTRAS = "CREATE TABLE IF NOT EXISTS extra_state(name TEXT PRIMARY KEY, value TEXT NOT NULL)"
+_CORE = ('users', 'sharedWxPusherToken')
+
+
 def _write(db, state):
     db.execute("INSERT OR REPLACE INTO settings VALUES(1,?)",
                (state['sharedWxPusherToken'],))
@@ -12,6 +18,9 @@ def _write(db, state):
         runtime = {k: v for k, v in entry.items() if k not in ('config', 'logs')}
         db.execute("INSERT OR REPLACE INTO alert_users VALUES(?,?,?)",
                    (name, json.dumps(entry['config']), json.dumps(runtime)))
+    for name, value in state.items():
+        if name not in _CORE:
+            db.execute("INSERT OR REPLACE INTO extra_state VALUES(?,?)", (name, json.dumps(value)))
 
 
 def _append(db, name, rec):
@@ -27,7 +36,8 @@ def _read(db, limit=20):
                           (name, limit))
         users[name] = dict(json.loads(runtime), config=json.loads(config),
                            logs=[json.loads(r[0]) for r in rows])
-    return dict(users=users, sharedWxPusherToken=token)
+    extras = {name: json.loads(value) for name, value in db.execute("SELECT name,value FROM extra_state")}
+    return dict(extras, users=users, sharedWxPusherToken=token)
 
 
 def load(path, legacy):
@@ -35,6 +45,9 @@ def load(path, legacy):
     with closing(sqlite3.connect(path)) as db, db:
         db.execute('BEGIN IMMEDIATE')
         version, = db.execute('PRAGMA user_version').fetchone()
+        if version not in (0, 1):
+            raise ValueError('不支持的告警数据库版本')
+        db.execute(_EXTRAS)
         if version == 0:
             state = legacy()
             db.execute("CREATE TABLE settings(id INTEGER PRIMARY KEY, token TEXT NOT NULL)")
@@ -48,8 +61,6 @@ def load(path, legacy):
             if _read(db, -1) != state:
                 raise ValueError('告警迁移比对失败')
             db.execute('PRAGMA user_version=1')
-        elif version != 1:
-            raise ValueError('不支持的告警数据库版本')
         return _read(db)
 
 

@@ -10,11 +10,14 @@ Group=smartrealm-monitor
 StateDirectory=smartrealm-monitor
 StateDirectoryMode=0750
 UMask=0027
+EnvironmentFile=-/etc/smartrealm.env
 ProtectSystem=strict
+# phone credentials: mobile_devices in traffic.db <-> client list in the 3X-UI database
+ReadWritePaths=-/opt/smartrealm-miaomiaowu/data -/data/smartrealm-proxy/3x-ui/db
 ProtectHome=yes
 PrivateTmp=yes
 NoNewPrivileges=yes
-CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_CHOWN CAP_FOWNER
 [Install]
 WantedBy=multi-user.target
 

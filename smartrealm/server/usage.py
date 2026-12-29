@@ -27,34 +27,58 @@ def line(up, down, now):
 HEADING = re.compile(r'Mihomo · 固定出口 192\.0\.2\.10 · 动态全量择快 · ([0-9]{1,4}) 秒探测 / ([0-9]{1,2}) 秒超时(?: · 容差 ([0-9]{1,4}) ms)?')
 BASE = Path(__file__).with_name('pool.js')
 OWNERS = [(1,'alice'),(2,'sr-bob'),(3,'sr-dave'),(4,'sr-carol')]
-DEFAULT = [60,5,0]
+DEFAULT = [60,5,200]  # 与 pool.js 主选路组的 interval / timeout / tolerance 一致
 
 def policy(note):
     m=HEADING.fullmatch(note.partition('\n')[0])
     if not m:
         return None
-    interval,timeout,tolerance=[int(n or 0) for n in m.groups()]
+    interval,timeout,tolerance=[d if n is None else int(n) for n,d in zip(m.groups(),DEFAULT)]
     if 30<=interval<=3600 and 1<=timeout<=20 and 0<=tolerance<=1000:
         return [interval,timeout,tolerance]
+
+# blocked={...} 的内容由 smartrealm-notifier 在服务器上改写，这里只认结构、不认内容。
+PATHS = re.compile(r'^  var paths=\[\],seen=\{\}(?:,blocked=\{([^\n]*?)/\*SR_BLOCKED\*/\})?;$',re.M)
+TIMING = re.compile(r"^  var timing=(\{[^\n]*\})\[exits\[0\]\.name\.split\('-'\)\.pop\(\)\] \|\| \[\d+,\d+,\d+\];\n",re.M)
+FIELDS = (('tolerance:200','tolerance:timing[2]'),
+          ('timeout:5000,interval:60','timeout:timing[1]*1000,interval:timing[0]'))
 
 def render(base,settings):
     if not settings:
         return base
+    if len(PATHS.findall(base))!=1 or any(base.count(a)!=1 for a,_ in FIELDS):
+        raise ValueError('pool.js 结构已变化，找不到探测参数的插入位置')
     # Node names end with the client identifier, independent of the requesting account.
-    line="  var timing="+json.dumps(settings,sort_keys=True)+"[exits[0].name.split('-').pop()] || [60,5,0];\n"
-    return (base.replace('  var paths=[],seen={};',line+'  var paths=[],seen={};')
-                .replace('tolerance:0','tolerance:timing[2]')
-                .replace('timeout:5000,interval:60','timeout:timing[1]*1000,interval:timing[0]'))
+    line="  var timing="+json.dumps(settings,sort_keys=True)+"[exits[0].name.split('-').pop()] || "+json.dumps(DEFAULT,separators=(',',':'))+";\n"
+    text=PATHS.sub(lambda m:line+m[0],base)
+    for a,b in FIELDS:
+        text=text.replace(a,b)
+    return text
+
+def template(text):
+    """去掉本程序写入的探测参数和屏蔽名单，还原成可与 pool.js 比较的模板。
+
+    也能还原旧版 render 写坏的脚本（引用了 timing 却没有插入 var timing）。其余任何改动都会保留，从而被判为人工编辑。
+    """
+    m=TIMING.search(text)
+    if m:
+        try:
+            values=json.loads(m[1]).values()
+        except ValueError:
+            return text
+        if all(isinstance(v,list) and len(v)==3 and all(type(n) is int for n in v) for v in values):
+            text=text[:m.start()]+text[m.end():]
+    for a,b in FIELDS:
+        text=text.replace(b,a)
+    return PATHS.sub('  var paths=[],seen={},blocked={/*SR_BLOCKED*/};',text)
 
 def update_policy(db,settings):
     scripts=db.execute("SELECT id,username,content FROM override_scripts WHERE enabled=1 AND hook='post_fetch' ORDER BY id").fetchall()
     if [(i,u) for i,u,_ in scripts]!=OWNERS or len(set(s for _,_,s in scripts))!=1:
         return False
     old=scripts[0][2]
-    base=BASE.read_text()
-    current=re.search(r'^  var timing=(\{[0-9, ":a-zA-Z\[\]]+\})\[exits',old,re.M)
-    previous=json.loads(current[1]) if current else {}
-    if render(base,previous)!=old:
+    base=BASE.read_text(encoding='utf-8')
+    if template(old)!=template(base):
         return False  # never overwrite a separately edited script
     new=render(base,settings)
     if new!=old:
@@ -77,6 +101,7 @@ def sync(src, dst, action):
                 rows[cid,email]=(up,down)
     missing=[]
     policies={}
+    broken=None
     mode = 'ro' if action=='preview' else 'rw'
     with closing(sqlite3.connect('file:'+dst+'?mode='+mode,uri=True,timeout=2)) as db, db:
         if mode=='rw':
@@ -103,8 +128,13 @@ def sync(src, dst, action):
             if mode=='rw' and new!=old:
                 db.execute('UPDATE subscribe_files SET description=? WHERE id=? AND filename=?',(new,fid,filename))
         if action=='sync' and not missing and all(policies.values()):
-            if not update_policy(db,{k:v for k,v in policies.items() if v!=DEFAULT}):
-                print('Probe policy skipped: template changed',file=sys.stderr)
+            try:
+                if not update_policy(db,{k:v for k,v in policies.items() if v!=DEFAULT}):
+                    print('Probe policy skipped: template changed',file=sys.stderr)
+            except ValueError as exc:
+                broken=exc  # 流量数字照常提交，提交后再报错，让 systemd 记录失败
+    if broken:
+        raise broken
     if missing:
         raise ValueError('unmatched: '+','.join(missing))
 

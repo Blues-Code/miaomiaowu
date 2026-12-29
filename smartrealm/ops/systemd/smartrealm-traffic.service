@@ -3,6 +3,7 @@ Description=Publish per-client 3X-UI counters to Miaomiaowu cards
 After=docker.service
 [Service]
 Type=oneshot
+EnvironmentFile=-/etc/smartrealm.env
 ExecStart=/usr/bin/python3 -IB /opt/smartrealm-miaomiaowu/usage.py sync
 ProtectSystem=strict
 ReadWritePaths=/opt/smartrealm-miaomiaowu/data

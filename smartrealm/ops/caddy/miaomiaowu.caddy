@@ -1,3 +1,17 @@
+# Client timeouts are global in Caddy and cannot be set per site. Merge this into the global options block at the
+# very top of /etc/caddy/Caddyfile, otherwise slow clients can hold connections open without sending anything:
+#
+#	{
+#		servers {
+#			timeouts {
+#				read_header 10s
+#				read_body 60s
+#				idle 5m
+#			}
+#		}
+#	}
+#
+# read_body does not affect WebSockets (/remote-signal) or long polls, whose bodies are sent right away.
 sub.example.com {
 	header {
 		Referrer-Policy "no-referrer"
@@ -18,6 +32,13 @@ sub.example.com {
 		path /assets/*
 		file {path}
 	}
+	# Core assets (mihomo, geo data, desktop installers) with SHA256SUMS.txt + .sig, see ops/sign-core.sh.
+	# Not part of the managed release channel below.
+	handle_path /agent/core/* {
+		root * /srv/smartrealm-core
+		header Cache-Control "no-store"
+		file_server
+	}
 	handle_path /agent/* {
 		@managed file {
 			root /srv/smartrealm-channel/current/files
@@ -34,7 +55,22 @@ sub.example.com {
 		}
 	}
 	handle /api/smartrealm/overview {
-		reverse_proxy 127.0.0.1:18974
+		# The backend serves few connections, so read the whole (small) request here first.
+		request_body {
+			max_size 256KiB
+		}
+		reverse_proxy 127.0.0.1:18974 {
+			request_buffers 256KiB
+		}
+	}
+	# Public remote-desktop signaling + relay (smartrealm-signal.service). The service serves /ws, /relay and
+	# /health at its root, hence handle_path. It limits clients by address and trusts these two headers from
+	# loopback, so both MUST be overwritten here: never pass on what the client sent.
+	handle_path /remote-signal/* {
+		reverse_proxy 127.0.0.1:18985 {
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-For {remote_host}
+		}
 	}
 	handle @panel {
 		header Cache-Control "private, no-store"

@@ -1,11 +1,11 @@
 """Fixed-destination VPS checks. No device, HTTP request or account fields are inputs."""
-import json, re, sqlite3, subprocess, time
+import json, os, re, sqlite3, subprocess, time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 
 ROOT=Path('/var/lib/smartrealm-monitor')
-EXIT='203.0.113.10'
+EXIT=os.environ.get('SR_TARGET_IP','203.0.113.10')
 SITES={
  'Claude':('claude.ai/cdn-cgi/trace','status.claude.com','claude.ai'),
  'ChatGPT':('chatgpt.com/cdn-cgi/trace','status.openai.com',''),
@@ -22,7 +22,7 @@ SITES={
  '文心一言':('yiyan.baidu.com','',''),
  'GitHub':('github.com','www.githubstatus.com',''),
  'Google':('www.gstatic.com/generate_204','status.search.google.com/incidents.json',''),
- 'SmartRealm':('sub.example.com','',''),
+ 'SmartRealm':(os.environ.get('SR_SITE_ORIGIN','https://sub.example.com').split('://')[-1].strip('/'),'',''),
 }
 
 def fetch(path,head=False):

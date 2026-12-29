@@ -1,4 +1,5 @@
 import concurrent.futures
+import http.client
 import ipaddress
 import json
 import os
@@ -120,6 +121,16 @@ def _ensure_user(username):
     return users[username]
 
 
+def is_public_ip(value):
+    """是否为可以主动外连的公网地址。v4 映射、6to4、NAT64 等包裹形式能绕回内网，一律按内网处理。"""
+    ip = ipaddress.ip_address(value)
+    if ip.version == 6 and (
+        ip.ipv4_mapped or ip.sixtofour or ip.teredo or ip in ipaddress.ip_network('64:ff9b::/96')
+    ):
+        return False
+    return ip.is_global and not ip.is_multicast
+
+
 def validate_public_https(raw_url):
     u = urllib.parse.urlparse(raw_url.strip())
     if u.scheme != 'https' or not u.hostname:
@@ -132,8 +143,7 @@ def validate_public_https(raw_url):
         raise ValueError('仅支持标准 HTTPS 443 端口')
     # Reject raw private/non-global IP literals immediately
     try:
-        ip = ipaddress.ip_address(host)
-        if not ip.is_global:
+        if not is_public_ip(host):
             raise ValueError('禁止探测内网或保留 IP')
     except ValueError as e:
         if '禁止' in str(e):
@@ -147,11 +157,40 @@ def validate_public_https(raw_url):
 def _resolve_global_ip(host):
     infos = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
     for family, socktype, proto, _, sockaddr in infos:
-        ip_str = sockaddr[0]
-        ip = ipaddress.ip_address(ip_str)
-        if ip.is_global and not ip.is_multicast:
+        if is_public_ip(sockaddr[0]):
             return family, socktype, proto, sockaddr
     raise ValueError('目标域名未解析到公网 IP')
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """连接到事先解析并核验过的公网 IP；证书仍按域名校验。不再二次解析，避免 DNS 重绑定。"""
+
+    def __init__(self, host, target, timeout):
+        super().__init__(host, 443, timeout=timeout, context=ssl.create_default_context())
+        self._target = target
+
+    def connect(self):
+        family, socktype, proto, sockaddr = self._target
+        raw = socket.socket(family, socktype, proto)
+        try:
+            raw.settimeout(self.timeout)
+            raw.connect(sockaddr)
+            self.sock = self._context.wrap_socket(raw, server_hostname=self.host)
+        except BaseException:
+            raw.close()
+            raise
+
+
+def post_public_https(url, body, headers, timeout=12):
+    """向用户自填的地址发 POST：仅 HTTPS 443、仅公网 IP、不跟随跳转。返回 (状态码, 截断后的正文)。"""
+    _, host, path = validate_public_https(url)
+    conn = _PinnedHTTPSConnection(host, _resolve_global_ip(host), timeout)
+    try:
+        conn.request('POST', path, body=body, headers=headers)
+        resp = conn.getresponse()
+        return resp.status, resp.read(4096).decode('utf-8', errors='replace')
+    finally:
+        conn.close()
 
 
 def probe_one(site):
@@ -229,7 +268,6 @@ def get_payload(username):
     _maybe_auto_refresh(username)
     with _lock:
         entry = _ensure_user(username)
-        now = int(time.time())
         out_results = []
         for s in entry['sites']:
             if not s.get('enabled', True):

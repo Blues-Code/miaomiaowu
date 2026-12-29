@@ -105,6 +105,27 @@ jobs:
         with:
           python-version: '3.12'
 
+      # test_usage.py 与 smartrealm/server 的用例要用 node 执行 pool.js
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install dependencies
+        run: pip install cryptography pyflakes
+
+      # 服务文件不会被普通用例逐行执行到,漏掉的 import 只有静态检查能发现
+      - name: Lint
+        working-directory: smartrealm/ops
+        run: |
+          python -m pyflakes server/*.py
+          for f in *.sh server/*.sh; do bash -n "$f"; done
+
       - name: Test
         working-directory: smartrealm/ops/server
         run: python -m unittest discover -p 'test_*.py'
+
+      - name: Test pool template and legacy services
+        working-directory: smartrealm/server
+        run: |
+          for f in *.cjs; do node "$f"; done
+          for f in test_*.py; do python "$f"; done

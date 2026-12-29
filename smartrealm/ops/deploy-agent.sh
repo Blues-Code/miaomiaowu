@@ -28,12 +28,15 @@ cp -f "$AGENT_DIR/install.ps1" "$OUT_DIR/install.ps1"
 cp -f "$AGENT_DIR/upgrade.sh" "$OUT_DIR/upgrade.sh"
 cp -f "$AGENT_DIR/upgrade.ps1" "$OUT_DIR/upgrade.ps1"
 chmod 644 "$OUT_DIR/install.sh" "$OUT_DIR/install.ps1" "$OUT_DIR/upgrade.sh" "$OUT_DIR/upgrade.ps1"
+# build.sh writes release-notes.json; agents read the signed version number from it.
+FILES=()
+while IFS= read -r f; do FILES+=("$f"); done < <(cd "$OUT_DIR" && ls smartrealm-agent-* install.sh install.ps1 upgrade.sh upgrade.ps1 release-notes.json)
 (
   cd "$OUT_DIR"
   if command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 smartrealm-agent-* install.sh install.ps1 upgrade.sh upgrade.ps1 > SHA256SUMS.txt
+    shasum -a 256 "${FILES[@]}" > SHA256SUMS.txt
   else
-    sha256sum smartrealm-agent-* install.sh install.ps1 upgrade.sh upgrade.ps1 > SHA256SUMS.txt
+    sha256sum "${FILES[@]}" > SHA256SUMS.txt
   fi
 )
 SIGNING_KEY="${SR_SIGNING_KEY:-$HOME/.config/smartrealm-release-signing/release.key}"
@@ -49,25 +52,20 @@ go run "$SCRIPT_DIR/sign-release.go" -verify -pubhex "$EMBEDDED_PUB" -in "$OUT_D
 chmod 644 "$OUT_DIR/SHA256SUMS.txt" "$OUT_DIR/SHA256SUMS.txt.sig"
 echo "Package: $version ($OUT_DIR)"
 if [ "$mode" = --package ]; then exit 0; fi
-if [ "$mode" = --stage ]; then
-  cd "$OUT_DIR"
+bash "$SCRIPT_DIR/sign-core.sh"
+
 TAR_CREATE_FLAGS=(--no-xattrs)
 if tar --help 2>&1 | grep -q -- '--no-mac-metadata'; then
   TAR_CREATE_FLAGS+=(--no-mac-metadata)
 fi
-  COPYFILE_DISABLE=1 tar "${TAR_CREATE_FLAGS[@]}" -czf - smartrealm-agent-* install.sh install.ps1 upgrade.sh upgrade.ps1 SHA256SUMS.txt SHA256SUMS.txt.sig |
-    ssh -T "$SSH_HOST" "set -eu
-      install -d -m 755 /srv/smartrealm-releases
-      install -d -m 2775 -g smartrealm-monitor /srv/smartrealm-channel
-      cd /srv/smartrealm-releases
-      test ! -e '$version'
-      tmp=\$(mktemp -d .candidate-XXXXXXXX)
-      tar --no-same-owner -xzf - -C \"\$tmp\"
-      (cd \"\$tmp\"; sha256sum --check --strict SHA256SUMS.txt)
-      chmod 755 \"\$tmp\"
-      chmod 644 \"\$tmp\"/*
-      mv -Tn \"\$tmp\" '$version'
-      test ! -d \"\$tmp\""
+bundle() {
+  COPYFILE_DISABLE=1 tar "${TAR_CREATE_FLAGS[@]}" -C "$OUT_DIR" -czf - "${FILES[@]}" SHA256SUMS.txt SHA256SUMS.txt.sig
+}
+if [ "$mode" = --stage ]; then
+  PUBLISHER="$(base64 < "$SCRIPT_DIR/server/release_publish.py" | tr -d '\n')"
+  bundle | ssh -T "$SSH_HOST" "set -eu
+    install -d -m 2775 -g smartrealm-monitor /srv/smartrealm-channel
+    python3 -c \"import base64;exec(base64.b64decode('$PUBLISHER'))\" '$version' --stage-only"
   echo "Staged $version (Ed25519 offline-signed). Activate in SmartRealm → 探针管理."
   exit 0
 fi
@@ -77,25 +75,17 @@ if ssh -T "$SSH_HOST" 'test -L /srv/smartrealm-channel/current/files'; then
 fi
 
 echo "=== 3. Atomic publish to $SSH_HOST:$REMOTE_DIR ==="
-TAR="/tmp/smartrealm-agent-release-$$.tgz"
-trap 'rm -f "$TAR"' EXIT
-TAR_CREATE_FLAGS=(--no-xattrs)
-if tar --help 2>&1 | grep -q -- '--no-mac-metadata'; then
-  TAR_CREATE_FLAGS+=(--no-mac-metadata)
-fi
-COPYFILE_DISABLE=1 tar "${TAR_CREATE_FLAGS[@]}" -C "$OUT_DIR" -czf "$TAR" .
-scp -o ConnectTimeout=10 "$TAR" "$SSH_HOST:/tmp/smartrealm-agent-release.tgz"
-ssh -o ConnectTimeout=10 "$SSH_HOST" "
+bundle | ssh -T -o ConnectTimeout=10 "$SSH_HOST" "
   set -e
   rm -rf '${REMOTE_DIR}.next'
   mkdir -p '${REMOTE_DIR}.next'
-  tar -C '${REMOTE_DIR}.next' -xzf /tmp/smartrealm-agent-release.tgz
-  rm -f /tmp/smartrealm-agent-release.tgz
+  tar --no-same-owner -C '${REMOTE_DIR}.next' -xzf -
+  (cd '${REMOTE_DIR}.next'; sha256sum --check --strict SHA256SUMS.txt)
+  chown -R caddy:caddy '${REMOTE_DIR}.next' 2>/dev/null || true
+  chmod 755 '${REMOTE_DIR}.next'
   rm -rf '${REMOTE_DIR}.prev'
   if [ -d '${REMOTE_DIR}' ]; then mv '${REMOTE_DIR}' '${REMOTE_DIR}.prev'; fi
-  mv '${REMOTE_DIR}.next' '${REMOTE_DIR}'
-  chown -R caddy:caddy '${REMOTE_DIR}' 2>/dev/null || true
-  chmod 755 '${REMOTE_DIR}'
+  mv '${REMOTE_DIR}.next' '${REMOTE_DIR}' || { mv '${REMOTE_DIR}.prev' '${REMOTE_DIR}'; exit 1; }
   ls -lh '${REMOTE_DIR}'
 "
 echo "DEPLOY_AGENT_OK"

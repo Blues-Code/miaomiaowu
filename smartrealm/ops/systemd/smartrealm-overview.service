@@ -7,11 +7,14 @@ StateDirectory=smartrealm-scores
 StateDirectoryMode=0700
 UMask=0077
 Group=smartrealm-monitor
+EnvironmentFile=-/etc/smartrealm.env
 ExecStart=/usr/bin/python3 -IB /usr/local/lib/smartrealm-overview.py
 Restart=on-failure
 RestartSec=10
 ProtectSystem=strict
-ReadWritePaths=-/srv/smartrealm-channel
+ReadWritePaths=-/srv/smartrealm-channel -/run/smartrealm-follow
+# 256 HTTP connections (MAX_CONNECTIONS) plus databases and unix sockets
+LimitNOFILE=4096
 ProtectHome=yes
 PrivateTmp=yes
 NoNewPrivileges=yes

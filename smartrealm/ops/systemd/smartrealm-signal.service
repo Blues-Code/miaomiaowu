@@ -10,6 +10,16 @@ Restart=always
 RestartSec=2
 LimitNOFILE=65536
 Environment=SR_SIGNAL_LISTEN=127.0.0.1:18985
+# Device keys written by smartrealm-notifier: the registered key always wins, so nobody can squat a device code.
+# On a host without this file (e.g. a separate signaling server) set SR_DEVICE_REGISTRY= in /etc/smartrealm.env,
+# otherwise no host counts as verified and TURN credentials are never handed out.
+Environment=SR_DEVICE_REGISTRY=/var/lib/smartrealm-monitor/devices.json
+# Per-site settings, read last so they win: SR_SIGNAL_PUBLIC_HOST=<host clients connect to>, SR_TURN_URL,
+# SR_TURN_SECRET; SR_REQUIRE_SIGNED_HOSTS=1 only after every agent has been upgraded.
+EnvironmentFile=-/etc/smartrealm.env
+# Code -> key bindings live in /var/lib/sr-signal; the service refuses to start if they are corrupt.
+StateDirectory=sr-signal
+StateDirectoryMode=0700
 
 [Install]
 WantedBy=multi-user.target

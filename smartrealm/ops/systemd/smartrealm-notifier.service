@@ -11,11 +11,28 @@ Group=smartrealm-monitor
 StateDirectory=smartrealm-notifier
 StateDirectoryMode=0700
 UMask=0077
+# SR_* overrides (SR_TARGET_IP, SR_SITE_ORIGIN, ...), shared by all SmartRealm units
+EnvironmentFile=-/etc/smartrealm.env
 ProtectSystem=strict
+# device registry + notify.sock
+ReadWritePaths=/var/lib/smartrealm-monitor
+# node blocklist: traffic.db (the directory, for -wal/-shm) and the pool.js template
+ReadWritePaths=-/opt/smartrealm-miaomiaowu/data -/opt/smartrealm-miaomiaowu/pool.js
+# public device registry read by the Go server
+ReadWritePaths=-/run/smartrealm-follow
 ProtectHome=yes
 PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
 NoNewPrivileges=yes
-ReadWritePaths=/var/lib/smartrealm-monitor
+# files owned by the container / DynamicUser, chown of sockets and registries
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_CHOWN CAP_FOWNER
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 
 [Install]
 WantedBy=multi-user.target
