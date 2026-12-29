@@ -185,7 +185,8 @@ func (tm *TrafficMonitor) Clear() {
 func classifyMihomoConnection(c mihomoConnItem) (track string, include bool) {
 	hasGuard := false
 	hasSSFP := false
-	hasFast := false
+	hasFastGroup := false
+	hasFastHop := false
 	hasReject := false
 	for _, ch := range c.Chains {
 		switch {
@@ -199,10 +200,14 @@ func classifyMihomoConnection(c mihomoConnItem) (track string, include bool) {
 		case ch == exitGuardGroupName || ch == "SmartRealm":
 			hasGuard = true
 		case ch == fastTrackGroupName:
-			hasFast = true
+			hasFastGroup = true
+		case strings.HasPrefix(ch, "Hop ·"):
+			hasFastHop = true
 		}
 	}
-	if strings.EqualFold(strings.TrimSpace(c.Metadata.Type), "Inner") && !hasGuard && !hasFast {
+	// Internal dialer-proxy outer hops (type=Inner) use bare "Hop · ..." chains to carry outer
+	// residential tunnels — never double-count them as user fast-track requests.
+	if strings.EqualFold(strings.TrimSpace(c.Metadata.Type), "Inner") && !hasGuard && !hasFastGroup {
 		return "", false
 	}
 	if hasReject {
@@ -214,7 +219,7 @@ func classifyMihomoConnection(c mihomoConnItem) (track string, include bool) {
 	if hasGuard {
 		return "guard", true
 	}
-	if hasFast {
+	if hasFastGroup || hasFastHop {
 		return "fast", true
 	}
 	return "direct", true
@@ -948,15 +953,20 @@ func (m *CoreManager) enforceNetworkLockOnConns(
 }
 
 func (m *CoreManager) SampleTrafficMonitorOnce(ctx context.Context) {
-	if m == nil || !m.IsRunning() {
+	if m == nil {
+		return
+	}
+	baseURL, secret, isBuiltin := m.activeMonitorEndpoint()
+	if baseURL == "" {
 		return
 	}
 	m.sampleMu.Lock()
 	defer m.sampleMu.Unlock()
-	if !m.IsRunning() {
+	baseURL, secret, isBuiltin = m.activeMonitorEndpoint()
+	if baseURL == "" {
 		return
 	}
-	raw, code, err := clashRequest(ctx, m.controllerBaseURL(), m.secret, http.MethodGet, "/connections", nil, 2*time.Second)
+	raw, code, err := clashRequest(ctx, baseURL, secret, http.MethodGet, "/connections", nil, 2*time.Second)
 	if err != nil || code != http.StatusOK || len(raw) == 0 {
 		return
 	}
@@ -985,7 +995,11 @@ func (m *CoreManager) SampleTrafficMonitorOnce(ctx context.Context) {
 			m.monitor.IngestConnections(payload.Connections, time.Now().Unix())
 		}
 	}
-	m.enforceNetworkLockOnConns(ctx, payload.Connections, rulesSnap, descendants, resolveDescendantSockets)
+	// Active Network Lock severing & auto-heal run ONLY on the SmartRealm built-in core;
+	// external v2rayN/Clash mode stays 100% read-only telemetry so we never interfere with external proxies.
+	if isBuiltin {
+		m.enforceNetworkLockOnConns(ctx, payload.Connections, rulesSnap, descendants, resolveDescendantSockets)
+	}
 	m.lastSampleAt = time.Now()
 }
 
@@ -1001,7 +1015,7 @@ func (m *CoreManager) StartTrafficMonitorLoop(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-tk.C:
-				if m.IsRunning() && !m.IsCustomProfileActive() {
+				if m.HasActiveMonitorEndpoint() && !m.IsCustomProfileActive() {
 					sCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
 					m.SampleTrafficMonitorOnce(sCtx)
 					cancel()
@@ -1019,7 +1033,7 @@ func (m *CoreManager) TrafficMonitorSnapshot(ctx context.Context) TrafficMonitor
 			Descendants: []DescendantProcessInfo{},
 		}
 	}
-	if m.monitor.IsEnabled() && m.IsRunning() && !m.IsCustomProfileActive() {
+	if m.monitor.IsEnabled() && m.HasActiveMonitorEndpoint() && !m.IsCustomProfileActive() {
 		m.sampleMu.Lock()
 		fresh := time.Since(m.lastSampleAt) < 800*time.Millisecond
 		m.sampleMu.Unlock()

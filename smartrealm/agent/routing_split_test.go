@@ -627,3 +627,54 @@ func TestAutoHealAndRemoteDomainDisposition(t *testing.T) {
 		t.Fatal("expected api.cua.ai protected after remote guard disposition")
 	}
 }
+
+func TestExternalClashReadOnlyTelemetrySampling(t *testing.T) {
+	deleteCount := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			deleteCount++
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/connections" {
+			if r.Header.Get("Authorization") != "Bearer ext-sec" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"connections":[
+				{"id":"ext-1","upload":1024,"download":4096,"chains":["WgetCloud-HK01 → SSFP·Apple","SSFP · Apple","SmartRealm"],"rule":"Match","metadata":{"host":"api.anthropic.com","process":"claude.exe","network":"tcp"}},
+				{"id":"ext-2","upload":2048,"download":8192,"chains":["Hop · WgetCloud-HK01"],"rule":"Match","metadata":{"host":"github.com","process":"git","network":"tcp"}},
+				{"id":"ext-3","upload":512,"download":1024,"chains":["DIRECT"],"rule":"GeoIP","rulePayload":"CN","metadata":{"host":"www.baidu.com","process":"Google Chrome","network":"tcp"}},
+				{"id":"ext-4","upload":100,"download":200,"chains":["Hop · WgetCloud-HK01"],"rule":"Match","metadata":{"host":"eu.i.posthog.com","process":"claude.exe","network":"tcp"}}
+			]}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	mgr := &CoreManager{
+		running: false, // external mode: built-in Mihomo is NOT running
+		monitor: newTrafficMonitor(),
+	}
+	mgr.SetExternalClashEndpoint(srv.URL, "ext-sec")
+	if !mgr.HasActiveMonitorEndpoint() {
+		t.Fatal("expected HasActiveMonitorEndpoint=true when external endpoint is set")
+	}
+
+	mgr.SampleTrafficMonitorOnce(context.Background())
+
+	if deleteCount != 0 {
+		t.Fatalf("external mode MUST be 100%% read-only (expected 0 DELETEs, got %d)", deleteCount)
+	}
+	snap := mgr.monitor.Snapshot()
+	if snap.Summary.Guard != 1 || snap.Summary.Fast != 2 || snap.Summary.Direct != 1 {
+		t.Fatalf("unexpected external telemetry summary: %+v", snap.Summary)
+	}
+
+	mgr.SetExternalClashEndpoint("", "")
+	if mgr.HasActiveMonitorEndpoint() {
+		t.Fatal("expected HasActiveMonitorEndpoint=false after clearing external endpoint")
+	}
+}

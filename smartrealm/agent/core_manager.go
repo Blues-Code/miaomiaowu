@@ -138,9 +138,51 @@ type CoreManager struct {
 	detached         bool
 	stopCh           chan struct{}
 	monitor          *TrafficMonitor
+	extClashURL      string
+	extClashSecret   string
 	autoHealMu       sync.Mutex
 	autoHealLastAt   time.Time
 	autoHealedCount  int
+}
+
+// SetExternalClashEndpoint registers or clears an active external Clash/v2rayN controller URL
+// for read-only domain/app traffic telemetry sampling (never mutates external proxy configs or kills connections).
+func (m *CoreManager) SetExternalClashEndpoint(baseURL, secret string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.extClashURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	m.extClashSecret = strings.TrimSpace(secret)
+	m.mu.Unlock()
+}
+
+func (m *CoreManager) activeMonitorEndpoint() (baseURL, secret string, isBuiltin bool) {
+	if m == nil {
+		return "", "", false
+	}
+	m.mu.Lock()
+	running := m.running
+	cURL := m.ctrlURL
+	cSec := m.secret
+	extURL := m.extClashURL
+	extSec := m.extClashSecret
+	m.mu.Unlock()
+	if running {
+		if cURL == "" {
+			cURL = managedControllerURL
+		}
+		return strings.TrimRight(cURL, "/"), cSec, true
+	}
+	if extURL != "" {
+		return extURL, extSec, false
+	}
+	return "", "", false
+}
+
+func (m *CoreManager) HasActiveMonitorEndpoint() bool {
+	baseURL, _, _ := m.activeMonitorEndpoint()
+	return baseURL != ""
 }
 
 var managedExitIPProbeEndpoints = []struct {

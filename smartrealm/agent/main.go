@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion          = "2.6.30"
+	agentVersion          = "2.6.31"
 	localStatusListenAddr = "127.0.0.1:28931"
 	probeEndpoint         = "https://www.gstatic.com/generate_204"
 	routeSuffix           = " → SmartRealm"
@@ -3890,6 +3890,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 				proxyActive.Store(false)
 				usingBuiltin.Store(false)
 				cfg.runtimeSecret = ""
+				coreMgr.SetExternalClashEndpoint("", "")
 				updateTrayState(trayState{Online: false, ServerURL: cfg.Server})
 				if !loggedStandby {
 					log.Println("no active proxy controller — standby (waiting for subscription auto-pull or manual start)")
@@ -4111,6 +4112,11 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 
 		loggedStandby = false
 		setActiveClashBase(apiBase)
+		if isBuiltin {
+			coreMgr.SetExternalClashEndpoint("", "")
+		} else {
+			coreMgr.SetExternalClashEndpoint(apiBase, cfg.effectiveClashSecret())
+		}
 		proxyActive.Store(true)
 		// Immediately hydrate local desktop UI with live nodes & active route (<20ms)
 		if initSt, rerr := readGroupState(ctx, apiBase, cfg.effectiveClashSecret(), cfg.ProxyGroup); rerr == nil && initSt != nil {
@@ -4684,6 +4690,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		sessionWG.Wait()
 		proxyActive.Store(false)
 		setActiveClashBase("")
+		coreMgr.SetExternalClashEndpoint("", "")
 		updateTrayState(trayState{Online: false, ServerURL: cfg.Server})
 		if cfg.transport != nil {
 			cfg.transport.CloseIdleConnections()
