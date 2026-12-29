@@ -27,9 +27,7 @@ func (m *CoreManager) isManagedCorePath(p string) bool {
 		return false
 	}
 	own := []string{m.binaryPath()}
-	if priv := privilegedCorePath(); priv != "" {
-		own = append(own, priv)
-	}
+	own = append(own, privilegedCorePaths()...)
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		own = append(own, filepath.Join(home, ".smartrealm-agent", "core", filepath.Base(m.binaryPath())))
 	}

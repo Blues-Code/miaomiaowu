@@ -20,6 +20,8 @@ if [ -d "$DIR/../agent-ui" ]; then
 fi
 
 cd "$DIR"
+echo "Building macOS TUN launcher -> tunlauncher_dist/ ..."
+bash "$DIR/build-tunlauncher.sh"
 targets=(
   "darwin arm64"
   "darwin amd64"
