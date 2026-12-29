@@ -564,6 +564,9 @@ func (m *CoreManager) ProfilesSnapshot() ProfilesSnapshot {
 	m.mu.Unlock()
 
 	srReady := m.HasSmartRealmSubscription()
+	if snap := snapshotTrayState(); len(snap.Routes) > 0 {
+		srNodeCount = len(snap.Routes)
+	}
 	if srState == "" {
 		if srReady {
 			srState = "ready"

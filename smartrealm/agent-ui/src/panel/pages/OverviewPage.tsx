@@ -303,7 +303,7 @@ export function OverviewPage({
                   }}
                   data-tip="当前节点已被手动锁定（点击立即解除锁定并恢复自动择优）"
                 >
-                  手动锁定 · 点击解锁
+                  手动锁定 · 解锁
                 </button>
               ) : (
                 <span className="pill pill-blue" data-tip="代理内核正在按实时延迟自动择优选择线路">
@@ -311,7 +311,7 @@ export function OverviewPage({
                 </span>
               )}
               <span className={`pill ${builtinOn ? 'pill-green' : online ? 'pill-amber' : 'pill-gray'}`}>
-                {builtinOn ? '内置 Mihomo' : online ? '外部代理' : '未运行'}
+                {builtinOn ? '内置内核' : online ? '外部代理' : '未运行'}
               </span>
               {isCustomProfile ? (
                 <button
@@ -323,42 +323,41 @@ export function OverviewPage({
                   外部订阅 · {prof?.activeName || '自定义'}
                 </button>
               ) : (
-                <span className="ip-chip" data-tip="点击复制固定出口 IP" onClick={onCopyExitIP}>
+                <span
+                  className="ip-chip"
+                  data-tip={
+                    servicesAllowed && builtinOn && c.ippure?.ok
+                      ? `点击复制固定出口 IP · IPPure 风险 ${c.ippure.fraudScore}/100（${c.ippure.grade}，${c.ippure.isResidential ? '原生住宅' : '非住宅'}）`
+                      : '点击复制固定出口 IP'
+                  }
+                  onClick={onCopyExitIP}
+                >
                   {s.exitIP ? `出口 ${s.exitIP}` : '出口 —'}
+                  {servicesAllowed && builtinOn && c.ippure?.ok && typeof c.ippure.fraudScore === 'number'
+                    ? ` · 风险 ${c.ippure.fraudScore}`
+                    : ''}
                 </span>
               )}
-              {servicesAllowed && builtinOn && c.splitMode === 'smart' && c.fastAvailable ? (
+              {showSecurityBadge || (servicesAllowed && builtinOn && c.splitMode === 'smart' && c.fastAvailable) ? (
                 <button
                   type="button"
-                  className="pill pill-blue pill-click"
+                  className={`pill pill-click ${
+                    c.exitGuardBlocked
+                      ? 'pill-red'
+                      : c.ssfpEnabled && c.ssfpAvailable
+                        ? 'pill-green'
+                        : 'pill-blue'
+                  }`}
                   onClick={() => onSelectTab('security')}
-                  data-tip="双轨智能分流中：AI/风控必走固定家宽，其余外网走极速单跳，点击管理分流规则"
-                >
-                  智能分流
-                </button>
-              ) : null}
-              {servicesAllowed && builtinOn && c.ippure?.ok ? (
-                <button
-                  type="button"
-                  className={`pill pill-click ${(c.ippure.fraudScore ?? 99) <= 25 ? 'pill-green' : (c.ippure.fraudScore ?? 99) <= 50 ? 'pill-blue' : (c.ippure.fraudScore ?? 99) <= 75 ? 'pill-amber' : 'pill-red'}`}
-                  onClick={() => onSelectTab('security')}
-                  data-tip={`IPPure 实测风险分 ${c.ippure.fraudScore}/100（${c.ippure.grade}，越低越纯净，≤15 极纯净）· ${c.ippure.isResidential ? '原生住宅' : '非住宅'} · 点击进入出口体检`}
-                >
-                  IPPure 风险 {c.ippure.fraudScore}/100 · {c.ippure.isResidential ? '原生住宅' : c.ippure.grade}
-                </button>
-              ) : null}
-              {showSecurityBadge ? (
-                <button
-                  type="button"
-                  className={`pill pill-click ${c.exitGuardBlocked ? 'pill-red' : c.ssfpEnabled && c.ssfpAvailable ? 'pill-green' : 'pill-gray'}`}
-                  onClick={() => onSelectTab('security')}
-                  data-tip="点击进入独立「安全加固」页面，查看抗指纹实时链路、生效连接与应用日志"
+                  data-tip={
+                    c.exitGuardBlocked
+                      ? '固定出口核验异常已触发熔断，点击进入「安全加固」排查'
+                      : `${c.splitMode === 'smart' && c.fastAvailable ? '双轨智能分流中（AI 必走家宽，普通外网走极速单跳）' : '全局固定家宽模式'}${c.ssfpEnabled && c.ssfpAvailable ? ` · 已开启 ${c.ssfpGroup || 'SSFP'} 抗指纹` : ''} · 点击进入安全加固`
+                  }
                 >
                   {c.exitGuardBlocked
-                    ? '出口已熔断 · 点击查看'
-                    : c.ssfpEnabled && c.ssfpAvailable
-                      ? `抗指纹 ${c.ssfpGroup || 'SSFP'} · 已开启`
-                      : '安全加固 · 标准模式'}
+                    ? '出口已熔断'
+                    : `${c.splitMode === 'smart' && c.fastAvailable ? '智能分流' : '全局家宽'}${c.ssfpEnabled && c.ssfpAvailable ? ' · 抗指纹' : ''}`}
                 </button>
               ) : null}
             </div>

@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion          = "2.6.34"
+	agentVersion          = "2.6.35"
 	localStatusListenAddr = "127.0.0.1:28931"
 	probeEndpoint         = "https://www.gstatic.com/generate_204"
 	routeSuffix           = " → SmartRealm"
@@ -1074,18 +1074,53 @@ func fetchClashProxies(ctx context.Context, apiBase, secret string) (map[string]
 
 var (
 	guardPinMu     sync.RWMutex
+	guardPinOnce   sync.Once
 	guardPinSource string // "" | "smart" | "manual"
 	guardPinNode   string
 )
 
+func guardPinFilePath() string {
+	return filepath.Join(agentDataDir(), "guard_pin.json")
+}
+
+func loadGuardPinSourceOnce() {
+	guardPinOnce.Do(func() {
+		raw, err := os.ReadFile(guardPinFilePath())
+		if err != nil || len(raw) == 0 {
+			return
+		}
+		var saved struct {
+			Source string `json:"source"`
+			Node   string `json:"node"`
+		}
+		if json.Unmarshal(raw, &saved) == nil {
+			guardPinMu.Lock()
+			guardPinSource = strings.TrimSpace(saved.Source)
+			guardPinNode = strings.TrimSpace(saved.Node)
+			guardPinMu.Unlock()
+		}
+	})
+}
+
 func setGuardPinSource(source, node string) {
+	loadGuardPinSourceOnce()
+	src := strings.TrimSpace(source)
+	nd := strings.TrimSpace(node)
 	guardPinMu.Lock()
-	guardPinSource = strings.TrimSpace(source)
-	guardPinNode = strings.TrimSpace(node)
+	guardPinSource = src
+	guardPinNode = nd
 	guardPinMu.Unlock()
+	if src == "" {
+		_ = os.Remove(guardPinFilePath())
+		return
+	}
+	if b, err := json.Marshal(map[string]string{"source": src, "node": nd}); err == nil {
+		_ = os.WriteFile(guardPinFilePath(), b, 0o600)
+	}
 }
 
 func resolveGuardFixedSource(fixed string) string {
+	loadGuardPinSourceOnce()
 	fixed = strings.TrimSpace(fixed)
 	if fixed == "" {
 		return ""

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiGet, apiPost, isMacOS, isWindowsOS } from '../../shared/api';
 import { CustomSelect } from '../components/CustomSelect';
+import { NodeName } from '../components/Icons';
 import { fmtAgo, fmtBytes, fmtHMS } from '../../shared/format';
 import type {
   AgentState,
@@ -1411,66 +1412,95 @@ export function SecurityPage({
           </div>
         </div>
 
-        <div className="sec-track-strip">
-          <div className={`sec-track-cell${blocked ? ' blocked' : ''}`}>
-            <div className="sec-track-top">
-              <span className="sec-track-label">
-                <span className={`sec-dot ${blocked ? 'red' : builtinOn ? 'green' : ''}`} />
-                轨道 A · 固定家宽专道
-              </span>
-              <span className="sec-track-meta">
-                {blocked ? '熔断拒网中' : ssfpOn ? ssfpCnName : '标准 VLESS (:443)'}
-              </span>
-            </div>
-            <div className="sec-track-main">
-              <strong>{realExit}</strong>
-              {effectiveIPPure?.ok && effectiveIPPure.guardDelayMs ? (
-                <span className="sec-track-ms">{effectiveIPPure.guardDelayMs} ms</span>
-              ) : null}
-            </div>
-            <div className="sec-track-foot">
-              {smartMode
-                ? `护航 AI / 风控 + ${splitCfg.appRules.filter((r) => r.policy === 'guard').length} 个应用 · 已监控 ${monitor.summary.guard} 个家宽域名`
-                : `全局护航中 · 已监控 ${monitor.summary.guard} 个家宽域名 · 核验 ${c.exitGuardLastAt ? fmtAgo(c.exitGuardLastAt) : '待探测'}`}
-            </div>
-          </div>
-
-          <div className={`sec-track-cell${smartMode ? '' : ' muted'}`}>
-            <div className="sec-track-top">
-              <span className="sec-track-label">
-                <span className={`sec-dot ${smartMode ? 'blue' : ''}`} />
-                轨道 B · 极速单跳外网
-              </span>
-              <span className="sec-track-meta">{smartMode ? '运行中 (SR-FAST)' : '待机'}</span>
-            </div>
-            <div className="sec-track-main">
-              {smartMode ? (
-                <>
-                  <strong>
-                    {(effectiveIPPure?.fastNode || fastNode || c.fastActiveNode || '自动择优单跳节点').replace(/^Hop · /, '')}
-                  </strong>
-                  {effectiveIPPure?.fastDelayMs ? (
-                    <span className="sec-track-ms fast">{effectiveIPPure.fastDelayMs} ms</span>
+        {(() => {
+          const liveGuardNode = (state?.node || '').trim();
+          const liveGuardMs =
+            state?.delayMs && state.delayMs > 0
+              ? state.delayMs
+              : effectiveIPPure?.ok && effectiveIPPure.guardDelayMs
+                ? effectiveIPPure.guardDelayMs
+                : 0;
+          const liveFastNode = (state?.fastNode || c.fastActiveNode || fastNode || '')
+            .replace(/^Hop\s*·\s*/i, '')
+            .trim();
+          const liveFastRoute = (state?.fastRoutes || []).find((r) => r.name === liveFastNode);
+          const ippFastClean = (effectiveIPPure?.fastNode || '').replace(/^Hop\s*·\s*/i, '').trim();
+          const liveFastMs =
+            liveFastRoute?.delayMs && liveFastRoute.delayMs > 0
+              ? liveFastRoute.delayMs
+              : ippFastClean && ippFastClean === liveFastNode && effectiveIPPure?.fastDelayMs
+                ? effectiveIPPure.fastDelayMs
+                : 0;
+          return (
+            <div className="sec-track-strip">
+              <div className={`sec-track-cell${blocked ? ' blocked' : ''}`}>
+                <div className="sec-track-top">
+                  <span className="sec-track-label">
+                    <span className={`sec-dot ${blocked ? 'red' : builtinOn ? 'green' : ''}`} />
+                    轨道 A · 固定家宽专道
+                  </span>
+                  <span className="sec-track-meta">
+                    {blocked ? '熔断拒网中' : ssfpOn ? ssfpCnName : '标准 VLESS (:443)'}
+                  </span>
+                </div>
+                <div className="sec-track-main">
+                  <strong>{realExit}</strong>
+                  {liveGuardMs > 0 ? <span className="sec-track-ms">{liveGuardMs} ms</span> : null}
+                </div>
+                <div className="sec-track-foot">
+                  {liveGuardNode ? (
+                    <>
+                      中转 <NodeName name={liveGuardNode} /> ·{' '}
+                    </>
                   ) : null}
-                </>
-              ) : (
-                <button
-                  type="button"
-                  className="sec-inline-link"
-                  disabled={savingRouting || !hasFast}
-                  onClick={() => void handleSwitchSplitMode('smart')}
-                >
-                  开启智能分流，释放单跳极速 →
-                </button>
-              )}
+                  {smartMode
+                    ? `护航 AI / 风控 + ${splitCfg.appRules.filter((r) => r.policy === 'guard').length} 应用 · ${monitor.summary.guard} 域名`
+                    : `全局护航中 · ${monitor.summary.guard} 域名 · 核验 ${c.exitGuardLastAt ? fmtAgo(c.exitGuardLastAt) : '待探测'}`}
+                </div>
+              </div>
+
+              <div className={`sec-track-cell${smartMode ? '' : ' muted'}`}>
+                <div className="sec-track-top">
+                  <span className="sec-track-label">
+                    <span className={`sec-dot ${smartMode ? 'blue' : ''}`} />
+                    轨道 B · 极速单跳外网
+                  </span>
+                  <span className="sec-track-meta">
+                    {smartMode ? (state?.fastFixed ? '手动锁定 · SR-FAST' : '自动择优 · SR-FAST') : '待机'}
+                  </span>
+                </div>
+                <div className="sec-track-main">
+                  {smartMode ? (
+                    <>
+                      <strong
+                        style={{ cursor: 'pointer' }}
+                        title="点击前往「代理节点」切换极速单跳节点"
+                        onClick={() => onSelectTab('nodes')}
+                      >
+                        {liveFastNode ? <NodeName name={liveFastNode} /> : '自动择优单跳节点'}
+                      </strong>
+                      {liveFastMs > 0 ? <span className="sec-track-ms fast">{liveFastMs} ms</span> : null}
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      className="sec-inline-link"
+                      disabled={savingRouting || !hasFast}
+                      onClick={() => void handleSwitchSplitMode('smart')}
+                    >
+                      开启智能分流，释放单跳极速 →
+                    </button>
+                  )}
+                </div>
+                <div className="sec-track-foot">
+                  {smartMode
+                    ? `GitHub / 下载单跳直出，放行 QUIC · 活跃 ${cntFast} 条`
+                    : '跳过二跳与整形，日常浏览与下载延迟大幅降低'}
+                </div>
+              </div>
             </div>
-            <div className="sec-track-foot">
-              {smartMode
-                ? `GitHub / 下载单跳直出，放行 QUIC · 活跃 ${cntFast} 条`
-                : '跳过二跳与整形，日常浏览与下载延迟大幅降低'}
-            </div>
-          </div>
-        </div>
+          );
+        })()}
       </div>
 
       {/* Cohesive 3-Tab Workbench */}

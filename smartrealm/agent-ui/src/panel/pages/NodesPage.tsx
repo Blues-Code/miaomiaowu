@@ -204,9 +204,12 @@ export function NodesPage({
                   ) : (
                     <span className="prof-pill-tag custom">外部</span>
                   )}
-                  {typeof p.nodeCount === 'number' && p.nodeCount > 0 ? (
-                    <span className="prof-pill-cnt">{p.nodeCount}</span>
-                  ) : null}
+                  {(() => {
+                    const displayCnt = isSR && routes.length > 0 ? routes.length : p.nodeCount;
+                    return typeof displayCnt === 'number' && displayCnt > 0 ? (
+                      <span className="prof-pill-cnt">{displayCnt}</span>
+                    ) : null;
+                  })()}
                 </button>
                 {!isSR && p.url ? (
                   <button
