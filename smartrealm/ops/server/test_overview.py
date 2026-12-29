@@ -63,6 +63,18 @@ class Overview(Sandbox):
                 self.ov.issue_web_remote_ticket(self.who('alice'), FILES, dict(device=ident(n)))
         self.assertEqual(self.ov.enqueue(dict(action='startRemote', device=ident(2)), FILES, self.who('boss', True)), 202)
 
+    def test_web_ticket_is_bound_to_the_browser_key(self):
+        self.online(1)
+        key = base64.b64encode(bytes(range(32))).decode()
+        data = self.ov.issue_web_remote_ticket(self.who('alice'), FILES, dict(device=ident(1), viewerKey=key))
+        t = data['ticket']
+        msg = f"sr-web-remote-v2:{ident(1)}:alice:{t['exp']}:{t['nonce']}:{key}".encode()
+        self.ov._web_remote_key().public_key().verify(base64.b64decode(t['sig']), msg)
+        self.assertEqual((t['viewerKey'], data['hostKey']), (key, self.registry[ident(1)]['public']))
+        for bad in ('', 'AAAA', 5, key + '\n', key[:-2] + '!='):
+            with self.assertRaises(ValueError):
+                self.ov.issue_web_remote_ticket(self.who('alice'), FILES, dict(device=ident(1), viewerKey=bad))
+
     def test_usernames_differing_in_case_are_different_people(self):
         self.assertEqual(set(self.ov.owned_devices(self.who('Bob'), FILES)), {ident(2)})
         self.assertEqual(set(self.ov.owned_devices(self.who('bob'), FILES)), {ident(3)})

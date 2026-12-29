@@ -115,11 +115,19 @@ func (r *RemoteManager) SetWebRemotePubKey(b64 string) {
 
 // VerifyWebRemoteTicket verifies a short-lived Ed25519-signed ticket issued by the SmartRealm Web Console
 // for an authenticated same-account user, enabling zero-password phone/browser direct WebRTC sessions.
-func (r *RemoteManager) VerifyWebRemoteTicket(clientKey, deviceID, user string, exp int64, nonce, sigB64 string) bool {
-	deviceID = strings.TrimSpace(deviceID)
-	user = strings.TrimSpace(user)
-	nonce = strings.TrimSpace(nonce)
-	sigB64 = strings.TrimSpace(sigB64)
+//
+// The ticket passes through the signal server, so on its own it would let that server log in. It is therefore
+// bound to a key only the browser has (ViewerKey, see newWebTicketSession); unbound tickets of older consoles
+// are refused and the person is asked for a code instead.
+func (r *RemoteManager) VerifyWebRemoteTicket(clientKey string, t webRemoteTicket) bool {
+	deviceID := strings.TrimSpace(t.DeviceID)
+	user := strings.TrimSpace(t.User)
+	nonce := strings.TrimSpace(t.Nonce)
+	sigB64 := strings.TrimSpace(t.Sig)
+	exp := t.Exp
+	if _, err := pakeDecode(t.ViewerKey, 32); err != nil {
+		return false
+	}
 	if clientKey == "" {
 		clientKey = "web"
 	}
@@ -169,7 +177,7 @@ func (r *RemoteManager) VerifyWebRemoteTicket(clientKey, deviceID, user string, 
 	if err != nil || len(sig) != ed25519.SignatureSize {
 		return false
 	}
-	msg := fmt.Sprintf("sr-web-remote-v1:%s:%s:%d:%s", hostDeviceID, user, exp, nonce)
+	msg := webRemoteTicketMessage(hostDeviceID, user, exp, nonce, t.ViewerKey)
 	if !ed25519.Verify(pub, []byte(msg), sig) {
 		r.mu.Lock()
 		st := r.authFails[clientKey]

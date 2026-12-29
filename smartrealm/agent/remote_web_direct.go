@@ -39,7 +39,7 @@ type hostWebDirectSession struct {
 	relayConn  *websocket.Conn
 	pendingICE []webrtc.ICECandidateInit
 	pake       *pakeHostRun   // 尚未使用的一次口令校验
-	secure     *pakeWebSecure // 用口令登录后的会话密钥;票据登录与旧版网页为 nil
+	secure     *pakeWebSecure // 登录后的会话密钥;只有用验证码原文登录的旧版网页为 nil
 	offerSDP   string
 	closeOnce  sync.Once
 }
@@ -159,15 +159,9 @@ func (p *PublicRemoteManager) handleHostWebAuth(ctx context.Context, ws *hostWeb
 	}()
 
 	var req struct {
-		Code   string `json:"code"`
-		Ticket *struct {
-			DeviceID string `json:"deviceId"`
-			User     string `json:"user"`
-			Exp      int64  `json:"exp"`
-			Nonce    string `json:"nonce"`
-			Sig      string `json:"sig"`
-		} `json:"ticket"`
-		PAKE *pakeMessage `json:"pake"`
+		Code   string           `json:"code"`
+		Ticket *webRemoteTicket `json:"ticket"`
+		PAKE   *pakeMessage     `json:"pake"`
 	}
 	if len(m.Payload) > 0 {
 		_ = json.Unmarshal(m.Payload, &req)
@@ -189,6 +183,7 @@ func (p *PublicRemoteManager) handleHostWebAuth(ctx context.Context, ws *hostWeb
 	needCode := true
 	var secure *pakeWebSecure
 	var pakeRes *pakeResult
+	var ticketProof *webTicketProof
 
 	// 新版网页:先请求 offer,验证码不经过信令服务器
 	if req.PAKE != nil && req.PAKE.Nonce != "" {
@@ -212,14 +207,13 @@ func (p *PublicRemoteManager) handleHostWebAuth(ctx context.Context, ws *hostWeb
 
 	// 1. Try same-account Ed25519 web ticket first (zero password typing on user's own devices)
 	if req.Ticket != nil && req.Ticket.Sig != "" {
-		if ws.remoteMgr.VerifyWebRemoteTicket(
-			clientKey,
-			req.Ticket.DeviceID,
-			req.Ticket.User,
-			req.Ticket.Exp,
-			req.Ticket.Nonce,
-			req.Ticket.Sig,
-		) {
+		if ws.remoteMgr.VerifyWebRemoteTicket(clientKey, *req.Ticket) {
+			sec, proof, err := ws.remoteMgr.newWebTicketSession(*req.Ticket, ws.sid)
+			if err != nil {
+				ws.closeWithNotify(true, "建立加密会话失败，请重试")
+				return
+			}
+			secure, ticketProof = sec, &proof
 			authed = true
 			authMode = "same-account-web"
 			needCode = false
@@ -384,6 +378,9 @@ func (p *PublicRemoteManager) handleHostWebAuth(ctx context.Context, ws *hostWeb
 	hello["authMode"] = authMode
 	if pakeRes != nil {
 		hello["pake"] = pakeRes
+	}
+	if ticketProof != nil {
+		hello["ticketProof"] = ticketProof
 	}
 	helloRaw, _ := json.Marshal(hello)
 	ws.sigSend(pubSignalMsg{

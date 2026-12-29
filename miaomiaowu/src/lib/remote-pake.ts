@@ -6,7 +6,7 @@
  * smartrealm/agent/testdata/remote_pake_vectors.json(npm run test:pake)。
  */
 import { chacha20poly1305 } from '@noble/ciphers/chacha.js'
-import { ristretto255, ristretto255_hasher } from '@noble/curves/ed25519.js'
+import { ed25519, ristretto255, ristretto255_hasher, x25519 } from '@noble/curves/ed25519.js'
 import { hmac } from '@noble/hashes/hmac.js'
 import { sha256, sha512 } from '@noble/hashes/sha2.js'
 import { bytesToHex, concatBytes } from '@noble/hashes/utils.js'
@@ -143,6 +143,31 @@ export function answerPakeOffer(
       try {
         const ok = equalBytes(fromB64(r.tag, 64), confirmTag(pick.key, sid, pick.ya, 'host'))
         return ok ? new PakeSession(pick.key) : null
+      } catch {
+        return null
+      }
+    },
+  }
+}
+
+/**
+ * 同账号免密:一次性密钥,公钥交给面板写进票据。必须与 smartrealm/agent/remote_web_ticket.go 保持一致。
+ * secret 仅供测试指定。
+ */
+export function newTicketKey(secret = x25519.utils.randomSecretKey()) {
+  const viewerPub = x25519.getPublicKey(secret)
+  return {
+    publicKey: toB64(viewerPub),
+    /** 用面板给出的设备公钥核对目标电脑的应答。返回 null 说明应答方不是所选的电脑。 */
+    confirm(proof: unknown, hostKey: string, deviceId: string, sessionId: string, nonce: string): PakeSession | null {
+      const p = (proof || {}) as { key?: unknown; sig?: unknown }
+      try {
+        const hostPub = fromB64(p.key, 32)
+        const transcript = lvCat(
+          utf8('sr-web-ticket-v2'), utf8(deviceId.toLowerCase()), utf8(sessionId), utf8(nonce), viewerPub, hostPub,
+        )
+        if (!ed25519.verify(fromB64(p.sig, 64), transcript, fromB64(hostKey, 32))) return null
+        return new PakeSession(sha512(lvCat(utf8('sr-web-ticket-v2-key'), transcript, x25519.getSharedSecret(secret, hostPub))))
       } catch {
         return null
       }

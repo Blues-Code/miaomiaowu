@@ -25,7 +25,7 @@ import {
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
 import { useNowSec } from '@/hooks/use-now-sec'
-import { answerPakeOffer, isPakeOffer, newPakeHello, type PakeHello, type PakeSession } from '@/lib/remote-pake'
+import { answerPakeOffer, isPakeOffer, newPakeHello, newTicketKey, type PakeHello, type PakeSession } from '@/lib/remote-pake'
 import { SR_CN_ENTRY_ORIGIN } from '@/lib/smartrealm-config'
 import { useAuthStore } from '@/stores/auth-store'
 import s from './remote.module.css'
@@ -56,6 +56,7 @@ interface WebRemoteTicket {
   user: string
   exp: number
   nonce: string
+  viewerKey?: string
   sig: string
 }
 
@@ -69,6 +70,7 @@ interface WebRemoteTicketResp {
   remoteRunning: boolean
   autoStarted: boolean
   signalUrl: string
+  hostKey?: string
   ticket: WebRemoteTicket
 }
 
@@ -947,6 +949,8 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
       let targetCode = code ? normalizeCode(code) : ''
       let signalUrl = DEFAULT_SIGNAL_WS
       let ticket: WebRemoteTicket | undefined
+      let hostKey = ''
+      const ticketKey = newTicketKey()
 
       if (device && !manualAuthCode) {
         setStatusText('正在验证同账号权限并签发一次性票据…')
@@ -955,6 +959,7 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
             await api.post<WebRemoteTicketResp>('/api/smartrealm/overview', {
               action: 'webRemoteTicket',
               device,
+              viewerKey: ticketKey.publicKey,
             })
           ).data
           if (sessionDeadRef.current || connectGenRef.current !== gen) return
@@ -964,6 +969,8 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
           if (resp.os) setHostPlatform(resp.os.toLowerCase().includes('win') ? 'windows' : 'macos')
           if (resp.signalUrl) signalUrl = resp.signalUrl
           ticket = resp.ticket
+          // 面板后端还是旧版时不返回这两项,票据也就没有绑定
+          hostKey = ticket.viewerKey === ticketKey.publicKey ? resp.hostKey || '' : ''
           if (resp.autoStarted) {
             setStatusText('目标电脑正在自动唤醒远程服务，请稍候…')
           }
@@ -1036,6 +1043,14 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
                 cleanupConnections()
                 setAuthSubmitting(false)
                 setErrMsg('无法确认对方身份：应答方不知道验证码，连接可能被中间人劫持，已中止')
+                setPhase('error')
+                return
+              }
+            } else if (ticket && hostKey) {
+              pakeSessionRef.current = ticketKey.confirm(payload.ticketProof, hostKey, ticket.deviceId, sidRef.current, ticket.nonce)
+              if (!pakeSessionRef.current) {
+                cleanupConnections()
+                setErrMsg('无法确认对方身份：应答方不是所选的电脑，连接可能被中间人劫持，已中止')
                 setPhase('error')
                 return
               }

@@ -90,6 +90,12 @@ def issue_web_remote_ticket(profile, files, req):
     want = str(req.get("device") or "").strip()
     if not want:
         raise ValueError("missing device")
+    # 票据要经过信令服务器,必须绑定网页的一次性公钥,否则信令服务器可以拿它登录。
+    # 不带公钥的是旧网页:只有旧客户端还接受那种票据。
+    viewer_key = req.get("viewerKey")
+    if viewer_key is not None:
+        if not isinstance(viewer_key, str) or len(base64.b64decode(viewer_key, validate=True)) != 32 or len(viewer_key) != 44:
+            raise ValueError("bad viewerKey")
     ident, entry = pick_device(profile, files, want)
     acc = load_access_link(ident) or {}
     row = reports.get(ident, {})
@@ -114,8 +120,10 @@ def issue_web_remote_ticket(profile, files, req):
     exp = now() + 90
     nonce = secrets.token_hex(12)
     uname = str(profile.get("username") or "").strip()
-    msg = f"sr-web-remote-v1:{ident}:{uname}:{exp}:{nonce}".encode("utf-8")
-    sig = base64.b64encode(_web_remote_key().sign(msg)).decode("ascii")
+    msg = f"sr-web-remote-v1:{ident}:{uname}:{exp}:{nonce}"
+    if viewer_key is not None:
+        msg = f"sr-web-remote-v2:{ident}:{uname}:{exp}:{nonce}:{viewer_key}"
+    sig = base64.b64encode(_web_remote_key().sign(msg.encode("utf-8"))).decode("ascii")
     label = acc.get("computer") or entry.get("hostname") or entry.get("label") or ident[:8]
     return {
         "ok": True,
@@ -127,11 +135,13 @@ def issue_web_remote_ticket(profile, files, req):
         "remoteRunning": remote_running,
         "autoStarted": auto_started,
         "signalUrl": CN_SIGNAL_URL,
+        "hostKey": entry.get("public") or "",
         "ticket": {
             "deviceId": ident,
             "user": uname,
             "exp": exp,
             "nonce": nonce,
+            "viewerKey": viewer_key or "",
             "sig": sig,
         },
     }

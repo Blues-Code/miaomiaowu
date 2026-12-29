@@ -3,7 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ecdh"
+	"crypto/ed25519"
 	"crypto/hmac"
+	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -103,6 +106,16 @@ type pakeVectors struct {
 	AnswerMAC  string     `json:"answerMac"` // ("offer-sdp", "answer-sdp", "h264")
 	HostFrames []string   `json:"hostFrames"`
 	ViewFrame  string     `json:"viewerFrame"` // 文本帧 {"type":"ping"}
+
+	Ticket struct {
+		DeviceID     string         `json:"deviceId"`
+		Nonce        string         `json:"nonce"`
+		ViewerSecret string         `json:"viewerSecret"` // hex
+		ViewerKey    string         `json:"viewerKey"`
+		HostKey      string         `json:"hostKey"`
+		Proof        webTicketProof `json:"proof"`
+		OfferMAC     string         `json:"offerMac"` // ("offer-sdp", "auto")
+	} `json:"ticket"`
 }
 
 func TestPAKESharedVectors(t *testing.T) {
@@ -156,6 +169,21 @@ func TestPAKESharedVectors(t *testing.T) {
 	}
 	view := &relaySealer{tx: sec.sealer.rx, rx: sec.sealer.tx}
 	v.ViewFrame = pakeEncode(view.sealLocked(relayFrameText, []byte(`{"type":"ping"}`)))
+
+	// 同账号票据
+	viewerKey, _ := ecdh.X25519().NewPrivateKey(bytes.Repeat([]byte{3}, 32))
+	hostEph, _ := ecdh.X25519().NewPrivateKey(bytes.Repeat([]byte{4}, 32))
+	device := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{5}, 32))
+	v.Ticket.DeviceID, v.Ticket.Nonce = "e940a61b-0000-4000-8000-000000000000", "ticket-nonce"
+	v.Ticket.ViewerSecret = hex.EncodeToString(viewerKey.Bytes())
+	v.Ticket.ViewerKey = pakeEncode(viewerKey.PublicKey().Bytes())
+	v.Ticket.HostKey = pakeEncode(device.Public().(ed25519.PublicKey))
+	rm := &RemoteManager{cfg: &AgentConfig{DeviceID: v.Ticket.DeviceID, PrivateKey: pakeEncode(device)}}
+	tSec, proof, err := rm.webTicketSessionWith(webRemoteTicket{Nonce: v.Ticket.Nonce, ViewerKey: v.Ticket.ViewerKey}, v.Channel, hostEph)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.Ticket.Proof, v.Ticket.OfferMAC = proof, tSec.offerMAC("offer-sdp", "auto")
 
 	got, _ := json.MarshalIndent(v, "", "  ")
 	got = append(got, '\n')
@@ -555,5 +583,62 @@ func TestWebPAKEProtectsSDPAndRelay(t *testing.T) {
 	_ = c.Write(ctx, websocket.MessageBinary, frame) // 重放
 	if err := <-hostErr; err == nil || err.Error() == "bad first frame" {
 		t.Fatalf("replayed relay frame must be rejected, got %v", err)
+	}
+}
+
+func TestWebTicketLoginIsEndToEnd(t *testing.T) {
+	h := newSecHost(t, &mockRTCRemoteDriver{})
+	f := newRemoteSecFixture(t)
+	f.rm.host = h.nativeRemoteHost
+	consolePub, console, _ := ed25519.GenerateKey(rand.Reader)
+	f.rm.SetWebRemotePubKey(pakeEncode(consolePub))
+	deviceKey, err := f.rm.cfg.privKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := newTestViewerManager(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	viewer, _ := ecdh.X25519().GenerateKey(rand.Reader)
+	tk := webRemoteTicket{DeviceID: f.rm.cfg.DeviceID, User: "wei", Exp: time.Now().Unix() + 60, Nonce: "n1", ViewerKey: pakeEncode(viewer.PublicKey().Bytes())}
+	tk.Sig = pakeEncode(ed25519.Sign(console, []byte(webRemoteTicketMessage(tk.DeviceID, tk.User, tk.Exp, tk.Nonce, tk.ViewerKey))))
+	payload, _ := json.Marshal(map[string]any{"ticket": tk})
+
+	out := make(chan pubSignalMsg, 64)
+	ws := &hostWebDirectSession{sid: "sid-ticket", viewerIP: "203.0.113.6", host: h.nativeRemoteHost, remoteMgr: f.rm, sigSend: func(m pubSignalMsg) { out <- m }}
+	p.handleHostWebAuth(ctx, ws, pubSignalMsg{Payload: payload})
+	m := <-out
+	var hello struct {
+		Proof webTicketProof `json:"ticketProof"`
+	}
+	if m.Type != "web_auth_ok" || json.Unmarshal(m.Payload, &hello) != nil {
+		t.Fatalf("ticket login failed: %s %s", m.Type, m.Payload)
+	}
+	hostPub, _ := pakeDecode(hello.Proof.Key, 32)
+	sig, _ := pakeDecode(hello.Proof.Sig, ed25519.SignatureSize)
+	transcript := webTicketTranscript(tk.DeviceID, "sid-ticket", tk.Nonce, viewer.PublicKey().Bytes(), hostPub)
+	if !ed25519.Verify(deviceKey.Public().(ed25519.PublicKey), transcript, sig) {
+		t.Fatal("host did not prove its device key")
+	}
+	peer, err := ecdh.X25519().NewPublicKey(hostPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared, _ := viewer.ECDH(peer)
+	view, _ := newPAKEWebSecure(webTicketKey(transcript, shared))
+	if ws.secure == nil || view.offerMAC("sdp", "auto") != ws.secure.offerMAC("sdp", "auto") {
+		t.Fatal("both sides must derive the same session key")
+	}
+
+	// 只转发消息的信令服务器没有浏览器私钥,发来的 offer 通不过校验。
+	p.handleHostWebOffer(ctx, ws, "v=0 forged", "auto", nil)
+	for m = range out {
+		if m.Type == "close" {
+			break
+		}
+	}
+	if !ws.closed {
+		t.Fatal("unauthenticated offer must end the session")
 	}
 }

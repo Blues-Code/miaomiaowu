@@ -41,5 +41,17 @@
     "/hpZM7TfBFFTpQTDMycZ786vvlAdTWGDMfiPZFAlJcP1",
     "v82QN4aYhjUKfUEh6dAOA4p5Y1Zj"
   ],
-  "viewerFrame": "G5+zTRLmwJzlV/8yiOTllGSIkdqzFwwNUpZV9CSHjsE="
+  "viewerFrame": "G5+zTRLmwJzlV/8yiOTllGSIkdqzFwwNUpZV9CSHjsE=",
+  "ticket": {
+    "deviceId": "e940a61b-0000-4000-8000-000000000000",
+    "nonce": "ticket-nonce",
+    "viewerSecret": "0303030303030303030303030303030303030303030303030303030303030303",
+    "viewerKey": "Xf7dO2vUf2+ijuFdlp1bsOpTd01Ii9r53xxuASSz7yI=",
+    "hostKey": "bnoc3Smwt4/ROvTFWY/v9O8qlxZuPKby5Pv8zYBQW/E=",
+    "proof": {
+      "key": "rAGyIJ6GNU+4UyN7XeD0+rE8f8v0M6YcAZNpYX/s8Qs=",
+      "sig": "Vc+ruzvKdA4t2tRr1dE7F89ISiI6H5HeEgP1+4zQi0GnCKPgR0yK2mnDlWGZ6mYq/mVHHMjKNC6Ar1RQ8ZwGDA=="
+    },
+    "offerMac": "Ddt6RfPhIRdRpLAxFJjomfsXh7NEnRBWnY/TJkiNCIQHKwIh+YKXjpUb4LONxmL4phhG1wr/+YBq9fk37wQ8iw=="
+  }
 }
