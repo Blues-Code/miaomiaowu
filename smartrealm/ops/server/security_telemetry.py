@@ -1001,6 +1001,9 @@ def query_security_analytics(
                    SUM(CASE WHEN track='fast' THEN hit_count ELSE 0 END) AS fast_hits,
                    SUM(CASE WHEN track='direct' THEN hit_count ELSE 0 END) AS direct_hits,
                    SUM(CASE WHEN track='reject' THEN hit_count ELSE 0 END) AS reject_hits,
+                   SUM(CASE WHEN track IN ('guard_ssfp','guard') THEN upload + download ELSE 0 END) AS guard_bytes,
+                   SUM(CASE WHEN track='fast' THEN upload + download ELSE 0 END) AS fast_bytes,
+                   SUM(CASE WHEN track='direct' THEN upload + download ELSE 0 END) AS direct_bytes,
                    SUM(CASE WHEN claude_protected=1 THEN hit_count ELSE 0 END) AS claude_hits,
                    SUM(claude_intercepted) AS claude_intercepted,
                    COUNT(DISTINCT host) AS unique_hosts,
@@ -1099,6 +1102,9 @@ def query_security_analytics(
                 "fastHits": int(r["fast_hits"] or 0),
                 "directHits": int(r["direct_hits"] or 0),
                 "rejectHits": int(r["reject_hits"] or 0),
+                "guardBytes": int(r["guard_bytes"] or 0),
+                "fastBytes": int(r["fast_bytes"] or 0),
+                "directBytes": int(r["direct_bytes"] or 0),
                 "claudeHits": int(r["claude_hits"] or 0),
                 "claudeIntercepted": int(r["claude_intercepted"] or 0),
                 "uniqueHosts": int(r["unique_hosts"] or 0),
@@ -1143,11 +1149,18 @@ def query_security_analytics(
                     "totalHits": 0,
                     "guardHits": 0,
                     "fastHits": 0,
+                    "guardBytes": 0,
+                    "fastBytes": 0,
+                    "directBytes": 0,
                     "claudeHits": 0,
                     "claudeIntercepted": 0,
                     "upload": 0,
                     "download": 0,
+                    "latestFraudScore": None,
+                    "latestGrade": "",
+                    "unhealthyDevices": 0,
                     "_fids": set(),
+                    "_latestChkTs": 0,
                 },
             )
             uo["_fids"].add(r["fid"])
@@ -1156,10 +1169,21 @@ def query_security_analytics(
             uo["totalHits"] += dev_obj["totalHits"]
             uo["guardHits"] += dev_obj["guardHits"]
             uo["fastHits"] += dev_obj["fastHits"]
+            uo["guardBytes"] += dev_obj["guardBytes"]
+            uo["fastBytes"] += dev_obj["fastBytes"]
+            uo["directBytes"] += dev_obj["directBytes"]
             uo["claudeHits"] += dev_obj["claudeHits"]
             uo["claudeIntercepted"] += dev_obj["claudeIntercepted"]
             uo["upload"] += dev_obj["upload"]
             uo["download"] += dev_obj["download"]
+            d_chk = dev_obj.get("latestCheckup")
+            if isinstance(d_chk, dict):
+                if d_chk.get("ippureOK") and d_chk.get("fraudScore", -1) >= 0 and d_chk.get("ts", 0) >= uo["_latestChkTs"]:
+                    uo["_latestChkTs"] = d_chk["ts"]
+                    uo["latestFraudScore"] = d_chk["fraudScore"]
+                    uo["latestGrade"] = d_chk.get("grade") or ""
+                if d_chk.get("dnsblListed", 0) > 0 or (d_chk.get("leaksTotal", 0) > 0 and d_chk.get("leaksOK", 0) < d_chk.get("leaksTotal", 0)):
+                    uo["unhealthyDevices"] += 1
 
         # Include devices that only reported checkups (no domain deltas yet)
         for did, chk in latest_checkups.items():
@@ -1189,8 +1213,12 @@ def query_security_analytics(
         by_user = []
         for uo in by_user_map.values():
             uo.pop("_fids", None)
+            uo.pop("_latestChkTs", None)
+            overseas_b = uo["guardBytes"] + uo["fastBytes"]
+            uo["offloadPct"] = round((uo["fastBytes"] / overseas_b) * 100, 1) if overseas_b > 0 else 0.0
+            uo["guardSharePct"] = round((uo["guardBytes"] / overseas_b) * 100, 1) if overseas_b > 0 else 0.0
             by_user.append(uo)
-        by_user.sort(key=lambda x: x["totalHits"], reverse=True)
+        by_user.sort(key=lambda x: (x["guardBytes"], x["totalHits"]), reverse=True)
         by_sub = sorted(by_sub_map.values(), key=lambda x: x["totalHits"], reverse=True)
 
         # 4. Recent security events
@@ -1347,4 +1375,134 @@ def query_security_analytics(
         "recentEvents": recent_events,
         "dailyTrend": daily_trend,
         "alerts": alerts,
+    }
+
+
+def query_security_domains(
+    is_admin: bool,
+    username: str,
+    allowed_fids: Sequence[str],
+    req: Dict[str, Any],
+    db_path: str = DEFAULT_DB_PATH,
+) -> Dict[str, Any]:
+    """Lightweight paginated & searchable domain drill-down / CSV export endpoint.
+    Avoids recomputing overview charts, checkup snapshots, and AI rollups on every table filter/page click.
+    """
+    init_db(db_path)
+    where_sql, params = _scope_clause(is_admin, username, allowed_fids, req, day_col="day")
+    dom_where = where_sql
+    dom_params = list(params)
+
+    track_filter = _clean_str(req.get("track"), 24).lower()
+    if track_filter in ("guard_ssfp", "guard", "fast", "direct", "reject"):
+        dom_where += " AND track = ?"
+        dom_params.append(track_filter)
+    elif track_filter == "guard_all":
+        dom_where += " AND track IN ('guard_ssfp', 'guard')"
+    if bool(req.get("claudeOnly")):
+        dom_where += " AND claude_protected = 1"
+    if bool(req.get("thirdPartyOnly")):
+        dom_where += " AND claude_third_party = 1"
+    if bool(req.get("interceptedOnly")):
+        dom_where += " AND claude_intercepted > 0"
+    ai_group = _clean_str(req.get("aiGroup"), 24).lower()
+    if ai_group:
+        ai_clause, ai_c_params = _ai_group_sql_clause(ai_group)
+        if ai_clause:
+            dom_where += " AND " + ai_clause
+            dom_params.extend(ai_c_params)
+
+    search = _clean_str(req.get("search"), 120).lower()
+    if search:
+        like_pat = f"%{search}%"
+        dom_where += " AND (LOWER(host) LIKE ? OR LOWER(processes_json) LIKE ? OR LOWER(last_rule) LIKE ?)"
+        dom_params.extend([like_pat, like_pat, like_pat])
+
+    is_export = bool(req.get("export"))
+    page = max(1, _nonneg_int(req.get("page"), 10000) or 1)
+    page_size = _nonneg_int(req.get("pageSize"), 200) or 30
+    if is_export:
+        page = 1
+        page_size = 2000
+    offset = (page - 1) * page_size
+    order_sql = "(SUM(upload) + SUM(download)) DESC, hits DESC" if _clean_str(req.get("sortBy"), 16) == "bytes" else "hits DESC, last_seen DESC"
+
+    with closing(_connect(db_path)) as db:
+        cnt_row = db.execute(
+            f"SELECT COUNT(*) AS cnt FROM (SELECT 1 FROM domain_daily_stats WHERE {dom_where} GROUP BY host, track)",
+            dom_params,
+        ).fetchone()
+        total = int((cnt_row["cnt"] if cnt_row else 0) or 0)
+
+        rows = db.execute(
+            f"""
+            SELECT host, track,
+                   SUM(hit_count) AS hits,
+                   SUM(upload) AS up,
+                   SUM(download) AS down,
+                   MIN(first_seen) AS first_seen,
+                   MAX(last_seen) AS last_seen,
+                   MAX(claude_protected) AS claude_protected,
+                   MAX(claude_third_party) AS claude_third_party,
+                   SUM(claude_intercepted) AS claude_intercepted,
+                   MAX(last_rule) AS last_rule,
+                   MAX(descendant_of) AS descendant_of,
+                   GROUP_CONCAT(processes_json, char(10)) AS procs_blob,
+                   COUNT(DISTINCT device_id) AS device_count
+            FROM domain_daily_stats
+            WHERE {dom_where}
+            GROUP BY host, track
+            ORDER BY {order_sql}
+            LIMIT ? OFFSET ?
+            """,
+            dom_params + [page_size, offset],
+        ).fetchall()
+
+        def _unpack_procs(blob: Any, limit: int = 8) -> List[str]:
+            out: List[str] = []
+            seen: set = set()
+            for part in str(blob or "").split("\n"):
+                part = part.strip()
+                if not part:
+                    continue
+                try:
+                    arr = json.loads(part)
+                except Exception:
+                    continue
+                if isinstance(arr, list):
+                    for item in arr:
+                        s = str(item or "").strip()
+                        if s and s not in seen:
+                            seen.add(s)
+                            out.append(s)
+                            if len(out) >= limit:
+                                return out
+            return out
+
+        items = [
+            {
+                "host": r["host"],
+                "track": r["track"],
+                "hitCount": int(r["hits"] or 0),
+                "upload": int(r["up"] or 0),
+                "download": int(r["down"] or 0),
+                "firstSeen": int(r["first_seen"] or 0),
+                "lastSeen": int(r["last_seen"] or 0),
+                "claudeProtected": bool(r["claude_protected"]),
+                "claudeThirdParty": bool(r["claude_third_party"]),
+                "claudeIntercepted": int(r["claude_intercepted"] or 0),
+                "lastRule": r["last_rule"] or "",
+                "descendantOf": r["descendant_of"] or "",
+                "processes": _unpack_procs(r["procs_blob"]),
+                "deviceCount": int(r["device_count"] or 0),
+            }
+            for r in rows
+        ]
+
+    return {
+        "ok": True,
+        "total": total,
+        "page": page,
+        "pageSize": page_size,
+        "items": items,
     }

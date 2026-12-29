@@ -1304,6 +1304,18 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(body)
                 return
+            if cmd=='securityDomains':
+                files=authorized('subscriptions',token)['subscriptions']
+                fids=[str(x) for x in sorted(allowed_files(files))]
+                data=security_telemetry.query_security_domains(profile.get('is_admin') is True, profile['username'], fids, req)
+                body=json.dumps(data,ensure_ascii=False).encode('utf-8')
+                self.send_response(200)
+                self.send_header('Content-Type','application/json')
+                self.send_header('Cache-Control','private, no-store')
+                self.send_header('Content-Length',str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if cmd=='business':
                 files=authorized('subscriptions',token)['subscriptions']
                 if not allowed_files(files):raise PermissionError()

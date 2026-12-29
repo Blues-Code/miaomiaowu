@@ -147,6 +147,16 @@ class TestSecurityTelemetry(unittest.TestCase):
         swapped = st.query_security_analytics(True, "wei", ["1", "2"], {"startDate": day_today, "endDate": day_prev}, db_path=self.db)
         self.assertEqual(swapped["summary"]["totalHits"], 25)
 
+        # Verify byUser byte breakdown + lightweight securityDomains pagination/search/isolation
+        wei_user = next(u for u in admin_view["byUser"] if u["owner"] == "wei")
+        self.assertGreater(wei_user["guardBytes"], 0)
+        self.assertIn("offloadPct", wei_user)
+        dom_page = st.query_security_domains(True, "wei", ["1", "2"], {"days": 7, "page": 1, "pageSize": 1, "search": "anthropic"}, db_path=self.db)
+        self.assertEqual(dom_page["total"], 1)
+        self.assertEqual(dom_page["items"][0]["host"], "api.anthropic.com")
+        lei_dom = st.query_security_domains(False, "lei", ["2"], {"days": 7, "search": "anthropic"}, db_path=self.db)
+        self.assertEqual(lei_dom["total"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

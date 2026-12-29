@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useEffect, useMemo, useState } from 'react'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { createFileRoute, Link, redirect } from '@tanstack/react-router'
 import {
   Activity,
@@ -7,14 +7,19 @@ import {
   AppWindow,
   ArrowUpRight,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   Cpu,
+  Download,
   Flame,
   Globe,
   History,
   Layers,
   Laptop,
   Lock,
+  Maximize2,
+  Minimize2,
   RefreshCw,
   RotateCcw,
   Search,
@@ -22,6 +27,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Trophy,
   Users,
   Zap,
 } from 'lucide-react'
@@ -205,10 +211,26 @@ interface UserRow {
   totalHits: number
   guardHits: number
   fastHits: number
+  guardBytes?: number
+  fastBytes?: number
+  directBytes?: number
+  offloadPct?: number
+  guardSharePct?: number
+  latestFraudScore?: number | null
+  latestGrade?: string
+  unhealthyDevices?: number
   claudeHits: number
   claudeIntercepted: number
   upload: number
   download: number
+}
+
+interface SecurityDomainsResp {
+  ok: boolean
+  total: number
+  page: number
+  pageSize: number
+  items: DomainItem[]
 }
 
 interface FilterOptions {
@@ -432,9 +454,51 @@ function SecurityIntelligencePage() {
   const [domainTrack, setDomainTrack] = useState<DomainFilterKey>('all')
   const [selectedAiGroup, setSelectedAiGroup] = useState<string>('')
   const [domainSort, setDomainSort] = useState<'bytes' | 'hits'>('bytes')
+  const [domainPage, setDomainPage] = useState(1)
+  const [exportingCsv, setExportingCsv] = useState(false)
+  const [memberSort, setMemberSort] = useState<'guardBytes' | 'offloadPct' | 'totalHits' | 'intercepted'>('guardBytes')
+  const [tvMode, setTvMode] = useState(false)
+  const [clockText, setClockText] = useState(() =>
+    new Date().toLocaleTimeString('zh-CN', { hour12: false }),
+  )
   const [hoveredTrack, setHoveredTrack] = useState<string>('')
   const [expandedDev, setExpandedDev] = useState<string>('')
   const [selectedSnapByDev, setSelectedSnapByDev] = useState<Record<string, number>>({})
+
+  useEffect(() => {
+    if (!tvMode) return
+    const tick = window.setInterval(() => {
+      setClockText(new Date().toLocaleTimeString('zh-CN', { hour12: false }))
+    }, 1000)
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setTvMode(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.clearInterval(tick)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [tvMode])
+
+  const enterTvMode = () => {
+    setTvMode(true)
+    try {
+      void document.documentElement.requestFullscreen?.()
+    } catch {
+      // fullscreen optional
+    }
+  }
+
+  const exitTvMode = () => {
+    setTvMode(false)
+    try {
+      if (document.fullscreenElement) {
+        void document.exitFullscreen?.()
+      }
+    } catch {
+      // ignore
+    }
+  }
 
   const { data: profile } = useQuery({
     queryKey: ['profile'],
@@ -444,11 +508,8 @@ function SecurityIntelligencePage() {
   })
   const isAdmin = Boolean(profile?.is_admin)
 
-  const queryPayload = useMemo(() => {
-    const req: Record<string, unknown> = {
-      action: 'securityAnalytics',
-      sortBy: domainSort,
-    }
+  const baseScopePayload = useMemo(() => {
+    const req: Record<string, unknown> = {}
     if (dateMode === 'custom') {
       const sDay = startDate || localDayISO(-6)
       const eDay = endDate || localDayISO(0)
@@ -460,8 +521,23 @@ function SecurityIntelligencePage() {
     if (isAdmin && selectedOwner) req.owner = selectedOwner
     if (selectedFid) req.fid = selectedFid
     if (selectedDevice) req.deviceId = selectedDevice
+    return req
+  }, [dateMode, startDate, endDate, isAdmin, selectedOwner, selectedFid, selectedDevice])
 
-    // Pass domain explorer filters directly to backend so LIMIT 120 never misses low-frequency hits
+  // Top-level overview query: decoupled from bottom domain table search/filter/pagination!
+  const queryPayload = useMemo(
+    () => ({ action: 'securityAnalytics', ...baseScopePayload }),
+    [baseScopePayload],
+  )
+
+  const domainQueryPayload = useMemo(() => {
+    const req: Record<string, unknown> = {
+      action: 'securityDomains',
+      ...baseScopePayload,
+      sortBy: domainSort,
+      page: domainPage,
+      pageSize: 30,
+    }
     if (domainTrack === 'guard_all' || domainTrack === 'fast' || domainTrack === 'direct') {
       req.track = domainTrack
     } else if (domainTrack === 'claude') {
@@ -471,31 +547,34 @@ function SecurityIntelligencePage() {
     } else if (domainTrack === 'intercepted') {
       req.interceptedOnly = true
     }
-    if (selectedAiGroup) {
-      req.aiGroup = selectedAiGroup
-    }
+    if (selectedAiGroup) req.aiGroup = selectedAiGroup
+    if (domainSearch.trim()) req.search = domainSearch.trim()
     return req
-  }, [
-    dateMode,
-    startDate,
-    endDate,
-    isAdmin,
-    selectedOwner,
-    selectedFid,
-    selectedDevice,
-    domainSort,
-    domainTrack,
-    selectedAiGroup,
-  ])
+  }, [baseScopePayload, domainSort, domainPage, domainTrack, selectedAiGroup, domainSearch])
 
-  const { data, isLoading, isFetching, isError, error, refetch } = useQuery<SecurityAnalyticsResp>({
+  const { data, isFetching, isError, error, refetch } = useQuery<SecurityAnalyticsResp>({
     queryKey: ['sr-security-analytics', queryPayload],
     queryFn: async () => {
       const resp = await api.post('/api/smartrealm/overview', queryPayload, { timeout: 15000 })
       return resp.data as SecurityAnalyticsResp
     },
     enabled: Boolean(auth.accessToken),
-    refetchInterval: 60_000,
+    refetchInterval: tvMode ? 30_000 : 60_000,
+  })
+
+  const {
+    data: domainsResp,
+    isLoading: domainsLoading,
+    isFetching: domainsFetching,
+    refetch: refetchDomains,
+  } = useQuery<SecurityDomainsResp>({
+    queryKey: ['sr-security-domains', domainQueryPayload],
+    queryFn: async () => {
+      const resp = await api.post('/api/smartrealm/overview', domainQueryPayload, { timeout: 12000 })
+      return resp.data as SecurityDomainsResp
+    },
+    enabled: Boolean(auth.accessToken),
+    placeholderData: keepPreviousData,
   })
 
   const summary = data?.summary
@@ -599,20 +678,22 @@ function SecurityIntelligencePage() {
     ]
   }, [chartData])
 
-  // Client-side search on top of backend-filtered topDomains
-  const filteredDomains = useMemo(() => {
-    const q = domainSearch.trim().toLowerCase()
-    const rows = data?.topDomains || []
-    if (!q) return rows
-    return rows.filter((d) => {
-      const procs = (d.processes || []).join(' ').toLowerCase()
-      return (
-        d.host.toLowerCase().includes(q) ||
-        procs.includes(q) ||
-        d.lastRule.toLowerCase().includes(q)
-      )
+  // Paginated server-side domains from lightweight securityDomains endpoint
+  const filteredDomains = domainsResp?.items || []
+  const domainsTotal = domainsResp?.total ?? 0
+  const domainsTotalPages = Math.max(1, Math.ceil(domainsTotal / 30))
+
+  // Sortable Admin Member Comparison Leaderboard
+  const sortedMembers = useMemo(() => {
+    const list = [...(data?.byUser || [])]
+    list.sort((a, b) => {
+      if (memberSort === 'offloadPct') return (b.offloadPct || 0) - (a.offloadPct || 0)
+      if (memberSort === 'totalHits') return b.totalHits - a.totalHits
+      if (memberSort === 'intercepted') return b.claudeIntercepted - a.claudeIntercepted
+      return (b.guardBytes || 0) - (a.guardBytes || 0)
     })
-  }, [data?.topDomains, domainSearch])
+    return list
+  }, [data?.byUser, memberSort])
 
   const totalBytesAll = Math.max(1, guardBytes + fastBytes + directBytes + rejectBytes)
   const sw = (b: number) => Math.max(2.5, Math.min(14, 2.5 + (b / totalBytesAll) * 14))
@@ -622,7 +703,62 @@ function SecurityIntelligencePage() {
     setDomainTrack(tk)
     setSelectedAiGroup(aiGroup)
     setDomainSearch('')
+    setDomainPage(1)
     document.getElementById('secExplorer')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+
+  const handleExportCsv = async () => {
+    if (exportingCsv) return
+    setExportingCsv(true)
+    try {
+      const resp = await api.post(
+        '/api/smartrealm/overview',
+        { ...domainQueryPayload, export: true, page: 1, pageSize: 2000 },
+        { timeout: 20000 },
+      )
+      const rows: DomainItem[] = (resp.data as SecurityDomainsResp)?.items || []
+      if (rows.length === 0) {
+        toast.info('当前筛选条件下没有可导出的域名记录')
+        return
+      }
+      const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`
+      const header = ['域名', '命中轨道', '请求数', '上传(B)', '下载(B)', '总流量(B)', '触发进程', '命中规则', 'Claude强锁', '第三方遥测', '偏离拦截', '最近活跃']
+      const lines = [
+        header.map(esc).join(','),
+        ...rows.map((r) =>
+          [
+            r.host,
+            trackLabel(r.track),
+            r.hitCount,
+            r.upload,
+            r.download,
+            r.upload + r.download,
+            (r.processes || []).join('; '),
+            r.lastRule,
+            r.claudeProtected ? '是' : '否',
+            r.claudeThirdParty ? '是' : '否',
+            r.claudeIntercepted,
+            fmtTime(r.lastSeen),
+          ]
+            .map(esc)
+            .join(','),
+        ),
+      ]
+      const blob = new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `smartrealm-domains-${localDayISO(0)}.csv`
+      document.body.appendChild(a)
+      a.click()
+      document.body.removeChild(a)
+      URL.revokeObjectURL(url)
+      toast.success(`已导出 ${rows.length} 条域名分析 CSV`)
+    } catch (e) {
+      toast.error(`导出失败：${e instanceof Error ? e.message : '网络异常'}`)
+    } finally {
+      setExportingCsv(false)
+    }
   }
 
   const handleCopyHost = async (host: string) => {
@@ -792,11 +928,26 @@ function SecurityIntelligencePage() {
               variant='outline'
               size='sm'
               className='h-[33px] rounded-[10px]'
-              onClick={() => void refetch()}
-              disabled={isFetching}
+              onClick={() => {
+                void refetch()
+                void refetchDomains()
+              }}
+              disabled={isFetching || domainsFetching}
             >
-              <RefreshCw className={`size-3.5 ${isFetching ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`size-3.5 ${isFetching || domainsFetching ? 'animate-spin' : ''}`} />
               刷新
+            </Button>
+
+            <Button
+              type='button'
+              variant='outline'
+              size='sm'
+              className={`h-[33px] rounded-[10px] ${s.tvBtn}`}
+              onClick={enterTvMode}
+              title='进入全屏深色指挥大屏（适合副屏/投屏常驻，按 Esc 退出）'
+            >
+              <Maximize2 className='size-3.5' />
+              大屏模式
             </Button>
           </div>
         </div>
@@ -1171,6 +1322,134 @@ function SecurityIntelligencePage() {
           </div>
         </div>
       </div>
+
+      {/* ==================== 2b. Admin Member Comparison Leaderboard ==================== */}
+      {isAdmin && sortedMembers.length > 0 && (
+        <section className={s.glassCard}>
+          <div className={s.cardHead}>
+            <div className={s.cardTitleWrap}>
+              <span className={s.cardIcon} data-tone='amber'>
+                <Trophy className='size-4' />
+              </span>
+              <div>
+                <div className={s.cardTitle}>成员家宽消耗与风控对比榜</div>
+                <div className={s.cardSub}>
+                  横向透视每位成员的家宽占用、极速省流率、AI 护航与最新体检分（点击任意成员行即时切片全盘）
+                </div>
+              </div>
+            </div>
+            <div className={s.segGroup}>
+              {(
+                [
+                  ['guardBytes', '按家宽流量'],
+                  ['offloadPct', '按省流率'],
+                  ['totalHits', '按总请求'],
+                  ['intercepted', '按偏离拦截'],
+                ] as const
+              ).map(([k, lbl]) => (
+                <button
+                  key={k}
+                  type='button'
+                  className={s.segBtn}
+                  data-active={memberSort === k}
+                  onClick={() => setMemberSort(k)}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className={s.tableWrap}>
+            <table className={s.table}>
+              <thead>
+                <tr>
+                  <th style={{ width: 52 }}>排名</th>
+                  <th>成员 / 终端</th>
+                  <th style={{ minWidth: 200 }}>海外双轨流量占比（家宽 vs 极速）</th>
+                  <th className='text-right'>家宽消耗</th>
+                  <th className='text-right'>极速省流</th>
+                  <th className='text-right'>AI 护航 / 偏离</th>
+                  <th className='text-right'>最新体检分</th>
+                </tr>
+              </thead>
+              <tbody>
+                {sortedMembers.map((u, idx) => {
+                  const gb = u.guardBytes || 0
+                  const fb = u.fastBytes || 0
+                  const ov = Math.max(1, gb + fb)
+                  const gPct = (gb / ov) * 100
+                  const fPct = (fb / ov) * 100
+                  const hasScore = typeof u.latestFraudScore === 'number' && u.latestFraudScore >= 0
+                  const scClr = fraudScoreColor(u.latestFraudScore ?? -1, hasScore)
+                  return (
+                    <tr
+                      key={u.owner}
+                      className={s.memberRowClick}
+                      data-selected={selectedOwner === u.owner}
+                      onClick={() => {
+                        setSelectedOwner(selectedOwner === u.owner ? '' : u.owner)
+                        setSelectedFid('')
+                        setSelectedDevice('')
+                        setDomainPage(1)
+                      }}
+                    >
+                      <td>
+                        <span className={s.rankBadge} data-rank={idx + 1}>
+                          {idx + 1}
+                        </span>
+                      </td>
+                      <td>
+                        <div className='font-bold text-foreground'>@{u.owner}</div>
+                        <div className='text-[11px] text-muted-foreground'>
+                          {u.deviceCount} 台设备 · {u.subCount} 订阅 · {fmtNum(u.totalHits)} 次
+                        </div>
+                      </td>
+                      <td>
+                        <div className={s.barTrack}>
+                          <div className={s.barSegGuard} style={{ width: `${gPct}%` }} />
+                          <div className={s.barSegFast} style={{ width: `${fPct}%` }} />
+                        </div>
+                        <div className='mt-1 flex justify-between font-mono text-[10.5px] text-muted-foreground'>
+                          <span>家宽 {u.guardSharePct ?? 0}%</span>
+                          <span>极速 {u.offloadPct ?? 0}%</span>
+                        </div>
+                      </td>
+                      <td className='text-right font-mono font-bold text-emerald-500'>
+                        {fmtBytes(gb)}
+                      </td>
+                      <td className='text-right font-mono'>
+                        <span className='font-semibold text-sky-500'>{fmtBytes(fb)}</span>
+                        <span className='ml-1 text-[10.5px] text-muted-foreground'>
+                          ({u.offloadPct ?? 0}%)
+                        </span>
+                      </td>
+                      <td className='text-right font-mono text-xs'>
+                        <span>Claude {fmtNum(u.claudeHits)}</span>
+                        {u.claudeIntercepted > 0 && (
+                          <span className={s.interceptTag}>偏离 {u.claudeIntercepted}</span>
+                        )}
+                      </td>
+                      <td className='text-right font-mono'>
+                        {hasScore ? (
+                          <span
+                            className='inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-bold'
+                            style={{ background: `${scClr}20`, color: scClr }}
+                          >
+                            {u.latestFraudScore}/100 · {u.latestGrade || '正常'}
+                          </span>
+                        ) : (
+                          <span className='text-xs text-muted-foreground'>待体检</span>
+                        )}
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
 
       {/* ==================== 3. AI Ecosystem Shield Matrix ==================== */}
       <section className={s.glassCard}>
@@ -1654,7 +1933,7 @@ function SecurityIntelligencePage() {
               onClick={() => setExplorerTab('domains')}
             >
               <Globe className='mr-1 inline size-3.5' />
-              域名明细 ({filteredDomains.length})
+              域名明细 ({fmtNum(domainsTotal)})
             </button>
             <button
               type='button'
@@ -1693,7 +1972,10 @@ function SecurityIntelligencePage() {
                 <Search className='pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground' />
                 <Input
                   value={domainSearch}
-                  onChange={(e) => setDomainSearch(e.target.value)}
+                  onChange={(e) => {
+                    setDomainSearch(e.target.value)
+                    setDomainPage(1)
+                  }}
                   placeholder='搜索域名、进程或规则…'
                   className='h-8 pl-8 text-xs'
                 />
@@ -1703,7 +1985,10 @@ function SecurityIntelligencePage() {
                   type='button'
                   className={s.segBtn}
                   data-active={domainSort === 'bytes'}
-                  onClick={() => setDomainSort('bytes')}
+                  onClick={() => {
+                    setDomainSort('bytes')
+                    setDomainPage(1)
+                  }}
                 >
                   按流量
                 </button>
@@ -1711,11 +1996,25 @@ function SecurityIntelligencePage() {
                   type='button'
                   className={s.segBtn}
                   data-active={domainSort === 'hits'}
-                  onClick={() => setDomainSort('hits')}
+                  onClick={() => {
+                    setDomainSort('hits')
+                    setDomainPage(1)
+                  }}
                 >
                   按次数
                 </button>
               </div>
+              <Button
+                type='button'
+                variant='outline'
+                size='sm'
+                className='h-8 text-xs'
+                disabled={exportingCsv || domainsTotal === 0}
+                onClick={() => void handleExportCsv()}
+              >
+                <Download className='size-3.5' />
+                {exportingCsv ? '导出中…' : '导出 CSV'}
+              </Button>
             </div>
           )}
         </div>
@@ -1741,6 +2040,7 @@ function SecurityIntelligencePage() {
                   data-active={domainTrack === k}
                   onClick={() => {
                     setDomainTrack(k)
+                    setDomainPage(1)
                     if (k !== 'all') setSelectedAiGroup('')
                   }}
                 >
@@ -1759,11 +2059,12 @@ function SecurityIntelligencePage() {
               )}
             </div>
 
-            {isLoading ? (
+            {domainsLoading ? (
               <div className={s.emptyState}>正在加载实时安全遥测数据…</div>
             ) : filteredDomains.length === 0 ? (
               <div className={s.emptyState}>没有匹配的域名记录</div>
             ) : (
+              <>
               <div className={s.tableWrap}>
                 <table className={s.table}>
                   <thead>
@@ -1826,6 +2127,37 @@ function SecurityIntelligencePage() {
                   </tbody>
                 </table>
               </div>
+              <div className={s.pagerRow}>
+                <span>
+                  共 <b>{fmtNum(domainsTotal)}</b> 条域名记录 · 第 <b>{domainPage}</b> / {domainsTotalPages} 页
+                  {domainsFetching ? '（刷新中…）' : ''}
+                </span>
+                <div className={s.pagerBtns}>
+                  <Button
+                    type='button'
+                    variant='outline'
+                    size='sm'
+                    className='h-7 px-2.5 text-xs'
+                    disabled={domainPage <= 1 || domainsFetching}
+                    onClick={() => setDomainPage((p) => Math.max(1, p - 1))}
+                  >
+                    <ChevronLeft className='size-3.5' />
+                    上一页
+                  </Button>
+                  <Button
+                    type='button'
+                    variant='outline'
+                    size='sm'
+                    className='h-7 px-2.5 text-xs'
+                    disabled={domainPage >= domainsTotalPages || domainsFetching}
+                    onClick={() => setDomainPage((p) => Math.min(domainsTotalPages, p + 1))}
+                  >
+                    下一页
+                    <ChevronRight className='size-3.5' />
+                  </Button>
+                </div>
+              </div>
+              </>
             )}
           </>
         )}
@@ -1975,6 +2307,184 @@ function SecurityIntelligencePage() {
           </div>
         )}
       </section>
+
+      {/* ==================== 7. Full-Screen Command Cockpit (TV Mode) ==================== */}
+      {tvMode && (
+        <div className={s.tvOverlay} role='dialog' aria-label='安全与流量全局指挥大屏'>
+          <div className={s.tvHeader}>
+            <div className={s.tvTitleWrap}>
+              <span className={s.liveBadge}>
+                <span className={s.pulseDot} />
+                LIVE · 30s 自动刷新
+              </span>
+              <span className={s.tvTitle}>灵域 CLOUDREALM · 全局安全与双轨流量指挥大屏</span>
+              <span className='text-xs text-slate-400'>
+                {selectedOwner ? `@${selectedOwner}` : isAdmin ? '全部成员' : `@${profile?.username || ''}`} ·{' '}
+                {summary?.deviceCount || 0} 台遥测设备
+              </span>
+            </div>
+            <div className='flex items-center gap-2.5'>
+              <span className={s.tvClock}>{clockText}</span>
+              <Button
+                type='button'
+                variant='outline'
+                size='sm'
+                className='h-8 border-slate-700 bg-slate-900/70 text-slate-200 hover:bg-slate-800'
+                onClick={exitTvMode}
+              >
+                <Minimize2 className='size-3.5' />
+                退出大屏 (Esc)
+              </Button>
+            </div>
+          </div>
+
+          <div className={s.tvKpiStrip}>
+            <div className={s.tvCard}>
+              <span className='text-xs font-semibold text-slate-400'>采样请求与双轨总流量</span>
+              <span className={s.tvKpiNum}>{fmtNum(summary?.totalHits)}</span>
+              <span className={s.tvKpiMeta}>
+                总计 {fmtBytes((summary?.totalUpload || 0) + (summary?.totalDownload || 0))} · 家宽 {fmtBytes(guardBytes)}
+              </span>
+            </div>
+            <div className={s.tvCard}>
+              <span className='text-xs font-semibold text-slate-400'>极速单跳省流卸载率</span>
+              <span className={s.tvKpiNum} style={{ color: '#38bdf8' }}>{offloadPct}%</span>
+              <span className={s.tvKpiMeta}>
+                极速承载 {fmtBytes(fastBytes)} · 替家宽分担大流量
+              </span>
+            </div>
+            <div className={s.tvCard}>
+              <span className='text-xs font-semibold text-slate-400'>住宅出口 IPPure 纯净度</span>
+              <span className={s.tvKpiNum} style={{ color: fraudColor }}>
+                {latestValidIPPure ? `${fraudScore}/100` : '—'}
+              </span>
+              <span className={s.tvKpiMeta}>
+                {latestValidIPPure
+                  ? `${latestChk!.exitIP} · ${latestChk!.grade} · DNSBL ${latestChk!.dnsblListed}/${latestChk!.dnsblTotal}`
+                  : '等待设备上报体检快照'}
+              </span>
+            </div>
+            <div className={s.tvCard}>
+              <span className='text-xs font-semibold text-slate-400'>AI 全生态家宽锁死率</span>
+              <span className={s.tvKpiNum} style={{ color: '#34d399' }}>
+                {aiGuardPct === null ? '—' : `${aiGuardPct}%`}
+              </span>
+              <span className={s.tvKpiMeta}>
+                AI 请求 {fmtNum(aiTotalHits)} 次 · Claude 偏离拦截 {fmtNum(summary?.claudeIntercepted)} 次
+              </span>
+            </div>
+          </div>
+
+          <div className={s.tvMainGrid}>
+            <div className={s.tvCard}>
+              <div className={s.tvCardHead}>
+                <span>双轨实时流量拓扑</span>
+                <span className='text-xs font-semibold text-sky-400'>
+                  固定家宽 {fmtBytes(guardBytes)} · 极速单跳 {fmtBytes(fastBytes)} · 直连 {fmtBytes(directBytes)}
+                </span>
+              </div>
+              <svg className={s.flowSvg} viewBox='0 0 760 236' preserveAspectRatio='xMidYMid meet'>
+                <path d='M 152 118 C 210 118, 224 118, 276 118' className={s.flowStream} stroke='#38bdf8' strokeOpacity='0.28' strokeWidth='10' />
+                <path d='M 152 118 C 210 118, 224 118, 276 118' className={s.flowParticleFast} stroke='#38bdf8' strokeWidth='3' />
+                <path d='M 426 108 C 488 108, 492 38, 560 38' className={s.flowStream} stroke='#10b981' strokeOpacity='0.38' strokeWidth={sw(guardBytes)} />
+                <path d='M 426 108 C 488 108, 492 38, 560 38' className={s.flowParticle} stroke='#34d399' strokeWidth='3' />
+                <path d='M 426 116 C 488 116, 498 92, 560 92' className={s.flowStream} stroke='#0ea5e9' strokeOpacity='0.38' strokeWidth={sw(fastBytes)} />
+                <path d='M 426 116 C 488 116, 498 92, 560 92' className={s.flowParticleFast} stroke='#38bdf8' strokeWidth='3' />
+                <path d='M 426 124 C 488 124, 498 148, 560 148' className={s.flowStream} stroke='#8b5cf6' strokeOpacity='0.34' strokeWidth={sw(directBytes)} />
+                <path d='M 426 124 C 488 124, 498 148, 560 148' className={s.flowParticleSlow} stroke='#a78bfa' strokeWidth='2.4' />
+                <path d='M 426 130 C 488 130, 492 200, 560 200' className={s.flowStream} stroke='#ef4444' strokeOpacity={rejectTk.hits > 0 ? 0.45 : 0.16} strokeWidth={rejectTk.hits > 0 ? 4.5 : 2} />
+                <rect x='12' y='76' width='140' height='84' rx='14' fill='#0f172a' stroke='#334155' strokeWidth='1.3' />
+                <text x='82' y='105' textAnchor='middle' fill='#94a3b8' fontSize='11' fontWeight='600'>在线终端集群</text>
+                <text x='82' y='128' textAnchor='middle' fill='#f8fafc' fontSize='17' fontWeight='800'>{summary?.deviceCount || 0} 台</text>
+                <text x='82' y='146' textAnchor='middle' fill='#38bdf8' fontSize='11' fontWeight='700'>{fmtNum(summary?.totalHits)} 次</text>
+                <rect x='276' y='74' width='150' height='88' rx='16' fill='#0f172a' stroke='#38bdf8' strokeOpacity='0.65' strokeWidth='1.6' />
+                <text x='351' y='103' textAnchor='middle' fill='#38bdf8' fontSize='11' fontWeight='700'>CLOUDREALM CORE</text>
+                <text x='351' y='125' textAnchor='middle' fill='#f8fafc' fontSize='15' fontWeight='800'>双轨智能分流</text>
+                <text x='351' y='145' textAnchor='middle' fill='#94a3b8' fontSize='10.5' fontWeight='600'>SSFP · 进程铁锁</text>
+                {[
+                  { y: 16, color: '#34d399', title: '固定家宽 · 抗指纹', val: `${fmtBytes(guardBytes)} · ${fmtNum(guardHits)}次` },
+                  { y: 70, color: '#38bdf8', title: '极速单跳 SR-FAST', val: `${fmtBytes(fastBytes)} · ${fmtNum(fastTk.hits)}次` },
+                  { y: 126, color: '#a78bfa', title: '国内直连 DIRECT', val: `${fmtBytes(directBytes)} · ${fmtNum(directTk.hits)}次` },
+                  { y: 178, color: '#f87171', title: '安全阻断 REJECT', val: `${fmtNum(rejectTk.hits)}次拦截` },
+                ].map((nd) => (
+                  <g key={nd.title}>
+                    <rect x='560' y={nd.y} width='188' height='44' rx='11' fill='#0f172a' stroke={nd.color} strokeOpacity='0.5' strokeWidth='1.3' />
+                    <circle cx='576' cy={nd.y + 15} r='4' fill={nd.color} />
+                    <text x='586' y={nd.y + 19} fill='#f8fafc' fontSize='11.5' fontWeight='700'>{nd.title}</text>
+                    <text x='574' y={nd.y + 35} fill='#94a3b8' fontSize='10.5' fontWeight='600'>{nd.val}</text>
+                  </g>
+                ))}
+              </svg>
+            </div>
+
+            <div className={s.tvCard}>
+              <div className={s.tvCardHead}>
+                <span>{isAdmin ? '成员家宽消耗与省流排行' : 'AI 生态护航实时状态'}</span>
+                <span className='text-xs text-slate-400'>按家宽流量倒序</span>
+              </div>
+              <div className='flex flex-col gap-2'>
+                {(isAdmin ? sortedMembers.slice(0, 6) : []).map((u, idx) => (
+                  <div key={u.owner} className={s.tvRow}>
+                    <span className='flex items-center gap-2 font-bold text-slate-100'>
+                      <span className={s.rankBadge} data-rank={idx + 1}>{idx + 1}</span>
+                      @{u.owner}
+                      <span className='text-[11px] font-normal text-slate-400'>{u.deviceCount}台</span>
+                    </span>
+                    <span className='font-mono text-xs text-emerald-400'>家宽 {fmtBytes(u.guardBytes)}</span>
+                    <span className='font-mono text-xs text-sky-400'>省流 {u.offloadPct ?? 0}%</span>
+                  </div>
+                ))}
+                {aiList.filter((a) => a.hits > 0).slice(0, 5).map((ai) => (
+                  <div key={ai.id} className={s.tvRow}>
+                    <span className='font-semibold text-slate-200'>{ai.name}</span>
+                    <span className='font-mono text-xs text-slate-300'>{fmtNum(ai.hits)} 次 · {fmtBytes(ai.bytes)}</span>
+                    <span className='font-mono text-xs font-bold' style={{ color: (ai.guardCoveragePct ?? 0) >= 99.5 ? '#34d399' : '#fbbf24' }}>
+                      家宽 {ai.guardCoveragePct ?? 0}%
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className={s.tvBottomGrid}>
+            <div className={s.tvCard}>
+              <div className={s.tvCardHead}>
+                <span>家宽大流量 Top 5 监控</span>
+                <span className='text-xs text-amber-400'>实时带宽热点</span>
+              </div>
+              <div className='flex flex-col gap-2'>
+                {(data?.heavyGuardDomains || []).slice(0, 5).map((h) => (
+                  <div key={h.host} className={s.tvRow}>
+                    <span className='truncate font-mono text-xs text-slate-100'>{h.host}</span>
+                    <span className='shrink-0 font-mono text-xs font-bold text-emerald-400'>{fmtBytes(h.bytes)}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className={s.tvCard}>
+              <div className={s.tvCardHead}>
+                <span>主动预警 & 最新安全审计</span>
+                <span className='text-xs text-slate-400'>{data?.alerts?.length || 0} 条活跃预警</span>
+              </div>
+              <div className='flex flex-col gap-2'>
+                {(data?.alerts || []).map((al) => (
+                  <div key={al.id} className={s.tvRow} style={{ borderColor: al.level === 'critical' ? 'rgba(239,68,68,0.45)' : 'rgba(245,158,11,0.4)' }}>
+                    <span className='font-semibold text-amber-300'>{al.title}</span>
+                  </div>
+                ))}
+                {(data?.recentEvents || []).slice(0, 4).map((ev, i) => (
+                  <div key={`${ev.time}-${i}`} className={s.tvRow}>
+                    <span className='truncate text-slate-200'>{ev.title} <span className='text-slate-400'>({ev.deviceLabel})</span></span>
+                    <span className='shrink-0 font-mono text-[11px] text-slate-400'>{fmtTime(ev.time)}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
