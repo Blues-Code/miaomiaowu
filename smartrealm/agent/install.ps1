@@ -1,33 +1,31 @@
 # SmartRealm Agent One-Line Installer for Windows PowerShell
 # Usage:
 #   $env:SR_SERVER="https://sub.example.com"; $env:SR_TOKEN="SR-xxxx"; $env:SR_NAME="Office PC"; irm https://sub.example.com/agent/install.ps1 | iex
+#
+# The program goes to Program Files\CloudRealm\app, where other programs of the user cannot change it. That part needs
+# administrator rights: this script starts itself again with SR_STEP=program, Windows asks for confirmation once.
+# Everything else (enrollment, autostart) runs as the normal user. upgrade.ps1 runs this script with SR_STEP=upgrade.
 $ErrorActionPreference = "Stop"
 # Windows PowerShell 5.1 defaults to TLS 1.0/1.1, which Caddy (TLS 1.2/1.3) rejects.
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072
 
-$Server = ($env:SR_SERVER).TrimEnd("/")
+$Step   = $env:SR_STEP
+$env:SR_STEP = $null   # must not leak into a later run in the same window
+$Server = "$env:SR_SERVER".TrimEnd("/")
 $Token  = $env:SR_TOKEN
 $Name   = $env:SR_NAME
 
-if (-not $Server -or -not $Token) {
-    Write-Error "Please set `$env:SR_SERVER and `$env:SR_TOKEN first."
+if (-not $Server -or (-not $Token -and -not $Step)) {
+    Write-Host "Please set `$env:SR_SERVER and `$env:SR_TOKEN first." -ForegroundColor Red
     exit 1
 }
 
-$InstallDir = Join-Path $env:LOCALAPPDATA "SmartRealm"
-New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 $BinName = "smartrealm-agent-windows-amd64.exe"
-$Target  = Join-Path $InstallDir "smartrealm-agent.exe"
-$BinUrl  = "$Server/agent/$BinName"
-$SumUrl  = "$Server/agent/SHA256SUMS.txt"
-$SigUrl  = "$Server/agent/SHA256SUMS.txt.sig"
-# Fresh private folder per run, so nothing left behind by someone else can be picked up.
-$WorkDir  = Join-Path $InstallDir (".install-" + [Guid]::NewGuid().ToString("N"))
-$Tmp      = Join-Path $WorkDir "smartrealm-agent.exe"
-$SumsPath = Join-Path $WorkDir "SHA256SUMS.txt"
-$SigPath  = Join-Path $WorkDir "SHA256SUMS.txt.sig"
+$Wow64   = [Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess
+$Root    = Join-Path $(if ($Wow64) { $env:ProgramW6432 } else { [Environment]::GetFolderPath("ProgramFiles") }) "CloudRealm"
+$Target  = Join-Path $Root "app\SmartRealm.exe"
 
-# --- BEGIN SmartRealm release verifier (identical in install.ps1 and upgrade.ps1) ---
+# --- BEGIN SmartRealm release verifier ---
 # Stock Windows PowerShell 5.1 has no Ed25519, so RFC 8032 verification is done here with BigInteger math.
 # The downloaded program is never started before its signature and hash were checked by this code.
 $ReleasePubHex = "8a29616a39a96386a8339eae37fb1a408c6d15fe87cead5a2426530f3616be1d"
@@ -162,43 +160,103 @@ function Assert-SrNoDowngrade($NewExe, $InstalledExe) {
 }
 # --- END SmartRealm release verifier ---
 
-try {
-    New-Item -ItemType Directory -Path $WorkDir | Out-Null
-    Write-Host "[1/3] Downloading $BinName & signed manifest ..." -ForegroundColor Cyan
-    Invoke-WebRequest -Uri $SumUrl -OutFile $SumsPath -UseBasicParsing
-    Invoke-WebRequest -Uri $SigUrl -OutFile $SigPath -UseBasicParsing
-    Invoke-WebRequest -Uri $BinUrl -OutFile $Tmp -UseBasicParsing
+function Test-SrAdmin {
+    $me = New-Object Security.Principal.WindowsPrincipal ([Security.Principal.WindowsIdentity]::GetCurrent())
+    return $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
 
-    Write-Host "[2/3] Verifying offline Ed25519 signature & SHA256 ..." -ForegroundColor Cyan
-    Assert-SrRelease $SumsPath $SigPath $Tmp $BinName
-    Assert-SrNoDowngrade $Tmp $Target
-    # A running agent locks its .exe; the scheduled task below starts the new one.
-    Get-Process -Name "smartrealm-agent" -ErrorAction SilentlyContinue | Stop-Process -Force
-    Start-Sleep -Milliseconds 600
-    Move-Item -Force -LiteralPath $Tmp -Destination $Target
-    Write-Host "      Ed25519 signature + SHA256 verified OK." -ForegroundColor Green
+# Administrator part. The working folder is below Program Files, so nothing can be swapped after the check.
+function Install-SrProgram {
+    $WorkDir  = Join-Path $Root (".install-" + [Guid]::NewGuid().ToString("N"))
+    $Tmp      = Join-Path $WorkDir $BinName
+    $SumsPath = Join-Path $WorkDir "SHA256SUMS.txt"
+    $SigPath  = Join-Path $WorkDir "SHA256SUMS.txt.sig"
+    New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
+    try {
+        Write-Host "[1/3] Downloading $BinName & signed manifest ..." -ForegroundColor Cyan
+        Invoke-WebRequest -Uri "$Server/agent/SHA256SUMS.txt" -OutFile $SumsPath -UseBasicParsing
+        Invoke-WebRequest -Uri "$Server/agent/SHA256SUMS.txt.sig" -OutFile $SigPath -UseBasicParsing
+        Invoke-WebRequest -Uri "$Server/agent/$BinName" -OutFile $Tmp -UseBasicParsing
+
+        Write-Host "[2/3] Verifying offline Ed25519 signature & SHA256 ..." -ForegroundColor Cyan
+        Assert-SrRelease $SumsPath $SigPath $Tmp $BinName
+        Assert-SrNoDowngrade $Tmp $Target
+        Write-Host "      Ed25519 signature + SHA256 verified OK." -ForegroundColor Green
+
+        $p = Start-Process -FilePath $Tmp -ArgumentList "install-program" -Wait -PassThru -WindowStyle Hidden
+        if ($p.ExitCode -ne 0) { throw "install-program failed with exit code $($p.ExitCode)" }
+    } finally {
+        Remove-Item -Recurse -Force -ErrorAction SilentlyContinue -LiteralPath $WorkDir
+    }
+}
+
+function Get-SrElevatedCommand {
+    $q = { param($s) "'" + "$s".Replace("'", "''") + "'" }
+    # Only modules shipped with Windows: the user's own module folder is writable by any program.
+    return '$env:PSModulePath = "$PSHOME\Modules"; $env:SR_STEP = ''program''; ' +
+        '$env:SR_SERVER = ' + (& $q $Server) + '; $env:SR_ALLOW_DOWNGRADE = ' + (& $q $env:SR_ALLOW_DOWNGRADE) + '; ' +
+        '[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072; ' +
+        'iex (irm ' + (& $q "$Server/agent/install.ps1") + ')'
+}
+
+function Invoke-SrElevated {
+    if (-not $Server.StartsWith("https://")) { throw "The server address must start with https://" }
+    $sys = [Environment]::GetFolderPath("System")
+    if ($Wow64) { $sys = "$env:windir\sysnative" }
+    $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes((Get-SrElevatedCommand)))
+    Write-Host "Windows will now ask for administrator rights to install the program ..." -ForegroundColor Cyan
+    $p = Start-Process -Verb RunAs -FilePath "$sys\WindowsPowerShell\v1.0\powershell.exe" -Wait -PassThru `
+        -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", $enc)
+    if ($p.ExitCode -ne 0) { throw "The administrator part failed with exit code $($p.ExitCode)" }
+}
+
+if ($Step -eq "program") {
+    try { Install-SrProgram } catch {
+        Write-Host $_ -ForegroundColor Red
+        Start-Sleep -Seconds 8   # this window closes right away
+        exit 1
+    }
+    exit 0
+}
+
+try {
+    if ((Test-SrAdmin) -and -not $Wow64) { Install-SrProgram } else { Invoke-SrElevated }
+    $now = Get-SrAgentVersion $Target
+    if (-not $now) { throw "$Target was not installed" }
+    # A copy from an earlier version in the user's folder must not be replaced by an older release either.
+    $OldCopy = Join-Path $env:LOCALAPPDATA "SmartRealm\smartrealm-agent.exe"
+    if ((Test-Path -LiteralPath $OldCopy) -and $env:SR_ALLOW_DOWNGRADE -ne "1") {
+        $was = Get-SrAgentVersion $OldCopy
+        if ($was -and $now -lt $was) { throw "The server offers v$now but v$was is in use. Set `$env:SR_ALLOW_DOWNGRADE=1 to override." }
+    }
 } catch {
     # Write-Error would already stop here under ErrorActionPreference=Stop.
     Write-Host $_ -ForegroundColor Red
     exit 1
-} finally {
-    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue -LiteralPath $WorkDir
 }
 
-Write-Host "[3/3] Enrolling device with SmartRealm ..." -ForegroundColor Cyan
-$ArgsList = @("enroll", "--server", $Server, "--token", $Token)
-if ($Name) { $ArgsList += @("--name", $Name) }
-& $Target @ArgsList
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+if ($Step -ne "upgrade") {
+    Write-Host "[3/3] Enrolling device with SmartRealm ..." -ForegroundColor Cyan
+    $ArgsList = @("enroll", "--server", $Server, "--token", $Token)
+    if ($Name) { $ArgsList += @("--name", $Name) }
+    & $Target @ArgsList | Out-Host   # the pipe makes PowerShell wait for this windowed program
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
 
 Write-Host "`nStarting SmartRealm Agent & registering logon autostart ..." -ForegroundColor Green
+# The new program removes copies left in the user's folder by earlier versions.
+Get-Process -Name "SmartRealm", "smartrealm-agent" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 600
 $TaskName = "SmartRealmAgent"
-try {
-    schtasks /Create /TN $TaskName /TR "`"$Target`" run" /SC ONLOGON /RL LIMITED /IT /F | Out-Null
-    schtasks /Run /TN $TaskName | Out-Null
-    Write-Host "Registered scheduled task '$TaskName' and started in desktop session!" -ForegroundColor Green
-} catch {
-    Start-Process -FilePath $Target -ArgumentList "run" -WindowStyle Hidden
-    Write-Host "Installed at $Target and started in background!" -ForegroundColor Green
+# One ready-made command line: Windows PowerShell 5.1 does not escape quotes inside arguments, and the path has a space.
+$schtasks = Join-Path ([Environment]::GetFolderPath("System")) "schtasks.exe"
+$create = "/Create /TN $TaskName /TR `"\`"$Target\`" run`" /SC ONLOGON /RL LIMITED /IT /F"
+$ok = $true
+foreach ($line in @($create, "/Run /TN $TaskName")) {
+    if ($ok) { $ok = (Start-Process -FilePath $schtasks -ArgumentList $line -Wait -PassThru -WindowStyle Hidden).ExitCode -eq 0 }
 }
-Write-Host "Refresh SmartRealm console to view live status." -ForegroundColor Green
+if (-not $ok) {
+    Start-Process -FilePath $Target -ArgumentList "run" -WindowStyle Hidden
+    Write-Host "Autostart could not be registered; started in background." -ForegroundColor Yellow
+}
+Write-Host "Installed at $Target. Refresh SmartRealm console to view live status." -ForegroundColor Green

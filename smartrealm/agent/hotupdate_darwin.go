@@ -100,7 +100,8 @@ func stagePlatformSignedApp(ctx context.Context, origins []string, targetVersion
 		return nil, nil
 	}
 	tarAsset := fmt.Sprintf("smartrealm-app-darwin-%s.tar.gz", runtime.GOARCH)
-	tarBytes, srcHost, err := downloadVerifiedReleaseAsset(ctx, origins, targetVersion, tarAsset)
+	asset, err := downloadVerifiedReleaseAsset(ctx, origins, targetVersion, tarAsset)
+	tarBytes, srcHost := asset.Data, asset.Host
 	if err != nil || len(tarBytes) == 0 {
 		return nil, err
 	}

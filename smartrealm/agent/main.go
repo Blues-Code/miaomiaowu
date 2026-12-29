@@ -1810,6 +1810,9 @@ type stagedUpgrade struct {
 	NewAppDir string // for "mac_app"
 	TotalSize int64
 	Origin    string
+	Server    string // where the installer comes from, see program_install_windows.go
+	Sums      []byte // signed manifest, for "binary"
+	Sig       string
 }
 
 var (
@@ -1897,19 +1900,26 @@ func releaseDownloadOrigins(server string) []string {
 	return out
 }
 
-func downloadVerifiedReleaseBinary(ctx context.Context, origins []string, targetVersion string) (binBytes []byte, binName string, srcHost string, err error) {
+func downloadVerifiedReleaseBinary(ctx context.Context, origins []string, targetVersion string) (asset releaseAsset, binName string, err error) {
 	ext := ""
 	if runtime.GOOS == "windows" {
 		ext = ".exe"
 	}
 	binName = fmt.Sprintf("smartrealm-agent-%s-%s%s", runtime.GOOS, runtime.GOARCH, ext)
-	binBytes, srcHost, err = downloadVerifiedReleaseAsset(ctx, origins, targetVersion, binName)
-	return binBytes, binName, srcHost, err
+	asset, err = downloadVerifiedReleaseAsset(ctx, origins, targetVersion, binName)
+	return asset, binName, err
 }
 
-func downloadVerifiedReleaseAsset(ctx context.Context, origins []string, targetVersion string, assetName string) ([]byte, string, error) {
+// releaseAsset is a verified release file together with the signed manifest that proves it.
+type releaseAsset struct {
+	Data, Sums []byte
+	Sig        string
+	Host       string
+}
+
+func downloadVerifiedReleaseAsset(ctx context.Context, origins []string, targetVersion string, assetName string) (releaseAsset, error) {
 	if len(origins) == 0 {
-		return nil, "", errors.New("未配置发布服务器地址")
+		return releaseAsset{}, errors.New("未配置发布服务器地址")
 	}
 
 	var lastErr error
@@ -1917,7 +1927,7 @@ func downloadVerifiedReleaseAsset(ctx context.Context, origins []string, targetV
 
 	for _, origin := range origins {
 		if ctx.Err() != nil {
-			return nil, "", ctx.Err()
+			return releaseAsset{}, ctx.Err()
 		}
 		base := strings.TrimRight(strings.TrimSpace(origin), "/") + "/agent/"
 		srcHost := extractHostFromOrigin(origin)
@@ -2044,7 +2054,7 @@ func downloadVerifiedReleaseAsset(ctx context.Context, origins []string, targetV
 		binBytes, err := fetch(base+assetName, 64<<20, true)
 		if err != nil {
 			if ctx.Err() != nil {
-				return nil, srcHost, ctx.Err()
+				return releaseAsset{Host: srcHost}, ctx.Err()
 			}
 			lastErr = fmt.Errorf("download %s (%s): %w", assetName, srcHost, err)
 			continue
@@ -2063,12 +2073,12 @@ func downloadVerifiedReleaseAsset(ctx context.Context, origins []string, targetV
 			lastErr = err
 			continue
 		}
-		return binBytes, srcHost, nil
+		return releaseAsset{Data: binBytes, Sums: sumRaw, Sig: string(sigRaw), Host: srcHost}, nil
 	}
 	if lastErr == nil {
 		lastErr = errors.New("下载发布包失败")
 	}
-	return nil, "", lastErr
+	return releaseAsset{}, lastErr
 }
 
 // stageHotUpgrade downloads, Ed25519-verifies, and smoke-tests targetVersion on disk,
@@ -2138,11 +2148,15 @@ func stageHotUpgrade(ctx context.Context, cfg *AgentConfig, targetVersion string
 		log.Printf("hot-upgrade: signed .app staging skipped/failed (%v), falling back to binary staging", herr)
 	}
 
-	binBytes, binName, srcHost, err := downloadVerifiedReleaseBinary(ctx, origins, targetVersion)
+	asset, binName, err := downloadVerifiedReleaseBinary(ctx, origins, targetVersion)
 	if err != nil {
 		return failUpgrade(err)
 	}
-	tmpPath := exePath + ".new"
+	binBytes, srcHost := asset.Data, asset.Host
+	tmpPath, err := upgradeStagingPath(exePath)
+	if err != nil {
+		return failUpgrade(err)
+	}
 	if err := os.WriteFile(tmpPath, binBytes, 0o755); err != nil {
 		return failUpgrade(fmt.Errorf("stage %s: %w", tmpPath, err))
 	}
@@ -2170,6 +2184,9 @@ func stageHotUpgrade(ctx context.Context, cfg *AgentConfig, targetVersion string
 		TmpPath:   tmpPath,
 		TotalSize: int64(len(binBytes)),
 		Origin:    srcHost,
+		Server:    cfg.Server,
+		Sums:      asset.Sums,
+		Sig:       asset.Sig,
 	}
 	setStagedUpgrade(st)
 	setUpgradeProgress(trayUpgradeState{
@@ -2215,7 +2232,7 @@ func commitStagedUpgrade(st *stagedUpgrade, beforeExec func(), reopenWindow bool
 	if st.Kind == "mac_app" {
 		err = commitStagedSignedApp(st, beforeExec, reopenWindow)
 	} else {
-		err = atomicSwapAndRestart(st.ExePath, st.TmpPath, beforeExec, reopenWindow)
+		err = commitBinaryUpgrade(st, beforeExec, reopenWindow)
 	}
 	if err != nil {
 		setUpgradeProgress(trayUpgradeState{
@@ -2354,6 +2371,10 @@ func cmdRunWithMode(args []string, interactiveLaunch bool) error {
 		waitForPIDExit(*waitPID, 15*time.Second)
 	}
 
+	if handOverToProtectedProgram() {
+		return nil
+	}
+
 	effectiveShow := interactiveLaunch || *showPanel
 
 	// Single-instance guard: never spawn duplicate tray icons or competing mihomo processes!
@@ -2364,6 +2385,7 @@ func cmdRunWithMode(args []string, interactiveLaunch bool) error {
 	// its staged download or the .old rollback copy.
 	if !*headless || !isLocalInstanceAnswering() {
 		cleanupUpgradeResidue()
+		go adoptProtectedProgram()
 	}
 
 	cfg, err := loadConfig(*cfgPath)
@@ -5466,6 +5488,9 @@ func cmdUpgrade(args []string) error {
 	if runtime.GOOS == "windows" {
 		ext = ".exe"
 	}
+	if runsWithoutWriteAccess() {
+		return errors.New("程序装在受保护的目录里，请用管理员身份运行 upgrade，或在客户端界面里更新")
+	}
 	binName := fmt.Sprintf("smartrealm-agent-%s-%s%s", runtime.GOOS, runtime.GOARCH, ext)
 	base := strings.TrimRight(cfg.Server, "/") + "/agent/"
 	client := &http.Client{Timeout: 60 * time.Second}
@@ -5577,6 +5602,12 @@ func main() {
 		err = cmdUpgrade(os.Args[2:])
 	case "verify-release":
 		err = cmdVerifyRelease(os.Args[2:])
+	case "install-program":
+		err = cmdInstallProgram(os.Args[2:])
+	case "apply-update":
+		err = cmdApplyUpdate()
+	case "uninstall-program":
+		err = cmdUninstallProgram()
 	case "release-allowed":
 		err = cmdReleaseAllowed(os.Args[2:])
 	case "status":

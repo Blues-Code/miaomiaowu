@@ -40,6 +40,15 @@ func atomicSwapAndRestart(exePath, tmpPath string, beforeExec func(), reopenWind
 		_ = os.Rename(oldPath, exePath)
 		return err
 	}
+	startErr := startReplacement(exePath, beforeExec, reopenWindow)
+	// Roll back binary if all spawn attempts failed
+	_ = os.Remove(exePath)
+	_ = os.Rename(oldPath, exePath)
+	return startErr
+}
+
+// startReplacement starts the new program and ends this one; it only returns if that failed.
+func startReplacement(exePath string, beforeExec func(), reopenWindow bool) error {
 	args := []string{"run", "--wait-pid", fmt.Sprintf("%d", os.Getpid())}
 	if reopenWindow {
 		args = append(args, "--show")
@@ -69,9 +78,6 @@ func atomicSwapAndRestart(exePath, tmpPath string, beforeExec func(), reopenWind
 		// Windows Defender real-time scan can briefly lock a freshly renamed .exe
 		time.Sleep(600 * time.Millisecond)
 	}
-	// Roll back binary if all spawn attempts failed
-	_ = os.Remove(exePath)
-	_ = os.Rename(oldPath, exePath)
 	return startErr
 }
 

@@ -155,17 +155,14 @@ func psVerifierBlock(t *testing.T, file string) string {
 		t.Fatalf("%s: verifier block missing", file)
 	}
 	verify, install := strings.Index(tail, "Assert-SrRelease $SumsPath"), strings.Index(tail, "Assert-SrNoDowngrade $Tmp")
-	if move := strings.Index(tail, "Move-Item"); verify < 0 || install < verify || move < install {
+	if move := strings.Index(tail, `"install-program"`); verify < 0 || install < verify || move < install {
 		t.Fatalf("%s must verify, then check for a downgrade, then install", file)
 	}
 	return block
 }
 
-func TestPowerShellVerifier(t *testing.T) {
-	block := psVerifierBlock(t, "install.ps1")
-	if block != psVerifierBlock(t, "upgrade.ps1") || !strings.Contains(block, releaseVerifyPubKeyHex) {
-		t.Fatal("install.ps1 and upgrade.ps1 must share one verifier with the pinned release key")
-	}
+func findPowerShell(t *testing.T) string {
+	t.Helper()
 	pwsh := os.Getenv("SR_TEST_PWSH")
 	if pwsh == "" {
 		for _, c := range []string{"powershell", "pwsh"} {
@@ -178,6 +175,15 @@ func TestPowerShellVerifier(t *testing.T) {
 	if pwsh == "" {
 		t.Skip("no PowerShell available")
 	}
+	return pwsh
+}
+
+func TestPowerShellVerifier(t *testing.T) {
+	block := psVerifierBlock(t, "install.ps1")
+	if !strings.Contains(block, releaseVerifyPubKeyHex) {
+		t.Fatal("install.ps1 must contain the pinned release key")
+	}
+	pwsh := findPowerShell(t)
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
 	dir := t.TempDir()
 	art := []byte("artifact")
@@ -221,5 +227,65 @@ func TestPowerShellVerifier(t *testing.T) {
 		if got := strings.Contains(string(out), fmt.Sprintf("CASE%d=ok", i)); got != c.ok || !strings.Contains(string(out), fmt.Sprintf("CASE%d=", i)) {
 			t.Errorf("%s: accepted=%v want %v\n%s", c.name, got, c.ok, out)
 		}
+	}
+}
+
+// Runs the administrator part of install.ps1 with shell scripts as programs.
+func TestPowerShellProgramStep(t *testing.T) {
+	pwsh := findPowerShell(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("uses shell scripts as programs")
+	}
+	const bin = "smartrealm-agent-windows-amd64.exe"
+	for name, tc := range map[string]struct {
+		installed, offered string
+		tamper, ok         bool
+	}{
+		"first install": {"", "2.7.0", false, true},
+		"upgrade":       {"2.6.5", "2.7.0", false, true},
+		"downgrade":     {"2.6.10", "2.6.9", false, false},
+		"bad signature": {"2.6.5", "2.7.0", true, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			target, ran := filepath.Join(dir, "SmartRealm.exe"), filepath.Join(dir, "ran")
+			if tc.installed != "" {
+				_ = os.WriteFile(target, fakeAgent(tc.installed, false, filepath.Join(dir, "old")), 0o755)
+			}
+			url, pubHex, _ := signedReleaseServer(t, bin, fakeAgent(tc.offered, false, ran), tc.tamper)
+			src, err := os.ReadFile("install.ps1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			txt := string(src)
+			for old, repl := range map[string]string{
+				releaseVerifyPubKeyHex:                            pubHex,
+				`$Target  = Join-Path $Root "app\SmartRealm.exe"`: fmt.Sprintf("$Root = '%s'; $Target = '%s'", dir, target),
+				"Assert-SrNoDowngrade $Tmp $Target":               "chmod 755 $Tmp; Assert-SrNoDowngrade $Tmp $Target",
+				`[Environment]::GetFolderPath("ProgramFiles")`:    "'/'",
+				" -WindowStyle Hidden":                            "",
+				"Start-Sleep -Seconds 8":                          "",
+			} {
+				if !strings.Contains(txt, old) {
+					t.Fatalf("install.ps1 no longer contains %q", old)
+				}
+				txt = strings.ReplaceAll(txt, old, repl)
+			}
+			p := filepath.Join(dir, "install.ps1")
+			_ = os.WriteFile(p, []byte(txt), 0o600)
+			cmd := exec.Command(pwsh, "-NoProfile", "-File", p)
+			cmd.Env = append(os.Environ(), "SR_STEP=program", "SR_SERVER="+url)
+			out, err := cmd.CombinedOutput()
+			if (err == nil) != tc.ok {
+				t.Fatalf("err=%v want ok=%v\n%s", err, tc.ok, out)
+			}
+			calls, _ := os.ReadFile(ran)
+			if strings.Contains(string(calls), "install-program") != tc.ok || (tc.tamper && len(calls) > 0) {
+				t.Fatalf("new program was called with %q\n%s", calls, out)
+			}
+			if left, _ := filepath.Glob(filepath.Join(dir, ".install-*")); len(left) > 0 {
+				t.Fatalf("left behind: %v", left)
+			}
+		})
 	}
 }
