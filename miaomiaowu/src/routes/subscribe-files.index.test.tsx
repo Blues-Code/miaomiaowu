@@ -136,6 +136,18 @@ rules:
     await click(/替换/)
     expect(saved().rules).toEqual(['DOMAIN,a.example,DIRECT', 'MATCH,选择'])
   })
+
+  it('以 no-resolve 结尾的规则同样检查,替换后仍保留 no-resolve', async () => {
+    await editNodes('DIRECT\n  - IP-CIDR,192.0.2.0/24,没有了,no-resolve')
+    expect(writes(calls)).toEqual([])
+    expect(dialogText()).toContain('没有了')
+    await click(/替换/)
+    expect(saved().rules).toEqual([
+      'DOMAIN,a.example,DIRECT',
+      'IP-CIDR,192.0.2.0/24,DIRECT,no-resolve',
+      'MATCH,选择',
+    ])
+  })
 })
 
 describe('外部机场', () => {

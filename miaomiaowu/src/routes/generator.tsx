@@ -56,6 +56,7 @@ import type { PredefinedRuleSetType, CustomRule, ProxyConfig } from '@/lib/subli
 import { extractRegionFromNodeName, findRegionGroupName } from '@/lib/country-flag'
 import { ACL4SSR_PRESETS, Aethersailor_PRESETS, ALL_TEMPLATE_PRESETS, type ACL4SSRPreset } from '@/lib/template-presets'
 import { validateClashConfig, formatValidationIssues } from '@/lib/clash-validator'
+import { missingTargetChecker, replaceMissingTargets } from '@/lib/rule-target'
 import yaml from 'js-yaml'
 
 // 代理集合配置类型
@@ -1619,92 +1620,18 @@ function SubscriptionGeneratorPage() {
     }
   }
 
-  // 验证 rules 中的节点是否存在于 proxy-groups 或 proxies 中
-  const validateRulesNodes = (parsedConfig: any) => {
-    const rules = parsedConfig.rules || []
-    const proxyGroupNames = new Set(parsedConfig['proxy-groups']?.map((g: any) => g.name) || [])
-    const proxyNames = new Set(parsedConfig.proxies?.map((p: any) => p.name) || [])
-
-    // 添加特殊节点
-    proxyGroupNames.add('DIRECT')
-    proxyGroupNames.add('REJECT')
-    proxyGroupNames.add('REJECT-DROP')
-    proxyGroupNames.add('PROXY')
-    proxyGroupNames.add('no-resolve')
-
-    const missingNodes = new Set<string>()
-
-    // 检查每条规则
-    rules.forEach((rule: any, index: number) => {
-      let nodeName: string | null = null
-
-      if (typeof rule === 'string') {
-        // 字符串格式的规则: "DOMAIN-SUFFIX,google.com,PROXY_GROUP"
-        const parts = rule.split(',')
-        if (parts.length < 2) return
-        nodeName = parts[parts.length - 1].trim()
-      } else if (typeof rule === 'object' && rule !== null) {
-        // 对象格式的规则，查找可能的节点字段
-        nodeName = rule.target || rule.group || rule.proxy || rule.ruleset
-      } else {
-        toast(`[validateRulesNodes] 规则 ${index} 不是字符串或对象格式:`, rule)
-        return
-      }
-
-      // 如果节点名称不在 proxy-groups 和 proxies 中，添加到缺失列表
-      if (nodeName && !proxyGroupNames.has(nodeName) && !proxyNames.has(nodeName)) {
-        toast(`[validateRulesNodes] 发现缺失节点: "${nodeName}"`)
-        // 此处改为rule, 更直观一点
-        missingNodes.add(rule)
-      }
-    })
-
-    return {
-      missingNodes: Array.from(missingNodes)
-    }
-  }
+  // 找出指向不存在的代理组或节点的规则;对话框里列出整条规则,更直观
+  const validateRulesNodes = (parsedConfig: any) => ({
+    missingNodes: Array.from(
+      new Set<string>((parsedConfig.rules || []).filter(missingTargetChecker(parsedConfig)))
+    ),
+  })
 
   // 应用缺失节点替换
   const handleApplyReplacement = () => {
     try {
       const parsedConfig = yaml.load(preprocessYaml(pendingConfigAfterGrouping)) as any
-      const rules = parsedConfig.rules || []
-      const proxyGroupNames = new Set(parsedConfig['proxy-groups']?.map((g: any) => g.name) || [])
-      const proxyNames = new Set(parsedConfig.proxies?.map((p: any) => p.name) || [])
-
-      // 添加特殊节点
-      proxyGroupNames.add('DIRECT')
-      proxyGroupNames.add('REJECT')
-      proxyGroupNames.add('REJECT-DROP')
-      proxyGroupNames.add('PROXY')
-      proxyGroupNames.add('no-resolve')
-
-      // 替换 rules 中缺失的节点
-      parsedConfig.rules = rules.map((rule: any) => {
-        if (typeof rule === 'string') {
-          const parts = rule.split(',')
-          if (parts.length < 2) return rule
-          const nodeName = parts[parts.length - 1].trim()
-          // 如果节点缺失（不在代理组和节点中），替换为用户选择的值
-          if (nodeName && !proxyGroupNames.has(nodeName) && !proxyNames.has(nodeName)) {
-            parts[parts.length - 1] = replacementChoice
-            return parts.join(',')
-          }
-        } else if (typeof rule === 'object' && rule !== null) {
-          // 对象格式的规则，检查并替换可能的节点字段
-          const nodeName = rule.target || rule.group || rule.proxy || rule.ruleset
-          if (nodeName && !proxyGroupNames.has(nodeName) && !proxyNames.has(nodeName)) {
-            const updatedRule = { ...rule }
-            if (updatedRule.target) updatedRule.target = replacementChoice
-            else if (updatedRule.group) updatedRule.group = replacementChoice
-            else if (updatedRule.proxy) updatedRule.proxy = replacementChoice
-            else if (updatedRule.ruleset) updatedRule.ruleset = replacementChoice
-            return updatedRule
-          }
-        }
-
-        return rule
-      })
+      parsedConfig.rules = replaceMissingTargets(parsedConfig, replacementChoice)
 
       // 重新排序 proxies 字段
       if (parsedConfig.proxies && Array.isArray(parsedConfig.proxies)) {

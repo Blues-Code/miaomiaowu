@@ -1,3 +1,4 @@
+import { getRuleTarget, missingTargetChecker } from '@/lib/rule-target'
 import { translateOutbound } from '@/lib/sublink/translations'
 import type { ProxyGroupCategory } from '@/lib/sublink/types'
 import type { ProxyProviderConfig } from '@/components/subscribe-files/model'
@@ -608,51 +609,8 @@ function writeProxyProviders(
 
 /** 找出规则里引用、但配置里没有的代理组或节点。 */
 export function validateRulesNodes(parsedConfig: any) {
-  const rules = parsedConfig.rules || []
-  const proxyGroupNames = new Set(
-    parsedConfig['proxy-groups']?.map((g: any) => g.name) || []
-  )
-  const proxyNames = new Set(
-    parsedConfig.proxies?.map((p: any) => p.name) || []
-  )
-
-  // 添加特殊节点
-  proxyGroupNames.add('DIRECT')
-  proxyGroupNames.add('REJECT')
-  proxyGroupNames.add('REJECT-DROP')
-  proxyGroupNames.add('PROXY')
-  proxyGroupNames.add('no-resolve')
-
-  const missingNodes = new Set<string>()
-
-  // 检查每条规则
-  rules.forEach((rule: any, _index: number) => {
-    let nodeName: string | null = null
-
-    if (typeof rule === 'string') {
-      // 字符串格式的规则: "DOMAIN-SUFFIX,google.com,PROXY_GROUP"
-      const parts = rule.split(',')
-      if (parts.length < 2) return
-      nodeName = parts[parts.length - 1].trim()
-    } else if (typeof rule === 'object' && rule !== null) {
-      // 对象格式的规则，查找可能的节点字段
-      nodeName = rule.target || rule.group || rule.proxy || rule.ruleset
-    } else {
-      return
-    }
-
-    // 如果节点名称不在 proxy-groups 和 proxies 中，添加到缺失列表
-    if (
-      nodeName &&
-      !proxyGroupNames.has(nodeName) &&
-      !proxyNames.has(nodeName)
-    ) {
-      console.log(`[validateRulesNodes] 发现缺失节点: "${nodeName}"`)
-      missingNodes.add(nodeName)
-    }
-  })
-
-  return {
-    missingNodes: Array.from(missingNodes),
-  }
+  const missing: string[] = (parsedConfig.rules || [])
+    .filter(missingTargetChecker(parsedConfig))
+    .map((rule: any) => getRuleTarget(rule) as string)
+  return { missingNodes: Array.from(new Set(missing)) }
 }

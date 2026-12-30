@@ -6,6 +6,7 @@ import {
   validateClashConfig,
   formatValidationIssues,
 } from '@/lib/clash-validator'
+import { replaceMissingTargets } from '@/lib/rule-target'
 import { type SubscribeFile } from '@/components/subscribe-files/model'
 import {
   usedProviders,
@@ -53,57 +54,10 @@ export function useNodeGroups(page: FilesState & FilesOptions & FileEditors) {
   const handleApplyReplacement = async () => {
     try {
       const parsedConfig = parseYAML(pendingConfigAfterSave) as any
-      const rules = parsedConfig.rules || []
-      const proxyGroupNames = new Set(
-        parsedConfig['proxy-groups']?.map((g: any) => g.name) || []
+      parsedConfig.rules = replaceMissingTargets(
+        parsedConfig,
+        replacementChoice
       )
-      const proxyNames = new Set(
-        parsedConfig.proxies?.map((p: any) => p.name) || []
-      )
-
-      // 添加特殊节点
-      proxyGroupNames.add('DIRECT')
-      proxyGroupNames.add('REJECT')
-      proxyGroupNames.add('REJECT-DROP')
-      proxyGroupNames.add('PROXY')
-      proxyGroupNames.add('no-resolve')
-
-      // 替换 rules 中缺失的节点
-      parsedConfig.rules = rules.map((rule: any) => {
-        if (typeof rule === 'string') {
-          const parts = rule.split(',')
-          if (parts.length < 2) return rule
-          const nodeName = parts[parts.length - 1].trim()
-          // 如果节点缺失（不在代理组和节点中），替换为用户选择的值
-          if (
-            nodeName &&
-            !proxyGroupNames.has(nodeName) &&
-            !proxyNames.has(nodeName)
-          ) {
-            parts[parts.length - 1] = replacementChoice
-            return parts.join(',')
-          }
-        } else if (typeof rule === 'object' && rule !== null) {
-          // 对象格式的规则，检查并替换可能的节点字段
-          const nodeName =
-            rule.target || rule.group || rule.proxy || rule.ruleset
-          if (
-            nodeName &&
-            !proxyGroupNames.has(nodeName) &&
-            !proxyNames.has(nodeName)
-          ) {
-            const updatedRule = { ...rule }
-            if (updatedRule.target) updatedRule.target = replacementChoice
-            else if (updatedRule.group) updatedRule.group = replacementChoice
-            else if (updatedRule.proxy) updatedRule.proxy = replacementChoice
-            else if (updatedRule.ruleset)
-              updatedRule.ruleset = replacementChoice
-            return updatedRule
-          }
-        }
-
-        return rule
-      })
 
       // 转换回YAML
       const finalConfig = dumpYAML(parsedConfig, {
