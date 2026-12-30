@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -27,13 +28,14 @@ func TestCoreUpdateWaitsForLingeringPorts(t *testing.T) {
 	r := newCoreRig(t)
 	r.mustStart()
 	r.publish(fakeEngine("v2", "", true), "geo1")
-	freeAt := time.Now().Add(1200 * time.Millisecond)
+	// 从第一次检查端口算起：下载新内核要多久取决于电脑忙不忙，不能算在里面
+	freeTime := sync.OnceValue(func() time.Time { return time.Now().Add(1200 * time.Millisecond) })
 	var sawNote atomic.Bool
 	stubCorePorts(t, func(corePort) error {
 		if r.Status(false).Waiting != "" {
 			sawNote.Store(true)
 		}
-		if time.Now().Before(freeAt) {
+		if time.Now().Before(freeTime()) {
 			return syscall.EADDRINUSE
 		}
 		return nil
@@ -41,7 +43,7 @@ func TestCoreUpdateWaitsForLingeringPorts(t *testing.T) {
 	if v, err := r.ApplyCoreUpdate(context.Background()); err != nil || v != "v2" || r.enginePID() == 0 {
 		t.Fatalf("%q %v", v, err)
 	}
-	if time.Now().Before(freeAt) || !sawNote.Load() || r.Status(false).Waiting != "" {
+	if time.Now().Before(freeTime()) || !sawNote.Load() || r.Status(false).Waiting != "" {
 		t.Fatalf("没有等端口空出来，或提示不对：%q", r.Status(false).Waiting)
 	}
 	r.noLeftovers()
