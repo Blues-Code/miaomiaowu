@@ -143,10 +143,11 @@
   }
   .seg-btn {
     height: 25px; border-radius: 9px; border: 0; background: transparent; color: var(--muted);
-    font-size: 11.5px; font-weight: 600; cursor: pointer; white-space: nowrap; overflow: hidden; padding: 0 4px;
+    font-size: 11.5px; font-weight: 600; cursor: pointer; white-space: nowrap; padding: 0 4px;
     display: inline-flex; align-items: center; justify-content: center; gap: 5px; transition: background 0.14s, color 0.14s;
   }
-  .seg-btn.active { background: var(--card); color: var(--text); box-shadow: 0 1px 3px rgba(10, 20, 50, 0.12); }
+  .seg-btn.active { color: var(--text); }
+  .seg-btn.active::before { background: var(--card); box-shadow: 0 1px 3px rgba(10, 20, 50, 0.12); }
   .seg-badge { font-size: 10.5px; font-weight: 500; color: var(--p-t3); font-variant-numeric: tabular-nums; }
   .seg-dot {
     width: 6px; height: 6px; border-radius: 50%; background: var(--ok); display: inline-block;
@@ -204,10 +205,8 @@
   }
   .prov-chip.active { background: var(--pw); color: var(--pwi); }
   .node-list {
-    flex: 1; overflow-y: auto; padding: 5px; display: flex; flex-direction: column; gap: 2px;
+    flex: 1; padding: 5px; display: flex; flex-direction: column; gap: 2px;
   }
-  .node-list::-webkit-scrollbar { width: 5px; }
-  .node-list::-webkit-scrollbar-thumb { background: var(--p-line-2); border-radius: 99px; }
   .node-item {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
     padding: 6px 8px; border-radius: 8px; cursor: pointer;
@@ -352,7 +351,7 @@
   }
   .log-chip.active { background: var(--pw); color: var(--pwi); border-color: var(--pw); }
   .log-body {
-    flex: 1; min-height: 0; overflow-y: auto; background: var(--card);
+    flex: 1; min-height: 0; background: var(--card);
     border: 1px solid var(--border); border-radius: 11px; padding: 6px 8px;
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     font-size: 10.5px; line-height: 1.45;

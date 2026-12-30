@@ -24,7 +24,7 @@ export function Topbar({ activeTab, onProbeExitGuard, ...alerts }: TopbarProps) 
   return (
     <>
       <header className="topbar" data-drag="1">
-        <h1 className="topbar-title">{TAB_TITLES[activeTab]}</h1>
+        <h1 key={activeTab} className="topbar-title">{TAB_TITLES[activeTab]}</h1>
         <div className="topbar-right" data-nodrag="1">
           <StatusAlerts {...alerts} />
           {!alerts.state?.online ? (

@@ -1,0 +1,40 @@
+/* 界面动效，主窗口和小窗共用。只动位移、缩放和透明度，不引起重新排版；时长 150–300 毫秒。
+   按下反馈和选中块滑动需要知道前后位置，写在 motion.ts。 */
+:root { --ease-out: cubic-bezier(.22, 1, .36, 1); --ease-spring: cubic-bezier(.3, 1.35, .45, 1); }
+
+/* 切换页面、切换页签时，新内容从操作方向滑入，几块内容依次出现。--enter-y 由 motion.ts 按上下方向设置。 */
+@keyframes srEnter { from { opacity: 0; transform: translateY(var(--enter-y, 10px)); } }
+.content > *:not(.modal-backdrop), .sec-wb-body > *, .nodes-card > *:not(.seg-bar), .topbar-title {
+  animation: srEnter .28s var(--ease-out) backwards;
+}
+.content > :nth-child(2) { animation-delay: 30ms; }
+.content > :nth-child(3) { animation-delay: 60ms; }
+.content > :nth-child(n + 4) { animation-delay: 90ms; }
+
+/* 弹窗和浮层 */
+@keyframes srFade { from { opacity: 0; } }
+@keyframes srPop { from { opacity: 0; transform: translateY(10px) scale(.97); } }
+.modal-backdrop.open, .log-overlay.open { animation: srFade .18s ease-out; }
+.modal-backdrop.open > *, .enroll-card, .ob-card { animation: srPop .28s var(--ease-out); }
+.rail-pop { transform-origin: left bottom; animation: srPop .2s var(--ease-out); }
+
+/* 选中块画在按钮后面，才能从上一个按钮滑过来而不盖住文字 */
+.seg-tabs, .seg-bar, .rail-nav { isolation: isolate; }
+.seg-btn, .rail-item { position: relative; }
+.seg-btn.active::before, .rail-item.active::before {
+  content: ""; position: absolute; z-index: -1; left: 0; top: 0; width: 100%; height: 100%; border-radius: inherit;
+}
+
+/* 滚动条始终占固定的 6px，出现和消失都不会改变内容宽度。
+   不用 scrollbar-gutter：macOS 的网页内核对自定义滚动条不生效。 */
+.content, .log-panel, .ev-timeline, .task-list, .conn-list, .node-list, .log-body { overflow-y: scroll; }
+:is(.content, .log-panel, .ev-timeline, .task-list, .conn-list, .node-list, .log-body)::-webkit-scrollbar { width: 6px; }
+:is(.content, .log-panel, .ev-timeline, .task-list, .conn-list, .node-list, .log-body)::-webkit-scrollbar-track { background: transparent; }
+:is(.content, .log-panel, .ev-timeline, .task-list, .conn-list, .node-list, .log-body)::-webkit-scrollbar-thumb {
+  background: var(--p-line-2); border-radius: 99px;
+}
+
+/* 系统开了「减弱动态效果」就全部关掉 */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-delay: 0s !important; transition-duration: .01ms !important; }
+}
