@@ -21,6 +21,8 @@ const (
 	remoteNoFeedbackMbpsCap = 12
 	// remoteRTCGrace 采集启动后等待 WebRTC 建连的时长，期间保持起步码率。
 	remoteRTCGrace = 5 * time.Second
+	// remoteAdaptDebounce 两次下发编码码率的最短间隔，避免编码器被频繁重配。
+	remoteAdaptDebounce = 600 * time.Millisecond
 )
 
 // remoteInitialPeerKbps 返回新 WebRTC 会话的初始码率：有 TWCC 时从起步码率开始由 GCC 上调，

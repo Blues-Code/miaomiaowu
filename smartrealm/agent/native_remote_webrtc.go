@@ -215,12 +215,14 @@ func newMediaWebRTCAPI(videoCodec uint8, enableTWCC bool, initBps, minBps, maxBp
 		// IMPORTANT: Add ccFactory BEFORE ConfigureTWCCHeaderExtensionSender so the TWCC
 		// header extension interceptor wraps ccFactory and stamps the TWCC sequence number
 		// on outgoing RTP headers BEFORE GCC's FeedbackAdapter inspects them.
-		if initBps < 1_500_000 {
-			initBps = 6_000_000
+		if initBps <= 0 {
+			initBps = remoteStartMbpsCap * 1_000_000
 		}
 		if minBps < 800_000 {
 			minBps = 1_200_000
 		}
+		// 用户把上限设到 1 Mbps 时，起步值和下限都不能高过它。
+		minBps = min(minBps, initBps)
 		if maxBps < initBps {
 			maxBps = initBps
 		}

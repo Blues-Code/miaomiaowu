@@ -328,3 +328,38 @@ func TestRemoteBitrateReappliedAfterCaptureChange(t *testing.T) {
 		t.Errorf("WebSocket 会话码率 %d，应为用户上限 28000", got)
 	}
 }
+
+// 防抖窗口内的降速不能丢：GCC 稳定后不再回调，丢掉就会一直按旧码率超发。
+func TestRemoteBitrateDebounceKeepsLastChange(t *testing.T) {
+	drv := &mockRTCRemoteDriver{}
+	h := newNativeRemoteHost()
+	h.driver = drv
+	h.capActive, h.capCfg = true, nativeCaptureConfig{Codec: "h264", MaxMbps: 28}
+	peer := &nativeWebRTCPeer{host: h, ctx: t.Context()}
+	peer.connected.Store(true)
+	h.sessions["s"] = &nativeViewerSession{id: "s", rtcPeer: peer}
+
+	peer.onGCCBitrateChange(20_000_000)
+	peer.onGCCBitrateChange(8_000_000)
+	peer.onGCCBitrateChange(3_000_000)
+	if got := drv.lastBitrate.Load(); got != 20000 {
+		t.Fatalf("窗口内不应立刻重配编码器，实际 %d", got)
+	}
+	for end := time.Now().Add(3 * time.Second); drv.lastBitrate.Load() != 3000; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("窗口结束后码率 %d，应为最后一次的 3000", drv.lastBitrate.Load())
+		}
+	}
+}
+
+// 用户上限低于 1.5 Mbps 时，带宽估计的起步值不能被抬高到 6 Mbps。
+func TestRemoteLowCapIsRespected(t *testing.T) {
+	p := newRemotePacer(6_000_000)
+	api, err := newMediaWebRTCAPI(remoteCodecH264, true, 1_000_000, 1_200_000, 1_000_000, p, nil)
+	if err != nil || api == nil {
+		t.Fatalf("创建失败: %v", err)
+	}
+	if want := pacerRateBytes(1_000_000); p.targetRate != want {
+		t.Fatalf("起步速率 %.0f，应为 %.0f（1 Mbps）", p.targetRate, want)
+	}
+}

@@ -166,6 +166,7 @@ type nativeRemoteHost struct {
 	iceProvider      func() []pubSignalICEServer
 	lastAdaptAt      time.Time
 	lastAdaptKbps    int
+	adaptPending     bool // 已有一次延后的码率下发在排队
 	capStartedAt     time.Time // 最近一次采集启动时刻，用于判断是否还在等 WebRTC 建连
 
 	cursorModeMu  sync.Mutex // 串行切换「箭头由谁画」
@@ -358,7 +359,20 @@ func (h *nativeRemoteHost) applyAdaptiveBitrateKbps() {
 		if diff < 0 {
 			diff = -diff
 		}
-		if now.Sub(h.lastAdaptAt) < 600*time.Millisecond || (diff*100 < prev*12 && diff < 500) {
+		small := diff*100 < prev*12 && diff < 500
+		wait := remoteAdaptDebounce - now.Sub(h.lastAdaptAt)
+		if small || wait > 0 {
+			// 窗口内的变化延后再算，不能丢：GCC 估计稳定后不会再回调，丢掉的若是一次降速，
+			// 编码器会按旧码率一直超发。多次变化只排一个定时器，届时读取最新估计值。
+			if !small && !h.adaptPending {
+				h.adaptPending = true
+				time.AfterFunc(wait, func() {
+					h.mu.Lock()
+					h.adaptPending = false
+					h.mu.Unlock()
+					h.applyAdaptiveBitrateKbps()
+				})
+			}
 			h.mu.Unlock()
 			return
 		}
