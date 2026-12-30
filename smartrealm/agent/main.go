@@ -454,7 +454,9 @@ type AgentConfig struct {
 	ProxyGroup             string `json:"proxyGroup,omitempty"`
 	ProxyURL               string                `json:"proxyUrl,omitempty"`
 	SubURL                 string                `json:"subUrl,omitempty"`
-	SubRevision            string                `json:"subRevision,omitempty"` // last one the engine has loaded
+	SubRevision            string                `json:"subRevision,omitempty"` // 上次从服务器听说的订阅版本
+	// 内置内核真正换上的订阅版本。旧版客户端没有这一项，升级后会因此重新同步一次，补上以前漏掉的更新。
+	SubLoadedRevision      string                `json:"subLoadedRevision,omitempty"`
 	ActiveProfileID        string                `json:"activeProfileId,omitempty"`
 	CustomProfiles         []SubscriptionProfile `json:"customProfiles,omitempty"`
 	ManagedEnabled         bool                  `json:"managedEnabled,omitempty"`
@@ -3062,7 +3064,8 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			coreMgr.TriggerExitGuardProbeManual(pCtx)
 		},
 		OnSetSSFPMode: func(enable bool) error {
-			sCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+			// 本机配置里没有抗指纹通道时会先同步一次订阅，网络差时要多等一会
+			sCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 			defer cancel()
 			if err := coreMgr.SetSSFPMode(sCtx, enable); err != nil {
 				log.Printf("core: SetSSFPMode(%v) failed: %v", enable, err)
@@ -4536,46 +4539,45 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 								setCachedLatestVer(ack.LatestVersion)
 								go tryHotUpgrade(ack.LatestVersion, cancelSession, false)
 							}
-							if rev := strings.TrimSpace(ack.SubRevision); rev != "" {
-								saveRev := func() {
-									cfg.SubRevision = rev
-									_ = saveConfig(*cfgPath, cfg)
+							rev, known := strings.TrimSpace(ack.SubRevision), cfg.SubLoadedRevision
+							switch subRevisions.next(cfg.SubRevision, known, rev, isBuiltin, time.Now()) {
+							case subRemember:
+								cfg.SubRevision = rev
+								_ = saveConfig(*cfgPath, cfg)
+							case subTell:
+								msgText := strings.TrimSpace(ack.SubSummary)
+								if msgText == "" {
+									msgText = "服务端订阅配置已变更，请在 VPN 客户端点击「更新订阅」使其生效。"
 								}
-								if last := cfg.SubRevision; last == "" {
-									saveRev()
-								} else if subRevisions.begin(last, rev, time.Now()) {
-									if isBuiltin {
-										log.Printf("subscription updated (%s -> %s), auto-reloading built-in mihomo ...", last, rev)
-										go func(su string) {
-											rerr := coreMgr.ReloadSubscription(sessionCtx, su)
-											if rerr != nil && sessionCtx.Err() != nil {
-												subRevisions.cancel()
-												return
-											}
-											if rerr == nil {
-												saveRev()
-											}
-											notify := subRevisions.finish(rev, rerr, time.Now())
-											if rerr != nil {
-												log.Printf("core: auto-reload failed, trying again later: %v", rerr)
-												if notify {
-													notifyOS("SmartRealm 订阅同步失败", "仍在使用原来的配置，稍后会自动重试。原因："+rerr.Error())
-												}
-												return
-											}
-											notifyOS("SmartRealm 订阅已自动同步", "新连接使用最新配置，正在使用的连接不受影响。")
-										}(ack.SubURL)
-									} else {
-										msgText := strings.TrimSpace(ack.SubSummary)
-										if msgText == "" {
-											msgText = "服务端订阅配置已变更，请在 VPN 客户端点击「更新订阅」使其生效。"
-										}
-										log.Printf("subscription updated (%s -> %s), sending OS notification", last, rev)
-										subRevisions.finish(rev, nil, time.Now())
-										saveRev()
-										go notifyOS("SmartRealm 订阅已更新", msgText)
+								log.Printf("subscription updated (%s -> %s), sending OS notification", cfg.SubRevision, rev)
+								cfg.SubRevision = rev
+								_ = saveConfig(*cfgPath, cfg)
+								go notifyOS("SmartRealm 订阅已更新", msgText)
+							case subLoad:
+								log.Printf("subscription updated (%q -> %s), auto-reloading built-in mihomo ...", known, rev)
+								go func(su string) {
+									rerr := coreMgr.ReloadSubscription(sessionCtx, su)
+									if rerr != nil && sessionCtx.Err() != nil {
+										subRevisions.cancel()
+										return
 									}
-								}
+									if rerr == nil {
+										cfg.SubRevision, cfg.SubLoadedRevision = rev, rev
+										_ = saveConfig(*cfgPath, cfg)
+									}
+									notify := subRevisions.finish(rev, rerr, time.Now())
+									if rerr != nil {
+										log.Printf("core: auto-reload failed, trying again later: %v", rerr)
+										if notify {
+											notifyOS("SmartRealm 订阅同步失败", "仍在使用原来的配置，稍后会自动重试。原因："+rerr.Error())
+										}
+										return
+									}
+									// 第一次只是核对本机配置，内容多半没变，不必打扰用户
+									if known != "" {
+										notifyOS("SmartRealm 订阅已自动同步", "新连接使用最新配置，正在使用的连接不受影响。")
+									}
+								}(ack.SubURL)
 							}
 						}
 					}

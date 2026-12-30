@@ -16,6 +16,36 @@ type subRevisionSync struct {
 	retryAt time.Time
 }
 
+// subStep 是收到服务器报的订阅版本后要做的事。
+type subStep int
+
+const (
+	subNothing  subStep = iota
+	subRemember         // 只记下版本，不打扰用户
+	subTell             // 在用别的代理软件：提醒用户自己去更新
+	subLoad             // 在用内置内核：下载并换上，做完必须调用 finish 或 cancel
+)
+
+// next 决定收到版本 rev 后做什么。
+//   - seen：上次从服务器听说的版本，只用来避免重复提醒；
+//   - loaded：内置内核真正换上的版本，为空表示不清楚。
+//
+// 两者必须分开记：代理没开或在用别的代理软件时，听说了新版本但并没有下载。
+// 如果这时就当作已经换上，之后打开内置内核会一直用旧配置，新增的线路和通道永远不出现。
+func (s *subRevisionSync) next(seen, loaded, rev string, builtin bool, now time.Time) subStep {
+	switch {
+	case rev == "":
+		return subNothing
+	case builtin && s.begin(loaded, rev, now):
+		return subLoad
+	case builtin || rev == seen:
+		return subNothing
+	case seen == "":
+		return subRemember
+	}
+	return subTell
+}
+
 // begin reports whether rev should be loaded now. If so, finish must follow.
 func (s *subRevisionSync) begin(applied, rev string, now time.Time) bool {
 	s.mu.Lock()
