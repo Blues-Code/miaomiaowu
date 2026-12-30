@@ -41,6 +41,12 @@ function onPointerDown(e: PointerEvent) {
   events.forEach((n) => window.addEventListener(n, release));
 }
 
+/** 点了页签后要换内容的区域：安全页的工作区、日志页工具栏下面的列表。 */
+function panelOf(el: HTMLElement): Element | null | undefined {
+  if (el.classList.contains('sec-tab')) return document.querySelector('.sec-wb-body');
+  return el.closest('.toolbar')?.parentElement?.lastElementChild;
+}
+
 const hasActive = (cls: string | null) => !!cls && cls.split(/\s+/).includes('active');
 
 /** 选中项变化时，让新的选中块从旧位置滑过来。 */
@@ -63,12 +69,13 @@ function onClassChange(records: MutationRecord[]) {
       // 往下切换时新页面从下方进来，往上则相反
       document.documentElement.style.setProperty('--enter-y', dy < 0 ? '12px' : '-12px');
       el.querySelector('svg')?.animate({ scale: ['.82', '1'] }, { duration: 320, easing: EASE_SPRING });
+      // 侧栏的选中块只衬在图标后面，滑过去会压到中间几项的文字，所以在原地展开
+      el.animate({ transform: ['scaleX(.45)', 'none'], opacity: [0, 1] }, { duration: 240, easing: EASE_OUT, pseudoElement: slider.pseudo });
+      continue;
     }
+    panelOf(el)?.animate({ opacity: [0, 1], transform: ['translateY(8px)', 'none'] }, { duration: 240, easing: EASE_OUT });
     el.animate(
-      [
-        { transform: `translate(${dx}px, ${dy}px)`, width: `${from.offsetWidth}px` },
-        { transform: 'none', width: `${el.offsetWidth}px` },
-      ],
+      { transform: [`translate(${dx}px, ${dy}px)`, 'none'], width: [`${from.offsetWidth}px`, `${el.offsetWidth}px`] },
       { duration: 300, easing: EASE_OUT, pseudoElement: slider.pseudo },
     );
   }

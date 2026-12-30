@@ -1,35 +1,39 @@
-/* ==================== 侧栏：窄图标栏 ==================== */
+/* ==================== 侧栏：窄图标栏 ====================
+   宽 72 是下限：macOS 的红黄绿按钮占到 69。底色要和内容区明显分开。 */
 .rail {
-  width: 88px; flex-shrink: 0; background: var(--sidebar);
+  width: 72px; border-right: 1px solid var(--border); flex-shrink: 0; background: var(--sidebar);
   display: flex; flex-direction: column; align-items: center; padding-bottom: 14px;
 }
 /* macOS 的红黄绿按钮压在这一块上；Windows 有自己的标题栏，不用留这么高 */
 .rail-drag { width: 100%; height: 46px; flex-shrink: 0; }
 body.os-win .rail-drag { height: 14px; }
 .rail-space { flex: 1; width: 100%; min-height: 4px; }
-.rail-nav { display: flex; flex-direction: column; gap: 4px; }
+.rail-nav { display: flex; flex-direction: column; gap: 6px; }
 .rail-item {
-  position: relative; width: 66px; height: 54px; border: 0; border-radius: 14px; background: none; cursor: pointer;
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
-  font-size: 11.5px; color: var(--text-2); transition: background .15s, color .15s;
+  position: relative; width: 60px; height: 50px; border: 0; border-radius: 12px; background: none; cursor: pointer;
+  display: flex; flex-direction: column; align-items: center; padding-top: 5px; gap: 6px;
+  font-size: 11.5px; line-height: 15px; color: color-mix(in srgb, var(--text) 74%, var(--sidebar)); transition: background .15s, color .15s;
 }
 .rail-item svg { width: 20px; height: 20px; }
-.rail-item:hover { color: var(--text); background: var(--card-2); }
-.rail-item.active { color: var(--text); font-weight: 600; background: none; }
-.rail-item.active::before { background: var(--card); box-shadow: var(--lift); }
-.rail-item.active svg { color: var(--accent); }
-.rail-mark { position: absolute; top: 7px; right: 15px; width: 8px; height: 8px; border-radius: 99px; box-shadow: 0 0 0 2px var(--sidebar); }
+.rail-item:hover { color: var(--text); }
+/* 选中：深色胶囊衬在图标后面，文字加粗。悬停用同样形状的浅色胶囊 */
+.rail-item::before { content: ""; position: absolute; z-index: -1; left: 9px; top: 2px; width: 42px; height: 26px; border-radius: 99px; }
+.rail-item:hover::before { background: var(--border-strong); opacity: .55; }
+.rail-item.active { color: var(--text); font-weight: 700; }
+.rail-item.active::before { background: var(--pw); opacity: 1; }
+.rail-item.active svg { color: var(--pwi); }
+.rail-mark { position: absolute; top: 1px; right: 9px; width: 8px; height: 8px; border-radius: 99px; box-shadow: 0 0 0 2px var(--sidebar); }
 .rail-mark.bad { background: var(--red-fill); color: #fff; }
 .rail-mark.info { background: var(--accent); }
 .rail-mark.num {
-  width: auto; min-width: 17px; height: 17px; top: 3px; right: 8px; padding: 0 4px;
+  width: auto; min-width: 17px; height: 17px; top: -4px; right: 3px; padding: 0 4px;
   font-size: 10.5px; line-height: 17px; font-weight: 600; text-align: center;
 }
 .rail-bell {
   position: relative; width: 36px; height: 36px; border: 0; border-radius: 12px; background: none; color: var(--text-2); cursor: pointer;
   display: grid; place-items: center; transition: background .15s, color .15s;
 }
-.rail-bell:hover, .rail-bell[aria-expanded="true"] { background: var(--card-2); color: var(--text); }
+.rail-bell:hover, .rail-bell[aria-expanded="true"] { background: var(--border-strong); color: var(--text); }
 .rail-count {
   position: absolute; top: 0; right: -1px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 99px;
   background: var(--red-fill); color: #fff; font-size: 10px; line-height: 16px; font-weight: 600; text-align: center;
@@ -42,9 +46,9 @@ body.os-win .rail-drag { height: 14px; }
 .rail-me:hover, .rail-me[aria-expanded="true"] { box-shadow: 0 0 0 4px var(--accent-soft); }
 .rail-ver {
   margin-top: 5px; border: 0; background: none; padding: 1px 7px; border-radius: 99px; cursor: pointer;
-  font-size: 11px; color: var(--muted); display: inline-flex; align-items: center; gap: 4px;
+  font-size: 11px; color: var(--text-2); display: inline-flex; align-items: center; gap: 4px;
 }
-.rail-ver:hover { color: var(--text); background: var(--card-2); }
+.rail-ver:hover { color: var(--text); }
 .rail-ver.hot { background: var(--pw); color: var(--pwi); font-weight: 600; }
 .rail-pop-wrap { position: relative; }
 .rail-pop {

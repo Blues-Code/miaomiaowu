@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { apiGet } from '../../shared/api';
+import { useKept } from '../../shared/useKept';
 import { PowerText, powerLook } from '../../shared/power';
 import { fmtBytes, fmtRate, friendlyLink, isDesktopPeer } from '../../shared/format';
 import type {
@@ -125,7 +126,7 @@ export function OverviewPage({
     allowLan?: boolean;
   }>({});
   const [envOpen, setEnvOpen] = useState(false);
-  const [monitor, setMonitor] = useState<TrafficMonitorSnapshot | null>(null);
+  const [monitor, setMonitor] = useKept<TrafficMonitorSnapshot | null>('overview.monitor', null);
   const s = state || {};
   const c = s.core || {};
 

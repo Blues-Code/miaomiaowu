@@ -493,7 +493,7 @@ export function SecurityPage({
     async (refresh = false) => {
       setLoadingIPPure(true);
       try {
-        const res = await apiGet<IPPureResult>(`/api/security/ippure${refresh ? '?refresh=1' : ''}`);
+        const res = await apiGet<IPPureResult>(`/api/security/ippure${refresh ? '?refresh=1' : ''}`, { background: true });
         if (!mountedRef.current) return;
         setIppure(res);
         if (refresh) {

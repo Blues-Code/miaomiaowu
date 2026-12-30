@@ -2,14 +2,24 @@
    按下反馈和选中块滑动需要知道前后位置，写在 motion.ts。 */
 :root { --ease-out: cubic-bezier(.22, 1, .36, 1); --ease-spring: cubic-bezier(.3, 1.35, .45, 1); }
 
-/* 切换页面、切换页签时，新内容从操作方向滑入，几块内容依次出现。--enter-y 由 motion.ts 按上下方向设置。 */
+/* 切换页面：旧页淡出，新页数据到齐后整页一起滑入，不分先后。流程在 PageStage.tsx。
+   --enter-y 由 motion.ts 按菜单上下方向设置。 */
 @keyframes srEnter { from { opacity: 0; transform: translateY(var(--enter-y, 10px)); } }
-.content > *:not(.modal-backdrop), .sec-wb-body > *, .nodes-card > *:not(.seg-bar), .topbar-title {
-  animation: srEnter .28s var(--ease-out) backwards;
+.page-stage { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.page-stage.is-leave > * { opacity: 0; transition: opacity .1s ease-out; }
+.page-stage.is-load > :not(.page-skel, .topbar) { visibility: hidden; }
+.page-stage.is-idle > .content { animation: srEnter .26s var(--ease-out); }
+.topbar-title, .nodes-card > *:not(.seg-bar) { animation: srEnter .26s var(--ease-out); }
+
+/* 骨架：等数据超过 120 毫秒才淡入，形状和该页第一屏一致 */
+.page-skel {
+  position: absolute; inset: 80px 24px 0; overflow: hidden; display: flex; flex-direction: column; gap: 14px;
+  animation: srFade .16s ease-out .12s backwards;
 }
-.content > :nth-child(2) { animation-delay: 30ms; }
-.content > :nth-child(3) { animation-delay: 60ms; }
-.content > :nth-child(n + 4) { animation-delay: 90ms; }
+.page-skel.no-head { top: 18px; }
+.page-skel > div { flex-shrink: 0; display: flex; gap: 12px; }
+.page-skel i { flex: 1; border-radius: 18px; background: var(--p-soft); animation: skelPulse 1.2s ease-in-out infinite; }
+@keyframes skelPulse { 50% { opacity: .5; } }
 
 /* 弹窗和浮层 */
 @keyframes srFade { from { opacity: 0; } }
@@ -18,10 +28,10 @@
 .modal-backdrop.open > *, .enroll-card, .ob-card { animation: srPop .28s var(--ease-out); }
 .rail-pop { transform-origin: left bottom; animation: srPop .2s var(--ease-out); }
 
-/* 选中块画在按钮后面，才能从上一个按钮滑过来而不盖住文字 */
+/* 选中块画在按钮后面，才能从上一个按钮滑过来而不盖住文字。侧栏的选中块只衬在图标后面，形状在 layout.css */
 .seg-tabs, .seg-bar, .rail-nav { isolation: isolate; }
 .seg-btn, .rail-item { position: relative; }
-.seg-btn.active::before, .rail-item.active::before {
+.seg-btn.active::before {
   content: ""; position: absolute; z-index: -1; left: 0; top: 0; width: 100%; height: 100%; border-radius: inherit;
 }
 

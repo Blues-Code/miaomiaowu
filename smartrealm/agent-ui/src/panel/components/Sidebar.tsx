@@ -19,7 +19,7 @@ interface SidebarProps {
   onQuit: () => void;
 }
 
-/** 图标统一 24 格、1.7 线宽。 */
+/** 图标统一 24 格、1.9 线宽。 */
 const NAV: Array<{ tab: PanelTab; label: string; name: string; icon: ReactNode }> = [
   { tab: 'overview', label: '总览', name: '总览', icon: <><path d="M4 12a8 8 0 0 1 16 0M12 12l4-3" /><circle cx="12" cy="12" r="1.4" /><path d="M5 17h14" /></> },
   { tab: 'nodes', label: '节点', name: '代理节点', icon: <><circle cx="12" cy="12" r="8.5" /><path d="M3.5 12h17M12 3.5c3.3 3 3.3 14 0 17M12 3.5c-3.3 3-3.3 14 0 17" /></> },
@@ -153,7 +153,7 @@ export function Sidebar({
               data-tip={mk ? `${n.name} · ${mk.tip}` : n.name}
               onClick={() => onSelectTab(n.tab)}
             >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 {n.icon}
               </svg>
               <span>{n.label}</span>

@@ -31,6 +31,7 @@ import {
 } from './components/Modals';
 import { ImportProfileModal, SelfHostedMeshModal, SelfHostedRemoteModal } from './components/ProfileGate';
 import { type RemoteStageHandle, RemoteStageOverlay } from './components/RemoteStageOverlay';
+import { PageStage } from './components/PageStage';
 import { Sidebar } from './components/Sidebar';
 import { activeAlerts, ExitGuardAlert, StatusAlerts } from './components/StatusAlerts';
 import { Topbar } from './components/Topbar';
@@ -1120,144 +1121,150 @@ export function PanelApp() {
         />
 
         <main className="main">
-          <Topbar {...alertProps} activeTab={activeTab} onProbeExitGuard={probeExitGuard} />
+          <PageStage tab={activeTab}>
+            {(tab) => (
+              <>
+                <Topbar {...alertProps} activeTab={tab} onProbeExitGuard={probeExitGuard} />
 
-          {activeTab === 'overview' && (
-              <OverviewPage
-                state={state}
-                logEvents={logEvents}
-                proxyPowerPending={proxyPowerPending}
-                connectingPeers={connectingPeers}
-                switchingProfile={switchingProfile}
-                uiVisible={uiVisible}
-                alerts={<StatusAlerts {...alertProps} />}
-                alertCount={activeAlerts(alertProps).length}
-                exitGuardAlert={state?.core?.exitGuardBlocked ? <ExitGuardAlert state={state} onProbe={probeExitGuard} /> : null}
-                findRemoteSession={findRemoteSession}
-                onToggleProxyPower={toggleProxyPower}
-                onAction={doAction}
-                onSelectTab={selectTab}
-                onCopyExitIP={copyExitIP}
-                onCopyMeshIP={copyMeshIP}
-                onConnectPeer={connectPeer}
-                onResumeRemote={resumeRemote}
-                onOpenConnectModal={() => setConnectModalOpen(true)}
-                onSetMeshMode={setMeshMode}
-                onReadNotice={(id) => void readNotice(id)}
-                onSwitchSmartRealm={() => void switchProfile('smartrealm')}
-                onOpenSelfHostedRemote={() => setSelfHostedRemoteOpen(true)}
-                onOpenSelfHostedMesh={() => setSelfHostedMeshOpen(true)}
-                checkingAll={checkingAll}
-                checkErrors={checkErrors}
-                onCheckAll={() => void checkAll()}
-                onUpdateAction={onUpdateAction}
-                onOpenChangelog={openChangelog}
-                onRefreshState={refreshNow}
-                onToast={showToast}
-              />
-            )}
+                {tab === 'overview' && (
+                  <OverviewPage
+                    state={state}
+                    logEvents={logEvents}
+                    proxyPowerPending={proxyPowerPending}
+                    connectingPeers={connectingPeers}
+                    switchingProfile={switchingProfile}
+                    uiVisible={uiVisible}
+                    alerts={<StatusAlerts {...alertProps} />}
+                    alertCount={activeAlerts(alertProps).length}
+                    exitGuardAlert={state?.core?.exitGuardBlocked ? <ExitGuardAlert state={state} onProbe={probeExitGuard} /> : null}
+                    findRemoteSession={findRemoteSession}
+                    onToggleProxyPower={toggleProxyPower}
+                    onAction={doAction}
+                    onSelectTab={selectTab}
+                    onCopyExitIP={copyExitIP}
+                    onCopyMeshIP={copyMeshIP}
+                    onConnectPeer={connectPeer}
+                    onResumeRemote={resumeRemote}
+                    onOpenConnectModal={() => setConnectModalOpen(true)}
+                    onSetMeshMode={setMeshMode}
+                    onReadNotice={(id) => void readNotice(id)}
+                    onSwitchSmartRealm={() => void switchProfile('smartrealm')}
+                    onOpenSelfHostedRemote={() => setSelfHostedRemoteOpen(true)}
+                    onOpenSelfHostedMesh={() => setSelfHostedMeshOpen(true)}
+                    checkingAll={checkingAll}
+                    checkErrors={checkErrors}
+                    onCheckAll={() => void checkAll()}
+                    onUpdateAction={onUpdateAction}
+                    onOpenChangelog={openChangelog}
+                    onRefreshState={refreshNow}
+                    onToast={showToast}
+                  />
+                )}
 
-            {activeTab === 'nodes' && (
-              <NodesPage
-                routes={state?.routes || []}
-                fastRoutes={state?.fastRoutes || []}
-                fastNode={state?.fastNode || state?.core?.fastActiveNode || ''}
-                fastFixed={state?.fastFixed || ''}
-                guardNode={state?.node || ''}
-                guardFixed={state?.fixed || ''}
-                guardFixedSource={state?.fixedSource || ''}
-                splitMode={state?.core?.splitMode || 'smart'}
-                speedTests={state?.speedTests}
-                tasks={state?.tasks}
-                profiles={state?.profiles}
-                switchingProfile={switchingProfile}
-                onAction={doAction}
-                onSwitchProfile={(id) => void switchProfile(id)}
-                onOpenImportProfile={() => setImportProfileModalOpen(true)}
-                onRefreshState={refreshNow}
-                onToast={showToast}
-              />
-            )}
+                {tab === 'nodes' && (
+                  <NodesPage
+                    routes={state?.routes || []}
+                    fastRoutes={state?.fastRoutes || []}
+                    fastNode={state?.fastNode || state?.core?.fastActiveNode || ''}
+                    fastFixed={state?.fastFixed || ''}
+                    guardNode={state?.node || ''}
+                    guardFixed={state?.fixed || ''}
+                    guardFixedSource={state?.fixedSource || ''}
+                    splitMode={state?.core?.splitMode || 'smart'}
+                    speedTests={state?.speedTests}
+                    tasks={state?.tasks}
+                    profiles={state?.profiles}
+                    switchingProfile={switchingProfile}
+                    onAction={doAction}
+                    onSwitchProfile={(id) => void switchProfile(id)}
+                    onOpenImportProfile={() => setImportProfileModalOpen(true)}
+                    onRefreshState={refreshNow}
+                    onToast={showToast}
+                  />
+                )}
 
-            {activeTab === 'security' && (
-              <SecurityPage
-                state={state}
-                switchingProfile={switchingProfile}
-                onRefreshState={refreshNow}
-                onAction={doAction}
-                onSwitchSmartRealm={() => void switchProfile('smartrealm')}
-                onSelectTab={selectTab}
-                onToast={showToast}
-              />
-            )}
+                {tab === 'security' && (
+                  <SecurityPage
+                    state={state}
+                    switchingProfile={switchingProfile}
+                    onRefreshState={refreshNow}
+                    onAction={doAction}
+                    onSwitchSmartRealm={() => void switchProfile('smartrealm')}
+                    onSelectTab={selectTab}
+                    onToast={showToast}
+                  />
+                )}
 
-            {activeTab === 'remote' && (
-              <RemotePage
-                state={state}
-                hostRemotePending={hostRemotePending}
-                connectingPeers={connectingPeers}
-                switchingProfile={switchingProfile}
-                findRemoteSession={findRemoteSession}
-                onToggleHostRemote={toggleHostRemote}
-                onConnectPeer={connectPeer}
-                onResumeRemote={resumeRemote}
-                onCloseRemoteTab={closeRemoteTab}
-                onOpenConnectModal={() => setConnectModalOpen(true)}
-                onOpenPermPassModal={() => setPermPassModalOpen(true)}
-                onOpenMacPermModal={() => setMacPermModalOpen(true)}
-                onOpenSelfHostedRemote={() => setSelfHostedRemoteOpen(true)}
-                onSetMeshMode={setMeshMode}
-                onSelectTab={selectTab}
-                onSwitchSmartRealm={() => void switchProfile('smartrealm')}
-                onRefresh={refreshNow}
-                onCopyText={copyText}
-                onToast={showToast}
-              />
-            )}
+                {tab === 'remote' && (
+                  <RemotePage
+                    state={state}
+                    hostRemotePending={hostRemotePending}
+                    connectingPeers={connectingPeers}
+                    switchingProfile={switchingProfile}
+                    findRemoteSession={findRemoteSession}
+                    onToggleHostRemote={toggleHostRemote}
+                    onConnectPeer={connectPeer}
+                    onResumeRemote={resumeRemote}
+                    onCloseRemoteTab={closeRemoteTab}
+                    onOpenConnectModal={() => setConnectModalOpen(true)}
+                    onOpenPermPassModal={() => setPermPassModalOpen(true)}
+                    onOpenMacPermModal={() => setMacPermModalOpen(true)}
+                    onOpenSelfHostedRemote={() => setSelfHostedRemoteOpen(true)}
+                    onSetMeshMode={setMeshMode}
+                    onSelectTab={selectTab}
+                    onSwitchSmartRealm={() => void switchProfile('smartrealm')}
+                    onRefresh={refreshNow}
+                    onCopyText={copyText}
+                    onToast={showToast}
+                  />
+                )}
 
-            {activeTab === 'mesh' && (
-              <MeshPage
-                state={state}
-                switchingProfile={switchingProfile}
-                onToggleMesh={toggleBuiltinMesh}
-                onSetMeshMode={setMeshMode}
-                onCopyMeshIP={copyMeshIP}
-                onCopyText={copyText}
-                onRefresh={refreshNow}
-                onOpenSelfHostedMesh={() => setSelfHostedMeshOpen(true)}
-                onSwitchSmartRealm={() => void switchProfile('smartrealm')}
-                onSelectTab={selectTab}
-                onToast={showToast}
-              />
-            )}
+                {tab === 'mesh' && (
+                  <MeshPage
+                    state={state}
+                    switchingProfile={switchingProfile}
+                    onToggleMesh={toggleBuiltinMesh}
+                    onSetMeshMode={setMeshMode}
+                    onCopyMeshIP={copyMeshIP}
+                    onCopyText={copyText}
+                    onRefresh={refreshNow}
+                    onOpenSelfHostedMesh={() => setSelfHostedMeshOpen(true)}
+                    onSwitchSmartRealm={() => void switchProfile('smartrealm')}
+                    onSelectTab={selectTab}
+                    onToast={showToast}
+                  />
+                )}
 
-            {activeTab === 'logs' && (
-              <LogsPage
-                sub={logSub}
-                onChangeSub={setLogSub}
-                logEvents={logEvents}
-                logLines={logLines}
-                tasks={state?.tasks || []}
-                onReloadLogs={loadLogs}
-                onClearLogs={clearLogs}
-                onAction={doAction}
-                onCopyText={copyText}
-                onToast={showToast}
-              />
-            )}
+                {tab === 'logs' && (
+                  <LogsPage
+                    sub={logSub}
+                    onChangeSub={setLogSub}
+                    logEvents={logEvents}
+                    logLines={logLines}
+                    tasks={state?.tasks || []}
+                    onReloadLogs={loadLogs}
+                    onClearLogs={clearLogs}
+                    onAction={doAction}
+                    onCopyText={copyText}
+                    onToast={showToast}
+                  />
+                )}
 
-            {activeTab === 'settings' && (
-              <SettingsPage
-                state={state}
-                themePref={themePref}
-                onApplyTheme={(t) => applyTheme(t, true)}
-                onAction={doAction}
-                onToggleAutoStart={toggleAutoStart}
-                onToggleAutoUpgrade={toggleAutoUpgrade}
-                onToggleDesktopNotify={toggleDesktopNotify}
-                onOpenUnbindModal={() => setUnbindModalOpen(true)}
-              />
+                {tab === 'settings' && (
+                  <SettingsPage
+                    state={state}
+                    themePref={themePref}
+                    onApplyTheme={(t) => applyTheme(t, true)}
+                    onAction={doAction}
+                    onToggleAutoStart={toggleAutoStart}
+                    onToggleAutoUpgrade={toggleAutoUpgrade}
+                    onToggleDesktopNotify={toggleDesktopNotify}
+                    onOpenUnbindModal={() => setUnbindModalOpen(true)}
+                  />
+                )}
+              </>
             )}
+          </PageStage>
         </main>
       </div>
 

@@ -1,3 +1,5 @@
+import { trackGet } from './pendingGets';
+
 export const urlParams = new URLSearchParams(window.location.search);
 export const authToken = urlParams.get('t') || '';
 export const isMiniMode = urlParams.get('mode') === 'mini';
@@ -5,7 +7,13 @@ export const isRemoteWindowMode = urlParams.get('mode') === 'remote';
 export const isWindowsOS = /win/i.test(navigator.platform || navigator.userAgent || '');
 export const isMacOS = /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || '');
 
-export async function apiGet<T>(path: string): Promise<T> {
+/** background：要查外网、可能很慢的请求，切换页面时不等它。 */
+export function apiGet<T>(path: string, opts?: { background?: boolean }): Promise<T> {
+  const req = fetchJSON<T>(path);
+  return opts?.background ? req : trackGet(req);
+}
+
+async function fetchJSON<T>(path: string): Promise<T> {
   const sep = path.includes('?') ? '&' : '?';
   const res = await fetch(`${path}${sep}t=${encodeURIComponent(authToken)}`, {
     cache: 'no-store',

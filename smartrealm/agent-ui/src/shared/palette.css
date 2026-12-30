@@ -8,7 +8,7 @@
  */
 :root,
 [data-theme="glacier"] {
-  --p-bg: #FFFFFF; --p-card: #FFFFFF; --p-soft: #F3F6FB; --p-soft-2: #E9EEF6; --p-side: #F6F8FC;
+  --p-bg: #FFFFFF; --p-card: #FFFFFF; --p-soft: #F3F6FB; --p-soft-2: #E9EEF6; --p-side: #E8EDF6;
   --p-hero: linear-gradient(115deg, #EEF4FF 0%, #F3F9FF 45%, #EFFBF8 100%);
   --p-ink: #0C1526; --p-t2: #566279; --p-t3: #606C82;
   --p-line: #E6EBF3; --p-line-2: #D3DBE7;
@@ -26,7 +26,7 @@
   color-scheme: light;
 }
 [data-theme="deeptide"] {
-  --p-bg: #0B1224; --p-card: #111A30; --p-soft: #17223C; --p-soft-2: #1F2C4B; --p-side: #080E1D;
+  --p-bg: #0B1224; --p-card: #111A30; --p-soft: #17223C; --p-soft-2: #1F2C4B; --p-side: #141E37;
   --p-hero: linear-gradient(115deg, #121D3C 0%, #0F1B34 50%, #0D2532 100%);
   --p-ink: #F0F4FF; --p-t2: #A3B0CC; --p-t3: #8F9DBC;
   --p-line: #1D2945; --p-line-2: #2C3B5E;
@@ -45,7 +45,7 @@
 }
 /* 火山的线路 a 是橙红色，告警红往玫红偏一些，免得把熔断看成“固定家宽” */
 [data-theme="basalt"] {
-  --p-bg: #171413; --p-card: #1F1B19; --p-soft: #2A2421; --p-soft-2: #362E2A; --p-side: #110F0E;
+  --p-bg: #171413; --p-card: #1F1B19; --p-soft: #2A2421; --p-soft-2: #362E2A; --p-side: #26201D;
   --p-hero: linear-gradient(115deg, #2C1C17 0%, #231A17 50%, #1E1C17 100%);
   --p-ink: #FAF4EF; --p-t2: #BDB0A7; --p-t3: #A89B92;
   --p-line: #322B27; --p-line-2: #463C37;
