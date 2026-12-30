@@ -1,0 +1,16 @@
+[Unit]
+Description=frp server (Colab LLM relay)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/frps -c /etc/frp/frps.toml
+Restart=always
+RestartSec=3
+DynamicUser=yes
+LoadCredential=frps.toml:/etc/frp/frps.toml
+ExecStart=
+ExecStart=/usr/local/bin/frps -c ${CREDENTIALS_DIRECTORY}/frps.toml
+
+[Install]
+WantedBy=multi-user.target

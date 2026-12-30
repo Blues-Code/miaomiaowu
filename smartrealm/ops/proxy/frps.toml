@@ -1,0 +1,8 @@
+bindPort = 7000
+proxyBindAddr = "127.0.0.1"
+allowPorts = [{ single = 18500 }]
+auth.method = "token"
+auth.token = "__FRPS_TOKEN__"
+transport.tls.force = true
+log.to = "console"
+log.level = "info"

@@ -50,3 +50,5 @@
 - 新内核用 `ops/fetch-core.sh` 从 mihomo 官方发布页获取：核对 GitHub 公布的 SHA-256、系统与 CPU、构建提交是否等于版本标签，并要求发布满 3 天；上传后仍须 `sign-core.sh` 签名才生效。amd64 一律用 compatible 版 | 上游不提供签名，只能多方核对并留出发现被投毒的时间；默认 amd64 版需要 AVX2，旧电脑起不来 | 2026-12-30
 - 手机与归属人共用落地凭证，采集端不往 3X-UI 写手机客户端；`SR_MOBILE_XUI_SYNC=1` 才启用 | 启用后吊销手机要重启 3X-UI，会断开所有人的连接；线上一直是停用状态 | 2026-12-30
 - `smartrealm-overview` 以临时用户运行，靠 `smartrealm.tmpfiles.conf` 里的目录权限读取 `traffic.db` | 读不到时会拒绝所有普通成员；给它 root 权限又太多 | 2026-12-30
+- Caddy、frps、ssfp、跨境桥和 `pool.js` 的配置以仓库为准，仓库只放占位模板；真实值只存服务器 `/etc/smartrealm-render.json`，核对和安装统一走 `smartrealm/ops/live_config.py` | 线上和仓库各改各的，直接覆盖哪边都会丢功能；渲染和比较都在服务器上做，密钥不经过终端和日志 | 2026-12-30
+- Caddy 客户端超时写在主配置的全局选项里，其中 `read_body` 为 10 分钟；不用 `stream_timeout` 清理 `CLOSE-WAIT` | 面板允许上传 100MB 备份，60 秒会切断慢速上传；`stream_timeout` 会连正在用的代理连接一起断开 | 2026-12-30

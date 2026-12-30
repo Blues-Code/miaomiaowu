@@ -1,0 +1,33 @@
+[Unit]
+Description=ssfp Shadowsocks 2022 server (egress fingerprint follows client OS)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ssfp-lab
+Group=ssfp-lab
+ExecStart=/usr/local/bin/ssfp /etc/ssfp/config.toml
+StateDirectory=ssfp
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/ssfp
+UMask=0077
+LimitCORE=0
+LimitNOFILE=65536
+LimitMEMLOCK=infinity
+AmbientCapabilities=CAP_NET_ADMIN CAP_BPF CAP_PERFMON
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_BPF CAP_PERFMON
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=on
+PrivateDevices=yes
+NoNewPrivileges=true
+ProtectKernelTunables=yes
+ProtectControlGroups=true
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK AF_UNIX
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

@@ -11,7 +11,7 @@ paths="$(
            security_telemetry smartrealm_access smartrealm_devices smartrealm_sites; do
     echo "server/$f.py /usr/local/lib/$f.py"
   done
-  for f in sampler.py usage.py quality.py pool.js; do echo "server/$f $APP/$f"; done
+  for f in sampler.py usage.py quality.py; do echo "server/$f $APP/$f"; done
   echo "server/smartrealm-backup.sh /usr/local/sbin/smartrealm-backup.sh"
   for f in systemd/*.service systemd/*.timer; do echo "$f /etc/systemd/system/${f#systemd/}"; done
   echo "systemd/smartrealm.tmpfiles.conf /etc/tmpfiles.d/smartrealm.conf"
@@ -49,5 +49,7 @@ while read -r file path; do
   fi
   printf '%-52s %s\n' "$path" "$result"
 done <<<"$paths"
+# 带真实域名或密钥的配置不能直接比哈希，由 live_config.py 在服务器上渲染后比较
+./live_config.py check || differ=1
 [ "$differ" = 0 ] && echo "全部一致"
 exit "$differ"

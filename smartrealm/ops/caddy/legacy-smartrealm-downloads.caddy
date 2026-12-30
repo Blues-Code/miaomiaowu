@@ -1,0 +1,28 @@
+# Compatibility for previously delivered A/B links only. New clients use native subscriptions.
+    @download_a path /download/a/__LEGACY_A_FILE__.yaml
+    handle @download_a {
+        basic_auth {
+            user-a __LEGACY_A_BCRYPT__
+        }
+        header {
+            Cache-Control "private, no-store"
+            Content-Disposition "attachment; filename=smartrealm-a.yaml"
+            X-Content-Type-Options "nosniff"
+        }
+        rewrite * /clash/__LEGACY_A_SUB__
+        reverse_proxy 127.0.0.1:2096
+    }
+    @download_b path /download/b/__LEGACY_B_FILE__.yaml
+    handle @download_b {
+        basic_auth {
+            user-b __LEGACY_B_BCRYPT__
+        }
+        header {
+            Cache-Control "private, no-store"
+            Content-Disposition "attachment; filename=smartrealm-b.yaml"
+            X-Content-Type-Options "nosniff"
+        }
+        rewrite * /clash/__LEGACY_B_SUB__
+        reverse_proxy 127.0.0.1:2096
+    }
+

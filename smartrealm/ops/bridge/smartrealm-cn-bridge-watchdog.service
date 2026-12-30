@@ -1,0 +1,6 @@
+[Unit]
+Description=SmartRealm CN Bridge Health Watchdog
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/smartrealm-cn-bridge-watchdog.sh

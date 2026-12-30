@@ -1,0 +1,101 @@
+# 主配置。域名和口令是占位值，由 ops/live_config.py 用服务器上的真实值渲染后安装，不要直接复制到线上。
+{
+	servers {
+		# 只约束普通请求：挡住连上后迟迟不发数据的客户端。
+		# WebSocket（代理节点、远控信令）升级后不受这些超时影响，所以它们也不会清理 CLOSE-WAIT。
+		timeouts {
+			read_header 10s
+			# 面板允许上传最大 100MB 的备份，时间太短会切断慢速上传
+			read_body 10m
+			idle 5m
+		}
+	}
+}
+
+(hsts) {
+	# defer：覆盖后端可能已设置的同名响应头，避免发送两次。不含子域名，只约束各站点自己
+	header {
+		defer
+		Strict-Transport-Security "max-age=31536000"
+	}
+}
+
+(smartrealm_icons) {
+	@site_icons path /favicon.ico /favicon.svg /favicon-32.png /apple-touch-icon.png
+	handle @site_icons {
+		root * /var/www/smartrealm
+		header Cache-Control "public, max-age=3600"
+		file_server
+	}
+}
+
+example.com {
+	import hsts
+	import smartrealm_icons
+	@node path /proxy/__NODE_PATH__
+	handle @node {
+		reverse_proxy 127.0.0.1:18444 {
+			# 重载配置后旧的代理连接再保留 5 分钟，之后断开由客户端重连
+			stream_close_delay 5m
+		}
+	}
+
+	@subscriptions path /clash/* /mihomo/* /__SUB_PATH__/*
+	handle @subscriptions {
+		basic_auth {
+			smartrealm-subscription __SUB_BCRYPT__
+		}
+		header {
+			Cache-Control "private, no-store"
+			X-Content-Type-Options "nosniff"
+		}
+		reverse_proxy 127.0.0.1:2096
+	}
+
+	import /etc/caddy/legacy-smartrealm-downloads.caddy
+	@retired path /download/* /sub/* /t/*
+	handle @retired {
+		respond "Not Found" 404
+	}
+	handle / {
+		root * /var/www/smartrealm
+		rewrite * /index.html
+		file_server
+	}
+	handle {
+		respond "example.com" 200
+	}
+}
+
+www.example.com {
+	import hsts
+	import smartrealm_icons
+	handle /3x-ui {
+		redir * /3x-ui/ 308
+	}
+	handle /3x-ui/pwa-register.js {
+		root * /var/www/smartrealm
+		rewrite * /panel/pwa-register.js
+		header Cache-Control "no-cache"
+		file_server
+	}
+	handle /3x-ui/* {
+		reverse_proxy 127.0.0.1:43913
+	}
+	handle {
+		redir https://example.com{uri} 308
+	}
+}
+
+# Colab 上的模型经 frps 转发到 18500，Colab 没连上时这里返回 502，属正常
+llm.example.com {
+	reverse_proxy 127.0.0.1:18500 {
+		flush_interval -1
+		transport http {
+			read_timeout 30m
+			write_timeout 30m
+		}
+	}
+}
+
+import /etc/caddy/miaomiaowu.caddy

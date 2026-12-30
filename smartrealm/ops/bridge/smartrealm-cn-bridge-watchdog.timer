@@ -1,0 +1,10 @@
+[Unit]
+Description=Run SmartRealm CN Bridge Watchdog every 2 minutes
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=2min
+Unit=smartrealm-cn-bridge-watchdog.service
+
+[Install]
+WantedBy=timers.target
