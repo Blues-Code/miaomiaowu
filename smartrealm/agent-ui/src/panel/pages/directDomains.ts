@@ -8,6 +8,10 @@ export function hostMatchesRuleDomain(host: string, ruleDomain: string): boolean
   return h === d || h.endsWith(`.${d}`);
 }
 
+export function hostMatchesAny(host: string, domains: string[]): boolean {
+  return domains.some((d) => hostMatchesRuleDomain(host, d));
+}
+
 /** Claude 和 ChatGPT/Codex 主程序始终走固定出口，不受白名单影响。判断方式与客户端 isCoreAIAppRule 一致。 */
 export function isCoreAIApp(name: string, match: string): boolean {
   return /claude|anthropic|chatgpt|codex|openai/i.test(`${name} ${match}`);

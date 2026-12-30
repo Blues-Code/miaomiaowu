@@ -184,7 +184,14 @@ export function Sidebar({
             </svg>
             <span>总览</span>
           </span>
-          <span className={`nav-badge${online ? ' ok' : ''}`}>{online ? '在线' : '待机'}</span>
+          <span style={{ display: 'flex', gap: 5 }}>
+            {c.update?.available && !c.update.auto && !c.update.scheduled ? (
+              <span className="nav-badge ok" data-tip={`内核有新版 ${c.update.available}，由你决定什么时候更新`}>
+                内核新版
+              </span>
+            ) : null}
+            <span className={`nav-badge${online ? ' ok' : ''}`}>{online ? '在线' : '待机'}</span>
+          </span>
         </button>
 
         <button
@@ -287,11 +294,6 @@ export function Sidebar({
             </svg>
             <span>系统设置</span>
           </span>
-          {c.update?.available && !c.update.auto && !c.update.scheduled ? (
-            <span className="nav-badge ok" data-tip={`内核有新版 ${c.update.available}，由你决定什么时候更新`}>
-              内核新版
-            </span>
-          ) : null}
         </button>
       </nav>
 

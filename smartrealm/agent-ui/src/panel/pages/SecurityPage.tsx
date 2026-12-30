@@ -21,6 +21,7 @@ import type {
   TrafficMonitorSnapshot,
 } from '../../shared/types';
 import {
+  hostMatchesAny,
   hostMatchesRuleDomain,
   isCoreAIApp,
   moveToDirect,
@@ -384,8 +385,11 @@ export function SecurityPage({
   });
   // 固定出口名单中按 GeoFiles 属于国内的域名，由客户端识别；只提示，是否移出由用户决定。
   const [domesticGuardDomains, setDomesticGuardDomains] = useState<string[]>([]);
+  const domesticOn = state?.core?.domesticDirect !== false;
   const [directInput, setDirectInput] = useState('');
   const [builtinGroups, setBuiltinGroups] = useState<BuiltinDomainGroup[]>([]);
+  // 风控与埋点域名：不在内置分组里展示，但同样不允许改为直连。
+  const [riskDomains, setRiskDomains] = useState<string[]>([]);
   const [appCandidates, setAppCandidates] = useState<AppCandidate[]>([]);
   const [fastAvailable, setFastAvailable] = useState(false);
   const [fastNode, setFastNode] = useState('');
@@ -461,6 +465,7 @@ export function SecurityPage({
       const res = await apiGet<{
         config?: RoutingSplitConfig;
         builtinGroups?: BuiltinDomainGroup[];
+        riskDomains?: string[];
         domesticGuardDomains?: string[];
         apps?: AppCandidate[];
         fastAvailable?: boolean;
@@ -471,6 +476,7 @@ export function SecurityPage({
         setSplitCfg(normalizeRoutingConfig(res.config));
       }
       if (Array.isArray(res.builtinGroups)) setBuiltinGroups(res.builtinGroups);
+      if (Array.isArray(res.riskDomains)) setRiskDomains(res.riskDomains);
       if (Array.isArray(res.domesticGuardDomains)) setDomesticGuardDomains(res.domesticGuardDomains);
       if (Array.isArray(res.apps)) setAppCandidates(res.apps);
       if (typeof res.fastAvailable === 'boolean') setFastAvailable(res.fastAvailable);
@@ -1000,16 +1006,32 @@ export function SecurityPage({
     await saveRoutingConfig({ ...splitCfg, directDomains }, `已将 ${dom} 移出直连白名单`);
   }
 
+  // 核心 AI 和风控域名必须走固定出口，点了也会被客户端拒绝，所以不提供按钮。
+  function canBeDirect(host: string): boolean {
+    return !builtinGroups.some((g) => hostMatchesAny(host, g.domains)) && !hostMatchesAny(host, riskDomains);
+  }
+
   // 监控列表里每个域名的"直连"操作。已经直连、已在白名单、IP 地址和被拦截的记录不显示。
   function renderDirectAction(host: string, track: string) {
     if (whitelistEntryFor(splitCfg, host)) return <span className="rt-pinned-badge direct">✓ 直连白名单</span>;
-    const isCore = builtinGroups.some((g) => g.domains.some((d) => hostMatchesRuleDomain(host, d)));
-    if (isCore || track === 'direct' || track === 'reject' || !host.includes('.') || /^\d+(\.\d+){3}$/.test(host)) return null;
+    if (!canBeDirect(host) || track === 'direct' || track === 'reject' || !host.includes('.') || /^\d+(\.\d+){3}$/.test(host)) return null;
     return (
       <button type="button" className="btn btn-sm" disabled={savingRouting} onClick={() => void handleAddDirectDomain(host)}>
         改为直连
       </button>
     );
+  }
+
+  // 开关决定名单里要不要提示国内域名，切换后重新读取，否则提示要等下次打开页面才更新。
+  async function handleToggleDomestic() {
+    const enabled = !domesticOn;
+    try {
+      await apiPost('/api/action', { action: 'setDomesticDirect', enabled });
+      onToast(enabled ? '已开启国内网站自动直连' : '已关闭国内网站自动直连');
+      await Promise.all([onRefreshState(), loadRouting()]);
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : '设置失败', true);
+    }
   }
 
   async function handleReleaseDomestic() {
@@ -2350,7 +2372,7 @@ export function SecurityPage({
                     <div>
                       <div className="rt-title">直连白名单</div>
                       <div className="rt-sub">
-                        填写的域名连同子域名一律直连，优先于下方固定出口名单，AI 工具启动的 git、ssh 等程序访问时也不会被切断。Claude、Codex 自身的流量不受影响；核心 AI 和风控域名不能加入。
+                        填写的域名连同子域名一律直连，优先于下方固定出口名单，AI 工具启动的 git、ssh 等程序（包括 Codex 自带的那一份）访问时也走直连。Claude、Codex 主程序不受影响，始终走固定出口；核心 AI 和风控域名不能加入。
                       </div>
                     </div>
                   </div>
@@ -2394,6 +2416,29 @@ export function SecurityPage({
                       ))}
                     </div>
                   ) : null}
+                </div>
+              ) : null}
+
+              {trafficView === 'rules' ? (
+                <div className="rt-section">
+                  <div className="rt-domestic-switch">
+                    <div>
+                      <div className="rt-title">国内网站自动直连</div>
+                      <div className="rt-sub">
+                        {domesticOn
+                          ? '已开启 · Claude、Codex 启动的 git、ssh 等程序访问国内网站时直连，不切断，也不加入固定出口名单。Codex 自带的工具只认上面的白名单'
+                          : '已关闭 · Claude、Codex 启动的程序访问国内网站也会被切断并锁进固定出口'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={domesticOn}
+                      aria-label="国内网站自动直连"
+                      className={`switch${domesticOn ? ' on' : ''}`}
+                      onClick={() => void handleToggleDomestic()}
+                    />
+                  </div>
                 </div>
               ) : null}
 
@@ -2468,7 +2513,7 @@ export function SecurityPage({
                                 {hit.hits}次 · {fmtHMS(hit.lastSeen)}
                               </span>
                             ) : null}
-                            {overridden ? null : (
+                            {overridden || !canBeDirect(d) ? null : (
                               <button
                                 type="button"
                                 className="rt-dom-chip-act"

@@ -384,6 +384,8 @@ export interface AgentState {
   version?: string;
   latestVersion?: string;
   updateAvailable?: boolean;
+  /** 最近一次成功向服务器核对客户端版本的时间（秒）；旧版客户端没有此字段。 */
+  updateCheckedAt?: number;
   upgrade?: UpgradeState;
   node?: string;
   fixed?: string;

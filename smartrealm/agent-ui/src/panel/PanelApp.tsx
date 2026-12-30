@@ -13,6 +13,7 @@ import type {
   MeshPeer,
   PanelTab,
   PendingRemotePeer,
+  ProxyConflictReport,
   ReleaseNoteEntry,
   ReleaseNotesResponse,
   RemoteDeskSessionInfo,
@@ -40,6 +41,8 @@ import { NodesPage } from './pages/NodesPage';
 import { OverviewPage } from './pages/OverviewPage';
 import { RemotePage } from './pages/RemotePage';
 import { SecurityPage } from './pages/SecurityPage';
+import { coreUpdateName } from './pages/coreUpdate';
+import { runChecks, type CheckErrors, type EnvRowAction } from './pages/envUpdate';
 import { SettingsPage } from './pages/SettingsPage';
 
 function resolveTheme(pref: ThemePref): 'glacier' | 'deeptide' | 'basalt' {
@@ -73,6 +76,8 @@ export function PanelApp() {
   const [hostRemotePending, setHostRemotePending] = useState<'starting' | 'stopping' | null>(null);
   const [connectingPeers, setConnectingPeers] = useState<Record<string, boolean>>({});
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [checkingAll, setCheckingAll] = useState(false);
+  const [checkErrors, setCheckErrors] = useState<CheckErrors>({});
 
   // Modals & Stage
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
@@ -112,6 +117,8 @@ export function PanelApp() {
   const proxyPendingTimerRef = useRef<number | null>(null);
   const hostRemoteTimerRef = useRef<number | null>(null);
   const upgradePollRef = useRef<number | null>(null);
+  // 「全部检查」自己会给出汇总提示；在这个时间点之前，不再为其中的内核检查任务单独弹一次。
+  const muteCoreCheckUntilRef = useRef(0);
   const preUpgradeVersionRef = useRef('');
   const autoOpenedReadyVerRef = useRef('');
   const macPermAutoShownRef = useRef(false);
@@ -432,6 +439,7 @@ export function PanelApp() {
           const curStatus = t.status || '';
           seenTaskStatusRef.current.set(t.id, curStatus);
           if (silentActions.has(t.action || '')) continue;
+          if (t.action === 'checkCoreUpdate' && Date.now() < muteCoreCheckUntilRef.current) continue;
           const justFinished =
             (curStatus === 'done' || curStatus === 'error') &&
             (prevStatus === undefined || prevStatus === 'running');
@@ -817,7 +825,6 @@ export function PanelApp() {
       );
       await refreshNow();
       if (res.updateAvailable && res.latest) {
-        loadReleaseNotes(true);
         setUpdateModalOpen(true);
       } else {
         showToast(`当前已是最新版本 ${res.current || `v${stateRef.current?.version || ''}`}`);
@@ -828,6 +835,56 @@ export function PanelApp() {
       setCheckingUpdate(false);
     }
   }, [checkingUpdate, refreshNow, showToast]);
+
+  const checkAll = useCallback(async () => {
+    if (checkingAll) return;
+    setCheckingAll(true);
+    muteCoreCheckUntilRef.current = Number.MAX_SAFE_INTEGER;
+    let corePending = false;
+    const post = <T extends Record<string, unknown>>(action: string, extra?: Record<string, unknown>) =>
+      apiPost<T>('/api/action', { action, ...extra });
+    const result = await runChecks({
+      env: async () => {
+        const res = await post<{ conflicts?: ProxyConflictReport }>('checkConflicts');
+        return res.conflicts?.hasConflict ? '发现代理冲突' : '';
+      },
+      app: async () => {
+        const res = await post<{ updateAvailable?: boolean; latest?: string }>('checkUpdate');
+        return res.updateAvailable && res.latest ? `客户端有新版 ${res.latest}` : '';
+      },
+      // 还没装内核时没有东西可比，首次启动会直接下载最新版。
+      core: stateRef.current?.core?.coreInstalled
+        ? async () => {
+            const res = await post<{ pending?: boolean }>('checkCoreUpdate', { wait: true });
+            corePending = !!res.pending;
+            if (corePending) return '内核新版还在后台下载';
+            const name = coreUpdateName((await apiGet<AgentState>('/api/state')).core || {});
+            return name ? `${name} 可更新` : '';
+          }
+        : undefined,
+    });
+    // 还在下载时，完成后要另行提示；已经有结果的，留几秒让轮询把这次任务记为已见过。
+    muteCoreCheckUntilRef.current = corePending ? 0 : Date.now() + 5000;
+    showToast(result.message, result.failed);
+    await refreshNow();
+    setCheckErrors(result.errors);
+    setCheckingAll(false);
+  }, [checkingAll, refreshNow, showToast]);
+
+  // 之后又成功检查过（例如定时上报），上次留下的失败提示就过时了。
+  const appCheckedAt = state?.updateCheckedAt;
+  const coreCheckedAt = state?.core?.update?.checkedAt;
+  useEffect(() => setCheckErrors((prev) => (prev.app ? { ...prev, app: undefined } : prev)), [appCheckedAt]);
+  useEffect(() => setCheckErrors((prev) => (prev.core ? { ...prev, core: undefined } : prev)), [coreCheckedAt]);
+
+  // 新版说明：发现新版时先取好，弹窗一打开就能看到；每次打开再核对一遍，覆盖所有打开弹窗的入口。
+  const newVersion = state?.updateAvailable ? state.latestVersion || '' : '';
+  useEffect(() => {
+    if (newVersion && !isMiniMode && !isRemoteWindowMode) void loadReleaseNotes(true);
+  }, [loadReleaseNotes, newVersion]);
+  useEffect(() => {
+    if (updateModalOpen) void loadReleaseNotes(true);
+  }, [loadReleaseNotes, updateModalOpen]);
 
   const onBrandVerClick = useCallback(() => {
     const upg = stateRef.current?.upgrade || {};
@@ -849,6 +906,24 @@ export function PanelApp() {
       showToast(`下载失败：${e instanceof Error ? e.message : String(e)}`, true);
     }
   }, [refreshNow, showToast, startUpgradeProgressPoll]);
+
+  const onUpdateAction = useCallback(
+    (action: EnvRowAction) => {
+      const run: Record<EnvRowAction, () => void> = {
+        downloadApp: () => void startUpdateDownload(),
+        openAppUpdate: () => setUpdateModalOpen(true),
+        installApp: () => setUpdateModalOpen(true), // 弹窗里再确认一次才会安装重启
+        openCoreUpdate: () => setCoreUpdateOpen(true),
+      };
+      run[action]();
+    },
+    [startUpdateDownload],
+  );
+
+  const openChangelog = useCallback(() => {
+    setChangelogModalOpen(true);
+    void loadReleaseNotes(true);
+  }, [loadReleaseNotes]);
 
   const confirmInstallUpdate = useCallback(async () => {
     preUpgradeVersionRef.current = stateRef.current?.version || '';
@@ -1060,6 +1135,11 @@ export function PanelApp() {
                 onSwitchSmartRealm={() => void switchProfile('smartrealm')}
                 onOpenSelfHostedRemote={() => setSelfHostedRemoteOpen(true)}
                 onOpenSelfHostedMesh={() => setSelfHostedMeshOpen(true)}
+                checkingAll={checkingAll}
+                checkErrors={checkErrors}
+                onCheckAll={() => void checkAll()}
+                onUpdateAction={onUpdateAction}
+                onOpenChangelog={openChangelog}
                 onRefreshState={refreshNow}
                 onToast={showToast}
               />
@@ -1158,25 +1238,12 @@ export function PanelApp() {
               <SettingsPage
                 state={state}
                 themePref={themePref}
-                checkingUpdate={checkingUpdate}
                 onApplyTheme={(t) => applyTheme(t, true)}
                 onAction={doAction}
-                onToggleMesh={toggleBuiltinMesh}
                 onToggleAutoStart={toggleAutoStart}
                 onToggleAutoUpgrade={toggleAutoUpgrade}
                 onToggleDesktopNotify={toggleDesktopNotify}
-                onCheckUpdate={checkAppUpdate}
-                onOpenUpdateModal={() => {
-                  loadReleaseNotes(false);
-                  setUpdateModalOpen(true);
-                }}
-                onOpenChangelog={() => {
-                  setChangelogModalOpen(true);
-                  loadReleaseNotes(true);
-                }}
-                onStartUpdateDownload={startUpdateDownload}
                 onOpenUnbindModal={() => setUnbindModalOpen(true)}
-                onOpenCoreUpdate={() => setCoreUpdateOpen(true)}
               />
             )}
         </main>
@@ -1187,6 +1254,8 @@ export function PanelApp() {
         open={updateModalOpen}
         state={state}
         releases={releases}
+        releasesLoading={releasesLoading}
+        onReloadNotes={() => void loadReleaseNotes(true)}
         onClose={() => setUpdateModalOpen(false)}
         onStartDownload={startUpdateDownload}
         onConfirmInstall={confirmInstallUpdate}

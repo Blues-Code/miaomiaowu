@@ -1,0 +1,132 @@
+import { describe, expect, it } from 'vitest';
+import type { AgentState, CoreUpdateStatus, UpgradeState } from '../../shared/types';
+import { appRow, coreRow, envBadge, envRow, runChecks, shortUpdateText } from './envUpdate';
+
+const now = Math.floor(Date.now() / 1000);
+const base = { version: '2.7.1', updateCheckedAt: now, core: { coreInstalled: true, coreRunning: true } } as AgentState;
+const app = (upgrade: UpgradeState, extra: Partial<AgentState> = {}) => appRow({ ...base, ...extra, upgrade });
+const core = (update: CoreUpdateStatus) => coreRow({ ...base, core: { ...base.core, update } });
+
+describe('客户端一行', () => {
+  it('没有更新时说明检查时间；没查成功过就不说“已是最新”', () => {
+    expect(app({})).toMatchObject({ title: '灵域客户端 v2.7.1', detail: '刚刚检查', ok: '已是最新' });
+    expect(app({}, { updateCheckedAt: undefined }).ok).toBeUndefined();
+    expect(appRow(base, '连不上服务器')).toMatchObject({ detail: '检查失败：连不上服务器', problem: true });
+    expect(appRow(base, '连不上服务器').ok).toBeUndefined();
+  });
+
+  it('有新版、下载中、待安装、安装中、失败，各有对应的操作', () => {
+    const up = { updateAvailable: true, latestVersion: 'v2.7.2' };
+    const target = { targetVersion: 'v2.7.2' };
+    expect(app({}, up)).toMatchObject({ title: '灵域客户端 v2.7.1 → v2.7.2', pending: true, button: { action: 'downloadApp' } });
+    expect(app({ ...target, active: true, stage: 'downloading', percent: 62 }, up)).toMatchObject({
+      title: '正在下载客户端 v2.7.2 · 62%',
+      percent: 62,
+      button: { label: '查看进度', action: 'openAppUpdate' },
+    });
+    expect(app({ ...target, readyToInstall: true, stage: 'ready' }, up).button).toMatchObject({ label: '确认安装', action: 'installApp' });
+    expect(app({ ...target, stage: 'restarting', active: true }, up).button).toBeUndefined();
+    expect(app({ ...target, stage: 'error', error: '签名不符' }, up)).toMatchObject({
+      detail: '签名不符',
+      problem: true,
+      button: { label: '重试', action: 'downloadApp' },
+    });
+  });
+});
+
+describe('内核一行', () => {
+  it('没装时说明什么时候会下载', () => {
+    expect(coreRow({ core: {} } as AgentState).detail).toContain('首次启动时自动下载');
+    expect(coreRow({ core: { downloading: true } } as AgentState).busy).toBe('updating');
+  });
+
+  it('检查失败后不说“已是最新”', () => {
+    expect(core({ version: 'v1', checkedAt: now }).ok).toBe('已是最新');
+    expect(core({ version: 'v1', checkedAt: 1, error: '下载失败' })).toMatchObject({ detail: '检查失败：下载失败', problem: true });
+    expect(core({ version: 'v1', checkedAt: 1, error: '下载失败' }).ok).toBeUndefined();
+  });
+
+  it('只给出选择时间的入口；用户没同意过就不说会自动换', () => {
+    const update = { version: 'v1', available: 'v2' };
+    expect(core(update)).toMatchObject({ title: '代理内核 v1 → v2', button: { action: 'openCoreUpdate' } });
+    expect(core(update).detail).not.toContain('自动换上');
+    for (const consent of [{ auto: true }, { scheduled: true }]) {
+      expect(core({ ...update, ...consent }).detail).toContain('自动换上');
+    }
+    expect(core({ ...update, scheduled: true }).button?.label).toBe('更改安排…');
+    expect(core({ ...update, auto: true, blocked: '先重开 TUN' })).toMatchObject({ detail: '先重开 TUN', problem: true });
+    expect(core({ version: 'v1', dataOnly: true }).title).toContain('新分流数据');
+  });
+
+  it('处理过程中没有按钮', () => {
+    expect(core({ busy: 'applying', available: 'v2' }).button).toBeUndefined();
+    expect(core({ busy: 'checking' }).button).toBeUndefined();
+  });
+});
+
+describe('标题旁的状态', () => {
+  const ok = [envRow(base), app({}), core({ version: 'v1', checkedAt: now })];
+  const update = app({}, { updateAvailable: true, latestVersion: 'v2.7.2' });
+
+  it('冲突优先，其次是正在更新、有问题、有更新、正常', () => {
+    expect(envBadge(undefined, ok).label).toBe('一切正常');
+    expect(envBadge(undefined, [ok[0], update, core({ version: 'v1', available: 'v2' })]).label).toBe('2 项可更新');
+    expect(envBadge(undefined, [ok[0], update, core({ busy: 'checking' })]).label).toBe('正在检查');
+    expect(envBadge(undefined, [app({ active: true }), core({ busy: 'checking' })]).label).toBe('正在更新');
+    expect(envBadge(undefined, [envRow(base, '超时'), update]).label).toBe('需关注');
+    const conflict = { hasConflict: true, severity: 'err', summary: '', competingProcs: [{ name: 'a' }, { name: 'b' }] };
+    expect(envBadge(conflict as never, [update])).toEqual({ label: '2 个冲突进程', tone: 'red' });
+    expect(envBadge({ ...conflict, sysProxyHijacked: true } as never, ok).label).toBe('代理被篡改');
+  });
+
+  it('缩成一行时说清是不是最新', () => {
+    expect(shortUpdateText('客户端', ok[1])).toBe('客户端已是最新');
+    expect(shortUpdateText('客户端', update)).toBe('客户端可更新');
+    expect(shortUpdateText('客户端', app({ active: true, percent: 10 }))).toBe('客户端正在更新');
+    expect(shortUpdateText('客户端', app({}, { updateCheckedAt: undefined }))).toBe('客户端未检查');
+    expect(shortUpdateText('内核', core({ version: 'v1', error: '超时' }))).toBe('内核需关注');
+  });
+});
+
+describe('全部检查', () => {
+  const pass = async () => '';
+  const fail = (msg: string) => async () => {
+    throw new Error(msg);
+  };
+
+  it('一项失败时其余照常完成，并写明是哪一项', async () => {
+    const done: string[] = [];
+    const slow = (name: string) => async () => {
+      await new Promise((r) => setTimeout(r, 10));
+      done.push(name);
+      return '';
+    };
+    const r = await runChecks({ env: slow('env'), app: fail('连不上服务器'), core: slow('core') });
+    expect(done.sort()).toEqual(['core', 'env']);
+    expect(r.errors).toEqual({ app: '连不上服务器' });
+    expect(r).toMatchObject({ failed: true, message: '灵域客户端检查失败（连不上服务器）；其余正常' });
+  });
+
+  it('失败和发现的新版本都要说到', async () => {
+    const r = await runChecks({ env: fail('超时'), app: async () => '客户端有新版 v2.7.2', core: pass });
+    expect(r.message).toBe('代理环境检查失败（超时）；客户端有新版 v2.7.2');
+  });
+
+  it('三项同时开始，不排队', async () => {
+    let running = 0;
+    let peak = 0;
+    const track = async () => {
+      peak = Math.max(peak, ++running);
+      await new Promise((r) => setTimeout(r, 10));
+      running--;
+      return '';
+    };
+    await runChecks({ env: track, app: track, core: track });
+    expect(peak).toBe(3);
+  });
+
+  it('全部正常与全部失败', async () => {
+    expect(await runChecks({ env: pass, app: pass })).toEqual({ errors: {}, failed: false, message: '检查完成，一切正常' });
+    expect((await runChecks({ env: fail('a'), app: fail('b') })).message).toBe('代理环境检查失败（a）；灵域客户端检查失败（b）');
+  });
+});

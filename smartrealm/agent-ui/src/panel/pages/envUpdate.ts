@@ -1,0 +1,194 @@
+import { fmtAgo } from '../../shared/format';
+import type { AgentState, ProxyConflictReport, UpgradeState } from '../../shared/types';
+
+/**
+ * 总览「运行环境与更新」卡片的内容计算。
+ * 组件只负责画，状态判断都在这里：客户端更新和内核更新各有好几个阶段，写在 JSX 里既难看清也测不到。
+ */
+
+export type EnvRowAction = 'downloadApp' | 'openAppUpdate' | 'installApp' | 'openCoreUpdate';
+
+export interface EnvRow {
+  title: string;
+  detail: string;
+  /** 说明文字用红色，表示有失败或暂时做不了的事。 */
+  problem?: boolean;
+  /** 右侧绿色的“✓ …”，与 button 互斥。 */
+  ok?: string;
+  button?: { label: string; action: EnvRowAction; tone?: 'primary' | 'ready' };
+  /** 0–100，有值时用进度条代替说明文字。 */
+  percent?: number;
+  /** 有新版本等着处理，计入标题旁的“N 项可更新”。 */
+  pending?: boolean;
+  busy?: 'checking' | 'updating';
+}
+
+/** 「全部检查」里的三项。 */
+export type CheckItem = 'env' | 'app' | 'core';
+export type CheckErrors = Partial<Record<CheckItem, string>>;
+
+export const CHECK_LABELS: Record<CheckItem, string> = { env: '代理环境', app: '灵域客户端', core: '代理内核' };
+
+const APP_STAGE_TEXT: Record<string, string> = {
+  manifest: '正在核对',
+  downloading: '正在下载',
+  verifying: '正在校验',
+  testing: '正在自检',
+};
+
+function checkedText(at?: number): string {
+  return at ? `${fmtAgo(at)}检查` : '还没有检查过';
+}
+
+/** 第一行：有没有别的代理软件在抢网络。有冲突时不用这一行，改为逐条列出冲突。 */
+export function envRow(s: AgentState, error?: string): EnvRow {
+  const c = s.core || {};
+  const builtinOn = !!(c.coreRunning || c.mode === 'builtin');
+  if (error) return { title: '代理环境', detail: `检查失败：${error}`, problem: true };
+  let detail = '没有其他代理软件，点上方电源按钮即可启动';
+  if (builtinOn) detail = '没有其他 VPN 或代理软件在抢网络';
+  else if (s.online) detail = '正在用外部代理，点上方电源按钮可换成内置内核';
+  return { title: '代理环境', detail, ok: '无冲突' };
+}
+
+/** 客户端更新的各个阶段，自上而下取第一个成立的。 */
+const APP_VIEWS: Array<{ when: (u: UpgradeState, s: AgentState) => boolean; row: (u: UpgradeState, s: AgentState, target: string) => EnvRow }> = [
+  {
+    when: (u) => u.stage === 'restarting',
+    row: (_u, _s, target) => ({ title: `正在安装客户端 ${target}`, detail: '网络不受影响，界面马上重新打开', busy: 'updating' }),
+  },
+  {
+    when: (u) => !!u.active,
+    row: (u, _s, target) => ({
+      title: `${APP_STAGE_TEXT[u.stage || ''] || '正在准备'}客户端 ${target} · ${u.percent || 0}%`,
+      detail: '',
+      percent: Math.max(3, Math.min(100, u.percent || 0)),
+      busy: 'updating',
+      button: { label: '查看进度', action: 'openAppUpdate' },
+    }),
+  },
+  {
+    when: (u) => !!u.readyToInstall,
+    row: (_u, _s, target) => ({
+      title: `客户端 ${target} 已下载`,
+      detail: '安装时不断网，界面重启约 1 秒',
+      pending: true,
+      button: { label: '确认安装', action: 'installApp', tone: 'ready' },
+    }),
+  },
+  {
+    when: (u) => u.stage === 'error' && !!u.error,
+    row: (u, _s, target) => ({
+      title: `客户端 ${target} 更新失败`,
+      detail: u.error || '',
+      problem: true,
+      pending: true,
+      button: { label: '重试', action: 'downloadApp', tone: 'primary' },
+    }),
+  },
+  {
+    when: (_u, s) => !!s.updateAvailable && !!s.latestVersion,
+    row: (_u, s, target) => ({
+      title: `灵域客户端 v${s.version} → ${target}`,
+      detail: '不断网，界面重启约 1 秒',
+      pending: true,
+      button: { label: '下载更新', action: 'downloadApp', tone: 'primary' },
+    }),
+  },
+];
+
+export function appRow(s: AgentState, error?: string): EnvRow {
+  const u = s.upgrade || {};
+  const target = u.targetVersion || s.latestVersion || '新版本';
+  const view = APP_VIEWS.find((v) => v.when(u, s));
+  if (view) return view.row(u, s, target);
+  const title = `灵域客户端 ${s.version ? `v${s.version}` : ''}`.trim();
+  if (error) return { title, detail: `检查失败：${error}`, problem: true };
+  // 没有成功问过服务器就不能说“已是最新”。
+  return { title, detail: checkedText(s.updateCheckedAt), ok: s.updateCheckedAt ? '已是最新' : undefined };
+}
+
+export function coreRow(s: AgentState, error?: string): EnvRow {
+  const c = s.core || {};
+  const u = c.update || {};
+  if (!c.coreInstalled) {
+    return c.downloading
+      ? { title: '正在下载代理内核', detail: '下载并核对签名后自动启动', busy: 'updating' }
+      : { title: '代理内核', detail: '未安装，首次启动时自动下载' };
+  }
+  const title = `代理内核 ${u.version || ''}`.trim();
+  if (u.busy === 'applying') return { title, detail: '正在更换内核…', busy: 'updating' };
+  if (u.busy) return { title, detail: '正在检查并下载新版，不影响上网…', busy: 'checking' };
+  if (u.available || u.dataOnly) {
+    const willSwap = !!(u.auto || u.scheduled);
+    return {
+      title: u.available ? `${title} → ${u.available}` : `${title} · 有新分流数据`,
+      detail: u.blocked || u.error || (willSwap ? '下次启动内核时自动换上，不影响现在上网' : '建议下次启动时更换，不影响现在上网'),
+      problem: !!(u.blocked || u.error),
+      pending: true,
+      button: { label: u.scheduled && !u.auto ? '更改安排…' : '选择时间…', action: 'openCoreUpdate' },
+    };
+  }
+  const failure = error || u.error;
+  if (failure || u.blocked) return { title, detail: failure ? `检查失败：${failure}` : u.blocked || '', problem: true };
+  return { title, detail: checkedText(u.checkedAt), ok: u.checkedAt ? '已是最新' : undefined };
+}
+
+export interface EnvBadge {
+  label: string;
+  tone: 'red' | 'amber' | 'blue' | 'green';
+}
+
+/** 标题旁的状态，按需要用户处理的紧急程度取一个：冲突 > 正在更新 > 正在检查 > 检查或更新失败 > 有更新 > 正常。 */
+export function envBadge(conflicts: ProxyConflictReport | undefined, rows: EnvRow[]): EnvBadge {
+  if (conflicts?.hasConflict) {
+    const tone = conflicts.severity === 'err' ? 'red' : 'amber';
+    const procs = conflicts.competingProcs?.length || 0;
+    if (conflicts.sysProxyHijacked) return { label: '代理被篡改', tone };
+    return { label: procs > 0 ? `${procs} 个冲突进程` : '需关注', tone };
+  }
+  if (rows.some((r) => r.busy === 'updating')) return { label: '正在更新', tone: 'blue' };
+  if (rows.some((r) => r.busy === 'checking')) return { label: '正在检查', tone: 'blue' };
+  if (rows.some((r) => r.problem)) return { label: '需关注', tone: 'amber' };
+  const pending = rows.filter((r) => r.pending).length;
+  return pending > 0 ? { label: `${pending} 项可更新`, tone: 'blue' } : { label: '一切正常', tone: 'green' };
+}
+
+/** 有冲突时更新只占一行，每一项只说结论；具体版本和原因放在悬停提示里。自上而下取第一个成立的。 */
+const SHORT_TEXTS: Array<[(row: EnvRow) => boolean, string]> = [
+  [(r) => r.busy === 'updating', '正在更新'],
+  [(r) => r.busy === 'checking', '正在检查'],
+  [(r) => !!r.problem, '需关注'],
+  [(r) => !!r.pending, '可更新'],
+  [(r) => !!r.ok, '已是最新'],
+];
+
+export function shortUpdateText(name: string, row: EnvRow): string {
+  const hit = SHORT_TEXTS.find(([when]) => when(row));
+  return `${name}${hit ? hit[1] : '未检查'}`;
+}
+
+export interface CheckSummary {
+  errors: CheckErrors;
+  message: string;
+  failed: boolean;
+}
+
+/**
+ * 同时检查几项，互不影响：一项失败时其余照常完成，提示里写明是哪一项、什么原因。
+ * 每一项返回要告诉用户的发现（如“有 2 个冲突”），没有就返回空字符串。
+ */
+export async function runChecks(checks: Partial<Record<CheckItem, () => Promise<string>>>): Promise<CheckSummary> {
+  const items = (Object.keys(CHECK_LABELS) as CheckItem[]).filter((k) => checks[k]);
+  const results = await Promise.allSettled(items.map((k) => Promise.resolve().then(checks[k]!)));
+  const errors: CheckErrors = {};
+  const found: string[] = [];
+  results.forEach((r, i) => {
+    if (r.status === 'rejected') errors[items[i]] = r.reason instanceof Error ? r.reason.message : String(r.reason);
+    else if (r.value) found.push(r.value);
+  });
+  const failures = items.filter((k) => errors[k]).map((k) => `${CHECK_LABELS[k]}检查失败（${errors[k]}）`);
+  const rest = found.length ? found.join('，') : failures.length ? '其余正常' : '检查完成，一切正常';
+  const onlyFailures = failures.length === items.length;
+  return { errors, failed: failures.length > 0, message: [...failures, ...(onlyFailures ? [] : [rest])].join('；') };
+}

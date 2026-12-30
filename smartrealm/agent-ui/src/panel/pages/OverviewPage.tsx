@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import { apiPost } from '../../shared/api';
 import { friendlyLink, isDesktopPeer } from '../../shared/format';
-import type { AgentState, LogEntryItem, MeshPeer, PanelTab, ProxyConflictReport, RemoteDeskSessionInfo } from '../../shared/types';
+import type { AgentState, LogEntryItem, MeshPeer, PanelTab, RemoteDeskSessionInfo } from '../../shared/types';
+import { EnvUpdateCard } from '../components/EnvUpdateCard';
 import { NodeName, OsIcon } from '../components/Icons';
+import type { CheckErrors, EnvRowAction } from './envUpdate';
 import { SubscriptionCapabilityMatrix, isMeshAllowed, isRemoteAllowed, isServicesAllowed } from '../components/ProfileGate';
 
 interface OverviewPageProps {
@@ -24,6 +25,11 @@ interface OverviewPageProps {
   onSwitchSmartRealm: () => void;
   onOpenSelfHostedRemote: () => void;
   onOpenSelfHostedMesh: () => void;
+  checkingAll: boolean;
+  checkErrors: CheckErrors;
+  onCheckAll: () => void;
+  onUpdateAction: (action: EnvRowAction) => void;
+  onOpenChangelog: () => void;
   onRefreshState: () => Promise<void>;
   onToast: (msg: string, isErr?: boolean) => void;
 }
@@ -47,11 +53,14 @@ export function OverviewPage({
   onSwitchSmartRealm,
   onOpenSelfHostedRemote,
   onOpenSelfHostedMesh,
+  checkingAll,
+  checkErrors,
+  onCheckAll,
+  onUpdateAction,
+  onOpenChangelog,
   onRefreshState,
   onToast,
 }: OverviewPageProps) {
-  const [conflictBusy, setConflictBusy] = useState(false);
-  const [killingPid, setKillingPid] = useState<number | 'all' | null>(null);
   const [optimisticAct, setOptimisticAct] = useState<'' | 'measure' | 'all' | 'auto'>('');
   const [pendingSwitch, setPendingSwitch] = useState<{
     sysProxy?: boolean;
@@ -60,7 +69,6 @@ export function OverviewPage({
   }>({});
   const s = state || {};
   const c = s.core || {};
-  const conflicts = c.conflicts;
   const tasks = s.tasks || [];
   const guardSpeedProg = s.speedTests?.guard;
   const backendTestingAll = (guardSpeedProg?.total || 0) > 0 || tasks.some((t) => t.action === 'all' && t.status === 'running');
@@ -120,76 +128,6 @@ export function OverviewPage({
   const isTestingAll = backendTestingAll || optimisticAct === 'all';
   const isAutoing = backendAutoing || optimisticAct === 'auto';
 
-  async function handleRepairSysProxy() {
-    if (conflictBusy) return;
-    setConflictBusy(true);
-    try {
-      const res = await apiPost<{ ok: boolean; error?: string; conflicts?: ProxyConflictReport }>('/api/action', {
-        action: 'repairSysProxy',
-      });
-      if (!res.ok) {
-        onToast(res.error || '修复系统代理失败', true);
-      } else {
-        onToast('系统代理指向已修复并重新核验');
-      }
-      await onRefreshState();
-    } catch (e) {
-      onToast(e instanceof Error ? e.message : '修复系统代理失败', true);
-    } finally {
-      setConflictBusy(false);
-    }
-  }
-
-  async function handleRecheckConflicts() {
-    if (conflictBusy) return;
-    setConflictBusy(true);
-    try {
-      const res = await apiPost<{ ok: boolean; conflicts?: ProxyConflictReport }>('/api/action', {
-        action: 'checkConflicts',
-      });
-      if (res.conflicts && !res.conflicts.hasConflict) {
-        onToast('检测通过：已无第三方代理冲突');
-      } else {
-        onToast('已刷新代理冲突状态');
-      }
-      await onRefreshState();
-    } catch (e) {
-      onToast(e instanceof Error ? e.message : '重新检测失败', true);
-    } finally {
-      setConflictBusy(false);
-    }
-  }
-
-  async function handleKillCompeting(pid: number, label: string) {
-    if (killingPid !== null || conflictBusy) return;
-    setKillingPid(pid > 0 ? pid : 'all');
-    setConflictBusy(true);
-    try {
-      const res = await apiPost<{
-        ok: boolean;
-        error?: string;
-        killed?: string[];
-        failed?: string[];
-        conflicts?: ProxyConflictReport;
-      }>('/api/action', {
-        action: 'killCompetingProcs',
-        pid,
-      });
-      if (!res.ok) {
-        onToast(res.error || `结束 ${label} 失败`, true);
-      } else if (res.killed && res.killed.length > 0) {
-        onToast(`已结束外部代理：${res.killed.join('、')}`);
-      } else {
-        onToast('未发现运行中的外部代理进程');
-      }
-      await onRefreshState();
-    } catch (e) {
-      onToast(e instanceof Error ? e.message : `结束 ${label} 失败`, true);
-    } finally {
-      setKillingPid(null);
-      setConflictBusy(false);
-    }
-  }
   const m = s.mesh || {};
   const r = s.remote || {};
   const prof = s.profiles;
@@ -470,112 +408,16 @@ export function OverviewPage({
       </div>
 
       <div className="two-col">
-        <div className="card">
-          <div className="ctrl-head">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-              <span className="ctrl-title">环境与代理冲突</span>
-              {conflicts?.hasConflict ? (
-                <span className={`pill ${conflicts.severity === 'err' ? 'pill-red' : 'pill-amber'}`}>
-                  {conflicts.sysProxyHijacked
-                    ? '代理被篡改'
-                    : (conflicts.competingProcs?.length || 0) > 0
-                      ? `${conflicts.competingProcs!.length} 个冲突进程`
-                      : '需关注'}
-                </span>
-              ) : (
-                <span className="pill pill-green">环境纯净</span>
-              )}
-            </div>
-            <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
-              {(conflicts?.competingProcs?.length || 0) > 0 ? (
-                <button
-                  type="button"
-                  className="btn btn-sm btn-danger-soft"
-                  disabled={conflictBusy}
-                  onClick={() => void handleKillCompeting(0, '全部外部代理')}
-                >
-                  {killingPid === 'all' ? '结束中…' : '一键结束全部'}
-                </button>
-              ) : null}
-              <button
-                type="button"
-                className="btn btn-sm"
-                disabled={conflictBusy}
-                onClick={() => void handleRecheckConflicts()}
-              >
-                {conflictBusy && killingPid === null ? '检测中…' : '重新检测'}
-              </button>
-            </div>
-          </div>
-
-          {!conflicts?.hasConflict ? (
-            <div className="env-clean-box">
-              <div className="env-clean-title">未检测到其他 VPN / 代理进程</div>
-              <div className="env-clean-desc">
-                {c.downloading
-                  ? '正在安全下载并校验内置 Mihomo 内核，请稍候几秒…'
-                  : builtinOn
-                    ? '当前仅由灵域内置内核接管，不会出现双重代理套娃。'
-                    : online
-                      ? '检测到外部代理正在运行，点击上方电源按钮可一键迁移至内置内核。'
-                      : '本机环境纯净，点击上方电源按钮即可一键启动内置内核。'}
-              </div>
-            </div>
-          ) : (
-            <div className="env-conflict-list">
-              {conflicts.sysProxyHijacked ? (
-                <div className="env-conflict-row err">
-                  <div className="env-conflict-meta">
-                    <span className="env-conflict-name">系统代理指向异常</span>
-                    <span className="env-conflict-sub">{conflicts.sysProxyCurrent || '未指向灵域本地端口'}</span>
-                  </div>
-                  {builtinOn ? (
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-primary"
-                      disabled={conflictBusy}
-                      onClick={() => void handleRepairSysProxy()}
-                    >
-                      {conflictBusy && killingPid === null ? '修复中…' : '一键修复'}
-                    </button>
-                  ) : null}
-                </div>
-              ) : null}
-
-              {(conflicts.competingProcs || []).map((proc) => (
-                <div key={`${proc.name}-${proc.pid || 0}`} className="env-conflict-row">
-                  <div className="env-conflict-meta">
-                    <span className="env-conflict-name">{proc.name}</span>
-                    <span className="env-conflict-sub">
-                      {proc.pid ? `PID ${proc.pid}` : '运行中'}
-                      {proc.path ? ` · ${proc.path}` : ''}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-danger-soft"
-                    disabled={conflictBusy || !proc.pid}
-                    onClick={() => void handleKillCompeting(proc.pid || 0, proc.name)}
-                  >
-                    {killingPid === proc.pid ? '结束中…' : '结束进程'}
-                  </button>
-                </div>
-              ))}
-
-              {((conflicts.competingPorts?.length || 0) > 0 || (conflicts.envVars?.length || 0) > 0) && (
-                <div className="env-conflict-extra">
-                  {(conflicts.competingPorts?.length || 0) > 0 ? (
-                    <span>监听端口：{conflicts.competingPorts!.join(' / ')}</span>
-                  ) : null}
-                  {(conflicts.envVars?.length || 0) > 0 ? (
-                    <span>环境变量：{conflicts.envVars!.join(', ')}</span>
-                  ) : null}
-                </div>
-              )}
-            </div>
-          )}
-          {c.lastError ? <div className="err-box">{c.lastError}</div> : null}
-        </div>
+        <EnvUpdateCard
+          state={state}
+          checking={checkingAll}
+          checkErrors={checkErrors}
+          onCheckAll={onCheckAll}
+          onRowAction={onUpdateAction}
+          onOpenChangelog={onOpenChangelog}
+          onRefreshState={onRefreshState}
+          onToast={onToast}
+        />
 
         <div className="card">
           <div className="ctrl-head">

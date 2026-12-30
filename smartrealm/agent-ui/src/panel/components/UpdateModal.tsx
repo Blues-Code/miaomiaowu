@@ -1,11 +1,14 @@
 import { useMemo } from 'react';
-import { compareSemver, fmtBytes, fmtRate, fmtUpgradeEta, releaseTypeMeta } from '../../shared/format';
+import { fmtBytes, fmtRate, fmtUpgradeEta, releaseTypeMeta } from '../../shared/format';
+import { pendingReleaseNotes } from './updateNotes';
 import type { AgentState, ReleaseNoteEntry } from '../../shared/types';
 
 interface UpdateModalProps {
   open: boolean;
   state: AgentState | null;
   releases: ReleaseNoteEntry[];
+  releasesLoading: boolean;
+  onReloadNotes: () => void;
   onClose: () => void;
   onStartDownload: () => void;
   onConfirmInstall: () => void;
@@ -33,6 +36,8 @@ export function UpdateModal({
   open,
   state,
   releases,
+  releasesLoading,
+  onReloadNotes,
   onClose,
   onStartDownload,
   onConfirmInstall,
@@ -44,22 +49,10 @@ export function UpdateModal({
   const upg = s.upgrade || {};
   const latest = upg.targetVersion || s.latestVersion || '';
 
-  // Aggregate all releases strictly newer than current version up to target version
-  const pendingNotes = useMemo(() => {
-    if (!releases.length) return [];
-    const cur = s.version ? `v${s.version}` : '';
-    const span = releases.filter((r) => {
-      const gtCur = !cur || compareSemver(r.version, cur) > 0;
-      const leTarget = !latest || compareSemver(r.version, latest) <= 0;
-      return gtCur && leTarget;
-    });
-    if (span.length > 0) return span;
-    if (latest) {
-      const exact = releases.find((r) => compareSemver(r.version, latest) === 0);
-      if (exact) return [exact];
-    }
-    return releases.slice(0, 1);
-  }, [latest, releases, s.version]);
+  const pendingNotes = useMemo(
+    () => pendingReleaseNotes(releases, s.version ? `v${s.version}` : '', latest),
+    [latest, releases, s.version],
+  );
 
   if (!open) return null;
 
@@ -244,6 +237,21 @@ export function UpdateModal({
                   </div>
                 ))}
               </div>
+            </div>
+          ) : null}
+
+          {pendingNotes.length === 0 && !isRestarting ? (
+            <div className="upd-notes-box upd-notes-empty">
+              {releasesLoading ? (
+                '正在获取新版说明…'
+              ) : (
+                <>
+                  暂时取不到新版说明，不影响更新。
+                  <button type="button" className="link-btn" style={{ fontSize: 11.5 }} onClick={onReloadNotes}>
+                    重新获取
+                  </button>
+                </>
+              )}
             </div>
           ) : null}
 

@@ -1009,17 +1009,40 @@
   .conflict-banner-desc { font-size: 11.5px; color: var(--text-2); line-height: 1.45; word-break: break-word; }
   .conflict-banner-actions { display: flex; align-items: center; gap: 7px; flex-shrink: 0; }
 
-  .env-clean-box {
-    display: flex; flex-direction: column; justify-content: center; gap: 4px;
-    padding: 16px 14px; border-radius: 10px;
-    background: var(--card-2); border: 1px solid var(--border);
+  /* 总览「运行环境与更新」：行高与右侧「接管模式」的开关行一致，两张卡片才能等高 */
+  .env-card { min-width: 0; } /* 网格默认按内容撑宽，长路径或长报错会把右侧卡片挤窄 */
+  .env-rows { display: flex; flex-direction: column; }
+  .env-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 7px 0; border-top: 1px solid var(--border);
   }
-  .env-clean-title {
-    font-size: 13px; font-weight: 700; color: var(--green);
+  .env-row:first-child { border-top: none; padding-top: 0; }
+  .env-row:last-child { padding-bottom: 0; }
+  .env-row-main { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
+  .env-row-title { font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .env-row-sub { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--text-2); min-width: 0; }
+  .env-row-text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .env-row-sub.problem .env-row-text, .env-short .problem { color: var(--red); }
+  .env-row-ok { font-size: 11.5px; font-weight: 600; color: var(--green); white-space: nowrap; flex-shrink: 0; }
+  .env-row-link {
+    border: none; background: transparent; padding: 0; font-size: 11px; font-weight: 600;
+    color: var(--accent); cursor: pointer; white-space: nowrap; flex-shrink: 0;
   }
-  .env-clean-desc {
-    font-size: 12px; color: var(--text-2); line-height: 1.5;
-  }
+  .env-row-link:hover:not(:disabled) { text-decoration: underline; }
+  .env-row-link:disabled { opacity: 0.55; cursor: default; }
+  .env-row-link.danger { color: var(--red); }
+  .env-row-bar { height: 5px; margin: 5px 0 6px; border-radius: 99px; background: var(--border-strong); overflow: hidden; }
+  .env-row-bar i { display: block; height: 100%; border-radius: 99px; background: var(--accent); transition: width 0.2s ease; }
+  /* 用户主动展开全部冲突时让页面滚动，不去压缩下方卡片 */
+  #tabOverview:has(.env-card.expanded) .ov-bottom-row { flex-shrink: 0; }
+  .env-card .env-conflict-list { gap: 6px; }
+  .env-card .env-conflict-row { padding: 5px 10px; }
+  .env-card .env-conflict-extra { flex-wrap: nowrap; }
+  .env-extra-text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .env-short { display: flex; flex-wrap: wrap; gap: 2px 12px; font-size: 11px; color: var(--text-2); }
+  .env-short .env-row-link { margin-left: 6px; }
+  .upd-notes-empty { font-size: 12px; color: var(--text-2); }
+  .rt-domestic-switch { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
   .env-conflict-list {
     display: flex; flex-direction: column; gap: 7px;
   }
