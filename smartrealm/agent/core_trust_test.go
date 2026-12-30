@@ -211,3 +211,74 @@ func TestUnbindBlocksAllLaterAccountWrites(t *testing.T) {
 		}
 	}
 }
+
+// 主镜像（国内入口）断线时，发布清单和文件都要能从备用镜像拿到；文件照样按签名清单校验。
+func TestCoreDownloadFallsBackToMirror(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	oldKey, oldCN := coreReleasePubKeyHex, cnEntryOrigin
+	defer func() { coreReleasePubKeyHex, cnEntryOrigin = oldKey, oldCN }()
+	coreReleasePubKeyHex = hex.EncodeToString(pub)
+
+	asset := (&CoreManager{}).coreAssetName()
+	raw := bytes.Repeat([]byte("engine"), 1000)
+	gz := gzBytes(t, raw)
+	h := sha256.Sum256(gz)
+	sums := hex.EncodeToString(h[:]) + "  " + asset + "\n"
+	sh := sha256.Sum256([]byte(sums))
+	release := fmt.Sprintf("cloudrealm-core-v1 serial=1 manifest=%s\n", hex.EncodeToString(sh[:]))
+	sig := base64.StdEncoding.EncodeToString(ed25519.Sign(priv, []byte(release)))
+
+	serve := func(broken func(path string) bool, body []byte) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if broken(r.URL.Path) {
+				// 模拟中途被掐断：直接关掉连接，客户端拿到 EOF
+				if hj, ok := w.(http.Hijacker); ok {
+					if c, _, err := hj.Hijack(); err == nil {
+						_ = c.Close()
+						return
+					}
+				}
+				http.Error(w, "broken", http.StatusBadGateway)
+				return
+			}
+			switch r.URL.Path {
+			case "/agent/core/SHA256SUMS.txt":
+				_, _ = w.Write([]byte(sums))
+			case "/agent/core/core-release.txt":
+				_, _ = w.Write([]byte(release))
+			case "/agent/core/core-release.txt.sig":
+				_, _ = w.Write([]byte(sig))
+			case "/agent/core/" + asset:
+				_, _ = w.Write(body)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+	}
+	never := func(string) bool { return false }
+	for name, tc := range map[string]struct {
+		primaryBroken func(string) bool
+		primaryBody   []byte
+		mirrorBody    []byte
+		ok            bool
+	}{
+		"primary manifest EOF":     {func(string) bool { return true }, gz, gz, true},
+		"primary asset EOF":        {func(p string) bool { return strings.HasSuffix(p, asset) }, gz, gz, true},
+		"primary asset tampered":   {never, gzBytes(t, []byte("evil")), gz, true},
+		"every mirror tampered":    {never, gzBytes(t, []byte("evil")), gzBytes(t, []byte("evil")), false},
+		"primary down, mirror bad": {func(string) bool { return true }, gz, gzBytes(t, []byte("evil")), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			primary := serve(tc.primaryBroken, tc.primaryBody)
+			defer primary.Close()
+			mirror := serve(never, tc.mirrorBody)
+			defer mirror.Close()
+			cnEntryOrigin = primary.URL
+			cm := newCoreManager(filepath.Join(useTempDataDir(t), "config.json"), &AgentConfig{Server: mirror.URL})
+			got, err := cm.fetchVerifiedCoreBinary(context.Background())
+			if (err == nil) != tc.ok || (tc.ok && !bytes.Equal(got, raw)) {
+				t.Fatalf("err=%v len=%d, want ok=%v", err, len(got), tc.ok)
+			}
+		})
+	}
+}

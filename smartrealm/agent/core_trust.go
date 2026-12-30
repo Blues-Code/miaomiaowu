@@ -34,9 +34,12 @@ var coreReleasePattern = regexp.MustCompile(`^cloudrealm-core-v1 serial=([0-9]{1
 
 // signedCoreManifest is a core SHA256SUMS.txt named by an offline-signed core-release.txt.
 type signedCoreManifest struct {
-	base   string
-	sums   []byte
-	serial int64
+	base string
+	// mirrors 是其余镜像。文件从 base 下载失败（断线、被截断、内容不符）时依次换用；
+	// 不管从哪个镜像下载，内容都按签名清单里的 SHA-256 校验，镜像本身无法替换文件。
+	mirrors []string
+	sums    []byte
+	serial  int64
 }
 
 func (m *CoreManager) coreDownloadBases() []string {
@@ -81,9 +84,14 @@ func fetchCoreFile(ctx context.Context, client *http.Client, url string, maxByte
 // minSerial is refused although its signature is still valid.
 func fetchSignedCoreManifest(ctx context.Context, client *http.Client, bases []string, minSerial int64) (*signedCoreManifest, error) {
 	lastErr := errors.New("未配置内核下载地址")
-	for _, b := range bases {
+	for i, b := range bases {
 		sm, err := fetchCoreManifestFrom(ctx, client, b, minSerial)
 		if err == nil {
+			for j, other := range bases {
+				if j != i {
+					sm.mirrors = append(sm.mirrors, other)
+				}
+			}
 			return sm, nil
 		}
 		lastErr = fmt.Errorf("%w (%s)", err, b)
@@ -164,13 +172,30 @@ func (sm *signedCoreManifest) assetSum(asset string) (string, error) {
 }
 
 // fetchAsset downloads one .gz asset, checks it against the signed manifest and returns the raw content.
+// 先从提供清单的镜像下载，失败再依次换其他镜像；用户主动取消时不再换。
 func (sm *signedCoreManifest) fetchAsset(ctx context.Context, client *http.Client, asset string) ([]byte, error) {
 	expected, err := sm.assetSum(asset)
 	if err != nil {
 		return nil, err
 	}
-	log.Printf("core: downloading %s%s ...", sm.base, asset)
-	gz, err := fetchCoreFile(ctx, client, sm.base+asset, coreMaxGzBytes)
+	var lastErr error
+	for _, base := range append([]string{sm.base}, sm.mirrors...) {
+		raw, err := fetchAssetFrom(ctx, client, base, asset, expected)
+		if err == nil {
+			return raw, nil
+		}
+		lastErr = err
+		log.Printf("core: %v (%s)", err, base)
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	return nil, lastErr
+}
+
+func fetchAssetFrom(ctx context.Context, client *http.Client, base, asset, expected string) ([]byte, error) {
+	log.Printf("core: downloading %s%s ...", base, asset)
+	gz, err := fetchCoreFile(ctx, client, base+asset, coreMaxGzBytes)
 	if err != nil {
 		return nil, fmt.Errorf("下载 %s 失败: %w", asset, err)
 	}
