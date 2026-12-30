@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,18 +25,64 @@ import (
 // cnEntryOrigin / siteOrigin / cfg.Server 取地址，没有地址就无处可连，以后新增的联网代码也不会漏掉。
 // 用户之后主动登录时才用回保存下来的地址。自建的中转和 Headscale 有各自的地址，不受影响。
 
-// officialOrigins 是编译期写入的地址，只给“从本地模式登录”用。
+//
+// 登记到自建服务器的设备（SelfHosted）用同一个办法：官方地址清空后，登记、上报、更新、组网和远控都只剩
+// 用户自己的 cfg.Server 可用，不会先发到我们这里，也不会在自建服务器出错时转过来。
+
+// officialOrigins 是编译期写入的地址，清空后只给“重新登录官方账号”用。
 type officialOrigins struct{ cnEntry, site string }
+
+func builtInOrigins() officialOrigins {
+	return officialOrigins{cnEntry: cnEntryOrigin, site: siteOrigin}
+}
+
+// owns 判断地址是不是官方服务器。只比较主机名：协议、端口或末尾斜杠写法不同也算同一台。
+func (o officialOrigins) owns(server string) bool {
+	host := extractHostFromOrigin(server)
+	for _, origin := range []string{o.cnEntry, o.site} {
+		if h := extractHostFromOrigin(origin); h != "" && strings.EqualFold(h, host) {
+			return true
+		}
+	}
+	return false
+}
+
+// normalizeOwnServer 整理用户填写的自建服务器地址，可以省略 https://。登记码、账号密码和以后的上报都发往这里，
+// 所以只接受 https；本机地址除外。
+func normalizeOwnServer(in string) (string, error) {
+	s := strings.TrimSpace(in)
+	if !strings.Contains(s, "://") {
+		s = "https://" + s
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.Trim(u.Path, "/") != "" {
+		return "", errors.New("服务器地址只填域名，例如 sub.example.com")
+	}
+	s = u.Scheme + "://" + u.Host
+	if !secureLoginServer(s) {
+		return "", errors.New("自建服务器必须使用 https")
+	}
+	return s, nil
+}
+
+// detachOfficial 让不使用官方服务器的设备断开与它的一切联系，返回原来的地址。必须在启动任何后台任务之前调用。
+func (c *AgentConfig) detachOfficial() officialOrigins {
+	if !c.LocalOnly && !c.SelfHosted {
+		return builtInOrigins()
+	}
+	return enterLocalMode()
+}
 
 var errLocalOnly = errors.New("本地使用模式不连接灵域服务器")
 
 // errLocalNoSubscription：本地模式没有官方订阅可拉，要用户自己导入。
 var errLocalNoSubscription = errors.New("还没有订阅，请先到「线路」页导入你自己的订阅")
 
-// enterLocalMode 清空服务器地址并返回原值。必须在启动任何后台任务之前调用。
+// enterLocalMode 清空服务器地址并返回原值。固定出口 IP 是我们订阅的出口，对别的订阅没有意义，
+// 留着会把用户自己的出口判成“偏离”而断网，所以一起清空。
 func enterLocalMode() officialOrigins {
-	o := officialOrigins{cnEntry: cnEntryOrigin, site: siteOrigin}
-	cnEntryOrigin, siteOrigin = "", ""
+	o := builtInOrigins()
+	cnEntryOrigin, siteOrigin, expectedExit = "", "", ""
 	return o
 }
 
@@ -78,7 +125,7 @@ func keepLocalSettings(cfgPath string, enrolled *AgentConfig) *AgentConfig {
 		return enrolled
 	}
 	merged := *old
-	merged.LocalOnly = false
+	merged.LocalOnly, merged.SelfHosted = false, enrolled.SelfHosted
 	merged.ReportInterval = enrolled.ReportInterval
 	merged.Server, merged.DeviceID, merged.FID = enrolled.Server, enrolled.DeviceID, enrolled.FID
 	merged.Label, merged.PrivateKey = enrolled.Label, enrolled.PrivateKey

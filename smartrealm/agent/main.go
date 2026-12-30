@@ -426,6 +426,7 @@ type AgentConfig struct {
 	transport              *http.Transport
 	runtimeSecret          string
 	LocalOnly              bool   `json:"localOnly,omitempty"` // 本地使用：不登记、不连我们的服务器，见 local_mode.go
+	SelfHosted             bool   `json:"selfHosted,omitempty"` // 登记在用户自建的服务器上，见 local_mode.go。老配置没有这一项，按官方处理
 	Server                 string `json:"server"`
 	DeviceID               string `json:"deviceId"`
 	FID                    string `json:"fid"`
@@ -1318,6 +1319,7 @@ func cmdEnroll(args []string) error {
 	cfg := &AgentConfig{
 		ReportInterval: opts.Interval,
 		Server:         strings.TrimRight(*server, "/"),
+		SelfHosted:     !builtInOrigins().owns(*server),
 		DeviceID:       out.Data.Device,
 		FID:            out.Data.FID,
 		Label:          out.Data.Label,
@@ -2460,7 +2462,7 @@ func cmdRunWithOnboarding(cfgPath string, interval time.Duration, headless bool)
 
 	// 账号登录和手动输入激活码，最后都走这一个激活函数。
 	enroll := func(token, label, server string) error {
-		newCfg, err := enrollInProcess(ctx, server, token, label, cfgPath)
+		newCfg, err := enrollInProcess(ctx, builtInOrigins(), server, token, label, cfgPath)
 		if err != nil {
 			return err
 		}
@@ -2473,7 +2475,7 @@ func cmdRunWithOnboarding(cfgPath string, interval time.Duration, headless bool)
 		}
 		return nil
 	}
-	loginer := newLoginEnroller(siteOrigin, func(token, label string) error { return enroll(token, label, "") })
+	loginer := newLoginEnroller(siteOrigin, enroll)
 
 	runWithTray(ctx, stop, headless, webSrv, trayCallbacks{
 		AutoOpenPanel: true,
@@ -2559,10 +2561,11 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		activeClashMu.Unlock()
 	}
 
-	var official officialOrigins
+	official := cfg.detachOfficial()
 	if cfg.LocalOnly {
-		official = enterLocalMode()
 		log.Printf("local-mode: 本地使用，不连接服务器")
+	} else if cfg.SelfHosted {
+		log.Printf("self-hosted: 只连接自建服务器 %s", cfg.Server)
 	}
 	coreMgr := newCoreManager(*cfgPath, cfg)
 	coreMgr.AdoptIfRunning(ctx)
@@ -2983,13 +2986,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 	var localLogin func(req loginEnrollRequest) (loginEnrollResult, error)
 	if cfg.LocalOnly {
 		localEnroll = func(token, label, server string) error {
-			if server == "" {
-				server = official.cnEntry
-			}
-			if server == "" {
-				server = official.site
-			}
-			next, err := enrollInProcess(ctx, server, token, label, *cfgPath)
+			next, err := enrollInProcess(ctx, official, server, token, label, *cfgPath)
 			if err != nil {
 				return err
 			}
@@ -3002,7 +2999,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			time.AfterFunc(localModeRestartDelay, stop)
 			return nil
 		}
-		loginer := newLoginEnroller(official.site, func(token, label string) error { return localEnroll(token, label, "") })
+		loginer := newLoginEnroller(official.site, localEnroll)
 		localLogin = func(req loginEnrollRequest) (loginEnrollResult, error) { return loginer.submit(ctx, req) }
 	}
 
@@ -5762,6 +5759,7 @@ func cmdUpgrade(args []string) error {
 	if err != nil {
 		return err
 	}
+	cfg.detachOfficial()
 	ext := ""
 	if runtime.GOOS == "windows" {
 		ext = ".exe"

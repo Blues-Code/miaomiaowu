@@ -102,6 +102,7 @@ func cmdReleaseAllowed(args []string) error {
 	if err != nil {
 		return err
 	}
+	cfg.detachOfficial()
 	active, err := queryServerActiveRelease(context.Background(), cfg)
 	if err != nil {
 		return fmt.Errorf("query active release: %w", err)

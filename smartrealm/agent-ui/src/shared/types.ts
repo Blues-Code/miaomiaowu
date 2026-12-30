@@ -393,6 +393,8 @@ export interface LocalNodeView {
 
 export interface ProfilesSnapshot {
   localNodes?: LocalNodeView[];
+  /** 登记在用户自建的服务器上。 */
+  selfHosted?: boolean;
   /** 本地使用模式：没有登记，也不连灵域服务器。 */
   localOnly?: boolean;
   activeId: string;

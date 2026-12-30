@@ -20,26 +20,56 @@ import (
 	"time"
 )
 
-func defaultActivationServer() string {
-	if s := strings.TrimRight(strings.TrimSpace(cnEntryOrigin), "/"); s != "" {
-		return s
-	}
-	if s := strings.TrimRight(strings.TrimSpace(siteOrigin), "/"); s != "" {
-		return s
+func defaultActivationServer() string { return builtInOrigins().defaultServer() }
+
+func (o officialOrigins) defaultServer() string {
+	for _, origin := range []string{o.cnEntry, o.site} {
+		if s := strings.TrimRight(strings.TrimSpace(origin), "/"); s != "" {
+			return s
+		}
 	}
 	return ""
 }
 
+// enrollCandidates 决定登记请求发往哪里。只有登记到官方时才有备用入口：请求里有激活码和设备信息，
+// 自建服务器出错时绝不能转发给官方。
+func (o officialOrigins) enrollCandidates(input string) (servers []string, selfHosted bool, err error) {
+	server := strings.TrimRight(strings.TrimSpace(input), "/")
+	if server == "" {
+		server = o.defaultServer()
+	}
+	if server == "" {
+		return nil, false, errors.New("这个版本没有内置服务器地址，请填写你自己的服务器")
+	}
+	if !o.owns(server) {
+		server, err = normalizeOwnServer(server)
+		return []string{server}, true, err
+	}
+	if cn := strings.TrimRight(strings.TrimSpace(o.cnEntry), "/"); cn != "" && cn != server {
+		return []string{server, cn}, false, nil
+	}
+	return []string{server}, false, nil
+}
+
 // enrollInProcess performs Ed25519 key generation + X-SR-Enroll pairing directly inside the GUI app,
-// persists ~/.cloudrealm/config.json, and registers OS login autostart.
-func enrollInProcess(ctx context.Context, server, token, label, cfgPath string) (*AgentConfig, error) {
+// persists ~/.cloudrealm/config.json, and registers OS login autostart. server 为空表示官方服务器。
+func enrollInProcess(ctx context.Context, official officialOrigins, server, token, label, cfgPath string) (*AgentConfig, error) {
+	cfg, err := enrollDevice(ctx, official, server, token, label, cfgPath)
+	if err == nil {
+		registerLoginAutostart()
+	}
+	return cfg, err
+}
+
+// enrollDevice 完成登记并保存设置，不改动系统的开机启动项。
+func enrollDevice(ctx context.Context, official officialOrigins, server, token, label, cfgPath string) (*AgentConfig, error) {
 	token = strings.TrimSpace(token)
 	if token == "" {
 		return nil, errors.New("请先输入激活配对码（SR-...）")
 	}
-	server = strings.TrimRight(strings.TrimSpace(server), "/")
-	if server == "" {
-		server = defaultActivationServer()
+	candidates, selfHosted, err := official.enrollCandidates(server)
+	if err != nil {
+		return nil, err
 	}
 
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
@@ -63,12 +93,6 @@ func enrollInProcess(ctx context.Context, server, token, label, cfgPath string) 
 		"label":        strings.TrimSpace(label),
 	}
 	raw, _ := json.Marshal(payload)
-
-	// Try primary server (domestic direct), fallback to cnEntryOrigin if needed
-	candidates := []string{server}
-	if cn := strings.TrimRight(strings.TrimSpace(cnEntryOrigin), "/"); cn != "" && cn != server {
-		candidates = append(candidates, cn)
-	}
 
 	client := directCoreHTTPClient(15 * time.Second)
 	var body []byte
@@ -132,6 +156,7 @@ func enrollInProcess(ctx context.Context, server, token, label, cfgPath string) 
 	cfg := &AgentConfig{
 		ReportInterval: out.Data.Install.Interval,
 		Server:         usedServer,
+		SelfHosted:     selfHosted,
 		DeviceID:       out.Data.Device,
 		FID:            out.Data.FID,
 		Label:          out.Data.Label,
@@ -144,7 +169,6 @@ func enrollInProcess(ctx context.Context, server, token, label, cfgPath string) 
 	if err := saveConfig(cfgPath, cfg); err != nil {
 		return nil, fmt.Errorf("保存本地配置失败: %w", err)
 	}
-	registerLoginAutostart()
 	log.Printf("gui-enroll: device %s activated via %s (managed=%v)", out.Data.ShortID, usedServer, cfg.ManagedEnabled)
 	return cfg, nil
 }

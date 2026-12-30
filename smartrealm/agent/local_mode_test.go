@@ -21,8 +21,8 @@ func TestLocalModeNeverContactsServer(t *testing.T) {
 		t.Errorf("访问了服务器：%s", r.URL)
 	}))
 	defer srv.Close()
-	oldCN, oldSite := cnEntryOrigin, siteOrigin
-	t.Cleanup(func() { cnEntryOrigin, siteOrigin = oldCN, oldSite })
+	oldCN, oldSite, oldExit := cnEntryOrigin, siteOrigin, expectedExit
+	t.Cleanup(func() { cnEntryOrigin, siteOrigin, expectedExit = oldCN, oldSite, oldExit })
 	cnEntryOrigin, siteOrigin = srv.URL, srv.URL
 
 	path := filepath.Join(t.TempDir(), "config.json")

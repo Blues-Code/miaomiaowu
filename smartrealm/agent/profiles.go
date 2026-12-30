@@ -45,6 +45,7 @@ type SubscriptionProfile struct {
 // and whether SmartRealm server-backed services are currently allowed.
 type ProfilesSnapshot struct {
 	LocalOnly            bool                  `json:"localOnly,omitempty"` // 本地使用模式，见 local_mode.go
+	SelfHosted           bool                  `json:"selfHosted,omitempty"` // 登记在用户自建的服务器上
 	LocalNodes           []LocalNodeView       `json:"localNodes,omitempty"` // 用户自己添加的节点
 	ActiveID             string                `json:"activeId"`
 	ActiveKind           string                `json:"activeKind"` // "smartrealm" | "custom"
@@ -562,7 +563,11 @@ func (m *CoreManager) ProfilesSnapshot() ProfilesSnapshot {
 	m.mu.Lock()
 	activeID := m.cfg.EffectiveProfileID()
 	activeKind := "smartrealm"
-	activeName := smartRealmProfileName
+	accountProfileName := smartRealmProfileName
+	if m.cfg.SelfHosted {
+		accountProfileName = "自建服务器的订阅"
+	}
+	activeName := accountProfileName
 	if activeID != smartRealmProfileID {
 		activeKind = "custom"
 	}
@@ -605,7 +610,7 @@ func (m *CoreManager) ProfilesSnapshot() ProfilesSnapshot {
 	profiles := make([]SubscriptionProfile, 0, 1+len(customCopy))
 	official := SubscriptionProfile{
 		ID:        smartRealmProfileID,
-		Name:      smartRealmProfileName,
+		Name:      accountProfileName,
 		Kind:      "smartrealm",
 		NodeCount: srNodeCount,
 		UpdatedAt: srUpdatedAt,
@@ -624,6 +629,7 @@ func (m *CoreManager) ProfilesSnapshot() ProfilesSnapshot {
 
 	return ProfilesSnapshot{
 		LocalOnly:            m.cfg.LocalOnly,
+		SelfHosted:           m.cfg.SelfHosted,
 		LocalNodes:           localNodes,
 		ActiveID:             activeID,
 		ActiveKind:           activeKind,

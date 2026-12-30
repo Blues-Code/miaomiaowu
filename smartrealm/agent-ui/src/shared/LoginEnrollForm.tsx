@@ -44,6 +44,8 @@ export function LoginEnrollForm({ classes: c, onEnrolled, onUseLocal }: Props) {
   const [code, setCode] = useState('');
   const [token, setToken] = useState('');
   const [label, setLabel] = useState('');
+  /** 自建服务器地址；null 表示用默认服务器。 */
+  const [server, setServer] = useState<string | null>(null);
   const [subs, setSubs] = useState<Subscription[]>([]);
   const [fid, setFid] = useState('');
   const [err, setErr] = useState('');
@@ -68,11 +70,13 @@ export function LoginEnrollForm({ classes: c, onEnrolled, onUseLocal }: Props) {
     if (data.step === 'login' || data.step === 'code' || data.step === 'pick') setStep(data.step);
   }
 
+  const ownServer = (server || '').trim();
+
   /** 各步要提交的内容；返回文字表示还没填好。 */
   const requests: Record<Step, () => { path: string; body: Record<string, unknown> } | string> = {
     login: () =>
       username.trim() && password
-        ? { path: '/api/login-enroll', body: { step, username: username.trim(), password, label: label.trim() } }
+        ? { path: '/api/login-enroll', body: { step, username: username.trim(), password, label: label.trim(), server: ownServer } }
         : '请输入账号和密码',
     code: () =>
       code.trim()
@@ -80,12 +84,16 @@ export function LoginEnrollForm({ classes: c, onEnrolled, onUseLocal }: Props) {
         : '请输入两步验证码',
     pick: () => ({ path: '/api/login-enroll', body: { step, fid, label: label.trim() } }),
     token: () =>
-      token.trim() ? { path: '/api/enroll', body: { token: token.trim(), label: label.trim() } } : '请输入激活码',
+      token.trim() ? { path: '/api/enroll', body: { token: token.trim(), label: label.trim(), server: ownServer } } : '请输入激活码',
   };
 
   async function submit(e: FormEvent) {
     e.preventDefault();
     if (busy) return;
+    if (server !== null && !ownServer && (step === 'login' || step === 'token')) {
+      setErr('请填写你的服务器地址');
+      return;
+    }
     const req = requests[step]();
     if (typeof req === 'string') {
       setErr(req);
@@ -143,6 +151,21 @@ export function LoginEnrollForm({ classes: c, onEnrolled, onUseLocal }: Props) {
     <input className={c.input} id="enrollLabel" maxLength={32} placeholder="例如 公司 MacBook" value={label} onChange={(e) => setLabel(e.target.value)} />,
   );
 
+  const serverField = (
+    <>
+      {server === null
+        ? null
+        : field(
+            'enrollServer',
+            '服务器地址',
+            <input className={c.input} id="enrollServer" autoCapitalize="none" autoCorrect="off" spellCheck={false} placeholder="sub.example.com" value={server} onChange={(e) => setServer(e.target.value)} />,
+          )}
+      <button className="enroll-server" type="button" disabled={busy} onClick={() => setServer(server === null ? '' : null)}>
+        {server === null ? '使用自建服务器' : '改用默认服务器'}
+      </button>
+    </>
+  );
+
   const bodies: Record<Step, ReactNode> = {
     login: (
       <>
@@ -153,6 +176,7 @@ export function LoginEnrollForm({ classes: c, onEnrolled, onUseLocal }: Props) {
           <input className={c.input} id="enrollPass" type="password" autoComplete="current-password" placeholder="网页后台的密码" value={password} onChange={(e) => setPassword(e.target.value)} />
         ))}
         {labelField}
+        {serverField}
       </>
     ),
     code: field('enrollCode', '两步验证码', (
@@ -177,6 +201,7 @@ export function LoginEnrollForm({ classes: c, onEnrolled, onUseLocal }: Props) {
           <input className={c.input} id="enrollToken" autoComplete="off" spellCheck={false} placeholder="SR-…" value={token} onChange={(e) => setToken(e.target.value)} />
         ))}
         {labelField}
+        {serverField}
       </>
     ),
   };

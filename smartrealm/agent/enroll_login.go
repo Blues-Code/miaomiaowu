@@ -46,6 +46,7 @@ type loginEnrollRequest struct {
 	Code     string `json:"code"`
 	FID      string `json:"fid"`
 	Label    string `json:"label"`
+	Server   string `json:"server"` // 自建服务器地址，留空用官方；只在填账号密码那一步有效
 }
 
 type loginSubscription struct {
@@ -62,10 +63,11 @@ type loginEnrollResult struct {
 // loginEnroller 保存一次登录激活的中间状态。同一时间只处理一次提交。
 type loginEnroller struct {
 	mu     sync.Mutex
-	server string // 主站地址；账号登录只有主站提供，国内入口没有
+	site   string // 官方主站；账号登录只有主站提供，国内入口没有
+	own    string // 这次登录用的自建服务器，空表示官方
 	client *http.Client
 	// activate 用一次性激活码完成激活，与手动输入激活码走同一套代码。
-	activate func(token, label string) error
+	activate func(token, label, server string) error
 
 	twoFactor string // 等待两步验证码时的临时凭据
 	session   string // 登录令牌
@@ -73,14 +75,22 @@ type loginEnroller struct {
 	expire    *time.Timer
 }
 
-func newLoginEnroller(server string, activate func(token, label string) error) *loginEnroller {
+func newLoginEnroller(server string, activate func(token, label, server string) error) *loginEnroller {
 	client := directCoreHTTPClient(15 * time.Second)
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &loginEnroller{
-		server:   strings.TrimRight(strings.TrimSpace(server), "/"),
+		site:     strings.TrimRight(strings.TrimSpace(server), "/"),
 		client:   client,
 		activate: activate,
 	}
+}
+
+// server 是当前这次登录的服务器。
+func (l *loginEnroller) server() string {
+	if l.own != "" {
+		return l.own
+	}
+	return l.site
 }
 
 // submit 处理界面提交的一步。
@@ -108,7 +118,15 @@ func (l *loginEnroller) login(ctx context.Context, req loginEnrollRequest) (logi
 	if username == "" || req.Password == "" {
 		return stay, errors.New("请输入账号和密码")
 	}
-	if !secureLoginServer(l.server) {
+	l.own = ""
+	if strings.TrimSpace(req.Server) != "" {
+		own, err := normalizeOwnServer(req.Server)
+		if err != nil {
+			return stay, err
+		}
+		l.own = own
+	}
+	if !secureLoginServer(l.server()) {
 		return stay, errors.New("这个版本没有配置可用的登录地址，请改用激活码")
 	}
 	resp, err := l.call(ctx, http.MethodPost, "/api/login", map[string]any{"username": username, "password": req.Password})
@@ -220,7 +238,7 @@ func (l *loginEnroller) activateWith(ctx context.Context, fid, label string) (lo
 	case <-loggedOut:
 	case <-time.After(3 * time.Second):
 	}
-	if err := l.activate(token, label); err != nil {
+	if err := l.activate(token, label, l.own); err != nil {
 		return restart, err
 	}
 	return loginEnrollResult{Step: loginStepDone}, nil
@@ -291,7 +309,7 @@ func (l *loginEnroller) reset() <-chan struct{} {
 	if l.expire != nil {
 		l.expire.Stop()
 	}
-	session := l.session
+	session, server := l.session, l.server() // 注销在后台进行，这期间用户可能已换了服务器重新登录
 	l.twoFactor, l.session, l.subs, l.expire = "", "", nil, nil
 	if session == "" {
 		close(done)
@@ -301,7 +319,7 @@ func (l *loginEnroller) reset() <-chan struct{} {
 		defer close(done)
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_, _ = l.request(ctx, http.MethodPost, "/api/logout", session, nil)
+		_, _ = l.request(ctx, http.MethodPost, server+"/api/logout", session, nil)
 	}()
 	return done
 }
@@ -321,7 +339,7 @@ func (l *loginEnroller) get(ctx context.Context, path string, out any) error {
 }
 
 func (l *loginEnroller) call(ctx context.Context, method, path string, payload any) (loginResponse, error) {
-	return l.request(ctx, method, path, l.session, payload)
+	return l.request(ctx, method, l.server()+path, l.session, payload)
 }
 
 // loginResponse 是读完并关闭后的响应。
@@ -331,7 +349,7 @@ type loginResponse struct {
 	cookies []*http.Cookie
 }
 
-func (l *loginEnroller) request(ctx context.Context, method, path, session string, payload any) (loginResponse, error) {
+func (l *loginEnroller) request(ctx context.Context, method, target, session string, payload any) (loginResponse, error) {
 	var body io.Reader
 	if payload != nil {
 		raw, err := json.Marshal(payload)
@@ -340,7 +358,7 @@ func (l *loginEnroller) request(ctx context.Context, method, path, session strin
 		}
 		body = bytes.NewReader(raw)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, l.server+path, body)
+	req, err := http.NewRequestWithContext(ctx, method, target, body)
 	if err != nil {
 		return loginResponse{}, errors.New("登录地址不正确，请改用激活码")
 	}
@@ -351,7 +369,7 @@ func (l *loginEnroller) request(ctx context.Context, method, path, session strin
 	}
 	resp, err := l.client.Do(req)
 	if err != nil {
-		return loginResponse{}, errors.New("连不上灵域后台，请检查网络后重试")
+		return loginResponse{}, errors.New("连不上服务器，请检查地址和网络后重试")
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))

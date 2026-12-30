@@ -9,6 +9,10 @@
 .enroll-sub input { accent-color: var(--accent); margin: 0; flex-shrink: 0; }
 .enroll-sub span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+/* 自建服务器入口：用的人少，只占一行小字 */
+.enroll-server { align-self: flex-start; padding: 0; border: 0; background: none; color: var(--text-2); font: inherit; font-size: 12px; cursor: pointer; }
+.enroll-server:hover:not(:disabled) { color: var(--accent); }
+
 /* 不登录直接使用：与登录并列的另一条路，不能藏成一行小字 */
 .enroll-local {
   display: flex; flex-direction: column; gap: 2px; width: 100%; padding: 11px 14px; text-align: left; cursor: pointer;

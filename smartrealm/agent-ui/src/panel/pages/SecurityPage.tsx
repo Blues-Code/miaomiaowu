@@ -1499,6 +1499,14 @@ export function SecurityPage({
   return (
     <section className="content">
       {isCustomProfile ? <LocalExitCard profiles={state?.profiles} onChanged={onRefreshState} onToast={onToast} /> : null}
+      {!isCustomProfile && state?.profiles?.selfHosted && !c.expectedExit ? (
+        <div className="card lx-strip">
+          <div className="lx-strip-main">
+            <span className="pill pill-amber">不会自动断开</span>
+            <span className="lx-strip-text">自建服务器的订阅没有约定固定出口 IP。分流照常生效，但出口 IP 变化时不会断网保护。</span>
+          </div>
+        </div>
+      ) : null}
       <div className="sec-controls">
         <div className="sec-controls-note">
           {smartDegraded ? <span className="pill pill-amber">订阅里没有极速节点</span> : !builtinOn ? <span className="pill pill-gray">内置内核未启动</span> : null}

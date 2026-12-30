@@ -148,7 +148,7 @@ func TestLoginEnrollSteps(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			panel := tc.panel
 			activated := ""
-			l := newLoginEnroller(panel.start(t), func(token, _ string) error { activated = token; return nil })
+			l := newLoginEnroller(panel.start(t), func(token, _, _ string) error { activated = token; return nil })
 			var res loginEnrollResult
 			var err error
 			for _, step := range tc.steps {
@@ -176,7 +176,7 @@ func TestLoginEnrollSteps(t *testing.T) {
 // 激活本身失败时，也要退回登录并注销。
 func TestLoginEnrollActivateFailure(t *testing.T) {
 	panel := fakePanel{subs: oneSub}
-	l := newLoginEnroller(panel.start(t), func(string, string) error {
+	l := newLoginEnroller(panel.start(t), func(string, string, string) error {
 		// 激活后客户端会重启，注销必须在这之前已经到达后台。
 		if len(panel.logout) != 1 {
 			t.Error("激活前没有先注销")
