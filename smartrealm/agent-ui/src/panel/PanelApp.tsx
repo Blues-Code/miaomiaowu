@@ -37,6 +37,7 @@ import { activeAlerts, ExitGuardAlert, StatusAlerts } from './components/StatusA
 import { Topbar } from './components/Topbar';
 import { CoreUpdateModal } from './components/CoreUpdateModal';
 import { UpdateModal } from './components/UpdateModal';
+import { newestStamp, unseenErrors } from './pages/logSeen';
 import { type LogFilterGroup, type LogSubTab, LogsPage } from './pages/LogsPage';
 import { MeshPage } from './pages/MeshPage';
 import { NodesPage } from './pages/NodesPage';
@@ -68,6 +69,8 @@ export function PanelApp() {
   const [activeTab, setActiveTab] = useState<PanelTab>('overview');
   const [logSub, setLogSub] = useState<LogSubTab>('events');
   const [logEvents, setLogEvents] = useState<LogEntryItem[]>([]);
+  /** 用户看到哪一条日志了，角标只数在这之后的异常。 */
+  const [logSeen, setLogSeen] = useState('');
   const [logLines, setLogLines] = useState<LogEntryItem[]>([]);
   const [speedHistory, setSpeedHistory] = useState<number[]>(() => new Array<number>(24).fill(0));
   const [themePref, setThemePref] = useState<ThemePref>(readInitialTheme);
@@ -345,7 +348,8 @@ export function PanelApp() {
   const loadLogs = useCallback(
     async (showTip = false) => {
       try {
-        const data = await apiGet<{ events?: LogEntryItem[]; lines?: LogEntryItem[] }>('/api/logs');
+        const data = await apiGet<{ events?: LogEntryItem[]; lines?: LogEntryItem[]; seen?: string }>('/api/logs');
+        setLogSeen((prev) => (data.seen && data.seen > prev ? data.seen : prev));
         setLogEvents(Array.isArray(data.events) ? data.events : []);
         setLogLines(Array.isArray(data.lines) ? data.lines : []);
         if (showTip) showToast('已刷新运行动态');
@@ -355,6 +359,15 @@ export function PanelApp() {
     },
     [showToast],
   );
+
+  // 正在看日志列表时，把看到的最新一条记下来，角标随之清掉，重启客户端后也不再算。
+  useEffect(() => {
+    const newest = newestStamp(logEvents);
+    const reading = activeTab === 'logs' && (logSub === 'events' || logSub === 'raw') && document.visibilityState === 'visible';
+    if (!reading || newest <= logSeen) return;
+    setLogSeen(newest);
+    apiPost('/api/logs/seen', { at: newest }).catch(() => {}); // 没存上也不要紧，下次看日志会再存
+  }, [activeTab, logSub, logEvents, logSeen]);
 
   const startUpgradeProgressPoll = useCallback((refreshFn: () => Promise<void>) => {
     if (upgradePollRef.current) return;
@@ -1108,7 +1121,7 @@ export function PanelApp() {
         <Sidebar
           state={state}
           activeTab={activeTab}
-          logEvents={logEvents}
+          newErrors={unseenErrors(logEvents, logSeen)}
           localRemoteSessionCount={localRemoteSessions.length}
           checkingUpdate={checkingUpdate}
           onSelectTab={selectTab}

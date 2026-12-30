@@ -66,6 +66,8 @@ type MeshManager struct {
 	svcState      *meshServiceState
 	running       bool
 	connecting    bool
+	stopped       bool               // 主动停的（用户关闭、切换配置、换新版本），不自动重试
+	cancelStart   context.CancelFunc // 中断正在进行的连接
 	selfIP        string
 	selfName      string
 	lastErr       string
@@ -213,16 +215,25 @@ func (m *MeshManager) Start(ctx context.Context) error {
 		return nil
 	}
 	if m.connecting {
+		m.stopped = false // 上一次连接可能刚被中断，留给 keepAlive 接着连
 		m.mu.Unlock()
 		return errors.New("正在连接内置异地组网，请稍候")
 	}
 	m.connecting = true
+	m.stopped = false
+	ctx, cancelStart := context.WithCancel(ctx)
+	m.cancelStart = cancelStart
 	m.lastErr = ""
 	m.mu.Unlock()
 
 	defer func() {
+		cancelStart()
 		m.mu.Lock()
 		m.connecting = false
+		m.cancelStart = nil
+		if m.stopped && !m.running {
+			m.lastErr = "" // 是自己中断的，不算故障
+		}
 		m.mu.Unlock()
 	}()
 
@@ -288,11 +299,16 @@ func (m *MeshManager) Start(ctx context.Context) error {
 
 	var diagMu sync.Mutex
 	var diagLines []string
+	link := &meshLinkLog{}
 	makeTSLogf := func() func(string, ...any) {
 		return func(format string, args ...any) {
 			msg := strings.TrimSpace(fmt.Sprintf(format, args...))
 			if msg == "" {
 				return
+			}
+			text, skip := link.observe(time.Now(), msg)
+			if text != "" {
+				log.Printf("tsnet: %s", text)
 			}
 			low := strings.ToLower(msg)
 			if strings.Contains(low, "log.tailscale.io") ||
@@ -313,8 +329,8 @@ func (m *MeshManager) Start(ctx context.Context) error {
 				strings.Contains(low, "noise") ||
 				strings.Contains(low, "control")
 			if interesting {
-				// 调试输出不写日志，但留给下面判断连接失败的原因。
-				if !isMeshDebugLine(low) {
+				// 不写日志的也留着，下面判断连接失败的原因要用。
+				if !skip {
 					log.Printf("tsnet: %s", msg)
 				}
 				diagMu.Lock()
@@ -356,26 +372,12 @@ func (m *MeshManager) Start(ctx context.Context) error {
 	}
 
 	isAuthRejection := func(baseErr error) bool {
-		check := func(s string) bool {
-			l := strings.ToLower(s)
-			return strings.Contains(l, "needslogin") ||
-				strings.Contains(l, "loggedout") ||
-				strings.Contains(l, "node not found") ||
-				strings.Contains(l, "unauthorized") ||
-				strings.Contains(l, "invalid key") ||
-				strings.Contains(l, "expired")
-		}
-		if baseErr != nil && check(baseErr.Error()) {
+		if baseErr != nil && isMeshAuthRejection(baseErr.Error()) {
 			return true
 		}
 		diagMu.Lock()
 		defer diagMu.Unlock()
-		for _, dl := range diagLines {
-			if check(dl) {
-				return true
-			}
-		}
-		return false
+		return slices.ContainsFunc(diagLines, isMeshAuthRejection)
 	}
 
 	upCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
@@ -442,6 +444,11 @@ func (m *MeshManager) Start(ctx context.Context) error {
 			m.setErr(ferr)
 			return ferr
 		}
+	}
+
+	if err := ctx.Err(); err != nil { // 刚连上就被关掉
+		_ = srv.Close()
+		return err
 	}
 
 	selfIP := ""
@@ -528,6 +535,10 @@ func (m *MeshManager) stopInternal(notifyChange bool) {
 	m.deregFallback = nil
 	m.viewerBridges = map[string]*viewerBridge{}
 	m.running = false
+	m.stopped = true
+	if m.cancelStart != nil {
+		m.cancelStart()
+	}
 	m.selfIP = ""
 	m.mu.Unlock()
 
@@ -1252,17 +1263,4 @@ func registerTSNetLocalForwarder(srv *tsnet.Server, isShared func(uint16) bool) 
 			pipeBidirectional(c, local)
 		}, true
 	})
-}
-
-// meshDebugMarks 是组网组件调试输出的特征（小写）。这些行正常工作时也一直在打，里面还常带 unexpected、failed
-// 之类的字眼，写进日志只会让人以为出了故障。
-var meshDebugMarks = []string{
-	"[v1]", "[v2]", "[vjson]", "[v json]",
-	"monitor: [unexpected]", // 网卡变化时的前后对照
-	"getting os base config is not supported",
-	"checkcaptiveportalendpoint failed",
-}
-
-func isMeshDebugLine(lower string) bool {
-	return slices.ContainsFunc(meshDebugMarks, func(mark string) bool { return strings.Contains(lower, mark) })
 }

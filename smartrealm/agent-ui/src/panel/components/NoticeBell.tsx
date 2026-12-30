@@ -51,9 +51,14 @@ export function useDismiss(open: boolean, close: () => void) {
 /** 公告与通知。放在侧栏底部，所有页面都看得到。 */
 export function NoticeBell({ state, onReadNotice }: NoticeBellProps) {
   const [open, setOpen] = useState(false);
-  const ref = useDismiss(open, () => setOpen(false));
   const notices = state?.notices || [];
   const unread = state?.unreadNoticeCount || 0;
+  /** 列表里就是全文，看完收起就算已读；开着的时候仍标出哪些是新的。 */
+  const close = () => {
+    setOpen(false);
+    if (unread > 0) onReadNotice(0);
+  };
+  const ref = useDismiss(open, close);
 
   return (
     <div className="rail-pop-wrap" ref={ref}>
@@ -63,13 +68,13 @@ export function NoticeBell({ state, onReadNotice }: NoticeBellProps) {
         aria-expanded={open}
         aria-label={unread > 0 ? `公告与通知，${unread} 条未读` : '公告与通知'}
         data-tip={open ? '' : unread > 0 ? `有 ${unread} 条未读公告与通知` : '公告与通知'}
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => (open ? close() : setOpen(true))}
       >
         <svg viewBox="0 0 24 24" width={19} height={19} fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
           <path d="M18 8.5a6 6 0 0 0-12 0c0 6.5-2.5 8-2.5 8h17s-2.5-1.5-2.5-8" />
           <path d="M13.6 20a1.9 1.9 0 0 1-3.2 0" />
         </svg>
-        {unread > 0 ? <span className="rail-count">{unread > 9 ? '9+' : unread}</span> : null}
+        {unread > 0 && !open ? <span className="rail-count">{unread > 9 ? '9+' : unread}</span> : null}
       </button>
 
       {open ? (

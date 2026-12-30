@@ -30,7 +30,7 @@ func TestParseOneAgentLogLineFiltersMagicsockDiscoNoise(t *testing.T) {
 		t.Fatalf("expected magicsock disco pong failure to be Noise, got %+v", itemPong)
 	}
 
-	realMeshErr := "2026/12/28 11:02:00 tsnet: controlclient: map poll failed: connection refused"
+	realMeshErr := "2026/12/28 11:02:00 tsnet: controlclient: register failed: invalid key"
 	itemErr := parseOneAgentLogLine(realMeshErr)
 	if itemErr.Noise {
 		t.Fatalf("expected real tsnet controlclient error not to be Noise, got %+v", itemErr)
@@ -48,7 +48,7 @@ func TestClearAgentLogGroupPreservesInodeAndFiltersAccurately(t *testing.T) {
 		"2026/12/28 10:00:01 core: built-in mihomo started",
 		"2026/12/28 10:00:02 remote: native darwin remote host ready needsScreen=false",
 		"2026/12/28 10:00:03 tsnet: embedded mesh connected ip=100.64.0.4",
-		"2026/12/28 10:00:04 tsnet: controlclient: map poll failed: timeout",
+		"2026/12/28 10:00:04 tsnet: controlclient: register failed: invalid key",
 		"2026/12/28 10:00:05 security: 核验通过 出口正常",
 		"2026/12/28 10:00:06 hot-upgrade: new release v2.6.5 detected (current v2.6.4)",
 		"2026/12/28 10:00:07 tsnet: magicsock: disco: failed to send ping tx=abc to 10.61.8.116:54311: no route",
@@ -135,7 +135,7 @@ func TestPanelServerClearLogsEndpoints(t *testing.T) {
 	logPath := filepath.Join(dir, "agent.log")
 	sample := strings.Join([]string{
 		"2026/12/28 10:00:01 core: built-in mihomo started",
-		"2026/12/28 10:00:02 tsnet: controlclient: map poll failed: timeout",
+		"2026/12/28 10:00:02 tsnet: controlclient: register failed: invalid key",
 		"2026/12/28 10:00:03 security: 核验通过 出口正常",
 	}, "\n") + "\n"
 	if err := os.WriteFile(logPath, []byte(sample), 0o600); err != nil {
@@ -240,5 +240,48 @@ func TestPanelServerClearLogsEndpoints(t *testing.T) {
 	}
 	if !out.OK || out.Group != "all" || out.Removed != 1 || out.Remaining != 0 {
 		t.Fatalf("unexpected empty-body clear response: %+v", out)
+	}
+}
+
+// 看到哪一条要存在本机：面板每次启动端口都变，存在浏览器里重启就丢了。
+func TestPanelServerLogsSeen(t *testing.T) {
+	useTempDataDir(t)
+	if err := os.MkdirAll(agentDataDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	panelURL, stop := startLocalPanelServer(ctx, cancel, "https://example.invalid", trayCallbacks{})
+	defer stop()
+	u, err := url.Parse(panelURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	post := func(query, body string) int {
+		resp, err := http.Post(u.Scheme+"://"+u.Host+"/api/logs/seen"+query, "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	tok := "?t=" + u.Query().Get("t")
+	const at = "2026-12-30 16:40:37"
+	if c := post("", `{"at":"`+at+`"}`); c != http.StatusForbidden {
+		t.Errorf("没带令牌得到 %d", c)
+	}
+	if c := post(tok, `{"at":"../x"}`); c != http.StatusBadRequest {
+		t.Errorf("格式不对得到 %d", c)
+	}
+	if c := post(tok, `{"at":"`+at+`"}`); c != http.StatusOK {
+		t.Fatalf("保存得到 %d", c)
+	}
+	resp, err := http.Get(u.Scheme + "://" + u.Host + "/api/logs" + tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out struct{ Seen string }
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || out.Seen != at {
+		t.Fatalf("读回 %q %v", out.Seen, err)
 	}
 }

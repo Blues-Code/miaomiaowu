@@ -63,7 +63,12 @@ func TestParseOneAgentLogLineEventWording(t *testing.T) {
 		detail string
 	}{
 		{"tsnet: control: [v1] mapRoutine: netmap received: state:synchronized", true, "info", "组网内部状态", ""},
-		{"tsnet: control: map poll failed: timeout", false, "err", "设备互联组网异常", "control: map poll failed: timeout"},
+		{"tsnet: Received error: PollNetMap: Post \"https://mesh.example/machine/map\": context deadline exceeded", true, "info", "组网自动重连", ""},
+		{"tsnet: netcheck: netcheck: DNS lookup error for \"mesh.example\" (node \"999\" region 999): context canceled", true, "info", "组网自动重连", ""},
+		{"tsnet: control: register failed: invalid key", false, "err", "设备互联组网异常", "control: register failed: invalid key"},
+		{"tsnet: 组网连接中断，正在自动重连（已 1 分钟，最近一次：Received error: EOF）", false, "warn", "组网连接中断，正在自动重连", "已 1 分钟，最近一次：Received error: EOF"},
+		{"tsnet: 组网连接已恢复（中断约 3 分钟，失败 9 次）", false, "ok", "组网连接已恢复", "中断约 3 分钟，失败 9 次"},
+		{"tsnet: 组网没连上，会自动重试：context deadline exceeded", false, "warn", "组网没连上，会自动重试", "context deadline exceeded"},
 		{"exit-guard: 经 SmartRealm 检测出口失败（连续 1 次）：EOF", false, "warn", "固定出口暂时没有回应", "经 SmartRealm 检测出口失败（连续 1 次）：EOF"},
 		{"security: routing split updated mode=smart apps=1", false, "ok", "分流设置已更新", ""},
 		{"exit-guard: [核验通过] 实测出口 192.0.2.10", false, "ok", "固定出口核验通过", "实测出口 192.0.2.10"},

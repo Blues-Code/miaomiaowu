@@ -2570,7 +2570,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		if cfg.effectiveMeshMode() == "builtin" {
 			go func() {
 				if err := meshMgr.Start(ctx); err != nil {
-					log.Printf("tsnet: auto-start failed: %v", err)
+					log.Printf("tsnet: %s：%v", meshStartFailText, err)
 				}
 			}()
 		}
@@ -2580,6 +2580,13 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 	} else {
 		log.Printf("profiles: Mesh held offline (external/unsubscribed profile without self-hosted Headscale)")
 	}
+	go meshMgr.keepAlive(ctx, func() bool {
+		cfgMu.RLock()
+		want := cfg.effectiveMeshMode() == "builtin"
+		cfgMu.RUnlock()
+		allowed, _, _ := coreMgr.MeshServiceAllowed()
+		return want && allowed
+	})
 
 	var triggerUpgradeMu sync.Mutex
 	var triggerUpgradeFn func(string)

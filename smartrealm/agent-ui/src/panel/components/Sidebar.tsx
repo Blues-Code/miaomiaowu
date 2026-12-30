@@ -1,13 +1,14 @@
 import { useState, type ReactNode } from 'react';
 import { fmtBytes, fmtRate } from '../../shared/format';
-import type { AgentState, LogEntryItem, PanelTab } from '../../shared/types';
+import type { AgentState, PanelTab } from '../../shared/types';
 import { BrandLogoSvg } from './Icons';
 import { NoticeBell, useDismiss } from './NoticeBell';
 
 interface SidebarProps {
   state: AgentState | null;
   activeTab: PanelTab;
-  logEvents: LogEntryItem[];
+  /** 还没看过的异常数。 */
+  newErrors: number;
   localRemoteSessionCount: number;
   checkingUpdate: boolean;
   onSelectTab: (tab: PanelTab) => void;
@@ -37,7 +38,7 @@ interface NavMark {
   count?: number;
 }
 
-function navMarks(s: AgentState, logEvents: LogEntryItem[], localSessions: number): Partial<Record<PanelTab, NavMark>> {
+function navMarks(s: AgentState, newErrors: number, localSessions: number): Partial<Record<PanelTab, NavMark>> {
   const c = s.core || {};
   const m = s.mesh || {};
   const prof = s.profiles;
@@ -46,7 +47,6 @@ function navMarks(s: AgentState, logEvents: LogEntryItem[], localSessions: numbe
   const meshOK = prof ? (typeof prof.meshAllowed === 'boolean' ? prof.meshAllowed : services) : true;
   const incoming = s.remote?.activeSessions || 0;
   const live = s.remoteSessions?.length || localSessions;
-  const errs = logEvents.filter((e) => e.level === 'err').length;
   const running = (s.tasks || []).some((t) => t.status === 'running');
   const coreNew = !!c.update?.available && !c.update.auto && !c.update.scheduled;
 
@@ -82,9 +82,9 @@ function navMarks(s: AgentState, logEvents: LogEntryItem[], localSessions: numbe
       [true, { tip: '未开启' }],
     ]),
     logs: first([
-      [errs > 0, { tip: `${errs} 条异常`, mark: 'bad', count: errs }],
+      [newErrors > 0, { tip: `${newErrors} 条新异常`, mark: 'bad', count: newErrors }],
       [running, { tip: '有指令正在执行', mark: 'info' }],
-      [true, { tip: '没有异常' }],
+      [true, { tip: '没有新的异常' }],
     ]),
   };
 }
@@ -113,7 +113,7 @@ function versionView(s: AgentState, checking: boolean): VersionView {
 export function Sidebar({
   state,
   activeTab,
-  logEvents,
+  newErrors,
   localRemoteSessionCount,
   checkingUpdate,
   onSelectTab,
@@ -128,7 +128,7 @@ export function Sidebar({
   const menuRef = useDismiss(menuOpen, () => setMenuOpen(false));
   const s = state || {};
   const m = s.mesh || {};
-  const marks = navMarks(s, logEvents, localRemoteSessionCount);
+  const marks = navMarks(s, newErrors, localRemoteSessionCount);
   const ver = versionView(s, checkingUpdate);
   const custom = s.profiles?.activeKind === 'custom';
 

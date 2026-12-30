@@ -67,19 +67,3 @@ func TestFirstExitIP(t *testing.T) {
 		t.Error(got)
 	}
 }
-
-func TestMeshDebugLines(t *testing.T) {
-	cases := map[string]bool{
-		"control: [v1] maproutine: netmap received":                          true,
-		`control: [v json]1{"controltime":"x"}`:                              true,
-		`monitor: [unexpected] old: {"interfaceips":{}}`:                     true,
-		"dns: getting os base config is not supported":                       true,
-		"control: map poll failed: timeout":                                  false,
-		"controlclient: loggedout: authkey expired, control refused the key": false,
-	}
-	for line, want := range cases {
-		if isMeshDebugLine(line) != want {
-			t.Errorf("%q", line)
-		}
-	}
-}

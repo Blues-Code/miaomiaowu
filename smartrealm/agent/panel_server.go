@@ -1369,6 +1369,9 @@ type logEntryItem struct {
 	Noise  bool     `json:"noise,omitempty"`  // Benign framework/restart noise hidden in Events view
 }
 
+// logsSeenPath 记录用户看过的最新一条日志的时间，格式同 time.DateTime。
+func logsSeenPath() string { return filepath.Join(agentDataDir(), "logs-seen") }
+
 func resolveAgentLogPath() string {
 	return filepath.Join(agentDataDir(), "agent.log")
 }
@@ -1379,6 +1382,16 @@ var plainLogEvents = []struct{ match, module, tag, level, title, detail string }
 	{"pausing telemetry & returning to standby", "proxy", "代理", "info", "代理已停止", "流量监测暂停，等待代理重新启动"},
 	{"core: exit groups synced", "proxy", "代理", "ok", "出口线路已同步", ""},
 	{"security: routing split updated", "security", "安全", "ok", "分流设置已更新", ""},
+}
+
+// splitMeshText 把「结论（详情）」或「结论：详情」拆成标题和详情。
+func splitMeshText(s string) (title, detail string) {
+	i := strings.IndexAny(s, "（：")
+	if i < 0 {
+		return s, ""
+	}
+	_, n := utf8.DecodeRuneInString(s[i:])
+	return s[:i], strings.TrimSuffix(s[i+n:], "）")
 }
 
 func parseOneAgentLogLine(line string) logEntryItem {
@@ -1696,7 +1709,21 @@ func parseOneAgentLogLine(line string) logEntryItem {
 	if strings.HasPrefix(lower, "tsnet:") || strings.HasPrefix(lower, "mesh:") || strings.Contains(lower, "setmeshmode") {
 		item.Module = "mesh"
 		item.Tag = "组网"
+		meshText := strings.TrimSpace(strings.TrimPrefix(body, "tsnet:"))
 		switch {
+		case strings.HasPrefix(meshText, meshLinkDownText), strings.HasPrefix(meshText, meshStartFailText):
+			item.Level = "warn"
+			item.Title, item.Detail = splitMeshText(meshText)
+		case strings.HasPrefix(meshText, meshLinkUpText):
+			item.Level = "ok"
+			item.Title, item.Detail = splitMeshText(meshText)
+		case isMeshDebugLine(lower):
+			item.Noise = true
+			item.Title = "组网内部状态"
+		case strings.HasPrefix(meshText, meshLinkBlipText), isMeshLinkError(lower):
+			// 会自己重连的抖动，以及旧版本留下的逐条重试错误，只留在原始日志里
+			item.Noise = true
+			item.Title = "组网自动重连"
 		case strings.Contains(lower, "embedded mesh connected"):
 			item.Level = "ok"
 			item.Title = "设备互联已连接"
@@ -1720,7 +1747,7 @@ func parseOneAgentLogLine(line string) logEntryItem {
 			item.Level = "err"
 			item.Tag = "异常"
 			item.Title = "设备互联组网异常"
-			item.Detail = strings.TrimSpace(strings.TrimPrefix(body, "tsnet:"))
+			item.Detail = meshText
 		case strings.HasPrefix(lower, "tsnet: control:"):
 			// 组网组件自己的调试输出（对时、网络表、端点变化），每分钟好几条，只留在原始日志里
 			item.Noise = true
@@ -2493,13 +2520,40 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			return
 		}
 		p, events, rawItems := readFormattedAgentLogs(220)
+		seen, _ := os.ReadFile(logsSeenPath())
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"path":   p,
 			"events": events,
 			"lines":  rawItems,
+			"seen":   string(seen),
 		})
+	})
+
+	// 日志看到哪一条了。面板每次启动端口都不同，浏览器里存不住，所以存在本机文件里。
+	mux.HandleFunc("/api/logs/seen", func(w http.ResponseWriter, r *http.Request) {
+		if !checkTok(r) || r.Method != http.MethodPost {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		var req struct {
+			At string `json:"at"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1024)).Decode(&req); err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		if _, err := time.Parse(time.DateTime, req.At); err != nil {
+			http.Error(w, "bad time", http.StatusBadRequest)
+			return
+		}
+		if err := os.WriteFile(logsSeenPath(), []byte(req.At), 0o600); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
 	})
 
 	mux.HandleFunc("/api/logs/clear", func(w http.ResponseWriter, r *http.Request) {
