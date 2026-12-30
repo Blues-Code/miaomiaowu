@@ -34,6 +34,8 @@
 
 ## 安装部署
 
+只要网页后台，看下面的方式 1。想连同灵域客户端的登记、远程控制和组网一起自建，看[自建灵域](smartrealm/selfhost/README.md)。
+
 ### 方式 1：Docker 部署（推荐）
 
 本仓库在上游 [iluobei/miaomiaowu](https://github.com/iluobei/miaomiaowu) 的基础上有大量改动。上游镜像 `ghcr.io/iluobei/miaomiaowu` 和「方式 2」的安装脚本装的都是原版，不含这些改动，请从本仓库构建：

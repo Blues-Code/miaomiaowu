@@ -1,0 +1,4 @@
+{$SR_MESH_DOMAIN} {
+	tls {$SR_TLS}
+	reverse_proxy 127.0.0.1:18080
+}

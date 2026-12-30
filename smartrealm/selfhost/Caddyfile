@@ -1,0 +1,39 @@
+# 自建服务端的入口。域名和证书设置来自 .env。
+{$SR_DOMAIN} {
+	tls {$SR_TLS}
+	encode zstd gzip
+	header {
+		defer
+		Strict-Transport-Security "max-age=31536000"
+		Referrer-Policy "no-referrer"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+	}
+	# 设备登记和上报；更新文件（没有发布就返回 404，客户端照常使用）
+	@backend path /api/smartrealm/overview /api/smartrealm/mobile-enroll /agent/*
+	handle @backend {
+		request_body {
+			max_size 256KiB
+		}
+		reverse_proxy 127.0.0.1:18974 {
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-For {remote_host}
+		}
+	}
+	# 远程控制的信令和中转。它按来源地址限流，所以这两个头必须在这里覆盖，不能沿用客户端发来的
+	handle_path /remote-signal/* {
+		reverse_proxy 127.0.0.1:18985 {
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-For {remote_host}
+		}
+	}
+	handle {
+		reverse_proxy 127.0.0.1:18881 {
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-For {remote_host}
+		}
+	}
+}
+
+# 启用组网时才有 mesh.caddy
+import /etc/caddy/mesh*.caddy

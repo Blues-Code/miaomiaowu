@@ -41,6 +41,9 @@ VALIDATION_INTEGRATION_PLAN.md
 *.md
 # 架构决策记录需要入库(审查以 docs/decisions.md 为准)
 !docs/*.md
+# 给自建用户看的部署文档也要入库，否则别人克隆后看不到
+!smartrealm/selfhost/README.md
+!smartrealm/relay/README.md
 bin/*
 # go test 里初始化 logger 会在各包目录下生成 data/logs/,不入库
 **/data/logs/

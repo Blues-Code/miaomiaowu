@@ -1,0 +1,40 @@
+# Headscale 设置。server_url 由 compose.mesh.yaml 里的 HEADSCALE_SERVER_URL 覆盖。
+server_url: https://mesh.example.com
+listen_addr: 127.0.0.1:18080
+metrics_listen_addr: 127.0.0.1:19090
+grpc_listen_addr: 127.0.0.1:50443
+noise:
+  private_key_path: /var/lib/headscale/noise_private.key
+prefixes:
+  v4: 100.64.0.0/10
+  allocation: sequential
+# 只用自带的中继，不连 Tailscale 的服务器
+derp:
+  server:
+    enabled: true
+    region_id: 999
+    region_code: self
+    region_name: 自建中继
+    stun_listen_addr: 0.0.0.0:3478
+    private_key_path: /var/lib/headscale/derp_server_private.key
+    automatically_add_embedded_derp_region: true
+  urls: []
+  paths: []
+  auto_update_enabled: false
+disable_check_updates: true
+ephemeral_node_inactivity_timeout: 30m
+database:
+  type: sqlite
+  sqlite:
+    path: /var/lib/headscale/db.sqlite
+    write_ahead_log: true
+dns:
+  magic_dns: true
+  base_domain: mesh.internal
+  override_local_dns: false
+log:
+  level: info
+unix_socket: /var/run/headscale/headscale.sock
+unix_socket_permission: "0770"
+logtail:
+  enabled: false

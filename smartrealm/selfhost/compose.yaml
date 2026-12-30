@@ -1,0 +1,99 @@
+# 自建灵域服务端。所有服务共用 caddy 的网络空间：后台各组件之间固定用 127.0.0.1 的端口互相访问，
+# 这样既不用改它们的代码，也只有 caddy 的 80 和 443 对外开放。
+# 部署步骤见同目录 README.md。
+name: cloudrealm
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      SR_DOMAIN: ${SR_DOMAIN:?请在 .env 里填写 SR_DOMAIN}
+      SR_TLS: ${SR_TLS:?请在 .env 里填写 SR_TLS}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./data/caddy:/data
+
+  # 网页后台：账号、节点、订阅
+  panel:
+    build: ../..
+    image: cloudrealm-panel:local
+    restart: unless-stopped
+    network_mode: service:caddy
+    environment:
+      PORT: "18881"
+      DATABASE_PATH: /app/data/traffic.db
+      LOG_LEVEL: info
+      SMARTREALM_DEVICE_SUB_SECRET: ${SR_DEVICE_SUB_SECRET:?请在 .env 里填写 SR_DEVICE_SUB_SECRET}
+      SMARTREALM_CONTROL_HOST: ${SR_DOMAIN}
+      SMARTREALM_EXIT_IP: ${SR_EXIT_IP:-}
+    volumes:
+      - ./data/panel:/app/data
+      - ./data/subscribes:/app/subscribes
+      - backend-follow:/run/smartrealm-follow:ro
+    # 镜像自带的检查固定查 8080 端口，这里换过端口，要一起换
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:18881/api/setup/status"]
+      interval: 10s
+      timeout: 5s
+      start_period: 40s
+      retries: 3
+
+  # 设备登记、上报和下发
+  backend:
+    build:
+      context: ../..
+      dockerfile: smartrealm/selfhost/backend.Dockerfile
+    image: cloudrealm-backend:local
+    restart: unless-stopped
+    network_mode: service:caddy
+    depends_on: [panel]
+    environment:
+      SR_SITE_ORIGIN: https://${SR_DOMAIN}
+      SR_CN_ENTRY_ORIGIN: https://${SR_DOMAIN}
+      SR_CERT_HOSTS: ${SR_DOMAIN}
+      SR_TARGET_IP: ${SR_EXIT_IP:-203.0.113.10}
+      SR_DEVICE_SUB_SECRET: ${SR_DEVICE_SUB_SECRET}
+    volumes:
+      - ./data/panel:/opt/smartrealm-miaomiaowu/data
+      - ./data/backend:/var/lib/smartrealm
+      - backend-follow:/run/smartrealm-follow
+      - backend-monitor:/var/lib/smartrealm-monitor
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import socket; socket.create_connection(('127.0.0.1', 18974), 3); s = socket.socket(socket.AF_UNIX); s.connect('/var/lib/smartrealm-monitor/notify.sock')"]
+      interval: 10s
+      timeout: 5s
+      start_period: 40s
+      retries: 3
+
+  # 远程控制的信令和中转
+  signal:
+    build:
+      context: ../signal
+      dockerfile: ../selfhost/signal.Dockerfile
+    image: cloudrealm-signal:local
+    restart: unless-stopped
+    network_mode: service:caddy
+    depends_on: [backend]
+    environment:
+      SR_SIGNAL_PUBLIC_HOST: ${SR_DOMAIN}
+      SR_DEVICE_REGISTRY: /var/lib/smartrealm-monitor/devices.json
+      SR_SIGNAL_STATE: /data/host-bindings.json
+    volumes:
+      - ./data/signal:/data
+      - backend-monitor:/var/lib/smartrealm-monitor:ro
+    healthcheck:
+      test: ["CMD", "wget", "-qO", "/dev/null", "http://127.0.0.1:18985/health"]
+      interval: 10s
+      timeout: 5s
+      start_period: 40s
+      retries: 3
+
+volumes:
+  # 后台写、其他服务只读的运行时数据（设备公钥名单等），重启后会自动重建
+  backend-follow:
+  backend-monitor:

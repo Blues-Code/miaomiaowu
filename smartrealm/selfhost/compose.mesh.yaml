@@ -1,0 +1,20 @@
+# 可选：异地组网（Headscale）。和 compose.yaml 一起使用，见 README.md 第 5 步。
+services:
+  caddy:
+    environment:
+      SR_MESH_DOMAIN: ${SR_MESH_DOMAIN:?请在 .env 里填写 SR_MESH_DOMAIN}
+    ports:
+      - "3478:3478/udp"
+    volumes:
+      - ./mesh.caddy:/etc/caddy/mesh.caddy:ro
+
+  headscale:
+    image: headscale/headscale:0.26.1
+    restart: unless-stopped
+    network_mode: service:caddy
+    command: serve
+    environment:
+      HEADSCALE_SERVER_URL: https://${SR_MESH_DOMAIN}
+    volumes:
+      - ./headscale.yaml:/etc/headscale/config.yaml:ro
+      - ./data/headscale:/var/lib/headscale
