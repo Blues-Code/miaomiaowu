@@ -2245,14 +2245,7 @@ func injectLegacyDialerProxy(rootMap *yaml.Node) {
 			if !landingProxies[proxyName] {
 				continue
 			}
-			// 已有 dialer-proxy 则跳过
-			if yamlMapGet(proxyNode, "dialer-proxy") != "" {
-				continue
-			}
-			proxyNode.Content = append(proxyNode.Content,
-				&yaml.Node{Kind: yaml.ScalarNode, Value: "dialer-proxy"},
-				&yaml.Node{Kind: yaml.ScalarNode, Value: relayGroup},
-			)
+			addDialerProxy(proxyNode, relayGroup)
 		}
 		break
 	}
@@ -2344,13 +2337,7 @@ func injectRelayGroups(ctx context.Context, repo *storage.TrafficRepository, use
 		if !ok {
 			continue
 		}
-		if yamlMapGet(proxyNode, "dialer-proxy") != "" {
-			continue
-		}
-		proxyNode.Content = append(proxyNode.Content,
-			&yaml.Node{Kind: yaml.ScalarNode, Value: "dialer-proxy"},
-			&yaml.Node{Kind: yaml.ScalarNode, Value: groupName},
-		)
+		addDialerProxy(proxyNode, groupName)
 	}
 
 	// 追加中转代理组到 proxy-groups
