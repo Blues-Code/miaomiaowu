@@ -187,7 +187,7 @@ type trayCallbacks struct {
 	OnKickRemoteSessions  func() error
 	GetRemoteStatus       func() remoteAssistStatus
 	EnrichMeshPeers       func(peers []trayMeshPeer) []trayMeshPeer
-	OnConnectRemote       func(deviceID, meshIP, rawURL, deviceName, code string, allowLegacyHost bool) (embedURL string, needCode bool, err error)
+	OnConnectRemote       func(deviceID, meshIP, rawURL, deviceName, code string, allowLegacyHost, quiet bool) (embedURL string, needCode bool, err error)
 	OnCloseRemoteSession  func(deviceID string)
 	OnSetTheme            func(theme string)
 	GetTheme              func() string

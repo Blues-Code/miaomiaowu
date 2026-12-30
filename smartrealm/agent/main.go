@@ -2671,11 +2671,21 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			cleanDone := make(chan struct{})
 			go func() {
 				processHandover.Store(true)
+				// 先告诉正在远程控制本机的人「要重启了」，再停组网和公网通道。
+				// 顺序反过来的话通知发不出去，对方只会看到一直黑屏。
+				remoteDone := make(chan struct{})
+				go func() {
+					defer close(remoteDone)
+					remoteMgr.Stop()
+					pubRemoteMgr.StopHost()
+					pubRemoteMgr.CloseAllViewerBridges()
+				}()
 				coreMgr.DetachForHotUpgrade()
+				select {
+				case <-remoteDone:
+				case <-time.After(1500 * time.Millisecond):
+				}
 				meshMgr.StopForHotUpgrade()
-				pubRemoteMgr.StopHost()
-				pubRemoteMgr.CloseAllViewerBridges()
-				remoteMgr.Stop()
 				flushTrafficTotals()
 				closeLocalServer()
 				if cfg.transport != nil {
@@ -2752,9 +2762,9 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		cancelCurrentSession()
 		if coreMgr.IsCustomProfileActive() {
 			if !cfg.HasCustomRemoteRelay() {
+				remoteMgr.StopDeliberately() // 先通知对方，再断公网通道
 				pubRemoteMgr.StopHost()
 				pubRemoteMgr.CloseAllViewerBridges()
-				remoteMgr.Stop()
 			}
 			if !cfg.HasCustomMesh() {
 				meshMgr.Stop()
@@ -2893,9 +2903,9 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 	quitCleanup := sync.OnceFunc(func() {
 		flushTrafficTotals()
 		coreMgr.Stop()
+		remoteMgr.Stop() // 先通知对方，再断公网通道，理由同热更新
 		pubRemoteMgr.StopHost()
 		pubRemoteMgr.CloseAllViewerBridges()
-		remoteMgr.Stop()
 		meshMgr.Stop()
 	})
 	setAppTerminateHook(quitCleanup)
@@ -3007,9 +3017,9 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			processHandover.Store(true)
 			flushTrafficTotals()
 			coreMgr.DetachForHotUpgrade()
+			remoteMgr.Stop() // 先通知对方，再断公网通道，理由同热更新
 			pubRemoteMgr.StopHost()
 			pubRemoteMgr.CloseAllViewerBridges()
-			remoteMgr.Stop()
 			meshMgr.StopForHotUpgrade()
 			exePath, err := os.Executable()
 			if err == nil && exePath != "" {
@@ -3211,9 +3221,9 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			cfgMu.Unlock()
 			pubRemoteMgr.ApplyRelayConfig("", "", "")
 			if remOK, _, _ := coreMgr.RemoteServiceAllowed(); !remOK {
+				remoteMgr.StopDeliberately() // 先通知对方，再断公网通道
 				pubRemoteMgr.StopHost()
 				pubRemoteMgr.CloseAllViewerBridges()
-				remoteMgr.Stop()
 			}
 			return 0, 0, nil
 		},
@@ -3573,8 +3583,8 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		OnStopRemote: func() {
 			tid := "local-stopremote-" + time.Now().Format("150405.000")
 			trayTaskStart(tid, "本机", "stopRemote", "")
+			remoteMgr.DisableAndStop() // 先通知对方，再断公网通道
 			pubRemoteMgr.StopHost()
-			remoteMgr.DisableAndStop()
 			trayTaskFinish(tid, "", nil)
 		},
 		OnGrantRemote: func(pane string) {
@@ -3810,9 +3820,9 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			_ = coreMgr.SyncSecurityToCloud(sCtx)
 			sCancel()
 			flushTrafficTotals()
+			remoteMgr.Stop() // 先通知对方，再断公网通道，理由同热更新
 			pubRemoteMgr.StopHost()
 			pubRemoteMgr.CloseAllViewerBridges()
-			remoteMgr.Stop()
 			meshMgr.Stop()
 			coreMgr.Stop()
 			coreMgr.BlockAccountPersistence()
@@ -3889,7 +3899,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			}
 			return out
 		},
-		OnConnectRemote: func(deviceID, meshIP, rawURL, deviceName, code string, allowLegacyHost bool) (string, bool, error) {
+		OnConnectRemote: func(deviceID, meshIP, rawURL, deviceName, code string, allowLegacyHost, quiet bool) (string, bool, error) {
 			if allowed, _, why := coreMgr.RemoteServiceAllowed(); !allowed {
 				return "", false, errors.New(why)
 			}
@@ -3959,7 +3969,8 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			// Tier 1: Same-account Mesh direct connect (fastest, supports Ed25519 + Mesh passwordless auth)
 			meshAvailable := meshMgr.IsRunning()
 			if meshAvailable && inAccountPeer {
-				if targetURL == "" && did != "" {
+				// 断线自动重连（quiet）不去唤醒：对方可能是主动关掉了远程协助，不能替对方重新打开
+				if targetURL == "" && did != "" && !quiet {
 					// Auto-wake native remote host on same-account peer and wait up to 8s
 					_, statusCode, err := cfg.signedPost(ctx, map[string]any{
 						"kind":         "peerStartRemote",
@@ -4028,7 +4039,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 
 			// If same-account peer hasn't started remote yet, send a best-effort wake-up first
 			wokePeer := false
-			if inAccountPeer && did != "" {
+			if inAccountPeer && did != "" && !quiet {
 				if _, sc, werr := cfg.signedPost(ctx, map[string]any{
 					"kind":         "peerStartRemote",
 					"targetDevice": did,
@@ -4100,9 +4111,9 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 							log.Printf("core: auto-pull/start built-in mihomo deferred: %v", err)
 							if !coreMgr.HasSmartRealmSubscription() {
 								if !cfg.HasCustomRemoteRelay() {
+									remoteMgr.StopDeliberately() // 先通知对方，再断公网通道
 									pubRemoteMgr.StopHost()
 									pubRemoteMgr.CloseAllViewerBridges()
-									remoteMgr.Stop()
 								}
 								if !cfg.HasCustomMesh() {
 									meshMgr.Stop()
@@ -4885,8 +4896,8 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 					}, 8*time.Second)
 					return nil
 				case "stopRemote":
+					remoteMgr.StopDeliberately() // 先通知对方，再断公网通道
 					pubRemoteMgr.StopHost()
-					remoteMgr.Stop()
 					_, _, _ = cfg.signedPost(sessionCtx, map[string]any{
 						"kind":          "access",
 						"computer":      detectComputerName(),

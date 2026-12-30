@@ -1053,10 +1053,16 @@ func (r *RemoteManager) DisableAndStop() {
 	if needSave && r.cfgPath != "" {
 		_ = saveConfig(r.cfgPath, r.cfg)
 	}
-	r.Stop()
+	r.StopDeliberately()
 }
 
-func (r *RemoteManager) Stop() {
+// Stop 用于更新、重启、退出：对方会收到通知并自动重连。
+func (r *RemoteManager) Stop() { r.stopHost((*nativeRemoteHost).Stop) }
+
+// StopDeliberately 用于主动关闭远程协助：对方会看到「已主动断开」，不会自动重连。
+func (r *RemoteManager) StopDeliberately() { r.stopHost((*nativeRemoteHost).StopDeliberately) }
+
+func (r *RemoteManager) stopHost(stop func(*nativeRemoteHost)) {
 	r.mu.Lock()
 	if r.stopping {
 		r.mu.Unlock()
@@ -1071,7 +1077,7 @@ func (r *RemoteManager) Stop() {
 	}()
 
 	if r.host != nil {
-		r.host.Stop()
+		stop(r.host)
 	}
 	r.mu.Lock()
 	r.stopHourlyRotatorLocked()

@@ -473,7 +473,13 @@ func (h *nativeRemoteHost) Start(port int) (string, error) {
 	return code, nil
 }
 
-func (h *nativeRemoteHost) Stop() {
+// Stop 停止远程服务并通知对方「稍后会恢复」（1001），对方会自动重连。用于更新、重启、退出。
+func (h *nativeRemoteHost) Stop() { h.stopWithNotice(websocket.StatusGoingAway, "host stopped") }
+
+// StopDeliberately 用于有人主动关掉远程协助：告诉对方是主动断开（4001），对方不会自动重连。
+func (h *nativeRemoteHost) StopDeliberately() { h.stopWithNotice(4001, "remote disabled") }
+
+func (h *nativeRemoteHost) stopWithNotice(code websocket.StatusCode, reason string) {
 	h.mu.Lock()
 	if !h.running {
 		h.mu.Unlock()
@@ -516,15 +522,7 @@ func (h *nativeRemoteHost) Stop() {
 	h.restoreHostMuteIfNeeded()
 	h.restoreOrigDisplayModes()
 
-	for _, s := range sessions {
-		s.closeRTCPeer()
-		if s.cancel != nil {
-			s.cancel()
-		}
-		if s.conn != nil {
-			_ = s.conn.Close(websocket.StatusGoingAway, "host stopped")
-		}
-	}
+	h.notifyAndCloseSessions(sessions, code, reason)
 	h.capOpMu.Lock()
 	if wasAudio {
 		h.driver.StopAudio()
@@ -542,6 +540,37 @@ func (h *nativeRemoteHost) Stop() {
 		_ = ln.Close()
 	}
 	log.Printf("native-remote: host stopped")
+}
+
+// stopNoticeTimeout 是停止远程服务时，等「即将断开」通知送到对方的最长时间。
+const stopNoticeTimeout = 800 * time.Millisecond
+
+// notifyAndCloseSessions 同时通知所有正在看画面的人本机要停了，再断开。
+// 必须先发通知再取消会话：先取消的话连接直接被掐断，通知发不出去。
+func (h *nativeRemoteHost) notifyAndCloseSessions(sessions []*nativeViewerSession, code websocket.StatusCode, reason string) {
+	var wg sync.WaitGroup
+	for _, s := range sessions {
+		if s.conn == nil {
+			continue
+		}
+		wg.Add(1)
+		go func(c viewerWSConn) {
+			defer wg.Done()
+			_ = c.Close(code, reason)
+		}(s.conn)
+	}
+	sent := make(chan struct{})
+	go func() { wg.Wait(); close(sent) }()
+	select {
+	case <-sent:
+	case <-time.After(stopNoticeTimeout): // 对方网络不通时不能拖住更新和退出
+	}
+	for _, s := range sessions {
+		s.closeRTCPeer()
+		if s.cancel != nil {
+			s.cancel()
+		}
+	}
 }
 
 func (h *nativeRemoteHost) ActiveSessions() (int, []string) {

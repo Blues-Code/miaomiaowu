@@ -253,7 +253,7 @@ type trayCallbacks struct {
 	OnKickRemoteSessions  func() error
 	GetRemoteStatus       func() remoteAssistStatus
 	EnrichMeshPeers       func(peers []trayMeshPeer) []trayMeshPeer
-	OnConnectRemote       func(deviceID, meshIP, rawURL, deviceName, code string, allowLegacyHost bool) (embedURL string, needCode bool, err error)
+	OnConnectRemote       func(deviceID, meshIP, rawURL, deviceName, code string, allowLegacyHost, quiet bool) (embedURL string, needCode bool, err error)
 	OnCloseRemoteSession  func(deviceID string)
 	OnSetTheme            func(theme string)
 	GetTheme              func() string
@@ -3128,6 +3128,7 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			Name              string `json:"name"`
 			Code              string `json:"code"`
 			AllowLegacyHost   bool   `json:"allowLegacyHost"`
+			Quiet             bool   `json:"quiet"` // 断线自动重连：窗口已经开着，不要再把它弹到最前面
 			Pane              string `json:"pane"`
 			Theme             string `json:"theme"`
 			MeshMode          string `json:"meshMode"`
@@ -3601,7 +3602,7 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			}
 		case "connectRemote":
 			if cb.OnConnectRemote != nil {
-				embedURL, needCode, err := cb.OnConnectRemote(req.DeviceID, req.IP, req.URL, req.Name, req.Code, req.AllowLegacyHost)
+				embedURL, needCode, err := cb.OnConnectRemote(req.DeviceID, req.IP, req.URL, req.Name, req.Code, req.AllowLegacyHost, req.Quiet)
 				w.Header().Set("Content-Type", "application/json")
 				if err != nil {
 					w.WriteHeader(http.StatusBadRequest)
@@ -3616,7 +3617,7 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 				trayMu.Lock()
 				basePanel := trayPanelURL
 				trayMu.Unlock()
-				if basePanel != "" {
+				if basePanel != "" && !req.Quiet {
 					openRemoteDeskWindow(basePanel+"&mode=remote", "远程桌面 · "+sess.Name)
 				}
 				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "embedUrl": embedURL, "sessionId": sess.ID, "openedWindow": basePanel != ""})

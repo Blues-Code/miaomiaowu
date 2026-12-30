@@ -1,6 +1,7 @@
 import './styles.css';
 import { annexBToAVCC } from './avcc';
 import { VIDEO_CURSOR, cursorCss, parseCursorMessage } from './cursor';
+import { LINK_CHECK_MS, LINK_CONNECT_MS, LINK_DEAD_MS, LinkWatch } from './liveness';
 import type { RemoteDisplayInfo } from '../shared/types';
 
 interface HostMeta {
@@ -47,6 +48,8 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
   let ws: WebSocket | null = null;
   let reconnectTimer: number | null = null;
   let pingTimer: number | null = null;
+  let connectTimer: number | null = null;
+  const link = new LinkWatch();
   let videoReadySent = false;
   let hostMeta: HostMeta = {
     platform: '',
@@ -513,6 +516,7 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
   });
 
   function handleDataChannelMessage(raw: string) {
+    link.heard(performance.now());
     try {
       const m = JSON.parse(raw) as Record<string, unknown>;
       if (m.type === 'pong' && typeof m.t === 'number') {
@@ -659,7 +663,10 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
   async function pollWebRTCStats(): Promise<boolean> {
     if (!rtcPC || !rtcVideoActive) return false;
     try {
-      const report = await rtcPC.getStats();
+      const pc = rtcPC;
+      const report = await pc.getStats();
+      // 等统计结果的时候可能刚好断线，旧数据不能再发出去，否则外层会以为画面恢复了
+      if (rtcPC !== pc || !wsConnected) return true;
       const now = performance.now();
       const dt = rtcPrevStatsTs > 0 ? Math.max(0.2, (now - rtcPrevStatsTs) / 1000) : 1.0;
 
@@ -1000,8 +1007,11 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
   }
 
   async function fetchFreshStatus() {
+    // 对方刚重启时，请求可能一直没有回应，超时就放弃，等下一次重连再问
+    const abort = new AbortController();
+    const abortTimer = window.setTimeout(() => abort.abort(), LINK_DEAD_MS);
     try {
-      const r = await fetch('/api/status', { cache: 'no-store' });
+      const r = await fetch('/api/status', { cache: 'no-store', signal: abort.signal });
       if (r.status === 401 && !wsConnected && !hostKicked) {
         // 访问令牌已过期或被作废（断线过久、对方修改了访问密码），继续重连不会成功
         hostKicked = true;
@@ -1030,6 +1040,8 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
       pushStatusToParent();
     } catch {
       // ignore transient status poll errors
+    } finally {
+      window.clearTimeout(abortTimer);
     }
   }
 
@@ -1041,11 +1053,15 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
     const canH264 = await detectH264Support();
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const url = `${proto}//${location.host}/api/ws`;
-    ws = new WebSocket(url);
+    const sock = new WebSocket(url);
+    ws = sock;
     ws.binaryType = 'arraybuffer';
+    connectTimer = window.setTimeout(() => dropDeadLink(sock), LINK_CONNECT_MS);
 
     ws.onopen = () => {
       wsConnected = true;
+      clearConnectTimer();
+      link.start(performance.now());
       hostKicked = false;
       hostFatalError = false;
       h264ErrCount = 0;
@@ -1070,13 +1086,20 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
       }
       if (pingTimer) window.clearInterval(pingTimer);
       pingTimer = window.setInterval(() => {
+        if (link.check(performance.now())) {
+          dropDeadLink(sock);
+          return;
+        }
         sendCtrl({ type: 'ping', t: Date.now() });
-      }, 2000);
+        // 控制消息平时走 WebRTC，WebSocket 这一路也要问一声，才知道它是不是还通
+        if (ctrlDC && ctrlDC.readyState === 'open') wsSend({ type: 'ping', t: Date.now() });
+      }, LINK_CHECK_MS);
       sendCtrl({ type: 'ping', t: Date.now() });
       fetchFreshStatus();
     };
 
     ws.onmessage = async (ev: MessageEvent) => {
+      link.heard(performance.now());
       if (ev.data instanceof ArrayBuffer) {
         handleBinaryFrame(ev.data);
         return;
@@ -1184,36 +1207,61 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
       }
     };
 
-    ws.onclose = (ev: CloseEvent) => {
-      wsConnected = false;
-      // 重连后对方可能换成了旧版本，先退回视频光标，等它重新通知
-      remoteCursor = VIDEO_CURSOR;
-      applyCursor();
-      if (pingTimer) {
-        window.clearInterval(pingTimer);
-        pingTimer = null;
-      }
-      stopWebRTC(false);
-      resetH264Decoder();
-      lastFrameW = 0;
-      lastFrameH = 0;
-      statFrames = 0;
-      statBytes = 0;
-      if (hostFatalError && ev.code === 1000) {
-        return;
-      }
-      if (ev.code === 4001 || ev.code === 1000) {
-        hostKicked = true;
-        srPost({
-          type: 'sr-bridge-error',
-          kicked: ev.code === 4001,
-          error: ev.code === 4001 ? '对方已主动断开远程控制会话' : '远程控制会话已关闭',
-        });
-        return;
-      }
-      reconnectTimer = window.setTimeout(connectWS, 1500);
-      fetchFreshStatus();
-    };
+    ws.onclose = (ev: CloseEvent) => handleLinkClosed(ev.code);
+  }
+
+  function clearConnectTimer() {
+    if (connectTimer) window.clearTimeout(connectTimer);
+    connectTimer = null;
+  }
+
+  /** 对方已经没有回应：不等系统报断开（可能要几分钟），直接按断线处理并重连 */
+  function dropDeadLink(sock: WebSocket) {
+    if (ws !== sock) return;
+    sock.onopen = null;
+    sock.onmessage = null;
+    sock.onclose = null;
+    try {
+      sock.close();
+    } catch {
+      // ignore
+    }
+    handleLinkClosed(1006);
+  }
+
+  function handleLinkClosed(code: number) {
+    wsConnected = false;
+    clearConnectTimer();
+    // 重连后对方可能换成了旧版本，先退回视频光标，等它重新通知
+    remoteCursor = VIDEO_CURSOR;
+    applyCursor();
+    if (pingTimer) {
+      window.clearInterval(pingTimer);
+      pingTimer = null;
+    }
+    stopWebRTC(false);
+    resetH264Decoder();
+    lastFrameW = 0;
+    lastFrameH = 0;
+    statFrames = 0;
+    statBytes = 0;
+    if (hostFatalError && code === 1000) {
+      return;
+    }
+    if (code === 4001 || code === 1000) {
+      hostKicked = true;
+      srPost({
+        type: 'sr-bridge-error',
+        kicked: code === 4001,
+        error: code === 4001 ? '对方已主动断开远程控制会话' : '远程控制会话已关闭',
+      });
+      return;
+    }
+    // 告诉外层画面断了，由它显示「正在重新连接」；画面恢复后要重新通知一次
+    videoReadySent = false;
+    srPost({ type: 'sr-reconnecting' });
+    reconnectTimer = window.setTimeout(connectWS, 1500);
+    fetchFreshStatus();
   }
 
   window.setInterval(async () => {

@@ -8,6 +8,12 @@ import {
 } from 'react';
 import { apiGet, apiPost, authToken, isRemoteWindowMode, LegacyHostError } from '../../shared/api';
 import { estimateMBPerMin, fmtElapsed } from '../../shared/format';
+import {
+  RECONNECT_GRACE_MS,
+  RECONNECT_VIDEO_MS,
+  isFinalReconnectError,
+  reconnectDelay,
+} from './remoteReconnect';
 import type {
   PanelTab,
   RemoteDeskSessionInfo,
@@ -38,6 +44,8 @@ export interface RemoteStageSession {
   legacyHost?: boolean; // 对方版本旧,再次提交即同意发送验证码原文
   retryBusy?: boolean;
   autoRetriedAuth?: boolean;
+  reconnectingSince?: number; // 用着用着断线、正在自动重连的开始时间
+  reconnectTries?: number;
   autoHiDPITried?: boolean;
   fpsUserChosen: boolean;
   accessibility: boolean;
@@ -186,7 +194,7 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
     const activeIdRef = useRef<string | null>(null);
     const openRef = useRef(open);
     const iframeRefs = useRef<Map<string, HTMLIFrameElement>>(new Map());
-    const timersRef = useRef<Map<string, { slow?: number; timeout?: number }>>(new Map());
+    const timersRef = useRef<Map<string, { slow?: number; timeout?: number; retry?: number }>>(new Map());
     const lastDeskSeqRef = useRef(-1);
     const barPeekTimerRef = useRef<number | null>(null);
     const filesLoadTimerRef = useRef<number | null>(null);
@@ -221,6 +229,7 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
       if (t) {
         if (t.slow) window.clearTimeout(t.slow);
         if (t.timeout) window.clearTimeout(t.timeout);
+        if (t.retry) window.clearTimeout(t.retry);
         timersRef.current.delete(id);
       }
     }, []);
@@ -228,6 +237,41 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
     const updateSession = useCallback((id: string, updater: (s: RemoteStageSession) => RemoteStageSession) => {
       setSessions((prev) => prev.map((s) => (s.id === id ? updater(s) : s)));
     }, []);
+
+    // 自动重连：到点后重新申请一次会话。函数互相调用，用 ref 取最新的一份
+    const autoReconnectRef = useRef<(id: string) => void>(() => {});
+    const armAutoReconnect = useCallback(
+      (id: string, delayMs: number) => {
+        clearSessionTimers(id);
+        const retry = window.setTimeout(() => autoReconnectRef.current(id), delayMs);
+        timersRef.current.set(id, { retry });
+      },
+      [clearSessionTimers],
+    );
+
+    /** 自动重连又失败了一次：还有时间就等一会儿再试，太久了才报错让用户决定 */
+    const retryOrGiveUp = useCallback(
+      (id: string, reason: string) => {
+        const sess = sessionsRef.current.find((s) => s.id === id);
+        if (!sess?.reconnectingSince) return;
+        const tries = sess.reconnectTries || 0;
+        const delay = reconnectDelay(tries, Date.now() - sess.reconnectingSince);
+        if (delay !== null) {
+          updateSession(id, (s) => ({ ...s, videoReady: false, retryBusy: false, reconnectTries: tries + 1 }));
+          armAutoReconnect(id, delay);
+          return;
+        }
+        clearSessionTimers(id);
+        updateSession(id, (s) => ({
+          ...s,
+          videoReady: false,
+          retryBusy: false,
+          reconnectingSince: undefined,
+          connectError: `已自动重试 3 分钟仍未接通：${reason}`,
+        }));
+      },
+      [armAutoReconnect, clearSessionTimers, updateSession],
+    );
 
     const armWatchdog = useCallback(
       (id: string) => {
@@ -495,7 +539,8 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
                   ? { ...x, embedUrl: s.embedUrl!, iframeSrc: s.embedUrl!, videoReady: false, connectError: '' }
                   : x,
               );
-              armWatchdog(ex.id);
+              // 正在自动重连时有自己的节奏，不要用首次连接的 20 秒超时把它打断
+              if (!ex.reconnectingSince) armWatchdog(ex.id);
             }
           }
           sessionsRef.current = next;
@@ -546,6 +591,7 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
         map.forEach((t) => {
           if (t.slow) window.clearTimeout(t.slow);
           if (t.timeout) window.clearTimeout(t.timeout);
+          if (t.retry) window.clearTimeout(t.retry);
         });
         map.clear();
         if (filesLoadTimerRef.current) window.clearTimeout(filesLoadTimerRef.current);
@@ -572,10 +618,11 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
     }, [onToast, updateSession]);
 
     const reconnectSessionFresh = useCallback(
-      async (sid: string, suppliedCode?: string) => {
+      async (sid: string, suppliedCode?: string, auto = false) => {
         const sess = sessionsRef.current.find((s) => s.id === sid);
         if (!sess) return;
         const cleanCode = (suppliedCode || '').trim();
+        const armFor = (id: string) => (auto ? armAutoReconnect(id, RECONNECT_VIDEO_MS) : armWatchdog(id));
         if (!sess.deviceId && !sess.ip) {
           const base = sess.embedUrl.split('#')[0];
           const sep = base.includes('?') ? '&' : '?';
@@ -586,9 +633,10 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
             connectSlow: false,
             needCodeOnRetry: false,
             retryBusy: false,
+            reconnectingSince: auto ? s.reconnectingSince : undefined,
             iframeSrc: `${base}${sep}_r=${Date.now()}`,
           }));
-          armWatchdog(sid);
+          armFor(sid);
           return;
         }
         updateSession(sid, (s) => ({
@@ -597,8 +645,11 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
           connectError: '',
           connectSlow: false,
           retryBusy: true,
+          reconnectingSince: auto ? s.reconnectingSince : undefined,
         }));
-        armWatchdog(sid);
+        // 自动重连期间只有这一次请求在跑，等它有结果再安排下一次
+        if (auto) clearSessionTimers(sid);
+        else armWatchdog(sid);
         try {
           const data = await apiPost<{
             needCode?: boolean;
@@ -612,7 +663,11 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
             name: sess.name || '',
             code: cleanCode,
             allowLegacyHost: Boolean(sess.legacyHost && cleanCode),
+            quiet: auto,
           });
+          // 等结果期间画面已经自己恢复，或用户关掉了标签，就不要再动它
+          const cur = sessionsRef.current.find((s) => s.id === sid);
+          if (!cur || (auto && !cur.reconnectingSince)) return;
           if (data.needCode) {
             clearSessionTimers(sid);
             updateSession(sid, (s) => ({
@@ -620,6 +675,7 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
               videoReady: false,
               retryBusy: false,
               needCodeOnRetry: true,
+              reconnectingSince: undefined,
               connectError: cleanCode
                 ? '验证码校验未通过，请输入对方最新的 6 位临时验证码或永久安全密码'
                 : '对方设备需要验证码授权，请输入最新临时验证码或永久安全密码重连',
@@ -638,7 +694,11 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
               needCodeOnRetry: false,
               retryBusy: false,
             }));
-            armWatchdog(sid);
+            armFor(sid);
+            return;
+          }
+          if (auto) {
+            retryOrGiveUp(sid, '未能获取新的远程连接通道');
             return;
           }
           clearSessionTimers(sid);
@@ -649,21 +709,37 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
             connectError: '未能获取新的远程连接通道，请稍后重试',
           }));
         } catch (e) {
-          clearSessionTimers(sid);
           const msg = e instanceof Error ? e.message : '重新连接失败，请确认对方设备在线并开启远程控制';
-          const likelyAuthErr = msg.includes('验证码') || msg.includes('密码') || msg.includes('锁定');
+          const likelyAuthErr = isFinalReconnectError(msg);
+          if (auto && !sessionsRef.current.find((s) => s.id === sid)?.reconnectingSince) return;
+          if (auto && !likelyAuthErr && !(e instanceof LegacyHostError)) {
+            retryOrGiveUp(sid, msg);
+            return;
+          }
+          clearSessionTimers(sid);
           updateSession(sid, (s) => ({
             ...s,
             videoReady: false,
             retryBusy: false,
             needCodeOnRetry: likelyAuthErr || s.needCodeOnRetry,
             legacyHost: e instanceof LegacyHostError,
+            reconnectingSince: undefined,
             connectError: msg,
           }));
         }
       },
-      [armWatchdog, clearSessionTimers, updateSession],
+      [armAutoReconnect, armWatchdog, clearSessionTimers, retryOrGiveUp, updateSession],
     );
+    autoReconnectRef.current = (id) => {
+      // 上一次申请到了会话但画面没出来，也算失败一次；次数用来拉长间隔
+      const sess = sessionsRef.current.find((s) => s.id === id);
+      if (!sess?.reconnectingSince) return;
+      if (reconnectDelay(0, Date.now() - sess.reconnectingSince) === null) {
+        retryOrGiveUp(id, '对方设备没有恢复画面');
+        return;
+      }
+      void reconnectSessionFresh(id, '', true);
+    };
 
     // Strict origin-checked postMessage bridge from remote-viewer iframes
     useEffect(() => {
@@ -701,7 +777,12 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
           // Silently re-issue a fresh ticket once (auto-heals same-account sessions & host restarts!)
           if (isAuthExpired && !matched.autoRetriedAuth && (matched.deviceId || matched.ip)) {
             updateSession(sid, (s) => ({ ...s, autoRetriedAuth: true }));
-            void reconnectSessionFresh(sid);
+            void reconnectSessionFresh(sid, '', !!matched.reconnectingSince);
+            return;
+          }
+          // 对方还在启动，画面页报的「连不上」只是暂时的，继续等
+          if (matched.reconnectingSince && !isKicked && !isHostError) {
+            retryOrGiveUp(sid, rawErr);
             return;
           }
           updateSession(sid, (s) => ({
@@ -709,6 +790,7 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
             videoReady: false,
             retryBusy: false,
             needCodeOnRetry: isAuthExpired,
+            reconnectingSince: undefined,
             connectError: isKicked
               ? `${rawErr}。如需继续控制，请点击下方「重新连接」。`
               : isHostError
@@ -717,6 +799,19 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
                 ? `${rawErr}。若为同账号设备请确认对方已升级并开启免密直连；跨账号请在下方输入对方最新验证码重连。`
                 : `${rawErr}。请确认对方设备在线、未休眠，且已开启「允许被远程控制」。`,
           }));
+        } else if (d.type === 'sr-reconnecting') {
+          // 只处理用着用着断线的情况；首次连接还没出画面时，沿用原来的等待提示
+          if (!matched.videoReady || matched.reconnectingSince) return;
+          updateSession(sid, (s) => ({
+            ...s,
+            videoReady: false,
+            connectError: '',
+            connectSlow: false,
+            stats: null,
+            reconnectingSince: Date.now(),
+            reconnectTries: 0,
+          }));
+          armAutoReconnect(sid, RECONNECT_GRACE_MS);
         } else if (d.type === 'sr-video-ready') {
           clearSessionTimers(sid);
           updateSession(sid, (s) => ({
@@ -726,6 +821,7 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
             needCodeOnRetry: false,
             retryBusy: false,
             autoRetriedAuth: false,
+            reconnectingSince: undefined,
           }));
         } else if (d.type === 'sr-remote-stats') {
           const hasLiveFrame =
@@ -736,6 +832,7 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
             stats: d as RemoteStreamStats,
             videoReady: hasLiveFrame ? true : s.videoReady,
             connectError: hasLiveFrame ? '' : s.connectError,
+            reconnectingSince: hasLiveFrame ? undefined : s.reconnectingSince,
             audioNeedsGestureUnmute:
               typeof d.audioNeedsGestureUnmute === 'boolean'
                 ? d.audioNeedsGestureUnmute
@@ -921,7 +1018,16 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
 
       window.addEventListener('message', onMessage);
       return () => window.removeEventListener('message', onMessage);
-    }, [clearSessionTimers, frameCmd, onToast, reconnectSessionFresh, toggleHideBar, updateSession]);
+    }, [
+      armAutoReconnect,
+      clearSessionTimers,
+      frameCmd,
+      onToast,
+      reconnectSessionFresh,
+      retryOrGiveUp,
+      toggleHideBar,
+      updateSession,
+    ]);
 
     // Global remote desktop hotkeys (Ctrl+Alt+Arrow, Ctrl+Alt+G, Esc for menu/files)
     useEffect(() => {
@@ -1440,12 +1546,21 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
             <div className="remote-loading-card" style={{ maxWidth: 380, textAlign: 'center' }}>
               {!activeSess?.connectError && <div className="remote-loading-ring" id="remoteLoadingRing" />}
               <div className="remote-loading-title" id="remoteLoadingTitle">
-                {activeSess?.connectError ? '远程连接失败' : '正在传输画面'}
+                {activeSess?.connectError
+                  ? '远程连接失败'
+                  : activeSess?.reconnectingSince
+                    ? '正在重新连接'
+                    : '正在传输画面'}
               </div>
               <div className="remote-loading-sub" id="remoteLoadingSub" style={{ lineHeight: 1.5 }}>
                 {activeSess?.connectError
                   ? activeSess.connectError
-                  : `${activeSess?.name || '远程设备'}${
+                  : activeSess?.reconnectingSince
+                    ? `对方电脑可能正在更新重启，或网络暂时中断。恢复后会自动接回，不用操作（已等待 ${Math.max(
+                        0,
+                        Math.round((nowMs - activeSess.reconnectingSince) / 1000),
+                      )} 秒）`
+                    : `${activeSess?.name || '远程设备'}${
                       activeSess?.connectSlow
                         ? ' · 通道协商较慢，正在等待对方主机响应…'
                         : ' · 正在建立加密直连通道…'
