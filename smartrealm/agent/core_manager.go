@@ -88,6 +88,7 @@ type CoreManager struct {
 	mu               sync.Mutex
 	startMu          sync.Mutex // held while the engine is started or replaced, see lockStart
 	updMu            sync.Mutex // held while an engine update is prepared or applied
+	nodesMu     sync.Mutex // 串行化自己节点的增删，见 local_nodes.go
 	yamlMu           sync.Mutex
 	probeMu          sync.Mutex
 	sampleMu         sync.Mutex
@@ -800,6 +801,9 @@ func (m *CoreManager) applyRoutingSplit(ctx context.Context, next RoutingSplitCo
 	if hasYAML {
 		if local != nil || !managed {
 			// 外部订阅必须从原文重新生成：磁盘上的配置已改写过，订阅原来的规则去向找不回来。
+			if localRaw, readErr = m.withLocalNodes(localRaw); readErr != nil {
+				return readErr
+			}
 			if merged, readErr = buildCustomMihomoYAML(localRaw, local, managedControllerAddr, secret, m.mixedPort(), tunOn, allowLAN, meshRoute, clean, blocked); readErr != nil {
 				return readErr
 			}
@@ -2477,7 +2481,11 @@ func (m *CoreManager) rewriteTUNInYAMLLocked(enable bool) error {
 	}
 	var merged string
 	if isCustom {
-		if merged, err = buildCustomMihomoYAML(string(raw), localExit, managedControllerAddr, m.secret, m.mixedPort(), enable, allowLAN, meshRoute, splitCfg, blocked); err != nil {
+		var full string
+		if full, err = m.withLocalNodes(string(raw)); err != nil {
+			return err
+		}
+		if merged, err = buildCustomMihomoYAML(full, localExit, managedControllerAddr, m.secret, m.mixedPort(), enable, allowLAN, meshRoute, splitCfg, blocked); err != nil {
 			return err
 		}
 	} else {

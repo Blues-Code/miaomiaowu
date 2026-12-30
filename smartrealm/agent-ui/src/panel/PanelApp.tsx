@@ -29,6 +29,7 @@ import {
   UnbindModal,
   VerifyCodeModal,
 } from './components/Modals';
+import { LocalNodesModal } from './components/LocalNodesModal';
 import { ImportProfileModal, SelfHostedMeshModal, SelfHostedRemoteModal } from './components/ProfileGate';
 import { type RemoteStageHandle, RemoteStageOverlay } from './components/RemoteStageOverlay';
 import { PageStage } from './components/PageStage';
@@ -98,6 +99,7 @@ export function PanelApp() {
   const [signInOpen, setSignInOpen] = useState(false);
   const [unbindModalOpen, setUnbindModalOpen] = useState(false);
   const [coreUpdateOpen, setCoreUpdateOpen] = useState(false);
+  const [localNodesOpen, setLocalNodesOpen] = useState(false);
   const [importProfileModalOpen, setImportProfileModalOpen] = useState(false);
   const [selfHostedRemoteOpen, setSelfHostedRemoteOpen] = useState(false);
   const [selfHostedMeshOpen, setSelfHostedMeshOpen] = useState(false);
@@ -1203,6 +1205,7 @@ export function PanelApp() {
                     onAction={doAction}
                     onSwitchProfile={(id) => void switchProfile(id)}
                     onOpenImportProfile={() => setImportProfileModalOpen(true)}
+                    onOpenLocalNodes={() => setLocalNodesOpen(true)}
                     onRefreshState={refreshNow}
                     onToast={showToast}
                   />
@@ -1370,6 +1373,14 @@ export function PanelApp() {
       />
 
       <UnbindModal open={unbindModalOpen} onClose={() => setUnbindModalOpen(false)} onToast={showToast} />
+
+      <LocalNodesModal
+        open={localNodesOpen}
+        profiles={state?.profiles}
+        onClose={() => setLocalNodesOpen(false)}
+        onChanged={refreshNow}
+        onToast={showToast}
+      />
 
       <ImportProfileModal
         open={importProfileModalOpen}

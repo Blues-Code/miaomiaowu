@@ -45,6 +45,7 @@ type SubscriptionProfile struct {
 // and whether SmartRealm server-backed services are currently allowed.
 type ProfilesSnapshot struct {
 	LocalOnly            bool                  `json:"localOnly,omitempty"` // 本地使用模式，见 local_mode.go
+	LocalNodes           []LocalNodeView       `json:"localNodes,omitempty"` // 用户自己添加的节点
 	ActiveID             string                `json:"activeId"`
 	ActiveKind           string                `json:"activeKind"` // "smartrealm" | "custom"
 	ActiveName           string                `json:"activeName"`
@@ -588,7 +589,7 @@ func (m *CoreManager) ProfilesSnapshot() ProfilesSnapshot {
 	}
 	allowed, blockWhy := m.SmartRealmServicesAllowed()
 	protAllowed, protWhy := m.ProtectionAllowed()
-	localExit, localNodes := m.localExitSnapshot()
+	localExit, exitNodes := m.localExitSnapshot()
 	remoteAllowed, remoteCustom, _ := m.RemoteServiceAllowed()
 	meshAllowed, meshCustom, _ := m.MeshServiceAllowed()
 
@@ -598,6 +599,7 @@ func (m *CoreManager) ProfilesSnapshot() ProfilesSnapshot {
 	cRemSTUN := strings.TrimSpace(m.cfg.CustomRemoteSTUN)
 	cMeshURL := strings.TrimSpace(m.cfg.CustomMeshControlURL)
 	cMeshHasKey := strings.TrimSpace(m.cfg.CustomMeshAuthKey) != ""
+	localNodes := localNodeViews(m.cfg.LocalNodes)
 	m.mu.Unlock()
 
 	profiles := make([]SubscriptionProfile, 0, 1+len(customCopy))
@@ -622,6 +624,7 @@ func (m *CoreManager) ProfilesSnapshot() ProfilesSnapshot {
 
 	return ProfilesSnapshot{
 		LocalOnly:            m.cfg.LocalOnly,
+		LocalNodes:           localNodes,
 		ActiveID:             activeID,
 		ActiveKind:           activeKind,
 		ActiveName:           activeName,
@@ -635,7 +638,7 @@ func (m *CoreManager) ProfilesSnapshot() ProfilesSnapshot {
 		ProtectionAllowed:    protAllowed,
 		ProtectionBlockWhy:   protWhy,
 		LocalExit:            localExit,
-		LocalExitNodes:       localNodes,
+		LocalExitNodes:       exitNodes,
 		RemoteAllowed:        remoteAllowed,
 		RemoteUsingCustom:    remoteCustom,
 		CustomRemoteRelayURL: cRemURL,
@@ -659,6 +662,10 @@ func (m *CoreManager) buildProfileConfig(raw string, isCustom bool) (string, err
 	localExit := m.cfg.activeLocalExit()
 	m.mu.Unlock()
 	if isCustom {
+		raw, err := m.withLocalNodes(raw)
+		if err != nil {
+			return "", err
+		}
 		return buildCustomMihomoYAML(raw, localExit, managedControllerAddr, m.secret, m.mixedPort(), tunEnabled, allowLan, meshRoute, splitCfg, blocked)
 	}
 	return buildManagedMihomoYAMLFull(raw, managedControllerAddr, m.secret, managedMixedPort, tunEnabled, allowLan, meshRoute, splitCfg, blocked), nil

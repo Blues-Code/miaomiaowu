@@ -441,7 +441,11 @@ func (m *CoreManager) customProxyNames(profileID string) []string {
 	if err != nil {
 		return nil
 	}
-	return listProxyNames(string(raw))
+	full, err := m.withLocalNodes(string(raw)) // 自己添加的节点也能当家宽出口
+	if err != nil {
+		return nil
+	}
+	return listProxyNames(full)
 }
 
 // SetLocalExit 保存并立即生效“固定家宽出口”设置。先用新设置生成并校验配置，再写盘、热重载；
@@ -458,11 +462,6 @@ func (m *CoreManager) SetLocalExit(ctx context.Context, in LocalExitConfig) erro
 	if err != nil {
 		return err
 	}
-	raw, err := os.ReadFile(m.customRawYAMLPath(cp.ID))
-	if err != nil {
-		return fmt.Errorf("读取外部订阅配置失败: %w", err)
-	}
-	prevConfig, _ := os.ReadFile(m.configYAMLPath())
 
 	// 新设置要重新判定，旧的熔断状态不能带过去；失败时连同它一起恢复。
 	apply := func(le *LocalExitConfig, blocked bool, reason string) {
@@ -472,21 +471,8 @@ func (m *CoreManager) SetLocalExit(ctx context.Context, in LocalExitConfig) erro
 		m.mu.Unlock()
 	}
 	apply(next, false, "")
-	merged, err := m.writeActiveProfileConfig(string(raw), true)
-	if err == nil && m.IsRunning() {
-		_, sc, rerr := clashRequest(ctx, m.controllerBaseURL(), m.secret, http.MethodPut, "/configs?force=true", map[string]string{"payload": merged}, 12*time.Second)
-		if rerr != nil || sc < 200 || sc >= 300 {
-			err = fmt.Errorf("热重载失败 (HTTP %d): %v", sc, rerr)
-		}
-	}
-	if err != nil {
+	if err := m.applyActiveCustom(ctx); err != nil {
 		apply(cp.LocalExit, wasBlocked, wasReason)
-		if len(prevConfig) > 0 {
-			if werr := m.writeConfigYAML(string(prevConfig)); werr != nil {
-				log.Printf("local-exit: 恢复原配置失败: %v", werr)
-			}
-			m.detectSSFPAvailability(string(prevConfig))
-		}
 		return err
 	}
 	m.mu.Lock()
@@ -519,7 +505,7 @@ func (m *CoreManager) SetLocalExit(ctx context.Context, in LocalExitConfig) erro
 func (m *CoreManager) severProxiedConnections(ctx context.Context) {
 	var list struct {
 		Connections []struct {
-			ID     string   `json:"id"`
+			ID       string   `json:"id"`
 			Chains   []string `json:"chains"`
 			Metadata struct {
 				Host          string `json:"host"`

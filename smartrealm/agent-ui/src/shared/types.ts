@@ -384,7 +384,15 @@ export interface LocalExitSetting {
   expectedIp?: string;
 }
 
+/** 用户自己添加的节点，不含密码。 */
+export interface LocalNodeView {
+  name: string;
+  type: string;
+  server: string;
+}
+
 export interface ProfilesSnapshot {
+  localNodes?: LocalNodeView[];
   /** 本地使用模式：没有登记，也不连灵域服务器。 */
   localOnly?: boolean;
   activeId: string;

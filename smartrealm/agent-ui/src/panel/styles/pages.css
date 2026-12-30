@@ -1683,6 +1683,12 @@
   .lr-group-main b i { margin-left: 8px; font-size: 12px; font-style: normal; font-weight: 400; color: var(--muted); }
   .lr-group.off .lr-group-main b { color: var(--muted); }
   .lr-risk { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 6px; padding: 8px 12px; border-radius: 11px; background: var(--amber-soft); color: var(--amber); font-size: 12.5px; }
+  .ln-list { list-style: none; margin: 0; padding: 0; max-height: 190px; overflow-y: auto; border: 1px solid var(--border); border-radius: 14px; }
+  .ln-list li { display: flex; align-items: center; gap: 10px; padding: 7px 8px 7px 14px; font-size: 12.5px; }
+  .ln-list li + li { border-top: 1px solid var(--border); }
+  .ln-list b { flex: 1; min-width: 0; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ln-list span { color: var(--text-2); max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ln-form { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; }
   .prof-field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; font-weight: 600; color: var(--text-2); }
   .prof-yaml-area { font-family: var(--mono); font-size: 11.5px !important; line-height: 1.45; resize: vertical; min-height: 120px; }
   .prof-check-row { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--text); cursor: pointer; }

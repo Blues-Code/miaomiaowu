@@ -220,18 +220,23 @@ func realMihomo(t *testing.T) string {
 	return bin
 }
 
+// checkRealMihomo 让真实内核校验一份配置。
+func checkRealMihomo(t *testing.T, bin, what, cfg string) {
+	t.Helper()
+	dir := t.TempDir()
+	p := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(p, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command(bin, "-t", "-d", dir, "-f", p).CombinedOutput(); err != nil {
+		t.Fatalf("%s: 内核不接受: %v\n%s", what, err, out)
+	}
+}
+
 func TestLocalExitConfigAcceptedByRealMihomo(t *testing.T) {
 	bin := realMihomo(t)
 	for _, mode := range []string{"global", "smart"} {
-		dir := t.TempDir()
-		p := filepath.Join(dir, "config.yaml")
-		cfg := buildLocalExit(t, localExitSample, LocalExitConfig{Node: "HOME", Via: "HK"}, RoutingSplitConfig{Mode: mode, CustomDomains: []string{"shop.example"}}, false)
-		if err := os.WriteFile(p, []byte(cfg), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if out, err := exec.Command(bin, "-t", "-d", dir, "-f", p).CombinedOutput(); err != nil {
-			t.Fatalf("%s: 内核不接受: %v\n%s", mode, err, out)
-		}
+		checkRealMihomo(t, bin, mode, buildLocalExit(t, localExitSample, LocalExitConfig{Node: "HOME", Via: "HK"}, RoutingSplitConfig{Mode: mode, CustomDomains: []string{"shop.example"}}, false))
 	}
 }
 

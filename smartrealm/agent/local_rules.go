@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -298,19 +297,9 @@ func applyLocalRulesToRaw(raw string, rules []LocalRule) (string, error) {
 		return raw, nil
 	}
 	// 这里只插入规则，顶层字段过滤等清理由随后的 sanitizeCustomProfileYAML 统一做。
-	var doc yaml.Node
-	if err := yaml.Unmarshal([]byte(strings.TrimPrefix(raw, "\ufeff")), &doc); err != nil {
-		return "", fmt.Errorf("订阅 YAML 解析失败: %w", err)
-	}
-	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 {
-		return "", errors.New("订阅 YAML 内容为空")
-	}
-	root, err := (&yamlExpander{}).expand(doc.Content[0], 0) // 展开锚点引用，否则改动会影响到别处
+	root, err := expandProfileRoot(raw)
 	if err != nil {
 		return "", err
-	}
-	if root.Kind != yaml.MappingNode {
-		return "", errors.New("订阅内容不是有效的 Clash/Mihomo YAML 配置")
 	}
 	setYAMLValue(root, "mode", yamlScalar("rule")) // global / direct 模式下内核会跳过全部规则
 	list := yamlSection(root, "rules")
@@ -333,14 +322,7 @@ func applyLocalRulesToRaw(raw string, rules []LocalRule) (string, error) {
 		}
 	}
 	list.Content = append(head, list.Content...)
-	var buf bytes.Buffer
-	enc := yaml.NewEncoder(&buf)
-	enc.SetIndent(2)
-	if err := enc.Encode(root); err != nil {
-		return "", fmt.Errorf("订阅 YAML 处理失败: %w", err)
-	}
-	_ = enc.Close()
-	return buf.String(), nil
+	return encodeYAMLRoot(root)
 }
 
 // localRuleHit 判断这条连接是否正按用户规则走非家宽线路，网络锁不能切断它。

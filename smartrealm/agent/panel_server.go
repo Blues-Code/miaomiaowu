@@ -200,6 +200,8 @@ type trayCallbacks struct {
 	OnClearSecurityEvents  func()
 	GetRoutingSplit        func(ctx context.Context) (RoutingSplitConfig, []AppCandidate, bool, string)
 	OnSetRoutingSplit      func(ctx context.Context, next RoutingSplitConfig) error
+	OnAddLocalNodes        func(ctx context.Context, text string) (int, error)
+	OnDeleteLocalNode      func(ctx context.Context, name string) error
 	OnSetLocalRules        func(ctx context.Context, rules []LocalRule, off []string) error
 	GetRoutingDomestic func() (enabled bool, guardDomains []string) // 国内直连开关，以及固定出口名单里的国内域名
 	OnFetchIPPure          func(ctx context.Context, refresh bool) IPPureResult
@@ -2945,6 +2947,34 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 	})
 
 	// 外部订阅下选择（或关闭）固定家宽出口节点，见 local_exit.go。
+	// 自己添加的节点：text 是分享链接或节点配置；delete 是要删除的节点名。见 local_nodes.go。
+	mux.HandleFunc("/api/local-nodes", func(w http.ResponseWriter, r *http.Request) {
+		if !checkTok(r) || r.Method != http.MethodPost {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		var req struct {
+			Text   string `json:"text"`
+			Delete string `json:"delete"`
+		}
+		added, err := 0, errors.New("请求参数格式无效")
+		if cb.OnAddLocalNodes != nil && cb.OnDeleteLocalNode != nil && json.NewDecoder(io.LimitReader(r.Body, 512<<10)).Decode(&req) == nil {
+			if req.Delete != "" {
+				err = cb.OnDeleteLocalNode(r.Context(), req.Delete)
+			} else {
+				added, err = cb.OnAddLocalNodes(r.Context(), req.Text)
+			}
+		}
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "added": added})
+	})
+
 	// 用户自己写的规则和内置名单开关。当前内容由 /api/security/routing 一起返回，见 local_rules.go。
 	mux.HandleFunc("/api/local-rules", func(w http.ResponseWriter, r *http.Request) {
 		if !checkTok(r) || r.Method != http.MethodPost {

@@ -453,6 +453,7 @@ type AgentConfig struct {
 	CustomDomainOrigins    map[string]DomainOrigin `json:"customDomainOrigins,omitempty"` // 固定出口名单各域名的来源
 	DisableDomesticDirect  bool           `json:"disableDomesticDirect,omitempty"` // 反向保存：旧配置没有此项时即为默认开启
 	AppRules               []AppRouteRule `json:"appRules,omitempty"`
+	LocalNodes             []proxyNode    `json:"localNodes,omitempty"`     // 用户自己添加的节点，见 local_nodes.go
 	LocalRules             []LocalRule    `json:"localRules,omitempty"`     // 用户自己写的分流规则，见 local_rules.go
 	DisabledGroups         []string       `json:"disabledGroups,omitempty"` // 用户关闭的内置名单
 	DisableManagedSysProxy bool           `json:"disableManagedSysProxy,omitempty"`
@@ -3179,6 +3180,16 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		},
 		GetRoutingDomestic: func() (bool, []string) {
 			return coreMgr.DomesticDirectEnabled(), coreMgr.DomesticGuardDomains()
+		},
+		OnAddLocalNodes: func(reqCtx context.Context, text string) (int, error) {
+			rCtx, cancel := context.WithTimeout(reqCtx, 30*time.Second)
+			defer cancel()
+			return coreMgr.AddLocalNodes(rCtx, text)
+		},
+		OnDeleteLocalNode: func(reqCtx context.Context, name string) error {
+			rCtx, cancel := context.WithTimeout(reqCtx, 20*time.Second)
+			defer cancel()
+			return coreMgr.DeleteLocalNode(rCtx, name)
 		},
 		OnSetLocalRules: func(reqCtx context.Context, rules []LocalRule, off []string) error {
 			rCtx, cancel := context.WithTimeout(reqCtx, 20*time.Second)

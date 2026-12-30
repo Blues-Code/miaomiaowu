@@ -23,6 +23,7 @@ interface NodesPageProps {
   onAction: (action: string, tip?: string, extra?: Record<string, unknown>) => void;
   onSwitchProfile: (id: string) => void;
   onOpenImportProfile: () => void;
+  onOpenLocalNodes: () => void;
   onRefreshState: () => Promise<void>;
   onToast: (msg: string, isErr?: boolean) => void;
 }
@@ -76,6 +77,7 @@ export function NodesPage({
   onAction,
   onSwitchProfile,
   onOpenImportProfile,
+  onOpenLocalNodes,
   onRefreshState,
   onToast,
 }: NodesPageProps) {
@@ -280,6 +282,9 @@ export function NodesPage({
         <button type="button" className="btn btn-sm prof-import-btn" onClick={onOpenImportProfile}>
           + 导入外部订阅
         </button>
+        <button type="button" className="btn btn-sm" onClick={onOpenLocalNodes}>
+          我的节点{profiles?.localNodes?.length ? ` ${profiles.localNodes.length}` : ''}
+        </button>
       </div>
 
       {isCustom ? (
@@ -343,6 +348,9 @@ export function NodesPage({
             </button>}
             <button type="button" className={localOnly && !profileList.length ? 'btn btn-primary' : 'btn'} onClick={onOpenImportProfile}>
               导入外部订阅
+            </button>
+            <button type="button" className="btn" onClick={onOpenLocalNodes}>
+              添加单个节点
             </button>
           </div>
         </div>
