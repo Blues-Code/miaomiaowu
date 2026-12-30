@@ -32,6 +32,7 @@ import {
   whitelistEntryFor,
 } from './directDomains';
 
+import { groupByTrack, otherTracksWithResults, TRACK_LABEL, type TrackFilter } from './monitorFilter';
 import { SmartRealmFeatureLockCard, isServicesAllowed } from '../components/ProfileGate';
 
 interface SecurityPageProps {
@@ -410,7 +411,7 @@ export function SecurityPage({
     processes: [],
     descendants: [],
   });
-  const [monTrackFilter, setMonTrackFilter] = useState<'guard' | 'fast' | 'direct' | 'reject' | 'all'>('guard');
+  const [monTrackFilter, setMonTrackFilter] = useState<TrackFilter>('guard');
   const [monBusy, setMonBusy] = useState(false);
 
   // Live connections filter + search
@@ -839,22 +840,10 @@ export function SecurityPage({
     return { appGroupCounts: counts, groupedAppSections: sections };
   }, [mergedAppCandidates, currentPolicyForApp, appStatsMap, appPolicyFilter, trafficSearch, smartMode]);
 
-  // Filtered monitored domains
-  const filteredMonitorDomains = useMemo(() => {
-    const q = trafficSearch.trim().toLowerCase();
-    return monitor.domains.filter((d) => {
-      if (monTrackFilter === 'guard' && d.track !== 'guard_ssfp' && d.track !== 'guard') return false;
-      if (monTrackFilter === 'fast' && d.track !== 'fast') return false;
-      if (monTrackFilter === 'direct' && d.track !== 'direct') return false;
-      if (monTrackFilter === 'reject' && d.track !== 'reject') return false;
-      if (!q) return true;
-      return (
-        d.host.toLowerCase().includes(q) ||
-        (d.lastRule || '').toLowerCase().includes(q) ||
-        (d.processes || []).some((p) => p.toLowerCase().includes(q))
-      );
-    });
-  }, [monitor.domains, monTrackFilter, trafficSearch]);
+  // 先按搜索词分组再取当前页签，页签上的数量和列表用同一份结果，不会对不上。
+  const monitorGroups = useMemo(() => groupByTrack(monitor.domains, trafficSearch), [monitor.domains, trafficSearch]);
+  const filteredMonitorDomains = monitorGroups[monTrackFilter];
+  const otherTracks = otherTracksWithResults(monitorGroups, monTrackFilter, trafficSearch);
 
   const counts = useMemo(() => {
     let ssfp = 0;
@@ -2238,11 +2227,11 @@ export function SecurityPage({
                     <div className="sec-bar-left">
                       {(
                         [
-                          ['guard', `仅看家宽 (${monitor.summary.guard})`, 'guard'],
-                          ['fast', `极速单跳 (${monitor.summary.fast})`, ''],
-                          ['direct', `直连 (${monitor.summary.direct})`, ''],
-                          ['reject', `已拦截 (${monitor.summary.reject})`, 'reject'],
-                          ['all', `全部 (${monitor.summary.total})`, ''],
+                          ['guard', `仅看家宽 (${monitorGroups.guard.length})`, 'guard'],
+                          ['fast', `极速单跳 (${monitorGroups.fast.length})`, ''],
+                          ['direct', `直连 (${monitorGroups.direct.length})`, ''],
+                          ['reject', `已拦截 (${monitorGroups.reject.length})`, 'reject'],
+                          ['all', `全部 (${monitorGroups.all.length})`, ''],
                         ] as const
                       ).map(([k, lbl, tone]) => (
                         <button
@@ -2259,12 +2248,31 @@ export function SecurityPage({
 
                   {filteredMonitorDomains.length === 0 ? (
                     <div className="empty-card">
-                      <div className="empty-title">{monitor.enabled ? '暂未捕获到该轨道的域名请求' : '域名监控已暂停'}</div>
-                      <div className="empty-sub">
-                        {monitor.enabled
-                          ? '发起任意浏览或 AI 请求后，这里会自动记录所有命中家宽 / 极速 / 直连的域名、触发规则与发起应用。'
-                          : '点击右上角「开启监控」即可实时追踪所有走家宽与分流的域名请求。'}
+                      <div className="empty-title">
+                        {!monitor.enabled
+                          ? '域名监控已暂停'
+                          : trafficSearch.trim()
+                            ? `「${TRACK_LABEL[monTrackFilter]}」里没有匹配的记录`
+                            : '暂未捕获到该轨道的域名请求'}
                       </div>
+                      <div className="empty-sub">
+                        {otherTracks.length > 0
+                          ? '同一个域名换过线路后，新旧记录会分在不同页签里：'
+                          : !monitor.enabled
+                            ? '点击右上角「开启监控」即可实时追踪所有走家宽与分流的域名请求。'
+                            : trafficSearch.trim()
+                              ? '重新访问一次这个域名，几秒后就会出现；很短的连接有可能记不到。'
+                              : '发起任意浏览或 AI 请求后，这里会自动记录所有命中家宽 / 极速 / 直连的域名、触发规则与发起应用。'}
+                      </div>
+                      {otherTracks.length > 0 ? (
+                        <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
+                          {otherTracks.map((k) => (
+                            <button key={k} type="button" className="btn btn-sm" onClick={() => setMonTrackFilter(k)}>
+                              查看{TRACK_LABEL[k]}（{monitorGroups[k].length}）
+                            </button>
+                          ))}
+                        </div>
+                      ) : null}
                     </div>
                   ) : (
                     <div className="mon-list">
