@@ -153,7 +153,7 @@ func (m *CoreManager) installAndAuthorizeCommand(ctx context.Context, sid string
 	if err != nil {
 		return "", "", err
 	}
-	script := "$env:SR_TUN_USER=" + psQuote(sid) + "; " + elevatedInstallScript(server, hash)
+	script := "$env:SR_TUN_USER=" + psQuote(sid) + "; " + elevatedInstallScript(server, hash, oldCustomDir())
 	return powershellPath(), "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -EncodedCommand " + encodePowerShell(script), nil
 }
 

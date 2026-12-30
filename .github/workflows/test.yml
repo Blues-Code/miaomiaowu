@@ -101,7 +101,7 @@ jobs:
         shell: bash
         run: >-
           go test -count=1 -v -run
-          '^(TestTUNTask|TestTUNHome|TestInstallScript|TestProtectedEngine|TestElevatedEngine|TestSecureDir|TestPendingUpdate|TestProgramDirectory|TestPutProgram|TestStagingAndHandover|TestWindowsCOM)'
+          '^(TestTUNTask|TestTUNHome|TestInstallScript|TestProtectedEngine|TestElevatedEngine|TestSecureDir|TestPendingUpdate|TestProgramDirectory|TestPutProgram|TestStagingAndHandover|TestWindowsCOM|TestClear|TestInstallDir|TestDataDir)'
           .
 
   # macOS 测试机常要排队很久,安装脚本单独在自带 PowerShell 的 Linux 上先验一遍

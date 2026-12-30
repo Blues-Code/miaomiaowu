@@ -29,7 +29,9 @@ func (m *CoreManager) isManagedCorePath(p string) bool {
 	own := []string{m.binaryPath()}
 	own = append(own, privilegedCorePaths()...)
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		own = append(own, filepath.Join(home, ".smartrealm-agent", "core", filepath.Base(m.binaryPath())))
+		for _, d := range []string{".cloudrealm", ".smartrealm-agent"} { // 数据搬走前启动的内核还在这里运行
+			own = append(own, filepath.Join(home, d, "core", filepath.Base(m.binaryPath())))
+		}
 	}
 	p = filepath.Clean(p)
 	for _, o := range own {

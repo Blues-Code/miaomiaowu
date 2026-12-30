@@ -421,25 +421,6 @@ func setupAgentLogFile(cfgPath string) func() {
 	}
 }
 
-func clearAgentLogFile() error {
-	agentLogMu.Lock()
-	defer agentLogMu.Unlock()
-	p := agentLogPath
-	if p == "" {
-		p = filepath.Join(agentDataDir(), "agent.log")
-	}
-	if agentLogFile != nil {
-		if err := agentLogFile.Truncate(0); err == nil {
-			_, _ = agentLogFile.Seek(0, 0)
-			return nil
-		}
-	}
-	if err := os.Truncate(p, 0); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	return nil
-}
-
 type AgentConfig struct {
 	ReportInterval         int `json:"reportInterval,omitempty"`
 	transport              *http.Transport
@@ -626,7 +607,8 @@ func agentDataDir() string {
 			agentDataDirPath = filepath.Join(".", ".cloudrealm")
 			return
 		}
-		agentDataDirPath = migrateLegacyDataDir(home)
+		want, others := dataDirPlaces(home)
+		agentDataDirPath = pickDataDir(want, others, createPrivateDir)
 	})
 	return agentDataDirPath
 }
@@ -2397,6 +2379,10 @@ func cmdRunWithMode(args []string, interactiveLaunch bool) error {
 	// its staged download or the .old rollback copy.
 	if !*headless || !isLocalInstanceAnswering() {
 		cleanupUpgradeResidue()
+		if usual := defaultConfigPath(); *cfgPath == usual {
+			adoptDataDir()
+			*cfgPath = defaultConfigPath()
+		}
 		go adoptProtectedProgram()
 	}
 

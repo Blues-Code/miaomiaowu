@@ -8,6 +8,13 @@ $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072
 
 $CfgPath = Join-Path $env:USERPROFILE ".cloudrealm\config.json"
+# With a folder of the user's own choice, the settings are kept there.
+$Chosen = (Get-ItemProperty -Path "HKLM:\Software\CloudRealm" -ErrorAction SilentlyContinue).InstallDir
+if ($Chosen) {
+    $Sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $ChosenCfg = Join-Path $Chosen "data\$Sid\config.json"
+    if (Test-Path $ChosenCfg) { $CfgPath = $ChosenCfg }
+}
 if (-not (Test-Path $CfgPath)) {
     $LegacyCfg = Join-Path $env:USERPROFILE ".smartrealm-agent\config.json"
     if (Test-Path $LegacyCfg) { $CfgPath = $LegacyCfg }

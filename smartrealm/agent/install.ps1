@@ -2,8 +2,8 @@
 # Usage:
 #   $env:SR_SERVER="https://sub.example.com"; $env:SR_TOKEN="SR-xxxx"; $env:SR_NAME="Office PC"; irm https://sub.example.com/agent/install.ps1 | iex
 #
-# The program goes to Program Files\CloudRealm\app, where other programs of the user cannot change it. That part needs
-# administrator rights: this script starts itself again with SR_STEP=program, Windows asks for confirmation once.
+# The program goes to Program Files\CloudRealm\app, where other programs of the user cannot change it, or to the folder in
+# $env:SR_DIR (for example "D:\CloudRealm"); later runs keep that folder. This part needs administrator rights: this script starts itself again with SR_STEP=program, Windows asks for confirmation once.
 # Everything else (enrollment, autostart) runs as the normal user. upgrade.ps1 runs this script with SR_STEP=upgrade.
 $ErrorActionPreference = "Stop"
 # Windows PowerShell 5.1 defaults to TLS 1.0/1.1, which Caddy (TLS 1.2/1.3) rejects.
@@ -14,6 +14,7 @@ $env:SR_STEP = $null   # must not leak into a later run in the same window
 $Server = "$env:SR_SERVER".TrimEnd("/")
 $Token  = $env:SR_TOKEN
 $Name   = $env:SR_NAME
+$Dir    = "$env:SR_DIR".Trim()
 
 if (-not $Server -or (-not $Token -and -not $Step)) {
     Write-Host "Please set `$env:SR_SERVER and `$env:SR_TOKEN first." -ForegroundColor Red
@@ -24,6 +25,18 @@ $BinName = "smartrealm-agent-windows-amd64.exe"
 $Wow64   = [Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess
 $Root    = Join-Path $(if ($Wow64) { $env:ProgramW6432 } else { [Environment]::GetFolderPath("ProgramFiles") }) "CloudRealm"
 $Target  = Join-Path $Root "app\SmartRealm.exe"
+
+# Where the client is installed: the folder the user chose, or the default.
+function Get-SrInstalled {
+    try {
+        $hive = [Microsoft.Win32.RegistryKey]::OpenBaseKey("LocalMachine", "Registry64")
+        $key  = $hive.OpenSubKey("Software\CloudRealm")
+        if ($key) { $chosen = "$($key.GetValue('InstallDir'))" }
+        if ($chosen) { return Join-Path $chosen "SmartRealm.exe" }
+    } catch {
+    }
+    return $Target
+}
 
 # --- BEGIN SmartRealm release verifier ---
 # Stock Windows PowerShell 5.1 has no Ed25519, so RFC 8032 verification is done here with BigInteger math.
@@ -182,10 +195,14 @@ function Install-SrProgram {
 
         Write-Host "[2/3] Verifying offline Ed25519 signature & SHA256 ..." -ForegroundColor Cyan
         Assert-SrRelease $SumsPath $SigPath $Tmp $BinName
-        Assert-SrNoDowngrade $Tmp $Target
+        Assert-SrNoDowngrade $Tmp (Get-SrInstalled)
         Write-Host "      Ed25519 signature + SHA256 verified OK." -ForegroundColor Green
 
-        $p = Start-Process -FilePath $Tmp -ArgumentList "install-program" -Wait -PassThru -WindowStyle Hidden
+        $what = "install-program"
+        if ($env:SR_TUN_USER) { $what += " --helper" }   # TUN only ever runs from Program Files
+        # The dot keeps a trailing backslash away from the quote. A path cannot contain quotes.
+        if ($Dir) { $what += " --dir `"" + $Dir.Replace('"', '') + "\.`"" }
+        $p = Start-Process -FilePath $Tmp -ArgumentList $what -Wait -PassThru -WindowStyle Hidden
         if ($p.ExitCode -ne 0) { throw "install-program failed with exit code $($p.ExitCode)" }
         # The client switches TUN on for the first time: set up its helper within the same confirmation.
         if ($env:SR_TUN_USER -match '^S-1-[0-9-]+$') {
@@ -201,7 +218,7 @@ function Get-SrElevatedCommand {
     $q = { param($s) "'" + "$s".Replace("'", "''") + "'" }
     # Only modules shipped with Windows: the user's own module folder is writable by any program.
     return '$env:PSModulePath = "$PSHOME\Modules"; $env:SR_STEP = ''program''; ' +
-        '$env:SR_SERVER = ' + (& $q $Server) + '; $env:SR_ALLOW_DOWNGRADE = ' + (& $q $env:SR_ALLOW_DOWNGRADE) + '; ' +
+        '$env:SR_SERVER = ' + (& $q $Server) + '; $env:SR_ALLOW_DOWNGRADE = ' + (& $q $env:SR_ALLOW_DOWNGRADE) + '; $env:SR_DIR = ' + (& $q $Dir) + '; ' +
         '[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072; ' +
         'iex (irm ' + (& $q "$Server/agent/install.ps1") + ')'
 }
@@ -228,6 +245,7 @@ if ($Step -eq "program") {
 
 try {
     if ((Test-SrAdmin) -and -not $Wow64) { Install-SrProgram } else { Invoke-SrElevated }
+    $Target = Get-SrInstalled
     $now = Get-SrAgentVersion $Target
     if (-not $now) { throw "$Target was not installed" }
     # A copy from an earlier version in the user's folder must not be replaced by an older release either.

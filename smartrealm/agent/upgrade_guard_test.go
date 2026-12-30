@@ -73,7 +73,7 @@ func fakeAgent(ver string, rollbackOK bool, marker string) []byte {
 	if rollbackOK {
 		code = 0
 	}
-	return []byte(fmt.Sprintf("#!/bin/sh\necho \"$1\" >> '%s'\ncase \"$1\" in\n version) echo 'smartrealm-agent v%s (test/test)';;\n release-allowed) exit %d;;\n verify-release) exit 1;;\nesac\n", marker, ver, code))
+	return []byte(fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$*\" >> '%s'\ncase \"$1\" in\n version) echo 'smartrealm-agent v%s (test/test)';;\n release-allowed) exit %d;;\n verify-release) exit 1;;\nesac\n", marker, ver, code))
 }
 
 func TestShellInstallersVerifyBeforeRunningAndRefuseDowngrade(t *testing.T) {
@@ -261,7 +261,7 @@ func TestPowerShellProgramStep(t *testing.T) {
 			for old, repl := range map[string]string{
 				releaseVerifyPubKeyHex:                            pubHex,
 				`$Target  = Join-Path $Root "app\SmartRealm.exe"`: fmt.Sprintf("$Root = '%s'; $Target = '%s'", dir, target),
-				"Assert-SrNoDowngrade $Tmp $Target":               "chmod 755 $Tmp; Assert-SrNoDowngrade $Tmp $Target",
+				"Assert-SrNoDowngrade $Tmp (Get-SrInstalled)":     "chmod 755 $Tmp; Assert-SrNoDowngrade $Tmp (Get-SrInstalled)",
 				`[Environment]::GetFolderPath("ProgramFiles")`:    "'/'",
 				" -WindowStyle Hidden":                            "",
 				"Start-Sleep -Seconds 8":                          "",
@@ -274,13 +274,13 @@ func TestPowerShellProgramStep(t *testing.T) {
 			p := filepath.Join(dir, "install.ps1")
 			_ = os.WriteFile(p, []byte(txt), 0o600)
 			cmd := exec.Command(pwsh, "-NoProfile", "-File", p)
-			cmd.Env = append(os.Environ(), "SR_STEP=program", "SR_SERVER="+url)
+			cmd.Env = append(os.Environ(), "SR_STEP=program", "SR_SERVER="+url, `SR_DIR=D:\My Apps\`)
 			out, err := cmd.CombinedOutput()
 			if (err == nil) != tc.ok {
 				t.Fatalf("err=%v want ok=%v\n%s", err, tc.ok, out)
 			}
 			calls, _ := os.ReadFile(ran)
-			if strings.Contains(string(calls), "install-program") != tc.ok || (tc.tamper && len(calls) > 0) {
+			if strings.Contains(string(calls), "install-program") != tc.ok || strings.Contains(string(calls), `--dir D:\My Apps\\.`) != tc.ok || (tc.tamper && len(calls) > 0) {
 				t.Fatalf("new program was called with %q\n%s", calls, out)
 			}
 			if left, _ := filepath.Glob(filepath.Join(dir, ".install-*")); len(left) > 0 {
