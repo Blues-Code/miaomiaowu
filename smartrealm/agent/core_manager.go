@@ -70,6 +70,7 @@ type coreEngineStatus struct {
 	IPv6Rejected       bool          `json:"ipv6Rejected,omitempty"`
 	MeshBypassGuard    bool          `json:"meshBypassGuard,omitempty"`
 	SplitMode          string        `json:"splitMode,omitempty"` // "smart" | "global"
+	DomesticDirect     bool          `json:"domesticDirect"`      // 国内网站自动直连：网络锁放过命中国内规则的 AI 子进程
 	FastAvailable      bool          `json:"fastAvailable,omitempty"`
 	FastActiveNode     string        `json:"fastActiveNode,omitempty"`
 	CustomDomainCount  int                  `json:"customDomainCount,omitempty"`
@@ -154,6 +155,8 @@ type CoreManager struct {
 	monitor          *TrafficMonitor
 	extClashURL      string
 	extClashSecret   string
+	geoSiteMu        sync.Mutex
+	geoSite          geoSiteCache
 	autoHealMu       sync.Mutex
 	autoHealLastAt   time.Time
 	autoHealedCount  int
@@ -254,7 +257,9 @@ func newCoreManager(cfgPath string, cfg *AgentConfig) *CoreManager {
 			Mode:              normalizeSplitMode(cfg.SplitMode),
 			CustomDomains:     sanitizeCustomDomains(cfg.CustomExitDomains),
 			ExemptFastDomains: sanitizeCustomDomains(cfg.ExemptFastDomains),
+			DirectDomains:     loadDirectDomains(cfg.DirectDomains),
 			AppRules:          sanitizeAppRules(cfg.AppRules),
+			CustomDomainOrigins: cloneDomainOrigins(cfg.CustomDomainOrigins),
 		},
 		monitor:          newTrafficMonitor(),
 		domainWatermarks: make(map[string]domainSyncWatermark),
@@ -622,6 +627,7 @@ func (m *CoreManager) Status(externalActive bool) coreEngineStatus {
 		IPv6Rejected:       m.ipv6Rejected,
 		MeshBypassGuard:    m.meshBypassGuard,
 		SplitMode:          normalizeSplitMode(m.splitCfg.Mode),
+		DomesticDirect:     m.cfg == nil || !m.cfg.DisableDomesticDirect,
 		FastAvailable:      m.fastAvailable,
 		FastActiveNode:     m.fastActiveNode,
 		CustomDomainCount:  len(m.splitCfg.CustomDomains),
@@ -646,13 +652,17 @@ func (m *CoreManager) GetRoutingSplitConfig() RoutingSplitConfig {
 	copy(domains, m.splitCfg.CustomDomains)
 	exempt := make([]string, len(m.splitCfg.ExemptFastDomains))
 	copy(exempt, m.splitCfg.ExemptFastDomains)
+	direct := make([]string, len(m.splitCfg.DirectDomains))
+	copy(direct, m.splitCfg.DirectDomains)
 	apps := make([]AppRouteRule, len(m.splitCfg.AppRules))
 	copy(apps, m.splitCfg.AppRules)
 	return RoutingSplitConfig{
 		Mode:              normalizeSplitMode(m.splitCfg.Mode),
 		CustomDomains:     domains,
 		ExemptFastDomains: exempt,
+		DirectDomains:     direct,
 		AppRules:          apps,
+		CustomDomainOrigins: cloneDomainOrigins(m.splitCfg.CustomDomainOrigins),
 	}
 }
 
@@ -660,25 +670,39 @@ func (m *CoreManager) GetRoutingSplitConfig() RoutingSplitConfig {
 // validates the candidate YAML against live Mihomo BEFORE committing config.yaml/config.json (atomic rollback on error),
 // preserves any tripped Exit Guard REJECT state with zero fail-open window, and severs stale overseas connections.
 func (m *CoreManager) SetRoutingSplitConfig(ctx context.Context, next RoutingSplitConfig) error {
+	return m.applyRoutingSplit(ctx, next, nil)
+}
+
+// applyRoutingSplit 保存并生效分流设置。fresh 给出这次新加入固定出口名单的域名来源，
+// 只有网络锁和管理端下发会传；其余新域名一律记为用户手动添加。
+func (m *CoreManager) applyRoutingSplit(ctx context.Context, next RoutingSplitConfig, fresh map[string]DomainOrigin) error {
 	if allowed, why := m.SmartRealmServicesAllowed(); !allowed {
 		return errors.New(why)
 	}
-	m.mu.Lock()
-	existingExempt := append([]string(nil), m.splitCfg.ExemptFastDomains...)
-	m.mu.Unlock()
-	nextExempt := existingExempt
-	if next.ExemptFastDomains != nil {
-		nextExempt = sanitizeCustomDomains(next.ExemptFastDomains)
-	}
-	clean := RoutingSplitConfig{
-		Mode:              normalizeSplitMode(next.Mode),
-		CustomDomains:     sanitizeCustomDomains(next.CustomDomains),
-		ExemptFastDomains: nextExempt,
-		AppRules:          sanitizeAppRules(next.AppRules),
+	nextDirect := sanitizeCustomDomains(next.DirectDomains)
+	if err := checkDirectDomains(nextDirect); err != nil {
+		return err
 	}
 
 	m.yamlMu.Lock()
 	defer m.yamlMu.Unlock()
+
+	// 要沿用的旧值必须在拿到 yamlMu 之后读取：并发的另一次保存可能刚改过它们。
+	prev := m.GetRoutingSplitConfig()
+	clean := RoutingSplitConfig{
+		Mode:              normalizeSplitMode(next.Mode),
+		CustomDomains:     sanitizeCustomDomains(next.CustomDomains),
+		ExemptFastDomains: prev.ExemptFastDomains,
+		DirectDomains:     prev.DirectDomains,
+		AppRules:          sanitizeAppRules(next.AppRules),
+	}
+	if next.ExemptFastDomains != nil {
+		clean.ExemptFastDomains = sanitizeCustomDomains(next.ExemptFastDomains)
+	}
+	if next.DirectDomains != nil {
+		clean.DirectDomains = nextDirect
+	}
+	clean.CustomDomainOrigins = nextDomainOrigins(prev.CustomDomains, prev.CustomDomainOrigins, clean.CustomDomains, fresh)
 
 	rawBytes, readErr := os.ReadFile(m.configYAMLPath())
 	hasYAML := readErr == nil && len(rawBytes) > 0
@@ -732,6 +756,8 @@ func (m *CoreManager) SetRoutingSplitConfig(ctx context.Context, next RoutingSpl
 	m.cfg.SplitMode = clean.Mode
 	m.cfg.CustomExitDomains = append([]string(nil), clean.CustomDomains...)
 	m.cfg.ExemptFastDomains = append([]string(nil), clean.ExemptFastDomains...)
+	m.cfg.DirectDomains = append([]string(nil), clean.DirectDomains...)
+	m.cfg.CustomDomainOrigins = cloneDomainOrigins(clean.CustomDomainOrigins)
 	m.cfg.AppRules = append([]AppRouteRule(nil), clean.AppRules...)
 	cfgSnap := *m.cfg
 	m.mu.Unlock()
@@ -754,21 +780,29 @@ func (m *CoreManager) SetRoutingSplitConfig(ctx context.Context, next RoutingSpl
 				guardRules = append(guardRules, r)
 			}
 		}
-		closed := m.severNonLocalConnections(ctx, secret, true, clean.CustomDomains, guardRules)
+		// 白名单域名即使也在固定出口名单里，正确走法仍是直连，不能当作"漏出的连接"切断。
+		direct := guardLockPolicy{direct: clean.DirectDomains}
+		guardHosts := make([]string, 0, len(clean.CustomDomains))
+		for _, d := range clean.CustomDomains {
+			if !direct.whitelisted(d) {
+				guardHosts = append(guardHosts, d)
+			}
+		}
+		closed := m.severNonLocalConnections(ctx, secret, true, guardHosts, guardRules)
 		m.refreshActiveExitNode(ctx)
 		modeLabel := "全局家宽模式"
 		if clean.Mode == "smart" {
 			modeLabel = "双轨智能分流（AI/风控必走固定出口 · 其余极速单跳）"
 		}
-		m.recordSecurityEvent("rule", "ok", "分流规则已热更新", fmt.Sprintf("%s · %d 条应用规则 · %d 个自定义域名 · 已切流 %d 条旧连接", modeLabel, len(clean.AppRules), len(clean.CustomDomains), closed))
-		log.Printf("security: routing split updated mode=%s apps=%d domains=%d severed=%d", clean.Mode, len(clean.AppRules), len(clean.CustomDomains), closed)
+		m.recordSecurityEvent("rule", "ok", "分流规则已热更新", fmt.Sprintf("%s · %d 条应用规则 · %d 个固定出口域名 · %d 个直连白名单域名 · 已切流 %d 条旧连接", modeLabel, len(clean.AppRules), len(clean.CustomDomains), len(clean.DirectDomains), closed))
+		log.Printf("security: routing split updated mode=%s apps=%d domains=%d direct=%d severed=%d", clean.Mode, len(clean.AppRules), len(clean.CustomDomains), len(clean.DirectDomains), closed)
 	}
 	return nil
 }
 
 // AddAutoHealedGuardDomains promotes leaked non-dev domains into CustomDomains and hot-reloads Mihomo
 // so subsequent retries enter SR-EXIT-GUARD on packet #1 (0ms) instead of triggering repeated kills.
-func (m *CoreManager) AddAutoHealedGuardDomains(ctx context.Context, hosts []string) ([]string, error) {
+func (m *CoreManager) AddAutoHealedGuardDomains(ctx context.Context, hosts []autoHealNominee) ([]string, error) {
 	if m == nil || len(hosts) == 0 {
 		return nil, nil
 	}
@@ -792,10 +826,13 @@ func (m *CoreManager) AddAutoHealedGuardDomains(ctx context.Context, hosts []str
 	for _, d := range cur.CustomDomains {
 		existing[d] = struct{}{}
 	}
+	// 提名到写入之间，用户可能刚把域名加入白名单；这里再核对一次，不让自动规则盖过用户的选择。
+	policy := guardLockPolicy{direct: cur.DirectDomains}
+	origins := make(map[string]DomainOrigin, len(hosts))
 	var added []string
-	for _, raw := range hosts {
-		dom := normalizeAutoHealDomain(raw)
-		if dom == "" {
+	for _, n := range hosts {
+		dom := normalizeAutoHealDomain(n.Host)
+		if dom == "" || policy.whitelisted(dom) {
 			continue
 		}
 		if _, dup := existing[dom]; dup || isDomainProtectedBySmartSplit(dom, cur.CustomDomains) {
@@ -803,6 +840,7 @@ func (m *CoreManager) AddAutoHealedGuardDomains(ctx context.Context, hosts []str
 		}
 		existing[dom] = struct{}{}
 		cur.CustomDomains = append(cur.CustomDomains, dom)
+		origins[dom] = DomainOrigin{Source: domainOriginAuto, App: n.App}
 		added = append(added, dom)
 		if len(added) >= 6 || m.autoHealedCount+len(added) >= 24 {
 			break
@@ -811,7 +849,9 @@ func (m *CoreManager) AddAutoHealedGuardDomains(ctx context.Context, hosts []str
 	if len(added) == 0 {
 		return nil, nil
 	}
-	if err := m.SetRoutingSplitConfig(ctx, cur); err != nil {
+	// 这里只新增固定出口域名，另外两份名单传 nil 沿用现值，避免覆盖用户同时做的修改。
+	cur.DirectDomains, cur.ExemptFastDomains = nil, nil
+	if err := m.applyRoutingSplit(ctx, cur, origins); err != nil {
 		return nil, err
 	}
 	m.autoHealLastAt = time.Now()
@@ -844,23 +884,27 @@ func (m *CoreManager) ApplyRemoteDomainDisposition(ctx context.Context, domain, 
 	}
 	switch strings.ToLower(strings.TrimSpace(disposition)) {
 	case "guard":
+		// 白名单优先级更高，不移出的话"锁入家宽"不会生效；被上级域名覆盖时只能由用户自己决定，报错说明。
+		cur.DirectDomains = filterOut(cur.DirectDomains, dom)
+		if (guardLockPolicy{direct: cur.DirectDomains}).whitelisted(dom) {
+			return fmt.Errorf("%s 的上级域名在直连白名单中，请先在客户端移出后再锁入固定家宽", dom)
+		}
 		cur.ExemptFastDomains = filterOut(cur.ExemptFastDomains, dom)
 		cur.CustomDomains = append(filterOut(cur.CustomDomains, dom), dom)
-		if err := m.SetRoutingSplitConfig(ctx, cur); err != nil {
+		if err := m.applyRoutingSplit(ctx, cur, map[string]DomainOrigin{dom: {Source: domainOriginAdmin}}); err != nil {
 			return err
 		}
 		m.recordSecurityEvent("rule", "ok", "管理端已将域名锁入固定家宽", fmt.Sprintf("管理端远程下发：%s 已加入固定家宽规则并热生效", dom))
 		return nil
 	case "exempt":
-		if isRiskTelemetryDomain(dom) || isDomainProtectedBySmartSplit(dom, nil) {
-			return fmt.Errorf("高危风控或核心 AI 域名（%s）不允许放行至极速白名单", dom)
-		}
+		// 动作名沿用旧协议。v2.7.1 起写入与客户端界面相同的直连白名单；核心域名由保存时的校验拒绝。
 		cur.CustomDomains = filterOut(cur.CustomDomains, dom)
-		cur.ExemptFastDomains = append(filterOut(cur.ExemptFastDomains, dom), dom)
+		cur.ExemptFastDomains = filterOut(cur.ExemptFastDomains, dom)
+		cur.DirectDomains = append(filterOut(cur.DirectDomains, dom), dom)
 		if err := m.SetRoutingSplitConfig(ctx, cur); err != nil {
 			return err
 		}
-		m.recordSecurityEvent("rule", "ok", "管理端已放行派生域名极速白名单", fmt.Sprintf("管理端远程下发：%s 已加入派生进程极速豁免白名单，不再触发网络锁误杀", dom))
+		m.recordSecurityEvent("rule", "ok", "管理端已将域名加入直连白名单", fmt.Sprintf("管理端远程下发：%s 及其子域名改为直连，网络锁不再切断", dom))
 		return nil
 	default:
 		return errors.New("unsupported disposition")

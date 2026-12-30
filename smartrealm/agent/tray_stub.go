@@ -131,6 +131,7 @@ type trayCallbacks struct {
 	OnClearSecurityEvents  func()
 	GetRoutingSplit        func(ctx context.Context) (RoutingSplitConfig, []AppCandidate, bool, string)
 	OnSetRoutingSplit      func(ctx context.Context, next RoutingSplitConfig) error
+	GetRoutingDomestic func() (enabled bool, guardDomains []string) // 国内直连开关，以及固定出口名单里的国内域名
 	OnFetchIPPure          func(ctx context.Context, refresh bool) IPPureResult
 	GetCheckupStore        func() CheckupStoreResponse
 	OnRunCheckup           func(ctx context.Context) LocalCheckupReport
@@ -149,6 +150,7 @@ type trayCallbacks struct {
 	OnCheckCoreUpdate   func()
 	OnApplyCoreUpdate   func()
 	OnSetAutoCoreUpdate func(enabled bool)
+	OnSetDomesticDirect func(enabled bool) error
 	OnScheduleCoreUpdate func(enabled bool) error
 	OnToggleSysProxy    func()
 	OnToggleTUN         func()

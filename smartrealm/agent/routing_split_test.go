@@ -584,7 +584,7 @@ func TestAutoHealAndRemoteDomainDisposition(t *testing.T) {
 	}
 
 	// 1. Auto-heal promotes leaked telemetry domain into CustomDomains and records event
-	added, err := mgr.AddAutoHealedGuardDomains(context.Background(), []string{"eu.i.posthog.com", "127.0.0.1", "eu.i.posthog.com"})
+	added, err := mgr.AddAutoHealedGuardDomains(context.Background(), []autoHealNominee{{Host: "eu.i.posthog.com"}, {Host: "127.0.0.1"}, {Host: "eu.i.posthog.com"}})
 	if err != nil {
 		t.Fatalf("AddAutoHealedGuardDomains failed: %v", err)
 	}
@@ -609,19 +609,22 @@ func TestAutoHealAndRemoteDomainDisposition(t *testing.T) {
 		t.Fatalf("expected cua.ai exempt to succeed: %v", err)
 	}
 	got = mgr.GetRoutingSplitConfig()
-	if len(got.ExemptFastDomains) != 1 || got.ExemptFastDomains[0] != "cua.ai" {
-		t.Fatalf("expected cua.ai in ExemptFastDomains, got %v", got.ExemptFastDomains)
+	if len(got.DirectDomains) != 1 || got.DirectDomains[0] != "cua.ai" || len(got.ExemptFastDomains) != 0 {
+		t.Fatalf("管理端放行应写入直连白名单，得到 direct=%v exempt=%v", got.DirectDomains, got.ExemptFastDomains)
 	}
-	if !isDescendantExemptDomain("api.cua.ai", got.CustomDomains, got.ExemptFastDomains, "") {
-		t.Fatal("expected api.cua.ai to be exempted once cua.ai is in ExemptFastDomains")
+	if !(guardLockPolicy{direct: got.DirectDomains}).whitelisted("api.cua.ai") {
+		t.Fatal("cua.ai 加入白名单后，其子域名也应生效")
 	}
 
 	if err := mgr.ApplyRemoteDomainDisposition(context.Background(), "cua.ai", "guard"); err != nil {
 		t.Fatalf("expected cua.ai guard to succeed: %v", err)
 	}
 	got = mgr.GetRoutingSplitConfig()
-	if len(got.ExemptFastDomains) != 0 {
-		t.Fatalf("expected cua.ai removed from ExemptFastDomains when moved to guard, got %v", got.ExemptFastDomains)
+	if len(got.DirectDomains) != 0 {
+		t.Fatalf("锁入家宽时必须移出白名单，否则不生效，得到 %v", got.DirectDomains)
+	}
+	if o := got.CustomDomainOrigins["cua.ai"]; o.Source != domainOriginAdmin {
+		t.Fatalf("管理端下发的域名来源应为 admin，得到 %+v", o)
 	}
 	if !isDomainProtectedBySmartSplit("api.cua.ai", got.CustomDomains) {
 		t.Fatal("expected api.cua.ai protected after remote guard disposition")

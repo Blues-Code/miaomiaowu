@@ -93,7 +93,11 @@ type RoutingSplitConfig struct {
 	Mode              string         `json:"mode"` // "smart" | "global"
 	CustomDomains     []string       `json:"customDomains"`
 	ExemptFastDomains []string       `json:"exemptFastDomains,omitempty"` // Descendant dev-infra domains explicitly exempted from Network Lock severing
-	AppRules          []AppRouteRule `json:"appRules"`
+	// 直连白名单，含子域名，优先于 CustomDomains。保存时传 nil 表示沿用原来的名单，传空数组才是清空。
+	DirectDomains []string       `json:"directDomains"`
+	AppRules      []AppRouteRule `json:"appRules"`
+	// CustomDomains 各域名的来源，由客户端自己记录；保存时传入的值会被忽略。
+	CustomDomainOrigins map[string]DomainOrigin `json:"customDomainOrigins,omitempty"`
 }
 
 type BuiltinDomainGroup struct {
@@ -553,12 +557,10 @@ func buildSmartSplitRuleLines(splitCfg RoutingSplitConfig) []string {
 		out = append(out, buildClaudeHardLockRuleLines()...)
 	}
 
-	// 1. Pinned "guard" apps FIRST: block QUIC UDP/443 (when NetworkLock is on) then force SR-EXIT-GUARD.
+	// 1. Pinned "guard" apps: block QUIC UDP/443 (when NetworkLock is on) then force SR-EXIT-GUARD.
+	// Claude / ChatGPT / Codex 排在直连白名单之前，自身流量不受白名单影响；其他锁定的软件排在白名单之后。
 	codexChildrenAdded := false
-	for _, r := range cleanApps {
-		if r.Policy != "guard" {
-			continue
-		}
+	appendGuardApp := func(r AppRouteRule) {
 		if ruleNetworkLock(r) {
 			if q := buildMihomoAppQuicRejectLine(r); q != "" {
 				out = append(out, q)
@@ -578,8 +580,14 @@ func buildSmartSplitRuleLines(splitCfg RoutingSplitConfig) []string {
 			out = append(out, fmt.Sprintf("  - %s %s", yamlSingleQuote(fmt.Sprintf("PROCESS-PATH-REGEX,%s,%s", codexPathRe, exitGuardGroupName)), splitRuleMarker))
 		}
 	}
+	for _, r := range cleanApps {
+		if r.Policy == "guard" && isCoreAIAppRule(r) {
+			appendGuardApp(r)
+		}
+	}
 
-	// 2. High-trust custom & built-in domains BEFORE any "fast"/"direct" app rules:
+	// 2. High-trust built-in domains, then the user's direct whitelist, then custom guard domains,
+	// all BEFORE any "fast"/"direct" app rules:
 	// even if a browser/IDE (Chrome, Arc, VS Code) is set to "fast", Claude/ChatGPT/Gemini/Stripe/IPPure
 	// ALWAYS stay locked to SR-EXIT-GUARD with QUIC UDP/443 rejected back to TCP/SSFP.
 	seenDom := make(map[string]struct{}, 96)
@@ -591,18 +599,22 @@ func buildSmartSplitRuleLines(splitCfg RoutingSplitConfig) []string {
 			return
 		}
 		seenDom[d] = struct{}{}
-		out = append(out,
-			fmt.Sprintf("  - 'AND,((NETWORK,UDP),(DST-PORT,443),(DOMAIN-SUFFIX,%s)),REJECT' %s", d, splitRuleMarker),
-			fmt.Sprintf("  - DOMAIN-SUFFIX,%s,%s %s", d, exitGuardGroupName, splitRuleMarker),
-		)
-	}
-	for _, d := range sanitizeCustomDomains(splitCfg.CustomDomains) {
-		appendGuardedDomain(d)
+		out = append(out, guardedDomainRuleLines(d)...)
 	}
 	for _, grp := range builtinHighTrustDomainGroups {
 		for _, d := range grp.Domains {
 			appendGuardedDomain(sanitizeDomainEntry(d))
 		}
+	}
+	// 直连白名单：低于核心 AI/风控域名，高于固定出口名单，因此两份名单都有的域名走直连。
+	out = append(out, buildDirectDomainRuleLines(splitCfg.DirectDomains)...)
+	for _, r := range cleanApps {
+		if r.Policy == "guard" && !isCoreAIAppRule(r) {
+			appendGuardApp(r)
+		}
+	}
+	for _, d := range sanitizeCustomDomains(splitCfg.CustomDomains) {
+		appendGuardedDomain(d)
 	}
 
 	// 3. Explicit "fast" and "direct" app rules (strictly below high-trust domains).
@@ -622,21 +634,33 @@ func buildSmartSplitRuleLines(splitCfg RoutingSplitConfig) []string {
 func buildGlobalAppRuleLines(splitCfg RoutingSplitConfig) []string {
 	cleanApps := sanitizeAppRules(splitCfg.AppRules)
 	claudeRules := buildClaudeHardLockRuleLines()
-	var rules []string
+	// 全局模式同样遵守直连白名单：它是用户逐条指定的例外，和这里已经支持的"直连应用"同一性质。
+	var coreAIRules, rules []string
 	for _, r := range cleanApps {
 		if r.Policy != "direct" && r.Policy != "guard" {
 			continue
 		}
-		if rl := buildMihomoAppRuleLine(r); rl != "" {
+		rl := buildMihomoAppRuleLine(r)
+		if rl == "" {
+			continue
+		}
+		if r.Policy == "guard" && isCoreAIAppRule(r) {
+			coreAIRules = append(coreAIRules, rl)
+		} else {
 			rules = append(rules, rl)
 		}
 	}
-	remoteDirectRules := buildDomesticRemoteDirectRuleLines(cleanApps)
-	out := make([]string, 0, len(managedLanDirectCIDRs)+len(remoteDirectRules)+len(claudeRules)+len(rules))
-	out = append(out, buildLanDirectRuleLines()...)
-	out = append(out, remoteDirectRules...)
-	out = append(out, claudeRules...)
-	out = append(out, rules...)
+	var out []string
+	for _, group := range [][]string{
+		buildLanDirectRuleLines(),
+		buildDomesticRemoteDirectRuleLines(cleanApps),
+		claudeRules,
+		coreAIRules,
+		buildDirectDomainRuleLines(splitCfg.DirectDomains),
+		rules,
+	} {
+		out = append(out, group...)
+	}
 	return out
 }
 

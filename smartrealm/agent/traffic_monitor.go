@@ -128,17 +128,13 @@ type TrafficMonitor struct {
 	domains            map[string]*MonitorDomainRecord
 	processes          map[string]*MonitorProcessStat
 	descendants        []DescendantProcessInfo
-	customGuardDomains []string
-	exemptFastDomains  []string
-	controlHost        string
+	lockPolicy         guardLockPolicy
 }
 
-func (tm *TrafficMonitor) SetGuardPolicyContext(customGuardDomains, exemptFastDomains []string, controlHost string) {
+func (tm *TrafficMonitor) SetGuardPolicyContext(p guardLockPolicy) {
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
-	tm.customGuardDomains = append([]string(nil), customGuardDomains...)
-	tm.exemptFastDomains = append([]string(nil), exemptFastDomains...)
-	tm.controlHost = strings.TrimSpace(controlHost)
+	tm.lockPolicy = p
 }
 
 func newTrafficMonitor() *TrafficMonitor {
@@ -431,7 +427,7 @@ func (tm *TrafficMonitor) IngestConnections(conns []mihomoConnItem, now int64) {
 		directClaudeLeak := isLeakedClaudeConn(c, track)
 		descLeaked := isDesc && descMatch.NetworkLock &&
 			(track == "fast" || (track == "direct" && !isLocalOrPrivateDest(host, c.Metadata.DestinationIP))) &&
-			!isDescendantExemptDomain(host, tm.customGuardDomains, tm.exemptFastDomains, tm.controlHost)
+			!tm.lockPolicy.exemptsDescendant(c, track)
 		claudeLeaked := directClaudeLeak || descLeaked
 		ruleLabel := formatMihomoRuleLabel(c.Rule, c.RulePayload)
 		rawRule := strings.TrimSpace(c.Rule)
@@ -710,6 +706,16 @@ type lockMatchResult struct {
 	locked         bool
 	reason         string
 	isDirectParent bool
+	parentApp      string // 派生进程命中时，启动它的 AI 应用
+}
+
+// triggerLabel 说明是哪个程序触发的，用于固定出口名单里"自动加入"的来源展示。
+func (r lockMatchResult) triggerLabel(process string) string {
+	proc := strings.TrimSpace(process)
+	if r.parentApp == "" {
+		return proc
+	}
+	return proc + "（" + r.parentApp + " 启动）"
 }
 
 func matchLockedNetworkConn(
@@ -719,7 +725,7 @@ func matchLockedNetworkConn(
 	descendants []DescendantProcessInfo,
 	socketOwners map[string]int,
 ) (locked bool, reason string) {
-	res := evaluateLockedNetworkConn(c, track, rules, descendants, socketOwners, nil, nil, "")
+	res := evaluateLockedNetworkConn(c, track, rules, descendants, socketOwners, guardLockPolicy{})
 	return res.locked, res.reason
 }
 
@@ -729,9 +735,7 @@ func evaluateLockedNetworkConn(
 	rules []AppRouteRule,
 	descendants []DescendantProcessInfo,
 	socketOwners map[string]int,
-	customGuardDomains []string,
-	exemptFastDomains []string,
-	controlHost string,
+	policy guardLockPolicy,
 ) lockMatchResult {
 	if track == "guard_ssfp" || track == "guard" || track == "reject" {
 		return lockMatchResult{}
@@ -740,10 +744,8 @@ func evaluateLockedNetworkConn(
 		return lockMatchResult{}
 	}
 	// Never sever connections to the user's own configured SmartRealm control server.
-	if ch := sanitizeDomainEntry(controlHost); ch != "" {
-		if h := sanitizeDomainEntry(c.Metadata.Host); h != "" && (h == ch || strings.HasSuffix(h, "."+ch)) {
-			return lockMatchResult{}
-		}
+	if policy.isControlHost(c.Metadata.Host) {
+		return lockMatchResult{}
 	}
 	// 1. Check explicit per-app rules FIRST (respects user overrides on Claude or any other app)
 	procEntry := osProcEntry{
@@ -752,6 +754,10 @@ func evaluateLockedNetworkConn(
 	}
 	for _, r := range rules {
 		if matchOSProcToAppRule(procEntry, r) {
+			// 与规则顺序保持一致：只有 Claude / ChatGPT / Codex 主程序高于直连白名单。
+			if !isCoreAIAppRule(r) && policy.whitelisted(c.Metadata.Host) {
+				return lockMatchResult{}
+			}
 			if r.Policy == "guard" && ruleNetworkLock(r) {
 				return lockMatchResult{locked: true, reason: r.Name + " 网络锁", isDirectParent: true}
 			}
@@ -763,12 +769,13 @@ func evaluateLockedNetworkConn(
 		return lockMatchResult{locked: true, reason: "Claude 默认家宽锁", isDirectParent: true}
 	}
 	// 3. Descendant process match for any guard rule with IncludeChildren + NetworkLock enabled.
-	// Benign developer infrastructure (npm/github/docker/pypi/etc. + user exemptFastDomains) is NOT
-	// severed on descendant processes so coding agents can build/fetch packages without whack-a-mole kills.
+	// Benign developer infrastructure (npm/github/docker/pypi/etc. + user exemptFastDomains), the user's
+	// direct whitelist and domestic Geo hits are NOT severed on descendant processes, so coding agents can
+	// build/fetch packages and reach in-country hosts without whack-a-mole kills.
 	if len(descendants) == 0 {
 		return lockMatchResult{}
 	}
-	if isDescendantExemptDomain(c.Metadata.Host, customGuardDomains, exemptFastDomains, controlHost) {
+	if policy.exemptsDescendant(c, track) {
 		return lockMatchResult{}
 	}
 	pLow := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(c.Metadata.Process), ".exe"))
@@ -791,7 +798,7 @@ func evaluateLockedNetworkConn(
 	for _, d := range candidateDescs {
 		entry := osProcEntry{PID: d.ChildPID, Comm: d.ChildPath, BaseName: strings.ToLower(d.ChildName)}
 		if isDedicatedDescendantBinary(entry) {
-			return lockMatchResult{locked: true, reason: d.ParentAppName + " 派生进程网络锁", isDirectParent: false}
+			return lockMatchResult{locked: true, reason: d.ParentAppName + " 派生进程网络锁", parentApp: d.ParentAppName}
 		}
 	}
 	// For shared runtimes (node/python/curl), verify exact socket-owning PID from the batched PID-scoped map
@@ -804,7 +811,7 @@ func evaluateLockedNetworkConn(
 		if ownerPID > 0 {
 			for _, d := range candidateDescs {
 				if d.ChildPID == ownerPID {
-					return lockMatchResult{locked: true, reason: d.ParentAppName + " 派生进程网络锁", isDirectParent: false}
+					return lockMatchResult{locked: true, reason: d.ParentAppName + " 派生进程网络锁", parentApp: d.ParentAppName}
 				}
 			}
 		}
@@ -823,15 +830,8 @@ func (m *CoreManager) enforceNetworkLockOnConns(
 		return 0
 	}
 	m.mu.Lock()
-	customGuardDomains := append([]string(nil), m.splitCfg.CustomDomains...)
-	exemptFastDomains := append([]string(nil), m.splitCfg.ExemptFastDomains...)
+	policy := m.lockPolicyLocked()
 	splitMode := normalizeSplitMode(m.splitCfg.Mode)
-	controlHost := ""
-	if m.cfg != nil && strings.TrimSpace(m.cfg.Server) != "" {
-		if u, err := url.Parse(strings.TrimSpace(m.cfg.Server)); err == nil {
-			controlHost = u.Hostname()
-		}
-	}
 	m.mu.Unlock()
 
 	// Collect candidate shared-runtime descendant PIDs ONLY if a live non-guard, non-exempt connection actually matches one
@@ -862,7 +862,7 @@ func (m *CoreManager) enforceNetworkLockOnConns(
 				if track == "direct" && isLocalOrPrivateDest(c.Metadata.Host, c.Metadata.DestinationIP) {
 					continue
 				}
-				if isDescendantExemptDomain(c.Metadata.Host, customGuardDomains, exemptFastDomains, controlHost) {
+				if policy.exemptsDescendant(c, track) {
 					continue
 				}
 				pKey := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(c.Metadata.Process), ".exe"))
@@ -882,6 +882,7 @@ func (m *CoreManager) enforceNetworkLockOnConns(
 	var severedHosts []string
 	severedSet := make(map[string]struct{})
 	var autoHealHosts []string
+	var nominees []autoHealNominee
 	autoHealSet := make(map[string]struct{})
 	closed := 0
 	for _, c := range conns {
@@ -895,7 +896,7 @@ func (m *CoreManager) enforceNetworkLockOnConns(
 		if !ok {
 			continue
 		}
-		match := evaluateLockedNetworkConn(c, track, rules, descendants, socketOwners, customGuardDomains, exemptFastDomains, controlHost)
+		match := evaluateLockedNetworkConn(c, track, rules, descendants, socketOwners, policy)
 		if !match.locked {
 			continue
 		}
@@ -917,11 +918,14 @@ func (m *CoreManager) enforceNetworkLockOnConns(
 			// so subsequent retries enter the residential IP on packet #1 (0ms) instead of looping.
 			if splitMode == "smart" {
 				if dom := normalizeAutoHealDomain(c.Metadata.Host); dom != "" &&
-					!isDomainProtectedBySmartSplit(dom, customGuardDomains) &&
-					(match.isDirectParent || !isDescendantExemptDomain(dom, customGuardDomains, exemptFastDomains, controlHost)) {
+					!isDomainProtectedBySmartSplit(dom, policy.customGuard) &&
+					// 名单对所有软件生效。主程序偶尔漏出的国内或白名单域名只切断这一条，不写入名单，
+					// 否则浏览器访问同一网站也会被带去固定出口。派生进程的豁免在前面已经判断过。
+					!policy.whitelisted(dom) && !policy.domesticDirectHit(c, track) {
 					if _, dup := autoHealSet[dom]; !dup && len(autoHealHosts) < 6 {
 						autoHealSet[dom] = struct{}{}
 						autoHealHosts = append(autoHealHosts, dom)
+						nominees = append(nominees, autoHealNominee{Host: dom, App: match.triggerLabel(c.Metadata.Process)})
 					}
 				}
 			}
@@ -935,11 +939,11 @@ func (m *CoreManager) enforceNetworkLockOnConns(
 				"网络锁已拦截偏离家宽连接",
 				fmt.Sprintf("已主动切断 %d 条偏离家宽连接，正在自动写入固定家宽规则（%s）：%s", closed, strings.Join(autoHealHosts, ", "), strings.Join(severedHosts, "；")),
 			)
-			go func(hosts []string) {
+			go func(hosts []autoHealNominee) {
 				hCtx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 				defer cancel()
 				_, _ = m.AddAutoHealedGuardDomains(hCtx, hosts)
-			}(autoHealHosts)
+			}(nominees)
 		} else {
 			m.recordSecurityEvent(
 				"rule",
@@ -978,18 +982,11 @@ func (m *CoreManager) SampleTrafficMonitorOnce(ctx context.Context) {
 	}
 	m.mu.Lock()
 	rulesSnap := sanitizeAppRules(m.splitCfg.AppRules)
-	customGuardDomains := append([]string(nil), m.splitCfg.CustomDomains...)
-	exemptFastDomains := append([]string(nil), m.splitCfg.ExemptFastDomains...)
-	controlHost := ""
-	if m.cfg != nil && strings.TrimSpace(m.cfg.Server) != "" {
-		if u, err := url.Parse(strings.TrimSpace(m.cfg.Server)); err == nil {
-			controlHost = u.Hostname()
-		}
-	}
+	policy := m.lockPolicyLocked()
 	m.mu.Unlock()
 	descendants := resolveGuardedDescendants(scanOSProcessTree(), rulesSnap)
 	if m.monitor != nil {
-		m.monitor.SetGuardPolicyContext(customGuardDomains, exemptFastDomains, controlHost)
+		m.monitor.SetGuardPolicyContext(policy)
 		m.monitor.SetDescendants(descendants)
 		if m.monitor.IsEnabled() {
 			m.monitor.IngestConnections(payload.Connections, time.Now().Unix())

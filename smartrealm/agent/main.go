@@ -465,6 +465,9 @@ type AgentConfig struct {
 	SplitMode              string         `json:"splitMode,omitempty"` // "smart" | "global"
 	CustomExitDomains      []string       `json:"customExitDomains,omitempty"`
 	ExemptFastDomains      []string       `json:"exemptFastDomains,omitempty"`
+	DirectDomains          []string       `json:"directDomains,omitempty"`       // 直连白名单
+	CustomDomainOrigins    map[string]DomainOrigin `json:"customDomainOrigins,omitempty"` // 固定出口名单各域名的来源
+	DisableDomesticDirect  bool           `json:"disableDomesticDirect,omitempty"` // 反向保存：旧配置没有此项时即为默认开启
 	AppRules               []AppRouteRule `json:"appRules,omitempty"`
 	DisableManagedSysProxy bool           `json:"disableManagedSysProxy,omitempty"`
 	MeshEnabled             bool             `json:"meshEnabled,omitempty"`
@@ -3052,6 +3055,9 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			st := coreMgr.Status(false)
 			return cfg, apps, st.FastAvailable, st.FastActiveNode
 		},
+		GetRoutingDomestic: func() (bool, []string) {
+			return coreMgr.DomesticDirectEnabled(), coreMgr.DomesticGuardDomains()
+		},
 		OnSetRoutingSplit: func(reqCtx context.Context, next RoutingSplitConfig) error {
 			rCtx, cancel := context.WithTimeout(reqCtx, 15*time.Second)
 			defer cancel()
@@ -3301,6 +3307,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			trayTaskFinish(tid, v, err)
 		},
 		OnSetAutoCoreUpdate:  coreMgr.SetAutoCoreUpdate,
+		OnSetDomesticDirect:  coreMgr.SetDomesticDirect,
 		OnScheduleCoreUpdate: coreMgr.ScheduleCoreUpdate,
 		OnMigrateCore: func() {
 			tid := "local-migrate-" + time.Now().Format("150405.000")

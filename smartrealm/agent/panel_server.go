@@ -197,6 +197,7 @@ type trayCallbacks struct {
 	OnClearSecurityEvents  func()
 	GetRoutingSplit        func(ctx context.Context) (RoutingSplitConfig, []AppCandidate, bool, string)
 	OnSetRoutingSplit      func(ctx context.Context, next RoutingSplitConfig) error
+	GetRoutingDomestic func() (enabled bool, guardDomains []string) // 国内直连开关，以及固定出口名单里的国内域名
 	OnFetchIPPure          func(ctx context.Context, refresh bool) IPPureResult
 	GetCheckupStore        func() CheckupStoreResponse
 	OnRunCheckup           func(ctx context.Context) LocalCheckupReport
@@ -215,6 +216,7 @@ type trayCallbacks struct {
 	OnCheckCoreUpdate   func()
 	OnApplyCoreUpdate   func()
 	OnSetAutoCoreUpdate func(enabled bool)
+	OnSetDomesticDirect func(enabled bool) error
 	OnScheduleCoreUpdate func(enabled bool) error
 	OnToggleSysProxy    func()
 	OnToggleTUN         func()
@@ -2233,8 +2235,14 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
+		domestic := func() (bool, []string) {
+			if cb.GetRoutingDomestic == nil {
+				return true, []string{}
+			}
+			return cb.GetRoutingDomestic()
+		}
 		if r.Method == http.MethodGet {
-			splitCfg := RoutingSplitConfig{Mode: "global", CustomDomains: []string{}, AppRules: []AppRouteRule{}}
+			splitCfg := RoutingSplitConfig{Mode: "global", CustomDomains: []string{}, DirectDomains: []string{}, AppRules: []AppRouteRule{}}
 			apps := []AppCandidate{}
 			var fastAvail bool
 			var fastNode string
@@ -2243,6 +2251,9 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 				if splitCfg.CustomDomains == nil {
 					splitCfg.CustomDomains = []string{}
 				}
+				if splitCfg.DirectDomains == nil {
+					splitCfg.DirectDomains = []string{}
+				}
 				if splitCfg.AppRules == nil {
 					splitCfg.AppRules = []AppRouteRule{}
 				}
@@ -2250,8 +2261,11 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 					apps = []AppCandidate{}
 				}
 			}
+			domesticOn, domesticGuard := domestic()
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"config":        splitCfg,
+				"domesticDirect":       domesticOn,
+				"domesticGuardDomains": domesticGuard,
 				"builtinGroups": builtinHighTrustDomainGroups,
 				"apps":          apps,
 				"fastAvailable": fastAvail,
@@ -2276,7 +2290,7 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
 				return
 			}
-			updated := RoutingSplitConfig{Mode: "global", CustomDomains: []string{}, AppRules: []AppRouteRule{}}
+			updated := RoutingSplitConfig{Mode: "global", CustomDomains: []string{}, DirectDomains: []string{}, AppRules: []AppRouteRule{}}
 			apps := []AppCandidate{}
 			var fastAvail bool
 			var fastNode string
@@ -2285,6 +2299,9 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 				if updated.CustomDomains == nil {
 					updated.CustomDomains = []string{}
 				}
+				if updated.DirectDomains == nil {
+					updated.DirectDomains = []string{}
+				}
 				if updated.AppRules == nil {
 					updated.AppRules = []AppRouteRule{}
 				}
@@ -2292,9 +2309,12 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 					apps = []AppCandidate{}
 				}
 			}
+			domesticOn, domesticGuard := domestic()
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"ok":            true,
 				"config":        updated,
+				"domesticDirect":       domesticOn,
+				"domesticGuardDomains": domesticGuard,
 				"apps":          apps,
 				"fastAvailable": fastAvail,
 				"fastNode":      fastNode,
@@ -3176,6 +3196,15 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		case "setAutoCoreUpdate":
 			if cb.OnSetAutoCoreUpdate != nil && req.Enabled != nil {
 				cb.OnSetAutoCoreUpdate(*req.Enabled)
+			}
+		case "setDomesticDirect":
+			if cb.OnSetDomesticDirect != nil && req.Enabled != nil {
+				if err := cb.OnSetDomesticDirect(*req.Enabled); err != nil {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusBadRequest)
+					_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+					return
+				}
 			}
 		case "scheduleCoreUpdate":
 			if cb.OnScheduleCoreUpdate != nil && req.Enabled != nil {
