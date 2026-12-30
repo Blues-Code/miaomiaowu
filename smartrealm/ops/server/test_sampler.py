@@ -71,6 +71,9 @@ class HotAdd(Sandbox):
     def setUp(self):
         super().setUp()
         self.sampler = self.service('sampler')
+        enabled = patch.dict(self.sampler.os.environ, SR_MOBILE_XUI_SYNC='1')
+        enabled.start()
+        self.addCleanup(enabled.stop)
         for col in ("label TEXT", "xui_uuid TEXT DEFAULT ''", "xui_email TEXT DEFAULT ''", "xui_last_online INTEGER",
                     "xui_up INTEGER", "xui_down INTEGER"):
             self.sql(f'ALTER TABLE mobile_devices ADD COLUMN {col}')
@@ -107,6 +110,12 @@ class HotAdd(Sandbox):
         self.assertEqual(self.calls[-1][-1], '62789')
         self.calls.clear()
         self.assertFalse(self.sync())
+        self.assertEqual(self.calls, [])
+
+    def test_disabled_by_default(self):
+        self.phone('m-1')
+        with patch.dict(self.sampler.os.environ, SR_MOBILE_XUI_SYNC=''):
+            self.assertFalse(self.sync())
         self.assertEqual(self.calls, [])
 
     def test_failure_falls_back_to_restart(self):

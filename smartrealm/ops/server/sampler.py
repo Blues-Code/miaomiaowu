@@ -6,7 +6,7 @@ from contextlib import closing
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-from usage import BINDINGS,SOURCE,DEST
+from usage import discover_bindings,SOURCE,DEST
 
 ROOT=Path('/var/lib/smartrealm-monitor')
 TARGET_IP=os.environ.get('SR_TARGET_IP','203.0.113.10')
@@ -126,9 +126,13 @@ def network():
         from nodes n join external_subscriptions e on n.raw_url=e.url and n.username=e.username
         where lower(e.name) not like 'smartrealm%' and e.username='wei' and n.enabled=1 and n.tag=e.name order by n.id""")
     with ThreadPoolExecutor(4) as pool:lines=list(pool.map(probe,targets))
-    try:
-        with urllib.request.urlopen('https://api.ipify.org',timeout=5) as r:ip=str(ipaddress.IPv4Address(r.read(64).strip().decode()))
-    except Exception:ip=None
+    ip=None
+    for u in ('https://api.ipify.org','https://ipv4.icanhazip.com','https://ifconfig.me/ip'):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(u,headers={'User-Agent':'SmartRealm-Sampler/1.0'}),timeout=5) as r:
+                ip=str(ipaddress.IPv4Address(r.read(64).strip().decode()))
+            break
+        except Exception:continue
     return dict(ip=ip,lines=lines,time=int(time.time()))
 
 def configured():
@@ -136,9 +140,9 @@ def configured():
        from subscribe_files f join json_each(f.selected_tags) tag join nodes n on n.tag=tag.value
        where n.username='wei' and n.enabled=1 and n.tag like 'SmartRealm%' and f.auto_sync_custom_rules=1""")
     routes={}
-    for fid,cid,email in BINDINGS:
+    for fid,cid,email in discover_bindings():
         targets=[(ip,port) for k,fn,t,ip,port in sources if k==fid and fn=='smartrealm-'+email.lower()+'.yaml']
-        if targets==[(TARGET_IP,443)]:routes[fid]=TARGET_IP
+        if (TARGET_IP,443) in targets and all(ip==TARGET_IP and port in (443,8388) for ip,port in targets):routes[fid]=TARGET_IP
     return routes
 
 def account(db,now):
@@ -147,7 +151,7 @@ def account(db,now):
     routes=configured()
     result={}
     with db:
-        for fid,cid,email in BINDINGS:
+        for fid,cid,email in discover_bindings():
             if (cid,email) not in data:continue
             up,down,last=data[cid,email]
             row=db.execute('select stamp,up,down,started from counters where fid=?',(fid,)).fetchone()
@@ -218,8 +222,142 @@ def hot_add(clients):
     print(f'3X-UI 在线添加客户端失败，改为重启: {out.strip()[-300:]}',file=sys.stderr,flush=True)
     return False
 
+# 出口指纹防护（ssfp 与 ssfp-latency 服务）的状态采集与开关，供面板显示和控制。
+_hardening_cache = {"at": 0, "data": None}
+
+def collect_hardening(force=False):
+    now_t = time.time()
+    if not force and _hardening_cache["data"] is not None and now_t - _hardening_cache["at"] < 25:
+        return _hardening_cache["data"]
+    out = {
+        "ntp": False,
+        "bbr": "",
+        "tcpRmemMax": 0,
+        "conntrackAcct": False,
+        "ssfpActive": False,
+        "ssfpVersion": "",
+        "ebpf": {"rewritten": 0, "unchanged": 0, "adjust_fail": 0, "parse_fail": 0, "marked": 0},
+        "latencyActive": False,
+        "handshakeDelayMs": 0,
+        "handshakeJitterMs": 0,
+        "ackDelayMs": 0,
+        "dropped": 0,
+        "overlimits": 0,
+        "updatedAt": int(now_t),
+    }
+    try:
+        r = subprocess.run(["timedatectl", "show", "-p", "NTPSynchronized", "--value"], capture_output=True, text=True, timeout=2)
+        out["ntp"] = (r.stdout.strip().lower() == "yes")
+    except Exception:
+        pass
+    try:
+        out["bbr"] = Path("/proc/sys/net/ipv4/tcp_congestion_control").read_text().strip()
+    except Exception:
+        pass
+    try:
+        parts = Path("/proc/sys/net/ipv4/tcp_rmem").read_text().strip().split()
+        if len(parts) >= 3:
+            out["tcpRmemMax"] = int(parts[2])
+    except Exception:
+        pass
+    try:
+        out["conntrackAcct"] = (Path("/proc/sys/net/netfilter/nf_conntrack_acct").read_text().strip() == "1")
+    except Exception:
+        pass
+    try:
+        r = subprocess.run(["systemctl", "is-active", "ssfp.service"], capture_output=True, text=True, timeout=2)
+        out["ssfpActive"] = (r.stdout.strip() == "active")
+    except Exception:
+        pass
+    try:
+        r = subprocess.run(["systemctl", "is-active", "ssfp-latency.service"], capture_output=True, text=True, timeout=2)
+        out["latencyActive"] = (r.stdout.strip() == "active")
+    except Exception:
+        pass
+    try:
+        r = subprocess.run(["/usr/local/bin/ssfp", "version"], capture_output=True, text=True, timeout=2)
+        out["ssfpVersion"] = r.stdout.strip().split()[-1] if r.stdout.strip() else ""
+    except Exception:
+        pass
+    if out["ssfpActive"]:
+        try:
+            r = subprocess.run(["/usr/local/bin/ssfp", "check", "-c", "/etc/ssfp/config.toml"], capture_output=True, text=True, timeout=4)
+            import re as _re
+            m = _re.search(r'\{[^}]*"rewritten"[^}]*\}', r.stdout + "\n" + r.stderr)
+            if m:
+                ev = json.loads(m.group(0))
+                for k in ("rewritten", "unchanged", "adjust_fail", "parse_fail", "marked"):
+                    out["ebpf"][k] = int(ev.get(k, 0))
+        except Exception:
+            pass
+    try:
+        lconf = Path("/etc/ssfp/latency.conf")
+        if lconf.exists():
+            for line in lconf.read_text().splitlines():
+                s = line.strip()
+                if s.startswith("HANDSHAKE_DELAY_MS="):
+                    out["handshakeDelayMs"] = int(s.split("=", 1)[1].strip().strip('"\''))
+                elif s.startswith("HANDSHAKE_JITTER_MS="):
+                    out["handshakeJitterMs"] = int(s.split("=", 1)[1].strip().strip('"\''))
+                elif s.startswith("ACK_DELAY_MS="):
+                    out["ackDelayMs"] = int(s.split("=", 1)[1].strip().strip('"\''))
+    except Exception:
+        pass
+    try:
+        import re as _re
+        dropped = 0
+        overlimits = 0
+        for dev in (WAN_IFACE, "ssfpifb0"):
+            r = subprocess.run(["tc", "-s", "qdisc", "show", "dev", dev], capture_output=True, text=True, timeout=2)
+            for m in _re.finditer(r"dropped\s+(\d+),\s*overlimits\s+(\d+)", r.stdout):
+                dropped += int(m.group(1))
+                overlimits += int(m.group(2))
+        out["dropped"] = dropped
+        out["overlimits"] = overlimits
+    except Exception:
+        pass
+    _hardening_cache["at"] = now_t
+    _hardening_cache["data"] = out
+    return out
+
+def apply_hardening_cmd(cmd_str):
+    if cmd_str == "ssfp:on":
+        subprocess.run(["systemctl", "start", "ssfp.service"], timeout=15, check=False)
+    elif cmd_str == "ssfp:off":
+        subprocess.run(["systemctl", "stop", "ssfp.service"], timeout=15, check=False)
+    elif cmd_str == "latency:on":
+        subprocess.run(["systemctl", "start", "ssfp-latency.service"], timeout=15, check=False)
+    elif cmd_str == "latency:off":
+        subprocess.run(["systemctl", "stop", "ssfp-latency.service"], timeout=15, check=False)
+    elif cmd_str.startswith("latency:set:"):
+        ms = int(cmd_str.split(":", 2)[2])
+        if not (40 <= ms <= 300):
+            return False
+        lconf = Path("/etc/ssfp/latency.conf")
+        if lconf.exists():
+            lines = lconf.read_text().splitlines()
+            out_lines = []
+            for line in lines:
+                if line.startswith("HANDSHAKE_DELAY_MS="):
+                    out_lines.append(f"HANDSHAKE_DELAY_MS={ms}")
+                elif line.startswith("ACK_DELAY_MS="):
+                    out_lines.append(f"ACK_DELAY_MS={ms}")
+                else:
+                    out_lines.append(line)
+            lconf.write_text("\n".join(out_lines) + "\n")
+            r = subprocess.run(["systemctl", "is-active", "ssfp-latency.service"], capture_output=True, text=True, timeout=2)
+            if r.stdout.strip() == "active":
+                subprocess.run(["systemctl", "restart", "ssfp-latency.service"], timeout=20, check=False)
+    else:
+        return False
+    collect_hardening(force=True)
+    return True
+
+
 def sync_mobile_xui(now):
     """Provision dedicated 3X-UI VLESS UUIDs for active mobile devices and sync real-time online/traffic."""
+    # 默认停用：手机与归属人共用凭证，在线状态靠 204 探测上报。启用后吊销手机会重启 3X-UI，断开所有人的连接。
+    if os.environ.get('SR_MOBILE_XUI_SYNC')!='1':return
     try:
         with closing(sqlite3.connect(DEST, timeout=3)) as mdb:
             cols = {r[1].lower() for r in mdb.execute("PRAGMA table_info(mobile_devices)").fetchall()}
@@ -371,7 +509,7 @@ def main():
         reload_xui()
         prev=cur
         tmp=ROOT/'sample.tmp'
-        tmp.write_text(json.dumps(dict(time=now,host=host,samples=list(samples),clients=client,network=net)))
+        tmp.write_text(json.dumps(dict(time=now,host=host,samples=list(samples),clients=client,network=net,hardening=collect_hardening())))
         tmp.replace(ROOT/'sample.json')
         deadline=time.monotonic()+10
         while time.monotonic()<deadline:
@@ -382,7 +520,7 @@ def main():
             with conn:
                 conn.settimeout(1)
                 try:
-                    cmd=conn.recv(16)
+                    cmd=conn.recv(32)
                     start=time.monotonic()
                     if cmd==b'probe':
                         if job is not None or start-last_probe<20:
@@ -409,6 +547,10 @@ def main():
                         conn.sendall(b'ok')
                         time.sleep(max(0,1.1-(start-prev[0])))
                         break
+                    elif cmd in (b'ssfp:on',b'ssfp:off',b'latency:on',b'latency:off') or (cmd.startswith(b'latency:set:') and cmd[12:].isdigit()):
+                        done=apply_hardening_cmd(cmd.decode('ascii'))
+                        conn.sendall(b'ok' if done else b'err')
+                        if done:break
                 except OSError:pass
 
 if __name__=='__main__':main()

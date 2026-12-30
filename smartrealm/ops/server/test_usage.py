@@ -3,6 +3,7 @@ import json
 import shutil
 import sqlite3
 import subprocess
+from contextlib import closing
 from pathlib import Path
 from unittest import TestCase, main, skipUnless
 from unittest.mock import patch
@@ -113,6 +114,21 @@ class Execute(Sandbox):
         db = database(broken)
         self.assertTrue(usage.update_policy(db, {'alice': [90, 6, 50]}))
         self.assert_result(stored(db), blocked=False)
+
+
+class Bindings(Sandbox):
+    def test_found_by_file_name(self):
+        source, dest = self.root / 'xui.db', self.root / 'panel.db'
+        with closing(sqlite3.connect(dest)) as db, db:
+            db.execute('CREATE TABLE subscribe_files(id INTEGER, filename TEXT)')
+            db.executemany('INSERT INTO subscribe_files VALUES(?,?)', [(1, 'smartrealm-alice.yaml'), (6, 'smartrealm-gu.yaml'), (7, 'other.yaml')])
+        with closing(sqlite3.connect(source)) as db, db:
+            db.execute('CREATE TABLE clients(id INTEGER, email TEXT)')
+            db.execute('CREATE TABLE client_traffics(inbound_id INTEGER, email TEXT)')
+            for cid, email in ((3, 'Alice'), (7, 'gu'), (8, 'nofile'), (9, 'mob-1')):
+                db.execute('INSERT INTO clients VALUES(?,?)', (cid, email))
+                db.execute('INSERT INTO client_traffics VALUES(1,?)', (email,))
+        self.assertEqual(usage.discover_bindings(str(source), str(dest)), [(1, 3, 'Alice'), (6, 7, 'gu')])
 
 
 if __name__ == '__main__':

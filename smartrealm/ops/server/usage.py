@@ -8,9 +8,24 @@ import sys
 
 SOURCE = os.environ.get('SR_XUI_DB', '/data/smartrealm-proxy/3x-ui/db/x-ui.db')
 DEST = os.environ.get('SR_TRAFFIC_DB', '/opt/smartrealm-miaomiaowu/data/traffic.db')
-# Guard against both renames and re-use of a deleted account or file.
-_DEFAULT_BINDINGS = [(1, 3, 'wei'), (2, 5, 'wang'), (3, 6, 'Guo'), (4, 1, 'lei')]
-BINDINGS = [tuple(x) for x in json.loads(os.environ['SR_BINDINGS_JSON'])] if os.environ.get('SR_BINDINGS_JSON') else _DEFAULT_BINDINGS
+# 订阅与 3X-UI 客户端的对应关系 (订阅 id, 客户端 id, 邮箱)。不设 SR_BINDINGS_JSON 时按文件名 smartrealm-<邮箱>.yaml 自动识别。
+FIXED_BINDINGS = [tuple(x) for x in json.loads(os.environ['SR_BINDINGS_JSON'])] if os.environ.get('SR_BINDINGS_JSON') else None
+
+def discover_bindings(src=None, dst=None):
+    if FIXED_BINDINGS is not None:
+        return FIXED_BINDINGS
+    with closing(sqlite3.connect('file:'+(dst or DEST)+'?mode=ro', uri=True, timeout=2)) as db:
+        files = {name.lower(): fid for fid, name in db.execute('SELECT id,filename FROM subscribe_files') if name}
+    with closing(sqlite3.connect('file:'+(src or SOURCE)+'?mode=ro', uri=True, timeout=2)) as db:
+        clients = db.execute("""SELECT DISTINCT c.id,c.email FROM clients c JOIN client_traffics t ON t.email=c.email
+            WHERE t.inbound_id=1 AND c.email NOT LIKE 'mob-%' ORDER BY c.id""").fetchall()
+    found = {}
+    for cid, email in clients:
+        fid = files.get('smartrealm-'+(email or '').lower()+'.yaml')
+        if fid is not None:
+            found.setdefault(fid, (fid, cid, email))
+    return [found[fid] for fid in sorted(found)]
+
 PREFIX = '【个人流量】'
 SEPARATOR = ' ｜ '
 
@@ -90,14 +105,17 @@ def update_policy(db,settings):
 def sync(src, dst, action):
     now = datetime.now(timezone(timedelta(hours=8)))
     rows = {}
+    bindings = discover_bindings(src, dst)
     if action != 'remove':
         with closing(sqlite3.connect('file:'+src+'?mode=ro', uri=True, timeout=2)) as db:
             db.execute('PRAGMA query_only=ON')
             for cid,email,up,down in db.execute("""
                 SELECT c.id,c.email,t.up,t.down FROM clients c
                 JOIN client_traffics t ON t.email=c.email
-                WHERE t.inbound_id=1 AND c.id IN (1,3,5,6)
+                WHERE t.inbound_id=1
             """):
+                if not any(cid==c for _,c,_ in bindings):
+                    continue
                 if (cid,email) in rows:
                     raise ValueError('duplicate counter')
                 rows[cid,email]=(up,down)
@@ -108,7 +126,7 @@ def sync(src, dst, action):
     with closing(sqlite3.connect('file:'+dst+'?mode='+mode,uri=True,timeout=2)) as db, db:
         if mode=='rw':
             db.execute('BEGIN IMMEDIATE')
-        for fid,cid,email in BINDINGS:
+        for fid,cid,email in bindings:
             filename = 'smartrealm-'+email.lower()+'.yaml'
             rec=db.execute('SELECT description FROM subscribe_files WHERE id=? AND filename=?',(fid,filename)).fetchone()
             if not rec:
