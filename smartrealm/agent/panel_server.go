@@ -137,6 +137,7 @@ type trayState struct {
 	Version         string             `json:"version"`
 	LatestVersion   string             `json:"latestVersion,omitempty"`
 	UpdateAvailable bool               `json:"updateAvailable,omitempty"`
+	UpdateCheckedAt int64              `json:"updateCheckedAt,omitempty"` // 最近一次成功向服务器核对客户端版本的时间
 	Upgrade         trayUpgradeState   `json:"upgrade"`
 	Node            string             `json:"node"`
 	Fixed       string             `json:"fixed"`
@@ -213,7 +214,7 @@ type trayCallbacks struct {
 	OnConfigSelfHostedMesh func(ctx context.Context, controlURL, authKey string, keepKey, testOnly, resetState bool) (latencyMs int, err error)
 	OnStopCore          func()
 	OnMigrateCore       func()
-	OnCheckCoreUpdate   func()
+	OnCheckCoreUpdate   func() error
 	OnApplyCoreUpdate   func()
 	OnSetAutoCoreUpdate func(enabled bool)
 	OnSetDomesticDirect func(enabled bool) error
@@ -264,6 +265,7 @@ type trayCallbacks struct {
 	OnSetAutoStart        func(enabled bool) error
 	GetAutoStart          func() bool
 	GetLatestVersion       func() string
+	GetUpdateCheckedAt     func() int64
 	GetUpgradeState        func() trayUpgradeState
 	GetReleaseNotes        func(forceRefresh bool) ([]releaseNoteEntry, string)
 	OnCheckUpdate          func() (latest string, hasUpdate bool, err error)
@@ -960,6 +962,31 @@ func updateTrayState(st trayState) {
 
 	if active {
 		pushTrayIndicators(st)
+	}
+}
+
+// coreCheckWait 是界面愿意等内核检查的时间。只比对版本通常一两秒；发现新版还要下载几十 MB，
+// 那种情况先返回"仍在进行"，下载在后台继续，界面靠内核状态里的 busy 显示进度。
+const coreCheckWait = 20 * time.Second
+
+// writeCoreCheckResult 等内核检查有结果后写回响应。检查在自己的 goroutine 里跑，
+// 这里超时或界面断开都不会打断它。
+func writeCoreCheckResult(w http.ResponseWriter, ctx context.Context, done <-chan error, wait time.Duration) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		if err != nil {
+			w.WriteHeader(http.StatusBadGateway)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	case <-timer.C:
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "pending": true})
+	case <-ctx.Done():
 	}
 }
 
@@ -2118,6 +2145,9 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 				st.UpdateAvailable = compareSemver(lv, "v"+agentVersion) > 0
 			}
 		}
+		if cb.GetUpdateCheckedAt != nil {
+			st.UpdateCheckedAt = cb.GetUpdateCheckedAt()
+		}
 		if cb.GetUpgradeState != nil {
 			st.Upgrade = cb.GetUpgradeState()
 		}
@@ -2267,6 +2297,7 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 				"domesticDirect":       domesticOn,
 				"domesticGuardDomains": domesticGuard,
 				"builtinGroups": builtinHighTrustDomainGroups,
+				"riskDomains":   builtinRiskTelemetrySuffixes,
 				"apps":          apps,
 				"fastAvailable": fastAvail,
 				"fastNode":      fastNode,
@@ -3029,6 +3060,7 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			Theme             string `json:"theme"`
 			MeshMode          string `json:"meshMode"`
 			Enabled           *bool  `json:"enabled"`
+			Wait              bool   `json:"wait"` // 仅 checkCoreUpdate：等检查有结果再返回
 			Password          string `json:"password"`
 			SameAccountNoCode *bool  `json:"sameAccountNoCode"`
 			RotatePolicy      string `json:"rotatePolicy"`
@@ -3191,7 +3223,13 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			}
 		case "checkCoreUpdate":
 			if cb.OnCheckCoreUpdate != nil {
-				go cb.OnCheckCoreUpdate()
+				done := make(chan error, 1)
+				go func() { done <- cb.OnCheckCoreUpdate() }()
+				if !req.Wait {
+					break
+				}
+				writeCoreCheckResult(w, r.Context(), done, coreCheckWait)
+				return
 			}
 		case "setAutoCoreUpdate":
 			if cb.OnSetAutoCoreUpdate != nil && req.Enabled != nil {

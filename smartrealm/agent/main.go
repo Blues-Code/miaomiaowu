@@ -2593,6 +2593,12 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 	var upgradeMu sync.Mutex
 	var latestVerMu sync.RWMutex
 	var cachedLatestVer string
+	var latestVerCheckedAt int64 // 最近一次成功问到服务器的时间；失败不更新，界面不能把失败说成"刚检查过"
+	markLatestVerChecked := func() {
+		latestVerMu.Lock()
+		latestVerCheckedAt = time.Now().Unix()
+		latestVerMu.Unlock()
+	}
 	setCachedLatestVer := func(v string) {
 		v = strings.TrimSpace(v)
 		if v == "" {
@@ -2627,6 +2633,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		if err := json.Unmarshal(body, &ack); err != nil {
 			return getCachedLatestVer(), false, err
 		}
+		markLatestVerChecked()
 		lv := strings.TrimSpace(ack.LatestVersion)
 		if lv != "" {
 			setCachedLatestVer(lv)
@@ -3279,7 +3286,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			cancelCurrentSession()
 			trayTaskFinish(tid, "", nil)
 		},
-		OnCheckCoreUpdate: func() {
+		OnCheckCoreUpdate: func() error {
 			tid := "local-corecheck-" + time.Now().Format("150405.000")
 			trayTaskStart(tid, "本机", "checkCoreUpdate", "")
 			err := coreMgr.PrepareCoreUpdate(ctx, true)
@@ -3290,6 +3297,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 				detail = "新的分流数据已准备好"
 			}
 			trayTaskFinish(tid, detail, err)
+			return err
 		},
 		OnApplyCoreUpdate: func() {
 			tid := "local-coreupdate-" + time.Now().Format("150405.000")
@@ -3667,6 +3675,11 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		},
 		GetLatestVersion: func() string {
 			return getCachedLatestVer()
+		},
+		GetUpdateCheckedAt: func() int64 {
+			latestVerMu.RLock()
+			defer latestVerMu.RUnlock()
+			return latestVerCheckedAt
 		},
 		GetUpgradeState: func() trayUpgradeState {
 			return getUpgradeProgress()
@@ -4487,6 +4500,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 								_ = saveConfig(*cfgPath, cfg)
 							}
 							if ack.LatestVersion != "" {
+								markLatestVerChecked()
 								setCachedLatestVer(ack.LatestVersion)
 								go tryHotUpgrade(ack.LatestVersion, cancelSession, false)
 							}

@@ -82,6 +82,7 @@ type trayState struct {
 	Version         string             `json:"version"`
 	LatestVersion   string             `json:"latestVersion,omitempty"`
 	UpdateAvailable bool               `json:"updateAvailable,omitempty"`
+	UpdateCheckedAt int64              `json:"updateCheckedAt,omitempty"` // 最近一次成功向服务器核对客户端版本的时间
 	Upgrade         trayUpgradeState   `json:"upgrade"`
 	Node            string             `json:"node"`
 	Fixed       string             `json:"fixed"`
@@ -147,7 +148,7 @@ type trayCallbacks struct {
 	OnConfigSelfHostedMesh func(ctx context.Context, controlURL, authKey string, keepKey, testOnly, resetState bool) (latencyMs int, err error)
 	OnStopCore          func()
 	OnMigrateCore       func()
-	OnCheckCoreUpdate   func()
+	OnCheckCoreUpdate   func() error
 	OnApplyCoreUpdate   func()
 	OnSetAutoCoreUpdate func(enabled bool)
 	OnSetDomesticDirect func(enabled bool) error
@@ -198,6 +199,7 @@ type trayCallbacks struct {
 	OnSetAutoStart        func(enabled bool) error
 	GetAutoStart          func() bool
 	GetLatestVersion       func() string
+	GetUpdateCheckedAt     func() int64
 	GetUpgradeState        func() trayUpgradeState
 	GetReleaseNotes        func(forceRefresh bool) ([]releaseNoteEntry, string)
 	OnCheckUpdate          func() (latest string, hasUpdate bool, err error)

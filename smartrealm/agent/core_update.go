@@ -243,7 +243,7 @@ func (m *CoreManager) announceCoreUpdate(notify func(title, body string)) {
 	if auto {
 		notify("内置内核 "+version+" 已准备好", "下次开机或重新打开灵域时自动换上，现在的网络不受影响。")
 	} else {
-		notify("内置内核有新版 "+version, "不会自动更换，现在的网络不受影响。请在「系统设置 → 内核版本」里选择什么时候更新。")
+		notify("内置内核有新版 "+version, "不会自动更换，现在的网络不受影响。请在「总览 → 运行环境与更新」里选择什么时候更新。")
 	}
 }
 
