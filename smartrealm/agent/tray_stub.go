@@ -135,6 +135,8 @@ type trayCallbacks struct {
 	GetRoutingSplit        func(ctx context.Context) (RoutingSplitConfig, []AppCandidate, bool, string)
 	OnSetRoutingSplit      func(ctx context.Context, next RoutingSplitConfig) error
 	OnAddLocalNodes        func(ctx context.Context, text string) (int, error)
+	OnExportSettings       func(private bool) (string, error)
+	OnImportSettings       func(ctx context.Context, raw []byte) (SettingsImportResult, error)
 	OnDeleteLocalNode      func(ctx context.Context, name string) error
 	OnSetLocalRules        func(ctx context.Context, rules []LocalRule, off []string) error
 	GetRoutingDomestic func() (enabled bool, guardDomains []string) // 国内直连开关，以及固定出口名单里的国内域名

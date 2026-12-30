@@ -1,3 +1,4 @@
+import { SettingsBundleRows } from '../components/SettingsBundleRows';
 import type { AgentState, ThemePref } from '../../shared/types';
 
 interface SettingsPageProps {
@@ -144,6 +145,11 @@ export function SettingsPage({
             />
           </div>
         </div>
+      </div>
+
+      <div className="set-group">
+        <div className="set-label">带到另一台电脑</div>
+        <SettingsBundleRows />
       </div>
 
       <div className="set-group">

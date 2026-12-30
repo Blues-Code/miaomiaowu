@@ -3186,6 +3186,33 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			defer cancel()
 			return coreMgr.AddLocalNodes(rCtx, text)
 		},
+		OnExportSettings: func(private bool) (string, error) {
+			content, err := coreMgr.ExportSettings(private)
+			if err != nil {
+				return "", err
+			}
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return "", err
+			}
+			path, err := saveSettingsFile(filepath.Join(home, "Downloads"), content, time.Now())
+			if err == nil {
+				_ = revealLocalPath(path)
+			}
+			return path, err
+		},
+		OnImportSettings: func(reqCtx context.Context, raw []byte) (SettingsImportResult, error) {
+			rCtx, cancel := context.WithTimeout(reqCtx, 90*time.Second)
+			defer cancel()
+			res, prefs, err := coreMgr.ImportSettings(rCtx, raw)
+			if err != nil {
+				return res, err
+			}
+			cfgMu.Lock()
+			defer cfgMu.Unlock()
+			prefs.applyTo(cfg)
+			return res, saveConfig(*cfgPath, cfg)
+		},
 		OnDeleteLocalNode: func(reqCtx context.Context, name string) error {
 			rCtx, cancel := context.WithTimeout(reqCtx, 20*time.Second)
 			defer cancel()

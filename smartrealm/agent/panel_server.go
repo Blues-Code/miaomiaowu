@@ -201,6 +201,8 @@ type trayCallbacks struct {
 	GetRoutingSplit        func(ctx context.Context) (RoutingSplitConfig, []AppCandidate, bool, string)
 	OnSetRoutingSplit      func(ctx context.Context, next RoutingSplitConfig) error
 	OnAddLocalNodes        func(ctx context.Context, text string) (int, error)
+	OnExportSettings       func(private bool) (string, error)
+	OnImportSettings       func(ctx context.Context, raw []byte) (SettingsImportResult, error)
 	OnDeleteLocalNode      func(ctx context.Context, name string) error
 	OnSetLocalRules        func(ctx context.Context, rules []LocalRule, off []string) error
 	GetRoutingDomestic func() (enabled bool, guardDomains []string) // 国内直连开关，以及固定出口名单里的国内域名
@@ -2973,6 +2975,37 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "added": added})
+	})
+
+	// 设置的导出和导入，见 settings_bundle.go。导入的正文就是文件内容本身。
+	mux.HandleFunc("/api/settings-bundle", func(w http.ResponseWriter, r *http.Request) {
+		if !checkTok(r) || r.Method != http.MethodPost || cb.OnExportSettings == nil || cb.OnImportSettings == nil {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		var req struct {
+			Export  bool   `json:"export"`
+			Private bool   `json:"private"`
+			Content string `json:"content"`
+		}
+		out := map[string]any{"ok": true}
+		// 文件内容放进 JSON 字符串后，引号和换行会转义，上限要留出余量。
+		err := json.NewDecoder(io.LimitReader(r.Body, 2*maxSettingsBundle)).Decode(&req)
+		switch {
+		case err != nil:
+			err = errors.New("请求参数格式无效")
+		case req.Export:
+			out["path"], err = cb.OnExportSettings(req.Private)
+		default:
+			out["result"], err = cb.OnImportSettings(r.Context(), []byte(req.Content))
+		}
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			out = map[string]any{"ok": false, "error": err.Error()}
+		}
+		_ = json.NewEncoder(w).Encode(out)
 	})
 
 	// 用户自己写的规则和内置名单开关。当前内容由 /api/security/routing 一起返回，见 local_rules.go。
