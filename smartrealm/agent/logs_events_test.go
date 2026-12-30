@@ -64,6 +64,7 @@ func TestParseOneAgentLogLineEventWording(t *testing.T) {
 	}{
 		{"tsnet: control: [v1] mapRoutine: netmap received: state:synchronized", true, "info", "组网内部状态", ""},
 		{"tsnet: control: map poll failed: timeout", false, "err", "设备互联组网异常", "control: map poll failed: timeout"},
+		{"exit-guard: 经 SmartRealm 检测出口失败（连续 1 次）：EOF", false, "warn", "固定出口暂时没有回应", "经 SmartRealm 检测出口失败（连续 1 次）：EOF"},
 		{"security: routing split updated mode=smart apps=1", false, "ok", "分流设置已更新", ""},
 		{"exit-guard: [核验通过] 实测出口 192.0.2.10", false, "ok", "固定出口核验通过", "实测出口 192.0.2.10"},
 	}

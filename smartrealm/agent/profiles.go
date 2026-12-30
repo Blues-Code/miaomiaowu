@@ -650,7 +650,7 @@ func (m *CoreManager) writeActiveProfileConfig(raw string, isCustom bool) (strin
 		m.meshBypassGuard = false
 		m.exitGuardBlocked = false
 		m.exitGuardReason = ""
-		m.exitGuardFails = 0
+		m.exitOutage = exitOutage{}
 		m.mu.Unlock()
 	} else {
 		m.detectSSFPAvailability(merged)

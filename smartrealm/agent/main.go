@@ -1558,6 +1558,9 @@ func snapshotTrafficTotals() (upTotal, downTotal, upRate, downRate int64) {
 	return trafficUpTotal, trafficDnTotal, trafficUpRate, trafficDnRate
 }
 
+// errRouteChanged：测速途中自动选路换了线路，这次的数据对不上任何一条线路，要重测。
+var errRouteChanged = errors.New("测速期间线路自动切换")
+
 func pushStatus(ctx context.Context, cfg *AgentConfig, apiBase, jobID, action string) error {
 	secret := cfg.effectiveClashSecret()
 	st, err := readGroupState(ctx, apiBase, secret, cfg.ProxyGroup)
@@ -1642,7 +1645,7 @@ func pushStatus(ctx context.Context, cfg *AgentConfig, apiBase, jobID, action st
 				Routes:      nextRoutes,
 			})
 		}
-		return errors.New("route changed during measurement")
+		return errRouteChanged
 	}
 	effectiveFixed := st.fixedClean
 	fixedSrc := resolveGuardFixedSource(effectiveFixed)
@@ -3047,7 +3050,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			if allowed, _ := coreMgr.SmartRealmServicesAllowed(); !allowed {
 				return
 			}
-			pCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			pCtx, cancel := context.WithTimeout(ctx, exitProbeTimeout+5*time.Second)
 			defer cancel()
 			coreMgr.TriggerExitGuardProbeManual(pCtx)
 		},
@@ -4589,7 +4592,11 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		snapshot := func() error {
 			mu.Lock()
 			defer mu.Unlock()
-			return pushStatus(sessionCtx, cfg, apiBase, "", "")
+			err := pushStatus(sessionCtx, cfg, apiBase, "", "")
+			if errors.Is(err, errRouteChanged) {
+				err = pushStatus(sessionCtx, cfg, apiBase, "", "") // 换到新线路后重测一次
+			}
+			return err
 		}
 		trayActionMu.Lock()
 		trayMeasureFn = func() {
@@ -4611,6 +4618,9 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			mu.Lock()
 			err := pushStatus(sessionCtx, cfg, apiBase, "", "all")
 			mu.Unlock()
+			if errors.Is(err, errRouteChanged) {
+				err = snapshot() // 各线路已经测完，只需重测新选中的这条
+			}
 			if err != nil {
 				log.Printf("tray full speedtest warning: %v", err)
 			}

@@ -1643,6 +1643,10 @@ func parseOneAgentLogLine(line string) logEntryItem {
 			item.Level = "ok"
 			item.Title = "固定出口核验通过"
 			item.Detail = clean
+		case strings.Contains(lower, "检测出口失败"):
+			item.Level = "warn"
+			item.Title = "固定出口暂时没有回应"
+			item.Detail = clean
 		case strings.Contains(lower, "规则加载"):
 			item.Level = "ok"
 			item.Title = "安全加固与防泄漏规则已加载"

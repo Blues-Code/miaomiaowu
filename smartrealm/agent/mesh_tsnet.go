@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -312,7 +313,10 @@ func (m *MeshManager) Start(ctx context.Context) error {
 				strings.Contains(low, "noise") ||
 				strings.Contains(low, "control")
 			if interesting {
-				log.Printf("tsnet: %s", msg)
+				// 调试输出不写日志，但留给下面判断连接失败的原因。
+				if !isMeshDebugLine(low) {
+					log.Printf("tsnet: %s", msg)
+				}
 				diagMu.Lock()
 				if len(diagLines) >= 8 {
 					diagLines = append(diagLines[1:], msg)
@@ -1248,4 +1252,17 @@ func registerTSNetLocalForwarder(srv *tsnet.Server, isShared func(uint16) bool) 
 			pipeBidirectional(c, local)
 		}, true
 	})
+}
+
+// meshDebugMarks 是组网组件调试输出的特征（小写）。这些行正常工作时也一直在打，里面还常带 unexpected、failed
+// 之类的字眼，写进日志只会让人以为出了故障。
+var meshDebugMarks = []string{
+	"[v1]", "[v2]", "[vjson]", "[v json]",
+	"monitor: [unexpected]", // 网卡变化时的前后对照
+	"getting os base config is not supported",
+	"checkcaptiveportalendpoint failed",
+}
+
+func isMeshDebugLine(lower string) bool {
+	return slices.ContainsFunc(meshDebugMarks, func(mark string) bool { return strings.Contains(lower, mark) })
 }

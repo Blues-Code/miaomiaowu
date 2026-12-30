@@ -99,8 +99,8 @@ func TestNoExitProbeWhileEngineRestarts(t *testing.T) {
 	r.CoreManager.mu.Lock()
 	defer r.CoreManager.mu.Unlock()
 	r.reloadingTUN = false
-	if r.exitGuardBlocked || r.exitGuardFails != 0 {
-		t.Fatalf("误报熔断：%v %d", r.exitGuardBlocked, r.exitGuardFails)
+	if r.exitGuardBlocked || r.exitOutage.fails != 0 {
+		t.Fatalf("误报熔断：%v %d", r.exitGuardBlocked, r.exitOutage.fails)
 	}
 }
 

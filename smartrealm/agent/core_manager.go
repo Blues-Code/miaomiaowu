@@ -131,7 +131,7 @@ type CoreManager struct {
 	exitGuardLastIP  string
 	exitGuardLastAt  int64
 	exitGuardProbeMs int
-	exitGuardFails   int
+	exitOutage       exitOutage
 	lastProbeLogAt       time.Time
 	rulesLoggedOnce      bool
 	secEvents            []securityEventItem
@@ -2758,7 +2758,7 @@ func (m *CoreManager) MigrateFromExternal(ctx context.Context) error {
 }
 
 // StartExitGuardLoop continuously verifies that the built-in Mihomo exit IP matches expectedExit.
-// Fail-closed Kill-Switch: on explicit IP mismatch (immediate) or 2 consecutive probe failures,
+// Fail-closed Kill-Switch: on explicit IP mismatch (immediate) or a lasting outage (see exit_guard.go),
 // switches SR-EXIT-GUARD to REJECT and severs active overseas connections so traffic never leaks.
 func (m *CoreManager) StartExitGuardLoop(ctx context.Context) {
 	if strings.TrimSpace(expectedExit) == "" {
@@ -2800,7 +2800,7 @@ func (m *CoreManager) StartExitGuardLoop(ctx context.Context) {
 			m.TriggerExitGuardProbe(ctx)
 			m.mu.Lock()
 			blocked := m.exitGuardBlocked
-			fails := m.exitGuardFails
+			fails := m.exitOutage.fails
 			m.mu.Unlock()
 			interval := 20 * time.Second
 			if blocked || fails > 0 {
@@ -2832,7 +2832,7 @@ func (m *CoreManager) triggerExitGuardProbe(ctx context.Context, manual bool) (s
 		m.mu.Lock()
 		m.exitGuardBlocked = false
 		m.exitGuardReason = ""
-		m.exitGuardFails = 0
+		m.exitOutage = exitOutage{}
 		m.mu.Unlock()
 		return "", false
 	}
@@ -2844,16 +2844,19 @@ func (m *CoreManager) triggerExitGuardProbe(ctx context.Context, manual bool) (s
 	m.refreshActiveExitNode(ctx)
 	probePath := m.desiredActiveExitGroup()
 	t0 := time.Now()
-	pCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	pCtx, cancel := context.WithTimeout(ctx, exitProbeTimeout)
 	gotIP, err := m.probeManagedExitIP(pCtx)
 	cancel()
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return "", false // 程序正在退出，不是出口的问题
+	}
 	probeMs := int(time.Since(t0).Milliseconds())
 	now := time.Now()
 
 	if err == nil && gotIP == exp {
 		m.mu.Lock()
 		wasBlocked := m.exitGuardBlocked
-		m.exitGuardFails = 0
+		m.exitOutage = exitOutage{}
 		m.exitGuardLastIP = gotIP
 		m.exitGuardLastAt = now.Unix()
 		m.exitGuardProbeMs = probeMs
@@ -2890,7 +2893,6 @@ func (m *CoreManager) triggerExitGuardProbe(ctx context.Context, manual bool) (s
 		// Explicit wrong exit IP: ZERO tolerance, trip immediately!
 		reason := fmt.Sprintf("检测到出口 IP 偏离（当前 %s ≠ 固定出口 %s），已强制 REJECT 拒网防止泄漏", gotIP, exp)
 		m.mu.Lock()
-		m.exitGuardFails = 2
 		m.exitGuardLastIP = gotIP
 		m.exitGuardLastAt = now.Unix()
 		m.exitGuardProbeMs = probeMs
@@ -2899,16 +2901,22 @@ func (m *CoreManager) triggerExitGuardProbe(ctx context.Context, manual bool) (s
 		return gotIP, true
 	}
 
-	// Probe timeout / network failure: trip on 2 consecutive failures to avoid single-packet flapping.
+	// 连不上：持续够久才熔断，判定见 exit_guard.go。已经熔断的继续保持，直到检测通过。
 	m.mu.Lock()
-	m.exitGuardFails++
-	fails := m.exitGuardFails
+	trip := m.exitOutage.add(t0, now, m.lastStartAt)
+	outage := m.exitOutage
+	blocked := m.exitGuardBlocked
 	m.exitGuardLastAt = now.Unix()
 	m.exitGuardProbeMs = probeMs
 	m.mu.Unlock()
-	if fails >= 2 {
-		reason := fmt.Sprintf("固定出口 %s 连续 %d 次探测断联（经 %s），已强制 REJECT 拒网防止泄漏", exp, fails, probePath)
+	if !blocked && !manual { // 熔断期间每 8 秒测一次，不必每次都写；手动检测下面另有记录
+		log.Printf("exit-guard: 经 %s 检测出口失败（连续 %d 次）：%v", probePath, outage.fails, err)
+	}
+	if trip {
+		reason := fmt.Sprintf("固定出口 %s 已有 %d 秒连不上（%s），走家宽的网站先暂停，恢复后自动放行", exp, int(now.Sub(outage.since).Seconds()), exitProbeErrorText(err))
 		m.setExitGuardBlocked(ctx, true, reason, "")
+	}
+	if trip || blocked {
 		return "", true
 	}
 	if manual {
@@ -2917,55 +2925,6 @@ func (m *CoreManager) triggerExitGuardProbe(ctx context.Context, manual bool) (s
 		log.Printf("exit-guard: [探测异常] %s", detail)
 	}
 	return "", false
-}
-
-func (m *CoreManager) probeManagedExitIP(ctx context.Context) (string, error) {
-	proxyURL, err := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", managedMixedPort))
-	if err != nil {
-		return "", err
-	}
-	client := &http.Client{
-		Timeout: 6 * time.Second,
-		Transport: &http.Transport{
-			Proxy:               http.ProxyURL(proxyURL),
-			DisableKeepAlives:   true,
-			TLSHandshakeTimeout: 4 * time.Second,
-		},
-	}
-	var lastErr error
-	for _, ep := range managedExitIPProbeEndpoints {
-		req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, ep.url, nil)
-		if rerr != nil {
-			lastErr = rerr
-			continue
-		}
-		req.Header.Set("User-Agent", "CloudRealm-ExitGuard/"+agentVersion)
-		resp, derr := client.Do(req)
-		if derr != nil {
-			lastErr = fmt.Errorf("%s: %w", ep.host, derr)
-			continue
-		}
-		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 128))
-		resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			lastErr = fmt.Errorf("%s HTTP %d", ep.host, resp.StatusCode)
-			continue
-		}
-		if readErr != nil {
-			lastErr = readErr
-			continue
-		}
-		ip := strings.TrimSpace(string(raw))
-		if net.ParseIP(ip) == nil {
-			lastErr = fmt.Errorf("%s invalid IP %q", ep.host, ip)
-			continue
-		}
-		return ip, nil
-	}
-	if lastErr != nil {
-		return "", lastErr
-	}
-	return "", errors.New("exit IP probe failed")
 }
 
 func (m *CoreManager) setExitGuardBlocked(ctx context.Context, blocked bool, reason, lastIP string) {
