@@ -78,3 +78,6 @@
 - 组网基础设施（组网控制端含中继、WebRTC STUN）永远直连：直连规则带标记、无条件写在客户端注入规则的最前面（仅次于局域网共享保护、出口探测、组网地址段和 IPv6），控制端 IP 同时排除在 TUN 之外；不受「走固定出口」名单、应用锁定、熔断影响，自动学习也不收（`mesh_infra_route.go`）。规则层序以 `docs/routing-rules.md` 为准，`TestRuleLayerOrder` 守护 | 控制端被名单带进固定出口后，出口一抖或熔断组网就断，远程网络必须独立于代理线路 | 2026-12-30
 - 客户端自身进程发出的 UDP（远程桌面媒体、组网点对点）一律直连，规则 `AND,((NETWORK,UDP),(PROCESS-NAME-REGEX,...)),DIRECT` 紧跟回环直连，自定义订阅同样前置（`mesh_infra_route.go`）；带进程条件的 AND 规则不需要提前插解析型局域网保护（`mesh_lan_guard.go`） | 远程桌面卡顿排查中，自身 UDP 被订阅规则送进代理节点会多一跳、丢包和乱序，远程网络必须独立于代理线路 | 2026-12-30
 - 远程桌面发包用自研同步令牌桶 pacer，编码器与带宽估计从 6 Mbps 起步，周期关键帧 10 秒兜底；采集启动和参数更新只经 `startDriverCapture` / `updateDriverCapture`，由它们补发当前码率（`native_remote_pacer.go`、`native_remote_encoder_policy.go`、`native_remote_host.go`） | pion 自带的 NoOpPacer 会突发，LeakyBucketPacer 队列无上限；带宽估计稳定后不再回调，直接调驱动会让码率停在起步值 | 2026-12-30
+- 发布时先更新国内镜像、最后才更新主站；客户端按签名过的更新日志核对来源版本，不符就换下一个来源（`release-all.sh`、`main.go`） | 主站先公布时，客户端会从还没同步的镜像拿到旧包，自检失败后要等十分钟 | 2026-12-30
+- 客户端把订阅里三个选路组改为 `lazy: true`，只有正在使用的组定时测速（`exit_group_probe.go`） | 三组全测每分钟新建上百条海外连接，出境丢包的网络里会和正常流量争抢 | 2026-12-30
+- 不给 macOS 的 WebKit 网络进程加 UDP 直连规则 | Safari 与客户端的观看窗口使用同名进程，整体放行会让 Safari 的 WebRTC 暴露真实 IP | 2026-12-30

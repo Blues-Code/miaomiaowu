@@ -1619,7 +1619,7 @@ func buildManagedMihomoYAMLFull(raw, ctrlAddr, secret string, mixedPort int, tun
 		fakeIPExtras = append(fakeIPExtras, "+."+ld)
 	}
 	normalizedRaw := strings.ReplaceAll(raw, "\r\n", "\n")
-	lines := strings.Split(normalizedRaw, "\n")
+	lines := lazyExitGroupLines(strings.Split(normalizedRaw, "\n"))
 	if tunEnable && len(localDNS) > 0 {
 		lines = rewriteNameserverPolicySection(lines, localDNS, localDirectDomains)
 	}

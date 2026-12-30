@@ -120,6 +120,7 @@ func fetchExitIP(ctx context.Context, client *http.Client, u string) (string, er
 		return "", err
 	}
 	req.Header.Set("User-Agent", "CloudRealm-ExitGuard/"+agentVersion)
+	req.Close = true // 每次都新建连接：复用旧连接会测到切换节点之前的出口
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", err // 错误里已经带着地址

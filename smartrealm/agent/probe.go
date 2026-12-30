@@ -11,7 +11,6 @@ import (
 	"net/http/httptrace"
 	"net/url"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 )
@@ -95,24 +94,23 @@ func measurePair(ctx context.Context, tr *http.Transport, endpoint string) (int,
 	return ms[0], ms[1], nil
 }
 
+// exitIP 查询当前出口 IPv4。与熔断检测共用地址表和竞速逻辑：单个连接在丢包线路上卡住时，
+// 只问一个地址会让整次状态上报作废，节点、延迟等数据也跟着丢掉。
 func (c *AgentConfig) exitIP(ctx context.Context) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", "https://api.ipify.org", nil)
-	if err != nil {
-		return "", err
+	ctx, cancel := context.WithTimeout(ctx, exitProbeTimeout)
+	defer cancel()
+	client := &http.Client{Transport: c.transport, CheckRedirect: noRedirect}
+	urls := make([]string, 0, len(managedExitIPProbeEndpoints))
+	for _, ep := range managedExitIPProbeEndpoints {
+		urls = append(urls, ep.url)
 	}
-	client := http.Client{Transport: c.transport, Timeout: 6 * time.Second, CheckRedirect: noRedirect}
-	req.Close = true
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 128))
-	ip := strings.TrimSpace(string(b))
-	if err != nil || resp.StatusCode != 200 || net.ParseIP(ip).To4() == nil {
-		return "", errors.New("invalid exit response")
-	}
-	return ip, nil
+	return firstExitIP(ctx, urls, exitProbeStagger, func(ctx context.Context, u string) (string, error) {
+		ip, err := fetchExitIP(ctx, client, u)
+		if err == nil && net.ParseIP(ip).To4() == nil {
+			return "", errors.New("invalid exit response")
+		}
+		return ip, err
+	})
 }
 
 type pathStep func(context.Context, int) (int, error)
