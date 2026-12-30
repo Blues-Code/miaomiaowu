@@ -711,7 +711,9 @@ func (m *CoreManager) runLocalCheckupOnce(ctx context.Context) LocalCheckupRepor
 
 	wg.Wait()
 
-	expExit := strings.TrimSpace(expectedExit)
+	m.mu.Lock()
+	expExit := m.cfg.effectiveExpectedExit()
+	m.mu.Unlock()
 	exitMatch := ippure.OK && (expExit == "" || ippure.IP == expExit)
 	killSwitchOK := m.IsRunning() && !st.ExitGuardBlocked && (expExit == "" || exitMatch)
 	exitLabel := "固定家宽"

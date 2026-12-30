@@ -36,7 +36,8 @@ import {
 import { fastNodeName, laneViews, toneOfTrack, type LaneId } from './lanes';
 import { groupByTrack, otherTracksWithResults, TRACK_LABEL, type TrackFilter } from './monitorFilter';
 import { ssfpSwitch } from './ssfpSwitch';
-import { SmartRealmFeatureLockCard, isServicesAllowed } from '../components/ProfileGate';
+import { SmartRealmFeatureLockCard, isProtectionAllowed } from '../components/ProfileGate';
+import { LocalExitCard } from '../components/LocalExitCard';
 
 interface SecurityPageProps {
   state: AgentState | null;
@@ -348,7 +349,9 @@ export function SecurityPage({
   onSelectTab,
   onToast,
 }: SecurityPageProps) {
-  const servicesAllowed = isServicesAllowed(state?.profiles);
+  // 官方订阅看灵域订阅；外部订阅看用户是否在本机选了家宽出口节点（见 LocalExitCard）。
+  const servicesAllowed = isProtectionAllowed(state?.profiles);
+  const isCustomProfile = state?.profiles?.activeKind === 'custom';
   // 3 clean, cohesive top-level tabs: Checkup | Apps & Domains (unified!) | Live Conns & Logs
   const [tab, setTab] = useState<'checkup' | 'traffic' | 'activity'>('checkup');
   const [trafficView, setTrafficView] = useState<'apps' | 'domains' | 'rules'>('apps');
@@ -1434,6 +1437,20 @@ export function SecurityPage({
     return map;
   }, [builtinGroups, monitor.processes, monitor.domains]);
 
+  if (!servicesAllowed && isCustomProfile) {
+    return (
+      <section className="content">
+        <LocalExitCard
+          profiles={state?.profiles}
+          onChanged={onRefreshState}
+          onToast={onToast}
+          onSwitchSmartRealm={onSwitchSmartRealm}
+          switching={switchingProfile}
+        />
+      </section>
+    );
+  }
+
   if (!servicesAllowed) {
     return (
       <SmartRealmFeatureLockCard
@@ -1449,6 +1466,7 @@ export function SecurityPage({
 
   return (
     <section className="content">
+      {isCustomProfile ? <LocalExitCard profiles={state?.profiles} onChanged={onRefreshState} onToast={onToast} /> : null}
       <div className="sec-controls">
         <div className="sec-controls-note">
           {smartDegraded ? <span className="pill pill-amber">订阅里没有极速节点</span> : !builtinOn ? <span className="pill pill-gray">内置内核未启动</span> : null}

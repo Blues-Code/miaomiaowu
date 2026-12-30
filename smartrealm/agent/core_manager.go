@@ -649,7 +649,7 @@ func (m *CoreManager) Status(externalActive bool) coreEngineStatus {
 		ExitGuardProbeMs:   m.exitGuardProbeMs,
 		ExitGuardProbePath: probePath,
 		ExitGuardTarget:    guardTarget,
-		ExpectedExit:       expectedExit,
+		ExpectedExit:       m.cfg.effectiveExpectedExit(),
 		SSFPAvailable:      m.ssfpAvailable,
 		SSFPEnabled:        ssfpOn,
 		SSFPGroup:          ssfpTargetGroupForOS(),
@@ -706,7 +706,7 @@ func (m *CoreManager) SetRoutingSplitConfig(ctx context.Context, next RoutingSpl
 // applyRoutingSplit 保存并生效分流设置。fresh 给出这次新加入固定出口名单的域名来源，
 // 只有网络锁和管理端下发会传；其余新域名一律记为用户手动添加。
 func (m *CoreManager) applyRoutingSplit(ctx context.Context, next RoutingSplitConfig, fresh map[string]DomainOrigin) error {
-	if allowed, why := m.SmartRealmServicesAllowed(); !allowed {
+	if allowed, why := m.ProtectionAllowed(); !allowed {
 		return errors.New(why)
 	}
 	nextDirect := sanitizeCustomDomains(next.DirectDomains)
@@ -836,7 +836,7 @@ func (m *CoreManager) AddAutoHealedGuardDomains(ctx context.Context, hosts []aut
 	if m == nil || len(hosts) == 0 {
 		return nil, nil
 	}
-	if allowed, _ := m.SmartRealmServicesAllowed(); !allowed {
+	if allowed, _ := m.ProtectionAllowed(); !allowed {
 		return nil, nil
 	}
 	m.autoHealMu.Lock()
@@ -2366,6 +2366,7 @@ func (m *CoreManager) rewriteTUNInYAMLLocked(enable bool) error {
 	splitCfg := m.splitCfg
 	blocked := m.exitGuardBlocked
 	isCustom := m.cfg.IsCustomProfileActive()
+	localNode := m.cfg.localExitNode()
 	var customPath string
 	if isCustom {
 		if cp := m.cfg.ActiveCustomProfile(); cp != nil {
@@ -2393,7 +2394,7 @@ func (m *CoreManager) rewriteTUNInYAMLLocked(enable bool) error {
 	}
 	var merged string
 	if isCustom {
-		if merged, err = buildUnmanagedCustomMihomoYAML(string(raw), managedControllerAddr, m.secret, managedMixedPort, enable, allowLAN); err != nil {
+		if merged, err = buildCustomMihomoYAML(string(raw), localNode, managedControllerAddr, m.secret, managedMixedPort, enable, allowLAN, meshRoute, splitCfg, blocked); err != nil {
 			return err
 		}
 	} else {
@@ -2778,9 +2779,8 @@ func (m *CoreManager) MigrateFromExternal(ctx context.Context) error {
 // Fail-closed Kill-Switch: on explicit IP mismatch (immediate) or a lasting outage (see exit_guard.go),
 // switches SR-EXIT-GUARD to REJECT and severs active overseas connections so traffic never leaks.
 func (m *CoreManager) StartExitGuardLoop(ctx context.Context) {
-	if strings.TrimSpace(expectedExit) == "" {
-		return
-	}
+	// 编译期没有写入出口的构建（别人自己编译或用外部订阅）也要启动循环：
+	// 期望出口可能在运行时由用户设置，没有设置时每一轮 triggerExitGuardProbe 会直接返回。
 	go func() {
 		// Brief grace period on cold boot so Mihomo finishes initial url-test
 		select {
@@ -2845,7 +2845,11 @@ func (m *CoreManager) TriggerExitGuardProbeManual(ctx context.Context) (string, 
 func (m *CoreManager) triggerExitGuardProbe(ctx context.Context, manual bool) (string, bool) {
 	m.probeMu.Lock()
 	defer m.probeMu.Unlock()
-	if m.IsCustomProfileActive() || !m.HasSmartRealmSubscription() {
+	m.mu.Lock()
+	local := m.cfg.LocalExitActive()
+	exp := m.cfg.effectiveExpectedExit()
+	m.mu.Unlock()
+	if (m.IsCustomProfileActive() && !local) || (!m.IsCustomProfileActive() && !m.HasSmartRealmSubscription()) {
 		m.mu.Lock()
 		m.exitGuardBlocked = false
 		m.exitGuardReason = ""
@@ -2853,10 +2857,13 @@ func (m *CoreManager) triggerExitGuardProbe(ctx context.Context, manual bool) (s
 		m.mu.Unlock()
 		return "", false
 	}
-	exp := strings.TrimSpace(expectedExit)
 	// 正在换内核时没有内核可测，测了只会误报出口熔断。
-	if exp == "" || !m.IsRunning() || m.IsReloadingTUN() {
+	if !m.IsRunning() || m.IsReloadingTUN() || (exp == "" && !local) {
 		return "", false
+	}
+	if exp == "" {
+		// 用户没填期望出口：第一次探测成功时记下观测到的 IP，之后以它为准。
+		return m.adoptLocalExitIP(ctx)
 	}
 	m.refreshActiveExitNode(ctx)
 	probePath := m.desiredActiveExitGroup()

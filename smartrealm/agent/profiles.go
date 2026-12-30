@@ -51,6 +51,11 @@ type ProfilesSnapshot struct {
 	SmartRealmError      string                `json:"smartRealmError,omitempty"`
 	ServicesAllowed      bool                  `json:"servicesAllowed"`
 	ServicesBlockWhy     string                `json:"servicesBlockWhy,omitempty"`
+	// 分流、应用锁定、熔断是否可用：官方订阅看灵域订阅，外部订阅看是否选了本机家宽出口（local_exit.go）。
+	ProtectionAllowed    bool                  `json:"protectionAllowed"`
+	ProtectionBlockWhy   string                `json:"protectionBlockWhy,omitempty"`
+	LocalExit            *LocalExitConfig      `json:"localExit,omitempty"`
+	LocalExitNodes       []string              `json:"localExitNodes,omitempty"` // 当前外部订阅里可选的节点
 	RemoteAllowed        bool                  `json:"remoteAllowed"`
 	RemoteUsingCustom    bool                  `json:"remoteUsingCustom,omitempty"`
 	CustomRemoteRelayURL string                `json:"customRemoteRelayUrl,omitempty"`
@@ -184,6 +189,24 @@ func (m *CoreManager) SmartRealmServicesAllowed() (bool, string) {
 		return false, "当前账号尚未分配有效灵域订阅：依托灵域服务器资源的功能暂不可用，待分配订阅后将自动拉取并解锁。"
 	}
 	return true, ""
+}
+
+// ProtectionAllowed 决定分流、应用锁定、域名名单、出口熔断是否可用。
+// 官方订阅沿用 SmartRealmServicesAllowed；外部订阅只要用户在本机选了家宽出口节点（local_exit.go）就放行，
+// 这些能力全在本机运行，不占用灵域服务器，所以不再要求灵域订阅。
+func (m *CoreManager) ProtectionAllowed() (bool, string) {
+	if m != nil && m.cfg != nil {
+		m.mu.Lock()
+		local := m.cfg.LocalExitActive()
+		m.mu.Unlock()
+		if local {
+			return true, ""
+		}
+		if m.IsCustomProfileActive() {
+			return false, "当前使用外部订阅：先在「安全」页选一个节点作为固定家宽出口，即可启用分流、应用锁定和出口熔断。"
+		}
+	}
+	return m.SmartRealmServicesAllowed()
 }
 
 // RemoteServiceAllowed allows Remote Control either via SmartRealm official relay (for active SmartRealm subscribers)
@@ -553,6 +576,8 @@ func (m *CoreManager) ProfilesSnapshot() ProfilesSnapshot {
 		}
 	}
 	allowed, blockWhy := m.SmartRealmServicesAllowed()
+	protAllowed, protWhy := m.ProtectionAllowed()
+	localExit, localNodes := m.localExitSnapshot()
 	remoteAllowed, remoteCustom, _ := m.RemoteServiceAllowed()
 	meshAllowed, meshCustom, _ := m.MeshServiceAllowed()
 
@@ -592,6 +617,10 @@ func (m *CoreManager) ProfilesSnapshot() ProfilesSnapshot {
 		SmartRealmError:      srErr,
 		ServicesAllowed:      allowed,
 		ServicesBlockWhy:     blockWhy,
+		ProtectionAllowed:    protAllowed,
+		ProtectionBlockWhy:   protWhy,
+		LocalExit:            localExit,
+		LocalExitNodes:       localNodes,
 		RemoteAllowed:        remoteAllowed,
 		RemoteUsingCustom:    remoteCustom,
 		CustomRemoteRelayURL: cRemURL,
@@ -612,9 +641,10 @@ func (m *CoreManager) buildProfileConfig(raw string, isCustom bool) (string, err
 	meshRoute := m.meshRouteOn
 	splitCfg := m.splitCfg
 	blocked := m.exitGuardBlocked
+	localNode := m.cfg.localExitNode()
 	m.mu.Unlock()
 	if isCustom {
-		return buildUnmanagedCustomMihomoYAML(raw, managedControllerAddr, m.secret, managedMixedPort, tunEnabled, allowLan)
+		return buildCustomMihomoYAML(raw, localNode, managedControllerAddr, m.secret, managedMixedPort, tunEnabled, allowLan, meshRoute, splitCfg, blocked)
 	}
 	return buildManagedMihomoYAMLFull(raw, managedControllerAddr, m.secret, managedMixedPort, tunEnabled, allowLan, meshRoute, splitCfg, blocked), nil
 }

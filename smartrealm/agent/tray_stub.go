@@ -142,6 +142,7 @@ type trayCallbacks struct {
 	GetProfiles            func() ProfilesSnapshot
 	OnImportProfile        func(ctx context.Context, name, subURL, rawYAML string, activate bool) (SubscriptionProfile, error)
 	OnSwitchProfile        func(ctx context.Context, id string) error
+	OnSetLocalExit         func(ctx context.Context, in LocalExitConfig) error
 	OnRefreshProfile       func(ctx context.Context, id string) (SubscriptionProfile, error)
 	OnDeleteProfile        func(ctx context.Context, id string) error
 	OnSelectProfileGroup   func(group string)

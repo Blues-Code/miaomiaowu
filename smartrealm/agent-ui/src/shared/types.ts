@@ -362,6 +362,14 @@ export interface SubscriptionProfile {
   lastError?: string;
 }
 
+/** 外部订阅下用户自选的固定家宽出口（后端 LocalExitConfig）。 */
+export interface LocalExitSetting {
+  enabled: boolean;
+  node?: string;
+  /** 留空表示还没确认，第一次探测成功后由客户端自动记下。 */
+  expectedIp?: string;
+}
+
 export interface ProfilesSnapshot {
   activeId: string;
   activeKind: 'smartrealm' | 'custom' | string;
@@ -373,6 +381,12 @@ export interface ProfilesSnapshot {
   smartRealmError?: string;
   servicesAllowed: boolean;
   servicesBlockWhy?: string;
+  /** 分流、应用锁定、出口熔断是否可用：官方订阅看灵域订阅，外部订阅看是否选了本机家宽出口。 */
+  protectionAllowed?: boolean;
+  protectionBlockWhy?: string;
+  localExit?: LocalExitSetting;
+  /** 当前外部订阅里可选作家宽出口的节点名。 */
+  localExitNodes?: string[];
   remoteAllowed?: boolean;
   remoteUsingCustom?: boolean;
   customRemoteRelayUrl?: string;

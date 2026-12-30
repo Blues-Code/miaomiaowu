@@ -440,6 +440,8 @@ type AgentConfig struct {
 	SubLoadedRevision      string                `json:"subLoadedRevision,omitempty"`
 	ActiveProfileID        string                `json:"activeProfileId,omitempty"`
 	CustomProfiles         []SubscriptionProfile `json:"customProfiles,omitempty"`
+	// 外部订阅下用户自选的固定家宽出口，见 local_exit.go。nil 表示没设，生成的配置与以前逐字一致。
+	LocalExit              *LocalExitConfig      `json:"localExit,omitempty"`
 	ManagedEnabled         bool                  `json:"managedEnabled,omitempty"`
 	ManagedSecret          string `json:"managedSecret,omitempty"`
 	ManagedTUN             bool   `json:"managedTun,omitempty"`
@@ -3074,7 +3076,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			os.Exit(0)
 		},
 		OnProbeExitGuard: func() {
-			if allowed, _ := coreMgr.SmartRealmServicesAllowed(); !allowed {
+			if allowed, _ := coreMgr.ProtectionAllowed(); !allowed {
 				return
 			}
 			pCtx, cancel := context.WithTimeout(ctx, exitProbeTimeout+5*time.Second)
@@ -3170,6 +3172,11 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			iCtx, cancel := context.WithTimeout(reqCtx, 25*time.Second)
 			defer cancel()
 			return coreMgr.ImportCustomProfile(iCtx, name, subURL, rawYAML, activate)
+		},
+		OnSetLocalExit: func(reqCtx context.Context, in LocalExitConfig) error {
+			sCtx, cancel := context.WithTimeout(reqCtx, 25*time.Second)
+			defer cancel()
+			return coreMgr.SetLocalExit(sCtx, in)
 		},
 		OnSwitchProfile: func(reqCtx context.Context, id string) error {
 			sCtx, cancel := context.WithTimeout(reqCtx, 25*time.Second)

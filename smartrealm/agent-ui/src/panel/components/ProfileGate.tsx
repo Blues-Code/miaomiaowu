@@ -23,6 +23,13 @@ export function isServicesAllowed(profiles?: ProfilesSnapshot): boolean {
   return profiles.activeKind !== 'custom';
 }
 
+/** 分流、应用锁定、熔断页面是否可用；老后端没有这个字段时退回 servicesAllowed。 */
+export function isProtectionAllowed(profiles?: ProfilesSnapshot): boolean {
+  if (!profiles) return true;
+  if (typeof profiles.protectionAllowed === 'boolean') return profiles.protectionAllowed;
+  return isServicesAllowed(profiles);
+}
+
 export function isRemoteAllowed(profiles?: ProfilesSnapshot): boolean {
   if (!profiles) return true;
   if (typeof profiles.remoteAllowed === 'boolean') return profiles.remoteAllowed;

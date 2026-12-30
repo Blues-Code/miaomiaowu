@@ -208,6 +208,7 @@ type trayCallbacks struct {
 	GetProfiles            func() ProfilesSnapshot
 	OnImportProfile        func(ctx context.Context, name, subURL, rawYAML string, activate bool) (SubscriptionProfile, error)
 	OnSwitchProfile        func(ctx context.Context, id string) error
+	OnSetLocalExit         func(ctx context.Context, in LocalExitConfig) error
 	OnRefreshProfile       func(ctx context.Context, id string) (SubscriptionProfile, error)
 	OnDeleteProfile        func(ctx context.Context, id string) error
 	OnSelectProfileGroup   func(group string)
@@ -2930,6 +2931,32 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			return
 		}
 		if err := cb.OnSwitchProfile(r.Context(), req.ID); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		var snap ProfilesSnapshot
+		if cb.GetProfiles != nil {
+			snap = cb.GetProfiles()
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "profiles": snap})
+	})
+
+	// 外部订阅下选择（或关闭）固定家宽出口节点，见 local_exit.go。
+	mux.HandleFunc("/api/local-exit", func(w http.ResponseWriter, r *http.Request) {
+		if !checkTok(r) || r.Method != http.MethodPost {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		var req LocalExitConfig
+		if cb.OnSetLocalExit == nil || json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req) != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "请求参数格式无效"})
+			return
+		}
+		if err := cb.OnSetLocalExit(r.Context(), req); err != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
 			return
