@@ -146,6 +146,8 @@ type trayCallbacks struct {
 	OnConfigSelfHostedMesh func(ctx context.Context, controlURL, authKey string, keepKey, testOnly, resetState bool) (latencyMs int, err error)
 	OnStopCore          func()
 	OnMigrateCore       func()
+	OnCheckCoreUpdate   func()
+	OnApplyCoreUpdate   func()
 	OnToggleSysProxy    func()
 	OnToggleTUN         func()
 	OnToggleAllowLAN    func()

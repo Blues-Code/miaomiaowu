@@ -83,6 +83,23 @@ func wipePrivilegedEngineHome() {}
 
 func (m *CoreManager) ensureProtectedEngine(context.Context) error { return nil }
 
+func (m *CoreManager) enginePath() string { return m.binaryPath() }
+
+func (m *CoreManager) engineHome() string { return m.coreDir() }
+
+func (m *CoreManager) engineTool(ctx context.Context, engine string, args ...string) *exec.Cmd {
+	return exec.CommandContext(ctx, engine, args...)
+}
+
+// coreUpdateBlocked tells the user what to do before the engine can be replaced, "" if nothing: TUN mode with an
+// engine authorized by an older version only works with exactly that file.
+func (m *CoreManager) coreUpdateBlocked(tun bool) string {
+	if tun && !tunUsesDescriptor() && m.legacySetuidCore() != "" {
+		return "TUN 还在使用旧版授权，请先关闭 TUN 再重新打开一次，之后就能更新内核"
+	}
+	return ""
+}
+
 // legacySetuidCore returns an engine authorized by an older version, or "". One in the user's directory is
 // itself root-owned, so it cannot have been modified since without losing setuid.
 func (m *CoreManager) legacySetuidCore() string {

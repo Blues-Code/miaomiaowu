@@ -23,6 +23,13 @@ import (
 
 const (
 	managedCtrlPort       = 28932
+	// maxSubscriptionBytes: larger ones are refused, never cut off.
+	maxSubscriptionBytes       = 4 << 20
+	maxCustomSubscriptionBytes = 8 << 20
+	// coreLogLevelLine: at "info" the engine writes every visited domain and the program behind it to disk.
+	coreLogLevelLine = "log-level: warning\n"
+	// coreRestartTimeout covers waiting for another start in progress, the start itself and a possible retry.
+	coreRestartTimeout    = 60 * time.Second
 	managedControllerAddr = "127.0.0.1:28932"
 	managedMixedPort      = 28933
 	managedControllerURL  = "http://" + managedControllerAddr
@@ -69,10 +76,13 @@ type coreEngineStatus struct {
 	AppRuleCount       int                  `json:"appRuleCount,omitempty"`
 	IPPure             *IPPureResult        `json:"ippure,omitempty"`
 	Conflicts          *ProxyConflictReport `json:"conflicts,omitempty"`
+	Update             coreUpdateStatus     `json:"update"`
 }
 
 type CoreManager struct {
 	mu               sync.Mutex
+	startMu          sync.Mutex // held while the engine is started or replaced, see lockStart
+	updMu            sync.Mutex // held while an engine update is prepared or applied
 	yamlMu           sync.Mutex
 	probeMu          sync.Mutex
 	sampleMu         sync.Mutex
@@ -136,6 +146,9 @@ type CoreManager struct {
 	ctrlURL          string
 	detached         bool
 	stopCh           chan struct{}
+	exited           chan struct{} // closed when the current engine process has ended
+	stopSeq          int           // number of deliberate stops
+	coreUpd          coreUpdateStatus
 	monitor          *TrafficMonitor
 	extClashURL      string
 	extClashSecret   string
@@ -332,18 +345,18 @@ func (m *CoreManager) startAdoptedWatchdog(stopCh chan struct{}) {
 				continue
 			}
 			m.mu.Lock()
-			if m.detached || m.cmd != nil || !m.cfg.ManagedEnabled {
+			if m.detached || !m.running || m.cmd != nil || !m.cfg.ManagedEnabled {
 				m.mu.Unlock()
 				return
 			}
 			m.running = false
 			m.mu.Unlock()
 			log.Printf("core: adopted mihomo exited unexpectedly — auto-restarting to protect exit IP ...")
-			rCtx, rCancel := context.WithTimeout(context.Background(), 20*time.Second)
+			rCtx, rCancel := context.WithTimeout(context.Background(), coreRestartTimeout)
 			if rerr := m.Start(rCtx); rerr != nil {
 				log.Printf("core: adopted mihomo auto-restart failed: %v", rerr)
 				if wasTun {
-					setSystemTUNDNS(false)
+					osSetTUNDNS(false)
 				}
 			}
 			rCancel()
@@ -397,7 +410,7 @@ func (m *CoreManager) AdoptIfRunning(ctx context.Context) bool {
 		}
 		m.yamlMu.Unlock()
 		if tunOn {
-			setSystemTUNDNS(true)
+			osSetTUNDNS(true)
 		}
 		m.startAdoptedWatchdog(stopCh)
 		log.Printf("core: adopted live built-in mihomo in unmanaged custom profile mode (zero SmartRealm rules)")
@@ -472,7 +485,7 @@ func (m *CoreManager) AdoptIfRunning(ctx context.Context) bool {
 		m.refreshActiveExitNode(ctx)
 	}
 	if tunOn {
-		setSystemTUNDNS(true)
+		osSetTUNDNS(true)
 	}
 	m.startAdoptedWatchdog(stopCh)
 	log.Printf("core: adopted live built-in mihomo after hot-upgrade (zero network drop, guard=%s)", wantGuard)
@@ -572,7 +585,12 @@ func (m *CoreManager) Status(externalActive bool) coreEngineStatus {
 	if m.exitGuardBlocked {
 		guardTarget = "REJECT"
 	}
+	update := m.coreUpd
+	if update.Available != "" {
+		update.Blocked = m.coreUpdateBlocked(m.tunOn)
+	}
 	return coreEngineStatus{
+		Update:             update,
 		Mode:               mode,
 		CoreInstalled:      m.IsInstalled(),
 		CoreRunning:        effectiveRunning,
@@ -944,7 +962,7 @@ func directCoreHTTPClient(timeout time.Duration) *http.Client {
 }
 
 // EnsureBinary downloads the managed mihomo binary if not already present, verified against the offline
-// Ed25519-signed core manifest. Already installed cores are left alone.
+// Ed25519-signed core manifest. Already installed cores are left alone, see PrepareCoreUpdate for newer ones.
 func (m *CoreManager) EnsureBinary(ctx context.Context) error {
 	if m.IsInstalled() {
 		return nil
@@ -972,13 +990,22 @@ func (m *CoreManager) EnsureBinary(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	defer m.refreshCoreVersion()
 	install := func(asset, destPath string, perm os.FileMode) error {
+		gz, err := manifest.assetSum(asset)
+		if err != nil {
+			return err
+		}
 		raw, err := manifest.fetchAsset(ctx, client, asset)
 		if err != nil {
 			return err
 		}
 		if err := writeCoreFileAtomic(destPath, raw, perm); err != nil {
 			return fmt.Errorf("写入 %s 失败: %w", asset, err)
+		}
+		a := coreAsset{name: asset, path: destPath, perm: perm}
+		if err := writeCoreRecord(a.installRecord(), coreRecord{Gz: gz, Raw: sha256Hex(raw)}); err != nil {
+			log.Printf("core: %v", err)
 		}
 		log.Printf("core: installed signature-verified %s", filepath.Base(destPath))
 		return nil
@@ -1108,8 +1135,12 @@ func (m *CoreManager) SyncSubscription(ctx context.Context, overrideURL string) 
 					lastErr = fmt.Errorf("拉取订阅配置失败: %w", err)
 					continue
 				}
-				body, rerr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+				body, rerr := io.ReadAll(io.LimitReader(resp.Body, maxSubscriptionBytes+1))
 				resp.Body.Close()
+				if len(body) > maxSubscriptionBytes {
+					lastErr = fmt.Errorf("订阅内容超过 %d MB，未使用", maxSubscriptionBytes>>20)
+					continue
+				}
 				if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 					gotAuthRejected = true
 					lastErr = fmt.Errorf("拉取订阅配置返回 HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
@@ -1169,15 +1200,7 @@ func (m *CoreManager) SyncSubscription(ctx context.Context, overrideURL string) 
 	}
 	text := string(raw)
 
-	// Always cache raw SmartRealm YAML for fast switching back from custom profiles
-	_ = os.MkdirAll(m.profilesDir(), 0o700)
-	_ = os.WriteFile(m.smartRealmRawYAMLPath(), []byte(text), 0o600)
 	m.mu.Lock()
-	m.smartRealmNodeCount = countYAMLProxies(text)
-	m.smartRealmUpdatedAt = time.Now().Unix()
-	m.smartRealmSubState = "ready"
-	m.smartRealmSubErr = ""
-	m.smartRealmSubMissing = false
 	customActive := m.cfg.IsCustomProfileActive()
 	tunEnabled := m.tunOn
 	allowLan := m.allowLanOn
@@ -1186,31 +1209,50 @@ func (m *CoreManager) SyncSubscription(ctx context.Context, overrideURL string) 
 	blocked := m.exitGuardBlocked
 	m.mu.Unlock()
 
+	// Check before anything on disk is replaced: with a broken subscription the last good one stays in use.
+	merged := buildManagedMihomoYAMLFull(text, managedControllerAddr, m.secret, managedMixedPort, tunEnabled, allowLan, meshRoute, splitCfg, blocked)
+	if err := m.validateConfig(merged); err != nil {
+		err = fmt.Errorf("新订阅没有启用：%w", err)
+		m.mu.Lock()
+		m.smartRealmSubErr = err.Error()
+		m.mu.Unlock()
+		return err
+	}
+
+	// Always cache raw SmartRealm YAML for fast switching back from custom profiles
+	_ = os.MkdirAll(m.profilesDir(), 0o700)
+	if err := writeCoreFileAtomic(m.smartRealmRawYAMLPath(), raw, 0o600); err != nil {
+		return fmt.Errorf("保存订阅失败: %w", err)
+	}
+	m.mu.Lock()
+	m.smartRealmNodeCount = countYAMLProxies(text)
+	m.smartRealmUpdatedAt = time.Now().Unix()
+	m.smartRealmSubState = "ready"
+	m.smartRealmSubErr = ""
+	m.smartRealmSubMissing = false
+	m.mu.Unlock()
+
 	// Never overwrite the active custom third-party config.yaml when user is using an external subscription!
 	if customActive {
 		log.Printf("core: cached SmartRealm subscription update in background without touching active custom profile")
 		return nil
 	}
 
-	merged := buildManagedMihomoYAMLFull(text, managedControllerAddr, m.secret, managedMixedPort, tunEnabled, allowLan, meshRoute, splitCfg, blocked)
-	m.yamlMu.Lock()
-	err := func() error {
-		if err := os.MkdirAll(m.coreDir(), 0o700); err != nil {
-			return err
-		}
-		tmp := m.configYAMLPath() + ".tmp"
-		if err := os.WriteFile(tmp, []byte(merged), 0o600); err != nil {
-			return err
-		}
-		return os.Rename(tmp, m.configYAMLPath())
-	}()
-	m.yamlMu.Unlock()
-	if err != nil {
+	if err := m.writeConfigYAML(merged); err != nil {
 		return err
 	}
 	m.detectSSFPAvailability(merged)
 	log.Printf("core: synced subscription profile (%d bytes, tun=%v)", len(merged), tunEnabled)
 	return nil
+}
+
+func (m *CoreManager) writeConfigYAML(yaml string) error {
+	m.yamlMu.Lock()
+	defer m.yamlMu.Unlock()
+	if err := os.MkdirAll(m.coreDir(), 0o700); err != nil {
+		return err
+	}
+	return writeCoreFileAtomic(m.configYAMLPath(), []byte(yaml), 0o600)
 }
 
 // managedWebRTCStunHosts lists public STUN hosts used by WebRTC NAT traversal.
@@ -1560,6 +1602,7 @@ func buildManagedMihomoYAMLFull(raw, ctrlAddr, secret string, mixedPort int, tun
 				strings.HasPrefix(lower, "secret:") ||
 				strings.HasPrefix(lower, "allow-lan:") ||
 				strings.HasPrefix(lower, "ipv6:") ||
+				strings.HasPrefix(lower, "log-level:") ||
 				strings.HasPrefix(lower, "find-process-mode:") {
 				continue
 			}
@@ -1735,6 +1778,7 @@ func buildManagedMihomoYAMLFull(raw, ctrlAddr, secret string, mixedPort int, tun
 	}
 	b.WriteString("ipv6: false\n")
 	b.WriteString("find-process-mode: strict\n")
+	b.WriteString(coreLogLevelLine)
 	b.WriteString("sniffer:\n")
 	b.WriteString("  enable: true\n")
 	b.WriteString("  parse-pure-ip: true\n")
@@ -1797,22 +1841,72 @@ func buildManagedMihomoYAMLFull(raw, ctrlAddr, secret string, mixedPort int, tun
 
 // Start launches the managed mihomo subprocess and enables OS system proxy (unless TUN is active or disabled).
 func (m *CoreManager) Start(ctx context.Context) error {
+	stops := m.stopCount()
+	if err := m.lockStart(ctx); err != nil {
+		return err
+	}
+	defer m.startMu.Unlock()
+	m.mu.Lock()
+	running := m.running
+	m.mu.Unlock()
+	if running {
+		return nil
+	}
+	err := m.startLocked(ctx, stops)
+	if err != nil && !errors.Is(err, errCoreStopped) {
+		m.setError(err)
+	}
+	return err
+}
+
+var errNoLocalConfig = errors.New("本机还没有订阅配置")
+
+// prepareSmartRealmConfig makes sure there is a config.yaml the engine accepts, downloading the subscription
+// again if there is none or if it is broken.
+func (m *CoreManager) prepareSmartRealmConfig(ctx context.Context) error {
+	err := errNoLocalConfig
+	if existing, rerr := os.ReadFile(m.configYAMLPath()); rerr == nil && len(existing) >= 128 && isSmartRealmYAML(string(existing)) {
+		// Upgrade existing on-disk config.yaml with latest SmartRealm managed rules (e.g. DIRECT mesh bypass).
+		m.mu.Lock()
+		tunCur := m.tunOn
+		m.mu.Unlock()
+		_ = m.rewriteTUNInYAML(tunCur)
+		current, rerr := os.ReadFile(m.configYAMLPath())
+		if rerr != nil {
+			return rerr
+		}
+		err = m.validateConfig(string(current))
+	} else if cached, rerr := os.ReadFile(m.smartRealmRawYAMLPath()); rerr == nil && len(cached) > 128 {
+		_, err = m.writeActiveProfileConfig(string(cached), false)
+	}
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, errNoLocalConfig) {
+		log.Printf("core: %v — downloading the subscription again", err)
+	}
+	if serr := m.SyncSubscription(ctx, ""); serr != nil {
+		if errors.Is(err, errNoLocalConfig) {
+			return serr
+		}
+		return fmt.Errorf("%w（重新下载订阅也没有成功：%v）", err, serr)
+	}
+	return nil
+}
+
+func (m *CoreManager) startLocked(ctx context.Context, stops int) error {
 	m.setError(nil)
 	if err := m.EnsureBinary(ctx); err != nil {
-		m.setError(err)
 		return err
 	}
 	if err := m.ensureProtectedEngine(ctx); err != nil {
-		m.setError(err)
 		return err
 	}
 	isCustom := m.IsCustomProfileActive()
 	if isCustom {
 		cp := m.cfg.ActiveCustomProfile()
 		if cp == nil {
-			err := errors.New("当前选中的外部订阅不存在")
-			m.setError(err)
-			return err
+			return errors.New("当前选中的外部订阅不存在")
 		}
 		rawBytes, rerr := os.ReadFile(m.customRawYAMLPath(cp.ID))
 		if rerr != nil {
@@ -1827,42 +1921,16 @@ func (m *CoreManager) Start(ctx context.Context) error {
 			}
 		}
 		if rerr != nil {
-			m.setError(rerr)
 			return fmt.Errorf("读取外部订阅配置失败: %w", rerr)
 		}
 		if _, werr := m.writeActiveProfileConfig(string(rawBytes), true); werr != nil {
-			m.setError(werr)
 			return werr
 		}
-	} else {
-		needSync := false
-		if rawExisting, err := os.ReadFile(m.configYAMLPath()); err != nil || len(rawExisting) < 128 || !isSmartRealmYAML(string(rawExisting)) {
-			needSync = true
-		}
-		if needSync {
-			if rawCached, err := os.ReadFile(m.smartRealmRawYAMLPath()); err == nil && len(rawCached) > 128 {
-				if _, werr := m.writeActiveProfileConfig(string(rawCached), false); werr != nil {
-					m.setError(werr)
-					return werr
-				}
-			} else if err := m.SyncSubscription(ctx, ""); err != nil {
-				m.setError(err)
-				return err
-			}
-		} else {
-			// Upgrade existing on-disk config.yaml with latest SmartRealm managed rules (e.g. DIRECT mesh bypass).
-			m.mu.Lock()
-			tunCur := m.tunOn
-			m.mu.Unlock()
-			_ = m.rewriteTUNInYAML(tunCur)
-		}
+	} else if err := m.prepareSmartRealmConfig(ctx); err != nil {
+		return err
 	}
 
 	m.mu.Lock()
-	if m.running {
-		m.mu.Unlock()
-		return nil
-	}
 	tunEnabled := m.tunOn
 	m.mu.Unlock()
 
@@ -1881,22 +1949,7 @@ func (m *CoreManager) Start(ctx context.Context) error {
 		}
 	}
 
-	if err := m.spawnProcess(); err != nil {
-		m.setError(err)
-		return err
-	}
-
-	// Wait up to 15s for managed controller to respond
-	deadline := time.Now().Add(15 * time.Second)
-	ready := false
-	for time.Now().Before(deadline) {
-		if clashControllerAlive(ctx, managedControllerURL, m.secret) {
-			ready = true
-			break
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-	if !ready {
+	if err := m.launchEngine(ctx, stops); err != nil {
 		m.mu.Lock()
 		managed := m.cfg.ManagedEnabled
 		m.mu.Unlock()
@@ -1906,8 +1959,6 @@ func (m *CoreManager) Start(ctx context.Context) error {
 		} else {
 			m.Stop()
 		}
-		err := errors.New("内置代理内核启动超时，请查看运行日志")
-		m.setError(err)
 		return err
 	}
 
@@ -1915,8 +1966,8 @@ func (m *CoreManager) Start(ctx context.Context) error {
 	// so closing v2rayN never leaves built-in Mihomo running with neither System Proxy nor TUN active.
 	wantSysProxy := !m.cfg.DisableManagedSysProxy || !tunEnabled
 	if wantSysProxy {
-		if err := setSystemProxy(true, "127.0.0.1", managedMixedPort); err != nil {
-			log.Printf("core: setSystemProxy(true) warning: %v", err)
+		if err := osSetSystemProxy(true, "127.0.0.1", managedMixedPort); err != nil {
+			log.Printf("core: osSetSystemProxy(true) warning: %v", err)
 		} else {
 			m.mu.Lock()
 			m.sysProxyOn = true
@@ -1926,7 +1977,7 @@ func (m *CoreManager) Start(ctx context.Context) error {
 	}
 
 	if tunEnabled {
-		setSystemTUNDNS(true)
+		osSetTUNDNS(true)
 	}
 	if !isCustom {
 		if raw, rerr := os.ReadFile(m.configYAMLPath()); rerr == nil {
@@ -1935,17 +1986,28 @@ func (m *CoreManager) Start(ctx context.Context) error {
 		_ = m.reapplyExitGroups(ctx)
 	}
 	m.mu.Lock()
-	m.cfg.ManagedEnabled = true
+	stopped := m.stopSeq != stops
+	if !stopped {
+		m.cfg.ManagedEnabled = true
+	}
 	m.mu.Unlock()
+	if stopped { // stopped by the user in this very moment: take the settings made above back as well
+		m.Stop()
+		return errCoreStopped
+	}
 	_ = saveConfig(m.cfgPath, m.cfg)
 	log.Printf("core: built-in mihomo started (controller=%s mixed=%d sysProxy=%v tun=%v)",
 		managedControllerAddr, managedMixedPort, m.sysProxyOn, tunEnabled)
 	return nil
 }
 
-func (m *CoreManager) spawnProcess() error {
+// spawnProcess starts the engine unless it has been stopped on purpose since stops was read. Caller holds startMu.
+func (m *CoreManager) spawnProcess(stops int) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.stopSeq != stops {
+		return errCoreStopped
+	}
 
 	if err := os.MkdirAll(m.coreDir(), 0o700); err != nil {
 		return err
@@ -1959,7 +2021,7 @@ func (m *CoreManager) spawnProcess() error {
 	if err != nil {
 		return fmt.Errorf("准备内置内核启动参数失败: %w", err)
 	}
-	logF, err := os.OpenFile(m.logFilePath(), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	logF, err := m.openCoreLog()
 	if err != nil {
 		return err
 	}
@@ -1987,7 +2049,8 @@ func (m *CoreManager) spawnProcess() error {
 	}
 	_ = os.WriteFile(m.pidFilePath(), []byte(fmt.Sprintf("%d", cmd.Process.Pid)), 0o600)
 
-	stopCh := make(chan struct{})
+	stopCh, exited := make(chan struct{}), make(chan struct{})
+	m.exited = exited
 	m.detached = false
 	m.cmd = cmd
 	m.running = true
@@ -2017,6 +2080,7 @@ func (m *CoreManager) spawnProcess() error {
 		m.crashCount++
 		attempt := m.crashCount
 		m.mu.Unlock()
+		close(exited)
 		if !wasExpected && managed {
 			const maxAutoRestarts = 8
 			if attempt > maxAutoRestarts {
@@ -2024,7 +2088,7 @@ func (m *CoreManager) spawnProcess() error {
 				m.setError(msg)
 				log.Printf("core: %v", msg)
 				if wasTun {
-					setSystemTUNDNS(false)
+					osSetTUNDNS(false)
 				}
 				return
 			}
@@ -2044,12 +2108,12 @@ func (m *CoreManager) spawnProcess() error {
 				if !stillManaged || alreadyRunning {
 					return
 				}
-				rCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				rCtx, cancel := context.WithTimeout(context.Background(), coreRestartTimeout)
 				defer cancel()
 				if rerr := m.Start(rCtx); rerr != nil {
 					log.Printf("core: auto-restart attempt %d failed: %v", attempt, rerr)
 					if wasTun {
-						setSystemTUNDNS(false)
+						osSetTUNDNS(false)
 					}
 				}
 			}()
@@ -2067,6 +2131,7 @@ func (m *CoreManager) stopProcessOnly() {
 	}
 	cmd := m.cmd
 	stopCh := m.stopCh
+	exited := m.exited
 	m.cmd = nil
 	m.running = false
 	m.stopCh = nil
@@ -2079,8 +2144,16 @@ func (m *CoreManager) stopProcessOnly() {
 			close(stopCh)
 		}
 	}
+	m.killEngine(cmd, exited)
+}
+
+func (m *CoreManager) killEngine(cmd *exec.Cmd, exited <-chan struct{}) {
 	if cmd != nil && cmd.Process != nil {
 		_ = cmd.Process.Kill()
+		select { // its ports and, on Windows, its files are only free afterwards
+		case <-exited:
+		case <-time.After(3 * time.Second):
+		}
 	} else {
 		m.killRecordedCore()
 	}
@@ -2098,8 +2171,10 @@ func (m *CoreManager) Stop() {
 		log.Printf("core: skipping Stop() — built-in mihomo is detached for zero-drop hot-upgrade")
 		return
 	}
+	m.stopSeq++
 	cmd := m.cmd
 	stopCh := m.stopCh
+	exited := m.exited
 	wasSysProxy := m.sysProxyOn
 	wasTun := m.tunOn
 	m.cmd = nil
@@ -2115,17 +2190,12 @@ func (m *CoreManager) Stop() {
 			close(stopCh)
 		}
 	}
-	if cmd != nil && cmd.Process != nil {
-		_ = cmd.Process.Kill()
-	} else {
-		m.killRecordedCore()
-	}
-	_ = os.Remove(m.pidFilePath())
+	m.killEngine(cmd, exited)
 	if wasTun {
-		setSystemTUNDNS(false)
+		osSetTUNDNS(false)
 	}
 	if wasSysProxy {
-		if err := setSystemProxy(false, "", 0); err != nil {
+		if err := osSetSystemProxy(false, "", 0); err != nil {
 			log.Printf("core: restore system proxy warning: %v", err)
 		}
 	}
@@ -2143,7 +2213,7 @@ func (m *CoreManager) DisableAndStop() {
 
 func (m *CoreManager) SetSystemProxy(enable bool) error {
 	if enable {
-		if err := setSystemProxy(true, "127.0.0.1", managedMixedPort); err != nil {
+		if err := osSetSystemProxy(true, "127.0.0.1", managedMixedPort); err != nil {
 			return err
 		}
 		m.mu.Lock()
@@ -2151,7 +2221,7 @@ func (m *CoreManager) SetSystemProxy(enable bool) error {
 		m.cfg.DisableManagedSysProxy = false
 		m.mu.Unlock()
 	} else {
-		if err := setSystemProxy(false, "", 0); err != nil {
+		if err := osSetSystemProxy(false, "", 0); err != nil {
 			return err
 		}
 		m.mu.Lock()
@@ -2307,9 +2377,17 @@ func (m *CoreManager) StartLocalDNSWatchLoop(ctx context.Context) {
 	}()
 }
 
-// reloadProcessForTUN restarts only the Mihomo subprocess in-place for a TUN toggle
+// restartEngine restarts only the Mihomo subprocess in-place, for a TUN toggle or an engine update,
 // while preserving coreRunning=true, OS System Proxy, and IPPure cache so the UI never flickers offline.
-func (m *CoreManager) reloadProcessForTUN(ctx context.Context, enable bool) error {
+func (m *CoreManager) restartEngine(ctx context.Context, stops int, tun bool) error {
+	if err := m.lockStart(ctx); err != nil {
+		return err
+	}
+	defer m.startMu.Unlock()
+	return m.restartEngineLocked(ctx, stops, tun)
+}
+
+func (m *CoreManager) restartEngineLocked(ctx context.Context, stops int, tun bool) error {
 	m.mu.Lock()
 	m.reloadingTUN = true
 	isCustom := m.cfg.IsCustomProfileActive()
@@ -2321,32 +2399,20 @@ func (m *CoreManager) reloadProcessForTUN(ctx context.Context, enable bool) erro
 	}()
 
 	m.stopProcessOnly()
-	if err := m.spawnProcess(); err != nil {
-		m.setError(err)
-		return err
-	}
-
-	deadline := time.Now().Add(15 * time.Second)
-	ready := false
-	for time.Now().Before(deadline) {
-		if clashControllerAlive(ctx, managedControllerURL, m.secret) {
-			ready = true
-			break
+	if err := m.launchEngine(ctx, stops); err != nil {
+		if errors.Is(err, errCoreStopped) {
+			return err
 		}
-		time.Sleep(150 * time.Millisecond)
-	}
-	if !ready {
 		m.stopProcessOnly()
-		if enable {
-			setSystemTUNDNS(false)
+		if tun {
+			osSetTUNDNS(false)
 		}
-		err := errors.New("切换 TUN 后内核重启超时，请查看运行日志")
 		m.setError(err)
 		return err
 	}
 
-	if enable {
-		setSystemTUNDNS(true)
+	if tun {
+		osSetTUNDNS(true)
 	}
 	if !isCustom {
 		if raw, rerr := os.ReadFile(m.configYAMLPath()); rerr == nil {
@@ -2355,11 +2421,12 @@ func (m *CoreManager) reloadProcessForTUN(ctx context.Context, enable bool) erro
 		_ = m.reapplyExitGroups(ctx)
 	}
 	m.setError(nil)
-	log.Printf("core: seamlessly reloaded built-in mihomo for TUN toggle (tun=%v, sysProxy=%v)", enable, m.sysProxyOn)
+	log.Printf("core: seamlessly restarted built-in mihomo (tun=%v, sysProxy=%v)", tun, m.sysProxyOn)
 	return nil
 }
 
 func (m *CoreManager) SetTUN(ctx context.Context, enable bool) error {
+	stops := m.stopCount()
 	if enable {
 		if err := m.EnsureBinary(ctx); err != nil {
 			return err
@@ -2377,13 +2444,13 @@ func (m *CoreManager) SetTUN(ctx context.Context, enable bool) error {
 	_ = saveConfig(m.cfgPath, m.cfg)
 
 	if !enable {
-		setSystemTUNDNS(false)
+		osSetTUNDNS(false)
 	}
 	if err := m.rewriteTUNInYAML(enable); err != nil {
 		return err
 	}
 	if wasRunning {
-		return m.reloadProcessForTUN(ctx, enable)
+		return m.restartEngine(ctx, stops, enable)
 	}
 	return nil
 }
@@ -2452,7 +2519,7 @@ func (m *CoreManager) ReloadSubscription(ctx context.Context, overrideURL string
 	if err := m.SyncSubscription(ctx, overrideURL); err != nil {
 		return err
 	}
-	if !m.IsRunning() {
+	if !m.IsRunning() || m.IsCustomProfileActive() { // a third-party profile in use is not affected
 		return nil
 	}
 	m.yamlMu.Lock()
@@ -2480,6 +2547,30 @@ func (m *CoreManager) ReloadSubscription(ctx context.Context, overrideURL string
 	return nil
 }
 
+// preflightEngine starts the engine without taking over any traffic and checks that it serves the proxy group.
+func (m *CoreManager) preflightEngine(ctx context.Context, stops int) error {
+	if err := m.lockStart(ctx); err != nil {
+		return err
+	}
+	defer m.startMu.Unlock()
+	m.mu.Lock()
+	running := m.running
+	m.mu.Unlock()
+	if running {
+		return nil
+	}
+	err := m.launchEngine(ctx, stops)
+	for deadline := time.Now().Add(coreReadyTimeout); err == nil; time.Sleep(250 * time.Millisecond) {
+		if _, gerr := readGroupState(ctx, m.controllerBaseURL(), m.secret, m.cfg.ProxyGroup); gerr == nil {
+			return nil
+		} else if time.Now().After(deadline) {
+			err = gerr
+		}
+	}
+	m.Stop()
+	return fmt.Errorf("内置内核预启动自检失败，已自动保留原 v2rayN 不受影响: %w", err)
+}
+
 // MigrateFromExternal performs a safe, near-zero-downtime cutover from external v2rayN
 // to SmartRealm's built-in managed mihomo core:
 // 1. Pre-downloads & SHA256-verifies mihomo + GeoSite.dat + Country.mmdb while v2rayN is still online.
@@ -2487,6 +2578,7 @@ func (m *CoreManager) ReloadSubscription(ctx context.Context, overrideURL string
 // 3. Starts built-in mihomo & verifies controller + SmartRealm proxy group BEFORE touching v2rayN.
 // 4. Gracefully quits v2rayN, waits briefly for it to release proxy/TUN, then enables OS System Proxy.
 func (m *CoreManager) MigrateFromExternal(ctx context.Context) error {
+	stops := m.stopCount()
 	m.setError(nil)
 	log.Println("core: starting one-click migration from external v2rayN to built-in core ...")
 
@@ -2505,31 +2597,9 @@ func (m *CoreManager) MigrateFromExternal(ctx context.Context) error {
 	}
 
 	// Start built-in mihomo in System Proxy mode first (zero elevation prompts)
-	m.mu.Lock()
-	alreadyRunning := m.running
-	m.mu.Unlock()
-	if !alreadyRunning {
-		if err := m.spawnProcess(); err != nil {
-			m.setError(err)
-			return err
-		}
-		deadline := time.Now().Add(15 * time.Second)
-		ready := false
-		for time.Now().Before(deadline) {
-			if clashControllerAlive(ctx, managedControllerURL, m.secret) {
-				if _, err := readGroupState(ctx, managedControllerURL, m.secret, m.cfg.ProxyGroup); err == nil {
-					ready = true
-					break
-				}
-			}
-			time.Sleep(250 * time.Millisecond)
-		}
-		if !ready {
-			m.Stop()
-			err := errors.New("内置内核预启动自检失败，已自动保留原 v2rayN 不受影响")
-			m.setError(err)
-			return err
-		}
+	if err := m.preflightEngine(ctx, stops); err != nil {
+		m.setError(err)
+		return err
 	}
 
 	log.Println("core: built-in mihomo pre-flight OK — gracefully stopping external v2rayN ...")
@@ -2537,7 +2607,7 @@ func (m *CoreManager) MigrateFromExternal(ctx context.Context) error {
 	// Wait briefly for v2rayN to release its system proxy / TUN before applying ours
 	time.Sleep(1800 * time.Millisecond)
 
-	if err := setSystemProxy(true, "127.0.0.1", managedMixedPort); err != nil {
+	if err := osSetSystemProxy(true, "127.0.0.1", managedMixedPort); err != nil {
 		log.Printf("core: migration setSystemProxy warning: %v", err)
 	} else {
 		m.mu.Lock()
@@ -2582,7 +2652,7 @@ func (m *CoreManager) StartExitGuardLoop(ctx context.Context) {
 			m.mu.Unlock()
 			if adopted && managed {
 				cCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-				alive := clashControllerAlive(cCtx, managedControllerURL, secret)
+				alive := clashControllerAlive(cCtx, m.controllerBaseURL(), secret)
 				cancel()
 				if !alive {
 					log.Printf("core: adopted mihomo process disappeared — restarting to maintain fail-closed exit guard")
@@ -2591,7 +2661,7 @@ func (m *CoreManager) StartExitGuardLoop(ctx context.Context) {
 						m.running = false
 					}
 					m.mu.Unlock()
-					rCtx, rCancel := context.WithTimeout(ctx, 20*time.Second)
+					rCtx, rCancel := context.WithTimeout(ctx, coreRestartTimeout)
 					if rerr := m.Start(rCtx); rerr != nil {
 						log.Printf("core: adopted mihomo recovery start failed: %v", rerr)
 					}

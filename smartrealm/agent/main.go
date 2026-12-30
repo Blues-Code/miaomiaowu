@@ -454,6 +454,7 @@ type AgentConfig struct {
 	ProxyGroup             string `json:"proxyGroup,omitempty"`
 	ProxyURL               string                `json:"proxyUrl,omitempty"`
 	SubURL                 string                `json:"subUrl,omitempty"`
+	SubRevision            string                `json:"subRevision,omitempty"` // last one the engine has loaded
 	ActiveProfileID        string                `json:"activeProfileId,omitempty"`
 	CustomProfiles         []SubscriptionProfile `json:"customProfiles,omitempty"`
 	ManagedEnabled         bool                  `json:"managedEnabled,omitempty"`
@@ -2496,6 +2497,9 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 	coreMgr.AdoptIfRunning(ctx)
 	coreMgr.StartExitGuardLoop(ctx)
 	coreMgr.StartLocalDNSWatchLoop(ctx)
+	coreMgr.StartCoreLogLoop(ctx)
+	coreMgr.StartCoreUpdateLoop(ctx)
+	var subRevisions subRevisionSync
 	coreMgr.StartTrafficMonitorLoop(ctx)
 	coreMgr.StartSecuritySyncLoop(ctx)
 	healStaleSystemTUNDNS(coreMgr.IsRunning() && cfg.ManagedTUN)
@@ -3265,6 +3269,31 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			coreMgr.DisableAndStop()
 			cancelCurrentSession()
 			trayTaskFinish(tid, "", nil)
+		},
+		OnCheckCoreUpdate: func() {
+			tid := "local-corecheck-" + time.Now().Format("150405.000")
+			trayTaskStart(tid, "本机", "checkCoreUpdate", "")
+			err := coreMgr.PrepareCoreUpdate(ctx, true)
+			detail := "已是最新"
+			if v := coreMgr.Status(false).Update.Available; v != "" {
+				detail = "新版 " + v + " 已准备好"
+			}
+			trayTaskFinish(tid, detail, err)
+		},
+		OnApplyCoreUpdate: func() {
+			tid := "local-coreupdate-" + time.Now().Format("150405.000")
+			trayTaskStart(tid, "本机", "applyCoreUpdate", "")
+			v, err := coreMgr.ApplyCoreUpdate(ctx)
+			if err != nil {
+				log.Printf("core: update not applied: %v", err)
+				if !errors.Is(err, errCoreUpdateBusy) {
+					coreMgr.setCoreUpdateError(err.Error())
+				}
+			}
+			if v == "" {
+				v = "已是最新"
+			}
+			trayTaskFinish(tid, v, err)
 		},
 		OnMigrateCore: func() {
 			tid := "local-migrate-" + time.Now().Format("150405.000")
@@ -4344,7 +4373,6 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			defer sessionWG.Done()
 			ticker := time.NewTicker(2 * time.Minute)
 			defer ticker.Stop()
-			var lastSubRev string
 			for {
 				trimLogIfOversized(*cfgPath)
 	loadTrafficTotals()
@@ -4449,26 +4477,45 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 								go tryHotUpgrade(ack.LatestVersion, cancelSession, false)
 							}
 							if rev := strings.TrimSpace(ack.SubRevision); rev != "" {
-								if lastSubRev != "" && lastSubRev != rev {
+								saveRev := func() {
+									cfg.SubRevision = rev
+									_ = saveConfig(*cfgPath, cfg)
+								}
+								if last := cfg.SubRevision; last == "" {
+									saveRev()
+								} else if subRevisions.begin(last, rev, time.Now()) {
 									if isBuiltin {
-										log.Printf("subscription updated (%s -> %s), auto-reloading built-in mihomo ...", lastSubRev, rev)
+										log.Printf("subscription updated (%s -> %s), auto-reloading built-in mihomo ...", last, rev)
 										go func(su string) {
-											if rerr := coreMgr.ReloadSubscription(sessionCtx, su); rerr != nil {
-												log.Printf("core: auto-reload failed: %v", rerr)
-											} else {
-												notifyOS("SmartRealm 订阅已自动同步", "内置代理内核已无感切换至最新订阅配置。")
+											rerr := coreMgr.ReloadSubscription(sessionCtx, su)
+											if rerr != nil && sessionCtx.Err() != nil {
+												subRevisions.cancel()
+												return
 											}
+											if rerr == nil {
+												saveRev()
+											}
+											notify := subRevisions.finish(rev, rerr, time.Now())
+											if rerr != nil {
+												log.Printf("core: auto-reload failed, trying again later: %v", rerr)
+												if notify {
+													notifyOS("SmartRealm 订阅同步失败", "仍在使用原来的配置，稍后会自动重试。原因："+rerr.Error())
+												}
+												return
+											}
+											notifyOS("SmartRealm 订阅已自动同步", "内置代理内核已无感切换至最新订阅配置。")
 										}(ack.SubURL)
 									} else {
 										msgText := strings.TrimSpace(ack.SubSummary)
 										if msgText == "" {
 											msgText = "服务端订阅配置已变更，请在 VPN 客户端点击「更新订阅」使其生效。"
 										}
-										log.Printf("subscription updated (%s -> %s), sending OS notification", lastSubRev, rev)
+										log.Printf("subscription updated (%s -> %s), sending OS notification", last, rev)
+										subRevisions.finish(rev, nil, time.Now())
+										saveRev()
 										go notifyOS("SmartRealm 订阅已更新", msgText)
 									}
 								}
-								lastSubRev = rev
 							}
 						}
 					}

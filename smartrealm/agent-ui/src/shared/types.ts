@@ -209,6 +209,15 @@ export interface ProxyConflictReport {
   checkedAt?: number;
 }
 
+export interface CoreUpdateStatus {
+  version?: string;
+  available?: string;
+  busy?: 'checking' | 'applying' | string;
+  checkedAt?: number;
+  blocked?: string;
+  error?: string;
+}
+
 export interface CoreEngineStatus {
   mode?: 'builtin' | 'external' | 'stopped' | string;
   coreInstalled?: boolean;
@@ -240,6 +249,7 @@ export interface CoreEngineStatus {
   appRuleCount?: number;
   ippure?: IPPureResult;
   conflicts?: ProxyConflictReport;
+  update?: CoreUpdateStatus;
 }
 
 export interface RemoteAssistStatus {

@@ -1,4 +1,5 @@
 import type { AgentState, ThemePref } from '../../shared/types';
+import { coreUpdateView } from './coreUpdate';
 
 interface SettingsPageProps {
   state: AgentState | null;
@@ -47,6 +48,7 @@ export function SettingsPage({
   const upg = s.upgrade || {};
 
   const builtinOn = !!(c.coreRunning || c.mode === 'builtin');
+  const coreUpdate = coreUpdateView(c);
   const meshOn = (s.meshMode || 'builtin') !== 'off';
   const autoStartOn = !!s.autoStart;
   const autoUpOn = s.autoUpgrade !== false;
@@ -126,6 +128,42 @@ export function SettingsPage({
               )}
             </div>
           </div>
+
+          {coreUpdate ? (
+            <div className="set-row">
+              <div>
+                <div className="set-row-title">内核版本</div>
+                <div className="set-row-sub">{coreUpdate.text}</div>
+                {coreUpdate.problem ? (
+                  <div className="set-row-sub" style={{ color: 'var(--red)' }}>
+                    {coreUpdate.problem}
+                  </div>
+                ) : null}
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+                {coreUpdate.newVersion ? <span className="pill pill-green">新版 {coreUpdate.newVersion}</span> : null}
+                {coreUpdate.button === 'apply' ? (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    onClick={() => onAction('applyCoreUpdate', '正在更换内核，网络会中断几秒…')}
+                    data-tip="马上换成新版内核，网络会中断几秒"
+                  >
+                    立即更新
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={coreUpdate.button === 'busy'}
+                    onClick={() => onAction('checkCoreUpdate', '正在检查内核更新…')}
+                  >
+                    {coreUpdate.button === 'busy' ? '请稍候…' : '检查更新'}
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : null}
 
           <div className="set-row">
             <div>

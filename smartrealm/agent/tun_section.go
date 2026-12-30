@@ -83,7 +83,22 @@ func (m *CoreManager) syncTUNInterface(ctx context.Context) {
 		return
 	}
 	log.Printf("core: TUN routes changed, restarting the engine")
-	if err := m.reloadProcessForTUN(ctx, true); err != nil {
+	stops := m.stopCount()
+	if !m.startMu.TryLock() {
+		// Callers hold yamlMu and the start in progress may be waiting for that, so waiting here could block both.
+		go func() {
+			rCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), coreRestartTimeout)
+			defer cancel()
+			if m.lockStart(rCtx) != nil {
+				return
+			}
+			m.startMu.Unlock()
+			m.syncTUNInterface(rCtx)
+		}()
+		return
+	}
+	defer m.startMu.Unlock()
+	if err := m.restartEngineLocked(ctx, stops, true); err != nil {
 		log.Printf("core: restart for new TUN routes failed: %v", err)
 	}
 }

@@ -20,7 +20,7 @@ var customProfileTopLevelAllowlist = map[string]bool{
 	"proxies": true, "proxy-groups": true, "proxy-providers": true,
 	"rules": true, "rule-providers": true, "sub-rules": true,
 	"dns": true, "hosts": true, "sniffer": true, "profile": true,
-	"mode": true, "log-level": true, "ipv6": true,
+	"mode": true, "ipv6": true,
 	"unified-delay": true, "tcp-concurrent": true, "find-process-mode": true,
 	"global-client-fingerprint": true, "global-ua": true, "etag-support": true,
 	"keep-alive-interval": true, "keep-alive-idle": true, "disable-keep-alive": true,

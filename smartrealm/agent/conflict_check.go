@@ -493,7 +493,7 @@ func (m *CoreManager) RepairSystemProxy() (ProxyConflictReport, error) {
 	var err error
 	if !wantSys {
 		// System proxy is intentionally off (pure TUN or manual mode): clear third-party hijack without enabling ours.
-		err = setSystemProxy(false, "", 0)
+		err = osSetSystemProxy(false, "", 0)
 		if err == nil {
 			detail := "已清除第三方占用的系统代理，保持你当前的接管模式设置不变"
 			if tunOn {
@@ -502,7 +502,7 @@ func (m *CoreManager) RepairSystemProxy() (ProxyConflictReport, error) {
 			m.recordSecurityEvent("guard", "ok", "已清除被第三方占用的系统代理", detail)
 		}
 	} else {
-		err = setSystemProxy(true, "127.0.0.1", managedMixedPort)
+		err = osSetSystemProxy(true, "127.0.0.1", managedMixedPort)
 		if err == nil {
 			m.recordSecurityEvent("guard", "ok", "已修复系统代理指向", fmt.Sprintf("系统代理已恢复至 127.0.0.1:%d", managedMixedPort))
 		}

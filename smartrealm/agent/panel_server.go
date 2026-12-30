@@ -212,6 +212,8 @@ type trayCallbacks struct {
 	OnConfigSelfHostedMesh func(ctx context.Context, controlURL, authKey string, keepKey, testOnly, resetState bool) (latencyMs int, err error)
 	OnStopCore          func()
 	OnMigrateCore       func()
+	OnCheckCoreUpdate   func()
+	OnApplyCoreUpdate   func()
 	OnToggleSysProxy    func()
 	OnToggleTUN         func()
 	OnToggleAllowLAN    func()
@@ -967,6 +969,10 @@ func taskActionLabel(action string) string {
 		return "停止内置代理"
 	case "migrateCore":
 		return "一键迁移至内置内核"
+	case "checkCoreUpdate":
+		return "检查内核更新"
+	case "applyCoreUpdate":
+		return "更新内置内核"
 	case "startMesh":
 		return "连接内置异地组网"
 	case "stopMesh":
@@ -3160,6 +3166,14 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		case "migrateCore":
 			if cb.OnMigrateCore != nil {
 				go cb.OnMigrateCore()
+			}
+		case "checkCoreUpdate":
+			if cb.OnCheckCoreUpdate != nil {
+				go cb.OnCheckCoreUpdate()
+			}
+		case "applyCoreUpdate":
+			if cb.OnApplyCoreUpdate != nil {
+				go cb.OnApplyCoreUpdate()
 			}
 		case "toggleSysProxy":
 			if cb.OnToggleSysProxy != nil {

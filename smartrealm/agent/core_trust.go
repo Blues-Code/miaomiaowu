@@ -147,8 +147,8 @@ func (m *CoreManager) fetchCoreManifest(ctx context.Context, client *http.Client
 	return sm, nil
 }
 
-// fetchAsset downloads one .gz asset, checks it against the signed manifest and returns the raw content.
-func (sm *signedCoreManifest) fetchAsset(ctx context.Context, client *http.Client, asset string) ([]byte, error) {
+// assetSum returns the SHA-256 the signed manifest gives for one .gz asset.
+func (sm *signedCoreManifest) assetSum(asset string) (string, error) {
 	expected := ""
 	for _, line := range strings.Split(string(sm.sums), "\n") {
 		fields := strings.Fields(line)
@@ -158,7 +158,16 @@ func (sm *signedCoreManifest) fetchAsset(ctx context.Context, client *http.Clien
 		}
 	}
 	if len(expected) != sha256.Size*2 {
-		return nil, fmt.Errorf("校验清单中缺少 %s", asset)
+		return "", fmt.Errorf("校验清单中缺少 %s", asset)
+	}
+	return expected, nil
+}
+
+// fetchAsset downloads one .gz asset, checks it against the signed manifest and returns the raw content.
+func (sm *signedCoreManifest) fetchAsset(ctx context.Context, client *http.Client, asset string) ([]byte, error) {
+	expected, err := sm.assetSum(asset)
+	if err != nil {
+		return nil, err
 	}
 	log.Printf("core: downloading %s%s ...", sm.base, asset)
 	gz, err := fetchCoreFile(ctx, client, sm.base+asset, coreMaxGzBytes)

@@ -292,6 +292,7 @@ func buildUnmanagedCustomMihomoYAML(raw, ctrlAddr, secret string, mixedPort int,
 	b.WriteString("# Local Unmanaged Custom Profile (external subscription)\n")
 	b.WriteString(fmt.Sprintf("mixed-port: %d\n", mixedPort))
 	b.WriteString(fmt.Sprintf("allow-lan: %v\n", allowLan))
+	b.WriteString(coreLogLevelLine)
 	b.WriteString(fmt.Sprintf("external-controller: %s\n", ctrlAddr))
 	if secret != "" {
 		b.WriteString(fmt.Sprintf("secret: '%s'\n", strings.ReplaceAll(secret, "'", "''")))
@@ -342,7 +343,7 @@ func fetchExternalSubscriptionYAML(ctx context.Context, rawURL string, useLocalP
 			lastErr = fmt.Errorf("拉取外部订阅失败: %w", derr)
 			continue
 		}
-		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxCustomSubscriptionBytes+1))
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
 			lastErr = fmt.Errorf("外部订阅返回 HTTP %d", resp.StatusCode)
@@ -351,6 +352,9 @@ func fetchExternalSubscriptionYAML(ctx context.Context, rawURL string, useLocalP
 		if readErr != nil {
 			lastErr = readErr
 			continue
+		}
+		if len(body) > maxCustomSubscriptionBytes {
+			return "", fmt.Errorf("订阅内容超过 %d MB，未使用", maxCustomSubscriptionBytes>>20)
 		}
 		text := string(body)
 		if verr := validateCustomClashYAML(text); verr != nil {
@@ -600,9 +604,7 @@ func (m *CoreManager) ProfilesSnapshot() ProfilesSnapshot {
 	}
 }
 
-// writeActiveProfileConfig writes <coreDir>/config.yaml for whichever profile is active
-// (managed SmartRealm YAML vs unmanaged raw third-party YAML).
-func (m *CoreManager) writeActiveProfileConfig(raw string, isCustom bool) (string, error) {
+func (m *CoreManager) buildProfileConfig(raw string, isCustom bool) (string, error) {
 	m.mu.Lock()
 	tunEnabled := m.tunOn
 	allowLan := m.allowLanOn
@@ -610,30 +612,32 @@ func (m *CoreManager) writeActiveProfileConfig(raw string, isCustom bool) (strin
 	splitCfg := m.splitCfg
 	blocked := m.exitGuardBlocked
 	m.mu.Unlock()
-
-	var merged string
 	if isCustom {
-		var berr error
-		if merged, berr = buildUnmanagedCustomMihomoYAML(raw, managedControllerAddr, m.secret, managedMixedPort, tunEnabled, allowLan); berr != nil {
-			return "", berr
-		}
-	} else {
-		merged = buildManagedMihomoYAMLFull(raw, managedControllerAddr, m.secret, managedMixedPort, tunEnabled, allowLan, meshRoute, splitCfg, blocked)
+		return buildUnmanagedCustomMihomoYAML(raw, managedControllerAddr, m.secret, managedMixedPort, tunEnabled, allowLan)
 	}
+	return buildManagedMihomoYAMLFull(raw, managedControllerAddr, m.secret, managedMixedPort, tunEnabled, allowLan, meshRoute, splitCfg, blocked), nil
+}
 
-	m.yamlMu.Lock()
-	err := func() error {
-		if err := os.MkdirAll(m.coreDir(), 0o700); err != nil {
-			return err
-		}
-		tmp := m.configYAMLPath() + ".tmp"
-		if err := os.WriteFile(tmp, []byte(merged), 0o600); err != nil {
-			return err
-		}
-		return os.Rename(tmp, m.configYAMLPath())
-	}()
-	m.yamlMu.Unlock()
+// checkCustomProfile reports whether the engine could run a third-party subscription.
+func (m *CoreManager) checkCustomProfile(raw string) error {
+	merged, err := m.buildProfileConfig(raw, true)
 	if err != nil {
+		return err
+	}
+	return m.validateConfig(merged)
+}
+
+// writeActiveProfileConfig writes <coreDir>/config.yaml for whichever profile is active
+// (managed SmartRealm YAML vs unmanaged raw third-party YAML). A configuration the engine refuses is not written.
+func (m *CoreManager) writeActiveProfileConfig(raw string, isCustom bool) (string, error) {
+	merged, err := m.buildProfileConfig(raw, isCustom)
+	if err != nil {
+		return "", err
+	}
+	if err := m.validateConfig(merged); err != nil {
+		return "", err
+	}
+	if err := m.writeConfigYAML(merged); err != nil {
 		return "", err
 	}
 	if isCustom {
@@ -686,6 +690,10 @@ func (m *CoreManager) ImportCustomProfile(ctx context.Context, name, subURL, raw
 		if name == "" {
 			name = fmt.Sprintf("外部订阅 %s", time.Now().Format("01-02 15:04"))
 		}
+	}
+
+	if err := m.checkCustomProfile(content); err != nil {
+		return SubscriptionProfile{}, err
 	}
 
 	id := generateCustomProfileID()
@@ -748,6 +756,9 @@ func (m *CoreManager) RefreshCustomProfile(ctx context.Context, id string) (Subs
 		return target, errors.New("本地粘贴导入的 YAML 无远程链接，请重新导入或编辑")
 	}
 	content, err := fetchExternalSubscriptionYAML(ctx, target.URL, m.IsRunning())
+	if err == nil {
+		err = m.checkCustomProfile(content) // before the copy that works is overwritten
+	}
 	if err != nil {
 		m.mu.Lock()
 		if idx < len(m.cfg.CustomProfiles) && m.cfg.CustomProfiles[idx].ID == id {
@@ -866,6 +877,18 @@ func (m *CoreManager) SwitchProfile(ctx context.Context, id string) error {
 	m.customAvailGroups = nil
 	m.mu.Unlock()
 	_ = saveConfig(m.cfgPath, m.cfg)
+	prevConfig, _ := os.ReadFile(m.configYAMLPath())
+	rollBack := func() {
+		m.mu.Lock()
+		m.cfg.ActiveProfileID = prevID
+		m.mu.Unlock()
+		_ = saveConfig(m.cfgPath, m.cfg)
+		if len(prevConfig) > 0 { // the next start must not run the profile that was just refused
+			if err := m.writeConfigYAML(string(prevConfig)); err != nil {
+				log.Printf("profiles: restoring the previous configuration failed: %v", err)
+			}
+		}
+	}
 
 	var applyErr error
 	if targetCustom != nil {
@@ -901,11 +924,7 @@ func (m *CoreManager) SwitchProfile(ctx context.Context, id string) error {
 			}
 		}
 		if applyErr != nil {
-			// Roll back ActiveProfileID on failure
-			m.mu.Lock()
-			m.cfg.ActiveProfileID = prevID
-			m.mu.Unlock()
-			_ = saveConfig(m.cfgPath, m.cfg)
+			rollBack()
 			return applyErr
 		}
 		invalidateCachedIPPure()
@@ -943,10 +962,7 @@ func (m *CoreManager) SwitchProfile(ctx context.Context, id string) error {
 			}
 		}
 		if applyErr != nil {
-			m.mu.Lock()
-			m.cfg.ActiveProfileID = prevID
-			m.mu.Unlock()
-			_ = saveConfig(m.cfgPath, m.cfg)
+			rollBack()
 			return applyErr
 		}
 		invalidateCachedIPPure()

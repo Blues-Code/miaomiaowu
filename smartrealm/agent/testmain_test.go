@@ -21,6 +21,8 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+	osSetSystemProxy = func(bool, string, int) error { return nil }
+	osSetTUNDNS = func(bool) {}
 	_ = os.Setenv("HOME", home)
 	_ = os.Setenv("USERPROFILE", home)
 	code := m.Run()

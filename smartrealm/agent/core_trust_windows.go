@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -139,6 +140,35 @@ func (m *CoreManager) ensureProtectedEngine(ctx context.Context) error {
 	log.Printf("core: installed verified engine at %s", protectedEnginePath())
 	return nil
 }
+
+// enginePath is the engine this process would start: an elevated agent must not run, check or update any other.
+func (m *CoreManager) enginePath() string {
+	if processElevated() {
+		return protectedEnginePath()
+	}
+	return m.binaryPath()
+}
+
+func (m *CoreManager) engineHome() string {
+	if processElevated() {
+		return protectedEngineHome()
+	}
+	return m.coreDir()
+}
+
+// engineTool runs the engine for a one-off task, with the same environment as a normal start.
+func (m *CoreManager) engineTool(ctx context.Context, engine string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, engine, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	if processElevated() {
+		home := protectedEngineHome()
+		env, err := protectedEngineEnv(home)
+		cmd.Dir, cmd.Env, cmd.Err = home, env, errors.Join(cmd.Err, err)
+	}
+	return cmd
+}
+
+func (m *CoreManager) coreUpdateBlocked(bool) string { return "" }
 
 func (m *CoreManager) ensureCoreTUNPrivilege(ctx context.Context, _ bool) error {
 	if err := ensureTUNPrivilege(m.binaryPath()); err != nil {
