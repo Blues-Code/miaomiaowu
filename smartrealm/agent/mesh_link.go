@@ -76,7 +76,8 @@ type meshLinkLog struct {
 	since    time.Time
 	last     time.Time
 	fails    int
-	announce bool // 这次断线已经提示过
+	announce bool   // 这次断线已经提示过
+	lastErr  string // 最近一次失败的原始输出，恢复时一并写进日志，排查时才知道断在哪一环
 }
 
 // observe 看一行组网输出。text 是要写进日志的话，没有就为空；skip 表示原来那行不必再写。
@@ -98,14 +99,12 @@ func (l *meshLinkLog) observe(now time.Time, msg string) (text string, skip bool
 	}
 	l.fails++
 	l.last = now
+	l.lastErr = clipMeshMsg(msg)
 	if l.announce || now.Sub(l.since) < meshOutageNotice {
 		return "", true
 	}
 	l.announce = true
-	if r := []rune(msg); len(r) > 160 {
-		msg = string(r[:160]) + "…"
-	}
-	return fmt.Sprintf("%s（已 %s，最近一次：%s）", meshLinkDownText, spanText(now.Sub(l.since)), msg), true
+	return fmt.Sprintf("%s（已 %s，最近一次：%s）", meshLinkDownText, spanText(now.Sub(l.since)), l.lastErr), true
 }
 
 // recovered 结束这次断线，调用时持有 mu。
@@ -119,9 +118,17 @@ func (l *meshLinkLog) recovered(now time.Time) string {
 	case announced:
 		return fmt.Sprintf("%s（中断约 %s，失败 %d 次）", meshLinkUpText, spanText(span), fails)
 	case span >= meshOutageMinLog && now.Sub(l.last) <= meshOutageStale:
-		return fmt.Sprintf("%s（约 %s，失败 %d 次）", meshLinkBlipText, spanText(span), fails)
+		return fmt.Sprintf("%s（约 %s，失败 %d 次，最近一次：%s）", meshLinkBlipText, spanText(span), fails, l.lastErr)
 	}
 	return ""
+}
+
+// clipMeshMsg 截断过长的组网输出，日志一行放得下。
+func clipMeshMsg(msg string) string {
+	if r := []rune(msg); len(r) > 160 {
+		return string(r[:160]) + "…"
+	}
+	return msg
 }
 
 func spanText(d time.Duration) string {

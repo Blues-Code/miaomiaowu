@@ -675,7 +675,8 @@ func buildGlobalAppRuleLines(splitCfg RoutingSplitConfig) []string {
 // isDomainProtectedBySmartSplit checks if a hostname is routed through SR-EXIT-GUARD in smart mode.
 func isDomainProtectedBySmartSplit(host string, customDomains []string) bool {
 	h := sanitizeDomainEntry(host)
-	if h == "" {
+	// 组网控制端在最前面的规则里写死了直连，名单里有也不生效，体检和自动学习都要按实际路由判断。
+	if h == "" || isMeshInfraHost(h) {
 		return false
 	}
 	matchSuffix := func(d string) bool {

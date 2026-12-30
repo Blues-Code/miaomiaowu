@@ -47,7 +47,7 @@ func TestMeshLinkLog(t *testing.T) {
 		steps []step
 	}{
 		{"几秒的抖动不记", []step{{0, pollErr, ""}, {3, pollErr, ""}, {5, up, ""}}},
-		{"不到一分钟只留一条", []step{{0, pollErr, ""}, {20, pollErr, ""}, {40, up, meshLinkBlipText + "（约 40 秒，失败 2 次）"}, {100, up, ""}}},
+		{"不到一分钟只留一条", []step{{0, pollErr, ""}, {20, pollErr, ""}, {40, up, meshLinkBlipText + "（约 40 秒，失败 2 次，最近一次：" + pollErr}, {100, up, ""}}},
 		{"长时间断线只提示一次", []step{{0, pollErr, ""}, {30, pollErr, ""}, {60, pollErr, meshLinkDownText + "（已 1 分钟"}, {90, pollErr, ""}, {240, pollErr, ""}, {390, pollErr, ""}}},
 		{"隔很久再断算新的一次", []step{{0, pollErr, ""}, {90, pollErr, meshLinkDownText}, {600, pollErr, ""}, {660, pollErr, meshLinkDownText + "（已 1 分钟"}}},
 		{"恢复时说明断了多久", []step{{0, pollErr, ""}, {61, pollErr, meshLinkDownText}, {120, pollErr, ""}, {185, up, meshLinkUpText + "（中断约 3 分钟，失败 3 次）"}, {190, pollErr, ""}}},

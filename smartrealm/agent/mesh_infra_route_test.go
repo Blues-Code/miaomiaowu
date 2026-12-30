@@ -94,6 +94,9 @@ func TestMeshInfraHostNotAutoLearned(t *testing.T) {
 	if normalizeAutoHealDomain("api.example.test") == "" || isMeshInfraHost("notmesh.example.test") {
 		t.Fatal("unrelated hosts must not be treated as mesh infra")
 	}
+	if isDomainProtectedBySmartSplit("mesh.example.test", []string{"mesh.example.test", "example.test"}) {
+		t.Fatal("mesh host is always direct, checkup must not report it as guarded")
+	}
 	cnEntryOrigin = ""
 	if isMeshInfraHost("mesh.example.test") {
 		t.Fatal("no mesh host configured means nothing is mesh infra")
