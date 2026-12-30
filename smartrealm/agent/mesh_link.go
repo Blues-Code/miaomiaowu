@@ -25,6 +25,10 @@ var meshDebugMarks = []string{
 	"getting os base config is not supported",
 	"checkcaptiveportalendpoint failed",
 	"netinfo: netinfo{",
+	// netcheck 是定期测各中继延迟和 UDP 的探测，单个中继没配 IPv6（named node "999" has no v6 address）、
+	// 探测超时、强制门户检测这类结果每分钟都会出，跟控制端连没连着无关。以前算成断线，日志里约每分钟一条
+	// 「组网短暂中断」，其实组网一直正常。真断线时控制端长连接（PollNetMap、map poll）自己会报错。
+	"netcheck:",
 	// 组件自己的健康提示。连不上时由 meshLinkLog 统一说明
 	"warnable=warming-up", "warnable=not-in-map-poll", "warnable=no-derp", "warnable=derp-", "warnable=network-status",
 }
@@ -33,7 +37,7 @@ func isMeshDebugLine(lower string) bool { return containsAny(lower, meshDebugMar
 
 // meshLinkErrorMarks 是“连不上控制端或中继”的特征，都会自动重试。
 var meshLinkErrorMarks = []string{
-	"pollnetmap:", "map update error", "map poll failed", "long-poll timed out", "netcheck:", "derphttp",
+	"pollnetmap:", "map update error", "map poll failed", "long-poll timed out", "derphttp",
 	"context deadline exceeded", "context canceled", "use of closed network connection", "i/o timeout",
 	"connection refused", "connection reset", "no such host", "network is unreachable", "no route to host",
 }
@@ -49,8 +53,9 @@ func isMeshAuthRejection(line string) bool {
 	return containsAny(strings.ReplaceAll(strings.ToLower(line), "nodekeyexpired=false", ""), meshAuthMarks)
 }
 
+// 调试输出里也常带 context canceled、i/o timeout 之类的字眼（例如 netcheck 探测超时），先排除，否则又会被当成断线。
 func isMeshLinkError(lower string) bool {
-	return containsAny(lower, meshLinkErrorMarks) && !isMeshAuthRejection(lower)
+	return !isMeshDebugLine(lower) && containsAny(lower, meshLinkErrorMarks) && !isMeshAuthRejection(lower)
 }
 
 // meshLinkUpMarks 出现说明控制端还在正常回应。最后一个约每分钟一次。

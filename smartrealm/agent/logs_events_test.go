@@ -64,7 +64,7 @@ func TestParseOneAgentLogLineEventWording(t *testing.T) {
 	}{
 		{"tsnet: control: [v1] mapRoutine: netmap received: state:synchronized", true, "info", "组网内部状态", ""},
 		{"tsnet: Received error: PollNetMap: Post \"https://mesh.example/machine/map\": context deadline exceeded", true, "info", "组网自动重连", ""},
-		{"tsnet: netcheck: netcheck: DNS lookup error for \"mesh.example\" (node \"999\" region 999): context canceled", true, "info", "组网自动重连", ""},
+		{"tsnet: netcheck: netcheck: DNS lookup error for \"mesh.example\" (node \"999\" region 999): context canceled", true, "info", "组网内部状态", ""},
 		{"tsnet: control: register failed: invalid key", false, "err", "设备互联组网异常", "control: register failed: invalid key"},
 		{"tsnet: 组网连接中断，正在自动重连（已 1 分钟，最近一次：Received error: EOF）", false, "warn", "组网连接中断，正在自动重连", "已 1 分钟，最近一次：Received error: EOF"},
 		{"tsnet: 组网连接已恢复（中断约 3 分钟，失败 9 次）", false, "ok", "组网连接已恢复", "中断约 3 分钟，失败 9 次"},
