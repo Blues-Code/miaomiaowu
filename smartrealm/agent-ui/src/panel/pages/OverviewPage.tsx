@@ -18,7 +18,7 @@ import { LaneHero, type LaneDetail } from '../components/LaneHero';
 import { eventUnix, latestByKind } from './logGroups';
 import { envTile, type CheckErrors, type EnvRowAction } from './envUpdate';
 import { fastNodeName, laneViews, type LaneId } from './lanes';
-import { SubscriptionCapabilityMatrix, isMeshAllowed, isRemoteAllowed, isServicesAllowed } from '../components/ProfileGate';
+import { SubscriptionCapabilityMatrix, isMeshAllowed, isRemoteAllowed, isProtectionAllowed, isServicesAllowed } from '../components/ProfileGate';
 
 interface OverviewPageProps {
   state: AgentState | null;
@@ -220,6 +220,7 @@ export function OverviewPage({
   const prof = s.profiles;
   const isCustomProfile = prof?.activeKind === 'custom';
   const servicesAllowed = isServicesAllowed(prof);
+  const protectionAllowed = isProtectionAllowed(prof);
   const remoteAllowed = isRemoteAllowed(prof);
   const meshAllowed = isMeshAllowed(prof);
   const online = !!s.online;
@@ -228,7 +229,7 @@ export function OverviewPage({
   const topUnreadNotice = (s.notices || []).find((n) => !n.read);
   const takeoverNow = { sysProxy: !!c.systemProxy, tun: !!c.tunEnabled, allowLan: !!c.allowLan };
 
-  const showSecurityBadge = servicesAllowed && (builtinOn || !!c.ssfpAvailable);
+  const showSecurityBadge = protectionAllowed && (builtinOn || !!c.ssfpAvailable);
   const allPeers = (m.peers || []).filter((p) => !p.self);
   const deskPeers = allPeers.filter(isDesktopPeer);
   const quickPeers = [...(deskPeers.length ? deskPeers : allPeers)]
@@ -241,8 +242,8 @@ export function OverviewPage({
   const loss = s.lossPct || 0;
   const smartOn = c.splitMode === 'smart' && !!c.fastAvailable;
   const fingerprintOn = !!(c.ssfpEnabled && c.ssfpAvailable);
-  const showMode = showSecurityBadge || (servicesAllowed && builtinOn && smartOn);
-  const risk = servicesAllowed && builtinOn && c.ippure?.ok && typeof c.ippure.fraudScore === 'number' ? c.ippure : null;
+  const showMode = showSecurityBadge || (protectionAllowed && builtinOn && smartOn);
+  const risk = protectionAllowed && builtinOn && c.ippure?.ok && typeof c.ippure.fraudScore === 'number' ? c.ippure : null;
 
   /** 主线路是谁选的：手动锁定时可以直接点「解锁」。 */
   function renderPickedBy() {

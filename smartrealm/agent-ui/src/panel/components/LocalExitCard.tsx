@@ -16,7 +16,7 @@ interface LocalExitCardProps {
  * 外部订阅下的“固定家宽出口”设置。
  *
  * 用户从自己订阅的节点里挑一个作为家宽出口，客户端在本机生成同样的分流、应用锁定和出口熔断，
- * 全程不连灵域服务器。期望出口 IP 可手填，留空则第一次探测成功时自动记下。
+ * 不连灵域服务器（查询出口 IP 时会访问公共查询网站）。期望出口 IP 可手填，留空则第一次探测成功时自动记下。
  */
 export function LocalExitCard({ profiles, onChanged, onToast, onSwitchSmartRealm, switching }: LocalExitCardProps) {
   const cur = profiles?.localExit;
@@ -24,8 +24,24 @@ export function LocalExitCard({ profiles, onChanged, onToast, onSwitchSmartRealm
   const nodes = profiles?.localExitNodes ?? [];
   const [editing, setEditing] = useState(false);
   const [node, setNode] = useState(cur?.node || '');
+  const [via, setVia] = useState(cur?.via || '');
   const [ip, setIp] = useState(cur?.expectedIp || '');
   const [busy, setBusy] = useState(false);
+
+  const startEdit = () => {
+    // 出口 IP 可能是客户端后来自动记下的，每次打开都以最新设置为准。
+    setNode(cur?.node || '');
+    setVia(cur?.via || '');
+    setIp(cur?.expectedIp || '');
+    setEditing(true);
+  };
+
+  /** 换节点后旧的出口 IP 不再适用，清空让客户端重新检测，否则保存后会立刻断网。 */
+  const pickNode = (next: string) => {
+    setNode(next);
+    setIp(next === cur?.node ? cur?.expectedIp || '' : '');
+    if (next === via) setVia('');
+  };
 
   const save = async (enabled: boolean) => {
     if (enabled && !node) {
@@ -37,6 +53,7 @@ export function LocalExitCard({ profiles, onChanged, onToast, onSwitchSmartRealm
       const res = await apiPost<{ ok: boolean; error?: string }>('/api/local-exit', {
         enabled,
         node: enabled ? node : '',
+        via: enabled ? via : '',
         expectedIp: enabled ? ip.trim() : '',
       });
       if (!res.ok) {
@@ -57,9 +74,20 @@ export function LocalExitCard({ profiles, onChanged, onToast, onSwitchSmartRealm
     <div className="prof-form">
       <label className="prof-field">
         <span>家宽出口节点</span>
-        <select className="field-input" value={node} onChange={(e) => setNode(e.target.value)} disabled={busy || nodes.length === 0}>
+        <select className="field-input" value={node} onChange={(e) => pickNode(e.target.value)} disabled={busy || nodes.length === 0}>
           <option value="">{nodes.length === 0 ? '订阅里没有可选节点' : '请选择…'}</option>
           {nodes.map((n) => (
+            <option key={n} value={n}>
+              {n}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="prof-field">
+        <span>前置中转（可选）</span>
+        <select className="field-input" value={via} onChange={(e) => setVia(e.target.value)} disabled={busy || !node}>
+          <option value="">不用，直接连接家宽节点</option>
+          {nodes.filter((n) => n !== node).map((n) => (
             <option key={n} value={n}>
               {n}
             </option>
@@ -86,11 +114,11 @@ export function LocalExitCard({ profiles, onChanged, onToast, onSwitchSmartRealm
         <div className="lx-strip-main">
           <span className="pill pill-green">固定家宽</span>
           <span className="lx-strip-text">
-            节点「{cur?.node}」{cur?.expectedIp ? ` · 出口 ${cur.expectedIp}` : ' · 出口 IP 将在首次连通后记下'}，出口一变立即断网
+            节点「{cur?.node}」{cur?.via ? `（经「${cur.via}」中转）` : ''}{cur?.expectedIp ? ` · 出口 ${cur.expectedIp}` : ' · 出口 IP 将在首次连通后记下'}，出口一变立即断网
           </span>
         </div>
         <div className="lx-strip-actions">
-          <button type="button" className="btn btn-sm" onClick={() => setEditing(true)} disabled={busy}>
+          <button type="button" className="btn btn-sm" onClick={startEdit} disabled={busy}>
             修改
           </button>
           <button type="button" className="btn btn-sm" onClick={() => void save(false)} disabled={busy}>
@@ -105,9 +133,9 @@ export function LocalExitCard({ profiles, onChanged, onToast, onSwitchSmartRealm
     <div className="card prof-lock-card">
       <div className="prof-lock-title">{active ? '修改固定家宽出口' : '给这个订阅加上固定家宽保护'}</div>
       <div className="prof-lock-desc">
-        {profiles?.protectionBlockWhy && !active
-          ? '选一个节点当你的固定家宽出口，就能使用应用锁定、域名名单、直连白名单和出口熔断。全部在本机运行，不连接灵域服务器，订阅里原有的规则保持不变。'
-          : '换节点或改 IP 后立即生效，旧连接会被切断。'}
+        {active
+          ? '保存后立即生效，现有的网络连接会断开重连。'
+          : '选一个节点当固定家宽出口，就能使用分流、应用锁定、域名名单和出口熔断。全局家宽模式下，除直连和拦截外的流量都走这个节点；智能分流模式下，只有 AI、风控网站和你锁定的应用走它，其余按订阅原来的规则走。'}
       </div>
       {form}
       <div className="prof-lock-actions">

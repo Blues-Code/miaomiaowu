@@ -1472,16 +1472,22 @@ export function SecurityPage({
           {smartDegraded ? <span className="pill pill-amber">订阅里没有极速节点</span> : !builtinOn ? <span className="pill pill-gray">内置内核未启动</span> : null}
           <span>
             {smartMode
-              ? 'AI 和风控网站锁定家宽，其他国外网站走极速线路'
+              ? isCustomProfile
+                ? 'AI 和风控网站锁定家宽，其他网站按订阅原来的规则走'
+                : 'AI 和风控网站锁定家宽，其他国外网站走极速线路'
               : smartDegraded
                 ? '暂时全部走固定家宽，同步最新订阅后恢复智能分流'
-                : '所有国外网站都走固定家宽'}
+                : isCustomProfile
+                  ? '除订阅里默认直连、拦截的网站外，全部走固定家宽'
+                  : '所有国外网站都走固定家宽'}
           </span>
         </div>
         <div
           className="seg-tabs"
           data-tip={
-            hasFast
+            isCustomProfile
+              ? '智能分流：AI、风控网站和锁定的应用走固定家宽，其余按订阅原来的规则走\n全局家宽：除直连和拦截外，全部走固定家宽'
+              : hasFast
               ? '智能分流：AI 和风控网站走固定家宽，其余走极速线路\n全局家宽：国外网站全部走固定家宽'
               : '当前订阅没有极速节点，同步最新订阅后才能开启智能分流'
           }

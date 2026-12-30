@@ -102,7 +102,7 @@ func firstExitIP(ctx context.Context, urls []string, stagger time.Duration, fetc
 // probeManagedExitIP 经内置内核查询当前的出口 IP。
 func (m *CoreManager) probeManagedExitIP(ctx context.Context) (string, error) {
 	client := &http.Client{Transport: &http.Transport{
-		Proxy:             http.ProxyURL(&url.URL{Scheme: "http", Host: fmt.Sprintf("127.0.0.1:%d", managedMixedPort)}),
+		Proxy:             http.ProxyURL(&url.URL{Scheme: "http", Host: fmt.Sprintf("127.0.0.1:%d", m.mixedPort())}),
 		DisableKeepAlives: true,
 	}}
 	urls := make([]string, 0, len(managedExitIPProbeEndpoints))

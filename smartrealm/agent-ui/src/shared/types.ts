@@ -366,6 +366,8 @@ export interface SubscriptionProfile {
 export interface LocalExitSetting {
   enabled: boolean;
   node?: string;
+  /** 可选的前置中转节点：先连它，再由它连到家宽节点。 */
+  via?: string;
   /** 留空表示还没确认，第一次探测成功后由客户端自动记下。 */
   expectedIp?: string;
 }

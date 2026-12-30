@@ -149,7 +149,7 @@ export function SubscriptionCapabilityMatrix({
             <span>默认停用（依托灵域官方订阅与服务器资源）</span>
           </div>
           <ul className="prof-cap-list">
-            {SMARTREALM_LOCKED_FEATURES.map((f) => (
+            {SMARTREALM_LOCKED_FEATURES.filter((_, i) => i > 0 || !isProtectionAllowed(profiles)).map((f) => (
               <li key={f.title}>
                 <strong>
                   {f.title}

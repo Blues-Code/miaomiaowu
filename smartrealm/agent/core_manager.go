@@ -84,6 +84,7 @@ type coreEngineStatus struct {
 }
 
 type CoreManager struct {
+	proxyPort int // 仅测试用：真实内核测试要避开本机正在用的端口，0 表示 managedMixedPort
 	mu               sync.Mutex
 	startMu          sync.Mutex // held while the engine is started or replaced, see lockStart
 	updMu            sync.Mutex // held while an engine update is prepared or applied
@@ -436,6 +437,12 @@ func (m *CoreManager) AdoptIfRunning(ctx context.Context) bool {
 		if tunOn {
 			osSetTUNDNS(true)
 		}
+		if m.exitGroupsManaged() {
+			if raw, rerr := os.ReadFile(m.configYAMLPath()); rerr == nil {
+				m.detectSSFPAvailability(string(raw))
+			}
+			_ = m.reapplyExitGroups(ctx)
+		}
 		m.startAdoptedWatchdog(stopCh)
 		log.Printf("core: adopted live built-in mihomo in unmanaged custom profile mode (zero SmartRealm rules)")
 		return true
@@ -753,13 +760,24 @@ func (m *CoreManager) applyRoutingSplit(ctx context.Context, next RoutingSplitCo
 	secret := m.secret
 	m.mu.Unlock()
 
-	if clean.Mode == "smart" && hasYAML && !fastAvail {
+	local, localRaw, lerr := m.activeLocalExit()
+	if lerr != nil {
+		return lerr
+	}
+	if clean.Mode == "smart" && hasYAML && !fastAvail && local == nil {
 		return errors.New("当前订阅未包含单跳极速节点（Hop · ...），请先同步最新订阅后再开启智能分流")
 	}
 
 	var merged string
 	if hasYAML {
-		merged = buildManagedMihomoYAMLFull(string(rawBytes), managedControllerAddr, secret, managedMixedPort, tunOn, allowLAN, meshRoute, clean, blocked)
+		if local != nil {
+			// 外部订阅必须从原文重新生成：磁盘上的配置已改写过，订阅原来的规则去向找不回来。
+			if merged, readErr = buildCustomMihomoYAML(localRaw, local, managedControllerAddr, secret, m.mixedPort(), tunOn, allowLAN, meshRoute, clean, blocked); readErr != nil {
+				return readErr
+			}
+		} else {
+			merged = buildManagedMihomoYAMLFull(string(rawBytes), managedControllerAddr, secret, managedMixedPort, tunOn, allowLAN, meshRoute, clean, blocked)
+		}
 		if running {
 			// Validate & apply on live Mihomo BEFORE persisting to disk so a bad config can NEVER corrupt config.yaml.
 			respBody, code, rerr := clashRequest(ctx, m.controllerBaseURL(), secret, http.MethodPut, "/configs?force=true", map[string]string{
@@ -1586,8 +1604,17 @@ func rewriteNameserverPolicySection(lines []string, localDNS []string, extraLoca
 }
 
 func buildManagedMihomoYAMLFull(raw, ctrlAddr, secret string, mixedPort int, tunEnable bool, allowLan bool, meshRouteEnable bool, splitCfg RoutingSplitConfig, exitGuardBlocked bool) string {
+	return buildManagedMihomoYAMLFor(nil, raw, ctrlAddr, secret, mixedPort, tunEnable, allowLan, meshRouteEnable, splitCfg, exitGuardBlocked)
+}
+
+// buildManagedMihomoYAMLFor 是托管配置的唯一生成器。local 为 nil 表示官方订阅；
+// 不为 nil 时 raw 是 prepareLocalExitProfile 处理过的外部订阅，差异只有极速线路的来源、抗指纹通道和全局模式的域名规则。
+func buildManagedMihomoYAMLFor(local *localExitProfile, raw, ctrlAddr, secret string, mixedPort int, tunEnable bool, allowLan bool, meshRouteEnable bool, splitCfg RoutingSplitConfig, exitGuardBlocked bool) string {
 	splitCfg.Mode = normalizeSplitMode(splitCfg.Mode)
 	hopNames := extractHopProxyNames(raw)
+	if local != nil {
+		hopNames = []string{local.dailyRoute}
+	}
 	smartActive := splitCfg.Mode == "smart" && len(hopNames) > 0
 
 	var localDNS []string
@@ -1784,10 +1811,10 @@ func buildManagedMihomoYAMLFull(raw, ctrlAddr, secret string, mixedPort int, tun
 		}
 		if isTopLevel && lowerTrim == "proxy-groups:" && hasSmartRealmGroup {
 			probeProxies := []string{"SmartRealm"}
-			if strings.Contains(raw, "SSFP · Apple") {
+			if local == nil && strings.Contains(raw, "SSFP · Apple") {
 				probeProxies = append(probeProxies, `"SSFP · Apple"`)
 			}
-			if strings.Contains(raw, "SSFP · Windows") {
+			if local == nil && strings.Contains(raw, "SSFP · Windows") {
 				probeProxies = append(probeProxies, `"SSFP · Windows"`)
 			}
 			var egProxies []string
@@ -1838,6 +1865,9 @@ func buildManagedMihomoYAMLFull(raw, ctrlAddr, secret string, mixedPort int, tun
 			// LAN private CIDRs + unconditional Claude hard-lock are prepended inside both builders.
 			if smartActive && hasSmartRealmGroup {
 				filtered = append(filtered, buildSmartSplitRuleLines(splitCfg)...)
+			} else if local != nil {
+				// 外部订阅自带的国内直连等规则不受我们控制，全局模式也要生成高信任域名和固定出口名单，不能被它们抢先命中。
+				filtered = append(filtered, buildLocalGlobalRuleLines(splitCfg)...)
 			} else if hasSmartRealmGroup {
 				// Global mode always enforces Claude hard-lock + honors explicit guard/direct per-app rules (never "fast").
 				filtered = append(filtered, buildGlobalAppRuleLines(splitCfg)...)
@@ -2079,7 +2109,7 @@ func (m *CoreManager) startLocked(ctx context.Context, stops int) error {
 	if tunEnabled {
 		osSetTUNDNS(true)
 	}
-	if !isCustom {
+	if m.exitGroupsManaged() {
 		if raw, rerr := os.ReadFile(m.configYAMLPath()); rerr == nil {
 			m.detectSSFPAvailability(string(raw))
 		}
@@ -2366,7 +2396,7 @@ func (m *CoreManager) rewriteTUNInYAMLLocked(enable bool) error {
 	splitCfg := m.splitCfg
 	blocked := m.exitGuardBlocked
 	isCustom := m.cfg.IsCustomProfileActive()
-	localNode := m.cfg.localExitNode()
+	localExit := m.cfg.activeLocalExit()
 	var customPath string
 	if isCustom {
 		if cp := m.cfg.ActiveCustomProfile(); cp != nil {
@@ -2394,7 +2424,7 @@ func (m *CoreManager) rewriteTUNInYAMLLocked(enable bool) error {
 	}
 	var merged string
 	if isCustom {
-		if merged, err = buildCustomMihomoYAML(string(raw), localNode, managedControllerAddr, m.secret, managedMixedPort, enable, allowLAN, meshRoute, splitCfg, blocked); err != nil {
+		if merged, err = buildCustomMihomoYAML(string(raw), localExit, managedControllerAddr, m.secret, m.mixedPort(), enable, allowLAN, meshRoute, splitCfg, blocked); err != nil {
 			return err
 		}
 	} else {
@@ -2517,7 +2547,6 @@ func (m *CoreManager) restartEngine(ctx context.Context, stops int, tun, update 
 func (m *CoreManager) restartEngineLocked(ctx context.Context, stops int, tun, update bool) error {
 	m.mu.Lock()
 	m.reloadingTUN = true
-	isCustom := m.cfg.IsCustomProfileActive()
 	m.mu.Unlock()
 	defer func() {
 		m.mu.Lock()
@@ -2541,7 +2570,7 @@ func (m *CoreManager) restartEngineLocked(ctx context.Context, stops int, tun, u
 	if tun {
 		osSetTUNDNS(true)
 	}
-	if !isCustom {
+	if m.exitGroupsManaged() {
 		if raw, rerr := os.ReadFile(m.configYAMLPath()); rerr == nil {
 			m.detectSSFPAvailability(string(raw))
 		}
@@ -2637,7 +2666,7 @@ func (m *CoreManager) SetAllowLAN(ctx context.Context, enable bool) error {
 	if err != nil {
 		return fmt.Errorf("切换局域网共享代理失败: %w", err)
 	}
-	if !m.IsCustomProfileActive() {
+	if m.exitGroupsManaged() {
 		_ = m.reapplyExitGroups(ctx)
 	}
 	return nil
@@ -2846,10 +2875,10 @@ func (m *CoreManager) triggerExitGuardProbe(ctx context.Context, manual bool) (s
 	m.probeMu.Lock()
 	defer m.probeMu.Unlock()
 	m.mu.Lock()
-	local := m.cfg.LocalExitActive()
+	local := m.cfg.activeLocalExit()
 	exp := m.cfg.effectiveExpectedExit()
 	m.mu.Unlock()
-	if (m.IsCustomProfileActive() && !local) || (!m.IsCustomProfileActive() && !m.HasSmartRealmSubscription()) {
+	if (m.IsCustomProfileActive() && local == nil) || (!m.IsCustomProfileActive() && !m.HasSmartRealmSubscription()) {
 		m.mu.Lock()
 		m.exitGuardBlocked = false
 		m.exitGuardReason = ""
@@ -2858,12 +2887,12 @@ func (m *CoreManager) triggerExitGuardProbe(ctx context.Context, manual bool) (s
 		return "", false
 	}
 	// 正在换内核时没有内核可测，测了只会误报出口熔断。
-	if !m.IsRunning() || m.IsReloadingTUN() || (exp == "" && !local) {
+	if !m.IsRunning() || m.IsReloadingTUN() || (exp == "" && local == nil) {
 		return "", false
 	}
 	if exp == "" {
 		// 用户没填期望出口：第一次探测成功时记下观测到的 IP，之后以它为准。
-		return m.adoptLocalExitIP(ctx)
+		return m.adoptLocalExitIP(ctx, *local)
 	}
 	m.refreshActiveExitNode(ctx)
 	probePath := m.desiredActiveExitGroup()
@@ -3126,10 +3155,11 @@ func (m *CoreManager) refreshActiveExitNode(ctx context.Context) {
 
 func (m *CoreManager) detectSSFPAvailability(yamlText string) {
 	avail := strings.Contains(yamlText, ssfpTargetGroupForOS())
-	fastAvail := len(extractHopProxyNames(yamlText)) > 0
+	fastAvail := len(extractHopProxyNames(yamlText)) > 0 || strings.Contains(yamlText, "name: "+fastTrackGroupName+",")
 	ipv6Rej := strings.Contains(yamlText, "IP-CIDR6,::/0,REJECT,no-resolve")
 	meshGuard := strings.Contains(yamlText, ","+meshSocksProxyName+",no-resolve")
 	m.mu.Lock()
+	avail = avail && !m.cfg.IsCustomProfileActive()
 	m.ssfpAvailable = avail
 	m.fastAvailable = fastAvail
 	m.ipv6Rejected = ipv6Rej

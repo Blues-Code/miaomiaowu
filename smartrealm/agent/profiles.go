@@ -36,6 +36,9 @@ type SubscriptionProfile struct {
 	NodeCount int    `json:"nodeCount,omitempty"`
 	UpdatedAt int64  `json:"updatedAt,omitempty"`
 	LastError string `json:"lastError,omitempty"`
+	// LocalExit 是用户在这份外部订阅里选的固定家宽出口，见 local_exit.go。
+	// 跟着订阅存：节点名只在自己的订阅里有意义，换到另一份订阅不会因为找不到节点而切换失败。
+	LocalExit *LocalExitConfig `json:"localExit,omitempty"`
 }
 
 // ProfilesSnapshot describes all available subscriptions, active profile state,
@@ -197,7 +200,7 @@ func (m *CoreManager) SmartRealmServicesAllowed() (bool, string) {
 func (m *CoreManager) ProtectionAllowed() (bool, string) {
 	if m != nil && m.cfg != nil {
 		m.mu.Lock()
-		local := m.cfg.LocalExitActive()
+		local := m.cfg.activeLocalExit() != nil
 		m.mu.Unlock()
 		if local {
 			return true, ""
@@ -425,6 +428,10 @@ func readCustomGroupState(ctx context.Context, apiBase, secret, preferredGroup s
 		if name == "GLOBAL" || name == "DIRECT" || name == "REJECT" || name == "COMPATIBLE" || name == "PASS" {
 			continue
 		}
+		switch name { // 启用本机家宽出口后客户端自己加的组，不是用户订阅里的
+		case localExitGroup, exitGuardGroupName, exitProbeGroupName, fastTrackGroupName:
+			continue
+		}
 		if len(p.All) == 0 {
 			continue
 		}
@@ -641,17 +648,28 @@ func (m *CoreManager) buildProfileConfig(raw string, isCustom bool) (string, err
 	meshRoute := m.meshRouteOn
 	splitCfg := m.splitCfg
 	blocked := m.exitGuardBlocked
-	localNode := m.cfg.localExitNode()
+	localExit := m.cfg.activeLocalExit()
 	m.mu.Unlock()
 	if isCustom {
-		return buildCustomMihomoYAML(raw, localNode, managedControllerAddr, m.secret, managedMixedPort, tunEnabled, allowLan, meshRoute, splitCfg, blocked)
+		return buildCustomMihomoYAML(raw, localExit, managedControllerAddr, m.secret, m.mixedPort(), tunEnabled, allowLan, meshRoute, splitCfg, blocked)
 	}
 	return buildManagedMihomoYAMLFull(raw, managedControllerAddr, m.secret, managedMixedPort, tunEnabled, allowLan, meshRoute, splitCfg, blocked), nil
 }
 
 // checkCustomProfile reports whether the engine could run a third-party subscription.
-func (m *CoreManager) checkCustomProfile(raw string) error {
-	merged, err := m.buildProfileConfig(raw, true)
+// id 是已有订阅的 ID，新导入时为空；只有正在用的那份才带上家宽出口设置，别的订阅里没有那个节点。
+func (m *CoreManager) checkCustomProfile(id, raw string) error {
+	m.mu.Lock()
+	active := id != "" && m.cfg.EffectiveProfileID() == id
+	tun, lan := m.tunOn, m.allowLanOn
+	m.mu.Unlock()
+	build := func() (string, error) {
+		return buildUnmanagedCustomMihomoYAML(raw, managedControllerAddr, m.secret, m.mixedPort(), tun, lan)
+	}
+	if active {
+		build = func() (string, error) { return m.buildProfileConfig(raw, true) }
+	}
+	merged, err := build()
 	if err != nil {
 		return err
 	}
@@ -671,7 +689,10 @@ func (m *CoreManager) writeActiveProfileConfig(raw string, isCustom bool) (strin
 	if err := m.writeConfigYAML(merged); err != nil {
 		return "", err
 	}
-	if isCustom {
+	if isCustom && m.exitGroupsManaged() {
+		// 启用了本机家宽出口：熔断状态要保留，刷新订阅不能把已经断开的出口放开。
+		m.detectSSFPAvailability(merged)
+	} else if isCustom {
 		m.mu.Lock()
 		// ssfpEnabled is the user's saved preference: every use is gated by ssfpAvailable, so leave it alone
 		// and it is still there after switching back to the official profile.
@@ -723,7 +744,7 @@ func (m *CoreManager) ImportCustomProfile(ctx context.Context, name, subURL, raw
 		}
 	}
 
-	if err := m.checkCustomProfile(content); err != nil {
+	if err := m.checkCustomProfile("", content); err != nil {
 		return SubscriptionProfile{}, err
 	}
 
@@ -788,7 +809,7 @@ func (m *CoreManager) RefreshCustomProfile(ctx context.Context, id string) (Subs
 	}
 	content, err := fetchExternalSubscriptionYAML(ctx, target.URL, m.IsRunning())
 	if err == nil {
-		err = m.checkCustomProfile(content) // before the copy that works is overwritten
+		err = m.checkCustomProfile(id, content) // before the copy that works is overwritten
 	}
 	if err != nil {
 		m.mu.Lock()
@@ -816,6 +837,7 @@ func (m *CoreManager) RefreshCustomProfile(ctx context.Context, id string) (Subs
 	target.LastError = ""
 	m.mu.Lock()
 	if idx < len(m.cfg.CustomProfiles) && m.cfg.CustomProfiles[idx].ID == id {
+		target.LocalExit = m.cfg.CustomProfiles[idx].LocalExit // 下载期间用户可能改过
 		m.cfg.CustomProfiles[idx] = target
 	}
 	m.mu.Unlock()
