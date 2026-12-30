@@ -1373,6 +1373,14 @@ func resolveAgentLogPath() string {
 	return filepath.Join(agentDataDir(), "agent.log")
 }
 
+// plainLogEvents：含义固定的几种英文日志，直接换成一句中文。match 用小写。
+var plainLogEvents = []struct{ match, module, tag, level, title, detail string }{
+	{"built-in smartrealm mihomo active at", "proxy", "代理", "ok", "内置代理已就绪", "流量监测与远程控制已恢复"},
+	{"pausing telemetry & returning to standby", "proxy", "代理", "info", "代理已停止", "流量监测暂停，等待代理重新启动"},
+	{"core: exit groups synced", "proxy", "代理", "ok", "出口线路已同步", ""},
+	{"security: routing split updated", "security", "安全", "ok", "分流设置已更新", ""},
+}
+
 func parseOneAgentLogLine(line string) logEntryItem {
 	var dateStr, ts, body string
 	// Standard Go log prefix: "2026/12/23 18:10:13 message..."
@@ -1400,6 +1408,13 @@ func parseOneAgentLogLine(line string) logEntryItem {
 	}
 	lower := strings.ToLower(body)
 
+	for _, p := range plainLogEvents {
+		if strings.Contains(lower, p.match) {
+			item.Module, item.Tag, item.Level, item.Title, item.Detail = p.module, p.tag, p.level, p.title, p.detail
+			return item
+		}
+	}
+
 	// 1. Benign restart / OS framework / tsnet handshake noise -> keep in Raw terminal, hide in Events timeline
 	if strings.Contains(lower, "imkcfrunloopwakeupereliable") ||
 		strings.Contains(lower, "imkcfrunloopwakeupreliable") ||
@@ -1412,7 +1427,8 @@ func parseOneAgentLogLine(line string) logEntryItem {
 		strings.Contains(lower, "health(warnable=warming-up)") ||
 		strings.Contains(lower, "checkcaptiveportalendpoint failed") ||
 		strings.Contains(lower, "magicsock: disco: failed to send") ||
-		strings.Contains(lower, "magicsock: disco: no route") {
+		strings.Contains(lower, "magicsock: disco: no route") ||
+		strings.Contains(lower, "] auth=machine-") { // 组网网络表的续行，没有 tsnet 前缀
 		item.Noise = true
 		item.Module = "system"
 		item.Level = "info"
@@ -1547,7 +1563,7 @@ func parseOneAgentLogLine(line string) logEntryItem {
 			}
 		}
 		item.Title = "收到云端指令：" + taskActionLabel(act)
-		item.Detail = body
+		item.Detail = controlJobNode(body)
 		return item
 	}
 
@@ -1601,6 +1617,10 @@ func parseOneAgentLogLine(line string) logEntryItem {
 		item.Module = "security"
 		item.Tag = "安全"
 		clean := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(body, "security:"), "exit-guard:"))
+		// 标题已经写了结论，去掉正文开头重复的 [核验通过]、[RECOVERED]
+		if head, rest, ok := strings.Cut(clean, "] "); ok && strings.HasPrefix(head, "[") {
+			clean = rest
+		}
 		switch {
 		case strings.Contains(lower, "kill-switch tripped") || strings.Contains(lower, "熔断触发"):
 			item.Level = "err"
@@ -1697,6 +1717,10 @@ func parseOneAgentLogLine(line string) logEntryItem {
 			item.Tag = "异常"
 			item.Title = "设备互联组网异常"
 			item.Detail = strings.TrimSpace(strings.TrimPrefix(body, "tsnet:"))
+		case strings.HasPrefix(lower, "tsnet: control:"):
+			// 组网组件自己的调试输出（对时、网络表、端点变化），每分钟好几条，只留在原始日志里
+			item.Noise = true
+			item.Title = "组网内部状态"
 		default:
 			item.Level = "ok"
 			item.Title = "设备互联状态更新"
@@ -1755,8 +1779,26 @@ func parseOneAgentLogLine(line string) logEntryItem {
 	return item
 }
 
+// controlJobNode 取出云端指令要切到的节点名。节点名里可能有空格，所以截到后面的 smart= 为止；
+// 指令不涉及节点时返回空，界面只显示标题，完整内容在原始日志里看。
+func controlJobNode(body string) string {
+	_, rest, ok := strings.Cut(body, " node=")
+	if !ok {
+		return ""
+	}
+	if i := strings.LastIndex(rest, " smart="); i >= 0 {
+		rest = rest[:i]
+	}
+	return strings.TrimSpace(rest)
+}
+
 var reHotUpgradeRelease = regexp.MustCompile(`new release (v[0-9.]+) detected \(current (v[0-9.]+)\)`)
 
+// eventScanFactor：整理事件时多往前看几倍的行数。日志里大部分是组网对时之类的杂项，
+// 只看最后 maxLines 行的话，整理完剩不下几条事件。
+const eventScanFactor = 10
+
+// readFormattedAgentLogs 读取日志，返回整理后的事件和最近 maxLines 行原始日志，都是新的在前、各不超过 maxLines 条。
 func readFormattedAgentLogs(maxLines int) (string, []logEntryItem, []logEntryItem) {
 	logPath := resolveAgentLogPath()
 	if logPath == "" {
@@ -1767,8 +1809,8 @@ func readFormattedAgentLogs(maxLines int) (string, []logEntryItem, []logEntryIte
 		return logPath, nil, nil
 	}
 	all := strings.Split(strings.TrimRight(string(raw), "\r\n"), "\n")
-	if len(all) > maxLines {
-		all = all[len(all)-maxLines:]
+	if scan := maxLines * eventScanFactor; len(all) > scan {
+		all = all[len(all)-scan:]
 	}
 
 	// Parse in chronological order first so we can coalesce hot-upgrade bursts cleanly
@@ -1782,9 +1824,9 @@ func readFormattedAgentLogs(maxLines int) (string, []logEntryItem, []logEntryIte
 	}
 
 	// Raw view: reverse chronological (newest first)
-	rawItems := make([]logEntryItem, len(chron))
-	for i := range chron {
-		rawItems[len(chron)-1-i] = chron[i]
+	rawItems := make([]logEntryItem, min(len(chron), maxLines))
+	for i := range rawItems {
+		rawItems[i] = chron[len(chron)-1-i]
 	}
 
 	// Coalesced human-friendly Events view (chronological -> then reversed)
@@ -1887,9 +1929,9 @@ func readFormattedAgentLogs(maxLines int) (string, []logEntryItem, []logEntryIte
 		eventsChron = append(eventsChron, it)
 	}
 
-	events := make([]logEntryItem, len(eventsChron))
-	for i := range eventsChron {
-		events[len(eventsChron)-1-i] = eventsChron[i]
+	events := make([]logEntryItem, min(len(eventsChron), maxLines))
+	for i := range events {
+		events[i] = eventsChron[len(eventsChron)-1-i]
 	}
 	return logPath, events, rawItems
 }
