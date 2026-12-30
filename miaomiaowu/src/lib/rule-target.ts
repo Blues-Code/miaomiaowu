@@ -59,3 +59,43 @@ export function replaceMissingTargets(config: any, target: string): any[] {
     isMissing(rule) ? setRuleTarget(rule, target) : rule
   )
 }
+
+type Group = {
+  name: string
+  proxies?: string[]
+  dialerProxyGroup?: string
+}
+
+/** 代理组改名:组本身、其他组的成员和中转设置一起改。 */
+export function renameGroup<T extends Group>(
+  groups: T[],
+  from: string,
+  to: string
+): T[] {
+  const swap = (name: any) => (name === from ? to : name)
+  return groups.map((group: any) => {
+    const next = { ...group, name: swap(group.name) }
+    if (Array.isArray(group.proxies)) next.proxies = group.proxies.map(swap)
+    for (const key of ['dialerProxyGroup', 'dialer-proxy-group'])
+      if (group[key] === from) next[key] = to
+    return next
+  })
+}
+
+/** 在整份配置里给代理组改名,包括规则和节点的中转。 */
+export function renameGroupInConfig(config: any, from: string, to: string) {
+  const next = { ...config }
+  if (Array.isArray(config['proxy-groups']))
+    next['proxy-groups'] = renameGroup(config['proxy-groups'], from, to)
+  if (Array.isArray(config.rules))
+    next.rules = config.rules.map((rule: any) =>
+      getRuleTarget(rule) === from ? setRuleTarget(rule, to) : rule
+    )
+  if (Array.isArray(config.proxies))
+    next.proxies = config.proxies.map((proxy: any) =>
+      proxy?.['dialer-proxy'] === from
+        ? { ...proxy, 'dialer-proxy': to }
+        : proxy
+    )
+  return next
+}

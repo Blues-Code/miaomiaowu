@@ -30,6 +30,8 @@ export function useFileEditors(page: FilesState) {
       dialerProxyGroup?: string
     }>
   >([])
+  // 还没保存的代理组改名,按先后顺序;保存时再改规则
+  const [groupRenames, setGroupRenames] = useState<[string, string][]>([])
   const [isNodesDraftRecoveryOpen, setIsNodesDraftRecoveryOpen] =
     useState(false)
   const pendingNodesDraftRef = useRef<any>(null)
@@ -226,6 +228,7 @@ export function useFileEditors(page: FilesState) {
           dialerProxyGroup: group['dialer-proxy-group'] || undefined,
         }))
         setProxyGroups(groups)
+        setGroupRenames([])
         proxyGroupsOriginalRef.current = JSON.stringify(groups)
 
         // Check for local draft — only when dialog is open
@@ -293,10 +296,11 @@ export function useFileEditors(page: FilesState) {
       return
     localStorage.setItem(
       EDIT_NODES_DRAFT_KEY_PREFIX + editingNodesFile.id,
-      JSON.stringify({ proxyGroups, savedAt: Date.now() })
+      JSON.stringify({ proxyGroups, groupRenames, savedAt: Date.now() })
     )
   }, [
     proxyGroups,
+    groupRenames,
     editNodesDialogOpen,
     editingNodesFile,
     EDIT_NODES_DRAFT_KEY_PREFIX,
@@ -306,6 +310,7 @@ export function useFileEditors(page: FilesState) {
     const draft = pendingNodesDraftRef.current
     if (!draft) return
     setProxyGroups(draft.proxyGroups)
+    setGroupRenames(draft.groupRenames ?? [])
     setIsNodesDraftRecoveryOpen(false)
     pendingNodesDraftRef.current = null
   }
@@ -333,6 +338,8 @@ export function useFileEditors(page: FilesState) {
     setEditingNodesFile,
     proxyGroups,
     setProxyGroups,
+    groupRenames,
+    setGroupRenames,
     isNodesDraftRecoveryOpen,
     setIsNodesDraftRecoveryOpen,
     editorValue,

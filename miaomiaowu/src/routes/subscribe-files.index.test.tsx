@@ -1,6 +1,6 @@
 import { files, replies } from '@/test/fixtures'
 import { type Call, click, fakeApi, fill, openPage, writes } from '@/test/page'
-import { screen } from '@testing-library/react'
+import { fireEvent, screen } from '@testing-library/react'
 import { load } from 'js-yaml'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Route } from './subscribe-files.index'
@@ -147,6 +147,103 @@ rules:
       'IP-CIDR,192.0.2.0/24,DIRECT,no-resolve',
       'MATCH,选择',
     ])
+  })
+})
+
+describe('编辑节点:代理组改名', () => {
+  const file = (rules: string) => ({
+    content: `
+proxies:
+  - {name: 日本 02, type: ss, server: old.example, port: 1}
+proxy-groups:
+  - {name: 选择, type: select, proxies: [自动, DIRECT]}
+  - {name: 自动, type: url-test, proxies: [日本 02], dialer-proxy-group: 选择}
+rules:
+${rules}
+`,
+  })
+  const url = (n: number) => `/api/admin/subscribe-files/file${n}.yaml/content`
+  const body = (index: number): Record<string, any> => {
+    const call = writes(calls)[index]
+    const content = load((call.body as { content: string }).content)
+    return { url: call.url, ...(content as Record<string, any>) }
+  }
+  async function openNodes(index: number) {
+    await click(menuOf(index))
+    await click(/底层 YAML/)
+    await click('编辑节点')
+  }
+  async function rename(from: string, to: string) {
+    await click(
+      screen
+        .getAllByTitle('点击编辑名称')
+        .find((el) => el.textContent === from)!
+    )
+    const input = [...document.querySelectorAll('input')].find(
+      (el) => el.value === from
+    )!
+    fireEvent.change(input, { target: { value: to } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+  }
+  const start = (rules: string) =>
+    open(
+      {},
+      {
+        [`GET ${url(1)}`]: file(rules),
+        [`GET ${url(2)}`]: file('  - DOMAIN,b.example,自动\n  - MATCH,选择'),
+      }
+    )
+
+  it('代理组和所有规则一起改,不弹缺失提示', async () => {
+    await start(`  - DOMAIN,a.example,选择
+  - IP-CIDR,192.0.2.0/24,选择,no-resolve
+  - AND,((NETWORK,UDP),(DST-PORT,443)),选择
+  - DOMAIN,b.example,自动
+  - MATCH,选择`)
+    await openNodes(0)
+    await rename('选择', '临时')
+    await rename('临时', '新名字')
+    await click('应用并保存')
+    const got = body(0)
+    expect(got.rules).toEqual([
+      'DOMAIN,a.example,新名字',
+      'IP-CIDR,192.0.2.0/24,新名字,no-resolve',
+      'AND,((NETWORK,UDP),(DST-PORT,443)),新名字',
+      'DOMAIN,b.example,自动',
+      'MATCH,新名字',
+    ])
+    expect(
+      got['proxy-groups'].map((g: any) => [g.name, g['dialer-proxy-group']])
+    ).toEqual([
+      ['新名字', undefined],
+      ['自动', '新名字'],
+    ])
+  })
+
+  it('改名后没保存就关闭,再打开并恢复草稿时规则仍跟着改', async () => {
+    await start('  - MATCH,选择')
+    await openNodes(0)
+    await rename('选择', '新名字')
+    await click('Close')
+    expect(writes(calls)).toEqual([])
+    await openNodes(0)
+    await click(/恢复/)
+    await click('应用并保存')
+    expect(body(0).rules).toEqual(['MATCH,新名字'])
+    expect(body(0)['proxy-groups'][0].name).toBe('新名字')
+  })
+
+  it('保存一个成员后再保存另一个,内容不会串', async () => {
+    await start('  - MATCH,DIRECT')
+    await openNodes(0)
+    await click('应用并保存')
+    await openNodes(1)
+    await click('应用并保存')
+    expect(body(0)).toMatchObject({ url: url(1), rules: ['MATCH,DIRECT'] })
+    expect(body(1)).toMatchObject({
+      url: url(2),
+      rules: ['DOMAIN,b.example,自动', 'MATCH,选择'],
+    })
   })
 })
 

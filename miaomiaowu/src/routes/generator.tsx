@@ -56,7 +56,7 @@ import type { PredefinedRuleSetType, CustomRule, ProxyConfig } from '@/lib/subli
 import { extractRegionFromNodeName, findRegionGroupName } from '@/lib/country-flag'
 import { ACL4SSR_PRESETS, Aethersailor_PRESETS, ALL_TEMPLATE_PRESETS, type ACL4SSRPreset } from '@/lib/template-presets'
 import { validateClashConfig, formatValidationIssues } from '@/lib/clash-validator'
-import { missingTargetChecker, replaceMissingTargets } from '@/lib/rule-target'
+import { missingTargetChecker, renameGroup, renameGroupInConfig, replaceMissingTargets } from '@/lib/rule-target'
 import yaml from 'js-yaml'
 
 // 代理集合配置类型
@@ -2048,115 +2048,20 @@ function SubscriptionGeneratorPage() {
 
   // 处理代理组改名
   const handleRenameGroup = (oldName: string, newName: string) => {
-    setProxyGroups(groups => {
-      // 更新被改名的组
-      const updatedGroups = groups.map(group => {
-        if (group.name === oldName) {
-          return { ...group, name: newName }
-        }
-        // 更新其他组中对这个组的引用
-        return {
-          ...group,
-          proxies: group.proxies.map(proxy => proxy === oldName ? newName : proxy)
-        }
-      })
-      return updatedGroups
-    })
+    setProxyGroups(groups => renameGroup(groups, oldName, newName))
 
-    // 同时更新待处理的配置（如果存在）
-    if (pendingConfigAfterGrouping) {
-      try {
-        const parsedConfig = yaml.load(preprocessYaml(pendingConfigAfterGrouping)) as any
-        if (parsedConfig && parsedConfig['proxy-groups']) {
-          // 更新 proxy-groups 中的组名
-          parsedConfig['proxy-groups'] = parsedConfig['proxy-groups'].map((group: any) => ({
-            ...group,
-            name: group.name === oldName ? newName : group.name,
-            proxies: group.proxies.map((proxy: string) => proxy === oldName ? newName : proxy)
-          }))
-        }
-
-        // 更新 rules 中的代理组引用
-        if (parsedConfig && parsedConfig['rules'] && Array.isArray(parsedConfig['rules'])) {
-          const updatedRules = parsedConfig['rules'].map((rule: any) => {
-            if (typeof rule === 'string') {
-              // 规则格式: "DOMAIN-SUFFIX,google.com,PROXY_GROUP"
-              const parts = rule.split(',')
-              if (parts.length >= 3 && parts[2] === oldName) {
-                parts[2] = newName
-                return parts.join(',')
-              }
-            } else if (typeof rule === 'object' && rule.target) {
-              // 对象格式的规则，更新 target 字段
-              if (rule.target === oldName) {
-                return { ...rule, target: newName }
-              }
-            }
-            return rule
-          })
-          parsedConfig['rules'] = updatedRules
-        }
-
-        // 确保 short-id 字段始终作为字符串
-        const processedParsedConfig = ensureShortIdAsString(parsedConfig)
-
-        // 转换回YAML并更新待处理配置
-        let newConfig = yaml.dump(processedParsedConfig, YAML_DUMP_OPTIONS)
-
-        // 修复 short-id 空值显示
-        newConfig = fixShortIdInYaml(newConfig)
-
-        setPendingConfigAfterGrouping(newConfig)
-      } catch (error) {
-        console.error('更新待处理配置中的代理组引用失败:', error)
-      }
+    const renameIn = (content: string) => {
+      const parsedConfig = yaml.load(preprocessYaml(content)) as any
+      const renamed = ensureShortIdAsString(renameGroupInConfig(parsedConfig, oldName, newName))
+      return fixShortIdInYaml(yaml.dump(renamed, YAML_DUMP_OPTIONS))
     }
-
-    // 更新当前显示的配置（如果存在）
-    if (clashConfig) {
-      try {
-        const parsedConfig = yaml.load(preprocessYaml(clashConfig)) as any
-        if (parsedConfig && parsedConfig['proxy-groups']) {
-          // 更新 proxy-groups 中的组名
-          parsedConfig['proxy-groups'] = parsedConfig['proxy-groups'].map((group: any) => ({
-            ...group,
-            name: group.name === oldName ? newName : group.name,
-            proxies: group.proxies.map((proxy: string) => proxy === oldName ? newName : proxy)
-          }))
-        }
-
-        // 更新 rules 中的代理组引用
-        if (parsedConfig && parsedConfig['rules'] && Array.isArray(parsedConfig['rules'])) {
-          const updatedRules = parsedConfig['rules'].map((rule: any) => {
-            if (typeof rule === 'string') {
-              const parts = rule.split(',')
-              if (parts.length >= 3 && parts[2] === oldName) {
-                parts[2] = newName
-                return parts.join(',')
-              }
-            } else if (typeof rule === 'object' && rule.target) {
-              if (rule.target === oldName) {
-                return { ...rule, target: newName }
-              }
-            }
-            return rule
-          })
-          parsedConfig['rules'] = updatedRules
-        }
-
-        // 确保 short-id 字段始终作为字符串
-        const processedCurrentConfig = ensureShortIdAsString(parsedConfig)
-
-        // 转换回YAML并更新当前配置
-        let newConfig = yaml.dump(processedCurrentConfig, YAML_DUMP_OPTIONS)
-
-        // 修复 short-id 空值显示
-        newConfig = fixShortIdInYaml(newConfig)
-
-        setClashConfig(newConfig)
-      } catch (error) {
-        console.error('更新当前配置中的代理组引用失败:', error)
-      }
+    try {
+      // 待处理的配置和当前显示的配置都要改（如果存在）
+      if (pendingConfigAfterGrouping) setPendingConfigAfterGrouping(renameIn(pendingConfigAfterGrouping))
+      if (clashConfig) setClashConfig(renameIn(clashConfig))
+    } catch (error) {
+      console.error('更新配置中的代理组引用失败:', error)
+      toast.error('代理组改名后，规则没能同步更新，请检查配置')
     }
   }
 

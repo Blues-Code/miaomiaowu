@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   getRuleTarget,
   missingTargetChecker,
+  renameGroupInConfig,
   replaceMissingTargets,
 } from '@/lib/rule-target'
 
@@ -71,4 +72,38 @@ it('替换后不再有缺失的规则', () => {
 
 it('没有规则、代理组和节点时不报错', () => {
   expect(replaceMissingTargets({}, 'DIRECT')).toEqual([])
+})
+
+it('代理组改名时,所有引用一起改,其余不动', () => {
+  const before = {
+    port: 7890,
+    proxies: [{ name: 'A', 'dialer-proxy': '旧' }, { name: 'B' }],
+    'proxy-groups': [
+      { name: '旧', type: 'select', use: ['机场'] },
+      { name: '另一组', proxies: ['旧', 'A'], 'dialer-proxy-group': '旧' },
+    ],
+    rules: [
+      'IP-CIDR,1.1.1.0/24,旧,no-resolve',
+      'DOMAIN,旧,A',
+      'MATCH,旧',
+      null,
+    ],
+  }
+  const copy = structuredClone(before)
+  expect(renameGroupInConfig(before, '旧', '新')).toEqual({
+    port: 7890,
+    proxies: [{ name: 'A', 'dialer-proxy': '新' }, { name: 'B' }],
+    'proxy-groups': [
+      { name: '新', type: 'select', use: ['机场'] },
+      { name: '另一组', proxies: ['新', 'A'], 'dialer-proxy-group': '新' },
+    ],
+    rules: [
+      'IP-CIDR,1.1.1.0/24,新,no-resolve',
+      'DOMAIN,旧,A',
+      'MATCH,新',
+      null,
+    ],
+  })
+  expect(before).toEqual(copy)
+  expect(renameGroupInConfig({}, '旧', '新')).toEqual({})
 })
