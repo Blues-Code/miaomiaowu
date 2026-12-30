@@ -247,9 +247,13 @@ func TestNativeRemoteWebRTCH265NegotiationAndStream(t *testing.T) {
 			if !strings.EqualFold(mime, webrtc.MimeTypeH265) {
 				t.Fatalf("unexpected received RTP mime: %s", mime)
 			}
-			drv.mu.Lock()
-			lc := drv.lastCodec
-			drv.mu.Unlock()
+			// 编码切换在另一个协程里，画面可能先到，等它切完
+			lc := ""
+			for deadline := time.Now().Add(2 * time.Second); lc != "h265" && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+				drv.mu.Lock()
+				lc = drv.lastCodec
+				drv.mu.Unlock()
+			}
 			if lc != "h265" {
 				t.Fatalf("expected host capture codec reconciled to h265, got %q", lc)
 			}
