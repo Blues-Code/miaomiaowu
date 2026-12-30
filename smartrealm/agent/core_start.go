@@ -88,10 +88,14 @@ func (m *CoreManager) spawnAndWait(ctx context.Context, stops int) error {
 	}
 }
 
-// launchEngine starts the engine, switching to a prepared newer one first. If that one does not come up, the
-// previous engine is put back and started instead. Caller holds startMu.
-func (m *CoreManager) launchEngine(ctx context.Context, stops int) error {
-	swaps := m.swapStagedCore()
+// launchEngine starts the engine, with update switching to a prepared newer one first. If that one does not come
+// up, the previous engine is put back and started instead. Caller holds startMu.
+func (m *CoreManager) launchEngine(ctx context.Context, stops int, update bool) error {
+	m.undoInterruptedSwap()
+	var swaps []coreSwap
+	if update {
+		swaps = m.swapStagedCore()
+	}
 	err := m.spawnAndWait(ctx, stops)
 	if len(swaps) == 0 {
 		return err

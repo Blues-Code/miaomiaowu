@@ -20,8 +20,13 @@ import (
 // Engine updates. The signed core manifest (see core_trust.go) decides what the current engine is, so users can
 // only ever update to files the operator has published and signed.
 //
-// A new file is downloaded and tried out next to the one in use and only takes its place when the engine is
-// (re)started, see launchEngine. For an engine "mihomo" the files are:
+// Replacing the engine cuts every open connection; in TUN mode there is no way around that. So a new file is
+// downloaded and tried out next to the one in use, and only takes its place
+//   - when the engine has to start anyway, if the user enabled automatic updates or agreed to this one, or
+//   - at once, if the user asked for exactly that.
+// Restarts while the network is in use (crash recovery, TUN toggle) never switch, to keep them as short as possible.
+//
+// For an engine "mihomo" the files are:
 //
 //	mihomo.new             prepared file, valid only together with
 //	mihomo.new.json        its record
@@ -33,6 +38,8 @@ const (
 	coreUpdateInterval   = 24 * time.Hour
 	coreUpdateRetry      = time.Hour
 	coreUpdateFirstDelay = 3 * time.Minute
+	// Background downloads must not be noticeable, not even on a slow line.
+	coreBackgroundBytesPerSec = 256 << 10
 )
 
 var errCoreUpdateBusy = errors.New("正在处理内核更新，请稍候")
@@ -48,6 +55,9 @@ type coreRecord struct {
 type coreUpdateStatus struct {
 	Version   string `json:"version,omitempty"`   // engine in use
 	Available string `json:"available,omitempty"` // prepared engine
+	DataOnly  bool   `json:"dataOnly,omitempty"`  // only new GeoSite/Country files are prepared
+	Auto      bool   `json:"auto"`                // switch at the next normal start without asking
+	Scheduled bool   `json:"scheduled,omitempty"` // the user agreed to switch at the next normal start
 	Busy      string `json:"busy,omitempty"`      // "checking" | "applying"
 	CheckedAt int64  `json:"checkedAt,omitempty"`
 	Blocked   string `json:"blocked,omitempty"`
@@ -151,21 +161,115 @@ func (m *CoreManager) coreVersion(engine string) (string, error) {
 	return string(v[1]), nil
 }
 
+// preparedCoreUpdate returns what is ready to be switched to: an id that changes with every file, "" if there is
+// nothing, and the version of the engine if that is part of it.
+func (m *CoreManager) preparedCoreUpdate() (id, version string) {
+	for i, a := range m.coreAssets() {
+		if r, ok := a.prepared(); ok {
+			id += r.Gz[:min(16, len(r.Gz))]
+			if i == 0 {
+				version = r.Version
+			}
+		}
+	}
+	return id, version
+}
+
 // refreshCoreVersion updates the installed and the prepared version for the settings page.
 func (m *CoreManager) refreshCoreVersion() {
 	engine := m.coreAssets()[0]
-	version, available := "", ""
+	version := ""
 	if _, err := os.Stat(engine.path); err == nil {
 		if version, err = m.coreVersion(engine.path); err != nil {
 			log.Printf("core: engine version unknown: %v", err)
 		}
 	}
-	if r, ok := engine.prepared(); ok {
-		available = r.Version
-	}
+	id, available := m.preparedCoreUpdate()
 	m.mu.Lock()
-	m.coreUpd.Version, m.coreUpd.Available = version, available
+	m.coreUpdID = id
+	m.coreUpd.Version, m.coreUpd.Available, m.coreUpd.DataOnly = version, available, id != "" && available == ""
 	m.mu.Unlock()
+}
+
+// coreSwapAllowed reports whether a normal start may switch to the prepared files: only when the network has not
+// been in use yet, and only with the user's consent.
+func (m *CoreManager) coreSwapAllowed() bool {
+	id, _ := m.preparedCoreUpdate()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return id != "" && !m.engineInUse && (m.cfg.AutoCoreUpdate || m.cfg.CoreUpdateScheduled == id)
+}
+
+func (m *CoreManager) SetAutoCoreUpdate(enabled bool) {
+	m.mu.Lock()
+	m.cfg.AutoCoreUpdate = enabled
+	m.mu.Unlock()
+	_ = saveConfig(m.cfgPath, m.cfg)
+	log.Printf("settings: autoCoreUpdate=%v", enabled)
+}
+
+// ScheduleCoreUpdate records or withdraws the consent to switch to the prepared files at the next normal start.
+func (m *CoreManager) ScheduleCoreUpdate(enabled bool) error {
+	m.mu.Lock()
+	id := ""
+	if enabled {
+		id = m.coreUpdID
+	}
+	m.cfg.CoreUpdateScheduled = id
+	m.mu.Unlock()
+	if enabled && id == "" {
+		return errors.New("没有等待更换的新内核")
+	}
+	return saveConfig(m.cfgPath, m.cfg)
+}
+
+// announceCoreUpdate tells the user once about every engine that is ready.
+func (m *CoreManager) announceCoreUpdate(notify func(title, body string)) {
+	m.mu.Lock()
+	id, version := m.coreUpdID, m.coreUpd.Available
+	auto := m.cfg.AutoCoreUpdate
+	known := id == "" || version == "" || m.cfg.CoreUpdateNotified == id
+	if !known {
+		m.cfg.CoreUpdateNotified = id
+	}
+	m.mu.Unlock()
+	if known {
+		return
+	}
+	_ = saveConfig(m.cfgPath, m.cfg)
+	if notify == nil {
+		return
+	}
+	if auto {
+		notify("内置内核 "+version+" 已准备好", "下次开机或重新打开灵域时自动换上，现在的网络不受影响。")
+	} else {
+		notify("内置内核有新版 "+version, "不会自动更换，现在的网络不受影响。请在「系统设置 → 内核版本」里选择什么时候更新。")
+	}
+}
+
+// slowTransport limits how fast response bodies are read.
+type slowTransport struct {
+	http.RoundTripper
+	bytesPerSec int
+}
+
+func (t slowTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.RoundTripper.RoundTrip(req)
+	if err == nil {
+		resp.Body = &slowBody{resp.Body, t.bytesPerSec}
+	}
+	return resp, err
+}
+
+type slowBody struct {
+	io.ReadCloser
+	bytesPerSec int
+}
+
+func (b *slowBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p[:min(len(p), max(1, b.bytesPerSec/20))])
+	time.Sleep(time.Duration(n) * time.Second / time.Duration(b.bytesPerSec))
+	return n, err
 }
 
 // PrepareCoreUpdate compares the installed files with the signed manifest and downloads what is newer. Nothing in
@@ -188,6 +292,9 @@ func (m *CoreManager) prepareCoreUpdateLocked(ctx context.Context, manual bool) 
 	m.setCoreUpdateBusy("checking")
 	defer func() {
 		m.refreshCoreVersion()
+		if manual { // whoever pressed the button is looking at the result
+			m.announceCoreUpdate(nil)
+		}
 		m.mu.Lock()
 		m.coreUpd.Busy = ""
 		if err == nil {
@@ -203,7 +310,10 @@ func (m *CoreManager) prepareCoreUpdateLocked(ctx context.Context, manual bool) 
 			_ = os.Remove(a.rejectRecord())
 		}
 	}
-	client := directCoreHTTPClient(5 * time.Minute)
+	client := directCoreHTTPClient(15 * time.Minute)
+	if !manual {
+		client.Transport = slowTransport{client.Transport, coreBackgroundBytesPerSec}
+	}
 	sm, err := m.fetchCoreManifest(ctx, client)
 	if err != nil {
 		return err
@@ -284,6 +394,23 @@ type coreSwap struct {
 	rec coreRecord
 }
 
+// undoInterruptedSwap goes back to the files known to work if the agent ended before a switch was confirmed.
+// Caller holds startMu, no engine is running.
+func (m *CoreManager) undoInterruptedSwap() {
+	for _, a := range m.coreAssets() {
+		if a.path == "" {
+			continue
+		}
+		if _, err := os.Stat(a.oldPath()); err != nil {
+			continue
+		}
+		m.stopLeftoverCores()
+		if err := os.Rename(a.oldPath(), a.path); err != nil {
+			log.Printf("core: restoring %s failed: %v", filepath.Base(a.path), err)
+		}
+	}
+}
+
 // swapStagedCore puts prepared files in place while no engine is running. The caller has to commit or revert the
 // result. Caller holds startMu.
 func (m *CoreManager) swapStagedCore() (swaps []coreSwap) {
@@ -294,14 +421,6 @@ func (m *CoreManager) swapStagedCore() (swaps []coreSwap) {
 	for _, a := range m.coreAssets() {
 		if a.path == "" {
 			continue
-		}
-		// The agent ended before the last switch was confirmed: go back to the file known to work.
-		if _, err := os.Stat(a.oldPath()); err == nil {
-			m.stopLeftoverCores()
-			if err := os.Rename(a.oldPath(), a.path); err != nil {
-				log.Printf("core: restoring %s failed: %v", filepath.Base(a.path), err)
-				continue
-			}
 		}
 		rec, ok := a.prepared()
 		if !ok || blocked {
@@ -381,13 +500,12 @@ func (m *CoreManager) ApplyCoreUpdate(ctx context.Context) (string, error) {
 		return "", errCoreUpdateBusy
 	}
 	defer m.updMu.Unlock()
-	engine := m.coreAssets()[0]
-	target, ok := engine.prepared()
-	if !ok {
+	id, _ := m.preparedCoreUpdate()
+	if id == "" {
 		if err := m.prepareCoreUpdateLocked(ctx, true); err != nil {
 			return "", err
 		}
-		if target, ok = engine.prepared(); !ok {
+		if id, _ = m.preparedCoreUpdate(); id == "" {
 			m.mu.Lock()
 			defer m.mu.Unlock()
 			if m.coreUpd.Error != "" {
@@ -403,22 +521,23 @@ func (m *CoreManager) ApplyCoreUpdate(ctx context.Context) (string, error) {
 		return "", errors.New(why)
 	}
 	if !running {
-		return "", errors.New("内置内核没有在运行，下次启动时会自动换成 " + target.Version)
+		return "", errors.New("内置内核没有在运行，不需要现在更换，请选择下次启动时更新")
 	}
+	m.setCoreUpdateError("")
 	m.setCoreUpdateBusy("applying")
 	defer m.setCoreUpdateBusy("")
-	if err := m.restartEngine(ctx, stops, tun); err != nil {
+	if err := m.restartEngine(ctx, stops, tun, true); err != nil {
 		return "", err
 	}
-	if r, ok := readCoreRecord(engine.installRecord()); !ok || r.Gz != target.Gz {
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		if m.coreUpd.Error == "" {
-			return "", errors.New("内核没有更换成功，仍在使用原来的版本")
-		}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.coreUpd.Error != "" {
 		return "", errors.New(m.coreUpd.Error)
 	}
-	return target.Version, nil
+	if m.coreUpdID == id {
+		return "", errors.New("内核没有更换成功，仍在使用原来的版本")
+	}
+	return m.coreUpd.Version, nil
 }
 
 // StartCoreUpdateLoop prepares new engine releases in the background. It never restarts the engine by itself.
@@ -441,6 +560,7 @@ func (m *CoreManager) StartCoreUpdateLoop(ctx context.Context) {
 				log.Printf("core: background update check: %v", err)
 				wait = coreUpdateRetry
 			}
+			m.announceCoreUpdate(notifyOS)
 		}
 	}()
 }

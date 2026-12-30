@@ -148,6 +148,8 @@ type trayCallbacks struct {
 	OnMigrateCore       func()
 	OnCheckCoreUpdate   func()
 	OnApplyCoreUpdate   func()
+	OnSetAutoCoreUpdate func(enabled bool)
+	OnScheduleCoreUpdate func(enabled bool) error
 	OnToggleSysProxy    func()
 	OnToggleTUN         func()
 	OnToggleAllowLAN    func()

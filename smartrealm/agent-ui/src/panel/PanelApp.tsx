@@ -32,6 +32,7 @@ import { ImportProfileModal, SelfHostedMeshModal, SelfHostedRemoteModal } from '
 import { type RemoteStageHandle, RemoteStageOverlay } from './components/RemoteStageOverlay';
 import { Sidebar } from './components/Sidebar';
 import { Topbar } from './components/Topbar';
+import { CoreUpdateModal } from './components/CoreUpdateModal';
 import { UpdateModal } from './components/UpdateModal';
 import { type LogFilterGroup, type LogSubTab, LogsPage } from './pages/LogsPage';
 import { MeshPage } from './pages/MeshPage';
@@ -84,6 +85,7 @@ export function PanelApp() {
   const [permPassModalOpen, setPermPassModalOpen] = useState(false);
   const [macPermModalOpen, setMacPermModalOpen] = useState(false);
   const [unbindModalOpen, setUnbindModalOpen] = useState(false);
+  const [coreUpdateOpen, setCoreUpdateOpen] = useState(false);
   const [importProfileModalOpen, setImportProfileModalOpen] = useState(false);
   const [selfHostedRemoteOpen, setSelfHostedRemoteOpen] = useState(false);
   const [selfHostedMeshOpen, setSelfHostedMeshOpen] = useState(false);
@@ -1174,6 +1176,7 @@ export function PanelApp() {
                 }}
                 onStartUpdateDownload={startUpdateDownload}
                 onOpenUnbindModal={() => setUnbindModalOpen(true)}
+                onOpenCoreUpdate={() => setCoreUpdateOpen(true)}
               />
             )}
         </main>
@@ -1244,6 +1247,13 @@ export function PanelApp() {
             // ignore during relaunch
           }
         }}
+      />
+
+      <CoreUpdateModal
+        open={coreUpdateOpen}
+        core={state?.core || {}}
+        onClose={() => setCoreUpdateOpen(false)}
+        onAction={doAction}
       />
 
       <UnbindModal open={unbindModalOpen} onClose={() => setUnbindModalOpen(false)} onToast={showToast} />

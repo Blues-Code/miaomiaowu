@@ -212,6 +212,9 @@ export interface ProxyConflictReport {
 export interface CoreUpdateStatus {
   version?: string;
   available?: string;
+  dataOnly?: boolean;
+  auto?: boolean;
+  scheduled?: boolean;
   busy?: 'checking' | 'applying' | string;
   checkedAt?: number;
   blocked?: string;

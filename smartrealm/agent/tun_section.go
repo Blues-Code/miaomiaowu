@@ -98,7 +98,7 @@ func (m *CoreManager) syncTUNInterface(ctx context.Context) {
 		return
 	}
 	defer m.startMu.Unlock()
-	if err := m.restartEngineLocked(ctx, stops, true); err != nil {
+	if err := m.restartEngineLocked(ctx, stops, true, false); err != nil {
 		log.Printf("core: restart for new TUN routes failed: %v", err)
 	}
 }

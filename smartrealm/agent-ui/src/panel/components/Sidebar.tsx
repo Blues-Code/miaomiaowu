@@ -287,6 +287,11 @@ export function Sidebar({
             </svg>
             <span>系统设置</span>
           </span>
+          {c.update?.available && !c.update.auto && !c.update.scheduled ? (
+            <span className="nav-badge ok" data-tip={`内核有新版 ${c.update.available}，由你决定什么时候更新`}>
+              内核新版
+            </span>
+          ) : null}
         </button>
       </nav>
 

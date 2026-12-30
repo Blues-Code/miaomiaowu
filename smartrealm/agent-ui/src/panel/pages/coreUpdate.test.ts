@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { coreUpdateView } from './coreUpdate';
+import { coreUpdateName, coreUpdateView } from './coreUpdate';
 
 const running = { coreInstalled: true, coreRunning: true };
 
@@ -20,14 +20,23 @@ describe('coreUpdateView', () => {
     expect(v?.problem).toBe('下载失败');
   });
 
-  it('offers the update only while the engine runs and nothing blocks it', () => {
+  it('lets the user choose and never promises a change nobody agreed to', () => {
     const update = { version: 'v1', available: 'v2' };
-    expect(coreUpdateView({ ...running, update })).toMatchObject({ newVersion: 'v2', button: 'apply' });
-    expect(coreUpdateView({ coreInstalled: true, update })).toMatchObject({ newVersion: 'v2', button: 'check' });
-    expect(coreUpdateView({ ...running, update: { ...update, blocked: '先重开 TUN' } })).toMatchObject({
-      button: 'check',
-      problem: '先重开 TUN',
-    });
+    expect(coreUpdateView({ ...running, update })).toMatchObject({ badge: '新版 v2', button: 'choose' });
+    expect(coreUpdateView({ ...running, update })?.text).not.toContain('自动换上');
+    for (const consent of [{ auto: true }, { scheduled: true }]) {
+      expect(coreUpdateView({ ...running, update: { ...update, ...consent } })?.text).toContain('自动换上');
+    }
+    const blocked = coreUpdateView({ ...running, update: { ...update, auto: true, blocked: '先重开 TUN' } });
+    expect(blocked?.text).not.toContain('自动换上');
+    expect(blocked?.problem).toBe('先重开 TUN');
+  });
+
+  it('names data files that come without a new engine', () => {
+    const core = { ...running, update: { version: 'v1', dataOnly: true } };
+    expect(coreUpdateView(core)).toMatchObject({ badge: '新分流数据', button: 'choose' });
+    expect(coreUpdateName(core)).toBe('分流数据');
+    expect(coreUpdateName({ ...running, update: { version: 'v1' } })).toBe('');
   });
 
   it('locks the button while busy', () => {

@@ -302,6 +302,7 @@ func TestCoreUpdateIsPreparedThenAppliedAtNextStart(t *testing.T) {
 	if err := r.PrepareCoreUpdate(context.Background(), false); err != nil || r.fetches.Load() != n {
 		t.Fatalf("prepared files downloaded again: %v", err)
 	}
+	r.SetAutoCoreUpdate(true)
 	r.Stop()
 	r.mustStart()
 	if u := r.Status(false).Update; u.Version != "v2" || u.Available != "" {
@@ -333,9 +334,110 @@ func TestApplyCoreUpdateNow(t *testing.T) {
 	if _, err := r.ApplyCoreUpdate(context.Background()); err == nil || r.IsRunning() {
 		t.Fatalf("a stopped engine must stay stopped: %v", err)
 	}
+	if err := r.ScheduleCoreUpdate(true); err != nil {
+		t.Fatal(err)
+	}
 	r.mustStart()
 	if r.installed() != "v3" {
 		t.Fatal("not applied at the next start")
+	}
+}
+
+func TestCoreIsNeverSwitchedWithoutConsentOrWhileInUse(t *testing.T) {
+	r := newCoreRig(t)
+	r.mustStart()
+	if err := r.ScheduleCoreUpdate(true); err == nil {
+		t.Fatal("nothing to agree to yet")
+	}
+	r.publish(fakeEngine("v2", "", true), "geo2")
+	if err := r.PrepareCoreUpdate(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	restart := func(want, why string) {
+		t.Helper()
+		r.Stop()
+		r.mustStart()
+		if got := r.installed(); got != want {
+			t.Fatalf("%s: running %s, want %s", why, got, want)
+		}
+	}
+	if u := r.Status(false).Update; u.Auto || u.Scheduled || u.Available != "v2" {
+		t.Fatalf("must be off by default: %+v", u)
+	}
+	restart("v1", "no consent")
+	if err := r.ScheduleCoreUpdate(true); err != nil || !r.Status(false).Update.Scheduled {
+		t.Fatal("consent not recorded", err)
+	}
+	if err := r.ScheduleCoreUpdate(false); err != nil || r.Status(false).Update.Scheduled {
+		t.Fatal("consent not withdrawn", err)
+	}
+	restart("v1", "consent withdrawn")
+	if err := r.ScheduleCoreUpdate(true); err != nil {
+		t.Fatal(err)
+	}
+	r.publish(fakeEngine("v3", "", true), "geo2")
+	if err := r.PrepareCoreUpdate(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	restart("v1", "consent was for v2")
+
+	r.SetAutoCoreUpdate(true)
+	if err := r.restartEngine(context.Background(), r.stopCount(), false, false); err != nil || r.installed() != "v1" { // as for a TUN toggle
+		t.Fatalf("switched while in use: %v", err)
+	}
+	pid := r.enginePID()
+	_ = syscall.Kill(pid, syscall.SIGKILL)
+	for end := time.Now().Add(10 * time.Second); r.enginePID() == 0 || r.enginePID() == pid; time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("no recovery after a crash")
+		}
+	}
+	if r.installed() != "v1" {
+		t.Fatal("switched during crash recovery")
+	}
+	restart("v3", "automatic updates on")
+}
+
+func TestCoreUpdateIsAnnouncedOnce(t *testing.T) {
+	r := newCoreRig(t)
+	r.mustStart()
+	var said []string
+	notify := func(title, body string) { said = append(said, title+body) }
+	r.announceCoreUpdate(notify)
+	r.publish(fakeEngine("v1", "", true), "geo2")
+	if err := r.PrepareCoreUpdate(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	r.announceCoreUpdate(notify)
+	if u := r.Status(false).Update; len(said) != 0 || !u.DataOnly || u.Available != "" {
+		t.Fatalf("new data files are not worth an interruption: %v %+v", said, u)
+	}
+	r.publish(fakeEngine("v2", "", true), "geo2")
+	if err := r.PrepareCoreUpdate(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	r.announceCoreUpdate(notify)
+	r.announceCoreUpdate(notify)
+	if len(said) != 1 || !strings.Contains(said[0], "v2") || !strings.Contains(said[0], "不会自动更换") {
+		t.Fatalf("%v", said)
+	}
+	r.publish(fakeEngine("v3", "", true), "geo2")
+	if err := r.PrepareCoreUpdate(context.Background(), true); err != nil { // by the user, who sees the result
+		t.Fatal(err)
+	}
+	if r.announceCoreUpdate(notify); len(said) != 1 {
+		t.Fatalf("%v", said)
+	}
+}
+
+func TestBackgroundDownloadIsSlow(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(make([]byte, 60<<10)) }))
+	defer srv.Close()
+	client := &http.Client{Transport: slowTransport{http.DefaultTransport, 200 << 10}}
+	t0 := time.Now()
+	raw, err := fetchCoreFile(context.Background(), client, srv.URL, 1<<20)
+	if d := time.Since(t0); err != nil || len(raw) != 60<<10 || d < 250*time.Millisecond || d > 3*time.Second {
+		t.Fatalf("len=%d err=%v after %v", len(raw), err, d)
 	}
 }
 

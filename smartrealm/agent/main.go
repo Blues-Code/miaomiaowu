@@ -475,6 +475,9 @@ type AgentConfig struct {
 	MeshTrustSelfHostedUser bool             `json:"meshTrustSelfHostedUser,omitempty"` // self-hosted Headscale: trust same-user peers
 	DisableAutoUpgrade      bool   `json:"disableAutoUpgrade,omitempty"`
 	DisableDesktopNotify    bool   `json:"disableDesktopNotify,omitempty"`
+	AutoCoreUpdate          bool   `json:"autoCoreUpdate,omitempty"`      // switch engines at a normal start without asking
+	CoreUpdateScheduled     string `json:"coreUpdateScheduled,omitempty"` // the user agreed to this one for the next start
+	CoreUpdateNotified      string `json:"coreUpdateNotified,omitempty"`  // the user has been told about this one
 	Theme                   string `json:"theme,omitempty"`
 	RemoteEnabled           bool   `json:"remoteEnabled,omitempty"`
 	RemotePermEnabled       bool   `json:"remotePermEnabled,omitempty"`
@@ -3275,8 +3278,10 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			trayTaskStart(tid, "本机", "checkCoreUpdate", "")
 			err := coreMgr.PrepareCoreUpdate(ctx, true)
 			detail := "已是最新"
-			if v := coreMgr.Status(false).Update.Available; v != "" {
-				detail = "新版 " + v + " 已准备好"
+			if u := coreMgr.Status(false).Update; u.Available != "" {
+				detail = "新版 " + u.Available + " 已准备好"
+			} else if u.DataOnly {
+				detail = "新的分流数据已准备好"
 			}
 			trayTaskFinish(tid, detail, err)
 		},
@@ -3295,6 +3300,8 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			}
 			trayTaskFinish(tid, v, err)
 		},
+		OnSetAutoCoreUpdate:  coreMgr.SetAutoCoreUpdate,
+		OnScheduleCoreUpdate: coreMgr.ScheduleCoreUpdate,
 		OnMigrateCore: func() {
 			tid := "local-migrate-" + time.Now().Format("150405.000")
 			trayTaskStart(tid, "本机", "migrateCore", "v2rayN → 内置内核")

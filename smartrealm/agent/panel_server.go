@@ -214,6 +214,8 @@ type trayCallbacks struct {
 	OnMigrateCore       func()
 	OnCheckCoreUpdate   func()
 	OnApplyCoreUpdate   func()
+	OnSetAutoCoreUpdate func(enabled bool)
+	OnScheduleCoreUpdate func(enabled bool) error
 	OnToggleSysProxy    func()
 	OnToggleTUN         func()
 	OnToggleAllowLAN    func()
@@ -3170,6 +3172,19 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		case "checkCoreUpdate":
 			if cb.OnCheckCoreUpdate != nil {
 				go cb.OnCheckCoreUpdate()
+			}
+		case "setAutoCoreUpdate":
+			if cb.OnSetAutoCoreUpdate != nil && req.Enabled != nil {
+				cb.OnSetAutoCoreUpdate(*req.Enabled)
+			}
+		case "scheduleCoreUpdate":
+			if cb.OnScheduleCoreUpdate != nil && req.Enabled != nil {
+				if err := cb.OnScheduleCoreUpdate(*req.Enabled); err != nil {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusBadRequest)
+					_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+					return
+				}
 			}
 		case "applyCoreUpdate":
 			if cb.OnApplyCoreUpdate != nil {

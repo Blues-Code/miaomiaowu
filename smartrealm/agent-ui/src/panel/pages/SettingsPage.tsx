@@ -16,6 +16,7 @@ interface SettingsPageProps {
   onOpenChangelog: () => void;
   onStartUpdateDownload: () => void;
   onOpenUnbindModal: () => void;
+  onOpenCoreUpdate: () => void;
 }
 
 const THEMES: Array<{ id: ThemePref; name: string; sub: string; swatches: [string, string, string, string] }> = [
@@ -40,6 +41,7 @@ export function SettingsPage({
   onOpenChangelog,
   onStartUpdateDownload,
   onOpenUnbindModal,
+  onOpenCoreUpdate,
 }: SettingsPageProps) {
   const s = state || {};
   const m = s.mesh || {};
@@ -130,39 +132,59 @@ export function SettingsPage({
           </div>
 
           {coreUpdate ? (
-            <div className="set-row">
-              <div>
-                <div className="set-row-title">内核版本</div>
-                <div className="set-row-sub">{coreUpdate.text}</div>
-                {coreUpdate.problem ? (
-                  <div className="set-row-sub" style={{ color: 'var(--red)' }}>
-                    {coreUpdate.problem}
+            <>
+              <div className="set-row">
+                <div>
+                  <div className="set-row-title">内核版本</div>
+                  <div className="set-row-sub">{coreUpdate.text}</div>
+                  {coreUpdate.problem ? (
+                    <div className="set-row-sub" style={{ color: 'var(--red)' }}>
+                      {coreUpdate.problem}
+                    </div>
+                  ) : null}
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+                  {coreUpdate.badge ? <span className="pill pill-green">{coreUpdate.badge}</span> : null}
+                  {coreUpdate.button === 'choose' ? (
+                    <button type="button" className="btn btn-sm btn-primary" onClick={onOpenCoreUpdate}>
+                      {c.update?.scheduled && !c.update.auto ? '更改安排' : '更新…'}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={coreUpdate.button === 'busy'}
+                      onClick={() => onAction('checkCoreUpdate', '正在检查内核更新，不影响上网…')}
+                    >
+                      {coreUpdate.button === 'busy' ? '请稍候…' : '检查更新'}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="set-row">
+                <div>
+                  <div className="set-row-title">自动更新内核</div>
+                  <div className="set-row-sub">
+                    {c.update?.auto
+                      ? '已开启 · 只在开机或重新打开灵域、内核本来就要启动时换新版，上网过程中绝不会换'
+                      : '已关闭 · 有新版只提醒你，由你决定什么时候换'}
                   </div>
-                ) : null}
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={!!c.update?.auto}
+                  aria-label="自动更新内核"
+                  className={`switch${c.update?.auto ? ' on' : ''}`}
+                  onClick={() =>
+                    onAction('setAutoCoreUpdate', c.update?.auto ? '已关闭自动更新内核' : '已开启自动更新内核，不会中断现在的网络', {
+                      enabled: !c.update?.auto,
+                    })
+                  }
+                />
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-                {coreUpdate.newVersion ? <span className="pill pill-green">新版 {coreUpdate.newVersion}</span> : null}
-                {coreUpdate.button === 'apply' ? (
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-primary"
-                    onClick={() => onAction('applyCoreUpdate', '正在更换内核，网络会中断几秒…')}
-                    data-tip="马上换成新版内核，网络会中断几秒"
-                  >
-                    立即更新
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    disabled={coreUpdate.button === 'busy'}
-                    onClick={() => onAction('checkCoreUpdate', '正在检查内核更新…')}
-                  >
-                    {coreUpdate.button === 'busy' ? '请稍候…' : '检查更新'}
-                  </button>
-                )}
-              </div>
-            </div>
+            </>
           ) : null}
 
           <div className="set-row">

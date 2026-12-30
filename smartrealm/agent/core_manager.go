@@ -149,6 +149,8 @@ type CoreManager struct {
 	exited           chan struct{} // closed when the current engine process has ended
 	stopSeq          int           // number of deliberate stops
 	coreUpd          coreUpdateStatus
+	coreUpdID        string // what is prepared, see preparedCoreUpdate
+	engineInUse      bool   // the engine has run since the last deliberate stop, see coreSwapAllowed
 	monitor          *TrafficMonitor
 	extClashURL      string
 	extClashSecret   string
@@ -387,6 +389,7 @@ func (m *CoreManager) AdoptIfRunning(ctx context.Context) bool {
 	m.stopCh = stopCh
 	m.detached = false
 	m.running = true
+	m.engineInUse = true
 	m.sysProxyOn = !m.cfg.DisableManagedSysProxy
 	tunOn := m.tunOn
 	meshOn := m.meshRouteOn
@@ -586,7 +589,11 @@ func (m *CoreManager) Status(externalActive bool) coreEngineStatus {
 		guardTarget = "REJECT"
 	}
 	update := m.coreUpd
-	if update.Available != "" {
+	if m.cfg != nil {
+		update.Auto = m.cfg.AutoCoreUpdate
+		update.Scheduled = m.coreUpdID != "" && m.cfg.CoreUpdateScheduled == m.coreUpdID
+	}
+	if m.coreUpdID != "" {
 		update.Blocked = m.coreUpdateBlocked(m.tunOn)
 	}
 	return coreEngineStatus{
@@ -1949,7 +1956,7 @@ func (m *CoreManager) startLocked(ctx context.Context, stops int) error {
 		}
 	}
 
-	if err := m.launchEngine(ctx, stops); err != nil {
+	if err := m.launchEngine(ctx, stops, m.coreSwapAllowed()); err != nil {
 		m.mu.Lock()
 		managed := m.cfg.ManagedEnabled
 		m.mu.Unlock()
@@ -2054,6 +2061,7 @@ func (m *CoreManager) spawnProcess(stops int) error {
 	m.detached = false
 	m.cmd = cmd
 	m.running = true
+	m.engineInUse = true
 	m.lastStartAt = time.Now()
 	m.stopCh = stopCh
 
@@ -2074,11 +2082,13 @@ func (m *CoreManager) spawnProcess(stops int) error {
 		}
 		wasTun := m.tunOn
 		managed := m.cfg.ManagedEnabled
-		if time.Since(m.lastStartAt) >= 30*time.Second {
-			m.crashCount = 0
+		if !wasExpected { // stopping it on purpose must not delay the recovery from a real crash later
+			if time.Since(m.lastStartAt) >= 30*time.Second {
+				m.crashCount = 0
+			}
+			m.crashCount++
 		}
-		m.crashCount++
-		attempt := m.crashCount
+		attempt, seq := m.crashCount, m.stopSeq
 		m.mu.Unlock()
 		close(exited)
 		if !wasExpected && managed {
@@ -2102,7 +2112,7 @@ func (m *CoreManager) spawnProcess(stops int) error {
 			go func() {
 				time.Sleep(delay)
 				m.mu.Lock()
-				stillManaged := m.cfg.ManagedEnabled
+				stillManaged := m.cfg.ManagedEnabled && m.stopSeq == seq // not stopped on purpose meanwhile
 				alreadyRunning := m.running
 				m.mu.Unlock()
 				if !stillManaged || alreadyRunning {
@@ -2172,6 +2182,7 @@ func (m *CoreManager) Stop() {
 		return
 	}
 	m.stopSeq++
+	m.engineInUse = false
 	cmd := m.cmd
 	stopCh := m.stopCh
 	exited := m.exited
@@ -2379,15 +2390,16 @@ func (m *CoreManager) StartLocalDNSWatchLoop(ctx context.Context) {
 
 // restartEngine restarts only the Mihomo subprocess in-place, for a TUN toggle or an engine update,
 // while preserving coreRunning=true, OS System Proxy, and IPPure cache so the UI never flickers offline.
-func (m *CoreManager) restartEngine(ctx context.Context, stops int, tun bool) error {
+// update also switches to a prepared engine; only a user who agreed to the interruption may ask for that.
+func (m *CoreManager) restartEngine(ctx context.Context, stops int, tun, update bool) error {
 	if err := m.lockStart(ctx); err != nil {
 		return err
 	}
 	defer m.startMu.Unlock()
-	return m.restartEngineLocked(ctx, stops, tun)
+	return m.restartEngineLocked(ctx, stops, tun, update)
 }
 
-func (m *CoreManager) restartEngineLocked(ctx context.Context, stops int, tun bool) error {
+func (m *CoreManager) restartEngineLocked(ctx context.Context, stops int, tun, update bool) error {
 	m.mu.Lock()
 	m.reloadingTUN = true
 	isCustom := m.cfg.IsCustomProfileActive()
@@ -2399,7 +2411,7 @@ func (m *CoreManager) restartEngineLocked(ctx context.Context, stops int, tun bo
 	}()
 
 	m.stopProcessOnly()
-	if err := m.launchEngine(ctx, stops); err != nil {
+	if err := m.launchEngine(ctx, stops, update); err != nil {
 		if errors.Is(err, errCoreStopped) {
 			return err
 		}
@@ -2450,7 +2462,7 @@ func (m *CoreManager) SetTUN(ctx context.Context, enable bool) error {
 		return err
 	}
 	if wasRunning {
-		return m.restartEngine(ctx, stops, enable)
+		return m.restartEngine(ctx, stops, enable, false)
 	}
 	return nil
 }
@@ -2559,7 +2571,7 @@ func (m *CoreManager) preflightEngine(ctx context.Context, stops int) error {
 	if running {
 		return nil
 	}
-	err := m.launchEngine(ctx, stops)
+	err := m.launchEngine(ctx, stops, m.coreSwapAllowed())
 	for deadline := time.Now().Add(coreReadyTimeout); err == nil; time.Sleep(250 * time.Millisecond) {
 		if _, gerr := readGroupState(ctx, m.controllerBaseURL(), m.secret, m.cfg.ProxyGroup); gerr == nil {
 			return nil
