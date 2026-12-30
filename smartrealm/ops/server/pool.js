@@ -2,13 +2,14 @@ function main(config) {
   var nodes=config.proxies||[];
   var out={'mixed-port':10808,'allow-lan':false,mode:'rule',proxies:[],'proxy-groups':[],rules:['MATCH,REJECT']};
   var exits=nodes.filter(function(n){
-    return n && /^SmartRealm-/.test(n.name) && n.server==='192.0.2.10' && +n.port===443 &&
+    return n && /SmartRealm/i.test(n.name) && n.server==='192.0.2.10' && +n.port===443 &&
       n.type==='vless' && n.network==='ws' && n.tls===true && n.uuid && n['ws-opts'];
   });
   if(exits.length!==1)return out;
   var paths=[],seen={},blocked={/*SR_BLOCKED*/};
   nodes.forEach(function(n){
-    if(!n || !/^(JMS|WgetCloud)-/.test(n.name) || !n.server || !(+n.port>0 && +n.port<=65535) ||
+    // 只排除落地节点自己，不限定机场名：自建中转也要参与选路
+    if(!n || /^SmartRealm/i.test(n.name) || !n.server || !(+n.port>0 && +n.port<=65535) ||
        !n.type || /^(direct|reject|pass|dns|compatible)$/i.test(n.type) || n.server===exits[0].server)return;
     var name=n.name.replace(/^JMS-[^@]*@([^.:]+).*/,'JMS-$1').replace(/[\r\n\t]/g,' ').trim();
     if(blocked[name])return;
