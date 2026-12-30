@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -95,6 +96,9 @@ func restartSelf(cfgPath string, args ...string) {
 	}
 	c := exec.Command(exe, append([]string{"run", "--config", cfgPath, "--wait-pid", strconv.Itoa(os.Getpid())}, args...)...)
 	hideSubprocessWindow(c)
+	if runtime.GOOS != "windows" {
+		detachSubprocess(c, false) // 由系统自启动拉起时，旧进程退出会连带清掉同一会话里的子进程
+	}
 	if err := c.Start(); err != nil {
 		log.Printf("restart: %v", err)
 	}

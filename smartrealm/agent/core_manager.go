@@ -266,7 +266,9 @@ func newCoreManager(cfgPath string, cfg *AgentConfig) *CoreManager {
 			Mode:              normalizeSplitMode(cfg.SplitMode),
 			CustomDomains:     sanitizeCustomDomains(cfg.CustomExitDomains),
 			ExemptFastDomains: sanitizeCustomDomains(cfg.ExemptFastDomains),
-			DirectDomains:     loadDirectDomains(cfg.DirectDomains),
+			DirectDomains:     loadDirectDomains(cfg.DirectDomains, cfg.DisabledGroups...),
+			LocalRules:        loadLocalRules(cfg.LocalRules),
+			DisabledGroups:    sanitizeDisabledGroups(cfg.DisabledGroups),
 			AppRules:          sanitizeAppRules(cfg.AppRules),
 			CustomDomainOrigins: cloneDomainOrigins(cfg.CustomDomainOrigins),
 		},
@@ -699,6 +701,8 @@ func (m *CoreManager) GetRoutingSplitConfig() RoutingSplitConfig {
 		ExemptFastDomains: exempt,
 		DirectDomains:     direct,
 		AppRules:          apps,
+		LocalRules:        append([]LocalRule(nil), m.splitCfg.LocalRules...),
+		DisabledGroups:    append([]string(nil), m.splitCfg.DisabledGroups...),
 		CustomDomainOrigins: cloneDomainOrigins(m.splitCfg.CustomDomainOrigins),
 	}
 }
@@ -707,19 +711,19 @@ func (m *CoreManager) GetRoutingSplitConfig() RoutingSplitConfig {
 // validates the candidate YAML against live Mihomo BEFORE committing config.yaml/config.json (atomic rollback on error),
 // preserves any tripped Exit Guard REJECT state with zero fail-open window, and severs stale overseas connections.
 func (m *CoreManager) SetRoutingSplitConfig(ctx context.Context, next RoutingSplitConfig) error {
+	next.LocalRules, next.DisabledGroups = nil, nil // 只能经 SetLocalRules 修改
 	return m.applyRoutingSplit(ctx, next, nil)
 }
 
 // applyRoutingSplit 保存并生效分流设置。fresh 给出这次新加入固定出口名单的域名来源，
 // 只有网络锁和管理端下发会传；其余新域名一律记为用户手动添加。
 func (m *CoreManager) applyRoutingSplit(ctx context.Context, next RoutingSplitConfig, fresh map[string]DomainOrigin) error {
-	if allowed, why := m.ProtectionAllowed(); !allowed {
+	// 用户自己写的规则对任何订阅都能用，不要求先有家宽出口；其他设置仍要求。
+	protected, why := m.ProtectionAllowed()
+	if !protected && next.LocalRules == nil {
 		return errors.New(why)
 	}
 	nextDirect := sanitizeCustomDomains(next.DirectDomains)
-	if err := checkDirectDomains(nextDirect); err != nil {
-		return err
-	}
 
 	m.yamlMu.Lock()
 	defer m.yamlMu.Unlock()
@@ -739,6 +743,22 @@ func (m *CoreManager) applyRoutingSplit(ctx context.Context, next RoutingSplitCo
 	if next.DirectDomains != nil {
 		clean.DirectDomains = nextDirect
 	}
+	clean.LocalRules, clean.DisabledGroups = prev.LocalRules, prev.DisabledGroups
+	if next.DisabledGroups != nil {
+		clean.DisabledGroups = sanitizeDisabledGroups(next.DisabledGroups)
+	}
+	if next.LocalRules != nil {
+		var err error
+		if clean.LocalRules, err = validateLocalRules(next.LocalRules, clean.DisabledGroups); err != nil {
+			return err
+		}
+	}
+	// 重新打开内置名单时，白名单里原来允许的域名可能变得不允许，也要在这里拦住并说明。
+	if next.DirectDomains != nil || next.DisabledGroups != nil {
+		if err := checkDirectDomains(clean.DirectDomains, clean.DisabledGroups...); err != nil {
+			return err
+		}
+	}
 	clean.CustomDomainOrigins = nextDomainOrigins(prev.CustomDomains, prev.CustomDomainOrigins, clean.CustomDomains, fresh)
 
 	rawBytes, readErr := os.ReadFile(m.configYAMLPath())
@@ -746,7 +766,9 @@ func (m *CoreManager) applyRoutingSplit(ctx context.Context, next RoutingSplitCo
 	if readErr != nil && !os.IsNotExist(readErr) {
 		return fmt.Errorf("读取代理配置文件失败: %w", readErr)
 	}
-	if hasYAML {
+	// 没选家宽出口的外部订阅里没有选路组，下面凡是和选路组有关的步骤都跳过。
+	managed := m.exitGroupsManaged()
+	if hasYAML && managed {
 		m.detectSSFPAvailability(string(rawBytes))
 	}
 
@@ -764,19 +786,30 @@ func (m *CoreManager) applyRoutingSplit(ctx context.Context, next RoutingSplitCo
 	if lerr != nil {
 		return lerr
 	}
-	if clean.Mode == "smart" && hasYAML && !fastAvail && local == nil {
+	if !managed && hasYAML {
+		if localRaw, lerr = m.activeCustomRaw(); lerr != nil {
+			return lerr
+		}
+	}
+	// 只改自己的规则时不检查这一项：没有极速线路，智能分流会自动按全局家宽生成，不影响规则生效。
+	if clean.Mode == "smart" && hasYAML && !fastAvail && local == nil && next.LocalRules == nil {
 		return errors.New("当前订阅未包含单跳极速节点（Hop · ...），请先同步最新订阅后再开启智能分流")
 	}
 
 	var merged string
 	if hasYAML {
-		if local != nil {
+		if local != nil || !managed {
 			// 外部订阅必须从原文重新生成：磁盘上的配置已改写过，订阅原来的规则去向找不回来。
 			if merged, readErr = buildCustomMihomoYAML(localRaw, local, managedControllerAddr, secret, m.mixedPort(), tunOn, allowLAN, meshRoute, clean, blocked); readErr != nil {
 				return readErr
 			}
 		} else {
 			merged = buildManagedMihomoYAMLFull(string(rawBytes), managedControllerAddr, secret, managedMixedPort, tunOn, allowLAN, meshRoute, clean, blocked)
+		}
+		if next.LocalRules != nil {
+			if err := m.validateConfig(merged); err != nil {
+				return err
+			}
 		}
 		if running {
 			// Validate & apply on live Mihomo BEFORE persisting to disk so a bad config can NEVER corrupt config.yaml.
@@ -795,7 +828,9 @@ func (m *CoreManager) applyRoutingSplit(ctx context.Context, next RoutingSplitCo
 			_ = os.Remove(tmp)
 			return fmt.Errorf("更新代理配置失败: %w", err)
 		}
-		m.detectSSFPAvailability(merged)
+		if managed {
+			m.detectSSFPAvailability(merged)
+		}
 		m.syncTUNInterface(ctx)
 	}
 
@@ -807,6 +842,8 @@ func (m *CoreManager) applyRoutingSplit(ctx context.Context, next RoutingSplitCo
 	m.cfg.DirectDomains = append([]string(nil), clean.DirectDomains...)
 	m.cfg.CustomDomainOrigins = cloneDomainOrigins(clean.CustomDomainOrigins)
 	m.cfg.AppRules = append([]AppRouteRule(nil), clean.AppRules...)
+	m.cfg.LocalRules = append([]LocalRule(nil), clean.LocalRules...)
+	m.cfg.DisabledGroups = append([]string(nil), clean.DisabledGroups...)
 	cfgSnap := *m.cfg
 	m.mu.Unlock()
 
@@ -815,6 +852,18 @@ func (m *CoreManager) applyRoutingSplit(ctx context.Context, next RoutingSplitCo
 	}
 	invalidateCachedIPPure()
 
+	if next.LocalRules != nil {
+		m.recordSecurityEvent("rule", "ok", "自定义规则已生效", fmt.Sprintf("启用 %d 条规则，关闭 %d 份内置名单", len(enabledLocalRules(clean.LocalRules)), len(clean.DisabledGroups)))
+		if running && hasYAML {
+			if managed {
+				if gerr := m.reapplyExitGroups(ctx); gerr != nil && blocked {
+					_ = m.reapplyExitGroups(ctx) // 熔断期间必须保持断开，重试一次
+				}
+			}
+			m.severProxiedConnections(ctx) // 旧连接还走着原来的线路，断开后按新规则重连
+		}
+		return nil
+	}
 	if running && hasYAML {
 		if gerr := m.reapplyExitGroups(ctx); gerr != nil && blocked {
 			// Retry once if Kill-Switch is tripped to guarantee REJECT stays enforced.
@@ -829,7 +878,7 @@ func (m *CoreManager) applyRoutingSplit(ctx context.Context, next RoutingSplitCo
 			}
 		}
 		// 白名单域名即使也在固定出口名单里，正确走法仍是直连，不能当作"漏出的连接"切断。
-		direct := guardLockPolicy{direct: clean.DirectDomains}
+		direct := guardLockPolicy{direct: clean.DirectDomains, off: clean.DisabledGroups}
 		guardHosts := make([]string, 0, len(clean.CustomDomains))
 		for _, d := range clean.CustomDomains {
 			if !direct.whitelisted(d) {
@@ -875,7 +924,7 @@ func (m *CoreManager) AddAutoHealedGuardDomains(ctx context.Context, hosts []aut
 		existing[d] = struct{}{}
 	}
 	// 提名到写入之间，用户可能刚把域名加入白名单；这里再核对一次，不让自动规则盖过用户的选择。
-	policy := guardLockPolicy{direct: cur.DirectDomains}
+	policy := guardLockPolicy{direct: cur.DirectDomains, off: cur.DisabledGroups}
 	origins := make(map[string]DomainOrigin, len(hosts))
 	var added []string
 	for _, n := range hosts {
@@ -883,7 +932,7 @@ func (m *CoreManager) AddAutoHealedGuardDomains(ctx context.Context, hosts []aut
 		if dom == "" || policy.whitelisted(dom) {
 			continue
 		}
-		if _, dup := existing[dom]; dup || isDomainProtectedBySmartSplit(dom, cur.CustomDomains) {
+		if _, dup := existing[dom]; dup || isDomainProtectedBySmartSplit(dom, cur.CustomDomains, cur.DisabledGroups...) {
 			continue
 		}
 		existing[dom] = struct{}{}
@@ -898,7 +947,7 @@ func (m *CoreManager) AddAutoHealedGuardDomains(ctx context.Context, hosts []aut
 		return nil, nil
 	}
 	// 这里只新增固定出口域名，另外两份名单传 nil 沿用现值，避免覆盖用户同时做的修改。
-	cur.DirectDomains, cur.ExemptFastDomains = nil, nil
+	cur.DirectDomains, cur.ExemptFastDomains, cur.LocalRules, cur.DisabledGroups = nil, nil, nil, nil
 	if err := m.applyRoutingSplit(ctx, cur, origins); err != nil {
 		return nil, err
 	}
@@ -934,11 +983,12 @@ func (m *CoreManager) ApplyRemoteDomainDisposition(ctx context.Context, domain, 
 	case "guard":
 		// 白名单优先级更高，不移出的话"锁入家宽"不会生效；被上级域名覆盖时只能由用户自己决定，报错说明。
 		cur.DirectDomains = filterOut(cur.DirectDomains, dom)
-		if (guardLockPolicy{direct: cur.DirectDomains}).whitelisted(dom) {
+		if (guardLockPolicy{direct: cur.DirectDomains, off: cur.DisabledGroups}).whitelisted(dom) {
 			return fmt.Errorf("%s 的上级域名在直连白名单中，请先在客户端移出后再锁入固定家宽", dom)
 		}
 		cur.ExemptFastDomains = filterOut(cur.ExemptFastDomains, dom)
 		cur.CustomDomains = append(filterOut(cur.CustomDomains, dom), dom)
+		cur.LocalRules, cur.DisabledGroups = nil, nil
 		if err := m.applyRoutingSplit(ctx, cur, map[string]DomainOrigin{dom: {Source: domainOriginAdmin}}); err != nil {
 			return err
 		}
@@ -3028,6 +3078,9 @@ func (m *CoreManager) severExitGuardConnections(ctx context.Context, secret stri
 // plus DIRECT connections matching newly guarded domains/processes), while strictly preserving
 // SR-MESH (SSH/remote desktop), SR-EXIT-PROBE, and loopback connections.
 func (m *CoreManager) severNonLocalConnections(ctx context.Context, secret string, severFast bool, extraGuardHosts []string, extraGuardRules []AppRouteRule) int {
+	m.mu.Lock()
+	off := append([]string(nil), m.splitCfg.DisabledGroups...)
+	m.mu.Unlock()
 	ctrlBase := m.controllerBaseURL()
 	raw, status, err := clashRequest(ctx, ctrlBase, secret, http.MethodGet, "/connections", nil, 3*time.Second)
 	if err != nil || status != http.StatusOK || len(raw) == 0 {
@@ -3077,7 +3130,7 @@ func (m *CoreManager) severNonLocalConnections(ctx context.Context, secret strin
 			host := strings.ToLower(strings.TrimSpace(c.Metadata.Host))
 			proc := strings.TrimSpace(c.Metadata.Process)
 			procPath := strings.TrimSpace(c.Metadata.ProcessPath)
-			if host != "" && isDomainProtectedBySmartSplit(host, extraGuardHosts) {
+			if host != "" && isDomainProtectedBySmartSplit(host, extraGuardHosts, off...) {
 				shouldClose = true
 			} else if (proc != "" || procPath != "") && !isLocalOrPrivateDest(host, "") {
 				if isClaudeProcess(proc, procPath) {

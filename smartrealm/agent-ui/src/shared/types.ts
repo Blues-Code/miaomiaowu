@@ -158,8 +158,20 @@ export interface RoutingSplitConfig {
   /** 直连白名单，含子域名，优先于 customDomains。 */
   directDomains: string[];
   appRules: AppRouteRule[];
+  localRules?: LocalRule[];
+  /** 用户关闭的内置名单 ID。 */
+  disabledGroups?: string[];
   /** customDomains 各域名的来源，只读；没有记录的是升级前的旧条目。 */
   customDomainOrigins?: Record<string, DomainOrigin>;
+}
+
+/** 用户自己写的一条分流规则，自上而下命中第一条。 */
+export interface LocalRule {
+  id?: string;
+  kind: 'domain' | 'keyword' | 'ip' | 'app';
+  value: string;
+  target: 'guard' | 'fast' | 'direct' | 'reject';
+  disabled?: boolean;
 }
 
 export interface DomainOrigin {

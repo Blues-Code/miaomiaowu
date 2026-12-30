@@ -453,6 +453,8 @@ type AgentConfig struct {
 	CustomDomainOrigins    map[string]DomainOrigin `json:"customDomainOrigins,omitempty"` // 固定出口名单各域名的来源
 	DisableDomesticDirect  bool           `json:"disableDomesticDirect,omitempty"` // 反向保存：旧配置没有此项时即为默认开启
 	AppRules               []AppRouteRule `json:"appRules,omitempty"`
+	LocalRules             []LocalRule    `json:"localRules,omitempty"`     // 用户自己写的分流规则，见 local_rules.go
+	DisabledGroups         []string       `json:"disabledGroups,omitempty"` // 用户关闭的内置名单
 	DisableManagedSysProxy bool           `json:"disableManagedSysProxy,omitempty"`
 	MeshEnabled             bool             `json:"meshEnabled,omitempty"`
 	MeshMode                string           `json:"meshMode,omitempty"` // off | builtin | external
@@ -2994,6 +2996,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			coreMgr.mu.Lock()
 			*cfg = *next
 			coreMgr.mu.Unlock()
+			disableDarwinLaunchKeepAlive() // 否则系统会把旧进程再拉起来，与新进程抢
 			restartSelf(*cfgPath, "--show")
 			time.AfterFunc(localModeRestartDelay, stop)
 			return nil
@@ -3176,6 +3179,11 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		},
 		GetRoutingDomestic: func() (bool, []string) {
 			return coreMgr.DomesticDirectEnabled(), coreMgr.DomesticGuardDomains()
+		},
+		OnSetLocalRules: func(reqCtx context.Context, rules []LocalRule, off []string) error {
+			rCtx, cancel := context.WithTimeout(reqCtx, 20*time.Second)
+			defer cancel()
+			return coreMgr.SetLocalRules(rCtx, rules, off)
 		},
 		OnSetRoutingSplit: func(reqCtx context.Context, next RoutingSplitConfig) error {
 			rCtx, cancel := context.WithTimeout(reqCtx, 15*time.Second)
@@ -4242,8 +4250,8 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 					}
 				}
 			}
-			// 外部订阅同样要在开机后自动恢复：上次是开着的（用户主动关闭会清掉 ManagedEnabled）就启动，失败每 30 秒重试。
-			if apiBase == "" && isCustomMode && cfg.ManagedEnabled && (lastAutoPullAt.IsZero() || time.Since(lastAutoPullAt) >= 30*time.Second) {
+			// 本地模式要在开机后自动恢复代理：上次是开着的（用户主动关闭会清掉 ManagedEnabled）就启动，失败每 30 秒重试。
+			if apiBase == "" && isCustomMode && cfg.LocalOnly && cfg.ManagedEnabled && (lastAutoPullAt.IsZero() || time.Since(lastAutoPullAt) >= 30*time.Second) {
 				lastAutoPullAt = time.Now()
 				if err := coreMgr.Start(ctx); err != nil {
 					log.Printf("core: 恢复外部订阅的代理失败，稍后重试: %v", err)

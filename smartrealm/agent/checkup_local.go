@@ -595,9 +595,9 @@ func (m *CoreManager) runLocalCheckupOnce(ctx context.Context) LocalCheckupRepor
 			defer wg.Done()
 			track := "guard"
 			// 白名单在两种模式下都生效，先判断它。
-			if (guardLockPolicy{direct: splitCfg.DirectDomains}).whitelisted(p.host) {
+			if (guardLockPolicy{direct: splitCfg.DirectDomains, off: splitCfg.DisabledGroups}).whitelisted(p.host) {
 				track = "direct"
-			} else if smartActive && !isDomainProtectedBySmartSplit(p.host, splitCfg.CustomDomains) {
+			} else if smartActive && !isDomainProtectedBySmartSplit(p.host, splitCfg.CustomDomains, splitCfg.DisabledGroups...) {
 				track = "fast"
 			}
 			item := CheckupServiceItem{

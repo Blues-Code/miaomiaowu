@@ -759,7 +759,7 @@ func evaluateLockedNetworkConn(
 	for _, r := range rules {
 		if matchOSProcToAppRule(procEntry, r) {
 			// 与规则顺序保持一致：只有 Claude / ChatGPT / Codex 主程序高于直连白名单。
-			if !isCoreAIAppRule(r) && policy.whitelisted(c.Metadata.Host) {
+			if !isCoreAIAppRule(r) && (policy.whitelisted(c.Metadata.Host) || policy.localRuleHit(c)) {
 				return lockMatchResult{}
 			}
 			if r.Policy == "guard" && ruleNetworkLock(r) {
@@ -922,10 +922,10 @@ func (m *CoreManager) enforceNetworkLockOnConns(
 			// so subsequent retries enter the residential IP on packet #1 (0ms) instead of looping.
 			if splitMode == "smart" {
 				if dom := normalizeAutoHealDomain(c.Metadata.Host); dom != "" &&
-					!isDomainProtectedBySmartSplit(dom, policy.customGuard) &&
+					!isDomainProtectedBySmartSplit(dom, policy.customGuard, policy.off...) &&
 					// 名单对所有软件生效。主程序偶尔漏出的国内或白名单域名只切断这一条，不写入名单，
 					// 否则浏览器访问同一网站也会被带去固定出口。派生进程的豁免在前面已经判断过。
-					!policy.whitelisted(dom) && !policy.domesticDirectHit(c, track) {
+					!policy.whitelisted(dom) && !policy.domesticDirectHit(c, track) && !policy.localRuleHit(c) {
 					if _, dup := autoHealSet[dom]; !dup && len(autoHealHosts) < 6 {
 						autoHealSet[dom] = struct{}{}
 						autoHealHosts = append(autoHealHosts, dom)
@@ -992,7 +992,8 @@ func (m *CoreManager) SampleTrafficMonitorOnce(ctx context.Context) {
 	if m.monitor != nil {
 		m.monitor.SetGuardPolicyContext(policy)
 		m.monitor.SetDescendants(descendants)
-		if m.monitor.IsEnabled() {
+		// 外部订阅只执行网络锁，不记访问统计：切回官方订阅后统计会上报。
+		if m.monitor.IsEnabled() && !m.IsCustomProfileActive() {
 			m.monitor.IngestConnections(payload.Connections, time.Now().Unix())
 		}
 	}
@@ -1016,7 +1017,7 @@ func (m *CoreManager) StartTrafficMonitorLoop(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-tk.C:
-				if m.HasActiveMonitorEndpoint() && !m.IsCustomProfileActive() {
+				if m.HasActiveMonitorEndpoint() && m.exitGroupsManaged() {
 					sCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
 					m.SampleTrafficMonitorOnce(sCtx)
 					cancel()

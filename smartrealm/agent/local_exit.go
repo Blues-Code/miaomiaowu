@@ -108,6 +108,21 @@ func (m *CoreManager) activeLocalExit() (*LocalExitConfig, string, error) {
 	return le, string(raw), nil
 }
 
+// activeCustomRaw 读当前外部订阅的原文。
+func (m *CoreManager) activeCustomRaw() (string, error) {
+	m.mu.Lock()
+	cp := m.cfg.ActiveCustomProfile()
+	m.mu.Unlock()
+	if cp == nil {
+		return "", errors.New("没有正在使用的外部订阅")
+	}
+	raw, err := os.ReadFile(m.customRawYAMLPath(cp.ID))
+	if err != nil {
+		return "", fmt.Errorf("读取外部订阅配置失败: %w", err)
+	}
+	return string(raw), nil
+}
+
 // validateLocalExit 校验用户提交的设置，返回规整后的副本。nil 表示关闭。
 func validateLocalExit(in LocalExitConfig, proxyNames []string) (*LocalExitConfig, error) {
 	if !in.Enabled {
@@ -362,12 +377,17 @@ func buildLocalGlobalRuleLines(split RoutingSplitConfig) []string {
 		}
 	}
 	split.AppRules = apps
+	split.Mode = "global"
 	return buildSmartSplitRuleLines(split)
 }
 
-// buildCustomMihomoYAML 生成外部订阅的最终配置。le 为 nil 时与 buildUnmanagedCustomMihomoYAML 完全相同。
+// buildCustomMihomoYAML 生成外部订阅的最终配置。le 为 nil 且没有用户规则时与 buildUnmanagedCustomMihomoYAML 完全相同。
 func buildCustomMihomoYAML(raw string, le *LocalExitConfig, ctrlAddr, secret string, mixedPort int, tunEnable, allowLan, meshRoute bool, split RoutingSplitConfig, blocked bool) (string, error) {
 	if le == nil {
+		var err error
+		if raw, err = applyLocalRulesToRaw(raw, split.LocalRules); err != nil {
+			return "", err
+		}
 		return buildUnmanagedCustomMihomoYAML(raw, ctrlAddr, secret, mixedPort, tunEnable, allowLan)
 	}
 	p, err := prepareLocalExitProfile(raw, le, normalizeSplitMode(split.Mode) != "smart")
@@ -495,12 +515,16 @@ func (m *CoreManager) SetLocalExit(ctx context.Context, in LocalExitConfig) erro
 }
 
 // severProxiedConnections 切断换出口之前建立的连接，否则它们会一直从旧节点出去。
-// 组网（SSH、远程桌面）和出口探测不切。
+// 组网（SSH、远程桌面）、局域网和出口探测不切。
 func (m *CoreManager) severProxiedConnections(ctx context.Context) {
 	var list struct {
 		Connections []struct {
 			ID     string   `json:"id"`
-			Chains []string `json:"chains"`
+			Chains   []string `json:"chains"`
+			Metadata struct {
+				Host          string `json:"host"`
+				DestinationIP string `json:"destinationIP"`
+			} `json:"metadata"`
 		} `json:"connections"`
 	}
 	raw, code, err := clashRequest(ctx, m.controllerBaseURL(), m.secret, http.MethodGet, "/connections", nil, 3*time.Second)
@@ -509,7 +533,7 @@ func (m *CoreManager) severProxiedConnections(ctx context.Context) {
 		return
 	}
 	for _, c := range list.Connections {
-		keep := false
+		keep := isLocalOrPrivateDest(c.Metadata.Host, c.Metadata.DestinationIP)
 		for _, ch := range c.Chains {
 			keep = keep || ch == meshSocksProxyName || ch == exitProbeGroupName
 		}

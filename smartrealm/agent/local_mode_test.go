@@ -68,6 +68,9 @@ func TestLocalModeNeverContactsServer(t *testing.T) {
 	if snap := cm.ProfilesSnapshot(); !snap.LocalOnly || len(snap.Profiles) != 0 {
 		t.Errorf("本地模式不应列出官方订阅: %+v", snap)
 	}
+	if err := cm.SetLocalRules(ctx, []LocalRule{{Kind: "domain", Value: "a.example", Target: "direct"}}, []string{"openai"}); err != nil {
+		t.Errorf("没有订阅、没有网络也应能保存规则: %v", err)
+	}
 	if hits.Load() != 0 {
 		t.Fatalf("共 %d 次请求", hits.Load())
 	}

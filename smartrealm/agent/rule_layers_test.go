@@ -62,7 +62,8 @@ func TestRuleLayerOrder(t *testing.T) {
 		{Name: "Tool", Match: "localtool", MatchBy: "name", Policy: "direct"},
 	}
 	build := func(mode string) []string {
-		split := RoutingSplitConfig{Mode: mode, CustomDomains: []string{"foo.example.com"}, DirectDomains: []string{"corp.example"}, AppRules: apps}
+		split := RoutingSplitConfig{Mode: mode, CustomDomains: []string{"foo.example.com"}, DirectDomains: []string{"corp.example"}, AppRules: apps,
+			LocalRules: []LocalRule{{Kind: localRuleDomain, Value: "mine.example", Target: "direct"}, {Kind: localRuleIP, Value: "9.9.9.0/24", Target: "fast"}}}
 		// allow-lan 打开才有第 1 层；内置组网打开才有第 3 层。
 		return rulesOf(t, buildManagedMihomoYAMLFull(ruleLayerSample, managedControllerAddr, "sec", managedMixedPort, false, true, true, split, false))
 	}
@@ -81,6 +82,7 @@ func TestRuleLayerOrder(t *testing.T) {
 
 	smart := append(append([]ruleLayer(nil), head...),
 		ruleLayer{"内置高信任域名", "DOMAIN-SUFFIX,openai.com," + exitGuardGroupName},
+		ruleLayer{"用户规则", "DOMAIN-SUFFIX,mine.example,DIRECT"},
 		ruleLayer{"直连白名单", "DOMAIN-SUFFIX,corp.example,DIRECT"},
 		ruleLayer{"其他锁定应用", `PROCESS-NAME-REGEX,(?i)^Cursor(\.exe)?$,` + exitGuardGroupName},
 		ruleLayer{"固定出口名单", "DOMAIN-SUFFIX,foo.example.com," + exitGuardGroupName},
@@ -91,6 +93,8 @@ func TestRuleLayerOrder(t *testing.T) {
 	assertRuleLayers(t, "智能分流", build("smart"), smart)
 
 	global := append(append([]ruleLayer(nil), head...),
+		ruleLayer{"内置高信任域名（有用户规则时）", "DOMAIN-SUFFIX,openai.com," + exitGuardGroupName},
+		ruleLayer{"用户规则", "DOMAIN-SUFFIX,mine.example,DIRECT"},
 		ruleLayer{"直连白名单", "DOMAIN-SUFFIX,corp.example,DIRECT"},
 		ruleLayer{"其他锁定应用", `PROCESS-NAME-REGEX,(?i)^Cursor(\.exe)?$,` + exitGuardGroupName},
 		ruleLayer{"订阅原有规则", "DOMAIN-SUFFIX,sub-only.example," + exitGuardGroupName},

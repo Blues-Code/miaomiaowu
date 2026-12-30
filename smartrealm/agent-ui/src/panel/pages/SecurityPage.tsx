@@ -32,6 +32,8 @@ import {
   removeFromGuard,
   whitelistEntryFor,
 } from './directDomains';
+import { LocalRulesPanel } from '../components/LocalRulesPanel';
+import { RISK_GROUP_ID } from './localRules';
 
 import { fastNodeName, laneViews, toneOfTrack, type LaneId } from './lanes';
 import { groupByTrack, otherTracksWithResults, TRACK_LABEL, type TrackFilter } from './monitorFilter';
@@ -353,7 +355,7 @@ export function SecurityPage({
   const servicesAllowed = isProtectionAllowed(state?.profiles);
   const isCustomProfile = state?.profiles?.activeKind === 'custom';
   // 3 clean, cohesive top-level tabs: Checkup | Apps & Domains (unified!) | Live Conns & Logs
-  const [tab, setTab] = useState<'checkup' | 'traffic' | 'activity'>('checkup');
+  const [tab, setTab] = useState<'checkup' | 'traffic' | 'rules' | 'activity'>('checkup');
   const [trafficView, setTrafficView] = useState<'apps' | 'domains' | 'rules'>('apps');
   const [activityView, setActivityView] = useState<'conns' | 'logs'>('conns');
 
@@ -378,6 +380,8 @@ export function SecurityPage({
       customDomains: Array.isArray(cfg?.customDomains) ? cfg.customDomains : [],
       directDomains: Array.isArray(cfg?.directDomains) ? cfg.directDomains : [],
       customDomainOrigins: cfg?.customDomainOrigins || {},
+      localRules: cfg?.localRules || [],
+      disabledGroups: cfg?.disabledGroups || [],
       appRules: Array.isArray(cfg?.appRules) ? cfg.appRules : [],
     }),
     [],
@@ -998,7 +1002,11 @@ export function SecurityPage({
 
   // 核心 AI 和风控域名必须走固定出口，点了也会被客户端拒绝，所以不提供按钮。
   function canBeDirect(host: string): boolean {
-    return !builtinGroups.some((g) => hostMatchesAny(host, g.domains)) && !hostMatchesAny(host, riskDomains);
+    const off = splitCfg.disabledGroups || [];
+    return (
+      !builtinGroups.some((g) => !off.includes(g.id) && hostMatchesAny(host, g.domains)) &&
+      (off.includes(RISK_GROUP_ID) || !hostMatchesAny(host, riskDomains))
+    );
   }
 
   // 监控列表里每个域名的"直连"操作。已经直连、已在白名单、IP 地址和被拦截的记录不显示。
@@ -1447,6 +1455,30 @@ export function SecurityPage({
           onSwitchSmartRealm={onSwitchSmartRealm}
           switching={switchingProfile}
         />
+        <div className="card lr-card">
+          <LocalRulesPanel profiles={state?.profiles} onToast={onToast} onSaved={loadRouting} />
+        </div>
+      </section>
+    );
+  }
+
+  if (!servicesAllowed && state?.profiles?.localOnly) {
+    return (
+      <section className="content">
+        <div className="card lx-strip">
+          <div className="lx-strip-main">
+            <span className="pill pill-amber">未保护</span>
+            <span className="lx-strip-text">还没有订阅。导入后可以选一个节点当固定家宽出口；分流规则现在就能写，导入订阅后生效。</span>
+          </div>
+          <div className="lx-strip-actions">
+            <button type="button" className="btn btn-sm btn-primary" onClick={() => onSelectTab('nodes')}>
+              去导入订阅
+            </button>
+          </div>
+        </div>
+        <div className="card lr-card">
+          <LocalRulesPanel profiles={state?.profiles} onToast={onToast} onSaved={loadRouting} />
+        </div>
       </section>
     );
   }
@@ -1568,6 +1600,10 @@ export function SecurityPage({
             应用与域名
             {monitor.enabled ? <span className="sec-live-dot" title="实时监控中" /> : null}
             {monitor.summary.total > 0 ? <span className="sec-tab-num">{monitor.summary.total}</span> : null}
+          </button>
+          <button type="button" role="tab" aria-selected={tab === 'rules'} className={`sec-tab${tab === 'rules' ? ' active' : ''}`} onClick={() => setTab('rules')}>
+            自定义规则
+            {splitCfg.localRules?.length ? <span className="sec-tab-num">{splitCfg.localRules.length}</span> : null}
           </button>
           <button type="button" role="tab" aria-selected={tab === 'activity'} className={`sec-tab${tab === 'activity' ? ' active' : ''}`} onClick={() => setTab('activity')}>
             连接与日志
@@ -2661,6 +2697,8 @@ export function SecurityPage({
           ) : null}
 
           {/* ==================== TAB 3: Live Connections & Security Audit Logs ==================== */}
+          {tab === 'rules' ? <LocalRulesPanel profiles={state?.profiles} onToast={onToast} onSaved={loadRouting} /> : null}
+
           {tab === 'activity' ? (
             <>
               <div className="sec-submode-bar">

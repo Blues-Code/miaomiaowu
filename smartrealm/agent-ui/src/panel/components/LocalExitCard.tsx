@@ -131,6 +131,7 @@ export function LocalExitCard({ profiles, onChanged, onToast, onSwitchSmartRealm
 
   return (
     <div className="card prof-lock-card">
+      {active ? null : <span className="pill pill-amber">未保护</span>}
       <div className="prof-lock-title">{active ? '修改固定家宽出口' : '给这个订阅加上固定家宽保护'}</div>
       <div className="prof-lock-desc">
         {active

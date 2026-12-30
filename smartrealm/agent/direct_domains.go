@@ -35,33 +35,34 @@ type autoHealNominee struct {
 }
 
 // isAlwaysGuardedDomain 判断域名是否属于核心 AI 或风控域名。
-// 这些域名换一个出口就可能触发账号风控，因此不受白名单、Geo 规则影响，也不允许加入白名单。
-func isAlwaysGuardedDomain(host string) bool {
-	return isDomainProtectedBySmartSplit(host, nil) || isRiskTelemetryDomain(host)
+// 这些域名换一个出口就可能触发账号风控，因此不受白名单、Geo 规则影响，也不允许加入白名单，
+// 除非用户整组关闭了对应的内置名单（off，见 local_rules.go）。
+func isAlwaysGuardedDomain(host string, off ...string) bool {
+	return isDomainProtectedBySmartSplit(host, nil, off...) || isRiskTelemetryDomain(host, off...)
 }
 
 // checkDirectDomains 拒绝把核心 AI 或风控域名加入直连白名单，错误信息直接展示给用户。
 // 只拒绝域名本身及其子域名；填写上级域名（如 google.com）是允许的，
 // 被它盖住的核心子域名由 buildDirectDomainRuleLines 继续锁住。
-func checkDirectDomains(list []string) error {
+func checkDirectDomains(list []string, off ...string) error {
 	var refused []string
 	for _, d := range list {
-		if isAlwaysGuardedDomain(d) {
+		if isAlwaysGuardedDomain(d, off...) {
 			refused = append(refused, d)
 		}
 	}
 	if len(refused) == 0 {
 		return nil
 	}
-	return fmt.Errorf("%s 属于核心 AI 或风控域名，必须走固定出口，不能加入直连白名单，否则可能触发账号风控", strings.Join(refused, "、"))
+	return fmt.Errorf("%s 属于核心 AI 或风控域名，必须走固定出口，不能加入直连白名单，否则可能触发账号风控；确实要改，请先关闭对应的内置名单", strings.Join(refused, "、"))
 }
 
 // loadDirectDomains 读取已保存的白名单。核心域名表会随版本增加，以前合法的条目可能变成不允许；
 // 启动时直接去掉它们，否则之后每次保存分流设置都会因为这条旧数据失败。
-func loadDirectDomains(list []string) []string {
+func loadDirectDomains(list []string, off ...string) []string {
 	out := make([]string, 0, len(list))
 	for _, d := range sanitizeCustomDomains(list) {
-		if !isAlwaysGuardedDomain(d) {
+		if !isAlwaysGuardedDomain(d, off...) {
 			out = append(out, d)
 		}
 	}
@@ -69,7 +70,7 @@ func loadDirectDomains(list []string) []string {
 }
 
 // guardedDomainsUnder 列出位于 parent 之下的核心 AI 和风控域名（不含 parent 自身）。
-func guardedDomainsUnder(parent string) []string {
+func guardedDomainsUnder(parent string, off ...string) []string {
 	var out []string
 	collect := func(list []string) {
 		for _, d := range list {
@@ -78,10 +79,10 @@ func guardedDomainsUnder(parent string) []string {
 			}
 		}
 	}
-	for _, grp := range builtinHighTrustDomainGroups {
+	for _, grp := range activeBuiltinGroups(off) {
 		collect(grp.Domains)
 	}
-	collect(builtinRiskTelemetrySuffixes)
+	collect(activeRiskSuffixes(off))
 	return out
 }
 
@@ -95,10 +96,10 @@ func guardedDomainRuleLines(d string) []string {
 // buildDirectDomainRuleLines 生成白名单规则。每条白名单之前，先输出被它盖住的核心域名，
 // 这样填写 google.com 不会把 gemini.google.com 一起放成直连。全局模式没有单独的核心域名规则，
 // 只能靠这里保证；分流模式下与已有规则重复，由调用方去重。
-func buildDirectDomainRuleLines(directDomains []string) []string {
+func buildDirectDomainRuleLines(directDomains []string, off ...string) []string {
 	var out []string
-	for _, d := range loadDirectDomains(directDomains) {
-		for _, core := range guardedDomainsUnder(d) {
+	for _, d := range loadDirectDomains(directDomains, off...) {
+		for _, core := range guardedDomainsUnder(d, off...) {
 			out = append(out, guardedDomainRuleLines(core)...)
 		}
 		out = append(out, fmt.Sprintf("  - DOMAIN-SUFFIX,%s,DIRECT %s", d, splitRuleMarker))
@@ -120,11 +121,11 @@ const codexToolPathRegex = `(?i)(^|[/\\])[^/\\]*codex[^/\\]*[/\\](.*[/\\])?` +
 // 系统自带的 git 本来就遵守；Codex 自带的那一份路径里含 codex，会先命中 codexPathRegex，
 // 不单独放行的话，同一个仓库在终端里能拉、在 Codex 里拉不动。
 // 只放行"工具 + 白名单域名"同时成立的连接，工具访问其他域名仍由后面的 codexPathRegex 锁住。
-func buildCodexToolDirectRuleLines(directDomains []string) []string {
+func buildCodexToolDirectRuleLines(directDomains []string, off ...string) []string {
 	var out []string
-	for _, d := range loadDirectDomains(directDomains) {
+	for _, d := range loadDirectDomains(directDomains, off...) {
 		// 与 buildDirectDomainRuleLines 相同：先锁住被这条白名单盖住的核心域名。
-		for _, core := range guardedDomainsUnder(d) {
+		for _, core := range guardedDomainsUnder(d, off...) {
 			out = append(out, guardedDomainRuleLines(core)...)
 		}
 		rule := fmt.Sprintf("AND,((PROCESS-PATH-REGEX,%s),(DOMAIN-SUFFIX,%s)),DIRECT", codexToolPathRegex, d)
@@ -150,6 +151,8 @@ type guardLockPolicy struct {
 	direct         []string // 直连白名单
 	controlHost    string   // 用户自己的管理服务器
 	domesticDirect bool     // "国内网站自动直连"开关
+	off            []string // 用户关闭的内置名单
+	localRules     []LocalRule
 }
 
 func (p guardLockPolicy) isControlHost(host string) bool {
@@ -160,7 +163,7 @@ func (p guardLockPolicy) isControlHost(host string) bool {
 
 // whitelisted 判断域名是否在直连白名单内。白名单优先于固定出口名单，但永远低于核心 AI 和风控域名。
 func (p guardLockPolicy) whitelisted(host string) bool {
-	return !isAlwaysGuardedDomain(host) && matchDomainSuffixList(host, p.direct)
+	return !isAlwaysGuardedDomain(host, p.off...) && matchDomainSuffixList(host, p.direct)
 }
 
 // domesticGeoRules 是订阅里"判定为国内"的规则，键为去掉连字符的小写规则类型。
@@ -181,14 +184,15 @@ func (p guardLockPolicy) domesticDirectHit(c mihomoConnItem, track string) bool 
 	if !domesticGeoRules[kind][strings.ToLower(strings.TrimSpace(c.RulePayload))] {
 		return false
 	}
-	return !isRiskTelemetryDomain(c.Metadata.Host) && !isDomainProtectedBySmartSplit(c.Metadata.Host, p.customGuard)
+	return !isRiskTelemetryDomain(c.Metadata.Host, p.off...) && !isDomainProtectedBySmartSplit(c.Metadata.Host, p.customGuard, p.off...)
 }
 
 // exemptsDescendant 判断 AI 子进程（git、ssh、npm 等）的这条连接是否应当放过。
 // 主程序自己的连接不经过这里，始终锁在固定出口。
 func (p guardLockPolicy) exemptsDescendant(c mihomoConnItem, track string) bool {
 	return p.whitelisted(c.Metadata.Host) ||
-		isDescendantExemptDomain(c.Metadata.Host, p.customGuard, p.exemptFast, p.controlHost) ||
+		p.localRuleHit(c) ||
+		isDescendantExemptDomain(c.Metadata.Host, p.customGuard, p.exemptFast, p.controlHost, p.off...) ||
 		p.domesticDirectHit(c, track)
 }
 
@@ -207,6 +211,8 @@ func (m *CoreManager) lockPolicyLocked() guardLockPolicy {
 		customGuard:    append([]string(nil), m.splitCfg.CustomDomains...),
 		exemptFast:     append([]string(nil), m.splitCfg.ExemptFastDomains...),
 		direct:         append([]string(nil), m.splitCfg.DirectDomains...),
+		off:            append([]string(nil), m.splitCfg.DisabledGroups...),
+		localRules:     append([]LocalRule(nil), m.splitCfg.LocalRules...),
 		domesticDirect: m.cfg == nil || !m.cfg.DisableDomesticDirect,
 	}
 	if m.cfg != nil {
@@ -250,7 +256,7 @@ func (m *CoreManager) DomesticGuardDomains() []string {
 		return out
 	}
 	for _, d := range p.customGuard {
-		if !isAlwaysGuardedDomain(d) && !p.whitelisted(d) && set.match(d) {
+		if !isAlwaysGuardedDomain(d, p.off...) && !p.whitelisted(d) && set.match(d) {
 			out = append(out, d)
 		}
 	}

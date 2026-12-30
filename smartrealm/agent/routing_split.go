@@ -96,6 +96,9 @@ type RoutingSplitConfig struct {
 	// 直连白名单，含子域名，优先于 CustomDomains。保存时传 nil 表示沿用原来的名单，传空数组才是清空。
 	DirectDomains []string       `json:"directDomains"`
 	AppRules      []AppRouteRule `json:"appRules"`
+	// 用户自己写的规则和关闭的内置名单，见 local_rules.go。与 DirectDomains 一样，传 nil 表示沿用。
+	LocalRules     []LocalRule `json:"localRules,omitempty"`
+	DisabledGroups []string    `json:"disabledGroups,omitempty"`
 	// CustomDomains 各域名的来源，由客户端自己记录；保存时传入的值会被忽略。
 	CustomDomainOrigins map[string]DomainOrigin `json:"customDomainOrigins,omitempty"`
 }
@@ -587,7 +590,7 @@ func buildSmartSplitRuleLines(splitCfg RoutingSplitConfig) []string {
 	// 必须等所有核心 AI 主程序的规则都输出之后再放工具的例外：主程序的应用包里也可能有名为 node 的程序，
 	// 先命中主程序规则就一定锁住，与用户添加应用规则的先后无关。
 	if len(codexPathRules) > 0 {
-		out = append(out, buildCodexToolDirectRuleLines(splitCfg.DirectDomains)...)
+		out = append(out, buildCodexToolDirectRuleLines(splitCfg.DirectDomains, splitCfg.DisabledGroups...)...)
 		out = append(out, codexPathRules...)
 	}
 
@@ -606,13 +609,15 @@ func buildSmartSplitRuleLines(splitCfg RoutingSplitConfig) []string {
 		seenDom[d] = struct{}{}
 		out = append(out, guardedDomainRuleLines(d)...)
 	}
-	for _, grp := range builtinHighTrustDomainGroups {
+	for _, grp := range activeBuiltinGroups(splitCfg.DisabledGroups) {
 		for _, d := range grp.Domains {
 			appendGuardedDomain(sanitizeDomainEntry(d))
 		}
 	}
+	// 用户自己写的规则：低于内置名单，高于其他名单，见 local_rules.go。
+	out = append(out, buildLocalRuleLines(splitCfg)...)
 	// 直连白名单：低于核心 AI/风控域名，高于固定出口名单，因此两份名单都有的域名走直连。
-	out = append(out, buildDirectDomainRuleLines(splitCfg.DirectDomains)...)
+	out = append(out, buildDirectDomainRuleLines(splitCfg.DirectDomains, splitCfg.DisabledGroups...)...)
 	for _, r := range cleanApps {
 		if r.Policy == "guard" && !isCoreAIAppRule(r) {
 			appendGuardApp(r)
@@ -658,13 +663,20 @@ func buildGlobalAppRuleLines(splitCfg RoutingSplitConfig) []string {
 			rules = append(rules, rl)
 		}
 	}
+	// 用户规则可能放行上级域名或整段 IP，内置名单必须先锁住；没有用户规则时不需要，MATCH 本来就走固定出口。
+	splitCfg.Mode = "global"
+	localRules := buildLocalRuleLines(splitCfg)
+	if len(localRules) > 0 {
+		localRules = append(buildBuiltinGuardLines(splitCfg.DisabledGroups), localRules...)
+	}
 	var out []string
 	for _, group := range [][]string{
 		buildLanDirectRuleLines(),
 		buildDomesticRemoteDirectRuleLines(cleanApps),
 		claudeRules,
 		coreAIRules,
-		buildDirectDomainRuleLines(splitCfg.DirectDomains),
+		localRules,
+		buildDirectDomainRuleLines(splitCfg.DirectDomains, splitCfg.DisabledGroups...),
 		rules,
 	} {
 		out = append(out, group...)
@@ -673,7 +685,8 @@ func buildGlobalAppRuleLines(splitCfg RoutingSplitConfig) []string {
 }
 
 // isDomainProtectedBySmartSplit checks if a hostname is routed through SR-EXIT-GUARD in smart mode.
-func isDomainProtectedBySmartSplit(host string, customDomains []string) bool {
+// off 是用户关闭的内置名单；不传表示全部启用。
+func isDomainProtectedBySmartSplit(host string, customDomains []string, off ...string) bool {
 	h := sanitizeDomainEntry(host)
 	// 组网控制端在最前面的规则里写死了直连，名单里有也不生效，体检和自动学习都要按实际路由判断。
 	if h == "" || isMeshInfraHost(h) {
@@ -687,7 +700,7 @@ func isDomainProtectedBySmartSplit(host string, customDomains []string) bool {
 			return true
 		}
 	}
-	for _, grp := range builtinHighTrustDomainGroups {
+	for _, grp := range activeBuiltinGroups(off) {
 		for _, d := range grp.Domains {
 			if matchSuffix(d) {
 				return true
@@ -784,19 +797,19 @@ func matchDomainSuffixList(host string, suffixes []string) bool {
 	return false
 }
 
-func isRiskTelemetryDomain(host string) bool {
-	return matchDomainSuffixList(host, builtinRiskTelemetrySuffixes)
+func isRiskTelemetryDomain(host string, off ...string) bool {
+	return matchDomainSuffixList(host, activeRiskSuffixes(off))
 }
 
 // isDescendantExemptDomain returns true when a descendant process hitting host on SR-FAST/DIRECT
 // is benign developer infrastructure or the user's own control-plane server, NOT an AI/risk leak.
-func isDescendantExemptDomain(host string, customGuardDomains, exemptFastDomains []string, controlHost string) bool {
+func isDescendantExemptDomain(host string, customGuardDomains, exemptFastDomains []string, controlHost string, off ...string) bool {
 	h := sanitizeDomainEntry(host)
 	if h == "" {
 		return false
 	}
 	// Never exempt high-trust AI/protected domains or third-party risk telemetry domains.
-	if isDomainProtectedBySmartSplit(h, customGuardDomains) || isRiskTelemetryDomain(h) {
+	if isDomainProtectedBySmartSplit(h, customGuardDomains, off...) || isRiskTelemetryDomain(h, off...) {
 		return false
 	}
 	// Exempt user's own configured subscription/control server host (dynamically derived from config).

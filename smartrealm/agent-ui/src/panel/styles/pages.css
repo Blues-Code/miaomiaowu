@@ -1639,11 +1639,50 @@
 
   .prof-import-modal { max-width: 520px; width: 92vw; display: flex; flex-direction: column; gap: 12px; }
   .prof-form { display: flex; flex-direction: column; gap: 10px; }
+  .prof-lock-card .prof-form { width: 100%; max-width: 440px; margin: 0 auto; text-align: left; }
   /* 外部订阅的固定家宽出口摘要条：一行说明加两个小按钮，窄屏时按钮换到下一行 */
   .lx-strip { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 12px 16px; margin-bottom: 12px; }
   .lx-strip-main { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1 1 280px; }
   .lx-strip-text { font-size: 12.5px; color: var(--text-2); overflow-wrap: anywhere; }
   .lx-strip-actions { display: flex; gap: 8px; flex-shrink: 0; }
+  /* 自定义规则：左侧色条就是去向，扫一眼能看出哪些走家宽、哪些直连 */
+  .lr { display: flex; flex-direction: column; gap: 14px; }
+  .lr-card { padding: 18px; }
+  .lr-add { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .lr-value { flex: 1 1 220px; width: auto; min-width: 0; }
+  .lr-kind { width: 96px; flex-shrink: 0; }
+  .lr-target { width: 150px; flex-shrink: 0; }
+  .lr-submit { height: 42px; flex-shrink: 0; }
+  .lr-err { padding: 9px 13px; border-radius: 11px; background: var(--red-soft); color: var(--red); font-size: 12.5px; }
+  .lr-empty { padding: 26px 16px; text-align: center; color: var(--text-2); font-size: 13px; border: 1px dashed var(--border); border-radius: 14px; }
+  .lr-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 14px; }
+  .lr-row { --t: var(--muted); position: relative; display: flex; align-items: center; gap: 10px; min-height: 50px; padding: 5px 14px 5px 18px; }
+  .lr-row + .lr-row { border-top: 1px solid var(--border); }
+  .lr-row::before { content: ""; position: absolute; left: 0; top: 12px; bottom: 12px; width: 3px; border-radius: 0 3px 3px 0; background: var(--t); }
+  .lr-row.t-guard { --t: var(--lane-a); }
+  .lr-row.t-fast { --t: var(--lane-b); }
+  .lr-row.t-direct { --t: var(--lane-c); }
+  .lr-row.t-reject { --t: var(--red); }
+  .lr-row.off { --t: var(--border); }
+  .lr-row.off .lr-text, .lr-row.off .lr-no { color: var(--muted); }
+  .lr-no { width: 18px; font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; text-align: right; flex-shrink: 0; }
+  .lr-kind-tag { width: 46px; font-size: 12px; color: var(--text-2); flex-shrink: 0; }
+  .lr-text { flex: 1; min-width: 0; font-size: 13.5px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .lr-ops { display: flex; flex-shrink: 0; }
+  .lr-op { width: 26px; height: 28px; border: 0; border-radius: 8px; background: transparent; color: var(--text-2); font-size: 14px; cursor: pointer; }
+  .lr-op:hover:not(:disabled) { background: var(--card-2); color: var(--text); }
+  .lr-op.danger:hover:not(:disabled) { background: var(--red-soft); color: var(--red); }
+  .lr-op:disabled { opacity: .3; cursor: default; }
+  .lr-groups { display: flex; flex-direction: column; margin-top: 6px; }
+  .lr-groups-head { display: flex; flex-direction: column; gap: 2px; padding-bottom: 8px; }
+  .lr-groups-head b { font-size: 14px; }
+  .lr-groups-head span, .lr-group-main > span { font-size: 12px; color: var(--text-2); }
+  .lr-group { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 11px 2px; border-top: 1px solid var(--border); }
+  .lr-group-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .lr-group-main b { font-size: 13.5px; font-weight: 600; }
+  .lr-group-main b i { margin-left: 8px; font-size: 12px; font-style: normal; font-weight: 400; color: var(--muted); }
+  .lr-group.off .lr-group-main b { color: var(--muted); }
+  .lr-risk { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 6px; padding: 8px 12px; border-radius: 11px; background: var(--amber-soft); color: var(--amber); font-size: 12.5px; }
   .prof-field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; font-weight: 600; color: var(--text-2); }
   .prof-yaml-area { font-family: var(--mono); font-size: 11.5px !important; line-height: 1.45; resize: vertical; min-height: 120px; }
   .prof-check-row { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--text); cursor: pointer; }
