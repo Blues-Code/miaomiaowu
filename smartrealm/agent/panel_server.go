@@ -978,6 +978,11 @@ func writeCoreCheckResult(w http.ResponseWriter, ctx context.Context, done <-cha
 	defer timer.Stop()
 	select {
 	case err := <-done:
+		// 后台已经在检查或下载，不是失败，和等待超时一样按"仍在进行"处理。
+		if errors.Is(err, errCoreUpdateBusy) {
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "pending": true})
+			return
+		}
 		if err != nil {
 			w.WriteHeader(http.StatusBadGateway)
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})

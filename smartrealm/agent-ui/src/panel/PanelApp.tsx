@@ -840,7 +840,6 @@ export function PanelApp() {
     if (checkingAll) return;
     setCheckingAll(true);
     muteCoreCheckUntilRef.current = Number.MAX_SAFE_INTEGER;
-    let corePending = false;
     const post = <T extends Record<string, unknown>>(action: string, extra?: Record<string, unknown>) =>
       apiPost<T>('/api/action', { action, ...extra });
     const result = await runChecks({
@@ -856,15 +855,14 @@ export function PanelApp() {
       core: stateRef.current?.core?.coreInstalled
         ? async () => {
             const res = await post<{ pending?: boolean }>('checkCoreUpdate', { wait: true });
-            corePending = !!res.pending;
-            if (corePending) return '内核新版还在后台下载';
+            if (res.pending) return '内核还在后台检查或下载';
             const name = coreUpdateName((await apiGet<AgentState>('/api/state')).core || {});
             return name ? `${name} 可更新` : '';
           }
         : undefined,
     });
-    // 还在下载时，完成后要另行提示；已经有结果的，留几秒让轮询把这次任务记为已见过。
-    muteCoreCheckUntilRef.current = corePending ? 0 : Date.now() + 5000;
+    // 留几秒让轮询把这次任务记为已见过。还在下载的，几秒后才完成，届时照常另行提示。
+    muteCoreCheckUntilRef.current = Date.now() + 5000;
     showToast(result.message, result.failed);
     await refreshNow();
     setCheckErrors(result.errors);

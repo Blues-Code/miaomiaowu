@@ -24,9 +24,10 @@ func TestCheckCoreUpdateWaitsForResult(t *testing.T) {
 		status int
 		want   string
 	}{
-		"成功":  {func() error { return nil }, http.StatusOK, `{"ok":true}`},
-		"失败":  {func() error { return errors.New("连不上更新服务器") }, http.StatusBadGateway, `{"error":"连不上更新服务器","ok":false}`},
-		"仍在跑": {func() error { <-release; return nil }, http.StatusOK, `{"ok":true,"pending":true}`},
+		"成功":     {func() error { return nil }, http.StatusOK, `{"ok":true}`},
+		"失败":     {func() error { return errors.New("连不上更新服务器") }, http.StatusBadGateway, `{"error":"连不上更新服务器","ok":false}`},
+		"后台已在检查": {func() error { return errCoreUpdateBusy }, http.StatusOK, `{"ok":true,"pending":true}`},
+		"仍在跑":    {func() error { <-release; return nil }, http.StatusOK, `{"ok":true,"pending":true}`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			done := make(chan error, 1)
@@ -45,7 +46,7 @@ func TestPanelExposesCheckResults(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	panelURL, stop := startLocalPanelServer(ctx, cancel, "https://example.invalid", trayCallbacks{
-		OnCheckCoreUpdate:  func() error { return errCoreUpdateBusy },
+		OnCheckCoreUpdate:  func() error { return errors.New("签名不符") },
 		GetUpdateCheckedAt: func() int64 { return 1700000000 },
 	})
 	defer stop()
@@ -65,7 +66,7 @@ func TestPanelExposesCheckResults(t *testing.T) {
 		_ = json.Unmarshal(raw, &out)
 		return resp.StatusCode, out
 	}
-	if code, out := do(http.MethodPost, "/api/action", `{"action":"checkCoreUpdate","wait":true}`); code != http.StatusBadGateway || out["error"] != errCoreUpdateBusy.Error() {
+	if code, out := do(http.MethodPost, "/api/action", `{"action":"checkCoreUpdate","wait":true}`); code != http.StatusBadGateway || out["error"] != "签名不符" {
 		t.Errorf("等待结果的检查应返回失败原因，实际 %d %v", code, out)
 	}
 	if code, _ := do(http.MethodPost, "/api/action", `{"action":"checkCoreUpdate"}`); code != http.StatusOK {
