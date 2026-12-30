@@ -2045,13 +2045,6 @@ func clearAgentLogGroup(group string) (removed int, remaining int, err error) {
 				removed++
 			}
 		}
-		if agentLogFile != nil {
-			if err := agentLogFile.Truncate(0); err == nil {
-				_, _ = agentLogFile.Seek(0, 0)
-				syncStderrOffsetIfSameFile(p)
-				return removed, 0, nil
-			}
-		}
 		if err := os.Truncate(p, 0); err != nil && !os.IsNotExist(err) {
 			return 0, 0, err
 		}
@@ -2079,20 +2072,9 @@ func clearAgentLogGroup(group string) (removed int, remaining int, err error) {
 	if len(kept) > 0 {
 		out = strings.Join(kept, "\n") + "\n"
 	}
-	// Rewrite in place to preserve the exact inode (critical when LaunchAgent redirects stderr to agent.log).
-	if agentLogFile != nil {
-		if err := agentLogFile.Truncate(0); err != nil {
-			return 0, 0, err
-		}
-		_, _ = agentLogFile.Seek(0, 0)
-		if out != "" {
-			if _, err := agentLogFile.WriteString(out); err != nil {
-				return 0, 0, err
-			}
-		}
-		syncStderrOffsetIfSameFile(p)
-		return removed, len(kept), nil
-	}
+	// 原地改写而不是换成新文件：Mac 的自启动会把输出直接接到这个文件上。
+	// 不能用 agentLogFile 来清空：它以“只能追加”的方式打开，Windows 会拒绝。追加方式总是写到末尾，
+	// 所以这里清空之后，它接着写也不会留下空洞。
 	f, err := os.OpenFile(p, os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return 0, 0, err

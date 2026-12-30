@@ -285,3 +285,33 @@ func TestPanelServerLogsSeen(t *testing.T) {
 		t.Fatalf("读回 %q %v", out.Seen, err)
 	}
 }
+
+// 客户端运行时日志一直开着。以前测试都在没打开的情况下清空，漏掉了 Windows 拒绝清空的问题。
+func TestClearLogWhileItIsBeingWritten(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "agent.log")
+	defer setupAgentLogFile(filepath.Join(dir, "config.json"))()
+	write := func(line string) {
+		if _, err := (lockedLogWriter{}).Write([]byte(line + "\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const mesh, core = "2026/12/28 10:00:03 tsnet: embedded mesh connected ip=100.64.0.4", "2026/12/28 10:00:01 core: built-in mihomo started"
+	for _, c := range []struct{ group, want string }{
+		{"mesh", core + "\nafter\n"},
+		{"all", "after\n"},
+	} {
+		write(mesh)
+		write(core)
+		if _, _, err := clearAgentLogGroup(c.group); err != nil {
+			t.Fatalf("清空 %s：%v", c.group, err)
+		}
+		write("after") // 清空后接着写，不能写到原来的位置去
+		if raw, _ := os.ReadFile(p); string(raw) != c.want {
+			t.Fatalf("清空 %s 后是 %q，应为 %q", c.group, raw, c.want)
+		}
+		if err := os.Truncate(p, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
