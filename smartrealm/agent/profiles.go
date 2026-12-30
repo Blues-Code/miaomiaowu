@@ -911,6 +911,7 @@ func (m *CoreManager) SwitchProfile(ctx context.Context, id string) error {
 			if werr != nil {
 				applyErr = werr
 			} else if m.IsRunning() {
+				m.awaitTUNProviders()
 				_, sc, rerr := clashRequest(ctx, m.controllerBaseURL(), m.secret, http.MethodPut, "/configs?force=true", map[string]string{
 					"payload": merged,
 				}, 12*time.Second)

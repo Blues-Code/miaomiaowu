@@ -165,6 +165,8 @@ function Test-SrAdmin {
     return $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
+$TunExitCode = 0
+
 # Administrator part. The working folder is below Program Files, so nothing can be swapped after the check.
 function Install-SrProgram {
     $WorkDir  = Join-Path $Root (".install-" + [Guid]::NewGuid().ToString("N"))
@@ -185,6 +187,11 @@ function Install-SrProgram {
 
         $p = Start-Process -FilePath $Tmp -ArgumentList "install-program" -Wait -PassThru -WindowStyle Hidden
         if ($p.ExitCode -ne 0) { throw "install-program failed with exit code $($p.ExitCode)" }
+        # The client switches TUN on for the first time: set up its helper within the same confirmation.
+        if ($env:SR_TUN_USER -match '^S-1-[0-9-]+$') {
+            $p = Start-Process -FilePath $Target -ArgumentList @("tun-authorize", $env:SR_TUN_USER) -Wait -PassThru -WindowStyle Hidden
+            $script:TunExitCode = $p.ExitCode
+        }
     } finally {
         Remove-Item -Recurse -Force -ErrorAction SilentlyContinue -LiteralPath $WorkDir
     }
@@ -216,7 +223,7 @@ if ($Step -eq "program") {
         Start-Sleep -Seconds 8   # this window closes right away
         exit 1
     }
-    exit 0
+    exit $TunExitCode
 }
 
 try {

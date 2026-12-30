@@ -79,6 +79,31 @@ jobs:
         working-directory: miaomiaowu
         run: npm run test:pake
 
+  # Windows 专用代码（计划任务、受保护目录、安装更新）只有真实的 Windows 才能验证
+  agent-windows:
+    name: Go (smartrealm/agent on Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+          cache: true
+          cache-dependency-path: smartrealm/agent/go.sum
+
+      - name: Vet
+        working-directory: smartrealm/agent
+        run: go vet .
+
+      - name: Test
+        working-directory: smartrealm/agent
+        shell: bash
+        run: >-
+          go test -count=1 -v -run
+          '^(TestTUNTask|TestTUNHome|TestInstallScript|TestProtectedEngine|TestElevatedEngine|TestSecureDir|TestPendingUpdate|TestProgramDirectory|TestPutProgram|TestStagingAndHandover|TestWindowsCOM)'
+          .
+
   agent-ui:
     name: Agent UI typecheck and test
     runs-on: ubuntu-latest

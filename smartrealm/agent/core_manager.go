@@ -18,6 +18,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -154,6 +155,10 @@ type CoreManager struct {
 	stopSeq          int           // number of deliberate stops
 	coreUpd          coreUpdateStatus
 	coreUpdID        string // what is prepared, see preparedCoreUpdate
+	tunRun           string // 由管理员助手启动的内核的请求编号，空表示不是，见 tun_helper.go
+	tunLog           atomic.Bool // 最近一次由管理员助手启动，日志在受保护目录
+	tunAuthMu        sync.Mutex  // 同一时间只弹一个管理员确认窗口
+	helperHome       string      // 只在管理员助手里设置，见 ownFilesDir
 	engineInUse      bool   // the engine has run since the last deliberate stop, see coreSwapAllowed
 	monitor          *TrafficMonitor
 	extClashURL      string
@@ -294,8 +299,16 @@ func (m *CoreManager) configYAMLPath() string {
 	return filepath.Join(m.coreDir(), "config.yaml")
 }
 
+// ownFilesDir 放本进程自己写的日志和记录：客户端用用户目录，管理员助手用受保护目录。
+func (m *CoreManager) ownFilesDir() string {
+	if m.helperHome != "" {
+		return m.helperHome
+	}
+	return m.coreDir()
+}
+
 func (m *CoreManager) logFilePath() string {
-	return filepath.Join(m.coreDir(), "mihomo.log")
+	return filepath.Join(m.ownFilesDir(), "mihomo.log")
 }
 
 func (m *CoreManager) pidFilePath() string {
@@ -337,7 +350,7 @@ func (m *CoreManager) startAdoptedWatchdog(stopCh chan struct{}) {
 			case <-tk.C:
 			}
 			m.mu.Lock()
-			stillAdopted := m.running && m.cmd == nil && !m.detached && m.cfg != nil && m.cfg.ManagedEnabled
+			stillAdopted := m.running && m.cmd == nil && m.tunRun == "" && !m.detached && m.cfg != nil && m.cfg.ManagedEnabled
 			wasTun := m.tunOn
 			m.mu.Unlock()
 			if !stillAdopted {
@@ -355,7 +368,7 @@ func (m *CoreManager) startAdoptedWatchdog(stopCh chan struct{}) {
 				continue
 			}
 			m.mu.Lock()
-			if m.detached || !m.running || m.cmd != nil || !m.cfg.ManagedEnabled {
+			if m.detached || !m.running || m.cmd != nil || m.tunRun != "" || !m.cfg.ManagedEnabled {
 				m.mu.Unlock()
 				return
 			}
@@ -517,6 +530,7 @@ func (m *CoreManager) DetachForHotUpgrade() {
 	stopCh := m.stopCh
 	m.detached = true
 	m.cmd = nil
+	m.tunRun = ""
 	m.stopCh = nil
 	m.running = false
 	m.sysProxyOn = false
@@ -2004,7 +2018,21 @@ func (m *CoreManager) startLocked(ctx context.Context, stops int) error {
 		}
 	}
 
-	if err := m.launchEngine(ctx, stops, m.coreSwapAllowed()); err != nil {
+	err := m.launchEngine(ctx, stops, m.coreSwapAllowed())
+	if tunEnabled && needsTUNHelper(true) && startFailedWithTUN(ctx, err) {
+		// 只退回这一次，不改用户的设置：下次启动再试 TUN。
+		log.Printf("core: engine did not start with TUN (%v) — using the system proxy for now", err)
+		m.recordSecurityEvent("guard", "warn", "TUN 没有启动，暂时改用系统代理", err.Error())
+		m.stopProcessOnly()
+		m.mu.Lock()
+		m.tunOn = false
+		m.mu.Unlock()
+		tunEnabled = false
+		if err = m.rewriteTUNInYAML(false); err == nil {
+			err = m.launchEngine(ctx, stops, false)
+		}
+	}
+	if err != nil {
 		m.mu.Lock()
 		managed := m.cfg.ManagedEnabled
 		m.mu.Unlock()
@@ -2058,6 +2086,13 @@ func (m *CoreManager) startLocked(ctx context.Context, stops int) error {
 
 // spawnProcess starts the engine unless it has been stopped on purpose since stops was read. Caller holds startMu.
 func (m *CoreManager) spawnProcess(stops int) error {
+	m.mu.Lock()
+	tun := m.tunOn
+	m.mu.Unlock()
+	if needsTUNHelper(tun) {
+		return m.spawnThroughTUNHelper(stops)
+	}
+	m.tunLog.Store(false)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.stopSeq != stops {
@@ -2117,67 +2152,78 @@ func (m *CoreManager) spawnProcess(stops int) error {
 		err := cmd.Wait()
 		logF.Close()
 		m.forgetCorePID(cmd.Process.Pid)
-		m.mu.Lock()
-		wasExpected := false
-		select {
-		case <-stopCh:
-			wasExpected = true
-		default:
-		}
-		if m.cmd == cmd {
-			m.cmd = nil
-			m.running = false
-		}
-		wasTun := m.tunOn
-		managed := m.cfg.ManagedEnabled
-		if !wasExpected { // stopping it on purpose must not delay the recovery from a real crash later
-			if time.Since(m.lastStartAt) >= 30*time.Second {
-				m.crashCount = 0
+		m.engineExited(err, stopCh, exited, func() bool {
+			if m.cmd != cmd {
+				return false
 			}
-			m.crashCount++
+			m.cmd = nil
+			return true
+		})
+	}()
+	return nil
+}
+
+// engineExited 在内核结束后调用一次：意外退出就按次数拉长间隔重新拉起。forget 在持有 mu 时清掉对这个内核的记录，
+// 返回 false 表示已经换成了别的内核。
+func (m *CoreManager) engineExited(err error, stopCh, exited chan struct{}, forget func() bool) {
+	m.mu.Lock()
+	wasExpected := false
+	select {
+	case <-stopCh:
+		wasExpected = true
+	default:
+	}
+	if forget() {
+		m.running = false
+	}
+	wasTun := m.tunOn
+	managed := m.cfg.ManagedEnabled
+	if !wasExpected { // stopping it on purpose must not delay the recovery from a real crash later
+		if time.Since(m.lastStartAt) >= 30*time.Second {
+			m.crashCount = 0
 		}
-		attempt, seq := m.crashCount, m.stopSeq
-		m.mu.Unlock()
-		close(exited)
-		if !wasExpected && managed {
-			const maxAutoRestarts = 8
-			if attempt > maxAutoRestarts {
-				msg := fmt.Errorf("内置内核连续异常退出超过 %d 次，已暂停自动拉起（系统代理保持拒网保护）", maxAutoRestarts)
-				m.setError(msg)
-				log.Printf("core: %v", msg)
+		m.crashCount++
+	}
+	attempt, seq := m.crashCount, m.stopSeq
+	m.mu.Unlock()
+	close(exited)
+	if !wasExpected && managed {
+		const maxAutoRestarts = 8
+		if attempt > maxAutoRestarts {
+			msg := fmt.Errorf("内置内核连续异常退出超过 %d 次，已暂停自动拉起（系统代理保持拒网保护）", maxAutoRestarts)
+			m.setError(msg)
+			log.Printf("core: %v", msg)
+			if wasTun {
+				osSetTUNDNS(false)
+			}
+			return
+		}
+		backoffs := []time.Duration{1500 * time.Millisecond, 3 * time.Second, 6 * time.Second, 15 * time.Second, 30 * time.Second}
+		delay := backoffs[len(backoffs)-1]
+		if attempt-1 < len(backoffs) {
+			delay = backoffs[attempt-1]
+		}
+		log.Printf("core: managed mihomo exited unexpectedly (%v) — auto-restarting in %v (attempt %d/%d) to protect exit IP ...", err, delay, attempt, maxAutoRestarts)
+		// Keep system proxy pinned to 127.0.0.1:28933 during recovery so browsers fail-closed instead of leaking direct.
+		go func() {
+			time.Sleep(delay)
+			m.mu.Lock()
+			stillManaged := m.cfg.ManagedEnabled && m.stopSeq == seq // not stopped on purpose meanwhile
+			alreadyRunning := m.running
+			m.mu.Unlock()
+			if !stillManaged || alreadyRunning {
+				return
+			}
+			rCtx, cancel := context.WithTimeout(context.Background(), coreRestartTimeout)
+			defer cancel()
+			if rerr := m.Start(rCtx); rerr != nil {
+				log.Printf("core: auto-restart attempt %d failed: %v", attempt, rerr)
 				if wasTun {
 					osSetTUNDNS(false)
 				}
-				return
 			}
-			backoffs := []time.Duration{1500 * time.Millisecond, 3 * time.Second, 6 * time.Second, 15 * time.Second, 30 * time.Second}
-			delay := backoffs[len(backoffs)-1]
-			if attempt-1 < len(backoffs) {
-				delay = backoffs[attempt-1]
-			}
-			log.Printf("core: managed mihomo exited unexpectedly (%v) — auto-restarting in %v (attempt %d/%d) to protect exit IP ...", err, delay, attempt, maxAutoRestarts)
-			// Keep system proxy pinned to 127.0.0.1:28933 during recovery so browsers fail-closed instead of leaking direct.
-			go func() {
-				time.Sleep(delay)
-				m.mu.Lock()
-				stillManaged := m.cfg.ManagedEnabled && m.stopSeq == seq // not stopped on purpose meanwhile
-				alreadyRunning := m.running
-				m.mu.Unlock()
-				if !stillManaged || alreadyRunning {
-					return
-				}
-				rCtx, cancel := context.WithTimeout(context.Background(), coreRestartTimeout)
-				defer cancel()
-				if rerr := m.Start(rCtx); rerr != nil {
-					log.Printf("core: auto-restart attempt %d failed: %v", attempt, rerr)
-					if wasTun {
-						osSetTUNDNS(false)
-					}
-				}
-			}()
-		}
-	}()
-	return nil
+		}()
+	}
 }
 
 // stopProcessOnly terminates only the managed mihomo subprocess without touching OS system proxy settings.
@@ -2191,6 +2237,7 @@ func (m *CoreManager) stopProcessOnly() {
 	stopCh := m.stopCh
 	exited := m.exited
 	m.cmd = nil
+	m.tunRun = ""
 	m.running = false
 	m.stopCh = nil
 	m.mu.Unlock()
@@ -2206,6 +2253,7 @@ func (m *CoreManager) stopProcessOnly() {
 }
 
 func (m *CoreManager) killEngine(cmd *exec.Cmd, exited <-chan struct{}) {
+	m.stopTUNEngine()
 	if cmd != nil && cmd.Process != nil {
 		_ = cmd.Process.Kill()
 		select { // its ports and, on Windows, its files are only free afterwards
@@ -2237,6 +2285,7 @@ func (m *CoreManager) Stop() {
 	wasSysProxy := m.sysProxyOn
 	wasTun := m.tunOn
 	m.cmd = nil
+	m.tunRun = ""
 	m.running = false
 	m.sysProxyOn = false
 	m.stopCh = nil
@@ -2495,6 +2544,11 @@ func (m *CoreManager) SetTUN(ctx context.Context, enable bool) error {
 			return fmt.Errorf("TUN 授权未完成: %w", err)
 		}
 	}
+	return m.applyTUN(ctx, stops, enable)
+}
+
+// applyTUN 保存设置并重启内核使其生效；开启失败时恢复原来的联网方式。
+func (m *CoreManager) applyTUN(ctx context.Context, stops int, enable bool) error {
 	m.mu.Lock()
 	m.tunOn = enable
 	m.cfg.ManagedTUN = enable
@@ -2509,10 +2563,25 @@ func (m *CoreManager) SetTUN(ctx context.Context, enable bool) error {
 	if err := m.rewriteTUNInYAML(enable); err != nil {
 		return err
 	}
-	if wasRunning {
-		return m.restartEngine(ctx, stops, enable, false)
+	if !wasRunning {
+		return nil
 	}
-	return nil
+	err := m.restartEngine(ctx, stops, enable, false)
+	if !enable || !startFailedWithTUN(ctx, err) {
+		return err
+	}
+	// 内核带着 TUN 起不来：换回原来的方式，不能让人因为开了个开关就断网。
+	m.mu.Lock()
+	m.tunOn, m.cfg.ManagedTUN = false, false
+	m.mu.Unlock()
+	_ = saveConfig(m.cfgPath, m.cfg)
+	if rerr := m.rewriteTUNInYAML(false); rerr != nil {
+		return errors.Join(err, rerr)
+	}
+	if rerr := m.restartEngine(ctx, stops, false, false); rerr != nil {
+		return errors.Join(err, rerr)
+	}
+	return fmt.Errorf("TUN 没能打开，已恢复原来的联网方式: %w", err)
 }
 
 func (m *CoreManager) SetAllowLAN(ctx context.Context, enable bool) error {
@@ -2558,6 +2627,7 @@ func (m *CoreManager) SetAllowLAN(ctx context.Context, enable bool) error {
 
 // pushConfigYAMLLocked hot-reloads the on-disk config into the running core (caller holds yamlMu).
 func (m *CoreManager) pushConfigYAMLLocked(ctx context.Context) error {
+	m.awaitTUNProviders()
 	updated, err := os.ReadFile(m.configYAMLPath())
 	if err != nil {
 		return err
@@ -2704,7 +2774,7 @@ func (m *CoreManager) StartExitGuardLoop(ctx context.Context) {
 		for {
 			// Guard adopted Mihomo (where m.cmd == nil after hot-upgrade) against silent process exit.
 			m.mu.Lock()
-			adopted := m.running && m.cmd == nil
+			adopted := m.running && m.cmd == nil && m.tunRun == ""
 			managed := m.cfg.ManagedEnabled
 			secret := m.secret
 			m.mu.Unlock()
@@ -2715,7 +2785,7 @@ func (m *CoreManager) StartExitGuardLoop(ctx context.Context) {
 				if !alive {
 					log.Printf("core: adopted mihomo process disappeared — restarting to maintain fail-closed exit guard")
 					m.mu.Lock()
-					if m.cmd == nil {
+					if m.cmd == nil && m.tunRun == "" {
 						m.running = false
 					}
 					m.mu.Unlock()

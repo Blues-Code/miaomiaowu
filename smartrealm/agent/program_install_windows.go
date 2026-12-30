@@ -252,7 +252,7 @@ func commitBinaryUpgrade(st *stagedUpgrade, beforeExec func(), interactive bool)
 				log.Printf("program: %v", rerr)
 			}
 		}
-	case installed:
+	case installed, protectedProgramInstalled(): // 后者：只为 TUN 装过一份，这次更新后就从那里运行
 		err = requestProtectedUpdate(st, interactive)
 	case interactive:
 		// Still in the user's directory. This is the one time the user is asked to confirm the move.
@@ -269,6 +269,11 @@ func commitBinaryUpgrade(st *stagedUpgrade, beforeExec func(), interactive bool)
 	}
 	_ = os.Remove(st.TmpPath)
 	return startReplacement(target, beforeExec, interactive)
+}
+
+func protectedProgramInstalled() bool {
+	_, err := os.Stat(protectedProgramPath())
+	return err == nil
 }
 
 // requestProtectedUpdate hands the release to the update task and waits until it is installed.
@@ -613,6 +618,9 @@ func cmdUninstallProgram() error {
 		return windows.CloseHandle(proc)
 	}
 	target := protectedProgramPath()
+	if err := removeTUNTasks(); err != nil {
+		log.Printf("program: %v", err)
+	}
 	for _, args := range [][]string{
 		{"schtasks.exe", "/Delete", "/TN", updateTaskName, "/F"},
 		{"schtasks.exe", "/Delete", "/TN", "SmartRealmAgent", "/F"},

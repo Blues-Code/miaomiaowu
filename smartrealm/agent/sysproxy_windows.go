@@ -3,7 +3,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -139,13 +138,6 @@ func setSystemTUNDNS(_ bool)              {}
 func healStaleSystemTUNDNS(_ bool)        {}
 func discoverLocalSystemDNSServers() []string { return nil }
 func discoverLocalDNSSearchDomains() []string { return nil }
-
-func ensureTUNPrivilege(binPath string) error {
-	if !processElevated() { // required by Wintun
-		return errors.New("Windows TUN 模式需要以管理员身份运行 SmartRealm Agent（系统代理模式无需管理员权限）")
-	}
-	return nil
-}
 
 // stopExternalV2rayN gracefully closes v2rayN on Windows so it releases system proxy cleanly.
 func stopExternalV2rayN() {

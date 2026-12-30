@@ -3369,7 +3369,11 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			if next {
 				lbl = "开启"
 			}
-			trayTaskStart(tid, "本机", "toggleTun", lbl)
+			if next && coreMgr.tunNeedsConfirmation() {
+				trayTaskStart(tid, "本机", "toggleTun", "等待管理员确认，请在这台电脑的弹窗里点“是”")
+			} else {
+				trayTaskStart(tid, "本机", "toggleTun", lbl)
+			}
 			err := coreMgr.SetTUN(ctx, next)
 			if err != nil {
 				log.Printf("tray toggleTun(%v) failed: %v", next, err)
@@ -5699,6 +5703,10 @@ func main() {
 		err = cmdInstallProgram(os.Args[2:])
 	case "apply-update":
 		err = cmdApplyUpdate()
+	case "tun-engine":
+		err = cmdTUNEngine()
+	case "tun-authorize":
+		err = cmdTUNAuthorize(os.Args[2:])
 	case "uninstall-program":
 		err = cmdUninstallProgram()
 	case "release-allowed":

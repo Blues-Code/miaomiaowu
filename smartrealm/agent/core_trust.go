@@ -127,7 +127,7 @@ func fetchCoreManifestFrom(ctx context.Context, client *http.Client, base string
 
 // fetchCoreManifest is fetchSignedCoreManifest for this installation: it remembers the highest serial seen.
 func (m *CoreManager) fetchCoreManifest(ctx context.Context, client *http.Client) (*signedCoreManifest, error) {
-	path := filepath.Join(m.coreDir(), coreSerialName)
+	path := filepath.Join(m.ownFilesDir(), coreSerialName)
 	var seen int64
 	if raw, err := os.ReadFile(path); err == nil {
 		seen, _ = strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64)
@@ -137,7 +137,7 @@ func (m *CoreManager) fetchCoreManifest(ctx context.Context, client *http.Client
 		return nil, err
 	}
 	if sm.serial > seen {
-		if err := os.MkdirAll(m.coreDir(), 0o700); err != nil {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			return nil, err
 		}
 		if err := writeCoreFileAtomic(path, []byte(strconv.FormatInt(sm.serial, 10)+"\n"), 0o600); err != nil {

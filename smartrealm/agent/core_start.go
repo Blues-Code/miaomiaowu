@@ -30,6 +30,11 @@ const (
 	coreLogMarker = "# cloudrealm append log\n"
 )
 
+// corePortError 表示内核还没启动，是端口没空出来。
+type corePortError struct{ error }
+
+func (e corePortError) Unwrap() error { return e.error }
+
 var errCoreStopped = errors.New("内核启动已取消")
 
 // lockStart serializes everything that starts or replaces the engine process (startMu). Several watchers notice a
@@ -95,7 +100,7 @@ func (m *CoreManager) launchEngine(ctx context.Context, stops int, update bool) 
 	// Before anything is switched: a port that is not free says nothing about the new engine.
 	m.stopLeftoverCores()
 	if err := m.waitCorePorts(ctx, stops); err != nil {
-		return err
+		return corePortError{err}
 	}
 	var swaps []coreSwap
 	if update {
@@ -157,7 +162,11 @@ func coreErrorFrom(out []byte) string {
 }
 
 func (m *CoreManager) lastCoreLogError() string {
-	tail, err := readFileTail(m.logFilePath(), 32<<10)
+	path := m.logFilePath()
+	if m.tunLog.Load() {
+		path = filepath.Join(tunHelperHome(m), filepath.Base(path))
+	}
+	tail, err := readFileTail(path, 32<<10)
 	if err != nil {
 		return ""
 	}
@@ -178,7 +187,7 @@ func readFileTail(path string, n int64) ([]byte, error) {
 }
 
 func (m *CoreManager) prevLogFilePath() string {
-	return filepath.Join(m.coreDir(), "mihomo.prev.log")
+	return filepath.Join(m.ownFilesDir(), "mihomo.prev.log")
 }
 
 // openCoreLog starts a new log and keeps the one before it: after a crash that is the interesting one.

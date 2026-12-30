@@ -17,10 +17,11 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// Windows can only create a TUN interface as administrator, so with TUN the whole agent runs elevated and so does
-// the engine. An elevated engine must not come from the user's own directory: any program of that user could
+// Windows can only create a TUN interface as administrator. The agent runs as the normal user, the engine is started
+// by an elevated helper (tun_helper.go); only if the user started the agent as administrator does it do that itself.
+// An elevated engine must not come from the user's own directory: any program of that user could
 // replace it there. It is therefore started from a directory below Program Files that only administrators can
-// write to, downloaded and verified once by the elevated agent:
+// write to, downloaded and verified by elevated code:
 //
 //	bin\mihomo.exe
 //	run\            engine home; configuration and data are copied here before every start
@@ -113,6 +114,10 @@ func (m *CoreManager) ensureProtectedEngine(ctx context.Context) error {
 	if !processElevated() {
 		return nil
 	}
+	return m.installProtectedEngine(ctx, "")
+}
+
+func ensureProtectedDirs() error {
 	dir, sid, err := protectedDir()
 	if err != nil {
 		return err
@@ -127,17 +132,6 @@ func (m *CoreManager) ensureProtectedEngine(ctx context.Context) error {
 			return fmt.Errorf("创建受保护的内核目录失败: %w", err)
 		}
 	}
-	if _, err := os.Lstat(protectedEnginePath()); err == nil {
-		return nil
-	}
-	raw, err := m.fetchVerifiedCoreBinary(ctx)
-	if err != nil {
-		return fmt.Errorf("以管理员身份首次启动需要联网校验一次内核: %w", err)
-	}
-	if err := writeCoreFileAtomic(protectedEnginePath(), raw, 0o755); err != nil {
-		return err
-	}
-	log.Printf("core: installed verified engine at %s", protectedEnginePath())
 	return nil
 }
 
@@ -168,13 +162,29 @@ func (m *CoreManager) engineTool(ctx context.Context, engine string, args ...str
 	return cmd
 }
 
-func (m *CoreManager) coreUpdateBlocked(bool) string { return "" }
-
-func (m *CoreManager) ensureCoreTUNPrivilege(ctx context.Context, _ bool) error {
-	if err := ensureTUNPrivilege(m.binaryPath()); err != nil {
-		return err
+// coreUpdateBlocked: with TUN another engine file is in use, it follows when TUN is switched on the next time.
+func (m *CoreManager) coreUpdateBlocked(tun bool) string {
+	if needsTUNHelper(tun) {
+		return "TUN 开着时不能更换内核，请先关闭 TUN，更新完再打开"
 	}
-	return m.ensureProtectedEngine(ctx)
+	return ""
+}
+
+// ensureCoreTUNPrivilege asks for administrator rights only if explicit: the user is switching TUN on right now.
+func (m *CoreManager) ensureCoreTUNPrivilege(ctx context.Context, explicit bool) error {
+	if processElevated() {
+		return m.ensureProtectedEngine(ctx)
+	}
+	if tunAuthorized() {
+		if explicit {
+			m.syncProtectedEngine(ctx)
+		}
+		return nil
+	}
+	if !explicit {
+		return errors.New("还没有管理员授权，请在客户端里重新打开一次 TUN")
+	}
+	return m.authorizeTUN(ctx)
 }
 
 func (m *CoreManager) coreCommand(bool) (*exec.Cmd, error) {
@@ -223,20 +233,7 @@ func (m *CoreManager) fillProtectedHome(home string) error {
 		return err
 	}
 	defer src.Close()
-	put := func(name string) error {
-		st, err := src.Lstat(name)
-		if err != nil {
-			return err
-		}
-		if !st.Mode().IsRegular() {
-			return fmt.Errorf("%s 不是普通文件", name)
-		}
-		raw, err := src.ReadFile(name)
-		if err != nil {
-			return err
-		}
-		return writeCoreFileAtomic(filepath.Join(home, name), raw, 0o600)
-	}
+	put := func(name string) error { return copyRegular(src, home, name) }
 	for _, name := range []string{filepath.Base(m.geoSitePath()), filepath.Base(m.countryMMDBPath()), "config.yaml"} {
 		if err := put(name); err != nil {
 			return fmt.Errorf("准备内核目录失败: %w", err)
@@ -248,9 +245,22 @@ func (m *CoreManager) fillProtectedHome(home string) error {
 			log.Printf("core: node selection not carried over: %v", err)
 		}
 	}
-	files := filepath.Join("providers", "files")
-	if err := os.RemoveAll(filepath.Join(home, files)); err != nil {
+	return m.copyProviders(home, true)
+}
+
+// copyProviders copies the node files of an external subscription. A running engine may be reading the old ones, so
+// they are only removed before a start.
+func (m *CoreManager) copyProviders(home string, clean bool) error {
+	src, err := os.OpenRoot(m.coreDir())
+	if err != nil {
 		return err
+	}
+	defer src.Close()
+	files := filepath.Join("providers", "files")
+	if clean {
+		if err := os.RemoveAll(filepath.Join(home, files)); err != nil {
+			return err
+		}
 	}
 	if err := os.MkdirAll(filepath.Join(home, files), 0o700); err != nil {
 		return err
@@ -258,12 +268,27 @@ func (m *CoreManager) fillProtectedHome(home string) error {
 	entries, _ := fs.ReadDir(src.FS(), "providers/files")
 	for _, e := range entries {
 		if e.Type().IsRegular() {
-			if err := put(filepath.Join(files, e.Name())); err != nil {
+			if err := copyRegular(src, home, filepath.Join(files, e.Name())); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+func copyRegular(src *os.Root, home, name string) error {
+	st, err := src.Lstat(name)
+	if err != nil {
+		return err
+	}
+	if !st.Mode().IsRegular() {
+		return fmt.Errorf("%s 不是普通文件", name)
+	}
+	raw, err := src.ReadFile(name)
+	if err != nil {
+		return err
+	}
+	return writeCoreFileAtomic(filepath.Join(home, name), raw, 0o600)
 }
 
 func newerFile(a, b string) bool {
