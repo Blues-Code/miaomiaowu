@@ -151,6 +151,7 @@ type trayCallbacks struct {
 	OnMigrateCore       func()
 	OnCheckCoreUpdate   func() error
 	OnApplyCoreUpdate   func()
+	OnApplyDataUpdate   func() // 只更新分流数据，内核不重启；与 panel_server.go 里的字段保持一致
 	OnSetAutoCoreUpdate func(enabled bool)
 	OnSetDomesticDirect func(enabled bool) error
 	OnScheduleCoreUpdate func(enabled bool) error
