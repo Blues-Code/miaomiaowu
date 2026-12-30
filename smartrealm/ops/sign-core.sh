@@ -11,6 +11,8 @@
 # stops; compare the hashes with a trusted source (upstream release, own build machine), then rerun with
 #   SR_CORE_APPROVE=<manifest sha256 printed by the script>
 #
+# fetch-core.sh downloads and checks a new upstream release, uploads it and prints that value.
+#
 # Usage: SR_SSH_HOST=primary-vps [SR_CN_SSH_HOST=cn-mirror] ./smartrealm/ops/sign-core.sh
 set -euo pipefail
 
