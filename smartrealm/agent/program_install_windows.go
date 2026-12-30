@@ -219,6 +219,17 @@ func cmdInstallProgram(args []string) (err error) {
 			return err
 		}
 	}
+	// 安装界面把自带的内核解在本程序旁边，要跟着装过去，那个临时目录随后会删掉。
+	for _, d := range []struct {
+		use bool
+		dir string
+	}{{protected, filepath.Dir(protectedProgramPath())}, {dir != "", dir}} {
+		if d.use {
+			if err := installCoreBundle(filepath.Dir(currentExe()), d.dir); err != nil {
+				return err
+			}
+		}
+	}
 	// 新位置装好、记下之后才删旧的，中途失败时原来的还能用
 	if err := rememberInstallDir(dir); err != nil {
 		return fmt.Errorf("记录安装目录失败: %w", err)
@@ -510,7 +521,6 @@ func registerProgram(desktop bool) error {
 }
 
 const shortcutName = "灵域.lnk"
-
 
 // runAsAdmin starts exe after the user confirmed the Windows prompt.
 func runAsAdmin(exe, args string) (windows.Handle, error) {

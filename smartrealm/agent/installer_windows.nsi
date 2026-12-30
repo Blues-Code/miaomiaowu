@@ -66,6 +66,12 @@ Section "灵域 · CloudRealm 主程序" SecMain
   Sleep 400
 
   File "/oname=CloudRealm-Setup.exe" "${SRC_EXE}"
+!ifdef CORE_BUNDLE
+  ; 自带的内核和分流数据，install-program 会从程序旁边复制到安装目录，没有网络也能装好
+  SetOutPath "$Setup\core-bundle"
+  File "${CORE_BUNDLE}/*.*"
+  SetOutPath "$Setup"
+!endif
   ; 末尾加 \. ：目录以反斜杠结尾时，它不会和后面的引号连在一起
   nsExec::ExecToLog '"$Setup\CloudRealm-Setup.exe" install-program --desktop --error-file "$Setup\error.txt" --dir "$Choice\."'
   Pop $0
@@ -78,6 +84,7 @@ Section "灵域 · CloudRealm 主程序" SecMain
   noReason:
   SetOutPath "$TEMP" ; 当前目录不能被删除
   Delete "$Setup\CloudRealm-Setup.exe"
+  RMDir /r "$Setup\core-bundle"
   RMDir "$Setup"
   RMDir "$PROGRAMFILES64\CloudRealm" ; 只删得掉空目录
   StrCmp $0 "0" done

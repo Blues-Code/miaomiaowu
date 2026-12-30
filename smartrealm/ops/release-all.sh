@@ -52,7 +52,8 @@ SR_SITE_ORIGIN="$SITE_ORIGIN" \
 bash "$AGENT_DIR/build.sh"
 
 echo "=== [3/7] Package signed macOS DMGs, .app tarballs & Windows installers ==="
-DIST="$DIST_DIR" APPS_OUT="$APPS_DIR" bash "$AGENT_DIR/package-apps.sh"
+DIST="$DIST_DIR" APPS_OUT="$APPS_DIR" SR_CORE_BUNDLE_SRC="${SR_CORE_BUNDLE_SRC:-${SITE_ORIGIN%/}/agent/core}" \
+  bash "$AGENT_DIR/package-apps.sh"
 
 echo "=== [4/7] Copy installers, checksum & offline Ed25519 sign ==="
 cp -f "$AGENT_DIR/install.sh" "$AGENT_DIR/install.ps1" "$AGENT_DIR/upgrade.sh" "$AGENT_DIR/upgrade.ps1" "$DIST_DIR/"

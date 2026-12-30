@@ -89,7 +89,7 @@ func isChosenProgram(exe string) bool {
 // 自己会放进安装目录的东西，包括旧版安装包留下的。
 func isOwnInstallFile(name string) bool {
 	name = strings.ToLower(name)
-	return slices.Contains([]string{"smartrealm.exe", "smartrealm.exe.new", "smartrealm.exe.old", "smartrealm.ico", "uninstall.exe", "data"}, name) ||
+	return slices.Contains([]string{"smartrealm.exe", "smartrealm.exe.new", "smartrealm.exe.old", "smartrealm.ico", "uninstall.exe", "data", coreBundleDirName, coreBundleDirName + ".new"}, name) ||
 		strings.HasPrefix(name, "smartrealm.exe.old-")
 }
 
@@ -208,6 +208,7 @@ func removeChosenProgram(dir string) {
 	if dir == "" {
 		return
 	}
+	_ = os.RemoveAll(filepath.Join(dir, coreBundleDirName))
 	entries, _ := os.ReadDir(dir)
 	for _, e := range entries {
 		if isOwnInstallFile(e.Name()) && !e.IsDir() {
@@ -250,6 +251,7 @@ func removeProtectedCopy() {
 	for _, f := range files {
 		removeNowOrAtReboot(f)
 	}
+	_ = os.RemoveAll(filepath.Join(filepath.Dir(target), coreBundleDirName))
 	_ = os.Remove(filepath.Dir(target))
 }
 
