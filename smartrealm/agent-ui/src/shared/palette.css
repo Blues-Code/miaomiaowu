@@ -4,11 +4,15 @@
  * --lane-* 用于色带、色条、图标底色；--lane-*-text 是同一颜色加深（或提亮）后的文字版本，
  * 浅色主题里青色和橙色原色写字看不清，文字必须用后者。
  * --power-* 是电源键“已连接”的绿色，只用在电源键和它的状态文字上。
+ * --rail-* 是左侧菜单的底色、文字和选中胶囊，和总览主视觉同一组浅色，不做成深色条，免得和内容区割裂。
  * --p-ok* 表示“正常”。冰川和深海沿用青色；火山的线路 b 是金色，和提醒色一样，所以正常另用绿色。
  */
 :root,
 [data-theme="glacier"] {
-  --p-bg: #FFFFFF; --p-card: #FFFFFF; --p-soft: #F3F6FB; --p-soft-2: #E9EEF6; --p-side: #E8EDF6;
+  --p-bg: #FFFFFF; --p-card: #FFFFFF; --p-soft: #F3F6FB; --p-soft-2: #E9EEF6; --p-side: #F3F8FF;
+  --rail-bg: linear-gradient(180deg, #E9F1FF 0%, #EFF7FF 50%, #EAF9F6 100%);
+  --rail-ink: #4C5B78; --rail-on: #1F5AE8; --rail-hover: rgba(45, 107, 255, 0.07);
+  --rail-pill: rgba(45, 107, 255, 0.13); --rail-pill-ink: #1F5AE8;
   --p-hero: linear-gradient(115deg, #EEF4FF 0%, #F3F9FF 45%, #EFFBF8 100%);
   --p-ink: #0C1526; --p-t2: #566279; --p-t3: #606C82;
   --p-line: #E6EBF3; --p-line-2: #D3DBE7;
@@ -26,7 +30,10 @@
   color-scheme: light;
 }
 [data-theme="deeptide"] {
-  --p-bg: #0B1224; --p-card: #111A30; --p-soft: #17223C; --p-soft-2: #1F2C4B; --p-side: #141E37;
+  --p-bg: #0B1224; --p-card: #111A30; --p-soft: #17223C; --p-soft-2: #1F2C4B; --p-side: #0E1930;
+  --rail-bg: linear-gradient(180deg, #13204A 0%, #0F1D38 50%, #0D2733 100%);
+  --rail-ink: #A3B0CC; --rail-on: #A9C4FF; --rail-hover: rgba(106, 155, 255, 0.1);
+  --rail-pill: rgba(106, 155, 255, 0.2); --rail-pill-ink: #A9C4FF;
   --p-hero: linear-gradient(115deg, #121D3C 0%, #0F1B34 50%, #0D2532 100%);
   --p-ink: #F0F4FF; --p-t2: #A3B0CC; --p-t3: #8F9DBC;
   --p-line: #1D2945; --p-line-2: #2C3B5E;
@@ -45,7 +52,10 @@
 }
 /* 火山的线路 a 是橙红色，告警红往玫红偏一些，免得把熔断看成“固定家宽” */
 [data-theme="basalt"] {
-  --p-bg: #171413; --p-card: #1F1B19; --p-soft: #2A2421; --p-soft-2: #362E2A; --p-side: #26201D;
+  --p-bg: #171413; --p-card: #1F1B19; --p-soft: #2A2421; --p-soft-2: #362E2A; --p-side: #231A17;
+  --rail-bg: linear-gradient(180deg, #2F1E18 0%, #251B17 50%, #211E17 100%);
+  --rail-ink: #BDB0A7; --rail-on: #FFA488; --rail-hover: rgba(255, 123, 84, 0.09);
+  --rail-pill: rgba(255, 123, 84, 0.18); --rail-pill-ink: #FFA488;
   --p-hero: linear-gradient(115deg, #2C1C17 0%, #231A17 50%, #1E1C17 100%);
   --p-ink: #FAF4EF; --p-t2: #BDB0A7; --p-t3: #A89B92;
   --p-line: #322B27; --p-line-2: #463C37;

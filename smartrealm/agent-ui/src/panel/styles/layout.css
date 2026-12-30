@@ -1,7 +1,7 @@
 /* ==================== 侧栏：窄图标栏 ====================
-   宽 72 是下限：macOS 的红黄绿按钮占到 69。底色要和内容区明显分开。 */
+   宽 72 是下限：macOS 的红黄绿按钮占到 69。底色和总览主视觉同一组浅色，往右淡入内容区，中间没有分界线。 */
 .rail {
-  width: 72px; border-right: 1px solid var(--border); flex-shrink: 0; background: var(--sidebar);
+  width: 72px; flex-shrink: 0; background: linear-gradient(90deg, transparent 35%, var(--p-bg)), var(--rail-bg);
   display: flex; flex-direction: column; align-items: center; padding-bottom: 14px;
 }
 /* macOS 的红黄绿按钮压在这一块上；Windows 有自己的标题栏，不用留这么高 */
@@ -12,16 +12,16 @@ body.os-win .rail-drag { height: 14px; }
 .rail-item {
   position: relative; width: 60px; height: 50px; border: 0; border-radius: 12px; background: none; cursor: pointer;
   display: flex; flex-direction: column; align-items: center; padding-top: 5px; gap: 6px;
-  font-size: 11.5px; line-height: 15px; color: color-mix(in srgb, var(--text) 74%, var(--sidebar)); transition: background .15s, color .15s;
+  font-size: 11.5px; line-height: 15px; color: var(--rail-ink); transition: background .15s, color .15s;
 }
 .rail-item svg { width: 20px; height: 20px; }
-.rail-item:hover { color: var(--text); }
-/* 选中：深色胶囊衬在图标后面，文字加粗。悬停用同样形状的浅色胶囊 */
+.rail-item:hover { color: var(--rail-on); }
+/* 选中：淡色胶囊衬在图标后面，图标和文字用主题色，文字加粗。悬停用同样形状的浅色胶囊 */
 .rail-item::before { content: ""; position: absolute; z-index: -1; left: 9px; top: 2px; width: 42px; height: 26px; border-radius: 99px; }
-.rail-item:hover::before { background: var(--border-strong); opacity: .55; }
-.rail-item.active { color: var(--text); font-weight: 700; }
-.rail-item.active::before { background: var(--pw); opacity: 1; }
-.rail-item.active svg { color: var(--pwi); }
+.rail-item:hover::before { background: var(--rail-hover); }
+.rail-item.active { color: var(--rail-on); font-weight: 700; }
+.rail-item.active::before { background: var(--rail-pill); }
+.rail-item.active svg { color: var(--rail-pill-ink); }
 .rail-mark { position: absolute; top: 1px; right: 9px; width: 8px; height: 8px; border-radius: 99px; box-shadow: 0 0 0 2px var(--sidebar); }
 .rail-mark.bad { background: var(--red-fill); color: #fff; }
 .rail-mark.info { background: var(--accent); }
@@ -30,10 +30,10 @@ body.os-win .rail-drag { height: 14px; }
   font-size: 10.5px; line-height: 17px; font-weight: 600; text-align: center;
 }
 .rail-bell {
-  position: relative; width: 36px; height: 36px; border: 0; border-radius: 12px; background: none; color: var(--text-2); cursor: pointer;
+  position: relative; width: 36px; height: 36px; border: 0; border-radius: 12px; background: none; color: var(--rail-ink); cursor: pointer;
   display: grid; place-items: center; transition: background .15s, color .15s;
 }
-.rail-bell:hover, .rail-bell[aria-expanded="true"] { background: var(--border-strong); color: var(--text); }
+.rail-bell:hover, .rail-bell[aria-expanded="true"] { background: var(--rail-hover); color: var(--rail-on); }
 .rail-count {
   position: absolute; top: 0; right: -1px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 99px;
   background: var(--red-fill); color: #fff; font-size: 10px; line-height: 16px; font-weight: 600; text-align: center;
@@ -43,13 +43,13 @@ body.os-win .rail-drag { height: 14px; }
   background: linear-gradient(135deg, var(--lane-a), var(--lane-b)); color: var(--on-lane);
   font-size: 14px; font-weight: 600; display: grid; place-items: center; transition: box-shadow .15s;
 }
-.rail-me:hover, .rail-me[aria-expanded="true"] { box-shadow: 0 0 0 4px var(--accent-soft); }
+.rail-me:hover, .rail-me[aria-expanded="true"] { box-shadow: 0 0 0 4px var(--rail-hover); }
 .rail-ver {
   margin-top: 5px; border: 0; background: none; padding: 1px 7px; border-radius: 99px; cursor: pointer;
-  font-size: 11px; color: var(--text-2); display: inline-flex; align-items: center; gap: 4px;
+  font-size: 11px; color: var(--rail-ink); display: inline-flex; align-items: center; gap: 4px;
 }
-.rail-ver:hover { color: var(--text); }
-.rail-ver.hot { background: var(--pw); color: var(--pwi); font-weight: 600; }
+.rail-ver:hover { color: var(--rail-on); }
+.rail-ver.hot { background: var(--accent); color: var(--on-lane); font-weight: 600; }
 .rail-pop-wrap { position: relative; }
 .rail-pop {
   position: absolute; left: calc(100% + 16px); bottom: -8px; z-index: 150;
