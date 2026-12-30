@@ -58,3 +58,21 @@ export function groupEvents(logs: LogEntryItem[]): EventHour[] {
   }
   return hours;
 }
+
+/** 每类事件只留一行，按最近一次发生的先后排列。总览用：定时检查每隔几分钟就有一条，逐条列会把别的事挤掉。 */
+export function latestByKind(logs: LogEntryItem[], limit: number): EventRow[] {
+  const rows = new Map<string, EventRow>();
+  for (const l of logs) {
+    const key = `${l.module}|${l.level}|${l.title}`;
+    const row = rows.get(key);
+    if (row) row.items.push(l);
+    else rows.set(key, { key, items: [l] });
+  }
+  return [...rows.values()].slice(0, limit);
+}
+
+/** 日志时间转成秒；没带日期或时间时为 0。 */
+export function eventUnix(l: LogEntryItem): number {
+  const ms = l.date && l.time ? new Date(`${l.date}T${l.time}`).getTime() : 0;
+  return Number.isNaN(ms) ? 0 : Math.floor(ms / 1000);
+}

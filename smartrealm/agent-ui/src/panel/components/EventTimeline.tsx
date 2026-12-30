@@ -14,6 +14,11 @@ const ICONS: Record<string, ReactNode> = {
 };
 const ALERT_ICON = <path d="M12 8v5M12 16.5v.01M10.3 4.2L2.9 17a2 2 0 0 0 1.7 3h14.8a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0z" />;
 
+export function EventIcon({ event }: { event: LogEntryItem }) {
+  const alert = event.level === 'err' || event.level === 'warn';
+  return <svg viewBox="0 0 24 24" aria-hidden="true">{alert ? ALERT_ICON : ICONS[event.module || ''] || ICONS.system}</svg>;
+}
+
 const LEVEL_CLS: Record<string, string> = { err: ' lv-err', warn: ' lv-warn' };
 
 const rawLinesOf = (l: LogEntryItem) => (l.steps?.length ? l.steps : [l.raw || l.title || '']);
@@ -36,7 +41,7 @@ function EventRowView({ row, open, onToggle, onCopyText }: RowProps) {
     <div className={`ev-row${LEVEL_CLS[l.level || ''] || ''}${open ? ' open' : ''}`}>
       <button className="ev-main" type="button" aria-expanded={open} onClick={onToggle}>
         <span className="ev-ico">
-          <svg viewBox="0 0 24 24" aria-hidden="true">{LEVEL_CLS[l.level || ''] ? ALERT_ICON : ICONS[l.module || ''] || ICONS.system}</svg>
+          <EventIcon event={l} />
         </span>
         <span className="ev-body">
           <span className="ev-title">

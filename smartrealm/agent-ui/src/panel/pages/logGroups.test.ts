@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { groupEvents } from './logGroups';
+import { eventUnix, groupEvents, latestByKind } from './logGroups';
 
 const ev = (time: string, title: string, level = 'ok', date = '2026-12-30') => ({ date, time, title, level, module: 'mesh' });
 
@@ -28,4 +28,23 @@ describe('groupEvents', () => {
     expect(new Set(g[0].rows.map((r) => r.key)).size).toBe(3);
     expect(groupEvents([{ title: 'x' }])[0].range).toBe('');
   });
+});
+
+describe('latestByKind', () => {
+  const logs = [ev('15:09:00', '核验通过'), ev('15:08:00', '连接恢复'), ev('15:06:00', '核验通过'), ev('15:05:00', '连接恢复', 'err'), ev('15:03:00', '核验通过')];
+
+  it('隔开的同类事件也合成一行，最近发生的在前', () => {
+    expect(latestByKind(logs, 9).map((r) => [r.items[0].title, r.items[0].level, r.items.length])).toEqual([
+      ['核验通过', 'ok', 3],
+      ['连接恢复', 'ok', 1],
+      ['连接恢复', 'err', 1],
+    ]);
+  });
+
+  it('只取前几类，但次数仍按全部统计', () => {
+    const [row, ...rest] = latestByKind(logs, 1);
+    expect([row.items.length, rest.length]).toEqual([3, 0]);
+  });
+
+  it('没有时间的日志不报错', () => expect(eventUnix({ title: 'x' })).toBe(0));
 });

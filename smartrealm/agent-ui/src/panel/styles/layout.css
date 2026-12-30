@@ -287,16 +287,21 @@ body.win-idle .lane-dots { animation-play-state: paused; }
 .home-peer-ico svg { width: 17px; height: 17px; }
 .home-peer-name { font-size: 13.5px; font-weight: 500; line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .home-peer-sub { display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text-2); }
+/* 最近动态：和左边「我的设备」同样的行高和图标，两张卡片对得齐 */
 .home-ev-row {
-  display: grid; grid-template-columns: 4px 1fr auto auto; gap: 12px; align-items: center; height: 40px; width: 100%;
-  border: 0; background: none; padding: 0; cursor: pointer; text-align: left; font-size: 13px;
+  display: flex; align-items: center; gap: 12px; width: 100%; height: 55px; padding: 0;
+  border: none; background: transparent; text-align: left; cursor: pointer; color: var(--text);
 }
-.home-ev-row:hover .home-ev-title { color: var(--accent); }
-.home-ev-row > i { height: 18px; border-radius: 4px; background: var(--border-strong); }
-.home-ev-row > i.warn { background: var(--p-warn-text); }
-.home-ev-row > i.bad { background: var(--p-bad); }
-.home-ev-title { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.home-ev-tag, .home-ev-row time { font-size: 12px; color: var(--muted); }
+.home-ev-row .home-peer-ico svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.home-ev-row.warn .home-peer-ico { background: var(--amber-soft); color: var(--amber); }
+.home-ev-row.bad .home-peer-ico { background: var(--red-soft); color: var(--red); }
+.home-ev-body { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.4; }
+.home-ev-title { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13.5px; }
+.home-ev-title b { min-width: 0; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.home-ev-title em { flex-shrink: 0; padding: 0 7px; border-radius: 99px; background: var(--card-2); color: var(--text-2); font-style: normal; font-size: 11.5px; line-height: 18px; font-variant-numeric: tabular-nums; }
+.home-ev-row:hover .home-ev-title b { color: var(--accent); }
+.home-ev-sub { font-size: 12px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.home-ev-row time { flex-shrink: 0; font-size: 12px; color: var(--text-2); }
 .home-empty-hint { margin: auto; text-align: center; font-size: 13px; color: var(--text-2); }
 
 .notice-banner {

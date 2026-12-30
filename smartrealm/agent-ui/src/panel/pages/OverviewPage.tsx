@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { apiGet } from '../../shared/api';
 import { useKept } from '../../shared/useKept';
 import { PowerText, powerLook } from '../../shared/power';
-import { fmtBytes, fmtRate, friendlyLink, isDesktopPeer } from '../../shared/format';
+import { fmtAgo, fmtBytes, fmtRate, friendlyLink, isDesktopPeer } from '../../shared/format';
 import type {
   AgentState,
   LogEntryItem,
@@ -13,7 +13,9 @@ import type {
 } from '../../shared/types';
 import { EnvUpdateCard } from '../components/EnvUpdateCard';
 import { NodeName, OsIcon } from '../components/Icons';
+import { EventIcon } from '../components/EventTimeline';
 import { LaneHero, type LaneDetail } from '../components/LaneHero';
+import { eventUnix, latestByKind } from './logGroups';
 import { envTile, type CheckErrors, type EnvRowAction } from './envUpdate';
 import { fastNodeName, laneViews, type LaneId } from './lanes';
 import { SubscriptionCapabilityMatrix, isMeshAllowed, isRemoteAllowed, isServicesAllowed } from '../components/ProfileGate';
@@ -232,7 +234,7 @@ export function OverviewPage({
   const quickPeers = [...(deskPeers.length ? deskPeers : allPeers)]
     .sort((a, b) => (b.online ? 2 : 0) + (b.deviceId ? 1 : 0) - ((a.online ? 2 : 0) + (a.deviceId ? 1 : 0)))
     .slice(0, 3);
-  const recentEvents = logEvents.slice(0, 4);
+  const recentEvents = latestByKind(logEvents, 3);
 
   const lanes = laneViews(s, monitor);
   const tile = envTile(s, checkErrors, checkingAll);
@@ -575,14 +577,34 @@ export function OverviewPage({
             {!recentEvents.length ? (
               <div className="home-empty-hint">暂无近期动态</div>
             ) : (
-              recentEvents.map((ev, idx) => (
-                <button type="button" className="home-ev-row" key={`${ev.time}-${idx}`} onClick={() => onSelectTab('logs')} title={ev.title || ev.raw || ''}>
-                  <i className={ev.level === 'err' ? 'bad' : ev.level === 'warn' ? 'warn' : ''} />
-                  <span className="home-ev-title">{ev.title || ev.raw || ''}</span>
-                  <span className="home-ev-tag">{ev.level === 'err' ? '异常' : ev.level === 'warn' ? '提醒' : ev.tag || '系统'}</span>
-                  <time>{ev.time || ''}</time>
-                </button>
-              ))
+              recentEvents.map(({ key, items }) => {
+                const ev = items[0];
+                const oldest = items[items.length - 1];
+                const times = items.length;
+                const at = eventUnix(ev);
+                const since = `${oldest.date === ev.date ? '' : `${oldest.date} `}${(oldest.time || '').slice(0, 5)}`;
+                return (
+                  <button
+                    type="button"
+                    className={`home-ev-row${ev.level === 'err' ? ' bad' : ev.level === 'warn' ? ' warn' : ''}`}
+                    key={key}
+                    onClick={() => onSelectTab('logs')}
+                    data-tip={times > 1 ? `最近一次 ${ev.time}，${since} 起共 ${times} 次` : `${ev.date || ''} ${ev.time || ''}`.trim()}
+                  >
+                    <span className="home-peer-ico">
+                      <EventIcon event={ev} />
+                    </span>
+                    <span className="home-ev-body">
+                      <span className="home-ev-title">
+                        <b>{ev.title || ev.raw || ''}</b>
+                        {times > 1 ? <em>{times} 次</em> : null}
+                      </span>
+                      {ev.detail ? <span className="home-ev-sub">{ev.detail}</span> : null}
+                    </span>
+                    <time>{at ? fmtAgo(at) : ev.time || ''}</time>
+                  </button>
+                );
+              })
             )}
           </div>
         </div>
