@@ -185,6 +185,10 @@ func startWindowsConPTY(cols, rows uint16, execCmd string) (meshPTY, error) {
 	var siEx startupInfoEx
 	siEx.StartupInfo.Cb = uint32(unsafe.Sizeof(siEx))
 	siEx.AttributeList = attrAlloc
+	// 必须带 STARTF_USESTDHANDLES 且三个标准句柄留空，子进程才会用伪终端的输入输出。
+	// 不带时，只要客户端自己的标准句柄有效（被计划任务、更新程序等以重定向方式拉起），
+	// shell 就会继承这些句柄：命令照常执行，输出却写到别处、输入也读不到，用户看到的终端一片空白。
+	siEx.StartupInfo.Flags |= windows.STARTF_USESTDHANDLES
 
 	cmdLine := buildWinShellCommandLine(execCmd)
 	cmdUTF16, err := windows.UTF16PtrFromString(cmdLine)
