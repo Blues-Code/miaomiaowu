@@ -3665,7 +3665,7 @@ func (r *TrafficRepository) LoadSessions(ctx context.Context) ([]Session, error)
 		return nil, errors.New("traffic repository not initialized")
 	}
 
-	const stmt = `SELECT token, COALESCE(session_id,''), username, COALESCE(ip,''), COALESCE(user_agent,''), COALESCE(device_label,''), expires_at, created_at, COALESCE(last_seen, created_at) FROM sessions WHERE expires_at > datetime('now') ORDER BY created_at ASC`
+	const stmt = `SELECT token, COALESCE(session_id,''), username, COALESCE(ip,''), COALESCE(user_agent,''), COALESCE(device_label,''), expires_at, created_at, last_seen FROM sessions WHERE expires_at > datetime('now') ORDER BY created_at ASC`
 	rows, err := r.db.QueryContext(ctx, stmt)
 	if err != nil {
 		return nil, fmt.Errorf("load sessions: %w", err)
@@ -3675,8 +3675,14 @@ func (r *TrafficRepository) LoadSessions(ctx context.Context) ([]Session, error)
 	var sessions []Session
 	for rows.Next() {
 		var session Session
-		if err := rows.Scan(&session.Token, &session.SessionID, &session.Username, &session.IP, &session.UserAgent, &session.DeviceLabel, &session.ExpiresAt, &session.CreatedAt, &session.LastSeen); err != nil {
+		// last_seen 不能写成 COALESCE(...)：表达式没有列类型，驱动会返回字符串，扫描失败后所有人都要重新登录。
+		var lastSeen sql.NullTime
+		if err := rows.Scan(&session.Token, &session.SessionID, &session.Username, &session.IP, &session.UserAgent, &session.DeviceLabel, &session.ExpiresAt, &session.CreatedAt, &lastSeen); err != nil {
 			return nil, fmt.Errorf("scan session: %w", err)
+		}
+		session.LastSeen = session.CreatedAt
+		if lastSeen.Valid {
+			session.LastSeen = lastSeen.Time
 		}
 		sessions = append(sessions, session)
 	}
