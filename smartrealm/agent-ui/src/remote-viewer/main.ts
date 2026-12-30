@@ -1,4 +1,5 @@
 import './styles.css';
+import { QualityWindow, readInboundTotals, type InboundVideoTotals } from './quality';
 import { annexBToAVCC } from './avcc';
 import { VIDEO_CURSOR, cursorCss, parseCursorMessage } from './cursor';
 import { LINK_CHECK_MS, LINK_CONNECT_MS, LINK_DEAD_MS, LinkWatch } from './liveness';
@@ -114,6 +115,8 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
   let rtcPrevPktsRecv = 0;
   let rtcPrevPktsLost = 0;
   let rtcPrevStatsTs = 0;
+  // 每 10 秒把画面冻结、缓冲、解码等数据回传给被控端写日志，见 quality.ts
+  const qualityWindow = new QualityWindow();
 
   // Live telemetry counters
   let statFrames = 0;
@@ -306,6 +309,7 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
     rtcPrevPktsRecv = 0;
     rtcPrevPktsLost = 0;
     rtcPrevStatsTs = 0;
+    qualityWindow.reset();
 
     if (ctrlDC) {
       try {
@@ -677,6 +681,8 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
       let pktsRecv = 0;
       let pktsLost = 0;
       let pairRttMs = -1;
+      // 放在对象里：在 forEach 回调里给 let 变量赋值，TS 看不到，会把它当成永远是 null
+      const inbound: { totals: InboundVideoTotals | null } = { totals: null };
       let selectedPairId = '';
       let selectedLocalId = '';
       let selectedRemoteId = '';
@@ -692,6 +698,7 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
           reportedFps = Number(st.framesPerSecond) || 0;
           pktsRecv = Number(st.packetsReceived) || 0;
           pktsLost = Number(st.packetsLost) || 0;
+          inbound.totals = readInboundTotals(st);
         } else if (t === 'transport' && typeof st.selectedCandidatePairId === 'string' && st.selectedCandidatePairId) {
           selectedPairId = st.selectedCandidatePairId;
         } else if (t === 'candidate-pair') {
@@ -740,6 +747,10 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
       const frameMs = dFrames > 0 ? (dDecode / dFrames) * 1000 : statFrameMs;
       const lossPct = dPkts + dLost > 0 ? (dLost / (dPkts + dLost)) * 100 : 0;
       const rtt = pairRttMs >= 0 ? pairRttMs : statRtt;
+      if (inbound.totals) {
+        const q = qualityWindow.add(inbound.totals, rtt, now);
+        if (q) sendCtrl({ type: 'quality', q });
+      }
       const w = rtcVideo.videoWidth || lastFrameW;
       const h = rtcVideo.videoHeight || lastFrameH;
 

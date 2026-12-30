@@ -2235,6 +2235,8 @@ func (h *nativeRemoteHost) handleControlMessage(ctx context.Context, sess *nativ
 		Enabled              bool            `json:"enabled"`
 		AutoLockOnDisconnect *bool           `json:"autoLockOnDisconnect"`
 		LocalCursor          bool            `json:"localCursor"`
+		// 查看端每 10 秒回传的会话质量，见 native_remote_quality.go
+		Q *viewerQualityReport `json:"q"`
 		// Mouse / Wheel / Key / Text / Clipboard / HostOp
 		Ev     string  `json:"ev"`
 		Op     string  `json:"op"`
@@ -2256,6 +2258,11 @@ func (h *nativeRemoteHost) handleControlMessage(ctx context.Context, sess *nativ
 	}
 
 	switch msg.Type {
+	case "quality":
+		if p := sess.getRTCPeer(); p != nil && msg.Q != nil {
+			p.quality.viewer.add(*msg.Q)
+		}
+		return
 	case "ping":
 		reply(map[string]any{"type": "pong", "t": msg.T})
 	case "rtc_offer":

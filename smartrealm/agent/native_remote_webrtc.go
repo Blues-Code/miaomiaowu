@@ -48,6 +48,8 @@ type nativeWebRTCPeer struct {
 	lastNetType   string
 	bweKbps       int
 
+	quality peerQuality // 会话质量计数，每 30 秒写一行日志，见 native_remote_quality.go
+
 	connected        atomic.Bool
 	needKey          atomic.Bool
 	audioEnabled     atomic.Bool
@@ -468,6 +470,7 @@ func (h *nativeRemoteHost) startWebRTCPeerWithCodec(parentCtx context.Context, s
 			kbps := peer.bweKbps
 			peer.mu.Unlock()
 			log.Printf("native-remote: WebRTC UDP RTP connected (sid=%s codec=%s transport=%s)", sess.id, peer.codecName(), netLabel)
+			peer.startQualityLoop()
 			h.sendSessionJSON(pctx, sess, map[string]any{
 				"type":        "rtc_state",
 				"state":       "connected",
@@ -691,6 +694,8 @@ func (p *nativeWebRTCPeer) writeLoop() {
 				go p.Close()
 				return
 			}
+			p.quality.bytes.Add(int64(len(f.Data)))
+			p.quality.frames.Add(1)
 		}
 	}
 }
@@ -702,6 +707,7 @@ func (p *nativeWebRTCPeer) readRTCP(sender *webrtc.RTPSender) {
 			return
 		}
 		for _, pkt := range pkts {
+			p.quality.observeRTCP(pkt)
 			switch pkt.(type) {
 			case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
 				p.requestKeyFrameDebounced()
