@@ -475,7 +475,7 @@ export function AgentUpdateChecker() {
         {needsAction ? (
           <>
             <ArrowUpCircle className='size-3.5 shrink-0' />
-            <span className='hidden whitespace-nowrap lg:inline'>
+            <span className='hidden whitespace-nowrap xl:inline'>
               本机可更新
             </span>
             <span className='size-1.5 rounded-full bg-amber-500' />
@@ -483,14 +483,14 @@ export function AgentUpdateChecker() {
         ) : status === 'latest' ? (
           <>
             <CheckCircle2 className='size-3.5 shrink-0 text-emerald-500' />
-            <span className='hidden whitespace-nowrap lg:inline'>
+            <span className='hidden whitespace-nowrap xl:inline'>
               本机 {currentVersion}
             </span>
           </>
         ) : (
           <>
             <Laptop className='size-3.5 shrink-0' />
-            <span className='hidden whitespace-nowrap lg:inline'>
+            <span className='hidden whitespace-nowrap xl:inline'>
               客户端检测
             </span>
           </>

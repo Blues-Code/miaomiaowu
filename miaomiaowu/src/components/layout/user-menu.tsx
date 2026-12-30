@@ -134,7 +134,7 @@ export function UserMenu() {
               <AvatarImage src={avatarSrc} alt={displayName} />
               <AvatarFallback className='text-[11px]'>{fallbackText || '用户'}</AvatarFallback>
             </Avatar>
-            <div className='hidden sm:flex sm:items-center sm:gap-1.5'>
+            <div className='hidden items-center gap-1.5 min-[1400px]:flex'>
               <span className='um-name max-w-[78px] truncate text-[13px] font-medium'>
                 {displayName}
               </span>

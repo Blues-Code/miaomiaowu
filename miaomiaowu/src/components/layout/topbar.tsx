@@ -106,7 +106,10 @@ export function Topbar() {
   const visibleBaseLinks = applyNavMenuConfig(baseNavLinks, navMenu)
   const baseByPath = new Map<string, NavLink>(visibleBaseLinks.map((l) => [l.to, l]))
 
-  // 桌面顶栏收敛为 5 个高频直达/分组胶囊 + 1 个管理员「系统运维」下拉，杜绝 1280px~1440px 挤压截断
+  // 桌面顶栏收敛为 5 个高频直达/分组胶囊 + 1 个管理员「系统运维」下拉。
+  // 导航不会自动收缩,放不下就会压到右侧按钮,所以按宽度逐级显示文字:
+  // <1024 用手机导航;1024 起桌面导航;1280 起加菜单图标和本机版本;1400 起加用户名;1480 起加配色名和 ⌘K。
+  // 增减菜单项或右侧按钮后,要在这几个宽度上各看一眼。
   const directLinks = visibleBaseLinks.filter((l) => !GROUPED_PATH_SET.has(l.to))
   // 确保「安全洞察」紧跟「监控中心」呈现核心位置
   const orderedDirectLinks = [
@@ -150,7 +153,7 @@ export function Topbar() {
           {/* Desktop Navigation: Clean 5-pillar architecture + Admin Ops menu (zero clipping) */}
           <nav
             data-glass-nav
-            className='hidden min-w-0 items-center gap-1 md:flex'
+            className='hidden min-w-0 items-center gap-1 lg:flex'
           >
             {orderedDirectLinks.map(({ title, to, icon: Icon }) => (
               <Link
@@ -159,13 +162,13 @@ export function Topbar() {
                 data-nav-item
                 aria-label={title}
                 title={title}
-                className='text-muted-foreground hover:bg-muted/80 hover:text-foreground inline-flex h-8.5 shrink-0 items-center gap-1.5 rounded-lg border border-transparent px-2.5 text-[13px] font-medium whitespace-nowrap transition-colors lg:px-3'
+                className='text-muted-foreground hover:bg-muted/80 hover:text-foreground inline-flex h-8.5 shrink-0 items-center gap-1.5 rounded-lg border border-transparent px-2.5 text-[13px] font-medium whitespace-nowrap transition-colors'
                 activeProps={{
                   className:
                     'bg-primary/10 text-primary border-primary/20 font-semibold hover:bg-primary/14 hover:text-primary',
                 }}
               >
-                <NavIcon icon={Icon} to={to} className='size-[15px] shrink-0' />
+                <NavIcon icon={Icon} to={to} className='hidden size-[15px] shrink-0 xl:block' />
                 <span>{title}</span>
               </Link>
             ))}
@@ -180,13 +183,13 @@ export function Topbar() {
                     data-nav-item
                     aria-label={only.title}
                     title={only.title}
-                    className='text-muted-foreground hover:bg-muted/80 hover:text-foreground inline-flex h-8.5 shrink-0 items-center gap-1.5 rounded-lg border border-transparent px-2.5 text-[13px] font-medium whitespace-nowrap transition-colors lg:px-3'
+                    className='text-muted-foreground hover:bg-muted/80 hover:text-foreground inline-flex h-8.5 shrink-0 items-center gap-1.5 rounded-lg border border-transparent px-2.5 text-[13px] font-medium whitespace-nowrap transition-colors'
                     activeProps={{
                       className:
                         'bg-primary/10 text-primary border-primary/20 font-semibold hover:bg-primary/14 hover:text-primary',
                     }}
                   >
-                    <NavIcon icon={only.icon} to={only.to} className='size-[15px] shrink-0' />
+                    <NavIcon icon={only.icon} to={only.to} className='hidden size-[15px] shrink-0 xl:block' />
                     <span>{only.title}</span>
                   </Link>
                 )
@@ -203,13 +206,13 @@ export function Topbar() {
                   <DropdownMenuTrigger asChild>
                     <button
                       type='button'
-                      className={`inline-flex h-8.5 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-[13px] font-medium whitespace-nowrap transition-colors cursor-pointer lg:px-3 ${
+                      className={`inline-flex h-8.5 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-[13px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
                         activeChild
                           ? 'bg-primary/10 text-primary border-primary/20 font-semibold'
                           : 'text-muted-foreground hover:bg-muted/80 hover:text-foreground border-transparent'
                       }`}
                     >
-                      <TriggerIcon className='size-[15px] shrink-0' />
+                      <TriggerIcon className='hidden size-[15px] shrink-0 xl:block' />
                       <span>{activeChild ? activeChild.title : group.label}</span>
                       <ChevronDown className='size-3.5 opacity-65' />
                     </button>
@@ -250,13 +253,13 @@ export function Topbar() {
                 <DropdownMenuTrigger asChild>
                   <button
                     type='button'
-                    className={`inline-flex h-8.5 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-[13px] font-medium whitespace-nowrap transition-colors cursor-pointer lg:px-3 ${
+                    className={`inline-flex h-8.5 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-[13px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
                       activeOpsLink
                         ? 'bg-primary/10 text-primary border-primary/20 font-semibold'
                         : 'text-muted-foreground hover:bg-muted/80 hover:text-foreground border-transparent'
                     }`}
                   >
-                    <Wrench className='size-[15px] shrink-0' />
+                    <Wrench className='hidden size-[15px] shrink-0 xl:block' />
                     <span>{activeOpsLink ? activeOpsLink.title : '系统运维'}</span>
                     <ChevronDown className='size-3.5 opacity-65' />
                   </button>
@@ -315,7 +318,7 @@ export function Topbar() {
           </nav>
 
           {/* Mobile Base Navigation */}
-          <nav className='flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:hidden'>
+          <nav className='flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden lg:hidden'>
             {visibleBaseLinks.map(({ title, to, icon: Icon }) => (
               <Link
                 key={to}
@@ -328,7 +331,7 @@ export function Topbar() {
                     'bg-primary/10 text-primary border-primary/20 font-semibold',
                 }}
               >
-                <NavIcon icon={Icon} to={to} className='size-[15px] shrink-0' />
+                <NavIcon icon={Icon} to={to} className='size-[15px] shrink-0 md:hidden' />
                 <span className='hidden min-[400px]:inline'>{title.slice(0, 2)}</span>
               </Link>
             ))}
@@ -344,7 +347,7 @@ export function Topbar() {
                 <Button
                   variant='outline'
                   size='icon'
-                  className='h-8.5 w-8.5 shrink-0 rounded-lg md:hidden'
+                  className='h-8.5 w-8.5 shrink-0 rounded-lg lg:hidden'
                 >
                   <Menu className='h-4.5 w-4.5' />
                   <span className='sr-only'>打开运维菜单</span>
@@ -383,7 +386,7 @@ export function Topbar() {
             className='hidden sm:inline-flex h-8.5 items-center gap-1.5 rounded-lg border border-border bg-card/85 px-2 text-xs text-muted-foreground shadow-2xs transition-colors hover:border-primary/40 hover:text-foreground cursor-pointer lg:px-2.5'
           >
             <Search className='size-3.5' />
-            <kbd className='hidden font-mono text-[10.5px] font-semibold opacity-80 lg:inline'>⌘K</kbd>
+            <kbd className='hidden font-mono text-[10.5px] font-semibold opacity-80 min-[1480px]:inline'>⌘K</kbd>
           </button>
           <ThemeSwitch />
           <UserMenu />

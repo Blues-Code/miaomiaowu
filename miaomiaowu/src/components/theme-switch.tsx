@@ -79,7 +79,7 @@ export function ThemeSwitch() {
             />
           )}
           <PaletteIcon className='size-4 opacity-80' />
-          <span className='hidden text-xs font-medium sm:inline'>{active.name}</span>
+          <span className='hidden text-xs font-medium min-[1480px]:inline'>{active.name}</span>
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align='end' className='w-60'>
