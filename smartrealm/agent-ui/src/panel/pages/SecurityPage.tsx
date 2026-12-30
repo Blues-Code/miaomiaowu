@@ -20,6 +20,16 @@ import type {
   SecuritySyncStatus,
   TrafficMonitorSnapshot,
 } from '../../shared/types';
+import {
+  hostMatchesRuleDomain,
+  isCoreAIApp,
+  moveToDirect,
+  moveToGuard,
+  originView,
+  parseDomainInput,
+  removeFromGuard,
+  whitelistEntryFor,
+} from './directDomains';
 
 import { SmartRealmFeatureLockCard, isServicesAllowed } from '../components/ProfileGate';
 
@@ -150,13 +160,6 @@ function isLocalHostOrIP(host: string): boolean {
     return true;
   }
   return h === '::1';
-}
-
-function hostMatchesRuleDomain(host: string, ruleDomain: string): boolean {
-  const h = host.toLowerCase().trim();
-  const d = ruleDomain.toLowerCase().trim();
-  if (!h || !d) return false;
-  return h === d || h.endsWith(`.${d}`);
 }
 
 function summarizeDomainHits(
@@ -365,6 +368,8 @@ export function SecurityPage({
     (cfg?: RoutingSplitConfig): RoutingSplitConfig => ({
       mode: cfg?.mode === 'smart' ? 'smart' : 'global',
       customDomains: Array.isArray(cfg?.customDomains) ? cfg.customDomains : [],
+      directDomains: Array.isArray(cfg?.directDomains) ? cfg.directDomains : [],
+      customDomainOrigins: cfg?.customDomainOrigins || {},
       appRules: Array.isArray(cfg?.appRules) ? cfg.appRules : [],
     }),
     [],
@@ -374,8 +379,12 @@ export function SecurityPage({
   const [splitCfg, setSplitCfg] = useState<RoutingSplitConfig>({
     mode: 'global',
     customDomains: [],
+    directDomains: [],
     appRules: [],
   });
+  // 固定出口名单中按 GeoFiles 属于国内的域名，由客户端识别；只提示，是否移出由用户决定。
+  const [domesticGuardDomains, setDomesticGuardDomains] = useState<string[]>([]);
+  const [directInput, setDirectInput] = useState('');
   const [builtinGroups, setBuiltinGroups] = useState<BuiltinDomainGroup[]>([]);
   const [appCandidates, setAppCandidates] = useState<AppCandidate[]>([]);
   const [fastAvailable, setFastAvailable] = useState(false);
@@ -452,6 +461,7 @@ export function SecurityPage({
       const res = await apiGet<{
         config?: RoutingSplitConfig;
         builtinGroups?: BuiltinDomainGroup[];
+        domesticGuardDomains?: string[];
         apps?: AppCandidate[];
         fastAvailable?: boolean;
         fastNode?: string;
@@ -461,6 +471,7 @@ export function SecurityPage({
         setSplitCfg(normalizeRoutingConfig(res.config));
       }
       if (Array.isArray(res.builtinGroups)) setBuiltinGroups(res.builtinGroups);
+      if (Array.isArray(res.domesticGuardDomains)) setDomesticGuardDomains(res.domesticGuardDomains);
       if (Array.isArray(res.apps)) setAppCandidates(res.apps);
       if (typeof res.fastAvailable === 'boolean') setFastAvailable(res.fastAvailable);
       if (typeof res.fastNode === 'string') setFastNode(res.fastNode);
@@ -652,13 +663,14 @@ export function SecurityPage({
     (host: string): boolean => {
       const h = host.toLowerCase().trim();
       if (!h) return false;
-      if (splitCfg.customDomains.some((d) => hostMatchesRuleDomain(h, d))) return true;
+      // 与客户端规则顺序一致：核心域名 > 直连白名单 > 固定出口名单。
       for (const g of builtinGroups) {
         if (g.domains.some((d) => hostMatchesRuleDomain(h, d))) return true;
       }
-      return false;
+      if (whitelistEntryFor(splitCfg, h)) return false;
+      return splitCfg.customDomains.some((d) => hostMatchesRuleDomain(h, d));
     },
-    [splitCfg.customDomains, builtinGroups],
+    [splitCfg, builtinGroups],
   );
 
   const descendantsForApp = useCallback(
@@ -890,17 +902,20 @@ export function SecurityPage({
       const res = await apiPost<{
         ok?: boolean;
         config?: RoutingSplitConfig;
+        domesticGuardDomains?: string[];
         apps?: AppCandidate[];
         fastAvailable?: boolean;
         fastNode?: string;
       }>('/api/security/routing', {
         mode: next.mode,
         customDomains: next.customDomains,
+        directDomains: next.directDomains,
         appRules: next.appRules,
       });
       if (!mountedRef.current) return null;
       const savedCfg = res.config ? normalizeRoutingConfig(res.config) : next;
       setSplitCfg(savedCfg);
+      if (Array.isArray(res.domesticGuardDomains)) setDomesticGuardDomains(res.domesticGuardDomains);
       if (Array.isArray(res.apps)) setAppCandidates(res.apps);
       if (typeof res.fastAvailable === 'boolean') setFastAvailable(res.fastAvailable);
       if (typeof res.fastNode === 'string') setFastNode(res.fastNode);
@@ -933,14 +948,15 @@ export function SecurityPage({
     if (savingRouting) return;
     const raw = (directDomain ?? domainInput).trim();
     if (!raw) return;
-    const parts = raw
-      .split(/[\s,;]+/)
-      .map((x) => x.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '').replace(/^\*\./, ''))
-      .filter(Boolean);
+    const parts = parseDomainInput(raw);
     if (parts.length === 0) return;
+    const { next, blockedBy } = moveToGuard(splitCfg, parts);
+    if (blockedBy) {
+      onToast(`直连白名单中的 ${blockedBy} 优先级更高，请先移出它再锁进固定出口`, true);
+      return;
+    }
     const prevCount = splitCfg.customDomains.length;
-    const merged = Array.from(new Set([...splitCfg.customDomains, ...parts]));
-    const saved = await saveRoutingConfig({ ...splitCfg, customDomains: merged }, '');
+    const saved = await saveRoutingConfig(next, '');
     if (!saved) return;
     const added = saved.customDomains.length - prevCount;
     if (added <= 0) {
@@ -960,8 +976,48 @@ export function SecurityPage({
   }
 
   async function handleRemoveCustomDomain(dom: string) {
-    const nextDomains = splitCfg.customDomains.filter((d) => d !== dom);
-    await saveRoutingConfig({ ...splitCfg, customDomains: nextDomains }, `已移除自定义域名 ${dom}`);
+    await saveRoutingConfig(removeFromGuard(splitCfg, [dom]), `已移除自定义域名 ${dom}`);
+  }
+
+  // 核心 AI 和风控域名由客户端拒绝，原因通过保存失败的提示直接显示。
+  async function handleAddDirectDomain(directDomain?: string) {
+    if (savingRouting) return;
+    const parts = parseDomainInput(directDomain ?? directInput);
+    if (parts.length === 0) return;
+    const saved = await saveRoutingConfig(moveToDirect(splitCfg, parts), '');
+    if (!saved) return;
+    const ok = parts.filter((d) => saved.directDomains.includes(d));
+    if (ok.length === 0) {
+      onToast('未添加有效域名（请检查格式，如 example.com）', true);
+      return;
+    }
+    if (!directDomain) setDirectInput('');
+    onToast(`${ok.join(', ')} 及其子域名已改为直连`);
+  }
+
+  async function handleRemoveDirectDomain(dom: string) {
+    const directDomains = splitCfg.directDomains.filter((d) => d !== dom);
+    await saveRoutingConfig({ ...splitCfg, directDomains }, `已将 ${dom} 移出直连白名单`);
+  }
+
+  // 监控列表里每个域名的"直连"操作。已经直连、已在白名单、IP 地址和被拦截的记录不显示。
+  function renderDirectAction(host: string, track: string) {
+    if (whitelistEntryFor(splitCfg, host)) return <span className="rt-pinned-badge direct">✓ 直连白名单</span>;
+    const isCore = builtinGroups.some((g) => g.domains.some((d) => hostMatchesRuleDomain(host, d)));
+    if (isCore || track === 'direct' || track === 'reject' || !host.includes('.') || /^\d+(\.\d+){3}$/.test(host)) return null;
+    return (
+      <button type="button" className="btn btn-sm" disabled={savingRouting} onClick={() => void handleAddDirectDomain(host)}>
+        改为直连
+      </button>
+    );
+  }
+
+  async function handleReleaseDomestic() {
+    const count = domesticGuardDomains.length;
+    await saveRoutingConfig(
+      removeFromGuard(splitCfg, domesticGuardDomains),
+      `已移出 ${count} 个国内域名，之后按国内规则自动直连`,
+    );
   }
 
   async function handleSetAppPolicy(cand: AppCandidate, policy: PolicyKey) {
@@ -1739,7 +1795,7 @@ export function SecurityPage({
                           </div>
                           <div className="chk-svc-right">
                             <span className={`chk-svc-track${isGuard ? '' : ' fast'}`}>
-                              {isGuard ? '固定家宽' : '极速单跳'}
+                              {isGuard ? '固定家宽' : sv.track === 'direct' ? '直连' : '极速单跳'}
                             </span>
                             <span className="chk-svc-ms">{sv.latencyMs > 0 ? `${sv.latencyMs} ms` : '—'}</span>
                           </div>
@@ -1777,7 +1833,7 @@ export function SecurityPage({
                     className={`seg-btn${trafficView === 'rules' ? ' active' : ''}`}
                     onClick={() => setTrafficView('rules')}
                   >
-                    家宽域名 ({splitCfg.customDomains.length + totalBuiltinDomains})
+                    域名名单 ({splitCfg.directDomains.length + splitCfg.customDomains.length + totalBuiltinDomains})
                   </button>
                 </div>
 
@@ -2095,6 +2151,7 @@ export function SecurityPage({
                                                       + 锁进家宽
                                                     </button>
                                                   ) : null}
+                                                  {isCoreAIApp(cand.name, cand.match) ? null : renderDirectAction(h.host, h.track)}
                                                 </div>
                                               </div>
                                             );
@@ -2276,6 +2333,7 @@ export function SecurityPage({
                                   + 锁进家宽
                                 </button>
                               ) : null}
+                              {renderDirectAction(d.host, d.track)}
                             </div>
                           </div>
                         );
@@ -2286,6 +2344,59 @@ export function SecurityPage({
               ) : null}
 
               {/* VIEW C: Custom + Expandable Built-in High-Trust Residential Domains */}
+              {trafficView === 'rules' ? (
+                <div className="rt-section">
+                  <div className="rt-head">
+                    <div>
+                      <div className="rt-title">直连白名单</div>
+                      <div className="rt-sub">
+                        填写的域名连同子域名一律直连，优先于下方固定出口名单，AI 工具启动的 git、ssh 等程序访问时也不会被切断。Claude、Codex 自身的流量不受影响；核心 AI 和风控域名不能加入。
+                      </div>
+                    </div>
+                  </div>
+                  <div className="rt-add-row">
+                    <input
+                      type="text"
+                      className="search-input"
+                      style={{ paddingLeft: 10 }}
+                      aria-label="直连白名单域名"
+                      placeholder="例如公司内部网站 example.com，支持逗号批量输入"
+                      value={directInput}
+                      onChange={(e) => setDirectInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') void handleAddDirectDomain();
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      disabled={!directInput.trim() || savingRouting}
+                      onClick={() => void handleAddDirectDomain()}
+                    >
+                      加入白名单
+                    </button>
+                  </div>
+                  {splitCfg.directDomains.length > 0 ? (
+                    <div className="rt-dom-tags">
+                      {splitCfg.directDomains.map((d) => (
+                        <span key={d} className="rt-dom-chip direct">
+                          <span>{d}</span>
+                          <button
+                            type="button"
+                            disabled={savingRouting}
+                            onClick={() => void handleRemoveDirectDomain(d)}
+                            title="移出白名单"
+                            aria-label={`将 ${d} 移出直连白名单`}
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+
               {trafficView === 'rules' ? (
                 <div className="rt-section">
                   <div className="rt-head">
@@ -2317,22 +2428,56 @@ export function SecurityPage({
                     </button>
                   </div>
 
+                  {domesticGuardDomains.length > 0 ? (
+                    <div className="rt-domestic-tip">
+                      <div>
+                        <strong>名单里有 {domesticGuardDomains.length} 个国内域名</strong>
+                        <div className="rt-sub">
+                          它们现在绕道固定出口，可能变慢或打不开。移出后会按国内规则自动直连：{domesticGuardDomains.join('、')}
+                        </div>
+                      </div>
+                      <button type="button" className="btn btn-sm" disabled={savingRouting} onClick={() => void handleReleaseDomestic()}>
+                        一键移出
+                      </button>
+                    </div>
+                  ) : null}
+
                   {splitCfg.customDomains.length > 0 ? (
                     <div className="rt-dom-tags">
                       {splitCfg.customDomains.map((d) => {
                         const hit = customDomainHitMap.get(d);
+                        const origin = originView(splitCfg.customDomainOrigins?.[d]);
+                        const overridden = !!whitelistEntryFor(splitCfg, d);
                         const tip =
                           hit && hit.hits > 0
                             ? `触发 ${hit.hits} 次（最近 ${fmtHMS(hit.lastSeen)}）· ${hit.apps.map((a) => `${a.app} ${a.hits}次 ${fmtHMS(a.lastSeen)}`).join(' / ')}`
                             : '暂未捕获到触发记录';
                         return (
-                          <span key={d} className="rt-dom-chip" data-tip={tip}>
+                          <span key={d} className="rt-dom-chip" data-tip={`${origin.detail}。${tip}`}>
                             <span>{d}</span>
+                            {overridden ? (
+                              <span className="rt-dom-chip-meta">已按白名单直连</span>
+                            ) : origin.badge ? (
+                              <span className="rt-dom-chip-meta">{origin.badge}</span>
+                            ) : null}
+                            {origin.badge === '自动' && splitCfg.customDomainOrigins?.[d]?.app ? (
+                              <span className="rt-dom-chip-meta">{splitCfg.customDomainOrigins[d].app}</span>
+                            ) : null}
                             {hit && hit.hits > 0 ? (
                               <span className="rt-dom-chip-meta">
                                 {hit.hits}次 · {fmtHMS(hit.lastSeen)}
                               </span>
                             ) : null}
+                            {overridden ? null : (
+                              <button
+                                type="button"
+                                className="rt-dom-chip-act"
+                                disabled={savingRouting}
+                                onClick={() => void handleAddDirectDomain(d)}
+                              >
+                                改为直连
+                              </button>
+                            )}
                             <button
                               type="button"
                               disabled={savingRouting}

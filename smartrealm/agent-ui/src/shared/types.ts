@@ -155,7 +155,17 @@ export interface AppCandidate {
 export interface RoutingSplitConfig {
   mode: 'smart' | 'global' | string;
   customDomains: string[];
+  /** 直连白名单，含子域名，优先于 customDomains。 */
+  directDomains: string[];
   appRules: AppRouteRule[];
+  /** customDomains 各域名的来源，只读；没有记录的是升级前的旧条目。 */
+  customDomainOrigins?: Record<string, DomainOrigin>;
+}
+
+export interface DomainOrigin {
+  source: 'user' | 'auto' | 'admin' | string;
+  app?: string;
+  at?: number;
 }
 
 export interface BuiltinDomainGroup {
@@ -246,6 +256,8 @@ export interface CoreEngineStatus {
   ipv6Rejected?: boolean;
   meshBypassGuard?: boolean;
   splitMode?: 'smart' | 'global' | string;
+  /** 国内网站自动直连：网络锁放过命中国内规则的 AI 子进程。旧版本没有此字段，视为开启。 */
+  domesticDirect?: boolean;
   fastAvailable?: boolean;
   fastActiveNode?: string;
   customDomainCount?: number;

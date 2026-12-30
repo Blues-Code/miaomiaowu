@@ -189,6 +189,29 @@ export function SettingsPage({
 
           <div className="set-row">
             <div>
+              <div className="set-row-title">国内网站自动直连</div>
+              <div className="set-row-sub">
+                {c.domesticDirect !== false
+                  ? '已开启 · Claude、Codex 启动的 git、ssh 等程序访问国内网站时直连，不切断，也不加入固定出口名单'
+                  : '已关闭 · Claude、Codex 启动的程序访问国内网站也会被切断并锁进固定出口'}
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={c.domesticDirect !== false}
+              aria-label="国内网站自动直连"
+              className={`switch${c.domesticDirect !== false ? ' on' : ''}`}
+              onClick={() =>
+                onAction('setDomesticDirect', c.domesticDirect !== false ? '已关闭国内网站自动直连' : '已开启国内网站自动直连', {
+                  enabled: c.domesticDirect === false,
+                })
+              }
+            />
+          </div>
+
+          <div className="set-row">
+            <div>
               <div className="set-row-title">异地组网（设备互联）</div>
               <div className="set-row-sub">
                 {m.running
