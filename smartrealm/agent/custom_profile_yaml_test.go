@@ -59,7 +59,7 @@ rules:
 	if geo, _ := doc["geox-url"].(map[string]any); geo == nil || !strings.HasPrefix(fmt.Sprint(geo["geoip"]), "http://127.0.0.1:") {
 		t.Errorf("geox-url must point at the local client, got %v", doc["geox-url"])
 	}
-	if rules, _ := doc["rules"].([]any); len(rules) != 2 || rules[0] != loopbackDirectRule || rules[1] != "MATCH,Proxy" {
+	if rules, _ := doc["rules"].([]any); len(rules) != 3 || rules[0] != loopbackDirectRule || rules[1] != selfUDPDirectRule || rules[2] != "MATCH,Proxy" {
 		t.Errorf("rules = %v", doc["rules"])
 	}
 	if doc["mixed-port"] != managedMixedPort || doc["secret"] != "sec" || doc["external-controller"] != managedControllerAddr {

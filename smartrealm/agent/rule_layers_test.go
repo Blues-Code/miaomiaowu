@@ -72,6 +72,7 @@ func TestRuleLayerOrder(t *testing.T) {
 		{"组网地址段", "IP-CIDR,100.64.0.0/10," + meshSocksProxyName + ",no-resolve"},
 		{"IPv6", "IP-CIDR6,::/0,REJECT,no-resolve"},
 		{"组网基础设施", "DOMAIN,mesh.example.test,DIRECT"},
+		{"客户端自身 UDP", selfUDPDirectRule},
 		{"局域网 IP", "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve"},
 		{"国内远控", "PROCESS-NAME-REGEX,(?i)^(uuremote*"},
 		{"Claude 硬锁", "PROCESS-NAME-REGEX," + claudeHardLockNameRegex + "," + exitGuardGroupName},

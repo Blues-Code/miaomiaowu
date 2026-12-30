@@ -256,3 +256,23 @@ func TestAdoptRunningCoreWithOpenLANGetsGuard(t *testing.T) {
 		t.Fatal("running core was not reloaded with the guard rules")
 	}
 }
+
+// 带进程条件的 AND 规则只匹配本机连接，不需要提前插需要解析的那份保护；但只要含 IP 类条件仍要保护。
+func TestRuleNeedsResolvingGuardProcessAND(t *testing.T) {
+	info := lanGuardProfileInfo{directTargets: map[string]bool{"DIRECT": true}}
+	cases := []struct {
+		rule string
+		want bool
+	}{
+		{selfUDPDirectRule, false},
+		{"AND,((NETWORK,UDP),(PROCESS-PATH,/usr/bin/x)),DIRECT", false},
+		{"AND,((PROCESS-NAME,x),(IP-CIDR,10.0.0.0/8)),DIRECT", true},
+		{"AND,((NETWORK,UDP),(DOMAIN-SUFFIX,example.com)),DIRECT", true},
+		{"OR,((PROCESS-NAME,x),(DOMAIN,example.com)),DIRECT", true},
+	}
+	for _, c := range cases {
+		if got := ruleNeedsResolvingGuard(c.rule, info); got != c.want {
+			t.Errorf("%s → %v，应为 %v", c.rule, got, c.want)
+		}
+	}
+}

@@ -142,6 +142,11 @@ func ruleNeedsResolvingGuard(rule string, info lanGuardProfileInfo) bool {
 				}
 			}
 		}
+		// AND 里只要有一项进程条件，就只可能匹配本机自己的连接：别的设备经代理进来的流量没有本机进程，
+		// 永远匹配不上，也就轮不到用它的域名做本地解析（例如客户端自身 UDP 直连那一条）。
+		if strings.ToUpper(field(0)) == "AND" && (strings.Contains(up, "(PROCESS-NAME") || strings.Contains(up, "(PROCESS-PATH")) {
+			return false
+		}
 		tail := strings.Split(strings.TrimPrefix(rule[strings.LastIndex(rule, ")")+1:], ","), ",")
 		return info.directTargets[strings.TrimSpace(tail[0])]
 	case "MATCH", "FINAL":

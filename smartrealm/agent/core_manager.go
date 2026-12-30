@@ -1831,6 +1831,8 @@ func buildManagedMihomoYAMLFull(raw, ctrlAddr, secret string, mixedPort int, tun
 			filtered = append(filtered, meshInfraRuleLines(directHosts)...)
 			// 内核下载分流数据时也走这些规则，本机客户端必须直连，见 core_data_update.go。
 			filtered = append(filtered, "  - "+loopbackDirectRule+" "+splitRuleMarker)
+			// 客户端自己的 UDP（组网打洞、远程桌面媒体）不进代理节点，见 mesh_infra_route.go。
+			filtered = append(filtered, "  - "+yamlSingleQuote(selfUDPDirectRule)+" "+splitRuleMarker)
 			// Inject smart-split per-app & high-trust domain rules BEFORE China/upstream rules so
 			// pinned apps (Claude/Cursor/etc.) and AI/risk domains are 100% locked to SR-EXIT-GUARD.
 			// LAN private CIDRs + unconditional Claude hard-lock are prepended inside both builders.

@@ -190,3 +190,14 @@ func isRoutablePublicIPv4(raw string) bool {
 	}
 	return true
 }
+
+// selfUDPDirectRule：客户端自己发出的 UDP 一律直连。
+//
+// 这些 UDP 是组网的 P2P 打洞和 WireGuard 数据、远程桌面的 WebRTC 媒体流，对端都是设备的公网地址，
+// 不在任何域名名单里。开着 TUN 时，Windows 上组网组件会绑到默认路由网卡（也就是 TUN），macOS 上系统也按路由
+// 把包送进 utun，于是这些包会掉进分流规则：对端是国外地址就落到 MATCH 走代理节点，打洞失败、延迟翻倍；
+// 国内地址虽然直连，也白白多过一遍规则。远程桌面和组网靠的就是点对点直连，绕代理没有任何好处。
+// 只放行 UDP：客户端的 HTTP 请求（出口核验、上报、更新）仍按原有规则走，固定出口的核验不受影响。
+const selfProcNameRegex = `(?i)^(smartrealm|smartrealm-agent)(\.exe)?$`
+
+const selfUDPDirectRule = "AND,((NETWORK,UDP),(PROCESS-NAME-REGEX," + selfProcNameRegex + ")),DIRECT"

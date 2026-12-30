@@ -179,7 +179,7 @@ func sanitizeCustomProfileYAML(raw string) (string, error) {
 			confineProviderPaths(v)
 		case "rules":
 			v.Style = 0
-			prependLoopbackDirect(v)
+			prependSelfDirectRules(v)
 		}
 		kept = append(kept, k, v)
 	}
@@ -197,16 +197,26 @@ func sanitizeCustomProfileYAML(raw string) (string, error) {
 	return buf.String(), nil
 }
 
-// prependLoopbackDirect 把本机直连规则放到第三方订阅规则的最前面，原因见 loopbackDirectRule。
-// 只认序列形式的 rules（空值或写错类型的交给内核自己报错）；已经在第一条的不重复加。
-// 放行 127.0.0.1 不会让任何外部流量绕开订阅的分流，所以对用户的规则没有副作用。
-func prependLoopbackDirect(rules *yaml.Node) {
+// prependSelfDirectRules 把本机直连和客户端自身 UDP 直连两条规则放到第三方订阅规则的最前面，
+// 原因见 loopbackDirectRule 和 selfUDPDirectRule。只认序列形式的 rules（空值或写错类型的交给内核自己报错）；
+// 已经在最前面的不重复加。两条都只放行本机或本客户端自己的流量，不会让订阅里的其他流量绕开分流。
+func prependSelfDirectRules(rules *yaml.Node) {
 	if rules.Kind != yaml.SequenceNode {
 		return
 	}
-	if len(rules.Content) > 0 && strings.TrimSpace(rules.Content[0].Value) == loopbackDirectRule {
-		return
+	want := []string{loopbackDirectRule, selfUDPDirectRule}
+	if len(rules.Content) >= len(want) {
+		same := true
+		for i, w := range want {
+			same = same && strings.TrimSpace(rules.Content[i].Value) == w
+		}
+		if same {
+			return
+		}
 	}
-	rule := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: loopbackDirectRule}
-	rules.Content = append([]*yaml.Node{rule}, rules.Content...)
+	head := make([]*yaml.Node, 0, len(want)+len(rules.Content))
+	for _, w := range want {
+		head = append(head, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: w})
+	}
+	rules.Content = append(head, rules.Content...)
 }

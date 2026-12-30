@@ -15,7 +15,7 @@
 | 2 | 出口探测域名（`api.ipify.org`、`ipv4.icanhazip.com`、`ifconfig.me`） | `SR-EXIT-PROBE` | 熔断后也要能核验出口，不能跟着 `SR-EXIT-GUARD` 一起被拒 |
 | 3 | 组网地址段 `100.64.0.0/10`、`fd7a:115c:a1e0::/48`（开启内置组网时） | `SR-MESH` | 发往组网设备的流量交给组网组件 |
 | 4 | IPv6：本机、链路本地、ULA 直连，其余 IPv6 和 IPv6 专用检测域名一律拒绝 | DIRECT / REJECT | 防止经 IPv6 绕开固定出口泄露真实地址 |
-| 5 | **组网基础设施**：组网控制端（`cnEntryOrigin` 的主机，含中继）和 WebRTC STUN 主机；以及本机 `127.0.0.1` | DIRECT | 组网和远程桌面的命脉，不能受固定出口抖动、熔断或用户名单影响；同时控制端 IP 被排除在 TUN 之外，见 `mesh_infra_route.go`。内核下载分流数据也经过这些规则，本机客户端必须直连，见 `core_data_update.go` |
+| 5 | **组网基础设施**：组网控制端（`cnEntryOrigin` 的主机，含中继）和 WebRTC STUN 主机；以及本机 `127.0.0.1`；客户端自身进程（`SmartRealm`、`smartrealm-agent`）发出的全部 UDP | DIRECT | 组网和远程桌面的命脉，不能受固定出口抖动、熔断或用户名单影响；同时控制端 IP 被排除在 TUN 之外，见 `mesh_infra_route.go`。内核下载分流数据也经过这些规则，本机客户端必须直连，见 `core_data_update.go`。客户端自身 UDP（远程桌面媒体、组网点对点）走代理会多一跳并被 UDP 转发打乱节奏，造成丢包和卡顿；这条规则用进程名限定，不影响别的应用 |
 | 6 | 局域网与回环 IP（`127/8`、`10/8`、`172.16/12`、`192.168/16`、`169.254/16`） | DIRECT | 锁定应用时不能把本地开发服务、内网资源拉进固定出口 |
 | 7 | 国内远控软件（UU 远程、ToDesk、向日葵）的进程 | DIRECT | 走海外出口会被识别成跨境会话；用户把它们显式设为锁定/极速时这一层不生成 |
 | 8 | Claude / Anthropic 进程硬锁，以及设为「锁定」的核心 AI 应用（Claude、ChatGPT、Codex 等），先拒绝其 QUIC | `SR-EXIT-GUARD` | 主程序的所有流量都必须走固定出口，排在直连白名单之前；Codex 自带的 git 等工具的直连例外紧随其后 |
