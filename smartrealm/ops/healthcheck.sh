@@ -36,5 +36,8 @@ ls -lh /var/backups/smartrealm/smartrealm-*.tar.gz.enc 2>/dev/null | tail -n 3 |
 echo "=== 6. Host Load & Memory ==="
 uptime
 free -h | awk "NR<=2"
-echo "HEALTHCHECK_ALL_GREEN"
 '
+
+echo "=== 7. Caddy CLOSE-WAIT ==="
+ssh -o ConnectTimeout=10 "$SSH_HOST" 'ss -Htanp state close-wait' | "$(dirname "${BASH_SOURCE[0]}")/check-close-wait.sh"
+echo "HEALTHCHECK_ALL_GREEN"
