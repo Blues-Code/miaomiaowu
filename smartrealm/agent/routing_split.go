@@ -559,7 +559,8 @@ func buildSmartSplitRuleLines(splitCfg RoutingSplitConfig) []string {
 
 	// 1. Pinned "guard" apps: block QUIC UDP/443 (when NetworkLock is on) then force SR-EXIT-GUARD.
 	// Claude / ChatGPT / Codex 排在直连白名单之前，自身流量不受白名单影响；其他锁定的软件排在白名单之后。
-	codexChildrenAdded := false
+	// 例外是 Codex 目录里自带的 git 等工具，见 buildCodexToolDirectRuleLines。
+	var codexPathRules []string
 	appendGuardApp := func(r AppRouteRule) {
 		if ruleNetworkLock(r) {
 			if q := buildMihomoAppQuicRejectLine(r); q != "" {
@@ -571,19 +572,23 @@ func buildSmartSplitRuleLines(splitCfg RoutingSplitConfig) []string {
 		}
 		// When ChatGPT/Codex has IncludeChildren enabled, also cover ~/.codex & Codex runtime descendants on packet #1
 		lowApp := strings.ToLower(r.Name + " " + r.Match)
-		if !codexChildrenAdded && ruleIncludeChildren(r) && (strings.Contains(lowApp, "chatgpt") || strings.Contains(lowApp, "codex")) {
-			codexChildrenAdded = true
-			codexPathRe := `(?i)(^|[/\\])[^/\\]*codex[^/\\]*([/\\]|$)`
+		if len(codexPathRules) == 0 && ruleIncludeChildren(r) && (strings.Contains(lowApp, "chatgpt") || strings.Contains(lowApp, "codex")) {
 			if ruleNetworkLock(r) {
-				out = append(out, fmt.Sprintf("  - %s %s", yamlSingleQuote(fmt.Sprintf("AND,((NETWORK,UDP),(DST-PORT,443),(PROCESS-PATH-REGEX,%s)),REJECT", codexPathRe)), splitRuleMarker))
+				codexPathRules = append(codexPathRules, fmt.Sprintf("  - %s %s", yamlSingleQuote(fmt.Sprintf("AND,((NETWORK,UDP),(DST-PORT,443),(PROCESS-PATH-REGEX,%s)),REJECT", codexPathRegex)), splitRuleMarker))
 			}
-			out = append(out, fmt.Sprintf("  - %s %s", yamlSingleQuote(fmt.Sprintf("PROCESS-PATH-REGEX,%s,%s", codexPathRe, exitGuardGroupName)), splitRuleMarker))
+			codexPathRules = append(codexPathRules, fmt.Sprintf("  - %s %s", yamlSingleQuote(fmt.Sprintf("PROCESS-PATH-REGEX,%s,%s", codexPathRegex, exitGuardGroupName)), splitRuleMarker))
 		}
 	}
 	for _, r := range cleanApps {
 		if r.Policy == "guard" && isCoreAIAppRule(r) {
 			appendGuardApp(r)
 		}
+	}
+	// 必须等所有核心 AI 主程序的规则都输出之后再放工具的例外：主程序的应用包里也可能有名为 node 的程序，
+	// 先命中主程序规则就一定锁住，与用户添加应用规则的先后无关。
+	if len(codexPathRules) > 0 {
+		out = append(out, buildCodexToolDirectRuleLines(splitCfg.DirectDomains)...)
+		out = append(out, codexPathRules...)
 	}
 
 	// 2. High-trust built-in domains, then the user's direct whitelist, then custom guard domains,

@@ -106,6 +106,33 @@ func buildDirectDomainRuleLines(directDomains []string) []string {
 	return out
 }
 
+// codexPathRegex 匹配所在目录或文件名含 codex 的程序，把 Codex 启动的东西从第一个包起就锁进固定出口。
+const codexPathRegex = `(?i)(^|[/\\])[^/\\]*codex[^/\\]*([/\\]|$)`
+
+// codexToolPathRegex 匹配放在 Codex 目录里的通用开发工具，例如
+// ~/.cache/codex-runtimes/…/native/git/libexec/git-core/git-remote-https。
+// 按文件名逐个列出而不是放开整个目录：以后目录里多出不认识的程序时，默认仍然锁住，
+// 不会让 Codex 主程序或它的辅助进程意外改走直连。
+const codexToolPathRegex = `(?i)(^|[/\\])[^/\\]*codex[^/\\]*[/\\](.*[/\\])?` +
+	`(git|git-remote-[a-z]+|git-lfs|ssh|scp|sftp|curl|wget|nc|node|npm|npx|pnpm|yarn|bun|deno|python[0-9.]*|pip[0-9.]*|uv)(\.exe)?$`
+
+// buildCodexToolDirectRuleLines 让 Codex 自带的 git 等工具遵守直连白名单。
+// 系统自带的 git 本来就遵守；Codex 自带的那一份路径里含 codex，会先命中 codexPathRegex，
+// 不单独放行的话，同一个仓库在终端里能拉、在 Codex 里拉不动。
+// 只放行"工具 + 白名单域名"同时成立的连接，工具访问其他域名仍由后面的 codexPathRegex 锁住。
+func buildCodexToolDirectRuleLines(directDomains []string) []string {
+	var out []string
+	for _, d := range loadDirectDomains(directDomains) {
+		// 与 buildDirectDomainRuleLines 相同：先锁住被这条白名单盖住的核心域名。
+		for _, core := range guardedDomainsUnder(d) {
+			out = append(out, guardedDomainRuleLines(core)...)
+		}
+		rule := fmt.Sprintf("AND,((PROCESS-PATH-REGEX,%s),(DOMAIN-SUFFIX,%s)),DIRECT", codexToolPathRegex, d)
+		out = append(out, fmt.Sprintf("  - %s %s", yamlSingleQuote(rule), splitRuleMarker))
+	}
+	return out
+}
+
 // isCoreAIAppRule 判断应用规则指向的是否为 Claude 或 ChatGPT/Codex 主程序。
 // 只有它们排在白名单之前；用户自己锁进固定出口的其他软件（如浏览器）仍然遵守白名单。
 func isCoreAIAppRule(r AppRouteRule) bool {

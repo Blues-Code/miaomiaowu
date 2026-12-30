@@ -228,6 +228,10 @@ func formatMihomoRuleLabel(rule, payload string) string {
 	p := strings.TrimSpace(payload)
 	rl := strings.ToLower(r)
 	switch {
+	case strings.Contains(p, codexToolPathRegex):
+		return "直连白名单 · Codex 自带工具"
+	case p == codexPathRegex:
+		return "应用规则 · Codex 目录"
 	case rl == "processpathregex" || rl == "processpath":
 		if strings.Contains(strings.ToLower(p), "(claude|anthropic)") {
 			return "Claude 全系铁锁拦截"
