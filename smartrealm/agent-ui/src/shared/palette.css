@@ -3,6 +3,7 @@
  * 规则：a / b / c 只代表线路（固定家宽 / 极速线路 / 直连），其余界面一律用中性色。
  * --lane-* 用于色带、色条、图标底色；--lane-*-text 是同一颜色加深（或提亮）后的文字版本，
  * 浅色主题里青色和橙色原色写字看不清，文字必须用后者。
+ * --power-* 是电源键“已连接”的绿色，只用在电源键和它的状态文字上。
  * --p-ok* 表示“正常”。冰川和深海沿用青色；火山的线路 b 是金色，和提醒色一样，所以正常另用绿色。
  */
 :root,
@@ -19,7 +20,7 @@
   --a-soft: rgba(45, 107, 255, 0.1); --b-soft: rgba(0, 183, 159, 0.1); --c-soft: rgba(255, 154, 46, 0.12);
   --bad-soft: rgba(229, 72, 77, 0.09); --warn-soft: rgba(255, 154, 46, 0.12);
   --a-line: rgba(45, 107, 255, 0.32); --b-line: rgba(0, 183, 159, 0.36); --bad-line: rgba(229, 72, 77, 0.4); --warn-line: rgba(154, 82, 0, 0.32);
-  --glow: rgba(45, 107, 255, 0.22);
+  --power-on: #16A34A; --power-ink: #FFFFFF; --power-text: #0F7A38; --power-soft: rgba(22, 163, 74, 0.16); --power-glow: rgba(22, 163, 74, 0.38);
   --lift: 0 1px 2px rgba(10, 20, 50, 0.06), 0 6px 16px rgba(10, 20, 50, 0.07);
   --float: 0 18px 48px rgba(10, 20, 50, 0.16), 0 2px 8px rgba(10, 20, 50, 0.06);
   color-scheme: light;
@@ -37,7 +38,7 @@
   --a-soft: rgba(106, 155, 255, 0.14); --b-soft: rgba(42, 223, 192, 0.14); --c-soft: rgba(255, 180, 84, 0.17);
   --bad-soft: rgba(255, 123, 127, 0.13); --warn-soft: rgba(255, 180, 84, 0.17);
   --a-line: rgba(106, 155, 255, 0.32); --b-line: rgba(42, 223, 192, 0.36); --bad-line: rgba(255, 123, 127, 0.4); --warn-line: rgba(255, 180, 84, 0.32);
-  --glow: rgba(106, 155, 255, 0.35);
+  --power-on: #2BD366; --power-ink: #05210F; --power-text: #4ADE80; --power-soft: rgba(43, 211, 102, 0.18); --power-glow: rgba(43, 211, 102, 0.36);
   --lift: 0 1px 2px rgba(0, 0, 0, 0.30), 0 6px 18px rgba(0, 0, 0, 0.28);
   --float: 0 20px 56px rgba(0, 0, 0, 0.55);
   color-scheme: dark;
@@ -56,7 +57,7 @@
   --a-soft: rgba(255, 123, 84, 0.14); --b-soft: rgba(255, 200, 87, 0.14); --c-soft: rgba(127, 178, 217, 0.17);
   --bad-soft: rgba(255, 92, 130, 0.13); --warn-soft: rgba(255, 200, 87, 0.17);
   --a-line: rgba(255, 123, 84, 0.32); --b-line: rgba(255, 200, 87, 0.36); --bad-line: rgba(255, 92, 130, 0.4); --warn-line: rgba(255, 200, 87, 0.32);
-  --glow: rgba(255, 123, 84, 0.32);
+  --power-on: #4CCB74; --power-ink: #0A1F11; --power-text: #7ADB98; --power-soft: rgba(76, 203, 116, 0.18); --power-glow: rgba(76, 203, 116, 0.32);
   --lift: 0 1px 2px rgba(0, 0, 0, 0.32), 0 6px 18px rgba(0, 0, 0, 0.30);
   --float: 0 20px 56px rgba(0, 0, 0, 0.58);
   color-scheme: dark;

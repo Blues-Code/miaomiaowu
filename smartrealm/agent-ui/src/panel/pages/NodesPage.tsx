@@ -5,6 +5,7 @@ import { NodeName } from '../components/Icons';
 import { CustomSelect } from '../components/CustomSelect';
 import { plainNodeName } from './lanes';
 import { groupRoutesByProvider } from './nodeGroups';
+import { delayLevel, labelNodes, nodeLabel, type NodeLabel } from './nodeLabel';
 
 interface NodesPageProps {
   routes: RouteItem[];
@@ -27,6 +28,37 @@ interface NodesPageProps {
 }
 
 const ALL_TAB = '__ALL__';
+
+/** 节点名：国旗、名称、流量额度分开排，长名只省略中间的名称。 */
+function NodeTitle({ label }: { label: NodeLabel }) {
+  return (
+    <>
+      <span className="node-flag">{label.flag ? <NodeName name={label.flag} /> : null}</span>
+      <span className="node-name">
+        <NodeName name={label.text} />
+      </span>
+      {label.quota ? <span className="node-quota">{label.quota}</span> : null}
+    </>
+  );
+}
+
+/** 延迟：信号格表示快慢，数字是毫秒。 */
+function NodeDelay({ ms, testing }: { ms: number; testing: boolean }) {
+  if (testing) {
+    return (
+      <span className="node-delay testing" aria-label="测速中">
+        <span className="spin-dot" />
+      </span>
+    );
+  }
+  const level = delayLevel(ms);
+  return (
+    <span className={`node-delay ${level}`}>
+      {level === 'none' ? '未测' : level === 'dead' ? '超时' : <><b>{ms}</b> ms</>}
+      <span className="node-bars" aria-hidden="true"><i /><i /><i /></span>
+    </span>
+  );
+}
 
 export function NodesPage({
   routes,
@@ -119,6 +151,12 @@ export function NodesPage({
     selectedProvider === ALL_TAB || allGroups.some((g) => g.provider === selectedProvider)
       ? selectedProvider
       : ALL_TAB;
+
+  // 卡片上的节点名和下面列表用同一种简化写法，方便对上
+  const shortName = (name: string) => {
+    const l = nodeLabel(name, [...routes, ...fastRoutes].find((r) => r.name === name)?.provider || '');
+    return l.flag && l.flag !== l.text ? `${l.flag} ${l.text}` : l.text;
+  };
 
   const toggleCollapse = (provider: string) => {
     setCollapsed((prev) => ({ ...prev, [provider]: !prev[provider] }));
@@ -344,7 +382,7 @@ export function NodesPage({
                 </span>
               </div>
               <div className="node-track-route">
-                <span className="node-track-name" title={guardNode}>{guardNode ? <NodeName name={guardNode} /> : 'SmartRealm'}</span>
+                <span className="node-track-name" title={guardNode}>{guardNode ? <NodeName name={shortName(guardNode)} /> : 'SmartRealm'}</span>
                 <span className="node-track-arrow">→</span>
                 <span className="node-track-end">固定家宽出口</span>
               </div>
@@ -369,7 +407,7 @@ export function NodesPage({
                 </span>
               </div>
               <div className="node-track-route">
-                <span className="node-track-name" title={fastNode}>{fastNode ? <NodeName name={plainNodeName(fastNode)} /> : '自动选择'}</span>
+                <span className="node-track-name" title={fastNode}>{fastNode ? <NodeName name={shortName(plainNodeName(fastNode))} /> : '自动选择'}</span>
                 <span className="node-track-arrow">→</span>
                 <span className="node-track-end">直接出海</span>
               </div>
@@ -381,29 +419,20 @@ export function NodesPage({
         </div>
       ) : null}
 
-      <div className="nodes-toolbar">
-        <div className="search-wrap">
-          <svg className="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-            <circle cx="11" cy="11" r="8" />
-            <line x1="21" y1="21" x2="16.65" y2="16.65" />
-          </svg>
-          <input
-            className="search-input"
-            type="text"
-            autoComplete="off"
-            autoCorrect="off"
-            autoCapitalize="off"
-            spellCheck={false}
-            placeholder={
-              effectiveTrack === 'fast'
-                ? '搜索极速线路节点（点击可手动锁定普通海外出口，如切换至 JMS / 日本等）…'
-                : '搜索节点或分组名称（点击任意节点立即切换）…'
-            }
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-        </div>
-        <div style={{ display: 'flex', gap: 8 }}>
+      {/* 标题写明正在给哪条线路选节点，和上面选中的卡片对应 */}
+      <div className="nodes-head">
+        <h2 className={effectiveTrack === 'fast' ? 'tone-b' : 'tone-a'}>
+          {dualTrackReady ? (
+            <>
+              <i className="lane-key" />
+              {effectiveTrack === 'fast' ? '极速线路' : '固定家宽'}的节点
+            </>
+          ) : (
+            '选择节点'
+          )}
+          <small>{activeRoutes.length} 个，点一下就切换</small>
+        </h2>
+        <div className="nodes-actions">
           <button
             type="button"
             className="btn btn-sm"
@@ -471,29 +500,47 @@ export function NodesPage({
         </div>
       </div>
 
-      {/* Provider filter bar: active provider ALWAYS pinned first, followed by other groups and "全部分组" */}
-      <div className="filter-pills">
-        <button
-          type="button"
-          className={`chip${effectiveSelected === ALL_TAB ? ' active' : ''}`}
-          onClick={() => setSelectedProvider(ALL_TAB)}
-        >
-          全部分组 {activeRoutes.length}
-        </button>
-        {allGroups.map((g) => {
-          const isSelected = effectiveSelected === g.provider;
-          return (
-            <button
-              type="button"
-              key={g.provider}
-              className={`chip${isSelected ? ' active' : ''}${g.hasActive ? ' has-active' : ''}`}
-              onClick={() => setSelectedProvider(isSelected ? ALL_TAB : g.provider)}
-            >
-              {g.hasActive && <span className="chip-live-dot" aria-hidden="true" />}
-              {g.provider} {g.totalCount}
-            </button>
-          );
-        })}
+      <div className="nodes-toolbar">
+        <div className="filter-pills">
+          <button
+            type="button"
+            className={`chip${effectiveSelected === ALL_TAB ? ' active' : ''}`}
+            onClick={() => setSelectedProvider(ALL_TAB)}
+          >
+            全部 {activeRoutes.length}
+          </button>
+          {allGroups.map((g) => {
+            const isSelected = effectiveSelected === g.provider;
+            return (
+              <button
+                type="button"
+                key={g.provider}
+                className={`chip${isSelected ? ' active' : ''}${g.hasActive ? ' has-active' : ''}`}
+                onClick={() => setSelectedProvider(isSelected ? ALL_TAB : g.provider)}
+              >
+                {g.hasActive && <span className="chip-live-dot" aria-hidden="true" />}
+                {g.provider} {g.totalCount}
+              </button>
+            );
+          })}
+        </div>
+        <div className="search-wrap">
+          <svg className="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <circle cx="11" cy="11" r="8" />
+            <line x1="21" y1="21" x2="16.65" y2="16.65" />
+          </svg>
+          <input
+            className="search-input"
+            type="text"
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="off"
+            spellCheck={false}
+            placeholder="搜索节点或服务商"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </div>
       </div>
 
       {visibleGroups.length === 0 ? (
@@ -502,8 +549,7 @@ export function NodesPage({
         <div className={`node-groups lane-${effectiveTrack}`}>
           {visibleGroups.map((g) => {
             const isCollapsed = effectiveSelected === ALL_TAB && !search.trim() && !!collapsed[g.provider];
-            const bestCls =
-              g.bestDelayMs > 0 ? (g.bestDelayMs < 260 ? 'fast' : g.bestDelayMs < 500 ? 'mid' : 'slow') : '';
+            const labels = labelNodes(g.nodes, g.provider);
             const groupTesting =
               optimisticTestingThisTrack || g.nodes.some((n) => !!n.testing);
             return (
@@ -532,12 +578,9 @@ export function NodesPage({
                       </svg>
                     )}
                     <span className="node-group-name">{g.provider}</span>
-                    <span className="node-group-count">{g.nodes.length}</span>
+                    <span className="node-group-count">{g.nodes.length} 个</span>
                     {g.hasActive && (
-                      <span className="node-group-live-badge">
-                        <span className="chip-live-dot" />
-                        当前使用
-                      </span>
+                      <span className="node-group-live-badge">使用中</span>
                     )}
                   </span>
                   <span className="node-group-meta">
@@ -547,9 +590,9 @@ export function NodesPage({
                         {g.bestDelayMs > 0 ? `测速中 · 最低 ${g.bestDelayMs} ms` : '测速中…'}
                       </span>
                     ) : g.bestDelayMs > 0 ? (
-                      <span className={`node-delay ${bestCls}`}>最低 {g.bestDelayMs} ms</span>
+                      <span>最快 {g.bestDelayMs} ms</span>
                     ) : (
-                      <span className="node-group-muted">未测速</span>
+                      <span>还没测速</span>
                     )}
                   </span>
                 </button>
@@ -559,11 +602,12 @@ export function NodesPage({
                     {g.nodes.map((r) => {
                       const d = r.delayMs || 0;
                       const nodeTesting = !!r.testing || optimisticTestingThisTrack;
-                      const dCls = d > 0 ? (d < 260 ? 'fast' : d < 500 ? 'mid' : 'slow') : d < 0 ? 'slow' : '';
                       return (
                         <button
                           type="button"
                           key={r.name}
+                          title={r.name}
+                          aria-pressed={!!r.active}
                           className={`node-card${r.active ? ' active' : ''}${nodeTesting ? ' testing' : ''}`}
                           onClick={() =>
                             effectiveTrack === 'fast'
@@ -571,18 +615,8 @@ export function NodesPage({
                               : onAction('select', `正在切换至 ${r.name}…`, { node: r.name })
                           }
                         >
-                          <span className="node-name">
-                            <NodeName name={r.name} />
-                          </span>
-                          {nodeTesting ? (
-                            <span className="node-delay testing" aria-label="测速中">
-                              <span className="spin-dot" />
-                            </span>
-                          ) : (
-                            <span className={`node-delay ${dCls}`}>
-                              {d > 0 ? `${d} ms` : d < 0 ? '超时' : '—'}
-                            </span>
-                          )}
+                          <NodeTitle label={labels.get(r.name)!} />
+                          <NodeDelay ms={d} testing={nodeTesting} />
                         </button>
                       );
                     })}

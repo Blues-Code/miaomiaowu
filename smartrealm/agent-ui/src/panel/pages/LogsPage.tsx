@@ -1,6 +1,8 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { apiGet, apiPost } from '../../shared/api';
-import { fmtBytes, fmtDateLabel } from '../../shared/format';
+import { useKept } from '../../shared/useKept';
+import { fmtBytes } from '../../shared/format';
+import { EventTimeline } from '../components/EventTimeline';
 import type { LogEntryItem, ProxyConnection, TaskItem } from '../../shared/types';
 
 export type LogSubTab = 'events' | 'conns' | 'tasks' | 'raw';
@@ -45,8 +47,7 @@ export function LogsPage({
   const [search, setSearch] = useState('');
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [clearing, setClearing] = useState(false);
-  const [conns, setConns] = useState<ProxyConnection[]>([]);
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [conns, setConns] = useKept<ProxyConnection[]>('logs.conns', []);
 
   const loadConnections = useCallback(async () => {
     try {
@@ -271,72 +272,7 @@ export function LogsPage({
         ) : null}
       </div>
 
-      {sub === 'events' ? (
-        <div className="ev-timeline">
-          {!filteredLogs.length ? (
-            <div className="empty-card">
-              <div className="empty-title">暂无匹配的运行事件</div>
-              <div className="empty-sub">当前筛选条件下没有记录，可切换至「全部」或「原始日志」查看底层输出。</div>
-            </div>
-          ) : (
-            (() => {
-              let lastDate: string | null = null;
-              return filteredLogs.map((l, idx) => {
-                const d = l.date || '';
-                const showDate = d !== lastDate;
-                lastDate = d;
-                const key = `${d}|${l.time || ''}|${l.title || ''}|${idx}`;
-                const open = !!expanded[key];
-                const isErr = l.level === 'err';
-                const isWarn = l.level === 'warn';
-                const badgeCls = isErr ? 'm-err' : isWarn ? 'm-warn' : `m-${l.module || 'system'}`;
-                const rawLines = l.steps && l.steps.length ? l.steps : [l.raw || l.title || ''];
-                return (
-                  <React.Fragment key={key}>
-                    {showDate ? <div className="ev-date-sep">{fmtDateLabel(d)}</div> : null}
-                    <div className={`ev-card${isErr ? ' lv-err' : isWarn ? ' lv-warn' : ''}${open ? ' open' : ''}`}>
-                      <button
-                        className="ev-card-main"
-                        type="button"
-                        onClick={() => setExpanded((prev) => ({ ...prev, [key]: !prev[key] }))}
-                      >
-                        <span className={`ev-badge ${badgeCls}`}>{l.tag || '系统'}</span>
-                        <div className="ev-body">
-                          <div className="ev-title">{l.title || l.raw || ''}</div>
-                          {l.detail ? <div className="ev-detail">{l.detail}</div> : null}
-                        </div>
-                        <div className="ev-meta">
-                          {l.steps && l.steps.length > 1 ? <span className="ev-steps-cnt">{l.steps.length} 步</span> : null}
-                          <span>{l.time || ''}</span>
-                          <span className="ev-chev">›</span>
-                        </div>
-                      </button>
-                      <div className="ev-raw selectable">
-                        <div className="ev-raw-head">
-                          <span>原始日志报文</span>
-                          <button
-                            className="link-btn"
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onCopyText(rawLines.join('\n'), '已复制该事件原始报文');
-                            }}
-                          >
-                            复制报文
-                          </button>
-                        </div>
-                        {rawLines.map((rl, i) => (
-                          <div className="ev-raw-line" key={i}>{rl}</div>
-                        ))}
-                      </div>
-                    </div>
-                  </React.Fragment>
-                );
-              });
-            })()
-          )}
-        </div>
-      ) : null}
+      {sub === 'events' ? <EventTimeline logs={filteredLogs} onCopyText={onCopyText} /> : null}
 
       {sub === 'conns' ? (
         <div className="conn-list">

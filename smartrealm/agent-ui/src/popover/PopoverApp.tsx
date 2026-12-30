@@ -350,7 +350,7 @@ export function PopoverApp() {
             monitor={monitor}
             busy={!!c.downloading}
             powerTip={c.downloading ? '正在准备内置内核' : power.tip}
-            powerText={c.downloading ? '准备内核…' : online ? '已连接' : '未开启'}
+            busyText={c.downloading ? '准备内核…' : '请稍等…'}
             speedText={online ? `↓ ${fmtSpeed(s.downSpeed)}\n↑ ${fmtSpeed(s.upSpeed)}` : '点一下开启'}
             onPower={() => doAction(power.action)}
             onCopyExitIP={() => copyTextVal(s.exitIP, '出口 IP')}

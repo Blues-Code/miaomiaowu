@@ -3,6 +3,7 @@ import { apiGet, apiPost, isMacOS, isWindowsOS } from '../../shared/api';
 import { CustomSelect } from '../components/CustomSelect';
 import { NodeName } from '../components/Icons';
 import { fmtAgo, fmtBytes, fmtHMS } from '../../shared/format';
+import { useKept } from '../../shared/useKept';
 import type {
   AgentState,
   AppCandidate,
@@ -353,8 +354,8 @@ export function SecurityPage({
   const [activityView, setActivityView] = useState<'conns' | 'logs'>('conns');
 
   const [filter, setFilter] = useState<'all' | 'ssfp' | 'guard' | 'rule'>('all');
-  const [events, setEvents] = useState<SecurityEventItem[]>([]);
-  const [conns, setConns] = useState<ProxyConnection[]>([]);
+  const [events, setEvents] = useKept<SecurityEventItem[]>('security.events', []);
+  const [conns, setConns] = useKept<ProxyConnection[]>('security.conns', []);
   const [toggling, setToggling] = useState(false);
   const [ssfpPending, setSsfpPending] = useState<boolean | null>(null);
   const [savingRouting, setSavingRouting] = useState(false);
@@ -379,22 +380,22 @@ export function SecurityPage({
   );
 
   // Dual-track routing & per-app rules state
-  const [splitCfg, setSplitCfg] = useState<RoutingSplitConfig>({
+  const [splitCfg, setSplitCfg] = useKept<RoutingSplitConfig>('security.splitCfg', {
     mode: 'global',
     customDomains: [],
     directDomains: [],
     appRules: [],
   });
   // 固定出口名单中按 GeoFiles 属于国内的域名，由客户端识别；只提示，是否移出由用户决定。
-  const [domesticGuardDomains, setDomesticGuardDomains] = useState<string[]>([]);
+  const [domesticGuardDomains, setDomesticGuardDomains] = useKept<string[]>('security.domesticGuardDomains', []);
   const domesticOn = state?.core?.domesticDirect !== false;
   const [directInput, setDirectInput] = useState('');
-  const [builtinGroups, setBuiltinGroups] = useState<BuiltinDomainGroup[]>([]);
+  const [builtinGroups, setBuiltinGroups] = useKept<BuiltinDomainGroup[]>('security.builtinGroups', []);
   // 风控与埋点域名：不在内置分组里展示，但同样不允许改为直连。
-  const [riskDomains, setRiskDomains] = useState<string[]>([]);
-  const [appCandidates, setAppCandidates] = useState<AppCandidate[]>([]);
-  const [fastAvailable, setFastAvailable] = useState(false);
-  const [fastNode, setFastNode] = useState('');
+  const [riskDomains, setRiskDomains] = useKept<string[]>('security.riskDomains', []);
+  const [appCandidates, setAppCandidates] = useKept<AppCandidate[]>('security.appCandidates', []);
+  const [fastAvailable, setFastAvailable] = useKept('security.fastAvailable', false);
+  const [fastNode, setFastNode] = useKept('security.fastNode', '');
   const [domainInput, setDomainInput] = useState('');
   const [customAppName, setCustomAppName] = useState('');
   const [customAppPolicy, setCustomAppPolicy] = useState<'guard' | 'fast' | 'direct'>('guard');
@@ -404,7 +405,7 @@ export function SecurityPage({
   const [expandedBuiltinGroups, setExpandedBuiltinGroups] = useState<Record<string, boolean>>({});
 
   // Domain monitor state
-  const [monitor, setMonitor] = useState<TrafficMonitorSnapshot>({
+  const [monitor, setMonitor] = useKept<TrafficMonitorSnapshot>('security.monitor', {
     enabled: true,
     startedAt: 0,
     summary: { guard: 0, fast: 0, direct: 0, reject: 0, total: 0 },
@@ -420,11 +421,11 @@ export function SecurityPage({
   const [connSearch, setConnSearch] = useState('');
 
   // IPPure + Checkup state (hydrated from persisted local snapshots)
-  const [ippure, setIppure] = useState<IPPureResult | null>(null);
+  const [ippure, setIppure] = useKept<IPPureResult | null>('security.ippure', null);
   const [loadingIPPure, setLoadingIPPure] = useState(false);
-  const [checkup, setCheckup] = useState<LocalCheckupReport | null>(null);
-  const [checkupHistory, setCheckupHistory] = useState<LocalCheckupReport[]>([]);
-  const [syncStatus, setSyncStatus] = useState<SecuritySyncStatus | null>(null);
+  const [checkup, setCheckup] = useKept<LocalCheckupReport | null>('security.checkup', null);
+  const [checkupHistory, setCheckupHistory] = useKept<LocalCheckupReport[]>('security.checkupHistory', []);
+  const [syncStatus, setSyncStatus] = useKept<SecuritySyncStatus | null>('security.syncStatus', null);
   const [runningCheckup, setRunningCheckup] = useState(false);
 
   const loadData = useCallback(
@@ -521,7 +522,7 @@ export function SecurityPage({
       const hist = Array.isArray(store.history) ? store.history : [];
       setCheckupHistory(hist);
       if (store.latest && store.latest.checkedAt) {
-        setCheckup((prev) => prev || store.latest);
+        setCheckup(store.latest);
         if (store.latest.ippure?.ok) {
           setIppure((prev) => prev || store.latest!.ippure);
         }

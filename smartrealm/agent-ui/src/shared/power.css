@@ -1,0 +1,21 @@
+/* 电源键的四种样子，主窗口和小窗共用；大小和位置各自定义。
+   绿色只表示“已连接”，和线路色分开，颜色值在 palette.css。 */
+.power-btn { background: var(--p-soft-2); color: var(--p-t3); }
+.power-btn.is-on { background: var(--power-on); color: var(--power-ink); box-shadow: 0 0 0 var(--halo, 9px) var(--power-soft), 0 12px 32px var(--power-glow); }
+.power-btn.is-blocked { background: var(--p-bad-fill); color: #fff; box-shadow: 0 0 0 var(--halo, 9px) var(--bad-soft); }
+.power-text.is-on b { color: var(--power-text); font-weight: 700; }
+.power-text.is-blocked b { color: var(--p-bad-text); font-weight: 700; }
+
+/* 已连接时向外扩散一圈，一眼能看出正在工作；窗口在后台时暂停 */
+@keyframes powerPulse { from { opacity: .7; transform: scale(1); } 70%, to { opacity: 0; transform: scale(1.36); } }
+.power-btn.is-on::after {
+  content: ""; position: absolute; inset: 0; border-radius: 50%; border: 2px solid var(--power-on);
+  pointer-events: none; animation: powerPulse 2.6s ease-out infinite;
+}
+body.win-idle .power-btn.is-on::after { animation-play-state: paused; }
+@media (prefers-reduced-motion: reduce) { .power-btn.is-on::after { display: none; } }
+
+/* 鼠标放上去时，状态文字原地换成“点了会怎样”，不用浮层，免得盖住状态和网速 */
+.power-text .act { display: none; }
+.power-btn:is(:hover, :focus-visible):not(:disabled) ~ .power-text .has-act .now { display: none; }
+.power-btn:is(:hover, :focus-visible):not(:disabled) ~ .power-text .has-act .act { display: inline; color: var(--p-ink); }

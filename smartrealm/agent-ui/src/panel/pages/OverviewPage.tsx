@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { apiGet } from '../../shared/api';
+import { PowerText, powerLook } from '../../shared/power';
 import { fmtBytes, fmtRate, friendlyLink, isDesktopPeer } from '../../shared/format';
 import type {
   AgentState,
@@ -221,7 +222,6 @@ export function OverviewPage({
   const online = !!s.online;
   const builtinOn = !!(c.coreRunning || c.mode === 'builtin');
   const pBusy = !!(c.downloading || proxyPowerPending);
-  const pOn = proxyPowerPending === 'stopping' ? false : proxyPowerPending ? true : online;
   const topUnreadNotice = (s.notices || []).find((n) => !n.read);
   const takeoverNow = { sysProxy: !!c.systemProxy, tun: !!c.tunEnabled, allowLan: !!c.allowLan };
 
@@ -302,13 +302,11 @@ export function OverviewPage({
       : online
         ? '正在用外部代理，点击换成内置内核'
         : '点击开启代理';
-  const powerText = c.downloading
-    ? '正在准备内核…'
-    : proxyPowerPending
+  const powerBusyText =
+    !c.downloading && proxyPowerPending
       ? { starting: '正在开启…', stopping: '正在关闭…', migrating: '正在切换…' }[proxyPowerPending]
-      : online
-        ? '已连接'
-        : '未开启';
+      : '正在准备内核…';
+  const look = powerLook({ online, busy: pBusy, blocked: !!c.exitGuardBlocked });
 
   const metrics = [
     { label: '丢包', value: online ? `${loss}%` : '—', cls: online ? gradeUp(loss, 0, 5) : '' },
@@ -357,8 +355,8 @@ export function OverviewPage({
           </>
         }
         power={
-          <div className={`power${pOn ? ' on' : ''}${pBusy ? ' busy' : ''}`}>
-            <button type="button" className="power-btn" disabled={pBusy} onClick={onToggleProxyPower} aria-label={powerTip} data-tip={powerTip}>
+          <div className="power">
+            <button type="button" className={`power-btn is-${look}`} disabled={pBusy} onClick={onToggleProxyPower} aria-label={powerTip}>
               {pBusy ? (
                 <span className="spin-dot spin-lg" />
               ) : (
@@ -367,10 +365,12 @@ export function OverviewPage({
                 </svg>
               )}
             </button>
-            <div className="power-text">
-              <b>{powerText}</b>
-              <span>{online ? `↓ ${fmtRate(s.downSpeed)}  ↑ ${fmtRate(s.upSpeed)}` : pBusy ? '请稍等' : '点一下开启'}</span>
-            </div>
+            <PowerText
+              look={look}
+              busyText={powerBusyText}
+              builtin={builtinOn}
+              sub={online ? `↓ ${fmtRate(s.downSpeed)}  ↑ ${fmtRate(s.upSpeed)}` : pBusy ? '请稍等' : '点一下开启'}
+            />
           </div>
         }
         footer={

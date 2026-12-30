@@ -1,4 +1,5 @@
 import type { AgentState, TrafficMonitorSnapshot } from '../shared/types';
+import { PowerText, powerLook } from '../shared/power';
 import { laneViews, type LaneView } from '../panel/pages/lanes';
 
 /** 画布坐标，和小窗的实际像素一致（小窗固定 380 宽，不会拉伸）。 */
@@ -32,15 +33,16 @@ interface LaneMiniProps {
   monitor: TrafficMonitorSnapshot | null;
   busy: boolean;
   powerTip: string;
-  powerText: string;
+  busyText: string;
   speedText: string;
   onPower: () => void;
   onCopyExitIP: () => void;
 }
 
 /** 小窗顶部的主视觉：电源键连出几条线路，数据和主窗口总览用同一份推导。 */
-export function LaneMini({ state, monitor, busy, powerTip, powerText, speedText, onPower, onCopyExitIP }: LaneMiniProps) {
+export function LaneMini({ state, monitor, busy, powerTip, busyText, speedText, onPower, onCopyExitIP }: LaneMiniProps) {
   const lanes = laneViews(state, monitor);
+  const look = powerLook({ online: !!state.online, busy, blocked: !!state.core?.exitGuardBlocked });
   const ys = END_Y[lanes.length] || END_Y[3];
   return (
     <div className="lanes" style={{ height: H }}>
@@ -67,11 +69,10 @@ export function LaneMini({ state, monitor, busy, powerTip, powerText, speedText,
 
       <button
         type="button"
-        className={`power-btn${state.online ? ' on' : ''}`}
+        className={`power-btn is-${look}`}
         style={{ left: START.x - 32, top: START.y - 32 }}
         disabled={busy}
         aria-label={powerTip}
-        title={powerTip}
         onClick={onPower}
       >
         {busy ? (
@@ -82,10 +83,7 @@ export function LaneMini({ state, monitor, busy, powerTip, powerText, speedText,
           </svg>
         )}
       </button>
-      <div className="power-text">
-        <b>{powerText}</b>
-        <span>{speedText}</span>
-      </div>
+      <PowerText look={look} busyText={busyText} builtin={state.core?.mode === 'builtin'} sub={speedText} />
 
       {lanes.map((l, i) => (
         <div key={l.id} className={`lane-end ${l.status}`} style={{ top: ys[i] }}>

@@ -196,17 +196,15 @@ body.win-idle .lane-dots { animation-play-state: paused; }
 .power { position: absolute; left: 12.29%; top: 50.4%; width: 0; height: 0; z-index: 1; }
 .power-btn {
   position: absolute; left: -52px; top: -52px; width: 104px; height: 104px; border-radius: 50%; border: 0; cursor: pointer;
-  background: var(--card); color: var(--text-2); display: grid; place-items: center;
-  box-shadow: var(--lift); transition: transform .15s, background .25s, color .25s, box-shadow .25s;
+  display: grid; place-items: center; transition: transform .15s, background .25s, color .25s, box-shadow .25s;
 }
 .power-btn svg { width: 38px; height: 38px; }
 .power-btn:hover:not(:disabled) { transform: scale(1.03); }
 .power-btn:active:not(:disabled) { transform: scale(.96); }
 .power-btn:disabled { cursor: progress; }
-.power.on .power-btn { background: var(--pw); color: var(--pwi); box-shadow: 0 14px 34px var(--glow); }
-.power-text { position: absolute; top: 64px; left: -92px; width: 184px; text-align: center; line-height: 1.45; }
+.power-text { position: absolute; top: 66px; left: -92px; width: 184px; text-align: center; line-height: 1.45; }
 .power-text b { display: block; font-size: 15px; font-weight: 600; }
-.power-text span { font-size: 12.5px; color: var(--text-2); white-space: pre; }
+.power-text .sub { font-size: 12.5px; color: var(--text-2); white-space: pre; }
 
 .lane-end { position: absolute; left: calc(57.2% + 30px); right: 28px; transform: translateY(-50%); display: flex; align-items: center; gap: 14px; }
 .lane-end-main { min-width: 0; flex: 1; }
