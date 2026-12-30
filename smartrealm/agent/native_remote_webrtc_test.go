@@ -208,7 +208,7 @@ func TestNativeRemoteWebRTCRTPAndDualDataChannels(t *testing.T) {
 	}
 
 	// Build viewer-side WebRTC PeerConnection with H.264 recvonly + TWCC + sr-ctrl & sr-move DataChannels
-	viewerAPI, err := newMediaWebRTCAPI(remoteCodecH264, true, 6_000_000, 1_200_000, 12_000_000, nil)
+	viewerAPI, err := newMediaWebRTCAPI(remoteCodecH264, true, 6_000_000, 1_200_000, 12_000_000, nil, nil)
 	if err != nil {
 		t.Fatalf("viewer api: %v", err)
 	}
@@ -490,7 +490,7 @@ func TestNativeRemoteWebRTCFallbackWithoutTWCC(t *testing.T) {
 	_, _, _ = wsConn.Read(ctx) // hello
 
 	// Viewer explicitly WITHOUT TWCC extension (simulates older WebView/browser)
-	viewerAPI, err := newMediaWebRTCAPI(remoteCodecH264, false, 6_000_000, 1_200_000, 12_000_000, nil)
+	viewerAPI, err := newMediaWebRTCAPI(remoteCodecH264, false, 6_000_000, 1_200_000, 12_000_000, nil, nil)
 	if err != nil {
 		t.Fatalf("viewer api: %v", err)
 	}
@@ -581,6 +581,12 @@ func TestNativeRemoteWebRTCFallbackWithoutTWCC(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatalf("timed out waiting for non-TWCC WebRTC connected")
 	}
+	// 没有带宽反馈就不会自动上调，建连后必须直接用固定上限，不能停在 6 Mbps 起步码率。
+	for deadline := time.Now().Add(2 * time.Second); drv.lastBitrate.Load() != remoteNoFeedbackMbpsCap*1000; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("非 TWCC 会话码率为 %d，应为 %d", drv.lastBitrate.Load(), remoteNoFeedbackMbpsCap*1000)
+		}
+	}
 
 	sampleH264 := []byte{
 		0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xe0, 0x1f, 0xda, 0x01, 0x40, 0x16, 0xe4,
@@ -639,7 +645,7 @@ func TestNativeRemoteWebRTCOpusAudioLoopbackAndMute(t *testing.T) {
 	}
 	defer wsConn.Close(websocket.StatusNormalClosure, "")
 
-	viewerAPI, err := newMediaWebRTCAPI(remoteCodecH264, true, 6_000_000, 1_200_000, 12_000_000, nil)
+	viewerAPI, err := newMediaWebRTCAPI(remoteCodecH264, true, 6_000_000, 1_200_000, 12_000_000, nil, nil)
 	if err != nil {
 		t.Fatalf("viewer api: %v", err)
 	}

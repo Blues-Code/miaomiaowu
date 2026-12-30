@@ -1,0 +1,66 @@
+package main
+
+import "time"
+
+// 远程桌面编码器的起步码率与关键帧间隔策略，Windows（Media Foundation）和 macOS（VideoToolbox）共用。
+//
+// 起步码率：原来编码器一开始就按用户上限（默认 24~28 Mbps）出流，而 GCC 起步估计只有 6~12 Mbps，
+// 头几秒编码器持续超发，线路缓冲被灌满后丢包、触发 PLI、再出关键帧，形成卡顿循环。现在编码器和
+// GCC 都从 remoteStartMbpsCap 起步，之后完全跟随 GCC 的带宽估计上调，上限仍是用户设定的 MaxMbps。
+//
+// 关键帧间隔：原来每 2 秒一个周期关键帧，关键帧体积是普通帧的 10~30 倍，每 2 秒一次突发。
+// 丢包恢复本来就走「接收端 PLI/FIR → 主机按需出关键帧」，周期关键帧只是兜底（例如 PLI 自己也丢了），
+// 所以放宽到 remoteKeyFrameIntervalSec 秒一次。
+const (
+	// remoteStartMbpsCap 编码器与 GCC 的起步码率上限（Mbps）。
+	remoteStartMbpsCap = 6
+	// remoteKeyFrameIntervalSec 周期兜底关键帧间隔（秒）；其余关键帧只在接收端请求时产生。
+	remoteKeyFrameIntervalSec = 10
+	// remoteNoFeedbackMbpsCap 观看端不支持 TWCC 时的固定码率上限（Mbps）。没有带宽反馈就无法自动上调，
+	// 停在起步码率会一直模糊，按用户上限硬发又没有任何降速手段，因此取折中值。
+	remoteNoFeedbackMbpsCap = 12
+	// remoteRTCGrace 采集启动后等待 WebRTC 建连的时长，期间保持起步码率。
+	remoteRTCGrace = 5 * time.Second
+)
+
+// remoteInitialPeerKbps 返回新 WebRTC 会话的初始码率：有 TWCC 时从起步码率开始由 GCC 上调，
+// 没有时直接使用固定上限。
+func remoteInitialPeerKbps(maxMbps int, hasFeedback bool) int {
+	if hasFeedback {
+		return remoteStartBitrateKbps(maxMbps)
+	}
+	if maxMbps <= 0 || maxMbps > remoteNoFeedbackMbpsCap {
+		maxMbps = remoteNoFeedbackMbpsCap
+	}
+	return maxMbps * 1000
+}
+
+// remoteStartBitrateKbps 返回编码器起步码率：用户上限与 remoteStartMbpsCap 取小。
+// maxMbps <= 0 表示未设置，由调用方先填默认上限，这里兜底按起步上限处理。
+func remoteStartBitrateKbps(maxMbps int) int {
+	if maxMbps <= 0 || maxMbps > remoteStartMbpsCap {
+		maxMbps = remoteStartMbpsCap
+	}
+	return maxMbps * 1000
+}
+
+// remoteCappedBitrateKbps 用户中途调整码率上限时使用：保留当前自适应码率，只在超过新上限时压下来。
+// 不能直接设成新上限，否则每次改设置都会让编码器瞬间跳到满码率，重演起步超发的问题；
+// 调高上限后由 GCC 的估计逐步把码率带上去。current <= 0 表示还没有自适应码率，按起步码率处理。
+func remoteCappedBitrateKbps(current, maxMbps int) int {
+	if current <= 0 {
+		return remoteStartBitrateKbps(maxMbps)
+	}
+	if maxMbps > 0 && current > maxMbps*1000 {
+		return maxMbps * 1000
+	}
+	return current
+}
+
+// remoteGOPFrames 按帧率换算周期关键帧间隔（帧数）；fps 非法时按 60 帧处理。
+func remoteGOPFrames(fps int) int {
+	if fps <= 0 {
+		fps = 60
+	}
+	return fps * remoteKeyFrameIntervalSec
+}

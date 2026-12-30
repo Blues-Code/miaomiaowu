@@ -21,6 +21,7 @@ void sr_mac_destroy_virtual_display(void);
 int sr_mac_capture_start(uint32_t displayID, int fps, int maxMbps, int codec, int jpegQuality, int maxW, int maxH);
 void sr_mac_capture_update(int fps, int maxMbps, int codec, int jpegQuality, int maxW, int maxH);
 void sr_mac_capture_set_bitrate(int kbps);
+void sr_mac_set_encoder_policy(int startMbpsCap, int keyIntervalSec);
 void sr_mac_capture_force_keyframe(void);
 void sr_mac_audio_set_enabled(int enabled);
 void sr_mac_capture_stop(void);
@@ -239,6 +240,8 @@ func (d *darwinRemoteDriver) StartCapture(cfg nativeCaptureConfig, onFrame func(
 	macCapCb = onFrame
 	macCapCbMu.Unlock()
 
+	// 起步码率上限与关键帧间隔以 Go 侧常量为唯一来源，每次开始采集前下发给 VideoToolbox 编码器。
+	C.sr_mac_set_encoder_policy(C.int(remoteStartMbpsCap), C.int(remoteKeyFrameIntervalSec))
 	rc := C.sr_mac_capture_start(C.uint32_t(did), C.int(fps), C.int(mbps), C.int(codec), C.int(q), C.int(maxW), C.int(maxH))
 	if rc != 0 {
 		macCapCbMu.Lock()

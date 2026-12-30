@@ -476,6 +476,16 @@ int sr_mac_set_display_mode(uint32_t displayID, int width, int height, int refre
 @end
 
 static SRMacCapturer *gCapturer = nil;
+// 编码策略参数由 Go 侧单一来源下发（native_remote_encoder_policy.go），这里的初值只是 Go 未调用时的兜底，
+// 须与 remoteStartMbpsCap / remoteKeyFrameIntervalSec 保持一致。
+static int gSRStartMbpsCap = 6;
+static int gSRKeyIntervalSec = 10;
+
+// sr_mac_set_encoder_policy 在开始采集前由 Go 调用；非法值忽略，保留兜底值。
+void sr_mac_set_encoder_policy(int startMbpsCap, int keyIntervalSec) {
+    if (startMbpsCap > 0) gSRStartMbpsCap = startMbpsCap;
+    if (keyIntervalSec > 0) gSRKeyIntervalSec = keyIntervalSec;
+}
 static volatile int gMacAudioEnabled = 0;
 static volatile int gMacHEVCUnavailable = 0;
 static volatile int gMacHEVCConsecFails = 0;
@@ -768,10 +778,11 @@ static void srVTOutputCallback(void *outputCallbackRefCon,
     if (kbps < 1000) kbps = 1000;
     if (kbps > 40000) kbps = 40000;
     int bitrate = kbps * 1000;
-    int keyInt = fps * 2;
+    // 周期关键帧只做兜底，间隔由 Go 侧 remoteKeyFrameIntervalSec 下发（sr_mac_set_encoder_policy）。
+    int keyInt = fps * gSRKeyIntervalSec;
     VTSessionSetProperty(self.vtSession, kVTCompressionPropertyKey_ExpectedFrameRate, (__bridge CFNumberRef)@(fps));
     VTSessionSetProperty(self.vtSession, kVTCompressionPropertyKey_MaxKeyFrameInterval, (__bridge CFNumberRef)@(keyInt));
-    VTSessionSetProperty(self.vtSession, kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, (__bridge CFNumberRef)@(2.0));
+    VTSessionSetProperty(self.vtSession, kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, (__bridge CFNumberRef)@((double)gSRKeyIntervalSec));
     VTSessionSetProperty(self.vtSession, kVTCompressionPropertyKey_AverageBitRate, (__bridge CFNumberRef)@(bitrate));
     NSArray *limits = @[@((int)(bitrate / 8 * 1.4)), @(1.0)];
     VTSessionSetProperty(self.vtSession, kVTCompressionPropertyKey_DataRateLimits, (__bridge CFArrayRef)limits);
@@ -1241,7 +1252,8 @@ int sr_mac_capture_start(uint32_t displayID, int fps, int maxMbps, int codec, in
             gCapturer.displayID = initDisp;
             gCapturer.fps = (fps > 0 && fps <= 120) ? fps : 60;
             gCapturer.maxMbps = (maxMbps > 0) ? maxMbps : 16;
-            gCapturer.bitrateKbps = gCapturer.maxMbps * 1000;
+            // 起步码率不超过 Go 侧 remoteStartMbpsCap，之后跟随 GCC 估计经 sr_mac_capture_set_bitrate 上调。
+            gCapturer.bitrateKbps = MIN(gCapturer.maxMbps, gSRStartMbpsCap) * 1000;
             gCapturer.codec = (codec == 2) ? 2 : (codec == 4 ? 4 : 1);
             gCapturer.jpegQuality = (jpegQuality >= 45 && jpegQuality <= 95) ? jpegQuality : 84;
             gCapturer.maxW = maxW > 0 ? maxW : 3840;
@@ -1277,7 +1289,8 @@ void sr_mac_capture_update(int fps, int maxMbps, int codec, int jpegQuality, int
             if (clampedFps > 0) cap.fps = clampedFps;
             if (maxMbps > 0) {
                 cap.maxMbps = maxMbps;
-                cap.bitrateKbps = maxMbps * 1000;
+                // 改上限只压低超限部分，不把编码器直接拉到满码率。
+                cap.bitrateKbps = (cap.bitrateKbps > 0) ? MIN(cap.bitrateKbps, maxMbps * 1000) : MIN(maxMbps, gSRStartMbpsCap) * 1000;
             }
             if (codec == 1 || codec == 2 || codec == 4) {
                 cap.codec = codec;

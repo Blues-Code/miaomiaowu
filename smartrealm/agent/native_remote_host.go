@@ -166,6 +166,7 @@ type nativeRemoteHost struct {
 	iceProvider      func() []pubSignalICEServer
 	lastAdaptAt      time.Time
 	lastAdaptKbps    int
+	capStartedAt     time.Time // 最近一次采集启动时刻，用于判断是否还在等 WebRTC 建连
 
 	cursorModeMu  sync.Mutex // 串行切换「箭头由谁画」
 	cursorMu      sync.Mutex // 保护下面两个待发送字段
@@ -277,6 +278,41 @@ func (h *nativeRemoteHost) getICEServers() []pubSignalICEServer {
 
 // applyAdaptiveBitrateKbps smoothly adjusts encoder target bitrate based on the
 // minimum GCC send-side bandwidth estimate across active WebRTC viewers (with hysteresis).
+// startDriverCapture 是启动采集的唯一入口。驱动每次启动都回到起步码率，而 GCC 只在估计值变化时
+// 才回调；若不在这里主动补一次，切换显示器或分辨率后码率会一直停在起步值。
+func (h *nativeRemoteHost) startDriverCapture(cfg nativeCaptureConfig) error {
+	if err := h.driver.StartCapture(cfg, h.onEncodedFrame); err != nil {
+		return err
+	}
+	h.mu.Lock()
+	h.capStartedAt = time.Now()
+	h.mu.Unlock()
+	h.reapplyBitrate()
+	// 等待期结束后再算一次，让纯 WebSocket 会话离开起步码率；采集已停时 apply 会直接返回。
+	time.AfterFunc(remoteRTCGrace+100*time.Millisecond, h.applyAdaptiveBitrateKbps)
+	return nil
+}
+
+// updateDriverCapture 更新采集参数并重算码率：用户调高上限时 GCC 估计可能早已稳定、不会再回调；
+// macOS 驱动更新参数时还可能在内部重启采集。
+func (h *nativeRemoteHost) updateDriverCapture(cfg nativeCaptureConfig) error {
+	err := h.driver.UpdateCapture(cfg)
+	h.reapplyBitrate()
+	return err
+}
+
+// reapplyBitrate 跳过防抖，按当前会话状态立即重新下发一次编码码率。
+// 这次补发也不占用防抖窗口：否则紧随其后的 GCC 降速会被丢弃，刚建连时正好最需要它。
+func (h *nativeRemoteHost) reapplyBitrate() {
+	h.mu.Lock()
+	h.lastAdaptKbps = 0
+	h.mu.Unlock()
+	h.applyAdaptiveBitrateKbps()
+	h.mu.Lock()
+	h.lastAdaptAt = time.Time{}
+	h.mu.Unlock()
+}
+
 func (h *nativeRemoteHost) applyAdaptiveBitrateKbps() {
 	h.mu.Lock()
 	if !h.capActive || (h.capCfg.Codec != "h264" && h.capCfg.Codec != "h265") {
@@ -288,8 +324,10 @@ func (h *nativeRemoteHost) applyAdaptiveBitrateKbps() {
 		maxKbps = 12000
 	}
 	minBWE := 0
+	hasPeer := false
 	for _, s := range h.sessions {
 		p := s.getRTCPeer()
+		hasPeer = hasPeer || p != nil
 		if p != nil && p.connected.Load() {
 			k := p.CurrentBWEKbps()
 			if k > 0 && (minBWE == 0 || k < minBWE) {
@@ -298,8 +336,13 @@ func (h *nativeRemoteHost) applyAdaptiveBitrateKbps() {
 		}
 	}
 	if minBWE <= 0 {
-		h.mu.Unlock()
-		return
+		// 还有 WebRTC 在协商或短暂断开，或采集刚启动、尚在等建连：保持当前码率。
+		// 等待期过后仍没有任何 peer，说明画面走 WebSocket，它没有带宽估计，按用户上限出流。
+		if hasPeer || time.Since(h.capStartedAt) < remoteRTCGrace {
+			h.mu.Unlock()
+			return
+		}
+		minBWE = maxKbps
 	}
 	target := minBWE
 	if target < 1200 {
@@ -1154,7 +1197,7 @@ func (h *nativeRemoteHost) handleDisplays(w http.ResponseWriter, r *http.Request
 
 		if capActive {
 			h.capOpMu.Lock()
-			if serr := h.driver.StartCapture(cfg, h.onEncodedFrame); serr != nil {
+			if serr := h.startDriverCapture(cfg); serr != nil {
 				h.mu.Lock()
 				h.capActive = false
 				h.mu.Unlock()
@@ -1222,7 +1265,7 @@ func (h *nativeRemoteHost) handleDisplays(w http.ResponseWriter, r *http.Request
 
 		if capActive && nextDisp != "" {
 			h.capOpMu.Lock()
-			if serr := h.driver.StartCapture(cfg, h.onEncodedFrame); serr != nil {
+			if serr := h.startDriverCapture(cfg); serr != nil {
 				h.mu.Lock()
 				h.capActive = false
 				h.mu.Unlock()
@@ -1369,7 +1412,7 @@ func (h *nativeRemoteHost) handleDisplaySub(w http.ResponseWriter, r *http.Reque
 		h.mu.Unlock()
 		if capActive {
 			h.capOpMu.Lock()
-			if err := h.driver.StartCapture(cfg, h.onEncodedFrame); err != nil {
+			if err := h.startDriverCapture(cfg); err != nil {
 				h.mu.Lock()
 				h.capActive = false
 				h.mu.Unlock()
@@ -1726,7 +1769,7 @@ func (h *nativeRemoteHost) ensureCaptureStarted(cfg nativeCaptureConfig) error {
 	h.capCfg = cfg
 	h.mu.Unlock()
 
-	if err := h.driver.StartCapture(cfg, h.onEncodedFrame); err != nil {
+	if err := h.startDriverCapture(cfg); err != nil {
 		h.mu.Lock()
 		h.capActive = false
 		h.mu.Unlock()
@@ -1885,7 +1928,7 @@ func (h *nativeRemoteHost) reconcileCaptureCodec() {
 
 	if changed {
 		log.Printf("native-remote: switching host encoder to %s (h265Peers=%d h264Peers=%d nonRTC=%d)", wantCodec, h265Peers, h264Peers, nonRTCPeers)
-		_ = h.driver.UpdateCapture(cfg)
+		_ = h.updateDriverCapture(cfg)
 		h.driver.ForceKeyFrame()
 		// If multi-viewer or capability change forced downgrade H.265 -> H.264, notify connected H.265 peers cleanly
 		if wantCodec == "h264" && len(downgradeH265) > 0 {
@@ -2342,7 +2385,7 @@ func (h *nativeRemoteHost) handleControlMessage(ctx context.Context, sess *nativ
 		h.capCfg = cfg
 		h.lastAdaptKbps = 0
 		h.mu.Unlock()
-		_ = h.driver.UpdateCapture(cfg)
+		_ = h.updateDriverCapture(cfg)
 		h.reconcileCursorMode()
 		h.driver.ForceKeyFrame()
 	case "config":
@@ -2392,7 +2435,7 @@ func (h *nativeRemoteHost) handleControlMessage(ctx context.Context, sess *nativ
 		h.mu.Unlock()
 		if needRestart {
 			h.capOpMu.Lock()
-			if err := h.driver.StartCapture(cfg, h.onEncodedFrame); err != nil {
+			if err := h.startDriverCapture(cfg); err != nil {
 				h.mu.Lock()
 				h.capActive = false
 				h.mu.Unlock()
@@ -2407,7 +2450,7 @@ func (h *nativeRemoteHost) handleControlMessage(ctx context.Context, sess *nativ
 			h.capOpMu.Unlock()
 			h.sendHello(ctx, sess)
 		} else {
-			_ = h.driver.UpdateCapture(cfg)
+			_ = h.updateDriverCapture(cfg)
 			h.driver.ForceKeyFrame()
 		}
 	case "keyframe":

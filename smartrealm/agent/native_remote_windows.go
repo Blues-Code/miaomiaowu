@@ -484,7 +484,8 @@ func (d *winRemoteDriver) StartCapture(cfg nativeCaptureConfig, onFrame func(nat
 		cfg.Codec = "h264"
 	}
 	d.cfg = cfg
-	d.targetBitrateKbps = cfg.MaxMbps * 1000
+	// 起步码率不超过 remoteStartMbpsCap，之后跟随 GCC 估计上调（见 native_remote_encoder_policy.go）。
+	d.targetBitrateKbps = remoteStartBitrateKbps(cfg.MaxMbps)
 	d.onFrame = onFrame
 	stopCh := make(chan struct{})
 	doneCh := make(chan struct{})
@@ -506,7 +507,8 @@ func (d *winRemoteDriver) UpdateCapture(cfg nativeCaptureConfig) error {
 	}
 	if cfg.MaxMbps > 0 {
 		d.cfg.MaxMbps = cfg.MaxMbps
-		d.targetBitrateKbps = cfg.MaxMbps * 1000
+		// 改上限只压低超限部分，不把编码器直接拉到满码率。
+		d.targetBitrateKbps = remoteCappedBitrateKbps(d.targetBitrateKbps, cfg.MaxMbps)
 	}
 	if cfg.Codec == "h264" || cfg.Codec == "h265" || cfg.Codec == "jpeg" {
 		d.cfg.Codec = cfg.Codec

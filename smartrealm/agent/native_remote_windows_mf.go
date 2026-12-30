@@ -403,7 +403,8 @@ func configureWinMFTransform(mft, act uintptr, isHEVC, tryHardware bool, outSubt
 		mfSetCodecAPIBool(capi, &codecAPIAVLowLatencyMode, true)
 		mfSetCodecAPIUI4(capi, &codecAPIAVEncRateControlMode, eAVEncCommonRateControlCBR)
 		mfSetCodecAPIUI4(capi, &codecAPIAVEncCommonMeanBitrat, bitrateBps)
-		mfSetCodecAPIUI4(capi, &codecAPIAVEncMPVGOPSize, uint32(fps*2))
+		// 周期关键帧只做兜底（10 秒一次），其余关键帧由 PLI/FIR 按需触发。
+		mfSetCodecAPIUI4(capi, &codecAPIAVEncMPVGOPSize, uint32(remoteGOPFrames(fps)))
 		if !isHEVC {
 			mfSetCodecAPIBool(capi, &codecAPIAVEncH264CABACEnable, true)
 		}

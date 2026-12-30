@@ -47,6 +47,7 @@ type nativeWebRTCPeer struct {
 	lastPLIAt     time.Time
 	lastNetType   string
 	bweKbps       int
+	pacer         *remotePacer // 发送节奏控制；非 TWCC 会话不经过它
 
 	quality peerQuality // 会话质量计数，每 30 秒写一行日志，见 native_remote_quality.go
 
@@ -136,7 +137,7 @@ func sdpSupportsH265Main(offerSDP string) bool {
 	return false
 }
 
-func newMediaWebRTCAPI(videoCodec uint8, enableTWCC bool, initBps, minBps, maxBps int, onBWE func(bps int)) (*webrtc.API, error) {
+func newMediaWebRTCAPI(videoCodec uint8, enableTWCC bool, initBps, minBps, maxBps int, pacer *remotePacer, onBWE func(bps int)) (*webrtc.API, error) {
 	me := &webrtc.MediaEngine{}
 	rtcpFeedback := []webrtc.RTCPFeedback{
 		{Type: "goog-remb", Parameter: ""},
@@ -207,8 +208,10 @@ func newMediaWebRTCAPI(videoCodec uint8, enableTWCC bool, initBps, minBps, maxBp
 		return nil, err
 	}
 	if enableTWCC {
-		// Google Congestion Control (GCC) send-side bandwidth estimator with NoOpPacer
-		// so interactive remote desktop IDR/P-frames incur 0ms artificial pacing delay.
+		// Google Congestion Control (GCC) 发送端带宽估计，配自研的同步令牌桶 pacer（见 native_remote_pacer.go）：
+		// 把关键帧等大帧的 RTP 包摊开到线路能承受的速率，消除瞬时突发造成的丢包；
+		// 令牌速率是目标码率的 2.5 倍且整帧最多摊开约 100ms，普通帧基本零等待。
+		// pacer 由调用方传入，发送循环才能在每帧开始前告知帧大小；每个 API 只创建一个 PeerConnection。
 		// IMPORTANT: Add ccFactory BEFORE ConfigureTWCCHeaderExtensionSender so the TWCC
 		// header extension interceptor wraps ccFactory and stamps the TWCC sequence number
 		// on outgoing RTP headers BEFORE GCC's FeedbackAdapter inspects them.
@@ -221,12 +224,16 @@ func newMediaWebRTCAPI(videoCodec uint8, enableTWCC bool, initBps, minBps, maxBp
 		if maxBps < initBps {
 			maxBps = initBps
 		}
+		if pacer == nil {
+			pacer = newRemotePacer(initBps)
+		}
+		pacer.SetTargetBitrate(initBps)
 		ccFactory, err := cc.NewInterceptor(func() (cc.BandwidthEstimator, error) {
 			return gcc.NewSendSideBWE(
 				gcc.SendSideBWEInitialBitrate(initBps),
 				gcc.SendSideBWEMinBitrate(minBps),
 				gcc.SendSideBWEMaxBitrate(maxBps),
-				gcc.SendSideBWEPacer(gcc.NewNoOpPacer()),
+				gcc.SendSideBWEPacer(pacer),
 			)
 		})
 		if err != nil {
@@ -313,10 +320,10 @@ func (h *nativeRemoteHost) startWebRTCPeerWithCodec(parentCtx context.Context, s
 	if maxMbps > 50 {
 		maxMbps = 50
 	}
-	initMbps := maxMbps
-	if initMbps > 12 {
-		initMbps = 12
-	}
+	// GCC 起步估计与编码器起步码率保持一致（remoteStartMbpsCap），之后由 GCC 逐步上调。
+	// 观看端 SDP 没声明 transport-wide-cc 时不能挂 TWCC/GCC（Pion 会拒绝 WriteSample），改用固定码率。
+	enableTWCC := strings.Contains(offerSDP, "transport-wide-cc-extensions-01")
+	initKbps := remoteInitialPeerKbps(maxMbps, enableTWCC)
 
 	pctx, cancel := context.WithCancel(parentCtx)
 	peer := &nativeWebRTCPeer{
@@ -324,24 +331,25 @@ func (h *nativeRemoteHost) startWebRTCPeerWithCodec(parentCtx context.Context, s
 		host:       h,
 		sess:       sess,
 		videoCodec: videoCodec,
-		frameCh:    make(chan nativeFrame, 4),
+		// 帧队列放宽到 12 帧（60fps 下约 200ms）：pacer 摊开关键帧时 writeLoop 会短暂等待，
+		// 队列太浅会在每个关键帧后溢出、触发 needKey 再要一个关键帧，形成关键帧风暴。
+		frameCh:    make(chan nativeFrame, 12),
 		audioCh:    make(chan nativeAudioFrame, 12),
 		ctx:        pctx,
 		cancel:     cancel,
-		bweKbps:    initMbps * 1000,
+		bweKbps:    initKbps,
+		pacer:      newRemotePacer(initKbps * 1000),
 	}
 	peer.needKey.Store(true)
 	peer.audioEnabled.Store(true)
 
-	// Only attach TWCC/GCC send-side BWE when the viewer's SDP Offer actually advertises
-	// the transport-wide-cc header extension; otherwise Pion's TWCC sender rejects WriteSample.
-	enableTWCC := strings.Contains(offerSDP, "transport-wide-cc-extensions-01")
 	api, err := newMediaWebRTCAPI(
 		videoCodec,
 		enableTWCC,
-		initMbps*1_000_000,
+		initKbps*1000,
 		1_200_000,
 		maxMbps*1_000_000,
+		peer.pacer,
 		func(bps int) {
 			peer.onGCCBitrateChange(bps)
 		},
@@ -480,6 +488,7 @@ func (h *nativeRemoteHost) startWebRTCPeerWithCodec(parentCtx context.Context, s
 			})
 			// Ensure host capture codec matches this peer and emit an instant IDR/IRAP keyframe
 			h.reconcileCaptureCodec()
+			h.reapplyBitrate()
 			h.driver.ForceKeyFrame()
 			time.AfterFunc(180*time.Millisecond, func() {
 				if pctx.Err() == nil && peer.connected.Load() {
@@ -498,7 +507,10 @@ func (h *nativeRemoteHost) startWebRTCPeerWithCodec(parentCtx context.Context, s
 					})
 				}
 				// Reconcile capture codec back to H.264 immediately so WS fallback paints cleanly when UDP is blocked!
-				go h.reconcileCaptureCodec()
+				go func() {
+					h.reconcileCaptureCodec()
+					h.reapplyBitrate()
+				}()
 			}
 			go peer.Close()
 		case webrtc.PeerConnectionStateDisconnected:
@@ -689,6 +701,8 @@ func (p *nativeWebRTCPeer) writeLoop() {
 			if advance > 0 {
 				_ = p.track.WriteSample(media.Sample{Duration: advance})
 			}
+			// 先告知帧大小和积压帧数，pacer 据此保证整帧按时发完、积压越多发得越快。
+			p.pacer.BeginFrame(len(f.Data), len(p.frameCh))
 			if err := p.track.WriteSample(media.Sample{Data: f.Data}); err != nil {
 				log.Printf("native-remote: WebRTC WriteSample failed (sid=%s): %v", p.sid, err)
 				go p.Close()
