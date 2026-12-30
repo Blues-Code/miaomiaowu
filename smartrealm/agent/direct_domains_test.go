@@ -151,6 +151,9 @@ func TestNetworkLockSparesWhitelistAndDomesticHosts(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newLockFixture(t, tc.cfg)
+			// 切断后会在后台写入固定出口名单。这里只验证是否切断，写入另有测试；
+			// 把次数设为已用完，避免后台写文件与临时目录清理撞在一起。
+			f.mgr.autoHealedCount = 24
 			closed := f.enforce(tc.conn)
 			if (closed == 1) != tc.severed || f.deleted["git"] != tc.severed {
 				t.Fatalf("切断=%v，期望 %v", f.deleted["git"], tc.severed)
@@ -181,6 +184,7 @@ func TestNetworkLockWhitelistCoversOtherGuardApps(t *testing.T) {
 	rules := []AppRouteRule{{Name: "Chrome", Match: "chrome", MatchBy: "name", Policy: "guard"}}
 	in := testConn("in", "DIRECT", "DomainSuffix", "corp.example", "git.corp.example", "chrome", "")
 	out := testConn("out", "SR-FAST", "Match", "", "other.example", "chrome", "")
+	f.mgr.autoHealedCount = 24 // 同上：不在后台写配置
 	f.mgr.enforceNetworkLockOnConns(context.Background(), []mihomoConnItem{in, out}, rules, nil, nil)
 	if f.deleted["in"] || !f.deleted["out"] {
 		t.Fatalf("只应切断白名单以外的连接，实际 %v", f.deleted)
