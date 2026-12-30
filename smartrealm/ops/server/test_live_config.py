@@ -128,7 +128,8 @@ class CloseWait(TestCase):
                               env={'PATH': '/usr/bin:/bin', **env}).returncode
 
     def test_threshold(self):
-        self.assertEqual([self.check(n) for n in (0, 61, 300, 301)], [0, 0, 0, 1])
+        for lang in ('C', 'en_US.UTF-8'):  # 两种环境下 bash 对中文的切分不同
+            self.assertEqual([self.check(n, LC_ALL=lang) for n in (0, 61, 300, 301)], [0, 0, 0, 1])
         self.assertEqual(self.check(10, other=500), 0)  # 只算 Caddy 的
         self.assertEqual(self.check(11, SR_CLOSE_WAIT_MAX='10'), 1)
 
