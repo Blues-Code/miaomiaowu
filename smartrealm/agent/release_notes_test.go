@@ -98,3 +98,48 @@ func TestFetchSignedReleaseNotesVerifiesEd25519(t *testing.T) {
 		t.Fatal("expected tampered release-notes.json to fail Ed25519/SHA256 verification")
 	}
 }
+
+// 发布过程中各镜像可能不同步：清单签名有效但版本不对的来源要跳过，直接从下一个来源下载。
+func TestUpgradeSkipsOriginWithAnotherVersion(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldKey := releaseVerifyPubKeyHex
+	releaseVerifyPubKeyHex = hex.EncodeToString(pub)
+	defer func() { releaseVerifyPubKeyHex = oldKey }()
+
+	const asset = "smartrealm-agent-test"
+	origin := func(version string, hits *int) *httptest.Server {
+		notes := []byte(fmt.Sprintf(`{"schema":1,"releases":[{"version":%q,"title":"t","items":[]}]}`, version))
+		bin := []byte("binary " + version)
+		sums := []byte(fmt.Sprintf("%x  %s\n%x  release-notes.json\n", sha256.Sum256(bin), asset, sha256.Sum256(notes)))
+		files := map[string][]byte{
+			"/agent/SHA256SUMS.txt":     sums,
+			"/agent/SHA256SUMS.txt.sig": []byte(base64.StdEncoding.EncodeToString(ed25519.Sign(priv, sums))),
+			"/agent/release-notes.json": notes,
+			"/agent/" + asset:           bin,
+		}
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/agent/"+asset {
+				*hits++
+			}
+			_, _ = w.Write(files[r.URL.Path])
+		}))
+	}
+	var staleHits, freshHits int
+	stale, fresh := origin("v9.9.8", &staleHits), origin("v9.9.9", &freshHits)
+	defer stale.Close()
+	defer fresh.Close()
+
+	got, err := downloadVerifiedReleaseAsset(context.Background(), []string{stale.URL, fresh.URL}, "v9.9.9", asset)
+	if err != nil || string(got.Data) != "binary v9.9.9" {
+		t.Fatalf("应改从第二个来源下载，得到 %q，err=%v", got.Data, err)
+	}
+	if staleHits != 0 || freshHits != 1 {
+		t.Fatalf("旧来源的安装包不该下载：旧 %d 次，新 %d 次", staleHits, freshHits)
+	}
+	if _, err := downloadVerifiedReleaseAsset(context.Background(), []string{stale.URL}, "v9.9.9", asset); err == nil {
+		t.Fatal("只有旧版本来源时应报错")
+	}
+}

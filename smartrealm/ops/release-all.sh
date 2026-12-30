@@ -5,10 +5,11 @@
 # 2. Run Go unit tests & agent-ui TypeScript/Vite build
 # 3. Cross-compile 5 platform binaries & package signed macOS DMGs + Windows Setup.exe
 # 4. Generate SHA256SUMS.txt + offline Ed25519 signature & verify against embedded pubkey
-# 5. Atomic publish to primary VPS (/srv/smartrealm-releases + agent_publish + /srv/smartrealm-agent symlink + /srv/smartrealm-core installers);
+# 5. Atomic sync hot-update bundle + installers to CN mirror (when SR_CN_SSH_HOST is set). Runs before the primary
+#    announces the version, because clients download from the mirror first
+# 6. Atomic publish to primary VPS (/srv/smartrealm-releases + agent_publish + /srv/smartrealm-agent symlink + /srv/smartrealm-core installers);
 #    the replaced copy of the same version is kept as /srv/smartrealm-releases/.prev-<version>
-# 6. Auto-prune old releases on primary VPS (keeps KEEP_RELEASES newest + active/previous) to prevent disk exhaustion
-# 7. Atomic sync hot-update bundle + installers to CN mirror (when SR_CN_SSH_HOST is set)
+# 7. Auto-prune old releases on primary VPS (keeps KEEP_RELEASES newest + active/previous) to prevent disk exhaustion
 # 8. End-to-end live HTTPS verification on both mirrors
 #
 # Example:
@@ -74,14 +75,6 @@ if tar --help 2>&1 | grep -q -- '--no-mac-metadata'; then
   TAR_CREATE_FLAGS+=(--no-mac-metadata)
 fi
 
-echo "=== [5/7] Publish $VERSION + installers to primary ($SSH_HOST) & prune old releases (keep $KEEP_RELEASES) ==="
-# release_publish.py verifies the upload before touching the live version and restores it if anything fails.
-PUBLISHER="$(base64 < "$SCRIPT_DIR/server/release_publish.py" | tr -d '\n')"
-(
-  cd "$DIST_DIR"
-  COPYFILE_DISABLE=1 tar "${TAR_CREATE_FLAGS[@]}" -czf - smartrealm-agent-* smartrealm-app-darwin-*.tar.gz install.sh install.ps1 upgrade.sh upgrade.ps1 release-notes.json SHA256SUMS.txt SHA256SUMS.txt.sig
-) | ssh -T "$SSH_HOST" "python3 -c \"import base64;exec(base64.b64decode('$PUBLISHER'))\" '$VERSION' --actor '$PUBLISH_ACTOR' --keep '$KEEP_RELEASES'"
-
 # Unpack next to the live files and rename into place, so an interrupted upload never leaves a truncated installer.
 INSTALL_CORE_APPS='install -d -m 755 /srv/smartrealm-core
   rm -rf /srv/smartrealm-core/.upload
@@ -92,17 +85,10 @@ INSTALL_CORE_APPS='install -d -m 755 /srv/smartrealm-core
   mv -f /srv/smartrealm-core/.upload/* /srv/smartrealm-core/
   rmdir /srv/smartrealm-core/.upload'
 
-# Sync desktop DMG & Windows Setup installers to primary /srv/smartrealm-core
-(
-  cd "$APPS_DIR"
-  COPYFILE_DISABLE=1 tar "${TAR_CREATE_FLAGS[@]}" -czf - CloudRealm-macOS-arm64.dmg CloudRealm-macOS-amd64.dmg CloudRealm-Windows-x64-Setup.exe CloudRealm-Windows-x64.exe
-) | ssh -T "$SSH_HOST" "set -eu
-  $INSTALL_CORE_APPS
-  chown -R caddy:caddy /srv/smartrealm-core 2>/dev/null || true
-"
-
+# 国内镜像必须先于主站更新：主站一公布新版本，客户端就会优先从镜像下载，
+# 顺序反过来会让它们在同步完成前拿到旧包。镜像同步失败时脚本在此停下，主站仍是旧版本。
 if [ -n "$CN_SSH_HOST" ]; then
-  echo "=== [6/7] Sync $VERSION + installers to CN mirror ($CN_SSH_HOST) ==="
+  echo "=== [5/7] Sync $VERSION + installers to CN mirror ($CN_SSH_HOST) ==="
   ssh_tar_retry() {
     local src_dir="$1"
     local remote_cmd="$2"
@@ -141,8 +127,25 @@ if [ -n "$CN_SSH_HOST" ]; then
     chown -R caddy:caddy /srv/smartrealm-core 2>/dev/null || true
   " CloudRealm-macOS-arm64.dmg CloudRealm-macOS-amd64.dmg CloudRealm-Windows-x64-Setup.exe CloudRealm-Windows-x64.exe
 else
-  echo "=== [6/7] Skipping CN mirror (SR_CN_SSH_HOST not set) ==="
+  echo "=== [5/7] Skipping CN mirror (SR_CN_SSH_HOST not set) ==="
 fi
+
+echo "=== [6/7] Publish $VERSION + installers to primary ($SSH_HOST) & prune old releases (keep $KEEP_RELEASES) ==="
+# release_publish.py verifies the upload before touching the live version and restores it if anything fails.
+PUBLISHER="$(base64 < "$SCRIPT_DIR/server/release_publish.py" | tr -d '\n')"
+(
+  cd "$DIST_DIR"
+  COPYFILE_DISABLE=1 tar "${TAR_CREATE_FLAGS[@]}" -czf - smartrealm-agent-* smartrealm-app-darwin-*.tar.gz install.sh install.ps1 upgrade.sh upgrade.ps1 release-notes.json SHA256SUMS.txt SHA256SUMS.txt.sig
+) | ssh -T "$SSH_HOST" "python3 -c \"import base64;exec(base64.b64decode('$PUBLISHER'))\" '$VERSION' --actor '$PUBLISH_ACTOR' --keep '$KEEP_RELEASES'"
+
+# Sync desktop DMG & Windows Setup installers to primary /srv/smartrealm-core
+(
+  cd "$APPS_DIR"
+  COPYFILE_DISABLE=1 tar "${TAR_CREATE_FLAGS[@]}" -czf - CloudRealm-macOS-arm64.dmg CloudRealm-macOS-amd64.dmg CloudRealm-Windows-x64-Setup.exe CloudRealm-Windows-x64.exe
+) | ssh -T "$SSH_HOST" "set -eu
+  $INSTALL_CORE_APPS
+  chown -R caddy:caddy /srv/smartrealm-core 2>/dev/null || true
+"
 
 echo "=== [7/7] Live HTTPS verification ==="
 curl -fsS "${SITE_ORIGIN%/}/agent/release-notes.json" | python3 -c "import sys,json; v=json.load(sys.stdin)['releases'][0]['version']; print('PRIMARY_LIVE:', v); assert v=='$VERSION', f'expected $VERSION got {v}'"

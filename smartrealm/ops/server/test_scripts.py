@@ -359,5 +359,15 @@ cp "$p" "$d/"
         self.assertEqual((self.root / 'main/srv/smartrealm-core/SHA256SUMS.txt').read_bytes(), before)
 
 
+class ReleaseOrder(TestCase):
+    def test_mirror_is_ready_before_the_primary_announces(self):
+        """客户端优先从国内镜像下载，主站先公布会让它们拿到旧包。"""
+        text = (HERE.parent / 'release-all.sh').read_text(encoding='utf-8')
+        mirror = text.index('ssh_tar_retry "$DIST_DIR"')
+        primary = text.index('python3 -c \\"import base64;exec')
+        self.assertLess(mirror, primary)
+        self.assertLess(primary, text.index('Live HTTPS verification'))
+
+
 if __name__ == '__main__':
     main()

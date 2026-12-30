@@ -1911,6 +1911,25 @@ type releaseAsset struct {
 	Host       string
 }
 
+// checkOriginVersion 用签名清单核对 release-notes.json，并确认其中最新版本就是要安装的版本。
+func checkOriginVersion(sums []byte, sig string, notes []byte, want string) error {
+	if err := verifyReleaseArtifactWithPubKey(releaseVerifyPubKeyHex, sums, sig, "release-notes.json", notes); err != nil {
+		return err
+	}
+	list, err := parseReleaseNotesJSON(notes)
+	if err != nil {
+		return err
+	}
+	if len(list) == 0 || list[0].Version != want {
+		got := "未知"
+		if len(list) > 0 {
+			got = list[0].Version
+		}
+		return fmt.Errorf("该来源当前是 %s，不是 %s", got, want)
+	}
+	return nil
+}
+
 func downloadVerifiedReleaseAsset(ctx context.Context, origins []string, targetVersion string, assetName string) (releaseAsset, error) {
 	if len(origins) == 0 {
 		return releaseAsset{}, errors.New("未配置发布服务器地址")
@@ -2044,6 +2063,19 @@ func downloadVerifiedReleaseAsset(ctx context.Context, origins []string, targetV
 		if err := verifyReleaseSignatureWithPubKey(releaseVerifyPubKeyHex, sumRaw, string(sigRaw)); err != nil {
 			lastErr = err
 			continue
+		}
+		// 清单里签过名的更新日志写着这个来源当前的版本。发布期间各镜像可能不同步，
+		// 版本不符就换下一个来源，避免下载完几十 MB 才在自检时发现是旧包、再等十分钟重试。
+		if bytes.Contains(sumRaw, []byte("release-notes.json")) {
+			notes, err := fetch(base+"release-notes.json", maxReleaseNotesBytes, false)
+			if err == nil {
+				err = checkOriginVersion(sumRaw, string(sigRaw), notes, targetVersion)
+			}
+			if err != nil {
+				lastErr = fmt.Errorf("%s: %w", srcHost, err)
+				log.Printf("hot-upgrade: skip origin %v", lastErr)
+				continue
+			}
 		}
 		binBytes, err := fetch(base+assetName, 64<<20, true)
 		if err != nil {
