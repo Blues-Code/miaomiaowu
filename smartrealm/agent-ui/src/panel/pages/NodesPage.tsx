@@ -90,6 +90,7 @@ export function NodesPage({
   const activeKind = profiles?.activeKind || 'smartrealm';
   const isCustom = activeKind === 'custom';
   const activeId = profiles?.activeId || 'smartrealm';
+  const localOnly = !!profiles?.localOnly;
   const profileList = profiles?.profiles || [
     { id: 'smartrealm', name: '灵域官方订阅', kind: 'smartrealm' },
   ];
@@ -284,8 +285,8 @@ export function NodesPage({
       {isCustom ? (
         <div className="prof-bar-note">
           <span>
-            当前运行外部订阅（原样配置，零规则注入、零云端上报）；<b>本地代理接管、节点切换与本机测速</b>正常可用，
-            <b>安全加固 / 异地组网 / 远程控制</b>已自动停用。
+            当前使用外部订阅，不向灵域上报数据；<b>本地代理接管、节点切换与本机测速</b>正常可用，
+            分流和家宽锁定在<b>安全</b>页开启。
           </span>
           {availGroups.length > 1 ? (
             <div className="prof-group-sel">
@@ -321,6 +322,8 @@ export function NodesPage({
           <div className="empty-title">
             {srSyncing
               ? '正在自动拉取账号订阅…'
+              : localOnly && !profileList.length
+                ? '先导入你自己的订阅'
               : srMissing
                 ? '当前账号暂未分配灵域订阅'
                 : '代理服务未开启'}
@@ -328,15 +331,17 @@ export function NodesPage({
           <div className="empty-sub">
             {srSyncing
               ? '检测到本机暂无可用节点，客户端正在后台自动拉取您账号绑定的灵域订阅配置…'
+              : localOnly && !profileList.length
+                ? '支持 Clash / Mihomo 的订阅链接、配置文件和粘贴内容，导入后就能选线路、设分流规则。内容只保存在这台电脑上。'
               : srMissing
                 ? '后台会持续自动检测并在分配订阅后自动拉取。你也可以直接点击上方「导入外部订阅」作为纯本地代理使用（不受灵域管控）。'
                 : '开启内置加速引擎后，自动加载当前订阅全部节点并支持一键测速与秒切。'}
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
-            <button type="button" className="btn btn-primary" onClick={() => onAction('startCore', '正在拉取订阅并启动内置引擎…')}>
+            {localOnly && !profileList.length ? null : <button type="button" className="btn btn-primary" onClick={() => onAction('startCore', '正在拉取订阅并启动内置引擎…')}>
               {srMissing ? '重新检测并拉取灵域订阅' : '一键开启加速'}
-            </button>
-            <button type="button" className="btn" onClick={onOpenImportProfile}>
+            </button>}
+            <button type="button" className={localOnly && !profileList.length ? 'btn btn-primary' : 'btn'} onClick={onOpenImportProfile}>
               导入外部订阅
             </button>
           </div>

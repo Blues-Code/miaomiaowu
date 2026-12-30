@@ -497,13 +497,13 @@ export function OverviewPage({
           <div className="home-list">
             {!remoteAllowed && !meshAllowed ? (
               <div className="home-empty-hint">
-                非灵域订阅下官方组网与远控已停用 ·{' '}
+                {prof?.localOnly ? '本地使用时没有官方组网与远控' : '非灵域订阅下官方组网与远控已停用'} ·{' '}
                 <button type="button" className="link-btn" onClick={onOpenSelfHostedRemote}>
                   配置自建中转
                 </button>
                 {' / '}
                 <button type="button" className="link-btn" onClick={onSwitchSmartRealm}>
-                  切回灵域订阅
+                  {prof?.localOnly ? '登录灵域账号' : '切回灵域订阅'}
                 </button>
               </div>
             ) : !m.running ? (

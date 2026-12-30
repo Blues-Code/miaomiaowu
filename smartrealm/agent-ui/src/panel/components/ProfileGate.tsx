@@ -95,7 +95,9 @@ export function SubscriptionCapabilityMatrix({
             ) : null}
           </div>
           <div className="prof-cap-sub">
-            {isCustom
+            {profiles?.localOnly
+              ? '本地使用模式：订阅、规则和设置都只在这台电脑上，不连接灵域服务器。需要远控或组网时，可以填自己的服务器，或登录灵域账号。'
+              : isCustom
               ? '当前处于「非灵域管控 · 纯本地代理模式」：完全按外部订阅原样运行，不注入灵域规则、不上报数据、零占用灵域服务器资源。如需远控或组网，可切回灵域订阅或配置自己的私有中转/Headscale。'
               : '绑定账号尚未分配有效灵域订阅（后台仍在自动检测拉取）。可导入外部订阅做纯本地代理，或配置自建中转/Headscale 独立玩远控与组网。'}
           </div>
@@ -108,7 +110,7 @@ export function SubscriptionCapabilityMatrix({
               disabled={switching}
               onClick={onSwitchSmartRealm}
             >
-              {switching ? '切换中…' : srReady ? '切回灵域官方订阅' : '尝试拉取灵域订阅'}
+              {switching ? '切换中…' : profiles?.localOnly ? '登录灵域账号' : srReady ? '切回灵域官方订阅' : '尝试拉取灵域订阅'}
             </button>
           ) : null}
           {onConfigSelfHostedRemote ? (
@@ -200,7 +202,7 @@ export function SmartRealmFeatureLockCard({
           </svg>
         </div>
         <div className="prof-lock-title">
-          {featureName}已停用（{isCustom ? `当前使用外部订阅：${profiles?.activeName || '自定义'}` : '账号暂未分配灵域订阅'}）
+          {featureName}已停用（{profiles?.localOnly ? '本地使用，未连接灵域服务器' : isCustom ? `当前使用外部订阅：${profiles?.activeName || '自定义'}` : '账号暂未分配灵域订阅'}）
         </div>
         <div className="prof-lock-desc">{resourceNote}</div>
 
@@ -231,7 +233,7 @@ export function SmartRealmFeatureLockCard({
             disabled={switching}
             onClick={onSwitchSmartRealm}
           >
-            {switching ? '正在切换…' : srReady ? '切回灵域官方订阅' : '重新拉取灵域官方订阅'}
+            {switching ? '正在切换…' : profiles?.localOnly ? '登录灵域账号' : srReady ? '切回灵域官方订阅' : '重新拉取灵域官方订阅'}
           </button>
           <button type="button" className="btn" onClick={onGoNodes}>
             管理订阅源

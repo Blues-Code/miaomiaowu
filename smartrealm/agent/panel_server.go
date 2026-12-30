@@ -178,6 +178,7 @@ type trayCallbacks struct {
 	AutoOpenPanel       bool
 	NeedsEnroll         func() bool
 	OnEnroll            func(token, label, server string) error
+	OnUseLocal          func() error // 首次打开时选择“本地使用”
 	OnLoginEnroll       func(req loginEnrollRequest) (loginEnrollResult, error) // 账号密码登录并激活
 	OnMeasure           func()
 	OnAll               func()
@@ -3152,6 +3153,25 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		}
 		w.Header().Set("Content-Type", "application/json")
 		if err := cb.OnEnroll(req.Token, req.Label, req.Server); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	})
+
+	// 首次打开时选择不登录、只在本机使用，见 local_mode.go。
+	mux.HandleFunc("/api/use-local", func(w http.ResponseWriter, r *http.Request) {
+		if !checkTok(r) || r.Method != http.MethodPost {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		err := errors.New("当前不能切换到本地使用")
+		if cb.OnUseLocal != nil {
+			err = cb.OnUseLocal()
+		}
+		if err != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
 			return

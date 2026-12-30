@@ -140,6 +140,7 @@ func enrollInProcess(ctx context.Context, server, token, label, cfgPath string) 
 		ProxyGroup:     "SmartRealm",
 		ManagedEnabled: !hasExternalSR,
 	}
+	cfg = keepLocalSettings(cfgPath, cfg)
 	if err := saveConfig(cfgPath, cfg); err != nil {
 		return nil, fmt.Errorf("保存本地配置失败: %w", err)
 	}

@@ -1,0 +1,144 @@
+package main
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// 本地使用模式：不登记、不登录，也不连我们的服务器，用户自己导入订阅。
+//
+// 实现方式是把服务器地址清空，而不是在每个联网的地方加判断：遥测、更新检查、内核下载、组网、远控都从
+// cnEntryOrigin / siteOrigin / cfg.Server 取地址，没有地址就无处可连，以后新增的联网代码也不会漏掉。
+// 用户之后主动登录时才用回保存下来的地址。自建的中转和 Headscale 有各自的地址，不受影响。
+
+// officialOrigins 是编译期写入的地址，只给“从本地模式登录”用。
+type officialOrigins struct{ cnEntry, site string }
+
+var errLocalOnly = errors.New("本地使用模式不连接灵域服务器")
+
+// errLocalNoSubscription：本地模式没有官方订阅可拉，要用户自己导入。
+var errLocalNoSubscription = errors.New("还没有订阅，请先到「线路」页导入你自己的订阅")
+
+// enterLocalMode 清空服务器地址并返回原值。必须在启动任何后台任务之前调用。
+func enterLocalMode() officialOrigins {
+	o := officialOrigins{cnEntry: cnEntryOrigin, site: siteOrigin}
+	cnEntryOrigin, siteOrigin = "", ""
+	return o
+}
+
+// newLocalConfig 生成本地模式的设置。设备 ID 和密钥是随机的，只用于本机和用户自建的服务，不代表任何账号。
+func newLocalConfig() (*AgentConfig, error) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	id := sha256.Sum256(pub)
+	return &AgentConfig{
+		LocalOnly:  true,
+		DeviceID:   hex.EncodeToString(id[:]),
+		Label:      detectComputerName(),
+		PrivateKey: base64.StdEncoding.EncodeToString(priv),
+		ProxyGroup: localExitGroup,
+	}, nil
+}
+
+// createLocalConfig 首次选择“本地使用”时写设置。已有可用设置时不动它，免得覆盖登记信息和订阅。
+func createLocalConfig(cfgPath string) error {
+	if _, err := loadConfig(cfgPath); err == nil {
+		return errors.New("本机已经设置过，不需要重新选择")
+	}
+	cfg, err := newLocalConfig()
+	if err != nil {
+		return err
+	}
+	if err := saveConfig(cfgPath, cfg); err != nil {
+		return fmt.Errorf("保存本地配置失败: %w", err)
+	}
+	log.Printf("local-mode: 已启用本地使用，不连接服务器")
+	return nil
+}
+
+// keepLocalSettings 从本地模式登录后，保留用户原来的订阅、规则和自建服务器设置，只换上登记得到的身份。
+func keepLocalSettings(cfgPath string, enrolled *AgentConfig) *AgentConfig {
+	old, err := loadConfig(cfgPath)
+	if err != nil || !old.LocalOnly {
+		return enrolled
+	}
+	merged := *old
+	merged.LocalOnly = false
+	merged.ReportInterval = enrolled.ReportInterval
+	merged.Server, merged.DeviceID, merged.FID = enrolled.Server, enrolled.DeviceID, enrolled.FID
+	merged.Label, merged.PrivateKey = enrolled.Label, enrolled.PrivateKey
+	merged.ClashAPI, merged.ProxyGroup = enrolled.ClashAPI, enrolled.ProxyGroup
+	merged.ManagedEnabled = enrolled.ManagedEnabled
+	merged.ActiveProfileID = "" // 登录就是为了用账号里的线路；自己导入的订阅还在列表里
+	return &merged
+}
+
+// restartSelf 启动一个新进程接手，等当前进程退出后再初始化。
+func restartSelf(cfgPath string, args ...string) {
+	exe, err := os.Executable()
+	if err != nil || exe == "" {
+		return
+	}
+	c := exec.Command(exe, append([]string{"run", "--config", cfgPath, "--wait-pid", strconv.Itoa(os.Getpid())}, args...)...)
+	hideSubprocessWindow(c)
+	if err := c.Start(); err != nil {
+		log.Printf("restart: %v", err)
+	}
+}
+
+// bundledCoreDirs 是安装包自带内核的位置：程序同目录，或 macOS 应用包的 Resources。
+// 里面的文件与服务器上的 /agent/core/ 相同，同样要通过发布签名校验，放错或被改过的不会安装。
+func bundledCoreDirs() []string {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil
+	}
+	if p, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = p
+	}
+	dir := filepath.Dir(exe)
+	var out []string
+	for _, d := range []string{filepath.Join(dir, "core-bundle"), filepath.Join(filepath.Dir(dir), "Resources", "core-bundle")} {
+		if st, err := os.Stat(filepath.Join(d, coreReleaseName)); err == nil && !st.IsDir() {
+			out = append(out, bundledCorePrefix+d+string(filepath.Separator))
+		}
+	}
+	return out
+}
+
+// bundledCorePrefix 标记下载来源是本机目录。
+const bundledCorePrefix = "bundle:"
+
+// readBundledCoreFile 读安装包自带的文件；不是本机来源时 ok 为 false。
+func readBundledCoreFile(url string, maxBytes int64) (raw []byte, ok bool, err error) {
+	path, ok := strings.CutPrefix(url, bundledCorePrefix)
+	if !ok {
+		return nil, false, nil
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		return nil, true, err
+	}
+	if st.Size() == 0 || st.Size() > maxBytes {
+		return nil, true, errors.New("文件大小异常")
+	}
+	raw, err = os.ReadFile(path)
+	return raw, true, err
+}
+
+// localModeRestartDelay 给界面留出收到成功响应的时间。
+const localModeRestartDelay = 300 * time.Millisecond

@@ -373,6 +373,8 @@ export interface LocalExitSetting {
 }
 
 export interface ProfilesSnapshot {
+  /** 本地使用模式：没有登记，也不连灵域服务器。 */
+  localOnly?: boolean;
   activeId: string;
   activeKind: 'smartrealm' | 'custom' | string;
   activeName: string;

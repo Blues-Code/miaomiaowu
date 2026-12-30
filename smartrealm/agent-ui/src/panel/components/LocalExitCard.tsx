@@ -148,7 +148,7 @@ export function LocalExitCard({ profiles, onChanged, onToast, onSwitchSmartRealm
           </button>
         ) : onSwitchSmartRealm ? (
           <button type="button" className="btn" onClick={onSwitchSmartRealm} disabled={switching || busy}>
-            {switching ? '正在切换…' : '切回灵域官方订阅'}
+            {switching ? '正在切换…' : profiles?.localOnly ? '登录灵域账号' : '切回灵域官方订阅'}
           </button>
         ) : null}
       </div>

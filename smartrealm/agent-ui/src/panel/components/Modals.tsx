@@ -712,6 +712,8 @@ export function UnbindModal({ open, onClose, onToast }: UnbindModalProps) {
 /* ==================== First-Run Activation Overlay ==================== */
 
 interface EnrollOverlayProps {
+  /** 从本地模式主动登录时可以关掉；首次打开时没有这一项。 */
+  onClose?: () => void;
   open: boolean;
   onEnrolled: () => void;
   onToast: (msg: string, isErr?: boolean) => void;
@@ -728,7 +730,7 @@ const ENROLL_CLASSES: EnrollFormClasses = {
   error: 'enroll-err',
 };
 
-export function EnrollOverlay({ open, onEnrolled, onToast }: EnrollOverlayProps) {
+export function EnrollOverlay({ open, onEnrolled, onToast, onClose }: EnrollOverlayProps) {
   if (!open) return null;
   return (
     <div className="enroll-overlay open">
@@ -748,7 +750,13 @@ export function EnrollOverlay({ open, onEnrolled, onToast }: EnrollOverlayProps)
             onToast('登录成功，正在准备线路…');
             setTimeout(onEnrolled, 1200);
           }}
+          onUseLocal={onClose ? undefined : () => onToast('正在打开…')}
         />
+        {onClose ? (
+          <button type="button" className="link-btn enroll-back" onClick={onClose}>
+            先不登录
+          </button>
+        ) : null}
       </div>
     </div>
   );

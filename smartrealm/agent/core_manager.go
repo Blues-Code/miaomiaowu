@@ -1163,6 +1163,9 @@ func (m *CoreManager) FetchSubscriptionURL(ctx context.Context) (string, error) 
 // SyncSubscription downloads the Clash/Mihomo YAML and writes config.yaml with managed controller/port/TUN settings.
 // Retries across domestic + primary origins (and built-in proxy if running) so transient 502s or v2rayN teardown resets never break sync.
 func (m *CoreManager) SyncSubscription(ctx context.Context, overrideURL string) error {
+	if m.cfg.LocalOnly {
+		return errLocalNoSubscription
+	}
 	subURL := strings.TrimSpace(overrideURL)
 	if subURL == "" {
 		var err error

@@ -425,6 +425,7 @@ type AgentConfig struct {
 	ReportInterval         int `json:"reportInterval,omitempty"`
 	transport              *http.Transport
 	runtimeSecret          string
+	LocalOnly              bool   `json:"localOnly,omitempty"` // 本地使用：不登记、不连我们的服务器，见 local_mode.go
 	Server                 string `json:"server"`
 	DeviceID               string `json:"deviceId"`
 	FID                    string `json:"fid"`
@@ -626,7 +627,7 @@ func loadConfig(path string) (*AgentConfig, error) {
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return nil, err
 	}
-	if cfg.Server == "" || cfg.DeviceID == "" || cfg.PrivateKey == "" {
+	if (cfg.Server == "" && !cfg.LocalOnly) || cfg.DeviceID == "" || cfg.PrivateKey == "" {
 		return nil, errors.New("incomplete agent config; run `smartrealm-agent enroll` first")
 	}
 	if cfg.ProxyGroup == "" {
@@ -702,6 +703,9 @@ func (c *AgentConfig) overviewURL() string {
 }
 
 func (c *AgentConfig) signedPost(ctx context.Context, payload map[string]any, timeout time.Duration) ([]byte, int, error) {
+	if c.LocalOnly {
+		return nil, 0, errLocalOnly
+	}
 	priv, err := c.privKey()
 	if err != nil {
 		return nil, 0, err
@@ -2391,6 +2395,7 @@ func cmdRunWithMode(args []string, interactiveLaunch bool) error {
 	headless := fs.Bool("headless", false, "Run without desktop system tray icon")
 	showPanel := fs.Bool("show", false, "Open main desktop panel window on startup")
 	waitPID := fs.Int("wait-pid", 0, "Wait for previous process PID to exit before startup")
+	local := fs.Bool("local", false, "First run: use this computer locally without signing in or contacting any server")
 	_ = fs.Parse(args)
 
 	if *waitPID > 0 {
@@ -2419,6 +2424,12 @@ func cmdRunWithMode(args []string, interactiveLaunch bool) error {
 	}
 
 	cfg, err := loadConfig(*cfgPath)
+	if err != nil && *local {
+		if err := createLocalConfig(*cfgPath); err != nil {
+			return err
+		}
+		cfg, err = loadConfig(*cfgPath)
+	}
 	if err != nil {
 		if *headless {
 			return err
@@ -2436,6 +2447,7 @@ func cmdRunWithOnboarding(cfgPath string, interval time.Duration, headless bool)
 	var enrolledMu sync.Mutex
 	var enrolledCfg *AgentConfig
 	enrolledCh := make(chan *AgentConfig, 1)
+	localCh := make(chan struct{}, 1)
 
 	defaultSrv := defaultActivationServer()
 	webSrv := strings.TrimRight(strings.TrimSpace(siteOrigin), "/")
@@ -2468,6 +2480,17 @@ func cmdRunWithOnboarding(cfgPath string, interval time.Duration, headless bool)
 			return enrolledCfg == nil
 		},
 		OnEnroll: enroll,
+		OnUseLocal: func() error {
+			if err := createLocalConfig(cfgPath); err != nil {
+				return err
+			}
+			registerLoginAutostart()
+			select {
+			case localCh <- struct{}{}:
+			default:
+			}
+			return nil
+		},
 		OnLoginEnroll: func(req loginEnrollRequest) (loginEnrollResult, error) {
 			return loginer.submit(ctx, req)
 		},
@@ -2475,6 +2498,10 @@ func cmdRunWithOnboarding(cfgPath string, interval time.Duration, headless bool)
 		select {
 		case <-ctx.Done():
 			return
+		case <-localCh:
+			time.Sleep(localModeRestartDelay)
+			restartSelf(cfgPath, "--show") // 本地模式接下来要导入订阅，直接打开主窗口
+			stop()
 		case <-enrolledCh:
 			// Spawn fresh active SmartRealm process cleanly (macOS Cocoa NSApp cannot be run twice in one PID)
 			time.Sleep(300 * time.Millisecond)
@@ -2529,6 +2556,11 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		activeClashMu.Unlock()
 	}
 
+	var official officialOrigins
+	if cfg.LocalOnly {
+		official = enterLocalMode()
+		log.Printf("local-mode: 本地使用，不连接服务器")
+	}
 	coreMgr := newCoreManager(*cfgPath, cfg)
 	coreMgr.AdoptIfRunning(ctx)
 	coreMgr.StartExitGuardLoop(ctx)
@@ -2651,6 +2683,9 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		return cachedLatestVer
 	}
 	checkLatestVerNow := func(cctx context.Context) (string, bool, error) {
+		if cfg.LocalOnly {
+			return "v" + agentVersion, false, errors.New("本地使用模式不联网检查更新，新版本请到你下载安装包的地方获取")
+		}
 		host := detectComputerName()
 		if host == "" {
 			host = runtime.GOOS + "-" + runtime.GOARCH
@@ -2940,8 +2975,37 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 	})
 	setAppTerminateHook(quitCleanup)
 
+	// 本地模式下用户主动登录：登记成功后换上新身份并重启，自己导入的订阅和规则都保留。
+	var localEnroll func(token, label, server string) error
+	var localLogin func(req loginEnrollRequest) (loginEnrollResult, error)
+	if cfg.LocalOnly {
+		localEnroll = func(token, label, server string) error {
+			if server == "" {
+				server = official.cnEntry
+			}
+			if server == "" {
+				server = official.site
+			}
+			next, err := enrollInProcess(ctx, server, token, label, *cfgPath)
+			if err != nil {
+				return err
+			}
+			// 退出过程中还会保存设置，内存里也要换成新身份，否则会把刚登记的覆盖掉。
+			coreMgr.mu.Lock()
+			*cfg = *next
+			coreMgr.mu.Unlock()
+			restartSelf(*cfgPath, "--show")
+			time.AfterFunc(localModeRestartDelay, stop)
+			return nil
+		}
+		loginer := newLoginEnroller(official.site, func(token, label string) error { return localEnroll(token, label, "") })
+		localLogin = func(req loginEnrollRequest) (loginEnrollResult, error) { return loginer.submit(ctx, req) }
+	}
+
 	runWithTray(ctx, stop, *headless, cfg.Server, trayCallbacks{
 		AutoOpenPanel: interactiveLaunch,
+		OnEnroll:      localEnroll,
+		OnLoginEnroll: localLogin,
 		OnMeasure: func() {
 			trayActionMu.RLock()
 			fn := trayMeasureFn
@@ -4142,7 +4206,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			if coreMgr.IsRunning() && clashControllerAlive(ctx, coreMgr.ControllerURL(), coreMgr.ControllerSecret()) {
 				apiBase = coreMgr.ControllerURL()
 				isBuiltin = true
-			} else if !isCustomMode {
+			} else if !isCustomMode && !cfg.LocalOnly {
 				// Only adopt an external Clash/v2rayN controller if it actually serves a SmartRealm group;
 				// never interfere with third-party proxy apps running unrelated external subscriptions!
 				if extAPI := findActiveClashAPI(ctx, cfg.ClashAPI, cfg.ClashSecret); extAPI != "" {
@@ -4176,6 +4240,15 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 							isBuiltin = true
 						}
 					}
+				}
+			}
+			// 外部订阅同样要在开机后自动恢复：上次是开着的（用户主动关闭会清掉 ManagedEnabled）就启动，失败每 30 秒重试。
+			if apiBase == "" && isCustomMode && cfg.ManagedEnabled && (lastAutoPullAt.IsZero() || time.Since(lastAutoPullAt) >= 30*time.Second) {
+				lastAutoPullAt = time.Now()
+				if err := coreMgr.Start(ctx); err != nil {
+					log.Printf("core: 恢复外部订阅的代理失败，稍后重试: %v", err)
+				} else {
+					continue
 				}
 			}
 			if apiBase == "" {

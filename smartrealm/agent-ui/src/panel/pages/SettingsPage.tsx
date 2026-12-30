@@ -78,12 +78,12 @@ export function SettingsPage({
           <div className="set-row">
             <div>
               <div className="set-row-title">
-                {m.account ? `当前绑定账号：@${m.account}` : '当前设备已绑定灵域账号'}
+                {state?.profiles?.localOnly ? '本地使用，没有登录账号' : m.account ? `当前绑定账号：@${m.account}` : '当前设备已绑定灵域账号'}
               </div>
-              <div className="set-row-sub">{acctSub}</div>
+              <div className="set-row-sub">{state?.profiles?.localOnly ? '订阅、规则和设置只在这台电脑上，不连接灵域服务器' : acctSub}</div>
             </div>
-            <button className="btn btn-sm btn-danger-soft" type="button" onClick={onOpenUnbindModal}>
-              切换账号 / 解绑
+            <button className={state?.profiles?.localOnly ? 'btn btn-sm' : 'btn btn-sm btn-danger-soft'} type="button" onClick={onOpenUnbindModal}>
+              {state?.profiles?.localOnly ? '登录灵域账号' : '切换账号 / 解绑'}
             </button>
           </div>
         </div>

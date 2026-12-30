@@ -25,6 +25,8 @@ export interface EnrollFormClasses {
 interface Props {
   classes: EnrollFormClasses;
   onEnrolled: () => void;
+  /** 首次打开时提供“不登录，直接使用”；已经在本地模式里主动登录时不传。 */
+  onUseLocal?: () => void;
 }
 
 const STEP_TEXT: Record<Step, { submit: string; busy: string; back: string }> = {
@@ -35,7 +37,7 @@ const STEP_TEXT: Record<Step, { submit: string; busy: string; back: string }> = 
 };
 
 /** 首次使用：默认用后台账号密码登录，激活码留作备用（管理员替别人接入电脑时用）。 */
-export function LoginEnrollForm({ classes: c, onEnrolled }: Props) {
+export function LoginEnrollForm({ classes: c, onEnrolled, onUseLocal }: Props) {
   const [step, setStep] = useState<Step>('login');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -107,6 +109,19 @@ export function LoginEnrollForm({ classes: c, onEnrolled }: Props) {
     }
   }
 
+  /** 不登录：只在本机使用，之后自己导入订阅。成功后客户端会重新打开。 */
+  async function useLocal() {
+    setErr('');
+    setBusy(true);
+    try {
+      await apiPost('/api/use-local', {});
+      onUseLocal?.();
+    } catch (ex) {
+      setErr(ex instanceof Error ? ex.message : '没有成功，请重试');
+      setBusy(false);
+    }
+  }
+
   /** 左下角的次要操作：登录和激活码互换；走到一半则放弃这次登录。 */
   function goBack() {
     setErr('');
@@ -173,6 +188,12 @@ export function LoginEnrollForm({ classes: c, onEnrolled }: Props) {
       {err ? <div className={c.error} role="alert">{err}</div> : null}
       <button className={c.submit} type="submit" disabled={busy}>{busy ? text.busy : text.submit}</button>
       <button className={c.link} type="button" disabled={busy} onClick={goBack}>{text.back}</button>
+      {onUseLocal && (step === 'login' || step === 'token') ? (
+        <button className="enroll-local" type="button" disabled={busy} onClick={() => void useLocal()}>
+          <b>不登录，直接使用</b>
+          <span>导入自己的订阅，不连接灵域服务器</span>
+        </button>
+      ) : null}
     </form>
   );
 }

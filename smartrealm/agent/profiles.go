@@ -44,6 +44,7 @@ type SubscriptionProfile struct {
 // ProfilesSnapshot describes all available subscriptions, active profile state,
 // and whether SmartRealm server-backed services are currently allowed.
 type ProfilesSnapshot struct {
+	LocalOnly            bool                  `json:"localOnly,omitempty"` // 本地使用模式，见 local_mode.go
 	ActiveID             string                `json:"activeId"`
 	ActiveKind           string                `json:"activeKind"` // "smartrealm" | "custom"
 	ActiveName           string                `json:"activeName"`
@@ -152,7 +153,7 @@ func (m *CoreManager) IsCustomProfileActive() bool {
 // HasSmartRealmSubscription reports whether this device currently has a usable SmartRealm subscription
 // (either already cached on disk / configured URL, or confirmed available by the server).
 func (m *CoreManager) HasSmartRealmSubscription() bool {
-	if m == nil || m.cfg == nil {
+	if m == nil || m.cfg == nil || m.cfg.LocalOnly {
 		return false
 	}
 	m.mu.Lock()
@@ -187,6 +188,9 @@ func (m *CoreManager) SmartRealmServicesAllowed() (bool, string) {
 	}
 	if m.IsCustomProfileActive() {
 		return false, "当前使用外部自定义订阅：该功能依托灵域订阅与服务器资源，已自动停用（零占用灵域服务器）；切回「灵域官方订阅」后立即恢复。"
+	}
+	if m.cfg.LocalOnly {
+		return false, "本地使用模式没有连接灵域服务器：登录灵域账号，或填写你自己的服务器后可用。"
 	}
 	if !m.HasSmartRealmSubscription() {
 		return false, "当前账号尚未分配有效灵域订阅：依托灵域服务器资源的功能暂不可用，待分配订阅后将自动拉取并解锁。"
@@ -597,14 +601,17 @@ func (m *CoreManager) ProfilesSnapshot() ProfilesSnapshot {
 	m.mu.Unlock()
 
 	profiles := make([]SubscriptionProfile, 0, 1+len(customCopy))
-	profiles = append(profiles, SubscriptionProfile{
+	official := SubscriptionProfile{
 		ID:        smartRealmProfileID,
 		Name:      smartRealmProfileName,
 		Kind:      "smartrealm",
 		NodeCount: srNodeCount,
 		UpdatedAt: srUpdatedAt,
 		LastError: srErr,
-	})
+	}
+	if !m.cfg.LocalOnly { // 本地模式没有官方订阅可选
+		profiles = append(profiles, official)
+	}
 	for _, p := range customCopy {
 		p.Kind = "custom"
 		if p.ID == activeID {
@@ -614,6 +621,7 @@ func (m *CoreManager) ProfilesSnapshot() ProfilesSnapshot {
 	}
 
 	return ProfilesSnapshot{
+		LocalOnly:            m.cfg.LocalOnly,
 		ActiveID:             activeID,
 		ActiveKind:           activeKind,
 		ActiveName:           activeName,

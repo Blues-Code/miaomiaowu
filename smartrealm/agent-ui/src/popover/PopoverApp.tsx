@@ -835,7 +835,7 @@ export function PopoverApp() {
           <div className="ob-title">登录灵域</div>
           <div className="ob-sub">用网页后台的账号登录，线路和组网会自动配好</div>
         </div>
-        {s.needsEnroll ? <LoginEnrollForm classes={ENROLL_CLASSES} onEnrolled={onEnrolled} /> : null}
+        {s.needsEnroll ? <LoginEnrollForm classes={ENROLL_CLASSES} onEnrolled={onEnrolled} onUseLocal={() => undefined} /> : null}
         <div
           style={{
             marginTop: 'auto',

@@ -53,10 +53,14 @@ func (m *CoreManager) coreDownloadBases() []string {
 			bases = append(bases, cand)
 		}
 	}
-	return bases
+	// 安装包自带的放在最后：能联网时仍优先用服务器上的新版本。
+	return append(bases, bundledCoreDirs()...)
 }
 
 func fetchCoreFile(ctx context.Context, client *http.Client, url string, maxBytes int64) ([]byte, error) {
+	if raw, ok, err := readBundledCoreFile(url, maxBytes); ok {
+		return raw, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
@@ -83,7 +87,7 @@ func fetchCoreFile(ctx context.Context, client *http.Client, url string, maxByte
 // A server or CDN alone can therefore never choose which engine binary gets installed, and a release older than
 // minSerial is refused although its signature is still valid.
 func fetchSignedCoreManifest(ctx context.Context, client *http.Client, bases []string, minSerial int64) (*signedCoreManifest, error) {
-	lastErr := errors.New("未配置内核下载地址")
+	lastErr := errors.New("本机没有代理内核，请使用自带内核的安装包")
 	for i, b := range bases {
 		sm, err := fetchCoreManifestFrom(ctx, client, b, minSerial)
 		if err == nil {

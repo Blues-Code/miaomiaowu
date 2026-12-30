@@ -94,6 +94,8 @@ export function PanelApp() {
   const [verifyPeer, setVerifyPeer] = useState<PendingRemotePeer | null>(null);
   const [permPassModalOpen, setPermPassModalOpen] = useState(false);
   const [macPermModalOpen, setMacPermModalOpen] = useState(false);
+  /** 本地模式下用户主动要登录 */
+  const [signInOpen, setSignInOpen] = useState(false);
   const [unbindModalOpen, setUnbindModalOpen] = useState(false);
   const [coreUpdateOpen, setCoreUpdateOpen] = useState(false);
   const [importProfileModalOpen, setImportProfileModalOpen] = useState(false);
@@ -1047,6 +1049,12 @@ export function PanelApp() {
     [refreshNow, showToast],
   );
 
+  /** 用官方线路：本地模式要先登录，其他情况直接切回官方订阅。 */
+  const useOfficial = () => {
+    if (stateRef.current?.profiles?.localOnly) setSignInOpen(true);
+    else void switchProfile('smartrealm');
+  };
+
   // Faster 400ms state polling while any track speedtest is streaming per-node results
   const hasActiveSpeedTest = !!state?.speedTests && Object.keys(state.speedTests).length > 0;
   useEffect(() => {
@@ -1165,7 +1173,7 @@ export function PanelApp() {
                     onOpenConnectModal={() => setConnectModalOpen(true)}
                     onSetMeshMode={setMeshMode}
                     onReadNotice={(id) => void readNotice(id)}
-                    onSwitchSmartRealm={() => void switchProfile('smartrealm')}
+                    onSwitchSmartRealm={useOfficial}
                     onOpenSelfHostedRemote={() => setSelfHostedRemoteOpen(true)}
                     onOpenSelfHostedMesh={() => setSelfHostedMeshOpen(true)}
                     checkingAll={checkingAll}
@@ -1206,7 +1214,7 @@ export function PanelApp() {
                     switchingProfile={switchingProfile}
                     onRefreshState={refreshNow}
                     onAction={doAction}
-                    onSwitchSmartRealm={() => void switchProfile('smartrealm')}
+                    onSwitchSmartRealm={useOfficial}
                     onSelectTab={selectTab}
                     onToast={showToast}
                   />
@@ -1229,7 +1237,7 @@ export function PanelApp() {
                     onOpenSelfHostedRemote={() => setSelfHostedRemoteOpen(true)}
                     onSetMeshMode={setMeshMode}
                     onSelectTab={selectTab}
-                    onSwitchSmartRealm={() => void switchProfile('smartrealm')}
+                    onSwitchSmartRealm={useOfficial}
                     onRefresh={refreshNow}
                     onCopyText={copyText}
                     onToast={showToast}
@@ -1246,7 +1254,7 @@ export function PanelApp() {
                     onCopyText={copyText}
                     onRefresh={refreshNow}
                     onOpenSelfHostedMesh={() => setSelfHostedMeshOpen(true)}
-                    onSwitchSmartRealm={() => void switchProfile('smartrealm')}
+                    onSwitchSmartRealm={useOfficial}
                     onSelectTab={selectTab}
                     onToast={showToast}
                   />
@@ -1276,7 +1284,7 @@ export function PanelApp() {
                     onToggleAutoStart={toggleAutoStart}
                     onToggleAutoUpgrade={toggleAutoUpgrade}
                     onToggleDesktopNotify={toggleDesktopNotify}
-                    onOpenUnbindModal={() => setUnbindModalOpen(true)}
+                    onOpenUnbindModal={() => (stateRef.current?.profiles?.localOnly ? setSignInOpen(true) : setUnbindModalOpen(true))}
                   />
                 )}
               </>
@@ -1388,7 +1396,12 @@ export function PanelApp() {
         onToast={showToast}
       />
 
-      <EnrollOverlay open={!!state?.needsEnroll} onEnrolled={refreshNow} onToast={showToast} />
+      <EnrollOverlay
+        open={!!state?.needsEnroll || signInOpen}
+        onEnrolled={refreshNow}
+        onToast={showToast}
+        onClose={state?.needsEnroll ? undefined : () => setSignInOpen(false)}
+      />
 
       <RemoteStageOverlay
         ref={stageRef}
