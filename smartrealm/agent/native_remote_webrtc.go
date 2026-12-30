@@ -658,8 +658,16 @@ func (p *nativeWebRTCPeer) audioWriteLoop() {
 	}
 }
 
+// rtpAdvance 返回发送新一帧之前 RTP 时钟应前进的时长,等于距上一帧的真实间隔。
+// 时间戳必须和真实间隔一致:桌面画面的帧间隔忽长忽短,一旦对不上,接收端会当成网络抖动而加大缓冲,画面就会拖后。
+func rtpAdvance(last, now time.Time) time.Duration {
+	if last.IsZero() {
+		return 0
+	}
+	return min(max(now.Sub(last), time.Millisecond), 10*time.Second)
+}
+
 func (p *nativeWebRTCPeer) writeLoop() {
-	const nominalFrameDur = 16667 * time.Microsecond
 	for {
 		select {
 		case <-p.ctx.Done():
@@ -670,37 +678,15 @@ func (p *nativeWebRTCPeer) writeLoop() {
 			}
 			now := time.Now()
 			p.mu.Lock()
-			var gap time.Duration
-			var dur time.Duration
-			if p.lastFrameAt.IsZero() {
-				dur = nominalFrameDur
-			} else {
-				elapsed := now.Sub(p.lastFrameAt)
-				if elapsed > 80*time.Millisecond {
-					// Advance RTP clock across static-desktop idle gaps BEFORE the new frame so
-					// the first interactive frame renders immediately without a +500ms jitter-buffer jump.
-					gap = elapsed - nominalFrameDur
-					if gap > 10*time.Second {
-						gap = 10 * time.Second
-					}
-					dur = nominalFrameDur
-				} else {
-					dur = elapsed
-					if dur < 4*time.Millisecond {
-						dur = 4 * time.Millisecond
-					}
-				}
-			}
+			advance := rtpAdvance(p.lastFrameAt, now)
 			p.lastFrameAt = now
 			p.mu.Unlock()
 
-			if gap > 0 {
-				_ = p.track.WriteSample(media.Sample{Data: nil, Duration: gap})
+			// WriteSample 的 Duration 是「写完本帧之后」才计入时钟的,所以先用空样本把时钟推到当前时刻,再发本帧
+			if advance > 0 {
+				_ = p.track.WriteSample(media.Sample{Duration: advance})
 			}
-			if err := p.track.WriteSample(media.Sample{
-				Data:     f.Data,
-				Duration: dur,
-			}); err != nil {
+			if err := p.track.WriteSample(media.Sample{Data: f.Data}); err != nil {
 				log.Printf("native-remote: WebRTC WriteSample failed (sid=%s): %v", p.sid, err)
 				go p.Close()
 				return

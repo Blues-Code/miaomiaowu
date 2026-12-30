@@ -171,6 +171,11 @@ type winDXGICapturer struct {
 	ptrPos      winPOINT
 	ptrVisible  bool
 	hasPtrShape bool
+	baked       bool // 当前 frameBuf 里是否画着箭头
+
+	// wantBake 决定箭头要不要画进画面;onPointer 在图形或显隐变化时通知。两者都只在抓屏线程调用。
+	wantBake  func(c *winDXGICapturer) bool
+	onPointer func(c *winDXGICapturer)
 
 	// Contiguous BGRA working buffer + tiny saved patch under hardware cursor (zero full-frame copy!)
 	frameBuf         []byte
@@ -362,10 +367,12 @@ func (c *winDXGICapturer) AcquireFrame(timeoutMs uint32) (bgra []byte, stride, w
 	}()
 
 	// Update cached hardware pointer position & shape if changed
-	mouseChanged := false
+	mouseChanged, pointerChanged := false, false
 	if fi.LastMouseUpdateTime != 0 {
 		c.ptrPos = fi.PointerPosition.Position
-		c.ptrVisible = fi.PointerPosition.Visible != 0
+		visible := fi.PointerPosition.Visible != 0
+		pointerChanged = visible != c.ptrVisible
+		c.ptrVisible = visible
 		mouseChanged = true
 	}
 	if fi.PointerShapeBufferSize > 0 {
@@ -387,7 +394,19 @@ func (c *winDXGICapturer) AcquireFrame(timeoutMs uint32) (bgra []byte, stride, w
 			c.ptrInfo = shapeInfo
 			c.hasPtrShape = true
 			mouseChanged = true
+			pointerChanged = true
 		}
+	}
+
+	if pointerChanged && c.onPointer != nil {
+		c.onPointer(c)
+	}
+	bake := c.wantBake == nil || c.wantBake(c)
+	if !bake {
+		// 箭头由控制端自己画:只移动鼠标不算画面变化,不必重新编码;刚切换过来时要补一帧把旧箭头擦掉
+		mouseChanged = c.baked
+	} else if !c.baked {
+		mouseChanged = true
 	}
 
 	desktopChanged := fi.LastPresentTime != 0 || fi.TotalMetadataBufferSize > 0 || fi.AccumulatedFrames > 0
@@ -445,7 +464,8 @@ func (c *winDXGICapturer) AcquireFrame(timeoutMs uint32) (bgra []byte, stride, w
 	}
 
 	// Composite hardware pointer shape in-place after saving only the tiny cursor bounding box (~4 KB vs 8-33 MB!)
-	if c.ptrVisible && c.hasPtrShape {
+	c.baked = bake
+	if bake && c.ptrVisible && c.hasPtrShape {
 		c.saveCursorPatch()
 		blendDXGIPointer(c.frameBuf, c.width, c.height, c.ptrPos, c.ptrInfo, c.ptrShape)
 	}

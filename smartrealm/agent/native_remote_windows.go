@@ -203,6 +203,7 @@ type winRemoteDriver struct {
 	inputMu           sync.Mutex
 	mouseDownMask     uint32
 	heldKeys          map[string]struct{}
+	cursor            winCursor
 }
 
 func newNativeRemoteDriver() nativeRemoteDriver {
@@ -786,6 +787,13 @@ func (d *winRemoteDriver) captureLoop(stopCh <-chan struct{}, doneCh chan struct
 	lastDispID := ""
 	lastGDIMode := false
 
+	// 有些显卡编码器会压着最后一帧,等下一帧来了才吐出来。桌面一静止,最后那次变化就一直不显示,
+	// 所以静止后最多补喂 maxTailFrames 帧,把它顶出来。
+	const maxTailFrames = 3
+	unsent, tailLeft := 0, 0
+	var perf winCapturePerf
+	d.cursor.dirty.Store(true)
+
 	for {
 		select {
 		case <-stopCh:
@@ -814,6 +822,7 @@ func (d *winRemoteDriver) captureLoop(stopCh <-chan struct{}, doneCh chan struct
 			activeDisp = nextDisp
 			lastDispID = cfg.DisplayID
 			lastDispCheck = time.Now()
+			d.cursor.originX, d.cursor.originY, d.cursor.screenW = activeDisp.X, activeDisp.Y, activeDisp.Width
 		}
 
 		wantHEVC := strings.EqualFold(cfg.Codec, "h265") && allowHEVCMFT && !d.h265Unavailable.Load()
@@ -840,6 +849,8 @@ func (d *winRemoteDriver) captureLoop(stopCh <-chan struct{}, doneCh chan struct
 			capObj, derr := newWinDXGICapturer(devName)
 			if derr == nil {
 				dxgiCap = capObj
+				dxgiCap.wantBake = d.cursor.wantBake
+				dxgiCap.onPointer = d.cursor.publish
 				dxgiDevName = devName
 				dxgiLoggedErr = false
 				log.Printf("native-remote: Windows DXGI Desktop Duplication active (%s)", devName)
@@ -854,10 +865,15 @@ func (d *winRemoteDriver) captureLoop(stopCh <-chan struct{}, doneCh chan struct
 			}
 		}
 
+		// 开关变过,或刚从 DXGI 掉到 GDI(箭头只能画进视频)时,重新通知控制端
+		if d.cursor.dirty.Swap(false) || (dxgiCap == nil && d.cursor.local) {
+			d.cursor.publish(dxgiCap)
+		}
+
 		if dxgiCap != nil {
 			// When H.264 is active, wait up to 50ms in DXGI kernel wait -> true 0% idle CPU & dynamic FPS drop!
 			timeoutMs := uint32(50)
-			if forceFull {
+			if forceFull || tailLeft > 0 {
 				timeoutMs = 8
 			}
 			bgra, st, dw, dh, chg, lost, aerr := dxgiCap.AcquireFrame(timeoutMs)
@@ -871,18 +887,23 @@ func (d *winRemoteDriver) captureLoop(stopCh <-chan struct{}, doneCh chan struct
 		}
 
 		// Re-emit cached keyframe immediately on static desktop when a new viewer joins, codec switches, or PLI arrives
+		canReencode := wantMFVideo && hasLastNV12 && mfEnc != nil && mfIsHEVC == wantHEVC && len(nv12Buf) == mfW*mfH*3/2
 		if usingDXGI && !frameChanged {
-			if forceFull {
+			flushTail := tailLeft > 0 && canReencode
+			if forceFull || flushTail {
+				if flushTail {
+					tailLeft--
+				}
 				if wantMFVideo && (mfEnc == nil || mfIsHEVC != wantHEVC) && len(dxgiCap.frameBuf) > 0 && dxgiCap.width > 0 && dxgiCap.height > 0 {
 					// Codec switched (H.264 <-> H.265 or JPEG -> Video) on a static desktop: reuse cached DXGI frame
 					// and fall through to the normal MF encoder setup + encode path below instead of spinning!
 					curBGRA = dxgiCap.frameBuf
 					stride = dxgiCap.width * 4
 					w, h = dxgiCap.width, dxgiCap.height
-				} else if wantMFVideo && hasLastNV12 && mfEnc != nil && mfIsHEVC == wantHEVC && len(nv12Buf) == mfW*mfH*3/2 {
+				} else if canReencode {
 					prevW, prevH, prevFPS := mfW, mfH, mfFPS
 					mfEnc.SetBitrateKbps(targetBitrateKbps)
-					pkts, keys, eerr := mfEnc.EncodeNV12(nv12Buf, true, stopCh)
+					pkts, keys, eerr := mfEnc.EncodeNV12(nv12Buf, forceFull, stopCh)
 					if eerr != nil {
 						wasHW := mfEnc.isHardware
 						wasHEVC := mfEnc.isHEVC
@@ -1088,6 +1109,7 @@ func (d *winRemoteDriver) captureLoop(stopCh <-chan struct{}, doneCh chan struct
 				} else {
 					mfEnc = newEnc
 					mfW, mfH, mfFPS, mfIsHEVC = encW, encH, encFPS, newEnc.isHEVC
+					unsent = 0
 					forceFull = true
 				}
 			}
@@ -1097,7 +1119,9 @@ func (d *winRemoteDriver) captureLoop(stopCh <-chan struct{}, doneCh chan struct
 				if len(nv12Buf) != needNV12 {
 					nv12Buf = make([]byte, needNV12)
 				}
+				convertStart := time.Now()
 				convertBGRAToNV12(curBGRA, stride, w, h, nv12Buf, encW, encH)
+				encodeStart := time.Now()
 				hasLastNV12 = true
 				if !usingDXGI && len(prevBGRA) == len(curBGRA) {
 					copy(prevBGRA, curBGRA)
@@ -1106,6 +1130,13 @@ func (d *winRemoteDriver) captureLoop(stopCh <-chan struct{}, doneCh chan struct
 				mfEnc.SetBitrateKbps(targetBitrateKbps)
 				sendKey := forceFull
 				pkts, keys, eerr := mfEnc.EncodeNV12(nv12Buf, sendKey, stopCh)
+				perf.add(encodeStart.Sub(convertStart), time.Since(encodeStart), len(pkts))
+				perf.report(mfEnc, encW, encH)
+				unsent = max(0, unsent+1-len(pkts))
+				tailLeft = 0
+				if unsent > 0 {
+					tailLeft = maxTailFrames
+				}
 				if eerr != nil {
 					wasHW := mfEnc.isHardware
 					wasHEVC := mfEnc.isHEVC
@@ -1315,7 +1346,8 @@ func bgraTileToRGBA(src []byte, srcStride, tx, ty, tw, th int, dst *image.RGBA) 
 
 // ==================== Win32 SendInput Mouse, Wheel, Keyboard & Clipboard ====================
 
-func (d *winRemoteDriver) mapVirtualCoords(displayID string, nx, ny float64) (int32, int32) {
+// displayPoint 把 0..1 的相对坐标换成虚拟桌面上的像素坐标,同时返回该屏幕的宽高。
+func (d *winRemoteDriver) displayPoint(displayID string, nx, ny float64) (px, py float64, w, h int) {
 	if nx < 0 {
 		nx = 0
 	}
@@ -1329,16 +1361,20 @@ func (d *winRemoteDriver) mapVirtualCoords(displayID string, nx, ny float64) (in
 		ny = 1
 	}
 	disp := d.resolveCachedDisplay(displayID)
-	w := disp.LogWidth
-	h := disp.LogHeight
+	w = disp.LogWidth
+	h = disp.LogHeight
 	if w <= 0 {
 		w = disp.Width
 	}
 	if h <= 0 {
 		h = disp.Height
 	}
-	px := float64(disp.X) + nx*float64(max(1, w-1))
-	py := float64(disp.Y) + ny*float64(max(1, h-1))
+	return float64(disp.X) + nx*float64(max(1, w-1)), float64(disp.Y) + ny*float64(max(1, h-1)), w, h
+}
+
+func (d *winRemoteDriver) mapVirtualCoords(displayID string, nx, ny float64) (int32, int32) {
+	px, py, w, h := d.displayPoint(displayID, nx, ny)
+	d.cursor.noteInjected(px, py)
 
 	const (
 		smXVirtualScreen  = 76

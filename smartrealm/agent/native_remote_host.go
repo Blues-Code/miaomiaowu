@@ -41,6 +41,7 @@ type nativeViewerSession struct {
 	needKeyFrame         atomic.Bool
 	rtcVideoActive       atomic.Bool
 	autoLockOnDisconnect atomic.Bool
+	localCursor          atomic.Bool // 控制端声明能自己画鼠标箭头
 	closed               atomic.Bool
 	offerSeq             atomic.Uint64
 
@@ -165,6 +166,11 @@ type nativeRemoteHost struct {
 	iceProvider      func() []pubSignalICEServer
 	lastAdaptAt      time.Time
 	lastAdaptKbps    int
+
+	cursorModeMu  sync.Mutex // 串行切换「箭头由谁画」
+	cursorMu      sync.Mutex // 保护下面两个待发送字段
+	cursorPending *nativeCursorState
+	cursorSending bool
 }
 
 func newNativeRemoteHost() *nativeRemoteHost {
@@ -1462,6 +1468,7 @@ func (h *nativeRemoteHost) handleWS(w http.ResponseWriter, r *http.Request) {
 		peer:       peer,
 		remoteAddr: r.RemoteAddr,
 		conn:       conn,
+		ctx:        sctx,
 		cancel:     cancel,
 		sendCh:     make(chan []byte, 8),
 		wantH264:   h.driver.SupportsH264(),
@@ -1972,6 +1979,7 @@ func (h *nativeRemoteHost) removeSessionWithClose(sid string, closeCode websocke
 	} else {
 		h.reconcileCaptureCodec()
 	}
+	h.reconcileCursorMode()
 }
 
 func (h *nativeRemoteHost) sendJSON(ctx context.Context, conn viewerWSConn, v any) {
@@ -2197,6 +2205,7 @@ func (h *nativeRemoteHost) handleControlMessage(ctx context.Context, sess *nativ
 		Active               bool            `json:"active"`
 		Enabled              bool            `json:"enabled"`
 		AutoLockOnDisconnect *bool           `json:"autoLockOnDisconnect"`
+		LocalCursor          bool            `json:"localCursor"`
 		// Mouse / Wheel / Key / Text / Clipboard / HostOp
 		Ev     string  `json:"ev"`
 		Op     string  `json:"op"`
@@ -2269,6 +2278,7 @@ func (h *nativeRemoteHost) handleControlMessage(ctx context.Context, sess *nativ
 			}
 		}
 		sess.wantH264 = supportsH264 && h.driver.SupportsH264()
+		sess.localCursor.Store(msg.LocalCursor)
 		h.mu.Lock()
 		cfg := h.capCfg
 		if msg.FPS > 0 {
@@ -2297,6 +2307,7 @@ func (h *nativeRemoteHost) handleControlMessage(ctx context.Context, sess *nativ
 		h.lastAdaptKbps = 0
 		h.mu.Unlock()
 		_ = h.driver.UpdateCapture(cfg)
+		h.reconcileCursorMode()
 		h.driver.ForceKeyFrame()
 	case "config":
 		h.mu.Lock()

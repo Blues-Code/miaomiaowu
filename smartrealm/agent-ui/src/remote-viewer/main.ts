@@ -1,5 +1,6 @@
 import './styles.css';
 import { annexBToAVCC } from './avcc';
+import { VIDEO_CURSOR, cursorCss, parseCursorMessage } from './cursor';
 import type { RemoteDisplayInfo } from '../shared/types';
 
 interface HostMeta {
@@ -68,6 +69,7 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
   let activeMaxMbps = 28;
   let activeAutoLock = false;
   let activeRemoteCursor = true;
+  let remoteCursor = VIDEO_CURSOR;
   let wsConnected = false;
   let hostKicked = false;
   let hostFatalError = false;
@@ -477,6 +479,7 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
     canvas.style.display = 'none';
     rtcVideo.classList.remove('rtc-standby');
     fitSurfaceCSS();
+    applyCursor();
     applyAudioMuteState(false);
     focusInputTarget();
     wsSend({ type: 'rtc_active', active: true });
@@ -1057,6 +1060,7 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
         maxMbps: activeMaxMbps,
         maxWidth: Math.min(3840, Math.round((window.innerWidth || 1440) * dpr)),
         maxHeight: Math.min(2160, Math.round((window.innerHeight || 900) * dpr)),
+        localCursor: true,
       });
       if (activeAutoLock) {
         wsSend({ type: 'config', autoLockOnDisconnect: true });
@@ -1169,6 +1173,9 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
           // Host reports this right before closing the WS (code 1000); keep it visible instead of the generic close text
           hostFatalError = true;
           srPost({ type: 'sr-bridge-error', error: String(m.error), hostError: true });
+        } else if (m.type === 'cursor') {
+          remoteCursor = parseCursorMessage(m);
+          applyCursor();
         } else if (m.type === 'clipboard' && typeof m.text === 'string' && m.text) {
           applyLocalClipboardFromHost(m.text);
         }
@@ -1179,6 +1186,9 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
 
     ws.onclose = (ev: CloseEvent) => {
       wsConnected = false;
+      // 重连后对方可能换成了旧版本，先退回视频光标，等它重新通知
+      remoteCursor = VIDEO_CURSOR;
+      applyCursor();
       if (pingTimer) {
         window.clearInterval(pingTimer);
         pingTimer = null;
@@ -1245,18 +1255,49 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
     return { nx, ny };
   }
 
+  /** 把当前箭头样式应用到画面上；浏览器不认的写法赋值后不会生效，继续试下一种 */
+  function applyCursor() {
+    const candidates = cursorCss(remoteCursor, activeRemoteCursor, activeSurface().getBoundingClientRect().width);
+    for (const el of [canvas, rtcVideo]) {
+      for (const css of candidates) {
+        el.style.cursor = '';
+        el.style.cursor = css;
+        if (el.style.cursor) break;
+      }
+    }
+  }
+  window.addEventListener('resize', applyCursor);
+  rtcVideo.addEventListener('resize', applyCursor);
+
+  // 移动消息走不重传的通道，还会限频，停下时最后一个位置可能没送到。
+  // 停手后再用可靠通道补发一次，保证对方的鼠标停在正确的位置。
+  let settleTimer: number | null = null;
+  function cancelSettle() {
+    if (settleTimer !== null) window.clearTimeout(settleTimer);
+    settleTimer = null;
+  }
+  function settleMove(nx: number, ny: number) {
+    cancelSettle();
+    settleTimer = window.setTimeout(() => {
+      settleTimer = null;
+      sendCtrl({ type: 'mouse', ev: 'move', nx, ny, btn: 0 });
+    }, 50);
+  }
+
   function attachPointerSurface(el: HTMLElement) {
     el.addEventListener('pointermove', (e: PointerEvent) => {
       const now = performance.now();
+      const { nx, ny } = normCoords(e);
+      settleMove(nx, ny);
       const minInterval = moveDC && moveDC.readyState === 'open' ? 6 : 12;
       if (e.buttons === 0 && now - lastMoveSent < minInterval) return;
       lastMoveSent = now;
-      const { nx, ny } = normCoords(e);
       sendMove({ type: 'mouse', ev: 'move', nx, ny, btn: 0 });
     });
 
     el.addEventListener('pointerdown', (e: PointerEvent) => {
       e.preventDefault();
+      cancelSettle();
       focusInputTarget();
       unlockAudioOnGesture();
       if (rtcVideoActive && rtcVideo.paused) {
@@ -1273,6 +1314,7 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
 
     el.addEventListener('pointerup', (e: PointerEvent) => {
       e.preventDefault();
+      cancelSettle();
       const { nx, ny } = normCoords(e);
       sendCtrl({ type: 'mouse', ev: 'up', nx, ny, btn: e.button });
     });
@@ -1814,9 +1856,7 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
       focusInputTarget();
     } else if (d.type === 'sr-set-cursor-mode') {
       activeRemoteCursor = !!d.remoteCursor;
-      const cur = activeRemoteCursor ? 'none' : 'default';
-      canvas.style.cursor = cur;
-      rtcVideo.style.cursor = cur;
+      applyCursor();
     } else if (d.type === 'sr-set-prefs' || d.type === 'sr-set-stream' || d.type === 'sr-set-codec') {
       const cfg: Record<string, unknown> = { type: 'config' };
       if (d.fps) {
