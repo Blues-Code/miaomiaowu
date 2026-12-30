@@ -178,6 +178,7 @@ type trayCallbacks struct {
 	AutoOpenPanel       bool
 	NeedsEnroll         func() bool
 	OnEnroll            func(token, label, server string) error
+	OnLoginEnroll       func(req loginEnrollRequest) (loginEnrollResult, error) // 账号密码登录并激活
 	OnMeasure           func()
 	OnAll               func()
 	OnSelect            func(node string)
@@ -3044,6 +3045,30 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	})
+
+	// 账号密码登录并激活，按步骤提交。出错时也返回 step，界面据此决定停在哪一步。
+	mux.HandleFunc("/api/login-enroll", func(w http.ResponseWriter, r *http.Request) {
+		if !checkTok(r) || r.Method != http.MethodPost {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		if cb.OnLoginEnroll == nil {
+			http.Error(w, "enroll unavailable", http.StatusBadRequest)
+			return
+		}
+		var req loginEnrollRequest
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		res, err := cb.OnLoginEnroll(req)
+		out := map[string]any{"ok": err == nil, "step": res.Step, "subscriptions": res.Subscriptions}
+		if err != nil {
+			out["error"] = err.Error()
+		}
+		_ = json.NewEncoder(w).Encode(out)
 	})
 
 	mux.HandleFunc("/api/action", func(w http.ResponseWriter, r *http.Request) {

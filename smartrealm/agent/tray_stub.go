@@ -112,6 +112,7 @@ type trayCallbacks struct {
 	AutoOpenPanel       bool
 	NeedsEnroll         func() bool
 	OnEnroll            func(token, label, server string) error
+	OnLoginEnroll       func(req loginEnrollRequest) (loginEnrollResult, error)
 	OnMeasure           func()
 	OnAll               func()
 	OnSelect            func(node string)

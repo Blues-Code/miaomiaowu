@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { apiPost, LegacyHostError } from '../../shared/api';
+import { LoginEnrollForm } from '../../shared/LoginEnrollForm';
+import type { EnrollFormClasses } from '../../shared/LoginEnrollForm';
 import type { PendingRemotePeer, RemoteAssistStatus } from '../../shared/types';
 import { formatDeviceCode, parseRemoteInvite } from '../invite';
 import { BrandLogoSvg, EyeIcon } from './Icons';
@@ -688,7 +690,7 @@ export function UnbindModal({ open, onClose, onToast }: UnbindModalProps) {
             </div>
             <div>
               <div className="modal-title">切换账号 / 解绑当前设备</div>
-              <div className="modal-sub">解绑后将重新打开激活页，可输入新账号激活码</div>
+              <div className="modal-sub">解绑后会回到登录页，可以换个账号登录</div>
             </div>
           </div>
           <button className="modal-close" type="button" onClick={onClose} aria-label="关闭">&times;</button>
@@ -699,7 +701,7 @@ export function UnbindModal({ open, onClose, onToast }: UnbindModalProps) {
         <div className="modal-foot">
           <button className="btn" type="button" onClick={onClose}>取消</button>
           <button className="btn btn-danger-soft" type="button" disabled={busy} onClick={confirmUnbind}>
-            {busy ? '正在解绑并重启激活页…' : '确认解绑并切换账号'}
+            {busy ? '正在解绑并回到登录页…' : '确认解绑并切换账号'}
           </button>
         </div>
       </div>
@@ -715,70 +717,38 @@ interface EnrollOverlayProps {
   onToast: (msg: string, isErr?: boolean) => void;
 }
 
+/** 登录表单在主窗口里的样式。 */
+const ENROLL_CLASSES: EnrollFormClasses = {
+  form: 'enroll-form',
+  field: 'enroll-field',
+  label: 'enroll-label',
+  input: 'field-input',
+  submit: 'btn btn-primary enroll-submit',
+  link: 'link-btn enroll-back',
+  error: 'enroll-err',
+};
+
 export function EnrollOverlay({ open, onEnrolled, onToast }: EnrollOverlayProps) {
-  const [token, setToken] = useState('');
-  const [label, setLabel] = useState('');
-  const [err, setErr] = useState('');
-  const [busy, setBusy] = useState(false);
-
   if (!open) return null;
-
-  async function submit() {
-    const t = token.trim();
-    if (!t) {
-      setErr('请输入激活码');
-      return;
-    }
-    setErr('');
-    setBusy(true);
-    try {
-      await apiPost('/api/enroll', { token: t, label: label.trim() });
-      onToast('激活成功，正在初始化…');
-      setTimeout(onEnrolled, 1200);
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : '激活失败');
-    } finally {
-      setBusy(false);
-    }
-  }
-
   return (
     <div className="enroll-overlay open">
       <div className="enroll-card">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-          <div className="brand-logo" style={{ width: 40, height: 40, borderRadius: 12 }}>
+        <div className="enroll-head">
+          <div className="brand-logo enroll-logo">
             <BrandLogoSvg size={24} />
           </div>
           <div>
-            <div style={{ fontSize: 17, fontWeight: 600 }}>欢迎使用 灵域 · CloudRealm</div>
-            <div style={{ fontSize: 12, color: 'var(--text-2)' }}>输入控制台生成的激活码，自动同步加速线路与设备互联</div>
+            <div className="enroll-title">登录灵域</div>
+            <div className="enroll-sub-title">用网页后台的账号登录，线路和组网会自动配好</div>
           </div>
         </div>
-        <div>
-          <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>激活码</div>
-          <input
-            className="field-input"
-            type="text"
-            placeholder="例如 SR-xxxx-xxxx"
-            value={token}
-            onChange={(e) => setToken(e.target.value)}
-          />
-        </div>
-        <div>
-          <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 6 }}>设备备注（可选）</div>
-          <input
-            className="field-input"
-            type="text"
-            placeholder="例如 公司 MacBook Pro"
-            value={label}
-            onChange={(e) => setLabel(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter') submit(); }}
-          />
-        </div>
-        {err ? <div style={{ fontSize: 12, color: 'var(--red)' }}>{err}</div> : null}
-        <button className="btn btn-primary" type="button" disabled={busy} style={{ height: 38, fontSize: 13.5 }} onClick={submit}>
-          {busy ? '正在激活…' : '激活并开始使用'}
-        </button>
+        <LoginEnrollForm
+          classes={ENROLL_CLASSES}
+          onEnrolled={() => {
+            onToast('登录成功，正在准备线路…');
+            setTimeout(onEnrolled, 1200);
+          }}
+        />
       </div>
     </div>
   );

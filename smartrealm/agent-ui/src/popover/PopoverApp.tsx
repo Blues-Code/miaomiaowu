@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiGet, apiPost } from '../shared/api';
 import { fmtDur, fmtHMS } from '../shared/format';
+import { LoginEnrollForm } from '../shared/LoginEnrollForm';
+import type { EnrollFormClasses } from '../shared/LoginEnrollForm';
 import type { AgentState, LogEntryItem, ThemePref, TrafficMonitorSnapshot } from '../shared/types';
 import { BrandLogoSvg } from '../panel/components/Icons';
 import { LaneMini } from './LaneMini';
@@ -28,6 +30,17 @@ function resolvePopTheme(pref: ThemePref): 'glacier' | 'deeptide' | 'basalt' {
   return dark ? 'deeptide' : 'glacier';
 }
 
+/** 登录表单在小窗里的样式。 */
+const ENROLL_CLASSES: EnrollFormClasses = {
+  form: 'ob-card',
+  field: 'ob-field',
+  label: 'ob-label',
+  input: 'ob-input',
+  submit: 'ob-btn',
+  link: 'ob-link',
+  error: 'core-err',
+};
+
 export function PopoverApp() {
   const [state, setState] = useState<AgentState | null>(null);
   const [activeTab, setActiveTab] = useState<PopTab>('nodes');
@@ -43,10 +56,6 @@ export function PopoverApp() {
   const [logOpen, setLogOpen] = useState(false);
   const [logFilter, setLogFilter] = useState<PopLogFilter>('all');
   const [cachedLogs, setCachedLogs] = useState<LogEntryItem[]>([]);
-  const [obToken, setObToken] = useState('');
-  const [obLabel, setObLabel] = useState('');
-  const [obErr, setObErr] = useState('');
-  const [obBusy, setObBusy] = useState(false);
 
   // Toast
   const [toastMsg, setToastMsg] = useState('');
@@ -206,24 +215,10 @@ export function PopoverApp() {
     }
   }, [showToast]);
 
-  const submitEnroll = useCallback(async () => {
-    const t = obToken.trim();
-    if (!t) {
-      setObErr('请先粘贴从后台复制的激活配对码（SR-...）');
-      return;
-    }
-    setObErr('');
-    setObBusy(true);
-    try {
-      await apiPost('/api/enroll', { token: t, label: obLabel.trim() });
-      showToast('激活成功！正在自动启动内置代理…');
-      window.setTimeout(fetchState, 400);
-    } catch (e) {
-      setObErr(e instanceof Error ? e.message : '激活失败，请检查激活码是否过期');
-    } finally {
-      setObBusy(false);
-    }
-  }, [fetchState, obLabel, obToken, showToast]);
+  const onEnrolled = useCallback(() => {
+    showToast('登录成功，正在准备线路…');
+    window.setTimeout(fetchState, 400);
+  }, [fetchState, showToast]);
 
   const s = state || {};
   const online = !!s.online;
@@ -836,48 +831,10 @@ export function PopoverApp() {
           <span className="logo ob-logo">
             <BrandLogoSvg size={30} />
           </span>
-          <div className="ob-title">欢迎使用 灵域 · CloudRealm</div>
-          <div className="ob-sub">免装 v2rayN / Tailscale · 一站式固定出口代理、异地组网与远程协助</div>
-          <div className="ob-pills">
-            <span className="ob-pill">内置代理内核</span>
-            <span className="ob-pill">内置异地组网</span>
-            <span className="ob-pill">浏览器远程协助</span>
-          </div>
+          <div className="ob-title">登录灵域</div>
+          <div className="ob-sub">用网页后台的账号登录，线路和组网会自动配好</div>
         </div>
-        <div className="ob-card">
-          <div className="ob-field">
-            <label className="ob-label" htmlFor="obToken">
-              激活配对码（在后台「订阅与接入」一键生成）
-            </label>
-            <input
-              className="ob-input"
-              id="obToken"
-              type="text"
-              placeholder="粘贴 SR-xxxx 配对码…"
-              autoComplete="off"
-              value={obToken}
-              onChange={(e) => setObToken(e.target.value)}
-            />
-          </div>
-          <div className="ob-field">
-            <label className="ob-label" htmlFor="obLabel">
-              设备备注名（可选）
-            </label>
-            <input
-              className="ob-input"
-              id="obLabel"
-              type="text"
-              placeholder="例如：公司 MacBook / 家里台式机"
-              style={{ fontFamily: 'inherit' }}
-              value={obLabel}
-              onChange={(e) => setObLabel(e.target.value)}
-            />
-          </div>
-          {obErr && <div className="core-err">{obErr}</div>}
-          <button type="button" className="ob-btn" disabled={obBusy} onClick={submitEnroll}>
-            {obBusy ? '正在激活并配置开机自启…' : '立即激活并自动联网'}
-          </button>
-        </div>
+        {s.needsEnroll ? <LoginEnrollForm classes={ENROLL_CLASSES} onEnrolled={onEnrolled} /> : null}
         <div
           style={{
             marginTop: 'auto',
@@ -894,7 +851,7 @@ export function PopoverApp() {
             style={{ flex: '0 0 auto', padding: '4px 10px' }}
             onClick={() => doAction('open', { path: '/subscription' })}
           >
-            去后台获取激活码 ↗
+            打开网页后台 ↗
           </button>
           <button
             type="button"

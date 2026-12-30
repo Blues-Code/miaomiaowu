@@ -666,8 +666,18 @@
   .enroll-card {
     width: 430px; max-width: 100%; padding: 28px; border-radius: 18px;
     background: var(--card); border: 1px solid var(--border);
-    box-shadow: var(--shadow-md); display: flex; flex-direction: column; gap: 16px;
+    box-shadow: var(--shadow-md); display: flex; flex-direction: column; gap: 20px;
   }
+  .enroll-head { display: flex; align-items: center; gap: 12px; }
+  .enroll-logo { width: 40px; height: 40px; border-radius: 12px; }
+  .enroll-title { font-size: 17px; font-weight: 600; }
+  .enroll-sub-title { font-size: 12px; color: var(--text-2); margin-top: 2px; }
+  .enroll-form { display: flex; flex-direction: column; gap: 14px; }
+  .enroll-field { display: flex; flex-direction: column; gap: 6px; }
+  .enroll-label { font-size: 12px; font-weight: 600; }
+  .enroll-err { font-size: 12px; line-height: 1.5; color: var(--red); }
+  .enroll-submit { height: 40px; font-size: 13.5px; justify-content: center; }
+  .enroll-back { align-self: center; }
 
   .toast {
     position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%) translateY(14px);

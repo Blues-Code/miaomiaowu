@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion          = "2.7.3"
+	agentVersion          = "2.7.4"
 	localStatusListenAddr = "127.0.0.1:28931"
 	probeEndpoint         = "https://www.gstatic.com/generate_204"
 	routeSuffix           = " → SmartRealm"
@@ -2420,6 +2420,23 @@ func cmdRunWithOnboarding(cfgPath string, interval time.Duration, headless bool)
 		webSrv = defaultSrv
 	}
 
+	// 账号登录和手动输入激活码，最后都走这一个激活函数。
+	enroll := func(token, label, server string) error {
+		newCfg, err := enrollInProcess(ctx, server, token, label, cfgPath)
+		if err != nil {
+			return err
+		}
+		enrolledMu.Lock()
+		enrolledCfg = newCfg
+		enrolledMu.Unlock()
+		select {
+		case enrolledCh <- newCfg:
+		default:
+		}
+		return nil
+	}
+	loginer := newLoginEnroller(siteOrigin, func(token, label string) error { return enroll(token, label, "") })
+
 	runWithTray(ctx, stop, headless, webSrv, trayCallbacks{
 		AutoOpenPanel: true,
 		NeedsEnroll: func() bool {
@@ -2427,19 +2444,9 @@ func cmdRunWithOnboarding(cfgPath string, interval time.Duration, headless bool)
 			defer enrolledMu.Unlock()
 			return enrolledCfg == nil
 		},
-		OnEnroll: func(token, label, server string) error {
-			newCfg, err := enrollInProcess(ctx, server, token, label, cfgPath)
-			if err != nil {
-				return err
-			}
-			enrolledMu.Lock()
-			enrolledCfg = newCfg
-			enrolledMu.Unlock()
-			select {
-			case enrolledCh <- newCfg:
-			default:
-			}
-			return nil
+		OnEnroll: enroll,
+		OnLoginEnroll: func(req loginEnrollRequest) (loginEnrollResult, error) {
+			return loginer.submit(ctx, req)
 		},
 	}, func() {
 		select {

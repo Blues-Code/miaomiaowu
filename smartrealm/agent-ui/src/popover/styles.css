@@ -396,7 +396,6 @@
     height: 34px; border-radius: 8px; border: 1px solid var(--border);
     background: var(--card-2); color: var(--text); padding: 0 10px;
     font-size: 12.5px; outline: none; -webkit-user-select: text; user-select: text;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   }
   .ob-input:focus { border-color: var(--accent); background: var(--card); }
   .ob-btn {
@@ -405,11 +404,8 @@
   }
   .ob-btn:hover:not(:disabled) { opacity: 0.92; }
   .ob-btn:disabled { opacity: 0.55; cursor: wait; }
-  .ob-pills { display: flex; justify-content: center; gap: 6px; flex-wrap: wrap; }
-  .ob-pill {
-    font-size: 10.5px; font-weight: 600; padding: 2px 8px; border-radius: 99px;
-    background: var(--accent-soft); color: var(--accent);
-  }
+  .ob-link { align-self: center; border: 0; background: none; padding: 2px 8px; font-size: 11.5px; color: var(--accent); cursor: pointer; }
+  .ob-link:disabled { opacity: .5; cursor: default; }
 
   /* Toast */
   .toast {
