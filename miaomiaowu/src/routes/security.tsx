@@ -864,7 +864,7 @@ function SecurityIntelligencePage() {
         const msgMap: Record<string, string> = {
           ai_guard: `已人工标定为「AI / 固定家宽」：${host}`,
           risk_guard: `已人工标定为「高危风控 / 必走家宽」：${host}`,
-          fast_ok: `已人工标定为「普通外网 / 放行极速」：${host}`,
+          fast_ok: `已人工标定为「普通外网」：${host}`,
           ignored: `已人工确认并忽略告警：${host}`,
           auto: `已恢复「系统自动判断」：${host}`,
         }
@@ -898,7 +898,7 @@ function SecurityIntelligencePage() {
       toast.success(
         action === 'addGuardDomain'
           ? `已下发 ${item.deviceLabel} 锁入家宽并同步人工标定：${item.host}`
-          : `已下发 ${item.deviceLabel} 放行极速并同步人工标定：${item.host}`,
+          : `已通知 ${item.deviceLabel} 将 ${item.host} 加入直连白名单（客户端 v2.7.1 及以上；更早的版本仍按旧方式放行极速）`,
       )
       window.setTimeout(() => void refetch(), 2000)
     } catch (e: unknown) {
@@ -920,7 +920,7 @@ function SecurityIntelligencePage() {
       case 'risk_guard':
         return '人工 · 必走家宽'
       case 'fast_ok':
-        return '人工 · 放行极速'
+        return '人工 · 已放行'
       case 'ignored':
         return '人工 · 已忽略'
       default:
@@ -1737,7 +1737,7 @@ function SecurityIntelligencePage() {
               <div>
                 <div className={s.cardTitle}>偏离治理与网络锁闭环下钻</div>
                 <div className={s.cardSub}>
-                  自动区分「高危 AI / 遥测偏离」与「开发派生工具噪声」，支持远程一键锁入固定家宽或放行派生极速白名单
+                  自动区分「高危 AI / 遥测偏离」与「开发派生工具噪声」，支持远程一键锁入固定家宽或加入直连白名单
                 </div>
               </div>
             </div>
@@ -1789,7 +1789,7 @@ function SecurityIntelligencePage() {
           </div>
 
           <div className={s.devExplainBanner}>
-            <b>自动判断 + 人工裁决双引擎：</b>系统自动按 AI 生态 / 高危遥测 / 开发派生归类，v2.6.30+ 自动切断并热回拉高危偏离至固定家宽；若出现误判或需覆写，可直接点每行的 <b>锁入家宽 / 放行极速 / 人工忽略</b> 持久化人工裁决，随时可 <b>恢复自动</b>。
+            <b>自动判断 + 人工裁决双引擎：</b>系统自动按 AI 生态 / 高危遥测 / 开发派生归类，v2.6.30+ 自动切断并热回拉高危偏离至固定家宽；若出现误判或需覆写，可直接点每行的 <b>锁入家宽 / 加入直连白名单 / 人工忽略</b> 持久化人工裁决，随时可 <b>恢复自动</b>。
           </div>
 
           {(data?.domainVerdicts?.length || 0) > 0 && (
@@ -1855,7 +1855,7 @@ function SecurityIntelligencePage() {
                             </span>
                           )}
                           {dispatchedState === 'exempt' && (
-                            <span className={s.devCatTag} data-cat='dev_infra'>已下发放行极速</span>
+                            <span className={s.devCatTag} data-cat='dev_infra'>已下发直连白名单</span>
                           )}
                         </div>
                       </td>
@@ -1902,7 +1902,7 @@ function SecurityIntelligencePage() {
                               onClick={() => void handleRemoteDisposition(it, 'addExemptDomain')}
                             >
                               <Zap className='size-3' />
-                              {exemptBusy ? '下发中…' : '放行极速'}
+                              {exemptBusy ? '下发中…' : '加入直连白名单'}
                             </button>
                           )}
                           {it.manualVerdict ? (
