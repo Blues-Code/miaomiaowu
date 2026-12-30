@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,10 +50,17 @@ rules:
 		t.Fatalf("output is not valid YAML: %v\n%s", err, out)
 	}
 	for _, k := range []string{"listeners", "tunnels", "external-ui", "external-controller-unix", "authentication", "skip-auth-prefixes",
-		"lan-allowed-ips", "bind-address", "redir-port", "iptables", "geox-url", "port-base"} {
+		"lan-allowed-ips", "bind-address", "redir-port", "iptables", "port-base"} {
 		if _, ok := doc[k]; ok {
 			t.Errorf("top-level %q must be dropped", k)
 		}
+	}
+	// 订阅自带的 geox-url 被丢弃，换成本机签名校验过的数据地址；本机直连排在订阅的 MATCH 之前，内核才取得到。
+	if geo, _ := doc["geox-url"].(map[string]any); geo == nil || !strings.HasPrefix(fmt.Sprint(geo["geoip"]), "http://127.0.0.1:") {
+		t.Errorf("geox-url must point at the local client, got %v", doc["geox-url"])
+	}
+	if rules, _ := doc["rules"].([]any); len(rules) != 2 || rules[0] != loopbackDirectRule || rules[1] != "MATCH,Proxy" {
+		t.Errorf("rules = %v", doc["rules"])
 	}
 	if doc["mixed-port"] != managedMixedPort || doc["secret"] != "sec" || doc["external-controller"] != managedControllerAddr {
 		t.Errorf("local runtime settings overridden: %v %v %v", doc["mixed-port"], doc["secret"], doc["external-controller"])

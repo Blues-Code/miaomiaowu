@@ -3330,6 +3330,18 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			}
 			trayTaskFinish(tid, v, err)
 		},
+		OnApplyDataUpdate: func() {
+			tid := "local-dataupdate-" + time.Now().Format("150405.000")
+			trayTaskStart(tid, "本机", "applyDataUpdate", "")
+			res, err := coreMgr.ApplyDataUpdate(ctx)
+			if err != nil {
+				log.Printf("core: 分流数据没有更新: %v", err)
+			}
+			if res == "" {
+				res = "已是最新"
+			}
+			trayTaskFinish(tid, res, err)
+		},
 		OnSetAutoCoreUpdate:  coreMgr.SetAutoCoreUpdate,
 		OnSetDomesticDirect:  coreMgr.SetDomesticDirect,
 		OnScheduleCoreUpdate: coreMgr.ScheduleCoreUpdate,
@@ -5297,6 +5309,14 @@ func newLocalVersionHandler(token string, stopApp context.CancelFunc, cfg *Agent
 		w.Header().Set("Cache-Control", "no-store")
 		return ok
 	}
+	// 给内置内核提供签名校验过的分流数据，路径里带密钥，见 core_data_update.go。
+	mux.HandleFunc(geoDataPathPrefix, func(w http.ResponseWriter, r *http.Request) {
+		if coreMgr == nil {
+			http.NotFound(w, r)
+			return
+		}
+		coreMgr.serveGeoData(w, r)
+	})
 	mux.HandleFunc("/version", func(w http.ResponseWriter, r *http.Request) {
 		setCORS(w, r)
 		if r.Method == http.MethodOptions {

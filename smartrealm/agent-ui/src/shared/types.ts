@@ -219,10 +219,22 @@ export interface ProxyConflictReport {
   checkedAt?: number;
 }
 
+/** 分流数据（GeoSite/GeoIP）的状态。数据和内核分开更新：换数据只热重载，内核不重启。 */
+export interface CoreDataStatus {
+  /** 当前数据的版本：签名清单里 GeoSite 文件哈希的前 8 位（上游没有发布版本号）。 */
+  version?: string;
+  /** 本机换上这份数据的时间（秒）。 */
+  updatedAt?: number;
+  /** 新数据已下载并校验好，等着换上。 */
+  ready?: boolean;
+  busy?: boolean;
+  error?: string;
+}
+
 export interface CoreUpdateStatus {
   version?: string;
   available?: string;
-  dataOnly?: boolean;
+  data?: CoreDataStatus;
   auto?: boolean;
   scheduled?: boolean;
   busy?: 'checking' | 'applying' | string;

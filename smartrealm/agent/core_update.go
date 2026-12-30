@@ -49,6 +49,7 @@ type coreRecord struct {
 	Raw     string `json:"raw"` // SHA-256 of the unpacked file
 	Version string `json:"version,omitempty"`
 	Reason  string `json:"reason,omitempty"` // only for rejected files
+	At      int64  `json:"at,omitempty"`     // 写下这条记录的时间；安装记录里就是换上这份文件的时间
 }
 
 // coreUpdateStatus is what the settings page shows.
@@ -62,6 +63,8 @@ type coreUpdateStatus struct {
 	CheckedAt int64  `json:"checkedAt,omitempty"`
 	Blocked   string `json:"blocked,omitempty"`
 	Error     string `json:"error,omitempty"`
+	// Data 是分流数据（GeoSite/GeoIP）单独的状态，可以不换内核单独更新，见 core_data_update.go。
+	Data coreDataStatus `json:"data"`
 }
 
 type coreAsset struct {
@@ -107,6 +110,9 @@ func readCoreRecord(path string) (r coreRecord, ok bool) {
 }
 
 func writeCoreRecord(path string, r coreRecord) error {
+	if r.At == 0 {
+		r.At = time.Now().Unix()
+	}
 	raw, err := json.Marshal(r)
 	if err != nil {
 		return err
@@ -185,9 +191,12 @@ func (m *CoreManager) refreshCoreVersion() {
 		}
 	}
 	id, available := m.preparedCoreUpdate()
+	data := m.dataStatus()
 	m.mu.Lock()
 	m.coreUpdID = id
 	m.coreUpd.Version, m.coreUpd.Available, m.coreUpd.DataOnly = version, available, id != "" && available == ""
+	data.Busy, data.Error = m.coreUpd.Data.Busy, m.coreUpd.Data.Error // 进行中的状态由 ApplyDataUpdate 管
+	m.coreUpd.Data = data
 	m.mu.Unlock()
 }
 
@@ -299,6 +308,10 @@ func (m *CoreManager) prepareCoreUpdateLocked(ctx context.Context, manual bool) 
 		m.coreUpd.Busy = ""
 		if err == nil {
 			m.coreUpd.CheckedAt = time.Now().Unix()
+			// 之后成功检查过，上次分流数据更新失败的提示就过时了，不能一直挂着「需关注」。
+			if !m.coreUpd.Data.Busy {
+				m.coreUpd.Data.Error = ""
+			}
 		} else if manual {
 			m.coreUpd.Error = err.Error()
 		}
@@ -462,7 +475,10 @@ func (m *CoreManager) stopLeftoverCores() {
 
 func commitCoreSwaps(swaps []coreSwap) {
 	for _, s := range swaps {
-		if err := writeCoreRecord(s.installRecord(), s.rec); err != nil {
+		// 记录里的时间要写换上的这一刻：准备好的记录带的是下载时间，界面上的「更新于」指的是换上的日子。
+		rec := s.rec
+		rec.At = 0
+		if err := writeCoreRecord(s.installRecord(), rec); err != nil {
 			log.Printf("core: %v", err)
 		}
 		_ = os.Remove(s.newRecord())

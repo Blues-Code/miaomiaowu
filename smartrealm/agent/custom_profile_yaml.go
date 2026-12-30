@@ -179,6 +179,7 @@ func sanitizeCustomProfileYAML(raw string) (string, error) {
 			confineProviderPaths(v)
 		case "rules":
 			v.Style = 0
+			prependLoopbackDirect(v)
 		}
 		kept = append(kept, k, v)
 	}
@@ -194,4 +195,18 @@ func sanitizeCustomProfileYAML(raw string) (string, error) {
 	}
 	_ = enc.Close()
 	return buf.String(), nil
+}
+
+// prependLoopbackDirect 把本机直连规则放到第三方订阅规则的最前面，原因见 loopbackDirectRule。
+// 只认序列形式的 rules（空值或写错类型的交给内核自己报错）；已经在第一条的不重复加。
+// 放行 127.0.0.1 不会让任何外部流量绕开订阅的分流，所以对用户的规则没有副作用。
+func prependLoopbackDirect(rules *yaml.Node) {
+	if rules.Kind != yaml.SequenceNode {
+		return
+	}
+	if len(rules.Content) > 0 && strings.TrimSpace(rules.Content[0].Value) == loopbackDirectRule {
+		return
+	}
+	rule := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: loopbackDirectRule}
+	rules.Content = append([]*yaml.Node{rule}, rules.Content...)
 }

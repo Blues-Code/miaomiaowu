@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { apiPost } from '../../shared/api';
 import type { AgentState } from '../../shared/types';
-import { appRow, coreRow, envBadge, envRow, shortUpdateText, type CheckErrors, type EnvRow, type EnvRowAction } from '../pages/envUpdate';
+import { appRow, coreRow, dataRow, envBadge, envRow, shortUpdateText, type CheckErrors, type EnvRow, type EnvRowAction } from '../pages/envUpdate';
 
 interface EnvUpdateCardProps {
   state: AgentState | null;
@@ -40,8 +40,9 @@ export function EnvUpdateCard({
 
   const app = appRow(s, checkErrors.app);
   const core = coreRow(s, checkErrors.core);
+  const data = dataRow(s);
   const env = envRow(s, checkErrors.env);
-  const badge = envBadge(conflicts, [env, app, core]);
+  const badge = envBadge(conflicts, [env, app, core, data]);
 
   async function handleConflict(key: number | 'all' | 'sysproxy', failText: string, run: () => Promise<string>) {
     if (working !== null) return;
@@ -105,12 +106,15 @@ export function EnvUpdateCard({
 
   /** 有冲突时更新只占一行，但操作入口仍然保留。 */
   function renderShortUpdates() {
-    if (app.ok && core.ok) {
+    // 分流数据平时没有“已是最新”的说法（按钮一直在），只有可更新、在更新或出错时才挤进这一行。
+    const dataNeedsLook = !!(data.pending || data.busy || data.problem);
+    if (app.ok && core.ok && !dataNeedsLook) {
       return <div className="env-short">客户端和内核都是最新</div>;
     }
+    const items: Array<readonly [string, EnvRow]> = [['客户端', app], ['内核', core], ...(dataNeedsLook ? [['分流数据', data] as const] : [])];
     return (
       <div className="env-short">
-        {([['客户端', app], ['内核', core]] as const).map(([name, row]) => (
+        {items.map(([name, row]) => (
           <span key={name} className={row.problem ? 'problem' : ''} title={[row.title, row.detail].filter(Boolean).join('：')}>
             {shortUpdateText(name, row)}
             {row.button ? (
@@ -217,6 +221,7 @@ export function EnvUpdateCard({
           {renderRow('env', env)}
           {renderRow('app', app, true)}
           {renderRow('core', core)}
+          {renderRow('data', data)}
         </div>
       )}
       {c.lastError ? <div className="err-box">{c.lastError}</div> : null}

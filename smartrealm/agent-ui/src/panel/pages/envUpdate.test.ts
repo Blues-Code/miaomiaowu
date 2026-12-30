@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { AgentState, CoreUpdateStatus, UpgradeState } from '../../shared/types';
-import { appRow, coreRow, envBadge, envRow, envTile, runChecks, shortUpdateText } from './envUpdate';
+import type { AgentState, CoreDataStatus, CoreUpdateStatus, UpgradeState } from '../../shared/types';
+import { appRow, coreRow, dataRow, envBadge, envRow, envTile, runChecks, shortUpdateText } from './envUpdate';
 
 const now = Math.floor(Date.now() / 1000);
 const base = { version: '2.7.1', updateCheckedAt: now, core: { coreInstalled: true, coreRunning: true } } as AgentState;
@@ -55,12 +55,53 @@ describe('内核一行', () => {
     }
     expect(core({ ...update, scheduled: true }).button?.label).toBe('更改安排…');
     expect(core({ ...update, auto: true, blocked: '先重开 TUN' })).toMatchObject({ detail: '先重开 TUN', problem: true });
-    expect(core({ version: 'v1', dataOnly: true }).title).toContain('新分流数据');
+    // 只有新分流数据时内核一行保持“已是最新”，数据在自己那一行更新。
+    expect(core({ version: 'v1', checkedAt: now, data: { ready: true } })).toMatchObject({ ok: '已是最新' });
   });
 
   it('处理过程中没有按钮', () => {
     expect(core({ busy: 'applying', available: 'v2' }).button).toBeUndefined();
     expect(core({ busy: 'checking' }).button).toBeUndefined();
+  });
+});
+
+describe('分流数据一行', () => {
+  const data = (d: CoreDataStatus, extra: CoreUpdateStatus = {}) => dataRow({ ...base, core: { ...base.core, update: { ...extra, data: d } } });
+  const day = (sec: number) => {
+    const t = new Date(sec * 1000);
+    return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
+  };
+
+  it('平时显示版本和日期，随时可以立即更新', () => {
+    expect(data({ version: 'a1b2c3d4', updatedAt: now })).toMatchObject({
+      title: '分流数据（GeoSite/GeoIP）',
+      detail: `版本 a1b2c3d4 · 更新于 ${day(now)}`,
+      button: { label: '立即更新', action: 'applyDataUpdate' },
+    });
+    expect(data({}).detail).toBe('版本未知');
+  });
+
+  it('新数据已下好时计入可更新；失败可重试', () => {
+    expect(data({ version: 'a1b2c3d4', ready: true })).toMatchObject({ pending: true, button: { action: 'applyDataUpdate', tone: 'primary' } });
+    expect(data({ error: '下载失败' })).toMatchObject({ detail: '更新失败：下载失败', problem: true, button: { label: '重试' } });
+  });
+
+  it('正在更新、内核在检查或更换时没有按钮', () => {
+    expect(data({ busy: true })).toMatchObject({ busy: 'updating' });
+    expect(data({ busy: true }).button).toBeUndefined();
+    expect(data({ ready: true }, { busy: 'checking' }).button).toBeUndefined();
+    expect(data({ ready: true }, { busy: 'applying' }).button).toBeUndefined();
+  });
+
+  it('还没装内核时没有按钮', () => {
+    expect(dataRow({ ...base, core: {} }).button).toBeUndefined();
+  });
+
+  it('总览方块把分流数据算进可更新和正在更新', () => {
+    const s = (d: CoreDataStatus) => ({ ...base, core: { ...base.core, update: { version: 'v1', checkedAt: now, data: d } } });
+    expect(envTile(s({ ready: true }), {}, false)).toMatchObject({ title: '有新版本', sub: '分流数据可更新' });
+    expect(envTile(s({ busy: true }), {}, false)).toMatchObject({ title: '正在更新', sub: '分流数据' });
+    expect(envTile(s({ version: 'a1b2c3d4' }), {}, false)).toMatchObject({ title: '环境正常' });
   });
 });
 

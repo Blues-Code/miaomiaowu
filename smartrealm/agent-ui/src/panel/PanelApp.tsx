@@ -878,8 +878,10 @@ export function PanelApp() {
         ? async () => {
             const res = await post<{ pending?: boolean }>('checkCoreUpdate', { wait: true });
             if (res.pending) return '内核还在后台检查或下载';
-            const name = coreUpdateName((await apiGet<AgentState>('/api/state')).core || {});
-            return name ? `${name} 可更新` : '';
+            const core = (await apiGet<AgentState>('/api/state')).core || {};
+            // 新内核和新分流数据可能同时有；数据换上不重启内核，单独说一句。
+            const names = [coreUpdateName(core), core.update?.data?.ready ? '分流数据' : ''].filter(Boolean);
+            return names.length ? `${names.join('、')} 可更新` : '';
           }
         : undefined,
     });
@@ -934,10 +936,12 @@ export function PanelApp() {
         openAppUpdate: () => setUpdateModalOpen(true),
         installApp: () => setUpdateModalOpen(true), // 弹窗里再确认一次才会安装重启
         openCoreUpdate: () => setCoreUpdateOpen(true),
+        // 结果（已生效 / 已是最新 / 失败原因）由任务完成提示告诉用户，这里只先说一句不会断网。
+        applyDataUpdate: () => void doAction('applyDataUpdate', '正在更新分流数据，不断网、不重启内核…'),
       };
       run[action]();
     },
-    [startUpdateDownload],
+    [doAction, startUpdateDownload],
   );
 
   const openChangelog = useCallback(() => {

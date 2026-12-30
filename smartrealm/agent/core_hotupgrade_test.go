@@ -118,6 +118,7 @@ func TestAdoptIfRunningZeroChurnAndPreservesTrippedKillSwitch(t *testing.T) {
 
 			// Write a minimal up-to-date config.yaml so needsReload == false
 			var b strings.Builder
+			b.WriteString(geoxURLSection(cfg.ManagedSecret))
 			b.WriteString("rules:\n")
 			for _, line := range meshInfraRuleLines(managedProxyBypassHosts(managedWebRTCStunHosts()...)) {
 				b.WriteString(line + "\n")

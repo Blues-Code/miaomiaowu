@@ -217,6 +217,7 @@ type trayCallbacks struct {
 	OnMigrateCore       func()
 	OnCheckCoreUpdate   func() error
 	OnApplyCoreUpdate   func()
+	OnApplyDataUpdate   func() // 只更新分流数据，内核不重启
 	OnSetAutoCoreUpdate func(enabled bool)
 	OnSetDomesticDirect func(enabled bool) error
 	OnScheduleCoreUpdate func(enabled bool) error
@@ -1010,6 +1011,8 @@ func taskActionLabel(action string) string {
 		return "检查内核更新"
 	case "applyCoreUpdate":
 		return "更新内置内核"
+	case "applyDataUpdate":
+		return "更新分流数据"
 	case "startMesh":
 		return "连接内置异地组网"
 	case "stopMesh":
@@ -3369,6 +3372,10 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		case "applyCoreUpdate":
 			if cb.OnApplyCoreUpdate != nil {
 				go cb.OnApplyCoreUpdate()
+			}
+		case "applyDataUpdate":
+			if cb.OnApplyDataUpdate != nil {
+				go cb.OnApplyDataUpdate()
 			}
 		case "toggleSysProxy":
 			if cb.OnToggleSysProxy != nil {

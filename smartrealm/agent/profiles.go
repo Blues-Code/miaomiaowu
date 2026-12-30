@@ -297,6 +297,7 @@ func buildUnmanagedCustomMihomoYAML(raw, ctrlAddr, secret string, mixedPort int,
 	if secret != "" {
 		b.WriteString(fmt.Sprintf("secret: '%s'\n", strings.ReplaceAll(secret, "'", "''")))
 	}
+	b.WriteString(geoxURLSection(secret)) // 分流数据同样只从本机取签名校验过的，见 core_data_update.go
 	if tunEnable {
 		writeTUNSection(&b, "system", nil, tunUsesDescriptor())
 	} else {

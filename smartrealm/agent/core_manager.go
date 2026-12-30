@@ -466,7 +466,9 @@ func (m *CoreManager) AdoptIfRunning(ctx context.Context) bool {
 		m.mu.Unlock()
 		localDNSNow := localSystemDNSFunc()
 		needsLocalDNSRewrite := tunOn && len(localDNSNow) > 0 && (strings.Contains(rawStr, "- system\n") || strings.Contains(rawStr, "- system\r\n") || strings.Contains(rawStr, "[system"))
-		needsReload := missingBypass ||
+		// 旧版本写的配置里没有指向本机的 geox-url，补上之后才能单独热更新分流数据。
+		missingGeoURL := m.secret != "" && !strings.Contains(rawStr, geoDataPathPrefix+geoDataToken(m.secret))
+		needsReload := missingBypass || missingGeoURL ||
 			needsLocalDNSRewrite ||
 			(tunOn && strings.Contains(rawStr, "- 192.168.0.0/16") && !strings.Contains(rawStr, splitRuleMarker)) ||
 			(meshOn && !strings.Contains(rawStr, "SR-MESH")) ||
@@ -1681,10 +1683,12 @@ func buildManagedMihomoYAMLFull(raw, ctrlAddr, secret string, mixedPort int, tun
 				strings.HasPrefix(lower, "allow-lan:") ||
 				strings.HasPrefix(lower, "ipv6:") ||
 				strings.HasPrefix(lower, "log-level:") ||
-				strings.HasPrefix(lower, "find-process-mode:") {
+				strings.HasPrefix(lower, "find-process-mode:") ||
+				isManagedGeoKey(lower) {
 				continue
 			}
-			if strings.HasPrefix(lower, "tun:") || strings.HasPrefix(lower, "sniffer:") {
+			// geox-url 由客户端统一指向本机，订阅里的不用，见 core_data_update.go。
+			if strings.HasPrefix(lower, "tun:") || strings.HasPrefix(lower, "sniffer:") || strings.HasPrefix(lower, "geox-url:") {
 				skipIndented = true
 				continue
 			}
@@ -1825,6 +1829,8 @@ func buildManagedMihomoYAMLFull(raw, ctrlAddr, secret string, mixedPort int, tun
 			)
 			// 组网控制端/STUN 直连规则必须排在应用锁定和自定义域名规则之前，见 mesh_infra_route.go。
 			filtered = append(filtered, meshInfraRuleLines(directHosts)...)
+			// 内核下载分流数据时也走这些规则，本机客户端必须直连，见 core_data_update.go。
+			filtered = append(filtered, "  - "+loopbackDirectRule+" "+splitRuleMarker)
 			// Inject smart-split per-app & high-trust domain rules BEFORE China/upstream rules so
 			// pinned apps (Claude/Cursor/etc.) and AI/risk domains are 100% locked to SR-EXIT-GUARD.
 			// LAN private CIDRs + unconditional Claude hard-lock are prepended inside both builders.
@@ -1866,6 +1872,7 @@ func buildManagedMihomoYAMLFull(raw, ctrlAddr, secret string, mixedPort int, tun
 	if secret != "" {
 		fmt.Fprintf(&b, "secret: %s\n", secret)
 	}
+	b.WriteString(geoxURLSection(secret))
 	if tunEnable {
 		excludes := []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fc00::/7", "fe80::/10"}
 		if !meshRouteEnable {
