@@ -825,6 +825,9 @@
     white-space: nowrap;
   }
   .node-track-route { display: flex; align-items: center; gap: 7px; font-size: 16.5px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* 节点名太长时只省略节点名，后面的去向始终看得见 */
+  .node-track-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .node-track-end { flex-shrink: 0; }
   .node-track-arrow { color: var(--muted); font-weight: 500; flex-shrink: 0; }
   .node-track-desc { font-size: 12.5px; color: var(--text-2); line-height: 1.45; }
   .btn-spin-inline {

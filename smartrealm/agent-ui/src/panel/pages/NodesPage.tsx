@@ -344,9 +344,9 @@ export function NodesPage({
                 </span>
               </div>
               <div className="node-track-route">
-                {guardNode ? <NodeName name={guardNode} /> : 'SmartRealm'}
+                <span className="node-track-name" title={guardNode}>{guardNode ? <NodeName name={guardNode} /> : 'SmartRealm'}</span>
                 <span className="node-track-arrow">→</span>
-                <span>固定家宽出口</span>
+                <span className="node-track-end">固定家宽出口</span>
               </div>
               <div className="node-track-desc">
                 AI 和风控网站走这里。换节点只影响速度，出口 IP 不变
@@ -369,9 +369,9 @@ export function NodesPage({
                 </span>
               </div>
               <div className="node-track-route">
-                {fastNode ? <NodeName name={plainNodeName(fastNode)} /> : '自动选择'}
+                <span className="node-track-name" title={fastNode}>{fastNode ? <NodeName name={plainNodeName(fastNode)} /> : '自动选择'}</span>
                 <span className="node-track-arrow">→</span>
-                <span>直接出海</span>
+                <span className="node-track-end">直接出海</span>
               </div>
               <div className="node-track-desc">
                 普通国外网站走这里，不绕道家宽，更快
