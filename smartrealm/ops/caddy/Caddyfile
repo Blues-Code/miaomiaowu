@@ -87,8 +87,9 @@ www.example.com {
 	}
 }
 
-# Colab 上的模型经 frps 转发到 18500，Colab 没连上时这里返回 502，属正常
-llm.example.com {
+# Colab 上的模型经 frps 转发到 18500，Colab 没连上时这里返回 502，属正常。
+# 备用域名不能删：正式域名的公网 DNS 没有指向本机，目前只有备用域名能从外面访问
+llm.example.com, __LLM_ALT_HOST__ {
 	reverse_proxy 127.0.0.1:18500 {
 		flush_interval -1
 		transport http {
