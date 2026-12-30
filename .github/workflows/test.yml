@@ -104,6 +104,23 @@ jobs:
           '^(TestTUNTask|TestTUNHome|TestInstallScript|TestProtectedEngine|TestElevatedEngine|TestSecureDir|TestPendingUpdate|TestProgramDirectory|TestPutProgram|TestStagingAndHandover|TestWindowsCOM)'
           .
 
+  # macOS 测试机常要排队很久,安装脚本单独在自带 PowerShell 的 Linux 上先验一遍
+  agent-install-script:
+    name: Windows install script
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+          cache: true
+          cache-dependency-path: smartrealm/agent/go.sum
+
+      - name: Test
+        working-directory: smartrealm/agent
+        run: go test -count=1 -v -run '^TestPowerShell' .
+
   agent-ui:
     name: Agent UI typecheck and test
     runs-on: ubuntu-latest
