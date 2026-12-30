@@ -1347,7 +1347,7 @@ function SubscriptionPage() {
                             </span>
                           </div>
                           <p className='text-[11.5px] leading-relaxed text-muted-foreground'>
-                            真正的独立桌面应用，<strong>无需再装 v2rayN、Tailscale 或额外探针</strong>，也不用敲任何终端命令。下载打开后粘贴激活码即自动联网与入网。
+                            真正的独立桌面应用，<strong>无需再装 v2rayN、Tailscale 或额外探针</strong>，也不用敲任何终端命令。下载打开后用你的后台账号登录，就会自动联网和组网。
                           </p>
                           {/* Step 1: Real App Download Buttons */}
                           {(() => {
@@ -1402,7 +1402,11 @@ function SubscriptionPage() {
                             </div>
                             <div className={s.stepItem}>
                               <span className={s.stepNum}>2</span>
-                              <span>点击下方「获取 10 分钟激活码」，复制到应用弹出的激活窗口中点「激活并开始使用」</span>
+                              <span>
+                                {desktopPlat.id === 'linux'
+                                  ? '点击下方「获取 10 分钟激活码」，用生成的一行命令接入'
+                                  : '在应用里输入你的后台账号和密码登录。替别人的电脑接入、不方便填密码时，可以改用下方的激活码'}
+                              </span>
                             </div>
                             <div className={s.stepItem}>
                               <span className={s.stepNum}>3</span>
