@@ -58,7 +58,7 @@ docker compose exec caddy nc -z 127.0.0.1 18974
 
 登录后，登记、上报、更新检查和远程控制都只连接这台服务器。
 
-自建登录和自带内核从 v2.7.10 开始提供。macOS 的 DMG 和 Windows 的 Setup 安装包自带内核。Windows 便携版和 Linux 版不带，自建服务器上也没有，要用 `smartrealm/ops/core-bundle.sh` 取一份（用法见脚本开头，需要 Go），把得到的平台目录改名为 `core-bundle`，放在程序旁边。
+自建登录和自带内核从 v2.7.10 开始提供。macOS 的 DMG 和 Windows 的 Setup 安装包自带内核。Windows 便携版和 Linux 版不带，自建服务器上也没有，要在有 Go 的电脑上用 `smartrealm/ops/core-bundle.sh` 取一份。来源填官方下载站的 `/agent/core` 地址，平台填 `linux-amd64`、`linux-arm64` 或 `windows-amd64`。把得到的平台目录改名为 `core-bundle`，放在程序旁边。
 
 官方构建的客户端不知道你的家宽 IP，所以出口变化时不会自动断开。需要这项保护时，有两种办法：
 
@@ -83,6 +83,8 @@ docker compose exec headscale headscale preauthkeys create --user 1 --reusable -
 
 在每台电脑的客户端「组网」页打开自建设置，填 `https://组网域名` 和这个密钥。
 
+每台电脑都要这样填一次：自建服务端不会自动发放组网密钥。没填之前，客户端日志里会反复出现「申请组网密钥失败」，不影响其他功能。
+
 ## 6. 更新和备份
 
 更新：
@@ -96,16 +98,17 @@ docker compose up -d --build --wait
 
 ```bash
 docker compose stop
-sudo tar -czf ../cloudrealm-backup.tar.gz data .env
+sudo tar -czf ~/cloudrealm-backup.tar.gz data .env
+sudo chmod 600 ~/cloudrealm-backup.tar.gz
 docker compose start
 ```
 
-备份里有账号、节点密码和设备密钥，要放在安全的地方。
+备份里有账号、节点密码和设备密钥，要放在安全的地方，不要放进代码目录。
 
-恢复到新服务器：先做第 1 步，把备份文件放到 `smartrealm/` 目录，再执行下面的命令。域名不变的话，已接入的电脑不用重新登录。
+恢复到新服务器：先做第 1 步，把备份文件放到主目录，再执行下面的命令。域名不变的话，已接入的电脑不用重新登录。
 
 ```bash
-sudo tar -xzf ../cloudrealm-backup.tar.gz
+sudo tar -xzf ~/cloudrealm-backup.tar.gz
 docker compose up -d --build --wait
 ```
 

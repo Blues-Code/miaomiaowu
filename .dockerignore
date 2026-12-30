@@ -38,3 +38,8 @@ Thumbs.db
 # Test files
 *_test.go
 test/
+
+# 自建服务端的数据、密钥和备份，不能进入镜像构建
+smartrealm/selfhost/data/
+**/.env
+**/*.tar.gz
