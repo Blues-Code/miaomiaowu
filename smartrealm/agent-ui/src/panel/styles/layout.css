@@ -153,6 +153,7 @@ body.os-win .rail-drag { height: 14px; }
 .switch.on::after { transform: translateX(18px); }
 .switch.busy { opacity: .65; cursor: progress; }
 .switch:disabled { opacity: .48; cursor: not-allowed; }
+.switch.busy:disabled { opacity: .65; cursor: progress; }
 
 @keyframes srSpin { to { transform: rotate(360deg); } }
 .spin-dot {

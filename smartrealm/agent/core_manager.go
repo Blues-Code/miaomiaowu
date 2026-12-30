@@ -3188,20 +3188,32 @@ func (m *CoreManager) reapplyExitGroups(ctx context.Context) error {
 	return probeErr
 }
 
+// errSSFPNotInSubscription：订阅已经是最新的，里面仍然没有本机系统对应的抗指纹通道。
+var errSSFPNotInSubscription = errors.New("你的订阅里没有适合这台电脑的抗指纹通道，请联系管理员开通")
+
 // SetSSFPMode toggles per-device SSFP anti-fingerprint + RTT-shaping exit group on this client only.
 func (m *CoreManager) SetSSFPMode(ctx context.Context, enable bool) error {
 	if allowed, why := m.SmartRealmServicesAllowed(); !allowed {
 		return errors.New(why)
 	}
-	if raw, err := os.ReadFile(m.configYAMLPath()); err == nil {
-		m.detectSSFPAvailability(string(raw))
+	hasChannel := func() bool {
+		if raw, err := os.ReadFile(m.configYAMLPath()); err == nil {
+			m.detectSSFPAvailability(string(raw))
+		}
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return m.ssfpAvailable
+	}
+	// 本机没有这个通道，多半只是订阅旧了：先同步一次再看，不让用户自己去找「同步订阅」。
+	if !hasChannel() && enable {
+		if err := m.ReloadSubscription(ctx, ""); err != nil {
+			return fmt.Errorf("本机订阅里还没有抗指纹通道，同步最新订阅也没有成功：%w", err)
+		}
+		if !hasChannel() {
+			return errSSFPNotInSubscription
+		}
 	}
 	m.mu.Lock()
-	avail := m.ssfpAvailable
-	if enable && !avail {
-		m.mu.Unlock()
-		return errors.New("当前订阅未包含 SSFP 抗指纹节点，请先更新订阅")
-	}
 	m.ssfpEnabled = enable
 	m.cfg.SSFPMode = enable
 	running := m.running

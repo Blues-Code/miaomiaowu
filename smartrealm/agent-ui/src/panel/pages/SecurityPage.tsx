@@ -35,6 +35,7 @@ import {
 
 import { fastNodeName, laneViews, toneOfTrack, type LaneId } from './lanes';
 import { groupByTrack, otherTracksWithResults, TRACK_LABEL, type TrackFilter } from './monitorFilter';
+import { ssfpSwitch } from './ssfpSwitch';
 import { SmartRealmFeatureLockCard, isServicesAllowed } from '../components/ProfileGate';
 
 interface SecurityPageProps {
@@ -560,7 +561,6 @@ export function SecurityPage({
   const s = state || {};
   const c = s.core || {};
   const builtinOn = !!(c.coreRunning || c.mode === 'builtin');
-  const ssfpOn = ssfpPending !== null ? ssfpPending : !!(c.ssfpEnabled && c.ssfpAvailable);
   const blocked = !!c.exitGuardBlocked;
   const hasFast = fastAvailable || !!c.fastAvailable;
   const rawSplitMode = (c.splitMode || splitCfg.mode) === 'smart' ? 'smart' : 'global';
@@ -568,16 +568,12 @@ export function SecurityPage({
   const smartDegraded = rawSplitMode === 'smart' && !hasFast;
   const effectiveIPPure = ippure || c.ippure || null;
 
-  const ssfpCnName = isWindowsOS
-    ? '抗指纹 · Windows 通道'
-    : isMacOS
-      ? '抗指纹 · 苹果通道'
-      : '抗指纹 · Linux 通道';
   const ssfpProfileLabel = isWindowsOS
     ? 'Windows 画像'
     : isMacOS
       ? '苹果 (macOS/iOS) 画像'
       : 'Linux 画像';
+  const ssfp = ssfpSwitch(c, ssfpPending, ssfpProfileLabel);
   const realExit = c.exitGuardLastIP || (effectiveIPPure?.ok ? effectiveIPPure.ip : '') || s.exitIP || c.expectedExit || '—';
 
   // Live connections classified accurately (Internal Mihomo Inner dialer hops excluded)
@@ -1174,12 +1170,13 @@ export function SecurityPage({
 
   async function handleToggleSSFP() {
     if (toggling) return;
-    const next = !c.ssfpEnabled;
+    const next = !ssfp.on;
     setSsfpPending(next);
     setToggling(true);
     try {
-      onToast(next ? '正在切换至抗指纹伪装模式…' : '正在切回标准加速链路…');
+      onToast(next ? (c.ssfpAvailable ? '正在开启抗指纹…' : '正在同步最新订阅，完成后自动开启抗指纹…') : '正在关闭抗指纹…');
       await apiPost('/api/action', { action: 'setSSFPMode', enabled: next });
+      onToast(next ? '抗指纹已开启' : '抗指纹已关闭');
       await onRefreshState();
       await loadData(false);
       if (ssfpTimerRef.current) window.clearTimeout(ssfpTimerRef.current);
@@ -1488,15 +1485,15 @@ export function SecurityPage({
             全局家宽
           </button>
         </div>
-        <div className="sec-hero-right" data-tip={ssfpOn ? `已开启 ${ssfpProfileLabel} 抗指纹通道（${ssfpCnName}）` : '开启后，对外连接的特征与本机系统一致'}>
+        <div className="sec-hero-right" data-tip={ssfp.tip}>
           <span className="host-toggle-label">抗指纹</span>
           <button
             type="button"
             role="switch"
-            aria-checked={ssfpOn}
+            aria-checked={ssfp.on}
             aria-label="切换抗指纹伪装模式"
-            className={`switch${ssfpOn ? ' on' : ''}${toggling ? ' busy' : ''}`}
-            disabled={!builtinOn || !c.ssfpAvailable || toggling}
+            className={`switch${ssfp.on ? ' on' : ''}${toggling ? ' busy' : ''}`}
+            disabled={ssfp.disabled || toggling}
             onClick={handleToggleSSFP}
           />
         </div>
