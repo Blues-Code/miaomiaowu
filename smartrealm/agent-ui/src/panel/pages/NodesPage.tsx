@@ -3,6 +3,7 @@ import { apiPost } from '../../shared/api';
 import type { ProfilesSnapshot, RouteItem, TaskItem } from '../../shared/types';
 import { NodeName } from '../components/Icons';
 import { CustomSelect } from '../components/CustomSelect';
+import { plainNodeName } from './lanes';
 import { groupRoutesByProvider } from './nodeGroups';
 
 interface NodesPageProps {
@@ -312,12 +313,6 @@ export function NodesPage({
 
       {dualTrackReady ? (
         <div className="node-track-panel">
-          <div className="node-track-head">
-            <span className="node-track-head-title">双轨独立选线（智能分流模式）</span>
-            <span className="node-track-head-note">
-              复用同一份 {routes.length} 个订阅节点 · 总览主卡片显示的是「轨道 A · 固定家宽」
-            </span>
-          </div>
           <div className="node-track-bar">
             <button
               type="button"
@@ -329,18 +324,17 @@ export function NodesPage({
             >
               <div className="node-track-top">
                 <div className="node-track-title-wrap">
-                  <span className="node-track-label">轨道 A · 固定家宽中转</span>
-                  <span className="node-track-origin">与总览同步</span>
+                  <span className="node-track-label">固定家宽</span>
                 </div>
                 <span
-                  className={`pill ${
+                  className={`pill pill-xs ${
                     guardFixed
                       ? guardFixedSource === 'smart'
                         ? 'pill-blue'
                         : 'pill-amber'
                       : 'pill-green'
                   }`}
-                  style={{ fontSize: 10, padding: '1px 6px' }}
+
                 >
                   {guardFixed
                     ? guardFixedSource === 'smart'
@@ -355,12 +349,12 @@ export function NodesPage({
                 <span>固定家宽出口</span>
               </div>
               <div className="node-track-desc">
-                用于 Claude / ChatGPT / 风控流量 · 切节点只影响中转速度，出口 IP 固定不变
+                AI 和风控网站走这里。换节点只影响速度，出口 IP 不变
               </div>
             </button>
             <button
               type="button"
-              className={`node-track-card${effectiveTrack === 'fast' ? ' active fast' : ''}`}
+              className={`node-track-card lane-fast${effectiveTrack === 'fast' ? ' active fast' : ''}`}
               onClick={() => {
                 setTrack('fast');
                 setSelectedProvider(ALL_TAB);
@@ -368,20 +362,19 @@ export function NodesPage({
             >
               <div className="node-track-top">
                 <div className="node-track-title-wrap">
-                  <span className="node-track-label">轨道 B · 极速单跳</span>
-                  <span className="node-track-code">SR-FAST</span>
+                  <span className="node-track-label">极速线路</span>
                 </div>
-                <span className={`pill ${fastFixed ? 'pill-amber' : 'pill-blue'}`} style={{ fontSize: 10, padding: '1px 6px' }}>
+                <span className={`pill pill-xs ${fastFixed ? 'pill-amber' : 'pill-blue'}`} >
                   {fastFixed ? '手动锁定' : '自动择优'}
                 </span>
               </div>
               <div className="node-track-route">
-                {fastNode ? <NodeName name={fastNode} /> : '自动单跳'}
+                {fastNode ? <NodeName name={plainNodeName(fastNode)} /> : '自动选择'}
                 <span className="node-track-arrow">→</span>
                 <span>直接出海</span>
               </div>
               <div className="node-track-desc">
-                用于普通海外网页 / GitHub / 测速 · 不绕道家宽，更快更省流
+                普通国外网站走这里，不绕道家宽，更快
               </div>
             </button>
           </div>
@@ -403,7 +396,7 @@ export function NodesPage({
             spellCheck={false}
             placeholder={
               effectiveTrack === 'fast'
-                ? '搜索极速单跳节点（点击可手动锁定普通海外出口，如切换至 JMS / 日本等）…'
+                ? '搜索极速线路节点（点击可手动锁定普通海外出口，如切换至 JMS / 日本等）…'
                 : '搜索节点或分组名称（点击任意节点立即切换）…'
             }
             value={search}
@@ -418,7 +411,7 @@ export function NodesPage({
             onClick={() => {
               setOptimisticTrack(effectiveTrack);
               if (effectiveTrack === 'fast') {
-                onAction('allFast', '正在测速全部极速单跳节点…');
+                onAction('allFast', '正在测速全部极速线路节点…');
               } else {
                 onAction('all', '正在全量测速所有节点…');
               }
@@ -460,7 +453,7 @@ export function NodesPage({
             onClick={() => {
               setOptimisticAction(autoActionName);
               if (effectiveTrack === 'fast') {
-                onAction('autoFast', '极速单跳正在恢复自动择优…');
+                onAction('autoFast', '极速线路正在恢复自动择优…');
               } else {
                 onAction('auto', '正在恢复自动择优…');
               }
@@ -506,7 +499,7 @@ export function NodesPage({
       {visibleGroups.length === 0 ? (
         <div className="node-groups-empty">未找到匹配「{search.trim()}」的节点或分组</div>
       ) : (
-        <div className="node-groups">
+        <div className={`node-groups lane-${effectiveTrack}`}>
           {visibleGroups.map((g) => {
             const isCollapsed = effectiveSelected === ALL_TAB && !search.trim() && !!collapsed[g.provider];
             const bestCls =
@@ -574,7 +567,7 @@ export function NodesPage({
                           className={`node-card${r.active ? ' active' : ''}${nodeTesting ? ' testing' : ''}`}
                           onClick={() =>
                             effectiveTrack === 'fast'
-                              ? onAction('selectFast', `正在将极速单跳切换至 ${r.name}…`, { node: r.name })
+                              ? onAction('selectFast', `正在将极速线路切换至 ${r.name}…`, { node: r.name })
                               : onAction('select', `正在切换至 ${r.name}…`, { node: r.name })
                           }
                         >

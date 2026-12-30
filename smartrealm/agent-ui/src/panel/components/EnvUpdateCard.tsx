@@ -14,12 +14,12 @@ interface EnvUpdateCardProps {
   onToast: (msg: string, isErr?: boolean) => void;
 }
 
-/** 冲突条目超过这个数就先收起，保证卡片与右侧「接管模式」等高、页面不出滚动条。 */
-const CONFLICT_PREVIEW = 2;
+/** 冲突条目超过这个数就先收起，避免弹窗太高。 */
+const CONFLICT_PREVIEW = 4;
 
 const BUTTON_CLASS = { primary: 'btn btn-sm btn-primary', ready: 'btn btn-sm btn-primary btn-ready-install' } as const;
 
-/** 总览卡片：代理冲突、客户端更新、内核更新放在一处。更换内核的时机仍由用户在弹窗里选，这里只提供入口。 */
+/** 在总览点「环境」方块打开：代理冲突、客户端更新、内核更新放在一处。更换内核的时机仍由用户在弹窗里选，这里只提供入口。 */
 export function EnvUpdateCard({
   state,
   checking,
@@ -200,7 +200,7 @@ export function EnvUpdateCard({
   }
 
   return (
-    <div className={`card env-card${showAll && conflicts?.hasConflict ? ' expanded' : ''}`}>
+    <div className="env-card">
       <div className="ctrl-head">
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
           <span className="ctrl-title">运行环境与更新</span>

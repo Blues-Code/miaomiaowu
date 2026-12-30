@@ -154,6 +154,51 @@ export function envBadge(conflicts: ProxyConflictReport | undefined, rows: EnvRo
   return pending > 0 ? { label: `${pending} 项可更新`, tone: 'blue' } : { label: '一切正常', tone: 'green' };
 }
 
+/** 总览上只有一小块地方显示「环境与更新」，完整内容点开看。 */
+export interface EnvTile {
+  tone: EnvBadge['tone'];
+  title: string;
+  sub: string;
+  /** 右侧按钮文字：有事要处理时是「处理」一类的词，平时是「检查」。 */
+  action: string;
+  /** true 表示点按钮打开详情；false 表示直接重新检查。 */
+  opens: boolean;
+}
+
+/** 标题和副标题只写结论，数量和具体名称取最需要处理的那一项。 */
+export function envTile(s: AgentState, errors: CheckErrors, checking: boolean): EnvTile {
+  const conflicts = s.core?.conflicts;
+  const app = appRow(s, errors.app);
+  const core = coreRow(s, errors.core);
+  const env = envRow(s, errors.env);
+  const badge = envBadge(conflicts, [env, app, core]);
+  if (conflicts?.hasConflict) {
+    const first = conflicts.competingProcs?.[0]?.name;
+    return { tone: badge.tone, title: badge.label, sub: first || '点开查看详情', action: '处理', opens: true };
+  }
+  if (s.core?.lastError) return { tone: 'red', title: '内核出错', sub: s.core.lastError, action: '查看', opens: true };
+  const updating = [app, core].find((r) => r.busy === 'updating');
+  if (updating) {
+    return {
+      tone: 'blue',
+      title: updating.percent !== undefined ? `正在更新 ${updating.percent}%` : '正在更新',
+      sub: updating === app ? '灵域客户端' : '代理内核',
+      action: '查看',
+      opens: true,
+    };
+  }
+  if (checking || core.busy) return { tone: 'blue', title: '正在检查', sub: '不影响上网', action: '查看', opens: true };
+  const bad = [app, core, env].find((r) => r.problem);
+  if (bad) return { tone: 'amber', title: '需要看一下', sub: bad.title, action: '查看', opens: true };
+  const pending = [app, core].filter((r) => r.pending);
+  if (pending.length > 0) {
+    const names = pending.map((r) => (r === app ? '客户端' : '内核')).join('、');
+    return { tone: 'blue', title: '有新版本', sub: `${names}可更新`, action: '更新', opens: true };
+  }
+  const known = !!(app.ok && core.ok);
+  return { tone: 'green', title: '环境正常', sub: known ? '都是最新版' : '还没检查更新', action: '检查', opens: false };
+}
+
 /** 有冲突时更新只占一行，每一项只说结论；具体版本和原因放在悬停提示里。自上而下取第一个成立的。 */
 const SHORT_TEXTS: Array<[(row: EnvRow) => boolean, string]> = [
   [(r) => r.busy === 'updating', '正在更新'],

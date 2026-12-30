@@ -494,7 +494,7 @@ export function MeshPage({
                     复制
                   </button>
                 </div>
-                <div className="code-box-val selectable" style={{ fontSize: 17, letterSpacing: '0.02em' }}>
+                <div className="code-box-val selectable">
                   {m.selfIP || '分配中…'}
                 </div>
                 <div className="code-box-foot">
@@ -517,7 +517,7 @@ export function MeshPage({
                     管理
                   </button>
                 </div>
-                <div className="code-box-val" style={{ fontSize: 15.5, letterSpacing: 0 }}>
+                <div className="code-box-val" style={{ fontSize: 17, letterSpacing: 0 }}>
                   {sharedPorts.length > 0 ? `已共享 ${sharedPorts.length} 个服务` : '未共享本地端口'}
                 </div>
                 <div className="code-box-foot">
@@ -541,7 +541,7 @@ export function MeshPage({
                     </button>
                   </div>
                 </div>
-                <div className="code-box-val" style={{ fontSize: 13.5, letterSpacing: 0 }} title={m.dropDir || ''}>
+                <div className="code-box-val" style={{ fontSize: 17, letterSpacing: 0 }} title={m.dropDir || ''}>
                   {formatShortDir(m.dropDir)}
                 </div>
                 <div className="code-box-foot">
@@ -597,9 +597,9 @@ export function MeshPage({
         ) : null}
 
         {!m.running && meshOn && m.lastError ? (
-          <div className="controlled-banner" style={{ background: 'var(--red-soft)', borderColor: 'rgba(196,59,59,0.28)' }}>
+          <div className="controlled-banner">
             <div className="controlled-banner-left">
-              <span className="controlled-tag" style={{ color: 'var(--red)' }}>组网异常</span>
+              <span className="controlled-tag">组网异常</span>
               <span className="controlled-sep" />
               <span className="controlled-sub">{m.lastError}</span>
             </div>

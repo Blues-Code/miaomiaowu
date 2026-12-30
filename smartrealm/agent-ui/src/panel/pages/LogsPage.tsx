@@ -357,7 +357,7 @@ export function LogsPage({
                 <div className="conn-row" key={c.id || idx}>
                   <div className="conn-main">
                     <div className="conn-top">
-                      <span className={`ev-badge ${isDirect ? 'm-upgrade' : 'm-remote'}`}>{chain}</span>
+                      <span className={`ev-badge${isDirect ? ' lane tone-c' : ''}`}>{chain}</span>
                       <span className="conn-host">{host}</span>
                     </div>
                     <div className="conn-sub">
@@ -382,7 +382,7 @@ export function LogsPage({
       {sub === 'raw' ? (
         <div className="log-panel selectable">
           {!filteredLogs.length ? (
-            <div style={{ color: '#7C92A4', padding: 12 }}>暂无匹配的原始日志</div>
+            <div style={{ color: 'var(--text-3)', padding: 12 }}>暂无匹配的原始日志</div>
           ) : (
             filteredLogs.map((l, idx) => {
               const cls = l.level === 'err' || l.level === 'warn' ? l.level : l.module || '';

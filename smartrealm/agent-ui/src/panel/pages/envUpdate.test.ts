@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentState, CoreUpdateStatus, UpgradeState } from '../../shared/types';
-import { appRow, coreRow, envBadge, envRow, runChecks, shortUpdateText } from './envUpdate';
+import { appRow, coreRow, envBadge, envRow, envTile, runChecks, shortUpdateText } from './envUpdate';
 
 const now = Math.floor(Date.now() / 1000);
 const base = { version: '2.7.1', updateCheckedAt: now, core: { coreInstalled: true, coreRunning: true } } as AgentState;
@@ -128,5 +128,29 @@ describe('全部检查', () => {
   it('全部正常与全部失败', async () => {
     expect(await runChecks({ env: pass, app: pass })).toEqual({ errors: {}, failed: false, message: '检查完成，一切正常' });
     expect((await runChecks({ env: fail('a'), app: fail('b') })).message).toBe('代理环境检查失败（a）；灵域客户端检查失败（b）');
+  });
+});
+
+describe('总览上的环境方块', () => {
+  const tile = (extra: Partial<AgentState>, errors = {}, checking = false) => envTile({ ...base, ...extra } as AgentState, errors, checking);
+  const latest = { ...base.core, update: { version: 'v1', checkedAt: now } };
+
+  it('全部正常时可以直接重新检查；没查过更新不说“都是最新版”', () => {
+    expect(tile({ core: latest })).toEqual({ tone: 'green', title: '环境正常', sub: '都是最新版', action: '检查', opens: false });
+    expect(tile({ updateCheckedAt: 0, core: latest }).sub).toBe('还没检查更新');
+  });
+
+  it('冲突最优先，写出是哪个软件', () => {
+    const conflicts = { hasConflict: true, severity: 'warn', competingProcs: [{ name: 'ExampleVPN', pid: 1 }] };
+    const t = tile({ updateAvailable: true, latestVersion: 'v9', core: { ...latest, conflicts } as AgentState['core'] });
+    expect(t).toMatchObject({ tone: 'amber', title: '1 个冲突进程', sub: 'ExampleVPN', action: '处理', opens: true });
+  });
+
+  it('内核报错、下载中、检查失败、有新版本各有说法', () => {
+    expect(tile({ core: { ...latest, lastError: '端口被占用' } })).toMatchObject({ tone: 'red', sub: '端口被占用' });
+    expect(tile({ core: latest, upgrade: { active: true, percent: 62 } as UpgradeState })).toMatchObject({ title: '正在更新 62%', action: '查看' });
+    expect(tile({ core: latest }, { app: '超时' })).toMatchObject({ tone: 'amber', title: '需要看一下' });
+    expect(tile({ updateAvailable: true, latestVersion: 'v9', core: latest })).toMatchObject({ title: '有新版本', sub: '客户端可更新', action: '更新' });
+    expect(tile({ core: latest }, {}, true).title).toBe('正在检查');
   });
 });

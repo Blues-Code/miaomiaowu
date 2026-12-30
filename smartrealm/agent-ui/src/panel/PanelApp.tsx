@@ -32,6 +32,7 @@ import {
 import { ImportProfileModal, SelfHostedMeshModal, SelfHostedRemoteModal } from './components/ProfileGate';
 import { type RemoteStageHandle, RemoteStageOverlay } from './components/RemoteStageOverlay';
 import { Sidebar } from './components/Sidebar';
+import { activeAlerts, ExitGuardAlert, StatusAlerts } from './components/StatusAlerts';
 import { Topbar } from './components/Topbar';
 import { CoreUpdateModal } from './components/CoreUpdateModal';
 import { UpdateModal } from './components/UpdateModal';
@@ -158,6 +159,11 @@ export function PanelApp() {
     if (isMiniMode) document.body.classList.add('mini-mode');
     if (isRemoteWindowMode) document.body.classList.add('remote-window-mode');
     if (isWindowsOS) document.body.classList.add('os-win');
+    // 彩带上的流动动画只在窗口处于前台时播放，放在后台时不占用显卡。
+    const syncFocus = () => document.body.classList.toggle('win-idle', !document.hasFocus());
+    syncFocus();
+    window.addEventListener('focus', syncFocus);
+    window.addEventListener('blur', syncFocus);
     const preventFileNav = (e: DragEvent) => {
       if (e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes('Files')) {
         e.preventDefault();
@@ -166,6 +172,8 @@ export function PanelApp() {
     window.addEventListener('dragover', preventFileNav);
     window.addEventListener('drop', preventFileNav);
     return () => {
+      window.removeEventListener('focus', syncFocus);
+      window.removeEventListener('blur', syncFocus);
       window.removeEventListener('dragover', preventFileNav);
       window.removeEventListener('drop', preventFileNav);
     };
@@ -1079,13 +1087,26 @@ export function PanelApp() {
     );
   }
 
+  const probeExitGuard = () => doAction('probeExitGuard', '正在立即实测固定出口…');
+  // 状态提醒在总览的主视觉和其他页面的页头里用的是同一份。
+  const alertProps = {
+    state,
+    stageOpen,
+    localRemoteSessionCount: localRemoteSessions.length,
+    onSelectTab: selectTab,
+    onOpenLogsTasks: () => {
+      setLogSub('tasks');
+      selectTab('logs');
+    },
+    onResumeRemote: () => resumeRemote(),
+  };
+
   return (
     <>
       <div className="app">
         <Sidebar
           state={state}
           activeTab={activeTab}
-          speedHistory={speedHistory}
           logEvents={logEvents}
           localRemoteSessionCount={localRemoteSessions.length}
           checkingUpdate={checkingUpdate}
@@ -1093,25 +1114,13 @@ export function PanelApp() {
           onBrandVerClick={onBrandVerClick}
           onCopyExitIP={copyExitIP}
           onCopyMeshIP={copyMeshIP}
+          onReadNotice={(id) => void readNotice(id)}
           onOpenWebConsole={() => doAction('open', '正在浏览器打开 Web 控制台…', { path: '/' })}
           onQuit={() => doAction('quit')}
         />
 
         <main className="main">
-          <Topbar
-            state={state}
-            activeTab={activeTab}
-            stageOpen={stageOpen}
-            localRemoteSessionCount={localRemoteSessions.length}
-            onSelectTab={selectTab}
-            onOpenLogsTasks={() => {
-              setLogSub('tasks');
-              selectTab('logs');
-            }}
-            onResumeRemote={() => resumeRemote()}
-            onProbeExitGuard={() => doAction('probeExitGuard', '正在立即实测固定出口…')}
-            onReadNotice={(id) => void readNotice(id)}
-          />
+          <Topbar {...alertProps} activeTab={activeTab} onProbeExitGuard={probeExitGuard} />
 
           {activeTab === 'overview' && (
               <OverviewPage
@@ -1120,11 +1129,16 @@ export function PanelApp() {
                 proxyPowerPending={proxyPowerPending}
                 connectingPeers={connectingPeers}
                 switchingProfile={switchingProfile}
+                uiVisible={uiVisible}
+                alerts={<StatusAlerts {...alertProps} />}
+                alertCount={activeAlerts(alertProps).length}
+                exitGuardAlert={state?.core?.exitGuardBlocked ? <ExitGuardAlert state={state} onProbe={probeExitGuard} /> : null}
                 findRemoteSession={findRemoteSession}
                 onToggleProxyPower={toggleProxyPower}
                 onAction={doAction}
                 onSelectTab={selectTab}
                 onCopyExitIP={copyExitIP}
+                onCopyMeshIP={copyMeshIP}
                 onConnectPeer={connectPeer}
                 onResumeRemote={resumeRemote}
                 onOpenConnectModal={() => setConnectModalOpen(true)}

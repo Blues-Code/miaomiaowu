@@ -1,5 +1,6 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
+import '../shared/palette.css';
 import './styles.css';
 import { PopoverApp } from './PopoverApp';
 

@@ -32,6 +32,7 @@ import {
   whitelistEntryFor,
 } from './directDomains';
 
+import { fastNodeName, laneViews, toneOfTrack, type LaneId } from './lanes';
 import { groupByTrack, otherTracksWithResults, TRACK_LABEL, type TrackFilter } from './monitorFilter';
 import { SmartRealmFeatureLockCard, isServicesAllowed } from '../components/ProfileGate';
 
@@ -60,14 +61,14 @@ function trackBadgeMeta(track: string): { cls: string; label: string } {
       return { cls: 'm-err', label: '已拦截' };
     case 'guard_ssfp':
     case 'ssfp':
-      return { cls: 'm-upgrade', label: '家宽 · 抗指纹' };
+      return { cls: 'lane tone-a', label: '家宽 · 抗指纹' };
     case 'guard':
     case 'vless':
-      return { cls: 'm-proxy', label: '家宽 · 标准' };
+      return { cls: 'lane tone-a', label: '家宽 · 标准' };
     case 'fast':
-      return { cls: 'm-remote', label: '极速单跳' };
+      return { cls: 'lane tone-b', label: '极速线路' };
     default:
-      return { cls: 'm-system', label: '直连' };
+      return { cls: 'lane tone-c', label: '直连' };
   }
 }
 
@@ -815,14 +816,14 @@ export function SecurityPage({
       { key: 'guard', title: '必走固定家宽', hint: '始终锁定固定住宅出口并受熔断保护' },
       {
         key: 'fast',
-        title: '极速单跳',
+        title: '极速线路',
         hint: smartMode ? '直出单跳低延迟机场（高敏 AI 域名仍走家宽）' : '全局模式下暂停，切至「智能分流」生效',
       },
       { key: 'direct', title: '直连（不走代理）', hint: '跳过代理直接走本地网络' },
       {
         key: 'default',
         title: '默认分流',
-        hint: smartMode ? 'AI / 风控走家宽，其余外网走极速单跳' : '跟随全局家宽规则',
+        hint: smartMode ? 'AI / 风控走家宽，其余外网走极速线路' : '跟随全局家宽规则',
       },
     ];
     const sections = defs
@@ -934,7 +935,7 @@ export function SecurityPage({
     await saveRoutingConfig(
       next,
       mode === 'smart'
-        ? '已切换至双轨智能分流：AI/风控锁死固定家宽，其余外网走极速单跳'
+        ? '已切换至双轨智能分流：AI/风控锁死固定家宽，其余外网走极速线路'
         : '已切换至全局家宽模式：全部外网均走固定出口',
     );
   }
@@ -1058,7 +1059,7 @@ export function SecurityPage({
       policy === 'guard'
         ? '必走家宽'
         : policy === 'fast'
-          ? '极速单跳'
+          ? '极速线路'
           : policy === 'direct'
             ? '直连'
             : '默认分流';
@@ -1276,7 +1277,7 @@ export function SecurityPage({
       }
       if (policy === 'direct') {
         return {
-          tone: stat.directHits > 0 ? '' : 'amber',
+          tone: stat.directHits > 0 ? 'direct' : 'amber',
           text: stat.directHits > 0 ? `✓ 直连生效 · ${stat.directHits} 次` : '待命中直连',
         };
       }
@@ -1290,7 +1291,7 @@ export function SecurityPage({
               ? '直连'
               : '拦截';
       return {
-        tone: trackName === '家宽' ? '' : trackName === '极速' ? 'blue' : 'muted',
+        tone: { 家宽: '', 极速: 'blue', 直连: 'direct', 拦截: 'muted' }[trackName],
         text: `实测走${trackName} · ${total || stat.activeCount} 次`,
       };
     }
@@ -1347,6 +1348,45 @@ export function SecurityPage({
     { label: '51–75 一般', tone: 'amber' },
     { label: '76–100 高风险', tone: 'red' },
   ] as const;
+
+  const views = laneViews(state || {}, monitor);
+  const fastNow = fastNodeName(state || {}) || fastNode.replace(/^Hop\s*·\s*/i, '').trim();
+  const fastMs = (state?.fastRoutes || []).find((r) => r.name === fastNow)?.delayMs || 0;
+  const guardMs = state?.delayMs || (effectiveIPPure?.ok ? effectiveIPPure.guardDelayMs : 0) || 0;
+  const withMs = (name: string, ms: number) => [name, ms > 0 ? `${ms} ms` : ''].filter(Boolean).join(' · ');
+  const laneStatus = (id: LaneId) => views.find((v) => v.id === id)?.status || 'off';
+  const laneCards = [
+    {
+      id: 'guard' as const,
+      tone: 'a',
+      title: '固定家宽',
+      status: laneStatus('guard'),
+      line1: withMs(realExit, guardMs),
+      line2: state?.node ? `经 ${state.node}` : smartMode ? 'AI 与风控网站' : '全部国外网站',
+      count: monitor.summary.guard,
+      curve: 'M0 58C60 58 70 22 150 22',
+    },
+    {
+      id: 'fast' as const,
+      tone: 'b',
+      title: '极速线路',
+      status: laneStatus('fast'),
+      line1: smartMode ? withMs(fastNow || '自动选择', fastMs) : '全局家宽模式下不使用',
+      line2: smartMode ? (state?.fastFixed ? '手动锁定' : '自动择优') : '切到智能分流后启用',
+      count: monitor.summary.fast,
+      curve: 'M0 58C60 58 70 38 150 38',
+    },
+    {
+      id: 'direct' as const,
+      tone: 'c',
+      title: '直连',
+      status: laneStatus('direct'),
+      line1: '国内网站与白名单',
+      line2: `白名单 ${splitCfg.directDomains.length} 个域名`,
+      count: monitor.summary.direct,
+      curve: 'M0 20C60 20 70 46 150 46',
+    },
+  ];
 
   const activeOverseasCount = cntSSFP + cntVless + cntFast + cntReject;
   const totalBuiltinDomains = useMemo(
@@ -1411,172 +1451,93 @@ export function SecurityPage({
 
   return (
     <section className="content">
-      {/* Top Hero Card: Clean Control Bar + Seamless Attached Dual-Track Strip */}
-      <div className="card sec-hero-card">
-        <div className="sec-hero-bar">
-          <div className="sec-hero-brand">
-            <div className={`sec-hero-icon${blocked ? ' blocked' : ssfpOn ? ' on' : ''}`}>
-              <svg viewBox="0 0 24 24" width={19} height={19} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-                <polyline points="9 12 11 14 15 10" />
-              </svg>
-            </div>
-            <div style={{ minWidth: 0 }}>
-              <div className="sec-hero-heading">
-                <span className="sec-hero-title">安全加固与双轨分流</span>
-                {blocked ? (
-                  <span className="pill pill-red">出口熔断拒网中</span>
-                ) : smartDegraded ? (
-                  <span className="pill pill-amber">已降级全局家宽</span>
-                ) : !builtinOn ? (
-                  <span className="pill pill-gray">内置内核未启动</span>
-                ) : null}
-              </div>
-              <div className="sec-hero-desc">
-                {smartMode
-                  ? 'AI / 风控锁死固定家宽并阻断 QUIC，普通外网单跳极速直出'
-                  : smartDegraded
-                    ? '当前订阅缺少单跳节点，已维持全局家宽保护；请同步最新订阅'
-                    : '全部海外流量走固定住宅出口 · 切换「智能分流」可加速日常浏览与下载'}
-              </div>
-            </div>
-          </div>
-
-          <div className="sec-hero-controls">
-            <div
-              className="seg-tabs"
-              data-tip={
-                hasFast
-                  ? '智能分流：AI/风控必走固定家宽，其余走单跳极速；全局家宽：全部外网必走固定家宽'
-                  : '当前订阅未检测到单跳 Hop 节点，需同步最新订阅以开启智能分流'
-              }
-            >
-              <button
-                type="button"
-                className={`seg-btn${smartMode ? ' active' : ''}`}
-                disabled={savingRouting || (!hasFast && rawSplitMode !== 'smart')}
-                onClick={() => void handleSwitchSplitMode('smart')}
-              >
-                智能分流
-              </button>
-              <button
-                type="button"
-                className={`seg-btn${!smartMode ? ' active' : ''}`}
-                disabled={savingRouting}
-                onClick={() => void handleSwitchSplitMode('global')}
-              >
-                全局家宽
-              </button>
-            </div>
-            <span className="sec-vdiv" />
-            <div className="sec-hero-right" data-tip={ssfpOn ? `已开启 ${ssfpProfileLabel} 抗指纹通道` : '开启后落地通道模拟本机系统 TCP/TLS 指纹'}>
-              <span className="host-toggle-label">抗指纹</span>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={ssfpOn}
-                aria-label="切换抗指纹伪装模式"
-                className={`switch${ssfpOn ? ' on' : ''}${toggling ? ' busy' : ''}`}
-                disabled={!builtinOn || !c.ssfpAvailable || toggling}
-                onClick={handleToggleSSFP}
-              />
-            </div>
-          </div>
+      <div className="sec-controls">
+        <div className="sec-controls-note">
+          {smartDegraded ? <span className="pill pill-amber">订阅里没有极速节点</span> : !builtinOn ? <span className="pill pill-gray">内置内核未启动</span> : null}
+          <span>
+            {smartMode
+              ? 'AI 和风控网站锁定家宽，其他国外网站走极速线路'
+              : smartDegraded
+                ? '暂时全部走固定家宽，同步最新订阅后恢复智能分流'
+                : '所有国外网站都走固定家宽'}
+          </span>
         </div>
+        <div
+          className="seg-tabs"
+          data-tip={
+            hasFast
+              ? '智能分流：AI 和风控网站走固定家宽，其余走极速线路\n全局家宽：国外网站全部走固定家宽'
+              : '当前订阅没有极速节点，同步最新订阅后才能开启智能分流'
+          }
+        >
+          <button
+            type="button"
+            className={`seg-btn${smartMode ? ' active' : ''}`}
+            disabled={savingRouting || (!hasFast && rawSplitMode !== 'smart')}
+            onClick={() => void handleSwitchSplitMode('smart')}
+          >
+            智能分流
+          </button>
+          <button
+            type="button"
+            className={`seg-btn${!smartMode ? ' active' : ''}`}
+            disabled={savingRouting}
+            onClick={() => void handleSwitchSplitMode('global')}
+          >
+            全局家宽
+          </button>
+        </div>
+        <div className="sec-hero-right" data-tip={ssfpOn ? `已开启 ${ssfpProfileLabel} 抗指纹通道（${ssfpCnName}）` : '开启后，对外连接的特征与本机系统一致'}>
+          <span className="host-toggle-label">抗指纹</span>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={ssfpOn}
+            aria-label="切换抗指纹伪装模式"
+            className={`switch${ssfpOn ? ' on' : ''}${toggling ? ' busy' : ''}`}
+            disabled={!builtinOn || !c.ssfpAvailable || toggling}
+            onClick={handleToggleSSFP}
+          />
+        </div>
+      </div>
 
-        {(() => {
-          const liveGuardNode = (state?.node || '').trim();
-          const liveGuardMs =
-            state?.delayMs && state.delayMs > 0
-              ? state.delayMs
-              : effectiveIPPure?.ok && effectiveIPPure.guardDelayMs
-                ? effectiveIPPure.guardDelayMs
-                : 0;
-          const liveFastNode = (state?.fastNode || c.fastActiveNode || fastNode || '')
-            .replace(/^Hop\s*·\s*/i, '')
-            .trim();
-          const liveFastRoute = (state?.fastRoutes || []).find((r) => r.name === liveFastNode);
-          const ippFastClean = (effectiveIPPure?.fastNode || '').replace(/^Hop\s*·\s*/i, '').trim();
-          const liveFastMs =
-            liveFastRoute?.delayMs && liveFastRoute.delayMs > 0
-              ? liveFastRoute.delayMs
-              : ippFastClean && ippFastClean === liveFastNode && effectiveIPPure?.fastDelayMs
-                ? effectiveIPPure.fastDelayMs
-                : 0;
+      {/* 三条线路：既是概况，也是域名列表的筛选 */}
+      <div className="lane-cards">
+        {laneCards.map((card) => {
+          const picked = tab === 'traffic' && trafficView === 'domains' && monTrackFilter === card.id;
           return (
-            <div className="sec-track-strip">
-              <div className={`sec-track-cell${blocked ? ' blocked' : ''}`}>
-                <div className="sec-track-top">
-                  <span className="sec-track-label">
-                    <span className={`sec-dot ${blocked ? 'red' : builtinOn ? 'green' : ''}`} />
-                    轨道 A · 固定家宽专道
-                  </span>
-                  <span className="sec-track-meta">
-                    {blocked ? '熔断拒网中' : ssfpOn ? ssfpCnName : '标准 VLESS (:443)'}
-                  </span>
-                </div>
-                <div className="sec-track-main">
-                  <strong>{realExit}</strong>
-                  {liveGuardMs > 0 ? <span className="sec-track-ms">{liveGuardMs} ms</span> : null}
-                </div>
-                <div className="sec-track-foot">
-                  {liveGuardNode ? (
-                    <>
-                      中转 <NodeName name={liveGuardNode} /> ·{' '}
-                    </>
-                  ) : null}
-                  {smartMode
-                    ? `护航 AI / 风控 + ${splitCfg.appRules.filter((r) => r.policy === 'guard').length} 应用 · ${monitor.summary.guard} 域名`
-                    : `全局护航中 · ${monitor.summary.guard} 域名 · 核验 ${c.exitGuardLastAt ? fmtAgo(c.exitGuardLastAt) : '待探测'}`}
-                </div>
-              </div>
-
-              <div className={`sec-track-cell${smartMode ? '' : ' muted'}`}>
-                <div className="sec-track-top">
-                  <span className="sec-track-label">
-                    <span className={`sec-dot ${smartMode ? 'blue' : ''}`} />
-                    轨道 B · 极速单跳外网
-                  </span>
-                  <span className="sec-track-meta">
-                    {smartMode ? (state?.fastFixed ? '手动锁定 · SR-FAST' : '自动择优 · SR-FAST') : '待机'}
-                  </span>
-                </div>
-                <div className="sec-track-main">
-                  {smartMode ? (
-                    <>
-                      <strong
-                        style={{ cursor: 'pointer' }}
-                        title="点击前往「代理节点」切换极速单跳节点"
-                        onClick={() => onSelectTab('nodes')}
-                      >
-                        {liveFastNode ? <NodeName name={liveFastNode} /> : '自动择优单跳节点'}
-                      </strong>
-                      {liveFastMs > 0 ? <span className="sec-track-ms fast">{liveFastMs} ms</span> : null}
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      className="sec-inline-link"
-                      disabled={savingRouting || !hasFast}
-                      onClick={() => void handleSwitchSplitMode('smart')}
-                    >
-                      开启智能分流，释放单跳极速 →
-                    </button>
-                  )}
-                </div>
-                <div className="sec-track-foot">
-                  {smartMode
-                    ? `GitHub / 下载单跳直出，放行 QUIC · 活跃 ${cntFast} 条`
-                    : '跳过二跳与整形，日常浏览与下载延迟大幅降低'}
-                </div>
-              </div>
-            </div>
+            <button
+              key={card.id}
+              type="button"
+              className={`lane-card tone-${card.tone} ${card.status}`}
+              aria-pressed={picked}
+              data-tip={picked ? '再点一次显示全部线路' : `查看走${card.title}的域名`}
+              onClick={() => {
+                setTab('traffic');
+                setTrafficView('domains');
+                setMonTrackFilter(picked ? 'all' : card.id);
+              }}
+            >
+              <b>
+                {card.title}
+                {card.status === 'blocked' ? <span className="pill pill-xs pill-controlled">已熔断</span> : null}
+              </b>
+              <small>{card.line1}</small>
+              <small>{card.line2}</small>
+              <span className="lane-card-num">
+                {card.count}
+                <i>个域名</i>
+              </span>
+              <svg viewBox="0 0 150 62" preserveAspectRatio="none" aria-hidden="true">
+                <path d={card.curve} vectorEffect="non-scaling-stroke" />
+              </svg>
+            </button>
           );
-        })()}
+        })}
       </div>
 
       {/* Cohesive 3-Tab Workbench */}
-      <div className="card sec-wb-card">
+      <div className="sec-wb-card">
         <div className="sec-tabbar" role="tablist">
           <button type="button" role="tab" aria-selected={tab === 'checkup'} className={`sec-tab${tab === 'checkup' ? ' active' : ''}`} onClick={() => setTab('checkup')}>
             出口体检
@@ -1584,7 +1545,7 @@ export function SecurityPage({
           <button type="button" role="tab" aria-selected={tab === 'traffic'} className={`sec-tab${tab === 'traffic' ? ' active' : ''}`} onClick={() => setTab('traffic')}>
             应用与域名
             {monitor.enabled ? <span className="sec-live-dot" title="实时监控中" /> : null}
-            {monitor.summary.guard > 0 ? <span className="sec-tab-num">{monitor.summary.guard}</span> : null}
+            {monitor.summary.total > 0 ? <span className="sec-tab-num">{monitor.summary.total}</span> : null}
           </button>
           <button type="button" role="tab" aria-selected={tab === 'activity'} className={`sec-tab${tab === 'activity' ? ' active' : ''}`} onClick={() => setTab('activity')}>
             连接与日志
@@ -1704,7 +1665,7 @@ export function SecurityPage({
               {checkup || syncStatus?.persisted ? (
                 <div className="chk-snap-bar">
                   <div className="chk-snap-pills">
-                    <span className="chk-snap-lbl">体检快照 ({checkupHistory.length})</span>
+                    <span className="chk-snap-lbl">体检快照 {checkupHistory.length}</span>
                     {checkupHistory.slice(0, 5).map((snap, idx) => {
                       const active = checkup?.checkedAt === snap.checkedAt;
                       return (
@@ -1747,7 +1708,7 @@ export function SecurityPage({
                   </div>
                   <div className="chk-preview-tile">
                     <div className="chk-preview-title">双轨命中核验</div>
-                    <div className="chk-preview-desc">逐项标注实际走「固定家宽」还是「极速单跳」，防止静默绕道</div>
+                    <div className="chk-preview-desc">逐项标注实际走「固定家宽」还是「极速线路」，防止静默绕道</div>
                   </div>
                   <div className="chk-preview-tile">
                     <div className="chk-preview-title">DNSBL 黑名单</div>
@@ -1806,7 +1767,7 @@ export function SecurityPage({
                           </div>
                           <div className="chk-svc-right">
                             <span className={`chk-svc-track${isGuard ? '' : ' fast'}`}>
-                              {isGuard ? '固定家宽' : sv.track === 'direct' ? '直连' : '极速单跳'}
+                              {isGuard ? '固定家宽' : sv.track === 'direct' ? '直连' : '极速线路'}
                             </span>
                             <span className="chk-svc-ms">{sv.latencyMs > 0 ? `${sv.latencyMs} ms` : '—'}</span>
                           </div>
@@ -1830,21 +1791,21 @@ export function SecurityPage({
                     className={`seg-btn${trafficView === 'apps' ? ' active' : ''}`}
                     onClick={() => setTrafficView('apps')}
                   >
-                    按应用 ({appGroupCounts.all})
+                    按应用 {appGroupCounts.all}
                   </button>
                   <button
                     type="button"
                     className={`seg-btn${trafficView === 'domains' ? ' active' : ''}`}
                     onClick={() => setTrafficView('domains')}
                   >
-                    按域名 ({monitor.summary.total})
+                    按域名 {monitor.summary.total}
                   </button>
                   <button
                     type="button"
                     className={`seg-btn${trafficView === 'rules' ? ' active' : ''}`}
                     onClick={() => setTrafficView('rules')}
                   >
-                    域名名单 ({splitCfg.directDomains.length + splitCfg.customDomains.length + totalBuiltinDomains})
+                    域名名单 {splitCfg.directDomains.length + splitCfg.customDomains.length + totalBuiltinDomains}
                   </button>
                 </div>
 
@@ -1892,11 +1853,11 @@ export function SecurityPage({
                     <div className="sec-bar-left">
                       {(
                         [
-                          ['all', `全部 (${appGroupCounts.all})`, ''],
-                          ['guard', `必走家宽 (${appGroupCounts.guard})`, 'guard'],
-                          ['fast', `极速单跳 (${appGroupCounts.fast})`, ''],
-                          ['direct', `直连 (${appGroupCounts.direct})`, ''],
-                          ['default', `默认分流 (${appGroupCounts.default})`, ''],
+                          ['all', `全部 ${appGroupCounts.all}`, ''],
+                          ['guard', `必走家宽 ${appGroupCounts.guard}`, 'guard'],
+                          ['fast', `极速线路 ${appGroupCounts.fast}`, ''],
+                          ['direct', `直连 ${appGroupCounts.direct}`, ''],
+                          ['default', `默认分流 ${appGroupCounts.default}`, ''],
                         ] as const
                       ).map(([k, lbl, tone]) => (
                         <button
@@ -2204,7 +2165,7 @@ export function SecurityPage({
                       align="right"
                       options={[
                         { value: 'guard', label: '必走固定家宽' },
-                        ...(hasFast ? [{ value: 'fast', label: '极速单跳' }] : []),
+                        ...(hasFast ? [{ value: 'fast', label: '极速线路' }] : []),
                         { value: 'direct', label: '直连' },
                       ]}
                     />
@@ -2227,17 +2188,17 @@ export function SecurityPage({
                     <div className="sec-bar-left">
                       {(
                         [
-                          ['guard', `仅看家宽 (${monitorGroups.guard.length})`, 'guard'],
-                          ['fast', `极速单跳 (${monitorGroups.fast.length})`, ''],
-                          ['direct', `直连 (${monitorGroups.direct.length})`, ''],
-                          ['reject', `已拦截 (${monitorGroups.reject.length})`, 'reject'],
-                          ['all', `全部 (${monitorGroups.all.length})`, ''],
+                          ['all', `全部 ${monitorGroups.all.length}`],
+                          ['guard', `家宽 ${monitorGroups.guard.length}`],
+                          ['fast', `极速 ${monitorGroups.fast.length}`],
+                          ['direct', `直连 ${monitorGroups.direct.length}`],
+                          ['reject', `已拦截 ${monitorGroups.reject.length}`],
                         ] as const
-                      ).map(([k, lbl, tone]) => (
+                      ).map(([k, lbl]) => (
                         <button
                           key={k}
                           type="button"
-                          className={`sec-filter-chip${monTrackFilter === k ? ' active' : ''}${tone ? ` ${tone}` : ''}`}
+                          className={`sec-filter-chip${monTrackFilter === k ? ' active' : ''}`}
                           onClick={() => setMonTrackFilter(k)}
                         >
                           {lbl}
@@ -2289,6 +2250,7 @@ export function SecurityPage({
                             key={`${d.track}|${d.host}`}
                             className={`mon-row${isClaudeLeaked ? ' claude-leak-warn' : isClaudeTP ? ' claude-thirdparty' : ''}`}
                           >
+                            <i className={`lane-bar tone-${toneOfTrack(d.track)}`} />
                             <div className="mon-main">
                               <div className="mon-top">
                                 <span className={`ev-badge ${meta.cls}`}>{meta.label}</span>
@@ -2686,14 +2648,14 @@ export function SecurityPage({
                     className={`seg-btn${activityView === 'conns' ? ' active' : ''}`}
                     onClick={() => setActivityView('conns')}
                   >
-                    实时连接 ({activeOverseasCount})
+                    实时连接 {activeOverseasCount}
                   </button>
                   <button
                     type="button"
                     className={`seg-btn${activityView === 'logs' ? ' active' : ''}`}
                     onClick={() => setActivityView('logs')}
                   >
-                    安全日志 ({counts.all})
+                    安全日志 {counts.all}
                   </button>
                 </div>
 
@@ -2731,12 +2693,12 @@ export function SecurityPage({
                     <div className="sec-bar-left">
                       {(
                         [
-                          ['all', `海外活跃 (${activeOverseasCount})`, ''],
-                          ['ssfp', `家宽抗指纹 (${cntSSFP})`, 'guard'],
-                          ['vless', `家宽标准 (${cntVless})`, 'guard'],
-                          ['fast', `极速单跳 (${cntFast})`, ''],
-                          ['direct', `本地直连 (${cntDirect})`, ''],
-                          ...(cntReject > 0 ? ([['reject', `已拦截 (${cntReject})`, 'reject']] as const) : []),
+                          ['all', `海外活跃 ${activeOverseasCount}`, ''],
+                          ['ssfp', `家宽抗指纹 ${cntSSFP}`, 'guard'],
+                          ['vless', `家宽标准 ${cntVless}`, 'guard'],
+                          ['fast', `极速线路 ${cntFast}`, ''],
+                          ['direct', `本地直连 ${cntDirect}`, ''],
+                          ...(cntReject > 0 ? ([['reject', `已拦截 ${cntReject}`, 'reject']] as const) : []),
                         ] as const
                       ).map(([k, lbl, tone]) => (
                         <button
@@ -2770,6 +2732,7 @@ export function SecurityPage({
                           .join(' → ');
                         return (
                           <div className="mon-row" key={cn.id || idx}>
+                            <i className={`lane-bar tone-${toneOfTrack(kind)}`} />
                             <div className="mon-main">
                               <div className="mon-top">
                                 <span className={`ev-badge ${meta.cls}`}>{meta.label}</span>
@@ -2808,10 +2771,10 @@ export function SecurityPage({
                     <div className="sec-bar-left">
                       {(
                         [
-                          ['all', `全部 (${counts.all})`],
-                          ['ssfp', `抗指纹 (${counts.ssfp})`],
-                          ['guard', `出口核验 (${counts.guard})`],
-                          ['rule', `分流规则 (${counts.rule})`],
+                          ['all', `全部 ${counts.all}`],
+                          ['ssfp', `抗指纹 ${counts.ssfp}`],
+                          ['guard', `出口核验 ${counts.guard}`],
+                          ['rule', `分流规则 ${counts.rule}`],
                         ] as const
                       ).map(([key, label]) => (
                         <button
@@ -2841,10 +2804,8 @@ export function SecurityPage({
                           : isWarn
                             ? 'm-warn'
                             : ev.kind === 'ssfp'
-                              ? 'm-upgrade'
-                              : ev.kind === 'guard'
-                                ? 'm-remote'
-                                : 'm-proxy';
+                              ? 'm-security'
+                              : 'm-system';
                         return (
                           <div key={`${ev.time}-${idx}`} className={`sec-ev-row${isErr ? ' err' : isWarn ? ' warn' : ''}`}>
                             <span className={`ev-badge ${badgeCls}`}>{KIND_LABELS[ev.kind] || '安全'}</span>

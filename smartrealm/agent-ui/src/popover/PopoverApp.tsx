@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiGet, apiPost } from '../shared/api';
 import { fmtDur, fmtHMS } from '../shared/format';
-import type { AgentState, LogEntryItem, ThemePref } from '../shared/types';
+import type { AgentState, LogEntryItem, ThemePref, TrafficMonitorSnapshot } from '../shared/types';
+import { BrandLogoSvg } from '../panel/components/Icons';
+import { LaneMini } from './LaneMini';
 
 type PopTab = 'nodes' | 'mesh' | 'tasks';
 type PopLogFilter = 'all' | 'job' | 'warn';
@@ -35,6 +37,7 @@ export function PopoverApp() {
   const [dismissedTaskId, setDismissedTaskId] = useState('');
   const [lastSeenRemoteTaskId, setLastSeenRemoteTaskId] = useState('');
   const [visible, setVisible] = useState<boolean>(() => !document.hidden);
+  const [monitor, setMonitor] = useState<TrafficMonitorSnapshot | null>(null);
 
   // Overlays
   const [logOpen, setLogOpen] = useState(false);
@@ -118,6 +121,23 @@ export function PopoverApp() {
     return () => window.clearInterval(id);
   }, [fetchState, visible]);
 
+  // 各线路的连接数决定彩带粗细。只在小窗打开且代理开着时读，读失败保留上一次的结果。
+  const pollLanes = visible && !!state?.online;
+  useEffect(() => {
+    if (!pollLanes) return;
+    let alive = true;
+    const load = () =>
+      apiGet<TrafficMonitorSnapshot>('/api/security/monitor')
+        .then((next) => alive && setMonitor(next))
+        .catch(() => undefined);
+    void load();
+    const id = window.setInterval(load, 5000);
+    return () => {
+      alive = false;
+      window.clearInterval(id);
+    };
+  }, [pollLanes]);
+
   useEffect(() => {
     return () => {
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
@@ -164,6 +184,7 @@ export function PopoverApp() {
         toggleSysProxy: '正在切换系统代理…',
         toggleTun: '正在切换 TUN 全局模式…',
         refreshSub: '正在同步最新订阅配置…',
+        probeExitGuard: '正在立即实测固定出口…',
       };
       if (toastMap[action]) showToast(toastMap[action]);
       try {
@@ -286,31 +307,31 @@ export function PopoverApp() {
   const jitter = Number(s.jitterMs || 0);
   const mbps = Number(s.downMbps || 0);
 
+  // 电源键在三种状态下做的事不同：内置内核在跑就关闭，外部代理在用就换成内置，都没有就启动。
+  const power = {
+    builtin: { action: 'stopCore', tip: '点击关闭代理' },
+    external: { action: 'migrateCore', tip: '正在用外部代理，点击换成内置内核' },
+    stopped: { action: 'startCore', tip: '点击开启代理' },
+  }[c.mode === 'builtin' || c.mode === 'external' ? c.mode : 'stopped'];
+  const pickedBy = !online ? '未开启' : !s.fixed ? '自动择优' : s.fixedSource === 'smart' ? '云端智能择优' : '手动锁定';
+  const metrics = [
+    { label: '丢包', value: online ? `${loss}%` : '—', cls: !online || loss === 0 ? '' : loss < 20 ? 'mid' : 'bad' },
+    { label: '抖动', value: online ? `${jitter} ms` : '—', cls: !online || jitter <= 60 ? '' : jitter <= 180 ? 'mid' : 'bad' },
+    { label: '吞吐', value: online && mbps > 0 ? `${mbps.toFixed(1)} M` : '—', cls: '' },
+  ];
+
   return (
     <>
       <div className="app">
         <header className="top">
           <div className="brand">
-            <svg className="logo" viewBox="0 0 48 48" xmlns="http://www.w3.org/2000/svg">
-              <rect width="48" height="48" rx="13" fill="#155372" />
-              <path
-                d="M33.5 31.5H17.2a7.2 7.2 0 0 1-1.1-14.3A9.6 9.6 0 0 1 34.4 17.5"
-                fill="none"
-                stroke="#fff"
-                strokeWidth="4.6"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-              <circle cx="34.2" cy="24.5" r="4.0" fill="#40e2bc" />
-            </svg>
+            <span className="logo">
+              <BrandLogoSvg size={16} />
+            </span>
             <span className="brand-title">灵域 · CloudRealm</span>
             <span className="ver">{s.version ? `v${s.version}` : '—'}</span>
           </div>
           <div className="top-right">
-            <span className={`status-pill ${online ? 'on' : ''}`}>
-              <span className="dot" />
-              <span>{online ? '已连接' : '未连接'}</span>
-            </span>
             <button className="icon-btn danger" type="button" title="退出 灵域" onClick={() => doAction('quit')}>
               <svg
                 viewBox="0 0 24 24"
@@ -322,165 +343,79 @@ export function PopoverApp() {
                 strokeLinecap="round"
                 strokeLinejoin="round"
               >
-                <path d="M18.36 6.64a9 9 0 1 1-12.73 0" />
-                <line x1="12" y1="2" x2="12" y2="12" />
+                <path d="M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4M15 16l4-4-4-4M19 12H9" />
               </svg>
             </button>
           </div>
         </header>
 
         <section className="hero">
-          <div className="hero-row">
-            <div className="node-name">{online ? s.node || '已连接' : '灵域内置代理未启动'}</div>
-            <span className={`delay-badge ${delayClass(s.delayMs)}`}>
-              {online && (s.delayMs || 0) > 0 ? `${s.delayMs} ms` : '-- ms'}
-            </span>
-          </div>
-          <div className="meta-row">
-            <span className={`mode-chip ${online && s.fixed && s.fixedSource !== 'smart' ? 'fixed' : ''}`}>
-              {!online
-                ? '低功耗待机'
-                : s.fixed
-                  ? s.fixedSource === 'smart'
-                    ? '云端智能择优'
-                    : '手动锁定'
-                  : '自动择优'}
-            </span>
-            <span
-              className="ip-chip"
-              title="点击复制固定落地出口 IP"
-              onClick={() => s.exitIP && copyTextVal(s.exitIP, '出口 IP')}
-            >
-              {online ? (s.exitIP ? `出口 ${s.exitIP}` : '检测出口…') : '未连接代理'}
-            </span>
-          </div>
-          <div className="q-strip">
-            <div className={`q-pill ${online ? (loss === 0 ? 'good' : loss < 20 ? 'mid' : 'bad') : ''}`}>
-              <span>丢包</span>
-              <strong>{online ? `${loss}%` : '--'}</strong>
-            </div>
-            <div className={`q-pill ${online ? (jitter <= 60 ? 'good' : jitter <= 180 ? 'mid' : 'bad') : ''}`}>
-              <span>抖动</span>
-              <strong>{online ? `${jitter}ms` : '--'}</strong>
-            </div>
-            <div
-              className={`q-pill ${online ? (mbps >= 15 ? 'good' : mbps >= 4 ? 'mid' : mbps > 0 ? 'bad' : '') : ''}`}
-            >
-              <span>吞吐</span>
-              <strong>{online && mbps > 0 ? `${mbps.toFixed(1)}M` : '--'}</strong>
-            </div>
-          </div>
-          <div className="speed-bar">
-            <div className="speeds">
-              <span className="sp-up">{`↑ ${fmtSpeed(s.upSpeed)}`}</span>
-              <span className="sp-dn">{`↓ ${fmtSpeed(s.downSpeed)}`}</span>
-            </div>
-            <svg className="spark" viewBox="0 0 96 20" preserveAspectRatio="none">
-              <polyline
-                fill="none"
-                stroke="#10b981"
-                strokeWidth="1.6"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                points={sparkPoints}
-              />
-            </svg>
-          </div>
-          <div className="core-bar">
-            {c.mode === 'builtin' ? (
-              <>
-                <div className="core-left">
-                  <span className="core-tag builtin">内置内核</span>
-                  <button
-                    type="button"
-                    className={c.systemProxy ? 'core-pill on' : 'core-pill'}
-                    onClick={() => doAction('toggleSysProxy')}
-                  >
-                    系统代理
-                  </button>
-                  <button
-                    type="button"
-                    className={c.tunEnabled ? 'core-pill on' : 'core-pill'}
-                    onClick={() => doAction('toggleTun')}
-                  >
-                    TUN 全局
-                  </button>
-                </div>
-                <div className="core-left">
-                  <button type="button" className="core-pill" onClick={() => doAction('refreshSub')}>
-                    同步订阅
-                  </button>
-                  <button type="button" className="core-pill stop" onClick={() => doAction('stopCore')}>
-                    停止
-                  </button>
-                </div>
-              </>
-            ) : c.mode === 'external' ? (
-              <>
-                <div className="core-left">
-                  <span className="core-tag external">外部代理</span>
-                </div>
-                <div className="core-left">
-                  <button
-                    type="button"
-                    className="core-pill on"
-                    disabled={!!c.downloading}
-                    onClick={() => doAction('migrateCore')}
-                  >
-                    {c.downloading ? '迁移中…' : '一键切换内置'}
-                  </button>
-                  <button type="button" className="core-pill" onClick={() => doAction('refreshSub')}>
-                    同步订阅
-                  </button>
-                </div>
-              </>
-            ) : (
-              <button
-                type="button"
-                className="core-start-btn"
-                disabled={!!c.downloading}
-                onClick={() => doAction('startCore')}
-              >
-                {c.downloading ? '正在下载并启动内置内核…' : '一键启动灵域内置代理'}
+          <LaneMini
+            state={s}
+            monitor={monitor}
+            busy={!!c.downloading}
+            powerTip={c.downloading ? '正在准备内置内核' : power.tip}
+            powerText={c.downloading ? '准备内核…' : online ? '已连接' : '未开启'}
+            speedText={online ? `↓ ${fmtSpeed(s.downSpeed)}\n↑ ${fmtSpeed(s.upSpeed)}` : '点一下开启'}
+            onPower={() => doAction(power.action)}
+            onCopyExitIP={() => copyTextVal(s.exitIP, '出口 IP')}
+          />
+          {c.exitGuardBlocked ? (
+            <div className="guard-bar" role="alert">
+              <span title={c.exitGuardReason}>
+                <b>出口已熔断</b> 走家宽的网站已暂停
+              </span>
+              <button type="button" onClick={() => doAction('probeExitGuard')}>
+                重测
               </button>
-            )}
+            </div>
+          ) : (
+            <div className="metrics">
+              {metrics.map((x) => (
+                <span key={x.label}>
+                  {x.label} <b className={x.cls}>{x.value}</b>
+                </span>
+              ))}
+              <svg className="spark" viewBox="0 0 96 20" preserveAspectRatio="none" aria-hidden="true">
+                <polyline points={sparkPoints} />
+              </svg>
+            </div>
+          )}
+          <div className="via">
+            <span className="via-node" title={s.node}>
+              {online ? s.node || '已连接' : '代理未开启'}
+            </span>
+            <span className={online && s.fixed && s.fixedSource !== 'smart' ? 'warn' : ''}>
+              {c.mode === 'external' ? '外部代理' : pickedBy}
+            </span>
           </div>
           {c.lastError && <div className="core-err">{c.lastError}</div>}
         </section>
 
         <section className="actions">
-          <button className="act-btn" type="button" disabled={!online} onClick={() => doAction('measure')}>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
-            </svg>
-            <span>测当前线</span>
+          <button
+            type="button"
+            className={`act-btn${c.mode === 'builtin' && c.systemProxy ? ' on' : ''}`}
+            aria-pressed={c.mode === 'builtin' && !!c.systemProxy}
+            disabled={c.mode !== 'builtin'}
+            onClick={() => doAction('toggleSysProxy')}
+          >
+            系统代理
           </button>
-          <button className="act-btn" type="button" disabled={!online} onClick={() => doAction('all')}>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <circle cx="12" cy="12" r="9" />
-              <path d="M12 7v5l3 3" />
-            </svg>
-            <span>全量测速</span>
+          <button
+            type="button"
+            className={`act-btn${c.mode === 'builtin' && c.tunEnabled ? ' on' : ''}`}
+            aria-pressed={c.mode === 'builtin' && !!c.tunEnabled}
+            disabled={c.mode !== 'builtin'}
+            onClick={() => doAction('toggleTun')}
+          >
+            TUN 全局
           </button>
-          <button className="act-btn" type="button" disabled={!online} onClick={() => doAction('auto')}>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M12 2v4" />
-              <path d="M12 18v4" />
-              <path d="M4.93 4.93l2.83 2.83" />
-              <path d="M16.24 16.24l2.83 2.83" />
-              <path d="M2 12h4" />
-              <path d="M18 12h4" />
-            </svg>
-            <span>自动择优</span>
+          <button type="button" className="act-btn" disabled={c.mode !== 'builtin' && c.mode !== 'external'} onClick={() => doAction('refreshSub')}>
+            同步订阅
           </button>
-          <button className="act-btn" type="button" onClick={() => doAction('open', { path: '/' })}>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <rect x="3" y="3" width="7" height="7" rx="1" />
-              <rect x="14" y="3" width="7" height="7" rx="1" />
-              <rect x="14" y="14" width="7" height="7" rx="1" />
-              <rect x="3" y="14" width="7" height="7" rx="1" />
-            </svg>
-            <span>监控中心</span>
+          <button type="button" className="act-btn" onClick={() => doAction('open', { path: '/' })}>
+            监控中心
           </button>
         </section>
 
@@ -492,13 +427,13 @@ export function PopoverApp() {
                   <span className="task-spin" />
                 ) : activeTask.status === 'error' ? (
                   <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
-                    <circle cx="8" cy="8" r="6.5" stroke="#ef4444" strokeWidth="1.6" />
-                    <path d="M8 4.8v3.6M8 10.9v.5" stroke="#ef4444" strokeWidth="1.6" strokeLinecap="round" />
+                    <circle cx="8" cy="8" r="6.5" stroke="var(--bad)" strokeWidth="1.6" />
+                    <path d="M8 4.8v3.6M8 10.9v.5" stroke="var(--bad)" strokeWidth="1.6" strokeLinecap="round" />
                   </svg>
                 ) : (
                   <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
-                    <circle cx="8" cy="8" r="6.5" stroke="#10b981" strokeWidth="1.6" />
-                    <path d="M5.2 8.2l1.9 1.9 3.7-3.9" stroke="#10b981" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                    <circle cx="8" cy="8" r="6.5" stroke="var(--ok)" strokeWidth="1.6" />
+                    <path d="M5.2 8.2l1.9 1.9 3.7-3.9" stroke="var(--ok)" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
                   </svg>
                 )}
               </span>
@@ -576,11 +511,21 @@ export function PopoverApp() {
                   <input
                     className="search"
                     type="text"
-                    placeholder="搜索节点名称（点击即可秒切）…"
+                    placeholder="搜索节点，点击切换"
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
                   />
-                  <span className="count-tag">{online ? `${filteredRoutes.length} 节点` : '待机'}</span>
+                  {(
+                    [
+                      ['measure', '测当前', '测当前线路'],
+                      ['all', '全测', '全量测速'],
+                      ['auto', '择优', '恢复自动择优'],
+                    ] as const
+                  ).map(([action, text, tip]) => (
+                    <button key={action} type="button" className="mini-btn" title={tip} disabled={!online} onClick={() => doAction(action)}>
+                      {text}
+                    </button>
+                  ))}
                 </div>
                 <div className="providers">
                   {provInfo.list.map((p) => {
@@ -608,7 +553,7 @@ export function PopoverApp() {
                   ) : (
                     <div className="empty">
                       <strong>代理未开启</strong>
-                      <span>点击上方「启动灵域内置代理」即可一键上网</span>
+                      <span>点上方的电源键即可开启</span>
                     </div>
                   )
                 ) : !filteredRoutes.length ? (
@@ -756,7 +701,7 @@ export function PopoverApp() {
                           className="node-dot"
                           style={
                             p.online
-                              ? { background: 'var(--ok)', opacity: 1, boxShadow: '0 0 0 3px rgba(16,185,129,0.2)' }
+                              ? { background: 'var(--ok)', opacity: 1 }
                               : undefined
                           }
                         />
@@ -888,11 +833,9 @@ export function PopoverApp() {
       {/* First-Run Onboarding Overlay */}
       <div className={`onboard-overlay ${s.needsEnroll ? 'open' : ''}`}>
         <div className="ob-hero">
-          <svg className="ob-logo" viewBox="0 0 48 48" xmlns="http://www.w3.org/2000/svg">
-            <rect width="48" height="48" rx="13" fill="#113657" />
-            <path d="M34 13H20a6 6 0 0 0 0 12h8a5 5 0 1 1 0 10H14" fill="none" stroke="#fff" strokeWidth="5" strokeLinecap="round" />
-            <circle cx="34" cy="13" r="4.5" fill="#40e2bc" />
-          </svg>
+          <span className="logo ob-logo">
+            <BrandLogoSvg size={30} />
+          </span>
           <div className="ob-title">欢迎使用 灵域 · CloudRealm</div>
           <div className="ob-sub">免装 v2rayN / Tailscale · 一站式固定出口代理、异地组网与远程协助</div>
           <div className="ob-pills">

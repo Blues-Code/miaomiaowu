@@ -575,10 +575,10 @@ export function MacPermModal({
           &times;
         </button>
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center', gap: 8, paddingTop: 4 }}>
-          <div className="brand-logo" style={{ width: 52, height: 52, borderRadius: 14, boxShadow: '0 8px 20px rgba(18,58,74,0.28)' }}>
+          <div className="brand-logo" style={{ width: 52, height: 52, borderRadius: 14 }}>
             <BrandLogoSvg size={30} />
           </div>
-          <div style={{ fontSize: 18, fontWeight: 800, letterSpacing: '-0.02em', marginTop: 2 }}>开启 灵域 远程控制</div>
+          <div style={{ fontSize: 18, fontWeight: 600, letterSpacing: '-0.02em', marginTop: 2 }}>开启 灵域 远程控制</div>
           <div style={{ fontSize: 12, color: 'var(--text-2)', lineHeight: 1.5, maxWidth: 330 }}>
             需要授予以下两项 macOS 系统权限，点击卡片会拉起系统设置并浮现拖拽卡片，直接拖入列表即可完成。
           </div>
@@ -587,7 +587,7 @@ export function MacPermModal({
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '12px 14px', borderRadius: 14, background: 'var(--card-2)', border: '1px solid var(--border)' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 11, minWidth: 0 }}>
-              <div style={{ width: 36, height: 36, borderRadius: '50%', flexShrink: 0, background: 'linear-gradient(145deg,#2596FF,#0070F3)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#fff', boxShadow: '0 3px 10px rgba(0,112,243,0.28)' }}>
+              <div style={{ width: 36, height: 36, borderRadius: '50%', flexShrink: 0, background: 'var(--pw)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--pwi)' }}>
                 <svg viewBox="0 0 24 24" width={20} height={20} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                   <circle cx="12" cy="5" r="2" />
                   <path d="M5 9h14" />
@@ -596,7 +596,7 @@ export function MacPermModal({
                 </svg>
               </div>
               <div style={{ minWidth: 0 }}>
-                <div style={{ fontSize: 13.5, fontWeight: 700 }}>辅助功能</div>
+                <div style={{ fontSize: 13.5, fontWeight: 600 }}>辅助功能</div>
                 <div style={{ fontSize: 11.5, color: 'var(--text-2)', marginTop: 1 }}>允许远程操作本机鼠标与键盘</div>
               </div>
             </div>
@@ -606,14 +606,14 @@ export function MacPermModal({
                   去授权
                 </button>
               ) : (
-                <span style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--green)' }}>已完成 ✓</span>
+                <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--green)' }}>已完成 ✓</span>
               )}
             </div>
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '12px 14px', borderRadius: 14, background: 'var(--card-2)', border: '1px solid var(--border)' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 11, minWidth: 0 }}>
-              <div style={{ width: 36, height: 36, borderRadius: '50%', flexShrink: 0, background: 'linear-gradient(145deg,#38C98F,#1F6F8B)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#fff', boxShadow: '0 3px 10px rgba(31,111,139,0.28)' }}>
+              <div style={{ width: 36, height: 36, borderRadius: '50%', flexShrink: 0, background: 'var(--pw)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--pwi)' }}>
                 <svg viewBox="0 0 24 24" width={18} height={18} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                   <rect x="2" y="3" width="20" height="14" rx="2" />
                   <line x1="8" y1="21" x2="16" y2="21" />
@@ -621,7 +621,7 @@ export function MacPermModal({
                 </svg>
               </div>
               <div style={{ minWidth: 0 }}>
-                <div style={{ fontSize: 13.5, fontWeight: 700 }}>屏幕录制</div>
+                <div style={{ fontSize: 13.5, fontWeight: 600 }}>屏幕录制</div>
                 <div style={{ fontSize: 11.5, color: 'var(--text-2)', marginTop: 1 }}>允许对方实时查看本机桌面画面</div>
               </div>
             </div>
@@ -631,7 +631,7 @@ export function MacPermModal({
                   去授权
                 </button>
               ) : (
-                <span style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--green)' }}>已完成 ✓</span>
+                <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--green)' }}>已完成 ✓</span>
               )}
             </div>
           </div>
@@ -750,7 +750,7 @@ export function EnrollOverlay({ open, onEnrolled, onToast }: EnrollOverlayProps)
             <BrandLogoSvg size={24} />
           </div>
           <div>
-            <div style={{ fontSize: 17, fontWeight: 700 }}>欢迎使用 灵域 · CloudRealm</div>
+            <div style={{ fontSize: 17, fontWeight: 600 }}>欢迎使用 灵域 · CloudRealm</div>
             <div style={{ fontSize: 12, color: 'var(--text-2)' }}>输入控制台生成的激活码，自动同步加速线路与设备互联</div>
           </div>
         </div>

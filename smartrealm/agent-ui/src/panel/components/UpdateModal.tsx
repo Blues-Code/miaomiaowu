@@ -75,14 +75,14 @@ export function UpdateModal({
   } else if (isReady) {
     title = `更新已就绪 · ${latest || '新版本'}`;
     sub = '已完成下载、Ed25519 验签与冒烟自检，等待你确认';
-    iconStyle = { color: 'var(--green)', background: 'rgba(16, 185, 129, 0.14)' };
+    iconStyle = { color: 'var(--green)', background: 'var(--green-soft)' };
   } else if (isWorking) {
     title = `正在准备更新 ${latest}`;
     sub = '下载与验签完成后将弹窗请你确认，不会突然重启';
   } else if (isError) {
     title = '更新未能完成';
     sub = '原版本完全不受影响，可随时重试下载';
-    iconStyle = { color: '#ef4444', background: 'rgba(239, 68, 68, 0.12)' };
+    iconStyle = { color: 'var(--red)', background: 'var(--red-soft)' };
   }
 
   let metaLeft = '';
@@ -267,7 +267,7 @@ export function UpdateModal({
                 </span>
                 <span
                   className="upd-prog-pct"
-                  style={{ color: isError ? '#ef4444' : isReady || isRestarting ? 'var(--green)' : 'var(--accent)' }}
+                  style={{ color: isError ? 'var(--red)' : isReady || isRestarting ? 'var(--green)' : 'var(--accent)' }}
                 >
                   {isError ? '失败' : isReady || isRestarting ? '100%' : `${pct}%`}
                 </span>

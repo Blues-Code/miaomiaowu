@@ -1,0 +1,63 @@
+/*
+ * 三套主题的原始配色，主窗口和菜单栏小窗共用这一份，避免两边各改各的。
+ * 规则：a / b / c 只代表线路（固定家宽 / 极速线路 / 直连），其余界面一律用中性色。
+ * --lane-* 用于色带、色条、图标底色；--lane-*-text 是同一颜色加深（或提亮）后的文字版本，
+ * 浅色主题里青色和橙色原色写字看不清，文字必须用后者。
+ * --p-ok* 表示“正常”。冰川和深海沿用青色；火山的线路 b 是金色，和提醒色一样，所以正常另用绿色。
+ */
+:root,
+[data-theme="glacier"] {
+  --p-bg: #FFFFFF; --p-card: #FFFFFF; --p-soft: #F3F6FB; --p-soft-2: #E9EEF6; --p-side: #F6F8FC;
+  --p-hero: linear-gradient(115deg, #EEF4FF 0%, #F3F9FF 45%, #EFFBF8 100%);
+  --p-ink: #0C1526; --p-t2: #566279; --p-t3: #606C82;
+  --p-line: #E6EBF3; --p-line-2: #D3DBE7;
+  --lane-a: #2D6BFF; --lane-b: #00B79F; --lane-c: #FF9A2E;
+  --lane-a-text: #1F5AE8; --lane-b-text: #04756A; --lane-c-text: #9A5200;
+  --p-ok: #036E63; --p-ok-dot: #00B79F; --p-ok-soft: rgba(0, 183, 159, 0.1); --p-ok-line: rgba(0, 183, 159, 0.36);
+  --p-bad: #E5484D; --p-bad-text: #C02630; --p-bad-fill: #D7373F; --p-warn-text: #9A5200;
+  --on-lane: #FFFFFF; --pw: #0C1526; --pwi: #FFFFFF;
+  --a-soft: rgba(45, 107, 255, 0.1); --b-soft: rgba(0, 183, 159, 0.1); --c-soft: rgba(255, 154, 46, 0.12);
+  --bad-soft: rgba(229, 72, 77, 0.09); --warn-soft: rgba(255, 154, 46, 0.12);
+  --a-line: rgba(45, 107, 255, 0.32); --b-line: rgba(0, 183, 159, 0.36); --bad-line: rgba(229, 72, 77, 0.4); --warn-line: rgba(154, 82, 0, 0.32);
+  --glow: rgba(45, 107, 255, 0.22);
+  --lift: 0 1px 2px rgba(10, 20, 50, 0.06), 0 6px 16px rgba(10, 20, 50, 0.07);
+  --float: 0 18px 48px rgba(10, 20, 50, 0.16), 0 2px 8px rgba(10, 20, 50, 0.06);
+  color-scheme: light;
+}
+[data-theme="deeptide"] {
+  --p-bg: #0B1224; --p-card: #111A30; --p-soft: #17223C; --p-soft-2: #1F2C4B; --p-side: #080E1D;
+  --p-hero: linear-gradient(115deg, #121D3C 0%, #0F1B34 50%, #0D2532 100%);
+  --p-ink: #F0F4FF; --p-t2: #A3B0CC; --p-t3: #8F9DBC;
+  --p-line: #1D2945; --p-line-2: #2C3B5E;
+  --lane-a: #6A9BFF; --lane-b: #2ADFC0; --lane-c: #FFB454;
+  --lane-a-text: #7DA8FF; --lane-b-text: #2ADFC0; --lane-c-text: #FFB454;
+  --p-ok: #2ADFC0; --p-ok-dot: #2ADFC0; --p-ok-soft: rgba(42, 223, 192, 0.14); --p-ok-line: rgba(42, 223, 192, 0.36);
+  --p-bad: #FF7B7F; --p-bad-text: #FF8A8E; --p-bad-fill: #D7373F; --p-warn-text: #FFB454;
+  --on-lane: #0B1224; --pw: #F0F4FF; --pwi: #0B1224;
+  --a-soft: rgba(106, 155, 255, 0.14); --b-soft: rgba(42, 223, 192, 0.14); --c-soft: rgba(255, 180, 84, 0.17);
+  --bad-soft: rgba(255, 123, 127, 0.13); --warn-soft: rgba(255, 180, 84, 0.17);
+  --a-line: rgba(106, 155, 255, 0.32); --b-line: rgba(42, 223, 192, 0.36); --bad-line: rgba(255, 123, 127, 0.4); --warn-line: rgba(255, 180, 84, 0.32);
+  --glow: rgba(106, 155, 255, 0.35);
+  --lift: 0 1px 2px rgba(0, 0, 0, 0.30), 0 6px 18px rgba(0, 0, 0, 0.28);
+  --float: 0 20px 56px rgba(0, 0, 0, 0.55);
+  color-scheme: dark;
+}
+/* 火山的线路 a 是橙红色，告警红往玫红偏一些，免得把熔断看成“固定家宽” */
+[data-theme="basalt"] {
+  --p-bg: #171413; --p-card: #1F1B19; --p-soft: #2A2421; --p-soft-2: #362E2A; --p-side: #110F0E;
+  --p-hero: linear-gradient(115deg, #2C1C17 0%, #231A17 50%, #1E1C17 100%);
+  --p-ink: #FAF4EF; --p-t2: #BDB0A7; --p-t3: #A89B92;
+  --p-line: #322B27; --p-line-2: #463C37;
+  --lane-a: #FF7B54; --lane-b: #FFC857; --lane-c: #7FB2D9;
+  --lane-a-text: #FF8F6E; --lane-b-text: #FFC857; --lane-c-text: #7FB2D9;
+  --p-ok: #86D19A; --p-ok-dot: #86D19A; --p-ok-soft: rgba(134, 209, 154, 0.14); --p-ok-line: rgba(134, 209, 154, 0.36);
+  --p-bad: #FF5C82; --p-bad-text: #FF6B8B; --p-bad-fill: #C92A55; --p-warn-text: #FFC857;
+  --on-lane: #171413; --pw: #FAF4EF; --pwi: #171413;
+  --a-soft: rgba(255, 123, 84, 0.14); --b-soft: rgba(255, 200, 87, 0.14); --c-soft: rgba(127, 178, 217, 0.17);
+  --bad-soft: rgba(255, 92, 130, 0.13); --warn-soft: rgba(255, 200, 87, 0.17);
+  --a-line: rgba(255, 123, 84, 0.32); --b-line: rgba(255, 200, 87, 0.36); --bad-line: rgba(255, 92, 130, 0.4); --warn-line: rgba(255, 200, 87, 0.32);
+  --glow: rgba(255, 123, 84, 0.32);
+  --lift: 0 1px 2px rgba(0, 0, 0, 0.32), 0 6px 18px rgba(0, 0, 0, 0.30);
+  --float: 0 20px 56px rgba(0, 0, 0, 0.58);
+  color-scheme: dark;
+}

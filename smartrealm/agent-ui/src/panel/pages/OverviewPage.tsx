@@ -1,9 +1,19 @@
-import { useEffect, useState } from 'react';
-import { friendlyLink, isDesktopPeer } from '../../shared/format';
-import type { AgentState, LogEntryItem, MeshPeer, PanelTab, RemoteDeskSessionInfo } from '../../shared/types';
+import { useEffect, useState, type ReactNode } from 'react';
+import { apiGet } from '../../shared/api';
+import { fmtBytes, fmtRate, friendlyLink, isDesktopPeer } from '../../shared/format';
+import type {
+  AgentState,
+  LogEntryItem,
+  MeshPeer,
+  PanelTab,
+  RemoteDeskSessionInfo,
+  TrafficMonitorSnapshot,
+} from '../../shared/types';
 import { EnvUpdateCard } from '../components/EnvUpdateCard';
 import { NodeName, OsIcon } from '../components/Icons';
-import type { CheckErrors, EnvRowAction } from './envUpdate';
+import { LaneHero, type LaneDetail } from '../components/LaneHero';
+import { envTile, type CheckErrors, type EnvRowAction } from './envUpdate';
+import { fastNodeName, laneViews, type LaneId } from './lanes';
 import { SubscriptionCapabilityMatrix, isMeshAllowed, isRemoteAllowed, isServicesAllowed } from '../components/ProfileGate';
 
 interface OverviewPageProps {
@@ -12,11 +22,19 @@ interface OverviewPageProps {
   proxyPowerPending: 'starting' | 'stopping' | 'migrating' | null;
   connectingPeers: Record<string, boolean>;
   switchingProfile?: boolean;
+  /** 窗口不可见时停止读取线路流量。 */
+  uiVisible: boolean;
+  /** 左上角的状态提醒，与其他页面页头里的是同一套。 */
+  alerts: ReactNode;
+  alertCount: number;
+  /** 熔断时占据主视觉底部一行，没有熔断时为 null。 */
+  exitGuardAlert: ReactNode;
   findRemoteSession: (deviceId?: string, ip?: string, name?: string) => RemoteDeskSessionInfo | null;
   onToggleProxyPower: () => void;
   onAction: (action: string, tip?: string, extra?: Record<string, unknown>) => void;
   onSelectTab: (tab: PanelTab) => void;
   onCopyExitIP: () => void;
+  onCopyMeshIP: () => void;
   onConnectPeer: (peer: MeshPeer) => void;
   onResumeRemote: (sessionId?: string) => void;
   onOpenConnectModal: () => void;
@@ -34,17 +52,55 @@ interface OverviewPageProps {
   onToast: (msg: string, isErr?: boolean) => void;
 }
 
+/** 三个接管开关。说明写在悬停提示里，方块上只留名称和一句状态。 */
+const TAKEOVERS = [
+  {
+    key: 'sysProxy',
+    action: 'toggleSysProxy',
+    name: '系统代理',
+    on: '浏览器和常用软件',
+    tip: () => 'HTTP / SOCKS5 系统代理，不需要管理员权限，浏览器和主流软件立即生效',
+    icon: <path d="M5 9h11M13 5.5 16.5 9 13 12.5M19 15H8M11 11.5 7.5 15 11 18.5" />,
+  },
+  {
+    key: 'tun',
+    action: 'toggleTun',
+    name: 'TUN 全局',
+    on: '终端和游戏',
+    tip: () => '虚拟网卡，接管终端、游戏等不走系统代理的程序，自动放行内网和企业 DNS',
+    icon: <path d="M4 18v-5a8 8 0 0 1 16 0v5M9 18v-5a3 3 0 0 1 6 0v5" />,
+  },
+  {
+    key: 'allowLan',
+    action: 'toggleAllowLan',
+    name: '局域网共享',
+    on: '手机和平板',
+    tip: (port: number) => `同一 Wi-Fi 下的手机、平板可以通过本机 ${port} 端口上网`,
+    icon: <><path d="M5 10.5a10 10 0 0 1 14 0M8 14a5.7 5.7 0 0 1 8 0" /><circle cx="12" cy="17.5" r="1" /></>,
+  },
+] as const;
+
+/** 数值好坏的分档：超过第一个值提醒，超过第二个值标红。 */
+function gradeUp(v: number, warn: number, bad: number): string {
+  return v > bad ? 'bad' : v > warn ? 'mid' : '';
+}
+
 export function OverviewPage({
   state,
   logEvents,
   proxyPowerPending,
   connectingPeers,
   switchingProfile,
+  uiVisible,
+  alerts,
+  alertCount,
+  exitGuardAlert,
   findRemoteSession,
   onToggleProxyPower,
   onAction,
   onSelectTab,
   onCopyExitIP,
+  onCopyMeshIP,
   onConnectPeer,
   onResumeRemote,
   onOpenConnectModal,
@@ -67,8 +123,35 @@ export function OverviewPage({
     tun?: boolean;
     allowLan?: boolean;
   }>({});
+  const [envOpen, setEnvOpen] = useState(false);
+  const [monitor, setMonitor] = useState<TrafficMonitorSnapshot | null>(null);
   const s = state || {};
   const c = s.core || {};
+
+  // 各线路当前的连接数。只在总览看得见、代理开着时每 5 秒读一次；读失败保留上一次的结果。
+  const pollLanes = uiVisible && !!s.online;
+  useEffect(() => {
+    if (!pollLanes) return;
+    let alive = true;
+    const load = () =>
+      apiGet<TrafficMonitorSnapshot>('/api/security/monitor')
+        .then((snap) => alive && setMonitor(snap))
+        .catch(() => {});
+    void load();
+    const timer = window.setInterval(load, 5000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [pollLanes]);
+
+  useEffect(() => {
+    if (!envOpen) return;
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setEnvOpen(false);
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [envOpen]);
+
   const tasks = s.tasks || [];
   const guardSpeedProg = s.speedTests?.guard;
   const backendTestingAll = (guardSpeedProg?.total || 0) > 0 || tasks.some((t) => t.action === 'all' && t.status === 'running');
@@ -140,9 +223,7 @@ export function OverviewPage({
   const pBusy = !!(c.downloading || proxyPowerPending);
   const pOn = proxyPowerPending === 'stopping' ? false : proxyPowerPending ? true : online;
   const topUnreadNotice = (s.notices || []).find((n) => !n.read);
-  const effectiveSysProxy = pendingSwitch.sysProxy !== undefined ? pendingSwitch.sysProxy : !!c.systemProxy;
-  const effectiveTun = pendingSwitch.tun !== undefined ? pendingSwitch.tun : !!c.tunEnabled;
-  const effectiveAllowLan = pendingSwitch.allowLan !== undefined ? pendingSwitch.allowLan : !!c.allowLan;
+  const takeoverNow = { sysProxy: !!c.systemProxy, tun: !!c.tunEnabled, allowLan: !!c.allowLan };
 
   const showSecurityBadge = servicesAllowed && (builtinOn || !!c.ssfpAvailable);
   const allPeers = (m.peers || []).filter((p) => !p.self);
@@ -152,35 +233,237 @@ export function OverviewPage({
     .slice(0, 3);
   const recentEvents = logEvents.slice(0, 4);
 
-  const delayCls =
-    online && s.delayMs && s.delayMs > 0
-      ? s.delayMs < 260
-        ? 'good'
-        : s.delayMs < 500
-          ? 'mid'
-          : 'bad'
-      : '';
-  const lossVal = s.lossPct || 0;
-  const lossCls = online ? (lossVal === 0 ? 'good' : lossVal <= 5 ? 'mid' : 'bad') : '';
-  const jitterCls =
-    online && s.jitterMs && s.jitterMs > 0
-      ? s.jitterMs < 80
-        ? 'good'
-        : s.jitterMs < 200
-          ? 'mid'
-          : 'bad'
-      : '';
-  const mbpsCls =
-    online && s.downMbps && s.downMbps > 0
-      ? s.downMbps >= 10
-        ? 'good'
-        : s.downMbps >= 3
-          ? 'mid'
-          : 'bad'
-      : '';
+  const lanes = laneViews(s, monitor);
+  const tile = envTile(s, checkErrors, checkingAll);
+  const loss = s.lossPct || 0;
+  const smartOn = c.splitMode === 'smart' && !!c.fastAvailable;
+  const fingerprintOn = !!(c.ssfpEnabled && c.ssfpAvailable);
+  const showMode = showSecurityBadge || (servicesAllowed && builtinOn && smartOn);
+  const risk = servicesAllowed && builtinOn && c.ippure?.ok && typeof c.ippure.fraudScore === 'number' ? c.ippure : null;
+
+  /** 主线路是谁选的：手动锁定时可以直接点「解锁」。 */
+  function renderPickedBy() {
+    if (!online) return null;
+    if (s.fixed && s.fixedSource === 'smart') {
+      return <span data-tip="云端按综合评分选的线路，不是手动锁定。点「自动择优」可以换回本机测速结果">云端择优</span>;
+    }
+    if (!s.fixed) return <span data-tip="内核按实时延迟自动选择线路">自动择优</span>;
+    return (
+      <button
+        type="button"
+        className="lane-link warn"
+        disabled={isAutoing}
+        onClick={() => {
+          setOptimisticAct('auto');
+          onAction('auto', '正在解除手动锁定并恢复自动择优…');
+        }}
+        data-tip="当前节点是手动锁定的，点击解除并恢复自动择优"
+      >
+        手动锁定 · 解锁
+      </button>
+    );
+  }
+
+  const relay = s.node ? <><NodeName name={s.node} /> · </> : null;
+  const managedDetail: LaneDetail = {
+    name: s.exitIP ? (
+      <button
+        type="button"
+        className="lane-name-btn"
+        onClick={onCopyExitIP}
+        data-tip={
+          risk
+            ? `点击复制固定出口 IP · IPPure 风险 ${risk.fraudScore}/100（${risk.grade}，${risk.isResidential ? '原生住宅' : '非住宅'}）`
+            : '点击复制固定出口 IP'
+        }
+      >
+        {s.exitIP}
+        {risk ? <em>风险 {risk.fraudScore}</em> : null}
+      </button>
+    ) : (
+      '—'
+    ),
+    note: online ? <>{relay}{renderPickedBy()}</> : '代理未开启',
+  };
+  const plainDetail: LaneDetail = { name: <NodeName name={lanes[0].name} />, note: renderPickedBy() };
+  const details: Record<LaneId, LaneDetail> = {
+    guard: lanes.length === 3 ? managedDetail : plainDetail,
+    fast: {
+      name: smartOn && online ? <NodeName name={fastNodeName(s) || '自动选择'} /> : '—',
+      note: !online ? '代理未开启' : smartOn ? (s.fastFixed ? '手动锁定' : '自动择优') : '全局家宽模式下不使用',
+    },
+    direct: { name: '本地网络', note: online ? '不经过代理' : '代理未开启' },
+  };
+
+  const powerTip = c.downloading
+    ? '正在准备内置内核'
+    : builtinOn
+      ? '点击关闭代理'
+      : online
+        ? '正在用外部代理，点击换成内置内核'
+        : '点击开启代理';
+  const powerText = c.downloading
+    ? '正在准备内核…'
+    : proxyPowerPending
+      ? { starting: '正在开启…', stopping: '正在关闭…', migrating: '正在切换…' }[proxyPowerPending]
+      : online
+        ? '已连接'
+        : '未开启';
+
+  const metrics = [
+    { label: '丢包', value: online ? `${loss}%` : '—', cls: online ? gradeUp(loss, 0, 5) : '' },
+    { label: '抖动', value: online ? `${s.jitterMs || 0} ms` : '—', cls: online ? gradeUp(s.jitterMs || 0, 80, 200) : '' },
+    { label: '实测吞吐', value: online && s.downMbps ? `${s.downMbps.toFixed(1)} Mbps` : '—', cls: '' },
+    { label: '本机累计', value: fmtBytes((s.trafficUp || 0) + (s.trafficDown || 0)), cls: '', extra: true },
+  ];
+
+  const speedButtons = [
+    { act: 'measure' as const, busy: isMeasuring, text: '测当前线', busyText: '实测中', tip: '正在实测当前线路…' },
+    {
+      act: 'all' as const,
+      busy: isTestingAll,
+      text: '全量测速',
+      busyText: guardSpeedProg?.total ? `测速 ${guardSpeedProg.done || 0}/${guardSpeedProg.total}` : '测速中',
+      tip: '正在全量测速所有节点…',
+    },
+    { act: 'auto' as const, busy: isAutoing, text: '自动择优', busyText: '择优中', tip: '正在恢复自动择优…' },
+  ];
 
   return (
     <section className="content" id="tabOverview">
+      <LaneHero
+        lanes={lanes}
+        details={details}
+        alerts={
+          <>
+            {/* 提醒多的时候让出分流方式的位置，避免一排放不下压到彩带 */}
+            {showMode && !c.exitGuardBlocked && alertCount < 2 ? (
+              <button
+                type="button"
+                className="pill pill-click pill-plain"
+                onClick={() => onSelectTab('security')}
+                data-tip={
+                  smartOn
+                    ? '智能分流：AI 和风控网站走固定家宽，其他国外网站走极速线路，国内直连。点击去「安全」调整'
+                    : `全局家宽：国外网站全部走固定家宽${fingerprintOn ? `，已开启 ${c.ssfpGroup || 'SSFP'} 抗指纹` : ''}。点击去「安全」调整`
+                }
+              >
+                {smartOn ? '智能分流' : '全局家宽'}
+                {fingerprintOn ? ' · 抗指纹' : ''}
+              </button>
+            ) : null}
+            {online && !builtinOn && !isCustomProfile ? <span className="pill pill-amber">外部代理软件</span> : null}
+            {alerts}
+          </>
+        }
+        power={
+          <div className={`power${pOn ? ' on' : ''}${pBusy ? ' busy' : ''}`}>
+            <button type="button" className="power-btn" disabled={pBusy} onClick={onToggleProxyPower} aria-label={powerTip} data-tip={powerTip}>
+              {pBusy ? (
+                <span className="spin-dot spin-lg" />
+              ) : (
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M12 4v8M7.2 7a7.2 7.2 0 1 0 9.6 0" />
+                </svg>
+              )}
+            </button>
+            <div className="power-text">
+              <b>{powerText}</b>
+              <span>{online ? `↓ ${fmtRate(s.downSpeed)}  ↑ ${fmtRate(s.upSpeed)}` : pBusy ? '请稍等' : '点一下开启'}</span>
+            </div>
+          </div>
+        }
+        footer={
+          exitGuardAlert || (
+            <div className="lane-foot">
+              {metrics.map((x) => (
+                <div key={x.label} className={x.extra ? 'extra' : ''}>
+                  {x.label} <b className={x.cls}>{x.value}</b>
+                </div>
+              ))}
+              <span className="lane-foot-actions">
+                {speedButtons.map((b) => (
+                  <button
+                    key={b.act}
+                    type="button"
+                    className="btn"
+                    disabled={!online || b.busy}
+                    onClick={() => {
+                      setOptimisticAct(b.act);
+                      onAction(b.act, b.tip);
+                    }}
+                  >
+                    {b.busy ? <span className="spin-dot" /> : null}
+                    {b.busy ? b.busyText : b.text}
+                  </button>
+                ))}
+              </span>
+            </div>
+          )
+        }
+      />
+
+      {topUnreadNotice ? (
+        <div className={`notice-banner${topUnreadNotice.level === 'warn' || topUnreadNotice.level === 'critical' ? ' warn' : ''}`}>
+          <span className={`pill pill-xs ${topUnreadNotice.category === 'security' ? 'pill-amber' : 'pill-gray'}`}>
+            {topUnreadNotice.category === 'security' ? '安全提醒' : '公告'}
+          </span>
+          <strong className="notice-banner-title">{topUnreadNotice.title}</strong>
+          <span className="notice-banner-body" title={topUnreadNotice.body}>{topUnreadNotice.body}</span>
+          <button type="button" className="link-btn" onClick={() => onReadNotice(topUnreadNotice.id)}>
+            知道了
+          </button>
+        </div>
+      ) : null}
+
+      <div className="tiles">
+        {TAKEOVERS.map((t) => {
+          const now = takeoverNow[t.key];
+          const pending = pendingSwitch[t.key];
+          const on = builtinOn && (pending ?? now);
+          return (
+            <button
+              key={t.key}
+              type="button"
+              role="switch"
+              aria-checked={on}
+              className={`tile${pending !== undefined ? ' busy' : ''}`}
+              disabled={!builtinOn || pending !== undefined}
+              data-tip={t.tip(c.mixedPort || 28933)}
+              onClick={() => handleToggleTakeover(t.key, now, t.action, `正在${now ? '关闭' : '开启'}${t.name}…`)}
+            >
+              <span className="tile-ico">
+                {pending !== undefined ? (
+                  <span className="spin-dot" />
+                ) : (
+                  <svg viewBox="0 0 24 24" aria-hidden="true">{t.icon}</svg>
+                )}
+              </span>
+              <span className="tile-main">
+                <b>{t.name}</b>
+                <small>{!builtinOn ? (online ? '需用内置内核' : '代理未开启') : pending !== undefined ? (pending ? '正在开启…' : '正在关闭…') : on ? t.on : '已关闭'}</small>
+              </span>
+            </button>
+          );
+        })}
+        <div className={`tile tile-env ${tile.tone}`}>
+          <button type="button" className="tile-open" onClick={() => setEnvOpen(true)} data-tip="查看代理环境、客户端和内核更新">
+            <span className="tile-ico">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                {tile.tone === 'green' ? <path d="m6 12.5 4 4 8-9" /> : tile.tone === 'blue' ? <path d="M12 4.5v11M7.5 11.5 12 16l4.5-4.5M5.5 19.5h13" /> : <path d="M12 6v7.5M12 17.5v.1" />}
+              </svg>
+            </span>
+            <span className="tile-main">
+              <b>{tile.title}</b>
+              <small>{tile.sub}</small>
+            </span>
+          </button>
+          <button type="button" className="link-btn" onClick={() => (tile.opens ? setEnvOpen(true) : onCheckAll())}>
+            {tile.action}
+          </button>
+        </div>
+      </div>
+
       {!servicesAllowed ? (
         <SubscriptionCapabilityMatrix
           profiles={prof}
@@ -192,316 +475,19 @@ export function OverviewPage({
         />
       ) : null}
 
-      {topUnreadNotice ? (
-        <div className={`notice-banner${topUnreadNotice.level === 'warn' || topUnreadNotice.level === 'critical' ? ' warn' : ''}`}>
-          <div className="notice-banner-main">
-            <span className={`pill ${topUnreadNotice.category === 'security' ? 'pill-amber' : 'pill-blue'}`} style={{ fontSize: 10.5, padding: '1px 7px' }}>
-              {topUnreadNotice.category === 'security' ? '安全提醒' : '公告'}
+      <div className="home-cols">
+        <div className="card home-box">
+          <div className="home-head">
+            <span>我的设备</span>
+            <span
+              className={`home-state${remoteAllowed && r.running ? ((r.activeSessions || 0) > 0 ? ' bad' : ' ok') : ''}`}
+              data-tip={m.running && m.selfIP ? `本机组网 IP ${m.selfIP}，点击复制` : ''}
+              onClick={() => m.running && m.selfIP && onCopyMeshIP()}
+            >
+              {!remoteAllowed ? '需灵域或自建中转' : r.running ? ((r.activeSessions || 0) > 0 ? '本机正在被控' : '本机可被远程') : '本机被控未开'}
             </span>
-            <strong className="notice-banner-title">{topUnreadNotice.title}</strong>
-            {topUnreadNotice.body ? (
-              <span className="notice-banner-body">{topUnreadNotice.body}</span>
-            ) : null}
-          </div>
-          <button
-            type="button"
-            className="btn btn-sm"
-            onClick={() => onReadNotice(topUnreadNotice.id)}
-          >
-            知道了
-          </button>
-        </div>
-      ) : null}
-
-      <div className="card hero">
-        <div className="hero-main">
-          <button
-            type="button"
-            className={`power-btn${pOn ? ' on' : ''}${pBusy ? ' busy' : ''}`}
-            disabled={pBusy}
-            onClick={onToggleProxyPower}
-            data-tip={
-              builtinOn
-                ? '点击关闭内置加速引擎'
-                : online
-                  ? '当前为外部代理，点击平滑切换至内置内核'
-                  : '点击一键启动内置加速引擎'
-            }
-          >
-            {pBusy ? (
-              <span className="spin-dot" style={{ width: 18, height: 18, borderWidth: 2.4 }} />
-            ) : (
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M18.36 6.64a9 9 0 1 1-12.73 0" />
-                <line x1="12" y1="2" x2="12" y2="12" />
-              </svg>
-            )}
-          </button>
-          <div className="hero-left">
-            <div className="hero-node">
-              {c.downloading ? '正在准备内置加速内核…' : online ? <NodeName name={s.node || '已连接'} /> : '代理未开启'}
-            </div>
-            <div className="hero-tags">
-              {!online ? (
-                <span className="pill pill-gray">待机中</span>
-              ) : s.fixed && s.fixedSource === 'smart' ? (
-                <span
-                  className="pill pill-blue"
-                  data-tip="云端智能调度已按综合评分优选当前线路（并非手动锁定）；点击右侧「自动择优」可切回本机原生测速"
-                >
-                  云端智能择优
-                </span>
-              ) : s.fixed ? (
-                <button
-                  type="button"
-                  className="pill pill-amber pill-click"
-                  disabled={isAutoing}
-                  onClick={() => {
-                    setOptimisticAct('auto');
-                    onAction('auto', '正在解除手动锁定并恢复自动择优…');
-                  }}
-                  data-tip="当前节点已被手动锁定（点击立即解除锁定并恢复自动择优）"
-                >
-                  手动锁定 · 解锁
-                </button>
-              ) : (
-                <span className="pill pill-blue" data-tip="代理内核正在按实时延迟自动择优选择线路">
-                  自动择优
-                </span>
-              )}
-              <span className={`pill ${builtinOn ? 'pill-green' : online ? 'pill-amber' : 'pill-gray'}`}>
-                {builtinOn ? '内置内核' : online ? '外部代理' : '未运行'}
-              </span>
-              {isCustomProfile ? (
-                <button
-                  type="button"
-                  className="pill pill-amber pill-click"
-                  onClick={() => onSelectTab('nodes')}
-                  data-tip="当前使用外部自定义订阅（原样运行、不受灵域管控），点击切换订阅源"
-                >
-                  外部订阅 · {prof?.activeName || '自定义'}
-                </button>
-              ) : (
-                <span
-                  className="ip-chip"
-                  data-tip={
-                    servicesAllowed && builtinOn && c.ippure?.ok
-                      ? `点击复制固定出口 IP · IPPure 风险 ${c.ippure.fraudScore}/100（${c.ippure.grade}，${c.ippure.isResidential ? '原生住宅' : '非住宅'}）`
-                      : '点击复制固定出口 IP'
-                  }
-                  onClick={onCopyExitIP}
-                >
-                  {s.exitIP ? `出口 ${s.exitIP}` : '出口 —'}
-                  {servicesAllowed && builtinOn && c.ippure?.ok && typeof c.ippure.fraudScore === 'number'
-                    ? ` · 风险 ${c.ippure.fraudScore}`
-                    : ''}
-                </span>
-              )}
-              {showSecurityBadge || (servicesAllowed && builtinOn && c.splitMode === 'smart' && c.fastAvailable) ? (
-                <button
-                  type="button"
-                  className={`pill pill-click ${
-                    c.exitGuardBlocked
-                      ? 'pill-red'
-                      : c.ssfpEnabled && c.ssfpAvailable
-                        ? 'pill-green'
-                        : 'pill-blue'
-                  }`}
-                  onClick={() => onSelectTab('security')}
-                  data-tip={
-                    c.exitGuardBlocked
-                      ? '固定出口核验异常已触发熔断，点击进入「安全加固」排查'
-                      : c.splitMode === 'smart' && c.fastAvailable
-                        ? `智能分流中（两条独立轨道）：\n· 轨道 A 家宽中转：${s.node || 'SmartRealm'}（即本页显示线路）\n· 轨道 B 极速单跳：${s.fastNode || c.fastActiveNode || '自动择优'}（普通海外/测速直出）\n点击进入安全加固切换模式`
-                        : `全局固定家宽模式${c.ssfpEnabled && c.ssfpAvailable ? ` · 已开启 ${c.ssfpGroup || 'SSFP'} 抗指纹` : ''} · 点击进入安全加固`
-                  }
-                >
-                  {c.exitGuardBlocked
-                    ? '出口已熔断'
-                    : `${c.splitMode === 'smart' && c.fastAvailable ? '智能分流' : '全局家宽'}${c.ssfpEnabled && c.ssfpAvailable ? ' · 抗指纹' : ''}`}
-                </button>
-              ) : null}
-            </div>
-          </div>
-        </div>
-        <div className="hero-actions">
-          <button
-            type="button"
-            className="btn hero-btn-measure"
-            disabled={!online || isMeasuring}
-            onClick={() => {
-              setOptimisticAct('measure');
-              onAction('measure', '正在实测当前线路…');
-            }}
-          >
-            {isMeasuring ? (
-              <span className="btn-spin-inline">
-                <span className="spin-dot" />
-                实测中…
-              </span>
-            ) : (
-              '测当前线'
-            )}
-          </button>
-          <button
-            type="button"
-            className="btn hero-btn-all"
-            disabled={!online || isTestingAll}
-            onClick={() => {
-              setOptimisticAct('all');
-              onAction('all', '正在全量测速所有节点…');
-            }}
-          >
-            {isTestingAll ? (
-              <span className="btn-spin-inline">
-                <span className="spin-dot" />
-                {(guardSpeedProg?.total || 0) > 0
-                  ? `测速 ${guardSpeedProg?.done || 0}/${guardSpeedProg?.total || 0}`
-                  : '测速中…'}
-              </span>
-            ) : (
-              '全量测速'
-            )}
-          </button>
-          <button
-            type="button"
-            className="btn btn-primary hero-btn-auto"
-            disabled={!online || isAutoing}
-            onClick={() => {
-              setOptimisticAct('auto');
-              onAction('auto', '正在恢复自动择优…');
-            }}
-          >
-            {isAutoing ? (
-              <span className="btn-spin-inline">
-                <span className="spin-dot" />
-                择优中…
-              </span>
-            ) : (
-              '自动择优'
-            )}
-          </button>
-        </div>
-      </div>
-
-      <div className="metrics-grid">
-        <div className="metric-card">
-          <div className="metric-label">往返延迟</div>
-          <div className={`metric-val ${delayCls}`}>{online && s.delayMs && s.delayMs > 0 ? `${s.delayMs} ms` : '—'}</div>
-        </div>
-        <div className="metric-card">
-          <div className="metric-label">实时丢包</div>
-          <div className={`metric-val ${lossCls}`}>{online ? `${lossVal}%` : '—'}</div>
-        </div>
-        <div className="metric-card">
-          <div className="metric-label">网络抖动</div>
-          <div className={`metric-val ${jitterCls}`}>
-            {online && s.jitterMs && s.jitterMs > 0 ? `${s.jitterMs} ms` : online ? '0 ms' : '—'}
-          </div>
-        </div>
-        <div className="metric-card">
-          <div className="metric-label">实测吞吐</div>
-          <div className={`metric-val ${mbpsCls}`}>
-            {online && s.downMbps && s.downMbps > 0 ? `${s.downMbps.toFixed(1)} Mbps` : online ? '就绪' : '—'}
-          </div>
-        </div>
-      </div>
-
-      <div className="two-col">
-        <EnvUpdateCard
-          state={state}
-          checking={checkingAll}
-          checkErrors={checkErrors}
-          onCheckAll={onCheckAll}
-          onRowAction={onUpdateAction}
-          onOpenChangelog={onOpenChangelog}
-          onRefreshState={onRefreshState}
-          onToast={onToast}
-        />
-
-        <div className="card">
-          <div className="ctrl-head">
-            <span className="ctrl-title">接管模式（内置内核）</span>
-          </div>
-          <div className="switch-row">
-            <div className="switch-meta">
-              <span className="switch-name">系统代理（HTTP / SOCKS5）</span>
-              <span className="switch-desc">免管理员权限，浏览器与主流软件即时生效</span>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={builtinOn && effectiveSysProxy}
-              className={`switch${builtinOn && effectiveSysProxy ? ' on' : ''}${pendingSwitch.sysProxy !== undefined ? ' busy' : ''}`}
-              disabled={!builtinOn || pendingSwitch.sysProxy !== undefined}
-              onClick={() =>
-                handleToggleTakeover(
-                  'sysProxy',
-                  !!c.systemProxy,
-                  'toggleSysProxy',
-                  c.systemProxy ? '正在关闭系统代理…' : '正在开启系统代理…',
-                )
-              }
-            />
-          </div>
-          <div className="switch-row">
-            <div className="switch-meta">
-              <span className="switch-name">TUN 全局虚拟网卡</span>
-              <span className="switch-desc">全局接管终端与游戏（自动放行内网与企业分流 DNS）</span>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={builtinOn && effectiveTun}
-              className={`switch${builtinOn && effectiveTun ? ' on' : ''}${pendingSwitch.tun !== undefined ? ' busy' : ''}`}
-              disabled={!builtinOn || pendingSwitch.tun !== undefined}
-              onClick={() =>
-                handleToggleTakeover(
-                  'tun',
-                  !!c.tunEnabled,
-                  'toggleTun',
-                  c.tunEnabled ? '正在关闭 TUN 全局…' : '正在开启 TUN 全局…',
-                )
-              }
-            />
-          </div>
-          <div className="switch-row">
-            <div className="switch-meta">
-              <span className="switch-name">局域网共享代理（Allow LAN）</span>
-              <span className="switch-desc">{`同 Wi-Fi 手机、平板或主机通过本机 ${c.mixedPort || 28933} 端口共享加速`}</span>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={builtinOn && effectiveAllowLan}
-              className={`switch${builtinOn && effectiveAllowLan ? ' on' : ''}${pendingSwitch.allowLan !== undefined ? ' busy' : ''}`}
-              disabled={!builtinOn || pendingSwitch.allowLan !== undefined}
-              onClick={() =>
-                handleToggleTakeover(
-                  'allowLan',
-                  !!c.allowLan,
-                  'toggleAllowLan',
-                  c.allowLan ? '正在关闭局域网共享代理…' : '正在开启局域网共享代理…',
-                )
-              }
-            />
-          </div>
-        </div>
-      </div>
-
-      <div className="two-col ov-bottom-row">
-        <div className="card">
-          <div className="ctrl-head">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-              <span className="ctrl-title">快速远程 · 我的设备</span>
-              <span
-                className={`pill ${!remoteAllowed ? 'pill-amber' : r.running && (r.activeSessions || 0) > 0 ? 'pill-red' : r.running ? 'pill-green' : 'pill-gray'}`}
-              >
-                {!remoteAllowed ? '需灵域或自建中转' : r.running && (r.activeSessions || 0) > 0 ? '正在被控' : r.running ? '被控已就绪' : '本机被控未开'}
-              </span>
-            </div>
             <button className="link-btn" type="button" onClick={() => onSelectTab('remote')}>
-              {remoteAllowed ? '全部设备 →' : '查看说明 →'}
+              {remoteAllowed ? '全部' : '说明'}
             </button>
           </div>
           <div className="home-list">
@@ -560,11 +546,11 @@ export function OverviewPage({
                       </div>
                     </div>
                     {activeSess ? (
-                      <button type="button" className="btn btn-sm btn-primary" onClick={() => onResumeRemote(activeSess.id)}>
+                      <button type="button" className="btn btn-sm" onClick={() => onResumeRemote(activeSess.id)}>
                         远控窗口
                       </button>
                     ) : canCtrl ? (
-                      <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={() => onConnectPeer(p)}>
+                      <button type="button" className="btn btn-sm" disabled={busy} onClick={() => onConnectPeer(p)}>
                         {busy ? '连接中…' : '进入桌面'}
                       </button>
                     ) : (
@@ -577,31 +563,58 @@ export function OverviewPage({
           </div>
         </div>
 
-        <div className="card">
-          <div className="ctrl-head">
-            <span className="ctrl-title">最近事件动态</span>
+        <div className="card home-box">
+          <div className="home-head">
+            <span>最近动态</span>
             <button className="link-btn" type="button" onClick={() => onSelectTab('logs')}>
-              全部日志 →
+              全部
             </button>
           </div>
           <div className="home-list">
             {!recentEvents.length ? (
-              <div className="home-empty-hint">暂无近期运行动态</div>
+              <div className="home-empty-hint">暂无近期动态</div>
             ) : (
-              recentEvents.map((ev, idx) => {
-                const bCls = ev.level === 'err' ? 'm-err' : ev.level === 'warn' ? 'm-warn' : `m-${ev.module || 'system'}`;
-                return (
-                  <button type="button" className="home-ev-row" key={`${ev.time}-${idx}`} onClick={() => onSelectTab('logs')}>
-                    <span className={`ev-badge ${bCls}`}>{ev.tag || '系统'}</span>
-                    <span className="home-ev-title">{ev.title || ev.raw || ''}</span>
-                    <span className="home-ev-time">{ev.time || ''}</span>
-                  </button>
-                );
-              })
+              recentEvents.map((ev, idx) => (
+                <button type="button" className="home-ev-row" key={`${ev.time}-${idx}`} onClick={() => onSelectTab('logs')} title={ev.title || ev.raw || ''}>
+                  <i className={ev.level === 'err' ? 'bad' : ev.level === 'warn' ? 'warn' : ''} />
+                  <span className="home-ev-title">{ev.title || ev.raw || ''}</span>
+                  <span className="home-ev-tag">{ev.level === 'err' ? '异常' : ev.level === 'warn' ? '提醒' : ev.tag || '系统'}</span>
+                  <time>{ev.time || ''}</time>
+                </button>
+              ))
             )}
           </div>
         </div>
       </div>
+
+      {envOpen ? (
+        <div className="modal-backdrop open" onMouseDown={(e) => e.target === e.currentTarget && setEnvOpen(false)}>
+          <div className="modal env-sheet" role="dialog" aria-modal="true" aria-label="运行环境与更新">
+            <EnvUpdateCard
+              state={state}
+              checking={checkingAll}
+              checkErrors={checkErrors}
+              onCheckAll={onCheckAll}
+              onRowAction={(action) => {
+                // 更新和换内核各有自己的弹窗，先收起这一层，避免叠在一起。
+                setEnvOpen(false);
+                onUpdateAction(action);
+              }}
+              onOpenChangelog={() => {
+                setEnvOpen(false);
+                onOpenChangelog();
+              }}
+              onRefreshState={onRefreshState}
+              onToast={onToast}
+            />
+            <div className="modal-foot">
+              <button type="button" className="btn" onClick={() => setEnvOpen(false)}>
+                关闭
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </section>
   );
 }

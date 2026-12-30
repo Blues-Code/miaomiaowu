@@ -11,12 +11,43 @@ interface SettingsPageProps {
   onOpenUnbindModal: () => void;
 }
 
-const THEMES: Array<{ id: ThemePref; name: string; sub: string; swatches: [string, string, string, string] }> = [
-  { id: 'system', name: '跟随系统', sub: '浅色冰川 · 深色深海', swatches: ['#F2F6F9', '#1F6F8B', '#4FB3D9', '#0B1622'] },
-  { id: 'glacier', name: '冰川板岩', sub: '浅色 · 清透', swatches: ['#F2F6F9', '#E1EAF0', '#1F6F8B', '#142A36'] },
-  { id: 'deeptide', name: '深海潮汐', sub: '深色 · 专业深海', swatches: ['#0B1622', '#132434', '#4FB3D9', '#E2EDF4'] },
-  { id: 'basalt', name: '火山玄武岩', sub: '深色 · 暖橙监控', swatches: ['#15171A', '#1F2328', '#F0915A', '#E8EAED'] },
+/** 预览图的颜色取自 shared/palette.css，改配色时两处一起改。lanes 依次是固定家宽、极速线路、直连。 */
+interface ThemeSwatch {
+  bg: string;
+  hero: string;
+  power: string;
+  lanes: [string, string, string];
+}
+
+const GLACIER: ThemeSwatch = { bg: '#F6F8FC', hero: '#EEF4FF', power: '#0C1526', lanes: ['#2D6BFF', '#00B79F', '#FF9A2E'] };
+const DEEPTIDE: ThemeSwatch = { bg: '#080E1D', hero: '#121D3C', power: '#F0F4FF', lanes: ['#6A9BFF', '#2ADFC0', '#FFB454'] };
+const BASALT: ThemeSwatch = { bg: '#110F0E', hero: '#2C1C17', power: '#FAF4EF', lanes: ['#FF7B54', '#FFC857', '#7FB2D9'] };
+
+/** halves 有两项时左右各画一半，表示跟随系统切换。 */
+const THEMES: Array<{ id: ThemePref; name: string; sub: string; halves: ThemeSwatch[] }> = [
+  { id: 'system', name: '跟随系统', sub: '白天冰川，夜间深海', halves: [GLACIER, DEEPTIDE] },
+  { id: 'glacier', name: '冰川', sub: '浅色', halves: [GLACIER] },
+  { id: 'deeptide', name: '深海', sub: '深色，蓝调', halves: [DEEPTIDE] },
+  { id: 'basalt', name: '火山', sub: '深色，暖调', halves: [BASALT] },
 ];
+
+function ThemePreview({ halves }: { halves: ThemeSwatch[] }) {
+  const w = 176 / halves.length;
+  return (
+    <svg className="theme-preview" viewBox="0 0 176 84" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+      {halves.map((t, i) => (
+        <svg key={t.bg} x={i * w} width={w} height="84" viewBox={`${i * w} 0 ${w} 84`}>
+          <rect width="176" height="84" fill={t.bg} />
+          <rect x="22" y="10" width="144" height="64" rx="10" fill={t.hero} />
+          {[24, 42, 60].map((y, k) => (
+            <path key={y} d={`M52 42C82 42 92 ${y} 154 ${y}`} fill="none" stroke={t.lanes[k]} strokeWidth={[8, 5, 6][k]} strokeLinecap="round" />
+          ))}
+          <circle cx="50" cy="42" r="12" fill={t.power} />
+        </svg>
+      ))}
+    </svg>
+  );
+}
 
 export function SettingsPage({
   state,
@@ -59,7 +90,7 @@ export function SettingsPage({
       </div>
 
       <div className="set-group">
-        <div className="set-label">外观与主题配色（与 Web 控制台同步 · WCAG AAA 对比度）</div>
+        <div className="set-label">外观</div>
         <div className="theme-grid">
           {THEMES.map((t) => (
             <button
@@ -68,11 +99,7 @@ export function SettingsPage({
               className={`theme-card${themePref === t.id ? ' active' : ''}`}
               onClick={() => onApplyTheme(t.id)}
             >
-              <div className="theme-swatches">
-                {t.swatches.map((hex, idx) => (
-                  <span key={idx} style={{ background: hex }} />
-                ))}
-              </div>
+              <ThemePreview halves={t.halves} />
               <div className="theme-card-name">{t.name}</div>
               <div className="theme-card-sub">{t.sub}</div>
             </button>
@@ -106,7 +133,7 @@ export function SettingsPage({
               <div className="set-row-sub">
                 {desktopNotifyOn
                   ? '已开启 · 收到平台公告、跨设备文件或安全提醒时弹出系统原生通知'
-                  : '已静音 · 仅保留应用内右上角铃铛提醒，不弹出系统通知横幅'}
+                  : '已静音 · 仅保留应用左下角的铃铛提醒，不弹出系统通知横幅'}
               </div>
             </div>
             <button
@@ -120,7 +147,7 @@ export function SettingsPage({
       </div>
 
       <div className="set-group">
-        <div className="set-label">自动更新（查看版本和手动更新在「总览 → 运行环境与更新」）</div>
+        <div className="set-label">自动更新（查看版本和手动更新，点总览右侧的「环境」方块）</div>
         <div className="set-card">
           <div className="set-row">
             <div>

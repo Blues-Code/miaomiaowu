@@ -4,7 +4,7 @@ export type TrackFilter = 'guard' | 'fast' | 'direct' | 'reject' | 'all';
 
 export const TRACK_LABEL: Record<TrackFilter, string> = {
   guard: '家宽',
-  fast: '极速单跳',
+  fast: '极速线路',
   direct: '直连',
   reject: '已拦截',
   all: '全部',

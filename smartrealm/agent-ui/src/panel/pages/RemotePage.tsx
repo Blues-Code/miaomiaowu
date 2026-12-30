@@ -347,7 +347,7 @@ export function RemotePage({
                     onClick={togglePermPass}
                   />
                 </div>
-                <div className="code-box-val" style={{ fontSize: 14, letterSpacing: 0 }}>
+                <div className="code-box-val" style={{ fontSize: 17, letterSpacing: 0 }}>
                   {r.permEnabled ? '已启用（••••••）' : r.hasPermPassword ? '已暂停' : '未设置'}
                 </div>
                 <div className="code-box-foot">
