@@ -151,7 +151,12 @@ function Get-SrAgentVersion($ExePath) {
     $outFile = [IO.Path]::GetTempFileName()
     try {
         $null = Start-Process -FilePath $ExePath -ArgumentList "version" -Wait -PassThru -WindowStyle Hidden -RedirectStandardOutput $outFile
-        if ([IO.File]::ReadAllText($outFile) -match "smartrealm-agent v(\d+\.\d+\.\d+)") { return [version]$Matches[1] }
+        # PowerShell 7 on Unix copies the output through a pipe and may still be writing the file after the process
+        # exited; read again for a moment instead of calling a working binary versionless.
+        for ($i = 0; $i -lt 20; $i++) {
+            if ([IO.File]::ReadAllText($outFile) -match "smartrealm-agent v(\d+\.\d+\.\d+)") { return [version]$Matches[1] }
+            Start-Sleep -Milliseconds 100
+        }
     } catch {
     } finally {
         Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath $outFile
