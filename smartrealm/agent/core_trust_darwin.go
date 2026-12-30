@@ -132,6 +132,12 @@ func (m *CoreManager) coreCommand(tun bool) (*exec.Cmd, error) {
 	}
 	m.reclaimCoreDir()
 	if !descriptor {
+		// Without TUN nothing needs root, but an engine authorized by an older version would still get it.
+		if isSetuid(bin) {
+			if err := dropEngineSetuid(bin); err != nil {
+				return nil, err
+			}
+		}
 		return exec.Command(bin, args...), nil
 	}
 	if err := writeCoreFileAtomic(m.tunKeyPath(), []byte(tunInterfaceKey(string(raw))), 0o600); err != nil {
@@ -234,14 +240,21 @@ func (m *CoreManager) ensureCoreTUNPrivilege(_ context.Context, explicit bool) e
 	if err := installTUNLauncher(launcher); err != nil {
 		return err
 	}
-	if bin := m.binaryPath(); isSetuid(bin) { // the directory is ours, so replacing the root-owned file needs no root
-		raw, err := os.ReadFile(bin)
-		if err == nil {
-			err = writeCoreFileAtomic(bin, raw, 0o755)
-		}
-		if err != nil {
-			return fmt.Errorf("替换旧的特权内核失败: %w", err)
-		}
+	if bin := m.binaryPath(); isSetuid(bin) {
+		return dropEngineSetuid(bin)
+	}
+	return nil
+}
+
+// dropEngineSetuid replaces a root-owned engine by a copy without privileges. The directory is ours, so this
+// needs no root.
+func dropEngineSetuid(bin string) error {
+	raw, err := os.ReadFile(bin)
+	if err == nil {
+		err = writeCoreFileAtomic(bin, raw, 0o755)
+	}
+	if err != nil {
+		return fmt.Errorf("替换旧的特权内核失败: %w", err)
 	}
 	return nil
 }

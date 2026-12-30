@@ -232,6 +232,8 @@ export interface CoreUpdateStatus {
 }
 
 export interface CoreEngineStatus {
+  /** 启动比平时久时，说明正在等什么 */
+  waiting?: string;
   mode?: 'builtin' | 'external' | 'stopped' | string;
   coreInstalled?: boolean;
   coreRunning?: boolean;

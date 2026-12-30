@@ -28,8 +28,9 @@ const (
 	maxCustomSubscriptionBytes = 8 << 20
 	// coreLogLevelLine: at "info" the engine writes every visited domain and the program behind it to disk.
 	coreLogLevelLine = "log-level: warning\n"
-	// coreRestartTimeout covers waiting for another start in progress, the start itself and a possible retry.
-	coreRestartTimeout    = 60 * time.Second
+	// coreRestartTimeout covers waiting for another start in progress and for the ports, the start itself and a
+	// possible retry.
+	coreRestartTimeout    = 60*time.Second + portLingerLimit
 	managedControllerAddr = "127.0.0.1:28932"
 	managedMixedPort      = 28933
 	managedControllerURL  = "http://" + managedControllerAddr
@@ -55,6 +56,7 @@ type coreEngineStatus struct {
 	AllowLAN           bool   `json:"allowLan"`      // allow LAN devices to share proxy
 	MixedPort          int    `json:"mixedPort"`
 	LastError          string `json:"lastError,omitempty"`
+	Waiting            string `json:"waiting,omitempty"` // 启动比平时久时，告诉用户在等什么
 	ExitGuardBlocked   bool   `json:"exitGuardBlocked,omitempty"`
 	ExitGuardReason    string `json:"exitGuardReason,omitempty"`
 	ExitGuardLastIP    string `json:"exitGuardLastIP,omitempty"`
@@ -143,6 +145,7 @@ type CoreManager struct {
 	onProfileChange      func(activeID string)
 	lastStartAt      time.Time
 	lastErr          string
+	waiting          string // why a start in progress takes longer, see waitCorePorts
 	secret           string
 	ctrlURL          string
 	detached         bool
@@ -612,6 +615,7 @@ func (m *CoreManager) Status(externalActive bool) coreEngineStatus {
 		AllowLAN:           m.allowLanOn,
 		MixedPort:          managedMixedPort,
 		LastError:          m.lastErr,
+		Waiting:            m.waiting,
 		ExitGuardBlocked:   m.exitGuardBlocked,
 		ExitGuardReason:    m.exitGuardReason,
 		ExitGuardLastIP:    m.exitGuardLastIP,
@@ -2763,7 +2767,8 @@ func (m *CoreManager) triggerExitGuardProbe(ctx context.Context, manual bool) (s
 		return "", false
 	}
 	exp := strings.TrimSpace(expectedExit)
-	if exp == "" || !m.IsRunning() {
+	// 正在换内核时没有内核可测，测了只会误报出口熔断。
+	if exp == "" || !m.IsRunning() || m.IsReloadingTUN() {
 		return "", false
 	}
 	m.refreshActiveExitNode(ctx)

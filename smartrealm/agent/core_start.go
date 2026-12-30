@@ -92,6 +92,11 @@ func (m *CoreManager) spawnAndWait(ctx context.Context, stops int) error {
 // up, the previous engine is put back and started instead. Caller holds startMu.
 func (m *CoreManager) launchEngine(ctx context.Context, stops int, update bool) error {
 	m.undoInterruptedSwap()
+	// Before anything is switched: a port that is not free says nothing about the new engine.
+	m.stopLeftoverCores()
+	if err := m.waitCorePorts(ctx, stops); err != nil {
+		return err
+	}
 	var swaps []coreSwap
 	if update {
 		swaps = m.swapStagedCore()

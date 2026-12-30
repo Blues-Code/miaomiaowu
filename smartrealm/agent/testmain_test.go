@@ -23,6 +23,7 @@ func TestMain(m *testing.M) {
 	}
 	osSetSystemProxy = func(bool, string, int) error { return nil }
 	osSetTUNDNS = func(bool) {}
+	probeCorePort = func(corePort) error { return nil } // the real ports belong to the engine in use here
 	_ = os.Setenv("HOME", home)
 	_ = os.Setenv("USERPROFILE", home)
 	code := m.Run()

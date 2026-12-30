@@ -680,7 +680,7 @@ func inferRouteProvider(name string) string {
 		return "WgetCloud"
 	case strings.Contains(low, "jms-") || strings.HasPrefix(low, "jms") || strings.Contains(low, " jms"):
 		return "JMS"
-	case strings.Contains(low, "dmit") || strings.Contains(s, "付总") || strings.HasPrefix(low, "fu-"):
+	case strings.Contains(s, "付总") || strings.HasPrefix(low, "fu-dmit"):
 		return "付总"
 	}
 	clean := stripLeadingEmojiAndPunct(s)

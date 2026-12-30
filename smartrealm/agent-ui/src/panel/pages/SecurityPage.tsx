@@ -2342,7 +2342,7 @@ export function SecurityPage({
                     <div>
                       <div className="rt-title">直连白名单</div>
                       <div className="rt-sub">
-                        填写的域名连同子域名一律直连，优先于下方固定出口名单，AI 工具启动的 git、ssh 等程序（包括 Codex 自带的那一份）访问时也走直连。Claude、Codex 主程序不受影响，始终走固定出口；核心 AI 和风控域名不能加入。
+                        填写的域名连同子域名一律直连，优先于下方固定出口名单，对所有软件都有效，包括 AI 工具启动的其他程序。AI 软件自己的连接不受影响，始终走固定出口；核心 AI 和风控域名不能加入。
                       </div>
                     </div>
                   </div>
@@ -2396,8 +2396,8 @@ export function SecurityPage({
                       <div className="rt-title">国内网站自动直连</div>
                       <div className="rt-sub">
                         {domesticOn
-                          ? '已开启 · Claude、Codex 启动的 git、ssh 等程序访问国内网站时直连，不切断，也不加入固定出口名单。Codex 自带的工具只认上面的白名单'
-                          : '已关闭 · Claude、Codex 启动的程序访问国内网站也会被切断并锁进固定出口'}
+                          ? '已开启 · AI 工具启动的其他程序访问国内网站时直连，不会被切断。AI 软件自带的程序仍走固定出口，需要直连的域名请加到上面的白名单'
+                          : '已关闭 · AI 工具启动的程序访问国内网站，也会被切断并改走固定出口'}
                       </div>
                     </div>
                     <button

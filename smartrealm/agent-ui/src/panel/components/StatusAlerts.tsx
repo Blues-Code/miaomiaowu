@@ -34,6 +34,15 @@ export function activeAlerts({ state, stageOpen, localRemoteSessionCount, onSele
 
   return [
     {
+      key: 'waiting',
+      show: !!s.core?.waiting,
+      cls: 'pill-amber',
+      spin: true,
+      text: '正在启动代理，请稍等',
+      tip: s.core?.waiting || '',
+      run: () => onSelectTab('overview'),
+    },
+    {
       key: 'controlled',
       show: incoming > 0,
       cls: 'pill-controlled',

@@ -384,6 +384,7 @@ export function PopoverApp() {
               {c.mode === 'external' ? '外部代理' : pickedBy}
             </span>
           </div>
+          {c.waiting && <div className="core-wait" role="status">{c.waiting}</div>}
           {c.lastError && <div className="core-err">{c.lastError}</div>}
         </section>
 
