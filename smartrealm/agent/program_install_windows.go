@@ -487,11 +487,10 @@ func registerProgram(desktop bool) error {
 			links = append(links, link)
 		}
 	}
-	var script strings.Builder
+	var errLinks error
 	for _, l := range links {
-		script.WriteString(shortcutScript(l, target))
+		errLinks = errors.Join(errLinks, createShortcut(l, target))
 	}
-	errLinks := runPowerShell(script.String())
 	if errLinks != nil {
 		errLinks = fmt.Errorf("快捷方式没有建好: %w", errLinks)
 	}
@@ -512,10 +511,6 @@ func registerProgram(desktop bool) error {
 
 const shortcutName = "灵域.lnk"
 
-func shortcutScript(link, target string) string {
-	return fmt.Sprintf("$l=(New-Object -ComObject WScript.Shell).CreateShortcut(%s); $l.TargetPath=%s; $l.Save();\n",
-		psQuote(link), psQuote(target))
-}
 
 // runAsAdmin starts exe after the user confirmed the Windows prompt.
 func runAsAdmin(exe, args string) (windows.Handle, error) {
@@ -685,7 +680,7 @@ func adoptProtectedProgram() {
 		if dir, err := windows.KnownFolderPath(windows.FOLDERID_Desktop, 0); err == nil {
 			link := filepath.Join(dir, shortcutName)
 			if _, err := os.Stat(link); err == nil {
-				if err := runPowerShell(shortcutScript(link, self)); err != nil {
+				if err := createShortcut(link, self); err != nil {
 					log.Printf("program: desktop shortcut: %v", err)
 				}
 			}
