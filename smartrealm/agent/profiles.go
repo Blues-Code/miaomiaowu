@@ -952,7 +952,9 @@ func (m *CoreManager) SwitchProfile(ctx context.Context, id string) error {
 			}
 		} else {
 			if m.IsRunning() {
-				applyErr = m.ReloadSubscription(ctx, "")
+				if applyErr = m.ReloadSubscription(ctx, ""); applyErr == nil {
+					m.severNonLocalConnections(ctx, m.secret, true, nil, nil) // the user chose another line
+				}
 			} else {
 				if err := m.SyncSubscription(ctx, ""); err != nil {
 					applyErr = err

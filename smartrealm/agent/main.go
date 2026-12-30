@@ -4510,7 +4510,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 												}
 												return
 											}
-											notifyOS("SmartRealm 订阅已自动同步", "内置代理内核已无感切换至最新订阅配置。")
+											notifyOS("SmartRealm 订阅已自动同步", "新连接使用最新配置，正在使用的连接不受影响。")
 										}(ack.SubURL)
 									} else {
 										msgText := strings.TrimSpace(ack.SubSummary)

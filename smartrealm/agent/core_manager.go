@@ -2527,6 +2527,8 @@ func (m *CoreManager) pushConfigYAMLLocked(ctx context.Context) error {
 	return nil
 }
 
+// ReloadSubscription fetches the subscription and loads it into the running engine. Connections in use stay on the
+// node they were opened with, even when the new subscription no longer has it; only new ones follow the new content.
 func (m *CoreManager) ReloadSubscription(ctx context.Context, overrideURL string) error {
 	if err := m.SyncSubscription(ctx, overrideURL); err != nil {
 		return err
@@ -2551,10 +2553,6 @@ func (m *CoreManager) ReloadSubscription(ctx context.Context, overrideURL string
 	_ = m.reapplyExitGroups(ctx)
 	m.yamlMu.Unlock()
 	invalidateCachedIPPure()
-	m.mu.Lock()
-	secret := m.secret
-	m.mu.Unlock()
-	_ = m.severNonLocalConnections(ctx, secret, true, nil, nil)
 	log.Printf("core: hot-reloaded built-in mihomo profile (%d bytes)", len(raw))
 	return nil
 }
