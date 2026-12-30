@@ -1921,6 +1921,7 @@
   color: var(--muted-foreground);
 }
 .fleetDrawer {
+  scroll-margin-top: 96px; /* 从通知跳来时避开固定顶栏 */
   display: grid;
   gap: 14px;
   padding-top: 12px;

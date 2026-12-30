@@ -23,6 +23,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { type InAppNotification } from '@/components/notification-bell'
 import { api } from '@/lib/api'
+import { notificationTarget } from '@/lib/notification-target'
 import { profileQueryFn } from '@/lib/profile'
 
 export const Route = createFileRoute('/notifications')({
@@ -436,6 +437,7 @@ function NotificationsCenterPage() {
               {pageItems.map((n) => {
                 const meta = categoryMeta(n.category)
                 const Icon = meta.Icon
+                const target = notificationTarget(n, isAdmin)
                 const isImportant = n.level === 'warn' || n.level === 'critical'
                 return (
                   <div
@@ -501,17 +503,18 @@ function NotificationsCenterPage() {
                             标记已读
                           </Button>
                         )}
-                        {n.action_url && n.action_url.startsWith('/') && (
+                        {target && (
                           <Button
                             variant='outline'
                             size='sm'
                             className='h-7 px-2.5 text-xs'
                             onClick={() => {
                               if (!n.read) markReadMutation.mutate({ id: n.id })
-                              void navigate({ to: n.action_url as never })
+                              target.prepare?.()
+                              void navigate({ to: target.to as never })
                             }}
                           >
-                            查看详情
+                            {target.label}
                             <ArrowRight className='size-3 ml-1' />
                           </Button>
                         )}

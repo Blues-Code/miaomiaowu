@@ -63,14 +63,17 @@ export function SubscriptionGroups<T extends { fid: string }>({
   admin,
   rows,
   devices,
+  startWithRisk = false,
   children,
 }: {
   admin: boolean
   rows: { id: number; name: string }[]
   devices: T[]
+  /** 打开时就只看异常与拦截，供安全通知直达使用。 */
+  startWithRisk?: boolean
   children: (device: T) => ReactNode
 }) {
-  const [onlyRisk, setOnlyRisk] = useState(false)
+  const [onlyRisk, setOnlyRisk] = useState(startWithRisk)
   const nowSec = useNowSec()
   const query = useQuery({
     queryKey: ['admin', 'subscription-visits'],

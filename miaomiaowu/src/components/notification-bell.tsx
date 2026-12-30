@@ -15,6 +15,7 @@ import {
 import { toast } from 'sonner'
 import { useAuthStore } from '@/stores/auth-store'
 import { api } from '@/lib/api'
+import { notificationTarget } from '@/lib/notification-target'
 import { profileQueryFn } from '@/lib/profile'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -333,14 +334,16 @@ export function NotificationBell() {
             filtered.map((n) => {
               const meta = categoryMeta(n.category)
               const Icon = meta.Icon
+              const target = notificationTarget(n, Boolean(profile?.is_admin))
               return (
                 <div
                   key={n.id}
                   onClick={() => {
                     if (!n.read) markReadMutation.mutate({ id: n.id })
-                    if (n.action_url && n.action_url.startsWith('/')) {
+                    if (target) {
                       setOpen(false)
-                      void navigate({ to: n.action_url as never })
+                      target.prepare?.()
+                      void navigate({ to: target.to as never })
                     }
                   }}
                   className={`group px-3.5 py-2.5 transition-colors cursor-pointer hover:bg-muted/40 ${
@@ -385,6 +388,11 @@ export function NotificationBell() {
                     <p className='mt-1 text-[11.5px] leading-relaxed text-muted-foreground whitespace-pre-line break-words'>
                       {n.body}
                     </p>
+                  )}
+                  {target && (
+                    <span className='mt-1 inline-block text-[11.5px] font-medium text-primary group-hover:underline'>
+                      {target.label} →
+                    </span>
                   )}
                 </div>
               )

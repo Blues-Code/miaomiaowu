@@ -1,5 +1,6 @@
 import { FollowHistory } from "./mobile-follow";
 import { SubscriptionGroups } from "./subscription-groups";
+import { AUDIT_EVENT, AUDIT_FLAG } from "@/lib/notification-target";
 import {
   Select,
   SelectContent,
@@ -3211,8 +3212,28 @@ function DeviceFleetBar({
   const qc = useQueryClient();
   const isAdmin = Boolean(live.opsMeta);
   const { save, pending } = useSave();
-  const [open, setOpen] = useState(false);
+  // 从安全通知点进来时直接展开访问审计并只看拦截；计数递增让再次点击通知时重新定位。
+  const [auditFocus, setAuditFocus] = useState(() =>
+    window.sessionStorage.getItem(AUDIT_FLAG) ? 1 : 0,
+  );
+  const [open, setOpen] = useState(auditFocus > 0);
   const [topoOpen, setTopoOpen] = useState(false);
+  const drawerRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    // 标记只用一次：留着会让以后每次进入监控中心都自动展开。
+    window.sessionStorage.removeItem(AUDIT_FLAG);
+    const onAudit = () => {
+      window.sessionStorage.removeItem(AUDIT_FLAG);
+      setTopoOpen(false);
+      setOpen(true);
+      setAuditFocus((n) => n + 1);
+    };
+    window.addEventListener(AUDIT_EVENT, onAudit);
+    return () => window.removeEventListener(AUDIT_EVENT, onAudit);
+  }, []);
+  useEffect(() => {
+    if (auditFocus) drawerRef.current?.scrollIntoView?.({ block: "start" });
+  }, [auditFocus]);
   const [revokingId, setRevokingId] = useState("");
   const [confirmDeleteDevice, setConfirmDeleteDevice] = useState<{
     device: string;
@@ -3735,6 +3756,7 @@ function DeviceFleetBar({
             onClick={() => {
               setOpen((v) => !v);
               if (!open) setTopoOpen(false);
+              setAuditFocus(0); // 手动开关抽屉时恢复显示全部访问
             }}
           >
             {open ? <X size={14} /> : <Plus size={14} />}
@@ -4158,8 +4180,14 @@ function DeviceFleetBar({
       )}
 
       {open && (
-        <div className={s.fleetDrawer}>
-          <SubscriptionGroups admin={Boolean(live.host)} rows={rows} devices={enrolled}>
+        <div className={s.fleetDrawer} ref={drawerRef}>
+          <SubscriptionGroups
+            key={auditFocus}
+            admin={Boolean(live.host)}
+            rows={rows}
+            devices={enrolled}
+            startWithRisk={auditFocus > 0}
+          >
             {(dev) => {
                 const pilotMatch = pilots.find((p) => p.device === dev.device);
                 const isCurrent = active?.device === dev.device;
