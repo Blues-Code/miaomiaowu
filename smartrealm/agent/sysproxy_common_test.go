@@ -61,7 +61,7 @@ func TestBuildManagedMihomoYAMLInjectsDirectAndFakeIPFilter(t *testing.T) {
 	}, "\n")
 
 	out := buildManagedMihomoYAML(raw, "127.0.0.1:28932", "sec", 28933, false, false, false)
-	if !strings.Contains(out, "  - DOMAIN,mesh.example.test,DIRECT\n") {
+	if !strings.Contains(out, "  - DOMAIN,mesh.example.test,DIRECT "+splitRuleMarker+"\n") {
 		t.Fatalf("missing DIRECT rule in output:\n%s", out)
 	}
 	if !strings.Contains(out, "    - 'mesh.example.test'\n") {

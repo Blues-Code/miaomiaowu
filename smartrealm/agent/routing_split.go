@@ -619,7 +619,10 @@ func buildSmartSplitRuleLines(splitCfg RoutingSplitConfig) []string {
 		}
 	}
 	for _, d := range sanitizeCustomDomains(splitCfg.CustomDomains) {
-		appendGuardedDomain(d)
+		// 组网控制端即使在名单里也不能走固定出口（最前面已有直连规则），这里不再生成一条不生效的规则。
+		if !isMeshInfraHost(d) {
+			appendGuardedDomain(d)
+		}
 	}
 
 	// 3. Explicit "fast" and "direct" app rules (strictly below high-trust domains).
@@ -812,7 +815,8 @@ func normalizeAutoHealDomain(host string) string {
 	if h == "" || !strings.Contains(h, ".") {
 		return ""
 	}
-	if isLocalOrPrivateDest(h, "") {
+	// 组网控制端被锁定的应用顺带访问到时，不能自动学进「走固定出口」名单，否则组网会跟着固定出口一起断。
+	if isLocalOrPrivateDest(h, "") || isMeshInfraHost(h) {
 		return ""
 	}
 	return h

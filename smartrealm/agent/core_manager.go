@@ -445,10 +445,20 @@ func (m *CoreManager) AdoptIfRunning(ctx context.Context) bool {
 		rawStr := string(raw)
 		m.detectSSFPAvailability(rawStr)
 		missingBypass := false
+		// 必须认带标记的那条：旧版本写下的无标记同名规则排在自定义名单之后，不算数，见 mesh_infra_route.go。
 		for _, bh := range managedProxyBypassHosts(managedWebRTCStunHosts()...) {
-			if !strings.Contains(rawStr, "DOMAIN,"+bh+",DIRECT") {
+			if !strings.Contains(rawStr, "DOMAIN,"+bh+",DIRECT "+splitRuleMarker) {
 				missingBypass = true
 				break
+			}
+		}
+		// 控制端 IP 解析成功或换了地址后，要把新的排除项写进 TUN 配置。
+		if tunOn && !missingBypass {
+			for _, ex := range meshControlRouteExcludes() {
+				if !configHasRouteExclude(rawStr, ex) {
+					missingBypass = true
+					break
+				}
 			}
 		}
 		m.mu.Lock()
@@ -1613,7 +1623,6 @@ func buildManagedMihomoYAMLFull(raw, ctrlAddr, secret string, mixedPort int, tun
 	}
 	filtered := make([]string, 0, len(lines)+len(directHosts)*2+16)
 	skipIndented := false
-	lowerRaw := strings.ToLower(normalizedRaw)
 
 	// Pre-scan fake-ip-filter section only (avoid whole-file false positives if host appears elsewhere)
 	inFakeIP := false
@@ -1695,6 +1704,7 @@ func buildManagedMihomoYAMLFull(raw, ctrlAddr, secret string, mixedPort int, tun
 			strings.Contains(trimmed, "name: "+exitGuardGroupName+",") ||
 			strings.Contains(trimmed, "name: "+exitProbeGroupName+",") ||
 			isSmartSplitManagedLine(trimmed) ||
+			isPlainMeshInfraRuleLine(trimmed, directHosts) ||
 			isLANGuardRuleLine(trimmed) ||
 			isExitProbeRuleLine(trimmed) ||
 			strings.Contains(trimmed, ipv6DomainRejectRegex) ||
@@ -1813,12 +1823,8 @@ func buildManagedMihomoYAMLFull(raw, ctrlAddr, secret string, mixedPort int, tun
 				"  - IP-CIDR6,::/0,REJECT,no-resolve",
 				"  - "+yamlSingleQuote("DOMAIN-REGEX,"+ipv6DomainRejectRegex+",REJECT"),
 			)
-			for _, h := range directHosts {
-				rule := "DOMAIN," + h + ",DIRECT"
-				if !strings.Contains(lowerRaw, strings.ToLower(rule)) {
-					filtered = append(filtered, "  - "+rule)
-				}
-			}
+			// 组网控制端/STUN 直连规则必须排在应用锁定和自定义域名规则之前，见 mesh_infra_route.go。
+			filtered = append(filtered, meshInfraRuleLines(directHosts)...)
 			// Inject smart-split per-app & high-trust domain rules BEFORE China/upstream rules so
 			// pinned apps (Claude/Cursor/etc.) and AI/risk domains are 100% locked to SR-EXIT-GUARD.
 			// LAN private CIDRs + unconditional Claude hard-lock are prepended inside both builders.
@@ -1874,6 +1880,8 @@ func buildManagedMihomoYAMLFull(raw, ctrlAddr, secret string, mixedPort int, tun
 				}
 			}
 		}
+		// 组网控制端不进 TUN，直接走物理网卡，内核重载/熔断都不影响组网，见 mesh_infra_route.go。
+		excludes = append(excludes, meshControlRouteExcludes()...)
 		writeTUNSection(&b, "gVisor", excludes, tunUsesDescriptor())
 		// If the upstream subscription YAML omits a top-level dns: section (e.g. minimal templates),
 		// inject a safe fake-ip DNS block with explicit fake-ip-filter bypasses so domestic control/STUN hosts

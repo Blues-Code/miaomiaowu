@@ -119,8 +119,8 @@ func TestAdoptIfRunningZeroChurnAndPreservesTrippedKillSwitch(t *testing.T) {
 			// Write a minimal up-to-date config.yaml so needsReload == false
 			var b strings.Builder
 			b.WriteString("rules:\n")
-			for _, bh := range managedProxyBypassHosts(managedWebRTCStunHosts()...) {
-				b.WriteString("  - DOMAIN," + bh + ",DIRECT\n")
+			for _, line := range meshInfraRuleLines(managedProxyBypassHosts(managedWebRTCStunHosts()...)) {
+				b.WriteString(line + "\n")
 			}
 			b.WriteString("  - DOMAIN,api.ipify.org," + exitProbeGroupName + "\n")
 			b.WriteString("  - IP-CIDR6,::1/128,DIRECT,no-resolve\n")

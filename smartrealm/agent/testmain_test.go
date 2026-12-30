@@ -24,6 +24,7 @@ func TestMain(m *testing.M) {
 	osSetSystemProxy = func(bool, string, int) error { return nil }
 	osSetTUNDNS = func(bool) {}
 	probeCorePort = func(corePort) error { return nil } // the real ports belong to the engine in use here
+	meshControlIPsFunc = func() []string { return nil } // 测试不查真实 DNS，需要时单独替换
 	_ = os.Setenv("HOME", home)
 	_ = os.Setenv("USERPROFILE", home)
 	code := m.Run()
