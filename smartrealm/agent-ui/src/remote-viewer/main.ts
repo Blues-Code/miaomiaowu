@@ -660,7 +660,7 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
       if (rtcPC !== pc) return;
       wsSend({ type: 'rtc_offer', sdp: offer.sdp || '', codec: codecPref });
     } catch {
-      stopWebRTC(false);
+      if (rtcPC === pc) stopWebRTC(false);
     }
   }
 
@@ -1158,7 +1158,7 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
               await pc.addIceCandidate(cand).catch(() => {});
             }
           } catch {
-            stopWebRTC(true);
+            if (rtcPC === pc) stopWebRTC(true);
           }
         } else if (m.type === 'ice_config') {
           if (Array.isArray(m.iceServers)) {
@@ -1171,6 +1171,8 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
           if (Array.isArray(m.iceServers)) {
             hostMeta.iceServers = m.iceServers as RTCIceServer[];
           }
+          // 主机切到 H.264 后，旧的 H.265 连接也可能请求降级，不要重开正在协商的同一档。
+          if (m.codec === 'h264' && codecPref === 'h264' && rtcPC && !rtcRemoteDescSet) return;
           if (rtcRenegotiateCount >= 2) return;
           rtcRenegotiateCount++;
           if (m.codec === 'h264') {
@@ -1188,7 +1190,9 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
           } else {
             rtcPC.addIceCandidate(cand).catch(() => {});
           }
-        } else if (m.type === 'rtc_state') {
+        } else if (m.type === 'rtc_state' && rtcRemoteDescSet) {
+          // 状态通知不带连接编号。新连接收到应答前，旧连接的 closed 不能终止本轮协商。
+          // 本轮建连失败仍由 rtc_error、pc 自身状态和首帧超时处理。
           if (m.codec === 'h265' || m.codec === 'h264') {
             rtcActiveCodec = m.codec;
             if (rtcVideoActive) curCodec = m.codec;
