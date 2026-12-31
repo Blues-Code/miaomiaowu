@@ -5,7 +5,7 @@ afterEach(() => {
   vi.resetModules();
 });
 
-it('切换编码时旧连接的关闭和降级通知不打断新协商，应答后仍处理真正的断线', async () => {
+async function openViewer() {
   // 走查看器实际的控制中心和 WebSocket 入口，只替换浏览器接口。
   const element = {
     style: {}, classList: { add() {} }, addEventListener() {}, appendChild() {},
@@ -19,7 +19,8 @@ it('切换编码时旧连接的关闭和降级通知不打断新协商，应答�
     },
   };
   const origin = 'http://127.0.0.1';
-  vi.stubGlobal('window', Object.assign(viewer, { parent: viewer }));
+  const parent = { postMessage: vi.fn() };
+  vi.stubGlobal('window', Object.assign(viewer, { parent }));
   vi.stubGlobal('location', new URL(origin));
   vi.stubGlobal('document', { addEventListener() {}, getElementById: () => element, createElement: () => element });
   vi.stubGlobal('MediaStream', class {});
@@ -47,10 +48,25 @@ it('切换编码时旧连接的关闭和降级通知不打断新协商，应答�
   vi.stubGlobal('RTCPeerConnection', Peer);
   await import('./main');
   const receive = (msg: object) => socket.onmessage({ data: JSON.stringify(msg) });
+  return { receive, control: control!, parent, origin, sent, peers };
+}
+
+it('每次审批心跳都通知外层继续等首帧，hello 解除等待', async () => {
+  const { receive, parent } = await openViewer();
+  await receive({ type: 'approval_pending' });
+  await receive({ type: 'approval_pending' });
+  await receive({ type: 'hello' });
+  const approvals = parent.postMessage.mock.calls.map(([message]) => message)
+    .filter(message => message.type === 'sr-approval');
+  expect(approvals.map(message => message.pending)).toEqual([true, true, false]);
+});
+
+it('切换编码时旧连接的关闭和降级通知不打断新协商，应答后仍处理真正的断线', async () => {
+  const { receive, control, parent, origin, sent, peers } = await openViewer();
   await receive({ type: 'hello', webrtc: true, h265: true });
   await receive({ type: 'rtc_answer', codec: 'h265', sdp: 'answer' });
 
-  control!({ source: viewer, origin, data: { type: 'sr-set-codec', codec: 'H264' } });
+  control({ source: parent, origin, data: { type: 'sr-set-codec', codec: 'H264' } });
   expect(peers[0].close).toHaveBeenCalledOnce();
   await receive({ type: 'rtc_state', state: 'closed' });
   await receive({ type: 'rtc_renegotiate', codec: 'h264' });

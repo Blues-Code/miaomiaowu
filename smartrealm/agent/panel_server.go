@@ -126,6 +126,7 @@ type trayUpgradeState struct {
 }
 
 type trayState struct {
+	RemoteSecurity         *remoteSecurityView          `json:"remoteSecurity,omitempty"`
 	ConsolePrompt *consolePrompt `json:"consolePrompt,omitempty"`
 	DefaultLoginAvailable bool `json:"defaultLoginAvailable"`
 	WebConsoleAvailable   bool `json:"webConsoleAvailable"`
@@ -182,6 +183,7 @@ type remoteDeskSession struct {
 }
 
 type trayCallbacks struct {
+	RemoteGuard            *remoteGuard
 	ConsoleLogin        *consoleLogin
 	LocalWebOrigin      string
 	DefaultLoginAvailable bool
@@ -2230,6 +2232,9 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		cb.ConsoleLogin.mount(mux, ln.Addr().String(), checkTok)
 	}
 
+	if cb.RemoteGuard != nil {
+		cb.RemoteGuard.mount(mux, ln.Addr().String(), checkTok)
+	}
 	mux.HandleFunc("/api/local-files/", localTransferHandler(checkTok))
 
 	mux.HandleFunc("/favicon.ico", func(w http.ResponseWriter, r *http.Request) {
@@ -2272,6 +2277,10 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		st := snapshotTrayState()
 		st.DefaultLoginAvailable = cb.DefaultLoginAvailable
 		st.WebConsoleAvailable = cb.webConsoleOrigin(serverURL) != ""
+		if cb.RemoteGuard != nil {
+			v := cb.RemoteGuard.view()
+			st.RemoteSecurity = &v
+		}
 		if cb.ConsoleLogin != nil {
 			st.ConsolePrompt = cb.ConsoleLogin.prompt()
 		}

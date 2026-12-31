@@ -322,7 +322,6 @@ export interface RemoteAssistStatus {
   tempRotatePolicy?: 'manual' | 'onstart' | 'hourly' | string;
   hasPermPassword?: boolean;
   permEnabled?: boolean;
-  sameAccountNoCode?: boolean;
   activeSessions?: number;
   sessionPeers?: string[];
   needsPerm?: boolean;
@@ -454,7 +453,22 @@ export interface ConsolePrompt {
   expiresAt: number;
 }
 
+export interface RemoteSecurity {
+  globalShortcut?: boolean;
+  mode: 'off' | 'assist' | 'trusted' | 'unattended';
+  perms: { input: boolean; clipboard: boolean; files: boolean; system: boolean; audio: boolean };
+  privacy: boolean;
+  privacySupported: boolean;
+  lock: boolean;
+  trusted: { id: string; label: string; expires: number; perms: RemoteSecurity['perms'] }[];
+  history: { at: number; peer: string; event: string; detail: string }[];
+  pending?: { id: string; peer: string; method: string; canTrust: boolean; expires: number };
+  active: number;
+  hasPassword: boolean;
+}
+
 export interface AgentState {
+  remoteSecurity?: RemoteSecurity;
   consolePrompt?: ConsolePrompt;
   needsEnroll?: boolean;
   defaultLoginAvailable?: boolean;

@@ -281,6 +281,7 @@ func remotePeerPinsPath(rm *RemoteManager) string {
 }
 
 type remoteHostMeta struct {
+	Unattended        bool   `json:"unattended"`
 	Running           bool   `json:"running"`
 	SameAccountNoCode bool   `json:"sameAccountNoCode"`
 	DeviceID          string `json:"deviceId"`

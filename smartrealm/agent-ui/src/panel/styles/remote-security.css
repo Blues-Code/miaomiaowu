@@ -1,0 +1,24 @@
+.rs-panel { padding: 0 16px; border-radius: 16px; background: var(--card); }
+.rs-panel details { padding: 10px 0; }
+.rs-panel > * + * { border-top: 1px solid var(--border); }
+.rs-panel summary { font-weight: 600; cursor: pointer; }
+.rs-panel details[open] { max-height: 225px; overflow-y: auto; }
+.rs-editor { display: flex; flex-direction: column; gap: 10px; min-width: 0; border: none; padding: 14px 0; }
+.rs-row, .rs-options { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 18px; }
+.rs-row { justify-content: space-between; gap: 8px; }
+.rs-options label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.rs-options input { accent-color: var(--accent); width: 15px; height: 15px; }
+.rs-options label:has(input:disabled), .rs-note { color: var(--text-2); }
+.rs-note { font-size: 12.5px; }
+.rs-warning { color: var(--red); }
+.rs-record { padding: 9px 0; overflow-wrap: anywhere; }
+.rs-record + .rs-record { border-top: 1px solid var(--border); }
+.rs-banner { flex: none; margin: 14px 18px 0 24px; flex-wrap: wrap; }
+.rs-shortcut { font-size: 12.5px; color: var(--text-2); }
+.rs-banner .controlled-sub { flex: 1; }
+.rs-dialog { width: min(480px, 95vw); max-height: 92vh; margin: auto; border-radius: 22px; border: 1px solid var(--border); background: var(--card); color: var(--text); box-shadow: var(--shadow-md); }
+.rs-dialog::backdrop { background: rgba(9, 16, 28, .48); }
+.rs-dialog .rs-editor { padding: 24px; gap: 16px; }
+.rs-dialog .rs-record { padding: 12px; border-radius: 12px; background: var(--card-2); max-height: 120px; overflow-y: auto; }
+.rs-dialog .rs-row { margin-top: 4px; }
+.rs-dialog .btn-danger-soft { margin-right: auto; }

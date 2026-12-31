@@ -179,7 +179,7 @@
 
 .connectBtn:disabled {
   background: rgba(148, 163, 184, 0.16);
-  color: rgba(226, 237, 244, 0.45);
+  color: rgba(226, 237, 244, 0.76);
   cursor: not-allowed;
 }
 

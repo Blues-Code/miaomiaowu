@@ -47,6 +47,7 @@ import { type LogFilterGroup, type LogSubTab, LogsPage } from './pages/LogsPage'
 import { MeshPage } from './pages/MeshPage';
 import { NodesPage } from './pages/NodesPage';
 import { OverviewPage } from './pages/OverviewPage';
+import { RemoteGuard } from './components/RemoteSecurity';
 import { RemotePage } from './pages/RemotePage';
 import { SecurityPage } from './pages/SecurityPage';
 import { coreUpdateName } from './pages/coreUpdate';
@@ -751,7 +752,7 @@ export function PanelApp() {
     hostRemoteTimerRef.current = window.setTimeout(() => setHostRemotePending(null), 12000);
     void doAction(
       willStart ? 'startRemote' : 'stopRemote',
-      willStart ? '正在后台静默开启远程协助…' : '正在关闭本机远程被控…',
+      willStart ? '正在开启临时协助…' : '正在关闭本机远程被控…',
     ).then((ok) => {
       if (!ok) {
         setHostRemotePending(null);
@@ -1185,6 +1186,9 @@ export function PanelApp() {
         />
 
         <main className="main">
+          {state?.remoteSecurity && (
+            <RemoteGuard security={state.remoteSecurity} peers={state.remote?.sessionPeers} onRefresh={refreshNow} onToast={showToast} />
+          )}
           <PageStage tab={activeTab}>
             {(tab) => (
               <>

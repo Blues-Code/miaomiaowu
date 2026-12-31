@@ -139,6 +139,8 @@ func (d *mockRTCRemoteDriver) SetClipboard(txt string) {
 	d.clipText = txt
 	d.mu.Unlock()
 }
+func (d *mockRTCRemoteDriver) CanLockScreen() bool { return true }
+
 func (d *mockRTCRemoteDriver) LockScreen() error {
 	d.lockedCount.Add(1)
 	return nil

@@ -97,6 +97,10 @@ func (p *PublicRemoteManager) registerHostWebDirectSession(ctx context.Context, 
 		sendMsg(pubSignalMsg{Type: "error", SessionID: inc.SessionID, Error: "目标设备尚未开启远程被控"})
 		return
 	}
+	if g := p.remoteMgr.host.guard; g != nil && g.mode() != "assist" {
+		sendMsg(pubSignalMsg{Type: "error", SessionID: inc.SessionID, Error: "网页仅支持临时协助，请使用已受信任的桌面客户端"})
+		return
+	}
 	p.mu.Lock()
 	evict, errMsg := p.admitHostSessionLocked(inc.ViewerIP)
 	if errMsg != "" {
@@ -127,12 +131,12 @@ func (p *PublicRemoteManager) registerHostWebDirectSession(ctx context.Context, 
 		evict()
 	}
 
-	// Safety cleanup if client never completes web_auth within 45s (notify viewer before closing!)
+	// Safety cleanup if client never completes web_auth within 100s (notify viewer before closing!)
 	go func() {
 		select {
 		case <-ctx.Done():
 			ws.closeWithNotify(true, "目标电脑远程服务已关闭")
-		case <-time.After(45 * time.Second):
+		case <-time.After(100 * time.Second):
 			ws.mu.Lock()
 			unauthed := !ws.closed && !ws.authed
 			ws.mu.Unlock()
@@ -369,7 +373,7 @@ func (p *PublicRemoteManager) handleHostWebAuth(ctx context.Context, ws *hostWeb
 		sess.queueOrAddRTCICE(c)
 	}
 
-	hello := ws.host.buildHelloPayload()
+	hello := ws.host.buildHelloPayload(sess)
 	hello["authMode"] = authMode
 	if pakeRes != nil {
 		hello["pake"] = pakeRes

@@ -356,6 +356,8 @@ func createLoginSession(w http.ResponseWriter, r *http.Request, tokens *auth.Tok
 	}
 
 	// Enforce per-user concurrent web session limit (auto-evict oldest idle sessions).
+	loginTitle := "账号新登录"
+	loginBody := fmt.Sprintf("设备「%s」（IP: %s）刚刚登录。如非本人操作，请立即撤销会话并修改密码。", devLabel, clientIP)
 	maxSess := resolveUserMaxSessions(r.Context(), repo, user.Username)
 	if maxSess > 0 {
 		if evicted := tokens.EnforceMaxSessions(user.Username, maxSess); len(evicted) > 0 {
@@ -369,17 +371,12 @@ func createLoginSession(w http.ResponseWriter, r *http.Request, tokens *auth.Tok
 				"max_sessions", maxSess,
 				"evicted", len(evicted),
 			)
-			go EmitSystemNotification(
-				repo,
-				user.Username,
-				"security",
-				"warn",
-				"新设备登录，已自动下线较早会话",
-				fmt.Sprintf("设备「%s」（IP: %s）刚刚登录。因账号同时在线上限为 %d 台，系统已自动下线 %d 个较早会话；如非本人操作请立即修改密码。", devLabel, clientIP, maxSess, len(evicted)),
-				"/settings",
-			)
+			loginTitle = "新设备登录，已自动下线较早会话"
+			loginBody = fmt.Sprintf("设备「%s」（IP: %s）刚刚登录。因账号同时在线上限为 %d 台，系统已自动下线 %d 个较早会话；如非本人操作请立即修改密码。", devLabel, clientIP, maxSess, len(evicted))
 		}
 	}
+
+	EmitSystemNotification(repo, user.Username, "security", "warn", loginTitle, loginBody, "/settings")
 
 	logger.Info("🔐 [LOGIN_OK] 登录成功",
 		"username", user.Username,

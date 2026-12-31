@@ -118,6 +118,7 @@ type nativeRemoteDriver interface {
 	ReleaseAllInputs()
 	GetClipboard() string
 	SetClipboard(text string)
+	CanLockScreen() bool
 	LockScreen() error
 	SetHostMuted(muted bool) error
 	RestoreHostMute() error

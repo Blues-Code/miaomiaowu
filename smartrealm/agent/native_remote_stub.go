@@ -40,6 +40,8 @@ func readLocalSystemClipboard() string     { return "" }
 func writeLocalSystemClipboard(string)     {}
 func (d *stubRemoteDriver) GetClipboard() string                    { return "" }
 func (d *stubRemoteDriver) SetClipboard(string)                     {}
+func (d *stubRemoteDriver) CanLockScreen() bool { return false }
+
 func (d *stubRemoteDriver) LockScreen() error                       { return errors.New("当前平台暂不支持远程锁屏") }
 func (d *stubRemoteDriver) SetHostMuted(bool) error                 { return errors.New("当前平台暂不支持远端静音") }
 func (d *stubRemoteDriver) RestoreHostMute() error                  { return nil }

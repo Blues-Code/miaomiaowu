@@ -318,6 +318,9 @@ func (r *RemoteManager) cleanupLegacyTailRemote() {
 }
 
 func (r *RemoteManager) effectiveSameAccountNoCodeLocked() bool {
+	if r.host != nil && r.host.guard != nil {
+		return r.host.guard.mode() != "off"
+	}
 	if r.cfg == nil {
 		return true
 	}
@@ -387,6 +390,13 @@ func (r *RemoteManager) Status() remoteAssistStatus {
 		PermHint:          r.permHint,
 		LastError:         r.lastErr,
 	}
+	if r.host != nil && r.host.guard != nil {
+		st.SameAccountNoCode = false // 签名挑战只证明设备身份，不等同于已批准。
+		if r.host.guard.mode() != "assist" {
+			st.TempCode = ""
+			st.URL = ""
+		}
+	}
 	r.mu.Unlock()
 
 	if st.Running && r.host != nil {
@@ -417,7 +427,7 @@ func (r *RemoteManager) PublicURLForServer(meshIP string) string {
 	if ip == "" || ip == "127.0.0.1" || strings.EqualFold(ip, "localhost") {
 		return ""
 	}
-	if r.effectiveSameAccountNoCodeLocked() && r.tempCode != "" {
+	if (r.host == nil || r.host.guard == nil) && r.effectiveSameAccountNoCodeLocked() && r.tempCode != "" {
 		r.remoteURL = buildNativeRemoteURL(ip, r.tempCode)
 		return r.remoteURL
 	}
@@ -463,6 +473,9 @@ func (r *RemoteManager) IssueAuthNonce() string {
 // IssueSameAccountMeshTicket issues a single-use 256-bit ticket for an authenticated private Mesh peer
 // without touching or burning the 6-char temporary code.
 func (r *RemoteManager) IssueSameAccountMeshTicket() (string, bool) {
+	if r.host != nil && r.host.guard != nil {
+		return "", false
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.running || !r.effectiveSameAccountNoCodeLocked() {
@@ -562,6 +575,7 @@ func (r *RemoteManager) verifySameAccountProof(clientKey, viewerDeviceID, nonce,
 	var ticket string
 	if r.host != nil {
 		ticket = r.host.IssueRedeemTicket()
+		r.host.guard.bind(ticket, remoteProof{Device: viewerDeviceID, Key: base64.StdEncoding.EncodeToString(pub), Method: "设备签名"})
 	} else {
 		ticket = randomHexToken(32)
 	}
@@ -597,6 +611,12 @@ func hashPermPassword(salt, plain string) string {
 // SetPermanentPassword updates the salted SHA-256 hash of the unattended permanent password.
 func (r *RemoteManager) SetPermanentPassword(enabled bool, plain string) error {
 	plain = strings.TrimSpace(plain)
+	changed := false
+	defer func() {
+		if changed && r.host != nil && r.host.guard != nil {
+			r.host.guard.disconnect("永久密码已变更")
+		}
+	}()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if plain != "" {
@@ -617,6 +637,7 @@ func (r *RemoteManager) SetPermanentPassword(enabled bool, plain string) error {
 		}
 		r.cfg.RemotePermEnabled = enabled
 	}
+	changed = true
 	err := saveConfig(r.cfgPath, r.cfg)
 	if r.host != nil {
 		r.host.RevokeViewerAccess()
@@ -723,6 +744,15 @@ func (r *RemoteManager) verifyAccess(clientKey string, check accessCheck) (redee
 	}
 
 	matchedTemp, matchedPerm := check()
+	if r.host != nil && r.host.guard != nil {
+		switch r.host.guard.mode() {
+		case "assist":
+		case "unattended":
+			matchedTemp = false
+		default:
+			return "", false, 0, 0, false
+		}
+	}
 	matched := matchedTemp || matchedPerm
 
 	if matched {
@@ -755,6 +785,11 @@ func (r *RemoteManager) verifyAccess(clientKey string, check accessCheck) (redee
 		ticket := ""
 		if r.host != nil {
 			ticket = r.host.IssueRedeemTicket()
+			method := "临时验证码"
+			if !matchedTemp {
+				method = "永久密码"
+			}
+			r.host.guard.bind(ticket, remoteProof{Method: method, Password: matchedPerm && !matchedTemp})
 		} else {
 			ticket = randomHexToken(32)
 		}
@@ -963,6 +998,9 @@ func buildNativeRemoteURL(meshIP, code string) string {
 
 // Start launches the built-in native remote desktop host in-process on 127.0.0.1:7444.
 func (r *RemoteManager) Start(_ context.Context, meshIP string) error {
+	if r.host != nil && r.host.guard != nil && r.host.guard.mode() == "off" {
+		return errors.New("本机未开启远控")
+	}
 	if !r.IsSupported() {
 		err := fmt.Errorf("当前平台 (%s/%s) 暂不支持内置远程被控", runtime.GOOS, runtime.GOARCH)
 		r.setErr(err)
@@ -1018,6 +1056,9 @@ func (r *RemoteManager) Start(_ context.Context, meshIP string) error {
 
 // RotateTempCode immediately rotates the in-process 6-char temporary verification code.
 func (r *RemoteManager) RotateTempCode(_ context.Context, meshIP string) error {
+	if r.host != nil && r.host.guard != nil && r.host.guard.mode() != "assist" {
+		return errors.New("仅临时协助可刷新验证码")
+	}
 	if r.host == nil || !r.host.IsRunning() {
 		return errors.New("远程桌面服务尚未开启")
 	}
@@ -1065,6 +1106,12 @@ func (r *RemoteManager) Stop() { r.stopHost((*nativeRemoteHost).Stop) }
 func (r *RemoteManager) StopDeliberately() { r.stopHost((*nativeRemoteHost).StopDeliberately) }
 
 func (r *RemoteManager) stopHost(stop func(*nativeRemoteHost)) {
+	if r.host != nil && r.host.guard != nil {
+		g := r.host.guard
+		g.mu.Lock()
+		g.invalidate()
+		g.mu.Unlock()
+	}
 	r.mu.Lock()
 	if r.stopping {
 		r.mu.Unlock()

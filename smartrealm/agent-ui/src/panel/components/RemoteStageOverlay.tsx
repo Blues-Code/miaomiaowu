@@ -43,6 +43,7 @@ export interface RemoteStageSession {
   videoReady: boolean;
   connectError: string;
   connectSlow: boolean;
+  approvalPending?: boolean;
   needCodeOnRetry?: boolean;
   legacyHost?: boolean; // 对方版本旧,再次提交即同意发送验证码原文
   retryBusy?: boolean;
@@ -259,7 +260,7 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
         const slow = window.setTimeout(() => {
           setSessions((prev) =>
             prev.map((s) =>
-              s.id === id && !s.videoReady && !s.connectError ? { ...s, connectSlow: true } : s,
+              s.id === id && !s.videoReady && !s.connectError ? { ...s, approvalPending: false, connectSlow: true } : s,
             ),
           );
         }, 8000);
@@ -758,6 +759,12 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
         const sid = matched.id;
         if (d.type === 'sr-toggle-hide-bar') {
           toggleHideBar();
+        } else if (d.type === 'sr-approval') {
+          if (matched.videoReady || matched.connectError) return;
+          // 每次审批心跳都续期；批准或断线时重新给首帧完整的等待时间。
+          if (matched.reconnectingSince) armAutoReconnect(sid, RECONNECT_VIDEO_MS);
+          else armWatchdog(sid);
+          updateSession(sid, s => ({ ...s, approvalPending: d.pending === true, connectSlow: false }));
         } else if (d.type === 'sr-bridge-error') {
           clearSessionTimers(sid);
           const rawErr = String(d.error || '无法连接到目标设备');
@@ -789,7 +796,7 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
               : isHostError
                 ? rawErr
                 : isAuthExpired
-                ? `${rawErr}。若为同账号设备请确认对方已升级并开启免密直连；跨账号请在下方输入对方最新验证码重连。`
+                ? `${rawErr}。请确认对方已允许本机连接，并输入最新验证码或永久安全密码重连。`
                 : `${rawErr}。请确认对方设备在线、未休眠，且已开启「允许被远程控制」。`,
           }));
         } else if (d.type === 'sr-reconnecting') {
@@ -810,6 +817,7 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
           updateSession(sid, (s) => ({
             ...s,
             videoReady: true,
+            approvalPending: false,
             connectError: '',
             needCodeOnRetry: false,
             retryBusy: false,
@@ -966,6 +974,7 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
       return () => window.removeEventListener('message', onMessage);
     }, [
       armAutoReconnect,
+      armWatchdog,
       clearSessionTimers,
       frameCmd,
       onToast,
@@ -1451,23 +1460,27 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
               <div className="remote-loading-title" id="remoteLoadingTitle">
                 {activeSess?.connectError
                   ? '远程连接失败'
-                  : activeSess?.reconnectingSince
-                    ? '正在重新连接'
-                    : '正在传输画面'}
+                  : activeSess?.approvalPending
+                    ? '正在等待被控电脑确认…'
+                    : activeSess?.reconnectingSince
+                      ? '正在重新连接'
+                      : '正在传输画面'}
               </div>
               <div className="remote-loading-sub" id="remoteLoadingSub" style={{ lineHeight: 1.5 }}>
                 {activeSess?.connectError
                   ? activeSess.connectError
-                  : activeSess?.reconnectingSince
-                    ? `对方电脑可能正在更新重启，或网络暂时中断。恢复后会自动接回，不用操作（已等待 ${Math.max(
-                        0,
-                        Math.round((nowMs - activeSess.reconnectingSince) / 1000),
-                      )} 秒）`
-                    : `${activeSess?.name || '远程设备'}${
-                      activeSess?.connectSlow
-                        ? ' · 通道协商较慢，正在等待对方主机响应…'
-                        : ' · 正在建立加密直连通道…'
-                    }`}
+                  : activeSess?.approvalPending
+                    ? activeSess.name || '远程设备'
+                    : activeSess?.reconnectingSince
+                      ? `对方电脑可能正在更新重启，或网络暂时中断。恢复后会自动接回，不用操作（已等待 ${Math.max(
+                          0,
+                          Math.round((nowMs - activeSess.reconnectingSince) / 1000),
+                        )} 秒）`
+                      : `${activeSess?.name || '远程设备'}${
+                        activeSess?.connectSlow
+                          ? ' · 通道协商较慢，正在等待对方主机响应…'
+                          : ' · 正在建立加密直连通道…'
+                      }`}
               </div>
               {activeSess?.connectError && activeSess?.needCodeOnRetry && (
                 <div style={{ width: '100%', marginTop: 8 }}>

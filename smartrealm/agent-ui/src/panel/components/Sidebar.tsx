@@ -45,7 +45,7 @@ function navMarks(s: AgentState, newErrors: number, localSessions: number): Part
   const prof = s.profiles;
   const remoteOK = isRemoteAllowed(prof);
   const meshOK = isMeshAllowed(prof);
-  const incoming = s.remote?.activeSessions || 0;
+  const incoming = s.remoteSecurity?.active ?? s.remote?.activeSessions ?? 0;
   const live = s.remoteSessions?.length || localSessions;
   const running = (s.tasks || []).some((t) => t.status === 'running');
   const coreNew = !!c.update?.available && !c.update.auto && !c.update.scheduled;
@@ -72,7 +72,7 @@ function navMarks(s: AgentState, newErrors: number, localSessions: number): Part
       [!remoteOK, { tip: '配置远程中转' }],
       [incoming > 0, { tip: '正在被远程控制', mark: 'bad' }],
       [live > 0, { tip: `${live} 台远程中`, mark: 'info' }],
-      [!!s.remote?.running, { tip: remoteStatus(s.remote) }],
+      [!!s.remote?.running, { tip: remoteStatus(s.remote, s.remoteSecurity?.active) }],
       [true, { tip: '本机被控未开启' }],
     ]),
     mesh: first([

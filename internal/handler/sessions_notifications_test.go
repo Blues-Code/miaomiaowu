@@ -70,6 +70,11 @@ func TestSessionConcurrencyLimitAndRevoke(t *testing.T) {
 	time.Sleep(15 * time.Millisecond)
 	t3 := login("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0) Safari/604.1", "3.3.3.3")
 
+	items, unread, err := repo.ListNotificationsForUser(ctx, "alice", 10)
+	if err != nil || unread != 3 || len(items) != 3 || items[0].Title != "新设备登录，已自动下线较早会话" || items[1].Title != "账号新登录" || items[2].Category != "security" {
+		t.Fatalf("每次成功登录应收到一条安全通知: %+v err=%v", items, err)
+	}
+
 	if tokens.Validate(t1) {
 		t.Fatal("expected oldest session t1 to be evicted when exceeding max_sessions=2")
 	}

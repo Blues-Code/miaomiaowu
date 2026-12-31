@@ -226,6 +226,8 @@ func (d *winRemoteDriver) SupportsH265() bool {
 	return d.h265Supported
 }
 
+func (d *winRemoteDriver) CanLockScreen() bool { return procLockWorkStation.Find() == nil }
+
 func (d *winRemoteDriver) LockScreen() error {
 	if err := procLockWorkStation.Find(); err != nil {
 		return fmt.Errorf("LockWorkStation 不可用: %w", err)

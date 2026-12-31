@@ -704,32 +704,18 @@ export function FleetSummary({
     }
   }
 
-  async function sendRemoteDeviceAction(
-    dev: Device,
-    label: string,
-    action: "migrateCore" | "startRemote" | "stopRemote",
-  ) {
-    const verb =
-      action === "migrateCore"
-        ? "一键迁移内置内核"
-        : action === "startRemote"
-          ? "开启远程协助"
-          : "关闭远程协助";
+  async function migrateCore(dev: Device, label: string) {
     try {
       await api.post("/api/smartrealm/overview", {
-        action,
+        action: "migrateCore",
         device: dev.device,
       });
-      toast.success(
-        action === "migrateCore"
-          ? `已向 ${label} 下发「${verb}」指令，约 15 秒完成无感切换`
-          : `已向 ${label} 下发「${verb}」指令，稍后自动刷新状态`,
-      );
+      toast.success(`已向 ${label} 下发「一键迁移内置内核」指令，约 15 秒完成无感切换`);
       setTimeout(() => {
         void qc.invalidateQueries({ queryKey: ["sr-overview"] });
-      }, action === "migrateCore" ? 6000 : 2500);
+      }, 6000);
     } catch (e: any) {
-      toast.error(e?.response?.data?.detail || `下发「${verb}」失败，请稍后重试`);
+      toast.error(e?.response?.data?.detail || "下发「一键迁移内置内核」失败，请稍后重试");
     }
   }
 
@@ -1564,11 +1550,7 @@ export function FleetSummary({
                                       className={s.devUpdateBtn}
                                       title="远程静默拉取内置内核并平滑接管 v2rayN"
                                       onClick={() =>
-                                        void sendRemoteDeviceAction(
-                                          dev,
-                                          label,
-                                          "migrateCore",
-                                        )
+                                        void migrateCore(dev, label)
                                       }
                                     >
                                       迁移内置
@@ -1590,11 +1572,11 @@ export function FleetSummary({
                                   {dev.access.meshIp}
                                 </button>
                               )}
-                              {online && (
+                              {online && dev.webRemoteReady && (
                                 <button
                                   type="button"
                                   className={s.devUpdateBtn}
-                                  title="一键在手机/浏览器中远程控制该电脑（同账号免密直连）"
+                                  title="需要目标电脑本机确认"
                                   onClick={() =>
                                     void navigate({
                                       to: "/remote",
@@ -1603,23 +1585,7 @@ export function FleetSummary({
                                   }
                                 >
                                   <Monitor size={11} style={{ marginRight: 3 }} />
-                                  远程桌面
-                                </button>
-                              )}
-                              {online && dev.access?.remoteRunning && (
-                                <button
-                                  type="button"
-                                  className={s.devQuietBtn}
-                                  title="关闭目标电脑远程被控服务"
-                                  onClick={() =>
-                                    void sendRemoteDeviceAction(
-                                      dev,
-                                      label,
-                                      "stopRemote",
-                                    )
-                                  }
-                                >
-                                  <X size={11} />
+                                  请求协助
                                 </button>
                               )}
                             </div>
@@ -1968,11 +1934,11 @@ export function FleetSummary({
                           </td>
                           <td>
                             <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                              {online && (
+                              {online && dev.webRemoteReady && (
                                 <button
                                   type="button"
                                   className={s.stackEditBtn}
-                                  title="手机/浏览器一键免密远程控制该电脑"
+                                  title="需要目标电脑本机确认"
                                   onClick={() =>
                                     void navigate({
                                       to: "/remote",
@@ -1981,7 +1947,7 @@ export function FleetSummary({
                                   }
                                 >
                                   <Monitor size={11} />
-                                  远程
+                                  请求协助
                                 </button>
                               )}
                               <button

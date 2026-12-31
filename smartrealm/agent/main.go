@@ -747,7 +747,10 @@ func (c *AgentConfig) signedPost(ctx context.Context, payload map[string]any, ti
 		return body, resp.StatusCode, nil
 	}
 
-	if payload["kind"] == "access" || payload["kind"] == "networkBest" || payload["kind"] == "meshKey" || payload["kind"] == "peersRemote" || payload["kind"] == "peerStartRemote" || payload["kind"] == "securitySync" {
+	if payload["kind"] == "remoteLease" {
+		return doPost(c.overviewURL(), &http.Transport{Proxy: nil, DisableKeepAlives: true})
+	}
+	if payload["kind"] == "access" || payload["kind"] == "networkBest" || payload["kind"] == "meshKey" || payload["kind"] == "peersRemote" || payload["kind"] == "securitySync" {
 		// Observe the direct connection, not the configured HTTP proxy.
 		directTr := &http.Transport{Proxy: nil, DisableKeepAlives: true}
 		body, code, err := doPost(c.overviewURL(), directTr)
@@ -2622,6 +2625,27 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 	pubRemoteMgr.SetOnICEConfigUpdate(remoteMgr.BroadcastICEServers)
 	defer pubRemoteMgr.StopHost()
 	defer pubRemoteMgr.CloseAllViewerBridges()
+	guard := newRemoteGuard(remoteMgr)
+	guard.start = func() error {
+		if allowed, _, why := coreMgr.RemoteServiceAllowed(); !allowed {
+			return errors.New(why)
+		}
+		ip := meshMgr.SelfIP()
+		if ip == "" && cfg.effectiveMeshMode() == "external" {
+			if ext := readLocalMeshState(); ext.Running {
+				ip = ext.SelfIP
+			}
+		}
+		if err := remoteMgr.Start(ctx, ip); err != nil {
+			return err
+		}
+		pubRemoteMgr.StartHost(ctx)
+		return nil
+	}
+	guard.stop = func() { remoteMgr.DisableAndStop(); pubRemoteMgr.StopHost() }
+	emergencyGuard.Store(guard)
+	defer emergencyGuard.CompareAndSwap(guard, nil)
+	go guard.monitor(ctx)
 	meshMgr.SetRemoteManager(remoteMgr)
 	if remOK, remCustom, _ := coreMgr.RemoteServiceAllowed(); remOK {
 		if cfg.RemoteEnabled {
@@ -3660,33 +3684,21 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			}
 			return revealLocalPath(p)
 		},
+		RemoteGuard: guard,
 		OnStartRemote: func() {
-			tid := "local-startremote-" + time.Now().Format("150405.000")
-			trayTaskStart(tid, "本机", "startRemote", "灵域原生远程")
-			if allowed, _, why := coreMgr.RemoteServiceAllowed(); !allowed {
-				trayTaskFinish(tid, "", errors.New(why))
+			if remoteMgr.IsRunning() {
 				return
 			}
-			meshIP := meshMgr.SelfIP()
-			if meshIP == "" && cfg.effectiveMeshMode() == "external" {
-				if ext := readLocalMeshState(); ext.Running && ext.SelfIP != "" {
-					meshIP = ext.SelfIP
-				}
-			}
-			err := remoteMgr.Start(ctx, meshIP)
-			if err != nil {
-				log.Printf("tray startRemote failed: %v", err)
-			} else {
-				pubRemoteMgr.StartHost(ctx)
-			}
+			tid := "local-startremote-" + time.Now().Format("150405.000")
+			trayTaskStart(tid, "本机", "startRemote", "临时协助")
+			err := guard.command(remoteDecision{Action: "policy", remotePolicy: remotePolicy{Mode: "assist"}})
 			trayTaskFinish(tid, "", err)
 		},
 		OnStopRemote: func() {
 			tid := "local-stopremote-" + time.Now().Format("150405.000")
 			trayTaskStart(tid, "本机", "stopRemote", "")
-			remoteMgr.DisableAndStop() // 先通知对方，再断公网通道
-			pubRemoteMgr.StopHost()
-			trayTaskFinish(tid, "", nil)
+			err := guard.command(remoteDecision{Action: "panic"})
+			trayTaskFinish(tid, "", err)
 		},
 		OnGrantRemote: func(pane string) {
 			remoteMgr.OpenPermissionPane(pane)
@@ -3704,14 +3716,22 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			return remoteMgr.RotateTempCode(ctx, meshIP)
 		},
 		OnSetRemotePermPass: func(enabled bool, password string) error {
-			return remoteMgr.SetPermanentPassword(enabled, password)
+			err := remoteMgr.SetPermanentPassword(enabled, password)
+			if err == nil && !enabled && guard.mode() == "unattended" {
+				guard.emergency()
+			}
+			return err
 		},
 		OnSetRemotePolicy: func(sameAccountNoCode *bool, rotatePolicy string) error {
-			return remoteMgr.SetSecurityPolicy(sameAccountNoCode, rotatePolicy)
+			if sameAccountNoCode != nil {
+				return errors.New("请在本机选择远程授权模式")
+			}
+			return remoteMgr.SetSecurityPolicy(nil, rotatePolicy)
 		},
 		OnKickRemoteSessions: func() error {
 			pubRemoteMgr.CloseAllHostSessions()
-			return remoteMgr.DisconnectAllSessions(ctx)
+			guard.disconnect("本机断开所有会话")
+			return nil
 		},
 		OnCloseRemoteSession: func(target string) {
 			key := strings.TrimSpace(target)
@@ -4053,7 +4073,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			}
 			// Never allow connecting to local 127.0.0.1/localhost via a stale remoteUrl
 			targetURL = sanitizePeerRemoteURL(targetURL, ip)
-			// 刷新后的设备、地址可能和列表快照不同，必须在免密查询或唤醒前再次判断。
+			// 刷新后的设备、地址可能和列表快照不同，必须在签名认证前再次判断。
 			if isSelfRemoteTarget(selfID, meshMgr.SelfIP(), did, ip, targetURL) {
 				return "", false, errRemoteSelf
 			}
@@ -4088,35 +4108,6 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			// Tier 1: Same-account Mesh direct connect (fastest, supports Ed25519 + Mesh passwordless auth)
 			meshAvailable := meshMgr.IsRunning()
 			if meshAvailable && inAccountPeer {
-				// 断线自动重连（quiet）不去唤醒：对方可能是主动关掉了远程协助，不能替对方重新打开
-				if targetURL == "" && did != "" && !quiet {
-					// Auto-wake native remote host on same-account peer and wait up to 8s
-					_, statusCode, err := cfg.signedPost(ctx, map[string]any{
-						"kind":         "peerStartRemote",
-						"targetDevice": did,
-					}, 8*time.Second)
-					if err == nil && statusCode == http.StatusOK {
-						deadline := time.Now().Add(8 * time.Second)
-						for time.Now().Before(deadline) {
-							time.Sleep(1000 * time.Millisecond)
-							for _, sp := range fetchPeersRemote(true) {
-								if sp.DeviceID == did && sp.RemoteRunning {
-									if sp.MeshIP != "" {
-										ip = sp.MeshIP
-									}
-									targetURL = sanitizePeerRemoteURL(sp.RemoteURL, ip)
-									if targetURL == "" && ip != "" {
-										targetURL = fmt.Sprintf("http://%s:%d/", ip, remoteDirectPort)
-									}
-									break
-								}
-							}
-							if targetURL != "" {
-								break
-							}
-						}
-					}
-				}
 				if targetURL == "" && ip != "" {
 					targetURL = fmt.Sprintf("http://%s:%d/", ip, remoteDirectPort)
 				}
@@ -4160,30 +4151,8 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 				trayTaskFinish(tid, detail, errRemoteSelf)
 				return "", false, errRemoteSelf
 			}
-			// If same-account peer hasn't started remote yet, send a best-effort wake-up first
-			wokePeer := false
-			if inAccountPeer && did != "" && !quiet {
-				if _, sc, werr := cfg.signedPost(ctx, map[string]any{
-					"kind":         "peerStartRemote",
-					"targetDevice": did,
-				}, 5*time.Second); werr == nil && sc == http.StatusOK {
-					wokePeer = true
-				}
-			}
-
 			publicOpts := publicAuthOptions{SameAccount: sameAcctAuth, AllowLegacyHost: allowLegacyHost}
 			embedURL, needCode, transport, perr := pubRemoteMgr.preparePublicEmbed(ctx, pubTarget, cleanCode, publicOpts)
-			if perr != nil && !needCode && wokePeer && strings.Contains(perr.Error(), "离线") {
-				// Peer was just woken by peerStartRemote — retry for up to 7s until it registers on sr-signal
-				deadline := time.Now().Add(7 * time.Second)
-				for time.Now().Before(deadline) && ctx.Err() == nil {
-					time.Sleep(1100 * time.Millisecond)
-					embedURL, needCode, transport, perr = pubRemoteMgr.preparePublicEmbed(ctx, pubTarget, cleanCode, publicOpts)
-					if perr == nil || needCode || !strings.Contains(perr.Error(), "离线") {
-						break
-					}
-				}
-			}
 			if needCode && perr == nil {
 				trayTaskFinish(tid, detail+"（等待公网验证）", nil)
 				return "", true, nil
@@ -4596,6 +4565,8 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 					}
 					rSt := remoteMgr.Status()
 					msg["remoteRunning"] = rSt.Running
+					msg["remoteApproval"] = true
+					msg["remoteMode"] = guard.mode()
 					if rSt.Running {
 						if pubURL := remoteMgr.PublicURLForServer(activeMeshIP); pubURL != "" {
 							msg["remoteUrl"] = pubURL
@@ -5015,30 +4986,9 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 					cancelSession()
 					return nil
 				case "startRemote":
-					meshIP := meshMgr.SelfIP()
-					if meshIP == "" {
-						if ext := readLocalMeshState(); ext.Running && ext.SelfIP != "" {
-							meshIP = ext.SelfIP
-						}
-					}
-					if err := remoteMgr.Start(sessionCtx, meshIP); err != nil {
-						return err
-					}
-					pubRemoteMgr.StartHost(ctx)
-					rSt := remoteMgr.Status()
-					_, _, _ = cfg.signedPost(sessionCtx, map[string]any{
-						"kind":          "access",
-						"computer":      detectComputerName(),
-						"agentVersion":  "v" + agentVersion,
-						"engineMode":    map[bool]string{true: "builtin", false: "external"}[isBuiltin],
-						"meshIp":        meshIP,
-						"remoteRunning": rSt.Running,
-						"remoteUrl":     remoteMgr.PublicURLForServer(meshIP),
-					}, 8*time.Second)
-					return nil
+					return errors.New("请在被控电脑本机开启远程协助")
 				case "stopRemote":
-					remoteMgr.StopDeliberately() // 先通知对方，再断公网通道
-					pubRemoteMgr.StopHost()
+					guard.emergency()
 					_, _, _ = cfg.signedPost(sessionCtx, map[string]any{
 						"kind":          "access",
 						"computer":      detectComputerName(),

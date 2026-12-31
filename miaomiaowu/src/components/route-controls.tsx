@@ -19,6 +19,7 @@ import {
 
 import { RouteRanking, type Score } from "./route-ranking";
 export type Device = {
+  webRemoteReady?: boolean;
   scores?: Record<string, Score>;
   scoreError?: boolean;
   device: string;
@@ -313,23 +314,25 @@ export function RouteControls({ d }: { d: Device }) {
             <RefreshCw size={13.5} />
             远程刷新订阅
           </button>
-          <button
-            type="button"
-            disabled={stale}
-            title="手机或浏览器公网一键直连该电脑远程桌面（同账号免密，支持触控板与虚拟快捷键）"
-            onClick={() =>
-              void navigate({
-                to: "/remote",
-                search: {
-                  device: d.device,
-                  name: d.displayName || d.access?.computer || d.device.slice(0, 8),
-                },
-              })
-            }
-          >
-            <Monitor size={13.5} />
-            远程桌面
-          </button>
+          {d.webRemoteReady && (
+            <button
+              type="button"
+              disabled={stale}
+              title="需要目标电脑本机确认"
+              onClick={() =>
+                void navigate({
+                  to: "/remote",
+                  search: {
+                    device: d.device,
+                    name: d.displayName || d.access?.computer || d.device.slice(0, 8),
+                  },
+                })
+              }
+            >
+              <Monitor size={13.5} />
+              请求协助
+            </button>
+          )}
           {d.fixed && !scored && (
             <button
               type="button"

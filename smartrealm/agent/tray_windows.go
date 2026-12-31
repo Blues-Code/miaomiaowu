@@ -783,6 +783,9 @@ func runWithTray(ctx context.Context, cancel context.CancelFunc, headless bool, 
 		return
 	}
 	ensureWinDPIAwareness()
+	if cb.RemoteGuard != nil {
+		go watchRemoteEmergency(ctx, cb.RemoteGuard)
+	}
 	runtime.LockOSThread()
 
 	panelURL, stopPanel := startLocalPanelServer(ctx, cancel, serverURL, cb)

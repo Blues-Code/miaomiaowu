@@ -29,6 +29,10 @@ CREATE TABLE external_subscriptions(username TEXT, name TEXT, upload INTEGER, do
 CREATE TABLE override_scripts(id INTEGER PRIMARY KEY, content TEXT);
 CREATE TABLE mobile_devices(id TEXT PRIMARY KEY, owner TEXT, status TEXT, revoked INTEGER, expires_at INTEGER);
 INSERT INTO users VALUES('boss','admin',5),('alice','user',5),('Bob','user',5),('bob','user',5);
+ALTER TABLE users ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1;
+CREATE TABLE notifications(id INTEGER PRIMARY KEY,username TEXT, category TEXT, level TEXT, title TEXT, body TEXT,
+    action_url TEXT, created_by TEXT, created_at INTEGER);
+CREATE TABLE notification_reads(notification_id INTEGER, username TEXT, read_at INTEGER);
 INSERT INTO user_subscriptions VALUES('alice',1),('Bob',1),('bob',1),('alice',2);
 INSERT INTO subscribe_files VALUES(1,'shared'),(2,'solo');
 '''

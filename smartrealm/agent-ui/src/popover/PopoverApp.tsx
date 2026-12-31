@@ -178,7 +178,7 @@ export function PopoverApp() {
         migrateCore: '正在预下载内置内核并平滑接管代理…',
         startMesh: '正在连接异地组网…',
         stopMesh: '正在断开内置异地组网…',
-        startRemote: '正在启动远程协助…',
+        startRemote: '正在启动临时协助…',
         stopRemote: '正在关闭远程桌面…',
         toggleSysProxy: '正在切换系统代理…',
         toggleTun: '正在切换 TUN 全局模式…',
@@ -672,10 +672,10 @@ export function PopoverApp() {
                     <>
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
                         <div className="core-left">
-                          <span className="core-tag builtin">远程协助已开启</span>
+                          <span className="core-tag builtin">{s.remoteSecurity?.active ? '本机正在被控' : s.remoteSecurity?.pending ? '待本机确认' : '远程协助已开启'}</span>
                         </div>
                         <div className="core-left">
-                          {r.url && m.running && m.selfIP && r.url.includes(`//${m.selfIP}:`) ? (
+                          {s.remoteSecurity?.mode === 'assist' && r.url && m.running && m.selfIP && r.url.includes(`//${m.selfIP}:`) ? (
                             <button
                               type="button"
                               className="core-pill on"
@@ -708,14 +708,14 @@ export function PopoverApp() {
                   ) : (
                     <>
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                        <span style={{ fontSize: 11, color: 'var(--muted)' }}>允许被远程控制</span>
+                        <span style={{ fontSize: 11, color: 'var(--muted)' }}>每次连接需本机确认</span>
                         <button
                           type="button"
                           className="core-pill on"
-                          disabled={!!r.downloading}
+                          disabled={!!r.downloading || !s.remoteSecurity}
                           onClick={() => doAction('startRemote')}
                         >
-                          {r.downloading ? '下载中…' : '开启远程协助'}
+                          {r.downloading ? '下载中…' : '开启临时协助'}
                         </button>
                       </div>
                       {r.lastError && <div className="core-err">{r.lastError}</div>}

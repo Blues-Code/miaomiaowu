@@ -115,6 +115,7 @@ type trayState struct {
 }
 
 type trayCallbacks struct {
+	RemoteGuard            *remoteGuard
 	ConsoleLogin        *consoleLogin
 	LocalWebOrigin      string
 	DefaultLoginAvailable bool

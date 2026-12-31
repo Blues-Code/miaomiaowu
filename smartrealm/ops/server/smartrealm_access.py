@@ -98,3 +98,29 @@ def directory():
 def reset_cache():
     with _lock:
         _cache.update(at=0.0, value=None)
+
+
+def remote_owners(registry):
+    """远控不继承管理权、单人订阅推断或缓存；每次复核当前有效的账号和订阅分配。"""
+    with closing(sqlite3.connect(f'file:{TRAFFIC_DB}?mode=ro', uri=True, timeout=2)) as db:
+        db.execute('BEGIN')
+        renames = dict(_rows(db, 'SELECT old_username,new_username FROM username_renames'))
+        grants = {(user, str(fid)) for user, fid in db.execute("""
+            SELECT u.username, f.id FROM users u
+            JOIN user_subscriptions s ON s.username=u.username
+            JOIN subscribe_files f ON f.id=s.subscription_id
+            WHERE u.is_active=1
+        """)}
+        # 与 Go UserHasAccessToSubscribeFile 一致：管理员有订阅权限，但不能替代设备归属。
+        admins = {row[0] for row in db.execute("SELECT username FROM users WHERE role='admin' AND is_active=1")}
+        files = {str(row[0]) for row in db.execute("SELECT id FROM subscribe_files")}
+    owners = {}
+    for ident, entry in registry.items():
+        raw = entry.get('owner')
+        if not raw or not entry.get('public'):
+            continue
+        user = renames.get(raw, raw)
+        fid = str(entry.get('fid'))
+        if (user, fid) in grants or (user in admins and fid in files):
+            owners[ident] = user
+    return owners

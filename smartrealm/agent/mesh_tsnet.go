@@ -930,12 +930,13 @@ func (m *MeshManager) PrepareEmbedRemoteURL(ctx context.Context, rawURL, code st
 		_ = conn.Close()
 	}
 
-	if code == "" {
+	if code == "" || sa != nil {
 		// Always probe /sr-meta first to prefer fresh 256-bit same-account tickets over any potentially stale /t/<CODE>
 		metaURL := fmt.Sprintf("%s://%s/sr-meta", parsed.Scheme, parsed.Host)
 		metaReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, metaURL, nil)
 		metaOK := false
 		var meta struct {
+			Unattended        bool   `json:"unattended"`
 			Running           bool   `json:"running"`
 			RequireCode       bool   `json:"requireCode"`
 			SameAccountNoCode bool   `json:"sameAccountNoCode"`
@@ -958,7 +959,10 @@ func (m *MeshManager) PrepareEmbedRemoteURL(ctx context.Context, rawURL, code st
 
 		// Try fresh passwordless ticket via /sr-auth whenever peer allows SameAccountNoCode (never stale, never burns tempCode!)
 		authedViaTicket := false
-		if metaOK && (meta.SameAccountNoCode || !meta.RequireCode) {
+		if meta.Unattended && code == "" {
+			return "", true, nil
+		}
+		if metaOK && (meta.SameAccountNoCode || !meta.RequireCode) && (meta.Unattended || code == "") {
 			authPayload := map[string]string{}
 			if sa != nil && meta.DeviceID != "" {
 				if _, perr := sa.forPeer("", meta.DeviceID); perr != nil {
@@ -970,6 +974,9 @@ func (m *MeshManager) PrepareEmbedRemoteURL(ctx context.Context, rawURL, code st
 					authPayload["sameAccountDeviceId"] = sa.DeviceID
 					authPayload["nonce"] = meta.Nonce
 					authPayload["signature"] = sig
+					if meta.Unattended {
+						authPayload["code"] = code
+					}
 				}
 			}
 			bodyBytes, _ := json.Marshal(authPayload)
@@ -993,7 +1000,10 @@ func (m *MeshManager) PrepareEmbedRemoteURL(ctx context.Context, rawURL, code st
 			}
 		}
 
-		if !authedViaTicket {
+		if meta.Unattended && !authedViaTicket {
+			return "", true, errors.New("请检查永久密码和设备信任")
+		}
+		if code == "" && !authedViaTicket {
 			if metaOK && meta.RequireCode && !meta.SameAccountNoCode {
 				// Peer explicitly turned OFF same-account passwordless
 				return "", true, nil
@@ -1004,7 +1014,11 @@ func (m *MeshManager) PrepareEmbedRemoteURL(ctx context.Context, rawURL, code st
 			}
 			// Legacy compatibility: older host (e.g. v2.2.4) with SameAccountNoCode=true uses direct /t/<CODE> over Mesh
 		}
-	} else {
+		if authedViaTicket {
+			code = ""
+		}
+	}
+	if code != "" {
 		// Verify user-supplied temp or permanent code against peer /sr-auth
 		authURL := fmt.Sprintf("%s://%s/sr-auth", parsed.Scheme, parsed.Host)
 		bodyBytes, _ := json.Marshal(map[string]string{"code": code})

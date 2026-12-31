@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+extern NSSet<NSNumber *> *srMacPrivacyWindowIDs(void);
 extern void srMacOnEncodedFrame(int codec, int isKey, int width, int height, uint64_t ptsUs, const void *data, int dataLen);
 extern void srMacOnAudioPCM(int sampleRate, int channels, const float *samples, int totalFloats);
 
@@ -1042,11 +1043,16 @@ static void srVTOutputCallback(void *outputCallbackRefCon,
 
 - (int)startStreamLocked API_AVAILABLE(macos(12.3)) {
     __block SCDisplay *target = nil;
+    NSSet<NSNumber *> *shieldIDs = srMacPrivacyWindowIDs();
+    NSMutableArray<SCWindow *> *excluded = [NSMutableArray array];
     __block NSError *contentErr = nil;
     dispatch_semaphore_t contentSem = dispatch_semaphore_create(0);
     [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:YES completionHandler:^(SCShareableContent * _Nullable content, NSError * _Nullable err) {
         contentErr = err;
         if (!err && content && content.displays.count > 0) {
+            for (SCWindow *window in content.windows) {
+                if ([shieldIDs containsObject:@(window.windowID)]) [excluded addObject:window];
+            }
             for (SCDisplay *d in content.displays) {
                 if (d.displayID == self.displayID) {
                     target = d;
@@ -1091,7 +1097,9 @@ static void srVTOutputCallback(void *outputCallbackRefCon,
     self.capW = pw;
     self.capH = ph;
 
-    SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:target excludingWindows:@[]];
+    // 遮罩不可识别时拒绝开始采集，交给上层回收窗口。
+    if (excluded.count != shieldIDs.count) return -5;
+    SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:target excludingWindows:excluded];
     // Restart attempts (scheduleRestartLocked) run with active=YES and must keep it on failure,
     // otherwise the next retry bails out on !self.active and auto-recovery silently stops.
     BOOL prevActive = self.active;
@@ -1169,7 +1177,7 @@ static void srVTOutputCallback(void *outputCallbackRefCon,
 
     BOOL ok = NO;
     if (@available(macOS 13.0, *)) {
-        ok = tryStartStream(YES);
+        if (self.audioEnabled) ok = tryStartStream(YES);
     }
     if (!ok) {
         ok = tryStartStream(NO);
@@ -1608,8 +1616,8 @@ void sr_mac_set_clipboard(const char *utf8) {
     }
 }
 
-int sr_mac_lock_screen(void) {
-    typedef void (*SACLockFn)(void);
+typedef void (*SACLockFn)(void);
+static SACLockFn srLockFunction(void) {
     static SACLockFn sLockFn = NULL;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
@@ -1619,12 +1627,19 @@ int sr_mac_lock_screen(void) {
             sLockFn = (SACLockFn)dlsym(h, "SACLockScreenImmediate");
         }
     });
-    if (sLockFn) {
-        sLockFn();
-        return 0;
-    }
-    int rc = system("/usr/bin/pmset displaysleepnow >/dev/null 2>&1");
-    return rc == 0 ? 0 : -1;
+    return sLockFn;
+}
+
+int sr_mac_can_lock(void) {
+    return srLockFunction() != NULL;
+}
+
+int sr_mac_lock_screen(void) {
+    // 显示器休眠并不保证需要密码才能恢复，不能代替锁屏。
+    SACLockFn lock = srLockFunction();
+    if (!lock) return -1;
+    lock();
+    return 0;
 }
 
 static pthread_mutex_t gMacMuteLock = PTHREAD_MUTEX_INITIALIZER;

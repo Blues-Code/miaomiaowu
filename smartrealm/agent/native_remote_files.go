@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -448,12 +449,39 @@ func resolveUploadFallbackName(r *http.Request) string {
 	return ""
 }
 
-func (h *nativeRemoteHost) handleFileUpload(w http.ResponseWriter, r *http.Request) {
-	if !h.isAuthed(r) {
-		w.WriteHeader(http.StatusUnauthorized)
+// 上传提交与下载写出前复核原会话，避免慢传输跨过断开、撤权或重新连接。
+type viewerTransfer struct {
+	http.ResponseWriter
+	host   *nativeRemoteHost
+	viewer *nativeViewerSession
+}
+
+func (w *viewerTransfer) Write(data []byte) (int, error) {
+	if !w.host.permits(w.viewer, "files") {
+		return 0, errNoLiveViewer
+	}
+	return w.ResponseWriter.Write(data)
+}
+
+func (h *nativeRemoteHost) serveViewerTransfer(w http.ResponseWriter, r *http.Request, action string, serve http.HandlerFunc) {
+	viewer, ok := h.requireViewer(w, r, "files")
+	if !ok {
 		return
 	}
-	serveTransferUpload(w, r)
+	if h.guard != nil {
+		h.guard.file(action)
+		w = &viewerTransfer{w, h, viewer}
+		if viewer.ctx != nil && r.Body != nil {
+			body := r.Body
+			stop := context.AfterFunc(viewer.ctx, func() { _ = body.Close() })
+			defer stop()
+		}
+	}
+	serve(w, r)
+}
+
+func (h *nativeRemoteHost) handleFileUpload(w http.ResponseWriter, r *http.Request) {
+	h.serveViewerTransfer(w, r, "请求上传", serveTransferUpload)
 }
 
 func serveTransferUpload(w http.ResponseWriter, r *http.Request) {
@@ -560,6 +588,10 @@ func serveTransferUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if t, ok := w.(*viewerTransfer); ok && !t.host.permits(t.viewer, "files") {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
 	if r.Context().Err() != nil {
 		return
 	}
@@ -570,7 +602,7 @@ func serveTransferUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	cleanupTmp = false
 
-	log.Printf("native-remote: received file upload %q (%d bytes) -> %s", finalName, written, destPath)
+	log.Printf("native-remote: received file upload (%d bytes)", written)
 	writeRemoteJSON(w, http.StatusOK, map[string]any{
 		"ok":       true,
 		"name":     finalName,
@@ -582,11 +614,7 @@ func serveTransferUpload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *nativeRemoteHost) handleFileList(w http.ResponseWriter, r *http.Request) {
-	if !h.isAuthed(r) {
-		w.WriteHeader(http.StatusUnauthorized)
-		return
-	}
-	serveTransferList(w, r)
+	h.serveViewerTransfer(w, r, "请求浏览目录", serveTransferList)
 }
 
 func serveTransferList(w http.ResponseWriter, r *http.Request) {
@@ -699,11 +727,7 @@ func serveTransferList(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *nativeRemoteHost) handleFileDownload(w http.ResponseWriter, r *http.Request) {
-	if !h.isAuthed(r) {
-		w.WriteHeader(http.StatusUnauthorized)
-		return
-	}
-	serveTransferDownload(w, r)
+	h.serveViewerTransfer(w, r, "请求下载", serveTransferDownload)
 }
 
 func serveTransferDownload(w http.ResponseWriter, r *http.Request) {

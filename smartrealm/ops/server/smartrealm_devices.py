@@ -5,6 +5,8 @@ import hmac
 import json
 import os
 import secrets
+import sqlite3
+from contextlib import closing
 import sys
 import threading
 import time
@@ -298,12 +300,34 @@ def enroll_device(token, public_b64, hostname="", os_name="", arch="", label="",
         }
         _save_state(state)
         sync_runtime_registry(state)
+        _device_event(ident, state["devices"][ident], False)
         return {
             "device": ident,
             "shortId": ident[:8],
             "fid": fid_s,
             "label": final_label,
         }
+
+
+def _device_event(ident, entry, revoked, actor=''):
+    owner = _username(entry.get('owner'))
+    event = 'device.revoked' if revoked else 'device.enrolled'
+    print(json.dumps(dict(event=event, device=ident, owner=owner, actor=actor, time=_now())),
+          file=sys.stderr, flush=True)
+    if not owner:
+        return
+    title = '设备已解绑' if revoked else '设备已配对'
+    text = '已取消该设备的远控授权。' if revoked else '如非本人操作，请立即解绑并修改密码。'
+    try:
+        with closing(sqlite3.connect(f'file:{MMW_DB_PATH}?mode=rw', uri=True, timeout=1)) as db, db:
+            db.execute("""
+                INSERT INTO notifications(username, category, level, title, body, action_url, created_by, created_at)
+                SELECT username, 'security', 'warn', ?, ?, '/settings', 'system', ?
+                FROM users WHERE username=COALESCE(
+                    (SELECT new_username FROM username_renames WHERE old_username=?), ?)
+            """, (title, f'设备 {ident[:8]}：{text}', _now(), owner, owner))
+    except sqlite3.Error as exc:
+        print(f'设备安全通知写入失败: {exc}', file=sys.stderr, flush=True)
 
 
 def revoke_device(short_id, fids, username="", is_admin=False):
@@ -332,11 +356,13 @@ def revoke_device(short_id, fids, username="", is_admin=False):
                         rev_list.append(ident)
                     _save_state(state)
                     sync_runtime_registry(state)
+                    _device_event(ident, entry, True, username)
                     return {"revoked": ident[:8]}
             raise PermissionError("未找到可吊销的设备或无权操作")
-        state["devices"].pop(target_id, None)
+        removed = state["devices"].pop(target_id)
         _save_state(state)
         sync_runtime_registry(state)
+        _device_event(target_id, removed, True, username)
         return {"revoked": target_id[:8]}
 
 

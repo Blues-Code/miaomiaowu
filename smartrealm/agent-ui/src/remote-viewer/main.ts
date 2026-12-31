@@ -53,6 +53,19 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
   let connectTimer: number | null = null;
   const link = new LinkWatch();
   let videoReadySent = false;
+  let approvalPending = false;
+
+  // 每次等待消息都通知外层续期首帧计时，WS 仍由 LinkWatch 判断是否断线。
+  function notifyApproval(pending: boolean) {
+    if (!pending && !approvalPending) return;
+    approvalPending = pending;
+    if (window.parent === window) {
+      if (pending) stage.classList.add('approval-pending');
+      else stage.classList.remove('approval-pending');
+    }
+    srPost({ type: 'sr-approval', pending });
+  }
+
   let hostMeta: HostMeta = {
     platform: '',
     displays: [],
@@ -1119,7 +1132,10 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
       if (typeof ev.data !== 'string') return;
       try {
         const m = JSON.parse(ev.data) as Record<string, unknown>;
-        if (m.type === 'hello') {
+        if (m.type === 'approval_pending') {
+          notifyApproval(true);
+        } else if (m.type === 'hello') {
+          notifyApproval(false);
           const iceList = Array.isArray(m.iceServers) ? (m.iceServers as RTCIceServer[]) : [];
           hostMeta = {
             platform: String(m.platform || ''),
@@ -1210,6 +1226,7 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
           statRtt = Math.max(0, Date.now() - m.t);
         } else if (m.type === 'error' && m.error) {
           // Host reports this right before closing the WS (code 1000); keep it visible instead of the generic close text
+          notifyApproval(false);
           hostFatalError = true;
           srPost({ type: 'sr-bridge-error', error: String(m.error), hostError: true });
         } else if (m.type === 'cursor') {
@@ -1246,6 +1263,7 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
   }
 
   function handleLinkClosed(code: number) {
+    notifyApproval(false);
     wsConnected = false;
     clearConnectTimer();
     // 重连后对方可能换成了旧版本，先退回视频光标，等它重新通知

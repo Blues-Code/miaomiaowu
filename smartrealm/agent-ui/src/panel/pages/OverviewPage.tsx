@@ -488,11 +488,11 @@ export function OverviewPage({
             <div className="home-head">
               <span>我的设备</span>
               <span
-                className={`home-state${remoteAllowed && r.running ? (r.activeSessions ? ' bad' : r.publicReady && !r.needsPerm ? ' ok' : '') : ''}`}
+                className={`home-state${remoteAllowed && r.running ? ((s.remoteSecurity?.active ?? r.activeSessions) ? ' bad' : r.publicReady && !r.needsPerm ? ' ok' : '') : ''}`}
                 data-tip={m.running && m.selfIP ? `本机组网 IP ${m.selfIP}，点击复制` : ''}
                 onClick={() => m.running && m.selfIP && onCopyMeshIP()}
               >
-                {!remoteAllowed ? '仅组网' : remoteStatus(r)}
+                {!remoteAllowed ? '仅组网' : remoteStatus(r, s.remoteSecurity?.active)}
               </span>
               <button className="link-btn" type="button" onClick={() => onSelectTab(remoteAllowed ? 'remote' : 'mesh')}>
                 全部

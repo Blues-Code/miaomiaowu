@@ -57,6 +57,13 @@ class Pairing(Notifier):
         self.assertTrue(self.rpc('device_revoke', device=ident[:8])['ok'])
         self.assertNotIn(ident, json.loads(path.read_text()))
 
+    def test_binding_notices_target_owner_not_admin(self):
+        ident = self.enroll(user='boss', admin=True, owner='alice')['data']['device']
+        self.assertTrue(self.rpc('device_revoke', user='boss', admin=True, device=ident)['ok'])
+        with closing(sqlite3.connect(self.traffic)) as db:
+            rows = db.execute("SELECT username,title FROM notifications WHERE category='security' ORDER BY id").fetchall()
+        self.assertEqual(rows, [('alice', '设备已配对'), ('alice', '设备已解绑')])
+
     def test_reenrol_reuses_only_own_slot(self):
         first = self.enroll('alice')['data']['device']
         key = self.registry()[first]['public']

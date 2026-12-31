@@ -345,7 +345,7 @@ func (h *nativeRemoteHost) startWebRTCPeerWithCodec(parentCtx context.Context, s
 		pacer:          newRemotePacer(initKbps * 1000),
 	}
 	peer.needKey.Store(true)
-	peer.audioEnabled.Store(true)
+	peer.audioEnabled.Store(h.permits(sess, "audio"))
 
 	api, err := newMediaWebRTCAPI(
 		videoCodec,
@@ -400,7 +400,7 @@ func (h *nativeRemoteHost) startWebRTCPeerWithCodec(parentCtx context.Context, s
 	go peer.readRTCP(rtpSender)
 
 	// Attach Opus stereo audio track on the same MediaStream whenever the viewer advertises m=audio
-	if strings.Contains(offerSDP, "m=audio") {
+	if peer.audioEnabled.Load() && strings.Contains(offerSDP, "m=audio") {
 		aTrack, aerr := webrtc.NewTrackLocalStaticSample(
 			webrtc.RTPCodecCapability{
 				MimeType:  webrtc.MimeTypeOpus,
@@ -649,7 +649,7 @@ func (p *nativeWebRTCPeer) audioWriteLoop() {
 		case <-p.ctx.Done():
 			return
 		case a := <-p.audioCh:
-			if !p.connected.Load() || !p.audioEnabled.Load() || len(a.Data) == 0 || p.audioTrack == nil {
+			if !p.connected.Load() || !p.audioEnabled.Load() || len(a.Data) == 0 || p.audioTrack == nil || !p.host.permits(p.sess, "audio") {
 				continue
 			}
 			dur := a.Duration
@@ -692,7 +692,7 @@ func (p *nativeWebRTCPeer) writeLoop() {
 		case <-p.ctx.Done():
 			return
 		case f := <-p.frameCh:
-			if !p.connected.Load() || len(f.Data) == 0 {
+			if !p.connected.Load() || len(f.Data) == 0 || !p.host.live(p.sess) {
 				continue
 			}
 			now := time.Now()

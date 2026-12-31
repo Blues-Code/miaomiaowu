@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react'
 import { toast } from 'sonner'
+import { isAxiosError } from 'axios'
 import { api } from '@/lib/api'
 import { useNowSec } from '@/hooks/use-now-sec'
 import { answerPakeOffer, isPakeOffer, newPakeHello, newTicketKey, type PakeHello, type PakeSession } from '@/lib/remote-pake'
@@ -67,7 +68,6 @@ interface WebRemoteTicketResp {
   os: string
   online: boolean
   remoteRunning: boolean
-  autoStarted: boolean
   signalUrl: string
   hostKey?: string
   ticket: WebRemoteTicket
@@ -82,6 +82,8 @@ interface RemoteDisplay {
 }
 
 interface OverviewDevice {
+  remoteEligible?: boolean
+  webRemoteReady?: boolean
   device: string
   alias?: string
   displayName?: string
@@ -92,6 +94,8 @@ interface OverviewDevice {
     os?: string
     computer?: string
     remoteRunning?: boolean
+    remoteApproval?: boolean
+    remoteMode?: string
     version?: string
   }
 }
@@ -179,7 +183,7 @@ function MobileWebRemotePage() {
     }
     const dedup = new Map<string, OverviewDevice>()
     for (const d of rawList) {
-      if (d?.device && !dedup.has(d.device)) {
+      if (d?.remoteEligible && d.device && !dedup.has(d.device)) {
         dedup.set(d.device, d)
       }
     }
@@ -188,6 +192,7 @@ function MobileWebRemotePage() {
       .map((d) => ({
         ...d,
         online: nowSec - d.received <= DESKTOP_FRESH_SECS,
+        desktopOnly: d.access?.remoteMode === 'trusted' || d.access?.remoteMode === 'unattended',
         label: d.alias || d.displayName || d.label || d.access?.computer || d.device.slice(0, 8),
         os: d.os || d.access?.os || '',
       }))
@@ -243,14 +248,14 @@ function MobileWebRemotePage() {
                         <span className={d.online ? s.dotOnline : s.dotOffline} />
                         <span>{d.online ? '在线' : '离线 / 休眠'}</span>
                         {d.os ? <span>· {d.os}</span> : null}
-                        {d.access?.remoteRunning ? <span>· 远程就绪</span> : null}
+                        {d.webRemoteReady ? <span>· 需对方确认</span> : null}
                       </div>
                     </div>
                   </div>
                   <button
                     type='button'
                     className={s.connectBtn}
-                    disabled={!d.online}
+                    disabled={!d.online || !d.webRemoteReady}
                     onClick={() =>
                       void navigate({
                         to: '/remote',
@@ -259,15 +264,19 @@ function MobileWebRemotePage() {
                     }
                   >
                     <Monitor size={15} />
-                    {d.online ? '一键远程连接' : '设备离线'}
+                    {!d.online ? '设备离线'
+                      : d.webRemoteReady ? '请求临时协助'
+                      : d.desktopOnly ? '请使用已信任的桌面客户端'
+                      : !d.access?.remoteApproval ? '请更新目标电脑的客户端'
+                      : d.access.remoteRunning ? '请等待电脑更新状态' : '请在电脑上开启协助'}
                   </button>
                 </div>
               ))}
               {lobbyDevices.length === 0 && (
                 <div className={s.manualCard}>
-                  <div className={s.manualTitle}>暂无绑定的电脑设备</div>
+                  <div className={s.manualTitle}>暂无可请求协助的电脑</div>
                   <div className={s.modalSub}>
-                    在 Mac 或 Windows 上安装并登录「灵域」客户端后，设备会自动出现在此处，也可在下方直接输入 8 位设备码连接。
+                    请在目标电脑上更新灵域、绑定当前账号并开启协助。也可在下方输入设备码请求临时协助。
                   </div>
                 </div>
               )}
@@ -344,7 +353,6 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
   const [authPromptErr, setAuthPromptErr] = useState('')
   const [authCodeInput, setAuthCodeInput] = useState('')
   const [authSubmitting, setAuthSubmitting] = useState(false)
-  const [legacyHost, setLegacyHost] = useState(false) // 对方版本旧,只能把验证码原文发给它
   const [relayEncrypted, setRelayEncrypted] = useState(false)
 
   const [hostPlatform, setHostPlatform] = useState<string>('macos')
@@ -421,11 +429,9 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
   const lastCompositionEndTsRef = useRef(0)
   const sessionDeadRef = useRef(false)
   const connectGenRef = useRef(0)
-  const manualAuthAttemptedRef = useRef(false)
   // 正在进行的验证码互相校验;run 在应答目标电脑的 offer 之后才有
   const pakePendingRef = useRef<{ code: string; hello: PakeHello; run?: ReturnType<typeof answerPakeOffer> } | null>(null)
   const pakeSessionRef = useRef<PakeSession | null>(null)
-  const allowLegacyRef = useRef(false)
   const offerSdpRef = useRef('')
   const fallbackTimerRef = useRef<number | null>(null)
   const relayReadyTimerRef = useRef<number | null>(null)
@@ -928,7 +934,7 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
     [handleCtrlJSON, sendCtrl, startRelayFallback, syncVirtualCursorScreen],
   )
 
-  // 先请求互相校验,验证码原文只在用户同意后才发给旧版主机
+  // 双向校验，不向中转发送验证码原文
   const sendCodeAuth = useCallback((ws: WebSocket, plain: string) => {
     const hello = newPakeHello()
     pakePendingRef.current = { code: plain, hello }
@@ -940,7 +946,6 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
       cleanupConnections()
       const gen = ++connectGenRef.current
       sessionDeadRef.current = false
-      manualAuthAttemptedRef.current = Boolean(manualAuthCode)
       setErrMsg('')
       setAuthPromptErr('')
       setPhase('connecting')
@@ -968,14 +973,17 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
           if (resp.os) setHostPlatform(resp.os.toLowerCase().includes('win') ? 'windows' : 'macos')
           if (resp.signalUrl) signalUrl = resp.signalUrl
           ticket = resp.ticket
-          // 面板后端还是旧版时不返回这两项,票据也就没有绑定
-          hostKey = ticket.viewerKey === ticketKey.publicKey ? resp.hostKey || '' : ''
-          if (resp.autoStarted) {
-            setStatusText('目标电脑正在自动唤醒远程服务，请稍候…')
+          if (ticket.viewerKey !== ticketKey.publicKey || !resp.hostKey) {
+            throw new Error('无法核验目标电脑，请更新服务端后重试')
           }
+          hostKey = resp.hostKey
         } catch (e: unknown) {
           if (sessionDeadRef.current || connectGenRef.current !== gen) return
-          const msg = e instanceof Error ? e.message : '无法获取目标电脑远程授权'
+          const status = isAxiosError(e) ? e.response?.status : undefined
+          const msg = status === 409 ? '请先在目标电脑上开启临时协助'
+            : status === 412 ? '请使用已信任的桌面客户端连接'
+            : status === 403 ? '当前账号没有这台电脑的协助权限'
+            : e instanceof Error ? e.message : '无法获取目标电脑远程授权'
           setErrMsg(msg)
           setPhase('error')
           return
@@ -1022,7 +1030,7 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
             if (Array.isArray(msg.iceServers)) {
               iceServersRef.current = msg.iceServers as RTCIceServer[]
             }
-            setStatusText('正在等待目标电脑验证…')
+            setStatusText('正在等待目标电脑确认本次协助…')
             if (manualAuthCode) {
               sendCodeAuth(ws, manualAuthCode)
             } else {
@@ -1053,6 +1061,11 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
                 setPhase('error')
                 return
               }
+            } else {
+              cleanupConnections()
+              setErrMsg('未完成身份验证，请更新目标电脑的灵域客户端后重试')
+              setPhase('error')
+              return
             }
             authSucceeded = true
             setAuthSubmitting(false)
@@ -1081,28 +1094,21 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
                 setPhase('auth')
                 return
               }
+              setStatusText('正在等待目标电脑确认本次协助…')
+              setPhase('connecting')
+              setAuthCodeInput('')
               ws.send(JSON.stringify({ type: 'web_auth', sessionId: sidRef.current, payload: { pake: pending.run.reply } }))
               return
             }
             pakePendingRef.current = null
-            // 旧版主机不认识 pake,按「未填验证码」应答(总带 remaining 字段)
-            if (pending && !pending.run && 'remaining' in payload) {
-              if (allowLegacyRef.current) {
-                allowLegacyRef.current = false
-                ws.send(JSON.stringify({ type: 'web_auth', sessionId: sidRef.current, payload: { code: pending.code } }))
-                return
-              }
-              setAuthSubmitting(false)
-              setAuthPromptErr('')
-              setLegacyHost(true)
-              setPhase('auth')
+            setAuthSubmitting(false)
+            if (ticket || (pending && !pending.run && 'remaining' in payload)) {
+              cleanupConnections()
+              setErrMsg(ticket ? String(payload.error || '目标电脑未同意本次协助') : '请更新目标电脑的灵域客户端后重试')
+              setPhase('error')
               return
             }
-            setAuthSubmitting(false)
-            const em = String(payload.error || msg.error || '请输入 6 位临时验证码或永久密码')
-            // Show error clearly when user submitted a code OR when host explicitly disabled same-account no-code
-            const showErr = manualAuthAttemptedRef.current || em.includes('已关闭同账号免密') || em.includes('票据')
-            setAuthPromptErr(showErr ? em : '')
+            setAuthPromptErr(pending ? String(payload.error || msg.error || '验证码无效') : '')
             setPhase('auth')
             return
           }
@@ -1280,9 +1286,6 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
   function submitManualAuthCode() {
     const trimmed = authCodeInput.trim()
     if (!trimmed || authSubmitting) return
-    allowLegacyRef.current = legacyHost
-    setLegacyHost(false)
-    manualAuthAttemptedRef.current = true
     setAuthSubmitting(true)
     setAuthPromptErr('')
     const ws = sigWsRef.current
@@ -2301,24 +2304,19 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
         </div>
       )}
 
-      {/* Manual 6-char Verification Code / Password Modal */}
+      {/* 临时协助验证码 */}
       {phase === 'auth' && (
         <div className={s.centerOverlay}>
           <div className={s.modalCard}>
             <div className={s.modalTitle}>输入远程验证码</div>
             <div className={s.modalSub}>
-              请输入「{targetName}」灵域客户端上显示的 6 位临时验证码或永久访问密码：
+              输入「{targetName}」显示的临时验证码，再由对方确认本次协助。
             </div>
             {authPromptErr && <div className={s.modalErr}>{authPromptErr}</div>}
-            {legacyHost && (
-              <div className={s.modalErr}>
-                目标电脑的灵域客户端版本较旧，无法确认验证码只会交给它本人（中转服务器可能截获）。建议先升级目标电脑；确认服务器可信时可以继续。
-              </div>
-            )}
             <input
               type='text'
               className={s.codeInput}
-              placeholder='6 位验证码 / 永久密码'
+              placeholder='临时验证码'
               value={authCodeInput}
               autoFocus
               onChange={(e) => setAuthCodeInput(e.target.value)}
@@ -2345,7 +2343,7 @@ function RemoteSessionStage({ device, code, initialName, onExit }: RemoteSession
                 disabled={authSubmitting || !authCodeInput.trim()}
                 onClick={submitManualAuthCode}
               >
-                {authSubmitting ? '验证中…' : legacyHost ? '仍要发送验证码' : '立即连接'}
+                {authSubmitting ? '验证中…' : '请求协助'}
               </button>
             </div>
           </div>

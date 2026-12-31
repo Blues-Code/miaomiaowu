@@ -25,10 +25,10 @@ export function isMeshAllowed(profiles?: ProfilesSnapshot): boolean {
   return isServicesAllowed(profiles);
 }
 
-export function remoteStatus(r: AgentState['remote']) {
+export function remoteStatus(r: AgentState['remote'], active = r?.activeSessions) {
   if (!r?.running) return '本机被控未开启';
   if (r.needsPerm) return '等待系统授权';
-  if (r.activeSessions) return '本机正在被控';
+  if (active) return '本机正在被控';
   return r.publicReady ? '中转已连接' : r.publicLastError ? '中转未连接' : '正在连接中转';
 }
 

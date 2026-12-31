@@ -86,44 +86,63 @@ def _web_remote_pubkey_b64():
     )
     return base64.b64encode(pub).decode("ascii")
 
+def remote_audit(event, **fields):
+    log(json.dumps(dict(event=event, time=now(), **fields), ensure_ascii=False))
+
+
+def remote_devices():
+    # 旧静态表没有吊销记录，不能用作远控的故障回退。
+    try:
+        registry = json.loads(smartrealm_devices.RUNTIME_REGISTRY.read_text())
+        if not isinstance(registry, dict):
+            raise ValueError()
+        return registry
+    except (OSError, ValueError) as exc:
+        raise Reject(503) from exc
+
+
+def remote_owners(registry):
+    try:
+        return smartrealm_access.remote_owners(registry)
+    except (sqlite3.Error, OSError, ValueError, AttributeError, TypeError) as exc:
+        raise Reject(503) from exc
+
+
+def web_remote_ready(acc):
+    # 完整接入心跳间隔 120 秒。订阅查询等简报不能续期。
+    return bool(acc and acc.get('remoteRunning') is True and acc.get('remoteApproval') is True and
+                acc.get('remoteMode') == 'assist' and now() - int(acc.get('remoteSigned') or 0) <= 180)
+
+
 def issue_web_remote_ticket(profile, files, req):
-    want = str(req.get("device") or "").strip()
-    if not want:
-        raise ValueError("missing device")
-    # 票据要经过信令服务器,必须绑定网页的一次性公钥,否则信令服务器可以拿它登录。
-    # 不带公钥的是旧网页:只有旧客户端还接受那种票据。
+    want = str(req.get("device") or "").strip().lower()
+    uname = profile.get("username")
+    registry = remote_devices()
+    owners = remote_owners(registry)
+    allowed = allowed_files(files)
+    match = [i for i in owners if uname and owners[i] == uname and
+             str(registry[i]['fid']) in allowed and want in (i.lower(), i[:8].lower())]
+    if len(match) != 1:
+        remote_audit('remote.ticket.denied', user=uname)
+        raise PermissionError()
+    ident = match[0]
+    entry = registry[ident]
     viewer_key = req.get("viewerKey")
-    if viewer_key is not None:
-        if not isinstance(viewer_key, str) or len(base64.b64decode(viewer_key, validate=True)) != 32 or len(viewer_key) != 44:
-            raise ValueError("bad viewerKey")
-    ident, entry = pick_device(profile, files, want)
+    if not isinstance(viewer_key, str) or len(viewer_key) != 44 or len(base64.b64decode(viewer_key, validate=True)) != 32:
+        raise ValueError("bad viewerKey")
     acc = load_access_link(ident) or {}
-    row = reports.get(ident, {})
-    online = (now() - int(row.get("received", 0) or 0)) <= 150
-    remote_running = bool(acc.get("remoteRunning"))
-    auto_started = False
-    if online and not remote_running:
-        with guard:
-            old = jobs.get(ident, {})
-            if old.get("state") not in ("queued", "working") or old.get("until", 0) <= now():
-                jobs[ident] = dict(
-                    id=secrets.token_hex(12),
-                    action="startRemote",
-                    target="",
-                    node="",
-                    state="queued",
-                    start=now(),
-                    until=now() + 45,
-                )
-                guard.notify_all()
-            auto_started = True
+    online = now() - int(reports.get(ident, {}).get("received") or 0) <= 150
+    if acc.get('remoteMode') in ('trusted', 'unattended'):
+        remote_audit('remote.ticket.desktop_only', user=uname, device=ident)
+        raise Reject(412)
+    if not online or not web_remote_ready(acc):
+        remote_audit('remote.ticket.unavailable', user=uname, device=ident)
+        raise Reject(409)
     exp = now() + 90
     nonce = secrets.token_hex(12)
-    uname = str(profile.get("username") or "").strip()
-    msg = f"sr-web-remote-v1:{ident}:{uname}:{exp}:{nonce}"
-    if viewer_key is not None:
-        msg = f"sr-web-remote-v2:{ident}:{uname}:{exp}:{nonce}:{viewer_key}"
+    msg = f"sr-web-remote-v2:{ident}:{uname}:{exp}:{nonce}:{viewer_key}"
     sig = base64.b64encode(_web_remote_key().sign(msg.encode("utf-8"))).decode("ascii")
+    remote_audit("remote.ticket.issued", user=uname, device=ident)
     label = acc.get("computer") or entry.get("hostname") or entry.get("label") or ident[:8]
     return {
         "ok": True,
@@ -132,8 +151,7 @@ def issue_web_remote_ticket(profile, files, req):
         "name": label,
         "os": entry.get("os") or "",
         "online": online,
-        "remoteRunning": remote_running,
-        "autoStarted": auto_started,
+        "remoteRunning": True,
         "signalUrl": CN_SIGNAL_URL,
         "hostKey": entry.get("public") or "",
         "ticket": {
@@ -150,11 +168,12 @@ def verify(raw,signature):
     m=json.loads(raw)
     if not isinstance(m,dict) or not isinstance(m.get('device'),str):raise ValueError()
     ident=m['device']
-    entry=devices().get(ident)
+    registry = remote_devices() if m.get('kind') in ('remoteLease', 'peersRemote') else devices()
+    entry=registry.get(ident)
     if not entry:raise PermissionError()
     Ed25519PublicKey.from_public_bytes(base64.b64decode(entry['public'])).verify(base64.b64decode(signature,validate=True),raw)
     if type(m.get('time'))!=int or abs(now()-m['time'])>60:raise ValueError()
-    return ident,entry,m
+    return ident,entry,m,registry
 
 def route(name):
     return isinstance(name,str) and 0<len(name)<=120 and name.isprintable() and name not in ('DIRECT','REJECT','COMPATIBLE','PASS') and not name.startswith('SmartRealm')
@@ -183,6 +202,9 @@ def telemetry_scope(username,files):
 
 def enqueue(req,files,profile,auth_token=''):
     import secrets
+    if req['action'] in ('startRemote', 'stopRemote'):
+        remote_audit('remote.command.denied', user=profile.get('username'), action=req['action'])
+        raise PermissionError()
     ident,_=pick_device(profile,files,req.get('device'))
     with guard:
         row=reports.get(ident,{})
@@ -227,7 +249,7 @@ def enqueue(req,files,profile,auth_token=''):
             jobs[ident]=dict(id=secrets.token_hex(12),action='refreshSub',target=sub_url,node='',state='queued',start=now(),until=now()+35)
             guard.notify_all()
             return 202
-        if action in ('migrateCore','startRemote','stopRemote'):
+        if action=='migrateCore':
             jobs[ident]=dict(id=secrets.token_hex(12),action=action,target='',node='',state='queued',start=now(),until=now()+45)
             guard.notify_all()
             return 202
@@ -418,7 +440,11 @@ def access_info(ident,message,source):
     if isinstance(mip_s,str) and len(mip_s.strip())<=48:
         if mip_s.strip(): extra['meshIp']=mip_s.strip()
     elif prev.get('meshIp') and mm_s!='stopped': extra['meshIp']=prev['meshIp']
+    # 缺少能力声明的旧客户端不能沿用之前的网页准入。
+    mode = message.get('remoteMode')
     if isinstance(message.get('remoteRunning'),bool):
+        if message.get('remoteApproval') is True and mode in ('off', 'assist', 'trusted', 'unattended'):
+            extra.update(remoteApproval=True, remoteMode=mode, remoteSigned=message['time'])
         extra['remoteRunning']=message['remoteRunning']
         if message['remoteRunning'] and isinstance(message.get('remoteUrl'),str) and message['remoteUrl'].startswith(('http://','https://')):
             ru=message['remoteUrl'][:256]
@@ -429,8 +455,8 @@ def access_info(ident,message,source):
         else:
             extra['remoteUrl']=''
     elif 'remoteRunning' in prev:
-        extra['remoteRunning']=prev['remoteRunning']
-        if prev.get('remoteUrl'): extra['remoteUrl']=prev['remoteUrl']
+        for key in ('remoteRunning', 'remoteUrl', 'remoteMode', 'remoteApproval', 'remoteSigned'):
+            if key in prev: extra[key] = prev[key]
     if isinstance(message.get('ruleCount'),int) and 0<=message['ruleCount']<=2000: extra['ruleCount']=message['ruleCount']
     elif 'ruleCount' in prev: extra['ruleCount']=prev['ruleCount']
     if isinstance(message.get('proxyCount'),int) and 0<=message['proxyCount']<=500: extra['proxyCount']=message['proxyCount']
@@ -513,15 +539,8 @@ def access_ack(ident,data):
                         ph=','.join('?'*len(ext_tags))
                         ncnt=tdb.execute(f'SELECT COUNT(*) FROM nodes WHERE enabled=1 AND tag IN ({ph})', ext_tags).fetchone()[0]
                     try:
-                        n_owner = ""
-                        _nu = [r[0] for r in tdb.execute(
-                            "SELECT us.username FROM user_subscriptions us JOIN users u ON u.username=us.username WHERE us.subscription_id=? AND u.role!=? LIMIT 2",
-                            (int(dev_fid), "admin"),
-                        ).fetchall() if r and r[0]]
-                        if len(_nu) == 1:
-                            n_owner = str(_nu[0]).strip()
-                        if not n_owner:
-                            n_owner = smartrealm_access.directory().owner(dev_rec)
+                        # 个人安全通知只发到明确绑定且当前有效的设备，不按订阅人数推断。
+                        n_owner = smartrealm_access.remote_owners({ident: dev_rec}).get(ident, "")
                         nrows = tdb.execute(
                             "SELECT n.id, n.category, n.level, n.title, n.body, n.created_at, COALESCE(nr.read_at, 0) "
                             "FROM notifications n "
@@ -751,7 +770,7 @@ def path_control(ident,m,source):
     return json.dumps(dict(index=i,exit=ops.TARGET)).encode()
 
 def control(raw,signature,source=''):
-    ident,entry,m=verify(raw,signature)
+    ident,entry,m,devs=verify(raw,signature)
     if not str(entry.get('fid','')).isdigit():raise PermissionError()
     if m.get('kind')=='securitySync':
         acc = load_access_link(ident) or {}
@@ -772,44 +791,43 @@ def control(raw,signature,source=''):
         with guard:data=access_info(ident,m,source)
         return access_ack(ident,data)
     if m.get('kind')=='meshKey':return mesh_key(ident)
-    with guard:
-        if m.get('kind')=='peersRemote':
-            devs = devices()
-            access = smartrealm_access.directory()
-            req_owner = access.owner(entry)
-            out_peers = []
-            for did, rec in devs.items():
-                if not req_owner or access.owner(rec) != req_owner:
-                    continue
-                acc = load_access_link(did) or {}
-                mesh_ip = acc.get('meshIp') or ''
-                rem_url = acc.get('remoteUrl') or ''
-                if rem_url and mesh_ip and ('://127.0.0.1:' in rem_url or '://localhost:' in rem_url):
-                    rem_url = rem_url.replace('://127.0.0.1:', f'://{mesh_ip}:').replace('://localhost:', f'://{mesh_ip}:')
-                out_peers.append({
-                    'deviceId': did,
-                    'computer': acc.get('computer') or rec.get('hostname') or rec.get('label') or '',
-                    'os': rec.get('os') or '',
-                    'meshIp': mesh_ip,
-                    'remoteRunning': bool(acc.get('remoteRunning')),
-                    'remoteUrl': rem_url,
-                    'publicKey': rec.get('public') or '',
-                    'seen': acc.get('seen') or 0,
-                })
-            return json.dumps({'peers': out_peers, 'webRemotePubKey': _web_remote_pubkey_b64()}, ensure_ascii=False).encode()
-        if m.get('kind')=='peerStartRemote':
-            target_did = str(m.get('targetDevice') or '').strip()
-            devs = devices()
-            trec = devs.get(target_did)
-            if not trec:
-                raise ValueError('target device not found')
-            access = smartrealm_access.directory()
-            req_owner = access.owner(entry)
-            if not req_owner or access.owner(trec) != req_owner:
+    kind = m.get('kind')
+    if kind == 'peerStartRemote':
+        remote_audit('remote.command.denied', device=ident, action=kind)
+        raise PermissionError()
+    if kind in ('peersRemote', 'remoteLease'):
+        owners = remote_owners(devs)
+        req_owner = owners.get(ident)
+        if not req_owner:
+            remote_audit('remote.owner.denied', device=ident)
+            raise PermissionError()
+        if kind == 'remoteLease':
+            viewer = m.get('viewerDevice')
+            if not isinstance(viewer, str) or (viewer and owners.get(viewer) != req_owner):
+                remote_audit('remote.lease.denied', device=ident)
                 raise PermissionError()
-            jobs[target_did] = dict(id=secrets.token_hex(12), action='startRemote', target='', node='', state='queued', start=now(), until=now()+45)
-            guard.notify_all()
-            return b'{"ok":true}'
+            return json.dumps(dict(ok=True, allowed=True, viewerKey=devs[viewer]['public'] if viewer else '')).encode()
+        out_peers = []
+        for did, rec in devs.items():
+            if owners.get(did) != req_owner:
+                continue
+            acc = load_access_link(did) or {}
+            mesh_ip = acc.get('meshIp') or ''
+            rem_url = acc.get('remoteUrl') or ''
+            if rem_url and mesh_ip and ('://127.0.0.1:' in rem_url or '://localhost:' in rem_url):
+                rem_url = rem_url.replace('://127.0.0.1:', f'://{mesh_ip}:').replace('://localhost:', f'://{mesh_ip}:')
+            out_peers.append({
+                'deviceId': did,
+                'computer': acc.get('computer') or rec.get('hostname') or rec.get('label') or '',
+                'os': rec.get('os') or '',
+                'meshIp': mesh_ip,
+                'remoteRunning': bool(acc.get('remoteRunning')),
+                'remoteUrl': rem_url,
+                'publicKey': rec.get('public') or '',
+                'seen': acc.get('seen') or 0,
+            })
+        return json.dumps({'peers': out_peers, 'webRemotePubKey': _web_remote_pubkey_b64()}, ensure_ascii=False).encode()
+    with guard:
         if m.get('kind')=='selfCheck':
             row=reports.get(ident)
             if not row:return b'{}'
@@ -834,7 +852,7 @@ def control(raw,signature,source=''):
                     fj.update(state='done')
                     return json.dumps(fj).encode()
                 j=jobs[ident]
-                if j['action'] in ('startRemote','stopRemote','upgrade'):
+                if j['action']=='upgrade':
                     j.update(state='done',until=now()+5)
                 else:
                     j.update(state='working',until=now()+95)
@@ -1099,7 +1117,7 @@ def display(ident,row,can_control):
     return result
 
 def record(raw,signature):
-    ident,_,msg=verify(raw,signature)
+    ident,_,msg,_=verify(raw,signature)
     if set(msg)!={'device','node','time','delay','ip'}:raise ValueError()
     now=int(time.time())
     if type(msg['delay'])!=int or not 0<msg['delay']<=60000:raise ValueError()
@@ -1187,6 +1205,10 @@ def visible(data,profile,files):
     clients={k:v for k,v in data['clients'].items() if k in allowed}
     if not clients:raise PermissionError()
     registry=owned_devices(profile,files)
+    try:
+        remote_users = remote_owners(remote_devices())
+    except Reject:
+        remote_users = {}
     with guard:
         for ident,entry in registry.items():
             fid=str(entry['fid'])
@@ -1230,6 +1252,10 @@ def visible(data,profile,files):
                         device['hostname']=comp
             with ops.session(SCORES) as db:
                 device.update(ops.settings(db,alias_key(profile['username'],ident),{}))
+            device['remoteEligible'] = remote_users.get(ident) == profile['username']
+            device['webRemoteReady'] = device['remoteEligible'] and web_remote_ready(acc)
+            if not device['remoteEligible'] and isinstance(acc, dict):
+                device['access'] = {k:v for k,v in acc.items() if not k.startswith('remote')}
             clients[fid].setdefault('devices',[]).append(device)
     for fid in list(clients.keys()):
         try:
@@ -1550,7 +1576,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_response(status);self.send_header('Cache-Control','no-store');self.end_headers();return
             if cmd=='webRemoteTicket':
                 files=authorized('subscriptions',token)['subscriptions']
-                data=issue_web_remote_ticket(profile,files,req)
+                try:data=issue_web_remote_ticket(profile,files,req)
+                except ValueError:raise Reject(400)
                 body=json.dumps(data,ensure_ascii=False).encode('utf-8')
                 self.send_response(200)
                 self.send_header('Content-Type','application/json')

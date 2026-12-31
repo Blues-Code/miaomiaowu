@@ -28,6 +28,8 @@ import (
 var nativeRemoteViewerHTML []byte
 
 type nativeViewerSession struct {
+	grant                remoteGrant
+	restorePrivacy       func()
 	id                   string
 	peer                 string
 	remoteAddr           string
@@ -134,7 +136,11 @@ type cachedDisplayModes struct {
 }
 
 type nativeRemoteHost struct {
-	driver nativeRemoteDriver
+	guard                *remoteGuard
+	lockOnLastDisconnect bool
+	privacyActive        bool
+	retiring             bool
+	driver               nativeRemoteDriver
 
 	mu               sync.Mutex
 	running          bool
@@ -166,7 +172,7 @@ type nativeRemoteHost struct {
 	iceProvider      func() []pubSignalICEServer
 	lastAdaptAt      time.Time
 	lastAdaptKbps    int
-	adaptPending     bool // 已有一次延后的码率下发在排队
+	adaptPending     bool      // 已有一次延后的码率下发在排队
 	capStartedAt     time.Time // 最近一次采集启动时刻，用于判断是否还在等 WebRTC 建连
 
 	cursorModeMu  sync.Mutex // 串行切换「箭头由谁画」
@@ -543,12 +549,15 @@ func (h *nativeRemoteHost) stopWithNotice(code websocket.StatusCode, reason stri
 		return
 	}
 	h.running = false
+	lock := h.lockOnLastDisconnect
+	h.lockOnLastDisconnect = false
 	srv := h.srv
 	ln := h.ln
 	h.srv = nil
 	h.ln = nil
 	sessions := make([]*nativeViewerSession, 0, len(h.sessions))
 	for _, s := range h.sessions {
+		s.closed.Store(true)
 		sessions = append(sessions, s)
 	}
 	h.sessions = map[string]*nativeViewerSession{}
@@ -572,13 +581,21 @@ func (h *nativeRemoteHost) stopWithNotice(code websocket.StatusCode, reason stri
 		close(clipStop)
 	}
 	for _, s := range sessions {
-		s.closed.Store(true)
 		h.releaseSessionInputs(s)
+		if s.onClose != nil {
+			go s.onClose()
+		}
 	}
 	h.driver.ReleaseAllInputs()
 	h.restoreHostMuteIfNeeded()
 	h.restoreOrigDisplayModes()
 
+	if lock {
+		h.lockScreenOnExit()
+	}
+	for _, s := range sessions {
+		h.endGrant(s)
+	}
 	h.notifyAndCloseSessions(sessions, code, reason)
 	h.capOpMu.Lock()
 	if wasAudio {
@@ -742,7 +759,7 @@ func (h *nativeRemoteHost) resetMissingActiveDisplay() {
 func (h *nativeRemoteHost) injectMouse(sess *nativeViewerSession, dispID string, ev nativeMouseEvent) {
 	h.inputMu.Lock()
 	defer h.inputMu.Unlock()
-	if sess.closed.Load() {
+	if !h.live(sess) {
 		return
 	}
 	switch ev.Kind {
@@ -765,7 +782,7 @@ func (h *nativeRemoteHost) injectMouse(sess *nativeViewerSession, dispID string,
 func (h *nativeRemoteHost) injectKey(sess *nativeViewerSession, ev nativeKeyEvent) {
 	h.inputMu.Lock()
 	defer h.inputMu.Unlock()
-	if sess.closed.Load() {
+	if !h.live(sess) {
 		return
 	}
 	if ev.Kind == "up" {
@@ -923,19 +940,21 @@ func (h *nativeRemoteHost) setSessionCookie(w http.ResponseWriter, tok string) {
 }
 
 func (h *nativeRemoteHost) handleTokenRedeem(w http.ResponseWriter, r *http.Request) {
-	// If this viewer iframe ALREADY holds a valid active session cookie (and was not kicked),
-	// redirect straight to "/" instead of failing reloads/retries of a consumed one-time ticket.
-	if tok := h.requestViewerToken(r, true); tok != "" {
-		h.setSessionCookie(w, tok)
-		http.Redirect(w, r, "/", http.StatusFound)
-		return
+	// 新票据绑定这次认证的设备身份，不能被浏览器里的旧 cookie 抢先使用。
+	// 只有未挂载策略的旧主机保留已使用票据的页面刷新行为。
+	if h.guard == nil {
+		if tok := h.requestViewerToken(r, true); tok != "" {
+			h.setSessionCookie(w, tok)
+			http.Redirect(w, r, "/", http.StatusFound)
+			return
+		}
 	}
 	code := strings.TrimSpace(strings.TrimPrefix(r.URL.Path, "/t/"))
 	if idx := strings.IndexByte(code, '/'); idx != -1 {
 		code = code[:idx]
 	}
 	ok := h.consumeRedeemTicket(code)
-	if !ok && r.Header.Get("X-SR-Allow-Direct-Token") == "1" {
+	if !ok && h.guard == nil && r.Header.Get("X-SR-Allow-Direct-Token") == "1" {
 		h.mu.Lock()
 		expected := h.accessToken
 		h.mu.Unlock()
@@ -949,7 +968,11 @@ func (h *nativeRemoteHost) handleTokenRedeem(w http.ResponseWriter, r *http.Requ
 		_, _ = io.WriteString(w, `<!DOCTYPE html><html><body style="margin:0;background:#0B1622;color:#E2EDF4;font-family:sans-serif;"><script>try{window.parent&&window.parent.postMessage({type:'sr-bridge-error',error:'验证码已失效或已使用，请重新获取验证码'},'*');}catch(_){}</script></body></html>`)
 		return
 	}
-	h.setSessionCookie(w, h.issueViewerToken())
+	tok := h.issueViewerToken()
+	if h.guard != nil {
+		h.guard.redeem(code, tok)
+	}
+	h.setSessionCookie(w, tok)
 	http.Redirect(w, r, "/", http.StatusFound)
 }
 
@@ -1049,8 +1072,8 @@ func (h *nativeRemoteHost) enrichDisplays(raw []nativeDisplay) []nativeDisplay {
 }
 
 func (h *nativeRemoteHost) handleStatus(w http.ResponseWriter, r *http.Request) {
-	if !h.isAuthed(r) {
-		w.WriteHeader(http.StatusUnauthorized)
+	viewer, ok := h.requireViewer(w, r, "view")
+	if !ok {
 		return
 	}
 	perms := h.driver.CheckPermissions()
@@ -1066,6 +1089,9 @@ func (h *nativeRemoteHost) handleStatus(w http.ResponseWriter, r *http.Request) 
 	hostMuted := h.hostMuted
 	sessList := make([]map[string]any, 0, len(h.sessions))
 	for _, s := range h.sessions {
+		if h.guard != nil && !viewer.grant.Perms.System && s.viewerToken != viewer.viewerToken {
+			continue
+		}
 		sessList = append(sessList, map[string]any{
 			"id":         s.id,
 			"peer":       s.peer,
@@ -1087,14 +1113,14 @@ func (h *nativeRemoteHost) handleStatus(w http.ResponseWriter, r *http.Request) 
 		"codec":           codec,
 		"h265":            h.driver.SupportsH265(),
 		"hostMuted":       hostMuted,
-		"fileTransfer":    true,
+		"fileTransfer":    h.guard == nil || viewer.grant.Perms.Files,
 		"sessions":        sessList,
 	})
 }
 
 func (h *nativeRemoteHost) handleHostOp(w http.ResponseWriter, r *http.Request) {
-	if !h.isAuthed(r) {
-		w.WriteHeader(http.StatusUnauthorized)
+	viewer, ok := h.requireViewer(w, r, "host_op")
+	if !ok {
 		return
 	}
 	if r.Method != http.MethodPost {
@@ -1114,6 +1140,10 @@ func (h *nativeRemoteHost) handleHostOp(w http.ResponseWriter, r *http.Request) 
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 2048)).Decode(&req); err != nil {
 		writeRemoteJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "无效的指令格式"})
+		return
+	}
+	if h.guard != nil && !h.permits(viewer, "host_op") {
+		w.WriteHeader(http.StatusForbidden)
 		return
 	}
 	switch strings.ToLower(strings.TrimSpace(req.Op)) {
@@ -1145,8 +1175,7 @@ func (h *nativeRemoteHost) handleHostOp(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *nativeRemoteHost) handleDisplays(w http.ResponseWriter, r *http.Request) {
-	if !h.isAuthed(r) {
-		w.WriteHeader(http.StatusUnauthorized)
+	if !h.requireDisplayViewer(w, r) {
 		return
 	}
 	if r.Method == http.MethodPost {
@@ -1174,6 +1203,9 @@ func (h *nativeRemoteHost) handleDisplays(w http.ResponseWriter, r *http.Request
 
 		h.displayOpMu.Lock()
 		defer h.displayOpMu.Unlock()
+		if h.guard != nil && !h.requireDisplayViewer(w, r) {
+			return
+		}
 		if !h.hasLiveViewer() {
 			writeRemoteJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": errNoLiveViewer.Error()})
 			return
@@ -1246,6 +1278,9 @@ func (h *nativeRemoteHost) handleDisplays(w http.ResponseWriter, r *http.Request
 		}
 		h.displayOpMu.Lock()
 		defer h.displayOpMu.Unlock()
+		if h.guard != nil && !h.requireDisplayViewer(w, r) {
+			return
+		}
 		if !h.hasLiveViewer() {
 			writeRemoteJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": errNoLiveViewer.Error()})
 			return
@@ -1314,8 +1349,7 @@ func (h *nativeRemoteHost) handleDisplays(w http.ResponseWriter, r *http.Request
 }
 
 func (h *nativeRemoteHost) handleDisplaySub(w http.ResponseWriter, r *http.Request) {
-	if !h.isAuthed(r) {
-		w.WriteHeader(http.StatusUnauthorized)
+	if !h.requireDisplayViewer(w, r) {
 		return
 	}
 	rest := strings.TrimPrefix(r.URL.Path, "/api/displays/")
@@ -1354,6 +1388,9 @@ func (h *nativeRemoteHost) handleDisplaySub(w http.ResponseWriter, r *http.Reque
 		}
 		h.displayOpMu.Lock()
 		defer h.displayOpMu.Unlock()
+		if h.guard != nil && !h.requireDisplayViewer(w, r) {
+			return
+		}
 		if !h.hasLiveViewer() {
 			writeRemoteJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": errNoLiveViewer.Error()})
 			return
@@ -1451,8 +1488,7 @@ func (h *nativeRemoteHost) handleDisplaySub(w http.ResponseWriter, r *http.Reque
 }
 
 func (h *nativeRemoteHost) handleSessionDelete(w http.ResponseWriter, r *http.Request) {
-	if !h.isAuthed(r) {
-		w.WriteHeader(http.StatusUnauthorized)
+	if _, ok := h.requireViewer(w, r, "host_op"); !ok {
 		return
 	}
 	if r.Method != http.MethodDelete {
@@ -1488,10 +1524,46 @@ func (h *nativeRemoteHost) kickSession(sid string) {
 }
 
 // attachSession 登记会话。令牌在升级 WebSocket 期间可能已被作废,需在同一把锁内复核。
-func (h *nativeRemoteHost) attachSession(sess *nativeViewerSession) bool {
+func (h *nativeRemoteHost) attachSession(sess *nativeViewerSession) (attached bool) {
+	if h.guard != nil {
+		// 遮罩中的确认框无法由本机安全操作，不向现有控制方展示新的批准请求。
+		h.mu.Lock()
+		blocked := h.privacyActive || h.retiring || !h.running
+		h.mu.Unlock()
+		if blocked || !h.guard.authorize(sess) {
+			return false
+		}
+		defer func() {
+			if !attached {
+				h.endGrant(sess)
+			}
+		}()
+	}
+	if sess.grant.Lock && !h.driver.CanLockScreen() {
+		log.Print("native-remote: refusing session: mandatory screen lock unavailable")
+		return false
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if !h.running {
+	if !h.running || h.retiring || h.privacyActive || !h.live(sess) {
+		return false
+	}
+	// 黑屏期间只允许一个会话，先占位，再在锁外切换主屏窗口。失败时必须回收。
+	if h.guard != nil && sess.grant.Privacy {
+		if len(h.sessions) > 0 || !remotePrivacySupported() {
+			return false
+		}
+		h.privacyActive = true
+		h.mu.Unlock()
+		restore, err := beginRemotePrivacy(h.guard.emergency)
+		h.mu.Lock()
+		if err != nil {
+			h.privacyActive = false
+			return false
+		}
+		sess.restorePrivacy = restore
+	}
+	if !h.running || !h.live(sess) || (sess.ctx != nil && sess.ctx.Err() != nil) {
 		return false
 	}
 	if sess.viewerToken != "" {
@@ -1501,8 +1573,27 @@ func (h *nativeRemoteHost) attachSession(sess *nativeViewerSession) bool {
 		}
 		t.live++
 	}
+	h.lockOnLastDisconnect = h.lockOnLastDisconnect || sess.grant.Lock
 	h.sessions[sess.id] = sess
 	return true
+}
+
+func (h *nativeRemoteHost) endGrant(sess *nativeViewerSession) {
+	if sess.restorePrivacy != nil {
+		sess.restorePrivacy()
+		h.mu.Lock()
+		h.privacyActive = false
+		h.mu.Unlock()
+	}
+	if h.guard != nil {
+		h.guard.ended(sess)
+	}
+}
+
+func (h *nativeRemoteHost) lockScreenOnExit() {
+	if err := h.driver.LockScreen(); err != nil {
+		log.Printf("native-remote: disconnect lock failed: %v", err)
+	}
 }
 
 func isAllowedLocalWSOrigin(r *http.Request) bool {
@@ -1515,6 +1606,52 @@ func isAllowedLocalWSOrigin(r *http.Request) bool {
 		return false
 	}
 	return strings.EqualFold(u.Host, r.Host)
+}
+
+// 浏览器从 WS 建连时就开始检测断线。审批期间仅发送等待状态，不发送桌面信息。
+func (h *nativeRemoteHost) attachWSSession(sess *nativeViewerSession) bool {
+	if h.guard == nil {
+		return h.attachSession(sess)
+	}
+	const interval = 2 * time.Second
+	pending := func() bool {
+		ctx, cancel := context.WithTimeout(sess.ctx, interval)
+		defer cancel()
+		if err := sess.conn.Write(ctx, websocket.MessageText, []byte(`{"type":"approval_pending"}`)); err != nil {
+			sess.cancel()
+			return false
+		}
+		return true
+	}
+	if !pending() {
+		return false
+	}
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-sess.ctx.Done():
+				return
+			case <-ticker.C:
+				if !pending() {
+					return
+				}
+			}
+		}
+	}()
+	attached := h.attachSession(sess)
+	close(stop)
+	<-done
+	if attached && sess.ctx.Err() != nil {
+		h.removeSession(sess.id)
+		return false
+	}
+	return attached
 }
 
 func (h *nativeRemoteHost) handleWS(w http.ResponseWriter, r *http.Request) {
@@ -1563,7 +1700,7 @@ func (h *nativeRemoteHost) handleWS(w http.ResponseWriter, r *http.Request) {
 	}
 	sess.needKeyFrame.Store(true)
 
-	if !h.attachSession(sess) {
+	if !h.attachWSSession(sess) {
 		cancel()
 		_ = conn.Close(websocket.StatusCode(4001), "session revoked")
 		return
@@ -1590,7 +1727,7 @@ func (h *nativeRemoteHost) handleWS(w http.ResponseWriter, r *http.Request) {
 			case <-sctx.Done():
 				return
 			case pkt, ok := <-sess.sendCh:
-				if !ok {
+				if !ok || !h.live(sess) {
 					return
 				}
 				wctx, wcancel := context.WithTimeout(sctx, 5*time.Second)
@@ -1734,7 +1871,7 @@ func (h *nativeRemoteHost) ServeAuthenticatedRelayWS(parentCtx context.Context, 
 			case <-sctx.Done():
 				return
 			case pkt, ok := <-sess.sendCh:
-				if !ok {
+				if !ok || !h.live(sess) {
 					return
 				}
 				wctx, wcancel := context.WithTimeout(sctx, 5*time.Second)
@@ -1771,46 +1908,50 @@ func (h *nativeRemoteHost) ensureCaptureStarted(cfg nativeCaptureConfig) error {
 	defer h.capOpMu.Unlock()
 
 	h.mu.Lock()
-	if h.capActive {
-		h.mu.Unlock()
-		return nil
-	}
 	if len(h.sessions) == 0 {
 		h.mu.Unlock()
 		return nil
 	}
-	h.capActive = true
-	h.capCfg = cfg
-	h.mu.Unlock()
-
-	if err := h.startDriverCapture(cfg); err != nil {
-		h.mu.Lock()
-		h.capActive = false
-		h.mu.Unlock()
-		return err
-	}
-	// Re-check after StartCapture in case the last viewer disconnected while StartCapture was in flight
-	h.mu.Lock()
-	if len(h.sessions) == 0 || !h.capActive {
-		h.capActive = false
-		h.mu.Unlock()
-		h.driver.StopCapture()
-		return nil
+	startAudio := !h.audioActive && h.anyPermittedLocked("audio")
+	startCapture := !h.capActive
+	if startCapture {
+		h.capActive = true
+		h.capCfg = cfg
+	} else {
+		cfg = h.capCfg
 	}
 	h.mu.Unlock()
 
-	if err := h.driver.StartAudio(h.onAudioFrame); err == nil {
-		h.mu.Lock()
-		if len(h.sessions) == 0 || !h.capActive {
-			h.audioActive = false
+	// ScreenCaptureKit 在创建采集流时确定是否采集音频。
+	if startAudio {
+		if err := h.driver.StartAudio(h.onAudioFrame); err != nil {
+			log.Printf("native-remote: system audio unavailable (%v) — continuing video-only", err)
+		} else {
+			h.mu.Lock()
+			h.audioActive = h.capActive && h.anyPermittedLocked("audio")
+			active := h.audioActive
 			h.mu.Unlock()
-			h.driver.StopAudio()
+			if !active {
+				h.driver.StopAudio()
+			} else if h.driver.Platform() == "macos" {
+				startCapture = true
+			}
+		}
+	}
+	if startCapture {
+		if err := h.startDriverCapture(cfg); err != nil {
+			h.mu.Lock()
+			h.capActive = false
+			h.mu.Unlock()
+			return err
+		}
+		h.mu.Lock()
+		orphan := len(h.sessions) == 0 || !h.capActive
+		h.mu.Unlock()
+		if orphan {
+			h.driver.StopCapture()
 			return nil
 		}
-		h.audioActive = true
-		h.mu.Unlock()
-	} else {
-		log.Printf("native-remote: system audio loopback unavailable (%v) — continuing video-only", err)
 	}
 	h.startClipboardWatcher()
 	return nil
@@ -1818,7 +1959,7 @@ func (h *nativeRemoteHost) ensureCaptureStarted(cfg nativeCaptureConfig) error {
 
 func (h *nativeRemoteHost) startClipboardWatcher() {
 	h.mu.Lock()
-	if h.clipStopCh != nil || len(h.sessions) == 0 {
+	if h.clipStopCh != nil || !h.anyPermittedLocked("clipboard") {
 		h.mu.Unlock()
 		return
 	}
@@ -1854,7 +1995,7 @@ func (h *nativeRemoteHost) startClipboardWatcher() {
 			h.mu.Lock()
 			targets := make([]*nativeViewerSession, 0, len(h.sessions))
 			for _, s := range h.sessions {
-				if !s.closed.Load() {
+				if h.permits(s, "clipboard") {
 					targets = append(targets, s)
 				}
 			}
@@ -1865,6 +2006,9 @@ func (h *nativeRemoteHost) startClipboardWatcher() {
 
 			payload := map[string]any{"type": "clipboard", "text": cur}
 			for _, s := range targets {
+				if !h.permits(s, "clipboard") {
+					continue
+				}
 				if p := s.getRTCPeer(); p != nil && p.SendCtrlJSON(payload) {
 					continue
 				}
@@ -1967,7 +2111,7 @@ func (h *nativeRemoteHost) onAudioFrame(a nativeAudioFrame) {
 	h.mu.Lock()
 	targets := make([]*nativeViewerSession, 0, len(h.sessions))
 	for _, s := range h.sessions {
-		if !s.closed.Load() {
+		if h.permits(s, "audio") {
 			targets = append(targets, s)
 		}
 	}
@@ -1986,28 +2130,36 @@ func (h *nativeRemoteHost) removeSession(sid string) {
 func (h *nativeRemoteHost) removeSessionWithClose(sid string, closeCode websocket.StatusCode, closeReason string) {
 	h.mu.Lock()
 	sess, ok := h.sessions[sid]
-	if ok {
-		delete(h.sessions, sid)
-		if t := h.viewerTokens[sess.viewerToken]; t != nil {
-			t.live--
-			t.idleFrom = time.Now()
-			if h.tokenExpired(t, t.idleFrom) {
-				delete(h.viewerTokens, sess.viewerToken)
-			}
+	if !ok {
+		h.mu.Unlock()
+		return
+	}
+	sess.closed.Store(true)
+	delete(h.sessions, sid)
+	if t := h.viewerTokens[sess.viewerToken]; t != nil {
+		t.live--
+		t.idleFrom = time.Now()
+		if h.tokenExpired(t, t.idleFrom) {
+			delete(h.viewerTokens, sess.viewerToken)
 		}
 	}
 	stopCap := len(h.sessions) == 0 && h.capActive
-	stopAudio := len(h.sessions) == 0 && h.audioActive
+	stopAudio := h.audioActive && !h.anyPermittedLocked("audio")
 	noMoreSessions := len(h.sessions) == 0
+	autoLock := noMoreSessions && (h.lockOnLastDisconnect || sess.autoLockOnDisconnect.Load())
+	if noMoreSessions {
+		h.lockOnLastDisconnect = false
+		h.retiring = true
+	}
 	var clipStop chan struct{}
 	var clipCancel context.CancelFunc
-	if noMoreSessions && h.clipStopCh != nil {
+	if h.clipStopCh != nil && !h.anyPermittedLocked("clipboard") {
 		clipStop = h.clipStopCh
 		clipCancel = h.clipCancel
 		h.clipStopCh = nil
 		h.clipCancel = nil
 	}
-	if stopCap {
+	if noMoreSessions {
 		h.capActive = false
 		h.capCfg.Codec = "h264"
 		h.lastKeyFrame = nil
@@ -2024,38 +2176,39 @@ func (h *nativeRemoteHost) removeSessionWithClose(sid string, closeCode websocke
 	if clipStop != nil {
 		close(clipStop)
 	}
-	autoLock := false
-	if ok && sess != nil {
-		autoLock = sess.autoLockOnDisconnect.Load()
-		sess.closed.Store(true)
-		h.releaseSessionInputs(sess)
-		sess.closeRTCPeer()
-		if sess.onClose != nil {
-			go sess.onClose()
-		}
-		// Flush RFC 6455 close frame BEFORE canceling sctx (otherwise coder/websocket aborts TCP
-		// before writing 4001), and do it asynchronously so a blackholed peer cannot block DisconnectAllSessions.
-		go func(c viewerWSConn, cancel context.CancelFunc) {
-			if c != nil {
-				_ = c.Close(closeCode, closeReason)
-			}
-			if cancel != nil {
-				cancel()
-			}
-		}(sess.conn, sess.cancel)
+	h.releaseSessionInputs(sess)
+	sess.closeRTCPeer()
+	if sess.onClose != nil {
+		go sess.onClose()
 	}
+	// Flush RFC 6455 close frame BEFORE canceling sctx (otherwise coder/websocket aborts TCP
+	// before writing 4001), and do it asynchronously so a blackholed peer cannot block DisconnectAllSessions.
+	go func(c viewerWSConn, cancel context.CancelFunc) {
+		if c != nil {
+			_ = c.Close(closeCode, closeReason)
+		}
+		if cancel != nil {
+			cancel()
+		}
+	}(sess.conn, sess.cancel)
 	if noMoreSessions {
 		h.driver.ReleaseAllInputs()
 		h.restoreHostMuteIfNeeded()
 		h.restoreOrigDisplayModes()
 	}
-	if autoLock && noMoreSessions {
-		_ = h.driver.LockScreen()
+	if autoLock {
+		h.lockScreenOnExit()
 	}
+	h.endGrant(sess)
 	if stopAudio || stopCap {
 		h.capOpMu.Lock()
 		if stopAudio {
-			h.driver.StopAudio()
+			h.mu.Lock()
+			restarted := h.audioActive
+			h.mu.Unlock()
+			if !restarted {
+				h.driver.StopAudio()
+			}
 		}
 		if stopCap {
 			h.driver.StopCapture()
@@ -2066,6 +2219,11 @@ func (h *nativeRemoteHost) removeSessionWithClose(sid string, closeCode websocke
 		h.reconcileCaptureCodec()
 	}
 	h.reconcileCursorMode()
+	if noMoreSessions {
+		h.mu.Lock()
+		h.retiring = false
+		h.mu.Unlock()
+	}
 }
 
 func (h *nativeRemoteHost) sendJSON(ctx context.Context, conn viewerWSConn, v any) {
@@ -2082,7 +2240,7 @@ func (h *nativeRemoteHost) sendJSON(ctx context.Context, conn viewerWSConn, v an
 }
 
 func (h *nativeRemoteHost) sendSessionJSON(ctx context.Context, sess *nativeViewerSession, v any) {
-	if sess == nil || sess.closed.Load() {
+	if !h.live(sess) {
 		return
 	}
 	if sess.extSendJSON != nil {
@@ -2094,7 +2252,7 @@ func (h *nativeRemoteHost) sendSessionJSON(ctx context.Context, sess *nativeView
 	}
 }
 
-func (h *nativeRemoteHost) buildHelloPayload() map[string]any {
+func (h *nativeRemoteHost) buildHelloPayload(sess *nativeViewerSession) map[string]any {
 	perms := h.driver.CheckPermissions()
 	displays := h.enrichDisplays(h.driver.ListDisplays())
 	h.mu.Lock()
@@ -2120,15 +2278,15 @@ func (h *nativeRemoteHost) buildHelloPayload() map[string]any {
 		"codec":           codec,
 		"webrtc":          h.driver.SupportsH264(),
 		"h265":            h.driver.SupportsH265(),
-		"audio":           true,
+		"audio":           h.permits(sess, "audio"),
 		"hostMuted":       hostMuted,
-		"fileTransfer":    true,
+		"fileTransfer":    h.permits(sess, "files"),
 		"iceServers":      h.getICEServers(),
 	}
 }
 
 func (h *nativeRemoteHost) sendHello(ctx context.Context, sess *nativeViewerSession) {
-	h.sendSessionJSON(ctx, sess, h.buildHelloPayload())
+	h.sendSessionJSON(ctx, sess, h.buildHelloPayload(sess))
 }
 
 func (h *nativeRemoteHost) onEncodedFrame(f nativeFrame) {
@@ -2147,6 +2305,10 @@ func (h *nativeRemoteHost) onEncodedFrame(f nativeFrame) {
 	copy(pkt[16:], f.Data)
 
 	h.mu.Lock()
+	if h.guard != nil && !h.anyPermittedLocked("view") {
+		h.mu.Unlock()
+		return
+	}
 	if f.IsKey && (f.Codec == remoteCodecH264 || f.Codec == remoteCodecJPEG) {
 		h.lastKeyFrame = pkt
 	}
@@ -2154,7 +2316,7 @@ func (h *nativeRemoteHost) onEncodedFrame(f nativeFrame) {
 	switchedAt := h.codecSwitchedAt
 	targets := make([]*nativeViewerSession, 0, len(h.sessions))
 	for _, s := range h.sessions {
-		if !s.closed.Load() {
+		if h.live(s) {
 			targets = append(targets, s)
 		}
 	}
@@ -2271,7 +2433,7 @@ func (h *nativeRemoteHost) handleViewerMessage(ctx context.Context, sess *native
 }
 
 func (h *nativeRemoteHost) handleControlMessage(ctx context.Context, sess *nativeViewerSession, raw []byte, reply func(any)) {
-	if sess.closed.Load() {
+	if !h.live(sess) {
 		return
 	}
 	var msg struct {
@@ -2314,6 +2476,9 @@ func (h *nativeRemoteHost) handleControlMessage(ctx context.Context, sess *nativ
 		return
 	}
 
+	if !h.permits(sess, msg.Type) {
+		return
+	}
 	switch msg.Type {
 	case "quality":
 		if p := sess.getRTCPeer(); p != nil && msg.Q != nil {
@@ -2406,7 +2571,7 @@ func (h *nativeRemoteHost) handleControlMessage(ctx context.Context, sess *nativ
 		h.mu.Lock()
 		cfg := h.capCfg
 		needRestart := false
-		if msg.DisplayID != "" && msg.DisplayID != h.activeDispID {
+		if msg.DisplayID != "" && msg.DisplayID != h.activeDispID && h.permits(sess, "host_op") {
 			h.activeDispID = msg.DisplayID
 			cfg.DisplayID = msg.DisplayID
 			needRestart = true
@@ -2424,7 +2589,7 @@ func (h *nativeRemoteHost) handleControlMessage(ctx context.Context, sess *nativ
 		if msg.Quality >= 45 && msg.Quality <= 95 {
 			cfg.Quality = msg.Quality
 		}
-		if msg.AutoLockOnDisconnect != nil {
+		if msg.AutoLockOnDisconnect != nil && h.permits(sess, "host_op") {
 			sess.autoLockOnDisconnect.Store(*msg.AutoLockOnDisconnect)
 		}
 		if msg.Codec == "h265" || msg.Codec == "h264" || msg.Codec == "jpeg" {
@@ -2483,6 +2648,11 @@ func (h *nativeRemoteHost) handleControlMessage(ctx context.Context, sess *nativ
 		h.mu.Lock()
 		dispID := h.activeDispID
 		h.mu.Unlock()
+		h.inputMu.Lock()
+		defer h.inputMu.Unlock()
+		if !h.live(sess) {
+			return
+		}
 		h.driver.InjectWheel(dispID, nativeWheelEvent{
 			NX: msg.NX,
 			NY: msg.NY,
@@ -2500,11 +2670,19 @@ func (h *nativeRemoteHost) handleControlMessage(ctx context.Context, sess *nativ
 			Meta:  msg.Meta,
 		})
 	case "text":
-		h.driver.InjectText(msg.Text)
+		h.inputMu.Lock()
+		defer h.inputMu.Unlock()
+		if h.live(sess) {
+			h.driver.InjectText(msg.Text)
+		}
 	case "clipboard":
 		if msg.Text != "" {
 			if len(msg.Text) <= 256*1024 {
 				h.clipMu.Lock()
+				if !h.live(sess) {
+					h.clipMu.Unlock()
+					return
+				}
 				h.driver.SetClipboard(msg.Text)
 				// Re-read after SetClipboard to capture OS newline normalization and prevent echo loop
 				if actual := h.driver.GetClipboard(); actual != "" {
@@ -2518,13 +2696,15 @@ func (h *nativeRemoteHost) handleControlMessage(ctx context.Context, sess *nativ
 			h.clipMu.Lock()
 			txt := h.driver.GetClipboard()
 			h.clipMu.Unlock()
-			reply(map[string]any{"type": "clipboard", "text": txt})
+			if h.live(sess) {
+				reply(map[string]any{"type": "clipboard", "text": txt})
+			}
 		}
 	case "host_op":
 		switch strings.ToLower(strings.TrimSpace(msg.Op)) {
 		case "lock":
-			_ = h.driver.LockScreen()
-			reply(map[string]any{"type": "host_op_ack", "op": "lock", "ok": true})
+			err := h.driver.LockScreen()
+			reply(map[string]any{"type": "host_op_ack", "op": "lock", "ok": err == nil})
 		case "mute":
 			err := h.setHostMuted(true)
 			reply(map[string]any{"type": "host_op_ack", "op": "mute", "ok": err == nil})

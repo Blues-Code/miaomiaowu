@@ -1,6 +1,7 @@
 """总览服务：设备归属隔离、networkBest、组网密钥限流、实时连接请求、入站连接上限。"""
 import base64
 import json
+from http.client import HTTPConnection
 import socket
 import threading
 import time
@@ -77,7 +78,11 @@ class Overview(Sandbox):
     def test_member_only_reaches_own_devices(self):
         for n in (1, 2, 3, 4):
             self.online(n)
-        self.assertEqual(self.ov.enqueue(dict(action='startRemote', device=ident(1)), FILES, self.who('alice')), 202)
+        for action in ('startRemote', 'stopRemote'):
+            for who in (self.who('alice'), self.who('boss', True)):
+                with self.assertRaises(PermissionError):
+                    self.ov.enqueue(dict(action=action, device=ident(1)), FILES, who)
+        self.assertFalse(self.ov.jobs)
         for n in (2, 3, 4):
             for action in ('startRemote', 'select', 'upgrade', 'refreshSub', 'addGuardDomain'):
                 with self.assertRaises(PermissionError):
@@ -86,17 +91,38 @@ class Overview(Sandbox):
                 self.ov.save_alias(self.who('alice'), FILES, dict(device=ident(n), alias='x'))
             with self.assertRaises(PermissionError):
                 self.ov.issue_web_remote_ticket(self.who('alice'), FILES, dict(device=ident(n)))
-        self.assertEqual(self.ov.enqueue(dict(action='startRemote', device=ident(2)), FILES, self.who('boss', True)), 202)
+        with self.assertRaises(PermissionError):
+            self.ov.issue_web_remote_ticket(self.who('boss', True), FILES, dict(device=ident(2)))
+        self.assertEqual(self.ov.enqueue(dict(action='migrateCore', device=ident(2)), FILES, self.who('boss', True)), 202)
 
     def test_web_ticket_is_bound_to_the_browser_key(self):
         self.online(1)
         key = base64.b64encode(bytes(range(32))).decode()
-        data = self.ov.issue_web_remote_ticket(self.who('alice'), FILES, dict(device=ident(1), viewerKey=key))
+        req = dict(device=ident(1), viewerKey=key)
+        with self.assertRaises(self.ov.Reject) as disabled:
+            self.ov.issue_web_remote_ticket(self.who('alice'), FILES, req)
+        self.assertEqual(disabled.exception.code, 409)
+        self.assertFalse(self.ov.jobs)
+        msg = dict(computer='my pc', time=self.ov.now(), remoteRunning=True)
+        for mode, status in (('trusted', 412), ('unattended', 412), ('off', 409), ('', 409)):
+            self.ov.access_info(ident(1), dict(msg, remoteApproval=bool(mode), remoteMode=mode), '')
+            with self.assertRaises(self.ov.Reject) as denied:
+                self.ov.issue_web_remote_ticket(self.who('alice'), FILES, req)
+            self.assertEqual(denied.exception.code, status)
+        self.ov.access_info(ident(1), dict(msg, remoteApproval=True, remoteMode='assist'), '')
+        self.ov.access_info(ident(1), dict(computer='my pc', time=self.ov.now()+1), '')
+        data = self.ov.issue_web_remote_ticket(self.who('alice'), FILES, req)
+        with patch.object(self.ov, 'now', return_value=msg['time'] + 181):
+            self.assertFalse(self.ov.web_remote_ready(self.ov.load_access_link(ident(1))))
+        msg['time'] += 2
+        self.ov.access_info(ident(1), msg, '')
+        with self.assertRaises(self.ov.Reject):
+            self.ov.issue_web_remote_ticket(self.who('alice'), FILES, req)
         t = data['ticket']
         msg = f"sr-web-remote-v2:{ident(1)}:alice:{t['exp']}:{t['nonce']}:{key}".encode()
         self.ov._web_remote_key().public_key().verify(base64.b64decode(t['sig']), msg)
         self.assertEqual((t['viewerKey'], data['hostKey']), (key, self.registry[ident(1)]['public']))
-        for bad in ('', 'AAAA', 5, key + '\n', key[:-2] + '!='):
+        for bad in (None, '', 'AAAA', 5, key + '\n', key[:-2] + '!='):
             with self.assertRaises(ValueError):
                 self.ov.issue_web_remote_ticket(self.who('alice'), FILES, dict(device=ident(1), viewerKey=bad))
 
@@ -135,16 +161,96 @@ class Overview(Sandbox):
             seen = self.ov.visible(data, self.who('alice'), FILES)
         self.assertEqual([d['device'] for d in seen['clients']['1']['devices']], [ident(1)[:8]])
 
+    def test_admin_panel_hides_remote_access_to_other_devices(self):
+        self.online(1)
+        self.ov.access_info(ident(1), dict(computer='my pc', time=self.ov.now(), remoteRunning=True,
+                            remoteApproval=True, remoteMode='assist', remoteUrl='http://localhost:3333'), '')
+        for user, admin in [('alice', False), ('boss', True)]:
+            data = dict(clients={'1': dict(devices=[])}, time=1, network={}, host=dict(services={}), samples=[])
+            with patch.object(self.ov, 'cert_info', return_value={}):
+                seen = self.ov.visible(data, self.who(user, admin), FILES)
+            row = next(d for d in seen['clients']['1']['devices'] if d['device']==ident(1)[:8])
+            self.assertEqual(row['remoteEligible'], not admin)
+            self.assertEqual(row['webRemoteReady'], not admin)
+            self.assertEqual('remoteUrl' in row['access'], not admin)
+
     def test_peers_need_the_exact_same_owner(self):
         self.add(6, 'Bob')
         peers = lambda n: {p['deviceId'] for p in self.send(n, kind='peersRemote')['peers']}
         self.assertEqual(peers(2), {ident(2), ident(6)})
         self.assertEqual(peers(3), {ident(3)})
-        self.assertEqual(peers(4), set())
-        self.assertEqual(self.send(2, kind='peerStartRemote', targetDevice=ident(6)), {'ok': True})
+        with self.assertRaises(PermissionError):
+            peers(4)
+        with self.assertRaises(PermissionError):
+            self.send(2, kind='peerStartRemote', targetDevice=ident(6))
+        self.assertFalse(self.ov.jobs)
         with self.assertRaises(PermissionError):
             self.send(3, kind='peerStartRemote', targetDevice=ident(2))
         self.assertNotIn(ident(2), self.ov.jobs)
+
+    def test_remote_lease_rechecks_both_ends_without_cached_grants(self):
+        self.add(5, '', fid='2')
+        self.add(6, 'alice', fid='2')
+        lease = lambda n: self.send(1, kind='remoteLease', viewerDevice=ident(n) if n else '')
+        self.assertEqual(lease(6), dict(ok=True, allowed=True, viewerKey=self.registry[ident(6)]['public']))
+        self.assertTrue(lease(None)['allowed'])
+        for n in (2, 5, 7):
+            with self.assertRaises(PermissionError):
+                lease(n)
+        self.sql("DELETE FROM user_subscriptions WHERE subscription_id=2")
+        with self.assertRaises(PermissionError):
+            lease(6)
+        self.assertTrue(lease(None)['allowed'])
+        self.sql("UPDATE users SET is_active=0 WHERE username='alice'")
+        with self.assertRaises(PermissionError):
+            lease(None)
+        with self.assertRaises(PermissionError):
+            self.send(1, kind='peersRemote')
+
+    def test_admin_only_has_own_devices(self):
+        self.add(8, 'boss')
+        self.assertTrue(self.send(8, kind='remoteLease', viewerDevice='')['allowed'])
+        with self.assertRaises(PermissionError):
+            self.send(8, kind='remoteLease', viewerDevice=ident(1))
+        self.sql("DELETE FROM subscribe_files WHERE id=1")
+        with self.assertRaises(PermissionError):
+            self.send(8, kind='remoteLease', viewerDevice='')
+
+    def test_notices_follow_explicit_active_owner_only(self):
+        self.sql("""
+            ALTER TABLE subscribe_files ADD COLUMN selected_tags TEXT DEFAULT '[]';
+            ALTER TABLE subscribe_files ADD COLUMN updated_at TEXT DEFAULT '';
+            ALTER TABLE subscribe_files ADD COLUMN filename TEXT DEFAULT '';
+            ALTER TABLE override_scripts ADD COLUMN enabled INTEGER DEFAULT 1;
+            ALTER TABLE override_scripts ADD COLUMN updated_at TEXT DEFAULT '';
+            INSERT INTO notifications(username,category,title,created_at) VALUES
+            ('alice','security','alice',100),('boss','security','boss',110),('','announcement','all',90);
+        """)
+        self.add(8, 'boss', fid='2')
+        self.add(9, '', fid='2')
+        def titles(n):
+            with patch.object(self.ov, 'notify_rpc', return_value={}):
+                return [x['title'] for x in json.loads(self.ov.access_ack(ident(n), {}))['notices']]
+        self.assertEqual(titles(8), ['boss', 'all'])
+        self.assertEqual(titles(9), ['all'])
+        self.sql("UPDATE users SET is_active=0 WHERE username='boss'")
+        self.assertEqual(titles(8), ['all'])
+
+    def test_remote_lease_revocation_and_failure(self):
+        self.add(6, 'alice')
+        lease = lambda: self.send(1, kind='remoteLease', viewerDevice=ident(6))
+        first = lease()['viewerKey']
+        self.add(6, 'alice')
+        self.assertNotEqual(first, lease()['viewerKey'])
+        (self.root / 'etc/smartrealm-devices.json').write_text(json.dumps(self.registry))
+        del self.registry[ident(6)]
+        self.add(7, 'alice')
+        with self.assertRaises(PermissionError):
+            lease()
+        self.ov.smartrealm_devices.RUNTIME_REGISTRY.unlink()
+        with self.assertRaises(self.ov.Reject) as failure:
+            lease()
+        self.assertEqual(failure.exception.code, 503)
 
     # ---- networkBest ----
     def test_network_best_round_trip(self):
@@ -236,6 +342,39 @@ class Connections(Sandbox):
         return s
 
     BODY = b'POST /api/smartrealm/overview HTTP/1.1\r\nHost: x\r\nX-SR-Signature: x\r\nContent-Length: 100\r\n%b\r\nabc'
+
+    def test_signed_lease_http_rechecks_after_unpair(self):
+        address = self.serve()
+        devices = self.ov.smartrealm_devices
+
+        def pair():
+            key = Ed25519PrivateKey.generate()
+            public = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+            token = devices.create_pair_token('alice', 1, '', ['1'])['token']
+            device = devices.enroll_device(token, base64.b64encode(public).decode())['device']
+            return device, key
+
+        host, key = pair()
+        viewer, _ = pair()
+        raw = json.dumps(dict(kind='remoteLease', device=host, time=self.ov.now(), viewerDevice=viewer)).encode()
+
+        def lease():
+            conn = HTTPConnection(*address, timeout=3)
+            try:
+                conn.request('POST', '/api/smartrealm/overview', raw,
+                             {'X-SR-Control':'1', 'X-SR-Signature':base64.b64encode(key.sign(raw)).decode()})
+                res = conn.getresponse()
+                return res.status, res.read()
+            finally:
+                conn.close()
+
+        status, body = lease()
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(body)['allowed'])
+        devices.revoke_device(viewer, ['1'], 'alice')
+        self.assertEqual(lease()[0], 403)
+        devices.RUNTIME_REGISTRY.unlink()
+        self.assertEqual(lease()[0], 503)
 
     def test_stalled_and_dripping_bodies_are_cut_off(self):
         self.ov.BODY_SECONDS = 1

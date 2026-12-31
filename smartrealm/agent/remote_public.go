@@ -479,6 +479,9 @@ func newRemoteHostHTTPHandler(remoteMgr *RemoteManager, port int, isPublic bool,
 				"sameAccountNoCode": sameAcctNoCode,
 				"transport":         transportTag,
 			}
+			if running && remoteMgr != nil && remoteMgr.host != nil && remoteMgr.host.guard != nil {
+				meta["unattended"] = remoteMgr.host.guard.mode() == "unattended"
+			}
 			// 公网通道只接受绑定通道的 v2 证明;旧版观看端不校验设备 ID,其签名可能被转发滥用,
 			// 因此不向其返回随机数,旧版会自动改为提示输入验证码。
 			wantV2 := r.Header.Get(remoteProofHeader) == "2"
@@ -511,6 +514,7 @@ func newRemoteHostHTTPHandler(remoteMgr *RemoteManager, port int, isPublic bool,
 				return
 			}
 			var req struct {
+				PasswordTicket      string `json:"passwordTicket"`
 				Code                string `json:"code"`
 				SameAccountDeviceID string `json:"sameAccountDeviceId"`
 				Nonce               string `json:"nonce"`
@@ -535,6 +539,18 @@ func newRemoteHostHTTPHandler(remoteMgr *RemoteManager, port int, isPublic bool,
 					ticket, ok = remoteMgr.VerifySameAccountProofV2(publicClientKey(clientKey), req.SameAccountDeviceID, req.Nonce, req.Signature, pubSess.channelBinding())
 				} else {
 					ticket, ok = remoteMgr.VerifySameAccountProof(clientKey, req.SameAccountDeviceID, req.Nonce, req.Signature)
+				}
+				if ok && remoteMgr.host != nil {
+					g := remoteMgr.host.guard
+					if g != nil && g.mode() == "unattended" {
+						if !isPublic && req.Code != "" {
+							req.PasswordTicket, _, _, _, _ = remoteMgr.VerifyAccessCode(clientKey, req.Code)
+						}
+						if !g.combine(ticket, req.PasswordTicket) {
+							http.Error(w, "需要可信设备和永久密码", 403)
+							return
+						}
+					}
 				}
 				if ok {
 					pubSess.markAuthed()
@@ -610,7 +626,7 @@ func newRemoteHostHTTPHandler(remoteMgr *RemoteManager, port int, isPublic bool,
 		}
 
 		// Only allow legacy direct /t/<6-char-code> on same-account Mesh when passwordless mode is explicitly enabled
-		if !isPublic && remoteMgr != nil && !remoteMgr.RequireCode() {
+		if !isPublic && remoteMgr != nil && (remoteMgr.host == nil || remoteMgr.host.guard == nil) && !remoteMgr.RequireCode() {
 			r.Header.Set("X-SR-Allow-Direct-Token", "1")
 		}
 		// Prevent httputil.ReverseProxy from injecting "X-Forwarded-For: yamux" on public yamux streams
@@ -2118,6 +2134,11 @@ func (p *PublicRemoteManager) preparePublicEmbed(ctx context.Context, targetCode
 		log.Printf("public-remote: viewer bridge http://%s -> %s (%s)", bridge.localAddr, norm, transport)
 	}
 
+	return p.authenticateBridge(ctx, bridge, norm, code, opts)
+}
+
+func (p *PublicRemoteManager) authenticateBridge(ctx context.Context, bridge *publicViewerBridge, norm, code string, opts publicAuthOptions) (string, bool, string, error) {
+	sa := opts.SameAccount
 	evictBridge := func() {
 		p.mu.Lock()
 		if p.bridges[norm] == bridge {
@@ -2142,7 +2163,18 @@ func (p *PublicRemoteManager) preparePublicEmbed(ctx context.Context, targetCode
 	}
 
 	// Same-account passwordless challenge-response over Public WebRTC P2P / 443 Relay
-	if code == "" && sa != nil {
+	var passwordTicket string
+	if meta.Unattended {
+		if peer == nil || code == "" {
+			return "", true, bridge.transport, nil
+		}
+		path, need, err := p.authenticateWithCode(ctx, cli, bridge, norm, code, false)
+		if err != nil || need {
+			return "", true, bridge.transport, err
+		}
+		passwordTicket = strings.TrimPrefix(path, "/t/")
+	}
+	if (code == "" || meta.Unattended) && sa != nil {
 		if peer != nil && meta.SameAccountNoCode && meta.Nonce != "" {
 			proof := map[string]any{"sameAccountDeviceId": peer.DeviceID, "nonce": meta.Nonce}
 			var sig string
@@ -2155,24 +2187,24 @@ func (p *PublicRemoteManager) preparePublicEmbed(ctx context.Context, targetCode
 			}
 			if ok {
 				proof["signature"] = sig
-				proofBody, _ := json.Marshal(proof)
-				authReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+bridge.localAddr+"/sr-auth", bytes.NewReader(proofBody))
-				authReq.Header.Set("Content-Type", "application/json")
-				resp, aerr := cli.Do(authReq)
-				if aerr == nil {
-					rawResp, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-					resp.Body.Close()
-					if resp.StatusCode == http.StatusOK {
-						var authRes struct {
-							OK   bool   `json:"ok"`
-							Path string `json:"path"`
-						}
-						if json.Unmarshal(rawResp, &authRes) == nil && authRes.OK && authRes.Path != "" {
-							return "http://" + bridge.localAddr + authRes.Path, false, bridge.transport, nil
-						}
-					}
+				if meta.Unattended {
+					proof["passwordTicket"] = passwordTicket
+				}
+				status, raw, err := postBridgeJSON(ctx, cli, bridge, "/sr-auth", proof)
+				if err != nil {
+					return "", false, bridge.transport, err
+				}
+				var result struct {
+					OK   bool   `json:"ok"`
+					Path string `json:"path"`
+				}
+				if status == http.StatusOK && json.Unmarshal(raw, &result) == nil && result.OK && strings.HasPrefix(result.Path, "/t/") {
+					return "http://" + bridge.localAddr + result.Path, false, bridge.transport, nil
 				}
 			}
+		}
+		if meta.Unattended {
+			return "", true, bridge.transport, errors.New("请检查永久密码和设备信任")
 		}
 		// Host has SameAccountNoCode disabled or older version -> prompt user for verification code
 		return "", true, bridge.transport, nil

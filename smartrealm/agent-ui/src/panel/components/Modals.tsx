@@ -244,7 +244,7 @@ export function ConnectModal({ state, open, onClose, onConnected, onToast }: Con
               type={showCode ? 'text' : 'password'}
               autoComplete="off"
               spellCheck={false}
-              placeholder="6 位临时验证码或永久密码（免密设备可留空）"
+              placeholder="6 位临时验证码或永久密码"
               value={code}
               onChange={(e) => setCode(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Enter') handleSubmit(); }}
@@ -486,7 +486,7 @@ export function PermPassModal({ open, onClose, onSaved, onToast }: PermPassModal
             </div>
             <div>
               <div className="modal-title">设置永久安全密码</div>
-              <div className="modal-sub">无人值守远程专用（6～24 位），仅在本机加盐哈希保存</div>
+              <div className="modal-sub">无人值守还需可信设备（6～24 位密码），仅在本机加盐哈希保存</div>
             </div>
           </div>
           <button className="modal-close" type="button" onClick={onClose} aria-label="关闭">&times;</button>

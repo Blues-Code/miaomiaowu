@@ -1,6 +1,16 @@
 //go:build darwin
 
 #import <Cocoa/Cocoa.h>
+#import <Carbon/Carbon.h>
+extern void srRemoteEmergency(void);
+extern void srRegisterEmergencyResult(int);
+static OSStatus emergencyHotKey(EventHandlerCallRef next, EventRef event, void *data) {
+    EventHotKeyID key;
+    if (GetEventParameter(event,kEventParamDirectObject,typeEventHotKeyID,NULL,sizeof(key),NULL,&key) != noErr ||
+        key.signature != 'SRex' || key.id != 1) return eventNotHandledErr;
+    srRemoteEmergency();
+    return noErr;
+}
 #import <WebKit/WebKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <CoreGraphics/CoreGraphics.h>
@@ -721,6 +731,12 @@ extern void srMacShouldTerminate(void);
         }
     }
     [self setupMainMenu];
+    EventTypeSpec emergencyEvent = {kEventClassKeyboard, kEventHotKeyPressed};
+    EventHotKeyID emergencyID = {'SRex', 1};
+    static EventHotKeyRef emergencyRef;
+    if (InstallApplicationEventHandler(emergencyHotKey, 1, &emergencyEvent, NULL, NULL)==noErr) {
+        srRegisterEmergencyResult(RegisterEventHotKey(kVK_F12, controlKey|shiftKey, emergencyID, GetApplicationEventTarget(), 0, &emergencyRef)==noErr);
+    }
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
     [NSUserNotificationCenter defaultUserNotificationCenter].delegate = self;

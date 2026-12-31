@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { apiPost } from '../../shared/api';
 import { friendlyLink, friendlyOS, isDesktopPeer } from '../../shared/format';
 import type { AgentState, MeshPeer, PanelTab, RemoteDeskSessionInfo } from '../../shared/types';
+import { RemotePolicy } from '../components/RemoteSecurity';
 import { OsIcon } from '../components/Icons';
 import { isSelfRemoteTarget } from '../invite';
 import { FeatureSetup } from '../components/ProfileGate';
@@ -66,14 +67,20 @@ export function RemotePage({
   const isStopping = !!(r.stopping || hostRemotePending === 'stopping');
   const isBusy = !!(r.downloading || isStarting || isStopping);
   const switchOn = isStarting ? true : isStopping ? false : !!r.running;
-  const incomingCnt = r.running && r.activeSessions ? r.activeSessions : 0;
+  const mode = s.remoteSecurity?.mode;
+  const assist = r.running && mode === 'assist';
+  const unattended = mode === 'unattended';
+  useEffect(() => {
+    if (!assist) setShowTempCode(false);
+  }, [assist]);
+  const incomingCnt = s.remoteSecurity?.active ?? r.activeSessions ?? 0;
 
   let statusPillCls = 'pill pill-gray';
   let statusPillText: React.ReactNode = '未开启';
   let hostSub =
     r.lastError
       ? `上次开启失败：${r.lastError}`
-      : '开启后，向信任的人提供本机设备 ID 和临时验证码，即可邀请对方远程协助。';
+      : '开启临时协助后，每次连接都需要本机确认。';
 
   if (!r.supported) {
     statusPillText = '暂不支持被控';
@@ -95,7 +102,7 @@ export function RemotePage({
         正在开启…
       </>
     );
-    hostSub = '正在后台静默启动远程桌面服务，通常需要 1～3 秒…';
+    hostSub = '正在启动远程桌面服务，通常需要 1～3 秒…';
   } else if (isStopping) {
     statusPillCls = 'pill pill-amber';
     statusPillText = (
@@ -116,9 +123,11 @@ export function RemotePage({
   } else if (r.running) {
     statusPillCls = r.publicReady ? 'pill pill-green' : r.publicLastError ? 'pill pill-amber' : 'pill pill-blue';
     statusPillText = r.publicReady ? '中转已连接' : r.publicLastError ? '中转未连接' : '中转连接中';
-    hostSub = r.publicReady
-      ? '将本机设备 ID 和临时验证码发给信任的人。对方使用同一中转即可连接，无需组网。'
-      : r.publicLastError || '正在连接中转服务器，连接后可通过设备 ID 接受远程协助。';
+    if (!r.publicReady) hostSub = r.publicLastError || '正在连接中转服务器，连接后可通过设备 ID 接受远程协助。';
+    else if (assist) hostSub = '只向信任的人提供本机设备 ID 和验证码。';
+    else if (mode === 'trusted') hostSub = '请从同账号桌面客户端发起连接。';
+    else if (unattended) hostSub = '仅可信设备可凭永久安全密码连接。';
+    else hostSub = '当前未开放远程访问。';
   }
 
   const missingPerms: string[] = [];
@@ -152,17 +161,6 @@ export function RemotePage({
     }
   }
 
-  async function toggleSameAcctNoCode() {
-    const next = !r.sameAccountNoCode;
-    try {
-      await apiPost('/api/action', { action: 'setRemotePolicy', sameAccountNoCode: next });
-      onToast(next ? '已开启同账号设备免密直连' : '已开启全设备验证码保护');
-      setTimeout(onRefresh, 250);
-    } catch (e) {
-      onToast(e instanceof Error ? e.message : '设置失败', true);
-    }
-  }
-
   async function updateRotatePolicy(val: string) {
     try {
       await apiPost('/api/action', { action: 'setRemotePolicy', rotatePolicy: val });
@@ -170,16 +168,6 @@ export function RemotePage({
       setTimeout(onRefresh, 250);
     } catch (e) {
       onToast(e instanceof Error ? e.message : '设置失败', true);
-    }
-  }
-
-  async function kickSessions() {
-    try {
-      await apiPost('/api/action', { action: 'kickRemoteSessions' });
-      onToast('已立即断开当前远程控制会话');
-      setTimeout(onRefresh, 300);
-    } catch (e) {
-      onToast(e instanceof Error ? e.message : '断开失败', true);
     }
   }
 
@@ -242,30 +230,16 @@ export function RemotePage({
               role="switch"
               aria-label="允许被远程控制"
               aria-checked={switchOn}
-              disabled={isBusy || !r.supported}
+              disabled={isBusy || !r.supported || (!r.running && !s.remoteSecurity)}
               onClick={onToggleHostRemote}
             />
           </div>
         </div>
 
-        {incomingCnt > 0 ? (
-          <div className="controlled-banner">
-            <div className="controlled-banner-left">
-              <span className="controlled-tag">
-                <span className="controlled-dot" />
-                <span>被控中</span>
-              </span>
-              <span className="controlled-sep" />
-              <span className="controlled-sub">
-                本机当前正被远程控制 · {incomingCnt} 个活跃会话
-                {r.sessionPeers?.length ? `（${r.sessionPeers.join('、')}）` : ''}
-              </span>
-            </div>
-            <button className="btn btn-sm" type="button" onClick={kickSessions}>
-              断开所有远控
-            </button>
-          </div>
-        ) : null}
+        {s.remoteSecurity && r.supported && (
+          <RemotePolicy security={s.remoteSecurity} localOnly={!!s.profiles?.localOnly} busy={isBusy} running={!!r.running}
+            onToast={onToast} onRefresh={onRefresh} />
+        )}
 
         {r.running ? (
           <div className="code-panel">
@@ -285,47 +259,54 @@ export function RemotePage({
                 <div className="code-box-foot"><span>固定设备识别码</span></div>
               </div>
 
-              <div className="code-box">
-                <div className="code-box-head">
-                  <span>临时验证码</span>
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    <button type="button" className="link-btn" onClick={() => setShowTempCode((v) => !v)}>
-                      {showTempCode ? '隐藏' : '显示'}
-                    </button>
-                    <button type="button" className="link-btn" onClick={rotateTempCode}>
-                      刷新
+              {!assist ? (
+                <div className="code-box">
+                  <div className="code-box-head">连接方式</div>
+                  <b>{unattended ? '可信设备签名 + 永久安全密码' : mode === 'trusted' ? '同账号桌面客户端签名验证' : '未开放访问'}</b>
+                </div>
+              ) : (
+                <div className="code-box">
+                  <div className="code-box-head">
+                    <span>临时验证码</span>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <button type="button" className="link-btn" onClick={() => setShowTempCode((v) => !v)}>
+                        {showTempCode ? '隐藏' : '显示'}
+                      </button>
+                      <button type="button" className="link-btn" onClick={rotateTempCode}>
+                        刷新
+                      </button>
+                    </div>
+                  </div>
+                  <div className="code-box-val selectable">{showTempCode ? r.tempCode || '------' : '••••••'}</div>
+                  <div className="code-box-foot">
+                    <span>
+                      {(r.tempRotatePolicy || 'afteruse') === 'afteruse'
+                        ? '用后自动重置新码'
+                        : r.tempRotatePolicy === 'hourly'
+                          ? '每小时自动重置新码'
+                          : r.tempRotatePolicy === 'onstart'
+                            ? '每次开启被控时重置'
+                            : '手动刷新前持续有效'}
+                    </span>
+                    <button
+                      type="button"
+                      className="link-btn"
+                      onClick={() => {
+                        if (!r.tempCode) {
+                          onToast('请先开启本机远程被控', true);
+                          return;
+                        }
+                        onCopyText(
+                          `灵域 · CloudRealm 远程协助\n设备 ID：${r.deviceCode || ''}\n临时验证码：${r.tempCode}`,
+                          '已复制设备 ID 与临时验证码',
+                        );
+                      }}
+                    >
+                      一键复制
                     </button>
                   </div>
                 </div>
-                <div className="code-box-val selectable">{showTempCode ? r.tempCode || '------' : '••••••'}</div>
-                <div className="code-box-foot">
-                  <span>
-                    {(r.tempRotatePolicy || 'afteruse') === 'afteruse'
-                      ? '用后自动重置新码'
-                      : r.tempRotatePolicy === 'hourly'
-                        ? '每小时自动重置新码'
-                        : r.tempRotatePolicy === 'onstart'
-                          ? '每次开启被控时重置'
-                          : '手动刷新前持续有效'}
-                  </span>
-                  <button
-                    type="button"
-                    className="link-btn"
-                    onClick={() => {
-                      if (!r.tempCode) {
-                        onToast('请先开启本机远程被控', true);
-                        return;
-                      }
-                      onCopyText(
-                        `灵域 · CloudRealm 远程协助\n设备 ID：${r.deviceCode || ''}\n临时验证码：${r.tempCode}`,
-                        '已复制设备 ID 与临时验证码',
-                      );
-                    }}
-                  >
-                    一键复制
-                  </button>
-                </div>
-              </div>
+              )}
 
               <div className="code-box">
                 <div className="code-box-head">
@@ -336,6 +317,7 @@ export function RemotePage({
                     style={{ transform: 'scale(0.84)' }}
                     role="switch"
                     aria-checked={!!r.permEnabled}
+                    disabled={unattended}
                     aria-label="永久安全密码"
                     onClick={togglePermPass}
                   />
@@ -344,7 +326,7 @@ export function RemotePage({
                   {r.permEnabled ? '已启用（••••••）' : r.hasPermPassword ? '已暂停' : '未设置'}
                 </div>
                 <div className="code-box-foot">
-                  <span>无人值守远程专用</span>
+                  <span>{unattended ? '切换模式后可停用' : '无人值守必需'}</span>
                   <button type="button" className="link-btn" onClick={onOpenPermPassModal}>
                     设置 / 修改
                   </button>
@@ -352,45 +334,30 @@ export function RemotePage({
               </div>
             </div>
 
-            <div className="code-policy-row">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                <span>临时码刷新</span>
-                <div className="seg-tabs">
-                  {([
-                    ['afteruse', '用后重置'],
-                    ['hourly', '每小时'],
-                    ['onstart', '每次开启'],
-                    ['manual', '手动'],
-                  ] as const).map(([val, label]) => (
-                    <button
-                      key={val}
-                      type="button"
-                      className={`seg-btn${(r.tempRotatePolicy || 'afteruse') === val ? ' active' : ''}`}
-                      onClick={() => updateRotatePolicy(val)}
-                    >
-                      {label}
-                    </button>
-                  ))}
+            {assist && (
+              <div className="code-policy-row">
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <span>临时码刷新</span>
+                  <div className="seg-tabs">
+                    {([
+                      ['afteruse', '用后重置'],
+                      ['hourly', '每小时'],
+                      ['onstart', '每次开启'],
+                      ['manual', '手动'],
+                    ] as const).map(([val, label]) => (
+                      <button
+                        key={val}
+                        type="button"
+                        className={`seg-btn${(r.tempRotatePolicy || 'afteruse') === val ? ' active' : ''}`}
+                        onClick={() => updateRotatePolicy(val)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
-              {!s.profiles?.localOnly ? (
-                <div
-                  style={{ display: 'flex', alignItems: 'center', gap: 8 }}
-                  data-tip="允许通过同一账号验证的设备直接连接，无需输入临时验证码。"
-                >
-                  <span>同账号设备免密直连</span>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-label="同账号设备免密直连"
-                    aria-checked={!!r.sameAccountNoCode}
-                    className={`switch${r.sameAccountNoCode ? ' on' : ''}`}
-                    style={{ transform: 'scale(0.88)' }}
-                    onClick={toggleSameAcctNoCode}
-                  />
-                </div>
-              ) : null}
-            </div>
+            )}
           </div>
         ) : null}
 
@@ -452,7 +419,7 @@ export function RemotePage({
           </div>
           <div className="empty-title">用设备 ID 连接另一台电脑</div>
           <div className="empty-sub">
-            请对方使用同一中转并开启「允许被远程控制」，然后输入对方的设备 ID 和验证码。开启组网后，还可以在这里查看专网设备。
+            请对方使用同一中转并开启「允许被远程控制」。输入对方设备 ID，按对方的被控模式完成验证。
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
             <button type="button" className="btn btn-primary" onClick={onOpenConnectModal}>
@@ -482,7 +449,7 @@ export function RemotePage({
           <div className="empty-sub">
             {allPeers.length > 0
               ? `当前专网内有 ${allPeers.length} 台服务器/路由节点，可在「异地组网」页面查看与复制内网 IP。`
-              : '让另一台电脑加入同一专网，或点击「连接码」输入对方的设备 ID 和验证码。'}
+              : '让另一台电脑加入同一专网，或点击「连接码」输入对方的设备 ID。'}
           </div>
           <button
             type="button"
@@ -539,7 +506,7 @@ export function RemotePage({
                       {busy ? '正在连接…' : '进入桌面'}
                     </button>
                   ) : (
-                    <button type="button" className="btn btn-sm" onClick={onOpenConnectModal} data-tip="未获取到该设备的 ID，请输入对方提供的设备 ID 和验证码">
+                    <button type="button" className="btn btn-sm" onClick={onOpenConnectModal} data-tip="未获取到该设备的 ID，请输入对方提供的设备 ID">
                       输入连接码
                     </button>
                   )}

@@ -32,6 +32,7 @@ void sr_mac_inject_unicode(const char *utf8);
 void sr_mac_release_all_inputs(void);
 char *sr_mac_get_clipboard(void);
 void sr_mac_set_clipboard(const char *utf8);
+int sr_mac_can_lock(void);
 int sr_mac_lock_screen(void);
 int sr_mac_set_host_muted(int muted, int restoreSaved);
 */
@@ -420,6 +421,8 @@ func (d *darwinRemoteDriver) GetClipboard() string {
 func (d *darwinRemoteDriver) SetClipboard(text string) {
 	writeLocalSystemClipboard(text)
 }
+
+func (d *darwinRemoteDriver) CanLockScreen() bool { return C.sr_mac_can_lock() != 0 }
 
 func (d *darwinRemoteDriver) LockScreen() error {
 	if rc := C.sr_mac_lock_screen(); rc != 0 {

@@ -102,7 +102,7 @@ export function SetupOverview({ onImport, onSignIn, onSelectTab, onOpenSelfHoste
       action: protectedExit ? '查看保护' : active ? '设置出口' : needsAccountProfile ? '查看订阅' : '编辑规则',
       click: () => onSelectTab(needsAccountProfile ? 'nodes' : 'security'), ready: protectedExit },
     { kind: 'remote', detail: remote
-      ? `${shortHostOfURL(p.customRemoteRelayUrl) || '中转已配置'} · ${remoteStatus(s.remote)}`
+      ? `${shortHostOfURL(p.customRemoteRelayUrl) || '中转已配置'} · ${remoteStatus(s.remote, s.remoteSecurity?.active)}`
       : '两端使用同一个远程中转，通过设备 ID 连接',
       action: remote ? '进入远程' : '配置中转', click: remote ? () => onSelectTab('remote') : onOpenSelfHostedRemote, ready: remote },
     { kind: 'mesh', detail: mesh

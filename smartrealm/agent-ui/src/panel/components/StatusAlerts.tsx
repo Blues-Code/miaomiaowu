@@ -26,7 +26,7 @@ const INSTANT_ACTIONS = new Set([
 /** 需要用户知道的状态：正在被控、远程窗口在后台、执行中的任务。 */
 export function activeAlerts({ state, stageOpen, localRemoteSessionCount, onSelectTab, onOpenLogsTasks, onResumeRemote }: StatusAlertsProps) {
   const s = state || {};
-  const incoming = s.remote?.activeSessions || 0;
+  const incoming = s.remoteSecurity?.active ?? s.remote?.activeSessions ?? 0;
   const live = s.remoteSessions?.length || localRemoteSessionCount;
   const task = (s.tasks || []).find((t) => t.status === 'running' && !INSTANT_ACTIONS.has(t.action || ''));
 
@@ -42,7 +42,7 @@ export function activeAlerts({ state, stageOpen, localRemoteSessionCount, onSele
     },
     {
       key: 'controlled',
-      show: incoming > 0,
+      show: !s.remoteSecurity && incoming > 0,
       cls: 'pill-controlled',
       text: `正在被远程控制${incoming > 1 ? ` (${incoming})` : ''}`,
       tip: '本机正被远程控制，点击查看或立即断开',
