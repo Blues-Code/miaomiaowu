@@ -62,6 +62,7 @@ var (
 	codecAPIAVEncCommonMeanBitrat = winGUID{0xf7222374, 0x2144, 0x4815, [8]byte{0xb5, 0x50, 0xa3, 0x7f, 0x8e, 0x12, 0xee, 0x52}}
 	codecAPIAVEncForceKeyFrame    = winGUID{0x398c1b98, 0x8353, 0x475a, [8]byte{0x9e, 0xf2, 0x8f, 0x26, 0x5d, 0x26, 0x03, 0x45}}
 	codecAPIAVEncMPVGOPSize       = winGUID{0x95f31b26, 0x95a4, 0x41aa, [8]byte{0x93, 0x03, 0x24, 0x6a, 0x7f, 0xc6, 0xee, 0xf1}}
+	codecAPIAVEncBPictureCount    = winGUID{0x8d390aac, 0xdc5c, 0x4200, [8]byte{0xb5, 0x7f, 0x81, 0x4d, 0x04, 0xba, 0xba, 0xb2}}
 	codecAPIAVEncH264CABACEnable  = winGUID{0xee6cad62, 0xd305, 0x4248, [8]byte{0xa5, 0x0e, 0xe1, 0xb2, 0x55, 0xf7, 0xca, 0xf8}}
 )
 
@@ -405,6 +406,9 @@ func configureWinMFTransform(mft, act uintptr, isHEVC, tryHardware bool, outSubt
 		mfSetCodecAPIUI4(capi, &codecAPIAVEncCommonMeanBitrat, bitrateBps)
 		// 周期关键帧只做兜底（10 秒一次），其余关键帧由 PLI/FIR 按需触发。
 		mfSetCodecAPIUI4(capi, &codecAPIAVEncMPVGOPSize, uint32(remoteGOPFrames(fps)))
+		// 必须关掉 B 帧：它要等后面的画面才能编码，低延迟模式也不会自动关。
+		// Intel 核显的 H.265 默认开着，会一直压住约 4 帧，画面晚到约 0.1 秒；WebRTC 实时传输也不使用 B 帧。
+		mfSetCodecAPIUI4(capi, &codecAPIAVEncBPictureCount, 0)
 		if !isHEVC {
 			mfSetCodecAPIBool(capi, &codecAPIAVEncH264CABACEnable, true)
 		}
