@@ -913,6 +913,7 @@ func (m *CoreManager) DeleteCustomProfile(ctx context.Context, id string) error 
 	}
 	m.mu.Unlock()
 	_ = os.Remove(m.customRawYAMLPath(id))
+	_ = os.Remove(m.ruleNotesPath(id))
 	_ = saveConfig(m.cfgPath, m.cfg)
 
 	if wasActive {

@@ -41,14 +41,23 @@ rules:
 		}
 		return f.Lanes["direct"]
 	}
+	roundTrip := func(size int) {
+		t.Helper()
+		buf := make([]byte, size)
+		if _, err := c.Write(buf); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.ReadFull(c, buf); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// SOCKS 应答可能早于内核登记连接。先在同一连接上完成一次回显，再取计数基线。
+	roundTrip(1)
 	cm.sampleLanes(context.Background(), &s)
-	buf := make([]byte, 24*1024)
-	if _, err = c.Write(buf); err != nil {
-		t.Fatal(err)
+	if len(s.previous) != 1 {
+		t.Fatalf("基线应包含一条直连，实际 %d 条", len(s.previous))
 	}
-	if _, err = io.ReadFull(c, buf); err != nil {
-		t.Fatal(err)
-	}
+	roundTrip(24 * 1024)
 	if d := read(); d.Up == 0 || d.Down == 0 || len(d.Sources) != 1 || d.Connections != 1 {
 		t.Fatalf("传输：%+v", d)
 	} else {

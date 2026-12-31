@@ -292,6 +292,13 @@ func (m *CoreManager) PrepareCoreUpdate(ctx context.Context, manual bool) error 
 }
 
 func (m *CoreManager) prepareCoreUpdateLocked(ctx context.Context, manual bool) (err error) {
+	bases := coreUpdateBases(m.cfg.updateOrigins())
+	if len(bases) == 0 {
+		return errNoUpdateSource
+	}
+	if !manual && m.cfg.LocalOnly && !m.localAutoCheck() {
+		return nil
+	}
 	assets := m.coreAssets()
 	for _, a := range assets {
 		if _, serr := os.Stat(a.path); serr != nil {
@@ -327,7 +334,7 @@ func (m *CoreManager) prepareCoreUpdateLocked(ctx context.Context, manual bool) 
 	if !manual {
 		client.Transport = slowTransport{client.Transport, coreBackgroundBytesPerSec}
 	}
-	sm, err := m.fetchCoreManifest(ctx, client)
+	sm, err := m.fetchCoreManifestFromBases(ctx, client, bases)
 	if err != nil {
 		return err
 	}
@@ -560,10 +567,9 @@ func (m *CoreManager) ApplyCoreUpdate(ctx context.Context) (string, error) {
 	return m.coreUpd.Version, nil
 }
 
-// StartCoreUpdateLoop prepares new engine releases in the background. It never restarts the engine by itself.
-func (m *CoreManager) StartCoreUpdateLoop(ctx context.Context) {
+// startCoreUpdateLoop prepares new engine releases in the background. It never restarts the engine by itself.
+func (m *CoreManager) startCoreUpdateLoop(ctx context.Context) {
 	go func() {
-		m.refreshCoreVersion()
 		wait := coreUpdateFirstDelay
 		for {
 			select {
@@ -572,11 +578,14 @@ func (m *CoreManager) StartCoreUpdateLoop(ctx context.Context) {
 			case <-time.After(wait):
 			}
 			wait = coreUpdateInterval
-			if !m.IsInstalled() || !m.cfg.ManagedEnabled {
+			if !m.IsInstalled() || (!m.cfg.LocalOnly && !m.cfg.ManagedEnabled) {
 				wait = coreUpdateRetry
 				continue
 			}
 			if err := m.PrepareCoreUpdate(ctx, false); err != nil {
+				if ctx.Err() != nil {
+					return
+				}
 				log.Printf("core: background update check: %v", err)
 				wait = coreUpdateRetry
 			}

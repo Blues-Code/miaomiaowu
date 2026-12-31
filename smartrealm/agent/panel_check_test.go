@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -45,9 +46,12 @@ func TestCheckCoreUpdateWaitsForResult(t *testing.T) {
 func TestPanelExposesCheckResults(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	var offline atomic.Bool
 	panelURL, stop := startLocalPanelServer(ctx, cancel, "https://example.invalid", trayCallbacks{
 		OnCheckCoreUpdate:  func() error { return errors.New("签名不符") },
 		GetUpdateCheckedAt: func() int64 { return 1700000000 },
+		GetUpdateSettings:  func() (bool, bool) { return !offline.Load(), false },
+		OnCheckUpdate:      func() (string, bool, error) { return "", false, errors.New("无法获取清单") },
 	})
 	defer stop()
 	u, err := url.Parse(panelURL)
@@ -78,13 +82,26 @@ func TestPanelExposesCheckResults(t *testing.T) {
 	if _, out := do(http.MethodGet, "/api/security/routing", ""); len(out["riskDomains"].([]any)) != len(builtinRiskTelemetrySuffixes) {
 		t.Errorf("风控域名不完整：%v", out["riskDomains"])
 	}
+	if code, out := do(http.MethodPost, "/api/action", `{"action":"checkUpdate"}`); code != http.StatusBadGateway || out["error"] != "无法获取清单" {
+		t.Errorf("实际检查失败不能当成已是最新：%d %v", code, out)
+	}
+	offline.Store(true)
+	if _, out := do(http.MethodGet, "/api/state", ""); out["updateSourceConfigured"] != false || out["localAutoCheck"] != false {
+		t.Error("没有明确标示未配置发布源")
+	}
+	for _, body := range []string{`{"action":"checkUpdate"}`, `{"action":"checkCoreUpdate","wait":true}`} {
+		code, out := do(http.MethodPost, "/api/action", body)
+		if code != http.StatusOK || out["skipped"] != "noSource" || out["current"] != "v"+agentVersion || out["updateAvailable"] != nil {
+			t.Errorf("未配置应明确跳过，既不报错也不判断最新：%d %v", code, out)
+		}
+	}
 }
 
 func TestPanelOfflineHistoryAndGeoComparison(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	panelURL, stop := startLocalPanelServer(ctx, cancel, "https://example.invalid", trayCallbacks{
-		GetReleaseNotes: func(bool) ([]releaseNoteEntry, string) {
+		GetReleaseNotes: func() ([]releaseNoteEntry, string) {
 			t.Error("本机历史不应请求远端")
 			return nil, ""
 		},

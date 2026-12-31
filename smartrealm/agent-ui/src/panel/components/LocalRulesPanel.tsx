@@ -3,6 +3,7 @@ import { apiGet, apiPost } from '../../shared/api';
 import type { AppCandidate, BuiltinDomainGroup, LocalRule, ProfilesSnapshot, RoutingSplitConfig } from '../../shared/types';
 import { RISK_GROUP_ID, RULE_KINDS, kindLabel, moveRule, patchRule, targetOptions, toggleGroup } from '../pages/localRules';
 import { CustomSelect } from './CustomSelect';
+import { NOTE_LIMIT, RuleNote } from './RuleNote';
 
 interface LocalRulesPanelProps {
   profiles?: ProfilesSnapshot;
@@ -21,7 +22,7 @@ interface RoutingReply {
 /**
  * 自定义规则：对任何订阅都能用，只存在本机，断网也能改。
  *
- * 每次改动都把整份规则发给客户端，由客户端检查并让内核试过后才生效；失败时界面保持原样并就地显示原因，
+ * 改动路由时把整份规则发给客户端，由客户端检查并让内核试过后才生效；失败时界面保持原样并就地显示原因，
  * 所以这里不先改界面再等结果。
  */
 export function LocalRulesPanel({ profiles, onToast, onSaved }: LocalRulesPanelProps) {
@@ -30,6 +31,7 @@ export function LocalRulesPanel({ profiles, onToast, onSaved }: LocalRulesPanelP
   const [err, setErr] = useState('');
   const [kind, setKind] = useState<LocalRule['kind']>('domain');
   const [value, setValue] = useState('');
+  const [note, setNote] = useState('');
   const [target, setTarget] = useState<LocalRule['target']>('direct');
   /** 正在确认关闭的内置名单 */
   const [closing, setClosing] = useState('');
@@ -80,7 +82,10 @@ export function LocalRulesPanel({ profiles, onToast, onSaved }: LocalRulesPanelP
   const add = async () => {
     if (!value.trim()) return;
     // 新规则放最前面：后加的通常是更具体的例外。
-    if (await save([{ kind, value: value.trim(), target }, ...rules], off, '规则已生效')) setValue('');
+    if (await save([{ kind, value: value.trim(), target, note: note.trim() }, ...rules], off, '规则已生效')) {
+      setValue('');
+      setNote('');
+    }
   };
 
   const flipGroup = async (id: string) => {
@@ -116,6 +121,8 @@ export function LocalRulesPanel({ profiles, onToast, onSaved }: LocalRulesPanelP
             </option>
           ))}
         </datalist>
+        <input className="field-input lr-add-note" value={note} maxLength={NOTE_LIMIT}
+          aria-label="新规则备注" placeholder="备注（选填）" onChange={e => setNote(e.target.value)} disabled={busy} />
         <CustomSelect className="lr-target" ariaLabel="去向" value={target} options={targets} onChange={(v) => setTarget(v as LocalRule['target'])} disabled={busy} align="right" />
         <button type="submit" className="btn btn-primary lr-submit" disabled={busy || !value.trim()}>
           {busy ? '正在应用…' : '添加'}
@@ -135,9 +142,17 @@ export function LocalRulesPanel({ profiles, onToast, onSaved }: LocalRulesPanelP
             <li key={r.id || `${r.kind}:${r.value}`} className={`lr-row t-${r.target}${r.disabled ? ' off' : ''}`}>
               <span className="lr-no">{i + 1}</span>
               <span className="lr-kind-tag">{kindLabel(r.kind)}</span>
-              <span className="lr-text" title={r.value}>
-                {r.value}
+              <span className="lr-match">
+                <span className="lr-text" title={r.value}>{r.value}</span>
+                {r.note && <span className="lr-note" title={r.note}>{r.note}</span>}
               </span>
+              {r.id && <RuleNote ruleId={r.id} label={`${kindLabel(r.kind)} · ${r.value}`} note={r.note} disabled={busy}
+                onSaved={text => {
+                  setData(prev => prev?.config ? {
+                    ...prev, config: { ...prev.config, localRules: prev.config.localRules?.map(rule => rule.id === r.id ? { ...rule, note: text } : rule) },
+                  } : prev);
+                  onToast(text ? '备注已保存' : '备注已删除');
+                }} />}
               <CustomSelect
                 className="lr-target"
                 ariaLabel={`${r.value} 的去向`}
@@ -154,7 +169,7 @@ export function LocalRulesPanel({ profiles, onToast, onSaved }: LocalRulesPanelP
                 <button type="button" className="lr-op" aria-label="下移" disabled={busy || i === rules.length - 1} onClick={() => void save(moveRule(rules, i, 1), off, '顺序已更新')}>
                   ↓
                 </button>
-                <button type="button" className="lr-op danger" aria-label="删除" disabled={busy} onClick={() => void save(rules.filter((_, k) => k !== i), off, '规则已删除')}>
+                <button type="button" className="lr-op danger" aria-label="删除规则" data-tip="删除整条规则" disabled={busy} onClick={() => void save(rules.filter((_, k) => k !== i), off, '规则已删除')}>
                   ×
                 </button>
               </span>

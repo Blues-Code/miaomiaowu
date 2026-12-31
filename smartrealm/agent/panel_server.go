@@ -140,6 +140,8 @@ type trayState struct {
 	Online            bool               `json:"online"`
 	Version         string             `json:"version"`
 	LatestVersion   string             `json:"latestVersion,omitempty"`
+	UpdateSourceConfigured bool        `json:"updateSourceConfigured"`
+	LocalAutoCheck  bool               `json:"localAutoCheck"`
 	UpdateAvailable bool               `json:"updateAvailable,omitempty"`
 	UpdateCheckedAt int64              `json:"updateCheckedAt,omitempty"` // 最近一次成功向服务器核对客户端版本的时间
 	Upgrade         trayUpgradeState   `json:"upgrade"`
@@ -211,6 +213,8 @@ type trayCallbacks struct {
 	OnImportSettings       func(ctx context.Context, raw []byte) (SettingsImportResult, error)
 	OnDeleteLocalNode      func(ctx context.Context, name string) error
 	OnSetLocalRules        func(ctx context.Context, rules []LocalRule, off []string) error
+	GetSubscriptionRules   func() (subscriptionRuleList, error)
+	OnSetRuleNote          func(profileID, ruleID, note string) error
 	GetRoutingDomestic func() (enabled bool, guardDomains []string) // 国内直连开关，以及固定出口名单里的国内域名
 	OnFetchIPPure          func(ctx context.Context, refresh bool) IPPureResult
 	GetCheckupStore        func() CheckupStoreResponse
@@ -288,7 +292,9 @@ type trayCallbacks struct {
 	GetLatestVersion       func() string
 	GetUpdateCheckedAt     func() int64
 	GetUpgradeState        func() trayUpgradeState
-	GetReleaseNotes        func(forceRefresh bool) ([]releaseNoteEntry, string)
+	GetReleaseNotes        func() ([]releaseNoteEntry, string)
+	GetUpdateSettings      func() (configured bool, localAutoCheck bool)
+	OnSetLocalAutoCheck    func(enabled bool) error
 	OnCheckUpdate          func() (latest string, hasUpdate bool, err error)
 	OnApplyUpdate          func() error
 	OnConfirmInstallUpdate func() error
@@ -1407,6 +1413,13 @@ func snapshotTrayState() trayState {
 	return st
 }
 
+func (cb trayCallbacks) updateSettings() (configured, localAutoCheck bool) {
+	if cb.GetUpdateSettings != nil {
+		return cb.GetUpdateSettings()
+	}
+	return cb.OnCheckUpdate != nil || cb.OnCheckCoreUpdate != nil, false
+}
+
 func (cb trayCallbacks) webConsoleOrigin(serverURL string) string {
 	base := strings.TrimSpace(serverURL)
 	if base == "" {
@@ -2250,6 +2263,7 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		st := snapshotTrayState()
 		st.DefaultLoginAvailable = cb.DefaultLoginAvailable
 		st.WebConsoleAvailable = cb.webConsoleOrigin(serverURL) != ""
+		st.UpdateSourceConfigured, st.LocalAutoCheck = cb.updateSettings()
 		if cb.NeedsEnroll != nil {
 			st.NeedsEnroll = cb.NeedsEnroll()
 		}
@@ -2286,7 +2300,7 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			st.Theme = cb.GetTheme()
 		}
 		if cb.GetAtmosphere != nil {
-			if a := cb.GetAtmosphere(); a != nil && a.valid() {
+			if a := cb.GetAtmosphere(); a != nil && a.Enabled != nil {
 				st.Atmosphere = a
 			}
 		}
@@ -2386,11 +2400,21 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
-		force := r.URL.Query().Get("refresh") == "1"
+		// 默认只读已验签的缓存和内置日志。只有用户明确刷新时才去发布站。
+		local := r.URL.Query().Get("local") == "1"
+		configured, _ := cb.updateSettings()
+		if !local && configured && r.URL.Query().Get("refresh") == "1" && cb.OnCheckUpdate != nil {
+			if _, _, err := cb.OnCheckUpdate(); err != nil {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadGateway)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+		}
 		var list []releaseNoteEntry
 		source := "embedded"
-		if cb.GetReleaseNotes != nil && r.URL.Query().Get("local") != "1" {
-			list, source = cb.GetReleaseNotes(force)
+		if cb.GetReleaseNotes != nil && !local {
+			list, source = cb.GetReleaseNotes()
 		} else {
 			list = getEmbeddedReleaseNotes()
 		}
@@ -3125,6 +3149,47 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		_ = json.NewEncoder(w).Encode(out)
 	})
 
+	// 大订阅可能有上万条规则，只有打开「订阅规则」时才读原文。
+	mux.HandleFunc("/api/subscription-rules", func(w http.ResponseWriter, r *http.Request) {
+		if !checkTok(r) || r.Method != http.MethodGet || cb.GetSubscriptionRules == nil {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		list, err := cb.GetSubscriptionRules()
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(list)
+	})
+
+	mux.HandleFunc("/api/rule-note", func(w http.ResponseWriter, r *http.Request) {
+		if !checkTok(r) || r.Method != http.MethodPost || cb.OnSetRuleNote == nil {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		var req struct {
+			ProfileID string  `json:"profileId"` // 自定义规则不属于某一份订阅
+			RuleID    string  `json:"ruleId"`
+			Note      *string `json:"note"` // 空字符串删除；缺失不能当作删除
+		}
+		err := errors.New("请指定规则和备注")
+		if json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req) == nil && req.RuleID != "" && req.Note != nil {
+			err = cb.OnSetRuleNote(req.ProfileID, req.RuleID, *req.Note)
+		}
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]bool{"ok": true})
+	})
+
 	// 用户自己写的规则和内置名单开关。当前内容由 /api/security/routing 一起返回，见 local_rules.go。
 	mux.HandleFunc("/api/local-rules", func(w http.ResponseWriter, r *http.Request) {
 		if !checkTok(r) || r.Method != http.MethodPost {
@@ -3467,6 +3532,13 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
+		if req.Action == "checkUpdate" || req.Action == "checkCoreUpdate" {
+			if configured, _ := cb.updateSettings(); !configured {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "current": "v" + agentVersion, "skipped": "noSource"})
+				return
+			}
+		}
 		switch req.Action {
 		case "measure":
 			if cb.OnMeasure != nil {
@@ -3540,14 +3612,6 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "killed": res.Killed, "failed": res.Failed, "conflicts": res.Conflicts})
 			return
-		case "openWeatherSource":
-			// 只打开固定的署名页，不向外部网站传递城市、面板地址或访问令牌。
-			if err := openURLInBrowser("https://open-meteo.com/en/licence"); err != nil {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusInternalServerError)
-				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
-				return
-			}
 		case "open":
 			if err := cb.openWebConsole(serverURL, req.Path); err != nil {
 				w.Header().Set("Content-Type", "application/json")
@@ -3746,14 +3810,14 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			}
 		case "setAtmosphere":
 			w.Header().Set("Content-Type", "application/json")
-			if req.Atmosphere == nil || !req.Atmosphere.valid() {
+			if req.Atmosphere == nil || req.Atmosphere.Enabled == nil {
 				w.WriteHeader(http.StatusBadRequest)
-				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "背景设置无效"})
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "请选择是否开启飘雪"})
 				return
 			}
 			if cb.OnSetAtmosphere == nil || cb.OnSetAtmosphere(*req.Atmosphere) != nil {
 				w.WriteHeader(http.StatusInternalServerError)
-				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "无法保存背景设置，请重试"})
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "无法保存飘雪设置，请重试"})
 				return
 			}
 		case "setMeshMode":
@@ -3762,6 +3826,18 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 					cb.OnSetMeshMode(req.MeshMode)
 					refreshTrayIndicators()
 				}()
+			}
+		case "setLocalAutoCheck":
+			w.Header().Set("Content-Type", "application/json")
+			if cb.OnSetLocalAutoCheck == nil || req.Enabled == nil {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "请选择是否自动检查更新"})
+				return
+			}
+			if err := cb.OnSetLocalAutoCheck(*req.Enabled); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "无法保存自动检查设置，请重试"})
+				return
 			}
 		case "setAutoUpgrade":
 			if cb.OnSetAutoUpgrade != nil && req.Enabled != nil {

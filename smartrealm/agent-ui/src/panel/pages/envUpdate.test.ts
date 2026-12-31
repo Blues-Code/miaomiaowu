@@ -7,6 +7,36 @@ const base = { version: '2.7.1', updateCheckedAt: now, core: { coreInstalled: tr
 const app = (upgrade: UpgradeState, extra: Partial<AgentState> = {}) => appRow({ ...base, ...extra, upgrade });
 const core = (update: CoreUpdateStatus) => coreRow({ ...base, core: { ...base.core, update } });
 
+describe('发布源与账号分开', () => {
+  const local = { ...base, profiles: { localOnly: true }, updateSourceConfigured: true, localAutoCheck: false } as AgentState;
+  const offline = { ...local, updateSourceConfigured: false };
+
+  it('本地模式即使不开后台检查，也能手动检查、下载、确认安装', () => {
+    expect(envTile({ ...local, updateCheckedAt: 0 }, {}, false)).toMatchObject({ sub: '还没检查更新', action: '检查', opens: false });
+    expect(dataRow(local).button?.action).toBe('checkDataUpdate');
+    expect(envTile(local, {}, false).sub).toBe('内核待检查');
+    expect(appRow({ ...local, latestVersion: 'v2.9.0', updateAvailable: true }).button?.action).toBe('downloadApp');
+    expect(appRow({ ...local, upgrade: { readyToInstall: true } }).button?.action).toBe('installApp');
+    expect(envTile({ ...local, core: { coreInstalled: false } }, {}, false).sub).toBe('暂无可用更新');
+  });
+
+  it('没有发布源时只显示已安装的版本，不报错、不误报最新，也不提供联网检查按钮', () => {
+    const s = { ...offline, core: { coreInstalled: true, update: { version: 'v1.5', checkedAt: now, data: { version: 'a1b2c3d4' } } } };
+    expect(appRow(s)).toEqual({ title: '灵域客户端 v2.7.1', detail: '未配置更新源' });
+    expect(appRow({ ...s, updateAvailable: true, latestVersion: 'v2.9.0' }).button).toBeUndefined();
+    expect(coreRow(s)).toEqual({ title: '代理内核 v1.5', detail: '本机已安装' });
+    expect(dataRow(s)).toEqual({ title: '分流数据', detail: 'GeoSite a1b2c3d4' });
+    expect(envTile(s, {}, false)).toMatchObject({ sub: '未配置更新源', action: '查看', opens: true });
+    expect(envTile(s, { env: '异常' }, false).tone).toBe('amber');
+  });
+
+  it('没有发布源也保留已经准备好的更新', () => {
+    const s = { ...offline, core: { coreInstalled: true, update: { available: 'v2', data: { ready: true } } } };
+    expect(dataRow(s).button?.action).toBe('applyDataUpdate');
+    expect(coreRow(s).button?.action).toBe('openCoreUpdate');
+  });
+});
+
 describe('客户端一行', () => {
   it('没有更新时说明检查时间；没查成功过就不说“已是最新”', () => {
     expect(app({})).toMatchObject({ title: '灵域客户端 v2.7.1', detail: '刚刚检查', ok: '已是最新' });
@@ -194,6 +224,9 @@ describe('总览上的环境方块', () => {
     expect(tile({ core: latest, upgrade: { active: true, percent: 62 } as UpgradeState })).toMatchObject({ title: '正在更新 62%', action: '查看' });
     expect(tile({ core: latest }, { app: '超时' })).toMatchObject({ tone: 'amber', title: '需要看一下' });
     expect(tile({ updateAvailable: true, latestVersion: 'v9', core: latest })).toMatchObject({ title: '有新版本', sub: '客户端可更新', action: '更新' });
+    expect(tile({ core: latest, upgrade: { readyToInstall: true, targetVersion: 'v9' } })).toMatchObject({
+      title: '客户端待安装', sub: '已下载并校验', action: '查看', opens: true,
+    });
     expect(tile({ core: latest }, {}, true).title).toBe('正在检查');
   });
 });

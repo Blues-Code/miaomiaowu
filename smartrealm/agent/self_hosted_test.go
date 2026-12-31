@@ -109,7 +109,8 @@ func TestSelfHostedNeverContactsOfficial(t *testing.T) {
 		_ = cm.SyncSubscription(ctx, cfg.Server+"/sub/x")
 		_, _ = fetchSignedCoreManifest(ctx, http.DefaultClient, cm.coreDownloadBases(), 0)
 		_, _ = stageHotUpgrade(ctx, cfg, "v99.0.0")
-		getReleaseNotesSnapshot(ctx, cfg.Server, true)
+		feed := &releaseFeed{origins: cfg.updateOrigins()}
+		_, _, _ = feed.check(ctx)
 		mm := newMeshManager(path, cfg)
 		_, _, _ = mm.requestAuthKey(ctx)
 	}

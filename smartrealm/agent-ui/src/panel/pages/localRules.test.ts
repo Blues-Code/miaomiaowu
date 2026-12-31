@@ -21,6 +21,14 @@ describe('自定义规则', () => {
     expect(rules[0].disabled).toBeUndefined();
   });
 
+  it('调序、改去向和停用时，备注跟着匹配条件走', () => {
+    const noted = patchRule(rules, 0, { note: '仅在办公时使用' });
+    const next = patchRule(moveRule(noted, 0, 1), 1, { target: 'fast', disabled: true });
+    expect(next[0].note).toBeUndefined();
+    expect(next[1]).toMatchObject({ value: 'a.com', target: 'fast', disabled: true, note: '仅在办公时使用' });
+    expect(rules[0].note).toBeUndefined();
+  });
+
   it('没设家宽时说明走家宽会被拦截', () => {
     expect(label({ activeKind: 'custom' }, 'global', 'guard')).toContain('拦截');
     expect(label({ activeKind: 'custom' }, 'global', 'fast')).toBe('日常线路');

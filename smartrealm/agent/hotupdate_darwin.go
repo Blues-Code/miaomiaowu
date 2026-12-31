@@ -126,7 +126,7 @@ func stagePlatformSignedApp(ctx context.Context, origins []string, targetVersion
 		Active:        true,
 		TargetVersion: targetVersion,
 		Stage:         "testing",
-		Message:       "正在校验签名并运行新版本冒烟自检…",
+		Message:       "正在校验签名并测试新版客户端能否启动…",
 		BytesDone:     int64(len(tarBytes)),
 		BytesTotal:    int64(len(tarBytes)),
 		Percent:       95,

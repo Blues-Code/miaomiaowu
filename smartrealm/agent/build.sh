@@ -51,7 +51,7 @@ for t in "${targets[@]}"; do
   out_bin="$OUT/smartrealm-agent-${goos}-${goarch}${ext}"
   echo "Building $out_bin (CGO_ENABLED=$cgo) ..."
   CGO_ENABLED="$cgo" GOOS="$goos" GOARCH="$goarch" \
-    go build -trimpath -ldflags="$strip_flags $extra_ld -X main.expectedExit=${SR_TARGET_IP:-} -X main.cnEntryOrigin=${SR_CN_ENTRY_ORIGIN:-} -X main.siteOrigin=${SR_SITE_ORIGIN:-}" -o "$out_bin" .
+    go build -trimpath -ldflags="$strip_flags $extra_ld -X main.expectedExit=${SR_TARGET_IP:-} -X main.cnEntryOrigin=${SR_CN_ENTRY_ORIGIN:-} -X main.siteOrigin=${SR_SITE_ORIGIN:-} -X main.updateOrigin=${SR_UPDATE_ORIGIN:-}" -o "$out_bin" .
 done
 
 if [ -f "$DIR/releases.json" ]; then

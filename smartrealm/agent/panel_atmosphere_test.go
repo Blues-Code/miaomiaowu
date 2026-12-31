@@ -8,7 +8,6 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +18,7 @@ func TestPanelAtmosphere(t *testing.T) {
 	defer cancel()
 	var mu sync.Mutex
 	var saved *atmospherePrefs
+	var fail bool
 	panel, stop := startLocalPanelServer(ctx, cancel, "", trayCallbacks{
 		GetAtmosphere: func() *atmospherePrefs {
 			mu.Lock()
@@ -28,7 +28,7 @@ func TestPanelAtmosphere(t *testing.T) {
 		OnSetAtmosphere: func(p atmospherePrefs) error {
 			mu.Lock()
 			defer mu.Unlock()
-			if p.City == "写入失败" {
+			if fail {
 				return errors.New("disk error")
 			}
 			saved = &p
@@ -42,7 +42,7 @@ func TestPanelAtmosphere(t *testing.T) {
 	}
 	base := u.Scheme + "://" + u.Host
 	query := "?t=" + u.Query().Get("t")
-	post := func(p atmospherePrefs, want int) {
+	post := func(p any, want int) {
 		t.Helper()
 		data, _ := json.Marshal(map[string]any{"action": "setAtmosphere", "atmosphere": p})
 		resp, err := http.Post(base+"/api/action"+query, "application/json", strings.NewReader(string(data)))
@@ -55,35 +55,22 @@ func TestPanelAtmosphere(t *testing.T) {
 			t.Fatalf("%+v: got %d ok=%t, want %d", p, resp.StatusCode, out.OK, want)
 		}
 	}
-	p := atmospherePrefs{Enabled: true, City: "北京", Strength: 80}
-	post(p, 200)
-	p.Fixed = &fixedScene{Weather: "rain", Minute: 1439, Rise: 300, Set: 1040}
-	post(p, 200)
-	for _, alter := range []func(*atmospherePrefs){
-		func(p *atmospherePrefs) { p.Fixed.Minute++ },
-		func(p *atmospherePrefs) { p.Strength = -1 },
-		func(p *atmospherePrefs) { p.Strength = 101 },
-		func(p *atmospherePrefs) { p.Fixed.Weather = "other" },
-		func(p *atmospherePrefs) { p.Fixed.Set = p.Fixed.Rise },
-	} {
-		bad := p
-		scene := *p.Fixed
-		bad.Fixed = &scene
-		alter(&bad)
-		post(bad, 400)
-	}
-	fail := p
-	fail.City = "写入失败"
-	post(fail, 500)
+	post(map[string]any{"enabled": true, "city": "北京", "strength": 80}, 200)
+	post(map[string]bool{"enabled": false}, 200)
+	post(nil, 400)
+	post(map[string]any{}, 400)
+	post(map[string]any{"enabled": nil}, 400)
+	mu.Lock()
+	fail = true
+	mu.Unlock()
+	post(map[string]bool{"enabled": true}, 500)
 	res, err := http.Get(base + "/api/state" + query)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer res.Body.Close()
 	var state trayState
-	if err := json.NewDecoder(res.Body).Decode(&state); err != nil || state.Atmosphere == nil || !reflect.DeepEqual(*state.Atmosphere, p) {
+	if err := json.NewDecoder(res.Body).Decode(&state); err != nil || state.Atmosphere == nil || state.Atmosphere.Enabled == nil || *state.Atmosphere.Enabled {
 		t.Fatalf("两个窗口读取的应是最近一次成功保存的设置: %v %+v", err, state.Atmosphere)
 	}
-	p.Enabled = false
-	post(p, 200)
 }

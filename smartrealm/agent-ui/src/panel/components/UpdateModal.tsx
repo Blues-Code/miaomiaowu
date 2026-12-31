@@ -67,28 +67,28 @@ export function UpdateModal({
   const curRank = RANK_MAP[stage] ?? 0;
 
   let title = `发现新版本 ${latest}`;
-  let sub = 'Ed25519 离线验签保护 · 下载完成后由你确认安装';
+  let sub = '下载后会校验安装包，由你确认何时安装。';
   let iconStyle = { color: 'var(--accent)', background: 'var(--accent-soft)' };
   if (isRestarting) {
     title = '正在安装并自动重启…';
-    sub = '正在替换程序并重新拉起灵域，请稍候几秒';
+    sub = '安装完成后会重新打开灵域。';
   } else if (isReady) {
     title = `更新已就绪 · ${latest || '新版本'}`;
-    sub = '已完成下载、Ed25519 验签与冒烟自检，等待你确认';
+    sub = '安装包已通过签名校验和启动测试。';
     iconStyle = { color: 'var(--green)', background: 'var(--green-soft)' };
   } else if (isWorking) {
     title = `正在准备更新 ${latest}`;
-    sub = '下载与验签完成后将弹窗请你确认，不会突然重启';
+    sub = '可以继续使用灵域，下载完成后会提醒你。';
   } else if (isError) {
     title = '更新未能完成';
-    sub = '原版本完全不受影响，可随时重试下载';
+    sub = '仍在使用当前版本，可以重新下载。';
     iconStyle = { color: 'var(--red)', background: 'var(--red-soft)' };
   }
 
   let metaLeft = '';
   let metaRight = '';
   if (isRestarting) {
-    metaLeft = '代理连接保持不断流，完成后窗口将自动重新打开';
+    metaLeft = '正在重启客户端…';
   } else if (isReady) {
     const sz = upg.bytesTotal && upg.bytesTotal > 0 ? fmtBytes(upg.bytesTotal) : '';
     const src = upg.sourceOrigin ? ` · ${upg.sourceOrigin}` : '';
@@ -101,7 +101,7 @@ export function UpdateModal({
     } else if (upg.bytesDone && upg.bytesDone > 0) {
       metaLeft = `已下载 ${fmtBytes(upg.bytesDone)}${src}`;
     } else {
-      metaLeft = upg.sourceOrigin ? `来源 ${upg.sourceOrigin}` : '正在连接高速镜像源…';
+      metaLeft = upg.sourceOrigin ? `来源 ${upg.sourceOrigin}` : '正在连接更新源…';
     }
     if (stage === 'downloading' && upg.speedBytesPerS && upg.speedBytesPerS > 0) {
       const eta = fmtUpgradeEta(upg.bytesDone, upg.bytesTotal, upg.speedBytesPerS);
@@ -109,10 +109,8 @@ export function UpdateModal({
     } else if (stage === 'verifying') {
       metaRight = 'Ed25519 + SHA256';
     } else if (stage === 'testing') {
-      metaRight = '冒烟自检';
+      metaRight = '启动测试';
     }
-  } else if (isError) {
-    metaLeft = upg.error || '';
   }
 
   return (
@@ -164,9 +162,7 @@ export function UpdateModal({
             <span style={{ color: 'var(--text-2)' }}>版本变更</span>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <span className="upd-ver-text">{latest ? `${ver}  →  ${latest}` : ver}</span>
-              <span className="pill pill-green" style={{ fontSize: '10.5px', padding: '1px 7px' }}>
-                Ed25519
-              </span>
+              {isReady ? <span className="pill pill-green">已验证</span> : null}
             </div>
           </div>
 
@@ -188,12 +184,7 @@ export function UpdateModal({
             </div>
           ) : null}
 
-          {!showPipeline && !isError ? (
-            <div style={{ fontSize: 12, color: 'var(--text-2)', lineHeight: 1.6 }}>
-              点击「下载更新」将先高速拉取安装包并完成 Ed25519 离线验签与冒烟自检；
-              <strong>不会自动强行重启</strong>，待全部就绪后再由你确认是否立即安装重启。
-            </div>
-          ) : null}
+          {isError ? <div className="err-box" role="alert">{upg.error}</div> : null}
 
           {pendingNotes.length > 0 && !isRestarting ? (
             <div className="upd-notes-box">
@@ -255,27 +246,23 @@ export function UpdateModal({
             </div>
           ) : null}
 
-          {showPipeline || isError ? (
+          {showPipeline ? (
             <div className="upd-prog-card">
               <div className="upd-prog-top">
                 <span className="upd-prog-msg">
-                  {isReady
-                    ? '下载与签名自检全部通过'
-                    : isError
-                      ? upg.message || `更新失败：${upg.error}`
-                      : upg.message || '正在下载更新…'}
+                  {isReady ? '下载完成' : upg.message || '正在下载更新…'}
                 </span>
                 <span
                   className="upd-prog-pct"
-                  style={{ color: isError ? 'var(--red)' : isReady || isRestarting ? 'var(--green)' : 'var(--accent)' }}
+                  style={{ color: isReady || isRestarting ? 'var(--green)' : 'var(--accent)' }}
                 >
-                  {isError ? '失败' : isReady || isRestarting ? '100%' : `${pct}%`}
+                  {isReady || isRestarting ? '100%' : `${pct}%`}
                 </span>
               </div>
               <div className="upd-prog-track">
                 <div
-                  className={`upd-prog-fill${isError ? ' is-error' : isReady ? ' is-ready' : isRestarting ? ' is-ready is-moving' : ' is-moving'}`}
-                  style={{ width: `${isError || isReady || isRestarting ? 100 : pct}%` }}
+                  className={`upd-prog-fill${isReady ? ' is-ready' : isRestarting ? ' is-ready is-moving' : ' is-moving'}`}
+                  style={{ width: `${isReady || isRestarting ? 100 : pct}%` }}
                 />
               </div>
               <div className="upd-meta-row">
@@ -292,10 +279,10 @@ export function UpdateModal({
                   <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
                   <polyline points="22 4 12 14.01 9 11.01" />
                 </svg>
-                <span>安装包已就绪，请确认是否现在安装</span>
+                <span>现在安装会重启灵域</span>
               </div>
               <div className="upd-ready-desc">
-                已通过 Ed25519 离线签名、SHA256 完整性与新版本冒烟自检。点击「确定安装并重启」将进行独立内核热交接：内置代理内核与固定出口全程不断流、零源 IP 暴露（熔断保护持续生效），仅平滑重启控制界面（约 1 秒）。
+                远程会话和组网可能短暂中断。也可以稍后点左下角的「待安装」继续。
               </div>
             </div>
           ) : null}
@@ -310,7 +297,7 @@ export function UpdateModal({
           <div style={{ flex: 1 }} />
           {!isRestarting ? (
             <button className="btn" type="button" onClick={onClose}>
-              {isWorking ? '后台下载' : isReady ? '取消' : isError ? '关闭' : '暂不升级'}
+              {isWorking ? '后台下载' : isReady ? '稍后安装' : isError ? '关闭' : '暂不升级'}
             </button>
           ) : null}
           {isRestarting ? (

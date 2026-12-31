@@ -45,7 +45,7 @@ export function envRow(s: AgentState, error?: string): EnvRow {
   const c = s.core || {};
   const builtinOn = !!(c.coreRunning || c.mode === 'builtin');
   if (error) return { title: '代理环境', detail: `检查失败：${error}`, problem: true };
-  let detail = '没有其他代理软件，点上方电源按钮即可启动';
+  let detail = '未发现其他代理软件占用网络';
   if (builtinOn) detail = '没有其他 VPN 或代理软件在抢网络';
   else if (s.online) detail = '正在用外部代理，点上方电源按钮可换成内置内核';
   return { title: '代理环境', detail, ok: '无冲突' };
@@ -55,7 +55,7 @@ export function envRow(s: AgentState, error?: string): EnvRow {
 const APP_VIEWS: Array<{ when: (u: UpgradeState, s: AgentState) => boolean; row: (u: UpgradeState, s: AgentState, target: string) => EnvRow }> = [
   {
     when: (u) => u.stage === 'restarting',
-    row: (_u, _s, target) => ({ title: `正在安装客户端 ${target}`, detail: '网络不受影响，界面马上重新打开', busy: 'updating' }),
+    row: (_u, _s, target) => ({ title: `正在安装客户端 ${target}`, detail: '安装完成后会重新打开灵域', busy: 'updating' }),
   },
   {
     when: (u) => !!u.active,
@@ -71,13 +71,13 @@ const APP_VIEWS: Array<{ when: (u: UpgradeState, s: AgentState) => boolean; row:
     when: (u) => !!u.readyToInstall,
     row: (_u, _s, target) => ({
       title: `客户端 ${target} 已下载`,
-      detail: '安装时不断网，界面重启约 1 秒',
+      detail: '已通过校验，安装时会重启灵域',
       pending: true,
       button: { label: '确认安装', action: 'installApp', tone: 'ready' },
     }),
   },
   {
-    when: (u) => u.stage === 'error' && !!u.error,
+    when: (u, s) => s.updateSourceConfigured !== false && u.stage === 'error' && !!u.error,
     row: (u, _s, target) => ({
       title: `客户端 ${target} 更新失败`,
       detail: u.error || '',
@@ -87,10 +87,10 @@ const APP_VIEWS: Array<{ when: (u: UpgradeState, s: AgentState) => boolean; row:
     }),
   },
   {
-    when: (_u, s) => !!s.updateAvailable && !!s.latestVersion,
+    when: (_u, s) => s.updateSourceConfigured !== false && !!s.updateAvailable && !!s.latestVersion,
     row: (_u, s, target) => ({
       title: `灵域客户端 v${s.version} → ${target}`,
-      detail: '不断网，界面重启约 1 秒',
+      detail: '下载后由你确认安装',
       pending: true,
       button: { label: '下载更新', action: 'downloadApp', tone: 'primary' },
     }),
@@ -103,6 +103,7 @@ export function appRow(s: AgentState, error?: string): EnvRow {
   const view = APP_VIEWS.find((v) => v.when(u, s));
   if (view) return view.row(u, s, target);
   const title = `灵域客户端 ${s.version ? `v${s.version}` : ''}`.trim();
+  if (s.updateSourceConfigured === false) return { title, detail: '未配置更新源' };
   if (error) return { title, detail: `检查失败：${error}`, problem: true };
   // 没有成功问过服务器就不能说“已是最新”。
   return { title, detail: checkedText(s.updateCheckedAt), ok: s.updateCheckedAt ? '已是最新' : undefined };
@@ -114,7 +115,7 @@ export function coreRow(s: AgentState, error?: string): EnvRow {
   if (!c.coreInstalled) {
     return c.downloading
       ? { title: '正在下载代理内核', detail: '下载并核对签名后自动启动', busy: 'updating' }
-      : { title: '代理内核', detail: '未安装，首次启动时自动下载' };
+      : { title: '代理内核', detail: s.profiles?.localOnly || s.updateSourceConfigured === false ? '未安装，首次启动时使用安装包自带的内核' : '未安装，首次启动时自动下载' };
   }
   const title = `代理内核 ${u.version || ''}`.trim();
   if (u.busy === 'applying') return { title, detail: '正在更换内核…', busy: 'updating' };
@@ -130,6 +131,7 @@ export function coreRow(s: AgentState, error?: string): EnvRow {
       button: { label: u.scheduled && !u.auto ? '更改安排…' : '选择时间…', action: 'openCoreUpdate' },
     };
   }
+  if (s.updateSourceConfigured === false) return { title, detail: '本机已安装' };
   const failure = error || u.error;
   if (failure || u.blocked) return { title, detail: failure ? `检查失败：${failure}` : u.blocked || '', problem: true };
   return { title, detail: checkedText(u.checkedAt), ok: u.checkedAt ? '已是最新' : undefined };
@@ -156,7 +158,7 @@ const DATA_CHECK_BUTTON = { label: '检查更新', action: 'checkDataUpdate' } a
 // 代理内核和分流数据共用签名清单与检查锁。检查只准备文件，换上数据必须另点「立即更新」。
 export function dataRow(s: AgentState, checkError?: string): EnvRow {
   const c = s.core || {};
-  if (!c.coreInstalled) return { title: DATA_TITLE, detail: '随代理内核一起下载' };
+  if (!c.coreInstalled) return { title: DATA_TITLE, detail: '随代理内核一起安装' };
   const u = c.update || {};
   const d = u.data || {};
   const detail = dataVersionText(d) || '版本未知';
@@ -171,6 +173,7 @@ export function dataRow(s: AgentState, checkError?: string): EnvRow {
       button: { label: d.error ? '重试' : '立即更新', action: 'applyDataUpdate', tone: 'primary' },
     };
   }
+  if (s.updateSourceConfigured === false) return { title: DATA_TITLE, detail };
   if (d.error) return { title: DATA_TITLE, detail: `更新失败：${d.error}`, problem: true, button: DATA_CHECK_BUTTON };
   if (u.checkedAt && !checkError && !u.error) return { title: DATA_TITLE, detail, ok: '与发布源一致' };
   return { title: DATA_TITLE, detail, button: DATA_CHECK_BUTTON };
@@ -241,12 +244,19 @@ export function envTile(s: AgentState, errors: CheckErrors, checking: boolean): 
   const bad = [app, core, data, env].find((r) => r.problem);
   if (bad) return { tone: 'amber', title: '需要看一下', sub: bad.title, action: '查看', opens: true };
   const pending = updates.filter(([r]) => r.pending);
+  if (pending.length === 1 && app.button?.action === 'installApp') {
+    return { tone: 'blue', title: '客户端待安装', sub: '已下载并校验', action: '查看', opens: true };
+  }
   if (pending.length > 0) {
     const names = pending.map(([, name]) => name).join('、');
     return { tone: 'blue', title: '有新版本', sub: `${names}可更新`, action: '更新', opens: true };
   }
-  const known = !!(app.ok && core.ok);
-  return { tone: 'green', title: '环境正常', sub: known ? '暂无可用更新' : '还没检查更新', action: '检查', opens: false };
+  if (s.updateSourceConfigured === false) {
+    return { tone: 'green', title: '环境正常', sub: '未配置更新源', action: '查看', opens: true };
+  }
+  const known = !!(app.ok && (core.ok || !s.core?.coreInstalled));
+  const sub = known ? '暂无可用更新' : app.ok ? '内核待检查' : '还没检查更新';
+  return { tone: 'green', title: '环境正常', sub, action: '检查', opens: false };
 }
 
 export interface CheckSummary {

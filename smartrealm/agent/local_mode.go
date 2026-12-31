@@ -19,17 +19,13 @@ import (
 	"time"
 )
 
-// 本地使用模式：不登记、不登录，也不连我们的服务器，用户自己导入订阅。
-//
-// 实现方式是把服务器地址清空，而不是在每个联网的地方加判断：遥测、更新检查、内核下载、组网、远控都从
-// cnEntryOrigin / siteOrigin / cfg.Server 取地址，没有地址就无处可连，以后新增的联网代码也不会漏掉。
-// 用户之后主动登录时才用回保存下来的地址。自建的中转和 Headscale 有各自的地址，不受影响。
-
+// 本地模式不登记、不上报。清空账号服务地址，自己的订阅、中转和 Headscale 各用自己的地址。
+// 公开发布文件与账号分开，只有主动检查、下载或开启后台检查时才使用，见 updateOrigins。
 //
 // 登记到自建服务器的设备（SelfHosted）用同一个办法：官方地址清空后，登记、上报、更新、组网和远控都只剩
 // 用户自己的 cfg.Server 可用，不会先发到我们这里，也不会在自建服务器出错时转过来。
 
-// officialOrigins 是编译期写入的地址，清空后只给用户主动登录或打开 Web 控制台使用。
+// officialOrigins 是编译期写入的地址，单独保留给用户主动登录或打开 Web 控制台。
 type officialOrigins struct{ cnEntry, site string }
 
 func builtInOrigins() officialOrigins {
@@ -65,12 +61,46 @@ func normalizeOwnServer(in string) (string, error) {
 	return s, nil
 }
 
-// detachOfficial 让不使用官方服务器的设备断开与它的一切联系，返回原来的地址。必须在启动任何后台任务之前调用。
+// detachOfficial 在启动后台任务前移除账号服务地址。发布源不写回 Server，也不参与订阅、首次装机或登录。
 func (c *AgentConfig) detachOfficial() officialOrigins {
 	if !c.LocalOnly && !c.SelfHosted {
 		return builtInOrigins()
 	}
-	return enterLocalMode()
+	o := enterLocalMode()
+	if c.LocalOnly && !c.SelfHosted {
+		c.localUpdateOrigins = releaseOrigins(o.cnEntry, o.site)
+	}
+	return o
+}
+
+// updateOrigins 只用于签名发布文件。自建账号始终只使用登记站点；独立发布站不需要提供账号服务。
+func (c *AgentConfig) updateOrigins() []string {
+	if c.SelfHosted {
+		return releaseOrigins(c.Server)
+	}
+	if updateOrigin != "" {
+		origin, err := normalizeOwnServer(updateOrigin)
+		if err != nil {
+			return nil
+		}
+		return []string{origin}
+	}
+	if c.LocalOnly {
+		return c.localUpdateOrigins
+	}
+	return releaseOrigins(cnEntryOrigin, c.Server)
+}
+
+// 只接受一个站点的安装入口。保留已登记设备原先使用主站的行为。
+func (c *AgentConfig) installerOrigin() (string, error) {
+	if !c.LocalOnly && (c.SelfHosted || updateOrigin == "") && c.Server != "" {
+		return strings.TrimRight(c.Server, "/"), nil
+	}
+	origins := c.updateOrigins()
+	if len(origins) == 0 {
+		return "", errNoUpdateSource
+	}
+	return origins[0], nil
 }
 
 var errLocalOnly = errors.New("本地使用模式不连接灵域服务器")
@@ -114,7 +144,7 @@ func createLocalConfig(cfgPath string) error {
 	if err := saveConfig(cfgPath, cfg); err != nil {
 		return fmt.Errorf("保存本地配置失败: %w", err)
 	}
-	log.Printf("local-mode: 已启用本地使用，不连接服务器")
+	log.Printf("local-mode: 已启用本地使用，不登记、不上报")
 	return nil
 }
 

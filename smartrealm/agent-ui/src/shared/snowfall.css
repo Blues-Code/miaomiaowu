@@ -1,0 +1,28 @@
+/* 透明装饰层在普通页面之上、对话框之下，不改底色、不拦截点击或拖窗。 */
+.snowfall {
+  position: fixed; inset: 0; z-index: 3; overflow: hidden;
+  pointer-events: none; user-select: none; -webkit-user-select: none;
+  color: #6597cc;
+}
+[data-theme=deeptide] .snowfall { color: #d6eeff; }
+[data-theme=basalt] .snowfall { color: #ffedda; }
+.snowfall i {
+  position: absolute; top: 0; width: 1em; height: 1em;
+  animation: srSnow linear infinite;
+}
+.snowfall i:empty {
+  border-radius: 50%; background: currentColor;
+  box-shadow: 0 0 1em currentColor;
+}
+.snowfall svg { display: block; }
+@keyframes srSnow {
+  from { transform: translate3d(0, -16px, 0) rotate(0); }
+  25% { transform: translate3d(var(--drift), 25vh, 0) rotate(65deg); }
+  50% { transform: translate3d(0, 50vh, 0) rotate(125deg); }
+  75% { transform: translate3d(var(--drift), 75vh, 0) rotate(190deg); }
+  to { transform: translate3d(0, 100vh, 0) rotate(250deg); }
+}
+.win-idle .snowfall i { animation-play-state: paused; }
+@media (max-width: 1350px) { .snowfall i:nth-child(n+67) { display: none; } }
+@media (max-width: 560px) { .snowfall i:nth-child(n+20) { display: none; } }
+@media (prefers-reduced-motion: reduce) { .snowfall { display: none; } }

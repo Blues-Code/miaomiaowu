@@ -289,6 +289,13 @@ func TestRealEngineKeepsConnectionsOnSubscriptionReload(t *testing.T) {
 	if refused.Load() > 0 {
 		t.Error("new connections fail without any reload")
 	}
+	// 有活动连接时给订阅规则做备注。接下来每次更新都会更换它的去向。
+	const note = "测试长连接"
+	if list, err := m.GetSubscriptionRules(); err != nil || len(list.Rules) == 0 || list.Rules[0].Value != "ss.test" {
+		t.Errorf("未读到原始订阅规则: %v", err)
+	} else if err := m.SetRuleNote(list.ProfileID, list.Rules[0].ID, note); err != nil {
+		t.Error(err)
+	}
 	for i := range 4 { // every node changes its name, so none of the old ones is left
 		sub.Store(subscription(protocols, fmt.Sprintf("-%d", i)))
 		before := refused.Load()
@@ -318,6 +325,9 @@ func TestRealEngineKeepsConnectionsOnSubscriptionReload(t *testing.T) {
 	}
 	close(stop)
 	wg.Wait()
+	if list, err := m.GetSubscriptionRules(); err != nil || len(list.Rules) == 0 || list.Rules[0].Target != "ss-only" || list.Rules[0].Note != note {
+		t.Errorf("多次更新后应看到新去向和原备注: %v", err)
+	}
 	t.Logf("new connections: %d opened, %d failed; UDP: %d of %d answered", opened.Load(), refused.Load(), udpGot.Load(), udpSent.Load())
 	if udpGot.Load() < udpSent.Load()*9/10 {
 		t.Error("the UDP session was cut")

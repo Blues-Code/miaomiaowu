@@ -136,7 +136,10 @@ const tunAuthorizeID = "authorize"
 
 // installAndAuthorizeCommand 用已签名的 install.ps1 装好程序，并在同一次管理员确认里完成授权。
 func (m *CoreManager) installAndAuthorizeCommand(ctx context.Context, sid string) (exe, args string, err error) {
-	server := strings.TrimRight(m.cfg.Server, "/")
+	server, err := m.cfg.installerOrigin()
+	if err != nil {
+		return "", "", err
+	}
 	if !strings.HasPrefix(server, "https://") {
 		return "", "", errors.New("服务器地址不是 https")
 	}
@@ -245,6 +248,7 @@ func tunHelperManager() (*CoreManager, error) {
 	if err != nil {
 		return nil, err
 	}
+	cfg.detachOfficial()
 	if err := ensureProtectedDirs(); err != nil {
 		return nil, err
 	}

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -37,17 +38,10 @@ type releaseNotesManifest struct {
 var (
 	embeddedNotesOnce sync.Once
 	embeddedNotesList []releaseNoteEntry
-
-	remoteNotesMu        sync.Mutex
-	remoteNotesList      []releaseNoteEntry
-	remoteNotesFetchedAt time.Time
-	remoteNotesSource    string
+	errNoUpdateSource = errors.New("未配置更新源")
 )
 
-const (
-	releaseNotesCacheTTL = 5 * time.Minute
-	maxReleaseNotesBytes = 512 << 10 // 512 KiB hard cap
-)
+const maxReleaseNotesBytes = 512 << 10 // 512 KiB hard cap
 
 func parseReleaseNotesJSON(raw []byte) ([]releaseNoteEntry, error) {
 	var m releaseNotesManifest
@@ -126,7 +120,7 @@ func mergeReleaseNotes(remoteList, localList []releaseNoteEntry) []releaseNoteEn
 
 func fetchSignedReleaseNotesFromOrigins(ctx context.Context, origins []string, pubKeyHex string) ([]releaseNoteEntry, string, error) {
 	if len(origins) == 0 {
-		return nil, "", errors.New("未配置发布服务器")
+		return nil, "", errNoUpdateSource
 	}
 	var lastErr error
 	cnHost := extractHostFromOrigin(cnEntryOrigin)
@@ -155,7 +149,7 @@ func fetchSignedReleaseNotesFromOrigins(ctx context.Context, origins []string, p
 			}
 			defer resp.Body.Close()
 			if resp.StatusCode != http.StatusOK {
-				return nil, fmt.Errorf("HTTP %d from %s", resp.StatusCode, urlStr)
+				return nil, fmt.Errorf("更新源暂不可用（HTTP %d）", resp.StatusCode)
 			}
 			return io.ReadAll(io.LimitReader(resp.Body, limit))
 		}
@@ -176,12 +170,20 @@ func fetchSignedReleaseNotesFromOrigins(ctx context.Context, origins []string, p
 			continue
 		}
 		if err := verifyReleaseArtifactWithPubKey(pubKeyHex, sumRaw, string(sigRaw), "release-notes.json", notesRaw); err != nil {
-			lastErr = err
+			lastErr = releaseError(srcHost, "更新清单校验失败，已拒绝使用", err)
 			continue
 		}
 		parsed, err := parseReleaseNotesJSON(notesRaw)
 		if err != nil {
-			lastErr = err
+			lastErr = errors.New("更新清单格式无效")
+			continue
+		}
+		if len(parsed) == 0 {
+			lastErr = errors.New("更新清单没有版本记录")
+			continue
+		}
+		if _, ok := parseSemverTuple(parsed[0].Version); !ok {
+			lastErr = errors.New("更新清单中的版本号无效")
 			continue
 		}
 		return parsed, srcHost, nil
@@ -192,43 +194,66 @@ func fetchSignedReleaseNotesFromOrigins(ctx context.Context, origins []string, p
 	return nil, "", lastErr
 }
 
-// getReleaseNotesSnapshot returns merged release notes (verified signed remote + embedded fallback).
-func getReleaseNotesSnapshot(ctx context.Context, server string, forceRefresh bool) ([]releaseNoteEntry, string) {
-	embedded := getEmbeddedReleaseNotes()
+// 每次启动只认当前配置的发布源。检查只信刚刚验签的清单，查看日志则只读内存和内置记录。
+type releaseFeed struct {
+	origins    []string
+	cancelAuto context.CancelFunc // 与 LocalAutoCheck 一起由 CoreManager.mu 保护
+	mu         sync.RWMutex
+	latest     string
+	checkedAt  int64
+	notes      []releaseNoteEntry
+	source     string
+}
 
-	remoteNotesMu.Lock()
-	cached := append([]releaseNoteEntry(nil), remoteNotesList...)
-	fetchedAt := remoteNotesFetchedAt
-	cachedSrc := remoteNotesSource
-	remoteNotesMu.Unlock()
-
-	if !forceRefresh && len(cached) > 0 && time.Since(fetchedAt) < releaseNotesCacheTTL {
-		return mergeReleaseNotes(cached, embedded), cachedSrc
+func (f *releaseFeed) check(ctx context.Context) (string, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	notes, host, err := fetchSignedReleaseNotesFromOrigins(ctx, f.origins, releaseVerifyPubKeyHex)
+	if err != nil {
+		var requestErr *url.Error
+		if errors.As(err, &requestErr) && ctx.Err() != context.Canceled {
+			return "", false, errors.New("无法连接更新源，请检查网络后重试")
+		}
+		return "", false, err
 	}
+	latest := notes[0].Version
+	f.mu.Lock()
+	f.latest, f.checkedAt = latest, time.Now().Unix()
+	f.notes, f.source = notes, "signed-remote:"+host
+	f.mu.Unlock()
+	return latest, compareSemver(latest, "v"+agentVersion) > 0, nil
+}
 
-	origins := releaseDownloadOrigins(server)
-	if len(origins) == 0 {
+// 已登记设备仍可通过已有心跳收到版本通知，不需要再发一条设备请求。
+func (f *releaseFeed) announced(version string) {
+	version = strings.TrimSpace(version)
+	if _, ok := parseSemverTuple(version); !ok {
+		return
+	}
+	f.mu.Lock()
+	f.latest, f.checkedAt = version, time.Now().Unix()
+	f.mu.Unlock()
+}
+
+func (f *releaseFeed) latestVersion() string {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return f.latest
+}
+
+func (f *releaseFeed) lastChecked() int64 {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return f.checkedAt
+}
+
+func (f *releaseFeed) snapshot() ([]releaseNoteEntry, string) {
+	f.mu.RLock()
+	notes, source := f.notes, f.source
+	f.mu.RUnlock()
+	embedded := getEmbeddedReleaseNotes()
+	if len(notes) == 0 {
 		return embedded, "embedded"
 	}
-
-	fctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	fresh, srcHost, err := fetchSignedReleaseNotesFromOrigins(fctx, origins, releaseVerifyPubKeyHex)
-	if err == nil && len(fresh) > 0 {
-		src := "signed-remote"
-		if srcHost != "" {
-			src = "signed-remote:" + srcHost
-		}
-		remoteNotesMu.Lock()
-		remoteNotesList = fresh
-		remoteNotesFetchedAt = time.Now()
-		remoteNotesSource = src
-		remoteNotesMu.Unlock()
-		return mergeReleaseNotes(fresh, embedded), src
-	}
-
-	if len(cached) > 0 {
-		return mergeReleaseNotes(cached, embedded), cachedSrc
-	}
-	return embedded, "embedded"
+	return mergeReleaseNotes(notes, embedded), source
 }

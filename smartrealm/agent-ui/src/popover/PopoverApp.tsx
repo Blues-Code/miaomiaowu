@@ -6,7 +6,7 @@ import type { EnrollFormClasses } from '../shared/LoginEnrollForm';
 import type { AgentState, LogEntryItem, ThemePref } from '../shared/types';
 import { BrandLogoSvg } from '../panel/components/Icons';
 import { accountStatus, isProtectionAllowed, needsMeshSetup, isRemoteAllowed, isMeshAllowed } from '../shared/serviceStatus';
-import { MiniSky } from '../shared/atmosphere/WindowSky';
+import { Snowfall } from '../shared/Snowfall';
 import { LaneMini } from './LaneMini';
 import './localSummary.css';
 
@@ -321,7 +321,7 @@ export function PopoverApp() {
   return (
     <>
       <div className="app" inert={!!s.needsEnroll}>
-        {state && <MiniSky prefs={state.atmosphere} visible={visible && !state.needsEnroll} />}
+        <Snowfall state={state} visible={visible} />
         <header className="top">
           <div className="brand">
             <span className="logo">

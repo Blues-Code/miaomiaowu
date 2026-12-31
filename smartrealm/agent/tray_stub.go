@@ -85,6 +85,8 @@ type trayState struct {
 	Online            bool               `json:"online"`
 	Version         string             `json:"version"`
 	LatestVersion   string             `json:"latestVersion,omitempty"`
+	UpdateSourceConfigured bool        `json:"updateSourceConfigured"`
+	LocalAutoCheck  bool               `json:"localAutoCheck"`
 	UpdateAvailable bool               `json:"updateAvailable,omitempty"`
 	UpdateCheckedAt int64              `json:"updateCheckedAt,omitempty"` // 最近一次成功向服务器核对客户端版本的时间
 	Upgrade         trayUpgradeState   `json:"upgrade"`
@@ -145,6 +147,8 @@ type trayCallbacks struct {
 	OnImportSettings       func(ctx context.Context, raw []byte) (SettingsImportResult, error)
 	OnDeleteLocalNode      func(ctx context.Context, name string) error
 	OnSetLocalRules        func(ctx context.Context, rules []LocalRule, off []string) error
+	GetSubscriptionRules   func() (subscriptionRuleList, error)
+	OnSetRuleNote          func(profileID, ruleID, note string) error
 	GetRoutingDomestic func() (enabled bool, guardDomains []string) // 国内直连开关，以及固定出口名单里的国内域名
 	OnFetchIPPure          func(ctx context.Context, refresh bool) IPPureResult
 	GetCheckupStore        func() CheckupStoreResponse
@@ -222,7 +226,9 @@ type trayCallbacks struct {
 	GetLatestVersion       func() string
 	GetUpdateCheckedAt     func() int64
 	GetUpgradeState        func() trayUpgradeState
-	GetReleaseNotes        func(forceRefresh bool) ([]releaseNoteEntry, string)
+	GetReleaseNotes        func() ([]releaseNoteEntry, string)
+	GetUpdateSettings      func() (configured bool, localAutoCheck bool)
+	OnSetLocalAutoCheck    func(enabled bool) error
 	OnCheckUpdate          func() (latest string, hasUpdate bool, err error)
 	OnApplyUpdate          func() error
 	OnConfirmInstallUpdate func() error

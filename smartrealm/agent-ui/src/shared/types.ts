@@ -1,5 +1,3 @@
-import type { AtmospherePrefs } from './atmosphere/climate';
-
 export type ThemePref = 'system' | 'glacier' | 'deeptide' | 'basalt';
 export type ResolvedTheme = 'glacier' | 'deeptide' | 'basalt';
 
@@ -175,6 +173,18 @@ export interface LocalRule {
   value: string;
   target: 'guard' | 'fast' | 'direct' | 'reject';
   disabled?: boolean;
+  note?: string;
+}
+
+/** 来自当前订阅原文，去向由上游指定。 */
+export interface SubscriptionRule {
+  id: string;
+  kind: string;
+  value: string;
+  target: string;
+  options?: string;
+  group?: string;
+  note?: string;
 }
 
 export interface DomainOrigin {
@@ -403,7 +413,7 @@ export interface ProfilesSnapshot {
   selfHosted?: boolean;
   /** 固定出口由自建服务器指定，本机不能改。 */
   exitFromServer?: boolean;
-  /** 本地使用模式：没有登记，也不连灵域服务器。 */
+  /** 本地模式：不登记账号，不上报设备。 */
   localOnly?: boolean;
   activeId: string;
   activeKind: 'smartrealm' | 'custom' | string;
@@ -438,9 +448,13 @@ export interface AgentState {
   defaultLoginAvailable?: boolean;
   webConsoleAvailable?: boolean;
   theme?: ThemePref | string;
-  atmosphere?: AtmospherePrefs;
+  atmosphere?: { enabled: boolean };
   meshMode?: string;
   autoUpgrade?: boolean;
+  /** 发布源与账号无关。旧版客户端没有此字段。 */
+  updateSourceConfigured?: boolean;
+  /** 本机主动开启的后台检查，不授权静默安装。 */
+  localAutoCheck?: boolean;
   autoStart?: boolean;
   desktopNotify?: boolean;
   notices?: NoticeItem[];

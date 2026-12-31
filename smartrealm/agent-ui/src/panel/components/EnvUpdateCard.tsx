@@ -180,10 +180,12 @@ export function EnvUpdateCard({
       <div className="ctrl-head">
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
           <span className="ctrl-title">运行环境与更新</span>
-          <span className={`pill pill-${badge.tone}`}>{badge.label}</span>
+          <span className={`pill pill-${badge.tone}`}>
+            {badge.tone === 'green' && (!app.ok || (c.coreInstalled && !core.ok)) ? '环境正常' : badge.label}
+          </span>
         </div>
         <button type="button" className="btn btn-sm" disabled={checking || working !== null || !!c.update?.busy || !!c.update?.data?.busy} onClick={() => onCheckAll()}>
-          {checking ? '检查中…' : '全部检查'}
+          {checking ? '检查中…' : s.updateSourceConfigured === false ? '检查环境' : '全部检查'}
         </button>
       </div>
       <div className="env-rows">

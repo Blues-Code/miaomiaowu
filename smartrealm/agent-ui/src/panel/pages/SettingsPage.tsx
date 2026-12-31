@@ -1,4 +1,4 @@
-import { AtmosphereSettings } from '../components/Atmosphere';
+import { Snowflake, snowEnabled } from '../../shared/Snowfall';
 import { AccountActions } from '../components/ProfileGate';
 import { accountStatus, shortHostOfURL } from '../../shared/serviceStatus';
 import { DeploymentGuide } from '../components/DeploymentGuide';
@@ -9,9 +9,14 @@ interface SettingsPageProps {
   state: AgentState | null;
   themePref: ThemePref;
   onApplyTheme: (theme: ThemePref) => void;
+  savingSnow: boolean;
+  onToggleSnow: () => void;
   onAction: (action: string, tip?: string, extra?: Record<string, unknown>) => void;
   onToggleAutoStart: () => void;
   onToggleAutoUpgrade: () => void;
+  onToggleLocalAutoCheck: () => void;
+  savingAutoCheck: boolean;
+  onOpenChangelog: () => void;
   onToggleDesktopNotify: () => void;
   onOpenUnbindModal: () => void;
   onSignIn: (mode: 'default' | 'self') => void;
@@ -59,9 +64,14 @@ export function SettingsPage({
   state,
   themePref,
   onApplyTheme,
+  savingSnow,
+  onToggleSnow,
   onAction,
   onToggleAutoStart,
   onToggleAutoUpgrade,
+  onToggleLocalAutoCheck,
+  savingAutoCheck,
+  onOpenChangelog,
   onToggleDesktopNotify,
   onOpenUnbindModal,
   onSignIn,
@@ -71,6 +81,7 @@ export function SettingsPage({
   const r = s.remote || {};
 
   const coreAuto = !!s.core?.update?.auto;
+  const snowOn = snowEnabled(state);
   const autoStartOn = !!s.autoStart;
   const autoUpOn = s.autoUpgrade !== false;
   const desktopNotifyOn = s.desktopNotify !== false;
@@ -116,7 +127,20 @@ export function SettingsPage({
             </button>
           ))}
         </div>
-        <AtmosphereSettings onOpenSource={() => onAction('openWeatherSource')} />
+        <div className="set-card">
+          <div className="set-row">
+            <span className="set-row-title snow-title"><Snowflake />飘雪</span>
+            <button
+              className={`switch${snowOn ? ' on' : ''}`}
+              type="button"
+              role="switch"
+              aria-label="飘雪"
+              aria-checked={snowOn}
+              disabled={!state || savingSnow}
+              onClick={onToggleSnow}
+            />
+          </div>
+        </div>
       </div>
 
       <div className="set-group">
@@ -164,55 +188,87 @@ export function SettingsPage({
       </div>
 
       <div className="set-group">
-        <div className="set-label">自动更新（查看版本和手动更新，点总览右侧的「环境」方块）</div>
+        <div className="set-label">更新</div>
         <div className="set-card">
-          <div className="set-row">
-            <div>
-              <div className="set-row-title">自动更新内核</div>
-              <div className="set-row-sub">
-                {coreAuto
-                  ? '已开启 · 只在开机或重新打开灵域、内核本来就要启动时换新版，上网过程中绝不会换'
-                  : '已关闭 · 有新版只提醒你，由你决定什么时候换'}
+          {s.updateSourceConfigured === false ? (
+            <div className="set-row">
+              <div>
+                <div className="set-row-title">未配置更新源</div>
+                <div className="set-row-sub">当前版本 v{s.version}，可离线查看更新记录。</div>
               </div>
+              <button type="button" className="btn btn-sm" onClick={onOpenChangelog}>更新日志</button>
             </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={coreAuto}
-              aria-label="自动更新内核"
-              className={`switch${coreAuto ? ' on' : ''}`}
-              onClick={() =>
-                onAction('setAutoCoreUpdate', coreAuto ? '已关闭自动更新内核' : '已开启自动更新内核，不会中断现在的网络', {
-                  enabled: !coreAuto,
-                })
-              }
-            />
-          </div>
-
-          <div className="set-row">
-            <div>
-              <div className="set-row-title">自动静默更新客户端</div>
-              <div className="set-row-sub">
-                {autoUpOn
-                  ? '已开启 · 后台热更新重启进程时可能导致内置组网、远程会话或网络短暂中断，请谨慎使用'
-                  : '已关闭（推荐稳定模式）· 不会后台自动重启进程，仅在手动更新时升级'}
+          ) : (
+            <>
+              {p?.localOnly ? (
+                <div className="set-row">
+                  <div>
+                    <div className="set-row-title">自动检查更新</div>
+                    <div className="set-row-sub">
+                      {s.localAutoCheck
+                        ? '每天检查客户端版本，预下载新版内核和分流数据。客户端安装前需确认。'
+                        : '仅手动检查。点「总览」里的环境卡片可检查客户端、内核和分流数据。'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-label="自动检查更新"
+                    aria-checked={!!s.localAutoCheck}
+                    className={`switch${s.localAutoCheck ? ' on' : ''}`}
+                    disabled={savingAutoCheck}
+                    onClick={onToggleLocalAutoCheck}
+                  />
+                </div>
+              ) : (
+                <div className="set-row">
+                  <div>
+                    <div className="set-row-title">自动静默更新客户端</div>
+                    <div className="set-row-sub">
+                      {autoUpOn
+                        ? '更新时会重启客户端，组网、远程会话或网络可能短暂中断。'
+                        : '仅手动更新。可在「总览 → 运行环境与更新」检查版本。'}
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
+                    <span className="pill pill-red" data-tip="自动重启客户端可能短暂中断连接，请谨慎开启">
+                      风险 · 慎用
+                    </span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-label="自动静默更新客户端"
+                      aria-checked={autoUpOn}
+                      className={`switch${autoUpOn ? ' on' : ''}`}
+                      onClick={onToggleAutoUpgrade}
+                    />
+                  </div>
+                </div>
+              )}
+              <div className="set-row">
+                <div>
+                  <div className="set-row-title">自动更新内核</div>
+                  <div className="set-row-sub">
+                    {coreAuto
+                      ? '下次正常启动内核时换上已下载的新版，不中断当前连接。'
+                      : '有新版时由你选择更换时间。'}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={coreAuto}
+                  aria-label="自动更新内核"
+                  className={`switch${coreAuto ? ' on' : ''}`}
+                  onClick={() =>
+                    onAction('setAutoCoreUpdate', coreAuto ? '已关闭自动更新内核' : '已开启自动更新内核，不会中断现在的网络', {
+                      enabled: !coreAuto,
+                    })
+                  }
+                />
               </div>
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
-              <span
-                className="pill pill-red"
-                data-tip="后台自动热更新会重启客户端进程，可能导致内置组网、远程控制或网络短暂中断，请谨慎开启"
-              >
-                风险 · 慎用
-              </span>
-              <button
-                type="button"
-                className={`switch${autoUpOn ? ' on' : ''}`}
-                onClick={onToggleAutoUpgrade}
-                data-tip="开启或关闭自动静默更新（存在短暂断联风险，慎用）"
-              />
-            </div>
-          </div>
+            </>
+          )}
         </div>
       </div>
     </section>

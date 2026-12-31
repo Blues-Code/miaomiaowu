@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// 本地模式：所有会联系服务器的动作都跑一遍，请求数必须为 0。
+// 即使内置了发布站，本地模式的账号操作、自动恢复和静默升级也不应联系它。
 func TestLocalModeNeverContactsServer(t *testing.T) {
 	useTempDataDir(t)
 	var hits atomic.Int32
@@ -36,7 +36,7 @@ func TestLocalModeNeverContactsServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if o := enterLocalMode(); o.site != srv.URL || o.cnEntry != srv.URL {
+	if o := cfg.detachOfficial(); o.site != srv.URL || o.cnEntry != srv.URL {
 		t.Fatalf("登录要用的地址没保存下来: %+v", o)
 	}
 	cm := newCoreManager(path, cfg)
@@ -55,10 +55,22 @@ func TestLocalModeNeverContactsServer(t *testing.T) {
 		t.Errorf("应提示导入订阅，得到 %v", err)
 	}
 	_ = cm.SyncSecurityToCloud(ctx)
-	if _, err := stageHotUpgrade(ctx, cfg, "v99.0.0"); err == nil {
-		t.Error("更新应失败")
+	if err := performHotUpgrade(ctx, cfg, "v99.0.0", true, nil); err != nil {
+		t.Errorf("本地模式应忽略静默安装：%v", err)
 	}
-	getReleaseNotesSnapshot(ctx, cfg.Server, true)
+	if err := cm.PrepareCoreUpdate(ctx, false); err != nil {
+		t.Errorf("未开启的后台检查应直接跳过：%v", err)
+	}
+	// 未配置发布站的构建既不能从账号地址下载，也不能把内置日志当成在线检查。
+	offline := *cfg
+	offline.localUpdateOrigins = nil
+	if _, err := stageHotUpgrade(ctx, &offline, "v99.0.0"); err != errNoUpdateSource {
+		t.Errorf("未配置更新源时不应下载：%v", err)
+	}
+	feed := &releaseFeed{origins: offline.updateOrigins()}
+	if _, _, err := feed.check(ctx); err != errNoUpdateSource {
+		t.Errorf("没有更新源应直接返回未配置，得到 %v", err)
+	}
 	if ok, _, _ := cm.RemoteServiceAllowed(); ok {
 		t.Error("没填自建中转时远控不可用")
 	}

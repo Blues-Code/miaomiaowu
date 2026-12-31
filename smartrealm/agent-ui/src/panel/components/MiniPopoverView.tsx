@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { MiniSky } from '../../shared/atmosphere/WindowSky';
+import { Snowfall } from '../../shared/Snowfall';
 import { buildSparkPoints, fmtBytes, fmtRate } from '../../shared/format';
 import type { AgentState } from '../../shared/types';
 import { BrandLogoSvg, NodeName } from './Icons';
@@ -30,7 +30,7 @@ export function MiniPopoverView({ visible, state, speedHistory, onAction }: Mini
 
   return (
     <div className="mini-shell">
-      {state && <MiniSky prefs={state.atmosphere} visible={visible} />}
+      <Snowfall state={state} visible={visible} />
       <div className="mini-head">
         <div className="mini-brand">
           <div className="brand-logo" style={{ width: 24, height: 24, borderRadius: 7 }}>

@@ -33,6 +33,7 @@ import {
   whitelistEntryFor,
 } from './directDomains';
 import { LocalRulesPanel } from '../components/LocalRulesPanel';
+import { SubscriptionRulesPanel } from '../components/SubscriptionRulesPanel';
 import { RISK_GROUP_ID } from './localRules';
 
 import { fastNodeName, laneViews, toneOfTrack, type LaneId } from './lanes';
@@ -358,8 +359,7 @@ export function SecurityPage({
   const servicesAllowed = isProtectionAllowed(state?.profiles);
   const canSync = isServicesAllowed(state?.profiles);
   const isCustomProfile = state?.profiles?.activeKind === 'custom';
-  // 3 clean, cohesive top-level tabs: Checkup | Apps & Domains (unified!) | Live Conns & Logs
-  const [tab, setTab] = useState<'checkup' | 'traffic' | 'rules' | 'activity'>('checkup');
+  const [tab, setTab] = useState<'checkup' | 'traffic' | 'rules' | 'subscription' | 'activity'>('checkup');
   const [trafficView, setTrafficView] = useState<'apps' | 'domains' | 'rules'>('apps');
   const [activityView, setActivityView] = useState<'conns' | 'logs'>('conns');
 
@@ -1449,6 +1449,29 @@ export function SecurityPage({
     return map;
   }, [builtinGroups, monitor.processes, monitor.domains]);
 
+  // 没选固定出口时只展示这两个页签，查看规则和写备注都不依赖出口保护。
+  const localSelected = tab === 'rules' || (!servicesAllowed && tab !== 'subscription');
+  const ruleTabs = (
+    <>
+      <button type="button" role="tab" aria-selected={localSelected} className={`sec-tab${localSelected ? ' active' : ''}`} onClick={() => setTab('rules')}>
+        自定义规则
+        {servicesAllowed && splitCfg.localRules?.length ? <span className="sec-tab-num">{splitCfg.localRules.length}</span> : null}
+      </button>
+      <button type="button" role="tab" aria-selected={tab === 'subscription'} className={`sec-tab${tab === 'subscription' ? ' active' : ''}`} onClick={() => setTab('subscription')}>
+        订阅规则
+      </button>
+    </>
+  );
+  const rulePanel = localSelected ?
+    <LocalRulesPanel profiles={state?.profiles} onToast={onToast} onSaved={loadRouting} /> :
+    tab === 'subscription' ? <SubscriptionRulesPanel key={state?.profiles?.activeId} profiles={state?.profiles} onToast={onToast} /> : null;
+  const ruleCard = (
+    <div className="card lr-card">
+      <div className="sec-tabbar" role="tablist">{ruleTabs}</div>
+      <div className="sec-wb-body">{rulePanel}</div>
+    </div>
+  );
+
   if (!servicesAllowed && isCustomProfile) {
     return (
       <section className="content">
@@ -1459,9 +1482,7 @@ export function SecurityPage({
           onSwitchSmartRealm={!state?.profiles?.localOnly && state?.profiles?.smartRealmReady ? onSwitchSmartRealm : undefined}
           switching={switchingProfile}
         />
-        <div className="card lr-card">
-          <LocalRulesPanel profiles={state?.profiles} onToast={onToast} onSaved={loadRouting} />
-        </div>
+        {ruleCard}
       </section>
     );
   }
@@ -1481,9 +1502,7 @@ export function SecurityPage({
             </button>
           </div>
         </div>
-        <div className="card lr-card">
-          <LocalRulesPanel profiles={state?.profiles} onToast={onToast} onSaved={loadRouting} />
-        </div>
+        {ruleCard}
       </section>
     );
   }
@@ -1500,6 +1519,7 @@ export function SecurityPage({
             <button type="button" className="btn btn-sm btn-primary" onClick={onImport}>导入订阅</button>
           </div>
         </div>
+        {ruleCard}
       </section>
     );
   }
@@ -1618,10 +1638,7 @@ export function SecurityPage({
             {monitor.enabled ? <span className="sec-live-dot" title="实时监控中" /> : null}
             {monitor.summary.total > 0 ? <span className="sec-tab-num">{monitor.summary.total}</span> : null}
           </button>
-          <button type="button" role="tab" aria-selected={tab === 'rules'} className={`sec-tab${tab === 'rules' ? ' active' : ''}`} onClick={() => setTab('rules')}>
-            自定义规则
-            {splitCfg.localRules?.length ? <span className="sec-tab-num">{splitCfg.localRules.length}</span> : null}
-          </button>
+          {ruleTabs}
           <button type="button" role="tab" aria-selected={tab === 'activity'} className={`sec-tab${tab === 'activity' ? ' active' : ''}`} onClick={() => setTab('activity')}>
             连接与日志
             <span className="sec-tab-num">{activeOverseasCount}</span>
@@ -2715,8 +2732,7 @@ export function SecurityPage({
             </>
           ) : null}
 
-          {/* ==================== TAB 3: Live Connections & Security Audit Logs ==================== */}
-          {tab === 'rules' ? <LocalRulesPanel profiles={state?.profiles} onToast={onToast} onSaved={loadRouting} /> : null}
+          {rulePanel}
 
           {tab === 'activity' ? (
             <>

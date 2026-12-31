@@ -29,7 +29,8 @@ export function ChangelogModal({
 
   const currentVer = state?.version ? `v${state.version}` : '';
   const latestVer = state?.upgrade?.targetVersion || state?.latestVersion || '';
-  const hasUpdate = !!(state?.updateAvailable && latestVer);
+  const configured = state?.updateSourceConfigured !== false;
+  const hasUpdate = configured && !!(state?.updateAvailable && latestVer);
   const isSignedRemote = source.startsWith('signed-remote');
 
   const filteredReleases = useMemo(() => {
@@ -78,7 +79,7 @@ export function ChangelogModal({
               <div className="modal-title">更新日志与发版记录</div>
               <div className="modal-sub">
                 {`当前版本 ${currentVer || '—'} · ${
-                  isSignedRemote ? '已同步 Ed25519 签名发版清单' : '本机内置离线发版记录'
+                  !configured ? '未配置更新源，显示本机记录' : isSignedRemote ? '已验证发布签名' : '本机内置记录'
                 }`}
               </div>
             </div>
@@ -122,9 +123,11 @@ export function ChangelogModal({
                 {`升级至 ${latestVer}`}
               </button>
             )}
-            <button type="button" className="btn btn-sm" disabled={loading} onClick={onRefresh}>
-              {loading ? '同步中…' : '刷新'}
-            </button>
+            {configured && (
+              <button type="button" className="btn btn-sm" disabled={loading} onClick={onRefresh}>
+                {loading ? '同步中…' : '刷新'}
+              </button>
+            )}
           </div>
         </div>
 

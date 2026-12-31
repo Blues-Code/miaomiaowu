@@ -104,6 +104,7 @@ function versionView(s: AgentState, checking: boolean): VersionView {
   const views: Array<[boolean, VersionView]> = [
     [!!u.active, { text: `${u.percent || 0}%`, tip: u.message || '正在下载客户端更新…', hot: true, spin: true }],
     [!!(u.readyToInstall && u.targetVersion), { text: '待安装', tip: `${u.targetVersion} 已下载并校验完成，点击确认安装`, hot: true }],
+    [s.updateSourceConfigured === false, { text: ver, tip: `当前 ${ver} · 点击查看更新日志` }],
     [checking, { text: '检查中', tip: '正在检查是否有新版本…', spin: true }],
     [!!(s.updateAvailable && s.latestVersion), { text: '有新版', tip: `当前 ${ver}，可更新到 ${s.latestVersion}，点击查看`, hot: true }],
     [true, { text: ver, tip: `当前 ${ver} · 点击检查新版本` }],

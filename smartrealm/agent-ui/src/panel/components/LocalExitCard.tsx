@@ -7,7 +7,7 @@ interface LocalExitCardProps {
   /** 设置成功后刷新页面状态。 */
   onChanged: () => Promise<void>;
   onToast: (msg: string, isErr?: boolean) => void;
-  /** 未启用时作为整页主内容（可切换到账号订阅），启用后只显示一条摘要。 */
+  /** 未启用时也可以切换回账号订阅。 */
   onSwitchSmartRealm?: () => void;
   switching?: boolean;
 }
@@ -108,6 +108,25 @@ export function LocalExitCard({ profiles, onChanged, onToast, onSwitchSmartRealm
     </div>
   );
 
+  // 没设固定出口也能管理分流规则。收起配置表单，让规则列表直接可见。
+  if (!active && !editing) {
+    return (
+      <div className="card lx-strip">
+        <div className="lx-strip-main">
+          <span className="pill pill-amber">未保护</span>
+          <span className="lx-strip-text">可直接管理分流规则。设置固定出口后，还能锁定应用和开启出口熔断。</span>
+        </div>
+        <div className="lx-strip-actions">
+          {onSwitchSmartRealm && (
+            <button type="button" className="btn btn-sm" onClick={onSwitchSmartRealm} disabled={switching || busy}>
+              {switching ? '正在切换…' : '切换到账号订阅'}
+            </button>
+          )}
+          <button type="button" className="btn btn-sm btn-primary" onClick={startEdit} disabled={busy}>设置固定出口</button>
+        </div>
+      </div>
+    );
+  }
   if (active && !editing) {
     return (
       <div className="card lx-strip">
@@ -143,15 +162,7 @@ export function LocalExitCard({ profiles, onChanged, onToast, onSwitchSmartRealm
         <button type="button" className="btn btn-primary" onClick={() => void save(true)} disabled={busy || !node}>
           {busy ? '正在应用…' : active ? '保存' : '启用固定家宽保护'}
         </button>
-        {active ? (
-          <button type="button" className="btn" onClick={() => setEditing(false)} disabled={busy}>
-            取消
-          </button>
-        ) : onSwitchSmartRealm ? (
-          <button type="button" className="btn" onClick={onSwitchSmartRealm} disabled={switching || busy}>
-            {switching ? '正在切换…' : '切换到账号订阅'}
-          </button>
-        ) : null}
+        <button type="button" className="btn" onClick={() => setEditing(false)} disabled={busy}>取消</button>
       </div>
     </div>
   );

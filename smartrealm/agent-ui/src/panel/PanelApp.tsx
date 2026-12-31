@@ -19,7 +19,7 @@ import type {
   RemoteDeskSessionInfo,
   ThemePref,
 } from '../shared/types';
-import { AtmospherePreview, PanelWindow } from './components/Atmosphere';
+import { Snowfall, snowEnabled } from '../shared/Snowfall';
 import { ChangelogModal } from './components/ChangelogModal';
 import { MiniPopoverView } from './components/MiniPopoverView';
 import {
@@ -79,6 +79,8 @@ export function PanelApp() {
   const [speedHistory, setSpeedHistory] = useState<number[]>(() => new Array<number>(24).fill(0));
   const [themePref, setThemePref] = useState<ThemePref>(readInitialTheme);
   const [uiVisible, setUiVisible] = useState<boolean>(() => !document.hidden);
+  const [savingSnow, setSavingSnow] = useState(false);
+  const [savingAutoCheck, setSavingAutoCheck] = useState(false);
 
   // Pending optimistic states
   const [proxyPowerPending, setProxyPowerPending] = useState<'starting' | 'stopping' | 'migrating' | null>(null);
@@ -94,6 +96,7 @@ export function PanelApp() {
   const [releases, setReleases] = useState<ReleaseNoteEntry[]>([]);
   const [releasesSource, setReleasesSource] = useState('embedded');
   const [releasesLoading, setReleasesLoading] = useState(false);
+  const releasesRequest = useRef(0);
   const [connectModalOpen, setConnectModalOpen] = useState(false);
   const [verifyPeer, setVerifyPeer] = useState<PendingRemotePeer | null>(null);
   const [permPassModalOpen, setPermPassModalOpen] = useState(false);
@@ -332,28 +335,6 @@ export function PanelApp() {
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [changelogModalOpen, connectModalOpen, permPassModalOpen, verifyPeer]);
-
-  const loadReleaseNotes = useCallback(async (forceRefresh = false) => {
-    setReleasesLoading(true);
-    try {
-      const data = await apiGet<ReleaseNotesResponse>(forceRefresh ? '/api/releases?refresh=1' : '/api/releases?local=1', { background: true });
-      if (Array.isArray(data.releases)) {
-        // 初次打开先用本机记录，不能用较晚返回的内置清单覆盖已同步的新版本。
-        setReleases((prev) => !forceRefresh && prev.length ? prev : data.releases);
-        if (forceRefresh && data.source) setReleasesSource(data.source);
-      }
-    } catch {
-      // ignore transient error
-    } finally {
-      setReleasesLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!isMiniMode && !isRemoteWindowMode) {
-      loadReleaseNotes(false);
-    }
-  }, [loadReleaseNotes]);
 
   const loadLogs = useCallback(
     async (showTip = false) => {
@@ -795,6 +776,16 @@ export function PanelApp() {
     setMeshMode(curOn ? 'off' : 'builtin');
   }, [setMeshMode]);
 
+  const toggleSnow = async () => {
+    if (!state || savingSnow) return;
+    const atmosphere = { enabled: !snowEnabled(state) };
+    setSavingSnow(true);
+    if (await doAction('setAtmosphere', undefined, { atmosphere })) {
+      setState(prev => prev && { ...prev, atmosphere });
+    }
+    setSavingSnow(false);
+  };
+
   const toggleAutoStart = useCallback(async () => {
     const cur = !!stateRef.current?.autoStart;
     const next = !cur;
@@ -808,6 +799,16 @@ export function PanelApp() {
       showToast(`设置失败：${e instanceof Error ? e.message : String(e)}`, true);
     }
   }, [refreshNow, showToast]);
+
+  const toggleLocalAutoCheck = async () => {
+    if (!state?.profiles?.localOnly || savingAutoCheck) return;
+    const enabled = !state.localAutoCheck;
+    setSavingAutoCheck(true);
+    if (await doAction('setLocalAutoCheck', undefined, { enabled })) {
+      setState(prev => prev && { ...prev, localAutoCheck: enabled });
+    }
+    setSavingAutoCheck(false);
+  };
 
   const toggleAutoUpgrade = useCallback(() => {
     const cur = stateRef.current;
@@ -844,29 +845,58 @@ export function PanelApp() {
     [],
   );
 
+  // 查看只读本机记录和最近一次已验签的清单；刷新按钮才会主动访问更新源。
+  const loadReleaseNotes = useCallback(async (refresh = false) => {
+    const id = ++releasesRequest.current;
+    setReleasesLoading(true);
+    try {
+      const data = await apiGet<ReleaseNotesResponse>(refresh ? '/api/releases?refresh=1' : '/api/releases', { background: true });
+      if (id === releasesRequest.current && Array.isArray(data.releases)) {
+        setReleases(data.releases);
+        setReleasesSource(data.source || 'embedded');
+      }
+      if (refresh) await refreshNow();
+    } catch {
+      if (id === releasesRequest.current) {
+        showToast(refresh ? '未能刷新更新日志，已保留本机记录。' : '暂时无法读取更新日志。', true);
+      }
+    } finally {
+      if (id === releasesRequest.current) setReleasesLoading(false);
+    }
+  }, [refreshNow, showToast]);
+
+  const openChangelog = useCallback(() => setChangelogModalOpen(true), []);
+
   const checkAppUpdate = useCallback(async () => {
     if (checkingUpdate) return;
     setCheckingUpdate(true);
     try {
-      const res = await apiPost<{ updateAvailable?: boolean; latest?: string; current?: string }>(
+      const res = await apiPost<{ updateAvailable?: boolean; latest?: string; current?: string; skipped?: string }>(
         '/api/action',
         { action: 'checkUpdate' },
       );
       await refreshNow();
-      if (res.updateAvailable && res.latest) {
+      setCheckErrors((prev) => ({ ...prev, app: undefined }));
+      if (res.skipped === 'noSource') {
+        openChangelog();
+      } else if (res.updateAvailable && res.latest) {
         setUpdateModalOpen(true);
       } else {
         showToast(`当前已是最新版本 ${res.current || `v${stateRef.current?.version || ''}`}`);
       }
     } catch (e) {
-      showToast(`检查更新失败：${e instanceof Error ? e.message : String(e)}`, true);
+      const message = e instanceof Error ? e.message : String(e);
+      setCheckErrors((prev) => ({ ...prev, app: message }));
+      showToast(`检查更新失败：${message}`, true);
     } finally {
       setCheckingUpdate(false);
     }
-  }, [checkingUpdate, refreshNow, showToast]);
+  }, [checkingUpdate, refreshNow, showToast, openChangelog]);
 
   const checkAll = useCallback(async (scope: 'all' | 'core' = 'all') => {
     if (checkingAll) return;
+    const configured = stateRef.current?.updateSourceConfigured !== false;
+    if (!configured && scope === 'core') return;
     setCheckingAll(true);
     muteCoreCheckUntilRef.current = Number.MAX_SAFE_INTEGER;
     const post = <T extends Record<string, unknown>>(action: string, extra?: Record<string, unknown>) =>
@@ -874,14 +904,14 @@ export function PanelApp() {
     const result = await runChecks({
       env: scope === 'all' ? async () => {
         const res = await post<{ conflicts?: ProxyConflictReport }>('checkConflicts');
-        return res.conflicts?.hasConflict ? '发现代理冲突' : '';
+        return res.conflicts?.hasConflict ? '发现代理冲突' : configured ? '' : '代理环境无冲突';
       } : undefined,
-      app: scope === 'all' ? async () => {
+      app: configured && scope === 'all' ? async () => {
         const res = await post<{ updateAvailable?: boolean; latest?: string }>('checkUpdate');
         return res.updateAvailable && res.latest ? `客户端有新版 ${res.latest}` : '';
       } : undefined,
-      // 还没装内核时没有东西可比，首次启动会直接下载最新版。
-      core: stateRef.current?.core?.coreInstalled
+      // 内核和分流数据共用一份签名清单，只检查一次。
+      core: configured && stateRef.current?.core?.coreInstalled
         ? async () => {
             const res = await post<{ pending?: boolean }>('checkCoreUpdate', { wait: true });
             if (res.pending) return '内核还在后台检查或下载';
@@ -907,23 +937,27 @@ export function PanelApp() {
   useEffect(() => setCheckErrors((prev) => (prev.app ? { ...prev, app: undefined } : prev)), [appCheckedAt]);
   useEffect(() => setCheckErrors((prev) => (prev.core ? { ...prev, core: undefined } : prev)), [coreCheckedAt]);
 
-  // 新版说明：发现新版时先取好，弹窗一打开就能看到；每次打开再核对一遍，覆盖所有打开弹窗的入口。
   const newVersion = state?.updateAvailable ? state.latestVersion || '' : '';
   useEffect(() => {
-    if (newVersion && !isMiniMode && !isRemoteWindowMode) void loadReleaseNotes(true);
-  }, [loadReleaseNotes, newVersion]);
-  useEffect(() => {
-    if (updateModalOpen) void loadReleaseNotes(true);
-  }, [loadReleaseNotes, updateModalOpen]);
+    if ((changelogModalOpen || updateModalOpen || newVersion) && !isMiniMode && !isRemoteWindowMode) {
+      void loadReleaseNotes();
+    }
+  }, [loadReleaseNotes, changelogModalOpen, updateModalOpen, newVersion]);
 
   const onBrandVerClick = useCallback(() => {
-    const upg = stateRef.current?.upgrade || {};
-    if (upg.active || upg.readyToInstall || upg.stage === 'restarting') {
+    const cur = stateRef.current;
+    if (!cur) return;
+    const upg = cur.upgrade || {};
+    if (upg.active || upg.readyToInstall || upg.stage === 'restarting' || (cur.updateAvailable && cur.updateSourceConfigured !== false)) {
       setUpdateModalOpen(true);
       return;
     }
+    if (cur.updateSourceConfigured === false) {
+      openChangelog();
+      return;
+    }
     checkAppUpdate();
-  }, [checkAppUpdate]);
+  }, [checkAppUpdate, openChangelog]);
 
   const startUpdateDownload = useCallback(async () => {
     autoOpenedReadyVerRef.current = '';
@@ -952,11 +986,6 @@ export function PanelApp() {
     },
     [checkAll, doAction, startUpdateDownload],
   );
-
-  const openChangelog = useCallback(() => {
-    setChangelogModalOpen(true);
-    if (!releases.length) void loadReleaseNotes();
-  }, [loadReleaseNotes, releases.length]);
 
   const confirmInstallUpdate = useCallback(async () => {
     preUpgradeVersionRef.current = stateRef.current?.version || '';
@@ -1132,13 +1161,8 @@ export function PanelApp() {
 
   return (
     <>
-      <PanelWindow
-        saved={state?.atmosphere}
-        ready={!!state}
-        visible={uiVisible && !stageOpen && !state?.needsEnroll}
-        onSaved={atmosphere => setState(prev => prev && { ...prev, atmosphere })}
-        onError={msg => showToast(msg, true)}
-      >
+      <div className="app">
+        <Snowfall state={state} visible={uiVisible && !stageOpen} />
         <Sidebar
           state={state}
           activeTab={activeTab}
@@ -1208,7 +1232,7 @@ export function PanelApp() {
                     guardFixedSource={state?.fixedSource || ''}
                     splitMode={state?.core?.splitMode || 'smart'}
                     speedTests={state?.speedTests}
-                    tasks={state?.tasks}
+                    tasks={state?.tasks || []}
                     profiles={state?.profiles}
                     switchingProfile={switchingProfile}
                     onAction={doAction}
@@ -1292,9 +1316,14 @@ export function PanelApp() {
                     state={state}
                     themePref={themePref}
                     onApplyTheme={(t) => applyTheme(t, true)}
+                    savingSnow={savingSnow}
+                    onToggleSnow={toggleSnow}
                     onAction={doAction}
                     onToggleAutoStart={toggleAutoStart}
                     onToggleAutoUpgrade={toggleAutoUpgrade}
+                    onToggleLocalAutoCheck={toggleLocalAutoCheck}
+                    savingAutoCheck={savingAutoCheck}
+                    onOpenChangelog={openChangelog}
                     onToggleDesktopNotify={toggleDesktopNotify}
                     onSignIn={setSignInMode}
                     onOpenUnbindModal={() => setUnbindModalOpen(true)}
@@ -1303,9 +1332,8 @@ export function PanelApp() {
               </>
             )}
           </PageStage>
-          <AtmospherePreview />
         </main>
-      </PanelWindow>
+      </div>
 
       {/* Modals & Overlays */}
       <UpdateModal

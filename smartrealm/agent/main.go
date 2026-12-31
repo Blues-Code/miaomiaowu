@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion          = "2.7.18"
+	agentVersion          = "2.7.19"
 	localStatusListenAddr = "127.0.0.1:28931"
 	probeEndpoint         = "https://www.gstatic.com/generate_204"
 	routeSuffix           = " → SmartRealm"
@@ -425,7 +425,9 @@ type AgentConfig struct {
 	ReportInterval         int `json:"reportInterval,omitempty"`
 	transport              *http.Transport
 	runtimeSecret          string
-	LocalOnly              bool   `json:"localOnly,omitempty"` // 本地使用：不登记、不连我们的服务器，见 local_mode.go
+	localUpdateOrigins     []string // 本地模式隔离账号服务前保留的发布源，不写入配置
+	LocalAutoCheck         bool   `json:"localAutoCheck,omitempty"` // 只在本机主动开启，不随设置包导入
+	LocalOnly              bool   `json:"localOnly,omitempty"` // 本地使用：不登记、不上报，见 local_mode.go
 	SelfHosted             bool   `json:"selfHosted,omitempty"` // 登记在用户自建的服务器上，见 local_mode.go。老配置没有这一项，按官方处理
 	SelfExitIP             string `json:"selfExitIp,omitempty"`   // 自建订阅：本机记下的固定出口，见 self_exit.go
 	ServerExitIP           string `json:"serverExitIp,omitempty"` // 自建订阅：服务端下发的固定出口，优先于本机记下的
@@ -703,6 +705,7 @@ func (c *AgentConfig) privKey() (ed25519.PrivateKey, error) {
 var (
 	cnEntryOrigin string
 	siteOrigin    string
+	updateOrigin  string // 可选的独立签名发布站，不用于账号服务
 )
 
 func (c *AgentConfig) overviewURL() string {
@@ -1886,23 +1889,21 @@ func preserveConfigArgs(args []string) []string {
 	return nil
 }
 
-func releaseDownloadOrigins(server string) []string {
-	out := make([]string, 0, 2)
-	add := func(raw string) {
+func releaseOrigins(origins ...string) []string {
+	out := make([]string, 0, len(origins))
+next:
+	for _, raw := range origins {
 		u := strings.TrimRight(strings.TrimSpace(raw), "/")
 		if u == "" {
-			return
+			continue
 		}
 		for _, ex := range out {
 			if strings.EqualFold(ex, u) {
-				return
+				continue next
 			}
 		}
 		out = append(out, u)
 	}
-	// Prefer fast domestic mirror first, then primary origin as fallback.
-	add(cnEntryOrigin)
-	add(server)
 	return out
 }
 
@@ -1921,6 +1922,16 @@ type releaseAsset struct {
 	Data, Sums []byte
 	Sig        string
 	Host       string
+	Origin     string // 提权安装脚本须取自同一份已验签清单的来源
+}
+
+// 保留诊断细节，不把整条 URL、文件路径或长串校验值当成面板提示。
+func releaseError(host, message string, err error) error {
+	if errors.Is(err, context.Canceled) {
+		return err
+	}
+	log.Printf("release: %s: %s: %v", host, message, err)
+	return errors.New(message)
 }
 
 // checkOriginVersion 用签名清单核对 release-notes.json，并确认其中最新版本就是要安装的版本。
@@ -1944,7 +1955,7 @@ func checkOriginVersion(sums []byte, sig string, notes []byte, want string) erro
 
 func downloadVerifiedReleaseAsset(ctx context.Context, origins []string, targetVersion string, assetName string) (releaseAsset, error) {
 	if len(origins) == 0 {
-		return releaseAsset{}, errors.New("未配置发布服务器地址")
+		return releaseAsset{}, errNoUpdateSource
 	}
 
 	var lastErr error
@@ -2064,16 +2075,16 @@ func downloadVerifiedReleaseAsset(ctx context.Context, origins []string, targetV
 		})
 		sumRaw, err := fetch(base+"SHA256SUMS.txt", 1<<16, false)
 		if err != nil {
-			lastErr = fmt.Errorf("download SHA256SUMS.txt (%s): %w", srcHost, err)
+			lastErr = releaseError(srcHost, "未能获取更新清单，请稍后重试", err)
 			continue
 		}
 		sigRaw, err := fetch(base+"SHA256SUMS.txt.sig", 4096, false)
 		if err != nil {
-			lastErr = fmt.Errorf("download SHA256SUMS.txt.sig (%s): %w", srcHost, err)
+			lastErr = releaseError(srcHost, "未能获取发布签名，请稍后重试", err)
 			continue
 		}
 		if err := verifyReleaseSignatureWithPubKey(releaseVerifyPubKeyHex, sumRaw, string(sigRaw)); err != nil {
-			lastErr = err
+			lastErr = releaseError(srcHost, "更新清单校验失败，已拒绝使用", err)
 			continue
 		}
 		// 清单里签过名的更新日志写着这个来源当前的版本。发布期间各镜像可能不同步，
@@ -2084,8 +2095,7 @@ func downloadVerifiedReleaseAsset(ctx context.Context, origins []string, targetV
 				err = checkOriginVersion(sumRaw, string(sigRaw), notes, targetVersion)
 			}
 			if err != nil {
-				lastErr = fmt.Errorf("%s: %w", srcHost, err)
-				log.Printf("hot-upgrade: skip origin %v", lastErr)
+				lastErr = releaseError(srcHost, "无法核实目标版本，请重新检查更新", err)
 				continue
 			}
 		}
@@ -2094,7 +2104,7 @@ func downloadVerifiedReleaseAsset(ctx context.Context, origins []string, targetV
 			if ctx.Err() != nil {
 				return releaseAsset{Host: srcHost}, ctx.Err()
 			}
-			lastErr = fmt.Errorf("download %s (%s): %w", assetName, srcHost, err)
+			lastErr = releaseError(srcHost, "未能下载安装包，请稍后重试", err)
 			continue
 		}
 		setUpgradeProgress(trayUpgradeState{
@@ -2108,10 +2118,10 @@ func downloadVerifiedReleaseAsset(ctx context.Context, origins []string, targetV
 			SourceOrigin:  srcHost,
 		})
 		if err := verifyReleaseArtifactWithPubKey(releaseVerifyPubKeyHex, sumRaw, string(sigRaw), assetName, binBytes); err != nil {
-			lastErr = err
+			lastErr = releaseError(srcHost, "安装包校验失败，已阻止安装", err)
 			continue
 		}
-		return releaseAsset{Data: binBytes, Sums: sumRaw, Sig: string(sigRaw), Host: srcHost}, nil
+		return releaseAsset{Data: binBytes, Sums: sumRaw, Sig: string(sigRaw), Host: srcHost, Origin: origin}, nil
 	}
 	if lastErr == nil {
 		lastErr = errors.New("下载发布包失败")
@@ -2161,7 +2171,10 @@ func stageHotUpgrade(ctx context.Context, cfg *AgentConfig, targetVersion string
 	if resolved, rerr := filepath.EvalSymlinks(exePath); rerr == nil && resolved != "" {
 		exePath = resolved
 	}
-	origins := releaseDownloadOrigins(cfg.Server)
+	origins := cfg.updateOrigins()
+	if len(origins) == 0 {
+		return nil, errNoUpdateSource
+	}
 	log.Printf("hot-upgrade: staging release %s (current v%s, origins=%v) ...", targetVersion, agentVersion, origins)
 
 	if st, herr := stagePlatformSignedApp(ctx, origins, targetVersion, exePath); st != nil && herr == nil {
@@ -2202,7 +2215,7 @@ func stageHotUpgrade(ctx context.Context, cfg *AgentConfig, targetVersion string
 		Active:        true,
 		TargetVersion: targetVersion,
 		Stage:         "testing",
-		Message:       "正在运行新版本冒烟自检…",
+		Message:       "正在测试新版客户端能否启动…",
 		BytesDone:     int64(len(binBytes)),
 		BytesTotal:    int64(len(binBytes)),
 		Percent:       95,
@@ -2213,7 +2226,8 @@ func stageHotUpgrade(ctx context.Context, cfg *AgentConfig, targetVersion string
 	cancel()
 	if err != nil || !strings.Contains(string(out), "smartrealm-agent "+targetVersion) {
 		_ = os.Remove(tmpPath)
-		return failUpgrade(fmt.Errorf("pre-flight check failed for %s (err=%v, out=%q)", binName, err, strings.TrimSpace(string(out))))
+		detail := fmt.Errorf("%s (err=%v, out=%q)", binName, err, strings.TrimSpace(string(out)))
+		return failUpgrade(releaseError(srcHost, "新版客户端未通过启动测试，已阻止安装", detail))
 	}
 	st := &stagedUpgrade{
 		Version:   targetVersion,
@@ -2222,9 +2236,13 @@ func stageHotUpgrade(ctx context.Context, cfg *AgentConfig, targetVersion string
 		TmpPath:   tmpPath,
 		TotalSize: int64(len(binBytes)),
 		Origin:    srcHost,
-		Server:    cfg.Server,
+		Server:    asset.Origin,
 		Sums:      asset.Sums,
 		Sig:       asset.Sig,
+	}
+	if !stagedUpgradeIntact(st) {
+		_ = os.Remove(tmpPath)
+		return failUpgrade(errors.New("暂存的安装包不完整，请重新下载"))
 	}
 	setStagedUpgrade(st)
 	setUpgradeProgress(trayUpgradeState{
@@ -2286,7 +2304,7 @@ func commitStagedUpgrade(st *stagedUpgrade, beforeExec func(), reopenWindow bool
 
 // performHotUpgrade runs stage + immediate silent commit (for unattended auto-upgrade / remote /upgrade).
 func performHotUpgrade(ctx context.Context, cfg *AgentConfig, targetVersion string, force bool, beforeExec func()) error {
-	if !force && cfg.DisableAutoUpgrade {
+	if cfg.LocalOnly || (!force && cfg.DisableAutoUpgrade) {
 		return nil
 	}
 	if compareSemver(targetVersion, "v"+agentVersion) <= 0 {
@@ -2563,7 +2581,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 
 	official := cfg.detachOfficial()
 	if cfg.LocalOnly {
-		log.Printf("local-mode: 本地使用，不连接服务器")
+		log.Printf("local-mode: 本地使用，不登记、不上报")
 	} else if cfg.SelfHosted {
 		log.Printf("self-hosted: 只连接自建服务器 %s", cfg.Server)
 	}
@@ -2572,7 +2590,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 	coreMgr.StartExitGuardLoop(ctx)
 	coreMgr.StartLocalDNSWatchLoop(ctx)
 	coreMgr.StartCoreLogLoop(ctx)
-	coreMgr.StartCoreUpdateLoop(ctx)
+	updates := startUpdateChecks(ctx, coreMgr)
 	var subRevisions subRevisionSync
 	coreMgr.StartTrafficMonitorLoop(ctx)
 	coreMgr.StartSecuritySyncLoop(ctx)
@@ -2659,77 +2677,13 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 	defer closeLocalServer()
 
 	log.Printf("smartrealm-agent v%s started (device=%s os=%s/%s autoUpgrade=%v) — following v2rayN/Mihomo state",
-		agentVersion, cfg.DeviceID[:8], runtime.GOOS, runtime.GOARCH, !cfg.DisableAutoUpgrade)
+		agentVersion, cfg.DeviceID[:8], runtime.GOOS, runtime.GOARCH, !cfg.LocalOnly && !cfg.DisableAutoUpgrade)
 	setDesktopNotifyEnabled(!cfg.DisableDesktopNotify)
 	if runtime.GOOS == "darwin" {
 		disableDarwinLaunchKeepAlive()
 	}
 
 	var upgradeMu sync.Mutex
-	var latestVerMu sync.RWMutex
-	var cachedLatestVer string
-	var latestVerCheckedAt int64 // 最近一次成功问到服务器的时间；失败不更新，界面不能把失败说成"刚检查过"
-	markLatestVerChecked := func() {
-		latestVerMu.Lock()
-		latestVerCheckedAt = time.Now().Unix()
-		latestVerMu.Unlock()
-	}
-	setCachedLatestVer := func(v string) {
-		v = strings.TrimSpace(v)
-		if v == "" {
-			return
-		}
-		latestVerMu.Lock()
-		cachedLatestVer = v
-		latestVerMu.Unlock()
-	}
-	getCachedLatestVer := func() string {
-		latestVerMu.RLock()
-		defer latestVerMu.RUnlock()
-		return cachedLatestVer
-	}
-	checkLatestVerNow := func(cctx context.Context) (string, bool, error) {
-		if cfg.LocalOnly {
-			return "v" + agentVersion, false, errors.New("本地使用模式不联网检查更新，新版本请到你下载安装包的地方获取")
-		}
-		host := detectComputerName()
-		if host == "" {
-			host = runtime.GOOS + "-" + runtime.GOARCH
-		}
-		msg := map[string]any{
-			"kind":         "access",
-			"computer":     host,
-			"agentVersion": "v" + agentVersion,
-		}
-		body, code, err := cfg.signedPost(cctx, msg, 8*time.Second)
-		if err != nil || code != http.StatusOK {
-			return getCachedLatestVer(), false, fmt.Errorf("检查更新失败 (HTTP %d, %v)", code, err)
-		}
-		var ack struct {
-			LatestVersion string `json:"latestVersion"`
-		}
-		if err := json.Unmarshal(body, &ack); err != nil {
-			return getCachedLatestVer(), false, err
-		}
-		markLatestVerChecked()
-		lv := strings.TrimSpace(ack.LatestVersion)
-		if lv != "" {
-			setCachedLatestVer(lv)
-		} else {
-			lv = "v" + agentVersion
-		}
-		return lv, compareSemver(lv, "v"+agentVersion) > 0, nil
-	}
-	go func() {
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(4 * time.Second):
-			cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			_, _, _ = checkLatestVerNow(cctx)
-			cancel()
-		}
-	}()
 	buildUpgradeBeforeExec := func(cancelActive context.CancelFunc) func() {
 		return func() {
 			if cancelActive != nil {
@@ -2784,7 +2738,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 	lastUpgradeAttempt := map[string]time.Time{}
 	tryHotUpgrade := func(latestVer string, cancelActive context.CancelFunc, force bool) {
 		latestVer = strings.TrimSpace(latestVer)
-		if (!force && cfg.DisableAutoUpgrade) || compareSemver(latestVer, "v"+agentVersion) <= 0 {
+		if cfg.LocalOnly || (!force && cfg.DisableAutoUpgrade) || compareSemver(latestVer, "v"+agentVersion) <= 0 {
 			return
 		}
 		upgradeMu.Lock()
@@ -3220,6 +3174,8 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			defer cancel()
 			return coreMgr.DeleteLocalNode(rCtx, name)
 		},
+		GetSubscriptionRules: coreMgr.GetSubscriptionRules,
+		OnSetRuleNote:        coreMgr.SetRuleNote,
 		OnSetLocalRules: func(reqCtx context.Context, rules []LocalRule, off []string) error {
 			rCtx, cancel := context.WithTimeout(reqCtx, 20*time.Second)
 			defer cancel()
@@ -3805,6 +3761,9 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			return m
 		},
 		OnSetAutoUpgrade: func(enabled bool) {
+			if cfg.LocalOnly {
+				return
+			}
 			cfgMu.Lock()
 			cfg.DisableAutoUpgrade = !enabled
 			_ = saveConfig(*cfgPath, cfg)
@@ -3813,7 +3772,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		},
 		GetAutoUpgrade: func() bool {
 			cfgMu.RLock()
-			v := !cfg.DisableAutoUpgrade
+			v := !cfg.LocalOnly && !cfg.DisableAutoUpgrade
 			cfgMu.RUnlock()
 			return v
 		},
@@ -3837,36 +3796,27 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		OnSetAutoStart: func(enabled bool) error {
 			return setLoginAutostartEnabled(enabled)
 		},
-		GetLatestVersion: func() string {
-			return getCachedLatestVer()
+		GetLatestVersion: updates.latestVersion,
+		GetUpdateCheckedAt: updates.lastChecked,
+		GetUpgradeState: getUpgradeProgress,
+		GetReleaseNotes: updates.snapshot,
+		GetUpdateSettings: func() (bool, bool) {
+			return len(updates.origins) > 0, coreMgr.localAutoCheck()
 		},
-		GetUpdateCheckedAt: func() int64 {
-			latestVerMu.RLock()
-			defer latestVerMu.RUnlock()
-			return latestVerCheckedAt
-		},
-		GetUpgradeState: func() trayUpgradeState {
-			return getUpgradeProgress()
-		},
-		GetReleaseNotes: func(forceRefresh bool) ([]releaseNoteEntry, string) {
-			return getReleaseNotesSnapshot(ctx, cfg.Server, forceRefresh)
+		OnSetLocalAutoCheck: func(enabled bool) error {
+			return updates.setLocalAutoCheck(ctx, coreMgr, enabled)
 		},
 		OnCheckUpdate: func() (string, bool, error) {
-			cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			defer cancel()
-			go getReleaseNotesSnapshot(ctx, cfg.Server, true)
-			return checkLatestVerNow(cctx)
+			return updates.check(ctx)
 		},
 		OnApplyUpdate: func() error {
 			cur := getUpgradeProgress()
 			if cur.Active {
 				return nil
 			}
-			lv := getCachedLatestVer()
+			lv := updates.latestVersion()
 			if lv == "" || compareSemver(lv, "v"+agentVersion) <= 0 {
-				cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-				nlv, hasUp, err := checkLatestVerNow(cctx)
-				cancel()
+				nlv, hasUp, err := updates.check(ctx)
 				if err != nil {
 					return err
 				}
@@ -4703,8 +4653,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 								_ = saveConfig(*cfgPath, cfg)
 							}
 							if ack.LatestVersion != "" {
-								markLatestVerChecked()
-								setCachedLatestVer(ack.LatestVersion)
+								updates.announced(ack.LatestVersion)
 								go tryHotUpgrade(ack.LatestVersion, cancelSession, false)
 							}
 							rev, known := strings.TrimSpace(ack.SubRevision), cfg.SubLoadedRevision
@@ -5513,7 +5462,7 @@ func newLocalVersionHandler(token string, stopApp context.CancelFunc, cfg *Agent
 			"arch":        runtime.GOARCH,
 			"exe":         exePath,
 			"proxyActive": proxyActive != nil && proxyActive.Load(),
-			"autoUpgrade": !cfg.DisableAutoUpgrade,
+			"autoUpgrade": !cfg.LocalOnly && !cfg.DisableAutoUpgrade,
 			"canTrigger":  true,
 			"canInspect":  true,
 		})
@@ -5785,7 +5734,11 @@ func cmdUpgrade(args []string) error {
 		return errors.New("程序装在受保护的目录里，请用管理员身份运行 upgrade，或在客户端界面里更新")
 	}
 	binName := fmt.Sprintf("smartrealm-agent-%s-%s%s", runtime.GOOS, runtime.GOARCH, ext)
-	base := strings.TrimRight(cfg.Server, "/") + "/agent/"
+	server, err := cfg.installerOrigin()
+	if err != nil {
+		return err
+	}
+	base := server + "/agent/"
 	client := &http.Client{Timeout: 60 * time.Second}
 
 	fmt.Println("[1/3] Downloading signed SHA256SUMS manifest & offline Ed25519 signature ...")

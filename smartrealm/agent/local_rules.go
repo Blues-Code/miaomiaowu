@@ -40,6 +40,7 @@ type LocalRule struct {
 	Value    string `json:"value"`
 	Target   string `json:"target"` // guard 固定家宽 | fast 日常线路 | direct 直连 | reject 拦截
 	Disabled bool   `json:"disabled,omitempty"`
+	Note     string `json:"note,omitempty"` // 仅供用户阅读，不参与匹配或生成内核配置
 }
 
 // localRuleTargets 是规则可用的去向。
@@ -125,6 +126,9 @@ func validateLocalRules(rules []LocalRule, off []string) ([]LocalRule, error) {
 	seen := map[string]int{}
 	for i, raw := range rules {
 		r, err := normalizeLocalRule(raw)
+		if err == nil {
+			r.Note, err = normalizeRuleNote(r.Note)
+		}
 		if err == nil {
 			err = localRuleConflict(r, off)
 		}

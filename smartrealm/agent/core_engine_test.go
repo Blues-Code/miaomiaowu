@@ -615,6 +615,58 @@ func TestGeoCheckStagesWithoutApplying(t *testing.T) {
 	}
 }
 
+func TestLocalSignedCoreAndGeoUpdate(t *testing.T) {
+	r := newCoreRig(t)
+	ctx := t.Context()
+	if err := r.EnsureBinary(ctx); err != nil {
+		t.Fatal(err)
+	}
+	useOrigins(t, "", r.cfg.Server, "")
+	r.cfg.Server, r.cfg.SubURL, r.cfg.LocalOnly = "", "", true
+	r.cfg.detachOfficial()
+	profile, err := r.ImportCustomProfile(ctx, "本地测试", "", fmt.Sprintf(rigSubscription, "local"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.publish(fakeEngine("v2", "", true), "geo2")
+	hits := r.fetches.Load()
+	if err := r.PrepareCoreUpdate(ctx, false); err != nil || r.fetches.Load() != hits || r.Status(false).Update.CheckedAt != 0 {
+		t.Fatal("关闭后台检查时不应下载或标记已检查")
+	}
+	if err := r.PrepareCoreUpdate(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if u := r.Status(false).Update; u.Available != "v2" || !u.Data.Ready || u.CheckedAt == 0 || r.installed() != "v1" {
+		t.Fatalf("应备好新版内核和数据，不自动更换：%+v", u)
+	}
+	if _, err := r.ApplyDataUpdate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(r.geoSitePath()); err != nil || string(got) != "geo2" || r.installed() != "v1" {
+		t.Fatal("单独应用分流数据不应更换内核")
+	}
+	r.cfg.LocalAutoCheck = true
+	r.publish(fakeEngine("v2", "", true), "geo3")
+	if err := r.PrepareCoreUpdate(ctx, false); err != nil || !r.Status(false).Update.Data.Ready {
+		t.Fatalf("主动开启后应能在后台准备分流数据：%v", err)
+	}
+	if u := r.Status(false).Update; u.Auto || u.Scheduled {
+		t.Fatal("允许后台检查不等于允许自动更换内核")
+	}
+	if err := r.ScheduleCoreUpdate(true); err != nil {
+		t.Fatal(err)
+	}
+	// 导入并激活订阅时已经启动了 v1，预约更换不能中断这次运行。
+	if !r.IsRunning() || r.installed() != "v1" {
+		t.Fatal("预约后应继续使用原内核")
+	}
+	r.Stop()
+	r.mustStart()
+	if r.installed() != "v2" || r.cfg.ActiveProfileID != profile.ID || !r.cfg.LocalOnly {
+		t.Fatal("按安排启动时应换上新内核，保留本地身份和所选订阅")
+	}
+}
+
 func TestBundledGeoDataCannotConfirmOnlineFreshness(t *testing.T) {
 	r := newCoreRig(t)
 	dir := t.TempDir()

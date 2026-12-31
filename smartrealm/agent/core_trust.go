@@ -42,19 +42,21 @@ type signedCoreManifest struct {
 	serial  int64
 }
 
+func coreUpdateBases(origins []string) []string {
+	bases := make([]string, 0, len(origins))
+	for _, origin := range origins {
+		bases = append(bases, origin+"/agent/core/")
+	}
+	return bases
+}
+
 func (m *CoreManager) coreDownloadBases() []string {
-	bases := make([]string, 0, 2)
-	if cn := strings.TrimRight(strings.TrimSpace(cnEntryOrigin), "/"); cn != "" {
-		bases = append(bases, cn+"/agent/core/")
+	// 本地模式首次装机和自动恢复只用随包文件。Windows 管理员助手仅在用户主动授权安装
+	// 或重新开启 TUN 同步已选版本时取签名清单，不能直接信任用户目录里的程序。
+	if m.cfg.LocalOnly && m.helperHome == "" {
+		return bundledCoreDirs()
 	}
-	if sv := strings.TrimRight(strings.TrimSpace(m.cfg.Server), "/"); sv != "" {
-		cand := sv + "/agent/core/"
-		if len(bases) == 0 || bases[0] != cand {
-			bases = append(bases, cand)
-		}
-	}
-	// 安装包自带的放在最后：能联网时仍优先用服务器上的新版本。
-	return append(bases, bundledCoreDirs()...)
+	return append(coreUpdateBases(m.cfg.updateOrigins()), bundledCoreDirs()...)
 }
 
 func fetchCoreFile(ctx context.Context, client *http.Client, url string, maxBytes int64) ([]byte, error) {
@@ -139,12 +141,16 @@ func fetchCoreManifestFrom(ctx context.Context, client *http.Client, base string
 
 // fetchCoreManifest is fetchSignedCoreManifest for this installation: it remembers the highest serial seen.
 func (m *CoreManager) fetchCoreManifest(ctx context.Context, client *http.Client) (*signedCoreManifest, error) {
+	return m.fetchCoreManifestFromBases(ctx, client, m.coreDownloadBases())
+}
+
+func (m *CoreManager) fetchCoreManifestFromBases(ctx context.Context, client *http.Client, bases []string) (*signedCoreManifest, error) {
 	path := filepath.Join(m.ownFilesDir(), coreSerialName)
 	var seen int64
 	if raw, err := os.ReadFile(path); err == nil {
 		seen, _ = strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64)
 	}
-	sm, err := fetchSignedCoreManifest(ctx, client, m.coreDownloadBases(), seen)
+	sm, err := fetchSignedCoreManifest(ctx, client, bases, seen)
 	if err != nil {
 		return nil, err
 	}
