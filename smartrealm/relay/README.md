@@ -1,54 +1,69 @@
-# CloudRealm 自建远程中转服务器 (`cloudrealm-relay`)
+# 自建远程中转（cloudrealm-relay）
 
-轻量、单端口、零数据库的灵域客户端私有远程信令与中继服务端。
+只想从一台电脑操作另一台？两端都可以选「直接使用」，不用灵域账号、订阅或 Headscale。两台电脑通过同一台中转交换连接信息，优先尝试 P2P 直连，直连失败时由中转转发流量。
 
-- **优先 P2P 直连**：两端优先经 STUN 进行 WebRTC P2P 直连（零流量开销）。
-- **打洞失败自动回落中继**：走单端口 WebSocket 中继，画面/键鼠/文件流在客户端之间以 **X25519 + ChaCha20-Poly1305** 加密，适用范围见下方「加密与信任范围」。
-- **支持共享密钥防白嫖**：设置 `RELAY_KEY` 后，仅填写相同密钥的客户端可以接入。
+如果两端都在使用完整灵域服务端的账号订阅，已包含远控服务，不必再部署这里的独立中转。
 
-## 一键部署（Docker）
+## 1. 构建并启动
+
+需要一台装有 Docker、OpenSSL 和 Caddy 的 Linux 服务器。把 `relay.example.com` 换成解析到该机的域名，开放 TCP 80、443。以下示例中 Caddy 运行在宿主机，8090 只对本机开放。
+
+如果已经使用客户端里的复制命令启动了中转，直接检查 `http://127.0.0.1:8090/health`，然后继续第 2 步。手动部署时从本仓库根目录开始，先构建镜像。首次部署在仓库外生成接入密钥；如果已有 `relay.env`，保留原文件。
 
 ```bash
+cd smartrealm/relay
 docker build -t cloudrealm-relay .
-docker run -d --name cloudrealm-relay --restart unless-stopped \
-  -p 8090:8090 \
-  -v cloudrealm-relay-data:/data \
-  -e RELAY_KEY="换成你自己的连接密钥" \
-  cloudrealm-relay
+mkdir -p "$HOME/.config/cloudrealm"
+(
+  umask 077
+  set -C
+  key=$(openssl rand -hex 32) || exit 1
+  printf 'RELAY_KEY=%s\n' "$key" > "$HOME/.config/cloudrealm/relay.env"
+)
 ```
 
-`/data` 保存「设备 ID → 设备密钥」绑定，请务必挂载持久卷，否则重建容器后绑定会丢失。
-
-建议前方套一层 Nginx / Caddy 反代 TLS（`https://relay.yourdomain.com` -> `http://127.0.0.1:8090`，开启 WebSocket 透传）。
-
-## 直接二进制运行
+确认文件内有一行 `RELAY_KEY=` 加 64 位十六进制值。用安全方式将等号后面的值交给两端使用者。不要写进命令行、仓库或截图。未设置密钥时服务默认允许匿名接入。
 
 ```bash
-go build -o cloudrealm-relay .
-./cloudrealm-relay -listen :8090 -key "换成你自己的连接密钥"
+docker run -d --name cloudrealm-relay --restart unless-stopped \
+  -p 127.0.0.1:8090:8090 \
+  -v cloudrealm-relay-data:/data \
+  --env-file "$HOME/.config/cloudrealm/relay.env" \
+  -e RELAY_PUBLIC_HOST=relay.example.com \
+  cloudrealm-relay
+curl -i http://127.0.0.1:8090/health
 ```
 
-## 在客户端填写
+- 不带密钥检查时，预期返回 `401`，响应里有 `cloudrealm-relay` 和 `"authRequired":true`。若返回 `200` 且未要求密钥，先检查环境文件并重建容器，再开放访问。
+- 必须保留 `cloudrealm-relay-data:/data`。其中的 `host-bindings.json` 记录设备 ID 与设备密钥的绑定。更新或轮换接入密钥时重建容器并挂回同一卷，不能只重启旧容器来读取新环境变量。
 
-1. 打开灵域客户端 → **远程控制** → 点击 **「配置自建中转服务器」**；
-2. 填入你的中转地址（如 `https://relay.yourdomain.com` 或 `http://你的服务器IP:8090`）与密钥 `RELAY_KEY`，点击 **「测试连通并保存」**；
-3. 两台电脑配置同一个自建中转后，即使在**外部自定义订阅**模式下也可直接互控，完全不占用灵域官方服务器资源。
+## 2. 配置 HTTPS 和 WebSocket
 
-## 配置项
+把下面的站点加入宿主机的 Caddyfile，替换域名并重载 Caddy：
 
-| 参数 / 环境变量 | 默认值 | 说明 |
-| --- | --- | --- |
-| `-listen` / `RELAY_LISTEN` | `:8090` | 监听地址 |
-| `-key` / `RELAY_KEY` | 空 | 客户端连接密钥，公网部署强烈建议设置 |
-| `-state` / `RELAY_STATE` | `relay-host-bindings.json`（Docker：`/data/host-bindings.json`） | 设备密钥绑定文件，损坏或不可写时拒绝启动 |
-| `-trusted-proxies` / `RELAY_TRUSTED_PROXIES` | 仅本机回环 | 可信反向代理的 IP / CIDR，逗号分隔。只有来自这些地址的 `X-Forwarded-For` 才会被采信 |
-| `-public-host` / `RELAY_PUBLIC_HOST` | 空 | 客户端访问本服务使用的域名（可带端口），逗号分隔。设置后拒绝为其他地址签发的设备证明 |
-| `-max-per-ip` | `64` | 单个 IP 同时在线的主机数上限（会话为一半） |
-| `-require-signed-hosts` / `RELAY_REQUIRE_SIGNED_HOSTS` | 自动 | 旧版客户端无法证明设备密钥。默认在连续 14 天没有旧版客户端在线后自动拒绝它们；`1` 为立即拒绝，`0` 为一直允许 |
-| `-unbind <设备 ID>` | - | 解除某台设备的密钥绑定后退出 |
+```caddyfile
+relay.example.com {
+    reverse_proxy 127.0.0.1:8090
+}
+```
 
-- **反向代理**：Relay 跑在 Docker 内、Nginx / Caddy 跑在宿主机时，请求来自 Docker 网关（常见为 `172.17.0.1`），需要设置 `RELAY_TRUSTED_PROXIES=172.17.0.1`，否则所有用户会被算作同一个 IP 而互相触发限流。代理必须写入 `X-Forwarded-For`。不要把公网网段设为可信代理。
-- **设备绑定**：新版客户端登记时会用设备私钥签名，设备 ID 首次登记后即与该密钥绑定，他人无法冒用。设备重装或重新配对后密钥会变化，若提示「设备 ID 已被另一台设备登记」，请先停止服务，执行 `-unbind` 后再启动：
+从另一台电脑访问 `https://relay.example.com/health`，应看到和本机相同的未授权响应。代理需转发 `/health`、`/ws`、`/relay`，保留 `X-CR-Relay-Key` 请求头并支持 WebSocket 升级。不要把该请求头写入日志。
+
+## 3. 在两端校验并启用
+
+1. 两台电脑都在「远程」点「配置中转」，填写 `https://relay.example.com` 和同一个接入密钥。地址不要加 `/health`。STUN 留空时使用默认公共服务协助直连。
+2. 两端分别点「校验并启用」。「测试连通性」只检查访问和密钥，不保存；此时在线设备为 0 也正常。
+3. 只在被控电脑上打开「允许被远程控制」。macOS 按提示授予屏幕录制和辅助功能权限。等页面显示「中转已连接」，再把设备 ID 和临时验证码私下交给操作者。
+4. 操作者在「远程」选「连接码」，输入对方设备 ID 和验证码。看到对方桌面、能操作并正常断开，才表示远控已跑通。结束后可关闭被控开关。
+
+中转接入密钥让客户端连到服务器，临时验证码用于授权本次远控，二者不能混用。
+
+## 连接失败时
+
+- 客户端提示密钥错误：核对两端输入的是 `RELAY_KEY` 的值，没有变量名或多余引号。轮换后两端都要更新。
+- 测试可达但连不上：核对两端域名、被控开关和权限，检查代理是否放行 WebSocket；`RELAY_PUBLIC_HOST` 要与客户端使用的主机名一致，非标准端口也要写上。可在服务器本地查看 `docker logs --tail 100 cloudrealm-relay`。
+- 多台电脑一起被限流：宿主机反代进入 Docker 时，服务看到的来源可能是 Docker 网关。将实际代理 IP 填入 `RELAY_TRUSTED_PROXIES`，由该代理覆盖 `X-Forwarded-For`。默认只信任回环地址；不要信任整个公网。
+- 重装后提示设备 ID 已被登记：先核实设备归属并备份数据卷。只解除该设备的绑定，下面的 `1A2B3C4D` 换成真实设备 ID。操作期间所有中转会话都会中断。
 
 ```bash
 docker stop cloudrealm-relay
@@ -56,8 +71,32 @@ docker run --rm -v cloudrealm-relay-data:/data cloudrealm-relay -unbind 1A2B3C4D
 docker start cloudrealm-relay
 ```
 
+## 不用 Docker 时
+
+在 `smartrealm/relay` 目录使用 Go 1.24 或以上版本构建。沿用第 1 步生成的密钥文件，指定持久化路径，前台启动后按第 2、3 步接入。
+
+```bash
+go build -o cloudrealm-relay .
+mkdir -p "$HOME/.local/share/cloudrealm-relay"
+(
+  export RELAY_KEY="$(sed -n 's/^RELAY_KEY=//p' "$HOME/.config/cloudrealm/relay.env")"
+  test -n "$RELAY_KEY" || exit 1
+  ./cloudrealm-relay -listen 127.0.0.1:8090 -public-host relay.example.com \
+    -state "$HOME/.local/share/cloudrealm-relay/host-bindings.json"
+)
+```
+
+## 配置参考
+
+- `-listen` / `RELAY_LISTEN`：默认 `:8090`。`-key` / `RELAY_KEY`：共享接入密钥，建议用环境文件传入。
+- `-state` / `RELAY_STATE`：默认 `relay-host-bindings.json`，Docker 为 `/data/host-bindings.json`。文件损坏或无法写入时检查路径和权限，不要直接删除。
+- `-trusted-proxies` / `RELAY_TRUSTED_PROXIES`：可信代理 IP 或 CIDR，逗号分隔。`-public-host` / `RELAY_PUBLIC_HOST`：逗号分隔的对外主机名，可带端口。设置后拒绝为其他地址签发的设备证明。
+- `-max-per-ip`：单个 IP 同时在线的主机数上限，默认 64，会话上限为其一半。
+- `-require-signed-hosts` / `RELAY_REQUIRE_SIGNED_HOSTS`：默认连续 14 天没有旧版客户端在线后，拒绝无法证明设备密钥的旧版客户端；`1` 立即拒绝，`0` 始终允许。
+- `-unbind`：解除指定设备 ID 的密钥绑定后退出，执行前先停止服务。
+
 ## 加密与信任范围
 
-- **同账号设备（灵域客户端之间）**：双方用设备密钥互相验证，并绑定到当前加密通道，中继服务器无法解密，也无法冒充其中一方。双方都需为支持该校验的版本。
-- **跨账号、凭验证码连接**：传输内容同样加密，但双方没有可用于核验的设备密钥。被控制或恶意的中继服务器理论上可以冒充对方（中间人）并看到内容，因此请只使用你信任的中继。
-- **浏览器远程的 443 中继**：仅有 TLS 传输加密，不是端到端加密，转发服务器可以看到画面与键鼠输入；浏览器中输入的验证码也会经过信令服务器。
+- 同账号的新版客户端可用设备密钥互相验证并绑定加密通道。直接使用时，不要把共用中转密钥当成同账号设备验证。
+- 客户端凭验证码跨账号连接时，内容仍加密，但没有同账号设备密钥可供核验。请只使用可信的中转，防止恶意中转冒充对方。
+- 浏览器远程的 443 中继只有 TLS 传输加密，转发服务器可以看到画面和键鼠输入，浏览器中输入的验证码也会经过信令服务器。

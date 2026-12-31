@@ -7,7 +7,7 @@ interface LocalExitCardProps {
   /** 设置成功后刷新页面状态。 */
   onChanged: () => Promise<void>;
   onToast: (msg: string, isErr?: boolean) => void;
-  /** 未启用时作为整页主内容（带“切回官方订阅”），启用后只显示一条摘要。 */
+  /** 未启用时作为整页主内容（可切换到账号订阅），启用后只显示一条摘要。 */
   onSwitchSmartRealm?: () => void;
   switching?: boolean;
 }
@@ -149,7 +149,7 @@ export function LocalExitCard({ profiles, onChanged, onToast, onSwitchSmartRealm
           </button>
         ) : onSwitchSmartRealm ? (
           <button type="button" className="btn" onClick={onSwitchSmartRealm} disabled={switching || busy}>
-            {switching ? '正在切换…' : profiles?.localOnly ? '登录灵域账号' : '切回灵域官方订阅'}
+            {switching ? '正在切换…' : '切换到账号订阅'}
           </button>
         ) : null}
       </div>

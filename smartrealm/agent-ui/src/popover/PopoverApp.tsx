@@ -5,7 +5,9 @@ import { LoginEnrollForm } from '../shared/LoginEnrollForm';
 import type { EnrollFormClasses } from '../shared/LoginEnrollForm';
 import type { AgentState, LogEntryItem, ThemePref, TrafficMonitorSnapshot } from '../shared/types';
 import { BrandLogoSvg } from '../panel/components/Icons';
+import { accountStatus, isProtectionAllowed, needsMeshSetup, isRemoteAllowed, isMeshAllowed } from '../shared/serviceStatus';
 import { LaneMini } from './LaneMini';
+import './localSummary.css';
 
 type PopTab = 'nodes' | 'mesh' | 'tasks';
 type PopLogFilter = 'all' | 'job' | 'warn';
@@ -131,7 +133,11 @@ export function PopoverApp() {
   }, [fetchState, visible]);
 
   // 各线路的连接数决定彩带粗细。只在小窗打开且代理开着时读，读失败保留上一次的结果。
-  const pollLanes = visible && !!state?.online;
+  const profiles = state?.profiles;
+  const noActiveProfile = !state?.online && !state?.core?.coreRunning && state?.core?.mode !== 'builtin'
+    && (profiles?.localOnly || profiles?.servicesAllowed === false) && profiles.activeKind !== 'custom';
+  const showLanes = !noActiveProfile && isProtectionAllowed(state?.profiles);
+  const pollLanes = showLanes && visible && !!state?.online;
   useEffect(() => {
     if (!pollLanes) return;
     let alive = true;
@@ -186,9 +192,9 @@ export function PopoverApp() {
         startCore: '正在启动灵域内置代理…',
         stopCore: '正在停止内置代理并恢复系统代理…',
         migrateCore: '正在预下载内置内核并平滑接管代理…',
-        startMesh: '正在自动申请密钥并加入异地组网…',
+        startMesh: '正在连接异地组网…',
         stopMesh: '正在断开内置异地组网…',
-        startRemote: '正在启动灵域原生远程桌面…',
+        startRemote: '正在启动远程协助…',
         stopRemote: '正在关闭远程桌面…',
         toggleSysProxy: '正在切换系统代理…',
         toggleTun: '正在切换 TUN 全局模式…',
@@ -222,6 +228,10 @@ export function PopoverApp() {
 
   const s = state || {};
   const online = !!s.online;
+  const webAvailable = s.webConsoleAvailable === true;
+  const meshAllowed = isMeshAllowed(profiles) && !needsMeshSetup(s);
+  const remoteAllowed = isRemoteAllowed(profiles);
+  const hasSavedProfile = profiles?.profiles?.some((profile) => profile.kind === 'custom');
   const c = s.core || {};
   const m = s.mesh || {};
   const r = s.remote || {};
@@ -304,10 +314,19 @@ export function PopoverApp() {
 
   // 电源键在三种状态下做的事不同：内置内核在跑就关闭，外部代理在用就换成内置，都没有就启动。
   const power = {
-    builtin: { action: 'stopCore', tip: '点击关闭代理' },
-    external: { action: 'migrateCore', tip: '正在用外部代理，点击换成内置内核' },
-    stopped: { action: 'startCore', tip: '点击开启代理' },
+    builtin: { action: 'stopCore', tip: '关闭代理' },
+    external: { action: 'migrateCore', tip: '换成内置内核' },
+    stopped: { action: 'startCore', tip: '开启代理' },
   }[c.mode === 'builtin' || c.mode === 'external' ? c.mode : 'stopped'];
+  const shortcut = (
+    <button
+      type="button"
+      className={noActiveProfile ? 'nav-link' : 'act-btn'}
+      onClick={() => webAvailable ? doAction('open', { path: '/' }) : doAction('showMain')}
+    >
+      {webAvailable ? '监控中心' : '主窗口'}
+    </button>
+  );
   const pickedBy = !online ? '未开启' : !s.fixed ? '自动择优' : s.fixedSource === 'smart' ? '云端智能择优' : '手动锁定';
   const metrics = [
     { label: '丢包', value: online ? `${loss}%` : '—', cls: !online || loss === 0 ? '' : loss < 20 ? 'mid' : 'bad' },
@@ -317,7 +336,7 @@ export function PopoverApp() {
 
   return (
     <>
-      <div className="app">
+      <div className="app" inert={!!s.needsEnroll}>
         <header className="top">
           <div className="brand">
             <span className="logo">
@@ -345,17 +364,36 @@ export function PopoverApp() {
         </header>
 
         <section className="hero">
-          <LaneMini
-            state={s}
-            monitor={monitor}
-            busy={!!c.downloading}
-            powerTip={c.downloading ? '正在准备内置内核' : power.tip}
-            busyText={c.downloading ? '准备内核…' : '请稍等…'}
-            speedText={online ? `↓ ${fmtSpeed(s.downSpeed)}\n↑ ${fmtSpeed(s.upSpeed)}` : '点一下开启'}
-            onPower={() => doAction(power.action)}
-            onCopyExitIP={() => copyTextVal(s.exitIP, '出口 IP')}
-          />
-          {c.exitGuardBlocked ? (
+          {showLanes ? (
+            <LaneMini
+              state={s}
+              monitor={monitor}
+              busy={!!c.downloading}
+              powerTip={c.downloading ? '正在准备内置内核' : power.tip}
+              busyText={c.downloading ? '准备内核…' : '请稍等…'}
+              speedText={online ? `↓ ${fmtSpeed(s.downSpeed)}\n↑ ${fmtSpeed(s.upSpeed)}` : '点一下开启'}
+              onPower={() => doAction(power.action)}
+              onCopyExitIP={() => copyTextVal(s.exitIP, '出口 IP')}
+            />
+          ) : (
+            <div className="local-summary">
+              <div>
+                <b>{noActiveProfile ? accountStatus(profiles) : s.profiles?.activeName || '本机代理'}</b>
+                <span>
+                  {online ? `↓ ${fmtSpeed(s.downSpeed)}  ↑ ${fmtSpeed(s.upSpeed)}` : noActiveProfile
+                    ? hasSavedProfile ? '在主窗口选择已保存的订阅' : '在主窗口导入订阅后即可开启代理'
+                    : '代理未开启'}
+                </span>
+              </div>
+              <button type="button" className="core-pill on" disabled={!!c.downloading}
+                onClick={() => doAction(noActiveProfile ? 'showMain' : power.action)}>
+                {c.downloading ? '准备内核…' : noActiveProfile
+                  ? hasSavedProfile ? '选择订阅' : '导入订阅'
+                  : power.tip}
+              </button>
+            </div>
+          )}
+          {showLanes && c.exitGuardBlocked ? (
             <div className="guard-bar" role="alert">
               <span title={c.exitGuardReason}>
                 <b>出口已熔断</b> 走家宽的网站已暂停
@@ -364,7 +402,7 @@ export function PopoverApp() {
                 重测
               </button>
             </div>
-          ) : (
+          ) : !noActiveProfile && (
             <div className="metrics">
               {metrics.map((x) => (
                 <span key={x.label}>
@@ -376,45 +414,46 @@ export function PopoverApp() {
               </svg>
             </div>
           )}
-          <div className="via">
-            <span className="via-node" title={s.node}>
-              {online ? s.node || '已连接' : '代理未开启'}
-            </span>
-            <span className={online && s.fixed && s.fixedSource !== 'smart' ? 'warn' : ''}>
-              {c.mode === 'external' ? '外部代理' : pickedBy}
-            </span>
-          </div>
+          {(online || showLanes) && (
+            <div className="via">
+              <span className="via-node" title={s.node}>
+                {online ? s.node || '已连接' : '代理未开启'}
+              </span>
+              <span className={online && s.fixed && s.fixedSource !== 'smart' ? 'warn' : ''}>
+                {c.mode === 'external' ? '外部代理' : pickedBy}
+              </span>
+            </div>
+          )}
           {c.waiting && <div className="core-wait" role="status">{c.waiting}</div>}
           {c.lastError && <div className="core-err">{c.lastError}</div>}
         </section>
 
-        <section className="actions">
-          <button
-            type="button"
-            className={`act-btn${c.mode === 'builtin' && c.systemProxy ? ' on' : ''}`}
-            aria-pressed={c.mode === 'builtin' && !!c.systemProxy}
-            disabled={c.mode !== 'builtin'}
-            onClick={() => doAction('toggleSysProxy')}
-          >
-            系统代理
-          </button>
-          <button
-            type="button"
-            className={`act-btn${c.mode === 'builtin' && c.tunEnabled ? ' on' : ''}`}
-            aria-pressed={c.mode === 'builtin' && !!c.tunEnabled}
-            disabled={c.mode !== 'builtin'}
-            onClick={() => doAction('toggleTun')}
-          >
-            TUN 全局
-          </button>
-          <button type="button" className="act-btn" disabled={c.mode !== 'builtin' && c.mode !== 'external'} onClick={() => doAction('refreshSub')}>
-            同步订阅
-          </button>
-          <button type="button" className="act-btn" onClick={() => doAction('open', { path: '/' })}>
-            监控中心
-          </button>
-        </section>
-
+        {!noActiveProfile && (
+          <section className="actions">
+            <button
+              type="button"
+              className={`act-btn${c.mode === 'builtin' && c.systemProxy ? ' on' : ''}`}
+              aria-pressed={c.mode === 'builtin' && !!c.systemProxy}
+              disabled={c.mode !== 'builtin'}
+              onClick={() => doAction('toggleSysProxy')}
+            >
+              系统代理
+            </button>
+            <button
+              type="button"
+              className={`act-btn${c.mode === 'builtin' && c.tunEnabled ? ' on' : ''}`}
+              aria-pressed={c.mode === 'builtin' && !!c.tunEnabled}
+              disabled={c.mode !== 'builtin'}
+              onClick={() => doAction('toggleTun')}
+            >
+              TUN 全局
+            </button>
+            <button type="button" className="act-btn" disabled={c.mode !== 'builtin' && c.mode !== 'external'} onClick={() => doAction('refreshSub')}>
+              同步订阅
+            </button>
+            {shortcut}
+          </section>
+        )}
         {showLivePill && activeTask && (
           <div className={`live-pill ${activeTask.status || ''}`} onClick={() => setActiveTab('tasks')}>
             <div className="live-left">
@@ -486,7 +525,7 @@ export function PopoverApp() {
               {m.running && <span className="seg-dot" />}
               <span>组网</span>
               <span className="seg-badge">
-                {m.running ? `${m.onlineCount || 0}/${m.totalCount || 0}` : m.connecting ? '连入中' : '未连'}
+                {m.running ? `${m.onlineCount || 0}/${m.totalCount || 0}` : m.awaitingApproval ? '待审批' : m.connecting ? '连入中' : '未连'}
               </span>
             </button>
             <button
@@ -502,43 +541,45 @@ export function PopoverApp() {
 
           {activeTab === 'nodes' && (
             <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
-              <div className="nodes-head">
-                <div className="search-row">
-                  <input
-                    className="search"
-                    type="text"
-                    placeholder="搜索节点，点击切换"
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                  />
-                  {(
-                    [
-                      ['measure', '测当前', '测当前线路'],
-                      ['all', '全测', '全量测速'],
-                      ['auto', '择优', '恢复自动择优'],
-                    ] as const
-                  ).map(([action, text, tip]) => (
-                    <button key={action} type="button" className="mini-btn" title={tip} disabled={!online} onClick={() => doAction(action)}>
-                      {text}
-                    </button>
-                  ))}
-                </div>
-                <div className="providers">
-                  {provInfo.list.map((p) => {
-                    const n = p === '全部' ? routes.length : provInfo.counts[p] || 0;
-                    return (
-                      <button
-                        key={p}
-                        type="button"
-                        className={`prov-chip ${p === effectiveProv ? 'active' : ''}`}
-                        onClick={() => setSelectedProv(p)}
-                      >
-                        {`${p} ${n}`}
+              {!noActiveProfile && (
+                <div className="nodes-head">
+                  <div className="search-row">
+                    <input
+                      className="search"
+                      type="text"
+                      placeholder="搜索节点，点击切换"
+                      value={search}
+                      onChange={(e) => setSearch(e.target.value)}
+                    />
+                    {(
+                      [
+                        ['measure', '测当前', '测当前线路'],
+                        ['all', '全测', '全量测速'],
+                        ['auto', '择优', '恢复自动择优'],
+                      ] as const
+                    ).map(([action, text, tip]) => (
+                      <button key={action} type="button" className="mini-btn" title={tip} disabled={!online} onClick={() => doAction(action)}>
+                        {text}
                       </button>
-                    );
-                  })}
+                    ))}
+                  </div>
+                  <div className="providers">
+                    {provInfo.list.map((p) => {
+                      const n = p === '全部' ? routes.length : provInfo.counts[p] || 0;
+                      return (
+                        <button
+                          key={p}
+                          type="button"
+                          className={`prov-chip ${p === effectiveProv ? 'active' : ''}`}
+                          onClick={() => setSelectedProv(p)}
+                        >
+                          {`${p} ${n}`}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-              </div>
+              )}
               <div className="node-list">
                 {!online ? (
                   c.downloading ? (
@@ -546,10 +587,15 @@ export function PopoverApp() {
                       <strong>正在下载并校验内置代理内核…</strong>
                       <span>首次启动自动拉取约 10MB，完成后自动连接</span>
                     </div>
+                  ) : noActiveProfile ? (
+                    <div className="empty">
+                      <strong>{hasSavedProfile ? '尚未启用订阅' : '还没有节点'}</strong>
+                      <span>{hasSavedProfile ? '启用后即可在这里切换节点' : '支持 Clash / Mihomo 订阅链接或 YAML 配置文件'}</span>
+                    </div>
                   ) : (
                     <div className="empty">
                       <strong>代理未开启</strong>
-                      <span>点上方的电源键即可开启</span>
+                      <span>{showLanes ? '点上方的电源键即可开启' : '点击上方的“开启代理”即可连接'}</span>
                     </div>
                   )
                 ) : !filteredRoutes.length ? (
@@ -583,12 +629,15 @@ export function PopoverApp() {
               <div className="mesh-summary">
                 <span>
                   {m.running
-                    ? `内置专网 · ${m.onlineCount || 0} / ${m.totalCount || 0} 台在线`
+                    ? `异地组网 · ${m.onlineCount || 0} / ${m.totalCount || 0} 台在线`
                     : m.connecting
-                      ? '正在连接内置异地组网…'
-                      : '未加入异地组网'}
+                      ? m.awaitingApproval ? '等待管理员批准' : '正在连接异地组网…'
+                      : meshAllowed ? '未加入异地组网' : '组网待设置'}
                 </span>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                  {!m.running && !meshAllowed && (
+                    <button type="button" className="core-pill" onClick={() => doAction('showMain')}>到主窗口设置异地组网</button>
+                  )}
                   {m.running && m.selfIP && (
                     <span
                       className="ip-chip"
@@ -606,7 +655,7 @@ export function PopoverApp() {
                 </div>
               </div>
 
-              {!m.running && (
+              {!m.running && meshAllowed && !m.awaitingApproval && (
                 <div style={{ padding: '6px 10px', borderBottom: '1px solid var(--border)' }}>
                   <button
                     type="button"
@@ -614,7 +663,7 @@ export function PopoverApp() {
                     disabled={!!m.connecting}
                     onClick={() => doAction('startMesh')}
                   >
-                    {m.connecting ? '正在自动加入内置专网…' : '一键加入异地组网'}
+                    {m.connecting ? '正在连接…' : '加入异地组网'}
                   </button>
                   {m.lastError && (
                     <div className="core-err" style={{ marginTop: 5 }}>
@@ -641,13 +690,17 @@ export function PopoverApp() {
                           <span className="core-tag builtin">远程协助已开启</span>
                         </div>
                         <div className="core-left">
-                          {r.url && (
+                          {r.url && m.running && m.selfIP && r.url.includes(`//${m.selfIP}:`) ? (
                             <button
                               type="button"
                               className="core-pill on"
                               onClick={() => copyTextVal(r.url, '远程协助链接')}
                             >
-                              复制链接
+                              复制组网链接
+                            </button>
+                          ) : (
+                            <button type="button" className="core-pill on" onClick={() => doAction('showMain')}>
+                              主窗口查看设备 ID
                             </button>
                           )}
                           {r.needsPerm && (
@@ -662,10 +715,15 @@ export function PopoverApp() {
                       </div>
                       {r.needsPerm && r.permHint && <div className="core-err">{r.permHint}</div>}
                     </>
+                  ) : !remoteAllowed ? (
+                    <div className="local-remote">
+                      <span>远程协助待设置</span>
+                      <button type="button" className="core-pill" onClick={() => doAction('showMain')}>到主窗口设置远程协助</button>
+                    </div>
                   ) : (
                     <>
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                        <span style={{ fontSize: 11, color: 'var(--muted)' }}>远程桌面协助（浏览器直连）</span>
+                        <span style={{ fontSize: 11, color: 'var(--muted)' }}>允许被远程控制</span>
                         <button
                           type="button"
                           className="core-pill on"
@@ -684,8 +742,7 @@ export function PopoverApp() {
               <div className="node-list">
                 {!m.running ? (
                   <div className="empty">
-                    <strong>内置零配置异地组网</strong>
-                    <span>点击上方按钮自动获取密钥并接入私有专网</span>
+                    <span>{m.awaitingApproval ? '批准后将自动连接，无需重新填写密钥。' : '连接后可在这里查看组网设备'}</span>
                   </div>
                 ) : !sortedPeers.length ? (
                   <div className="empty">暂无组网设备</div>
@@ -761,7 +818,7 @@ export function PopoverApp() {
                 {!tasks.length ? (
                   <div className="empty">
                     <strong>暂无指令记录</strong>
-                    <span>管理端下发刷新订阅、测速或切线时，会在此实时记录</span>
+                    <span>刷新订阅、测速或切换线路后，进度会显示在这里</span>
                   </div>
                 ) : (
                   tasks.map((t) => {
@@ -804,15 +861,20 @@ export function PopoverApp() {
         </section>
 
         <footer className="footer">
-          <button type="button" className="nav-link" onClick={() => doAction('open', { path: '/subscription' })}>
-            订阅接入
-          </button>
-          <button type="button" className="nav-link" onClick={() => doAction('open', { path: '/routing' })}>
-            路由策略
-          </button>
-          <button type="button" className="nav-link" onClick={() => doAction('open', { path: '/mesh' })}>
-            异地组网
-          </button>
+          {noActiveProfile && shortcut}
+          {webAvailable && (
+            <>
+              <button type="button" className="nav-link" onClick={() => doAction('open', { path: '/subscription' })}>
+                订阅接入
+              </button>
+              <button type="button" className="nav-link" onClick={() => doAction('open', { path: '/routing' })}>
+                路由策略
+              </button>
+              <button type="button" className="nav-link" onClick={() => doAction('open', { path: '/mesh' })}>
+                异地组网
+              </button>
+            </>
+          )}
           <button
             type="button"
             className="nav-link"
@@ -827,43 +889,25 @@ export function PopoverApp() {
       </div>
 
       {/* First-Run Onboarding Overlay */}
-      <div className={`onboard-overlay ${s.needsEnroll ? 'open' : ''}`}>
-        <div className="ob-hero">
-          <span className="logo ob-logo">
-            <BrandLogoSvg size={30} />
-          </span>
-          <div className="ob-title">登录灵域</div>
-          <div className="ob-sub">用网页后台的账号登录，线路和组网会自动配好</div>
+      {s.needsEnroll && (
+        <div className="onboard-overlay open" role="dialog" aria-modal="true" aria-labelledby="enrollTitle">
+          <LoginEnrollForm
+            logo={<span className="logo ob-logo"><BrandLogoSvg size={28} /></span>}
+            classes={ENROLL_CLASSES}
+            defaultLoginAvailable={s.defaultLoginAvailable === true}
+            onEnrolled={onEnrolled}
+            onUseLocal={() => showToast('正在打开主窗口…')}
+          />
+          <div className="welcome-footer">
+            {webAvailable && (
+              <button type="button" className="nav-link" onClick={() => doAction('open', { path: '/subscription' })}>
+                打开网页后台 ↗
+              </button>
+            )}
+            <button type="button" className="nav-link" onClick={() => doAction('quit')}>退出</button>
+          </div>
         </div>
-        {s.needsEnroll ? <LoginEnrollForm classes={ENROLL_CLASSES} onEnrolled={onEnrolled} onUseLocal={() => undefined} /> : null}
-        <div
-          style={{
-            marginTop: 'auto',
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            fontSize: 11,
-            color: 'var(--muted)',
-          }}
-        >
-          <button
-            type="button"
-            className="nav-link"
-            style={{ flex: '0 0 auto', padding: '4px 10px' }}
-            onClick={() => doAction('open', { path: '/subscription' })}
-          >
-            打开网页后台 ↗
-          </button>
-          <button
-            type="button"
-            className="nav-link"
-            style={{ flex: '0 0 auto', padding: '4px 10px' }}
-            onClick={() => doAction('quit')}
-          >
-            退出
-          </button>
-        </div>
-      </div>
+      )}
 
       {/* Log Viewer Overlay */}
       <div className={`log-overlay ${logOpen ? 'open' : ''}`}>

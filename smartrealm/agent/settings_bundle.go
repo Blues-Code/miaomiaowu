@@ -418,6 +418,7 @@ func (im *settingsImport) servers(context.Context) error {
 			c.CustomRemoteRelayURL, c.CustomRemoteRelayKey, c.CustomRemoteSTUN, filled = p.RelayURL, p.RelayKey, p.STUN, true
 		}
 		if p.MeshURL != "" && c.CustomMeshControlURL == "" {
+			c.revokeMeshGrants()
 			c.CustomMeshControlURL, c.CustomMeshAuthKey, filled = p.MeshURL, p.MeshKey, true
 		}
 		if filled {
@@ -439,6 +440,7 @@ func (im *settingsImport) rollBack(ctx context.Context) {
 	c.CustomDomainOrigins, c.AppRules, c.LocalRules, c.DisabledGroups = prev.CustomDomainOrigins, prev.AppRules, prev.LocalRules, prev.DisabledGroups
 	c.DisableDomesticDirect = prev.DisableDomesticDirect
 	c.CustomRemoteRelayURL, c.CustomRemoteRelayKey, c.CustomRemoteSTUN = prev.CustomRemoteRelayURL, prev.CustomRemoteRelayKey, prev.CustomRemoteSTUN
+	c.MeshSharedPorts, c.MeshTrustSelfHostedUser = prev.MeshSharedPorts, prev.MeshTrustSelfHostedUser
 	c.CustomMeshControlURL, c.CustomMeshAuthKey = prev.CustomMeshControlURL, prev.CustomMeshAuthKey
 	m.splitCfg = im.prevSpl
 	snap := *c

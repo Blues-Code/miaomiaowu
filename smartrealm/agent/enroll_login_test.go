@@ -115,6 +115,29 @@ const (
 
 var demoLogin = loginEnrollRequest{Step: "login", Username: " demo ", Password: " pass ", Label: "电脑"}
 
+func TestLoginEnrollWindowSwitch(t *testing.T) {
+	panel := fakePanel{twoFactor: true, subs: twoSubs}
+	l := newLoginEnroller(panel.start(t), nil)
+	defer l.reset()
+	ctx := context.Background()
+	for _, flow := range []string{"main", "popover"} {
+		req := demoLogin
+		req.Flow = flow
+		if res, err := l.submit(ctx, req); err != nil || res.Step != loginStepCode {
+			t.Fatalf("%s: %+v %v", flow, res, err)
+		}
+	}
+	for _, step := range []string{loginStepCode, "cancel", loginStepPick} {
+		res, err := l.submit(ctx, loginEnrollRequest{Step: step, Flow: "main", Code: "123456", FID: "7"})
+		if err == nil || res.Step != loginStepAccount || l.twoFactor == "" {
+			t.Fatalf("旧窗口操作 %s 影响了新登录: %+v %v", step, res, err)
+		}
+	}
+	if res, err := l.submit(ctx, loginEnrollRequest{Step: loginStepCode, Flow: "popover", Code: "123456"}); err != nil || res.Step != loginStepPick {
+		t.Fatalf("新窗口不能继续选订阅: %+v %v", res, err)
+	}
+}
+
 func TestLoginEnrollSteps(t *testing.T) {
 	cases := []struct {
 		name     string

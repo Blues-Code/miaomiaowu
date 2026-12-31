@@ -176,7 +176,7 @@ export function ConnectModal({ state, open, onClose, onConnected, onToast }: Con
             </div>
             <div>
               <div className="modal-title">连接远程设备</div>
-              <div className="modal-sub">支持跨账号公网 P2P / 443 加密中继（无需组网），支持整段粘贴邀请信息。验证码用于双方互相核验，不会发给中转服务器</div>
+              <div className="modal-sub">两台设备使用同一中转后，可以直接粘贴对方发来的设备 ID 和验证码，无需组网。</div>
             </div>
           </div>
           <button className="modal-close" type="button" onClick={onClose} aria-label="关闭">
@@ -721,6 +721,8 @@ export function UnbindModal({ open, onClose, onToast }: UnbindModalProps) {
 /* ==================== First-Run Activation Overlay ==================== */
 
 interface EnrollOverlayProps {
+  defaultLoginAvailable: boolean;
+  initialMode?: 'default' | 'self';
   /** 从本地模式主动登录时可以关掉；首次打开时没有这一项。 */
   onClose?: () => void;
   open: boolean;
@@ -739,33 +741,23 @@ const ENROLL_CLASSES: EnrollFormClasses = {
   error: 'enroll-err',
 };
 
-export function EnrollOverlay({ open, onEnrolled, onToast, onClose }: EnrollOverlayProps) {
+export function EnrollOverlay({ open, defaultLoginAvailable, initialMode, onEnrolled, onToast, onClose }: EnrollOverlayProps) {
   if (!open) return null;
   return (
     <div className="enroll-overlay open">
-      <div className="enroll-card">
-        <div className="enroll-head">
-          <div className="brand-logo enroll-logo">
-            <BrandLogoSvg size={24} />
-          </div>
-          <div>
-            <div className="enroll-title">登录灵域</div>
-            <div className="enroll-sub-title">用网页后台的账号登录，线路和组网会自动配好</div>
-          </div>
-        </div>
+      <div className="enroll-card" role="dialog" aria-modal="true" aria-labelledby="enrollTitle">
         <LoginEnrollForm
+          logo={<div className="brand-logo enroll-logo"><BrandLogoSvg size={28} /></div>}
+          defaultLoginAvailable={defaultLoginAvailable}
+          initialMode={initialMode}
+          onClose={onClose}
           classes={ENROLL_CLASSES}
           onEnrolled={() => {
             onToast('登录成功，正在准备线路…');
             setTimeout(onEnrolled, 1200);
           }}
-          onUseLocal={onClose ? undefined : () => onToast('正在打开…')}
+          onUseLocal={onClose ? undefined : () => onToast('正在打开主窗口…')}
         />
-        {onClose ? (
-          <button type="button" className="link-btn enroll-back" onClick={onClose}>
-            先不登录
-          </button>
-        ) : null}
       </div>
     </div>
   );

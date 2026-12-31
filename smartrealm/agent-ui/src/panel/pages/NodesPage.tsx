@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { apiPost } from '../../shared/api';
 import type { ProfilesSnapshot, RouteItem, TaskItem } from '../../shared/types';
+import { accountStatus } from '../../shared/serviceStatus';
 import { NodeName } from '../components/Icons';
 import { CustomSelect } from '../components/CustomSelect';
 import { plainNodeName } from './lanes';
@@ -93,9 +94,9 @@ export function NodesPage({
   const isCustom = activeKind === 'custom';
   const activeId = profiles?.activeId || 'smartrealm';
   const localOnly = !!profiles?.localOnly;
-  const profileList = profiles?.profiles || [
-    { id: 'smartrealm', name: '灵域官方订阅', kind: 'smartrealm' },
-  ];
+  const profileList = profiles?.profiles || [];
+  const localEmpty = localOnly && !isCustom;
+  const saved = localEmpty && profileList.length > 0;
   const availGroups = profiles?.availableGroups || [];
   const activeCustomGroup = profiles?.activeGroup || '';
   const dualTrackReady = !isCustom && splitMode === 'smart' && fastRoutes.length > 0;
@@ -227,27 +228,19 @@ export function NodesPage({
                   onClick={() => {
                     if (!active) onSwitchProfile(p.id);
                   }}
-                  title={
-                    isSR
-                      ? '灵域官方订阅：包含固定家宽、安全加固、异地组网与远程控制全套能力'
-                      : `外部自定义订阅（${p.url || '本地 YAML'}）：纯本地原样运行，不占灵域服务器资源`
-                  }
+                  title={isSR ? accountStatus(profiles) : p.url ? '从订阅链接更新' : '保存在本机的配置'}
                 >
                   <span className={`prof-pill-dot${active ? ' on' : ''}`} />
                   <span className="prof-pill-name">{p.name}</span>
                   {isSR ? (
                     <span className="prof-pill-tag sr">
-                      {profiles?.smartRealmState === 'syncing'
-                        ? '拉取中'
-                        : profiles?.smartRealmReady
-                          ? '官方'
-                          : '未分配'}
+                      {accountStatus(profiles, true)}
                     </span>
                   ) : (
                     <span className="prof-pill-tag custom">外部</span>
                   )}
                   {(() => {
-                    const displayCnt = isSR && routes.length > 0 ? routes.length : p.nodeCount;
+                    const displayCnt = active && routes.length > 0 ? routes.length : p.nodeCount;
                     return typeof displayCnt === 'number' && displayCnt > 0 ? (
                       <span className="prof-pill-cnt">{displayCnt}</span>
                     ) : null;
@@ -280,7 +273,7 @@ export function NodesPage({
           })}
         </div>
         <button type="button" className="btn btn-sm prof-import-btn" onClick={onOpenImportProfile}>
-          + 导入外部订阅
+          + 导入订阅
         </button>
         <button type="button" className="btn btn-sm" onClick={onOpenLocalNodes}>
           我的节点{profiles?.localNodes?.length ? ` ${profiles.localNodes.length}` : ''}
@@ -290,8 +283,9 @@ export function NodesPage({
       {isCustom ? (
         <div className="prof-bar-note">
           <span>
-            当前使用外部订阅，不向灵域上报数据；<b>本地代理接管、节点切换与本机测速</b>正常可用，
-            分流和家宽锁定在<b>安全</b>页开启。
+            正在使用「{profiles?.activeName}」。{profiles?.localExit?.enabled
+              ? `固定出口：${profiles.localExit.node}。`
+              : '可在「安全」设置固定出口和分流规则。'}
           </span>
           {availGroups.length > 1 ? (
             <div className="prof-group-sel">
@@ -313,41 +307,32 @@ export function NodesPage({
   );
 
   if (!routes.length) {
-    const srSyncing = !isCustom && profiles?.smartRealmState === 'syncing';
-    const srMissing = !isCustom && !profiles?.smartRealmReady;
+    const accountPending = !localOnly && !isCustom && !profiles?.smartRealmReady;
+    const syncing = accountPending && profiles?.smartRealmState === 'syncing';
+    const title = localEmpty ? (saved ? '选择要使用的订阅' : '添加你的第一条线路')
+      : accountPending ? accountStatus(profiles) : '当前没有可用线路';
+    const hint = localEmpty ? (saved ? '点击上方的订阅名称即可切换，也可以继续导入。' : '导入 Clash / Mihomo 订阅链接、YAML 文件或粘贴配置。只有一个节点？也可以单独添加。')
+      : accountPending ? (syncing ? '正在从账号服务器获取线路，请稍候。' : '请检查服务器连接和账号的订阅配置，也可以导入自己的订阅。')
+      : '开启内置代理后，可以查看节点、切换线路和测速。';
     return (
       <section className="content">
-        {profileSwitcher}
+        {!localEmpty || saved ? profileSwitcher : null}
         <div className="empty-card">
           <div className="empty-icon">
             <svg viewBox="0 0 24 24" width={24} height={24} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
             </svg>
           </div>
-          <div className="empty-title">
-            {srSyncing
-              ? '正在自动拉取账号订阅…'
-              : localOnly && !profileList.length
-                ? '先导入你自己的订阅'
-              : srMissing
-                ? '当前账号暂未分配灵域订阅'
-                : '代理服务未开启'}
-          </div>
-          <div className="empty-sub">
-            {srSyncing
-              ? '检测到本机暂无可用节点，客户端正在后台自动拉取您账号绑定的灵域订阅配置…'
-              : localOnly && !profileList.length
-                ? '支持 Clash / Mihomo 的订阅链接、配置文件和粘贴内容，导入后就能选线路、设分流规则。内容只保存在这台电脑上。'
-              : srMissing
-                ? '后台会持续自动检测并在分配订阅后自动拉取。你也可以直接点击上方「导入外部订阅」作为纯本地代理使用（不受灵域管控）。'
-                : '开启内置加速引擎后，自动加载当前订阅全部节点并支持一键测速与秒切。'}
-          </div>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
-            {localOnly && !profileList.length ? null : <button type="button" className="btn btn-primary" onClick={() => onAction('startCore', '正在拉取订阅并启动内置引擎…')}>
-              {srMissing ? '重新检测并拉取灵域订阅' : '一键开启加速'}
-            </button>}
-            <button type="button" className={localOnly && !profileList.length ? 'btn btn-primary' : 'btn'} onClick={onOpenImportProfile}>
-              导入外部订阅
+          <div className="empty-title">{title}</div>
+          <div className="empty-sub">{hint}</div>
+          <div className="setup-actions">
+            {!localEmpty && !syncing ? (
+              <button type="button" className="btn btn-primary" onClick={() => onAction('startCore', '正在加载订阅并启动内置代理…')}>
+                {accountPending ? '重新获取订阅并启动' : '开启代理'}
+              </button>
+            ) : null}
+            <button type="button" className={localEmpty && !saved ? 'btn btn-primary' : 'btn'} onClick={onOpenImportProfile}>
+              导入订阅
             </button>
             <button type="button" className="btn" onClick={onOpenLocalNodes}>
               添加单个节点

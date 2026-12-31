@@ -19,7 +19,8 @@ import { LaneHero, type LaneDetail } from '../components/LaneHero';
 import { eventUnix, latestByKind } from './logGroups';
 import { envTile, type CheckErrors, type EnvRowAction } from './envUpdate';
 import { fastNodeName, laneViews, type LaneId } from './lanes';
-import { SubscriptionCapabilityMatrix, isMeshAllowed, isRemoteAllowed, isProtectionAllowed, isServicesAllowed } from '../components/ProfileGate';
+import { SetupOverview } from '../components/ProfileGate';
+import { remoteStatus, isMeshAllowed, isRemoteAllowed, isProtectionAllowed, isServicesAllowed, needsMeshSetup } from '../../shared/serviceStatus';
 
 interface OverviewPageProps {
   state: AgentState | null;
@@ -46,6 +47,8 @@ interface OverviewPageProps {
   onSetMeshMode: (mode: string) => void;
   onReadNotice: (id: number) => void;
   onSwitchSmartRealm: () => void;
+  onImport: () => void;
+  onSignIn: (mode: 'default' | 'self') => void;
   onOpenSelfHostedRemote: () => void;
   onOpenSelfHostedMesh: () => void;
   checkingAll: boolean;
@@ -112,6 +115,8 @@ export function OverviewPage({
   onSetMeshMode,
   onReadNotice,
   onSwitchSmartRealm,
+  onImport,
+  onSignIn,
   onOpenSelfHostedRemote,
   onOpenSelfHostedMesh,
   checkingAll,
@@ -226,6 +231,7 @@ export function OverviewPage({
   const meshAllowed = isMeshAllowed(prof);
   const online = !!s.online;
   const builtinOn = !!(c.coreRunning || c.mode === 'builtin');
+  const showProxy = servicesAllowed || isCustomProfile || online || builtinOn;
   const pBusy = !!(c.downloading || proxyPowerPending);
   const topUnreadNotice = (s.notices || []).find((n) => !n.read);
   const takeoverNow = { sysProxy: !!c.systemProxy, tun: !!c.tunEnabled, allowLan: !!c.allowLan };
@@ -320,6 +326,19 @@ export function OverviewPage({
     { label: '本机累计', value: fmtBytes((s.trafficUp || 0) + (s.trafficDown || 0)), cls: '', extra: true },
   ];
 
+  const setup = !servicesAllowed && prof ? (
+    <SetupOverview
+      state={s}
+      switching={switchingProfile}
+      onSwitchSmartRealm={onSwitchSmartRealm}
+      onImport={onImport}
+      onSignIn={onSignIn}
+      onSelectTab={onSelectTab}
+      onOpenSelfHostedRemote={onOpenSelfHostedRemote}
+      onOpenSelfHostedMesh={onOpenSelfHostedMesh}
+    />
+  ) : null;
+
   const speedButtons = [
     { act: 'measure' as const, busy: isMeasuring, text: '测当前线', busyText: '实测中', tip: '正在实测当前线路…' },
     {
@@ -334,7 +353,7 @@ export function OverviewPage({
 
   return (
     <section className="content" id="tabOverview">
-      <LaneHero
+      {showProxy ? <LaneHero
         lanes={lanes}
         details={details}
         alerts={
@@ -406,7 +425,12 @@ export function OverviewPage({
             </div>
           )
         }
-      />
+      /> : (
+        <>
+          {alertCount ? <div className="setup-actions">{alerts}</div> : null}
+          {exitGuardAlert}
+        </>
+      )}
 
       {topUnreadNotice ? (
         <div className={`notice-banner${topUnreadNotice.level === 'warn' || topUnreadNotice.level === 'critical' ? ' warn' : ''}`}>
@@ -421,8 +445,10 @@ export function OverviewPage({
         </div>
       ) : null}
 
-      <div className="tiles">
-        {TAKEOVERS.map((t) => {
+      {!showProxy ? setup : null}
+
+      <div className={showProxy ? "tiles" : "setup-env"}>
+        {showProxy && TAKEOVERS.map((t) => {
           const now = takeoverNow[t.key];
           const pending = pendingSwitch[t.key];
           const on = builtinOn && (pending ?? now);
@@ -469,105 +495,92 @@ export function OverviewPage({
         </div>
       </div>
 
-      {!servicesAllowed ? (
-        <SubscriptionCapabilityMatrix
-          profiles={prof}
-          switching={switchingProfile}
-          onSwitchSmartRealm={onSwitchSmartRealm}
-          onManageProfiles={() => onSelectTab('nodes')}
-          onConfigSelfHostedRemote={onOpenSelfHostedRemote}
-          onConfigSelfHostedMesh={onOpenSelfHostedMesh}
-        />
-      ) : null}
+      {showProxy ? setup : null}
 
-      <div className="home-cols">
-        <div className="card home-box">
-          <div className="home-head">
-            <span>我的设备</span>
-            <span
-              className={`home-state${remoteAllowed && r.running ? ((r.activeSessions || 0) > 0 ? ' bad' : ' ok') : ''}`}
-              data-tip={m.running && m.selfIP ? `本机组网 IP ${m.selfIP}，点击复制` : ''}
-              onClick={() => m.running && m.selfIP && onCopyMeshIP()}
-            >
-              {!remoteAllowed ? '需灵域或自建中转' : r.running ? ((r.activeSessions || 0) > 0 ? '本机正在被控' : '本机可被远程') : '本机被控未开'}
-            </span>
-            <button className="link-btn" type="button" onClick={() => onSelectTab('remote')}>
-              {remoteAllowed ? '全部' : '说明'}
-            </button>
-          </div>
-          <div className="home-list">
-            {!remoteAllowed && !meshAllowed ? (
-              <div className="home-empty-hint">
-                {prof?.localOnly ? '本地使用时没有官方组网与远控' : '非灵域订阅下官方组网与远控已停用'} ·{' '}
-                <button type="button" className="link-btn" onClick={onOpenSelfHostedRemote}>
-                  配置自建中转
-                </button>
-                {' / '}
-                <button type="button" className="link-btn" onClick={onSwitchSmartRealm}>
-                  {prof?.localOnly ? '登录灵域账号' : '切回灵域订阅'}
-                </button>
-              </div>
-            ) : !m.running ? (
-              <div className="home-empty-hint">
-                {m.connecting ? (
-                  '正在连接内置异地组网…'
-                ) : (
-                  <>
-                    设备互联未开启 ·{' '}
-                    <button type="button" className="link-btn" onClick={() => onSetMeshMode('builtin')}>
-                      一键开启组网
-                    </button>
-                  </>
-                )}
-              </div>
-            ) : !quickPeers.length ? (
-              <div className="home-empty-hint">
-                暂无其他同账号设备 ·{' '}
-                <button type="button" className="link-btn" onClick={onOpenConnectModal}>
-                  使用连接码远程
-                </button>
-              </div>
-            ) : (
-              quickPeers.map((p) => {
-                const canCtrl = !!(p.online && p.deviceId);
-                const key = p.deviceId || p.ip;
-                const busy = !!connectingPeers[key];
-                const activeSess = findRemoteSession(p.deviceId, p.ip);
-                const lk = p.online ? friendlyLink(p.linkType) || '在线' : '离线';
-                return (
-                  <div className="home-peer-row" key={key}>
-                    <div className="home-peer-left">
-                      <div className="home-peer-ico">
-                        <OsIcon os={p.os} />
-                      </div>
-                      <div style={{ minWidth: 0, flex: 1 }}>
-                        <div className="home-peer-name">{p.name || p.ip}</div>
-                        <div className="home-peer-sub">
-                          <span className={`dot-sm${p.online ? ' on' : ''}`} />
-                          <span>{p.ip || ''}</span>
-                          <span>·</span>
-                          <span>{lk}</span>
+      <div className={remoteAllowed || meshAllowed ? "home-cols" : "setup-history"}>
+        {remoteAllowed || meshAllowed ? (
+          <div className="card home-box">
+            <div className="home-head">
+              <span>我的设备</span>
+              <span
+                className={`home-state${remoteAllowed && r.running ? (r.activeSessions ? ' bad' : r.publicReady && !r.needsPerm ? ' ok' : '') : ''}`}
+                data-tip={m.running && m.selfIP ? `本机组网 IP ${m.selfIP}，点击复制` : ''}
+                onClick={() => m.running && m.selfIP && onCopyMeshIP()}
+              >
+                {!remoteAllowed ? '仅组网' : remoteStatus(r)}
+              </span>
+              <button className="link-btn" type="button" onClick={() => onSelectTab(remoteAllowed ? 'remote' : 'mesh')}>
+                全部
+              </button>
+            </div>
+            <div className="home-list">
+              {!meshAllowed ? (
+                <div className="home-empty-hint">
+                  <button type="button" className="link-btn" onClick={onOpenConnectModal}>使用设备 ID 连接</button>
+                </div>
+              ) : !m.running ? (
+                <div className="home-empty-hint">
+                  {m.connecting ? (
+                    m.awaitingApproval ? '组网等待管理员批准' : '正在连接异地组网…'
+                  ) : needsMeshSetup(s) ? (
+                    <button type="button" className="link-btn" onClick={() => onSelectTab('mesh')}>配置组网</button>
+                  ) : (
+                    <>
+                      设备互联未开启 ·{' '}
+                      <button type="button" className="link-btn" onClick={() => onSetMeshMode('builtin')}>
+                        开启组网
+                      </button>
+                    </>
+                  )}
+                </div>
+              ) : !quickPeers.length ? (
+                <div className="home-empty-hint">
+                  暂无其他组网设备
+                  {remoteAllowed ? (
+                    <button type="button" className="link-btn" onClick={onOpenConnectModal}>使用设备 ID 连接</button>
+                  ) : null}
+                </div>
+              ) : (
+                quickPeers.map((p) => {
+                  const canCtrl = !!(remoteAllowed && p.online && p.deviceId);
+                  const key = p.deviceId || p.ip;
+                  const busy = !!connectingPeers[key];
+                  const activeSess = findRemoteSession(p.deviceId, p.ip);
+                  const lk = p.online ? friendlyLink(p.linkType) || '在线' : '离线';
+                  return (
+                    <div className="home-peer-row" key={key}>
+                      <div className="home-peer-left">
+                        <div className="home-peer-ico">
+                          <OsIcon os={p.os} />
+                        </div>
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div className="home-peer-name">{p.name || p.ip}</div>
+                          <div className="home-peer-sub">
+                            <span className={`dot-sm${p.online ? ' on' : ''}`} />
+                            <span>{p.ip || ''}</span>
+                            <span>·</span>
+                            <span>{lk}</span>
+                          </div>
                         </div>
                       </div>
+                      {activeSess ? (
+                        <button type="button" className="btn btn-sm" onClick={() => onResumeRemote(activeSess.id)}>
+                          远控窗口
+                        </button>
+                      ) : canCtrl ? (
+                        <button type="button" className="btn btn-sm" disabled={busy} onClick={() => onConnectPeer(p)}>
+                          {busy ? '连接中…' : '进入桌面'}
+                        </button>
+                      ) : (
+                        <span className="pill pill-gray">{p.online ? (remoteAllowed ? '无设备 ID' : '在线') : '离线'}</span>
+                      )}
                     </div>
-                    {activeSess ? (
-                      <button type="button" className="btn btn-sm" onClick={() => onResumeRemote(activeSess.id)}>
-                        远控窗口
-                      </button>
-                    ) : canCtrl ? (
-                      <button type="button" className="btn btn-sm" disabled={busy} onClick={() => onConnectPeer(p)}>
-                        {busy ? '连接中…' : '进入桌面'}
-                      </button>
-                    ) : (
-                      <span className="pill pill-gray">{p.online ? '未装客户端' : '离线'}</span>
-                    )}
-                  </div>
-                );
-              })
-            )}
+                  );
+                })
+              )}
+            </div>
           </div>
-        </div>
-
+        ) : null}
         <div className="card home-box">
           <div className="home-head">
             <span>最近动态</span>

@@ -23,11 +23,9 @@ const INSTANT_ACTIONS = new Set([
   'connectRemote',
 ]);
 
-/** 需要用户知道的状态：正在被控、远程窗口在后台、外部订阅、未分配订阅、执行中的任务。 */
+/** 需要用户知道的状态：正在被控、远程窗口在后台、执行中的任务。 */
 export function activeAlerts({ state, stageOpen, localRemoteSessionCount, onSelectTab, onOpenLogsTasks, onResumeRemote }: StatusAlertsProps) {
   const s = state || {};
-  const prof = s.profiles;
-  const servicesAllowed = prof ? prof.servicesAllowed !== false : true;
   const incoming = s.remote?.activeSessions || 0;
   const live = s.remoteSessions?.length || localRemoteSessionCount;
   const task = (s.tasks || []).find((t) => t.status === 'running' && !INSTANT_ACTIONS.has(t.action || ''));
@@ -57,22 +55,6 @@ export function activeAlerts({ state, stageOpen, localRemoteSessionCount, onSele
       text: `${live} 台远程中 · 显示窗口`,
       tip: '有后台保持连接的远程桌面，点击切回画面',
       run: onResumeRemote,
-    },
-    {
-      key: 'custom',
-      show: prof?.activeKind === 'custom',
-      cls: 'pill-amber',
-      text: '外部订阅 · 非灵域管理',
-      tip: '正在使用外部订阅：规则原样运行，组网、远程和安全加固已停用。点击切换或管理订阅',
-      run: () => onSelectTab('nodes'),
-    },
-    {
-      key: 'unassigned',
-      show: prof?.activeKind !== 'custom' && !servicesAllowed,
-      cls: 'pill-amber',
-      text: '还没有分配灵域订阅',
-      tip: '后台会自动重试拉取，也可以先导入外部订阅',
-      run: () => onSelectTab('nodes'),
     },
     {
       key: 'task',

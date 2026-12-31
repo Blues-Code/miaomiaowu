@@ -229,9 +229,9 @@ func (m *MeshManager) authorizeMeshPeer(r *http.Request, peerIP, action string) 
 			if same, known := m.queryPeerSameTailnetUser(r.Context(), r.RemoteAddr); known && same {
 				return nil
 			}
-			return errors.New("对方自建组网控制服务器未确认两台设备属于同一用户，已拒绝")
+			return errors.New("组网服务器未确认两台设备属于同一用户，已拒绝")
 		}
-		return errors.New("对方正在使用自建组网，无法通过灵域账号确认本机身份，已拒绝。如两台设备都属于你，请在对方电脑「异地组网」页开启「信任自建组网同一用户」后重试")
+		return errors.New("对方无法通过账号确认本机身份，已拒绝。仅当同一组网用户下的设备都属于你时，才可在对方电脑「组网」开启「信任组网内同一用户」")
 	}
 	return errors.New("本机不在对方的同账号设备列表中，已拒绝。请确认两台设备登录同一灵域账号且都已联网")
 }

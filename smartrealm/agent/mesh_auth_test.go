@@ -161,6 +161,16 @@ func TestMeshSensitiveServicesRequireSameAccountProof(t *testing.T) {
 	}
 }
 
+func TestMeshNewIdentityRequiresFreshTrust(t *testing.T) {
+	useTempDataDir(t)
+	cfg := &AgentConfig{CustomMeshControlURL: "https://mesh.example", MeshTrustSelfHostedUser: true}
+	m := &MeshManager{cfg: cfg}
+	m.ResetCustomMeshState()
+	if m.TrustSelfHostedUser() {
+		t.Fatal("重新注册节点不能继承原网络的同用户信任")
+	}
+}
+
 func TestMeshSelfHostedNeedsExplicitOptIn(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -176,7 +186,7 @@ func TestMeshSelfHostedNeedsExplicitOptIn(t *testing.T) {
 		rec := f.do(f.authorize(t, meshReq("/mesh/term-ticket"), meshActionTerminal))
 		return rec.Code, rec.Body.String()
 	}
-	if c, b := code(); c != http.StatusForbidden || !strings.Contains(b, "信任自建组网同一用户") {
+	if c, b := code(); c != http.StatusForbidden || !strings.Contains(b, "信任组网内同一用户") {
 		t.Fatalf("must fail closed and explain the opt-in: %d %s", c, b)
 	}
 	on := true

@@ -4,7 +4,7 @@ import { ExitGuardAlert, StatusAlerts, type StatusAlertsProps } from './StatusAl
 const TAB_TITLES: Record<PanelTab, string> = {
   overview: '总览',
   nodes: '代理节点',
-  security: '每个网站走哪条线',
+  security: '出口保护与分流',
   remote: '远程控制',
   mesh: '异地组网',
   logs: '运行日志',
@@ -27,7 +27,7 @@ export function Topbar({ activeTab, onProbeExitGuard, ...alerts }: TopbarProps) 
         <h1 key={activeTab} className="topbar-title">{TAB_TITLES[activeTab]}</h1>
         <div className="topbar-right" data-nodrag="1">
           <StatusAlerts {...alerts} />
-          {!alerts.state?.online ? (
+          {!alerts.state?.online && (activeTab === 'nodes' || activeTab === 'security') && (alerts.state?.profiles?.activeKind === 'custom' || alerts.state?.profiles?.servicesAllowed) ? (
             <span className="pill pill-gray">
               <span className="pill-dot" />
               代理未开启

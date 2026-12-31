@@ -37,6 +37,7 @@ type trayMeshState struct {
 	Installed   bool                   `json:"installed"`
 	Running     bool                   `json:"running"`
 	Connecting  bool                   `json:"connecting,omitempty"`
+	AwaitingApproval bool              `json:"awaitingApproval,omitempty"`
 	State       string                 `json:"state"`
 	Account     string                 `json:"account,omitempty"`
 	SelfName    string                 `json:"selfName"`
@@ -70,6 +71,8 @@ type trayUpgradeState struct {
 }
 
 type trayState struct {
+	DefaultLoginAvailable bool `json:"defaultLoginAvailable"`
+	WebConsoleAvailable   bool `json:"webConsoleAvailable"`
 	NeedsEnroll     bool               `json:"needsEnroll,omitempty"`
 	Theme           string             `json:"theme,omitempty"`
 	MeshMode        string             `json:"meshMode,omitempty"` // off | builtin
@@ -110,6 +113,7 @@ type trayState struct {
 
 type trayCallbacks struct {
 	LocalWebOrigin      string
+	DefaultLoginAvailable bool
 	AutoOpenPanel       bool
 	NeedsEnroll         func() bool
 	OnEnroll            func(token, label, server string) error

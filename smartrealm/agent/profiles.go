@@ -189,14 +189,14 @@ func (m *CoreManager) SmartRealmServicesAllowed() (bool, string) {
 	if m == nil || m.cfg == nil {
 		return false, "客户端尚未初始化完成"
 	}
-	if m.IsCustomProfileActive() {
-		return false, "当前使用外部自定义订阅：该功能依托灵域订阅与服务器资源，已自动停用（零占用灵域服务器）；切回「灵域官方订阅」后立即恢复。"
-	}
 	if m.cfg.LocalOnly {
-		return false, "本地使用模式没有连接灵域服务器：登录灵域账号，或填写你自己的服务器后可用。"
+		return false, "本地模式未连接账号服务器。"
+	}
+	if m.IsCustomProfileActive() {
+		return false, "当前使用本地订阅，使用账号服务请切换到账号订阅。"
 	}
 	if !m.HasSmartRealmSubscription() {
-		return false, "当前账号尚未分配有效灵域订阅：依托灵域服务器资源的功能暂不可用，待分配订阅后将自动拉取并解锁。"
+		return false, "当前账号没有可用订阅，请在「节点」查看订阅状态。"
 	}
 	return true, ""
 }
@@ -235,7 +235,7 @@ func (m *CoreManager) RemoteServiceAllowed() (allowed bool, usingCustom bool, re
 	if ok {
 		return true, false, ""
 	}
-	return false, false, why + "（你也可以配置自己的自建远程中转服务器来解锁使用）"
+	return false, false, why + "也可以在「远程」配置自己的中转服务器。"
 }
 
 // MeshServiceAllowed allows Mesh either via SmartRealm official Headscale (for active SmartRealm subscribers)
@@ -254,7 +254,7 @@ func (m *CoreManager) MeshServiceAllowed() (allowed bool, usingCustom bool, reas
 	if ok {
 		return true, false, ""
 	}
-	return false, false, why + "（你也可以配置自己的自建 Headscale 控制服务器来解锁使用）"
+	return false, false, why + "也可以在「组网」连接自己的 Headscale 服务器。"
 }
 
 func isSmartRealmYAML(raw string) bool {
@@ -888,7 +888,7 @@ func (m *CoreManager) RefreshCustomProfile(ctx context.Context, id string) (Subs
 func (m *CoreManager) DeleteCustomProfile(ctx context.Context, id string) error {
 	id = strings.TrimSpace(id)
 	if id == "" || id == smartRealmProfileID {
-		return errors.New("灵域官方订阅不可删除")
+		return errors.New("账号订阅不可删除")
 	}
 	m.mu.Lock()
 	wasActive := m.cfg.EffectiveProfileID() == id
@@ -1016,7 +1016,7 @@ func (m *CoreManager) SwitchProfile(ctx context.Context, id string) error {
 						"payload": merged,
 					}, 12*time.Second)
 					if rerr != nil || sc < 200 || sc >= 300 {
-						applyErr = fmt.Errorf("切回灵域订阅热重载失败 (HTTP %d): %v", sc, rerr)
+						applyErr = fmt.Errorf("切换到账号订阅后重新加载失败 (HTTP %d): %v", sc, rerr)
 					} else {
 						m.syncTUNInterface(ctx)
 						_ = m.reapplyExitGroups(ctx)

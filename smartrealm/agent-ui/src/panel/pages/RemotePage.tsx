@@ -4,7 +4,8 @@ import { friendlyLink, friendlyOS, isDesktopPeer } from '../../shared/format';
 import type { AgentState, MeshPeer, PanelTab, RemoteDeskSessionInfo } from '../../shared/types';
 import { OsIcon } from '../components/Icons';
 import { isSelfRemoteTarget } from '../invite';
-import { SmartRealmFeatureLockCard, isRemoteAllowed, shortHostOfURL } from '../components/ProfileGate';
+import { FeatureSetup } from '../components/ProfileGate';
+import { isMeshAllowed, isRemoteAllowed, shortHostOfURL, needsMeshSetup } from '../../shared/serviceStatus';
 
 interface RemotePageProps {
   state: AgentState | null;
@@ -54,6 +55,9 @@ export function RemotePage({
   const s = state || {};
   const m = s.mesh || {};
   const r = s.remote || {};
+  const usingCustomRelay = !!s.profiles?.remoteUsingCustom;
+  const customRelayHost = shortHostOfURL(s.profiles?.customRemoteRelayUrl);
+  const manualSetup = needsMeshSetup(s);
   const allPeers = (m.peers || []).filter((p) => !isSelfRemoteTarget(s, p));
   const peers = allPeers.filter(isDesktopPeer);
   const onlinePeers = peers.filter((p) => p.online);
@@ -69,7 +73,7 @@ export function RemotePage({
   let hostSub =
     r.lastError
       ? `上次开启失败：${r.lastError}`
-      : '独立于异地组网运行：开启后支持公网 P2P 直连 + 国内 443 加密中继，跨账号也能凭验证码远程协助';
+      : '开启后，向信任的人提供本机设备 ID 和临时验证码，即可邀请对方远程协助。';
 
   if (!r.supported) {
     statusPillText = '暂不支持被控';
@@ -110,11 +114,11 @@ export function RemotePage({
     statusPillText = '正在被控制';
     hostSub = `当前有 ${incomingCnt} 个活跃远程控制会话正在访问本机桌面`;
   } else if (r.running) {
-    statusPillCls = 'pill pill-green';
-    statusPillText = '已就绪';
+    statusPillCls = r.publicReady ? 'pill pill-green' : r.publicLastError ? 'pill pill-amber' : 'pill pill-blue';
+    statusPillText = r.publicReady ? '中转已连接' : r.publicLastError ? '中转未连接' : '中转连接中';
     hostSub = r.publicReady
-      ? '公网 P2P / 443 加密中继已就绪（脱离组网可用），凭本机设备 ID + 验证码即可安全远程协助'
-      : '本机远程被控已就绪，可通过验证码或永久安全密码远程控制本机';
+      ? '将本机设备 ID 和临时验证码发给信任的人。对方使用同一中转即可连接，无需组网。'
+      : r.publicLastError || '正在连接中转服务器，连接后可通过设备 ID 接受远程协助。';
   }
 
   const missingPerms: string[] = [];
@@ -141,7 +145,7 @@ export function RemotePage({
     const next = !r.permEnabled;
     try {
       await apiPost('/api/action', { action: 'setRemotePermPass', enabled: next, password: '' });
-      onToast(next ? '已启用永久安全密码' : '已停用永久安全密码');
+      onToast(next ? '已启用永久安全密码' : '已关闭永久安全密码');
       setTimeout(onRefresh, 250);
     } catch (e) {
       onToast(e instanceof Error ? e.message : '切换失败', true);
@@ -183,20 +187,14 @@ export function RemotePage({
     (a, b) => (b.online ? 2 : 0) + (b.deviceId ? 1 : 0) - ((a.online ? 2 : 0) + (a.deviceId ? 1 : 0)),
   );
 
-  const usingCustomRelay = !!s.profiles?.remoteUsingCustom;
-  const customRelayHost = shortHostOfURL(s.profiles?.customRemoteRelayUrl);
-
   if (!isRemoteAllowed(s.profiles)) {
     return (
-      <SmartRealmFeatureLockCard
-        featureName="远程控制"
-        resourceNote="灵域官方远程控制依托公网信令与国内 443 加密中继服务器，非灵域订阅下已自动停用。你也可以部署并填写自己的 cloudrealm-relay 私有中转服务器，零占用灵域资源直接解锁远程控制。"
-        profiles={s.profiles}
+      <FeatureSetup
+        kind="remote"
+        state={s}
         switching={switchingProfile}
-        selfHostedActionLabel="配置自建远程中转解锁"
-        onSelfHostedAction={onOpenSelfHostedRemote}
+        onConfigure={onOpenSelfHostedRemote}
         onSwitchSmartRealm={onSwitchSmartRealm}
-        onGoNodes={() => onSelectTab('nodes')}
       />
     );
   }
@@ -216,30 +214,18 @@ export function RemotePage({
             <div>
               <div className="host-name">
                 <span>{m.selfName && m.selfName !== '本机' ? `本机 · ${m.selfName}` : '本机'}</span>
-                <span className={statusPillCls}>{statusPillText}</span>
+                <span className={statusPillCls} data-tip={r.running ? (r.publicReady ? '两端优先尝试 P2P 直连，无法直连时通过中转传输。' : r.publicLastError) : undefined}>
+                  {statusPillText}
+                </span>
                 {usingCustomRelay ? (
                   <button
                     type="button"
                     className="pill pill-blue pill-click"
                     onClick={onOpenSelfHostedRemote}
-                    data-tip={`当前使用你的自建远程中转（${s.profiles?.customRemoteRelayUrl || ''}），点击修改或清除`}
+                    data-tip={`自建中转：${customRelayHost}，点击修改或清除`}
                   >
-                    自建中转 · {customRelayHost}
+                    <span style={{ maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis' }}>自建中转 · {customRelayHost}</span>
                   </button>
-                ) : null}
-                {r.running ? (
-                  <span
-                    className={`pill ${r.publicReady ? 'pill-green' : 'pill-blue'}`}
-                    data-tip={
-                      r.publicReady
-                        ? usingCustomRelay
-                          ? `已注册至自建中转 ${customRelayHost}，支持 P2P 直连与私有 E2EE 中继`
-                          : '已注册至灵域公网信令，关闭异地组网或跨账号也可通过设备 ID + 验证码远程连接'
-                        : r.publicLastError || '正在连接远控信令服务器…'
-                    }
-                  >
-                    {r.publicReady ? (usingCustomRelay ? '自建通道就绪' : '公网 P2P 就绪') : '信令连接中'}
-                  </span>
                 ) : null}
               </div>
               <div className="host-sub">{hostSub}</div>
@@ -247,12 +233,15 @@ export function RemotePage({
           </div>
           <div className="host-right">
             <button type="button" className="btn btn-sm" onClick={onOpenSelfHostedRemote}>
-              {usingCustomRelay ? '自建中转设置' : '自建中转'}
+              配置中转
             </button>
             <span className="host-toggle-label">允许被远程控制</span>
             <button
               type="button"
               className={`switch${switchOn ? ' on' : ''}${isBusy ? ' busy' : ''}`}
+              role="switch"
+              aria-label="允许被远程控制"
+              aria-checked={switchOn}
               disabled={isBusy || !r.supported}
               onClick={onToggleHostRemote}
             />
@@ -345,6 +334,9 @@ export function RemotePage({
                     type="button"
                     className={`switch${r.permEnabled ? ' on' : ''}`}
                     style={{ transform: 'scale(0.84)' }}
+                    role="switch"
+                    aria-checked={!!r.permEnabled}
+                    aria-label="永久安全密码"
                     onClick={togglePermPass}
                   />
                 </div>
@@ -381,18 +373,23 @@ export function RemotePage({
                   ))}
                 </div>
               </div>
-              <div
-                style={{ display: 'flex', alignItems: 'center', gap: 8 }}
-                data-tip="开启后，同一灵域账号下的设备无论走组网直连还是公网 P2P/443 中继，均通过 Ed25519 密钥自动免密直连，不消耗临时验证码"
-              >
-                <span>同账号设备免密直连</span>
-                <button
-                  type="button"
-                  className={`switch${r.sameAccountNoCode ? ' on' : ''}`}
-                  style={{ transform: 'scale(0.88)' }}
-                  onClick={toggleSameAcctNoCode}
-                />
-              </div>
+              {!s.profiles?.localOnly ? (
+                <div
+                  style={{ display: 'flex', alignItems: 'center', gap: 8 }}
+                  data-tip="允许通过同一账号验证的设备直接连接，无需输入临时验证码。"
+                >
+                  <span>同账号设备免密直连</span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-label="同账号设备免密直连"
+                    aria-checked={!!r.sameAccountNoCode}
+                    className={`switch${r.sameAccountNoCode ? ' on' : ''}`}
+                    style={{ transform: 'scale(0.88)' }}
+                    onClick={toggleSameAcctNoCode}
+                  />
+                </div>
+              ) : null}
             </div>
           </div>
         ) : null}
@@ -426,16 +423,18 @@ export function RemotePage({
           <span>可远控设备</span>
           <span className="sec-count">
             {!m.running
-              ? '公网独立模式'
+              ? '无需组网'
               : !peers.length
                 ? '0 台桌面设备'
-                : `${m.account ? `账号 ${m.account} · 组网内 ` : ''}${onlinePeers.length} 台在线 · 共 ${peers.length} 台`}
+                : `组网内 ${onlinePeers.length} 台在线 · 共 ${peers.length} 台`}
           </span>
         </div>
         <div style={{ display: 'flex', gap: 8 }}>
-          <button type="button" className="btn btn-sm btn-primary" onClick={onOpenConnectModal}>
-            连接码
-          </button>
+          {m.running ? (
+            <button type="button" className="btn btn-sm btn-primary" onClick={onOpenConnectModal}>
+              连接码
+            </button>
+          ) : null}
           <button type="button" className="btn btn-sm" onClick={onRefresh}>
             刷新
           </button>
@@ -451,17 +450,23 @@ export function RemotePage({
               <line x1="12" y1="17" x2="12" y2="21" />
             </svg>
           </div>
-          <div className="empty-title">公网远程已就绪（无需开启异地组网）</div>
+          <div className="empty-title">用设备 ID 连接另一台电脑</div>
           <div className="empty-sub">
-            点击下方「输入连接码远程」即可凭 8 位设备 ID + 验证码直接公网 P2P / 443 加密中继连接任意设备；如需自动展示同账号设备列表，可按需开启异地组网。
+            请对方使用同一中转并开启「允许被远程控制」，然后输入对方的设备 ID 和验证码。开启组网后，还可以在这里查看专网设备。
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
             <button type="button" className="btn btn-primary" onClick={onOpenConnectModal}>
-              输入连接码远程
+              输入连接码
             </button>
-            <button type="button" className="btn" disabled={!!m.connecting} onClick={() => onSetMeshMode('builtin')}>
-              {m.connecting ? '组网连接中…' : '开启异地组网'}
-            </button>
+            {isMeshAllowed(s.profiles) && !manualSetup ? (
+              <button type="button" className="btn" disabled={!!m.connecting} onClick={() => onSetMeshMode('builtin')}>
+                {m.awaitingApproval ? '组网待审批' : m.connecting ? '组网连接中…' : '开启异地组网'}
+              </button>
+            ) : (
+              <button type="button" className="btn" onClick={() => onSelectTab('mesh')}>
+                配置组网
+              </button>
+            )}
           </div>
         </div>
       ) : !peers.length ? (
@@ -477,7 +482,7 @@ export function RemotePage({
           <div className="empty-sub">
             {allPeers.length > 0
               ? `当前专网内有 ${allPeers.length} 台服务器/路由节点，可在「异地组网」页面查看与复制内网 IP。`
-              : '在另一台 Mac 或 Windows 电脑上登录同一灵域账号后，会自动出现在这里，也可直接点击上方「连接码」远程协助。'}
+              : '让另一台电脑加入同一专网，或点击「连接码」输入对方的设备 ID 和验证码。'}
           </div>
           <button
             type="button"
@@ -534,9 +539,9 @@ export function RemotePage({
                       {busy ? '正在连接…' : '进入桌面'}
                     </button>
                   ) : (
-                    <span className="pill pill-gray" data-tip="请在该设备安装并登录 灵域 客户端后即可一键远控">
-                      未装客户端
-                    </span>
+                    <button type="button" className="btn btn-sm" onClick={onOpenConnectModal} data-tip="未获取到该设备的 ID，请输入对方提供的设备 ID 和验证码">
+                      输入连接码
+                    </button>
                   )}
                 </div>
               </div>

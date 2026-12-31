@@ -736,6 +736,9 @@ func (m *MeshManager) stopMeshServices() {
 	sshLn := ss.sshLn
 	fwds := ss.forwards
 	sshs := ss.sshBridges
+	clear(ss.peerCache)
+	clear(ss.termTickets)
+	clear(ss.challenges)
 	ss.bgStop = nil
 	ss.svcSrv = nil
 	ss.svcLn = nil
@@ -1270,8 +1273,15 @@ func (m *MeshManager) PingPeer(ctx context.Context, peerIP string) (*meshPeerExt
 		_ = resp.Body.Close()
 	}
 
+	// 不让旧连接尚未结束的探测按相同 IP 污染新网络。
 	ss := m.ensureServiceState()
+	m.mu.Lock()
+	if m.srv != srv {
+		m.mu.Unlock()
+		return nil, errors.New("组网连接已切换")
+	}
 	ss.mu.Lock()
+	m.mu.Unlock()
 	if prev := ss.peerCache[peerIP]; prev != nil {
 		if extra.LatencyMs == 0 && prev.LatencyMs > 0 {
 			extra.LatencyMs = prev.LatencyMs

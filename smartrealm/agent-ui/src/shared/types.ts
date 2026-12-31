@@ -76,6 +76,7 @@ export interface MeshPeer {
 }
 
 export interface MeshState {
+  awaitingApproval?: boolean;
   mode?: string;
   installed?: boolean;
   running?: boolean;
@@ -430,6 +431,8 @@ export interface ProfilesSnapshot {
 
 export interface AgentState {
   needsEnroll?: boolean;
+  defaultLoginAvailable?: boolean;
+  webConsoleAvailable?: boolean;
   theme?: ThemePref | string;
   meshMode?: string;
   autoUpgrade?: boolean;

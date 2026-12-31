@@ -1,3 +1,6 @@
+import { AccountActions } from '../components/ProfileGate';
+import { accountStatus, shortHostOfURL } from '../../shared/serviceStatus';
+import { DeploymentGuide } from '../components/DeploymentGuide';
 import { SettingsBundleRows } from '../components/SettingsBundleRows';
 import type { AgentState, ThemePref } from '../../shared/types';
 
@@ -10,6 +13,7 @@ interface SettingsPageProps {
   onToggleAutoUpgrade: () => void;
   onToggleDesktopNotify: () => void;
   onOpenUnbindModal: () => void;
+  onSignIn: (mode: 'default' | 'self') => void;
 }
 
 /** 预览图的颜色取自 shared/palette.css，改配色时两处一起改。lanes 依次是固定家宽、极速线路、直连。 */
@@ -59,6 +63,7 @@ export function SettingsPage({
   onToggleAutoUpgrade,
   onToggleDesktopNotify,
   onOpenUnbindModal,
+  onSignIn,
 }: SettingsPageProps) {
   const s = state || {};
   const m = s.mesh || {};
@@ -69,23 +74,27 @@ export function SettingsPage({
   const autoUpOn = s.autoUpgrade !== false;
   const desktopNotifyOn = s.desktopNotify !== false;
 
-  const acctSub = `${r.deviceCode ? `设备 ID ${r.deviceCode} · ` : ''}${m.selfIP ? `专网 ${m.selfIP} · ` : ''}账号级 ACL 严格隔离，仅可见本人设备`;
+  const p = s.profiles;
+  const acctSub = [shortHostOfURL(s.serverURL), accountStatus(p), r.deviceCode && `设备 ID ${r.deviceCode}`, m.selfIP && `专网 ${m.selfIP}`].filter(Boolean).join(' · ');
 
   return (
     <section className="content">
       <div className="set-group">
-        <div className="set-label">账号与设备绑定</div>
+        <div className="set-label">账号与服务器</div>
         <div className="set-card">
-          <div className="set-row">
+          <div className="set-row setup-account">
             <div>
               <div className="set-row-title">
-                {state?.profiles?.localOnly ? '本地使用，没有登录账号' : state?.profiles?.selfHosted ? '已登录自建服务器' : m.account ? `当前绑定账号：@${m.account}` : '当前设备已绑定灵域账号'}
+                {p?.localOnly ? '本地模式' : p?.selfHosted ? '已连接自建服务器' : m.account ? `灵域账号 · @${m.account}` : '已绑定灵域账号'}
               </div>
-              <div className="set-row-sub">{state?.profiles?.localOnly ? '订阅、规则和设置只在这台电脑上，不连接灵域服务器' : state?.profiles?.selfHosted ? `${state?.serverURL || ''} · 登记和上报只发往这台服务器` : acctSub}</div>
+              <div className="set-row-sub">{p?.localOnly ? '订阅和规则保存在本机。远程中转和组网可以单独配置。' : acctSub}</div>
             </div>
-            <button className={state?.profiles?.localOnly ? 'btn btn-sm' : 'btn btn-sm btn-danger-soft'} type="button" onClick={onOpenUnbindModal}>
-              {state?.profiles?.localOnly ? '登录灵域账号' : '切换账号 / 解绑'}
-            </button>
+            <div className="setup-actions">
+              {p?.localOnly ? <AccountActions state={s} onSignIn={onSignIn} /> : (
+                <button className="btn btn-sm btn-danger-soft" type="button" onClick={onOpenUnbindModal}>切换账号 / 解绑</button>
+              )}
+              <DeploymentGuide />
+            </div>
           </div>
         </div>
       </div>

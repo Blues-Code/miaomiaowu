@@ -1206,7 +1206,7 @@ func (m *CoreManager) FetchSubscriptionURL(ctx context.Context) (string, error) 
 		SubURL string `json:"subUrl"`
 	}
 	if err := jsonUnmarshalHelper(body, &ack); err != nil || strings.TrimSpace(ack.SubURL) == "" {
-		m.SetSmartRealmSubState("missing", "服务端未返回设备订阅地址，当前账号可能尚未分配灵域订阅", true)
+		m.SetSmartRealmSubState("missing", "服务端未返回设备订阅地址，请检查账号订阅", true)
 		return "", errors.New("服务端未返回设备订阅地址，请在管理后台确认设备已绑定订阅")
 	}
 	m.cfg.SubURL = strings.TrimSpace(ack.SubURL)

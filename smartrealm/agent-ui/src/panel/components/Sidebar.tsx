@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { fmtBytes, fmtRate } from '../../shared/format';
 import type { AgentState, PanelTab } from '../../shared/types';
+import { isTailscale, isMeshAllowed, isRemoteAllowed, isProtectionAllowed, remoteStatus, needsMeshSetup } from '../../shared/serviceStatus';
 import { BrandLogoSvg } from './Icons';
 import { NoticeBell, useDismiss } from './NoticeBell';
 
@@ -42,9 +43,8 @@ function navMarks(s: AgentState, newErrors: number, localSessions: number): Part
   const c = s.core || {};
   const m = s.mesh || {};
   const prof = s.profiles;
-  const services = prof ? prof.servicesAllowed !== false : true;
-  const remoteOK = prof ? (typeof prof.remoteAllowed === 'boolean' ? prof.remoteAllowed : services) : true;
-  const meshOK = prof ? (typeof prof.meshAllowed === 'boolean' ? prof.meshAllowed : services) : true;
+  const remoteOK = isRemoteAllowed(prof);
+  const meshOK = isMeshAllowed(prof);
   const incoming = s.remote?.activeSessions || 0;
   const live = s.remoteSessions?.length || localSessions;
   const running = (s.tasks || []).some((t) => t.status === 'running');
@@ -62,22 +62,23 @@ function navMarks(s: AgentState, newErrors: number, localSessions: number): Part
     ]),
     nodes: { tip: `${(s.routes || []).length} 个节点` },
     security: first([
-      [!services, { tip: '灵域订阅才能使用' }],
+      [!isProtectionAllowed(prof), { tip: prof?.activeKind === 'custom' ? '设置固定出口和分流规则' : '配置出口保护' }],
       [!!c.exitGuardBlocked, { tip: '固定出口已熔断', mark: 'bad' }],
       [!!(c.ssfpEnabled && c.coreRunning), { tip: '抗指纹已开启' }],
       [!!c.coreRunning, { tip: '标准通道' }],
       [true, { tip: '代理未开启' }],
     ]),
     remote: first([
-      [!remoteOK, { tip: '需要灵域订阅或自建中转' }],
+      [!remoteOK, { tip: '配置远程中转' }],
       [incoming > 0, { tip: '正在被远程控制', mark: 'bad' }],
       [live > 0, { tip: `${live} 台远程中`, mark: 'info' }],
-      [!!s.remote?.running, { tip: prof?.remoteUsingCustom ? '自建中转，可被远程' : '可被远程' }],
+      [!!s.remote?.running, { tip: remoteStatus(s.remote) }],
       [true, { tip: '本机被控未开启' }],
     ]),
     mesh: first([
-      [!meshOK, { tip: '需要灵域订阅或自建组网' }],
-      [!!m.running, { tip: `${m.onlineCount || 0}/${m.totalCount || 0} 台在线${prof?.meshUsingCustom ? '，自建组网' : ''}` }],
+      [!meshOK || needsMeshSetup(s), { tip: '配置 Tailscale 或 Headscale' }],
+      [!!m.running, { tip: `${m.onlineCount || 0}/${m.totalCount || 0} 台在线${prof?.meshUsingCustom ? (isTailscale(prof.customMeshControlUrl) ? '，Tailscale' : '，Headscale') : ''}` }],
+      [!!m.awaitingApproval, { tip: '等待管理员批准' }],
       [!!m.connecting, { tip: '连接中' }],
       [true, { tip: '未开启' }],
     ]),
@@ -130,7 +131,7 @@ export function Sidebar({
   const m = s.mesh || {};
   const marks = navMarks(s, newErrors, localRemoteSessionCount);
   const ver = versionView(s, checkingUpdate);
-  const custom = s.profiles?.activeKind === 'custom';
+  const showProfile = !isProtectionAllowed(s.profiles);
 
   /** 菜单里的每一项点完就收起。 */
   const pick = (run: () => void) => () => {
@@ -183,28 +184,30 @@ export function Sidebar({
         {menuOpen ? (
           <div className="rail-pop rail-menu" role="menu">
             <div className="rail-menu-head">
-              <b>{m.account ? `@${m.account}` : '灵域 · CloudRealm'}</b>
+              <b>{s.profiles?.localOnly ? '本地模式' : s.profiles?.selfHosted ? '自建服务器' : m.account ? `@${m.account}` : '灵域 · CloudRealm'}</b>
               <span>
                 ↓ {fmtRate(s.downSpeed)}　↑ {fmtRate(s.upSpeed)}
               </span>
               <span>本机累计 {fmtBytes((s.trafficUp || 0) + (s.trafficDown || 0))}</span>
             </div>
-            <button type="button" role="menuitem" onClick={pick(custom ? () => onSelectTab('nodes') : onCopyExitIP)}>
-              <span>{custom ? '当前订阅' : '固定出口'}</span>
-              <em>{custom ? '外部订阅' : s.exitIP || '—'}</em>
+            <button type="button" role="menuitem" onClick={pick(showProfile ? () => onSelectTab('nodes') : onCopyExitIP)}>
+              <span>{showProfile ? '当前订阅' : '固定出口'}</span>
+              <em>{showProfile ? (s.profiles?.activeKind === 'custom' ? s.profiles.activeName : '未选择') : s.exitIP || '—'}</em>
             </button>
             <button type="button" role="menuitem" disabled={!m.selfIP} onClick={pick(onCopyMeshIP)}>
               <span>组网 IP</span>
-              <em>{m.running && m.selfIP ? m.selfIP : m.connecting ? '连接中' : '未开启'}</em>
+              <em>{m.running && m.selfIP ? m.selfIP : m.awaitingApproval ? '待审批' : m.connecting ? '连接中' : '未开启'}</em>
             </button>
             <i className="rail-menu-line" />
             <button type="button" role="menuitem" onClick={pick(() => onSelectTab('settings'))}>
               账号与设置
             </button>
-            <button type="button" role="menuitem" onClick={pick(onOpenWebConsole)}>
-              <span>Web 控制台</span>
-              <em>↗</em>
-            </button>
+            {s.webConsoleAvailable ? (
+              <button type="button" role="menuitem" onClick={pick(onOpenWebConsole)}>
+                <span>Web 控制台</span>
+                <em>↗</em>
+              </button>
+            ) : null}
             <button type="button" role="menuitem" className="danger" onClick={pick(onQuit)}>
               退出灵域
             </button>

@@ -38,7 +38,7 @@ import { RISK_GROUP_ID } from './localRules';
 import { fastNodeName, laneViews, toneOfTrack, type LaneId } from './lanes';
 import { groupByTrack, otherTracksWithResults, TRACK_LABEL, type TrackFilter } from './monitorFilter';
 import { ssfpSwitch } from './ssfpSwitch';
-import { SmartRealmFeatureLockCard, isProtectionAllowed } from '../components/ProfileGate';
+import { accountStatus, isProtectionAllowed, isServicesAllowed } from '../../shared/serviceStatus';
 import { LocalExitCard } from '../components/LocalExitCard';
 import { SelfExitCard } from '../components/SelfExitCard';
 
@@ -48,6 +48,7 @@ interface SecurityPageProps {
   onRefreshState: () => Promise<void>;
   onAction: (action: string, tip?: string, extra?: Record<string, unknown>) => void;
   onSwitchSmartRealm: () => void;
+  onImport: () => void;
   onSelectTab: (tab: 'nodes') => void;
   onToast: (msg: string, isErr?: boolean) => void;
 }
@@ -350,10 +351,12 @@ export function SecurityPage({
   onAction,
   onSwitchSmartRealm,
   onSelectTab,
+  onImport,
   onToast,
 }: SecurityPageProps) {
   // 官方订阅看灵域订阅；外部订阅看用户是否在本机选了家宽出口节点（见 LocalExitCard）。
   const servicesAllowed = isProtectionAllowed(state?.profiles);
+  const canSync = isServicesAllowed(state?.profiles);
   const isCustomProfile = state?.profiles?.activeKind === 'custom';
   // 3 clean, cohesive top-level tabs: Checkup | Apps & Domains (unified!) | Live Conns & Logs
   const [tab, setTab] = useState<'checkup' | 'traffic' | 'rules' | 'activity'>('checkup');
@@ -1170,7 +1173,7 @@ export function SecurityPage({
       if (rep.ippure) setIppure(rep.ippure);
       const services = Array.isArray(rep.services) ? rep.services : [];
       const okCnt = services.filter((x) => x.status === 'ok').length;
-      onToast(`全面体检完成：AI/流媒体 ${okCnt}/${services.length} 可用（已留存快照并上报云端）`);
+      onToast(`全面体检完成：AI/流媒体 ${okCnt}/${services.length} 可用`);
       await onRefreshState();
       window.setTimeout(() => void loadCheckupStore(), 1200);
     } catch (e) {
@@ -1453,7 +1456,7 @@ export function SecurityPage({
           profiles={state?.profiles}
           onChanged={onRefreshState}
           onToast={onToast}
-          onSwitchSmartRealm={onSwitchSmartRealm}
+          onSwitchSmartRealm={!state?.profiles?.localOnly && state?.profiles?.smartRealmReady ? onSwitchSmartRealm : undefined}
           switching={switchingProfile}
         />
         <div className="card lr-card">
@@ -1464,16 +1467,17 @@ export function SecurityPage({
   }
 
   if (!servicesAllowed && state?.profiles?.localOnly) {
+    const saved = !!state.profiles.profiles?.length;
     return (
       <section className="content">
         <div className="card lx-strip">
           <div className="lx-strip-main">
             <span className="pill pill-amber">未保护</span>
-            <span className="lx-strip-text">还没有订阅。导入后可以选一个节点当固定家宽出口；分流规则现在就能写，导入订阅后生效。</span>
+            <span className="lx-strip-text">可先编写分流规则。{saved ? "选择已保存的订阅" : "导入订阅"}后，再选择固定出口。</span>
           </div>
           <div className="lx-strip-actions">
-            <button type="button" className="btn btn-sm btn-primary" onClick={() => onSelectTab('nodes')}>
-              去导入订阅
+            <button type="button" className="btn btn-sm btn-primary" onClick={saved ? () => onSelectTab('nodes') : onImport}>
+              {saved ? '选择订阅' : '导入订阅'}
             </button>
           </div>
         </div>
@@ -1486,14 +1490,17 @@ export function SecurityPage({
 
   if (!servicesAllowed) {
     return (
-      <SmartRealmFeatureLockCard
-        featureName="安全加固与固定家宽体检"
-        resourceNote="该模块依托灵域固定住宅出口、抗指纹 SSFP 通道与云端多租户安全分析库。非灵域订阅下已自动停用（不会对你的外部订阅注入任何规则，也不会因出口不同而误触发熔断）。"
-        profiles={state?.profiles}
-        switching={switchingProfile}
-        onSwitchSmartRealm={onSwitchSmartRealm}
-        onGoNodes={() => onSelectTab('nodes')}
-      />
+      <section className="content">
+        <div className="card lx-strip">
+          <div className="lx-strip-main">
+            <span className="lx-strip-text">{accountStatus(state?.profiles)}。可在「节点」查看同步状态，或导入自己的订阅后设置固定出口。</span>
+          </div>
+          <div className="lx-strip-actions">
+            <button type="button" className="btn btn-sm" onClick={() => onSelectTab('nodes')}>查看订阅</button>
+            <button type="button" className="btn btn-sm btn-primary" onClick={onImport}>导入订阅</button>
+          </div>
+        </div>
+      </section>
     );
   }
 
@@ -1719,14 +1726,16 @@ export function SecurityPage({
                   >
                     {runningCheckup ? '体检中…' : '全面体检'}
                   </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => onAction('open', '正在浏览器打开网页版 Checkup…', { path: '/checkup' })}
-                    data-tip="打开 Web 控制台完整版网络透视（含浏览器指纹与缓冲膨胀测速）"
-                  >
-                    网页版 ↗
-                  </button>
+                  {canSync && state?.webConsoleAvailable ? (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => onAction('open', '正在浏览器打开网页版 Checkup…', { path: '/checkup' })}
+                      data-tip="打开 Web 控制台完整版网络透视（含浏览器指纹与缓冲膨胀测速）"
+                    >
+                      网页版 ↗
+                    </button>
+                  ) : null}
                 </div>
               </div>
 
@@ -1750,16 +1759,16 @@ export function SecurityPage({
                     })}
                   </div>
                   <span
-                    className={`chk-sync-status${syncStatus?.lastSyncedAt ? ' ok' : ''}`}
+                    className={`chk-sync-status${canSync && syncStatus?.lastSyncedAt ? ' ok' : ''}`}
                     title={
-                      syncStatus?.lastSyncError
+                      !canSync ? '使用本地订阅时不向账号服务器同步体检数据' : syncStatus?.lastSyncError
                         ? `云端同步重试中：${syncStatus.lastSyncError}`
                         : syncStatus?.lastSyncedAt
                           ? `本地快照与域名/应用遥测已持久化，并已上报至 Web 控制台（最近同步 ${fmtHMS(syncStatus.lastSyncedAt)}）`
                           : '本地已持久化留存，升级或重启不会丢失'
                     }
                   >
-                    {syncStatus?.lastSyncedAt
+                    {!canSync ? (syncStatus?.persisted ? '已保存在本机' : '仅本机') : syncStatus?.lastSyncedAt
                       ? `已留存 · 云端同步 ${fmtHMS(syncStatus.lastSyncedAt)}`
                       : syncStatus?.persisted
                         ? '已留存本地 · 自动上报云端中'

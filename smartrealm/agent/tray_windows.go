@@ -819,7 +819,10 @@ func runWithTray(ctx context.Context, cancel context.CancelFunc, headless bool, 
 		startCoreItem := systray.AddMenuItem("启动内置代理（免 v2rayN）", "使用内置 Mihomo 内核一键联网")
 		migrateCoreItem := systray.AddMenuItem("一键迁移至内置内核（脱离 v2rayN）", "自动拉取内置内核并平滑接管 v2rayN")
 		stopCoreItem := systray.AddMenuItem("停止内置代理", "停止内置内核并还原系统代理")
-		openWeb := systray.AddMenuItem("打开 Web 控制台", "在浏览器中打开 灵域 · CloudRealm 控制台")
+		openWeb := systray.AddMenuItem("打开 Web 控制台", "在浏览器中打开 Web 控制台")
+		if cb.webConsoleOrigin(serverURL) == "" {
+			openWeb.Hide()
+		}
 		measureItem := systray.AddMenuItem("立即测当前线路", "立即实测当前代理延迟与出口 IP")
 		measureItem.Disable()
 		allItem := systray.AddMenuItem("全量节点测速", "并发测速所有候选节点")

@@ -117,7 +117,7 @@ export function laneViews(s: AgentState, monitor: TrafficMonitorSnapshot | null)
   };
 
   // 外部订阅和外部代理软件没有「家宽 / 极速」之分，只画代理和直连两条，不冒充灵域的线路。
-  const managed = builtin ? !custom : !online;
+  const managed = !custom && !s.profiles?.localOnly && (builtin || !online);
   const lanes: Array<Omit<LaneView, 'tone' | 'width'>> = managed
     ? [
         {
@@ -144,8 +144,8 @@ export function laneViews(s: AgentState, monitor: TrafficMonitorSnapshot | null)
         {
           id: 'guard',
           title: custom ? '外部订阅' : '外部代理',
-          scope: custom ? s.profiles?.activeName || '自定义' : '不由灵域管理',
-          name: s.node || '已连接',
+          scope: custom ? s.profiles?.activeName || '自定义' : '由其他软件提供',
+          name: s.node || (online ? '已连接' : '未开启'),
           value: positive(s.delayMs),
           unit: 'ms',
           status: 'flow',

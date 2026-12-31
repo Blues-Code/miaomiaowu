@@ -42,11 +42,23 @@ func TestPanelWebConsole(t *testing.T) {
 			t.Setenv("SR_OPEN_RESULT", result)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			panel, stop := startLocalPanelServer(ctx, cancel, tt.server, trayCallbacks{LocalWebOrigin: tt.local})
+			login := tt.name == "local"
+			panel, stop := startLocalPanelServer(ctx, cancel, tt.server, trayCallbacks{LocalWebOrigin: tt.local, DefaultLoginAvailable: login})
 			defer stop()
 			u, err := url.Parse(panel)
 			if err != nil {
 				t.Fatal(err)
+			}
+			u.Path = "/api/state"
+			stateResp, err := http.Get(u.String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var st trayState
+			err = json.NewDecoder(stateResp.Body).Decode(&st)
+			stateResp.Body.Close()
+			if err != nil || st.DefaultLoginAvailable != login || st.WebConsoleAvailable != (tt.want != "" || tt.name == "bad-path") {
+				t.Fatalf("unexpected entry points: login=%v web=%v err=%v", st.DefaultLoginAvailable, st.WebConsoleAvailable, err)
 			}
 			u.Path = "/api/action"
 			payload, _ := json.Marshal(map[string]string{"action": "open", "path": tt.path})

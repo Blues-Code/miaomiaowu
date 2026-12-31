@@ -2476,6 +2476,7 @@ func cmdRunWithOnboarding(cfgPath string, interval time.Duration, headless bool)
 	loginer := newLoginEnroller(siteOrigin, enroll)
 
 	runWithTray(ctx, stop, headless, webSrv, trayCallbacks{
+		DefaultLoginAvailable: secureLoginServer(siteOrigin),
 		AutoOpenPanel: true,
 		NeedsEnroll: func() bool {
 			enrolledMu.Lock()
@@ -2631,10 +2632,10 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			}()
 		}
 		if meshCustom {
-			log.Printf("profiles: mesh enabled via user self-hosted Headscale (%s)", cfg.CustomMeshControlURL)
+			log.Printf("profiles: mesh enabled via configured control server (%s)", cfg.CustomMeshControlURL)
 		}
 	} else {
-		log.Printf("profiles: Mesh held offline (external/unsubscribed profile without self-hosted Headscale)")
+		log.Printf("profiles: Mesh waiting for control server configuration")
 	}
 	go meshMgr.keepAlive(ctx, func() bool {
 		cfgMu.RLock()
@@ -3007,6 +3008,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 	runWithTray(ctx, stop, *headless, cfg.Server, trayCallbacks{
 		AutoOpenPanel:  interactiveLaunch,
 		LocalWebOrigin: localWebOrigin,
+		DefaultLoginAvailable: localLogin != nil && secureLoginServer(official.site),
 		OnEnroll:       localEnroll,
 		OnLoginEnroll:  localLogin,
 		OnMeasure: func() {
@@ -3379,61 +3381,34 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 		},
 		OnConfigSelfHostedMesh: func(reqCtx context.Context, controlURL, authKey string, keepKey, testOnly, resetState bool) (int, error) {
 			cleanURL := strings.TrimRight(strings.TrimSpace(controlURL), "/")
-			cfgMu.RLock()
-			prevURL := strings.TrimRight(strings.TrimSpace(cfg.CustomMeshControlURL), "/")
-			existingKey := cfg.CustomMeshAuthKey
-			cfgMu.RUnlock()
-			effKey := strings.TrimSpace(authKey)
-			if keepKey && effKey == "" {
-				effKey = existingKey
-			}
+			ms := 0
 			if cleanURL != "" {
 				tCtx, cancel := context.WithTimeout(reqCtx, 10*time.Second)
-				ms, err := TestCustomMeshControl(tCtx, cleanURL)
+				var err error
+				ms, err = TestCustomMeshControl(tCtx, cleanURL)
 				cancel()
-				if err != nil {
+				if err != nil || testOnly {
 					return ms, err
 				}
-				if testOnly {
-					return ms, nil
-				}
-				urlChanged := prevURL != "" && !strings.EqualFold(prevURL, cleanURL)
-				if resetState || urlChanged {
-					meshMgr.ResetCustomMeshState()
-				} else {
-					meshMgr.Stop()
-				}
-				cfgMu.Lock()
-				cfg.CustomMeshControlURL = cleanURL
-				cfg.CustomMeshAuthKey = effKey
-				cfg.MeshMode = "builtin"
-				cfg.MeshEnabled = true
-				_ = saveConfig(*cfgPath, cfg)
-				cfgMu.Unlock()
-				go func() {
-					if err := meshMgr.Start(ctx); err != nil {
-						log.Printf("selfhosted-mesh: start failed: %v", err)
-					}
-				}()
-				return ms, nil
+			} else if testOnly {
+				return 0, errors.New("请先填写组网控制服务器地址")
 			}
-			if testOnly {
-				return 0, errors.New("请先填写自建 Headscale 控制服务器地址")
-			}
-			// Clearing custom Headscale: stop custom tsnet; if SmartRealm official mesh is allowed & enabled, resume official tsnet.
-			meshMgr.Stop()
+
 			cfgMu.Lock()
-			cfg.CustomMeshControlURL = ""
-			cfg.CustomMeshAuthKey = ""
+			err := meshMgr.configureMesh(cleanURL, authKey, keepKey, resetState)
 			wantMesh := cfg.effectiveMeshMode() == "builtin"
-			_ = saveConfig(*cfgPath, cfg)
 			cfgMu.Unlock()
+			if err != nil {
+				return ms, err
+			}
 			if meshOK, _, _ := coreMgr.MeshServiceAllowed(); meshOK && wantMesh {
 				go func() {
-					_ = meshMgr.Start(ctx)
+					if err := meshMgr.Start(ctx); err != nil {
+						log.Printf("mesh: start failed: %v", err)
+					}
 				}()
 			}
-			return 0, nil
+			return ms, nil
 		},
 		OnStartCore: func() {
 			tid := "local-startcore-" + time.Now().Format("150405.000")

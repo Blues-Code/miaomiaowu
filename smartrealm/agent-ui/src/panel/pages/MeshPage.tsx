@@ -11,7 +11,16 @@ import type {
 import { OsIcon } from '../components/Icons';
 import { CustomSelect } from '../components/CustomSelect';
 import { isShareablePort } from './meshPorts';
-import { SmartRealmFeatureLockCard, isMeshAllowed, shortHostOfURL } from '../components/ProfileGate';
+import { FeatureSetup } from '../components/ProfileGate';
+import { isTailscale, isMeshAllowed, shortHostOfURL, needsMeshSetup } from '../../shared/serviceStatus';
+
+function canSendFiles(peer: MeshPeer) {
+  return peer.online && !!peer.ip && !!peer.dropReady;
+}
+
+function canOpenTerminal(peer: MeshPeer) {
+  return peer.online && !!peer.ip && !!peer.sshReady;
+}
 
 interface MeshPageProps {
   state: AgentState | null;
@@ -23,7 +32,6 @@ interface MeshPageProps {
   onRefresh: () => void;
   onOpenSelfHostedMesh: () => void;
   onSwitchSmartRealm: () => void;
-  onSelectTab: (tab: 'nodes') => void;
   onToast: (msg: string, isErr?: boolean) => void;
 }
 
@@ -37,12 +45,19 @@ export function MeshPage({
   onRefresh,
   onOpenSelfHostedMesh,
   onSwitchSmartRealm,
-  onSelectTab,
   onToast,
 }: MeshPageProps) {
   const s = state || {};
   const m = s.mesh || {};
   const meshOn = (s.meshMode || 'builtin') !== 'off';
+  const usingCustomMesh = !!s.profiles?.meshUsingCustom;
+  const customMeshHost = shortHostOfURL(s.profiles?.customMeshControlUrl);
+  const manualSetup = needsMeshSetup(s);
+  const tailscale = isTailscale(s.profiles?.customMeshControlUrl);
+  const meshName = tailscale ? 'Tailscale' : usingCustomMesh ? 'Headscale' : '异地组网';
+  const joinHint = tailscale
+    ? '在其他设备上加入同一个 Tailscale 网络。使用灵域内置组网时，每台设备单独生成一枚 Auth Key。'
+    : '在其他设备上填写同一个 Headscale 地址，并为每台新设备生成预授权密钥。';
   const peers = (m.peers || []).filter((p) => !p.self);
   const onlinePeers = peers.filter((p) => p.online);
   const p2pCnt = onlinePeers.filter((p) => (p.linkType || '').includes('直连')).length;
@@ -78,11 +93,15 @@ export function MeshPage({
 
   let statusCls = 'pill pill-gray';
   let statusNode: ReactNode = '未连接';
-  let sub = '内置异地组网待机中，点击右侧开关即可接入同账号加密专网';
+  let sub = `尚未连接${meshName}，可在下方重试。`;
   if (m.running) {
     statusCls = 'pill pill-green';
     statusNode = '已连接';
-    sub = '内置加密异地组网在线，支持跨平台隔空传文件、共享本地服务与直连终端';
+    sub = `已接入 ${meshName}。可用的共享服务会显示在设备卡片上。`;
+  } else if (m.awaitingApproval) {
+    statusCls = 'pill pill-blue';
+    statusNode = '等待管理员批准';
+    sub = '本机已登记，批准后会自动连接。无需重新填写密钥。';
   } else if (m.connecting) {
     statusCls = 'pill pill-blue';
     statusNode = (
@@ -91,10 +110,14 @@ export function MeshPage({
         正在连接…
       </>
     );
-    sub = '正在协商国内组网中继与加密隧道，通常需要 1～3 秒…';
+    sub = `正在接入${meshName}，等待服务器分配专网地址…`;
   } else if (!meshOn) {
     statusNode = '已关闭';
-    sub = '已关闭异地组网（零后台占用），开启后可随时跨网直连同账号设备';
+    sub = `打开右侧开关即可接入${meshName}。`;
+  }
+
+  if (manualSetup) {
+    sub = '如果自建服务器不自动签发组网密钥，请点「配置组网」连接 Headscale 或 Tailscale。';
   }
 
   const sortedPeers = [...peers].sort(
@@ -116,7 +139,7 @@ export function MeshPage({
   }
 
   async function handleOpenTerminal(peer: MeshPeer) {
-    if (!peer.ip) return;
+    if (!canOpenTerminal(peer)) return;
     const ip = peer.ip;
     setTermBusyIP(ip);
     try {
@@ -141,7 +164,11 @@ export function MeshPage({
 
   async function sendFilesToPeer(peer: MeshPeer, fileList: FileList | File[], dest = 'default') {
     const files = Array.from(fileList || []);
-    if (!files.length || !peer.ip) return;
+    if (!files.length) return;
+    if (!peers.some((p) => p.ip === peer.ip && p.name === peer.name && canSendFiles(p))) {
+      onToast('对端暂时无法接收文件，请刷新设备列表。', true);
+      return;
+    }
     for (const file of files) {
       if (file.size === 0 && !file.name) continue;
       onToast(`正在加密直传 ${file.name} → ${peer.name || peer.ip}…`);
@@ -240,8 +267,11 @@ export function MeshPage({
   }
 
   function handleCardDragOver(e: DragEvent<HTMLDivElement>, peer: MeshPeer) {
-    if (!peer.online || !peer.ip) return;
     e.preventDefault();
+    if (!canSendFiles(peer)) {
+      e.dataTransfer.dropEffect = 'none';
+      return;
+    }
     e.dataTransfer.dropEffect = 'copy';
     if (dragOverIP !== peer.ip) setDragOverIP(peer.ip);
   }
@@ -254,7 +284,7 @@ export function MeshPage({
   function handleCardDrop(e: DragEvent<HTMLDivElement>, peer: MeshPeer) {
     e.preventDefault();
     setDragOverIP('');
-    if (!peer.online || !peer.ip) return;
+    if (!canSendFiles(peer)) return;
     const items = e.dataTransfer.items;
     if (items && items.length > 0) {
       for (let i = 0; i < items.length; i++) {
@@ -403,20 +433,15 @@ export function MeshPage({
 
   const hasActivity = transfers.length > 0 || forwards.length > 0;
   const hasFinishedTransfers = transfers.some((t) => t.status !== 'transferring');
-  const usingCustomMesh = !!s.profiles?.meshUsingCustom;
-  const customMeshHost = shortHostOfURL(s.profiles?.customMeshControlUrl);
 
   if (!isMeshAllowed(s.profiles)) {
     return (
-      <SmartRealmFeatureLockCard
-        featureName="异地组网（100.64 专网）"
-        resourceNote="灵域官方异地组网依托自建 Headscale 与国内 DERP 中继带宽，非灵域订阅下已自动断开并禁用。你可以填入自己搭建的 Headscale 控制服务器地址与 Pre-Auth Key，独立组建私有专网、零占用灵域资源。"
-        profiles={s.profiles}
+      <FeatureSetup
+        kind="mesh"
+        state={s}
         switching={switchingProfile}
-        selfHostedActionLabel="配置自建 Headscale 解锁"
-        onSelfHostedAction={onOpenSelfHostedMesh}
+        onConfigure={onOpenSelfHostedMesh}
         onSwitchSmartRealm={onSwitchSmartRealm}
-        onGoNodes={() => onSelectTab('nodes')}
       />
     );
   }
@@ -459,9 +484,9 @@ export function MeshPage({
                     type="button"
                     className="pill pill-blue pill-click"
                     onClick={onOpenSelfHostedMesh}
-                    data-tip={`当前已接入你的自建 Headscale 服务器（${s.profiles?.customMeshControlUrl || ''}），点击修改或清除`}
+                    data-tip={`${meshName}：${customMeshHost}，点击修改或清除`}
                   >
-                    自建 Headscale · {customMeshHost}
+                    <span style={{ maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis' }}>{tailscale ? 'Tailscale' : `Headscale · ${customMeshHost}`}</span>
                   </button>
                 ) : m.account ? (
                   <span className="pill pill-blue">@{m.account}</span>
@@ -471,14 +496,17 @@ export function MeshPage({
             </div>
           </div>
           <div className="host-right">
-            <button type="button" className="btn btn-sm" onClick={onOpenSelfHostedMesh}>
-              {usingCustomMesh ? '自建组网设置' : '自建 Headscale'}
+            <button type="button" className={manualSetup ? 'btn btn-sm btn-primary' : 'btn btn-sm'} onClick={onOpenSelfHostedMesh}>
+              配置组网
             </button>
             <span className="host-toggle-label">开启异地组网</span>
             <button
               type="button"
-              className={`switch${meshOn ? ' on' : ''}${m.connecting ? ' busy' : ''}`}
-              disabled={!!m.connecting}
+              className={`switch${meshOn ? ' on' : ''}${m.connecting && !m.awaitingApproval ? ' busy' : ''}`}
+              disabled={!!m.connecting && !m.awaitingApproval}
+              role="switch"
+              aria-label="开启异地组网"
+              aria-checked={meshOn}
               onClick={onToggleMesh}
             />
           </div>
@@ -501,11 +529,11 @@ export function MeshPage({
                   <span
                     style={{ cursor: 'help', borderBottom: '1px dotted var(--border-strong)' }}
                     data-tip={
-                      '链路说明：\n• P2P 直连：设备间点对点直通（同局域网或公网 UDP 打洞成功），延迟最低、不限中继带宽。\n• 国内中继：双方处于严格 NAT/防火墙暂未直通时，由国内中继节点转发密文兜底，同样端到端加密。'
+                      '链路说明：\n• P2P 直连：设备间点对点直通（同局域网或公网 UDP 打洞成功），延迟最低、不限中继带宽。\n• 中继：设备无法直连时，由中继节点转发加密流量。'
                     }
                   >
                     {m.onlineCount || 0}/{m.totalCount || 0} 台在线
-                    {p2pCnt > 0 ? ` · ${p2pCnt} 台 P2P 直连` : ' · 自动中继兜底'}
+                    {p2pCnt > 0 ? ` · ${p2pCnt} 台 P2P 直连` : ''}
                   </span>
                 </div>
               </div>
@@ -524,7 +552,7 @@ export function MeshPage({
                   <span>
                     {sharedPorts.length > 0
                       ? sharedPorts.slice(0, 3).map((p) => `:${p.port}`).join(' · ') + (sharedPorts.length > 3 ? ` 等` : '')
-                      : '把本机 localhost 服务一键共享给其他设备'}
+                      : '将本机服务共享给专网设备'}
                   </span>
                 </div>
               </div>
@@ -545,26 +573,29 @@ export function MeshPage({
                   {formatShortDir(m.dropDir)}
                 </div>
                 <div className="code-box-foot">
-                  <span>拖入卡片直传默认目录 · 点「传文件」可指定路径</span>
+                  <span>接收其他灵域设备发来的文件</span>
                 </div>
               </div>
             </div>
             <div className="switch-row">
               <div className="switch-meta">
-                <span className="switch-name">允许同账号设备免密打开本机终端</span>
-                <span className="switch-desc">对方须通过设备签名证明属于同一账号；关闭后立即断开正在使用的终端</span>
+                <span className="switch-name">允许受信任的设备免密打开本机终端</span>
+                <span className="switch-desc">
+                  {usingCustomMesh ? '对方须通过身份验证。' : '对方须通过设备签名证明属于同一账号。'}
+                  关闭后会立即断开正在使用的终端。
+                </span>
               </div>
               <button
                 type="button"
                 role="switch"
                 aria-checked={!m.terminalDisabled}
-                aria-label="允许同账号设备免密打开本机终端"
+                aria-label="允许受信任的设备免密打开本机终端"
                 className={`switch${m.terminalDisabled ? '' : ' on'}`}
                 disabled={savingSettings}
                 onClick={() =>
                   void saveMeshSettings(
                     { terminal: !!m.terminalDisabled },
-                    m.terminalDisabled ? '已允许同账号设备打开本机终端' : '已关闭本机免密终端',
+                    m.terminalDisabled ? '已允许受信任的设备打开本机终端' : '已关闭本机免密终端',
                   )
                 }
               />
@@ -572,40 +603,27 @@ export function MeshPage({
             {usingCustomMesh ? (
               <div className="switch-row">
                 <div className="switch-meta">
-                  <span className="switch-name">信任自建组网同一用户</span>
+                  <span className="switch-name">信任组网内同一用户</span>
                   <span className="switch-desc">
-                    自建组网无法核对灵域账号。开启后，自建 Headscale 中与本机同一用户的设备可打开终端并发送文件，请确认该用户下都是你的设备
+                    仅当该组网用户下的设备都属于你时开启。这些设备将能向本机发送文件，若已允许免密终端，还可操作本机终端。
                   </span>
                 </div>
                 <button
                   type="button"
                   role="switch"
                   aria-checked={!!m.trustSelfHostedUser}
-                  aria-label="信任自建组网同一用户"
+                  aria-label="信任组网内同一用户"
                   className={`switch${m.trustSelfHostedUser ? ' on' : ''}`}
                   disabled={savingSettings}
                   onClick={() =>
                     void saveMeshSettings(
                       { trustSelfHostedUser: !m.trustSelfHostedUser },
-                      m.trustSelfHostedUser ? '已停止信任自建组网同一用户' : '已信任自建组网同一用户',
+                      m.trustSelfHostedUser ? '已停止信任组网内同一用户' : '已信任组网内同一用户',
                     )
                   }
                 />
               </div>
             ) : null}
-          </div>
-        ) : null}
-
-        {!m.running && meshOn && m.lastError ? (
-          <div className="controlled-banner">
-            <div className="controlled-banner-left">
-              <span className="controlled-tag">组网异常</span>
-              <span className="controlled-sep" />
-              <span className="controlled-sub">{m.lastError}</span>
-            </div>
-            <button className="btn btn-sm" type="button" onClick={() => onSetMeshMode('builtin')}>
-              重新连接
-            </button>
           </div>
         ) : null}
       </div>
@@ -615,7 +633,7 @@ export function MeshPage({
         <div className="sec-title">
           <span>组网设备</span>
           <span className="sec-count">
-            {!m.running ? (m.connecting ? '连接中…' : '') : !peers.length ? '0 台对端设备' : `${onlinePeers.length} 台在线 · 共 ${peers.length} 台`}
+            {!m.running ? (m.awaitingApproval ? '待审批' : m.connecting ? '连接中…' : '') : !peers.length ? '0 台对端设备' : `${onlinePeers.length} 台在线 · 共 ${peers.length} 台`}
           </span>
         </div>
         <div style={{ display: 'flex', gap: 8 }}>
@@ -647,21 +665,33 @@ export function MeshPage({
               <line x1="16.6" y1="8.7" x2="13.4" y2="15.3" />
             </svg>
           </div>
-          <div className="empty-title">{m.connecting ? '正在连接内置异地组网…' : '开启内置异地组网'}</div>
-          <div className="empty-sub">
-            {m.lastError
-              ? `连接提示：${m.lastError}`
-              : '一键连接同一账号下的 Mac、Windows 与 Linux 设备，无需安装 Tailscale，随时隔空传文件、共享端口或直连终端。'}
+          <div className="empty-title">
+            {m.awaitingApproval ? '请管理员批准这台设备' : m.connecting ? `正在连接${meshName}…` : meshOn ? `${meshName}未连接` : `开启${meshName}`}
           </div>
-          <button type="button" className="btn btn-primary" disabled={!!m.connecting} onClick={() => onSetMeshMode('builtin')}>
-            {m.connecting ? '正在连接…' : '一键开启异地组网'}
-          </button>
+          <div className="empty-sub">
+            {m.awaitingApproval
+              ? (tailscale ? '请在 Tailscale 管理台的 Machines 中找到这台设备并批准。' : '请在组网管理后台批准这台设备。')
+              : meshOn && !m.connecting && m.lastError
+                ? m.lastError
+                : usingCustomMesh
+                  ? joinHint
+                  : manualSetup
+                    ? '如果服务器支持自动签发密钥，可以直接连接账号组网。'
+                    : '在其他设备上登录同一账号并开启组网，连接后即可查看专网 IP。'}
+          </div>
+          {!m.connecting && (
+            <button type="button" className={manualSetup ? 'btn' : 'btn btn-primary'} onClick={() => onSetMeshMode('builtin')}>
+              {meshOn ? '重新连接' : `开启${meshName}`}
+            </button>
+          )}
         </div>
       ) : !peers.length ? (
         <div className="empty-card">
           <div className="empty-title">当前专网内暂无其他设备</div>
           <div className="empty-sub">
-            在其他 Mac、Windows 电脑或 Linux 服务器上登录同一灵域账号后，会自动加入当前专网并分配 100.64 地址。
+            {usingCustomMesh
+              ? joinHint
+              : '在另一台设备上登录同一账号并开启组网，连接后刷新列表。'}
           </div>
           <button type="button" className="btn btn-primary" onClick={onRefresh}>
             刷新设备列表
@@ -672,15 +702,19 @@ export function MeshPage({
           {sortedPeers.map((p) => {
             const ipStr = p.ip || '';
             const peerPorts = p.sharedPorts || [];
-            const isDraggingHere = dragOverIP !== '' && dragOverIP === ipStr;
+            const canSend = canSendFiles(p);
+            const canOpen = canOpenTerminal(p);
+            const isDraggingHere = canSend && dragOverIP === ipStr;
             const isPinging = pingingKey === ipStr || pingingKey === '__all__';
             const isP2P = (p.linkType || '').includes('直连');
-            const linkLabel = p.online
-              ? `${p.linkType || '在线'}${p.latencyMs && p.latencyMs > 0 ? ` · ${p.latencyMs} ms` : ''}`
-              : '离线';
+            const isRelay = (p.linkType || '').includes('中继');
+            const linkType = p.linkType === '国内中继' ? '中继' : p.linkType || '在线';
+            const linkLabel = `${linkType}${p.latencyMs && p.latencyMs > 0 ? ` · ${p.latencyMs} ms` : ''}`;
             const linkTip = isP2P
-              ? 'P2P 点对点直连（最优通道）\n两台设备已打通局域网或公网 UDP 直连，流量不经中转服务器，延迟最低、传大文件可跑满双方带宽，全程 WireGuard 端到端加密。\n点击可重新测通延迟并刷新共享端口。'
-              : '国内中继兜底（DERP 加密转发）\n当前双方尚未建立 UDP 直连（常见于跨宽带/企业严格对称 NAT、防火墙拦截 UDP，或刚上线尚未触发打洞），流量经国内中继服务器转发，全程 WireGuard 端到端加密（中继不可见内容）。\n延迟与传文件速率受中继节点影响；点击测通或传文件时会自动尝试升级为 P2P 直连。';
+              ? '设备间通过加密隧道直接传输。点击重新测通并刷新共享端口。'
+              : isRelay
+                ? '设备间暂未建立直连，中继节点正在转发加密流量。点击重新测通并刷新共享端口。'
+                : '点击测通并刷新共享端口。';
 
             return (
               <div
@@ -710,7 +744,7 @@ export function MeshPage({
                           <button
                             type="button"
                             className="mesh-ip-copy"
-                            data-tip="点击复制该设备的 100.64 专网 IP"
+                            data-tip="点击复制该设备的专网 IP"
                             onClick={() => onCopyText(ipStr, `已复制专网 IP：${ipStr}`)}
                           >
                             {ipStr}
@@ -775,7 +809,7 @@ export function MeshPage({
                       </div>
                     ) : (
                       <div className="mesh-svc-empty">
-                        拖入文件到此卡片即可加密直传 · 对端暂无共享端口
+                        {canSend ? '拖入文件即可发送到对端收件箱' : canOpen ? '对端暂无共享端口' : '未检测到灵域服务'}
                       </div>
                     )}
                   </div>
@@ -784,33 +818,25 @@ export function MeshPage({
                 {/* Footer: Clean 2-action bar (Send File + Terminal) */}
                 <div className="device-foot">
                   <span className="mesh-foot-hint">
-                    {p.online
-                      ? p.sshReady
-                        ? `免密终端就绪${p.osUser ? ` · ${p.osUser}` : ''}`
-                        : '内置免密终端 · Win/Mac 通用'
-                      : '设备离线'}
+                    {!p.online ? '设备离线' : canOpen
+                      ? `终端就绪${p.osUser ? ` · ${p.osUser}` : ''}`
+                      : canSend ? '可接收文件' : peerPorts.length ? '可访问共享服务' : '点击右上角链路状态重新检测'}
                   </span>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    {p.online && ipStr ? (
-                      <>
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={() => openSendModal(p)}
-                        >
-                          传文件
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-primary"
-                          disabled={termBusyIP === ipStr}
-                          onClick={() => void handleOpenTerminal(p)}
-                        >
-                          {termBusyIP === ipStr ? '连接中…' : '终端 >_'}
-                        </button>
-                      </>
-                    ) : (
-                      <span className="pill pill-gray">不可达</span>
+                    {canSend && (
+                      <button type="button" className="btn btn-sm" onClick={() => openSendModal(p)}>
+                        传文件
+                      </button>
+                    )}
+                    {canOpen && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        disabled={termBusyIP === ipStr}
+                        onClick={() => void handleOpenTerminal(p)}
+                      >
+                        {termBusyIP === ipStr ? '连接中…' : '终端 >_'}
+                      </button>
                     )}
                   </div>
                 </div>
@@ -946,7 +972,7 @@ export function MeshPage({
           </div>
           <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             <div style={{ fontSize: 12.5, color: 'var(--text-2)', lineHeight: 1.55 }}>
-              勾选或添加本机正在运行的 <code>localhost</code> 服务端口，同账号的其他组网设备即可一键映射并直接打开（仅同账号加密专网可见）。
+              勾选或添加本机 <code>localhost</code> 服务端口，专网内可访问本机的设备就能映射这些服务。请只共享你希望其他设备访问的端口。
             </div>
 
             <div>

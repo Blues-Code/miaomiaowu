@@ -79,6 +79,7 @@ type trayMeshState struct {
 	Installed   bool                   `json:"installed"`
 	Running     bool                   `json:"running"`
 	Connecting  bool                   `json:"connecting,omitempty"`
+	AwaitingApproval bool              `json:"awaitingApproval,omitempty"`
 	State       string                 `json:"state"`
 	Account     string                 `json:"account,omitempty"`
 	SelfName    string                 `json:"selfName"`
@@ -125,6 +126,8 @@ type trayUpgradeState struct {
 }
 
 type trayState struct {
+	DefaultLoginAvailable bool `json:"defaultLoginAvailable"`
+	WebConsoleAvailable   bool `json:"webConsoleAvailable"`
 	NeedsEnroll     bool               `json:"needsEnroll,omitempty"`
 	Theme           string             `json:"theme,omitempty"`
 	MeshMode        string             `json:"meshMode,omitempty"` // off | builtin
@@ -176,6 +179,7 @@ type remoteDeskSession struct {
 
 type trayCallbacks struct {
 	LocalWebOrigin      string
+	DefaultLoginAvailable bool
 	AutoOpenPanel       bool
 	NeedsEnroll         func() bool
 	OnEnroll            func(token, label, server string) error
@@ -1398,11 +1402,20 @@ func snapshotTrayState() trayState {
 	return st
 }
 
-func (cb trayCallbacks) openWebConsole(serverURL, path string) error {
-	base := strings.TrimRight(strings.TrimSpace(serverURL), "/")
+func (cb trayCallbacks) webConsoleOrigin(serverURL string) string {
+	base := strings.TrimSpace(serverURL)
 	if base == "" {
-		base = cb.LocalWebOrigin
+		base = strings.TrimSpace(cb.LocalWebOrigin)
 	}
+	base = strings.TrimRight(base, "/")
+	if !validWebURL(base) {
+		return ""
+	}
+	return base
+}
+
+func (cb trayCallbacks) openWebConsole(serverURL, path string) error {
+	base := cb.webConsoleOrigin(serverURL)
 	if base == "" {
 		return errors.New("未配置 Web 控制台地址，请在「账号与设置」中登录")
 	}
@@ -1416,13 +1429,18 @@ func (cb trayCallbacks) openWebConsole(serverURL, path string) error {
 	return openURLInBrowser(base + path)
 }
 
+func validWebURL(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Hostname() != "" && u.User == nil
+}
+
 func openURLInBrowser(raw string) error {
 	// macOS 的 open 同样接受本地路径，不能把 / 或其他文件交给它。
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil {
+	raw = strings.TrimSpace(raw)
+	if !validWebURL(raw) {
 		return errors.New("网页地址无效，请检查服务器设置")
 	}
-	if err := openNativeScheme(u.String()); err != nil {
+	if err := openNativeScheme(raw); err != nil {
 		return errors.New("无法启动默认浏览器，请检查系统设置")
 	}
 	return nil
@@ -2225,6 +2243,8 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			return
 		}
 		st := snapshotTrayState()
+		st.DefaultLoginAvailable = cb.DefaultLoginAvailable
+		st.WebConsoleAvailable = cb.webConsoleOrigin(serverURL) != ""
 		if cb.NeedsEnroll != nil {
 			st.NeedsEnroll = cb.NeedsEnroll()
 		}

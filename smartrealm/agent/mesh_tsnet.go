@@ -20,12 +20,13 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"tailscale.com/ipn"
+	"tailscale.com/ipn/store"
 	"tailscale.com/logtail"
 	"tailscale.com/net/tshttpproxy"
 	"tailscale.com/tsnet"
@@ -50,27 +51,30 @@ type viewerBridge struct {
 }
 
 type MeshManager struct {
-	mu            sync.Mutex
-	cfgPath       string
-	cfg           *AgentConfig
-	remoteMgr     *RemoteManager
-	srv           *tsnet.Server
-	proxyLn       net.Listener
-	proxySrv      *http.Server
-	socksLn       net.Listener
-	deregFallback func()
-	onStateChange func(bool)
-	viewerBridges map[string]*viewerBridge
-	peerKeyFn     func(deviceID string) (ed25519.PublicKey, bool)
-	whoIsFn       func(remoteAddr string) (same, known bool) // test hook
-	svcState      *meshServiceState
-	running       bool
-	connecting    bool
-	stopped       bool               // 主动停的（用户关闭、切换配置、换新版本），不自动重试
-	cancelStart   context.CancelFunc // 中断正在进行的连接
-	selfIP        string
-	selfName      string
-	lastErr       string
+	lifecycle        sync.Mutex // 串行化启动入口、关闭和身份切换；等待审批时不持有
+	startDone        chan struct{}
+	awaitingApproval bool
+	mu               sync.Mutex
+	cfgPath          string
+	cfg              *AgentConfig
+	remoteMgr        *RemoteManager
+	srv              *tsnet.Server
+	proxyLn          net.Listener
+	proxySrv         *http.Server
+	socksLn          net.Listener
+	deregFallback    func()
+	onStateChange    func(bool)
+	viewerBridges    map[string]*viewerBridge
+	peerKeyFn        func(deviceID string) (ed25519.PublicKey, bool)
+	whoIsFn          func(remoteAddr string) (same, known bool) // test hook
+	svcState         *meshServiceState
+	running          bool
+	connecting       bool
+	stopped          bool               // 主动停的（用户关闭、切换配置、换新版本），不自动重试
+	cancelStart      context.CancelFunc // 中断正在进行的连接
+	selfIP           string
+	selfName         string
+	lastErr          string
 }
 
 func newMeshManager(cfgPath string, cfg *AgentConfig) *MeshManager {
@@ -101,19 +105,12 @@ func (m *MeshManager) stateDir() string {
 	return filepath.Join(agentDataDir(), "tsnet")
 }
 
-// ResetCustomMeshState stops any active tsnet instance and removes the isolated tsnet-custom state directory
-// (used when switching between different self-hosted Headscale servers or rotating auth keys).
-func (m *MeshManager) ResetCustomMeshState() {
-	m.Stop()
-	_ = os.RemoveAll(filepath.Join(agentDataDir(), "tsnet-custom"))
-}
-
 // TestCustomMeshControl probes a user-supplied Headscale/Tailscale control server URL for reachability.
 func TestCustomMeshControl(ctx context.Context, rawURL string) (int, error) {
 	base := strings.TrimRight(strings.TrimSpace(rawURL), "/")
 	u, perr := url.Parse(base)
 	if perr != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return 0, errors.New("请输入有效的 http:// 或 https:// 自建 Headscale 控制服务器地址")
+		return 0, errors.New("请输入有效的 http:// 或 https:// 组网控制服务器地址")
 	}
 	cli := directCoreHTTPClient(8 * time.Second)
 	t0 := time.Now()
@@ -126,7 +123,7 @@ func TestCustomMeshControl(ctx context.Context, rawURL string) (int, error) {
 		}
 		resp, derr := cli.Do(req)
 		if derr != nil {
-			lastErr = fmt.Errorf("无法连接自建 Headscale 服务器: %v", derr)
+			lastErr = fmt.Errorf("无法连接组网服务器: %v", derr)
 			continue
 		}
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
@@ -134,17 +131,30 @@ func TestCustomMeshControl(ctx context.Context, rawURL string) (int, error) {
 		if resp.StatusCode >= 200 && resp.StatusCode < 500 {
 			return int(time.Since(t0).Milliseconds()), nil
 		}
-		lastErr = fmt.Errorf("自建 Headscale 返回 HTTP %d", resp.StatusCode)
+		lastErr = fmt.Errorf("组网服务器返回 HTTP %d", resp.StatusCode)
 	}
 	if lastErr != nil {
 		return 0, lastErr
 	}
-	return 0, errors.New("自建 Headscale 连通性测试失败")
+	return 0, errors.New("组网服务器连通性测试失败")
 }
 
 func (m *MeshManager) hasExistingState() bool {
-	st, err := os.Stat(filepath.Join(m.stateDir(), "tailscaled.state"))
-	return err == nil && !st.IsDir() && st.Size() > 32
+	// 初始化会先写入机器密钥，文件非空不代表已经注册。只用 tsnet 保存的登录档案判断。
+	path := filepath.Join(m.stateDir(), "tailscaled.state")
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		return false
+	}
+	st, err := store.NewFileStore(log.Printf, path)
+	if err != nil {
+		return true // 保留未知状态，由 tsnet 报告读取错误
+	}
+	for _, k := range []ipn.StateKey{ipn.CurrentProfileStateKey, ipn.ServerModeStartKey, ipn.LegacyGlobalDaemonStateKey} {
+		if data, err := st.ReadState(k); err == nil && len(data) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 var meshHostSanitizeRe = regexp.MustCompile(`[^a-z0-9-]+`)
@@ -209,7 +219,9 @@ func (m *MeshManager) requestAuthKey(ctx context.Context) (serverURL, authKey st
 
 // Start brings up the embedded tsnet node connected to our Headscale server (zero Tailscale app needed).
 func (m *MeshManager) Start(ctx context.Context) error {
+	m.lifecycle.Lock()
 	m.mu.Lock()
+	m.lifecycle.Unlock()
 	if m.running {
 		m.mu.Unlock()
 		return nil
@@ -223,6 +235,7 @@ func (m *MeshManager) Start(ctx context.Context) error {
 	m.stopped = false
 	ctx, cancelStart := context.WithCancel(ctx)
 	m.cancelStart = cancelStart
+	m.startDone = make(chan struct{})
 	m.lastErr = ""
 	m.mu.Unlock()
 
@@ -230,7 +243,10 @@ func (m *MeshManager) Start(ctx context.Context) error {
 		cancelStart()
 		m.mu.Lock()
 		m.connecting = false
+		m.awaitingApproval = false
 		m.cancelStart = nil
+		close(m.startDone)
+		m.startDone = nil
 		if m.stopped && !m.running {
 			m.lastErr = "" // 是自己中断的，不算故障
 		}
@@ -251,7 +267,7 @@ func (m *MeshManager) Start(ctx context.Context) error {
 		if !m.hasExistingState() {
 			authKey = strings.TrimSpace(m.cfg.CustomMeshAuthKey)
 			if authKey == "" {
-				err := errors.New("首次接入自建 Headscale 请填写预授权密钥（Pre-Auth Key）")
+				err := errors.New("首次加入此网络需要填写组网授权密钥")
 				m.setErr(err)
 				return err
 			}
@@ -371,36 +387,17 @@ func (m *MeshManager) Start(ctx context.Context) error {
 		Logf:       makeTSLogf(),
 	}
 
-	isAuthRejection := func(baseErr error) bool {
-		if baseErr != nil && isMeshAuthRejection(baseErr.Error()) {
-			return true
-		}
-		diagMu.Lock()
-		defer diagMu.Unlock()
-		return slices.ContainsFunc(diagLines, isMeshAuthRejection)
-	}
-
-	upCtx, cancel := context.WithTimeout(ctx, 35*time.Second)
-	defer cancel()
-	st, err := srv.Up(upCtx)
+	st, err := m.joinMesh(ctx, srv)
 	if err != nil {
 		_ = srv.Close()
-		// If a fresh join failed before completing registration, remove half-initialized state
-		// so the next attempt doesn't mistake it for an existing node.
-		if authKey != "" {
-			_ = os.RemoveAll(dir)
-		}
-		// ONLY wipe stored state and re-register when Headscale explicitly rejected/expired auth;
-		// NEVER delete valid tailscaled.state on transient offline/timeout errors!
-		if authKey == "" && m.hasExistingState() && isAuthRejection(err) {
+		// 首次注册、审批、网络抖动和取消都保留状态；只有明确拒绝旧身份才重新注册。
+		if authKey == "" && m.canRetryRegistration(ctx, err) && m.hasExistingState() {
 			log.Printf("tsnet: stored state rejected by control plane (%v), attempting re-registration ...", err)
-			_ = os.RemoveAll(dir)
-			_ = os.MkdirAll(dir, 0o700)
 			var key string
 			if isCustomMesh {
 				key = strings.TrimSpace(m.cfg.CustomMeshAuthKey)
 				if key == "" {
-					kerr := errors.New("自建 Headscale 节点授权已失效，请重新填写有效的预授权密钥（Pre-Auth Key）")
+					kerr := errors.New("组网节点授权已失效，请填写新密钥重新注册")
 					m.setErr(kerr)
 					return kerr
 				}
@@ -422,6 +419,14 @@ func (m *MeshManager) Start(ctx context.Context) error {
 					}
 				}
 			}
+			if err := os.RemoveAll(dir); err != nil {
+				m.setErr(err)
+				return err
+			}
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				m.setErr(err)
+				return err
+			}
 			srv = &tsnet.Server{
 				Dir:        dir,
 				Hostname:   host,
@@ -429,12 +434,9 @@ func (m *MeshManager) Start(ctx context.Context) error {
 				AuthKey:    key,
 				Logf:       makeTSLogf(),
 			}
-			upCtx2, cancel2 := context.WithTimeout(ctx, 35*time.Second)
-			defer cancel2()
-			st, err = srv.Up(upCtx2)
+			st, err = m.joinMesh(ctx, srv)
 			if err != nil {
 				_ = srv.Close()
-				_ = os.RemoveAll(dir)
 				ferr := formatUpErr(err)
 				m.setErr(ferr)
 				return ferr
@@ -508,6 +510,8 @@ func (m *MeshManager) setErr(err error) {
 }
 
 func (m *MeshManager) Stop() {
+	m.lifecycle.Lock()
+	defer m.lifecycle.Unlock()
 	m.stopInternal(true)
 }
 
@@ -515,11 +519,23 @@ func (m *MeshManager) Stop() {
 // firing onStateChange(false) -> coreMgr.SetMeshRouting(false), preserving Mihomo's live YAML
 // so the new SmartRealm process adopts Mihomo with zero config reload.
 func (m *MeshManager) StopForHotUpgrade() {
+	m.lifecycle.Lock()
+	defer m.lifecycle.Unlock()
 	m.stopInternal(false)
 }
 
 func (m *MeshManager) stopInternal(notifyChange bool) {
 	m.mu.Lock()
+	if m.cancelStart != nil {
+		m.cancelStart()
+		done := m.startDone
+		m.mu.Unlock()
+		if done != nil {
+			<-done
+		}
+		m.mu.Lock()
+	}
+	m.lastErr = ""
 	srv := m.srv
 	ln := m.proxyLn
 	pSrv := m.proxySrv
@@ -536,9 +552,6 @@ func (m *MeshManager) stopInternal(notifyChange bool) {
 	m.viewerBridges = map[string]*viewerBridge{}
 	m.running = false
 	m.stopped = true
-	if m.cancelStart != nil {
-		m.cancelStart()
-	}
 	m.selfIP = ""
 	m.mu.Unlock()
 
@@ -600,18 +613,24 @@ func (m *MeshManager) QueryMeshState() (trayMeshState, bool) {
 	selfName := m.selfName
 	selfIP := m.selfIP
 	connecting := m.connecting
+	pending := m.awaitingApproval
 	lastErr := m.lastErr
 	m.mu.Unlock()
 
 	if !running || srv == nil {
 		if connecting {
+			state := "正在入网…"
+			if pending {
+				state = "等待管理员批准"
+			}
 			return trayMeshState{
-				Mode:       "builtin",
-				Installed:  true,
-				Running:    false,
-				Connecting: true,
-				State:      "正在入网…",
-				Peers:      []trayMeshPeer{},
+				Mode:             "builtin",
+				Installed:        true,
+				Running:          false,
+				Connecting:       true,
+				AwaitingApproval: pending,
+				State:            state,
+				Peers:            []trayMeshPeer{},
 			}, true
 		}
 		if lastErr != "" {

@@ -61,6 +61,12 @@ describe('laneViews', () => {
   it('没开代理时全部关闭', () => {
     expect(laneViews({ online: false, core: {} }, null).map((l) => l.status)).toEqual(['off', 'off', 'off']);
   });
+  it('离线的外部订阅也不显示固定家宽或假连接', () => {
+    const profiles = { activeKind: 'custom', localOnly: true, activeName: '本机线路' } as AgentState['profiles'];
+    const lanes = laneViews({ online: false, profiles }, null);
+    expect(lanes.map((l) => l.title)).toEqual(['外部订阅', '直连']);
+    expect(lanes[0]).toMatchObject({ name: '未开启', status: 'off', scope: '本机线路' });
+  });
   it('外部订阅和外部代理只有两条，不冒充家宽和极速', () => {
     const custom = laneViews({ ...smart, node: 'N1', profiles: { activeKind: 'custom', activeName: '我的订阅' } as AgentState['profiles'] }, null);
     expect(custom.map((l) => l.title)).toEqual(['外部订阅', '直连']);

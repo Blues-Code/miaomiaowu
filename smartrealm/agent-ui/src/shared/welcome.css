@@ -1,0 +1,45 @@
+/* 两种窗口共用的首次使用入口。主按钮跟随电源键的中性色，避免暗示线路或在线状态。 */
+.enroll-overlay.open, .onboard-overlay.open { background: var(--p-hero); }
+.enroll-overlay .enroll-card { max-height: 100%; overflow-y: auto; }
+.enroll-overlay .enroll-head, .onboard-overlay .enroll-head { flex: none; }
+.enroll-overlay .enroll-form, .onboard-overlay .ob-card { flex: none; }
+.enroll-overlay .enroll-err { overflow-wrap: anywhere; }
+.welcome-option {
+  display: flex; align-items: center; gap: 14px; padding: 14px 18px;
+  border: 1px solid var(--p-line-2); border-radius: 14px; background: var(--card);
+  color: var(--text); text-align: left; cursor: pointer; transition: background .15s, opacity .15s;
+}
+.welcome-option svg {
+  width: 22px; height: 22px; flex: none;
+  fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round;
+}
+.welcome-option span { display: grid; gap: 3px; }
+.welcome-option b { font-size: 14px; font-weight: 600; }
+.welcome-option small { color: var(--p-t2); font-size: 12px; }
+.welcome-option::after {
+  content: ""; width: 6px; height: 6px; margin-left: auto; border: solid currentColor;
+  border-width: 1.5px 1.5px 0 0; transform: rotate(45deg); opacity: .7; flex: none;
+}
+.welcome-option:hover:not(:disabled) { background: var(--card-2); }
+.welcome-option.primary { background: var(--pw); border-color: var(--pw); color: var(--pwi); }
+.welcome-option.primary small { color: inherit; opacity: .84; }
+.welcome-option.primary:hover:not(:disabled) { background: var(--pw); opacity: .88; }
+.welcome-option:disabled { opacity: .6; cursor: wait; }
+.welcome-links { display: flex; gap: 10px; justify-content: space-between; }
+.welcome-links > :only-child { margin: auto; }
+.welcome-links > :first-child:not(:only-child) { color: var(--p-t2); }
+
+/* 小窗 380 × 560：输入时保留底部操作；较长错误信息可以滚动查看。 */
+.onboard-overlay.open { overflow-y: auto; }
+.onboard-overlay .enroll-head { display: flex; align-items: center; gap: 10px; margin: auto 0 2px; }
+.onboard-overlay .ob-logo { width: 40px; height: 40px; border-radius: 12px; }
+.onboard-overlay .enroll-title { font-size: 17px; font-weight: 600; }
+.onboard-overlay .enroll-sub-title { font-size: 12px; color: var(--p-t2); margin-top: 2px; }
+.onboard-overlay .welcome-option { padding: 13px; gap: 12px; }
+.onboard-overlay .welcome-options { border: 0; padding: 0; background: none; gap: 12px; }
+.onboard-overlay .ob-link { font-size: 12.5px; padding: 4px; }
+.onboard-overlay .ob-label { font-size: 12px; }
+.onboard-overlay .core-err { font-size: 12px; }
+.welcome-footer { display: flex; flex: none; margin-top: auto; justify-content: space-between; }
+.welcome-footer .nav-link { flex: none; padding: 0 10px; }
+.welcome-footer .nav-link:only-child { margin-left: auto; }

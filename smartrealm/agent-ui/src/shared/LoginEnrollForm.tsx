@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { apiPost, ApiError } from './api';
 import './enroll.css';
+import './welcome.css';
 
 /** 界面当前显示的一步。login/code/pick 由客户端后端决定；token 是「使用激活码」的备用入口。 */
 type Step = 'login' | 'code' | 'pick' | 'token';
@@ -22,10 +23,16 @@ export interface EnrollFormClasses {
   error: string;
 }
 
+type Mode = 'default' | 'self';
+
 interface Props {
+  logo: ReactNode;
+  defaultLoginAvailable: boolean;
+  initialMode?: Mode;
+  onClose?: () => void;
   classes: EnrollFormClasses;
   onEnrolled: () => void;
-  /** 首次打开时提供“不登录，直接使用”；已经在本地模式里主动登录时不传。 */
+  /** 仅首次启动时提供，已在本地使用时改为关闭表单。 */
   onUseLocal?: () => void;
 }
 
@@ -36,27 +43,112 @@ const STEP_TEXT: Record<Step, { submit: string; busy: string; back: string }> = 
   token: { submit: '激活并开始使用', busy: '正在激活…', back: '用账号密码登录' },
 };
 
-/** 首次使用：默认用后台账号密码登录，激活码留作备用（管理员替别人接入电脑时用）。 */
-export function LoginEnrollForm({ classes: c, onEnrolled, onUseLocal }: Props) {
+/** 两个窗口共用同一组入口；没有内置站点时，不提供默认登录或切换到默认站点的操作。 */
+export function LoginEnrollForm({ classes: c, logo, defaultLoginAvailable, initialMode, onEnrolled, onUseLocal, onClose }: Props) {
+  const [selected, setSelected] = useState(initialMode);
+  const mode = selected === 'default' && !defaultLoginAvailable ? 'self' : selected;
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+
+  async function useLocal() {
+    setBusy(true);
+    setErr('');
+    try {
+      await apiPost('/api/use-local', {});
+      onUseLocal?.();
+    } catch (ex) {
+      setErr(ex instanceof Error ? ex.message : '没有成功，请重试');
+      setBusy(false);
+    }
+  }
+
+  function choose(next: Mode) {
+    setErr('');
+    setSelected(next);
+  }
+
+  const self = mode === 'self';
+  const title = !mode ? '欢迎使用灵域' : self ? '连接自建服务器' : '登录灵域账号';
+  const subtitle = !mode
+    ? '先在本机使用，也可以稍后在设置中连接服务器。'
+    : self ? '使用自建后台的账号或激活码。' : '使用灵域网页后台的账号或激活码。';
+
+  return (
+    <>
+      <div className="enroll-head">
+        {logo}
+        <div>
+          <div id="enrollTitle" className="enroll-title">{title}</div>
+          <div className="enroll-sub-title">{subtitle}</div>
+        </div>
+      </div>
+      {mode ? (
+        <ServerLogin
+          key={mode}
+          mode={mode}
+          classes={c}
+          onEnrolled={onEnrolled}
+          onBack={onClose ?? (() => setSelected(undefined))}
+        />
+      ) : (
+        <div className={`${c.form} welcome-options`}>
+          {onUseLocal && (
+            <button className="welcome-option primary" type="button" disabled={busy} onClick={useLocal}>
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="2" y="4" width="20" height="14" rx="2" />
+                <path d="M12 18v3m-4 0h8" />
+              </svg>
+              <span>
+                <b>{busy ? '正在打开主窗口…' : '直接使用'}</b>
+                <small>无需登录，在本机导入自己的订阅</small>
+              </span>
+            </button>
+          )}
+          {err && <div className={c.error} role="alert">{err}</div>}
+          <button className="welcome-option" type="button" disabled={busy} onClick={() => choose('self')}>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="3" y="3" width="18" height="7" rx="2" />
+              <rect x="3" y="14" width="18" height="7" rx="2" />
+              <path d="M7 6.5h1m-1 11h1" />
+            </svg>
+            <span>
+              <b>连接自建服务器</b>
+              <small>填写自建后台地址，登录或激活设备</small>
+            </span>
+          </button>
+          {defaultLoginAvailable && (
+            <button className={c.link} type="button" disabled={busy} onClick={() => choose('default')}>
+              登录灵域账号
+            </button>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
+/** 按登录目标重新挂载，避免跨服务器复用账号、密码、激活码和订阅选择。 */
+function ServerLogin({ classes: c, mode, onEnrolled, onBack }: Pick<Props, 'classes' | 'onEnrolled'> & {
+  mode: Mode;
+  onBack: () => void;
+}) {
   const [step, setStep] = useState<Step>('login');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
   const [token, setToken] = useState('');
   const [label, setLabel] = useState('');
-  /** 自建服务器地址；null 表示用默认服务器。 */
-  const [server, setServer] = useState<string | null>(null);
+  const [server, setServer] = useState('');
   const [subs, setSubs] = useState<Subscription[]>([]);
   const [fid, setFid] = useState('');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
+  // 两个窗口共用同一个登录后端。旧表单不能接着提交另一个窗口的验证码或订阅选择。
+  const flow = useRef('');
   const formRef = useRef<HTMLFormElement>(null);
 
-  // 换到下一步时，光标直接落在要填的地方。首次打开不抢焦点。
-  const shownStep = useRef<Step>(step);
+  // 自建登录先填服务器；两步验证和选订阅时将焦点移到当前步骤。
   useEffect(() => {
-    if (shownStep.current === step) return;
-    shownStep.current = step;
     formRef.current?.querySelector('input')?.focus();
   }, [step]);
 
@@ -70,7 +162,8 @@ export function LoginEnrollForm({ classes: c, onEnrolled, onUseLocal }: Props) {
     if (data.step === 'login' || data.step === 'code' || data.step === 'pick') setStep(data.step);
   }
 
-  const ownServer = (server || '').trim();
+  const self = mode === 'self';
+  const ownServer = self ? server.trim() : '';
 
   /** 各步要提交的内容；返回文字表示还没填好。 */
   const requests: Record<Step, () => { path: string; body: Record<string, unknown> } | string> = {
@@ -90,7 +183,7 @@ export function LoginEnrollForm({ classes: c, onEnrolled, onUseLocal }: Props) {
   async function submit(e: FormEvent) {
     e.preventDefault();
     if (busy) return;
-    if (server !== null && !ownServer && (step === 'login' || step === 'token')) {
+    if (self && !ownServer && (step === 'login' || step === 'token')) {
       setErr('请填写你的服务器地址');
       return;
     }
@@ -102,7 +195,8 @@ export function LoginEnrollForm({ classes: c, onEnrolled, onUseLocal }: Props) {
     setErr('');
     setBusy(true);
     try {
-      const data = await apiPost(req.path, req.body);
+      if (step === 'login') flow.current = crypto.getRandomValues(new Uint32Array(4)).join('-');
+      const data = await apiPost(req.path, step === 'token' ? req.body : { ...req.body, flow: flow.current });
       // 密码和验证码用过就清掉，不留在页面里
       setPassword('');
       setCode('');
@@ -117,25 +211,12 @@ export function LoginEnrollForm({ classes: c, onEnrolled, onUseLocal }: Props) {
     }
   }
 
-  /** 不登录：只在本机使用，之后自己导入订阅。成功后客户端会重新打开。 */
-  async function useLocal() {
-    setErr('');
-    setBusy(true);
-    try {
-      await apiPost('/api/use-local', {});
-      onUseLocal?.();
-    } catch (ex) {
-      setErr(ex instanceof Error ? ex.message : '没有成功，请重试');
-      setBusy(false);
-    }
-  }
-
-  /** 左下角的次要操作：登录和激活码互换；走到一半则放弃这次登录。 */
-  function goBack() {
+  function switchMethod() {
     setErr('');
     setCode('');
     setPassword('');
-    if (step === 'code' || step === 'pick') void apiPost('/api/login-enroll', { step: 'cancel' }).catch(() => undefined);
+    setToken('');
+    if (step === 'code' || step === 'pick') void apiPost('/api/login-enroll', { step: 'cancel', flow: flow.current }).catch(() => undefined);
     setStep(step === 'login' ? 'token' : 'login');
   }
 
@@ -151,32 +232,32 @@ export function LoginEnrollForm({ classes: c, onEnrolled, onUseLocal }: Props) {
     <input className={c.input} id="enrollLabel" maxLength={32} placeholder="例如 公司 MacBook" value={label} onChange={(e) => setLabel(e.target.value)} />,
   );
 
-  const serverField = (
-    <>
-      {server === null
-        ? null
-        : field(
-            'enrollServer',
-            '服务器地址',
-            <input className={c.input} id="enrollServer" autoCapitalize="none" autoCorrect="off" spellCheck={false} placeholder="sub.example.com" value={server} onChange={(e) => setServer(e.target.value)} />,
-          )}
-      <button className="enroll-server" type="button" disabled={busy} onClick={() => setServer(server === null ? '' : null)}>
-        {server === null ? '使用自建服务器' : '改用默认服务器'}
-      </button>
-    </>
+  const serverField = self && field(
+    'enrollServer',
+    '服务器地址',
+    <input
+      className={c.input} id="enrollServer" autoCapitalize="none" autoCorrect="off" spellCheck={false}
+      placeholder="sub.example.com" value={server} disabled={busy}
+      onChange={(e) => {
+        setServer(e.target.value);
+        setUsername('');
+        setPassword('');
+        setToken('');
+        setErr('');
+      }}
+    />,
   );
 
   const bodies: Record<Step, ReactNode> = {
     login: (
       <>
         {field('enrollUser', '账号', (
-          <input className={c.input} id="enrollUser" autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false} placeholder="网页后台的账号" value={username} onChange={(e) => setUsername(e.target.value)} />
+          <input className={c.input} id="enrollUser" autoComplete={self ? 'off' : 'username'} autoCapitalize="none" autoCorrect="off" spellCheck={false} placeholder="网页后台的账号" value={username} onChange={(e) => setUsername(e.target.value)} />
         ))}
         {field('enrollPass', '密码', (
-          <input className={c.input} id="enrollPass" type="password" autoComplete="current-password" placeholder="网页后台的密码" value={password} onChange={(e) => setPassword(e.target.value)} />
+          <input className={c.input} id="enrollPass" type="password" autoComplete={self ? 'off' : 'current-password'} placeholder="网页后台的密码" value={password} onChange={(e) => setPassword(e.target.value)} />
         ))}
         {labelField}
-        {serverField}
       </>
     ),
     code: field('enrollCode', '两步验证码', (
@@ -201,7 +282,6 @@ export function LoginEnrollForm({ classes: c, onEnrolled, onUseLocal }: Props) {
           <input className={c.input} id="enrollToken" autoComplete="off" spellCheck={false} placeholder="SR-…" value={token} onChange={(e) => setToken(e.target.value)} />
         ))}
         {labelField}
-        {serverField}
       </>
     ),
   };
@@ -209,16 +289,16 @@ export function LoginEnrollForm({ classes: c, onEnrolled, onUseLocal }: Props) {
   const text = STEP_TEXT[step];
   return (
     <form ref={formRef} className={c.form} onSubmit={submit} noValidate>
+      {(step === 'login' || step === 'token') && serverField}
       {bodies[step]}
       {err ? <div className={c.error} role="alert">{err}</div> : null}
       <button className={c.submit} type="submit" disabled={busy}>{busy ? text.busy : text.submit}</button>
-      <button className={c.link} type="button" disabled={busy} onClick={goBack}>{text.back}</button>
-      {onUseLocal && (step === 'login' || step === 'token') ? (
-        <button className="enroll-local" type="button" disabled={busy} onClick={() => void useLocal()}>
-          <b>不登录，直接使用</b>
-          <span>导入自己的订阅，不连接灵域服务器</span>
-        </button>
-      ) : null}
+      <div className="welcome-links">
+        {(step === 'login' || step === 'token') && (
+          <button className={c.link} type="button" disabled={busy} onClick={onBack}>返回</button>
+        )}
+        <button className={c.link} type="button" disabled={busy} onClick={switchMethod}>{text.back}</button>
+      </div>
     </form>
   );
 }

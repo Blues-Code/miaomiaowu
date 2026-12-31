@@ -34,7 +34,13 @@
 
 ## 安装部署
 
-只要网页后台，看下面的方式 1。想连同灵域客户端的登记、远程控制和组网一起自建，看[自建灵域](smartrealm/selfhost/README.md)。
+**只用灵域桌面客户端，不必部署后台。** 首次打开选「直接使用」，在「节点」导入外部 Clash / Mihomo 订阅，回「总览」确认代理状态，未开启时再点电源按钮。需要固定出口时，在「安全」选择家宽节点并启用保护。以上都不用登录。
+
+- 两台电脑互相远控：部署[独立远程中转](smartrealm/relay/README.md)，两端在「远程」配置同一个中转。
+- 多台设备异地组网：[使用 Tailscale 或自建 Headscale](smartrealm/selfhost/README.md#独立组网tailscale-或-headscale)。不想维护服务器就选 Tailscale；需要自己管理控制端再部署 Headscale。
+- 自己管理账号、订阅和设备：部署[完整灵域服务端](smartrealm/selfhost/README.md#完整服务端管理账号订阅和设备)，再从首次使用页或「设置」选择「连接自建服务器」。
+- 自己打包：看[从 Fork 构建客户端](smartrealm/selfhost/README.md#从-fork-构建客户端)。没有内置主站也能直接使用或连接自建服务器。
+- 只管理网页订阅：按下面的方式 1 部署。仓库根目录的 Compose 不包含灵域设备登记和远控服务。
 
 ### 方式 1：Docker 部署（推荐）
 

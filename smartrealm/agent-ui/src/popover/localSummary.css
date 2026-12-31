@@ -1,0 +1,6 @@
+.local-summary { display: flex; align-items: center; gap: 12px; padding: 8px 14px; }
+.local-summary > div { display: grid; gap: 4px; min-width: 0; flex: 1; }
+.local-summary b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; }
+.local-summary span { font-size: 12px; color: var(--muted); }
+.local-summary .core-pill { font-size: 12px; padding: 7px 14px; }
+.local-remote { display: flex; align-items: center; justify-content: space-between; color: var(--muted); font-size: 11px; }

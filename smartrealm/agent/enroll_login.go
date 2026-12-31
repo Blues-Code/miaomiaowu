@@ -40,6 +40,7 @@ var errLoginExpired = errors.New("登录已过期，请重新登录")
 
 // loginEnrollRequest 是界面每一步提交的内容，Step 表示提交的是哪一步。
 type loginEnrollRequest struct {
+	Flow     string `json:"flow"` // 仅用于区分本机主窗口与小窗的登录流程，不发往服务器
 	Step     string `json:"step"`
 	Username string `json:"username"`
 	Password string `json:"password"`
@@ -69,6 +70,7 @@ type loginEnroller struct {
 	// activate 用一次性激活码完成激活，与手动输入激活码走同一套代码。
 	activate func(token, label, server string) error
 
+	flow      string
 	twoFactor string // 等待两步验证码时的临时凭据
 	session   string // 登录令牌
 	subs      []loginSubscription
@@ -107,12 +109,16 @@ func (l *loginEnroller) submit(ctx context.Context, req loginEnrollRequest) (log
 	if !ok {
 		return loginEnrollResult{Step: loginStepAccount}, errors.New("无法识别的操作，请重新登录")
 	}
+	if req.Step != loginStepAccount && req.Flow != l.flow {
+		return loginEnrollResult{Step: loginStepAccount}, errors.New("登录窗口已切换，请重新登录")
+	}
 	return handle(ctx, req)
 }
 
 // login 校验账号密码。
 func (l *loginEnroller) login(ctx context.Context, req loginEnrollRequest) (loginEnrollResult, error) {
 	l.reset()
+	l.flow = req.Flow
 	stay := loginEnrollResult{Step: loginStepAccount}
 	username := strings.TrimSpace(req.Username)
 	if username == "" || req.Password == "" {
@@ -310,6 +316,7 @@ func (l *loginEnroller) reset() <-chan struct{} {
 		l.expire.Stop()
 	}
 	session, server := l.session, l.server() // 注销在后台进行，这期间用户可能已换了服务器重新登录
+	l.flow = ""
 	l.twoFactor, l.session, l.subs, l.expire = "", "", nil, nil
 	if session == "" {
 		close(done)
