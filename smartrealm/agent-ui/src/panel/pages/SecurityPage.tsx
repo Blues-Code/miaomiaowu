@@ -44,6 +44,11 @@ import { accountStatus, isProtectionAllowed, isServicesAllowed } from '../../sha
 import { LocalExitCard } from '../components/LocalExitCard';
 import { SelfExitCard } from '../components/SelfExitCard';
 
+type RoutingSave = { field: 'rules' | 'domestic' } | {
+  appId: string;
+  field: 'includeChildren' | 'networkLock';
+};
+
 interface SecurityPageProps {
   state: AgentState | null;
   switchingProfile?: boolean;
@@ -369,7 +374,9 @@ export function SecurityPage({
   const [conns, setConns] = useKept<ProxyConnection[]>('security.conns', []);
   const [toggling, setToggling] = useState(false);
   const [ssfpPending, setSsfpPending] = useState<boolean | null>(null);
-  const [savingRouting, setSavingRouting] = useState(false);
+  const [routingSave, setRoutingSave] = useState<RoutingSave | null>(null);
+  const savingRouting = routingSave !== null;
+  const routingRead = useRef(0);
   const [probing, setProbing] = useState(false);
   const [severing, setSevering] = useState(false);
   const [clearingLogs, setClearingLogs] = useState(false);
@@ -477,6 +484,7 @@ export function SecurityPage({
   );
 
   const loadRouting = useCallback(async () => {
+    const read = ++routingRead.current;
     try {
       const res = await apiGet<{
         config?: RoutingSplitConfig;
@@ -487,7 +495,7 @@ export function SecurityPage({
         fastAvailable?: boolean;
         fastNode?: string;
       }>('/api/security/routing');
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || read !== routingRead.current) return;
       if (res.config) {
         setSplitCfg(normalizeRoutingConfig(res.config));
       }
@@ -900,9 +908,13 @@ export function SecurityPage({
     }
   }
 
-  async function saveRoutingConfig(next: RoutingSplitConfig, okMsg: string): Promise<RoutingSplitConfig | null> {
+  async function saveRoutingConfig(
+    next: RoutingSplitConfig,
+    okMsg: string,
+    target: RoutingSave = { field: 'rules' },
+  ): Promise<RoutingSplitConfig | null> {
     if (savingRouting) return null;
-    setSavingRouting(true);
+    setRoutingSave(target);
     try {
       const res = await apiPost<{
         ok?: boolean;
@@ -918,6 +930,8 @@ export function SecurityPage({
         appRules: next.appRules,
       });
       if (!mountedRef.current) return null;
+      // 保存前发起的读取即使晚到，也不能覆盖保存结果。
+      routingRead.current++;
       const savedCfg = res.config ? normalizeRoutingConfig(res.config) : next;
       setSplitCfg(savedCfg);
       if (Array.isArray(res.domesticGuardDomains)) setDomesticGuardDomains(res.domesticGuardDomains);
@@ -934,7 +948,7 @@ export function SecurityPage({
       }
       return null;
     } finally {
-      if (mountedRef.current) setSavingRouting(false);
+      if (mountedRef.current) setRoutingSave(null);
     }
   }
 
@@ -1027,6 +1041,8 @@ export function SecurityPage({
 
   // 开关决定名单里要不要提示国内域名，切换后重新读取，否则提示要等下次打开页面才更新。
   async function handleToggleDomestic() {
+    if (savingRouting) return;
+    setRoutingSave({ field: 'domestic' });
     const enabled = !domesticOn;
     try {
       await apiPost('/api/action', { action: 'setDomesticDirect', enabled });
@@ -1034,6 +1050,8 @@ export function SecurityPage({
       await Promise.all([onRefreshState(), loadRouting()]);
     } catch (e) {
       onToast(e instanceof Error ? e.message : '设置失败', true);
+    } finally {
+      if (mountedRef.current) setRoutingSave(null);
     }
   }
 
@@ -1100,6 +1118,7 @@ export function SecurityPage({
     await saveRoutingConfig(
       { ...splitCfg, appRules: [...rest, nextRule] },
       `${cand.name} 已${nextVal ? '开启' : '关闭'}「${label}」并热更新生效`,
+      { appId: cand.id, field },
     );
   }
 
@@ -1988,6 +2007,8 @@ export function SecurityPage({
                             const cur = currentPolicyForApp(cand);
                             const isClaude = isClaudeCandidate(cand);
                             const flags = currentRuleFlagsForApp(cand);
+                            const pendingFlag = routingSave && 'appId' in routingSave && routingSave.appId === cand.id
+                              ? routingSave.field : null;
                             const appDescs = cur === 'guard' ? descendantsForApp(cand) : [];
                             const uniqueDescNames = Array.from(new Set(appDescs.map((d) => d.childName)));
                             const stat = appStatsMap.get(cand.id) || null;
@@ -2090,6 +2111,7 @@ export function SecurityPage({
                                           <span className="rt-guard-toggle-label">同时应用于派生进程</span>
                                           <Switch compact
                                             checked={flags.includeChildren}
+                                            busy={pendingFlag === 'includeChildren'}
                                             disabled={savingRouting || flags.locked}
                                             onClick={() => void handleToggleAppGuardFlag(cand, 'includeChildren')}
                                           />
@@ -2104,6 +2126,7 @@ export function SecurityPage({
                                           <span className="rt-guard-toggle-label">网络锁</span>
                                           <Switch compact
                                             checked={flags.networkLock}
+                                            busy={pendingFlag === 'networkLock'}
                                             disabled={savingRouting || flags.locked}
                                             onClick={() => void handleToggleAppGuardFlag(cand, 'networkLock')}
                                           />
@@ -2484,6 +2507,8 @@ export function SecurityPage({
                     </div>
                     <Switch
                       checked={domesticOn}
+                      busy={routingSave?.field === 'domestic'}
+                      disabled={savingRouting}
                       aria-label="国内网站自动直连"
                       onClick={() => void handleToggleDomestic()}
                     />
