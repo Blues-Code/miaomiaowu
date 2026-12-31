@@ -832,6 +832,7 @@ type PublicRemoteManager struct {
 	hostSecret           string
 	hostKey              ed25519.PrivateKey // 向信令服务器证明设备身份;配置无有效私钥时为空
 	remoteMgr            *RemoteManager
+	hostPort             int // 本机桌面服务端口；测试改成自己起的服务，不能连到正在运行的客户端
 	pins                 *remotePeerPins
 	unauthTimeout        time.Duration
 	signalCloseGrace     time.Duration
@@ -912,6 +913,7 @@ func newPublicRemoteManager(signalBaseURL string, cfg *AgentConfig, remoteMgr *R
 		deviceCode:           code,
 		hostSecret:           derivePublicHostSecret(cfg),
 		remoteMgr:            remoteMgr,
+		hostPort:             remoteDirectPort,
 		hostSess:             map[string]*hostActivePubSession{},
 		webSess:              map[string]*hostWebDirectSession{},
 		bridges:              map[string]*publicViewerBridge{},
@@ -1691,7 +1693,7 @@ func (p *PublicRemoteManager) serveHostYamux(s *hostActivePubSession, stream io.
 		s.close()
 		return
 	}
-	baseHandler := newRemoteHostHTTPHandler(p.remoteMgr, remoteDirectPort, true, transportTag)
+	baseHandler := newRemoteHostHTTPHandler(p.remoteMgr, p.hostPort, true, transportTag)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rctx := context.WithValue(r.Context(), srPubSessionCtxKey{}, s)
 		if s.viewerIP != "" {

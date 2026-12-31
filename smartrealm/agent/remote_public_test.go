@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -249,6 +250,7 @@ func TestPublicRemoteHostAndViewerWebRTCEndToEnd(t *testing.T) {
 	})
 
 	hostMgr := newPublicRemoteManager(sigSrv.URL, cfg, rm)
+	hostMgr.hostPort = newSecHost(t, &secDriver{mockRTCRemoteDriver: &mockRTCRemoteDriver{}}).ln.Addr().(*net.TCPAddr).Port
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	hostMgr.StartHost(ctx)
