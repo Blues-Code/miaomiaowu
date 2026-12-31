@@ -66,3 +66,29 @@ func remoteGOPFrames(fps int) int {
 	}
 	return fps * remoteKeyFrameIntervalSec
 }
+
+const (
+	// remoteTailQuickWaitMs 单次变化（打字、点按钮）后很快就补帧，否则那一下要等很久才显示。
+	remoteTailQuickWaitMs uint32 = 8
+	// remoteTailMotionWaitMs 连续变化时等满一个画面间隔再判断是否停下。没接显示器的 Windows 桌面只有约 33 帧
+	// （间隔约 30ms），等得更短会在两帧之间插进重复画面，白占编码器和带宽。
+	remoteTailMotionWaitMs uint32 = 45
+	remoteTailMotionGap           = 60 * time.Millisecond
+	remoteTailMaxFrames           = 3
+)
+
+// remoteTailWaitMs 编码器还压着画面时，等多久没有新画面才补帧。gap 是最近两次画面变化的间隔。
+func remoteTailWaitMs(gap time.Duration) uint32 {
+	if gap > 0 && gap < remoteTailMotionGap {
+		return remoteTailMotionWaitMs
+	}
+	return remoteTailQuickWaitMs
+}
+
+// remoteTailFrames 静止后要补几帧：压着几帧补几帧，再多一帧兜底，封顶 remoteTailMaxFrames。
+func remoteTailFrames(unsent int) int {
+	if unsent <= 0 {
+		return 0
+	}
+	return min(unsent+1, remoteTailMaxFrames)
+}

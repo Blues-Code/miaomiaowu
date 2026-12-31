@@ -790,9 +790,9 @@ func (d *winRemoteDriver) captureLoop(stopCh <-chan struct{}, doneCh chan struct
 	lastGDIMode := false
 
 	// 有些显卡编码器会压着最后一帧,等下一帧来了才吐出来。桌面一静止,最后那次变化就一直不显示,
-	// 所以静止后最多补喂 maxTailFrames 帧,把它顶出来。
-	const maxTailFrames = 3
+	// 所以静止后补喂几帧,把它顶出来(次数和等待见 native_remote_encoder_policy.go)。
 	unsent, tailLeft := 0, 0
+	var lastChange, prevChange time.Time // 最近两次画面变化的时刻，用来区分连续滚动和单次变化
 	var perf winCapturePerf
 	d.cursor.dirty.Store(true)
 
@@ -875,8 +875,10 @@ func (d *winRemoteDriver) captureLoop(stopCh <-chan struct{}, doneCh chan struct
 		if dxgiCap != nil {
 			// When H.264 is active, wait up to 50ms in DXGI kernel wait -> true 0% idle CPU & dynamic FPS drop!
 			timeoutMs := uint32(50)
-			if forceFull || tailLeft > 0 {
-				timeoutMs = 8
+			if forceFull {
+				timeoutMs = remoteTailQuickWaitMs
+			} else if tailLeft > 0 {
+				timeoutMs = remoteTailWaitMs(lastChange.Sub(prevChange))
 			}
 			bgra, st, dw, dh, chg, lost, aerr := dxgiCap.AcquireFrame(timeoutMs)
 			perf.capture(dxgiCap)
@@ -1135,11 +1137,9 @@ func (d *winRemoteDriver) captureLoop(stopCh <-chan struct{}, doneCh chan struct
 				pkts, keys, eerr := mfEnc.EncodeNV12(nv12Buf, sendKey, stopCh)
 				perf.add(encodeStart.Sub(convertStart), time.Since(encodeStart), len(pkts))
 				perf.report(mfEnc, encW, encH)
+				prevChange, lastChange = lastChange, frameStart
 				unsent = max(0, unsent+1-len(pkts))
-				tailLeft = 0
-				if unsent > 0 {
-					tailLeft = maxTailFrames
-				}
+				tailLeft = remoteTailFrames(unsent)
 				if eerr != nil {
 					wasHW := mfEnc.isHardware
 					wasHEVC := mfEnc.isHEVC
