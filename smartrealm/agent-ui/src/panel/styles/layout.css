@@ -142,15 +142,20 @@ body.os-win .rail-drag { height: 14px; }
 .link-btn:disabled { opacity: .5; cursor: default; }
 
 .switch {
+  --switch-travel: 18px;
   position: relative; width: 44px; height: 26px; border-radius: 99px; background: var(--border-strong);
-  border: 0; cursor: pointer; flex-shrink: 0; transition: background .2s;
+  padding: 0; border: 0; cursor: pointer; flex-shrink: 0;
+  transition: background-color .28s, box-shadow .28s;
 }
-.switch::after {
-  content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%;
-  background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, .22); transition: transform .28s var(--ease-spring);
+.switch.compact { --switch-travel: 12px; width: 30px; height: 18px; }
+.switch-thumb {
+  pointer-events: none; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%;
+  background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, .22);
 }
-.switch.on { background: var(--lane-a); }
-.switch.on::after { transform: translateX(18px); }
+.switch.compact .switch-thumb { width: 14px; height: 14px; top: 2px; left: 2px; }
+.switch.on { background: var(--lane-a); box-shadow: 0 0 14px var(--accent-ring); }
+.switch.on .switch-thumb { transform: translateX(var(--switch-travel)); }
+.switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .switch.busy { opacity: .65; cursor: progress; }
 .switch:disabled { opacity: .48; cursor: not-allowed; }
 .switch.busy:disabled { opacity: .65; cursor: progress; }

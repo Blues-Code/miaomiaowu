@@ -1,3 +1,4 @@
+import { Switch } from './Switch';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiGet, apiPost } from '../../shared/api';
 import type { AppCandidate, BuiltinDomainGroup, LocalRule, ProfilesSnapshot, RoutingSplitConfig } from '../../shared/types';
@@ -173,12 +174,9 @@ export function LocalRulesPanel({ profiles, onToast, onSaved }: LocalRulesPanelP
                   ×
                 </button>
               </span>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={!r.disabled}
+              <Switch
+                checked={!r.disabled}
                 aria-label={`启用 ${r.value}`}
-                className={`switch${r.disabled ? '' : ' on'}`}
                 disabled={busy}
                 onClick={() => void save(patchRule(rules, i, { disabled: !r.disabled }), off, r.disabled ? '规则已启用' : '规则已停用')}
               />
@@ -214,12 +212,9 @@ export function LocalRulesPanel({ profiles, onToast, onSaved }: LocalRulesPanelP
                   </div>
                 ) : null}
               </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={on}
+              <Switch
+                checked={on}
                 aria-label={`启用内置名单 ${g.label}`}
-                className={`switch${on ? ' on' : ''}`}
                 disabled={busy}
                 onClick={() => (on ? setClosing(g.id) : void flipGroup(g.id))}
               />

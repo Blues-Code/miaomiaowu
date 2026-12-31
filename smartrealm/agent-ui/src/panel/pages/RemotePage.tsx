@@ -1,3 +1,5 @@
+import { Switch } from '../components/Switch';
+import { HostBar } from '../components/HostBar';
 import { useEffect, useState } from 'react';
 import { apiPost } from '../../shared/api';
 import { friendlyLink, friendlyOS, isDesktopPeer } from '../../shared/format';
@@ -189,7 +191,7 @@ export function RemotePage({
 
   return (
     <section className="content">
-      <div className="host-bar">
+      <HostBar running={!!r.running}>
         <div className="host-bar-top">
           <div className="host-left">
             <div className="host-icon">
@@ -224,12 +226,9 @@ export function RemotePage({
               配置中转
             </button>
             <span className="host-toggle-label">允许被远程控制</span>
-            <button
-              type="button"
-              className={`switch${switchOn ? ' on' : ''}${isBusy ? ' busy' : ''}`}
-              role="switch"
+            <Switch busy={isBusy}
               aria-label="允许被远程控制"
-              aria-checked={switchOn}
+              checked={switchOn}
               disabled={isBusy || !r.supported || (!r.running && !s.remoteSecurity)}
               onClick={onToggleHostRemote}
             />
@@ -311,12 +310,9 @@ export function RemotePage({
               <div className="code-box">
                 <div className="code-box-head">
                   <span>永久安全密码</span>
-                  <button
-                    type="button"
-                    className={`switch${r.permEnabled ? ' on' : ''}`}
+                  <Switch
                     style={{ transform: 'scale(0.84)' }}
-                    role="switch"
-                    aria-checked={!!r.permEnabled}
+                    checked={!!r.permEnabled}
                     disabled={unattended}
                     aria-label="永久安全密码"
                     onClick={togglePermPass}
@@ -383,7 +379,7 @@ export function RemotePage({
             </button>
           </div>
         ) : null}
-      </div>
+      </HostBar>
 
       <div className="sec-head">
         <div className="sec-title">

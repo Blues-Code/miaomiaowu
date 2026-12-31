@@ -1,3 +1,4 @@
+import { Switch } from './Switch';
 import { useEffect, useRef, useState } from 'react';
 import { apiPost } from '../../shared/api';
 import type { RemoteSecurity } from '../../shared/types';
@@ -82,10 +83,10 @@ function PolicyEditor({ security: s, busy, localOnly, onToast, onRefresh }: Poli
         </>
       )}
       <div className="rs-options rs-safety">
-        <label><input type="checkbox" disabled={!s.privacySupported} checked={privacy}
-          onChange={e => setPrivacy(e.target.checked)} />本机隐私黑屏{!s.privacySupported && ' · 当前不可用'}</label>
-        <label><input type="checkbox" disabled={unattended} checked={lock || unattended}
-          onChange={e => setLock(e.target.checked)} />断开后锁屏</label>
+        <label><Switch compact disabled={!s.privacySupported} checked={privacy}
+          onClick={() => setPrivacy(!privacy)} />本机隐私黑屏{!s.privacySupported && ' · 当前不可用'}</label>
+        <label><Switch compact disabled={unattended} checked={lock || unattended}
+          onClick={() => setLock(!lock)} />断开后锁屏</label>
       </div>
     </fieldset>
   );

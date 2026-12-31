@@ -1,5 +1,5 @@
 /**
- * 界面动效里需要用脚本算位置的两部分：按钮按下的反馈、选中块滑动。
+ * 按钮按下、开关弹簧和选中块滑动。
  * 统一监听整个页面，各个按钮和页签不用单独接。其余动效在 motion.css。
  */
 import './motion.css';
@@ -8,6 +8,22 @@ const EASE_OUT = 'cubic-bezier(.22, 1, .36, 1)';
 const EASE_SPRING = 'cubic-bezier(.3, 1.35, .45, 1)';
 const PRESS_MS = 90;
 
+export const SWITCH_MS = 390;
+
+// 行程按开关尺寸缩放。轻微越过终点，再回到轨道内。
+export function springFrames(on: boolean, distance: number, start?: string): Keyframe[] {
+  const pose = (x: number, w = 1, h = 1) =>
+    `translateX(${(on ? x : 1 - x) * distance}px) scale(${w}, ${h})`;
+  return [
+    { transform: start || pose(0) },
+    { offset: .16, transform: pose(2 / 18, 1.2, .94) },
+    { offset: .44, transform: pose(13 / 18, 1.29, .9) },
+    { offset: .64, transform: pose(19.5 / 18, .92, 1.06) },
+    { offset: .83, transform: pose(17.45 / 18, 1.04, .98) },
+    { transform: pose(1) },
+  ];
+}
+
 /** 有选中块的几组按钮，以及选中块画在哪个伪元素上。 */
 const SLIDERS: ReadonlyArray<{ item: string; pseudo: '::before' | '::after' }> = [
   { item: 'rail-item', pseudo: '::before' },
@@ -15,7 +31,7 @@ const SLIDERS: ReadonlyArray<{ item: string; pseudo: '::before' | '::after' }> =
   { item: 'sec-tab', pseudo: '::after' },
 ];
 
-const reduced = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+export const reduced = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 /** 按下时缩小多少：大约每边缩 3 像素，小按钮和整行大按钮的手感一致。 */
 export function pressScale(width: number): number {
@@ -25,7 +41,7 @@ export function pressScale(width: number): number {
 function onPointerDown(e: PointerEvent) {
   const el = e.target instanceof Element ? e.target.closest<HTMLElement>('button, [role="button"]') : null;
   // 电源键有自己的按下效果
-  if (!el || e.button !== 0 || el.matches(':disabled, .power-btn') || reduced()) return;
+  if (!el || e.button !== 0 || el.matches(':disabled, .power-btn, .switch') || reduced()) return;
   const small = String(pressScale(el.offsetWidth));
   const began = performance.now();
   const down = el.animate({ scale: ['1', small] }, { duration: PRESS_MS, easing: 'ease-out', fill: 'forwards' });
@@ -55,6 +71,15 @@ function onClassChange(records: MutationRecord[]) {
   const lost: HTMLElement[] = [];
   for (const r of records) {
     const el = r.target as HTMLElement;
+    if (r.attributeName !== 'class') {
+      // 总览与菜单栏使用整块按钮，不额外叠加滑轨。
+      if (r.oldValue === null || r.oldValue === el.getAttribute(r.attributeName!) || reduced()) continue;
+      const target = el.matches('.tile[role="switch"]') ? el.querySelector('.tile-ico')
+        : el.matches('.act-btn[aria-pressed]') ? el : null;
+      target?.animate({ transform: ['none', 'scale(1.09,.91)', 'scale(.97,1.04)', 'none'] },
+        { duration: SWITCH_MS, easing: 'ease-out' });
+      continue;
+    }
     const before = hasActive(r.oldValue);
     const now = el.classList.contains('active');
     if (before !== now) (now ? gained : lost).push(el);
@@ -86,7 +111,7 @@ export function startMotion() {
   new MutationObserver(onClassChange).observe(document.body, {
     subtree: true,
     attributes: true,
-    attributeFilter: ['class'],
+    attributeFilter: ['class', 'aria-checked', 'aria-pressed'],
     attributeOldValue: true,
   });
 }

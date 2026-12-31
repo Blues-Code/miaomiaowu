@@ -1,3 +1,4 @@
+import { Switch } from '../components/Switch';
 import { Snowflake, snowEnabled } from '../../shared/Snowfall';
 import { AccountActions } from '../components/ProfileGate';
 import { accountStatus, shortHostOfURL } from '../../shared/serviceStatus';
@@ -130,12 +131,9 @@ export function SettingsPage({
         <div className="set-card">
           <div className="set-row">
             <span className="set-row-title snow-title"><Snowflake />飘雪</span>
-            <button
-              className={`switch${snowOn ? ' on' : ''}`}
-              type="button"
-              role="switch"
+            <Switch
               aria-label="飘雪"
-              aria-checked={snowOn}
+              checked={snowOn}
               disabled={!state || savingSnow}
               onClick={onToggleSnow}
             />
@@ -155,9 +153,8 @@ export function SettingsPage({
                   : '已关闭 · 仅在你手动打开灵域时运行'}
               </div>
             </div>
-            <button
-              type="button"
-              className={`switch${autoStartOn ? ' on' : ''}`}
+            <Switch
+              aria-label="登录时自动启动" checked={autoStartOn}
               onClick={onToggleAutoStart}
               data-tip="开启或关闭登录系统时自动启动灵域"
             />
@@ -172,9 +169,8 @@ export function SettingsPage({
                   : '已静音 · 仅保留应用左下角的铃铛提醒，不弹出系统通知横幅'}
               </div>
             </div>
-            <button
-              type="button"
-              className={`switch${desktopNotifyOn ? ' on' : ''}`}
+            <Switch
+              aria-label="桌面系统通知" checked={desktopNotifyOn}
               onClick={onToggleDesktopNotify}
               data-tip="开启或关闭 macOS / Windows 系统级通知弹窗"
             />
@@ -210,12 +206,9 @@ export function SettingsPage({
                         : '仅手动检查。点「总览」里的环境卡片可检查客户端、内核和分流数据。'}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    role="switch"
+                  <Switch
                     aria-label="自动检查更新"
-                    aria-checked={!!s.localAutoCheck}
-                    className={`switch${s.localAutoCheck ? ' on' : ''}`}
+                    checked={!!s.localAutoCheck}
                     disabled={savingAutoCheck}
                     onClick={onToggleLocalAutoCheck}
                   />
@@ -234,12 +227,9 @@ export function SettingsPage({
                     <span className="pill pill-red" data-tip="自动重启客户端可能短暂中断连接，请谨慎开启">
                       风险 · 慎用
                     </span>
-                    <button
-                      type="button"
-                      role="switch"
+                    <Switch
                       aria-label="自动静默更新客户端"
-                      aria-checked={autoUpOn}
-                      className={`switch${autoUpOn ? ' on' : ''}`}
+                      checked={autoUpOn}
                       onClick={onToggleAutoUpgrade}
                     />
                   </div>
@@ -254,12 +244,9 @@ export function SettingsPage({
                       : '有新版时由你选择更换时间。'}
                   </div>
                 </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={coreAuto}
+                <Switch
+                  checked={coreAuto}
                   aria-label="自动更新内核"
-                  className={`switch${coreAuto ? ' on' : ''}`}
                   onClick={() =>
                     onAction('setAutoCoreUpdate', coreAuto ? '已关闭自动更新内核' : '已开启自动更新内核，不会中断现在的网络', {
                       enabled: !coreAuto,

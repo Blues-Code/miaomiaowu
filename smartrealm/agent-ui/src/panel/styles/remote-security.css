@@ -53,12 +53,6 @@
 .rs-permissions label:hover { background: var(--card-2); }
 .rs-permissions label:has(:checked) { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-ring); }
 .rs-safety { gap: 12px 24px; padding-top: 4px; }
-.rs-safety input { width: 30px; height: 18px; border-radius: 12px; background: var(--border-strong); border: none; }
-.rs-safety input::before {
-  content: ''; width: 14px; height: 14px; border-radius: 50%; background: white;
-  box-shadow: 0 1px 3px #0003; transform: translateX(-6px); transition: transform .16s;
-}
-.rs-safety input:checked::before { transform: translateX(6px); }
 .rs-safety label:has(:disabled) { cursor: not-allowed; opacity: .72; }
 .rs-panel summary { display: flex; align-items: center; justify-content: space-between; }
 .rs-panel summary::-webkit-details-marker { display: none; }

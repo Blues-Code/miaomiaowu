@@ -47,7 +47,7 @@ describe('本机远程授权', () => {
     const html = renderToStaticMarkup(<RemotePolicy {...props} security={security} busy={false} localOnly running />);
     expect(html).toMatch(/disabled=""[^>]*>可信设备/);
     expect(html).toMatch(/disabled=""[^>]*>无人值守/);
-    expect(html).toMatch(/disabled=""\/>本机隐私黑屏/);
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*role="switch"[^>]*><span[^>]*><\/span><\/button>本机隐私黑屏/);
   });
   it('服务关闭仍可查看历史、撤销设备', () => {
     const s: RemoteSecurity = {

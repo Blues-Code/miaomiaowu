@@ -1,3 +1,5 @@
+import { Switch } from '../components/Switch';
+import { HostBar } from '../components/HostBar';
 import { useRef, useState, type DragEvent, type ReactNode } from 'react';
 import { apiGet, apiPost, authToken } from '../../shared/api';
 import { fmtBytes, fmtRate, friendlyOS } from '../../shared/format';
@@ -462,7 +464,7 @@ export function MeshPage({
       />
 
       {/* Band 1: Local Mesh Node + Shared Services Summary */}
-      <div className="host-bar">
+      <HostBar running={!!m.running}>
         <div className="host-bar-top">
           <div className="host-left">
             <div className="host-icon">
@@ -500,13 +502,10 @@ export function MeshPage({
               配置组网
             </button>
             <span className="host-toggle-label">开启异地组网</span>
-            <button
-              type="button"
-              className={`switch${meshOn ? ' on' : ''}${m.connecting && !m.awaitingApproval ? ' busy' : ''}`}
+            <Switch busy={!!m.connecting && !m.awaitingApproval}
               disabled={!!m.connecting && !m.awaitingApproval}
-              role="switch"
               aria-label="开启异地组网"
-              aria-checked={meshOn}
+              checked={meshOn}
               onClick={onToggleMesh}
             />
           </div>
@@ -585,12 +584,9 @@ export function MeshPage({
                   关闭后会立即断开正在使用的终端。
                 </span>
               </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={!m.terminalDisabled}
+              <Switch
+                checked={!m.terminalDisabled}
                 aria-label="允许受信任的设备免密打开本机终端"
-                className={`switch${m.terminalDisabled ? '' : ' on'}`}
                 disabled={savingSettings}
                 onClick={() =>
                   void saveMeshSettings(
@@ -608,12 +604,9 @@ export function MeshPage({
                     仅当该组网用户下的设备都属于你时开启。这些设备将能向本机发送文件，若已允许免密终端，还可操作本机终端。
                   </span>
                 </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={!!m.trustSelfHostedUser}
+                <Switch
+                  checked={!!m.trustSelfHostedUser}
                   aria-label="信任组网内同一用户"
-                  className={`switch${m.trustSelfHostedUser ? ' on' : ''}`}
                   disabled={savingSettings}
                   onClick={() =>
                     void saveMeshSettings(
@@ -626,7 +619,7 @@ export function MeshPage({
             ) : null}
           </div>
         ) : null}
-      </div>
+      </HostBar>
 
       {/* Band 2: Mesh Peers Grid */}
       <div className="sec-head">

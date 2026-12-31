@@ -1,3 +1,4 @@
+import { Switch } from '../components/Switch';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiGet, apiPost, isMacOS, isWindowsOS } from '../../shared/api';
 import { CustomSelect } from '../components/CustomSelect';
@@ -1580,12 +1581,9 @@ export function SecurityPage({
         </div>
         <div className="sec-hero-right" data-tip={ssfp.tip}>
           <span className="host-toggle-label">抗指纹</span>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={ssfp.on}
+          <Switch busy={toggling}
+            checked={ssfp.on}
             aria-label="切换抗指纹伪装模式"
-            className={`switch${ssfp.on ? ' on' : ''}${toggling ? ' busy' : ''}`}
             disabled={ssfp.disabled || toggling}
             onClick={handleToggleSSFP}
           />
@@ -2090,16 +2088,11 @@ export function SecurityPage({
                                           title="该应用启动的派生子进程（如 MCP Server / Node / Python / Helper）同步继承固定家宽与拦截保护"
                                         >
                                           <span className="rt-guard-toggle-label">同时应用于派生进程</span>
-                                          <button
-                                            type="button"
-                                            role="switch"
-                                            aria-checked={flags.includeChildren}
+                                          <Switch compact
+                                            checked={flags.includeChildren}
                                             disabled={savingRouting || flags.locked}
-                                            className={`rt-mini-switch${flags.includeChildren ? ' on' : ''}`}
                                             onClick={() => void handleToggleAppGuardFlag(cand, 'includeChildren')}
-                                          >
-                                            <span className="rt-mini-thumb" />
-                                          </button>
+                                          />
                                         </label>
 
                                         <span className="rt-guard-sep" aria-hidden="true" />
@@ -2109,16 +2102,11 @@ export function SecurityPage({
                                           title="开启后强制阻断 UDP/443 QUIC，出口异常触发熔断拒网，后台守卫自动切断任何偏离家宽的外网连接"
                                         >
                                           <span className="rt-guard-toggle-label">网络锁</span>
-                                          <button
-                                            type="button"
-                                            role="switch"
-                                            aria-checked={flags.networkLock}
+                                          <Switch compact
+                                            checked={flags.networkLock}
                                             disabled={savingRouting || flags.locked}
-                                            className={`rt-mini-switch${flags.networkLock ? ' on' : ''}`}
                                             onClick={() => void handleToggleAppGuardFlag(cand, 'networkLock')}
-                                          >
-                                            <span className="rt-mini-thumb" />
-                                          </button>
+                                          />
                                         </label>
 
                                         {flags.locked ? (
@@ -2494,12 +2482,9 @@ export function SecurityPage({
                           : '已关闭 · AI 工具启动的程序访问国内网站，也会被切断并改走固定出口'}
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={domesticOn}
+                    <Switch
+                      checked={domesticOn}
                       aria-label="国内网站自动直连"
-                      className={`switch${domesticOn ? ' on' : ''}`}
                       onClick={() => void handleToggleDomestic()}
                     />
                   </div>

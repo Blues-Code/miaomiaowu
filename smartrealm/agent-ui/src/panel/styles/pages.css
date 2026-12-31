@@ -81,10 +81,13 @@
   .node-delay.fast .node-bars i, .node-delay.mid .node-bars i:not(:nth-child(3)), .node-delay:is(.slow, .dead) .node-bars i:nth-child(1) { background: var(--bar); }
 
   /* ==================== Page 3: Remote Control (UU Remote Style + Dual Codes) ==================== */
-  .host-bar { padding: 18px 20px; border-radius: 22px; background: var(--hero); display: flex; flex-direction: column; gap: 16px; }
+  .host-bar { flex: none; padding: 18px 20px; border-radius: 22px; background: var(--hero); display: flex; flex-direction: column; gap: 16px; }
+  .host-bar > * { flex-shrink: 0; }
   .host-bar-top { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
   .host-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
   .host-icon { width: 46px; height: 46px; border-radius: 15px; flex-shrink: 0; background: var(--pw); color: var(--pwi); display: flex; align-items: center; justify-content: center; }
+  .host-bar[data-running] .host-icon { transition: color .28s, background-color .28s; }
+  .host-bar[data-running="true"] .host-icon { color: var(--green); background: var(--green-soft); }
   .host-name { font-size: 16.5px; font-weight: 600; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .host-sub { font-size: 12px; color: var(--text-2); margin-top: 2px; }
   .host-right { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
@@ -1169,20 +1172,6 @@
   .rt-guard-toggle-label { font-size: 11.5px; font-weight: 600; color: var(--text); white-space: nowrap; }
   .rt-guard-sep { width: 1px; height: 14px; background: var(--border); flex-shrink: 0; }
   .rt-guard-lock-hint { margin-left: auto; font-size: 11.5px; font-weight: 600; color: var(--muted); }
-  .rt-mini-switch {
-    position: relative; width: 30px; height: 18px; border-radius: 999px;
-    border: 1px solid var(--border-strong); background: var(--card-2);
-    padding: 0; cursor: pointer; flex-shrink: 0;
-    transition: background 0.16s ease, border-color 0.16s ease;
-  }
-  .rt-mini-switch.on { background: var(--lane-a); border-color: var(--lane-a); }
-  .rt-mini-switch:disabled { opacity: 0.65; cursor: not-allowed; }
-  .rt-mini-thumb {
-    position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%;
-    background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
-    transition: transform 0.16s ease;
-  }
-  .rt-mini-switch.on .rt-mini-thumb { transform: translateX(12px); }
   .rt-desc-strip {
     display: flex; align-items: center; flex-wrap: wrap; gap: 5px;
     font-size: 11.5px; color: var(--muted); padding: 0 2px;
