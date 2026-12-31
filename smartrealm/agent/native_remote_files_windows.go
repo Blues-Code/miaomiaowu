@@ -8,12 +8,13 @@ import (
 	"strings"
 	"syscall"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 var (
-	modShell32Files             = syscall.NewLazyDLL("shell32.dll")
-	procSHGetKnownFolderPath    = modShell32Files.NewProc("SHGetKnownFolderPath")
-	procSetFileAttributesWFiles = modKernel32Rem.NewProc("SetFileAttributesW")
+	modShell32Files          = syscall.NewLazyDLL("shell32.dll")
+	procSHGetKnownFolderPath = modShell32Files.NewProc("SHGetKnownFolderPath")
 
 	// Windows Known Folder GUIDs (KnownFolders.h)
 	folderIDDesktop   = winGUID{0xB4BFCC3A, 0xDB2C, 0x424C, [8]byte{0xB0, 0x29, 0x7F, 0xE9, 0x9A, 0x87, 0xC6, 0x41}}
@@ -69,12 +70,25 @@ func remoteKnownDirs(home string) (desktop, downloads string) {
 	return desktop, downloads
 }
 
-func hideRemoteTempFile(path string) {
-	if path == "" || procSetFileAttributesWFiles.Find() != nil {
-		return
+func setRemoteTempHidden(path string, hidden bool) error {
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return err
 	}
-	if p, err := syscall.UTF16PtrFromString(path); err == nil {
-		const fileAttributeHidden = 0x00000002
-		procSetFileAttributesWFiles.Call(uintptr(unsafe.Pointer(p)), fileAttributeHidden)
+	attrs, err := windows.GetFileAttributes(p)
+	if err != nil {
+		return err
 	}
+	if (attrs&windows.FILE_ATTRIBUTE_HIDDEN != 0) == hidden {
+		return nil
+	}
+	if hidden {
+		attrs = attrs&^windows.FILE_ATTRIBUTE_NORMAL | windows.FILE_ATTRIBUTE_HIDDEN
+	} else {
+		attrs &^= windows.FILE_ATTRIBUTE_HIDDEN
+		if attrs == 0 {
+			attrs = windows.FILE_ATTRIBUTE_NORMAL
+		}
+	}
+	return windows.SetFileAttributes(p, attrs)
 }

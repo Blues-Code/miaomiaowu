@@ -2019,6 +2019,9 @@ func (p *PublicRemoteManager) preparePublicEmbed(ctx context.Context, targetCode
 	if len(norm) < 6 {
 		return "", false, "", errors.New("请输入有效的 8 位设备 ID")
 	}
+	if norm == p.deviceCode {
+		return "", false, "", errRemoteSelf
+	}
 	sa := opts.SameAccount
 
 	// Cross-account / unknown targets ALWAYS require a verification code — prompt BEFORE dialing P2P/Relay

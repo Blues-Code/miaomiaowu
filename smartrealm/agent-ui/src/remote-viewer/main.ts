@@ -1,3 +1,4 @@
+import { serveCopy, type CopyRequest } from '../shared/transfer';
 import './styles.css';
 import { QualityWindow, readInboundTotals, type InboundVideoTotals } from './quality';
 import { annexBToAVCC } from './avcc';
@@ -2125,15 +2126,17 @@ interface ExtendedRTCRtpReceiver extends RTCRtpReceiver {
       if (cb) {
         cb(d.ok === false ? null : typeof d.text === 'string' ? d.text : '');
       }
+    } else if (d.type === 'sr-transfer' && e.ports[0]) {
+      void serveCopy(e.ports[0], d.req as CopyRequest);
     } else if (d.type === 'sr-file-list') {
       const dir = typeof d.dir === 'string' ? d.dir : 'desktop';
       fetch(`/api/files/list?dir=${encodeURIComponent(dir)}`, { cache: 'no-store' })
         .then((r) => r.json().catch(() => ({ ok: false, error: '解析目录失败' })))
         .then((res) => {
-          srPost({ type: 'sr-file-list-result', ...res });
+          srPost({ ...res, type: 'sr-file-list-result', requestId: d.requestId, transferRPC: true });
         })
         .catch(() => {
-          srPost({ type: 'sr-file-list-result', ok: false, error: '获取远端文件列表失败' });
+          srPost({ type: 'sr-file-list-result', requestId: d.requestId, ok: false, error: '获取远端文件列表失败' });
         });
     } else if (d.type === 'sr-file-upload-files' && Array.isArray(d.files)) {
       const files = (d.files as unknown[]).filter((x): x is File => x instanceof File || (typeof Blob !== 'undefined' && x instanceof Blob));

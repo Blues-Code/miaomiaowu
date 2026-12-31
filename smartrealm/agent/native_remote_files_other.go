@@ -29,4 +29,4 @@ func remoteKnownDirs(home string) (desktop, downloads string) {
 	return desktop, downloads
 }
 
-func hideRemoteTempFile(_ string) {}
+func setRemoteTempHidden(_ string, _ bool) error { return nil }

@@ -2,20 +2,21 @@ import React, { useEffect, useRef, useState } from 'react';
 import { apiPost, LegacyHostError } from '../../shared/api';
 import { LoginEnrollForm } from '../../shared/LoginEnrollForm';
 import type { EnrollFormClasses } from '../../shared/LoginEnrollForm';
-import type { PendingRemotePeer, RemoteAssistStatus } from '../../shared/types';
-import { formatDeviceCode, parseRemoteInvite } from '../invite';
+import type { AgentState, PendingRemotePeer, RemoteAssistStatus } from '../../shared/types';
+import { formatDeviceCode, isSelfRemoteTarget, parseRemoteInvite, remoteTargetFromInput, SELF_REMOTE_MESSAGE } from '../invite';
 import { BrandLogoSvg, EyeIcon } from './Icons';
 
 /* ==================== Connect Manual Modal ==================== */
 
 interface ConnectModalProps {
+  state: AgentState | null;
   open: boolean;
   onClose: () => void;
   onConnected: (res: { openedWindow?: boolean; embedUrl?: string; sessionId?: string }, meta: { deviceId: string; ip: string; name: string }) => void;
   onToast: (msg: string, isErr?: boolean) => void;
 }
 
-export function ConnectModal({ open, onClose, onConnected, onToast }: ConnectModalProps) {
+export function ConnectModal({ state, open, onClose, onConnected, onToast }: ConnectModalProps) {
   const [device, setDevice] = useState('');
   const [code, setCode] = useState('');
   const [showCode, setShowCode] = useState(false);
@@ -41,9 +42,7 @@ export function ConnectModal({ open, onClose, onConnected, onToast }: ConnectMod
         .then((txt) => {
           const parsed = parseRemoteInvite(txt);
           if (parsed && parsed.device && parsed.code) {
-            setDevice(parsed.device);
-            setCode(parsed.code);
-            setPasteHint({ parsed: true, msg: `已从剪贴板自动识别：${parsed.device} · 验证码已填入` });
+            applyParsed(parsed, '已从剪贴板自动识别');
           }
         })
         .catch(() => {});
@@ -53,10 +52,22 @@ export function ConnectModal({ open, onClose, onConnected, onToast }: ConnectMod
 
   if (!open) return null;
 
+  const invite = parseRemoteInvite(device);
+  const dev = invite?.device || device.trim();
+  const target = remoteTargetFromInput(dev);
+  const selfTarget = isSelfRemoteTarget(state, target);
+
   function applyParsed(parsed: { device: string; code: string } | null, label: string) {
     if (!parsed) return;
     setErr('');
     if (parsed.device) setDevice(parsed.device);
+    // 更正目标 ID 后也不能把本机邀请中的验证码发给其他设备。
+    if (parsed.device && isSelfRemoteTarget(state, remoteTargetFromInput(parsed.device))) {
+      setCode('');
+      setPasteHint({ parsed: false, msg: '' });
+      devRef.current?.focus();
+      return;
+    }
     if (parsed.code) setCode(parsed.code);
     const summary =
       parsed.device && parsed.code
@@ -96,11 +107,10 @@ export function ConnectModal({ open, onClose, onConnected, onToast }: ConnectMod
         onToast('剪贴板为空', true);
         return;
       }
-      if (/^[0-9a-fA-F]{4}\s*[0-9a-fA-F]{4}$/.test(trimmed) || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(trimmed)) {
-        const val = /^\d/.test(trimmed) && trimmed.includes('.') ? trimmed : formatDeviceCode(trimmed);
-        setDevice(val);
-        setPasteHint({ parsed: true, msg: '已填入设备 ID，请继续输入验证码' });
-        codeRef.current?.focus();
+      const fields = remoteTargetFromInput(trimmed);
+      if (/^[0-9a-fA-F]{8,}$/.test(trimmed.replace(/[\s-]/g, '')) || fields.ip || fields.url) {
+        const val = fields.ip || fields.url || formatDeviceCode(trimmed);
+        applyParsed({ device: val, code: '' }, '已填入');
       } else {
         onToast('未在剪贴板中识别到 灵域 邀请信息', true);
       }
@@ -110,16 +120,14 @@ export function ConnectModal({ open, onClose, onConnected, onToast }: ConnectMod
   }
 
   async function handleSubmit() {
-    let dev = device.trim();
-    let cd = code.trim();
-    const parsed = parseRemoteInvite(dev);
-    if (parsed && parsed.device) {
-      dev = parsed.device;
+    if (selfTarget) {
+      devRef.current?.focus();
+      return;
+    }
+    const cd = code.trim() || (invite?.device ? invite.code : '');
+    if (invite?.device) {
       setDevice(dev);
-      if (!cd && parsed.code) {
-        cd = parsed.code;
-        setCode(cd);
-      }
+      setCode(cd);
     }
     if (!dev) {
       setErr('请输入对方设备 ID（如 E940 A61B）或专网 IP');
@@ -129,15 +137,11 @@ export function ConnectModal({ open, onClose, onConnected, onToast }: ConnectMod
     setErr('');
     setBusy(true);
     try {
-      const isURL = dev.startsWith('http://') || dev.startsWith('https://');
-      const isIP = /^\d{1,3}(?:\.\d{1,3}){3}$/.test(dev);
       const data = await apiPost<{ needCode?: boolean; openedWindow?: boolean; embedUrl?: string; sessionId?: string }>(
         '/api/action',
         {
           action: 'connectRemote',
-          deviceId: isURL || isIP ? '' : dev,
-          ip: isIP ? dev : '',
-          url: isURL ? dev : '',
+          ...target,
           name: dev,
           code: cd,
           allowLegacyHost: legacyHost === dev,
@@ -149,7 +153,7 @@ export function ConnectModal({ open, onClose, onConnected, onToast }: ConnectMod
         return;
       }
       onClose();
-      onConnected(data, { deviceId: isURL || isIP ? '' : dev, ip: isIP ? dev : '', name: dev });
+      onConnected(data, { deviceId: target.deviceId, ip: target.ip, name: dev });
     } catch (e) {
       setLegacyHost(e instanceof LegacyHostError ? dev : '');
       setErr(e instanceof Error ? e.message : '连接失败，请检查设备 ID 与验证码是否正确');
@@ -206,6 +210,7 @@ export function ConnectModal({ open, onClose, onConnected, onToast }: ConnectMod
               ref={devRef}
               className="field-input mono"
               id="manualRemoteDevice"
+              aria-invalid={selfTarget}
               type="text"
               autoComplete="off"
               spellCheck={false}
@@ -213,13 +218,15 @@ export function ConnectModal({ open, onClose, onConnected, onToast }: ConnectMod
               value={device}
               onChange={(e) => {
                 const v = e.target.value;
+                setErr('');
+                setPasteHint({ parsed: false, msg: '' });
                 setDevice(v);
                 const parsed = parseRemoteInvite(v);
                 if (parsed && parsed.device && parsed.code) applyParsed(parsed, '已自动识别');
               }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
-                  if (code.trim()) handleSubmit();
+                  if (selfTarget || code.trim()) handleSubmit();
                   else codeRef.current?.focus();
                 }
               }}
@@ -254,11 +261,11 @@ export function ConnectModal({ open, onClose, onConnected, onToast }: ConnectMod
           </div>
         </div>
 
-        {err ? <div className="modal-err" style={{ display: 'block' }}>{err}</div> : null}
+        {selfTarget || err ? <div className="modal-err" role="alert" style={{ display: 'block' }}>{selfTarget ? SELF_REMOTE_MESSAGE : err}</div> : null}
 
         <div className="modal-foot">
           <button className="btn" type="button" onClick={onClose}>取消</button>
-          <button className="btn btn-primary" type="button" disabled={busy} onClick={handleSubmit}>
+          <button className="btn btn-primary" type="button" disabled={busy || selfTarget} onClick={handleSubmit}>
             {busy ? '正在连接…' : legacyHost && legacyHost === device.trim() ? '仍要发送验证码并连接' : '验证并进入桌面'}
           </button>
         </div>
@@ -270,13 +277,14 @@ export function ConnectModal({ open, onClose, onConnected, onToast }: ConnectMod
 /* ==================== Verify Code Modal ==================== */
 
 interface VerifyCodeModalProps {
+  state: AgentState | null;
   peer: PendingRemotePeer | null;
   onClose: () => void;
   onConnected: (res: { openedWindow?: boolean; embedUrl?: string; sessionId?: string }, meta: { deviceId: string; ip: string; name: string }) => void;
   onToast: (msg: string, isErr?: boolean) => void;
 }
 
-export function VerifyCodeModal({ peer, onClose, onConnected, onToast }: VerifyCodeModalProps) {
+export function VerifyCodeModal({ state, peer, onClose, onConnected, onToast }: VerifyCodeModalProps) {
   const [code, setCode] = useState('');
   const [showCode, setShowCode] = useState(false);
   const [err, setErr] = useState('');
@@ -310,9 +318,10 @@ export function VerifyCodeModal({ peer, onClose, onConnected, onToast }: VerifyC
   }, [peer]);
 
   if (!peer) return null;
+  const selfTarget = isSelfRemoteTarget(state, peer);
 
   async function handleSubmit() {
-    if (!peer) return;
+    if (!peer || selfTarget) return;
     let cd = code.trim();
     const parsed = parseRemoteInvite(cd);
     if (parsed && parsed.code) cd = parsed.code;
@@ -401,11 +410,11 @@ export function VerifyCodeModal({ peer, onClose, onConnected, onToast }: VerifyC
           </div>
         </div>
 
-        {err ? <div className="modal-err" style={{ display: 'block' }}>{err}</div> : null}
+        {selfTarget || err ? <div className="modal-err" role="alert" style={{ display: 'block' }}>{selfTarget ? SELF_REMOTE_MESSAGE : err}</div> : null}
 
         <div className="modal-foot">
           <button className="btn" type="button" onClick={onClose}>取消</button>
-          <button className="btn btn-primary" type="button" disabled={busy} onClick={handleSubmit}>
+          <button className="btn btn-primary" type="button" disabled={busy || selfTarget} onClick={handleSubmit}>
             {busy ? '正在校验…' : legacyHost && legacyHost === (peer.deviceId || peer.ip) ? '仍要发送验证码并连接' : '验证并进入桌面'}
           </button>
         </div>

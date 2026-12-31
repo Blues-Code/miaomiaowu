@@ -12,6 +12,7 @@ import type {
   TrafficMonitorSnapshot,
 } from '../../shared/types';
 import { EnvUpdateCard } from '../components/EnvUpdateCard';
+import { isSelfRemoteTarget } from '../invite';
 import { NodeName, OsIcon } from '../components/Icons';
 import { EventIcon } from '../components/EventTimeline';
 import { LaneHero, type LaneDetail } from '../components/LaneHero';
@@ -33,7 +34,7 @@ interface OverviewPageProps {
   alertCount: number;
   /** 熔断时占据主视觉底部一行，没有熔断时为 null。 */
   exitGuardAlert: ReactNode;
-  findRemoteSession: (deviceId?: string, ip?: string, name?: string) => RemoteDeskSessionInfo | null;
+  findRemoteSession: (deviceId?: string, ip?: string) => RemoteDeskSessionInfo | null;
   onToggleProxyPower: () => void;
   onAction: (action: string, tip?: string, extra?: Record<string, unknown>) => void;
   onSelectTab: (tab: PanelTab) => void;
@@ -230,7 +231,7 @@ export function OverviewPage({
   const takeoverNow = { sysProxy: !!c.systemProxy, tun: !!c.tunEnabled, allowLan: !!c.allowLan };
 
   const showSecurityBadge = protectionAllowed && (builtinOn || !!c.ssfpAvailable);
-  const allPeers = (m.peers || []).filter((p) => !p.self);
+  const allPeers = (m.peers || []).filter((p) => !isSelfRemoteTarget(s, p));
   const deskPeers = allPeers.filter(isDesktopPeer);
   const quickPeers = [...(deskPeers.length ? deskPeers : allPeers)]
     .sort((a, b) => (b.online ? 2 : 0) + (b.deviceId ? 1 : 0) - ((a.online ? 2 : 0) + (a.deviceId ? 1 : 0)))
@@ -531,7 +532,7 @@ export function OverviewPage({
                 const canCtrl = !!(p.online && p.deviceId);
                 const key = p.deviceId || p.ip;
                 const busy = !!connectingPeers[key];
-                const activeSess = findRemoteSession(p.deviceId, p.ip, p.name);
+                const activeSess = findRemoteSession(p.deviceId, p.ip);
                 const lk = p.online ? friendlyLink(p.linkType) || '在线' : '离线';
                 return (
                   <div className="home-peer-row" key={key}>

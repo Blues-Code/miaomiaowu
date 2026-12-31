@@ -301,6 +301,7 @@ export interface RemoteAssistStatus {
   stopping?: boolean;
   downloading?: boolean;
   url?: string;
+  deviceId?: string;
   deviceCode?: string;
   tempCode?: string;
   tempRotatePolicy?: 'manual' | 'onstart' | 'hourly' | string;
@@ -619,6 +620,7 @@ export interface RemoteStreamStats {
 }
 
 export interface RemoteFileEntry {
+  icon?: string;
   name: string;
   path: string;
   isDir: boolean;

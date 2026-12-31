@@ -15,12 +15,15 @@ import {
   reconnectDelay,
 } from './remoteReconnect';
 import type {
+  AgentState,
   PanelTab,
   RemoteDeskSessionInfo,
   RemoteDisplayInfo,
-  RemoteFileEntry,
   RemoteStreamStats,
 } from '../../shared/types';
+
+import { sameRemoteDevice, isSelfRemoteTarget, SELF_REMOTE_MESSAGE } from '../invite';
+import { TransferWindow } from './TransferWindow';
 
 export interface RemoteSessionPrefs {
   fps: number;
@@ -84,6 +87,7 @@ export interface RemoteStageHandle {
 }
 
 interface RemoteStageOverlayProps {
+  state?: AgentState | null;
   open: boolean;
   uiVisible: boolean;
   onOpenChange: (open: boolean) => void;
@@ -95,14 +99,6 @@ interface RemoteStageOverlayProps {
 
 type RcSubKey = '' | 'display' | 'quality' | 'window' | 'sound' | 'keys' | 'security' | 'more';
 type RcSub2Key = '' | 'modes' | 'customMbps';
-
-function fmtFileBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-}
 
 function getLocalViewportNativeRes() {
   const dpr = Math.max(1, window.devicePixelRatio || 1);
@@ -156,6 +152,7 @@ function createSessionObj(embedUrl: string, label: string, meta?: OpenStageMeta)
 export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverlayProps>(
   function RemoteStageOverlay(
     {
+      state,
       open,
       uiVisible,
       onOpenChange,
@@ -177,19 +174,8 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
     const [sub2Top, setSub2Top] = useState(0);
     const [retryCode, setRetryCode] = useState('');
     const [filesOpen, setFilesOpen] = useState(false);
-    const [filesLoading, setFilesLoading] = useState(false);
-    const [filesErr, setFilesErr] = useState('');
-    const [filesDir, setFilesDir] = useState('desktop');
-    const [filesDirLabel, setFilesDirLabel] = useState('桌面');
-    const [filesParent, setFilesParent] = useState('');
-    const [filesEntries, setFilesEntries] = useState<RemoteFileEntry[]>([]);
-    const [uploadStatus, setUploadStatus] = useState<{
-      name: string;
-      pct: number;
-      index?: number;
-      total?: number;
-    } | null>(null);
-
+    const selfRef = useRef<AgentState | null>(null);
+    if (!isRemoteWindowMode) selfRef.current = state || null;
     const sessionsRef = useRef<RemoteStageSession[]>([]);
     const activeIdRef = useRef<string | null>(null);
     const openRef = useRef(open);
@@ -197,15 +183,9 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
     const timersRef = useRef<Map<string, { slow?: number; timeout?: number; retry?: number }>>(new Map());
     const lastDeskSeqRef = useRef(-1);
     const barPeekTimerRef = useRef<number | null>(null);
-    const filesLoadTimerRef = useRef<number | null>(null);
-    const uploadAckTimerRef = useRef<number | null>(null);
     const bitrateCommitTimerRef = useRef<number | null>(null);
     const stageBodyRef = useRef<HTMLDivElement>(null);
     const subPanelRef = useRef<HTMLDivElement>(null);
-    const fileInputRef = useRef<HTMLInputElement>(null);
-    const filesDirRef = useRef('desktop');
-    filesDirRef.current = filesDir;
-
     sessionsRef.current = sessions;
     activeIdRef.current = activeId;
     openRef.current = open;
@@ -340,24 +320,23 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
       window.setTimeout(() => refocusActiveStage(), 20);
     }, [refocusActiveStage]);
 
-    const closeFilesModal = useCallback(() => {
-      if (filesLoadTimerRef.current) {
-        window.clearTimeout(filesLoadTimerRef.current);
-        filesLoadTimerRef.current = null;
-      }
-      setFilesOpen(false);
-      window.setTimeout(() => refocusActiveStage(), 20);
-    }, [refocusActiveStage]);
+    const filesOpenRef = useRef(false);
+    filesOpenRef.current = filesOpen;
+    const deferredTab = useRef<string | null>(null);
 
     const switchTab = useCallback(
       (id: string, ensureOpen: boolean) => {
         const sess = sessionsRef.current.find((s) => s.id === id);
+        // A new connection can arrive from the main window while this dialog is copying.
+        if (filesOpenRef.current && sessionsRef.current.some(s => s.id === activeIdRef.current)) {
+          deferredTab.current = id;
+          return;
+        }
+        deferredTab.current = null;
         setActiveId(id);
         activeIdRef.current = id;
         setRetryCode('');
         setFilesOpen(false);
-        setFilesEntries([]);
-        setUploadStatus(null);
         if (isRemoteWindowMode && sess) {
           document.title = `远程桌面 · ${sess.name}`;
           apiPost('/api/action', { action: 'setRemoteWindowTitle', title: `远程桌面 · ${sess.name}` }).catch(
@@ -384,16 +363,21 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
       [frameCmd, onOpenChange],
     );
 
+    const closeFilesModal = useCallback(() => {
+      filesOpenRef.current = false;
+      setFilesOpen(false);
+      const pending = deferredTab.current;
+      deferredTab.current = null;
+      if (pending && sessionsRef.current.some(s => s.id === pending)) switchTab(pending, false);
+      else window.setTimeout(() => refocusActiveStage(), 20);
+    }, [refocusActiveStage, switchTab]);
+
     const openStage = useCallback(
       (embedUrl: string, title: string, meta?: OpenStageMeta) => {
         const m = meta || {};
         const label = title || m.name || m.ip || m.deviceId || '远程设备';
-        const existing = sessionsRef.current.find(
-          (s) =>
-            (m.id && s.id === m.id) ||
-            (m.deviceId && s.deviceId && s.deviceId === m.deviceId) ||
-            (m.ip && s.ip && s.ip === m.ip) ||
-            (label && s.name === label),
+        const existing = sessionsRef.current.find(s =>
+          m.id ? s.id === m.id : sameRemoteDevice(s, m.deviceId, m.ip),
         );
         if (existing) {
           if (embedUrl && existing.embedUrl !== embedUrl) {
@@ -507,10 +491,12 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
 
       async function syncSessions() {
         try {
-          const data = await apiGet<{ seq?: number; activeId?: string; sessions?: RemoteDeskSessionInfo[] }>(
+          const data = await apiGet<{ seq?: number; activeId?: string; sessions?: RemoteDeskSessionInfo[]; self?: AgentState }>(
             '/api/remote-sessions',
           );
-          if (stopped || data.seq === lastDeskSeqRef.current) return;
+          if (stopped) return;
+          selfRef.current = data.self || null;
+          if (data.seq === lastDeskSeqRef.current) return;
           lastDeskSeqRef.current = data.seq ?? -1;
           const srvList = data.sessions || [];
           const keepIds = new Set(srvList.map((s) => s.id));
@@ -545,9 +531,10 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
           }
           sessionsRef.current = next;
           setSessions(next);
+          if (!next.length) setFilesOpen(false);
 
           if (data.activeId && next.some((x) => x.id === data.activeId)) {
-            if (data.activeId !== activeIdRef.current) {
+            if (data.activeId !== activeIdRef.current || deferredTab.current) {
               switchTab(data.activeId, false);
             }
           } else if (next.length && !next.some((x) => x.id === activeIdRef.current)) {
@@ -594,8 +581,6 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
           if (t.retry) window.clearTimeout(t.retry);
         });
         map.clear();
-        if (filesLoadTimerRef.current) window.clearTimeout(filesLoadTimerRef.current);
-        if (uploadAckTimerRef.current) window.clearTimeout(uploadAckTimerRef.current);
         if (bitrateCommitTimerRef.current) window.clearTimeout(bitrateCommitTimerRef.current);
       };
     }, []);
@@ -621,6 +606,14 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
       async (sid: string, suppliedCode?: string, auto = false) => {
         const sess = sessionsRef.current.find((s) => s.id === sid);
         if (!sess) return;
+        if (isSelfRemoteTarget(selfRef.current, sess)) {
+          clearSessionTimers(sid);
+          updateSession(sid, s => ({
+            ...s, videoReady: false, retryBusy: false, needCodeOnRetry: false,
+            reconnectingSince: undefined, connectError: SELF_REMOTE_MESSAGE,
+          }));
+          return;
+        }
         const cleanCode = (suppliedCode || '').trim();
         const armFor = (id: string) => (auto ? armAutoReconnect(id, RECONNECT_VIDEO_MS) : armWatchdog(id));
         if (!sess.deviceId && !sess.ip) {
@@ -712,7 +705,7 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
           const msg = e instanceof Error ? e.message : '重新连接失败，请确认对方设备在线并开启远程控制';
           const likelyAuthErr = isFinalReconnectError(msg);
           if (auto && !sessionsRef.current.find((s) => s.id === sid)?.reconnectingSince) return;
-          if (auto && !likelyAuthErr && !(e instanceof LegacyHostError)) {
+          if (auto && msg !== SELF_REMOTE_MESSAGE && !likelyAuthErr && !(e instanceof LegacyHostError)) {
             retryOrGiveUp(sid, msg);
             return;
           }
@@ -721,7 +714,7 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
             ...s,
             videoReady: false,
             retryBusy: false,
-            needCodeOnRetry: likelyAuthErr || s.needCodeOnRetry,
+            needCodeOnRetry: msg !== SELF_REMOTE_MESSAGE && (likelyAuthErr || s.needCodeOnRetry),
             legacyHost: e instanceof LegacyHostError,
             reconnectingSince: undefined,
             connectError: msg,
@@ -961,55 +954,8 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
             }
             onToast(String(d.error || '被控端指令执行失败'), true);
           }
-        } else if (d.type === 'sr-file-list-result') {
-          if (sid !== activeIdRef.current) return;
-          if (filesLoadTimerRef.current) {
-            window.clearTimeout(filesLoadTimerRef.current);
-            filesLoadTimerRef.current = null;
-          }
-          setFilesLoading(false);
-          if (d.ok) {
-            setFilesErr('');
-            setFilesDir(String(d.dir || 'desktop'));
-            setFilesDirLabel(String(d.dirLabel || '目录'));
-            setFilesParent(String(d.parent || ''));
-            setFilesEntries(Array.isArray(d.entries) ? (d.entries as RemoteFileEntry[]) : []);
-          } else {
-            setFilesErr(String(d.error || '获取远端文件列表失败'));
-          }
-        } else if (d.type === 'sr-file-upload-ack') {
-          if (uploadAckTimerRef.current) {
-            window.clearTimeout(uploadAckTimerRef.current);
-            uploadAckTimerRef.current = null;
-          }
-        } else if (d.type === 'sr-file-upload-progress') {
-          if (sid !== activeIdRef.current) return;
-          if (uploadAckTimerRef.current) {
-            window.clearTimeout(uploadAckTimerRef.current);
-            uploadAckTimerRef.current = null;
-          }
-          setUploadStatus({
-            name: String(d.name || '文件'),
-            pct: Number(d.pct) || 0,
-            index: typeof d.index === 'number' ? d.index : undefined,
-            total: typeof d.total === 'number' ? d.total : undefined,
-          });
         } else if (d.type === 'sr-file-uploaded') {
-          if (uploadAckTimerRef.current) {
-            window.clearTimeout(uploadAckTimerRef.current);
-            uploadAckTimerRef.current = null;
-          }
-          if (sid === activeIdRef.current) {
-            setUploadStatus(null);
-          }
-          if (d.ok) {
-            onToast(String(d.msg || '文件已发送至对方设备'));
-            if (sid === activeIdRef.current) {
-              frameCmd('sr-file-list', { dir: filesDirRef.current || 'desktop' }, sid);
-            }
-          } else {
-            onToast(String(d.error || '文件上传失败'), !d.aborted);
-          }
+          onToast(String(d.ok ? d.msg || '文件已发送至对方设备' : d.error || '文件上传失败'), !d.ok && !d.aborted);
         } else if (d.type === 'sr-mode-applied') {
           if (!d.ok && d.error) onToast(String(d.error), true);
           else if (d.ok) onToast(String(d.msg || '显示配置已生效'));
@@ -1044,13 +990,12 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
           return;
         }
         if (e.key === 'Escape') {
-          if (filesOpen) closeFilesModal();
-          else if (ctrlOpen) closeCtrlMenu();
+          if (!filesOpen && ctrlOpen) closeCtrlMenu();
         }
       };
       document.addEventListener('keydown', onKeyDown);
       return () => document.removeEventListener('keydown', onKeyDown);
-    }, [closeCtrlMenu, closeFilesModal, ctrlOpen, filesOpen, frameCmd, toggleHideBar]);
+    }, [closeCtrlMenu, ctrlOpen, filesOpen, frameCmd, toggleHideBar]);
 
     const activeSess = sessions.find((s) => s.id === activeId) || null;
 
@@ -1098,57 +1043,13 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
       frameCmd('sr-toggle-sound', { enabled: nextAudio });
     }
 
-    function armFilesLoadWatchdog() {
-      if (filesLoadTimerRef.current) window.clearTimeout(filesLoadTimerRef.current);
-      filesLoadTimerRef.current = window.setTimeout(() => {
-        filesLoadTimerRef.current = null;
-        setFilesLoading(false);
-        setFilesErr('读取远端目录超时，请确认对方连接正常后点击刷新重试');
-      }, 10000);
-    }
-
-    function openRemoteFilesModal(targetDir = 'desktop') {
+    function openRemoteFilesModal() {
       if (!activeSess || !activeSess.videoReady || activeSess.connectError) {
         onToast('请等待远程桌面连接就绪后再打开文件传输', true);
         return;
       }
-      closeCtrlMenu();
+      setCtrlOpen(false);
       setFilesOpen(true);
-      setFilesLoading(true);
-      setFilesErr('');
-      armFilesLoadWatchdog();
-      if (!frameCmd('sr-file-list', { dir: targetDir })) {
-        setFilesLoading(false);
-        setFilesErr('远端文件通道尚未就绪，请稍后重试');
-      }
-    }
-
-    function loadRemoteDir(targetDir: string) {
-      setFilesLoading(true);
-      setFilesErr('');
-      armFilesLoadWatchdog();
-      if (!frameCmd('sr-file-list', { dir: targetDir })) {
-        setFilesLoading(false);
-        setFilesErr('远端文件通道未连接');
-      }
-    }
-
-    function sendFilesToActiveDir(files: File[], targetDir: string) {
-      if (!files.length) return;
-      if (!activeSess || !activeSess.videoReady || activeSess.connectError) {
-        onToast('远程桌面未连接，无法上传文件', true);
-        return;
-      }
-      const ok = frameCmd('sr-file-upload-files', { dir: targetDir || 'desktop', files });
-      if (!ok) {
-        onToast('文件传输通道投递失败，请将文件直接拖入远程桌面画面尝试', true);
-        return;
-      }
-      if (uploadAckTimerRef.current) window.clearTimeout(uploadAckTimerRef.current);
-      uploadAckTimerRef.current = window.setTimeout(() => {
-        uploadAckTimerRef.current = null;
-        onToast('远端未响应文件上传，请确认连接正常或直接拖入远程画面', true);
-      }, 1800);
     }
 
     function applyDisplayMode(displayId: string, width: number, height: number, hiDPI: boolean, restore: boolean) {
@@ -1373,7 +1274,7 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
               type="button"
               id="btnTopFiles"
               disabled={!fileTransferReady}
-              onClick={() => openRemoteFilesModal('desktop')}
+              onClick={() => openRemoteFilesModal()}
               data-tip={
                 fileTransferReady
                   ? '双向文件传输（也支持直接拖拽本地文件到画面上传到对方桌面）'
@@ -1588,7 +1489,7 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
                   <button
                     className="btn btn-sm btn-primary"
                     type="button"
-                    disabled={!!activeSess.retryBusy}
+                    disabled={!!activeSess.retryBusy || activeSess.connectError === SELF_REMOTE_MESSAGE}
                     onClick={retryActive}
                   >
                     {activeSess.retryBusy
@@ -1609,229 +1510,11 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
             </div>
           </div>
 
-          {/* Bidirectional Remote File Transfer Modal */}
           {filesOpen && activeSess && (
-            <div
-              className="modal-backdrop open"
-              id="remoteFilesModal"
-              onClick={(e) => {
-                if (e.target === e.currentTarget) closeFilesModal();
-              }}
-              onDragOver={(e) => {
-                if (e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes('Files')) {
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = 'copy';
-                }
-              }}
-              onDrop={(e) => {
-                if (e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes('Files')) {
-                  e.preventDefault();
-                  const files = e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
-                  if (files.length > 0) {
-                    sendFilesToActiveDir(files, filesDir || 'desktop');
-                  }
-                }
-              }}
-            >
-              <div className="modal" style={{ maxWidth: 560, width: '92vw' }}>
-                <div className="modal-head">
-                  <div className="modal-head-left">
-                    <div className="modal-icon">
-                      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2">
-                        <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
-                      </svg>
-                    </div>
-                    <div>
-                      <div className="modal-title">{`文件传输 · ${activeSess.name}`}</div>
-                      <div className="modal-sub">支持双向传文件，也可直接拖拽文件到此窗口或远程画面上传</div>
-                    </div>
-                  </div>
-                  <button className="modal-close" type="button" onClick={closeFilesModal} aria-label="关闭">
-                    &times;
-                  </button>
-                </div>
-
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginBottom: 10 }}>
-                  <button className="btn btn-sm" type="button" onClick={() => loadRemoteDir('desktop')}>
-                    桌面
-                  </button>
-                  <button className="btn btn-sm" type="button" onClick={() => loadRemoteDir('downloads')}>
-                    下载
-                  </button>
-                  <button className="btn btn-sm" type="button" onClick={() => loadRemoteDir('home')}>
-                    主目录
-                  </button>
-                  {filesParent && (
-                    <button className="btn btn-sm" type="button" onClick={() => loadRemoteDir(filesParent)}>
-                      ↑ 上级目录
-                    </button>
-                  )}
-                  <button className="btn btn-sm" type="button" onClick={() => loadRemoteDir(filesDir || 'desktop')}>
-                    刷新
-                  </button>
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    multiple
-                    style={{ display: 'none' }}
-                    onChange={(e) => {
-                      const files = e.target.files ? Array.from(e.target.files) : [];
-                      if (files.length > 0) {
-                        sendFilesToActiveDir(files, filesDir || 'desktop');
-                      }
-                      e.target.value = '';
-                    }}
-                  />
-                  <button
-                    className="btn btn-sm btn-primary"
-                    type="button"
-                    disabled={!fileTransferReady}
-                    style={{ marginLeft: 'auto' }}
-                    onClick={() => fileInputRef.current?.click()}
-                  >
-                    上传文件到此目录
-                  </button>
-                </div>
-
-                <div
-                  className="mono"
-                  style={{
-                    fontSize: 11.5,
-                    color: 'var(--muted)',
-                    marginBottom: 8,
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  {`当前位置（${filesDirLabel}）：${filesDir}`}
-                </div>
-
-                {uploadStatus && (
-                  <div style={{ marginBottom: 10 }}>
-                    <div
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        gap: 8,
-                        fontSize: 12,
-                        marginBottom: 4,
-                      }}
-                    >
-                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {`正在上传${
-                          uploadStatus.total && uploadStatus.total > 1
-                            ? ` (${uploadStatus.index || 1}/${uploadStatus.total})`
-                            : ''
-                        }：${uploadStatus.name}`}
-                      </span>
-                      <span style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-                        <span>{`${uploadStatus.pct}%`}</span>
-                        <button
-                          className="btn btn-sm"
-                          type="button"
-                          onClick={() => frameCmd('sr-file-upload-cancel')}
-                        >
-                          取消
-                        </button>
-                      </span>
-                    </div>
-                    <div style={{ height: 5, borderRadius: 99, background: 'var(--line)', overflow: 'hidden' }}>
-                      <div
-                        style={{
-                          height: '100%',
-                          width: `${Math.min(100, Math.max(0, uploadStatus.pct))}%`,
-                          background: '#0EA5E9',
-                          transition: 'width 0.12s linear',
-                        }}
-                      />
-                    </div>
-                  </div>
-                )}
-
-                <div
-                  style={{
-                    maxHeight: 320,
-                    overflowY: 'auto',
-                    border: '1px solid var(--line)',
-                    borderRadius: 10,
-                    background: 'var(--bg-soft, transparent)',
-                  }}
-                >
-                  {filesLoading ? (
-                    <div style={{ padding: 24, textAlign: 'center', fontSize: 12.5, color: 'var(--muted)' }}>
-                      正在读取远端目录…
-                    </div>
-                  ) : filesErr ? (
-                    <div style={{ padding: 20, textAlign: 'center', fontSize: 12.5, color: 'var(--danger, #ef4444)' }}>
-                      {filesErr}
-                    </div>
-                  ) : filesEntries.length === 0 ? (
-                    <div style={{ padding: 24, textAlign: 'center', fontSize: 12.5, color: 'var(--muted)' }}>
-                      当前目录为空，可点击右上角按钮或直接拖文件到远程桌面上传
-                    </div>
-                  ) : (
-                    filesEntries.map((ent) => (
-                      <div
-                        key={ent.path}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 10,
-                          padding: '8px 12px',
-                          borderBottom: '1px solid var(--line)',
-                          fontSize: 12.5,
-                        }}
-                      >
-                        <span style={{ opacity: 0.78 }}>{ent.isDir ? '📁' : '📄'}</span>
-                        <span
-                          style={{
-                            flex: 1,
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
-                            cursor: ent.isDir ? 'pointer' : 'default',
-                            fontWeight: ent.isDir ? 500 : 400,
-                          }}
-                          onClick={() => {
-                            if (ent.isDir) loadRemoteDir(ent.path);
-                          }}
-                        >
-                          {ent.name}
-                        </span>
-                        <span className="mono" style={{ fontSize: 11.5, color: 'var(--muted)' }}>
-                          {ent.isDir ? '文件夹' : fmtFileBytes(ent.size)}
-                        </span>
-                        {ent.isDir ? (
-                          <button className="btn btn-sm" type="button" onClick={() => loadRemoteDir(ent.path)}>
-                            打开
-                          </button>
-                        ) : (
-                          <button
-                            className="btn btn-sm"
-                            type="button"
-                            onClick={() => {
-                              if (!frameCmd('sr-file-download', { path: ent.path, name: ent.name })) {
-                                onToast('远端下载通道未连接', true);
-                              }
-                            }}
-                          >
-                            下载
-                          </button>
-                        )}
-                      </div>
-                    ))
-                  )}
-                </div>
-
-                <div className="modal-foot">
-                  <button className="btn" type="button" onClick={closeFilesModal}>
-                    关闭
-                  </button>
-                </div>
-              </div>
-            </div>
+            <TransferWindow key={activeSess.id} sid={activeSess.id} name={activeSess.name}
+              frame={iframeRefs.current.get(activeSess.id)?.contentWindow || null}
+              origin={getFrameTargetOrigin(activeSess)} ready={fileTransferReady}
+              onClose={closeFilesModal} />
           )}
 
           {/* Lightweight Left-Cascading Control Center Menu */}
@@ -1939,7 +1622,7 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
                     className="rc-item"
                     type="button"
                     onMouseEnter={() => openSubMenu('')}
-                    onClick={() => openRemoteFilesModal('desktop')}
+                    onClick={() => openRemoteFilesModal()}
                   >
                     <span className="rc-left">
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">

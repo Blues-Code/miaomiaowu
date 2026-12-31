@@ -3,6 +3,7 @@ import { apiPost } from '../../shared/api';
 import { friendlyLink, friendlyOS, isDesktopPeer } from '../../shared/format';
 import type { AgentState, MeshPeer, PanelTab, RemoteDeskSessionInfo } from '../../shared/types';
 import { OsIcon } from '../components/Icons';
+import { isSelfRemoteTarget } from '../invite';
 import { SmartRealmFeatureLockCard, isRemoteAllowed, shortHostOfURL } from '../components/ProfileGate';
 
 interface RemotePageProps {
@@ -10,7 +11,7 @@ interface RemotePageProps {
   hostRemotePending: 'starting' | 'stopping' | null;
   connectingPeers: Record<string, boolean>;
   switchingProfile?: boolean;
-  findRemoteSession: (deviceId?: string, ip?: string, name?: string) => RemoteDeskSessionInfo | null;
+  findRemoteSession: (deviceId?: string, ip?: string) => RemoteDeskSessionInfo | null;
   onToggleHostRemote: () => void;
   onConnectPeer: (peer: MeshPeer) => void;
   onResumeRemote: (sessionId?: string) => void;
@@ -53,7 +54,7 @@ export function RemotePage({
   const s = state || {};
   const m = s.mesh || {};
   const r = s.remote || {};
-  const allPeers = (m.peers || []).filter((p) => !p.self);
+  const allPeers = (m.peers || []).filter((p) => !isSelfRemoteTarget(s, p));
   const peers = allPeers.filter(isDesktopPeer);
   const onlinePeers = peers.filter((p) => p.online);
 
@@ -492,7 +493,7 @@ export function RemotePage({
             const canControl = !!(p.online && p.deviceId);
             const key = p.deviceId || p.ip;
             const busy = !!connectingPeers[key];
-            const activeSess = findRemoteSession(p.deviceId, p.ip, p.name);
+            const activeSess = findRemoteSession(p.deviceId, p.ip);
             const metaParts = [friendlyOS(p.os)];
             if (p.online) {
               const lk = friendlyLink(p.linkType);

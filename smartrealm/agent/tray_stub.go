@@ -195,6 +195,7 @@ type trayCallbacks struct {
 	OnSetRemotePolicy     func(sameAccountNoCode *bool, rotatePolicy string) error
 	OnKickRemoteSessions  func() error
 	GetRemoteStatus       func() remoteAssistStatus
+	GetRemoteIdentity     func() (deviceID, meshIP string)
 	EnrichMeshPeers       func(peers []trayMeshPeer) []trayMeshPeer
 	OnConnectRemote       func(deviceID, meshIP, rawURL, deviceName, code string, allowLegacyHost, quiet bool) (embedURL string, needCode bool, err error)
 	OnCloseRemoteSession  func(deviceID string)

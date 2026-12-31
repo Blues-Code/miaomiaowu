@@ -36,6 +36,7 @@ type remoteAssistStatus struct {
 	Stopping          bool     `json:"stopping,omitempty"`
 	Downloading       bool     `json:"downloading"`
 	URL               string   `json:"url,omitempty"`
+	DeviceID          string   `json:"deviceId,omitempty"`
 	DeviceCode        string   `json:"deviceCode,omitempty"`
 	TempCode          string   `json:"tempCode,omitempty"`
 	TempRotatePolicy  string   `json:"tempRotatePolicy,omitempty"` // manual | onstart | hourly
@@ -373,6 +374,7 @@ func (r *RemoteManager) Status() remoteAssistStatus {
 		Stopping:          r.stopping,
 		Downloading:       false,
 		URL:               r.remoteURL,
+		DeviceID:          r.cfg.DeviceID,
 		DeviceCode:        formatDeviceCode(r.cfg.DeviceID),
 		TempCode:          r.tempCode,
 		TempRotatePolicy:  r.effectiveRotatePolicyLocked(),

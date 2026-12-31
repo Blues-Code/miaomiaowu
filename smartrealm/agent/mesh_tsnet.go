@@ -864,6 +864,10 @@ func (m *MeshManager) PrepareEmbedRemoteURL(ctx context.Context, rawURL, code st
 	if err != nil || parsed.Host == "" {
 		return "", false, errors.New("无效的远程协助地址")
 	}
+	// 唤醒后重新获得的地址也必须在探测端口前检查。
+	if isSelfRemoteHost(parsed.Hostname(), m.SelfIP()) {
+		return "", false, errRemoteSelf
+	}
 	var sa *sameAccountAuthSpec
 	if len(sameAccount) > 0 {
 		sa = sameAccount[0]

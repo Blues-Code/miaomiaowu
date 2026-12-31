@@ -261,6 +261,7 @@ type trayCallbacks struct {
 	OnSetRemotePolicy     func(sameAccountNoCode *bool, rotatePolicy string) error
 	OnKickRemoteSessions  func() error
 	GetRemoteStatus       func() remoteAssistStatus
+	GetRemoteIdentity     func() (deviceID, meshIP string)
 	EnrichMeshPeers       func(peers []trayMeshPeer) []trayMeshPeer
 	OnConnectRemote       func(deviceID, meshIP, rawURL, deviceName, code string, allowLegacyHost, quiet bool) (embedURL string, needCode bool, err error)
 	OnCloseRemoteSession  func(deviceID string)
@@ -326,6 +327,36 @@ func getRemoteDeskSnapshot() (int64, string, []remoteDeskSession) {
 	return remoteDeskSeq, remoteDeskActiveID, cp
 }
 
+// Local paths stay on the panel origin. The viewer frame never gets panel credentials.
+func localTransferHandler(checkTok func(*http.Request) bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		sid := r.Header.Get("X-SR-Transfer-Session")
+		if sid == "" || !checkTok(r) || !isSameOriginMutatingRequest(r) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		_, _, sessions := getRemoteDeskSnapshot()
+		for _, session := range sessions {
+			if session.ID != sid || session.EmbedURL == "" {
+				continue
+			}
+			switch r.URL.Path {
+			case "/api/local-files/list":
+				serveTransferList(w, r)
+			case "/api/local-files/download":
+				serveTransferDownload(w, r)
+			case "/api/local-files/upload":
+				serveTransferUpload(w, r)
+			default:
+				http.NotFound(w, r)
+			}
+			return
+		}
+		writeRemoteJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "远程会话已结束"})
+	}
+}
+
 func upsertRemoteDeskSession(deviceID, ip, name, embedURL string) remoteDeskSession {
 	remoteDeskMu.Lock()
 	defer remoteDeskMu.Unlock()
@@ -341,7 +372,18 @@ func upsertRemoteDeskSession(deviceID, ip, name, embedURL string) remoteDeskSess
 	}
 	for i := range remoteDeskList {
 		s := &remoteDeskList[i]
-		if (deviceID != "" && s.DeviceID == deviceID) || (ip != "" && s.IP == ip) || (s.Name == label) {
+		// Device names are not unique. Never let a recycled IP override a known identity.
+		match := ip != "" && s.IP == ip
+		if deviceID != "" && s.DeviceID != "" {
+			match = compactRemoteID(s.DeviceID) == compactRemoteID(deviceID)
+		}
+		if match {
+			if s.DeviceID == "" {
+				s.DeviceID = deviceID
+			}
+			if ip != "" {
+				s.IP = ip
+			}
 			if embedURL != "" {
 				s.EmbedURL = embedURL
 			}
@@ -2124,6 +2166,8 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		return r.URL.Query().Get("t") == tok
 	}
 
+	mux.HandleFunc("/api/local-files/", localTransferHandler(checkTok))
+
 	mux.HandleFunc("/favicon.ico", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "image/x-icon")
 		w.Header().Set("Cache-Control", "public, max-age=86400")
@@ -2237,12 +2281,22 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			return
 		}
 		seq, activeID, list := getRemoteDeskSnapshot()
+		// The standalone viewer does not poll /api/state. Return only the identity
+		// needed to check reconnects, without probing permissions or fetching peers.
+		var selfID, selfIP string
+		if cb.GetRemoteIdentity != nil {
+			selfID, selfIP = cb.GetRemoteIdentity()
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"seq":      seq,
 			"activeId": activeID,
 			"sessions": list,
+			"self": map[string]any{
+				"remote": map[string]string{"deviceId": selfID, "deviceCode": formatDeviceCode(selfID)},
+				"mesh":   map[string]string{"selfIP": selfIP},
+			},
 		})
 	})
 

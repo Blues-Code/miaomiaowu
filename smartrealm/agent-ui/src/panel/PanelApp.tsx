@@ -39,6 +39,7 @@ import { Topbar } from './components/Topbar';
 import { CoreUpdateModal } from './components/CoreUpdateModal';
 import { UpdateModal } from './components/UpdateModal';
 import { newestStamp, unseenErrors } from './pages/logSeen';
+import { sameRemoteDevice, isSelfRemoteTarget, SELF_REMOTE_MESSAGE } from './invite';
 import { type LogFilterGroup, type LogSubTab, LogsPage } from './pages/LogsPage';
 import { MeshPage } from './pages/MeshPage';
 import { NodesPage } from './pages/NodesPage';
@@ -610,18 +611,11 @@ export function PanelApp() {
   );
 
   const findRemoteSession = useCallback(
-    (deviceId?: string, ip?: string, name?: string): RemoteDeskSessionInfo | null => {
+    (deviceId?: string, ip?: string): RemoteDeskSessionInfo | null => {
       const pool = isRemoteWindowMode
         ? localRemoteSessions
         : state?.remoteSessions || localRemoteSessions;
-      return (
-        pool.find(
-          (s) =>
-            (deviceId && s.deviceId && s.deviceId === deviceId) ||
-            (ip && s.ip && s.ip === ip) ||
-            (name && s.name === name),
-        ) || null
-      );
+      return pool.find(s => sameRemoteDevice(s, deviceId, ip)) || null;
     },
     [localRemoteSessions, state?.remoteSessions],
   );
@@ -668,12 +662,16 @@ export function PanelApp() {
 
   const connectPeer = useCallback(
     async (peer: MeshPeer) => {
+      if (isSelfRemoteTarget(stateRef.current, peer)) {
+        showToast(SELF_REMOTE_MESSAGE, true);
+        return;
+      }
       const deviceId = peer.deviceId || '';
       const ip = peer.ip || '';
       const url = peer.remoteUrl || '';
       const name = peer.name || ip || deviceId;
 
-      const existing = findRemoteSession(deviceId, ip, name);
+      const existing = findRemoteSession(deviceId, ip);
       if (existing) {
         resumeRemote(existing.id);
         return;
@@ -698,7 +696,7 @@ export function PanelApp() {
           code: '',
         });
         if (data.needCode) {
-          setVerifyPeer({ deviceId, ip, url, name });
+          setVerifyPeer({ deviceId, ip, url: deviceId ? '' : url, name });
         } else {
           handleRemoteConnected(data, { deviceId, ip, name });
         }
@@ -1325,6 +1323,7 @@ export function PanelApp() {
       />
 
       <ConnectModal
+        state={state}
         open={connectModalOpen}
         onClose={() => setConnectModalOpen(false)}
         onConnected={handleRemoteConnected}
@@ -1332,6 +1331,7 @@ export function PanelApp() {
       />
 
       <VerifyCodeModal
+        state={state}
         peer={verifyPeer}
         onClose={() => setVerifyPeer(null)}
         onConnected={handleRemoteConnected}
@@ -1416,6 +1416,7 @@ export function PanelApp() {
 
       <RemoteStageOverlay
         ref={stageRef}
+        state={state}
         open={stageOpen}
         uiVisible={uiVisible}
         onOpenChange={setStageOpen}

@@ -26,6 +26,7 @@ const (
 var remoteUploadSem = make(chan struct{}, maxConcurrentFileUploads)
 
 type remoteFileEntry struct {
+	Icon    string `json:"icon,omitempty"`
 	Name    string `json:"name"`
 	Path    string `json:"path"`
 	IsDir   bool   `json:"isDir"`
@@ -365,6 +366,10 @@ func encodeRFC5987Value(s string) string {
 // commitUploadedTempFile atomically publishes tmpPath to an unused filename inside destDir without overwriting
 // any existing file even under concurrent uploads (uses os.Link + fallback O_CREATE|O_EXCL copy).
 func commitUploadedTempFile(tmpPath, destDir, safeName string) (string, string, error) {
+	// On NTFS, a hard link shares the hidden flag of the upload temporary file.
+	if err := setRemoteTempHidden(tmpPath, false); err != nil {
+		return "", "", err
+	}
 	ext := filepath.Ext(safeName)
 	stem := strings.TrimSuffix(safeName, ext)
 
@@ -448,6 +453,10 @@ func (h *nativeRemoteHost) handleFileUpload(w http.ResponseWriter, r *http.Reque
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
+	serveTransferUpload(w, r)
+}
+
+func serveTransferUpload(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
@@ -528,7 +537,7 @@ func (h *nativeRemoteHost) handleFileUpload(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	tmpPath := tmpFile.Name()
-	hideRemoteTempFile(tmpPath)
+	_ = setRemoteTempHidden(tmpPath, true)
 	cleanupTmp := true
 	defer func() {
 		if cleanupTmp {
@@ -551,6 +560,9 @@ func (h *nativeRemoteHost) handleFileUpload(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	if r.Context().Err() != nil {
+		return
+	}
 	destPath, finalName, err := commitUploadedTempFile(tmpPath, destDir, safeName)
 	if err != nil {
 		writeRemoteJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "保存文件失败：" + err.Error()})
@@ -574,6 +586,10 @@ func (h *nativeRemoteHost) handleFileList(w http.ResponseWriter, r *http.Request
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
+	serveTransferList(w, r)
+}
+
+func serveTransferList(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
@@ -638,10 +654,29 @@ func (h *nativeRemoteHost) handleFileList(w http.ResponseWriter, r *http.Request
 		}
 		return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
 	})
-	if len(entries) > maxRemoteListEntries {
+	truncated := len(entries) > maxRemoteListEntries
+	if truncated {
 		entries = entries[:maxRemoteListEntries]
 	}
 
+	// Bound native icon work per page. Never follow a link to extract an icon.
+	remaining := 16
+	for i := range entries {
+		if remaining == 0 || r.Context().Err() != nil {
+			break
+		}
+		entry := &entries[i]
+		ext := strings.ToLower(filepath.Ext(entry.Name))
+		if !(ext == ".exe" && !entry.IsDir || ext == ".app" && entry.IsDir) {
+			continue
+		}
+		st, err := os.Lstat(entry.Path)
+		if err != nil || !(st.Mode().IsRegular() || st.IsDir()) {
+			continue
+		}
+		remaining--
+		entry.Icon = nativeFileIcon(entry.Path)
+	}
 	parent := ""
 	p := filepath.Dir(dirPath)
 	if p != dirPath {
@@ -659,6 +694,7 @@ func (h *nativeRemoteHost) handleFileList(w http.ResponseWriter, r *http.Request
 		"downloads": downloads,
 		"parent":    parent,
 		"entries":   entries,
+		"truncated": truncated,
 	})
 }
 
@@ -667,6 +703,10 @@ func (h *nativeRemoteHost) handleFileDownload(w http.ResponseWriter, r *http.Req
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
+	serveTransferDownload(w, r)
+}
+
+func serveTransferDownload(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return

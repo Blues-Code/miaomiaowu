@@ -3788,6 +3788,9 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 				meshMgr.CloseViewerBridge(key)
 			}
 		},
+		GetRemoteIdentity: func() (string, string) {
+			return remoteMgr.DeviceID(), meshMgr.SelfIP()
+		},
 		GetRemoteStatus: func() remoteAssistStatus {
 			st := remoteMgr.Status()
 			st.PublicReady, st.PublicLastError = pubRemoteMgr.PublicReady()
@@ -4066,6 +4069,10 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			return out
 		},
 		OnConnectRemote: func(deviceID, meshIP, rawURL, deviceName, code string, allowLegacyHost, quiet bool) (string, bool, error) {
+			selfID := remoteMgr.DeviceID()
+			if isSelfRemoteTarget(selfID, meshMgr.SelfIP(), deviceID, meshIP, rawURL) {
+				return "", false, errRemoteSelf
+			}
 			if allowed, _, why := coreMgr.RemoteServiceAllowed(); !allowed {
 				return "", false, errors.New(why)
 			}
@@ -4078,11 +4085,14 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			// 1. Always check fresh same-account peer metadata (matches by DeviceID prefix OR Mesh IP)
 			// so stale UI remoteUrl or legacy 127.0.0.1 URLs can NEVER hijack the connection.
 			inAccountPeer := false
-			normDid := strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(did, " ", ""), "-", ""))
+			normDid := compactRemoteID(did)
 			if normDid != "" || ip != "" {
 				for _, sp := range fetchPeersRemote(true) {
-					spNorm := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(sp.DeviceID), "-", ""))
-					matched := (normDid != "" && strings.HasPrefix(spNorm, normDid)) || (ip != "" && sp.MeshIP == ip)
+					spNorm := compactRemoteID(sp.DeviceID)
+					matched := ip != "" && sp.MeshIP == ip
+					if normDid != "" && spNorm != "" {
+						matched = strings.HasPrefix(spNorm, normDid)
+					}
 					if matched {
 						inAccountPeer = true
 						did = sp.DeviceID
@@ -4104,6 +4114,10 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			}
 			// Never allow connecting to local 127.0.0.1/localhost via a stale remoteUrl
 			targetURL = sanitizePeerRemoteURL(targetURL, ip)
+			// 刷新后的设备、地址可能和列表快照不同，必须在免密查询或唤醒前再次判断。
+			if isSelfRemoteTarget(selfID, meshMgr.SelfIP(), did, ip, targetURL) {
+				return "", false, errRemoteSelf
+			}
 
 			var sameAcctAuth *sameAccountAuthSpec
 			if inAccountPeer {
@@ -4178,9 +4192,9 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 						return embedURL, false, nil
 					}
 					// If verification code itself was wrong/locked, surface immediately without switching transport
-					if needCode {
+					if needCode || errors.Is(merr, errRemoteSelf) {
 						trayTaskFinish(tid, detail, merr)
-						return "", true, merr
+						return "", needCode, merr
 					}
 					log.Printf("remote: mesh direct to %s failed (%v) — falling back to standalone public WebRTC P2P/Relay", detail, merr)
 				}
@@ -4203,6 +4217,10 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 				return "", false, err
 			}
 
+			if pubTarget == pubRemoteMgr.deviceCode {
+				trayTaskFinish(tid, detail, errRemoteSelf)
+				return "", false, errRemoteSelf
+			}
 			// If same-account peer hasn't started remote yet, send a best-effort wake-up first
 			wokePeer := false
 			if inAccountPeer && did != "" && !quiet {
