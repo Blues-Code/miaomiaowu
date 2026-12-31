@@ -49,6 +49,7 @@ func TestSelfHostedExitKillSwitchWithRealMihomo(t *testing.T) {
 			t.Fatal("内核没有启动")
 		}
 	}
+	waitProxyListening(t, cm.proxyPort)
 	cm.mu.Lock()
 	cm.running, cm.lastStartAt = true, time.Now().Add(-time.Minute)
 	cm.mu.Unlock()
@@ -73,6 +74,18 @@ func TestSelfHostedExitKillSwitchWithRealMihomo(t *testing.T) {
 		t.Fatal("还没有基准时断线，不应断开也不应记下")
 	}
 	home.down.Store(false)
+	// 上一步断线时发出的请求可能还在途中，恢复后的第一次探测偶尔会撞上它（得到 502）。
+	// 生产里探测每隔几秒重试一次，没有基准时失败不熔断；这里同样给几次机会，直到记下基准。
+	for i := 0; i < 5; i++ {
+		cm.mu.Lock()
+		learned := cm.cfg.effectiveExpectedExit() != ""
+		cm.mu.Unlock()
+		if learned {
+			break
+		}
+		cm.TriggerExitGuardProbe(ctx)
+		time.Sleep(300 * time.Millisecond)
+	}
 	check("首次连通后记下", false, "203.0.113.9")
 	if disk, err := loadConfig(cfgPath); err != nil || disk.SelfExitIP != "203.0.113.9" {
 		t.Fatalf("没有存盘：%v %+v", err, disk)

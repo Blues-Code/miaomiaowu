@@ -278,6 +278,19 @@ func startFakeExitNode(t *testing.T, ip string) *fakeExitNode {
 	return n
 }
 
+// waitProxyListening 等内核的代理监听端口真的能连上。控制接口先于代理端口就绪，
+// 只等控制接口就开始探测，会偶发 "proxyconnect ... connection refused"。
+func waitProxyListening(t *testing.T, port int) {
+	t.Helper()
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		if c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 200*time.Millisecond); err == nil {
+			_ = c.Close()
+			return
+		}
+	}
+	t.Fatalf("代理端口 %d 一直没有开始监听", port)
+}
+
 func freePort(t *testing.T) int {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -329,6 +342,7 @@ rules:
 			t.Fatal("内核没有启动")
 		}
 	}
+	waitProxyListening(t, cm.proxyPort)
 	cm.mu.Lock()
 	cm.running = true
 	cm.lastStartAt = time.Now().Add(-time.Minute)

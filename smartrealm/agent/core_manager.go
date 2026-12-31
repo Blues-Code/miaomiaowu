@@ -134,6 +134,7 @@ type CoreManager struct {
 	exitGuardLastAt  int64
 	exitGuardProbeMs int
 	exitOutage       exitOutage
+	exitRefreshAt    time.Time // 上次因检测失败让线路组重新测速的时刻
 	lastProbeLogAt       time.Time
 	rulesLoggedOnce      bool
 	secEvents            []securityEventItem
@@ -3026,7 +3027,15 @@ func (m *CoreManager) triggerExitGuardProbe(ctx context.Context, manual bool) (s
 	blocked := m.exitGuardBlocked
 	m.exitGuardLastAt = now.Unix()
 	m.exitGuardProbeMs = probeMs
+	refresh := exitRefreshDue(outage.fails, m.exitRefreshAt, now)
+	if refresh {
+		m.exitRefreshAt = now
+	}
 	m.mu.Unlock()
+	if refresh {
+		// 先换线再判断：下一轮检测（8 秒后）就能走到新线路上。放后台做，不拖慢这一轮的熔断判定。
+		go m.refreshExitGroup(ctx, probePath)
+	}
 	if !blocked && !manual { // 熔断期间每 8 秒测一次，不必每次都写；手动检测下面另有记录
 		log.Printf("exit-guard: 经 %s 检测出口失败（连续 %d 次）：%v", probePath, outage.fails, err)
 	}

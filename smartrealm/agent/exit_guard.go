@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -25,7 +27,42 @@ const (
 	exitGuardMinOutage = 30 * time.Second
 	// 内核刚启动时节点还没测完；Windows 的 TUN 网卡还要十几秒才就绪，这段时间的失败不算。
 	exitGuardStartGrace = 25 * time.Second
+
+	// 检测失败后让出口所在的整组线路重新测速，慢的线路会被换掉。
+	// 线路组平时一分钟才测一次，前面某个中转节点突然断掉时，流量会一直往坏节点上撞，
+	// 等不到下一轮测速就先熔断了。两次重测之间至少隔这么久，避免故障期间反复打满线路。
+	exitRefreshMinGap  = 10 * time.Second
+	exitRefreshTimeout = 4 * time.Second
 )
+
+// exitRefreshDue 判断这次检测失败后要不要让线路组重新测速。
+// fails 是连续失败次数（内核刚启动的宽限期内会被清零，所以不会在那段时间触发）；
+// 熔断期间也继续重测：线路换好后才能尽早通过检测、自动放行。
+func exitRefreshDue(fails int, last, now time.Time) bool {
+	return fails >= 1 && now.Sub(last) >= exitRefreshMinGap
+}
+
+// exitGroupDelayPath 是内核“整组测速”接口的路径。对自动选线的组，它会清掉固定选择并重新挑最快的一条。
+func exitGroupDelayPath(group string) string {
+	return "/group/" + url.PathEscape(group) + "/delay?url=" + url.QueryEscape("https://www.gstatic.com/generate_204") +
+		"&timeout=" + strconv.Itoa(int(exitRefreshTimeout/time.Millisecond))
+}
+
+// refreshExitGroup 让出口所在的线路组重新测速并换线。失败只记日志：它只是帮忙加速恢复，不影响熔断判定。
+func (m *CoreManager) refreshExitGroup(ctx context.Context, group string) {
+	m.mu.Lock()
+	secret := m.secret
+	m.mu.Unlock()
+	if _, _, err := clashRequest(ctx, m.controllerBaseURL(), secret, http.MethodGet, exitGroupDelayPath(group), nil, exitRefreshTimeout+3*time.Second); err != nil {
+		log.Printf("exit-guard: 线路组 %s 重新测速失败：%v", group, err)
+		return
+	}
+	m.refreshActiveExitNode(ctx)
+	m.mu.Lock()
+	node := m.activeExitNode
+	m.mu.Unlock()
+	log.Printf("exit-guard: 检测失败，已让线路组 %s 重新测速，当前线路 %s", group, node)
+}
 
 // exitOutage 记录一段连续的“连不上”。
 type exitOutage struct {
