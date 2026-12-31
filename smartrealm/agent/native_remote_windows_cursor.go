@@ -92,6 +92,20 @@ type winCapturePerf struct {
 	frames, packets int
 	convert, encode time.Duration
 	slowest         time.Duration
+	// 下面几项把一帧剩余的时间拆开。updates 远大于 frames 说明是我们取慢了；
+	// 两者接近则是屏幕内容本来就只更新这么快，不该去调采集。
+	wait, copy, send, pace time.Duration
+	updates                int
+}
+
+// capture 记录一次取帧；没有新画面的空等也计入 wait，这样各项相加约等于统计窗口。
+func (p *winCapturePerf) capture(c *winDXGICapturer) {
+	if p.since.IsZero() {
+		return // 窗口从第一次编码开始，之前的静止等待不计
+	}
+	p.wait += c.lastWait
+	p.copy += c.lastCopy
+	p.updates += c.lastUpdates
 }
 
 func (p *winCapturePerf) add(convert, encode time.Duration, packets int) {
@@ -110,8 +124,10 @@ func (p *winCapturePerf) report(enc *winMFH264Encoder, w, h int) {
 		return
 	}
 	n := time.Duration(p.frames)
-	log.Printf("native-remote: perf %dx%d hevc=%v hw=%v frames=%d packets=%d in %s convert=%s encode=%s slowest=%s",
+	log.Printf("native-remote: perf %dx%d hevc=%v hw=%v frames=%d packets=%d in %s convert=%s encode=%s slowest=%s | wait=%s copy=%s send=%s pace=%s updates=%d",
 		w, h, enc.isHEVC, enc.isHardware, p.frames, p.packets, time.Since(p.since).Round(time.Second),
-		(p.convert / n).Round(100*time.Microsecond), (p.encode / n).Round(100*time.Microsecond), p.slowest.Round(time.Millisecond))
+		(p.convert / n).Round(100*time.Microsecond), (p.encode / n).Round(100*time.Microsecond), p.slowest.Round(time.Millisecond),
+		(p.wait / n).Round(100*time.Microsecond), (p.copy / n).Round(100*time.Microsecond),
+		(p.send / n).Round(100*time.Microsecond), (p.pace / n).Round(100*time.Microsecond), p.updates)
 	*p = winCapturePerf{}
 }

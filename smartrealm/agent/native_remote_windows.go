@@ -879,6 +879,7 @@ func (d *winRemoteDriver) captureLoop(stopCh <-chan struct{}, doneCh chan struct
 				timeoutMs = 8
 			}
 			bgra, st, dw, dh, chg, lost, aerr := dxgiCap.AcquireFrame(timeoutMs)
+			perf.capture(dxgiCap)
 			if lost || aerr != nil {
 				cleanupDXGI()
 				dxgiRetryAt = time.Now().Add(1 * time.Second)
@@ -1159,6 +1160,7 @@ func (d *winRemoteDriver) captureLoop(stopCh <-chan struct{}, doneCh chan struct
 						if mfEnc != nil && mfEnc.isHEVC {
 							codecByte = remoteCodecH265
 						}
+						sendStart := time.Now()
 						for i, pkt := range pkts {
 							onFrame(nativeFrame{
 								Codec:       codecByte,
@@ -1169,8 +1171,11 @@ func (d *winRemoteDriver) captureLoop(stopCh <-chan struct{}, doneCh chan struct
 								Data:        pkt,
 							})
 						}
+						perf.send += time.Since(sendStart)
 					}
+					paceStart := time.Now()
 					sleepFrame(frameStart, encFPS, stopCh)
+					perf.pace += time.Since(paceStart)
 					continue
 				}
 			}

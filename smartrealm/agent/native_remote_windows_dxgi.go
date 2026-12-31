@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -157,6 +158,11 @@ type d3d11MappedSubresource struct {
 }
 
 type winDXGICapturer struct {
+	// 最近一次 AcquireFrame 的耗时拆分，供性能日志判断帧率卡在哪一步。
+	lastWait    time.Duration // 等系统给出新画面
+	lastCopy    time.Duration // 从显卡搬到内存
+	lastUpdates int           // 期间屏幕合成了几次
+
 	device     uintptr
 	ctx        uintptr
 	dupl       uintptr
@@ -351,7 +357,13 @@ func (c *winDXGICapturer) AcquireFrame(timeoutMs uint32) (bgra []byte, stride, w
 	}
 	var fi dxgiOutduplFrameInfo
 	var desktopRes uintptr
+	c.lastWait, c.lastCopy, c.lastUpdates = 0, 0, 0
+	waitStart := time.Now()
 	hr := comCall(c.dupl, 8, uintptr(timeoutMs), uintptr(unsafe.Pointer(&fi)), uintptr(unsafe.Pointer(&desktopRes))) // AcquireNextFrame
+	copyStart := time.Now()
+	c.lastWait = copyStart.Sub(waitStart)
+	// 其余部分（显卡拷贝、映射、搬到内存）全算作取画面耗时；用 defer 是因为后面有多个返回点。
+	defer func() { c.lastCopy = time.Since(copyStart) }()
 	switch uint32(hr) {
 	case dxgiErrWaitTimeout:
 		return nil, 0, c.width, c.height, false, false, nil
@@ -365,6 +377,9 @@ func (c *winDXGICapturer) AcquireFrame(timeoutMs uint32) (bgra []byte, stride, w
 		comRelease(&desktopRes)
 		comCall(c.dupl, 14) // IDXGIOutputDuplication::ReleaseFrame
 	}()
+
+	// 系统自上次取帧以来合成的次数：大于 1 说明屏幕更新得比我们取得快，中间的画面丢了。
+	c.lastUpdates = int(fi.AccumulatedFrames)
 
 	// Update cached hardware pointer position & shape if changed
 	mouseChanged, pointerChanged := false, false
