@@ -24,7 +24,7 @@ const modes = [
 function PermissionChoices({ value, change }: { value: Permissions; change: (next: Permissions) => void }) {
   return (
     <>
-      <div className="rs-options">
+      <div className="rs-options rs-permissions">
         {permissions.map(([key, label]) => (
           <label key={key}>
             <input type="checkbox" checked={value[key]} onChange={e => change({ ...value, [key]: e.target.checked })} />
@@ -32,7 +32,7 @@ function PermissionChoices({ value, change }: { value: Permissions; change: (nex
           </label>
         ))}
       </div>
-      {value.input && <p className="rs-warning">键鼠操作等同于使用本机桌面账号，包括打开终端、读写文件和关机。</p>}
+      {value.input && <p className="rs-warning">允许键鼠操作后，对方可以打开终端、读写文件或关机。</p>}
     </>
   );
 }
@@ -77,14 +77,13 @@ function PolicyEditor({ security: s, busy, localOnly, onToast, onRefresh }: Poli
       {needsSetup && <p className="rs-warning">请先在「可信设备」模式信任至少一台设备，并启用永久安全密码。</p>}
       {mode !== 'assist' && (
         <>
-          <b>可信设备权限上限</b>
-          <p className="rs-note">未勾选时只能看屏幕。自动连接时，仅保留首次授权且此处勾选的权限。</p>
+          <div className="rs-heading"><b>可信设备权限上限</b><span className="rs-note">自动连接只开放首次授权且此处开启的权限。</span></div>
           <PermissionChoices value={perms} change={setPerms} />
         </>
       )}
-      <div className="rs-options">
+      <div className="rs-options rs-safety">
         <label><input type="checkbox" disabled={!s.privacySupported} checked={privacy}
-          onChange={e => setPrivacy(e.target.checked)} />本机隐私黑屏{!s.privacySupported && '（系统不支持）'}</label>
+          onChange={e => setPrivacy(e.target.checked)} />本机隐私黑屏{!s.privacySupported && ' · 当前不可用'}</label>
         <label><input type="checkbox" disabled={unattended} checked={lock || unattended}
           onChange={e => setLock(e.target.checked)} />断开后锁屏</label>
       </div>
@@ -164,17 +163,36 @@ export function Approval({ request, onRefresh, panic }: { request: Pending; onRe
     }
   }
   const seconds = Math.max(0, Math.ceil((request.expires - now) / 1000));
+  const selected = permissions.filter(([key]) => perms[key]);
+  const allowLabel = !selected.length ? '允许查看' : perms.input ? '允许控制' : '允许连接';
   if (!seconds) return null;
   return (
     <dialog ref={dialog} className="rs-dialog" aria-labelledby="rs-title"
       onCancel={e => { e.preventDefault(); void decide(false); }}>
       <div className="rs-editor">
-        <h2 id="rs-title">允许对方查看本机屏幕？</h2>
-        <p className="rs-record"><b>{request.peer}</b><br />{request.method}</p>
-        <p>仅在认识对方且确认发起过协助时允许。默认仅可查看屏幕。</p>
+        <div className="rs-row">
+          <h2 id="rs-title">远程协助请求</h2>
+          <span className="rs-timer">
+            <svg viewBox="0 0 20 20" aria-hidden="true">
+              <circle cx="10" cy="10" r="8" opacity=".18" />
+              <circle cx="10" cy="10" r="8" pathLength="60" strokeDasharray={`${seconds} 60`} />
+            </svg>
+            {seconds} 秒后自动拒绝
+          </span>
+        </div>
+        <div className="rs-peer">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="2" y="4" width="20" height="13" rx="3" /><path d="M12 17v4m-4 0h8" />
+          </svg>
+          <div><strong>{request.peer}</strong><p className="rs-note">{request.method}</p></div>
+        </div>
+        <p>对方请求查看本机屏幕。若不认识这台设备，请拒绝。</p>
+        <div className="rs-heading"><b>额外权限</b>
+          <span className="rs-note">{selected.length ? `已选 ${selected.length} 项` : '仅查看屏幕'}</span>
+        </div>
         <PermissionChoices value={perms} change={setPerms} />
         {request.canTrust && (
-          <div className="rs-options">
+          <div className="rs-options rs-duration">
             {([['once', '仅本次'], ['day', '信任 24 小时'], ['always', '始终信任']] as const).map(([key, label]) => (
               <label key={key}><input type="radio" name="trust" checked={key === duration}
                 onChange={() => setDuration(key)} />{label}</label>
@@ -187,7 +205,7 @@ export function Approval({ request, onRefresh, panic }: { request: Pending; onRe
           <button type="button" className="btn btn-danger-soft" onClick={panic}>紧急禁止被控</button>
           <button type="button" className="btn" disabled={busy} onClick={() => decide(false)}>拒绝</button>
           <button type="button" className="btn btn-primary" disabled={busy} onClick={() => decide(true)}>
-            允许 · {seconds} 秒后失效
+            {duration !== 'once' && '信任并'}{allowLabel}
           </button>
         </div>
       </div>

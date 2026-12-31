@@ -19,6 +19,9 @@ describe('本机远程授权', () => {
     const html = renderToStaticMarkup(<RemoteGuard {...props} security={{ ...security, pending: request }} />);
     expect(html.match(/type="checkbox"/g)).toHaveLength(5);
     expect(html).not.toContain('checked');
+    expect(html).toContain('允许查看');
+    expect(html).toContain('秒后自动拒绝');
+    expect(html).not.toContain('允许控制');
     expect(html).not.toContain('始终信任');
     expect(html).not.toContain('本机正在被控');
   });
