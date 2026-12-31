@@ -236,6 +236,8 @@ export interface ProxyConflictReport {
 export interface CoreDataStatus {
   /** 当前数据的版本：签名清单里 GeoSite 文件哈希的前 8 位（上游没有发布版本号）。 */
   version?: string;
+  /** Country.mmdb 在签名清单中的独立版本。 */
+  geoIPVersion?: string;
   /** 本机换上这份数据的时间（秒）。 */
   updatedAt?: number;
   /** 新数据已下载并校验好，等着换上。 */

@@ -747,12 +747,12 @@
     margin-top: 4px; font-size: 11.5px; line-height: 1.45; color: var(--text-2);
     white-space: pre-line; word-break: break-word;
   }
-  /* 总览「运行环境与更新」：行高与右侧「接管模式」的开关行一致，两张卡片才能等高 */
-  .env-card { min-width: 0; } /* 网格默认按内容撑宽，长路径或长报错会把右侧卡片挤窄 */
+  /* 总览「运行环境与更新」 */
+  .env-card { min-width: 0; flex-shrink: 0; }
   .env-rows { display: flex; flex-direction: column; }
   .env-row {
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
-    padding: 7px 0; border-top: 1px solid var(--border);
+    padding: 11px 0; border-top: 1px solid var(--border);
   }
   .env-row:first-child { border-top: none; padding-top: 0; }
   .env-row:last-child { padding-bottom: 0; }
@@ -760,7 +760,7 @@
   .env-row-title { font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .env-row-sub { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--text-2); min-width: 0; }
   .env-row-text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .env-row-sub.problem .env-row-text, .env-short .problem { color: var(--red); }
+  .env-row-sub.problem .env-row-text { color: var(--red); }
   .env-row-ok { font-size: 11.5px; font-weight: 600; color: var(--green); white-space: nowrap; flex-shrink: 0; }
   .env-row-link {
     border: none; background: transparent; padding: 0; font-size: 11.5px; font-weight: 600;
@@ -771,12 +771,13 @@
   .env-row-link.danger { color: var(--red); }
   .env-row-bar { height: 5px; margin: 5px 0 6px; border-radius: 99px; background: var(--border-strong); overflow: hidden; }
   .env-row-bar i { display: block; height: 100%; border-radius: 99px; background: var(--accent); transition: width 0.2s ease; }
-  .env-card .env-conflict-list { gap: 6px; }
+  .env-card .env-conflict-list { gap: 6px; margin-bottom: 12px; }
   .env-card .env-conflict-row { padding: 5px 10px; }
   .env-card .env-conflict-extra { flex-wrap: nowrap; }
   .env-extra-text { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .env-short { display: flex; flex-wrap: wrap; gap: 2px 12px; font-size: 11.5px; color: var(--text-2); }
-  .env-short .env-row-link { margin-left: 6px; }
+  .env-compare { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin-top: 3px; font-size: 12px; color: var(--text-2); }
+  .env-compare-note { display: block; margin-top: 4px; }
+  .env-sheet .env-row-text { white-space: normal; overflow-wrap: anywhere; }
   .upd-notes-empty { font-size: 12px; color: var(--text-2); }
   .rt-domestic-switch { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
   .env-conflict-list {

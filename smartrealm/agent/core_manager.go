@@ -190,20 +190,20 @@ func (m *CoreManager) activeMonitorEndpoint() (baseURL, secret string, isBuiltin
 		return "", "", false
 	}
 	m.mu.Lock()
-	running := m.running
-	cURL := m.ctrlURL
-	cSec := m.secret
-	extURL := m.extClashURL
-	extSec := m.extClashSecret
-	m.mu.Unlock()
-	if running {
+	defer m.mu.Unlock()
+	return m.activeMonitorEndpointLocked()
+}
+
+func (m *CoreManager) activeMonitorEndpointLocked() (baseURL, secret string, isBuiltin bool) {
+	if m.running {
+		cURL := m.ctrlURL
 		if cURL == "" {
 			cURL = managedControllerURL
 		}
-		return strings.TrimRight(cURL, "/"), cSec, true
+		return strings.TrimRight(cURL, "/"), m.secret, true
 	}
-	if extURL != "" {
-		return extURL, extSec, false
+	if m.extClashURL != "" {
+		return m.extClashURL, m.extClashSecret, false
 	}
 	return "", "", false
 }

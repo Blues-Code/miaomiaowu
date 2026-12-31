@@ -598,3 +598,40 @@ func TestSubRevisionRetry(t *testing.T) {
 		t.Fatal("a newer revision does not have to wait")
 	}
 }
+
+func TestGeoCheckStagesWithoutApplying(t *testing.T) {
+	r := newCoreRig(t)
+	r.mustStart()
+	r.publish(fakeEngine("v1", "", true), "geo2")
+	if err := r.PrepareCoreUpdate(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	u := r.Status(false).Update
+	if !u.Data.Ready || !u.DataOnly || u.Available != "" || u.Data.GeoIPVersion == "" || u.CheckedAt == 0 {
+		t.Fatalf("应只提示分流数据更新：%+v", u)
+	}
+	if got, err := os.ReadFile(r.geoSitePath()); err != nil || string(got) != "geo1" {
+		t.Fatalf("检查时替换了正在使用的数据：%q %v", got, err)
+	}
+}
+
+func TestBundledGeoDataCannotConfirmOnlineFreshness(t *testing.T) {
+	r := newCoreRig(t)
+	dir := t.TempDir()
+	for path, body := range r.files {
+		dest := filepath.Join(dir, path)
+		if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dest, body, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.cfg.Server = bundledCorePrefix + dir
+	if err := r.EnsureBinary(context.Background()); err != nil {
+		t.Fatalf("离线安装失败：%v", err)
+	}
+	if err := r.PrepareCoreUpdate(context.Background(), true); err == nil || r.Status(false).Update.CheckedAt != 0 {
+		t.Fatal("仅有安装包不能确认发布源是否有新数据")
+	}
+}

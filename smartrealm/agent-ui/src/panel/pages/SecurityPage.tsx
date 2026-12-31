@@ -1362,7 +1362,7 @@ export function SecurityPage({
     { label: '76–100 高风险', tone: 'red' },
   ] as const;
 
-  const views = laneViews(state || {}, monitor);
+  const views = laneViews(state || {});
   const fastNow = fastNodeName(state || {}) || fastNode.replace(/^Hop\s*·\s*/i, '').trim();
   const fastMs = (state?.fastRoutes || []).find((r) => r.name === fastNow)?.delayMs || 0;
   const guardMs = state?.delayMs || (effectiveIPPure?.ok ? effectiveIPPure.guardDelayMs : 0) || 0;

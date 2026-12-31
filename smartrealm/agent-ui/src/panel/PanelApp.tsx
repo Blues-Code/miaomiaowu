@@ -335,9 +335,12 @@ export function PanelApp() {
   const loadReleaseNotes = useCallback(async (forceRefresh = false) => {
     setReleasesLoading(true);
     try {
-      const data = await apiGet<ReleaseNotesResponse>(forceRefresh ? '/api/releases?refresh=1' : '/api/releases');
-      if (Array.isArray(data.releases)) setReleases(data.releases);
-      if (data.source) setReleasesSource(data.source);
+      const data = await apiGet<ReleaseNotesResponse>(forceRefresh ? '/api/releases?refresh=1' : '/api/releases?local=1', { background: true });
+      if (Array.isArray(data.releases)) {
+        // 初次打开先用本机记录，不能用较晚返回的内置清单覆盖已同步的新版本。
+        setReleases((prev) => !forceRefresh && prev.length ? prev : data.releases);
+        if (forceRefresh && data.source) setReleasesSource(data.source);
+      }
     } catch {
       // ignore transient error
     } finally {
@@ -861,21 +864,21 @@ export function PanelApp() {
     }
   }, [checkingUpdate, refreshNow, showToast]);
 
-  const checkAll = useCallback(async () => {
+  const checkAll = useCallback(async (scope: 'all' | 'core' = 'all') => {
     if (checkingAll) return;
     setCheckingAll(true);
     muteCoreCheckUntilRef.current = Number.MAX_SAFE_INTEGER;
     const post = <T extends Record<string, unknown>>(action: string, extra?: Record<string, unknown>) =>
       apiPost<T>('/api/action', { action, ...extra });
     const result = await runChecks({
-      env: async () => {
+      env: scope === 'all' ? async () => {
         const res = await post<{ conflicts?: ProxyConflictReport }>('checkConflicts');
         return res.conflicts?.hasConflict ? '发现代理冲突' : '';
-      },
-      app: async () => {
+      } : undefined,
+      app: scope === 'all' ? async () => {
         const res = await post<{ updateAvailable?: boolean; latest?: string }>('checkUpdate');
         return res.updateAvailable && res.latest ? `客户端有新版 ${res.latest}` : '';
-      },
+      } : undefined,
       // 还没装内核时没有东西可比，首次启动会直接下载最新版。
       core: stateRef.current?.core?.coreInstalled
         ? async () => {
@@ -884,7 +887,8 @@ export function PanelApp() {
             const core = (await apiGet<AgentState>('/api/state')).core || {};
             // 新内核和新分流数据可能同时有；数据换上不重启内核，单独说一句。
             const names = [coreUpdateName(core), core.update?.data?.ready ? '分流数据' : ''].filter(Boolean);
-            return names.length ? `${names.join('、')} 可更新` : '';
+            if (names.length) return `${names.join('、')} 可更新`;
+            return scope === 'core' ? '代理内核和分流数据与发布源一致' : '';
           }
         : undefined,
     });
@@ -892,7 +896,7 @@ export function PanelApp() {
     muteCoreCheckUntilRef.current = Date.now() + 5000;
     showToast(result.message, result.failed);
     await refreshNow();
-    setCheckErrors(result.errors);
+    setCheckErrors((prev) => scope === 'all' ? result.errors : { ...prev, core: result.errors.core });
     setCheckingAll(false);
   }, [checkingAll, refreshNow, showToast]);
 
@@ -935,6 +939,7 @@ export function PanelApp() {
   const onUpdateAction = useCallback(
     (action: EnvRowAction) => {
       const run: Record<EnvRowAction, () => void> = {
+        checkDataUpdate: () => void checkAll('core'),
         downloadApp: () => void startUpdateDownload(),
         openAppUpdate: () => setUpdateModalOpen(true),
         installApp: () => setUpdateModalOpen(true), // 弹窗里再确认一次才会安装重启
@@ -944,13 +949,13 @@ export function PanelApp() {
       };
       run[action]();
     },
-    [doAction, startUpdateDownload],
+    [checkAll, doAction, startUpdateDownload],
   );
 
   const openChangelog = useCallback(() => {
     setChangelogModalOpen(true);
-    void loadReleaseNotes(true);
-  }, [loadReleaseNotes]);
+    if (!releases.length) void loadReleaseNotes();
+  }, [loadReleaseNotes, releases.length]);
 
   const confirmInstallUpdate = useCallback(async () => {
     preUpgradeVersionRef.current = stateRef.current?.version || '';
@@ -1177,7 +1182,7 @@ export function PanelApp() {
                     onOpenSelfHostedMesh={() => setSelfHostedMeshOpen(true)}
                     checkingAll={checkingAll}
                     checkErrors={checkErrors}
-                    onCheckAll={() => void checkAll()}
+                    onCheckAll={checkAll}
                     onUpdateAction={onUpdateAction}
                     onOpenChangelog={openChangelog}
                     onRefreshState={refreshNow}
@@ -1305,10 +1310,7 @@ export function PanelApp() {
         onStartDownload={startUpdateDownload}
         onConfirmInstall={confirmInstallUpdate}
         onCancelDownload={cancelUpdateDownload}
-        onOpenChangelog={() => {
-          setChangelogModalOpen(true);
-          loadReleaseNotes(false);
-        }}
+        onOpenChangelog={openChangelog}
       />
 
       <ChangelogModal

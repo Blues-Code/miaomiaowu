@@ -229,6 +229,7 @@ type trayCallbacks struct {
 	OnStopCore          func()
 	OnMigrateCore       func()
 	OnCheckCoreUpdate   func() error
+	OnCompareDataUpstream  func(context.Context) (geoComparison, error)
 	OnApplyCoreUpdate   func()
 	OnApplyDataUpdate   func() // 只更新分流数据，内核不重启
 	OnSetAutoCoreUpdate func(enabled bool)
@@ -238,6 +239,7 @@ type trayCallbacks struct {
 	OnToggleTUN         func()
 	OnToggleAllowLAN    func()
 	GetConnections      func() ([]byte, error)
+	SampleLanes            func(context.Context, *laneSampler) *laneSnapshot
 	OnCloseAllConns     func() error
 	OnRefreshSub        func()
 	GetCoreStatus       func() coreEngineStatus
@@ -2339,6 +2341,19 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		})
 	})
 
+	streamCtx, stopStreams := context.WithCancel(ctx)
+	mux.HandleFunc("/api/lanes", func(w http.ResponseWriter, r *http.Request) {
+		if !checkTok(r) || r.Method != http.MethodGet {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		reqCtx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		stop := context.AfterFunc(streamCtx, cancel)
+		defer stop()
+		serveLaneTraffic(w, r.WithContext(reqCtx), cb.SampleLanes)
+	})
+
 	mux.HandleFunc("/api/connections", func(w http.ResponseWriter, r *http.Request) {
 		if !checkTok(r) {
 			http.Error(w, "forbidden", http.StatusForbidden)
@@ -2366,7 +2381,7 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		force := r.URL.Query().Get("refresh") == "1"
 		var list []releaseNoteEntry
 		source := "embedded"
-		if cb.GetReleaseNotes != nil {
+		if cb.GetReleaseNotes != nil && r.URL.Query().Get("local") != "1" {
 			list, source = cb.GetReleaseNotes(force)
 		} else {
 			list = getEmbeddedReleaseNotes()
@@ -3587,6 +3602,20 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			if cb.OnMigrateCore != nil {
 				go cb.OnMigrateCore()
 			}
+		case "compareDataUpstream":
+			w.Header().Set("Content-Type", "application/json")
+			if cb.OnCompareDataUpstream == nil {
+				http.Error(w, "暂不支持对比上游", http.StatusNotImplemented)
+				return
+			}
+			result, err := cb.OnCompareDataUpstream(r.Context())
+			if err != nil {
+				w.WriteHeader(http.StatusBadGateway)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(result)
+			return
 		case "checkCoreUpdate":
 			if cb.OnCheckCoreUpdate != nil {
 				done := make(chan error, 1)
@@ -3945,6 +3974,7 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
+	srv.RegisterOnShutdown(stopStreams)
 	go func() {
 		_ = srv.Serve(ln)
 	}()

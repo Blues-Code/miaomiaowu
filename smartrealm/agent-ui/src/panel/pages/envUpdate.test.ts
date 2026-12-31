@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentState, CoreDataStatus, CoreUpdateStatus, UpgradeState } from '../../shared/types';
-import { appRow, coreRow, dataRow, envBadge, envRow, envTile, runChecks, shortUpdateText } from './envUpdate';
+import { appRow, coreRow, dataRow, envBadge, envRow, envTile, runChecks } from './envUpdate';
 
 const now = Math.floor(Date.now() / 1000);
 const base = { version: '2.7.1', updateCheckedAt: now, core: { coreInstalled: true, coreRunning: true } } as AgentState;
@@ -72,18 +72,27 @@ describe('分流数据一行', () => {
     return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
   };
 
-  it('平时显示版本和日期，随时可以立即更新', () => {
-    expect(data({ version: 'a1b2c3d4', updatedAt: now })).toMatchObject({
-      title: '分流数据（GeoSite/GeoIP）',
-      detail: `版本 a1b2c3d4 · 更新于 ${day(now)}`,
-      button: { label: '立即更新', action: 'applyDataUpdate' },
+  it('分别显示两份数据版本，未检查不提供直接替换', () => {
+    expect(data({ version: 'a1b2c3d4', geoIPVersion: 'cb897654', updatedAt: now })).toMatchObject({
+      title: '分流数据',
+      detail: `GeoSite a1b2c3d4 · GeoIP cb897654 · ${day(now)}`,
+      button: { label: '检查更新', action: 'checkDataUpdate' },
     });
     expect(data({}).detail).toBe('版本未知');
   });
 
   it('新数据已下好时计入可更新；失败可重试', () => {
     expect(data({ version: 'a1b2c3d4', ready: true })).toMatchObject({ pending: true, button: { action: 'applyDataUpdate', tone: 'primary' } });
-    expect(data({ error: '下载失败' })).toMatchObject({ detail: '更新失败：下载失败', problem: true, button: { label: '重试' } });
+    expect(data({ error: '下载失败' })).toMatchObject({ detail: '更新失败：下载失败', problem: true, button: { action: 'checkDataUpdate' } });
+    expect(data({ ready: true, error: '加载失败' }).button).toMatchObject({ action: 'applyDataUpdate', label: '重试' });
+    expect(data({ ready: true }, { checkedAt: now }).button).toMatchObject({ action: 'applyDataUpdate', label: '立即更新' });
+  });
+
+  it('成功检查后才显示最新，失败后不沿用上次结论', () => {
+    expect(data({}, { checkedAt: now }).ok).toBe('与发布源一致');
+    expect(data({}, { checkedAt: now }).button).toBeUndefined();
+    expect(data({}, { checkedAt: now, error: '超时' }).button?.action).toBe('checkDataUpdate');
+    expect(dataRow({ ...base, core: { ...base.core, update: { checkedAt: now } } }, '失败').ok).toBeUndefined();
   });
 
   it('正在更新、内核在检查或更换时没有按钮', () => {
@@ -120,13 +129,6 @@ describe('标题旁的状态', () => {
     expect(envBadge({ ...conflict, sysProxyHijacked: true } as never, ok).label).toBe('代理被篡改');
   });
 
-  it('缩成一行时说清是不是最新', () => {
-    expect(shortUpdateText('客户端', ok[1])).toBe('客户端已是最新');
-    expect(shortUpdateText('客户端', update)).toBe('客户端可更新');
-    expect(shortUpdateText('客户端', app({ active: true, percent: 10 }))).toBe('客户端正在更新');
-    expect(shortUpdateText('客户端', app({}, { updateCheckedAt: undefined }))).toBe('客户端未检查');
-    expect(shortUpdateText('内核', core({ version: 'v1', error: '超时' }))).toBe('内核需关注');
-  });
 });
 
 describe('全部检查', () => {
@@ -176,8 +178,8 @@ describe('总览上的环境方块', () => {
   const tile = (extra: Partial<AgentState>, errors = {}, checking = false) => envTile({ ...base, ...extra } as AgentState, errors, checking);
   const latest = { ...base.core, update: { version: 'v1', checkedAt: now } };
 
-  it('全部正常时可以直接重新检查；没查过更新不说“都是最新版”', () => {
-    expect(tile({ core: latest })).toEqual({ tone: 'green', title: '环境正常', sub: '都是最新版', action: '检查', opens: false });
+  it('全部正常时可以直接重新检查；没查过不下结论', () => {
+    expect(tile({ core: latest })).toEqual({ tone: 'green', title: '环境正常', sub: '暂无可用更新', action: '检查', opens: false });
     expect(tile({ updateCheckedAt: 0, core: latest }).sub).toBe('还没检查更新');
   });
 

@@ -1,12 +1,12 @@
 import { fmtAgo } from '../../shared/format';
-import type { AgentState, CoreDataStatus, CoreUpdateStatus, ProxyConflictReport, UpgradeState } from '../../shared/types';
+import type { AgentState, CoreDataStatus, ProxyConflictReport, UpgradeState } from '../../shared/types';
 
 /**
  * 总览「运行环境与更新」卡片的内容计算。
  * 组件只负责画，状态判断都在这里：客户端更新和内核更新各有好几个阶段，写在 JSX 里既难看清也测不到。
  */
 
-export type EnvRowAction = 'downloadApp' | 'openAppUpdate' | 'installApp' | 'openCoreUpdate' | 'applyDataUpdate';
+export type EnvRowAction = 'checkDataUpdate' | 'downloadApp' | 'openAppUpdate' | 'installApp' | 'openCoreUpdate' | 'applyDataUpdate';
 
 export interface EnvRow {
   title: string;
@@ -135,8 +135,8 @@ export function coreRow(s: AgentState, error?: string): EnvRow {
   return { title, detail: checkedText(u.checkedAt), ok: u.checkedAt ? '已是最新' : undefined };
 }
 
-/** 分流数据一行的标题。写明 GeoSite/GeoIP，用户在别的代理软件里多半见过这两个词。 */
-const DATA_TITLE = '分流数据（GeoSite/GeoIP）';
+/** 分流数据一行的标题。GeoSite 和 GeoIP 分别标注版本。 */
+const DATA_TITLE = '分流数据';
 
 /** 本地日期 YYYY-MM-DD。只要日期：数据按天发布，精确到分钟反而像在说“刚刚检查过”。 */
 function fmtDay(unixSec?: number): string {
@@ -146,53 +146,34 @@ function fmtDay(unixSec?: number): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
-/** “版本 xxxx · 更新于 日期”，缺哪项就不写哪项。 */
+/** 两份数据的版本和最近一次本机更新时间，缺哪项就不写哪项。 */
 function dataVersionText(d: CoreDataStatus): string {
-  return [d.version ? `版本 ${d.version}` : '', d.updatedAt ? `更新于 ${fmtDay(d.updatedAt)}` : ''].filter(Boolean).join(' · ');
+  return [d.version && `GeoSite ${d.version}`, d.geoIPVersion && `GeoIP ${d.geoIPVersion}`, d.updatedAt && fmtDay(d.updatedAt)].filter(Boolean).join(' · ');
 }
 
-const DATA_UPDATE_BUTTON = { label: '立即更新', action: 'applyDataUpdate' } as const;
+const DATA_CHECK_BUTTON = { label: '检查更新', action: 'checkDataUpdate' } as const;
 
-/**
- * 分流数据的各个阶段，自上而下取第一个成立的。
- * 内核在检查或更换时，数据和内核共用一把更新锁，此时点了也只会被拒绝，所以这两种情况都不给按钮。
- */
-const DATA_VIEWS: Array<{ when: (d: CoreDataStatus, u: CoreUpdateStatus) => boolean; row: (d: CoreDataStatus) => EnvRow }> = [
-  {
-    when: (d) => !!d.busy,
-    row: () => ({ title: DATA_TITLE, detail: '正在下载并换上新数据，不断网、不重启内核…', busy: 'updating' }),
-  },
-  {
-    when: (_d, u) => !!u.busy,
-    row: (d) => ({ title: DATA_TITLE, detail: dataVersionText(d) || '内核正在检查更新，稍后再试' }),
-  },
-  {
-    when: (d) => !!d.error,
-    row: (d) => ({ title: DATA_TITLE, detail: `更新失败：${d.error}`, problem: true, button: { ...DATA_UPDATE_BUTTON, label: '重试' } }),
-  },
-  {
-    when: (d) => !!d.ready,
-    row: (d) => ({
-      title: DATA_TITLE,
-      detail: `新数据已下载${d.version ? `，当前 ${d.version}` : ''}，换上不重启内核`,
-      pending: true,
-      button: { ...DATA_UPDATE_BUTTON, tone: 'primary' },
-    }),
-  },
-];
-
-/**
- * 分流数据：显示当前版本和换上的日期，随时可以「立即更新」。
- * 按钮始终在：没有预先下好的新数据时，后端会先去拉一次再换，已是最新就直接告诉用户。
- */
-export function dataRow(s: AgentState): EnvRow {
+// 代理内核和分流数据共用签名清单与检查锁。检查只准备文件，换上数据必须另点「立即更新」。
+export function dataRow(s: AgentState, checkError?: string): EnvRow {
   const c = s.core || {};
   if (!c.coreInstalled) return { title: DATA_TITLE, detail: '随代理内核一起下载' };
   const u = c.update || {};
   const d = u.data || {};
-  const view = DATA_VIEWS.find((v) => v.when(d, u));
-  if (view) return view.row(d);
-  return { title: DATA_TITLE, detail: dataVersionText(d) || '版本未知', button: DATA_UPDATE_BUTTON };
+  const detail = dataVersionText(d) || '版本未知';
+  if (d.busy) return { title: DATA_TITLE, detail: '正在更新分流数据，不重启内核…', busy: 'updating' };
+  if (u.busy) return { title: DATA_TITLE, detail: u.busy === 'checking' ? '正在检查分流数据…' : detail };
+  if (d.ready) {
+    return {
+      title: DATA_TITLE,
+      detail: d.error ? `更新失败：${d.error}` : '新数据已就绪，更新时不重启内核',
+      pending: true,
+      problem: !!d.error,
+      button: { label: d.error ? '重试' : '立即更新', action: 'applyDataUpdate', tone: 'primary' },
+    };
+  }
+  if (d.error) return { title: DATA_TITLE, detail: `更新失败：${d.error}`, problem: true, button: DATA_CHECK_BUTTON };
+  if (u.checkedAt && !checkError && !u.error) return { title: DATA_TITLE, detail, ok: '与发布源一致' };
+  return { title: DATA_TITLE, detail, button: DATA_CHECK_BUTTON };
 }
 
 export interface EnvBadge {
@@ -231,7 +212,7 @@ export function envTile(s: AgentState, errors: CheckErrors, checking: boolean): 
   const conflicts = s.core?.conflicts;
   const app = appRow(s, errors.app);
   const core = coreRow(s, errors.core);
-  const data = dataRow(s);
+  const data = dataRow(s, errors.core);
   const env = envRow(s, errors.env);
   const badge = envBadge(conflicts, [env, app, core, data]);
   // 可更新的几项在方块上叫什么，顺序就是提示里的先后。
@@ -265,21 +246,7 @@ export function envTile(s: AgentState, errors: CheckErrors, checking: boolean): 
     return { tone: 'blue', title: '有新版本', sub: `${names}可更新`, action: '更新', opens: true };
   }
   const known = !!(app.ok && core.ok);
-  return { tone: 'green', title: '环境正常', sub: known ? '都是最新版' : '还没检查更新', action: '检查', opens: false };
-}
-
-/** 有冲突时更新只占一行，每一项只说结论；具体版本和原因放在悬停提示里。自上而下取第一个成立的。 */
-const SHORT_TEXTS: Array<[(row: EnvRow) => boolean, string]> = [
-  [(r) => r.busy === 'updating', '正在更新'],
-  [(r) => r.busy === 'checking', '正在检查'],
-  [(r) => !!r.problem, '需关注'],
-  [(r) => !!r.pending, '可更新'],
-  [(r) => !!r.ok, '已是最新'],
-];
-
-export function shortUpdateText(name: string, row: EnvRow): string {
-  const hit = SHORT_TEXTS.find(([when]) => when(row));
-  return `${name}${hit ? hit[1] : '未检查'}`;
+  return { tone: 'green', title: '环境正常', sub: known ? '暂无可用更新' : '还没检查更新', action: '检查', opens: false };
 }
 
 export interface CheckSummary {

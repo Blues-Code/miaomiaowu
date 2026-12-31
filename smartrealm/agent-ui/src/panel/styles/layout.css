@@ -181,17 +181,15 @@ body.os-win .rail-drag { height: 14px; }
 .lane-stage { position: relative; flex: 1; min-height: 0; }
 .lane-flow { position: absolute; inset: 0; width: 100%; height: 100%; }
 .lane-flow path { vector-effect: non-scaling-stroke; fill: none; stroke-linecap: round; }
-.lane-ribbon { opacity: .92; transition: stroke-width .6s ease; }
+.lane-ribbon { opacity: .92; transition: stroke-width 1s ease, opacity .55s; }
+.lane-ribbon.quiet { opacity: .45; }
 .lane-stop { stop-color: var(--tone); }
 .lane-stop.off, .lane-stop.idle { stop-color: var(--text-3); }
 .lane-stop.blocked { stop-color: var(--p-bad); }
 .lane-ribbon.off, .lane-ribbon.idle { opacity: .34; }
 .lane-ribbon.blocked { stroke-dasharray: 3 9; opacity: 1; }
-.lane-dots { stroke: #fff; stroke-width: 2.6; stroke-dasharray: .1 34; opacity: .85; animation: laneFlow 1.5s linear infinite; }
-.lane-dots.slow { animation-duration: 2.6s; }
-@keyframes laneFlow { to { stroke-dashoffset: -34.1; } }
-body.win-idle .lane-dots { animation-play-state: paused; }
-@media (prefers-reduced-motion: reduce) { .lane-dots { animation: none; } .lane-ribbon { transition: none; } }
+.lane-readout { display: grid; min-width: 158px; text-align: right; gap: 5px; font-variant-numeric: tabular-nums; }
+.lane-rate { display: flex; justify-content: flex-end; gap: 9px; white-space: nowrap; color: var(--text-2); font-size: 12px; line-height: 1.3; }
 .tone-a { --tone: var(--lane-a); --tone-text: var(--lane-a-text); --tone-soft: var(--a-soft); }
 .tone-b { --tone: var(--lane-b); --tone-text: var(--lane-b-text); --tone-soft: var(--b-soft); }
 .tone-c { --tone: var(--lane-c); --tone-text: var(--lane-c-text); --tone-soft: var(--c-soft); }
@@ -212,9 +210,17 @@ body.win-idle .lane-dots { animation-play-state: paused; }
 .power-text .sub { font-size: 12.5px; color: var(--text-2); white-space: pre; }
 
 .lane-end { position: absolute; left: calc(57.2% + 30px); right: 28px; transform: translateY(-50%); display: flex; align-items: center; gap: 14px; }
+@media (max-width: 1010px) {
+  /* 缩短走线但保持起点对准电源，给右侧的双向速率留出固定空间。 */
+  .lane-flow { left: 1.6%; width: 87%; }
+  .lane-end { left: calc(51.4% + 30px); right: 20px; gap: 7px; }
+  .lane-readout { min-width: 144px; }
+  .lane-rate { font-size: 11.5px; gap: 5px; }
+  .lane-end .lane-end-num { font-size: 24px; }
+}
 .lane-end-main { min-width: 0; flex: 1; }
 .lane-end small, .lane-end-note { display: flex; align-items: center; font-size: 12.5px; color: var(--text-2); white-space: nowrap; overflow: hidden; line-height: 1.45; }
-.lane-end-note { display: block; text-overflow: ellipsis; }
+.lane-end small span, .lane-end-note { display: block; overflow: hidden; text-overflow: ellipsis; }
 .lane-key { width: 8px; height: 8px; border-radius: 3px; background: var(--tone); margin-right: 7px; flex-shrink: 0; }
 .lane-end-name { font-size: 16.5px; font-weight: 600; line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .lane-end-num { font-size: 30px; font-weight: 600; letter-spacing: -.025em; line-height: 1; white-space: nowrap; }
@@ -262,6 +268,17 @@ body.win-idle .lane-dots { animation-play-state: paused; }
 .tile-env { cursor: default; gap: 4px; padding-right: 10px; }
 .tile-open { flex: 1; min-width: 0; height: 100%; border: 0; background: none; padding: 0; cursor: pointer; display: flex; align-items: center; gap: 11px; text-align: left; }
 .tile-env .link-btn { font-weight: 600; }
+.tile-open .tile-main b { display: flex; align-items: center; }
+.tile-open .tile-main b span { overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 960px) {
+  .tile-env { padding: 0 7px 0 10px; gap: 2px; }
+  .tile-open { gap: 6px; }
+  .tile-open .tile-ico { width: 32px; height: 32px; border-radius: 11px; }
+  .tile-open .tile-main b { font-size: 13px; }
+  .tile-env .link-btn { padding: 4px 2px; }
+}
+.tile-chevron { flex: none; width: 14px; height: 14px; margin-left: 2px; stroke: var(--text-2); stroke-width: 1.8; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.tile-open:hover .tile-chevron, .tile-open:focus-visible .tile-chevron { stroke: var(--accent); }
 .tile-env.green .tile-ico { background: var(--green-soft); color: var(--green); }
 .tile-env.blue { background: var(--card-2); }
 .tile-env.blue .tile-ico { background: var(--pw); color: var(--pwi); }
@@ -312,4 +329,6 @@ body.win-idle .lane-dots { animation-play-state: paused; }
 .notice-banner.warn { background: var(--amber-soft); }
 .notice-banner-title { font-weight: 600; white-space: nowrap; flex-shrink: 0; max-width: 50%; overflow: hidden; text-overflow: ellipsis; }
 .notice-banner-body { flex: 1; min-width: 0; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.env-sheet { width: 520px; }
+.modal.env-sheet { width: 512px; }
+.env-sheet .modal-foot { justify-content: space-between; border-top: 1px solid var(--border); padding-top: 14px; }
+.env-sheet .modal-foot .link-btn { font-size: 13px; }

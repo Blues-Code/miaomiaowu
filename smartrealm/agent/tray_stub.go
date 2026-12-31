@@ -163,6 +163,7 @@ type trayCallbacks struct {
 	OnStopCore          func()
 	OnMigrateCore       func()
 	OnCheckCoreUpdate   func() error
+	OnCompareDataUpstream func(context.Context) (geoComparison, error)
 	OnApplyCoreUpdate   func()
 	OnApplyDataUpdate   func() // 只更新分流数据，内核不重启；与 panel_server.go 里的字段保持一致
 	OnSetAutoCoreUpdate func(enabled bool)
@@ -172,6 +173,7 @@ type trayCallbacks struct {
 	OnToggleTUN         func()
 	OnToggleAllowLAN    func()
 	GetConnections      func() ([]byte, error)
+	SampleLanes         func(context.Context, *laneSampler) *laneSnapshot
 	OnCloseAllConns     func() error
 	OnRefreshSub        func()
 	GetCoreStatus       func() coreEngineStatus

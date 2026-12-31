@@ -1,4 +1,4 @@
-import type { AgentState, MonitorDomainRecord, TrafficMonitorSnapshot } from '../../shared/types';
+import type { AgentState } from '../../shared/types';
 
 /**
  * 三条线路的展示数据：总览的彩带和「安全」页的线路卡片共用。
@@ -22,13 +22,9 @@ export interface LaneView {
   /** 右侧大数字，null 表示没有数据。 */
   value: number | null;
   unit: string;
+  traffic?: LaneTraffic;
   /** 彩带粗细（像素）。 */
   width: number;
-}
-
-export interface LaneUse {
-  conns: number;
-  bytes: number;
 }
 
 export const LANE_TONE: Record<LaneId, LaneTone> = { guard: 'a', fast: 'b', direct: 'c' };
@@ -53,36 +49,29 @@ export function toneOfTrack(track: string): LaneTone | 'bad' {
   return LANE_TONE[laneOfTrack(track) || 'direct'];
 }
 
-export function laneUsage(domains: MonitorDomainRecord[]): Record<LaneId, LaneUse> {
-  const use: Record<LaneId, LaneUse> = {
-    guard: { conns: 0, bytes: 0 },
-    fast: { conns: 0, bytes: 0 },
-    direct: { conns: 0, bytes: 0 },
-  };
-  for (const d of domains) {
-    const lane = laneOfTrack(d.track);
-    if (!lane) continue;
-    use[lane].conns += d.activeCount || 0;
-    use[lane].bytes += (d.upload || 0) + (d.download || 0);
-  }
-  return use;
+export interface LaneTraffic {
+  up: number;
+  down: number;
+  connections: number;
+  sources?: Array<{ name: string; up: number; down: number }>;
 }
 
-const MIN_WIDTH = 14;
-const MAX_WIDTH = 58;
-/** 没在走流量的线只画一条细线。 */
-const THIN_WIDTH = 2;
+export interface LaneSnapshot {
+  profile: string;
+  builtin: boolean;
+  showSources: boolean;
+  lanes: Partial<Record<LaneId, LaneTraffic>>;
+}
 
-/**
- * 彩带粗细按当前连接数的占比算；此刻没有连接时改用累计流量，两者都没有就画成一样粗。
- * 开方是为了让占比很小的线路仍然看得见，不至于和粗的差十几倍。
- */
-export function laneWidths(uses: LaneUse[]): number[] {
-  const pick = (key: keyof LaneUse) => uses.map((u) => u[key]);
-  const base = [pick('conns'), pick('bytes')].find((list) => list.some((v) => v > 0));
-  if (!base) return uses.map(() => 28);
-  const total = base.reduce((a, b) => a + b, 0);
-  return base.map((v) => Math.round(MIN_WIDTH + (MAX_WIDTH - MIN_WIDTH) * Math.sqrt(v / total)));
+// 全部线路使用相同的绝对刻度。只有一条线在用时，小请求也不会撑满彩带。
+export function laneIntensity(bytesPerSecond: number): number {
+  return Math.min(1, Math.log1p(bytesPerSecond / 4096) / Math.log1p(50 * 1024 * 1024 / 4096));
+}
+
+export function laneWidth(rate?: LaneTraffic): number {
+  if (!rate) return 3;
+  const sum = rate.up + rate.down;
+  return sum ? Math.round(10 + 44 * laneIntensity(sum)) : 4;
 }
 
 function positive(n?: number): number | null {
@@ -99,19 +88,17 @@ export function fastNodeName(s: AgentState): string {
   return plainNodeName(s.fastNode || s.core?.fastActiveNode || '');
 }
 
-export function laneViews(s: AgentState, monitor: TrafficMonitorSnapshot | null): LaneView[] {
+export function laneViews(s: AgentState, snapshot?: LaneSnapshot | null): LaneView[] {
   const c = s.core || {};
   const online = !!s.online;
   const builtin = !!(c.coreRunning || c.mode === 'builtin');
   const custom = s.profiles?.activeKind === 'custom';
-  const hasMonitor = !!monitor?.enabled;
-  const use = laneUsage(hasMonitor ? monitor!.domains || [] : []);
   const directLane = {
     id: 'direct' as const,
     title: '直连',
     scope: '国内与白名单',
     name: '本地网络',
-    value: hasMonitor && builtin ? use.direct.conns : null,
+    value: snapshot?.lanes.direct?.connections ?? null,
     unit: '条连接',
     status: 'flow' as LaneStatus,
   };
@@ -154,18 +141,17 @@ export function laneViews(s: AgentState, monitor: TrafficMonitorSnapshot | null)
       ];
 
   const status = (st: LaneStatus): LaneStatus => (online ? st : 'off');
-  const flowing = lanes.filter((l) => status(l.status) === 'flow');
-  const widths = laneWidths(flowing.map((l) => use[l.id]));
   return lanes.map((l) => {
     const st = status(l.status);
-    const idx = flowing.indexOf(l);
     const live = st === 'flow';
+    const traffic = live ? snapshot?.lanes[l.id] : undefined;
     return {
       ...l,
       tone: LANE_TONE[l.id],
       status: st,
       value: live ? l.value : null,
-      width: live ? widths[idx] : THIN_WIDTH,
+      traffic,
+      width: live ? laneWidth(traffic) : 2,
     };
   });
 }

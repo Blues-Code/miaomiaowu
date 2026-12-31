@@ -1,4 +1,6 @@
-import type { AgentState, TrafficMonitorSnapshot } from '../shared/types';
+import type { AgentState } from '../shared/types';
+import { LaneActivity } from '../panel/components/LaneActivity';
+import { useLaneTraffic } from '../panel/pages/useLaneTraffic';
 import { PowerText, powerLook } from '../shared/power';
 import { laneViews, type LaneView } from '../panel/pages/lanes';
 
@@ -9,7 +11,7 @@ const START = { x: 54, y: 50 };
 const END_X = 158;
 /** 每条线终点的高度，按线路数量取。 */
 const END_Y: Record<number, number[]> = { 2: [38, 90], 3: [24, 64, 104] };
-/** 主窗口的彩带最粗 58，小窗按比例缩小。 */
+/** 主窗口的彩带最粗 54，小窗按比例缩小。 */
 const SCALE = 0.4;
 
 function lanePath(endY: number): string {
@@ -30,7 +32,7 @@ function laneValue(l: LaneView) {
 
 interface LaneMiniProps {
   state: AgentState;
-  monitor: TrafficMonitorSnapshot | null;
+  visible: boolean;
   busy: boolean;
   powerTip: string;
   busyText: string;
@@ -40,13 +42,14 @@ interface LaneMiniProps {
 }
 
 /** 小窗顶部的主视觉：电源键连出几条线路，数据和主窗口总览用同一份推导。 */
-export function LaneMini({ state, monitor, busy, powerTip, busyText, speedText, onPower, onCopyExitIP }: LaneMiniProps) {
-  const lanes = laneViews(state, monitor);
+export function LaneMini({ state, visible, busy, powerTip, busyText, speedText, onPower, onCopyExitIP }: LaneMiniProps) {
+  const snapshot = useLaneTraffic(state, visible);
+  const lanes = laneViews(state, snapshot);
   const look = powerLook({ online: !!state.online, busy, blocked: !!state.core?.exitGuardBlocked });
   const ys = END_Y[lanes.length] || END_Y[3];
   return (
     <div className="lanes" style={{ height: H }}>
-      <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} aria-hidden="true">
+      <svg viewBox={`0 0 ${W} ${H}`} width={W} height={H} aria-label="实时线路流量">
         <defs>
           {lanes.map((l) => (
             <linearGradient key={l.id} id={`pop-${l.id}`} gradientUnits="userSpaceOnUse" x1="70" y1="0" x2={END_X} y2="0">
@@ -62,9 +65,10 @@ export function LaneMini({ state, monitor, busy, powerTip, busyText, speedText, 
             className={`lane-ribbon ${l.status}`}
             d={lanePath(ys[i])}
             stroke={`url(#pop-${l.id})`}
-            strokeWidth={l.status === 'flow' ? Math.max(5, l.width * SCALE) : 1.6}
+            strokeWidth={l.status === 'flow' ? Math.max(2, l.width * SCALE) : 1.6}
           />
         ))}
+        <LaneActivity lanes={lanes} paths={ys.map(lanePath)} showSources={!!snapshot?.showSources} scale={SCALE} />
       </svg>
 
       <button

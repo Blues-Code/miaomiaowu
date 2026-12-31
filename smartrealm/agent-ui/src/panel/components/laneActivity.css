@@ -1,0 +1,22 @@
+.lane-dots, .lane-hit { fill: none; stroke-linecap: round; }
+.lane-dots { stroke: #fff; pointer-events: none; animation: laneFlow 2.2s linear infinite; }
+.lane-dots.down { animation-direction: reverse; }
+.lane-hit { stroke: transparent; pointer-events: stroke; cursor: help; transition: stroke-width 1s ease; }
+.lane-hit:focus-visible { outline: none; stroke: var(--accent); stroke-opacity: .15; }
+@keyframes laneFlow { to { stroke-dashoffset: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .lane-dots { display: none; }
+  .lane-ribbon, .lane-hit { transition: none; }
+}
+.lane-tip {
+  position: fixed; z-index: 80; pointer-events: none; width: 284px; padding: 14px 16px;
+  color: var(--p-t2); background: var(--card); border: 1px solid var(--p-line-2); border-radius: 16px;
+  box-shadow: var(--lift); font-size: 12px; font-variant-numeric: tabular-nums;
+}
+.lane-tip-head, .lane-tip-rates { display: flex; align-items: center; }
+.lane-tip b { color: var(--text); font-weight: 600; }
+.lane-tip-head b { font-size: 14px; margin-right: auto; }
+.lane-tip-rates { justify-content: space-between; margin: 10px 0; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
+.lane-tip-row { display: grid; grid-template-columns: minmax(0, 1fr) 77px 77px; white-space: nowrap; gap: 4px; line-height: 1.85; text-align: right; }
+.lane-tip-row.source { color: var(--text); }
+.lane-tip-row span:first-child { text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

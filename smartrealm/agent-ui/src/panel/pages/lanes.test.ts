@@ -1,52 +1,51 @@
 import { describe, expect, it } from 'vitest';
-import type { AgentState, MonitorDomainRecord, TrafficMonitorSnapshot } from '../../shared/types';
-import { laneUsage, laneViews, laneWidths, toneOfTrack } from './lanes';
+import type { AgentState } from '../../shared/types';
+import { laneViews, laneWidth, toneOfTrack } from './lanes';
 
-const rec = (track: string, activeCount: number, bytes = 0): MonitorDomainRecord => ({
-  host: `${track}.example`, track, hitCount: 1, activeCount, upload: 0, download: bytes,
-  firstSeen: 1, lastSeen: 1, processes: [], lastRule: '',
-});
-const mon = (domains: MonitorDomainRecord[], enabled = true): TrafficMonitorSnapshot => ({
-  enabled, startedAt: 1, summary: { guard: 0, fast: 0, direct: 0, reject: 0, total: 0 }, domains, processes: [],
-});
 const smart: AgentState = {
   online: true, exitIP: '192.0.2.10', delayMs: 259, fastNode: 'Hop · 示例节点', fastRoutes: [{ name: '示例节点', delayMs: 86 }] as AgentState['fastRoutes'],
   core: { coreRunning: true, mode: 'builtin', splitMode: 'smart', fastAvailable: true },
 };
 
-describe('laneUsage', () => {
-  it('两种家宽合成一条，被拦截的不算进任何线路', () => {
-    const u = laneUsage([rec('guard', 2, 10), rec('guard_ssfp', 3, 5), rec('direct', 4), rec('reject', 9, 99)]);
-    expect(u).toEqual({ guard: { conns: 5, bytes: 15 }, fast: { conns: 0, bytes: 0 }, direct: { conns: 4, bytes: 0 } });
+describe('按实时吞吐量绘制线路', () => {
+  const width = (down: number, up = 0) => laneWidth({ down, up, connections: 100 });
+  it('未采样、空闲、大流量有不同宽度，按上下行合计映射并封顶', () => {
+    expect(laneWidth()).toBeLessThan(width(0));
+    const steps = [0, 10240, 512000, 5 * 1024 ** 2, 50 * 1024 ** 2].map((n) => width(n));
+    steps.slice(1).forEach((n, i) => expect(n).toBeGreaterThan(steps[i]));
+    expect(width(2 ** 30)).toBe(54);
+    expect(width(8192, 8192)).toBe(width(16384));
   });
-});
-
-describe('laneWidths', () => {
-  it('连接多的更粗，没有连接的保留最细宽度', () => {
-    const [a, b, c] = laneWidths([{ conns: 9, bytes: 0 }, { conns: 1, bytes: 999 }, { conns: 0, bytes: 0 }]);
-    expect(a).toBeGreaterThan(b);
-    expect(b).toBeGreaterThan(c);
-    expect(c).toBe(14);
-  });
-  it('此刻没有连接时按累计流量算，都没有就一样粗', () => {
-    const [a, b] = laneWidths([{ conns: 0, bytes: 10 }, { conns: 0, bytes: 90 }]);
-    expect(b).toBeGreaterThan(a);
-    expect(new Set(laneWidths([{ conns: 0, bytes: 0 }, { conns: 0, bytes: 0 }])).size).toBe(1);
+  it('长连接和累计字节不能冒充实时流量，熔断、停用时丢弃残留速率', () => {
+    const guard = { down: 0, up: 0, connections: 300 };
+    const fast = { down: 1e6, up: 0, connections: 1 };
+    const direct = { down: 0, up: 2000, connections: 7 };
+    const snap = { profile: 'smartrealm', builtin: true, showSources: true, lanes: { guard, fast, direct } };
+    const v = laneViews(smart, snap);
+    expect(v[0].width).toBeLessThan(v[1].width);
+    expect(v[2].value).toBe(7);
+    expect(laneViews(smart)[0].traffic).toBeUndefined();
+    const stopped = laneViews({ ...smart, core: { ...smart.core, exitGuardBlocked: true, splitMode: 'global' } }, snap);
+    expect(stopped.slice(0, 2).every((l) => l.traffic === undefined)).toBe(true);
   });
 });
 
 describe('laneViews', () => {
   it('智能分流：三条线都在用，数字取各自的真实来源', () => {
-    const v = laneViews(smart, mon([rec('direct', 3)]));
+    const v = laneViews(smart, { profile: 'smartrealm', builtin: true, showSources: true, lanes: { direct: { connections: 3, down: 0, up: 0 } } });
     expect(v.map((l) => [l.id, l.status, l.name, l.value])).toEqual([
       ['guard', 'flow', '192.0.2.10', 259],
       ['fast', 'flow', '示例节点', 86],
       ['direct', 'flow', '本地网络', 3],
     ]);
   });
-  it('监控暂停或读不到时，直连不显示编造的 0', () => {
+  it('读不到实时采样时，直连不显示编造的 0', () => {
     expect(laneViews(smart, null)[2].value).toBeNull();
-    expect(laneViews(smart, mon([rec('direct', 3)], false))[2].value).toBeNull();
+  });
+  it('暂停来源监控后只保留实时速率与连接总数', () => {
+    const direct = { up: 0, down: 1024, connections: 2 };
+    const v = laneViews(smart, { profile: 'smartrealm', builtin: true, showSources: false, lanes: { direct } });
+    expect(v[2]).toMatchObject({ traffic: direct, value: 2 });
   });
   it('全局家宽：极速线路待机，家宽说明变成全部国外网站', () => {
     const v = laneViews({ ...smart, core: { ...smart.core, splitMode: 'global' } }, null);

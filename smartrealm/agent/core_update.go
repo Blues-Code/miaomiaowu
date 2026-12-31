@@ -331,6 +331,10 @@ func (m *CoreManager) prepareCoreUpdateLocked(ctx context.Context, manual bool) 
 	if err != nil {
 		return err
 	}
+	// 安装包可以离线装机，但不能证明远端没有新版本，也不能覆盖已暂存的新数据。
+	if strings.HasPrefix(sm.base, bundledCorePrefix) {
+		return errors.New("未能连接更新源，无法检查新版本")
+	}
 	for _, a := range assets {
 		if err := m.prepareAsset(ctx, client, sm, a); err != nil {
 			return err

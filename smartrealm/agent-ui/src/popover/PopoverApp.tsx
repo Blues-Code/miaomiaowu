@@ -3,7 +3,7 @@ import { apiGet, apiPost } from '../shared/api';
 import { fmtDur, fmtHMS } from '../shared/format';
 import { LoginEnrollForm } from '../shared/LoginEnrollForm';
 import type { EnrollFormClasses } from '../shared/LoginEnrollForm';
-import type { AgentState, LogEntryItem, ThemePref, TrafficMonitorSnapshot } from '../shared/types';
+import type { AgentState, LogEntryItem, ThemePref } from '../shared/types';
 import { BrandLogoSvg } from '../panel/components/Icons';
 import { accountStatus, isProtectionAllowed, needsMeshSetup, isRemoteAllowed, isMeshAllowed } from '../shared/serviceStatus';
 import { LaneMini } from './LaneMini';
@@ -52,7 +52,6 @@ export function PopoverApp() {
   const [dismissedTaskId, setDismissedTaskId] = useState('');
   const [lastSeenRemoteTaskId, setLastSeenRemoteTaskId] = useState('');
   const [visible, setVisible] = useState<boolean>(() => !document.hidden);
-  const [monitor, setMonitor] = useState<TrafficMonitorSnapshot | null>(null);
 
   // Overlays
   const [logOpen, setLogOpen] = useState(false);
@@ -132,26 +131,10 @@ export function PopoverApp() {
     return () => window.clearInterval(id);
   }, [fetchState, visible]);
 
-  // 各线路的连接数决定彩带粗细。只在小窗打开且代理开着时读，读失败保留上一次的结果。
   const profiles = state?.profiles;
   const noActiveProfile = !state?.online && !state?.core?.coreRunning && state?.core?.mode !== 'builtin'
     && (profiles?.localOnly || profiles?.servicesAllowed === false) && profiles.activeKind !== 'custom';
   const showLanes = !noActiveProfile && isProtectionAllowed(state?.profiles);
-  const pollLanes = showLanes && visible && !!state?.online;
-  useEffect(() => {
-    if (!pollLanes) return;
-    let alive = true;
-    const load = () =>
-      apiGet<TrafficMonitorSnapshot>('/api/security/monitor')
-        .then((next) => alive && setMonitor(next))
-        .catch(() => undefined);
-    void load();
-    const id = window.setInterval(load, 5000);
-    return () => {
-      alive = false;
-      window.clearInterval(id);
-    };
-  }, [pollLanes]);
 
   useEffect(() => {
     return () => {
@@ -367,7 +350,7 @@ export function PopoverApp() {
           {showLanes ? (
             <LaneMini
               state={s}
-              monitor={monitor}
+              visible={visible}
               busy={!!c.downloading}
               powerTip={c.downloading ? '正在准备内置内核' : power.tip}
               busyText={c.downloading ? '准备内核…' : '请稍等…'}

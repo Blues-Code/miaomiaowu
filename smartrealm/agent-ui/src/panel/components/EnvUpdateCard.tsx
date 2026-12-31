@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { apiPost } from '../../shared/api';
 import type { AgentState } from '../../shared/types';
-import { appRow, coreRow, dataRow, envBadge, envRow, shortUpdateText, type CheckErrors, type EnvRow, type EnvRowAction } from '../pages/envUpdate';
+import { appRow, coreRow, dataRow, envBadge, envRow, type CheckErrors, type EnvRow, type EnvRowAction } from '../pages/envUpdate';
 
 interface EnvUpdateCardProps {
   state: AgentState | null;
@@ -9,7 +9,6 @@ interface EnvUpdateCardProps {
   checkErrors: CheckErrors;
   onCheckAll: () => void;
   onRowAction: (action: EnvRowAction) => void;
-  onOpenChangelog: () => void;
   onRefreshState: () => Promise<void>;
   onToast: (msg: string, isErr?: boolean) => void;
 }
@@ -26,7 +25,6 @@ export function EnvUpdateCard({
   checkErrors,
   onCheckAll,
   onRowAction,
-  onOpenChangelog,
   onRefreshState,
   onToast,
 }: EnvUpdateCardProps) {
@@ -40,7 +38,7 @@ export function EnvUpdateCard({
 
   const app = appRow(s, checkErrors.app);
   const core = coreRow(s, checkErrors.core);
-  const data = dataRow(s);
+  const data = dataRow(s, checkErrors.core);
   const env = envRow(s, checkErrors.env);
   const badge = envBadge(conflicts, [env, app, core, data]);
 
@@ -69,7 +67,7 @@ export function EnvUpdateCard({
       return res.killed?.length ? `已结束外部代理：${res.killed.join('、')}` : '未发现运行中的外部代理进程';
     });
 
-  function renderRow(key: string, row: EnvRow, changelog = false) {
+  function renderRow(key: string, row: EnvRow) {
     return (
       <div className="env-row" key={key}>
         <div className="env-row-main">
@@ -81,18 +79,17 @@ export function EnvUpdateCard({
           ) : (
             <div className={`env-row-sub${row.problem ? ' problem' : ''}`}>
               <span className="env-row-text" title={row.detail}>{row.detail}</span>
-              {changelog ? (
-                <button type="button" className="env-row-link" onClick={onOpenChangelog}>
-                  更新日志
-                </button>
-              ) : null}
             </div>
+          )}
+          {key === 'data' && c.coreInstalled && !c.update?.data?.busy && (
+            <UpstreamComparison key={`${c.update?.data?.version}:${c.update?.data?.geoIPVersion}`} />
           )}
         </div>
         {row.button ? (
           <button
             type="button"
             className={row.button.tone ? BUTTON_CLASS[row.button.tone] : 'btn btn-sm'}
+            disabled={checking && key === 'data'}
             onClick={() => onRowAction(row.button!.action)}
           >
             {row.button.label}
@@ -100,30 +97,6 @@ export function EnvUpdateCard({
         ) : row.ok ? (
           <span className="env-row-ok">✓ {row.ok}</span>
         ) : null}
-      </div>
-    );
-  }
-
-  /** 有冲突时更新只占一行，但操作入口仍然保留。 */
-  function renderShortUpdates() {
-    // 分流数据平时没有“已是最新”的说法（按钮一直在），只有可更新、在更新或出错时才挤进这一行。
-    const dataNeedsLook = !!(data.pending || data.busy || data.problem);
-    if (app.ok && core.ok && !dataNeedsLook) {
-      return <div className="env-short">客户端和内核都是最新</div>;
-    }
-    const items: Array<readonly [string, EnvRow]> = [['客户端', app], ['内核', core], ...(dataNeedsLook ? [['分流数据', data] as const] : [])];
-    return (
-      <div className="env-short">
-        {items.map(([name, row]) => (
-          <span key={name} className={row.problem ? 'problem' : ''} title={[row.title, row.detail].filter(Boolean).join('：')}>
-            {shortUpdateText(name, row)}
-            {row.button ? (
-              <button type="button" className="env-row-link" onClick={() => onRowAction(row.button!.action)}>
-                {row.button.label}
-              </button>
-            ) : null}
-          </span>
-        ))}
       </div>
     );
   }
@@ -198,7 +171,6 @@ export function EnvUpdateCard({
             {envVars.length > 0 ? <span className="env-extra-text" title={envVars.join(', ')}>环境变量：{envVars.join(', ')}</span> : null}
           </div>
         ) : null}
-        {renderShortUpdates()}
       </div>
     );
   }
@@ -210,21 +182,57 @@ export function EnvUpdateCard({
           <span className="ctrl-title">运行环境与更新</span>
           <span className={`pill pill-${badge.tone}`}>{badge.label}</span>
         </div>
-        <button type="button" className="btn btn-sm" disabled={checking || working !== null} onClick={onCheckAll}>
+        <button type="button" className="btn btn-sm" disabled={checking || working !== null || !!c.update?.busy || !!c.update?.data?.busy} onClick={() => onCheckAll()}>
           {checking ? '检查中…' : '全部检查'}
         </button>
       </div>
-      {conflicts?.hasConflict ? (
-        renderConflicts()
-      ) : (
-        <div className="env-rows">
-          {renderRow('env', env)}
-          {renderRow('app', app, true)}
-          {renderRow('core', core)}
-          {renderRow('data', data)}
-        </div>
-      )}
+      <div className="env-rows">
+        {conflicts?.hasConflict ? renderConflicts() : renderRow('env', env)}
+        {renderRow('app', app)}
+        {renderRow('core', core)}
+        {renderRow('data', data)}
+      </div>
       {c.lastError ? <div className="err-box">{c.lastError}</div> : null}
+    </div>
+  );
+}
+
+const comparisonLabels = { same: '一致', different: '有变化', unknown: '无法确认' };
+type Comparison = Record<'geoSite' | 'geoIP', keyof typeof comparisonLabels>;
+
+/** 只在主动点击时访问 GitHub；换上新数据后，上一份对比结果随组件一起清除。 */
+function UpstreamComparison() {
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<Comparison>();
+  const [error, setError] = useState('');
+
+  async function compare() {
+    setBusy(true);
+    setError('');
+    setResult(undefined);
+    try {
+      const res = await apiPost<Comparison>('/api/action', { action: 'compareDataUpstream' });
+      setResult(res);
+    } catch {
+      setError('暂时无法读取 GitHub 发布信息，请稍后重试。');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="env-compare">
+      <button type="button" className="env-row-link" disabled={busy} onClick={() => void compare()}
+        data-tip="访问 GitHub 的 MetaCubeX/meta-rules-dat，与本机数据对比，不下载数据文件">
+        {busy ? '正在对比…' : result || error ? '重新对比' : '对比 GitHub 上游'}
+      </button>
+      <span role="status">
+        {error}
+        {result && <>GitHub 上游：GeoSite {comparisonLabels[result.geoSite]} · GeoIP {comparisonLabels[result.geoIP]}</>}
+        {(result?.geoSite === 'different' || result?.geoIP === 'different') && (
+          <span className="env-compare-note">只安装发布源已签名的数据。</span>
+        )}
+      </span>
     </div>
   );
 }

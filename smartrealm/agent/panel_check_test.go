@@ -79,3 +79,44 @@ func TestPanelExposesCheckResults(t *testing.T) {
 		t.Errorf("风控域名不完整：%v", out["riskDomains"])
 	}
 }
+
+func TestPanelOfflineHistoryAndGeoComparison(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	panelURL, stop := startLocalPanelServer(ctx, cancel, "https://example.invalid", trayCallbacks{
+		GetReleaseNotes: func(bool) ([]releaseNoteEntry, string) {
+			t.Error("本机历史不应请求远端")
+			return nil, ""
+		},
+		OnCompareDataUpstream: func(context.Context) (geoComparison, error) {
+			return geoComparison{"same", "different"}, nil
+		},
+	})
+	defer stop()
+	u, err := url.Parse(panelURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := u.Scheme + "://" + u.Host
+	resp, err := http.Get(base + "/api/releases?local=1&t=" + u.Query().Get("t"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var history struct {
+		Releases []releaseNoteEntry
+		Source   string
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&history); err != nil || len(history.Releases) < 2 || history.Releases[0].Version != "v"+agentVersion || history.Source != "embedded" {
+		t.Fatalf("离线日志：%v %d %s", err, len(history.Releases), history.Source)
+	}
+	check, err := http.Post(base+"/api/action?t="+u.Query().Get("t"), "application/json", strings.NewReader(`{"action":"compareDataUpstream"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer check.Body.Close()
+	var comparison geoComparison
+	if err := json.NewDecoder(check.Body).Decode(&comparison); err != nil || comparison != (geoComparison{"same", "different"}) {
+		t.Fatalf("对比结果：%v %+v", err, comparison)
+	}
+}

@@ -1,4 +1,6 @@
 import type { ReactNode } from 'react';
+import { LaneActivity } from './LaneActivity';
+import { fmtRate } from '../../shared/format';
 import type { LaneView } from '../pages/lanes';
 
 /** 画布坐标系。横向随窗口拉伸，线宽不跟着变（non-scaling-stroke），所以窗口多宽都不会变形。 */
@@ -22,6 +24,7 @@ export interface LaneDetail {
 
 interface LaneHeroProps {
   lanes: LaneView[];
+  showSources: boolean;
   details: Record<LaneView['id'], LaneDetail>;
   /** 左上角的提醒。 */
   alerts: ReactNode;
@@ -30,13 +33,12 @@ interface LaneHeroProps {
   footer: ReactNode;
 }
 
-/** 总览主视觉：电源键连出几条线路，越粗表示当前连接越多。 */
-export function LaneHero({ lanes, details, alerts, power, footer }: LaneHeroProps) {
+export function LaneHero({ lanes, showSources, details, alerts, power, footer }: LaneHeroProps) {
   const ys = END_Y[lanes.length] || END_Y[3];
   return (
     <section className="lane-hero" aria-label="线路状态">
       <div className="lane-stage">
-        <svg className="lane-flow" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" aria-hidden="true">
+        <svg className="lane-flow" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" aria-label="实时线路流量">
           <defs>
             {lanes.map((l) => (
               <linearGradient key={l.id} id={`lane-${l.id}`} gradientUnits="userSpaceOnUse" x1="150" y1="0" x2={END_X} y2="0">
@@ -47,11 +49,9 @@ export function LaneHero({ lanes, details, alerts, power, footer }: LaneHeroProp
             ))}
           </defs>
           {lanes.map((l, i) => (
-            <path key={l.id} className={`lane-ribbon ${l.status}`} d={lanePath(ys[i])} stroke={`url(#lane-${l.id})`} style={{ strokeWidth: l.width }} />
+            <path key={l.id} className={`lane-ribbon ${l.status}${l.status === 'flow' && !l.traffic?.up && !l.traffic?.down ? ' quiet' : ''}`} d={lanePath(ys[i])} stroke={`url(#lane-${l.id})`} style={{ strokeWidth: l.width }} />
           ))}
-          {lanes.map((l, i) =>
-            l.status === 'flow' ? <path key={l.id} className={`lane-dots${i ? ' slow' : ''}`} d={lanePath(ys[i])} /> : null,
-          )}
+          <LaneActivity lanes={lanes} paths={ys.map(lanePath)} showSources={showSources} />
         </svg>
 
         <div className="lane-alerts">{alerts}</div>
@@ -62,14 +62,22 @@ export function LaneHero({ lanes, details, alerts, power, footer }: LaneHeroProp
             <div className="lane-end-main">
               <small>
                 <i className={`lane-key tone-${l.tone}`} />
-                {l.title} · {l.scope}
+                <span>{l.title} · {l.scope}</span>
               </small>
               <div className="lane-end-name">{details[l.id].name}</div>
               <div className="lane-end-note">{details[l.id].note}</div>
             </div>
-            <span className="lane-end-num">
-              {l.status === 'blocked' ? <em>已熔断</em> : l.value === null ? '—' : <>{l.value}<i>{l.unit}</i></>}
-            </span>
+            <div className="lane-readout">
+              <span className="lane-end-num">
+                {l.status === 'blocked' ? <em>已熔断</em> : l.value === null ? '—' : <>{l.value}<i>{l.unit}</i></>}
+              </span>
+              {l.status === 'flow' && (
+                <div className="lane-rate">
+                  <span>↓ {l.traffic ? fmtRate(l.traffic.down) : '—'}</span>
+                  <span>↑ {l.traffic ? fmtRate(l.traffic.up) : '—'}</span>
+                </div>
+              )}
+            </div>
           </div>
         ))}
       </div>

@@ -96,11 +96,12 @@ func (m *CoreManager) serveGeoData(w http.ResponseWriter, r *http.Request) {
 
 // coreDataStatus 是设置页「分流数据」一行要显示的内容。
 type coreDataStatus struct {
-	Version   string `json:"version,omitempty"`   // 签名清单里 GeoSite 文件哈希的前 8 位
-	UpdatedAt int64  `json:"updatedAt,omitempty"` // 本机换上这份数据的时间
-	Ready     bool   `json:"ready,omitempty"`     // 有新数据已下载并校验好
-	Busy      bool   `json:"busy,omitempty"`
-	Error     string `json:"error,omitempty"`
+	Version      string `json:"version,omitempty"`      // 签名清单里 GeoSite 文件哈希的前 8 位
+	GeoIPVersion string `json:"geoIPVersion,omitempty"` // Country.mmdb 单独发布，不能用 GeoSite 代替
+	UpdatedAt    int64  `json:"updatedAt,omitempty"`    // 本机换上这份数据的时间
+	Ready        bool   `json:"ready,omitempty"`        // 有新数据已下载并校验好
+	Busy         bool   `json:"busy,omitempty"`
+	Error        string `json:"error,omitempty"`
 }
 
 // dataStatus 读本机记录。旧版本装的没有记录时间，用文件修改时间代替。
@@ -114,6 +115,8 @@ func (m *CoreManager) dataStatus() coreDataStatus {
 		if r, ok := readCoreRecord(a.installRecord()); ok {
 			if i == 0 {
 				st.Version = r.Gz[:min(8, len(r.Gz))]
+			} else {
+				st.GeoIPVersion = r.Gz[:min(8, len(r.Gz))]
 			}
 			at = r.At
 		}

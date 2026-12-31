@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion          = "2.7.16"
+	agentVersion          = "2.7.17"
 	localStatusListenAddr = "127.0.0.1:28931"
 	probeEndpoint         = "https://www.gstatic.com/generate_204"
 	routeSuffix           = " → SmartRealm"
@@ -3428,6 +3428,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			cancelCurrentSession()
 			trayTaskFinish(tid, "", nil)
 		},
+		OnCompareDataUpstream: coreMgr.compareDataUpstream,
 		OnCheckCoreUpdate: func() error {
 			tid := "local-corecheck-" + time.Now().Format("150405.000")
 			trayTaskStart(tid, "本机", "checkCoreUpdate", "")
@@ -3532,6 +3533,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			}
 			trayTaskFinish(tid, lbl, err)
 		},
+		SampleLanes: coreMgr.sampleLanes,
 		GetConnections: func() ([]byte, error) {
 			apiBase := ""
 			secret := ""

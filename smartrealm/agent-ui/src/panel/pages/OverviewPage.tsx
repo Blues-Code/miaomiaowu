@@ -1,6 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { apiGet } from '../../shared/api';
-import { useKept } from '../../shared/useKept';
+import { useLaneTraffic } from './useLaneTraffic';
 import { PowerText, powerLook } from '../../shared/power';
 import { fmtAgo, fmtBytes, fmtRate, friendlyLink, isDesktopPeer } from '../../shared/format';
 import type {
@@ -9,7 +8,6 @@ import type {
   MeshPeer,
   PanelTab,
   RemoteDeskSessionInfo,
-  TrafficMonitorSnapshot,
 } from '../../shared/types';
 import { EnvUpdateCard } from '../components/EnvUpdateCard';
 import { isSelfRemoteTarget } from '../invite';
@@ -134,26 +132,8 @@ export function OverviewPage({
     allowLan?: boolean;
   }>({});
   const [envOpen, setEnvOpen] = useState(false);
-  const [monitor, setMonitor] = useKept<TrafficMonitorSnapshot | null>('overview.monitor', null);
   const s = state || {};
   const c = s.core || {};
-
-  // 各线路当前的连接数。只在总览看得见、代理开着时每 5 秒读一次；读失败保留上一次的结果。
-  const pollLanes = uiVisible && !!s.online;
-  useEffect(() => {
-    if (!pollLanes) return;
-    let alive = true;
-    const load = () =>
-      apiGet<TrafficMonitorSnapshot>('/api/security/monitor')
-        .then((snap) => alive && setMonitor(snap))
-        .catch(() => {});
-    void load();
-    const timer = window.setInterval(load, 5000);
-    return () => {
-      alive = false;
-      window.clearInterval(timer);
-    };
-  }, [pollLanes]);
 
   useEffect(() => {
     if (!envOpen) return;
@@ -244,7 +224,8 @@ export function OverviewPage({
     .slice(0, 3);
   const recentEvents = latestByKind(logEvents, 3);
 
-  const lanes = laneViews(s, monitor);
+  const snapshot = useLaneTraffic(s, uiVisible && !switchingProfile);
+  const lanes = laneViews(s, snapshot);
   const tile = envTile(s, checkErrors, checkingAll);
   const loss = s.lossPct || 0;
   const smartOn = c.splitMode === 'smart' && !!c.fastAvailable;
@@ -355,6 +336,7 @@ export function OverviewPage({
     <section className="content" id="tabOverview">
       {showProxy ? <LaneHero
         lanes={lanes}
+        showSources={!!snapshot?.showSources}
         details={details}
         alerts={
           <>
@@ -478,14 +460,17 @@ export function OverviewPage({
           );
         })}
         <div className={`tile tile-env ${tile.tone}`}>
-          <button type="button" className="tile-open" onClick={() => setEnvOpen(true)} data-tip="查看代理环境、客户端和内核更新">
+          <button type="button" className="tile-open" onClick={() => setEnvOpen(true)} aria-haspopup="dialog" data-tip="查看运行环境、版本和更新日志">
             <span className="tile-ico">
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 {tile.tone === 'green' ? <path d="m6 12.5 4 4 8-9" /> : tile.tone === 'blue' ? <path d="M12 4.5v11M7.5 11.5 12 16l4.5-4.5M5.5 19.5h13" /> : <path d="M12 6v7.5M12 17.5v.1" />}
               </svg>
             </span>
             <span className="tile-main">
-              <b>{tile.title}</b>
+              <b>
+                <span>{tile.title}</span>
+                <svg className="tile-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5" /></svg>
+              </b>
               <small>{tile.sub}</small>
             </span>
           </button>
@@ -635,17 +620,17 @@ export function OverviewPage({
               onCheckAll={onCheckAll}
               onRowAction={(action) => {
                 // 更新和换内核各有自己的弹窗，先收起这一层，避免叠在一起。
-                setEnvOpen(false);
+                if (action !== 'checkDataUpdate') setEnvOpen(false);
                 onUpdateAction(action);
-              }}
-              onOpenChangelog={() => {
-                setEnvOpen(false);
-                onOpenChangelog();
               }}
               onRefreshState={onRefreshState}
               onToast={onToast}
             />
             <div className="modal-foot">
+              <button type="button" className="link-btn" onClick={() => {
+                setEnvOpen(false);
+                onOpenChangelog();
+              }}>更新日志 <span aria-hidden="true">›</span></button>
               <button type="button" className="btn" onClick={() => setEnvOpen(false)}>
                 关闭
               </button>
