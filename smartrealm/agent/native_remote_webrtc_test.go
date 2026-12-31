@@ -442,9 +442,19 @@ func TestNativeRemoteWebRTCRTPAndDualDataChannels(t *testing.T) {
 	if activePeer == nil {
 		t.Fatalf("expected active WebRTC peer on host session")
 	}
+	// 线路干净（没有重传请求）时，估计低于起步码率也不会把编码码率压到起步码率以下，见 remoteEffectiveBWEKbps。
 	activePeer.onGCCBitrateChange(4_500_000)
-	if got := drv.lastBitrate.Load(); got != 4500 {
-		t.Fatalf("expected adaptive bitrate 4500 kbps, got %d", got)
+	if got := drv.lastBitrate.Load(); got != remoteCleanFloorKbps {
+		t.Fatalf("clean line: expected bitrate floored to %d kbps, got %d", remoteCleanFloorKbps, got)
+	}
+	// 一旦出现丢包迹象，立即完全听 GCC 的估计。
+	activePeer.quality.lossAt.Store(time.Now().UnixNano())
+	h.mu.Lock()
+	h.lastAdaptAt = time.Time{} // bypass debounce for unit test
+	h.mu.Unlock()
+	activePeer.onGCCBitrateChange(4_400_000)
+	if got := drv.lastBitrate.Load(); got != 4400 {
+		t.Fatalf("expected adaptive bitrate 4400 kbps after loss, got %d", got)
 	}
 	// Clamped floor at 1200 kbps on severe congestion
 	h.mu.Lock()

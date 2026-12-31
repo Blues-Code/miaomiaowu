@@ -39,22 +39,23 @@ type nativeWebRTCPeer struct {
 	cancel     context.CancelFunc
 	closeOnce  sync.Once
 
-	mu            sync.Mutex
-	ctrlDC        *webrtc.DataChannel
-	remoteDescSet bool
-	pendingICE    []webrtc.ICECandidateInit
-	lastFrameAt   time.Time
-	lastPLIAt     time.Time
-	lastNetType   string
-	bweKbps       int
-	pacer         *remotePacer // 发送节奏控制；非 TWCC 会话不经过它
+	mu             sync.Mutex
+	ctrlDC         *webrtc.DataChannel
+	remoteDescSet  bool
+	pendingICE     []webrtc.ICECandidateInit
+	lastFrameAt    time.Time
+	lastPLIAt      time.Time
+	lastNetType    string
+	bweKbps        int
+	cleanFloorKbps int          // 线路干净时的码率下限，0 表示不启用；只在真实会话里设置，见 remoteEffectiveBWEKbps
+	pacer          *remotePacer // 发送节奏控制；非 TWCC 会话不经过它
 
 	quality peerQuality // 会话质量计数，每 30 秒写一行日志，见 native_remote_quality.go
 
-	connected        atomic.Bool
-	needKey          atomic.Bool
-	audioEnabled     atomic.Bool
-	renegotSent      atomic.Bool
+	connected    atomic.Bool
+	needKey      atomic.Bool
+	audioEnabled atomic.Bool
+	renegotSent  atomic.Bool
 }
 
 var testAllowLoopbackICE atomic.Bool
@@ -335,12 +336,13 @@ func (h *nativeRemoteHost) startWebRTCPeerWithCodec(parentCtx context.Context, s
 		videoCodec: videoCodec,
 		// 帧队列放宽到 12 帧（60fps 下约 200ms）：pacer 摊开关键帧时 writeLoop 会短暂等待，
 		// 队列太浅会在每个关键帧后溢出、触发 needKey 再要一个关键帧，形成关键帧风暴。
-		frameCh:    make(chan nativeFrame, 12),
-		audioCh:    make(chan nativeAudioFrame, 12),
-		ctx:        pctx,
-		cancel:     cancel,
-		bweKbps:    initKbps,
-		pacer:      newRemotePacer(initKbps * 1000),
+		frameCh:        make(chan nativeFrame, 12),
+		audioCh:        make(chan nativeAudioFrame, 12),
+		ctx:            pctx,
+		cancel:         cancel,
+		bweKbps:        initKbps,
+		cleanFloorKbps: min(maxMbps*1000, remoteCleanFloorKbps),
+		pacer:          newRemotePacer(initKbps * 1000),
 	}
 	peer.needKey.Store(true)
 	peer.audioEnabled.Store(true)
@@ -758,10 +760,28 @@ func (p *nativeWebRTCPeer) onGCCBitrateChange(bps int) {
 	p.host.applyAdaptiveBitrateKbps()
 }
 
+// CurrentBWEKbps 返回交给编码器的码率：GCC 的估计，外加线路干净时的下限保护。
 func (p *nativeWebRTCPeer) CurrentBWEKbps() int {
+	p.mu.Lock()
+	raw, floor := p.bweKbps, p.cleanFloorKbps
+	p.mu.Unlock()
+	return remoteEffectiveBWEKbps(raw, floor, p.sinceLoss())
+}
+
+// rawBWEKbps 返回 GCC 的原始估计，日志里和有效码率对照用。
+func (p *nativeWebRTCPeer) rawBWEKbps() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.bweKbps
+}
+
+// sinceLoss 距最近一次丢包迹象过去多久；从未有过则视为很久。
+func (p *nativeWebRTCPeer) sinceLoss() time.Duration {
+	at := p.quality.lossAt.Load()
+	if at == 0 {
+		return time.Hour
+	}
+	return time.Since(time.Unix(0, at))
 }
 
 func (p *nativeWebRTCPeer) detectSelectedNetLabel() string {

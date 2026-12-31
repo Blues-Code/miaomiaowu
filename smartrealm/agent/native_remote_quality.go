@@ -32,6 +32,7 @@ type peerQuality struct {
 	pli       atomic.Int64 // 查看端请求关键帧的次数（含被 250ms 防抖合并掉的）
 	rrLossMax atomic.Int32 // 本周期 RTCP 回报里最差的丢包率，千分比
 	rrJitMax  atomic.Int32 // 本周期 RTCP 回报里最大的到达抖动，毫秒
+	lossAt    atomic.Int64 // 最近一次收到重传请求的时刻（UnixNano），0 表示从未收到；不随统计周期清零
 
 	viewer viewerQualityAcc
 	once   sync.Once
@@ -128,7 +129,8 @@ type hostQualitySample struct {
 	Remote   string // 选中线路的对端候选，类型:地址
 	Codec    string
 	Elapsed  time.Duration
-	BWEKbps  int
+	BWEKbps  int // 交给编码器的码率
+	GCCKbps  int // GCC 的原始估计；与 BWEKbps 不同说明下限保护生效了，0 表示不显示
 	Bytes    int64
 	Frames   int64
 	Nack     int64
@@ -146,6 +148,9 @@ func formatRemoteQuality(h hostQualitySample, v viewerQualityReport, hasViewer b
 		h.Sid, h.Net, orDash(h.Local), orDash(h.Remote), h.Codec, h.BWEKbps,
 		int(float64(h.Bytes)*8/1000/secs), float64(h.Frames)/secs,
 		float64(h.RRLossPm)/10, h.RRJitMs, h.Nack, h.Pli)
+	if h.GCCKbps > 0 && h.GCCKbps != h.BWEKbps {
+		fmt.Fprintf(&b, " gcc=%dkbps", h.GCCKbps)
+	}
 	if h.RttMs >= 0 {
 		fmt.Fprintf(&b, " rtt=%dms", h.RttMs)
 	} else {
@@ -181,6 +186,9 @@ func (q *peerQuality) observeRTCP(pkt rtcp.Packet) {
 			n += len(pair.PacketList())
 		}
 		q.nack.Add(int64(n))
+		if n > 0 {
+			q.lossAt.Store(time.Now().UnixNano())
+		}
 	case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
 		q.pli.Add(1)
 	case *rtcp.ReceiverReport:
@@ -203,6 +211,21 @@ func storeMax(v *atomic.Int32, n int32) {
 // startQualityLoop 在连上后启动，每个对端只启动一次，随对端的 ctx 结束。
 func (p *nativeWebRTCPeer) startQualityLoop() {
 	p.quality.once.Do(func() {
+		// 下限保护是否生效随时间变化（15 秒没有丢包就生效），而 GCC 估计稳定后不再回调，所以要周期性重算一次。
+		go func() {
+			t := time.NewTicker(remoteAdaptTick)
+			defer t.Stop()
+			for {
+				select {
+				case <-p.ctx.Done():
+					return
+				case <-t.C:
+					if p.host != nil {
+						p.host.applyAdaptiveBitrateKbps()
+					}
+				}
+			}
+		}()
 		go func() {
 			t := time.NewTicker(remoteQualityInterval)
 			defer t.Stop()
@@ -226,7 +249,7 @@ func (p *nativeWebRTCPeer) startQualityLoop() {
 func (p *nativeWebRTCPeer) qualityLine(elapsed time.Duration) string {
 	q := &p.quality
 	h := hostQualitySample{
-		Sid: p.sid, Codec: p.codecName(), Elapsed: elapsed, BWEKbps: p.CurrentBWEKbps(), RttMs: -1,
+		Sid: p.sid, Codec: p.codecName(), Elapsed: elapsed, BWEKbps: p.CurrentBWEKbps(), GCCKbps: p.rawBWEKbps(), RttMs: -1,
 		Bytes: q.bytes.Swap(0), Frames: q.frames.Swap(0), Nack: q.nack.Swap(0), Pli: q.pli.Swap(0),
 		RRLossPm: q.rrLossMax.Swap(0), RRJitMs: q.rrJitMax.Swap(0),
 	}

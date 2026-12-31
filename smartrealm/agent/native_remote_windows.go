@@ -541,9 +541,7 @@ func (d *winRemoteDriver) SetBitrateKbps(kbps int) {
 	if kbps < 1000 {
 		kbps = 1000
 	}
-	if kbps > 35000 {
-		kbps = 35000
-	}
+	kbps = min(kbps, remoteMaxBitrateKbps)
 	d.mu.Lock()
 	d.targetBitrateKbps = kbps
 	d.mu.Unlock()
@@ -793,6 +791,7 @@ func (d *winRemoteDriver) captureLoop(stopCh <-chan struct{}, doneCh chan struct
 	// 所以静止后补喂几帧,把它顶出来(次数和等待见 native_remote_encoder_policy.go)。
 	unsent, tailLeft := 0, 0
 	var lastChange, prevChange time.Time // 最近两次画面变化的时刻，用来区分连续滚动和单次变化
+	var encCreatedAt time.Time           // 上次创建编码器的时刻，改不动码率的编码器靠重建调码率时用来限频
 	var perf winCapturePerf
 	d.cursor.dirty.Store(true)
 
@@ -1090,7 +1089,7 @@ func (d *winRemoteDriver) captureLoop(stopCh <-chan struct{}, doneCh chan struct
 				encFPS = 60
 			}
 
-			if mfEnc == nil || mfW != encW || mfH != encH || mfFPS != encFPS || mfIsHEVC != wantHEVC {
+			if mfEnc == nil || mfW != encW || mfH != encH || mfFPS != encFPS || mfIsHEVC != wantHEVC || mfEnc.needsRateRebuild(targetBitrateKbps, time.Since(encCreatedAt)) {
 				cleanupMF()
 				var newEnc *winMFH264Encoder
 				var merr error
@@ -1115,6 +1114,7 @@ func (d *winRemoteDriver) captureLoop(stopCh <-chan struct{}, doneCh chan struct
 					mfEnc = newEnc
 					mfW, mfH, mfFPS, mfIsHEVC = encW, encH, encFPS, newEnc.isHEVC
 					unsent = 0
+					encCreatedAt = time.Now()
 					forceFull = true
 				}
 			}

@@ -38,19 +38,19 @@ var (
 
 	mftCategoryVideoEncoder = winGUID{0xf79eac7d, 0xe545, 0x4387, [8]byte{0xbd, 0xee, 0xd6, 0x47, 0xd7, 0xbd, 0xe4, 0x2a}}
 
-	mfMTMajorType           = winGUID{0x48eba18e, 0xf8c9, 0x4687, [8]byte{0xbf, 0x11, 0x0a, 0x74, 0xc9, 0xf9, 0x6a, 0x8f}}
-	mfMTSubtype             = winGUID{0xf7e34c9a, 0x42e8, 0x4714, [8]byte{0xb7, 0x4b, 0xcb, 0x29, 0xd7, 0x2c, 0x35, 0xe5}}
-	mfMTAvgBitrate          = winGUID{0x20332624, 0xfb0d, 0x4d9e, [8]byte{0xbd, 0x0d, 0xcb, 0xf6, 0x78, 0x6c, 0x10, 0x2e}}
-	mfMTInterlaceMode       = winGUID{0xe2724bb8, 0xe676, 0x4806, [8]byte{0xb4, 0xb2, 0xa8, 0xd6, 0xef, 0xb4, 0x4c, 0xcd}}
-	mfMTFrameSize           = winGUID{0x1652c33d, 0xd6b2, 0x4012, [8]byte{0xb8, 0x34, 0x72, 0x03, 0x08, 0x49, 0xa3, 0x7d}}
-	mfMTFrameRate           = winGUID{0xc459a2e8, 0x3d2c, 0x4e44, [8]byte{0xb1, 0x32, 0xfe, 0xe5, 0x15, 0x6c, 0x7b, 0xb0}}
-	mfMTPixelAspectRatio    = winGUID{0xc6376a1e, 0x8d0a, 0x4027, [8]byte{0xbe, 0x45, 0x6d, 0x9a, 0x0a, 0xd3, 0x9b, 0xb6}}
-	mfMTDefaultStride       = winGUID{0x644b4e48, 0x1e02, 0x4516, [8]byte{0xb0, 0xeb, 0xc0, 0x1c, 0xa9, 0xd4, 0x9a, 0xc6}}
-	mfMTMPEGSequenceHeader  = winGUID{0x3c036de7, 0x3ad0, 0x4c9e, [8]byte{0x92, 0x16, 0xee, 0x6d, 0x6a, 0xc2, 0x1c, 0xb3}}
-	mfMTMPEG2Profile        = winGUID{0xad76a80b, 0x2d5c, 0x4e0b, [8]byte{0xb3, 0x75, 0x64, 0xe5, 0x20, 0x13, 0x70, 0x36}}
-	mfSampleExtCleanPoint   = winGUID{0x9cdf01d8, 0xa0f0, 0x43ba, [8]byte{0xb0, 0x77, 0xea, 0xa0, 0x6c, 0xbd, 0x72, 0x8a}}
-	mfTransformAsync        = winGUID{0xf81a699a, 0x649a, 0x497d, [8]byte{0x8c, 0x73, 0x29, 0xf8, 0xfe, 0xd6, 0xad, 0x7a}}
-	mfTransformAsyncUnlock  = winGUID{0xe5666d6b, 0x3422, 0x4eb6, [8]byte{0xa4, 0x21, 0xda, 0x7d, 0xb1, 0xf8, 0xe2, 0x07}}
+	mfMTMajorType          = winGUID{0x48eba18e, 0xf8c9, 0x4687, [8]byte{0xbf, 0x11, 0x0a, 0x74, 0xc9, 0xf9, 0x6a, 0x8f}}
+	mfMTSubtype            = winGUID{0xf7e34c9a, 0x42e8, 0x4714, [8]byte{0xb7, 0x4b, 0xcb, 0x29, 0xd7, 0x2c, 0x35, 0xe5}}
+	mfMTAvgBitrate         = winGUID{0x20332624, 0xfb0d, 0x4d9e, [8]byte{0xbd, 0x0d, 0xcb, 0xf6, 0x78, 0x6c, 0x10, 0x2e}}
+	mfMTInterlaceMode      = winGUID{0xe2724bb8, 0xe676, 0x4806, [8]byte{0xb4, 0xb2, 0xa8, 0xd6, 0xef, 0xb4, 0x4c, 0xcd}}
+	mfMTFrameSize          = winGUID{0x1652c33d, 0xd6b2, 0x4012, [8]byte{0xb8, 0x34, 0x72, 0x03, 0x08, 0x49, 0xa3, 0x7d}}
+	mfMTFrameRate          = winGUID{0xc459a2e8, 0x3d2c, 0x4e44, [8]byte{0xb1, 0x32, 0xfe, 0xe5, 0x15, 0x6c, 0x7b, 0xb0}}
+	mfMTPixelAspectRatio   = winGUID{0xc6376a1e, 0x8d0a, 0x4027, [8]byte{0xbe, 0x45, 0x6d, 0x9a, 0x0a, 0xd3, 0x9b, 0xb6}}
+	mfMTDefaultStride      = winGUID{0x644b4e48, 0x1e02, 0x4516, [8]byte{0xb0, 0xeb, 0xc0, 0x1c, 0xa9, 0xd4, 0x9a, 0xc6}}
+	mfMTMPEGSequenceHeader = winGUID{0x3c036de7, 0x3ad0, 0x4c9e, [8]byte{0x92, 0x16, 0xee, 0x6d, 0x6a, 0xc2, 0x1c, 0xb3}}
+	mfMTMPEG2Profile       = winGUID{0xad76a80b, 0x2d5c, 0x4e0b, [8]byte{0xb3, 0x75, 0x64, 0xe5, 0x20, 0x13, 0x70, 0x36}}
+	mfSampleExtCleanPoint  = winGUID{0x9cdf01d8, 0xa0f0, 0x43ba, [8]byte{0xb0, 0x77, 0xea, 0xa0, 0x6c, 0xbd, 0x72, 0x8a}}
+	mfTransformAsync       = winGUID{0xf81a699a, 0x649a, 0x497d, [8]byte{0x8c, 0x73, 0x29, 0xf8, 0xfe, 0xd6, 0xad, 0x7a}}
+	mfTransformAsyncUnlock = winGUID{0xe5666d6b, 0x3422, 0x4eb6, [8]byte{0xa4, 0x21, 0xda, 0x7d, 0xb1, 0xf8, 0xe2, 0x07}}
 
 	mfMediaTypeVideo  = winGUID{0x73646976, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}}
 	mfVideoFormatH264 = winGUID{0x34363248, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}} // FCC('H264')
@@ -70,10 +70,11 @@ const (
 	mfVersion         = 0x00020070 // MF_SDK_VERSION(2)<<16 | MF_API_VERSION(0x70)
 	mfStartupNoSocket = 1
 
-	mfVideoInterlaceProgressive = 2
-	eAVEncH264VProfileMain      = 77
-	eAVEncH265VProfileMain      = 1 // eAVEncH265VProfile_Main_420_8
-	eAVEncCommonRateControlCBR  = 0
+	mfVideoInterlaceProgressive    = 2
+	eAVEncH264VProfileMain         = 77
+	eAVEncH265VProfileMain         = 1 // eAVEncH265VProfile_Main_420_8
+	eAVEncCommonRateControlCBR     = 0
+	eAVEncCommonRateControlPeakVBR = 1 // PeakConstrainedVBR
 
 	mftEnumFlagSyncMFT       = 0x00000001
 	mftEnumFlagAsyncMFT      = 0x00000002
@@ -85,16 +86,16 @@ const (
 	mftMessageNotifyEndStream     = 0x10000002
 	mftMessageNotifyStartOfStream = 0x10000003
 
-	mftOutputStreamProvidesSamples    = 0x100
-	mftOutputStreamCanProvideSamples  = 0x200
-	mftOutputDataBufferFormatChange   = 0x100
-	mfErrTransformNeedMoreInput       = 0xC00D6D72
-	mfErrTransformStreamChange        = 0xC00D6D61
-	mfErrNoEventsAvailable            = 0xC00D3E80
-	mfEventFlagNoWait                 = 0x00000001
-	meError                           = 100
-	meTransformNeedInput              = 601
-	meTransformHaveOutput             = 602
+	mftOutputStreamProvidesSamples   = 0x100
+	mftOutputStreamCanProvideSamples = 0x200
+	mftOutputDataBufferFormatChange  = 0x100
+	mfErrTransformNeedMoreInput      = 0xC00D6D72
+	mfErrTransformStreamChange       = 0xC00D6D61
+	mfErrNoEventsAvailable           = 0xC00D3E80
+	mfEventFlagNoWait                = 0x00000001
+	meError                          = 100
+	meTransformNeedInput             = 601
+	meTransformHaveOutput            = 602
 
 	vtBool = 11
 	vtUI4  = 19
@@ -141,6 +142,15 @@ func mfSetCodecAPIUI4(codecAPI uintptr, key *winGUID, val uint32) {
 	comCall(codecAPI, 9, uintptr(unsafe.Pointer(key)), uintptr(unsafe.Pointer(&v))) // ICodecAPI::SetValue
 }
 
+// mfGetCodecAPIUI4 读回编码器当前生效的值；编码器不支持读取时 ok 为 false。
+func mfGetCodecAPIUI4(codecAPI uintptr, key *winGUID) (uint32, bool) {
+	var v winVARIANT
+	if codecAPI == 0 || !hrSucceeded(comCall(codecAPI, 8, uintptr(unsafe.Pointer(key)), uintptr(unsafe.Pointer(&v)))) || v.VT != vtUI4 { // ICodecAPI::GetValue
+		return 0, false
+	}
+	return uint32(v.Val), true
+}
+
 func mfSetCodecAPIBool(codecAPI uintptr, key *winGUID, on bool) {
 	if codecAPI == 0 {
 		return
@@ -170,6 +180,7 @@ type winMFH264Encoder struct {
 	fps              int
 	bitrateBps       uint32
 	frameIndex       int64
+	rateStuck        bool // 运行中改码率不生效，需要重建编码器
 	cachedVPS        []byte
 	cachedSPS        []byte
 	cachedPPS        []byte
@@ -238,9 +249,7 @@ func newWinMFVideoEncoder(wantHEVC bool, width, height, fps, bitrateKbps int, al
 	if bitrateKbps < 1000 {
 		bitrateKbps = 6000
 	}
-	if bitrateKbps > 35000 {
-		bitrateKbps = 35000
-	}
+	bitrateKbps = min(bitrateKbps, remoteMaxBitrateKbps)
 
 	hr, _, _ := procMFStartup.Call(mfVersion, mfStartupNoSocket)
 	if !hrSucceeded(hr) {
@@ -402,7 +411,12 @@ func configureWinMFTransform(mft, act uintptr, isHEVC, tryHardware bool, outSubt
 	if hrSucceeded(comQueryInterface(mft, &iidICodecAPI, &capi)) && capi != 0 {
 		enc.codecAPI = capi
 		mfSetCodecAPIBool(capi, &codecAPIAVLowLatencyMode, true)
+		// Intel 核显在 CBR 模式下运行中不接受改码率，画质设置和带宽自适应都会失效；PeakConstrainedVBR 可以。
+		// 编码器不支持这个模式时保持它的默认值，改不动码率由 SetBitrateKbps 核对后重建兜底。
 		mfSetCodecAPIUI4(capi, &codecAPIAVEncRateControlMode, eAVEncCommonRateControlCBR)
+		if isHEVC || tryHardware {
+			mfSetCodecAPIUI4(capi, &codecAPIAVEncRateControlMode, eAVEncCommonRateControlPeakVBR)
+		}
 		mfSetCodecAPIUI4(capi, &codecAPIAVEncCommonMeanBitrat, bitrateBps)
 		// 周期关键帧只做兜底（10 秒一次），其余关键帧由 PLI/FIR 按需触发。
 		mfSetCodecAPIUI4(capi, &codecAPIAVEncMPVGOPSize, uint32(remoteGOPFrames(fps)))
@@ -494,15 +508,23 @@ func (e *winMFH264Encoder) SetBitrateKbps(kbps int) {
 	if kbps < 1000 {
 		kbps = 1000
 	}
-	if kbps > 35000 {
-		kbps = 35000
-	}
+	kbps = min(kbps, remoteMaxBitrateKbps)
 	bps := uint32(kbps * 1000)
-	if bps == e.bitrateBps {
+	if bps == e.bitrateBps || e.rateStuck {
 		return
 	}
 	e.bitrateBps = bps
 	mfSetCodecAPIUI4(e.codecAPI, &codecAPIAVEncCommonMeanBitrat, bps)
+	// 有的编码器运行中不接受改码率：返回「成功」，读回来还是旧值。不读回来核对就会一直停在起步码率。
+	if got, ok := mfGetCodecAPIUI4(e.codecAPI, &codecAPIAVEncCommonMeanBitrat); ok && got != bps {
+		e.rateStuck, e.bitrateBps = true, got
+		log.Printf("native-remote: 编码器不接受运行中改码率（目标 %dkbps，实际 %dkbps），改为重建编码器", bps/1000, got/1000)
+	}
+}
+
+// needsRateRebuild 报告是否只能靠重建编码器来接近目标码率。
+func (e *winMFH264Encoder) needsRateRebuild(targetKbps int, since time.Duration) bool {
+	return e != nil && e.rateStuck && remoteRateRebuildDue(int(e.bitrateBps/1000), min(targetKbps, remoteMaxBitrateKbps), since)
 }
 
 func (e *winMFH264Encoder) ForceKeyFrame() {

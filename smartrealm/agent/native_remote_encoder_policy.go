@@ -92,3 +92,42 @@ func remoteTailFrames(unsent int) int {
 	}
 	return min(unsent+1, remoteTailMaxFrames)
 }
+
+const (
+	// remoteMaxBitrateKbps 编码码率上限，与界面自定义码率的最大值一致。
+	remoteMaxBitrateKbps = 50000
+	// remoteRateRebuildGap 靠重建编码器改码率的最短间隔。重建会顿约 0.1 秒并多一个关键帧，不能太频繁。
+	remoteRateRebuildGap = 4 * time.Second
+)
+
+// remoteRateRebuildDue 运行中改不动码率的编码器，只在目标与当前相差超过四分之一、且距上次重建够久时才重建。
+func remoteRateRebuildDue(curKbps, targetKbps int, since time.Duration) bool {
+	diff := targetKbps - curKbps
+	if diff < 0 {
+		diff = -diff
+	}
+	return since >= remoteRateRebuildGap && diff*4 > curKbps
+}
+
+const (
+	// remoteCleanWindow 最近这么久没有收到过重传请求，才认为线路是干净的。
+	remoteCleanWindow = 15 * time.Second
+	// remoteCleanFloorKbps 线路干净时编码码率的下限，与起步码率一致。
+	remoteCleanFloorKbps = remoteStartMbpsCap * 1000
+	// remoteAdaptTick 周期性重新计算编码码率的间隔：下限是否生效随时间变化，而 GCC 估计稳定后不再回调。
+	remoteAdaptTick = 2 * time.Second
+)
+
+// remoteEffectiveBWEKbps 在带宽估计之上加一道保护，返回交给编码器的码率。
+//
+// 为什么要有它：GCC 在发送端没发满时（屏幕内容静止、滚动停下后输出很少）把「接收到的码率」当成链路容量，
+// 一次轻微的排队就能把估计压到下限 1.2 Mbps，之后又因为发得少而长时间升不回来，画面一直很糊。
+// 实测局域网里没有丢包、延迟正常，估计却在 1.2 Mbps 停了半分钟以上。
+// 所以：最近 remoteCleanWindow 内没有丢包迹象（重传请求）时，码率不低于 floor；一旦有丢包，立即完全听估计的。
+// floor <= 0 表示不启用保护（旧行为）；估计本来就高于 floor 时原样返回。
+func remoteEffectiveBWEKbps(raw, floor int, sinceLoss time.Duration) int {
+	if floor <= 0 || raw >= floor || sinceLoss < remoteCleanWindow {
+		return raw
+	}
+	return floor
+}
