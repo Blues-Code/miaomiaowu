@@ -57,6 +57,8 @@ services:
       SR_CN_ENTRY_ORIGIN: https://${SR_DOMAIN}
       SR_CERT_HOSTS: ${SR_DOMAIN}
       SR_TARGET_IP: ${SR_EXIT_IP:-203.0.113.10}
+      # 下发给每台电脑，出口和它不一致就断开；留空时由客户端自己记
+      SR_EXIT_IP: ${SR_EXIT_IP:-}
       SR_DEVICE_SUB_SECRET: ${SR_DEVICE_SUB_SECRET}
     volumes:
       - ./data/panel:/opt/smartrealm-miaomiaowu/data

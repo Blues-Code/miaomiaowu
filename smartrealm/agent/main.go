@@ -427,6 +427,8 @@ type AgentConfig struct {
 	runtimeSecret          string
 	LocalOnly              bool   `json:"localOnly,omitempty"` // 本地使用：不登记、不连我们的服务器，见 local_mode.go
 	SelfHosted             bool   `json:"selfHosted,omitempty"` // 登记在用户自建的服务器上，见 local_mode.go。老配置没有这一项，按官方处理
+	SelfExitIP             string `json:"selfExitIp,omitempty"`   // 自建订阅：本机记下的固定出口，见 self_exit.go
+	ServerExitIP           string `json:"serverExitIp,omitempty"` // 自建订阅：服务端下发的固定出口，优先于本机记下的
 	Server                 string `json:"server"`
 	DeviceID               string `json:"deviceId"`
 	FID                    string `json:"fid"`
@@ -3283,6 +3285,11 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 			defer cancel()
 			return coreMgr.SetLocalExit(sCtx, in)
 		},
+		OnSetSelfExit: func(reqCtx context.Context, ip string) error {
+			sCtx, cancel := context.WithTimeout(reqCtx, setSelfExitTimeout)
+			defer cancel()
+			return coreMgr.SetSelfExitIP(sCtx, ip)
+		},
 		OnSwitchProfile: func(reqCtx context.Context, id string) error {
 			sCtx, cancel := context.WithTimeout(reqCtx, 25*time.Second)
 			defer cancel()
@@ -4668,6 +4675,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 							SubSummary      string           `json:"subSummary"`
 							SubURL          string           `json:"subUrl"`
 							WebRemotePubKey string           `json:"webRemotePubKey"`
+							ExitIP          *string          `json:"exitIp"` // 只有自建服务端会下发；没有这一项时不改动
 							Notices         []trayNoticeItem `json:"notices"`
 						}
 						if json.Unmarshal(respBody, &ack) == nil {
@@ -4680,6 +4688,9 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 									cfg.WebRemotePubKey = pk
 									_ = saveConfig(*cfgPath, cfg)
 								}
+							}
+							if ack.ExitIP != nil {
+								coreMgr.SetServerExitIP(ctx, *ack.ExitIP)
 							}
 							if u := strings.TrimSpace(ack.SubURL); u != "" && u != cfg.SubURL {
 								cfg.SubURL = u

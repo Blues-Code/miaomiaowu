@@ -2938,6 +2938,7 @@ func (m *CoreManager) triggerExitGuardProbe(ctx context.Context, manual bool) (s
 	m.mu.Lock()
 	local := m.cfg.activeLocalExit()
 	exp := m.cfg.effectiveExpectedExit()
+	learns := local != nil || m.cfg.learnsExit()
 	m.mu.Unlock()
 	if (m.IsCustomProfileActive() && local == nil) || (!m.IsCustomProfileActive() && !m.HasSmartRealmSubscription()) {
 		m.mu.Lock()
@@ -2948,8 +2949,11 @@ func (m *CoreManager) triggerExitGuardProbe(ctx context.Context, manual bool) (s
 		return "", false
 	}
 	// 正在换内核时没有内核可测，测了只会误报出口熔断。
-	if !m.IsRunning() || m.IsReloadingTUN() || (exp == "" && local == nil) {
+	if !m.IsRunning() || m.IsReloadingTUN() || (exp == "" && !learns) {
 		return "", false
+	}
+	if exp == "" && local == nil {
+		return m.adoptSelfExitIP(ctx)
 	}
 	if exp == "" {
 		// 用户没填期望出口：第一次探测成功时记下观测到的 IP，之后以它为准。

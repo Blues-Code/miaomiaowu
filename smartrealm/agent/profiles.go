@@ -46,6 +46,7 @@ type SubscriptionProfile struct {
 type ProfilesSnapshot struct {
 	LocalOnly            bool                  `json:"localOnly,omitempty"` // 本地使用模式，见 local_mode.go
 	SelfHosted           bool                  `json:"selfHosted,omitempty"` // 登记在用户自建的服务器上
+	ExitFromServer       bool                  `json:"exitFromServer,omitempty"` // 固定出口由自建服务器指定，本机不能改
 	LocalNodes           []LocalNodeView       `json:"localNodes,omitempty"` // 用户自己添加的节点
 	ActiveID             string                `json:"activeId"`
 	ActiveKind           string                `json:"activeKind"` // "smartrealm" | "custom"
@@ -630,6 +631,7 @@ func (m *CoreManager) ProfilesSnapshot() ProfilesSnapshot {
 	return ProfilesSnapshot{
 		LocalOnly:            m.cfg.LocalOnly,
 		SelfHosted:           m.cfg.SelfHosted,
+		ExitFromServer:       m.cfg.SelfHosted && m.cfg.ServerExitIP != "",
 		LocalNodes:           localNodes,
 		ActiveID:             activeID,
 		ActiveKind:           activeKind,

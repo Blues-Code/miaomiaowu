@@ -48,6 +48,14 @@ class Overview(Sandbox):
     def who(self, name, admin=False):
         return dict(username=name, is_admin=admin)
 
+    def test_exit_ip_only_from_self_hosted(self):
+        # 官方部署没有 SR_EXIT_IP，回执里不能多出这一项；自建留空时要明确下发空串，客户端才会改用自己记的。
+        for value in (None, '', '198.51.100.7'):
+            with patch.object(self.ov, 'SELF_HOSTED_EXIT', value):
+                ack = json.loads(self.ov.access_ack(ident(1), {}))
+            self.assertEqual(ack.get('exitIp'), value)
+            self.assertEqual('exitIp' in ack, value is not None)
+
     def test_panel_token_only_from_own_pages(self):
         cookie = {'Cookie': 'a=1; __Host-mmw_session=tok; mmw_session=other'}
         same = dict(cookie, Host='sub.example.com')

@@ -253,6 +253,9 @@ from contextlib import closing
 
 SCORES='/var/lib/smartrealm-scores/history.sqlite'
 CN_ENTRY_ORIGIN = os.environ.get('SR_CN_ENTRY_ORIGIN', 'https://mesh.example.com').rstrip('/')
+# 自建部署才设置 SR_EXIT_IP（可以是空串，表示由客户端自己记）。官方部署没有这个变量，回执不变。
+SELF_HOSTED_EXIT = os.environ.get('SR_EXIT_IP')
+if SELF_HOSTED_EXIT is not None: SELF_HOSTED_EXIT = SELF_HOSTED_EXIT.strip()
 CN_SIGNAL_URL = os.environ.get('SR_SIGNAL_URL', CN_ENTRY_ORIGIN.replace('https://', 'wss://').replace('http://', 'ws://') + '/remote-signal/ws')
 TRUSTED_PROXY_IPS = {x.strip() for x in os.environ.get('SR_TRUSTED_PROXY_IPS', '172.18.0.2').split(',') if x.strip()}
 
@@ -546,6 +549,8 @@ def access_ack(ident,data):
                     ack['subSummary']=f'订阅已更新（{len(ext_tags)} 个外部机场 · {ncnt} 节点），请在客户端点击「更新订阅」生效'
     except Exception:
         pass
+    if SELF_HOSTED_EXIT is not None:
+        ack['exitIp'] = SELF_HOSTED_EXIT
     try:
         ack['webRemotePubKey'] = _web_remote_pubkey_b64()
     except Exception:

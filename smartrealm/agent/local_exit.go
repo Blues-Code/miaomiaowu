@@ -56,8 +56,12 @@ func (c *AgentConfig) activeLocalExit() *LocalExitConfig {
 	return cp.LocalExit
 }
 
-// effectiveExpectedExit 返回当前的期望出口 IP：外部订阅用本机设置，官方订阅用编译期写入的值。
+// effectiveExpectedExit 返回当前的期望出口 IP：外部订阅用本机设置，自建订阅用服务端下发或本机记下的，
+// 官方订阅用编译期写入的值。
 func (c *AgentConfig) effectiveExpectedExit() string {
+	if c.learnsExit() {
+		return c.selfHostedExit()
+	}
 	if !c.IsCustomProfileActive() {
 		return strings.TrimSpace(expectedExit)
 	}

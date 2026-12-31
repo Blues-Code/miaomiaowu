@@ -149,6 +149,7 @@ type trayCallbacks struct {
 	OnImportProfile        func(ctx context.Context, name, subURL, rawYAML string, activate bool) (SubscriptionProfile, error)
 	OnSwitchProfile        func(ctx context.Context, id string) error
 	OnSetLocalExit         func(ctx context.Context, in LocalExitConfig) error
+	OnSetSelfExit          func(ctx context.Context, ip string) error // 自建订阅的固定出口；ip 为空表示用当前出口
 	OnRefreshProfile       func(ctx context.Context, id string) (SubscriptionProfile, error)
 	OnDeleteProfile        func(ctx context.Context, id string) error
 	OnSelectProfileGroup   func(group string)

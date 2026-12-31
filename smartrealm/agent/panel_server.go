@@ -215,6 +215,7 @@ type trayCallbacks struct {
 	OnImportProfile        func(ctx context.Context, name, subURL, rawYAML string, activate bool) (SubscriptionProfile, error)
 	OnSwitchProfile        func(ctx context.Context, id string) error
 	OnSetLocalExit         func(ctx context.Context, in LocalExitConfig) error
+	OnSetSelfExit          func(ctx context.Context, ip string) error // 自建订阅的固定出口；ip 为空表示用当前出口
 	OnRefreshProfile       func(ctx context.Context, id string) (SubscriptionProfile, error)
 	OnDeleteProfile        func(ctx context.Context, id string) error
 	OnSelectProfileGroup   func(group string)
@@ -3055,6 +3056,28 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			snap = cb.GetProfiles()
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "profiles": snap})
+	})
+
+	mux.HandleFunc("/api/self-exit", func(w http.ResponseWriter, r *http.Request) {
+		if !checkTok(r) || r.Method != http.MethodPost {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		var req struct {
+			IP string `json:"ip"`
+		}
+		err := errors.New("请求参数格式无效")
+		if cb.OnSetSelfExit != nil && json.NewDecoder(io.LimitReader(r.Body, 256)).Decode(&req) == nil {
+			err = cb.OnSetSelfExit(r.Context(), req.IP)
+		}
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 	})
 
 	mux.HandleFunc("/api/profiles/refresh", func(w http.ResponseWriter, r *http.Request) {

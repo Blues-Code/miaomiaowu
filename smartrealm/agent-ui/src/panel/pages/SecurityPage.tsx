@@ -40,6 +40,7 @@ import { groupByTrack, otherTracksWithResults, TRACK_LABEL, type TrackFilter } f
 import { ssfpSwitch } from './ssfpSwitch';
 import { SmartRealmFeatureLockCard, isProtectionAllowed } from '../components/ProfileGate';
 import { LocalExitCard } from '../components/LocalExitCard';
+import { SelfExitCard } from '../components/SelfExitCard';
 
 interface SecurityPageProps {
   state: AgentState | null;
@@ -1499,13 +1500,14 @@ export function SecurityPage({
   return (
     <section className="content">
       {isCustomProfile ? <LocalExitCard profiles={state?.profiles} onChanged={onRefreshState} onToast={onToast} /> : null}
-      {!isCustomProfile && state?.profiles?.selfHosted && !c.expectedExit ? (
-        <div className="card lx-strip">
-          <div className="lx-strip-main">
-            <span className="pill pill-amber">不会自动断开</span>
-            <span className="lx-strip-text">自建服务器的订阅没有约定固定出口 IP。分流照常生效，但出口 IP 变化时不会断网保护。</span>
-          </div>
-        </div>
+      {!isCustomProfile && state?.profiles?.selfHosted ? (
+        <SelfExitCard
+          expected={c.expectedExit}
+          current={c.exitGuardLastIP}
+          fromServer={state.profiles.exitFromServer}
+          onChanged={onRefreshState}
+          onToast={onToast}
+        />
       ) : null}
       <div className="sec-controls">
         <div className="sec-controls-note">
