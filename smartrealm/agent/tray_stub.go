@@ -109,6 +109,7 @@ type trayState struct {
 }
 
 type trayCallbacks struct {
+	LocalWebOrigin      string
 	AutoOpenPanel       bool
 	NeedsEnroll         func() bool
 	OnEnroll            func(token, label, server string) error

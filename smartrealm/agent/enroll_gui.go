@@ -20,7 +20,13 @@ import (
 	"time"
 )
 
-func defaultActivationServer() string { return builtInOrigins().defaultServer() }
+// 登录网页优先走主站；登记接口则优先使用国内入口。
+func (o officialOrigins) webOrigin() string {
+	if site := strings.TrimRight(strings.TrimSpace(o.site), "/"); site != "" {
+		return site
+	}
+	return o.defaultServer()
+}
 
 func (o officialOrigins) defaultServer() string {
 	for _, origin := range []string{o.cnEntry, o.site} {

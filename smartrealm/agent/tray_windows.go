@@ -875,7 +875,9 @@ func runWithTray(ctx context.Context, cancel context.CancelFunc, headless bool, 
 						go cb.OnStopCore()
 					}
 				case <-openWeb.ClickedCh:
-					openURLInBrowser(serverURL)
+					if err := cb.openWebConsole(serverURL, "/"); err != nil {
+						notifyOS("无法打开 Web 控制台", err.Error())
+					}
 				case <-measureItem.ClickedCh:
 					if cb.OnMeasure != nil {
 						go cb.OnMeasure()

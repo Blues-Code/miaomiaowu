@@ -2456,11 +2456,7 @@ func cmdRunWithOnboarding(cfgPath string, interval time.Duration, headless bool)
 	enrolledCh := make(chan *AgentConfig, 1)
 	localCh := make(chan struct{}, 1)
 
-	defaultSrv := defaultActivationServer()
-	webSrv := strings.TrimRight(strings.TrimSpace(siteOrigin), "/")
-	if webSrv == "" {
-		webSrv = defaultSrv
-	}
+	webSrv := builtInOrigins().webOrigin()
 
 	// 账号登录和手动输入激活码，最后都走这一个激活函数。
 	enroll := func(token, label, server string) error {
@@ -2986,7 +2982,10 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 	// 本地模式下用户主动登录：登记成功后换上新身份并重启，自己导入的订阅和规则都保留。
 	var localEnroll func(token, label, server string) error
 	var localLogin func(req loginEnrollRequest) (loginEnrollResult, error)
+	var localWebOrigin string
 	if cfg.LocalOnly {
+		// 仅在用户点击网页入口时使用，不写回 cfg.Server 或后台服务地址。
+		localWebOrigin = official.webOrigin()
 		localEnroll = func(token, label, server string) error {
 			next, err := enrollInProcess(ctx, official, server, token, label, *cfgPath)
 			if err != nil {
@@ -3006,9 +3005,10 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 	}
 
 	runWithTray(ctx, stop, *headless, cfg.Server, trayCallbacks{
-		AutoOpenPanel: interactiveLaunch,
-		OnEnroll:      localEnroll,
-		OnLoginEnroll: localLogin,
+		AutoOpenPanel:  interactiveLaunch,
+		LocalWebOrigin: localWebOrigin,
+		OnEnroll:       localEnroll,
+		OnLoginEnroll:  localLogin,
 		OnMeasure: func() {
 			trayActionMu.RLock()
 			fn := trayMeasureFn

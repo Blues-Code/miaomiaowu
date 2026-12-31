@@ -29,7 +29,7 @@ import (
 // 登记到自建服务器的设备（SelfHosted）用同一个办法：官方地址清空后，登记、上报、更新、组网和远控都只剩
 // 用户自己的 cfg.Server 可用，不会先发到我们这里，也不会在自建服务器出错时转过来。
 
-// officialOrigins 是编译期写入的地址，清空后只给“重新登录官方账号”用。
+// officialOrigins 是编译期写入的地址，清空后只给用户主动登录或打开 Web 控制台使用。
 type officialOrigins struct{ cnEntry, site string }
 
 func builtInOrigins() officialOrigins {

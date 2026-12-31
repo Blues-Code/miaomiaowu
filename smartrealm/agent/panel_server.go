@@ -175,6 +175,7 @@ type remoteDeskSession struct {
 }
 
 type trayCallbacks struct {
+	LocalWebOrigin      string
 	AutoOpenPanel       bool
 	NeedsEnroll         func() bool
 	OnEnroll            func(token, label, server string) error
@@ -1397,16 +1398,34 @@ func snapshotTrayState() trayState {
 	return st
 }
 
-func openURLInBrowser(u string) {
-	u = strings.TrimSpace(u)
-	if u == "" {
-		return
+func (cb trayCallbacks) openWebConsole(serverURL, path string) error {
+	base := strings.TrimRight(strings.TrimSpace(serverURL), "/")
+	if base == "" {
+		base = cb.LocalWebOrigin
 	}
-	if runtime.GOOS == "darwin" {
-		_ = exec.Command("open", u).Start()
-	} else if runtime.GOOS == "windows" {
-		_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", u).Start()
+	if base == "" {
+		return errors.New("未配置 Web 控制台地址，请在「账号与设置」中登录")
 	}
+	path = strings.TrimSpace(path)
+	if path == "" {
+		path = "/"
+	}
+	if !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//") || strings.Contains(path, `\`) {
+		return errors.New("无效的控制台路径")
+	}
+	return openURLInBrowser(base + path)
+}
+
+func openURLInBrowser(raw string) error {
+	// macOS 的 open 同样接受本地路径，不能把 / 或其他文件交给它。
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil {
+		return errors.New("网页地址无效，请检查服务器设置")
+	}
+	if err := openNativeScheme(u.String()); err != nil {
+		return errors.New("无法启动默认浏览器，请检查系统设置")
+	}
+	return nil
 }
 
 type logEntryItem struct {
@@ -3478,12 +3497,11 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "killed": res.Killed, "failed": res.Failed, "conflicts": res.Conflicts})
 			return
 		case "open":
-			base := strings.TrimRight(strings.TrimSpace(serverURL), "/")
-			p := strings.TrimSpace(req.Path)
-			if p == "" || p == "/" {
-				openURLInBrowser(base + "/")
-			} else if strings.HasPrefix(p, "/") {
-				openURLInBrowser(base + p)
+			if err := cb.openWebConsole(serverURL, req.Path); err != nil {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+				return
 			}
 		case "log":
 			go openAgentLogFile()
