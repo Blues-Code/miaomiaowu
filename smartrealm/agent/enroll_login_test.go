@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -20,6 +22,7 @@ type fakePanel struct {
 	loginError          string
 	logout              chan string
 	pairedFID           string
+	loginPublic         string
 }
 
 func (p *fakePanel) start(t *testing.T) string {
@@ -44,6 +47,7 @@ func (p *fakePanel) start(t *testing.T) string {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/login", func(w http.ResponseWriter, r *http.Request) {
+		p.loginPublic = r.Header.Get("X-SR-Login-Public")
 		var in struct{ Username, Password string }
 		_ = json.NewDecoder(r.Body).Decode(&in)
 		switch {
@@ -58,6 +62,9 @@ func (p *fakePanel) start(t *testing.T) string {
 		}
 	})
 	mux.HandleFunc("/api/login/2fa", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-SR-Login-Public") != p.loginPublic {
+			t.Error("两步验证期间更换了设备公钥")
+		}
 		var in struct {
 			Token string `json:"two_factor_token"`
 			Code  string `json:"code"`
@@ -171,7 +178,7 @@ func TestLoginEnrollSteps(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			panel := tc.panel
 			activated := ""
-			l := newLoginEnroller(panel.start(t), func(token, _, _ string) error { activated = token; return nil })
+			l := newLoginEnroller(panel.start(t), func(token, _, _ string, _ ed25519.PrivateKey) error { activated = token; return nil })
 			var res loginEnrollResult
 			var err error
 			for _, step := range tc.steps {
@@ -199,7 +206,7 @@ func TestLoginEnrollSteps(t *testing.T) {
 // 激活本身失败时，也要退回登录并注销。
 func TestLoginEnrollActivateFailure(t *testing.T) {
 	panel := fakePanel{subs: oneSub}
-	l := newLoginEnroller(panel.start(t), func(string, string, string) error {
+	l := newLoginEnroller(panel.start(t), func(string, string, string, ed25519.PrivateKey) error {
 		// 激活后客户端会重启，注销必须在这之前已经到达后台。
 		if len(panel.logout) != 1 {
 			t.Error("激活前没有先注销")
@@ -231,5 +238,31 @@ func TestLoginEnrollKeepsPasswordOnServer(t *testing.T) {
 	defer front.Close()
 	if _, err := newLoginEnroller(front.URL, nil).submit(context.Background(), demoLogin); err == nil || leaked {
 		t.Fatalf("不应跟随跳转：err=%v leaked=%v", err, leaked)
+	}
+}
+
+func TestLoginEnrollBindsVerifiedKey(t *testing.T) {
+	for _, twoFactor := range []bool{false, true} {
+		panel := fakePanel{subs: oneSub, twoFactor: twoFactor}
+		var activated bool
+		l := newLoginEnroller(panel.start(t), func(_, _, _ string, key ed25519.PrivateKey) error {
+			if len(key) != ed25519.PrivateKeySize || panel.loginPublic != base64.StdEncoding.EncodeToString(key.Public().(ed25519.PublicKey)) {
+				t.Fatal("登记与账号登录使用了不同的密钥")
+			}
+			activated = true
+			return nil
+		})
+		if _, err := l.submit(t.Context(), demoLogin); err != nil {
+			t.Fatal(err)
+		}
+		if twoFactor {
+			if _, err := l.submit(t.Context(), loginEnrollRequest{Step: "code", Code: "123456"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !activated || l.key != nil || l.session != "" {
+			t.Fatal("未完成激活或保留了临时登录信息")
+		}
+		panel.wantLogout(t)
 	}
 }

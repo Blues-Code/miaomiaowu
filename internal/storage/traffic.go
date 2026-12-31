@@ -682,6 +682,10 @@ CREATE INDEX IF NOT EXISTS idx_webauthn_credentials_username ON webauthn_credent
 		return fmt.Errorf("migrate webauthn credentials: %w", err)
 	}
 
+	if _, err := r.db.Exec(desktopLoginSchema); err != nil {
+		return fmt.Errorf("migrate desktop login keys: %w", err)
+	}
+
 	const historySchema = `
 CREATE TABLE IF NOT EXISTS rule_versions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

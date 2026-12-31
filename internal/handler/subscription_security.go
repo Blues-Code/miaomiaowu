@@ -49,8 +49,9 @@ func subAuthInfoFromContext(ctx context.Context) subAuthInfo {
 	return subAuthInfo{AuthKind: "user_token", VisitStatus: "ok"}
 }
 
-// desktopRegistryEntry mirrors /var/lib/smartrealm-monitor/devices.json (mounted read-only in container).
+// desktopRegistryEntry 与 smartrealm_devices.py 写入的只读视图 /run/smartrealm-follow/devices.json 对应。
 type desktopRegistryEntry struct {
+	Public   string `json:"public"`
 	FID      string `json:"fid"`
 	Label    string `json:"label"`
 	OS       string `json:"os"`

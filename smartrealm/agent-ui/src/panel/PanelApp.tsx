@@ -40,6 +40,7 @@ import { activeAlerts, ExitGuardAlert, StatusAlerts } from './components/StatusA
 import { Topbar } from './components/Topbar';
 import { CoreUpdateModal } from './components/CoreUpdateModal';
 import { UpdateModal } from './components/UpdateModal';
+import { ConsoleLoginDialog } from './components/ConsoleLoginDialog';
 import { newestStamp, unseenErrors } from './pages/logSeen';
 import { sameRemoteDevice, isSelfRemoteTarget, SELF_REMOTE_MESSAGE } from './invite';
 import { type LogFilterGroup, type LogSubTab, LogsPage } from './pages/LogsPage';
@@ -548,10 +549,15 @@ export function PanelApp() {
   useEffect(() => {
     if (isRemoteWindowMode || !uiVisible) return;
     refreshNow();
+    // 网页就绪时客户端会回到前台，立刻取确认请求，不等下一轮定时刷新。
+    window.addEventListener('focus', refreshNow);
     const id = window.setInterval(() => {
       if (!document.hidden) refreshNow();
     }, 2000);
-    return () => window.clearInterval(id);
+    return () => {
+      window.removeEventListener('focus', refreshNow);
+      window.clearInterval(id);
+    };
   }, [refreshNow, uiVisible]);
 
   // Cleanup timers on unmount
@@ -1174,7 +1180,7 @@ export function PanelApp() {
           onCopyExitIP={copyExitIP}
           onCopyMeshIP={copyMeshIP}
           onReadNotice={(id) => void readNotice(id)}
-          onOpenWebConsole={() => doAction('open', '正在浏览器打开 Web 控制台…', { path: '/' })}
+          onOpenWebConsole={() => doAction('open', '正在打开 Web 控制台…', { path: '/' })}
           onQuit={() => doAction('quit')}
         />
 
@@ -1336,6 +1342,16 @@ export function PanelApp() {
       </div>
 
       {/* Modals & Overlays */}
+      {state?.consolePrompt && (
+        <ConsoleLoginDialog
+          key={state.consolePrompt.id}
+          prompt={state.consolePrompt}
+          onComplete={(approved) => {
+            if (approved) showToast('已确认，请回到浏览器继续', 'ok');
+            void refreshNow();
+          }}
+        />
+      )}
       <UpdateModal
         open={updateModalOpen}
         state={state}

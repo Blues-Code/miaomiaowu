@@ -4,6 +4,25 @@ import { removeCookie } from '@/lib/cookies'
 // 登录令牌在 HttpOnly Cookie 里,页面脚本读不到。这里只记「登录过」,用来决定显示登录页还是控制台;
 // 会话是否真的有效由服务端判断,失效时接口返回 401 再清掉。
 const SIGNED_IN_KEY = 'mmw-signed-in'
+const SWITCHED_KEY = 'mmw-account-switched'
+
+// 会话 Cookie 由同站点标签页共享。换号后让其余控制台重新取身份及数据，
+// 避免它们用新账号的权限操作旧账号页面。只传时间，不存用户名或令牌。
+export function announceAccountSwitch() {
+  try {
+    localStorage.setItem(SWITCHED_KEY, String(Date.now()))
+  } catch {
+    // 禁用本地存储的浏览器仍可在当前标签页继续。
+  }
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (e) => {
+    if (e.key === SWITCHED_KEY && useAuthStore.getState().auth.signedIn && window.location.pathname !== '/login') {
+      window.location.replace('/')
+    }
+  })
+}
 
 interface AuthState {
   auth: {

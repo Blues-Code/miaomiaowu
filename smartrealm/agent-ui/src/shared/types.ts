@@ -443,7 +443,19 @@ export interface ProfilesSnapshot {
   profiles: SubscriptionProfile[];
 }
 
+export interface ConsolePrompt {
+  id: string;
+  username: string;
+  site: string;
+  browser: string;
+  number: string;
+  needsPassword: boolean;
+  needsCode: boolean;
+  expiresAt: number;
+}
+
 export interface AgentState {
+  consolePrompt?: ConsolePrompt;
   needsEnroll?: boolean;
   defaultLoginAvailable?: boolean;
   webConsoleAvailable?: boolean;

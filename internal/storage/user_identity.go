@@ -53,6 +53,7 @@ var userOwnedColumns = []struct{ table, column string }{
 	{"user_subscriptions", "username"},
 	{"user_settings", "username"},
 	{"webauthn_credentials", "username"},
+	{"desktop_login_keys", "username"},
 	{"nodes", "username"},
 	{"external_subscriptions", "username"},
 	{"proxy_provider_configs", "username"},

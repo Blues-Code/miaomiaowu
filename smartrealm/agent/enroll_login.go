@@ -3,6 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -61,6 +64,9 @@ type loginEnrollResult struct {
 	Subscriptions []loginSubscription `json:"subscriptions,omitempty"`
 }
 
+// 账号登录预先生成密钥，让服务端在验证本人时记录公钥。手动激活传 nil，在登记时生成。
+type enrollFunc func(token, label, server string, key ed25519.PrivateKey) error
+
 // loginEnroller 保存一次登录激活的中间状态。同一时间只处理一次提交。
 type loginEnroller struct {
 	mu     sync.Mutex
@@ -68,7 +74,8 @@ type loginEnroller struct {
 	own    string // 这次登录用的自建服务器，空表示官方
 	client *http.Client
 	// activate 用一次性激活码完成激活，与手动输入激活码走同一套代码。
-	activate func(token, label, server string) error
+	activate enrollFunc
+	key      ed25519.PrivateKey
 
 	flow      string
 	twoFactor string // 等待两步验证码时的临时凭据
@@ -77,12 +84,16 @@ type loginEnroller struct {
 	expire    *time.Timer
 }
 
-func newLoginEnroller(server string, activate func(token, label, server string) error) *loginEnroller {
+func newLoginClient() *http.Client {
 	client := directCoreHTTPClient(15 * time.Second)
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return client
+}
+
+func newLoginEnroller(server string, activate enrollFunc) *loginEnroller {
 	return &loginEnroller{
 		site:     strings.TrimRight(strings.TrimSpace(server), "/"),
-		client:   client,
+		client:   newLoginClient(),
 		activate: activate,
 	}
 }
@@ -135,6 +146,11 @@ func (l *loginEnroller) login(ctx context.Context, req loginEnrollRequest) (logi
 	if !secureLoginServer(l.server()) {
 		return stay, errors.New("这个版本没有配置可用的登录地址，请改用激活码")
 	}
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return stay, err
+	}
+	l.key = key
 	resp, err := l.call(ctx, http.MethodPost, "/api/login", map[string]any{"username": username, "password": req.Password})
 	if err != nil {
 		return stay, err
@@ -235,6 +251,7 @@ func (l *loginEnroller) activateWith(ctx context.Context, fid, label string) (lo
 	if err != nil && len(l.subs) > 1 {
 		return loginEnrollResult{Step: loginStepPick, Subscriptions: l.subs}, err
 	}
+	key := l.key
 	loggedOut := l.reset()
 	if err != nil {
 		return restart, err
@@ -244,7 +261,7 @@ func (l *loginEnroller) activateWith(ctx context.Context, fid, label string) (lo
 	case <-loggedOut:
 	case <-time.After(3 * time.Second):
 	}
-	if err := l.activate(token, label, l.own); err != nil {
+	if err := l.activate(token, label, l.own, key); err != nil {
 		return restart, err
 	}
 	return loginEnrollResult{Step: loginStepDone}, nil
@@ -317,6 +334,7 @@ func (l *loginEnroller) reset() <-chan struct{} {
 	}
 	session, server := l.session, l.server() // 注销在后台进行，这期间用户可能已换了服务器重新登录
 	l.flow = ""
+	l.key = nil
 	l.twoFactor, l.session, l.subs, l.expire = "", "", nil, nil
 	if session == "" {
 		close(done)
@@ -326,7 +344,7 @@ func (l *loginEnroller) reset() <-chan struct{} {
 		defer close(done)
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		_, _ = l.request(ctx, http.MethodPost, server+"/api/logout", session, nil)
+		_, _ = requestLoginServer(ctx, l.client, http.MethodPost, server+"/api/logout", session, nil, nil)
 	}()
 	return done
 }
@@ -346,7 +364,11 @@ func (l *loginEnroller) get(ctx context.Context, path string, out any) error {
 }
 
 func (l *loginEnroller) call(ctx context.Context, method, path string, payload any) (loginResponse, error) {
-	return l.request(ctx, method, l.server()+path, l.session, payload)
+	var public ed25519.PublicKey
+	if (path == "/api/login" || path == "/api/login/2fa") && len(l.key) == ed25519.PrivateKeySize {
+		public = l.key.Public().(ed25519.PublicKey)
+	}
+	return requestLoginServer(ctx, l.client, method, l.server()+path, l.session, public, payload)
 }
 
 // loginResponse 是读完并关闭后的响应。
@@ -356,7 +378,7 @@ type loginResponse struct {
 	cookies []*http.Cookie
 }
 
-func (l *loginEnroller) request(ctx context.Context, method, target, session string, payload any) (loginResponse, error) {
+func requestLoginServer(ctx context.Context, client *http.Client, method, target, session string, public ed25519.PublicKey, payload any) (loginResponse, error) {
 	var body io.Reader
 	if payload != nil {
 		raw, err := json.Marshal(payload)
@@ -371,10 +393,13 @@ func (l *loginEnroller) request(ctx context.Context, method, target, session str
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "CloudRealm/"+agentVersion)
+	if public != nil {
+		req.Header.Set("X-SR-Login-Public", base64.StdEncoding.EncodeToString(public))
+	}
 	if session != "" {
 		req.Header.Set("MM-Authorization", session)
 	}
-	resp, err := l.client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return loginResponse{}, errors.New("连不上服务器，请检查地址和网络后重试")
 	}

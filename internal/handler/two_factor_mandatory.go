@@ -38,6 +38,7 @@ func userSecondFactorStatus(ctx context.Context, repo *storage.TrafficRepository
 func isMandatory2FAExemptAPIPath(path string) bool {
 	switch path {
 	case "/api/login",
+		"/api/login/desktop",
 		"/api/login/2fa",
 		"/api/login/recovery",
 		"/api/login/passkey/begin",

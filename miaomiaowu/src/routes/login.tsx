@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
+import { DesktopLogin } from '@/components/desktop-login'
+import { TurnstileWidget } from '@/components/turnstile-widget'
 import { useForm } from 'react-hook-form'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, redirect, useNavigate } from '@tanstack/react-router'
@@ -27,8 +29,13 @@ import { handleServerError } from '@/lib/handle-server-error'
 import { loginWithPasskey, passkeySupported } from '@/lib/passkey'
 
 export const Route = createFileRoute('/login')({
-  beforeLoad: () => {
-    if (useAuthStore.getState().auth.signedIn) {
+  validateSearch: (search): { desktop?: string } =>
+    typeof search.desktop === 'string' && /^[A-Z2-7]{26}$/.test(search.desktop)
+      ? { desktop: search.desktop }
+      : {},
+  beforeLoad: ({ search }) => {
+    // 授权时必须让服务端核实浏览器的实际账号，不能按本地“登录过”标记直接进入。
+    if (!search.desktop && useAuthStore.getState().auth.signedIn) {
       throw redirect({ to: '/' })
     }
   },
@@ -50,6 +57,11 @@ type SetupFormValues = {
 }
 
 function LoginPage() {
+  const { desktop } = Route.useSearch()
+  return desktop ? <DesktopLogin key={desktop} id={desktop} /> : <AccountLogin />
+}
+
+function AccountLogin() {
   // Check if initial setup is needed
   const { data: setupStatus, isLoading: isCheckingSetup } = useQuery({
     queryKey: ['setup-status'],
@@ -279,39 +291,6 @@ function LoginView() {
       </div>
     </div>
   )
-}
-
-function TurnstileWidget({ siteKey, onToken }: { siteKey: string; onToken: (token: string) => void }) {
-  const containerRef = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    const render = () => {
-      const turnstile = (window as any).turnstile
-      if (turnstile && containerRef.current) {
-        containerRef.current.innerHTML = ''
-        turnstile.render(containerRef.current, {
-          sitekey: siteKey,
-          callback: onToken,
-          'expired-callback': () => onToken(''),
-          'error-callback': () => onToken(''),
-        })
-      }
-    }
-    const existing = document.querySelector('script[data-turnstile]') as HTMLScriptElement | null
-    if (existing) {
-      if ((window as any).turnstile) render()
-      else existing.addEventListener('load', render, { once: true })
-    } else {
-      const script = document.createElement('script')
-      script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'
-      script.async = true
-      script.defer = true
-      script.dataset.turnstile = 'true'
-      script.addEventListener('load', render, { once: true })
-      document.head.appendChild(script)
-    }
-    return () => onToken('')
-  }, [siteKey, onToken])
-  return <div ref={containerRef} className='flex min-h-[65px] justify-center' />
 }
 
 function TwoFactorStep({

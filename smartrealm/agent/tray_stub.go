@@ -115,11 +115,12 @@ type trayState struct {
 }
 
 type trayCallbacks struct {
+	ConsoleLogin        *consoleLogin
 	LocalWebOrigin      string
 	DefaultLoginAvailable bool
 	AutoOpenPanel       bool
 	NeedsEnroll         func() bool
-	OnEnroll            func(token, label, server string) error
+	OnEnroll            enrollFunc
 	OnUseLocal          func() error
 	OnLoginEnroll       func(req loginEnrollRequest) (loginEnrollResult, error)
 	OnMeasure           func()

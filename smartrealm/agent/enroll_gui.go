@@ -59,8 +59,8 @@ func (o officialOrigins) enrollCandidates(input string) (servers []string, selfH
 
 // enrollInProcess performs Ed25519 key generation + X-SR-Enroll pairing directly inside the GUI app,
 // persists ~/.cloudrealm/config.json, and registers OS login autostart. server 为空表示官方服务器。
-func enrollInProcess(ctx context.Context, official officialOrigins, server, token, label, cfgPath string) (*AgentConfig, error) {
-	cfg, err := enrollDevice(ctx, official, server, token, label, cfgPath)
+func enrollInProcess(ctx context.Context, official officialOrigins, server, token, label, cfgPath string, priv ed25519.PrivateKey) (*AgentConfig, error) {
+	cfg, err := enrollDevice(ctx, official, server, token, label, cfgPath, priv)
 	if err == nil {
 		registerLoginAutostart()
 	}
@@ -68,7 +68,7 @@ func enrollInProcess(ctx context.Context, official officialOrigins, server, toke
 }
 
 // enrollDevice 完成登记并保存设置，不改动系统的开机启动项。
-func enrollDevice(ctx context.Context, official officialOrigins, server, token, label, cfgPath string) (*AgentConfig, error) {
+func enrollDevice(ctx context.Context, official officialOrigins, server, token, label, cfgPath string, priv ed25519.PrivateKey) (*AgentConfig, error) {
 	token = strings.TrimSpace(token)
 	if token == "" {
 		return nil, errors.New("请先输入激活配对码（SR-...）")
@@ -78,10 +78,13 @@ func enrollDevice(ctx context.Context, official officialOrigins, server, token, 
 		return nil, err
 	}
 
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		return nil, err
+	if priv == nil {
+		_, priv, err = ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			return nil, err
+		}
 	}
+	pub := priv.Public().(ed25519.PublicKey)
 	host := detectComputerName()
 	model := detectHardwareModel()
 	osUser := detectOSUser()

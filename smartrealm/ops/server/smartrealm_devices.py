@@ -123,6 +123,7 @@ def sync_runtime_registry(state=None):
                         "os": str(v.get("os") or ""),
                         "hostname": str(v.get("hostname") or ""),
                         "owner": str(v.get("owner") or ""),
+                        "public": str(v.get("public") or ""),
                         "source": str(v.get("source") or "enrolled"),
                     }
                     for k, v in merged.items()

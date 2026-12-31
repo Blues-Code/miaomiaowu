@@ -292,9 +292,32 @@ func NewTwoFactorDisableHandler(manager *auth.Manager, repo *storage.TrafficRepo
 }
 
 func issueLoginSession(w http.ResponseWriter, r *http.Request, tokens *auth.TokenStore, repo *storage.TrafficRepository, user storage.User, rememberMe bool) {
+	expiry, ok := createLoginSession(w, r, tokens, repo, user, rememberMe)
+	if !ok {
+		return
+	}
+	// 只有客户端用账号完成登录时登记本机公钥。激活码、已有会话、网页授权都不能登记新公钥。
+	if repo != nil && (r.URL.Path == "/api/login" || r.URL.Path == "/api/login/2fa") {
+		rememberLoginDesktop(r, repo, user)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(loginResponse{
+		ExpiresAt: expiry,
+		Username:  user.Username,
+		Email:     user.Email,
+		Nickname:  user.Nickname,
+		Avatar:    user.AvatarURL,
+		Role:      user.Role,
+		IsAdmin:   user.Role == storage.RoleAdmin,
+	})
+}
+
+// 密码、Passkey 和桌面授权走同一套会话签发、并发上限、通知、审计及 Cookie 策略。
+func createLoginSession(w http.ResponseWriter, r *http.Request, tokens *auth.TokenStore, repo *storage.TrafficRepository, user storage.User, rememberMe bool) (time.Time, bool) {
 	if !auth.SameOrigin(r) {
 		writeError(w, http.StatusForbidden, errors.New("登录请求不是来自本站页面。如果面板在反向代理后面，请让它转发原始的 Host"))
-		return
+		return time.Time{}, false
 	}
 	var ttl time.Duration
 	if rememberMe {
@@ -317,7 +340,7 @@ func issueLoginSession(w http.ResponseWriter, r *http.Request, tokens *auth.Toke
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
-		return
+		return time.Time{}, false
 	}
 
 	if repo != nil {
@@ -374,17 +397,7 @@ func issueLoginSession(w http.ResponseWriter, r *http.Request, tokens *auth.Toke
 	}
 
 	auth.SetSessionCookie(w, r, token, expiry)
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	_ = json.NewEncoder(w).Encode(loginResponse{
-		ExpiresAt: expiry,
-		Username:  user.Username,
-		Email:     user.Email,
-		Nickname:  user.Nickname,
-		Avatar:    user.AvatarURL,
-		Role:      user.Role,
-		IsAdmin:   user.Role == storage.RoleAdmin,
-	})
+	return expiry, true
 }
 
 func parseRecoveryCodes(raw string) ([]string, error) {

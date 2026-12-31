@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -74,13 +75,13 @@ func TestSelfHostedNeverContactsOfficial(t *testing.T) {
 	dead := httptest.NewServer(http.NotFoundHandler())
 	deadURL := dead.URL
 	dead.Close()
-	if _, err := enrollDevice(ctx, builtInOrigins(), deadURL, "SR-secret", "", path); err == nil {
+	if _, err := enrollDevice(ctx, builtInOrigins(), deadURL, "SR-secret", "", path, nil); err == nil {
 		t.Fatal("连不上时应报错")
 	}
 	if got := official.take(); len(got) != 0 {
 		t.Fatalf("登记失败后转发给了官方: %v", got)
 	}
-	cfg, err := enrollDevice(ctx, builtInOrigins(), ownSrv.URL, "SR-secret", "电脑", path)
+	cfg, err := enrollDevice(ctx, builtInOrigins(), ownSrv.URL, "SR-secret", "电脑", path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +94,7 @@ func TestSelfHostedNeverContactsOfficial(t *testing.T) {
 	}
 
 	// 登录：账号密码发到自建服务器。
-	l := newLoginEnroller(officialURL, func(string, string, string) error { return nil })
+	l := newLoginEnroller(officialURL, func(string, string, string, ed25519.PrivateKey) error { return nil })
 	_, _ = l.submit(ctx, loginEnrollRequest{Step: loginStepAccount, Username: "u", Password: "p", Server: ownSrv.URL})
 	if got := own.take(); len(got) == 0 || got[0] != "POST /api/login" {
 		t.Fatalf("登录没有发到自建服务器: %v", got)

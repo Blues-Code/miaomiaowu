@@ -177,6 +177,7 @@ func main() {
 		_ = json.NewEncoder(w).Encode(map[string]any{"enabled": turnstileVerifier.Enabled(r.Context()), "site_key": turnstileVerifier.SiteKey(r.Context())})
 	})
 	mux.Handle("/api/login", handler.NewLoginHandler(authManager, tokenStore, repo, loginRateLimiter, twoFactorStore, turnstileVerifier))
+	mux.Handle("/api/login/desktop", handler.NewDesktopLoginHandler(authManager, tokenStore, repo, loginRateLimiter, twoFactorStore, turnstileVerifier))
 	mux.Handle("/api/logout", handler.NewLogoutHandler(tokenStore, repo))
 	mux.Handle("/api/login/2fa", handler.NewTwoFactorLoginHandler(tokenStore, repo, twoFactorStore))
 	mux.Handle("/api/login/recovery", handler.NewRecoveryLoginHandler(tokenStore, repo, twoFactorStore))

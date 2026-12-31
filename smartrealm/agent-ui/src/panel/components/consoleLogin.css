@@ -1,0 +1,22 @@
+dialog.modal.console-login { margin: auto; color: var(--text); width: min(420px, calc(100% - 32px)); }
+dialog.console-login:not([open]) { display: none; }
+.console-login::backdrop {
+  background: rgba(8, 14, 30, .42);
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+}
+.console-login form { display: grid; gap: 16px; min-width: 0; }
+.console-login h2, .console-login dl, .console-login dd { margin: 0; }
+.console-login .modal-sub { display: block; margin: 6px 0 0; }
+.console-login .field-label { display: block; margin-bottom: 8px; }
+.console-login .field-input:focus-visible { outline: 3px solid var(--accent-ring); outline-offset: 0; }
+.console-remaining { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--text-2); white-space: nowrap; }
+.console-number {
+  display: flex; gap: 14px; justify-content: center; padding: 15px 0;
+  border-radius: 15px; background: var(--p-hero); color: var(--text);
+  font: 600 30px/1.2 ui-monospace, monospace; letter-spacing: .12em;
+}
+.console-details { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px 18px; font-size: 13px; }
+.console-details dt { color: var(--text-2); }
+.console-details dd { overflow-wrap: anywhere; font-weight: 550; text-align: right; }
+.console-login .console-error { font-size: 13px; color: var(--red); }

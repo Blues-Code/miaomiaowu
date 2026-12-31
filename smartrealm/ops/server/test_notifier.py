@@ -43,6 +43,20 @@ class Pairing(Notifier):
     def registry(self):
         return json.loads((self.root / 'var/lib/smartrealm-monitor/devices.json').read_text())
 
+    def test_console_registry_tracks_key_rotation_and_revocation(self):
+        path = self.root / 'run/smartrealm-follow/devices.json'
+        ident = self.enroll()['data']['device']
+        entry = json.loads(path.read_text())[ident]
+        self.assertEqual(entry['owner'], 'alice')
+        self.assertEqual(entry['public'], self.registry()[ident]['public'])
+        self.assertNotIn('machineId', entry)
+        self.assertEqual(self.enroll()['data']['device'], ident)
+        rotated = json.loads(path.read_text())[ident]['public']
+        self.assertNotEqual(rotated, entry['public'])
+        self.assertEqual(rotated, self.registry()[ident]['public'])
+        self.assertTrue(self.rpc('device_revoke', device=ident[:8])['ok'])
+        self.assertNotIn(ident, json.loads(path.read_text()))
+
     def test_reenrol_reuses_only_own_slot(self):
         first = self.enroll('alice')['data']['device']
         key = self.registry()[first]['public']

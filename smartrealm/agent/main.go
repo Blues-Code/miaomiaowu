@@ -2478,8 +2478,8 @@ func cmdRunWithOnboarding(cfgPath string, interval time.Duration, headless bool)
 	webSrv := builtInOrigins().webOrigin()
 
 	// 账号登录和手动输入激活码，最后都走这一个激活函数。
-	enroll := func(token, label, server string) error {
-		newCfg, err := enrollInProcess(ctx, builtInOrigins(), server, token, label, cfgPath)
+	enroll := func(token, label, server string, key ed25519.PrivateKey) error {
+		newCfg, err := enrollInProcess(ctx, builtInOrigins(), server, token, label, cfgPath, key)
 		if err != nil {
 			return err
 		}
@@ -2936,14 +2936,14 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 	setAppTerminateHook(quitCleanup)
 
 	// 本地模式下用户主动登录：登记成功后换上新身份并重启，自己导入的订阅和规则都保留。
-	var localEnroll func(token, label, server string) error
+	var localEnroll enrollFunc
 	var localLogin func(req loginEnrollRequest) (loginEnrollResult, error)
 	var localWebOrigin string
 	if cfg.LocalOnly {
 		// 仅在用户点击网页入口时使用，不写回 cfg.Server 或后台服务地址。
 		localWebOrigin = official.webOrigin()
-		localEnroll = func(token, label, server string) error {
-			next, err := enrollInProcess(ctx, official, server, token, label, *cfgPath)
+		localEnroll = func(token, label, server string, key ed25519.PrivateKey) error {
+			next, err := enrollInProcess(ctx, official, server, token, label, *cfgPath, key)
 			if err != nil {
 				return err
 			}
@@ -2963,6 +2963,7 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 	runWithTray(ctx, stop, *headless, cfg.Server, trayCallbacks{
 		AutoOpenPanel:  interactiveLaunch,
 		LocalWebOrigin: localWebOrigin,
+		ConsoleLogin:   newConsoleLogin(ctx, cfg, official),
 		DefaultLoginAvailable: localLogin != nil && secureLoginServer(official.site),
 		OnEnroll:       localEnroll,
 		OnLoginEnroll:  localLogin,

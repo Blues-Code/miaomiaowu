@@ -126,6 +126,7 @@ type trayUpgradeState struct {
 }
 
 type trayState struct {
+	ConsolePrompt *consolePrompt `json:"consolePrompt,omitempty"`
 	DefaultLoginAvailable bool `json:"defaultLoginAvailable"`
 	WebConsoleAvailable   bool `json:"webConsoleAvailable"`
 	NeedsEnroll     bool               `json:"needsEnroll,omitempty"`
@@ -181,11 +182,12 @@ type remoteDeskSession struct {
 }
 
 type trayCallbacks struct {
+	ConsoleLogin        *consoleLogin
 	LocalWebOrigin      string
 	DefaultLoginAvailable bool
 	AutoOpenPanel       bool
 	NeedsEnroll         func() bool
-	OnEnroll            func(token, label, server string) error
+	OnEnroll            enrollFunc
 	OnUseLocal          func() error // 首次打开时选择“本地使用”
 	OnLoginEnroll       func(req loginEnrollRequest) (loginEnrollResult, error) // 账号密码登录并激活
 	OnMeasure           func()
@@ -1444,6 +1446,9 @@ func (cb trayCallbacks) openWebConsole(serverURL, path string) error {
 	if !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//") || strings.Contains(path, `\`) {
 		return errors.New("无效的控制台路径")
 	}
+	if cb.ConsoleLogin != nil {
+		return cb.ConsoleLogin.begin(path, openURLInBrowser)
+	}
 	return openURLInBrowser(base + path)
 }
 
@@ -2221,6 +2226,10 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		return r.URL.Query().Get("t") == tok
 	}
 
+	if cb.ConsoleLogin != nil {
+		cb.ConsoleLogin.mount(mux, ln.Addr().String(), checkTok)
+	}
+
 	mux.HandleFunc("/api/local-files/", localTransferHandler(checkTok))
 
 	mux.HandleFunc("/favicon.ico", func(w http.ResponseWriter, r *http.Request) {
@@ -2263,6 +2272,9 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		st := snapshotTrayState()
 		st.DefaultLoginAvailable = cb.DefaultLoginAvailable
 		st.WebConsoleAvailable = cb.webConsoleOrigin(serverURL) != ""
+		if cb.ConsoleLogin != nil {
+			st.ConsolePrompt = cb.ConsoleLogin.prompt()
+		}
 		st.UpdateSourceConfigured, st.LocalAutoCheck = cb.updateSettings()
 		if cb.NeedsEnroll != nil {
 			st.NeedsEnroll = cb.NeedsEnroll()
@@ -3444,7 +3456,7 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		if err := cb.OnEnroll(req.Token, req.Label, req.Server); err != nil {
+		if err := cb.OnEnroll(req.Token, req.Label, req.Server, nil); err != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
 			return
