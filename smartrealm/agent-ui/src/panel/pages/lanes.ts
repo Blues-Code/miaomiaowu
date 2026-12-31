@@ -155,3 +155,31 @@ export function laneViews(s: AgentState, snapshot?: LaneSnapshot | null): LaneVi
     };
   });
 }
+
+/** 服务端只返回最活跃的三个来源。分母必须是整条线路，不能用前三名相加。 */
+export function sourceShares(traffic: LaneTraffic | undefined, showSources: boolean) {
+  if (!traffic || !showSources || !(traffic.down + traffic.up)) return [];
+  const list = (traffic.sources || []).filter(s => s.down + s.up > 0).slice(0, 3);
+  // 内核分别取整每个来源与线路速率，极低速时来源之和可能比线路多 1 B/s。
+  const sum = (key: 'up' | 'down') => list.reduce((n, s) => n + s[key], 0);
+  const down = Math.max(traffic.down, sum('down'));
+  const up = Math.max(traffic.up, sum('up'));
+  const total = down + up;
+  const rows = list.map(s => {
+    const part = (s.down + s.up) / total;
+    return {
+      ...s, part, percent: Math.floor(part * 100),
+      download: traffic.down ? s.down / down : null,
+      upload: traffic.up ? s.up / up : null,
+    };
+  });
+  // 只分配已显示来源的舍入余数；其余流量仍属于未列出的应用。
+  const shown = rows.reduce((sum, r) => sum + r.part, 0);
+  const remainder = Math.round(100 * Math.min(1, shown)) - rows.reduce((sum, r) => sum + r.percent, 0);
+  const fraction = (r: typeof rows[number]) => 100 * r.part - r.percent;
+  const order = [...rows].sort((a, b) => fraction(b) - fraction(a));
+  for (const r of order.slice(0, Math.max(0, remainder))) r.percent++;
+  return rows;
+}
+
+export type SourceShare = ReturnType<typeof sourceShares>[number];

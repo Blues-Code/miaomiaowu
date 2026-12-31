@@ -34,7 +34,7 @@ import (
 )
 
 const (
-	agentVersion          = "2.7.17"
+	agentVersion          = "2.7.18"
 	localStatusListenAddr = "127.0.0.1:28931"
 	probeEndpoint         = "https://www.gstatic.com/generate_204"
 	routeSuffix           = " → SmartRealm"
@@ -472,6 +472,7 @@ type AgentConfig struct {
 	CoreUpdateScheduled     string `json:"coreUpdateScheduled,omitempty"` // the user agreed to this one for the next start
 	CoreUpdateNotified      string `json:"coreUpdateNotified,omitempty"`  // the user has been told about this one
 	Theme                   string `json:"theme,omitempty"`
+	Atmosphere              *atmospherePrefs `json:"atmosphere,omitempty"`
 	RemoteEnabled           bool   `json:"remoteEnabled,omitempty"`
 	RemotePermEnabled       bool   `json:"remotePermEnabled,omitempty"`
 	RemotePermSalt          string `json:"remotePermSalt,omitempty"`
@@ -4010,6 +4011,16 @@ func runActiveAgent(cfg *AgentConfig, cfgPathVal string, intervalVal time.Durati
 				return t
 			}
 			return "system"
+		},
+		OnSetAtmosphere: func(p atmospherePrefs) error {
+			cfgMu.Lock()
+			defer cfgMu.Unlock()
+			return cfg.saveAtmosphere(*cfgPath, p)
+		},
+		GetAtmosphere: func() *atmospherePrefs {
+			cfgMu.RLock()
+			defer cfgMu.RUnlock()
+			return cfg.Atmosphere
 		},
 		EnrichMeshPeers: func(peers []trayMeshPeer) []trayMeshPeer {
 			srvPeers := fetchPeersRemote(false)

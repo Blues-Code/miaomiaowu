@@ -494,8 +494,24 @@ extern void srMacShouldTerminate(void);
     }
 }
 
+// WKWebView 的 iframe 切换不代表窗口失焦。只把远程窗口的真实键盘焦点传给顶栏。
+- (void)syncRemoteWindowKey:(BOOL)key {
+    NSString *script = key ? @"document.documentElement.dataset.windowKey='true'"
+                           : @"document.documentElement.dataset.windowKey='false'";
+    [self.remoteDeskWebView evaluateJavaScript:script completionHandler:nil];
+}
+
+- (void)windowDidBecomeKey:(NSNotification *)notification {
+    if (notification.object == self.remoteDeskWindow) [self syncRemoteWindowKey:YES];
+}
+
+- (void)windowDidResignKey:(NSNotification *)notification {
+    if (notification.object == self.remoteDeskWindow) [self syncRemoteWindowKey:NO];
+}
+
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
     (void)navigation;
+    if (webView == self.remoteDeskWebView) [self syncRemoteWindowKey:self.remoteDeskWindow.isKeyWindow];
     if (webView == self.webView) {
         self.mainNavFinished = YES;
         if (self.pendingDockJS && self.pendingDockJS.length > 0) {

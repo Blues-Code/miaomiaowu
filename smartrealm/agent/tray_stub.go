@@ -75,6 +75,7 @@ type trayState struct {
 	WebConsoleAvailable   bool `json:"webConsoleAvailable"`
 	NeedsEnroll     bool               `json:"needsEnroll,omitempty"`
 	Theme           string             `json:"theme,omitempty"`
+	Atmosphere      *atmospherePrefs   `json:"atmosphere,omitempty"`
 	MeshMode        string             `json:"meshMode,omitempty"` // off | builtin
 	AutoUpgrade       bool               `json:"autoUpgrade"`
 	AutoStart         bool               `json:"autoStart"`
@@ -208,6 +209,8 @@ type trayCallbacks struct {
 	OnCloseRemoteSession  func(deviceID string)
 	OnSetTheme            func(theme string)
 	GetTheme              func() string
+	OnSetAtmosphere       func(atmospherePrefs) error
+	GetAtmosphere         func() *atmospherePrefs
 	OnSetMeshMode         func(mode string)
 	GetMeshMode           func() string
 	OnSetAutoUpgrade      func(enabled bool)

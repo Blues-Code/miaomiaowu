@@ -179,15 +179,6 @@ body.os-win .rail-drag { height: 14px; }
   display: flex; flex-direction: column; overflow: hidden;
 }
 .lane-stage { position: relative; flex: 1; min-height: 0; }
-.lane-flow { position: absolute; inset: 0; width: 100%; height: 100%; }
-.lane-flow path { vector-effect: non-scaling-stroke; fill: none; stroke-linecap: round; }
-.lane-ribbon { opacity: .92; transition: stroke-width 1s ease, opacity .55s; }
-.lane-ribbon.quiet { opacity: .45; }
-.lane-stop { stop-color: var(--tone); }
-.lane-stop.off, .lane-stop.idle { stop-color: var(--text-3); }
-.lane-stop.blocked { stop-color: var(--p-bad); }
-.lane-ribbon.off, .lane-ribbon.idle { opacity: .34; }
-.lane-ribbon.blocked { stroke-dasharray: 3 9; opacity: 1; }
 .lane-readout { display: grid; min-width: 158px; text-align: right; gap: 5px; font-variant-numeric: tabular-nums; }
 .lane-rate { display: flex; justify-content: flex-end; gap: 9px; white-space: nowrap; color: var(--text-2); font-size: 12px; line-height: 1.3; }
 .tone-a { --tone: var(--lane-a); --tone-text: var(--lane-a-text); --tone-soft: var(--a-soft); }
@@ -212,7 +203,6 @@ body.os-win .rail-drag { height: 14px; }
 .lane-end { position: absolute; left: calc(57.2% + 30px); right: 28px; transform: translateY(-50%); display: flex; align-items: center; gap: 14px; }
 @media (max-width: 1010px) {
   /* 缩短走线但保持起点对准电源，给右侧的双向速率留出固定空间。 */
-  .lane-flow { left: 1.6%; width: 87%; }
   .lane-end { left: calc(51.4% + 30px); right: 20px; gap: 7px; }
   .lane-readout { min-width: 144px; }
   .lane-rate { font-size: 11.5px; gap: 5px; }

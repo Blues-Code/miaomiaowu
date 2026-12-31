@@ -19,6 +19,7 @@ import type {
   RemoteDeskSessionInfo,
   ThemePref,
 } from '../shared/types';
+import { AtmospherePreview, PanelWindow } from './components/Atmosphere';
 import { ChangelogModal } from './components/ChangelogModal';
 import { MiniPopoverView } from './components/MiniPopoverView';
 import {
@@ -1071,7 +1072,7 @@ export function PanelApp() {
   if (isMiniMode) {
     return (
       <>
-        <MiniPopoverView state={state} speedHistory={speedHistory} onAction={doAction} />
+        <MiniPopoverView visible={uiVisible} state={state} speedHistory={speedHistory} onAction={doAction} />
         <div
           className={`toast ${toast.show ? 'show' : ''} ${toast.tone === 'err' ? 'err' : toast.tone === 'ok' ? 'ok' : ''}`}
           id="toast"
@@ -1131,7 +1132,13 @@ export function PanelApp() {
 
   return (
     <>
-      <div className="app">
+      <PanelWindow
+        saved={state?.atmosphere}
+        ready={!!state}
+        visible={uiVisible && !stageOpen && !state?.needsEnroll}
+        onSaved={atmosphere => setState(prev => prev && { ...prev, atmosphere })}
+        onError={msg => showToast(msg, true)}
+      >
         <Sidebar
           state={state}
           activeTab={activeTab}
@@ -1296,8 +1303,9 @@ export function PanelApp() {
               </>
             )}
           </PageStage>
+          <AtmospherePreview />
         </main>
-      </div>
+      </PanelWindow>
 
       {/* Modals & Overlays */}
       <UpdateModal

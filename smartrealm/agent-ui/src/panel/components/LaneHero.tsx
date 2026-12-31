@@ -3,17 +3,8 @@ import { LaneActivity } from './LaneActivity';
 import { fmtRate } from '../../shared/format';
 import type { LaneView } from '../pages/lanes';
 
-/** 画布坐标系。横向随窗口拉伸，线宽不跟着变（non-scaling-stroke），所以窗口多宽都不会变形。 */
-const W = 944;
 const H = 270;
-const START = { x: 116, y: 136 };
-const END_X = 540;
-/** 每条线终点的高度，按线路数量取。 */
 const END_Y: Record<number, number[]> = { 2: [84, 188], 3: [58, 136, 214] };
-
-function lanePath(endY: number): string {
-  return `M${START.x} ${START.y}C${START.x + 190} ${START.y} ${START.x + 210} ${endY} ${END_X} ${endY}`;
-}
 
 export interface LaneDetail {
   /** 主名称的内容，可以是可点的按钮。 */
@@ -38,21 +29,7 @@ export function LaneHero({ lanes, showSources, details, alerts, power, footer }:
   return (
     <section className="lane-hero" aria-label="线路状态">
       <div className="lane-stage">
-        <svg className="lane-flow" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" aria-label="实时线路流量">
-          <defs>
-            {lanes.map((l) => (
-              <linearGradient key={l.id} id={`lane-${l.id}`} gradientUnits="userSpaceOnUse" x1="150" y1="0" x2={END_X} y2="0">
-                <stop offset="0" className={`lane-stop ${l.status} tone-${l.tone}`} stopOpacity="0.12" />
-                <stop offset="0.55" className={`lane-stop ${l.status} tone-${l.tone}`} stopOpacity="0.75" />
-                <stop offset="1" className={`lane-stop ${l.status} tone-${l.tone}`} />
-              </linearGradient>
-            ))}
-          </defs>
-          {lanes.map((l, i) => (
-            <path key={l.id} className={`lane-ribbon ${l.status}${l.status === 'flow' && !l.traffic?.up && !l.traffic?.down ? ' quiet' : ''}`} d={lanePath(ys[i])} stroke={`url(#lane-${l.id})`} style={{ strokeWidth: l.width }} />
-          ))}
-          <LaneActivity lanes={lanes} paths={ys.map(lanePath)} showSources={showSources} />
-        </svg>
+        <LaneActivity lanes={lanes} heights={ys.map(y => y / H)} showSources={showSources} />
 
         <div className="lane-alerts">{alerts}</div>
         {power}

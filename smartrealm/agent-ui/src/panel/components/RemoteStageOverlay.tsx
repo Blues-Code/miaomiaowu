@@ -1209,7 +1209,7 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
     return (
       <div className={overlayCls} id="remoteStageOverlay">
         <div className="remote-stage-bar" data-drag="1">
-          <div className="remote-bar-left" data-nodrag="1">
+          <div className="remote-bar-left">
             <button
               className="remote-bar-btn"
               type="button"
@@ -1225,6 +1225,7 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
                   <div
                     key={s.id}
                     className={`remote-tab ${active ? 'active' : ''}`}
+                    data-nodrag="1"
                     onClick={() => switchTab(s.id, false)}
                   >
                     <span className="remote-tab-dot" />
@@ -1268,7 +1269,8 @@ export const RemoteStageOverlay = forwardRef<RemoteStageHandle, RemoteStageOverl
               </span>
             )}
           </div>
-          <div className="remote-bar-right" data-nodrag="1">
+          <span className="remote-inactive-label">窗口未激活</span>
+          <div className="remote-bar-right">
             <button
               className="remote-icon-btn"
               type="button"

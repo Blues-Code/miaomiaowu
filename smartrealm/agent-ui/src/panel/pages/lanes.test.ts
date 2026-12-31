@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentState } from '../../shared/types';
-import { laneViews, laneWidth, toneOfTrack } from './lanes';
+import { laneViews, laneWidth, sourceShares, toneOfTrack } from './lanes';
 
 const smart: AgentState = {
   online: true, exitIP: '192.0.2.10', delayMs: 259, fastNode: 'Hop · 示例节点', fastRoutes: [{ name: '示例节点', delayMs: 86 }] as AgentState['fastRoutes'],
@@ -77,5 +77,39 @@ describe('laneViews', () => {
 describe('toneOfTrack', () => {
   it('轨道和颜色一一对应', () => {
     expect(['guard_ssfp', 'guard', 'fast', 'direct', 'reject'].map(toneOfTrack)).toEqual(['a', 'a', 'b', 'c', 'bad']);
+  });
+});
+
+describe('彩带分支与双向刻度', () => {
+  const sample = {
+    up: 500, down: 905, connections: 5,
+    sources: [
+      { name: 'Browser', up: 100, down: 800 },
+      { name: 'Code.exe', up: 400, down: 0 },
+      { name: 'news.example', up: 0, down: 100 },
+    ],
+  };
+  it('总占比、下载和上传分别按整条线路计算，不将未列出来源的用量算给前三名', () => {
+    const rows = sourceShares({ ...sample, down: 1500 }, true);
+    expect(rows.map(r => r.percent)).toEqual([45, 20, 5]);
+    expect(rows[0].download).toBeCloseTo(800 / 1500);
+    expect(rows[1]).toMatchObject({ download: 0, upload: .8 });
+    expect(rows[2].upload).toBe(0);
+  });
+  it('没有这个方向的流量时不显示虚构比例；三个等额来源合计为 100%', () => {
+    const sources = sample.sources.map(r => ({ ...r, down: 1, up: 0 }));
+    const rows = sourceShares({ ...sample, down: 3, up: 0, sources }, true);
+    expect(rows.map(r => r.percent)).toEqual([34, 33, 33]);
+    expect(rows.every(r => r.upload === null)).toBe(true);
+  });
+  it('每项独立取整后，低速来源的占比不会超过线路的 100%', () => {
+    const sources = sample.sources.slice(0, 2).map(r => ({ ...r, down: 1, up: 0 }));
+    const rows = sourceShares({ ...sample, down: 1, up: 0, sources }, true);
+    expect(rows.map(r => [r.percent, r.download])).toEqual([[50, .5], [50, .5]]);
+  });
+  it('采样过期、暂停监控、空闲时均不保留来源', () => {
+    expect(sourceShares(undefined, true)).toEqual([]);
+    expect(sourceShares(sample, false)).toEqual([]);
+    expect(sourceShares({ ...sample, up: 0, down: 0 }, true)).toEqual([]);
   });
 });

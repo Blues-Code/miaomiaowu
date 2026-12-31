@@ -484,6 +484,23 @@
     height: 38px; flex-shrink: 0; padding: 0 10px 0 78px;
     background: var(--card); border-bottom: 1px solid var(--border);
     display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--text);
+    user-select: none; -webkit-user-select: none;
+    transition: background-color .16s, border-color .16s;
+  }
+  .remote-inactive-label {
+    flex-shrink: 0; visibility: hidden; font-size: 12px; color: var(--text-2);
+    padding: 3px 9px; border-radius: 6px; background: var(--card); white-space: nowrap;
+  }
+  /* 内嵌桌面取得焦点也会让父页面收到 blur。macOS 以原生窗口是否为键盘焦点为准。 */
+  :is(html[data-window-key="false"] body, html:not([data-window-key]) body.win-idle) .remote-stage-bar {
+    background: var(--card-2); border-color: var(--border-strong);
+  }
+  :is(html[data-window-key="false"] body, html:not([data-window-key]) body.win-idle) .remote-inactive-label { visibility: visible; }
+  :is(html[data-window-key="false"] body, html:not([data-window-key]) body.win-idle) .remote-tab.active {
+    background: var(--card); color: var(--text-2); border-color: var(--border);
+  }
+  :is(html[data-window-key="false"] body, html:not([data-window-key]) body.win-idle) .remote-stage-overlay.hide-bar:not(.bar-peek) .remote-stage-bar {
+    transform: translateY(0);
   }
   body.os-win .remote-stage-bar { height: 40px; padding: 0 12px; }
   .remote-bar-left { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; height: 100%; }

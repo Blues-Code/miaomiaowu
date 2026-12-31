@@ -1,15 +1,17 @@
 import { useMemo, useState } from 'react';
+import { MiniSky } from '../../shared/atmosphere/WindowSky';
 import { buildSparkPoints, fmtBytes, fmtRate } from '../../shared/format';
 import type { AgentState } from '../../shared/types';
 import { BrandLogoSvg, NodeName } from './Icons';
 
 interface MiniPopoverViewProps {
+  visible: boolean;
   state: AgentState | null;
   speedHistory: number[];
   onAction: (action: string, tip?: string, extra?: Record<string, unknown>) => void;
 }
 
-export function MiniPopoverView({ state, speedHistory, onAction }: MiniPopoverViewProps) {
+export function MiniPopoverView({ visible, state, speedHistory, onAction }: MiniPopoverViewProps) {
   const [search, setSearch] = useState('');
   const s = state || {};
   const online = !!s.online;
@@ -28,6 +30,7 @@ export function MiniPopoverView({ state, speedHistory, onAction }: MiniPopoverVi
 
   return (
     <div className="mini-shell">
+      {state && <MiniSky prefs={state.atmosphere} visible={visible} />}
       <div className="mini-head">
         <div className="mini-brand">
           <div className="brand-logo" style={{ width: 24, height: 24, borderRadius: 7 }}>

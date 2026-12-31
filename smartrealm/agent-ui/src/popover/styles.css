@@ -48,13 +48,6 @@
   /* 主视觉 */
   .hero { background: var(--p-hero); border-radius: 18px; padding: 8px 0 10px; display: flex; flex-direction: column; gap: 7px; }
   .lanes { position: relative; }
-  .lanes > svg { position: absolute; inset: 0; }
-  .lane-stop { stop-color: var(--tone); }
-  .lane-stop.off, .lane-stop.idle { stop-color: var(--p-t3); }
-  .lane-stop.blocked { stop-color: var(--p-bad); }
-  .lane-ribbon { fill: none; stroke-linecap: round; transition: stroke-width 0.5s; }
-  .lane-ribbon.off, .lane-ribbon.idle { opacity: 0.5; }
-  .lane-ribbon.blocked { stroke-dasharray: 3 6; }
   .power-btn {
     position: absolute; width: 64px; height: 64px; border-radius: 50%; border: 0; cursor: pointer;
     --halo: 5px; display: grid; place-items: center; transition: transform 0.15s, background 0.25s, color 0.25s, box-shadow 0.25s;

@@ -1,3 +1,5 @@
+import type { AtmospherePrefs } from './atmosphere/climate';
+
 export type ThemePref = 'system' | 'glacier' | 'deeptide' | 'basalt';
 export type ResolvedTheme = 'glacier' | 'deeptide' | 'basalt';
 
@@ -436,6 +438,7 @@ export interface AgentState {
   defaultLoginAvailable?: boolean;
   webConsoleAvailable?: boolean;
   theme?: ThemePref | string;
+  atmosphere?: AtmospherePrefs;
   meshMode?: string;
   autoUpgrade?: boolean;
   autoStart?: boolean;

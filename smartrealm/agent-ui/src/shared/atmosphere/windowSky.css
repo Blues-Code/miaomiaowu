@@ -1,0 +1,49 @@
+/* 单个视口坐标系；天气始终在导航、文字、流量和交互命中区下方。 */
+.app, .mini-shell { isolation: isolate; }
+.window-sky, .window-sky canvas {
+  position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none;
+  user-select: none; -webkit-user-select: none;
+}
+.window-sky {
+  position: fixed; z-index: -1; overflow: hidden;
+  /* 只在数据密集的右上角收一点光，底部的远山延伸到两边窗沿。 */
+  -webkit-mask-image: radial-gradient(ellipse 56% 65% at 94% 15%, #0007, #000);
+  mask-image: radial-gradient(ellipse 56% 65% at 94% 15%, #0007, #000);
+}
+:where(.app, .mini-shell):has(> .window-sky) {
+  --sky-glass: color-mix(in srgb, var(--p-card) 65%, transparent);
+  --sky-panel: color-mix(in srgb, var(--p-soft) 56%, transparent);
+  --sky-edge: color-mix(in srgb, var(--p-card) 74%, transparent);
+  --p-t2: #394962; --p-t3: #495b75; --rail-ink: #33425e;
+  --text-2: var(--p-t2); --text-3: var(--p-t3); --muted: var(--p-t2);
+}
+:is([data-theme=deeptide],[data-theme=basalt]) :where(.app, .mini-shell):has(> .window-sky) {
+  --p-t2: #cbd9ee; --p-t3: #b5c6db; --rail-ink: #c9d7ef;
+  --sky-edge: color-mix(in srgb, var(--p-line-2) 64%, transparent);
+}
+[data-theme=basalt] :where(.app, .mini-shell):has(> .window-sky) {
+  --p-t2: #e4d8cf; --p-t3: #d4c5ba; --rail-ink: #f3ded4;
+}
+[data-theme=basalt] .window-sky { filter: sepia(.35) saturate(.82); }
+.window-sky ~ .main { background: transparent; }
+.window-sky ~ .rail { background: linear-gradient(90deg,var(--sky-panel),transparent); }
+.window-sky ~ .main .lane-hero, .window-sky ~ .hero {
+  background: linear-gradient(104deg, color-mix(in srgb, var(--p-card) 18%, transparent), transparent 43%, var(--sky-panel));
+  box-shadow: inset 0 0 0 1px var(--sky-edge);
+}
+/* 只给底层容器透色。状态边框、选中的节点、风险提示和弹窗仍由原组件绘制。 */
+.window-sky ~ .main .content :where(.card, .set-card, .theme-card, .device-card, .mesh-activity-card,
+  .ev-row, .rt-app-list, .node-card:not(.active), .tile:not(.amber,.red,.blue)),
+.window-sky ~ .nodes-card, .window-sky ~ .mini-card {
+  background-color: var(--sky-glass);
+}
+.window-sky ~ .main .content :where(.card, .set-card, .theme-card, .tile:not(.amber,.red,.blue)):where(:not(:hover,.active)),
+.window-sky ~ .nodes-card, .window-sky ~ .mini-card {
+  border-color: var(--sky-edge);
+}
+.window-sky ~ .main .content :where(.node-group, .host-bar, .chk-hero, .empty-card, .lane-card.idle:not(.blocked)) {
+  background: var(--sky-panel);
+}
+.window-sky ~ .main .content .lane-card:not(.idle,.blocked) {
+  background: linear-gradient(var(--tone-soft), var(--tone-soft)), var(--sky-glass);
+}

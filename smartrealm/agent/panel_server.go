@@ -130,6 +130,7 @@ type trayState struct {
 	WebConsoleAvailable   bool `json:"webConsoleAvailable"`
 	NeedsEnroll     bool               `json:"needsEnroll,omitempty"`
 	Theme           string             `json:"theme,omitempty"`
+	Atmosphere      *atmospherePrefs   `json:"atmosphere,omitempty"`
 	MeshMode        string             `json:"meshMode,omitempty"` // off | builtin
 	AutoUpgrade       bool               `json:"autoUpgrade"`
 	AutoStart         bool               `json:"autoStart"`
@@ -274,6 +275,8 @@ type trayCallbacks struct {
 	OnCloseRemoteSession  func(deviceID string)
 	OnSetTheme            func(theme string)
 	GetTheme              func() string
+	OnSetAtmosphere       func(atmospherePrefs) error
+	GetAtmosphere         func() *atmospherePrefs
 	OnSetMeshMode         func(mode string)
 	GetMeshMode           func() string
 	OnSetAutoUpgrade      func(enabled bool)
@@ -2282,6 +2285,11 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 		if cb.GetTheme != nil {
 			st.Theme = cb.GetTheme()
 		}
+		if cb.GetAtmosphere != nil {
+			if a := cb.GetAtmosphere(); a != nil && a.valid() {
+				st.Atmosphere = a
+			}
+		}
 		if cb.GetAutoUpgrade != nil {
 			st.AutoUpgrade = cb.GetAutoUpgrade()
 		} else {
@@ -3440,6 +3448,7 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			Quiet             bool   `json:"quiet"` // 断线自动重连：窗口已经开着，不要再把它弹到最前面
 			Pane              string `json:"pane"`
 			Theme             string `json:"theme"`
+			Atmosphere        *atmospherePrefs `json:"atmosphere"`
 			MeshMode          string `json:"meshMode"`
 			Enabled           *bool  `json:"enabled"`
 			Wait              bool   `json:"wait"` // 仅 checkCoreUpdate：等检查有结果再返回
@@ -3531,6 +3540,14 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "killed": res.Killed, "failed": res.Failed, "conflicts": res.Conflicts})
 			return
+		case "openWeatherSource":
+			// 只打开固定的署名页，不向外部网站传递城市、面板地址或访问令牌。
+			if err := openURLInBrowser("https://open-meteo.com/en/licence"); err != nil {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusInternalServerError)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
 		case "open":
 			if err := cb.openWebConsole(serverURL, req.Path); err != nil {
 				w.Header().Set("Content-Type", "application/json")
@@ -3726,6 +3743,18 @@ func startLocalPanelServer(ctx context.Context, cancel context.CancelFunc, serve
 			setWindowDarkTheme(req.Theme)
 			if cb.OnSetTheme != nil {
 				cb.OnSetTheme(req.Theme)
+			}
+		case "setAtmosphere":
+			w.Header().Set("Content-Type", "application/json")
+			if req.Atmosphere == nil || !req.Atmosphere.valid() {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "背景设置无效"})
+				return
+			}
+			if cb.OnSetAtmosphere == nil || cb.OnSetAtmosphere(*req.Atmosphere) != nil {
+				w.WriteHeader(http.StatusInternalServerError)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "无法保存背景设置，请重试"})
+				return
 			}
 		case "setMeshMode":
 			if cb.OnSetMeshMode != nil {

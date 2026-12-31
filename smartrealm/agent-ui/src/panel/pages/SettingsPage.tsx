@@ -1,3 +1,4 @@
+import { AtmosphereSettings } from '../components/Atmosphere';
 import { AccountActions } from '../components/ProfileGate';
 import { accountStatus, shortHostOfURL } from '../../shared/serviceStatus';
 import { DeploymentGuide } from '../components/DeploymentGuide';
@@ -115,6 +116,7 @@ export function SettingsPage({
             </button>
           ))}
         </div>
+        <AtmosphereSettings onOpenSource={() => onAction('openWeatherSource')} />
       </div>
 
       <div className="set-group">
